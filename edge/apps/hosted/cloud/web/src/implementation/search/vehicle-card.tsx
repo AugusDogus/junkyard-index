@@ -12,7 +12,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@junkyard-index/marketing/ui/dialog";
-import { ArrowUpRight, Check, ImageOff, Info, MapPin, Maximize2, Wrench } from "lucide-react";
+import {
+  ArrowUpRight,
+  Check,
+  ImageOff,
+  Info,
+  LoaderCircle,
+  MapPin,
+  Maximize2,
+  Wrench,
+} from "lucide-react";
 import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
 
 export type PhotoStage = "proxy" | "direct" | "missing";
@@ -84,10 +93,13 @@ export function resolveCompletedPhotoState(
   return { loaded: false, stage: nextPhotoStageOnError(stage, hasProxy) };
 }
 
+const fullPhotoUrl = (source: string) => photoPreviewUrl(source, 1400, 85);
+
 function PhotoLightbox({
   card,
   title,
   source,
+  preview,
   initialStage,
   hasProxy,
   onClose,
@@ -95,11 +107,14 @@ function PhotoLightbox({
   readonly card: SearchCard;
   readonly title: string;
   readonly source: string;
+  /** The card's photo, already loaded, to show until the full one arrives. */
+  readonly preview: string | null;
   readonly initialStage: PhotoStage;
   readonly hasProxy: boolean;
   readonly onClose: () => void;
 }) {
-  const highResProxy = hasProxy ? photoPreviewUrl(source, 1400, 85) : null;
+  const highResProxy = hasProxy ? fullPhotoUrl(source) : null;
+  const [loaded, setLoaded] = useState(false);
 
   const [stage, setStage] = useState<PhotoStage>(
     initialStage === "proxy" && highResProxy ? "proxy" : "direct",
@@ -140,22 +155,59 @@ function PhotoLightbox({
           <DialogTitle>{title}</DialogTitle>
           {subtitle && <DialogDescription>{subtitle}</DialogDescription>}
         </DialogHeader>
-        <div className="bg-muted/60 border-border relative flex min-h-48 max-h-[66dvh] items-center justify-center overflow-hidden rounded-lg border">
+        {/* One size for every photo and state, so the dialog never moves while loading. */}
+        <div className="bg-muted/60 border-border relative aspect-[4/3] max-h-[66dvh] w-full overflow-hidden rounded-lg border">
           {stage === "missing" ? (
-            <div className="text-muted-foreground flex flex-col items-center gap-2 py-12 text-sm">
+            <div className="text-muted-foreground flex size-full flex-col items-center justify-center gap-2 text-sm">
               <ImageOff className="size-6 opacity-70" aria-hidden="true" />
               <span>Photo could not be loaded.</span>
             </div>
           ) : (
-            <img
-              src={src}
-              alt={title}
-              className="max-h-[66dvh] w-full object-contain"
-              referrerPolicy={stage === "direct" && hasProxy ? "no-referrer" : undefined}
-              onError={() =>
-                setStage((current) => nextPhotoStageOnError(current, Boolean(highResProxy)))
-              }
-            />
+            <>
+              {!loaded &&
+                (preview ? (
+                  <>
+                    <img
+                      src={preview}
+                      alt=""
+                      className="absolute inset-0 size-full scale-110 object-cover opacity-60 blur-xl"
+                    />
+                    {/* The card crops the middle of the photo, so this lines up with the full one. */}
+                    <img
+                      src={preview}
+                      alt=""
+                      className="absolute inset-0 size-full object-contain"
+                    />
+                  </>
+                ) : (
+                  <span aria-hidden="true" className="guest-photo-shimmer" />
+                ))}
+              <img
+                src={src}
+                alt={title}
+                className={
+                  "absolute inset-0 size-full object-contain transition-opacity duration-150 motion-reduce:transition-none" +
+                  (loaded ? "" : " opacity-0")
+                }
+                referrerPolicy={stage === "direct" && hasProxy ? "no-referrer" : undefined}
+                onLoad={() => setLoaded(true)}
+                onError={() =>
+                  setStage((current) => nextPhotoStageOnError(current, Boolean(highResProxy)))
+                }
+              />
+              {!loaded && (
+                <span
+                  role="status"
+                  className="bg-background/80 text-foreground absolute right-3 bottom-3 rounded-full p-1.5"
+                >
+                  <LoaderCircle
+                    className="size-4 animate-spin motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
+                  <span className="sr-only">Loading the full photo</span>
+                </span>
+              )}
+            </>
           )}
         </div>
         <div className="border-border flex flex-col gap-3 border-t pt-3 sm:flex-row sm:items-center sm:justify-between">
@@ -196,8 +248,9 @@ function Photo({ card, title, priority }: { card: SearchCard; title: string; pri
   const hasProxy = Boolean(proxy);
   const [stage, setStage] = useState<PhotoStage>(hasProxy ? "proxy" : "direct");
   const [loaded, setLoaded] = useState(false);
-  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [lightbox, setLightbox] = useState<{ readonly preview: string | null } | null>(null);
   const imgRef = useRef<HTMLImageElement>(null);
+  const prefetched = useRef(false);
 
   useEffect(() => {
     const resolved = resolveCompletedPhotoState(imgRef.current, stage, hasProxy);
@@ -220,13 +273,30 @@ function Photo({ card, title, priority }: { card: SearchCard; title: string; pri
 
   const fromProxy = stage === "proxy" && hasProxy;
 
+  // The proxy takes over a second to make a full photo nobody has opened yet.
+  // Pointing at a photo usually comes before opening it, so ask for it then.
+  const prefetchFullPhoto = () => {
+    const full = fromProxy && !prefetched.current ? fullPhotoUrl(source) : null;
+
+    if (!full) return;
+    prefetched.current = true;
+    new Image().src = full;
+  };
+
   return (
     <div className="guest-photo">
       <button
         type="button"
         className="guest-photo-trigger"
         aria-label={`Inspect photo of ${title}`}
-        onClick={() => setLightboxOpen(true)}
+        onPointerEnter={(event) => {
+          if (event.pointerType === "mouse") prefetchFullPhoto();
+        }}
+        onPointerDown={prefetchFullPhoto}
+        onFocus={prefetchFullPhoto}
+        onClick={() =>
+          setLightbox({ preview: loaded ? (imgRef.current?.currentSrc ?? null) : null })
+        }
       >
         {!loaded && <span aria-hidden="true" className="guest-photo-shimmer" />}
         <img
@@ -250,14 +320,15 @@ function Photo({ card, title, priority }: { card: SearchCard; title: string; pri
         </span>
       </button>
       {stock && <span className="guest-photo-stock">Stock #{stock}</span>}
-      {lightboxOpen && (
+      {lightbox && (
         <PhotoLightbox
           card={card}
           title={title}
           source={source}
+          preview={lightbox.preview}
           initialStage={stage}
           hasProxy={hasProxy}
-          onClose={() => setLightboxOpen(false)}
+          onClose={() => setLightbox(null)}
         />
       )}
     </div>
