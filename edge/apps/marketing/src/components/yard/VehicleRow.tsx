@@ -48,7 +48,7 @@ function photo(src: string) {
         height={96}
         loading="lazy"
         decoding="async"
-        className="relative size-full object-cover"
+        className="relative size-full object-cover transition-transform duration-200 group-hover/photo:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover/photo:scale-100"
       />
     </div>
   );
@@ -98,10 +98,12 @@ export function VehicleRow({
     v.addedAt <= badgesUntil;
 
   const url = listingLink({ source, detailsUrl: v.detailsUrl });
-  const thumb = v.imageUrl?.trim() ? photo(v.imageUrl) : null;
+  const rawPhoto = v.imageUrl?.trim() || null;
+  const thumb = rawPhoto ? photo(rawPhoto) : null;
 
   return (
     <li
+      data-yard-vehicle-row
       className={
         "flex gap-3.5 py-4 [content-visibility:auto] sm:gap-5 " +
         (columns
@@ -109,19 +111,15 @@ export function VehicleRow({
           : "[contain-intrinsic-size:auto_9rem] sm:[contain-intrinsic-size:auto_6.5rem]")
       }
     >
-      {thumb && url ? (
-        <a
-          href={url}
-          target="_blank"
-          rel="noopener noreferrer nofollow"
-          aria-hidden="true"
-          tabIndex={-1}
-          className="shrink-0 self-start rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+      {thumb && (
+        <button
+          type="button"
+          data-yard-photo-trigger
+          aria-label={`Inspect photo of ${title}`}
+          className="group/photo relative shrink-0 cursor-zoom-in self-start rounded-lg text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
         >
           {thumb}
-        </a>
-      ) : (
-        thumb
+        </button>
       )}
       <div
         className={
@@ -139,10 +137,19 @@ export function VehicleRow({
                   href={url}
                   target="_blank"
                   rel="noopener noreferrer nofollow"
+                  data-yard-listing
                   className="underline-offset-4 transition-colors hover:underline"
                 >
                   {title}
                 </a>
+              ) : thumb ? (
+                <button
+                  type="button"
+                  data-yard-photo-open
+                  className="cursor-pointer text-left underline-offset-4 transition-colors hover:underline focus-visible:rounded-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
+                  {title}
+                </button>
               ) : (
                 title
               )}
