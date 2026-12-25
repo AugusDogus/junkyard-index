@@ -72,15 +72,23 @@ export const readSourcePublicationFacts = (now: number) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
 
+    // Every search runs this. A yard's publications only move forward, so its latest
+    // day is enough, and each census plan is read once instead of once per yard per day.
     const [capture] = yield* Schema.decodeUnknownEffect(
       Schema.Tuple([Schema.Struct({ ...VisibilityCapture.fields, accepted: SourcePublications })]),
     )(
       yield* sql`SELECT captured_at::float8 AS "capturedAt", owner_hidden AS "ownerHidden", publications,
       (SELECT coalesce(jsonb_agg(publication),'[]'::jsonb) FROM (
         SELECT p.source,max(coalesce((c.plan#>>'{ordinaryClock,publishedAt}')::bigint,p.committed_at))::float8 AS "publishedAt"
-        FROM inventory.crawl_publication p LEFT JOIN inventory.source_census c
+        FROM (
+          SELECT p.source,p.day,p.digest,max(p.committed_at) AS committed_at
+          FROM inventory.yard y CROSS JOIN LATERAL (
+            SELECT source,day,digest,committed_at FROM inventory.crawl_publication
+            WHERE source=y.source AND yard=y.code AND committed_at IS NOT NULL ORDER BY day DESC LIMIT 1
+          ) p GROUP BY p.source,p.day,p.digest
+        ) p LEFT JOIN inventory.source_census c
           ON (p.source,p.day,p.digest)=(c.source,c.day,c.closure_sha256) AND c.receipt IS NOT NULL
-        WHERE p.committed_at IS NOT NULL GROUP BY p.source
+        GROUP BY p.source
       ) publication) AS accepted FROM inventory.search_visibility WHERE singleton`,
     );
 
