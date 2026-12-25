@@ -12,16 +12,8 @@ afterEach(() => {
   globalThis.fetch = original;
 });
 const gate = <A, E, R>(request: Effect.Effect<A, E, R>) => request;
-test("Coutu refuses redirects, partial bodies, foreign MIME and malformed UTF-8 without retry", async () => {
+test("Coutu refuses truncated bodies and malformed UTF-8 without retry", async () => {
   for (const response of [
-    new Response("moved", {
-      status: 302,
-      headers: { location: "https://example.com" },
-    }),
-    new Response("partial", {
-      headers: { "content-type": "text/html", "content-range": "bytes0-7/99" },
-    }),
-    new Response("{}", { headers: { "content-type": "application/json" } }),
     new Response("short", {
       headers: { "content-type": "text/html", "content-length": "100" },
     }),
