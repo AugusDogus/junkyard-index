@@ -16,7 +16,12 @@ import type {
   CensusVehicle,
   CensusYard,
 } from "../publication/contracts.ts";
-import { type ChunkRequest, IngestionDay, type SourceRunOutcome } from "./contracts.ts";
+import {
+  type ChunkRequest,
+  IngestionDay,
+  type SourceRunOutcome,
+  UNPLACED_LOCATION,
+} from "./contracts.ts";
 import type { HandoffSnapshot, ProgressCheckpoint, TerminalCursorRecord } from "./handoff-store.ts";
 import { createRunDiagnosticCollector, type RunDiagnostics } from "./run-diagnostics.ts";
 import { activePauseSources, readPausedSources } from "../source-pause.ts";
@@ -823,15 +828,33 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     vehiclesByVin.clear();
     const acceptedCodes = new Set(yards.map((y) => y.code));
 
-    // Filter extra observations to accepted yards so stageSourceCensusPart accepts them cleanly.
-    const extraObserved = [...observedByKey.values()].filter((o) =>
-      acceptedCodes.has(o.locationCode),
-    );
+    const [firstYard] = yards;
 
+    if (!firstYard)
+      return yield* stop("rejected", `Source ${source} completed with zero accepted yards.`);
+
+    const observations = [...observedByKey.values()];
     observedByKey.clear();
 
-    if (yards.length === 0)
-      return yield* stop("rejected", `Source ${source} completed with zero accepted yards.`);
+    // Publishing matches presence by VIN across the source, so any accepted yard can carry an
+    // unplaced VIN. A preserved yard may own it, which would refuse the whole census.
+    const placeable =
+      observations.some((o) => o.locationCode === UNPLACED_LOCATION) &&
+      (yield* listKnownSourceYards(source).pipe(
+        Effect.map((known) => known.every((code) => acceptedCodes.has(code))),
+        Effect.orElseSucceed(() => false),
+      ));
+
+    const acceptedVins = new Set(placeable ? vehicles.map((v) => v.vin) : []);
+
+    // Filter extra observations to accepted yards so stageSourceCensusPart accepts them cleanly.
+    const extraObserved = observations.flatMap((o) => {
+      if (acceptedCodes.has(o.locationCode)) return [o];
+
+      return placeable && o.locationCode === UNPLACED_LOCATION && !acceptedVins.has(o.vin)
+        ? [{ vin: o.vin, locationCode: firstYard.code }]
+        : [];
+    });
 
     const parts = buildCensusParts({
       yards,

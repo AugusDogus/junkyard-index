@@ -38,6 +38,12 @@ export const ChunkRequest = Schema.Struct({
 
 export type ChunkRequest = typeof ChunkRequest.Type;
 
+/**
+ * `observedVins` location of a listed VIN whose row named no yard and whose chunk
+ * reported none. scripts/ingestion-container/server.ts sends the same value.
+ */
+export const UNPLACED_LOCATION = "*";
+
 export const ChunkYardIssue = Schema.Struct({
   code: Schema.NonEmptyString,
   disposition: Schema.Literals(["blocked", "preserved"]),
