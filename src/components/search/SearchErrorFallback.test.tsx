@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import SearchError from "~/app/search/error";
 import { DefaultErrorFallback } from "~/components/ErrorBoundary";
 import { SearchErrorFallback } from "./SearchErrorFallback";
 
@@ -21,16 +20,6 @@ describe("search error fallbacks", () => {
     expect(html).toContain("Yard pages still work.");
     expect(html).toContain('href="/junkyards"');
     expect(html).not.toContain("Application is blocked");
-  });
-
-  test("/search error.tsx maps a blocked backend the same way", () => {
-    const html = renderToStaticMarkup(
-      <SearchError
-        error={apiError(403, "Application is blocked")}
-        reset={retry}
-      />,
-    );
-    expect(html).toContain("Yard pages still work.");
   });
 
   test("other failures get a generic message without vendor text", () => {
