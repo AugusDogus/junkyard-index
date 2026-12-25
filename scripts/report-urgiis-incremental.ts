@@ -134,7 +134,6 @@ for (const tenant of URGIIS_TENANTS) {
               make: task.make,
               model: task.model,
               records: entry.records,
-              hash: "",
             },
           ]
         : [];

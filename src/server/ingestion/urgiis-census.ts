@@ -18,7 +18,7 @@ export const URGIIS_SWEEP_MS = 7 * URGIIS_DAY_MS;
  * has no census. A recovery run has a census missing a tenant, or holding one
  * too old to carry anything, so it rereads that tenant in full: it gets the
  * cold deadline, and never more work than a cold census. */
-export type UrgiisRunKind = "cold" | "recovery" | "incremental";
+type UrgiisRunKind = "cold" | "recovery" | "incremental";
 export const URGIIS_RUN_DAYS = {
   cold: 3,
   recovery: 3,
@@ -54,7 +54,7 @@ const schema = z
   })
   .strict();
 export type UrgiisCensus = z.infer<typeof schema>;
-export type UrgiisTenantCensus = z.infer<typeof tenantSchema>;
+type UrgiisTenantCensus = z.infer<typeof tenantSchema>;
 const scope = (tenant: UrgiisTenant) =>
   urgiisFingerprint({ contract, tenant: UrgiisTenant.qualification(tenant) });
 
@@ -313,7 +313,7 @@ function detailPage(
     ? { url: url.href, stock: record.stock, year }
     : undefined;
 }
-export interface UrgiisRevalidationCar {
+interface UrgiisRevalidationCar {
   record: UrgiisRecord;
   url: string;
   stock: string;
