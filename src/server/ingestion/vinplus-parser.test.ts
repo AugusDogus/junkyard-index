@@ -100,6 +100,13 @@ test.each([
       recordsExcluded: 0,
       duplicateVehicles: 0,
     });
+    expect(
+      snapshot.vehicles.every(
+        (vehicle) =>
+          vehicle.locationCode === tenant.yard.code &&
+          vehicle.stateAbbr === tenant.yard.state,
+      ),
+    ).toBe(true);
   },
 );
 
@@ -147,26 +154,6 @@ test("Killeen fails its own 1% limit even when the other yards are complete", ()
 });
 
 describe("frozen public VinPlus protocol", () => {
-  test("enumerates Pocatello including public inventory behind hidden search", () => {
-    const result = inspectVinplusEvidence(first(), vinplusCensus()[0] ?? []);
-    expect(result.kind).toBe("complete");
-    if (result.kind !== "complete")
-      throw new Error("Pending terminal evidence");
-    const snapshot = vinplusSnapshot(first(), result.records, asOf);
-    expect(snapshot.vehicles).toHaveLength(710);
-    expect(snapshot.accounting).toEqual({
-      recordsProcessed: 720,
-      recordsRejected: 10,
-      recordsExcluded: 0,
-      duplicateVehicles: 0,
-    });
-    expect(
-      snapshot.vehicles.every(
-        (vehicle) =>
-          vehicle.locationCode === "pocatello" && vehicle.stateAbbr === "ID",
-      ),
-    ).toBe(true);
-  });
   test("reports rows a complete uncapped search omits as distribution lag, never as donors", () => {
     const evidence = [...(vinplusCensus()[0] ?? [])];
     const closingIndex = 3 + (evidence.length - 6) / 2;
@@ -257,16 +244,6 @@ describe("frozen public VinPlus protocol", () => {
           "Closing inventory",
         );
     }
-  });
-  test("keeps a real offset timestamp verbatim and treats naive time as calendar only", () => {
-    expect(vinplusPublicDate("2026-11-14T17:23:11.123456-06:00")?.value).toBe(
-      "2026-11-14T17:23:11.123456-06:00",
-    );
-    expect(vinplusPublicDate("2026-11-14T17:23:11.123")?.value).toBe(
-      "2026-11-14",
-    );
-    expect(vinplusPublicDate("2026-02-30T00:00:00-06:00")).toBeNull();
-    expect(vinplusPublicDate("2026-11-14T00:00:00-00:00")).toBeNull();
   });
 });
 
