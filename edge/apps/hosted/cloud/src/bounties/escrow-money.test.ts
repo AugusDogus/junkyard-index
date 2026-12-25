@@ -439,6 +439,42 @@ test("a transfer whose reply was lost holds its claim and is found on the next r
     }),
   ));
 
+for (const fault of ["server_error", "lost_request"] as const)
+  test(`a takeover whose transfer lookup fails (${fault}) keeps the earlier claim`, () =>
+    run(() =>
+      Effect.gen(function* () {
+        yield* seedBounty("completed", "ready_for_payout", PAYMENT);
+        stripe.failNext("POST transfers", "lost_reply");
+        expect(yield* release).toMatchObject({ ok: false });
+
+        yield* ageClaim;
+        stripe.failNext("GET transfers", fault);
+        expect(yield* release).toMatchObject({ ok: false });
+        expect((yield* readEscrow).stripe_transfer_id).toStartWith("pending:");
+
+        // The puller was paid, so a full refund must not close the bounty as refunded.
+        stripe.charge.refunded = AMOUNT;
+        expect(yield* chargeRefunded).toBe(500);
+
+        yield* ageClaim;
+        expect(yield* release).toEqual({ ok: true, transferId: "tr_money_1" });
+        yield* paidOnce;
+      }),
+    ));
+
+test("a first release whose transfer lookup fails gives its claim back", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("completed", "ready_for_payout", PAYMENT);
+      stripe.failNext("GET transfers", "server_error");
+
+      expect(yield* release).toMatchObject({ ok: false });
+      expect((yield* readEscrow).stripe_transfer_id).toBeNull();
+      expect(yield* release).toMatchObject({ ok: true });
+      yield* paidOnce;
+    }),
+  ));
+
 test("two releases at once send one transfer", () =>
   run(() =>
     Effect.gen(function* () {

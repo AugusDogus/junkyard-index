@@ -391,6 +391,8 @@ type PayoutReleaseCandidate =
       readonly paymentIntentId: string;
       readonly pullerUserId: string;
       readonly partName: string;
+      /** An earlier release left its claim here without learning whether its transfer was made. */
+      readonly tookOverClaim: boolean;
     };
 
 function classifyPayoutRow(
@@ -456,6 +458,7 @@ function classifyPayoutRow(
     paymentIntentId: row.stripe_payment_intent_id,
     pullerUserId: row.claimed_by_user_id,
     partName: row.part_name,
+    tookOverClaim: row.stripe_transfer_id !== null,
   };
 }
 

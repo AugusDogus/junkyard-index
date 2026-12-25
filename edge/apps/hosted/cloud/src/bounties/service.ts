@@ -243,17 +243,23 @@ export const executePayoutTransfer = Effect.fnUntraced(function* (
     };
   }
 
+  const giveClaimBack = releasePayoutClaim(candidate.bountyId, claimToken).pipe(Effect.ignore);
+
+  // The claim is given back only when nothing was sent. While it is kept, nothing can refund or resend
+  // the payout before the next release has looked for it.
   const transferId = yield* findPullerTransfer(connect, candidate).pipe(
+    // With no answer, a transfer sent by the release whose claim was taken over may still exist.
+    Effect.tapError(() => (candidate.tookOverClaim ? Effect.void : giveClaimBack)),
     Effect.flatMap((sent) =>
-      sent === null ? releasePullerTransfer(connect, candidate) : Effect.succeed(sent),
+      sent === null
+        ? releasePullerTransfer(connect, candidate).pipe(
+            // TransferUnconfirmed is the one failure after which the transfer may exist.
+            Effect.tapErrorTag(["BountyStripeError", "TimeoutError"], () => giveClaimBack),
+          )
+        : Effect.succeed(sent),
     ),
     Effect.tapError((error) =>
       Effect.logError("Bounty payout was not released", { bountyId, error: String(error) }),
-    ),
-    // These two mean nothing was sent. TransferUnconfirmed keeps the claim, so nothing can refund or
-    // resend the payout before the next release has looked for it.
-    Effect.tapErrorTag(["BountyStripeError", "TimeoutError"], () =>
-      releasePayoutClaim(candidate.bountyId, claimToken).pipe(Effect.ignore),
     ),
   );
 
