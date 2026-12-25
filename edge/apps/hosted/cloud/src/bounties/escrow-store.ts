@@ -460,8 +460,9 @@ export const readBountyByPayment = Effect.fnUntraced(function* (paymentIntentId:
 });
 
 /**
- * Records that a refund came back, so a cancelled bounty owes the buyer again. On any other bounty a
- * person decided the refund, so its escrow stays closed.
+ * Records that a refund came back, so we hold the payment again: a cancelled bounty owes it, and one in
+ * progress still needs it for a later cancel. On a completed bounty a person decided the refund instead
+ * of the payout, so its escrow stays closed.
  */
 export const reopenReturnedRefund = Effect.fnUntraced(function* (bountyId: string) {
   const sql = yield* SqlClient.SqlClient;
@@ -470,7 +471,7 @@ export const reopenReturnedRefund = Effect.fnUntraced(function* (bountyId: strin
     SET escrow_status = 'funded_held',
         updated_at = now()
     WHERE id = ${bountyId}::uuid
-      AND status = 'cancelled'
+      AND status <> 'completed'
       AND escrow_status = 'refunded'
       AND stripe_payment_intent_id IS NOT NULL
       AND stripe_transfer_id IS NULL`;
