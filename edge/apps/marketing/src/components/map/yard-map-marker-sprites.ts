@@ -80,4 +80,4 @@ function create<Image>(
   };
 }
 
-export const YardMapMarkerSprites = { PAD_PX, create } as const;
+export const YardMapMarkerSprites = { create } as const;
