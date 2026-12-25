@@ -204,6 +204,7 @@ test("stripe Connect API helpers construct valid Express, Checkout, Transfer, Re
 
   expect(checkout.sessionId).toBe("cs_test_bounty_001");
   // Slower methods settle days later through an event the bounty flow does not handle.
+
   const checkoutFields = new URLSearchParams(
     calls.find((c) => c.path === "checkout/sessions")?.body,
   );
