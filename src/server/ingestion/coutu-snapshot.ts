@@ -104,7 +104,6 @@ export function coutuSnapshot(pages: readonly CoutuPage[]) {
     vehicles: [...vehicles.values()],
     observedVins: [...observedVins],
     accounting,
-    conflictingVins: [...conflicts],
   };
 }
 
