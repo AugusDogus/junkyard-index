@@ -233,6 +233,8 @@ const seedBounty = Effect.fnUntraced(function* (
 interface WebhookObject {
   readonly payment_intent: string;
   readonly payment_status?: "paid";
+  readonly refunded?: boolean;
+  readonly amount_refunded?: number;
   readonly metadata?: { readonly jyi_flow: "bounty_escrow"; readonly jyi_bounty_id: string };
 }
 
@@ -255,7 +257,18 @@ const checkoutPaid = webhook("checkout.session.completed", {
   metadata: { jyi_flow: "bounty_escrow", jyi_bounty_id: BOUNTY },
 });
 
-const chargeRefunded = webhook("charge.refunded", { payment_intent: PAYMENT });
+const chargeRefunded = webhook("charge.refunded", {
+  payment_intent: PAYMENT,
+  refunded: true,
+  amount_refunded: AMOUNT,
+});
+
+// Stripe sends charge.refunded for partial refunds too, with refunded still false.
+const chargePartlyRefunded = webhook("charge.refunded", {
+  payment_intent: PAYMENT,
+  refunded: false,
+  amount_refunded: 500,
+});
 
 const cancel = executeBountyCommand(BUYER, { action: "cancel_bounty", bountyId: BOUNTY });
 
@@ -607,6 +620,38 @@ test("a refund that arrives during an unfinished payout is kept and never paid o
       yield* ageClaim;
       expect(yield* release).toMatchObject({ ok: false });
       expect(stripe.transfers).toEqual([]);
+
+      expect(yield* chargeRefunded).toBe(200);
+      expect((yield* readEscrow).escrow_status).toBe("refunded");
+    }),
+  ));
+
+test("a partial refund leaves the escrow alone and the puller still gets paid", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("completed", "ready_for_payout", PAYMENT);
+
+      expect(yield* chargePartlyRefunded).toBe(200);
+      expect((yield* readEscrow).escrow_status).toBe("ready_for_payout");
+      expect(yield* release).toMatchObject({ ok: true });
+      yield* paidOnce;
+    }),
+  ));
+
+test("a partial refund on a cancelled bounty does not hide the rest still owed", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("cancelled", "funded_held", PAYMENT);
+
+      expect(yield* chargePartlyRefunded).toBe(200);
+      expect(yield* retryOwedBountyRefunds).toEqual({ owed: 1, refunded: 1 });
+    }),
+  ));
+
+test("a full refund marks a held bounty refunded", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("claimed", "funded_held", PAYMENT);
 
       expect(yield* chargeRefunded).toBe(200);
       expect((yield* readEscrow).escrow_status).toBe("refunded");

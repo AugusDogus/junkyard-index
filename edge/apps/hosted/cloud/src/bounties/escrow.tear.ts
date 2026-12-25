@@ -492,6 +492,7 @@ function runActionEffect(
         data: {
           object: {
             payment_intent: h.paymentIntentId,
+            refunded: true,
           },
         },
       });

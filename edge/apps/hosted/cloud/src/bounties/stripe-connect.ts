@@ -503,8 +503,10 @@ const CheckoutCompletedObject = Schema.Struct({
   ),
 });
 
+// Stripe sends charge.refunded for every refund and sets refunded only once the whole charge is back.
 const ChargeRefundedObject = Schema.Struct({
   payment_intent: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  refunded: Schema.Boolean,
 });
 
 type BountyStripeWebhookEvent =
@@ -523,7 +525,7 @@ type BountyStripeWebhookEvent =
       readonly payoutStatus: PayoutStatus;
     }
   | {
-      readonly kind: "charge_refunded";
+      readonly kind: "charge_refunded" | "charge_partly_refunded";
       readonly paymentIntentId: string;
     }
   | { readonly kind: "ignored" };
@@ -626,7 +628,7 @@ export const verifyBountyConnectWebhook = Effect.fnUntraced(function* (
       /^pi_[a-zA-Z0-9_]+$/u.test(parsed.value.payment_intent)
     ) {
       return {
-        kind: "charge_refunded",
+        kind: parsed.value.refunded ? "charge_refunded" : "charge_partly_refunded",
         paymentIntentId: parsed.value.payment_intent,
       } satisfies BountyStripeWebhookEvent;
     }
