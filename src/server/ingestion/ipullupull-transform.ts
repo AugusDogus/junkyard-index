@@ -5,10 +5,8 @@ import {
   normalizeCanonicalMake,
   normalizeRegion,
 } from "./normalization";
-import {
-  IPULLUPULL_INVENTORY_URL,
-  type IPullUPullRecord,
-} from "./ipullupull-client";
+import type { IPullUPullRecord } from "./ipullupull-client";
+import { IPULLUPULL_INVENTORY_URL } from "./ipullupull-controls";
 import type { IPullUPullYard } from "./ipullupull-yard-metadata";
 
 export type IPullUPullCanonicalVehicle = CanonicalVehicle & {
