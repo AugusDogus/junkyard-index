@@ -52,7 +52,7 @@ const main = Effect.gen(function* () {
 
     const checkout = yield* createEscrowCheckoutSession(connect, {
       bountyId: crypto.randomUUID(),
-      offerId: crypto.randomUUID(),
+      attempt: crypto.randomUUID(),
       partName: "Driver Adaptive LED Headlight",
       vehicleLabel: "2018 BMW 330i",
       buyerEmail: "sandbox-buyer@junkyardindex.com",

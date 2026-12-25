@@ -11,8 +11,10 @@ import { createSearch } from "../migrations/search.ts";
 import {
   executeBountyCommand,
   executePayoutTransfer,
+  openEscrowCheckout,
   receiveBountyStripeWebhook,
   retryOwedBountyRefunds,
+  settleStaleCheckouts,
 } from "./service.ts";
 import { savePullerStripeAccount } from "./escrow-store.ts";
 import { bountyStripeConnectKey, bountyStripeConnectSettings } from "./stripe-connect.ts";
@@ -28,6 +30,16 @@ const START = Date.parse("2026-12-01T10:05:00Z");
 const HOUR = 3_600_000;
 
 type Fault = "refused" | "forbidden" | "server_error" | "lost_request" | "lost_reply";
+
+interface Session {
+  readonly id: string;
+  readonly created: number;
+  readonly url: string;
+  readonly metadata: { readonly jyi_bounty_id: string | null };
+  status: "open" | "complete" | "expired";
+  payment_status: "unpaid" | "paid";
+  payment_intent: string | null;
+}
 
 interface StoredReply {
   readonly status: number;
@@ -46,7 +58,8 @@ const faultReplies = new Map<Fault, StoredReply>([
 ]);
 
 // Follows the parts of Stripe the escrow code depends on: a key replays its first answer (failures
-// included) and refuses a different body, and a charge can never be refunded past its amount.
+// included) and refuses a different body, a charge can never be refunded past its amount, and a
+// checkout session can only be expired while it is open.
 class FakeStripe {
   readonly charge = { id: "ch_money_1", amount: AMOUNT, refunded: 0, disputed: false };
   readonly alerts: unknown[] = [];
@@ -59,7 +72,9 @@ class FakeStripe {
     readonly source: string | null;
     readonly reversed: boolean;
   }[] = [];
+  readonly sessions: Session[] = [];
   readonly hooks = new Map<string, () => Promise<void>>();
+  readonly afterHooks = new Map<string, () => Promise<void>>();
   readonly posts: string[] = [];
   readonly faults: { readonly path: string; readonly fault: Fault }[] = [];
   readonly keys = new Map<string, { readonly body: string; readonly reply: StoredReply }>();
@@ -83,9 +98,15 @@ class FakeStripe {
 
     const reply = this.keyed(path, url, init, fault);
 
+    // Runs after Stripe answered and before the caller hears it. The reply is already fixed.
+    const answered = Response.json(reply.body, { status: reply.status });
+    const afterHook = this.afterHooks.get(call);
+    this.afterHooks.delete(call);
+    await afterHook?.();
+
     if (fault === "lost_reply") throw new Error("connection reset after Stripe answered");
 
-    return Response.json(reply.body, { status: reply.status });
+    return answered;
   }
 
   private keyed(path: string, url: URL, init: RequestInit | undefined, fault: Fault | undefined) {
@@ -162,7 +183,56 @@ class FakeStripe {
       return { status: 200, body: { id, status: "succeeded" } };
     }
 
+    if (path === "checkout/sessions" && fields)
+      return { status: 200, body: this.openSession(fields.get("metadata[jyi_bounty_id]")) };
+
+    if (path === "checkout/sessions") return { status: 200, body: this.listSessions(url) };
+
+    const expiring = this.sessions.find(({ id }) => path === `checkout/sessions/${id}/expire`);
+
+    if (expiring) {
+      if (expiring.status !== "open")
+        return stripeError(400, "invalid_request", `This session is ${expiring.status}.`);
+
+      expiring.status = "expired";
+
+      return { status: 200, body: expiring };
+    }
+
     return stripeError(404, "resource_missing", `Unhandled path ${path}`);
+  }
+
+  openSession(bountyId: string | null) {
+    const id = `cs_test_money_${this.sessions.length + 1}`;
+
+    const session: Session = {
+      id,
+      created: Math.floor(Date.now() / 1000) + this.sessions.length,
+      url: `https://checkout.stripe.com/c/pay/${id}`,
+      metadata: { jyi_bounty_id: bountyId },
+      status: "open",
+      payment_status: "unpaid",
+      payment_intent: null,
+    };
+
+    this.sessions.push(session);
+
+    return session;
+  }
+
+  private listSessions(url: URL) {
+    const since = Number(url.searchParams.get("created[gte]"));
+    const after = url.searchParams.get("starting_after");
+    const limit = Number(url.searchParams.get("limit") ?? 10);
+    const newest = this.sessions.filter(({ created }) => created >= since).toReversed();
+    const start = after === null ? 0 : newest.findIndex(({ id }) => id === after) + 1;
+
+    return {
+      data: newest
+        .slice(start, start + limit)
+        .map((session) => (session.status === "open" ? session : { ...session, url: null })),
+      has_more: newest.length > start + limit,
+    };
   }
 }
 
@@ -239,7 +309,7 @@ const seedBounty = Effect.fnUntraced(function* (
 });
 
 interface WebhookObject {
-  readonly payment_intent: string;
+  readonly payment_intent?: string;
   readonly payment_status?: "paid";
   readonly refunded?: boolean;
   readonly amount_refunded?: number;
@@ -262,6 +332,10 @@ const webhook = Effect.fnUntraced(function* (type: string, object: WebhookObject
 const checkoutPaid = webhook("checkout.session.completed", {
   payment_status: "paid",
   payment_intent: PAYMENT,
+  metadata: { jyi_flow: "bounty_escrow", jyi_bounty_id: BOUNTY },
+});
+
+const checkoutExpired = webhook("checkout.session.expired", {
   metadata: { jyi_flow: "bounty_escrow", jyi_bounty_id: BOUNTY },
 });
 
@@ -292,6 +366,29 @@ const release = Effect.gen(function* () {
 
   return yield* executePayoutTransfer(connect, BOUNTY, "puller-1");
 }).pipe(Effect.orElseSucceed(() => ({ ok: false as const, status: 503 as const })));
+
+const startCheckout = Effect.gen(function* () {
+  const connect = yield* bountyStripeConnectSettings;
+
+  if (!connect) return yield* Effect.die("Stripe Connect settings are missing");
+
+  return yield* openEscrowCheckout(connect, BUYER, BOUNTY, "https://junkyardindex.com");
+}).pipe(
+  Effect.catchTag("BountyProblem", ({ status }) => Effect.succeed({ ok: false as const, status })),
+  Effect.orElseSucceed(() => ({ ok: false as const, status: 503 as const })),
+);
+
+const openSessions = () => stripe.sessions.filter(({ status }) => status === "open");
+
+const pay = (session: Session | undefined) => {
+  if (!session) throw new Error("There is no session to pay");
+
+  Object.assign(session, {
+    status: "complete",
+    payment_status: "paid",
+    payment_intent: PAYMENT,
+  });
+};
 
 const ageClaim = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -697,5 +794,218 @@ test("a full refund marks a held bounty refunded", () =>
 
       expect(yield* chargeRefunded).toBe(200);
       expect((yield* readEscrow).escrow_status).toBe("refunded");
+    }),
+  ));
+
+test("a checkout Stripe refuses to open leaves the bounty unfunded and the next attempt works", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("claimed", "unfunded", null);
+      stripe.failNext("POST checkout/sessions", "refused");
+
+      expect(yield* startCheckout).toMatchObject({ ok: false });
+      expect((yield* readEscrow).escrow_status).toBe("unfunded");
+      expect(yield* startCheckout).toMatchObject({ ok: true });
+      expect((yield* readEscrow).escrow_status).toBe("checkout_pending");
+      expect(openSessions()).toHaveLength(1);
+    }),
+  ));
+
+test("a failure Stripe stored for one attempt does not block the next", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("claimed", "unfunded", null);
+      stripe.failNext("POST checkout/sessions", "server_error");
+
+      expect(yield* startCheckout).toMatchObject({ ok: false });
+      expect(yield* startCheckout).toMatchObject({ ok: true });
+      expect(openSessions()).toHaveLength(1);
+    }),
+  ));
+
+test("a session whose reply was lost is handed to the buyer instead of a second one", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("claimed", "unfunded", null);
+      stripe.failNext("POST checkout/sessions", "lost_reply");
+
+      yield* startCheckout;
+      // Stripe forgets keys after a day, so the key alone cannot stop a second session.
+      stripe.keys.clear();
+      expect(yield* startCheckout).toEqual({ ok: true, url: String(stripe.sessions[0]?.url) });
+      expect(stripe.sessions).toHaveLength(1);
+    }),
+  ));
+
+test("paying again after the paid event went missing records the first payment instead", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("claimed", "unfunded", null);
+      yield* startCheckout;
+      pay(stripe.sessions[0]);
+      stripe.keys.clear();
+
+      expect(yield* startCheckout).toMatchObject({ ok: false, status: 409 });
+      expect(yield* readEscrow).toMatchObject({
+        escrow_status: "funded_held",
+        stripe_payment_intent_id: PAYMENT,
+      });
+      expect(stripe.sessions).toHaveLength(1);
+    }),
+  ));
+
+test("a buyer whose session expired without an event gets a new one", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("claimed", "unfunded", null);
+      yield* startCheckout;
+      Object.assign(stripe.sessions[0] ?? {}, { status: "expired" });
+
+      expect(yield* startCheckout).toEqual({ ok: true, url: String(stripe.sessions[1]?.url) });
+      expect(openSessions()).toHaveLength(1);
+    }),
+  ));
+
+test("an expired event does not reset a bounty whose payment went through", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("claimed", "checkout_pending", null);
+      stripe.openSession(BOUNTY).status = "expired";
+      pay(stripe.openSession(BOUNTY));
+
+      expect(yield* checkoutExpired).toBe(200);
+      expect((yield* readEscrow).escrow_status).toBe("funded_held");
+      expect(yield* checkoutPaid).toBe(200);
+      expect((yield* readEscrow).escrow_status).toBe("funded_held");
+    }),
+  ));
+
+test("an expired event frees the bounty only when no other session is open", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("claimed", "checkout_pending", null);
+      stripe.openSession(BOUNTY).status = "expired";
+      const current = stripe.openSession(BOUNTY);
+
+      expect(yield* checkoutExpired).toBe(200);
+      expect((yield* readEscrow).escrow_status).toBe("checkout_pending");
+
+      current.status = "expired";
+      expect(yield* checkoutExpired).toBe(200);
+      expect((yield* readEscrow).escrow_status).toBe("unfunded");
+    }),
+  ));
+
+test("two checkouts started at once give the buyer one payable session", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("claimed", "unfunded", null);
+
+      const replies = yield* Effect.all([startCheckout, startCheckout], {
+        concurrency: "unbounded",
+      });
+
+      expect(openSessions()).toHaveLength(1);
+      const url = String(openSessions()[0]?.url);
+      expect(replies).toEqual([
+        { ok: true, url },
+        { ok: true, url },
+      ]);
+    }),
+  ));
+
+test("cancelling while the checkout is being opened leaves nothing to pay", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("claimed", "unfunded", null);
+      const context = yield* Effect.context<SqlClient.SqlClient>();
+      stripe.hooks.set("POST checkout/sessions", () =>
+        Effect.runPromiseWith(context)(cancel.pipe(Effect.asVoid)),
+      );
+
+      expect(yield* startCheckout).toMatchObject({ ok: false, status: 409 });
+      expect(openSessions()).toEqual([]);
+    }),
+  ));
+
+test("the hourly check moves an old pending checkout on only as far as Stripe confirms", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("claimed", "checkout_pending", null);
+      const none = { stale: 0, paid: 0, abandoned: 0, waiting: 0, failed: 0 };
+
+      // Too recent: a buyer may be opening it right now.
+      expect(yield* settleStaleCheckouts).toEqual(none);
+
+      yield* ageClaim;
+      const session = stripe.openSession(BOUNTY);
+      expect(yield* settleStaleCheckouts).toEqual({ ...none, stale: 1, waiting: 1 });
+
+      stripe.failNext("GET checkout/sessions", "server_error");
+      expect(yield* settleStaleCheckouts).toEqual({ ...none, stale: 1, failed: 1 });
+      expect((yield* readEscrow).escrow_status).toBe("checkout_pending");
+
+      pay(session);
+      expect(yield* settleStaleCheckouts).toEqual({ ...none, stale: 1, paid: 1 });
+      expect(yield* readEscrow).toMatchObject({
+        escrow_status: "funded_held",
+        stripe_payment_intent_id: PAYMENT,
+      });
+      expect(yield* settleStaleCheckouts).toEqual(none);
+    }),
+  ));
+
+test("the hourly check frees a bounty whose session was never created", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("claimed", "checkout_pending", null);
+      stripe.openSession("22222222-2222-4222-8222-222222222222");
+      yield* ageClaim;
+
+      expect(yield* settleStaleCheckouts).toMatchObject({ stale: 1, abandoned: 1 });
+      expect((yield* readEscrow).escrow_status).toBe("unfunded");
+    }),
+  ));
+
+test("the hourly check refunds a payment made on a cancelled bounty", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("cancelled", "checkout_pending", null);
+      pay(stripe.openSession(BOUNTY));
+      yield* ageClaim;
+
+      expect(yield* settleStaleCheckouts).toMatchObject({ stale: 1, paid: 1 });
+      expect((yield* readEscrow).escrow_status).toBe("refunded");
+      expect(stripe.refunds).toHaveLength(1);
+    }),
+  ));
+
+test("a paid session is found behind a full page of newer ones", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("claimed", "checkout_pending", null);
+      pay(stripe.openSession(BOUNTY));
+
+      for (let other = 0; other < 100; other += 1) stripe.openSession(null);
+      yield* ageClaim;
+
+      expect(yield* settleStaleCheckouts).toMatchObject({ stale: 1, paid: 1 });
+      expect((yield* readEscrow).escrow_status).toBe("funded_held");
+    }),
+  ));
+
+test("a checkout check that stalls cannot undo a newer attempt", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("claimed", "checkout_pending", null);
+      yield* ageClaim;
+      const context = yield* Effect.context<SqlClient.SqlClient>();
+      stripe.afterHooks.set("GET checkout/sessions", () =>
+        Effect.runPromiseWith(context)(startCheckout.pipe(Effect.asVoid)),
+      );
+
+      expect(yield* settleStaleCheckouts).toMatchObject({ stale: 1 });
+      expect((yield* readEscrow).escrow_status).toBe("checkout_pending");
+      expect(openSessions()).toHaveLength(1);
     }),
   ));

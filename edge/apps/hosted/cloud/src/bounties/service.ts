@@ -11,17 +11,20 @@ import { liveFormMailConfig } from "../forms/inbox.ts";
 import { sendNightmailEmail } from "../infrastructure/nightmail.ts";
 import { emitOpsWebhook } from "../telemetry/ops-webhook.ts";
 import {
+  abandonCheckout,
   claimPayoutRelease,
+  keepCheckoutPending,
   listOwedRefunds,
+  listStaleCheckouts,
   markEscrowFunded,
   markEscrowRefundedByBounty,
   markEscrowRefundedByPaymentIntent,
   prepareEscrowCheckout,
+  readPendingCheckout,
   readPullerStripeAccount,
   readRefundCandidate,
   recordPayoutReleased,
   releasePayoutClaim,
-  revertExpiredCheckout,
   savePullerStripeAccount,
   updatePullerPayoutStatusByAccount,
 } from "./escrow-store.ts";
@@ -30,10 +33,13 @@ import {
   createEscrowCheckoutSession,
   createExpressAccount,
   createOnboardingLink,
+  expireCheckoutSession,
   fetchExpressAccountStatus,
+  findEscrowCheckout,
   findPullerTransfer,
   PayoutBlocked,
   refundEscrowPayment,
+  refusedOutright,
   releasePullerTransfer,
   verifyBountyConnectWebhook,
   type BountyStripeConnect,
@@ -378,6 +384,91 @@ export const retryOwedBountyRefunds = Effect.gen(function* () {
   };
 });
 
+const recordEscrowPayment = Effect.fnUntraced(function* (
+  connect: BountyStripeConnect,
+  payment: { readonly bountyId: string; readonly paymentIntentId: string },
+) {
+  const { bountyId, paymentIntentId } = payment;
+  const funded = yield* markEscrowFunded(bountyId, paymentIntentId);
+
+  if (funded?.cancelledNeedsRefund) {
+    yield* settleRefund(connect, { bountyId, paymentIntentId });
+  } else if (funded?.newlyFunded) {
+    yield* emitOpsWebhook({
+      event: "bounty.event",
+      key: `escrow_funded:${bountyId}`,
+      data: {
+        action: "escrow_funded",
+        bountyId,
+        status: "funded_held",
+      },
+    }).pipe(Effect.ignore);
+
+    if (funded.claimedByUserId) {
+      yield* sendCounterpartyNotification(
+        funded.claimedByUserId,
+        `Payment held (${formatUsd(funded.pullerPayoutCents)} net): ${funded.partName}`,
+        `The buyer paid for ${funded.make} ${funded.model} (${funded.partName}), and we hold the payment until the part is delivered. You are cleared to pull the part and upload proof at https://junkyardindex.com/bounties.`,
+      );
+    }
+  }
+});
+
+/** Moves a pending checkout on only as far as Stripe confirms: paid, over, or still waiting. */
+const settleCheckout = Effect.fnUntraced(function* (
+  connect: BountyStripeConnect,
+  pending: { readonly bountyId: string; readonly attempt: string; readonly since: number },
+) {
+  const checkout = yield* findEscrowCheckout(connect, pending);
+
+  if (checkout.kind === "paid") {
+    yield* recordEscrowPayment(connect, {
+      bountyId: pending.bountyId,
+      paymentIntentId: checkout.paymentIntentId,
+    });
+
+    return "paid" as const;
+  }
+
+  if (checkout.kind !== "none") return "waiting" as const;
+
+  yield* abandonCheckout(pending.bountyId, pending.attempt);
+
+  return "abandoned" as const;
+});
+
+/** Settles checkouts whose session was never created, or whose Stripe event never arrived. */
+export const settleStaleCheckouts = Effect.gen(function* () {
+  const connect = yield* resolveConnectConfig;
+
+  if (!connect) return { stale: 0, paid: 0, abandoned: 0, waiting: 0, failed: 0 };
+
+  const stale = yield* listStaleCheckouts;
+
+  const outcomes = yield* Effect.forEach(stale, (pending) =>
+    settleCheckout(connect, pending).pipe(
+      Effect.tapCause((cause) =>
+        Effect.logError("Bounty checkout could not be settled; it will be retried", {
+          bountyId: pending.bountyId,
+          cause: Cause.pretty(cause),
+        }),
+      ),
+      Effect.orElseSucceed(() => "failed" as const),
+    ),
+  );
+
+  const count = (wanted: (typeof outcomes)[number]) =>
+    outcomes.filter((outcome) => outcome === wanted).length;
+
+  return {
+    stale: stale.length,
+    paid: count("paid"),
+    abandoned: count("abandoned"),
+    waiting: count("waiting"),
+    failed: count("failed"),
+  };
+});
+
 export const readBountyBoard = Effect.fnUntraced(function* (
   cookie: string,
   filter: BountyListFilter,
@@ -638,6 +729,10 @@ export const syncPullerConnectStatus = Effect.fnUntraced(function* (
   );
 });
 
+/**
+ * Returns the one payment page a buyer can use for this bounty. An earlier session that can still be paid
+ * is reused, and one that was paid is recorded, so no attempt can charge the buyer twice.
+ */
 export const openEscrowCheckout = Effect.fnUntraced(function* (
   connect: BountyStripeConnect,
   buyer: { readonly id: string; readonly email: string },
@@ -645,14 +740,65 @@ export const openEscrowCheckout = Effect.fnUntraced(function* (
   origin: string,
 ) {
   const checkout = yield* prepareEscrowCheckout(buyer.id, bountyId);
+  let current = yield* findEscrowCheckout(connect, checkout);
 
-  const session = yield* createEscrowCheckoutSession(connect, {
-    ...checkout,
-    buyerEmail: buyer.email,
-    origin,
-  });
+  if (current.kind === "none") {
+    // Without an outright refusal the session may exist, and only Stripe's list can tell.
+    const unconfirmed = (error: { readonly message: string }) =>
+      Effect.logWarning("Bounty checkout may not have been created", {
+        bountyId,
+        error: error.message,
+      });
 
-  return { ok: true as const, url: session.url };
+    yield* createEscrowCheckoutSession(connect, {
+      ...checkout,
+      buyerEmail: buyer.email,
+      origin,
+    }).pipe(
+      Effect.asVoid,
+      Effect.catchTags({
+        BountyStripeError: (error) =>
+          refusedOutright(error.status)
+            ? abandonCheckout(bountyId, checkout.attempt).pipe(Effect.andThen(Effect.fail(error)))
+            : unconfirmed(error),
+        TimeoutError: unconfirmed,
+      }),
+    );
+
+    current = yield* findEscrowCheckout(connect, checkout);
+  }
+
+  if (current.kind === "paid") {
+    yield* recordEscrowPayment(connect, { bountyId, paymentIntentId: current.paymentIntentId });
+
+    return yield* new BountyProblem({
+      status: 409,
+      message: "You already paid for this bounty. Refresh the page to see it.",
+    });
+  }
+
+  if (current.kind === "processing")
+    return yield* new BountyProblem({
+      status: 409,
+      message: "Your payment for this bounty is still processing. You do not need to pay again.",
+    });
+
+  if (current.kind === "none")
+    return yield* new BountyProblem({
+      status: 503,
+      message: "Stripe could not open the payment page. You have not been charged. Try again.",
+    });
+
+  if (!(yield* keepCheckoutPending(bountyId))) {
+    yield* expireCheckoutSession(connect, current.sessionId);
+
+    return yield* new BountyProblem({
+      status: 409,
+      message: "This bounty changed while the payment page was opening. Refresh and try again.",
+    });
+  }
+
+  return { ok: true as const, url: current.url };
 });
 
 export const startBountyEscrowCheckout = Effect.fnUntraced(function* (
@@ -755,35 +901,12 @@ export const receiveBountyStripeWebhook = Effect.fnUntraced(function* (
     const event = verified.value;
 
     if (event.kind === "checkout_funded") {
-      const funded = yield* markEscrowFunded(event.bountyId, event.paymentIntentId);
-
-      if (funded?.cancelledNeedsRefund) {
-        // A failure here answers 500, so Stripe delivers the event again.
-        yield* settleRefund(connect, {
-          bountyId: event.bountyId,
-          paymentIntentId: event.paymentIntentId,
-        });
-      } else if (funded?.newlyFunded) {
-        yield* emitOpsWebhook({
-          event: "bounty.event",
-          key: `escrow_funded:${event.bountyId}`,
-          data: {
-            action: "escrow_funded",
-            bountyId: event.bountyId,
-            status: "funded_held",
-          },
-        }).pipe(Effect.ignore);
-
-        if (funded.claimedByUserId) {
-          yield* sendCounterpartyNotification(
-            funded.claimedByUserId,
-            `Payment held (${formatUsd(funded.pullerPayoutCents)} net): ${funded.partName}`,
-            `The buyer paid for ${funded.make} ${funded.model} (${funded.partName}), and we hold the payment until the part is delivered. You are cleared to pull the part and upload proof at https://junkyardindex.com/bounties.`,
-          );
-        }
-      }
+      // A failure here answers 500, so Stripe delivers the event again.
+      yield* recordEscrowPayment(connect, event);
     } else if (event.kind === "checkout_expired") {
-      yield* revertExpiredCheckout(event.bountyId);
+      const pending = yield* readPendingCheckout(event.bountyId);
+
+      if (pending) yield* settleCheckout(connect, pending);
     } else if (event.kind === "account_updated") {
       yield* updatePullerPayoutStatusByAccount(event.accountId, event.payoutStatus);
     } else if (event.kind === "charge_partly_refunded") {

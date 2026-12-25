@@ -1,5 +1,5 @@
 import type { PayoutStatus } from "@junkyard-index/hosted-cloud-web/bounties";
-import { Clock, Config, Effect, Option, Redacted, Schema } from "effect";
+import { Clock, Config, Effect, Option, Predicate, Redacted, Schema } from "effect";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 export const bountyStripeConnectKey = "JUNKYARD_BOUNTY_STRIPE_CONNECT";
@@ -252,7 +252,7 @@ export const createEscrowCheckoutSession = Effect.fnUntraced(function* (
   connect: BountyStripeConnect,
   input: {
     readonly bountyId: string;
-    readonly offerId: string | null;
+    readonly attempt: string;
     readonly partName: string;
     readonly vehicleLabel: string;
     readonly buyerEmail: string;
@@ -296,7 +296,7 @@ export const createEscrowCheckoutSession = Effect.fnUntraced(function* (
     );
   }
 
-  const key = `jyi-bounty-checkout:${input.bountyId}:${input.offerId ?? "direct"}:${input.bountyCents}:${input.shippingCents}`;
+  const key = `jyi-bounty-checkout:${input.bountyId}:${input.attempt}`;
   const wire = yield* connectStripeRequest(connect, "checkout/sessions", fields, key);
 
   const session = yield* Schema.decodeUnknownEffect(CheckoutSessionResponse)(wire).pipe(
@@ -309,6 +309,129 @@ export const createEscrowCheckoutSession = Effect.fnUntraced(function* (
   };
 });
 
+const CheckoutSessionPage = Schema.Struct({
+  data: Schema.Array(
+    Schema.Struct({
+      id: Schema.String.check(Schema.isPattern(/^cs_[a-zA-Z0-9_]+$/u)),
+      created: Schema.Int,
+      status: Schema.NullOr(Schema.String),
+      payment_status: Schema.String,
+      payment_intent: Schema.NullOr(Schema.String),
+      url: Schema.NullOr(Schema.String),
+      metadata: Schema.NullOr(
+        Schema.Struct({ jyi_bounty_id: Schema.optionalKey(Schema.NullOr(Schema.String)) }),
+      ),
+    }),
+  ),
+  has_more: Schema.Boolean,
+});
+
+const MAX_SESSION_PAGES = 20;
+
+// Stripe cannot filter sessions by metadata, so this reads every session made since the bounty was
+// claimed. A list that is cut short fails, because a missed session could be a paid one.
+const listEscrowSessions = Effect.fnUntraced(function* (
+  connect: BountyStripeConnect,
+  input: { readonly bountyId: string; readonly since: number },
+) {
+  const sessions: (typeof CheckoutSessionPage.Type)["data"][number][] = [];
+  let after: string | undefined;
+
+  for (let page = 0; page < MAX_SESSION_PAGES; page += 1) {
+    const query = new URLSearchParams({
+      "created[gte]": String(input.since),
+      limit: "100",
+      ...(after === undefined ? undefined : { starting_after: after }),
+    });
+
+    const wire = yield* connectStripeRequest(connect, `checkout/sessions?${query}`);
+
+    const { data, has_more } = yield* Schema.decodeUnknownEffect(CheckoutSessionPage)(wire).pipe(
+      Effect.mapError(() => new BountyStripeError({ operation: "decode checkout session list" })),
+    );
+
+    sessions.push(...data.filter((session) => session.metadata?.jyi_bounty_id === input.bountyId));
+    after = data.at(-1)?.id;
+
+    if (!has_more || after === undefined) return sessions;
+  }
+
+  return yield* new BountyStripeError({
+    operation: "list checkout sessions",
+    detail: `more than ${MAX_SESSION_PAGES} pages since bounty ${input.bountyId} was claimed`,
+  });
+});
+
+export const expireCheckoutSession = (connect: BountyStripeConnect, sessionId: string) =>
+  connectStripeRequest(
+    connect,
+    `checkout/sessions/${encodeURIComponent(sessionId)}/expire`,
+    new URLSearchParams(),
+  );
+
+type EscrowCheckout =
+  | { readonly kind: "none" }
+  | { readonly kind: "open"; readonly sessionId: string; readonly url: string }
+  | { readonly kind: "processing" }
+  | { readonly kind: "paid"; readonly paymentIntentId: string };
+
+/**
+ * Asks Stripe what became of a bounty's checkout. Afterwards at most one session can still be paid: the
+ * oldest open one, or none once the buyer has paid. Every caller keeps the same one, so a URL from here
+ * is the only one that works. `none` means no session was ever paid or still can be.
+ */
+export const findEscrowCheckout = Effect.fnUntraced(
+  function* (
+    connect: BountyStripeConnect,
+    input: { readonly bountyId: string; readonly since: number },
+  ) {
+    const sessions = yield* listEscrowSessions(connect, input);
+
+    const open = sessions
+      .filter((session) => session.status === "open")
+      .toSorted((a, b) => a.created - b.created || (a.id < b.id ? -1 : 1));
+
+    const finished = sessions.filter(
+      (session) => session.status !== "open" && session.status !== "expired",
+    );
+
+    const [kept, ...extra] = open;
+
+    yield* Effect.forEach(finished.length > 0 ? open : extra, ({ id }) =>
+      expireCheckoutSession(connect, id),
+    );
+
+    const paid = finished.find((session) => session.payment_status === "paid");
+
+    if (paid?.payment_intent)
+      return {
+        kind: "paid",
+        paymentIntentId: paid.payment_intent,
+      } satisfies EscrowCheckout;
+
+    if (finished.length > 0) return { kind: "processing" } satisfies EscrowCheckout;
+
+    if (!kept) return { kind: "none" } satisfies EscrowCheckout;
+
+    if (!kept.url)
+      return yield* new BountyStripeError({
+        operation: "find checkout session",
+        detail: `open session ${kept.id} has no URL`,
+      });
+
+    return {
+      kind: "open",
+      sessionId: kept.id,
+      url: kept.url,
+    } satisfies EscrowCheckout;
+  },
+  // Stripe refuses to expire a session that was just paid or expired, so look at them again.
+  Effect.retry({
+    times: 2,
+    while: (error) => Predicate.isTagged(error, "BountyStripeError") && error.status === 400,
+  }),
+);
+
 const PaymentIntentCharge = Schema.Struct({
   latest_charge: Schema.Struct({
     id: Schema.String.check(Schema.isPattern(/^(?:ch|py)_[a-zA-Z0-9_]+$/u)),
@@ -318,8 +441,8 @@ const PaymentIntentCharge = Schema.Struct({
   }),
 });
 
-// 409 means another request with the same key is still running, so its transfer may yet be made.
-const refusedOutright = (status: number | undefined) =>
+// 409 means another request with the same key is still running, so what it asks for may yet be made.
+export const refusedOutright = (status: number | undefined) =>
   status !== undefined && status >= 400 && status < 500 && status !== 409;
 
 const TransferResponse = Schema.Struct({
