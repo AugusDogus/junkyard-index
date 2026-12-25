@@ -10,10 +10,11 @@ import {
 import { VinplusRequestHeaders } from "./vinplus-request-headers";
 import { VINPLUS_API } from "./vinplus-configuration";
 
-const BLOCKED_LEGACY_USER_AGENTS = [
+const BLOCKED_USER_AGENTS = [
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
   "Mozilla/5.0 (X11; Linux x86_64; rv:157.0) Gecko/20100101 Firefox/157.0",
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36",
 ] as const;
 
 function seededRng(seed: number): () => number {
@@ -36,7 +37,7 @@ describe("BrowserProfiles", () => {
       platforms.add(profile.platform);
 
       expect(BrowserProfiles.isValidUserAgent(profile.userAgent)).toBe(true);
-      for (const blocked of BLOCKED_LEGACY_USER_AGENTS) {
+      for (const blocked of BLOCKED_USER_AGENTS) {
         expect(profile.userAgent).not.toBe(blocked);
       }
       // No stale 2025 Chrome majors (134-140).

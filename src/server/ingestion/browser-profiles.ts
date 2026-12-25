@@ -61,6 +61,11 @@ const ACCEPT_LANGUAGES = [
 ] as const;
 
 const CHROMIUM_MAJORS = [144, 145, 146] as const;
+/** Chrome 145 on Windows is left out: some Cloudflare rules refuse exactly that
+ * identity. On December 25, 2026, R. Stroud's, Ace St. Paul and Northwest
+ * answered it with HTTP 403 in 12 of 15 tries and Chrome 146 with HTTP 200 in
+ * 15 of 15, through the same proxy. */
+const WINDOWS_CHROME_MAJORS = [144, 146] as const;
 const FIREFOX_MAJORS = [144, 145, 146] as const;
 const SAFARI_VERSIONS = ["18.4", "18.5", "26.0"] as const;
 
@@ -107,7 +112,7 @@ const PROFILE_TEMPLATES: readonly [ProfileTemplate, ...ProfileTemplate[]] = [
   {
     weight: 38,
     build: (pickIndex, acceptLanguage) => {
-      const major = pickFrom(CHROMIUM_MAJORS, pickIndex);
+      const major = pickFrom(WINDOWS_CHROME_MAJORS, pickIndex);
       return {
         family: "chrome",
         platform: "Windows",
@@ -282,7 +287,8 @@ function documentHeaders(
     profile.family === "chrome" || profile.family === "edge"
       ? "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8"
       : "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
-  const fetchSite = options.fetchSite ?? (options.referer ? "same-origin" : "none");
+  const fetchSite =
+    options.fetchSite ?? (options.referer ? "same-origin" : "none");
   return {
     "User-Agent": profile.userAgent,
     Accept: accept,
