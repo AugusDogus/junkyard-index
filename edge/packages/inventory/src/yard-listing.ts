@@ -73,16 +73,42 @@ function vehicle(row: typeof YardListingRow.Type) {
   };
 }
 
-function newestFirst(a: ReturnType<typeof vehicle>, b: ReturnType<typeof vehicle>) {
+type Arrival = { readonly vin: string; readonly addedAt: number };
+
+function newestFirst(a: Arrival, b: Arrival) {
   return b.addedAt - a.addedAt || (a.vin < b.vin ? -1 : a.vin > b.vin ? 1 : 0);
 }
 
-function matches(row: ReturnType<typeof vehicle>, scope: YardListingScope) {
+// A yard repeats a few dozen makes across thousands of cars. Name each spelling once.
+function makeNames() {
+  const known = new Map<string, { name: string; key: ReturnType<typeof VehicleName.makeKey> }>();
+
+  return (spelling: string) => {
+    let make = known.get(spelling);
+
+    if (!make) {
+      const name = VehicleName.makeName(spelling);
+      make = { name, key: VehicleName.makeKey(name) };
+      known.set(spelling, make);
+    }
+
+    return make;
+  };
+}
+
+function matches(
+  row: typeof YardListingRow.Type,
+  make: ReturnType<ReturnType<typeof makeNames>>,
+  scope: YardListingScope,
+) {
   if (scope.kind === "yard") return true;
 
-  if (VehicleName.makeKey(row.make) !== scope.makeKey) return false;
+  if (make.key !== scope.makeKey) return false;
 
-  return scope.kind === "make" || VehicleName.modelKey(row.make, row.model) === scope.modelKey;
+  return (
+    scope.kind === "make" ||
+    VehicleName.modelKey(make.name, VehicleName.modelName(row.make, row.model)) === scope.modelKey
+  );
 }
 
 function page(
@@ -90,28 +116,31 @@ function page(
   scope: YardListingScope,
   number: number,
 ) {
-  const vehicles = rows
-    .flatMap((row) => {
-      if (row.missing_since_at !== null) return [];
-      const value = vehicle(row);
+  const makeOf = makeNames();
 
-      return matches(value, scope) ? [value] : [];
-    })
+  // Only the cars on this page need their display fields.
+  const listed = rows
+    .flatMap((row) =>
+      row.missing_since_at === null && matches(row, makeOf(row.make), scope)
+        ? [{ row, vin: row.vin, addedAt: arrival(row).addedAt }]
+        : [],
+    )
     .sort(newestFirst);
 
-  const pageCount = scope.kind === "model" ? 1 : Math.max(1, Math.ceil(vehicles.length / pageSize));
+  const pageCount = scope.kind === "model" ? 1 : Math.max(1, Math.ceil(listed.length / pageSize));
 
   if (!Number.isSafeInteger(number) || number < 1 || number > pageCount) return null;
 
-  if (scope.kind !== "yard" && vehicles.length === 0) return null;
+  if (scope.kind !== "yard" && listed.length === 0) return null;
   const firstIndex = (number - 1) * pageSize;
+  const shown = scope.kind === "model" ? listed : listed.slice(firstIndex, firstIndex + pageSize);
 
   return {
     page: number,
     pageCount,
     firstIndex,
-    total: vehicles.length,
-    vehicles: scope.kind === "model" ? vehicles : vehicles.slice(firstIndex, firstIndex + pageSize),
+    total: listed.length,
+    vehicles: shown.map(({ row }) => vehicle(row)),
   };
 }
 
@@ -121,6 +150,7 @@ function display(
   now: number,
   catalog: readonly { key: string; slug: string }[],
 ) {
+  const makeOf = makeNames();
   const groups = new Map<string, Map<string, number>>();
 
   let total = 0,
@@ -130,23 +160,20 @@ function display(
   for (const row of rows) {
     if (row.missing_since_at !== null) continue;
     total++;
-    const entry = vehicle(row);
-    const key = VehicleName.makeKey(entry.make);
+    const make = makeOf(row.make);
 
-    if (key) {
-      const spellings = groups.get(key) ?? new Map<string, number>();
-      spellings.set(entry.make, (spellings.get(entry.make) ?? 0) + 1);
-      groups.set(key, spellings);
+    if (make.key) {
+      const spellings = groups.get(make.key) ?? new Map<string, number>();
+      spellings.set(make.name, (spellings.get(make.name) ?? 0) + 1);
+      groups.set(make.key, spellings);
     }
 
-    if (
-      entry.addedBy !== "first-seen" &&
-      entry.addedAt >= now - 7 * 86400000 &&
-      entry.addedAt <= now
-    ) {
+    const { addedBy, addedAt } = arrival(row);
+
+    if (addedBy !== "first-seen" && addedAt >= now - 7 * 86400000 && addedAt <= now) {
       newAtYard++;
 
-      if (matches(entry, scope)) newInScope++;
+      if (matches(row, make, scope)) newInScope++;
     }
   }
 
