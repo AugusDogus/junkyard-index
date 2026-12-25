@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import {
   getAdvancedSearchQueryFields,
   buildAdvancedSearchFilters,
-  buildAdvancedSearchQuery,
   buildAdvancedSearchTokens,
   hasAdvancedSearchSyntax,
   parseAdvancedSearchQuery,
@@ -10,15 +9,16 @@ import {
 
 describe("advanced search query", () => {
   test("restores guided fields when reopening a saved Boolean query", () => {
-    const fields = {
+    expect(
+      getAdvancedSearchQueryFields(
+        'pickup truck "crew cab" (Ford OR Chevrolet OR Ram) !diesel !damaged',
+      ),
+    ).toEqual({
       allWords: "pickup truck",
       exactPhrase: "crew cab",
       anyWords: "Ford, Chevrolet, Ram",
       excludedWords: "diesel, damaged",
-    };
-    expect(
-      getAdvancedSearchQueryFields(buildAdvancedSearchQuery(fields)),
-    ).toEqual(fields);
+    });
   });
 
   test("keeps queries the guided fields cannot express in syntax mode", () => {
@@ -39,19 +39,6 @@ describe("advanced search query", () => {
       "volvo wagon",
     );
     expect(getAdvancedSearchQueryFields("")?.allWords).toBe("");
-  });
-
-  test("builds the readable power-user syntax from form fields", () => {
-    expect(
-      buildAdvancedSearchQuery({
-        allWords: "  pickup   truck ",
-        exactPhrase: '"crew cab"',
-        anyWords: "Ford, Chevrolet, Ram",
-        excludedWords: "diesel damaged",
-      }),
-    ).toBe(
-      'pickup truck "crew cab" (Ford OR Chevrolet OR Ram) !diesel !damaged',
-    );
   });
 
   test("translates OR, exact phrases, and exclusions for Algolia", () => {
