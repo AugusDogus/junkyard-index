@@ -57,19 +57,6 @@ none. The qualification result and reason control interpretation. Unknown
 cities and websites stay blank instead of being invented. Existing-provider
 rows receive no new credit.
 
-[Business evidence](provider-sweep-sc-nv-nh-nj-id-evidence/business-evidence.json)
-links every row to source descriptions, aliases, original listing IDs and
-capture labels. The compressed request ledger records URL, final URL, status,
-redirect hops, timings, byte counts and SHA-256 for the paced HTTP captures.
-It excludes search-service calls and browser-generated subresource traffic.
-The adjacent summary supplies exact counts for that ledger. Selected native
-near-miss captures and discovery inputs are retained compressed alongside it.
-Full crawl captures and working scripts remain under
-`.scratchpad/provider-sweep/`, not `/tmp`. Prior evidence is recoverable under
-the discovering worktree's `investigate-nov15` and `nov14-provider-goal`
-research folders. Those prior archives are not falsely presented as fresh
-November 17 fetches.
-
 Live HTTP requests use a normal browser User-Agent and are serial and paced.
 The follow-up helper uses a 3.2-second completion gap and two-second redirect
 gaps. URG reads hold
