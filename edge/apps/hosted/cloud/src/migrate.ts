@@ -3,6 +3,7 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { PgClient, PgMigrator } from "@effect/sql-pg";
 import { indexGuestPhraseFields } from "@junkyard-index/search/phrase-index";
+import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { Config, Effect } from "effect";
 import { createAcceptedCensusBaseline } from "./migrations/accepted-census-baseline.ts";
 import { addMakeCatalog, addMakeBoard, createCarCatalog } from "./migrations/car-catalog.ts";
@@ -149,6 +150,7 @@ const migrate = PgMigrator.run({
     "63_ewepullet_census_baseline": seedEwepulletCensusBaseline,
     "64_luckyselfserve_census_baseline": seedLuckyselfserveCensusBaseline,
     "65_lomoca_census_baseline": seedLomocaCensusBaseline,
+    "66_yard_points": createYardPoints,
   }),
 });
 

@@ -1,4 +1,5 @@
 import { PgliteClient } from "@effect/sql-pglite";
+import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -40,6 +41,7 @@ const setupDatabase = Effect.gen(function* () {
   yield* indexSearchGeoPoint;
   yield* addVehicleSpecFilters;
   yield* createDefaultCountReceipt;
+  yield* createYardPoints;
   yield* createSearchVisibility;
   yield* createSourceCensus;
 
