@@ -105,6 +105,11 @@ export function credentialOptions(services: CredentialServices) {
               throw new APIError("BAD_REQUEST", {
                 message: "Terms acceptance records cannot be changed.",
               });
+
+            // A Discord sign-in refreshes the name and avatar. A linked Discord account may use
+            // another email, which must not replace the one used for password sign-in and alerts.
+            if (Predicate.hasProperty(user, "email"))
+              return { data: { ...user, email: undefined, emailVerified: undefined } };
           },
         },
       },
