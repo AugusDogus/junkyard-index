@@ -4,4 +4,5 @@ export {
   heavyTruckPartsDocument as dutchersDocument,
   heavyTruckPartsDivs as dutchersDivs,
   heavyTruckPartsAnchors as dutchersAnchors,
+  heavyTruckPartsHtmlDiagnostics as dutchersHtmlDiagnostics,
 } from "./heavytruckparts-html";
