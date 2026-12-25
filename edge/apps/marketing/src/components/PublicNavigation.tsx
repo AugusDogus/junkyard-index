@@ -388,26 +388,19 @@ export function PublicHeader({
 
 /**
  * The footer's link to the status page. It renders the neutral "System
- * status" and fills in the live state after load (`data-status`), so cached
+ * status" and fills in the live state near the screen (`data-status`), so cached
  * pages never show a stale outage: hydrated, from its own effect; on static
  * Astro pages, from PublicFooter.astro's script.
  */
 function StatusChip() {
   const [status, setStatus] = useState<SiteStatus>("unknown");
+  const chip = useRef<HTMLAnchorElement>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    void SiteStatus.load(AbortSignal.timeout(3000)).then((next) => {
-      if (!cancelled) setStatus(next);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  useEffect(() => (chip.current ? SiteStatus.whenNear(chip.current, setStatus) : undefined), []);
 
   return (
     <a
+      ref={chip}
       data-status-chip=""
       data-status={status}
       href={statusPageUrl}
