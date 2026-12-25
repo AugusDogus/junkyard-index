@@ -64,7 +64,7 @@ import { AuthDialog } from "../auth/auth-dialog.tsx";
 import "./bounties.css";
 import { OfferForm } from "./offer-form.tsx";
 import { formatPullerPayout } from "./puller-payout.ts";
-import { parseDollarsToCents, Submission } from "./submission.ts";
+import { parseDollarsToCents, BountySubmission } from "./submission.ts";
 
 interface Prefill {
   readonly openNew: boolean;
@@ -1839,11 +1839,11 @@ function BountyCard({
 /** Why someone is asked to sign in, and so what happens right after. */
 type SignInReason =
   | { readonly next: "open_offer"; readonly bountyId: string }
-  | { readonly next: "send_form"; readonly submission: Submission };
+  | { readonly next: "send_form"; readonly submission: BountySubmission };
 
 type SendingForm =
-  | { readonly state: "sending"; readonly submission: Submission }
-  | { readonly state: "refused"; readonly submission: Submission; readonly error: string };
+  | { readonly state: "sending"; readonly submission: BountySubmission }
+  | { readonly state: "refused"; readonly submission: BountySubmission; readonly error: string };
 
 /** A form opened by its link was sent, so a reload must not open it again. */
 function forgetFormLink() {
@@ -2101,11 +2101,11 @@ export function BountyBoardPage({
 
   const profilePrefill = { yard: prefill.yard, city: prefill.city, state: prefill.state };
 
-  const refuse = (submission: Submission, error: string) =>
+  const refuse = (submission: BountySubmission, error: string) =>
     setSending({ state: "refused", submission, error });
 
   /** Sends a form that was already taken from storage, so it can only be sent once. */
-  const send = async (submission: Submission, cameAsGuest: boolean) => {
+  const send = async (submission: BountySubmission, cameAsGuest: boolean) => {
     setSending({ state: "sending", submission });
 
     if (cameAsGuest) {
@@ -2127,10 +2127,10 @@ export function BountyBoardPage({
         );
     }
 
-    Submission.sending(submission);
-    const res = await sendBountyCommand(Submission.command(submission));
+    BountySubmission.sending(submission);
+    const res = await sendBountyCommand(BountySubmission.command(submission));
 
-    if (res.ok || res.answered) Submission.answered();
+    if (res.ok || res.answered) BountySubmission.answered();
 
     if (!res.ok) return refuse(submission, res.error);
 
@@ -2160,18 +2160,18 @@ export function BountyBoardPage({
     setSending(null);
   };
 
-  const submitForm = (form: Submission["form"]) => {
+  const submitForm = (form: BountySubmission["form"]) => {
     if (sending?.state === "sending") return;
 
-    const submission = Submission.hold(form);
+    const submission = BountySubmission.hold(form);
     setSending(null);
 
     if (signedIn) void takeAndSend(submission, false);
     else setSignInFor({ next: "send_form", submission });
   };
 
-  const takeAndSend = async (submission: Submission, cameAsGuest: boolean) => {
-    if (await Submission.take(submission)) return send(submission, cameAsGuest);
+  const takeAndSend = async (submission: BountySubmission, cameAsGuest: boolean) => {
+    if (await BountySubmission.take(submission)) return send(submission, cameAsGuest);
 
     setBanner("This was already sent from another tab.");
     await reload();
@@ -2217,7 +2217,7 @@ export function BountyBoardPage({
     if (resumedRef.current) return;
 
     resumedRef.current = true;
-    void Submission.takeReturning().then((returned) => {
+    void BountySubmission.takeReturning().then((returned) => {
       if (!returned) return;
 
       const { submission, expired } = returned;
@@ -2253,10 +2253,10 @@ export function BountyBoardPage({
       }
       onSignedIn={() => afterSignIn(signInFor)}
       onLeave={() => {
-        if (signInFor.next === "send_form") Submission.leave(signInFor.submission);
+        if (signInFor.next === "send_form") BountySubmission.leave(signInFor.submission);
       }}
       onCancel={() => {
-        if (signInFor.next === "send_form") Submission.discard(signInFor.submission);
+        if (signInFor.next === "send_form") BountySubmission.discard(signInFor.submission);
         setSignInFor(null);
       }}
     />

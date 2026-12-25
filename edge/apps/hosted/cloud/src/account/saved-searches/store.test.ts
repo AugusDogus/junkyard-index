@@ -8,6 +8,7 @@ import { createAlertPreferences } from "../../migrations/alert-preferences.ts";
 import {
   listSavedSearches,
   mutateSavedSearch,
+  saveSearchOnce,
   SavedSearchProblem,
   savedSearchDiscordReady,
 } from "./store.ts";
@@ -350,4 +351,81 @@ test("an intent update failure rolls back the search edit, versions, and cursors
       }),
     );
   }
+});
+
+const once = (tier: Tier, requestId: string, over = {}, user = "a") =>
+  db.runPromise(
+    saveSearchOnce(
+      user,
+      tier,
+      {
+        action: "save_once",
+        requestId,
+        name: "Find a Honda",
+        query: "civic",
+        filters: { makes: ["HONDA"], sortBy: "newest" },
+        ...over,
+      },
+      current,
+    ),
+  );
+
+test("saving once keeps one copy, whoever asks again, and never turns on alerts", async () => {
+  const first = crypto.randomUUID();
+  expect(await once("full", first)).toEqual({
+    outcome: "saved",
+    id: first,
+    name: "Find a Honda",
+    tier: "full",
+  });
+  // The same request again, after an answer that never arrived.
+  expect(await once("full", first)).toEqual({
+    outcome: "saved",
+    id: first,
+    name: "Find a Honda",
+    tier: "full",
+  });
+
+  // The same search from another tab, under another name, order and sort.
+  expect(
+    await once("full", crypto.randomUUID(), {
+      name: "Another name",
+      query: " civic ",
+      filters: { makes: ["HONDA", "HONDA"], sortBy: "distance" },
+    }),
+  ).toEqual({ outcome: "already_saved", id: first, name: "Find a Honda", tier: "full" });
+
+  const rows = await db.runPromise(listSavedSearches("a"));
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ emailAlertsEnabled: false, discordAlertsEnabled: false });
+
+  const other = crypto.randomUUID();
+  expect(await once("full", other, { query: "accord" })).toMatchObject({ outcome: "saved" });
+});
+
+test("a free account's one search is neither replaced nor doubled", async () => {
+  const ids = [crypto.randomUUID(), crypto.randomUUID()];
+
+  const both = await Promise.all([
+    once("free", ids[0] ?? ""),
+    once("free", ids[1] ?? "", { query: "accord" }),
+  ]);
+
+  expect(both.map(({ outcome }) => outcome).toSorted()).toEqual(["limit", "saved"]);
+  expect(await db.runPromise(listSavedSearches("a"))).toHaveLength(1);
+});
+
+test("the same search is recognised before the free limit is", async () => {
+  const id = crypto.randomUUID();
+  await once("free", id);
+  expect(await once("free", crypto.randomUUID())).toMatchObject({ outcome: "already_saved", id });
+});
+
+test("an unconfirmed plan or someone else's request id saves nothing", async () => {
+  await expect(once("unconfirmed", crypto.randomUUID())).rejects.toMatchObject({ status: 503 });
+
+  const taken = crypto.randomUUID();
+  await once("free", taken);
+  await expect(once("free", taken, {}, "b")).rejects.toMatchObject({ status: 409 });
+  expect(await db.runPromise(listSavedSearches("b"))).toEqual([]);
 });

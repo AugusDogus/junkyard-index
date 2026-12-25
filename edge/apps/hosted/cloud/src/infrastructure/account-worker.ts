@@ -5,6 +5,7 @@ import type {
 import type {
   NearbySavedSearchBounty,
   SavedSearchCommand,
+  SaveSearchOnce,
 } from "@junkyard-index/search/saved-search";
 import type { SavedListResult, SavedWriteResult } from "../account/saved-searches/service.ts";
 import type { AdminAction } from "../account/admin-contract.ts";
@@ -41,7 +42,7 @@ export type ViewerService = {
   ) => Effect.Effect<readonly NearbySavedSearchBounty[], RpcCallError>;
   readonly writeSavedSearch: (
     cookie: string,
-    command: SavedSearchCommand,
+    command: SavedSearchCommand | SaveSearchOnce,
   ) => Effect.Effect<SavedWriteResult, RpcCallError>;
   readonly billingOverview: (cookie: string) => Effect.Effect<BillingOverview | null, RpcCallError>;
   readonly fullTrialEligible: (cookie: string) => Effect.Effect<boolean | null, RpcCallError>;

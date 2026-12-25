@@ -1,7 +1,12 @@
 import { createIsomorphicFn } from "@tanstack/react-start";
 import { getRequestHeader } from "@tanstack/react-start/server";
 import { Effect, Option, Result, Schema } from "effect";
-import { SavedSearchState, type SavedSearchCommand } from "@junkyard-index/search/saved-search";
+import {
+  SaveOnceResult,
+  SavedSearchState,
+  type SavedSearchCommand,
+  type SaveSearchOnce,
+} from "@junkyard-index/search/saved-search";
 import { useEffect, useRef, useState } from "react";
 
 const endpoint = "/api/dashboard/saved-searches";
@@ -91,6 +96,25 @@ function request(init: RequestInit) {
 
     return body;
   });
+}
+
+export function saveSearchOnce(command: SaveSearchOnce) {
+  const write = request({
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(command),
+  }).pipe(
+    Effect.flatMap((body) =>
+      Schema.decodeUnknownEffect(SaveOnceResult)(body).pipe(
+        // The search may have been saved, so this counts as no answer.
+        Effect.mapError((): Failure => ({ status: 0, message: "The answer was not readable." })),
+      ),
+    ),
+  );
+
+  invalidateSavedSearchesCache();
+
+  return Effect.runPromise(Effect.result(write));
 }
 
 export async function fetchSavedSearchesClient(force = false): Promise<SavedSearchLoad> {

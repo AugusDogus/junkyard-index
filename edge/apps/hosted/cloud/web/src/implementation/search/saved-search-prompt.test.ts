@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { buildPostSaveNotice, resolveFirstSavePrompt } from "./saved-search-prompt.ts";
+import {
+  buildPostSaveNotice,
+  buildSaveOutcomeNotice,
+  resolveFirstSavePrompt,
+} from "./saved-search-prompt.ts";
 
 const baseInput = {
   viewer: "free" as const,
@@ -153,5 +157,42 @@ describe("buildPostSaveNotice", () => {
       editHref: "/settings/searches",
       editLabel: "Manage saved searches",
     });
+  });
+});
+
+describe("buildSaveOutcomeNotice", () => {
+  test("says where a saved search is and how to rename it, and mentions alerts quietly", () => {
+    const free = buildSaveOutcomeNotice({
+      outcome: "saved",
+      id: "s1",
+      name: "Civic",
+      tier: "free",
+    });
+
+    expect(free.heading).toBe('Saved "Civic"');
+    expect(free.description).toContain("rename");
+    expect(free.description).toContain("alerts come with Full");
+    expect(free.link).toEqual({ href: "/saved-searches/s1/edit", label: "Rename" });
+
+    const full = buildSaveOutcomeNotice({
+      outcome: "saved",
+      id: "s1",
+      name: "Civic",
+      tier: "full",
+    });
+
+    expect(full.description).toContain("Alerts are off");
+    expect(full.link?.href).toBe("/saved-searches/s1/edit?focus=alerts");
+  });
+
+  test("says when nothing was saved, and offers another try only when that helps", () => {
+    expect(
+      buildSaveOutcomeNotice({ outcome: "already_saved", id: "s1", name: "Civic", tier: "free" })
+        .description,
+    ).toContain("Nothing was added");
+    expect(buildSaveOutcomeNotice({ outcome: "limit" }).link).not.toBeNull();
+    expect(
+      buildSaveOutcomeNotice({ outcome: "failed", status: 503, message: "Later." }),
+    ).toMatchObject({ description: "Later.", link: null });
   });
 });

@@ -31,6 +31,7 @@ import {
   type AuthMode,
 } from "../auth/auth-step.tsx";
 import type { BuyerPage } from "./guest-page.ts";
+import { isPlainClick } from "./plain-click.ts";
 
 export type UpgradeTrigger =
   | { readonly kind: "locked_filter"; readonly facet: string }
@@ -159,11 +160,14 @@ export function UpgradeModal({
   trigger,
   viewer,
   returnTo,
+  onSaveFree,
   onClose,
 }: {
   readonly trigger: UpgradeTrigger | null;
   readonly viewer: BuyerPage["viewer"] | undefined;
   readonly returnTo?: string | null | undefined;
+  /** Saves the search with a free account instead of upgrading. */
+  readonly onSaveFree: () => void;
   readonly onClose: () => void;
 }) {
   const open = trigger !== null;
@@ -616,6 +620,12 @@ export function UpgradeModal({
                           : "/search?saveSearch=1",
                       )
                     }
+                    onClick={(event) => {
+                      if (!isPlainClick(event)) return;
+
+                      event.preventDefault();
+                      onSaveFree();
+                    }}
                     className="hover:text-foreground underline underline-offset-4"
                   >
                     Or save 1 search free (no alerts)

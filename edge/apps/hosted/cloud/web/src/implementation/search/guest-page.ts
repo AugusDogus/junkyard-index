@@ -41,6 +41,14 @@ const seededPages = new Map<string, { readonly page: BuyerPage; readonly at: num
 // The search page seeds its results again on every render, which must not renew them.
 const arrivedAt = new WeakMap<BuyerPage, number>();
 
+// Results from before signing in on this page do not fit the new access.
+let accessSince = 0;
+
+export function forgetGuestPages(): void {
+  seededPages.clear();
+  accessSince = Date.now();
+}
+
 const isBrowser = () => "document" in globalThis;
 
 export function seedGuestPage(queryString: string, page: BuyerPage): void {
@@ -49,7 +57,7 @@ export function seedGuestPage(queryString: string, page: BuyerPage): void {
   const at = arrivedAt.get(page) ?? Date.now();
   arrivedAt.set(page, at);
 
-  if ((seededPages.get(queryString)?.at ?? 0) > at) return;
+  if (at < accessSince || (seededPages.get(queryString)?.at ?? 0) > at) return;
 
   const [oldest] = seededPages.entries();
 
