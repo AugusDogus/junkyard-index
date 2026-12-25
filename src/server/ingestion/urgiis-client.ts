@@ -54,6 +54,8 @@ export type UrgiisError = {
    * tenant has no verification cookie to bypass it. Not retried: the same
    * copy would be served again, spending shared host turns. */
   | { kind: "cached" }
+  /** The site answered HTTP 404 or 410: it has no such page. */
+  | { kind: "missing" }
   | { kind: "blocked"; status: 403 | 429; retryAfterMs: number }
 );
 export const urgiisError = (
@@ -333,11 +335,14 @@ export function readUrgiisPage(
                 },
                 catch: (cause) => urgiisError("cancel response " + url, cause),
               });
-              return yield* Effect.fail(
-                urgiisError(
-                  "request/body " + url,
-                  `Expected complete HTTP200 text/html; received HTTP${response.status} with content-type ${contentType ?? "absent"} (cf-cache-status ${response.headers.get("cf-cache-status") ?? "absent"})`,
-                ),
+              const failure = urgiisError(
+                "request/body " + url,
+                `Expected complete HTTP200 text/html; received HTTP${response.status} with content-type ${contentType ?? "absent"} (cf-cache-status ${response.headers.get("cf-cache-status") ?? "absent"})`,
+              );
+              return yield* Effect.fail<UrgiisError>(
+                response.status === 404 || response.status === 410
+                  ? { ...failure, kind: "missing" }
+                  : failure,
               );
             }
             if (untypedCopy) {

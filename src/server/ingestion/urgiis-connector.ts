@@ -828,6 +828,49 @@ export function crawlUrgiisTenants<E, R>(
               bytes,
             );
           const opening = cursor.phase === "opening" ? cursor : undefined;
+          // A car whose own page is gone only loses its seller evidence, so it
+          // is left out like any car without one and read again next run. Many
+          // such cars still fail the tenant's rejection limit. Lentini's 3,381
+          // cars were blocked by one new arrival's 404 on December 25, 2026.
+          if (
+            opening &&
+            task.kind === "detail" &&
+            error.kind === "missing" &&
+            attempt >= URGIIS_PAGE_ATTEMPTS
+          ) {
+            // Zero bytes would mark this as evidence carried from an earlier run.
+            const read = Math.max(1, bytes);
+            const entries: UrgiisEntry[] = [
+              ...opening.entries,
+              {
+                url: task.url,
+                bytes: read,
+                kind: "detail",
+                seller: null,
+                readAt: failedAt,
+              },
+            ];
+            cursor = yield* boundary("missing car page checkpoint", () =>
+              UrgiisCursor.checkpoint(
+                {
+                  ...opening,
+                  entries,
+                  asOf: failedAt,
+                  requests: opening.requests + 1,
+                  bytes: opening.bytes + read,
+                  failedReads: undefined,
+                  phase: phaseOf(entries),
+                },
+                tenants,
+              ),
+            );
+            unsealed = false;
+            result.pagesProcessed++;
+            result.warnings.push(
+              `${tenant.code}: ${task.url} was missing in ${attempt} separate chunks, so this car is left out. ${error.message}`,
+            );
+            return;
+          }
           const deferred =
             opening &&
             urgiisDefer(task, opening.entries, previousTenant, failedAt, carry);
