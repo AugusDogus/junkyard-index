@@ -96,7 +96,8 @@
     .guest-upgrade a,
     .guest-inline-alert a,
     .guest-locked-notice a,
-    .guest-empty-actions a
+    .guest-empty-actions a,
+    .guest-subscription-notice a
   ):hover:not(:disabled),
 .guest-location-dialog :is(button, a:not(.guest-link)):hover:not(:disabled) {
   background-color: var(--muted);

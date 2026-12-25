@@ -10,7 +10,9 @@ import {
 import { alertVinGroups } from "@junkyard-index/search/vin-pattern";
 import { SearchUrl } from "@junkyard-index/search/url";
 import { LoaderCircle } from "lucide-react";
+import { AuthPage } from "../../contracts/auth-page.ts";
 import { AdvancedSearch } from "../search/advanced-search.tsx";
+import type { SavedSearchReceipt } from "../search/saved-search-prompt.ts";
 import type { Candidate, SavedSearchClient } from "./client.ts";
 
 function Modal({
@@ -96,11 +98,27 @@ export function suggestSavedSearchName(search: SearchUrl): string {
     : combined.slice(0, MAX_SUGGESTED_NAME_LENGTH).trim();
 }
 
+export function savedSearchAlertSubscribeHref(input: {
+  readonly rowId?: string | undefined;
+  readonly search: SearchUrl;
+}): string {
+  const returnTo = input.rowId
+    ? `/saved-searches/${input.rowId}/edit?focus=alerts`
+    : SearchUrl.format("/search", input.search);
+
+  return AuthPage.subscribeHref({
+    tier: "full",
+    interval: "annual",
+    returnTo,
+  });
+}
+
 export function SavedEditor({
   mode,
   model,
   client,
   close,
+  onCreated,
   focusAlerts = false,
   source = "search_toolbar",
 }: {
@@ -108,6 +126,7 @@ export function SavedEditor({
   model: Candidate;
   client: SavedSearchClient;
   close(): void;
+  onCreated?: (receipt: SavedSearchReceipt) => void;
   focusAlerts?: boolean;
   source?: "search_toolbar" | "checkout_return" | "inline_prompt" | "direct_url";
 }) {
@@ -256,6 +275,14 @@ export function SavedEditor({
               discord_alerts_enabled: Boolean(command.discordAlertsEnabled),
             },
           });
+
+          onCreated?.({
+            id: savedId,
+            name: command.name,
+            tier: model.tier,
+            emailAlertsEnabled: Boolean(command.emailAlertsEnabled),
+            discordAlertsEnabled: Boolean(command.discordAlertsEnabled),
+          });
         }
       }
 
@@ -283,6 +310,8 @@ export function SavedEditor({
     ]
       .filter(Boolean)
       .join(", ") || "All vehicles";
+
+  const subscribeAlertsHref = savedSearchAlertSubscribeHref({ rowId: row?.id, search });
 
   const content = (
     <>
@@ -333,7 +362,7 @@ export function SavedEditor({
               {freeAtLimit ? "Manage saved searches" : "Compare plans"}
             </a>
             <a
-              href="/subscribe?tier=full&interval=annual"
+              href={subscribeAlertsHref}
               className="saved-btn-primary"
               data-pricing-source="search_upgrade"
               data-pricing-location="upgrade_card"
@@ -414,18 +443,7 @@ export function SavedEditor({
                   )}
                 </>
               )}
-              {!full && (
-                <a
-                  href={
-                    row
-                      ? "/subscribe?tier=full&interval=annual&returnTo=" +
-                        encodeURIComponent(`/saved-searches/${row.id}/edit?focus=alerts`)
-                      : "/subscribe?tier=full&interval=annual"
-                  }
-                >
-                  Turn on alerts
-                </a>
-              )}
+              {!full && <a href={subscribeAlertsHref}>Turn on alerts</a>}
             </fieldset>
           </fieldset>
           {(criteriaError || client.error) && <p role="alert">{criteriaError || client.error}</p>}
