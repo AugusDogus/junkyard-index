@@ -17,7 +17,7 @@ import type {
   CensusYard,
 } from "../publication/contracts.ts";
 import { type ChunkRequest, IngestionDay, type SourceRunOutcome } from "./contracts.ts";
-import type { HandoffSnapshot, ProgressCheckpoint } from "./handoff-store.ts";
+import type { HandoffSnapshot, ProgressCheckpoint, TerminalCursorRecord } from "./handoff-store.ts";
 import { createRunDiagnosticCollector, type RunDiagnostics } from "./run-diagnostics.ts";
 import { activePauseSources, readPausedSources } from "../source-pause.ts";
 import type { ChunkRunner } from "./container-client.ts";
@@ -186,6 +186,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly resumeDays?: number;
   readonly loadPreviousCursor?: () => Effect.Effect<unknown>;
   readonly onPublished?: (snapshot: HandoffSnapshot) => Effect.Effect<void>;
+  /** Called after every accepted publish that has a cursor, deferred ones included. */
+  readonly onTerminalCursor?: (record: TerminalCursorRecord) => Effect.Effect<void>;
   readonly onDiagnostics?: (diagnostics: RunDiagnostics) => Effect.Effect<void, unknown>;
   readonly onProviderStatus?: (state: ProviderReportState) => Effect.Effect<void>;
   readonly onTerminalFailure?: (failure: TerminalSourceFailure) => Effect.Effect<void>;
@@ -343,6 +345,22 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       return { source, day, runId, status, error } satisfies SourceRunOutcome;
     });
 
+    const saveTerminalCursor = (
+      publishedRunId: string,
+      publishedAt: number,
+      cursor: TerminalCursorRecord["terminalCursor"],
+    ) =>
+      params.onTerminalCursor && cursor !== undefined
+        ? params.onTerminalCursor({
+            version: 1,
+            source,
+            day,
+            runId: publishedRunId,
+            publishedAt,
+            terminalCursor: cursor,
+          })
+        : Effect.void;
+
     const yardsByCode = new Map<string, CensusYard>();
     const vehiclesByVin = new Map<string, CensusVehicle>();
     const observedByKey = new Map<string, { vin: string; locationCode: string }>();
@@ -373,6 +391,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       resumed.pendingPublish.day === day
     ) {
       const pendingPublish = resumed.pendingPublish;
+      const terminalCursor = resumed.cursor;
       collector = createRunDiagnosticCollector(resumed.diagnostics);
       resumed = null;
 
@@ -394,6 +413,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           }),
         );
       }
+
+      // Checkpoints from before the cursor was kept hold null.
+      if (terminalCursor !== null)
+        yield* saveTerminalCursor(pendingPublish.runId, completedAt, terminalCursor);
 
       if (progressStore) yield* progressStore.clear(day, source);
 
@@ -904,7 +927,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           version: 1 as const,
           source,
           day,
-          cursor: null,
+          // The next crawl continues from here once this census is published.
+          cursor: cursor ?? null,
           pendingPublish: identity,
           pagesProcessed: 0,
           raw: 0,
@@ -952,6 +976,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         }),
       );
     }
+
+    yield* saveTerminalCursor(runId, completedAt, cursor);
 
     if (progressStore) yield* progressStore.clear(day, source);
 

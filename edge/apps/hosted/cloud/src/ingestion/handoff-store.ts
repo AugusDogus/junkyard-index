@@ -109,7 +109,7 @@ const TerminalCursorRecord = Schema.Struct({
   terminalCursor: Schema.Unknown,
 });
 
-type TerminalCursorRecord = typeof TerminalCursorRecord.Type;
+export type TerminalCursorRecord = typeof TerminalCursorRecord.Type;
 
 const decodeTerminalCursorRecord = Schema.decodeUnknownOption(TerminalCursorRecord);
 
