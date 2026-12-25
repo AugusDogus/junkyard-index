@@ -14,7 +14,7 @@ import {
 } from "~/lib/ingestion-source";
 import { INVENTORY_HIDDEN_AFTER_DAYS } from "~/lib/inventory-staleness";
 import { ingestionSourceRun, vehicle, yardInventory } from "~/schema";
-import { parseSnapshotChunks } from "./durable-ingestion-repository";
+import { parseSnapshotChunks } from "./ingestion-snapshot-cleanup";
 import { SourcePublication } from "./source-publication";
 import {
   IngestionSnapshotStore,
