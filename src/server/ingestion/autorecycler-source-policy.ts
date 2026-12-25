@@ -72,7 +72,7 @@ const responseSchema = z.object({
   ),
 });
 
-export type AutorecyclerSourceDecision =
+type AutorecyclerSourceDecision =
   | "stale"
   | "independent"
   | "direct-provider"
