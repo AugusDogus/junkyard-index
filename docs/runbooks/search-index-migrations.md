@@ -13,21 +13,6 @@ it invokes configured cron routes.
 The production Vercel environment must also contain the Turso, Algolia, and
 other server variables used by ingestion and alert delivery.
 
-## Trigger.dev cutover
-
-Complete this cutover before merging the Vercel Workflow deployment:
-
-1. In the Trigger.dev production dashboard, pause the schedule for
-   `vehicle-ingestion-daily`.
-2. Confirm the schedule is inactive and no Trigger.dev ingestion run is active.
-3. Merge and deploy the Vercel Workflow version.
-4. Confirm only Vercel owns the 07:00 UTC ingestion schedule.
-
-Removing the Trigger.dev task from this repository does not deactivate its
-already deployed schedule. Never leave both schedulers enabled. The database
-run lock prevents most duplicate writes, but the retired task can still project
-to Algolia or deliver alerts after losing the lock.
-
 ## Normal deployment
 
 1. Merge the PR to `main`.
@@ -42,7 +27,7 @@ to Algolia or deliver alerts after losing the lock.
    records daily would exceed Algolia's indexing-operation limits.
 4. The migration configures Algolia, backfills one durable vehicle batch per
    Workflow step, validates exact VIN and Boolean token filters, then writes
-   search schema version `10` to the index settings. A retried batch safely
+   search schema version `12` to the index settings. A retried batch safely
    rewrites the same object IDs before advancing its VIN cursor.
 5. The production UI reads readiness on load. VIN patterns stay inactive until version
    `3`; Boolean OR queries stay inactive until version `4`. Each capability
@@ -99,16 +84,14 @@ curl --fail \
 ```
 
 Starting the route more than once is safe. A second active run deduplicates to
-the first, and a completed migration exits after reading schema version `10`.
+the first, and a completed migration exits after reading schema version `12`.
 
 ## Rollback
 
 Roll back the Vercel deployment normally. Running workflows remain pinned to the
 deployment version that started them. The added Algolia record attribute, facet,
 and version marker are backward compatible, so no destructive index rollback is
-needed. Do not delete or replace the production index during rollback. Do not
-reactivate the Trigger.dev schedule until the Vercel cron is inactive and any
-Vercel ingestion run has completed or failed.
+needed. Do not delete or replace the production index during rollback.
 
 ## Schema 8: chronological date sorts
 
