@@ -330,7 +330,7 @@ export const URGIIS_TENANTS = {
     arrivalsPath: "/latest-arrivals/",
     cookie: null,
     pacingMs: 8000,
-    requestTimeoutMs: 90000,
+    requestTimeoutMs: 120000,
     ownerClaims: ["R. Stroud", "6118 NC 96 HWY W", "YOUNGSVILLE, NC 27596"],
     minimumInventory: 1_093,
     photoCodes: ["nc62"],
