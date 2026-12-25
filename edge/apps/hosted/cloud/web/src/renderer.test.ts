@@ -783,3 +783,12 @@ test("free-tier /settings/searches empty state lets users create 1 free saved se
   expect(checkoutHtml).toContain("Create first search");
   expect(checkoutHtml).not.toContain("Open parts requests near your yards");
 });
+
+test("a page preloads its own code, not every route's", async () => {
+  const response = await render("/auth/sign-in", async () => new Response(null, { status: 404 }));
+
+  // Before loaders moved in with their pages, this was 31 files.
+  const preloads = (await response.text()).match(/rel="modulepreload"/gu) ?? [];
+  expect(preloads.length).toBeGreaterThan(0);
+  expect(preloads.length).toBeLessThan(20);
+});
