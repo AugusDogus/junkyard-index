@@ -176,11 +176,3 @@ export async function captureBristolDeliveries(
   }
   return { deliveries: reconcileBristolDeliveries(results, namespace), files };
 }
-
-export async function readBristolDeliveries(
-  steps: readonly BristolStep[],
-  token: string,
-  client: Pick<Client, "get" | "list"> = blob,
-) {
-  return (await captureBristolDeliveries(steps, token, client)).deliveries;
-}
