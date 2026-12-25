@@ -219,10 +219,11 @@ export function streamScottsInventoryWithRequestGate<E, R>(
     const assertRunFresh = (state: ScottsProgress) => {
       if (state.startedAt === undefined) return;
       const currentNow = now();
-      if (
-        currentNow < state.startedAt ||
-        currentNow - state.startedAt > SCOTTS_MAX_RUN_MS
-      )
+      if (state.startedAt - currentNow > 5 * 60_000)
+        throw new Error(
+          "Run start timestamp is more than 5 minutes in the future, so this checkpoint cannot be trusted; preserve prior inventory and start a fresh crawl",
+        );
+      if (currentNow - state.startedAt > SCOTTS_MAX_RUN_MS)
         throw new Error(
           "24-hour crawl limit exceeded, so this run's evidence is too old to publish; preserve prior inventory and start a fresh crawl",
         );

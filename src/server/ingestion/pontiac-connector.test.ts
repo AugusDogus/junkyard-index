@@ -718,6 +718,43 @@ test("Pontiac resumes yesterday's checkpoint across 00:00Z within 24h and reject
   expect(expired._tag).toBe("Left");
   expect(emittedOnExpired).toBe(false);
 
+  // Clock 6 minutes behind startedAt (>5m skew) fails closed without emitting.
+  let emittedOnFutureSkew = false;
+  const futureSkew = await Effect.runPromise(
+    Effect.either(
+      streamPontiacInventoryWithRequestGate(
+        {
+          startCursor: cursor,
+          maxPages: 16,
+          now: () => yesterdayMs - 6 * 60_000,
+          onBatch: () =>
+            Effect.sync(() => {
+              emittedOnFutureSkew = true;
+            }),
+        },
+        gate,
+      ),
+    ),
+  );
+  expect(futureSkew._tag).toBe("Left");
+  expect(emittedOnFutureSkew).toBe(false);
+
+  // Clock 1 minute behind startedAt (within 5m tolerance) is accepted as fresh.
+  const withinSkew = await Effect.runPromise(
+    Effect.either(
+      streamPontiacInventoryWithRequestGate(
+        {
+          startCursor: cursor,
+          maxPages: 1,
+          now: () => yesterdayMs - 60_000,
+          onBatch: () => Effect.void,
+        },
+        gate,
+      ),
+    ),
+  );
+  expect(withinSkew._tag).toBe("Right");
+
   // Within 24h across 00:00Z resumes cleanly and completes.
   const vehicles: PontiacCanonicalVehicle[] = [];
   let resumedCursor: PontiacCursor = cursor;

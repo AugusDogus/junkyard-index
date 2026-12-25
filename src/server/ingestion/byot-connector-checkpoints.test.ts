@@ -184,6 +184,42 @@ test("BYOT resumes yesterday's checkpoint across 00:00Z within its 18h bound and
   expect(expired._tag).toBe("Left");
   expect(emittedOnExpired).toBe(false);
 
+  // Clock 6 minutes behind startedAt (>5m skew) fails closed without emitting.
+  let emittedOnFutureSkew = false;
+  const futureSkew = await Effect.runPromise(
+    Effect.either(
+      streamByotInventory({
+        startCursor: ready,
+        now: yesterdayMs - 6 * 60_000,
+        readPage: () =>
+          Effect.fail(ByotResult.error("test", "Unexpected request")),
+        onBatch: () =>
+          Effect.sync(() => {
+            emittedOnFutureSkew = true;
+          }),
+      }),
+    ),
+  );
+  expect(futureSkew._tag).toBe("Left");
+  expect(emittedOnFutureSkew).toBe(false);
+
+  // Clock 1 minute behind startedAt (within 5m tolerance) is accepted as fresh.
+  const skewVehicles: CanonicalVehicle[] = [];
+  const withinSkew = await Effect.runPromise(
+    Effect.either(
+      streamByotInventory({
+        startCursor: ready,
+        now: yesterdayMs - 60_000,
+        readPage: () =>
+          Effect.fail(ByotResult.error("test", "Unexpected request")),
+        onBatch: (batch) =>
+          Effect.sync(() => skewVehicles.push(...batch)).pipe(Effect.asVoid),
+      }),
+    ),
+  );
+  expect(withinSkew._tag).toBe("Right");
+  expect(skewVehicles.length).toBeGreaterThan(0);
+
   // Across 00:00Z within 18h (<=24h) resumes without wiping progress and completes.
   const vehicles: CanonicalVehicle[] = [];
   const resumed = await Effect.runPromise(

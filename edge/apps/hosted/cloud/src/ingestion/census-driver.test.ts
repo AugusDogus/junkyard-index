@@ -4665,3 +4665,195 @@ test("discards a same-day carried-over checkpoint once crawlStartedAt exceeds 24
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
+
+test("allows up to 5 minutes of clock skew on crawlStartedAt but discards checkpoints more than 5 minutes in the future", async () => {
+  const today = "2026-12-25" as const;
+  const crawlStartMs = Date.parse("2026-12-25T04:10:00Z");
+  const withinSkewMs = crawlStartMs - 60_000;
+  const beyondSkewMs = crawlStartMs - 6 * 60_000;
+
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+
+      // 1. 1 minute behind crawlStartedAt (within 5m tolerance) => accepted as fresh and resumes checkpoint.
+      const scottsYard = makeYard("scotts", "scotts", "Scott's Used Parts");
+
+      yield* seedSourceCensusBaseline({
+        source: "scotts",
+        runId: "scotts-skew-ok-prior",
+        publishedAt: Date.parse("2026-12-20T06:00:00Z"),
+        accepted: 350,
+        sha256: "a".repeat(64),
+        yards: [{ code: scottsYard.code, accepted: 350 }],
+      });
+
+      const scottsVehicles = Array.from({ length: 350 }, (_, i) => ({
+        ...makeVehicle("scotts", scottsYard.code, i + 1, "2026-12-25T04:09:00Z"),
+        vin: `5SCOT000000${String(i + 1).padStart(6, "0")}`,
+      }));
+
+      const okCheckpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
+      const savedCursor = { source: "scotts", phase: "models", day: 20812 };
+
+      okCheckpoints.set(`${today}:scotts`, {
+        version: 1,
+        source: "scotts",
+        day: today,
+        crawlStartedAt: crawlStartMs,
+        cursor: savedCursor,
+        pagesProcessed: 10,
+        raw: 0,
+        processed: 0,
+        rejected: 0,
+        reportedDuplicates: 0,
+        yards: [],
+        vehicles: [],
+        observed: [],
+      });
+
+      const okStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => Effect.succeed(okCheckpoints.get(`${d}:${s}`) ?? null),
+        save: (cp) =>
+          Effect.sync(() => {
+            okCheckpoints.set(`${cp.day}:${cp.source}`, cp);
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            okCheckpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      const seenOkCursors: unknown[] = [];
+      const clockOk = spyOn(Date, "now").mockReturnValue(withinSkewMs);
+
+      try {
+        const outcome = yield* runSourceDailyIngestion({
+          source: "scotts",
+          day: today,
+          runId: "scotts-skew-1m-ok",
+          resumeDays: 1,
+          progressStore: okStore,
+          runner: {
+            runChunk: (req) => {
+              seenOkCursors.push(req.cursor);
+
+              return Effect.succeed({
+                source: "scotts",
+                status: "complete",
+                terminal: true,
+                cursor: { source: "scotts", phase: "complete" },
+                pagesProcessed: 2,
+                raw: scottsVehicles.length,
+                processed: scottsVehicles.length,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: scottsVehicles,
+                yards: [scottsYard],
+                observedVins: scottsVehicles.map((v) => ({
+                  vin: v.vin,
+                  locationCode: v.locationCode,
+                })),
+                errors: [],
+              });
+            },
+          },
+        });
+
+        expect(seenOkCursors).toEqual([savedCursor]);
+        expect(outcome).toMatchObject({ source: "scotts", status: "published", accepted: 350 });
+      } finally {
+        clockOk.mockRestore();
+      }
+
+      // 2. 6 minutes behind crawlStartedAt (>5m future skew) => discarded and cleanly restarted from cursor=undefined.
+      const pontiacYard = makeYard("pontiac", "pontiac", "Pontiac Yard");
+
+      yield* seedSourceCensusBaseline({
+        source: "pontiac",
+        runId: "pontiac-skew-bad-prior",
+        publishedAt: Date.parse("2026-12-20T06:00:00Z"),
+        accepted: 450,
+        sha256: "b".repeat(64),
+        yards: [{ code: pontiacYard.code, accepted: 450 }],
+      });
+
+      const pontiacVehicles = Array.from({ length: 450 }, (_, i) => ({
+        ...makeVehicle("pontiac", pontiacYard.code, i + 1, "2026-12-25T04:04:00Z"),
+        vin: `5PONT000000${String(i + 1).padStart(6, "0")}`,
+      }));
+
+      const badCheckpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
+
+      badCheckpoints.set(`${today}:pontiac`, {
+        version: 1,
+        source: "pontiac",
+        day: today,
+        crawlStartedAt: crawlStartMs,
+        cursor: { source: "pontiac", phase: "models" },
+        pagesProcessed: 10,
+        raw: 0,
+        processed: 0,
+        rejected: 0,
+        reportedDuplicates: 0,
+        yards: [],
+        vehicles: [],
+        observed: [],
+      });
+
+      const badStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => Effect.succeed(badCheckpoints.get(`${d}:${s}`) ?? null),
+        save: (cp) =>
+          Effect.sync(() => {
+            badCheckpoints.set(`${cp.day}:${cp.source}`, cp);
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            badCheckpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      const seenBadCursors: unknown[] = [];
+      const clockBad = spyOn(Date, "now").mockReturnValue(beyondSkewMs);
+
+      try {
+        const outcome = yield* runSourceDailyIngestion({
+          source: "pontiac",
+          day: today,
+          runId: "pontiac-skew-6m-restart",
+          resumeDays: 1,
+          progressStore: badStore,
+          runner: {
+            runChunk: (req) => {
+              seenBadCursors.push(req.cursor);
+
+              return Effect.succeed({
+                source: "pontiac",
+                status: "complete",
+                terminal: true,
+                cursor: { source: "pontiac", phase: "complete" },
+                pagesProcessed: 2,
+                raw: pontiacVehicles.length,
+                processed: pontiacVehicles.length,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: pontiacVehicles,
+                yards: [pontiacYard],
+                observedVins: pontiacVehicles.map((v) => ({
+                  vin: v.vin,
+                  locationCode: v.locationCode,
+                })),
+                errors: [],
+              });
+            },
+          },
+        });
+
+        expect(seenBadCursors).toEqual([undefined]);
+        expect(outcome).toMatchObject({ source: "pontiac", status: "published", accepted: 450 });
+      } finally {
+        clockBad.mockRestore();
+      }
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
