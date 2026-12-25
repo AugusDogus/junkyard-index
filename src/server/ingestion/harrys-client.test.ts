@@ -209,7 +209,9 @@ test("Harry's defers persistent mid-crawl HTTP 403 and any HTTP 429 while failin
           headers: {
             "content-type": "text/html",
             server: "Sucuri/Cloudproxy",
+            "cf-ray": "a6f6fc967be5f2c0-FRA",
             "x-sucuri-id": "12001",
+            "x-sucuri-block": "GEO02",
           },
         });
       }
@@ -243,6 +245,10 @@ test("Harry's defers persistent mid-crawl HTTP 403 and any HTTP 429 while failin
       expect(ProviderChunkClock.deferralOf(failure)).toBeNull();
       expect((failure as Error).message).toContain("HTTP403");
       expect((failure as Error).message).toContain("server=Sucuri/Cloudproxy");
+      expect((failure as Error).message).toContain(
+        "cf-ray=a6f6fc967be5f2c0-FRA",
+      );
+      expect((failure as Error).message).toContain("x-sucuri-block=GEO02");
     }
 
     // Mid-crawl page 103 HTTP 403 defers cleanly to preserve checkpoint.

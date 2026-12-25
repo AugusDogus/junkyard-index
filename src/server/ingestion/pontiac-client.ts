@@ -97,16 +97,18 @@ function request(
           await response.body?.cancel();
           return null;
         }
+        const cfRay = response.headers.get("cf-ray")?.trim();
+        const cfRayDetail = cfRay ? ` (cf-ray=${cfRay})` : "";
         if (response.status === 403 && deferHttp403) {
           await response.body?.cancel();
           throw new ProviderNotReadyDeferred({
             provider: "Pontiac " + path,
-            detail:
-              "HTTP 403 mid-crawl rate limit or temporary challenge; backing off before resuming the last validated checkpoint.",
+            detail: `HTTP 403 mid-crawl rate limit or temporary challenge${cfRayDetail}; backing off before resuming the last validated checkpoint.`,
             cooldown: PONTIAC_MID_CRAWL_403_COOLDOWN,
           });
         }
-        if (!response.ok) throw new Error("HTTP " + response.status);
+        if (!response.ok)
+          throw new Error(`HTTP ${response.status}${cfRayDetail}`);
         const mime = response.headers
           .get("content-type")
           ?.split(";")[0]
