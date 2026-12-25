@@ -80,6 +80,8 @@ test("keeps previous queryString during Initial loading so PaidCards never mount
   expect(step2.updating).toBe(true);
   // Key MUST stay on "" (matching victorville), never radiusQuery!
   expect(step2.resolved).toEqual({ queryString: "", page: victorville });
+  // PaidCards compares pages by reference; a copy would drop loaded pages.
+  expect(step2.resolved?.page).toBe(victorville);
 
   // 3. New query resolves with NC results.
   const step3 = resolveDisplayedSearchPage(
@@ -91,6 +93,7 @@ test("keeps previous queryString during Initial loading so PaidCards never mount
 
   expect(step3.updating).toBe(false);
   expect(step3.resolved).toEqual({ queryString: radiusQuery, page: ncNearby });
+  expect(step3.resolved?.page).toBe(ncNearby);
 });
 
 test("syncPaidCardsState resets hits, total, and pagination whenever first prop reference changes", () => {
