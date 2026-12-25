@@ -28,11 +28,39 @@
   size-adjust: 131.49%;
 }
 
+/* The -text files hold the characters pages normally use, without the font's coding
+ * ligatures. The full files load only for a page with one of the others. Rebuild with:
+ * pyftsubset IoskeleyMono-Regular.woff2 --unicodes="<first range>" --layout-features=""
+ *   --flavor=woff2 --output-file=IoskeleyMono-Regular-text.woff2 */
+@font-face {
+  font-family: "Ioskeley Mono";
+  src: url("../fonts/ioskeley-mono/IoskeleyMono-Regular-text.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+  unicode-range:
+    U+0020-007E, U+00A0, U+00A9, U+00B0, U+00B7, U+00D7, U+2013-2014, U+2018-2019, U+201C-201D,
+    U+2022, U+2026, U+2190-2193, U+25B2, U+25BC;
+}
+
 @font-face {
   font-family: "Ioskeley Mono";
   src: url("../fonts/ioskeley-mono/IoskeleyMono-Regular.woff2") format("woff2");
   font-weight: 400;
   font-display: swap;
+  unicode-range:
+    U+00A1-00A8, U+00AA-00AF, U+00B1-00B6, U+00B8-00D6, U+00D8-017F, U+2010-2012, U+2015-2017,
+    U+201A-201B, U+201E-2021, U+2023-2025, U+2027, U+2030-203A, U+2044, U+20AC, U+2194-2199, U+2212,
+    U+25B4, U+25B6, U+25BE, U+25C0;
+}
+
+@font-face {
+  font-family: "Ioskeley Mono";
+  src: url("../fonts/ioskeley-mono/IoskeleyMono-Medium-text.woff2") format("woff2");
+  font-weight: 500;
+  font-display: swap;
+  unicode-range:
+    U+0020-007E, U+00A0, U+00A9, U+00B0, U+00B7, U+00D7, U+2013-2014, U+2018-2019, U+201C-201D,
+    U+2022, U+2026, U+2190-2193, U+25B2, U+25BC;
 }
 
 @font-face {
@@ -40,6 +68,10 @@
   src: url("../fonts/ioskeley-mono/IoskeleyMono-Medium.woff2") format("woff2");
   font-weight: 500;
   font-display: swap;
+  unicode-range:
+    U+00A1-00A8, U+00AA-00AF, U+00B1-00B6, U+00B8-00D6, U+00D8-017F, U+2010-2012, U+2015-2017,
+    U+201A-201B, U+201E-2021, U+2023-2025, U+2027, U+2030-203A, U+2044, U+20AC, U+2194-2199, U+2212,
+    U+25B4, U+25B6, U+25BE, U+25C0;
 }
 
 :root {

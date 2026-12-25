@@ -22,3 +22,30 @@ test("declares Next.js-style metric-matched fallback faces and wires them into f
   expect(tokensCss).toContain('"Geist Variable", "Geist Fallback"');
   expect(tokensCss).toContain('var(--font-brand), "Ioskeley Mono Fallback"');
 });
+
+test("splits each Ioskeley weight into an everyday subset and the characters it leaves out", () => {
+  const points = (file: string) => {
+    const [, ranges = ""] =
+      new RegExp(`${file}\\.woff2"[^}]*?unicode-range:([^;]+);`, "u").exec(publicCss) ?? [];
+
+    return ranges.split(",").flatMap((range) => {
+      const [start = 0, end = start] = range
+        .trim()
+        .slice(2)
+        .split("-")
+        .map((point) => Number.parseInt(point, 16));
+
+      return Array.from({ length: end - start + 1 }, (_, index) => start + index);
+    });
+  };
+
+  for (const file of ["IoskeleyMono-Regular", "IoskeleyMono-Medium"]) {
+    const everyday = points(file + "-text");
+    const all = [...everyday, ...points(file)];
+
+    // The full file maps 373 characters. Each belongs to exactly one face.
+    expect(all).toHaveLength(373);
+    expect(new Set(all).size).toBe(373);
+    expect(String.fromCodePoint(...everyday)).toContain("0123456789");
+  }
+});
