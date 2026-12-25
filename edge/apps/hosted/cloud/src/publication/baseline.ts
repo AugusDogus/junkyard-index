@@ -81,22 +81,6 @@ export const previousSourceCensus = Effect.fnUntraced(function* (source: typeof 
   return prior;
 });
 
-export const previousSourceYardCounts = Effect.fnUntraced(function* (
-  source: typeof CensusSource.Type,
-) {
-  const sql = yield* SqlClient.SqlClient;
-  yield* previousSourceCensus(source);
-
-  return yield* Schema.decodeUnknownEffect(rows)(
-    yield* sql`SELECT DISTINCT ON(code) code,accepted FROM (
-      SELECT y.code,y.accepted,y.day FROM inventory.source_census_published_yard y
-      WHERE y.source=${source} AND y.disposition='accepted' UNION ALL
-      SELECT j.code,j.accepted,'-infinity'::date FROM inventory.source_census_baseline b
-      CROSS JOIN jsonb_to_recordset(b.yard_counts) AS j(code text,accepted integer) WHERE b.source=${source}
-    ) r ORDER BY code,day DESC`,
-  );
-});
-
 export const scopedSourcePrior = Effect.fnUntraced(function* (
   source: typeof CensusSource.Type,
   yards: CensusPlan["yards"],
