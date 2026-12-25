@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { SearchCriteria } from "./search-criteria";
-import { SearchArea } from "./search-area";
 import { buildSearchUrl } from "./search-utils";
 import {
   savedSearchDraft,
@@ -18,17 +17,6 @@ const filters = () =>
     salvageYards: ["RTP Pick-A-Part - Hebron, KY"],
     yardTypes: ["self_service"],
   });
-
-test("nearby URLs reject blank coordinates instead of searching from zero", () => {
-  expect(
-    SearchArea.fromUrl(new URLSearchParams("lat=&lng=&radius=50")),
-  ).toBeUndefined();
-  expect(
-    SearchArea.fromUrl(
-      new URLSearchParams("lat=33.448&lng=-112.074&radius=50"),
-    ),
-  ).toEqual(filters().near);
-});
 
 test("saving and editing preserve the relative arrival window and fixed search area", () => {
   const value = filters();

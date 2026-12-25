@@ -14,18 +14,6 @@ const schema = z.object({
 });
 export type SearchArea = z.infer<typeof schema>;
 
-function fromUrl(params: URLSearchParams): SearchArea | undefined {
-  const lat = params.get("lat")?.trim();
-  const lng = params.get("lng")?.trim();
-  if (!lat || !lng) return undefined;
-  const parsed = schema.safeParse({
-    lat: Number(lat),
-    lng: Number(lng),
-    radiusMiles: SearchRadius.parse(params.get("radius")),
-  });
-  return parsed.success ? parsed.data : undefined;
-}
-
 function params(area: SearchArea | undefined) {
   return area
     ? {
@@ -35,4 +23,4 @@ function params(area: SearchArea | undefined) {
     : {};
 }
 
-export const SearchArea = { schema, fromUrl, params } as const;
+export const SearchArea = { schema, params } as const;
