@@ -1,6 +1,6 @@
 import EmblaCarousel from "embla-carousel";
-import AutoScroll from "embla-carousel-auto-scroll";
 import { settlePhoto } from "./arrival-photos.ts";
+import { glide } from "./glide.ts";
 
 function startCarousel(section: HTMLElement, viewport: HTMLElement) {
   const button = section.querySelector<HTMLButtonElement>("button[aria-pressed]");
@@ -9,24 +9,20 @@ function startCarousel(section: HTMLElement, viewport: HTMLElement) {
   let hovered = false;
   let paused = false;
 
-  const autoScroll = AutoScroll({
-    speed: 0.85,
-    startDelay: 0,
-    playOnInit: false,
-    stopOnInteraction: true,
-  });
-
   const duration = () => (reducedMotion.matches ? 0 : 25);
 
-  const carousel = EmblaCarousel(
-    viewport,
-    { loop: true, align: "start", dragFree: true, duration: duration() },
-    [autoScroll],
-  );
+  const carousel = EmblaCarousel(viewport, {
+    loop: true,
+    align: "start",
+    dragFree: true,
+    duration: duration(),
+  });
+
+  const motion = glide(carousel);
 
   const syncPlayback = () => {
-    if (inView && !paused && !hovered && !reducedMotion.matches) autoScroll.play();
-    else autoScroll.stop();
+    if (inView && !paused && !hovered && !reducedMotion.matches) motion.play();
+    else motion.stop();
   };
 
   const setPaused = (value: boolean) => {
@@ -41,7 +37,13 @@ function startCarousel(section: HTMLElement, viewport: HTMLElement) {
     syncPlayback();
   };
 
-  carousel.on("reInit", syncPlayback).on("pointerDown", () => setPaused(true));
+  // New measurements end the motion's old path. It goes on from the same car.
+  carousel
+    .on("reInit", () => {
+      motion.stop();
+      syncPlayback();
+    })
+    .on("pointerDown", () => setPaused(true));
   reducedMotion.addEventListener("change", () => carousel.reInit({ duration: duration() }));
   button?.addEventListener("click", () => setPaused(!paused));
   viewport.addEventListener("pointerenter", (event) => {

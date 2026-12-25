@@ -124,6 +124,20 @@ const LANDING_FIXTURE = {
       lastChecked: "Last checked 2 days ago",
       yardHref: "/junkyards/ohio/pick-n-pull-columbus",
     },
+    // Enough cars for the carousel to loop on a phone.
+    ...["Accord", "Element", "Odyssey", "Ridgeline"].map((model) => ({
+      year: 2008,
+      make: "Honda",
+      model,
+      source: "row52",
+      locationCode: "101",
+      city: "Columbus",
+      state: "OH",
+      imageUrl: FIXTURE_PHOTO,
+      indexedAt: "2026-12-18T11:00:00.000Z",
+      lastChecked: null,
+      yardHref: "/junkyards/ohio/pick-n-pull-columbus",
+    })),
   ],
   regions: [
     { name: "Texas", href: "/junkyards/texas", yards: 1 },
@@ -502,6 +516,38 @@ const CASES: readonly MarketingStateCase[] = [
 
       return errors;
     },
+  },
+  {
+    id: "mkt-home-carousel-motion",
+    label: "Home Carousel Motion · 390px Light",
+    path: "/",
+    theme: "light",
+    viewport: { width: 390, height: 844 },
+    check: (page) =>
+      page.evaluate(async () => {
+        const track = document.querySelector<HTMLElement>(".recent-vehicles > div");
+        const button = document.querySelector<HTMLElement>("#recent-vehicles button");
+
+        if (!track || !button) return ["missing the carousel or its pause button"];
+
+        const errors: string[] = [];
+        const wait = () => new Promise((resolve) => setTimeout(resolve, 500));
+        const left = () => track.getBoundingClientRect().left;
+        const [start, style] = [left(), track.style.transform];
+        await wait();
+
+        if (start - left() < 10) errors.push("the carousel did not move");
+
+        if (track.style.transform !== style)
+          errors.push("the carousel's motion rewrites its style on the main thread");
+        button.click();
+        const paused = left();
+        await wait();
+
+        if (left() !== paused) errors.push("the carousel moved while paused");
+
+        return errors;
+      }),
   },
   {
     id: "mkt-map-directory-mobile",
