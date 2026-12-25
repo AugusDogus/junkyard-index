@@ -83,4 +83,30 @@ async function load(signal: AbortSignal): Promise<SiteStatus> {
   }
 }
 
-export const SiteStatus = { parse, label, load } as const;
+/**
+ * Reports the status once the chip is near the screen. The status page's JSON is
+ * about 200 KB, and most visits never reach the footer. Returns a cleanup function.
+ */
+function whenNear(chip: Element, report: (status: SiteStatus) => void): () => void {
+  let cancelled = false;
+
+  const observer = new IntersectionObserver(
+    (entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      observer.disconnect();
+      void load(AbortSignal.timeout(3000)).then((status) => {
+        if (!cancelled) report(status);
+      });
+    },
+    { rootMargin: "300px" },
+  );
+
+  observer.observe(chip);
+
+  return () => {
+    cancelled = true;
+    observer.disconnect();
+  };
+}
+
+export const SiteStatus = { parse, label, whenNear } as const;
