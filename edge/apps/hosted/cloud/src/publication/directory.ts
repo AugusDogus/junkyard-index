@@ -51,9 +51,17 @@ export const publishYardDirectory = Effect.fnUntraced(function* (change: Directo
 
   const visibility = { ...facts, publications };
 
+  // Production migrations run apart from the Worker deploy, so the counts may not exist yet.
+  const [{ counted }] = yield* Schema.decodeUnknownEffect(
+    Schema.Tuple([Schema.Struct({ counted: Schema.Boolean })]),
+  )(yield* sql`SELECT to_regclass('inventory.live_model_count') IS NOT NULL AS counted`);
+
+  const live = counted
+    ? sql`inventory.live_model_count WHERE vehicles > 0`
+    : sql`(SELECT source,location_code,make,model,1 AS vehicles FROM inventory.vehicle WHERE missing_since_at IS NULL) v`;
+
   const makes = yield* Schema.decodeUnknownEffect(Schema.Array(YardMakeCount))(
-    yield* sql`SELECT source,location_code AS code,make,count(*)::int AS count FROM inventory.vehicle
-      WHERE missing_since_at IS NULL GROUP BY source,location_code,make ORDER BY source COLLATE "C",location_code COLLATE "C",make COLLATE "C"`,
+    yield* sql`SELECT source,location_code AS code,make,sum(vehicles)::int AS count FROM ${live} GROUP BY source,location_code,make ORDER BY source COLLATE "C",location_code COLLATE "C",make COLLATE "C"`,
   );
 
   const counts = new Map<string, number>();
@@ -68,8 +76,7 @@ export const publishYardDirectory = Effect.fnUntraced(function* (change: Directo
   const catalog = projectDirectory({ ...visibility, yards: inputs, counts: makes });
 
   const models = yield* Schema.decodeUnknownEffect(Schema.Array(CarCount))(
-    yield* sql`SELECT source,make,model,count(*)::int AS count FROM inventory.vehicle
-      WHERE missing_since_at IS NULL GROUP BY source,make,model ORDER BY source COLLATE "C",make COLLATE "C",model COLLATE "C"`,
+    yield* sql`SELECT source,make,model,sum(vehicles)::int AS count FROM ${live} GROUP BY source,make,model ORDER BY source COLLATE "C",make COLLATE "C",model COLLATE "C"`,
   );
 
   const excluded = new Set([...facts.hidden, "upullitne", "brandywine"]);

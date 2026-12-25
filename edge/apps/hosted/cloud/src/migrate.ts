@@ -33,6 +33,7 @@ import { createTulsaPairing } from "./migrations/tulsa-pairing.ts";
 import { createAlertPreferences } from "./migrations/alert-preferences.ts";
 
 import { createDefaultCountReceipt } from "./migrations/default-count-receipt.ts";
+import { createLiveModelCount } from "./migrations/live-model-count.ts";
 import { verifyDefaultCountFromYardPoints } from "./migrations/default-count-yard-points.ts";
 import { createFormInbox } from "./migrations/form-inbox.ts";
 
@@ -153,6 +154,7 @@ const migrate = PgMigrator.run({
     "65_lomoca_census_baseline": seedLomocaCensusBaseline,
     "66_yard_points": createYardPoints,
     "67_default_count_yard_points": verifyDefaultCountFromYardPoints,
+    "68_live_model_count": createLiveModelCount,
   }),
 });
 
