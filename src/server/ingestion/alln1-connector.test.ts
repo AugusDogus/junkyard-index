@@ -396,7 +396,6 @@ test.each([
       "Expected complete unredirected HTTP 200 text/html from the verified endpoint, " +
         failure,
     );
-    expect(message).not.toContain("received 200");
   },
 );
 

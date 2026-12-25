@@ -100,15 +100,6 @@ describe("Budget complete native make census", () => {
           requested.push(url);
           if (url === budgetPageUrl(""))
             return Effect.succeed(fixture("directory"));
-          if (url === budgetPageUrl("ACURA")) {
-            const raw = fixture("ford").replaceAll(">FORD</td>", ">ACURA</td>");
-            return Effect.fail(
-              new BudgetProviderError(
-                "offline",
-                "No ACURA sample in this small fixture: " + raw.length,
-              ),
-            );
-          }
           return Effect.fail(
             new BudgetProviderError("offline", "Unexpected URL " + url),
           );
