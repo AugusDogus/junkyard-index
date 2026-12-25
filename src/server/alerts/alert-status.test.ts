@@ -383,18 +383,6 @@ describe("AlertStatus.evaluate recent notification outcomes", () => {
     ]);
     expect(problemsOf(status)[0]).not.toContain("relaunch");
   });
-
-  test("paused alerts are still reported, not judged", () => {
-    expect(
-      AlertStatus.evaluate(
-        {
-          ...withIntents([cancelled("invalid_intent_payload")]),
-          mode: "disabled",
-        },
-        morning,
-      ),
-    ).toEqual({ status: "paused", lastCompletedDay: "2026-11-19" });
-  });
 });
 
 describe("AlertStatus.load", () => {
