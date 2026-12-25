@@ -86,14 +86,14 @@ test("a VinPlus control whose body stalls past 20 s defers through the shared ti
     "application/json",
   );
   expect(error).toBeInstanceOf(ProviderRefusedDeferred);
-  expect(deferral?.message).toContain("timed out");
+  expect(deferral?.message).toContain("within 20 s (timed out)");
   expect(deferral && ProviderChunkClock.cooldownOf(deferral)).toEqual({
     delayMs: 10 * 60_000,
     doubling: true,
     limitMs: 60 * 60_000,
     retryAfterMs: 0,
   });
-}, 30_000);
+});
 
 test("a VinPlus search keeps its POST body, headers, manual redirects and publishing yard", async () => {
   const seen: { init?: RequestInit; yard?: string }[] = [];
