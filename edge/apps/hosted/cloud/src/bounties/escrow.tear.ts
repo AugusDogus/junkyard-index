@@ -843,28 +843,24 @@ export default test<Act, State, { bounties: typeof bountyHost }>({
 
     if (!b) return;
 
-    // 1. Never accept two offers on one bounty.
     assert(
       b.acceptedOffers <= 1,
       "at-most-one-accepted-offer",
       `accepted ${b.acceptedOffers} offers on bounty`,
     );
 
-    // 2. Never BOTH refund AND release a Stripe transfer for the same bounty.
     assert(
       !(snap.transferCalls.length > 0 && snap.refundCalls.length > 0),
       "never-both-transfer-and-refund",
       `bounty issued both Stripe transfer(s) ${JSON.stringify(snap.transferCalls)} and refund(s) ${JSON.stringify(snap.refundCalls)}`,
     );
 
-    // 3. Never issue more than one Stripe transfer for the same bounty.
     assert(
       snap.transferCalls.length <= 1,
       "at-most-one-stripe-transfer",
       `bounty issued ${snap.transferCalls.length} Stripe transfers: ${JSON.stringify(snap.transferCalls)}`,
     );
 
-    // 4. Never release payout without funded escrow.
     if (snap.transferCalls.length > 0 || b.escrowStatus === "payout_released") {
       assert(
         snap.fundedEver && b.paymentIntentId !== null,
@@ -874,7 +870,6 @@ export default test<Act, State, { bounties: typeof bountyHost }>({
       w.collect("payout-released");
     }
 
-    // 5. Never have a Stripe transfer recorded while escrow_status is refunded (or vice versa).
     if (snap.transferCalls.length > 0) {
       assert(
         b.escrowStatus === "payout_released",
@@ -883,7 +878,6 @@ export default test<Act, State, { bounties: typeof bountyHost }>({
       );
     }
 
-    // 6. Cancelled bounty must NEVER transition into funded_held or payout_released.
     if (b.status === "cancelled") {
       assert(
         b.escrowStatus !== "funded_held" &&
@@ -895,14 +889,12 @@ export default test<Act, State, { bounties: typeof bountyHost }>({
       w.collect("cancelled");
     }
 
-    // 7. A buyer never has two payment pages that both work.
     assert(
       snap.openSessions <= 1,
       "at-most-one-open-checkout",
       `bounty has ${snap.openSessions} open checkout sessions`,
     );
 
-    // 8. Terminal states never regress.
     if (w.state.everCompleted) {
       assert(b.status === "completed", "completed-never-regresses", `regressed to ${b.status}`);
     }
