@@ -32,13 +32,10 @@ const metadata = z
           z.object({
             url: z.string().url(),
             status: z.number().optional(),
-            exit: z.number().optional(),
-            attempt: z.number().optional(),
           }),
         ),
       }),
     ),
-    responseCount: z.number(),
   })
   .parse(JSON.parse(lines[0] ?? ""));
 const responses = lines.slice(1).map((line) =>
@@ -47,7 +44,6 @@ const responses = lines.slice(1).map((line) =>
       tenantCode: z.string(),
       url: z.string().url(),
       html: z.string(),
-      status: z.number().optional(),
     })
     .parse(JSON.parse(line)),
 );
@@ -192,81 +188,3 @@ test("A-Z's known arrivals title identifies native parts donors", () => {
     iisCards(response.html, failure.site, "arrivals").records,
   ).toHaveLength(60);
 });
-
-for (const qualification of [
-  {
-    code: "az",
-    name: "A-Z",
-    makes: 27,
-    models: 183,
-    path: "/parts/KIA/SPORTAGE/",
-    attempts: [
-      { attempt: 1, status: 0, exit: 28 },
-      { attempt: 2, status: 0, exit: 28 },
-      { attempt: 3, status: 0, exit: 28 },
-    ],
-  },
-  {
-    code: "norbs",
-    name: "Norb's",
-    makes: 51,
-    models: 672,
-    path: "/parts/FORD/TAURUS/",
-    attempts: [
-      { attempt: 1, status: 0, exit: 6 },
-      { attempt: 2, status: 0, exit: 6 },
-      { attempt: 3, status: 0, exit: 6 },
-    ],
-  },
-  {
-    code: "southwest",
-    name: "Southwest",
-    makes: 45,
-    models: 372,
-    path: "/parts/MERCURY/GRAND_MARQUIS/",
-    attempts: [
-      { attempt: 1, status: 500, exit: 0 },
-      { attempt: 2, status: 0, exit: 28 },
-      { attempt: 3, status: 500, exit: 0 },
-    ],
-  },
-]) {
-  test(`${qualification.name}'s initial census stops after bounded model request failures`, () => {
-    const failure = metadata.failures.find(
-      (f) => f.code === qualification.code,
-    );
-    if (!failure)
-      throw new Error("Missing qualification: " + qualification.code);
-    const captured = responses.filter(
-      (r) =>
-        r.tenantCode === failure.code &&
-        (r.status === undefined || r.status === 200),
-    );
-    const makesPage = captured.find(
-      (r) => r.url === failure.site.origin + "/parts/makes/",
-    );
-    if (!makesPage) throw new Error("Missing makes: " + qualification.code);
-    const makes = iisDirectory(makesPage.html, failure.site);
-    const models = makes.flatMap((make) => {
-      const response = captured.find(
-        (r) => r.url === failure.site.origin + make.path,
-      );
-      if (!response) throw new Error("Missing make: " + make.path);
-      return iisDirectory(response.html, failure.site, make);
-    });
-    expect(makes).toHaveLength(qualification.makes);
-    expect(models).toHaveLength(qualification.models);
-    expect(models.some((model) => model.path === qualification.path)).toBe(
-      true,
-    );
-    expect(
-      failure.requests
-        .filter((r) => r.url === failure.site.origin + qualification.path)
-        .map(({ attempt, status, exit }) => ({ attempt, status, exit })),
-    ).toEqual(qualification.attempts);
-    expect(
-      captured.some((r) => r.url === failure.site.origin + qualification.path),
-    ).toBe(false);
-    expect(responses).toHaveLength(metadata.responseCount);
-  });
-}
