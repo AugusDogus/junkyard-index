@@ -580,15 +580,23 @@ const PaymentRefunds = Schema.Struct({
     amount: Schema.Int,
     amount_refunded: Schema.Int,
     refunds: Schema.Struct({
-      data: Schema.Array(Schema.Struct({ ...Refund.fields, amount: Schema.Int })),
+      data: Schema.Array(
+        Schema.Struct({
+          ...Refund.fields,
+          amount: Schema.Int,
+          metadata: Schema.optionalKey(
+            Schema.NullOr(Schema.Struct({ jyi_bounty_id: Schema.optionalKey(Schema.String) })),
+          ),
+        }),
+      ),
     }),
   }),
 });
 
 /**
  * Asks Stripe whether the buyer has the whole payment back. `returned` means a refund failed and nothing
- * has replaced it. The charge's own total is not enough: Stripe does not say it goes down when a refund
- * fails.
+ * has replaced it, and `ours` that it was the refund this app sent. The charge's own total is not enough:
+ * Stripe does not say it goes down when a refund fails.
  */
 export const readPaymentRefund = Effect.fnUntraced(function* (
   connect: BountyStripeConnect,
@@ -603,7 +611,9 @@ export const readPaymentRefund = Effect.fnUntraced(function* (
     Effect.mapError(() => new BountyStripeError({ operation: "decode payment refunds" })),
   );
 
-  const returned = charge.refunds.data.find(refundFailed);
+  const failed = charge.refunds.data.filter(refundFailed);
+  const ourFailed = failed.find((refund) => refund.metadata?.jyi_bounty_id !== undefined);
+  const returned = ourFailed ?? failed[0];
 
   const sent = charge.refunds.data
     .filter((refund) => !refundFailed(refund))
@@ -617,6 +627,8 @@ export const readPaymentRefund = Effect.fnUntraced(function* (
       kind: "returned" as const,
       refundId: returned.id,
       reason: returned.failure_reason ?? "unknown",
+      ours: returned === ourFailed,
+      owedCents: charge.amount - sent,
     };
 
   return { kind: "owed" as const };
@@ -628,8 +640,9 @@ const HOUR_MS = 3_600_000;
  * Refunds the whole payment and succeeds only when Stripe took the refund, or with null when the buyer
  * already has it. Stripe replays a stored failure for as long as it keeps a key, so the key changes each
  * hour to let a later retry really run. That cannot refund twice: with no amount, Stripe refunds what is
- * left of the charge and refuses once nothing is. After a refund came back it fails with `RefundReturned`
- * and sends nothing, until Stripe shows a refund that replaced it.
+ * left of the charge and refuses once nothing is. After its own refund came back it fails with
+ * `RefundReturned` and sends nothing, until Stripe shows a refund that replaced it. A refund a person made
+ * says nothing about whether this one works.
  */
 export const refundEscrowPayment = Effect.fnUntraced(function* (
   connect: BountyStripeConnect,
@@ -648,9 +661,9 @@ export const refundEscrowPayment = Effect.fnUntraced(function* (
 
   if (before.kind === "refunded") return null;
 
-  if (before.kind === "returned")
+  if (before.kind === "returned" && before.ours)
     return yield* new RefundReturned({
-      message: `refund ${before.refundId} came back (${before.reason})`,
+      message: `refund ${before.refundId} came back (${before.reason}); ${before.owedCents} cents still owed`,
     });
 
   const hour = Math.floor((yield* Clock.currentTimeMillis) / HOUR_MS);
