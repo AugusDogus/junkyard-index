@@ -9,7 +9,7 @@ import {
   DialogTitle,
 } from "@junkyard-index/marketing/ui/dialog";
 import { LoaderCircle } from "lucide-react";
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AuthPage } from "../../contracts/auth-page.ts";
 import {
   AuthFields,
@@ -21,6 +21,14 @@ import {
 } from "./auth-step.tsx";
 
 const consentRequiredError = "Please accept the Terms of Service and Privacy Policy to continue.";
+
+const DOUBLE_CLICK_MS = 600;
+
+/** The second half of a double click lands on whatever the pop-up put under the finger. */
+export const isRestOfOpeningClick = (
+  { detail, timeStamp }: Pick<UIEvent, "detail" | "timeStamp">,
+  openedAt: number,
+) => detail > 1 && timeStamp - openedAt < DOUBLE_CLICK_MS;
 
 /** Asks for an account in the middle of an action, which then goes on by itself. */
 export function AuthDialog({
@@ -52,7 +60,12 @@ export function AuthDialog({
   const [error, setError] = useState<string | null>(null);
   const checkboxRef = useRef<HTMLButtonElement>(null);
   const signedInRef = useRef(false);
+  const openedAtRef = useRef(0);
   const signingUp = mode === "sign-up";
+
+  useEffect(() => {
+    openedAtRef.current = performance.now();
+  }, []);
 
   function hasConsent(): boolean {
     if (!signingUp || accepted) return true;
@@ -115,6 +128,12 @@ export function AuthDialog({
     >
       <DialogContent
         className="max-h-[90svh] overflow-y-auto overscroll-contain sm:max-w-md"
+        onClickCapture={(event) => {
+          if (!isRestOfOpeningClick(event, openedAtRef.current)) return;
+
+          event.preventDefault();
+          event.stopPropagation();
+        }}
         // On touch, focusing a field would open the keyboard over the pop-up.
         initialFocus={() =>
           window.matchMedia("(pointer: coarse)").matches ||
