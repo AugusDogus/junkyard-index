@@ -18,8 +18,6 @@ import {
   type ChasencarsYard,
 } from "./chasencars-yard-metadata";
 import type { ConnectorChunkAccounting } from "./connector-chunk";
-import type { ProviderRequestGate } from "./provider-http-client";
-import type { ChasencarsRecord } from "./chasencars-parser";
 
 export interface ChasencarsOptions<E, R> {
   previousAcceptedCount: number | null;
@@ -38,7 +36,6 @@ export interface ChasencarsStreamResult {
   errors: string[];
   warnings: string[];
   observedVins: string[];
-  rejections: ChasencarsRecord[];
   accounting: ConnectorChunkAccounting;
 }
 const attempt = <A>(operation: string, run: () => A) =>
@@ -82,7 +79,6 @@ export function streamChasencarsInventory<E, R>(
       errors: [],
       warnings: [],
       observedVins: [],
-      rejections: [],
       accounting: {
         recordsProcessed: 0,
         recordsRejected: 0,
@@ -108,7 +104,6 @@ export function streamChasencarsInventory<E, R>(
         summary.count = snapshot.vehicles.length;
         summary.accounting = snapshot.accounting;
         summary.observedVins = snapshot.observedVins;
-        summary.rejections = snapshot.rejected;
         if (snapshot.rejected.length)
           summary.warnings.push(
             `Chase N Cars retains ${snapshot.rejected.length} required-field rejects; valid rejected/conflicting identities protect existing records during reconciliation.`,
@@ -142,15 +137,6 @@ export function streamChasencarsInventory<E, R>(
         ),
     }),
   );
-}
-export function streamChasencarsInventoryWithRequestGate<E, R>(
-  options: Omit<ChasencarsOptions<E, R>, "readPage">,
-  gate: ProviderRequestGate,
-) {
-  return streamChasencarsInventory({
-    ...options,
-    readPage: (url) => readChasencarsPage(url, gate),
-  });
 }
 export function streamChasencarsInventoryFromProvider<E, R>(
   options: Omit<ChasencarsOptions<E, R>, "readPage">,

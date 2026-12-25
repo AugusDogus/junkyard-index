@@ -25,7 +25,6 @@ export class LonestarimportsProviderError extends Error {
     );
   }
 }
-export { LONESTARIMPORTS_MAX_BODY_BYTES } from "./lonestarimports-yard-metadata";
 const serial = Effect.runSync(Effect.makeSemaphore(1));
 export const lonestarimportsRequestGate: ProviderRequestGate = (request) =>
   serial.withPermits(1)(

@@ -248,16 +248,3 @@ export const ChasencarsCursor = {
     return checkpoint({ ...commonState(cursor), phase: "complete" });
   },
 } as const;
-export const ChasencarsCursorSchema = z
-  .unknown()
-  .transform((value, context) => {
-    try {
-      return parse(value);
-    } catch (cause) {
-      context.addIssue({
-        code: "custom",
-        message: cause instanceof Error ? cause.message : String(cause),
-      });
-      return z.NEVER;
-    }
-  });
