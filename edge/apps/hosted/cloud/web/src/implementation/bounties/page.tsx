@@ -1182,6 +1182,7 @@ function BountyCard({
   pullerPayoutStatus,
   onOpenPullerProfile,
   onRefresh,
+  onRefundPending,
 }: {
   readonly bounty: BountySummary;
   readonly highlighted: boolean;
@@ -1191,6 +1192,7 @@ function BountyCard({
   readonly pullerPayoutStatus: string | null;
   readonly onOpenPullerProfile: () => void;
   readonly onRefresh: () => Promise<void>;
+  readonly onRefundPending: () => void;
 }) {
   const [showOfferForm, setShowOfferForm] = useState(
     () => highlighted && openOffer && signedIn && !bounty.isBuyer,
@@ -1239,6 +1241,8 @@ function BountyCard({
 
     setFeedback({ kind: "ok", text: okText });
     setShowOfferForm(false);
+
+    if (res.refundPending) onRefundPending();
     await onRefresh();
   };
 
@@ -1337,7 +1341,11 @@ function BountyCard({
   }
 
   if (bounty.escrowStatus !== "unfunded") {
-    metaParts.push(escrowLabels[bounty.escrowStatus]);
+    metaParts.push(
+      bounty.status === "cancelled" && bounty.escrowStatus === "funded_held"
+        ? "Refund pending"
+        : escrowLabels[bounty.escrowStatus],
+    );
   }
 
   const closestDonor = bounty.matchingDonors[0] ?? null;
@@ -2439,6 +2447,11 @@ export function BountyBoardPage({
                 setShowPost(false);
               }}
               onRefresh={() => reload()}
+              onRefundPending={() =>
+                setBanner(
+                  "Your bounty is cancelled, but the refund has not gone through yet. We will keep retrying it automatically.",
+                )
+              }
             />
           ))}
         </div>

@@ -7,7 +7,13 @@ import { createIsomorphicFn, getGlobalStartContext } from "@tanstack/react-start
 import { Option, Result, Schema } from "effect";
 
 const decodeBoard = Schema.decodeUnknownOption(BountyBoardState);
-const MutateOk = Schema.Struct({ id: Schema.String, status: Schema.String });
+
+const MutateOk = Schema.Struct({
+  id: Schema.String,
+  status: Schema.String,
+  refund: Schema.optionalKey(Schema.Literals(["none", "refunded", "pending"])),
+});
+
 const ApiError = Schema.Struct({ error: Schema.NonEmptyString });
 const UploadOk = Schema.Struct({ url: Schema.NonEmptyString });
 const SyncOk = Schema.Struct({ payoutStatus: PayoutStatus });
@@ -53,10 +59,13 @@ export const loadBountyBoard = createIsomorphicFn()
     }
   });
 
-export async function sendBountyCommand(
-  command: BountyCommand,
-): Promise<
-  | { readonly ok: true; readonly id: string; readonly status: string }
+export async function sendBountyCommand(command: BountyCommand): Promise<
+  | {
+      readonly ok: true;
+      readonly id: string;
+      readonly status: string;
+      readonly refundPending: boolean;
+    }
   | { readonly ok: false; readonly error: string }
 > {
   try {
@@ -72,7 +81,13 @@ export async function sendBountyCommand(
     if (response.ok) {
       const ok = Schema.decodeUnknownResult(MutateOk)(wire);
 
-      if (Result.isSuccess(ok)) return { ok: true, id: ok.success.id, status: ok.success.status };
+      if (Result.isSuccess(ok))
+        return {
+          ok: true,
+          id: ok.success.id,
+          status: ok.success.status,
+          refundPending: ok.success.refund === "pending",
+        };
     }
 
     const err = Schema.decodeUnknownResult(ApiError)(wire);
