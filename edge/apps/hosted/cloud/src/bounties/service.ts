@@ -32,6 +32,7 @@ import {
   createOnboardingLink,
   fetchExpressAccountStatus,
   findPullerTransfer,
+  PayoutBlocked,
   refundEscrowPayment,
   releasePullerTransfer,
   verifyBountyConnectWebhook,
@@ -189,6 +190,11 @@ const readDisplayName = Effect.fnUntraced(function* (userId: string, email: stri
 
 const resolveConnectConfig = bountyStripeConnectSettings.pipe(Effect.orElseSucceed(() => null));
 
+const payoutBlockedMessage: Readonly<Record<PayoutBlocked["reason"], string>> = {
+  disputed:
+    "The payment for this bounty is in a dispute, so the payout is on hold and no money was sent. Contact support@junkyardindex.com to settle it.",
+};
+
 export const executePayoutTransfer = Effect.fnUntraced(function* (
   connect: BountyStripeConnect,
   bountyId: string,
@@ -247,21 +253,45 @@ export const executePayoutTransfer = Effect.fnUntraced(function* (
 
   // The claim is given back only when nothing was sent. While it is kept, nothing can refund or resend
   // the payout before the next release has looked for it.
-  const transferId = yield* findPullerTransfer(connect, candidate).pipe(
+  const transfer = yield* findPullerTransfer(connect, candidate).pipe(
     // With no answer, a transfer sent by the release whose claim was taken over may still exist.
     Effect.tapError(() => (candidate.tookOverClaim ? Effect.void : giveClaimBack)),
     Effect.flatMap((sent) =>
       sent === null
         ? releasePullerTransfer(connect, candidate).pipe(
             // TransferUnconfirmed is the one failure after which the transfer may exist.
-            Effect.tapErrorTag(["BountyStripeError", "TimeoutError"], () => giveClaimBack),
+            Effect.tapErrorTag(
+              ["BountyStripeError", "TimeoutError", "PayoutBlocked"],
+              () => giveClaimBack,
+            ),
           )
         : Effect.succeed(sent),
     ),
     Effect.tapError((error) =>
       Effect.logError("Bounty payout was not released", { bountyId, error: String(error) }),
     ),
+    Effect.catchTag("PayoutBlocked", (blocked) => Effect.succeed(blocked)),
   );
+
+  if (transfer instanceof PayoutBlocked) {
+    yield* emitOpsWebhook({
+      event: "bounty.event",
+      key: `payout_blocked:${bountyId}`,
+      data: {
+        action: `payout_blocked_${transfer.reason}`,
+        bountyId,
+        status: "ready_for_payout",
+      },
+    }).pipe(Effect.ignore);
+
+    return {
+      ok: false as const,
+      status: 409 as const,
+      message: payoutBlockedMessage[transfer.reason],
+    };
+  }
+
+  const transferId = transfer;
 
   yield* recordPayoutReleased(candidate.bountyId, transferId, claimToken).pipe(
     Effect.retry({ times: 2 }),

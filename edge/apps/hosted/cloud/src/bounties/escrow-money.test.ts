@@ -47,7 +47,8 @@ const faultReplies = new Map<Fault, StoredReply>([
 // Follows the parts of Stripe the escrow code depends on: a key replays its first answer (failures
 // included) and refuses a different body, and a charge can never be refunded past its amount.
 class FakeStripe {
-  readonly charge = { id: "ch_money_1", amount: AMOUNT, refunded: 0 };
+  readonly charge = { id: "ch_money_1", amount: AMOUNT, refunded: 0, disputed: false };
+  readonly alerts: unknown[] = [];
   readonly refunds: string[] = [];
   readonly transfers: {
     readonly id: string;
@@ -109,11 +110,11 @@ class FakeStripe {
 
   private answer(path: string, url: URL, fields: URLSearchParams | null): StoredReply {
     if (path === `payment_intents/${PAYMENT}`) {
-      const { id, amount, refunded } = this.charge;
+      const { id, amount, refunded, disputed } = this.charge;
 
       return {
         status: 200,
-        body: { id: PAYMENT, latest_charge: { id, refunded: refunded >= amount } },
+        body: { id: PAYMENT, latest_charge: { id, refunded: refunded >= amount, disputed } },
       };
     }
 
@@ -165,9 +166,15 @@ beforeEach(() => {
     (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
 
-      return url.hostname === "api.stripe.com"
-        ? stripe.handle(url, init)
-        : Promise.reject(new Error(`Unexpected request to ${url.hostname}`));
+      if (url.hostname === "api.stripe.com") return stripe.handle(url, init);
+
+      if (url.hostname === "ops.example.invalid") {
+        stripe.alerts.push(JSON.parse(String(init?.body)));
+
+        return Promise.resolve(new Response());
+      }
+
+      return Promise.reject(new Error(`Unexpected request to ${url.hostname}`));
     },
     { preconnect: realFetch.preconnect },
   );
@@ -179,6 +186,8 @@ afterEach(() => {
 
 const stripeSettings = ConfigProvider.layer(
   ConfigProvider.fromUnknown({
+    JUNKYARD_OPS_WEBHOOK_URL: "https://ops.example.invalid/hook",
+    JUNKYARD_OPS_WEBHOOK_SECRET: "ops_money_test",
     [bountyStripeConnectKey]: JSON.stringify({
       secretKey: "sk_test_money",
       webhookSecret: WEBHOOK_SECRET,
@@ -515,6 +524,31 @@ test("a transfer Stripe refuses gives the claim back", () =>
       stripe.keys.clear();
       expect(yield* release).toMatchObject({ ok: true });
       yield* paidOnce;
+    }),
+  ));
+
+test("a disputed payment is not paid out, and support is told", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("completed", "ready_for_payout", PAYMENT);
+      stripe.charge.disputed = true;
+
+      expect(yield* release).toMatchObject({
+        ok: false,
+        status: 409,
+        message: expect.stringContaining("dispute"),
+      });
+      expect(stripe.posts).toEqual([]);
+      expect(yield* readEscrow).toMatchObject({
+        escrow_status: "ready_for_payout",
+        stripe_transfer_id: null,
+      });
+      expect(stripe.alerts).toMatchObject([
+        {
+          event: "bounty.event",
+          data: { action: "payout_blocked_disputed", bountyId: BOUNTY, status: "ready_for_payout" },
+        },
+      ]);
     }),
   ));
 

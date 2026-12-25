@@ -153,7 +153,10 @@ async function handleStripeRequest(url: URL, init?: RequestInit): Promise<Respon
   if (path.startsWith("payment_intents/")) {
     const pi = path.slice("payment_intents/".length);
 
-    return Response.json({ id: pi, latest_charge: { id: `ch_for_${pi}`, refunded: false } });
+    return Response.json({
+      id: pi,
+      latest_charge: { id: `ch_for_${pi}`, refunded: false, disputed: false },
+    });
   }
 
   if (path === "transfers" && init?.method !== "POST") {

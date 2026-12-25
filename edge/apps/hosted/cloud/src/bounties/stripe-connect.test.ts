@@ -137,7 +137,7 @@ test("stripe Connect API helpers construct valid Express, Checkout, Transfer, Re
       if (path === "payment_intents/pi_test_001") {
         return Response.json({
           id: "pi_test_001",
-          latest_charge: { id: "ch_test_001", refunded: false },
+          latest_charge: { id: "ch_test_001", refunded: false, disputed: false },
         });
       }
 
