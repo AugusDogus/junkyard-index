@@ -127,11 +127,9 @@ propTest(
     const params = new URLSearchParams(searchPart);
     const parsed = SearchUrl.parse(params);
 
-    // Format -> parse -> format must be strictly idempotent.
     const reformatted = SearchUrl.format("/search", parsed);
     expect(reformatted).toBe(formatted);
 
-    // Core fields round-trip faithfully.
     expect(parsed.query).toBe(url.query);
     expect(parsed.expression).toBe(url.query && url.expression ? true : undefined);
     expect(parsed.arrivalWindow).toBe(url.arrivalWindow);
@@ -173,23 +171,19 @@ propTest(
       const snapshotBefore = original.toString();
       const updated = SearchUrl.update(original, nextUrl, locked);
 
-      // Original URLSearchParams must never be mutated.
       expect(original.toString()).toBe(snapshotBefore);
 
-      // Unrelated params are preserved in order.
       const extraKeys = new Set(extras.map(([k]) => k));
 
       for (const key of extraKeys) {
         expect(updated.getAll(key)).toEqual(original.getAll(key));
       }
 
-      // Locked facets retain their exact raw values from `original`.
       for (const facet of locked) {
         expect(updated.getAll(`${facet}[]`)).toEqual(original.getAll(`${facet}[]`));
         expect(updated.getAll(facet)).toEqual(original.getAll(facet));
       }
 
-      // Unlocked facets match `nextUrl`.
       const parsedUpdated = SearchUrl.parse(updated);
 
       for (const facet of SearchUrl.facets) {
