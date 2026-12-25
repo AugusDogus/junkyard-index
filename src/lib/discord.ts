@@ -16,7 +16,6 @@ import type { SearchAlertData } from "~/lib/search-alert-data";
 import { formatDiscordAlert } from "./discord-alert";
 import { createDiscordNonce } from "./discord-idempotency";
 
-// Initialize Discord REST client
 const discord = new REST({ version: "10" }).setToken(env.DISCORD_BOT_TOKEN);
 
 interface DiscordMessage {
@@ -85,7 +84,6 @@ export async function sendTestDM(
     ? "You've successfully connected Discord to Junkyard Index. You'll receive DMs here when new vehicles match your saved searches with Discord alerts enabled."
     : "You've successfully connected Discord to Junkyard Index. Once you're on the Full plan and enable Discord alerts on a saved search, you'll receive DMs here when new vehicles are found.";
 
-  // Build settings URL from environment
   const baseUrl = env.NEXT_PUBLIC_APP_URL || "https://junkyardindex.com";
   const settingsUrl = `${baseUrl}/settings/notifications`;
 
@@ -103,9 +101,6 @@ export async function sendTestDM(
   return sendDM(userId, message);
 }
 
-/**
- * Send a Discord DM alert for new vehicles matching a saved search.
- */
 export async function sendDiscordAlert(
   discordUserId: string,
   data: SearchAlertData,
