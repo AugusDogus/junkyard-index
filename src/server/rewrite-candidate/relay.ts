@@ -26,7 +26,6 @@ import {
 
 export const candidatePrefix = (start: SearchWindowStart) =>
   "https://junkyardindex.com/api/internal/rewrite/candidate/v1/" + start + "/";
-export const PREFIX = candidatePrefix(WINDOW_START);
 export type Relay = {
   verifier?: string;
   now: () => number;

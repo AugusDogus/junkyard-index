@@ -215,7 +215,6 @@ function hasWebLink(detailsUrl: string | null): boolean {
 }
 
 export const ProviderLinkSample = {
-  SAMPLES_PER_SOURCE,
   plan,
   vehicleQuery,
   load,
