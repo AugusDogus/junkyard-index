@@ -42,7 +42,6 @@ export type RecordCapacity =
 
 export const RecordCapacity = {
   defaultLimit: DEFAULT_LIMIT,
-  marginRatio: MARGIN_RATIO,
 
   /**
    * The configured cap, ALGOLIA_RECORD_LIMIT. `src/env.js` validates it at
