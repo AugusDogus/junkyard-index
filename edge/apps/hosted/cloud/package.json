@@ -7,6 +7,7 @@
   "scripts": {
     "publish:donor-photos": "bun scripts/publish-donor-photos.ts",
     "publish:dashboard-assets": "bun scripts/publish-dashboard-assets.ts",
+    "check:postgres": "bash ../../../tools/run-parallel.sh 4 'bun run check:crawl-budget' 'bun run check:partsgalore-acquisition' 'bun run check:bristol-days' 'bun run check:bristol-accepted' 'bun run check:bristol-publication' 'bun run check:publication-history' 'bun run check:reconciliation' 'bun run check:yard-context' 'bun run check:default-count' 'bun run check:alert-handoff' 'bun run check:alert-inbox-worker' 'bun run check:alert-schedule-worker' 'bun run check:auth-transfer' 'bun run check:auth-schema' 'bun run check:account-worker' 'bun run check:saved-search-worker' 'bun run check:model-catalog'",
     "check:crawl-budget": "bash scripts/with-test-postgres.sh bun scripts/verify-crawl-budget.ts",
     "verify:bristol-days": "bun scripts/verify-bristol-days.ts",
     "verify:search-visibility": "bun scripts/verify-search-visibility.ts",
