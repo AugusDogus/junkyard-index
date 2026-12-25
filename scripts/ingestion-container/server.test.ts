@@ -32,6 +32,40 @@ test("health endpoint advertises all 104 production ingestion sources", async ()
   expect(INGESTION_SOURCES.length).toBe(104);
 });
 
+test("a listed VIN keeps its place in the response when its chunk reports no yard", async () => {
+  const chunkWith = async (yards: { code: string }[]) => {
+    const handler = createIngestionContainerHandler({
+      secret: "test-secret",
+      fetcher: (async (cursor: Record<string, unknown>) => ({
+        cursor,
+        status: "paused",
+        pagesProcessed: 1,
+        vehiclesProcessed: 1,
+        uniqueVehicles: 0,
+        duplicateVehicles: 0,
+        rejectedVehicles: 1,
+        errors: [],
+        vehicles: [],
+        yards,
+        observedVins: ["1HGCM82633A004352"],
+      })) as never,
+    });
+    const res = await handler(
+      new Request("http://container/crawl/chunk", {
+        method: "POST",
+        headers: { authorization: "Bearer test-secret", "content-type": "application/json" },
+        body: JSON.stringify({ source: "tritown", day: "2026-12-11", runId: "r1" }),
+      }),
+    );
+    return ((await res.json()) as { observedVins: unknown }).observedVins;
+  };
+
+  expect(await chunkWith([])).toEqual([{ vin: "1HGCM82633A004352", locationCode: "*" }]);
+  expect(await chunkWith([{ code: "TT-1" }])).toEqual([
+    { vin: "1HGCM82633A004352", locationCode: "TT-1" },
+  ]);
+});
+
 test("chunk endpoint enforces bearer auth and dispatches cleanly with terminal verification", async () => {
   const handler = createIngestionContainerHandler({
     secret: "test-secret",

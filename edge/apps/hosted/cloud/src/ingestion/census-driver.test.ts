@@ -28,6 +28,7 @@ import { reconcileYardInventory } from "../publication/reconcile-yard.ts";
 import { seedSourceCensusBaseline } from "../publication/baseline.ts";
 import { runSourceDailyIngestion, type TerminalSourceFailure } from "./census-driver.ts";
 import { containerChunkRunner, type ChunkRunner } from "./container-client.ts";
+import { UNPLACED_LOCATION } from "./contracts.ts";
 import { listSourceDays } from "./day-store.ts";
 import {
   CONTAINER_UNAVAILABLE_COOLDOWN_MS,
@@ -441,6 +442,113 @@ test("Parts Galore retains unchanged listing times while recording a new observa
       expect(rows[1]?.listed).toEqual(rows[0]?.observed);
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
+}, 30_000);
+
+async function crawlWithUnplacedVin(knownYards: readonly string[]) {
+  const source = "utpap";
+  const prior = Date.now() - 86_400_000;
+  const accepted = makeYard(source, "UT-A", "Utah A");
+
+  const vehicles = Array.from({ length: 2000 }, (_, i) =>
+    makeVehicle(source, accepted.code, i, new Date(prior).toISOString()),
+  );
+
+  const listed = {
+    ...makeVehicle(source, knownYards.at(-1) ?? "", 9000, new Date(prior).toISOString()),
+    color: "Red",
+  };
+
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* seedSourceCensusBaseline({
+        source,
+        runId: "utah-prior",
+        publishedAt: prior,
+        accepted: 1000 * knownYards.length,
+        sha256: "b".repeat(64),
+        yards: knownYards.map((code) => ({ code, accepted: 1000 })),
+      });
+      yield* sql.withTransaction(
+        reconcileYardInventory(
+          {
+            yards: [makeYard(source, listed.locationCode, "Utah")],
+            vehicles: [listed],
+            observedVins: [listed.vin],
+          },
+          prior,
+          { source, code: listed.locationCode, keepsOwner: () => false },
+        ),
+      );
+
+      const chunk = {
+        source,
+        pagesProcessed: 1,
+        rejected: 0,
+        duplicateVehicles: 0,
+        errors: [],
+      } as const;
+
+      const result = yield* runSourceDailyIngestion({
+        source,
+        runId: "utah-today",
+        day: new Date().toISOString().slice(0, 10),
+        runner: {
+          // The yard is reported only by the last chunk, after its rows were read.
+          runChunk: ({ cursor }) =>
+            Effect.succeed(
+              cursor === undefined
+                ? {
+                    ...chunk,
+                    status: "paused",
+                    terminal: false,
+                    cursor: { page: 1 },
+                    raw: 1,
+                    processed: 1,
+                    rejected: 1,
+                    vehicles: [],
+                    yards: [],
+                    observedVins: [{ vin: listed.vin, locationCode: UNPLACED_LOCATION }],
+                  }
+                : {
+                    ...chunk,
+                    status: "complete",
+                    terminal: true,
+                    cursor: { page: 2 },
+                    raw: vehicles.length,
+                    processed: vehicles.length,
+                    vehicles,
+                    yards: [accepted],
+                    observedVins: [],
+                  },
+            ),
+        },
+      });
+
+      const [row] = yield* sql<{ missing: boolean }>`SELECT missing_since_at IS NOT NULL AS missing
+        FROM inventory.vehicle WHERE vin=${listed.vin}`;
+
+      return { status: result.status, error: result.error, missing: row?.missing };
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}
+
+test("a listed car whose row was unreadable stays when its yard is reported by a later chunk", async () => {
+  expect(await crawlWithUnplacedVin(["UT-A"])).toEqual({
+    status: "published",
+    error: undefined,
+    missing: false,
+  });
+}, 30_000);
+
+test("an unplaced VIN never blocks a source that preserves a yard", async () => {
+  expect(await crawlWithUnplacedVin(["UT-A", "UT-B"])).toEqual({
+    status: "published",
+    error: undefined,
+    missing: false,
+  });
 }, 30_000);
 
 test("transient container failures record lastCompletedAt so scheduled retries run", async () => {
