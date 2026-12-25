@@ -1,3 +1,4 @@
+import { SearchLocationPreference } from "@junkyard-index/inventory/map-location";
 import { Effect, Result, Schema } from "effect";
 import { useEffect, useRef, useState } from "react";
 
@@ -5,16 +6,6 @@ const lat = Schema.Finite.check(Schema.isBetween({ minimum: -90, maximum: 90 }))
 const lng = Schema.Finite.check(Schema.isBetween({ minimum: -180, maximum: 180 }));
 const zip = Schema.String.check(Schema.isPattern(/^\d{5}$/));
 const Place = Schema.Struct({ lat, lng, label: Schema.String });
-
-const Preference = Schema.Union([
-  Schema.Struct({
-    mode: Schema.Literal("auto"),
-    zipCode: Schema.Null,
-    lat: Schema.Null,
-    lng: Schema.Null,
-  }),
-  Schema.Struct({ mode: Schema.Literal("zip"), zipCode: zip, lat, lng }),
-]);
 
 const AccountLocationEnvelope = Schema.Struct({
   location: Schema.Union([
@@ -33,7 +24,32 @@ const AccountLocationEnvelope = Schema.Struct({
   ]),
 });
 
-export type Preference = typeof Preference.Type;
+export type Preference = typeof SearchLocationPreference.Type;
+
+export type LocationHydrationAction =
+  | { readonly kind: "noop" }
+  | { readonly kind: "use_stored"; readonly location: Preference }
+  | { readonly kind: "fetch_account" };
+
+export function resolveLocationHydration({
+  place,
+  signedIn,
+  readStored,
+}: {
+  readonly place: Preference | null;
+  readonly signedIn: boolean;
+  readonly readStored: () => Preference | null;
+}): LocationHydrationAction {
+  if (place !== null) return { kind: "noop" };
+
+  const stored = readStored();
+
+  if (stored) return { kind: "use_stored", location: stored };
+
+  if (signedIn) return { kind: "fetch_account" };
+
+  return { kind: "noop" };
+}
 
 const storageKey = "junkyard-index:location-preference";
 
@@ -43,7 +59,9 @@ export function readLocation(): Preference | null {
 
     if (!value) return null;
 
-    return Result.getOrNull(Schema.decodeUnknownResult(Schema.fromJsonString(Preference))(value));
+    return Result.getOrNull(
+      Schema.decodeUnknownResult(Schema.fromJsonString(SearchLocationPreference))(value),
+    );
   } catch {
     return null;
   }

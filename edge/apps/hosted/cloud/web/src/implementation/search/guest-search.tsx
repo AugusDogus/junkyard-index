@@ -29,6 +29,7 @@ import {
   DistanceLocation,
   fetchAccountLocation,
   readLocation,
+  resolveLocationHydration,
   writeLocation,
   type Preference,
 } from "./location.tsx";
@@ -119,15 +120,7 @@ export function GuestSearch({
   const [place, setPlace] = useState<Preference | null>(() => initialLocation);
 
   useEffect(() => {
-    if (initialLocation) {
-      writeLocation(initialLocation);
-
-      return;
-    }
-
-    const stored = readLocation();
-
-    if (stored) setPlace(stored);
+    if (initialLocation) writeLocation(initialLocation);
   }, [initialLocation]);
 
   const [subscriptionNotice, setSubscriptionNotice] = useState(
@@ -374,7 +367,20 @@ export function GuestSearch({
   const saved = useSavedSearches(signedIn, initialSaved);
 
   useEffect(() => {
-    if (!signedIn || place !== null) return;
+    const action = resolveLocationHydration({
+      place,
+      signedIn,
+      readStored: readLocation,
+    });
+
+    if (action.kind === "use_stored") {
+      setPlace(action.location);
+
+      return;
+    }
+
+    if (action.kind !== "fetch_account") return;
+
     const controller = new AbortController();
 
     void fetchAccountLocation(controller.signal).then((accountPlace) => {
