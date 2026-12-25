@@ -1,5 +1,7 @@
 import {
+  bountyFundingPaused,
   formatUsd,
+  fundingPausedMessage,
   type BountyBoardState,
   type BountyCommand,
   type PayoutStatus,
@@ -527,6 +529,7 @@ export const startBountyEscrowCheckout = Effect.fnUntraced(function* (
   bountyId: string,
   origin: string,
   secret: Redacted.Redacted<string>,
+  fundingPaused = bountyFundingPaused,
 ) {
   return yield* Effect.gen(function* () {
     const identity = cookie ? yield* sessionIdentity(cookie, secret) : null;
@@ -537,6 +540,10 @@ export const startBountyEscrowCheckout = Effect.fnUntraced(function* (
         status: 401 as const,
         message: "Sign in to fund bounty escrow.",
       };
+
+    // Before the bounty is marked as having a checkout.
+    if (fundingPaused)
+      return { ok: false as const, status: 503 as const, message: fundingPausedMessage };
 
     const connect = yield* resolveConnectConfig;
 

@@ -42,6 +42,13 @@ const zip = Schema.Trim.check(
 
 const uuid = Schema.String.check(Schema.isUUID(4));
 
+/** Set to true to stop new bounty payments: the server refuses to open a checkout and the page
+ * hides the pay button. Payments already open, refunds, payouts, posting and cancelling go on. */
+export const bountyFundingPaused: boolean = false;
+
+export const fundingPausedMessage =
+  "Bounty payments are paused for now, and nothing was charged. Your bounty stays as it is, or you can cancel it.";
+
 export const ProofPhotoUrl = Schema.String.check(
   Schema.isPattern(/^\/donor-photos\/[a-f0-9]{64}$/u, {
     message: "Upload a proof-of-pull photo first",

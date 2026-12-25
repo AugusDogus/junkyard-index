@@ -1,4 +1,6 @@
 import {
+  bountyFundingPaused,
+  fundingPausedMessage,
   calculateBountyFees,
   DEFAULT_PLATFORM_FEE_BPS,
   formatUsd,
@@ -1173,6 +1175,63 @@ function PullerProfileDialog({
   );
 }
 
+export function FundEscrowPanel({
+  amountCents,
+  pullerName,
+  busy,
+  paused = bountyFundingPaused,
+  onCancel,
+  onFund,
+}: {
+  readonly amountCents: number;
+  readonly pullerName: string;
+  readonly busy: boolean;
+  readonly paused?: boolean;
+  readonly onCancel: () => void;
+  readonly onFund: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted p-3">
+      <div className="text-sm">
+        <strong>
+          {paused ? "Payments Are Paused" : "Fund Stripe Escrow to Lock Puller Commitment"}
+        </strong>
+        <p className="text-muted-foreground mt-0.5 text-xs">
+          {paused ? (
+            fundingPausedMessage
+          ) : (
+            <>
+              Total held in Junkyard Index escrow:{" "}
+              <span className="font-mono font-semibold tabular-nums">{formatUsd(amountCents)}</span>{" "}
+              (released to {pullerName} only after proof of pull and delivery confirmation).
+            </>
+          )}
+        </p>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={busy} className="bounties-btn" onClick={onCancel}>
+          Cancel
+        </button>
+        {!paused && (
+          <button
+            type="button"
+            disabled={busy}
+            className="bounties-btn bounties-btn-primary"
+            onClick={onFund}
+          >
+            {busy ? (
+              <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+            ) : (
+              <ShieldCheck aria-hidden="true" className="size-4" />
+            )}
+            {busy ? "Opening checkout" : `Fund Escrow (${formatUsd(amountCents)})`}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function BountyCard({
   bounty,
   highlighted,
@@ -1717,46 +1776,15 @@ function BountyCard({
           bounty.isBuyer &&
           stripeConnectLive &&
           (bounty.escrowStatus === "unfunded" || bounty.escrowStatus === "checkout_pending") && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted p-3">
-              <div className="text-sm">
-                <strong>Fund Stripe Escrow to Lock Puller Commitment</strong>
-                <p className="text-muted-foreground mt-0.5 text-xs">
-                  Total held in Junkyard Index escrow:{" "}
-                  <span className="font-mono font-semibold tabular-nums">
-                    {formatUsd(bounty.bountyCents + bounty.shippingCents)}
-                  </span>{" "}
-                  (released to {bounty.claimedByName ?? "puller"} only after proof of pull and
-                  delivery confirmation).
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  disabled={busy}
-                  className="bounties-btn"
-                  onClick={() =>
-                    run({ action: "cancel_bounty", bountyId: bounty.id }, "Bounty cancelled.")
-                  }
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  className="bounties-btn bounties-btn-primary"
-                  onClick={() => void handleFundEscrow()}
-                >
-                  {busy ? (
-                    <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-                  ) : (
-                    <ShieldCheck aria-hidden="true" className="size-4" />
-                  )}
-                  {busy
-                    ? "Opening checkout"
-                    : `Fund Escrow (${formatUsd(bounty.bountyCents + bounty.shippingCents)})`}
-                </button>
-              </div>
-            </div>
+            <FundEscrowPanel
+              amountCents={bounty.bountyCents + bounty.shippingCents}
+              pullerName={bounty.claimedByName ?? "puller"}
+              busy={busy}
+              onCancel={() =>
+                run({ action: "cancel_bounty", bountyId: bounty.id }, "Bounty cancelled.")
+              }
+              onFund={() => void handleFundEscrow()}
+            />
           )}
 
         {(bounty.status === "claimed" || bounty.status === "pulled") && bounty.isClaimedPuller && (
@@ -1769,7 +1797,9 @@ function BountyCard({
               >
                 {bounty.escrowStatus === "funded_held"
                   ? `Escrow funded (${payoutSummary}). Safe to pull this part and upload proof.`
-                  : "Waiting for the buyer to fund Stripe escrow before pulling. You will be notified as soon as funds clear."}
+                  : bountyFundingPaused
+                    ? "Bounty payments are paused for now. Please do not pull this part until the escrow is funded."
+                    : "Waiting for the buyer to fund Stripe escrow before pulling. You will be notified as soon as funds clear."}
               </div>
             )}
             <strong className="flex items-center gap-1.5 text-sm">
