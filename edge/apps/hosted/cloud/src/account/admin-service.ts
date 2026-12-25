@@ -2,6 +2,7 @@ import { Config, Effect, Option, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { isCheckpointResumeError } from "../ingestion/schedule.ts";
 import type { AdminAction, AdminDashboardState, AdminSourceRow } from "./admin-contract.ts";
+import { deletedUserId } from "../yard-os/account-deletion.ts";
 import { accountSession } from "./session.ts";
 
 export type AdminReadResult =
@@ -286,6 +287,7 @@ export const loadAdminState = Effect.fnUntraced(function* () {
           count(*) FILTER (WHERE created_at >= now() - interval '30 days')::text AS signups_30d
         FROM auth."user"
         WHERE lower(coalesce(email, '')) NOT LIKE 'qa-%@junkyardindex.com'
+          AND id <> ${deletedUserId}
       `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(UserSummaryRow)))),
       sql`
         SELECT
