@@ -42,8 +42,9 @@ const zip = Schema.Trim.check(
 
 const uuid = Schema.String.check(Schema.isUUID(4));
 
+/** The path a proof photo upload returns. */
 export const ProofPhotoUrl = Schema.String.check(
-  Schema.isPattern(/^\/donor-photos\/[a-f0-9]{64}$/u, {
+  Schema.isPattern(/^\/api\/inventory-photos\/[a-f0-9]{64}$/u, {
     message: "Upload a proof-of-pull photo first",
   }),
 );

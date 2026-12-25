@@ -27,7 +27,7 @@ const PULLER_1 = { id: "puller-1", email: "puller1@example.invalid" } as const;
 const PULLER_2 = { id: "puller-2", email: "puller2@example.invalid" } as const;
 
 const SAMPLE_PROOF =
-  "/donor-photos/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  "/api/inventory-photos/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 const stubZip: ZipGeoLookup = () =>
   Effect.succeed({ city: "Austin", stateAbbr: "TX", lat: 30.2672, lng: -97.7431 });
