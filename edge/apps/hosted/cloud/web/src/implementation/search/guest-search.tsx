@@ -9,7 +9,15 @@ import { IntentDrafts } from "@junkyard-index/marketing/intent-drafts";
 import { SearchUrl, SearchUrlOrder } from "@junkyard-index/search/url";
 import { useLocation, useRouter } from "@tanstack/react-router";
 import { BookmarkPlus, Lock, Search, SlidersHorizontal, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type MouseEvent,
+} from "react";
 import { AuthPage } from "../../contracts/auth-page.ts";
 import { useDeviceLocation } from "./device-location.ts";
 import { AdvancedSearch } from "./advanced-search.tsx";
@@ -34,6 +42,11 @@ import {
   type Preference,
 } from "./location.tsx";
 import { GuestResults } from "./results.tsx";
+import {
+  buildPostSaveNotice,
+  resolveFirstSavePrompt,
+  type SavedSearchReceipt,
+} from "./saved-search-prompt.ts";
 import {
   UpgradeModal,
   resolveActiveUpgradeTrigger,
@@ -132,6 +145,7 @@ export function GuestSearch({
   >(() => (params.get("subscription") === "success" ? "checkout_return" : "search_toolbar"));
 
   const [firstSaveDismissed, setFirstSaveDismissed] = useState(true);
+  const [savedReceipt, setSavedReceipt] = useState<SavedSearchReceipt | null>(null);
 
   useEffect(() => {
     try {
@@ -464,16 +478,19 @@ export function GuestSearch({
       .filter(Boolean)
       .join(", ") || "All vehicles";
 
-  const showFirstSavePrompt = Boolean(
-    paid &&
-    model &&
-    model.searches.length === 0 &&
-    (Boolean(query.trim()) || activeFilterCount > 0) &&
-    !firstSaveDismissed &&
-    !subscriptionNotice &&
-    params.get("saveSearch") !== "1" &&
-    !(AsyncResult.isSuccess(firstPage) && firstPage.value.nbHits <= 5),
-  );
+  const firstSavePrompt = resolveFirstSavePrompt({
+    viewer,
+    savedCount: model ? model.searches.length : null,
+    query,
+    activeFilterCount,
+    dismissed: firstSaveDismissed,
+    hasSubscriptionNotice: subscriptionNotice,
+    hasSavedReceipt: savedReceipt !== null,
+    saveDialogOpen: params.get("saveSearch") === "1",
+    isThinOrZeroResults: AsyncResult.isSuccess(firstPage) && firstPage.value.nbHits <= 5,
+  });
+
+  const postSaveNotice = savedReceipt ? buildPostSaveNotice(savedReceipt) : null;
 
   const trialReturnHref = signedIn
     ? AuthPage.subscribeHref({ tier: "full", interval: "annual", returnTo: liveSearchHref })
@@ -533,6 +550,28 @@ export function GuestSearch({
       resetScroll: false,
     });
     setFilters(false);
+  }
+
+  function openSaveDialog(
+    event: MouseEvent<HTMLAnchorElement>,
+    source: "search_toolbar" | "checkout_return" | "inline_prompt",
+  ) {
+    if (
+      !accountSave ||
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    ) {
+      return;
+    }
+
+    event.preventDefault();
+    setSaveDialogSource(source);
+    setSavedReceipt(null);
+    void router.navigate({ href: accountSave, resetScroll: false });
   }
 
   return (
@@ -646,7 +685,7 @@ export function GuestSearch({
               <a
                 href={accountSave ?? "/auth/sign-in?returnTo=" + callback}
                 aria-label="Save search"
-                onClick={() => setSaveDialogSource("search_toolbar")}
+                onClick={(event) => openSaveDialog(event, "search_toolbar")}
               >
                 <BookmarkPlus aria-hidden="true" />
                 Save<span className="guest-actions-label"> search</span>
@@ -700,29 +739,64 @@ export function GuestSearch({
               Dismiss
             </button>
             {accountSave && (
-              <a href={accountSave} className="guest-btn-primary">
+              <a
+                href={accountSave}
+                onClick={(event) => openSaveDialog(event, "checkout_return")}
+                className="guest-btn-primary"
+              >
                 Save first search
               </a>
             )}
           </div>
         </div>
       )}
-      {showFirstSavePrompt && accountSave && (
+      {postSaveNotice && (
+        <aside
+          role="status"
+          aria-label="Saved search confirmation"
+          className="guest-subscription-notice bg-card text-card-foreground mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm"
+        >
+          <div className="flex flex-col gap-0.5">
+            <p className="font-medium">{postSaveNotice.heading}</p>
+            <p className="text-muted-foreground text-xs">{postSaveNotice.description}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={() => setSavedReceipt(null)} className="guest-link">
+              Dismiss
+            </button>
+            {postSaveNotice.kind === "free_upgrade_alerts" ? (
+              <>
+                <a href={postSaveNotice.manageHref}>Manage</a>
+                <button
+                  type="button"
+                  className="guest-btn-primary"
+                  onClick={() =>
+                    openUpgrade({
+                      kind: "alert_cta",
+                      surface: "search_saved",
+                      returnTo: postSaveNotice.alertsReturnTo,
+                    })
+                  }
+                >
+                  {postSaveNotice.upgradeLabel}
+                </button>
+              </>
+            ) : (
+              <a href={postSaveNotice.editHref} className="guest-btn-primary">
+                {postSaveNotice.editLabel}
+              </a>
+            )}
+          </div>
+        </aside>
+      )}
+      {firstSavePrompt && accountSave && (
         <aside
           aria-label="Save your first search"
           className="guest-subscription-notice bg-card text-card-foreground mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm"
         >
           <div className="flex flex-col gap-0.5">
-            <p className="font-medium">
-              {viewer === "full"
-                ? "Save this search for daily arrival alerts"
-                : "Save this search to keep your filters"}
-            </p>
-            <p className="text-muted-foreground text-xs">
-              {viewer === "full"
-                ? "Your Full plan includes unlimited saved searches and email or Discord alerts when new matches arrive."
-                : "Your Lite plan includes unlimited saved searches so you can jump back to these filters in one click."}
-            </p>
+            <p className="font-medium">{firstSavePrompt.heading}</p>
+            <p className="text-muted-foreground text-xs">{firstSavePrompt.description}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" onClick={dismissFirstSavePrompt} className="guest-link">
@@ -730,10 +804,10 @@ export function GuestSearch({
             </button>
             <a
               href={accountSave}
-              onClick={() => setSaveDialogSource("inline_prompt")}
+              onClick={(event) => openSaveDialog(event, "inline_prompt")}
               className="guest-btn-primary"
             >
-              Save this search
+              {firstSavePrompt.ctaLabel}
             </a>
           </div>
         </aside>
@@ -752,6 +826,7 @@ export function GuestSearch({
             model={model}
             client={saved}
             close={closeSave}
+            onCreated={(receipt) => setSavedReceipt(receipt)}
             source={saveDialogSource}
           />
         )}
@@ -800,7 +875,11 @@ export function GuestSearch({
       <UpgradeModal
         trigger={activeUpgrade}
         viewer={viewer}
-        returnTo={liveSearchHref}
+        returnTo={
+          activeUpgrade?.kind === "alert_cta" && activeUpgrade.returnTo
+            ? activeUpgrade.returnTo
+            : liveSearchHref
+        }
         onClose={closeUpgrade}
       />
       {locationOpen && (

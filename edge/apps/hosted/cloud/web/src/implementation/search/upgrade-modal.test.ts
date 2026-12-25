@@ -14,6 +14,11 @@ describe("UpgradeModal helpers", () => {
       upgradeModalHeading({ kind: "result_cap", remaining: 476 }),
       upgradeModalHeading({ kind: "save_search" }),
       upgradeModalHeading({ kind: "alert_cta", surface: "search_zero" }),
+      upgradeModalHeading({
+        kind: "alert_cta",
+        surface: "search_saved",
+        returnTo: "/saved-searches/s1/edit?focus=alerts",
+      }),
     ];
 
     expect(headings).toEqual([
@@ -22,6 +27,7 @@ describe("UpgradeModal helpers", () => {
       "Unlock Advanced search & all filters",
       "See all 476 remaining results",
       "Save unlimited searches & get alerts",
+      "Get daily vehicle arrival alerts",
       "Get daily vehicle arrival alerts",
     ]);
   });

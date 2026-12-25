@@ -36,7 +36,11 @@ export type UpgradeTrigger =
   | { readonly kind: "advanced_search" }
   | { readonly kind: "result_cap"; readonly remaining: number }
   | { readonly kind: "save_search"; readonly criteriaSummary?: string | undefined }
-  | { readonly kind: "alert_cta"; readonly surface: "search_zero" | "search_thin" };
+  | {
+      readonly kind: "alert_cta";
+      readonly surface: "search_zero" | "search_thin" | "search_saved";
+      readonly returnTo?: string | undefined;
+    };
 
 type ModalBillingState =
   | { readonly kind: "guest" }

@@ -1003,6 +1003,123 @@ const CASES: readonly StateCase[] = [
     },
   },
   {
+    name: "search-free-first-save-prompt-mobile",
+    path: "/search?q=civic",
+    viewport: MOBILE,
+    theme: "dark",
+    signedIn: true,
+    billingOverview: "stripe-checkout",
+    trialEligible: true,
+    savedPayload: SAVED_FREE_EMPTY,
+    searchPayload: {
+      viewer: "free",
+      nbHits: 500,
+      extraFullServiceCount: 0,
+      hits: Array.from({ length: 8 }, (_, round) =>
+        SAMPLE_CARDS.map((card, idx) => ({ ...card, objectID: `v-free-prompt-${round}-${idx}` })),
+      ).flat(),
+    },
+    expectText: "Save this search for free",
+    forbidText: ["Searching inventory", "Create Free Account"],
+    checkSearchCards: true,
+    interact: async (page) => {
+      const prompt = page.getByRole("complementary", { name: "Save your first search" });
+      await prompt.waitFor({ state: "visible" });
+      await prompt.getByRole("link", { name: "Save this search" }).waitFor({ state: "visible" });
+    },
+  },
+  {
+    name: "search-free-post-save-alerts-desktop",
+    path: "/search?q=civic",
+    viewport: DESKTOP,
+    theme: "light",
+    signedIn: true,
+    billingOverview: "stripe-checkout",
+    trialEligible: true,
+    savedPayload: SAVED_FREE_EMPTY,
+    searchPayload: {
+      viewer: "free",
+      nbHits: 500,
+      extraFullServiceCount: 0,
+      hits: Array.from({ length: 8 }, (_, round) =>
+        SAMPLE_CARDS.map((card, idx) => ({ ...card, objectID: `v-free-saved-${round}-${idx}` })),
+      ).flat(),
+    },
+    expectText: 'Saved "civic"',
+    forbidText: ["Searching inventory", "Create Free Account"],
+    checkSearchCards: true,
+    interact: async (page) => {
+      let created = false;
+      const checkoutBodies: string[] = [];
+
+      await page.route("**/api/dashboard/saved-searches", async (route) => {
+        if (route.request().method() === "POST") {
+          created = true;
+          await route.fulfill({ status: 200, json: { id: "s-created-1" } });
+
+          return;
+        }
+
+        await route.fulfill({
+          status: 200,
+          json: created
+            ? {
+                owner: "candidate",
+                tier: "free",
+                discordReady: false,
+                searches: [
+                  {
+                    id: "s-created-1",
+                    name: "civic",
+                    query: "civic",
+                    filters: {},
+                    emailAlertsEnabled: false,
+                    discordAlertsEnabled: false,
+                  },
+                ],
+              }
+            : SAVED_FREE_EMPTY,
+        });
+      });
+
+      await page.route("**/api/dashboard/billing-checkout", async (route) => {
+        checkoutBodies.push(route.request().postData() ?? "");
+        await route.fulfill({ status: 200, json: {} });
+      });
+
+      const prompt = page.getByRole("complementary", { name: "Save your first search" });
+      await prompt.waitFor({ state: "visible" });
+      await prompt.getByRole("link", { name: "Save this search" }).click();
+
+      const saveDialog = page.locator("dialog.saved-dialog[open]");
+      await saveDialog.waitFor({ state: "visible" });
+      await saveDialog.getByRole("button", { name: "Save search" }).click();
+
+      const confirmation = page.getByRole("status", { name: "Saved search confirmation" });
+      await confirmation.waitFor({ state: "visible" });
+      await confirmation.getByRole("button", { name: "Turn on arrival alerts" }).click();
+
+      const upgradeDialog = page.locator('[data-slot="dialog-content"]');
+      await upgradeDialog.waitFor({ state: "visible" });
+      await upgradeDialog.getByRole("button", { name: "Start 7-day free trial" }).waitFor();
+      await upgradeDialog.locator('[data-slot="checkbox"]').click();
+      await upgradeDialog.getByRole("button", { name: "Start 7-day free trial" }).click();
+      await page.waitForTimeout(150);
+
+      const parsedBody = checkoutBodies[0] ? JSON.parse(checkoutBodies[0]) : null;
+
+      if (parsedBody?.returnTo !== "/saved-searches/s-created-1/edit?focus=alerts") {
+        throw new Error(
+          `Expected post-save checkout returnTo=/saved-searches/s-created-1/edit?focus=alerts, got ${JSON.stringify(parsedBody)}`,
+        );
+      }
+
+      await upgradeDialog.getByRole("button", { name: "Cancel" }).click();
+      await upgradeDialog.waitFor({ state: "hidden" });
+      await confirmation.waitFor({ state: "visible" });
+    },
+  },
+  {
     name: "search-guest-locked-state-desktop-dark",
     path: "/search?states%5B%5D=Texas&yardTypes%5B%5D=all",
     viewport: DESKTOP,
