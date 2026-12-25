@@ -9,8 +9,6 @@ interface CredentialServices {
   readonly discord: { readonly clientId: string; readonly clientSecret: string };
 }
 
-// The private Account Worker only reads sessions. Mount these options with
-// its writable adapter, mail delivery and billing plugin at cutover.
 export function credentialOptions(services: CredentialServices) {
   return {
     user: {
