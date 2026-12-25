@@ -18,6 +18,14 @@ export interface UrgiisCensusHistory {
   censusSeeds?: ReadonlyMap<string, UrgiisCensusSeed>;
 }
 
+/** The census the last chunk resumed from. Every chunk of a run starts from the
+ * same one, and its hash covers all of it, so a match needs no second read. */
+let lastResumed: {
+  stateHash: string;
+  tenants: readonly UrgiisTenant[];
+  census: UrgiisCensus;
+} | null = null;
+
 /** Previous published state may cold-fallback. Active state must remain intact:
  * it can already have contributed carried donors to this run's checkpoint. */
 export function resumeUrgiisCensus(
@@ -134,12 +142,22 @@ export function resumeUrgiisCensus(
         stateHash: census.tenants.length ? urgiisFingerprint(census) : null,
       };
     } else if (cursor.stateHash) {
-      census = yield* load(cursor.statePath ?? "", (input) => {
-        const state = UrgiisCensus.parse(input, tenants, now);
-        if (urgiisFingerprint(state) !== cursor.stateHash)
-          throw new Error("IIS census checksum changed");
-        return state;
-      });
+      const { stateHash } = cursor;
+      if (
+        lastResumed?.stateHash !== stateHash ||
+        lastResumed.tenants !== tenants
+      )
+        lastResumed = {
+          stateHash,
+          tenants,
+          census: yield* load(cursor.statePath ?? "", (input) => {
+            const state = UrgiisCensus.parse(input, tenants, now);
+            if (urgiisFingerprint(state) !== stateHash)
+              throw new Error("IIS census checksum changed");
+            return state;
+          }),
+        };
+      census = lastResumed.census;
     }
     if (cursor.asOf !== null && now < cursor.asOf)
       return yield* Effect.fail(
