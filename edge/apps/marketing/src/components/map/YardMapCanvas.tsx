@@ -9,6 +9,7 @@ import { YardMapTile, YardMapTilesReady } from "./YardMapTile.tsx";
 import { yardTileProvider } from "./yard-map-tiles.ts";
 import { useYardMapUrlWrite } from "./use-yard-map-url-write.ts";
 import { useYardMapView } from "./use-yard-map-view.ts";
+import { useYardMapWheel } from "./use-yard-map-wheel.ts";
 import { YardMapMarkerCanvas } from "./YardMapMarkerCanvas.tsx";
 import { YardMapPin } from "./YardMapPin.tsx";
 import { YardMapPinLayer, yardMapPinAnchor, yardMapPinOffset } from "./YardMapPinLayer.tsx";
@@ -98,6 +99,7 @@ const YardMapCanvas = memo(function YardMapCanvas({
   // leaves; until then the wheel scrolls the page past the map.
   const [wheelZoom, setWheelZoom] = useState(false);
   const mapRef = useRef<TileMap>(null);
+  const frameRef = useRef<HTMLDivElement>(null);
 
   // An estimate until the layout effect measures the canvas. The page is
   // served from the CDN, so it can't depend on the visitor's device; the fit
@@ -162,6 +164,7 @@ const YardMapCanvas = memo(function YardMapCanvas({
   }, [loading]);
 
   const current = view ?? overview;
+  useYardMapWheel(frameRef, mapRef, { enabled: wheelZoom, view: current, onView: syncView });
 
   // Pins move only when the zoom or the anchor's grid cell changes.
   const {
@@ -508,6 +511,7 @@ const YardMapCanvas = memo(function YardMapCanvas({
       }}
     >
       <div
+        ref={frameRef}
         // 640px is the narrow width in yard-map-projection.
         className="yard-map-frame absolute top-1/2 left-1/2 [--yard-map-scale:var(--yard-map-wide-scale)] [--yard-map-x:var(--yard-map-wide-x)] [--yard-map-y:var(--yard-map-wide-y)] @max-[640px]:[--yard-map-scale:var(--yard-map-narrow-scale)] @max-[640px]:[--yard-map-x:var(--yard-map-narrow-x)] @max-[640px]:[--yard-map-y:var(--yard-map-narrow-y)]"
         style={mapStyle}
