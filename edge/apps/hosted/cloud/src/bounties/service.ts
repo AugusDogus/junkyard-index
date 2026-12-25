@@ -340,6 +340,9 @@ export const executePayoutTransfer = Effect.fnUntraced(function* (
 const returnedRefundNotice =
   "A bounty refund came back to our Stripe balance and will not be resent; a person must pay the buyer another way";
 
+const returnedManualRefundNotice =
+  "A refund a person made for a bounty came back to our Stripe balance; check in Stripe what the buyer is owed";
+
 const settleRefund = Effect.fnUntraced(
   function* (
     connect: BountyStripeConnect,
@@ -889,7 +892,7 @@ export const releaseBountyPayout = Effect.fnUntraced(function* (
   );
 });
 
-/** Reopens and reports a bounty whose refund came back. Returns false when there is none to report. */
+/** Reopens and reports a bounty whose refund came back. Returns whether a cancelled bounty owes it again. */
 const reportReturnedRefund = Effect.fnUntraced(function* (
   connect: BountyStripeConnect,
   paymentIntentId: string,
@@ -908,12 +911,13 @@ const reportReturnedRefund = Effect.fnUntraced(function* (
 
   yield* reopenReturnedRefund(bountyId);
 
-  yield* Effect.logError(returnedRefundNotice, {
+  yield* Effect.logError(refund.ours ? returnedRefundNotice : returnedManualRefundNotice, {
     bountyId,
     bountyStatus: bounty?.status ?? "deleted",
     paymentIntentId,
     refundId: refund.refundId,
     reason: refund.reason,
+    owedCents: refund.owedCents,
   });
 
   yield* emitOpsWebhook({
@@ -922,7 +926,7 @@ const reportReturnedRefund = Effect.fnUntraced(function* (
     data: { action: "refund_returned", bountyId, status: bounty?.status ?? "deleted" },
   }).pipe(Effect.ignore);
 
-  return true;
+  return bounty?.status === "cancelled";
 });
 
 export const receiveBountyStripeWebhook = Effect.fnUntraced(function* (
