@@ -4,11 +4,6 @@ function getCauseMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-export class IngestionLockError extends Data.TaggedError("IngestionLockError")<{
-  runId: string;
-  message: string;
-}> {}
-
 export class RequestTimeoutError extends Data.TaggedError(
   "RequestTimeoutError",
 )<{
@@ -93,14 +88,6 @@ export class BrowserSessionError extends Data.TaggedError(
   }
 }
 
-export class ReconcileError extends Data.TaggedError("ReconcileError")<{
-  cause: unknown;
-}> {
-  override get message() {
-    return `Reconcile failed: ${getCauseMessage(this.cause)}`;
-  }
-}
-
 export class PersistenceError extends Data.TaggedError("PersistenceError")<{
   operation: string;
   cause: unknown;
@@ -109,25 +96,3 @@ export class PersistenceError extends Data.TaggedError("PersistenceError")<{
     return `Persistence ${this.operation}: ${getCauseMessage(this.cause)}`;
   }
 }
-
-export class HeartbeatError extends Data.TaggedError("HeartbeatError")<{
-  cause: unknown;
-}> {
-  override get message() {
-    return `Heartbeat failed: ${getCauseMessage(this.cause)}`;
-  }
-}
-
-export type IngestionError =
-  | IngestionLockError
-  | RequestTimeoutError
-  | ProviderRequestError
-  | PypSessionError
-  | Row52ProviderError
-  | AutorecyclerProviderError
-  | PullapartProviderError
-  | TapInventoryProviderError
-  | BrowserSessionError
-  | ReconcileError
-  | PersistenceError
-  | HeartbeatError;

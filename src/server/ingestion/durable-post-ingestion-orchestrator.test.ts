@@ -3,7 +3,6 @@ import {
   drainDurableCleanup,
   drainDurablePhase,
   runDurablePublicationLifecycle,
-  runDurablePostReleaseLifecycle,
   runProjectionWithFailureRecording,
 } from "./durable-post-ingestion-orchestrator";
 
@@ -77,21 +76,6 @@ describe("durable post-ingestion orchestration", () => {
         waitForPublicationMode: async () => undefined,
       }),
     ).rejects.toBe(failure);
-    expect(receivers).toEqual([undefined, undefined]);
-  });
-
-  test("calls delivery and cleanup without sibling callbacks as their receiver", async () => {
-    const receivers: unknown[] = [];
-    await runDurablePostReleaseLifecycle({
-      runId: "run-1",
-      deliverAlerts: async function (this: unknown) {
-        receivers.push(this);
-        return { status: "complete" as const };
-      },
-      cleanup: async function (this: unknown) {
-        receivers.push(this);
-      },
-    });
     expect(receivers).toEqual([undefined, undefined]);
   });
 

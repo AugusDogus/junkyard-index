@@ -3,7 +3,7 @@ import { and, eq, sql } from "drizzle-orm";
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import { ingestionSourceRun } from "~/schema";
 import type { IngestionSnapshotStore } from "./ingestion-snapshot-store";
-import { parseSnapshotChunks } from "./durable-ingestion-repository";
+import { parseSnapshotChunks } from "./ingestion-snapshot-cleanup";
 import {
   parseDurableSourceCursor,
   serializeDurableSourceCursor,
