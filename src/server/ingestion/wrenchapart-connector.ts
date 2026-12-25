@@ -123,6 +123,8 @@ export function streamWrenchApartInventoryWithRequestGate<E, R>(
           );
           if (!vehicle) {
             recordsRejected += 1;
+            const vin = record.vin?.trim().toUpperCase();
+            if (vin) observedVins.add(vin);
           } else if (seen.has(vehicle.vin)) {
             duplicateVehicles += 1;
           } else {
