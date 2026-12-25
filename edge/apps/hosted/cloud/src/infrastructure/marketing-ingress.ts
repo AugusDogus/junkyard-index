@@ -63,6 +63,18 @@ export function buyerCacheControl(
     : "private, no-store";
 }
 
+/**
+ * Public pages whose signed-out copy the browser may keep, so Back restores it at
+ * once. `no-store` disables that. Account, invite and signed-in pages stay
+ * `no-store`: they must not reappear after sign-out.
+ */
+export const isRestorableGuestPage = (path: string, documents: ReadonlySet<string>) =>
+  path === "/" ||
+  path === "/search" ||
+  path === "/bounties" ||
+  documents.has(path) ||
+  /^\/(?:cars|chains|junkyards)\//u.test(path);
+
 const publicApis = new Set([
   "/mcp",
   "/api/dashboard/search",
