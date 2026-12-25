@@ -6,6 +6,7 @@ import {
 } from "../subscriptions/billing-overview.ts";
 import { billingOverview } from "../subscriptions/billing-service.ts";
 import { stopStripeForDeletion } from "../subscriptions/stripe-store.ts";
+import { detachYardRecords, lockYardsLeftEmpty } from "../yard-os/account-deletion.ts";
 import { accountSession } from "./session.ts";
 import type { AccountSettingsAction } from "./settings-contract.ts";
 
@@ -38,6 +39,12 @@ export type AccountSettingsReadResult =
 export type AccountSettingsActionResult =
   | { readonly ok: true; readonly state?: AccountSettingsState; readonly deleted?: boolean }
   | { readonly ok: false; readonly status: 400 | 401 | 409 | 503; readonly error: string };
+
+/** Fails the deletion transaction, so a refusal keeps every row as it was. */
+class DeletionRefused extends Schema.TaggedError<DeletionRefused>()("DeletionRefused", {
+  status: Schema.Literals([409, 503]),
+  message: Schema.String,
+}) {}
 
 const UserSettingsRow = Schema.Struct({
   id: Schema.NonEmptyString,
@@ -375,50 +382,70 @@ export const mutateAccountSettings = Effect.fnUntraced(function* (
     return state ? { ok: true, state } : { ok: false, status: 401, error: "Account not found." };
   }
 
-  return yield* sql.withTransaction(
-    Effect.gen(function* (): Effect.fn.Return<
-      AccountSettingsActionResult,
-      unknown,
-      SqlClient.SqlClient
-    > {
-      // Block a concurrent first checkout from inserting a new customer binding.
-      const [owner] = yield* sql`SELECT id FROM auth."user" WHERE id=${userId} FOR UPDATE`;
+  return yield* sql
+    .withTransaction(
+      Effect.gen(function* () {
+        // Block a concurrent first checkout from inserting a new customer binding.
+        const [owner] = yield* sql`SELECT id FROM auth."user" WHERE id=${userId} FOR UPDATE`;
 
-      if (!owner) return { ok: false, status: 401, error: "Account not found." };
-
-      const productionWrites = yield* Config.Boolean("JUNKYARD_PRODUCTION_WRITES").pipe(
-        Config.withDefault(false),
-      );
-
-      const previewWrites = yield* Config.Boolean("JUNKYARD_PREVIEW_WRITES").pipe(
-        Config.withDefault(false),
-      );
-
-      if (productionWrites || !previewWrites) {
-        const stripe = yield* stopStripeForDeletion(userId).pipe(Effect.option);
-
-        if (Option.isSome(stripe) && stripe.value === "pending")
+        if (!owner)
           return {
             ok: false,
+            status: 401,
+            error: "Account not found.",
+          } satisfies AccountSettingsActionResult;
+
+        const emptyYards = yield* lockYardsLeftEmpty(userId);
+
+        if (emptyYards.length > 0)
+          return yield* new DeletionRefused({
             status: 409,
-            error:
-              "Your account is still active. Finish checkout or let it expire before deleting your account.",
-          };
+            message: `You are the only member of ${emptyYards.join(", ")}. Invite another owner in Yard OS, or contact support to close the yard, then delete your account. Your account and billing have not changed.`,
+          });
 
-        if (Option.isNone(stripe) || !(yield* revokePolarSubscriptionsForDeletion(userId)))
-          return {
-            ok: false,
-            status: 503,
-            error:
-              "We couldn’t confirm that billing has stopped. Your account is still active. Try again or contact support.",
-          };
-      }
+        // Billing cannot be restored, so everything that may fail in the database runs first.
+        yield* detachYardRecords(userId);
+        yield* sql`DELETE FROM alerts.saved_search WHERE user_id = ${userId}`;
 
-      yield* sql`DELETE FROM billing.stripe_customer WHERE user_id = ${userId}`;
-      yield* sql`DELETE FROM alerts.saved_search WHERE user_id = ${userId}`;
-      yield* sql`DELETE FROM auth."user" WHERE id = ${userId}`;
+        const productionWrites = yield* Config.Boolean("JUNKYARD_PRODUCTION_WRITES").pipe(
+          Config.withDefault(false),
+        );
 
-      return { ok: true, deleted: true };
-    }),
-  );
+        const previewWrites = yield* Config.Boolean("JUNKYARD_PREVIEW_WRITES").pipe(
+          Config.withDefault(false),
+        );
+
+        if (productionWrites || !previewWrites) {
+          const stripe = yield* stopStripeForDeletion(userId).pipe(Effect.option);
+
+          if (Option.isSome(stripe) && stripe.value === "pending")
+            return yield* new DeletionRefused({
+              status: 409,
+              message:
+                "Your account is still active. Finish checkout or let it expire before deleting your account.",
+            });
+
+          if (Option.isNone(stripe) || !(yield* revokePolarSubscriptionsForDeletion(userId)))
+            return yield* new DeletionRefused({
+              status: 503,
+              message:
+                "We couldn’t confirm that billing has stopped. Your account is still active. Try again or contact support.",
+            });
+        }
+
+        yield* sql`DELETE FROM billing.stripe_customer WHERE user_id = ${userId}`;
+        yield* sql`DELETE FROM auth."user" WHERE id = ${userId}`;
+
+        return { ok: true, deleted: true } satisfies AccountSettingsActionResult;
+      }),
+    )
+    .pipe(
+      Effect.catchTag("DeletionRefused", (refusal) =>
+        Effect.succeed({
+          ok: false,
+          status: refusal.status,
+          error: refusal.message,
+        } satisfies AccountSettingsActionResult),
+      ),
+    );
 });

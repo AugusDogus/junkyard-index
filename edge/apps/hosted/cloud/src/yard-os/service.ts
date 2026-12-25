@@ -527,6 +527,9 @@ export const revokeYardMember = Effect.fnUntraced(function* (
 
   return yield* sql.withTransaction(
     Effect.gen(function* () {
+      // Account deletion takes the same lock, so two departures cannot empty the yard.
+      yield* sql`SELECT id FROM yard_os.yard_profile WHERE id = ${input.yardId} FOR NO KEY UPDATE`;
+
       const targetRows = yield* sql`
         SELECT role FROM yard_os.yard_membership
         WHERE id = ${input.memberId} AND yard_id = ${input.yardId} AND status = 'active'
@@ -559,6 +562,19 @@ export const revokeYardMember = Effect.fnUntraced(function* (
             message: "Cannot revoke the last active owner of a yard.",
           });
         }
+      }
+
+      const others = yield* sql`
+        SELECT id FROM yard_os.yard_membership
+        WHERE yard_id = ${input.yardId} AND id <> ${input.memberId} AND status = 'active'
+        LIMIT 1
+      `;
+
+      if (others.length === 0) {
+        return yield* new YardOsAccessError({
+          status: 400,
+          message: "Cannot revoke the last active member of a yard.",
+        });
       }
 
       yield* sql`

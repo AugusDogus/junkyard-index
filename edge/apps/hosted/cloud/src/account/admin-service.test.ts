@@ -118,7 +118,8 @@ describe("admin analytics projection", () => {
             ('u-stripe-attn', 'Stripe PastDue', 's3@example.invalid', true, now(), now()),
             ('u-stripe-checkout', 'Stripe Checkout', 's4@example.invalid', false, now(), now()),
             ('u-polar-full', 'Polar Full', 'p1@example.invalid', true, now(), now()),
-            ('u-polar-free', 'Polar Free', 'p2@example.invalid', true, now(), now())
+            ('u-polar-free', 'Polar Free', 'p2@example.invalid', true, now(), now()),
+            ('deleted-user', 'Deleted user', 'deleted-user', false, now(), now())
         `;
 
         yield* sql`
