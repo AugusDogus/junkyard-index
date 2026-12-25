@@ -96,7 +96,6 @@ function run(steps: string): unknown {
       publicProcedure: { query: (resolve) => resolve },
     }));
     const inventory = await import("./src/server/yard-inventory.ts");
-    const models = await import("./src/server/vehicle-models.ts");
     const { searchRouter } = await import("./src/server/api/routers/search.ts");
     const { getHomepageInventory } = await import("./src/lib/homepage-inventory.ts");
     const { SOURCE_CONTROL_CACHE_TAG } = await import("./src/server/source-control/hidden-sources-loader.ts");
@@ -109,24 +108,18 @@ function run(steps: string): unknown {
       yard("six03", "2", "603 Auto Salvage - Nashua", "Nashua", "NH", 3),
     ];
     globalThis.granite = yard("row52", "7", "Granite Pull", "Keene", "NH", 2);
-    // What each listing shows, by yard key (make totals as a sum), after
-    // only the source-control tag expires.
+    // What each listing shows, by yard key, after only the source-control
+    // tag expires.
     globalThis.listings = async () => {
       const names = (list) => list.map((entry) => YardPath.key(entry)).sort();
       const region = await inventory.findRegionYards("new-hampshire");
       const chain = await inventory.findChain("603-auto-salvage");
-      const makes = await models.getMakes();
-      const rollup = (
-        await Promise.all(makes.map((make) => models.getMakeModels(make)))
-      ).flat().flatMap((model) => model.yards);
       return {
         directory: names(await inventory.getYardDirectory()),
         state: region ? names(region.yards) : null,
         stateNew: await inventory.getRegionNewCount("NH"),
         chain: chain ? names(chain.yards) : null,
         homepage: names((await getHomepageInventory()).yards),
-        makeCount: makes.reduce((sum, make) => sum + make.count, 0),
-        makeRollup: names(rollup),
         filterYards: (await searchRouter.filterOptions()).yards.sort(),
       };
     };
@@ -166,8 +159,6 @@ describe("hiding or showing a source", () => {
       stateNew: 10,
       chain: SIX03,
       homepage: ["row52:7", ...SIX03],
-      makeCount: 300,
-      makeRollup: ["row52:7", ...SIX03],
       filterYards: ["row52:7", ...SIX03],
     });
   });
@@ -189,8 +180,6 @@ describe("hiding or showing a source", () => {
       stateNew: 2,
       chain: null,
       homepage: ["row52:7"],
-      makeCount: 100,
-      makeRollup: ["row52:7"],
       filterYards: ["row52:7"],
     });
   });
@@ -203,7 +192,6 @@ describe("yard listings", () => {
         globalThis.yards = [...sixO3, granite];
         await inventory.getYardDirectory();
         await inventory.findRegionYards("new-hampshire");
-        await models.getMakePageData("ford");
         const listingsRead = globalThis.recentReads;
         await getHomepageInventory();
         console.log(JSON.stringify({ listingsRead, homepageRead: globalThis.recentReads }));
