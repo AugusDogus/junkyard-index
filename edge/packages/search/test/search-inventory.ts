@@ -86,7 +86,7 @@ export const seedInventory = Effect.gen(function* () {
   yield* sql`CREATE SCHEMA search`;
   yield* sql`CREATE TABLE search.vehicle AS
     SELECT card->>'vin' COLLATE "C" AS vin, upper(card->>'vin') COLLATE "C" AS search_vin,
-      card->>'source' AS source, card->>'make' AS make, card->>'color' AS color,
+      card->>'source' AS source, card->>'locationCode' AS location_code, card->>'make' AS make, card->>'color' AS color,
       (card->>'year')::int AS year, card->>'yardServiceType' AS service,
       (card->>'arrivalDateKnown')::int AS known, (card->>'availableDateTs')::bigint AS arrival_ts,
       (card->>'firstSeenAt')::bigint AS first_seen, card->>'firstSighting' = 'arrival' AS alert_eligible,
@@ -101,9 +101,10 @@ export const seedInventory = Effect.gen(function* () {
       card->>'trimLower' AS trim_lower
     FROM jsonb_array_elements(${JSON.stringify(records)}::jsonb) AS card`;
   yield* sql`ALTER TABLE search.vehicle ALTER COLUMN engine_specs SET DEFAULT '{}'`;
+  yield* sql`ALTER TABLE search.vehicle ALTER COLUMN location_code SET DEFAULT 'example'`;
   yield* addPackedSearchCards;
   yield* indexGuestPhraseFields;
-  yield* sql`CREATE TABLE search.facet_count AS SELECT source,service,make,count(*)::int AS vehicles FROM search.vehicle GROUP BY source,service,make`;
+  yield* sql`CREATE TABLE search.facet_count AS SELECT source,location_code,service,make,count(*)::int AS vehicles FROM search.vehicle GROUP BY source,location_code,service,make`;
   yield* sql`CREATE TABLE search.default_count_receipt (singleton boolean PRIMARY KEY, valid boolean NOT NULL, groups jsonb)`;
   yield* sql`INSERT INTO search.default_count_receipt
     SELECT true,true,jsonb_agg(to_jsonb(f)) FROM (

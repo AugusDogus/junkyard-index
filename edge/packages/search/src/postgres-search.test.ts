@@ -1050,3 +1050,36 @@ test("drivetrain, transmission, engine, and trim filters work in dashboard searc
     }),
   );
 });
+
+test("an older link with a comma inside a yard name still finds that yard", async () => {
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`SAVEPOINT comma_yard`;
+          yield* sql`UPDATE search.vehicle SET location_code='comma',
+            card=jsonb_set(card,'{locationName}','"Ace, Boone"') WHERE right(vin,1)='4'`;
+          yield* sql`INSERT INTO search.facet_count(source,location_code) SELECT DISTINCT source,location_code
+            FROM search.vehicle WHERE location_code='comma'`;
+
+          const count = (yards: string) =>
+            Effect.map(
+              searchDashboard(new URLSearchParams({ yards }), checkedSecond * 1000, {
+                tier: "full",
+                hiddenSources: [],
+              }),
+              (page) => page.nbHits,
+            );
+
+          const boone = yield* count("Ace, Boone");
+          expect(boone).toBeGreaterThan(0);
+          expect(yield* count("Unknown,Ace, Boone")).toBe(boone);
+          expect(yield* count("Ace,Boone")).toBe(0);
+          yield* sql`ROLLBACK TO SAVEPOINT comma_yard`;
+        }),
+      );
+    }),
+  );
+});
