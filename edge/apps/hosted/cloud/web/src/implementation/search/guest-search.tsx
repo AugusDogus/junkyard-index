@@ -9,7 +9,7 @@ import { IntentDrafts } from "@junkyard-index/marketing/intent-drafts";
 import { SearchUrl, SearchUrlOrder } from "@junkyard-index/search/url";
 import { useLocation, useRouter } from "@tanstack/react-router";
 import { BookmarkPlus, Lock, Search, SlidersHorizontal, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AuthPage } from "../../contracts/auth-page.ts";
 import { useDeviceLocation } from "./device-location.ts";
 import { AdvancedSearch } from "./advanced-search.tsx";
@@ -177,7 +177,16 @@ export function GuestSearch({
   // Keep the open filter panel while navigating between result pages. Controls
   // stay disabled until the new response verifies the current account again.
   const showPaidFilters = paid || (confirmingPlan && previouslyPaid);
-  const origin = search.area ?? (place?.mode === "zip" ? place : device);
+  const near = search.area ?? (place?.mode === "zip" ? place : device);
+  const lat = near?.lat;
+  const lng = near?.lng;
+
+  // Parsing the URL makes a new area on every render, which would redraw every card.
+  const origin = useMemo(
+    () => (lat === undefined || lng === undefined ? null : { lat, lng }),
+    [lat, lng],
+  );
+
   const field = useRef<HTMLInputElement>(null);
   const results = useRef<HTMLDivElement>(null);
   const draft = useRef<string | null>(null);
