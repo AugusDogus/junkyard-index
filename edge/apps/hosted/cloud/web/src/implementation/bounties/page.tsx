@@ -1368,7 +1368,10 @@ function BountyCard({
     bounty.buyerDisplayName,
   ];
 
-  if (bounty.distanceMiles !== null) {
+  const closestDonor = bounty.matchingDonors[0] ?? null;
+
+  // The nearer of the buyer and the closest car. The line about cars already gives a car's distance.
+  if (bounty.distanceMiles !== null && bounty.distanceMiles !== closestDonor?.distanceMiles) {
     metaParts.push(
       bounty.isBuyer || bounty.isClaimedPuller
         ? `${bounty.distanceMiles} mi away`
@@ -1383,8 +1386,6 @@ function BountyCard({
         : escrowLabels[bounty.escrowStatus],
     );
   }
-
-  const closestDonor = bounty.matchingDonors[0] ?? null;
 
   const donorCountLabel = `${bounty.matchingDonorCount} matching car${bounty.matchingDonorCount === 1 ? "" : "s"} in yards`;
 
