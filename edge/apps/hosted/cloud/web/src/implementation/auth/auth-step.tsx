@@ -1,4 +1,5 @@
 import {
+  holdPendingDiscordSignIn,
   holdPendingDiscordSignup,
   recordBuyerEvent,
 } from "@junkyard-index/marketing/record-buyer-event";
@@ -47,6 +48,11 @@ export async function signInWithEmail(
       event: "signup_completed",
       properties: { method: "email", has_trial_intent: hasTrialIntent, source: "inline_modal" },
     });
+  } else {
+    recordBuyerEvent({
+      event: "sign_in_completed",
+      properties: { method: "email", source: "inline_modal" },
+    });
   }
 
   return null;
@@ -78,6 +84,7 @@ export async function continueWithDiscord(
 
     if (mode === "sign-up")
       holdPendingDiscordSignup({ hasTrialIntent: options.hasTrialIntent, source: "inline_modal" });
+    else holdPendingDiscordSignIn({ source: "inline_modal" });
 
     options.onLeave?.();
     window.location.assign(url);

@@ -113,7 +113,9 @@ function experimentForEvent(event: BuyerEvent): ExperimentId {
   if (
     event.event === "yard_puller_cta_exposed" ||
     event.event === "yard_puller_cta_clicked" ||
-    event.event === "puller_profile_saved"
+    event.event === "puller_profile_saved" ||
+    event.event === "bounty_posted" ||
+    event.event === "bounty_offer_sent"
   ) {
     return "yard_puller_cta_v1";
   }
@@ -123,6 +125,7 @@ function experimentForEvent(event: BuyerEvent): ExperimentId {
     event.event === "upgrade_modal_opened" ||
     event.event === "signup_viewed" ||
     event.event === "signup_completed" ||
+    event.event === "sign_in_completed" ||
     event.event === "subscribe_viewed" ||
     event.event === "checkout_started" ||
     event.event === "saved_search_dialog_opened" ||
@@ -399,6 +402,18 @@ export function startBuyerTelemetry(token: string, route: TelemetryRoute, host?:
     clearPendingDiscordSignup();
     void readSessionAccount().then((account) => {
       if (!account || !permitsAnalytics(token)) return;
+
+      if (pendingDiscordSignup.mode === "sign-in") {
+        send({
+          event: "sign_in_completed",
+          properties: {
+            method: "discord",
+            source: pendingDiscordSignup.source,
+          },
+        });
+
+        return;
+      }
 
       send({
         event: "signup_completed",

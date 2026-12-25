@@ -1134,6 +1134,17 @@ function BountyCard({
       return;
     }
 
+    if (action.action === "submit_offer") {
+      recordBuyerEvent({
+        event: "bounty_offer_sent",
+        properties: {
+          offer_cents: action.offerCents,
+          shipping_cents: action.shippingCents,
+          is_update: Boolean(myOffer),
+        },
+      });
+    }
+
     const texts = {
       none: okText,
       refunded: `Bounty cancelled. ${total} is on its way back to your card.`,
@@ -2139,6 +2150,16 @@ export function BountyBoardPage({
 
     if (submission.form.kind === "post") {
       IntentDrafts.clearBounty();
+      recordBuyerEvent({
+        event: "bounty_posted",
+        properties: {
+          delivery_preference: submission.form.values.deliveryPreference,
+          bounty_cents: parseDollarsToCents(submission.form.values.bountyDollars),
+          shipping_cents: parseDollarsToCents(submission.form.values.shippingDollars),
+          has_preferred_yard: submission.form.values.preferredYard.trim().length > 0,
+          has_reference_vin: submission.form.values.referenceVin.trim().length > 0,
+        },
+      });
       setShowPost(false);
       setStatus("open");
       setNotice({ bountyId: res.id, text: "Your bounty is live. Offers will show up here." });

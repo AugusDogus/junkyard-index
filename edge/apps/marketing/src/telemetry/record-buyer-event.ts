@@ -6,6 +6,7 @@ const PENDING_DISCORD_SIGNUP_TTL_MS = 15 * 60 * 1000;
 
 const PendingDiscordSignup = Schema.fromJsonString(
   Schema.Struct({
+    mode: Schema.optionalKey(Schema.Literals(["sign-up", "sign-in"])),
     hasTrialIntent: Schema.Boolean,
     source: Schema.Literals(["auth_page", "inline_modal"]),
     at: Schema.Natural,
@@ -36,7 +37,32 @@ export function holdPendingDiscordSignup(
     storage().setItem(
       PENDING_DISCORD_SIGNUP_KEY,
       JSON.stringify({
+        mode: "sign-up",
         hasTrialIntent: input.hasTrialIntent,
+        source: input.source,
+        at: now,
+      }),
+    );
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function holdPendingDiscordSignIn(
+  input: {
+    readonly source: "auth_page" | "inline_modal";
+  },
+  now = Date.now(),
+  storage = defaultStorage,
+): boolean {
+  try {
+    storage().setItem(
+      PENDING_DISCORD_SIGNUP_KEY,
+      JSON.stringify({
+        mode: "sign-in",
+        hasTrialIntent: false,
         source: input.source,
         at: now,
       }),
