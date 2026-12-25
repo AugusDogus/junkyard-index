@@ -141,7 +141,7 @@ test("the same plan from another search reopens the first checkout and returns t
 
       const success = stripe.sessions[0]?.fields.get("success_url") ?? "";
       expect(afterPayment(success, second.cookie)).toBe(
-        "/search?q=Ford+F-150&radius=50&saveSearch=1&subscription=success",
+        "/search?q=Ford+F-150&radius=50&subscription=success",
       );
       expect(stripe.sessions[0]?.fields.get("cancel_url")).toBe(
         "https://junkyardindex.com/subscribe?tier=full&interval=annual",
@@ -185,7 +185,7 @@ test("the return cookie is private to billing-return and never carries an off-si
     ).toBe("/settings/searches?checkout=success");
 
   expect(afterPayment(success + "?returnTo=%2Fsearch%3Fq%3DCivic", safe)).toBe(
-    "/search?q=Civic&saveSearch=1&subscription=success",
+    "/search?q=Civic&subscription=success",
   );
 });
 

@@ -45,6 +45,6 @@ test("billing-return preserves multi-filter search URLs containing & while signe
   expect(parsed.searchParams.get("sort")).toBe("distance");
   expect(parsed.searchParams.getAll("makes[]")).toEqual(["Honda"]);
   expect(parsed.searchParams.getAll("states[]")).toEqual(["TX"]);
-  expect(parsed.searchParams.get("saveSearch")).toBe("1");
+  expect(parsed.searchParams.has("saveSearch")).toBe(false);
   expect(parsed.searchParams.get("subscription")).toBe("success");
 });

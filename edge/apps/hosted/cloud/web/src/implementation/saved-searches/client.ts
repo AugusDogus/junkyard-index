@@ -14,12 +14,24 @@ const Message = Schema.Struct({ message: Schema.NonEmptyString.check(Schema.isMa
 const Changed = Schema.Struct({ id: Schema.NonEmptyString });
 const CACHE_TTL_MS = 60_000;
 
-type Failure = { readonly status: number; readonly message: string };
+export type SavedSearchFailure =
+  | {
+      readonly kind: "refused";
+      readonly status: number;
+      readonly message: string;
+    }
+  | {
+      readonly kind: "unconfirmed";
+      readonly status: number;
+      readonly message: string;
+    };
+
+const SERVER_REFUSAL_STATUSES = new Set([400, 401, 403, 404, 409, 412, 415, 503]);
 
 export type SavedSearchLoad =
   | { readonly kind: "loading" }
   | { readonly kind: "ready"; readonly value: SavedSearchState }
-  | { readonly kind: "failure"; readonly failure: Failure };
+  | { readonly kind: "failure"; readonly failure: SavedSearchFailure };
 
 let cachedSaved: { readonly value: SavedSearchState; readonly at: number } | null = null;
 let inflightSaved: Promise<SavedSearchLoad> | null = null;
@@ -59,25 +71,12 @@ function decodeEncodedSavedHeader(raw: string | undefined): SavedSearchLoad {
   }
 }
 
-function request(init: RequestInit) {
+function parseSavedSearchResponse(response: Response): Effect.Effect<unknown, SavedSearchFailure> {
   return Effect.gen(function* () {
-    const response = yield* Effect.tryPromise({
-      try: () =>
-        fetch(endpoint, {
-          ...init,
-          credentials: "same-origin",
-          cache: "no-store",
-          redirect: "error",
-        }),
-      catch: (): Failure => ({
-        status: 0,
-        message: "The request could not be confirmed. Refresh your saved searches before retrying.",
-      }),
-    });
-
     const body: unknown = yield* Effect.tryPromise({
       try: () => response.json(),
-      catch: (): Failure => ({
+      catch: (): SavedSearchFailure => ({
+        kind: "unconfirmed",
         status: response.status,
         message: "The saved search service returned an unreadable response.",
       }),
@@ -86,16 +85,58 @@ function request(init: RequestInit) {
     if (!response.ok) {
       const detail = Schema.decodeUnknownResult(Message)(body);
 
+      if (Result.isSuccess(detail) && SERVER_REFUSAL_STATUSES.has(response.status)) {
+        return yield* Effect.fail({
+          kind: "refused",
+          status: response.status,
+          message: detail.success.message,
+        } satisfies SavedSearchFailure);
+      }
+
       return yield* Effect.fail({
+        kind: "unconfirmed",
         status: response.status,
-        message: Result.isSuccess(detail)
-          ? detail.success.message
-          : "Saved searches are temporarily unavailable.",
-      });
+        message: "Saved searches are temporarily unavailable.",
+      } satisfies SavedSearchFailure);
     }
 
     return body;
   });
+}
+
+export function decodeSavedSearchChangeResponse(
+  response: Response,
+): Effect.Effect<string, SavedSearchFailure> {
+  return parseSavedSearchResponse(response).pipe(
+    Effect.flatMap((body) =>
+      Schema.decodeUnknownEffect(Changed)(body).pipe(
+        Effect.map((changed) => changed.id),
+        Effect.mapError((): SavedSearchFailure => ({
+          kind: "unconfirmed",
+          status: response.status,
+          message:
+            "The saved search change could not be confirmed. Refresh the list before retrying.",
+        })),
+      ),
+    ),
+  );
+}
+
+function request(init: RequestInit): Effect.Effect<unknown, SavedSearchFailure> {
+  return Effect.tryPromise({
+    try: () =>
+      fetch(endpoint, {
+        ...init,
+        credentials: "same-origin",
+        cache: "no-store",
+        redirect: "error",
+      }),
+    catch: (): SavedSearchFailure => ({
+      kind: "unconfirmed",
+      status: 0,
+      message: "The request could not be confirmed. Refresh your saved searches before retrying.",
+    }),
+  }).pipe(Effect.flatMap(parseSavedSearchResponse));
 }
 
 export function saveSearchOnce(command: SaveSearchOnce) {
@@ -107,7 +148,11 @@ export function saveSearchOnce(command: SaveSearchOnce) {
     Effect.flatMap((body) =>
       Schema.decodeUnknownEffect(SaveOnceResult)(body).pipe(
         // The search may have been saved, so this counts as no answer.
-        Effect.mapError((): Failure => ({ status: 0, message: "The answer was not readable." })),
+        Effect.mapError((): SavedSearchFailure => ({
+          kind: "unconfirmed",
+          status: 0,
+          message: "The answer was not readable.",
+        })),
       ),
     ),
   );
@@ -135,7 +180,8 @@ export async function fetchSavedSearchesClient(force = false): Promise<SavedSear
     const read = request({}).pipe(
       Effect.flatMap((body) =>
         Schema.decodeUnknownEffect(SavedSearchState)(body).pipe(
-          Effect.mapError((): Failure => ({
+          Effect.mapError((): SavedSearchFailure => ({
+            kind: "unconfirmed",
             status: 502,
             message: "Saved searches returned an unexpected response. Try again.",
           })),
@@ -183,7 +229,7 @@ export function useSavedSearches(enabled: boolean, initialLoad?: SavedSearchLoad
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const lastErrorStatusRef = useRef<number | null>(null);
+  const lastFailureRef = useRef<SavedSearchFailure | null>(null);
   const inFlight = useRef(false);
 
   useEffect(() => {
@@ -216,7 +262,8 @@ export function useSavedSearches(enabled: boolean, initialLoad?: SavedSearchLoad
     const read = request({ signal: controller.signal }).pipe(
       Effect.flatMap((body) =>
         Schema.decodeUnknownEffect(SavedSearchState)(body).pipe(
-          Effect.mapError((): Failure => ({
+          Effect.mapError((): SavedSearchFailure => ({
+            kind: "unconfirmed",
             status: 502,
             message: "Saved searches returned an unexpected response. Try again.",
           })),
@@ -254,29 +301,31 @@ export function useSavedSearches(enabled: boolean, initialLoad?: SavedSearchLoad
     inFlight.current = true;
     setBusy(true);
     setError("");
-    lastErrorStatusRef.current = null;
+    lastFailureRef.current = null;
 
     try {
-      const write = request({
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(command),
-      }).pipe(
-        Effect.flatMap((body) =>
-          Schema.decodeUnknownEffect(Changed)(body).pipe(
-            Effect.mapError((): Failure => ({
-              status: 502,
-              message:
-                "The saved search change could not be confirmed. Refresh the list before retrying.",
-            })),
-          ),
-        ),
-      );
+      const write = Effect.tryPromise({
+        try: () =>
+          fetch(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(command),
+            credentials: "same-origin",
+            cache: "no-store",
+            redirect: "error",
+          }),
+        catch: (): SavedSearchFailure => ({
+          kind: "unconfirmed",
+          status: 0,
+          message:
+            "The request could not be confirmed. Refresh your saved searches before retrying.",
+        }),
+      }).pipe(Effect.flatMap(decodeSavedSearchChangeResponse));
 
       const result = await Effect.runPromise(Effect.result(write));
 
       if (Result.isFailure(result)) {
-        lastErrorStatusRef.current = result.failure.status;
+        lastFailureRef.current = result.failure;
         setError(result.failure.message);
 
         return null;
@@ -284,7 +333,7 @@ export function useSavedSearches(enabled: boolean, initialLoad?: SavedSearchLoad
 
       refresh();
 
-      return result.success.id;
+      return result.success;
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -295,7 +344,8 @@ export function useSavedSearches(enabled: boolean, initialLoad?: SavedSearchLoad
     load,
     busy,
     error,
-    lastErrorStatus: () => lastErrorStatusRef.current,
+    lastErrorStatus: () => lastFailureRef.current?.status ?? null,
+    lastFailure: () => lastFailureRef.current,
     change,
     refresh,
   };

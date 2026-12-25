@@ -221,11 +221,9 @@ function postCheckoutDestination(raw: string | null | undefined): string {
   if (parsed.pathname === "/search") {
     const params = new URLSearchParams(parsed.search);
     params.delete("advanced");
+    params.delete("saveSearch");
 
-    if (hasSearchParamsAlertTarget(params)) {
-      params.set("saveSearch", "1");
-    } else {
-      params.delete("saveSearch");
+    if (!hasSearchParamsAlertTarget(params)) {
       params.set("focus", "search");
     }
 
@@ -259,7 +257,6 @@ function postCheckoutDestination(raw: string | null | undefined): string {
     if (query) params.set("q", query);
   }
 
-  params.set("saveSearch", "1");
   params.set("subscription", "success");
 
   return "/search?" + params.toString();
