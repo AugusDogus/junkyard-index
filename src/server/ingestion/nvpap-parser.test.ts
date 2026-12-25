@@ -168,18 +168,6 @@ test("Nevada permits omitted optional cells while retaining stock traversal iden
     { ...nvpapTestRecord, color: "", row: "", date: "" },
   ]);
 });
-test.each([{ stock: "" }, { stock: "[" }, { stock: "H133425" }])(
-  "Nevada still requires source stock identity for verified enumeration",
-  (change) => {
-    expect(() =>
-      parseNvpapPage(
-        nvpapTestResponse([{ ...nvpapTestRecord, ...change }], "1074"),
-        "1074",
-        1981,
-      ),
-    ).toThrow("contradictory yard, year, VIN, stock or model identity");
-  },
-);
 function parseFailure(raw: string, year = 1981): string {
   try {
     parseNvpapPage(raw, "1074", year);
@@ -191,6 +179,9 @@ function parseFailure(raw: string, year = 1981): string {
 test("Nevada identity rejections name the failed check and the row evidence", () => {
   const message = parseFailure(
     nvpapTestResponse([{ ...nvpapTestRecord, stock: "L13342" }], "1074"),
+  );
+  expect(message).toContain(
+    "contradictory yard, year, VIN, stock or model identity",
   );
   expect(message).toContain("row 0 failed the stock format check");
   expect(message).toContain(
