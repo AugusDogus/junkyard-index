@@ -30,7 +30,13 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
       params.getAll("yards").some((value) => value.includes(",")) &&
       !params.getAll("yards[]").some(Boolean)
         ? yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ name: Schema.String })))(
-            yield* sql`SELECT DISTINCT card->>'locationName' AS name FROM search.vehicle`,
+            // A yard's cards share its name, so one card per yard is enough.
+            yield* sql`SELECT DISTINCT card->>'locationName' AS name
+              FROM (SELECT DISTINCT source, location_code FROM search.facet_count) yard
+              CROSS JOIN LATERAL (
+                SELECT card FROM search.vehicle AS v
+                WHERE (v.source, v.location_code) = (yard.source, yard.location_code) LIMIT 1
+              ) vehicle`,
           )
         : [];
 
