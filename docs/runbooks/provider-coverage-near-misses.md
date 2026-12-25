@@ -10,7 +10,7 @@ POST `https://waugh.hollanderstores.com/VehicleDealerSearch` with `hdnChangeDisp
 
 The maximum donor ID is `72794631`, VIN `3GNEC12018G104236`, stock `264382`, 2008 Chevrolet Avalanche. Its published part `/VehiclePartDetail/4000/1154159/1/682` repeats that VIN, stock and year/model and gives **Date Acquired 11/11/2026 6:00:00 AM**. This closes the earlier freshness gap, which came from a different, empty part response. This is acquisition evidence tied to the newest donor, not a donor arrival field. The connector continues to emit `availableDate: null`.
 
-Full opening/closing responses, the matching part, About Us, Census response, vPIC response and byte/hash receipts are committed under `src/server/ingestion/hollanderstores-test-fixtures/near-misses/`. Fixtures replay through the production parser, census check, decoder and complete source snapshot.
+Full opening/closing responses, the matching part, About Us, Census response and vPIC response are committed under `src/server/ingestion/hollanderstores-test-fixtures/near-misses/`. Fixtures replay through the production parser, census check, decoder and complete source snapshot.
 
 Waugh adds **2 inventory requests per successful run**, plus one vPIC batch if all 24 current missing-make VINs were uncached. The committed seed removes that lookup for the current roster. The entire configured Hollander census is now 52 yards and 56,895 rows, requiring 104 inventory requests and one unresolved prior vPIC lookup with current seeds: **105 HTTP requests before retries**. A fully cold missing-make lookup has 15,482 unique VINs in 310 batches, or 414 total requests. Cached batches still advance logical workflow operations. Existing response, row, cursor and operation limits are unchanged.
 
