@@ -486,56 +486,11 @@ Southwest Auto Recycling (UT11, UT) was initially excluded after the published `
 
 ## Live qualification requests
 
-The original qualification ledger records 10,378 HTTP attempts, including geocoding and retries. Six known unlogged attempts bring the recorded-plus-known count to 10,384: two initial Eagle requests, one Kosiski plugin script and three early Metro timeouts. Redirect hops are not counted separately, so this is not an exhaustive wire total. One shared public supplier-directory attempt is included in the ledger outside the per-tenant rows.
-
-| Tenant                           | Recorded HTTP attempts | Known unlogged attempts |
-| -------------------------------- | ---------------------: | ----------------------: |
-| Eagle Auto Parts                 |                    368 |                       2 |
-| Brown's Auto Salvage             |                      9 |                       0 |
-| Nordstrom's Automotive           |                      7 |                       0 |
-| Nationwide Auto Recycling        |                      9 |                       0 |
-| Linder's Inc                     |                    519 |                       0 |
-| Chuckran Auto Parts              |                    505 |                       0 |
-| United Auto Recyclers            |                    626 |                       0 |
-| Kosiski Auto Parts               |                      8 |                       1 |
-| H&H Auto Parts (Cozad)           |                     16 |                       0 |
-| Riverbend Recycled Auto Parts    |                     34 |                       0 |
-| Ace Auto Recyclers               |                    479 |                       0 |
-| Intermountain Auto Recycling     |                      6 |                       0 |
-| Lentini Auto Salvage             |                  4,029 |                       0 |
-| EL & M Auto Parts                |                      4 |                       0 |
-| Dings Auto Sales and Salvage     |                    326 |                       0 |
-| Bishop's Auto Parts              |                    404 |                       0 |
-| Ace Auto Parts & Salvage         |                    436 |                       0 |
-| Automotive Parts Solutions (APS) |                  1,080 |                       0 |
-| Chuck's Auto Salvage             |                    542 |                       0 |
-| Metro Auto Salvage               |                     10 |                       3 |
-| Central Auto Recyclers           |                    476 |                       0 |
-| John's Truck & Auto Salvage      |                    484 |                       0 |
-
-A separate anonymous browser visit to APS's published Google map observed 112 HTTP resources and 78 non-HTTP resources. These are recorded separately from the HTTP ledger. The receipt retains sanitized public URLs, HTTP status where known and timing where recorded; browser tracking parameters and freeform error strings are omitted. Raw browser resource logs are not committed.
+The original qualification ledger records 10,378 HTTP attempts, including geocoding and retries. Six known unlogged attempts bring the recorded-plus-known count to 10,384: two initial Eagle requests, one Kosiski plugin script and three early Metro timeouts. Redirect hops are not counted separately, so this is not an exhaustive wire total.
 
 Batch C adds a separate `batch-c-requests.jsonl.gz` ledger and `batch-c-qualification.json` summary. Its 573 recorded attempts plus one known unlogged A-Z home request total 574 recorded-plus-known attempts. Counts include retries, DNS failures and two geocoder requests. The shared file gate was introduced during acquisition; earlier attempts used separate batch gates. Every later tenant-origin attempt used the cross-process gate.
 
-| Batch C tenant              | Recorded HTTP attempts | Known unlogged attempts | Outcome                                    |
-| --------------------------- | ---------------------: | ----------------------: | ------------------------------------------ |
-| A-Z Auto Parts & Auto Sales |                    195 |                       1 | Excluded: three Sportage timeouts          |
-| Transwest Auto Parts        |                    104 |                       0 | Excluded: unresolved 30-card Titan result  |
-| Southwest Auto Recycling    |                    183 |                       0 | Excluded: bounded Grand Marquis failures   |
-| Lake Point Auto Recycling   |                      4 |                       0 | Excluded: missing native supplier identity |
-| Norb's Auto Salvage         |                     87 |                       0 | Excluded: three Taurus DNS failures        |
-
 The initial batch C census qualified no tenants. Its partial captures establish no final rejection rate. Later retry qualifications below supersede recovered exclusions. The 50% previous-run guard remains unchanged.
-
-Before the slower retry qualifications, the source needed 8,546 successful native requests and 1,458,598,956 response bytes, within its 30,000-request and 8 GiB limits. Configured response spacing alone requires 5.88 hours. Historical successful URL-matched timings plus pacing estimate 20.79 hours per run before retry overhead: 7,503 timed requests and 1,043 timings imputed from tenant means (or ten seconds when none exist). This is an estimate, not a runtime guarantee. The initial batch C added no daily cost; reassess retry qualifications and sibling additions before rollout.
-
-## Validation
-
-The original qualification admitted 38,191 unique vehicle identifiers across eleven tenants and twelve physical yards, with zero cross-tenant duplicates. The original source floor was 30,000 and every physical-yard floor held. All eleven complete connector replays pass across 8,546 separately captured native responses.
-
-Baseline lint, typecheck and formatting of all 63 changed text files pass. The affected set passes 58 tests. The full `bun test --timeout 15000 src` run passes 4,394 tests across 409 files with zero failures in 860.44 seconds, using CI's pinned Bun 1.4.1. Lentini's full replay completes in 336.56 seconds under its explicit 600-second per-test timeout. Tests use local responses only. No lockfile changed after the machine's global Bun upgrade.
-
-`SKIP_ENV_VALIDATION=1 bunx next build` compiles 117 steps, four workflows and the Next application without `workflow-node-module-error`. Later page collection stops on a missing local PostHog API key. The source runs unless its pause flag serves false; no inventory was enabled.
 
 ## Batch A qualification, November 16, 2026
 
@@ -559,14 +514,6 @@ All four 30-card cases have no published continuation controls. Their `?page=2` 
 TNT traverses 35 makes, 256 model pages and 60 arrivals. Its 331-response replay contains 1,286 model cards, 1,043 candidate donors, 252 rejects, zero exclusions and 51 duplicates. Every supplier photo is UU50. Even hypothetically excluding all 97 AFT, NOF, CPO and DLRS bin observations leaves 155 / 1,249 rejected (12.41%). Those stocks are not qualified for exclusion. Older donor stocks with missing VINs remain rejects.
 
 Borges traverses 41 makes, 399 model pages and 60 arrivals. Its 486-response replay contains 4,107 model cards, 3,660 candidate donors, 460 rejects, zero exclusions and 47 duplicates. Every supplier photo is MA15. Even hypothetically excluding all 41 MISC, MIS and NEW observations leaves 419 / 4,126 rejected (10.15%). Those stocks are not qualified for exclusion. Both complete catalogs have separately acquired closing owner and directory controls; normal and optimistic negative replays emit zero inventory.
-
-The 1,103 recorded attempts include native pages, recovery probes, retries, two interrupted requests, geocoding and the yard-published map redirect. `batch-a-requests.jsonl.gz` preserves acquisition order, status, timing where recorded and response sizes. `batch-a-qualification.json` records each outcome and source budgets. Replay ordering follows the connector, without substituting opening responses for closing evidence.
-
-Initial acquisition used a within-batch gate. After parent coordination, tenant requests used the shared cross-process `flock` gate on `/tmp/jyi-urg-gate.lock`, with epoch seconds in `/tmp/jyi-urg-gate.last`, a 3.1-second start gap and 3.5-second per-tenant response spacing. One known exception is retained: resuming a paused Borges crawler released a stale reservation, placing the contact request and model-135 starts 155 ms apart on November 16 at 15:02:40 UTC. Pausing around queued requests was discontinued. Both responses and the exception are recorded.
-
-At this initial stage, no tenants were added to daily ingestion. The baseline offline audit remained 38,191 unique identifiers, zero cross-tenant duplicates, a 30,000 source floor and all twelve physical-yard floors satisfied. A complete source run still needs 8,546 successful native requests and 1,458,598,956 response bytes, below the 30,000-request and 8 GiB limits. Configured response spacing contributes 5.88 hours; serial wall time is approximately 8.25 hours at one second per response or 17.75 hours at five seconds per response. These are explicit latency scenarios, not a new live whole-source soak.
-
-Batch A validation passes lint, typecheck, changed-file formatting and `bun test --timeout 15000 src`: 4,574 tests across 431 files, zero failures in 1,718.47 seconds on Bun 1.4.4. The twelve new offline tests cover cutoff evidence and complete negative replays. Lentini's existing full replay completes in 490.85 seconds under its explicit 600-second timeout.
 
 ## 30-card enumeration investigation, November 16, 2026
 
@@ -600,14 +547,6 @@ The published address is 12825 S. Union Ave., Bakersfield, CA 93307. Its saved U
 
 Quick Recovery's ATS route returned four cards on two of three follow-up attempts; the middle attempt returned HTTP 500 after roughly 78 seconds. Its resumed acquisition stopped after 116 model pages when qualification was handed to batch C (PR #170). No Quick Recovery contract is added here. No further full-tenant census was started after that handoff.
 
-`cap-investigation-requests.jsonl.gz` records 466 follow-up attempts, including research and census acquisition. The receipt distinguishes a malformed local Higgins URL with no HTTP response, the user-cancelled Quick Recovery request and a discarded mistaken comparison-host 404. `cap-investigation-qualification.json` records these dispositions and the final source audit. Earlier ledgers and qualification summaries remain historical evidence.
-
-The combined offline audit contains 39,668 unique identifiers across twelve tenants and thirteen physical yards, with zero cross-tenant duplicates. Every physical-yard floor holds, and the source floor is 30,492. Complete replays need 8,863 successful native requests and 1,597,323,423 response bytes, below the 30,000-request and 8 GiB limits. Higgins contributes 138,724,467 response bytes. No canonical inventory was written.
-
-Lint and typecheck pass. The full `bun test --timeout 15000 src` run passed 4,574 tests across 431 files with zero failures in 1,614.57 seconds after the title change, before Higgins registration and the new cap-investigation tests. After registration, the batch A and cap-investigation tests pass all eleven cases; the Higgins connector replay and metadata check pass two further cases. Tests use captured local responses only.
-
-Batch C lint, typecheck, changed-file formatting and the 19 focused connector/qualification tests pass. The full `bun test --timeout 15000 src` run passes all 4,569 tests across 430 files in 1,721.70 seconds with CI's pinned Bun 1.4.1, including all eleven complete URG replays. An earlier Bun 1.4.4 full run passed 4,568 tests but timed out the existing Pickers Longview census at its 30-second limit (33.95 seconds). That case passed unchanged in isolation in 23.54 seconds and in the pinned full run in 25.96 seconds. No test timeout was changed.
-
 ## Slower retry qualifications
 
 The November 16 retries use serial requests through the shared file gate, with at least 3.15 seconds after every response and between request starts. Previously failing routes are probed alone at separate times before a fresh census. Successful probes do not establish complete enumeration. Census acquisition follows the production traversal; admission requires independently acquired closing controls.
@@ -618,31 +557,11 @@ MARS's owner page returns a Cloudflare HTTP 403 twice with Chrome and HTTP 200 t
 
 Lambert's previously failing Hummer H2 page succeeds in three isolated probes spaced over three minutes apart, using both browser and plain headers. Historical failures include a timeout, an explicit Redis connection error and a database connection error. This supports a transient backend failure rather than an always-broken model route. Its full census is deferred pending the separate backend API investigation.
 
-The parent stopped page censuses while another agent investigates the backend API. A-Z had already completed and remains the only new admitted tenant. Southwest stopped after 212 successful native responses (45 make directories and 164 models), with arrivals but without closing checks. All other queued full censuses were canceled before starting. No partial run is treated as inventory.
-
-| Retry tenant          | New HTTP attempts | Disposition                           | Diagnosis                                                                                                                                                           |
-| --------------------- | ----------------: | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A-Z (OK09)            |               247 | Admitted: 1,739 accepted, 54 rejected | Three isolated Sportage successes and a complete fresh census. Original timeout cause unknown.                                                                      |
-| Southwest (UT11)      |               217 | Ready for a fresh census              | Three Grand Marquis successes with browser and plain headers. Earlier HTTP 500 bodies name database connection errors. Partial fresh census stopped on instruction. |
-| Norb's (EE91)         |                 5 | Ready for a fresh census              | Three Taurus successes with browser and plain headers; original DNS cause unknown.                                                                                  |
-| Quick Recovery (QQ32) |                 5 | Ready for a fresh census              | Initial new ATS HTTP 500 names Redis connection error; two subsequent spaced requests succeed.                                                                      |
-| Riverbend (NN82)      |                 5 | Ready for a fresh census              | Three E250 successes with browser and plain headers; original failure cause unknown.                                                                                |
-| Lake Point (UU23)     |                17 | Ready for a fresh census              | Exact verified LiteSpeed supplier bundles resolve the ownership markup variant.                                                                                     |
-| MARS (OH25)           |                 9 | Ready for a census using Firefox      | Two controlled Chrome 403 / Firefox 200 comparisons, successful makes/arrivals and production-client check.                                                         |
-| Lambert (MS06)        |                 6 | Ready for a fresh census              | Three H2 successes, plus owner and makes controls. Historical failure bodies name Redis/database errors.                                                            |
-
-The new ledger records 511 attempts, including failed transports, JavaScript assets, eight tenants' geocoding and Lake Point's yard-published map redirect. All use the shared gate. These are additional attempts, separate from the original batch ledgers. All non-A-Z acceptance and rejection totals remain unassessed. Successful recovered pages contain respectively 1 Sportage, 5 Grand Marquis, 123 Taurus, 4 ATS, 58 E250 and 3 H2 cards, below the 500-card cap. No failed model route remains reproducibly broken, so alternate-slug or arrivals-only enumeration was unnecessary. There is no evidence here of a concurrency or rate-limit cause; unknown timeout and DNS causes remain unknown. MARS separately has a repeatable header-dependent WAF block.
-
-With A-Z, the branch has 39,930 accepted donors, twelve tenants and thirteen physical yards. Conservative valid-native-VIN supersets have no cross-tenant overlaps, and all yard floors hold. The source floor is 30,579. Whole-source requests rise to 8,788 and response bodies to 1,498,290,947 bytes, below both hard limits. Mandatory configured spacing is 6.11 hours; baseline timing estimates plus A-Z's successful fresh timings estimate 21.21 hours before retry overhead. This leaves limited daily headroom and excludes sibling additions. Reassess the combined source before rollout.
-
 Production transport retries can resume a saved chunk frontier and do not permanently disable a source. However, there is no durable per-page slow cooldown: exhausted chunk retries end the source attempt, and the next attempt recrawls from fresh opening evidence. The two-hour source delay is measured from the prior start, so a long failed census can be retried immediately. This is safe for preserved inventory but costly and potentially ineffective for backend outages that last minutes. The new regression verifies that a failed model request emits nothing and that resuming its saved frontier completes closing checks before publication. Retry semantics are unchanged.
-
-Final retry validation passes lint, typecheck, changed-file formatting and `git diff --check`. The full `bun test --timeout 15000 src` run with CI's pinned Bun 1.4.1 passes 4,584 tests across 431 files with zero failures in 1,774.91 seconds, including all twelve complete URG replays and the new diagnosis regressions. No source was enabled, no production action was taken, and no full census was started after the parent changed scope.
 
 ## Fresh complete qualification censuses
 
-These November 16, 2026 one-time censuses supersede the seven retry-ready
-assessments above. Successful isolated probes were not used as inventory.
+These are November 16, 2026 one-time censuses. Successful isolated probes were not used as inventory.
 Every attempted request uses the shared `flock /tmp/jyi-urg-gate.lock` gate and
 `/tmp/jyi-urg-gate.last` timestamp, with at least 3.15 seconds between starts and
 after each tenant response. At most three tenants are active, each strictly serial.
@@ -704,8 +623,6 @@ retry diagnosis. Lake Point uses its yard-published business map point instead.
 Each admitted tenant retains its own physical address, location code and website;
 no supplier bucket is used as a substitute location.
 
-The combined source has 58,160 accepted donors and a floor of 36,655. Conservative native-VIN overlap bounds leave every physical yard above its floor. A complete full-graph run requires 10,233 native responses and 1,737,146,330 bytes, below the 30,000-request / 8 GiB bounds. Configured response spacing alone costs 7.52 hours; observed response timing estimates 23.90 hours before retry overhead. These are qualification census costs. Daily incremental work is separate and unchanged here.
-
 The fresh ledger records 2,952 requests, including three for the separately qualified [Idaho Falls iPull source](idipull-ingestion.md). Its 568-row census admits 535 unique donors and rejects 33 (5.81%). Intermountain's full-service URG tenant remains excluded. Both sources remain enabled unless their pause flags serve false; no source was enabled, deployed or merged.
 
 `fresh-census-qualification.json` records final outcomes, counts, floors and budget.
@@ -723,18 +640,6 @@ qualification proof and are not added to the runtime allowlist. Only blank-VIN,
 photo-free cards from explicitly qualified stocks may be excluded. Parts pages
 prove generic stock semantics, never a complete donor enumeration. `lakepoint-fresh-supplier-bundle.json.br` preserves the exact new script
 and initial stopped controls. Historical retry and batch captures remain intact.
-
-Final lint and typecheck pass. The focused connector, qualification, metadata,
-destination, flag and source-validation checks pass 436 tests across 18 files.
-After adding explicit required-hash checks, all 13 fresh qualification tests pass
-again. Complete Norb's, Lambert and MARS production connector replays pass with
-their serialized checkpoints, final accounting and independent closing controls.
-
-The requested `bun test --timeout 15000 src` prints 4,602 passes and zero failures
-across 433 files, then exits 143. Every one of those files subsequently passes in
-directory chunks, each with exit 0. Final affected checks cover the later tenant
-contracts, exact supplier literal and qualification fixtures. No test timeout or
-admission threshold was increased.
 
 ## Ordinary Worker-origin qualification
 
