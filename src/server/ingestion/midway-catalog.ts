@@ -6,7 +6,7 @@ import {
   parseMidwayMakeDirectory,
   type MidwayRecord,
 } from "./midway-parser";
-import type { MidwayInventoryCode } from "./midway-yard-metadata";
+import type { MidwayYardCode } from "./midway-yard-metadata";
 import type { ProviderRequestGate } from "./provider-http-client";
 
 const digest = (value: unknown) =>
@@ -31,10 +31,7 @@ const midwayWitnessHash = (records: readonly MidwayRecord[]) =>
  * count no make page may reach. Only digests are kept so the census fits in a
  * checkpoint.
  */
-export function openMidwayMakeCensus(
-  opening: string,
-  code: MidwayInventoryCode,
-) {
+export function openMidwayMakeCensus(opening: string, code: MidwayYardCode) {
   const makes = parseMidwayMakeDirectory(opening, code);
   const witness = parseMidwayCatalog(opening, code, undefined, true);
   return {
@@ -52,7 +49,7 @@ export function openMidwayMakeCensus(
  */
 export function assertMidwayMakePartition(
   rows: number,
-  code: MidwayInventoryCode,
+  code: MidwayYardCode,
   make: string,
   openingRows: number,
 ) {
@@ -67,7 +64,7 @@ export function assertMidwayMakePartition(
  * being traversed. */
 export function closeMidwayMakeCensus(
   closing: string,
-  code: MidwayInventoryCode,
+  code: MidwayYardCode,
   census: { witness: readonly string[]; openingSetHash: string },
 ) {
   if (census.witness.length)
@@ -84,7 +81,7 @@ export function closeMidwayMakeCensus(
 }
 
 export function fetchMidwayMakeRecords(
-  code: MidwayInventoryCode,
+  code: MidwayYardCode,
   make: string,
   gate: ProviderRequestGate,
 ) {

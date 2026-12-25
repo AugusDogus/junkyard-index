@@ -13,7 +13,6 @@ import {
   MIDWAY_ORIGIN,
   midwayInventoryUrl,
   midwayMakeInventoryUrl,
-  type MidwayInventoryCode,
   type MidwayYardCode,
 } from "./midway-yard-metadata";
 import { ProviderChunkClock } from "./provider-chunk-clock";
@@ -82,7 +81,7 @@ export const fetchMidwayCatalog = (
   gate: ProviderRequestGate,
 ) => page(midwayInventoryUrl(code), gate, code);
 export const fetchMidwayMakeCatalog = (
-  code: MidwayInventoryCode,
+  code: MidwayYardCode,
   make: string,
   gate: ProviderRequestGate,
 ) => page(midwayMakeInventoryUrl(code, make), gate, code);

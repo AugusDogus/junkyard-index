@@ -3,11 +3,7 @@ import { stripInventoryRawText } from "./inventory-html";
 
 export const MIDWAY_ORIGIN = "https://midwayupull.com";
 export type MidwayYardCode = "MO38" | "MO09" | "OO95";
-export type MidwayInventoryCode = MidwayYardCode;
-export const midwayMakeInventoryUrl = (
-  code: MidwayInventoryCode,
-  make: string,
-) =>
+export const midwayMakeInventoryUrl = (code: MidwayYardCode, make: string) =>
   `${MIDWAY_ORIGIN}/inventory/${encodeURIComponent(make.replace(" ", "_").replace("/", "."))}/ANY/?k=1&id=${code}&view=table`;
 export const midwayInventoryUrl = (code: MidwayYardCode) =>
   `${MIDWAY_ORIGIN}/inventory/ANY/ANY/?k=1&id=${code}&view=table`;
