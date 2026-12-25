@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import type { SqlClient } from "effect/sql";
+import type { SqlClient, Statement } from "effect/sql";
 
 const earthRadiusMeters = 6371008.8;
 const marginDegrees = 0.001;
@@ -64,10 +64,14 @@ export function radiusBoundingBox(
 export function distanceMeters(
   sql: SqlClient.SqlClient,
   origin: { readonly lat: number; readonly lng: number },
+  point: { readonly lat: Statement.Fragment; readonly lng: Statement.Fragment } = {
+    lat: sql`(card #>> '{_geoloc,lat}')::float8`,
+    lng: sql`(card #>> '{_geoloc,lng}')::float8`,
+  },
 ) {
   return sql`6371008.8 * acos(least(1.0, greatest(-1.0,
-          sin(radians(${origin.lat}::float8))*sin(radians((card #>> '{_geoloc,lat}')::float8)) +
-          cos(radians(${origin.lat}::float8))*cos(radians((card #>> '{_geoloc,lat}')::float8)) *
-          cos(radians((card #>> '{_geoloc,lng}')::float8 - ${origin.lng}::float8))
+          sin(radians(${origin.lat}::float8))*sin(radians(${point.lat})) +
+          cos(radians(${origin.lat}::float8))*cos(radians(${point.lat})) *
+          cos(radians(${point.lng} - ${origin.lng}::float8))
         )))`;
 }

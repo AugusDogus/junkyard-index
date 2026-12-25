@@ -1,4 +1,4 @@
-import { distanceMeters, radiusBoundingBox } from "./search-distance.ts";
+import { radiusBoundingBox } from "./search-distance.ts";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import type { BuyerAccess } from "./buyer-access.ts";
@@ -10,6 +10,7 @@ import { dashboardQuery } from "./dashboard-query.ts";
 import { phraseFields } from "./phrase-index.ts";
 import { GuestPageRows } from "./search-page.ts";
 import { vehicleSelection } from "./search.ts";
+import { atNearbyYard, nearbyYards } from "./yard-point.ts";
 
 export { InvalidDashboardSearch } from "./guest-text.ts";
 
@@ -127,17 +128,19 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
         sql`vin_tokens && ARRAY[${sql.join(",", false)(group.map((token) => sql`${token}`))}]::text[]`,
       );
 
-    // Great-circle distance in meters, clamped for coincident and antipodal points.
-    const distance =
-      origin && (radius !== null || sort === "distance") ? distanceMeters(sql, origin) : null;
+    // Distance belongs to the yard, so resolve it per yard instead of per vehicle.
+    const meters = radius === null ? null : Math.round(radius * 1609.344);
 
-    if (distance && origin && radius !== null) {
-      const meters = Math.round(radius * 1609.344);
-      clauses.push(radiusBoundingBox(sql, { lat: origin.lat, lng: origin.lng, meters }));
-      clauses.push(sql`${distance} <= ${meters}`);
-    }
+    const near =
+      origin && (meters !== null || sort === "distance")
+        ? nearbyYards(sql, origin, meters, access.hiddenSources)
+        : null;
 
     const receiptEligible = base.receiptEligible && clauses.length === 0;
+
+    // The point index combines with the other filters before the yard join.
+    if (origin && meters !== null) clauses.push(radiusBoundingBox(sql, { ...origin, meters }));
+
     const combinedServices = sql`service IN ('self_service','full_service','both')`;
 
     if (query.includeBothServices) clauses.push(combinedServices);
@@ -163,12 +166,8 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
       "year-desc": sql`year DESC,${base.order}`,
       "year-asc": sql`year ASC,${base.order}`,
       relevance: base.order,
-      distance: distance ? sql`${distance} ASC,${base.order}` : base.order,
+      distance: near ? sql`meters ASC,${base.order}` : base.order,
     }[sort];
-
-    const card = distance
-      ? sql`card || jsonb_build_object('_rankingInfo',jsonb_build_object('geoDistance',round(${distance})::int))`
-      : sql`card`;
 
     const { hitsPerPage, page: pageNumber } = buyerPagination(access, {
       ...spec,
@@ -177,26 +176,99 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
 
     const offset = pageNumber * hitsPerPage;
 
+    const cardWithDistance = sql`v.card || jsonb_build_object(
+      '_rankingInfo',jsonb_build_object('geoDistance',round(meters)::int))`;
+
     const hits = sql`array_to_json(ARRAY(
-      SELECT ${card} FROM search.vehicle ${shown} ORDER BY ${order} LIMIT ${hitsPerPage} OFFSET ${offset}
+      SELECT card FROM search.vehicle ${shown} ORDER BY ${order} LIMIT ${hitsPerPage} OFFSET ${offset}
     ))`;
 
     const exactCounts = sql`SELECT ${counts} FROM search.vehicle ${where}`;
     let result = sql`SELECT ${counts}, ${hits} AS hits FROM search.vehicle ${where}`;
 
-    if (receiptEligible) {
-      const serviceScope = query.includeBothServices
-        ? combinedServices
-        : spec.service === null
-          ? sql`TRUE`
-          : sql`service IN (${spec.service},'both')`;
+    const serviceScope = query.includeBothServices
+      ? combinedServices
+      : spec.service === null
+        ? sql`TRUE`
+        : sql`service IN (${spec.service},'both')`;
 
-      const receiptTotals = selfService
-        ? sql`coalesce(sum(vehicles) FILTER (WHERE ${serviceScope}),0)::int AS "nbHits",
+    const summedCounts = selfService
+      ? sql`coalesce(sum(vehicles) FILTER (WHERE ${serviceScope}),0)::int AS "nbHits",
           coalesce(sum(vehicles) FILTER (WHERE service='full_service'),0)::int AS "extraFullServiceCount"`
-        : sql`coalesce(sum(vehicles) FILTER (WHERE ${serviceScope}),0)::int AS "nbHits",
+      : sql`coalesce(sum(vehicles) FILTER (WHERE ${serviceScope}),0)::int AS "nbHits",
           0::int AS "extraFullServiceCount"`;
 
+    if (near) {
+      const end = offset + hitsPerPage;
+      const byDistance = sort === "distance";
+
+      // Nearest first, a yard matters only if its vehicles overlap the page.
+      // Yards at the same distance interleave, so they rank as one group.
+      const wanted = byDistance
+        ? sql`SELECT * FROM (
+            SELECT *, through - sum(vehicles) OVER (PARTITION BY meters) AS nearer FROM (
+              SELECT *, sum(vehicles) OVER (ORDER BY meters) AS through FROM shown
+            ) running
+          ) ranked WHERE nearer < ${end}::bigint AND through > ${offset}::bigint`
+        : sql`SELECT *, 0::bigint AS nearer FROM shown`;
+
+      const isShown = selfService ? sql`service IN ('self_service','both')` : sql`TRUE`;
+
+      // Every vehicle has a yard point. LEFT keeps Postgres filtering vehicles
+      // first instead of reading the whole inventory yard by yard.
+      const matched = sql`FROM search.vehicle ${meters === null ? sql`LEFT JOIN` : sql`JOIN`} (${near}) near
+        ON ${atNearbyYard(sql)} ${where}`;
+
+      if (receiptEligible && spec.minimumYear === null && spec.maximumYear === null) {
+        result = sql`WITH near AS MATERIALIZED (${near}),
+          shown AS (SELECT * FROM (SELECT *, near_service AS service FROM near) yards WHERE ${serviceScope}),
+          wanted AS MATERIALIZED (${wanted})
+          SELECT totals.*, CASE WHEN "nbHits" <= ${offset}::bigint THEN '[]'::json ELSE array_to_json(ARRAY(
+            SELECT (SELECT ${cardWithDistance} FROM search.vehicle AS v
+                    WHERE v.ctid = page.ctid AND v.tableoid = page.tableoid)
+            FROM wanted CROSS JOIN LATERAL (
+              SELECT tableoid, ctid, year, known, arrival_ts, vin FROM search.vehicle
+              WHERE ${atNearbyYard(sql)} ORDER BY ${order} LIMIT ${end}::bigint - nearer
+            ) page
+            ORDER BY ${order} LIMIT ${hitsPerPage}
+            OFFSET ${offset}::bigint - (SELECT min(nearer) FROM wanted)
+          )) END AS hits
+          FROM (SELECT ${summedCounts} FROM (SELECT near_service AS service, vehicles FROM near) yards) totals`;
+      } else if (byDistance) {
+        // Count every match by distance, then rank only the ones on the page's yards.
+        result = sql`WITH matched AS MATERIALIZED (
+            SELECT vehicle.tableoid AS tid_table, vehicle.ctid AS tid, service, meters ${matched}
+          ),
+          shown AS (SELECT meters, count(*)::int AS vehicles FROM matched WHERE ${isShown} GROUP BY meters),
+          wanted AS MATERIALIZED (${wanted})
+          SELECT ${counts}, CASE WHEN count(*) FILTER (WHERE ${isShown}) <= ${offset}::bigint
+            THEN '[]'::json ELSE array_to_json(ARRAY(
+            SELECT (SELECT ${cardWithDistance} FROM search.vehicle AS v
+                    WHERE v.ctid = tid AND v.tableoid = tid_table)
+            FROM (SELECT tid_table, tid, meters FROM matched JOIN wanted USING (meters) WHERE ${isShown}) m
+            CROSS JOIN LATERAL (
+              SELECT * FROM search.vehicle WHERE ctid = tid AND tableoid = tid_table OFFSET 0
+            ) page
+            ORDER BY ${order} LIMIT ${hitsPerPage}
+            OFFSET ${offset}::bigint - (SELECT min(nearer) FROM wanted)
+          )) END AS hits FROM matched`;
+      } else {
+        // Count and page radius matches in one scan, carrying only tuple IDs and
+        // yard distances through the sort before loading selected cards.
+        result = sql`WITH matched AS MATERIALIZED (
+          SELECT vehicle.tableoid, vehicle.ctid, service, meters, CASE WHEN ${isShown}
+            THEN row_number() OVER (PARTITION BY (${isShown}) ORDER BY ${order}) END AS position ${matched}
+        )
+        SELECT ${counts}, CASE WHEN count(*) FILTER (WHERE ${isShown}) <= ${offset}::bigint
+          THEN '[]'::json ELSE array_to_json(ARRAY(
+          SELECT (SELECT ${cardWithDistance} FROM search.vehicle AS v
+                  WHERE v.ctid = m.ctid AND v.tableoid = m.tableoid)
+          FROM matched AS m
+          WHERE m.position > ${offset}::bigint AND m.position <= ${end}::bigint
+          ORDER BY m.position
+        )) END AS hits FROM matched`;
+      }
+    } else if (receiptEligible) {
       const page =
         sort === "oldest" &&
         spec.service === "full_service" &&
@@ -207,36 +279,10 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
 
       result = sql`SELECT totals.*, CASE WHEN "nbHits" <= ${offset}::bigint
         THEN '[]'::json ELSE ${page} END AS hits FROM (
-        ${defaultCountRows(sql, access.hiddenSources, receiptTotals, exactCounts, spec)}
+        ${defaultCountRows(sql, access.hiddenSources, summedCounts, exactCounts, spec)}
       ) totals`;
-    } else if (distance && origin && radius !== null) {
-      // Count and page radius matches in one scan, carrying only tuple IDs and
-      // precomputed distances through the sort before loading selected cards.
-      const shownCount = selfService
-        ? sql`count(*) FILTER (WHERE service IN ('self_service','both'))`
-        : sql`count(*)`;
-
-      const position = selfService
-        ? sql`CASE WHEN service IN ('self_service','both') THEN row_number() OVER (
-            PARTITION BY (service IN ('self_service','both'))
-            ORDER BY ${order}
-          ) END`
-        : sql`row_number() OVER (ORDER BY ${order})`;
-
-      result = sql`WITH matched AS MATERIALIZED (
-        SELECT tableoid, ctid, service, round(${distance})::int AS geo_distance, ${position} AS position
-        FROM search.vehicle ${where}
-      )
-      SELECT ${counts}, CASE WHEN ${shownCount} <= ${offset}::bigint THEN '[]'::json ELSE array_to_json(ARRAY(
-        SELECT (SELECT v.card || jsonb_build_object('_rankingInfo', jsonb_build_object('geoDistance', m.geo_distance))
-                FROM search.vehicle AS v WHERE v.ctid = m.ctid AND v.tableoid = m.tableoid)
-        FROM matched AS m
-        WHERE m.position > ${offset}::bigint AND m.position <= ${offset + hitsPerPage}::bigint
-        ORDER BY m.position
-      )) END AS hits FROM matched`;
     } else if (
       (sort === "newest" || yearSort) &&
-      !distance &&
       spec.terms.length > 0 &&
       !query.keywords.exact.length &&
       !query.keywords.alternatives.length

@@ -1,5 +1,7 @@
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
+import type { BuyerAccess } from "./buyer-access.ts";
+import { distanceMeters } from "./search-distance.ts";
 
 // Publication rewrites only the vehicles that changed, so after a location
 // correction one yard can have vehicles at two points.
@@ -56,3 +58,28 @@ export const createYardPoints = Effect.gen(function* () {
   yield* sql`INSERT INTO search.yard_point ${points("search.vehicle")}`;
   yield* sql`ANALYZE search.yard_point`;
 });
+
+/** Visible yard points within `radius` meters, or every one when it is null. */
+export function nearbyYards(
+  sql: SqlClient.SqlClient,
+  origin: { readonly lat: number; readonly lng: number },
+  radius: number | null,
+  hiddenSources: BuyerAccess["hiddenSources"],
+) {
+  const visible = hiddenSources.length ? sql`AND source NOT IN ${sql.in(hiddenSources)}` : sql``;
+  const point = { lat: sql`lat`, lng: sql`lng` };
+
+  return sql`SELECT * FROM (
+    SELECT source AS near_source, location_code AS near_code, service AS near_service,
+      lat AS near_lat, lng AS near_lng, vehicles, ${distanceMeters(sql, origin, point)} AS meters,
+      min(lat) OVER yard = max(lat) OVER yard AND min(lng) OVER yard = max(lng) OVER yard AS one_point
+    FROM search.yard_point WHERE vehicles > 0 ${visible}
+    WINDOW yard AS (PARTITION BY source, location_code)
+  ) points ${radius === null ? sql`` : sql`WHERE meters <= ${radius}`}`;
+}
+
+/** Matches a search.vehicle row to its nearbyYards row, reading the card only for a split yard. */
+export const atNearbyYard = (sql: SqlClient.SqlClient) =>
+  sql`source = near_source AND location_code = near_code AND service = near_service
+    AND (one_point OR ((card #>> '{_geoloc,lat}')::float8 = near_lat
+      AND (card #>> '{_geoloc,lng}')::float8 = near_lng))`;

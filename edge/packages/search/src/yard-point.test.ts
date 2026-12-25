@@ -1,8 +1,11 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { PgliteClient } from "@effect/sql-pglite";
-import { Effect, ManagedRuntime } from "effect";
+import { Effect, ManagedRuntime, Schema } from "effect";
 import { SqlClient, type Statement } from "effect/sql";
-import { seedInventory } from "../test/search-inventory.ts";
+import { checkedSecond, seedInventory } from "../test/search-inventory.ts";
+import type { BuyerAccess } from "./buyer-access.ts";
+import { searchDashboard } from "./dashboard-search.ts";
+import { distanceMeters } from "./search-distance.ts";
 
 const db = ManagedRuntime.make(PgliteClient.layer());
 
@@ -70,3 +73,94 @@ test("yard points stay exact through every kind of vehicle write", async () => {
     ),
   );
 });
+
+// The order each page must follow, restated from the vehicle cards alone.
+const orders = {
+  distance: "meters, known DESC, arrival_ts DESC, vin",
+  newest: "known DESC, arrival_ts DESC, vin DESC",
+  oldest: "known DESC, arrival_ts, vin",
+  relevance: "known DESC, arrival_ts DESC, vin",
+  "year-desc": "year DESC, known DESC, arrival_ts DESC, vin",
+  "year-asc": "year, known DESC, arrival_ts DESC, vin",
+};
+
+const RankedHit = Schema.Struct({
+  vin: Schema.String,
+  _rankingInfo: Schema.Struct({ geoDistance: Schema.Int }),
+});
+
+const rankedHits = Schema.decodeUnknownSync(Schema.Array(RankedHit));
+
+test("nearby pages match a per-vehicle distance scan across split yards, ties and filters", async () => {
+  const origin = { lat: 41.2, lng: -93 };
+  const services = ["self_service", "both"];
+
+  await db.runPromise(
+    inRollback(
+      "nearby_pages",
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+
+        // Split each yard over two shared points, one farther away, and mix services
+        // so pages cross distance ties, yard boundaries and a location correction.
+        yield* sql`UPDATE search.vehicle SET
+          card = jsonb_set(card, '{_geoloc,lat}', CASE year % 3 WHEN 0 THEN '41.3' WHEN 1 THEN '41' ELSE '44' END::jsonb),
+          service = CASE WHEN year = 2019 THEN 'both' ELSE service END`;
+
+        const check = Effect.fnUntraced(function* (
+          query: Record<string, string>,
+          condition: Statement.Fragment,
+          hiddenSources: BuyerAccess["hiddenSources"],
+        ) {
+          for (const [sort, order] of Object.entries(orders))
+            for (const radius of sort === "distance" ? [null, 50, 250] : [50])
+              for (const page of [0, 1, 4, 9]) {
+                const near = yield* sql<{
+                  vin: string;
+                  geoDistance: number;
+                  service: string;
+                }>`SELECT vin, round(meters)::int AS "geoDistance", service FROM (
+                    SELECT *, ${distanceMeters(sql, origin)} AS meters FROM search.vehicle
+                  ) measured
+                  WHERE ${condition}
+                    AND ${hiddenSources.length ? sql`source NOT IN ${sql.in(hiddenSources)}` : sql`TRUE`}
+                    AND ${radius === null ? sql`TRUE` : sql`meters <= ${Math.round(radius * 1609.344)}`}
+                  ORDER BY ${sql.literal(order)}`;
+
+                const shown = near.filter((row) => services.includes(row.service));
+
+                const params = new URLSearchParams({
+                  ...query,
+                  lat: String(origin.lat),
+                  lng: String(origin.lng),
+                  sort,
+                  page: String(page),
+                });
+
+                if (radius !== null) params.set("radius", String(radius));
+
+                const result = yield* searchDashboard(params, checkedSecond * 1000, {
+                  tier: "full",
+                  hiddenSources,
+                });
+
+                expect(result.nbHits).toBe(shown.length);
+                expect(result.extraFullServiceCount).toBe(
+                  near.filter((row) => row.service === "full_service").length,
+                );
+                expect(
+                  rankedHits(result.hits).map((hit) => [hit.vin, hit._rankingInfo.geoDistance]),
+                ).toEqual(
+                  shown.slice(page * 24, page * 24 + 24).map((row) => [row.vin, row.geoDistance]),
+                );
+              }
+        });
+
+        yield* check({}, sql`TRUE`, []);
+        yield* check({}, sql`TRUE`, ["pullnsave"]);
+        yield* check({ minYear: "2016", maxYear: "2018" }, sql`year BETWEEN 2016 AND 2018`, []);
+        yield* check({ "makes[]": "Ford" }, sql`make = 'Ford'`, []);
+      }),
+    ),
+  );
+}, 60_000);
