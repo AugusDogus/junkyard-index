@@ -8,8 +8,8 @@ import { createInventory } from "../migrations/inventory.ts";
 import { createSearch } from "../migrations/search.ts";
 import { photoPrefix } from "../photos/donor-photo.ts";
 import { listBountyBoard } from "./store.ts";
-import { readNearbyOpenBounties } from "./nearby.ts";
-import { readOpenBountyCandidates } from "./yard-match.ts";
+import { findNearbyBountiesForSavedSearches, readNearbyOpenBounties } from "./nearby.ts";
+import { matchOpenBountiesForYard, readOpenBountyCandidates } from "./yard-match.ts";
 
 const PROOF = photoPrefix + "0123456789abcdef".repeat(4);
 
@@ -225,3 +225,77 @@ test("a puller finds a bounty just across the state line by distance", async () 
     }),
   );
 }, 30_000);
+
+test("a distance filter keeps a bounty in range whose rough point is not", async () => {
+  await run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const origin = { lat: 30.0, lng: -97.91 };
+      const near = { status: "open", ...origin, radiusMiles: 25 } as const;
+
+      // Only the destination can match.
+      yield* sql`DELETE FROM search.vehicle`;
+
+      const moveTo = (lat: number, lng: number) =>
+        sql`UPDATE bounties.bounty SET destination_lat = ${lat}, destination_lng = ${lng}
+          WHERE part_name = 'Open'`;
+
+      const found = Effect.gen(function* () {
+        const saved = yield* findNearbyBountiesForSavedSearches("other", [
+          {
+            id: "s-1",
+            name: "Near me",
+            query: "",
+            filters: { near: { ...origin, radiusMiles: 25 } },
+            emailAlertsEnabled: false,
+            discordAlertsEnabled: false,
+          },
+        ]);
+
+        const yard = matchOpenBountiesForYard(origin, [], yield* readOpenBountyCandidates);
+
+        return {
+          board: yield* partNames(near),
+          nearby:
+            (yield* readNearbyOpenBounties(origin, null, 25)).topBounty?.distanceMiles ?? null,
+          saved: saved.map((bounty) => bounty.distanceMiles),
+          yard: yard.map((bounty) => bounty.partName),
+        };
+      });
+
+      // 20 miles away, and 35 miles from its rough point.
+      yield* moveTo(30.26, -97.76);
+      expect(yield* found).toEqual({ board: ["Open"], nearby: 35, saved: [35], yard: ["Open"] });
+
+      // About 100 miles away.
+      yield* moveTo(31.5, -98.5);
+      expect(yield* found).toEqual({ board: [], nearby: null, saved: [], yard: [] });
+
+      // The buyer's own view measures to the exact point, so it needs no allowance.
+      yield* moveTo(30.5, -98);
+      const own = yield* listBountyBoard(near, { id: "buyer", displayName: "Buyer" });
+      expect(own.bounties).toEqual([]);
+    }),
+  );
+}, 30_000);
+
+test("a yard page keeps a buyer within 50 miles whose rough point is further", () => {
+  const bounty = {
+    id: "b-1",
+    partName: "Mirror",
+    yearMin: 2016,
+    yearMax: 2018,
+    make: "BMW",
+    model: "330i",
+    destinationLat: 30.5,
+    destinationLng: -98,
+    bountyCents: 10_000,
+    platformFeeCents: 1500,
+    pullerPayoutCents: 8500,
+    shippingCents: 0,
+  };
+
+  // One degree of latitude is 69 miles.
+  expect(matchOpenBountiesForYard({ lat: 29.5, lng: -98 }, [], [bounty])).toHaveLength(1);
+  expect(matchOpenBountiesForYard({ lat: 29.3, lng: -98 }, [], [bounty])).toHaveLength(0);
+});
