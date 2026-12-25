@@ -883,7 +883,6 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         `Source ${source} exceeded ${maxChunks} chunks without reaching terminal completion.`,
       );
 
-    const censusRunId = resumedPublish?.runId ?? runId;
     const yards = [...yardsByCode.values()].sort((a, b) => a.code.localeCompare(b.code));
     yardsByCode.clear();
     // A checkpoint keeps crawl order: its parts share keys with the last one saved
@@ -936,12 +935,14 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     if (!firstDigest) throw new Error("Expected at least one part digest.");
 
-    const identity: CensusIdentity = {
+    const identityFor = (censusRunId: string): CensusIdentity => ({
       source,
       day,
       runId: censusRunId,
       closureSha256: closureDigest({ source, day, runId: censusRunId, parts: partDigests }),
-    };
+    });
+
+    let identity = identityFor(resumedPublish?.runId ?? runId);
 
     if (resumedPublish && resumedPublish.closureSha256 !== identity.closureSha256)
       return yield* stop(
@@ -1003,7 +1004,18 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     const publishEffect = Effect.gen(function* () {
       // A retried publish keeps the plan its first pass opened: a census run has one plan.
-      const opened = resumedPublish ? yield* readSourceCensusPlan(identity) : null;
+      let opened = resumedPublish ? yield* readSourceCensusPlan(identity) : null;
+
+      // Another source can take a car from this one between passes. The opened plan
+      // counted it and cannot change, so an unpublished one gives way to a new plan.
+      if (
+        opened &&
+        publishedRunId !== identity.runId &&
+        (yield* scopedSourcePrior(source, opened.yards)) !== opened.priorAccepted
+      ) {
+        identity = identityFor(runId);
+        opened = null;
+      }
 
       if (opened) collector.recordPlanYards(opened.yards);
       else yield* openCensus;
@@ -1108,7 +1120,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       );
     }
 
-    yield* saveTerminalCursor(censusRunId, completedAt, cursor);
+    yield* saveTerminalCursor(identity.runId, completedAt, cursor);
 
     if (progressStore) yield* progressStore.clear(day, source);
 
@@ -1121,7 +1133,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         version: 1,
         source,
         day,
-        runId: censusRunId,
+        runId: identity.runId,
         publishedAt: completedAt,
         terminalCursor: cursor,
         pagesProcessed,

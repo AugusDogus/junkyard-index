@@ -3526,3 +3526,71 @@ test("a saved crawl that differs from its sealed census is crawled again, not pu
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
+
+for (const [at, failures] of [
+  ["stage", 1],
+  ["publish", 2],
+] as const) {
+  test(`a held URG publish survives another source taking a car (${at}, ${failures} failures)`, async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const urg = yield* setupPublishFailures(1100, { source: "urgiis" });
+        yield* seedUrg;
+        yield* publishUrg(Date.now() - 86_400_000, { higgins: 1_100, chucks: 900 });
+        urg.failAt(at);
+        expect((yield* urg.run("first")).status).toBe("held");
+
+        // Aero ranks above URG and lists the last of its Higgins cars.
+        const listedAt = new Date().toISOString();
+
+        const cars = Array.from({ length: 600 }, (_, i) =>
+          makeVehicle("aero", "chicago", 1_099 + i, listedAt),
+        );
+
+        const sibling = yield* runSourceDailyIngestion({
+          source: "aero",
+          day: urg.day,
+          runId: "sibling",
+          runner: {
+            runChunk: () =>
+              Effect.succeed({
+                source: "aero",
+                status: "complete",
+                terminal: true,
+                cursor: { done: true },
+                pagesProcessed: 1,
+                raw: cars.length,
+                processed: cars.length,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: cars,
+                yards: [makeYard("aero", "chicago", "Aero Auto Parts")],
+                observedVins: [],
+                errors: [],
+              }),
+          },
+        });
+
+        expect(sibling.status).toBe("published");
+        expect(yield* liveUrgCounts).toEqual({ higgins: 1_099, chucks: 900 });
+
+        for (let pass = 1; pass < failures; pass += 1) {
+          expect(yield* urg.dueAfter(60_000)).toBe(true);
+          urg.failAt(at);
+          expect((yield* urg.run("second")).status).toBe("held");
+        }
+
+        expect(yield* urg.dueAfter(60_000)).toBe(true);
+
+        const last = yield* urg.run(failures === 1 ? "second" : "third");
+        expect(last).toMatchObject({ status: "published", accepted: 1100 });
+        expect(urg.crawls()).toBe(1);
+        expect(yield* urg.checkpoint).toBeNull();
+        expect(yield* urg.row).toMatchObject({ published: true, validationRejected: false });
+        expect(urg.cursors).toMatchObject([{ runId: "second", terminalCursor: { page: 1 } }]);
+        expect(urg.handoffs).toMatchObject([{ runId: "second", uniqueVehicles: 1100 }]);
+        expect(yield* liveUrgCounts).toEqual({ higgins: 1_099, chucks: 900 });
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
+    );
+  }, 60_000);
+}
