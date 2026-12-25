@@ -1,5 +1,6 @@
 import { addPackedSearchCards } from "../src/packed-card.ts";
 import { indexGuestPhraseFields } from "../src/phrase-index.ts";
+import { createYardPoints } from "../src/yard-point.ts";
 import { projectVehicle, type Vehicle } from "@junkyard-index/inventory";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
@@ -104,6 +105,7 @@ export const seedInventory = Effect.gen(function* () {
   yield* sql`ALTER TABLE search.vehicle ALTER COLUMN location_code SET DEFAULT 'example'`;
   yield* addPackedSearchCards;
   yield* indexGuestPhraseFields;
+  yield* createYardPoints;
   yield* sql`CREATE TABLE search.facet_count AS SELECT source,location_code,service,make,count(*)::int AS vehicles FROM search.vehicle GROUP BY source,location_code,service,make`;
   yield* sql`CREATE TABLE search.default_count_receipt (singleton boolean PRIMARY KEY, valid boolean NOT NULL, groups jsonb)`;
   yield* sql`INSERT INTO search.default_count_receipt

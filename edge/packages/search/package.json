@@ -6,6 +6,7 @@
     ".": "./src/search.ts",
     "./packed-card": "./src/packed-card.ts",
     "./phrase-index": "./src/phrase-index.ts",
+    "./yard-point": "./src/yard-point.ts",
     "./dashboard": "./src/dashboard-search.ts",
     "./alert-preview": "./src/alert-preview.ts",
     "./alert-match": "./src/alert-match.ts",
