@@ -18,10 +18,13 @@ const { returnPath = pathname, activeSection } = Astro.props;
     readSessionAccount,
     readThemeChoice,
     refreshAccountAvatar,
+    reloadGuestPageAfterSignIn,
     signOutAccount,
     type SessionAccount,
     type ThemeChoice,
   } from "./header-account.ts";
+
+  reloadGuestPageAfterSignIn();
 
   const query = new URLSearchParams(location.search).toString();
 

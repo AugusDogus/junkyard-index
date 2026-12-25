@@ -2,7 +2,13 @@ import { expect, test } from "bun:test";
 import { Stage } from "alchemy/Stage";
 import { ConfigProvider, Effect, Schema } from "effect";
 import { ingressBindings } from "../../alchemy.ingress.ts";
-import { buyerCacheControl, isBuyerRead, readStage, RehearsalOrigin } from "./marketing-ingress.ts";
+import {
+  buyerCacheControl,
+  isBuyerRead,
+  isRestorableGuestPage,
+  readStage,
+  RehearsalOrigin,
+} from "./marketing-ingress.ts";
 
 const verification = "https://read-check.junkyardindex.com";
 const release = "https://junkyardindex.com";
@@ -83,6 +89,32 @@ test("owner and service routes stay private", () => {
     "/build-data/yard-shell/index.html",
   ])
     expect(isBuyerRead(path, documents)).toBe(false);
+});
+
+test("only public pages can be restored by Back, never account or invite pages", () => {
+  const documents = new Set(["/pricing", "/map"]);
+
+  for (const path of [
+    "/",
+    "/search",
+    "/bounties",
+    "/pricing",
+    "/cars/honda/civic",
+    "/junkyards/ohio",
+  ])
+    expect(isRestorableGuestPage(path, documents)).toBe(true);
+
+  for (const path of [
+    "/settings/account",
+    "/auth/sign-in",
+    "/subscribe",
+    "/admin",
+    "/for/token",
+    "/yard-os",
+    "/saved-searches/1/edit",
+    "/unsubscribe",
+  ])
+    expect(isRestorableGuestPage(path, documents)).toBe(false);
 });
 
 test("only successful public build assets can be reused across buyer visits", () => {

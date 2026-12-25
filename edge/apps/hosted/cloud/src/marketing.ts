@@ -30,6 +30,7 @@ import {
   buyerCacheControl,
   readStage,
   isBuyerRead,
+  isRestorableGuestPage,
   isPhotoRead,
   rehearsalOwner,
 } from "./infrastructure/marketing-ingress.ts";
@@ -1773,6 +1774,14 @@ export default Marketing.make(
           request.method === "GET" &&
           result.status === 200 &&
           (result.headers["content-type"] ?? "").startsWith("text/html");
+
+        if (
+          isHtmlResponse &&
+          !hasSession &&
+          stage !== "private" &&
+          isRestorableGuestPage(url.pathname, documents)
+        )
+          result = HttpServerResponse.setHeader(result, "cache-control", "private, no-cache");
 
         const extraCookies: string[] = [];
 

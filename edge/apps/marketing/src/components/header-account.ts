@@ -240,6 +240,24 @@ export async function readSessionAccount(signal?: AbortSignal): Promise<SessionA
   }
 }
 
+/**
+ * Back can restore a page saved while signed out. If the visitor has signed in
+ * since, reload it so the page and its results match the account.
+ */
+export function reloadGuestPageAfterSignIn(): void {
+  const guest = document.querySelector("a[data-sign-in]") !== null;
+
+  window.addEventListener("pageshow", (event) => {
+    const [navigation] = performance.getEntriesByType("navigation");
+
+    const restored =
+      event.persisted ||
+      (navigation instanceof PerformanceNavigationTiming && navigation.type === "back_forward");
+
+    if (guest && restored && readAccountHintCookie()) window.location.reload();
+  });
+}
+
 export type ThemeChoice = "light" | "dark" | "system";
 
 export function readThemeChoice(): ThemeChoice {
