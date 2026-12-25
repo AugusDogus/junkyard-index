@@ -96,9 +96,14 @@ const INCREMENTAL_CURSOR_SOURCES = new Set<IngestionSource>([
   "vanderhaags",
 ]);
 
-/** URG's cold census has a three-day deadline (`URGIIS_RUN_DAYS`) and rarely
- * fits in one UTC day, so it continues the last two days' progress. */
-const RESUME_DAYS: Partial<Record<IngestionSource, number>> = { urgiis: 2 };
+/** Sources whose own census deadline can span UTC midnight, with how many earlier
+ * days' progress they continue. URG's cold census has three days
+ * (`URGIIS_RUN_DAYS`). Hollander Stores has eight hours from its first page
+ * (`HOLLANDERSTORES_CENSUS_LIFETIME_MS`), which it checks itself. */
+const RESUME_DAYS: Partial<Record<IngestionSource, number>> = {
+  hollanderstores: 1,
+  urgiis: 2,
+};
 
 const operatorKey = Config.option(Config.Redacted("INGESTION_OPERATOR_KEY"));
 const containerUrl = Config.option(Config.NonEmptyString("INGESTION_CONTAINER_URL"));
