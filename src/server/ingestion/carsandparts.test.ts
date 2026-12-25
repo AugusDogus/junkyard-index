@@ -183,7 +183,7 @@ test("partial catalogs, foreign owners, invalid VINs, count drift and closing ch
   ).toThrow();
 });
 
-test("named business markers establish the Lumberton address", () => {
+test("the named business marker establishes the Lumberton coordinates and phone", () => {
   const locations = z
     .object({
       markers: z.array(
@@ -202,7 +202,7 @@ test("named business markers establish the Lumberton address", () => {
   ).toMatchObject({
     latitude: CARSANDPARTS_YARD.lat,
     longitude: CARSANDPARTS_YARD.lng,
-    phone: "+1640-202-3856",
+    phone: `+1${CARSANDPARTS_YARD.phone}`,
   });
 });
 

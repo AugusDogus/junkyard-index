@@ -143,6 +143,9 @@ describe("Budget complete native make census", () => {
         BudgetCursor.serialize(opening).replace('"closed":0', '"closed":1'),
       ),
     ).toThrow();
+    expect(() =>
+      BudgetCursor.fromWire(" ".repeat(8 * 1024 * 1024 + 1)),
+    ).toThrow("8 MiB");
   });
   test("complete checkpoint never requests inventory twice", async () => {
     const cursor = BudgetCursor.checkpoint({
