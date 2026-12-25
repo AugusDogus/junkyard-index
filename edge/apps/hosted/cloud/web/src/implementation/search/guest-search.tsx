@@ -9,7 +9,7 @@ import { IntentDrafts } from "@junkyard-index/marketing/intent-drafts";
 import { SearchUrl, SearchUrlOrder } from "@junkyard-index/search/url";
 import { useLocation, useRouter } from "@tanstack/react-router";
 import { BookmarkPlus, Lock, Search, SlidersHorizontal, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AuthPage } from "../../contracts/auth-page.ts";
 import { useDeviceLocation } from "./device-location.ts";
 import { AdvancedSearch } from "./advanced-search.tsx";
@@ -52,6 +52,14 @@ function searchParameters(params: URLSearchParams) {
   return known;
 }
 
+/** Text typed into the server's HTML while a slow phone was still loading the page. */
+function typedEarly(): string | undefined {
+  if (!("document" in globalThis)) return undefined;
+  const box = document.getElementById("guest-search-input");
+
+  return box instanceof HTMLInputElement ? box.value : undefined;
+}
+
 function requestQuery(
   params: URLSearchParams,
   search: SearchUrl,
@@ -89,6 +97,7 @@ export function GuestSearch({
   const params = new URLSearchParams(location.searchStr);
   const search = SearchUrl.parse(params);
   const query = search.query ?? "";
+  const [early] = useState(typedEarly);
   const [input, setInput] = useState(query);
   const [filters, setFilters] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -237,6 +246,19 @@ export function GuestSearch({
       window.removeEventListener("keydown", focusSearch);
     };
   }, [router]);
+
+  function searchSoon(text: string) {
+    stopTyping();
+    draft.current ??= location.href;
+    timer.current = setTimeout(() => commit(text, false), 1200);
+  }
+
+  // Hydration has just put the URL's query back in the field.
+  useLayoutEffect(() => {
+    if (early === undefined || early === query) return;
+    setInput(early);
+    searchSoon(early);
+  }, []);
 
   const latestRoute = useRef({ search, params, location });
   latestRoute.current = { search, params, location };
@@ -500,16 +522,24 @@ export function GuestSearch({
         </label>
         <form
           role="search"
+          action="/search"
           onSubmit={(event) => {
             event.preventDefault();
             commit(input, true);
           }}
         >
+          {/* Pressing Enter before the page is ready submits this form, filters included. */}
+          {[...searchParameters(params)].flatMap(([key, value], index) =>
+            key === "q" || key === "page"
+              ? []
+              : [<input key={index} type="hidden" name={key} value={value} />],
+          )}
           <div className="guest-search-field">
             <Search aria-hidden="true" />
             <input
               ref={field}
               id="guest-search-input"
+              name="q"
               type="search"
               autoCorrect="off"
               autoCapitalize="none"
@@ -524,9 +554,7 @@ export function GuestSearch({
               onChange={(event) => {
                 const value = event.target.value;
                 setInput(value);
-                stopTyping();
-                draft.current ??= location.href;
-                timer.current = setTimeout(() => commit(value, false), 1200);
+                searchSoon(value);
               }}
             />
             {input ? (
