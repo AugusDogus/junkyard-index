@@ -3166,6 +3166,7 @@ const databaseFailures = {
   stage: /INSERT INTO inventory\.source_census_part/u,
   publish: /LOCK TABLE inventory\.publication_bootstrap/u,
   "lost reply": /^COMMIT$/u,
+  "attempt end": /UPDATE inventory\.ingestion_source_day\s+SET (?:published|validation_rejected)/u,
 } as const;
 
 type DatabaseFailure = keyof typeof databaseFailures;
@@ -3358,6 +3359,29 @@ for (const at of ["publish", "lost reply"] as const) {
         expect(yield* aero.row).toMatchObject({ published: true, failedAttempts: 0 });
         expect(yield* aero.published).toEqual({ receipts: 1, publications: 1, vehicles: 1000 });
         expect(aero.cursors).toMatchObject([{ runId: "first", terminalCursor: { page: 1 } }]);
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
+    );
+  }, 30_000);
+}
+
+for (const [count, status] of [
+  [1000, "published"],
+  [5, "rejected"],
+] as const) {
+  test(`a ${status} attempt is still recorded when its first write fails`, async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const aero = yield* setupPublishFailures(count);
+        aero.failAt("attempt end");
+
+        expect((yield* aero.run("only")).status).toBe(status);
+
+        const row = yield* aero.row;
+        expect(row?.lastCompletedAt).not.toBeNull();
+        expect(row).toMatchObject({
+          published: status === "published",
+          validationRejected: status === "rejected",
+        });
       }).pipe(Effect.provide(PgliteClient.layer({}))),
     );
   }, 30_000);
