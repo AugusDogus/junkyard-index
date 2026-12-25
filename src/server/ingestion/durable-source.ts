@@ -114,10 +114,8 @@ export {
 export type {
   DurableCursorFor,
   DurableSourceCursor,
-  GopullitCursorState,
   PullapartDurableCursor,
   Row52DurableCursor,
-  UpullitDavieCursorState,
 } from "./durable-cursor";
 
 export type DurableIngestionSource = IngestionSource;
@@ -136,7 +134,7 @@ export function durableSourceChunkProgressError(
  * How source validation proves that a successful run's final checkpoint
  * finished the crawl, so partial inventory is never published as complete.
  */
-export type DurableSourceTerminal<Cursor> =
+type DurableSourceTerminal<Cursor> =
   /** The cursor records completion. `isTerminal` is false mid-crawl. */
   | { kind: "cursor"; isTerminal: (cursor: Cursor) => boolean }
   /**

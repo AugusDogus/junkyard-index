@@ -66,16 +66,3 @@ export async function runDurablePublicationLifecycle<
   await reportHealth(params.runId);
   return { status: "completed" as const, projector };
 }
-
-export async function runDurablePostReleaseLifecycle<
-  Delivery extends DurablePhaseBatchResult,
->(params: {
-  runId: string;
-  deliverAlerts(): Promise<Delivery | null>;
-  cleanup(runId: string): Promise<void>;
-}) {
-  const { deliverAlerts, cleanup } = params;
-  const delivery = await deliverAlerts();
-  await cleanup(params.runId);
-  return { delivery };
-}
