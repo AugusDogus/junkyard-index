@@ -29,6 +29,10 @@ export const lockUnsettledBounty = Effect.fnUntraced(function* (userId: string) 
       ORDER BY id FOR UPDATE`,
   );
 
+  // Accepting an offer locks it, then waits for its puller's account. Without this lock,
+  // the final delete could deadlock with that after billing has stopped.
+  yield* sql`SELECT id FROM bounties.offer WHERE puller_user_id = ${userId} ORDER BY id FOR UPDATE`;
+
   const unsettled = bounties.find(
     ({ escrow_status: escrow }) =>
       escrow === "checkout_pending" || escrow === "funded_held" || escrow === "ready_for_payout",
