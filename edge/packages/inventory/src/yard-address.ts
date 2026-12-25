@@ -33,16 +33,4 @@ function normalize({ address, city, state, postalCode = null }: YardAddressInput
   return { address: parts.join(", ") || null, postalCode };
 }
 
-export const YardAddress = {
-  normalize,
-  street(input: YardAddressInput): string | null {
-    return normalize(input).address;
-  },
-  format(input: YardAddressInput): string {
-    const normalized = normalize(input);
-
-    return [normalized.address, `${input.city}, ${input.state}`, normalized.postalCode]
-      .filter(Boolean)
-      .join(", ");
-  },
-} as const;
+export const YardAddress = { normalize } as const;
