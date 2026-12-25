@@ -166,6 +166,32 @@ function safeCheckoutReturn(raw: string | null | undefined): string | null {
   return pathname + parsed.search;
 }
 
+const SEARCH_TARGET_PARAM_KEYS = [
+  "minYear",
+  "maxYear",
+  "radius",
+  "makes[]",
+  "colors[]",
+  "states[]",
+  "yards[]",
+  "sources[]",
+  "drivetrains[]",
+  "transmissions[]",
+  "engines[]",
+  "trims[]",
+] as const;
+
+function hasSearchParamsAlertTarget(params: URLSearchParams): boolean {
+  if ((params.get("q") ?? "").trim().length > 0) return true;
+
+  if ((params.get("lat") ?? "").trim().length > 0 && (params.get("lng") ?? "").trim().length > 0)
+    return true;
+
+  return SEARCH_TARGET_PARAM_KEYS.some((key) =>
+    params.getAll(key).some((value) => value.trim().length > 0),
+  );
+}
+
 function postCheckoutDestination(raw: string | null | undefined): string {
   const safe = safeCheckoutReturn(raw);
 
@@ -195,7 +221,14 @@ function postCheckoutDestination(raw: string | null | undefined): string {
   if (parsed.pathname === "/search") {
     const params = new URLSearchParams(parsed.search);
     params.delete("advanced");
-    params.set("saveSearch", "1");
+
+    if (hasSearchParamsAlertTarget(params)) {
+      params.set("saveSearch", "1");
+    } else {
+      params.delete("saveSearch");
+      params.set("focus", "search");
+    }
+
     params.set("subscription", "success");
 
     return "/search?" + params.toString();

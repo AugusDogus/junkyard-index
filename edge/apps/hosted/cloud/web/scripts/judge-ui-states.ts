@@ -1271,7 +1271,7 @@ const CASES: readonly StateCase[] = [
         )
         .waitFor();
       await page
-        .locator(".saved-empty-card a.saved-btn-primary[href='/search?saveSearch=1']")
+        .locator(".saved-empty-card a.saved-btn-primary[href='/search?focus=search']")
         .waitFor();
     },
   },

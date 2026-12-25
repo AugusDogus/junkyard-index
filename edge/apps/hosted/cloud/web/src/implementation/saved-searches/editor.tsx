@@ -3,6 +3,8 @@ import { IntentDrafts } from "@junkyard-index/marketing/intent-drafts";
 import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
 import { Checkbox } from "@junkyard-index/marketing/ui/checkbox";
 import {
+  ALERT_TARGET_REQUIRED_MESSAGE,
+  hasSavedSearchAlertTarget,
   savedSearchUrl,
   savedSearchCriteria,
   type SavedSearchRow,
@@ -113,6 +115,30 @@ export function savedSearchAlertSubscribeHref(input: {
   });
 }
 
+export function buildSavedSearchDraft(input: {
+  readonly name: string;
+  readonly nameEdited: boolean;
+  readonly alertsEdited: boolean;
+  readonly full: boolean;
+  readonly canAlert: boolean;
+  readonly alerts: boolean;
+  readonly email: boolean;
+  readonly discord: boolean;
+}) {
+  if (!input.nameEdited && !input.alertsEdited) return null;
+
+  const trimmed = input.nameEdited ? input.name.trim() : "";
+
+  if (input.nameEdited && !trimmed && !input.alertsEdited) return null;
+
+  return {
+    name: input.nameEdited ? input.name : "",
+    ...(input.full && input.canAlert
+      ? { alerts: input.alerts, email: input.email, discord: input.discord }
+      : undefined),
+  };
+}
+
 export function SavedEditor({
   mode,
   model,
@@ -149,16 +175,22 @@ export function SavedEditor({
   const [criteriaOpen, setCriteriaOpen] = useState(false);
   const [confirm, setConfirm] = useState<"delete" | "copy" | null>(null);
   const [copyName, setCopyName] = useState("");
-  const [alerts, setAlerts] = useState(() => (row ? false : full));
-  const [email, setEmail] = useState(() => (row ? row.emailAlertsEnabled : full));
+
+  const currentCriteria =
+    row && !changed ? { query: row.query, filters: row.filters } : savedSearchCriteria(search);
+
+  const canAlert = hasSavedSearchAlertTarget(currentCriteria.query, currentCriteria.filters);
+  const [alerts, setAlerts] = useState(() => (row ? false : full && canAlert));
+  const [email, setEmail] = useState(() => (row ? row.emailAlertsEnabled : full && canAlert));
 
   const [discord, setDiscord] = useState(() =>
-    row ? row.discordAlertsEnabled : full && model.discordReady,
+    row ? row.discordAlertsEnabled : full && canAlert && model.discordReady,
   );
 
   const alertPanel = useRef<HTMLFieldSetElement>(null);
   const openedTrackedRef = useRef(false);
-  const draftHydratedRef = useRef(false);
+  const nameEditedRef = useRef(false);
+  const alertsEditedRef = useRef(false);
 
   useEffect(() => {
     if (focusAlerts) alertPanel.current?.focus();
@@ -170,36 +202,54 @@ export function SavedEditor({
     const draft = IntentDrafts.readSavedSearch();
 
     if (draft) {
-      if (draft.name.trim()) setName(draft.name);
+      if (draft.name.trim()) {
+        nameEditedRef.current = true;
+        setName(draft.name);
+      }
 
-      if (full) {
-        if (draft.alerts !== undefined) setAlerts(draft.alerts);
+      if (full && canAlert) {
+        if (draft.alerts !== undefined) {
+          alertsEditedRef.current = true;
+          setAlerts(draft.alerts);
+        }
 
-        if (draft.email !== undefined) setEmail(draft.email);
+        if (draft.email !== undefined) {
+          alertsEditedRef.current = true;
+          setEmail(draft.email);
+        }
 
-        if (draft.discord !== undefined && model.discordReady) setDiscord(draft.discord);
+        if (draft.discord !== undefined && model.discordReady) {
+          alertsEditedRef.current = true;
+          setDiscord(draft.discord);
+        }
       }
     }
+  }, [canAlert, full, mode.kind, model.discordReady]);
 
-    draftHydratedRef.current = true;
-  }, [full, mode.kind, model.discordReady]);
+  function persistDraft(next: {
+    readonly name: string;
+    readonly alerts: boolean;
+    readonly email: boolean;
+    readonly discord: boolean;
+  }) {
+    if (mode.kind !== "create") return;
 
-  useEffect(() => {
-    if (mode.kind !== "create" || !draftHydratedRef.current) return;
+    const payload = buildSavedSearchDraft({
+      ...next,
+      nameEdited: nameEditedRef.current,
+      alertsEdited: alertsEditedRef.current,
+      full,
+      canAlert,
+    });
 
-    const trimmed = name.trim();
-
-    if (!trimmed) {
+    if (!payload) {
       IntentDrafts.clearSavedSearch();
 
       return;
     }
 
-    IntentDrafts.saveSavedSearch({
-      name,
-      ...(full ? { alerts, email, discord } : undefined),
-    });
-  }, [alerts, discord, email, full, mode.kind, name]);
+    IntentDrafts.saveSavedSearch(payload);
+  }
 
   useEffect(() => {
     if (mode.kind !== "create" || openedTrackedRef.current) return;
@@ -236,6 +286,13 @@ export function SavedEditor({
 
     setCriteriaError("");
     const body = { name: name.trim(), ...criteria };
+    const criteriaCanAlert = hasSavedSearchAlertTarget(criteria.query, criteria.filters);
+
+    if (row && !criteriaCanAlert && (email || discord)) {
+      setCriteriaError(ALERT_TARGET_REQUIRED_MESSAGE);
+
+      return;
+    }
 
     const changes: AlertChanges = {};
 
@@ -253,8 +310,8 @@ export function SavedEditor({
       : {
           action: "create" as const,
           ...body,
-          emailAlertsEnabled: alerts && email,
-          discordAlertsEnabled: alerts && discord,
+          emailAlertsEnabled: alerts && email && criteriaCanAlert,
+          discordAlertsEnabled: alerts && discord && criteriaCanAlert,
         };
 
     const savedId = await client.change(command);
@@ -387,7 +444,12 @@ export function SavedEditor({
                 required
                 maxLength={100}
                 value={name}
-                onChange={(event) => setName(event.target.value)}
+                onChange={(event) => {
+                  const nextName = event.target.value;
+                  nameEditedRef.current = true;
+                  setName(nextName);
+                  persistDraft({ name: nextName, alerts, email, discord });
+                }}
               />
             </label>
             <section>
@@ -399,30 +461,40 @@ export function SavedEditor({
             </section>
             <fieldset ref={alertPanel} tabIndex={-1}>
               <legend>Alerts</legend>
+              {full && !canAlert && <p>{ALERT_TARGET_REQUIRED_MESSAGE}</p>}
               {!row && (
                 <label htmlFor="saved-enable-alerts" className="cursor-pointer select-none">
                   <Checkbox
                     id="saved-enable-alerts"
-                    checked={alerts}
-                    disabled={!full}
+                    checked={alerts && canAlert}
+                    disabled={!full || !canAlert}
                     onCheckedChange={(checked) => {
                       const next = checked === true;
+                      const nextEmail = next && !email && !discord ? true : email;
+                      alertsEditedRef.current = true;
                       setAlerts(next);
 
-                      if (next && !email && !discord) setEmail(true);
+                      if (nextEmail !== email) setEmail(nextEmail);
+
+                      persistDraft({ name, alerts: next, email: nextEmail, discord });
                     }}
                   />
                   <span>Get alerts when new vehicles match</span>
                 </label>
               )}
-              {(row || alerts) && (
+              {(row || (alerts && canAlert)) && (
                 <>
                   <label htmlFor="saved-email-alerts" className="cursor-pointer select-none">
                     <Checkbox
                       id="saved-email-alerts"
                       checked={email}
-                      disabled={!full && !email}
-                      onCheckedChange={(checked) => setEmail(checked === true)}
+                      disabled={(!full || !canAlert) && !email}
+                      onCheckedChange={(checked) => {
+                        const next = checked === true;
+                        alertsEditedRef.current = true;
+                        setEmail(next);
+                        persistDraft({ name, alerts, email: next, discord });
+                      }}
                     />
                     <span>Email alerts</span>
                   </label>
@@ -430,8 +502,13 @@ export function SavedEditor({
                     <Checkbox
                       id="saved-discord-alerts"
                       checked={discord}
-                      disabled={(!full || !model.discordReady) && !discord}
-                      onCheckedChange={(checked) => setDiscord(checked === true)}
+                      disabled={(!full || !canAlert || !model.discordReady) && !discord}
+                      onCheckedChange={(checked) => {
+                        const next = checked === true;
+                        alertsEditedRef.current = true;
+                        setDiscord(next);
+                        persistDraft({ name, alerts, email, discord: next });
+                      }}
                     />
                     <span>Discord alerts</span>
                   </label>
@@ -491,8 +568,25 @@ export function SavedEditor({
           signedIn
           search={search}
           update={(value) => {
+            const nextCriteria = savedSearchCriteria(value);
+
+            const nextCanAlert = hasSavedSearchAlertTarget(
+              nextCriteria.query,
+              nextCriteria.filters,
+            );
+
             setSearch(value);
             setChanged(true);
+
+            if (!row && !nextCanAlert) {
+              setAlerts(false);
+              setEmail(false);
+              setDiscord(false);
+            } else if (!row && full && nextCanAlert && !alertsEditedRef.current) {
+              setAlerts(true);
+              setEmail(true);
+              setDiscord(model.discordReady);
+            }
           }}
           close={() => setCriteriaOpen(false)}
           submitLabel="Apply criteria"

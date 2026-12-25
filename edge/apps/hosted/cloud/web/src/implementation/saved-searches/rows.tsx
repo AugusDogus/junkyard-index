@@ -1,6 +1,11 @@
 import { Checkbox } from "@junkyard-index/marketing/ui/checkbox";
 import { Link } from "@tanstack/react-router";
-import { type SavedSearchRow, savedSearchUrl } from "@junkyard-index/search/saved-search";
+import {
+  ALERT_TARGET_REQUIRED_MESSAGE,
+  hasSavedSearchAlertTarget,
+  type SavedSearchRow,
+  savedSearchUrl,
+} from "@junkyard-index/search/saved-search";
 import { SearchUrl } from "@junkyard-index/search/url";
 import type { Candidate, SavedSearchClient } from "./client.ts";
 
@@ -69,7 +74,7 @@ export function SavedRows({
             Manage
           </Link>
         ) : (
-          canCreate(model) && <a href="/search?saveSearch=1">New search</a>
+          canCreate(model) && <a href="/search?focus=search">New search</a>
         )}
       </div>
       {!model.searches.length &&
@@ -89,7 +94,7 @@ export function SavedRows({
                   Start 7-day free trial
                 </a>
               )}
-              <a href="/search?saveSearch=1" className="saved-btn-primary">
+              <a href="/search?focus=search" className="saved-btn-primary">
                 Create a search
               </a>
             </div>
@@ -192,41 +197,54 @@ export function SavedRows({
               {paid(model) && (
                 <details>
                   <summary>Alerts for {row.name}</summary>
-                  {(["email", "discord"] as const).map((channel) => {
-                    const checked =
-                      channel === "email" ? row.emailAlertsEnabled : row.discordAlertsEnabled;
-
-                    const blocked =
-                      !checked &&
-                      (model.tier !== "full" || (channel === "discord" && !model.discordReady));
-
-                    const checkboxId = `saved-${row.id}-${channel}`;
+                  {(() => {
+                    const canAlert = hasSavedSearchAlertTarget(row.query, row.filters);
 
                     return (
-                      <label
-                        key={channel}
-                        htmlFor={checkboxId}
-                        className="cursor-pointer select-none"
-                      >
-                        <Checkbox
-                          id={checkboxId}
-                          checked={checked}
-                          disabled={client.busy || blocked}
-                          onCheckedChange={() =>
-                            void client.change({
-                              action: "alerts",
-                              id: row.id,
-                              channel,
-                              enabled: !checked,
-                            })
-                          }
-                        />
-                        <span>
-                          {channel === "email" ? "Email" : "Discord"} alerts for {row.name}
-                        </span>
-                      </label>
+                      <>
+                        {model.tier === "full" && !canAlert && (
+                          <p>{ALERT_TARGET_REQUIRED_MESSAGE}</p>
+                        )}
+                        {(["email", "discord"] as const).map((channel) => {
+                          const checked =
+                            channel === "email" ? row.emailAlertsEnabled : row.discordAlertsEnabled;
+
+                          const blocked =
+                            !checked &&
+                            (model.tier !== "full" ||
+                              !canAlert ||
+                              (channel === "discord" && !model.discordReady));
+
+                          const checkboxId = `saved-${row.id}-${channel}`;
+
+                          return (
+                            <label
+                              key={channel}
+                              htmlFor={checkboxId}
+                              className="cursor-pointer select-none"
+                            >
+                              <Checkbox
+                                id={checkboxId}
+                                checked={checked}
+                                disabled={client.busy || blocked}
+                                onCheckedChange={() =>
+                                  void client.change({
+                                    action: "alerts",
+                                    id: row.id,
+                                    channel,
+                                    enabled: !checked,
+                                  })
+                                }
+                              />
+                              <span>
+                                {channel === "email" ? "Email" : "Discord"} alerts for {row.name}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </>
                     );
-                  })}
+                  })()}
                   {model.tier !== "full" && <a href={turnOnAlertsHref}>Turn on alerts</a>}
                   {fromSearch && (
                     <Link to="/settings/searches" preload="intent">

@@ -1,6 +1,8 @@
 import { test, expect } from "bun:test";
 import { Schema } from "effect";
 import {
+  ALERT_TARGET_REQUIRED_MESSAGE,
+  hasSavedSearchAlertTarget,
   SavedSearchCommand,
   savedSearchCriteria,
   savedSearchCriteriaKey,
@@ -77,4 +79,42 @@ test("a malformed 17-position saved-search draft is rejected by the command boun
   expect(Schema.is(SavedSearchCommand)({ action: "create", name: "Make", ...criteria })).toBe(
     false,
   );
+});
+
+test("hasSavedSearchAlertTarget rejects empty, yard-type-only, and sort-only searches while keeping VIN and filter searches", () => {
+  expect(ALERT_TARGET_REQUIRED_MESSAGE).toBe(
+    "Add a car first, so we know what to alert you about.",
+  );
+
+  for (const empty of [
+    { query: "", filters: {} },
+    { query: "   ", filters: { yardTypes: ["self_service"] as const, sortBy: "newest" } },
+    { query: "", filters: { yardTypes: ["full_service"] as const, sortBy: "vehicles_distance" } },
+    { query: "", filters: { arrivalWindow: "7d" as const, sortBy: "newest" } },
+    { query: "", filters: { minYear: 1900, maxYear: 2027 } },
+    { query: "", filters: { makes: ["   "], colors: [""] } },
+  ]) {
+    expect(hasSavedSearchAlertTarget(empty.query, empty.filters, 2027)).toBe(false);
+  }
+
+  for (const real of [
+    { query: "Pontiac G6", filters: {} },
+    { query: "", filters: { expression: "make:FORD OR make:HONDA" } },
+    { query: "", filters: { vinPattern: "YV4C*85**********" } },
+    { query: "", filters: { vinPattern: "1G2ZG558*64******", minYear: 2006, maxYear: 2008 } },
+    { query: "", filters: { makes: ["Pontiac"] } },
+    { query: "", filters: { trims: ["GT"] } },
+    { query: "", filters: { engines: ["3.5L"] } },
+    { query: "", filters: { transmissions: ["Manual"] } },
+    { query: "", filters: { drivetrains: ["AWD"] } },
+    { query: "", filters: { minYear: 2005 } },
+    { query: "", filters: { maxYear: 2008 } },
+    { query: "", filters: { colors: ["Black"] } },
+    { query: "", filters: { states: ["TX"] } },
+    { query: "", filters: { near: { lat: 30.2672, lng: -97.7431, radiusMiles: 50 as const } } },
+    { query: "", filters: { salvageYards: ["Pull-A-Part Nashville"] } },
+    { query: "", filters: { sources: ["row52" as const] } },
+  ]) {
+    expect(hasSavedSearchAlertTarget(real.query, real.filters, 2027)).toBe(true);
+  }
 });

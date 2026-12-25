@@ -18,7 +18,7 @@ import {
   SavedSearchProblem,
 } from "./store.ts";
 
-type Failure = { status: 401 | 403 | 404 | 409 | 412 | 503; message: string };
+type Failure = { status: 400 | 401 | 403 | 404 | 409 | 412 | 503; message: string };
 
 export type SavedListResult = { state: SavedSearchState } | Failure;
 

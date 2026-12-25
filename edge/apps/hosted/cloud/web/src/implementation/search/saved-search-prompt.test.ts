@@ -50,6 +50,47 @@ describe("resolveFirstSavePrompt", () => {
     expect(litePrompt?.heading).toBe("Save this search to keep your filters");
   });
 
+  test("shows the existing Full first-save prompt for 1 to 5 results while still hiding at 0 results and for non-Full thin results", () => {
+    for (const resultCount of [1, 4, 5]) {
+      const prompt = resolveFirstSavePrompt({
+        ...baseInput,
+        viewer: "full",
+        resultCount,
+        isThinOrZeroResults: true,
+      });
+
+      expect(prompt?.tier).toBe("full");
+      expect(prompt?.heading).toBe("Save this search for daily arrival alerts");
+    }
+
+    expect(
+      resolveFirstSavePrompt({
+        ...baseInput,
+        viewer: "full",
+        resultCount: 0,
+        isThinOrZeroResults: true,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveFirstSavePrompt({
+        ...baseInput,
+        viewer: "free",
+        resultCount: 4,
+        isThinOrZeroResults: true,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveFirstSavePrompt({
+        ...baseInput,
+        viewer: "lite",
+        resultCount: 4,
+        isThinOrZeroResults: true,
+      }),
+    ).toBeNull();
+  });
+
   test("suppresses the prompt for guests, unconfirmed plans, existing saved searches, empty queries, or competing notices", () => {
     const suppressedCases = [
       { viewer: "guest" as const },
