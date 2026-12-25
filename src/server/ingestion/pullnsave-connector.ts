@@ -135,6 +135,8 @@ export function streamPullNSaveInventoryWithRequestGate<E, R>(
         const vehicle = transformPullNSaveVehicle(record, yard);
         if (!vehicle) {
           recordsRejected += 1;
+          const vin = record.vin?.trim().toUpperCase();
+          if (vin) observedVins.add(vin);
           continue;
         }
         if (seen.has(vehicle.vin)) {
