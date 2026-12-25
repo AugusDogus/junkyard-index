@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
-import { ALSHNED_CONTACT, parseOwner, readCollection } from "./documents.ts";
+import { readCollection } from "./catalog.ts";
+import { ALSHNED_CONTACT, parseOwner } from "./native.ts";
 
 const address = "1231 Hayes Blvd suite b, Bristol, Pennsylvania 19007, United States";
 
