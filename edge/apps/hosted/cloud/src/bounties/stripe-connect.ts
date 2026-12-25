@@ -276,7 +276,7 @@ export const createEscrowCheckoutSession = Effect.fnUntraced(function* (
     "line_items[0][price_data][currency]": "usd",
     "line_items[0][price_data][unit_amount]": String(input.bountyCents),
     "line_items[0][price_data][product_data][name]": `Parts-Puller Bounty: ${input.partName.slice(0, 120)}`,
-    "line_items[0][price_data][product_data][description]": `${input.vehicleLabel} (held in Junkyard Index escrow; includes 15% middleman fee)`,
+    "line_items[0][price_data][product_data][description]": `${input.vehicleLabel} (we hold the payment until your part is delivered; includes 15% middleman fee)`,
     "payment_intent_data[transfer_group]": transferGroup,
     "payment_intent_data[metadata][jyi_bounty_id]": input.bountyId,
     "payment_intent_data[metadata][jyi_platform_fee_cents]": String(input.platformFeeCents),

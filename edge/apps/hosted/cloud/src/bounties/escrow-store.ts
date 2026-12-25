@@ -178,19 +178,19 @@ export const prepareEscrowCheckout = Effect.fnUntraced(function* (
         if (row.buyer_user_id !== userId)
           return yield* new BountyProblem({
             status: 403,
-            message: "Only the buyer who posted this bounty can fund escrow.",
+            message: "Only the buyer who posted this bounty can pay for it.",
           });
 
         if (row.status !== "claimed")
           return yield* new BountyProblem({
             status: 409,
-            message: "Accept a puller offer before funding Stripe escrow.",
+            message: "Accept a puller offer before you pay.",
           });
 
         if (row.escrow_status !== "unfunded" && row.escrow_status !== "checkout_pending")
           return yield* new BountyProblem({
             status: 409,
-            message: "Escrow has already been funded or closed for this bounty.",
+            message: "This bounty has already been paid or closed.",
           });
 
         yield* sql`UPDATE bounties.bounty
@@ -222,7 +222,7 @@ export const prepareEscrowCheckout = Effect.fnUntraced(function* (
     .pipe(
       Effect.catchTag("SqlError", () =>
         Effect.fail(
-          new BountyProblem({ status: 503, message: "Could not start escrow checkout." }),
+          new BountyProblem({ status: 503, message: "Could not start the payment." }),
         ),
       ),
     );

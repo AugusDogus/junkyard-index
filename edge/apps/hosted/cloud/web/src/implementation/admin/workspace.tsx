@@ -923,7 +923,7 @@ export function AdminAnalyticsPage({ initialLoad }: { readonly initialLoad?: Adm
                   </div>
                   <div className="border-border border-t pt-3">
                     <dt className="text-muted-foreground text-xs font-medium">
-                      In progress / escrow
+                      In progress / payment held
                     </dt>
                     <dd className="mt-1 text-xl font-semibold tabular-nums">
                       {formatNumber(bounties.inProgressCount)}

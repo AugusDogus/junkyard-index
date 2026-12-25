@@ -1301,12 +1301,12 @@ function BountyCard({
   };
 
   const escrowLabels: Readonly<Record<BountySummary["escrowStatus"], string>> = {
-    unfunded: "Escrow unfunded",
-    checkout_pending: "Escrow checkout pending",
-    funded_held: "Escrow funded (held)",
+    unfunded: "Not paid yet",
+    checkout_pending: "Payment started",
+    funded_held: "Payment held",
     ready_for_payout: "Ready for payout",
     payout_released: "Payout released",
-    refunded: "Escrow refunded",
+    refunded: "Payment refunded",
   };
 
   const yearLabel =
@@ -1727,14 +1727,14 @@ function BountyCard({
           (bounty.escrowStatus === "unfunded" || bounty.escrowStatus === "checkout_pending") && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted p-3">
               <div className="text-sm">
-                <strong>Fund Stripe Escrow to Lock Puller Commitment</strong>
+                <strong>Pay now to lock in your puller</strong>
                 <p className="text-muted-foreground mt-0.5 text-xs">
-                  Total held in Junkyard Index escrow:{" "}
+                  Total:{" "}
                   <span className="font-mono font-semibold tabular-nums">
                     {formatUsd(bounty.bountyCents + bounty.shippingCents)}
-                  </span>{" "}
-                  (released to {bounty.claimedByName ?? "puller"} only after proof of pull and
-                  delivery confirmation).
+                  </span>
+                  . We hold the payment until your part is delivered, then pay{" "}
+                  {bounty.claimedByName ?? "the puller"}.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -1761,7 +1761,7 @@ function BountyCard({
                   )}
                   {busy
                     ? "Opening checkout"
-                    : `Fund Escrow (${formatUsd(bounty.bountyCents + bounty.shippingCents)})`}
+                    : `Pay ${formatUsd(bounty.bountyCents + bounty.shippingCents)}`}
                 </button>
               </div>
             </div>
@@ -1776,8 +1776,8 @@ function BountyCard({
                 }
               >
                 {bounty.escrowStatus === "funded_held"
-                  ? `Escrow funded (${payoutSummary}). Safe to pull this part and upload proof.`
-                  : "Waiting for the buyer to fund Stripe escrow before pulling. You will be notified as soon as funds clear."}
+                  ? `Payment held (${payoutSummary}). Safe to pull this part and upload proof.`
+                  : "Wait for the buyer to pay before pulling. You will be notified as soon as the payment clears."}
               </div>
             )}
             <strong className="flex items-center gap-1.5 text-sm">
@@ -2112,10 +2112,10 @@ export function BountyBoardPage({
       setBanner("Stripe onboarding link expired. Click Continue Stripe setup to resume.");
     } else if (escrowParam === "funded") {
       setBanner(
-        "Escrow checkout completed. Your bounty updates to Escrow Funded as soon as Stripe confirms payment.",
+        "Checkout completed. Your bounty changes to Payment held as soon as Stripe confirms the payment.",
       );
     } else if (escrowParam === "cancelled") {
-      setBanner("Escrow checkout was cancelled. You can retry funding anytime from your bounty.");
+      setBanner("Checkout was cancelled. You can pay anytime from your bounty.");
     }
   }, [initialState, prefill.initialQuery, signedIn, validInitialRadius, validInitialZip]);
 
@@ -2468,7 +2468,7 @@ export function BountyBoardPage({
           </li>
           <li>
             15% fee on the part bounty (shipping passes through 100%).
-            {stripeConnectLive ? " Funds stay in Stripe escrow until delivery." : ""}
+            {stripeConnectLive ? " We hold the payment until your part is delivered." : ""}
           </li>
         </ul>
       </details>
