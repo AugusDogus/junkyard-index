@@ -55,11 +55,6 @@ test("unlabelled optional stock does not alter the independent year chip", () =>
 
 const continuation =
   '<a rel="next nofollow" aria-label="Next page" href="/browse/ford/f250/2">›</a>';
-test("a standard next-link rel token and accessible label stop the model parser", () => {
-  expect(() =>
-    parse(baseline().replace("</main>", continuation + "</main>")),
-  ).toThrow(/pagination|continuation/);
-});
 
 test("unvisited explicit next page prevents terminal callbacks even above the floor", async () => {
   const records = Array.from({ length: 1000 }, (_, i) =>

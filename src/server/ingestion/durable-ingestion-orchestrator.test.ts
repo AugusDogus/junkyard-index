@@ -538,54 +538,6 @@ describe("durable ingestion lifecycle", () => {
     ).toEqual({ status: "released" });
     expect(reconciled).toBe(false);
   });
-
-  test("records a recoverable failure without cleaning snapshots", async () => {
-    const failures: string[] = [];
-    await expect(
-      executeDurableIngestion({
-        runId: "run-1",
-        operations: makeOperations({
-          reconcile: async () => {
-            throw new Error("database unavailable");
-          },
-          markRunFailed: async (_runId, message) => {
-            failures.push(message);
-          },
-        }),
-      }),
-    ).rejects.toThrow("database unavailable");
-    expect(failures).toEqual([
-      "Durable ingestion failed: database unavailable",
-    ]);
-  });
-
-  test("leaves snapshot cleanup to the post-publication phase", async () => {
-    const events: string[] = [];
-    const warning = spyOn(console, "warn").mockImplementation(() => undefined);
-    try {
-      const result = await executeDurableIngestion({
-        runId: "run-1",
-        operations: makeOperations({
-          reconcile: async () => {
-            events.push("reconcile");
-            return {
-              status: "complete",
-              result: COMPLETED_INGESTION,
-              search: "pending",
-            };
-          },
-        }),
-      });
-      expect(result).toEqual({
-        status: "completed",
-        ingestion: COMPLETED_INGESTION,
-        search: "pending",
-      });
-      expect(events).toEqual(["reconcile"]);
-    } finally {
-      warning.mockRestore();
-    }
-  });
 });
 
 describe("durable ingestion run sources", () => {

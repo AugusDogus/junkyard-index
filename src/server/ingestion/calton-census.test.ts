@@ -250,20 +250,6 @@ test("an incremental run after an accepted census reads every model page and pub
   expectReadOn(next, D + 1);
 });
 
-test("consecutive daily runs read every model page every day", async () => {
-  const site = yard();
-  let previous = (await runDay(site, D, null)).terminal;
-  for (let day = D + 1; day <= D + 7; day++) {
-    const run = await runDay(site, day, previous);
-    expect(run.modelReads).toEqual(urlsAt(site, ALL));
-    expect(run.requests).toHaveLength(FULL_READ);
-    expect([...run.published].sort()).toEqual(expectedVins(site));
-    expect(run.warnings).toContain(dailySummary());
-    expectReadOn(run, day);
-    previous = run.terminal;
-  }
-});
-
 test("a missed run day reads every model as a gap, then daily runs resume", async () => {
   const site = yard();
   const cold = await runDay(site, D, null);

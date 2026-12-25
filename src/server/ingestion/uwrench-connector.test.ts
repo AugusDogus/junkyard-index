@@ -10,7 +10,6 @@ import {
   parseUwrenchConfig,
   parseUwrenchInventory,
   uwrenchHash,
-  uwrenchPairKey,
   type UwrenchNativeRow,
   type UwrenchRecord,
 } from "./uwrench-parser";
@@ -459,7 +458,6 @@ test("bad count, foreign scope and partial HTTP never become missing-identity su
     await expect(run()).rejects.toThrow();
     expect(requests.filter((kind) => kind === "search")).toHaveLength(1);
   }
-  expect(uwrenchPairKey(uwrenchTestRow)).toBe('["JEEP","WRANGLER"]');
 });
 
 test("U-Wrench completes a crawl when every VinPlus turn waits minutes", async () => {

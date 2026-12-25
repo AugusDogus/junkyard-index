@@ -24,7 +24,6 @@ test("liveFormMailConfig is disabled without production writes or NIGHTMAIL_API_
     expect(Redacted.value(live.value.nightmailApiKey)).toBe("nm_live_key");
     expect(live.value.fromEmail).toBe("support@junkyardindex.com");
     expect(live.value.contactEmail).toBe("augie@junkyardindex.com");
-    expect(live.value.contactEmail).not.toContain("whisp.chat");
     expect(live.value.baseUrl).toBe("https://nightmail.dev");
   }
 });

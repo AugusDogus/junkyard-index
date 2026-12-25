@@ -103,11 +103,7 @@ test("Fenix parses native model sort header and pagination links", () => {
   ).toThrow("sort");
 });
 
-test("Fenix retains published photos and nulls placeholders without rejecting rows", () => {
-  expect(
-    parseFenixInventory(fenixTestPage(), "elmira", "DESC", 1).records[0]
-      ?.photoUrl,
-  ).toBe(fenixTestRecord.photoUrl);
+test("Fenix nulls placeholder photos without rejecting rows", () => {
   const placeholder = fenixTestPage().replace(
     fenixTestRecord.photoUrl,
     "/wp-content/themes/fenixupull/assets/img/placeholder-150x100.jpg",

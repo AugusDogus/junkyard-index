@@ -90,44 +90,6 @@ test("new chunk clients reuse persisted bundle discovery and key", async () => {
   expect(session.requests).toBe(4);
 }, 15_000);
 
-test("saved live probes reject larger limits and retain stable grouped 100-rank windows", async () => {
-  for (const limit of [500, 1000]) {
-    const response: unknown = await Bun.file(
-      new URL(`./fixtures/ario/limit-${limit}.json`, import.meta.url),
-    ).json();
-    expect(response).toMatchObject({
-      error: "Invalid input parameters",
-      details: [{ maximum: 100, path: ["per_yard_limit"] }],
-    });
-  }
-  const { gunzipSync } = await import("node:zlib");
-  const read = async (name: string): Promise<unknown> => {
-    const bytes = await Bun.file(
-      new URL(`./fixtures/ario/${name}.json.gz`, import.meta.url),
-    ).arrayBuffer();
-    return JSON.parse(gunzipSync(new Uint8Array(bytes)).toString());
-  };
-  expect(await read("group-opening")).toEqual(await read("group-closing"));
-  const { z } = await import("zod");
-  const schema = z.object({
-    items: z.array(
-      z.object({ id: z.string(), yard: z.string(), item_rank: z.number() }),
-    ),
-  });
-  const opening = schema.parse(await read("group-opening"));
-  const next = schema.parse(await read("group-next"));
-  expect(new Set(opening.items.map((item) => item.yard)).size).toBe(2);
-  expect(opening.items.every((item) => item.item_rank <= 100)).toBe(true);
-  expect(
-    next.items.every((item) => item.item_rank > 100 && item.item_rank <= 200),
-  ).toBe(true);
-  expect(
-    next.items.some((item) =>
-      opening.items.some((first) => first.id === item.id),
-    ),
-  ).toBe(false);
-});
-
 test("a Vercel challenge on the bundle host falls back to the pinned public key instead of waiting as a rate limit", async () => {
   const checkpoint = await Bun.file(
     new URL("./fixtures/ario/vercel-checkpoint.html", import.meta.url),

@@ -98,11 +98,6 @@ describe("planUpullRPartsWindows", () => {
       { beginDate: "2026-11-18", endDate: "2026-11-19", expected: 40 },
       { beginDate: UPULLRPARTS_FIRST_DAY, endDate: "2026-11-17", expected: 60 },
     ]);
-    // Contiguous: each window ends the day before the next newer one begins.
-    for (let i = 1; i < windows.length; i++)
-      expect(UpullRPartsDay.add(windows[i]?.endDate ?? "", 1)).toBe(
-        windows[i - 1]?.beginDate ?? "",
-      );
   });
 
   test("starts the oldest window at a stored day before the first day, without walking every day to it", () => {

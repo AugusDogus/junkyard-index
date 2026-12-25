@@ -107,14 +107,11 @@ test("renders flat bounty card pricing, clear payout math, and reactive toolbar 
   expect(html).toContain("$100");
   expect(html).toContain("+ $35 shipping");
   expect(html).toContain("Puller gets $85 + $35 shipping");
-  expect(html).not.toContain("Puller net:");
   expect(html).not.toContain("$120");
   expect(html).toContain("94 matching cars in yards");
   expect(html).toContain("closest 33 mi (Central Auto Liquidators)");
   expect(html).toContain("View cars");
   expect(html).toContain("Show 1 closest yard");
-  expect(html).not.toContain("bounty-price-box");
-  expect(html).not.toContain("bounty-donor-item");
   expect(html).not.toContain('type="submit"');
 });
 

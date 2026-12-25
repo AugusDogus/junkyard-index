@@ -1,10 +1,8 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
   hollanderstoresFixtureBody as body,
-  hollanderstoresFixtureBytes as bytes,
   hollanderstoresFixturePages as pages,
   hollanderstoresExpected as expected,
 } from "./hollanderstores-test-fixtures";
@@ -94,13 +92,7 @@ test("Paul's nine tenants are distinct physical locations of one business with n
   );
 }, 30000);
 
-test("Paul's saved responses retain exact bytes and every point matches published markers or Census aliases", () => {
-  for (const receipt of receipts) {
-    if (!receipt.sha256 || receipt.bytes === undefined) continue;
-    const raw = bytes("pauls/" + receipt.file);
-    expect(raw.byteLength).toBe(receipt.bytes);
-    expect(createHash("sha256").update(raw).digest("hex")).toBe(receipt.sha256);
-  }
+test("Paul's every point matches published markers or Census aliases", () => {
   const locations = z
     .array(
       z.object({

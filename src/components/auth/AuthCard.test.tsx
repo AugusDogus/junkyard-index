@@ -19,7 +19,7 @@ test("auth has one form, main landmark, and heading at every breakpoint", () => 
   expect(html.match(/id="email"/g)).toHaveLength(1);
   expect(html).toContain('for="email"');
   expect(html).toContain(">Welcome back</h1>");
-  expect(html).not.toContain("sm:hidden");
+  expect(html.match(/<h1\b/g)).toHaveLength(1);
 });
 
 test("password visibility action is named, focusable, and has a 44px target", () => {

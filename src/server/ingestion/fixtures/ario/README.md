@@ -23,7 +23,7 @@ validation. The three `group-*.json.gz` captures show stable opening/closing
 items and disjoint 100-rank windows for Samson and Foss Havelock. These five
 requests used the previously captured public key, were paced 2.3 seconds apart,
 and returned two HTTP 400s and three HTTP 200s, with no 429. No quota-exhaustion
-probe was attempted. Tests replay these responses without network access.
+probe was attempted. They are kept as evidence; no test reads them.
 
 November 16 CFC qualification adds `cfc-recycling.json.gz`: five complete
 100-rank windows and a separately fetched closing window. Of 422 rows,

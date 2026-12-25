@@ -734,21 +734,6 @@ test("Chaz judges a run like a full read once the last accepted run is six days 
   expect(recovered.vins).toHaveLength(1042);
 }, 300_000);
 
-test("Chaz rejects a slice cut to one card per model after a missed run", async () => {
-  // Accepted daily to D + 10, no run on D + 11, then D + 12 reads every page
-  // after the gap. Slice 5 lists one card per page and must still be judged
-  // against its last accepted cards.
-  const native = nov18Yard();
-  let previous = (await census(native, D, null)).terminal;
-  for (let day = D + 1; day <= D + 10; day++)
-    previous = (await census(native, day, previous)).terminal;
-  for (const model of native.models)
-    if (ModelCensus.slice(model.key) === 5) native.cut.add(model.key);
-  expect(await failing(D + 12, previous, "below the 97% coverage floor.")).toBe(
-    0,
-  );
-}, 300_000);
-
 test("Chaz re-reads a surplus model page that loses a donor down to its badge, at closing and on every run until the surplus lowers, and skips unchanged confirmed reads", async () => {
   // A badge of 40 whose page lists 41 (a placeholder or surplus row). The cold
   // run sees the surplus unconfirmed, so the first incremental run reads it

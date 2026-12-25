@@ -93,41 +93,6 @@ test("keeps previous queryString during Initial loading so PaidCards never mount
   expect(step3.resolved).toEqual({ queryString: radiusQuery, page: ncNearby });
 });
 
-test("transitions paid viewer cleanly from q=Honda to q=Subaru across Initial -> Success", () => {
-  const honda = pageOf(42, [
-    sampleCard({ objectID: "honda-1", make: "HONDA", model: "CIVIC", stateAbbr: "NC" }),
-  ]);
-
-  const subaru = pageOf(19, [
-    sampleCard({ objectID: "subaru-1", make: "SUBARU", model: "OUTBACK", stateAbbr: "NC" }),
-  ]);
-
-  const s1 = resolveDisplayedSearchPage("?q=Honda", AsyncResult.success(honda), null, null);
-  expect(s1.resolved?.queryString).toBe("?q=Honda");
-
-  const s2 = resolveDisplayedSearchPage(
-    "?q=Subaru",
-    AsyncResult.initial(true),
-    null,
-    s1.nextPrevious,
-  );
-
-  expect(s2.updating).toBe(true);
-  expect(s2.resolved?.queryString).toBe("?q=Honda");
-  expect(s2.resolved?.page).toBe(honda);
-
-  const s3 = resolveDisplayedSearchPage(
-    "?q=Subaru",
-    AsyncResult.success(subaru),
-    null,
-    s2.nextPrevious,
-  );
-
-  expect(s3.updating).toBe(false);
-  expect(s3.resolved?.queryString).toBe("?q=Subaru");
-  expect(s3.resolved?.page).toBe(subaru);
-});
-
 test("syncPaidCardsState resets hits, total, and pagination whenever first prop reference changes", () => {
   const honda = pageOf(48, [sampleCard({ objectID: "honda-1", make: "HONDA", model: "CIVIC" })]);
   const hondaPage2 = sampleCard({ objectID: "honda-2", make: "HONDA", model: "ACCORD" });

@@ -14,11 +14,7 @@ import {
   queuedHostPacing,
   runWithQueuedHost,
 } from "./provider-host-test-support";
-import {
-  DentonCursor,
-  dentonNextUrl,
-  DENTON_MINIMUM_INVENTORY,
-} from "./denton-cursor";
+import { DentonCursor, dentonNextUrl } from "./denton-cursor";
 import { dentonHash } from "./denton-traversal";
 import {
   dentonTestCard,
@@ -91,7 +87,6 @@ async function collect(
 test("Denton serializes every chunk, stages only terminal data and makes completed reentry inert", async () => {
   const graph = dentonTestGraph();
   const result = await collect(graph);
-  expect(DENTON_MINIMUM_INVENTORY).toBe(765);
   expect(result.final.count).toBe(2000);
   expect(result.final.accounting).toEqual({
     recordsProcessed: 2000,

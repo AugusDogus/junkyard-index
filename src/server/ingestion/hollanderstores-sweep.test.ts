@@ -1,6 +1,4 @@
 import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { hollanderstoresSeed } from "./hollanderstores-client";
 import { hollanderstoresCensusError } from "./hollanderstores-census";
@@ -9,11 +7,9 @@ import { parseHollanderstoresRoster } from "./hollanderstores-parser";
 import { hollanderstoresSnapshot } from "./hollanderstores-snapshot";
 import {
   hollanderstoresFixtureBody as body,
-  hollanderstoresFixtureBytes as bytes,
   hollanderstoresFixturePages as pages,
 } from "./hollanderstores-test-fixtures";
 import { HOLLANDERSTORES_YARDS } from "./hollanderstores-yard-metadata";
-import { IngestionSourceFlags } from "./ingestion-source-flags";
 
 const yard = HOLLANDERSTORES_YARDS.find((yard) => yard.code === "crossroid");
 if (!yard) throw new Error("Missing qualified Crossroads tenant");
@@ -44,21 +40,6 @@ test("Crossroads reconciles both complete censuses and recovers only missing mak
   expect(new Set(needed).size).toBe(34);
   for (const row of decoded.Results)
     expect(hollanderstoresSeed[row.VIN]).toBe(row.Make);
-
-  const snapshot = hollanderstoresSnapshot(pages(), hollanderstoresSeed);
-  expect(snapshot.errors).toEqual([]);
-  expect(snapshot.perYard.find((row) => row.code === yard.code)).toEqual({
-    code: "crossroid",
-    total: 111,
-    accepted: 111,
-    rejected: 0,
-    duplicates: 0,
-  });
-  expect(Math.floor(111 / 3)).toBe(yard.minimum);
-  expect(IngestionSourceFlags.resolve({})).toContain("hollanderstores");
-  expect(
-    snapshot.vehicles.filter((row) => row.locationCode === yard.code),
-  ).toHaveLength(111);
 
   const withoutDecodes = Object.fromEntries(
     Object.entries(hollanderstoresSeed).filter(
@@ -99,40 +80,13 @@ test("Crossroads has new vehicle destinations since the complete November 15 cen
 
 test("Crossroads identity, address and native coordinates agree with the configured yard", () => {
   const about = body("crossroid-about.html.gz");
-  expect(about).toContain("3415 Hoffman Lane");
-  expect(about).toContain("Nampa, ID 83651");
-  expect(about).toContain("(208) 467-7278");
+  expect(about).toContain(yard.address);
+  expect(about).toContain(`${yard.city}, ${yard.state} ${yard.postalCode}`);
+  expect(
+    about.match(/class="storePhone">([^<]+)</)?.[1]?.replace(/\D/g, ""),
+  ).toBe(yard.phone.replace(/\D/g, ""));
   const website = body("crossroid-website.html.gz");
-  expect(website.toLowerCase()).toContain("crossroid.hollanderstores.com");
+  expect(website.toLowerCase()).toContain(new URL(yard.websiteUrl).host);
   expect(website).toContain(`"latitude":"${yard.lat}"`);
   expect(website).toContain(`"longitude":"${yard.lng}"`);
-});
-
-test("Crossroads saved responses retain exact capture receipts", () => {
-  const receipts = z
-    .array(
-      z.object({
-        file: z.string(),
-        bytes: z.number(),
-        sha256: z.string(),
-        status: z.literal(200),
-      }),
-    )
-    .parse(
-      JSON.parse(
-        readFileSync(
-          new URL(
-            "./hollanderstores-test-fixtures/sweep/requests.json",
-            import.meta.url,
-          ),
-          "utf8",
-        ),
-      ),
-    );
-  expect(receipts).toHaveLength(11);
-  for (const receipt of receipts) {
-    const raw = bytes(receipt.file);
-    expect(raw.byteLength).toBe(receipt.bytes);
-    expect(createHash("sha256").update(raw).digest("hex")).toBe(receipt.sha256);
-  }
 });

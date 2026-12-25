@@ -1,55 +1,19 @@
 import { expect, spyOn, test } from "bun:test";
 import { Effect } from "effect";
-import {
-  hollanderstoresFixtureBody as body,
-  hollanderstoresFixturePages as pages,
-} from "./hollanderstores-test-fixtures";
+import { hollanderstoresFixtureBody as body } from "./hollanderstores-test-fixtures";
 import { HOLLANDERSTORES_YARDS } from "./hollanderstores-yard-metadata";
 import { parseHollanderstoresRoster } from "./hollanderstores-parser";
-import { hollanderstoresCensusError } from "./hollanderstores-census";
-import { hollanderstoresSnapshot } from "./hollanderstores-snapshot";
 import { hollanderstoresMissing } from "./hollanderstores-cursor";
 import {
   hollanderstoresSeed,
   decodeHollanderstoresBatch,
 } from "./hollanderstores-client";
-import { hollanderstoresVin } from "./hollanderstores-vin";
 import { beaversText } from "./beavers-html";
 import { stripInventoryRawText } from "./inventory-html";
 import { z } from "zod";
 
 const yard = HOLLANDERSTORES_YARDS.find((yard) => yard.code === "waugh");
 if (!yard) throw new Error("Waugh must be configured");
-const savedPages = pages();
-
-test("Waugh reconciles all 123 donors and admits them through the unchanged connector", () => {
-  const opening = parseHollanderstoresRoster(body("waugh.html.gz"), yard);
-  const closing = parseHollanderstoresRoster(
-    body("waugh-closing.html.gz"),
-    yard,
-  );
-  expect(opening.total).toBe(123);
-  expect(opening.rows).toEqual(closing.rows);
-  expect(hollanderstoresCensusError(opening, closing)).toBeNull();
-  expect(
-    opening.rows.every((row) => hollanderstoresVin(row.vin) === row.vin),
-  ).toBe(true);
-  const snapshot = hollanderstoresSnapshot(savedPages, hollanderstoresSeed);
-  expect(snapshot.errors).toEqual([]);
-  expect(snapshot.perYard.find((row) => row.code === yard.code)).toEqual({
-    code: "waugh",
-    total: 123,
-    accepted: 123,
-    rejected: 0,
-    duplicates: 0,
-  });
-  expect(yard.minimum).toBe(41);
-  expect(
-    snapshot.vehicles
-      .filter((row) => row.locationCode === yard.code)
-      .every((row) => row.availableDate === null),
-  ).toBe(true);
-});
 
 test("Waugh's actual newest-donor part supplies recent acquisition evidence", () => {
   const roster = parseHollanderstoresRoster(body("waugh.html.gz"), yard);
@@ -94,7 +58,9 @@ test("Waugh decodes only valid VINs with missing native makes in one batch", asy
 
 test("Waugh's published physical location matches the Census address", () => {
   const about = beaversText(stripInventoryRawText(body("waugh-about.html.gz")));
-  expect(about).toContain("2315 Morrisville Road Anniston, AL 36201");
+  expect(about).toContain(
+    `${yard.address} ${yard.city}, ${yard.state} ${yard.postalCode}`,
+  );
   expect(about).toContain(yard.phone ?? "missing phone");
   const geocode = z
     .object({

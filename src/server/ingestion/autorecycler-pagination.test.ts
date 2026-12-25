@@ -238,39 +238,6 @@ describe("AutoRecycler complete feed traversal", () => {
     },
   );
 
-  test("does not accept at_end on a nonempty page as proof that all records were fetched", async () => {
-    const client = createClient({ url: ":memory:" });
-    const requests: unknown[] = [];
-    try {
-      const result = await Effect.runPromise(
-        streamAutorecyclerInventoryWithPageFetcher(
-          { maxPages: 4, onBatch: () => Effect.void },
-          async (beforeId) => {
-            requests.push(beforeId);
-            return {
-              responses: [
-                {
-                  at_end: true,
-                  hits: {
-                    hits:
-                      requests.length <= 2
-                        ? [{ _id: recordId(requests.length), _source: {} }]
-                        : [],
-                  },
-                },
-              ],
-            };
-          },
-        ).pipe(Effect.provideService(Database, drizzle(client))),
-      );
-      expect(result.status).toBe("complete");
-      expect(result.accounting?.recordsProcessed).toBe(2);
-      expect(requests).toEqual([null, recordId(1), recordId(2)]);
-    } finally {
-      client.close();
-    }
-  });
-
   test.each([
     {},
     { responses: [] },

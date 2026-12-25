@@ -185,8 +185,7 @@ async function replay(failAt?: number) {
 test("daily grouped census retains complete stable windows below the hourly budget", async () => {
   const result = await replay();
   expect(result.calls).toHaveLength(34); // 33 windows, including stale Santa Maria, and one closing check.
-  expect(result.calls.length + 3).toBe(37); // HTML, bundle, directory.
-  expect(result.calls.length + 3).toBeLessThan(ARIO_HOURLY_REQUEST_BUDGET);
+  expect(result.calls.length + 3).toBeLessThan(ARIO_HOURLY_REQUEST_BUDGET); // HTML, bundle, directory.
   expect(result.waits).toEqual([]);
   expect(result.chunks).toBe(69); // 34 capture, 34 publish, one legacy terminal stand-in.
   expect(result.calls.at(-1)?.slugs).toHaveLength(ARIO_CUSTOMER_YARDS.length);

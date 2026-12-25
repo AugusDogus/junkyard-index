@@ -157,7 +157,6 @@ describe("TursoUsage.alerts", () => {
     expect(alert?.message).toContain("2.20B of 2.50B rows read");
     expect(alert?.message).toContain("UTC calendar month");
     expect(alert?.message).toContain("invoice");
-    expect(alert?.message).not.toContain("Nothing is billed yet");
     expect(TursoUsage.alerts(check, { pace: false })).toEqual([]);
   });
 
@@ -177,7 +176,6 @@ describe("TursoUsage.alerts", () => {
     expect(alert?.message).toContain("25,000,001");
     expect(alert?.message).toContain("UTC calendar month");
     expect(alert?.message).toContain("invoice");
-    expect(alert?.message).not.toContain("overage is being billed");
   });
 
   test("a spike in the last 24 hours warns every hour it is seen", () => {

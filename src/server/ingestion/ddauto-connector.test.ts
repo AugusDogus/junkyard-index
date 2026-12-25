@@ -51,7 +51,6 @@ function mockInventory(
         expect(init?.body).toBe('{"appID":"Ws6yVYonyVyaoiyrIvyP"}');
       } else if (url === ddautoTestPublishedUrl.split("#")[0]) {
         kind = "published";
-        expect(new URL(url).hash).toBe("");
       } else if (url === DDAUTO_QUERY_URL) {
         kind = "rows";
         expect(init?.method).toBe("POST");

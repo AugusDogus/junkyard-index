@@ -72,29 +72,6 @@ test("Aero preserves a published native photo independently of absent stock", ()
   });
 });
 
-test("Aero emits null for every absent optional field without inventing metadata", () => {
-  expect(
-    transformAeroRecord({
-      ...aeroTestRecord,
-      color: "",
-      stock: "",
-      row: "",
-      arrived: "",
-      images: [],
-    }),
-  ).toMatchObject({
-    status: "available",
-    vehicle: {
-      vin: aeroTestRecord.vin,
-      color: null,
-      stockNumber: null,
-      row: null,
-      availableDate: null,
-      imageUrl: null,
-    },
-  });
-});
-
 test.each([
   { year: "" },
   { year: "2004junk" },

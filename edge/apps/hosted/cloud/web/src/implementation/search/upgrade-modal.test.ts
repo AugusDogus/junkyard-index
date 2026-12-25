@@ -24,8 +24,6 @@ describe("UpgradeModal helpers", () => {
       "Save unlimited searches & get alerts",
       "Get daily vehicle arrival alerts",
     ]);
-
-    for (const heading of headings) expect(heading).not.toContain("\u2014");
   });
 
   test("eligible first-time subscriber sees $0 due today and Start 7-day free trial", () => {

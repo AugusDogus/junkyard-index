@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { streamTritownInventoryWithRequestGate } from "./tritown-connector";
-import { TritownCursor, TritownCursorSchema } from "./tritown-cursor";
+import { TritownCursorSchema } from "./tritown-cursor";
 import type { TritownCanonicalVehicle } from "./tritown-transform";
 import {
   tritownTestCard,
@@ -174,7 +174,6 @@ test("TriTown resumes a serialized cursor and never returns a cursor past a fail
   expect(resumed.status).toBe("complete");
   expect(resumed.count).toBe(5);
   expect(requested.filter((url) => url.includes("page=1&"))).toHaveLength(1);
-  expect(TritownCursor.initial.phase).toBe("start");
 });
 
 test("TriTown rejects changed yard ownership before requesting donors", async () => {

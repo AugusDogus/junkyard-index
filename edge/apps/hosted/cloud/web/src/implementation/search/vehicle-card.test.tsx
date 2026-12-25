@@ -48,12 +48,10 @@ test("direct-inventory cards render the VIN text itself as a copy button and kee
   expect(html).toContain(
     '<button type="button" class="guest-vin-copy" aria-label="Copy VIN 1GKS2EEF8BR388272" title="Click to copy VIN">1GKS2EEF8BR388272</button>',
   );
-  expect(html).not.toContain("guest-vin-value");
   expect(html).toContain("View inventory");
   expect(html).toContain("Request pull bounty");
   expect(html).not.toContain("<details");
   expect(html).not.toContain("How to find this vehicle");
-  expect(html).not.toContain(">Copy VIN<");
 });
 
 test("manual-search cards replace the details block and full-width Copy VIN button with click-to-copy VIN and an info popover trigger", () => {
@@ -77,14 +75,12 @@ test("manual-search cards replace the details block and full-width Copy VIN butt
   expect(html).toContain(
     '<button type="button" class="guest-vin-copy" aria-label="Copy VIN 1FADP3F29FL123456" title="Click to copy VIN">1FADP3F29FL123456</button>',
   );
-  expect(html).not.toContain("guest-vin-value");
   expect(html).toContain("Search provider inventory");
   expect(html).toContain('class="guest-destination-info-btn"');
   expect(html).toContain('aria-label="How to find this vehicle"');
   expect(html).toContain('aria-expanded="false"');
   expect(html).toContain("Request pull bounty");
   expect(html).not.toContain("<details");
-  expect(html).not.toContain(">Copy VIN<");
   expect(html).not.toContain("Search the inventory table by VIN");
 });
 

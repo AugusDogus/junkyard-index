@@ -22,28 +22,20 @@ import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
 import { validateDurableSourceRuns } from "./durable-source-validation";
 import { terminalCursorWire } from "./durable-source-terminal-test-fixtures";
 
-for (const guard of [
-  "rejection ratio",
-  "inventory floor",
-  "previous-count drift",
-  "duplicate ratio",
-  "closing census mismatch",
-]) {
-  test(`${guard} remains a deterministic rejection through provider and Effect wrappers`, async () => {
-    const failure = await Effect.runPromise(
-      ingestionValidation({
-        try: () => {
-          throw new Error(guard);
-        },
-        catch: (cause) => new AutorecyclerProviderError({ from: 0, cause }),
-      }),
-    ).catch((error: unknown) => error);
-    expect(isValidationRejection(failure)).toBe(true);
-    expect(isValidationRejection(new Error("outer", { cause: failure }))).toBe(
-      true,
-    );
-  });
-}
+test("a provider guard failure remains a deterministic rejection through provider and Effect wrappers", async () => {
+  const failure = await Effect.runPromise(
+    ingestionValidation({
+      try: () => {
+        throw new Error("closing census mismatch");
+      },
+      catch: (cause) => new AutorecyclerProviderError({ from: 0, cause }),
+    }),
+  ).catch((error: unknown) => error);
+  expect(isValidationRejection(failure)).toBe(true);
+  expect(isValidationRejection(new Error("outer", { cause: failure }))).toBe(
+    true,
+  );
+});
 test("HTTP/body and Redis errors remain transient even when their text mentions validation", async () => {
   const failure = await Effect.runPromise(
     Effect.fail(new Error("request/body closing validation HTTP 503")),

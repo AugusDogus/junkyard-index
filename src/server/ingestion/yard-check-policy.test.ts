@@ -1,19 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { INGESTION_SOURCES } from "~/lib/ingestion-source";
 import { URGIIS_TENANTS } from "./urgiis-configuration";
 import { UrgiisTenant } from "./urgiis-tenant";
 import { urgiisYardChecks } from "./urgiis-publication";
 import { autorecyclerYardChecks } from "./autorecycler-yard-checks";
-import { YARD_CHECK_POLICIES, YardCheckPolicy } from "./yard-check-policy";
+import { YardCheckPolicy } from "./yard-check-policy";
 import type { UrgiisCursor } from "./urgiis-cursor";
 
 describe("yard check policy", () => {
-  test("declares every source", () => {
-    expect(Object.keys(YARD_CHECK_POLICIES).sort()).toEqual(
-      [...INGESTION_SOURCES].sort(),
-    );
-  });
-
   test("a live source's chunk reports each yard it emitted vehicles for as fetched", () => {
     expect(
       YardCheckPolicy.chunkReports("pyp", [

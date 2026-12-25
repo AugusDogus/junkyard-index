@@ -219,23 +219,22 @@ describe("ipullupullca connector", () => {
     ) as typeof fetch;
 
     let batchCalls = 0;
-    const exit = await Effect.runPromiseExit(
-      streamIPullUPullCaInventoryWithRequestGate(
-        {
-          startCursor: 0,
-          onBatch: () =>
-            Effect.sync(() => {
-              batchCalls++;
-            }),
-        },
-        noGate,
+    const error = await Effect.runPromise(
+      Effect.flip(
+        streamIPullUPullCaInventoryWithRequestGate(
+          {
+            startCursor: 0,
+            onBatch: () =>
+              Effect.sync(() => {
+                batchCalls++;
+              }),
+          },
+          noGate,
+        ),
       ),
     );
 
-    expect(exit._tag).toBe("Failure");
+    expect(error).toBeInstanceOf(IPullUPullCaProviderError);
     expect(batchCalls).toBe(0);
-    if (exit._tag === "Failure" && exit.cause._tag === "Fail") {
-      expect(exit.cause.error).toBeInstanceOf(IPullUPullCaProviderError);
-    }
   });
 });

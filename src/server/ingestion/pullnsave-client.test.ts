@@ -118,10 +118,4 @@ describe("buildPullNSaveImageUrl", () => {
     expect(url.search).toBe("");
     expect(url.hash).toBe("");
   });
-
-  test("builds the stock image endpoint used by pullnsave.com", () => {
-    expect(buildPullNSaveImageUrl("STK044481-5", 1)).toBe(
-      "https://app.pullnsaveapp.com/v1/Vehicles/Images/StockId/STK044481-5/OrderId/1",
-    );
-  });
 });

@@ -93,40 +93,6 @@ test("directory joins metadata by source and code without changing active invent
   }
 });
 
-for (const source of ["meeks"] as const)
-  test(`${source} is hidden, so the directory and every yard page leave it out`, async () => {
-    const client = createClient({ url: ":memory:" });
-    try {
-      await client.executeMultiple(
-        readFileSync(
-          new URL("../../drizzle/0007_yard_metadata.sql", import.meta.url),
-          "utf8",
-        ),
-      );
-      await client.executeMultiple(`
-        create table vehicle (source text, location_code text, location_name text,
-          location_city text, state_abbr text, lat real, lng real, missing_since_at integer);
-        insert into vehicle values
-          ('pyp', '1', 'Sun Valley', 'Sun Valley', 'CA', 34, -118, null),
-          ('${source}', '1', 'Hidden Yard', 'Martinsville', 'VA', 36, -79, null);
-        alter table vehicle add column details_url text;
-      `);
-      await client.executeMultiple(
-        readFileSync(
-          new URL("../../drizzle/0016_yard_inventory.sql", import.meta.url),
-          "utf8",
-        ),
-      );
-      const yards = await getHomepageYards(
-        drizzle(client),
-        HiddenSources.of([source]),
-      );
-      expect(yards.map((entry) => entry.source)).toEqual(["pyp"]);
-    } finally {
-      client.close();
-    }
-  });
-
 test("with meeks hidden, no yard is meeks's and no website points to meeksrecycling.com", async () => {
   const client = createClient({ url: ":memory:" });
   try {

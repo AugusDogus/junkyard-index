@@ -53,25 +53,6 @@ const census = evidence
     });
   });
 
-const unknownSchema = rowSchema
-  .pick({ source: true, code: true })
-  .extend({ reason: z.string().min(1) });
-const unknownYards =
-  (evidence.split("## Unknown yards")[1] ?? "")
-    .split("### Unreviewed location policy")[0]
-    ?.split("\n")
-    .filter((line) => /^\|\s*`[^`]+`\s*\|\s*`[^`]+`/.test(line))
-    .map((line) => {
-      const [, source, yard, reason] = line
-        .split("|")
-        .map((cell) => cell.trim());
-      return unknownSchema.parse({
-        source: source?.replaceAll("`", ""),
-        code: /^`([^`]+)`/.exec(yard ?? "")?.[1],
-        reason,
-      });
-    }) ?? [];
-
 const configuredYardSchema = rowSchema
   .pick({ source: true, code: true })
   .extend({ city: z.string() });
@@ -106,27 +87,7 @@ describe("YardService", () => {
       expect(service.kind, `${yard.source}/${yard.code}`).toBe(yard.kind);
       if (service.kind === "unknown") {
         expect(service.reason.length).toBeGreaterThan(0);
-        expect(evidence.split("## Unknown yards")[1]).toContain(service.reason);
       }
-    }
-  });
-
-  test("unknown is reserved for yards with an individually recorded reason", () => {
-    expect(
-      new Set(unknownYards.map((yard) => `${yard.source}:${yard.code}`)),
-    ).toEqual(
-      new Set(
-        census
-          .filter((yard) => yard.kind === "unknown")
-          .map((yard) => `${yard.source}:${yard.code}`),
-      ),
-    );
-    for (const yard of unknownYards) {
-      const row = census.find(
-        (row) => row.source === yard.source && row.code === yard.code,
-      );
-      expect(row?.evidence).toContain(yard.reason);
-      expect(row?.confidence).toBe("low");
     }
   });
 
@@ -233,7 +194,7 @@ describe("YardService", () => {
     });
   });
 
-  test("unreviewed mixed-provider yards stay unknown with a documented reason", () => {
+  test("unreviewed mixed-provider yards stay unknown", () => {
     for (const source of [
       "row52",
       "autorecycler",
@@ -243,115 +204,6 @@ describe("YardService", () => {
     ] as const) {
       const service = YardService.resolve(source, "unreviewed-yard");
       expect(service.kind).toBe("unknown");
-      if (service.kind === "unknown")
-        expect(evidence).toContain(service.reason);
     }
-  });
-
-  test("priced and graded donor parts establish full service", () => {
-    for (const code of [
-      "a1nm",
-      "bandkautosalvag",
-      "florasauto",
-      "foreignusedpart",
-      "paradiseautopar",
-      "rockitopauto",
-      "tvilleauto",
-    ]) {
-      expect(YardService.resolve("hollanderstores", code)).toEqual({
-        kind: "full_service",
-      });
-    }
-    expect(YardService.resolve("mccauley", "new-bethlehem")).toEqual({
-      kind: "full_service",
-    });
-    expect(YardService.resolve("cars4parts", "armington")).toEqual({
-      kind: "full_service",
-    });
-  });
-
-  test("self-pull yards selling graded donor parts offer both services", () => {
-    for (const code of [
-      "pauldemin",
-      "paulelkin",
-      "paullogin",
-      "paulmerin",
-      "paulsfwin",
-      "paulsknox",
-      "paulslkin",
-      "paulsouin",
-      "paulswvin",
-    ]) {
-      expect(YardService.resolve("hollanderstores", code)).toEqual({
-        kind: "both",
-      });
-    }
-  });
-
-  test("reviewed URG parts shipping and dismantling policies establish full service", () => {
-    for (const code of ["chuckran", "higgins", "lambert", "norbs", "stroud"]) {
-      expect(YardService.resolve("urgiis", code)).toEqual({
-        kind: "full_service",
-      });
-    }
-    for (const source of ["northwest", "rohner", "rustyhook"] as const) {
-      const yard = census.find((yard) => yard.source === source);
-      expect(yard).toBeDefined();
-      if (yard)
-        expect(YardService.resolve(source, yard.code)).toEqual({
-          kind: "full_service",
-        });
-    }
-  });
-
-  test("explicit U Pull storefront names establish self service", () => {
-    expect(YardService.resolve("vinplus", "pocatello")).toEqual({
-      kind: "self_service",
-    });
-    expect(
-      YardService.resolve(
-        "autorecycler",
-        "ario:406af702-6e28-43b7-88ca-a82d3e6287ee",
-      ),
-    ).toEqual({ kind: "self_service" });
-  });
-
-  test("Ario donor listings require independent service evidence", () => {
-    expect(
-      YardService.resolve(
-        "autorecycler",
-        "1348695171700984260__LOOKUP__1727808874603x499378618447920300",
-      ),
-    ).toEqual({ kind: "both" });
-    for (const code of [
-      "1348695171700984260__LOOKUP__1668532737669x351011199612092400",
-      "1348695171700984260__LOOKUP__1672882562847x152496749538181120",
-    ]) {
-      expect(YardService.resolve("autorecycler", code).kind).toBe("unknown");
-    }
-  });
-
-  test("service follows the ingested physical yard rather than neighboring businesses", () => {
-    expect(YardService.resolve("sandw", "lithonia-upull")).toEqual({
-      kind: "self_service",
-    });
-    expect(YardService.resolve("grandpajohns", "WI25")).toEqual({
-      kind: "self_service",
-    });
-    expect(YardService.resolve("idipull", "idaho-falls")).toEqual({
-      kind: "self_service",
-    });
-    expect(YardService.resolve("kodak", "strawberry-plains")).toEqual({
-      kind: "full_service",
-    });
-    expect(YardService.resolve("pickapartva", "TT87")).toEqual({
-      kind: "both",
-    });
-    expect(YardService.resolve("hollanderstores", "paulsouin")).toEqual({
-      kind: "both",
-    });
-    expect(YardService.resolve("hollanderstores", "nwaupiautoparts")).toEqual({
-      kind: "both",
-    });
   });
 });

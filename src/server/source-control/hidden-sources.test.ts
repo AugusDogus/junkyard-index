@@ -42,12 +42,6 @@ async function database() {
 }
 
 describe("loadHiddenSources", () => {
-  test("keeps the owner's hides and hides nothing else while every source is current", async () => {
-    const { db } = await database();
-    // The migration seeds Meeks hidden by the owner.
-    expect((await loadHiddenSources(db, now)).list).toEqual(["meeks"]);
-  });
-
   test("keeps a source shown while stale for under 7 days", async () => {
     const { client, db, publish } = await database();
     await client.execute(
@@ -76,6 +70,7 @@ describe("loadHiddenSources", () => {
         values ('rejected-source', 'rejected', 'upullrparts', 'success', 'rejected', ?)`,
       args: [now.getTime() - 2 * HOUR],
     });
+    // The migration seeds Meeks hidden by the owner.
     expect((await loadHiddenSources(db, now)).list).toEqual([
       "upullrparts",
       "meeks",

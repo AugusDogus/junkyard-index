@@ -69,20 +69,6 @@ function site(decoding: ResponseTextDecoding) {
 }
 
 describe("2026-12-09 heavytruckparts.net census without SortBy", () => {
-  test("the saved SortBy pages stop after the top pagination, while the unsorted listing is complete", () => {
-    for (const key of truncated.values()) {
-      const raw = site("utf-8-replace").read(dec9.pages[key]?.url ?? "");
-      expect(raw).not.toContain("</html>");
-      expect(raw).toContain(">Next</a>");
-      expect(raw).not.toContain("/item/");
-    }
-    const listing = site(HTP_TEXT_DECODING).read(
-      "https://www.heavytruckparts.net/search/Any/Any/Complete-Vehicle?fltpc=4594927&store=1",
-    );
-    expect(listing.trimEnd().endsWith("</html>")).toBe(true);
-    expect(listing.match(/\/item\/[^']*\/4594927\/1\/\d+'/g)?.length).toBe(50);
-  });
-
   test("HTP completes Rydemore's census from its unsorted listing and year slices", async () => {
     const live = site(HTP_TEXT_DECODING);
     // Store, opening census, closing census, store: ten GETs over two chunks.

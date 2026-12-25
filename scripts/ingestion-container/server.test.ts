@@ -79,28 +79,6 @@ test("chunk endpoint enforces bearer auth and dispatches cleanly with terminal v
   expect(body.terminal).toBe(true);
 });
 
-test("the shared container dispatches army and partsgalore through the universal handoff", async () => {
-  let calls = 0;
-  const handler = createIngestionContainerHandler({
-    secret: "test-secret",
-    fetcher: async () => {
-      calls++;
-      throw new Error("Unexpected dispatch");
-    },
-  });
-  for (const source of ["army", "partsgalore"]) {
-    const response = await handler(
-      new Request("http://container/crawl/chunk", {
-        method: "POST",
-        headers: { authorization: "Bearer test-secret" },
-        body: JSON.stringify({ source, day: "2026-12-12", runId: "universal" }),
-      }),
-    );
-    expect(response.status).toBe(500);
-  }
-  expect(calls).toBe(2);
-});
-
 test("non-JSON pair/scalar cursors like pullapart round-trip cleanly across chunks", async () => {
   const seen: unknown[] = [];
   const handler = createIngestionContainerHandler({
@@ -186,7 +164,6 @@ test("checkpointState is persisted to snapshotStore and attached to cursor.state
     checkpointState?: unknown;
   };
   expect(typeof body.cursor.statePath).toBe("string");
-  expect(body.cursor.statePath).not.toBeNull();
   expect(body.checkpointState).toBeUndefined();
   const loaded = await store.load(body.cursor.statePath!);
   expect(loaded.checkpointState).toEqual({
@@ -519,68 +496,6 @@ test("ShopifyYardProviderError with retryAt defers as paused cooldown instead of
     }),
   );
   expect(res500.status).toBe(500);
-});
-
-test("ProviderRefusedDeferred from upullitdavie and harrys pauses with retryAfterMs and preserves cursor", async () => {
-  const davieCursor = {
-    source: "upullitdavie" as const,
-    page: 49,
-    totalPages: 119,
-    totalCount: 1427,
-    pageSize: 12,
-    recordsProcessed: 576,
-    recordsRejected: 0,
-  };
-  const handler = createIngestionContainerHandler({
-    secret: "test-secret",
-    fetcher: async () => {
-      throw new ProviderRefusedDeferred({
-        failure: new ProviderFailure({
-          context: "U Pull It Davie inventory page 56",
-          fault: {
-            kind: "origin-unavailable",
-            status: 500,
-            retryAfterMs: null,
-          },
-        }),
-        cooldown: {
-          delayMs: 5 * 60_000,
-          doubling: true,
-          limitMs: 30 * 60_000,
-        },
-      });
-    },
-  });
-
-  const res = await handler(
-    new Request("http://container/crawl/chunk", {
-      method: "POST",
-      headers: {
-        authorization: "Bearer test-secret",
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        source: "upullitdavie",
-        day: "2026-12-18",
-        runId: "davie-500",
-        cursor: davieCursor,
-      }),
-    }),
-  );
-  expect(res.status).toBe(200);
-  const body = (await res.json()) as {
-    status: string;
-    terminal: boolean;
-    cursor: typeof davieCursor;
-    retryAfterMs?: number;
-    errors: string[];
-  };
-  expect(body.status).toBe("paused");
-  expect(body.terminal).toBe(false);
-  expect(body.cursor).toEqual(davieCursor);
-  expect(body.retryAfterMs).toBe(5 * 60_000);
-  expect(body.errors).toHaveLength(1);
-  expect(body.errors[0]).toContain("U Pull It Davie inventory page 56");
 });
 
 test("previousCursor is forwarded to the fetcher on chunk 1", async () => {

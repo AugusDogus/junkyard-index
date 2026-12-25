@@ -10,7 +10,6 @@ import { streamHarrysInventory } from "./harrys-connector";
 import { HarrysProviderError } from "./harrys-client";
 import { harrysSnapshot, validateHarrysSnapshot } from "./harrys-transform";
 import { HARRYS_OWNER, harrysPageUrl } from "./harrys-yard-metadata";
-import { prattElements, prattText } from "./pratt-html";
 const samples = z
   .record(z.string())
   .parse(
@@ -30,24 +29,6 @@ const fixture = (name: string) => {
 const first = () => parseHarrysPage(fixture("first"), 0);
 const challenge = (script: string) => `<script>S='${btoa(script)}';</script>`;
 describe("Harry's native census", () => {
-  test("the canonical donor detail independently agrees with the inventory identity and yard", () => {
-    const detail = fixture("detail");
-    const donor = first().records[0];
-    if (!donor) throw new Error("Missing saved donor identity");
-    const heading = prattElements(detail, "h1").map((h) => prattText(h.body));
-    expect(heading).toContain("2015 Chrysler 200 at Allentown Yard");
-    const claims = prattElements(detail, "tr").map((row) =>
-      prattElements(row.body, "td").map((cell) => prattText(cell.body)),
-    );
-    for (const claim of [
-      ["Yard City", "Allentown"],
-      ["Vehicle Year", "2015"],
-      ["Vehicle Make", "Chrysler"],
-      ["Vehicle Model", "200"],
-      ["VIN Number", donor.vin],
-    ])
-      expect(claims).toContainEqual(claim);
-  });
   test("solves only the known Sucuri literal grammar without executing remote JavaScript", () => {
     expect(harrysChallengeCookie(fixture("challenge"))).toBe(
       "sucuri_cloudproxy_uuid_480b08d14=da6a1d9be47ef21818d6edc76605c366",

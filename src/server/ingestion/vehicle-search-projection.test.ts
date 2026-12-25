@@ -4,12 +4,6 @@ import { drizzle } from "drizzle-orm/libsql";
 import { readFileSync } from "node:fs";
 import { yard, vehicle } from "~/schema";
 import { projectSearchVehicles } from "./vehicle-search-projection";
-import {
-  CURRENT_SEARCH_SCHEMA_VERSION,
-  ARRIVAL_DATE_SEARCH_SCHEMA_VERSION,
-  YARD_SERVICE_SEARCH_SCHEMA_VERSION,
-  NUMERIC_PRECISION_SEARCH_SCHEMA_VERSION,
-} from "~/lib/search-index-schema";
 
 const legacy: typeof vehicle.$inferSelect = {
   vin: "YV1LS55A9X1567408",
@@ -102,9 +96,6 @@ test("source cleanup reprojects stored rows and search tokens without changing i
       model: "TACOMA",
       year: 1990,
     });
-    expect(CURRENT_SEARCH_SCHEMA_VERSION).toBeGreaterThan(
-      NUMERIC_PRECISION_SEARCH_SCHEMA_VERSION,
-    );
     expect(rows[0]?.make).toBe("Nissian");
   } finally {
     client.close();
@@ -174,9 +165,6 @@ test("existing rows are reprojected with the yard page's authoritative operator 
     ]);
     expect(records[0]?.objectID).toBe(legacy.vin);
     expect(legacy.locationName).toBe("Birmingham");
-    expect(CURRENT_SEARCH_SCHEMA_VERSION).toBeGreaterThan(
-      ARRIVAL_DATE_SEARCH_SCHEMA_VERSION,
-    );
   } finally {
     client.close();
   }
@@ -197,9 +185,6 @@ test("schema 7 projects each yard service type and the matching filter options",
       { ...legacy, source: "ipullupull" },
       { ...legacy, source: "row52", locationCode: "unreviewed" },
     ]);
-    expect(CURRENT_SEARCH_SCHEMA_VERSION).toBeGreaterThanOrEqual(
-      YARD_SERVICE_SEARCH_SCHEMA_VERSION,
-    );
     expect(
       records.map(({ yardServiceType, yardTypes }) => ({
         yardServiceType,

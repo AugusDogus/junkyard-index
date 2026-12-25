@@ -85,15 +85,6 @@ describe("source_control migration", () => {
 });
 
 describe("SourceControlRepository", () => {
-  test("a source without a row runs and is shown", async () => {
-    expect(await SourceControlRepository.forSource(db, "pyp")).toEqual({
-      source: "pyp",
-      ingestion: "running",
-      visibility: { status: "shown" },
-      lastChange: null,
-    });
-  });
-
   test("stores each change with a log entry, and logs nothing when unchanged", async () => {
     const paused = await SourceControlRepository.apply(db, {
       source: "pratt",

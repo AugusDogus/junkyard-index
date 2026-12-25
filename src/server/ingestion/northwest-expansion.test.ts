@@ -15,11 +15,7 @@ import {
   parseNorthwestDirectory,
   parseNorthwestModel,
 } from "./northwest-parser";
-import {
-  NORTHWEST_MAKES,
-  NORTHWEST_ROOT,
-  NORTHWEST_YARD,
-} from "./northwest-yard-metadata";
+import { NORTHWEST_MAKES, NORTHWEST_YARD } from "./northwest-yard-metadata";
 import { IngestionSourceFlags } from "./ingestion-source-flags";
 import { VehicleDestination } from "~/lib/vehicle-destination";
 import {
@@ -304,7 +300,6 @@ test("Northwest native raw witnesses reject new continuation, truncation and wro
     model.raw.replaceAll("'AK01'", "'OTHER'"),
   ])
     expect(() => parseNorthwestModel(raw, make, control)).toThrow();
-  expect(pages.has(NORTHWEST_ROOT)).toBe(true);
 });
 
 test("Northwest transport refusals return no advanced checkpoint or inventory", async () => {

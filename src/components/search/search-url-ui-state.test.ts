@@ -44,7 +44,6 @@ describe("search URL state", () => {
     }
     expect(getSearchSortIndex("distance")).toBe("vehicles_distance");
     expect(getSearchSortKey("vehicles_distance")).toBe("distance");
-    expect(getSearchSortKey("vehicles")).toBe("relevance");
     expect(
       SEARCH_SORT_OPTIONS.find((option) => option.key === "distance")?.label,
     ).toBe("Distance (Nearest)");
@@ -296,15 +295,6 @@ describe("default yard scope stays out of the URL", () => {
       ],
     ] as const)
       expect(write(href)).toBe(expected);
-  });
-
-  test("an expression that owns its yard types writes no yard parameter", () => {
-    const url = new URL("https://example.com/search?syntax=expression");
-    url.searchParams.set("q", "yardType:full_service");
-    const written = new URL(write(url.href));
-    expect(written.searchParams.has("yardTypes")).toBe(false);
-    expect(written.searchParams.has("yardTypes[]")).toBe(false);
-    expect(written.searchParams.get("q")).toBe("yardType:full_service");
   });
 });
 

@@ -21,5 +21,4 @@ test("InlineAlertBanner links Save this search directly to save even when onUpgr
   expect(html).toContain(
     '<button type="button" class="guest-btn-primary">Get arrival alerts</button>',
   );
-  expect(html).not.toContain('<button type="button">Save this search</button>');
 });

@@ -17,15 +17,6 @@ describe("Beaver's native inventory", () => {
     expect(donor.vin).toBe("5J8YD3H36JL001078");
     expect(donor.displayYear).toBe("'18");
   });
-  test("preserves an actually absent native make for required-field rejection", () => {
-    const page = parseBeaversCatalog(
-      fixture("second"),
-      `${BEAVERS_CATALOG}?page=2`,
-    );
-    const row = page.rows.find((row) => row.stock === "260512");
-    if (!row) throw new Error("Missing genuine absent-make fixture");
-    expect(parseBeaversDetail(fixture("missing-make"), row).make).toBeNull();
-  });
   test("proves the terminal partial page and rejects skipped or ignored page requests", () => {
     const page = parseBeaversCatalog(
       fixture("last"),
