@@ -997,6 +997,56 @@ test("the container sends a large URG cursor compressed, and says when the reque
   expect(requestedAt).toBeLessThan(bodySentAt);
 });
 
+test("a large URG cursor sent straight back is reused, and a changed one is validated again", async () => {
+  // Validation refuses the extra field, so only the reused cursor can pass.
+  const large = {
+    ...getDurableSourceDefinition("urgiis").initialCursor,
+    evidence: "x".repeat(2 * 1024 * 1024),
+  };
+  const seen: unknown[] = [];
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: (async (cursor: unknown) => {
+      seen.push(cursor);
+      return {
+        cursor: large,
+        status: "paused",
+        pagesProcessed: 9,
+        vehiclesProcessed: 0,
+        uniqueVehicles: 0,
+        duplicateVehicles: 0,
+        rejectedVehicles: 0,
+        errors: [],
+        vehicles: [],
+        yards: [],
+        observedVins: [],
+      };
+    }) as never,
+  });
+  const step = (cursor?: unknown) =>
+    handler(
+      new Request("http://container/crawl/chunk", {
+        method: "POST",
+        headers: { authorization: "Bearer test-secret" },
+        body: JSON.stringify({
+          source: "urgiis",
+          day: "2026-12-23",
+          runId: "r",
+          cursor,
+        }),
+      }),
+    );
+  const { cursor } = (await (await step()).json()) as { cursor: unknown };
+  expect((await step(cursor)).status).toBe(200);
+  expect(seen[1]).toBe(large);
+
+  const changed =
+    "gzip:" +
+    gzipSync(JSON.stringify({ ...large, requests: 1 })).toString("base64");
+  expect((await step(changed)).status).toBe(500);
+  expect(seen).toHaveLength(2);
+});
+
 test("extracts per-yard blocked and preserved reasons and forwards warnings before packing cursors or offloading checkpointState", async () => {
   const packedUrgCursor = {
     ...getDurableSourceDefinition("urgiis").initialCursor,
