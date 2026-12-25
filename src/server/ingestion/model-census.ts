@@ -84,7 +84,7 @@ export interface ModelCensusEvidence<Page> {
   count: number;
   readDay: number;
   /** Cards the page is expected to list: its count plus a sticky surplus of
-   * placeholder or surplus rows (see `expected`). */
+   * placeholder or surplus rows (see `surplusOf`). */
   expected: number;
   /** First run day since which reads have listed fewer cards than `expected`
    * allows above the count, or null. The surplus is lowered only after six
@@ -269,21 +269,6 @@ function schema<Page>(page: z.ZodType<Page>, maxModels: number) {
 const surplusOf = (evidence: { expected: number; count: number }) =>
   evidence.expected - evidence.count;
 
-/** Expected cards per published model: today's count plus the sticky surplus
- * of its last accepted evidence. The surplus grows with any read that lists
- * more, carries across count changes, and is lowered only after six run days
- * of reads listing less (see `accept`), so one lagging read cannot erase it. */
-function expected<Page>(
-  controls: readonly ModelCensusControl[],
-  previous: ModelCensus<Page> | null,
-): number[] {
-  const evidence = new Map((previous?.models ?? []).map((m) => [m.key, m]));
-  return controls.map((control) => {
-    const before = evidence.get(control.key);
-    return control.count + (before ? surplusOf(before) : 0);
-  });
-}
-
 /** Cards a read of each published model must list for closing to treat it as
  * complete rather than short: today's count plus the larger of its sticky
  * surplus and any ceiling. A read at or above its floor is closing-read only
@@ -386,17 +371,6 @@ export const ModelCensus = {
 
   plan,
 
-  /** Index of the first model at or after `from` that needs a native read, or
-   * `decisions.length` when every remaining model carries. */
-  nextRead<Page>(
-    decisions: readonly ModelCensusDecision<Page>[],
-    from: number,
-  ): number {
-    for (let index = from; index < decisions.length; index++)
-      if (decisions[index]?.kind === "read") return index;
-    return decisions.length;
-  },
-
   /** Carried pages from `from` up to (not including) the next read. */
   carriedRun<Page>(
     decisions: readonly ModelCensusDecision<Page>[],
@@ -410,8 +384,6 @@ export const ModelCensus = {
     }
     return pages;
   },
-
-  expected,
 
   closingFloors,
 
