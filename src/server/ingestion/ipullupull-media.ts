@@ -4,7 +4,6 @@ import {
   stripInventoryRawText,
 } from "./inventory-html";
 import {
-  IPULLUPULL_MAX_CATALOG_RECORDS,
   IPULLUPULL_REQUEST_RETRY,
   IPullUPullProviderError,
 } from "./ipullupull-client";
@@ -17,6 +16,7 @@ import { hasHttpPaginationLink } from "./provider-http-pagination";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 
 import {
+  IPULLUPULL_MAX_CATALOG_RECORDS,
   IPULLUPULL_MEDIA_PAGE_SIZE as PAGE_SIZE,
   ipullUPullMediaUrl,
 } from "./ipullupull-controls";

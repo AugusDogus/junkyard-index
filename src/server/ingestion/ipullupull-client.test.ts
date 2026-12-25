@@ -2,11 +2,11 @@ import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
 import {
   fetchIPullUPullCatalog,
-  IPULLUPULL_EXPORT_URL,
   IPULLUPULL_MAX_CATALOG_BYTES,
   IPULLUPULL_REQUEST_RETRY,
   parseIPullUPullCsv,
 } from "./ipullupull-client";
+import { IPULLUPULL_EXPORT_URL } from "./ipullupull-controls";
 import { ProviderFailure } from "./provider-failure";
 import { fetchProviderResponse } from "./provider-http-client";
 

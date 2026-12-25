@@ -16,7 +16,6 @@ import type { CanonicalVehicle } from "./types";
 const PAGE_CONCURRENCY = 6;
 const PAGE_CHUNK_SIZE = 24;
 const PROVIDER_PAGE_SIZE = 10;
-export { GOPULLIT_MAX_CATALOG_PAGES } from "./gopullit-pages";
 // Production began returning 429s after 64 requests in one minute. Keep
 // enough headroom for provider-side accounting differences and other traffic.
 const REQUEST_INTERVAL = "1250 millis";
@@ -24,11 +23,9 @@ const REQUEST_INTERVAL = "1250 millis";
 // grows large enough to indicate a provider response regression.
 const MAX_INCOMPLETE_RECORD_RATIO = 0.1;
 
-export type GopullitStreamCursor = GopullitCursorState;
-
 export type GopullitStreamResult = ConnectorChunkResult<
   "gopullit",
-  GopullitStreamCursor
+  GopullitCursorState
 >;
 
 function pageChunk(startPage: number, length: number): number[] {
@@ -38,7 +35,7 @@ function pageChunk(startPage: number, length: number): number[] {
 interface GopullitStreamOptions<E, R> {
   onBatch: (vehicles: CanonicalVehicle[]) => Effect.Effect<void, E, R>;
   onYards?: OnYards;
-  startCursor?: GopullitStreamCursor;
+  startCursor?: GopullitCursorState;
   maxPages?: number;
 }
 
