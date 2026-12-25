@@ -13,6 +13,7 @@ import type { FetchedDurableSourceChunk } from "../../src/server/ingestion/durab
 import { IngestionSnapshotStore } from "../../src/server/ingestion/ingestion-snapshot-store";
 import { ProviderChunkClock } from "../../src/server/ingestion/provider-chunk-clock";
 import { ShopifyYardProviderError } from "../../src/server/ingestion/shopify-yard-client";
+import { URGIIS_MAX_CURSOR_BYTES } from "../../src/server/ingestion/urgiis-cursor";
 
 const DEFAULT_DEFERRAL_DELAY_MS = 5 * 60_000;
 const MIN_DEFERRAL_DELAY_MS = 60_000;
@@ -160,7 +161,11 @@ export function packCursor(source: IngestionSource, cursor: DurableSourceCursor)
   const wire = JSON.stringify(cursor);
   if (wire.length <= PACK_CURSOR_BYTES) return cursor;
   const packed = PACKED_CURSOR + gzipSync(wire).toString("base64");
-  lastPacked = { wire: packed, cursor };
+  // Validation refuses a cursor over the limit, so reuse must not let one pass.
+  lastPacked =
+    Buffer.byteLength(wire) > URGIIS_MAX_CURSOR_BYTES
+      ? null
+      : { wire: packed, cursor };
   return packed;
 }
 
