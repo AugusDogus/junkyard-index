@@ -71,6 +71,26 @@ test("readAlertHealth reports native Cloudflare inbox_check and inbox_intent del
   );
 });
 
+test("readAlertHealth reports searches the last completed check could not match without failing", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* setupAlertsSchema;
+      expect((yield* readAlertHealth(now, true)).deferredSearches).toBeNull();
+
+      yield* sql`INSERT INTO alerts.inbox_check(id, day, status, last_progress_at, checked_through, publication_sequence, deferred_searches)
+        VALUES
+          ('shadow:2026-12-13', '2026-12-13', 'complete', '2026-12-13T18:40:10Z', '2026-12-13T18:39:10Z', 3313, 9),
+          ('shadow:2026-12-14', '2026-12-14', 'complete', '2026-12-14T18:40:10Z', '2026-12-14T18:39:10Z', 3314, 2),
+          ('shadow:2026-12-15', '2026-12-15', 'running', '2026-12-15T14:40:10Z', '2026-12-15T14:39:10Z', 3315, 1)`;
+
+      const health = yield* readAlertHealth(now, true);
+      expect(health.deferredSearches).toBe(2);
+      expect(health.status).toBe("healthy");
+    }).pipe(Effect.provide(PgliteClient.layer())),
+  );
+});
+
 test("readAlertHealth flags overdue native inbox intents and repeated native send failures", async () => {
   await Effect.runPromise(
     Effect.gen(function* () {

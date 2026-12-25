@@ -36,6 +36,7 @@ export const readAlertHealth = (now: number, enabled: boolean) =>
       Schema.Tuple([
         Schema.Struct({
           lastCompletedDay: Schema.NullOr(Schema.String),
+          deferredSearches: Schema.NullOr(Schema.Int),
           transferred: Schema.Boolean,
         }),
       ]),
@@ -46,6 +47,8 @@ export const readAlertHealth = (now: number, enabled: boolean) =>
         UNION ALL
         SELECT day FROM alerts.inbox_check WHERE status='complete'
       ) completed) AS "lastCompletedDay",
+      (SELECT deferred_searches FROM alerts.inbox_check WHERE status='complete'
+        ORDER BY day DESC LIMIT 1) AS "deferredSearches",
       EXISTS(SELECT 1 FROM alerts.transfer_generation WHERE singleton) AS transferred`,
     );
 
@@ -167,6 +170,9 @@ export const readAlertHealth = (now: number, enabled: boolean) =>
       status: problems.length === 0 ? "healthy" : "unhealthy",
       lastCompletedDay,
       expectedDay,
+      // Enabled searches the last completed check could not match. One unreadable
+      // search does not mean delivery is down, so this never fails the endpoint.
+      deferredSearches: head.deferredSearches,
       oldestDeliverableAt: asIso(oldestDeliverableAt),
       recentIntents: {
         since: since.toISOString(),
