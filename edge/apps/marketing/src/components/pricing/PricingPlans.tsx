@@ -294,8 +294,11 @@ export default function PricingPlans({ sourcePage }: { sourcePage: SourcePage })
   const analytics = viewer.kind === "guest" ? viewer.analytics : undefined;
   const viewedRef = useRef(false);
 
+  // The home page records this event itself (landing/pricing-viewed.ts).
   useEffect(() => {
-    if (viewedRef.current || viewer.kind === "pending" || viewer.kind === "unavailable") return;
+    if (sourcePage === "home" || viewedRef.current) return;
+
+    if (viewer.kind === "pending" || viewer.kind === "unavailable") return;
 
     viewedRef.current = true;
     recordBuyerEvent({

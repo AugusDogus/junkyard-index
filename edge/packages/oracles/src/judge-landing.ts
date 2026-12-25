@@ -5,7 +5,7 @@ import { chromium, webkit, type Browser } from "playwright-core";
 import { readProductionBodies } from "./public-archive.ts";
 import { CaptureFailed } from "./private-capture.ts";
 import { checkLandingInteractions } from "./landing-interactions.ts";
-import { builtLandingInventory, recordedLandingInventory } from "./landing-inventory.ts";
+import { builtLandingYards, recordedLandingInventory } from "./landing-inventory.ts";
 import { landingDocument } from "./landing-document.ts";
 
 async function replay(
@@ -51,10 +51,10 @@ for (const [engine, viewport] of [
       const candidate: string = await Bun.file(join(dist, path, "index.html")).text();
       const inventory = recordedLandingInventory(body, path === "/");
       deepStrictEqual(
-        await builtLandingInventory(candidate, path === "/", (file) =>
+        await builtLandingYards(candidate, path === "/", (file) =>
           Bun.file(join(dist, file)).text(),
         ),
-        inventory,
+        inventory.yards,
         path + " island inventory differs from production.",
       );
       const expected = await replay(browser, viewport, path, body);
