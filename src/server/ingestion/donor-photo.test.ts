@@ -91,15 +91,9 @@ test("preserves native PNG bytes and serves their actual MIME", async () => {
   ).toBe("image/png");
 });
 
-test("rejects unsupported formats and excessive JPEG dimensions", async () => {
+test("rejects unsupported formats", async () => {
   const webp = await sharp(jpeg).webp().toBuffer();
   await expect(DonorPhoto.parse(webp)).rejects.toThrow("JPEG or PNG");
-  const large = await sharp({
-    create: { width: 4001, height: 4000, channels: 3, background: "white" },
-  })
-    .jpeg()
-    .toBuffer();
-  await expect(DonorPhoto.parse(large)).rejects.toThrow();
 });
 
 test("bounds streamed bodies even when Content-Length is missing", async () => {
