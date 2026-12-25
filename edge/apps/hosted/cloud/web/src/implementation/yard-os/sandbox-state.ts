@@ -56,7 +56,6 @@ export interface YardPreset {
   readonly state: string;
   readonly phone: string;
   readonly hours: string;
-  readonly currentGap: string;
   readonly sections: readonly string[];
   readonly demoDemand: {
     readonly buyersWithin50Mi: number;
@@ -73,7 +72,6 @@ export const YARD_PRESETS: readonly [YardPreset, ...YardPreset[]] = [
     state: "IL",
     phone: "(708) 555-0142",
     hours: "Mon-Sat 8:00 AM - 5:00 PM",
-    currentGap: "Broken TLS, 4.5s mobile load, zero online inventory",
     sections: ["Fresh Drop", "Import", "Domestic", "Trucks & SUV", "Euro"],
     demoDemand: {
       buyersWithin50Mi: 412,
@@ -88,7 +86,6 @@ export const YARD_PRESETS: readonly [YardPreset, ...YardPreset[]] = [
     state: "IL",
     phone: "(815) 555-0198",
     hours: "Mon-Sat 8:30 AM - 5:00 PM",
-    currentGap: "211 MB mobile load (158 reqs), no VIN-level inventory",
     sections: ["Main Lot", "Trucks", "Import", "Domestic", "Van / SUV"],
     demoDemand: {
       buyersWithin50Mi: 268,
@@ -103,7 +100,6 @@ export const YARD_PRESETS: readonly [YardPreset, ...YardPreset[]] = [
     state: "IL",
     phone: "(815) 555-0174",
     hours: "Daily 8:00 AM - 5:00 PM",
-    currentGap: "Custom sandbox yard",
     sections: ["Fresh Drop", "Domestic", "Import", "Trucks", "Euro"],
     demoDemand: {
       buyersWithin50Mi: 325,
