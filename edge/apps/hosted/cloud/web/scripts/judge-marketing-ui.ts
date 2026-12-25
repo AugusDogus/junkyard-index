@@ -515,6 +515,39 @@ const CASES: readonly MarketingStateCase[] = [
       await page.waitForTimeout(500);
     },
     check: assertWholePinch,
+    id: "mkt-home-map-yard-file",
+    label: "Home Yard File Fails Once · 390px Light",
+    path: "/",
+    theme: "light",
+    viewport: { width: 390, height: 844 },
+    check: async (page) => {
+      const props = await page
+        .locator('astro-island[component-url*="YardMap"]')
+        .getAttribute("props");
+
+      const failed: string[] = [];
+      await page.route(
+        "**/_astro/yards.*.js",
+        (route) => {
+          failed.push(route.request().url());
+
+          return route.fulfill({ status: 503 });
+        },
+        { times: 1 },
+      );
+      await page.locator(".yard-map").scrollIntoViewIfNeeded();
+      await page.waitForTimeout(500);
+      const dots = await page.locator(".yard-map-dots").count();
+      await showMap(page);
+
+      return [
+        ...(props?.includes("vehicleCount") && !props.includes("lat")
+          ? []
+          : ["the home page's HTML repeats the yard list"]),
+        ...(failed.length > 0 ? [] : ["the home map did not ask for its yard file"]),
+        ...(dots > 0 ? [] : ["a failed yard file removed the server's dots"]),
+      ];
+    },
   },
   {
     id: "mkt-map-directory-mobile",

@@ -16,9 +16,21 @@ const hydrateNear = {
   },
 };
 
+/** The home page's yard list, beside the other content-hashed files. */
+const homeYardsFile = {
+  name: "home-yards-file",
+  hooks: {
+    "astro:config:setup": ({ injectRoute }) =>
+      injectRoute({
+        pattern: "/_astro/yards.[hash].js",
+        entrypoint: new URL("./src/content/yards-file-route.ts", import.meta.url),
+      }),
+  },
+};
+
 export default defineConfig({
   site: siteOrigin,
   output: "static",
   vite: { plugins: [tailwind()] },
-  integrations: [react(), hydrateNear],
+  integrations: [react(), hydrateNear, homeYardsFile],
 });
