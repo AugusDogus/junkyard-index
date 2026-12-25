@@ -308,11 +308,9 @@ describe("provider HTTP refusals", () => {
   ])(
     "HTTP $status is a typed $kind failure even when onResponse rejects non-200",
     async ({ status, kind }) => {
-      const attempts = respondWithStatuses([status], "7");
       let cancelled = false;
       globalThis.fetch = Object.assign(
         async () => {
-          attempts();
           return new Response(
             new ReadableStream({
               cancel() {
