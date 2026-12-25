@@ -38,21 +38,6 @@ function normalizeWords(value: string): string {
   return value.trim().replace(/\s+/g, " ");
 }
 
-function removeWrappingQuotes(value: string): string {
-  return value
-    .trim()
-    .replace(/^"+|"+$/g, "")
-    .replace(/"/g, "");
-}
-
-function splitAlternatives(value: string): string[] {
-  const normalized = normalizeWords(value);
-  if (!normalized) return [];
-
-  const parts = normalized.split(/[,\s]+/);
-  return parts.map(removeWrappingQuotes).filter(Boolean);
-}
-
 function normalizeSearchToken(value: string): string {
   return normalizeWords(value).toLocaleLowerCase("en-US");
 }
@@ -99,25 +84,6 @@ export function buildAdvancedSearchFilters(
   if (groupFilters.length === 0) return existingFilters;
   if (existingFilters) groupFilters.unshift(`(${existingFilters})`);
   return groupFilters.join(" AND ");
-}
-
-export function buildAdvancedSearchQuery(
-  fields: AdvancedSearchQueryFields,
-): string {
-  const parts: string[] = [];
-  const allWords = normalizeWords(fields.allWords);
-  const exactPhrase = normalizeWords(removeWrappingQuotes(fields.exactPhrase));
-  const anyWords = splitAlternatives(fields.anyWords);
-  const excludedWords = splitAlternatives(fields.excludedWords);
-
-  if (allWords) parts.push(allWords);
-  if (exactPhrase) parts.push(`"${exactPhrase}"`);
-  if (anyWords.length > 0) parts.push(`(${anyWords.join(" OR ")})`);
-  if (excludedWords.length > 0) {
-    parts.push(excludedWords.map((word) => `!${word}`).join(" "));
-  }
-
-  return parts.join(" ");
 }
 
 export function hasAdvancedSearchSyntax(query: string): boolean {
