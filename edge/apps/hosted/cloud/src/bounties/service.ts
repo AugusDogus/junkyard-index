@@ -31,6 +31,7 @@ import {
   createExpressAccount,
   createOnboardingLink,
   fetchExpressAccountStatus,
+  findPullerTransfer,
   refundEscrowPayment,
   releasePullerTransfer,
   verifyBountyConnectWebhook,
@@ -228,7 +229,8 @@ export const executePayoutTransfer = Effect.fnUntraced(function* (
     return {
       ok: false as const,
       status: 409 as const,
-      message: "Payout release is already in progress for this bounty.",
+      message:
+        "Payout release is already in progress for this bounty. If it is still not paid in a few minutes, try again.",
     };
   }
 
@@ -241,16 +243,30 @@ export const executePayoutTransfer = Effect.fnUntraced(function* (
     };
   }
 
-  const transferId = yield* releasePullerTransfer(connect, {
-    bountyId: candidate.bountyId,
-    destinationAccountId: candidate.destinationAccountId,
-    amountCents: candidate.amountCents,
-    paymentIntentId: candidate.paymentIntentId,
-  }).pipe(
-    Effect.tapError(() => releasePayoutClaim(candidate.bountyId, claimToken).pipe(Effect.ignore)),
+  const transferId = yield* findPullerTransfer(connect, candidate).pipe(
+    Effect.flatMap((sent) =>
+      sent === null ? releasePullerTransfer(connect, candidate) : Effect.succeed(sent),
+    ),
+    Effect.tapError((error) =>
+      Effect.logError("Bounty payout was not released", { bountyId, error: String(error) }),
+    ),
+    // These two mean nothing was sent. TransferUnconfirmed keeps the claim, so nothing can refund or
+    // resend the payout before the next release has looked for it.
+    Effect.tapErrorTag(["BountyStripeError", "TimeoutError"], () =>
+      releasePayoutClaim(candidate.bountyId, claimToken).pipe(Effect.ignore),
+    ),
   );
 
-  yield* recordPayoutReleased(candidate.bountyId, transferId, claimToken);
+  yield* recordPayoutReleased(candidate.bountyId, transferId, claimToken).pipe(
+    Effect.retry({ times: 2 }),
+    Effect.tapError((error) =>
+      Effect.logError("Bounty payout was sent but not recorded; the next release records it", {
+        bountyId,
+        transferId,
+        error: String(error),
+      }),
+    ),
+  );
 
   yield* emitOpsWebhook({
     event: "bounty.event",
@@ -721,7 +737,18 @@ export const receiveBountyStripeWebhook = Effect.fnUntraced(function* (
     } else if (event.kind === "account_updated") {
       yield* updatePullerPayoutStatusByAccount(event.accountId, event.payoutStatus);
     } else if (event.kind === "charge_refunded") {
-      yield* markEscrowRefundedByPaymentIntent(event.paymentIntentId);
+      const settled = yield* markEscrowRefundedByPaymentIntent(event.paymentIntentId);
+
+      if (!settled) {
+        yield* Effect.logWarning(
+          "Refund arrived during a bounty payout; Stripe will send it again",
+          {
+            paymentIntentId: event.paymentIntentId,
+          },
+        );
+
+        return 500;
+      }
     }
 
     return 200;

@@ -15,11 +15,17 @@ class BountyStripeError extends Schema.TaggedError<BountyStripeError>()("BountyS
   operation: Schema.String,
   detail: Schema.optionalKey(Schema.String),
   code: Schema.optionalKey(Schema.String),
+  status: Schema.optionalKey(Schema.Int),
 }) {
   override get message() {
     return this.detail ? `${this.operation}: ${this.detail}` : this.operation;
   }
 }
+
+// Stripe may have made the transfer. Nothing may be sent again until Stripe has been asked.
+class TransferUnconfirmed extends Schema.TaggedError<TransferUnconfirmed>()("TransferUnconfirmed", {
+  message: Schema.String,
+}) {}
 
 export interface BountyStripeConnect {
   readonly token: Redacted.Redacted<string>;
@@ -100,6 +106,7 @@ const connectStripeRequest = (
 
         throw new BountyStripeError({
           operation,
+          status: response.status,
           detail: error?.message
             ? `HTTP ${response.status}: ${error.message}`
             : `HTTP ${response.status}`,
@@ -291,40 +298,95 @@ export const createEscrowCheckoutSession = Effect.fnUntraced(function* (
 });
 
 const PaymentIntentCharge = Schema.Struct({
-  latest_charge: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  latest_charge: Schema.Struct({
+    id: Schema.String.check(Schema.isPattern(/^(?:ch|py)_[a-zA-Z0-9_]+$/u)),
+    refunded: Schema.Boolean,
+  }),
 });
+
+// 409 means another request with the same key is still running, so its transfer may yet be made.
+const refusedOutright = (status: number | undefined) =>
+  status !== undefined && status >= 400 && status < 500 && status !== 409;
 
 const TransferResponse = Schema.Struct({
   id: Schema.String.check(Schema.isPattern(/^tr_[a-zA-Z0-9_]+$/u)),
 });
 
+const TransferList = Schema.Struct({
+  data: Schema.Array(
+    Schema.Struct({
+      ...TransferResponse.fields,
+      amount: Schema.Int,
+      destination: Schema.NullOr(Schema.String),
+      reversed: Schema.Boolean,
+    }),
+  ),
+});
+
+interface PullerTransfer {
+  readonly bountyId: string;
+  readonly destinationAccountId: string;
+  readonly amountCents: number;
+}
+
+/**
+ * Finds the transfer an earlier release already made. A transfer in the bounty's group that is not
+ * this payout, or was reversed, fails instead of letting a second one go out.
+ */
+export const findPullerTransfer = Effect.fnUntraced(function* (
+  connect: BountyStripeConnect,
+  input: PullerTransfer,
+) {
+  const wire = yield* connectStripeRequest(
+    connect,
+    `transfers?transfer_group=${encodeURIComponent(`bounty_${input.bountyId}`)}&limit=100`,
+  );
+
+  const { data } = yield* Schema.decodeUnknownEffect(TransferList)(wire).pipe(
+    Effect.mapError(() => new BountyStripeError({ operation: "decode transfer list" })),
+  );
+
+  if (data.length === 0) return null;
+
+  const paid = data.find(
+    (transfer) =>
+      !transfer.reversed &&
+      transfer.amount === input.amountCents &&
+      transfer.destination === input.destinationAccountId,
+  );
+
+  if (!paid)
+    return yield* new BountyStripeError({
+      operation: "find transfer",
+      detail: `bounty ${input.bountyId} already has a transfer that is not this payout; check it in Stripe`,
+    });
+
+  return paid.id;
+});
+
+/**
+ * Sends the payout under one key per bounty, always with the same body, so repeating it while Stripe
+ * keeps the key cannot pay twice. After that, `findPullerTransfer` is what prevents it: call it first.
+ * `TransferUnconfirmed` means the transfer may exist; any other failure means it was not made.
+ */
 export const releasePullerTransfer = Effect.fnUntraced(function* (
   connect: BountyStripeConnect,
-  input: {
-    readonly bountyId: string;
-    readonly destinationAccountId: string;
-    readonly amountCents: number;
-    readonly paymentIntentId: string;
-  },
+  input: PullerTransfer & { readonly paymentIntentId: string },
 ) {
-  let sourceCharge: string | null = null;
-
-  const piWire = yield* connectStripeRequest(
+  const payment = yield* connectStripeRequest(
     connect,
-    `payment_intents/${encodeURIComponent(input.paymentIntentId)}`,
-  ).pipe(Effect.option);
+    `payment_intents/${encodeURIComponent(input.paymentIntentId)}?expand[]=latest_charge`,
+  );
 
-  if (Option.isSome(piWire)) {
-    const parsedPi = Schema.decodeUnknownOption(PaymentIntentCharge)(piWire.value);
+  const { latest_charge: charge } = yield* Schema.decodeUnknownEffect(PaymentIntentCharge)(
+    payment,
+  ).pipe(Effect.mapError(() => new BountyStripeError({ operation: "decode payment charge" })));
 
-    if (
-      Option.isSome(parsedPi) &&
-      parsedPi.value.latest_charge &&
-      /^ch_[a-zA-Z0-9_]+$/u.test(parsedPi.value.latest_charge)
-    ) {
-      sourceCharge = parsedPi.value.latest_charge;
-    }
-  }
+  if (charge.refunded)
+    return yield* new BountyStripeError({
+      operation: "release transfer",
+      detail: `charge ${charge.id} was refunded to the buyer`,
+    });
 
   const fields = new URLSearchParams({
     amount: String(input.amountCents),
@@ -333,19 +395,28 @@ export const releasePullerTransfer = Effect.fnUntraced(function* (
     transfer_group: `bounty_${input.bountyId}`,
     description: `Junkyard Index bounty payout (${input.bountyId})`,
     "metadata[jyi_bounty_id]": input.bountyId,
+    source_transaction: charge.id,
   });
-
-  if (sourceCharge) fields.set("source_transaction", sourceCharge);
 
   const wire = yield* connectStripeRequest(
     connect,
     "transfers",
     fields,
     `jyi-bounty-transfer:${input.bountyId}`,
+  ).pipe(
+    Effect.catchTags({
+      BountyStripeError: (error) =>
+        Effect.fail(
+          refusedOutright(error.status)
+            ? error
+            : new TransferUnconfirmed({ message: error.message }),
+        ),
+      TimeoutError: (error) => Effect.fail(new TransferUnconfirmed({ message: error.message })),
+    }),
   );
 
   const transfer = yield* Schema.decodeUnknownEffect(TransferResponse)(wire).pipe(
-    Effect.mapError(() => new BountyStripeError({ operation: "decode transfer" })),
+    Effect.mapError(() => new TransferUnconfirmed({ message: "decode transfer" })),
   );
 
   return transfer.id;

@@ -94,6 +94,14 @@ interface State {
   everRefunded: boolean;
 }
 
+interface StripeTransfer {
+  readonly id: string;
+  readonly amount: number;
+  readonly destination: string | null;
+  readonly transfer_group: string | null;
+  readonly reversed: boolean;
+}
+
 interface BountyHarness {
   readonly sql: SqlClient.SqlClient;
   readonly sched: EffectHostScheduler;
@@ -102,6 +110,7 @@ interface BountyHarness {
   paymentIntentId: string | null;
   readonly offersByPuller: Map<PullerId, string>;
   readonly transferCalls: string[];
+  readonly transfers: StripeTransfer[];
   readonly refundCalls: string[];
   checkoutCalls: number;
   fundedEver: boolean;
@@ -123,7 +132,7 @@ function signWebhook(payload: string, nowMs: number): string {
   return `t=${ts},v1=${digest}`;
 }
 
-async function handleStripeRequest(url: URL, _init?: RequestInit): Promise<Response> {
+async function handleStripeRequest(url: URL, init?: RequestInit): Promise<Response> {
   const h = activeHarness;
 
   if (!h) return new Response("no harness", { status: 500 });
@@ -144,15 +153,32 @@ async function handleStripeRequest(url: URL, _init?: RequestInit): Promise<Respo
   if (path.startsWith("payment_intents/")) {
     const pi = path.slice("payment_intents/".length);
 
-    return Response.json({ id: pi, latest_charge: `ch_for_${pi}` });
+    return Response.json({ id: pi, latest_charge: { id: `ch_for_${pi}`, refunded: false } });
+  }
+
+  if (path === "transfers" && init?.method !== "POST") {
+    const group = url.searchParams.get("transfer_group");
+
+    return Response.json({ data: h.transfers.filter((sent) => sent.transfer_group === group) });
   }
 
   if (path === "transfers") {
+    const fields = init?.body instanceof URLSearchParams ? init.body : new URLSearchParams();
     h.transferSeq += 1;
     const id = `tr_tear_${h.transferSeq}`;
     h.transferCalls.push(id);
 
-    return Response.json({ id });
+    const transfer = {
+      id,
+      amount: Number(fields.get("amount")),
+      destination: fields.get("destination"),
+      transfer_group: fields.get("transfer_group"),
+      reversed: false,
+    };
+
+    h.transfers.push(transfer);
+
+    return Response.json(transfer);
   }
 
   if (path === "refunds") {
@@ -552,6 +578,7 @@ const bountyHost = host<BountyHarness, Act, Reply, Snap>({
       paymentIntentId: null,
       offersByPuller: new Map(),
       transferCalls: [],
+      transfers: [],
       refundCalls: [],
       checkoutCalls: 0,
       fundedEver: false,
