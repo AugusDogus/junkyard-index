@@ -422,7 +422,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     let batchContinuation: ChunkRequest["batchContinuation"] = undefined;
     let batchSlices = 0;
     let completed = false;
-    let censusRunId = runId;
+    let resumedPublish: CensusIdentity | null = null;
     let publishFailures = 0;
 
     let resumed = progressStore ? yield* progressStore.load(day, source) : null;
@@ -511,7 +511,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
       if (resumed.pendingPublish) {
         completed = true;
-        censusRunId = resumed.pendingPublish.runId;
+        resumedPublish = resumed.pendingPublish;
         publishFailures = consecutiveCooldowns;
         cursor = resumed.cursor ?? undefined;
       }
@@ -883,6 +883,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         `Source ${source} exceeded ${maxChunks} chunks without reaching terminal completion.`,
       );
 
+    const censusRunId = resumedPublish?.runId ?? runId;
     const yards = [...yardsByCode.values()].sort((a, b) => a.code.localeCompare(b.code));
     yardsByCode.clear();
     // A checkpoint keeps crawl order: its parts share keys with the last one saved
@@ -942,6 +943,12 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       closureSha256: closureDigest({ source, day, runId: censusRunId, parts: partDigests }),
     };
 
+    if (resumedPublish && resumedPublish.closureSha256 !== identity.closureSha256)
+      return yield* stop(
+        "held",
+        `The saved crawl of ${source} no longer matches the census sealed from it, so it was not published. The next attempt crawls the source again.`,
+      );
+
     const openCensus = Effect.gen(function* () {
       const knownYards = yield* listKnownSourceYards(source);
 
@@ -996,7 +1003,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     const publishEffect = Effect.gen(function* () {
       // A retried publish keeps the plan its first pass opened: a census run has one plan.
-      const opened = censusRunId === runId ? null : yield* readSourceCensusPlan(identity);
+      const opened = resumedPublish ? yield* readSourceCensusPlan(identity) : null;
 
       if (opened) collector.recordPlanYards(opened.yards);
       else yield* openCensus;
