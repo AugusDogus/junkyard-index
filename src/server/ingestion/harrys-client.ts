@@ -49,6 +49,7 @@ function harrysResponseDiagnostics(response: Response): string {
   const details: string[] = [];
   for (const name of [
     "server",
+    "cf-ray",
     "x-sucuri-id",
     "x-sucuri-block",
     "cf-mitigated",

@@ -169,14 +169,16 @@ function refusalOf(
     header === null
       ? null
       : Math.min(parseRetryAfterMs(header, now), MAX_RECORDED_RETRY_AFTER_MS);
+  const cfRay = response.headers.get("cf-ray")?.trim();
+  const refusalContext = cfRay ? `${context} (cf-ray=${cfRay})` : context;
   if (response.status === 429)
     return new ProviderFailure({
-      context,
+      context: refusalContext,
       fault: { kind: "rate-limited", status: 429, retryAfterMs },
     });
   if (response.status >= 500 && response.status <= 599)
     return new ProviderFailure({
-      context,
+      context: refusalContext,
       fault: {
         kind: "origin-unavailable",
         status: response.status,
@@ -445,10 +447,13 @@ export function fetchProviderText(
     ...params,
     read: (response, signal) => {
       if (!response.ok) {
+        const cfRay = response.headers.get("cf-ray")?.trim();
         void response.body?.cancel().catch(() => undefined);
         return Promise.reject(
           params.responseError?.(response) ??
-            new Error(`${params.context} returned HTTP ${response.status}`),
+            new Error(
+              `${params.context} returned HTTP ${response.status}${cfRay ? ` (cf-ray=${cfRay})` : ""}`,
+            ),
         );
       }
       // `text()` takes no signal, so an abort settles the read at once; the

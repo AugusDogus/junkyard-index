@@ -65,17 +65,65 @@ function isStrictChunkResponse(value: unknown): value is ChunkResponse {
   return true;
 }
 
+export interface ChunkRunnerSendResult {
+  readonly status: number;
+  readonly text: string;
+  readonly runnerLabel?: "Container" | "HTTP worker";
+  readonly placement?: string | undefined;
+  readonly cfRay?: string | undefined;
+  readonly upstreamCfRay?: string | undefined;
+}
+
+function formatRunnerContext(
+  meta: Pick<ChunkRunnerSendResult, "placement" | "cfRay" | "upstreamCfRay">,
+  existingMessage: string,
+): string {
+  const parts: string[] = [];
+
+  if (meta.placement) parts.push(`cf-placement=${meta.placement}`);
+
+  if (meta.cfRay) parts.push(`cf-ray=${meta.cfRay}`);
+
+  if (meta.upstreamCfRay && !existingMessage.includes(meta.upstreamCfRay)) {
+    parts.push(`upstream-cf-ray=${meta.upstreamCfRay}`);
+  }
+
+  return parts.join(", ");
+}
+
+function annotateChunkErrors(
+  chunk: ChunkResponse,
+  meta: Pick<ChunkRunnerSendResult, "runnerLabel" | "placement" | "cfRay" | "upstreamCfRay">,
+): ChunkResponse {
+  if (meta.runnerLabel !== "HTTP worker" || chunk.errors.length === 0) return chunk;
+
+  const annotatedErrors = chunk.errors.map((message) => {
+    if (message.includes("[HTTP worker")) return message;
+    const context = formatRunnerContext(meta, message);
+
+    return context ? `${message} [HTTP worker: ${context}]` : `${message} [HTTP worker]`;
+  });
+
+  return { ...chunk, errors: annotatedErrors };
+}
+
 function decodeChunkResponse(
-  status: number,
-  text: string,
+  result: ChunkRunnerSendResult,
 ): Effect.Effect<ChunkResponse, ChunkRunnerError> {
-  if (status < 200 || status >= 300)
+  const { status, text } = result;
+  const label = result.runnerLabel ?? "Container";
+
+  if (status < 200 || status >= 300) {
+    const context = formatRunnerContext(result, text);
+    const prefix = context ? `${label} (${context})` : label;
+
     return Effect.fail(
       new ChunkRunnerError({
-        message: `Container returned HTTP ${status}: ${text.slice(0, 750)}`,
+        message: `${prefix} returned HTTP ${status}: ${text.slice(0, 750)}`,
         transient: status >= 500 || status === 429,
       }),
     );
+  }
 
   let parsed: unknown;
 
@@ -93,9 +141,10 @@ function decodeChunkResponse(
   // Fast-path in-place validation avoids cloning large vehicle arrays on Workers,
   // while falling back to decoding when excess properties (e.g. yard `inventoryUrl`)
   // must be stripped before strict census part staging.
-  if (isStrictChunkResponse(parsed)) return Effect.succeed(parsed);
+  if (isStrictChunkResponse(parsed)) return Effect.succeed(annotateChunkErrors(parsed, result));
 
   return Schema.decodeUnknownEffect(ChunkResponse)(parsed).pipe(
+    Effect.map((decoded) => annotateChunkErrors(decoded, result)),
     Effect.mapError(
       (cause) =>
         new ChunkRunnerError({
@@ -107,13 +156,11 @@ function decodeChunkResponse(
 }
 
 export function containerChunkRunner(
-  send: (body: string) => Effect.Effect<{ readonly status: number; readonly text: string }>,
+  send: (body: string) => Effect.Effect<ChunkRunnerSendResult>,
 ): ChunkRunner {
   return {
     runChunk: (request) =>
-      send(JSON.stringify(request)).pipe(
-        Effect.flatMap(({ status, text }) => decodeChunkResponse(status, text)),
-      ),
+      send(JSON.stringify(request)).pipe(Effect.flatMap((result) => decodeChunkResponse(result))),
   };
 }
 
@@ -151,7 +198,7 @@ export function httpChunkRunner(baseUrl: string, secret: Redacted.Redacted<strin
             }),
         });
 
-        return yield* decodeChunkResponse(response.status, text);
+        return yield* decodeChunkResponse({ status: response.status, text });
       }),
   };
 }

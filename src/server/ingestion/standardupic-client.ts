@@ -97,6 +97,7 @@ async function fetchDocument(
       const retryAfterMs = parseRetryAfterMs(
         response.headers.get("retry-after"),
       );
+      const cfRay = response.headers.get("cf-ray")?.trim();
       try {
         await response.body?.cancel();
       } catch {
@@ -104,7 +105,7 @@ async function fetchDocument(
       }
       throw new ProviderNotReadyDeferred({
         provider: "Standard Auto Wreckers",
-        detail: `${label} returned HTTP ${response.status}.`,
+        detail: `${label} returned HTTP ${response.status}${cfRay ? ` (cf-ray=${cfRay})` : ""}.`,
         cooldown: {
           ...TRANSIENT_COOLDOWN,
           delayMs: Math.max(TRANSIENT_COOLDOWN.delayMs, retryAfterMs),
