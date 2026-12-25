@@ -212,8 +212,9 @@ describe("fetchCrawlDocument and DocumentTransport.proxiedLazy", () => {
 });
 
 describe("URG IIS Ace tenant proxy routing", () => {
-  test("the tenants that refuse the container's network use the proxy, and qualification strips transport", () => {
+  test("the tenants that refuse the container's network use the proxy or Boat, and qualification strips transport", () => {
     const proxyTenants = URGIIS_TENANTS.filter((t) => t.transport === "proxy");
+    const boatTenants = URGIIS_TENANTS.filter((t) => t.transport === "boat");
     const browserTenants = URGIIS_TENANTS.filter(
       (t) => t.transport === "browser",
     );
@@ -222,9 +223,34 @@ describe("URG IIS Ace tenant proxy routing", () => {
       "ace-st-paul",
       "lambert",
       "norbs",
+    ]);
+    expect(boatTenants.map((t) => t.code)).toEqual([
       "stroud",
+      "united",
+      "ace-iowa",
+      "lentini",
+      "dings",
+      "premier",
+      "junior-sinn",
+      "az",
     ]);
     expect(browserTenants).toEqual([]);
+
+    for (const boatTenant of boatTenants) {
+      expect(boatTenant.requestTimeoutMs).toBe(120_000);
+    }
+
+    const stroud = boatTenants.find((t) => t.code === "stroud");
+    expect(stroud).toMatchObject({
+      code: "stroud",
+      urgid: "NC62",
+      transport: "boat",
+      origin: "https://www.rstroud.com",
+      makesPath: "/used-parts/makes/",
+      cookie: null,
+      pacingMs: 8_000,
+      requestTimeoutMs: 120_000,
+    });
 
     const ace = proxyTenants.find((t) => t.code === "ace-st-paul");
     expect(ace).toBeDefined();
@@ -233,6 +259,94 @@ describe("URG IIS Ace tenant proxy routing", () => {
         UrgiisTenant.qualification({ ...ace, transport: "browser" }),
       );
     }
+  });
+
+  test("routes stroud through the Boat reader with its timeout and pacing, never proxy or Kernel", async () => {
+    const stroud = URGIIS_TENANTS.find((t) => t.code === "stroud");
+    expect(stroud).toBeDefined();
+    if (!stroud) return;
+
+    const events: string[] = [];
+    const directCalls: string[] = [];
+    const boatCalls: {
+      url: string;
+      landing: string;
+      timeoutMs: number;
+      pacingMs: number;
+    }[] = [];
+    let readyCalls = 0;
+
+    const customDoc = async (url: string) => {
+      directCalls.push(url);
+      return new Response(VALID_HTML, {
+        headers: { "content-type": "text/html" },
+      });
+    };
+
+    const stroudFast = { ...stroud, pacingMs: 0 };
+    const html = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const readPage = yield* urgiisPageReader(
+            failingBrowserSessions(events),
+            customDoc,
+            TEST_PROXY,
+            {
+              ready: async () => {
+                readyCalls += 1;
+              },
+              read: async (url, landing, init) => {
+                boatCalls.push({
+                  url,
+                  landing,
+                  timeoutMs: init.timeoutMs,
+                  pacingMs: init.pacingMs,
+                });
+                return new Response(VALID_HTML, {
+                  headers: { "content-type": "text/html" },
+                });
+              },
+            },
+          );
+          return yield* readPage(
+            stroudFast.origin + stroudFast.makesPath,
+            stroudFast,
+          );
+        }),
+      ),
+    );
+
+    expect(html).toBe(VALID_HTML);
+    expect(readyCalls).toBe(1);
+    expect(boatCalls).toEqual([
+      {
+        url: "https://www.rstroud.com/used-parts/makes/",
+        landing: "https://www.rstroud.com/used-parts/makes/",
+        timeoutMs: 120_000,
+        pacingMs: 0,
+      },
+    ]);
+    expect(directCalls).toEqual([]);
+    expect(events).toEqual([]);
+
+    const unconfigured = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const readPage = yield* urgiisPageReader(
+            failingBrowserSessions(events),
+            customDoc,
+            TEST_PROXY,
+            null,
+          );
+          return yield* Effect.either(
+            readPage(stroudFast.origin + stroudFast.makesPath, stroudFast),
+          );
+        }),
+      ),
+    );
+    expect(unconfigured._tag).toBe("Left");
+    expect(directCalls).toEqual([]);
+    expect(events).toEqual([]);
   });
 
   test("proxies ace-st-paul with zero browser opens and keeps eagle direct", async () => {

@@ -344,8 +344,9 @@ export const URGIIS_TENANTS: readonly UrgiisTenant[] = [
   {
     ...standard,
     code: "stroud",
-    // Not read on December 24, 2026; the US proxy reads it.
-    transport: "proxy",
+    // Cloudflare serves a JS challenge over the US proxy (HTTP 403, cf-mitigated=challenge);
+    // the Boat reader clears it.
+    transport: "boat",
     origin: "https://www.rstroud.com",
     urgid: "NC62",
     pathStyle: "used-parts",
@@ -353,7 +354,7 @@ export const URGIIS_TENANTS: readonly UrgiisTenant[] = [
     arrivalsPath: "/latest-arrivals/",
     cookie: null,
     pacingMs: 8000,
-    requestTimeoutMs: 90000,
+    requestTimeoutMs: 120000,
     ownerClaims: ["R. Stroud", "6118 NC 96 HWY W", "YOUNGSVILLE, NC 27596"],
     minimumInventory: 1_093,
     photoCodes: ["nc62"],
