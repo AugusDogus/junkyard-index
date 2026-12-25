@@ -1357,6 +1357,121 @@ test("a page that keeps failing blocks only its tenant after three chunk attempt
   expect(published).toEqual([healthy.code]);
 });
 
+const VIN_WEIGHTS = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2];
+const VIN_VALUES: Record<string, number> = {
+  U: 4,
+  D: 4,
+  E: 5,
+  F: 6,
+  G: 7,
+  A: 1,
+};
+/** A valid 2016 VIN per serial number. */
+const vinFor = (serial: number) => {
+  const draft = `19UDE2F70GA${String(serial).padStart(6, "0")}`;
+  const sum = [...draft].reduce(
+    (total, c, i) =>
+      total + (VIN_VALUES[c] ?? Number(c)) * (VIN_WEIGHTS[i] ?? 0),
+    0,
+  );
+  const digit = sum % 11 === 10 ? "X" : String(sum % 11);
+  return draft.slice(0, 8) + digit + draft.slice(9);
+};
+
+/** Crawls a yard attributed by seller, whose 20 cars each have a detail page,
+ * with the pages of the first `missing` cars answering as `failure`. */
+async function crawlSellerYard(
+  missing: number,
+  failure: ReturnType<typeof urgiisError>,
+) {
+  const site: UrgiisTenant = {
+    ...tenant,
+    attribution: {
+      kind: "seller",
+      additionalYards: [],
+      sellerYards: { AA01: tenant.yard.code },
+      minimumByYard: { [tenant.yard.code]: 1 },
+    },
+  };
+  const stocks = Array.from({ length: 20 }, (_, i) => `JC${1000 + i}`);
+  const cards = stocks.map((stock, i) => card(vinFor(i), "2016", stock));
+  const pages = new Map([
+    ["/", document("")],
+    [make.path, menu.replace(">1<", ">20<")],
+    [site.makesPath, makes.replace(">1<", ">20<")],
+    [model.path, document(`<div class="card-deck">${cards.join("")}</div>`)],
+    ["/recent-arrivals/", responses[2] ?? ""],
+  ]);
+  let cursor = UrgiisCursor.initial([site]);
+  let state: unknown;
+  let count = 0;
+  const warnings: string[] = [];
+  while (cursor.phase !== "complete") {
+    const result = await Effect.runPromise(
+      streamUrgiisInventory({
+        tenants: [site],
+        startCursor: cursor,
+        maxPages: 3,
+        censusState: state,
+        readPage: (url) => {
+          const { pathname } = new URL(url);
+          const known = pages.get(pathname);
+          if (known !== undefined) return Effect.succeed(known);
+          const stock = pathname.split("/")[4] ?? "";
+          return stocks.indexOf(stock) < missing
+            ? Effect.fail(failure)
+            : Effect.succeed(
+                document(
+                  `<input name="stockno" value="${stock}"><input name="yearin" value="2016"><input name="sellingurgid" value="AA01"><li class="iis-lisku">SKU: AA011234</li>`,
+                ),
+              );
+        },
+        onBatch: (batch) =>
+          Effect.sync(() => {
+            count += batch.length;
+          }),
+      }),
+    );
+    if (result.status === "failed") throw new Error(result.errors.join("; "));
+    if (result.checkpointState) state = result.checkpointState;
+    warnings.push(...result.warnings);
+    cursor = UrgiisCursor.fromWire(
+      UrgiisCursor.serialize(result.cursor, [site]),
+      [site],
+    );
+  }
+  return { completed: cursor.completed[0], count, warnings };
+}
+const missingPage = {
+  ...urgiisError("request/body", "HTTP404"),
+  kind: "missing",
+} as const;
+
+test("a car whose own page is missing is left out and its yard still publishes", async () => {
+  const { completed, count, warnings } = await crawlSellerYard(1, missingPage);
+  expect(completed).toMatchObject({ code: tenant.code, accepted: 19 });
+  expect(count).toBe(19);
+  expect(warnings.join(" ")).toContain("so this car is left out");
+});
+
+test("a yard missing more than a tenth of its car pages is still blocked", async () => {
+  const { completed, count } = await crawlSellerYard(3, missingPage);
+  expect(completed).toMatchObject({
+    blocked: expect.stringContaining("3/20 rejected"),
+  });
+  expect(count).toBe(0);
+});
+
+test("a car page that fails for another reason still blocks its yard", async () => {
+  const { completed } = await crawlSellerYard(
+    1,
+    urgiisError("request/body", "HTTP500"),
+  );
+  expect(completed).toMatchObject({
+    blocked: expect.stringContaining("failed in 3 separate chunks"),
+  });
+});
+
 test("a page that fails twice and then reads publishes its tenant", async () => {
   const { cursor, reads } = await crawl([tenant], (index) =>
     index === 1 || index === 2
