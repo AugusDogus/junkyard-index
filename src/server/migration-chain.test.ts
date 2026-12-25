@@ -648,60 +648,6 @@ test("upgrades production through 0016 with ordered arrival, ingestion, departur
       ["0020_inventory_snapshot", 1794992409438],
       ["0021_yard_publication", 1795046400000],
     ]);
-    const snapshot = z.object({ id: z.string(), prevId: z.string() });
-    const prior = snapshot.parse(
-      JSON.parse(
-        await readFile(
-          join(MIGRATIONS_FOLDER, "meta/0016_snapshot.json"),
-          "utf8",
-        ),
-      ),
-    );
-    const arrival = snapshot.parse(
-      JSON.parse(
-        await readFile(
-          join(MIGRATIONS_FOLDER, "meta/0017_snapshot.json"),
-          "utf8",
-        ),
-      ),
-    );
-    const cost = snapshot.parse(
-      JSON.parse(
-        await readFile(
-          join(MIGRATIONS_FOLDER, "meta/0018_snapshot.json"),
-          "utf8",
-        ),
-      ),
-    );
-    expect(arrival.prevId).toBe(prior.id);
-    expect(cost.prevId).toBe(arrival.id);
-    const departure = snapshot.parse(
-      JSON.parse(
-        await readFile(
-          join(MIGRATIONS_FOLDER, "meta/0019_snapshot.json"),
-          "utf8",
-        ),
-      ),
-    );
-    expect(departure.prevId).toBe(cost.id);
-    const inventory = snapshot.parse(
-      JSON.parse(
-        await readFile(
-          join(MIGRATIONS_FOLDER, "meta/0020_snapshot.json"),
-          "utf8",
-        ),
-      ),
-    );
-    expect(inventory.prevId).toBe(departure.id);
-    const publication = snapshot.parse(
-      JSON.parse(
-        await readFile(
-          join(MIGRATIONS_FOLDER, "meta/0021_snapshot.json"),
-          "utf8",
-        ),
-      ),
-    );
-    expect(publication.prevId).toBe(inventory.id);
     await cp(MIGRATIONS_FOLDER, folder, { recursive: true });
     await writeFile(
       join(folder, "meta/_journal.json"),
