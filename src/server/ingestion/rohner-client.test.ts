@@ -130,5 +130,5 @@ test("a Rohner catalog page whose body stalls past 20 s defers through the share
     "text/html",
   );
   expect(error).toBeInstanceOf(ProviderRefusedDeferred);
-  expect(deferral?.message).toContain("timed out");
-}, 30_000);
+  expect(deferral?.message).toContain("within 20 s (timed out)");
+});
