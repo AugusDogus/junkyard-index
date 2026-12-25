@@ -203,6 +203,13 @@ test("stripe Connect API helpers construct valid Express, Checkout, Transfer, Re
   );
 
   expect(checkout.sessionId).toBe("cs_test_bounty_001");
+  // Slower methods settle days later through an event the bounty flow does not handle.
+  const checkoutFields = new URLSearchParams(
+    calls.find((c) => c.path === "checkout/sessions")?.body,
+  );
+
+  expect(checkoutFields.get("allowed_payment_method_types[0]")).toBe("card");
+  expect(checkoutFields.has("allowed_payment_method_types[1]")).toBe(false);
   expect(calls.find((c) => c.path === "checkout/sessions")?.body).toContain(
     "payment_intent_data%5Btransfer_group%5D=bounty_" + bountyId,
   );
