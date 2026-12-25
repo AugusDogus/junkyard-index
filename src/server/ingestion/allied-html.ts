@@ -12,7 +12,6 @@ export {
   iisClass as alliedClass,
   iisElements as alliedElements,
   iisRegion as alliedRegion,
-  iisRouteLabel as alliedRouteLabel,
   iisContinuation as alliedContinuation,
 } from "./iis-html";
 export function alliedDocument(raw: string): string {
