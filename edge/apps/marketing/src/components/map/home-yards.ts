@@ -7,7 +7,8 @@ const provided = new Map<string, readonly MapYard[]>();
 const downloads = new Map<string, Promise<readonly MapYard[]>>();
 
 async function download(path: string) {
-  const response = await fetch(path);
+  // A connection can stall without failing, also halfway through the list.
+  const response = await fetch(path, { signal: AbortSignal.timeout(30_000) });
 
   if (!response.ok) throw new Error("The yard list returned HTTP " + response.status + ".");
 

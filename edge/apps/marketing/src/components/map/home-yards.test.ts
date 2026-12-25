@@ -1,5 +1,5 @@
 import type { MapYard } from "@junkyard-index/inventory/landing-page";
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
 import { yardsFile } from "../../content/yards-file.ts";
 import { downloadYards } from "./home-yards.ts";
 
@@ -22,6 +22,8 @@ const yard: MapYard = {
 const fetchMock = spyOn(globalThis, "fetch");
 
 afterEach(() => fetchMock.mockReset());
+
+afterAll(() => fetchMock.mockRestore());
 
 test("the yard file is named by its content", () => {
   const file = yardsFile([yard]);
