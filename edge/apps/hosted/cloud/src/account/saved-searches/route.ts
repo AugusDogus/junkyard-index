@@ -5,11 +5,14 @@ import type { ViewerService } from "../../infrastructure/account-worker.ts";
 import { sessionCookie } from "../guest-route.ts";
 
 export const savedSearchResponse = Effect.fnUntraced(function* (
-  account: Pick<ViewerService, "readSavedSearches" | "writeSavedSearch">,
+  account: Pick<ViewerService, "readSavedSearches" | "readNearbyBounties" | "writeSavedSearch">,
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const url = new URL(request.originalUrl);
   const cookie = sessionCookie(request.headers.cookie) ?? "";
+
+  if (request.method === "GET" && url.searchParams.get("view") === "nearby-bounties")
+    return yield* HttpServerResponse.json(yield* account.readNearbyBounties(cookie));
 
   if (request.method === "GET") {
     const result = yield* account.readSavedSearches(cookie);

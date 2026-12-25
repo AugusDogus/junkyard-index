@@ -159,7 +159,6 @@ export const SavedSearchState = Schema.Union([
     tier: Schema.Literals(["unconfirmed", "free", "lite", "full"]),
     discordReady: Schema.Boolean,
     searches: Schema.Array(SavedSearchRow),
-    nearbyBounties: optional(Schema.Array(NearbySavedSearchBounty)),
   }),
 ]);
 

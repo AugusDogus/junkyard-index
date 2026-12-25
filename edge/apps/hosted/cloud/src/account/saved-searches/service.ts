@@ -1,4 +1,5 @@
 import {
+  type NearbySavedSearchBounty,
   type SavedSearchCommand,
   type SavedSearchState,
 } from "@junkyard-index/search/saved-search";
@@ -110,22 +111,25 @@ export const readSavedSearches = Effect.fnUntraced(
       { concurrency: "unbounded" },
     );
 
-    const nearbyBounties = yield* findNearbyBountiesForSavedSearches(userId, searches, 3).pipe(
-      Effect.orElseSucceed(() => []),
-    );
-
     return {
-      state: {
-        owner: "candidate",
-        tier,
-        discordReady,
-        searches,
-        ...(nearbyBounties.length > 0 ? { nearbyBounties } : undefined),
-      },
+      state: { owner: "candidate", tier, discordReady, searches },
     } satisfies SavedListResult;
   },
   Effect.catchTag("SavedSearchProblem", (error) => Effect.succeed(domainFailure(error))),
 );
+
+// This scans donor cars for every open bounty, so only the page that shows it asks.
+export const readNearbyBounties = Effect.fnUntraced(function* (
+  cookie: string,
+  secret: Redacted.Redacted<string>,
+) {
+  const none: readonly NearbySavedSearchBounty[] = [];
+  const userId = cookie ? yield* accountSession(cookie, secret) : null;
+
+  if (!userId) return none;
+
+  return yield* findNearbyBountiesForSavedSearches(userId, yield* listSavedSearches(userId), 3);
+});
 
 export const writeSavedSearch = Effect.fnUntraced(
   function* (cookie: string, secret: Redacted.Redacted<string>, command: SavedSearchCommand) {
