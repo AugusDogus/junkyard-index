@@ -22,10 +22,6 @@ export function cn(...inputs: ClassValue[]) {
 
 /**
  * Calculate distance between two coordinates using Haversine formula
- * @param lat1 Latitude of first point
- * @param lng1 Longitude of first point
- * @param lat2 Latitude of second point
- * @param lng2 Longitude of second point
  * @returns Distance in miles
  */
 export function calculateDistance(

@@ -11,10 +11,6 @@ import type { SearchAlertDigest } from "~/lib/search-alert-data";
 
 const resend = new Resend(env.RESEND_API_KEY);
 
-/**
- * Generate an HMAC signature for a search ID.
- * This creates a unique, verifiable token for each search.
- */
 export function generateUnsubscribeToken(searchId: string): string {
   return crypto
     .createHmac("sha256", env.UNSUBSCRIBE_SECRET)
@@ -39,9 +35,6 @@ function verifyToken(expectedToken: string, token: string): boolean {
   return crypto.timingSafeEqual(tokenBuffer, expectedTokenBuffer);
 }
 
-/**
- * Verify an unsubscribe token is valid for a given search ID.
- */
 export function verifyUnsubscribeToken(
   searchId: string,
   token: string,
