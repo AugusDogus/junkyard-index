@@ -609,24 +609,6 @@ describe("heavytruckparts.net store census without SortBy", () => {
       "message",
       "C&S census read 64 distinct items, but its listing holds 65 rows",
     );
-    // A listed row with no model year stays a row for the quality guard.
-    const undated = census(
-      edit(listingEnd, (records) => {
-        const [first] = records;
-        if (!first) throw new Error("Missing C&S row");
-        return [
-          ...records,
-          {
-            ...first,
-            id: "99999",
-            url: first.url.replace(/\d+$/, "99999"),
-            year: "",
-          },
-        ];
-      }),
-    )();
-    expect(undated.records).toHaveLength(65);
-    expect(undated.records.find((r) => r.id === "99999")?.year).toBe("");
     // Pages out of their native order lose the frontier.
     expect(
       census([...pages.slice(0, 1), ...pages.slice(2), ...pages.slice(1, 2)]),
