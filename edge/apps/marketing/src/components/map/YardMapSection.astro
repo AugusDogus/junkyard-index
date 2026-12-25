@@ -1,5 +1,8 @@
 ---
 import type { MapYard } from "@junkyard-index/inventory/landing-page";
+import { yardsFile } from "../../content/yards-file.ts";
+import { provideYards } from "./home-yards.ts";
+import { HomeYardMap } from "./HomeYardMap.tsx";
 import { YardMap } from "./YardMap.tsx";
 
 interface Props {
@@ -12,12 +15,17 @@ const { yards, layout } = Astro.props;
 // The homepage supplies this fragment on its carousel.
 const standalone = layout === "page";
 const vehicleCount = yards.reduce((total, yard) => total + yard.vehicleCount, 0);
+const yardsPath = yardsFile(yards).path;
+
+if (!standalone) provideYards(yardsPath, yards);
 ---
 {
   standalone ? (
     <YardMap {yards} {layout} {vehicleCount} client:load />
   ) : (
-    <YardMap {yards} {layout} {vehicleCount} client:near={{ rootMargin: "100px" }} />
+    <div data-yards-path={yardsPath}>
+      <HomeYardMap {yardsPath} {vehicleCount} client:near={{ rootMargin: "100px" }} />
+    </div>
   )
 }
 <p

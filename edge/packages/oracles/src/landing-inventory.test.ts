@@ -36,12 +36,24 @@ test("reads ordered inventory when a production flight row spans multiple chunks
   expect(() => recordedLandingInventory(archive(47) + archive(47), false)).toThrow("yards");
 });
 
-test("missing or invalid island inventory fails before the empty directory can pass", () => {
-  expect(() => builtLandingInventory("", false)).toThrow("YardMap");
-  expect(() =>
-    builtLandingInventory(
-      '<astro-island component-export="YardMap" props=\'{"yards":[1,[]]}\'></astro-island>',
-      false,
-    ),
-  ).toThrow();
+test("missing or invalid island inventory fails before the empty directory can pass", async () => {
+  const island = (name: string, props: string) =>
+    `<astro-island component-export="${name}" props='${props}'></astro-island>`;
+
+  const home =
+    island("HomeYardMap", '{"yardsPath":[0,"/_astro/yards.Ab12Cd34.js"]}') +
+    island("RecentVehicles", '{"vehicles":[1,[]]}');
+
+  const unread = () => Promise.reject(new Error("read"));
+  await expect(builtLandingInventory("", false, unread)).rejects.toThrow("YardMap");
+  await expect(
+    builtLandingInventory(island("YardMap", '{"yards":[1,[]]}'), false, unread),
+  ).rejects.toThrow();
+  await expect(builtLandingInventory(home, true, () => Promise.resolve("[]"))).rejects.toThrow();
+
+  const built = await builtLandingInventory(home, true, (path) =>
+    Promise.resolve(path === "/_astro/yards.Ab12Cd34.js" ? JSON.stringify([yard]) : "[]"),
+  );
+
+  expect(built.yards).toEqual([yard]);
 });

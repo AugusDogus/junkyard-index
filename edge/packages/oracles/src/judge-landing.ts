@@ -51,7 +51,9 @@ for (const [engine, viewport] of [
       const candidate: string = await Bun.file(join(dist, path, "index.html")).text();
       const inventory = recordedLandingInventory(body, path === "/");
       deepStrictEqual(
-        builtLandingInventory(candidate, path === "/"),
+        await builtLandingInventory(candidate, path === "/", (file) =>
+          Bun.file(join(dist, file)).text(),
+        ),
         inventory,
         path + " island inventory differs from production.",
       );

@@ -174,7 +174,7 @@ export async function checkLandingInteractions(
     await page.goto(origin);
     // The home page's map hydrates once it is near the screen.
     await page.waitForFunction(
-      () => !document.querySelector("astro-island[ssr]:not([component-export='YardMap'])"),
+      () => !document.querySelector("astro-island[ssr]:not([component-export='HomeYardMap'])"),
     );
     equal(await page.locator(".yard-map-pin").count(), 0);
     await page.locator(".yard-map").scrollIntoViewIfNeeded();
