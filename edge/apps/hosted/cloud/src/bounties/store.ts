@@ -922,6 +922,17 @@ export const mutateBounty = Effect.fnUntraced(function* (
             message: "Only the buyer can cancel this bounty.",
           });
 
+        // Repeating a cancel is safe, and is how a buyer retries a refund that did not go through.
+        if (bounty.status === "cancelled")
+          return {
+            id: bounty.id,
+            action: command.action,
+            status: "cancelled",
+            notifyUserId: null,
+            notifySubject: null,
+            notifyText: null,
+          };
+
         if (!canTransitionBounty(bounty.status, "cancelled"))
           return yield* new BountyProblem({
             status: 409,

@@ -9,6 +9,7 @@ import {
   syncPullerConnectStatus,
   writeBountyBoard,
 } from "./bounties/service.ts";
+import { scheduleBountyRefunds } from "./bounties/refund-schedule.ts";
 import { bountyStripeConnectKey, bountyStripeConnectSecret } from "./bounties/stripe-connect.ts";
 import { readPersonalInviteProfile } from "./account/personal-invite.ts";
 import { readMapPreference } from "./account/map-preference.ts";
@@ -39,6 +40,7 @@ import {
 } from "./forms/demand-inbox.ts";
 import { telemetryBindings } from "../alchemy.telemetry.ts";
 import { reportFailure } from "./telemetry/sentry.ts";
+import * as Cloudflare from "alchemy/Cloudflare";
 import { RpcCallError } from "alchemy/Rpc";
 import { Config, Effect, Option, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
@@ -159,6 +161,8 @@ export default Account.make(
   }),
   Effect.gen(function* () {
     const database = yield* requestDatabase;
+
+    yield* scheduleBountyRefunds(database);
 
     const unavailable = (method: string) =>
       new RpcCallError({ method, cause: "Private form service unavailable." });
@@ -519,5 +523,5 @@ export default Account.make(
           Effect.mapError(() => unavailable("bountyStripeWebhook")),
         ),
     });
-  }),
+  }).pipe(Effect.provide(Cloudflare.Workers.CronEventSourceLive)),
 );

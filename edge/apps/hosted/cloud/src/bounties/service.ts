@@ -4,7 +4,7 @@ import {
   type BountyCommand,
   type PayoutStatus,
 } from "@junkyard-index/hosted-cloud-web/bounties";
-import { Config, Effect, Option, Redacted, Schema } from "effect";
+import { Cause, Config, Effect, Option, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { sessionIdentity } from "../account/session.ts";
 import { liveFormMailConfig } from "../forms/inbox.ts";
@@ -12,6 +12,7 @@ import { sendNightmailEmail } from "../infrastructure/nightmail.ts";
 import { emitOpsWebhook } from "../telemetry/ops-webhook.ts";
 import {
   claimPayoutRelease,
+  listOwedRefunds,
   markEscrowFunded,
   markEscrowRefundedByBounty,
   markEscrowRefundedByPaymentIntent,
@@ -48,8 +49,16 @@ export type BountyReadResult =
   | { readonly ok: true; readonly state: BountyBoardState }
   | { readonly ok: false; readonly status: 503; readonly message: string };
 
+/** What happened to the buyer's payment: `pending` means it is still held and will be retried. */
+type BountyRefund = "none" | "refunded" | "pending";
+
 export type BountyMutateResult =
-  | { readonly ok: true; readonly id: string; readonly status: string }
+  | {
+      readonly ok: true;
+      readonly id: string;
+      readonly status: string;
+      readonly refund: BountyRefund;
+    }
   | {
       readonly ok: false;
       readonly status: 400 | 401 | 403 | 404 | 409 | 503;
@@ -262,6 +271,56 @@ export const executePayoutTransfer = Effect.fnUntraced(function* (
   return { ok: true as const, transferId };
 });
 
+const settleRefund = Effect.fnUntraced(
+  function* (
+    connect: BountyStripeConnect,
+    refund: { readonly bountyId: string; readonly paymentIntentId: string },
+  ) {
+    yield* refundEscrowPayment(connect, refund);
+    yield* markEscrowRefundedByBounty(refund.bountyId);
+  },
+  (effect, _connect, refund) =>
+    effect.pipe(
+      Effect.tapCause((cause) =>
+        Effect.logError("Bounty refund is still owed; it will be retried", {
+          ...refund,
+          cause: Cause.pretty(cause),
+        }),
+      ),
+    ),
+);
+
+const refundCancelledBounty = Effect.fnUntraced(function* (bountyId: string) {
+  const refund = yield* readRefundCandidate(bountyId);
+
+  if (!refund) return "none" as const;
+
+  const connect = yield* resolveConnectConfig;
+
+  if (!connect) {
+    yield* Effect.logError("Bounty refund is owed but Stripe Connect is off", refund);
+
+    return "pending" as const;
+  }
+
+  return yield* settleRefund(connect, refund).pipe(
+    Effect.as("refunded" as const),
+    Effect.orElseSucceed(() => "pending" as const),
+  );
+});
+
+/** Retries every refund a cancelled bounty still owes. Safe to run at any time, in any number. */
+export const retryOwedBountyRefunds = Effect.gen(function* () {
+  const owed = yield* listOwedRefunds;
+
+  const outcomes = yield* Effect.forEach(owed, ({ bountyId }) => refundCancelledBounty(bountyId));
+
+  return {
+    owed: owed.length,
+    refunded: outcomes.filter((outcome) => outcome === "refunded").length,
+  };
+});
+
 export const readBountyBoard = Effect.fnUntraced(function* (
   cookie: string,
   filter: BountyListFilter,
@@ -306,23 +365,10 @@ export const executeBountyCommand = Effect.fnUntraced(function* (
       }
     }
 
-    if (command.action === "cancel_bounty") {
-      const connect = yield* resolveConnectConfig;
-
-      if (connect) {
-        const refund = yield* readRefundCandidate(outcome.id).pipe(
-          Effect.orElseSucceed(() => null),
-        );
-
-        if (refund) {
-          const refundId = yield* refundEscrowPayment(connect, refund).pipe(Effect.option);
-
-          if (Option.isSome(refundId)) {
-            yield* markEscrowRefundedByBounty(outcome.id).pipe(Effect.ignore);
-          }
-        }
-      }
-    }
+    const refund =
+      command.action === "cancel_bounty"
+        ? yield* refundCancelledBounty(outcome.id).pipe(Effect.option)
+        : Option.some("none" as const);
 
     yield* emitOpsWebhook({
       event: "bounty.event",
@@ -353,7 +399,20 @@ export const executeBountyCommand = Effect.fnUntraced(function* (
       );
     }
 
-    return { ok: true as const, id: outcome.id, status: outcome.status };
+    if (Option.isNone(refund))
+      return {
+        ok: false as const,
+        status: 503 as const,
+        message:
+          "The bounty is cancelled, but we could not check its payment. Any refund owed will be sent automatically.",
+      };
+
+    return {
+      ok: true as const,
+      id: outcome.id,
+      status: outcome.status,
+      refund: refund.value,
+    };
   }).pipe(
     Effect.catchTag("BountyProblem", (problem: BountyProblem) =>
       Effect.succeed({
@@ -619,20 +678,25 @@ export const receiveBountyStripeWebhook = Effect.fnUntraced(function* (
 
     if (!connect) return 503;
 
-    const event = yield* verifyBountyConnectWebhook(connect, new Uint8Array(body), signature);
+    const verified = yield* verifyBountyConnectWebhook(
+      connect,
+      new Uint8Array(body),
+      signature,
+    ).pipe(Effect.option);
+
+    if (Option.isNone(verified)) return 400;
+
+    const event = verified.value;
 
     if (event.kind === "checkout_funded") {
       const funded = yield* markEscrowFunded(event.bountyId, event.paymentIntentId);
 
       if (funded?.cancelledNeedsRefund) {
-        const refundId = yield* refundEscrowPayment(connect, {
+        // A failure here answers 500, so Stripe delivers the event again.
+        yield* settleRefund(connect, {
           bountyId: event.bountyId,
           paymentIntentId: event.paymentIntentId,
-        }).pipe(Effect.option);
-
-        if (Option.isSome(refundId)) {
-          yield* markEscrowRefundedByBounty(event.bountyId).pipe(Effect.ignore);
-        }
+        });
       } else if (funded?.newlyFunded) {
         yield* emitOpsWebhook({
           event: "bounty.event",
@@ -662,7 +726,10 @@ export const receiveBountyStripeWebhook = Effect.fnUntraced(function* (
 
     return 200;
   }).pipe(
-    Effect.catchTag("BountyStripeError", () => Effect.succeed(400)),
-    Effect.catch(() => Effect.succeed(500)),
+    Effect.catch((error) =>
+      Effect.logError("Bounty Stripe webhook failed; Stripe will send it again", {
+        error: String(error),
+      }).pipe(Effect.as(500)),
+    ),
   );
 });
