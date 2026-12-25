@@ -161,8 +161,6 @@ export const YardOsVinDecodeError = Schema.Struct({
 
 export type YardOsVinDecodeError = typeof YardOsVinDecodeError.Type;
 
-// --- Live Yard OS Contracts (PR #2) ---
-
 export const YardOsRole = Schema.Literals(["owner", "manager", "intake"]);
 
 export type YardOsRole = typeof YardOsRole.Type;
