@@ -48,7 +48,7 @@ export const CHROMIUM_ARGS = [
     .join(", ")}`,
 ];
 
-export type CheckStatus = "PASS" | "FAIL";
+type CheckStatus = "PASS" | "FAIL";
 
 export type Check = {
   target: "live" | "local";
@@ -126,7 +126,6 @@ const PHOTO_PLACEHOLDER = `<svg xmlns="http://www.w3.org/2000/svg" width="640" h
 export class Walk {
   private stepIndex = 0;
   private readonly shots: string[] = [];
-  readonly started = Date.now();
 
   constructor(
     readonly run: Run,
@@ -150,7 +149,7 @@ export class Walk {
   }
 
   /** Screenshots the viewport as the next numbered step. */
-  async step(name: string): Promise<string> {
+  async step(name: string): Promise<void> {
     this.stepIndex += 1;
     const file = join(
       this.dir,
@@ -160,7 +159,6 @@ export class Walk {
       .screenshot({ path: file, timeout: 15_000 })
       .catch(() => undefined);
     this.shots.push(file);
-    return file;
   }
 
   lastShot(): string[] {
@@ -174,7 +172,7 @@ export class Walk {
     detail: string,
     data?: unknown,
     screenshots?: string[],
-  ): boolean {
+  ): void {
     this.run.checks.push({
       target: this.run.target,
       flow: this.flow,
@@ -185,7 +183,6 @@ export class Walk {
       screenshots: screenshots ?? this.lastShot(),
       ...(data === undefined ? {} : { data }),
     });
-    return ok;
   }
 
   /** Searches this walk sent to the mock since `since` (ms epoch). */

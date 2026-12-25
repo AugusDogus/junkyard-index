@@ -24,7 +24,7 @@ const AVATAR =
     `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#2f6f5e"/><circle cx="32" cy="26" r="12" fill="#e9e4d8"/><rect x="12" y="42" width="40" height="22" rx="11" fill="#e9e4d8"/></svg>`,
   );
 
-export const FAKE_USER = {
+const FAKE_USER = {
   id: "walkthrough_user",
   name: "Walkthrough Buyer",
   email: "buyer@example.invalid",

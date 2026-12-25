@@ -131,7 +131,7 @@ export type LocalServer = {
   stop(): Promise<void>;
 };
 
-export type LocalFailure = { step: string; message: string };
+type LocalFailure = { step: string; message: string };
 
 function run(
   command: string,
