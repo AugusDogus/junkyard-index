@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { ListBlobResult, PutBlobResult } from "@vercel/blob";
 import {
   bristolDeliveryWriter,
-  readBristolDeliveries,
+  captureBristolDeliveries,
 } from "./bristol-delivery-store";
 import {
   bristolStepPrefix,
@@ -106,9 +106,10 @@ test("reads both receipt pages with exact scope, size and object provenance", as
     { blobs: [plan.metadata], hasMore: true, cursor: "second" },
     { blobs: [terminal.metadata], hasMore: false },
   ];
-  expect(await readBristolDeliveries([step], "fixture", source(pages))).toEqual(
-    { reports: [batch], failedReportIds: [] },
-  );
+  expect(
+    (await captureBristolDeliveries([step], "fixture", source(pages)))
+      .deliveries,
+  ).toEqual({ reports: [batch], failedReportIds: [] });
   expect(pages).toHaveLength(0);
 });
 
@@ -130,12 +131,12 @@ test("rejects absent cursors, missing, cross-step, oversized or replaced objects
     ],
   ]) {
     await expect(
-      readBristolDeliveries([step], "fixture", source(pages)),
+      captureBristolDeliveries([step], "fixture", source(pages)),
     ).rejects.toThrow();
   }
   for (const change of ["gone", "short", "changed"])
     await expect(
-      readBristolDeliveries(
+      captureBristolDeliveries(
         [step],
         "fixture",
         source([{ blobs: [plan.metadata], hasMore: false }], change),
