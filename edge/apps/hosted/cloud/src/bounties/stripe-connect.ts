@@ -29,11 +29,13 @@ class TransferUnconfirmed extends Schema.TaggedError<TransferUnconfirmed>()("Tra
 
 /** The payment cannot cover this payout, so nothing was sent and a person has to settle it. */
 export class PayoutBlocked extends Schema.TaggedError<PayoutBlocked>()("PayoutBlocked", {
-  reason: Schema.Literals(["disputed"]),
+  reason: Schema.Literals(["disputed", "refunded"]),
   chargeId: Schema.String,
 }) {
   override get message() {
-    return `charge ${this.chargeId} is ${this.reason}; settle this payout in Stripe`;
+    const cause = this.reason === "disputed" ? "is disputed" : "has less left than the payout";
+
+    return `charge ${this.chargeId} ${cause}; settle this payout in Stripe`;
   }
 }
 
@@ -310,7 +312,8 @@ export const createEscrowCheckoutSession = Effect.fnUntraced(function* (
 const PaymentIntentCharge = Schema.Struct({
   latest_charge: Schema.Struct({
     id: Schema.String.check(Schema.isPattern(/^(?:ch|py)_[a-zA-Z0-9_]+$/u)),
-    refunded: Schema.Boolean,
+    amount: Schema.Int,
+    amount_refunded: Schema.Int,
     disputed: Schema.Boolean,
   }),
 });
@@ -393,11 +396,9 @@ export const releasePullerTransfer = Effect.fnUntraced(function* (
     payment,
   ).pipe(Effect.mapError(() => new BountyStripeError({ operation: "decode payment charge" })));
 
-  if (charge.refunded)
-    return yield* new BountyStripeError({
-      operation: "release transfer",
-      detail: `charge ${charge.id} was refunded to the buyer`,
-    });
+  // Stripe does not promise to refuse a transfer larger than what refunds left of the charge.
+  if (charge.amount - charge.amount_refunded < input.amountCents)
+    return yield* new PayoutBlocked({ reason: "refunded", chargeId: charge.id });
 
   // Stripe takes a disputed payment back from the platform, so the payout would come out of its own money.
   if (charge.disputed) return yield* new PayoutBlocked({ reason: "disputed", chargeId: charge.id });

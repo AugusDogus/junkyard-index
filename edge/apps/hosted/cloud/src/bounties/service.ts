@@ -193,6 +193,8 @@ const resolveConnectConfig = bountyStripeConnectSettings.pipe(Effect.orElseSucce
 const payoutBlockedMessage: Readonly<Record<PayoutBlocked["reason"], string>> = {
   disputed:
     "The payment for this bounty is in a dispute, so the payout is on hold and no money was sent. Contact support@junkyardindex.com to settle it.",
+  refunded:
+    "Refunds to the buyer left less of this payment than the payout, so no money was sent. Contact support@junkyardindex.com to settle it.",
 };
 
 const alertPayoutBlocked = (bountyId: string, reason: PayoutBlocked["reason"] | "stripe_key") =>
