@@ -163,7 +163,6 @@ export function LotManager({
         </button>
       </div>
 
-      {/* Offline queue sync bar */}
       {counts.queued > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-amber-500 bg-amber-50 p-3.5 text-zinc-950 dark:bg-amber-950/40 dark:text-amber-100">
           <div className="flex items-center gap-2 text-sm font-medium">
@@ -187,7 +186,6 @@ export function LotManager({
         </div>
       )}
 
-      {/* Search box */}
       <label className="relative block">
         <span className="sr-only">Filter lot vehicles</span>
         <Search
@@ -203,7 +201,6 @@ export function LotManager({
         />
       </label>
 
-      {/* Lot rows */}
       {filtered.length === 0 ? (
         <div className="rounded-xl border-2 border-dashed border-zinc-300 bg-white p-8 text-center dark:border-zinc-700 dark:bg-zinc-900">
           <Car className="mx-auto size-8 text-zinc-400" aria-hidden="true" />
@@ -361,7 +358,6 @@ export function LotManager({
         </div>
       )}
 
-      {/* Accessible AlertDialog for destructive Crush / Remove action */}
       <dialog
         ref={dialogRef}
         role="alertdialog"

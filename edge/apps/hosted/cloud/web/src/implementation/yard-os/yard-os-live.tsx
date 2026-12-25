@@ -160,7 +160,6 @@ export function YardOsLive() {
   const [offlineQueue, setOfflineQueue] = useState<PublishVehicleInput[]>([]);
   const [flushingQueue, setFlushingQueue] = useState(false);
 
-  // Check-in form state
   const [scannerOpen, setScannerOpen] = useState(false);
   const [vinInput, setVinInput] = useState("");
   const [decoding, setDecoding] = useState(false);
@@ -180,7 +179,6 @@ export function YardOsLive() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [publishNotice, setPublishNotice] = useState<string | null>(null);
 
-  // Lot management state
   const [lotSearch, setLotSearch] = useState("");
   const [lotFilter, setLotFilter] = useState<"on_lot" | "crushed">("on_lot");
   const [movingId, setMovingId] = useState<string | null>(null);
@@ -189,7 +187,6 @@ export function YardOsLive() {
   const [crushCandidate, setCrushCandidate] = useState<YardOsLiveVehicle | null>(null);
   const crushDialogRef = useRef<HTMLDialogElement | null>(null);
 
-  // Team / QR Invite state
   const [inviteRole, setInviteRole] = useState<YardOsRole>("intake");
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteBusy, setInviteBusy] = useState(false);
@@ -197,7 +194,6 @@ export function YardOsLive() {
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [teamError, setTeamError] = useState<string | null>(null);
 
-  // Admin Yard Bootstrap modal state
   const [showNewYard, setShowNewYard] = useState(false);
   const [newYardName, setNewYardName] = useState("");
   const [newYardSlug, setNewYardSlug] = useState("");
@@ -911,7 +907,6 @@ export function YardOsLive() {
           </div>
         </div>
 
-        {/* Yard switcher + desktop tabs */}
         {selectedYard && (
           <div className="border-t border-zinc-800 bg-zinc-900/90">
             <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-5">
@@ -994,7 +989,6 @@ export function YardOsLive() {
           </div>
         )}
 
-        {/* Guest Sign-In Gate */}
         {!loading && workspace && !workspace.authenticated && (
           <section className="mx-auto max-w-lg rounded-2xl border-2 border-zinc-900 bg-white p-6 dark:border-zinc-700 dark:bg-zinc-900">
             <h1 className="text-2xl font-extrabold text-balance">Yard OS Scan-to-Web</h1>
@@ -1018,7 +1012,6 @@ export function YardOsLive() {
           </section>
         )}
 
-        {/* Admin New Yard Bootstrap Form */}
         {!loading &&
           workspace?.authenticated &&
           workspace.isAdmin &&
@@ -1204,7 +1197,6 @@ export function YardOsLive() {
             </section>
           )}
 
-        {/* Signed in non-admin with no yard membership */}
         {!loading && workspace?.authenticated && !workspace.isAdmin && !selectedYard && (
           <section className="mx-auto max-w-lg rounded-2xl border-2 border-zinc-900 bg-white p-6 dark:border-zinc-700 dark:bg-zinc-900">
             <h1 className="text-xl font-extrabold text-balance">No yard assigned yet</h1>
@@ -1222,7 +1214,6 @@ export function YardOsLive() {
           </section>
         )}
 
-        {/* ACTIVE AUTHENTICATED YARD WORKSPACE */}
         {!loading && selectedYard && (
           <>
             {offlineQueue.length > 0 && (
@@ -1245,7 +1236,6 @@ export function YardOsLive() {
               </div>
             )}
 
-            {/* TAB 1: LIVE CHECK IN */}
             {tab === "checkin" && (
               <div className="space-y-4">
                 {publishNotice && (
@@ -1394,7 +1384,6 @@ export function YardOsLive() {
                   )}
                 </section>
 
-                {/* Step 2: Live R2 Donor Photos */}
                 <section className="rounded-2xl border-2 border-zinc-200 bg-white p-4 sm:p-5 dark:border-zinc-800 dark:bg-zinc-900">
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="text-base font-bold">2. Donor Photos (R2 Storage)</h2>
@@ -1469,7 +1458,6 @@ export function YardOsLive() {
                   )}
                 </section>
 
-                {/* Step 3: Row & Section */}
                 <section className="rounded-2xl border-2 border-zinc-200 bg-white p-4 sm:p-5 dark:border-zinc-800 dark:bg-zinc-900">
                   <h2 className="text-base font-bold">3. Lot Row &amp; Details</h2>
 
@@ -1592,7 +1580,6 @@ export function YardOsLive() {
               </div>
             )}
 
-            {/* TAB 2: LIVE ACTIVE LOT */}
             {tab === "lot" && (
               <div className="space-y-4">
                 <div className="flex flex-wrap gap-2">
@@ -1777,10 +1764,8 @@ export function YardOsLive() {
               </div>
             )}
 
-            {/* TAB 3: REAL ANONYMIZED LOCAL BUYER DEMAND + TEAM & QR INVITES */}
             {tab === "team" && (
               <div className="space-y-5">
-                {/* Real Local Buyer Demand */}
                 <section className="rounded-2xl border-2 border-zinc-900 bg-white p-5 dark:border-zinc-700 dark:bg-zinc-900">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h2 className="text-base font-extrabold">
@@ -1863,7 +1848,6 @@ export function YardOsLive() {
                   )}
                 </section>
 
-                {/* QR Operator Invites & Team Management */}
                 {(workspace?.isAdmin ||
                   selectedYard.profile.role === "owner" ||
                   selectedYard.profile.role === "manager") && (
@@ -1933,7 +1917,6 @@ export function YardOsLive() {
                       </p>
                     )}
 
-                    {/* Scannable QR Display */}
                     {createdInvite && (
                       <div className="mt-4 flex flex-col items-center gap-4 rounded-xl border-2 border-amber-500 bg-zinc-50 p-4 sm:flex-row dark:bg-zinc-950">
                         {qrMatrix && (
@@ -1996,7 +1979,6 @@ export function YardOsLive() {
                       </div>
                     )}
 
-                    {/* Active Members */}
                     <div className="mt-5 border-t border-zinc-200 pt-4 dark:border-zinc-800">
                       <h3 className="text-xs font-bold text-zinc-500 uppercase">
                         Active Operators ({selectedYard.members.length})
@@ -2027,7 +2009,6 @@ export function YardOsLive() {
                       </div>
                     </div>
 
-                    {/* Pending Invites */}
                     {selectedYard.invites.length > 0 && (
                       <div className="mt-4 border-t border-zinc-200 pt-4 dark:border-zinc-800">
                         <h3 className="text-xs font-bold text-zinc-500 uppercase">
@@ -2063,7 +2044,6 @@ export function YardOsLive() {
         )}
       </main>
 
-      {/* Mobile bottom nav */}
       {selectedYard && (
         <nav
           aria-label="Yard OS live mobile tabs"
@@ -2104,7 +2084,6 @@ export function YardOsLive() {
         </nav>
       )}
 
-      {/* Crush confirmation dialog */}
       <dialog
         ref={crushDialogRef}
         role="alertdialog"
