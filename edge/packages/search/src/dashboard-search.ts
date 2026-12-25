@@ -216,7 +216,8 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
 
       // Every vehicle has a yard point. LEFT keeps Postgres filtering vehicles
       // first instead of reading the whole inventory yard by yard.
-      const matched = sql`FROM search.vehicle ${meters === null ? sql`LEFT JOIN` : sql`JOIN`} (${near}) near
+      // `near` is materialized below, or Postgres recomputes it for every match.
+      const matched = sql`FROM search.vehicle ${meters === null ? sql`LEFT JOIN` : sql`JOIN`} near
         ON ${atNearbyYard(sql)} ${where}`;
 
       if (receiptEligible && spec.minimumYear === null && spec.maximumYear === null) {
@@ -236,7 +237,7 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
           FROM (SELECT ${summedCounts} FROM (SELECT near_service AS service, vehicles FROM near) yards) totals`;
       } else if (byDistance) {
         // Count every match by distance, then rank only the ones on the page's yards.
-        result = sql`WITH matched AS MATERIALIZED (
+        result = sql`WITH near AS MATERIALIZED (${near}), matched AS MATERIALIZED (
             SELECT vehicle.tableoid AS tid_table, vehicle.ctid AS tid, service, meters ${matched}
           ),
           shown AS (SELECT meters, count(*)::int AS vehicles FROM matched WHERE ${isShown} GROUP BY meters),
@@ -255,7 +256,7 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
       } else {
         // Count and page radius matches in one scan, carrying only tuple IDs and
         // yard distances through the sort before loading selected cards.
-        result = sql`WITH matched AS MATERIALIZED (
+        result = sql`WITH near AS MATERIALIZED (${near}), matched AS MATERIALIZED (
           SELECT vehicle.tableoid, vehicle.ctid, service, meters, CASE WHEN ${isShown}
             THEN row_number() OVER (PARTITION BY (${isShown}) ORDER BY ${order}) END AS position ${matched}
         )
