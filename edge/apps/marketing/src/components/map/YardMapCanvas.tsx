@@ -164,7 +164,7 @@ const YardMapCanvas = memo(function YardMapCanvas({
   }, [loading]);
 
   const current = view ?? overview;
-  useYardMapWheel(frameRef, mapRef, { enabled: wheelZoom, view: current, onView: syncView });
+  useYardMapWheel(frameRef, { enabled: wheelZoom, view: current, onView: syncView });
 
   // Pins move only when the zoom or the anchor's grid cell changes.
   const {
