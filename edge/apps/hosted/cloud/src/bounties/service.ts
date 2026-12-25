@@ -198,9 +198,9 @@ const payoutBlockedMessage: Readonly<Record<PayoutBlocked["reason"], string>> = 
 
 const payoutAccountMessage: Readonly<Record<PayoutAccountNotReady["payoutStatus"], string>> = {
   pending:
-    "The puller has not finished setting up payouts with Stripe, so no money was sent. The payment is still held. The puller can continue the setup in their puller profile, then release the payout.",
+    "Payouts are not set up with Stripe yet, so no money was sent. The payment is still held. Continue Stripe setup in the puller profile, then release the payout.",
   restricted:
-    "Stripe is not accepting payouts to the puller's account right now, so no money was sent. The payment is still held. The puller can see what Stripe needs from their puller profile, then release the payout again.",
+    "Stripe is not accepting payouts to this account right now, so no money was sent. The payment is still held. Continue Stripe setup in the puller profile to see what Stripe needs, then release the payout again.",
 };
 
 /** Asks Stripe each time: it can switch an account off long after the setup was finished. */
@@ -424,7 +424,7 @@ const recordEscrowPayment = Effect.fnUntraced(function* (
       yield* sendCounterpartyNotification(
         funded.claimedByUserId,
         `Payment held (${formatUsd(funded.pullerPayoutCents)} net): ${funded.partName}`,
-        `The buyer paid for ${funded.make} ${funded.model} (${funded.partName}), and we hold the payment until the part is delivered. You are cleared to pull the part and upload proof at https://junkyardindex.com/bounties.`,
+        `The buyer paid for ${funded.make} ${funded.model} (${funded.partName}), and we hold the payment until the part is delivered. You are cleared to pull the part and upload proof at https://junkyardindex.com/bounties?bounty=${bountyId}`,
       );
     }
   }

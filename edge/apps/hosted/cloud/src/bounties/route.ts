@@ -17,6 +17,12 @@ const headers = { "cache-control": "private, no-store" };
 const StatusFilter = Schema.Literals(["open", "in_progress", "completed", "all"]);
 const Uuid = Schema.String.check(Schema.isUUID(4));
 
+function linkedBounty(params: URLSearchParams) {
+  const id = params.get("bounty");
+
+  return Schema.is(Uuid)(id) ? id : undefined;
+}
+
 function parseFilter(params: URLSearchParams): BountyListFilter {
   const rawStatus = params.get("status");
   const status = Schema.is(StatusFilter)(rawStatus) ? rawStatus : "open";
@@ -44,6 +50,7 @@ function parseFilter(params: URLSearchParams): BountyListFilter {
     radiusMiles:
       hasGeo && Number.isFinite(radius) && radius > 0 && radius <= 1000 ? radius : undefined,
     mine: params.get("mine") === "1",
+    bounty: linkedBounty(params),
   };
 }
 
@@ -66,6 +73,7 @@ export function parseBountiesPreloadFilter(params: URLSearchParams): BountyListF
     make: isPostPrefill ? undefined : params.get("make")?.trim() || undefined,
     q: params.get("q")?.trim() || undefined,
     mine: params.get("mine") === "1",
+    bounty: linkedBounty(params),
   };
 }
 

@@ -7,6 +7,7 @@ const BountySearch = Schema.Struct({
   action: Schema.optionalKey(Schema.String),
   new: Schema.optionalKey(Schema.String),
   bounty: Schema.optionalKey(Schema.String),
+  escrow: Schema.optionalKey(Schema.String),
   q: Schema.optionalKey(Schema.String),
   zip: Schema.optionalKey(Schema.String),
   radius: Schema.optionalKey(Schema.String),
@@ -28,7 +29,11 @@ export const Route = createFileRoute("/bounties")({
 
     return Option.isSome(parsed) ? parsed.value : {};
   },
-  loader: async () => loadBountyBoard("?status=open"),
+  loaderDeps: ({ search }) => ({ bounty: search.bounty }),
+  loader: async ({ deps }) =>
+    loadBountyBoard(
+      "?" + new URLSearchParams({ status: "open", ...(deps.bounty && { bounty: deps.bounty }) }),
+    ),
   head: () => ({
     meta: [
       { title: "Parts-Puller Bounty Board | Junkyard Index" },
@@ -54,6 +59,7 @@ function BountiesRoute() {
         openPuller: search.action === "become-puller",
         openOffer: search.action === "offer",
         highlightBountyId: search.bounty ?? "",
+        paidAtCheckout: search.escrow === "funded",
         initialQuery: search.q ?? "",
         initialZip: search.zip ?? "",
         initialRadius: search.radius ?? "",

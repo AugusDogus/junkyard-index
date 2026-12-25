@@ -62,4 +62,12 @@ describe("parseBountiesPreloadFilter", () => {
       mine: true,
     });
   });
+
+  test("carries the linked bounty, and ignores one that is not an id", () => {
+    const id = "550e8400-e29b-41d4-a716-446655440000";
+    const filter = (bounty: string) => parseBountiesPreloadFilter(new URLSearchParams({ bounty }));
+
+    expect(filter(id)).toMatchObject({ status: "open", bounty: id });
+    expect(filter("nope").bounty).toBeUndefined();
+  });
 });

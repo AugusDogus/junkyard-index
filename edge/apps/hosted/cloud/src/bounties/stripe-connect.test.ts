@@ -171,9 +171,19 @@ test("stripe Connect API helpers construct valid Express, Checkout, Transfer, Re
   expect(
     derivePayoutStatus({
       id: "acct_1B",
+      details_submitted: true,
       requirements: { disabled_reason: "requirements.past_due" },
     }),
   ).toBe("restricted");
+
+  // Stripe also gives a reason before the puller has finished its form.
+  expect(
+    derivePayoutStatus({
+      id: "acct_1C",
+      details_submitted: false,
+      requirements: { disabled_reason: "requirements.past_due" },
+    }),
+  ).toBe("pending");
 
   const account = await Effect.runPromise(
     createExpressAccount(connect, {
@@ -220,6 +230,8 @@ test("stripe Connect API helpers construct valid Express, Checkout, Transfer, Re
 
   expect(checkoutFields.get("allowed_payment_method_types[0]")).toBe("card");
   expect(checkoutFields.has("allowed_payment_method_types[1]")).toBe(false);
+  // Link adds its own bank and pay-later options to a card-only page.
+  expect(checkoutFields.get("wallet_options[link][display]")).toBe("never");
   expect(calls.find((c) => c.path === "checkout/sessions")?.body).toContain(
     "payment_intent_data%5Btransfer_group%5D=bounty_" + bountyId,
   );

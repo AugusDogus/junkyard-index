@@ -69,14 +69,15 @@ export interface CompressedPhotoUpload {
   readonly preview: YardPhoto;
 }
 
-export async function compressDonorPhotoForUpload(file: File): Promise<CompressedPhotoUpload> {
+/** Redraws a photo as a JPEG whose longer side is at most `maxEdgePx`. */
+export async function shrinkPhoto(file: File, maxEdgePx: number) {
   const objectUrl = URL.createObjectURL(file);
 
   try {
     const image = await loadImageElement(objectUrl);
     const sourceWidth = image.naturalWidth || 1280;
     const sourceHeight = image.naturalHeight || 960;
-    const scale = Math.min(1, MAX_EDGE_PX / Math.max(sourceWidth, sourceHeight));
+    const scale = Math.min(1, maxEdgePx / Math.max(sourceWidth, sourceHeight));
     const width = Math.max(1, Math.round(sourceWidth * scale));
     const height = Math.max(1, Math.round(sourceHeight * scale));
 
@@ -101,24 +102,29 @@ export async function compressDonorPhotoForUpload(file: File): Promise<Compresse
       );
     });
 
-    const [buffer, dataUrl] = await Promise.all([blob.arrayBuffer(), blobToDataUrl(blob)]);
-    const sha256 = await sha256Hex(buffer);
-
-    return {
-      blob,
-      preview: {
-        id: `photo-${sha256.slice(0, 12)}-${Date.now()}`,
-        dataUrl,
-        sha256,
-        originalBytes: Math.max(1, file.size),
-        compressedBytes: Math.max(1, blob.size),
-        width,
-        height,
-      },
-    };
+    return { blob, width, height };
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
+}
+
+export async function compressDonorPhotoForUpload(file: File): Promise<CompressedPhotoUpload> {
+  const { blob, width, height } = await shrinkPhoto(file, MAX_EDGE_PX);
+  const [buffer, dataUrl] = await Promise.all([blob.arrayBuffer(), blobToDataUrl(blob)]);
+  const sha256 = await sha256Hex(buffer);
+
+  return {
+    blob,
+    preview: {
+      id: `photo-${sha256.slice(0, 12)}-${Date.now()}`,
+      dataUrl,
+      sha256,
+      originalBytes: Math.max(1, file.size),
+      compressedBytes: Math.max(1, blob.size),
+      width,
+      height,
+    },
+  };
 }
 
 export async function compressDonorPhoto(file: File): Promise<YardPhoto> {
