@@ -21,6 +21,22 @@ function relativeRouteFiles(): PluginOption {
   };
 }
 
+const chunkGroups = [
+  // Libraries change rarely, so an app edit must not rename their file.
+  {
+    name: "vendor",
+    priority: 2,
+    test: /node_modules\/(?:react|react-dom|scheduler|effect|@tanstack\/(?:react-router|router-core|history|store|react-store)|seroval|seroval-plugins|use-sync-external-store)\//u,
+  },
+  // Pages and the route tree both import the small route files. Ship those as one
+  // chunk instead of a request per route.
+  {
+    name: "routes",
+    test: (id: string) =>
+      /implementation\/(?:routes\/|routeTree|router\.)/u.test(id) && !id.includes("tsr-split"),
+  },
+];
+
 export default defineConfig(({ command }) => ({
   plugins: [
     tanstackStart({
@@ -29,6 +45,13 @@ export default defineConfig(({ command }) => ({
         routesDirectory: "implementation/routes",
         generatedRouteTree: "implementation/routeTree.gen.ts",
         entry: "implementation/router.tsx",
+        // A loader imports from its page. Left in the route file, it pulls every
+        // page into the entry, so each visitor downloads settings and admin.
+        codeSplittingOptions: {
+          defaultBehavior: [
+            ["loader", "component", "pendingComponent", "errorComponent", "notFoundComponent"],
+          ],
+        },
       },
       client: { entry: "client.tsx" },
       server: { entry: "server.ts", build: { inlineCss: true } },
@@ -40,6 +63,9 @@ export default defineConfig(({ command }) => ({
   // A single stylesheet keeps hydration from fetching the CSS already in the search document.
   build: { cssCodeSplit: false },
   environments: {
+    client: {
+      build: { rolldownOptions: { output: { codeSplitting: { groups: chunkGroups } } } },
+    },
     ssr: {
       resolve:
         command === "build"
