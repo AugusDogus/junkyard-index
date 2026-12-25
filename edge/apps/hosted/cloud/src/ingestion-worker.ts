@@ -41,6 +41,7 @@ import {
   storeProgressCheckpoint,
   storeRunDiagnostics,
   storeTerminalCursor,
+  type TerminalCursorRecord,
   type HandoffSnapshot,
 } from "./ingestion/handoff-store.ts";
 import type { RunDiagnostics } from "./ingestion/run-diagnostics.ts";
@@ -188,6 +189,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
   stopContainer: (slotName: string) => Effect.Effect<void>,
   saveHandoff: (snapshot: HandoffSnapshot) => Effect.Effect<void>,
   saveDiagnostics: (diagnostics: RunDiagnostics) => Effect.Effect<void>,
+  saveTerminalCursor: (record: TerminalCursorRecord) => Effect.Effect<void>,
   loadPreviousCursor: (source: IngestionSource) => Effect.Effect<unknown>,
   progressStore: ProgressCheckpointStore,
   reportProviderStatus: (
@@ -319,7 +321,11 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
 
           const outcome = yield* runSourceDailyIngestion(
             INCREMENTAL_CURSOR_SOURCES.has(source)
-              ? { ...runParams, loadPreviousCursor: () => loadPreviousCursor(source) }
+              ? {
+                  ...runParams,
+                  loadPreviousCursor: () => loadPreviousCursor(source),
+                  onTerminalCursor: saveTerminalCursor,
+                }
               : runParams,
           ).pipe(
             Effect.provide(database),
@@ -427,41 +433,28 @@ export default DailyIngestion.make(
     );
 
     const saveHandoff = (snapshot: HandoffSnapshot) =>
-      Effect.gen(function* () {
-        yield* storeHandoffSnapshot(handoffBucket, snapshot).pipe(
-          Effect.asVoid,
-          Effect.tapCause(() =>
-            Effect.logWarning("Failed to write ingestion handoff snapshot to R2", {
-              source: snapshot.source,
-              day: snapshot.day,
-            }),
-          ),
-          Effect.ignore,
-        );
-
-        if (
-          INCREMENTAL_CURSOR_SOURCES.has(snapshot.source) &&
-          snapshot.terminalCursor !== undefined
-        ) {
-          yield* storeTerminalCursor(handoffBucket, {
-            version: 1,
+      storeHandoffSnapshot(handoffBucket, snapshot).pipe(
+        Effect.asVoid,
+        Effect.tapCause(() =>
+          Effect.logWarning("Failed to write ingestion handoff snapshot to R2", {
             source: snapshot.source,
             day: snapshot.day,
-            runId: snapshot.runId,
-            publishedAt: snapshot.publishedAt,
-            terminalCursor: snapshot.terminalCursor,
-          }).pipe(
-            Effect.asVoid,
-            Effect.tapCause(() =>
-              Effect.logWarning("Failed to write ingestion terminal cursor to R2", {
-                source: snapshot.source,
-                day: snapshot.day,
-              }),
-            ),
-            Effect.ignore,
-          );
-        }
-      });
+          }),
+        ),
+        Effect.ignore,
+      );
+
+    const saveTerminalCursor = (record: TerminalCursorRecord) =>
+      storeTerminalCursor(handoffBucket, record).pipe(
+        Effect.asVoid,
+        Effect.tapCause(() =>
+          Effect.logWarning("Failed to write ingestion terminal cursor to R2", {
+            source: record.source,
+            day: record.day,
+          }),
+        ),
+        Effect.ignore,
+      );
 
     const saveDiagnostics = (diagnostics: RunDiagnostics) =>
       storeRunDiagnostics(handoffBucket, diagnostics).pipe(
@@ -593,6 +586,7 @@ export default DailyIngestion.make(
           stopContainer,
           saveHandoff,
           saveDiagnostics,
+          saveTerminalCursor,
           loadPreviousCursor,
           progressStore,
           reportProviderStatus,
@@ -726,6 +720,7 @@ export default DailyIngestion.make(
             stopContainer,
             saveHandoff,
             saveDiagnostics,
+            saveTerminalCursor,
             loadPreviousCursor,
             progressStore,
             reportProviderStatus,

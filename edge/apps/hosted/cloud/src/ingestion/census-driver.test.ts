@@ -655,6 +655,11 @@ test("staged census defers publish via pendingPublish checkpoint past soft deadl
       );
 
       let chunkCalls = 0;
+      const cursors: import("./handoff-store.ts").TerminalCursorRecord[] = [];
+
+      const onTerminalCursor = (record: (typeof cursors)[number]) =>
+        Effect.sync(() => void cursors.push(record));
+
       const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
 
       const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
@@ -698,6 +703,7 @@ test("staged census defers publish via pendingPublish checkpoint past soft deadl
         runner,
         deadlineMs: Date.now() - 1,
         progressStore,
+        onTerminalCursor,
       });
 
       expect(first.status).toBe("held");
@@ -705,6 +711,8 @@ test("staged census defers publish via pendingPublish checkpoint past soft deadl
       const saved = checkpoints.get(`${day}:aero`);
       expect(saved?.pendingPublish?.runId).toBe("defer-1");
       expect(saved?.vehicles).toEqual([]);
+      // The next crawl may continue only from a census that was accepted.
+      expect(cursors).toEqual([]);
 
       yield* sql`UPDATE inventory.ingestion_source_day
         SET last_started_at = last_started_at - 120000,
@@ -717,11 +725,15 @@ test("staged census defers publish via pendingPublish checkpoint past soft deadl
         runId: "defer-2",
         runner,
         progressStore,
+        onTerminalCursor,
       });
 
       expect(second.status).toBe("published");
       expect(chunkCalls).toBe(1);
       expect(checkpoints.size).toBe(0);
+      expect(cursors).toMatchObject([
+        { source: "aero", day, runId: "defer-1", terminalCursor: { page: 1 } },
+      ]);
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
