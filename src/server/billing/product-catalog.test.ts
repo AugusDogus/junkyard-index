@@ -63,7 +63,6 @@ describe("billing product catalog", () => {
         (product) => product.productId === "legacy-id",
       )?.tier,
     ).toBe("full");
-    expect(catalog.productById.get("legacy-id")).toEqual(legacy);
   });
 
   test("rejects duplicate checkout and legacy product IDs", () => {

@@ -6,7 +6,7 @@ import {
   type RateLimiterLike,
 } from "~/lib/rate-limit";
 
-export const YARD_REQUEST_RATE_LIMIT_POLICY = {
+const YARD_REQUEST_RATE_LIMIT_POLICY = {
   prefix: "ratelimit:yard-request",
   limit: 3,
   window: "1 h",
