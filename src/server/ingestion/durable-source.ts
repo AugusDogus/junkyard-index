@@ -10,6 +10,7 @@ import { JandjCursor } from "./jandj-cursor";
 import { EwepulletCursor } from "./ewepullet-cursor";
 import { LuckyselfserveCursor } from "./luckyselfserve-cursor";
 import { LomocaCursor } from "./lomoca-cursor";
+import { JacksusedCursor } from "./jacksused-cursor";
 import { HeavytruckpartsCursor } from "./heavytruckparts-cursor";
 import { VinplusCursor } from "./vinplus-cursor";
 import { UrgiisRunCursor, URGIIS_CHUNK_PAGES } from "./urgiis-run-cursor";
@@ -738,6 +739,11 @@ export const DURABLE_SOURCE_DEFINITIONS: DurableSourceRegistry = {
   },
   lomoca: {
     initialCursor: LomocaCursor.initial(),
+    maxPagesPerChunk: 15,
+    terminal: COMPLETE_PHASE,
+  },
+  jacksused: {
+    initialCursor: JacksusedCursor.initial(),
     maxPagesPerChunk: 15,
     terminal: COMPLETE_PHASE,
   },

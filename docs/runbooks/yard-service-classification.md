@@ -590,6 +590,12 @@ The tests compare this census with exported configured yards, including every Ho
 | -------- | ------------------------------------------ | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
 | `lomoca` | `york` Lomoca Heavy Truck Parts (York, ON) | `full_service` | Full-service heavy truck parts dismantler and salvage yard at 115 Emerson Road, York, ON N0A 1R0 ("Used Heavy Truck Parts, Salvage Yard") ([yard](https://www.lomoca.com/contact-us/)) | high       |
 
+### jacksused
+
+| Source      | Yard (canonical location code)                       | Type           | Evidence                                                                                                                                                                                                    | Confidence |
+| ----------- | ---------------------------------------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `jacksused` | `cincinnati` Jack's Used Auto Parts (Cincinnati, OH) | `self_service` | Self-service U-Pull auto parts yard at 4500 Kellogg Ave, Cincinnati, OH 45226 ("Used Auto Parts You Pull Yourself — Find a vehicle on the lot, pull the part, and pay at the counter.") ([yard](https://www.jacksusedautoparts.com/)) | high       |
+
 ### pontiac
 
 | Source    | Yard (canonical location code)              | Type           | Evidence                                                                                           | Confidence |

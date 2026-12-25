@@ -284,6 +284,11 @@ export const TERMINAL_CURSOR_FIXTURES: {
     terminal:
       '{"source":"lomoca","version":1,"scope":"cbb093a4","phase":"complete","checksum":"6a2ff6b2"}',
   },
+  jacksused: {
+    kind: "wire",
+    terminal:
+      '{"source":"jacksused","version":1,"scope":"c13a387d","phase":"complete","checksum":"deb1ef1e"}',
+  },
 };
 
 /** Mid-crawl cursors for sources whose initial cursor is not representative. */

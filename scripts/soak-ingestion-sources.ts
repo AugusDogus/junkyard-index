@@ -13,6 +13,7 @@ import { streamJandjInventory } from "../src/server/ingestion/jandj-connector";
 import { streamEwepulletInventory } from "../src/server/ingestion/ewepullet-connector";
 import { streamLuckyselfserveInventory } from "../src/server/ingestion/luckyselfserve-connector";
 import { streamLomocaInventory } from "../src/server/ingestion/lomoca-connector";
+import { streamJacksusedInventory } from "../src/server/ingestion/jacksused-connector";
 import { soakHarrysInventory } from "./soak-harrys";
 import { soakBudgetInventory } from "./soak-budget";
 import { soakStandardupicInventory } from "./soak-standardupic";
@@ -24,6 +25,7 @@ import { soakJandjInventory } from "./soak-jandj";
 import { soakEwepulletInventory } from "./soak-ewepullet";
 import { soakLuckyselfserveInventory } from "./soak-luckyselfserve";
 import { soakLomocaInventory } from "./soak-lomoca";
+import { soakJacksusedInventory } from "./soak-jacksused";
 import { GRANDPAJOHNS_TENANT } from "../src/server/ingestion/alln1-yard-metadata";
 import { streamHawaiipartsInventory } from "../src/server/ingestion/hawaiiparts-connector";
 import { streamModernmuscleInventory } from "../src/server/ingestion/modernmuscle-connector";
@@ -1064,6 +1066,18 @@ async function main(): Promise<void> {
               (startCursor, maxPages) =>
                 runProgram(
                   streamLomocaInventory({
+                    startCursor,
+                    maxPages,
+                    onBatch,
+                  }),
+                ),
+              config.maxPages,
+            );
+          case "jacksused":
+            return soakJacksusedInventory(
+              (startCursor, maxPages) =>
+                runProgram(
+                  streamJacksusedInventory({
                     startCursor,
                     maxPages,
                     onBatch,

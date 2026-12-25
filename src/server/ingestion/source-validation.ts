@@ -11,6 +11,7 @@ import { JANDJ_MINIMUM } from "./jandj-yard-metadata";
 import { EWEPULLET_MINIMUM } from "./ewepullet-yard-metadata";
 import { LUCKYSELFSERVE_MINIMUM } from "./luckyselfserve-yard-metadata";
 import { LOMOCA_MINIMUM } from "./lomoca-yard-metadata";
+import { JACKSUSED_MINIMUM } from "./jacksused-yard-metadata";
 import { URGIIS_MINIMUM_INVENTORY } from "./urgiis-configuration";
 import { VANDERHAAGS_MINIMUM } from "./vanderhaags-yards";
 import type { IngestionSource } from "~/lib/ingestion-source";
@@ -108,6 +109,7 @@ const MINIMUM_UNIQUE_INVENTORY: Record<IngestionSource, number> = {
   ewepullet: EWEPULLET_MINIMUM,
   luckyselfserve: LUCKYSELFSERVE_MINIMUM,
   lomoca: LOMOCA_MINIMUM,
+  jacksused: JACKSUSED_MINIMUM,
   army: 77,
   bigd: BIGD_MINIMUM_INVENTORY,
   // Fresh complete inline census: 535 accepted of 568 stocks.
