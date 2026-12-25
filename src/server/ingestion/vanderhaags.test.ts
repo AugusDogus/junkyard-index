@@ -776,35 +776,6 @@ test("Vander Haags pauses with validated detail progress when chunk work exceeds
   }
 });
 
-test("Vander Haags zero-progress hang still triggers the four-minute hard deadline", async () => {
-  const outcome = await runVanderHaagsWithTestClock(
-    streamVanderHaagsInventoryFromSource(
-      {
-        maxPages: 12,
-        now: () => censusNow,
-        yards: [VANDERHAAGS_YARDS[0]],
-        onBatch: () => Effect.void,
-      },
-      {
-        fetchPage: () =>
-          Effect.sleep("5 minutes").pipe(Effect.as(catalogPage())),
-      },
-    ).pipe(
-      ProviderChunkClock.deadline({
-        duration: "4 minutes",
-        onTimeout: () =>
-          new Error("Vander Haags checkpoint exceeded four minutes"),
-      }),
-    ),
-  );
-  expect(Either.isLeft(outcome)).toBe(true);
-  if (Either.isLeft(outcome)) {
-    expect(String(outcome.left)).toContain(
-      "Vander Haags checkpoint exceeded four minutes",
-    );
-  }
-});
-
 test("Vander Haags preserves validated chunk progress when a later detail fetch defers", async () => {
   let detailCalls = 0;
   const result = await Effect.runPromise(

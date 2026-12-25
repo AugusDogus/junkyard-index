@@ -31,6 +31,7 @@ const VALID_RECORD = decodeRecord({
 });
 
 const GILBERT = PULLNSAVE_YARDS.find((yard) => yard.yardNumber === 5);
+if (!GILBERT) throw new Error("Missing Gilbert fixture yard");
 
 describe("transformPullNSaveVehicle", () => {
   test("preserves live yard-qualified photos through projection and search conversion", () => {
@@ -56,7 +57,6 @@ describe("transformPullNSaveVehicle", () => {
   });
 
   test("does not fabricate an image URL for a blank stock ID", () => {
-    if (!GILBERT) throw new Error("Missing Gilbert fixture yard");
     const vehicle = transformPullNSaveVehicle(
       decodeRecord({ ...VALID_RECORD, stockId: "  " }),
       GILBERT,
@@ -66,7 +66,6 @@ describe("transformPullNSaveVehicle", () => {
   });
 
   test("preserves absent vehicle links through projection and search conversion", () => {
-    if (!GILBERT) throw new Error("Missing Gilbert fixture yard");
     const vehicle = transformPullNSaveVehicle(VALID_RECORD, GILBERT);
     if (!vehicle) throw new Error("Expected a canonical vehicle");
     const searchVehicle = algoliaHitToSearchVehicle(
@@ -77,11 +76,7 @@ describe("transformPullNSaveVehicle", () => {
     expect(searchVehicle?.imageUrl).toBe(vehicle.imageUrl);
   });
   test("maps a complete record into the canonical shape", () => {
-    expect(GILBERT).not.toBeNull();
-    const vehicle = transformPullNSaveVehicle(
-      VALID_RECORD,
-      GILBERT as NonNullable<typeof GILBERT>,
-    );
+    const vehicle = transformPullNSaveVehicle(VALID_RECORD, GILBERT);
 
     expect(vehicle).toEqual({
       vin: "2G1WU581769248827",
@@ -99,8 +94,8 @@ describe("transformPullNSaveVehicle", () => {
       locationCity: "Gilbert",
       state: "Arizona",
       stateAbbr: "AZ",
-      lat: GILBERT?.lat ?? 0,
-      lng: GILBERT?.lng ?? 0,
+      lat: GILBERT.lat,
+      lng: GILBERT.lng,
       section: null,
       row: "50",
       space: null,
@@ -115,44 +110,44 @@ describe("transformPullNSaveVehicle", () => {
 
   test("returns null for a missing VIN", () => {
     const record = decodeRecord({ ...VALID_RECORD, vin: null });
-    expect(transformPullNSaveVehicle(record, GILBERT!)).toBeNull();
+    expect(transformPullNSaveVehicle(record, GILBERT)).toBeNull();
   });
 
   test("returns null for a blank VIN", () => {
     const record = decodeRecord({ ...VALID_RECORD, vin: "   " });
-    expect(transformPullNSaveVehicle(record, GILBERT!)).toBeNull();
+    expect(transformPullNSaveVehicle(record, GILBERT)).toBeNull();
   });
 
   test("returns null for a missing or non-positive year", () => {
     expect(
       transformPullNSaveVehicle(
         decodeRecord({ ...VALID_RECORD, year: null }),
-        GILBERT!,
+        GILBERT,
       ),
     ).toBeNull();
     expect(
       transformPullNSaveVehicle(
         decodeRecord({ ...VALID_RECORD, year: 0 }),
-        GILBERT!,
+        GILBERT,
       ),
     ).toBeNull();
   });
 
   test("returns null for a missing model", () => {
     const record = decodeRecord({ ...VALID_RECORD, model: "" });
-    expect(transformPullNSaveVehicle(record, GILBERT!)).toBeNull();
+    expect(transformPullNSaveVehicle(record, GILBERT)).toBeNull();
   });
 
   test("normalizes color aliases and blanks", () => {
     const gry = transformPullNSaveVehicle(
       decodeRecord({ ...VALID_RECORD, color: "GRY" }),
-      GILBERT!,
+      GILBERT,
     );
     expect(gry?.color).toBe("Gray");
 
     const unknown = transformPullNSaveVehicle(
       decodeRecord({ ...VALID_RECORD, color: "UNKNOWN" }),
-      GILBERT!,
+      GILBERT,
     );
     expect(unknown?.color).toBeNull();
   });
@@ -164,7 +159,7 @@ describe("transformPullNSaveVehicle", () => {
         engineDesc: "3.5L V6",
         transmissionDesc: "Automatic",
       }),
-      GILBERT!,
+      GILBERT,
     );
     expect(vehicle?.engine).toBe("3.5L V6");
     expect(vehicle?.transmission).toBe("Automatic");
@@ -173,7 +168,7 @@ describe("transformPullNSaveVehicle", () => {
   test("parses received dates and rejects malformed ones", () => {
     const valid = transformPullNSaveVehicle(
       decodeRecord({ ...VALID_RECORD, rcvdDtTm: "2022-11-03T10:37:00" }),
-      GILBERT!,
+      GILBERT,
     );
     expect(valid?.availableDate).toBe(
       new Date("2022-11-03T10:37:00").toISOString(),
@@ -181,13 +176,13 @@ describe("transformPullNSaveVehicle", () => {
 
     const invalid = transformPullNSaveVehicle(
       decodeRecord({ ...VALID_RECORD, rcvdDtTm: "not-a-date" }),
-      GILBERT!,
+      GILBERT,
     );
     expect(invalid?.availableDate).toBeNull();
 
     const missing = transformPullNSaveVehicle(
       decodeRecord({ ...VALID_RECORD, rcvdDtTm: null }),
-      GILBERT!,
+      GILBERT,
     );
     expect(missing?.availableDate).toBeNull();
   });
