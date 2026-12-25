@@ -22,8 +22,7 @@ export function inspectWeberbrothersSnapshot(
     }
   });
   const quarantine = new Set<number>();
-  const conflicts: { key: string; indices: number[] }[] = [];
-  for (const [key, indices] of groups) {
+  for (const indices of groups.values()) {
     const headings = new Set<string>(),
       vins = new Set<string>();
     for (const index of indices) {
@@ -34,7 +33,6 @@ export function inspectWeberbrothersSnapshot(
       for (const vin of weberbrothersRecordVins(record)) vins.add(vin);
     }
     if (headings.size > 1 || vins.size > 1) {
-      conflicts.push({ key, indices: [...indices] });
       for (const index of indices) quarantine.add(index);
     }
   }
@@ -59,15 +57,6 @@ export function inspectWeberbrothersSnapshot(
   }
   const vehicles = new Map<string, WeberbrothersCanonicalVehicle>();
   const observedVins = new Set<string>();
-  const rejections: {
-    url: string;
-    nativePostId: string;
-    stock: string;
-    heading: string;
-    nativeVin: string;
-    reason: string;
-  }[] = [];
-  const duplicates: { vin: string; url: string }[] = [];
   const accounting: ConnectorChunkAccounting = {
     recordsProcessed: records.length,
     recordsRejected: 0,
@@ -83,25 +72,12 @@ export function inspectWeberbrothersSnapshot(
     if (!record) throw new Error("Weber assessment lost its native record");
     if (result.status === "rejected" || quarantine.has(index)) {
       accounting.recordsRejected++;
-      rejections.push({
-        url: record.post.url,
-        nativePostId: record.post.nativePostId,
-        stock: record.stock,
-        heading: record.heading,
-        nativeVin: record.fields.VIN ?? "",
-        reason: quarantine.has(index)
-          ? "conflicting_native_identity_group"
-          : result.status === "rejected"
-            ? result.reason
-            : "",
-      });
       for (const vin of weberbrothersRecordVins(record)) observedVins.add(vin);
       return;
     }
     const vehicle = result.vehicle;
     if (vehicles.has(vehicle.vin)) {
       accounting.duplicateVehicles++;
-      duplicates.push({ vin: vehicle.vin, url: record.post.url });
     } else vehicles.set(vehicle.vin, vehicle);
     const fields =
       metadata.get(vehicle.vin) ??
@@ -136,9 +112,6 @@ export function inspectWeberbrothersSnapshot(
   return {
     vehicles: [...vehicles.values()],
     observedVins: [...observedVins].sort(),
-    rejections,
-    duplicates,
-    conflicts,
     accounting,
   };
 }
