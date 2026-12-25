@@ -45,6 +45,7 @@
     "cn": "^0.5.2",
     "effect": "4.1.4",
     "embla-carousel": "8.6.0",
+    "embla-carousel-auto-scroll": "8.6.0",
     "lucide-react": "0.562.0",
     "pigeon-maps": "0.22.1",
     "posthog-js": "1.352.0",
