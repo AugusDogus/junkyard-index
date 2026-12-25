@@ -1095,6 +1095,8 @@ test("broad searches count and page the same vehicles with and without the narro
     "arrivalWindow=7d",
     "arrivalWindow=7d&sort=year-asc&yardTypes=full_service",
     "drivetrains[]=AWD&engines[]=V8&trims[]=xl&transmissions[]=Manual",
+    // Postgres splits this model code into words that must stay next to each other.
+    "q=3e5ca",
     "q=ford&lat=41.2&lng=-93&radius=250",
     "colors[]=Blue&lat=41.2&lng=-93&radius=500&sort=distance&yardTypes=all",
   ];
@@ -1122,6 +1124,8 @@ test("broad searches count and page the same vehicles with and without the narro
             engine_specs='{V8}', trim_lower='xl', transmission_kind='Manual'
             WHERE right(vin,1) IN ('4','8')`;
           yield* sql`UPDATE search.vehicle SET service='both' WHERE right(vin,1)='8'`;
+          yield* sql`UPDATE search.vehicle SET words=to_tsvector('simple','toyota 3e5ca')
+            WHERE right(vin,1)='7'`;
 
           const copied = yield* read;
           expect(copied.map((page) => page.nbHits > 0)).toEqual(queries.map(() => true));
