@@ -191,9 +191,6 @@ function frame(
 export const YardMapMarkerPaint = {
   DOT_PX,
   PIN_PX,
-  HOVER_SCALE,
-  SELECTED_SCALE,
-  GROW_MS,
   drawMarker,
   frame,
 } as const;
