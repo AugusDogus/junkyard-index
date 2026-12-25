@@ -1,7 +1,9 @@
 import {
   calculateBountyFees,
+  canCancelBounty,
   DEFAULT_PLATFORM_FEE_BPS,
   formatUsd,
+  isUnpaid,
   type BountyBoardState,
   type BountySummary,
   type DeliveryPreference,
@@ -1226,6 +1228,8 @@ function BountyCard({
   } | null>(null);
 
   const myOffer = bounty.offers.find((offer) => offer.isMine);
+  const offerCount = bounty.offerCount ?? bounty.offers.length;
+  const unpaid = isUnpaid(bounty.escrowStatus);
 
   const run = async (action: Parameters<typeof sendBountyCommand>[0], okText: string) => {
     setBusy(true);
@@ -1289,6 +1293,8 @@ function BountyCard({
 
     if (!res.ok) {
       setFeedback({ kind: "error", text: res.error });
+      // The attempt may have found that Stripe switched the payout account off.
+      await onRefresh();
 
       return;
     }
@@ -1522,7 +1528,7 @@ function BountyCard({
         {bounty.status === "open" && !signedIn && (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <span className="text-muted-foreground text-xs leading-relaxed tabular-nums">
-              {bounty.offers.length} offer{bounty.offers.length === 1 ? "" : "s"} · {payoutSummary}
+              {offerCount} offer{offerCount === 1 ? "" : "s"} · {payoutSummary}
             </span>
             <a
               href={`/auth/sign-in?returnTo=${encodeURIComponent(`/bounties?bounty=${bounty.id}&action=offer`)}`}
@@ -1539,7 +1545,7 @@ function BountyCard({
               <span className="text-muted-foreground text-xs leading-relaxed tabular-nums">
                 {myOffer
                   ? `Your offer: ${formatUsd(myOffer.offerCents)} + ${formatUsd(myOffer.shippingCents)} shipping from ${myOffer.yardName} (${myOffer.etaDays}d)`
-                  : `${bounty.offers.length} offer${bounty.offers.length === 1 ? "" : "s"} · ${payoutSummary}`}
+                  : `${offerCount} offer${offerCount === 1 ? "" : "s"} · ${payoutSummary}`}
               </span>
               <div className="flex flex-wrap gap-2">
                 {myOffer && (
@@ -1717,7 +1723,7 @@ function BountyCard({
                     onClick={() =>
                       run(
                         { action: "accept_offer", bountyId: bounty.id, offerId: offer.id },
-                        `Accepted ${offer.pullerDisplayName}'s offer. They have been notified to pull the part.`,
+                        `Accepted ${offer.pullerDisplayName}'s offer. They pull the part once you have paid.`,
                       )
                     }
                   >
@@ -1729,13 +1735,19 @@ function BountyCard({
           </div>
         )}
 
-        {bounty.status === "claimed" &&
+        {(bounty.status === "claimed" ||
+          bounty.status === "pulled" ||
+          bounty.status === "shipped") &&
           bounty.isBuyer &&
           stripeConnectLive &&
-          (bounty.escrowStatus === "unfunded" || bounty.escrowStatus === "checkout_pending") && (
+          unpaid && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted p-3">
               <div className="text-sm">
-                <strong>Pay now to lock in your puller</strong>
+                <strong>
+                  {bounty.status === "claimed"
+                    ? "Pay now to lock in your puller"
+                    : "Your part is pulled. Pay for it now"}
+                </strong>
                 <p className="text-muted-foreground mt-0.5 text-xs">
                   Total:{" "}
                   <span className="font-mono font-semibold tabular-nums">
@@ -1746,16 +1758,18 @@ function BountyCard({
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  disabled={busy}
-                  className="bounties-btn"
-                  onClick={() =>
-                    run({ action: "cancel_bounty", bountyId: bounty.id }, "Bounty cancelled.")
-                  }
-                >
-                  Cancel
-                </button>
+                {canCancelBounty(bounty.status, bounty.escrowStatus) && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className="bounties-btn"
+                    onClick={() =>
+                      run({ action: "cancel_bounty", bountyId: bounty.id }, "Bounty cancelled.")
+                    }
+                  >
+                    Cancel
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={busy}
@@ -1775,138 +1789,145 @@ function BountyCard({
             </div>
           )}
 
-        {(bounty.status === "claimed" || bounty.status === "pulled") && bounty.isClaimedPuller && (
-          <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted p-4">
-            {stripeConnectLive && bounty.status === "claimed" && (
-              <div
-                className={
-                  "bounty-alert " + (bounty.escrowStatus === "funded_held" ? "bounty-alert-ok" : "")
-                }
-              >
-                {bounty.escrowStatus === "funded_held"
-                  ? `Payment held (${payoutSummary}). Safe to pull this part and upload proof.`
-                  : "Wait for the buyer to pay before pulling. You will be notified as soon as the payment clears."}
-              </div>
-            )}
-            <strong className="flex items-center gap-1.5 text-sm">
-              <Camera aria-hidden="true" className="size-4" />
-              Puller Fulfillment: Upload Proof of Pull &amp; Tracking
-            </strong>
-            <div className="bounty-form-grid bounty-form-grid-2">
-              <div className="bounty-field">
-                <label>Proof-of-pull photo (JPEG or PNG, max 4 MB)</label>
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png"
-                  disabled={uploadingPhoto || busy}
-                  className="bounties-input"
-                  onChange={(e) => {
-                    void handlePhotoChange(e.target.files?.[0]);
-                  }}
-                />
-              </div>
-              <div className="bounty-field">
-                <label>Pull / condition notes (optional)</label>
-                <input
-                  maxLength={1000}
-                  className="bounties-input"
-                  placeholder="Pulled clean, connectors intact"
-                  value={proofNotes}
-                  onChange={(e) => setProofNotes(e.target.value)}
-                />
-              </div>
+        {(bounty.status === "claimed" || bounty.status === "pulled") &&
+          bounty.isClaimedPuller &&
+          unpaid && (
+            <div className="bounty-alert">
+              Wait until the buyer has paid before you pull this part. You can upload proof here
+              once the payment is held, and we will tell you when it is.
             </div>
-            <div className="flex flex-wrap gap-2">
+          )}
+
+        {(bounty.status === "claimed" || bounty.status === "pulled") &&
+          bounty.isClaimedPuller &&
+          bounty.escrowStatus === "funded_held" && (
+            <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted p-4">
+              {bounty.status === "claimed" && (
+                <div className="bounty-alert bounty-alert-ok">
+                  Payment held ({payoutSummary}). Safe to pull this part and upload proof.
+                </div>
+              )}
+              <strong className="flex items-center gap-1.5 text-sm">
+                <Camera aria-hidden="true" className="size-4" />
+                Puller Fulfillment: Upload Proof of Pull &amp; Tracking
+              </strong>
+              <div className="bounty-form-grid bounty-form-grid-2">
+                <div className="bounty-field">
+                  <label>Proof-of-pull photo (JPEG or PNG, max 4 MB)</label>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png"
+                    disabled={uploadingPhoto || busy}
+                    className="bounties-input"
+                    onChange={(e) => {
+                      void handlePhotoChange(e.target.files?.[0]);
+                    }}
+                  />
+                </div>
+                <div className="bounty-field">
+                  <label>Pull / condition notes (optional)</label>
+                  <input
+                    maxLength={1000}
+                    className="bounties-input"
+                    placeholder="Pulled clean, connectors intact"
+                    value={proofNotes}
+                    onChange={(e) => setProofNotes(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={busy || uploadingPhoto || !uploadedProofUrl}
+                  className="bounties-btn bounties-btn-primary"
+                  onClick={() =>
+                    run(
+                      {
+                        action: "submit_proof",
+                        bountyId: bounty.id,
+                        proofPhotoUrl: uploadedProofUrl,
+                        proofNotes: proofNotes.trim() || undefined,
+                      },
+                      "Proof of pull saved and buyer notified.",
+                    )
+                  }
+                >
+                  {uploadingPhoto && <Loader2 aria-hidden="true" className="size-4 animate-spin" />}
+                  {uploadingPhoto ? "Uploading photo" : "Submit Proof of Pull"}
+                </button>
+              </div>
+
+              {bounty.status === "pulled" && (
+                <div className="border-t border-border pt-3">
+                  <div className="bounty-form-grid bounty-form-grid-3">
+                    <div className="bounty-field">
+                      <label>Carrier</label>
+                      <input
+                        className="bounties-input"
+                        value={carrier}
+                        onChange={(e) => setCarrier(e.target.value)}
+                      />
+                    </div>
+                    <div className="bounty-field">
+                      <label>Tracking number</label>
+                      <input
+                        className="bounties-input font-mono"
+                        placeholder="1Z999AA10123456784"
+                        value={tracking}
+                        onChange={(e) => setTracking(e.target.value)}
+                      />
+                    </div>
+                    <div className="bounty-field justify-end">
+                      <button
+                        type="button"
+                        disabled={busy || tracking.trim().length < 4}
+                        className="bounties-btn bounties-btn-primary"
+                        onClick={() =>
+                          run(
+                            {
+                              action: "submit_tracking",
+                              bountyId: bounty.id,
+                              shippingCarrier: carrier,
+                              trackingNumber: tracking,
+                            },
+                            "Tracking recorded and buyer notified.",
+                          )
+                        }
+                      >
+                        Mark Shipped
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+        {(bounty.status === "pulled" || bounty.status === "shipped") &&
+          bounty.isBuyer &&
+          !unpaid && (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="text-muted-foreground text-sm">
+                Received your part in expected condition? Confirm delivery to complete the bounty.
+              </span>
               <button
                 type="button"
-                disabled={busy || uploadingPhoto || !uploadedProofUrl}
+                disabled={busy}
                 className="bounties-btn bounties-btn-primary"
                 onClick={() =>
                   run(
-                    {
-                      action: "submit_proof",
-                      bountyId: bounty.id,
-                      proofPhotoUrl: uploadedProofUrl,
-                      proofNotes: proofNotes.trim() || undefined,
-                    },
-                    "Proof of pull saved and buyer notified.",
+                    { action: "confirm_delivery", bountyId: bounty.id },
+                    bounty.escrowStatus === "funded_held"
+                      ? "Delivery confirmed. Puller payout release triggered."
+                      : "Delivery confirmed. Bounty completed.",
                   )
                 }
               >
-                {uploadingPhoto && <Loader2 aria-hidden="true" className="size-4 animate-spin" />}
-                {uploadingPhoto ? "Uploading photo" : "Submit Proof of Pull"}
+                <CheckCircle2 aria-hidden="true" className="size-4" />
+                Confirm Delivery &amp; Complete
               </button>
             </div>
-
-            {bounty.status === "pulled" && (
-              <div className="border-t border-border pt-3">
-                <div className="bounty-form-grid bounty-form-grid-3">
-                  <div className="bounty-field">
-                    <label>Carrier</label>
-                    <input
-                      className="bounties-input"
-                      value={carrier}
-                      onChange={(e) => setCarrier(e.target.value)}
-                    />
-                  </div>
-                  <div className="bounty-field">
-                    <label>Tracking number</label>
-                    <input
-                      className="bounties-input font-mono"
-                      placeholder="1Z999AA10123456784"
-                      value={tracking}
-                      onChange={(e) => setTracking(e.target.value)}
-                    />
-                  </div>
-                  <div className="bounty-field justify-end">
-                    <button
-                      type="button"
-                      disabled={busy || tracking.trim().length < 4}
-                      className="bounties-btn bounties-btn-primary"
-                      onClick={() =>
-                        run(
-                          {
-                            action: "submit_tracking",
-                            bountyId: bounty.id,
-                            shippingCarrier: carrier,
-                            trackingNumber: tracking,
-                          },
-                          "Tracking recorded and buyer notified.",
-                        )
-                      }
-                    >
-                      Mark Shipped
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {(bounty.status === "pulled" || bounty.status === "shipped") && bounty.isBuyer && (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <span className="text-muted-foreground text-sm">
-              Received your part in expected condition? Confirm delivery to complete the bounty.
-            </span>
-            <button
-              type="button"
-              disabled={busy}
-              className="bounties-btn bounties-btn-primary"
-              onClick={() =>
-                run(
-                  { action: "confirm_delivery", bountyId: bounty.id },
-                  bounty.escrowStatus === "funded_held"
-                    ? "Delivery confirmed. Puller payout release triggered."
-                    : "Delivery confirmed. Bounty completed.",
-                )
-              }
-            >
-              <CheckCircle2 aria-hidden="true" className="size-4" />
-              Confirm Delivery &amp; Complete
-            </button>
-          </div>
-        )}
+          )}
 
         {bounty.escrowStatus === "ready_for_payout" &&
           bounty.isClaimedPuller &&

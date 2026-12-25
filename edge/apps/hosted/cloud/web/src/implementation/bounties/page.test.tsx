@@ -258,3 +258,43 @@ test("buildPostBountyReturnTo and resolveBountyInitialFields keep prefill and ha
   expect(restored.destinationZip).toBe("78701");
   expect(restored.bountyDollars).toBe("225");
 });
+
+const renderAs = (bounty: Partial<BountyBoardState["bounties"][number]>) =>
+  renderToStaticMarkup(
+    <BountyBoardPage
+      initialState={{
+        ...SAMPLE_STATE,
+        stripeConnectLive: true,
+        viewer: { kind: "account", displayName: "Sam P.", pullerProfile: null },
+        bounties: SAMPLE_STATE.bounties.map((sample) => ({ ...sample, ...bounty })),
+      }}
+      prefill={EMPTY_PREFILL}
+    />,
+  );
+
+test("the accepted puller gets the proof form only once the buyer has paid", () => {
+  for (const escrowStatus of ["unfunded", "checkout_pending"] as const) {
+    const html = renderAs({ status: "claimed", isClaimedPuller: true, escrowStatus });
+    expect(html).toContain("Wait until the buyer has paid");
+    expect(html).not.toContain('type="file"');
+  }
+
+  const paid = renderAs({ status: "claimed", isClaimedPuller: true, escrowStatus: "funded_held" });
+  expect(paid).not.toContain("Wait until the buyer has paid");
+  expect(paid).toContain('type="file"');
+});
+
+test("a buyer can pay for or cancel a pulled part they have not paid for", () => {
+  const unpaid = renderAs({ status: "pulled", isBuyer: true });
+  expect(unpaid).toContain("Pay $135");
+  expect(unpaid).toContain(">Cancel<");
+  expect(unpaid).not.toContain("Confirm Delivery");
+
+  const paid = renderAs({ status: "pulled", isBuyer: true, escrowStatus: "funded_held" });
+  expect(paid).not.toContain("Pay $135");
+  expect(paid).toContain("Confirm Delivery");
+});
+
+test("others see how many offers there are without seeing them", () => {
+  expect(renderAs({ offerCount: 2 })).toContain("2 offers");
+});

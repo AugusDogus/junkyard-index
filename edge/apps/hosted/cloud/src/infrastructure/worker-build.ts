@@ -15,10 +15,13 @@ export const workerBuild = {
   input: { external: ["vite", "lightningcss", "fsevents"] },
 } satisfies NonNullable<WorkerProps["build"]>;
 
+// Without original function names. Nothing reads them but debug text, and source maps keep them.
 export const accountBuild: NonNullable<WorkerProps["build"]> = {
   ...workerBuild,
   output: { keepNames: false },
 };
+
+export const apiBuild: NonNullable<WorkerProps["build"]> = { ...accountBuild };
 
 export const marketingBuild: NonNullable<WorkerProps["build"]> = {
   ...workerBuild,

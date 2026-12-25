@@ -6,10 +6,10 @@ import { Effect, Schema } from "effect";
 import {
   accountBuild,
   accountUploadBudget,
+  apiBuild,
   apiUploadBudget,
   dashboardBuild,
   dashboardUploadBudget,
-  workerBuild,
   marketingBuild,
   marketingCompatibility,
   marketingUploadBudget,
@@ -22,7 +22,7 @@ class InvalidUpload extends Schema.TaggedError<InvalidUpload>()("InvalidUpload",
 for (const [id, main, build, budget] of [
   ["MarketingBudget", "../src/marketing.ts", marketingBuild, marketingUploadBudget],
   ["AccountBudget", "../src/account.ts", accountBuild, accountUploadBudget],
-  ["ApiBudget", "../src/api.ts", workerBuild, apiUploadBudget],
+  ["ApiBudget", "../src/api.ts", apiBuild, apiUploadBudget],
   ["DashboardBudget", "../src/dashboard.ts", dashboardBuild, dashboardUploadBudget],
 ] as const) {
   await Effect.runPromise(

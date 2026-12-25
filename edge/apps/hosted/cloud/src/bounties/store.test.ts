@@ -7,6 +7,7 @@ import { createAuth } from "../migrations/auth.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { createSearch } from "../migrations/search.ts";
+import { markEscrowFunded } from "./escrow-store.ts";
 import { photoPrefix } from "../photos/donor-photo.ts";
 import { canUploadProofPhoto, listBountyBoard, mutateBounty, type ZipGeoLookup } from "./store.ts";
 
@@ -187,6 +188,9 @@ test("full bounty lifecycle matches live donor vehicles and enforces role state 
 
       expect(accepted.status).toBe("claimed");
       expect(accepted.notifyUserId).toBe("puller-1");
+
+      expect(yield* canUploadProofPhoto("puller-1", created.id)).toBe(false);
+      yield* markEscrowFunded(created.id, "pi_test_lifecycle");
 
       // 6. Proof upload authorization & state transitions: claimed -> pulled -> shipped -> completed.
       expect(yield* canUploadProofPhoto("puller-1", created.id)).toBe(true);

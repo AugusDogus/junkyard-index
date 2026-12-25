@@ -57,7 +57,7 @@ const definitions = {
     build: builds.accountBuild,
     compatibility: builds.marketingCompatibility,
   },
-  Api: { entry: "api" },
+  Api: { entry: "api", build: builds.apiBuild },
   CrawlBudget: { entry: "crawl-budget-worker" },
   CrawlEvidence: { entry: "crawl-evidence" },
   Crawler: { entry: "crawler-worker", workflows: ["BristolCrawl", "BristolDaily"] },

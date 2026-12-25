@@ -37,7 +37,7 @@ import { requestDatabase } from "./infrastructure/database.ts";
 import { hasOracleAccess, oracleKey, oracleKeyName } from "./infrastructure/oracle-access.ts";
 
 import { workerArtifact } from "./infrastructure/worker-artifact.ts";
-import { workerBuild } from "./infrastructure/worker-build.ts";
+import { apiBuild } from "./infrastructure/worker-build.ts";
 
 import { Api } from "./infrastructure/api-worker.ts";
 import { receiveNightmailWebhook } from "./infrastructure/nightmail-webhook.ts";
@@ -201,7 +201,7 @@ export default Api.make(
 
     const props = {
       main: import.meta.url,
-      build: workerBuild,
+      build: apiBuild,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat" as const] },
       workersDev: true,
       env,

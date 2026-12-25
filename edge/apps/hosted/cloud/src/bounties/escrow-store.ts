@@ -77,9 +77,6 @@ const PayoutRow = Schema.Struct({
   stripe_transfer_id: Schema.NullOr(Schema.String),
   claim_expired: Schema.Boolean,
   puller_stripe_account_id: Schema.NullOr(Schema.String),
-  puller_payout_status: Schema.NullOr(
-    Schema.Literals(["not_started", "pending", "enabled", "restricted"]),
-  ),
 });
 
 const RefundRow = Schema.Struct({
@@ -201,7 +198,7 @@ export const prepareEscrowCheckout = Effect.fnUntraced(function* (
             message: "Only the buyer who posted this bounty can pay for it.",
           });
 
-        if (row.status !== "claimed")
+        if (row.status !== "claimed" && row.status !== "pulled" && row.status !== "shipped")
           return yield* new BountyProblem({
             status: 409,
             message: "Accept a puller offer before you pay.",
@@ -352,7 +349,7 @@ export const keepCheckoutPending = Effect.fnUntraced(function* (bountyId: string
     SET escrow_status = 'checkout_pending',
         updated_at = now()
     WHERE id = ${bountyId}::uuid
-      AND status = 'claimed'
+      AND status IN ('claimed', 'pulled', 'shipped')
       AND escrow_status IN ('unfunded', 'checkout_pending')
     RETURNING id`;
 
@@ -500,7 +497,7 @@ type PayoutReleaseCandidate =
     }
   | { readonly kind: "already_released"; readonly transferId: string }
   | { readonly kind: "in_progress" }
-  | { readonly kind: "puller_not_onboarded"; readonly pullerUserId: string }
+  | { readonly kind: "puller_not_onboarded" }
   | {
       readonly kind: "ready";
       readonly bountyId: string;
@@ -560,11 +557,8 @@ function classifyPayoutRow(
       message: "This bounty does not have a funded Stripe payment intent to release.",
     };
 
-  if (!row.puller_stripe_account_id || row.puller_payout_status !== "enabled")
-    return {
-      kind: "puller_not_onboarded",
-      pullerUserId: row.claimed_by_user_id,
-    };
+  // The saved payout status may be old, so whoever sends the payout asks Stripe for it.
+  if (!row.puller_stripe_account_id) return { kind: "puller_not_onboarded" };
 
   const fees = calculateBountyFees(row.bounty_cents, row.shipping_cents, row.platform_fee_bps);
 
@@ -607,8 +601,7 @@ export const readPayoutReleaseCandidate = Effect.fnUntraced(function* (
         b.stripe_payment_intent_id,
         b.stripe_transfer_id,
         ${claimExpired(sql)} AS claim_expired,
-        p.stripe_account_id AS puller_stripe_account_id,
-        p.payout_status AS puller_payout_status
+        p.stripe_account_id AS puller_stripe_account_id
       FROM bounties.bounty b
       LEFT JOIN bounties.puller_profile p ON p.user_id = b.claimed_by_user_id
       WHERE b.id = ${bountyId}::uuid`,
@@ -641,8 +634,7 @@ export const claimPayoutRelease = Effect.fnUntraced(function* (
             b.stripe_payment_intent_id,
             b.stripe_transfer_id,
             ${claimExpired(sql)} AS claim_expired,
-            p.stripe_account_id AS puller_stripe_account_id,
-            p.payout_status AS puller_payout_status
+            p.stripe_account_id AS puller_stripe_account_id
           FROM bounties.bounty b
           LEFT JOIN bounties.puller_profile p ON p.user_id = b.claimed_by_user_id
           WHERE b.id = ${bountyId}::uuid
