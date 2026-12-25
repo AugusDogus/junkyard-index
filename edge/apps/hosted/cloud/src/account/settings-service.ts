@@ -1,5 +1,6 @@
 import { Config, Effect, Option, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
+import { lockUnsettledBounty } from "../bounties/account-deletion.ts";
 import {
   revokePolarSubscriptionsForDeletion,
   type BillingOverview,
@@ -394,6 +395,14 @@ export const mutateAccountSettings = Effect.fnUntraced(function* (
             status: 401,
             error: "Account not found.",
           } satisfies AccountSettingsActionResult;
+
+        const unsettledBounty = yield* lockUnsettledBounty(userId);
+
+        if (unsettledBounty !== null)
+          return yield* new DeletionRefused({
+            status: 409,
+            message: unsettledBounty + " Your account and billing have not changed.",
+          });
 
         const emptyYards = yield* lockYardsLeftEmpty(userId);
 
