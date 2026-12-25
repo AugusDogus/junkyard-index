@@ -8,7 +8,7 @@ export const CONTAINER_EXTERNAL_PACKAGES = [
   "undici",
 ] as const;
 
-export const MAX_BUNDLE_BYTES = 30 * 1024 * 1024;
+const MAX_BUNDLE_BYTES = 30 * 1024 * 1024;
 
 export async function buildIngestionContainerBundle(
   outDir: string,
