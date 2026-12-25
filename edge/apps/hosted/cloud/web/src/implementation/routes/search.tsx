@@ -1,3 +1,4 @@
+import { SearchLocationPreference } from "@junkyard-index/inventory/map-location";
 import { SearchUrlOrder } from "@junkyard-index/search/url";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { createIsomorphicFn } from "@tanstack/react-start";
@@ -14,21 +15,6 @@ import { ScrollToTop } from "../search/scroll-to-top.tsx";
 import { GuestSearch } from "../search/guest-search.tsx";
 import { type Preference, readLocation } from "../search/location.tsx";
 
-const LocationHeader = Schema.Union([
-  Schema.Struct({
-    mode: Schema.Literal("auto"),
-    zipCode: Schema.Null,
-    lat: Schema.Null,
-    lng: Schema.Null,
-  }),
-  Schema.Struct({
-    mode: Schema.Literal("zip"),
-    zipCode: Schema.String.check(Schema.isPattern(/^\d{5}$/)),
-    lat: Schema.Finite.check(Schema.isBetween({ minimum: -90, maximum: 90 })),
-    lng: Schema.Finite.check(Schema.isBetween({ minimum: -180, maximum: 180 })),
-  }),
-]);
-
 const loadInitialLocation = createIsomorphicFn()
   .server((): Preference | null => {
     const raw = getRequestHeader("x-jyi-location");
@@ -38,7 +24,7 @@ const loadInitialLocation = createIsomorphicFn()
     try {
       const parsed: unknown = JSON.parse(decodeURIComponent(raw));
 
-      return Result.getOrNull(Schema.decodeUnknownResult(LocationHeader)(parsed));
+      return Result.getOrNull(Schema.decodeUnknownResult(SearchLocationPreference)(parsed));
     } catch {
       return null;
     }

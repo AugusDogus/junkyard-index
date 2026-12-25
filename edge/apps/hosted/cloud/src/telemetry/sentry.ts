@@ -11,6 +11,7 @@ type Operation =
   | "dashboard.render"
   | "account.viewer"
   | "account.mapPreference"
+  | "account.searchLocationPreference"
   | "account.handleAuth"
   | "account.stripeWebhook"
   | "account.checkoutReturn"

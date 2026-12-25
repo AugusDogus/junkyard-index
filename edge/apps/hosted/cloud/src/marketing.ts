@@ -1308,7 +1308,7 @@ const serve = Effect.fnUntraced(function* (
             ? account.readSavedSearches(cookie).pipe(Effect.option)
             : Effect.succeed(Option.none()),
           cookie
-            ? account.mapPreference(cookie).pipe(Effect.option)
+            ? account.searchLocationPreference(cookie).pipe(Effect.option)
             : Effect.succeed(Option.none()),
         ],
         { concurrency: "unbounded" },

@@ -1,4 +1,7 @@
-import type { AccountMapPreference } from "@junkyard-index/inventory/map-location";
+import type {
+  AccountMapPreference,
+  SearchLocationPreference,
+} from "@junkyard-index/inventory/map-location";
 import type {
   NearbySavedSearchBounty,
   SavedSearchCommand,
@@ -48,6 +51,9 @@ export type ViewerService = {
   readonly mapPreference: (
     cookie: string,
   ) => Effect.Effect<typeof AccountMapPreference.Type, RpcCallError>;
+  readonly searchLocationPreference: (
+    cookie: string,
+  ) => Effect.Effect<typeof SearchLocationPreference.Type | null, RpcCallError>;
   readonly formEmail: (cookie: string) => Effect.Effect<string | null, RpcCallError>;
   readonly receiveContact: (input: typeof Contact.Type) => Effect.Effect<void, RpcCallError>;
   readonly receiveYard: (

@@ -12,7 +12,7 @@ import {
 import { scheduleBountyRefunds } from "./bounties/refund-schedule.ts";
 import { bountyStripeConnectKey, bountyStripeConnectSecret } from "./bounties/stripe-connect.ts";
 import { readPersonalInviteProfile } from "./account/personal-invite.ts";
-import { readMapPreference } from "./account/map-preference.ts";
+import { readMapPreference, readSearchLocationPreference } from "./account/map-preference.ts";
 import {
   readNearbyBounties,
   readSavedSearches,
@@ -219,6 +219,16 @@ export default Account.make(
           Effect.provide(database),
           Effect.tapCause(reportFailure("account.mapPreference")),
           Effect.mapError(() => unavailable("mapPreference")),
+        ),
+      searchLocationPreference: (cookie) =>
+        signer.pipe(
+          Effect.flatMap((secret) => accountSession(cookie, secret)),
+          Effect.flatMap((userId) =>
+            userId === null ? Effect.succeed(null) : readSearchLocationPreference(userId),
+          ),
+          Effect.provide(database),
+          Effect.tapCause(reportFailure("account.searchLocationPreference")),
+          Effect.mapError(() => unavailable("searchLocationPreference")),
         ),
       formEmail: (cookie) =>
         signer.pipe(
