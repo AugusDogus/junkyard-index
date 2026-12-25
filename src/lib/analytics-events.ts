@@ -89,9 +89,6 @@ export const AnalyticsEvents = {
   SAVED_SEARCH_LIMIT_REACHED: "saved_search_limit_reached",
 } as const;
 
-export type AnalyticsEventName =
-  (typeof AnalyticsEvents)[keyof typeof AnalyticsEvents];
-
 export function buildSearchContext(
   query: string,
   resultCount?: number,
@@ -106,5 +103,3 @@ export function buildSearchContext(
     locations_covered: locationsCovered,
   };
 }
-
-export type { SearchContext };
