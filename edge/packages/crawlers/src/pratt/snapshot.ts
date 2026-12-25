@@ -110,7 +110,6 @@ export function prattSnapshot(
     recordsProcessed: rows.length,
     recordsRejected: 0,
     duplicateVehicles: 0,
-    recordsExcluded: 0,
   };
 
   const vehicles = new Map<string, PrattCanonicalVehicle>(),
