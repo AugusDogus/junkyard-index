@@ -1,10 +1,11 @@
 import { buttonVariants } from "@junkyard-index/marketing/ui/button";
-import { Link, useRouter } from "@tanstack/react-router";
+import { Link, useLocation, useRouter } from "@tanstack/react-router";
 import { createIsomorphicFn } from "@tanstack/react-start";
 import { getRequestHeader } from "@tanstack/react-start/server";
 import { Option, Schema } from "effect";
 import { ArrowLeft } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { DiscordLink } from "../../contracts/discord-link.ts";
 
 const SettingsState = Schema.Struct({
   user: Schema.Struct({
@@ -464,26 +465,28 @@ export function NotificationsSettingsPage({
   readonly initialLoad?: SettingsLoadState;
 }) {
   const { load, refresh, mutate } = useAccountSettings(initialLoad);
+  const { searchStr } = useLocation();
   const [busy, setBusy] = useState(false);
 
   const [notice, setNotice] = useState<{
     readonly kind: "ok" | "err";
     readonly text: string;
-  } | null>(null);
+  } | null>(() => {
+    const failure = DiscordLink.failure(searchStr);
+
+    return failure ? { kind: "err", text: failure } : null;
+  });
 
   async function linkDiscord() {
     setBusy(true);
     setNotice(null);
 
     try {
-      const response = await fetch("/api/auth/sign-in/social", {
+      const response = await fetch(DiscordLink.endpoint, {
         method: "POST",
         credentials: "same-origin",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          provider: "discord",
-          callbackURL: "/settings/notifications",
-        }),
+        body: JSON.stringify(DiscordLink.request),
       });
 
       const data: unknown = await response.json().catch(() => null);

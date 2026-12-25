@@ -9,6 +9,7 @@
     },
     "./auth-page": "./src/contracts/auth-page.ts",
     "./bounties": "./src/contracts/bounties.ts",
+    "./discord-link": "./src/contracts/discord-link.ts",
     "./document": "./src/contracts/document.ts",
     "./personal-invite": "./src/contracts/personal-invite.ts",
     "./yard-os": "./src/contracts/yard-os.ts"
