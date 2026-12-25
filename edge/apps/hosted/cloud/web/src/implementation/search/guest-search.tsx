@@ -54,7 +54,7 @@ function searchParameters(params: URLSearchParams) {
 
 /** Text typed into the server's HTML while a slow phone was still loading the page. */
 function typedEarly(): string | undefined {
-  if (import.meta.env.SSR) return undefined;
+  if (!("document" in globalThis)) return undefined;
   const box = document.getElementById("guest-search-input");
 
   return box instanceof HTMLInputElement ? box.value : undefined;
