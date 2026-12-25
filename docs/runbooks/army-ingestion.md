@@ -70,26 +70,8 @@ There are no fallback paths or alternate endpoints.
 request and invokes no callbacks. `soakArmyInventory` counts and discards one
 complete batch through its caller. The shared integration owns registration, pause flags, durable scheduling, minimum count and product links.
 
-Retained local evidence is under
-`.scratchpad/coverage/parallel-mi-oh-wi/continuation/army-requalification/`:
-`connector-replay.ts` and `connector-replay.json`, `identity-audit.json`,
-`coordinate-provenance.json`, `physical-overlap.json`,
-`physical-coordinate-overlap.json`, and `overlap-controls/report.json`.
-The full inventory body is
-`.scratchpad/coverage/new-leads/army-ohio-inventory-followup.html`, SHA256
-`2ed97a633e30ca949bc5e2c535ba64371670274f9cfd39d7586016eeccef6974`.
-The native-linked map body has SHA256
-`3e63921bfd86dc8e5e72e884e2857dbfec0fe8b7d82ef99b288ef9a8d983809f`.
-
 Run focused checks with:
 
 ```sh
 bun test src/server/ingestion/army-parser.test.ts src/server/ingestion/army-transform.test.ts src/server/ingestion/army-connector.test.ts
-```
-
-When the retained local body is present, replay the actual complete connector
-and soak helper without network or database writes:
-
-```sh
-bun .scratchpad/coverage/parallel-mi-oh-wi/continuation/army-requalification/connector-replay.ts
 ```

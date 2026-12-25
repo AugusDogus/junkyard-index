@@ -2,7 +2,7 @@
 
 See the current [source flags and census floors](provider-coverage-go-live.md).
 
-`heavytruckparts` runs unless `ingestion-source-heavytruckparts` serves false. It adds one marketplace credit in each of five states (MA, KY, TN, GA, AZ); SC and FL receive no credit. Dutchers (NY) and C&S (SD) retain their existing source keys, behavior and enumeration policies. No enablement, deployment or merge is included.
+`heavytruckparts` runs unless `ingestion-source-heavytruckparts` serves false. It adds one marketplace credit in each of five states (MA, KY, TN, GA, AZ); SC and FL receive no credit. Dutchers (NY) and C&S (SD) retain their existing source keys, behavior and enumeration policies.
 
 ## Qualified census
 
@@ -74,5 +74,3 @@ bun run soak:sources -- --sources=heavytruckparts --cycles=1 --max-pages=242
 ```
 
 The soak is a live, count-only diagnostic. It discards vehicles, uses the same pacing and preserves an incomplete checked cursor at its physical-GET cap. Do not run it in offline tests.
-
-Local verification: `bun run lint`, `bun run typecheck`, changed-file oxfmt, and `bun test --timeout 15000 src`. Shared-host tests use a fake atomic store with independent instances, HTTP errors, cancellation, timeouts and store failures. Retail and make tests replay original saved rows. No new live HTP requests were made for these fixes.

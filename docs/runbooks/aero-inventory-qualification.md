@@ -144,24 +144,3 @@ On a changed table or failed quality check, retain the previous accepted
 inventory, inspect the native site and rerun from the start checkpoint. Do not
 relax the thresholds or synthesize fields. Any rollout remains outside the
 current local-only authorization.
-
-## Local receipts
-
-Saved under `.scratchpad/coverage/new-leads/`:
-
-- `aero-inventory.html` and `aero-field-audit.json`.
-- `aero-root.html`, `aero-directions.html`, `aero-identity-controls.json` and
-  `aero-map-controls.json`.
-- `aero-photo-audit.json`, with 131 response/hash/image checks.
-- `aero-photo-control-receipt.json` and three saved visual controls.
-- `aero-overlap-report.json`, with both positive controls and no matches.
-
-The overlap execution receipt is `.scratchpad/coverage/aero-overlap.log`.
-All inventory batches and evidence remain local.
-The fresh connector receipt and full local donor snapshot are
-`.scratchpad/coverage/aero-live-connector.log` and
-`.scratchpad/coverage/aero-live-connector-result.json`.
-The revised saved-evidence receipt and 135-donor snapshot are
-`.scratchpad/coverage/parallel-al-ms-la/aero-nullable-replay.log` and
-`.scratchpad/coverage/parallel-al-ms-la/aero-nullable-replay-result.json`.
-The replay records SHA-256 hashes and byte lengths for all three saved inputs.

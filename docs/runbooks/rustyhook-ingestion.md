@@ -36,10 +36,6 @@ Color, stock, images, inventory date and yard position are optional. Native stoc
 
 Run `bun test src/server/ingestion/rustyhook` for focused parser, transform, checkpoint, traversal, drift, duplicate, response and callback checks.
 
-The saved qualification packet is `.scratchpad/coverage/parallel-mt-wy-nd/rustyhook-requalification/qualification-01/`. It contains the 30 newly authorized qualification GETs, exact 26-row accounting and three closing pages. Opening pages two and three reuse the immediate `release-01` captures. Qualification plus that three-control release used 33 new Rusty Hook GETs. Earlier held landing-route evidence remains frozen.
-
-The actual connector replay is `.scratchpad/coverage/parallel-mt-wy-nd/rustyhook-implementation/replay-saved.ts`. It verifies every frozen qualification manifest entry and each served body hash, blocks unmapped requests, round-trips the actual cursor after each chunk and compares all accepted source fields with the independent frozen oracle. Run it with Bun. It completes 32 logical saved reads (three opening pages, 26 details, three closing pages) across 11 chunks, emits 25 donors once, rejects the one VIN conflict and makes zero live requests. The largest saved cursor is 48,473 bytes. Outputs are `saved-replay.json`, `actual-canonical.json`, `actual-yard.json` and `actual-terminal-cursor.json` in that directory.
-
 The count-only `scripts/soak-rustyhook.ts` harness takes a caller-supplied chunk runner, defaults to the 448-request run bound, clamps each call to three units, validates serialized checkpoints and performs no persistence. A live soak requires a separate authorized source-read scope. This implementation does not authorize publication or production writes.
 
 The five-array overlap screen covers 6,561 frozen rows and found no matches to all 27 observed labelled/note identities. It is bounded saved evidence, not a global or production exclusivity claim. Full source scope, notes and candidate parity were independently reviewed under `.scratchpad/coverage/parallel-ma-ct-ri/rustyhook-source-review/`.

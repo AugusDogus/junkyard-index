@@ -53,14 +53,9 @@ The 2026-11-12 native capture contains 200 verified GET receipts, including 190 
 
 All rejected source identities were invalid; no eligible rejected identities appeared in this capture. Twelve accepted donors use eligible older serials. There were no different-owner eligible identity collisions.
 
-Saved source proof: `.scratchpad/coverage/parallel-ak-hi/evidence/fenix-ny-requalification.json`. The actual connector replay verifies all 200 response hashes, uses only saved native HTML through the request gate, and serializes every checkpoint:
-
 ```sh
 bun test src/server/ingestion/fenix-*.test.ts
-bun .scratchpad/coverage/parallel-ak-hi/helpers/replay_fenix.ts
 ```
-
-Terminal replay evidence: `.scratchpad/coverage/parallel-ak-hi/evidence/fenix-connector-terminal-replay.json`. It records 4,595 unique emissions, 84 rejections, 326 actual within-order repeats, 4,353 intentional alternate-order exclusions, 15 serialized checkpoints and 228 gated replay requests. Live HTTP and production writes are both zero.
 
 For an authorized fresh read-only soak, use `bun run soak:sources -- --sources=fenix --max-pages=1000`. It counts and discards vehicles without database, index or blob writes. Do not rerun a saved qualification crawl merely to reproduce the offline proof.
 

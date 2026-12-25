@@ -93,27 +93,6 @@ Run the source regression tests:
 bun test src/server/ingestion/mccauley-*.test.ts
 ```
 
-The frozen native packet is
-`.scratchpad/coverage/parallel-pa-md-wv/mccauley-required-qualification/`.
-Its original verification SHA256 is
-`0ddd4864e7ff9225159f2d4b8e842ce564b3859fe50e6ca7f6f150bf12d0d183`.
-The semantic clarification and independent reviews are additive artifacts under
-`addenda/source-semantics`, `parallel-ny-nj-de/mccauley-scope-review` and
-`parallel-mi-oh-wi/mccauley-canonical-review`.
-
-Replay the original saved HTML without native HTTP or persistence:
-
-```sh
-bun .scratchpad/coverage/parallel-pa-md-wv/mccauley-required-qualification/implementation/replay.ts
-```
-
-The replay verifies all 24 saved body pins, uses the actual connector and shared
-durable cursor codecs, exercises one-, eight- and 24-unit chunks and compares all
-25 canonical fields for every donor against the independent MI oracle. It adapts
-only the oracle's proposed source and yard-code placeholders. It checks final-only
-emission, 18 Automatic transmissions, exact accounting and an idle terminal replay.
-Saved transport rejects unknown requests and cannot fall through to live fetch.
-
 `soakMccauleyInventory` in `scripts/soak-mccauley.ts` is a count/discard driver.
 The caller owns transport and staging. Its total budget is at most 104 GETs
 (100 detail routes plus four opening/closing controls), with default eight-unit

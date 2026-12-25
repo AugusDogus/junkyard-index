@@ -35,16 +35,6 @@ Rejected IDs and unmodified native identity values:
 | 166119    | 2000           | `1GDKH1C9YJ500073`  |
 | 155817    | 2009           | `1S124HM244007779`  |
 
-Evidence root: `.scratchpad/coverage/parallel-me-nh-vt/white-bradstreet-requalification/`.
-
-- `checkpoint.json`, `page-001.json` through `page-016.json`, and corresponding HTML bodies preserve the complete native traversal.
-- `identity-audit.json` preserves accepted and rejected native identities.
-- `integrity-replay.json` verifies saved raw response hashes and native detail linkage.
-- `shared-parser-field-parity.json` compares every parsed native ID, year, make, model, VIN, lot and engine with the independent saved native-field audit. A regression test prevents native price headings from consuming the first make field.
-- `connector-replay.json` records the complete saved-response connector replay through two serialized cursor chunks with count/discard callbacks. It verifies 382 emitted identities, four rejects, zero duplicates, 16 new pages and one yard.
-- `yard-ownership-and-pin.json` and `native-yard-map.json` preserve native contact and place-pin evidence.
-- Active native detail control: `../evidence/white-detail-193589.html`, matching 2010 Peterbilt 386, VIN `1XPHD49X0AD113809`, lot `471B`.
-
 The soak helper in `scripts/soak-whitebradstreet.ts` accepts a connector callback and aggregates bounded chunks. It has no database or Blob access. Qualification and saved replay do not enable the source or write production inventory.
 
 ## Verification

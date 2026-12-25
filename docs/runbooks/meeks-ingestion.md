@@ -51,23 +51,6 @@ with its byte length and first 120 characters.
 The entire catalog has a two-minute deadline. Strict start/complete cursors and
 explicit terminal validation prevent incomplete runs from reconciling.
 
-The independent reference checks 35,375 canonical values, all 25 fields for
-each accepted donor. Registered-dispatcher memory database proofs compare those
-values at emission, snapshot decoding and persistence. Six rejected prior VINs
-keep their old metadata and clear missing flags, an absent seed retires and
-an AutoRecycler mirror is replaced while preserving its first-seen date. The
-1,421 rows in that proof include six artificial preservation seeds; admission
-counts only 1,415 accepted donors.
-
-Evidence is under `.scratchpad/coverage/parent-meeks-source-proof01/`,
-`parent-meeks-final01/`, `parent-meeks-final02/`,
-`parallel-mn-ia-ne-sd/meeks-implementation34/`,
-`parallel-ut-co-ok/meeks-saved-census24/`,
-`parallel-ut-co-ok/meeks-parent-review25/`,
-`parallel-al-ms-la/meeks-review49/` and AK physical review56.
-Saved closure does not establish an atomic provider snapshot or production
-storage capacity.
-
 The source runs unless its pause flag serves false. Qualification was local only. On request, ownership,
 closure or quality failure, preserve previous inventory and inspect both native
 views. Retry from the start cursor. Never force reconciliation from a failed

@@ -143,12 +143,7 @@ test. Fourteen current real HTTP HTML witnesses independently exercise the raw
 parser and request profile. This qualification does not claim a new live
 334-model census.
 
-- Original census and closing evidence:
-  `.scratchpad/coverage/parent-refills-nov14y/northwest_continue/`.
-- Current HTTP, native JavaScript, AJAX and Census evidence:
-  `.scratchpad/provider-coverage/nov14-provider-goal/northwest-expansion/`.
-- Offline fixture: `src/server/ingestion/northwest-test-fixtures/qualified-census.json.gz`.
-- Admission: `.scratchpad/provider-coverage/nov14-provider-goal/northwest-anchorage-local-admission.json`.
+Offline fixture: `src/server/ingestion/northwest-test-fixtures/qualified-census.json.gz`.
 
 Run `bun test --timeout 15000 src/server/ingestion/northwest-*.test.ts` offline.
 An authorized read-only soak is available through `soak:sources -- --sources=northwest`.

@@ -253,29 +253,3 @@ limits remain explicit when interpreting a completed snapshot.
 `scripts/soak-alln1.ts` is a count-and-discard driver. The caller supplies the
 connector and callbacks; it does not write inventory. Its total page budget is
 1 through 20. Production enablement is a separate decision.
-
-## Saved verification
-
-Native table pages, receipts, verified VIN search, donor outcomes and metadata
-are under `.scratchpad/coverage/parallel-al-ms-la/alln1-requalification/`.
-The independent source review is
-`.scratchpad/coverage/parallel-mn-ia-ne-sd/alln1-source-review/final-source-review.json`.
-The frozen independent canonical oracle and 57 presence identities are under
-`.scratchpad/coverage/parallel-mn-ia-ne-sd/alln1-code-review/`.
-
-The saved-only replay driver is
-`.scratchpad/coverage/parallel-az-nm-nv/alln1-plan/replay-alln1.ts`.
-It refuses unsaved requests and round-trips every chunk through
-`serializeDurableSourceCursor` and `parseDurableSourceCursor`. Reports,
-canonical output, input hashes and largest serialized checkpoints are in its
-`evidence/` directory. Budgets 1, 2, 3 and 32 use 10, eight, six and six
-cached calls, with zero live calls, photo calls or production writes. The
-largest paused serialized checkpoint is 155,548 bytes.
-
-Every replay matches the independent oracle on all canonical fields and all
-57 presence identities. Canonical SHA-256 is
-`a6e7693dd9427b062cd3c20a31696d30d7e2d8ef0467dbaab2e4d8cb51c75c64`.
-Independent canonical and physical-overlap verification is recorded in
-`.scratchpad/coverage/parallel-ky-tn-ar/evidence/alln1-overlap-verification.json`.
-Saved opening and closing reads reuse captured bodies; focused negative
-controls separately exercise scope drift, corruption and callback failure.

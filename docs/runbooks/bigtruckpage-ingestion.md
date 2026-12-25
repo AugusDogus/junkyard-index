@@ -47,14 +47,6 @@ two-minute timeout. A changed closing page blocks completion. Preserve prior
 published inventory and inspect the saved failure before restarting a fresh
 census. Resume only a validated unchanged checkpoint.
 
-## Evidence
-
-- Native capture: `.scratchpad/coverage/parallel-il-mo-ks/mo-specialty-rv56/capture-manifest-final.json`.
-- Independent source and physical review: `.scratchpad/coverage/parallel-pa-md-wv/misiuk-source-review67/report.json`.
-- Independent canonical reference: `.scratchpad/coverage/parallel-ny-nj-de/misiuk-canonical45/closing-oracle/canonical-reference.json`.
-- Actual application replay: `.scratchpad/coverage/parent-bigtruckpage-local01/replay.ts`.
-- Independent unchanged replay and admission authority: `.scratchpad/coverage/parent-bigtruckpage-independent01/application-validation.json` and `.scratchpad/coverage/bigtruckpage-local-admission.json`.
-
 Run `bun test src/server/ingestion/bigtruckpage-*.test.ts` and the shared
 durable-source, source-validation, and reconciliation tests after
 changes. The application proof uses saved responses and in-memory libSQL,
@@ -62,14 +54,3 @@ refuses unmatched requests and preconnects, compares all 25 canonical fields,
 and exercises actual source validation, commit claiming and reconciliation.
 Seed records test rejected-VIN metadata preservation, absent-donor retirement
 and replacement of an AutoRecycler mirror. Seeds do not add admission credit.
-
-The final independent replay passes seven saved requests in four serialized
-chunks, 3,600 field comparisons, all three negative terminal/minimum/drift
-controls and actual reconciliation. All 3,471 tests across 336 files pass,
-alongside lint, typecheck and scoped formatting. The admitted local count is
-48 donors at one physical yard. The two prior rejected-VIN seeds remain
-separate from that count.
-
-Saved-response and in-memory proofs do not establish a fresh live census or
-hosted database behavior. Deployment and production enablement remain outside
-this local work.

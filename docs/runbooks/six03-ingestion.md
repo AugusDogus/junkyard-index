@@ -159,15 +159,6 @@ eight rejects have no valid VIN. Twenty-five VIN groups have multiple owned
 destinations. No destination has multiple valid VINs in this saved census.
 All guards pass without model cleanup or preferred winners.
 
-Saved evidence is under
-`.scratchpad/coverage/parallel-me-nh-vt/603-finite-census11/`.
-The terminal manifest SHA256 is
-`f26fa5b9bc6df9f56dfffdce0b0dd57407a555ee878f54304dbdd9e1938fe65b`.
-Independent all-occurrence accounting is under
-`.scratchpad/coverage/parallel-ma-ct-ri/603-independent-review01/`.
-Independent physical review is under
-`.scratchpad/coverage/parallel-wa-or-id/603-nh-physical261-review01/`.
-
 Checked-in compressed fixtures retain the complete native catalog/contact,
 the exact native main/title/canonical/phone fragments of 1,023 donor bodies,
 and a complete Jeep detail example. `six03-test-fixtures/manifest.json` pins

@@ -2,10 +2,6 @@
 
 See the current [source flags and census floors](provider-coverage-go-live.md).
 
-Two additional Utah yards are locally qualified and unpublished.
-The user's local-only instruction remains in force. Do not push, deploy, enable
-this source or write inventory/photos to production.
-
 | Yard          | Native rows | Accepted donors |   Rejected |
 | ------------- | ----------: | --------------: | ---------: |
 | Ogden, `1064` |         979 |             959 | 20 (2.04%) |
@@ -49,8 +45,8 @@ Official contact pages and linked business pins establish these distinct sites:
 - Orem: 255 S. Geneva Road, Orem UT 84058, 801-756-5878,
   40.2926496 / -111.7331302.
 
-The five published Utah yards have different addresses and coordinates. These
-two would move Utah from five to seven after a separately authorized rollout.
+The five Utah yards published before these two have different addresses and
+coordinates.
 
 ## Terminal local proof
 
@@ -68,7 +64,7 @@ within or across the yards.
 
 Absent, placeholder, malformed, ambiguous or mismatched optional photo references
 become null without a photo request. A valid stock-bound photo URL still requires
-successful preservation. HTTP failures, invalid response bodies and storage errors
+successful preservation, except that an oversized photo becomes null. HTTP failures, invalid response bodies and storage errors
 abort the chunk without returning an advanced checkpoint or accepting reconciliation.
 
 Original XML capture was 02:29:48Z, photos were captured at 02:31:56-02:35:56Z
@@ -83,7 +79,7 @@ all 58 checkpoints, image decoding and rejection accounting. Resume controls
 accept exactly 10% rejection and fail above it. Resume photo accounting includes
 emitted donors without images while retaining exact preserved-hash accounting.
 Version 2 checkpoints reject the previous required-metadata policy's checkpoints;
-restart this unpublished source from its initial cursor after the policy change.
+restart this source from its initial cursor after the policy change.
 The source runs unless its pause flag serves false, requires 575 unique donors, and retains
 existing drift and duplicate guards.
 
@@ -93,26 +89,9 @@ existing drift and duplicate guards.
 photo preservation. Its production adapter uses the existing private photo
 store; the local soak uses memory only. Failures return no advanced checkpoint
 and preserve previously published inventory. Inspect the source before retrying
-the last validated checkpoint. No automatic provider retry is configured.
+the last validated checkpoint. Only photo transport errors
+retry, up to three attempts.
 
 Vehicle links use the yard's native PHP make search and the exact source make
 token, labeled **View matching inventory**. Match the stock number there.
 The PHP table does not visibly show VIN.
-
-Receipts under `.scratchpad/coverage/parallel-ut-co-ok/`:
-
-- `report.json`, `utpap-offline-replay.json`, `utpap-qualified-vehicles.json`.
-- `utpap-freshness-comparison.json`, `utpap-photo-audit.json` and archived cursors.
-- Independent source/application reviews in `parallel-wa-or-id/`, and photo
-  review in `parallel-mi-oh-wi/utpap-photo-review.json`.
-
-Required-field replay outputs and all archived checkpoints are under
-`.scratchpad/coverage/parallel-ma-ct-ri/assist-sc/utpap-new-policy-replay/`.
-The additional photo provenance and hashes are in
-`../utpap-new-policy-photos/capture-receipts.json` relative to that directory.
-
-The connector has 44 focused tests. Current policy checks are recorded under
-`.scratchpad/coverage/parallel-ma-ct-ri/assist-sc/utpap-new-policy-*.log`.
-The earlier affected application checks and full suite are recorded in
-`.scratchpad/coverage/utpap-*.log`. A valid source proof does not authorize
-production publication or enablement.

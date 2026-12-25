@@ -176,27 +176,10 @@ complete crawl in the same run, at most twice.
 
 ## Saved verification
 
-Qualification evidence is under
-`.scratchpad/coverage/parallel-ut-co-ok/joliet-20261112/`. Its request manifest
-contains 2 GETs and 309 read-only POSTs with bodies, paths, bytes and SHA-256.
-Independent source review verifies every retained body and all stock/field
-classifications without HTTP. Original root, inventory and public config remain
-under `.scratchpad/coverage/new-leads/`.
-
-`joliet-implementation-replay.ts` exercises the actual connector and shared
-durable codec at query budgets 1, 16 and 32. It checks every official table field,
-all canonical fields, presence, yard metadata and shared quality boundaries.
-The resulting 309, 20 and 10 chunks make 1,859, 414 and 364 cached calls, with
-zero live calls. `joliet-soak-replay.ts` exercises the actual soak/connector with
-40 actual codec round trips, 414 cached calls and identical canonical output.
-Reports, request manifests, checkpoints, input hashes and canonical records are
-in `implementation-replay/`. Canonical SHA-256 is
-`c7a4d5673c3815b9e42bb23673c779a437fa9fdf60d9a529b40fe74628187b96`.
-
 The new pure `vinplus-protocol.ts` shares only strict native envelopes, exact
 query encoding, analytics and primitive text/calendar-date parsing. Joliet's
 owner, selectors, metadata exclusions, config, HTTP, cursor and join/accounting
-policy stay explicit. No Littleton implementation or frozen artifact is changed.
+policy stay explicit.
 
 The November 15 saved HTML and analytics differ by 25 absolute year-count
 entries across 1,411 HTML stocks (1.77%), despite a net count difference of one.

@@ -126,38 +126,11 @@ The obsolete `/inventory/` DNS failure and recovered 404 are also retained.
 
 ## Evidence and verification
 
-- Capture: `.scratchpad/coverage/parallel-pa-md-wv/maps-native-frontier53/final-source-manifest.json`.
-- Independent reference, including historical serials: `.scratchpad/coverage/parallel-al-ms-la/calton-reference77-legacy01/`.
-- Serialized connector replay: `.scratchpad/coverage/calton-ut51-corrected-terminal-replay/`.
-- Shared dispatcher and memory-only persistence proof: `.scratchpad/coverage/parent-calton-local01/`.
-- Independent implementation review: `.scratchpad/coverage/parallel-ky-tn-ar/calton-final-review42/`.
-
 Focused checks cover native parsing, cross-page conflict quarantine, rejected
 VIN preservation, literal route aliases, bounded HTTP, cursor integrity,
 continuations, no early emission, callback failures, terminal source validation
 and pause-only flags. Run `bun test src/server/ingestion/calton-*.test.ts`
 and the shared durable-source and source-validation tests after changes.
-
-The parent replay checked all 679 saved response bodies through the shared
-dispatcher and 85 serialized checkpoints. All 25 canonical fields match the
-independent 12,549-donor reference at emission, snapshot and persistence.
-Validation and reconciliation pass in memory. Fifteen artificial rejected-VIN
-seeds retain their prior metadata, an absent seed retires, and the native source
-replaces an AutoRecycler mirror while retaining its first-seen date. Seed rows
-are excluded from accepted inventory counts.
-
-That proof caught a missing Calton reconciliation priority. The correction
-explicitly places Calton before AutoRecycler. New regressions check complete,
-unique source-priority registration and native mirror takeover. The full suite
-passed 3,440 tests before that correction; all 20 affected reconciliation tests,
-lint, typecheck and formatting pass afterward. The unchanged full replay then
-passed with the correction. Logs and the terminal receipt are retained in
-`.scratchpad/coverage/parent-calton-local01/`.
-
-Saved-response replay and memory-only persistence do not establish hosted
-Turso HTTP or Workflow payload capacity. Large checkpoints travel through
-shared SQL and workflow boundaries; validate those limits before any rollout.
-Remote Blob storage and production deployment are untested.
 
 ## Parallel archive replay
 

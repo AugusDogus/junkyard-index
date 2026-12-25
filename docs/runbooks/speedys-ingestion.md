@@ -88,20 +88,3 @@ Tests cover blank auxiliary labels, true required-claim conflicts, invalid VINs,
 non-default donor IDs, strict cursor resumes, malformed or skipped prefixes,
 unsupported filters/pagination, incomplete HTTP scope, closing drift and failed
 callbacks.
-
-Local admission on 2026-11-13 passed the actual durable dispatcher, source
-validation, commit claim and reconciliation in an in-memory database. The
-independent helper and root's unchanged rerun matched all 25 canonical fields
-at emission, staging and persistence. Four serialized two-request chunks
-completed the eight-request traversal and accepted one donor. Native ownership
-replaced a seeded AutoRecycler mirror while retaining its first-seen date.
-Five failure controls preserved prior inventory, including unsupported paging,
-incomplete completion evidence, identity drift and the existing count-drift gate.
-
-The saved application replay reuses the opening default/category bodies for
-their closing reads. ALL and donor detail use independent closing captures.
-This proves application behavior on saved responses, not a fresh live crawl.
-Evidence is in `.scratchpad/coverage/parent-speedys-independent01/`, with the
-admission receipt at `.scratchpad/coverage/speedys-local-admission.json`.
-All 3,502 tests, lint, typecheck and scoped formatting passed. This admission
-adds one local Virginia yard; the source runs unless its pause flag serves false.

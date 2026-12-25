@@ -107,32 +107,3 @@ The provider-only soak helper is `scripts/soak-rightway.ts`. It runs one full
 catalog through the caller's count-and-discard callback. The shared source
 runner uses the `rightway` source ID; it must not publish inventory during a
 local qualification.
-
-## Saved receipts and verification
-
-Native source evidence is under
-`.scratchpad/coverage/parallel-ky-tn-ar/evidence/`:
-
-- `asyd-native-rightwayautorecycling-com.{html,json}`: native yard identity.
-- `rightway-tn-vehicles.{html,json}`: full public vehicle table.
-- `rightway-tn-inventory-script.{html,json}`: inspected pagination script.
-- `rightway-native-list-audit.json`: all 543 extracted native records.
-- `asyd-profile-tn-rightway-auto-recycling-you-pull-it-decaturville-tn.{html,json}`:
-  matching public business coordinates.
-- `rightway-tn-donor-first.{html,json}` and
-  `rightway-tn-donor-latest.{html,json}`: source-linked detail controls.
-
-The required-field qualification is
-`.scratchpad/coverage/parallel-sc-platforms/evidence/rightway-required-only-requalification.json`.
-The actual saved connector replay is
-`.scratchpad/coverage/parallel-al-ms-la/rightway-connector-replay-result.json`
-with its `.log` receipt. All three input byte counts and SHA-256 hashes match
-their original HTTP receipts. This replay made zero live HTTP requests and
-performed no production writes.
-
-Focused parser, transform and connector tests cover malformed and filtered
-tables, optional nulls, older serials, duplicate identities, rejected presence,
-the unchanged rejection limit, response boundaries and callback failures.
-All 52 focused tests, changed-file lint and formatting checks passed. Repository
-typecheck remained blocked by concurrent provider integration, with no
-Rightway diagnostics.
