@@ -151,6 +151,7 @@ export interface TerminalSourceFailure {
 }
 
 const MAX_SINGLE_DAY_RESUME_CRAWL_AGE_MS = 24 * 60 * 60 * 1000;
+const CRAWL_CLOCK_SKEW_TOLERANCE_MS = 5 * 60 * 1000;
 
 const CursorWithStartedAt = Schema.Struct({
   startedAt: Schema.Int.check(
@@ -176,7 +177,8 @@ function isCrawlAgeExceeded(
 ): boolean {
   return (
     maxCrawlAgeMs !== undefined &&
-    (nowMs < crawlStartedAt || nowMs - crawlStartedAt > maxCrawlAgeMs)
+    (crawlStartedAt - nowMs > CRAWL_CLOCK_SKEW_TOLERANCE_MS ||
+      nowMs - crawlStartedAt > maxCrawlAgeMs)
   );
 }
 

@@ -469,6 +469,43 @@ test("Central resumes yesterday's unfinished checkpoint across 00:00Z within 24h
   expect(Either.isLeft(expired)).toBe(true);
   expect(emittedOnExpired).toBe(false);
 
+  // Clock 6 minutes behind startedAt (>5m skew) fails closed without emitting.
+  let emittedOnFutureSkew = false;
+  const futureSkew = await Effect.runPromise(
+    Effect.either(
+      streamCentralInventoryWithRequestGate(
+        {
+          startCursor: cursor,
+          now: () => yesterdayMs - 6 * 60_000,
+          maxPages: 8,
+          onBatch: () =>
+            Effect.sync(() => {
+              emittedOnFutureSkew = true;
+            }),
+        },
+        gate,
+      ),
+    ),
+  );
+  expect(Either.isLeft(futureSkew)).toBe(true);
+  expect(emittedOnFutureSkew).toBe(false);
+
+  // Clock 1 minute behind startedAt (within 5m tolerance) is accepted as fresh.
+  const withinSkew = await Effect.runPromise(
+    Effect.either(
+      streamCentralInventoryWithRequestGate(
+        {
+          startCursor: cursor,
+          now: () => yesterdayMs - 60_000,
+          maxPages: 1,
+          onBatch: () => Effect.void,
+        },
+        gate,
+      ),
+    ),
+  );
+  expect(Either.isRight(withinSkew)).toBe(true);
+
   // Within 24h across 00:00Z resumes cleanly, preserves startedDay, and publishes.
   let finalStatus: "paused" | "complete" = "paused";
   let emittedCount = 0;

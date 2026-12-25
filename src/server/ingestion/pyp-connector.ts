@@ -113,10 +113,12 @@ export function streamPypInventory<E, R>(options: {
         try: () => {
           if (crawlStartedAt === undefined) return;
           const currentNow = now();
-          if (
-            currentNow < crawlStartedAt ||
-            currentNow - crawlStartedAt > PYP_MAX_RUN_MS
-          ) {
+          if (crawlStartedAt - currentNow > 5 * 60_000) {
+            throw new Error(
+              "PYP run start timestamp is more than 5 minutes in the future, so this checkpoint cannot be trusted. Published inventory is unchanged; start a fresh crawl.",
+            );
+          }
+          if (currentNow - crawlStartedAt > PYP_MAX_RUN_MS) {
             throw new Error(
               "PYP 24-hour crawl limit exceeded, so this run's evidence is too old to publish. Published inventory is unchanged; start a fresh crawl.",
             );

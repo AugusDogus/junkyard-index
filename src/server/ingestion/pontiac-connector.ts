@@ -79,10 +79,13 @@ export function streamPontiacInventoryWithRequestGate<E, R>(
       if (!("startedAt" in state) || state.startedAt === undefined)
         return Effect.void;
       const currentNow = now();
-      if (
-        currentNow < state.startedAt ||
-        currentNow - state.startedAt > PONTIAC_MAX_RUN_MS
-      )
+      if (state.startedAt - currentNow > 5 * 60_000)
+        return Effect.fail(
+          failure(
+            "run start timestamp is more than 5 minutes in the future, so this checkpoint cannot be trusted",
+          ),
+        );
+      if (currentNow - state.startedAt > PONTIAC_MAX_RUN_MS)
         return Effect.fail(
           failure(
             "24-hour crawl limit exceeded, so this run's evidence is too old to publish",

@@ -101,6 +101,13 @@ export function streamByotInventory<E, R>(
           ? resumption.cursor
           : yield* unwrap(ByotCursor.begin(previous, now));
     }
+    if ("startedAt" in cursor && cursor.startedAt - now > 5 * 60_000)
+      return yield* Effect.fail(
+        ByotResult.error(
+          "daily run deadline",
+          "Run start timestamp is more than 5 minutes in the future, so this checkpoint cannot be trusted. Published inventory is unchanged; the next attempt starts a fresh sweep from the latest publication",
+        ),
+      );
     if ("startedAt" in cursor && now - cursor.startedAt > BYOT_MAX_RUN_MS)
       return yield* Effect.fail(
         ByotResult.error(
