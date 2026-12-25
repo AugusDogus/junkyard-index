@@ -1,4 +1,8 @@
-import { AlertRequest, matchAlertInSnapshot } from "@junkyard-index/search/alert-match";
+import {
+  alertCriteria,
+  AlertRequest,
+  matchAlertInSnapshot,
+} from "@junkyard-index/search/alert-match";
 import { SavedSearchFilters, savedSearchUrl } from "@junkyard-index/search/saved-search";
 import { SearchUrl } from "@junkyard-index/search/url";
 import { Effect, Option, Schema } from "effect";
@@ -9,7 +13,7 @@ const natural = Schema.Natural.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_
 const batchSize = 50;
 const strict = { onExcessProperty: "error" } as const;
 const parseFilters = Schema.decodeUnknownOption(Schema.fromJsonString(SavedSearchFilters), strict);
-const parseRequest = Schema.decodeUnknownOption(AlertRequest, strict);
+const parseRequest = Schema.decodeUnknownEffect(AlertRequest, strict);
 
 const generation = Schema.Struct({
   transfer: Schema.String,
@@ -46,7 +50,25 @@ const search = Schema.Struct({
   emailLower: Schema.NullOr(natural),
   discordLower: Schema.NullOr(natural),
   lastMatched: natural,
+  passedThrough: Schema.NullOr(natural),
 });
+
+/**
+ * Alerts used to match only plain words. Completed checks passed over a search
+ * with distance, an expression, a year or other query syntax without telling its
+ * owner. This picks out those searches so their first match starts fresh.
+ */
+function wasUnsupported(query: string, filters: SavedSearchFilters) {
+  const words = query.trim() ? query.trim().split(/\s+/u) : [];
+
+  return (
+    filters.near !== undefined ||
+    filters.expression !== undefined ||
+    words.length > 20 ||
+    words.some((word) => !/^[a-z0-9]+$/iu.test(word) || /^(?:and|or|not|\d{4})$/iu.test(word)) ||
+    (words.length > 1 && /^\d{2}$/u.test(words[0] ?? ""))
+  );
+}
 
 class InboxWindowError extends Schema.TaggedError<InboxWindowError>()("InboxWindowError", {
   message: Schema.String,
@@ -71,15 +93,16 @@ const matchSearch = Effect.fnUntraced(function* (
 
   if (Option.isNone(filters)) return { deferred: 1, intents: 0 };
 
-  const request = parseRequest({
+  const request = yield* parseRequest({
     query: row.query,
     filters: filters.value,
     lastCheckedAtMs: row.lower,
     checkedThroughMs: window.bound,
     hiddenSources,
-  });
+  }).pipe(Effect.tap(alertCriteria), Effect.option);
 
   if (Option.isNone(request)) return { deferred: 1, intents: 0 };
+  const skippedThrough = wasUnsupported(row.query, filters.value) ? row.passedThrough : null;
   const matches = new Map<number, Effect.Success<ReturnType<typeof matchAlertInSnapshot>>>();
   let intents = 0;
   let deferred = 0;
@@ -89,9 +112,11 @@ const matchSearch = Effect.fnUntraced(function* (
     const version = channel === "email" ? row.emailVersion : row.discordVersion;
     const start = channel === "email" ? row.emailStart : row.discordStart;
     const lower = channel === "email" ? row.emailLower : row.discordLower;
+    const passedOver = lower !== null && skippedThrough !== null && lower < skippedThrough;
 
-    // A newly enabled search first establishes its baseline without a digest.
-    if (start < window.sequence && lower !== null && lower < window.bound) {
+    // A newly enabled search, or one that earlier checks passed over, first
+    // establishes its baseline without a digest.
+    if (start < window.sequence && lower !== null && lower < window.bound && !passedOver) {
       const match =
         matches.get(lower) ??
         (yield* matchAlertInSnapshot({ ...request.value, lastCheckedAtMs: lower }));
@@ -205,7 +230,9 @@ export const tickInboxWindow = Effect.fnUntraced(function* (nowMs: number) {
           s.last_matched_publication_sequence::float8 AS "lastMatched",
           (extract(epoch FROM greatest(s.last_checked_at,w.checked_through))*1000)::float8 AS lower,
           (extract(epoch FROM greatest(s.last_checked_at,w.checked_through,e.checked_through))*1000)::float8 AS "emailLower",
-          (extract(epoch FROM greatest(s.last_checked_at,w.checked_through,d.checked_through))*1000)::float8 AS "discordLower"
+          (extract(epoch FROM greatest(s.last_checked_at,w.checked_through,d.checked_through))*1000)::float8 AS "discordLower",
+          (SELECT (extract(epoch FROM max(c.checked_through))*1000)::float8 FROM alerts.inbox_check c
+            WHERE c.id<>${window.id} AND (c.status='complete' OR c.search_cursor COLLATE "C" >= s.id)) AS "passedThrough"
           FROM alerts.saved_search s LEFT JOIN alerts.inbox_search_window w ON w.saved_search_id=s.id AND w.match_version=s.search_match_version
           LEFT JOIN alerts.inbox_channel_window e ON e.saved_search_id=s.id AND e.channel='email'
             AND e.match_version=s.search_match_version AND e.config_version=s.email_config_version
