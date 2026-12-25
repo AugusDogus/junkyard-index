@@ -130,7 +130,7 @@ test("preserves rejected, duplicate and excluded accounting and unresolved VIN o
   expect(result).toMatchObject({
     status: "complete",
     count: 1,
-    observedVins: ["OBSERVED-VIN"],
+    observedVins: ["NO-YEAR", "OBSERVED-VIN"],
     errors: [],
     accounting: {
       recordsProcessed: 4,

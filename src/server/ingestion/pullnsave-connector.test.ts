@@ -474,7 +474,15 @@ describe("Pull-N-Save catalog streaming", () => {
       stockId: "STK999999-1",
       vin: null,
     };
-    mockSearch(new Map([[1, [unlistedYardRow, missingVinRow]]]));
+    const missingModelRow = {
+      ...unlistedYardRow,
+      astStoreNumber: 1,
+      vin: " 1g6vs3388lu125932 ",
+      model: " ",
+    };
+    mockSearch(
+      new Map([[1, [unlistedYardRow, missingVinRow, missingModelRow]]]),
+    );
 
     const result = await Effect.runPromise(
       streamPullNSaveInventoryWithRequestGate(
@@ -485,20 +493,20 @@ describe("Pull-N-Save catalog streaming", () => {
 
     expect(result.status).toBe("complete");
     expect(result.count).toBe(0);
-    expect(result.observedVins).toEqual([]);
+    expect(result.observedVins).toEqual(["1G6VS3388LU125932"]);
     expect(result.cursor).toBe(2);
     expect(result.pagesProcessed).toBe(1);
     expect(result.accounting).toEqual({
-      recordsProcessed: 2,
+      recordsProcessed: 3,
       recordsExcluded: 1,
-      recordsRejected: 1,
+      recordsRejected: 2,
       duplicateVehicles: 0,
     });
     expect(connectorChunkMetrics(result, 0)).toEqual({
-      vehiclesProcessed: 1,
+      vehiclesProcessed: 2,
       uniqueVehicles: 0,
       duplicateVehicles: 0,
-      rejectedVehicles: 1,
+      rejectedVehicles: 2,
     });
   });
   test("cached known yards cannot override the current public list", async () => {
