@@ -157,6 +157,11 @@ const PACKED_CURSOR = "gzip:";
 const PACK_CURSOR_BYTES = 1024 * 1024;
 const MAX_CURSOR_BYTES = 32 * 1024 * 1024;
 
+/** The Worker sends a packed cursor straight back, usually to the same process.
+ * Reading 10 MiB of evidence again takes longer than fetching the next pages,
+ * so an unchanged one is reused. Anything else is unpacked and validated. */
+let lastPacked: { wire: string; cursor: DurableSourceCursor } | null = null;
+
 /** URG's cursor holds the evidence of every yard under way, up to about
  * 10 MiB, and the Worker keeps it in a 128 MiB isolate beside the run's
  * vehicles. The Worker only stores it and sends it back, so a large one
@@ -167,9 +172,10 @@ export function packCursor(
 ): unknown {
   if (source !== "urgiis") return cursor;
   const wire = JSON.stringify(cursor);
-  return wire.length > PACK_CURSOR_BYTES
-    ? PACKED_CURSOR + gzipSync(wire).toString("base64")
-    : cursor;
+  if (wire.length <= PACK_CURSOR_BYTES) return cursor;
+  const packed = PACKED_CURSOR + gzipSync(wire).toString("base64");
+  lastPacked = { wire: packed, cursor };
+  return packed;
 }
 
 export function unpackCursor(value: string): string {
@@ -304,7 +310,9 @@ export async function handleChunkRequest(
     payload.cursor === undefined
       ? definition.initialCursor
       : typeof payload.cursor === "string"
-        ? parseDurableSourceCursor(source, unpackCursor(payload.cursor))
+        ? source === "urgiis" && payload.cursor === lastPacked?.wire
+          ? lastPacked.cursor
+          : parseDurableSourceCursor(source, unpackCursor(payload.cursor))
         : parseDurableSourceCursor(
             source,
             serializeDurableSourceCursor(payload.cursor as DurableSourceCursor),
