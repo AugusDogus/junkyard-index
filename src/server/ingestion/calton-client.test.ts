@@ -5,6 +5,7 @@ import {
   CALTON_MAX_BODY_BYTES,
   CALTON_MID_CRAWL_403_COOLDOWN,
   CALTON_REQUEST_GAP_MS,
+  CALTON_REQUEST_RETRY,
   caltonRequestGate,
   readCaltonPage,
 } from "./calton-client";
@@ -25,7 +26,10 @@ import {
   deferralForTimeout,
   SHARED_REFUSALS,
 } from "./provider-refusal-test-support";
-import { SHARED_LANE_DEFERRAL_COOLDOWN } from "./shared-provider-host";
+import {
+  SHARED_LANE_DEFERRAL_COOLDOWN,
+  URG_LANE_REQUEST_RETRY,
+} from "./shared-provider-host";
 
 const originalFetch = globalThis.fetch;
 const url = "https://caltonautoparts.com/parts/CHEVROLET/CHEVROLET_PASS.";
@@ -138,7 +142,7 @@ test("Calton interruption aborts a stalled body and releases its reader", async 
   const result = await Effect.runPromise(
     Effect.gen(function* () {
       const fiber = yield* Effect.fork(readCaltonPage(url));
-      yield* TestClock.adjust("20 seconds");
+      yield* TestClock.adjust("30 seconds");
       return yield* Effect.either(Fiber.join(fiber));
     }).pipe(Effect.provide(TestContext.TestContext)),
   );
@@ -269,10 +273,43 @@ test.each(SHARED_REFUSALS)(
     expect(released).toBe(true);
   },
 );
-test("a Calton page that does not answer in 20 s defers through the shared timeout path", async () => {
+test("Calton uses a 30 s timeout while keeping URG_LANE_REQUEST_RETRY at 20 s for other sources", async () => {
+  expect(URG_LANE_REQUEST_RETRY.timeoutMs).toBe(20_000);
+  expect(CALTON_REQUEST_RETRY.timeoutMs).toBe(30_000);
+
+  // A page taking 25 s (> 20 s, < 30 s) MUST succeed for Calton.
+  let resolveSlow: ((response: Response) => void) | null = null;
+  stub(
+    () =>
+      new Promise<Response>((resolve) => {
+        resolveSlow = resolve;
+      }),
+  );
+  const slowResult = await Effect.runPromise(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.fork(Effect.either(readCaltonPage(url)));
+      yield* TestClock.adjust("25 seconds");
+      yield* Effect.sync(() => {
+        resolveSlow?.(
+          new Response(saved, {
+            headers: {
+              "content-type": "text/html",
+              "content-length": String(saved.length),
+            },
+          }),
+        );
+      });
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(TestContext.TestContext)),
+  );
+  expect(Either.isRight(slowResult)).toBe(true);
+  if (Either.isRight(slowResult)) expect(slowResult.right).toBe(saved);
+});
+
+test("a Calton page that does not answer in 30 s defers through the shared timeout path with deferral diagnostics", async () => {
   const { deferral, requests, aborted } = await deferralForTimeout(
     readCaltonPage(url),
-    20_000,
+    30_000,
   );
   expect(deferral).toBeInstanceOf(ProviderRefusedDeferred);
   expect(deferral?.message).toContain("timed out");
@@ -280,18 +317,23 @@ test("a Calton page that does not answer in 20 s defers through the shared timeo
     ...SHARED_LANE_DEFERRAL_COOLDOWN,
     retryAfterMs: 0,
   });
+  expect(deferral && ProviderChunkClock.diagnosticOf(deferral)).toEqual({
+    status: "timeout",
+    retryAfter: null,
+    elapsedMs: 30_000,
+  });
   expect(requests).toBe(1);
   expect(aborted).toBe(true);
 });
 // The fetch's own timer also aborts the body, so it must not fire before the
-// page deadline: a body that stalls past 20 s defers like a header timeout.
-test("a Calton page whose body stalls past 20 s defers through the shared timeout path", async () => {
+// page deadline: a body that stalls past 30 s defers like a header timeout.
+test("a Calton page whose body stalls past 30 s defers through the shared timeout path", async () => {
   const { deferral, error } = await deferralForBodyStall(
     readCaltonPage(url),
     "text/html",
   );
   expect(error).toBeInstanceOf(ProviderRefusedDeferred);
-  expect(deferral?.message).toContain("within 20 s (timed out)");
+  expect(deferral?.message).toContain("within 30 s (timed out)");
   expect(deferral && ProviderChunkClock.cooldownOf(deferral)).toEqual({
     ...SHARED_LANE_DEFERRAL_COOLDOWN,
     retryAfterMs: 0,

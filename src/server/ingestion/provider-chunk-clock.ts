@@ -103,6 +103,24 @@ export class ProviderCapacityDeferred extends Data.TaggedError(
 }
 
 /**
+ * Structured HTTP diagnostic captured when a request defers a chunk.
+ * Preserves the exact HTTP status (or `"timeout"`), raw `Retry-After` header
+ * value (or `null`), and measured request elapsed time in milliseconds.
+ */
+export type ProviderDeferralDiagnostic = {
+  readonly status: number | "timeout";
+  readonly retryAfter: string | null;
+  readonly elapsedMs: number;
+};
+
+/**
+ * Classifies whether a chunk deferral came from a real server refusal
+ * (HTTP 403/429, WAF challenge, or capacity refusal) that must back off with
+ * shared-origin storm escalation, or a transient failure (timeout / 5xx).
+ */
+export type ProviderDeferralKind = "refusal" | "transient";
+
+/**
  * A provider cannot be read consistently yet: its host is challenging this
  * client for a while, or public views it publishes separately have not caught
  * up with each other. Nothing from the chunk was accepted, so the source
@@ -110,7 +128,12 @@ export class ProviderCapacityDeferred extends Data.TaggedError(
  */
 export class ProviderNotReadyDeferred extends Data.TaggedError(
   "ProviderNotReadyDeferred",
-)<{ provider: string; detail: string; cooldown?: DeferralCooldown }> {
+)<{
+  provider: string;
+  detail: string;
+  cooldown?: DeferralCooldown;
+  diagnostic?: ProviderDeferralDiagnostic;
+}> {
   override get message() {
     return `${this.provider} is not ready to be read: ${this.detail} Nothing from this chunk was accepted and the last validated checkpoint is preserved; the source retries this chunk after its deferral delay.`;
   }
@@ -145,7 +168,11 @@ const minutes = (ms: number) => Math.round(ms / 60_000);
  */
 export class ProviderRefusedDeferred extends Data.TaggedError(
   "ProviderRefusedDeferred",
-)<{ failure: ProviderFailure; cooldown: DeferralCooldown }> {
+)<{
+  failure: ProviderFailure;
+  cooldown: DeferralCooldown;
+  diagnostic?: ProviderDeferralDiagnostic;
+}> {
   /** The cooldown with the provider's Retry-After. */
   get wait(): DeferralWait {
     return {
@@ -362,10 +389,20 @@ export const ProviderChunkClock = {
               const cooldown = isDeferral(error)
                 ? ProviderChunkClock.cooldownOf(error)
                 : null;
+              const diagnostic = isDeferral(error)
+                ? ProviderChunkClock.diagnosticOf(error)
+                : null;
+              const kind: ProviderDeferralKind =
+                isDeferral(error) &&
+                !ProviderChunkClock.isServerRefusalDeferral(error)
+                  ? "transient"
+                  : "refusal";
               if (error instanceof ProviderRefusedDeferred) {
                 yield* PausedChunkWait.record({
                   message: error.failure.message,
                   cooldown: error.wait,
+                  ...(diagnostic ? { diagnostic } : {}),
+                  kind,
                 });
                 yield* Effect.logWarning(
                   `${error.failure.message}. Returning this chunk's validated checkpoint; the source waits out this refusal before the next chunk resends this request.`,
@@ -374,6 +411,8 @@ export const ProviderChunkClock = {
                 yield* PausedChunkWait.record({
                   message: error.message,
                   cooldown,
+                  ...(diagnostic ? { diagnostic } : {}),
+                  kind,
                 });
                 yield* Effect.logWarning(
                   `${error.message} Returning this chunk's validated checkpoint; the source waits out this cooldown before the next chunk resends this request.`,
@@ -403,6 +442,63 @@ export const ProviderChunkClock = {
       : deferral instanceof ProviderNotReadyDeferred && deferral.cooldown
         ? { ...deferral.cooldown, retryAfterMs: 0 }
         : null,
+
+  /** Structured HTTP diagnostic (status or `"timeout"`, raw Retry-After header,
+   * elapsed time) captured for `deferral`, or null when unavailable. */
+  diagnosticOf: (
+    deferral: ProviderChunkDeferral,
+  ): ProviderDeferralDiagnostic | null => {
+    if (deferral instanceof ProviderRefusedDeferred) {
+      if (deferral.diagnostic !== undefined) return deferral.diagnostic;
+      const fault = deferral.failure.fault;
+      if (fault.kind === "timeout") {
+        return {
+          status: "timeout",
+          retryAfter: null,
+          elapsedMs: fault.afterMs,
+        };
+      }
+      if (
+        fault.kind === "rate-limited" ||
+        fault.kind === "origin-unavailable"
+      ) {
+        return {
+          status: fault.status,
+          retryAfter:
+            fault.retryAfterMs === null
+              ? null
+              : String(Math.ceil(fault.retryAfterMs / 1000)),
+          elapsedMs: 0,
+        };
+      }
+      return null;
+    }
+    if (deferral instanceof ProviderNotReadyDeferred) {
+      return deferral.diagnostic ?? null;
+    }
+    return null;
+  },
+
+  /** True when `deferral` represents a real upstream server refusal (HTTP 403/429,
+   * WAF challenge, or capacity refusal) that must keep full refusal backoff and
+   * shared-origin storm escalation. False for transient timeouts, 5xx origin
+   * outages, and local host-turn deferrals. */
+  isServerRefusalDeferral: (deferral: ProviderChunkDeferral): boolean => {
+    if (deferral instanceof ProviderRefusedDeferred) {
+      return deferral.failure.fault.kind === "rate-limited";
+    }
+    if (
+      deferral instanceof ProviderNotReadyDeferred ||
+      deferral instanceof ProviderCapacityDeferred
+    ) {
+      return true;
+    }
+    return false;
+  },
+
+  /** Compact human-readable diagnostic string for logs, warnings, and errors. */
+  formatDiagnostic: (diagnostic: ProviderDeferralDiagnostic): string =>
+    `deferral(status=${diagnostic.status}, retry-after=${diagnostic.retryAfter ?? "null"}, elapsedMs=${Math.max(0, Math.round(diagnostic.elapsedMs))})`,
 
   /** Whether `error` defers the chunk rather than failing it. Connectors that
    * wrap their failures keep a deferral as it is. */

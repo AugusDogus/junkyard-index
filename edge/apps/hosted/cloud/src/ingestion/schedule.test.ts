@@ -1431,8 +1431,472 @@ test("selectPassBatch reserves periodic non-large batch turns so a giant stale l
 test("hasSavedCheckpointError distinguishes saved checkpoints from chunk-1 container deferrals and clearing failures", () => {
   expect(hasSavedCheckpointError(CHECKPOINT_RESUME_ERROR)).toBe(true);
   expect(hasSavedCheckpointError(formatCheckpointCooldownError(300_000))).toBe(true);
+  expect(hasSavedCheckpointError(formatCheckpointCooldownError(300_000, "transient"))).toBe(true);
   expect(hasSavedCheckpointError(formatContainerUnavailableCooldownError(1))).toBe(false);
   expect(hasSavedCheckpointError("HTTP 500")).toBe(false);
   expect(hasSavedCheckpointError(null)).toBe(false);
   expect(STALE_AFTER_MS).toBe(36 * 60 * 60 * 1000);
+});
+
+test("stale (>36h) source with saved mid-crawl transient cooldown keeps priority 0 after its own cooldown without peer multiplication or suppression", () => {
+  const paused = new Set<string>();
+  const nowMs = Date.parse("2026-12-24T08:00:00Z");
+  const hoursAgo = (hours: number) => nowMs - hours * 3_600_000;
+
+  const lastPublishedAt = new Map<IngestionSourceDay["source"], number>([
+    ["aero", hoursAgo(18)], // fresh untouched
+    ["budget", hoursAgo(12)], // fresh untouched
+    ["pullnsave", hoursAgo(20)], // fresh active checkpoint
+    ["byot", hoursAgo(72)], // stale untouched
+    ["calton", hoursAgo(96)], // stale with saved mid-crawl transient cooldown (e.g. 20s timeout / 503)
+    ["central", hoursAgo(20)], // fresh peer in urg:aws with transient cooldown
+    ["scotts", hoursAgo(20)], // fresh peer in urg:aws with expired refusal cooldown
+    ["jimsimport", hoursAgo(20)], // fresh peer in urg:aws with expired refusal cooldown
+  ]);
+
+  const caltonTransient = dayRow({
+    source: "calton",
+    attempts: MARATHON_CHECKPOINT_ATTEMPTS + 4,
+    lastStartedAt: nowMs - 8 * 60_000,
+    lastCompletedAt: nowMs - 5 * 60_000, // 5m own cooldown has JUST elapsed
+    lastError: formatCheckpointCooldownError(300_000, "transient"),
+  });
+
+  // Cooling transient peer in urg:aws whose own 5m cooldown has NOT elapsed yet.
+  const centralTransientStillCooling = dayRow({
+    source: "central",
+    attempts: 2,
+    lastStartedAt: nowMs - 2 * 60_000,
+    lastCompletedAt: nowMs - 60_000,
+    lastError: formatCheckpointCooldownError(300_000, "transient"),
+  });
+
+  // Two urg:aws peers whose refusal cooldowns already elapsed hours ago (groupCount > 1).
+  const scottsOldRefusal = dayRow({
+    source: "scotts",
+    attempts: 3,
+    lastStartedAt: nowMs - 3 * 60 * 60_000,
+    lastCompletedAt: nowMs - 3 * 60 * 60_000 + 10_000,
+    lastError: formatCheckpointCooldownError(300_000, "refusal"),
+  });
+
+  const jimsOldRefusal = dayRow({
+    source: "jimsimport",
+    attempts: 3,
+    lastStartedAt: nowMs - 2 * 60 * 60_000,
+    lastCompletedAt: nowMs - 2 * 60 * 60_000 + 10_000,
+    lastError: formatCheckpointCooldownError(300_000, "refusal"),
+  });
+
+  const pullnsaveFreshActive = dayRow({
+    source: "pullnsave",
+    attempts: 2,
+    lastStartedAt: nowMs - 10 * 60_000,
+    lastCompletedAt: nowMs - 3 * 60_000,
+    lastError: CHECKPOINT_RESUME_ERROR,
+  });
+
+  // 1. Before calton's own 5m cooldown elapses, calton is NOT due yet.
+  expect(
+    dueSources({
+      days: [
+        caltonTransient,
+        centralTransientStillCooling,
+        scottsOldRefusal,
+        jimsOldRefusal,
+        pullnsaveFreshActive,
+      ],
+      enabledSources: [
+        "aero",
+        "budget",
+        "pullnsave",
+        "byot",
+        "calton",
+        "central",
+        "scotts",
+        "jimsimport",
+      ],
+      pausedSources: paused,
+      nowMs: nowMs - 1,
+      lastPublishedAt,
+    }),
+  ).not.toContain("calton");
+
+  // 2. The instant calton's own 5m cooldown elapses (NOT multiplied by groupCount > 1!),
+  // calton leads the entire queue at priority 0 ahead of stale cold starts and all fresh work.
+  const due = dueSources({
+    days: [
+      caltonTransient,
+      centralTransientStillCooling,
+      scottsOldRefusal,
+      jimsOldRefusal,
+      pullnsaveFreshActive,
+    ],
+    enabledSources: [
+      "aero",
+      "budget",
+      "pullnsave",
+      "byot",
+      "calton",
+      "central",
+      "scotts",
+      "jimsimport",
+    ],
+    pausedSources: paused,
+    nowMs,
+    lastPublishedAt,
+  });
+
+  expect(due[0]).toBe("calton");
+  expect(due.indexOf("calton")).toBeLessThan(due.indexOf("byot"));
+  expect(due.indexOf("byot")).toBeLessThan(due.indexOf("pullnsave"));
+  expect(due.indexOf("pullnsave")).toBeLessThan(due.indexOf("aero"));
+
+  // 3. An actively IN-FLIGHT peer in urg:aws MUST still prevent concurrent requests to urg:aws!
+  const aviationInFlight = dayRow({
+    source: "aviation",
+    attempts: 1,
+    lastStartedAt: nowMs - 2 * 60_000,
+    lastCompletedAt: null,
+    lastError: null,
+  });
+
+  expect(
+    dueSources({
+      days: [caltonTransient, aviationInFlight],
+      enabledSources: ["calton", "aviation", "aero"],
+      pausedSources: paused,
+      nowMs,
+      lastPublishedAt,
+    }),
+  ).toEqual(["aero"]);
+});
+
+test("real 403/429 server refusals still back off with shared-origin storm escalation, while stale early refusals resume ahead of fresh work once full backoff elapses", () => {
+  const paused = new Set<string>();
+  const nowMs = Date.parse("2026-12-23T14:00:00Z");
+  const hoursAgo = (hours: number) => nowMs - hours * 3_600_000;
+
+  const lastPublishedAt = new Map<IngestionSourceDay["source"], number>([
+    ["aero", hoursAgo(12)], // fresh untouched
+    ["calton", hoursAgo(80)], // stale with early mid-crawl 403 refusal (600s)
+    ["central", hoursAgo(18)], // fresh peer in urg:aws also hit 403/429 refusal
+    ["chaz", hoursAgo(160)], // stale chronic 429 refusal loop (>= MARATHON_CHECKPOINT_ATTEMPTS)
+  ]);
+
+  const calton403 = dayRow({
+    source: "calton",
+    attempts: 3,
+    lastStartedAt: nowMs - 15 * 60_000,
+    lastCompletedAt: nowMs - 10 * 60_000, // 10m ago; base refusal cooldown is 10m, 2 peers => 20m!
+    lastError: formatCheckpointCooldownError(600_000, "refusal"),
+  });
+
+  const central403 = dayRow({
+    source: "central",
+    attempts: 2,
+    lastStartedAt: nowMs - 2 * 60 * 60_000,
+    lastCompletedAt: nowMs - 2 * 60 * 60_000 + 10_000,
+    lastError: formatCheckpointCooldownError(600_000, "refusal"),
+  });
+
+  const chazChronic = dayRow({
+    source: "chaz",
+    attempts: MARATHON_CHECKPOINT_ATTEMPTS + 3,
+    lastStartedAt: nowMs - 60 * 60_000,
+    lastCompletedAt: nowMs - 59 * 60_000,
+    lastError: formatCheckpointCooldownError(300_000, "refusal"),
+  });
+
+  // At +10m (half of 2x=20m shared-origin refusal backoff), calton MUST still back off
+  // and urg:aws peers MUST still be held off!
+  expect(
+    dueSources({
+      days: [calton403, central403, chazChronic],
+      enabledSources: ["calton", "central", "aviation", "aero", "chaz"],
+      pausedSources: paused,
+      nowMs,
+      lastPublishedAt,
+    }),
+  ).toEqual(["aero", "chaz"]);
+
+  // At +20m (full 2x shared-origin refusal backoff elapsed), calton (early stale refusal)
+  // resumes AHEAD of fresh untouched aero (not trapped at priority 6/8 behind fresh work),
+  // even though groupCount > 1! Chronic chaz stays behind aero.
+  const afterFullBackoff = dueSources({
+    days: [calton403, central403, chazChronic],
+    enabledSources: ["calton", "central", "aviation", "aero", "chaz"],
+    pausedSources: paused,
+    nowMs: nowMs + 10 * 60_000,
+    lastPublishedAt,
+  });
+
+  expect(afterFullBackoff.indexOf("calton")).toBeLessThan(afterFullBackoff.indexOf("aero"));
+  expect(afterFullBackoff.indexOf("aero")).toBeLessThan(afterFullBackoff.indexOf("chaz"));
+});
+
+test("24-hour replay comparison: stale calton recovers and finishes while no small source waits longer than today", () => {
+  type Source = IngestionSourceDay["source"];
+
+  const DAY = "2026-12-24" as const;
+  const startMs = Date.parse("2026-12-24T04:00:00Z");
+  const endMs = Date.parse("2026-12-25T00:00:00Z");
+  const tickMs = 5 * 60_000;
+
+  const largeSources = new Set<Source>(["calton", "urgiis", "hollanderstores", "pyp", "row52"]);
+
+  const smallSources: readonly Source[] = [
+    "aero",
+    "budget",
+    "chesterfield",
+    "harrys",
+    "partsgalore",
+    "tearapart",
+    "rightway",
+    "upullitwa",
+    "aviation",
+    "central",
+    "scotts",
+    "jimsimport",
+    "joliet",
+    "littleton",
+  ];
+
+  const enabledSources: readonly Source[] = [
+    "calton",
+    "urgiis",
+    "hollanderstores",
+    "pyp",
+    "row52",
+    ...smallSources,
+  ];
+
+  const hoursAgo = (hours: number) => startMs - hours * 3_600_000;
+
+  const lastPublishedAt = new Map<Source, number>([
+    ["calton", hoursAgo(96)], // stale (>36h)
+    ["urgiis", hoursAgo(72)], // stale (>36h)
+    ["hollanderstores", hoursAgo(48)], // stale (>36h)
+    ["pyp", hoursAgo(20)],
+    ["row52", hoursAgo(18)],
+    ["aero", hoursAgo(18)],
+    ["budget", hoursAgo(18)],
+    ["chesterfield", hoursAgo(18)],
+    ["harrys", hoursAgo(18)],
+    ["partsgalore", hoursAgo(18)],
+    ["tearapart", hoursAgo(18)],
+    ["rightway", hoursAgo(18)],
+    ["upullitwa", hoursAgo(18)],
+    ["aviation", hoursAgo(18)],
+    ["central", hoursAgo(18)],
+    ["scotts", hoursAgo(18)],
+    ["jimsimport", hoursAgo(18)],
+    ["joliet", hoursAgo(18)],
+    ["littleton", hoursAgo(18)],
+  ]);
+
+  interface Profile {
+    readonly passesToPublish: number;
+    readonly durationMs: number;
+    readonly cooldownOnPass?: Readonly<
+      Record<number, { readonly retryMs: number; readonly kind: "transient" | "refusal" }>
+    >;
+  }
+
+  const profiles: Partial<Record<Source, Profile>> = {
+    calton: {
+      passesToPublish: 10,
+      durationMs: 6 * 60_000,
+      cooldownOnPass: {
+        2: { retryMs: 300_000, kind: "transient" }, // 20s/30s timeout or 503
+        5: { retryMs: 600_000, kind: "refusal" }, // mid-crawl 403
+        7: { retryMs: 300_000, kind: "transient" },
+      },
+    },
+    urgiis: { passesToPublish: 14, durationMs: 6 * 60_000 },
+    hollanderstores: { passesToPublish: 8, durationMs: 6 * 60_000 },
+    pyp: { passesToPublish: 6, durationMs: 6 * 60_000 },
+    row52: { passesToPublish: 3, durationMs: 4 * 60_000 },
+    aero: { passesToPublish: 1, durationMs: 60_000 },
+    budget: { passesToPublish: 1, durationMs: 60_000 },
+    chesterfield: { passesToPublish: 1, durationMs: 60_000 },
+    harrys: { passesToPublish: 1, durationMs: 60_000 },
+    partsgalore: { passesToPublish: 1, durationMs: 60_000 },
+    tearapart: { passesToPublish: 1, durationMs: 60_000 },
+    rightway: { passesToPublish: 1, durationMs: 60_000 },
+    upullitwa: { passesToPublish: 1, durationMs: 60_000 },
+    aviation: { passesToPublish: 1, durationMs: 90_000 },
+    central: {
+      passesToPublish: 2,
+      durationMs: 90_000,
+      cooldownOnPass: { 1: { retryMs: 300_000, kind: "transient" } },
+    },
+    scotts: {
+      passesToPublish: 2,
+      durationMs: 90_000,
+      cooldownOnPass: { 1: { retryMs: 300_000, kind: "refusal" } },
+    },
+    jimsimport: { passesToPublish: 2, durationMs: 90_000 },
+    joliet: {
+      passesToPublish: 2,
+      durationMs: 90_000,
+      cooldownOnPass: { 1: { retryMs: 300_000, kind: "refusal" } },
+    },
+    littleton: {
+      passesToPublish: 2,
+      durationMs: 90_000,
+      cooldownOnPass: { 1: { retryMs: 300_000, kind: "refusal" } },
+    },
+  };
+
+  const profileOf = (source: Source): Profile => {
+    const profile = profiles[source];
+
+    if (!profile) throw new Error(`Missing replay profile for ${source}`);
+
+    return profile;
+  };
+
+  // Simulates a full 24h day (04:00Z..23:55Z, 240 ticks).
+  // "baseline" models pre-Option-1 behavior (all cooldowns formatted as refusal,
+  // stale cooldowns dropped to priority 8 behind fresh work).
+  // "option1" uses the live Option 1 scheduler directly.
+  const simulate = (mode: "baseline" | "option1") => {
+    const daysBySource = new Map<Source, IngestionSourceDay>();
+    const progressBySource = new Map<Source, number>();
+    const runningEndsAt = new Map<Source, number>();
+    const firstStartAt = new Map<Source, number>();
+    const publishedAt = new Map<Source, number>();
+
+    const baselineDue = (days: readonly IngestionSourceDay[], nowMs: number) => {
+      // Pre-Option-1 behavior: every cooldown was untagged (treated as refusal),
+      // and any cooldown dropped straight to priority 6/8 even when stale.
+      // Simulate by checking whether any stale source has a cooldown row and moving it
+      // behind fresh work if we were on pre-Option-1.
+      const withoutStaleOverride = dueSources({
+        days,
+        enabledSources,
+        pausedSources: new Set(),
+        nowMs,
+        lastPublishedAt,
+      });
+
+      if (mode === "option1") return withoutStaleOverride;
+
+      // Baseline: any source whose lastError is a cooldown dropped to priority 8
+      // (after all non-cooldown work), regardless of staleness.
+      const bySrc = new Map(days.map((d) => [d.source, d]));
+
+      const nonCooldown = withoutStaleOverride.filter(
+        (s) => !(bySrc.get(s)?.lastError?.startsWith("Pass cooldown saved;") ?? false),
+      );
+
+      const cooldown = withoutStaleOverride.filter(
+        (s) => bySrc.get(s)?.lastError?.startsWith("Pass cooldown saved;") ?? false,
+      );
+
+      return [...nonCooldown, ...cooldown];
+    };
+
+    for (let nowMs = startMs; nowMs < endMs; nowMs += tickMs) {
+      // Finish any in-flight passes that completed by nowMs.
+      for (const [source, endsAt] of [...runningEndsAt.entries()]) {
+        if (endsAt > nowMs) continue;
+        runningEndsAt.delete(source);
+        const row = daysBySource.get(source);
+
+        if (!row) continue;
+        const profile = profileOf(source);
+        const passNum = (progressBySource.get(source) ?? 0) + 1;
+        progressBySource.set(source, passNum);
+
+        if (passNum >= profile.passesToPublish) {
+          daysBySource.set(source, {
+            ...row,
+            published: true,
+            lastCompletedAt: endsAt,
+            lastError: null,
+          });
+          publishedAt.set(source, endsAt);
+          continue;
+        }
+
+        const cooldown = profile.cooldownOnPass?.[passNum];
+
+        const error = cooldown
+          ? formatCheckpointCooldownError(
+              cooldown.retryMs,
+              mode === "baseline" ? "refusal" : cooldown.kind,
+            )
+          : CHECKPOINT_RESUME_ERROR;
+
+        daysBySource.set(source, {
+          ...row,
+          lastCompletedAt: endsAt,
+          lastError: error,
+        });
+      }
+
+      const days = [...daysBySource.values()];
+      const activeLarge = hasActiveLargeSource({ days, largeSources, nowMs });
+      const due = baselineDue(days, nowMs);
+
+      const batch = selectPassBatch({
+        due,
+        maxSources: 24,
+        largeSources,
+        activeLargeInFlight: activeLarge,
+        days,
+        nowMs,
+      });
+
+      for (const source of batch) {
+        const existing = daysBySource.get(source);
+        const attempts = (existing?.attempts ?? 0) + 1;
+
+        if (!firstStartAt.has(source)) firstStartAt.set(source, nowMs);
+
+        daysBySource.set(source, {
+          source,
+          day: DAY,
+          attempts,
+          failedAttempts: existing?.failedAttempts ?? 0,
+          published: false,
+          validationRejected: false,
+          lastStartedAt: nowMs,
+          lastCompletedAt: null,
+          lastRunId: `replay-${source}-${attempts}`,
+          lastError: null,
+        });
+        runningEndsAt.set(source, nowMs + profileOf(source).durationMs);
+      }
+    }
+
+    return { firstStartAt, publishedAt };
+  };
+
+  const baseline = simulate("baseline");
+  const option1 = simulate("option1");
+
+  // 1. Calton finishes significantly earlier under Option 1 than baseline.
+  const caltonBaselinePub = baseline.publishedAt.get("calton");
+  const caltonOption1Pub = option1.publishedAt.get("calton");
+  expect(caltonOption1Pub).toBeDefined();
+  expect(caltonBaselinePub).toBeDefined();
+  expect(caltonOption1Pub ?? Infinity).toBeLessThan(caltonBaselinePub ?? 0);
+
+  // 2. Every small source publishes and NO small source waits longer than today!
+  for (const source of smallSources) {
+    const basePub = baseline.publishedAt.get(source);
+    const optPub = option1.publishedAt.get(source);
+    const baseStart = baseline.firstStartAt.get(source);
+    const optStart = option1.firstStartAt.get(source);
+
+    expect(optPub).toBeDefined();
+    expect(basePub).toBeDefined();
+    expect(optStart).toBeDefined();
+    expect(baseStart).toBeDefined();
+    expect(optStart ?? Infinity).toBeLessThanOrEqual(baseStart ?? 0);
+    expect(optPub ?? Infinity).toBeLessThanOrEqual(basePub ?? 0);
+  }
 });

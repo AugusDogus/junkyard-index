@@ -276,6 +276,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
       if (record.errors.length > 0) logFields = { ...logFields, errors: record.errors };
 
+      if (record.deferrals !== undefined && record.deferrals.length > 0)
+        logFields = { ...logFields, deferrals: record.deferrals };
+
       if (
         record.outcome !== "published" ||
         record.yardIssues.length > 0 ||
@@ -791,7 +794,27 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
           yield* progressStore.save(takeCheckpoint());
 
-          return yield* stop("held", formatCheckpointCooldownError(chunk.retryAfterMs), {
+          const cooldownError = formatCheckpointCooldownError(
+            chunk.retryAfterMs,
+            chunk.deferral?.kind,
+          );
+
+          if (collector.hasNotableFindings()) {
+            const recordedAt = yield* Clock.currentTimeMillis;
+
+            yield* persistDiagnostics(
+              collector.finalize({
+                source,
+                day,
+                runId,
+                recordedAt,
+                outcome: "held",
+                error: cooldownError,
+              }),
+            );
+          }
+
+          return yield* stop("held", cooldownError, {
             preserveCheckpoint: true,
           });
         }

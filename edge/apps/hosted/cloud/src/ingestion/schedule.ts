@@ -59,14 +59,23 @@ function sharedOriginGroup(source: IngestionSource): string | null {
   return SHARED_ORIGIN_GROUP_BY_SOURCE[source] ?? null;
 }
 
+export type CheckpointCooldownKind = "refusal" | "transient";
+
 export const CHECKPOINT_COOLDOWN_SQL_RE =
-  "^Pass cooldown saved; checkpoint resumes after [0-9]+ ms( \\(container unavailable [0-9]+/[0-9]+\\))?\\.$";
+  "^Pass cooldown saved; checkpoint resumes after [0-9]+ ms( \\((transient|container unavailable [0-9]+/[0-9]+)\\))?\\.$";
 
 const CHECKPOINT_COOLDOWN_RE =
-  /^Pass cooldown saved; checkpoint resumes after (\d+) ms(?: \(container unavailable (\d+)\/(\d+)\))?\.$/;
+  /^Pass cooldown saved; checkpoint resumes after (\d+) ms(?: \((?:(transient)|container unavailable (\d+)\/(\d+))\))?\.$/;
 
-export function formatCheckpointCooldownError(retryAfterMs: number): string {
-  return `Pass cooldown saved; checkpoint resumes after ${Math.max(1, Math.ceil(retryAfterMs))} ms.`;
+export function formatCheckpointCooldownError(
+  retryAfterMs: number,
+  kind: CheckpointCooldownKind = "refusal",
+): string {
+  const ms = Math.max(1, Math.ceil(retryAfterMs));
+
+  return kind === "transient"
+    ? `Pass cooldown saved; checkpoint resumes after ${ms} ms (transient).`
+    : `Pass cooldown saved; checkpoint resumes after ${ms} ms.`;
 }
 
 export function formatContainerUnavailableCooldownError(
@@ -80,14 +89,21 @@ export function parseContainerUnavailableDeferrals(error: string | null): number
   if (!error) return 0;
   const match = CHECKPOINT_COOLDOWN_RE.exec(error);
 
-  if (!match?.[2]) return 0;
-  const parsed = Number(match[2]);
+  if (!match?.[3]) return 0;
+  const parsed = Number(match[3]);
 
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
 }
 
 function isContainerUnavailableCooldownError(error: string | null): boolean {
   return parseContainerUnavailableDeferrals(error) > 0;
+}
+
+function isTransientCooldownError(error: string | null): boolean {
+  if (!error) return false;
+  const match = CHECKPOINT_COOLDOWN_RE.exec(error);
+
+  return match?.[2] === "transient";
 }
 
 function parseCheckpointCooldownMs(error: string | null): number | null {
@@ -101,11 +117,19 @@ function parseCheckpointCooldownMs(error: string | null): number | null {
 }
 
 function isRateLimitCooldownError(error: string | null): boolean {
-  return parseCheckpointCooldownMs(error) !== null && !isContainerUnavailableCooldownError(error);
+  return (
+    parseCheckpointCooldownMs(error) !== null &&
+    !isContainerUnavailableCooldownError(error) &&
+    !isTransientCooldownError(error)
+  );
 }
 
 export function hasSavedCheckpointError(error: string | null): boolean {
-  return error === CHECKPOINT_RESUME_ERROR || isRateLimitCooldownError(error);
+  return (
+    error === CHECKPOINT_RESUME_ERROR ||
+    isRateLimitCooldownError(error) ||
+    isTransientCooldownError(error)
+  );
 }
 
 export function isCheckpointResumeError(error: string | null): boolean {
@@ -140,8 +164,7 @@ function sharedGroupCooldownCounts(
       day.published ||
       day.validationRejected ||
       isExhausted(day) ||
-      parseCheckpointCooldownMs(day.lastError) === null ||
-      isContainerUnavailableCooldownError(day.lastError)
+      !isRateLimitCooldownError(day.lastError)
     )
       continue;
     const group = sharedOriginGroup(day.source);
@@ -155,9 +178,7 @@ function sharedGroupCooldownCounts(
 function retryAt(day: IngestionSourceDay, groupCooldownCount = 1): number {
   const cooldownMs = parseCheckpointCooldownMs(day.lastError);
 
-  const effectiveGroupCount = isContainerUnavailableCooldownError(day.lastError)
-    ? 1
-    : groupCooldownCount;
+  const effectiveGroupCount = isRateLimitCooldownError(day.lastError) ? groupCooldownCount : 1;
 
   const delay =
     cooldownMs !== null
@@ -270,12 +291,20 @@ export function dueSources(params: {
   };
 
   const isStarvedEarlyCooldown = (day: IngestionSourceDay | undefined): boolean => {
-    if (!day || !isRateLimitCooldownError(day.lastError)) return false;
+    if (
+      !day ||
+      (!isRateLimitCooldownError(day.lastError) && !isTransientCooldownError(day.lastError))
+    )
+      return false;
 
     if (day.attempts >= MARATHON_CHECKPOINT_ATTEMPTS) return false;
 
     const group = sharedOriginGroup(day.source);
-    const groupCount = group !== null ? (cooldownCounts.get(group) ?? 1) : 1;
+
+    const groupCount =
+      group !== null && isRateLimitCooldownError(day.lastError)
+        ? (cooldownCounts.get(group) ?? 1)
+        : 1;
 
     if (groupCount > 1) return false;
 
@@ -283,37 +312,47 @@ export function dueSources(params: {
   };
 
   // Freshness-first priority tiers:
-  // 0: Stale (>36h / never published) with active saved progress (never marathon-demoted)
+  // 0: Stale (>36h / never published) with active saved progress (soft-deadline,
+  //    resumable carryover, or transient timeout/5xx cooldown once its own wait elapses)
   // 1: Stale cold untouched (or chunk-1 container-unavailable deferral)
   // 2: Stale bounded failure retry (after RETRY_DELAY_MS backoff, < MAX_ATTEMPTS_PER_DAY)
-  // 3: Fresh (<=36h) active saved progress (< MARATHON_CHECKPOINT_ATTEMPTS)
-  // 4: Fresh cold untouched (or chunk-1 container-unavailable deferral)
-  // 5: Fresh bounded failure retry
-  // 6: Starved early non-storm cooldown (single-peer, waited >= RETRY_DELAY_MS past retryAt)
-  // 7: Fresh marathon soft-deadline checkpoint (>= MARATHON_CHECKPOINT_ATTEMPTS)
-  // 8: Rate-limited cooldown loops
+  // 3: Stale early refusal cooldown (< MARATHON_CHECKPOINT_ATTEMPTS) once full refusal backoff elapses
+  // 4: Fresh (<=36h) active saved progress (< MARATHON_CHECKPOINT_ATTEMPTS)
+  // 5: Fresh cold untouched (or chunk-1 container-unavailable deferral)
+  // 6: Fresh bounded failure retry
+  // 7: Fresh starved early non-storm cooldown (single-peer, waited >= RETRY_DELAY_MS past retryAt)
+  // 8: Fresh marathon soft-deadline checkpoint (>= MARATHON_CHECKPOINT_ATTEMPTS)
+  // 9: Rate-limited refusal cooldown loops (including stale chronic refusal loops) and fresh cooldowns
   const priorityOf = (source: IngestionSource, day: IngestionSourceDay | undefined): number => {
-    if (day && isRateLimitCooldownError(day.lastError)) {
-      return isStarvedEarlyCooldown(day) ? 6 : 8;
-    }
-
     if (isStale(source)) {
-      if (hasSavedProgress(source, day)) return 0;
+      if (hasSavedProgress(source, day) || (day && isTransientCooldownError(day.lastError)))
+        return 0;
+
+      if (day && isRateLimitCooldownError(day.lastError)) {
+        return day.attempts < MARATHON_CHECKPOINT_ATTEMPTS ? 3 : 9;
+      }
 
       if (!day || isContainerUnavailableCooldownError(day.lastError)) return 1;
 
       return 2;
     }
 
-    if (hasSavedProgress(source, day)) {
-      if (day !== undefined && day.attempts >= MARATHON_CHECKPOINT_ATTEMPTS) return 7;
-
-      return 3;
+    if (
+      day &&
+      (isRateLimitCooldownError(day.lastError) || isTransientCooldownError(day.lastError))
+    ) {
+      return isStarvedEarlyCooldown(day) ? 7 : 9;
     }
 
-    if (!day || isContainerUnavailableCooldownError(day.lastError)) return 4;
+    if (hasSavedProgress(source, day)) {
+      if (day !== undefined && day.attempts >= MARATHON_CHECKPOINT_ATTEMPTS) return 8;
 
-    return 5;
+      return 4;
+    }
+
+    if (!day || isContainerUnavailableCooldownError(day.lastError)) return 5;
+
+    return 6;
   };
 
   return params.enabledSources
@@ -340,7 +379,7 @@ export function dueSources(params: {
 
       if (prioDiff !== 0) return prioDiff;
 
-      if (leftPrio === 6 || leftPrio === 8) {
+      if (leftPrio === 3 || leftPrio === 7 || leftPrio === 9) {
         const staleBucketDiff = (isStale(left) ? 0 : 1) - (isStale(right) ? 0 : 1);
 
         if (staleBucketDiff !== 0) return staleBucketDiff;
@@ -352,7 +391,7 @@ export function dueSources(params: {
         return (leftDay?.attempts ?? 0) - (rightDay?.attempts ?? 0);
       }
 
-      if (leftPrio === 7) {
+      if (leftPrio === 8) {
         const completedDiff = (leftDay?.lastCompletedAt ?? 0) - (rightDay?.lastCompletedAt ?? 0);
 
         if (completedDiff !== 0) return completedDiff;
@@ -360,7 +399,7 @@ export function dueSources(params: {
         return (leftDay?.attempts ?? 0) - (rightDay?.attempts ?? 0);
       }
 
-      if (leftPrio === 2 || leftPrio === 5) {
+      if (leftPrio === 2 || leftPrio === 6) {
         if (leftDay && rightDay) {
           const failedDiff = failedAttemptsOf(leftDay) - failedAttemptsOf(rightDay);
 
@@ -386,7 +425,7 @@ export function dueSources(params: {
         return (rightDay?.lastStartedAt ?? 0) - (leftDay?.lastStartedAt ?? 0);
       }
 
-      if (leftPrio === 3) {
+      if (leftPrio === 4) {
         const attemptDiff = (rightDay?.attempts ?? 0) - (leftDay?.attempts ?? 0);
 
         if (attemptDiff !== 0) return attemptDiff;

@@ -5,8 +5,10 @@ import { Effect, Fiber, Random, Schema, TestClock, TestContext } from "effect";
 import { ProviderFailure } from "./provider-failure";
 import {
   ProviderChunkClock,
+  ProviderNotReadyDeferred,
   ProviderRefusedDeferred,
 } from "./provider-chunk-clock";
+import { URG_LANE_REQUEST_RETRY } from "./shared-provider-host";
 import {
   fetchProviderBody,
   fetchProviderJson,
@@ -867,4 +869,181 @@ test("no provider client reads a body outside the shared attempt timer", () => {
       ),
     );
   expect(readers).toEqual([]);
+});
+
+describe("URG_LANE_REQUEST_RETRY deferral diagnostics", () => {
+  test("records HTTP status, raw retry-after header, and elapsedMs on 429, 5xx, timeout, and mid-crawl 403 deferrals", async () => {
+    // 1. HTTP 429 with Retry-After header
+    globalThis.fetch = Object.assign(
+      async () =>
+        new Response(null, {
+          status: 429,
+          headers: { "Retry-After": "120" },
+        }),
+      { preconnect: originalFetch.preconnect },
+    );
+    const rateLimited = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(testTime);
+        return yield* Effect.either(
+          fetchProviderBody({
+            url: "https://provider.example/parts/HONDA",
+            context: "URG test",
+            retry: URG_LANE_REQUEST_RETRY,
+            read: (res) => res.text(),
+          }),
+        );
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    );
+    expect(rateLimited._tag).toBe("Left");
+    if (rateLimited._tag === "Left") {
+      expect(rateLimited.left).toBeInstanceOf(ProviderRefusedDeferred);
+      const deferral = rateLimited.left as ProviderRefusedDeferred;
+      expect(ProviderChunkClock.diagnosticOf(deferral)).toEqual({
+        status: 429,
+        retryAfter: "120",
+        elapsedMs: 0,
+      });
+      expect(ProviderChunkClock.isServerRefusalDeferral(deferral)).toBe(true);
+    }
+
+    // 2. HTTP 503 without Retry-After header (transient)
+    let resolve503: ((res: Response) => void) | null = null;
+    globalThis.fetch = Object.assign(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolve503 = resolve;
+        }),
+      { preconnect: originalFetch.preconnect },
+    );
+    const unavailable = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(testTime);
+        const fiber = yield* Effect.fork(
+          Effect.either(
+            fetchProviderBody({
+              url: "https://provider.example/parts/HONDA",
+              context: "URG test",
+              retry: URG_LANE_REQUEST_RETRY,
+              read: (res) => res.text(),
+            }),
+          ),
+        );
+        yield* TestClock.adjust("1250 millis");
+        yield* Effect.sync(() => {
+          resolve503?.(new Response(null, { status: 503 }));
+        });
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    );
+    expect(unavailable._tag).toBe("Left");
+    if (unavailable._tag === "Left") {
+      expect(unavailable.left).toBeInstanceOf(ProviderRefusedDeferred);
+      const deferral = unavailable.left as ProviderRefusedDeferred;
+      expect(ProviderChunkClock.diagnosticOf(deferral)).toEqual({
+        status: 503,
+        retryAfter: null,
+        elapsedMs: 1250,
+      });
+      expect(ProviderChunkClock.isServerRefusalDeferral(deferral)).toBe(false);
+    }
+
+    // 3. Timeout at 20 s (transient)
+    globalThis.fetch = Object.assign(
+      (_input: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("aborted", "AbortError"));
+          });
+        }),
+      { preconnect: originalFetch.preconnect },
+    );
+    const timedOut = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(testTime);
+        const fiber = yield* Effect.fork(
+          Effect.either(
+            fetchProviderBody({
+              url: "https://provider.example/parts/HONDA",
+              context: "URG test",
+              retry: URG_LANE_REQUEST_RETRY,
+              read: (res) => res.text(),
+            }),
+          ),
+        );
+        yield* TestClock.adjust("20 seconds");
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    );
+    expect(timedOut._tag).toBe("Left");
+    if (timedOut._tag === "Left") {
+      expect(timedOut.left).toBeInstanceOf(ProviderRefusedDeferred);
+      const deferral = timedOut.left as ProviderRefusedDeferred;
+      expect(ProviderChunkClock.diagnosticOf(deferral)).toEqual({
+        status: "timeout",
+        retryAfter: null,
+        elapsedMs: 20_000,
+      });
+      expect(ProviderChunkClock.isServerRefusalDeferral(deferral)).toBe(false);
+    }
+
+    // 4. Mid-crawl HTTP 403 ProviderNotReadyDeferred thrown inside `read` (refusal)
+    let resolve403: ((res: Response) => void) | null = null;
+    globalThis.fetch = Object.assign(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolve403 = resolve;
+        }),
+      { preconnect: originalFetch.preconnect },
+    );
+    const forbidden = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(testTime);
+        const fiber = yield* Effect.fork(
+          Effect.either(
+            fetchProviderBody({
+              url: "https://provider.example/parts/HONDA",
+              context: "URG test",
+              retry: URG_LANE_REQUEST_RETRY,
+              read: async (res) => {
+                if (res.status === 403) {
+                  throw new ProviderNotReadyDeferred({
+                    provider: "URG test",
+                    detail: "HTTP 403 mid-crawl refusal",
+                    cooldown: {
+                      delayMs: 600_000,
+                      doubling: true,
+                      limitMs: 3_600_000,
+                    },
+                  });
+                }
+                return res.text();
+              },
+            }),
+          ),
+        );
+        yield* TestClock.adjust("320 millis");
+        yield* Effect.sync(() => {
+          resolve403?.(
+            new Response("Forbidden", {
+              status: 403,
+              headers: { "Retry-After": "600" },
+            }),
+          );
+        });
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    );
+    expect(forbidden._tag).toBe("Left");
+    if (forbidden._tag === "Left") {
+      expect(forbidden.left).toBeInstanceOf(ProviderNotReadyDeferred);
+      const deferral = forbidden.left as ProviderNotReadyDeferred;
+      expect(ProviderChunkClock.diagnosticOf(deferral)).toEqual({
+        status: 403,
+        retryAfter: "600",
+        elapsedMs: 320,
+      });
+      expect(ProviderChunkClock.isServerRefusalDeferral(deferral)).toBe(true);
+    }
+  });
 });

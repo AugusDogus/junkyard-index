@@ -750,3 +750,52 @@ test("Calton defers mid-crawl HTTP 403 with bounded cooldown and preserves in-ch
     expect(firstPageDeferred.left.message).toContain("403 Forbidden");
   }
 });
+
+test("Calton resumes yesterday's unfinished models checkpoint cleanly across 00:00Z without resetting cursor.day", async () => {
+  const run = harness();
+  const yesterdayMs = Date.parse("2026-12-24T23:50:00Z");
+  const todayMs = Date.parse("2026-12-25T04:05:00Z");
+
+  // Crawl into the models phase on 2026-12-24 before midnight.
+  let cursor: unknown = undefined;
+  let startedDay: number | null = null;
+  for (let pass = 0; pass < 10; pass += 1) {
+    const chunk = await Effect.runPromise(
+      streamCaltonInventory({
+        ...run.options,
+        startCursor: cursor,
+        now: () => yesterdayMs,
+        maxPages: 1,
+      }),
+    );
+    cursor = chunk.cursor;
+    if (chunk.cursor.phase === "models") {
+      startedDay = chunk.cursor.day;
+      break;
+    }
+  }
+  expect(startedDay).not.toBeNull();
+
+  // Resume on 2026-12-25 after 00:00Z until terminal completion.
+  let finalStatus: "paused" | "complete" = "paused";
+  let terminalCursor: unknown = cursor;
+  for (let pass = 0; pass < 30; pass += 1) {
+    const chunk = await Effect.runPromise(
+      streamCaltonInventory({
+        ...run.options,
+        startCursor: terminalCursor,
+        now: () => todayMs,
+        maxPages: 4,
+      }),
+    );
+    terminalCursor = chunk.cursor;
+    finalStatus = chunk.status;
+    if (chunk.cursor.phase === "models" || chunk.cursor.phase === "ready") {
+      expect(chunk.cursor.day).toBe(startedDay);
+    }
+    if (finalStatus === "complete") break;
+  }
+
+  expect(finalStatus).toBe("complete");
+  expect(run.batches.flat().length).toBeGreaterThan(0);
+});

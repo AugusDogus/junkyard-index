@@ -9,8 +9,10 @@ import { Clock, Duration, Effect, Schedule, Schema } from "effect";
 import { ProviderRequestError } from "./errors";
 import { ProviderFailure } from "./provider-failure";
 import {
+  ProviderNotReadyDeferred,
   ProviderRefusedDeferred,
   type DeferralCooldown,
+  type ProviderDeferralDiagnostic,
 } from "./provider-chunk-clock";
 
 const DEFAULT_USER_AGENT =
@@ -230,9 +232,15 @@ const timedOut = (context: string, policy: ProviderRetryPolicy) =>
  * spent waiting at the request gate does not count. */
 function sendProviderRequest<A>(
   params: ProviderRequestParams,
-  read: (response: Response, timeLeftMs: number) => Effect.Effect<A, Error>,
+  read: (
+    response: Response,
+    timeLeftMs: number,
+    startedAt: number,
+  ) => Effect.Effect<A, Error>,
 ): Effect.Effect<A, Error> {
   const policy = resolveRetryPolicy(params.retry);
+  let lastAttemptDiagnostic: ProviderDeferralDiagnostic | null = null;
+
   const requestAttempt = Effect.gen(function* () {
     const startedAt = yield* Clock.currentTimeMillis;
     const requestHeaders =
@@ -295,16 +303,29 @@ function sendProviderRequest<A>(
         duration: Duration.millis(policy.timeoutMs),
         onTimeout: () => timedOut(params.context, policy),
       }),
+      Effect.tapError((error) =>
+        error instanceof ProviderFailure && error.kind === "timeout"
+          ? Effect.map(Clock.currentTimeMillis, (now) => {
+              lastAttemptDiagnostic = {
+                status: "timeout",
+                retryAfter: null,
+                elapsedMs: Math.max(0, now - startedAt),
+              };
+            })
+          : Effect.void,
+      ),
     );
 
     // Classify a refusal before onResponse, so a hook that rejects every
     // non-200 cannot turn a 429 or 5xx into a generic error.
-    const refusal = refusalOf(
-      response,
-      params.context,
-      yield* Clock.currentTimeMillis,
-    );
+    const respondedAt = yield* Clock.currentTimeMillis;
+    const refusal = refusalOf(response, params.context, respondedAt);
     if (refusal) {
+      lastAttemptDiagnostic = {
+        status: response.status,
+        retryAfter: response.headers.get("Retry-After"),
+        elapsedMs: Math.max(0, respondedAt - startedAt),
+      };
       // Release the connection; a failed cancel leaves nothing to recover.
       yield* Effect.promise(() =>
         (response.body?.cancel() ?? Promise.resolve()).catch(() => undefined),
@@ -327,7 +348,19 @@ function sendProviderRequest<A>(
     : requestAttempt;
   const attempt = Effect.flatMap(gatedRequest, ({ response, startedAt }) =>
     Effect.flatMap(Clock.currentTimeMillis, (now) =>
-      read(response, policy.timeoutMs - (now - startedAt)),
+      read(response, policy.timeoutMs - (now - startedAt), startedAt).pipe(
+        Effect.tapError((error) =>
+          error instanceof ProviderFailure && error.kind === "timeout"
+            ? Effect.map(Clock.currentTimeMillis, (timedOutAt) => {
+                lastAttemptDiagnostic = {
+                  status: "timeout",
+                  retryAfter: null,
+                  elapsedMs: Math.max(0, timedOutAt - startedAt),
+                };
+              })
+            : Effect.void,
+        ),
+      ),
     ),
   );
 
@@ -347,6 +380,9 @@ function sendProviderRequest<A>(
         ? new ProviderRefusedDeferred({
             failure: error,
             cooldown: policy.cooldown,
+            ...(lastAttemptDiagnostic !== null
+              ? { diagnostic: lastAttemptDiagnostic }
+              : {}),
           })
         : error;
     }),
@@ -372,7 +408,7 @@ export function fetchProviderBody<A>(
   params: ProviderBodyParams<A>,
 ): Effect.Effect<A, Error> {
   const policy = resolveRetryPolicy(params.retry);
-  return sendProviderRequest(params, (response, timeLeftMs) => {
+  return sendProviderRequest(params, (response, timeLeftMs, startedAt) => {
     let pending: Promise<A> | null = null;
     return Effect.tryPromise({
       try: (signal) => {
@@ -384,6 +420,26 @@ export function fetchProviderBody<A>(
           ? cause
           : new Error(`${params.context} body read failed: ${String(cause)}`),
     }).pipe(
+      Effect.catchIf(
+        (cause): cause is ProviderNotReadyDeferred =>
+          cause instanceof ProviderNotReadyDeferred &&
+          cause.diagnostic === undefined,
+        (cause) =>
+          Effect.flatMap(Clock.currentTimeMillis, (now) =>
+            Effect.fail(
+              new ProviderNotReadyDeferred({
+                provider: cause.provider,
+                detail: cause.detail,
+                ...(cause.cooldown ? { cooldown: cause.cooldown } : {}),
+                diagnostic: {
+                  status: response.status,
+                  retryAfter: response.headers.get("Retry-After"),
+                  elapsedMs: Math.max(0, now - startedAt),
+                },
+              }),
+            ),
+          ),
+      ),
       // Interruption returns only after the body reader is released.
       Effect.ensuring(
         Effect.promise(async () => {
