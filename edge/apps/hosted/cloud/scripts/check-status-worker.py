@@ -53,7 +53,7 @@ sql("""
     INSERT INTO search.vehicle(vin,search_vin,source,location_code,service,make,make_aliases,year,known,
       arrival_ts,first_seen,alert_eligible,vin_tokens,search_tokens,words,card)
       VALUES ('fixture-vin','fixture-vin','northwest','fixture','unknown','Ford','{Ford}',2000,1,
-        fixture_clock(1),fixture_clock(2),false,'{}','{}',''::tsvector,'{"objectID":"fixture-vin"}');
+        fixture_clock(1),fixture_clock(2),false,'{}','{}',''::tsvector,'{"objectID":"fixture-vin","_geoloc":{"lat":0,"lng":0}}');
     INSERT INTO search.facet_count(source,location_code,service,make,make_aliases,year,vehicles)
       VALUES ('northwest','fixture','unknown','Ford','{Ford}',2000,1);
     SELECT search.verify_default_count();
