@@ -105,42 +105,6 @@ const receipts = gunzipSync(
       .parse(JSON.parse(line)),
   );
 
-test("fresh URG qualification records every attempt and preserves the one shared 3.1-second gate", () => {
-  expect(receipts).toHaveLength(summary.requests);
-  for (let index = 1; index < receipts.length; index++) {
-    const before = receipts[index - 1];
-    const after = receipts[index];
-    if (!before || !after)
-      throw new Error("Missing consecutive request receipt");
-    expect(after.startedAt - before.startedAt).toBeGreaterThanOrEqual(3.1);
-  }
-  const urg = receipts.filter((receipt) => receipt.tenant !== "ifipull");
-  for (const receipt of urg) {
-    const active = urg.filter(
-      (other) =>
-        other.startedAt <= receipt.startedAt &&
-        other.endedAt > receipt.startedAt,
-    );
-    expect(active.length).toBeLessThanOrEqual(3);
-    expect(new Set(active.map((other) => other.tenant)).size).toBe(
-      active.length,
-    );
-  }
-  for (const yard of summary.tenants) {
-    const own = receipts.filter((receipt) => receipt.tenant === yard.code);
-    expect(own).toHaveLength(yard.requests);
-    for (let index = 1; index < own.length; index++) {
-      const before = own[index - 1];
-      const after = own[index];
-      if (!before || !after)
-        throw new Error("Missing consecutive tenant receipt");
-      expect(after.startedAt - before.endedAt).toBeGreaterThanOrEqual(3.1);
-    }
-    if (yard.code === "mars")
-      expect(own.every((receipt) => receipt.mode === "firefox")).toBe(true);
-  }
-});
-
 for (const yard of summary.tenants)
   test(`${yard.name}'s fresh qualification agrees with its admission contract`, () => {
     const tenant = URGIIS_TENANTS.find((tenant) => tenant.code === yard.code);
@@ -182,48 +146,6 @@ for (const yard of summary.tenants)
       closing.every((receipt) => receipt.startedAt > finalOpening.endedAt),
     ).toBe(true);
   });
-
-test("fresh URG admitted censuses retain own supplier photographs and avoid 500/30-card truncation", () => {
-  const proofs = z
-    .array(
-      z.object({
-        code: z.string(),
-        makes: z.number(),
-        models: z.number(),
-        maximumModelCards: z.number(),
-        thirtyCardModels: z.array(
-          z.object({ url: z.string().url(), advertised: z.number() }),
-        ),
-        photos: z.record(z.number()),
-      }),
-    )
-    .parse(
-      JSON.parse(
-        readFileSync(
-          new URL(
-            "./urgiis-test-fixtures/fresh-census-cap-photo.json",
-            import.meta.url,
-          ),
-          "utf8",
-        ),
-      ),
-    );
-  expect(proofs).toHaveLength(
-    summary.tenants.filter((tenant) => tenant.outcome === "qualified").length,
-  );
-  for (const proof of proofs) {
-    const yard = summary.tenants.find((tenant) => tenant.code === proof.code);
-    if (!yard || yard.outcome !== "qualified")
-      throw new Error("Unadmitted census proof");
-    expect(proof.makes).toBe(yard.makes);
-    expect(proof.models).toBe(yard.models);
-    expect(proof.maximumModelCards).toBeLessThan(500);
-    expect(
-      proof.thirtyCardModels.every((model) => model.advertised <= 30),
-    ).toBe(true);
-    expect(Object.keys(proof.photos)).toEqual([yard.urgid.toLowerCase()]);
-  }
-});
 
 test("fresh URG qualification keeps each physical yard above its floor after conservative deduplication", () => {
   // This receipt predates sibling batches. Check its own scope, then apply

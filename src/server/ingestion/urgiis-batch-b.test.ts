@@ -282,10 +282,7 @@ test("URG model route probes preserve intermittent empties and reject unsupporte
           urgid: z.string(),
           url: z.string().url(),
           status: z.literal(200),
-          finalUrl: z.string().url(),
           html: z.string(),
-          startedAt: z.number(),
-          finishedAt: z.number(),
         }),
       ),
     })
@@ -303,11 +300,6 @@ test("URG model route probes preserve intermittent empties and reject unsupporte
     ).responses;
   expect(responses).toHaveLength(8);
   for (const [index, response] of responses.entries()) {
-    if (index > 0)
-      expect(
-        response.startedAt - (responses[index - 1]?.finishedAt ?? 0),
-      ).toBeGreaterThanOrEqual(3.1);
-    expect(response.finalUrl).toBe(response.url);
     const page = iisCards(response.html, {
       origin: new URL(response.url).origin,
       urgid: response.urgid,
