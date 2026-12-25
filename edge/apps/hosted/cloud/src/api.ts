@@ -105,11 +105,15 @@ const queryAlert = Effect.gen(function* () {
   );
 
   if (Option.isNone(decoded)) return HttpServerResponse.empty({ status: 400 });
-  const result = yield* matchAlert(decoded.value);
 
-  return yield* HttpServerResponse.json(result, {
-    headers: { "cache-control": "private, no-store" },
-  });
+  return yield* matchAlert(decoded.value).pipe(
+    Effect.flatMap((result) =>
+      HttpServerResponse.json(result, { headers: { "cache-control": "private, no-store" } }),
+    ),
+    Effect.catchTag("InvalidDashboardSearch", () =>
+      Effect.succeed(HttpServerResponse.empty({ status: 400 })),
+    ),
+  );
 });
 
 export default Api.make(
