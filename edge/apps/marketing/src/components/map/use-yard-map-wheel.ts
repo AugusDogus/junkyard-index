@@ -1,6 +1,5 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { flushSync } from "react-dom";
-import type { Map as TileMap } from "pigeon-maps";
 import type { YardMapView } from "./yard-map-projection.ts";
 import { YardMapWheel } from "./yard-map-wheel.ts";
 
@@ -11,8 +10,7 @@ import { YardMapWheel } from "./yard-map-wheel.ts";
  * scrolls and the hint shows.
  */
 export function useYardMapWheel(
-  frame: RefObject<HTMLElement | null>,
-  map: RefObject<TileMap | null>,
+  frameRef: RefObject<HTMLElement | null>,
   latest: {
     readonly enabled: boolean;
     readonly view: YardMapView;
@@ -25,58 +23,69 @@ export function useYardMapWheel(
   });
 
   useEffect(() => {
-    const element = frame.current;
+    const frame = frameRef.current;
+    const map = frame?.parentElement;
 
-    if (!element) return;
+    if (!frame || !map) return;
     let pending = 0;
     let shownAt: number | null = null;
     let request: number | undefined;
     let pointer = { x: 0, y: 0 };
 
+    const fromMiddle = (element: HTMLElement) => {
+      const box = element.getBoundingClientRect();
+
+      return {
+        x: pointer.x - box.left - box.width / 2,
+        y: pointer.y - box.top - box.height / 2,
+        scale: box.width / element.offsetWidth,
+      };
+    };
+
     const show = (now: number) => {
       const { view, onView } = context.current;
       const step = YardMapWheel.step(pending, shownAt === null ? 16 : Math.min(now - shownAt, 100));
       const zoom = Math.max(1, Math.min(18, view.zoom + step));
-      // The place under the pointer stays there.
-      const shift = 1 - 2 ** (view.zoom - zoom);
-      const { width, height } = element.getBoundingClientRect();
 
-      const center = map.current?.pixelToLatLng([
-        width / 2 + pointer.x * shift,
-        height / 2 + pointer.y * shift,
-      ]);
+      if (zoom === view.zoom) pending = 0;
+      else {
+        pending -= step;
+        // CSS fits the overview to the screen. The first zoom ends that.
+        const { x, y, scale } = fromMiddle(frame);
 
-      pending = zoom === view.zoom ? 0 : pending - step;
+        const next = YardMapWheel.around(
+          view,
+          zoom,
+          { x: x / scale, y: y / scale },
+          fromMiddle(map),
+        );
 
-      // The next frame starts from this view, so it has to be in place by then.
-      if (center && zoom !== view.zoom) flushSync(() => onView({ center, zoom }));
-      shownAt = now;
+        // The next frame starts from this view, so it has to be in place by then.
+        flushSync(() => onView(next));
+      }
+
       request = Math.abs(pending) > 0.0001 ? requestAnimationFrame(show) : undefined;
-
-      if (request === undefined) shownAt = null;
+      shownAt = request === undefined ? null : now;
     };
 
     const onWheel = (event: WheelEvent) => {
       if (!context.current.enabled && !event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
       event.stopPropagation();
-      const box = element.getBoundingClientRect();
 
-      pointer = {
-        x: event.clientX - box.left - box.width / 2,
-        y: event.clientY - box.top - box.height / 2,
-      };
-
+      // Pigeon owns the view while a button drags it.
+      if (event.buttons !== 0) return;
+      pointer = { x: event.clientX, y: event.clientY };
       pending = YardMapWheel.add(pending, event.deltaY);
       request ??= requestAnimationFrame(show);
     };
 
-    element.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    frame.addEventListener("wheel", onWheel, { capture: true, passive: false });
 
     return () => {
-      element.removeEventListener("wheel", onWheel, { capture: true });
+      frame.removeEventListener("wheel", onWheel, { capture: true });
 
       if (request !== undefined) cancelAnimationFrame(request);
     };
-  }, [frame, map]);
+  }, [frameRef]);
 }
