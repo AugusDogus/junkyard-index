@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 
-/** The default link-preview image, served by src/app/opengraph-image.tsx. */
+/** The default link-preview image, served by the live site's marketing Worker. */
 export const SITE_IMAGE = {
   url: "/opengraph-image",
   width: 1200,
