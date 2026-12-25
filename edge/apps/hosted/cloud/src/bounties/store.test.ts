@@ -215,3 +215,53 @@ test("full bounty lifecycle matches live donor vehicles and enforces role state 
     }).pipe(Effect.provide(PgliteClient.layer())),
   );
 }, 30_000);
+
+test("the board matches hyphenated, run-together and mid-word model names", async () => {
+  const counts = await Effect.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* createInventory;
+      yield* createSearch;
+      yield* createAuth;
+      yield* createBountyBoard;
+      yield* sql`INSERT INTO auth."user"(id, name, email) VALUES ('buyer', 'Buyer', 'buyer@example.invalid')`;
+      yield* sql`INSERT INTO inventory.yard(source, code, name, city, state, lat, lng, updated_at)
+        VALUES ('wrenchapart', 'yard', 'Yard', 'Austin', 'Texas', 30, -97, 1)`;
+
+      for (const [vin, make, model] of [
+        ["1", "Ford", "F-150"],
+        ["2", "Ford", "F-250"],
+        ["3", "GMC", "SIERRA350"],
+        ["4", "Toyota", "4Runner"],
+      ] as const) {
+        yield* sql`INSERT INTO inventory.vehicle(
+            vin, source, year, make, model, location_code, location_name, state, state_abbr,
+            lat, lng, first_seen_at, last_seen_at
+          ) VALUES (${vin}, 'wrenchapart', 2005, ${make}, ${model}, 'yard', 'Yard', 'Texas', 'TX', 30, -97, 1, 1)`;
+        yield* sql`INSERT INTO search.vehicle(
+            vin, search_vin, source, location_code, service, make, make_aliases, year,
+            known, arrival_ts, first_seen, alert_eligible, vin_tokens, search_tokens, words, card
+          ) VALUES (${vin}, ${vin}, 'wrenchapart', 'yard', 'self_service', ${make}, ARRAY[${make.toLowerCase()}], 2005,
+            1, 1, 1, true, ARRAY[]::text[], ARRAY[]::text[], to_tsvector('simple', ${`${make} ${model}`}),
+            ${JSON.stringify({ objectID: vin, model, isMissing: false })}::jsonb)`;
+      }
+
+      for (const [make, model] of [
+        ["Ford", "F-150"],
+        ["GMC", "Sierra 1500"],
+        ["Toyota", "Runner"],
+        ["Ford", "Mustang"],
+      ] as const)
+        yield* sql`INSERT INTO bounties.bounty(
+            buyer_user_id, buyer_display_name, part_name, year_min, year_max, make, model,
+            destination_zip, bounty_cents, platform_fee_cents
+          ) VALUES ('buyer', 'Buyer', ${model}, 2004, 2006, ${make}, ${model}, '78701', 10000, 1500)`;
+
+      const board = yield* listBountyBoard({ status: "open" }, null);
+
+      return Object.fromEntries(board.bounties.map((b) => [b.partName, b.matchingDonorCount]));
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+
+  expect(counts).toEqual({ "F-150": 1, "Sierra 1500": 1, Runner: 1, Mustang: 0 });
+});
