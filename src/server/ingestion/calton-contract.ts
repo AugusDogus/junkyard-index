@@ -5,7 +5,7 @@ import { CALTON_ORIGIN, caltonOwnedUrl } from "./calton-html";
 import type { CaltonControl } from "./calton-record";
 import type { CanonicalVehicle } from "./types";
 
-export const CaltonLocationSchema = z
+const CaltonLocationSchema = z
   .object({
     code: z.string().min(1),
     name: z.string().min(1),
@@ -95,7 +95,6 @@ export function caltonControlUrl(
     : null;
 }
 export const CaltonContract = {
-  schema: CaltonContractSchema,
   parse(input: unknown) {
     return caltonBoundary("qualification contract", () =>
       CaltonContractSchema.parse(input),

@@ -126,7 +126,6 @@ export function centralSnapshot(
     vehicles: [...vehicles.values()],
     observedVins: [...observedVins].sort(),
     accounting,
-    conflictingVins: [...conflicts].sort(),
   };
 }
 

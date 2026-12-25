@@ -14,7 +14,7 @@ import {
 } from "./coutu-protocol";
 import { COUTU_YARD } from "./coutu-yard-metadata";
 
-export const COUTU_MAX_CURSOR_BYTES = 1024 * 1024;
+const COUTU_MAX_CURSOR_BYTES = 1024 * 1024;
 export const COUTU_MAX_REQUESTS = 1024;
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const scope = coutuHash({
