@@ -37,7 +37,7 @@ import { vinplusQuery } from "./vinplus-protocol";
 import { SourceValidationPolicy } from "./source-validation";
 
 export const PICKERS_MAX_CURSOR_BYTES = 1024 * 1024;
-export const PICKERS_POLICY_HASH = pickersHash({
+const PICKERS_POLICY_HASH = pickersHash({
   version: 1,
   source: "pickers",
   yard: PICKERS_YARD,
@@ -176,7 +176,7 @@ const proofSchema = z
     duplicateVehicles: z.literal(0),
   })
   .strict();
-export type PickersProof = z.infer<typeof proofSchema>;
+type PickersProof = z.infer<typeof proofSchema>;
 const common = {
   source: z.literal("pickers"),
   version: z.literal(1),
@@ -679,20 +679,18 @@ function verify(cursor: Exclude<RawCursor, { phase: "start" }>): void {
       );
   }
 }
-export const PickersCursorSchema = rawCursorSchema.superRefine(
-  (cursor, context) => {
-    if (cursor.phase === "start") return;
-    try {
-      verify(cursor);
-    } catch (cause) {
-      context.addIssue({
-        code: "custom",
-        message:
-          cause instanceof Error ? cause.message : "Invalid Pickers checkpoint",
-      });
-    }
-  },
-);
+const PickersCursorSchema = rawCursorSchema.superRefine((cursor, context) => {
+  if (cursor.phase === "start") return;
+  try {
+    verify(cursor);
+  } catch (cause) {
+    context.addIssue({
+      code: "custom",
+      message:
+        cause instanceof Error ? cause.message : "Invalid Pickers checkpoint",
+    });
+  }
+});
 export type PickersCursor = z.infer<typeof PickersCursorSchema>;
 function bounded(serialized: string): string {
   if (Buffer.byteLength(serialized) > PICKERS_MAX_CURSOR_BYTES)
