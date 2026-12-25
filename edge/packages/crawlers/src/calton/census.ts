@@ -14,7 +14,7 @@ export class CaltonReceiptUnavailable extends Schema.TaggedError<CaltonReceiptUn
   { url: Schema.String, message: Schema.String },
 ) {}
 
-export class RejectedCaltonCensus extends Schema.TaggedError<RejectedCaltonCensus>()(
+class RejectedCaltonCensus extends Schema.TaggedError<RejectedCaltonCensus>()(
   "RejectedCaltonCensus",
   { message: Schema.String },
 ) {}
