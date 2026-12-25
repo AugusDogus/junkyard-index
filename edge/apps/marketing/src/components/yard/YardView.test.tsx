@@ -333,3 +333,27 @@ describe("YardView yard_puller_cta_v1 eligibility", () => {
     );
   });
 });
+
+describe("YardView vehicle photo lightbox triggers", () => {
+  test("wraps donor photos in lightbox trigger buttons and opens lightbox from non-linked titles", () => {
+    const manualDoc = makeYardDocument({ makes: ["Ford"] });
+    const manualHtml = renderYardView(manualDoc, []);
+
+    expect(manualHtml).toContain("data-yard-photo-trigger");
+    expect(manualHtml).toContain('aria-label="Inspect photo of 2014 Ford Model1 SE"');
+    expect(manualHtml).toContain('data-yard-list-name="PICK-n-PULL San Antonio"');
+    expect(manualHtml).toContain('data-yard-list-place="San Antonio, TX"');
+    expect(manualHtml).toContain("data-yard-photo-open");
+    expect(manualHtml).not.toContain("data-yard-listing");
+
+    const deepLinkedDoc = {
+      ...manualDoc,
+      yard: { ...manualDoc.yard, source: "pyp" as const },
+    };
+
+    const deepHtml = renderYardView(deepLinkedDoc, []);
+    expect(deepHtml).toContain("data-yard-photo-trigger");
+    expect(deepHtml).toContain("data-yard-listing");
+    expect(deepHtml).not.toContain("data-yard-photo-open");
+  });
+});

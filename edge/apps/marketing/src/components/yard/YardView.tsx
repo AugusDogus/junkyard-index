@@ -528,7 +528,11 @@ function YardView({
                 : "The yard lists no vehicles right now."}
           </div>
         ) : (
-          <ul className="border-border bg-card divide-border mt-5 divide-y rounded-xl border px-4 sm:px-6">
+          <ul
+            data-yard-list-name={y.headline}
+            data-yard-list-place={y.city && y.state ? `${y.city}, ${y.state}` : y.state}
+            className="border-border bg-card divide-border mt-5 divide-y rounded-xl border px-4 sm:px-6"
+          >
             {v.vehicles.map((row) => (
               <VehicleRow
                 key={row.vin}
