@@ -3,10 +3,13 @@ import { ImageOff } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { siteOrigin } from "../../content/site-origin.ts";
 
-const widths = [32, 48, 64, 96, 128, 256, 384, 640, 750, 828, 1080, 1200, 1920, 2048, 3840];
+// The photo is 256 or 304 px wide, on screens of up to 3x.
+const widths = [256, 384, 640, 828, 1080];
 
+// `we` keeps small originals from being enlarged, which adds bytes but no detail.
 const resized = (url: string, width: number) =>
-  "https://wsrv.nl/?" + new URLSearchParams({ url, w: String(width), q: "75", output: "webp" });
+  "https://wsrv.nl/?" +
+  new URLSearchParams({ url, w: String(width), we: "", q: "75", output: "webp" });
 
 function MissingPhoto() {
   return (
@@ -85,7 +88,7 @@ function Photo({ src, eager }: { src: string; eager: boolean }) {
       )}
       <img
         ref={ref}
-        src={proxied ? resized(wsrv, 3840) : src}
+        src={proxied ? resized(wsrv, 640) : src}
         srcSet={
           proxied
             ? widths.map((width) => resized(wsrv, width) + " " + width + "w").join(", ")
