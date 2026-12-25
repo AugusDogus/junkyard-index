@@ -142,23 +142,27 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
       receiptEligible && (!near || (spec.minimumYear === null && spec.maximumYear === null));
 
     const yearSort = sort === "year-asc" || sort === "year-desc";
+    const byDistance = sort === "distance";
 
     // search.vehicle_match lacks the card, token and VIN columns that these need,
     // and phrase ranking reads the model from the card.
-    // No index orders a yard's vehicles by year, so paging yard by yard would read the wide row of
-    // every vehicle in the radius. One scan of the narrow copy already has the years.
-    const narrow =
-      (!countable || (near !== null && yearSort)) &&
+    const canNarrow =
       !spec.yardNames.length &&
       !query.vinGroups &&
       !query.keywords.fields.length &&
       !query.keywords.exact.length &&
       !query.keywords.alternatives.length &&
       !spec.terms.some(isVinTerm) &&
-      (spec.terms.length < 2 || sort === "newest" || sort === "oldest") &&
-      (yield* vehicleMatchReady);
+      (spec.terms.length < 2 || sort === "newest" || sort === "oldest");
 
-    const counted = countable && !narrow;
+    // Countable non-distance nearby queries still get exact totals from
+    // search.yard_point, while paging from the narrow copy avoids per-yard
+    // LATERAL scans on wide cards and WindowAgg sorts over every match.
+    const narrowCountedNearby =
+      countable && near !== null && !byDistance && (yield* vehicleMatchReady);
+
+    const narrow = !countable && canNarrow && (yield* vehicleMatchReady);
+    const counted = countable;
     const vehicles = narrow ? sql`search.vehicle_match` : sql`search.vehicle`;
 
     if (query.states.length)
@@ -242,7 +246,6 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
 
     if (near) {
       const end = offset + hitsPerPage;
-      const byDistance = sort === "distance";
 
       // Nearest first, a yard matters only if its vehicles overlap the page.
       // Yards at the same distance interleave, so they rank as one group.
@@ -263,7 +266,27 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
         ${meters === null ? sql`LEFT JOIN` : sql`JOIN`} near
         ON ${narrow ? atMatchPoint(sql) : atNearbyYard(sql)} ${where}`;
 
-      if (counted) {
+      if (narrowCountedNearby) {
+        result = sql`WITH near AS MATERIALIZED (${near}),
+          shown AS MATERIALIZED (
+            SELECT near_source, near_code, near_service, near_lat, near_lng, meters
+            FROM (SELECT *, near_service AS service FROM near) yards
+            WHERE ${serviceScope}
+          ),
+          totals AS MATERIALIZED (
+            SELECT ${summedCounts} FROM (SELECT near_service AS service, vehicles FROM near) yards
+          )
+          SELECT totals.*, CASE WHEN "nbHits" <= ${offset}::bigint THEN '[]'::json ELSE array_to_json(ARRAY(
+            SELECT (SELECT ${cardWithDistance} FROM search.vehicle AS v WHERE v.vin = page.vin)
+            FROM (
+              SELECT vehicle.vin, shown.meters
+              FROM shown
+              JOIN search.vehicle_match AS vehicle ON ${atMatchPoint(sql)}
+              ORDER BY ${order} LIMIT ${hitsPerPage} OFFSET ${offset}
+            ) page
+          )) END AS hits
+          FROM totals`;
+      } else if (counted) {
         result = sql`WITH near AS MATERIALIZED (${near}),
           shown AS (SELECT * FROM (SELECT *, near_service AS service FROM near) yards WHERE ${serviceScope}),
           wanted AS MATERIALIZED (${wanted})

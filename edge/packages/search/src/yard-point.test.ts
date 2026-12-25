@@ -160,6 +160,79 @@ test("nearby pages match a per-vehicle distance scan across split yards, ties an
         yield* check({}, sql`TRUE`, ["pullnsave"]);
         yield* check({ minYear: "2016", maxYear: "2018" }, sql`year BETWEEN 2016 AND 2018`, []);
         yield* check({ "makes[]": "Ford" }, sql`make = 'Ford'`, []);
+
+        // Cover every yard-type scope and empty-radius behavior for countable nearby sorts.
+        const scopes: ReadonlyArray<{
+          readonly params: readonly [string, string][];
+          readonly include: readonly string[];
+          readonly countExtra: boolean;
+        }> = [
+          { params: [], include: ["self_service", "both"], countExtra: true },
+          {
+            params: [["yardTypes[]", "full_service"]],
+            include: ["full_service", "both"],
+            countExtra: false,
+          },
+          {
+            params: [
+              ["yardTypes[]", "self_service"],
+              ["yardTypes[]", "full_service"],
+            ],
+            include: ["self_service", "full_service", "both"],
+            countExtra: false,
+          },
+          {
+            params: [["yardTypes", "all"]],
+            include: ["self_service", "full_service", "both"],
+            countExtra: false,
+          },
+        ];
+
+        for (const scope of scopes)
+          for (const [sort, order] of Object.entries(orders))
+            for (const target of [
+              { lat: origin.lat, lng: origin.lng, radius: 50, page: 0 },
+              { lat: origin.lat, lng: origin.lng, radius: 50, page: 9 },
+              { lat: 25.76, lng: -80.19, radius: 25, page: 0 },
+            ]) {
+              const near = yield* sql<{
+                vin: string;
+                geoDistance: number;
+                service: string;
+              }>`SELECT vin, round(meters)::int AS "geoDistance", service FROM (
+                  SELECT *, ${distanceMeters(sql, target)} AS meters FROM search.vehicle
+                ) measured
+                WHERE meters <= ${Math.round(target.radius * 1609.344)}
+                ORDER BY ${sql.literal(order)}`;
+
+              const shown = near.filter((row) => scope.include.includes(row.service));
+
+              const params = new URLSearchParams([
+                ...scope.params,
+                ["lat", String(target.lat)],
+                ["lng", String(target.lng)],
+                ["radius", String(target.radius)],
+                ["sort", sort],
+                ["page", String(target.page)],
+              ]);
+
+              const result = yield* searchDashboard(params, checkedSecond * 1000, {
+                tier: "full",
+                hiddenSources: [],
+              });
+
+              expect(result.nbHits).toBe(shown.length);
+              expect(result.extraFullServiceCount).toBe(
+                scope.countExtra ? near.filter((row) => row.service === "full_service").length : 0,
+              );
+              expect(
+                rankedHits(result.hits).map((hit) => [hit.vin, hit._rankingInfo.geoDistance]),
+              ).toEqual(
+                shown
+                  .slice(target.page * 24, target.page * 24 + 24)
+                  .map((row) => [row.vin, row.geoDistance]),
+              );
+            }
       }),
     ),
   );
