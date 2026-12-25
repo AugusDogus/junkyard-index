@@ -1,7 +1,3 @@
-import { inventoryHtmlAttribute } from "./inventory-html";
-
-export const chasencarsClass = (tag: string, name: string) =>
-  (inventoryHtmlAttribute(tag, "class") ?? "").split(/\s+/).includes(name);
 export function chasencarsText(raw: string): string {
   const entities = new Map([
     ["amp", "&"],

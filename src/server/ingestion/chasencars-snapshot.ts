@@ -193,7 +193,6 @@ export function chasencarsSnapshot(
     vehicles: [...vehicles.values()],
     observedVins: [...observedVins].sort(),
     rejected,
-    conflicts: [...conflicts].sort(),
     accounting,
     errors,
   };

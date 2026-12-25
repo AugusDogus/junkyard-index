@@ -6,7 +6,6 @@ import { AlsautoCursor } from "./alsauto-cursor";
 import { alsautoSnapshot, type AlsautoVehicle } from "./alsauto-snapshot";
 import { ALSAUTO_YARD, type AlsautoYard } from "./alsauto-configuration";
 import type { ConnectorChunkAccounting } from "./connector-chunk";
-import type { ProviderRequestGate } from "./provider-http-client";
 import type { AlsautoRecord } from "./alsauto-parser";
 
 export interface AlsautoOptions<E, R> {
@@ -131,15 +130,6 @@ export function streamAlsautoInventory<E, R>(options: AlsautoOptions<E, R>) {
         ),
     }),
   );
-}
-export function streamAlsautoInventoryWithRequestGate<E, R>(
-  options: Omit<AlsautoOptions<E, R>, "readPage">,
-  gate: ProviderRequestGate,
-) {
-  return streamAlsautoInventory({
-    ...options,
-    readPage: (url) => readAlsautoPage(url, gate),
-  });
 }
 export function streamAlsautoInventoryFromProvider<E, R>(
   options: Omit<AlsautoOptions<E, R>, "readPage">,

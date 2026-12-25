@@ -361,16 +361,3 @@ export const LonestarimportsCursor = {
     });
   },
 } as const;
-export const LonestarimportsCursorSchema = z
-  .unknown()
-  .transform((value, context) => {
-    try {
-      return parse(value);
-    } catch (cause) {
-      context.addIssue({
-        code: "custom",
-        message: cause instanceof Error ? cause.message : String(cause),
-      });
-      return z.NEVER;
-    }
-  });

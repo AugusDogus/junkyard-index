@@ -44,7 +44,6 @@ test("Chase N Cars soak rejects an unchanged checkpoint despite a claimed GET", 
       observedVins: [],
       errors: [],
       warnings: [],
-      rejections: [],
     })),
   ).rejects.toThrow("no valid progress");
 });
