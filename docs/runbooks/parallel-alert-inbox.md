@@ -14,7 +14,7 @@ Apply the candidate migrations. Import aligned account, alert and billing genera
 
 Set the optional Alchemy secret `PARALLEL_ALERT_TEST_INBOX_KEY` to 32 random bytes encoded as lowercase hexadecimal, distinct from `PARALLEL_ORACLE_KEY`. Call `POST /internal/alerts/test-inbox` on the parallel API with the oracle bearer token, `X-Alert-Inbox-Key` and one JSON body.
 
-- `{"action":"match"}` processes a bounded batch of enabled searches. Continue on `paused`. A positive `deferredSearches` count requires investigation before claiming coverage. An unarmed transfer, a missing publication or a changed snapshot can hold a window.
+- `{"action":"match"}` processes a bounded batch of enabled searches. Continue on `paused`. A positive `deferredSearches` count requires investigation before claiming coverage. `/api/status/alerts` shows the count from the last completed check without turning unhealthy. An unarmed transfer, a missing publication or a changed snapshot can hold a window.
 - `{"action":"deliver"}` attempts one eligible group per channel and returns counts. `captured` counts messages. `claimed`, `retried` and `cancelled` count intents. The receipt records the entitlement digest and as-of time of the copied billing state.
 
 Bodies stay in private Postgres. Delivery history and pending customer intents stay on their source ledger. Missing entitlement evidence retries the shadow group. The inactive key can be removed at any time to disable the route.
