@@ -16,6 +16,7 @@ import {
 import { inventoryVinWithCheckDigit } from "./inventory-vin-check-digit";
 import { transformVanderHaagsDonor } from "./vanderhaags-transform";
 import {
+  VANDERHAAGS_MAX_CATALOG_RESYNCS,
   VanderHaagsCursorSchema,
   type VanderHaagsCursor,
 } from "./vanderhaags-cursor";
@@ -175,16 +176,26 @@ const card = /<div class="item-card"[^]*?<\/div>\s*<\/span>/
   .replace(/<\/span>$/, "");
 if (!card) throw new Error("Missing native card fixture");
 const nativeCard = card;
-function catalogPage(size = 96) {
-  const cards = ids
-    .slice(0, size)
-    .map((id, i) =>
-      nativeCard.replaceAll("26038856", id).replaceAll("17KN110", "TEST" + i),
-    )
+function catalogPageFromIndices(
+  indices: readonly number[],
+  customize?: (cardHtml: string, index: number) => string,
+) {
+  const cards = indices
+    .map((index) => {
+      const id = ids[index];
+      if (!id) throw new Error("Missing fixture donor index: " + index);
+      const rendered = nativeCard
+        .replaceAll("26038856", id)
+        .replaceAll("17KN110", "TEST" + index);
+      return customize ? customize(rendered, index) : rendered;
+    })
     .join("");
   return html
     .replace(nativeCard, cards)
-    .replace("recordcount=1", "recordcount=" + size);
+    .replace("recordcount=1", "recordcount=" + indices.length);
+}
+function catalogPage(size = 96) {
+  return catalogPageFromIndices(Array.from({ length: size }, (_, i) => i));
 }
 function detailPage(id: string, duplicate = false) {
   const index = ids.indexOf(id);
@@ -224,15 +235,18 @@ test("checkpoints enumerate serially, resume without duplicate emissions, and fe
       ),
     );
     cursor = VanderHaagsCursorSchema.parse(result.cursor);
-    expect(result.count).toBe(24);
+    expect(result.pagesProcessed).toBe(24);
+    expect(result.count).toBe(chunk === 3 ? 96 : 0);
     expect(result.status).toBe(chunk === 3 ? "complete" : "paused");
   }
   expect(vehicles).toHaveLength(96);
   expect(new Set(vehicles.map((v) => v.vin)).size).toBe(96);
+  // Opening catalog on chunk 1 and closing fence on chunk 4 only; intermediate
+  // details chunks never re-enumerate the catalog.
   expect(requests.filter((p) => p === VANDERHAAGS_CATALOG_PATH)).toHaveLength(
-    5,
+    2,
   );
-  expect(requests).toHaveLength(101);
+  expect(requests).toHaveLength(98);
 });
 
 test("duplicate VINs across checkpoints block reconciliation", async () => {
@@ -324,7 +338,7 @@ test("cumulative rejection accounting survives checkpoints and blocks an unhealt
   ).rejects.toThrow("10% rejected donor limit");
 });
 
-test("changed catalog and failed closing fence never emit the affected checkpoint", async () => {
+test("changed catalog that fails detail reconciliation or closing fence emits zero vehicles", async () => {
   let catalogRequests = 0;
   let emitted = 0;
   const source = {
@@ -332,31 +346,35 @@ test("changed catalog and failed closing fence never emit the affected checkpoin
       if (path !== VANDERHAAGS_CATALOG_PATH)
         return Effect.succeed(detailPage(path.split("=")[1] ?? ""));
       catalogRequests++;
+      // Stock changed in catalog while detail page still reports TEST0.
       return Effect.succeed(
-        catalogRequests === 5
+        catalogRequests >= 2
           ? catalogPage().replace("TEST0", "CHANGED")
           : catalogPage(),
       );
     },
   };
   let cursor: VanderHaagsCursor = { source: "vanderhaags", phase: "start" };
-  for (let chunk = 0; chunk < 3; chunk++) {
+  for (let chunk = 0; chunk < 4; chunk++) {
     const result: VanderHaagsStreamResult = await Effect.runPromise(
       streamVanderHaagsInventoryFromSource(
         {
           startCursor: cursor,
           maxPages: 24,
           yards: [VANDERHAAGS_YARDS[0]],
-          onBatch: () =>
+          onBatch: (v) =>
             Effect.sync(() => {
-              emitted += 24;
+              emitted += v.length;
             }),
         },
         source,
       ),
     );
     cursor = result.cursor;
+    expect(result.status).toBe("paused");
   }
+  // Chunk 4 saw the changed catalog after spending its 24-detail budget and
+  // queued the changed donor for chunk 5; chunk 5 rejects the mismatched detail.
   await expect(
     Effect.runPromise(
       streamVanderHaagsInventoryFromSource(
@@ -364,16 +382,16 @@ test("changed catalog and failed closing fence never emit the affected checkpoin
           startCursor: cursor,
           maxPages: 24,
           yards: [VANDERHAAGS_YARDS[0]],
-          onBatch: () =>
+          onBatch: (v) =>
             Effect.sync(() => {
-              emitted += 24;
+              emitted += v.length;
             }),
         },
         source,
       ),
     ),
-  ).rejects.toThrow("changed before completion");
-  expect(emitted).toBe(72);
+  ).rejects.toThrow("detail stock disagrees with catalog");
+  expect(emitted).toBe(0);
 });
 
 const dayMs = 24 * 60 * 60 * 1000;
@@ -852,4 +870,467 @@ test("Vander Haags bubbles a first-detail ProviderNotReadyDeferred so prior chec
     expect(outcome.left).toBeInstanceOf(ProviderNotReadyDeferred);
     expect(ProviderChunkClock.isDeferral(outcome.left)).toBe(true);
   }
+});
+
+test("mid-crawl catalog additions, removals and updates keep unchanged donor details and converge cleanly", async () => {
+  // Opening catalog: indices 0..95.
+  // Closing catalog: new arrivals 96 and 97 prepended at top (order=new-salvage),
+  // donor 5 removed, donor 10 updated to 2018 Kenworth T370 (with matching detail).
+  const opening = catalogPageFromIndices(
+    Array.from({ length: 96 }, (_, i) => i),
+  );
+  const updatedIndices = [
+    96,
+    97,
+    ...Array.from({ length: 96 }, (_, i) => i).filter((i) => i !== 5),
+  ];
+  const updatedCatalog = catalogPageFromIndices(
+    updatedIndices,
+    (rendered, index) =>
+      index === 10
+        ? rendered.replace(
+            'itemprop="name">2017 Kenworth T370',
+            'itemprop="name">2018 Kenworth T370',
+          )
+        : rendered,
+  );
+  let catalogReads = 0;
+  const detailRequests: string[] = [];
+  const vehicles: CanonicalVehicle[] = [];
+  let cursor: VanderHaagsCursor = { source: "vanderhaags", phase: "start" };
+  let chunks = 0;
+  while (cursor.phase !== "complete") {
+    chunks++;
+    const result: VanderHaagsStreamResult = await Effect.runPromise(
+      streamVanderHaagsInventoryFromSource(
+        {
+          startCursor: cursor,
+          maxPages: 24,
+          now: () => censusNow,
+          yards: [VANDERHAAGS_YARDS[0]],
+          onBatch: (batch) =>
+            Effect.sync(() => {
+              vehicles.push(...batch);
+            }),
+        },
+        {
+          fetchPage: (path) => {
+            if (path === VANDERHAAGS_CATALOG_PATH) {
+              catalogReads++;
+              return Effect.succeed(
+                catalogReads === 1 ? opening : updatedCatalog,
+              );
+            }
+            detailRequests.push(path);
+            const id = path.split("=")[1] ?? "";
+            const base = detailPage(id);
+            if (id === ids[10] && catalogReads >= 2) {
+              return Effect.succeed(
+                base
+                  .replace(
+                    "2017 Kenworth T370 Parts Unit",
+                    "2018 Kenworth T370 Parts Unit",
+                  )
+                  .replace("2017 Kenworth T370", "2018 Kenworth T370"),
+              );
+            }
+            return Effect.succeed(base);
+          },
+        },
+      ),
+    );
+    cursor = VanderHaagsCursorSchema.parse(result.cursor);
+    if (result.status === "paused") {
+      expect(result.pagesProcessed).toBeGreaterThan(0);
+      expect(result.count).toBe(0);
+    }
+  }
+  expect(chunks).toBe(5);
+  // Opening (C0), closing mismatch (C1), closing confirmation (C2).
+  expect(catalogReads).toBe(3);
+  // 96 original details + ONLY 3 new/changed details (96, 97, updated 10).
+  expect(detailRequests).toHaveLength(99);
+  expect(detailRequests.slice(96)).toEqual([
+    "/detailview.php?part=" + ids[96],
+    "/detailview.php?part=" + ids[97],
+    "/detailview.php?part=" + ids[10],
+  ]);
+  const addedVin96 = vins[96];
+  const addedVin97 = vins[97];
+  if (!addedVin96 || !addedVin97) throw new Error("Missing fixture VINs");
+  expect(vehicles).toHaveLength(97);
+  expect(vehicles.map((v) => v.vin)).not.toContain(vins[5]);
+  expect(vehicles.map((v) => v.vin)).toContain(addedVin96);
+  expect(vehicles.map((v) => v.vin)).toContain(addedVin97);
+  expect(vehicles.find((v) => v.vin === vins[10])?.year).toBe(2018);
+  expect(cursor.phase === "complete" && cursor.census?.entries).toHaveLength(
+    97,
+  );
+});
+
+test("mid-crawl removal-only catalog change drops removed donors without refetching unchanged details", async () => {
+  let catalogReads = 0;
+  const detailRequests: string[] = [];
+  const vehicles: CanonicalVehicle[] = [];
+  let cursor: VanderHaagsCursor = { source: "vanderhaags", phase: "start" };
+  while (cursor.phase !== "complete") {
+    const result: VanderHaagsStreamResult = await Effect.runPromise(
+      streamVanderHaagsInventoryFromSource(
+        {
+          startCursor: cursor,
+          maxPages: 24,
+          now: () => censusNow,
+          yards: [VANDERHAAGS_YARDS[0]],
+          onBatch: (batch) =>
+            Effect.sync(() => {
+              vehicles.push(...batch);
+            }),
+        },
+        {
+          fetchPage: (path) => {
+            if (path === VANDERHAAGS_CATALOG_PATH) {
+              catalogReads++;
+              return Effect.succeed(
+                catalogReads === 1 ? catalogPage(96) : catalogPage(95),
+              );
+            }
+            detailRequests.push(path);
+            return Effect.succeed(detailPage(path.split("=")[1] ?? ""));
+          },
+        },
+      ),
+    );
+    cursor = VanderHaagsCursorSchema.parse(result.cursor);
+  }
+  expect(catalogReads).toBe(3);
+  expect(detailRequests).toHaveLength(96);
+  expect(vehicles).toHaveLength(95);
+  expect(vehicles.map((v) => v.vin)).not.toContain(vins[95]);
+  expect(cursor.phase === "complete" && cursor.census?.entries).toHaveLength(
+    95,
+  );
+});
+
+test("continuously mutating catalog fails closed after bounded resync rounds without emitting", async () => {
+  let catalogReads = 0;
+  let emitted = 0;
+  let cursor: VanderHaagsCursor = { source: "vanderhaags", phase: "start" };
+  const runChunk = () =>
+    Effect.runPromise(
+      streamVanderHaagsInventoryFromSource(
+        {
+          startCursor: cursor,
+          maxPages: 24,
+          now: () => censusNow,
+          yards: [VANDERHAAGS_YARDS[0]],
+          onBatch: (batch) =>
+            Effect.sync(() => {
+              emitted += batch.length;
+            }),
+        },
+        {
+          fetchPage: (path) => {
+            if (path === VANDERHAAGS_CATALOG_PATH) {
+              // Every closing read shifts the catalog window by one donor.
+              const start = catalogReads;
+              catalogReads++;
+              return Effect.succeed(
+                catalogPageFromIndices(
+                  Array.from({ length: 96 }, (_, i) => start + i),
+                ),
+              );
+            }
+            return Effect.succeed(detailPage(path.split("=")[1] ?? ""));
+          },
+        },
+      ),
+    );
+  let error: unknown;
+  for (let attempt = 0; attempt < 20; attempt++) {
+    try {
+      const result = await runChunk();
+      cursor = VanderHaagsCursorSchema.parse(result.cursor);
+      if (cursor.phase === "complete") break;
+    } catch (cause) {
+      error = cause;
+      break;
+    }
+  }
+  expect(String(error)).toContain(
+    `kept changing across ${VANDERHAAGS_MAX_CATALOG_RESYNCS} resync rounds`,
+  );
+  expect(emitted).toBe(0);
+});
+
+test("unsafe closing catalog below yard floor or with duplicate VIN fails closed without emitting", async () => {
+  // Case 1: Closing catalog drops below Sioux Falls minimum inventory (94 < 95).
+  let catalogReads = 0;
+  let emitted = 0;
+  let cursor: VanderHaagsCursor = { source: "vanderhaags", phase: "start" };
+  for (let chunk = 0; chunk < 3; chunk++) {
+    const result: VanderHaagsStreamResult = await Effect.runPromise(
+      streamVanderHaagsInventoryFromSource(
+        {
+          startCursor: cursor,
+          maxPages: 24,
+          now: () => censusNow,
+          yards: [VANDERHAAGS_YARDS[0]],
+          onBatch: (b) =>
+            Effect.sync(() => {
+              emitted += b.length;
+            }),
+        },
+        {
+          fetchPage: (path) => {
+            if (path === VANDERHAAGS_CATALOG_PATH) {
+              catalogReads++;
+              return Effect.succeed(
+                catalogReads === 1 ? catalogPage(96) : catalogPage(94),
+              );
+            }
+            return Effect.succeed(detailPage(path.split("=")[1] ?? ""));
+          },
+        },
+      ),
+    );
+    cursor = result.cursor;
+  }
+  await expect(
+    Effect.runPromise(
+      streamVanderHaagsInventoryFromSource(
+        {
+          startCursor: cursor,
+          maxPages: 24,
+          now: () => censusNow,
+          yards: [VANDERHAAGS_YARDS[0]],
+          onBatch: (b) =>
+            Effect.sync(() => {
+              emitted += b.length;
+            }),
+        },
+        {
+          fetchPage: (path) => {
+            if (path === VANDERHAAGS_CATALOG_PATH) {
+              catalogReads++;
+              return Effect.succeed(catalogPage(94));
+            }
+            return Effect.succeed(detailPage(path.split("=")[1] ?? ""));
+          },
+        },
+      ),
+    ),
+  ).rejects.toThrow("below 95 donors");
+  expect(emitted).toBe(0);
+
+  // Case 2: Newly arrived donor in closing catalog duplicates an already-read VIN.
+  catalogReads = 0;
+  cursor = { source: "vanderhaags", phase: "start" };
+  const addedCatalog = catalogPageFromIndices([
+    96,
+    ...Array.from({ length: 96 }, (_, i) => i),
+  ]);
+  for (let chunk = 0; chunk < 4; chunk++) {
+    const result: VanderHaagsStreamResult = await Effect.runPromise(
+      streamVanderHaagsInventoryFromSource(
+        {
+          startCursor: cursor,
+          maxPages: 24,
+          now: () => censusNow,
+          yards: [VANDERHAAGS_YARDS[0]],
+          onBatch: (b) =>
+            Effect.sync(() => {
+              emitted += b.length;
+            }),
+        },
+        {
+          fetchPage: (path) => {
+            if (path === VANDERHAAGS_CATALOG_PATH) {
+              catalogReads++;
+              return Effect.succeed(
+                catalogReads === 1 ? catalogPage(96) : addedCatalog,
+              );
+            }
+            const id = path.split("=")[1] ?? "";
+            return Effect.succeed(detailPage(id, id === ids[96]));
+          },
+        },
+      ),
+    );
+    cursor = result.cursor;
+  }
+  await expect(
+    Effect.runPromise(
+      streamVanderHaagsInventoryFromSource(
+        {
+          startCursor: cursor,
+          maxPages: 24,
+          now: () => censusNow,
+          yards: [VANDERHAAGS_YARDS[0]],
+          onBatch: (b) =>
+            Effect.sync(() => {
+              emitted += b.length;
+            }),
+        },
+        {
+          fetchPage: (path) => {
+            if (path === VANDERHAAGS_CATALOG_PATH)
+              return Effect.succeed(addedCatalog);
+            const id = path.split("=")[1] ?? "";
+            return Effect.succeed(detailPage(id, id === ids[96]));
+          },
+        },
+      ),
+    ),
+  ).rejects.toThrow("repeated VIN");
+  expect(emitted).toBe(0);
+});
+
+test("tampered details checkpoint snapshot fails cursor integrity validation", async () => {
+  const first = await Effect.runPromise(
+    streamVanderHaagsInventoryFromSource(
+      {
+        maxPages: 1,
+        now: () => censusNow,
+        yards: [VANDERHAAGS_YARDS[0]],
+        onBatch: () => Effect.void,
+      },
+      {
+        fetchPage: (path) =>
+          Effect.succeed(
+            path === VANDERHAAGS_CATALOG_PATH
+              ? catalogPage()
+              : detailPage(path.split("=")[1] ?? ""),
+          ),
+      },
+    ),
+  );
+  expect(first.cursor.phase).toBe("details");
+  if (first.cursor.phase !== "details") throw new Error("Expected details");
+  const tampered = structuredClone(first.cursor);
+  const target = tampered.donors[0];
+  if (!target) throw new Error("Missing donor tuple");
+  target[2] = "TAMPERED";
+  expect(VanderHaagsCursorSchema.safeParse(tampered).success).toBe(false);
+});
+
+test("closing catalog deferral preserves detail progress made earlier in the same chunk", async () => {
+  let catalogReads = 0;
+  const vehicles: CanonicalVehicle[] = [];
+  let cursor: VanderHaagsCursor = { source: "vanderhaags", phase: "start" };
+  for (let chunk = 0; chunk < 4; chunk++) {
+    const result = await Effect.runPromise(
+      streamVanderHaagsInventoryFromSource(
+        {
+          startCursor: cursor,
+          maxPages: 24,
+          now: () => censusNow,
+          yards: [VANDERHAAGS_YARDS[0]],
+          onBatch: (b) =>
+            Effect.sync(() => {
+              vehicles.push(...b);
+            }),
+        },
+        {
+          fetchPage: (path) => {
+            if (path === VANDERHAAGS_CATALOG_PATH) {
+              catalogReads++;
+              if (catalogReads === 2) {
+                return Effect.fail(
+                  new ProviderNotReadyDeferred({
+                    provider: "Vander Haags",
+                    detail: "Closing catalog HTTP 503",
+                  }),
+                );
+              }
+              return Effect.succeed(catalogPage());
+            }
+            return Effect.succeed(detailPage(path.split("=")[1] ?? ""));
+          },
+        },
+      ),
+    );
+    cursor = VanderHaagsCursorSchema.parse(result.cursor);
+    expect(result.status).toBe("paused");
+    expect(result.pagesProcessed).toBe(24);
+  }
+  expect(cursor.phase).toBe("details");
+  if (cursor.phase === "details") expect(cursor.offset).toBe(96);
+  // Next chunk starts at offset 96, runs only closing catalog, and completes.
+  const closingDetails: string[] = [];
+  const final = await Effect.runPromise(
+    streamVanderHaagsInventoryFromSource(
+      {
+        startCursor: cursor,
+        maxPages: 24,
+        now: () => censusNow,
+        yards: [VANDERHAAGS_YARDS[0]],
+        onBatch: (b) =>
+          Effect.sync(() => {
+            vehicles.push(...b);
+          }),
+      },
+      {
+        fetchPage: (path) => {
+          if (path !== VANDERHAAGS_CATALOG_PATH) closingDetails.push(path);
+          return Effect.succeed(
+            path === VANDERHAAGS_CATALOG_PATH
+              ? catalogPage()
+              : detailPage(path.split("=")[1] ?? ""),
+          );
+        },
+      },
+    ),
+  );
+  expect(final.status).toBe("complete");
+  expect(closingDetails).toEqual([]);
+  expect(vehicles).toHaveLength(96);
+});
+
+test("daily incremental run with a mid-crawl arrival fetches only the scheduled slice plus the new donor", async () => {
+  const cold = await incrementalRun({});
+  const nextDay = censusNow + dayMs;
+  const due = ids.slice(0, 96).filter((_, index) => index % 30 === 21);
+  const withArrival = catalogPageFromIndices([
+    96,
+    ...Array.from({ length: 96 }, (_, i) => i),
+  ]);
+  let catalogReads = 0;
+  const detailsRead: string[] = [];
+  const vehicles: CanonicalVehicle[] = [];
+  let cursor: VanderHaagsCursor = { source: "vanderhaags", phase: "start" };
+  while (cursor.phase !== "complete") {
+    const result = await Effect.runPromise(
+      streamVanderHaagsInventoryFromSource(
+        {
+          startCursor: cursor,
+          previousCursor: cold.cursor,
+          now: () => nextDay,
+          maxPages: 2,
+          yards: [VANDERHAAGS_YARDS[0]],
+          onBatch: (b) =>
+            Effect.sync(() => {
+              vehicles.push(...b);
+            }),
+        },
+        {
+          fetchPage: (path) => {
+            if (path === VANDERHAAGS_CATALOG_PATH) {
+              catalogReads++;
+              return Effect.succeed(
+                catalogReads === 1 ? catalogPage(96) : withArrival,
+              );
+            }
+            detailsRead.push(path);
+            return Effect.succeed(detailPage(path.split("=")[1] ?? ""));
+          },
+        },
+      ),
+    );
+    cursor = VanderHaagsCursorSchema.parse(result.cursor);
+  }
+  expect(catalogReads).toBe(3);
+  expect(detailsRead).toEqual(
+    [...due, ids[96]].map((id) => "/detailview.php?part=" + id),
+  );
+  expect(vehicles).toHaveLength(97);
 });
