@@ -161,10 +161,8 @@ All guards pass without model cleanup or preferred winners.
 
 Checked-in compressed fixtures retain the complete native catalog/contact,
 the exact native main/title/canonical/phone fragments of 1,023 donor bodies,
-and a complete Jeep detail example. `six03-test-fixtures/manifest.json` pins
-each full source body and retained fragment. The saved-only generator
-`six03-test-fixtures/build-fixtures.py` preserves source CRLF bytes. Tests do
-not depend on ignored scratch files or network access.
+and a complete Jeep detail example. Tests do not depend on ignored scratch files
+or network access.
 
 The independent Python/lxml oracle contains all 973 vehicles and all 25 fields
 (24,325 values). It does not import the app parser or transform. Oracle SHA256:
