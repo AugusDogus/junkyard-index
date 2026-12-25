@@ -34,6 +34,7 @@ export async function crawlerFiles(root = repoRoot): Promise<ReadonlySet<string>
   for (let file = queue.pop(); file !== undefined; file = queue.pop()) {
     if (files.has(file)) continue;
     files.add(file);
+
     if (!/\.[cm]?[jt]sx?$/u.test(file)) continue;
     const path = resolve(root, file);
     const transpiler = file.endsWith("x") ? transpilers.tsx : transpilers.ts;
@@ -53,6 +54,7 @@ export async function crawlerFiles(root = repoRoot): Promise<ReadonlySet<string>
 /** Paths changed between two commits, or null when `base` is unknown here. */
 export function changedPaths(base: string, head: string, cwd = repoRoot): readonly string[] | null {
   if (!/^[0-9a-f]{40}$/u.test(base)) return null;
+
   const diff = Bun.spawnSync(["git", "diff", "--name-only", "--no-renames", "-z", base, head], {
     cwd,
   });
