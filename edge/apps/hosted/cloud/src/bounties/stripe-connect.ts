@@ -27,6 +27,16 @@ class TransferUnconfirmed extends Schema.TaggedError<TransferUnconfirmed>()("Tra
   message: Schema.String,
 }) {}
 
+/** The payment cannot cover this payout, so nothing was sent and a person has to settle it. */
+export class PayoutBlocked extends Schema.TaggedError<PayoutBlocked>()("PayoutBlocked", {
+  reason: Schema.Literals(["disputed"]),
+  chargeId: Schema.String,
+}) {
+  override get message() {
+    return `charge ${this.chargeId} is ${this.reason}; settle this payout in Stripe`;
+  }
+}
+
 export interface BountyStripeConnect {
   readonly token: Redacted.Redacted<string>;
   readonly webhookSecret: Redacted.Redacted<string>;
@@ -301,6 +311,7 @@ const PaymentIntentCharge = Schema.Struct({
   latest_charge: Schema.Struct({
     id: Schema.String.check(Schema.isPattern(/^(?:ch|py)_[a-zA-Z0-9_]+$/u)),
     refunded: Schema.Boolean,
+    disputed: Schema.Boolean,
   }),
 });
 
@@ -387,6 +398,9 @@ export const releasePullerTransfer = Effect.fnUntraced(function* (
       operation: "release transfer",
       detail: `charge ${charge.id} was refunded to the buyer`,
     });
+
+  // Stripe takes a disputed payment back from the platform, so the payout would come out of its own money.
+  if (charge.disputed) return yield* new PayoutBlocked({ reason: "disputed", chargeId: charge.id });
 
   const fields = new URLSearchParams({
     amount: String(input.amountCents),
