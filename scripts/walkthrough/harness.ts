@@ -51,7 +51,7 @@ export const CHROMIUM_ARGS = [
 export type CheckStatus = "PASS" | "FAIL";
 
 export type Check = {
-  target: "live" | "local";
+  target: "live";
   flow: string;
   device: DeviceName | "all";
   name: string;
@@ -62,7 +62,7 @@ export type Check = {
 };
 
 export type ConsoleEntry = {
-  target: "live" | "local";
+  target: "live";
   flow: string;
   device: DeviceName;
   kind: "console.error" | "pageerror";
@@ -92,7 +92,7 @@ export class AlgoliaLedger {
 }
 
 export type Run = {
-  target: "live" | "local";
+  target: "live";
   baseUrl: string;
   outDir: string;
   browser: Browser;
@@ -100,11 +100,6 @@ export type Run = {
   ledger: AlgoliaLedger;
   checks: Check[];
   consoleEntries: ConsoleEntry[];
-  /**
-   * Extra routes the target needs, such as faked auth on the local build.
-   * Returns a check to run when the flow ends.
-   */
-  prepare?: (context: BrowserContext, walk: Walk) => Promise<() => void>;
 };
 
 const TELEMETRY = [
@@ -299,7 +294,6 @@ export async function runFlow(
   const context = await run.browser.newContext({
     ...DEVICES[device],
     serviceWorkers: "block",
-    ignoreHTTPSErrors: run.target === "local",
     locale: "en-US",
     timezoneId: "America/Chicago",
   });
@@ -329,7 +323,6 @@ export async function runFlow(
       url: page.url(),
     }),
   );
-  const finish = run.prepare ? await run.prepare(context, walk) : () => {};
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
@@ -367,6 +360,5 @@ export async function runFlow(
       : errors.map((entry) => entry.text).join(" | "),
     errors.length === 0 ? undefined : errors,
   );
-  finish();
   await context.close().catch(() => undefined);
 }
