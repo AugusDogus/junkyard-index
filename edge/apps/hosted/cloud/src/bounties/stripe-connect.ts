@@ -174,7 +174,9 @@ const ExpressAccountResponse = Schema.Struct({
 });
 
 export function derivePayoutStatus(account: typeof ExpressAccountResponse.Type): PayoutStatus {
-  if (account.requirements?.disabled_reason) return "restricted";
+  // Stripe gives a reason from the start, so before the form is finished it only means "not done yet".
+  if (account.requirements?.disabled_reason)
+    return account.details_submitted ? "restricted" : "pending";
 
   if (
     account.details_submitted === true &&
@@ -288,6 +290,8 @@ export const createEscrowCheckoutSession = Effect.fnUntraced(function* (
     mode: "payment",
     // The bounty flow records only payments that complete at checkout.
     "allowed_payment_method_types[0]": "card",
+    // Link would add bank and pay-later payments to a card-only page.
+    "wallet_options[link][display]": "never",
     customer_email: input.buyerEmail,
     success_url: `${input.origin}/bounties?escrow=funded&bounty=${encodeURIComponent(input.bountyId)}`,
     cancel_url: `${input.origin}/bounties?escrow=cancelled&bounty=${encodeURIComponent(input.bountyId)}`,

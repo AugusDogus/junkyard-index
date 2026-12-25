@@ -20,7 +20,7 @@ import { milesBetween } from "@junkyard-index/inventory/distance";
 import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { publicName } from "./public-name.ts";
-import { roughDegrees, roughDestination } from "./destination.ts";
+import { roughDegrees, roughZip } from "./destination.ts";
 
 export class BountyProblem extends Schema.TaggedError<BountyProblem>()("BountyProblem", {
   status: Schema.Literals([400, 401, 403, 404, 409, 503]),
@@ -36,6 +36,8 @@ export interface BountyListFilter {
   readonly lng?: number | undefined;
   readonly radiusMiles?: number | undefined;
   readonly mine?: boolean | undefined;
+  /** Someone followed a link to this bounty, so it is listed whatever the other filters say. */
+  readonly bounty?: string | undefined;
 }
 
 interface ZipGeo {
@@ -361,7 +363,10 @@ export const listBountyBoard = Effect.fnUntraced(function* (
     );
   }
 
-  const where = clauses.length ? sql`WHERE ${sql.and(clauses)}` : sql``;
+  const linked = filter.bounty ?? null;
+  const isLinked = sql`id = ${linked}::uuid`;
+
+  const where = clauses.length ? sql`WHERE (${sql.and(clauses)}) OR ${isLinked}` : sql``;
 
   const [countsRow] = yield* Schema.decodeUnknownEffect(Schema.Array(CountRow))(
     yield* sql`SELECT
@@ -412,7 +417,7 @@ export const listBountyBoard = Effect.fnUntraced(function* (
         completed_at::text AS completed_at
       FROM bounties.bounty
       ${where}
-      ORDER BY created_at DESC
+      ORDER BY ${isLinked} DESC NULLS LAST, created_at DESC
       LIMIT 40`,
   );
 
@@ -481,7 +486,7 @@ export const listBountyBoard = Effect.fnUntraced(function* (
 
     const closestDonorMiles = match.donors[0]?.distanceMiles ?? null;
 
-    if (origin && filter.radiusMiles !== undefined) {
+    if (origin && filter.radiusMiles !== undefined && row.id !== linked) {
       const destInRange = destMiles !== null && destMiles <= filter.radiusMiles;
       const donorInRange = closestDonorMiles !== null && closestDonorMiles <= filter.radiusMiles;
 
@@ -513,10 +518,10 @@ export const listBountyBoard = Effect.fnUntraced(function* (
       notes: row.notes,
       destinationZip: isParty
         ? row.destination_zip
-        : row.destination_state === null
-          ? roughDestination(null, row.destination_zip)
+        : row.destination_city === null && row.destination_state === null
+          ? roughZip(row.destination_zip)
           : "",
-      destinationCity: isParty ? row.destination_city : null,
+      destinationCity: row.destination_city,
       destinationState: row.destination_state,
       distanceMiles: miles,
       deliveryPreference: row.delivery_preference satisfies DeliveryPreference,
@@ -761,7 +766,7 @@ export const mutateBounty = Effect.fnUntraced(function* (
             status: "open",
             notifyUserId: bounty.buyer_user_id,
             notifySubject: `New puller offer on your ${bounty.make} ${bounty.model} bounty`,
-            notifyText: `${displayName} offered to pull ${bounty.part_name} from ${command.yardName} in ${command.etaDays} day(s). Open https://junkyardindex.com/bounties to review and accept.`,
+            notifyText: `${displayName} offered to pull ${bounty.part_name} from ${command.yardName} in ${command.etaDays} day(s). Open https://junkyardindex.com/bounties?bounty=${bounty.id} to review and accept.`,
           };
         }
 
@@ -841,7 +846,7 @@ export const mutateBounty = Effect.fnUntraced(function* (
             status: "claimed",
             notifyUserId: offer.puller_user_id,
             notifySubject: `Your pull offer was accepted: ${bounty.part_name}`,
-            notifyText: `Your offer for ${bounty.make} ${bounty.model} (${bounty.part_name}) was accepted. Wait for the buyer to pay before you pull the part. We will tell you when the payment is held, and then you can upload your proof-of-pull photo at https://junkyardindex.com/bounties.`,
+            notifyText: `Your offer for ${bounty.make} ${bounty.model} (${bounty.part_name}) was accepted. Wait for the buyer to pay before you pull the part. We will tell you when the payment is held, and then you can upload your proof-of-pull photo at https://junkyardindex.com/bounties?bounty=${bounty.id}`,
           };
         }
 
@@ -879,7 +884,7 @@ export const mutateBounty = Effect.fnUntraced(function* (
             status: "pulled",
             notifyUserId: bounty.buyer_user_id,
             notifySubject: `Proof of pull uploaded: ${bounty.part_name}`,
-            notifyText: `${displayName} uploaded a proof-of-pull photo for your ${bounty.make} ${bounty.model} part. View it at https://junkyardindex.com/bounties.`,
+            notifyText: `${displayName} uploaded a proof-of-pull photo for your ${bounty.make} ${bounty.model} part. View it at https://junkyardindex.com/bounties?bounty=${bounty.id}`,
           };
         }
 
@@ -916,7 +921,7 @@ export const mutateBounty = Effect.fnUntraced(function* (
             status: "shipped",
             notifyUserId: bounty.buyer_user_id,
             notifySubject: `Your pulled part has shipped: ${bounty.part_name}`,
-            notifyText: `${displayName} shipped your ${bounty.part_name} via ${command.shippingCarrier} (tracking: ${command.trackingNumber}). Confirm delivery at https://junkyardindex.com/bounties once it arrives.`,
+            notifyText: `${displayName} shipped your ${bounty.part_name} via ${command.shippingCarrier} (tracking: ${command.trackingNumber}). Confirm delivery at https://junkyardindex.com/bounties?bounty=${bounty.id} once it arrives.`,
           };
         }
 
@@ -952,7 +957,7 @@ export const mutateBounty = Effect.fnUntraced(function* (
             status: "completed",
             notifyUserId: bounty.claimed_by_user_id,
             notifySubject: `Delivery confirmed: ${bounty.part_name}`,
-            notifyText: `The buyer confirmed delivery of ${bounty.part_name}. Your bounty is marked completed on https://junkyardindex.com/bounties.`,
+            notifyText: `The buyer confirmed delivery of ${bounty.part_name}. Your bounty is marked completed on https://junkyardindex.com/bounties?bounty=${bounty.id}`,
           };
         }
 

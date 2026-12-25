@@ -8,6 +8,7 @@ import { createInventory } from "../migrations/inventory.ts";
 import { createSearch } from "../migrations/search.ts";
 import { photoPrefix } from "../photos/donor-photo.ts";
 import { listBountyBoard } from "./store.ts";
+import { readNearbyOpenBounties } from "./nearby.ts";
 import { readOpenBountyCandidates } from "./yard-match.ts";
 
 const PROOF = photoPrefix + "0123456789abcdef".repeat(4);
@@ -63,6 +64,9 @@ const readAs = (id: string | null, origin?: { readonly lat: number; readonly lng
     ),
   );
 
+const partNames = (filter: Parameters<typeof listBountyBoard>[0]) =>
+  listBountyBoard(filter, null).pipe(Effect.map(({ bounties }) => bounties.map((b) => b.partName)));
+
 const run = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(seed.pipe(Effect.andThen(effect), Effect.provide(PgliteClient.layer({}))));
 
@@ -83,7 +87,7 @@ test("only the buyer and the accepted puller read delivery details", async () =>
         const read = yield* readAs(id);
         expect(read("Shipped")).toMatchObject({
           destinationZip: "",
-          destinationCity: null,
+          destinationCity: "Austin",
           destinationState: "TX",
           proofPhotoUrl: null,
           proofNotes: null,
@@ -179,6 +183,45 @@ test("distances shown to others do not locate the destination", async () => {
         WHERE destination_lat IS NOT NULL`;
       expect(yield* seen).toEqual(before);
       expect(before.board).not.toContain(null);
+    }),
+  );
+}, 30_000);
+
+test("a linked bounty is on the board whatever the filters leave out", async () => {
+  await run(
+    Effect.gen(function* () {
+      const id = (yield* readAs(null))("Shipped")?.id;
+      const far = { lat: 47.6, lng: -122.3, radiusMiles: 25 };
+
+      expect(yield* partNames({ status: "open" })).not.toContain("Shipped");
+      expect(yield* partNames({ status: "open", bounty: id })).toEqual(
+        expect.arrayContaining(["Shipped", "Open", "No state"]),
+      );
+      expect(yield* partNames({ status: "open", make: "Ford", bounty: id })).toEqual(["Shipped"]);
+      expect(yield* partNames({ status: "open", ...far, bounty: id })).toEqual(["Shipped"]);
+    }),
+  );
+}, 30_000);
+
+test("a puller finds a bounty just across the state line by distance", async () => {
+  await run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const covingtonKy = { lat: 39.0837, lng: -84.5086 };
+
+      yield* sql`UPDATE bounties.bounty SET destination_zip = '45202', destination_city = 'Cincinnati',
+        destination_state = 'OH', destination_lat = 39.1031, destination_lng = -84.512
+        WHERE part_name = 'Open'`;
+
+      const near = { status: "open", ...covingtonKy, radiusMiles: 25 } as const;
+      expect(yield* partNames(near)).toEqual(["Open"]);
+      expect(yield* partNames({ ...near, state: "KY" })).toEqual([]);
+      expect((yield* readNearbyOpenBounties(covingtonKy, "41011", 25)).count).toBe(1);
+      expect((yield* readAs(null, covingtonKy))("Open")).toMatchObject({
+        destinationCity: "Cincinnati",
+        destinationState: "OH",
+        destinationZip: "",
+      });
     }),
   );
 }, 30_000);

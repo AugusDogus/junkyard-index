@@ -12,6 +12,7 @@ import {
 const EMPTY_PREFILL = {
   openNew: false,
   openPuller: false,
+  paidAtCheckout: false,
   highlightBountyId: "",
   initialQuery: "",
   initialZip: "",
@@ -259,7 +260,10 @@ test("buildPostBountyReturnTo and resolveBountyInitialFields keep prefill and ha
   expect(restored.bountyDollars).toBe("225");
 });
 
-const renderAs = (bounty: Partial<BountyBoardState["bounties"][number]>) =>
+const renderAs = (
+  bounty: Partial<BountyBoardState["bounties"][number]>,
+  prefill: Partial<Parameters<typeof BountyBoardPage>[0]["prefill"]> = {},
+) =>
   renderToStaticMarkup(
     <BountyBoardPage
       initialState={{
@@ -268,7 +272,7 @@ const renderAs = (bounty: Partial<BountyBoardState["bounties"][number]>) =>
         viewer: { kind: "account", displayName: "Sam P.", pullerProfile: null },
         bounties: SAMPLE_STATE.bounties.map((sample) => ({ ...sample, ...bounty })),
       }}
-      prefill={EMPTY_PREFILL}
+      prefill={{ ...EMPTY_PREFILL, ...prefill }}
     />,
   );
 
@@ -297,4 +301,43 @@ test("a buyer can pay for or cancel a pulled part they have not paid for", () =>
 
 test("others see how many offers there are without seeing them", () => {
   expect(renderAs({ offerCount: 2 })).toContain("2 offers");
+});
+
+test("a paid buyer sees what happens next and can cancel for a refund until the part is pulled", () => {
+  const paid = { isBuyer: true, claimedByName: "Sam P.", escrowStatus: "funded_held" } as const;
+
+  const claimed = renderAs({ ...paid, status: "claimed" });
+  expect(claimed).toContain("Sam P. can pull your part now");
+  expect(claimed).toContain("Cancel and refund");
+
+  for (const status of ["pulled", "shipped"] as const)
+    expect(renderAs({ ...paid, status })).not.toContain("Cancel and refund");
+});
+
+test("a buyer back from paying is not asked to pay again while Stripe confirms", () => {
+  const waiting = { status: "claimed", isBuyer: true, escrowStatus: "checkout_pending" } as const;
+  const back = { highlightBountyId: "b-1", paidAtCheckout: true } as const;
+
+  expect(renderAs(waiting)).toContain("Pay $135");
+  expect(renderAs(waiting, back)).not.toContain("Pay $135");
+  expect(renderAs(waiting, back)).toContain("Confirming your payment");
+  expect(renderAs({ ...waiting, escrowStatus: "funded_held" }, back)).not.toContain(
+    "Confirming your payment",
+  );
+});
+
+test("a completed bounty tells the buyer where their payment went", () => {
+  const done = { status: "completed", isBuyer: true, claimedByName: "Sam P." } as const;
+
+  expect(renderAs({ ...done, escrowStatus: "payout_released" })).toContain("Sam P. has been paid");
+  expect(renderAs({ ...done, escrowStatus: "ready_for_payout" })).toContain(
+    "Your payment is ready for Sam P.",
+  );
+});
+
+test("payment text never doubles the full stop after a short name", () => {
+  for (const escrowStatus of ["unfunded", "funded_held"] as const)
+    expect(
+      renderAs({ status: "claimed", isBuyer: true, claimedByName: "Sam P.", escrowStatus }),
+    ).not.toContain("P..");
 });

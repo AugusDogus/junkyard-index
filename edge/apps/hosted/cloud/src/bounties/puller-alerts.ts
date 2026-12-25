@@ -4,7 +4,7 @@ import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { liveFormMailConfig } from "../forms/inbox.ts";
 import { sendNightmailEmail } from "../infrastructure/nightmail.ts";
-import { roughDestination } from "./destination.ts";
+import { roughZip } from "./destination.ts";
 
 const PULLER_ALERT_RADIUS_MILES = 75;
 const MAX_PULLER_ALERT_RECIPIENTS = 50;
@@ -19,6 +19,7 @@ export interface NewBountyAlertTarget {
   readonly model: string;
   readonly preferredYard: string | null;
   readonly destinationZip: string;
+  readonly destinationCity: string | null;
   readonly destinationState: string | null;
   readonly destinationLat: number | null;
   readonly destinationLng: number | null;
@@ -292,7 +293,7 @@ export function formatNewBountyPullerAlertEmail(
       ? yardLines.length > 0
         ? `Live matching donors: ${totalMatchingDonors} car${totalMatchingDonors === 1 ? "" : "s"} in yards, including ${yardLines.join("; ")}.`
         : `Live matching donors: ${totalMatchingDonors} car${totalMatchingDonors === 1 ? "" : "s"} currently indexed in yards.`
-      : `Destination: ${roughDestination(bounty.destinationState, bounty.destinationZip)}.`;
+      : `Destination: ${[bounty.destinationCity, bounty.destinationState].filter(Boolean).join(", ") || roughZip(bounty.destinationZip)}.`;
 
   const lines = [
     `Hi ${match.puller.displayName},`,
@@ -327,6 +328,7 @@ const CreatedBountyRow = Schema.Struct({
   model: Schema.String,
   preferred_yard: Schema.NullOr(Schema.String),
   destination_zip: Schema.String,
+  destination_city: Schema.NullOr(Schema.String),
   destination_state: Schema.NullOr(Schema.String),
   destination_lat: Schema.NullOr(Schema.Number),
   destination_lng: Schema.NullOr(Schema.Number),
@@ -371,6 +373,7 @@ const findMatchingPullersForBounty = Effect.fnUntraced(function* (bountyId: stri
       model,
       preferred_yard,
       destination_zip,
+      destination_city,
       destination_state,
       destination_lat,
       destination_lng,
@@ -395,6 +398,7 @@ const findMatchingPullersForBounty = Effect.fnUntraced(function* (bountyId: stri
     model: bountyRow.model,
     preferredYard: bountyRow.preferred_yard,
     destinationZip: bountyRow.destination_zip,
+    destinationCity: bountyRow.destination_city,
     destinationState: bountyRow.destination_state,
     destinationLat: bountyRow.destination_lat,
     destinationLng: bountyRow.destination_lng,

@@ -5,6 +5,7 @@ import {
 } from "@junkyard-index/hosted-cloud-web/bounties";
 import { createIsomorphicFn, getGlobalStartContext } from "@tanstack/react-start";
 import { Option, Result, Schema } from "effect";
+import { shrinkPhoto } from "../yard-os/photo-compress.ts";
 
 const decodeBoard = Schema.decodeUnknownOption(BountyBoardState);
 
@@ -64,7 +65,7 @@ export async function sendBountyCommand(command: BountyCommand): Promise<
       readonly ok: true;
       readonly id: string;
       readonly status: string;
-      readonly refundPending: boolean;
+      readonly refund: "none" | "refunded" | "pending";
     }
   | { readonly ok: false; readonly error: string }
 > {
@@ -86,7 +87,7 @@ export async function sendBountyCommand(command: BountyCommand): Promise<
           ok: true,
           id: ok.success.id,
           status: ok.success.status,
-          refundPending: ok.success.refund === "pending",
+          refund: ok.success.refund ?? "none",
         };
     }
 
@@ -101,20 +102,37 @@ export async function sendBountyCommand(command: BountyCommand): Promise<
   }
 }
 
+// The upload route refuses photos of 4 MB and more, which many phones take.
+const MAX_PROOF_BYTES = 4_000_000;
+const SHRUNK_PROOF_EDGE_PX = 2400;
+
 export async function uploadProofPhoto(
   bountyId: string,
   file: File,
 ): Promise<
   { readonly ok: true; readonly url: string } | { readonly ok: false; readonly error: string }
 > {
+  let photo: Blob = file;
+
+  if (file.size >= MAX_PROOF_BYTES)
+    try {
+      photo = (await shrinkPhoto(file, SHRUNK_PROOF_EDGE_PX)).blob;
+    } catch {
+      return {
+        ok: false,
+        error:
+          "This photo is over 4 MB and could not be made smaller. Try a JPEG or a smaller photo.",
+      };
+    }
+
   try {
     const response = await fetch(
       `/api/bounties/proof-photo?bountyId=${encodeURIComponent(bountyId)}`,
       {
         method: "POST",
         credentials: "same-origin",
-        headers: { "content-type": file.type || "application/octet-stream" },
-        body: file,
+        headers: { "content-type": photo.type || "application/octet-stream" },
+        body: photo,
       },
     );
 

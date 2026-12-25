@@ -7,6 +7,7 @@ import {
   type BountyBoardState,
   type BountySummary,
   type DeliveryPreference,
+  type PayoutStatus,
 } from "@junkyard-index/hosted-cloud-web/bounties";
 import {
   IntentDrafts,
@@ -66,6 +67,8 @@ interface Prefill {
   readonly openPuller: boolean;
   readonly openOffer?: boolean | undefined;
   readonly highlightBountyId: string;
+  /** Stripe sent the buyer back here after paying for the highlighted bounty. */
+  readonly paidAtCheckout?: boolean | undefined;
   readonly initialQuery: string;
   readonly initialZip: string;
   readonly initialRadius: string;
@@ -325,6 +328,21 @@ function formatPullerPayout(
 
   return `Puller gets ${formatUsd(pullerPartCents)}`;
 }
+
+const PAYOUT_SETUP: Readonly<
+  Record<PayoutStatus, { readonly label: string; readonly note: string }>
+> = {
+  not_started: { label: "Not set up", note: "Set up payouts with Stripe to get paid." },
+  pending: {
+    label: "Finish setting up payouts",
+    note: "Stripe needs a few more details before it can pay you.",
+  },
+  enabled: { label: "Ready", note: "You are paid when a buyer confirms delivery." },
+  restricted: {
+    label: "On hold",
+    note: "Stripe cannot pay you right now. Continue Stripe setup to see what it needs.",
+  },
+};
 
 function searchHrefFor(bounty: BountySummary): string {
   const params = new URLSearchParams({
@@ -785,6 +803,7 @@ function PullerProfileDialog({
   prefill,
   stripeConnectLive,
   onSaved,
+  onStatusChecked,
 }: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -794,6 +813,7 @@ function PullerProfileDialog({
   readonly prefill: PullerPrefillInput;
   readonly stripeConnectLive: boolean;
   readonly onSaved: () => Promise<void>;
+  readonly onStatusChecked: () => Promise<void>;
 }) {
   const prefillYard = prefill.yard;
   const prefillCity = prefill.city;
@@ -920,8 +940,8 @@ function PullerProfileDialog({
       return;
     }
 
-    setStatusNote(`Bank payout status: ${res.payoutStatus.replace("_", " ")}`);
-    await onSaved();
+    setStatusNote(`Payouts: ${PAYOUT_SETUP[res.payoutStatus].label}`);
+    await onStatusChecked();
   };
 
   const pullerReturnTo = buildPullerReturnTo({
@@ -1097,12 +1117,9 @@ function PullerProfileDialog({
           {stripeConnectLive && initial && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted p-3 text-sm">
               <div>
-                <strong>Bank payouts via Stripe:</strong>{" "}
-                <span className="font-mono">{initial.payoutStatus.replace("_", " ")}</span>
+                <strong>Payouts via Stripe:</strong> {PAYOUT_SETUP[initial.payoutStatus].label}
                 <p className="text-muted-foreground mt-0.5 text-xs">
-                  {initial.payoutStatus === "enabled"
-                    ? "Ready for direct transfers when buyers confirm delivery."
-                    : "Finish Stripe bank verification to receive automatic payouts."}
+                  {PAYOUT_SETUP[initial.payoutStatus].note}
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -1129,7 +1146,7 @@ function PullerProfileDialog({
                     : initial.payoutStatus === "enabled"
                       ? "Manage payouts"
                       : initial.payoutStatus === "not_started"
-                        ? "Connect bank payouts"
+                        ? "Set up payouts"
                         : "Continue Stripe setup"}
                 </Button>
               </div>
@@ -1179,22 +1196,23 @@ function BountyCard({
   bounty,
   highlighted,
   openOffer,
+  confirming,
   signedIn,
   stripeConnectLive,
   pullerPayoutStatus,
   onOpenPullerProfile,
   onRefresh,
-  onRefundPending,
 }: {
   readonly bounty: BountySummary;
   readonly highlighted: boolean;
   readonly openOffer: boolean;
+  /** The buyer just paid, and Stripe has not told us yet. */
+  readonly confirming: "checking" | "slow" | null;
   readonly signedIn: boolean;
   readonly stripeConnectLive: boolean;
   readonly pullerPayoutStatus: string | null;
   readonly onOpenPullerProfile: () => void;
   readonly onRefresh: () => Promise<void>;
-  readonly onRefundPending: () => void;
 }) {
   const [showOfferForm, setShowOfferForm] = useState(
     () => highlighted && openOffer && signedIn && !bounty.isBuyer,
@@ -1227,6 +1245,9 @@ function BountyCard({
     readonly text: string;
   } | null>(null);
 
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const total = formatUsd(bounty.bountyCents + bounty.shippingCents);
+  const pullerName = bounty.claimedByName ?? "The puller";
   const myOffer = bounty.offers.find((offer) => offer.isMine);
   const offerCount = bounty.offerCount ?? bounty.offers.length;
   const unpaid = isUnpaid(bounty.escrowStatus);
@@ -1243,10 +1264,15 @@ function BountyCard({
       return;
     }
 
-    setFeedback({ kind: "ok", text: okText });
-    setShowOfferForm(false);
+    const texts = {
+      none: okText,
+      refunded: `Bounty cancelled. ${total} is on its way back to your card.`,
+      pending: `Bounty cancelled. Your ${total} refund has not gone through yet. We keep trying automatically.`,
+    };
 
-    if (res.refundPending) onRefundPending();
+    setFeedback({ kind: "ok", text: texts[res.refund] });
+    setShowOfferForm(false);
+    setConfirmCancel(false);
     await onRefresh();
   };
 
@@ -1301,7 +1327,7 @@ function BountyCard({
 
     setFeedback({
       kind: "ok",
-      text: `Payout released to your bank account via Stripe (${res.transferId}).`,
+      text: `${formatUsd(bounty.pullerPayoutCents)} is in your Stripe balance. Stripe sends it to your bank on your payout schedule.`,
     });
     await onRefresh();
   };
@@ -1740,7 +1766,8 @@ function BountyCard({
           bounty.status === "shipped") &&
           bounty.isBuyer &&
           stripeConnectLive &&
-          unpaid && (
+          unpaid &&
+          confirming === null && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted p-3">
               <div className="text-sm">
                 <strong>
@@ -1749,12 +1776,8 @@ function BountyCard({
                     : "Your part is pulled. Pay for it now"}
                 </strong>
                 <p className="text-muted-foreground mt-0.5 text-xs">
-                  Total:{" "}
-                  <span className="font-mono font-semibold tabular-nums">
-                    {formatUsd(bounty.bountyCents + bounty.shippingCents)}
-                  </span>
-                  . We hold the payment until your part is delivered, then pay{" "}
-                  {bounty.claimedByName ?? "the puller"}.
+                  Total: <span className="font-mono font-semibold tabular-nums">{total}</span>. We
+                  hold the payment. {pullerName} is paid only after you confirm delivery.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -1781,13 +1804,90 @@ function BountyCard({
                   ) : (
                     <ShieldCheck aria-hidden="true" className="size-4" />
                   )}
-                  {busy
-                    ? "Opening checkout"
-                    : `Pay ${formatUsd(bounty.bountyCents + bounty.shippingCents)}`}
+                  {busy ? "Opening checkout" : `Pay ${total}`}
                 </button>
               </div>
             </div>
           )}
+
+        {bounty.isBuyer && unpaid && confirming !== null && (
+          <div className="flex items-center gap-2.5 rounded-lg border border-border bg-muted p-3 text-sm">
+            {confirming === "checking" && (
+              <Loader2 aria-hidden="true" className="size-4 shrink-0 animate-spin" />
+            )}
+            <div role="status">
+              <strong>
+                {confirming === "checking"
+                  ? "Confirming your payment with Stripe"
+                  : "Stripe has not confirmed your payment yet"}
+              </strong>
+              <p className="text-muted-foreground mt-0.5 text-xs">
+                {confirming === "checking"
+                  ? "This usually takes a few seconds."
+                  : "You do not need to pay again. Check back in a few minutes."}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {bounty.status === "claimed" && bounty.isBuyer && bounty.escrowStatus === "funded_held" && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted p-3">
+            <div className="text-sm">
+              <strong>{pullerName} can pull your part now</strong>
+              <p className="text-muted-foreground mt-0.5 text-xs">
+                We hold your {total} until you confirm delivery. The proof photo will show up here.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={busy}
+              className="bounties-btn"
+              onClick={() => setConfirmCancel(true)}
+            >
+              Cancel and refund
+            </button>
+            <Dialog open={confirmCancel} onOpenChange={setConfirmCancel}>
+              <DialogContent className="sm:max-w-md">
+                <DialogHeader>
+                  <DialogTitle>Cancel and refund {total}?</DialogTitle>
+                  <DialogDescription>
+                    We tell the puller to stop and send the full {total} back to your card. Banks
+                    usually take 5 to 10 days to show it.
+                  </DialogDescription>
+                </DialogHeader>
+                {feedback?.kind === "error" && (
+                  <div role="alert" className="bounty-alert bounty-alert-error">
+                    {feedback.text}
+                  </div>
+                )}
+                <DialogFooter>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => setConfirmCancel(false)}
+                  >
+                    Keep bounty
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    disabled={busy}
+                    onClick={() =>
+                      void run(
+                        { action: "cancel_bounty", bountyId: bounty.id },
+                        "Bounty cancelled.",
+                      )
+                    }
+                  >
+                    {busy && <Loader2 aria-hidden="true" className="animate-spin" />}
+                    Refund {total}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+          </div>
+        )}
 
         {(bounty.status === "claimed" || bounty.status === "pulled") &&
           bounty.isClaimedPuller &&
@@ -1813,7 +1913,7 @@ function BountyCard({
               </strong>
               <div className="bounty-form-grid bounty-form-grid-2">
                 <div className="bounty-field">
-                  <label>Proof-of-pull photo (JPEG or PNG, max 4 MB)</label>
+                  <label>Proof-of-pull photo (JPEG or PNG)</label>
                   <input
                     type="file"
                     accept="image/jpeg,image/png"
@@ -1915,18 +2015,24 @@ function BountyCard({
                 disabled={busy}
                 className="bounties-btn bounties-btn-primary"
                 onClick={() =>
-                  run(
-                    { action: "confirm_delivery", bountyId: bounty.id },
-                    bounty.escrowStatus === "funded_held"
-                      ? "Delivery confirmed. Puller payout release triggered."
-                      : "Delivery confirmed. Bounty completed.",
-                  )
+                  run({ action: "confirm_delivery", bountyId: bounty.id }, "Delivery confirmed.")
                 }
               >
                 <CheckCircle2 aria-hidden="true" className="size-4" />
                 Confirm Delivery &amp; Complete
               </button>
             </div>
+          )}
+
+        {bounty.status === "completed" &&
+          bounty.isBuyer &&
+          (bounty.escrowStatus === "payout_released" ||
+            bounty.escrowStatus === "ready_for_payout") && (
+            <p className="text-muted-foreground text-sm">
+              {bounty.escrowStatus === "payout_released"
+                ? `${pullerName} has been paid. Nothing more to do.`
+                : `Your payment is ready for ${pullerName}`}
+            </p>
           )}
 
         {bounty.escrowStatus === "ready_for_payout" &&
@@ -1937,8 +2043,8 @@ function BountyCard({
                 <strong>Payout ready: {formatUsd(bounty.pullerPayoutCents)}</strong>
                 <p className="text-muted-foreground mt-0.5 text-xs">
                   {pullerPayoutStatus === "enabled"
-                    ? "Transfer your net payout directly to your bank account via Stripe."
-                    : "Connect your bank account via Stripe to receive your payout."}
+                    ? "Send it to your Stripe balance. Stripe then pays your bank."
+                    : "Finish setting up payouts with Stripe to receive it."}
                 </p>
               </div>
               {pullerPayoutStatus === "enabled" ? (
@@ -1957,7 +2063,7 @@ function BountyCard({
                   className="bounties-btn bounties-btn-primary"
                   onClick={onOpenPullerProfile}
                 >
-                  Connect bank payouts
+                  Set up payouts
                 </button>
               )}
             </div>
@@ -2014,6 +2120,14 @@ export function BountyBoardPage({
   });
 
   const requestIdRef = useRef(0);
+  // The bounty someone came for or just acted on stays listed until they pick another view.
+  const linkedRef = useRef(prefill.highlightBountyId);
+  const linked = board?.bounties.find((bounty) => bounty.id === prefill.highlightBountyId);
+
+  const awaitingPayment =
+    prefill.paidAtCheckout === true && linked?.isBuyer === true && isUnpaid(linked.escrowStatus);
+
+  const [paymentSlow, setPaymentSlow] = useState(false);
 
   const signedIn = board?.viewer.kind === "account";
   const stripeConnectLive = board?.stripeConnectLive ?? false;
@@ -2049,6 +2163,10 @@ export function BountyBoardPage({
 
       setLoading(true);
       const params = new URLSearchParams({ status: nextStatus });
+
+      if (overrides) linkedRef.current = "";
+
+      if (linkedRef.current) params.set("bounty", linkedRef.current);
 
       if (nextMine) params.set("mine", "1");
 
@@ -2098,6 +2216,8 @@ export function BountyBoardPage({
       void (async () => {
         const query = new URLSearchParams({ status: "open" });
 
+        if (prefill.highlightBountyId) query.set("bounty", prefill.highlightBountyId);
+
         if (prefill.initialQuery.trim()) query.set("q", prefill.initialQuery.trim());
 
         if (validInitialZip) {
@@ -2128,33 +2248,49 @@ export function BountyBoardPage({
         if (res.ok) {
           setBanner(
             res.payoutStatus === "enabled"
-              ? "Bank payouts via Stripe are now enabled on your puller profile."
-              : `Stripe payout onboarding updated (${res.payoutStatus.replace("_", " ")}).`,
+              ? "Payouts are set up. You are paid when a buyer confirms delivery."
+              : "Finish setting up payouts to get paid. Choose Continue Stripe setup in your puller profile.",
           );
-          const updated = await loadBountyBoard("?status=open");
-
-          if (updated) setBoard(updated);
+          await reload();
         }
       })();
     } else if (connectParam === "refresh") {
       setShowProfile(true);
       setBanner("Stripe onboarding link expired. Click Continue Stripe setup to resume.");
-    } else if (escrowParam === "funded") {
-      setBanner(
-        "Checkout completed. Your bounty changes to Payment held as soon as Stripe confirms the payment.",
-      );
     } else if (escrowParam === "cancelled") {
-      setBanner("Checkout was cancelled. You can pay anytime from your bounty.");
+      setBanner("You have not been charged. You can pay anytime from your bounty below.");
     }
-  }, [initialState, prefill.initialQuery, signedIn, validInitialRadius, validInitialZip]);
+  }, [
+    initialState,
+    prefill.highlightBountyId,
+    prefill.initialQuery,
+    reload,
+    signedIn,
+    validInitialRadius,
+    validInitialZip,
+  ]);
 
-  const orderedBounties = board
-    ? prefill.highlightBountyId
-      ? [...board.bounties].sort((a, b) =>
-          a.id === prefill.highlightBountyId ? -1 : b.id === prefill.highlightBountyId ? 1 : 0,
-        )
-      : board.bounties
-    : [];
+  useEffect(() => {
+    if (!awaitingPayment || paymentSlow) return;
+
+    let checks = 0;
+
+    const timer = window.setInterval(() => {
+      checks += 1;
+
+      if (checks > 15) setPaymentSlow(true);
+      else void reload();
+    }, 2000);
+
+    return () => window.clearInterval(timer);
+  }, [awaitingPayment, paymentSlow, reload]);
+
+  // The board puts a bounty someone acted on first. Only one opened from a link belongs there.
+  const orderedBounties = (board?.bounties ?? []).toSorted(
+    (a, b) =>
+      Number(b.id === prefill.highlightBountyId) - Number(a.id === prefill.highlightBountyId) ||
+      Number(a.createdAt < b.createdAt) - Number(a.createdAt > b.createdAt),
+  );
 
   return (
     <main className="bounties-shell">
@@ -2222,6 +2358,7 @@ export function BountyBoardPage({
           setShowProfile(false);
           await reload();
         }}
+        onStatusChecked={() => reload()}
       />
 
       <form
@@ -2468,6 +2605,13 @@ export function BountyBoardPage({
               bounty={bounty}
               highlighted={bounty.id === prefill.highlightBountyId}
               openOffer={Boolean(prefill.openOffer)}
+              confirming={
+                awaitingPayment && bounty.id === linked?.id
+                  ? paymentSlow
+                    ? "slow"
+                    : "checking"
+                  : null
+              }
               signedIn={signedIn}
               stripeConnectLive={stripeConnectLive}
               pullerPayoutStatus={pullerPayoutStatus}
@@ -2475,12 +2619,11 @@ export function BountyBoardPage({
                 setShowProfile(true);
                 setShowPost(false);
               }}
-              onRefresh={() => reload()}
-              onRefundPending={() =>
-                setBanner(
-                  "Your bounty is cancelled, but the refund has not gone through yet. We will keep retrying it automatically.",
-                )
-              }
+              onRefresh={() => {
+                linkedRef.current = bounty.id;
+
+                return reload();
+              }}
             />
           ))}
         </div>
