@@ -2,6 +2,7 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { createClient } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
 import { Effect, Layer } from "effect";
+import { BrowserProfiles } from "./browser-profiles";
 import { IngestionProxy } from "./ingestion-proxy";
 import { fetchCrawlDocument } from "./crawl-traffic";
 import { DocumentTransport, type BrowserSessions } from "./document-transport";
@@ -280,6 +281,75 @@ describe("URG IIS Ace tenant proxy routing", () => {
       { url: aceFast.origin + aceFast.makesPath, proxy: TEST_PROXY },
       { url: eagleFast.origin + eagleFast.makesPath, proxy: undefined },
     ]);
+  });
+
+  const readAce = async (
+    refuse: (session: string | undefined, url: string) => boolean,
+    pages: number,
+    headers: Record<string, string> = {},
+  ) => {
+    const found = URGIIS_TENANTS.find((t) => t.code === "ace-st-paul");
+    if (!found) throw new Error("ace-st-paul is not configured");
+    const ace = { ...found, pacingMs: 0 };
+    const sessions: (string | undefined)[] = [];
+    let next = 0;
+    const outcomes = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const readPage = yield* urgiisPageReader(
+            failingBrowserSessions([]),
+            async (url, _init, _yard, proxy) => {
+              const session = proxy?.match(/_session-([a-z0-9]+)/)?.[1];
+              sessions.push(session);
+              return refuse(session, url)
+                ? new Response("<title>Attention Required!</title>", {
+                    status: 403,
+                    headers: { "content-type": "text/html", ...headers },
+                  })
+                : new Response(VALID_HTML, {
+                    headers: { "content-type": "text/html" },
+                  });
+            },
+            TEST_PROXY,
+            null,
+            () => ({
+              ...BrowserProfiles.createSession(),
+              sessionId: `rotated${++next}`,
+            }),
+          );
+          return yield* Effect.forEach(Array.from({ length: pages }), () =>
+            Effect.either(readPage(ace.origin + ace.makesPath, ace)),
+          );
+        }),
+      ),
+    );
+    return { outcomes, sessions };
+  };
+
+  test("a URG yard refused at one proxy address is read from the next, which it keeps", async () => {
+    const { outcomes, sessions } = await readAce((s) => s === undefined, 2);
+    expect(outcomes.map((o) => o._tag)).toEqual(["Right", "Right"]);
+    expect(sessions).toEqual([undefined, "rotated1", "rotated1"]);
+  });
+
+  test("a URG page refused at every address tried still blocks its yard", async () => {
+    const { outcomes, sessions } = await readAce(() => true, 1);
+    expect(sessions).toEqual([undefined, "rotated1", "rotated2"]);
+    expect(outcomes[0]).toMatchObject({
+      _tag: "Left",
+      left: { kind: "blocked", status: 403 },
+    });
+  });
+
+  test("a chunk stops trying new addresses for a URG yard after four", async () => {
+    const { sessions } = await readAce(() => true, 4);
+    expect(new Set(sessions).size).toBe(5);
+    expect(sessions).toHaveLength(8);
+  });
+
+  test("a 403 that names a Retry-After is not retried from a new address", async () => {
+    const { sessions } = await readAce(() => true, 1, { "retry-after": "60" });
+    expect(sessions).toEqual([undefined]);
   });
 
   test("falls back to browser session for proxy tenant only when proxyUrl is unset", async () => {
