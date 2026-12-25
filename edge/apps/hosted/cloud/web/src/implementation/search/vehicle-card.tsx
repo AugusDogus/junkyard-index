@@ -17,7 +17,19 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 export type PhotoStage = "proxy" | "direct" | "missing";
 
-export function photoPreviewUrl(source: string, width: number, quality: number): string | null {
+// The card shows a 2:1 crop, about 390 px wide on desktop and full width on phones.
+const cardPhotoWidths = [400, 640];
+
+const cardPhotoSizes =
+  "(max-width: 767px) calc(100vw - 2rem), (max-width: 1023px) 50vw, min(33vw, 391px)";
+
+/** A resized photo, never enlarged past the original. `height` crops it to that shape. */
+export function photoPreviewUrl(
+  source: string,
+  width: number,
+  quality: number,
+  height?: number,
+): string | null {
   const target = YardPhotoRelay.wsrvSource(source, "https://junkyardindex.com");
 
   if (!target) return null;
@@ -27,10 +39,18 @@ export function photoPreviewUrl(source: string, width: number, quality: number):
     new URLSearchParams({
       url: target,
       w: String(width),
+      ...(height === undefined ? undefined : { h: String(height), fit: "cover" }),
+      we: "",
       q: String(quality),
       output: "webp",
     })
   );
+}
+
+function cardPhotoSrcSet(source: string): string {
+  return cardPhotoWidths
+    .map((width) => `${photoPreviewUrl(source, width, 75, width / 2)} ${width}w`)
+    .join(", ");
 }
 
 function bountyHref(card: SearchCard): string {
@@ -172,7 +192,7 @@ function PhotoLightbox({
 function Photo({ card, title, priority }: { card: SearchCard; title: string; priority: boolean }) {
   const source = card.imageUrl?.trim();
   const stock = VehicleCardDetails.text(card.stockNumber);
-  const proxy = source ? photoPreviewUrl(source, 640, 75) : null;
+  const proxy = source ? photoPreviewUrl(source, 640, 75, 320) : null;
   const hasProxy = Boolean(proxy);
   const [stage, setStage] = useState<PhotoStage>(hasProxy ? "proxy" : "direct");
   const [loaded, setLoaded] = useState(false);
@@ -211,6 +231,8 @@ function Photo({ card, title, priority }: { card: SearchCard; title: string; pri
         {!loaded && <span aria-hidden="true" className="guest-photo-shimmer" />}
         <img
           ref={imgRef}
+          sizes={fromProxy ? cardPhotoSizes : undefined}
+          srcSet={fromProxy ? cardPhotoSrcSet(source) : undefined}
           src={fromProxy && proxy ? proxy : source}
           alt={title}
           loading={priority ? "eager" : "lazy"}
