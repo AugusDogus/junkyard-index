@@ -189,8 +189,6 @@ function pausedWaitOf(row: typeof ingestionSourceRun.$inferSelect): {
   return pausedWait === null ? {} : { pausedWait };
 }
 
-export { parseSnapshotChunks } from "./ingestion-snapshot-cleanup";
-
 /**
  * The separate checkpoint state blob a cursor resumes from, when this source
  * run registered it. Null for any other statePath, such as a chunk staged
@@ -1545,7 +1543,3 @@ export function createDurableIngestionRepository(
     },
   };
 }
-
-export type DurableIngestionRepository = ReturnType<
-  typeof createDurableIngestionRepository
->;
