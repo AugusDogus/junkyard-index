@@ -82,36 +82,43 @@ const sites = {
   }),
 };
 const scope = () => parseDutchersScope(raw(0));
-const pages = (closing = false) =>
+const readPages = (order: "opening" | "closing") =>
   htpReadCensus(DUTCHERS_SOURCE, (url) => {
-    const body = sites[closing ? "closing" : "opening"].read(url);
+    const body = sites[order].read(url);
     if (body === null) throw new Error("Unexpected Dutcher URL " + url);
     return body;
   });
+// Each saved census is parsed once; every caller gets its own copy.
+const censusPages = new Map<string, ReturnType<typeof readPages>>();
+function pages(closing = false) {
+  const order = closing ? "closing" : "opening";
+  const parsed = censusPages.get(order) ?? readPages(order);
+  censusPages.set(order, parsed);
+  return structuredClone(parsed);
+}
 const roster = () => dutchersRoster(pages());
 function first() {
   const record = pages()[0]?.records[0];
   if (record === undefined) throw new Error("Missing first native donor");
   return record;
 }
+const listingStart = htpListingUrl(DUTCHERS_STORE_REF, 1);
+const closingStarted = (calls: readonly string[]) =>
+  calls.filter((u) => u === listingStart).length > 1 ||
+  calls.filter((u) => u === DUTCHERS_SCOPE).length > 1;
 /**
  * Serves the saved census by URL. The second scope read and every read after
  * the listing's page 1 is read again belong to the closing census.
  */
 function reader(
   change?: (body: string, url: string, closing: boolean) => string,
+  calls: string[] = [],
 ) {
-  const calls: string[] = [];
   return {
     calls,
     readPage: (url: string) => {
       calls.push(url);
-      const listingStarts = calls.filter(
-        (u) => u === htpListingUrl(DUTCHERS_STORE_REF, 1),
-      ).length;
-      const closing =
-        listingStarts > 1 ||
-        calls.filter((u) => u === DUTCHERS_SCOPE).length > 1;
+      const closing = closingStarted(calls);
       const body =
         url === DUTCHERS_SCOPE
           ? raw(closing ? 99 : 0)
@@ -136,8 +143,8 @@ async function replay(
   input: ReturnType<typeof reader>,
   onBatch: (vehicles: DutchersCanonicalVehicle[]) => Effect.Effect<void>,
   maxPages = 16,
+  cursor = DutchersCursor.initial(),
 ) {
-  let cursor = DutchersCursor.initial();
   for (let i = 0; i < 400; i++) {
     const result = await Effect.runPromise(
       streamDutchersInventoryWithRequestGate(
@@ -150,16 +157,52 @@ async function replay(
   }
   throw new Error("Dutcher replay failed to terminate");
 }
+/** The 16-page chunks before the first closing read. */
+async function readOpening() {
+  const input = reader();
+  let opening = { cursor: DutchersCursor.initial(), calls: [...input.calls] };
+  for (;;) {
+    const result = await Effect.runPromise(
+      streamDutchersInventoryWithRequestGate(
+        {
+          startCursor: opening.cursor,
+          maxPages: 16,
+          readPage: input.readPage,
+          onBatch: () => Effect.die("emitted before the closing census"),
+        },
+        gate,
+      ),
+    );
+    if (closingStarted(input.calls)) return opening;
+    opening = {
+      cursor: DutchersCursor.parse(JSON.parse(JSON.stringify(result.cursor))),
+      calls: [...input.calls],
+    };
+  }
+}
+let opening: ReturnType<typeof readOpening> | undefined;
+/** A reader and cursor at the end of the opening census, for a site that is
+ * unchanged until its closing census. The chunks before that census are the
+ * same for every such site, so they are read once and each test continues
+ * from its own copy. */
+async function atClosing(change?: Parameters<typeof reader>[0]) {
+  const { cursor, calls } = structuredClone(await (opening ??= readOpening()));
+  return { input: reader(change, calls), cursor };
+}
 
 describe("Dutcher heavy division complete native census", () => {
   test("replays both censuses before emitting 579 unique NY donor vehicles", async () => {
-    const input = reader(),
+    const { input, cursor } = await atClosing(),
       batches: DutchersCanonicalVehicle[][] = [];
-    const result = await replay(input, (vehicles) =>
-      Effect.sync(() => {
-        expect(closed(input.calls)).toBe(true);
-        batches.push(vehicles);
-      }),
+    const result = await replay(
+      input,
+      (vehicles) =>
+        Effect.sync(() => {
+          expect(closed(input.calls)).toBe(true);
+          batches.push(vehicles);
+        }),
+      16,
+      cursor,
     );
     expect(input.calls.filter((u) => u.includes("SortBy"))).toEqual([]);
     const calls = input.calls.length;
@@ -398,34 +441,42 @@ describe("Dutcher heavy division complete native census", () => {
 
   test("aborts changed closing identities without emitting the otherwise valid opening roster", async () => {
     const vin = first().vin;
-    const input = reader((body, url, closing) =>
+    const { input, cursor } = await atClosing((body, url, closing) =>
       closing && url.includes("year_start")
         ? body.replace(vin, "1HTMMAAL78H000001")
         : body,
     );
     let emitted = 0;
     await expect(
-      replay(input, (vehicles) =>
-        Effect.sync(() => {
-          emitted += vehicles.length;
-        }),
+      replay(
+        input,
+        (vehicles) =>
+          Effect.sync(() => {
+            emitted += vehicles.length;
+          }),
+        16,
+        cursor,
       ),
     ).rejects.toThrow();
     expect(emitted).toBe(0);
   });
 
   test("checks closing traversal Last links against the listing and the store count", async () => {
-    const input = reader((body, url, closing) =>
+    const { input, cursor } = await atClosing((body, url, closing) =>
       closing && url === htpListingUrl(DUTCHERS_STORE_REF, 1)
         ? body.replaceAll("page=24", "page=23")
         : body,
     );
     let emitted = 0;
     await expect(
-      replay(input, (vehicles) =>
-        Effect.sync(() => {
-          emitted += vehicles.length;
-        }),
+      replay(
+        input,
+        (vehicles) =>
+          Effect.sync(() => {
+            emitted += vehicles.length;
+          }),
+        16,
+        cursor,
       ),
     ).rejects.toThrow(
       "Last pagination disagrees with the listing and the store count",
@@ -434,7 +485,7 @@ describe("Dutcher heavy division complete native census", () => {
   });
 
   test("aborts an altered closing scope assertion or unsupported explicit retail cohort", async () => {
-    const input = reader((body, url, closing) =>
+    const { input, cursor } = await atClosing((body, url, closing) =>
       closing && url === DUTCHERS_SCOPE
         ? body.replaceAll(
             "vehicles purchased for Parts",
@@ -444,10 +495,14 @@ describe("Dutcher heavy division complete native census", () => {
     );
     let emitted = 0;
     await expect(
-      replay(input, (vehicles) =>
-        Effect.sync(() => {
-          emitted += vehicles.length;
-        }),
+      replay(
+        input,
+        (vehicles) =>
+          Effect.sync(() => {
+            emitted += vehicles.length;
+          }),
+        16,
+        cursor,
       ),
     ).rejects.toThrow("scope");
     expect(emitted).toBe(0);

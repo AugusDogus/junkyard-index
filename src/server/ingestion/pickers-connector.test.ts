@@ -1,20 +1,11 @@
-import { expectVinplusRequestHeaders } from "./vinplus-request-headers.test-support";
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { Effect, Either } from "effect";
-import { createHash } from "node:crypto";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { Effect } from "effect";
 import { soakPickersInventory } from "../../../scripts/soak-pickers";
-import { connectorChunkMetrics } from "./connector-chunk";
-import {
-  streamPickersInventoryWithRequestGate,
-  type PickersStreamResult,
-} from "./pickers-connector";
+import { streamPickersInventoryWithRequestGate } from "./pickers-connector";
 import { PickersCoverageCursor } from "./pickers-coverage-cursor";
 import { PICKERS_MAX_CURSOR_BYTES, PickersCursor } from "./pickers-cursor";
 import {
-  pickersSavedFixture,
-  pickersTestConfig,
   pickersTestInventory,
-  pickersTestOwner,
   pickersTestRecord,
   pickersTestSearch,
 } from "./pickers-test-fixtures";
@@ -24,361 +15,37 @@ import { validationRejectionKind } from "./ingestion-validation";
 import {
   ProviderChunkClock,
   ProviderRefusedDeferred,
-  ProviderTurnDeferred,
 } from "./provider-chunk-clock";
-import { runWithQueuedHost } from "./provider-host-test-support";
-import type { VinplusRecord } from "./vinplus-protocol";
-import type { PickersCanonicalVehicle } from "./pickers-transform";
 import {
-  PICKERS_APP_URL,
-  PICKERS_CONFIG_URL,
   PICKERS_INVENTORY_URL,
-  PICKERS_ORIGIN,
   PICKERS_SEARCH_URL,
   PICKERS_YARD,
 } from "./pickers-yard-metadata";
+import {
+  fixture,
+  identityGate,
+  transport,
+  run,
+  smallFixture,
+} from "./pickers-connector-test-support";
 
-const fixture = pickersSavedFixture();
-const identityGate = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect;
 afterEach(() => {
   spyOn(globalThis, "fetch").mockRestore();
 });
 
-function transport(
-  change?: (
-    raw: string,
-    request: { url: string; init?: RequestInit },
-  ) => string,
-  data = fixture,
-) {
-  const makes = new Map(data.native.map((item) => [item.make, item]));
-  const pairs = new Map(
-    data.queries.map((item) => [
-      JSON.stringify([item.pair.make, item.pair.model]),
-      item.body,
-    ]),
-  );
-  const nativeHits = new Map<string, number>();
-  const queries = new Map<string, number>();
-  const calls: { url: string; init?: RequestInit }[] = [];
-  spyOn(globalThis, "fetch").mockImplementation(
-    Object.assign(
-      async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        calls.push({ url, init });
-        expect(init?.redirect).toBe("manual");
-        expectVinplusRequestHeaders(input, init, PICKERS_APP_URL);
-        let raw: string | undefined;
-        let mime = "text/html";
-        if (url === PICKERS_ORIGIN + "/") raw = data.owner;
-        else if (url === PICKERS_APP_URL) raw = data.app;
-        else if (url === PICKERS_CONFIG_URL) {
-          raw = data.config;
-          mime = "application/json";
-        } else if (url === PICKERS_INVENTORY_URL) {
-          if (init?.method === "POST") {
-            if (typeof init.body !== "string")
-              throw new Error("Native form body must be literal");
-            const form = new URLSearchParams(init.body);
-            expect(form.get("VehicleModel")).toBe("");
-            const make = form.get("VehicleMake") ?? "";
-            const count = nativeHits.get(make) ?? 0;
-            nativeHits.set(make, count + 1);
-            raw =
-              count === 0 ? makes.get(make)?.opening : makes.get(make)?.closing;
-          } else raw = data.inventory;
-        } else if (url === PICKERS_SEARCH_URL) {
-          mime = "application/json";
-          if (typeof init?.body !== "string")
-            throw new Error("Public payload must be JSON");
-          const payload: unknown = JSON.parse(init.body);
-          const query = data.queries.find(
-            (item) =>
-              init.body ===
-              JSON.stringify({
-                yard_id: "tri_state_iron_metal",
-                year_min: null,
-                year_max: null,
-                ...item.pair,
-                language: "en",
-                location_id: "pickers_texarkana",
-              }),
-          );
-          if (!query)
-            throw new Error(
-              "Unexpected or sibling public payload " + JSON.stringify(payload),
-            );
-          const key = JSON.stringify([query.pair.make, query.pair.model]);
-          const count = queries.get(key) ?? 0;
-          queries.set(key, count + 1);
-          raw =
-            count && query === data.queries[0]
-              ? data.firstBookend
-              : count && query === data.queries.at(-1)
-                ? data.lastBookend
-                : pairs.get(key);
-        }
-        if (raw === undefined) throw new Error("No saved response for " + url);
-        const body = change ? change(raw, { url, init }) : raw;
-        return new Response(body, {
-          status: 200,
-          headers: {
-            "content-type": mime,
-            "content-length": String(Buffer.byteLength(body)),
-          },
-        });
-      },
-      { preconnect: () => {} },
-    ),
-  );
-  return { calls, queries };
-}
-
-async function run(
-  budget: number,
-  stop?: (result: PickersStreamResult) => boolean,
-) {
-  let cursor: PickersCursor = PickersCursor.initial;
-  const chunks: PickersStreamResult[] = [];
-  const batches: PickersCanonicalVehicle[][] = [];
-  const checkpoints: {
-    phase: PickersCursor["phase"];
-    bytes: number;
-    requests: number;
-    responseBytes: number;
-  }[] = [];
-  let yards = 0,
-    maxCursorBytes = 0;
-  for (let chunk = 0; chunk < 300; chunk++) {
-    const requestedCursor = cursor;
-    const result = await Effect.runPromise(
-      streamPickersInventoryWithRequestGate(
-        {
-          startCursor: cursor,
-          maxPages: budget,
-          onBatch: (vehicles) =>
-            Effect.sync(() => {
-              batches.push(vehicles);
-            }),
-          onYards: () =>
-            Effect.sync(() => {
-              yards++;
-            }),
-        },
-        identityGate,
-      ),
-    );
-    chunks.push(result);
-    const serialized = PickersCursor.serialize(result.cursor);
-    maxCursorBytes = Math.max(maxCursorBytes, Buffer.byteLength(serialized));
-    checkpoints.push({
-      phase: result.cursor.phase,
-      bytes: Buffer.byteLength(serialized),
-      requests:
-        result.cursor.phase === "start" ? 0 : result.cursor.state.requests,
-      responseBytes:
-        result.cursor.phase === "start" ? 0 : result.cursor.state.bytes,
-    });
-    cursor = PickersCursor.parse(serialized);
-    if (result.status === "paused") {
-      expect(result.count).toBe(0);
-      expect(result.observedVins).toEqual([]);
-      expect(result.accounting).toEqual({
-        recordsProcessed: 0,
-        recordsRejected: 0,
-        recordsExcluded: 0,
-        duplicateVehicles: 0,
-      });
-      expect(batches.length).toBe(0);
-      expect(yards).toBe(0);
-    }
-    if (result.status === "complete" || stop?.(result))
-      return {
-        chunks,
-        batches,
-        yards,
-        maxCursorBytes,
-        cursor,
-        checkpoints,
-        requestedCursor,
-      };
+let smallRun: ReturnType<typeof run> | undefined;
+/** The default small fixture's finished run. Two tests inspect the same run;
+ * each gets its own deep copy. */
+async function completedSmallRun() {
+  if (!smallRun) {
+    transport(undefined, smallFixture());
+    smallRun = run(16);
   }
-  throw new Error("Replay exceeded finite chunk bound");
-}
-
-describe("Pickers frozen corpus through actual connector and cursor", () => {
-  for (const budget of [4, 7, 16])
-    test("terminal-only donor accounting, budget " + budget, async () => {
-      const mock = transport();
-      const result = await run(budget);
-      expect(result.cursor.phase).toBe("complete");
-      expect(result.batches.length).toBe(1);
-      expect(result.batches[0]?.length).toBe(540);
-      expect(result.yards).toBe(1);
-      const totals = result.chunks
-        .map((chunk) => connectorChunkMetrics(chunk, chunk.count))
-        .reduce(
-          (sum, metrics) => ({
-            vehiclesProcessed:
-              sum.vehiclesProcessed + metrics.vehiclesProcessed,
-            uniqueVehicles: sum.uniqueVehicles + metrics.uniqueVehicles,
-            duplicateVehicles:
-              sum.duplicateVehicles + metrics.duplicateVehicles,
-            rejectedVehicles: sum.rejectedVehicles + metrics.rejectedVehicles,
-          }),
-          {
-            vehiclesProcessed: 0,
-            uniqueVehicles: 0,
-            duplicateVehicles: 0,
-            rejectedVehicles: 0,
-          },
-        );
-      expect(totals).toEqual({
-        vehiclesProcessed: 567,
-        uniqueVehicles: 540,
-        duplicateVehicles: 0,
-        rejectedVehicles: 27,
-      });
-      expect(result.chunks.at(-1)?.observedVins?.length).toBe(11);
-      expect(
-        result.chunks.reduce((sum, chunk) => sum + chunk.pagesProcessed, 0),
-      ).toBe(267);
-      expect(result.maxCursorBytes).toBeLessThanOrEqual(
-        PICKERS_MAX_CURSOR_BYTES,
-      );
-      if (result.cursor.phase !== "complete")
-        throw new Error("Missing terminal proof");
-      expect(result.cursor.state.requests).toBe(mock.calls.length);
-      expect(result.cursor.state.rawSelectorOccurrences).toBe(659);
-      expect(result.cursor.state.queryOverlapOccurrences).toBe(92);
-      expect(mock.queries.size).toBe(197);
-      expect(result.cursor.proof.processed).toBe(567);
-      const output = process.env.PICKERS_REPLAY_EVIDENCE_DIR;
-      if (output) {
-        const files: Record<string, { bytes: number; sha256: string }> = {};
-        for (const [name, value] of Object.entries({
-          canonical: result.batches.flat(),
-          presence: result.chunks.at(-1)?.observedVins,
-          yard: PICKERS_YARD,
-          cursor: JSON.parse(PickersCursor.serialize(result.cursor)),
-          requested: JSON.parse(
-            PickersCursor.serialize(result.requestedCursor),
-          ),
-          terminal: result.chunks.at(-1),
-        })) {
-          const content =
-            (name === "cursor"
-              ? PickersCursor.serialize(result.cursor)
-              : name === "requested"
-                ? PickersCursor.serialize(result.requestedCursor)
-                : name === "terminal"
-                  ? JSON.stringify(value)
-                  : JSON.stringify(value, null, 2)) + "\n";
-          const path = "budget-" + budget + "-" + name + ".json";
-          await Bun.write(output + "/" + path, content);
-          files[path] = {
-            bytes: Buffer.byteLength(content),
-            sha256: createHash("sha256").update(content).digest("hex"),
-          };
-        }
-        const report = {
-          budget,
-          liveHttp: 0,
-          files,
-          chunks: result.chunks.length,
-          dataControls: result.chunks.reduce(
-            (sum, chunk) => sum + chunk.pagesProcessed,
-            0,
-          ),
-          checkpoints: result.checkpoints,
-          maxCursorBytes: result.maxCursorBytes,
-          terminalCursorBytes: Buffer.byteLength(
-            PickersCursor.serialize(result.cursor),
-          ),
-          requests: mock.calls.length,
-          totals,
-          excluded: result.chunks.reduce(
-            (sum, chunk) => sum + (chunk.accounting?.recordsExcluded ?? 0),
-            0,
-          ),
-          callbacks: { batches: result.batches.length, yards: result.yards },
-          presence: result.chunks.at(-1)?.observedVins?.length,
-          chunksProjection: result.chunks.map((chunk) => ({
-            phase: chunk.cursor.phase,
-            count: chunk.count,
-            pagesProcessed: chunk.pagesProcessed,
-            accounting: chunk.accounting,
-            presence: chunk.observedVins?.length,
-          })),
-        };
-        await Bun.write(
-          output + "/budget-" + budget + "-report.json",
-          JSON.stringify(report, null, 2) + "\n",
-        );
-      }
-    }, 120_000);
-});
-
-/** `rotated` adds that many native-only arrivals and public-API-only
- * departures, the shape of a yard row rotation the public API has not caught
- * up with yet. */
-function smallFixture(count = 40, rotated = 0) {
-  const good = Array.from({ length: count }, (_, index) => ({
-    ...pickersTestRecord,
-    stock: "STK" + String(100000 + index),
-    vin: "1FADP3E23EL" + String(100000 + index),
-  }));
-  const arrivals = Array.from({ length: rotated }, (_, index) => ({
-    ...pickersTestRecord,
-    stock: "STK" + String(400000 + index),
-    vin: "1FADP3E23EL" + String(400000 + index),
-  }));
-  const departures = Array.from({ length: rotated }, (_, index) => ({
-    ...pickersTestRecord,
-    stock: "STK" + String(500000 + index),
-    vin: "1FADP3E23EL" + String(500000 + index),
-  }));
-  const invalid = { ...pickersTestRecord, stock: "STK200000", vin: "invalid" };
-  const missing = {
-    ...pickersTestRecord,
-    stock: "STK200001",
-    vin: "1FADP3E23EL200001",
-  };
-  const metadata = {
-    ...pickersTestRecord,
-    stock: "STK200002",
-    vin: "1FADP3E23EL200002",
-  };
-  const quarantined = {
-    ...pickersTestRecord,
-    stock: "STK200003",
-    vin: "1FADP3E23EL200003",
-  };
-  const native: VinplusRecord[] = [
-    ...good,
-    invalid,
-    missing,
-    { ...metadata, model: "" },
-    ...arrivals,
-  ];
-  const api = [...good, invalid, metadata, quarantined, ...departures];
-  const opening = pickersTestInventory(native, ["FORD"]);
-  const body = pickersTestSearch(api);
-  return {
-    ...fixture,
-    owner: pickersTestOwner,
-    config: pickersTestConfig,
-    inventory: pickersTestInventory([], ["FORD"]),
-    native: [{ make: "FORD", opening, closing: opening }],
-    queries: [{ pair: { make: "FORD", model: "FOCUS" }, body }],
-    firstBookend: body,
-    lastBookend: body,
-  };
+  return structuredClone(await smallRun);
 }
 
 test("missing enrichment is a counted reject and valid metadata failures retain presence", async () => {
-  transport(undefined, smallFixture());
-  const result = await run(16);
+  const result = await completedSmallRun();
   expect(result.batches.flat()).toHaveLength(40);
   expect(result.chunks.at(-1)?.accounting).toEqual({
     recordsProcessed: 44,
@@ -398,8 +65,7 @@ test("missing enrichment is a counted reject and valid metadata failures retain 
 });
 
 test("cursor binds whole raw optionals, disposition, receipts, counters and terminal proof", async () => {
-  transport(undefined, smallFixture());
-  const result = await run(16);
+  const result = await completedSmallRun();
   if (result.cursor.phase !== "complete")
     throw new Error("Expected complete proof");
   const original = result.cursor;
@@ -830,35 +496,6 @@ test("larger Pickers checkpoints compress without losing optional evidence or ex
   ]);
 }, 30_000);
 
-test("tiny data budgets count resume guards and fail at the fixed HTTP ceiling", async () => {
-  const records = Array.from({ length: 200 }, (_, index) => ({
-    ...pickersTestRecord,
-    stock: "STK" + String(100000 + index),
-    vin: "1FADP3E23EL" + String(100000 + index),
-    model: "MODEL" + String(index).padStart(3, "0"),
-  }));
-  const native = pickersTestInventory(records, ["FORD"]);
-  const queries = records.map((record) => ({
-    pair: { make: record.make, model: record.model },
-    body: pickersTestSearch([record], {
-      make: record.make,
-      model: record.model,
-    }),
-  }));
-  const first = queries[0],
-    last = queries.at(-1);
-  if (!first || !last) throw new Error("Missing finite selector endpoints");
-  const mock = transport(undefined, {
-    ...smallFixture(),
-    native: [{ make: "FORD", opening: native, closing: native }],
-    queries,
-    firstBookend: first.body,
-    lastBookend: last.body,
-  });
-  await expect(run(1)).rejects.toThrow("512 HTTP requests");
-  expect(mock.calls).toHaveLength(512);
-}, 120_000);
-
 test("transport stops on redirects, denied responses, MIME, range, length and UTF-8 failures without retry", async () => {
   const probes = [
     () =>
@@ -1169,239 +806,3 @@ test("coverage envelopes compress a valid checkpoint just below the inner 1 MiB 
   expect(Buffer.byteLength(wire)).toBeLessThanOrEqual(PICKERS_MAX_CURSOR_BYTES);
   expect(PickersCoverageCursor.parse(wire)).toEqual(coverage);
 }, 15000);
-
-/** One Ford make with six single-record public queries. */
-function queuedTransport() {
-  const records = Array.from({ length: 6 }, (_, index) => ({
-    ...pickersTestRecord,
-    stock: "STK" + String(100000 + index),
-    vin: "1FADP3E23EL" + String(100000 + index),
-    model: "MODEL" + String(index).padStart(3, "0"),
-  }));
-  const native = pickersTestInventory(records, ["FORD"]);
-  const queries = records.map((record) => ({
-    pair: { make: record.make, model: record.model },
-    body: pickersTestSearch([record], {
-      make: record.make,
-      model: record.model,
-    }),
-  }));
-  const first = queries[0],
-    last = queries.at(-1);
-  if (!first || !last) throw new Error("Missing finite selector endpoints");
-  return transport(undefined, {
-    ...smallFixture(),
-    native: [{ make: "FORD", opening: native, closing: native }],
-    queries,
-    firstBookend: first.body,
-    lastBookend: last.body,
-  });
-}
-
-const pickersChunk = (cursor: PickersCursor, batches: unknown[][] = []) =>
-  streamPickersInventoryWithRequestGate(
-    {
-      startCursor: cursor,
-      maxPages: 16,
-      onBatch: (vehicles) =>
-        Effect.sync(() => {
-          batches.push(vehicles);
-        }),
-    },
-    identityGate,
-  );
-
-const reparse = (result: PickersStreamResult) =>
-  PickersCursor.parse(PickersCursor.serialize(result.cursor));
-
-test("Pickers keeps advancing when every VinPlus request waits minutes for a shared host turn", async () => {
-  // Production VinPlus queue on 2026-11-19: about 20 sources shared one lease,
-  // so each config and search waited about 150 s for its turn. A resumed
-  // query chunk needs its config guard and a search before it can advance.
-  const mock = queuedTransport();
-  let cursor: PickersCursor = PickersCursor.initial;
-  const pages: number[] = [];
-  const batches: PickersCanonicalVehicle[][] = [];
-  while (cursor.phase !== "complete") {
-    const chunk = await runWithQueuedHost(
-      streamPickersInventoryWithRequestGate(
-        {
-          startCursor: cursor,
-          maxPages: 16,
-          onBatch: (vehicles) =>
-            Effect.sync(() => {
-              batches.push(vehicles);
-            }),
-        },
-        identityGate,
-      ),
-      { turnWaitMs: 150_000 },
-    );
-    if (Either.isLeft(chunk.result)) throw chunk.result.left;
-    pages.push(chunk.result.right.pagesProcessed);
-    cursor = PickersCursor.parse(
-      PickersCursor.serialize(chunk.result.right.cursor),
-    );
-    // Every chunk returns its checkpoint and releases each lease in time.
-    expect(chunk.elapsedMs).toBeLessThanOrEqual(6 * 60_000);
-    expect(chunk.turns.every((turn) => turn.releasedAt !== null)).toBe(true);
-  }
-  // Native opening, three query chunks of two turns, native closing, then one
-  // chunk per bookend: the second bookend's turn ends too late for the closing
-  // owner and app reads to end by the chunk's horizon.
-  expect(pages).toEqual([1, 2, 2, 2, 1, 1, 1]);
-  expect(batches).toHaveLength(1);
-  expect(batches[0]).toHaveLength(6);
-  // A turn too late for the closing reads makes no request.
-  expect(cursor.state.requests).toBe(mock.calls.length);
-}, 120_000);
-
-test("a resumed chunk still validates its prefetched first search after its turn outlasts the 155 s soft check", async () => {
-  queuedTransport();
-  const opening = await Effect.runPromise(pickersChunk(PickersCursor.initial));
-  const cursor = reparse(opening);
-  expect(cursor).toMatchObject({ phase: "queries", next: 0 });
-  // The config and first search share one turn; in production its queue wait
-  // passes the wall-clock soft check before the first control runs.
-  const real = Date.now.bind(Date);
-  let queued = false;
-  const fetch = globalThis.fetch;
-  globalThis.fetch = Object.assign(
-    (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input) === PICKERS_CONFIG_URL) queued = true;
-      return fetch(input, init);
-    },
-    { preconnect: fetch.preconnect },
-  );
-  const now = spyOn(Date, "now").mockImplementation(
-    () => real() + (queued ? 160_000 : 0),
-  );
-  try {
-    const resumed = await Effect.runPromise(pickersChunk(cursor));
-    expect(resumed.pagesProcessed).toBe(1);
-    expect(reparse(resumed)).toMatchObject({ phase: "queries", next: 1 });
-  } finally {
-    now.mockRestore();
-    globalThis.fetch = fetch;
-  }
-}, 60_000);
-
-test("a late VinPlus turn defers or checkpoints instead of starting Pickers origin requests that cannot end before the chunk's horizon", async () => {
-  const mock = queuedTransport();
-  const origin = () =>
-    mock.calls.filter(
-      (call) =>
-        !call.url.startsWith(PICKERS_CONFIG_URL.split("/api/")[0] ?? ""),
-    ).length;
-  // A start chunk whose config turn arrives at about 326 s defers without a
-  // native make control.
-  const start = await runWithQueuedHost(pickersChunk(PickersCursor.initial), {
-    turnWaitMs: 325_000,
-  });
-  expect(Either.isLeft(start.result) && start.result.left).toBeInstanceOf(
-    ProviderTurnDeferred,
-  );
-  expect(mock.calls.some((call) => call.init?.method === "POST")).toBe(false);
-  // The turn gave up its place instead of spending a VinPlus read.
-  expect(start.turns).toHaveLength(0);
-  // Reach the bookends without a queue.
-  let cursor: PickersCursor = PickersCursor.initial;
-  while (cursor.phase !== "bookends")
-    cursor = reparse(await Effect.runPromise(pickersChunk(cursor)));
-  expect(cursor.next).toBe(0);
-  // The last bookend's turn arrives too late for the closing owner and app
-  // reads, so the chunk checkpoints after the first bookend.
-  let before = origin();
-  const late = await runWithQueuedHost(pickersChunk(cursor), {
-    turnWaitMs: (turn) => (turn === 0 ? 1_000 : 320_000),
-  });
-  if (Either.isLeft(late.result)) throw late.result.left;
-  expect(late.result.right.status).toBe("paused");
-  expect(late.result.right.pagesProcessed).toBe(1);
-  expect(late.turns).toHaveLength(1);
-  cursor = reparse(late.result.right);
-  expect(cursor).toMatchObject({ phase: "bookends", next: 1 });
-  // Only the resumed native form guard, before the turn.
-  expect(origin() - before).toBe(1);
-  // Resumed at the last bookend, a late turn defers the chunk.
-  before = origin();
-  const deferred = await runWithQueuedHost(pickersChunk(cursor), {
-    turnWaitMs: 325_000,
-  });
-  expect(Either.isLeft(deferred.result) && deferred.result.left).toBeInstanceOf(
-    ProviderTurnDeferred,
-  );
-  expect(deferred.turns).toHaveLength(0);
-  expect(origin() - before).toBe(1);
-  // A timely turn completes the crawl from the same checkpoint.
-  const batches: unknown[][] = [];
-  const done = await runWithQueuedHost(pickersChunk(cursor, batches), {
-    turnWaitMs: 1_000,
-  });
-  if (Either.isLeft(done.result)) throw done.result.left;
-  expect(done.result.right.status).toBe("complete");
-  expect(batches).toHaveLength(1);
-  expect(batches[0]).toHaveLength(6);
-}, 120_000);
-
-test("a VinPlus turn granted in time whose requests run long defers or checkpoints instead of starting Pickers origin requests that cannot end before the chunk's horizon", async () => {
-  // Each turn arrives inside its wait budget, but its VinPlus requests take
-  // 19 s each against a 5 s estimate, so the Pickers origin reads after it no
-  // longer fit before the chunk's turn horizon.
-  const mock = queuedTransport();
-  const vinplus = PICKERS_CONFIG_URL.split("/api/")[0] ?? "";
-  const origin = () =>
-    mock.calls.filter((call) => !call.url.startsWith(vinplus)).length;
-  const slow = {
-    requestMs: (url: string) => (url.startsWith(vinplus) ? 19_000 : 0),
-  };
-  // A start chunk's config turn arrives at about 300 s and ends at about
-  // 322 s: no native make control fits.
-  const start = await runWithQueuedHost(pickersChunk(PickersCursor.initial), {
-    turnWaitMs: 300_000,
-    ...slow,
-  });
-  expect(Either.isLeft(start.result) && start.result.left).toBeInstanceOf(
-    ProviderTurnDeferred,
-  );
-  expect(start.turns).toHaveLength(1);
-  expect(mock.calls.some((call) => call.init?.method === "POST")).toBe(false);
-  let cursor: PickersCursor = PickersCursor.initial;
-  while (cursor.phase !== "bookends")
-    cursor = reparse(await Effect.runPromise(pickersChunk(cursor)));
-  expect(cursor.next).toBe(0);
-  // After the first bookend, the last bookend's turn arrives at about 281 s
-  // and ends at about 302 s: the closing owner and app reads do not fit, so
-  // the chunk checkpoints after the first bookend.
-  let before = origin();
-  const advanced = await runWithQueuedHost(pickersChunk(cursor), {
-    turnWaitMs: (turn) => (turn === 0 ? 1_000 : 238_000),
-    ...slow,
-  });
-  if (Either.isLeft(advanced.result)) throw advanced.result.left;
-  expect(advanced.result.right.pagesProcessed).toBe(1);
-  expect(advanced.turns).toHaveLength(2);
-  cursor = reparse(advanced.result.right);
-  expect(cursor).toMatchObject({ phase: "bookends", next: 1 });
-  // Only the resumed native form guard.
-  expect(origin() - before).toBe(1);
-  // Resumed at the last bookend, the config and search turn arrives at about
-  // 271 s and ends at about 313 s: the chunk defers.
-  before = origin();
-  const deferred = await runWithQueuedHost(pickersChunk(cursor), {
-    turnWaitMs: 270_000,
-    ...slow,
-  });
-  expect(Either.isLeft(deferred.result) && deferred.result.left).toBeInstanceOf(
-    ProviderTurnDeferred,
-  );
-  expect(deferred.turns).toHaveLength(1);
-  expect(origin() - before).toBe(1);
-  // A timely turn completes the crawl from the same checkpoint.
-  const done = await runWithQueuedHost(pickersChunk(cursor), {
-    turnWaitMs: 1_000,
-    ...slow,
-  });
-  if (Either.isLeft(done.result)) throw done.result.left;
-  expect(done.result.right.status).toBe("complete");
-}, 120_000);

@@ -19,11 +19,13 @@ import {
 } from "./durable-cursor";
 import { VehicleDestination } from "~/lib/vehicle-destination";
 
+let saved: ReturnType<typeof inspectAlsautoEvidence> | undefined;
+/** A copy of the complete census, which is parsed once per file. */
 const ready = () => {
-  const progress = inspectAlsautoEvidence(alsautoEvidence);
+  const progress = (saved ??= inspectAlsautoEvidence(alsautoEvidence));
   if (progress.kind !== "ready")
     throw new Error("Fixture must include all actual controls");
-  return progress.records;
+  return structuredClone(progress.records);
 };
 
 test("actual opening and closing census yields 693 accepted donors and ten retained rejects", () => {
@@ -221,18 +223,9 @@ test("durable chunks publish once, only after all 62 actual controls, and do not
   expect(reader.calls).toEqual(alsautoUrls);
   expect(emitted).toHaveLength(1);
   expect(yardCalls).toBe(1);
-  expect(
-    parseDurableSourceCursor(
-      "alsauto",
-      serializeDurableSourceCursor(result.cursor),
-    ).phase,
-  ).toBe("complete");
-  expect(
-    isDurableSourceCursorTerminal(
-      "alsauto",
-      serializeDurableSourceCursor(result.cursor),
-    ),
-  ).toBe(true);
+  const wire = serializeDurableSourceCursor(result.cursor);
+  expect(parseDurableSourceCursor("alsauto", wire).phase).toBe("complete");
+  expect(isDurableSourceCursorTerminal("alsauto", wire)).toBe(true);
   const replay = await Effect.runPromise(
     streamAlsautoInventory({
       now: new Date("2026-11-17T12:00:00Z"),
