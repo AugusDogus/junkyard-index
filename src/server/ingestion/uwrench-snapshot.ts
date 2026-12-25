@@ -66,7 +66,6 @@ function validateJoin(
 export interface UwrenchSnapshot {
   records: Map<string, UwrenchRecord>;
   dispositions: Map<string, UwrenchDisposition>;
-  observations: number;
 }
 export function rebuildUwrenchPrefix(
   context: UwrenchContext,
@@ -87,7 +86,6 @@ export function rebuildUwrenchPrefix(
     entries.set(stock, entry);
   }
   const records = new Map<string, UwrenchRecord>();
-  let observations = 0;
   for (const [index, receipt] of cursor.scanReceipts.entries()) {
     const pair = context.pairs[index];
     if (!pair)
@@ -130,7 +128,6 @@ export function rebuildUwrenchPrefix(
         );
       records.set(record.stock, record);
     }
-    observations += parsed.length;
   }
   if (entries.size !== records.size)
     throw new Error(
@@ -161,7 +158,7 @@ export function rebuildUwrenchPrefix(
       if (!records.has(row.stock))
         dispositions.set(row.stock, transformUwrenchRow(row, undefined));
   }
-  return { records, dispositions, observations };
+  return { records, dispositions };
 }
 export function appendUwrenchRecords(
   entries: UwrenchEntry[],
