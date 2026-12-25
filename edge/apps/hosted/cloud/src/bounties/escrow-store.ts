@@ -221,9 +221,7 @@ export const prepareEscrowCheckout = Effect.fnUntraced(function* (
     )
     .pipe(
       Effect.catchTag("SqlError", () =>
-        Effect.fail(
-          new BountyProblem({ status: 503, message: "Could not start the payment." }),
-        ),
+        Effect.fail(new BountyProblem({ status: 503, message: "Could not start the payment." })),
       ),
     );
 });
