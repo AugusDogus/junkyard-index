@@ -515,6 +515,8 @@ const CASES: readonly MarketingStateCase[] = [
       await page.waitForTimeout(500);
     },
     check: assertWholePinch,
+  },
+  {
     id: "mkt-home-map-yard-file",
     label: "Home Yard File Fails Once · 390px Light",
     path: "/",
