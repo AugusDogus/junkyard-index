@@ -89,11 +89,13 @@ jobs:
         run: bun install --frozen-lockfile
       # The renderer tests import the built dashboard. The timeout only guards
       # against hangs: four workers slow tests that take seconds on their own.
+      # Committed weights keep the two slowest files on different shards; refresh
+      # them with `bun run test --timings=test-timings.json --update-timings`.
       - name: Run unit tests
         working-directory: edge
         run: |
           bun run build:dashboard
-          bun run test --shard=${{ matrix.shard }}/2 --parallel=4 --no-isolate --timeout=30000
+          bun run test --shard=${{ matrix.shard }}/2 --parallel=4 --no-isolate --timeout=30000 --timings=test-timings.json
 
   edge-tear-models:
     name: Edge Tear models

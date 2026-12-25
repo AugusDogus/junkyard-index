@@ -48,6 +48,10 @@ async function publishYard(
           }),
       }).pipe(Effect.provideService(Database, drizzle(database))),
     );
+    // Replays that share this publication put their own path back, so the
+    // connector must have kept the one it was given.
+    if (chunk.cursor.phase === "ario")
+      expect(chunk.cursor.statePath).toBe(cursor.statePath);
     return { chunk, accepted };
   } finally {
     database.close();
