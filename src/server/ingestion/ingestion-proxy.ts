@@ -51,6 +51,17 @@ function fromEnv(
   return value && value.length > 0 ? value : undefined;
 }
 
+function isEvomiProxy(proxyUrl: string | undefined): boolean {
+  const trimmed = proxyUrl?.trim();
+  if (!trimmed) return false;
+  try {
+    const host = new URL(trimmed).hostname.toLowerCase();
+    return host.endsWith(".evomi.com") || host === "evomi.com";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Returns a sticky-session variant of an Evomi proxy URL by appending
  * `_session-<sessionId>` to the proxy password (preserving existing suffixes
@@ -65,16 +76,10 @@ function withStickySession(
   if (!trimmed) return undefined;
   const cleanSession = sessionId?.trim();
   if (!cleanSession || !SESSION_ID_RE.test(cleanSession)) return trimmed;
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
+  if (!isEvomiProxy(trimmed)) {
     return trimmed;
   }
-  const host = parsed.hostname.toLowerCase();
-  if (!host.endsWith(".evomi.com") && host !== "evomi.com") {
-    return trimmed;
-  }
+  const parsed = new URL(trimmed);
   const basePassword = decodeURIComponent(parsed.password).replace(
     EXISTING_EVOMI_SESSION_RE,
     "",
@@ -150,6 +155,7 @@ function requestInit(
 
 export const IngestionProxy = {
   fromEnv,
+  isEvomiProxy,
   withStickySession,
   stickyFromEnv,
   isTransientTunnelError,

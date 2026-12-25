@@ -1,6 +1,10 @@
 import { sharedProviderHostSlot } from "./shared-provider-host";
-import { Data, Effect } from "effect";
-import { BrowserProfiles } from "./browser-profiles";
+import { Data, Effect, Either } from "effect";
+import {
+  BrowserProfiles,
+  type BrowserProfile,
+  type CrawlSessionState,
+} from "./browser-profiles";
 import { IngestionProxy } from "./ingestion-proxy";
 import { BrowserSessionError } from "./errors";
 import { ProviderChunkClock } from "./provider-chunk-clock";
@@ -21,6 +25,37 @@ import {
   northwestBrowsePath,
 } from "./northwest-yard-metadata";
 
+const NORTHWEST_REQUEST_TIMEOUT_MS = 20_000;
+const NORTHWEST_GATE_SLEEP_MS = 1_600;
+/** The longest a page after a turn's first can take: the URG gap before it,
+ * its 20-second request deadline and the 1.6-second gate after it. */
+export const NORTHWEST_PAGE_MS =
+  3_500 + NORTHWEST_REQUEST_TIMEOUT_MS + NORTHWEST_GATE_SLEEP_MS;
+/** Bounded per-request retries when a proxied Evomi peer returns HTTP 403. */
+export const NORTHWEST_PROXY_403_MAX_RETRIES = 2;
+/** Bounded per-chunk Evomi sticky session rotations across all pages. */
+export const NORTHWEST_PROXY_403_MAX_ROTATIONS_PER_CHUNK = 4;
+
+export interface NorthwestProxySessionControl {
+  /** Browser profile paired with the active sticky proxy session. */
+  readonly currentProfile: () => BrowserProfile;
+  /** Whether the chunk still has remaining Evomi rotation budget. */
+  readonly canRotate: () => boolean;
+  /** Rotates to a fresh Evomi sticky session and matching browser profile for
+   * the retry and all subsequent requests in the chunk. Returns false once the
+   * chunk rotation cap is spent or if no distinct sticky session can be formed. */
+  readonly rotate: () => boolean;
+}
+
+export interface NorthwestLazyDocumentTransport extends LazyDocumentTransport {
+  readonly proxySession?: NorthwestProxySessionControl;
+}
+
+export interface NorthwestProxyTransportOptions {
+  readonly maxChunkRotations?: number;
+  readonly createSession?: () => CrawlSessionState;
+}
+
 export class NorthwestProviderError extends Data.TaggedError(
   "NorthwestProviderError",
 )<{
@@ -34,14 +69,39 @@ export class NorthwestProviderError extends Data.TaggedError(
   }
 }
 
+class NorthwestHttpStatusError extends Error {
+  readonly status: number;
+  readonly redirected: boolean;
+
+  constructor(status: number, redirected: boolean) {
+    super(
+      "Expected complete unredirected Northwest HTTP200 text/html, received " +
+        status,
+    );
+    this.name = "NorthwestHttpStatusError";
+    this.status = status;
+    this.redirected = redirected;
+  }
+}
+
+function isNorthwestHttp403(error: unknown): boolean {
+  return (
+    error instanceof NorthwestProviderError &&
+    error.cause instanceof NorthwestHttpStatusError &&
+    error.cause.status === 403 &&
+    !error.cause.redirected
+  );
+}
+
 async function readNorthwestDocument(
   url: string,
   signal: AbortSignal,
   transport: DocumentTransport,
+  profile: BrowserProfile,
 ): Promise<string> {
   const response = await transport(url, {
     signal,
-    headers: BrowserProfiles.documentHeaders(BrowserProfiles.current(), {
+    headers: BrowserProfiles.documentHeaders(profile, {
       referer: NORTHWEST_ROOT,
       fetchSite: "same-origin",
     }),
@@ -57,9 +117,9 @@ async function readNorthwestDocument(
       ?.trim()
       .toLowerCase() !== "text/html"
   ) {
-    const refusal = new Error(
-      "Expected complete unredirected Northwest HTTP200 text/html, received " +
-        response.status,
+    const refusal = new NorthwestHttpStatusError(
+      response.status,
+      response.redirected,
     );
     try {
       if (response.body) await response.body.cancel();
@@ -84,19 +144,22 @@ async function readNorthwestDocument(
 }
 
 /** Native requests, with no lease or session. */
-export const NORTHWEST_NATIVE_TRANSPORT: LazyDocumentTransport =
+export const NORTHWEST_NATIVE_TRANSPORT: NorthwestLazyDocumentTransport =
   DocumentTransport.nativeLazy;
 
 /** One Northwest document inside its request gate and URG host slot. The
  * transport is resolved there too, so a browser session opens inside the slot
  * and no caller ever holds a raw transport it could call outside one. Lease,
- * session and deferral failures pass through as they are. */
+ * session and deferral failures pass through as they are. When using a
+ * rotatable Evomi sticky proxy transport, an unredirected HTTP 403 rotates to
+ * a fresh sticky session and browser profile and retries inside the same gate,
+ * host slot, and chunk clock bounds up to `NORTHWEST_PROXY_403_MAX_RETRIES`. */
 export function fetchNorthwestPage(
   url: string,
   gate: ProviderRequestGate,
-  transport: LazyDocumentTransport = NORTHWEST_NATIVE_TRANSPORT,
+  transport: NorthwestLazyDocumentTransport = NORTHWEST_NATIVE_TRANSPORT,
 ) {
-  return gate(
+  const singleAttempt = gate(
     Effect.suspend(() => {
       if (
         ![NORTHWEST_ROOT, NORTHWEST_MAKES].includes(url) &&
@@ -112,7 +175,14 @@ export function fetchNorthwestPage(
           }),
         );
       return transport.open.pipe(
-        Effect.flatMap((documents) => readNorthwestPage(url, documents)),
+        Effect.flatMap((documents) =>
+          readNorthwestPage(
+            url,
+            documents,
+            transport.proxySession?.currentProfile() ??
+              BrowserProfiles.current(),
+          ),
+        ),
       );
     }),
   ).pipe(
@@ -125,11 +195,49 @@ export function fetchNorthwestPage(
         : new NorthwestProviderError({ operation: url, cause }),
     ),
   );
+
+  const proxySession = transport.proxySession;
+  if (!proxySession) return singleAttempt;
+
+  return Effect.gen(function* () {
+    for (let retry = 0; ; retry++) {
+      const outcome = yield* Effect.either(singleAttempt);
+      if (Either.isRight(outcome)) return outcome.right;
+      const error = outcome.left;
+      if (
+        !isNorthwestHttp403(error) ||
+        retry >= NORTHWEST_PROXY_403_MAX_RETRIES ||
+        !proxySession.canRotate()
+      ) {
+        return yield* Effect.fail(error);
+      }
+      if (!(yield* ProviderChunkClock.fits(NORTHWEST_PAGE_MS))) {
+        return yield* Effect.flip(
+          ProviderChunkClock.deferred(NORTHWEST_ORIGIN, "work"),
+        );
+      }
+      if (!(yield* ProviderChunkClock.workFits(NORTHWEST_PAGE_MS))) {
+        return yield* Effect.flip(
+          ProviderChunkClock.deferred(NORTHWEST_ORIGIN, "allowance"),
+        );
+      }
+      if (!proxySession.rotate()) {
+        return yield* Effect.fail(error);
+      }
+      yield* Effect.logWarning(
+        `Northwest ${url} returned HTTP 403 via sticky proxy; rotated Evomi session (retry ${retry + 1}/${NORTHWEST_PROXY_403_MAX_RETRIES}).`,
+      );
+    }
+  });
 }
 
-function readNorthwestPage(url: string, transport: DocumentTransport) {
+function readNorthwestPage(
+  url: string,
+  transport: DocumentTransport,
+  profile: BrowserProfile,
+) {
   const lifetime = new AbortController();
-  const deadline = AbortSignal.timeout(20_000);
+  const deadline = AbortSignal.timeout(NORTHWEST_REQUEST_TIMEOUT_MS);
   let pending: Promise<string> | null = null;
   return Effect.tryPromise({
     try: (interruption) => {
@@ -137,6 +245,7 @@ function readNorthwestPage(url: string, transport: DocumentTransport) {
         url,
         AbortSignal.any([lifetime.signal, interruption, deadline]),
         transport,
+        profile,
       );
       return pending;
     },
@@ -155,7 +264,7 @@ function readNorthwestPage(url: string, transport: DocumentTransport) {
       }),
     ),
     Effect.timeoutFail({
-      duration: "20 seconds",
+      duration: NORTHWEST_REQUEST_TIMEOUT_MS,
       onTimeout: () =>
         new Error("Combined request/body deadline exceeded 20 seconds"),
     }),
@@ -167,7 +276,7 @@ function readNorthwestPage(url: string, transport: DocumentTransport) {
 
 // Match Central's post-completion URG pacing, with one request at a time.
 export const northwestRequestGate: ProviderRequestGate = (request) =>
-  request.pipe(Effect.ensuring(Effect.sleep("1600 millis")));
+  request.pipe(Effect.ensuring(Effect.sleep(NORTHWEST_GATE_SLEEP_MS)));
 
 /** Where each chunk's browser lands before its first document: Cloudflare's
  * edge answers it without reaching the site. Since December 11, 2026,
@@ -178,14 +287,63 @@ export const northwestRequestGate: ProviderRequestGate = (request) =>
 export const NORTHWEST_BROWSER_LANDING = NORTHWEST_ORIGIN + "/cdn-cgi/trace";
 
 /** Opt-in residential HTTP proxy transport for Northwest, kept beside the
- * host slot in `fetchNorthwestPage` and pinned to the chunk's sticky session. */
-export const northwestProxyTransport = (proxyUrl?: string) =>
-  DocumentTransport.proxiedLazy(
-    IngestionProxy.withStickySession(
-      proxyUrl,
-      BrowserProfiles.currentSessionId(),
-    ),
+ * host slot in `fetchNorthwestPage` and pinned to the chunk's sticky session.
+ * For Evomi residential proxies, exposes bounded sticky-session and browser
+ * profile rotation on HTTP 403 while keeping subsequent requests in the chunk
+ * on the rotated session. Non-Evomi and direct transports stay fail-closed. */
+export const northwestProxyTransport = (
+  proxyUrl?: string,
+  options: NorthwestProxyTransportOptions = {},
+): NorthwestLazyDocumentTransport => {
+  const trimmedBase = proxyUrl?.trim() || undefined;
+  if (!trimmedBase || !IngestionProxy.isEvomiProxy(trimmedBase)) {
+    return DocumentTransport.proxiedLazy(trimmedBase);
+  }
+  const maxChunkRotations = Math.max(
+    0,
+    options.maxChunkRotations ?? NORTHWEST_PROXY_403_MAX_ROTATIONS_PER_CHUNK,
   );
+  const createSession = options.createSession ?? BrowserProfiles.createSession;
+  let sessionId = BrowserProfiles.currentSessionId();
+  let profile = BrowserProfiles.current();
+  let activeProxyUrl = IngestionProxy.withStickySession(trimmedBase, sessionId);
+  let activeTransport = DocumentTransport.proxied(activeProxyUrl);
+  let rotationsUsed = 0;
+
+  const proxySession: NorthwestProxySessionControl = {
+    currentProfile: () => profile,
+    canRotate: () => rotationsUsed < maxChunkRotations,
+    rotate: () => {
+      if (rotationsUsed >= maxChunkRotations) return false;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const candidate = createSession();
+        const candidateUrl = IngestionProxy.withStickySession(
+          trimmedBase,
+          candidate.sessionId,
+        );
+        if (
+          candidate.sessionId !== sessionId &&
+          candidateUrl !== undefined &&
+          candidateUrl !== activeProxyUrl
+        ) {
+          rotationsUsed += 1;
+          sessionId = candidate.sessionId;
+          profile = candidate.profile;
+          activeProxyUrl = candidateUrl;
+          activeTransport = DocumentTransport.proxied(activeProxyUrl);
+          return true;
+        }
+      }
+      return false;
+    },
+  };
+
+  return {
+    lease: Effect.void,
+    open: Effect.sync(() => activeTransport),
+    proxySession,
+  };
+};
 
 /** Cloudflare refuses native requests from Vercel and challenges browser
  * navigations, so a browser session lands on `NORTHWEST_BROWSER_LANDING` and
