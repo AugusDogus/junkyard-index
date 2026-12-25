@@ -638,6 +638,23 @@ export const syncPullerConnectStatus = Effect.fnUntraced(function* (
   );
 });
 
+export const openEscrowCheckout = Effect.fnUntraced(function* (
+  connect: BountyStripeConnect,
+  buyer: { readonly id: string; readonly email: string },
+  bountyId: string,
+  origin: string,
+) {
+  const checkout = yield* prepareEscrowCheckout(buyer.id, bountyId);
+
+  const session = yield* createEscrowCheckoutSession(connect, {
+    ...checkout,
+    buyerEmail: buyer.email,
+    origin,
+  });
+
+  return { ok: true as const, url: session.url };
+});
+
 export const startBountyEscrowCheckout = Effect.fnUntraced(function* (
   cookie: string,
   bountyId: string,
@@ -663,15 +680,7 @@ export const startBountyEscrowCheckout = Effect.fnUntraced(function* (
         message: "Bounty payments are not enabled on this environment yet.",
       };
 
-    const checkout = yield* prepareEscrowCheckout(identity.id, bountyId);
-
-    const session = yield* createEscrowCheckoutSession(connect, {
-      ...checkout,
-      buyerEmail: identity.email,
-      origin,
-    });
-
-    return { ok: true as const, url: session.url };
+    return yield* openEscrowCheckout(connect, identity, bountyId, origin);
   }).pipe(
     Effect.catchTag("BountyProblem", (problem: BountyProblem) =>
       Effect.succeed({
