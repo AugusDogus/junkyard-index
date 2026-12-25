@@ -504,6 +504,61 @@ const CASES: readonly MarketingStateCase[] = [
     },
   },
   {
+    id: "mkt-map-page-trackpad-zoom",
+    label: "/map Trackpad Zoom · 1280px Light",
+    path: "/map",
+    theme: "light",
+    viewport: { width: 1280, height: 900 },
+    check: async (page) => {
+      await showMap(page);
+      const box = await page.locator(".yard-map").boundingBox();
+
+      if (!box) return ["the map has no box to zoom"];
+
+      const settledZoom = async () => {
+        await page.waitForTimeout(500);
+
+        return page.evaluate(() =>
+          Number(new URLSearchParams(location.search).get("at")?.split(",")[2]),
+        );
+      };
+
+      await page.mouse.move(box.x + box.width * 0.6, box.y + box.height / 2);
+      await page.keyboard.down("Control");
+      await page.mouse.wheel(0, -100);
+      const before = await settledZoom();
+
+      // The browser scales wheel distances by pixel density, so read what arrives.
+      await page.evaluate(() => {
+        document.documentElement.dataset["pinched"] = "0";
+        window.addEventListener(
+          "wheel",
+          ({ deltaY }) => {
+            const { dataset } = document.documentElement;
+            dataset["pinched"] = String(Number(dataset["pinched"]) - deltaY);
+          },
+          { capture: true, passive: true },
+        );
+      });
+
+      for (let event = 0; event < 60; event++) {
+        await page.mouse.wheel(0, -4);
+        await page.waitForTimeout(8);
+      }
+
+      const zoomed = (await settledZoom()) - before;
+      await page.keyboard.up("Control");
+
+      const asked = await page.evaluate(
+        () => Number(document.documentElement.dataset["pinched"]) / 150,
+      );
+
+      return asked > 0.5 && Math.abs(zoomed - asked) < asked * 0.1
+        ? []
+        : [`a trackpad pinch zoomed ${zoomed.toFixed(2)} of ${asked.toFixed(2)} levels`];
+    },
+  },
+  {
     id: "mkt-map-directory-mobile",
     label: "/map Directory Open · 360px Dark",
     path: "/map",
