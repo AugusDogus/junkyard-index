@@ -1,6 +1,6 @@
 import { radiusBoundingBox } from "./search-distance.ts";
 import { Effect, Schema } from "effect";
-import { SqlClient } from "effect/sql";
+import { SqlClient, type Statement } from "effect/sql";
 import type { BuyerAccess } from "./buyer-access.ts";
 import { buyerPagination } from "./buyer-access.ts";
 import { defaultCountRows } from "./default-count.ts";
@@ -9,7 +9,8 @@ import { fullServiceOldestPage } from "./full-service-oldest.ts";
 import { dashboardQuery } from "./dashboard-query.ts";
 import { phraseFields } from "./phrase-index.ts";
 import { GuestPageRows } from "./search-page.ts";
-import { vehicleSelection } from "./search.ts";
+import { isVinTerm, vehicleSelection } from "./search.ts";
+import { atMatchPoint, vehicleMatchReady } from "./vehicle-match.ts";
 import { atNearbyYard, nearbyYards } from "./yard-point.ts";
 
 export { InvalidDashboardSearch } from "./guest-text.ts";
@@ -138,8 +139,29 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
 
     const receiptEligible = base.receiptEligible && clauses.length === 0;
 
+    // The counts per yard answer these without reading every vehicle.
+    const counted =
+      receiptEligible && (!near || (spec.minimumYear === null && spec.maximumYear === null));
+
+    // search.vehicle_match lacks the card, token and VIN columns that these need,
+    // and phrase ranking reads the model from the card.
+    const narrow =
+      !counted &&
+      !spec.yardNames.length &&
+      !query.states.length &&
+      !query.vinGroups &&
+      !query.keywords.fields.length &&
+      !query.keywords.exact.length &&
+      !query.keywords.alternatives.length &&
+      !spec.terms.some(isVinTerm) &&
+      (spec.terms.length < 2 || sort === "newest" || sort === "oldest") &&
+      (yield* vehicleMatchReady);
+
+    const vehicles = narrow ? sql`search.vehicle_match` : sql`search.vehicle`;
+
     // The point index combines with the other filters before the yard join.
-    if (origin && meters !== null) clauses.push(radiusBoundingBox(sql, { ...origin, meters }));
+    if (origin && meters !== null && !narrow)
+      clauses.push(radiusBoundingBox(sql, { ...origin, meters }));
 
     const combinedServices = sql`service IN ('self_service','full_service','both')`;
 
@@ -179,12 +201,27 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
     const cardWithDistance = sql`v.card || jsonb_build_object(
       '_rankingInfo',jsonb_build_object('geoDistance',round(meters)::int))`;
 
-    const hits = sql`array_to_json(ARRAY(
-      SELECT card FROM search.vehicle ${shown} ORDER BY ${order} LIMIT ${hitsPerPage} OFFSET ${offset}
-    ))`;
+    const ranked = (columns: Statement.Fragment, rows: Statement.Fragment) =>
+      sql`SELECT ${columns} FROM ${rows} ORDER BY ${order} LIMIT ${hitsPerPage} OFFSET ${offset}`;
 
-    const exactCounts = sql`SELECT ${counts} FROM search.vehicle ${where}`;
-    let result = sql`SELECT ${counts}, ${hits} AS hits FROM search.vehicle ${where}`;
+    const cards = (rows: Statement.Fragment) =>
+      narrow
+        ? sql`array_to_json(ARRAY(
+            SELECT (SELECT v.card FROM search.vehicle AS v WHERE v.vin = page.vin)
+            FROM (${ranked(sql`vin`, rows)}) page
+          ))`
+        : sql`array_to_json(ARRAY(${ranked(sql`card`, rows)}))`;
+
+    // Only newest follows an index to its page. Without the OFFSET 0 fence, the
+    // other sorts can walk that index across every match in random heap order.
+    const hits = cards(
+      narrow && sort !== "newest"
+        ? sql`(SELECT * FROM ${vehicles} ${shown} OFFSET 0) matches`
+        : sql`${vehicles} ${shown}`,
+    );
+
+    const exactCounts = sql`SELECT ${counts} FROM ${vehicles} ${where}`;
+    let result = sql`SELECT ${counts}, ${hits} AS hits FROM ${vehicles} ${where}`;
 
     const serviceScope = query.includeBothServices
       ? combinedServices
@@ -217,10 +254,11 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
       // Every vehicle has a yard point. LEFT keeps Postgres filtering vehicles
       // first instead of reading the whole inventory yard by yard.
       // `near` is materialized below, or Postgres recomputes it for every match.
-      const matched = sql`FROM search.vehicle ${meters === null ? sql`LEFT JOIN` : sql`JOIN`} near
-        ON ${atNearbyYard(sql)} ${where}`;
+      const matched = sql`FROM ${vehicles} AS vehicle
+        ${meters === null ? sql`LEFT JOIN` : sql`JOIN`} near
+        ON ${narrow ? atMatchPoint(sql) : atNearbyYard(sql)} ${where}`;
 
-      if (receiptEligible && spec.minimumYear === null && spec.maximumYear === null) {
+      if (counted) {
         result = sql`WITH near AS MATERIALIZED (${near}),
           shown AS (SELECT * FROM (SELECT *, near_service AS service FROM near) yards WHERE ${serviceScope}),
           wanted AS MATERIALIZED (${wanted})
@@ -238,17 +276,16 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
       } else if (byDistance) {
         // Count every match by distance, then rank only the ones on the page's yards.
         result = sql`WITH near AS MATERIALIZED (${near}), matched AS MATERIALIZED (
-            SELECT vehicle.tableoid AS tid_table, vehicle.ctid AS tid, service, meters ${matched}
+            SELECT vin, service, meters ${matched}
           ),
           shown AS (SELECT meters, count(*)::int AS vehicles FROM matched WHERE ${isShown} GROUP BY meters),
           wanted AS MATERIALIZED (${wanted})
           SELECT ${counts}, CASE WHEN count(*) FILTER (WHERE ${isShown}) <= ${offset}::bigint
             THEN '[]'::json ELSE array_to_json(ARRAY(
-            SELECT (SELECT ${cardWithDistance} FROM search.vehicle AS v
-                    WHERE v.ctid = tid AND v.tableoid = tid_table)
-            FROM (SELECT tid_table, tid, meters FROM matched JOIN wanted USING (meters) WHERE ${isShown}) m
+            SELECT (SELECT ${cardWithDistance} FROM search.vehicle AS v WHERE v.vin = page.vin)
+            FROM (SELECT vin AS match, meters FROM matched JOIN wanted USING (meters) WHERE ${isShown}) m
             CROSS JOIN LATERAL (
-              SELECT * FROM search.vehicle WHERE ctid = tid AND tableoid = tid_table OFFSET 0
+              SELECT * FROM ${vehicles} AS vehicle WHERE vehicle.vin = match OFFSET 0
             ) page
             ORDER BY ${order} LIMIT ${hitsPerPage}
             OFFSET ${offset}::bigint - (SELECT min(nearer) FROM wanted)
@@ -257,13 +294,12 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
         // Count and page radius matches in one scan, carrying only tuple IDs and
         // yard distances through the sort before loading selected cards.
         result = sql`WITH near AS MATERIALIZED (${near}), matched AS MATERIALIZED (
-          SELECT vehicle.tableoid, vehicle.ctid, service, meters, CASE WHEN ${isShown}
+          SELECT vin, service, meters, CASE WHEN ${isShown}
             THEN row_number() OVER (PARTITION BY (${isShown}) ORDER BY ${order}) END AS position ${matched}
         )
         SELECT ${counts}, CASE WHEN count(*) FILTER (WHERE ${isShown}) <= ${offset}::bigint
           THEN '[]'::json ELSE array_to_json(ARRAY(
-          SELECT (SELECT ${cardWithDistance} FROM search.vehicle AS v
-                  WHERE v.ctid = m.ctid AND v.tableoid = m.tableoid)
+          SELECT (SELECT ${cardWithDistance} FROM search.vehicle AS v WHERE v.vin = m.vin)
           FROM matched AS m
           WHERE m.position > ${offset}::bigint AND m.position <= ${end}::bigint
           ORDER BY m.position
@@ -284,17 +320,19 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
       ) totals`;
     } else if (
       (sort === "newest" || yearSort) &&
-      spec.terms.length > 0 &&
+      (narrow || spec.terms.length > 0) &&
       !query.keywords.exact.length &&
       !query.keywords.alternatives.length
     ) {
       // Walking an ordered index takes about pageSize * relationRows / visibleHits
-      // entries to fill a page. Sort the text candidates when there are fewer.
+      // entries to fill a page. Sort the candidates when there are fewer.
       // A stale relation estimate only changes which equivalent page is read.
       // Year ties use the same keyword and phrase ranking as relevance.
-      const candidateColumns = yearSort
-        ? sql`year,words,make,make_aliases,color,vin,known,arrival_ts,card`
-        : sql`vin,known,arrival_ts,card`;
+      const candidateColumns = narrow
+        ? sql`*`
+        : yearSort
+          ? sql`year,words,make,make_aliases,color,vin,known,arrival_ts,card`
+          : sql`vin,known,arrival_ts,card`;
 
       result = sql`WITH totals AS MATERIALIZED (${exactCounts})
         SELECT totals.*, CASE WHEN "nbHits" <= ${offset}::bigint THEN '[]'::json WHEN
@@ -302,11 +340,9 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
             (SELECT reltuples::bigint FROM pg_catalog.pg_class WHERE oid='search.vehicle'::regclass)
         THEN (
           WITH candidates AS MATERIALIZED (
-            SELECT ${candidateColumns} FROM search.vehicle ${shown}
+            SELECT ${candidateColumns} FROM ${vehicles} ${shown}
           )
-          SELECT array_to_json(ARRAY(
-            SELECT card FROM candidates ORDER BY ${order} LIMIT ${hitsPerPage} OFFSET ${offset}
-          ))
+          SELECT ${cards(sql`candidates`)}
         ) ELSE ${hits} END AS hits FROM totals`;
     }
 

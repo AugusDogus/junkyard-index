@@ -1083,3 +1083,60 @@ test("an older link with a comma inside a yard name still finds that yard", asyn
     }),
   );
 });
+
+test("broad searches count and page the same vehicles with and without the narrow copy after every kind of write", async () => {
+  const queries = [
+    "q=ford",
+    "q=ford&sort=oldest&page=1",
+    "q=ford&sort=year-desc",
+    "q=ford&sort=relevance&yardTypes=all",
+    "q=ford+focus",
+    "q=toyota&makes[]=Toyota&colors[]=Blue",
+    "arrivalWindow=7d",
+    "arrivalWindow=7d&sort=year-asc&yardTypes=full_service",
+    "drivetrains[]=AWD&engines[]=V8&trims[]=xl&transmissions[]=Manual",
+    "q=ford&lat=41.2&lng=-93&radius=250",
+    "colors[]=Blue&lat=41.2&lng=-93&radius=500&sort=distance&yardTypes=all",
+  ];
+
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+
+      const read = Effect.forEach(queries, (query) =>
+        searchDashboard(new URLSearchParams(query), checkedSecond * 1000, {
+          tier: "full",
+          hiddenSources: ["allied"],
+        }),
+      );
+
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`SAVEPOINT narrow_copy`;
+          yield* sql`CREATE TEMP TABLE replaced ON COMMIT DROP AS
+            SELECT * FROM search.vehicle WHERE right(vin,1) IN ('4','5')`;
+          yield* sql`DELETE FROM search.vehicle WHERE right(vin,1) IN ('4','5','6')`;
+          yield* sql`UPDATE replaced SET color='Blue', year=year-3, arrival_ts=arrival_ts-7200`;
+          yield* sql`INSERT INTO search.vehicle SELECT * FROM replaced`;
+          yield* sql`UPDATE search.vehicle SET service='full_service', drivetrain='AWD',
+            engine_specs='{V8}', trim_lower='xl', transmission_kind='Manual'
+            WHERE right(vin,1) IN ('4','8')`;
+          yield* sql`UPDATE search.vehicle SET service='both' WHERE right(vin,1)='8'`;
+
+          const copied = yield* read;
+          expect(copied.map((page) => page.nbHits > 0)).toEqual(queries.map(() => true));
+
+          yield* sql`SAVEPOINT counted_from_copy`;
+          yield* sql`DELETE FROM search.vehicle_match`;
+          expect((yield* read).map((page) => page.nbHits)).toEqual(queries.map(() => 0));
+          yield* sql`ROLLBACK TO SAVEPOINT counted_from_copy`;
+
+          // A Worker can deploy before the migration has run.
+          yield* sql`DROP TABLE search.vehicle_match`;
+          expect(yield* read).toEqual(copied);
+          yield* sql`ROLLBACK TO SAVEPOINT narrow_copy`;
+        }),
+      );
+    }),
+  );
+});

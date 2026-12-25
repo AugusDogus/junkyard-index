@@ -4,6 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { PgClient, PgMigrator } from "@effect/sql-pg";
 import { indexGuestPhraseFields } from "@junkyard-index/search/phrase-index";
 import { createYardPoints } from "@junkyard-index/search/yard-point";
+import { createVehicleMatch } from "@junkyard-index/search/vehicle-match";
 import { Config, Effect } from "effect";
 import { createAcceptedCensusBaseline } from "./migrations/accepted-census-baseline.ts";
 import { addMakeCatalog, addMakeBoard, createCarCatalog } from "./migrations/car-catalog.ts";
@@ -155,6 +156,7 @@ const migrate = PgMigrator.run({
     "66_yard_points": createYardPoints,
     "67_default_count_yard_points": verifyDefaultCountFromYardPoints,
     "68_live_model_count": createLiveModelCount,
+    "69_vehicle_match": createVehicleMatch,
   }),
 });
 

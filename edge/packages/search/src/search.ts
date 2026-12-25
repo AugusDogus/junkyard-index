@@ -36,6 +36,8 @@ export const SearchSpec = Schema.Struct({
 
 export type SearchSpec = typeof SearchSpec.Type;
 
+export const isVinTerm = (term: string) => term.length >= 8 && /\d/u.test(term);
+
 export function vehicleSelection(
   spec: SearchSpec,
   hiddenSources: BuyerAccess["hiddenSources"] = [],
@@ -105,7 +107,7 @@ export function vehicleSelection(
     const searchTerms = makeMatchesTerm && hiddenSources.length > 0 ? [] : spec.terms;
 
     for (const [i, term] of searchTerms.entries()) {
-      if (term.length >= 8 && /\d/u.test(term)) {
+      if (isVinTerm(term)) {
         const normalized = term.toUpperCase();
         clauses.push(
           term.length >= 17
