@@ -3,6 +3,7 @@ import type { NearbySavedSearchBounty, SavedSearchRow } from "@junkyard-index/se
 import { Effect, Option, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
+import { ROUGH_ERROR_MILES } from "./destination.ts";
 import { readOpenBountyCandidates, type OpenBountyCandidate } from "./yard-match.ts";
 
 export interface NearbyBountyMatch {
@@ -82,6 +83,26 @@ const closestDonorWithinRadius = Effect.fnUntraced(function* (
   return best;
 });
 
+/** Miles to the destination or a matching car, or null when neither can be within the radius. */
+const matchDistance = Effect.fnUntraced(function* (
+  bounty: OpenBountyCandidate,
+  origin: { readonly lat: number; readonly lng: number },
+  radiusMiles: number,
+) {
+  const destMiles =
+    bounty.destinationLat !== null && bounty.destinationLng !== null
+      ? Math.round(milesBetween(origin, { lat: bounty.destinationLat, lng: bounty.destinationLng }))
+      : null;
+
+  if (destMiles !== null && destMiles <= radiusMiles) return destMiles;
+
+  const donorMiles = yield* closestDonorWithinRadius(bounty, origin, radiusMiles);
+
+  if (donorMiles !== null) return donorMiles;
+
+  return destMiles !== null && destMiles <= radiusMiles + ROUGH_ERROR_MILES ? destMiles : null;
+});
+
 export function summarizeNearbyBounties(
   matches: readonly NearbyBountyMatch[],
   zip: string | null,
@@ -130,19 +151,7 @@ export const readNearbyOpenBounties = Effect.fnUntraced(function* (
   const matches: NearbyBountyMatch[] = [];
 
   for (const bounty of openBounties) {
-    const destMiles =
-      bounty.destinationLat !== null && bounty.destinationLng !== null
-        ? Math.round(
-            milesBetween(origin, { lat: bounty.destinationLat, lng: bounty.destinationLng }),
-          )
-        : null;
-
-    let matchedDistance: number | null =
-      destMiles !== null && destMiles <= radiusMiles ? destMiles : null;
-
-    if (matchedDistance === null) {
-      matchedDistance = yield* closestDonorWithinRadius(bounty, origin, radiusMiles);
-    }
+    const matchedDistance = yield* matchDistance(bounty, origin, radiusMiles);
 
     if (matchedDistance !== null) {
       matches.push({
@@ -350,19 +359,7 @@ export const findNearbyBountiesForSavedSearches = Effect.fnUntraced(function* (
     let matched = false;
 
     for (const origin of origins) {
-      const destMiles =
-        bounty.destinationLat !== null && bounty.destinationLng !== null
-          ? Math.round(
-              milesBetween(origin, { lat: bounty.destinationLat, lng: bounty.destinationLng }),
-            )
-          : null;
-
-      let candidateDist: number | null =
-        destMiles !== null && destMiles <= origin.radiusMiles ? destMiles : null;
-
-      if (candidateDist === null) {
-        candidateDist = yield* closestDonorWithinRadius(bounty, origin, origin.radiusMiles);
-      }
+      const candidateDist = yield* matchDistance(bounty, origin, origin.radiusMiles);
 
       if (candidateDist !== null) {
         matched = true;

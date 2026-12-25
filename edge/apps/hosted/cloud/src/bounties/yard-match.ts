@@ -3,7 +3,7 @@ import type { LocalYardBounty } from "@junkyard-index/marketing/yard-view";
 import { Effect, Option, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
-import { roughDegrees } from "./destination.ts";
+import { ROUGH_ERROR_MILES, roughDegrees } from "./destination.ts";
 
 export interface OpenBountyCandidate {
   readonly id: string;
@@ -93,7 +93,7 @@ export function matchOpenBountiesForYard(
         : null;
 
     const isOnLot = matchingVehiclesCount > 0;
-    const isNearby = distanceMiles !== null && distanceMiles <= 50;
+    const isNearby = distanceMiles !== null && distanceMiles <= 50 + ROUGH_ERROR_MILES;
 
     if (!isOnLot && !isNearby) continue;
 

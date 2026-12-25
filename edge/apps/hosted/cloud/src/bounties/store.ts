@@ -20,7 +20,7 @@ import { milesBetween } from "@junkyard-index/inventory/distance";
 import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { publicName } from "./public-name.ts";
-import { roughDegrees, roughZip } from "./destination.ts";
+import { ROUGH_ERROR_MILES, roughDegrees, roughZip } from "./destination.ts";
 
 export class BountyProblem extends Schema.TaggedError<BountyProblem>()("BountyProblem", {
   status: Schema.Literals([400, 401, 403, 404, 409, 503]),
@@ -487,7 +487,8 @@ export const listBountyBoard = Effect.fnUntraced(function* (
     const closestDonorMiles = match.donors[0]?.distanceMiles ?? null;
 
     if (origin && filter.radiusMiles !== undefined && row.id !== linked) {
-      const destInRange = destMiles !== null && destMiles <= filter.radiusMiles;
+      const reach = filter.radiusMiles + (isParty ? 0 : ROUGH_ERROR_MILES);
+      const destInRange = destMiles !== null && destMiles <= reach;
       const donorInRange = closestDonorMiles !== null && closestDonorMiles <= filter.radiusMiles;
 
       if (!destInRange && !donorInRange) continue;
