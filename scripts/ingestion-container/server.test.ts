@@ -15,6 +15,7 @@ import {
 } from "../../src/server/ingestion/provider-chunk-clock";
 import { ProviderFailure } from "../../src/server/ingestion/provider-failure";
 import { ShopifyYardProviderError } from "../../src/server/ingestion/shopify-yard-client";
+import { URGIIS_MAX_CURSOR_BYTES } from "../../src/server/ingestion/urgiis-cursor";
 import {
   createIdleShutdownTracker,
   createIngestionContainerHandler,
@@ -999,7 +1000,7 @@ test("the container sends a large URG cursor compressed, and says when the reque
 
 test("a large URG cursor sent straight back is reused, and a changed one is validated again", async () => {
   // Validation refuses the extra field, so only the reused cursor can pass.
-  const large = {
+  let large = {
     ...getDurableSourceDefinition("urgiis").initialCursor,
     evidence: "x".repeat(2 * 1024 * 1024),
   };
@@ -1045,6 +1046,12 @@ test("a large URG cursor sent straight back is reused, and a changed one is vali
     gzipSync(JSON.stringify({ ...large, requests: 1 })).toString("base64");
   expect((await step(changed)).status).toBe(500);
   expect(seen).toHaveLength(2);
+
+  // A cursor over the size limit still stops the run.
+  large = { ...large, evidence: "x".repeat(URGIIS_MAX_CURSOR_BYTES) };
+  const oversized = (await (await step()).json()) as { cursor: unknown };
+  expect((await step(oversized.cursor)).status).toBe(500);
+  expect(seen).toHaveLength(3);
 });
 
 test("extracts per-yard blocked and preserved reasons and forwards warnings before packing cursors or offloading checkpointState", async () => {
