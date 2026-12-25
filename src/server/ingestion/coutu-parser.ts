@@ -19,7 +19,7 @@ export const CoutuControlSchema = z
   .strict();
 export type CoutuControl = z.infer<typeof CoutuControlSchema>;
 // All independent required claims survive checkpointing, including conflicts.
-export const CoutuRecordSchema = z.tuple([
+const CoutuRecordSchema = z.tuple([
   z.string().max(100), // VIN
   z.string().max(30), // year chip
   z.string().max(30), // header year

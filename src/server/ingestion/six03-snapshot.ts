@@ -97,7 +97,6 @@ export function six03Snapshot(
     vehicles: [...vehicles.values()],
     accounting,
     observedVins: [...observedVins].sort(),
-    conflictingVins: [...conflictingVins].sort(),
     rejectedDestinations,
   };
 }

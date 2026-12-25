@@ -16,7 +16,6 @@ export interface DentonVehicle {
   availableDate: string | null;
   color: string | null;
   row: string | null;
-  mileage: number | null;
 }
 const one = (values: readonly string[]) => {
   const distinct = [...new Set(values.map((value) => value.trim()))];
@@ -160,11 +159,6 @@ function assessment(record: DentonRecord) {
     );
   });
   if (ownershipSpill) reasons.push("foreign-native-supplier-spill");
-  const mileageRaw = one(values("miles"));
-  const mileage =
-    /^\d+$/.test(mileageRaw) && Number.isSafeInteger(Number(mileageRaw))
-      ? Number(mileageRaw)
-      : null;
   const dateRaw = one(values("enter date"));
   const validDate =
     /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) &&
@@ -187,7 +181,6 @@ function assessment(record: DentonRecord) {
           availableDate: validDate ? dateRaw : null,
           color: null,
           row: null,
-          mileage,
         }
       : null;
   return {
@@ -231,7 +224,6 @@ function build(pages: readonly DentonPage[]) {
       stockNumber: Set<string>;
       imageUrl: Set<string>;
       availableDate: Set<string>;
-      mileage: Set<number>;
     }
   >();
   const observedVins = new Set<string>();
@@ -260,13 +252,11 @@ function build(pages: readonly DentonPage[]) {
         stockNumber: new Set<string>(),
         imageUrl: new Set<string>(),
         availableDate: new Set<string>(),
-        mileage: new Set<number>(),
       };
       for (const key of ["stockNumber", "imageUrl", "availableDate"] as const) {
         const value = row.vehicle[key];
         if (value !== null) values[key].add(value);
       }
-      if (row.vehicle.mileage !== null) values.mileage.add(row.vehicle.mileage);
       metadata.set(row.vehicle.vin, values);
       const previous = vehicles.get(row.vehicle.vin);
       if (previous) {
@@ -283,15 +273,12 @@ function build(pages: readonly DentonPage[]) {
     for (const key of ["stockNumber", "imageUrl", "availableDate"] as const)
       vehicle[key] =
         values[key].size === 1 ? ([...values[key]][0] ?? null) : null;
-    vehicle.mileage =
-      values.mileage.size === 1 ? ([...values.mileage][0] ?? null) : null;
   }
   return {
     vehicles: [...vehicles.values()],
     observedVins: [...observedVins],
     accounting,
     rejections,
-    conflictingVins: [...conflicts],
     ownershipSpill: assessed.some((row) => row.ownershipSpill),
   };
 }
