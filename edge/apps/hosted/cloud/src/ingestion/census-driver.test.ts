@@ -3594,3 +3594,25 @@ for (const [at, failures] of [
     );
   }, 60_000);
 }
+
+for (const [nth, status] of [
+  [1, "already_published"],
+  [2, "published"],
+] as const) {
+  test(`a published day is not crawled again when checkpoint read ${nth} fails`, async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const aero = yield* setupPublishFailures();
+        aero.failAt("lost reply");
+        expect((yield* aero.run("first")).status).toBe("held");
+        expect(yield* aero.dueAfter(60_000)).toBe(true);
+
+        aero.failLoad(nth);
+        expect((yield* aero.run("second")).status).toBe(status);
+        expect(aero.crawls()).toBe(1);
+        expect(yield* aero.row).toMatchObject({ published: true, validationRejected: false });
+        expect(yield* aero.published).toEqual({ receipts: 1, publications: 1, vehicles: 1000 });
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
+    );
+  }, 30_000);
+}
