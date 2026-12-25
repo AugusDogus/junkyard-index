@@ -1099,6 +1099,8 @@ test("broad searches count and page the same vehicles with and without the narro
     "q=3e5ca",
     "q=ford&lat=41.2&lng=-93&radius=250",
     "colors[]=Blue&lat=41.2&lng=-93&radius=500&sort=distance&yardTypes=all",
+    "lat=41.2&lng=-93&radius=500&sort=year-desc",
+    "lat=41.2&lng=-93&radius=500&sort=year-asc&yardTypes=all",
     "q=ford&states[]=Iowa&sort=oldest",
   ];
 
