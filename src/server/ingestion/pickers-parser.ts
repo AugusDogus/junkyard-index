@@ -29,7 +29,7 @@ export const PickersPairSchema = z
 export type PickersPair = z.infer<typeof PickersPairSchema>;
 
 /** Compact tagged tuples keep full optional evidence below the cursor cap. */
-export const PickersValueSchema = z.union([
+const PickersValueSchema = z.union([
   z.tuple([z.literal("absent")]),
   z.tuple([
     z.literal("literal"),
@@ -51,7 +51,7 @@ export const PickersValueSchema = z.union([
 ]);
 export type PickersValue = z.infer<typeof PickersValueSchema>;
 
-export function pickersStableJson(value: unknown): string {
+function pickersStableJson(value: unknown): string {
   if (value === undefined) return "undefined";
   if (value === null || typeof value !== "object") {
     const encoded = JSON.stringify(value);
