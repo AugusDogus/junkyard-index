@@ -885,7 +885,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     const yards = [...yardsByCode.values()].sort((a, b) => a.code.localeCompare(b.code));
     yardsByCode.clear();
-    const vehicles = [...vehiclesByVin.values()].sort((a, b) => a.vin.localeCompare(b.vin));
+    // A checkpoint keeps crawl order: its parts share keys with the last one saved
+    // mid-crawl, so a save that stops halfway must leave parts that still agree.
+    const crawledVehicles = [...vehiclesByVin.values()];
+    const vehicles = crawledVehicles.toSorted((a, b) => a.vin.localeCompare(b.vin));
     vehiclesByVin.clear();
     const acceptedCodes = new Set(yards.map((y) => y.code));
 
@@ -1066,7 +1069,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         rejected,
         reportedDuplicates,
         yards,
-        vehicles,
+        vehicles: crawledVehicles,
         observed: extraObserved,
         consecutiveCooldowns: publishFailures,
       };
