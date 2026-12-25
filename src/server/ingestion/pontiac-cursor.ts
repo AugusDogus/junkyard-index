@@ -11,6 +11,8 @@ import { PontiacControlSchema, PontiacSearchSchema } from "./pontiac-record";
 
 const source = z.literal("pontiac");
 const index = z.number().int().nonnegative().max(10_000);
+const startedAt = z.number().int().nonnegative().safe().optional();
+export const PONTIAC_MAX_RUN_MS = 24 * 60 * 60 * 1000;
 const controls = z.array(PontiacControlSchema).min(1).max(99);
 const pairs = z.array(PontiacPairSchema).min(1).max(10_000);
 const donors = z.array(PontiacSearchSchema).min(1).max(10_000);
@@ -19,8 +21,10 @@ const unique = (keys: readonly unknown[]) => new Set(keys).size === keys.length;
 export const PontiacCursorSchema = z
   .discriminatedUnion("phase", [
     z.object({ source, phase: z.literal("start") }).strict(),
-    z.object({ source, phase: z.literal("controls") }).strict(),
-    z.object({ source, phase: z.literal("years"), controls }).strict(),
+    z.object({ source, phase: z.literal("controls"), startedAt }).strict(),
+    z
+      .object({ source, phase: z.literal("years"), controls, startedAt })
+      .strict(),
     z
       .object({
         source,
@@ -29,6 +33,7 @@ export const PontiacCursorSchema = z
         years: z.array(PontiacYearSchema).min(1).max(149),
         index,
         pairs: z.array(PontiacPairSchema).max(10_000),
+        startedAt,
       })
       .strict(),
     z
@@ -39,6 +44,7 @@ export const PontiacCursorSchema = z
         pairs,
         index,
         mappings: z.array(PontiacMappingSchema).max(10_000),
+        startedAt,
       })
       .strict(),
     z
@@ -49,6 +55,7 @@ export const PontiacCursorSchema = z
         index,
         queries: z.array(PontiacQuerySchema).min(1).max(10_000),
         donors: z.array(PontiacSearchSchema).max(10_000),
+        startedAt,
       })
       .strict(),
     z
@@ -62,6 +69,7 @@ export const PontiacCursorSchema = z
         emitted: index,
         vins: z.array(z.string().min(1).max(17)).max(10_000),
         images: z.array(z.string().url().max(2048)).max(10_000),
+        startedAt,
       })
       .strict(),
     z.object({ source, phase: z.literal("complete") }).strict(),

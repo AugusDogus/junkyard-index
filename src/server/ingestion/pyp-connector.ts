@@ -19,6 +19,7 @@ import { pypYard, type OnYards } from "./yard-metadata";
 
 const DEFAULT_PAGE_CONCURRENCY = 10;
 const PYP_PAGE_SIZE = 10;
+export const PYP_MAX_RUN_MS = 24 * 60 * 60 * 1000;
 const PYP_DEFERRAL_COOLDOWN: DeferralCooldown = {
   delayMs: 5 * 60_000,
   doubling: true,
@@ -95,12 +96,37 @@ export function streamPypInventory<E, R>(options: {
   cursor: PypStoreCursor;
   maxPages?: number;
   concurrency?: number;
+  now?: () => number;
 }): Effect.Effect<
   PypStreamResult,
   PypSessionError | ProviderNotReadyDeferred | E,
   Scope.Scope | R
 > {
   return Effect.gen(function* () {
+    const now = options.now ?? Date.now;
+    const crawlStartedAt =
+      options.cursor.storeCodes === null
+        ? Math.trunc(now())
+        : options.cursor.startedAt;
+    const assertRunFresh = () =>
+      ingestionValidation({
+        try: () => {
+          if (crawlStartedAt === undefined) return;
+          const currentNow = now();
+          if (
+            currentNow < crawlStartedAt ||
+            currentNow - crawlStartedAt > PYP_MAX_RUN_MS
+          ) {
+            throw new Error(
+              "PYP 24-hour crawl limit exceeded, so this run's evidence is too old to publish. Published inventory is unchanged; start a fresh crawl.",
+            );
+          }
+        },
+        catch: (cause) => new PypSessionError({ phase: "open", cause }),
+      });
+
+    yield* assertRunFresh();
+
     const session = yield* acquireDirectPypSession().pipe(
       Effect.mapError((error): PypSessionError | ProviderNotReadyDeferred => {
         const httpError = deferrableHttpError(error);
@@ -138,6 +164,7 @@ export function streamPypInventory<E, R>(options: {
     let cursor: PypActiveCursor = {
       source: "pyp",
       storeCodes,
+      ...(crawlStartedAt !== undefined ? { startedAt: crawlStartedAt } : {}),
       storeIndex: options.cursor.storeIndex,
       page: options.cursor.page,
     };
@@ -189,9 +216,9 @@ export function streamPypInventory<E, R>(options: {
           : yield* Effect.forEach(
               requestedPages,
               (pageNumber) =>
-                session.fetchInventoryPage(storeCode, pageNumber).pipe(
-                  Effect.either,
-                ),
+                session
+                  .fetchInventoryPage(storeCode, pageNumber)
+                  .pipe(Effect.either),
               { concurrency: windowSize },
             );
 
@@ -317,6 +344,7 @@ export function streamPypInventory<E, R>(options: {
         : !deferredEarly && cursor.storeIndex === storeCodes.length
           ? "complete"
           : "paused";
+    if (status === "complete") yield* assertRunFresh();
     yield* Effect.logInfo(
       `[PYP] Per-store stream ${status}: ${count} vehicles across ${pagesProcessed} pages, ${errors.length} errors`,
     );

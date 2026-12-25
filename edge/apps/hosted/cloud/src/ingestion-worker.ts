@@ -109,14 +109,18 @@ const INCREMENTAL_CURSOR_SOURCES = new Set<IngestionSource>([
 ]);
 
 /** Sources whose own census deadline can span UTC midnight, with how many earlier
- * days' progress they continue. Calton fixes its UTC run day in `cursor.day` at
- * start (`CaltonCursor.begin`) and continues yesterday's unfinished progress
- * cleanly across `00:00Z`. URG's cold census has three days (`URGIIS_RUN_DAYS`).
- * Hollander Stores has eight hours from its first page
- * (`HOLLANDERSTORES_CENSUS_LIFETIME_MS`), which it checks itself. */
+ * days' progress they continue. Single-day carryover sources (`resumeDays: 1`)
+ * are bounded to at most 24 hours from crawl start in `census-driver.ts` (and
+ * tighter connector lifetimes where configured: 8h for Hollander Stores and 18h
+ * for BYOT). URG's cold census has three days (`URGIIS_RUN_DAYS`). */
 export const RESUME_DAYS: Partial<Record<IngestionSource, number>> = {
+  byot: 1,
   calton: 1,
+  central: 1,
   hollanderstores: 1,
+  pontiac: 1,
+  pyp: 1,
+  scotts: 1,
   urgiis: 2,
 };
 

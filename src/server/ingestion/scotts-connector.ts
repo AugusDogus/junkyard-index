@@ -13,6 +13,7 @@ import {
   ScottsCursor,
   ScottsCursorSchema,
   SCOTTS_MAX_REQUESTS,
+  SCOTTS_MAX_RUN_MS,
   scottsCensus,
   scottsCensusPlan,
   scottsClosingControls,
@@ -215,6 +216,17 @@ export function streamScottsInventoryWithRequestGate<E, R>(
     if (cursor.phase === "complete")
       return { ...summary, status: "complete" as const };
     const now = options.now ?? Date.now;
+    const assertRunFresh = (state: ScottsProgress) => {
+      if (state.startedAt === undefined) return;
+      const currentNow = now();
+      if (
+        currentNow < state.startedAt ||
+        currentNow - state.startedAt > SCOTTS_MAX_RUN_MS
+      )
+        throw new Error(
+          "24-hour crawl limit exceeded, so this run's evidence is too old to publish; preserve prior inventory and start a fresh crawl",
+        );
+    };
     const pending = cursor;
     const begun = yield* attempt("begin census", () =>
       ScottsCursor.begin(pending, now(), options.previousCursor),
@@ -222,8 +234,10 @@ export function streamScottsInventoryWithRequestGate<E, R>(
     cursor = begun.cursor;
     summary.cursor = cursor;
     if (begun.warning) summary.warnings.push(begun.warning);
+    yield* attempt("run lifetime", () => assertRunFresh(begun.cursor));
     while (summary.pagesProcessed < budget && cursor.phase !== "complete") {
       const current: ScottsProgress = cursor;
+      yield* attempt("run lifetime", () => assertRunFresh(current));
       if (current.requests >= SCOTTS_MAX_REQUESTS)
         return yield* new ScottsProviderError({
           operation: "request ceiling",
@@ -247,6 +261,7 @@ export function streamScottsInventoryWithRequestGate<E, R>(
         advanced.phase === "closing" &&
         advanced.closing === scottsClosingControls(advanced).length
       ) {
+        yield* attempt("run lifetime", () => assertRunFresh(advanced));
         const snapshot = yield* attempt("complete native graph", () => {
           const shortfall = scottsCoverageError(advanced);
           if (shortfall) throw new Error(shortfall);

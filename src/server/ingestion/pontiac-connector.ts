@@ -13,7 +13,11 @@ import {
   fetchPontiacYears,
   PontiacProviderError,
 } from "./pontiac-client";
-import { PontiacCursor, PontiacCursorSchema } from "./pontiac-cursor";
+import {
+  PONTIAC_MAX_RUN_MS,
+  PontiacCursor,
+  PontiacCursorSchema,
+} from "./pontiac-cursor";
 import {
   pontiacColor,
   pontiacComparable,
@@ -33,6 +37,7 @@ export class PontiacStreamError extends Data.TaggedError("PontiacStreamError")<{
 interface PontiacOptions<E, R> {
   startCursor?: PontiacCursor;
   maxPages?: number;
+  now?: () => number;
   onBatch: (vehicles: PontiacCanonicalVehicle[]) => Effect.Effect<void, E, R>;
   onYards?: (yards: Yard[]) => Effect.Effect<void, E, R>;
 }
@@ -69,8 +74,30 @@ export function streamPontiacInventoryWithRequestGate<E, R>(
         "checkpoint or request budget is invalid, expected a validated cursor and 1-32 requests",
       );
     let cursor: PontiacCursor = parsed.data;
+    const now = options.now ?? Date.now;
+    const assertRunFresh = (state: PontiacCursor) => {
+      if (!("startedAt" in state) || state.startedAt === undefined)
+        return Effect.void;
+      const currentNow = now();
+      if (
+        currentNow < state.startedAt ||
+        currentNow - state.startedAt > PONTIAC_MAX_RUN_MS
+      )
+        return Effect.fail(
+          failure(
+            "24-hour crawl limit exceeded, so this run's evidence is too old to publish",
+          ),
+        );
+      return Effect.void;
+    };
+    const carryStartedAt = (state: PontiacCursor) =>
+      "startedAt" in state && state.startedAt !== undefined
+        ? { startedAt: state.startedAt }
+        : {};
+    yield* assertRunFresh(cursor);
     const resumedCrawl =
-      options.startCursor !== undefined && options.startCursor.phase !== "start";
+      options.startCursor !== undefined &&
+      options.startCursor.phase !== "start";
     let pagesProcessed = 0;
     let count = 0;
     const observedVins = new Set<string>();
@@ -90,9 +117,10 @@ export function streamPontiacInventoryWithRequestGate<E, R>(
         cursor.phase === "details";
       switch (cursor.phase) {
         case "start": {
+          const startedAt = Math.trunc(now());
           const yard = yield* fetchPontiacYard(gate);
           if (options.onYards) yield* options.onYards([yard]);
-          cursor = { source: "pontiac", phase: "controls" };
+          cursor = { source: "pontiac", phase: "controls", startedAt };
           break;
         }
         case "controls": {
@@ -104,6 +132,7 @@ export function streamPontiacInventoryWithRequestGate<E, R>(
             source: "pontiac",
             phase: "years",
             controls: controls.value,
+            ...carryStartedAt(cursor),
           };
           break;
         }
@@ -122,6 +151,7 @@ export function streamPontiacInventoryWithRequestGate<E, R>(
             years,
             index: 0,
             pairs: [],
+            ...carryStartedAt(cursor),
           };
           break;
         }
@@ -174,6 +204,7 @@ export function streamPontiacInventoryWithRequestGate<E, R>(
                 pairs,
                 index: 0,
                 mappings: [],
+                ...carryStartedAt(nextCursor),
               };
               continue loop;
             }
@@ -237,6 +268,7 @@ export function streamPontiacInventoryWithRequestGate<E, R>(
                 queries,
                 index: 0,
                 donors: [],
+                ...carryStartedAt(nextCursor),
               };
               continue loop;
             }
@@ -267,9 +299,9 @@ export function streamPontiacInventoryWithRequestGate<E, R>(
           const fetchedBatch = yield* Effect.forEach(
             batchQueries,
             (query) =>
-              Effect.either(
-                fetchPontiacSearch(query, gate, deferHttp403),
-              ).pipe(Effect.map((result) => ({ query, result }))),
+              Effect.either(fetchPontiacSearch(query, gate, deferHttp403)).pipe(
+                Effect.map((result) => ({ query, result })),
+              ),
             { concurrency: PONTIAC_CHUNK_CONCURRENCY },
           );
           let nextCursor = cursor;
@@ -340,6 +372,7 @@ export function streamPontiacInventoryWithRequestGate<E, R>(
                 emitted: 0,
                 vins: [],
                 images: [],
+                ...carryStartedAt(nextCursor),
               };
               continue loop;
             }
@@ -458,6 +491,7 @@ export function streamPontiacInventoryWithRequestGate<E, R>(
                   next.excluded +
                   " unavailable",
               );
+            if (terminal) yield* assertRunFresh(nextCursor);
             if (result.status === "available") {
               yield* options.onBatch([result.vehicle]);
               count++;

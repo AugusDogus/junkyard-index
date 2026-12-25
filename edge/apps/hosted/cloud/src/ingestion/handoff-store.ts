@@ -161,6 +161,7 @@ export const ProgressCheckpoint = Schema.Struct({
   version: Schema.Literal(1),
   source: IngestionSource,
   day: IngestionDay,
+  crawlStartedAt: Schema.optionalKey(natural),
   cursor: Schema.Unknown,
   checkpointState: Schema.optionalKey(Schema.Unknown),
   pendingPublish: Schema.optionalKey(CensusIdentity),

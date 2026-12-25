@@ -390,4 +390,28 @@ describe("handoff-store", () => {
     const loaded = await Effect.runPromise(readProgressCheckpoint(client, "2026-12-24", "urgiis"));
     expect(loaded).toEqual(checkpoint);
   });
+
+  it("round-trips progress checkpoints carrying crawlStartedAt", async () => {
+    const client = fakeBucket();
+
+    const checkpoint: ProgressCheckpoint = {
+      version: 1,
+      source: "central",
+      day: "2026-12-24",
+      crawlStartedAt: Date.parse("2026-12-24T22:00:00Z"),
+      cursor: { source: "central", phase: "models", day: 20811 },
+      pagesProcessed: 12,
+      raw: 0,
+      processed: 0,
+      rejected: 0,
+      reportedDuplicates: 0,
+      yards: [],
+      vehicles: [],
+      observed: [],
+    };
+
+    await Effect.runPromise(storeProgressCheckpoint(client, checkpoint));
+    const loaded = await Effect.runPromise(readProgressCheckpoint(client, "2026-12-24", "central"));
+    expect(loaded).toEqual(checkpoint);
+  });
 });

@@ -418,3 +418,83 @@ test("Central defers mid-crawl HTTP 403 with bounded cooldown and preserves in-c
     expect(resumed.left.message).toContain("403 Forbidden");
   }
 });
+
+test("Central resumes yesterday's unfinished checkpoint across 00:00Z within 24h without resetting cursor.day and rejects runs older than 24h", async () => {
+  fixture();
+  const yesterdayMs = Date.parse("2026-12-24T22:00:00Z");
+  const todayWithin24hMs = Date.parse("2026-12-25T04:05:00Z");
+  const expiredMs = yesterdayMs + 24 * 60 * 60 * 1000 + 1;
+
+  // Start crawling on 2026-12-24 before midnight until models phase.
+  let cursor: Cursor = CentralCursor.initial;
+  let startedDay: number | null = null;
+  for (let pass = 0; pass < 10; pass += 1) {
+    const chunk = await Effect.runPromise(
+      streamCentralInventoryWithRequestGate(
+        {
+          startCursor: cursor,
+          now: () => yesterdayMs,
+          maxPages: 1,
+          onBatch: () => Effect.void,
+        },
+        gate,
+      ),
+    );
+    cursor = CentralCursor.parse(CentralCursor.serialize(chunk.cursor));
+    if (cursor.phase === "models") {
+      startedDay = cursor.day;
+      break;
+    }
+  }
+  expect(startedDay).not.toBeNull();
+
+  // Overdue (>24h) resumed checkpoint fails closed without emitting.
+  let emittedOnExpired = false;
+  const expired = await Effect.runPromise(
+    Effect.either(
+      streamCentralInventoryWithRequestGate(
+        {
+          startCursor: cursor,
+          now: () => expiredMs,
+          maxPages: 8,
+          onBatch: () =>
+            Effect.sync(() => {
+              emittedOnExpired = true;
+            }),
+        },
+        gate,
+      ),
+    ),
+  );
+  expect(Either.isLeft(expired)).toBe(true);
+  expect(emittedOnExpired).toBe(false);
+
+  // Within 24h across 00:00Z resumes cleanly, preserves startedDay, and publishes.
+  let finalStatus: "paused" | "complete" = "paused";
+  let emittedCount = 0;
+  let resumedCursor: Cursor = cursor;
+  for (let pass = 0; pass < 20; pass += 1) {
+    const chunk = await Effect.runPromise(
+      streamCentralInventoryWithRequestGate(
+        {
+          startCursor: resumedCursor,
+          now: () => todayWithin24hMs,
+          maxPages: 4,
+          onBatch: (batch) =>
+            Effect.sync(() => {
+              emittedCount += batch.length;
+            }),
+        },
+        gate,
+      ),
+    );
+    resumedCursor = CentralCursor.parse(CentralCursor.serialize(chunk.cursor));
+    finalStatus = chunk.status;
+    if (resumedCursor.phase !== "complete") {
+      expect(resumedCursor.day).toBe(startedDay);
+    }
+    if (finalStatus === "complete") break;
+  }
+  expect(finalStatus).toBe("complete");
+  expect(emittedCount).toBe(5000);
+});

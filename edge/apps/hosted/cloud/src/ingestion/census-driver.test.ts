@@ -4215,3 +4215,453 @@ test("calton adopts yesterday's unfinished progress checkpoint across 00:00Z whe
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
+
+test("approved five sources (central, scotts, pyp, byot, pontiac) adopt yesterday's checkpoint within 24h and publish cleanly", async () => {
+  const sources = [
+    { source: "central", yardCode: "central", vinPrefix: "1CENT", total: 2000 },
+    { source: "scotts", yardCode: "scotts", vinPrefix: "1SCOT", total: 350 },
+    { source: "pyp", yardCode: "1265", vinPrefix: "1PYPP", total: 5000 },
+    { source: "byot", yardCode: "waco", vinPrefix: "1BYOT", total: 1800 },
+    { source: "pontiac", yardCode: "pontiac", vinPrefix: "1PONT", total: 450 },
+  ] as const;
+
+  const crawlStartMs = Date.parse("2026-12-24T22:00:00Z");
+  const todayMs = Date.parse("2026-12-25T04:05:00Z");
+  const today = "2026-12-25" as const;
+  const yesterday = "2026-12-24" as const;
+
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+
+      for (const entry of sources) {
+        const yard = makeYard(entry.source, entry.yardCode, `${entry.source} yard`);
+        const half = Math.floor(entry.total / 2);
+
+        yield* seedSourceCensusBaseline({
+          source: entry.source,
+          runId: `${entry.source}-prior`,
+          publishedAt: Date.parse("2026-12-20T06:00:00Z"),
+          accepted: entry.total,
+          sha256: "d".repeat(64),
+          yards: [{ code: yard.code, accepted: entry.total }],
+        });
+
+        const firstHalf = Array.from({ length: half }, (_, i) => ({
+          ...makeVehicle(entry.source, yard.code, i + 1, "2026-12-24T22:00:00Z"),
+          vin: `${entry.vinPrefix}000000${String(i + 1).padStart(6, "0")}`,
+        }));
+
+        const secondHalf = Array.from({ length: entry.total - half }, (_, i) => ({
+          ...makeVehicle(entry.source, yard.code, i + half + 1, "2026-12-25T04:05:00Z"),
+          vin: `${entry.vinPrefix}000000${String(i + half + 1).padStart(6, "0")}`,
+        }));
+
+        const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
+        const yesterdayCursor = { source: entry.source, phase: "in_progress", day: 20811 };
+
+        checkpoints.set(`${yesterday}:${entry.source}`, {
+          version: 1,
+          source: entry.source,
+          day: yesterday,
+          crawlStartedAt: crawlStartMs,
+          cursor: yesterdayCursor,
+          pagesProcessed: 12,
+          raw: firstHalf.length,
+          processed: firstHalf.length,
+          rejected: 0,
+          reportedDuplicates: 0,
+          yards: [yard],
+          vehicles: firstHalf,
+          observed: firstHalf.map((v) => ({ vin: v.vin, locationCode: v.locationCode })),
+        });
+
+        const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+          load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+          save: (cp) =>
+            Effect.sync(() => {
+              checkpoints.set(`${cp.day}:${cp.source}`, cp);
+            }),
+          clear: (d, s) =>
+            Effect.sync(() => {
+              checkpoints.delete(`${d}:${s}`);
+            }),
+        };
+
+        const seenCursors: unknown[] = [];
+        const clock = spyOn(Date, "now").mockReturnValue(todayMs);
+
+        try {
+          const outcome = yield* runSourceDailyIngestion({
+            source: entry.source,
+            day: today,
+            runId: `${entry.source}-carryover-ok`,
+            resumeDays: 1,
+            progressStore,
+            runner: {
+              runChunk: (req) => {
+                seenCursors.push(req.cursor);
+
+                return Effect.succeed({
+                  source: entry.source,
+                  status: "complete",
+                  terminal: true,
+                  cursor: { source: entry.source, phase: "complete" },
+                  pagesProcessed: 4,
+                  raw: secondHalf.length,
+                  processed: secondHalf.length,
+                  rejected: 0,
+                  duplicateVehicles: 0,
+                  vehicles: secondHalf,
+                  yards: [yard],
+                  observedVins: secondHalf.map((v) => ({
+                    vin: v.vin,
+                    locationCode: v.locationCode,
+                  })),
+                  errors: [],
+                });
+              },
+            },
+          });
+
+          expect(outcome).toMatchObject({
+            source: entry.source,
+            status: "published",
+            accepted: entry.total,
+          });
+          expect(seenCursors).toEqual([yesterdayCursor]);
+          expect(checkpoints.size).toBe(0);
+        } finally {
+          clock.mockRestore();
+        }
+      }
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 60_000);
+
+test("approved five sources discard carried-over checkpoints older than 24h and cleanly restart fresh instead of publishing stale data", async () => {
+  const sources = [
+    { source: "central", yardCode: "central", vinPrefix: "2CENT", total: 2000 },
+    { source: "scotts", yardCode: "scotts", vinPrefix: "2SCOT", total: 350 },
+    { source: "pyp", yardCode: "1265", vinPrefix: "2PYPP", total: 5000 },
+    { source: "byot", yardCode: "waco", vinPrefix: "2BYOT", total: 1800 },
+    { source: "pontiac", yardCode: "pontiac", vinPrefix: "2PONT", total: 450 },
+  ] as const;
+
+  // Started 24h + 1m before today's pass.
+  const expiredStartMs = Date.parse("2026-12-24T04:04:00Z");
+  const todayMs = Date.parse("2026-12-25T04:05:00Z");
+  const today = "2026-12-25" as const;
+  const yesterday = "2026-12-24" as const;
+
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+
+      for (const entry of sources) {
+        const yard = makeYard(entry.source, entry.yardCode, `${entry.source} yard`);
+
+        yield* seedSourceCensusBaseline({
+          source: entry.source,
+          runId: `${entry.source}-prior-stale`,
+          publishedAt: Date.parse("2026-12-20T06:00:00Z"),
+          accepted: entry.total,
+          sha256: "e".repeat(64),
+          yards: [{ code: yard.code, accepted: entry.total }],
+        });
+
+        const staleVehicles = Array.from({ length: 100 }, (_, i) => ({
+          ...makeVehicle(entry.source, yard.code, i + 1, "2026-12-24T04:04:00Z"),
+          vin: `${entry.vinPrefix}900000${String(i + 1).padStart(6, "0")}`,
+        }));
+
+        const freshVehicles = Array.from({ length: entry.total }, (_, i) => ({
+          ...makeVehicle(entry.source, yard.code, i + 1, "2026-12-25T04:05:00Z"),
+          vin: `${entry.vinPrefix}000000${String(i + 1).padStart(6, "0")}`,
+        }));
+
+        const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
+
+        checkpoints.set(`${yesterday}:${entry.source}`, {
+          version: 1,
+          source: entry.source,
+          day: yesterday,
+          crawlStartedAt: expiredStartMs,
+          cursor: { source: entry.source, phase: "stale_mid_crawl", day: 20811 },
+          pagesProcessed: 25,
+          raw: staleVehicles.length,
+          processed: staleVehicles.length,
+          rejected: 0,
+          reportedDuplicates: 0,
+          yards: [yard],
+          vehicles: staleVehicles,
+          observed: staleVehicles.map((v) => ({ vin: v.vin, locationCode: v.locationCode })),
+        });
+
+        const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+          load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+          save: (cp) =>
+            Effect.sync(() => {
+              checkpoints.set(`${cp.day}:${cp.source}`, cp);
+            }),
+          clear: (d, s) =>
+            Effect.sync(() => {
+              checkpoints.delete(`${d}:${s}`);
+            }),
+        };
+
+        const seenCursors: unknown[] = [];
+        const clock = spyOn(Date, "now").mockReturnValue(todayMs);
+
+        try {
+          const outcome = yield* runSourceDailyIngestion({
+            source: entry.source,
+            day: today,
+            runId: `${entry.source}-stale-restart`,
+            resumeDays: 1,
+            progressStore,
+            runner: {
+              runChunk: (req) => {
+                seenCursors.push(req.cursor);
+
+                return Effect.succeed({
+                  source: entry.source,
+                  status: "complete",
+                  terminal: true,
+                  cursor: { source: entry.source, phase: "complete" },
+                  pagesProcessed: 5,
+                  raw: freshVehicles.length,
+                  processed: freshVehicles.length,
+                  rejected: 0,
+                  duplicateVehicles: 0,
+                  vehicles: freshVehicles,
+                  yards: [yard],
+                  observedVins: freshVehicles.map((v) => ({
+                    vin: v.vin,
+                    locationCode: v.locationCode,
+                  })),
+                  errors: [],
+                });
+              },
+            },
+          });
+
+          // Must discard the >24h checkpoint, restart from cursor=undefined, and publish only fresh data.
+          expect(seenCursors).toEqual([undefined]);
+          expect(checkpoints.has(`${yesterday}:${entry.source}`)).toBe(false);
+          expect(outcome).toMatchObject({
+            source: entry.source,
+            status: "published",
+            accepted: entry.total,
+          });
+        } finally {
+          clock.mockRestore();
+        }
+      }
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 60_000);
+
+test("refuses to publish when a carried-over checkpoint crosses 24h during its final chunk and clears stale progress", async () => {
+  const crawlStartMs = Date.parse("2026-12-24T12:00:00Z");
+  const passStartMs = Date.parse("2026-12-25T11:58:00Z");
+  const afterFinalChunkMs = Date.parse("2026-12-25T12:02:00Z");
+  const today = "2026-12-25" as const;
+
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const yard = makeYard("central", "central", "Central Auto Parts");
+
+      yield* seedSourceCensusBaseline({
+        source: "central",
+        runId: "central-prior-cutoff",
+        publishedAt: Date.parse("2026-12-20T06:00:00Z"),
+        accepted: 2000,
+        sha256: "f".repeat(64),
+        yards: [{ code: yard.code, accepted: 2000 }],
+      });
+
+      const vehicles = Array.from({ length: 2000 }, (_, i) => ({
+        ...makeVehicle("central", yard.code, i + 1, "2026-12-24T12:00:00Z"),
+        vin: `3CENT000000${String(i + 1).padStart(6, "0")}`,
+      }));
+
+      const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
+
+      checkpoints.set(`${today}:central`, {
+        version: 1,
+        source: "central",
+        day: today,
+        crawlStartedAt: crawlStartMs,
+        cursor: { source: "central", phase: "closing", day: 20811 },
+        pagesProcessed: 50,
+        raw: 0,
+        processed: 0,
+        rejected: 0,
+        reportedDuplicates: 0,
+        yards: [],
+        vehicles: [],
+        observed: [],
+      });
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        save: (cp) =>
+          Effect.sync(() => {
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            checkpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      let now = passStartMs;
+      const clock = spyOn(Date, "now").mockImplementation(() => now);
+
+      try {
+        const outcome = yield* runSourceDailyIngestion({
+          source: "central",
+          day: today,
+          runId: "central-cross-24h-mid-chunk",
+          resumeDays: 1,
+          progressStore,
+          runner: {
+            runChunk: () => {
+              now = afterFinalChunkMs;
+
+              return Effect.succeed({
+                source: "central",
+                status: "complete",
+                terminal: true,
+                cursor: { source: "central", phase: "complete" },
+                pagesProcessed: 1,
+                raw: vehicles.length,
+                processed: vehicles.length,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles,
+                yards: [yard],
+                observedVins: vehicles.map((v) => ({
+                  vin: v.vin,
+                  locationCode: v.locationCode,
+                })),
+                errors: [],
+              });
+            },
+          },
+        });
+
+        expect(outcome.status).toBe("held");
+
+        if (outcome.status === "held") expect(outcome.error).toContain("24");
+
+        expect(checkpoints.has(`${today}:central`)).toBe(false);
+      } finally {
+        clock.mockRestore();
+      }
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("discards a same-day carried-over checkpoint once crawlStartedAt exceeds 24h so progress cannot chain indefinitely across days", async () => {
+  const crawlStartMs = Date.parse("2026-12-24T08:00:00Z");
+  const todayLaterMs = Date.parse("2026-12-25T08:05:00Z");
+  const today = "2026-12-25" as const;
+
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const yard = makeYard("scotts", "scotts", "Scott's Used Parts");
+
+      yield* seedSourceCensusBaseline({
+        source: "scotts",
+        runId: "scotts-prior-chain",
+        publishedAt: Date.parse("2026-12-20T06:00:00Z"),
+        accepted: 350,
+        sha256: "b".repeat(64),
+        yards: [{ code: yard.code, accepted: 350 }],
+      });
+
+      const freshVehicles = Array.from({ length: 350 }, (_, i) => ({
+        ...makeVehicle("scotts", yard.code, i + 1, "2026-12-25T08:05:00Z"),
+        vin: `4SCOT000000${String(i + 1).padStart(6, "0")}`,
+      }));
+
+      const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
+
+      // Already moved to today's key at 04:05Z, now >24h since crawlStartedAt.
+      checkpoints.set(`${today}:scotts`, {
+        version: 1,
+        source: "scotts",
+        day: today,
+        crawlStartedAt: crawlStartMs,
+        cursor: { source: "scotts", phase: "models", day: 20811 },
+        pagesProcessed: 18,
+        raw: 0,
+        processed: 0,
+        rejected: 0,
+        reportedDuplicates: 0,
+        yards: [],
+        vehicles: [],
+        observed: [],
+      });
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        save: (cp) =>
+          Effect.sync(() => {
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            checkpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      const seenCursors: unknown[] = [];
+      const clock = spyOn(Date, "now").mockReturnValue(todayLaterMs);
+
+      try {
+        const outcome = yield* runSourceDailyIngestion({
+          source: "scotts",
+          day: today,
+          runId: "scotts-no-indefinite-chain",
+          resumeDays: 1,
+          progressStore,
+          runner: {
+            runChunk: (req) => {
+              seenCursors.push(req.cursor);
+
+              return Effect.succeed({
+                source: "scotts",
+                status: "complete",
+                terminal: true,
+                cursor: { source: "scotts", phase: "complete" },
+                pagesProcessed: 6,
+                raw: freshVehicles.length,
+                processed: freshVehicles.length,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: freshVehicles,
+                yards: [yard],
+                observedVins: freshVehicles.map((v) => ({
+                  vin: v.vin,
+                  locationCode: v.locationCode,
+                })),
+                errors: [],
+              });
+            },
+          },
+        });
+
+        expect(seenCursors).toEqual([undefined]);
+        expect(outcome).toMatchObject({ source: "scotts", status: "published", accepted: 350 });
+        expect(checkpoints.size).toBe(0);
+      } finally {
+        clock.mockRestore();
+      }
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);

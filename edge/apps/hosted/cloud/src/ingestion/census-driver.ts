@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
-import { Cause, Clock, Effect, Exit, Result } from "effect";
+import { Cause, Clock, Effect, Exit, Option, Result, Schema } from "effect";
 import { isSqlError, type SqlError } from "effect/sql/SqlError";
 import {
   censusPartDigest,
@@ -150,14 +150,48 @@ export interface TerminalSourceFailure {
   readonly error: string;
 }
 
+const MAX_SINGLE_DAY_RESUME_CRAWL_AGE_MS = 24 * 60 * 60 * 1000;
+
+const CursorWithStartedAt = Schema.Struct({
+  startedAt: Schema.Int.check(
+    Schema.isGreaterThan(0),
+    Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER),
+  ),
+});
+
+const decodeCursorWithStartedAt = Schema.decodeUnknownOption(CursorWithStartedAt);
+
+function checkpointCrawlStartedAt(checkpoint: ProgressCheckpoint): number | undefined {
+  if (checkpoint.crawlStartedAt !== undefined) return checkpoint.crawlStartedAt;
+
+  const decoded = decodeCursorWithStartedAt(checkpoint.cursor);
+
+  return Option.isSome(decoded) ? decoded.value.startedAt : undefined;
+}
+
+function isCrawlAgeExceeded(
+  crawlStartedAt: number,
+  nowMs: number,
+  maxCrawlAgeMs: number | undefined,
+): boolean {
+  return (
+    maxCrawlAgeMs !== undefined &&
+    (nowMs < crawlStartedAt || nowMs - crawlStartedAt > maxCrawlAgeMs)
+  );
+}
+
 /** Moves the newest unfinished progress of the last `days` UTC days to `day`.
- * The earlier copy is cleared only once the moved one reads back, so a failed
- * write loses nothing, and a later reset of `day` cannot bring it back. */
+ * Discards checkpoints whose crawl age already exceeds `maxCrawlAgeMs` so
+ * stale runs cleanly restart instead of carrying over. The earlier copy is
+ * cleared only once the moved one reads back, so a failed write loses nothing,
+ * and a later reset of `day` cannot bring it back. */
 const adoptEarlierProgress = Effect.fnUntraced(function* (
   store: ProgressCheckpointStore,
   day: typeof IngestionDay.Type,
   source: IngestionSource,
   days: number,
+  nowMs: number,
+  maxCrawlAgeMs: number | undefined,
 ) {
   for (let back = 1; back <= days; back += 1) {
     const earlierDay = IngestionDay.make(
@@ -167,6 +201,24 @@ const adoptEarlierProgress = Effect.fnUntraced(function* (
     const earlier = yield* store.load(earlierDay, source);
 
     if (!earlier || earlier.source !== source || earlier.pendingPublish) continue;
+
+    const origin = checkpointCrawlStartedAt(earlier);
+
+    if (origin !== undefined && isCrawlAgeExceeded(origin, nowMs, maxCrawlAgeMs)) {
+      yield* Effect.logWarning(
+        "Discarding expired carried-over ingestion checkpoint; restarting fresh",
+        {
+          source,
+          day,
+          earlierDay,
+          crawlStartedAt: origin,
+          ageMs: nowMs - origin,
+          maxCrawlAgeMs,
+        },
+      );
+      yield* store.clear(earlierDay, source);
+      continue;
+    }
 
     yield* store.save({ ...earlier, day });
 
@@ -191,6 +243,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   /** Earlier UTC days whose unfinished progress this source may continue. Only
    * for a source whose own census deadline is longer than a day. */
   readonly resumeDays?: number;
+  /** Maximum wall-clock age from crawl start allowed to resume or publish.
+   * Defaults to 24 hours when `resumeDays === 1`. */
+  readonly maxCrawlAgeMs?: number;
   readonly loadPreviousCursor?: () => Effect.Effect<unknown>;
   readonly onPublished?: (snapshot: HandoffSnapshot) => Effect.Effect<void>;
   /** Called after every accepted publish that has a cursor, deferred ones included. */
@@ -202,6 +257,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   const { source, day, runId, runner, deadlineMs, progressStore } = params;
   const maxChunks = params.maxChunks ?? MAX_CHUNKS_PER_RUN;
   const resumeDays = params.resumeDays ?? 0;
+
+  const maxCrawlAgeMs =
+    params.maxCrawlAgeMs ?? (resumeDays === 1 ? MAX_SINGLE_DAY_RESUME_CRAWL_AGE_MS : undefined);
 
   const startedAt = yield* Clock.currentTimeMillis;
 
@@ -429,6 +487,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     let completed = false;
     let resumedPublish: CensusIdentity | null = null;
     let publishFailures = 0;
+    let crawlStartedAt = startedAt;
 
     let resumed = publishedCheckpoint;
     publishedCheckpoint = null;
@@ -436,7 +495,41 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     if (progressStore && !resumed) resumed = yield* progressStore.load(day, source);
 
     if (progressStore && !resumed && resumeDays > 0)
-      resumed = yield* adoptEarlierProgress(progressStore, day, source, resumeDays);
+      resumed = yield* adoptEarlierProgress(
+        progressStore,
+        day,
+        source,
+        resumeDays,
+        startedAt,
+        maxCrawlAgeMs,
+      );
+
+    if (
+      resumed &&
+      resumed.source === source &&
+      resumed.day === day &&
+      !(resumed.pendingPublish && publishedRunId === resumed.pendingPublish.runId)
+    ) {
+      const resumedOrigin = checkpointCrawlStartedAt(resumed);
+
+      if (
+        resumedOrigin !== undefined &&
+        isCrawlAgeExceeded(resumedOrigin, startedAt, maxCrawlAgeMs)
+      ) {
+        yield* Effect.logWarning("Discarding expired ingestion checkpoint; restarting fresh", {
+          source,
+          day,
+          runId,
+          crawlStartedAt: resumedOrigin,
+          ageMs: startedAt - resumedOrigin,
+          maxCrawlAgeMs,
+        });
+
+        if (progressStore) yield* progressStore.clear(day, source);
+
+        resumed = null;
+      }
+    }
 
     if (
       resumed &&
@@ -451,8 +544,29 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       const pending = resumed;
       const pendingPublish = resumed.pendingPublish;
       const terminalCursor = resumed.cursor;
+      const pendingOrigin = checkpointCrawlStartedAt(pending);
       collector = createRunDiagnosticCollector(resumed.diagnostics);
       resumed = null;
+
+      if (publishedRunId !== pendingPublish.runId && pendingOrigin !== undefined) {
+        const publishCheckMs = yield* Clock.currentTimeMillis;
+
+        if (isCrawlAgeExceeded(pendingOrigin, publishCheckMs, maxCrawlAgeMs)) {
+          yield* Effect.logWarning("Aborting deferred ingestion publish; crawl exceeded max age", {
+            source,
+            day,
+            runId,
+            crawlStartedAt: pendingOrigin,
+            ageMs: publishCheckMs - pendingOrigin,
+            maxCrawlAgeMs,
+          });
+
+          return yield* stop(
+            "held",
+            `Crawl exceeded ${Math.round((maxCrawlAgeMs ?? MAX_SINGLE_DAY_RESUME_CRAWL_AGE_MS) / 3_600_000)}-hour age limit before publish; cleared stale checkpoint to restart fresh.`,
+          );
+        }
+      }
 
       const deferred = yield* Effect.gen(function* () {
         const receipt = yield* publishSourceCensus(pendingPublish);
@@ -515,6 +629,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       cursor = resumed.cursor;
       checkpointState = resumed.checkpointState;
       consecutiveCooldowns = resumed.consecutiveCooldowns ?? 0;
+      crawlStartedAt = checkpointCrawlStartedAt(resumed) ?? startedAt;
       collector = createRunDiagnosticCollector(resumed.diagnostics);
 
       if (resumed.pendingPublish) {
@@ -548,6 +663,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         version: 1 as const,
         source,
         day,
+        crawlStartedAt,
         cursor,
         pagesProcessed,
         raw,
@@ -763,6 +879,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             processed = 0;
             rejected = 0;
             reportedDuplicates = 0;
+            crawlStartedAt = yield* Clock.currentTimeMillis;
             collector.reset();
           }
 
@@ -846,6 +963,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         processed = 0;
         rejected = 0;
         reportedDuplicates = 0;
+        crawlStartedAt = yield* Clock.currentTimeMillis;
         collector.reset();
       }
 
@@ -913,6 +1031,26 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         "held",
         `Source ${source} exceeded ${maxChunks} chunks without reaching terminal completion.`,
       );
+
+    if (!(resumedPublish !== null && publishedRunId === resumedPublish.runId)) {
+      const publishCheckMs = yield* Clock.currentTimeMillis;
+
+      if (isCrawlAgeExceeded(crawlStartedAt, publishCheckMs, maxCrawlAgeMs)) {
+        yield* Effect.logWarning("Aborting ingestion publish; crawl exceeded max age", {
+          source,
+          day,
+          runId,
+          crawlStartedAt,
+          ageMs: publishCheckMs - crawlStartedAt,
+          maxCrawlAgeMs,
+        });
+
+        return yield* stop(
+          "held",
+          `Crawl exceeded ${Math.round((maxCrawlAgeMs ?? MAX_SINGLE_DAY_RESUME_CRAWL_AGE_MS) / 3_600_000)}-hour age limit before publish; cleared stale checkpoint to restart fresh.`,
+        );
+      }
+    }
 
     const yards = [...yardsByCode.values()].sort((a, b) => a.code.localeCompare(b.code));
     yardsByCode.clear();
@@ -988,6 +1126,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         version: 1,
         source,
         day,
+        crawlStartedAt,
         cursor: cursor ?? null,
         pendingPublish: identity,
         pagesProcessed,
@@ -1105,6 +1244,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           version: 1 as const,
           source,
           day,
+          crawlStartedAt,
           // The next crawl continues from here once this census is published.
           cursor: cursor ?? null,
           pendingPublish: identity,
