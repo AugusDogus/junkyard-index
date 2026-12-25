@@ -14,7 +14,13 @@ import { addPublicationClock } from "../migrations/publication-clock.ts";
 import { createSourcePause } from "../migrations/source-pause.ts";
 import { createStripeBilling } from "../migrations/stripe.ts";
 import type { AdminSourceRow } from "./admin-contract.ts";
-import { isCheckpointResumeMessage, loadAdminState, sourceSeverity } from "./admin-service.ts";
+import { readPausedSources } from "../source-pause.ts";
+import {
+  isCheckpointResumeMessage,
+  loadAdminState,
+  setSourcePause,
+  sourceSeverity,
+} from "./admin-service.ts";
 
 function row(overrides: Partial<AdminSourceRow>): AdminSourceRow {
   return {
@@ -322,5 +328,60 @@ describe("admin analytics projection", () => {
     expect(state.analytics.paidByTier).toEqual([{ provider: "stripe", tier: "full", count: 1 }]);
     expect(state.analytics.recentDeliveries).toHaveLength(1);
     expect(state.analytics.recentDeliveries[0]?.deliveryId).toContain("cus_real1");
+  });
+});
+
+describe("admin source pause", () => {
+  const withPauses = <A, E>(
+    authority: "incumbent" | "native",
+    use: Effect.Effect<A, E, SqlClient.SqlClient>,
+  ) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+
+        yield* sql`CREATE SCHEMA inventory`;
+        yield* createSourcePause;
+        yield* sql`INSERT INTO inventory.source_pause(singleton, captured_at, owner_paused, flag_paused, authority)
+          VALUES (true, 1, '["upullrparts"]'::jsonb, '[]'::jsonb, ${authority})`;
+
+        return yield* use;
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
+    );
+
+  test("pauses and resumes a source, and leaves the other pauses alone", async () => {
+    const seen = await withPauses(
+      "native",
+      Effect.gen(function* () {
+        const pause = yield* setSourcePause("pratt", true);
+        const paused = yield* readPausedSources(Date.now());
+        const resume = yield* setSourcePause("pratt", false);
+        const resumed = yield* readPausedSources(Date.now());
+
+        return { pause, paused, resume, resumed };
+      }),
+    );
+
+    expect(seen.pause).toBeNull();
+    expect([...seen.paused].sort()).toEqual(["pratt", "upullrparts"]);
+    expect(seen.resume).toBeNull();
+    expect([...seen.resumed]).toEqual(["upullrparts"]);
+  });
+
+  test("refuses unknown and retired sources, and controls owned elsewhere", async () => {
+    const native = await withPauses(
+      "native",
+      Effect.gen(function* () {
+        const unknown = yield* setSourcePause("not-a-yard", true);
+        const retired = yield* setSourcePause("upullitne", true);
+
+        return { unknown, retired, paused: yield* readPausedSources(Date.now()) };
+      }),
+    );
+
+    expect(native.unknown).toContain("Unknown source");
+    expect(native.retired).toContain("retired");
+    expect([...native.paused]).toEqual(["upullrparts"]);
+    expect(await withPauses("incumbent", setSourcePause("pratt", true))).toContain("incumbent");
   });
 });

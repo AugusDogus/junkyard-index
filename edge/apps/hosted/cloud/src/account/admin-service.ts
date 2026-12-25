@@ -1,6 +1,8 @@
-import { Config, Effect, Option, Redacted, Schema } from "effect";
+import { IngestionSource } from "@junkyard-index/inventory/source";
+import { Clock, Config, Effect, Option, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { isCheckpointResumeError } from "../ingestion/schedule.ts";
+import { changeSourcePauseAuthority } from "../source-pause-handoff.ts";
 import type { AdminAction, AdminDashboardState, AdminSourceRow } from "./admin-contract.ts";
 import { accountSession } from "./session.ts";
 
@@ -568,6 +570,20 @@ export const readAdminDashboard = Effect.fnUntraced(function* (
   return { ok: true, state };
 });
 
+/** Pauses or resumes a source, or returns why the change was refused. */
+export const setSourcePause = Effect.fnUntraced(function* (name: string, paused: boolean) {
+  const source = Schema.decodeUnknownOption(IngestionSource)(name.trim().toLowerCase());
+
+  if (Option.isNone(source)) return "Unknown source. Choose one from the source list.";
+
+  const now = yield* Clock.currentTimeMillis;
+
+  return yield* changeSourcePauseAuthority(now, { kind: "set", source: source.value, paused }).pipe(
+    Effect.as(null),
+    Effect.catchTag("SourcePauseUnavailable", ({ message }) => Effect.succeed(message)),
+  );
+});
+
 export const mutateAdminDashboard = Effect.fnUntraced(function* (
   cookie: string,
   secret: Redacted.Redacted<string>,
@@ -577,36 +593,10 @@ export const mutateAdminDashboard = Effect.fnUntraced(function* (
 
   if (!userId) return { ok: false, status: 404, error: "Not found." };
 
-  const sql = yield* SqlClient.SqlClient;
-
   if (action.kind === "toggle_source_pause") {
-    const source = action.source.trim().toLowerCase();
+    const refused = yield* setSourcePause(action.source, action.paused);
 
-    if (!/^[a-z0-9_-]{2,48}$/u.test(source)) {
-      return { ok: false, status: 400, error: "Invalid source identifier." };
-    }
-
-    const [pauseRow] = yield* Schema.decodeUnknownEffect(Schema.Array(PauseRow))(
-      yield* sql`SELECT owner_paused, flag_paused FROM inventory.source_pause WHERE singleton = true LIMIT 1`,
-    );
-
-    const next = new Set(
-      pauseRow ? Option.getOrElse(decodeStringList(pauseRow.owner_paused), () => []) : [],
-    );
-
-    if (action.paused) next.add(source);
-    else next.delete(source);
-
-    const sorted = [...next].sort();
-    const nowMs = Date.now();
-
-    yield* sql`
-      INSERT INTO inventory.source_pause (singleton, captured_at, owner_paused, flag_paused, authority)
-      VALUES (true, ${nowMs}, ${JSON.stringify(sorted)}::jsonb, '[]'::jsonb, 'owner')
-      ON CONFLICT (singleton) DO UPDATE
-      SET owner_paused = ${JSON.stringify(sorted)}::jsonb,
-          captured_at = ${nowMs}
-    `;
+    if (refused) return { ok: false, status: 400, error: refused };
 
     const state = yield* loadAdminState();
 
