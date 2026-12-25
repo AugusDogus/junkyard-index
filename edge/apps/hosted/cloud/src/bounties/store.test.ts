@@ -72,7 +72,6 @@ test("full bounty lifecycle matches live donor vehicles and enforces role state 
       yield* sql`INSERT INTO search.facet_count(source, location_code, service, make, make_aliases, year, color, vehicles)
         VALUES ('wrenchapart', 'austin', 'self_service', 'BMW', ARRAY['bmw'], 2018, 'Black', 1)`;
 
-      // 1. Puller saves profile.
       yield* mutateBounty(
         "puller-1",
         "Sam Puller",
@@ -88,7 +87,6 @@ test("full bounty lifecycle matches live donor vehicles and enforces role state 
         stubZip,
       );
 
-      // 2. Buyer posts a bounty.
       const created = yield* mutateBounty(
         "buyer-1",
         "Rob Buyer",
