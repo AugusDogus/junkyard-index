@@ -491,7 +491,6 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
     const snap = w.snapshots.scheduler;
     const bySource = new Map(snap.days.map((d) => [d.source, d]));
 
-    // 1. No two sources in the same shared-origin conflict group may run concurrently.
     const activeGroups = new Map<string, IngestionSource>();
 
     for (const day of snap.days) {
@@ -513,7 +512,7 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
       activeGroups.set(group, day.source);
     }
 
-    // 2. While a LARGE_SOURCE is actively running within LARGE_IN_FLIGHT_WINDOW_MS,
+    // While a LARGE_SOURCE is actively running within LARGE_IN_FLIGHT_WINDOW_MS,
     // no other source started strictly after it can be running concurrently.
     const activeLargeDays = snap.days.filter(
       (day) =>
@@ -547,14 +546,13 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
       }
     }
 
-    // 3. Published sources stay published and never appear in dueSources.
     for (const source of w.state.published) {
       const day = bySource.get(source);
       assert(day?.published === true, "published-monotonic", `${source} lost published flag`);
       assert(!snap.due.includes(source), "published-never-due", `${source} appeared in dueSources`);
     }
 
-    // 4. Bounded failure retries are never starved behind fresh/chronic 429 cooldown loops in dueSources.
+    // Bounded failure retries are never starved behind fresh/chronic 429 cooldown loops in dueSources.
     const dueFreshRetryIndex = snap.due.findIndex((source) => {
       const day = bySource.get(source);
 

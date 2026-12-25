@@ -214,7 +214,7 @@ export default test<Act, undefined, { cache: typeof cacheHost }>({
   check(w) {
     const snap = w.snapshots.cache;
 
-    // 1. After sign-out (401), a stale in-flight 200 response must NEVER repopulate cachedSaved!
+    // After sign-out (401), a stale in-flight 200 response must NEVER repopulate cachedSaved!
     if (snap.signedOut) {
       assert(
         snap.cachedNames === null,
@@ -224,7 +224,6 @@ export default test<Act, undefined, { cache: typeof cacheHost }>({
       w.collect("checked-signed-out");
     }
 
-    // 2. If cachedSaved is populated, it must NEVER contain a stale pre-mutation snapshot!
     if (snap.cachedNames !== null) {
       assert(
         snap.cachedNames.length === snap.serverNames.length &&
