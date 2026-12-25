@@ -55,7 +55,6 @@ export interface CaltonCandidate {
   availableDate: string | null;
   color: string | null;
   row: string | null;
-  mileage: number | null;
 }
 type CaltonEvidence = {
   record: CaltonRecord;
@@ -213,13 +212,6 @@ function assess(
     new Date(date).toISOString().slice(0, 10) === date
       ? date
       : null;
-  const mileageRaw = optional(fields("miles"));
-  const mileage =
-    mileageRaw &&
-    /^\d+$/.test(mileageRaw) &&
-    Number.isSafeInteger(Number(mileageRaw))
-      ? Number(mileageRaw)
-      : null;
   const imageUrl = optional(
     record.images.flatMap((raw) => {
       const url = raw === null ? null : URL.parse(raw);
@@ -245,7 +237,6 @@ function assess(
       stockNumber: stock,
       imageUrl,
       availableDate,
-      mileage,
       color: null,
       row: null,
     },
