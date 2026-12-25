@@ -195,5 +195,4 @@ test("ambiguous provider models stay noindex regardless of inventory count", () 
   if (!model) throw new Error("Missing ambiguous label");
   expect(model.name).toBe("Ttoyota");
   expect(MakeInventory.indexable(model)).toBe(false);
-  expect([model].filter((entry) => MakeInventory.indexable(entry))).toEqual([]);
 });
