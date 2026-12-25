@@ -13,7 +13,7 @@ import {
   DialogTitle,
 } from "@junkyard-index/marketing/ui/dialog";
 import { ArrowUpRight, Check, ImageOff, Info, MapPin, Maximize2, Wrench } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
 
 export type PhotoStage = "proxy" | "direct" | "missing";
 
@@ -477,7 +477,8 @@ function Destination({ card, title }: { card: SearchCard; title: string }) {
   );
 }
 
-export function VehicleCard({
+/** Memoized because every keystroke in the search field renders the whole page. */
+export const VehicleCard = memo(function VehicleCard({
   card,
   priority,
   origin,
@@ -569,4 +570,4 @@ export function VehicleCard({
       <Destination card={card} title={title} />
     </article>
   );
-}
+});
