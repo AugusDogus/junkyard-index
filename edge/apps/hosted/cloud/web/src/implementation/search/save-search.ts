@@ -1,8 +1,10 @@
 import type { BuyerEvent } from "@junkyard-index/marketing/buyer-events";
 import {
+  resolveSavedSearchCriteria,
   savedSearchCriteria,
   savedSearchCriteriaKey,
   SaveSearchOnce,
+  withSearchOrigin,
   type SaveOnceResult,
 } from "@junkyard-index/search/saved-search";
 import type { SearchUrl } from "@junkyard-index/search/url";
@@ -50,11 +52,16 @@ const decode = Schema.decodeUnknownOption(SaveSearchOnce);
 
 /** What the save window would save untouched, or null when it would ask for something first. */
 function form(search: SearchUrl, origin: SearchUrl["area"] | null): Form | null {
-  const criteria = savedSearchCriteria(
-    search.radius && origin ? { ...search, area: { lat: origin.lat, lng: origin.lng } } : search,
-  );
+  const searchWithOrigin = withSearchOrigin(search, origin);
+  const resolved = resolveSavedSearchCriteria(searchWithOrigin);
 
-  const draft = { name: suggestSavedSearchName(search), ...criteria };
+  if (!resolved.ok) return null;
+
+  const draft = {
+    name: suggestSavedSearchName(searchWithOrigin),
+    query: resolved.query,
+    filters: resolved.filters,
+  };
 
   return Option.isSome(decode(toCommand(crypto.randomUUID(), draft)))
     ? { ...draft, page: pageKey(search) }

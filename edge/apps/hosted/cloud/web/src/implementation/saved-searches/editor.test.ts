@@ -1,7 +1,13 @@
 import { expect, test } from "bun:test";
 import {
+  RADIUS_LOCATION_REQUIRED_MESSAGE,
+  savedSearchCriteria,
+  withSearchOrigin,
+} from "@junkyard-index/search/saved-search";
+import {
   buildSavedSearchDraft,
   savedSearchAlertSubscribeHref,
+  savedSearchSaveBlockReason,
   suggestSavedSearchName,
 } from "./editor.tsx";
 
@@ -111,4 +117,25 @@ test("buildSavedSearchDraft never stores an untouched suggested name, and preser
       discord: false,
     }),
   ).toBeNull();
+});
+
+test("savedSearchSaveBlockReason blocks radius without location and allows radius with origin or no radius", () => {
+  expect(savedSearchSaveBlockReason({ query: "2006 Honda Civic", radius: 50 })).toBe(
+    RADIUS_LOCATION_REQUIRED_MESSAGE,
+  );
+  expect(savedSearchSaveBlockReason({ radius: 100 })).toBe(RADIUS_LOCATION_REQUIRED_MESSAGE);
+
+  const withOrigin = withSearchOrigin(
+    { query: "2006 Honda Civic", radius: 50 },
+    { lat: 30.2672, lng: -97.7431 },
+  );
+
+  expect(savedSearchSaveBlockReason(withOrigin)).toBeNull();
+  expect(savedSearchCriteria(withOrigin).filters.near).toEqual({
+    lat: 30.2672,
+    lng: -97.7431,
+    radiusMiles: 50,
+  });
+
+  expect(savedSearchSaveBlockReason({ query: "2006 Honda Civic" })).toBeNull();
 });

@@ -13,7 +13,9 @@ import {
 import { IntentDrafts } from "@junkyard-index/marketing/intent-drafts";
 import {
   hasSavedSearchAlertTarget,
+  radiusNeedsLocation,
   savedSearchCriteria,
+  withSearchOrigin,
 } from "@junkyard-index/search/saved-search";
 import { SearchUrl, SearchUrlOrder } from "@junkyard-index/search/url";
 import { useLocation, useRouter } from "@tanstack/react-router";
@@ -218,12 +220,12 @@ export function GuestSearch({
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const knownQuery = useRef(query);
 
-  const urlCriteria = savedSearchCriteria(
-    search.radius && origin ? { ...search, area: { lat: origin.lat, lng: origin.lng } } : search,
-  );
+  const urlSearchWithOrigin = withSearchOrigin(search, origin);
+  const urlCriteria = savedSearchCriteria(urlSearchWithOrigin);
 
   const urlHasAlertTarget =
-    hasSavedSearchAlertTarget(urlCriteria.query, urlCriteria.filters) || Boolean(search.radius);
+    !radiusNeedsLocation(urlSearchWithOrigin) &&
+    hasSavedSearchAlertTarget(urlCriteria.query, urlCriteria.filters);
 
   useEffect(() => {
     const route = new URLSearchParams(location.searchStr);
@@ -530,28 +532,28 @@ export function GuestSearch({
     openLimit: () => openUpgrade({ kind: "save_search", criteriaSummary }),
   });
 
-  const effectiveCriteria = savedSearchCriteria(
-    effectiveSearch.radius && origin
-      ? { ...effectiveSearch, area: { lat: origin.lat, lng: origin.lng } }
-      : effectiveSearch,
-  );
+  const effectiveSearchWithOrigin = withSearchOrigin(effectiveSearch, origin);
+  const searchNeedsLocation = radiusNeedsLocation(effectiveSearchWithOrigin);
+  const effectiveCriteria = savedSearchCriteria(effectiveSearchWithOrigin);
 
   const searchHasAlertTarget =
-    hasSavedSearchAlertTarget(effectiveCriteria.query, effectiveCriteria.filters) ||
-    Boolean(effectiveSearch.radius);
+    !searchNeedsLocation &&
+    hasSavedSearchAlertTarget(effectiveCriteria.query, effectiveCriteria.filters);
 
-  const firstSavePrompt = resolveFirstSavePrompt({
-    viewer,
-    savedCount: model ? model.searches.length : null,
-    query,
-    activeFilterCount,
-    dismissed: firstSaveDismissed,
-    hasSubscriptionNotice: subscriptionNotice,
-    hasSavedReceipt: savedReceipt !== null || guestSave.noticeShown,
-    saveDialogOpen: params.get("saveSearch") === "1",
-    isThinOrZeroResults: AsyncResult.isSuccess(firstPage) && firstPage.value.nbHits <= 5,
-    resultCount: AsyncResult.isSuccess(firstPage) ? firstPage.value.nbHits : null,
-  });
+  const firstSavePrompt = searchNeedsLocation
+    ? null
+    : resolveFirstSavePrompt({
+        viewer,
+        savedCount: model ? model.searches.length : null,
+        query,
+        activeFilterCount,
+        dismissed: firstSaveDismissed,
+        hasSubscriptionNotice: subscriptionNotice,
+        hasSavedReceipt: savedReceipt !== null || guestSave.noticeShown,
+        saveDialogOpen: params.get("saveSearch") === "1",
+        isThinOrZeroResults: AsyncResult.isSuccess(firstPage) && firstPage.value.nbHits <= 5,
+        resultCount: AsyncResult.isSuccess(firstPage) ? firstPage.value.nbHits : null,
+      });
 
   const postSaveNotice = savedReceipt ? buildPostSaveNotice(savedReceipt) : null;
 
@@ -796,9 +798,11 @@ export function GuestSearch({
               Subscription active. Full results, filters, and saved searches are unlocked.
             </p>
             <p className="text-muted-foreground text-xs">
-              {searchHasAlertTarget
-                ? "Save your first search to track arrivals"
-                : "Search for a vehicle below, then save it to track arrivals"}
+              {searchNeedsLocation
+                ? "Choose a location below to save this radius search"
+                : searchHasAlertTarget
+                  ? "Save your first search to track arrivals"
+                  : "Search for a vehicle below, then save it to track arrivals"}
               {viewer === "full" ? " and turn on email or Discord alerts." : "."}
             </p>
           </div>
@@ -894,14 +898,12 @@ export function GuestSearch({
           <SavedEditor
             mode={{
               kind: "create",
-              initial:
-                effectiveSearch.radius && origin
-                  ? { ...effectiveSearch, area: { lat: origin.lat, lng: origin.lng } }
-                  : effectiveSearch,
+              initial: effectiveSearchWithOrigin,
             }}
             model={model}
             client={saved}
             close={() => void closeSave()}
+            onChooseLocation={() => setLocationOpen("filter")}
             onCreated={(receipt) => setSavedReceipt(receipt)}
             source={saveDialogSource}
           />
@@ -1033,9 +1035,11 @@ export function GuestSearch({
           </div>
         </aside>
       )}
-      {search.radius && !origin && !place && (
+      {search.radius && !origin && (
         <p className="text-muted-foreground mb-4 flex flex-wrap items-center gap-3 text-sm">
-          Choose a location to see arrivals within this radius.
+          {place
+            ? "Choose a ZIP code to save searches within this radius."
+            : "Choose a location to see arrivals within this radius."}
           <button type="button" onClick={() => setLocationOpen("filter")}>
             Choose location
           </button>

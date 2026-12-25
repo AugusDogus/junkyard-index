@@ -8,8 +8,8 @@ import { SaveSearch, type SaveFailure } from "./save-search.ts";
 const parse = (query: string) => SearchUrl.parse(new URLSearchParams(query));
 const ID = "550e8400-e29b-41d4-a716-446655440000";
 
-const held = (query: string) => {
-  const form = SaveSearch.form(parse(query), null);
+const held = (query: string, origin: SearchUrl["area"] | null = null) => {
+  const form = SaveSearch.form(parse(query), origin);
 
   if (!form) throw new Error("This search can be saved");
 
@@ -59,9 +59,16 @@ test("filters a free account cannot use are saved, as in the save window", () =>
   });
 });
 
-test("the area is saved with a radius", () => {
+test("the area is saved with a radius, and a radius without a location blocks save_once", () => {
+  expect(SaveSearch.form(parse("q=civic&radius=50"), null)).toBeNull();
+  expect(SaveSearch.form(parse("radius=50"), null)).toBeNull();
+
   const form = SaveSearch.form(parse("q=civic&radius=50"), { lat: 30, lng: -97 });
   expect(form?.filters.near).toEqual({ lat: 30, lng: -97, radiusMiles: 50 });
+
+  const noRadius = SaveSearch.form(parse("q=civic"), null);
+  expect(noRadius?.query).toBe("civic");
+  expect(noRadius?.filters.near).toBeUndefined();
 });
 
 test("a search without a name to suggest, or that cannot be saved, needs the save window", () => {
@@ -70,7 +77,7 @@ test("a search without a name to suggest, or that cannot be saved, needs the sav
 });
 
 test("only a changed search counts as changed", () => {
-  const { form } = held("q=civic&radius=50");
+  const { form } = held("q=civic&radius=50", { lat: 30, lng: -97 });
   expect(SaveSearch.matches(form, parse("q=civic+&radius=50&saveSearch=1&sort=distance"))).toBe(
     true,
   );

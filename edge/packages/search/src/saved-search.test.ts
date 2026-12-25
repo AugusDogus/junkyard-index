@@ -3,10 +3,14 @@ import { Schema } from "effect";
 import {
   ALERT_TARGET_REQUIRED_MESSAGE,
   hasSavedSearchAlertTarget,
+  RADIUS_LOCATION_REQUIRED_MESSAGE,
+  radiusNeedsLocation,
+  resolveSavedSearchCriteria,
   SavedSearchCommand,
   savedSearchCriteria,
   savedSearchCriteriaKey,
   savedSearchUrl,
+  withSearchOrigin,
 } from "./saved-search.ts";
 import { SearchUrl } from "./search-url.ts";
 
@@ -117,4 +121,41 @@ test("hasSavedSearchAlertTarget rejects empty, yard-type-only, and sort-only sea
   ]) {
     expect(hasSavedSearchAlertTarget(real.query, real.filters, 2027)).toBe(true);
   }
+});
+
+test("resolveSavedSearchCriteria blocks a radius search without a location and keeps near when origin is known", () => {
+  const withoutOrigin = withSearchOrigin({ query: "2006 Honda Civic", radius: 50 }, null);
+  expect(radiusNeedsLocation(withoutOrigin)).toBe(true);
+  expect(resolveSavedSearchCriteria(withoutOrigin)).toEqual({
+    ok: false,
+    reason: "missing_location",
+    message: RADIUS_LOCATION_REQUIRED_MESSAGE,
+  });
+
+  const withOrigin = withSearchOrigin(
+    { query: "2006 Honda Civic", radius: 50 },
+    { lat: 30.2672, lng: -97.7431 },
+  );
+
+  expect(radiusNeedsLocation(withOrigin)).toBe(false);
+  expect(resolveSavedSearchCriteria(withOrigin)).toEqual({
+    ok: true,
+    query: "2006 Honda Civic",
+    filters: {
+      yardTypes: ["self_service"],
+      near: { lat: 30.2672, lng: -97.7431, radiusMiles: 50 },
+      sortBy: "newest",
+    },
+  });
+
+  const noRadius = withSearchOrigin({ query: "2006 Honda Civic" }, null);
+  expect(radiusNeedsLocation(noRadius)).toBe(false);
+  expect(resolveSavedSearchCriteria(noRadius)).toEqual({
+    ok: true,
+    query: "2006 Honda Civic",
+    filters: {
+      yardTypes: ["self_service"],
+      sortBy: "newest",
+    },
+  });
 });
