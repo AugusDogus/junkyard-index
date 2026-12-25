@@ -186,7 +186,7 @@
 }
 
 /*
- * Rows of the long yard lists (YardList, YardRows). /junkyards lists every
+ * Rows of the long yard list (YardList). /junkyards lists every
  * yard, and each row's classes are sent twice, in the HTML and in the page's
  * RSC payload, so their shared classes live here; tone colours stay inline.
  */
@@ -217,18 +217,6 @@
 
   .yard-list-unit {
     @apply block text-sm font-normal sm:sr-only;
-  }
-
-  .yard-rows-link {
-    @apply board-step flex items-center justify-between gap-4 px-2 py-3 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid;
-  }
-
-  .yard-rows-name {
-    @apply block text-[0.9375rem] leading-snug font-medium text-pretty;
-  }
-
-  .yard-rows-figure {
-    @apply shrink-0 text-right font-medium tabular-nums;
   }
 }
 
