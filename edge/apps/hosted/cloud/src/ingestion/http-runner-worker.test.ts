@@ -14,6 +14,7 @@ import {
   DEFAULT_HTTP_RUNNER_PLACEMENT_REGION,
   ingestionHttpRunnerProps,
 } from "./http-runner-worker.ts";
+import { bindDailyIngestionHttpRunner } from "../ingestion-worker.ts";
 
 const TEST_ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
 
@@ -520,6 +521,100 @@ describe("IngestionHttpRunner US placement and HTTP Service Binding", () => {
       expect(errResult).toEqual({
         status: 500,
         text: nextBody,
+      });
+    } finally {
+      globalThis.__ALCHEMY_RUNTIME__ = previousRuntimeFlag;
+    }
+  });
+
+  it("DailyIngestion invokes IngestionHttpRunner via HTTP fetch() and never RPC runChunk()", async () => {
+    const testStack = {
+      name: "junkyard-index",
+      stage: "test",
+      resources: {},
+      bindings: {},
+      actions: {},
+    };
+
+    const previousRuntimeFlag = globalThis.__ALCHEMY_RUNTIME__;
+    let rpcCalls = 0;
+
+    const fetchCalls: Array<{
+      readonly url: string;
+      readonly method: string | undefined;
+      readonly authorization: string | null;
+      readonly contentType: string | null;
+      readonly body: string;
+    }> = [];
+
+    const stubBinding = {
+      fetch: async (input: string | URL | Request, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        const body = await new Response(init?.body ?? null).text();
+
+        fetchCalls.push({
+          url: String(input),
+          method: init?.method,
+          authorization: headers.get("authorization"),
+          contentType: headers.get("content-type"),
+          body,
+        });
+
+        return new Response(JSON.stringify({ status: "complete", vehicles: [] }), {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "cf-placement": "remote-IAD",
+            "x-ingestion-upstream-cf-ray": "a6f705c2f806a6be-IAD",
+          },
+        });
+      },
+      runChunk: () => {
+        rpcCalls += 1;
+        throw new Error(
+          "DailyIngestion must invoke IngestionHttpRunner via HTTP fetch(), not RPC runChunk()",
+        );
+      },
+    };
+
+    try {
+      globalThis.__ALCHEMY_RUNTIME__ = true;
+
+      const callHttpWorker = await Effect.runPromise(
+        bindDailyIngestionHttpRunner(Cloudflare.Worker.ref("IngestionHttpRunner")).pipe(
+          Effect.provideService(Cloudflare.Workers.WorkerEnvironment, {
+            IngestionHttpRunner: stubBinding,
+          }),
+          Effect.provideService(Stack, testStack),
+          Effect.provideService(Stage, "test"),
+        ),
+      );
+
+      const payload = JSON.stringify({
+        source: "ewepullet",
+        day: "2026-12-25",
+        runId: "cf-ewepullet-2026-12-25-daily",
+      });
+
+      const result = await Effect.runPromise(callHttpWorker(payload, "Bearer daily-secret"));
+
+      expect(rpcCalls).toBe(0);
+      expect(fetchCalls).toEqual([
+        {
+          url: "http://ingestion-http-runner/crawl/chunk",
+          method: "POST",
+          authorization: "Bearer daily-secret",
+          contentType: "application/json",
+          body: payload,
+        },
+      ]);
+      expect(result).toEqual({
+        status: 200,
+        text: JSON.stringify({ status: "complete", vehicles: [] }),
+        runnerLabel: "HTTP worker",
+        placement: "remote-IAD",
+        cfRay: undefined,
+        upstreamCfRay: "a6f705c2f806a6be-IAD",
       });
     } finally {
       globalThis.__ALCHEMY_RUNTIME__ = previousRuntimeFlag;
