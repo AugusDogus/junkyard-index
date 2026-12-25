@@ -68,8 +68,9 @@ async function replay(previousCursor?: VanderHaagsCursor, runAt = now) {
   let cursor: VanderHaagsCursor = { source: "vanderhaags", phase: "start" };
   let requests = 0;
   let detailRequests = 0;
+  let catalogPass = 0;
+  let maxDetailsCursorBytes = 0;
   while (cursor.phase !== "complete") {
-    let catalogPass = 0;
     const result: VanderHaagsStreamResult = await Effect.runPromise(
       streamVanderHaagsInventoryFromSource(
         {
@@ -105,12 +106,27 @@ async function replay(previousCursor?: VanderHaagsCursor, runAt = now) {
         },
       ),
     );
-    cursor = parseDurableSourceCursor(
-      "vanderhaags",
-      serializeDurableSourceCursor(result.cursor),
-    );
+    const wire = serializeDurableSourceCursor(result.cursor);
+    if (result.cursor.phase === "details") {
+      maxDetailsCursorBytes = Math.max(
+        maxDetailsCursorBytes,
+        new TextEncoder().encode(wire).byteLength,
+      );
+    }
+    cursor = parseDurableSourceCursor("vanderhaags", wire);
   }
-  return { cursor, vehicles, requests, detailRequests };
+  const terminalCursorBytes = new TextEncoder().encode(
+    serializeDurableSourceCursor(cursor),
+  ).byteLength;
+  return {
+    cursor,
+    vehicles,
+    requests,
+    detailRequests,
+    catalogPass,
+    maxDetailsCursorBytes,
+    terminalCursorBytes,
+  };
 }
 
 test("complete captured multi-yard census and following daily run preserve admission and reduce detail reads", async () => {
@@ -133,7 +149,11 @@ test("complete captured multi-yard census and following daily run preserve admis
   }
   const cold = await replay();
   expect(cold.detailRequests).toBe(2116);
-  expect(cold.requests).toBe(3006);
+  expect(cold.catalogPass).toBe(2);
+  expect(cold.requests).toBe(2126);
+  expect(cold.maxDetailsCursorBytes).toBeGreaterThan(0);
+  expect(cold.maxDetailsCursorBytes).toBeLessThan(2 * 1024 * 1024);
+  expect(cold.terminalCursorBytes).toBeLessThan(1 * 1024 * 1024);
   expect(new Set(cold.vehicles.map((v) => v.vin)).size).toBe(
     cold.vehicles.length,
   );
@@ -143,10 +163,12 @@ test("complete captured multi-yard census and following daily run preserve admis
     ).toHaveLength(yard.accepted);
   const daily = await replay(cold.cursor, now + 24 * 60 * 60 * 1000);
   expect(daily.detailRequests).toBe(70);
-  expect(daily.requests).toBe(105);
+  expect(daily.catalogPass).toBe(2);
+  expect(daily.requests).toBe(80);
   expect(daily.vehicles).toEqual(cold.vehicles);
   const widerSlice = await replay(cold.cursor, now + 15 * 24 * 60 * 60 * 1000);
   expect(widerSlice.detailRequests).toBe(71);
-  expect(widerSlice.requests).toBe(106);
+  expect(widerSlice.catalogPass).toBe(2);
+  expect(widerSlice.requests).toBe(81);
   expect(widerSlice.vehicles).toEqual(cold.vehicles);
 }, 180_000);

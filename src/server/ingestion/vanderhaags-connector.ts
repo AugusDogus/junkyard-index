@@ -16,6 +16,8 @@ import {
   type VanderHaagsDonor,
 } from "./vanderhaags-catalog";
 import {
+  decodeVanderHaagsDonor,
+  VANDERHAAGS_MAX_CATALOG_RESYNCS,
   VanderHaagsCursor,
   VanderHaagsCursorSchema,
 } from "./vanderhaags-cursor";
@@ -34,6 +36,7 @@ import {
   VANDERHAAGS_CENSUS_CONTRACT,
   VANDERHAAGS_DAY_MS,
   VanderHaagsCensus,
+  type VanderHaagsEvidence,
 } from "./vanderhaags-census";
 
 interface Options<E, R> {
@@ -84,6 +87,140 @@ function validate<T>(body: () => T) {
   });
 }
 
+function validateSnapshotForYards(
+  donors: readonly VanderHaagsDonor[],
+  yards: readonly VanderHaagsYard[],
+) {
+  const allowedYards = new Set<string>(yards.map((y) => y.catalogLabel));
+  if (
+    donors.some((d) => !allowedYards.has(d.yard)) ||
+    new Set(donors.map((d) => d.id)).size !== donors.length
+  )
+    throw new Error(
+      "Vander Haags catalog snapshot contains unknown yards or repeated donor IDs",
+    );
+  for (const yard of yards) {
+    const local = donors.filter((d) => d.yard === yard.catalogLabel);
+    if (
+      local.length < yard.minimumInventory ||
+      new Set(local.map((d) => d.stock)).size !== local.length
+    )
+      throw new Error(
+        `Vander Haags ${yard.yard.city} census fell below ${yard.minimumInventory} donors or repeated stock identities`,
+      );
+  }
+}
+
+function pruneEntriesForSnapshot(
+  entries: Map<string, VanderHaagsEvidence>,
+  donors: readonly VanderHaagsDonor[],
+) {
+  const identityByPath = new Map(
+    donors.map((d) => [d.path, vanderHaagsCatalogHash([d])]),
+  );
+  for (const [path, entry] of entries) {
+    if (identityByPath.get(path) !== entry.identity) entries.delete(path);
+  }
+}
+
+function validateProcessedPrefix(
+  donors: readonly VanderHaagsDonor[],
+  offset: number,
+  entries: ReadonlyMap<string, VanderHaagsEvidence>,
+  scheduled: ReadonlySet<string>,
+  reverificationDay: number,
+  startedAt: number,
+): Set<string> {
+  const seen = new Set<string>();
+  for (const donor of donors.slice(0, offset)) {
+    const evidence = carryVanderHaagsDetail(
+      donor,
+      entries.get(donor.path),
+      startedAt,
+    );
+    if (
+      !evidence ||
+      (scheduled.has(donor.path) &&
+        Math.floor(evidence.readAt / VANDERHAAGS_DAY_MS) < reverificationDay)
+    )
+      throw new Error(
+        "Vander Haags checkpoint lost processed detail evidence; restart enumeration",
+      );
+    const result = transformVanderHaagsDonor(
+      donor,
+      new Map(evidence.fields),
+      evidence.availability,
+    );
+    const vin = result.status === "available" ? result.vehicle.vin : result.vin;
+    if (vin && seen.has(vin))
+      throw new Error(
+        "Vander Haags returned a repeated VIN across donor IDs: " + donor.id,
+      );
+    if (vin) seen.add(vin);
+  }
+  return seen;
+}
+
+function validateCompleteCensus(
+  donors: readonly VanderHaagsDonor[],
+  entries: ReadonlyMap<string, VanderHaagsEvidence>,
+  yards: readonly VanderHaagsYard[],
+  scheduled: ReadonlySet<string>,
+  reverificationDay: number,
+  startedAt: number,
+) {
+  const seen = new Set<string>();
+  const vehicles: CanonicalVehicle[] = [];
+  const observedVins: string[] = [];
+  let rejected = 0;
+  for (const donor of donors) {
+    const evidence = carryVanderHaagsDetail(
+      donor,
+      entries.get(donor.path),
+      startedAt,
+    );
+    if (
+      !evidence ||
+      (scheduled.has(donor.path) &&
+        Math.floor(evidence.readAt / VANDERHAAGS_DAY_MS) < reverificationDay)
+    )
+      throw new Error("Vander Haags census lost a donor detail");
+    const result = transformVanderHaagsDonor(
+      donor,
+      new Map(evidence.fields),
+      evidence.availability,
+    );
+    const vin = result.status === "available" ? result.vehicle.vin : result.vin;
+    if (vin && seen.has(vin))
+      throw new Error(
+        "Vander Haags returned a repeated VIN across donor IDs: " + donor.id,
+      );
+    if (vin) seen.add(vin);
+    if (result.status === "available") vehicles.push(result.vehicle);
+    else {
+      rejected++;
+      if (result.vin) observedVins.push(result.vin);
+    }
+  }
+  if (rejected / donors.length > SourceValidationPolicy.maximumRejectionRatio)
+    throw new Error("Vander Haags exceeded the 10% rejected donor limit");
+  for (const yard of yards) {
+    const count = vehicles.filter(
+      (v) => v.locationCode === yard.yard.code,
+    ).length;
+    if (count < yard.minimumInventory)
+      throw new Error(
+        `Vander Haags ${yard.yard.city} accepted ${count} donors, below its floor ${yard.minimumInventory}; prior inventory is preserved`,
+      );
+    const local = donors.filter((d) => d.yard === yard.catalogLabel).length;
+    if ((local - count) / local > SourceValidationPolicy.maximumRejectionRatio)
+      throw new Error(
+        `Vander Haags ${yard.yard.city} exceeded the 10% rejected donor limit`,
+      );
+  }
+  return { vehicles, observedVins, rejected };
+}
+
 function catalog<E>(
   source: VanderHaagsPageSource<E>,
   yards: readonly VanderHaagsYard[],
@@ -121,18 +258,7 @@ function catalog<E>(
     const selected = donors.filter((d) =>
       yards.some((y) => y.catalogLabel === d.yard),
     );
-    for (const yard of yards) {
-      const local = selected.filter((d) => d.yard === yard.catalogLabel);
-      if (
-        local.length < yard.minimumInventory ||
-        new Set(local.map((d) => d.stock)).size !== local.length
-      )
-        return yield* Effect.fail(
-          new Error(
-            `Vander Haags ${yard.yard.city} census fell below ${yard.minimumInventory} donors or repeated stock identities`,
-          ),
-        );
-    }
+    yield* validate(() => validateSnapshotForYards(selected, yards));
     return { donors: selected, hash: vanderHaagsCatalogHash(donors) };
   });
 }
@@ -209,182 +335,178 @@ export function streamVanderHaagsInventoryFromSource<E, R, FetchError>(
         );
     };
     yield* validate(checkAge);
-    const snapshot = yield* catalog(source, yards);
-    const entries = new Map(census.entries.map((entry) => [entry.path, entry]));
-    // Removed catalog identities never enter the new terminal census.
-    const paths = new Set(snapshot.donors.map((d) => d.path));
-    for (const path of entries.keys())
-      if (!paths.has(path)) entries.delete(path);
-    const offset = cursor.phase === "details" ? cursor.offset : 0;
-    if (
-      cursor.phase === "details" &&
-      (cursor.catalogHash !== snapshot.hash || offset >= snapshot.donors.length)
-    )
-      return yield* Effect.fail(
-        new Error(
-          "Vander Haags catalog changed since checkpoint; restart enumeration",
-        ),
-      );
-    const reverification = planVanderHaagsReverification(
-      snapshot.donors,
-      entries,
-      census.reverification,
-      startedAt,
-    );
-    const scheduled = new Set(reverification.paths);
-    if (cursor.phase === "details") {
-      yield* validate(() => {
-        const prefix = snapshot.donors.slice(0, offset).map((donor) => {
-          const evidence = entries.get(donor.path);
-          if (
-            !evidence ||
-            evidence.identity !== vanderHaagsCatalogHash([donor]) ||
-            (scheduled.has(donor.path) &&
-              Math.floor(evidence.readAt / VANDERHAAGS_DAY_MS) <
-                reverification.day)
-          )
-            throw new Error(
-              "Vander Haags checkpoint lost processed detail evidence; restart enumeration",
-            );
-          return transformVanderHaagsDonor(
-            donor,
-            new Map(evidence.fields),
-            evidence.availability,
-          );
-        });
-        const vins = prefix.flatMap((result) => {
-          const vin =
-            result.status === "available" ? result.vehicle.vin : result.vin;
-          return vin ? [vin] : [];
-        });
-        if (
-          prefix.filter((r) => r.status === "rejected").length !==
-            cursor.rejected ||
-          JSON.stringify(vins) !== JSON.stringify(cursor.seenVins)
-        )
-          throw new Error(
-            "Vander Haags checkpoint accounting disagrees with detail evidence",
-          );
-      });
+
+    let snapshot: { donors: VanderHaagsDonor[]; hash: string };
+    let resyncs: number;
+    let end: number;
+    if (cursor.phase === "start") {
+      snapshot = yield* catalog(source, yards);
+      resyncs = 0;
+      end = 0;
+    } else {
+      const restoredDonors = cursor.donors.map(decodeVanderHaagsDonor);
+      yield* validate(() => validateSnapshotForYards(restoredDonors, yards));
+      snapshot = { donors: restoredDonors, hash: cursor.catalogHash };
+      resyncs = cursor.resyncs;
+      end = cursor.offset;
     }
-    const seen = new Set(cursor.phase === "details" ? cursor.seenVins : []);
-    const vehicles: CanonicalVehicle[] = [];
-    const observedVins: string[] = [];
-    let rejected = 0;
-    let end = offset;
+
+    const entries = new Map(census.entries.map((entry) => [entry.path, entry]));
+    // Removed or identity-changed catalog entries never enter the terminal census.
+    pruneEntriesForSnapshot(entries, snapshot.donors);
+
+    // Plan daily re-verification once at opening; resumed details chunks keep
+    // that exact reservation so mid-crawl resync index shifts never churn it.
+    const reverification =
+      cursor.phase === "start"
+        ? planVanderHaagsReverification(
+            snapshot.donors,
+            entries,
+            census.reverification,
+            startedAt,
+          )
+        : census.reverification;
+    const scheduled = new Set(reverification.paths);
+
+    let seen =
+      cursor.phase === "details"
+        ? yield* validate(() =>
+            validateProcessedPrefix(
+              snapshot.donors,
+              end,
+              entries,
+              scheduled,
+              reverification.day,
+              startedAt,
+            ),
+          )
+        : new Set<string>();
+
     let detailRequests = 0;
-    for (const [index, donor] of snapshot.donors.entries()) {
-      if (index < offset) continue;
-      yield* validate(checkAge);
-      let evidence = carryVanderHaagsDetail(
-        donor,
-        entries.get(donor.path),
-        startedAt,
-      );
+    let complete = false;
+    let reconciledInChunk = false;
+
+    while (!complete) {
+      let pausedForBudgetOrClock = false;
+      for (let index = end; index < snapshot.donors.length; index++) {
+        const donor = snapshot.donors[index];
+        if (!donor) break;
+        yield* validate(checkAge);
+        let evidence = carryVanderHaagsDetail(
+          donor,
+          entries.get(donor.path),
+          startedAt,
+        );
+        if (
+          evidence &&
+          scheduled.has(donor.path) &&
+          Math.floor(evidence.readAt / VANDERHAAGS_DAY_MS) < reverification.day
+        )
+          evidence = undefined;
+        if (!evidence) {
+          if (detailRequests >= budget) {
+            pausedForBudgetOrClock = true;
+            break;
+          }
+          if (
+            detailRequests > 0 &&
+            (!(yield* ProviderChunkClock.fits(VANDERHAAGS_DETAIL_MS)) ||
+              !(yield* ProviderChunkClock.workFits(
+                VANDERHAAGS_WORK_RESERVE_MS,
+              )))
+          ) {
+            pausedForBudgetOrClock = true;
+            break;
+          }
+          const fetched = yield* source
+            .fetchPage(donor.path)
+            .pipe(Effect.either);
+          if (Either.isLeft(fetched)) {
+            if (
+              detailRequests > 0 &&
+              ProviderChunkClock.isDeferral(fetched.left)
+            ) {
+              pausedForBudgetOrClock = true;
+              break;
+            }
+            return yield* Effect.fail(fetched.left);
+          }
+          const html = fetched.right;
+          const detail = yield* validate(() =>
+            parseVanderHaagsDetail(html, donor),
+          );
+          evidence = vanderHaagsDetailEvidence(
+            donor,
+            detail.fields,
+            startedAt,
+            detail.availability,
+          );
+          entries.set(donor.path, evidence);
+          detailRequests++;
+        }
+        const result = transformVanderHaagsDonor(
+          donor,
+          new Map(evidence.fields),
+          evidence.availability,
+        );
+        end++;
+        const vin =
+          result.status === "available" ? result.vehicle.vin : result.vin;
+        if (vin && seen.has(vin))
+          return yield* Effect.fail(
+            new Error(
+              "Vander Haags returned a repeated VIN across donor IDs: " +
+                donor.id,
+            ),
+          );
+        if (vin) seen.add(vin);
+      }
+
+      if (pausedForBudgetOrClock) break;
+
       if (
-        evidence &&
-        scheduled.has(donor.path) &&
-        Math.floor(evidence.readAt / VANDERHAAGS_DAY_MS) < reverification.day
+        detailRequests > 0 &&
+        (!(yield* ProviderChunkClock.fits(VANDERHAAGS_DETAIL_MS)) ||
+          !(yield* ProviderChunkClock.workFits(VANDERHAAGS_WORK_RESERVE_MS)))
       )
-        evidence = undefined;
-      if (!evidence) {
-        if (detailRequests >= budget) break;
+        break;
+
+      // A fresh complete enumeration fences removal reconciliation.
+      const closingResult = yield* catalog(source, yards).pipe(Effect.either);
+      if (Either.isLeft(closingResult)) {
         if (
           detailRequests > 0 &&
-          (!(yield* ProviderChunkClock.fits(VANDERHAAGS_DETAIL_MS)) ||
-            !(yield* ProviderChunkClock.workFits(VANDERHAAGS_WORK_RESERVE_MS)))
+          ProviderChunkClock.isDeferral(closingResult.left)
         )
           break;
-        const fetched = yield* source.fetchPage(donor.path).pipe(Effect.either);
-        if (Either.isLeft(fetched)) {
-          if (detailRequests > 0 && ProviderChunkClock.isDeferral(fetched.left))
-            break;
-          return yield* Effect.fail(fetched.left);
-        }
-        const html = fetched.right;
-        const detail = yield* validate(() =>
-          parseVanderHaagsDetail(html, donor),
-        );
-        evidence = vanderHaagsDetailEvidence(
-          donor,
-          detail.fields,
-          startedAt,
-          detail.availability,
-        );
-        entries.set(donor.path, evidence);
-        detailRequests++;
+        return yield* Effect.fail(closingResult.left);
       }
-      const result = transformVanderHaagsDonor(
-        donor,
-        new Map(evidence.fields),
-        evidence.availability,
-      );
-      end++;
-      const vin =
-        result.status === "available" ? result.vehicle.vin : result.vin;
-      if (vin && seen.has(vin))
+      const closing = closingResult.right;
+      if (closing.hash === snapshot.hash) {
+        complete = true;
+        break;
+      }
+
+      if (resyncs >= VANDERHAAGS_MAX_CATALOG_RESYNCS)
         return yield* Effect.fail(
           new Error(
-            "Vander Haags returned a repeated VIN across donor IDs: " +
-              donor.id,
+            `Vander Haags catalog kept changing across ${VANDERHAAGS_MAX_CATALOG_RESYNCS} resync rounds before completion; restart enumeration. Previous inventory is preserved.`,
           ),
         );
-      if (vin) seen.add(vin);
-      if (result.status === "available") vehicles.push(result.vehicle);
-      else {
-        rejected++;
-        if (result.vin) observedVins.push(result.vin);
+
+      resyncs++;
+      snapshot = closing;
+      pruneEntriesForSnapshot(entries, snapshot.donors);
+      seen = new Set<string>();
+      end = 0;
+      if (!reconciledInChunk) {
+        reconciledInChunk = true;
+        warnings.push(
+          "Vander Haags catalog changed before completion; kept unchanged donor details and reconciled against the live catalog.",
+        );
       }
     }
-    const totalRejected =
-      rejected + (cursor.phase === "details" ? cursor.rejected : 0);
-    const complete = end === snapshot.donors.length;
-    if (complete) {
-      if (totalRejected / end > SourceValidationPolicy.maximumRejectionRatio)
-        return yield* Effect.fail(
-          new Error("Vander Haags exceeded the 10% rejected donor limit"),
-        );
-      yield* validate(() => {
-        const accepted = snapshot.donors.flatMap((donor) => {
-          const evidence = entries.get(donor.path);
-          if (!evidence)
-            throw new Error("Vander Haags census lost a donor detail");
-          const result = transformVanderHaagsDonor(
-            donor,
-            new Map(evidence.fields),
-            evidence.availability,
-          );
-          return result.status === "available" ? [result.vehicle] : [];
-        });
-        for (const yard of yards) {
-          const count = accepted.filter(
-            (v) => v.locationCode === yard.yard.code,
-          ).length;
-          if (count < yard.minimumInventory)
-            throw new Error(
-              `Vander Haags ${yard.yard.city} accepted ${count} donors, below its floor ${yard.minimumInventory}; prior inventory is preserved`,
-            );
-          const local = snapshot.donors.filter(
-            (d) => d.yard === yard.catalogLabel,
-          ).length;
-          if (
-            (local - count) / local >
-            SourceValidationPolicy.maximumRejectionRatio
-          )
-            throw new Error(
-              `Vander Haags ${yard.yard.city} exceeded the 10% rejected donor limit`,
-            );
-        }
-      });
-      // A fresh complete enumeration fences removal reconciliation.
-      const closing = yield* catalog(source, yards);
-      if (closing.hash !== snapshot.hash)
-        return yield* Effect.fail(
-          new Error(
-            "Vander Haags catalog changed before completion; restart enumeration",
-          ),
-        );
-    }
+
     yield* validate(checkAge);
     const nextCensus = yield* validate(() =>
       VanderHaagsCensus.checkpoint({
@@ -393,39 +515,67 @@ export function streamVanderHaagsInventoryFromSource<E, R, FetchError>(
         entries: [...entries.values()],
       }),
     );
+
+    if (!complete) {
+      const nextCursor = yield* validate(() =>
+        VanderHaagsCursor.details({
+          catalogHash: snapshot.hash,
+          donors: snapshot.donors,
+          offset: end,
+          resyncs,
+          census: nextCensus,
+        }),
+      );
+      return {
+        ...empty,
+        status: "paused",
+        cursor: nextCursor,
+        count: 0,
+        pagesProcessed: detailRequests,
+        observedVins: [],
+        warnings,
+        accounting: {
+          recordsProcessed: 0,
+          recordsExcluded: 0,
+          recordsRejected: 0,
+          duplicateVehicles: 0,
+        },
+      } satisfies VanderHaagsStreamResult;
+    }
+
+    const final = yield* validate(() =>
+      validateCompleteCensus(
+        snapshot.donors,
+        entries,
+        yards,
+        scheduled,
+        reverification.day,
+        startedAt,
+      ),
+    );
     if (options.onYards) yield* options.onYards(yards.map((y) => y.yard));
-    if (vehicles.length) yield* options.onBatch(vehicles);
+    if (final.vehicles.length) yield* options.onBatch(final.vehicles);
     return {
       ...empty,
-      status: complete ? "complete" : "paused",
-      cursor: complete
-        ? { source: "vanderhaags", phase: "complete", census: nextCensus }
-        : {
-            source: "vanderhaags",
-            phase: "details",
-            catalogHash: snapshot.hash,
-            offset: end,
-            rejected: totalRejected,
-            seenVins: [...seen],
-            census: nextCensus,
-          },
-      count: vehicles.length,
+      status: "complete",
+      cursor: { source: "vanderhaags", phase: "complete", census: nextCensus },
+      count: final.vehicles.length,
       pagesProcessed: detailRequests,
-      observedVins,
+      observedVins: final.observedVins,
       warnings: [
         ...warnings,
-        ...(rejected
+        ...(final.rejected
           ? [
               "Vander Haags rejected " +
-                rejected +
+                final.rejected +
                 " donors without usable identity, description or available quantity; valid VINs supply presence evidence only.",
             ]
           : []),
       ],
       accounting: {
-        recordsProcessed: end - offset,
+        recordsProcessed: snapshot.donors.length,
         recordsExcluded: 0,
-        recordsRejected: rejected,
+        recordsRejected: final.rejected,
         duplicateVehicles: 0,
       },
     } satisfies VanderHaagsStreamResult;

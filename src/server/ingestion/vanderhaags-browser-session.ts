@@ -194,6 +194,9 @@ export function acquireVanderHaagsSession(sessions: BrowserSessionLifecycle) {
             initialHtml = null;
             return html;
           }
+          // Any non-catalog fetch invalidates the session-start catalog page so
+          // a later closing catalog check always reads page 1 live with pages 2..N.
+          initialHtml = null;
           yield* Effect.sleep("1600 millis");
           if (blocked) return yield* Effect.fail(blockedError());
           return yield* readVanderHaagsDocument(
