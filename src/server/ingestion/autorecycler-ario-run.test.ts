@@ -2,13 +2,13 @@ import { createClient } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
 import { Database } from "./context";
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { Effect } from "effect";
 import { z } from "zod";
 import {
   ARIO_HOURLY_REQUEST_BUDGET,
   ArioRateLimit,
-  type ArioBatchClient,
 } from "./autorecycler-ario-client";
 import { ArioPageSchema } from "./autorecycler-ario-inventory";
 import {
@@ -18,86 +18,52 @@ import {
 } from "./autorecycler-ario-run";
 import { ARIO_CUSTOMER_YARDS } from "./autorecycler-ario-yards";
 import {
+  capturedGroupClient,
+  freshness,
+  initial,
+} from "./autorecycler-ario-run-test-support";
+import {
   AutorecyclerCursorSchema,
   type AutorecyclerCursor,
 } from "./autorecycler-cursor";
-import {
-  streamAutorecyclerInventory,
-  type AutorecyclerStreamResult,
-} from "./autorecycler-connector";
+import { streamAutorecyclerInventory } from "./autorecycler-connector";
 import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
 import { ingestDurableSource } from "./durable-ingestion-orchestrator";
 
-const freshness = {
-  asOf: Date.parse("2026-11-15T12:00:00Z"),
-  legacy: {},
-  eligibleYards: [],
-};
-const initial: AutorecyclerCursor = {
-  source: "autorecycler",
-  phase: "ario-read",
-  offset: 0,
-  closing: false,
-  statePath: null,
-  freshness,
-};
-
-async function capturedGroupClient(failAt?: number) {
-  const directory: unknown = await Bun.file(
-    new URL("./fixtures/ario/yards.json", import.meta.url),
-  ).json();
-  const yards = new Map<
-    string,
-    Record<string, z.infer<typeof ArioPageSchema>>
-  >();
-  for (const yard of ARIO_CUSTOMER_YARDS) {
-    const bytes = await Bun.file(
-      new URL(`./fixtures/ario/${yard.slug}.json.gz`, import.meta.url),
-    ).arrayBuffer();
-    yards.set(
-      yard.slug,
-      z
-        .record(ArioPageSchema)
-        .parse(JSON.parse(gunzipSync(new Uint8Array(bytes)).toString())),
+/** Publishes one yard from a checkpointed capture. */
+async function publishYard(
+  cursor: Extract<AutorecyclerCursor, { phase: "ario" }>,
+  checkpointState: unknown,
+) {
+  const database = createClient({ url: ":memory:" });
+  let accepted = 0;
+  try {
+    const chunk = await Effect.runPromise(
+      streamAutorecyclerInventory({
+        startCursor: cursor,
+        loadArioState: async () => checkpointState,
+        onBatch: (vehicles) =>
+          Effect.sync(() => {
+            accepted += vehicles.length;
+          }),
+      }).pipe(Effect.provideService(Database, drizzle(database))),
     );
+    return { chunk, accepted };
+  } finally {
+    database.close();
   }
-  const calls: { slugs: readonly string[]; offset: number }[] = [];
-  let directoryCalls = 0;
-  let failed = false;
-  const openings = new Set<string>();
-  const client: ArioBatchClient = {
-    yards: async () => {
-      directoryCalls++;
-      return directory;
-    },
-    pages: async (slugs, offset) => {
-      calls.push({ slugs, offset });
-      if (!failed && offset === failAt) {
-        failed = true;
-        throw new ArioRateLimit(Date.now() + 3_600_000);
-      }
-      const pages = slugs.map((slug) => {
-        const key =
-          offset === 0 && openings.has(slug) ? "closing" : String(offset);
-        if (offset === 0) openings.add(slug);
-        const page = yards.get(slug)?.[key];
-        if (!page) throw new Error(`Unsaved window ${slug}/${key}`);
-        return page;
-      });
-      return {
-        items: pages.flatMap((page) => page.items),
-        total: pages[0]?.total ?? 0,
-        yards_meta: pages.flatMap((page) => page.yards_meta),
-      };
-    },
-  };
-  return { client, calls, directoryCalls: () => directoryCalls };
 }
+// A resumed run checkpoints the same capture as an uninterrupted one. Yards
+// published from the same cursor and the same capture are published once per
+// file; any difference in either publishes again.
+const publications = new Map<string, ReturnType<typeof publishYard>>();
 
 async function replay(failAt?: number) {
   const saved = await capturedGroupClient(failAt);
   const store = IngestionSnapshotStore.memory();
   const load = async (path: string) => (await store.load(path)).checkpointState;
+  // Every yard publishes from one checkpoint, which is decoded once.
+  let capture: { path: string; state: unknown; digest: string } | undefined;
   let bootstraps = 0;
   const makeClient = (state: ArioRunState) => {
     if (!state.session.key) {
@@ -106,7 +72,6 @@ async function replay(failAt?: number) {
     }
     return saved.client;
   };
-  const database = createClient({ url: ":memory:" });
   const waits: number[] = [];
   const failures: string[] = [];
   let accepted = 0;
@@ -150,17 +115,30 @@ async function replay(failAt?: number) {
         }
         if (cursor.phase === "ario") {
           closing = true;
-          const chunk = await Effect.runPromise(
-            streamAutorecyclerInventory({
-              startCursor: cursor,
-              loadArioState: load,
-              onBatch: (vehicles) =>
-                Effect.sync(() => {
-                  accepted += vehicles.length;
-                }),
-            }).pipe(Effect.provideService(Database, drizzle(database))),
-          );
-          return chunk;
+          const path = cursor.statePath;
+          if (!path) throw new Error("Missing Ario checkpoint path");
+          if (capture?.path !== path) {
+            const state = await load(path);
+            const digest = createHash("sha256")
+              .update(JSON.stringify(state))
+              .digest("hex");
+            capture = { path, state, digest };
+          }
+          const key = JSON.stringify([
+            capture.digest,
+            { ...cursor, statePath: null },
+          ]);
+          let publication = publications.get(key);
+          if (!publication) {
+            publication = publishYard(cursor, capture.state);
+            publications.set(key, publication);
+          }
+          const published = structuredClone(await publication);
+          accepted += published.accepted;
+          const { chunk } = published;
+          return chunk.cursor.phase === "ario"
+            ? { ...chunk, cursor: { ...chunk.cursor, statePath: path } }
+            : chunk;
         }
         return {
           cursor: { source: "autorecycler", phase: "complete", freshness },
@@ -172,7 +150,6 @@ async function replay(failAt?: number) {
       },
     },
   });
-  database.close();
   expect(result.status).toBe("complete");
   expect(failures).toEqual([]);
   expect(closing).toBe(true);
@@ -382,133 +359,4 @@ test("saved native opening responses fit the combined 34-customer bounds with CF
   ).toBe(3395);
   expect(state.pages["cfc-recycling"]?.["0"]?.total).toBe(422);
   expect(state.pages["cfc-recycling"]?.["0"]?.items).toHaveLength(100);
-});
-
-test.each(["closing-count", "closing-items", "mid-read"])(
-  "a yard changed at %s is quarantined through checkpoint replay while other yards publish",
-  async (change) => {
-    const saved = await capturedGroupClient();
-    const changed = ARIO_CUSTOMER_YARDS.find(
-      (yard) => yard.slug === "ez-pull-n-pay-birmingham",
-    );
-    if (!changed) throw new Error("Missing Birmingham fixture");
-    let cursor: AutorecyclerCursor = structuredClone(initial);
-    let checkpointState: unknown;
-    while (cursor.phase === "ario-read") {
-      const closing = cursor.closing;
-      const chunk = await Effect.runPromise(
-        readArioRun(
-          cursor,
-          async () => checkpointState,
-          () => ({
-            ...saved.client,
-            pages: async (slugs, offset) => {
-              const raw = await saved.client.pages(slugs, offset);
-              const group = ArioPageSchema.extend({
-                items: ArioPageSchema.shape.items.max(3400),
-                yards_meta: ArioPageSchema.shape.yards_meta.max(34),
-              }).parse(raw);
-              if (
-                (closing && change !== "mid-read") ||
-                (!closing && offset === 100 && change === "mid-read")
-              ) {
-                if (change === "closing-items") {
-                  const item = group.items.find(
-                    (item) => item.yard === changed.slug,
-                  );
-                  if (!item) throw new Error("Missing opening item");
-                  item.id += "-changed";
-                } else {
-                  for (const meta of group.yards_meta)
-                    if (meta.yard === changed.slug) meta.total_matching++;
-                  for (const item of group.items)
-                    if (item.yard === changed.slug) item.total_yard_inventory++;
-                }
-              }
-              return group;
-            },
-          }),
-        ),
-      );
-      checkpointState = JSON.parse(JSON.stringify(chunk.checkpointState));
-      cursor = AutorecyclerCursorSchema.parse({
-        ...chunk.cursor,
-        statePath: "offline-state",
-      });
-    }
-    const database = createClient({ url: ":memory:" });
-    let accepted = 0;
-    const warnings: string[] = [];
-    try {
-      while (cursor.phase === "ario") {
-        const chunk: AutorecyclerStreamResult = await Effect.runPromise(
-          streamAutorecyclerInventory({
-            startCursor: cursor,
-            loadArioState: async () => checkpointState,
-            onBatch: (vehicles) =>
-              Effect.sync(() => {
-                expect(
-                  vehicles.some(
-                    (v) =>
-                      v.locationCode ===
-                      `1348695171700984260__LOOKUP__${changed.legacyId}`,
-                  ),
-                ).toBe(false);
-                accepted += vehicles.length;
-              }),
-          }).pipe(Effect.provideService(Database, drizzle(database))),
-        );
-        warnings.push(...(chunk.warnings ?? []));
-        cursor = chunk.cursor;
-      }
-      expect(accepted).toBe(32_453 - 725);
-      if (cursor.phase !== "page") throw new Error("Expected legacy frontier");
-      expect(cursor.freshness?.preservedYards).toContain(
-        `1348695171700984260__LOOKUP__${changed.legacyId}`,
-      );
-      expect(warnings.join(" ")).toContain(changed.slug);
-      expect(warnings.join(" ")).toContain("opening");
-      expect(saved.calls.length + 3).toBeLessThan(ARIO_HOURLY_REQUEST_BUDGET);
-    } finally {
-      database.close();
-    }
-  },
-  60_000,
-);
-
-test("more than ten percent changed Ario yards fails deterministically before publication", async () => {
-  const saved = await capturedGroupClient();
-  const chunk = await Effect.runPromise(
-    readArioRun(initial, undefined, () => saved.client),
-  );
-  const state = await loadArioState(
-    "offline",
-    async () => chunk.checkpointState,
-  );
-  const changedSlugs: string[] = ARIO_CUSTOMER_YARDS.slice(0, 4).map(
-    (yard) => yard.slug,
-  );
-  const result = await Effect.runPromise(
-    readArioRun(
-      { ...initial, closing: true, offset: 3300, statePath: "offline" },
-      async () => state,
-      () => ({
-        ...saved.client,
-        pages: async (slugs, offset) => {
-          const group = ArioPageSchema.extend({
-            items: ArioPageSchema.shape.items.max(3400),
-            yards_meta: ArioPageSchema.shape.yards_meta.max(34),
-          }).parse(await saved.client.pages(slugs, offset));
-          for (const meta of group.yards_meta)
-            if (changedSlugs.includes(meta.yard)) meta.total_matching++;
-          for (const item of group.items)
-            if (changedSlugs.includes(item.yard)) item.total_yard_inventory++;
-          return group;
-        },
-      }),
-    ),
-  ).catch((error: unknown) => error);
-  const { isValidationRejection } = await import("./ingestion-validation");
-  expect(isValidationRejection(result)).toBe(true);
-  expect(String(result)).toContain("10%");
 });

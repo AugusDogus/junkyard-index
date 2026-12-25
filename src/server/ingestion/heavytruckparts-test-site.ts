@@ -158,24 +158,34 @@ export function htpTestSite(input: {
       ],
     );
   };
+  const respond = (url: string): string | null => {
+    if (url === htpStoreUrl(input.ref)) return input.store;
+    for (let page = 1; page <= HTP_MAX_PAGE; page++) {
+      if (url === htpListingUrl(input.ref, page))
+        return input.listing[page - 1] ?? null;
+      const query = /[?&]year_start=(\d{4})&year_end=(\d{4})/.exec(url),
+        segment = /\/search\/([^/]+)\/Any\//.exec(url)?.[1];
+      if (!query || segment === undefined) continue;
+      const q = {
+        start: Number(query[1]),
+        end: Number(query[2]),
+        make: segment === "Any" ? null : segment,
+      };
+      if (url === htpSliceUrl(input.ref, q, page)) return slice(q, page);
+    }
+    return null;
+  };
+  // The site never changes, so each URL is matched and rendered once.
+  const responses = new Map<string, string | null>();
   return {
     cards,
     read(url: string): string | null {
-      if (url === htpStoreUrl(input.ref)) return input.store;
-      for (let page = 1; page <= HTP_MAX_PAGE; page++) {
-        if (url === htpListingUrl(input.ref, page))
-          return input.listing[page - 1] ?? null;
-        const query = /[?&]year_start=(\d{4})&year_end=(\d{4})/.exec(url),
-          segment = /\/search\/([^/]+)\/Any\//.exec(url)?.[1];
-        if (!query || segment === undefined) continue;
-        const q = {
-          start: Number(query[1]),
-          end: Number(query[2]),
-          make: segment === "Any" ? null : segment,
-        };
-        if (url === htpSliceUrl(input.ref, q, page)) return slice(q, page);
+      let response = responses.get(url);
+      if (response === undefined) {
+        response = respond(url);
+        responses.set(url, response);
       }
-      return null;
+      return response;
     },
   };
 }
