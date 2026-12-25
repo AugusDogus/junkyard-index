@@ -5,8 +5,6 @@ export const PublicYardMakeCount = Schema.Struct({
   count: Schema.Number,
 });
 
-export type PublicYardMakeCount = typeof PublicYardMakeCount.Type;
-
 const PublicYardInfo = Schema.Struct({
   slug: Schema.NonEmptyString,
   name: Schema.NonEmptyString,
@@ -25,8 +23,6 @@ const PublicYardInfo = Schema.Struct({
   updatedAt: Schema.NullOr(Schema.Number),
   jyiUrl: Schema.NonEmptyString,
 });
-
-type PublicYardInfo = typeof PublicYardInfo.Type;
 
 export const PublicYardVehicle = Schema.Struct({
   vin: Schema.NonEmptyString,
@@ -59,8 +55,6 @@ const PublicYardFeedMeta = Schema.Struct({
   sort: Schema.Literals(["newest", "year_desc", "year_asc"]),
   generatedAt: Schema.NonEmptyString,
 });
-
-type PublicYardFeedMeta = typeof PublicYardFeedMeta.Type;
 
 export const PublicYardFeed = Schema.Struct({
   yard: PublicYardInfo,
