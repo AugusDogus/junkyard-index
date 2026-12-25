@@ -1,6 +1,5 @@
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 import type { SavedSearchState } from "@junkyard-index/search/saved-search";
-import { Option, Schema } from "effect";
 import {
   fetchSavedSearchesClient,
   invalidateSavedSearchesCache,
@@ -21,11 +20,7 @@ interface CacheHarness {
   readonly serverNames: string[];
   signedOut: boolean;
   nextReqId: number;
-  serverVersion: number;
-  readonly reqVersions: Map<number, number>;
   readonly inFlightPromises: Promise<SavedSearchLoad>[];
-  lastCompletedVersion: number;
-  invalidatedAtVersion: number;
 }
 
 type Act =
@@ -34,42 +29,11 @@ type Act =
   | { readonly op: "sign_out_401" }
   | { readonly op: "deliver"; readonly reqIndex: number };
 
-const ReplySchema = Schema.Union([
-  Schema.Struct({
-    op: Schema.Literal("start_read"),
-    reusedCache: Schema.Boolean,
-    pendingCount: Schema.Number,
-  }),
-  Schema.Struct({
-    op: Schema.Literal("mutate_add"),
-    serverVersion: Schema.Number,
-  }),
-  Schema.Struct({
-    op: Schema.Literal("sign_out_401"),
-    serverVersion: Schema.Number,
-  }),
-  Schema.Struct({
-    op: Schema.Literal("deliver"),
-    reqId: Schema.NullOr(Schema.Number),
-    status: Schema.Number,
-  }),
-]);
-
-type Reply = typeof ReplySchema.Type;
-
-const decodeReply = Schema.decodeUnknownOption(ReplySchema);
-
 interface Snap {
   readonly cachedNames: readonly string[] | null;
   readonly serverNames: readonly string[];
   readonly signedOut: boolean;
   readonly pendingCount: number;
-  readonly serverVersion: number;
-}
-
-interface State {
-  lastMutatedVersion: number;
-  signedOut: boolean;
 }
 
 function makeStatePayload(names: readonly string[]): SavedSearchState {
@@ -117,7 +81,6 @@ function ensureBrowserEnvAndFetch() {
       const id = ++h.nextReqId;
       const snapshotNames = [...h.serverNames];
       const signedOut = h.signedOut;
-      h.reqVersions.set(id, h.serverVersion);
 
       return new Promise<Response>((resolve) => {
         h.pending.push({ id, snapshotNames, signedOut, resolve });
@@ -127,7 +90,7 @@ function ensureBrowserEnvAndFetch() {
   );
 }
 
-async function applyAction(h: CacheHarness, action: Act): Promise<Reply> {
+async function applyAction(h: CacheHarness, action: Act): Promise<void> {
   if (action.op === "start_read") {
     const beforePending = h.pending.length;
     const p = fetchSavedSearchesClient(action.force);
@@ -144,35 +107,27 @@ async function applyAction(h: CacheHarness, action: Act): Promise<Reply> {
       newest.ownerPromise = p;
     }
 
-    return {
-      op: "start_read",
-      reusedCache: h.pending.length === beforePending,
-      pendingCount: h.pending.length,
-    };
+    return;
   }
 
   if (action.op === "mutate_add") {
     h.signedOut = false;
     h.serverNames.push(action.name);
-    h.serverVersion += 1;
-    h.invalidatedAtVersion = h.serverVersion;
     invalidateSavedSearchesCache();
 
-    return { op: "mutate_add", serverVersion: h.serverVersion };
+    return;
   }
 
   if (action.op === "sign_out_401") {
     h.signedOut = true;
-    h.serverVersion += 1;
-    h.invalidatedAtVersion = h.serverVersion;
     invalidateSavedSearchesCache();
 
-    return { op: "sign_out_401", serverVersion: h.serverVersion };
+    return;
   }
 
   const req = h.pending.splice(action.reqIndex, 1)[0];
 
-  if (!req) return { op: "deliver", reqId: null, status: 0 };
+  if (!req) return;
 
   const status = req.signedOut ? 401 : 200;
 
@@ -185,11 +140,9 @@ async function applyAction(h: CacheHarness, action: Act): Promise<Reply> {
   if (req.ownerPromise) {
     await req.ownerPromise;
   }
-
-  return { op: "deliver", reqId: req.id, status };
 }
 
-const cacheHost = host<CacheHarness, Act, Reply, Snap>({
+const cacheHost = host<CacheHarness, Act, void, Snap>({
   open() {
     ensureBrowserEnvAndFetch();
     invalidateSavedSearchesCache();
@@ -199,11 +152,7 @@ const cacheHost = host<CacheHarness, Act, Reply, Snap>({
       serverNames: ["Civic"],
       signedOut: false,
       nextReqId: 0,
-      serverVersion: 1,
-      reqVersions: new Map(),
       inFlightPromises: [],
-      lastCompletedVersion: 0,
-      invalidatedAtVersion: 0,
     };
 
     activeHarness = harness;
@@ -234,17 +183,15 @@ const cacheHost = host<CacheHarness, Act, Reply, Snap>({
       serverNames: [...h.serverNames],
       signedOut: h.signedOut,
       pendingCount: h.pending.length,
-      serverVersion: h.serverVersion,
     };
   },
 });
 
-export default test<Act, State, { cache: typeof cacheHost }>({
+export default test<Act, undefined, { cache: typeof cacheHost }>({
   id: "saved-searches-client-cache",
   maxSteps: 14,
   concurrency: 2,
   hosts: { cache: cacheHost },
-  state: () => ({ lastMutatedVersion: 1, signedOut: false }),
   choices(w): Choice<Act>[] {
     const snap = w.snapshots.cache;
 
@@ -263,20 +210,6 @@ export default test<Act, State, { cache: typeof cacheHost }>({
   },
   act(w, a) {
     w.hosts.cache.send(a);
-  },
-  reply(w, _sent, rawReply) {
-    const decoded = decodeReply(rawReply);
-
-    if (Option.isNone(decoded)) return;
-    const r = decoded.value;
-
-    if (r.op === "mutate_add") {
-      w.state.lastMutatedVersion = r.serverVersion;
-      w.state.signedOut = false;
-    } else if (r.op === "sign_out_401") {
-      w.state.lastMutatedVersion = r.serverVersion;
-      w.state.signedOut = true;
-    }
   },
   check(w) {
     const snap = w.snapshots.cache;
