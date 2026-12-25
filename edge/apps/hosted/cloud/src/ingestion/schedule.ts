@@ -548,7 +548,7 @@ export function partitionPassLanes(
  * `containerConcurrency` to keep container spend inside the included tier)
  * and pure-HTTP Worker lanes (bounded by `httpConcurrency` at zero container
  * cost) so slow Container crawls (`allied`, `vanderhaags`, `northwest`) never
- * block fast pure-HTTP sources (`pontiac`, `chesterfield`, `harrys`, etc.).
+ * block fast pure-HTTP sources (`pontiac`, `chesterfield`, `byot`, etc.).
  * Shared-origin conflict groups still stay serialized in a single lane.
  */
 export interface PassExecutionLane {

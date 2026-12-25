@@ -39,6 +39,7 @@ const CONTAINER_ONLY_SOURCES: ReadonlySet<IngestionSource> = new Set<IngestionSo
   "pickers",
   "pipes",
   "uwrench",
+  "harrys",
 ]);
 
 export function isWorkerHttpSource(source: IngestionSource): boolean {
