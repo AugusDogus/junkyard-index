@@ -306,7 +306,7 @@ export function streamWeberbrothersInventoryWithRequestGate<E, R>(
       count: snapshot.vehicles.length,
       accounting: snapshot.accounting,
       observedVins: snapshot.observedVins,
-      warnings: snapshot.rejections.length
+      warnings: snapshot.accounting.recordsRejected
         ? [
             "Weber Brothers retained required rejects and complete-source identity conflicts as presence evidence only.",
           ]
