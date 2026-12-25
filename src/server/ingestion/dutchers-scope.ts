@@ -4,6 +4,7 @@ import {
   dutchersAnchors,
   dutchersDocument,
   dutchersHash,
+  dutchersHtmlDiagnostics,
   dutchersText,
 } from "./dutchers-html";
 import {
@@ -42,7 +43,7 @@ export function parseDutchersScope(raw: string): DutchersScope {
     !html.includes("4495 Cramer Road, Morrisville, NY 13408")
   )
     throw new Error(
-      "Dutcher native purchased-for-parts assertion, operator address or directly published store changed",
+      `Dutcher native purchased-for-parts assertion, operator address or directly published store changed (${dutchersHtmlDiagnostics(raw)})`,
     );
   // Keep the source attribute too: the rendered span omits FOR SALE.
   const titles = [...html.matchAll(/<h2\b[^>]*>/gi)].flatMap(([tag]) => {
@@ -85,7 +86,7 @@ export function parseDutchersStore(raw: string): number {
     ].every((s) => text.includes(s))
   )
     throw new Error(
-      "Dutcher HTP physical owner, address or heavy division changed",
+      `Dutcher HTP physical owner, address or heavy division changed (${dutchersHtmlDiagnostics(raw)})`,
     );
   const links = dutchersAnchors(html).filter(
     (a) =>
