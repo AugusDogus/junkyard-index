@@ -89,6 +89,9 @@ export async function runWithQueuedHost<A, E>(
     },
   };
   const passthrough = globalThis.fetch;
+  // The test clock waits on zero-delay timers, about 4 ms of real time per
+  // step. A crawl steps through hours, so let those yield without a timer.
+  const { setTimeout: realSetTimeout } = globalThis;
   const vercel = process.env.VERCEL;
   const queued = async (
     input: Parameters<typeof fetch>[0],
@@ -106,6 +109,16 @@ export async function runWithQueuedHost<A, E>(
   process.env.VERCEL = "1";
   globalThis.fetch = Object.assign(queued, {
     preconnect: passthrough.preconnect,
+  });
+  Object.assign(globalThis, {
+    setTimeout: (
+      handler: (...args: unknown[]) => void,
+      ms = 0,
+      ...args: unknown[]
+    ) =>
+      ms > 0
+        ? realSetTimeout(handler, ms, ...args)
+        : setImmediate(handler, ...args),
   });
   try {
     return await ProviderHostStores.using(
@@ -140,6 +153,7 @@ export async function runWithQueuedHost<A, E>(
         ),
     );
   } finally {
+    globalThis.setTimeout = realSetTimeout;
     globalThis.fetch = passthrough;
     if (vercel === undefined) delete process.env.VERCEL;
     else process.env.VERCEL = vercel;
