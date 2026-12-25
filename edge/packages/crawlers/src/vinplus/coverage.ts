@@ -2,8 +2,6 @@ import { VINPLUS_NOT_PUBLISHED, VinplusRejected } from "./error.ts";
 import type { parseVinplusAnalytics } from "./protocol.ts";
 
 export type VinplusCoverage = {
-  unreachable: number;
-  lagging: number;
   warnings: string[];
 };
 
@@ -100,8 +98,6 @@ export const VinplusCoverage = {
       });
 
     return {
-      unreachable,
-      lagging,
       warnings: [
         ...(unreachable
           ? [`${detail}; within the 1% limit. No identities are asserted for unreachable vehicles.`]
