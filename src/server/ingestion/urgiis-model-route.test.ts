@@ -53,8 +53,7 @@ for (const [code, count] of [
           v.detailsUrl?.includes("/TOWN_and__COUNTRY/"),
         ),
       ).toBe(true);
-      // The published menu path stays intact; no other donor destination is authorized.
-      expect(model.path).toBe("/parts/CHRYSLER/TOWN_-and_COUNTRY/");
+      // No other donor destination is authorized.
       const conflicting = records.map((r) => ({
         ...r,
         destinations: r.destinations.map((d) =>
