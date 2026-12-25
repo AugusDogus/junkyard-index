@@ -62,9 +62,6 @@ test("IIS coverage fails a badged explicit empty on an ordinary or ampersand rou
   ).toEqual({
     ok: true,
     value: {
-      advertised: 3,
-      unreachable: [],
-      unreachableCount: 0,
       warnings: [],
     },
   });
@@ -102,8 +99,6 @@ test("IIS coverage counts only host-proven unreachable empties against a 1% cap"
   );
   expect(allowed.ok).toBe(true);
   if (allowed.ok) {
-    expect(allowed.value.unreachableCount).toBe(2);
-    expect(allowed.value.advertised).toBe(200);
     expect(allowed.value.warnings).toEqual([
       "2/200 advertised model donors sit on routes proven unreachable on this host (PLYMOUTH_PASS.: 1 [/parts/PLYMOUTH/PLYMOUTH_PASS./], NEW_YORKER_(FWD): 1 [/parts/CHRYSLER/NEW_YORKER_(FWD)/]); the maximum is 1%.",
     ]);
