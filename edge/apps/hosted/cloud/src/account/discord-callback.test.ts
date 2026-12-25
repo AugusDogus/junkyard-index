@@ -5,7 +5,7 @@ import { Schema } from "effect";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
 import { credentialOptions } from "./credential-options.ts";
 
-test("verified Discord signups require current terms from OAuth state", async () => {
+test("Discord signups require current terms and later sign-ins keep the account email", async () => {
   const origin = "https://fixture.example.invalid";
   const memory = { user: [], session: [], account: [], verification: [] };
   const discordId = "424242424242424242";
@@ -36,7 +36,9 @@ test("verified Discord signups require current terms from OAuth state", async ()
   if (!discord) throw new Error("Missing fixture Discord provider");
   discord.validateAuthorizationCode = async () => ({ accessToken: "fixture" });
   discord.getUserInfo = async () => ({
-    user: { name: "Fixture", email: "discord@example.invalid", emailVerified: true },
+    user: memory.user.length
+      ? { name: "Renamed", email: "moved@example.invalid", emailVerified: true }
+      : { name: "Fixture", email: "discord@example.invalid", emailVerified: true },
     data: { id: discordId },
   });
 
@@ -44,6 +46,8 @@ test("verified Discord signups require current terms from OAuth state", async ()
     [false, AuthPage.termsVersion, false],
     [true, "expired", false],
     [true, AuthPage.termsVersion, true],
+    // The returning user has since changed their Discord name and email.
+    [false, AuthPage.termsVersion, true],
   ] as const) {
     const start = await auth.handler(
       new Request(origin + "/api/auth/sign-in/social", {
@@ -93,12 +97,16 @@ test("verified Discord signups require current terms from OAuth state", async ()
 
   const user = Schema.decodeUnknownSync(
     Schema.Struct({
+      name: Schema.String,
+      email: Schema.String,
       email_verified: Schema.Boolean,
       terms_version: Schema.String,
       terms_accepted_at: Schema.Date,
     }),
   )(memory.user[0]);
 
+  expect(user.name).toBe("Renamed");
+  expect(user.email).toBe("discord@example.invalid");
   expect(user.email_verified).toBe(true);
   expect(user.terms_version).toBe(AuthPage.termsVersion);
 });
