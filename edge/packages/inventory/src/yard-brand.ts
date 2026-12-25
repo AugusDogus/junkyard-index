@@ -50,8 +50,6 @@ function href(slug: string): string {
 }
 
 export const YardBrand = {
-  href,
-
   of(yard: BrandedYard): YardBrand | null {
     const name = brandName(yard);
     const slug = name && Slug.from(name);

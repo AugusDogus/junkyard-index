@@ -87,4 +87,4 @@ function group<Yard extends CityYard>(
     );
 }
 
-export const CityDirectory = { href, group } as const;
+export const CityDirectory = { group } as const;

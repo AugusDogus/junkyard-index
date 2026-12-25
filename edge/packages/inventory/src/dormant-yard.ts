@@ -78,4 +78,4 @@ function pages<Yard extends Identity>(
   });
 }
 
-export const DormantYard = { isCurrent, pages } as const;
+export const DormantYard = { pages } as const;
