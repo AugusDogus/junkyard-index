@@ -119,6 +119,7 @@ export interface FetchedDurableSourceChunk<
   duplicateVehicles: number;
   rejectedVehicles: number;
   errors: string[];
+  warnings?: string[];
   urgiisChunk?: Omit<UrgiisChunkReceipt, "reportIds">;
   urgiisReceipt?: { sha256: string; size: number };
   vehicles: CanonicalVehicle[];

@@ -4,6 +4,11 @@ import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Effect, Option, Schema } from "effect";
 import { CensusIdentity, CensusVehicle, CensusYard } from "../publication/contracts.ts";
 import { IngestionDay } from "./contracts.ts";
+import {
+  CheckpointDiagnostics,
+  type RunDiagnostics,
+  serializeRunDiagnostics,
+} from "./run-diagnostics.ts";
 
 const natural = Schema.Natural.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER));
 
@@ -174,6 +179,7 @@ export const ProgressCheckpoint = Schema.Struct({
   ),
   vehicleParts: Schema.optionalKey(natural),
   consecutiveCooldowns: Schema.optionalKey(natural),
+  diagnostics: Schema.optionalKey(CheckpointDiagnostics),
 });
 
 export type ProgressCheckpoint = typeof ProgressCheckpoint.Type;
@@ -190,12 +196,16 @@ const PROGRESS_CHECKPOINT_KEYS = new Set(Object.keys(ProgressCheckpoint.fields))
 const CENSUS_YARD_KEYS = new Set(Object.keys(CensusYard.fields));
 const CENSUS_VEHICLE_KEYS = new Set(Object.keys(CensusVehicle.fields));
 const OBSERVED_KEYS = new Set(["vin", "locationCode"]);
+const CHECKPOINT_DIAGNOSTICS_KEYS = new Set(Object.keys(CheckpointDiagnostics.fields));
+const YARD_ISSUE_KEYS = new Set(["code", "disposition", "reason"]);
 
 type StrictCheckpointRecord =
   | ProgressCheckpoint
   | typeof CensusYard.Type
   | typeof CensusVehicle.Type
-  | ProgressCheckpoint["observed"][number];
+  | ProgressCheckpoint["observed"][number]
+  | CheckpointDiagnostics
+  | CheckpointDiagnostics["yardIssues"][number];
 
 function hasExcessKeys(value: StrictCheckpointRecord, allowed: ReadonlySet<string>): boolean {
   for (const key in value) {
@@ -218,6 +228,14 @@ function isStrictProgressCheckpoint(value: unknown): value is ProgressCheckpoint
 
   for (const row of value.observed) {
     if (hasExcessKeys(row, OBSERVED_KEYS)) return false;
+  }
+
+  if (value.diagnostics !== undefined) {
+    if (hasExcessKeys(value.diagnostics, CHECKPOINT_DIAGNOSTICS_KEYS)) return false;
+
+    for (const issue of value.diagnostics.yardIssues) {
+      if (hasExcessKeys(issue, YARD_ISSUE_KEYS)) return false;
+    }
   }
 
   return true;
@@ -376,5 +394,79 @@ export function readProgressCheckpoint(
       ...manifest,
       vehicles,
     } satisfies ProgressCheckpoint;
+  }).pipe(Effect.provide(RuntimeContext.phantom));
+}
+
+function sanitizeRunIdSegment(runId: string): string {
+  return runId.replace(/[^A-Za-z0-9._-]/gu, "_").slice(0, 128);
+}
+
+export function diagnosticsLatestKey(
+  day: typeof IngestionDay.Type,
+  source: IngestionSource,
+): string {
+  return `diagnostics/v1/${day}/${source}.json`;
+}
+
+export function diagnosticsRunKey(
+  day: typeof IngestionDay.Type,
+  source: IngestionSource,
+  runId: string,
+): string {
+  return `diagnostics/v1/${day}/${source}/${sanitizeRunIdSegment(runId)}.json`;
+}
+
+export function parseDiagnosticsPath(pathname: string): {
+  readonly day: typeof IngestionDay.Type;
+  readonly source: IngestionSource;
+  readonly runId?: string;
+} | null {
+  const match = /^\/diagnostics\/(\d{4}-\d{2}-\d{2})\/([a-z0-9-]+)(?:\/([A-Za-z0-9._-]+))?$/u.exec(
+    pathname,
+  );
+
+  if (!match?.[1] || !match[2]) return null;
+
+  const day = Schema.decodeUnknownOption(IngestionDay)(match[1]);
+  const source = Schema.decodeUnknownOption(IngestionSource)(match[2]);
+
+  if (Option.isNone(day) || Option.isNone(source)) return null;
+
+  return match[3]
+    ? { day: day.value, source: source.value, runId: match[3] }
+    : { day: day.value, source: source.value };
+}
+
+export function storeRunDiagnostics(bucket: HandoffBucket, record: RunDiagnostics) {
+  const body = serializeRunDiagnostics(record);
+  const runKey = diagnosticsRunKey(record.day, record.source, record.runId);
+  const latestKey = diagnosticsLatestKey(record.day, record.source);
+
+  const options = {
+    httpMetadata: { contentType: "application/json" },
+    customMetadata: { runId: record.runId, outcome: record.outcome },
+  };
+
+  return Effect.gen(function* () {
+    yield* bucket.put(runKey, body, options);
+    yield* bucket.put(latestKey, body, options);
+  }).pipe(Effect.provide(RuntimeContext.phantom));
+}
+
+export function readRunDiagnostics(
+  bucket: HandoffBucket,
+  day: typeof IngestionDay.Type,
+  source: IngestionSource,
+  runId?: string,
+) {
+  const key =
+    runId !== undefined ? diagnosticsRunKey(day, source, runId) : diagnosticsLatestKey(day, source);
+
+  return Effect.gen(function* () {
+    const object = yield* bucket.get(key);
+
+    if (!object) return null;
+
+    return yield* object.text();
   }).pipe(Effect.provide(RuntimeContext.phantom));
 }

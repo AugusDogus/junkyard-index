@@ -2664,3 +2664,368 @@ test("a URG yard that lost over half its cars is refused even when the others ar
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 60_000);
+
+test("persists per-yard blocked reasons and rejection errors before clearing progress on SourceCensusConflict (inline and deferred pendingPublish)", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      yield* seedUrg;
+      const yesterday = Date.now() - 86_400_000;
+      yield* publishUrg(yesterday, { higgins: 1_100, chucks: 900 });
+
+      const now = Date.now();
+      const day = utcDay(now);
+      const readAt = new Date(now - 3_600_000).toISOString();
+
+      // 540 cars for higgins triggers SourceCensusConflict (< half of 1,100) while chucks & norbs are blocked.
+      const vehicles = Array.from({ length: 540 }, (_, i) =>
+        makeVehicle("urgiis", "higgins", i, readAt),
+      );
+
+      const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
+      const events: string[] = [];
+      const recordedDiagnostics: import("./run-diagnostics.ts").RunDiagnostics[] = [];
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        save: (cp) =>
+          Effect.sync(() => {
+            events.push("save");
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            events.push("clear");
+            checkpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      const clock = spyOn(Date, "now").mockReturnValue(now);
+
+      try {
+        // Trigger deferred pendingPublish (same path as >=20k vehicle runs like production urgiis)
+        // by setting deadlineMs = now so Pass 1 stages and saves pendingPublish + diagnostics.
+        const pass1 = yield* runSourceDailyIngestion({
+          source: "urgiis",
+          day,
+          runId: "urg-conflict-pass1",
+          deadlineMs: now,
+          progressStore,
+          runner: {
+            runChunk: () =>
+              Effect.succeed({
+                source: "urgiis",
+                status: "complete",
+                terminal: true,
+                cursor: {
+                  source: "urgiis",
+                  phase: "complete",
+                  completed: [
+                    { code: "higgins", accepted: 540 },
+                    { code: "chucks", blocked: "Chucks owner page returned HTTP 403" },
+                    { code: "norbs", blocked: "Norbs model page failed 3 attempts" },
+                  ],
+                },
+                pagesProcessed: 2,
+                raw: vehicles.length,
+                processed: vehicles.length,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles,
+                yards: [makeYard("urgiis", "higgins", "Higgins")],
+                observedVins: vehicles.map((v) => ({ vin: v.vin, locationCode: v.locationCode })),
+                errors: [],
+                warnings: ["Norbs failed model page 3 times before blocking"],
+              }),
+          },
+          onDiagnostics: (diag) =>
+            Effect.sync(() => {
+              events.push("diagnostics");
+              recordedDiagnostics.push(diag);
+            }),
+        });
+
+        expect(pass1.status).toBe("held");
+        expect(checkpoints.get(`${day}:urgiis`)?.pendingPublish).toBeDefined();
+        expect(checkpoints.get(`${day}:urgiis`)?.diagnostics?.yardIssues).toEqual([
+          {
+            code: "chucks",
+            disposition: "blocked",
+            reason: "Chucks owner page returned HTTP 403",
+          },
+          {
+            code: "norbs",
+            disposition: "blocked",
+            reason: "Norbs model page failed 3 attempts",
+          },
+        ]);
+
+        // Advance past checkpoint resume delay for Pass 2.
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET last_started_at = last_started_at - 60000,
+              last_completed_at = last_completed_at - 60000
+          WHERE source = 'urgiis' AND day = ${day}::date`;
+
+        const pass2 = yield* runSourceDailyIngestion({
+          source: "urgiis",
+          day,
+          runId: "urg-conflict-pass2",
+          progressStore,
+          runner: {
+            runChunk: () =>
+              Effect.die(new Error("Chunk runner must not run during pendingPublish")),
+          },
+          onDiagnostics: (diag) =>
+            Effect.sync(() => {
+              events.push("diagnostics");
+              recordedDiagnostics.push(diag);
+            }),
+        });
+
+        expect(pass2.status).toBe("rejected");
+        expect(checkpoints.has(`${day}:urgiis`)).toBe(false);
+        expect(events).toEqual(["save", "diagnostics", "clear"]);
+        expect(recordedDiagnostics).toHaveLength(1);
+        expect(recordedDiagnostics[0]).toMatchObject({
+          source: "urgiis",
+          day,
+          runId: "urg-conflict-pass2",
+          outcome: "rejected",
+          acceptedYards: ["higgins"],
+          preservedYards: ["chucks"],
+          yardIssues: [
+            {
+              code: "chucks",
+              disposition: "blocked",
+              reason: "Chucks owner page returned HTTP 403",
+            },
+            {
+              code: "norbs",
+              disposition: "blocked",
+              reason: "Norbs model page failed 3 attempts",
+            },
+          ],
+          warnings: ["Norbs failed model page 3 times before blocking"],
+        });
+        expect(recordedDiagnostics[0]?.error).toContain("SourceCensusConflict:");
+        expect(recordedDiagnostics[0]?.error).toContain(
+          "below its absolute or previous accepted count floor",
+        );
+      } finally {
+        clock.mockRestore();
+      }
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 60_000);
+
+test("persists blocked/preserved yard reasons on partial-yard accepted publish and ignores diagnostic write failures", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      yield* seedUrg;
+      const yesterday = Date.now() - 86_400_000;
+      yield* publishUrg(yesterday, { higgins: 1_100, chucks: 900 });
+
+      const now = Date.now();
+      const day = utcDay(now);
+      const readAt = new Date(now - 3_600_000).toISOString();
+
+      const vehicles = Array.from({ length: 600 }, (_, i) =>
+        makeVehicle("urgiis", "higgins", i, readAt),
+      );
+
+      const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
+      const events: string[] = [];
+      const recordedDiagnostics: import("./run-diagnostics.ts").RunDiagnostics[] = [];
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        save: (cp) =>
+          Effect.sync(() => {
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            events.push("clear");
+            checkpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      const clock = spyOn(Date, "now").mockReturnValue(now);
+
+      try {
+        const outcome = yield* runSourceDailyIngestion({
+          source: "urgiis",
+          day,
+          runId: "urg-partial-publish",
+          progressStore,
+          runner: {
+            runChunk: () =>
+              Effect.succeed({
+                source: "urgiis",
+                status: "complete",
+                terminal: true,
+                cursor: {
+                  source: "urgiis",
+                  phase: "complete",
+                  completed: [
+                    { code: "higgins", accepted: 600 },
+                    { code: "chucks", blocked: "Chucks closing badge drift 12 exceeded limit 5" },
+                  ],
+                },
+                pagesProcessed: 1,
+                raw: vehicles.length,
+                processed: vehicles.length,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles,
+                yards: [makeYard("urgiis", "higgins", "Higgins")],
+                observedVins: vehicles.map((v) => ({ vin: v.vin, locationCode: v.locationCode })),
+                errors: [],
+                warnings: ["Chucks preserved due to closing badge drift"],
+              }),
+          },
+          // Simulate a failing diagnostic sink; publication must still succeed cleanly.
+          onDiagnostics: (diag) =>
+            Effect.suspend(() => {
+              events.push("diagnostics");
+              recordedDiagnostics.push(diag);
+
+              return Effect.fail(new Error("Simulated R2 write outage"));
+            }),
+        });
+
+        expect(outcome).toMatchObject({ status: "published", accepted: 600, yards: 1 });
+        expect((yield* liveUrgCounts)["chucks"]).toBe(900);
+        expect(events).toEqual(["diagnostics", "clear"]);
+        expect(recordedDiagnostics).toHaveLength(1);
+        expect(recordedDiagnostics[0]).toMatchObject({
+          source: "urgiis",
+          day,
+          runId: "urg-partial-publish",
+          outcome: "published",
+          acceptedYards: ["higgins"],
+          preservedYards: ["chucks"],
+          yardIssues: [
+            {
+              code: "chucks",
+              disposition: "blocked",
+              reason: "Chucks closing badge drift 12 exceeded limit 5",
+            },
+          ],
+          warnings: ["Chucks preserved due to closing badge drift"],
+        });
+      } finally {
+        clock.mockRestore();
+      }
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 60_000);
+
+test("persists accumulated yard issues and chunk errors before clearing progress on fatal chunk failure", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const day = utcDay(Date.now());
+      const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
+      const events: string[] = [];
+      const recordedDiagnostics: import("./run-diagnostics.ts").RunDiagnostics[] = [];
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        save: (cp) =>
+          Effect.sync(() => {
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            events.push("clear");
+            checkpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      let calls = 0;
+
+      const outcome = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "aero-fatal-chunk",
+        progressStore,
+        runner: {
+          runChunk: () => {
+            calls += 1;
+
+            if (calls === 1) {
+              return Effect.succeed({
+                source: "aero",
+                status: "paused",
+                terminal: false,
+                cursor: { page: 2 },
+                pagesProcessed: 1,
+                raw: 10,
+                processed: 10,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: [],
+                yards: [],
+                observedVins: [],
+                errors: [],
+                warnings: ["Page 1 had 2 missing year badges"],
+                yardIssues: [
+                  {
+                    code: "chicago",
+                    disposition: "preserved",
+                    reason: "Partial page warning before failure",
+                  },
+                ],
+              });
+            }
+
+            return Effect.succeed({
+              source: "aero",
+              status: "failed",
+              terminal: false,
+              failureKind: "deterministic",
+              cursor: { page: 2 },
+              pagesProcessed: 0,
+              raw: 0,
+              processed: 0,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: [],
+              yards: [],
+              observedVins: [],
+              errors: ["Aero listing HTML structure changed on page 2"],
+            });
+          },
+        },
+        onDiagnostics: (diag) =>
+          Effect.sync(() => {
+            events.push("diagnostics");
+            recordedDiagnostics.push(diag);
+          }),
+      });
+
+      expect(outcome.status).toBe("rejected");
+      expect(events).toEqual(["diagnostics", "clear"]);
+      expect(recordedDiagnostics).toHaveLength(1);
+      expect(recordedDiagnostics[0]).toMatchObject({
+        source: "aero",
+        day,
+        runId: "aero-fatal-chunk",
+        outcome: "rejected",
+        error: "Aero listing HTML structure changed on page 2",
+        yardIssues: [
+          {
+            code: "chicago",
+            disposition: "preserved",
+            reason: "Partial page warning before failure",
+          },
+        ],
+        warnings: ["Page 1 had 2 missing year badges"],
+        errors: ["Aero listing HTML structure changed on page 2"],
+      });
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);

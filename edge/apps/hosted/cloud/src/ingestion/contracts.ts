@@ -38,6 +38,14 @@ export const ChunkRequest = Schema.Struct({
 
 export type ChunkRequest = typeof ChunkRequest.Type;
 
+export const ChunkYardIssue = Schema.Struct({
+  code: Schema.NonEmptyString,
+  disposition: Schema.Literals(["blocked", "preserved"]),
+  reason: Schema.NonEmptyString,
+});
+
+export type ChunkYardIssue = typeof ChunkYardIssue.Type;
+
 export const ChunkResponse = Schema.Struct({
   source: IngestionSource,
   status: Schema.Literals(["paused", "complete", "failed"]),
@@ -57,6 +65,8 @@ export const ChunkResponse = Schema.Struct({
     }),
   ),
   errors: Schema.Array(Schema.String),
+  warnings: Schema.optionalKey(Schema.Array(Schema.String)),
+  yardIssues: Schema.optionalKey(Schema.Array(ChunkYardIssue)),
   checkpointState: Schema.optionalKey(Schema.Unknown),
   restart: Schema.optionalKey(Schema.Boolean),
   failureKind: Schema.optionalKey(Schema.Literals(["deterministic", "transient"])),
