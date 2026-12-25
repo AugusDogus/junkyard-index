@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Submission } from "./submission.ts";
+import { BountySubmission } from "./submission.ts";
 
 const HOUR = 60 * 60 * 1000;
 
@@ -60,67 +60,67 @@ afterEach(() => {
 });
 
 test("a submission is taken once", async () => {
-  const held = Submission.hold(POST);
-  expect(await Submission.take(held)).toBe(true);
-  expect(await Submission.take(held)).toBe(false);
+  const held = BountySubmission.hold(POST);
+  expect(await BountySubmission.take(held)).toBe(true);
+  expect(await BountySubmission.take(held)).toBe(false);
 });
 
 test("two takers at once get it once", async () => {
-  const held = Submission.hold(POST);
-  const taken = await Promise.all([Submission.take(held), Submission.take(held)]);
+  const held = BountySubmission.hold(POST);
+  const taken = await Promise.all([BountySubmission.take(held), BountySubmission.take(held)]);
   expect(taken.filter(Boolean)).toHaveLength(1);
 });
 
 test("a page load finishes only what this tab left to sign in for", async () => {
-  expect(await Submission.takeReturning()).toBeNull();
+  expect(await BountySubmission.takeReturning()).toBeNull();
 
-  const held = Submission.hold(POST);
+  const held = BountySubmission.hold(POST);
   // Submitted, but the pop-up is still open: a reload sends nothing.
-  expect(await Submission.takeReturning()).toBeNull();
+  expect(await BountySubmission.takeReturning()).toBeNull();
 
-  Submission.leave(held);
+  BountySubmission.leave(held);
   const tab = globalThis.sessionStorage;
   useTab(new MemoryStorage());
-  expect(await Submission.takeReturning()).toBeNull();
+  expect(await BountySubmission.takeReturning()).toBeNull();
 
   useTab(tab);
-  expect(await Submission.takeReturning()).toEqual({ expired: false, submission: held });
-  expect(await Submission.takeReturning()).toBeNull();
+  expect(await BountySubmission.takeReturning()).toEqual({ expired: false, submission: held });
+  expect(await BountySubmission.takeReturning()).toBeNull();
 });
 
 test("cancelling forgets the submission", async () => {
-  const held = Submission.hold(POST);
-  Submission.leave(held);
-  Submission.discard(held);
-  expect(await Submission.takeReturning()).toBeNull();
-  expect(await Submission.take(held)).toBe(false);
+  const held = BountySubmission.hold(POST);
+  BountySubmission.leave(held);
+  BountySubmission.discard(held);
+  expect(await BountySubmission.takeReturning()).toBeNull();
+  expect(await BountySubmission.take(held)).toBe(false);
 });
 
 test("after an hour a submission only refills the form", async () => {
   const start = Date.now();
-  const held = Submission.hold(POST, start);
-  Submission.leave(held);
-  expect(await Submission.takeReturning(start + HOUR + 1)).toEqual({
+  const held = BountySubmission.hold(POST, start);
+  BountySubmission.leave(held);
+  expect(await BountySubmission.takeReturning(start + HOUR + 1)).toEqual({
     expired: true,
     submission: held,
   });
 
-  const late = Submission.hold(POST, start);
-  Submission.leave(late);
-  expect(await Submission.takeReturning(start + 8 * 24 * HOUR)).toBeNull();
+  const late = BountySubmission.hold(POST, start);
+  BountySubmission.leave(late);
+  expect(await BountySubmission.takeReturning(start + 8 * 24 * HOUR)).toBeNull();
 });
 
 test("submissions in two tabs do not replace each other", async () => {
-  const first = Submission.hold(POST);
-  const second = Submission.hold(POST);
+  const first = BountySubmission.hold(POST);
+  const second = BountySubmission.hold(POST);
   expect(second.id).not.toBe(first.id);
-  expect(await Submission.take(first)).toBe(true);
-  expect(await Submission.take(second)).toBe(true);
+  expect(await BountySubmission.take(first)).toBe(true);
+  expect(await BountySubmission.take(second)).toBe(true);
 });
 
 test("stored data that is not a submission is ignored", async () => {
-  const held = Submission.hold(POST);
-  Submission.leave(held);
+  const held = BountySubmission.hold(POST);
+  BountySubmission.leave(held);
 
   for (let index = 0; index < localStorage.length; index += 1) {
     const key = localStorage.key(index);
@@ -129,19 +129,19 @@ test("stored data that is not a submission is ignored", async () => {
       localStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), action: "accept_offer" }));
   }
 
-  expect(await Submission.takeReturning()).toBeNull();
+  expect(await BountySubmission.takeReturning()).toBeNull();
 });
 
 test("without storage the open page can still finish, once", async () => {
   Reflect.deleteProperty(globalThis, "localStorage");
-  const held = Submission.hold(POST);
-  expect(await Submission.take(held)).toBe(true);
-  expect(await Submission.take(held)).toBe(false);
+  const held = BountySubmission.hold(POST);
+  expect(await BountySubmission.take(held)).toBe(true);
+  expect(await BountySubmission.take(held)).toBe(false);
 });
 
 test("a stored action other than a post or a profile is never read", async () => {
-  const held = Submission.hold(POST);
-  Submission.leave(held);
+  const held = BountySubmission.hold(POST);
+  BountySubmission.leave(held);
   localStorage.setItem(
     `jyi:submission:${held.id}`,
     JSON.stringify({
@@ -149,13 +149,13 @@ test("a stored action other than a post or a profile is never read", async () =>
       form: { kind: "offer", bountyId: held.id, values: { offerDollars: "100" } },
     }),
   );
-  expect(await Submission.takeReturning()).toBeNull();
+  expect(await BountySubmission.takeReturning()).toBeNull();
 });
 
 test("a post becomes its command, with its id as the request id", () => {
-  const post = Submission.hold(POST);
+  const post = BountySubmission.hold(POST);
 
-  expect(Submission.command(post)).toMatchObject({
+  expect(BountySubmission.command(post)).toMatchObject({
     action: "create_bounty",
     requestId: post.id,
     yearMin: 2015,
@@ -168,14 +168,14 @@ test("a post becomes its command, with its id as the request id", () => {
 
 test("a form sent without an answer keeps its id until something changes", () => {
   const start = Date.now();
-  const first = Submission.hold(POST, start);
-  Submission.sending(first);
-  expect(Submission.hold(POST, start).id).toBe(first.id);
+  const first = BountySubmission.hold(POST, start);
+  BountySubmission.sending(first);
+  expect(BountySubmission.hold(POST, start).id).toBe(first.id);
 
   const changed = { ...POST, values: { ...POST.values, bountyDollars: "200" } };
-  expect(Submission.hold(changed, start).id).not.toBe(first.id);
-  expect(Submission.hold(POST, start + HOUR + 1).id).not.toBe(first.id);
+  expect(BountySubmission.hold(changed, start).id).not.toBe(first.id);
+  expect(BountySubmission.hold(POST, start + HOUR + 1).id).not.toBe(first.id);
 
-  Submission.answered();
-  expect(Submission.hold(POST, start).id).not.toBe(first.id);
+  BountySubmission.answered();
+  expect(BountySubmission.hold(POST, start).id).not.toBe(first.id);
 });

@@ -106,8 +106,11 @@ export function AuthDialog({
   return (
     <Dialog
       open
-      onOpenChange={(open) => {
-        if (!open && pending !== "email") onCancel();
+      onOpenChange={(open, { event }) => {
+        // The second click of a double click lands outside the pop-up the first one opened.
+        const doubleClick = event instanceof MouseEvent && event.detail > 1;
+
+        if (!open && !doubleClick && pending !== "email") onCancel();
       }}
     >
       <DialogContent

@@ -1,4 +1,4 @@
-import { SavedSearchCommand } from "@junkyard-index/search/saved-search";
+import { SavedSearchCommand, SaveSearchOnce } from "@junkyard-index/search/saved-search";
 import { ByteSize, Effect, Option, Result, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { ViewerService } from "../../infrastructure/account-worker.ts";
@@ -48,9 +48,9 @@ export const savedSearchResponse = Effect.fnUntraced(function* (
       { status: 400 },
     );
 
-  const command = Schema.decodeUnknownResult(SavedSearchCommand, { onExcessProperty: "error" })(
-    json.value,
-  );
+  const command = Schema.decodeUnknownResult(Schema.Union([SavedSearchCommand, SaveSearchOnce]), {
+    onExcessProperty: "error",
+  })(json.value);
 
   if (Result.isFailure(command))
     return yield* HttpServerResponse.json(

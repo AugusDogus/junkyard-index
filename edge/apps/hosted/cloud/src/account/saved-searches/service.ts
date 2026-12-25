@@ -1,6 +1,8 @@
 import {
   type NearbySavedSearchBounty,
   type SavedSearchCommand,
+  type SaveOnceResult,
+  type SaveSearchOnce,
   type SavedSearchState,
 } from "@junkyard-index/search/saved-search";
 import { Config, Effect, Option, Redacted, Schema } from "effect";
@@ -11,6 +13,7 @@ import { billingOverview } from "../../subscriptions/billing-service.ts";
 import {
   listSavedSearches,
   mutateSavedSearch,
+  saveSearchOnce,
   savedSearchDiscordReady,
   SavedSearchProblem,
 } from "./store.ts";
@@ -19,7 +22,7 @@ type Failure = { status: 401 | 403 | 404 | 409 | 412 | 503; message: string };
 
 export type SavedListResult = { state: SavedSearchState } | Failure;
 
-export type SavedWriteResult = { id: string } | Failure;
+export type SavedWriteResult = { id: string } | SaveOnceResult | Failure;
 
 const localFixture = Config.option(Config.Redacted("PARALLEL_SAVED_SEARCH_FIXTURE"));
 
@@ -132,7 +135,11 @@ export const readNearbyBounties = Effect.fnUntraced(function* (
 });
 
 export const writeSavedSearch = Effect.fnUntraced(
-  function* (cookie: string, secret: Redacted.Redacted<string>, command: SavedSearchCommand) {
+  function* (
+    cookie: string,
+    secret: Redacted.Redacted<string>,
+    command: SavedSearchCommand | SaveSearchOnce,
+  ) {
     const writable =
       (yield* productionWrites) || (yield* previewWrites) || Boolean(yield* fixtureNonce);
 
@@ -144,6 +151,9 @@ export const writeSavedSearch = Effect.fnUntraced(
     const userId = cookie ? yield* accountSession(cookie, secret) : null;
 
     if (!userId) return unauthorized;
+
+    if (command.action === "save_once")
+      return yield* saveSearchOnce(userId, yield* tierFor(userId), command, currentPublication);
 
     // Downgraded accounts may still delete searches and stop notifications, even when billing is unavailable.
     const needsTier =

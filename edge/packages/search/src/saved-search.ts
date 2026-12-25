@@ -127,6 +127,33 @@ export const SavedSearchCommand = Schema.Union([
 
 export type SavedSearchCommand = typeof SavedSearchCommand.Type;
 
+const requestId = Schema.String.check(Schema.isUUID(4));
+
+/**
+ * Saves a search that nobody looked at again before it was sent, so it cannot turn on alerts. The
+ * request id becomes the search's id: sending it twice saves it once.
+ */
+export const SaveSearchOnce = Schema.Struct({
+  action: Schema.Literal("save_once"),
+  requestId,
+  name,
+  query: draft.query,
+  filters: draft.filters,
+}).check(Schema.makeFilter(validText));
+
+export type SaveSearchOnce = typeof SaveSearchOnce.Type;
+
+const knownTier = Schema.Literals(["free", "lite", "full"]);
+
+export const SaveOnceResult = Schema.Union([
+  Schema.Struct({ outcome: Schema.Literal("saved"), id, name, tier: knownTier }),
+  Schema.Struct({ outcome: Schema.Literal("already_saved"), id, name, tier: knownTier }),
+  /** A free account's one search is another one. It was left alone. */
+  Schema.Struct({ outcome: Schema.Literal("limit") }),
+]);
+
+export type SaveOnceResult = typeof SaveOnceResult.Type;
+
 export const SavedSearchRow = Schema.Struct({
   id,
   name: Schema.String,

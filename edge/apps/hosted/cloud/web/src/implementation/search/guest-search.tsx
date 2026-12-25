@@ -2,13 +2,18 @@ import { useSavedSearches, type SavedSearchLoad } from "../saved-searches/client
 import { SavedDropdown } from "../saved-searches/rows.tsx";
 import { SavedEditor } from "../saved-searches/editor.tsx";
 import "../saved-searches/saved-searches.css";
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
-import { guestPageAtom, seedGuestPage, type InitialSearchPayload } from "./guest-page.ts";
+import {
+  forgetGuestPages,
+  guestPageAtom,
+  seedGuestPage,
+  type InitialSearchPayload,
+} from "./guest-page.ts";
 import { IntentDrafts } from "@junkyard-index/marketing/intent-drafts";
 import { SearchUrl, SearchUrlOrder } from "@junkyard-index/search/url";
 import { useLocation, useRouter } from "@tanstack/react-router";
-import { BookmarkPlus, Lock, Search, SlidersHorizontal, X } from "lucide-react";
+import { BookmarkPlus, LoaderCircle, Lock, Search, SlidersHorizontal, X } from "lucide-react";
 import {
   useEffect,
   useLayoutEffect,
@@ -41,7 +46,9 @@ import {
   writeLocation,
   type Preference,
 } from "./location.tsx";
+import { isPlainClick } from "./plain-click.ts";
 import { GuestResults } from "./results.tsx";
+import { useSaveAfterSignIn } from "./save-after-sign-in.tsx";
 import {
   buildPostSaveNotice,
   resolveFirstSavePrompt,
@@ -193,6 +200,7 @@ export function GuestSearch({
   if (matchingInitialPage) seedGuestPage(queryString, matchingInitialPage);
 
   const firstPage = useAtomValue(guestPageAtom(queryString));
+  const refreshFirstPage = useAtomRefresh(guestPageAtom(queryString));
 
   const viewer = AsyncResult.isSuccess(firstPage)
     ? firstPage.value.viewer
@@ -414,7 +422,8 @@ export function GuestSearch({
   function closeSave() {
     const next = new URLSearchParams(location.searchStr);
     next.delete("saveSearch");
-    void router.navigate({
+
+    return router.navigate({
       href: "/search" + (next.size ? "?" + next : "") + (location.hash ? "#" + location.hash : ""),
       replace: true,
       resetScroll: false,
@@ -451,7 +460,8 @@ export function GuestSearch({
   saveParams.set("saveSearch", "1");
   const callback = encodeURIComponent("/search?" + saveParams.toString());
 
-  const accountSave = viewer && viewer !== "guest" ? "/search?" + saveParams.toString() : null;
+  const saveHref = "/search?" + saveParams.toString();
+  const accountSave = viewer && viewer !== "guest" ? saveHref : null;
 
   const signup = "/auth/sign-up?returnTo=" + encodeURIComponent(liveSearchHref);
   const yardTypes = search.yardTypes ?? ["self_service"];
@@ -478,6 +488,23 @@ export function GuestSearch({
       .filter(Boolean)
       .join(", ") || "All vehicles";
 
+  const guestSave = useSaveAfterSignIn({
+    search: effectiveSearch,
+    origin,
+    signedIn,
+    // Better Auth accepts no bare asterisk, which VIN patterns have.
+    windowHref: saveHref.replaceAll("*", "%2A"),
+    refresh: async () => {
+      forgetGuestPages();
+      await router.invalidate();
+      refreshFirstPage();
+    },
+    refreshSaved: saved.refresh,
+    openWindow: () => router.navigate({ href: saveHref, resetScroll: false }),
+    closeWindow: closeSave,
+    openLimit: () => openUpgrade({ kind: "save_search", criteriaSummary }),
+  });
+
   const firstSavePrompt = resolveFirstSavePrompt({
     viewer,
     savedCount: model ? model.searches.length : null,
@@ -485,7 +512,7 @@ export function GuestSearch({
     activeFilterCount,
     dismissed: firstSaveDismissed,
     hasSubscriptionNotice: subscriptionNotice,
-    hasSavedReceipt: savedReceipt !== null,
+    hasSavedReceipt: savedReceipt !== null || guestSave.noticeShown,
     saveDialogOpen: params.get("saveSearch") === "1",
     isThinOrZeroResults: AsyncResult.isSuccess(firstPage) && firstPage.value.nbHits <= 5,
   });
@@ -508,6 +535,7 @@ export function GuestSearch({
     !paid &&
     !(model.tier === "free" && model.searches.length === 0) &&
     !confirmingPlan &&
+    !guestSave.returning &&
     params.get("saveSearch") === "1",
   );
 
@@ -525,7 +553,7 @@ export function GuestSearch({
 
     if (advancedOpen && !paid && !confirmingPlan) setAdvancedOpen(false);
 
-    if (saveSearchLocked) closeSave();
+    if (saveSearchLocked) void closeSave();
   }
 
   const lockedFilters =
@@ -556,23 +584,25 @@ export function GuestSearch({
     event: MouseEvent<HTMLAnchorElement>,
     source: "search_toolbar" | "checkout_return" | "inline_prompt",
   ) {
-    if (
-      !accountSave ||
-      event.defaultPrevented ||
-      event.button !== 0 ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.shiftKey ||
-      event.altKey
-    ) {
-      return;
-    }
+    if (!accountSave || !isPlainClick(event)) return;
 
     event.preventDefault();
     setSaveDialogSource(source);
     setSavedReceipt(null);
+    guestSave.dismiss();
     void router.navigate({ href: accountSave, resetScroll: false });
   }
+
+  const saveIcon = guestSave.saving ? (
+    <>
+      <LoaderCircle className="animate-spin" aria-hidden="true" />
+      <span className="guest-sr" role="status">
+        Saving this search
+      </span>
+    </>
+  ) : (
+    <BookmarkPlus aria-hidden="true" />
+  );
 
   return (
     <main className="guest-search shell min-h-svh">
@@ -687,16 +717,20 @@ export function GuestSearch({
                 aria-label="Save search"
                 onClick={(event) => openSaveDialog(event, "search_toolbar")}
               >
-                <BookmarkPlus aria-hidden="true" />
+                {saveIcon}
                 Save<span className="guest-actions-label"> search</span>
               </a>
             ) : (
               <button
                 type="button"
                 aria-label="Save search"
-                onClick={() => openUpgrade({ kind: "save_search", criteriaSummary })}
+                onClick={() =>
+                  viewer === "guest"
+                    ? guestSave.start()
+                    : openUpgrade({ kind: "save_search", criteriaSummary })
+                }
               >
-                <BookmarkPlus aria-hidden="true" />
+                {saveIcon}
                 Save<span className="guest-actions-label"> search</span>
               </button>
             )}
@@ -750,6 +784,8 @@ export function GuestSearch({
           </div>
         </div>
       )}
+      {guestSave.notice}
+      {guestSave.dialog}
       {postSaveNotice && (
         <aside
           role="status"
@@ -813,6 +849,7 @@ export function GuestSearch({
         </aside>
       )}
       {model &&
+        !guestSave.returning &&
         (paid || (model.tier === "free" && model.searches.length === 0)) &&
         params.get("saveSearch") === "1" && (
           <SavedEditor
@@ -825,7 +862,7 @@ export function GuestSearch({
             }}
             model={model}
             client={saved}
-            close={closeSave}
+            close={() => void closeSave()}
             onCreated={(receipt) => setSavedReceipt(receipt)}
             source={saveDialogSource}
           />
@@ -880,6 +917,10 @@ export function GuestSearch({
             ? activeUpgrade.returnTo
             : liveSearchHref
         }
+        onSaveFree={() => {
+          closeUpgrade();
+          guestSave.start();
+        }}
         onClose={closeUpgrade}
       />
       {locationOpen && (
@@ -971,6 +1012,16 @@ export function GuestSearch({
           makeHint={search.facets?.makes?.length === 1 ? (search.facets.makes[0] ?? null) : null}
           signup={signup}
           save={accountSave ?? "/auth/sign-up?returnTo=" + callback}
+          onSave={
+            viewer === "guest"
+              ? (event) => {
+                  if (!isPlainClick(event)) return;
+
+                  event.preventDefault();
+                  guestSave.start();
+                }
+              : undefined
+          }
           onUpgrade={openUpgrade}
           allYards={yardTypes.length === 0}
           includeFullService={() =>

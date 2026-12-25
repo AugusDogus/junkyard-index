@@ -3,6 +3,8 @@ import {
   SavedSearchFilters,
   savedSearchCriteriaKey,
   type SavedSearchRow,
+  type SaveOnceResult,
+  type SaveSearchOnce,
 } from "@junkyard-index/search/saved-search";
 import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
@@ -86,6 +88,12 @@ const ownedRow = Effect.fnUntraced(function* (
   return row;
 });
 
+const unconfirmedPlan = () =>
+  new SavedSearchProblem({
+    status: 503,
+    message: "Subscription status could not be verified. No changes were made. Please try again.",
+  });
+
 const planAccess = Effect.fnUntraced(function* (
   tier: Tier,
   userId: string,
@@ -101,11 +109,7 @@ const planAccess = Effect.fnUntraced(function* (
       ? command.enabled && command.channel === "email"
       : "emailAlertsEnabled" in command && command.emailAlertsEnabled;
 
-  if (tier === "unconfirmed")
-    return yield* new SavedSearchProblem({
-      status: 503,
-      message: "Subscription status could not be verified. No changes were made. Please try again.",
-    });
+  if (tier === "unconfirmed") return yield* unconfirmedPlan();
 
   if ((enableEmail || enableDiscord) && tier !== "full")
     return yield* new SavedSearchProblem({
@@ -135,13 +139,17 @@ const publicationSequence = (publication: Publication) =>
     ),
   );
 
+/** Makes an account's saves wait for each other, so each one sees the searches before it. */
+const lockSaves = (sql: SqlClient.SqlClient, userId: string) =>
+  sql`SELECT id FROM auth."user" WHERE id=${userId} FOR UPDATE`;
+
 const create = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
   userId: string,
-  draft: Create,
+  draft: Omit<Create, "action">,
   publication: Publication,
+  id: string = crypto.randomUUID(),
 ) {
-  const id = crypto.randomUUID();
   const start = yield* publicationSequence(publication);
   const email = draft.emailAlertsEnabled ?? false;
   const discord = draft.discordAlertsEnabled ?? false;
@@ -256,8 +264,7 @@ export const mutateSavedSearch = Effect.fnUntraced(function* (
       yield* planAccess(tier, userId, command);
 
       if (tier === "free" && (command.action === "create" || command.action === "copy")) {
-        // Lock the owning user row so concurrent saves serialize before checking the 1-search cap.
-        yield* sql`SELECT id FROM auth."user" WHERE id=${userId} FOR UPDATE`;
+        yield* lockSaves(sql, userId);
 
         const [countRow] = yield* Schema.decodeUnknownEffect(
           Schema.Array(Schema.Struct({ count: Schema.NumberFromString })),
@@ -288,7 +295,7 @@ export const mutateSavedSearch = Effect.fnUntraced(function* (
         return yield* create(
           sql,
           userId,
-          { action: "create", name: command.name, query: old.query, filters: filters.value },
+          { name: command.name, query: old.query, filters: filters.value },
           publication,
         );
       }
@@ -302,6 +309,62 @@ export const mutateSavedSearch = Effect.fnUntraced(function* (
         command,
         publication,
       );
+    }),
+  );
+});
+
+/** For a save that finishes by itself after signing in: at most one copy, and never a replacement. */
+export const saveSearchOnce = Effect.fnUntraced(function* (
+  userId: string,
+  tier: Tier,
+  command: SaveSearchOnce,
+  publication: Publication,
+) {
+  const sql = yield* SqlClient.SqlClient;
+
+  if (tier === "unconfirmed") return yield* unconfirmedPlan();
+
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      yield* lockSaves(sql, userId);
+
+      const rows = yield* listSavedSearches(userId);
+      const { requestId: id, name } = command;
+      const saved = { outcome: "saved", id, name, tier } satisfies SaveOnceResult;
+
+      if (rows.some((row) => row.id === id)) return saved;
+
+      const key = savedSearchCriteriaKey(command.query, command.filters);
+      const same = rows.find((row) => savedSearchCriteriaKey(row.query, row.filters) === key);
+
+      if (same)
+        return {
+          outcome: "already_saved",
+          id: same.id,
+          name: same.name,
+          tier,
+        } satisfies SaveOnceResult;
+
+      if (tier === "free" && rows.length >= FREE_SAVED_SEARCH_LIMIT)
+        return { outcome: "limit" } satisfies SaveOnceResult;
+
+      const taken = yield* sql`SELECT 1 FROM alerts.saved_search WHERE id=${id}`;
+
+      if (taken.length > 0)
+        return yield* new SavedSearchProblem({
+          status: 409,
+          message: "This search could not be saved. Nothing was changed. Save it again.",
+        });
+
+      yield* create(
+        sql,
+        userId,
+        { name: command.name, query: command.query, filters: command.filters },
+        publication,
+        id,
+      );
+
+      return saved;
     }),
   );
 });

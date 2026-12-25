@@ -1,4 +1,5 @@
 import type { BuyerPage } from "./guest-page.ts";
+import type { SaveOutcome } from "./save-search.ts";
 
 type SavedSearchPromptTier = "free" | "lite" | "full";
 
@@ -132,4 +133,58 @@ export function buildPostSaveNotice(receipt: SavedSearchReceipt): PostSaveNotice
     editHref: "/settings/searches",
     editLabel: "Manage saved searches",
   };
+}
+
+export interface SaveOutcomeNotice {
+  readonly heading: string;
+  readonly description: string;
+  /** Without a link, trying again is what helps. */
+  readonly link: { readonly href: string; readonly label: string } | null;
+}
+
+/** What to tell someone whose search saved itself after they signed in. */
+export function buildSaveOutcomeNotice(outcome: SaveOutcome): SaveOutcomeNotice {
+  switch (outcome.outcome) {
+    case "saved": {
+      const edit = `/saved-searches/${outcome.id}/edit`;
+      const where = "Find it under Saved above, where you can also rename it.";
+
+      return outcome.tier === "full"
+        ? {
+            heading: `Saved "${outcome.name}"`,
+            description: `${where} Alerts are off until you turn them on.`,
+            link: { href: `${edit}?focus=alerts`, label: "Turn on alerts" },
+          }
+        : {
+            heading: `Saved "${outcome.name}"`,
+            description: `${where} Email and Discord alerts come with Full.`,
+            link: { href: edit, label: "Rename" },
+          };
+    }
+
+    case "already_saved":
+      return {
+        heading: `You already saved this search as "${outcome.name}"`,
+        description: "Nothing was added. Find it under Saved above.",
+        link: { href: `/saved-searches/${outcome.id}/edit`, label: "Edit" },
+      };
+    case "limit":
+      return {
+        heading: "This search was not saved",
+        description: "Free accounts include 1 saved search, and yours is in use. It is unchanged.",
+        link: { href: "/settings/searches", label: "Manage saved searches" },
+      };
+    case "failed":
+      return outcome.status === 0
+        ? {
+            heading: "We could not confirm that this search was saved",
+            description: "No answer came back. Trying again will not save it twice.",
+            link: null,
+          }
+        : {
+            heading: "This search was not saved",
+            description: outcome.status === 401 ? "You are not signed in." : outcome.message,
+            link: null,
+          };
+  }
 }

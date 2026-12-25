@@ -1,5 +1,5 @@
 import { Bell, CloudOff, ExternalLink, SearchX } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type MouseEvent } from "react";
 import { Experiments } from "@junkyard-index/marketing/experiments";
 import { PartsAffiliate } from "@junkyard-index/marketing/parts-affiliate";
 import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
@@ -63,6 +63,7 @@ export function InlineAlertBanner({
   signedIn,
   isFull,
   save,
+  onSave,
   onUpgrade,
   onAction,
 }: {
@@ -73,6 +74,7 @@ export function InlineAlertBanner({
   readonly signedIn: boolean;
   readonly isFull: boolean;
   readonly save: string;
+  readonly onSave?: SaveClick | undefined;
   readonly onUpgrade?: ((trigger: UpgradeTrigger) => void) | undefined;
   readonly onAction: (action: "start_trial" | "save_search") => void;
 }) {
@@ -110,7 +112,13 @@ export function InlineAlertBanner({
           </a>
         ) : (
           <>
-            <a href={save} onClick={() => onAction("save_search")}>
+            <a
+              href={save}
+              onClick={(event) => {
+                onAction("save_search");
+                onSave?.(event);
+              }}
+            >
               Save this search
             </a>
             {onUpgrade ? (
@@ -213,6 +221,8 @@ export function resolveDisplayedSearchPage(
   return { nextPrevious, resolved, updating };
 }
 
+type SaveClick = (event: MouseEvent<HTMLAnchorElement>) => void;
+
 export function GuestResults({
   queryString,
   initialPage,
@@ -226,6 +236,7 @@ export function GuestResults({
   clear,
   signup,
   save,
+  onSave,
   onUpgrade,
 }: {
   queryString: string;
@@ -240,6 +251,8 @@ export function GuestResults({
   clear(): void;
   signup: string;
   save: string;
+  /** Saves in place for a guest. Without it the link opens the save window. */
+  onSave?: SaveClick | undefined;
   onUpgrade?: (trigger: UpgradeTrigger) => void;
 }) {
   const atom = guestPageAtom(queryString);
@@ -513,7 +526,13 @@ export function GuestResults({
                 </a>
               ) : (
                 <>
-                  <a href={save} onClick={() => trackAlertClick("search_zero", "save_search")}>
+                  <a
+                    href={save}
+                    onClick={(event) => {
+                      trackAlertClick("search_zero", "save_search");
+                      onSave?.(event);
+                    }}
+                  >
                     Save this search
                   </a>
                   {onUpgrade ? (
@@ -581,7 +600,13 @@ export function GuestResults({
             )}
           </div>
           <p className="guest-empty-links">
-            <a href={save} onClick={() => trackAlertClick("search_zero", "save_search")}>
+            <a
+              href={save}
+              onClick={(event) => {
+                trackAlertClick("search_zero", "save_search");
+                onSave?.(event);
+              }}
+            >
               Save this search
             </a>
             {onUpgrade && !isFull ? (
@@ -671,6 +696,7 @@ export function GuestResults({
               signedIn={signedIn}
               isFull={isFull}
               save={save}
+              onSave={onSave}
               onUpgrade={onUpgrade}
               onAction={(action) => trackAlertClick("search_thin", action)}
             />
@@ -694,6 +720,7 @@ export function GuestResults({
             signedIn={signedIn}
             isFull={isFull}
             save={save}
+            onSave={onSave}
             onUpgrade={onUpgrade}
             onAction={(action) => trackAlertClick("search_thin", action)}
           />
