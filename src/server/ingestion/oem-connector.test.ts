@@ -303,8 +303,7 @@ describe("OEM resumable native traversal", () => {
     }
   });
   test("model page foreign supplier evidence cannot be hidden by unchanged VINs", async () => {
-    let requests = 0,
-      batches = 0;
+    let batches = 0;
     const exit = await Effect.runPromiseExit(
       streamOemInventory({
         ...options(() => {
@@ -313,7 +312,6 @@ describe("OEM resumable native traversal", () => {
         maxPages: 8,
         readPage: (url) =>
           Effect.sync(() => {
-            requests++;
             const raw = responses.get(url);
             if (!raw) throw new Error("Unexpected fixture URL");
             return url === oemF150.url
@@ -326,7 +324,6 @@ describe("OEM resumable native traversal", () => {
     expect(batches).toBe(0);
   });
   test("arrival and model photo disagreement becomes null without rejecting valid identities", async () => {
-    let requests = 0;
     const images: (string | null)[] = [];
     const opts = options(() => undefined);
     const result = await Effect.runPromise(
@@ -335,7 +332,6 @@ describe("OEM resumable native traversal", () => {
         maxPages: 8,
         readPage: (url) =>
           Effect.sync(() => {
-            requests++;
             const raw = responses.get(url);
             if (!raw) throw new Error("Unexpected fixture URL");
             return url === oemF150.url

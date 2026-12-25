@@ -32,7 +32,6 @@ const fixtureSchema = z.object({
       phase: z.string().optional(),
     }),
   ),
-  failure: z.object({ requests: z.number(), error: z.string() }),
   ford: z.object({ raw: z.string() }),
   census: z.object({ raw: z.string() }),
 });
@@ -64,7 +63,6 @@ for (const spec of [
     accepted: 843,
     rejected: 45,
     queries: 265,
-    error: "recencyAnchor",
   },
   {
     city: "reno",
@@ -74,7 +72,6 @@ for (const spec of [
     accepted: 545,
     rejected: 6,
     queries: 211,
-    error: "duplicate native stock",
   },
 ] as const) {
   test(`Pickers ${spec.city} completes its full captured census through the production collector`, async () => {
