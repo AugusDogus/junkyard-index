@@ -55,6 +55,7 @@ const providerWebsites = new Map<string, string>([
   ["ewepullet", "https://ewepullet.com/"],
   ["luckyselfserve", "https://luckyselfserve.com/"],
   ["lomoca", "https://www.lomoca.com/"],
+  ["jacksused", "https://www.jacksusedautoparts.com/"],
   ["indianriver", "https://indianriverautosalvage.com/"],
   ["scotts", "https://hondapartsused.com/"],
   ["oem", "https://oemautorecyclers.com/"],

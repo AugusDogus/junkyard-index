@@ -79,6 +79,7 @@ import { seedJandjCensusBaseline } from "./migrations/jandj-census-baseline.ts";
 import { seedEwepulletCensusBaseline } from "./migrations/ewepullet-census-baseline.ts";
 import { seedLuckyselfserveCensusBaseline } from "./migrations/luckyselfserve-census-baseline.ts";
 import { seedLomocaCensusBaseline } from "./migrations/lomoca-census-baseline.ts";
+import { seedJacksusedCensusBaseline } from "./migrations/jacksused-census-baseline.ts";
 import { createDemandIntake } from "./migrations/demand-intake.ts";
 import { addVehicleSpecFilters } from "./migrations/search-vehicle-specs.ts";
 import { createBountyBoard } from "./migrations/bounty-board.ts";
@@ -157,6 +158,7 @@ const migrate = PgMigrator.run({
     "67_default_count_yard_points": verifyDefaultCountFromYardPoints,
     "68_live_model_count": createLiveModelCount,
     "69_vehicle_match": createVehicleMatch,
+    "70_jacksused_census_baseline": seedJacksusedCensusBaseline,
   }),
 });
 

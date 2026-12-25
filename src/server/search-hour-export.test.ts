@@ -151,7 +151,7 @@ test("preserves original clocks, absent bucket evidence and fixed read counts on
     bytes = await first.text();
   expect(first.status).toBe(200);
   expect(createHash("sha256").update(bytes).digest("hex")).toBe(
-    "628f9c45209cd41a52c98b79859f4ef4af26718a55497b57e38087a933b9ea3d",
+    "fd99ef0abd7492b8fba63ca6f708ea31971dc52e515b4024798ad9e217b564e6",
   );
   expect(first.headers.get("cache-control")).toBe("private, no-store");
   expect(JSON.parse(bytes)).toMatchObject({

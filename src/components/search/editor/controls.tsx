@@ -101,6 +101,7 @@ const SOURCES = [
   ["ewepullet", "Nordstrom's Ewe Pullet"],
   ["luckyselfserve", "Lucky's Self Serve"],
   ["lomoca", "Lomoca Heavy Truck Parts"],
+  ["jacksused", "Jack's Used Auto Parts"],
   ["pyp", "Pick Your Part"],
   ["pullapart", "Pull-A-Part"],
   ["upullitne", "U Pull-It (NE/IA)"],
