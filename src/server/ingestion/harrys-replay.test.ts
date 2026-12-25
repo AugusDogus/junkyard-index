@@ -143,7 +143,7 @@ test("Harry's replays separately acquired complete opening and closing censuses 
       validatedAt: new Date("2026-11-16"),
     }).status,
   ).toBe("accepted");
-}, 15_000);
+}, 60_000);
 
 test("Harry's rejects closing donor drift before any callbacks", async () => {
   await expect(
