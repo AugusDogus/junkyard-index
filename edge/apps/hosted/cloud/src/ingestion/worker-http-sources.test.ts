@@ -52,6 +52,9 @@ describe("worker-http-sources", () => {
       "pickers",
       "pipes",
       "uwrench",
+      "heavytruckparts",
+      "cstruck",
+      "dutchers",
     ] as const) {
       expect(isWorkerHttpSource(source)).toBe(false);
     }
@@ -59,7 +62,7 @@ describe("worker-http-sources", () => {
     const workerCount = activeIngestionSources.filter(isWorkerHttpSource).length;
     const containerCount = activeIngestionSources.filter((s) => !isWorkerHttpSource(s)).length;
 
-    expect(workerCount).toBeGreaterThanOrEqual(63);
-    expect(containerCount).toBeLessThanOrEqual(29);
+    expect(workerCount).toBeGreaterThanOrEqual(60);
+    expect(containerCount).toBeLessThanOrEqual(32);
   });
 });

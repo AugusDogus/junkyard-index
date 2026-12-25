@@ -6,8 +6,10 @@ import { Effect } from "effect";
 import type { Yard } from "~/lib/yard";
 import type { ProviderRequestGate } from "./provider-http-client";
 import {
+  createHeavyTruckPartsProxySession,
   fetchHeavyTruckPartsPage,
   HTP_TEXT_DECODING,
+  type HeavyTruckPartsFetchOptions,
 } from "./heavytruckparts-client";
 import {
   HeavytruckpartsCursor,
@@ -54,7 +56,11 @@ const attempt = <A>(operation: string, run: () => A) =>
   });
 const HTP_RUN_LIFETIME_MS = 3 * 3_600_000;
 const pass: ProviderRequestGate = (request) => request;
-export function fetchHtpPage(url: string, gate: ProviderRequestGate = pass) {
+export function fetchHtpPage(
+  url: string,
+  gate: ProviderRequestGate = pass,
+  options?: HeavyTruckPartsFetchOptions,
+) {
   const supplier = HTP_SUPPLIERS.find((s) => htpFamilyTarget(url, s));
   if (!supplier)
     return Effect.fail(
@@ -69,6 +75,7 @@ export function fetchHtpPage(url: string, gate: ProviderRequestGate = pass) {
     "HTP",
     HTP_TEXT_DECODING,
     supplier.yard.code,
+    options,
   ).pipe(
     ProviderChunkClock.wrapFailure(
       (cause) => new HeavytruckpartsProviderError(url, cause),
@@ -179,6 +186,10 @@ export function streamHeavytruckpartsInventory<E, R>(
       return value;
     });
     let pagesProcessed = 0;
+    const proxySession = createHeavyTruckPartsProxySession();
+    const readPage =
+      options.readPage ??
+      ((url: string) => fetchHtpPage(url, gate, { proxySession }));
     const started = Date.now();
     while (
       cursor.phase !== "ready" &&
@@ -200,9 +211,7 @@ export function streamHeavytruckpartsInventory<E, R>(
       const url = yield* attempt("next native control", () =>
         HeavytruckpartsCursor.nextUrl(current),
       );
-      const raw = yield* (
-        options.readPage ?? ((url) => fetchHtpPage(url, gate))
-      )(url);
+      const raw = yield* readPage(url);
       cursor = yield* attempt("native census " + url, () =>
         htpAdvance(current, raw),
       );

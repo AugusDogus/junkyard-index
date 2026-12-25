@@ -5,6 +5,7 @@ import {
   dutchersValidated,
   fetchDutchersPage,
 } from "./dutchers-client";
+import { createHeavyTruckPartsProxySession } from "./heavytruckparts-client";
 import { DutchersCursor, dutchersPageControl } from "./dutchers-cursor";
 import { DUTCHERS_SOURCE, parseDutchersPage } from "./dutchers-parser";
 import { parseDutchersScope, parseDutchersStore } from "./dutchers-scope";
@@ -46,8 +47,10 @@ export function streamDutchersInventoryWithRequestGate<E, R>(
       DutchersCursor.parse(options.startCursor ?? DutchersCursor.initial()),
     );
     let pagesProcessed = 0;
+    const proxySession = createHeavyTruckPartsProxySession();
     const readPage =
-      options.readPage ?? ((url: string) => fetchDutchersPage(url, gate));
+      options.readPage ??
+      ((url: string) => fetchDutchersPage(url, gate, { proxySession }));
     const empty = {
       recordsProcessed: 0,
       recordsExcluded: 0,

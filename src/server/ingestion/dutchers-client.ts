@@ -1,6 +1,9 @@
 import { ingestionValidation } from "./ingestion-validation";
 import { Data, Effect } from "effect";
-import { fetchHeavyTruckPartsPage } from "./heavytruckparts-client";
+import {
+  fetchHeavyTruckPartsPage,
+  type HeavyTruckPartsFetchOptions,
+} from "./heavytruckparts-client";
 import { type ProviderRequestGate } from "./provider-http-client";
 import { htpFamilyTarget } from "./heavytruckparts-yard-metadata";
 import { DUTCHERS_SCOPE, DUTCHERS_STORE_REF } from "./dutchers-yard-metadata";
@@ -20,7 +23,11 @@ export const dutchersValidated = <A>(operation: string, run: () => A) =>
     try: run,
     catch: (cause) => new DutchersProviderError({ operation, cause }),
   });
-export function fetchDutchersPage(url: string, gate: ProviderRequestGate) {
+export function fetchDutchersPage(
+  url: string,
+  gate: ProviderRequestGate,
+  options?: HeavyTruckPartsFetchOptions,
+) {
   if (url !== DUTCHERS_SCOPE && !htpFamilyTarget(url, DUTCHERS_STORE_REF))
     return Effect.fail(
       new DutchersProviderError({
@@ -28,7 +35,14 @@ export function fetchDutchersPage(url: string, gate: ProviderRequestGate) {
         cause: "URL is outside the exact Dutcher owner/store controls",
       }),
     );
-  return fetchHeavyTruckPartsPage(url, gate, "Dutcher", "utf-8-fatal").pipe(
+  return fetchHeavyTruckPartsPage(
+    url,
+    gate,
+    "Dutcher",
+    "utf-8-fatal",
+    undefined,
+    options,
+  ).pipe(
     ProviderChunkClock.wrapFailure(
       (cause) => new DutchersProviderError({ operation: url, cause }),
     ),

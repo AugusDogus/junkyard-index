@@ -1,6 +1,9 @@
 import { ingestionValidation } from "./ingestion-validation";
 import { Effect } from "effect";
-import { fetchHeavyTruckPartsPage } from "./heavytruckparts-client";
+import {
+  fetchHeavyTruckPartsPage,
+  type HeavyTruckPartsFetchOptions,
+} from "./heavytruckparts-client";
 import type { ProviderRequestGate } from "./provider-http-client";
 import { htpFamilyTarget } from "./heavytruckparts-yard-metadata";
 import { CSTRUCK_STORE_REF } from "./cstruck-yard-metadata";
@@ -27,6 +30,7 @@ const pass: ProviderRequestGate = (request) => request;
 export function fetchCstruckPage(
   url: string,
   gate: ProviderRequestGate = pass,
+  options?: HeavyTruckPartsFetchOptions,
 ) {
   const allowed = htpFamilyTarget(url, CSTRUCK_STORE_REF);
   if (!allowed)
@@ -36,7 +40,14 @@ export function fetchCstruckPage(
         "URL is outside the exact C&S supplier/store listing and year slice controls",
       ),
     );
-  return fetchHeavyTruckPartsPage(url, gate, "C&S", "utf-8-fatal").pipe(
+  return fetchHeavyTruckPartsPage(
+    url,
+    gate,
+    "C&S",
+    "utf-8-fatal",
+    undefined,
+    options,
+  ).pipe(
     ProviderChunkClock.wrapFailure(
       (cause) => new CstruckProviderError(url, cause),
     ),

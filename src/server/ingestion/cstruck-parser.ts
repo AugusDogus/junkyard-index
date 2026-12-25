@@ -3,6 +3,7 @@ import { heavyTruckPartsParser } from "./heavytruckparts-parser";
 import {
   heavyTruckPartsAnchors,
   heavyTruckPartsDocument,
+  heavyTruckPartsHtmlDiagnostics,
   heavyTruckPartsText,
 } from "./heavytruckparts-html";
 import {
@@ -41,7 +42,9 @@ export function parseCstruckStore(raw: string): number {
       "Pukwana, SD 57370 USA",
     ].every((s) => text.includes(s))
   )
-    throw new Error("C&S store owner, published address or phone changed");
+    throw new Error(
+      `C&S store owner, published address or phone changed (${heavyTruckPartsHtmlDiagnostics(html)})`,
+    );
   const links = heavyTruckPartsAnchors(html).filter(
     (a) => a.href === CSTRUCK_CATALOG,
   );

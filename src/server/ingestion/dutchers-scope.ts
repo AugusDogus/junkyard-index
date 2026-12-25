@@ -4,6 +4,7 @@ import {
   dutchersAnchors,
   dutchersDocument,
   dutchersHash,
+  dutchersHtmlDiagnostics,
   dutchersText,
 } from "./dutchers-html";
 import {
@@ -85,7 +86,7 @@ export function parseDutchersStore(raw: string): number {
     ].every((s) => text.includes(s))
   )
     throw new Error(
-      "Dutcher HTP physical owner, address or heavy division changed",
+      `Dutcher HTP physical owner, address or heavy division changed (${dutchersHtmlDiagnostics(html)})`,
     );
   const links = dutchersAnchors(html).filter(
     (a) =>

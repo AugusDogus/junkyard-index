@@ -7,6 +7,7 @@ import {
   cstruckValidated,
   fetchCstruckPage,
 } from "./cstruck-client";
+import { createHeavyTruckPartsProxySession } from "./heavytruckparts-client";
 import {
   CstruckCursor,
   cstruckAdvance,
@@ -59,7 +60,10 @@ export function streamCstruckInventory<E, R>(
         options.previousAcceptedCount,
       ),
     );
-    const read = options.readPage ?? ((url) => fetchCstruckPage(url, gate));
+    const proxySession = createHeavyTruckPartsProxySession();
+    const read =
+      options.readPage ??
+      ((url) => fetchCstruckPage(url, gate, { proxySession }));
     let pagesProcessed = 0;
     const started = Date.now();
     while (cursor.phase !== "complete") {

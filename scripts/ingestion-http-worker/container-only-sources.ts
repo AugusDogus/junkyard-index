@@ -39,4 +39,7 @@ export const CONTAINER_ONLY_SOURCES: ReadonlySet<IngestionSource> = new Set<Inge
   "pickers",
   "pipes",
   "uwrench",
+  "heavytruckparts",
+  "cstruck",
+  "dutchers",
 ]);
