@@ -67,7 +67,6 @@ interface UploadedDraftPhoto {
   readonly sha256: string;
   readonly url: string;
   readonly contentType: "image/jpeg" | "image/png" | "image/webp";
-  readonly originalBytes: number;
   readonly compressedBytes: number;
   readonly width: number;
   readonly height: number;
@@ -444,7 +443,6 @@ export function YardOsLive() {
             sha256: parsed.value.sha256,
             url: parsed.value.url,
             contentType: parsed.value.contentType,
-            originalBytes: compressed.preview.originalBytes,
             compressedBytes: parsed.value.bytes,
             width: compressed.preview.width,
             height: compressed.preview.height,
