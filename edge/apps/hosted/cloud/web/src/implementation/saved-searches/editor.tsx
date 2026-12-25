@@ -5,6 +5,9 @@ import { Checkbox } from "@junkyard-index/marketing/ui/checkbox";
 import {
   ALERT_TARGET_REQUIRED_MESSAGE,
   hasSavedSearchAlertTarget,
+  RADIUS_LOCATION_REQUIRED_MESSAGE,
+  radiusNeedsLocation,
+  resolveSavedSearchCriteria,
   savedSearchUrl,
   savedSearchCriteria,
   type SavedSearchRow,
@@ -139,11 +142,18 @@ export function buildSavedSearchDraft(input: {
   };
 }
 
+export function savedSearchSaveBlockReason(search: SearchUrl): string | null {
+  const resolved = resolveSavedSearchCriteria(search);
+
+  return resolved.ok ? null : resolved.message;
+}
+
 export function SavedEditor({
   mode,
   model,
   client,
   close,
+  onChooseLocation,
   onCreated,
   focusAlerts = false,
   source = "search_toolbar",
@@ -152,6 +162,7 @@ export function SavedEditor({
   model: Candidate;
   client: SavedSearchClient;
   close(): void;
+  onChooseLocation?: () => void;
   onCreated?: (receipt: SavedSearchReceipt) => void;
   focusAlerts?: boolean;
   source?: "search_toolbar" | "checkout_return" | "inline_prompt" | "direct_url";
@@ -179,6 +190,7 @@ export function SavedEditor({
   const currentCriteria =
     row && !changed ? { query: row.query, filters: row.filters } : savedSearchCriteria(search);
 
+  const locationBlockReason = row && !changed ? null : savedSearchSaveBlockReason(search);
   const canAlert = hasSavedSearchAlertTarget(currentCriteria.query, currentCriteria.filters);
   const [alerts, setAlerts] = useState(() => (row ? false : full && canAlert));
   const [email, setEmail] = useState(() => (row ? row.emailAlertsEnabled : full && canAlert));
@@ -191,6 +203,39 @@ export function SavedEditor({
   const openedTrackedRef = useRef(false);
   const nameEditedRef = useRef(false);
   const alertsEditedRef = useRef(false);
+  const initialAreaLat = mode.kind === "create" ? mode.initial.area?.lat : undefined;
+  const initialAreaLng = mode.kind === "create" ? mode.initial.area?.lng : undefined;
+
+  useEffect(() => {
+    if (mode.kind !== "create" || initialAreaLat === undefined || initialAreaLng === undefined)
+      return;
+
+    setSearch((current) => {
+      if (!current.radius) return current;
+
+      if (current.area?.lat === initialAreaLat && current.area?.lng === initialAreaLng)
+        return current;
+
+      const updated: SearchUrl = {
+        ...current,
+        area: { lat: initialAreaLat, lng: initialAreaLng },
+      };
+
+      const nextCriteria = savedSearchCriteria(updated);
+
+      if (
+        full &&
+        !alertsEditedRef.current &&
+        hasSavedSearchAlertTarget(nextCriteria.query, nextCriteria.filters)
+      ) {
+        setAlerts(true);
+        setEmail(true);
+        setDiscord(model.discordReady);
+      }
+
+      return updated;
+    });
+  }, [full, initialAreaLat, initialAreaLng, mode.kind, model.discordReady]);
 
   useEffect(() => {
     if (focusAlerts) alertPanel.current?.focus();
@@ -270,6 +315,16 @@ export function SavedEditor({
 
   async function save() {
     if (locked || !name.trim() || client.busy) return;
+
+    if (!row || changed) {
+      const resolved = resolveSavedSearchCriteria(search);
+
+      if (!resolved.ok) {
+        setCriteriaError(resolved.message);
+
+        return;
+      }
+    }
 
     const criteria =
       row && !changed ? { query: row.query, filters: row.filters } : savedSearchCriteria(search);
@@ -455,9 +510,17 @@ export function SavedEditor({
             <section>
               <h2>Search criteria</h2>
               <p>{criteriaSummary}</p>
-              <button type="button" onClick={() => setCriteriaOpen(true)}>
-                Edit criteria
-              </button>
+              {locationBlockReason && <p role="alert">{locationBlockReason}</p>}
+              <div className="flex flex-wrap items-center gap-2">
+                {locationBlockReason && onChooseLocation && (
+                  <button type="button" onClick={onChooseLocation}>
+                    Choose location
+                  </button>
+                )}
+                <button type="button" onClick={() => setCriteriaOpen(true)}>
+                  Edit criteria
+                </button>
+              </div>
             </section>
             <fieldset ref={alertPanel} tabIndex={-1}>
               <legend>Alerts</legend>
@@ -553,7 +616,11 @@ export function SavedEditor({
               Cancel
             </button>
             {!locked && (
-              <button type="submit" disabled={!name.trim() || client.busy} aria-busy={client.busy}>
+              <button
+                type="submit"
+                disabled={!name.trim() || client.busy || locationBlockReason !== null}
+                aria-busy={client.busy}
+              >
                 {client.busy && <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />}
                 <span>{row ? "Save changes" : "Save search"}</span>
                 {client.busy && <span className="sr-only">Saving search</span>}
@@ -577,6 +644,9 @@ export function SavedEditor({
 
             setSearch(value);
             setChanged(true);
+
+            if (!radiusNeedsLocation(value) && criteriaError === RADIUS_LOCATION_REQUIRED_MESSAGE)
+              setCriteriaError("");
 
             if (!row && !nextCanAlert) {
               setAlerts(false);

@@ -272,6 +272,43 @@ export function savedSearchCriteria(url: SearchUrl) {
   return { query: expression || vin ? "" : text, filters };
 }
 
+export const RADIUS_LOCATION_REQUIRED_MESSAGE =
+  "Choose a location first to save a radius search, or remove the radius filter.";
+
+export function withSearchOrigin(search: SearchUrl, origin: SearchUrl["area"] | null): SearchUrl {
+  return search.radius && !search.area && origin
+    ? { ...search, area: { lat: origin.lat, lng: origin.lng } }
+    : search;
+}
+
+export function radiusNeedsLocation(url: Pick<SearchUrl, "radius" | "area">): boolean {
+  return Boolean(url.radius && !url.area);
+}
+
+export type SavedSearchCriteriaResult =
+  | {
+      readonly ok: true;
+      readonly query: string;
+      readonly filters: SavedSearchFilters;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: "missing_location";
+      readonly message: string;
+    };
+
+export function resolveSavedSearchCriteria(url: SearchUrl): SavedSearchCriteriaResult {
+  if (radiusNeedsLocation(url)) {
+    return {
+      ok: false,
+      reason: "missing_location",
+      message: RADIUS_LOCATION_REQUIRED_MESSAGE,
+    };
+  }
+
+  return { ok: true, ...savedSearchCriteria(url) };
+}
+
 export const ALERT_TARGET_REQUIRED_MESSAGE = "Add a car first, so we know what to alert you about.";
 
 export function hasSavedSearchAlertTarget(
