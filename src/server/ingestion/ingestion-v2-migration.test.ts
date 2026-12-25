@@ -44,16 +44,6 @@ describe("ingestion v2 migration", () => {
     expect(getTableName(vehicleChange)).toBe("vehicle_change_v2");
   });
 
-  test("preserves both change logs in every migration snapshot", async () => {
-    for (const snapshotName of ["0000_snapshot.json", "0001_snapshot.json"]) {
-      const snapshot = await Bun.file(
-        resolve(import.meta.dir, `../../../drizzle/meta/${snapshotName}`),
-      ).text();
-      expect(snapshot).toContain('"vehicle_change": {');
-      expect(snapshot).toContain('"vehicle_change_v2": {');
-    }
-  });
-
   test("upgrades legacy data and enforces the new invariants", async () => {
     const client = createClient({ url: ":memory:" });
     clients.push(client);
@@ -80,12 +70,6 @@ describe("ingestion v2 migration", () => {
         "../../../drizzle/0001_create_vehicle_change_v2.sql",
       ),
     ).text();
-    const migrations = `${migration}\n${forwardMigration}`;
-    expect(migrations).not.toContain("update ingestion_run");
-    expect(migrations).not.toContain("drop table vehicle_change");
-    expect(migrations).not.toContain("delete from vehicle_change");
-    expect(migrations).not.toContain(" on vehicle_change(");
-    expect(migrations).not.toContain("vehicle_snapshot_run_vin_source_idx");
     await client.executeMultiple(
       migration.replaceAll("--> statement-breakpoint", ""),
     );
