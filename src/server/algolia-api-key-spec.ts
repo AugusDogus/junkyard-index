@@ -200,9 +200,7 @@ function retired(before: AlgoliaApiKey, now: Date): AlgoliaApiKeySettings {
   };
 }
 
-export type RetireDecision =
-  | { kind: "allowed" }
-  | { kind: "refused"; reason: string };
+type RetireDecision = { kind: "allowed" } | { kind: "refused"; reason: string };
 
 const SEARCH_ONLY_ACLS = new Set<Acl>(["search", "listIndexes", "settings"]);
 
@@ -254,5 +252,4 @@ export const AlgoliaApiKeySpec = {
   hasSettings,
   retired,
   retireDecision,
-  isSecured,
 } as const;
