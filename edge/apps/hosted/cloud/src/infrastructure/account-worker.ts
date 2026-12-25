@@ -1,5 +1,8 @@
 import type { AccountMapPreference } from "@junkyard-index/inventory/map-location";
-import type { SavedSearchCommand } from "@junkyard-index/search/saved-search";
+import type {
+  NearbySavedSearchBounty,
+  SavedSearchCommand,
+} from "@junkyard-index/search/saved-search";
 import type { SavedListResult, SavedWriteResult } from "../account/saved-searches/service.ts";
 import type { AdminAction } from "../account/admin-contract.ts";
 import type { AdminMutateResult, AdminReadResult } from "../account/admin-service.ts";
@@ -30,6 +33,9 @@ import type { SerializedRequest, SerializedResponse } from "./rpc-http.ts";
 
 export type ViewerService = {
   readonly readSavedSearches: (cookie: string) => Effect.Effect<SavedListResult, RpcCallError>;
+  readonly readNearbyBounties: (
+    cookie: string,
+  ) => Effect.Effect<readonly NearbySavedSearchBounty[], RpcCallError>;
   readonly writeSavedSearch: (
     cookie: string,
     command: SavedSearchCommand,

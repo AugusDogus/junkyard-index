@@ -155,6 +155,31 @@ const SETTINGS_READY: SettingsFixture = {
   },
 };
 
+const NEARBY_BOUNTIES = [
+  {
+    id: "b-nearby-1",
+    partName: "Oil pump plate and gears",
+    yearMin: 2006,
+    yearMax: 2006,
+    make: "Subaru",
+    model: "B9 Tribeca",
+    pullerPayoutCents: 8500,
+    shippingCents: 3500,
+    distanceMiles: 14,
+  },
+  {
+    id: "b-nearby-2",
+    partName: "Wheel / Rim",
+    yearMin: 2000,
+    yearMax: 2005,
+    make: "Ford",
+    model: "Mustang",
+    pullerPayoutCents: 8500,
+    shippingCents: 3500,
+    distanceMiles: 29,
+  },
+];
+
 const SAVED_READY = {
   owner: "candidate" as const,
   tier: "full" as const,
@@ -167,30 +192,6 @@ const SAVED_READY = {
       filters: { makes: ["Volvo"], minYear: 1963, maxYear: 2000 },
       emailAlertsEnabled: true,
       discordAlertsEnabled: false,
-    },
-  ],
-  nearbyBounties: [
-    {
-      id: "b-nearby-1",
-      partName: "Oil pump plate and gears",
-      yearMin: 2006,
-      yearMax: 2006,
-      make: "Subaru",
-      model: "B9 Tribeca",
-      pullerPayoutCents: 8500,
-      shippingCents: 3500,
-      distanceMiles: 14,
-    },
-    {
-      id: "b-nearby-2",
-      partName: "Wheel / Rim",
-      yearMin: 2000,
-      yearMax: 2005,
-      make: "Ford",
-      model: "Mustang",
-      pullerPayoutCents: 8500,
-      shippingCents: 3500,
-      distanceMiles: 29,
     },
   ],
 };
@@ -1509,6 +1510,9 @@ async function runCase(
     }
 
     if (url.pathname === "/api/dashboard/saved-searches") {
+      if (url.searchParams.get("view") === "nearby-bounties")
+        return route.fulfill({ json: savedData === SAVED_READY ? NEARBY_BOUNTIES : [] });
+
       return route.fulfill({ json: savedData });
     }
 
