@@ -23,6 +23,7 @@
     .guest-subscription-notice
   )
   a,
+.guest-search .guest-quick-save a.guest-btn-primary,
 .guest-location-dialog
   :is(button, a:not(.guest-link), input:not([type="checkbox"], [type="radio"], [type="range"])) {
   display: inline-flex;
@@ -64,6 +65,7 @@
     .guest-subscription-notice
   )
   a,
+:where(.dark) .guest-search .guest-quick-save a.guest-btn-primary,
 :where(.dark)
   .guest-location-dialog
   :is(button, a:not(.guest-link), input:not([type="checkbox"], [type="radio"], [type="range"])) {
@@ -97,7 +99,8 @@
     .guest-inline-alert a,
     .guest-locked-notice a,
     .guest-empty-actions a,
-    .guest-subscription-notice a
+    .guest-subscription-notice a,
+    .guest-quick-save a.guest-btn-primary
   ):hover:not(:disabled),
 .guest-location-dialog :is(button, a:not(.guest-link)):hover:not(:disabled) {
   background-color: var(--muted);
@@ -130,13 +133,15 @@
 .guest-upgrade a.guest-btn-primary,
 .guest-inline-alert a.guest-btn-primary,
 .guest-locked-notice a.guest-btn-primary,
+.guest-search .guest-quick-save a.guest-btn-primary,
 :where(.dark) .guest-search button[aria-pressed="true"],
 :where(.dark) .guest-search :is(button, a).guest-btn-primary,
 :where(.dark) .guest-location-dialog :is(button, a).guest-btn-primary,
 :where(.dark) .guest-location-dialog button[type="submit"],
 :where(.dark) .guest-search .guest-upgrade a.guest-btn-primary,
 :where(.dark) .guest-search .guest-inline-alert a.guest-btn-primary,
-:where(.dark) .guest-search .guest-locked-notice a.guest-btn-primary {
+:where(.dark) .guest-search .guest-locked-notice a.guest-btn-primary,
+:where(.dark) .guest-search .guest-quick-save a.guest-btn-primary {
   background: var(--primary);
   border-color: var(--primary);
   color: var(--primary-foreground);
@@ -148,7 +153,8 @@
 .guest-search .guest-upgrade a.guest-btn-primary:hover,
 .guest-search .guest-inline-alert a.guest-btn-primary:hover,
 .guest-search .guest-locked-notice a.guest-btn-primary:hover,
-.guest-search .guest-empty-actions a.guest-btn-primary:hover {
+.guest-search .guest-empty-actions a.guest-btn-primary:hover,
+.guest-search .guest-quick-save a.guest-btn-primary:hover {
   background: color-mix(in oklch, var(--primary) 85%, var(--background));
 }
 .guest-search :is(button, a).guest-btn-primary:active:not(:disabled) {

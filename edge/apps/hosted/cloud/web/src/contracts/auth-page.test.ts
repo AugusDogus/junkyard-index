@@ -68,7 +68,7 @@ test("safeCheckoutReturn and postCheckoutDestination preserve same-site search, 
     AuthPage.postCheckoutDestination(
       "/search?q=2006+Toyota+Tundra&radius=50&sort=distance&advanced=1",
     ),
-  ).toBe("/search?q=2006+Toyota+Tundra&radius=50&sort=distance&saveSearch=1&subscription=success");
+  ).toBe("/search?q=2006+Toyota+Tundra&radius=50&sort=distance&subscription=success");
 
   for (const bareSearch of [
     "/search",
@@ -91,16 +91,17 @@ test("safeCheckoutReturn and postCheckoutDestination preserve same-site search, 
     "/search?q=YV4C*85**********",
   ]) {
     const dest = new URL(AuthPage.postCheckoutDestination(targetedSearch), AuthPage.site);
-    expect(dest.searchParams.get("saveSearch")).toBe("1");
+    expect(dest.searchParams.has("saveSearch")).toBe(false);
+    expect(dest.searchParams.has("focus")).toBe(false);
     expect(dest.searchParams.get("subscription")).toBe("success");
   }
 
   expect(AuthPage.postCheckoutDestination("/cars/honda/civic")).toBe(
-    "/search?q=Honda+Civic&saveSearch=1&subscription=success",
+    "/search?q=Honda+Civic&subscription=success",
   );
 
   expect(AuthPage.postCheckoutDestination("/junkyards/texas/lkq-austin")).toBe(
-    "/search?q=Lkq+Austin&saveSearch=1&subscription=success",
+    "/search?q=Lkq+Austin&subscription=success",
   );
 
   expect(AuthPage.postCheckoutDestination("/saved-searches/ss_9/edit")).toBe(
@@ -145,7 +146,7 @@ test("safeCheckoutReturn and postCheckoutDestination preserve same-site search, 
   expect(postComplex.searchParams.get("sort")).toBe("distance");
   expect(postComplex.searchParams.getAll("makes[]")).toEqual(["Honda"]);
   expect(postComplex.searchParams.getAll("states[]")).toEqual(["TX"]);
-  expect(postComplex.searchParams.get("saveSearch")).toBe("1");
+  expect(postComplex.searchParams.has("saveSearch")).toBe(false);
   expect(postComplex.searchParams.get("subscription")).toBe("success");
 
   expect(

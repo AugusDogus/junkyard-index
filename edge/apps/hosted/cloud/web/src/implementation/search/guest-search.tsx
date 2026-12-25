@@ -15,6 +15,7 @@ import {
   hasSavedSearchAlertTarget,
   radiusNeedsLocation,
   savedSearchCriteria,
+  savedSearchCriteriaKey,
   withSearchOrigin,
 } from "@junkyard-index/search/saved-search";
 import { SearchUrl, SearchUrlOrder } from "@junkyard-index/search/url";
@@ -53,6 +54,11 @@ import {
   type Preference,
 } from "./location.tsx";
 import { isPlainClick } from "./plain-click.ts";
+import {
+  QuickSaveAlertCard,
+  shouldShowQuickSaveAlertCard,
+  type QuickSaveResult,
+} from "./quick-save-alert-card.tsx";
 import { GuestResults } from "./results.tsx";
 import { useSaveAfterSignIn } from "./save-after-sign-in.tsx";
 import {
@@ -160,6 +166,11 @@ export function GuestSearch({
   const [firstSaveDismissed, setFirstSaveDismissed] = useState(true);
   const [savedReceipt, setSavedReceipt] = useState<SavedSearchReceipt | null>(null);
 
+  const [quickSaveResult, setQuickSaveResult] = useState<{
+    readonly key: string;
+    readonly result: QuickSaveResult;
+  } | null>(null);
+
   useEffect(() => {
     try {
       setFirstSaveDismissed(localStorage.getItem(FIRST_SAVE_DISMISSED_KEY) === "1");
@@ -236,6 +247,14 @@ export function GuestSearch({
 
     if (isCheckoutSuccess) {
       setSubscriptionNotice(true);
+      setFirstSaveDismissed(false);
+
+      try {
+        localStorage.removeItem(FIRST_SAVE_DISMISSED_KEY);
+      } catch {
+        // Ignore storage failures.
+      }
+
       setSaveDialogSource("checkout_return");
       IntentDrafts.clearPendingReturn();
       route.delete("subscription");
@@ -536,24 +555,58 @@ export function GuestSearch({
   const searchNeedsLocation = radiusNeedsLocation(effectiveSearchWithOrigin);
   const effectiveCriteria = savedSearchCriteria(effectiveSearchWithOrigin);
 
+  const effectiveCriteriaKey = savedSearchCriteriaKey(
+    effectiveCriteria.query,
+    effectiveCriteria.filters,
+  );
+
   const searchHasAlertTarget =
     !searchNeedsLocation &&
     hasSavedSearchAlertTarget(effectiveCriteria.query, effectiveCriteria.filters);
 
-  const firstSavePrompt = searchNeedsLocation
-    ? null
-    : resolveFirstSavePrompt({
+  const activeQuickSaveResult =
+    quickSaveResult && quickSaveResult.key === effectiveCriteriaKey ? quickSaveResult.result : null;
+
+  const alreadySavedCurrentSearch = Boolean(
+    model?.searches.some(
+      (row) => savedSearchCriteriaKey(row.query, row.filters) === effectiveCriteriaKey,
+    ),
+  );
+
+  const resultCount = AsyncResult.isSuccess(firstPage) ? firstPage.value.nbHits : null;
+
+  const showQuickSaveCard =
+    Boolean(model) &&
+    (activeQuickSaveResult !== null ||
+      shouldShowQuickSaveAlertCard({
         viewer,
+        savedTier: model ? model.tier : null,
         savedCount: model ? model.searches.length : null,
-        query,
-        activeFilterCount,
+        hasAlertTarget: searchHasAlertTarget,
+        missingLocation: searchNeedsLocation,
+        resultCount,
         dismissed: firstSaveDismissed,
         hasSubscriptionNotice: subscriptionNotice,
         hasSavedReceipt: savedReceipt !== null || guestSave.noticeShown,
         saveDialogOpen: params.get("saveSearch") === "1",
-        isThinOrZeroResults: AsyncResult.isSuccess(firstPage) && firstPage.value.nbHits <= 5,
-        resultCount: AsyncResult.isSuccess(firstPage) ? firstPage.value.nbHits : null,
-      });
+        alreadySaved: alreadySavedCurrentSearch,
+      }));
+
+  const firstSavePrompt =
+    showQuickSaveCard || searchNeedsLocation
+      ? null
+      : resolveFirstSavePrompt({
+          viewer,
+          savedCount: model ? model.searches.length : null,
+          query,
+          activeFilterCount,
+          dismissed: firstSaveDismissed,
+          hasSubscriptionNotice: subscriptionNotice,
+          hasSavedReceipt: savedReceipt !== null || guestSave.noticeShown,
+          saveDialogOpen: params.get("saveSearch") === "1",
+          isThinOrZeroResults: resultCount !== null && resultCount <= 5,
+          resultCount,
+        });
 
   const postSaveNotice = savedReceipt ? buildPostSaveNotice(savedReceipt) : null;
 
@@ -788,7 +841,33 @@ export function GuestSearch({
           </p>
         )}
       </div>
-      {subscriptionNotice && (
+      {showQuickSaveCard && model && (
+        <QuickSaveAlertCard
+          search={effectiveSearchWithOrigin}
+          model={model}
+          client={saved}
+          savedResult={activeQuickSaveResult}
+          onSaved={(result) => {
+            setSubscriptionNotice(false);
+            setQuickSaveResult({ key: effectiveCriteriaKey, result });
+          }}
+          onEditFirst={() => {
+            setSaveDialogSource(subscriptionNotice ? "checkout_return" : "inline_prompt");
+            setSavedReceipt(null);
+            guestSave.dismiss();
+            void router.navigate({ href: saveHref, resetScroll: false });
+          }}
+          onDismiss={() => {
+            if (activeQuickSaveResult) {
+              setQuickSaveResult(null);
+            } else {
+              setSubscriptionNotice(false);
+              dismissFirstSavePrompt();
+            }
+          }}
+        />
+      )}
+      {subscriptionNotice && !showQuickSaveCard && (
         <div
           role="status"
           className="guest-subscription-notice bg-card text-card-foreground mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm"
