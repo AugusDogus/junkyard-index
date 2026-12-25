@@ -172,13 +172,11 @@ export async function checkLandingInteractions(
     }
 
     await page.goto(origin);
-    // The home page's map hydrates once it is near the screen.
-    await page.waitForFunction(
-      () => !document.querySelector("astro-island[ssr]:not([component-export='HomeYardMap'])"),
-    );
+    // The home page's islands hydrate once they are near the screen.
+    equal(await page.locator("astro-island:not([ssr])").count(), 0);
     equal(await page.locator(".yard-map-pin").count(), 0);
     await page.locator(".yard-map").scrollIntoViewIfNeeded();
-    await page.waitForFunction(() => !document.querySelector("astro-island[ssr]"));
+    await page.locator(".yard-map-pin").first().waitFor({ state: "attached" });
     await skipMap(page);
     const cards = page.locator("#recent-vehicles .recent-vehicles a");
     const arrivals = await cards.count();

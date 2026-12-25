@@ -550,6 +550,41 @@ const CASES: readonly MarketingStateCase[] = [
     },
   },
   {
+    id: "mkt-home-static-hero",
+    label: "Home Search And Carousel · 1280px Light",
+    path: "/",
+    theme: "light",
+    viewport: { width: 1280, height: 700 },
+    check: async (page) => {
+      const errors: string[] = [];
+
+      if ((await page.locator("astro-island:not([ssr])").count()) > 0)
+        errors.push("home hydrated an island before its section was near the screen");
+      await page.getByRole("button", { name: "Pause recent vehicles" }).click();
+      const play = page.getByRole("button", { name: "Play recent vehicles" });
+
+      if ((await play.getAttribute("aria-pressed")) !== "true")
+        errors.push("the carousel's pause button did not switch to play");
+
+      await page.route("**/_astro/*.js", async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        await route.fallback();
+      });
+      await page.reload({ waitUntil: "commit" });
+      await page.locator("#home-search").pressSequentially("  F-150 ");
+      await page.waitForLoadState("load");
+      await page.waitForTimeout(300);
+      await page.locator("#home-search").press("Enter");
+      await page.waitForURL("**/search*");
+      const { pathname, search } = new URL(page.url());
+
+      if (pathname + search !== "/search?q=F-150")
+        errors.push(`text typed before the script loaded was submitted as ${pathname + search}`);
+
+      return errors;
+    },
+  },
+  {
     id: "mkt-map-directory-mobile",
     label: "/map Directory Open · 360px Dark",
     path: "/map",

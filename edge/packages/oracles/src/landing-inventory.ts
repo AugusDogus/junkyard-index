@@ -2,12 +2,15 @@ import { load } from "cheerio";
 import { Predicate, Schema } from "effect";
 import { MapYard, LandingArrival } from "@junkyard-index/inventory/landing-page";
 
+const Yards = Schema.NonEmptyArray(MapYard);
+
 const Inventory = Schema.Struct({
-  yards: Schema.NonEmptyArray(MapYard),
+  yards: Yards,
   vehicles: Schema.Array(LandingArrival),
 });
 
 const decode = Schema.decodeUnknownSync(Inventory, { onExcessProperty: "error" });
+const decodeYards = Schema.decodeUnknownSync(Yards, { onExcessProperty: "error" });
 
 const json = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
 
@@ -83,7 +86,7 @@ function astroProp(wire: Schema.Json | undefined): Schema.Json {
 }
 
 /** The home page's map names a file for its yards; `/map` carries them in its props. */
-export async function builtLandingInventory(
+export async function builtLandingYards(
   body: string,
   home: boolean,
   read: (path: string) => Promise<string>,
@@ -101,10 +104,9 @@ export async function builtLandingInventory(
     return astroProp(props[field]);
   };
 
-  return decode({
-    yards: home
+  return decodeYards(
+    home
       ? json(await read(Schema.decodeUnknownSync(Schema.String)(get("HomeYardMap", "yardsPath"))))
       : get("YardMap", "yards"),
-    vehicles: home ? get("RecentVehicles", "vehicles") : [],
-  });
+  );
 }

@@ -1,6 +1,6 @@
 import type { MapYard } from "@junkyard-index/inventory/landing-page";
 import { expect, test } from "bun:test";
-import { recordedLandingInventory, builtLandingInventory } from "./landing-inventory.ts";
+import { recordedLandingInventory, builtLandingYards } from "./landing-inventory.ts";
 
 const yard: MapYard = {
   source: "row52",
@@ -40,20 +40,18 @@ test("missing or invalid island inventory fails before the empty directory can p
   const island = (name: string, props: string) =>
     `<astro-island component-export="${name}" props='${props}'></astro-island>`;
 
-  const home =
-    island("HomeYardMap", '{"yardsPath":[0,"/_astro/yards.Ab12Cd34.js"]}') +
-    island("RecentVehicles", '{"vehicles":[1,[]]}');
+  const home = island("HomeYardMap", '{"yardsPath":[0,"/_astro/yards.Ab12Cd34.js"]}');
 
   const unread = () => Promise.reject(new Error("read"));
-  await expect(builtLandingInventory("", false, unread)).rejects.toThrow("YardMap");
+  await expect(builtLandingYards("", false, unread)).rejects.toThrow("YardMap");
   await expect(
-    builtLandingInventory(island("YardMap", '{"yards":[1,[]]}'), false, unread),
+    builtLandingYards(island("YardMap", '{"yards":[1,[]]}'), false, unread),
   ).rejects.toThrow();
-  await expect(builtLandingInventory(home, true, () => Promise.resolve("[]"))).rejects.toThrow();
+  await expect(builtLandingYards(home, true, () => Promise.resolve("[]"))).rejects.toThrow();
 
-  const built = await builtLandingInventory(home, true, (path) =>
+  const yards = await builtLandingYards(home, true, (path) =>
     Promise.resolve(path === "/_astro/yards.Ab12Cd34.js" ? JSON.stringify([yard]) : "[]"),
   );
 
-  expect(built.yards).toEqual([yard]);
+  expect(yards).toEqual([yard]);
 });

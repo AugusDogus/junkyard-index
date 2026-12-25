@@ -143,9 +143,6 @@ try {
         if (path === "/") {
           await page.locator("#recent-vehicles-title").scrollIntoViewIfNeeded();
           const pause = page.getByRole("button", { name: "Pause recent vehicles" });
-          await page
-            .locator('astro-island[component-url*="RecentVehicles"]:not([ssr])')
-            .waitFor({ state: "attached", timeout: 10000 });
           await pause.click({ timeout: 5000 });
           const play = page.getByRole("button", { name: "Play recent vehicles" });
           assert.equal(await play.getAttribute("aria-pressed", { timeout: 5000 }), "true");
