@@ -3,6 +3,7 @@ import {
   resolveActiveUpgradeTrigger,
   upgradeModalCopy,
   upgradeModalHeading,
+  upgradeTriggerKey,
 } from "./upgrade-modal.tsx";
 
 describe("UpgradeModal helpers", () => {
@@ -168,5 +169,36 @@ describe("UpgradeModal helpers", () => {
         criteriaSummary: "Honda Civic",
       }),
     ).toEqual({ kind: "save_search", criteriaSummary: "Honda Civic" });
+  });
+
+  test("upgradeTriggerKey stays stable across fresh trigger objects so upgrade_modal_opened fires once per window", () => {
+    const first = resolveActiveUpgradeTrigger({
+      upgradeTrigger: null,
+      advancedOpen: false,
+      saveSearchLocked: true,
+      paid: false,
+      confirmingPlan: false,
+      criteriaSummary: "Honda Civic",
+    });
+
+    const second = resolveActiveUpgradeTrigger({
+      upgradeTrigger: null,
+      advancedOpen: false,
+      saveSearchLocked: true,
+      paid: false,
+      confirmingPlan: false,
+      criteriaSummary: "Honda Civic · 50 mi",
+    });
+
+    expect(first).not.toBe(second);
+    expect(upgradeTriggerKey(first)).toBe("save_search");
+    expect(upgradeTriggerKey(second)).toBe("save_search");
+    expect(upgradeTriggerKey(null)).toBeNull();
+    expect(upgradeTriggerKey({ kind: "locked_filter", facet: "Make" })).toBe("locked_filter:Make");
+    expect(upgradeTriggerKey({ kind: "alert_cta", surface: "search_zero" })).toBe(
+      "alert_cta:search_zero",
+    );
+    expect(upgradeTriggerKey({ kind: "result_cap", remaining: 12 })).toBe("result_cap");
+    expect(upgradeTriggerKey({ kind: "result_cap", remaining: 18 })).toBe("result_cap");
   });
 });

@@ -71,6 +71,22 @@ function parseTrialEligibleHeader(raw: string | null): boolean | null {
   return null;
 }
 
+export function upgradeTriggerKey(trigger: UpgradeTrigger | null): string | null {
+  if (!trigger) return null;
+
+  switch (trigger.kind) {
+    case "locked_filter":
+      return `locked_filter:${trigger.facet}`;
+    case "alert_cta":
+      return `alert_cta:${trigger.surface}`;
+    case "filters_unlock":
+    case "advanced_search":
+    case "result_cap":
+    case "save_search":
+      return trigger.kind;
+  }
+}
+
 export function resolveActiveUpgradeTrigger(input: {
   readonly upgradeTrigger: UpgradeTrigger | null;
   readonly advancedOpen: boolean;
@@ -187,7 +203,12 @@ export function UpgradeModal({
   );
 
   const checkboxRef = useRef<HTMLButtonElement>(null);
+  const lastOpenedKeyRef = useRef<string | null>(null);
+  const latestViewerRef = useRef(viewer);
+  latestViewerRef.current = viewer;
   const effectiveSignedIn = initiallySignedIn || sessionCreated;
+  const triggerKey = upgradeTriggerKey(trigger);
+  const triggerKind = trigger?.kind ?? null;
 
   const checkoutReturnTo =
     AuthPage.safeCheckoutReturn(returnTo) ??
@@ -196,8 +217,15 @@ export function UpgradeModal({
       : null);
 
   useEffect(() => {
-    if (!trigger) return;
+    if (!triggerKey || !triggerKind) {
+      lastOpenedKeyRef.current = null;
 
+      return;
+    }
+
+    if (lastOpenedKeyRef.current === triggerKey) return;
+
+    lastOpenedKeyRef.current = triggerKey;
     setInterval("annual");
     setAuthMode("sign-up");
     setAccepted(false);
@@ -206,21 +234,23 @@ export function UpgradeModal({
     setError(null);
     setSessionCreated(false);
 
-    if (checkoutReturnTo) {
-      IntentDrafts.savePendingReturn({
-        path: checkoutReturnTo,
-        action: trigger.kind === "alert_cta" ? "enable_alerts" : "save_search",
-      });
-    }
-
     recordBuyerEvent({
       event: "upgrade_modal_opened",
       properties: {
-        trigger_feature: trigger.kind,
-        viewer: viewer ?? "guest",
+        trigger_feature: triggerKind,
+        viewer: latestViewerRef.current ?? "guest",
       },
     });
-  }, [checkoutReturnTo, trigger, viewer]);
+  }, [triggerKey, triggerKind]);
+
+  useEffect(() => {
+    if (!triggerKind || !checkoutReturnTo) return;
+
+    IntentDrafts.savePendingReturn({
+      path: checkoutReturnTo,
+      action: triggerKind === "alert_cta" ? "enable_alerts" : "save_search",
+    });
+  }, [checkoutReturnTo, triggerKind]);
 
   useEffect(() => {
     if (!open) return;
