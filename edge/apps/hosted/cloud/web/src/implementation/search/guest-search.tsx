@@ -9,7 +9,7 @@ import { IntentDrafts } from "@junkyard-index/marketing/intent-drafts";
 import { SearchUrl, SearchUrlOrder } from "@junkyard-index/search/url";
 import { useLocation, useRouter } from "@tanstack/react-router";
 import { BookmarkPlus, Lock, Search, SlidersHorizontal, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AuthPage } from "../../contracts/auth-page.ts";
 import { useDeviceLocation } from "./device-location.ts";
 import { AdvancedSearch } from "./advanced-search.tsx";
@@ -51,6 +51,8 @@ function searchParameters(params: URLSearchParams) {
 
   return known;
 }
+
+const neverChanges = () => () => undefined;
 
 /** Text typed into the server's HTML while a slow phone was still loading the page. */
 function typedEarly(): string | undefined {
@@ -97,7 +99,14 @@ export function GuestSearch({
   const params = new URLSearchParams(location.searchStr);
   const search = SearchUrl.parse(params);
   const query = search.query ?? "";
-  const [early] = useState(typedEarly);
+
+  const hydrating = useSyncExternalStore(
+    neverChanges,
+    () => false,
+    () => true,
+  );
+
+  const [early] = useState(() => (hydrating ? typedEarly() : undefined));
   const [input, setInput] = useState(query);
   const [filters, setFilters] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -249,8 +258,10 @@ export function GuestSearch({
 
   function searchSoon(text: string) {
     stopTyping();
-    draft.current ??= location.href;
-    timer.current = setTimeout(() => commit(text, false), 1200);
+    timer.current = setTimeout(() => {
+      draft.current ??= latestRoute.current.location.href;
+      commit(text, false);
+    }, 1200);
   }
 
   // Hydration has just put the URL's query back in the field.
