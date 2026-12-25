@@ -5,11 +5,8 @@ import { db, dbClient } from "~/lib/db";
 import { AlgoliaSearchIndexWriter } from "./algolia-search-index-writer";
 import { ConsumerFlags } from "./consumer-flags";
 import { PublicationModeFlag } from "./publication-mode-flag";
-import {
-  SearchProjector,
-  type SearchProjectorContext,
-  type SearchProjectorDue,
-} from "./search-projector";
+import type { SearchProjectorContext } from "./search-projection-batch";
+import { SearchProjector, type SearchProjectorDue } from "./search-projector";
 import type { SearchProjectorTick } from "./search-projector-consumer";
 import { projectSearchVehicles } from "./vehicle-search-projection";
 

@@ -6,8 +6,6 @@ import { Config, Database } from "./context";
 import { IngestionProxy } from "./ingestion-proxy";
 import { PausedChunkWait } from "./paused-chunk-wait";
 
-export { Config, Database } from "./context";
-
 const DatabaseLive = Layer.succeed(Database, db);
 const ConfigLive = Layer.succeed(Config, {
   betterStackHeartbeatUrl: env.BETTERSTACK_HEARTBEAT_URL,
