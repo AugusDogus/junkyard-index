@@ -278,6 +278,75 @@ test("the member who remains after a deletion cannot be revoked", async () => {
   });
 });
 
+const seedBounty = async (buyer: string, puller: string | null, status: string, escrow: string) => {
+  await query(`INSERT INTO bounties.bounty(
+      buyer_user_id, buyer_display_name, claimed_by_user_id, status, escrow_status, part_name,
+      year_min, year_max, make, model, destination_zip, bounty_cents, platform_fee_cents
+    ) VALUES (
+      '${buyer}', 'Buyer', ${puller ? `'${puller}'` : "NULL"}, '${status}', '${escrow}', 'Oil pump',
+      2006, 2006, 'Subaru', 'Tribeca', '60448', 10000, 1500
+    )`);
+};
+
+const bounties = () =>
+  query(`SELECT buyer_user_id, claimed_by_user_id, escrow_status FROM bounties.bounty`);
+
+const checkoutRefusal =
+  "A payment for your “Oil pump” bounty can still go through. Try again once its checkout expires, within 24 hours, or contact support. Your account and billing have not changed.";
+
+const buyerRefusal =
+  "The payment for your “Oil pump” bounty is not settled. Confirm delivery once the part arrives, or contact support to cancel the bounty for a refund. Your account and billing have not changed.";
+
+const pullerRefusal =
+  "You are the puller on the “Oil pump” bounty and its payment is not settled. Finish the delivery and release your payout, or contact support to leave the bounty. Your account and billing have not changed.";
+
+for (const [status, escrow] of [
+  ["claimed", "checkout_pending"],
+  ["cancelled", "checkout_pending"],
+  ["claimed", "funded_held"],
+  ["shipped", "funded_held"],
+  ["cancelled", "funded_held"],
+  ["completed", "ready_for_payout"],
+] as const) {
+  test(`a ${status} bounty with ${escrow} escrow blocks deleting either side`, async () => {
+    await seedBounty("leaver", "stayer", status, escrow);
+    const before = await bounties();
+    const buyer = await deleteAccount("leaver");
+    const puller = await deleteAccount("stayer");
+
+    expect(buyer).toEqual({
+      ok: false,
+      status: 409,
+      error: escrow === "checkout_pending" ? checkoutRefusal : buyerRefusal,
+    });
+    expect(puller).toEqual({ ok: false, status: 409, error: pullerRefusal });
+    expect(stripeCalls).toEqual([]);
+    expect(await accounts()).toEqual(["leaver", "stayer"]);
+    expect(await bounties()).toEqual(before);
+  });
+}
+
+for (const [status, escrow] of [
+  ["open", "unfunded"],
+  ["claimed", "unfunded"],
+  ["completed", "payout_released"],
+  ["cancelled", "refunded"],
+] as const) {
+  test(`a ${status} bounty with ${escrow} escrow does not block deletion`, async () => {
+    await seedBounty("leaver", status === "open" ? null : "stayer", status, escrow);
+
+    expect(await deleteAccount("leaver")).toEqual({ ok: true, deleted: true });
+    expect(await accounts()).toEqual(["stayer"]);
+  });
+}
+
+test("someone else's held bounty does not block deletion", async () => {
+  await seedBounty("stayer", null, "claimed", "funded_held");
+
+  expect(await deleteAccount("leaver")).toEqual({ ok: true, deleted: true });
+  expect(await bounties()).toHaveLength(1);
+});
+
 test("deleting an account without yard records adds no deleted-user account", async () => {
   expect(await deleteAccount("leaver")).toEqual({ ok: true, deleted: true });
   expect(await accounts()).toEqual(["stayer"]);
