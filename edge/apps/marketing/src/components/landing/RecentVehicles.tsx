@@ -1,28 +1,11 @@
 import { ArrowUpRight, Pause, Play } from "lucide-react";
-import AutoScroll from "embla-carousel-auto-scroll";
-import useEmblaCarousel from "embla-carousel-react";
-import { useInView } from "./use-in-view.ts";
-import { useEffect, useRef, useState } from "react";
-import { ArrivalPhoto } from "./ArrivalPhoto.tsx";
+import { ArrivalPhoto, MissingPhoto } from "./ArrivalPhoto.tsx";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
 import { Card, CardContent } from "../ui/card.tsx";
 import { VehicleName } from "@junkyard-index/inventory/vehicle-name";
 
-function usePrefersReducedMotion(): boolean | null {
-  const [reduced, setReduced] = useState<boolean | null>(null);
-  useEffect(() => {
-    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
-    setReduced(media.matches);
-    const listener = (event: MediaQueryListEvent) => setReduced(event.matches);
-    media.addEventListener("change", listener);
-
-    return () => media.removeEventListener("change", listener);
-  }, []);
-
-  return reduced;
-}
-
+/** Static markup: arrivals.ts moves the carousel and works its button. */
 export function RecentVehicles({
   vehicles,
 }: {
@@ -38,57 +21,10 @@ export function RecentVehicles({
     yardHref: string | null;
   }[];
 }) {
-  const ref = useRef<HTMLElement>(null);
-  const inView = useInView(ref);
-  const [paused, setPaused] = useState(false);
-  const [hovered, setHovered] = useState(false);
-  const reducedMotion = usePrefersReducedMotion();
-
-  const [autoScroll] = useState(() =>
-    AutoScroll({
-      speed: 0.85,
-      startDelay: 0,
-      playOnInit: false,
-      stopOnInteraction: true,
-    }),
-  );
-
-  const [viewportRef, carousel] = useEmblaCarousel(
-    {
-      loop: true,
-      align: "start",
-      dragFree: true,
-      duration: reducedMotion ? 0 : 25,
-    },
-    [autoScroll],
-  );
-
-  useEffect(() => {
-    if (!carousel) return;
-
-    const syncPlayback = () => {
-      if (inView && !paused && !hovered && reducedMotion === false) {
-        autoScroll.play();
-      } else {
-        autoScroll.stop();
-      }
-    };
-
-    const pauseForInteraction = () => setPaused(true);
-    syncPlayback();
-    carousel.on("reInit", syncPlayback).on("pointerDown", pauseForInteraction);
-
-    return () => {
-      carousel.off("reInit", syncPlayback).off("pointerDown", pauseForInteraction);
-      autoScroll.stop();
-    };
-  }, [carousel, autoScroll, inView, paused, hovered, reducedMotion]);
-
   return (
     <section
       id="recent-vehicles"
       tabIndex={-1}
-      ref={ref}
       aria-labelledby="recent-vehicles-title"
       aria-roledescription="carousel"
       className="py-6 sm:py-10"
@@ -106,16 +42,17 @@ export function RecentVehicles({
               Recently indexed donor vehicles from across our yard network.
             </p>
           </div>
-          {!reducedMotion && vehicles.length > 1 && (
+          {vehicles.length > 1 && (
             <Button
               type="button"
               variant="outline"
               size="icon-lg"
-              onClick={() => setPaused(!paused)}
-              aria-label={paused ? "Play recent vehicles" : "Pause recent vehicles"}
-              aria-pressed={paused}
+              className="group/playback motion-reduce:hidden"
+              aria-label="Pause recent vehicles"
+              aria-pressed={false}
             >
-              {paused ? <Play /> : <Pause />}
+              <Pause className="group-aria-pressed/playback:hidden" />
+              <Play className="hidden group-aria-pressed/playback:block" />
             </Button>
           )}
         </div>
@@ -128,15 +65,7 @@ export function RecentVehicles({
             .
           </p>
         ) : (
-          <div
-            ref={viewportRef}
-            className="recent-vehicles overflow-hidden py-1"
-            onPointerEnter={(event) => {
-              if (event.pointerType === "mouse") setHovered(true);
-            }}
-            onPointerLeave={() => setHovered(false)}
-            onFocusCapture={() => setPaused(true)}
-          >
+          <div className="recent-vehicles overflow-hidden py-1">
             <div className="-ml-4 flex touch-pan-y touch-pinch-zoom">
               {vehicles.map((vehicle, index) => {
                 const title = `${vehicle.year} ${VehicleName.display(vehicle.make)} ${VehicleName.display(vehicle.model)}`;
@@ -197,6 +126,11 @@ export function RecentVehicles({
           </div>
         )}
       </div>
+      {vehicles.some((vehicle) => vehicle.imageUrl) && (
+        <template data-missing-photo>
+          <MissingPhoto />
+        </template>
+      )}
     </section>
   );
 }

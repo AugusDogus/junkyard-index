@@ -52,10 +52,10 @@ const topYards = inventory.yards
       </p>
     </div>
     <div class="mx-auto mt-7 max-w-xl">
-      <HomeSearchHero client:load />
+      <HomeSearchHero />
     </div>
   </section>
-  <RecentVehicles vehicles={inventory.recentVehicles} client:load />
+  <RecentVehicles vehicles={inventory.recentVehicles} />
   <section class="shell py-10 sm:py-14" aria-label="Salvage yard map">
     <YardMapSection yards={inventory.yards} layout="home" />
   </section>
@@ -63,4 +63,9 @@ const topYards = inventory.yards
   <HomeFaq />
   <HomeStateIndex regions={inventory.regions} chains={inventory.chains} {topYards} />
   <HomeClosingCta />
+  <script>
+    import "../components/landing/search-hero.ts";
+    import "../components/landing/pricing-viewed.ts";
+    import "../components/landing/arrivals.ts";
+  </script>
 </PublicLayout>
