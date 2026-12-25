@@ -3501,3 +3501,28 @@ for (const put of ["part-0.json", "part-1.json", "aero.json"]) {
     );
   }, 30_000);
 }
+
+test("a saved crawl that differs from its sealed census is crawled again, not published", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const aero = yield* setupPublishFailures(1500, { partSize: 1000 });
+      aero.failAt("open");
+      expect((yield* aero.run("first")).status).toBe("held");
+      expect(yield* aero.dueAfter(60_000)).toBe(true);
+
+      // Another crawl of the day got as far as this part before its own save failed.
+      const key = `progress/v2/${aero.day}/aero.part-1.json`;
+      const cars: unknown = JSON.parse(aero.objects.get(key) ?? "null");
+      aero.objects.set(key, JSON.stringify(Array.isArray(cars) ? cars.slice(100) : null));
+
+      expect((yield* aero.run("second")).status).toBe("held");
+      expect(yield* aero.published).toEqual({ receipts: 0, publications: 0, vehicles: 0 });
+      expect(yield* aero.checkpoint).toBeNull();
+      expect(yield* aero.dueAfter(7_200_000)).toBe(true);
+
+      const third = yield* aero.run("third");
+      expect(third).toMatchObject({ status: "published", accepted: 1500 });
+      expect(aero.crawls()).toBe(2);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
