@@ -303,10 +303,7 @@ beforeAll(async () => {
         const raw = responses.get(tenant.origin + model.path);
         if (!raw) continue;
         const records = iisCards(raw, tenant).records;
-        const snapshot = urgiisSnapshot(
-          [{ make, model, records, hash: "" }],
-          tenant,
-        );
+        const snapshot = urgiisSnapshot([{ make, model, records }], tenant);
         if (
           !snapshot.vehicles.length ||
           snapshot.accounting.recordsRejected ||

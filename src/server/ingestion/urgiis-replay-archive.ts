@@ -57,7 +57,6 @@ export const UrgiisReplayArchive = {
             pages.push({
               ...model,
               records: iisCards(response.html, tenant).records,
-              hash: "",
             });
         }
       }
