@@ -22,6 +22,28 @@ jobs:
         with:
           bun-version: "1.4.1"
       - run: bun install --frozen-lockfile
+      - run: bash edge/tools/run-parallel.sh 3 'bun run lint' 'bun run typecheck' 'bun test scripts/verify-test-shards.test.ts'
+      # actions.lock pins every action to a commit; rerun gh actions-lock
+      # after changing any uses: line.
+      - name: Verify the actions lockfile
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh extension install github/gh-actions-lock --pin v0.4.1
+          gh actions-lock --verify
+
+  edge:
+    name: Edge checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4.4.0
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: "1.4.1"
+      - run: bun install --frozen-lockfile
+      - name: Install edge dependencies
+        working-directory: edge
+        run: bun install --frozen-lockfile
       - name: Verify the parallel stack
         working-directory: edge
         env:
@@ -29,7 +51,6 @@ jobs:
           REGION_PAGES: '{"latest":null,"current":0,"stale":null,"regions":[{"name":"Ohio","slug":"ohio","latest":null,"current":0,"stale":null,"weekly":1,"yards":[{"name":"North","href":"/junkyards/ohio/north","city":"Dayton","state":"OH","region":{"name":"Ohio","country":"US"},"count":2,"service":null,"checkedLabel":null}]}]}'
           CARS_MAKE_BOARD: '[{"name":"Ford","href":"/cars/ford","count":20,"common":true},{"name":"AMC","href":"/cars/amc","count":2,"common":false}]'
         run: |
-          bun install --frozen-lockfile
           mkdir -p apps/marketing/.astro
           fixture=apps/marketing/.astro/ci-make.json
           echo '{"pages":[{"key":"FORD","slug":"ford","name":"Ford","count":20,"indexable":true,"latest":null,"current":0,"stale":null,"totalYards":0,"models":[],"topYards":[]}],"routes":{"live":[{"key":"FORD","slug":"ford"}],"retired":{}}}' > "$fixture"
@@ -40,7 +61,7 @@ jobs:
           read -r CAR_SITEMAP_SHA256 _ < <(sha256sum "$fixture")
           export CAR_SITEMAP_SHA256
           mv "$fixture" "apps/marketing/.astro/$CAR_SITEMAP_SHA256.json"
-          bun run check
+          bun run check:static
           test -s apps/hosted/cloud/.generated/site/cars/sitemap.xml
           test -s apps/marketing/dist/chains/example/index.html
           test -s apps/marketing/dist/junkyards/index.html
@@ -48,68 +69,29 @@ jobs:
           test -s apps/marketing/dist/cars/ford/index.html
           test -s apps/marketing/dist/build-data/make-redirect/ford/index.html
           test -s apps/marketing/dist/cars/index.html
-          bun run --cwd apps/hosted/cloud check:crawl-budget
-          bun run --cwd apps/hosted/cloud check:partsgalore-acquisition
-          bun run --cwd apps/hosted/cloud check:bristol-days
-          bun run --cwd apps/hosted/cloud check:bristol-accepted
-          bun run --cwd apps/hosted/cloud check:bristol-publication
-          bun run --cwd apps/hosted/cloud check:publication-history
-          bun run --cwd apps/hosted/cloud check:reconciliation
-          bun run --cwd apps/hosted/cloud check:yard-context
-          bun run --cwd apps/hosted/cloud check:default-count
-          bun run --cwd apps/hosted/cloud check:alert-handoff
-          bun run --cwd apps/hosted/cloud check:alert-inbox-worker
-          bun run --cwd apps/hosted/cloud check:alert-schedule-worker
-          bun run --cwd apps/hosted/cloud check:auth-transfer
-          bun run --cwd apps/hosted/cloud check:auth-schema
-          bun run --cwd apps/hosted/cloud check:account-worker
-          bun run --cwd apps/hosted/cloud check:saved-search-worker
-          bun run --cwd apps/hosted/cloud check:model-catalog
-          bun run test:tear:models
-      - run: bun run lint
-      - run: bun run typecheck
-      - run: bun test scripts/verify-test-shards.test.ts
-      # actions.lock pins every action to a commit; rerun gh actions-lock
-      # after changing any uses: line.
-      - name: Verify the actions lockfile
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh extension install github/gh-actions-lock --pin v0.4.1
-          gh actions-lock --verify
+          bun run --cwd apps/hosted/cloud check:postgres
 
-  timings:
-    # Every shard must read the same timings, or the weighted slices stop
-    # covering each file exactly once. Restore them once and hand them out.
-    name: Test timings
+  edge-tests:
+    name: Edge tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4.4.0
+      - uses: oven-sh/setup-bun@v2.2.0
         with:
-          sparse-checkout: .github/test-timings.json
-          sparse-checkout-cone-mode: false
-      # The latest main run's shard timings; PR runs never save this cache.
-      - uses: actions/cache/restore@v4.3.0
-        with:
-          path: bun-test-timings
-          key: bun-test-timings-${{ github.run_id }}
-          restore-keys: bun-test-timings-
-      - name: Fall back to committed timings
-        run: |
-          if [ -z "$(find bun-test-timings -name '*.json' 2>/dev/null)" ]; then
-            mkdir -p bun-test-timings/committed
-            cp .github/test-timings.json bun-test-timings/committed/timings.json
-          fi
-      - uses: actions/upload-artifact@v4.6.2
-        with:
-          name: test-timings-input
-          path: bun-test-timings/
-          if-no-files-found: error
-          retention-days: 1
+          bun-version: "1.4.1"
+      - run: bun install --frozen-lockfile
+      - name: Install edge dependencies
+        working-directory: edge
+        run: bun install --frozen-lockfile
+      - name: Run unit tests
+        working-directory: edge
+        run: bun run test --parallel=4 --no-isolate
+      - name: Run Tear state-machine models
+        working-directory: edge
+        run: bun run test:tear:models
 
   test:
     name: Test shard ${{ matrix.shard }}/8
-    needs: timings
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -121,12 +103,13 @@ jobs:
         with:
           bun-version: "1.4.1"
       - run: bun install --frozen-lockfile
-      - uses: actions/download-artifact@v4.3.0
-        with:
-          name: test-timings-input
-          path: test-timings-input
+      # Every shard must weigh files with the same timings, or the slices stop
+      # covering each file exactly once, so they read the committed manifest.
+      # Stale weights only unbalance shards; refresh them from a main run with
+      # `gh run download <run-id> -p 'test-shard-*' -D shards` and
+      # `jq -s '{version: 1, files: (map(.files) | add)}' shards/*/timings.json`.
       # The first --timings path does not exist yet, so Bun writes only this
-      # shard's files there for the exactly-once verifier and the cache.
+      # shard's files there for the exactly-once verifier.
       # Two workers run the slowest files first. Four workers on the 4 vCPU
       # runner slowed CPU-bound replays up to 1.6x and pushed them past their
       # timeouts. --no-isolate keeps one global per worker, as serial bun test
@@ -135,8 +118,7 @@ jobs:
       - name: Run weighted shard
         run: |
           mkdir -p test-results
-          inputs=$(find test-timings-input -name '*.json' -printf '--timings=%p ')
-          bun test ./src --shard=${{ matrix.shard }}/8 --parallel=2 --no-isolate --timings=test-results/timings.json $inputs --update-timings --reporter=junit --reporter-outfile=test-results/junit.xml
+          bun test ./src --shard=${{ matrix.shard }}/8 --parallel=2 --no-isolate --timings=test-results/timings.json --timings=.github/test-timings.json --update-timings --reporter=junit --reporter-outfile=test-results/junit.xml
       - uses: actions/upload-artifact@v4.6.2
         if: always()
         with:
@@ -144,36 +126,14 @@ jobs:
           path: test-results/
           if-no-files-found: error
 
-  save-timings:
-    # Only a fully green main run refreshes the timings that later runs read.
-    name: Save test timings
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4.3.0
-        with:
-          pattern: test-shard-*
-          path: test-results
-      - name: Collect shard timings
-        run: |
-          for shard in test-results/test-shard-*; do
-            mkdir -p "bun-test-timings/${shard##*/}"
-            cp "$shard/timings.json" "bun-test-timings/${shard##*/}/timings.json"
-          done
-      - uses: actions/cache/save@v4.3.0
-        with:
-          path: bun-test-timings
-          key: bun-test-timings-${{ github.run_id }}
-
   browser:
-    name: Browser shard ${{ matrix.shard }}/2
+    name: Browser shard ${{ matrix.shard }}/3
     # Playwright Core 1.58 does not support Ubuntu 26.04 (ubuntu-latest).
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     env:
       BROWSER_TEST_ARTIFACTS: test-results/browser
     steps:
@@ -194,30 +154,8 @@ jobs:
       # unrelated apt repository update on every run. Playwright validates libs.
       - run: bun node_modules/playwright-core/cli.js install --only-shell chromium
       - name: Run browser fixtures
-        run: bun test tests/browser --shard=${{ matrix.shard }}/2 --reporter=junit --reporter-outfile=test-results/browser/junit.xml
-      - name: Run edge UI state matrix & sprite sheets
-        if: matrix.shard == 1
-        working-directory: edge
-        run: |
-          bun install --frozen-lockfile
-          bun run build:dashboard
-          bun run --cwd apps/hosted/cloud/web judge:ui-states -- --sheets "$PWD/test-results/ui-sheets"
-          bun run --cwd apps/hosted/cloud/web judge:marketing-ui -- --sheets "$PWD/test-results/ui-sheets"
-      - name: Run edge Tear browser state-machine test
-        if: matrix.shard == 2
-        working-directory: edge
-        run: |
-          bun install --frozen-lockfile
-          cli=$(bun -e 'import { createRequire } from "node:module"; import { dirname, join } from "node:path"; const r = createRequire(import.meta.resolve("@anomaly/tear-browser")); console.log(join(dirname(r.resolve("playwright-core/package.json")), "cli.js"));')
-          bun "$cli" install chromium-headless-shell
-          bun run test:tear:browser
-      - uses: actions/upload-artifact@v4.6.2
-        if: always() && matrix.shard == 1
-        with:
-          name: edge-ui-sprite-sheets
-          path: edge/test-results/ui-sheets/
-          if-no-files-found: ignore
-          retention-days: 7
+        # Fixture pages mostly wait on timers, so three workers fit the runner.
+        run: bun test tests/browser --shard=${{ matrix.shard }}/3 --parallel=3 --no-isolate --reporter=junit --reporter-outfile=test-results/browser/junit.xml
       - uses: actions/upload-artifact@v4.6.2
         if: failure()
         with:
@@ -226,20 +164,76 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  edge-ui:
+    name: Edge UI states
+    # Playwright Core 1.58 does not support Ubuntu 26.04 (ubuntu-latest).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4.4.0
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: "1.4.1"
+      - run: bun install --frozen-lockfile
+      - name: Read installed Playwright version
+        id: playwright
+        run: echo "version=$(bun -p 'require("playwright-core/package.json").version')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4.3.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-${{ runner.arch }}-playwright-${{ steps.playwright.outputs.version }}
+      # Use the installed Core CLI, so the browser revision always matches.
+      # The hosted image includes Chrome and its runtime libraries. Avoid an
+      # unrelated apt repository update on every run. Playwright validates libs.
+      - run: bun node_modules/playwright-core/cli.js install --only-shell chromium
+      - name: Install edge dependencies
+        working-directory: edge
+        run: bun install --frozen-lockfile
+      - name: Run edge UI state matrix & sprite sheets
+        working-directory: edge
+        run: |
+          bun run build:dashboard
+          bash tools/run-parallel.sh 2 \
+            "bun run --cwd apps/hosted/cloud/web judge:ui-states -- --sheets '$PWD/test-results/ui-sheets'" \
+            "bun run --cwd apps/hosted/cloud/web judge:marketing-ui -- --sheets '$PWD/test-results/ui-sheets'"
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: edge-ui-sprite-sheets
+          path: edge/test-results/ui-sheets/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  edge-tear-browser:
+    name: Edge Tear browser
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4.4.0
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: "1.4.1"
+      - run: bun install --frozen-lockfile
+      - name: Install edge dependencies
+        working-directory: edge
+        run: bun install --frozen-lockfile
+      - name: Run edge Tear browser state-machine test
+        working-directory: edge
+        run: |
+          cli=$(bun -e 'import { createRequire } from "node:module"; import { dirname, join } from "node:path"; const r = createRequire(import.meta.resolve("@anomaly/tear-browser")); console.log(join(dirname(r.resolve("playwright-core/package.json")), "cli.js"));')
+          bun "$cli" install chromium-headless-shell
+          bun run test:tear:browser
+
   check:
     # Preserve the single required branch-protection status, including failures
-    # and cancellations in the unit/browser matrices or the independent static checks.
+    # and cancellations in any job above.
     name: Lint, typecheck, test
     if: always()
-    needs: [static, test, browser]
+    needs: [static, edge, edge-tests, edge-ui, edge-tear-browser, test, browser]
     runs-on: ubuntu-latest
     steps:
       - name: Require all jobs to pass
         env:
-          STATIC_RESULT: ${{ needs.static.result }}
-          TEST_RESULT: ${{ needs.test.result }}
-          BROWSER_RESULT: ${{ needs.browser.result }}
-        run: test "$STATIC_RESULT" = success && test "$TEST_RESULT" = success && test "$BROWSER_RESULT" = success
+          NEEDS: ${{ toJSON(needs) }}
+        run: jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$NEEDS"
       - uses: actions/checkout@v4.4.0
       - uses: oven-sh/setup-bun@v2.2.0
         with:
