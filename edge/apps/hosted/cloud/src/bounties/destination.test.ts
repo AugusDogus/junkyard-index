@@ -102,16 +102,45 @@ test("only the buyer and the accepted puller read delivery details", async () =>
   );
 }, 30_000);
 
-test("an offer's note is read by the buyer and its author only", async () => {
+test("an offer is read by the buyer and its author only, and counted for everyone", async () => {
   await run(
     Effect.gen(function* () {
-      const note = (read: Effect.Success<ReturnType<typeof readAs>>) =>
-        read("Open")?.offers[0]?.message;
+      for (const id of ["buyer", "puller"])
+        expect((yield* readAs(id))("Open")).toMatchObject({
+          offerCount: 1,
+          offers: [{ offerCents: 10_000, message: "Call me on 555 0100" }],
+        });
 
-      expect(note(yield* readAs("buyer"))).toBe("Call me on 555 0100");
-      expect(note(yield* readAs("puller"))).toBe("Call me on 555 0100");
-      expect(note(yield* readAs("other"))).toBeNull();
-      expect(note(yield* readAs(null))).toBeNull();
+      for (const id of ["other", null])
+        expect((yield* readAs(id))("Open")).toMatchObject({ offerCount: 1, offers: [] });
+    }),
+  );
+}, 30_000);
+
+test("public names come from the account, never from a stored or typed email", async () => {
+  await run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+
+      const names = Effect.gen(function* () {
+        const read = yield* readAs("buyer");
+
+        return [
+          read("Shipped")?.buyerDisplayName,
+          read("Shipped")?.claimedByName,
+          read("Open")?.offers[0]?.pullerDisplayName,
+        ];
+      });
+
+      yield* sql`UPDATE auth."user" SET name = 'Sam Lee Puller' WHERE id = 'puller'`;
+      expect(yield* names).toEqual(["buyer", "Sam L.", "Sam L."]);
+
+      // Rows written earlier can hold the start of an email address.
+      yield* sql`UPDATE bounties.bounty SET buyer_display_name = 'rob.smith', claimed_by_name = 'sam.p'`;
+      yield* sql`UPDATE bounties.offer SET puller_display_name = 'sam.p'`;
+      yield* sql`UPDATE auth."user" SET name = ' ' WHERE id = 'buyer'`;
+      yield* sql`UPDATE auth."user" SET name = 'sam.p@example.invalid' WHERE id = 'puller'`;
+      expect(yield* names).toEqual(["Buyer", "Puller", "Puller"]);
     }),
   );
 }, 30_000);

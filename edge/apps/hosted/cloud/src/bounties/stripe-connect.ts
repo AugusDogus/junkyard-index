@@ -16,6 +16,8 @@ class BountyStripeError extends Schema.TaggedError<BountyStripeError>()("BountyS
   detail: Schema.optionalKey(Schema.String),
   code: Schema.optionalKey(Schema.String),
   status: Schema.optionalKey(Schema.Int),
+  /** Stripe repeated the answer it stored for this idempotency key. */
+  replayed: Schema.optionalKey(Schema.Boolean),
 }) {
   override get message() {
     return this.detail ? `${this.operation}: ${this.detail}` : this.operation;
@@ -36,6 +38,16 @@ export class PayoutBlocked extends Schema.TaggedError<PayoutBlocked>()("PayoutBl
     const cause = this.reason === "disputed" ? "is disputed" : "has less left than the payout";
 
     return `charge ${this.chargeId} ${cause}; settle this payout in Stripe`;
+  }
+}
+
+/** Stripe does not accept payouts to the puller's account right now, so nothing was sent. */
+export class PayoutAccountNotReady extends Schema.TaggedError<PayoutAccountNotReady>()(
+  "PayoutAccountNotReady",
+  { payoutStatus: Schema.Literals(["pending", "restricted"]) },
+) {
+  override get message() {
+    return `the puller's Stripe account is ${this.payoutStatus}`;
   }
 }
 
@@ -129,6 +141,7 @@ const connectStripeRequest = (
             ? `HTTP ${response.status}: ${error.message}`
             : `HTTP ${response.status}`,
           ...(error?.code ? { code: error.code } : undefined),
+          replayed: response.headers.get("idempotent-replayed") === "true",
         });
       }
 
@@ -507,10 +520,16 @@ export const findPullerTransfer = Effect.fnUntraced(function* (
   return paid.id;
 });
 
+const MAX_TRANSFER_KEYS = 10;
+
 /**
- * Sends the payout under one key per bounty, always with the same body, so repeating it while Stripe
- * keeps the key cannot pay twice. After that, `findPullerTransfer` is what prevents it: call it first.
- * `TransferUnconfirmed` means the transfer may exist; any other failure means it was not made.
+ * Sends the payout, always with the same body, so repeating it while Stripe keeps the key cannot pay
+ * twice. After that, `findPullerTransfer` is what prevents it: call it first. `TransferUnconfirmed`
+ * means the transfer may exist; any other failure means it was not made.
+ *
+ * Stripe repeats a stored refusal even after its cause is fixed. Only such a repeated outright refusal,
+ * which proves its key made no transfer, moves on to the next key. Every release walks the same keys in
+ * the same order, so two at once, or one after an unclear answer, reach the same key.
  */
 export const releasePullerTransfer = Effect.fnUntraced(function* (
   connect: BountyStripeConnect,
@@ -542,12 +561,24 @@ export const releasePullerTransfer = Effect.fnUntraced(function* (
     source_transaction: charge.id,
   });
 
-  const wire = yield* connectStripeRequest(
-    connect,
-    "transfers",
-    fields,
-    `jyi-bounty-transfer:${input.bountyId}`,
-  ).pipe(
+  const send = (attempt: number): ReturnType<typeof connectStripeRequest> =>
+    connectStripeRequest(
+      connect,
+      "transfers",
+      fields,
+      `jyi-bounty-transfer:${input.bountyId}${attempt === 1 ? "" : `:${attempt}`}`,
+    ).pipe(
+      Effect.catchIf(
+        (error) =>
+          Predicate.isTagged(error, "BountyStripeError") &&
+          error.replayed === true &&
+          refusedOutright(error.status) &&
+          attempt < MAX_TRANSFER_KEYS,
+        () => send(attempt + 1),
+      ),
+    );
+
+  const wire = yield* send(1).pipe(
     Effect.catchTags({
       BountyStripeError: (error) =>
         Effect.fail(

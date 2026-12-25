@@ -184,7 +184,10 @@ export const bountyProofUploadResponse = Effect.fnUntraced(function* (
 
   if (!allowed)
     return yield* HttpServerResponse.json(
-      { error: "Only the assigned puller can upload a proof-of-pull photo for this bounty." },
+      {
+        error:
+          "Only the accepted puller can upload a proof-of-pull photo, once the buyer has paid.",
+      },
       { status: 403, headers },
     );
 

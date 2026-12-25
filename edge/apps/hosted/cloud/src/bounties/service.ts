@@ -39,6 +39,7 @@ import {
   fetchExpressAccountStatus,
   findEscrowCheckout,
   findPullerTransfer,
+  PayoutAccountNotReady,
   PayoutBlocked,
   readPaymentRefund,
   refundEscrowPayment,
@@ -48,6 +49,7 @@ import {
   type BountyStripeConnect,
 } from "./stripe-connect.ts";
 import { notifyMatchingPullersForNewBounty } from "./puller-alerts.ts";
+import { publicName } from "./public-name.ts";
 import {
   type BountyListFilter,
   BountyProblem,
@@ -106,18 +108,6 @@ const RecipientRow = Schema.Struct({
 });
 
 const DmChannel = Schema.Struct({ id: Schema.NonEmptyString });
-
-function displayNameFor(name: string, email: string): string {
-  const cleaned = name.trim();
-
-  if (cleaned) {
-    const parts = cleaned.split(/\s+/u);
-
-    return parts.length > 1 ? `${parts[0]} ${parts[1]?.[0] ?? ""}.` : cleaned.slice(0, 40);
-  }
-
-  return email.split("@")[0]?.slice(0, 40) || "Member";
-}
 
 const sendCounterpartyNotification = Effect.fnUntraced(function* (
   userId: string,
@@ -187,14 +177,14 @@ const NameRow = Schema.Struct({
   name: Schema.NullOr(Schema.String),
 });
 
-const readDisplayName = Effect.fnUntraced(function* (userId: string, email: string) {
+const readAccountName = Effect.fnUntraced(function* (userId: string) {
   const sql = yield* SqlClient.SqlClient;
 
   const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(NameRow))(
     yield* sql`SELECT name FROM auth."user" WHERE id = ${userId}`,
   ).pipe(Effect.orElseSucceed(() => []));
 
-  return displayNameFor(row?.name ?? "", email);
+  return row?.name ?? null;
 });
 
 const resolveConnectConfig = bountyStripeConnectSettings.pipe(Effect.orElseSucceed(() => null));
@@ -205,6 +195,28 @@ const payoutBlockedMessage: Readonly<Record<PayoutBlocked["reason"], string>> = 
   refunded:
     "Refunds to the buyer left less of this payment than the payout, so no money was sent. Contact support@junkyardindex.com to settle it.",
 };
+
+const payoutAccountMessage: Readonly<Record<PayoutAccountNotReady["payoutStatus"], string>> = {
+  pending:
+    "The puller has not finished setting up payouts with Stripe, so no money was sent. The payment is still held. The puller can continue the setup in their puller profile, then release the payout.",
+  restricted:
+    "Stripe is not accepting payouts to the puller's account right now, so no money was sent. The payment is still held. The puller can see what Stripe needs from their puller profile, then release the payout again.",
+};
+
+/** Asks Stripe each time: it can switch an account off long after the setup was finished. */
+const requirePayoutAccount = Effect.fnUntraced(function* (
+  connect: BountyStripeConnect,
+  accountId: string,
+) {
+  const payoutStatus = yield* fetchExpressAccountStatus(connect, accountId);
+
+  yield* updatePullerPayoutStatusByAccount(accountId, payoutStatus);
+
+  if (payoutStatus !== "enabled")
+    return yield* new PayoutAccountNotReady({
+      payoutStatus: payoutStatus === "restricted" ? "restricted" : "pending",
+    });
+});
 
 const alertPayoutBlocked = (bountyId: string, reason: PayoutBlocked["reason"] | "stripe_key") =>
   emitOpsWebhook({
@@ -219,23 +231,7 @@ export const executePayoutTransfer = Effect.fnUntraced(function* (
   requesterUserId: string | null,
 ) {
   const claimToken = crypto.randomUUID();
-  let candidate = yield* claimPayoutRelease(bountyId, requesterUserId, claimToken);
-
-  if (candidate.kind === "puller_not_onboarded") {
-    const puller = yield* readPullerStripeAccount(candidate.pullerUserId).pipe(Effect.option);
-
-    if (Option.isSome(puller) && puller.value.stripeAccountId) {
-      const refreshed = yield* fetchExpressAccountStatus(
-        connect,
-        puller.value.stripeAccountId,
-      ).pipe(Effect.option);
-
-      if (Option.isSome(refreshed)) {
-        yield* updatePullerPayoutStatusByAccount(puller.value.stripeAccountId, refreshed.value);
-        candidate = yield* claimPayoutRelease(bountyId, requesterUserId, claimToken);
-      }
-    }
-  }
+  const candidate = yield* claimPayoutRelease(bountyId, requesterUserId, claimToken);
 
   if (candidate.kind === "not_eligible") {
     return {
@@ -262,8 +258,7 @@ export const executePayoutTransfer = Effect.fnUntraced(function* (
     return {
       ok: false as const,
       status: 409 as const,
-      message:
-        "Puller must complete Stripe Express payout onboarding before funds can be transferred.",
+      message: payoutAccountMessage.pending,
     };
   }
 
@@ -276,10 +271,11 @@ export const executePayoutTransfer = Effect.fnUntraced(function* (
     Effect.tapError(() => (candidate.tookOverClaim ? Effect.void : giveClaimBack)),
     Effect.flatMap((sent) =>
       sent === null
-        ? releasePullerTransfer(connect, candidate).pipe(
+        ? requirePayoutAccount(connect, candidate.destinationAccountId).pipe(
+            Effect.andThen(releasePullerTransfer(connect, candidate)),
             // TransferUnconfirmed is the one failure after which the transfer may exist.
             Effect.tapErrorTag(
-              ["BountyStripeError", "TimeoutError", "PayoutBlocked"],
+              ["BountyStripeError", "TimeoutError", "PayoutBlocked", "PayoutAccountNotReady"],
               () => giveClaimBack,
             ),
           )
@@ -292,8 +288,17 @@ export const executePayoutTransfer = Effect.fnUntraced(function* (
     Effect.tapErrorTag("BountyStripeError", ({ status }) =>
       status === 401 || status === 403 ? alertPayoutBlocked(bountyId, "stripe_key") : Effect.void,
     ),
-    Effect.catchTag("PayoutBlocked", (blocked) => Effect.succeed(blocked)),
+    Effect.catchTag(["PayoutBlocked", "PayoutAccountNotReady"], (blocked) =>
+      Effect.succeed(blocked),
+    ),
   );
+
+  if (transfer instanceof PayoutAccountNotReady)
+    return {
+      ok: false as const,
+      status: 409 as const,
+      message: payoutAccountMessage[transfer.payoutStatus],
+    };
 
   if (transfer instanceof PayoutBlocked) {
     yield* alertPayoutBlocked(bountyId, transfer.reason);
@@ -489,7 +494,11 @@ export const readBountyBoard = Effect.fnUntraced(function* (
     const identity = cookie ? yield* sessionIdentity(cookie, secret) : null;
 
     const viewer = identity
-      ? { id: identity.id, displayName: yield* readDisplayName(identity.id, identity.email) }
+      ? {
+          id: identity.id,
+          // Blank when unknown: it only fills in the puller profile form.
+          displayName: publicName(yield* readAccountName(identity.id), ""),
+        }
       : null;
 
     const connect = yield* resolveConnectConfig;
@@ -513,7 +522,11 @@ export const executeBountyCommand = Effect.fnUntraced(function* (
   resolveZip?: Parameters<typeof mutateBounty>[3],
 ) {
   return yield* Effect.gen(function* () {
-    const name = yield* readDisplayName(identity.id, identity.email);
+    const name = publicName(
+      yield* readAccountName(identity.id),
+      command.action === "create_bounty" ? "Buyer" : "Puller",
+    );
+
     const outcome = yield* mutateBounty(identity.id, name, command, resolveZip);
 
     if (command.action === "confirm_delivery") {

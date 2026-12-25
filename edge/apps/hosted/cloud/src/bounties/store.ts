@@ -1,7 +1,10 @@
 import {
   calculateBountyFees,
+  canCancelBounty,
   canTransitionBounty,
   DEFAULT_PLATFORM_FEE_BPS,
+  EscrowStatus,
+  isUnpaid,
   type BountyBoardState,
   type BountyCommand,
   type BountyDonorMatch,
@@ -9,7 +12,6 @@ import {
   type BountyStatus,
   type BountySummary,
   type DeliveryPreference,
-  type EscrowStatus,
   type OfferStatus,
   type PayoutStatus,
   type PullerProfileSummary,
@@ -17,6 +19,7 @@ import {
 import { milesBetween } from "@junkyard-index/inventory/distance";
 import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
+import { publicName } from "./public-name.ts";
 import { roughDegrees, roughDestination } from "./destination.ts";
 
 export class BountyProblem extends Schema.TaggedError<BountyProblem>()("BountyProblem", {
@@ -89,7 +92,7 @@ const lookupZipGeo: ZipGeoLookup = (zip) =>
 const BountyRow = Schema.Struct({
   id: Schema.String,
   buyer_user_id: Schema.String,
-  buyer_display_name: Schema.String,
+  buyer_name: Schema.NullOr(Schema.String),
   status: Schema.Literals(["open", "claimed", "pulled", "shipped", "completed", "cancelled"]),
   part_name: Schema.String,
   part_number: Schema.NullOr(Schema.String),
@@ -137,7 +140,7 @@ const OfferRow = Schema.Struct({
   id: Schema.String,
   bounty_id: Schema.String,
   puller_user_id: Schema.String,
-  puller_display_name: Schema.String,
+  puller_name: Schema.NullOr(Schema.String),
   offer_cents: Schema.Int,
   shipping_cents: Schema.Int,
   yard_name: Schema.String,
@@ -372,7 +375,7 @@ export const listBountyBoard = Effect.fnUntraced(function* (
     yield* sql`SELECT
         id::text AS id,
         buyer_user_id,
-        buyer_display_name,
+        (SELECT name FROM auth."user" WHERE id = buyer_user_id) AS buyer_name,
         status,
         part_name,
         part_number,
@@ -397,7 +400,7 @@ export const listBountyBoard = Effect.fnUntraced(function* (
         platform_fee_cents,
         escrow_status,
         claimed_by_user_id,
-        claimed_by_name,
+        (SELECT name FROM auth."user" WHERE id = claimed_by_user_id) AS claimed_by_name,
         proof_photo_url,
         proof_notes,
         shipping_carrier,
@@ -426,7 +429,7 @@ export const listBountyBoard = Effect.fnUntraced(function* (
             id::text AS id,
             bounty_id::text AS bounty_id,
             puller_user_id,
-            puller_display_name,
+            (SELECT name FROM auth."user" WHERE id = puller_user_id) AS puller_name,
             offer_cents,
             shipping_cents,
             yard_name,
@@ -447,7 +450,7 @@ export const listBountyBoard = Effect.fnUntraced(function* (
     const list = offersByBounty.get(offer.bounty_id) ?? [];
     list.push({
       id: offer.id,
-      pullerDisplayName: offer.puller_display_name,
+      pullerDisplayName: publicName(offer.puller_name, "Puller"),
       isMine: viewer?.id === offer.puller_user_id,
       offerCents: offer.offer_cents,
       shippingCents: offer.shipping_cents,
@@ -463,6 +466,7 @@ export const listBountyBoard = Effect.fnUntraced(function* (
   const bounties: BountySummary[] = [];
 
   for (const row of rawRows) {
+    const offers = offersByBounty.get(row.id) ?? [];
     const isBuyer = viewer?.id === row.buyer_user_id;
     const isClaimedPuller = viewer !== null && viewer.id === row.claimed_by_user_id;
     const isParty = isBuyer || isClaimedPuller;
@@ -495,7 +499,7 @@ export const listBountyBoard = Effect.fnUntraced(function* (
       escrowStatus: row.escrow_status satisfies EscrowStatus,
       isBuyer,
       isClaimedPuller,
-      buyerDisplayName: row.buyer_display_name,
+      buyerDisplayName: publicName(row.buyer_name, "Buyer"),
       partName: row.part_name,
       partNumber: row.part_number,
       yearMin: row.year_min,
@@ -521,7 +525,8 @@ export const listBountyBoard = Effect.fnUntraced(function* (
       platformFeeBps: row.platform_fee_bps,
       platformFeeCents: row.platform_fee_cents,
       pullerPayoutCents: fees.pullerPayoutCents,
-      claimedByName: row.claimed_by_name,
+      claimedByName:
+        row.claimed_by_user_id === null ? null : publicName(row.claimed_by_name, "Puller"),
       proofPhotoUrl: isParty ? row.proof_photo_url : null,
       proofNotes: isParty ? row.proof_notes : null,
       shippingCarrier: isParty ? row.shipping_carrier : null,
@@ -533,9 +538,8 @@ export const listBountyBoard = Effect.fnUntraced(function* (
       completedAt: row.completed_at,
       matchingDonorCount: match.count,
       matchingDonors: match.donors,
-      offers: (offersByBounty.get(row.id) ?? []).map((offer) =>
-        isBuyer || offer.isMine ? offer : { ...offer, message: null },
-      ),
+      offerCount: offers.length,
+      offers: isBuyer ? offers : offers.filter((offer) => offer.isMine),
     });
   }
 
@@ -563,6 +567,7 @@ const LockedBounty = Schema.Struct({
   buyer_user_id: Schema.String,
   claimed_by_user_id: Schema.NullOr(Schema.String),
   status: Schema.Literals(["open", "claimed", "pulled", "shipped", "completed", "cancelled"]),
+  escrow_status: EscrowStatus,
   part_name: Schema.String,
   make: Schema.String,
   model: Schema.String,
@@ -575,7 +580,8 @@ export const canUploadProofPhoto = Effect.fnUntraced(function* (userId: string, 
   const [row] = yield* Schema.decodeUnknownEffect(
     Schema.Array(Schema.Struct({ allowed: Schema.Boolean })),
   )(
-    yield* sql`SELECT (claimed_by_user_id = ${userId} AND status IN ('claimed', 'pulled')) AS allowed
+    yield* sql`SELECT (claimed_by_user_id = ${userId} AND status IN ('claimed', 'pulled')
+        AND escrow_status = 'funded_held') AS allowed
       FROM bounties.bounty
       WHERE id = ${bountyId}::uuid`,
   );
@@ -705,7 +711,7 @@ export const mutateBounty = Effect.fnUntraced(function* (
     .withTransaction(
       Effect.gen(function* () {
         const [bounty] = yield* Schema.decodeUnknownEffect(Schema.Array(LockedBounty))(
-          yield* sql`SELECT id::text AS id, buyer_user_id, claimed_by_user_id, status,
+          yield* sql`SELECT id::text AS id, buyer_user_id, claimed_by_user_id, status, escrow_status,
             part_name, make, model, platform_fee_bps
           FROM bounties.bounty
           WHERE id = ${command.bountyId}::uuid
@@ -789,7 +795,8 @@ export const mutateBounty = Effect.fnUntraced(function* (
 
           const [offer] = yield* Schema.decodeUnknownEffect(Schema.Array(OfferRow))(
             yield* sql`SELECT id::text AS id, bounty_id::text AS bounty_id, puller_user_id,
-              puller_display_name, offer_cents, shipping_cents, yard_name, eta_days,
+              (SELECT name FROM auth."user" WHERE id = puller_user_id) AS puller_name,
+              offer_cents, shipping_cents, yard_name, eta_days,
               message, status, created_at::text AS created_at
             FROM bounties.offer
             WHERE id = ${command.offerId}::uuid AND bounty_id = ${bounty.id}::uuid AND status = 'pending'
@@ -822,7 +829,7 @@ export const mutateBounty = Effect.fnUntraced(function* (
               shipping_cents = ${fees.shippingCents},
               platform_fee_cents = ${fees.platformFeeCents},
               claimed_by_user_id = ${offer.puller_user_id},
-              claimed_by_name = ${offer.puller_display_name},
+              claimed_by_name = ${publicName(offer.puller_name, "Puller")},
               accepted_offer_id = ${offer.id}::uuid,
               claimed_at = now(),
               updated_at = now()
@@ -834,7 +841,7 @@ export const mutateBounty = Effect.fnUntraced(function* (
             status: "claimed",
             notifyUserId: offer.puller_user_id,
             notifySubject: `Your pull offer was accepted: ${bounty.part_name}`,
-            notifyText: `Your offer for ${bounty.make} ${bounty.model} (${bounty.part_name}) was accepted. Upload your proof-of-pull photo at https://junkyardindex.com/bounties once pulled.`,
+            notifyText: `Your offer for ${bounty.make} ${bounty.model} (${bounty.part_name}) was accepted. Wait for the buyer to pay before you pull the part. We will tell you when the payment is held, and then you can upload your proof-of-pull photo at https://junkyardindex.com/bounties.`,
           };
         }
 
@@ -849,6 +856,13 @@ export const mutateBounty = Effect.fnUntraced(function* (
             return yield* new BountyProblem({
               status: 409,
               message: "Proof of pull can only be submitted on a claimed bounty.",
+            });
+
+          if (bounty.escrow_status !== "funded_held")
+            return yield* new BountyProblem({
+              status: 409,
+              message:
+                "Wait until the buyer has paid before you pull this part. We will tell you when the payment is held.",
             });
 
           yield* sql`UPDATE bounties.bounty
@@ -882,6 +896,12 @@ export const mutateBounty = Effect.fnUntraced(function* (
               message: "Upload proof of pull before submitting shipping tracking.",
             });
 
+          if (isUnpaid(bounty.escrow_status))
+            return yield* new BountyProblem({
+              status: 409,
+              message: "Wait until the buyer has paid before you ship this part.",
+            });
+
           yield* sql`UPDATE bounties.bounty
           SET status = 'shipped',
               shipping_carrier = ${command.shippingCarrier},
@@ -911,6 +931,12 @@ export const mutateBounty = Effect.fnUntraced(function* (
             return yield* new BountyProblem({
               status: 409,
               message: "Only a pulled or shipped bounty can be marked completed.",
+            });
+
+          if (isUnpaid(bounty.escrow_status))
+            return yield* new BountyProblem({
+              status: 409,
+              message: "Pay for this bounty before you confirm delivery.",
             });
 
           yield* sql`UPDATE bounties.bounty
@@ -947,10 +973,10 @@ export const mutateBounty = Effect.fnUntraced(function* (
             notifyText: null,
           };
 
-        if (!canTransitionBounty(bounty.status, "cancelled"))
+        if (!canCancelBounty(bounty.status, bounty.escrow_status))
           return yield* new BountyProblem({
             status: 409,
-            message: "A pulled, shipped, or completed bounty cannot be cancelled.",
+            message: "A paid bounty cannot be cancelled once the part is pulled.",
           });
 
         yield* sql`UPDATE bounties.bounty

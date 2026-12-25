@@ -212,6 +212,9 @@ export const BountySummary = Schema.Struct({
   completedAt: Schema.NullOr(Schema.String),
   matchingDonorCount: Schema.Int,
   matchingDonors: Schema.Array(BountyDonorMatch),
+  /** Every live offer. Absent from Account Workers released before it. */
+  offerCount: Schema.optionalKey(Schema.Int),
+  /** All offers for the buyer, and only the viewer's own for anyone else. */
   offers: Schema.Array(BountyOfferSummary),
 });
 
@@ -295,6 +298,14 @@ const allowedTransitions: Readonly<Record<BountyStatus, readonly BountyStatus[]>
 export function canTransitionBounty(from: BountyStatus, to: BountyStatus): boolean {
   return allowedTransitions[from].includes(to);
 }
+
+/** The buyer has not paid yet. A pending checkout can still be paid. */
+export const isUnpaid = (escrow: EscrowStatus) =>
+  escrow === "unfunded" || escrow === "checkout_pending";
+
+/** A pulled part can only be cancelled while the buyer has not paid for it. */
+export const canCancelBounty = (status: BountyStatus, escrow: EscrowStatus) =>
+  canTransitionBounty(status, "cancelled") || (status === "pulled" && isUnpaid(escrow));
 
 export function formatUsd(cents: number): string {
   const dollars = cents / 100;
