@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { vehicle } from "~/schema";
+import { RecordCapacity } from "./algolia-record-capacity";
 import { SearchIndexGenerations } from "./search-index-generation";
-import { SEARCH_RECORD_CAP } from "./search-index-rebuild";
 import { SearchProjector } from "./search-projector";
 import {
   INDEX,
@@ -234,7 +234,7 @@ describe("search index rebuild", () => {
       extraListings: [
         {
           name: "vehicles_distance",
-          entries: SEARCH_RECORD_CAP - 10,
+          entries: RecordCapacity.defaultLimit - 10,
           primary: null,
           replicas: [],
           virtual: false,
@@ -251,9 +251,9 @@ describe("search index rebuild", () => {
       await SearchProjector.step(context);
       expect(await SearchProjector.step(context)).toMatchObject({
         status: "record_cap",
-        entries: SEARCH_RECORD_CAP - 10,
+        entries: RecordCapacity.defaultLimit - 10,
         vehicles: 20,
-        cap: SEARCH_RECORD_CAP,
+        cap: RecordCapacity.defaultLimit,
         retryAt: new Date(NOW.getTime() + 15 * MINUTE).toISOString(),
       });
       expect(calls.map((call) => call.op)).not.toContain("prepare");
@@ -415,7 +415,7 @@ describe("search index rebuild edges", () => {
       extraListings: [
         {
           name: "vehicles_distance",
-          entries: SEARCH_RECORD_CAP,
+          entries: RecordCapacity.defaultLimit,
           primary: null,
           replicas: [],
           virtual: false,
@@ -494,7 +494,7 @@ describe("search index rebuild edges", () => {
         status: "record_cap",
         generationId: loading?.id,
         vehicles: 5,
-        cap: SEARCH_RECORD_CAP,
+        cap: RecordCapacity.defaultLimit,
         retryAt: new Date(NOW.getTime() + 15 * MINUTE).toISOString(),
       });
       // The copy's records are freed, and one rebuild stays requested.
@@ -597,7 +597,7 @@ describe("search index rebuild edges", () => {
         },
         {
           name: "vehicles__rebuild_v",
-          entries: SEARCH_RECORD_CAP,
+          entries: RecordCapacity.defaultLimit,
           primary: null,
           replicas: [],
           virtual: true,
