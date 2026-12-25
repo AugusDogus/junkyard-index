@@ -182,6 +182,9 @@ test("a search passed over by earlier checks starts from a fresh baseline, then 
         ...Object.entries(passedOver),
         ["plain", ["ford", "{}"]],
         ["unreadable", ["ford", '{"unknown":true}']],
+        // Postgres refuses a NUL character, which must not stop everyone else's alerts.
+        ["nul-expression", ["", JSON.stringify({ expression: 'make:"a\\u0000b"' })]],
+        ["nul-make", ["ford", JSON.stringify({ makes: ["a\0b"] })]],
       ] as const)
         yield* sql`INSERT INTO alerts.saved_search(id,user_id,name,query,filters,email_alerts_enabled,last_checked_at)
           VALUES(${id},'fixture',${id},${query},${filters},true,to_timestamp(${lower}::float8/1000))`;
@@ -201,7 +204,7 @@ test("a search passed over by earlier checks starts from a fresh baseline, then 
       yield* publish("2025-12-01", bound + day - 1000);
       expect(yield* tickInboxWindow(now + day)).toMatchObject({
         status: "complete",
-        deferredSearches: 1,
+        deferredSearches: 3,
       });
       expect(yield* alerted("2025-12-01")).toEqual([
         { id: "plain", vins: "1TEST000000000002" },
@@ -211,7 +214,7 @@ test("a search passed over by earlier checks starts from a fresh baseline, then 
       yield* arrive("1TEST000000000003", bound + day + 20_000);
       yield* arrive("1TEST000000000004", bound + day + 20_000, "far");
       yield* publish("2025-12-02", bound + 2 * day - 1000);
-      expect((yield* tickInboxWindow(now + 2 * day)).deferredSearches).toBe(1);
+      expect((yield* tickInboxWindow(now + 2 * day)).deferredSearches).toBe(3);
       expect(yield* alerted("2025-12-02")).toEqual(
         [...ids, "plain", "recent"].sort().map((id) => ({
           id,

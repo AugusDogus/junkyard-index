@@ -15,7 +15,11 @@ export const AlertRequest = Schema.Struct({
   hiddenSources: Schema.Array(IngestionSource),
   lastCheckedAtMs: Schema.NullOr(Schema.Int),
   checkedThroughMs: Schema.Int,
-});
+}).check(
+  // Postgres refuses NUL characters, and one failed match would roll back every search in the
+  // batch. The JSON text shows both a stored NUL and an expression's \u0000 escape.
+  Schema.makeFilter(({ query, filters }) => !JSON.stringify([query, filters]).includes("\\u0000")),
+);
 
 const Counts = Schema.Tuple([Schema.Struct({ n: Schema.Int })]);
 const Cards = Schema.Array(Schema.Struct({ card: AlertCard }));
