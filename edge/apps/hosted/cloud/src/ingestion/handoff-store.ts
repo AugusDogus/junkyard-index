@@ -198,6 +198,7 @@ const CENSUS_VEHICLE_KEYS = new Set(Object.keys(CensusVehicle.fields));
 const OBSERVED_KEYS = new Set(["vin", "locationCode"]);
 const CHECKPOINT_DIAGNOSTICS_KEYS = new Set(Object.keys(CheckpointDiagnostics.fields));
 const YARD_ISSUE_KEYS = new Set(["code", "disposition", "reason"]);
+const DEFERRAL_DIAGNOSTIC_KEYS = new Set(["status", "retryAfter", "elapsedMs", "kind", "message"]);
 
 type StrictCheckpointRecord =
   | ProgressCheckpoint
@@ -205,7 +206,8 @@ type StrictCheckpointRecord =
   | typeof CensusVehicle.Type
   | ProgressCheckpoint["observed"][number]
   | CheckpointDiagnostics
-  | CheckpointDiagnostics["yardIssues"][number];
+  | CheckpointDiagnostics["yardIssues"][number]
+  | NonNullable<CheckpointDiagnostics["deferrals"]>[number];
 
 function hasExcessKeys(value: StrictCheckpointRecord, allowed: ReadonlySet<string>): boolean {
   for (const key in value) {
@@ -235,6 +237,12 @@ function isStrictProgressCheckpoint(value: unknown): value is ProgressCheckpoint
 
     for (const issue of value.diagnostics.yardIssues) {
       if (hasExcessKeys(issue, YARD_ISSUE_KEYS)) return false;
+    }
+
+    if (value.diagnostics.deferrals !== undefined) {
+      for (const deferral of value.diagnostics.deferrals) {
+        if (hasExcessKeys(deferral, DEFERRAL_DIAGNOSTIC_KEYS)) return false;
+      }
     }
   }
 

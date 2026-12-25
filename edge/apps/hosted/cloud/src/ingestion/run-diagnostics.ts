@@ -1,12 +1,18 @@
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Option, Schema } from "effect";
 import type { CensusPlan } from "../publication/contracts.ts";
-import { type ChunkResponse, ChunkYardIssue, IngestionDay } from "./contracts.ts";
+import {
+  ChunkDeferralDiagnostic,
+  type ChunkResponse,
+  ChunkYardIssue,
+  IngestionDay,
+} from "./contracts.ts";
 
 const natural = Schema.Natural.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER));
 
 const MAX_DIAGNOSTIC_TEXT_CHARS = 500;
 const MAX_DIAGNOSTIC_YARD_ISSUES = 100;
+const MAX_DIAGNOSTIC_DEFERRALS = 50;
 export const MAX_DIAGNOSTIC_WARNINGS = 50;
 export const MAX_DIAGNOSTIC_ERRORS = 50;
 const MAX_DIAGNOSTICS_JSON_BYTES = 64 * 1024;
@@ -17,6 +23,7 @@ export const CheckpointDiagnostics = Schema.Struct({
   yardIssues: Schema.Array(ChunkYardIssue),
   warnings: Schema.Array(Schema.String),
   errors: Schema.Array(Schema.String),
+  deferrals: Schema.optionalKey(Schema.Array(ChunkDeferralDiagnostic)),
 });
 
 export type CheckpointDiagnostics = typeof CheckpointDiagnostics.Type;
@@ -34,6 +41,7 @@ export const RunDiagnostics = Schema.Struct({
   yardIssues: Schema.Array(ChunkYardIssue),
   warnings: Schema.Array(Schema.String),
   errors: Schema.Array(Schema.String),
+  deferrals: Schema.optionalKey(Schema.Array(ChunkDeferralDiagnostic)),
 });
 
 export type RunDiagnostics = typeof RunDiagnostics.Type;
@@ -144,7 +152,10 @@ function extractYardDiagnostics(
 export interface RunDiagnosticCollector {
   readonly reset: () => void;
   readonly recordChunk: (
-    chunk: Pick<ChunkResponse, "cursor" | "checkpointState" | "errors" | "warnings" | "yardIssues">,
+    chunk: Pick<
+      ChunkResponse,
+      "cursor" | "checkpointState" | "errors" | "warnings" | "yardIssues" | "deferral"
+    >,
   ) => void;
   readonly recordPlanYards: (yards: CensusPlan["yards"]) => void;
   readonly hasNotableFindings: () => boolean;
@@ -167,6 +178,27 @@ export function createRunDiagnosticCollector(
   const preservedYards = new Set<string>();
   const warnings = new Set<string>();
   const errors = new Set<string>();
+  const deferrals: ChunkDeferralDiagnostic[] = [];
+
+  const addDeferral = (deferral: ChunkDeferralDiagnostic) => {
+    if (deferrals.length >= MAX_DIAGNOSTIC_DEFERRALS) return;
+
+    const cleanMessage =
+      deferral.message !== undefined ? sanitizeDiagnosticText(deferral.message) : undefined;
+
+    let entry: ChunkDeferralDiagnostic = {
+      status: deferral.status,
+      retryAfter: deferral.retryAfter,
+      elapsedMs: deferral.elapsedMs,
+    };
+
+    if (deferral.kind !== undefined) entry = { ...entry, kind: deferral.kind };
+
+    if (cleanMessage !== undefined && cleanMessage.length > 0)
+      entry = { ...entry, message: cleanMessage };
+
+    deferrals.push(entry);
+  };
 
   const addYardIssue = (issue: ChunkYardIssue) => {
     const code = issue.code.trim();
@@ -214,6 +246,8 @@ export function createRunDiagnosticCollector(
     for (const warning of initial.warnings) addWarning(warning);
 
     for (const error of initial.errors) addError(error);
+
+    for (const deferral of initial.deferrals ?? []) addDeferral(deferral);
   }
 
   return {
@@ -223,6 +257,7 @@ export function createRunDiagnosticCollector(
       preservedYards.clear();
       warnings.clear();
       errors.clear();
+      deferrals.length = 0;
     },
 
     recordChunk(chunk) {
@@ -244,6 +279,8 @@ export function createRunDiagnosticCollector(
       }
 
       for (const error of chunk.errors) addError(error);
+
+      if (chunk.deferral) addDeferral(chunk.deferral);
     },
 
     recordPlanYards(yards) {
@@ -258,7 +295,11 @@ export function createRunDiagnosticCollector(
 
     hasNotableFindings() {
       return (
-        yardIssuesByCode.size > 0 || preservedYards.size > 0 || warnings.size > 0 || errors.size > 0
+        yardIssuesByCode.size > 0 ||
+        preservedYards.size > 0 ||
+        warnings.size > 0 ||
+        errors.size > 0 ||
+        deferrals.length > 0
       );
     },
 
@@ -268,7 +309,8 @@ export function createRunDiagnosticCollector(
         acceptedYards.size === 0 &&
         preservedYards.size === 0 &&
         warnings.size === 0 &&
-        errors.size === 0
+        errors.size === 0 &&
+        deferrals.length === 0
       )
         return undefined;
 
@@ -288,6 +330,8 @@ export function createRunDiagnosticCollector(
       if (sortedAccepted.length > 0) result = { ...result, acceptedYards: sortedAccepted };
 
       if (sortedPreserved.length > 0) result = { ...result, preservedYards: sortedPreserved };
+
+      if (deferrals.length > 0) result = { ...result, deferrals: [...deferrals] };
 
       return result;
     },
@@ -322,6 +366,8 @@ export function createRunDiagnosticCollector(
 
       if (sortedPreserved.length > 0) result = { ...result, preservedYards: sortedPreserved };
 
+      if (deferrals.length > 0) result = { ...result, deferrals: [...deferrals] };
+
       return result;
     },
   };
@@ -336,14 +382,20 @@ export function serializeRunDiagnostics(
   const yardIssues = [...record.yardIssues];
   const warnings = [...record.warnings];
   const errors = [...record.errors];
+  const deferrals = record.deferrals ? [...record.deferrals] : undefined;
 
-  const encodeCurrent = () =>
-    JSON.stringify({
+  const encodeCurrent = () => {
+    const base: RunDiagnostics = {
       ...record,
       yardIssues,
       warnings,
       errors,
-    } satisfies RunDiagnostics);
+    };
+
+    return JSON.stringify(
+      deferrals !== undefined && deferrals.length > 0 ? { ...base, deferrals } : base,
+    );
+  };
 
   let body = encodeCurrent();
 
@@ -352,6 +404,8 @@ export function serializeRunDiagnostics(
       warnings.pop();
     } else if (errors.length > 0) {
       errors.pop();
+    } else if (deferrals && deferrals.length > 0) {
+      deferrals.pop();
     } else if (yardIssues.length > 0) {
       yardIssues.pop();
     } else {

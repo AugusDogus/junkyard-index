@@ -1,7 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Effect, FiberRef } from "effect";
 import { z } from "zod";
-import type { DeferralWait } from "./provider-chunk-clock";
+import type {
+  DeferralWait,
+  ProviderDeferralDiagnostic,
+  ProviderDeferralKind,
+} from "./provider-chunk-clock";
 
 /**
  * A provider refusal that ended an advanced chunk early
@@ -14,6 +18,8 @@ import type { DeferralWait } from "./provider-chunk-clock";
 export type PausedChunkWait = {
   readonly message: string;
   readonly cooldown: DeferralWait;
+  readonly diagnostic?: ProviderDeferralDiagnostic;
+  readonly kind?: ProviderDeferralKind;
 };
 
 type Recorder = { wait: PausedChunkWait | null };
@@ -32,6 +38,14 @@ const PausedChunkWaitSchema = z.object({
     limitMs: z.number().nonnegative(),
     retryAfterMs: z.number().nonnegative(),
   }),
+  diagnostic: z
+    .object({
+      status: z.union([z.number().int(), z.literal("timeout")]),
+      retryAfter: z.string().nullable(),
+      elapsedMs: z.number().nonnegative(),
+    })
+    .optional(),
+  kind: z.enum(["refusal", "transient"]).optional(),
 }) satisfies z.ZodType<PausedChunkWait>;
 
 const longestMs = (wait: PausedChunkWait) =>

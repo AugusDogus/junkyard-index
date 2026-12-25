@@ -53,14 +53,23 @@ test("a listed VIN keeps its place in the response when its chunk reports no yar
     const res = await handler(
       new Request("http://container/crawl/chunk", {
         method: "POST",
-        headers: { authorization: "Bearer test-secret", "content-type": "application/json" },
-        body: JSON.stringify({ source: "tritown", day: "2026-12-11", runId: "r1" }),
+        headers: {
+          authorization: "Bearer test-secret",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          source: "tritown",
+          day: "2026-12-11",
+          runId: "r1",
+        }),
       }),
     );
     return ((await res.json()) as { observedVins: unknown }).observedVins;
   };
 
-  expect(await chunkWith([])).toEqual([{ vin: "1HGCM82633A004352", locationCode: "*" }]);
+  expect(await chunkWith([])).toEqual([
+    { vin: "1HGCM82633A004352", locationCode: "*" },
+  ]);
   expect(await chunkWith([{ code: "TT-1" }])).toEqual([
     { vin: "1HGCM82633A004352", locationCode: "TT-1" },
   ]);
@@ -837,7 +846,11 @@ test("idle shutdown tracker waits for idle duration and never fires while a chun
         authorization: "Bearer test-secret",
         "content-type": "application/json",
       },
-      body: JSON.stringify({ source: "row52", day: "2026-12-21", runId: "idle-1" }),
+      body: JSON.stringify({
+        source: "row52",
+        day: "2026-12-21",
+        runId: "idle-1",
+      }),
     }),
   );
 
@@ -989,8 +1002,14 @@ test("extracts per-yard blocked and preserved reasons and forwards warnings befo
     ...getDurableSourceDefinition("urgiis").initialCursor,
     completed: [
       { code: "higgins", accepted: 1100 },
-      { code: "norbs", blocked: "Norbs model page failed 3 attempts: HTTP 403" },
-      { code: "stroud", blocked: "Stroud closing badge drift 14 exceeded limit 5" },
+      {
+        code: "norbs",
+        blocked: "Norbs model page failed 3 attempts: HTTP 403",
+      },
+      {
+        code: "stroud",
+        blocked: "Stroud closing badge drift 14 exceeded limit 5",
+      },
     ],
     evidence: "x".repeat(2 * 1024 * 1024),
   };
@@ -1017,7 +1036,11 @@ test("extracts per-yard blocked and preserved reasons and forwards warnings befo
     new Request("http://container/crawl/chunk", {
       method: "POST",
       headers: { authorization: "Bearer test-secret" },
-      body: JSON.stringify({ source: "urgiis", day: "2026-12-24", runId: "urg-1" }),
+      body: JSON.stringify({
+        source: "urgiis",
+        day: "2026-12-24",
+        runId: "urg-1",
+      }),
     }),
   );
   expect(urgRes.status).toBe(200);
@@ -1026,7 +1049,9 @@ test("extracts per-yard blocked and preserved reasons and forwards warnings befo
     warnings?: string[];
     yardIssues?: Array<{ code: string; disposition: string; reason: string }>;
   };
-  expect(typeof urgBody.cursor === "string" && urgBody.cursor.startsWith("gzip:")).toBe(true);
+  expect(
+    typeof urgBody.cursor === "string" && urgBody.cursor.startsWith("gzip:"),
+  ).toBe(true);
   expect(urgBody.warnings).toEqual(["Norbs blocked on model page"]);
   expect(urgBody.yardIssues).toEqual([
     {
@@ -1056,7 +1081,10 @@ test("extracts per-yard blocked and preserved reasons and forwards warnings befo
       },
       checkpointState: {
         preserved: [
-          { code: "standard", reason: "Closing census drifted beyond tolerance" },
+          {
+            code: "standard",
+            reason: "Closing census drifted beyond tolerance",
+          },
         ],
       },
       status: "complete",
@@ -1100,4 +1128,125 @@ test("extracts per-yard blocked and preserved reasons and forwards warnings befo
       reason: "Closing census drifted beyond tolerance",
     },
   ]);
+});
+
+test("handleChunkRequest includes structured deferral diagnostics (status, retryAfter, elapsedMs, kind) for both page-0 deferrals and mid-chunk pausedWait", async () => {
+  // 1. Page-0 timeout deferral (transient)
+  const timeoutHandler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: async () => {
+      throw new ProviderRefusedDeferred({
+        failure: new ProviderFailure({
+          context: "Calton https://caltonautoparts.com/parts/HONDA/ACCORD",
+          fault: { kind: "timeout", afterMs: 30_000 },
+        }),
+        cooldown: { delayMs: 300_000, doubling: true, limitMs: 900_000 },
+        diagnostic: {
+          status: "timeout",
+          retryAfter: null,
+          elapsedMs: 30_000,
+        },
+      });
+    },
+  });
+
+  const timeoutRes = await timeoutHandler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: { authorization: "Bearer test-secret" },
+      body: JSON.stringify({
+        source: "calton",
+        day: "2026-12-24",
+        runId: "calton-timeout-1",
+      }),
+    }),
+  );
+  expect(timeoutRes.status).toBe(200);
+  const timeoutBody = (await timeoutRes.json()) as {
+    status: string;
+    retryAfterMs?: number;
+    errors: string[];
+    deferral?: {
+      status: number | "timeout";
+      retryAfter: string | null;
+      elapsedMs: number;
+      kind?: string;
+    };
+  };
+  expect(timeoutBody.status).toBe("paused");
+  expect(timeoutBody.retryAfterMs).toBe(300_000);
+  expect(timeoutBody.deferral).toMatchObject({
+    status: "timeout",
+    retryAfter: null,
+    elapsedMs: 30_000,
+    kind: "transient",
+  });
+
+  // 2. Mid-chunk pausedWait deferral (e.g. chunk advanced 1 page then hit 503 with Retry-After)
+  const pausedWaitHandler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: (async () => ({
+      cursor: getDurableSourceDefinition("calton").initialCursor,
+      status: "paused",
+      pagesProcessed: 1,
+      vehiclesProcessed: 0,
+      uniqueVehicles: 0,
+      duplicateVehicles: 0,
+      rejectedVehicles: 0,
+      errors: [],
+      vehicles: [],
+      yards: [],
+      observedVins: [],
+      pausedWait: {
+        message: "Calton answered HTTP 503",
+        cooldown: {
+          delayMs: 300_000,
+          doubling: true,
+          limitMs: 900_000,
+          retryAfterMs: 120_000,
+        },
+        diagnostic: {
+          status: 503,
+          retryAfter: "120",
+          elapsedMs: 412,
+        },
+        kind: "transient",
+      },
+    })) as never,
+  });
+
+  const pausedWaitRes = await pausedWaitHandler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: { authorization: "Bearer test-secret" },
+      body: JSON.stringify({
+        source: "calton",
+        day: "2026-12-24",
+        runId: "calton-pausedwait-1",
+      }),
+    }),
+  );
+  expect(pausedWaitRes.status).toBe(200);
+  const pausedWaitBody = (await pausedWaitRes.json()) as {
+    status: string;
+    retryAfterMs?: number;
+    warnings?: string[];
+    deferral?: {
+      status: number | "timeout";
+      retryAfter: string | null;
+      elapsedMs: number;
+      kind?: string;
+    };
+  };
+  expect(pausedWaitBody.status).toBe("paused");
+  expect(pausedWaitBody.retryAfterMs).toBe(300_000);
+  expect(pausedWaitBody.deferral).toMatchObject({
+    status: 503,
+    retryAfter: "120",
+    elapsedMs: 412,
+    kind: "transient",
+  });
+  expect(pausedWaitBody.warnings?.some((w) => w.includes("status=503"))).toBe(
+    true,
+  );
 });

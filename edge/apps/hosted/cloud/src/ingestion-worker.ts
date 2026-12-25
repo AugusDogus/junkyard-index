@@ -109,10 +109,13 @@ const INCREMENTAL_CURSOR_SOURCES = new Set<IngestionSource>([
 ]);
 
 /** Sources whose own census deadline can span UTC midnight, with how many earlier
- * days' progress they continue. URG's cold census has three days
- * (`URGIIS_RUN_DAYS`). Hollander Stores has eight hours from its first page
+ * days' progress they continue. Calton fixes its UTC run day in `cursor.day` at
+ * start (`CaltonCursor.begin`) and continues yesterday's unfinished progress
+ * cleanly across `00:00Z`. URG's cold census has three days (`URGIIS_RUN_DAYS`).
+ * Hollander Stores has eight hours from its first page
  * (`HOLLANDERSTORES_CENSUS_LIFETIME_MS`), which it checks itself. */
-const RESUME_DAYS: Partial<Record<IngestionSource, number>> = {
+export const RESUME_DAYS: Partial<Record<IngestionSource, number>> = {
+  calton: 1,
   hollanderstores: 1,
   urgiis: 2,
 };

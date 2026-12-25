@@ -52,6 +52,16 @@ export const ChunkYardIssue = Schema.Struct({
 
 export type ChunkYardIssue = typeof ChunkYardIssue.Type;
 
+export const ChunkDeferralDiagnostic = Schema.Struct({
+  status: Schema.Union([Schema.Int, Schema.Literal("timeout")]),
+  retryAfter: Schema.NullOr(Schema.String),
+  elapsedMs: natural,
+  kind: Schema.optionalKey(Schema.Literals(["refusal", "transient"])),
+  message: Schema.optionalKey(Schema.String),
+});
+
+export type ChunkDeferralDiagnostic = typeof ChunkDeferralDiagnostic.Type;
+
 export const ChunkResponse = Schema.Struct({
   source: IngestionSource,
   status: Schema.Literals(["paused", "complete", "failed"]),
@@ -73,6 +83,7 @@ export const ChunkResponse = Schema.Struct({
   errors: Schema.Array(Schema.String),
   warnings: Schema.optionalKey(Schema.Array(Schema.String)),
   yardIssues: Schema.optionalKey(Schema.Array(ChunkYardIssue)),
+  deferral: Schema.optionalKey(ChunkDeferralDiagnostic),
   checkpointState: Schema.optionalKey(Schema.Unknown),
   restart: Schema.optionalKey(Schema.Boolean),
   failureKind: Schema.optionalKey(Schema.Literals(["deterministic", "transient"])),

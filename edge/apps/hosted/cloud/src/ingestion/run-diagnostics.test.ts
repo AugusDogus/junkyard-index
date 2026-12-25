@@ -120,4 +120,70 @@ describe("run-diagnostics", () => {
     const bounded = serializeRunDiagnostics(record, 2048);
     expect(new TextEncoder().encode(bounded).byteLength).toBeLessThanOrEqual(2048);
   });
+
+  it("collects, sanitizes, and round-trips deferral diagnostics through checkpoint and finalize", () => {
+    const collector = createRunDiagnosticCollector();
+
+    collector.recordChunk({
+      cursor: { phase: "models" },
+      errors: [],
+      deferral: {
+        status: "timeout",
+        retryAfter: null,
+        elapsedMs: 30_000,
+        kind: "transient",
+        message: "Calton timed out via https://user:secret@proxy.example/path",
+      },
+    });
+
+    expect(collector.hasNotableFindings()).toBe(true);
+    const cp = collector.toCheckpoint();
+    expect(cp?.deferrals).toEqual([
+      {
+        status: "timeout",
+        retryAfter: null,
+        elapsedMs: 30_000,
+        kind: "transient",
+        message: "Calton timed out via https://[redacted]@proxy.example/path",
+      },
+    ]);
+
+    const restored = createRunDiagnosticCollector(cp);
+
+    restored.recordChunk({
+      cursor: { phase: "models" },
+      errors: [],
+      deferral: {
+        status: 429,
+        retryAfter: "120",
+        elapsedMs: 410,
+        kind: "refusal",
+      },
+    });
+
+    const finalized = restored.finalize({
+      source: "calton",
+      day: "2026-12-24",
+      runId: "cf-calton-2026-12-24-1",
+      recordedAt: 1798132477000,
+      outcome: "held",
+      error: "Pass cooldown saved; checkpoint resumes after 300000 ms.",
+    });
+
+    expect(finalized.deferrals).toEqual([
+      {
+        status: "timeout",
+        retryAfter: null,
+        elapsedMs: 30_000,
+        kind: "transient",
+        message: "Calton timed out via https://[redacted]@proxy.example/path",
+      },
+      {
+        status: 429,
+        retryAfter: "120",
+        elapsedMs: 410,
+        kind: "refusal",
+      },
+    ]);
+  });
 });
