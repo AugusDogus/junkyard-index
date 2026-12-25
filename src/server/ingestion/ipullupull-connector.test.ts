@@ -2,12 +2,11 @@ import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { beetleImage, mediaPage } from "./fixtures/ipullupull-media";
 import { ipullUPullMediaKey } from "./ipullupull-media";
+import { parseIPullUPullCsv, type IPullUPullRecord } from "./ipullupull-client";
 import {
   IPULLUPULL_EXPORT_URL,
   IPULLUPULL_INVENTORY_URL,
-  parseIPullUPullCsv,
-  type IPullUPullRecord,
-} from "./ipullupull-client";
+} from "./ipullupull-controls";
 import {
   IPULLUPULL_BATCH_SIZE,
   streamIPullUPullInventoryWithRequestGate,

@@ -5,7 +5,6 @@ import {
 } from "./provider-http-client";
 
 import { GOPULLIT_ORIGIN, gopullitPageUrl } from "./gopullit-pages";
-export { GOPULLIT_ORIGIN } from "./gopullit-pages";
 
 export interface GopullitSession {
   // Cloudflare issues this public, short-lived session cookie on the first page.
