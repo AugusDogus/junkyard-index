@@ -101,17 +101,6 @@ test("all actual bodies replay through bounded production HTTP and durable eight
     }
     expect([reads, gates, batches, chunks]).toEqual([264, 264, 1, 33]);
     expect(maxWireBytes).toBeLessThan(16 * 1024 * 1024);
-    console.log(
-      JSON.stringify({
-        lonestarimportsActualReplay: {
-          reads,
-          gates,
-          batches,
-          chunks,
-          maxWireBytes,
-        },
-      }),
-    );
   } finally {
     fetchSpy.mockRestore();
   }
