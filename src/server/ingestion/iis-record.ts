@@ -2,14 +2,6 @@ import { inventoryVinWithCheckDigit as inventoryVin } from "./inventory-vin-chec
 import { iisRouteLabel } from "./iis-html";
 
 import type { IisRecord, IisControl, IisContext } from "./iis-schema";
-export {
-  IisRecordSchema,
-  IisControlSchema,
-  IisContextSchema,
-  type IisRecord,
-  type IisControl,
-  type IisContext,
-} from "./iis-schema";
 
 export interface IisNativeIdentity {
   make: string;
