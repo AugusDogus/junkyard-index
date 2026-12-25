@@ -29,7 +29,7 @@ export type PickersDisposition =
       reason: "active-scope-unproven";
     };
 
-export function pickersNativeDate(row: PickersNativeRow): string | null {
+function pickersNativeDate(row: PickersNativeRow): string | null {
   const raw = pickersLiteral(row.date);
   const match =
     typeof raw === "string" && /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(raw);
