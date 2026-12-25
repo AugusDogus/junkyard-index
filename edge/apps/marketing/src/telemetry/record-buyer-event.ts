@@ -37,7 +37,6 @@ export function holdPendingDiscordSignup(
     storage().setItem(
       PENDING_DISCORD_SIGNUP_KEY,
       JSON.stringify({
-        mode: "sign-up",
         hasTrialIntent: input.hasTrialIntent,
         source: input.source,
         at: now,

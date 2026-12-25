@@ -131,7 +131,6 @@ describe("bounty and sign-in telemetry schemas", () => {
       holdPendingDiscordSignup({ hasTrialIntent: true, source: "auth_page" }, now, () => storage),
     ).toBe(true);
     expect(peekPendingDiscordSignup(now + 3000, () => storage)).toEqual({
-      mode: "sign-up",
       hasTrialIntent: true,
       source: "auth_page",
       at: now,
