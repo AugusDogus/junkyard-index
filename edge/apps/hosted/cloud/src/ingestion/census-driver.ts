@@ -516,7 +516,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
       if (resumed.pendingPublish) {
         completed = true;
-        resumedPublish = resumed.pendingPublish;
+        // An unplaced VIN means the crawl was held before its census was sealed.
+        resumedPublish = resumed.observed.some((o) => o.locationCode === UNPLACED_LOCATION)
+          ? null
+          : resumed.pendingPublish;
         publishFailures = consecutiveCooldowns;
         cursor = resumed.cursor ?? undefined;
       }
@@ -907,12 +910,14 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     // Publishing matches presence by VIN across the source, so any accepted yard can carry an
     // unplaced VIN. A preserved yard may own it, which would refuse the whole census.
+    const known = observations.some((o) => o.locationCode === UNPLACED_LOCATION)
+      ? yield* listKnownSourceYards(source).pipe(Effect.result)
+      : null;
+
     const placeable =
-      observations.some((o) => o.locationCode === UNPLACED_LOCATION) &&
-      (yield* listKnownSourceYards(source).pipe(
-        Effect.map((known) => known.every((code) => acceptedCodes.has(code))),
-        Effect.orElseSucceed(() => false),
-      ));
+      known !== null &&
+      Result.isSuccess(known) &&
+      known.success.every((code) => acceptedCodes.has(code));
 
     const acceptedVins = new Set(placeable ? vehicles.map((v) => v.vin) : []);
 
@@ -954,6 +959,37 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         "held",
         `The saved crawl of ${source} no longer matches the census sealed from it, so it was not published. The next attempt crawls the source again.`,
       );
+
+    const holdFinishedCrawl = (failure: SqlError, observed: ProgressCheckpoint["observed"]) => {
+      const finished: ProgressCheckpoint = {
+        version: 1,
+        source,
+        day,
+        cursor: cursor ?? null,
+        pendingPublish: identity,
+        pagesProcessed,
+        raw,
+        processed,
+        rejected,
+        reportedDuplicates,
+        yards,
+        vehicles: crawledVehicles,
+        observed,
+        consecutiveCooldowns: publishFailures,
+      };
+
+      const diagnostics = collector.toCheckpoint();
+
+      return holdPublish(
+        failure,
+        diagnostics !== undefined ? { ...finished, diagnostics } : finished,
+      );
+    };
+
+    // Sealing now would drop the unplaced VINs and mark their cars missing, so the
+    // next pass places them.
+    if (known !== null && Result.isFailure(known) && isSqlError(known.failure))
+      return yield* holdFinishedCrawl(known.failure, observations);
 
     const openCensus = Effect.gen(function* () {
       const knownYards = yield* listKnownSourceYards(source);
@@ -1081,31 +1117,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     if (Result.isFailure(published)) {
       if (!isSqlError(published.failure)) return yield* stop("rejected", String(published.failure));
 
-      const failedCheckpoint: ProgressCheckpoint = {
-        version: 1,
-        source,
-        day,
-        cursor: cursor ?? null,
-        pendingPublish: identity,
-        pagesProcessed,
-        raw,
-        processed,
-        rejected,
-        reportedDuplicates,
-        yards,
-        vehicles: crawledVehicles,
-        observed: extraObserved,
-        consecutiveCooldowns: publishFailures,
-      };
-
-      const checkpointDiagnostics = collector.toCheckpoint();
-
-      return yield* holdPublish(
-        published.failure,
-        checkpointDiagnostics !== undefined
-          ? { ...failedCheckpoint, diagnostics: checkpointDiagnostics }
-          : failedCheckpoint,
-      );
+      return yield* holdFinishedCrawl(published.failure, extraObserved);
     }
 
     if (published.success.deferred)

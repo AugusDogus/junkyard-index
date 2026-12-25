@@ -3162,6 +3162,7 @@ test("persists accumulated yard issues and chunk errors before clearing progress
 /** The statements a finished crawl's publish can lose its connection on. The lost
  * reply commits the publication and then drops the answer to COMMIT. */
 const databaseFailures = {
+  "known yards": /SELECT code FROM \(\s+SELECT code FROM inventory\.yard/u,
   open: /INSERT INTO inventory\.source_census AS c/u,
   stage: /INSERT INTO inventory\.source_census_part/u,
   publish: /LOCK TABLE inventory\.publication_bootstrap/u,
@@ -3180,9 +3181,11 @@ const setupPublishFailures = Effect.fnUntraced(function* (
     readonly source?: "aero" | "urgiis";
     readonly firstChunk?: number;
     readonly partSize?: number;
+    /** Cars listed yesterday whose rows today's crawl could not read or place. */
+    readonly unplaced?: number;
   } = {},
 ) {
-  const { source = "aero", firstChunk, partSize } = options;
+  const { source = "aero", firstChunk, partSize, unplaced = 0 } = options;
   yield* setupSchema;
   const sql = yield* SqlClient.SqlClient;
   const { pglite } = yield* PgliteClient.PgliteClient;
@@ -3194,6 +3197,21 @@ const setupPublishFailures = Effect.fnUntraced(function* (
   const vehicles = Array.from({ length: count }, (_, i) =>
     makeVehicle(source, yard.code, (i + firstIndex) % count, listedAt),
   );
+
+  const yesterday = Date.now() - 86_400_000;
+
+  const unread = Array.from({ length: unplaced }, (_, i) =>
+    makeVehicle(source, yard.code, 9000 + i, new Date(yesterday).toISOString()),
+  );
+
+  if (unread.length > 0)
+    yield* sql.withTransaction(
+      reconcileYardInventory(
+        { yards: [yard], vehicles: unread, observedVins: unread.map((v) => v.vin) },
+        yesterday,
+        { source, code: yard.code, keepsOwner: () => false },
+      ),
+    );
 
   const objects = new Map<string, string>();
   let failedPut: string | null = null;
@@ -3288,7 +3306,10 @@ const setupPublishFailures = Effect.fnUntraced(function* (
               duplicateVehicles: 0,
               vehicles: cars,
               yards: [yard],
-              observedVins: cars.map((v) => ({ vin: v.vin, locationCode: yard.code })),
+              observedVins: [
+                ...cars.map((v) => ({ vin: v.vin, locationCode: yard.code })),
+                ...unread.map((v) => ({ vin: v.vin, locationCode: UNPLACED_LOCATION })),
+              ],
               errors: [],
             };
 
@@ -3375,6 +3396,43 @@ for (const at of ["open", "stage", "publish", "lost reply"] as const) {
     );
   }, 30_000);
 }
+
+for (const failures of [1, 2, 3]) {
+  test(`a listed car with no known yard stays listed when the yard lookup fails ${failures} times`, async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const aero = yield* setupPublishFailures(1000, { unplaced: 1 });
+        aero.failAt("known yards", failures);
+
+        for (let pass = 0; pass < failures; pass += 1) {
+          expect((yield* aero.run(`pass-${pass}`)).status).toBe("held");
+          expect(yield* aero.dueAfter(60_000)).toBe(true);
+        }
+
+        expect(yield* aero.run("last")).toMatchObject({ status: "published", accepted: 1000 });
+        expect(aero.crawls()).toBe(1);
+        expect(yield* aero.checkpoint).toBeNull();
+        expect(yield* aero.published).toEqual({ receipts: 1, publications: 1, vehicles: 1001 });
+        expect(aero.handoffs[0]?.observedVins).toHaveLength(1001);
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
+    );
+  }, 30_000);
+}
+
+test("a placed VIN stays placed when the publish after it fails", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const aero = yield* setupPublishFailures(1000, { unplaced: 1 });
+      aero.failAt("open");
+      expect((yield* aero.run("first")).status).toBe("held");
+      expect(yield* aero.dueAfter(60_000)).toBe(true);
+
+      expect(yield* aero.run("second")).toMatchObject({ status: "published", accepted: 1000 });
+      expect(yield* aero.published).toEqual({ receipts: 1, publications: 1, vehicles: 1001 });
+      expect(aero.handoffs).toMatchObject([{ runId: "first" }]);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
 
 for (const at of ["publish", "lost reply"] as const) {
   test(`a deferred publish keeps its checkpoint through a database failure (${at})`, async () => {
