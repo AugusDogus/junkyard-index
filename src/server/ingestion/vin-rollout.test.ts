@@ -52,16 +52,10 @@ indexed.searchTokens = indexed.searchTokens.filter(
   (token) => !token.startsWith("make="),
 );
 let version = 11;
-const requestsSeen: unknown[] = [];
 const searchForHits: AlertSearchClient["searchForHits"] = async ({
   requests,
 }) => ({
   results: requests.map((request) => {
-    requestsSeen.push({
-      version,
-      canonicalMake: indexed.make,
-      filters: request.filters,
-    });
     const clauses = [
       ...(request.filters ?? "").matchAll(
         /(makeAliases|make|searchTokens):"([^"]+)"/g,
@@ -130,9 +124,8 @@ async function matches() {
       throw new Error("Unexpected alert failure");
     expect(result.value.matchedCount).toBe(1);
   }
-  return 1;
 }
-expect(await matches()).toBe(1);
+await matches();
 await migrateSearchIndexBatch({
   cursor: null,
   batchesProcessed: 0,
@@ -142,20 +135,9 @@ await migrateSearchIndexBatch({
 expect(indexed.make).toBe("GMC");
 expect(indexed.makeAliases).toContain("Chevrolet");
 expect((await getSearchIndexCapabilities()).makeAliasesReady).toBe(false);
-expect(await matches()).toBe(1);
+await matches();
 version = 12;
-expect(await matches()).toBe(1);
-console.log(
-  JSON.stringify(
-    {
-      scenario: "schema-11 to schema-12 publication rollout",
-      matchCounts: [1, 1, 1],
-      requests: requestsSeen,
-    },
-    null,
-    2,
-  ),
-);
+await matches();
 client.close();
 `;
   const result = Bun.spawnSync([process.execPath, "--eval", script], {
@@ -177,7 +159,6 @@ import { ingestionRun, ingestionSourceRun, vehicle } from "./schema";
 import { RECONCILIATION_TEST_SCHEMA } from "./src/server/ingestion/durable-reconciliation-test-fixtures";
 import { IngestionSnapshotStore } from "./src/server/ingestion/ingestion-snapshot-store";
 import { makeVehicle } from "./src/server/ingestion/durable-ingestion-test-fixtures";
-import { normalizeCanonicalVehicle } from "./src/server/ingestion/normalization";
 
 const client = createClient({ url: ":memory:" });
 await client.executeMultiple(RECONCILIATION_TEST_SCHEMA);
@@ -254,13 +235,6 @@ expect(stored).toMatchObject({
   engine: "1.6L",
   locationName: "Kiker's U Pull It",
 });
-console.log(
-  JSON.stringify(
-    { readiness: false, expected: normalizeCanonicalVehicle(raw), stored },
-    null,
-    2,
-  ),
-);
 client.close();
 `;
   const result = Bun.spawnSync([process.execPath, "--eval", script], {
