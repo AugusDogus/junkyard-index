@@ -59,7 +59,6 @@ export function runVinplusCensus(startedAt: number, previousAcceptedCount: numbe
     const accounting = {
       recordsProcessed: 0,
       recordsRejected: 0,
-      recordsExcluded: 0,
       duplicateVehicles: 0,
     };
 

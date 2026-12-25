@@ -109,7 +109,6 @@ export function vinplusSnapshot(
     accounting: {
       recordsProcessed: stocks.size,
       recordsRejected: rejected,
-      recordsExcluded: 0,
       duplicateVehicles: duplicates,
     },
   };
