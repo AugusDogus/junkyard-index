@@ -277,7 +277,6 @@ test("propagates a failed batch and allows replay from the unchanged caller curs
     ),
   );
   expect(failed).toEqual(Either.left("checkpoint failed"));
-  expect(cursor).toEqual(WrenchApartCursor.initial);
   const result = await Effect.runPromise(
     streamWrenchApartInventoryWithRequestGate(
       { startCursor: cursor, onBatch: () => Effect.void },

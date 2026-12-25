@@ -162,7 +162,6 @@ test("failed callbacks return no advanced checkpoint", async () => {
       ),
     ),
   ).rejects.toThrow("real callback failure");
-  expect(WeberbrothersCursor.initial.phase).toBe("catalog");
 });
 test("required rejection and prior-run guards block terminal emission", async () => {
   mockSource([listing(), detail(), listing()]);

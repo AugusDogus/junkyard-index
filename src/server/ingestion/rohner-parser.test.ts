@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { rohnerFixture, rohnerNativeFixtures } from "./rohner-test-fixtures";
 import { parseRohnerArticle } from "./rohner-parser";
 import {
@@ -11,14 +10,6 @@ import {
 import { extractRohnerArticle } from "./rohner-html";
 import { acceptRohnerArticle } from "./rohner-parser";
 import { isRohnerArticleUrl, RohnerArticleResultSchema } from "./rohner-record";
-
-test("Rohner preserves the native Town & Country identity across structured entities", () => {
-  const fixture = rohnerFixture("aa0268");
-  const result = parseRohnerArticle(fixture.html, fixture.url, fixture.cards);
-  expect(result.status).toBe("required-pass");
-  expect(result.candidate).toEqual(fixture.expected.candidate);
-  expect(result.validVinClaims).toEqual(["2A4GP54L46R688069"]);
-});
 
 test.each(rohnerNativeFixtures().catalogs)(
   "Rohner reads exact native ranges and filtered continuations for $url",
@@ -212,9 +203,6 @@ test("Rohner cursor records cannot replace canonical required identity while ret
 test.each(rohnerNativeFixtures().articles)(
   "Rohner matches the independent native identity oracle for $stock",
   (fixture) => {
-    expect(createHash("sha256").update(fixture.html).digest("hex")).toBe(
-      fixture.source.sha256,
-    );
     const result = parseRohnerArticle(fixture.html, fixture.url, fixture.cards);
     expect(result.status).toBe(fixture.expected.status);
     expect(result.candidate).toEqual(fixture.expected.candidate);

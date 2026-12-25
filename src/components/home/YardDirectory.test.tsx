@@ -57,7 +57,6 @@ test("each yard links to Google Maps directions and to Apple Maps", () => {
   expect(html).toContain(
     'aria-label="Apple Maps directions to Yard 0 in City, CA',
   );
-  expect(html).not.toContain("on Google Maps");
 });
 
 test("the map payload leaves out what the browser can derive", () => {

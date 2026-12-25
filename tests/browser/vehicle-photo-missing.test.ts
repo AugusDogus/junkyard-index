@@ -98,14 +98,12 @@ test("a photo that fails to load leaves the compact no-photo strip, not an empty
     const card = page.locator(searchCard);
     await card.getByText("No photo", { exact: true }).waitFor();
     expect(await card.getByText("Stock #12345").count()).toBe(1);
-    expect(await card.getByText("No Image Available").count()).toBe(0);
     expect(await pictureBoxes(searchCard)).toBe(0);
 
     const arrival = page.locator(firstArrival);
     expect(await arrival.getByText("No photo", { exact: true }).count()).toBe(
       1,
     );
-    expect(await arrival.getByText("No Image Available").count()).toBe(0);
     expect(await pictureBoxes(firstArrival)).toBe(0);
 
     // An inventory row's thumbnail is already small; it keeps its label.

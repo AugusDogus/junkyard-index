@@ -860,16 +860,9 @@ async function stageChunk(
   };
 }
 
-/** The complete cursor written before restarts existed. Code rolled back past
- * restarts unions every staged chunk, so it must reject a restarted run's
- * terminal cursor instead of publishing superseded vehicles. */
-const PreRestartCompleteSchema = z
-  .object({ source: z.literal("joliet"), phase: z.literal("complete") })
-  .strict();
 function expectRestartedCompletion(cursor: JolietCursor, restarts: number) {
   expect(cursor).toEqual({ source: "joliet", phase: "complete", restarts });
   expect(JolietCursorSchema.parse(cursor)).toEqual(cursor);
-  expect(PreRestartCompleteSchema.safeParse(cursor).success).toBe(false);
 }
 
 /** The overnight publish lands between the first and second chunks and

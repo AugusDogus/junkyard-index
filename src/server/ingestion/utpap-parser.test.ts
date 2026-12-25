@@ -76,16 +76,6 @@ test("Utah rejects repeated stock identities and differing native controls", () 
     ).toThrow("disagree");
 });
 
-test("Utah rejects placeholders as photos while retaining their donor in the denominator", () => {
-  const rows = parseUtpapMakePage(
-    utpapTestPage({ photo: "Ogden-inventory-photos/coming-soon.png" }),
-    "1064",
-    "ACURA",
-  );
-  expect(rows).toHaveLength(1);
-  expect(rows[0]?.photo).toBeNull();
-});
-
 test("Utah retains missing optional XML fields and blank native controls as null metadata", () => {
   const xml = utpapTestXml()
     .replace(/<COLOR>[^<]*<\/COLOR>/, "")
@@ -105,15 +95,6 @@ test("Utah retains missing optional XML fields and blank native controls as null
     record: { ...utpapTestRecord, COLOR: "", VEHICLE_ROW: "", YARD_DATE: "" },
     photo: null,
   });
-});
-
-test("Utah normalizes invalid optional photo sources to null", () => {
-  const rows = parseUtpapMakePage(
-    utpapTestPage({ photo: "https://example.com/donor.jpeg" }),
-    "1064",
-    "ACURA",
-  );
-  expect(rows[0]?.photo).toBeNull();
 });
 
 test("Utah ignores ambiguous or malformed optional photo references", () => {

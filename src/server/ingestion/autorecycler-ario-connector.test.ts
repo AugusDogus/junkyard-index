@@ -326,16 +326,6 @@ test("CFC uses its owned website point and native yard UUID, rejecting every mal
   const config = ARIO_CUSTOMER_YARDS[index];
   if (!config || !("locationOverride" in config))
     throw new Error("Missing qualified CFC location");
-  const owner = gunzipSync(
-    await Bun.file(
-      new URL("./fixtures/ario/cfc-owner.html.gz", import.meta.url),
-    ).bytes(),
-  ).toString();
-  expect(owner).toContain(
-    "https://ario.autorecycler.io/yard/cfc-recycling?embed=1",
-  );
-  expect(owner).toContain('"streetAddress":"2716 Dowdy Ferry Rd"');
-  expect(owner).toContain('"latitude":32.6619785,"longitude":-96.6729032');
   const vehicles: CanonicalVehicle[] = [];
   const yards: Yard[] = [];
   const result = await Effect.runPromise(

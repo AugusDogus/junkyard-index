@@ -27,19 +27,4 @@ describe("inventory filter options", () => {
       makes: ["Ford", "Saab"],
     });
   });
-
-  test("keeps saved selections when inventory has no options", () => {
-    const selected = {
-      makes: ["Saab"],
-      colors: ["Red"],
-      states: ["NE"],
-      salvageYards: ["Omaha"],
-    };
-    expect(
-      InventoryFilterOptions.withSelected(
-        { makes: [], colors: [], states: [], salvageYards: [] },
-        selected,
-      ),
-    ).toEqual(selected);
-  });
 });

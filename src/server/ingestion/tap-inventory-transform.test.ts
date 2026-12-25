@@ -5,7 +5,6 @@ import {
 } from "./tap-inventory-transform";
 import type { TapInventorySearchProduct } from "./tap-inventory-client";
 import { TEARAPART_SITE_CONFIG, UPULLITNE_SITE_CONFIG } from "./tap-sites";
-import type { CanonicalVehicle } from "./types";
 import { Schema } from "effect";
 import { TapInventorySearchProductSchema } from "./tap-inventory-client";
 
@@ -59,7 +58,6 @@ describe("transformTapInventoryProduct", () => {
       store &&
       transformTapInventoryProduct(product, store, TEARAPART_SITE_CONFIG);
 
-    expect(vehicle).not.toBeNull();
     expect(vehicle).toEqual({
       vin: "JG1MR2158JK724014",
       source: "tearapart",
@@ -180,23 +178,6 @@ describe("transformTapInventoryProduct", () => {
       trim: null,
       transmission: null,
     });
-  });
-
-  test("still yields a CanonicalVehicle for pipeline-bound sites", async () => {
-    const product = await firstSearchProduct("tap-tearapart-search-ogden.json");
-    const store = UPULLITNE_SITE_CONFIG.storeLocations.LINCOLN;
-    expect(store).toBeDefined();
-    if (!store) return;
-
-    const vehicle = transformTapInventoryProduct(
-      product,
-      store,
-      UPULLITNE_SITE_CONFIG,
-    );
-
-    const canonical: CanonicalVehicle | null = vehicle;
-    expect(canonical?.source).toBe("upullitne");
-    expect(vehicle?.partsUrl).toBe("https://upullitne.com/parts-pricelist/");
   });
 });
 

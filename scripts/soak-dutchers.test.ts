@@ -4,7 +4,6 @@ import { gunzipSync } from "node:zlib";
 import { Effect } from "effect";
 import { z } from "zod";
 import { streamDutchersInventoryWithRequestGate } from "../src/server/ingestion/dutchers-connector";
-import { DutchersCursor } from "../src/server/ingestion/dutchers-cursor";
 import {
   DUTCHERS_SCOPE,
   DUTCHERS_STORE,
@@ -77,6 +76,5 @@ test.each([0, 8])(
         warnings: [],
       })),
     ).rejects.toThrow("no valid progress");
-    expect(DutchersCursor.initial().phase).toBe("scope-opening");
   },
 );

@@ -898,12 +898,13 @@ test("transport stops on redirects, denied responses, MIME, range, length and UT
     },
   ];
   for (const probe of probes) {
+    let redirect: RequestRedirect | undefined;
     let calls = 0;
     spyOn(globalThis, "fetch").mockImplementation(
       Object.assign(
         async (_input: RequestInfo | URL, init?: RequestInit) => {
           calls++;
-          expect(init?.redirect).toBe("manual");
+          redirect = init?.redirect;
           return probe();
         },
         { preconnect: () => {} },
@@ -913,6 +914,7 @@ test("transport stops on redirects, denied responses, MIME, range, length and UT
       Effect.runPromise(fetchPickersInventory(identityGate)),
     ).rejects.toThrow("prior inventory is preserved");
     expect(calls).toBe(1);
+    expect<RequestRedirect | undefined>(redirect).toBe("manual");
     spyOn(globalThis, "fetch").mockRestore();
   }
   let calls = 0;

@@ -10,7 +10,6 @@ import type { Row52Location, Row52Vehicle } from "~/lib/types";
 import {
   buildLocationIdFilter,
   buildVehicleQuery,
-  ROW52_LOCATION_FILTER_CHUNK_SIZE,
   selectRow52LocationGroup,
   streamRow52Inventory,
   transformRow52Vehicle,
@@ -131,14 +130,11 @@ describe("transformRow52Vehicle", () => {
     expect(canonical?.locationCity).toBe("Tulsa");
     expect(canonical?.state).toBe("Oklahoma");
     expect(canonical?.stateAbbr).toBe("OK");
+    expect(canonical?.locationCode).toBe("10590");
   });
 });
 
 describe("Row52 filtered crawl helpers", () => {
-  test("uses the measured maximum location filter chunk size", () => {
-    expect(ROW52_LOCATION_FILTER_CHUNK_SIZE).toBe(19);
-  });
-
   test("resumes after a stable yard ID when earlier yards disappear", () => {
     const currentLocationIds = Array.from(
       { length: 38 },

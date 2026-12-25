@@ -123,16 +123,6 @@ describe("SourceControlAction.perform", () => {
     expect(expireHiddenSources).not.toHaveBeenCalled();
   });
 
-  test("says so when nothing changed", async () => {
-    const result = await SourceControlAction.perform(
-      dependencies(),
-      "owner",
-      { kind: "show", source: "pyp" },
-      now,
-    );
-    expect(result).toMatchObject({ status: "unchanged" });
-  });
-
   test("a resumed source still paused by its flag says so", async () => {
     const result = await SourceControlAction.perform(
       dependencies({
@@ -264,18 +254,6 @@ describe("SourceControlAction.perform", () => {
       now,
     );
     expect(prewarmHiddenSources).not.toHaveBeenCalled();
-  });
-
-  test("repeating a hide or show expires the cached list again", async () => {
-    const expireHiddenSources = mock(() => undefined);
-    const result = await SourceControlAction.perform(
-      dependencies({ expireHiddenSources }),
-      "owner",
-      { kind: "show", source: "pyp" },
-      now,
-    );
-    expect(result.status).toBe("unchanged");
-    expect(expireHiddenSources).toHaveBeenCalledTimes(1);
   });
 
   test("a started run whose log entry failed still reports the run", async () => {

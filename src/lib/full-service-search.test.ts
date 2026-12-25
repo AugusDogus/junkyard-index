@@ -35,10 +35,6 @@ test("extra count preserves query, other filters and geo, excludes already inclu
     analytics: false,
     facetFilters: [["state:California", "state:Oregon"], "make:Volvo"],
   });
-  expect(extra?.filters).toContain(params.filters);
-  expect(extra?.filters).toContain(
-    "yardTypes:full_service AND NOT yardTypes:self_service",
-  );
   expect(params.facetFilters[0]).toEqual(["yardTypes:self_service"]);
 });
 

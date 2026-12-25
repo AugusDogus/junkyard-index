@@ -408,7 +408,6 @@ test("Denton caps each model's cards at its badge, so surplus pages cannot hide 
   // whole broken page: a plain card sum would still match the badges.
   const others = models.filter((model) => !broken.includes(model));
   const extra = Math.ceil((150 * broken.length) / others.length);
-  expect(extra * others.length).toBeGreaterThanOrEqual(150 * broken.length);
   for (const model of others) native.surplus.set(model, extra);
   const cold = await census(native, 600, null);
   // Surplus pages differ from their badges, so closing confirmed each one.
@@ -633,7 +632,6 @@ test("Denton confirms a surplus page that falls to its badge at closing and re-r
   // Day 609 (lowSince + 6) is a normal incremental run: it reads the page
   // (short), closing re-reads it, and the surplus is lowered to what the page
   // lists.
-  expect(609 - 603).toBe(6);
   const lowering = await census(
     native,
     609,

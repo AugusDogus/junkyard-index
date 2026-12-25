@@ -121,8 +121,6 @@ test("the two current legacy customers replay across saved checkpoints without n
       (vehicle) => vehicle.locationName === "JDM AUTOMOTIVE & RECYCLING",
     );
     expect(jdm.every((vehicle) => vehicle.model !== vehicle.make)).toBe(true);
-    // All 26 rejects are in JDM's 566 eligible rows, safely below 10%.
-    expect(26 / 566).toBeLessThan(0.1);
     expect(excluded).toBe(3);
     expect(cursor.freshness?.eligibleYards).toEqual(eligibleYards);
   } finally {

@@ -349,6 +349,9 @@ test.each([
   "907-333-6531",
 ])("requires visible physical binding: %s", (claim) => {
   rejected(synthetic.replace(claim, "unrelated"), "missing-physical-binding");
+});
+
+test("contact details in comments, scripts or textareas are not a visible physical binding", () => {
   rejected(
     synthetic.replace(contact, `<!-- ${contact} -->`),
     "missing-physical-binding",

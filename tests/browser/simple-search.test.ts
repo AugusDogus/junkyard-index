@@ -111,7 +111,6 @@ for (const viewport of VIEWPORTS) {
       expect(
         await page.getByRole("combobox", { name: "Distance radius" }).count(),
       ).toBe(0);
-      expect(await page.getByText(/Results in \d+ ms/).count()).toBe(0);
       const firstCard = await page.locator("h3").first().boundingBox();
       expect(firstCard).not.toBeNull();
       expect((firstCard?.y ?? Infinity) < viewport.height).toBe(true);

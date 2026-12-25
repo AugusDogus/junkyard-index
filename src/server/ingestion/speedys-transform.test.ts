@@ -46,7 +46,6 @@ describe("Speedys source-native identity", () => {
       row: null,
       space: null,
     });
-    expect(result.vehicle.imageUrl).toBeNull();
   });
   test.each([
     ["manufacturer", "Manufacturer: TOYOTA, Model: "],

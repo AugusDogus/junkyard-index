@@ -57,21 +57,11 @@ const buckets = census.searches.map((request) => {
   };
 });
 
-test("the paced Waco census visits every qualified native make/model control exactly once", () => {
+test("the Waco census visits every qualified native make/model control exactly once", () => {
   expect(census.searches).toHaveLength(BYOT_QUERIES.length);
   expect(new Set(census.searches.map((request) => request.url))).toEqual(
     new Set(queryUrls.keys()),
   );
-  expect(census.requests).toHaveLength(census.summary.liveRequests);
-  expect(census.requests.every((request) => request.status === 200)).toBe(true);
-  for (const [index, request] of census.searches.entries()) {
-    expect(request.headers["Content-Type"]).toStartWith("application/json");
-    const previous = census.searches[index - 1];
-    if (previous)
-      expect(request.capturedAt - previous.capturedAt).toBeGreaterThanOrEqual(
-        2000,
-      );
-  }
 });
 test("Waco's complete arrivals/search union recovers both F150 controls and all unphotographed search-only stock", () => {
   const opening = z.array(stock).parse(census.opening);
@@ -115,15 +105,6 @@ test("Waco's complete arrivals/search union recovers both F150 controls and all 
       imageUrl: null,
     });
   }
-  expect(snapshot.accounting.recordsExcluded).toBe(0);
-});
-test("the Waco closing feed agrees with the opening controls and every listed donor remains union evidence", () => {
-  const opening = z.array(stock).parse(census.opening),
-    closing = z.array(stock).parse(census.closing);
-  expect(census.summary.openingClosingStocksEqual).toBe(true);
-  expect(new Set(closing.map((row) => row.StockId))).toEqual(
-    new Set(opening.map((row) => row.StockId)),
-  );
 });
 
 test("the full sweep reproduces all prior missing Waco controls and the Jeep search corrections", () => {

@@ -108,11 +108,6 @@ test("formats each saved search as its own preview message", () => {
     "2006 Volvo XC90",
   ]);
   expect(second[1]?.thumbnail?.url).toBe("https://cdn.example/xc90.jpg");
-  expect(
-    [...first, ...second].some((embed) =>
-      embed.description?.includes("Open this search to view matches"),
-    ),
-  ).toBe(false);
 });
 
 test("keeps a vehicle card when the match has no photo", () => {

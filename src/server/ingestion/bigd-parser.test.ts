@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { parseBigdInventory, parseBigdYard } from "./bigd-parser";
 import { bigdSnapshot } from "./bigd-snapshot";
-import { BIGD_MINIMUM_INVENTORY } from "./bigd-yard-metadata";
 
 import { bigdNative } from "./bigd-test-fixtures";
 
@@ -91,7 +90,6 @@ test("keeps the source floor, duplicate, conflicting identity and prior-count gu
     bigdSnapshot(rows, null).vehicles.map((v) => v.vin),
   );
   const accepted = rows.filter((row) => acceptedVins.has(row.vin));
-  expect(BIGD_MINIMUM_INVENTORY).toBe(96);
   expect(() => bigdSnapshot(accepted.slice(0, 95), null)).toThrow();
   expect(bigdSnapshot(accepted.slice(0, 96), null).vehicles).toHaveLength(96);
   expect(() => bigdSnapshot(rows, 600)).toThrow();

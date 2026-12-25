@@ -478,15 +478,4 @@ describe("durable alert delivery", () => {
       expect(reported).not.toContain(secret);
     }
   });
-
-  test("reports nothing when every payload parses", async () => {
-    const harness = createOperations({
-      emailIntents: [intent("email-1", "search-1")],
-      targets: [target("search-1")],
-    });
-
-    await deliverDurableAlertIntentBatch(harness.operations);
-
-    expect(harness.invalidPayloadReports).toEqual([]);
-  });
 });

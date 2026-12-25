@@ -53,14 +53,17 @@ describe("Standard Auto Wreckers Toronto U-PIC connector", () => {
 
     const records = parseStandardupicCsv(samples.csv);
     expect(records.length).toBeGreaterThan(400);
-    expect(records[0]).toMatchObject({
-      stock: expect.any(String),
-      year: expect.any(String),
-      make: expect.any(String),
-      model: expect.any(String),
-      row: expect.any(String),
-      dateCreated: expect.any(String),
-      vin: expect.any(String),
+    expect(records[0]).toEqual({
+      stock: "UDMIT03902",
+      year: "2011",
+      make: "MITSUBISHI",
+      model: "LANCER HTBK",
+      color: "",
+      row: "UPIC WEST 22",
+      status: "",
+      dateCreated: "09/15/2026",
+      lastUpdate: "",
+      vin: "JA32X2HU2BU606529",
     });
 
     // Fail-closed page ownership & sheet extraction checks.

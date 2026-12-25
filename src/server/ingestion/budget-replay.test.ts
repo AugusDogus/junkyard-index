@@ -9,7 +9,6 @@ import { streamBudgetInventory } from "./budget-connector";
 import { BudgetProviderError } from "./budget-client";
 import { parseBudgetPage } from "./budget-parser";
 import { budgetSnapshot, validateBudgetSnapshot } from "./budget-transform";
-import { BUDGET_MINIMUM } from "./budget-yard-metadata";
 import { inventoryVinWithCheckDigit } from "./inventory-vin-check-digit";
 import {
   newestVehicleArrival,
@@ -138,7 +137,6 @@ test("Budget admits one third of the saved census and rejects below its floor", 
     budgetSnapshot(rows).vehicles.map((vehicle) => vehicle.vin),
   );
   const valid = rows.filter((record) => accepted.has(record.vin));
-  expect(BUDGET_MINIMUM).toBe(535);
   expect(() =>
     validateBudgetSnapshot(budgetSnapshot(valid.slice(0, 534))),
   ).toThrow("floor");

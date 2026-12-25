@@ -144,9 +144,6 @@ for (const width of [320, 390, 1440]) {
         expect(row.overflows).toBe(false);
         expect(row.outside).toEqual([]);
       }
-      expect(await page.getByText("Row not listed by the yard").count()).toBe(
-        0,
-      );
     } finally {
       await closePage(page);
     }

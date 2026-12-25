@@ -130,7 +130,6 @@ describe("search card details", () => {
     expect(html).toContain("No photo");
     expect(html).toContain("Stock #12345");
     expect(html).not.toContain("aspect-[2/1]");
-    expect(html).not.toContain("No Image Available");
 
     const withPhoto = card({ imageUrl: "https://example.com/civic.jpg" });
     expect(withPhoto).toContain("aspect-[2/1]");

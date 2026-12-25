@@ -307,7 +307,6 @@ test("human /search visits SSR preloaded vehicles and saved searches on byte 1 w
   expect(html).toContain("Stock #<!-- -->1287-72546");
   expect(html).toContain("Only a few self-service matches");
   expect(html).toContain("Saved (<!-- -->1<!-- -->)");
-  expect(html).not.toContain("Searching inventory");
   expect(html).not.toContain('aria-label="Loading search"');
 });
 

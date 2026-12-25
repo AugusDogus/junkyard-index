@@ -213,7 +213,7 @@ describe("Northwest native claims", () => {
     expect(assessed.status).toBe("required-reject");
     expect(assessed.reasons).toContain("conflicting-native-required-claims");
     expect(assessed.validVinClaims).toEqual([otherVin, ...rdx.vins]);
-    expect(assessed.record.vins).toEqual(record.vins);
+    expect(assessed.record.vins).toEqual([...rdx.vins, otherVin]);
     expect(assessed.nativeClaims.destinations).toHaveLength(2);
   });
 

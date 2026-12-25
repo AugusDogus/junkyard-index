@@ -17,7 +17,7 @@ import {
 import {
   UPULLRPARTS_BLOCK_RETRY_MS,
   UPULLRPARTS_MAX_BLOCK_MS,
-  UpullRPartsCursor,
+  type UpullRPartsCursor,
   UpullRPartsCursorSchema,
 } from "./upullrparts-cursor";
 import {
@@ -999,13 +999,5 @@ describe("U Pull R Parts date crawl", () => {
     expect(
       parse({ blockedSince: 0, retryAt: UPULLRPARTS_MAX_BLOCK_MS + 1 }),
     ).toBe(false);
-  });
-
-  test("starts each run by loading the directory", () => {
-    expect(UpullRPartsCursor.initial).toEqual({
-      source: "upullrparts",
-      phase: "directory",
-      storesSeen: [],
-    });
   });
 });

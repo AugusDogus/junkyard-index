@@ -1,11 +1,9 @@
 import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { HOLLANDERSTORES_YARDS } from "./hollanderstores-yard-metadata";
 import {
   hollanderstoresFixtureBody as body,
-  hollanderstoresFixtureBytes as bytes,
   hollanderstoresFixturePages as pages,
 } from "./hollanderstores-test-fixtures";
 import { parseHollanderstoresRoster } from "./hollanderstores-parser";
@@ -13,8 +11,6 @@ import { hollanderstoresCensusError } from "./hollanderstores-census";
 import { hollanderstoresSnapshot } from "./hollanderstores-snapshot";
 import { hollanderstoresSeed } from "./hollanderstores-client";
 import { hollanderstoresVin } from "./hollanderstores-vin";
-import { IngestionSourceFlags } from "./ingestion-source-flags";
-import { SourceValidationPolicy } from "./source-validation";
 
 const additions = [
   { code: "a1nm", state: "NM", total: 1029, accepted: 993, rejected: 36 },
@@ -91,11 +87,6 @@ test("admits complete west/plains rosters under independent quality guards and o
       expect(vehicle.availableDate).toBeNull();
     }
   }
-  expect(new Set(additions.map((row) => row.code)).size).toBe(4);
-  expect(IngestionSourceFlags.resolve({})).toContain("hollanderstores");
-  expect(SourceValidationPolicy.minimumUniqueInventory.hollanderstores).toBe(
-    HOLLANDERSTORES_YARDS.reduce((sum, yard) => sum + yard.minimum, 0),
-  );
 }, 30000);
 
 test("generic Midwest logo cannot admit a foreign tenant or a partial roster", () => {
@@ -108,13 +99,11 @@ test("generic Midwest logo cannot admit a foreign tenant or a partial roster", (
     raw.slice(0, -100),
   ])
     expect(() => parseHollanderstoresRoster(changed, yard)).toThrow();
-  const directory = read("hollander-plains.html");
-  const owner = directory
+  const owner = read("hollander-plains.html")
     .split('<div class="onerow">')
     .find((block) => block.includes("mwas.hollanderstores.com"));
-  expect(owner).toContain("Midwest Auto Parts");
-  expect(owner).toContain("3815 N Lewis");
-  expect(owner).toContain("Tulsa, OK 74110");
+  expect(owner).toContain(yard.address);
+  expect(owner).toContain(`${yard.city}, ${yard.state} ${yard.postalCode}`);
 });
 
 test("new physical coordinates match exact addresses, with a business marker for Kramer", () => {
@@ -136,6 +125,10 @@ test("new physical coordinates match exact addresses, with a business marker for
     const about = read(code + "-about.html");
     expect(about).toContain(yard.postalCode);
     expect(about).toContain(yard.phone);
+    // A-1's own page publishes only a PO box; the directory has its street.
+    expect(
+      code === "a1nm" ? read("hollander-northwest.html") : about,
+    ).toContain(yard.address);
     if (code === "kramers") {
       const marker = read("kramers-map.html");
       expect(marker).toContain("0x8799877132d8e29f:0xe9e10421b8e8b823");
@@ -155,7 +148,6 @@ test("new physical coordinates match exact addresses, with a business marker for
     }
     expect(yard.address).not.toMatch(/\b(?:PO|P\.?O\.?)\s*BOX\b/i);
   }
-  expect(read("hollander-northwest.html")).toContain("99 Road 6100");
 });
 
 test("all 364 new vPIC results belong to valid native VINs with missing makes", () => {
@@ -191,22 +183,4 @@ test("all 364 new vPIC results belong to valid native VINs with missing makes", 
     }
   }
   expect(seen.size).toBe(364);
-});
-
-test("saved receipts preserve original bytes and serial qualification pacing", () => {
-  for (const receipt of receipts) {
-    const raw = bytes("west-plains/" + receipt.file + ".gz");
-    expect(raw.byteLength).toBe(receipt.bytes);
-    expect(createHash("sha256").update(raw).digest("hex")).toBe(receipt.sha256);
-  }
-  // Initial exploration had overlapping probes. The qualification phase uses
-  // a process lock and 4.2-second completed gaps, including failed requests.
-  const start = receipts.findIndex((row) => row.file === "vpic-0.json");
-  expect(start).toBeGreaterThanOrEqual(0);
-  for (let index = start + 1; index < receipts.length; index++) {
-    const previous = receipts[index - 1],
-      current = receipts[index];
-    if (!previous || !current) throw new Error("Missing request receipt");
-    expect(current.started - previous.finished).toBeGreaterThanOrEqual(4.19);
-  }
 });

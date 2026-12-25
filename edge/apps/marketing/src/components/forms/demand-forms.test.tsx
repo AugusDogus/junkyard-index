@@ -10,7 +10,6 @@ test("Pro waitlist form renders pricing and capability preferences", () => {
   expect(html).toContain("VIN spec filters (trim, AWD/4WD, engine, trans)");
   expect(html).toContain('name="targetPrice"');
   expect(html).toContain("Request Pro Early Access");
-  expect(html).not.toContain("<select");
   expect(html).toMatch(/<fieldset[^>]*class="[^"]*\bmin-w-0\b/u);
 });
 

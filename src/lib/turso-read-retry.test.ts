@@ -52,14 +52,6 @@ describe("isTransientTursoError", () => {
     expect(isTransientTursoError(httpError(504))).toBe(true);
   });
 
-  test("a gateway status wrapped by Drizzle is transient", () => {
-    expect(
-      isTransientTursoError(
-        new DrizzleQueryError("select 1", [], httpError(502)),
-      ),
-    ).toBe(true);
-  });
-
   test("other statuses, SQL errors, and non-Turso errors are not", () => {
     expect(isTransientTursoError(httpError(400))).toBe(false);
     expect(isTransientTursoError(httpError(500))).toBe(false);

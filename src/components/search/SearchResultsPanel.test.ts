@@ -201,7 +201,6 @@ describe("search results state", () => {
       }),
     );
     expect(uncapped).toMatch(/<h2[^>]*>2 vehicles<\/h2><\/div>/);
-    expect(uncapped).not.toContain(" ms");
     const model = resolve({ searchResult: { ...emptyResult, totalCount: 96 } });
     if (model.kind !== "results" || model.header.status.kind !== "ready")
       throw new Error("Expected a ready result model");

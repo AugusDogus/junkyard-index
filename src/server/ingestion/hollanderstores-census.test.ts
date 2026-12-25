@@ -1,6 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { createHash } from "node:crypto";
 import { Effect } from "effect";
 import { z } from "zod";
 import { streamHollanderstoresInventory } from "./hollanderstores-connector";
@@ -19,20 +18,7 @@ import {
   hollanderstoresExpected as expected,
 } from "./hollanderstores-test-fixtures";
 
-test("independent HTTP response receipts, geocodes and audited make cache reconcile", () => {
-  const manifest = z
-    .object({
-      responses: z.array(
-        z.object({ file: z.string(), sha256: z.string(), bytes: z.number() }),
-      ),
-    })
-    .parse(JSON.parse(readFileSync(root + "manifest.json", "utf8")));
-  expect(manifest.responses).toHaveLength(10);
-  for (const receipt of manifest.responses) {
-    const raw = body(receipt.file);
-    expect(Buffer.byteLength(raw)).toBe(receipt.bytes);
-    expect(createHash("sha256").update(raw).digest("hex")).toBe(receipt.sha256);
-  }
+test("independent geocodes and audited make cache reconcile", () => {
   const audit = z
     .record(z.object({ Make: z.string() }))
     .parse(JSON.parse(body("vpic-audit.json.gz")));

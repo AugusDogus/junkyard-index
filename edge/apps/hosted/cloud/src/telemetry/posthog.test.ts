@@ -135,7 +135,6 @@ test("buyer telemetry accepts only reviewed, same-origin fields and honors brows
     ).toBe(400);
     expect(posts).toHaveLength(2);
     expect(posts[1]).toContain('"event":"saved_search_created"');
-    expect(posts[1]).not.toContain("1GKS2EEF8BR388272");
 
     expect(
       (

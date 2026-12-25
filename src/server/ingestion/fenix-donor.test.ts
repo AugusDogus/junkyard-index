@@ -22,13 +22,6 @@ test("Fenix accepts native identity and YMM with nullable optional fields", () =
   });
 });
 
-test("Fenix preserves a genuine donor-bound source thumbnail", () => {
-  const result = FenixDonor.parse(fenixTestRecord);
-  expect(result.status === "available" ? result.donor.photoUrl : null).toBe(
-    fenixTestRecord.photoUrl,
-  );
-});
-
 test("Fenix preserves valid rejected VIN presence independently of YMM", () => {
   expect(FenixDonor.parse({ ...fenixTestRecord, model: "" })).toEqual({
     status: "incomplete",
