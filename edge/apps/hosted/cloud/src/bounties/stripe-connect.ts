@@ -14,7 +14,12 @@ const ConnectSettings = Schema.Struct({
 class BountyStripeError extends Schema.TaggedError<BountyStripeError>()("BountyStripeError", {
   operation: Schema.String,
   detail: Schema.optionalKey(Schema.String),
-}) {}
+  code: Schema.optionalKey(Schema.String),
+}) {
+  override get message() {
+    return this.detail ? `${this.operation}: ${this.detail}` : this.operation;
+  }
+}
 
 export interface BountyStripeConnect {
   readonly token: Redacted.Redacted<string>;
@@ -60,6 +65,7 @@ export const bountyStripeConnectSettings = Effect.gen(function* () {
 
 const StripeErrorBody = Schema.Struct({
   error: Schema.Struct({
+    code: Schema.optionalKey(Schema.String),
     message: Schema.optionalKey(Schema.String),
   }),
 });
@@ -69,8 +75,10 @@ const connectStripeRequest = (
   path: string,
   fields?: URLSearchParams,
   idempotencyKey?: string,
-) =>
-  Effect.tryPromise({
+) => {
+  const operation = path.split("?")[0] ?? "request";
+
+  return Effect.tryPromise({
     try: async (signal) => {
       const response = await connect.transport(new URL("https://api.stripe.com/v1/" + path), {
         method: fields ? "POST" : "GET",
@@ -88,18 +96,28 @@ const connectStripeRequest = (
 
       if (!response.ok) {
         const parsed = Schema.decodeUnknownOption(Schema.fromJsonString(StripeErrorBody))(text);
-        const detail = Option.isSome(parsed) ? parsed.value.error.message : undefined;
-        throw new Error(detail ? `HTTP ${response.status}: ${detail}` : `HTTP ${response.status}`);
+        const error = Option.isSome(parsed) ? parsed.value.error : undefined;
+
+        throw new BountyStripeError({
+          operation,
+          detail: error?.message
+            ? `HTTP ${response.status}: ${error.message}`
+            : `HTTP ${response.status}`,
+          ...(error?.code ? { code: error.code } : undefined),
+        });
       }
 
       return JSON.parse(text);
     },
     catch: (cause) =>
-      new BountyStripeError({
-        operation: path.split("?")[0] ?? "request",
-        ...(cause instanceof Error ? { detail: cause.message } : undefined),
-      }),
+      cause instanceof BountyStripeError
+        ? cause
+        : new BountyStripeError({
+            operation,
+            ...(cause instanceof Error ? { detail: cause.message } : undefined),
+          }),
   }).pipe(Effect.timeout("8 seconds"));
+};
 
 const ExpressAccountResponse = Schema.Struct({
   id: Schema.String.check(Schema.isPattern(/^acct_[a-zA-Z0-9]+$/u)),
@@ -333,8 +351,17 @@ export const releasePullerTransfer = Effect.fnUntraced(function* (
 
 const RefundResponse = Schema.Struct({
   id: Schema.String.check(Schema.isPattern(/^re_[a-zA-Z0-9_]+$/u)),
+  status: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 
+const HOUR_MS = 3_600_000;
+
+/**
+ * Refunds the whole payment and succeeds only when Stripe took the refund, or with null when it says
+ * the charge is already refunded. Stripe replays a stored failure for as long as it keeps a key, so the key changes
+ * each hour to let a later retry really run. That cannot refund twice: with no amount, Stripe refunds
+ * what is left of the charge and refuses once nothing is.
+ */
 export const refundEscrowPayment = Effect.fnUntraced(function* (
   connect: BountyStripeConnect,
   input: {
@@ -348,18 +375,28 @@ export const refundEscrowPayment = Effect.fnUntraced(function* (
     "metadata[jyi_bounty_id]": input.bountyId,
   });
 
-  const wire = yield* connectStripeRequest(
+  const hour = Math.floor((yield* Clock.currentTimeMillis) / HOUR_MS);
+
+  return yield* connectStripeRequest(
     connect,
     "refunds",
     fields,
-    `jyi-bounty-refund:${input.bountyId}`,
+    `jyi-bounty-refund:${input.bountyId}:${input.paymentIntentId}:${hour}`,
+  ).pipe(
+    Effect.flatMap((wire) =>
+      Schema.decodeUnknownEffect(RefundResponse)(wire).pipe(
+        Effect.mapError(() => new BountyStripeError({ operation: "decode refund" })),
+      ),
+    ),
+    Effect.filterOrFail(
+      (refund) => refund.status !== "failed" && refund.status !== "canceled",
+      (refund) => new BountyStripeError({ operation: "refunds", detail: `${refund.id} failed` }),
+    ),
+    Effect.map((refund) => refund.id),
+    Effect.catchTag("BountyStripeError", (error) =>
+      error.code === "charge_already_refunded" ? Effect.succeed(null) : Effect.fail(error),
+    ),
   );
-
-  const refund = yield* Schema.decodeUnknownEffect(RefundResponse)(wire).pipe(
-    Effect.mapError(() => new BountyStripeError({ operation: "decode refund" })),
-  );
-
-  return refund.id;
 });
 
 const WebhookEnvelope = Schema.Struct({

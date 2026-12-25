@@ -84,16 +84,16 @@ const PayoutRow = Schema.Struct({
 
 const RefundRow = Schema.Struct({
   id: Schema.String,
-  escrow_status: Schema.Literals([
-    "unfunded",
-    "checkout_pending",
-    "funded_held",
-    "ready_for_payout",
-    "payout_released",
-    "refunded",
-  ]),
-  stripe_payment_intent_id: Schema.NullOr(Schema.String),
+  stripe_payment_intent_id: Schema.String,
 });
+
+// A cancelled bounty that holds a payment and is not yet marked refunded still owes the buyer. The
+// payment can be recorded while escrow is unfunded or checkout_pending, when the buyer pays after
+// cancelling.
+const refundOwed = (sql: SqlClient.SqlClient) => sql`(status = 'cancelled'
+  AND escrow_status IN ('unfunded', 'checkout_pending', 'funded_held', 'ready_for_payout')
+  AND stripe_payment_intent_id IS NOT NULL
+  AND stripe_transfer_id IS NULL)`;
 
 export const readPullerStripeAccount = Effect.fnUntraced(function* (userId: string) {
   const sql = yield* SqlClient.SqlClient;
@@ -321,7 +321,7 @@ export const markEscrowRefundedByPaymentIntent = Effect.fnUntraced(function* (
         updated_at = now()
     WHERE stripe_payment_intent_id = ${paymentIntentId}
       AND stripe_transfer_id IS NULL
-      AND escrow_status IN ('funded_held', 'ready_for_payout')`;
+      AND (escrow_status IN ('funded_held', 'ready_for_payout') OR ${refundOwed(sql)})`;
 });
 
 export const markEscrowRefundedByBounty = Effect.fnUntraced(function* (bountyId: string) {
@@ -332,28 +332,37 @@ export const markEscrowRefundedByBounty = Effect.fnUntraced(function* (bountyId:
         updated_at = now()
     WHERE id = ${bountyId}::uuid
       AND stripe_transfer_id IS NULL
-      AND (
-        escrow_status IN ('funded_held', 'ready_for_payout')
-        OR (status = 'cancelled' AND escrow_status = 'checkout_pending')
-      )`;
+      AND (escrow_status IN ('funded_held', 'ready_for_payout') OR ${refundOwed(sql)})`;
 });
 
 export const readRefundCandidate = Effect.fnUntraced(function* (bountyId: string) {
   const sql = yield* SqlClient.SqlClient;
 
   const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(RefundRow))(
-    yield* sql`SELECT id::text AS id, escrow_status, stripe_payment_intent_id
+    yield* sql`SELECT id::text AS id, stripe_payment_intent_id
       FROM bounties.bounty
       WHERE id = ${bountyId}::uuid
-        AND stripe_transfer_id IS NULL`,
+        AND stripe_payment_intent_id IS NOT NULL
+        AND stripe_transfer_id IS NULL
+        AND (escrow_status = 'funded_held' OR ${refundOwed(sql)})`,
   );
 
-  if (!row || row.escrow_status !== "funded_held" || !row.stripe_payment_intent_id) return null;
+  return row ? { bountyId: row.id, paymentIntentId: row.stripe_payment_intent_id } : null;
+});
 
-  return {
-    bountyId: row.id,
-    paymentIntentId: row.stripe_payment_intent_id,
-  };
+/** A random batch, so refunds Stripe keeps refusing cannot hold back the rest. */
+export const listOwedRefunds = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  const rows = yield* Schema.decodeUnknownEffect(Schema.Array(RefundRow))(
+    yield* sql`SELECT id::text AS id, stripe_payment_intent_id
+      FROM bounties.bounty
+      WHERE ${refundOwed(sql)}
+      ORDER BY random()
+      LIMIT 25`,
+  );
+
+  return rows.map((row) => ({ bountyId: row.id, paymentIntentId: row.stripe_payment_intent_id }));
 });
 
 type PayoutReleaseCandidate =

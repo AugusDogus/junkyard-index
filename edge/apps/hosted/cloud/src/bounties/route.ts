@@ -148,7 +148,10 @@ export const bountyApiResponse = Effect.fnUntraced(function* (
   const result = yield* account.writeBountyBoard(cookie, decoded.success);
 
   return result.ok
-    ? yield* HttpServerResponse.json({ id: result.id, status: result.status }, { headers })
+    ? yield* HttpServerResponse.json(
+        { id: result.id, status: result.status, refund: result.refund },
+        { headers },
+      )
     : yield* HttpServerResponse.json({ error: result.message }, { status: result.status, headers });
 });
 
