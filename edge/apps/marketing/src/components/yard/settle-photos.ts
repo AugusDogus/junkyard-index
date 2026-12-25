@@ -195,8 +195,27 @@ function openLightbox(trigger: HTMLButtonElement) {
 
   const img = document.createElement("img");
   img.alt = titleText;
-  img.className = "max-h-[66dvh] w-full object-contain";
+  img.className = "relative z-10 max-h-[66dvh] w-full object-contain";
   let triedOriginal = !preview || preview === original;
+  const thumbSrc = thumbImg.currentSrc || thumbImg.getAttribute("src") || "";
+
+  if (thumbSrc && thumbSrc !== (preview || original)) {
+    const placeholder = document.createElement("img");
+    placeholder.src = thumbSrc;
+    placeholder.alt = "";
+    placeholder.setAttribute("aria-hidden", "true");
+    placeholder.className =
+      "pointer-events-none absolute inset-0 size-full object-contain opacity-90";
+    img.classList.add("opacity-0", "transition-opacity", "duration-150");
+    img.addEventListener("load", () => {
+      img.classList.remove("opacity-0");
+      placeholder.remove();
+    });
+    lb.frame.replaceChildren(placeholder, img);
+  } else {
+    lb.frame.replaceChildren(img);
+  }
+
   img.src = preview || original;
 
   if (triedOriginal) img.referrerPolicy = "no-referrer";
@@ -215,8 +234,6 @@ function openLightbox(trigger: HTMLButtonElement) {
     fallback.textContent = "Photo could not be loaded.";
     lb.frame.replaceChildren(fallback);
   });
-
-  lb.frame.replaceChildren(img);
 
   if (!lb.dialog.open) lb.dialog.showModal();
 }
