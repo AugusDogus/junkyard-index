@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
 import { PgliteClient } from "@effect/sql-pglite";
-import { Effect } from "effect";
+import { BountyCommand } from "@junkyard-index/hosted-cloud-web/bounties";
+import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { createAuth } from "../migrations/auth.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { createSearch } from "../migrations/search.ts";
+import { photoPrefix } from "../photos/donor-photo.ts";
 import { canUploadProofPhoto, listBountyBoard, mutateBounty, type ZipGeoLookup } from "./store.ts";
 
 const stubZip: ZipGeoLookup = (zip) =>
@@ -15,8 +17,22 @@ const stubZip: ZipGeoLookup = (zip) =>
       : { city: "Dallas", stateAbbr: "TX", lat: 32.7767, lng: -96.797 },
   );
 
-const sampleProof =
-  "/donor-photos/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+// The URL the proof photo upload returns.
+const sampleProof = photoPrefix + "0123456789abcdef".repeat(4);
+
+test("proof of pull accepts the URL its photo upload returns, and no other host or path", () => {
+  const accepts = (proofPhotoUrl: string) =>
+    Schema.is(BountyCommand)({
+      action: "submit_proof",
+      bountyId: "550e8400-e29b-41d4-a716-446655440000",
+      proofPhotoUrl,
+    });
+
+  expect(accepts(sampleProof)).toBe(true);
+  expect(accepts("https://evil.example" + sampleProof)).toBe(false);
+  expect(accepts(sampleProof + "/../x")).toBe(false);
+  expect(accepts(photoPrefix + "short")).toBe(false);
+});
 
 test("full bounty lifecycle matches live donor vehicles and enforces role state machine", async () => {
   await Effect.runPromise(

@@ -393,7 +393,7 @@ test("escrow store enforces full Stripe Connect lifecycle and funded cancellatio
           action: "submit_proof",
           bountyId: created.id,
           proofPhotoUrl:
-            "/donor-photos/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "/api/inventory-photos/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         },
         geo,
       );
