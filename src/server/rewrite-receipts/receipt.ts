@@ -19,7 +19,6 @@ export const {
   auditEnd: AUDIT_END,
   receiptPrefix: PREFIX,
   blobPrefix,
-  statusKey,
 } = receiptWindow(WINDOW_START);
 export const DIGEST = /^[0-9a-f]{64}$/;
 type Series = "buyer" | "ssr";

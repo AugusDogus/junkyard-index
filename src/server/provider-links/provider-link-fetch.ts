@@ -82,7 +82,6 @@ async function plain(
 }
 
 export const ProviderLinkFetch = {
-  BROWSER_HEADERS,
   plain,
   errorMessage,
   isTimeout,

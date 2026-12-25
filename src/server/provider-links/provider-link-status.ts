@@ -180,7 +180,6 @@ async function record(
   results: readonly SourceResult[],
   runAt: Date,
 ): Promise<void> {
-  const now = runAt;
   if (results.length === 0) return;
   await database
     .insert(providerLinkCheck)
@@ -189,8 +188,8 @@ async function record(
         source: result.source,
         outcome: result.outcome,
         streak: 1,
-        since: now,
-        checkedAt: now,
+        since: runAt,
+        checkedAt: runAt,
         samples: JSON.stringify(result.detail),
       })),
     )
