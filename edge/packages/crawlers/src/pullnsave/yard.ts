@@ -1,14 +1,8 @@
-export const PULLNSAVE_ORIGIN = "https://app.pullnsaveapp.com";
-export const PULLNSAVE_CATALOG = PULLNSAVE_ORIGIN + "/v1/Vehicles/Search";
-export const PULLNSAVE_SELECTOR = "https://www.pullnsave.com/inventory/";
-
 const reviewed = [
   [
-    1,
     "PNS-SLC",
     "Salt Lake City",
     "Salt Lake City",
-    "Utah",
     "UT",
     "84128",
     "6980 W 2100 S",
@@ -16,11 +10,9 @@ const reviewed = [
     -112.03428,
   ],
   [
-    2,
     "PNS-PHX-SOUTH",
     "Phoenix South",
     "Phoenix",
-    "Arizona",
     "AZ",
     "85009",
     "504 S 27th Ave",
@@ -28,11 +20,9 @@ const reviewed = [
     -112.1194517,
   ],
   [
-    3,
     "PNS-GLENDALE",
     "Glendale",
     "Glendale",
-    "Arizona",
     "AZ",
     "85303",
     "6841 W Northern Ave",
@@ -40,35 +30,20 @@ const reviewed = [
     -112.2064802,
   ],
   [
-    4,
     "PNS-PHX-NORTH",
     "Phoenix North",
     "Phoenix",
-    "Arizona",
     "AZ",
     "85009",
     "320 S 27th Ave",
     33.4451272,
     -112.1206582,
   ],
+  ["PNS-GILBERT", "Gilbert", "Gilbert", "AZ", "85233", "623 N Cooper Rd", 33.3612596, -111.8052413],
   [
-    5,
-    "PNS-GILBERT",
-    "Gilbert",
-    "Gilbert",
-    "Arizona",
-    "AZ",
-    "85233",
-    "623 N Cooper Rd",
-    33.3612596,
-    -111.8052413,
-  ],
-  [
-    6,
     "PNS-SPRINGVILLE",
     "Springville",
     "Springville",
-    "Utah",
     "UT",
     "84663",
     "615 W 1600 South",
@@ -76,11 +51,9 @@ const reviewed = [
     -111.6448188,
   ],
   [
-    7,
     "PNS-TUCSON",
     "Tucson",
     "Tucson",
-    "Arizona",
     "AZ",
     "85756",
     "6671 E Littletown Rd",
@@ -88,11 +61,9 @@ const reviewed = [
     -110.8529162,
   ],
   [
-    9,
     "PNS-RIVERSIDE",
     "Riverside",
     "Riverside",
-    "California",
     "CA",
     "92507",
     "1944 Spruce St",
@@ -104,9 +75,7 @@ const reviewed = [
 // Reviewed physical locations from the legacy provider registry. Eligibility
 // still comes from each public selector response, never from an API row alone.
 export const pullNSaveYards = reviewed.map(
-  ([store, code, label, city, region, state, postalCode, address, lat, lng]) => ({
-    store,
-    region,
+  ([code, label, city, state, postalCode, address, lat, lng]) => ({
     yard: {
       source: "pullnsave" as const,
       code,
@@ -124,5 +93,3 @@ export const pullNSaveYards = reviewed.map(
     },
   }),
 );
-
-export type PullNSaveYard = (typeof pullNSaveYards)[number];
