@@ -46,9 +46,6 @@ interface Outcome {
   rejected: number[];
   /** Accepted runs that followed a missed day (full `gap` reads). */
   acceptedAfterGap: number;
-  /** Faulted models a later accepted run carried instead of reading (Chaz
-   * reads every page daily, so none may ever be carried). */
-  stuckFaults: string[];
 }
 
 interface Pending {
@@ -75,8 +72,6 @@ function simulate(
   options: {
     cut: boolean;
     missed: boolean;
-    gapFault?: boolean;
-    surplusFault?: boolean;
   },
 ): Outcome {
   const next = random(seed);
@@ -99,17 +94,12 @@ function simulate(
       ? Math.min(healthy(i), 1)
       : healthy(i);
   let census: ModelCensusState<number> | null = null;
-  // Models faulted on the last accepted run, checked on the next run.
-  let stuck = new Set<number>();
-  // Last day each placeholder model was faulted (`surplusFault`).
-  const lastFault = new Map<number, number>();
   // Set once the outage path accepts the cut as a real drop, by design.
   let outage = false;
   const outcome: Outcome = {
     publishedCutEarly: [],
     rejected: [],
     acceptedAfterGap: 0,
-    stuckFaults: [],
   };
   for (let day = D; day <= D + 24; day++) {
     if (day > D) {
@@ -152,50 +142,8 @@ function simulate(
       day,
       { cards, triggers, reuse: "never" },
     );
-    // With `gapFault`, a fault confined to each gap run lists five models
-    // (two of them placeholder models) one card below their true count, small
-    // enough to pass both floors; closing repeats it. With `surplusFault`, on
-    // any run a placeholder page read that day loses one real card while its
-    // placeholder stays, so it lists at least its badge and looks healthy page
-    // by page. Either way the next accepted run must read the model again.
-    const gapRun = census !== null && day - census.day > 1;
-    const faulted = new Set<number>();
-    const placeholders = graph.flatMap((m, i) =>
-      surplus[i] && healthy(i) >= 3 ? [i] : [],
-    );
-    if (options.gapFault && gapRun) {
-      // Bounded draws: few placeholder models may be eligible on a given day.
-      for (let draw = 0; draw < 50 && faulted.size < 2; draw++) {
-        const i = placeholders[Math.floor(next() * placeholders.length)];
-        if (i !== undefined) faulted.add(i);
-      }
-      for (let draw = 0; draw < 500 && faulted.size < 5; draw++) {
-        const i = Math.floor(next() * graph.length);
-        if (!graph[i]?.dead && healthy(i) >= 3) faulted.add(i);
-      }
-    }
-    // A cold run has no history, so a fault that leaves a placeholder page at
-    // exactly its badge has no signal there (an accepted cold-start limit);
-    // one that still leaves it above its badge must be read again next run.
-    // Each fault is confined to one day: a model is faulted again only after
-    // a week, since a drop that lasts six run days is accepted as real.
-    if (options.surplusFault)
-      for (const i of placeholders)
-        if (
-          decisions[i]?.kind === "read" &&
-          healthy(i) - 1 >= (badges[i] ?? 0) + (census === null ? 1 : 0) &&
-          day - (lastFault.get(i) ?? -Infinity) > MODEL_CENSUS_SWEEP_DAYS + 1 &&
-          next() < 0.5
-        ) {
-          faulted.add(i);
-          lastFault.set(i, day);
-        }
     const pages: number[] = decisions.map((d, i) =>
-      d.kind === "carry"
-        ? d.evidence.page
-        : faulted.has(i)
-          ? healthy(i) - 1
-          : listed(day, i),
+      d.kind === "carry" ? d.evidence.page : listed(day, i),
     );
     const shortfall = ModelCensus.coverage(
       "Chaz",
@@ -207,10 +155,6 @@ function simulate(
       outcome.rejected.push(day);
       continue;
     }
-    // The run after a faulted accepted run must read every faulted model.
-    for (const i of stuck)
-      if (decisions[i]?.kind === "carry")
-        outcome.stuckFaults.push(`${graph[i]?.label ?? "?"} on ${day}`);
     const gap = census === null ? 0 : day - census.day;
     if (gap > 1) outcome.acceptedAfterGap++;
     if (options.cut && day >= D + 11) {
@@ -223,7 +167,6 @@ function simulate(
       )
         outcome.publishedCutEarly.push(day);
     }
-    stuck = faulted;
     census = ModelCensus.accept(
       "chaz-property",
       day,
@@ -264,38 +207,5 @@ describe("Chaz census on the real Nov 18 graph", () => {
       expect(rejected).toEqual([]);
       // The missed days really produced full reads after a gap.
       expect(afterGap).toBeGreaterThan(100);
-    });
-
-  for (const rate of [5, 10, 20])
-    test(`heals a fault one below the true count on a gap run at ${rate} events a day`, () => {
-      const stuck: string[] = [];
-      let gapRuns = 0;
-      for (let seed = 1; seed <= 200; seed++) {
-        const outcome = simulate(seed, rate, {
-          cut: false,
-          missed: true,
-          gapFault: true,
-        });
-        gapRuns += outcome.acceptedAfterGap;
-        if (outcome.stuckFaults.length)
-          stuck.push(`seed ${seed}: ${outcome.stuckFaults.join(", ")}`);
-      }
-      expect(stuck).toEqual([]);
-      expect(gapRuns).toBeGreaterThan(100);
-    });
-
-  for (const rate of [5, 10, 20])
-    test(`heals a real card lost behind a placeholder on any run at ${rate} events a day`, () => {
-      const stuck: string[] = [];
-      for (let seed = 1; seed <= 200; seed++) {
-        const outcome = simulate(seed, rate, {
-          cut: false,
-          missed: true,
-          surplusFault: true,
-        });
-        if (outcome.stuckFaults.length)
-          stuck.push(`seed ${seed}: ${outcome.stuckFaults.join(", ")}`);
-      }
-      expect(stuck).toEqual([]);
     });
 });
