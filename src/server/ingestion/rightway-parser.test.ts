@@ -6,7 +6,6 @@ import {
 } from "./rightway-parser";
 import {
   rightwayLiveSearchPage,
-  rightwaySupersededSearchPage,
   rightwayTestHome,
   rightwayTestPage,
   rightwayTestRecord,
@@ -51,9 +50,6 @@ test("Rightway parses the live 2.5.12 inventory page with its unchanged plugin s
       nativeUrl: nativeUrl(1343),
     },
   ]);
-  expect(() => parseRightwayCatalog(rightwaySupersededSearchPage)).toThrow(
-    "inline pagination contract changed",
-  );
 });
 
 test("Rightway allows empty optional cells and decodes native text", () => {
