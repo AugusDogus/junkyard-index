@@ -10,12 +10,9 @@ export interface IisModelRoute {
   donorPath: string;
 }
 
-/** Advertised model donors and the badged explicit empties tolerated because
- * live probes proved their routes unreachable on this host. */
+/** Warnings name the badged explicit empties tolerated because live probes
+ * proved their routes unreachable on this host. */
 export interface IisModelReach {
-  advertised: number;
-  unreachable: IisControl[];
-  unreachableCount: number;
   warnings: string[];
 }
 
@@ -105,9 +102,6 @@ export const IisModelRoute = {
     return {
       ok: true,
       value: {
-        advertised,
-        unreachable: tolerated,
-        unreachableCount,
         warnings: tolerated.length
           ? [
               `${unreachableCount}/${advertised} advertised model donors sit on routes proven unreachable on this host (${listed(tolerated).join(", ")}); the maximum is 1%.`,
