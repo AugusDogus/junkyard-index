@@ -291,9 +291,9 @@ test("a Calton page whose body stalls past 20 s defers through the shared timeou
     "text/html",
   );
   expect(error).toBeInstanceOf(ProviderRefusedDeferred);
-  expect(deferral?.message).toContain("timed out");
+  expect(deferral?.message).toContain("within 20 s (timed out)");
   expect(deferral && ProviderChunkClock.cooldownOf(deferral)).toEqual({
     ...SHARED_LANE_DEFERRAL_COOLDOWN,
     retryAfterMs: 0,
   });
-}, 30_000);
+});

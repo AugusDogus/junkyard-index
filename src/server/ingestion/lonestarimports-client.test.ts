@@ -263,11 +263,11 @@ test("a Lonestar Imports page whose body stalls past 20 s defers through the sha
     "application/json",
   );
   expect(error).toBeInstanceOf(ProviderRefusedDeferred);
-  expect(deferral?.message).toContain("timed out");
+  expect(deferral?.message).toContain("within 20 s (timed out)");
   expect(deferral && ProviderChunkClock.cooldownOf(deferral)).toEqual(
     DEFAULT_TIMEOUT_COOLDOWN,
   );
-}, 30_000);
+});
 
 test("an HTTP 500 page keeps the chunk's validated pages and the next chunk resumes on HTTP 200", async () => {
   let served = 0;
