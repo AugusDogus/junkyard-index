@@ -1774,7 +1774,8 @@ export default Marketing.make(
           isHtmlResponse &&
           !hasSession &&
           stage !== "private" &&
-          isRestorableGuestPage(url.pathname, documents)
+          // Serving a page can rewrite `url`, so check the path that was requested.
+          isRestorableGuestPage(requestPath, documents)
         )
           result = HttpServerResponse.setHeader(result, "cache-control", "private, no-cache");
 
