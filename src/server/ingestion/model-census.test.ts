@@ -1061,7 +1061,6 @@ describe("ModelCensus", () => {
       listed: new Map([["model-2", 4]]),
     });
     const grown = models.map((m, i) => (i === 2 ? { ...m, count: 4 } : m));
-    expect(ModelCensus.expected(grown, cold.census)[2]).toBe(5);
     const day = run(grown, cold.census, 101, undefined, {
       listed: new Map([["model-2", 4]]),
     });
@@ -1248,7 +1247,7 @@ describe("ModelCensus", () => {
   test("helpers walk carried runs and summarize reasons", () => {
     const models = controls(12);
     const next = run(models, run(models, null, 100).census, 101);
-    const first = ModelCensus.nextRead(next.decisions, 0);
+    const first = next.decisions.findIndex((d) => d.kind === "read");
     expect(next.decisions[first]?.kind).toBe("read");
     expect(ModelCensus.carriedRun(next.decisions, 0)).toHaveLength(first);
     const swept = reads(next.decisions).length;

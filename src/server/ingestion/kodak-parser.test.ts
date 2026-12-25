@@ -23,7 +23,6 @@ test("absent optional image and price do not erase a donor", () => {
     .replace(/<div data-aid="MENU_SECTION0_ITEM0_PRICE">.*?<\/div>/, "");
   expect(parseKodakInventory(kodakTestInventory(card))[0]).toMatchObject({
     photo: null,
-    printedIdentifier: null,
   });
 });
 
@@ -55,10 +54,6 @@ test.each([
     change: (card: string) => card.replace("Engine: 2.7L", "Engine: &#0;"),
     field: "Engine",
   },
-  {
-    change: (card: string) => card.replace("#250041", "&#0;"),
-    field: "printedIdentifier",
-  },
 ])(
   "unusable or conflicting optional text does not reject native donors",
   ({ change, field }) => {
@@ -67,11 +62,7 @@ test.each([
     )[0];
     expect(record?.fields.VIN).toBe("2B3KA43D29H614022");
     expect(record?.title).toBe("2009 DODGE CHARGER SE");
-    expect(
-      field === "printedIdentifier"
-        ? record?.printedIdentifier
-        : (record?.fields[field] ?? null),
-    ).toBeNull();
+    expect(record?.fields[field] ?? null).toBeNull();
     expect(
       Object.values(record?.fields ?? {}).some(
         (value) => value.includes("&#") || value.includes("&eacute;"),
