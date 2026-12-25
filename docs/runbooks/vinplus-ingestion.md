@@ -300,6 +300,6 @@ one third of each accepted census. The 50% drift protection remains unchanged.
 `vinplusCensus()` appends the original `indy.json.gz` responses to the prior
 six-yard replay, for 1,077 total response bodies. Seven-yard replay accepts
 7,621 vehicles and rejects 101. `indy-qualification.json.gz` retains original
-operator/address evidence; `indy-requests.json` records the live request ledger.
+operator/address evidence.
 See [the expansion receipt](provider-coverage-ario-vinplus-tpi.md) for per-yard
 counts, requests and qualification limits. No source enablement is included.
