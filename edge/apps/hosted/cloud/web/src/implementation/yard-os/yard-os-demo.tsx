@@ -105,7 +105,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
   const [browserOnline, setBrowserOnline] = useState(true);
   const [simulateOffline, setSimulateOffline] = useState(false);
 
-  // Check-in form state
   const [vinInput, setVinInput] = useState("");
   const [decodeState, setDecodeState] = useState<DecodeState>({ kind: "idle" });
   const [specs, setSpecs] = useState<EditableSpecs>(EMPTY_SPECS);
@@ -123,7 +122,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
   const [latestPublishedId, setLatestPublishedId] = useState<string | null>(null);
   const [editingYardName, setEditingYardName] = useState(false);
 
-  // Check-in elapsed timer
   const [intakeStartedAt, setIntakeStartedAt] = useState<number | null>(null);
   const [elapsedMs, setElapsedMs] = useState(0);
 
@@ -166,14 +164,12 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
     };
   }, [initialPreset]);
 
-  // Persist sandbox changes
   useEffect(() => {
     if (!hydrated) return;
 
     saveSandbox(sandbox);
   }, [hydrated, sandbox]);
 
-  // Tick elapsed timer while checking in a car
   useEffect(() => {
     if (intakeStartedAt === null) {
       setElapsedMs(0);
@@ -589,7 +585,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
 
   return (
     <div className="flex min-h-dvh flex-col bg-zinc-100 text-zinc-950 dark:bg-zinc-950 dark:text-zinc-50">
-      {/* Compact industrial top bar */}
       <header className="sticky top-0 z-30 border-b-2 border-zinc-900 bg-zinc-950 text-zinc-50 dark:border-zinc-800">
         <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 px-3 py-2.5 sm:px-5">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -619,7 +614,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
           </div>
 
           <div className="flex items-center gap-2">
-            {/* Offline simulator toggle */}
             <button
               type="button"
               onClick={() => setSimulateOffline((prev) => !prev)}
@@ -658,7 +652,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
           </div>
         </div>
 
-        {/* Yard selector & desktop tab bar */}
         <div className="border-t border-zinc-800 bg-zinc-900/90">
           <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-5">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -678,7 +671,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
               ))}
             </div>
 
-            {/* Desktop navigation tabs */}
             <nav aria-label="Yard OS workspace" className="hidden items-center gap-1 sm:flex">
               <button
                 type="button"
@@ -715,9 +707,7 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
         </div>
       </header>
 
-      {/* Main workspace */}
       <main className="mx-auto w-full max-w-4xl flex-1 px-3 pt-3 pb-28 sm:px-5 sm:pb-12">
-        {/* Custom yard editor only when Custom Yard preset is selected */}
         {sandbox.presetId === "custom-yard" && (
           <div className="mb-3 rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-xs text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -783,7 +773,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
           </div>
         )}
 
-        {/* Offline queue alert bar when queued items exist on Check-In tab */}
         {counts.queued > 0 && tab === "checkin" && (
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-amber-500 bg-amber-50 px-3.5 py-2.5 text-sm text-zinc-950 dark:bg-amber-950/40 dark:text-amber-100">
             <div className="flex items-center gap-2 font-medium">
@@ -808,10 +797,8 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
           </div>
         )}
 
-        {/* TAB 1: CHECK IN */}
         {tab === "checkin" && (
           <div className="space-y-4">
-            {/* Instant Publish Receipt */}
             {receipt && (
               <section
                 aria-live="polite"
@@ -864,7 +851,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
               </section>
             )}
 
-            {/* STEP 1: VIN SCAN & DECODE */}
             <section className="rounded-2xl border-2 border-zinc-900 bg-white p-4 sm:p-5 dark:border-zinc-700 dark:bg-zinc-900">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -882,7 +868,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
                 </div>
               </div>
 
-              {/* Giant thumb-friendly barcode trigger */}
               <button
                 type="button"
                 onClick={() => setScannerOpen(true)}
@@ -892,7 +877,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
                 <span>Scan VIN Barcode with Camera</span>
               </button>
 
-              {/* Manual / paste VIN input */}
               <div className="mt-3">
                 <label className="block">
                   <span className="sr-only">17-character VIN</span>
@@ -970,7 +954,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
                 </div>
               </div>
 
-              {/* Live Decoded Spec Card */}
               {decodeState.kind === "decoding" && (
                 <div className="mt-4 flex items-center gap-3 rounded-xl border-2 border-zinc-300 bg-zinc-50 p-3.5 dark:border-zinc-700 dark:bg-zinc-950">
                   <Loader2
@@ -1046,7 +1029,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
                 </div>
               )}
 
-              {/* Editable / manual specs drawer */}
               {(manualOpen || decodeState.kind === "error") && (
                 <div className="mt-3 grid grid-cols-2 gap-2.5 rounded-xl border border-zinc-200 bg-zinc-50 p-3 sm:grid-cols-3 dark:border-zinc-800 dark:bg-zinc-950">
                   <label>
@@ -1138,7 +1120,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
               )}
             </section>
 
-            {/* STEP 2: DONOR PHOTOS (1-4, CLIENT COMPRESSED -> R2 READY) */}
             <section className="rounded-2xl border-2 border-zinc-200 bg-white p-4 sm:p-5 dark:border-zinc-800 dark:bg-zinc-900">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -1226,7 +1207,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
               )}
             </section>
 
-            {/* STEP 3: ROW / SECTION & OPTIONAL DETAILS */}
             <section className="rounded-2xl border-2 border-zinc-200 bg-white p-4 sm:p-5 dark:border-zinc-800 dark:bg-zinc-900">
               <div className="flex items-center gap-2">
                 <span className="flex size-6 items-center justify-center rounded-full bg-zinc-950 font-mono text-xs font-bold text-amber-400 dark:bg-amber-500 dark:text-zinc-950">
@@ -1237,7 +1217,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
                 </h2>
               </div>
 
-              {/* Section quick-pills */}
               <div className="mt-3">
                 <span className="block text-xs font-semibold text-zinc-600 uppercase dark:text-zinc-400">
                   Section
@@ -1260,7 +1239,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
                 </div>
               </div>
 
-              {/* Row # input with fast -1 / +1 steppers */}
               <div className="mt-4 grid gap-3 sm:grid-cols-2">
                 <div>
                   <span className="block text-xs font-semibold text-zinc-600 uppercase dark:text-zinc-400">
@@ -1311,7 +1289,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
                 </div>
               </div>
 
-              {/* Color quick-chips */}
               <div className="mt-4">
                 <span className="block text-xs font-semibold text-zinc-600 uppercase dark:text-zinc-400">
                   Color (optional)
@@ -1334,7 +1311,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
                 </div>
               </div>
 
-              {/* Condition notes */}
               <div className="mt-4">
                 <label className="block">
                   <span className="block text-xs font-semibold text-zinc-600 uppercase dark:text-zinc-400">
@@ -1351,7 +1327,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
               </div>
             </section>
 
-            {/* Inline validation error right above primary CTA */}
             {submitError && (
               <div
                 role="alert"
@@ -1365,7 +1340,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
               </div>
             )}
 
-            {/* Primary Publish CTA */}
             <button
               type="button"
               onClick={handlePublish}
@@ -1386,7 +1360,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
           </div>
         )}
 
-        {/* TAB 2: ACTIVE LOT & CRUSH LIFECYCLE */}
         {tab === "lot" && (
           <LotManager
             vehicles={sandbox.vehicles}
@@ -1402,7 +1375,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
           />
         )}
 
-        {/* TAB 3: LIVE STOREFRONT + JYI ALERT PREVIEW */}
         {tab === "preview" && (
           <StorefrontPreview
             yardName={yardName}
@@ -1416,7 +1388,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
         )}
       </main>
 
-      {/* Mobile sticky thumb-zone navigation bar */}
       <nav
         aria-label="Yard OS mobile tabs"
         className="yard-safe-bottom fixed right-0 bottom-0 left-0 z-30 border-t-2 border-zinc-900 bg-zinc-950 px-2 pt-2 text-zinc-100 sm:hidden dark:border-zinc-800"
@@ -1460,7 +1431,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
         </div>
       </nav>
 
-      {/* Full-screen camera barcode scanner overlay */}
       <BarcodeScanner
         open={scannerOpen}
         onDetected={handleBarcodeDetected}
