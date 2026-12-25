@@ -25,7 +25,12 @@ import {
 } from "./document-transport";
 import { boatReader, type BoatReader } from "./boat-reader";
 import { Config, Database } from "./context";
-import { BrowserProfiles } from "./browser-profiles";
+import {
+  BrowserProfiles,
+  type BrowserProfile,
+  type CrawlSessionState,
+} from "./browser-profiles";
+import { IngestionProxy } from "./ingestion-proxy";
 import { URGIIS_TENANTS } from "./urgiis-configuration";
 
 export type UrgiisError = {
@@ -149,7 +154,12 @@ export type UrgiisDocument = (
  * browser session that is leased before the request's shared host turn and
  * opened inside it on first use. */
 export type UrgiisReader =
-  | { readonly kind: "native"; readonly document: UrgiisDocument }
+  | {
+      readonly kind: "native";
+      readonly document: UrgiisDocument;
+      /** The browser identity of a rotated proxy session. */
+      readonly profile?: BrowserProfile;
+    }
   | { readonly kind: "browser"; readonly transport: LazyDocumentTransport }
   | { readonly kind: "boat"; readonly reader: BoatReader | null };
 
@@ -235,11 +245,15 @@ export function readUrgiisPage(
           const combined = AbortSignal.any([signal, timeout]);
           const headers =
             tenant.transport === "proxy"
-              ? BrowserProfiles.documentHeaders(BrowserProfiles.current(), {
-                  referer: tenant.origin + "/",
-                  fetchSite: "same-origin",
-                  cookie: tenant.cookie ?? undefined,
-                })
+              ? BrowserProfiles.documentHeaders(
+                  (reader.kind === "native" ? reader.profile : undefined) ??
+                    BrowserProfiles.current(),
+                  {
+                    referer: tenant.origin + "/",
+                    fetchSite: "same-origin",
+                    cookie: tenant.cookie ?? undefined,
+                  },
+                )
               : {
                   "User-Agent":
                     tenant.userAgent === "firefox"
@@ -495,11 +509,75 @@ const URGIIS_BROWSER_TIMEOUT_MS = Math.max(
 export const urgiisBrowserLanding = (origin: string) =>
   origin + "/cdn-cgi/trace";
 
+/** New proxy addresses tried for one page, and for one tenant in one chunk,
+ * when a residential address is refused with HTTP 403. */
+export const URGIIS_PROXY_ROTATIONS_PER_PAGE = 2;
+export const URGIIS_PROXY_ROTATIONS_PER_CHUNK = 4;
+
+/**
+ * Reads a "proxy" tenant's pages through sticky Evomi sessions. One refused
+ * address is not a blocked yard: Ace St. Paul lost its whole run that way on
+ * December 25, 2026, while four other addresses read the same pages. So a 403
+ * without Retry-After moves that tenant to a new session and browser identity
+ * and reads the page again. The yard's own gate still paces every attempt. A
+ * page refused by every address tried stops the tenant as before.
+ */
+function rotatingProxyReader(
+  document: UrgiisDocument,
+  proxyUrl: string,
+  createSession: () => CrawlSessionState,
+) {
+  const canRotate = IngestionProxy.isEvomiProxy(proxyUrl);
+  const active = new Map<
+    string,
+    { readonly session: CrawlSessionState; readonly rotations: number }
+  >();
+  const read = (
+    url: string,
+    tenant: UrgiisTenant,
+    pageRotations: number,
+  ): ReturnType<typeof readUrgiisPage> =>
+    Effect.suspend(() => {
+      const session = active.get(tenant.code)?.session;
+      const proxy = session
+        ? IngestionProxy.withStickySession(proxyUrl, session.sessionId)
+        : proxyUrl;
+      return readUrgiisPage(url, tenant, {
+        kind: "native",
+        document: (target, init, yard) => document(target, init, yard, proxy),
+        profile: session?.profile,
+      });
+    }).pipe(
+      Effect.catchAll((error) => {
+        const rotations = active.get(tenant.code)?.rotations ?? 0;
+        if (
+          ProviderChunkClock.isDeferral(error) ||
+          error.kind !== "blocked" ||
+          error.status !== 403 ||
+          error.retryAfterMs > 0 ||
+          !canRotate ||
+          pageRotations >= URGIIS_PROXY_ROTATIONS_PER_PAGE ||
+          rotations >= URGIIS_PROXY_ROTATIONS_PER_CHUNK
+        )
+          return Effect.fail(error);
+        active.set(tenant.code, {
+          session: createSession(),
+          rotations: rotations + 1,
+        });
+        return Effect.logWarning(
+          `URG IIS ${tenant.code} refused a proxy address with HTTP 403 at ${url}; trying a new one (${pageRotations + 1}/${URGIIS_PROXY_ROTATIONS_PER_PAGE})`,
+        ).pipe(Effect.zipRight(read(url, tenant, pageRotations + 1)));
+      }),
+    );
+  return (url: string, tenant: UrgiisTenant) => read(url, tenant, 0);
+}
+
 /**
  * The page reader for one chunk, for the enclosing scope.
  * - Tenants whose `transport` is "proxy" route natively through `proxyUrl`
  *   when configured (zero remote browser sessions) and fall back to the shared
- *   browser session only when `proxyUrl` is unset.
+ *   browser session only when `proxyUrl` is unset. A refused address is
+ *   replaced (`rotatingProxyReader`).
  * - Tenants whose `transport` is "browser" share one session from `sessions`:
  *   its lease is taken before such a read's shared host turn and the session
  *   opens inside it, so a chunk that reads no such tenant holds neither, and
@@ -512,10 +590,12 @@ export function urgiisPageReader(
   document: UrgiisDocument = fetchCrawlDocument,
   proxyUrl?: string,
   boat: BoatReader | null = null,
+  createSession: () => CrawlSessionState = BrowserProfiles.createSession,
 ) {
   const trimmedProxy = proxyUrl?.trim() || undefined;
-  const proxiedDocument: UrgiisDocument = (target, init, yard) =>
-    document(target, init, yard, trimmedProxy);
+  const proxied = trimmedProxy
+    ? rotatingProxyReader(document, trimmedProxy, createSession)
+    : null;
   return DocumentTransport.acquireBrowser(
     sessions,
     { fetchAfter: urgiisBrowserLanding },
@@ -525,13 +605,9 @@ export function urgiisPageReader(
       if (tenant.transport === "boat")
         return readUrgiisPage(url, tenant, { kind: "boat", reader: boat });
       if (tenant.transport === "proxy") {
-        return readUrgiisPage(
-          url,
-          tenant,
-          trimmedProxy
-            ? { kind: "native", document: proxiedDocument }
-            : { kind: "browser", transport },
-        );
+        return proxied
+          ? proxied(url, tenant)
+          : readUrgiisPage(url, tenant, { kind: "browser", transport });
       }
       return readUrgiisPage(
         url,
