@@ -27,7 +27,7 @@ export const coutuFixtureRecord = (
   "https://www.truckcountry.us/browse/vehicle/" + index,
   null,
 ];
-export const coutuFixtureDocument = (main: string) =>
+const coutuFixtureDocument = (main: string) =>
   `<html><body><main>${main}</main><footer>Truck Country 1535 W Main St Willimantic, CT 06226 <a href="tel:8604236004">860-423-6004</a></footer></body></html>`;
 const crumbs = (make?: CoutuControl, model?: CoutuControl) =>
   `<nav><a href="/">Home</a><a href="/browse">Browse</a>${make ? `<a href="${make.path}">${make.label}</a>` : ""}${model ? `<a href="${model.path}">${model.label}</a>` : ""}</nav>`;
