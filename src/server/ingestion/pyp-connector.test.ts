@@ -140,6 +140,7 @@ test("starts at each store's first page and checkpoints the next page", async ()
   expect(first.cursor).toEqual({
     source: "pyp",
     storeCodes,
+    startedAt: expect.any(Number),
     storeIndex: 0,
     page: 1,
   });
@@ -313,6 +314,7 @@ test("keeps the cursor on a non-deferrable direct HTTP failure", async () => {
   expect(result.cursor).toEqual({
     source: "pyp",
     storeCodes,
+    startedAt: expect.any(Number),
     storeIndex: 0,
     page: 0,
   });
@@ -411,4 +413,68 @@ test("rejects a changed store directory before fetching", async () => {
   if (result._tag !== "Left") throw new Error("Expected changed-store error");
   expect(result.left.message).toContain("store list changed");
   expect(fetchPage).not.toHaveBeenCalled();
+});
+
+test("resumes yesterday's PYP checkpoint across 00:00Z within 24h and rejects crawls older than 24h", async () => {
+  const yesterdayMs = Date.parse("2026-12-24T22:00:00Z");
+  const todayWithin24hMs = Date.parse("2026-12-25T04:05:00Z");
+  const expiredMs = yesterdayMs + 24 * 60 * 60 * 1000 + 1;
+
+  const fetchPage = mock((storeCode: string, page: number) =>
+    Effect.succeed(
+      pageResult(
+        storeCode,
+        page,
+        page === 0 ? [makeCard(storeCode, 0)] : [],
+        false,
+      ),
+    ),
+  );
+  useSession(fetchPage);
+
+  // Crawl store 0 on 2026-12-24 before midnight.
+  const first = await Effect.runPromise(
+    streamPypInventory({
+      cursor: initialCursor,
+      maxPages: 1,
+      now: () => yesterdayMs,
+      onBatch: () => Effect.void,
+    }).pipe(Effect.scoped),
+  );
+  expect(first.status).toBe("paused");
+  expect(first.cursor.storeCodes).not.toBeNull();
+
+  // Overdue (>24h) resumed checkpoint fails closed without fetching or emitting.
+  const callsBeforeExpired = fetchPage.mock.calls.length;
+  let emittedOnExpired = false;
+  const expired = await Effect.runPromise(
+    streamPypInventory({
+      cursor: first.cursor,
+      maxPages: 25,
+      now: () => expiredMs,
+      onBatch: () =>
+        Effect.sync(() => {
+          emittedOnExpired = true;
+        }),
+    }).pipe(Effect.scoped, Effect.either),
+  );
+  expect(expired._tag).toBe("Left");
+  expect(fetchPage.mock.calls.length).toBe(callsBeforeExpired);
+  expect(emittedOnExpired).toBe(false);
+
+  // Within 24h across 00:00Z resumes cleanly and completes all remaining stores.
+  let emittedAfterMidnight = 0;
+  const resumed = await Effect.runPromise(
+    streamPypInventory({
+      cursor: first.cursor,
+      maxPages: 25,
+      now: () => todayWithin24hMs,
+      onBatch: (batch) =>
+        Effect.sync(() => {
+          emittedAfterMidnight += batch.length;
+        }),
+    }).pipe(Effect.scoped),
+  );
+  expect(resumed.status).toBe("complete");
+  expect(emittedAfterMidnight).toBe(locations.length - 1);
 });

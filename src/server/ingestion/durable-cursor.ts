@@ -299,6 +299,7 @@ const PypActiveCursorSchema = z
       .string()
       .regex(/^[a-f0-9]{64}$/)
       .optional(),
+    startedAt: NonNegativeIntegerSchema.optional(),
     storeIndex: NonNegativeIntegerSchema,
     page: NonNegativeIntegerSchema,
   })

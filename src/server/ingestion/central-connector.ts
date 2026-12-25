@@ -16,6 +16,7 @@ import {
   CentralCursor,
   CentralCursorSchema,
   CENTRAL_MAX_REQUESTS,
+  CENTRAL_MAX_RUN_MS,
   centralCensus,
   centralCensusPlan,
   centralClosingControls,
@@ -268,6 +269,17 @@ export function streamCentralInventoryWithRequestGate<E, R>(
     if (cursor.phase === "complete")
       return { ...summary, status: "complete" as const };
     const now = options.now ?? Date.now;
+    const assertRunFresh = (state: CentralProgress) => {
+      if (state.startedAt === undefined) return;
+      const currentNow = now();
+      if (
+        currentNow < state.startedAt ||
+        currentNow - state.startedAt > CENTRAL_MAX_RUN_MS
+      )
+        throw new Error(
+          "24-hour crawl limit exceeded, so this run's evidence is too old to publish; preserve prior inventory and start a fresh crawl",
+        );
+    };
     const pending = cursor;
     const begun = yield* attempt("begin census", () =>
       CentralCursor.begin(pending, now(), options.previousCursor),
@@ -275,8 +287,10 @@ export function streamCentralInventoryWithRequestGate<E, R>(
     cursor = begun.cursor;
     summary.cursor = cursor;
     if (begun.warning) summary.warnings.push(begun.warning);
+    yield* attempt("run lifetime", () => assertRunFresh(begun.cursor));
     while (summary.pagesProcessed < budget && cursor.phase !== "complete") {
       const current: CentralProgress = cursor;
+      yield* attempt("run lifetime", () => assertRunFresh(current));
       if (current.requests >= CENTRAL_MAX_REQUESTS)
         return yield* new CentralProviderError({
           operation: "request ceiling",
@@ -300,6 +314,7 @@ export function streamCentralInventoryWithRequestGate<E, R>(
         advanced.phase === "closing" &&
         advanced.closing === centralClosingControls(advanced).length
       ) {
+        yield* attempt("run lifetime", () => assertRunFresh(advanced));
         const snapshot = yield* attempt("complete native graph", () => {
           const shortfall = centralCoverageError(advanced);
           if (shortfall) throw new Error(shortfall);

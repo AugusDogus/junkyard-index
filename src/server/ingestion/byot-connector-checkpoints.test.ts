@@ -147,6 +147,59 @@ test("BYOT stops an overdue resumed daily run before dispatch or emission", asyn
   expect(calls).toBe(0);
 });
 
+test("BYOT resumes yesterday's checkpoint across 00:00Z within its 18h bound and rejects stale >18h/24h runs", async () => {
+  const yesterdayMs = Date.parse("2026-12-24T22:00:00Z");
+  const todayWithin18hMs = Date.parse("2026-12-25T04:05:00Z");
+  const after24hMs = yesterdayMs + 24 * 60 * 60 * 1000 + 1;
+
+  const begin = byotValue(ByotCursor.begin(byotTerminal(0), yesterdayMs));
+  if (begin.phase !== "arrivals") throw new Error("Missing daily cursor");
+  const current = byotTerminal(begin.sweepStart, begin.startedAt, begin.cache);
+  if (current.phase !== "complete") throw new Error("Missing current cursor");
+  const ready = byotValue(
+    ByotCursor.checkpoint({
+      ...begin,
+      phase: "ready",
+      cache: current.cache,
+      feeds: BYOT_YARDS.map((yard) => byotFixtureFeeds[yard.code] ?? []),
+    }),
+  );
+
+  // Overdue (>24h, also >18h BYOT_MAX_RUN_MS) fails closed without emitting.
+  let emittedOnExpired = false;
+  const expired = await Effect.runPromise(
+    Effect.either(
+      streamByotInventory({
+        startCursor: ready,
+        now: after24hMs,
+        readPage: () =>
+          Effect.fail(ByotResult.error("test", "Unexpected request")),
+        onBatch: () =>
+          Effect.sync(() => {
+            emittedOnExpired = true;
+          }),
+      }),
+    ),
+  );
+  expect(expired._tag).toBe("Left");
+  expect(emittedOnExpired).toBe(false);
+
+  // Across 00:00Z within 18h (<=24h) resumes without wiping progress and completes.
+  const vehicles: CanonicalVehicle[] = [];
+  const resumed = await Effect.runPromise(
+    streamByotInventory({
+      startCursor: ready,
+      now: todayWithin18hMs,
+      readPage: () =>
+        Effect.fail(ByotResult.error("test", "Unexpected request")),
+      onBatch: (batch) =>
+        Effect.sync(() => vehicles.push(...batch)).pipe(Effect.asVoid),
+    }),
+  );
+  expect(resumed.status).toBe("complete");
+  expect(vehicles.length).toBeGreaterThan(0);
+});
+
 test("missed days keep unphotographed stock until the next daily sweep re-checks it", () => {
   let previous = byotTerminal(0);
   if (previous.phase !== "complete") throw new Error("Missing terminal cursor");

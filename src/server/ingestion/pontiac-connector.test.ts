@@ -9,6 +9,7 @@ import {
 import {
   PONTIAC_CHUNK_CONCURRENCY,
   streamPontiacInventoryWithRequestGate,
+  type PontiacStreamResult,
 } from "./pontiac-connector";
 import { PontiacCursor, PontiacCursorSchema } from "./pontiac-cursor";
 import { PontiacDetailSchema, PontiacSearchSchema } from "./pontiac-record";
@@ -666,4 +667,83 @@ test("Pontiac batches independent phase fetches concurrently and defers HTTP 429
       expect(rateLimited.left.wait.retryAfterMs).toBe(90_000);
     }
   }
+});
+
+test("Pontiac resumes yesterday's checkpoint across 00:00Z within 24h and rejects crawls older than 24h", async () => {
+  mockInventory();
+  const yesterdayMs = Date.parse("2026-12-24T22:00:00Z");
+  const todayWithin24hMs = Date.parse("2026-12-25T04:05:00Z");
+  const expiredMs = yesterdayMs + 24 * 60 * 60 * 1000 + 1;
+
+  // Start crawling on 2026-12-24 before midnight until models phase.
+  let cursor: PontiacCursor = PontiacCursor.initial;
+  for (let pass = 0; pass < 10; pass += 1) {
+    const chunk: PontiacStreamResult = await Effect.runPromise(
+      streamPontiacInventoryWithRequestGate(
+        {
+          startCursor: cursor,
+          maxPages: 1,
+          now: () => yesterdayMs,
+          onBatch: () => Effect.void,
+        },
+        gate,
+      ),
+    );
+    cursor = parseDurableSourceCursor(
+      "pontiac",
+      serializeDurableSourceCursor(chunk.cursor),
+    );
+    if (cursor.phase === "models") break;
+  }
+  expect(cursor.phase).toBe("models");
+
+  // Overdue (>24h) resumed checkpoint fails closed without emitting.
+  let emittedOnExpired = false;
+  const expired = await Effect.runPromise(
+    Effect.either(
+      streamPontiacInventoryWithRequestGate(
+        {
+          startCursor: cursor,
+          maxPages: 16,
+          now: () => expiredMs,
+          onBatch: () =>
+            Effect.sync(() => {
+              emittedOnExpired = true;
+            }),
+        },
+        gate,
+      ),
+    ),
+  );
+  expect(expired._tag).toBe("Left");
+  expect(emittedOnExpired).toBe(false);
+
+  // Within 24h across 00:00Z resumes cleanly and completes.
+  const vehicles: PontiacCanonicalVehicle[] = [];
+  let resumedCursor: PontiacCursor = cursor;
+  let finalStatus: PontiacStreamResult["status"] = "paused";
+  for (let pass = 0; pass < 10; pass += 1) {
+    const chunk: PontiacStreamResult = await Effect.runPromise(
+      streamPontiacInventoryWithRequestGate(
+        {
+          startCursor: resumedCursor,
+          maxPages: 4,
+          now: () => todayWithin24hMs,
+          onBatch: (batch) =>
+            Effect.sync(() => {
+              vehicles.push(...batch);
+            }),
+        },
+        gate,
+      ),
+    );
+    resumedCursor = parseDurableSourceCursor(
+      "pontiac",
+      serializeDurableSourceCursor(chunk.cursor),
+    );
+    finalStatus = chunk.status;
+    if (finalStatus === "complete") break;
+  }
+  expect(finalStatus).toBe("complete");
+  expect(vehicles.map((v) => v.stockNumber)).toEqual(["P52089", "P52090"]);
 });

@@ -164,4 +164,40 @@ describe("day-store freshness and resumable queries", () => {
     expect(claimedAfterTransient?.attempts).toBe(2);
     expect(claimedAfterTransient?.failedAttempts).toBe(0);
   });
+
+  test("RESUME_DAYS enrolls only the approved five new sources alongside existing entries and listResumableSources detects prior-day checkpoints for all five", async () => {
+    expect(RESUME_DAYS).toEqual({
+      byot: 1,
+      calton: 1,
+      central: 1,
+      hollanderstores: 1,
+      pontiac: 1,
+      pyp: 1,
+      scotts: 1,
+      urgiis: 2,
+    });
+
+    const day = Schema.decodeUnknownSync(IngestionDay)("2026-12-25");
+
+    const resumable = await runDb(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+
+        yield* sql`INSERT INTO inventory.ingestion_source_day
+          (source, day, attempts, failed_attempts, published, validation_rejected, last_started_at, last_completed_at, last_error)
+          VALUES
+            ('central', '2026-12-24', 5, 0, false, false, 1000, 2000, ${CHECKPOINT_RESUME_ERROR}),
+            ('scotts', '2026-12-24', 3, 0, false, false, 1000, 2000, ${formatCheckpointCooldownError(300_000, "transient")}),
+            ('pyp', '2026-12-24', 12, 0, false, false, 1000, 2000, ${CHECKPOINT_RESUME_ERROR}),
+            ('byot', '2026-12-24', 9, 0, false, false, 1000, 2000, ${formatCheckpointCooldownError(300_000)}),
+            ('pontiac', '2026-12-24', 4, 0, false, false, 1000, 2000, ${CHECKPOINT_RESUME_ERROR}),
+            -- Unenrolled source must NOT become resumable (no global switch)
+            ('aero', '2026-12-24', 2, 0, false, false, 1000, 2000, ${CHECKPOINT_RESUME_ERROR})`;
+
+        return yield* listResumableSources(day, RESUME_DAYS);
+      }),
+    );
+
+    expect([...resumable].sort()).toEqual(["byot", "central", "pontiac", "pyp", "scotts"]);
+  });
 });

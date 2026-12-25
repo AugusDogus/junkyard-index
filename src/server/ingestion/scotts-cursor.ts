@@ -24,6 +24,7 @@ import {
 // 1,064-card Nov 15 graph, so roughly 0.5 MiB in all, well inside 2 MiB.
 export const SCOTTS_MAX_CURSOR_BYTES = 2 * 1024 * 1024;
 export const SCOTTS_MAX_REQUESTS = 600;
+export const SCOTTS_MAX_RUN_MS = 24 * 60 * 60 * 1000;
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const scope = scottsHash({
   version: 1,
@@ -65,6 +66,8 @@ const progress = z
     requests: z.number().int().min(0).max(SCOTTS_MAX_REQUESTS),
     /** UTC run day fixed before the first request; null only in the initial cursor. */
     day: z.number().int().nonnegative().safe().nullable(),
+    /** Wall-clock UTC epoch ms when this run began; absent on legacy pre-rollout checkpoints. */
+    startedAt: z.number().int().nonnegative().safe().optional(),
     /** Compatible census from the last accepted run, or null for a cold census. */
     previous: ScottsCensusSchema.nullable(),
   })
@@ -219,6 +222,7 @@ function checksum(state: Omit<ScottsProgress, "checksum"> | ScottsProgress) {
     closing: state.closing,
     requests: state.requests,
     day: state.day,
+    ...(state.startedAt !== undefined ? { startedAt: state.startedAt } : {}),
     previous: state.previous,
   });
 }
@@ -285,6 +289,11 @@ export const ScottsCursorSchema = z
               state.previous.day > state.day)
       )
         throw new Error("Scotts run day or previous census is inconsistent");
+      if (
+        state.startedAt !== undefined &&
+        (state.day === null || ModelCensus.day(state.startedAt) !== state.day)
+      )
+        throw new Error("Scotts run start timestamp does not match run day");
       // Carried pages are exactly the previous census evidence and cost no GET.
       let readPages = 0;
       if (stage >= 3) {
@@ -413,6 +422,7 @@ export const ScottsCursor = {
       cursor: checkpoint({
         ...cursor,
         day,
+        startedAt: Math.trunc(now),
         previous: previous.kind === "incremental" ? previous.census : null,
       }),
       warning: previous.kind === "cold" ? previous.warning : null,
