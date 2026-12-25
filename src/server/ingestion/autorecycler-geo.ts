@@ -15,8 +15,7 @@ import {
 import { normalizeRegion } from "./normalization";
 import type { AutorecyclerOrgGeo } from "./autorecycler-transform";
 
-export type { AutorecyclerOrgGeo };
-export type AutorecyclerGeoResolution =
+type AutorecyclerGeoResolution =
   | { status: "resolved"; geo: AutorecyclerOrgGeo }
   | { status: "unresolved"; orgLookup: string };
 type DbClient = typeof import("~/lib/db").db;

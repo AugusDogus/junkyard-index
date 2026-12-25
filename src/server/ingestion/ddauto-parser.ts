@@ -6,7 +6,7 @@ import {
   DDAUTO_TABLE_ID,
 } from "./ddauto-yard-metadata";
 
-export const DDAUTO_MAX_NATIVE_ROWS = 500;
+const DDAUTO_MAX_NATIVE_ROWS = 500;
 const DDAUTO_QUERY_ID = "ddauto-inventory";
 /** The Glide player's unfiltered, unsorted Big Tables query for the table. */
 export const DDAUTO_QUERY_BODY = JSON.stringify({
@@ -201,9 +201,5 @@ export function parseDdautoRows(
     throw new Error(
       "DD Auto full inventory does not reconcile with every native make/status total or exceeds the verified public view",
     );
-  return {
-    records,
-    nativeRows: entries.length,
-    blankRows: entries.length - records.length,
-  };
+  return { records };
 }
