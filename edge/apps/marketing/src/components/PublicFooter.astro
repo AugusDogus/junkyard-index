@@ -5,12 +5,11 @@ import { PublicFooter } from "./PublicNavigation.tsx";
 <script>
   import { SiteStatus } from "./status/site-status.ts";
 
-  // The live status after load; the footer keeps "System status" if the
-  // status page is slow or unreachable.
+  // The footer keeps "System status" if the status page is slow or unreachable.
   const chip = document.querySelector<HTMLAnchorElement>("a[data-status-chip]");
 
   if (chip) {
-    void SiteStatus.load(AbortSignal.timeout(3000)).then((status) => {
+    SiteStatus.whenNear(chip, (status) => {
       chip.dataset.status = status;
       const label = chip.querySelector("[data-status-label]");
 
