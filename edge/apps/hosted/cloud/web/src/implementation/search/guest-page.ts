@@ -38,10 +38,18 @@ const MAX_SEEDED_PAGES = 24;
 
 const seededPages = new Map<string, { readonly page: BuyerPage; readonly at: number }>();
 
+// The search page seeds its results again on every render, which must not renew them.
+const arrivedAt = new WeakMap<BuyerPage, number>();
+
 const isBrowser = () => "document" in globalThis;
 
 export function seedGuestPage(queryString: string, page: BuyerPage): void {
   if (!isBrowser()) return;
+
+  const at = arrivedAt.get(page) ?? Date.now();
+  arrivedAt.set(page, at);
+
+  if ((seededPages.get(queryString)?.at ?? 0) > at) return;
 
   const [oldest] = seededPages.entries();
 
@@ -50,7 +58,7 @@ export function seedGuestPage(queryString: string, page: BuyerPage): void {
   else if (oldest && seededPages.size >= MAX_SEEDED_PAGES) seededPages.delete(oldest[0]);
 
   seededPages.delete(queryString);
-  seededPages.set(queryString, { page, at: Date.now() });
+  seededPages.set(queryString, { page, at });
 }
 
 function readSeededPage(queryString: string): BuyerPage | null {
