@@ -4,7 +4,12 @@ import {
   type ResponseTextDecoding,
 } from "./ipullupull-response-text";
 import { heavyTruckPartsHostSlot } from "./heavytruckparts-host-slot";
+import {
+  HeavyTruckPartsChallengeError,
+  isHeavyTruckPartsChallengeHtml,
+} from "./heavytruckparts-html";
 import { BodyCheck } from "./provider-body";
+import { ProviderFailure } from "./provider-failure";
 import {
   fetchProviderBody,
   type ProviderRequestGate,
@@ -31,7 +36,7 @@ const RESPONSE_DIAGNOSTIC_HEADERS = [
 ] as const;
 const RESPONSE_DIAGNOSTIC_HEADER_MAX_CHARS = 200;
 
-function responseDiagnostics(response: Response): string {
+function responseDiagnosticParts(response: Response): string[] {
   const parts: string[] = [];
   for (const name of RESPONSE_DIAGNOSTIC_HEADERS) {
     const value = response.headers
@@ -41,6 +46,11 @@ function responseDiagnostics(response: Response): string {
       .slice(0, RESPONSE_DIAGNOSTIC_HEADER_MAX_CHARS);
     if (value) parts.push(`${name}=${value}`);
   }
+  return parts;
+}
+
+function responseDiagnostics(response: Response): string {
+  const parts = responseDiagnosticParts(response);
   return parts.length > 0 ? ` (${parts.join(", ")})` : "";
 }
 export function fetchHeavyTruckPartsPage(
@@ -84,17 +94,35 @@ export function fetchHeavyTruckPartsPage(
                 `Expected complete unredirected HTML HTTP 200, received ${response.status}${diagnostics}`,
               );
             }
-            // A body cut off under gzip, where Content-Length cannot be compared,
-            // fails the document check as a retried request instead of reaching
-            // the parser's same-day rejection.
-            return readBoundedResponseText(
+            const context = label + " " + url;
+            // Read with bounded text decoding first so a <= 16 KiB Client Challenge
+            // interstitial is classified as a blocked response with cf-ray and HTML
+            // diagnostics before document grammar or store/owner parsers run.
+            const raw = await readBoundedResponseText(
               response,
-              label + " " + url,
+              context,
               signal,
               2 * 1024 * 1024,
               decoding,
-              BodyCheck.enforce("document"),
+              BodyCheck.enforce("text"),
             );
+            if (isHeavyTruckPartsChallengeHtml(raw)) {
+              throw new HeavyTruckPartsChallengeError(
+                raw,
+                responseDiagnosticParts(response),
+              );
+            }
+            // A body cut off under gzip, where Content-Length cannot be compared,
+            // fails the document check as a retried request instead of reaching
+            // the parser's same-day rejection.
+            const verified = BodyCheck.verify(
+              BodyCheck.enforce("document"),
+              raw,
+              context,
+              response.url || null,
+            );
+            if (verified instanceof ProviderFailure) throw verified;
+            return verified;
           },
         });
       }).pipe(
