@@ -31,8 +31,19 @@ import { containerChunkRunner, type ChunkRunner } from "./container-client.ts";
 import { UNPLACED_LOCATION } from "./contracts.ts";
 import { listSourceDays } from "./day-store.ts";
 import {
+  clearProgressCheckpoint,
+  type HandoffBucket,
+  type HandoffSnapshot,
+  readProgressCheckpoint,
+  storeProgressCheckpoint,
+  type TerminalCursorRecord,
+} from "./handoff-store.ts";
+import {
+  CHECKPOINT_RESUME_ERROR,
   CONTAINER_UNAVAILABLE_COOLDOWN_MS,
+  dueSources,
   formatContainerUnavailableCooldownError,
+  MAX_ATTEMPTS_PER_DAY,
   MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
   MAX_CONTAINER_UNAVAILABLE_DEFERRALS,
 } from "./schedule.ts";
@@ -3144,6 +3155,259 @@ test("persists accumulated yard issues and chunk errors before clearing progress
         warnings: ["Page 1 had 2 missing year badges"],
         errors: ["Aero listing HTML structure changed on page 2"],
       });
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+/** The statements a finished crawl's publish can lose its connection on. The lost
+ * reply commits the publication and then drops the answer to COMMIT. */
+const databaseFailures = {
+  open: /INSERT INTO inventory\.source_census AS c/u,
+  stage: /INSERT INTO inventory\.source_census_part/u,
+  publish: /LOCK TABLE inventory\.publication_bootstrap/u,
+  "lost reply": /^COMMIT$/u,
+} as const;
+
+type DatabaseFailure = keyof typeof databaseFailures;
+
+/** One Aero day whose crawl is a single finished chunk of `count` cars, over a
+ * database that drops its connection where a test asks. */
+const setupPublishFailures = Effect.fnUntraced(function* (count = 1000) {
+  yield* setupSchema;
+  const sql = yield* SqlClient.SqlClient;
+  const { pglite } = yield* PgliteClient.PgliteClient;
+  const day = new Date().toISOString().slice(0, 10);
+  const yard = makeYard("aero", "chicago", "Aero Auto Parts");
+  const listedAt = new Date().toISOString();
+
+  const vehicles = Array.from({ length: count }, (_, i) =>
+    makeVehicle("aero", yard.code, i, listedAt),
+  );
+
+  const objects = new Map<string, string>();
+
+  // The real R2 format, so a resumed census has the digests its plan was sealed with.
+  const bucket: HandoffBucket = {
+    put: (key, value) => Effect.sync(() => objects.set(key, value)),
+    get: (key) =>
+      Effect.sync(() => {
+        const text = objects.get(key);
+
+        return text === undefined ? null : { text: () => Effect.succeed(text) };
+      }),
+  };
+
+  const readCheckpoint = readProgressCheckpoint(bucket, day, "aero").pipe(Effect.orDie);
+  const cursors: TerminalCursorRecord[] = [];
+  const handoffs: HandoffSnapshot[] = [];
+  const terminalFailures: TerminalSourceFailure[] = [];
+  let failure: { readonly at: DatabaseFailure; left: number } | null = null;
+  let sealed = false;
+  let crawls = 0;
+
+  const query = pglite.query.bind(pglite);
+
+  pglite.query = async <T>(...args: Parameters<typeof query>) => {
+    const [statement] = args;
+    const matches = failure !== null && databaseFailures[failure.at].test(statement);
+    const lost = failure?.at === "lost reply";
+
+    if (failure === null || failure.left === 0 || !matches || (lost && !sealed)) {
+      if (/UPDATE inventory\.source_census SET receipt/u.test(statement)) sealed = true;
+
+      return query<T>(...args);
+    }
+
+    failure.left -= 1;
+
+    if (lost) await query<T>(...args);
+
+    throw Object.assign(new Error("Connection terminated unexpectedly"), { code: "08006" });
+  };
+
+  return {
+    day,
+    checkpoint: readCheckpoint,
+    cursors,
+    handoffs,
+    terminalFailures,
+    crawls: () => crawls,
+    failAt: (at: DatabaseFailure, times = 1) => {
+      failure = { at, left: times };
+    },
+    run: (runId: string, deadlineMs?: number) => {
+      const params: Parameters<typeof runSourceDailyIngestion>[0] = {
+        source: "aero",
+        day,
+        runId,
+        runner: {
+          runChunk: () => {
+            crawls += 1;
+
+            return Effect.succeed({
+              source: "aero",
+              status: "complete",
+              terminal: true,
+              cursor: { page: 1 },
+              pagesProcessed: 1,
+              raw: count,
+              processed: count,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles,
+              yards: [yard],
+              observedVins: vehicles.map((v) => ({ vin: v.vin, locationCode: yard.code })),
+              errors: [],
+            });
+          },
+        },
+        progressStore: {
+          load: () => readCheckpoint,
+          save: (cp) => storeProgressCheckpoint(bucket, cp).pipe(Effect.orDie),
+          clear: (d, s) => clearProgressCheckpoint(bucket, d, s).pipe(Effect.orDie),
+        },
+        onTerminalCursor: (record) => Effect.sync(() => void cursors.push(record)),
+        onPublished: (snapshot) => Effect.sync(() => void handoffs.push(snapshot)),
+        onTerminalFailure: (failed) => Effect.sync(() => void terminalFailures.push(failed)),
+      };
+
+      return runSourceDailyIngestion(deadlineMs === undefined ? params : { ...params, deadlineMs });
+    },
+    /** Moves the attempt `ms` into the past and reports whether the scheduler picks it up. */
+    dueAfter: Effect.fnUntraced(function* (ms: number) {
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - ${ms}, last_completed_at = last_completed_at - ${ms}
+        WHERE source = 'aero' AND day = ${day}::date`;
+
+      return (
+        dueSources({
+          days: yield* listSourceDays(day),
+          enabledSources: ["aero"],
+          pausedSources: new Set(),
+          nowMs: Date.now(),
+        }).length === 1
+      );
+    }),
+    row: Effect.map(listSourceDays(day), (days) => days.find((row) => row.source === "aero")),
+    published: Effect.gen(function* () {
+      const [counts] = yield* sql<{ receipts: number; publications: number; vehicles: number }>`
+        SELECT (SELECT count(*)::integer FROM inventory.source_census WHERE receipt IS NOT NULL) AS receipts,
+          (SELECT count(*)::integer FROM inventory.crawl_publication) AS publications,
+          (SELECT count(*)::integer FROM inventory.vehicle WHERE missing_since_at IS NULL) AS vehicles`;
+
+      return counts;
+    }),
+  };
+});
+
+for (const at of ["open", "stage", "publish", "lost reply"] as const) {
+  test(`a finished crawl publishes on the next pass after a database failure (${at})`, async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const aero = yield* setupPublishFailures();
+        aero.failAt(at);
+
+        const first = yield* aero.run("first");
+        expect(first).toMatchObject({ status: "held", error: CHECKPOINT_RESUME_ERROR });
+        expect(yield* aero.checkpoint).not.toBeNull();
+        expect(yield* aero.row).toMatchObject({ validationRejected: false, failedAttempts: 0 });
+        expect(aero.cursors).toEqual([]);
+
+        expect(yield* aero.dueAfter(60_000)).toBe(true);
+
+        const second = yield* aero.run("second");
+        expect(second).toMatchObject({ status: "published", accepted: 1000, yards: 1 });
+        expect(aero.crawls()).toBe(1);
+        expect(yield* aero.checkpoint).toBeNull();
+        expect(yield* aero.row).toMatchObject({ published: true, failedAttempts: 0 });
+        expect(yield* aero.published).toEqual({ receipts: 1, publications: 1, vehicles: 1000 });
+        expect(aero.cursors).toMatchObject([{ runId: "first", terminalCursor: { page: 1 } }]);
+        expect(aero.handoffs).toMatchObject([
+          { runId: "first", uniqueVehicles: 1000, terminalCursor: { page: 1 } },
+        ]);
+        expect(aero.handoffs[0]?.vehicles).toHaveLength(1000);
+        expect(aero.handoffs[0]?.observedVins).toHaveLength(1000);
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
+    );
+  }, 30_000);
+}
+
+for (const at of ["publish", "lost reply"] as const) {
+  test(`a deferred publish keeps its checkpoint through a database failure (${at})`, async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const aero = yield* setupPublishFailures();
+
+        expect((yield* aero.run("first", Date.now() - 1)).status).toBe("held");
+        expect(yield* aero.dueAfter(60_000)).toBe(true);
+        aero.failAt(at);
+
+        const second = yield* aero.run("second");
+        expect(second).toMatchObject({ status: "held", error: CHECKPOINT_RESUME_ERROR });
+        expect(yield* aero.checkpoint).toMatchObject({
+          cursor: { page: 1 },
+          pendingPublish: { runId: "first" },
+        });
+        expect(aero.cursors).toEqual([]);
+        expect(yield* aero.dueAfter(60_000)).toBe(true);
+
+        const third = yield* aero.run("third");
+        expect(third).toMatchObject({ status: "published", accepted: 1000, yards: 1 });
+        expect(aero.crawls()).toBe(1);
+        expect(yield* aero.checkpoint).toBeNull();
+        expect(yield* aero.row).toMatchObject({ published: true, failedAttempts: 0 });
+        expect(yield* aero.published).toEqual({ receipts: 1, publications: 1, vehicles: 1000 });
+        expect(aero.cursors).toMatchObject([{ runId: "first", terminalCursor: { page: 1 } }]);
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
+    );
+  }, 30_000);
+}
+
+test("a publish that keeps failing slows to the daily attempt limit and then stops", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const aero = yield* setupPublishFailures();
+      aero.failAt("publish", Number.POSITIVE_INFINITY);
+      const quick: boolean[] = [];
+
+      for (let pass = 0; pass < 20; pass += 1) {
+        const outcome = yield* aero.run(`pass-${pass}`);
+        expect(outcome.status).toBe("held");
+        quick.push(yield* aero.dueAfter(60_000));
+
+        if (!quick.at(-1) && !(yield* aero.dueAfter(7_200_000))) break;
+      }
+
+      // Four quick retries, then one failure every two hours up to the daily limit.
+      expect(quick).toEqual([true, true, true, true, false, false, false]);
+      expect(yield* aero.row).toMatchObject({
+        validationRejected: false,
+        failedAttempts: MAX_ATTEMPTS_PER_DAY,
+      });
+      expect(aero.terminalFailures).toMatchObject([{ status: "held" }]);
+      expect(aero.crawls()).toBe(1);
+      expect(yield* aero.checkpoint).not.toBeNull();
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 60_000);
+
+test("a census conflict found while retrying a failed publish is still rejected", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      // Aero's floor is 43 cars.
+      const aero = yield* setupPublishFailures(5);
+      aero.failAt("publish");
+
+      expect((yield* aero.run("first")).status).toBe("held");
+      expect(yield* aero.dueAfter(60_000)).toBe(true);
+
+      const second = yield* aero.run("second");
+      expect(second.status).toBe("rejected");
+      expect(second).toMatchObject({ error: expect.stringContaining("SourceCensusConflict") });
+      expect(yield* aero.checkpoint).toBeNull();
+      expect(aero.cursors).toEqual([]);
+      expect(yield* aero.row).toMatchObject({ validationRejected: true, published: false });
+      expect(yield* aero.dueAfter(7_200_000)).toBe(false);
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);

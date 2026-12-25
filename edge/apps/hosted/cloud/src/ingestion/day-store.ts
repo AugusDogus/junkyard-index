@@ -129,16 +129,20 @@ export const listResumableSources = Effect.fnUntraced(function* (
   return resumable;
 });
 
-export const isSourcePublishedForDay = Effect.fnUntraced(function* (
+/** The census run published for the source and day, or null. One day has at most one. */
+export const publishedRunForDay = Effect.fnUntraced(function* (
   source: IngestionSource,
   day: typeof IngestionDay.Type,
 ) {
   const sql = yield* SqlClient.SqlClient;
 
-  const rows =
-    yield* sql`SELECT 1 FROM inventory.source_census WHERE source=${source} AND day=${day}::date AND receipt IS NOT NULL LIMIT 1`;
+  const rows = yield* Schema.decodeUnknownEffect(
+    Schema.Array(Schema.Struct({ runId: Schema.NonEmptyString })),
+  )(
+    yield* sql`SELECT run_id AS "runId" FROM inventory.source_census WHERE source=${source} AND day=${day}::date AND receipt IS NOT NULL LIMIT 1`,
+  );
 
-  return rows.length > 0;
+  return rows[0]?.runId ?? null;
 });
 
 export const recordAttemptStart = Effect.fnUntraced(function* (params: {

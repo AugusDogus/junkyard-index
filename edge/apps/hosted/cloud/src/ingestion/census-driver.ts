@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
 import { Cause, Clock, Effect, Exit, Result } from "effect";
+import { isSqlError, type SqlError } from "effect/sql/SqlError";
 import {
   censusPartDigest,
   openSourceCensus,
   publishSourceCensus,
   previousSourceCensus,
+  readSourceCensusPlan,
   scopedSourcePrior,
   stageSourceCensusPart,
 } from "../publication/source.ts";
@@ -27,8 +29,8 @@ import { createRunDiagnosticCollector, type RunDiagnostics } from "./run-diagnos
 import { activePauseSources, readPausedSources } from "../source-pause.ts";
 import type { ChunkRunner } from "./container-client.ts";
 import {
-  isSourcePublishedForDay,
   listKnownSourceYards,
+  publishedRunForDay,
   recordAttemptStop,
   recordAttemptPublished,
   recordAttemptStart,
@@ -211,12 +213,20 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   if (!activePauseSources.has(source) || paused.has(source))
     return { source, day, runId, status: "paused_source" } satisfies SourceRunOutcome;
 
-  if (yield* isSourcePublishedForDay(source, day)) {
-    yield* syncDayPublished({ source, day, completedAt: startedAt });
+  const publishedRunId = yield* publishedRunForDay(source, day);
 
-    if (progressStore) yield* progressStore.clear(day, source);
+  if (publishedRunId !== null) {
+    const saved = progressStore ? yield* progressStore.load(day, source) : null;
 
-    return { source, day, runId, status: "already_published" } satisfies SourceRunOutcome;
+    // A publish whose reply was lost still has its checkpoint. That run goes on
+    // to read its receipt and finish what follows a publish.
+    if (saved?.pendingPublish?.runId !== publishedRunId) {
+      yield* syncDayPublished({ source, day, completedAt: startedAt });
+
+      if (progressStore) yield* progressStore.clear(day, source);
+
+      return { source, day, runId, status: "already_published" } satisfies SourceRunOutcome;
+    }
   }
 
   const prior = yield* previousSourceCensus(source).pipe(
@@ -366,6 +376,37 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           })
         : Effect.void;
 
+    // A database failure says nothing about the crawl, so its checkpoint stays.
+    // The first passes retry the publish quickly; after them each failure waits
+    // the ordinary retry delay and counts toward MAX_ATTEMPTS_PER_DAY.
+    const holdPublish = Effect.fnUntraced(function* (
+      failure: SqlError,
+      checkpoint: ProgressCheckpoint,
+    ) {
+      const failures = (checkpoint.consecutiveCooldowns ?? 0) + 1;
+
+      yield* Effect.logWarning("Holding a finished crawl after a database failure", {
+        source,
+        day,
+        runId,
+        failures,
+        reason: failure.reason._tag,
+        error: String(failure),
+      });
+
+      if (!progressStore) return yield* stop("held", String(failure));
+
+      yield* progressStore.save({ ...checkpoint, consecutiveCooldowns: failures });
+
+      return yield* stop(
+        "held",
+        failures > MAX_CONSECUTIVE_ZERO_PROGRESS_COOLDOWNS
+          ? String(failure)
+          : CHECKPOINT_RESUME_ERROR,
+        { preserveCheckpoint: true },
+      );
+    });
+
     const yardsByCode = new Map<string, CensusYard>();
     const vehiclesByVin = new Map<string, CensusVehicle>();
     const observedByKey = new Map<string, { vin: string; locationCode: string }>();
@@ -381,6 +422,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     let batchContinuation: ChunkRequest["batchContinuation"] = undefined;
     let batchSlices = 0;
     let completed = false;
+    let censusRunId = runId;
+    let publishFailures = 0;
 
     let resumed = progressStore ? yield* progressStore.load(day, source) : null;
 
@@ -393,19 +436,30 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       resumed.day === day &&
       resumed.pendingPublish &&
       resumed.pendingPublish.source === source &&
-      resumed.pendingPublish.day === day
+      resumed.pendingPublish.day === day &&
+      // A finished crawl whose inline publish failed keeps its yards and goes on below.
+      resumed.yards.length === 0
     ) {
+      const pending = resumed;
       const pendingPublish = resumed.pendingPublish;
       const terminalCursor = resumed.cursor;
       collector = createRunDiagnosticCollector(resumed.diagnostics);
       resumed = null;
 
-      const deferred = yield* publishSourceCensus(pendingPublish).pipe(Effect.result);
+      const deferred = yield* Effect.gen(function* () {
+        const receipt = yield* publishSourceCensus(pendingPublish);
+        const completedAt = yield* Clock.currentTimeMillis;
+        yield* recordAttemptPublished({ source, day, runId, completedAt });
 
-      if (Result.isFailure(deferred)) return yield* stop("rejected", String(deferred.failure));
+        return { receipt, completedAt };
+      }).pipe(Effect.result);
 
-      const completedAt = yield* Clock.currentTimeMillis;
-      yield* recordAttemptPublished({ source, day, runId, completedAt });
+      if (Result.isFailure(deferred))
+        return isSqlError(deferred.failure)
+          ? yield* holdPublish(deferred.failure, pending)
+          : yield* stop("rejected", String(deferred.failure));
+
+      const { receipt, completedAt } = deferred.success;
 
       if (collector.hasNotableFindings()) {
         yield* persistDiagnostics(
@@ -432,9 +486,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         day,
         runId,
         status: "published",
-        accepted: deferred.success.accepted,
-        observed: deferred.success.observed,
-        yards: deferred.success.yards,
+        accepted: receipt.accepted,
+        observed: receipt.observed,
+        yards: receipt.yards,
       } satisfies SourceRunOutcome;
     }
 
@@ -454,13 +508,20 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       checkpointState = resumed.checkpointState;
       consecutiveCooldowns = resumed.consecutiveCooldowns ?? 0;
       collector = createRunDiagnosticCollector(resumed.diagnostics);
+
+      if (resumed.pendingPublish) {
+        completed = true;
+        censusRunId = resumed.pendingPublish.runId;
+        publishFailures = consecutiveCooldowns;
+        cursor = resumed.cursor ?? undefined;
+      }
     }
 
     // Release checkpoint arrays before entering the chunk loop to keep Worker RSS low.
     resumed = null;
 
     let initialPreviousCursor: unknown =
-      cursor === undefined && params.loadPreviousCursor !== undefined
+      !completed && cursor === undefined && params.loadPreviousCursor !== undefined
         ? yield* params.loadPreviousCursor()
         : undefined;
 
@@ -502,7 +563,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     let completedChunks = 0;
 
-    while (completedChunks < maxChunks) {
+    while (!completed && completedChunks < maxChunks) {
       if (batchContinuation === undefined && completedChunks > 0) {
         const now = yield* Clock.currentTimeMillis;
 
@@ -871,9 +932,14 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     if (!firstDigest) throw new Error("Expected at least one part digest.");
 
-    const closureSha256 = closureDigest({ source, day, runId, parts: partDigests });
+    const identity: CensusIdentity = {
+      source,
+      day,
+      runId: censusRunId,
+      closureSha256: closureDigest({ source, day, runId: censusRunId, parts: partDigests }),
+    };
 
-    const publishEffect = Effect.gen(function* () {
+    const openCensus = Effect.gen(function* () {
       const knownYards = yield* listKnownSourceYards(source);
 
       const allCodes = [...new Set([...acceptedCodes, ...knownYards])].sort((a, b) =>
@@ -906,10 +972,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         reportedDuplicates > 0 ? { ...baseExpected, reportedDuplicates } : baseExpected;
 
       const basePlan: CensusPlan = {
-        source,
-        day,
-        runId,
-        closureSha256,
+        ...identity,
         startedAt,
         priorAccepted,
         parts: [firstDigest, ...restDigests],
@@ -925,9 +988,15 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             }
           : basePlan;
 
-      const identity: CensusIdentity = { source, day, runId, closureSha256 };
-
       yield* openSourceCensus(plan);
+    });
+
+    const publishEffect = Effect.gen(function* () {
+      // A retried publish keeps the plan its first pass opened: a census run has one plan.
+      const opened = censusRunId === runId ? null : yield* readSourceCensusPlan(identity);
+
+      if (opened) collector.recordPlanYards(opened.yards);
+      else yield* openCensus;
 
       for (const part of parts) yield* stageSourceCensusPart(identity, part);
 
@@ -974,19 +1043,48 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       }
 
       const receipt = yield* publishSourceCensus(identity);
+      const completedAt = yield* Clock.currentTimeMillis;
+      yield* recordAttemptPublished({ source, day, runId, completedAt });
 
-      return { deferred: false as const, receipt };
+      return { deferred: false as const, receipt, completedAt };
     });
 
     const published = yield* publishEffect.pipe(Effect.result);
 
-    if (Result.isFailure(published)) return yield* stop("rejected", String(published.failure));
+    if (Result.isFailure(published)) {
+      if (!isSqlError(published.failure)) return yield* stop("rejected", String(published.failure));
+
+      const failedCheckpoint: ProgressCheckpoint = {
+        version: 1,
+        source,
+        day,
+        cursor: cursor ?? null,
+        pendingPublish: identity,
+        pagesProcessed,
+        raw,
+        processed,
+        rejected,
+        reportedDuplicates,
+        yards,
+        vehicles,
+        observed: extraObserved,
+        consecutiveCooldowns: publishFailures,
+      };
+
+      const checkpointDiagnostics = collector.toCheckpoint();
+
+      return yield* holdPublish(
+        published.failure,
+        checkpointDiagnostics !== undefined
+          ? { ...failedCheckpoint, diagnostics: checkpointDiagnostics }
+          : failedCheckpoint,
+      );
+    }
 
     if (published.success.deferred)
       return yield* stop("held", CHECKPOINT_RESUME_ERROR, { preserveCheckpoint: true });
 
-    const completedAt = yield* Clock.currentTimeMillis;
-    yield* recordAttemptPublished({ source, day, runId, completedAt });
+    const { receipt, completedAt } = published.success;
 
     if (collector.hasNotableFindings()) {
       yield* persistDiagnostics(
@@ -1000,7 +1098,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       );
     }
 
-    yield* saveTerminalCursor(runId, completedAt, cursor);
+    yield* saveTerminalCursor(censusRunId, completedAt, cursor);
 
     if (progressStore) yield* progressStore.clear(day, source);
 
@@ -1013,7 +1111,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         version: 1,
         source,
         day,
-        runId,
+        runId: censusRunId,
         publishedAt: completedAt,
         terminalCursor: cursor,
         pagesProcessed,
@@ -1035,9 +1133,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       day,
       runId,
       status: "published",
-      accepted: published.success.receipt.accepted,
-      observed: published.success.receipt.observed,
-      yards: published.success.receipt.yards,
+      accepted: receipt.accepted,
+      observed: receipt.observed,
+      yards: receipt.yards,
     } satisfies SourceRunOutcome;
   });
 
