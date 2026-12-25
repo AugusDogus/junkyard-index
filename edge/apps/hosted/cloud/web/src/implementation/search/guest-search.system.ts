@@ -419,7 +419,7 @@ export default test<Act, Ref, { ui: typeof uiHost }>({
       return out;
     }
 
-    // Advance virtual time past 1200ms debounce when user typed without pressing Enter.
+    // Advance virtual time past the typing pause when user typed without pressing Enter.
     if (w.state.typingPending) {
       out.push(choice<Act>({ env: { kind: "advance", by: { ms: 1250 } } }, 6));
     }
