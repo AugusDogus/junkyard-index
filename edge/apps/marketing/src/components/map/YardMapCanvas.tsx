@@ -515,6 +515,9 @@ const YardMapCanvas = memo(function YardMapCanvas({
       >
         <YardMapTilesReady.Provider value={tilesReady}>
           <TileMap
+            // Pigeon keeps the previous zoom's tiles while new ones load. Start
+            // over at the measured size, so the estimate's tiles never load.
+            key={size.measured ? "measured" : "estimate"}
             ref={mapRef}
             width={size.width}
             height={size.height}

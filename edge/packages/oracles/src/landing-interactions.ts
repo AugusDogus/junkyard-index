@@ -82,7 +82,7 @@ async function mapInteractions(page: Page, mobile: boolean, expected: MapYard) {
   const name = expected.name;
   await first.getByTitle(name, { exact: true }).waitFor();
   await filter.fill("nonexistentyardzzzz");
-  await list.getByText("No matching yards.", { exact: false }).waitFor();
+  await list.getByText("No yards match.", { exact: false }).waitFor();
   await filter.fill(name);
   const choice = list.getByRole("button").first();
   await choice.click();
@@ -172,6 +172,12 @@ export async function checkLandingInteractions(
     }
 
     await page.goto(origin);
+    // The home page's map hydrates once it is near the screen.
+    await page.waitForFunction(
+      () => !document.querySelector("astro-island[ssr]:not([component-export='YardMap'])"),
+    );
+    equal(await page.locator(".yard-map-pin").count(), 0);
+    await page.locator(".yard-map").scrollIntoViewIfNeeded();
     await page.waitForFunction(() => !document.querySelector("astro-island[ssr]"));
     await skipMap(page);
     const cards = page.locator("#recent-vehicles .recent-vehicles a");

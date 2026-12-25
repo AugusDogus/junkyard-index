@@ -13,7 +13,13 @@ const { yards, layout } = Astro.props;
 const standalone = layout === "page";
 const vehicleCount = yards.reduce((total, yard) => total + yard.vehicleCount, 0);
 ---
-<YardMap {yards} {layout} {vehicleCount} client:load />
+{
+  standalone ? (
+    <YardMap {yards} {layout} {vehicleCount} client:load />
+  ) : (
+    <YardMap {yards} {layout} {vehicleCount} client:near />
+  )
+}
 <p
   id={standalone ? "recent-vehicles" : undefined}
   tabindex={standalone ? -1 : undefined}

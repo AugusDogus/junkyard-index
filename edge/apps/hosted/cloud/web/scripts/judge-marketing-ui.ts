@@ -197,9 +197,33 @@ interface MarketingStateCase {
   readonly check?: (page: Page) => Promise<string[]>;
 }
 
+async function showMap(page: Page): Promise<void> {
+  await page.locator(".yard-map").first().scrollIntoViewIfNeeded();
+  // The home page's map hydrates near the screen; its pins mount after that.
+  await page.locator(".yard-map-pin").first().waitFor({ state: "attached" });
+}
+
+/** Tiles from more than one zoom mean the server's guessed view was fetched too. */
+async function assertOneTileZoom(page: Page): Promise<string[]> {
+  await page.waitForTimeout(300);
+
+  const zooms = await tileZooms(page);
+
+  return zooms.length === 1 ? [] : [`map fetched tiles at zooms [${zooms.join(", ")}], not one`];
+}
+
+function tileZooms(page: Page): Promise<string[]> {
+  return page.evaluate(() => [
+    ...new Set(
+      performance
+        .getEntriesByType("resource")
+        .flatMap(({ name }) => /openstreetmap\.org\/(\d+)\//u.exec(name)?.[1] ?? []),
+    ),
+  ]);
+}
+
 async function triggerMapTouchHint(page: Page): Promise<void> {
-  const mapEl = page.locator(".yard-map").first();
-  await mapEl.scrollIntoViewIfNeeded();
+  await showMap(page);
   await page.waitForTimeout(300);
 
   await page.evaluate(() => {
@@ -348,6 +372,66 @@ const CASES: readonly MarketingStateCase[] = [
     viewport: { width: 360, height: 800 },
     prepare: triggerMapTouchHint,
     check: assertMapTouchHintClear,
+  },
+  {
+    id: "mkt-map-page-tiles",
+    label: "/map Tiles · 390px Light",
+    path: "/map",
+    theme: "light",
+    viewport: { width: 390, height: 844 },
+    check: assertOneTileZoom,
+  },
+  {
+    id: "mkt-home-map-on-demand",
+    label: "Home Map On Demand · 390px Light",
+    path: "/",
+    theme: "light",
+    viewport: { width: 390, height: 844 },
+    check: async (page) => {
+      const early = await tileZooms(page);
+      const pins = await page.locator(".yard-map-pin").count();
+      await showMap(page);
+
+      return [
+        ...(early.length > 0 ? ["home fetched map tiles before the map was near the screen"] : []),
+        ...(pins > 0 ? ["home hydrated the map before it was near the screen"] : []),
+        ...(await assertOneTileZoom(page)),
+      ];
+    },
+  },
+  {
+    id: "mkt-home-map-early-filter",
+    label: "Home Filter Typed Early · 1280px Light",
+    path: "/",
+    theme: "light",
+    viewport: { width: 1280, height: 900 },
+    check: async (page) => {
+      const filter = page.locator("#yard-filter");
+      await filter.evaluate((input: HTMLInputElement) => {
+        input.focus({ preventScroll: true });
+        input.value = "AK";
+      });
+      await showMap(page);
+
+      const kept = await filter.inputValue();
+      const count = await page.locator("#yard-directory [aria-live]").first().textContent();
+
+      return kept === "AK" && count === "1 of 4 yards"
+        ? []
+        : [`text typed before the map hydrated became "${kept}" (${count})`];
+    },
+  },
+  {
+    id: "mkt-home-map-yard-link",
+    label: "Home Yard Link · 390px Light",
+    path: "/?yard=pyp:1211",
+    theme: "light",
+    viewport: { width: 390, height: 844 },
+    check: async (page) => {
+      const card = page.getByRole("button", { name: "Close yard details" });
+
+      return (await card.isVisible()) ? [] : ["a link to a yard did not open its card"];
+    },
   },
   {
     id: "mkt-map-directory-mobile",

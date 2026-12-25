@@ -41,6 +41,7 @@ type YardMapProps = {
 
 export function YardMap({ yards, vehicleCount, layout }: YardMapProps) {
   const [filter, setFilter] = useState("");
+  const filterRef = useRef<HTMLInputElement>(null);
   const [directoryOpen, setDirectoryOpen] = useState(false);
   const [panel, setPanel] = useState<YardMapPanel | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -58,6 +59,14 @@ export function YardMap({ yards, vehicleCount, layout }: YardMapProps) {
     (yard: MapYard) => setSelection({ yard, focus: "zoom" }),
     [setSelection],
   );
+
+  // The home page's map hydrates as the visitor reaches it, so they can be
+  // typing here already. Take that text before a render resets the input.
+  useLayoutEffect(() => {
+    const input = filterRef.current;
+
+    if (input && input === document.activeElement) setFilter(input.value);
+  }, []);
 
   // On phones the card or list opens under the map, often below the fold.
   // Bring it into view so a tap visibly does something. Not when Back
@@ -273,6 +282,7 @@ export function YardMap({ yards, vehicleCount, layout }: YardMapProps) {
                   aria-hidden="true"
                 />
                 <input
+                  ref={filterRef}
                   id="yard-filter"
                   type="search"
                   autoCorrect="off"
