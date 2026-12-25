@@ -7,7 +7,6 @@ import { Effect } from "effect";
 import { AlshnedCursor } from "./alshned-cursor";
 import { streamAlshnedInventoryWithRequestGate } from "./alshned-connector";
 import {
-  AlshnedCatalog,
   ALSHNED_CATALOG,
   ALSHNED_CONTACT,
   parseAlshnedOwner,
@@ -218,46 +217,7 @@ test("expired run or contradictory resume settings stop before dispatch", async 
   expect(calls).toEqual([]);
 });
 
-test("an expired complete checkpoint remains a terminal no-op", async () => {
-  const calls = replay(new Map());
-  const state = closingCursor();
-  if (state.phase !== "closing") throw new Error("Expected closing phase");
-  const closing = state.pages.map((p, i) =>
-    AlshnedCatalog.parse(
-      alshnedFixture(i ? "closing-page2" : "closing-collection"),
-      p.url,
-    ),
-  );
-  const expired = AlshnedCursor.checkpoint({
-    ...state,
-    phase: "complete",
-    closing,
-    startedAt: 0,
-  });
-  let emitted = 0;
-  const result = await Effect.runPromise(
-    Effect.either(
-      streamAlshnedInventoryWithRequestGate(
-        {
-          startCursor: expired,
-          onBatch: () =>
-            Effect.sync(() => {
-              emitted++;
-            }),
-        },
-        direct,
-      ),
-    ),
-  );
-  expect(result).toMatchObject({
-    _tag: "Right",
-    right: { status: "complete", count: 0, pagesProcessed: 0 },
-  });
-  expect(emitted).toBe(0);
-  expect(calls).toEqual([]);
-});
-
-test("saved complete cursor resumes with no HTTP, callbacks, accounting or presence", async () => {
+test("saved expired complete cursor resumes with no HTTP, callbacks, accounting or presence", async () => {
   const cursor = alshnedCompleteFixture();
   expect(cursor.phase).toBe("complete");
   expect(

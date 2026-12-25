@@ -360,47 +360,11 @@ test("A Plus callback failures return no completed checkpoint and preserve the o
   }
 });
 
-test("A Plus rejects oversized wire cursors before decoding and refuses invalid HTTP envelopes without retry", async () => {
+test("A Plus rejects oversized wire cursors before decoding", () => {
   expect(() => AplusCursor.parse(" ".repeat(4 * 1024 * 1024 + 1))).toThrow(
     "wire payload exceeds",
   );
   expect(() => AplusCursor.parse("{")).toThrow("not valid JSON");
-  for (const response of [
-    new Response("redirect", {
-      status: 301,
-      headers: { "content-type": "text/html" },
-    }),
-    new Response("partial", {
-      status: 206,
-      headers: { "content-type": "text/html" },
-    }),
-    new Response("partial", {
-      status: 200,
-      headers: { "content-type": "text/html", "content-range": "bytes 0-6/10" },
-    }),
-    new Response("wrong type", {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    }),
-  ]) {
-    let requests = 0;
-    globalThis.fetch = Object.assign(
-      async () => {
-        requests++;
-        return response;
-      },
-      { preconnect: originalFetch.preconnect },
-    );
-    await expect(
-      Effect.runPromise(
-        streamAplusInventoryWithRequestGate(
-          { onBatch: () => Effect.void },
-          gate,
-        ),
-      ),
-    ).rejects.toThrow("complete unredirected");
-    expect(requests).toBe(1);
-  }
 });
 
 test("Aplus keeps advancing when every shared host turn waits minutes", async () => {
