@@ -120,8 +120,8 @@ The new accepted floor is **400**, approximately one third of the census. Source
 minimum increases from 5,250 to 5,650, preserving existing tenants' floors.
 The 50% drift, 10% rejection and 25% duplicate guards remain unchanged. Cards
 and yard links use the searchable app as a manual-search destination.
-`indy.json.gz` stores the complete original 154-response sequence;
-`indy-requests.json` records requests and timings. Total frozen replay is now
+`indy.json.gz` stores the complete original 154-response sequence.
+Total frozen replay is now
 7,621 accepted, 101 rejected and zero duplicates across seven tenants.
 One separate initial public yard-info probe preceded this census.
 
