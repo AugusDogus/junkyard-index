@@ -6,7 +6,7 @@ import {
 } from "./normalization";
 import { DDAUTO_INVENTORY_URL, DDAUTO_YARD } from "./ddauto-yard-metadata";
 
-export type DdautoStatus = "Parts" | "Premium Lot" | "NOT AVAILABLE" | "Killed";
+type DdautoStatus = "Parts" | "Premium Lot" | "NOT AVAILABLE" | "Killed";
 export interface DdautoRecord {
   rowId: string;
   year: string;

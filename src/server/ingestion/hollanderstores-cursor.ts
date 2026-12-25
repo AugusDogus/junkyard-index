@@ -22,7 +22,6 @@ import {
   HOLLANDERSTORES_MAX_ROWS,
   HOLLANDERSTORES_MAX_YARD_ROWS,
 } from "./hollanderstores-limits";
-export { HOLLANDERSTORES_MAX_CURSOR_BYTES } from "./hollanderstores-limits";
 const yardCount = HOLLANDERSTORES_YARDS.length;
 const scope = checksum([
   HOLLANDERSTORES_YARDS,
