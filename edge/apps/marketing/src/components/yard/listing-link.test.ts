@@ -1,6 +1,15 @@
 import { expect, test } from "bun:test";
 import { listingLink } from "./listing-link.ts";
 
+test("a yard or model page row opens a URG vehicle on its model page", () => {
+  expect(
+    listingLink({
+      source: "calton",
+      detailsUrl: " https://caltonautoparts.com/parts/CHRYSLER/TOWN_and__COUNTRY/L03014/2016 ",
+    }),
+  ).toBe("https://caltonautoparts.com/parts/CHRYSLER/TOWN_-and_COUNTRY/#L03014");
+});
+
 test("a row links only to a vehicle listing, not to a yard's search page", () => {
   const detailsUrl = "https://www.pyp.com/inventory/example-1/";
 

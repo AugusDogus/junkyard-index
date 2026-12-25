@@ -1,5 +1,6 @@
 import { parseProviderUrl } from "./provider-url.ts";
 import type { IngestionSource } from "./source.ts";
+import { UrgVehicleLink } from "./urg-vehicle-link.ts";
 
 export type VehicleDestination =
   | { kind: "inventory"; href: string; label: string }
@@ -194,7 +195,8 @@ function resolve(vehicle: {
     };
   }
 
-  const href = vehicle.detailsUrl?.trim();
+  // Also corrects URG vehicle pages in the index and queued alerts.
+  const href = yardUrl && (UrgVehicleLink.fromVehiclePage(yardUrl) ?? yardUrl);
 
   if (!href || !parseProviderUrl(href) || !/^https?:\/\//i.test(href)) {
     return {

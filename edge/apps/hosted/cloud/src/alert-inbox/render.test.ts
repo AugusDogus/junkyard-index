@@ -76,6 +76,34 @@ test("only inbox controls receive unsubscribe URLs and hidden yard links are sup
   expect(email.message.text).not.toContain("Headed to the yard?");
 });
 
+test("a queued alert with a URG sold page links to the vehicle's model page", () => {
+  const stored = "https://caltonautoparts.com/parts/AMERICAN_MOTORS/CONCORD/J04254/1981";
+  const working = "https://caltonautoparts.com/parts/AMERICAN_MOTORS/CONCORD/#J04254";
+
+  const payload = decodeRenderAlert(
+    JSON.stringify({
+      ...search,
+      match: {
+        count: 1,
+        previewVehicles: [
+          { ...old, source: "calton", detailsUrl: stored, availableDate: "2026-11-30" },
+        ],
+      },
+    }),
+  );
+
+  const [email] = renderInbox("email", [{ id: "1", payload }], [], "group");
+  const [discord] = renderInbox("discord", [{ id: "1", payload }], [], "group");
+
+  if (!email || email.channel !== "email" || !discord || discord.channel !== "discord")
+    throw Error("Expected both inbox channels.");
+
+  for (const text of [email.message.html, email.message.text, JSON.stringify(discord)]) {
+    expect(text).toContain(working);
+    expect(text).not.toContain(stored);
+  }
+});
+
 test("email digest renders a quiet 1-line nearby bounty footer using net puller payout", () => {
   const alert = make("2026-11-30");
 
