@@ -82,7 +82,12 @@ function astroProp(wire: Schema.Json | undefined): Schema.Json {
   return Object.fromEntries(Object.entries(value).map(([name, field]) => [name, astroProp(field)]));
 }
 
-export function builtLandingInventory(body: string, home: boolean) {
+/** The home page's map names a file for its yards; `/map` carries them in its props. */
+export async function builtLandingInventory(
+  body: string,
+  home: boolean,
+  read: (path: string) => Promise<string>,
+) {
   const document = load(body);
 
   const get = (component: string, field: string) => {
@@ -97,7 +102,9 @@ export function builtLandingInventory(body: string, home: boolean) {
   };
 
   return decode({
-    yards: get("YardMap", "yards"),
+    yards: home
+      ? json(await read(Schema.decodeUnknownSync(Schema.String)(get("HomeYardMap", "yardsPath"))))
+      : get("YardMap", "yards"),
     vehicles: home ? get("RecentVehicles", "vehicles") : [],
   });
 }
