@@ -43,6 +43,7 @@ describe("changes since the last deploy", () => {
 
   const git = (...args: string[]) => {
     const run = Bun.spawnSync(["git", ...args], { cwd });
+
     if (!run.success) throw new Error(run.stderr.toString());
 
     return run.stdout.toString().trim();
