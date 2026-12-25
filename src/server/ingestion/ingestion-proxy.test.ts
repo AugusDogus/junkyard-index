@@ -619,33 +619,37 @@ describe("Migrated IP-blocked connectors bypass Kernel when INGESTION_PROXY_URL 
       ),
     ]);
 
+    const rotatingHosts = new Set([
+      "northwestautoparts.com",
+      "603autosalvage.com",
+    ]);
     const nonRotating = seen.filter(
-      (entry) => new URL(entry.url).hostname !== "northwestautoparts.com",
+      (entry) => !rotatingHosts.has(new URL(entry.url).hostname),
     );
     const northwest = seen.filter(
       (entry) => new URL(entry.url).hostname === "northwestautoparts.com",
     );
+    const six03 = seen.filter(
+      (entry) => new URL(entry.url).hostname === "603autosalvage.com",
+    );
     expect(nonRotating.map((entry) => entry.proxy)).toEqual([
-      TEST_PROXY,
       TEST_PROXY,
       TEST_PROXY,
     ]);
     expect(
       nonRotating.map((entry) => new URL(entry.url).hostname).sort(),
-    ).toEqual([
-      "603autosalvage.com",
-      "alliedautowrecking.com",
-      "citymotorsparts.com",
-    ]);
-    // Northwest rotates its Evomi sticky session up to 2 times on HTTP 403.
-    expect(northwest).toHaveLength(3);
-    expect(northwest[0]?.proxy).toBe(TEST_PROXY);
-    expect(northwest[1]?.proxy).toMatch(
-      /^http:\/\/user_proxy:secretPass99_session-[a-z0-9]{8}@core-residential\.evomi\.com:1000\/$/,
-    );
-    expect(northwest[2]?.proxy).toMatch(
-      /^http:\/\/user_proxy:secretPass99_session-[a-z0-9]{8}@core-residential\.evomi\.com:1000\/$/,
-    );
-    expect(new Set(northwest.map((entry) => entry.proxy)).size).toBe(3);
+    ).toEqual(["alliedautowrecking.com", "citymotorsparts.com"]);
+    // Northwest and Six03 rotate their Evomi sticky session up to 2 times on HTTP 403.
+    for (const rotated of [northwest, six03]) {
+      expect(rotated).toHaveLength(3);
+      expect(rotated[0]?.proxy).toBe(TEST_PROXY);
+      expect(rotated[1]?.proxy).toMatch(
+        /^http:\/\/user_proxy:secretPass99_session-[a-z0-9]{8}@core-residential\.evomi\.com:1000\/$/,
+      );
+      expect(rotated[2]?.proxy).toMatch(
+        /^http:\/\/user_proxy:secretPass99_session-[a-z0-9]{8}@core-residential\.evomi\.com:1000\/$/,
+      );
+      expect(new Set(rotated.map((entry) => entry.proxy)).size).toBe(3);
+    }
   }, 15_000);
 });

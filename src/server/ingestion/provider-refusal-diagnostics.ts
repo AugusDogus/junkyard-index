@@ -28,7 +28,7 @@ function sanitizeDiagnosticSnippet(raw: string): string {
  * diagnostics for a refused response, then cancel and unlock its stream so
  * the underlying connection is always released. */
 export async function readProviderRefusalDiagnostics(
-  response: Response,
+  response: Pick<Response, "status" | "headers" | "body">,
   signal: AbortSignal,
 ): Promise<{ diagnostics: string; cancelError: unknown }> {
   const parts: string[] = [];
