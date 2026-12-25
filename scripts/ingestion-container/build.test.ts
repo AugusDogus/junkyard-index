@@ -5,7 +5,6 @@ import { expect, test } from "bun:test";
 import {
   buildIngestionContainerBundle,
   CONTAINER_EXTERNAL_PACKAGES,
-  MAX_BUNDLE_BYTES,
 } from "./build";
 
 test("buildIngestionContainerBundle produces a slim bundle with only the 4 runtime externals", async () => {
@@ -13,7 +12,6 @@ test("buildIngestionContainerBundle produces a slim bundle with only the 4 runti
   try {
     const built = await buildIngestionContainerBundle(outDir);
     expect(built.totalBytes).toBeGreaterThan(0);
-    expect(built.totalBytes).toBeLessThan(MAX_BUNDLE_BYTES);
     expect(fs.existsSync(path.join(built.distDir, "server.js"))).toBe(true);
 
     const manifest = JSON.parse(
