@@ -1099,21 +1099,31 @@ test("broad searches count and page the same vehicles with and without the narro
     "q=3e5ca",
     "q=ford&lat=41.2&lng=-93&radius=250",
     "colors[]=Blue&lat=41.2&lng=-93&radius=500&sort=distance&yardTypes=all",
+    "q=ford&states[]=Iowa&sort=oldest",
+  ];
+
+  // Countable non-distance radius queries read totals from search.yard_point and
+  // page hits from search.vehicle_match.
+  const countedNearbyQueries = [
+    "lat=41.2&lng=-93&radius=500&sort=newest",
+    "lat=41.2&lng=-93&radius=500&sort=oldest",
+    "lat=41.2&lng=-93&radius=500&sort=relevance",
     "lat=41.2&lng=-93&radius=500&sort=year-desc",
     "lat=41.2&lng=-93&radius=500&sort=year-asc&yardTypes=all",
-    "q=ford&states[]=Iowa&sort=oldest",
+    "lat=41.2&lng=-93&radius=500&sort=newest&yardTypes[]=self_service&yardTypes[]=full_service",
   ];
 
   await db.runPromise(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
 
-      const read = Effect.forEach(queries, (query) =>
-        searchDashboard(new URLSearchParams(query), checkedSecond * 1000, {
-          tier: "full",
-          hiddenSources: ["allied"],
-        }),
-      );
+      const read = (list: readonly string[]) =>
+        Effect.forEach(list, (query) =>
+          searchDashboard(new URLSearchParams(query), checkedSecond * 1000, {
+            tier: "full",
+            hiddenSources: ["allied"],
+          }),
+        );
 
       yield* sql.withTransaction(
         Effect.gen(function* () {
@@ -1130,17 +1140,30 @@ test("broad searches count and page the same vehicles with and without the narro
           yield* sql`UPDATE search.vehicle SET words=to_tsvector('simple','toyota 3e5ca')
             WHERE right(vin,1)='7'`;
 
-          const copied = yield* read;
+          const copied = yield* read(queries);
+          const copiedNearby = yield* read(countedNearbyQueries);
           expect(copied.map((page) => page.nbHits > 0)).toEqual(queries.map(() => true));
+          expect(copiedNearby.map((page) => page.nbHits > 0 && page.hits.length > 0)).toEqual(
+            countedNearbyQueries.map(() => true),
+          );
 
           yield* sql`SAVEPOINT counted_from_copy`;
           yield* sql`DELETE FROM search.vehicle_match`;
-          expect((yield* read).map((page) => page.nbHits)).toEqual(queries.map(() => 0));
+          expect((yield* read(queries)).map((page) => page.nbHits)).toEqual(queries.map(() => 0));
+
+          const emptiedNearby = yield* read(countedNearbyQueries);
+          expect(emptiedNearby.map((page) => [page.nbHits, page.extraFullServiceCount])).toEqual(
+            copiedNearby.map((page) => [page.nbHits, page.extraFullServiceCount]),
+          );
+          expect(emptiedNearby.map((page) => page.hits)).toEqual(
+            countedNearbyQueries.map(() => []),
+          );
           yield* sql`ROLLBACK TO SAVEPOINT counted_from_copy`;
 
           // A Worker can deploy before the migration has run.
           yield* sql`DROP TABLE search.vehicle_match`;
-          expect(yield* read).toEqual(copied);
+          expect(yield* read(queries)).toEqual(copied);
+          expect(yield* read(countedNearbyQueries)).toEqual(copiedNearby);
           yield* sql`ROLLBACK TO SAVEPOINT narrow_copy`;
         }),
       );
