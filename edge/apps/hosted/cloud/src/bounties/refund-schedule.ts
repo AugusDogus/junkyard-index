@@ -1,7 +1,7 @@
 import * as Cloudflare from "alchemy/Cloudflare";
 import { Effect, Option } from "effect";
 import type { requestDatabase } from "../infrastructure/database.ts";
-import { retryOwedBountyRefunds } from "./service.ts";
+import { retryOwedBountyRefunds, settleStaleCheckouts } from "./service.ts";
 import { bountyStripeConnectSecret } from "./stripe-connect.ts";
 
 const refundCron = "25 * * * *";
@@ -17,11 +17,21 @@ export const scheduleBountyRefunds = Effect.fnUntraced(function* (
   )
     return;
 
-  yield* Cloudflare.Workers.cron(refundCron, () =>
-    Effect.gen(function* () {
-      const result = yield* retryOwedBountyRefunds.pipe(Effect.provide(database));
+  const settleCheckouts = Effect.gen(function* () {
+    const result = yield* settleStaleCheckouts.pipe(Effect.provide(database));
 
-      if (result.owed > 0) yield* Effect.logInfo("Bounty refund retry", result);
-    }).pipe(Effect.tapCause(() => Effect.logError("Bounty refund retry failed"))),
+    if (result.stale > 0) yield* Effect.logInfo("Bounty checkout check", result);
+  }).pipe(Effect.tapCause(() => Effect.logError("Bounty checkout check failed")));
+
+  const retryRefunds = Effect.gen(function* () {
+    const result = yield* retryOwedBountyRefunds.pipe(Effect.provide(database));
+
+    if (result.owed > 0) yield* Effect.logInfo("Bounty refund retry", result);
+  }).pipe(Effect.tapCause(() => Effect.logError("Bounty refund retry failed")));
+
+  // Checkouts go first: a payment found on a cancelled bounty is a refund to send. A failure there
+  // must not stop the refunds.
+  yield* Cloudflare.Workers.cron(refundCron, () =>
+    settleCheckouts.pipe(Effect.ignore, Effect.andThen(retryRefunds)),
   );
 });

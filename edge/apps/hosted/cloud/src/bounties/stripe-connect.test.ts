@@ -8,6 +8,7 @@ import { createBountyBoard } from "../migrations/bounty-board.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { createSearch } from "../migrations/search.ts";
 import {
+  abandonCheckout,
   markEscrowFunded,
   markEscrowRefundedByBounty,
   prepareEscrowCheckout,
@@ -15,7 +16,6 @@ import {
   readPullerStripeAccount,
   readRefundCandidate,
   recordPayoutReleased,
-  revertExpiredCheckout,
   savePullerStripeAccount,
   updatePullerPayoutStatusByAccount,
 } from "./escrow-store.ts";
@@ -198,7 +198,7 @@ test("stripe Connect API helpers construct valid Express, Checkout, Transfer, Re
   const checkout = await Effect.runPromise(
     createEscrowCheckoutSession(connect, {
       bountyId,
-      offerId: "22222222-2222-4222-8222-222222222222",
+      attempt: "1766600000000000",
       partName: "Adaptive LED Headlight",
       vehicleLabel: "2018 BMW 330i",
       buyerEmail: "buyer@example.com",
@@ -371,7 +371,7 @@ test("escrow store enforces full Stripe Connect lifecycle and funded cancellatio
       expect(checkout.platformFeeCents).toBe(3000);
       expect(checkout.pullerPayoutCents).toBe(22_000);
 
-      yield* revertExpiredCheckout(created.id);
+      yield* abandonCheckout(created.id, checkout.attempt);
       yield* prepareEscrowCheckout("buyer-1", created.id);
 
       const funded = yield* markEscrowFunded(created.id, "pi_test_escrow_1");

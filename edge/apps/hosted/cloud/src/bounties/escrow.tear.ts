@@ -9,17 +9,14 @@ import { createAuth } from "../migrations/auth.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { createSearch } from "../migrations/search.ts";
-import { prepareEscrowCheckout, savePullerStripeAccount } from "./escrow-store.ts";
+import { savePullerStripeAccount } from "./escrow-store.ts";
 import {
   executeBountyCommand,
   executePayoutTransfer,
+  openEscrowCheckout,
   receiveBountyStripeWebhook,
 } from "./service.ts";
-import {
-  bountyStripeConnectKey,
-  createEscrowCheckoutSession,
-  type BountyStripeConnect,
-} from "./stripe-connect.ts";
+import { bountyStripeConnectKey, type BountyStripeConnect } from "./stripe-connect.ts";
 import type { ZipGeoLookup } from "./store.ts";
 
 const WEBHOOK_SECRET = "whsec_tear_bounty_test_secret";
@@ -84,6 +81,7 @@ interface Snap {
   readonly transferCalls: readonly string[];
   readonly refundCalls: readonly string[];
   readonly checkoutCalls: number;
+  readonly openSessions: number;
   readonly fundedEver: boolean;
 }
 
@@ -102,6 +100,16 @@ interface StripeTransfer {
   readonly reversed: boolean;
 }
 
+interface StripeSession {
+  readonly id: string;
+  readonly created: number;
+  readonly metadata: { readonly jyi_bounty_id: string | null };
+  readonly url: string;
+  status: "open" | "complete" | "expired";
+  payment_status: "unpaid" | "paid";
+  payment_intent: string | null;
+}
+
 interface BountyHarness {
   readonly sql: SqlClient.SqlClient;
   readonly sched: EffectHostScheduler;
@@ -112,6 +120,7 @@ interface BountyHarness {
   readonly transferCalls: string[];
   readonly transfers: StripeTransfer[];
   readonly refundCalls: string[];
+  readonly sessions: StripeSession[];
   checkoutCalls: number;
   fundedEver: boolean;
   transferSeq: number;
@@ -142,12 +151,39 @@ async function handleStripeRequest(url: URL, init?: RequestInit): Promise<Respon
 
   const path = url.pathname.replace(/^\/v1\//u, "");
 
+  if (path === "checkout/sessions" && init?.method !== "POST")
+    return Response.json({ data: h.sessions, has_more: false });
+
+  const expiring = h.sessions.find(({ id }) => path === `checkout/sessions/${id}/expire`);
+
+  if (expiring) {
+    if (expiring.status !== "open")
+      return Response.json({ error: { message: "Not open" } }, { status: 400 });
+
+    expiring.status = "expired";
+
+    return Response.json(expiring);
+  }
+
   if (path === "checkout/sessions") {
+    const fields = init?.body instanceof URLSearchParams ? init.body : new URLSearchParams();
     h.checkoutSeq += 1;
     h.checkoutCalls += 1;
     const id = `cs_test_tear_${h.checkoutSeq}`;
 
-    return Response.json({ id, url: `https://checkout.stripe.com/c/pay/${id}` });
+    const session: StripeSession = {
+      id,
+      created: h.checkoutSeq,
+      metadata: { jyi_bounty_id: fields.get("metadata[jyi_bounty_id]") },
+      url: `https://checkout.stripe.com/c/pay/${id}`,
+      status: "open",
+      payment_status: "unpaid",
+      payment_intent: null,
+    };
+
+    h.sessions.push(session);
+
+    return Response.json(session);
   }
 
   if (path.startsWith("payment_intents/")) {
@@ -330,28 +366,28 @@ function runActionEffect(
     }
 
     if (action.op === "start_checkout") {
-      const checkout = yield* prepareEscrowCheckout(BUYER.id, bountyId).pipe(Effect.result);
-
-      if (Result.isFailure(checkout)) {
-        return { op: action.op, ok: false, detail: checkout.failure.message };
-      }
-
-      const session = yield* createEscrowCheckoutSession(h.connect, {
-        ...checkout.success,
-        buyerEmail: BUYER.email,
-        origin: "https://junkyardindex.com",
-      }).pipe(Effect.result);
+      const checkout = yield* openEscrowCheckout(
+        h.connect,
+        BUYER,
+        bountyId,
+        "https://junkyardindex.com",
+      ).pipe(Effect.result);
 
       return {
         op: action.op,
-        ok: Result.isSuccess(session),
-        detail: Result.isSuccess(session) ? session.success.sessionId : "stripe_error",
+        ok: Result.isSuccess(checkout),
+        detail: Result.isSuccess(checkout) ? checkout.success.url : String(checkout.failure),
       };
     }
 
     if (action.op === "webhook_checkout_completed") {
       const pi = h.paymentIntentId ?? "pi_tear_bounty_1";
       h.paymentIntentId = pi;
+
+      const paying = h.sessions.find(({ status }) => status === "open");
+
+      if (paying)
+        Object.assign(paying, { status: "complete", payment_status: "paid", payment_intent: pi });
 
       const payload = JSON.stringify({
         type: "checkout.session.completed",
@@ -397,6 +433,8 @@ function runActionEffect(
     }
 
     if (action.op === "webhook_checkout_expired") {
+      for (const session of h.sessions) if (session.status === "open") session.status = "expired";
+
       const payload = JSON.stringify({
         type: "checkout.session.expired",
         livemode: false,
@@ -584,6 +622,7 @@ const bountyHost = host<BountyHarness, Act, Reply, Snap>({
       transferCalls: [],
       transfers: [],
       refundCalls: [],
+      sessions: [],
       checkoutCalls: 0,
       fundedEver: false,
       transferSeq: 0,
@@ -609,6 +648,7 @@ const bountyHost = host<BountyHarness, Act, Reply, Snap>({
         transferCalls: [...h.transferCalls],
         refundCalls: [...h.refundCalls],
         checkoutCalls: h.checkoutCalls,
+        openSessions: 0,
         fundedEver: h.fundedEver,
       };
     }
@@ -686,6 +726,7 @@ const bountyHost = host<BountyHarness, Act, Reply, Snap>({
       transferCalls: [...h.transferCalls],
       refundCalls: [...h.refundCalls],
       checkoutCalls: h.checkoutCalls,
+      openSessions: h.sessions.filter(({ status }) => status === "open").length,
       fundedEver: h.fundedEver,
     };
   },
@@ -846,7 +887,14 @@ export default test<Act, State, { bounties: typeof bountyHost }>({
       w.collect("cancelled");
     }
 
-    // 7. Terminal states never regress.
+    // 7. A buyer never has two payment pages that both work.
+    assert(
+      snap.openSessions <= 1,
+      "at-most-one-open-checkout",
+      `bounty has ${snap.openSessions} open checkout sessions`,
+    );
+
+    // 8. Terminal states never regress.
     if (w.state.everCompleted) {
       assert(b.status === "completed", "completed-never-regresses", `regressed to ${b.status}`);
     }

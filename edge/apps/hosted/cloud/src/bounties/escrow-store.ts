@@ -25,7 +25,6 @@ const CheckoutBountyRow = Schema.Struct({
     "payout_released",
     "refunded",
   ]),
-  accepted_offer_id: Schema.NullOr(Schema.String),
   part_name: Schema.String,
   year_min: Schema.Int,
   year_max: Schema.Int,
@@ -96,6 +95,28 @@ const refundOwed = (sql: SqlClient.SqlClient) => sql`(status = 'cancelled'
   AND stripe_payment_intent_id IS NOT NULL
   AND stripe_transfer_id IS NULL)`;
 
+// Names one checkout attempt. Anything that changes the row afterwards ends the attempt, so a slow
+// caller cannot undo a newer one.
+const checkoutAttempt = (sql: SqlClient.SqlClient) =>
+  sql`(extract(epoch FROM updated_at) * 1000000)::bigint::text`;
+
+// Unix seconds before any checkout session for the bounty can exist: escrow can only be paid once it is
+// claimed. The hour allows for Stripe's clock being behind ours.
+const checkoutSince = (sql: SqlClient.SqlClient) =>
+  sql`(floor(extract(epoch FROM coalesce(claimed_at, created_at))) - 3600)::integer`;
+
+const PendingCheckoutRow = Schema.Struct({
+  id: Schema.String,
+  attempt: Schema.String,
+  since: Schema.Int,
+});
+
+interface PendingCheckout {
+  readonly bountyId: string;
+  readonly attempt: string;
+  readonly since: number;
+}
+
 export const readPullerStripeAccount = Effect.fnUntraced(function* (userId: string) {
   const sql = yield* SqlClient.SqlClient;
 
@@ -161,7 +182,6 @@ export const prepareEscrowCheckout = Effect.fnUntraced(function* (
       Effect.gen(function* () {
         const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(CheckoutBountyRow))(
           yield* sql`SELECT id::text AS id, buyer_user_id, status, escrow_status,
-              accepted_offer_id::text AS accepted_offer_id,
               part_name, year_min, year_max, make, model,
               bounty_cents, shipping_cents, platform_fee_bps, platform_fee_cents
             FROM bounties.bounty
@@ -193,10 +213,20 @@ export const prepareEscrowCheckout = Effect.fnUntraced(function* (
             message: "This bounty has already been paid or closed.",
           });
 
-        yield* sql`UPDATE bounties.bounty
-          SET escrow_status = 'checkout_pending',
-              updated_at = now()
-          WHERE id = ${bountyId}::uuid`;
+        const [pending] = yield* Schema.decodeUnknownEffect(
+          Schema.NonEmptyArray(PendingCheckoutRow),
+        )(
+          yield* sql`UPDATE bounties.bounty
+            SET escrow_status = 'checkout_pending',
+                updated_at = now()
+            WHERE id = ${bountyId}::uuid
+            RETURNING id::text AS id, ${checkoutAttempt(sql)} AS attempt,
+              ${checkoutSince(sql)} AS since`,
+        ).pipe(
+          Effect.mapError(
+            () => new BountyProblem({ status: 503, message: "Could not start the payment." }),
+          ),
+        );
 
         const fees = calculateBountyFees(
           row.bounty_cents,
@@ -209,7 +239,8 @@ export const prepareEscrowCheckout = Effect.fnUntraced(function* (
 
         return {
           bountyId: row.id,
-          offerId: row.accepted_offer_id,
+          attempt: pending.attempt,
+          since: pending.since,
           partName: row.part_name,
           vehicleLabel: `${years} ${row.make} ${row.model}`,
           bountyCents: fees.bountyCents,
@@ -300,14 +331,71 @@ export const markEscrowFunded = Effect.fnUntraced(function* (
   );
 });
 
-export const revertExpiredCheckout = Effect.fnUntraced(function* (bountyId: string) {
+/** Ends a checkout attempt that left nothing to pay. Does nothing once a newer attempt has started. */
+export const abandonCheckout = Effect.fnUntraced(function* (bountyId: string, attempt: string) {
   const sql = yield* SqlClient.SqlClient;
 
   yield* sql`UPDATE bounties.bounty
     SET escrow_status = 'unfunded',
         updated_at = now()
     WHERE id = ${bountyId}::uuid
-      AND escrow_status = 'checkout_pending'`;
+      AND escrow_status = 'checkout_pending'
+      AND stripe_payment_intent_id IS NULL
+      AND ${checkoutAttempt(sql)} = ${attempt}`;
+});
+
+/** Returns false when the bounty was cancelled or paid meanwhile, so its session must not be used. */
+export const keepCheckoutPending = Effect.fnUntraced(function* (bountyId: string) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const kept = yield* sql`UPDATE bounties.bounty
+    SET escrow_status = 'checkout_pending',
+        updated_at = now()
+    WHERE id = ${bountyId}::uuid
+      AND status = 'claimed'
+      AND escrow_status IN ('unfunded', 'checkout_pending')
+    RETURNING id`;
+
+  return kept.length > 0;
+});
+
+const pendingCheckouts = Effect.fnUntraced(function* (rows: readonly unknown[]) {
+  const pending = yield* Schema.decodeUnknownEffect(Schema.Array(PendingCheckoutRow))(rows);
+
+  return pending.map(
+    ({ id, attempt, since }) => ({ bountyId: id, attempt, since }) satisfies PendingCheckout,
+  );
+});
+
+export const readPendingCheckout = Effect.fnUntraced(function* (bountyId: string) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const [pending] = yield* pendingCheckouts(
+    yield* sql`SELECT id::text AS id, ${checkoutAttempt(sql)} AS attempt,
+        ${checkoutSince(sql)} AS since
+      FROM bounties.bounty
+      WHERE id = ${bountyId}::uuid
+        AND escrow_status = 'checkout_pending'
+        AND stripe_payment_intent_id IS NULL`,
+  );
+
+  return pending ?? null;
+});
+
+/** A random batch of checkouts nobody is opening right now, so failing ones cannot hold back the rest. */
+export const listStaleCheckouts = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  return yield* pendingCheckouts(
+    yield* sql`SELECT id::text AS id, ${checkoutAttempt(sql)} AS attempt,
+        ${checkoutSince(sql)} AS since
+      FROM bounties.bounty
+      WHERE escrow_status = 'checkout_pending'
+        AND stripe_payment_intent_id IS NULL
+        AND updated_at < now() - interval '5 minutes'
+      ORDER BY random()
+      LIMIT 25`,
+  );
 });
 
 /** Returns false when a payout claim holds the bounty, so its transfer may already have been sent. */
