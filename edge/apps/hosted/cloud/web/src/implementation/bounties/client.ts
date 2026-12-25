@@ -241,10 +241,10 @@ export async function startEscrowCheckout(
 
     return {
       ok: false,
-      error: Result.isSuccess(err) ? err.success.error : "Could not start escrow checkout.",
+      error: Result.isSuccess(err) ? err.success.error : "Could not start the payment.",
     };
   } catch {
-    return { ok: false, error: "Network error starting escrow checkout." };
+    return { ok: false, error: "Network error starting the payment." };
   }
 }
 

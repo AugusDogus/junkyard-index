@@ -594,7 +594,7 @@ export const startBountyEscrowCheckout = Effect.fnUntraced(function* (
       return {
         ok: false as const,
         status: 401 as const,
-        message: "Sign in to fund bounty escrow.",
+        message: "Sign in to pay for this bounty.",
       };
 
     const connect = yield* resolveConnectConfig;
@@ -603,7 +603,7 @@ export const startBountyEscrowCheckout = Effect.fnUntraced(function* (
       return {
         ok: false as const,
         status: 503 as const,
-        message: "Stripe escrow checkout is not enabled on this environment yet.",
+        message: "Bounty payments are not enabled on this environment yet.",
       };
 
     const checkout = yield* prepareEscrowCheckout(identity.id, bountyId);
@@ -627,7 +627,7 @@ export const startBountyEscrowCheckout = Effect.fnUntraced(function* (
       Effect.succeed({
         ok: false as const,
         status: 503 as const,
-        message: "Could not create Stripe escrow checkout right now.",
+        message: "Could not open the payment page right now.",
       }),
     ),
   );
@@ -711,8 +711,8 @@ export const receiveBountyStripeWebhook = Effect.fnUntraced(function* (
         if (funded.claimedByUserId) {
           yield* sendCounterpartyNotification(
             funded.claimedByUserId,
-            `Escrow funded (${formatUsd(funded.pullerPayoutCents)} net): ${funded.partName}`,
-            `The buyer funded Stripe escrow for ${funded.make} ${funded.model} (${funded.partName}). You are cleared to pull the part and upload proof at https://junkyardindex.com/bounties.`,
+            `Payment held (${formatUsd(funded.pullerPayoutCents)} net): ${funded.partName}`,
+            `The buyer paid for ${funded.make} ${funded.model} (${funded.partName}), and we hold the payment until the part is delivered. You are cleared to pull the part and upload proof at https://junkyardindex.com/bounties.`,
           );
         }
       }
