@@ -17,7 +17,7 @@ const vehicleCount = yards.reduce((total, yard) => total + yard.vehicleCount, 0)
   standalone ? (
     <YardMap {yards} {layout} {vehicleCount} client:load />
   ) : (
-    <YardMap {yards} {layout} {vehicleCount} client:near />
+    <YardMap {yards} {layout} {vehicleCount} client:near={{ rootMargin: "100px" }} />
   )
 }
 <p
