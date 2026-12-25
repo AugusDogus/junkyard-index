@@ -13,7 +13,7 @@ import {
 } from "./algolia-error";
 import { mapDbVehicleToAlgolia } from "./algolia-projector-helpers";
 import { RECONCILIATION_TEST_SCHEMA } from "./durable-reconciliation-test-fixtures";
-import type { SearchProjectorContext } from "./search-projector";
+import type { SearchProjectorContext } from "./search-projection-batch";
 import type {
   SearchIndexListing,
   SearchIndexMetadata,

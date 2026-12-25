@@ -38,10 +38,6 @@ export interface DeadLetter {
   detail: string;
 }
 
-export function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 export function truncate(detail: string): string {
   return detail.length > DETAIL_LIMIT
     ? `${detail.slice(0, DETAIL_LIMIT - 1)}…`

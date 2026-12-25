@@ -184,8 +184,6 @@ export type SearchIndexGenerationRequest =
   | { status: "foreign"; environment: string };
 
 export const SearchIndexGenerations = {
-  parse,
-
   /** The live and in-flight generations, fenced to one environment. */
   async forEnvironment(
     database: LibSQLDatabase,
@@ -212,19 +210,6 @@ export const SearchIndexGenerations = {
             generation.status !== "live",
         ) ?? null,
     };
-  },
-
-  /** One generation by id, parsed. */
-  async get(
-    database: LibSQLDatabase,
-    id: string,
-  ): Promise<SearchIndexGeneration | null> {
-    const [row] = await database
-      .select()
-      .from(searchIndexGeneration)
-      .where(eq(searchIndexGeneration.id, id))
-      .limit(1);
-    return row ? parse(row) : null;
   },
 
   /** The temporary index a generation loads into. */

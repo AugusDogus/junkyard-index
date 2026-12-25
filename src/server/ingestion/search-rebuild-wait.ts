@@ -30,8 +30,6 @@ function isReason(value: string | null): value is SearchRebuildWaitReason {
  * the incremental projection into the live index.
  */
 export const SearchRebuildWait = {
-  checkpointName: CHECKPOINT_NAME,
-
   /** The current wait, or null when a requested rebuild may be prepared. */
   async read(
     database: LibSQLDatabase,
