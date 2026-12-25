@@ -417,7 +417,7 @@ test("only a deferral that failed the chunk itself defers it", async () => {
 });
 
 test("a reservation still in flight when the turn's wait budget ends is never left holding the lease", async () => {
-  // Near the horizon a turn may wait only milliseconds. An Upstash round trip
+  // Near the horizon a turn may wait only milliseconds. A reservation
   // can outlast that and still grant the lease, which must then be released.
   let granted = false,
     released = false;
