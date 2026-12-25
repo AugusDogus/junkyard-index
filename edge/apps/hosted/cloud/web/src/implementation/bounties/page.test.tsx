@@ -341,3 +341,23 @@ test("payment text never doubles the full stop after a short name", () => {
       renderAs({ status: "claimed", isBuyer: true, claimedByName: "Sam P.", escrowStatus }),
     ).not.toContain("P..");
 });
+
+test("the line with the buyer's city never gives the distance to a car as if it were the city's", () => {
+  const [bounty] = SAMPLE_STATE.bounties;
+  const [donor] = bounty?.matchingDonors ?? [];
+
+  if (!bounty || !donor) throw new Error("the sample bounty needs a matching car");
+
+  const cardWith = (distanceMiles: number) =>
+    renderToStaticMarkup(
+      <BountyBoardPage
+        initialState={{ ...SAMPLE_STATE, bounties: [{ ...bounty, distanceMiles }] }}
+        prefill={EMPTY_PREFILL}
+      />,
+    );
+
+  expect(donor.distanceMiles).toBe(33);
+  expect(cardWith(33)).toContain("closest 33 mi");
+  expect(cardWith(33)).not.toContain("mi away");
+  expect(cardWith(12)).toContain("about 12 mi away");
+});
