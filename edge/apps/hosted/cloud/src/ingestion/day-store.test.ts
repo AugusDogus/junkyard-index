@@ -8,7 +8,13 @@ import { createIngestionSourceDay } from "../migrations/ingestion-source-day.ts"
 import { createInventory } from "../migrations/inventory.ts";
 import { addPublicationClock } from "../migrations/publication-clock.ts";
 import { IngestionDay } from "./contracts.ts";
-import { listResumableSources, listSourceLastPublishedAt } from "./day-store.ts";
+import {
+  listResumableSources,
+  listSourceLastPublishedAt,
+  recordAttemptStart,
+  recordAttemptStop,
+} from "./day-store.ts";
+import { RESUME_DAYS } from "../ingestion-worker.ts";
 import {
   CHECKPOINT_RESUME_ERROR,
   formatCheckpointCooldownError,
@@ -94,5 +100,68 @@ describe("day-store freshness and resumable queries", () => {
     );
 
     expect([...result].sort()).toEqual(["byot", "urgiis"]);
+  });
+
+  test("RESUME_DAYS enrolls calton for 1-day carryover and day-store accepts transient cooldown resume rows", async () => {
+    expect(RESUME_DAYS.calton).toBe(1);
+    expect(RESUME_DAYS.hollanderstores).toBe(1);
+    expect(RESUME_DAYS.urgiis).toBe(2);
+
+    const day = Schema.decodeUnknownSync(IngestionDay)("2026-12-25");
+
+    const { resumable, claimedAfterTransient } = await runDb(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+
+        yield* sql`INSERT INTO inventory.ingestion_source_day
+          (source, day, attempts, failed_attempts, published, validation_rejected, last_started_at, last_completed_at, last_error)
+          VALUES
+            ('calton', '2026-12-24', 4, 0, false, false, 1000, 2000, ${formatCheckpointCooldownError(300_000, "transient")})`;
+
+        const resumable = yield* listResumableSources(day, RESUME_DAYS);
+
+        const started1 = yield* recordAttemptStart({
+          source: "calton",
+          day,
+          runId: "calton-run-1",
+          startedAt: 10_000,
+        });
+
+        expect(started1).not.toBeNull();
+
+        const stopped = yield* recordAttemptStop({
+          source: "calton",
+          day,
+          runId: "calton-run-1",
+          completedAt: 20_000,
+          validationRejected: false,
+          error: formatCheckpointCooldownError(300_000, "transient"),
+        });
+
+        expect(stopped?.failedAttempts).toBe(0);
+
+        const tooEarly = yield* recordAttemptStart({
+          source: "calton",
+          day,
+          runId: "calton-run-2-early",
+          startedAt: 20_000 + 299_999,
+        });
+
+        expect(tooEarly).toBeNull();
+
+        const claimedAfterTransient = yield* recordAttemptStart({
+          source: "calton",
+          day,
+          runId: "calton-run-2",
+          startedAt: 20_000 + 300_000,
+        });
+
+        return { resumable, claimedAfterTransient };
+      }),
+    );
+
+    expect([...resumable]).toEqual(["calton"]);
+    expect(claimedAfterTransient?.attempts).toBe(2);
+    expect(claimedAfterTransient?.failedAttempts).toBe(0);
   });
 });

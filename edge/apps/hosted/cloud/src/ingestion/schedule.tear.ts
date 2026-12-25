@@ -43,6 +43,20 @@ const MODEL_SOURCES: readonly IngestionSource[] = [
 
 const LARGE_SOURCES: ReadonlySet<IngestionSource> = new Set(["calton", "urgiis", "pullnsave"]);
 
+// calton & urgiis are stale (>36h); all other sources are fresh (<=24h).
+const LAST_PUBLISHED_AT: ReadonlyMap<IngestionSource, number> = new Map([
+  ["calton", T0 - 72 * 60 * 60_000],
+  ["urgiis", T0 - 96 * 60 * 60_000],
+  ["aviation", T0 - 18 * 60 * 60_000],
+  ["pratt", T0 - 18 * 60 * 60_000],
+  ["joliet", T0 - 18 * 60 * 60_000],
+  ["littleton", T0 - 18 * 60 * 60_000],
+  ["pullnsave", T0 - 18 * 60 * 60_000],
+  ["aero", T0 - 18 * 60 * 60_000],
+]);
+
+const STALE_SOURCES: ReadonlySet<IngestionSource> = new Set(["calton", "urgiis"]);
+
 const CONFLICT_GROUPS: Readonly<Partial<Record<IngestionSource, string>>> = {
   calton: "urg:aws",
   aviation: "urg:aws",
@@ -58,6 +72,11 @@ type Act =
   | { readonly op: "cron_tick" }
   | { readonly op: "finish_soft_deadline"; readonly source: IngestionSource }
   | { readonly op: "finish_cooldown"; readonly source: IngestionSource; readonly retryMs: number }
+  | {
+      readonly op: "finish_transient_cooldown";
+      readonly source: IngestionSource;
+      readonly retryMs: number;
+    }
   | { readonly op: "finish_fail"; readonly source: IngestionSource }
   | { readonly op: "finish_publish"; readonly source: IngestionSource }
   | { readonly op: "advance"; readonly deltaMs: number };
@@ -73,7 +92,13 @@ const ReplySchema = Schema.Union([
   }),
   Schema.Struct({
     op: Schema.Literal("finish"),
-    outcome: Schema.Literals(["soft_deadline", "cooldown", "fail", "publish"]),
+    outcome: Schema.Literals([
+      "soft_deadline",
+      "cooldown",
+      "transient_cooldown",
+      "fail",
+      "publish",
+    ]),
     source: IngestionSource,
     beforeFailedAttempts: Schema.Number,
     afterFailedAttempts: Schema.Number,
@@ -98,6 +123,7 @@ interface State {
   published: IngestionSource[];
   seenSoftDeadline: boolean;
   seenCooldown: boolean;
+  seenTransientCooldown: boolean;
   seenBoundedRetryAheadOfCooldown: boolean;
 }
 
@@ -159,13 +185,20 @@ function hasLaneConflict(lanes: readonly (readonly IngestionSource[])[]): boolea
 }
 
 function finishOutcomeOf(
-  op: "finish_soft_deadline" | "finish_cooldown" | "finish_fail" | "finish_publish",
-): "soft_deadline" | "cooldown" | "fail" | "publish" {
+  op:
+    | "finish_soft_deadline"
+    | "finish_cooldown"
+    | "finish_transient_cooldown"
+    | "finish_fail"
+    | "finish_publish",
+): "soft_deadline" | "cooldown" | "transient_cooldown" | "fail" | "publish" {
   switch (op) {
     case "finish_soft_deadline":
       return "soft_deadline";
     case "finish_cooldown":
       return "cooldown";
+    case "finish_transient_cooldown":
+      return "transient_cooldown";
     case "finish_fail":
       return "fail";
     case "finish_publish":
@@ -177,13 +210,20 @@ function stopErrorOf(
   action:
     | { readonly op: "finish_soft_deadline"; readonly source: IngestionSource }
     | { readonly op: "finish_cooldown"; readonly source: IngestionSource; readonly retryMs: number }
+    | {
+        readonly op: "finish_transient_cooldown";
+        readonly source: IngestionSource;
+        readonly retryMs: number;
+      }
     | { readonly op: "finish_fail"; readonly source: IngestionSource },
 ): string {
   switch (action.op) {
     case "finish_soft_deadline":
       return CHECKPOINT_RESUME_ERROR;
     case "finish_cooldown":
-      return formatCheckpointCooldownError(action.retryMs);
+      return formatCheckpointCooldownError(action.retryMs, "refusal");
+    case "finish_transient_cooldown":
+      return formatCheckpointCooldownError(action.retryMs, "transient");
     case "finish_fail":
       return "HTTP 502 upstream transient error";
   }
@@ -211,6 +251,7 @@ async function applyAction(harness: SchedulerHarness, action: Act): Promise<Repl
       enabledSources: MODEL_SOURCES,
       pausedSources: PAUSED,
       nowMs,
+      lastPublishedAt: LAST_PUBLISHED_AT,
     });
 
     const batch = selectPassBatch({
@@ -218,6 +259,8 @@ async function applyAction(harness: SchedulerHarness, action: Act): Promise<Repl
       maxSources: 6,
       largeSources: LARGE_SOURCES,
       activeLargeInFlight: activeLargeBefore,
+      days,
+      nowMs,
     });
 
     const lanes = partitionPassLanes(batch, 2);
@@ -336,6 +379,7 @@ const schedulerHost = host<SchedulerHarness, Act, Reply, Snap>({
         enabledSources: MODEL_SOURCES,
         pausedSources: PAUSED,
         nowMs: app.nowMs,
+        lastPublishedAt: LAST_PUBLISHED_AT,
       }),
       activeLarge: hasActiveLargeSource({
         days,
@@ -355,6 +399,7 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
     published: [],
     seenSoftDeadline: false,
     seenCooldown: false,
+    seenTransientCooldown: false,
     seenBoundedRetryAheadOfCooldown: false,
   }),
   choices(w): Choice<Act>[] {
@@ -371,6 +416,9 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
       if (day.lastStartedAt !== null && day.lastCompletedAt === null) {
         out.push(choice<Act>({ op: "finish_soft_deadline", source: day.source }, 3));
         out.push(choice<Act>({ op: "finish_cooldown", source: day.source, retryMs: 300_000 }, 3));
+        out.push(
+          choice<Act>({ op: "finish_transient_cooldown", source: day.source, retryMs: 300_000 }, 3),
+        );
         out.push(choice<Act>({ op: "finish_fail", source: day.source }, 2));
         out.push(choice<Act>({ op: "finish_publish", source: day.source }, 2));
       }
@@ -420,12 +468,17 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
         );
       }
     } else if (r.op === "finish" && r.applied) {
-      if (r.outcome === "soft_deadline" || r.outcome === "cooldown") {
+      if (
+        r.outcome === "soft_deadline" ||
+        r.outcome === "cooldown" ||
+        r.outcome === "transient_cooldown"
+      ) {
         expect(r.afterFailedAttempts, "checkpoint-never-increments-failed-attempts").toEqual(
           r.beforeFailedAttempts,
         );
 
         if (r.outcome === "soft_deadline") w.state.seenSoftDeadline = true;
+        else if (r.outcome === "transient_cooldown") w.state.seenTransientCooldown = true;
         else w.state.seenCooldown = true;
       } else if (r.outcome === "fail") {
         expect(r.afterFailedAttempts, "failure-increments-failed-attempts").toEqual(
@@ -503,11 +556,12 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
       assert(!snap.due.includes(source), "published-never-due", `${source} appeared in dueSources`);
     }
 
-    // 4. Bounded failure retries are never starved behind 429 cooldown loops in dueSources.
-    const dueRetryIndex = snap.due.findIndex((source) => {
+    // 4. Bounded failure retries are never starved behind fresh/chronic 429 cooldown loops in dueSources.
+    const dueFreshRetryIndex = snap.due.findIndex((source) => {
       const day = bySource.get(source);
 
       return (
+        !STALE_SOURCES.has(source) &&
         day !== undefined &&
         !isCheckpointResumeError(day.lastError) &&
         (day.failedAttempts ?? 0) > 0 &&
@@ -515,10 +569,11 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
       );
     });
 
-    const dueCooldownLoopIndex = snap.due.findIndex((source) => {
+    const dueFreshCooldownLoopIndex = snap.due.findIndex((source) => {
       const day = bySource.get(source);
 
       return (
+        !STALE_SOURCES.has(source) &&
         day !== undefined &&
         day.lastError !== null &&
         day.lastError !== CHECKPOINT_RESUME_ERROR &&
@@ -526,13 +581,36 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
       );
     });
 
-    if (dueRetryIndex !== -1 && dueCooldownLoopIndex !== -1) {
+    if (dueFreshRetryIndex !== -1 && dueFreshCooldownLoopIndex !== -1) {
       assert(
-        dueRetryIndex < dueCooldownLoopIndex,
+        dueFreshRetryIndex < dueFreshCooldownLoopIndex,
         "bounded-retry-ahead-of-cooldown-loop",
-        `bounded retry ${snap.due[dueRetryIndex]} (idx ${dueRetryIndex}) behind cooldown loop ${snap.due[dueCooldownLoopIndex]} (idx ${dueCooldownLoopIndex})`,
+        `bounded retry ${snap.due[dueFreshRetryIndex]} (idx ${dueFreshRetryIndex}) behind cooldown loop ${snap.due[dueFreshCooldownLoopIndex]} (idx ${dueFreshCooldownLoopIndex})`,
       );
       w.collect("bounded-retry-beat-cooldown");
+    }
+
+    // 5. A stale source with a due transient cooldown checkpoint never drops behind fresh sources.
+    const dueStaleTransientIndex = snap.due.findIndex((source) => {
+      const day = bySource.get(source);
+
+      return (
+        STALE_SOURCES.has(source) &&
+        day !== undefined &&
+        day.lastError !== null &&
+        day.lastError.includes("(transient)")
+      );
+    });
+
+    const dueFreshIndex = snap.due.findIndex((source) => !STALE_SOURCES.has(source));
+
+    if (dueStaleTransientIndex !== -1 && dueFreshIndex !== -1) {
+      assert(
+        dueStaleTransientIndex < dueFreshIndex,
+        "stale-transient-cooldown-ahead-of-fresh",
+        `stale transient cooldown ${snap.due[dueStaleTransientIndex]} (idx ${dueStaleTransientIndex}) behind fresh ${snap.due[dueFreshIndex]} (idx ${dueFreshIndex})`,
+      );
+      w.collect("stale-transient-beat-fresh");
     }
 
     if (activeLarge) w.collect("active-large");
@@ -540,5 +618,7 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
     if (w.state.seenSoftDeadline) w.collect("soft-deadline-resume");
 
     if (w.state.seenCooldown) w.collect("cooldown-429");
+
+    if (w.state.seenTransientCooldown) w.collect("cooldown-transient");
   },
 });

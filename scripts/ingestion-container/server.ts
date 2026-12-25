@@ -1,7 +1,10 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { Cause, Runtime } from "effect";
-import { INGESTION_SOURCES, type IngestionSource } from "../../src/lib/ingestion-source";
+import {
+  INGESTION_SOURCES,
+  type IngestionSource,
+} from "../../src/lib/ingestion-source";
 import {
   DURABLE_SOURCE_DEFINITIONS,
   type DurableSourceCursor,
@@ -11,7 +14,10 @@ import {
 import type { fetchDurableSourceChunk } from "../../src/server/ingestion/durable-source-fetch";
 import type { FetchedDurableSourceChunk } from "../../src/server/ingestion/durable-ingestion-types";
 import { IngestionSnapshotStore } from "../../src/server/ingestion/ingestion-snapshot-store";
-import { ProviderChunkClock } from "../../src/server/ingestion/provider-chunk-clock";
+import {
+  ProviderChunkClock,
+  type ProviderDeferralKind,
+} from "../../src/server/ingestion/provider-chunk-clock";
 import { ShopifyYardProviderError } from "../../src/server/ingestion/shopify-yard-client";
 
 const DEFAULT_DEFERRAL_DELAY_MS = 5 * 60_000;
@@ -66,7 +72,10 @@ export function createIdleShutdownTracker(options: {
   const now = options.now ?? Date.now;
   const checkIntervalMs = Math.max(
     10,
-    Math.min(options.checkIntervalMs ?? IDLE_CHECK_INTERVAL_MS, Math.max(10, options.idleMs)),
+    Math.min(
+      options.checkIntervalMs ?? IDLE_CHECK_INTERVAL_MS,
+      Math.max(10, options.idleMs),
+    ),
   );
   let activeRequests = 0;
   let lastActivityAt = now();
@@ -134,7 +143,9 @@ export function isTerminalChunk<Source extends IngestionSource>(
   if (chunk.status !== "complete") return false;
   const terminal = DURABLE_SOURCE_DEFINITIONS[source].terminal;
   if (terminal.kind === "connector-status") return true;
-  return (terminal.isTerminal as (cursor: DurableSourceCursor) => boolean)(chunk.cursor);
+  return (terminal.isTerminal as (cursor: DurableSourceCursor) => boolean)(
+    chunk.cursor,
+  );
 }
 
 /** Marks an observed VIN whose chunk names no yard: many connectors report the
@@ -150,7 +161,10 @@ const MAX_CURSOR_BYTES = 32 * 1024 * 1024;
  * 10 MiB, and the Worker keeps it in a 128 MiB isolate beside the run's
  * vehicles. The Worker only stores it and sends it back, so a large one
  * travels compressed. Terminal cursors are small and stay readable. */
-export function packCursor(source: IngestionSource, cursor: DurableSourceCursor): unknown {
+export function packCursor(
+  source: IngestionSource,
+  cursor: DurableSourceCursor,
+): unknown {
   if (source !== "urgiis") return cursor;
   const wire = JSON.stringify(cursor);
   return wire.length > PACK_CURSOR_BYTES
@@ -170,6 +184,14 @@ export interface ChunkYardIssuePayload {
   readonly code: string;
   readonly disposition: "blocked" | "preserved";
   readonly reason: string;
+}
+
+export interface ChunkDeferralDiagnosticPayload {
+  readonly status: number | "timeout";
+  readonly retryAfter: string | null;
+  readonly elapsedMs: number;
+  readonly kind: ProviderDeferralKind;
+  readonly message?: string;
 }
 
 const MAX_YARD_ISSUE_REASON_CHARS = 500;
@@ -208,7 +230,10 @@ export function extractChunkYardIssues(
           byCode.set(code, {
             code,
             disposition: "blocked",
-            reason: boundDiagnosticString(item.blocked, MAX_YARD_ISSUE_REASON_CHARS),
+            reason: boundDiagnosticString(
+              item.blocked,
+              MAX_YARD_ISSUE_REASON_CHARS,
+            ),
           });
         }
       }
@@ -228,7 +253,10 @@ export function extractChunkYardIssues(
           byCode.set(code, {
             code,
             disposition: "preserved",
-            reason: boundDiagnosticString(item.reason, MAX_YARD_ISSUE_REASON_CHARS),
+            reason: boundDiagnosticString(
+              item.reason,
+              MAX_YARD_ISSUE_REASON_CHARS,
+            ),
           });
         }
       }
@@ -314,6 +342,45 @@ export async function handleChunkRequest(
       : cause instanceof Error
         ? cause.message
         : String(cause);
+    const diagnostic = deferral
+      ? ProviderChunkClock.diagnosticOf(deferral)
+      : shopifyRetry !== null
+        ? {
+            status: 429 as const,
+            retryAfter: String(Math.ceil(shopifyRetry / 1000)),
+            elapsedMs: 0,
+          }
+        : null;
+    const deferralKind: ProviderDeferralKind =
+      shopifyRetry !== null
+        ? "refusal"
+        : deferral && !ProviderChunkClock.isServerRefusalDeferral(deferral)
+          ? "transient"
+          : "refusal";
+    const deferralPayload: ChunkDeferralDiagnosticPayload | undefined =
+      diagnostic !== null
+        ? {
+            status: diagnostic.status,
+            retryAfter: diagnostic.retryAfter,
+            elapsedMs: Math.max(0, Math.round(diagnostic.elapsedMs)),
+            kind: deferralKind,
+            ...(deferralMessage
+              ? {
+                  message: boundDiagnosticString(
+                    deferralMessage,
+                    MAX_CHUNK_WARNING_CHARS,
+                  ),
+                }
+              : {}),
+          }
+        : undefined;
+    const formattedError = deferralMessage
+      ? diagnostic !== null
+        ? `${deferralMessage} [${ProviderChunkClock.formatDiagnostic(diagnostic)}]`
+        : deferralMessage
+      : diagnostic !== null
+        ? ProviderChunkClock.formatDiagnostic(diagnostic)
+        : "";
     const yardIssues = extractChunkYardIssues(cursor, payload.checkpointState);
     return {
       source,
@@ -328,8 +395,9 @@ export async function handleChunkRequest(
       vehicles: [],
       yards: [],
       observedVins: [],
-      errors: deferralMessage ? [deferralMessage] : [],
+      errors: formattedError ? [formattedError] : [],
       ...(yardIssues.length > 0 ? { yardIssues } : {}),
+      ...(deferralPayload !== undefined ? { deferral: deferralPayload } : {}),
       ...(payload.checkpointState !== undefined
         ? { checkpointState: payload.checkpointState }
         : {}),
@@ -367,7 +435,9 @@ export async function handleChunkRequest(
     cursor: nextCursor,
   } as never);
 
-  const locationByVin = new Map(chunk.vehicles.map((v) => [v.vin, v.locationCode]));
+  const locationByVin = new Map(
+    chunk.vehicles.map((v) => [v.vin, v.locationCode]),
+  );
   const fallbackLocation = chunk.yards[0]?.code ?? UNPLACED_LOCATION;
   const observedVins = (chunk.observedVins ?? [])
     .map((vin) => ({
@@ -386,11 +456,43 @@ export async function handleChunkRequest(
   const cursorRetryAfterMs =
     cursorRetryAt !== undefined ? Math.max(0, cursorRetryAt - Date.now()) : 0;
   const pausedWaitMs = chunk.pausedWait
-    ? Math.max(chunk.pausedWait.cooldown.delayMs, chunk.pausedWait.cooldown.retryAfterMs)
+    ? Math.max(
+        chunk.pausedWait.cooldown.delayMs,
+        chunk.pausedWait.cooldown.retryAfterMs,
+      )
     : 0;
   const retryAfterMs = Math.max(pausedWaitMs, cursorRetryAfterMs);
 
-  const warnings = boundChunkWarnings(chunk.warnings);
+  const pausedWaitDiagnostic = chunk.pausedWait?.diagnostic;
+  const pausedWaitKind: ProviderDeferralKind =
+    chunk.pausedWait?.kind ?? "refusal";
+  const pausedWaitDeferral: ChunkDeferralDiagnosticPayload | undefined =
+    pausedWaitDiagnostic !== undefined
+      ? {
+          status: pausedWaitDiagnostic.status,
+          retryAfter: pausedWaitDiagnostic.retryAfter,
+          elapsedMs: Math.max(0, Math.round(pausedWaitDiagnostic.elapsedMs)),
+          kind: pausedWaitKind,
+          ...(chunk.pausedWait?.message
+            ? {
+                message: boundDiagnosticString(
+                  chunk.pausedWait.message,
+                  MAX_CHUNK_WARNING_CHARS,
+                ),
+              }
+            : {}),
+        }
+      : undefined;
+  const pausedWaitWarning = chunk.pausedWait
+    ? pausedWaitDiagnostic !== undefined
+      ? `${chunk.pausedWait.message} [${ProviderChunkClock.formatDiagnostic(pausedWaitDiagnostic)}]`
+      : chunk.pausedWait.message
+    : undefined;
+  const warnings = boundChunkWarnings(
+    pausedWaitWarning !== undefined
+      ? [...(chunk.warnings ?? []), pausedWaitWarning]
+      : chunk.warnings,
+  );
   const yardIssues = extractChunkYardIssues(nextCursor, chunk.checkpointState);
 
   return {
@@ -399,7 +501,10 @@ export async function handleChunkRequest(
     terminal,
     cursor: packCursor(source, nextCursor),
     pagesProcessed: chunk.pagesProcessed,
-    raw: Math.max(chunk.vehiclesProcessed, chunk.uniqueVehicles + chunk.rejectedVehicles),
+    raw: Math.max(
+      chunk.vehiclesProcessed,
+      chunk.uniqueVehicles + chunk.rejectedVehicles,
+    ),
     processed: chunk.vehiclesProcessed,
     rejected: chunk.rejectedVehicles,
     duplicateVehicles: chunk.duplicateVehicles,
@@ -409,6 +514,9 @@ export async function handleChunkRequest(
     errors: chunk.errors,
     ...(warnings.length > 0 ? { warnings } : {}),
     ...(yardIssues.length > 0 ? { yardIssues } : {}),
+    ...(pausedWaitDeferral !== undefined
+      ? { deferral: pausedWaitDeferral }
+      : {}),
     ...(chunk.checkpointState !== undefined && !checkpointStatePersisted
       ? { checkpointState: chunk.checkpointState }
       : {}),
@@ -431,7 +539,9 @@ interface PendingVehicleBatch {
   readonly finalResponse: Omit<ChunkResponsePayload, "vehicles" | "restart">;
 }
 
-function parseBatchContinuation(value: unknown): BatchContinuation | null | "invalid" {
+function parseBatchContinuation(
+  value: unknown,
+): BatchContinuation | null | "invalid" {
   if (value === undefined) return null;
   if (typeof value !== "object" || value === null) return "invalid";
   const record = value as Record<string, unknown>;
@@ -486,8 +596,14 @@ export function createIngestionContainerHandler(options?: {
     try {
       const url = new URL(request.url);
 
-      if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/health")) {
-        return Response.json({ ready: true, sources: INGESTION_SOURCES.length });
+      if (
+        request.method === "GET" &&
+        (url.pathname === "/" || url.pathname === "/health")
+      ) {
+        return Response.json({
+          ready: true,
+          sources: INGESTION_SOURCES.length,
+        });
       }
 
       if (request.method === "POST" && url.pathname === "/crawl/chunk") {
@@ -499,33 +615,61 @@ export function createIngestionContainerHandler(options?: {
         try {
           raw = await request.json();
         } catch {
-          return Response.json({ error: "Invalid JSON body." }, { status: 400 });
-        }
-
-        if (typeof raw !== "object" || raw === null) {
-          return Response.json({ error: "Body must be a JSON object." }, { status: 400 });
-        }
-
-        const candidate = raw as Record<string, unknown>;
-        if (typeof candidate.source !== "string" || !SOURCE_SET.has(candidate.source)) {
-          return Response.json({ error: "Unknown ingestion source." }, { status: 400 });
-        }
-        if (disallowedSources?.has(candidate.source)) {
           return Response.json(
-            { error: `Source ${candidate.source} requires IngestionContainer.` },
+            { error: "Invalid JSON body." },
             { status: 400 },
           );
         }
-        if (typeof candidate.day !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(candidate.day)) {
-          return Response.json({ error: "Invalid day format (expected YYYY-MM-DD)." }, { status: 400 });
+
+        if (typeof raw !== "object" || raw === null) {
+          return Response.json(
+            { error: "Body must be a JSON object." },
+            { status: 400 },
+          );
         }
-        if (typeof candidate.runId !== "string" || candidate.runId.length === 0) {
+
+        const candidate = raw as Record<string, unknown>;
+        if (
+          typeof candidate.source !== "string" ||
+          !SOURCE_SET.has(candidate.source)
+        ) {
+          return Response.json(
+            { error: "Unknown ingestion source." },
+            { status: 400 },
+          );
+        }
+        if (disallowedSources?.has(candidate.source)) {
+          return Response.json(
+            {
+              error: `Source ${candidate.source} requires IngestionContainer.`,
+            },
+            { status: 400 },
+          );
+        }
+        if (
+          typeof candidate.day !== "string" ||
+          !/^\d{4}-\d{2}-\d{2}$/u.test(candidate.day)
+        ) {
+          return Response.json(
+            { error: "Invalid day format (expected YYYY-MM-DD)." },
+            { status: 400 },
+          );
+        }
+        if (
+          typeof candidate.runId !== "string" ||
+          candidate.runId.length === 0
+        ) {
           return Response.json({ error: "Missing runId." }, { status: 400 });
         }
 
-        const batchContinuation = parseBatchContinuation(candidate.batchContinuation);
+        const batchContinuation = parseBatchContinuation(
+          candidate.batchContinuation,
+        );
         if (batchContinuation === "invalid") {
-          return Response.json({ error: "Invalid batchContinuation." }, { status: 400 });
+          return Response.json(
+            { error: "Invalid batchContinuation." },
+            { status: 400 },
+          );
         }
 
         const source = candidate.source as IngestionSource;
@@ -542,13 +686,19 @@ export function createIngestionContainerHandler(options?: {
             batchContinuation.offset >= batch.vehicles.length
           ) {
             return Response.json(
-              { error: "Container batch continuation expired; retry chunk from checkpoint." },
+              {
+                error:
+                  "Container batch continuation expired; retry chunk from checkpoint.",
+              },
               { status: 503 },
             );
           }
 
           const nextOffset = batchContinuation.offset + maxVehiclesPerResponse;
-          const slice = batch.vehicles.slice(batchContinuation.offset, nextOffset);
+          const slice = batch.vehicles.slice(
+            batchContinuation.offset,
+            nextOffset,
+          );
 
           if (nextOffset < batch.vehicles.length) {
             return Response.json({
@@ -568,7 +718,10 @@ export function createIngestionContainerHandler(options?: {
               ...(batch.preFetchCheckpointState !== undefined
                 ? { checkpointState: batch.preFetchCheckpointState }
                 : {}),
-              batchContinuation: { id: batchContinuation.id, offset: nextOffset },
+              batchContinuation: {
+                id: batchContinuation.id,
+                offset: nextOffset,
+              },
             });
           }
 

@@ -42,6 +42,7 @@ import {
   CHECKPOINT_RESUME_ERROR,
   CONTAINER_UNAVAILABLE_COOLDOWN_MS,
   dueSources,
+  formatCheckpointCooldownError,
   formatContainerUnavailableCooldownError,
   MAX_ATTEMPTS_PER_DAY,
   MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
@@ -4004,6 +4005,213 @@ test("an HTTP worker 400 Unknown ingestion source on chunk 1 defers during rollo
 
       expect(recovered.status).toBe("published");
       expect(calls).toBe(2);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("persists deferral diagnostics (status, retryAfter, elapsedMs, kind) into R2 progress and run diagnostics on paused cooldowns", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const now = Date.now();
+      const day = utcDay(now);
+      const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
+      const recordedDiagnostics: import("./run-diagnostics.ts").RunDiagnostics[] = [];
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        save: (cp) =>
+          Effect.sync(() => {
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            checkpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      const outcome = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "aero-timeout-cooldown-1",
+        progressStore,
+        runner: {
+          runChunk: () =>
+            Effect.succeed({
+              source: "aero",
+              status: "paused",
+              terminal: false,
+              cursor: { page: 5 },
+              pagesProcessed: 1,
+              raw: 0,
+              processed: 0,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: [],
+              yards: [],
+              observedVins: [],
+              errors: [],
+              retryAfterMs: 300_000,
+              deferral: {
+                status: "timeout",
+                retryAfter: null,
+                elapsedMs: 30_000,
+                kind: "transient",
+              },
+            }),
+        },
+        onDiagnostics: (diag) =>
+          Effect.sync(() => {
+            recordedDiagnostics.push(diag);
+          }),
+      });
+
+      expect(outcome).toMatchObject({
+        status: "held",
+        error: formatCheckpointCooldownError(300_000, "transient"),
+      });
+
+      // Saved R2 checkpoint MUST carry diagnostics (never undefined!)
+      const saved = checkpoints.get(`${day}:aero`);
+      expect(saved?.diagnostics).toBeDefined();
+      expect(saved?.diagnostics?.deferrals).toEqual([
+        {
+          status: "timeout",
+          retryAfter: null,
+          elapsedMs: 30_000,
+          kind: "transient",
+        },
+      ]);
+
+      // Run diagnostics sink MUST also persist the cooldown deferral entry.
+      expect(recordedDiagnostics).toHaveLength(1);
+      expect(recordedDiagnostics[0]).toMatchObject({
+        source: "aero",
+        day,
+        runId: "aero-timeout-cooldown-1",
+        outcome: "held",
+        deferrals: [
+          {
+            status: "timeout",
+            retryAfter: null,
+            elapsedMs: 30_000,
+            kind: "transient",
+          },
+        ],
+      });
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("calton adopts yesterday's unfinished progress checkpoint across 00:00Z when resumeDays is 1", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const todayMs = Date.parse("2026-12-25T04:05:00Z");
+      const today = "2026-12-25" as const;
+      const yesterday = "2026-12-24" as const;
+      const yard = makeYard("calton", "elkridge", "Calton Auto Parts");
+
+      yield* seedSourceCensusBaseline({
+        source: "calton",
+        runId: "calton-prior",
+        publishedAt: Date.parse("2026-12-20T06:00:00Z"),
+        accepted: 4500,
+        sha256: "c".repeat(64),
+        yards: [{ code: yard.code, accepted: 4500 }],
+      });
+
+      const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
+
+      const yesterdayCursor = {
+        source: "calton",
+        version: 1,
+        phase: "models",
+        day: 20811,
+        requests: 168,
+      };
+
+      const advancedCursor = {
+        source: "calton",
+        version: 1,
+        phase: "models",
+        day: 20811,
+        requests: 176,
+      };
+
+      checkpoints.set(`${yesterday}:calton`, {
+        version: 1,
+        source: "calton",
+        day: yesterday,
+        cursor: yesterdayCursor,
+        pagesProcessed: 168,
+        raw: 0,
+        processed: 0,
+        rejected: 0,
+        reportedDuplicates: 0,
+        yards: [],
+        vehicles: [],
+        observed: [],
+      });
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        save: (cp) =>
+          Effect.sync(() => {
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            checkpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      const seenCursors: unknown[] = [];
+
+      const clock = spyOn(Date, "now").mockReturnValue(todayMs);
+
+      try {
+        const outcome = yield* runSourceDailyIngestion({
+          source: "calton",
+          day: today,
+          runId: "calton-resume-after-midnight",
+          resumeDays: 1,
+          deadlineMs: todayMs,
+          progressStore,
+          runner: {
+            runChunk: (req) => {
+              seenCursors.push(req.cursor);
+
+              return Effect.succeed({
+                source: "calton",
+                status: "paused",
+                terminal: false,
+                cursor: advancedCursor,
+                pagesProcessed: 8,
+                raw: 0,
+                processed: 0,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: [],
+                yards: [],
+                observedVins: [],
+                errors: [],
+              });
+            },
+          },
+        });
+
+        expect(outcome).toMatchObject({ status: "held", error: CHECKPOINT_RESUME_ERROR });
+        expect(seenCursors).toEqual([yesterdayCursor]);
+        expect(checkpoints.has(`${yesterday}:calton`)).toBe(false);
+        expect(checkpoints.get(`${today}:calton`)).toMatchObject({
+          day: today,
+          cursor: advancedCursor,
+          pagesProcessed: 176,
+        });
+      } finally {
+        clock.mockRestore();
+      }
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
