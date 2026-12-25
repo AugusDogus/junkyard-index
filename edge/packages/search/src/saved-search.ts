@@ -272,6 +272,45 @@ export function savedSearchCriteria(url: SearchUrl) {
   return { query: expression || vin ? "" : text, filters };
 }
 
+export const ALERT_TARGET_REQUIRED_MESSAGE = "Add a car first, so we know what to alert you about.";
+
+export function hasSavedSearchAlertTarget(
+  query: string,
+  filters: SavedSearchFilters,
+  latest = latestYear(),
+): boolean {
+  if (query.trim().length > 0) return true;
+
+  if (filters.expression && filters.expression.trim().length > 0) return true;
+
+  if (filters.vinPattern && filters.vinPattern.trim().length > 0) return true;
+
+  const hasValue = (values: readonly string[] | undefined) =>
+    Boolean(values?.some((value) => value.trim().length > 0));
+
+  if (
+    hasValue(filters.makes) ||
+    hasValue(filters.colors) ||
+    hasValue(filters.states) ||
+    hasValue(filters.salvageYards) ||
+    hasValue(filters.sources) ||
+    hasValue(filters.drivetrains) ||
+    hasValue(filters.transmissions) ||
+    hasValue(filters.engines) ||
+    hasValue(filters.trims)
+  ) {
+    return true;
+  }
+
+  if (filters.near !== undefined) return true;
+
+  const fullRange = filters.minYear === 1900 && filters.maxYear === latest;
+
+  if (!fullRange && (filters.minYear !== undefined || filters.maxYear !== undefined)) return true;
+
+  return false;
+}
+
 export function savedSearchCriteriaKey(
   query: string,
   filters: SavedSearchFilters,

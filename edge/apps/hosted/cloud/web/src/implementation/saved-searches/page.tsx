@@ -121,7 +121,10 @@ export function AccountSavedSearches({
                 : "Create your first saved search below to keep your filters between visits."}
             </p>
           </div>
-          <a href="/search?saveSearch=1" className={buttonVariants({ size: "sm" })}>
+          <a
+            href="/search?focus=search&subscription=success"
+            className={buttonVariants({ size: "sm" })}
+          >
             Create first search
           </a>
         </div>

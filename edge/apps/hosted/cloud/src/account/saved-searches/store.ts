@@ -1,4 +1,6 @@
 import {
+  ALERT_TARGET_REQUIRED_MESSAGE,
+  hasSavedSearchAlertTarget,
   SavedSearchCommand,
   SavedSearchFilters,
   savedSearchCriteriaKey,
@@ -12,7 +14,7 @@ import { SqlClient } from "effect/sql";
 export class SavedSearchProblem extends Schema.TaggedError<SavedSearchProblem>()(
   "SavedSearchProblem",
   {
-    status: Schema.Literals([403, 404, 409, 412, 503]),
+    status: Schema.Literals([400, 403, 404, 409, 412, 503]),
     message: Schema.String,
   },
 ) {}
@@ -150,9 +152,16 @@ const create = Effect.fnUntraced(function* (
   publication: Publication,
   id: string = crypto.randomUUID(),
 ) {
-  const start = yield* publicationSequence(publication);
   const email = draft.emailAlertsEnabled ?? false;
   const discord = draft.discordAlertsEnabled ?? false;
+
+  if ((email || discord) && !hasSavedSearchAlertTarget(draft.query, draft.filters))
+    return yield* new SavedSearchProblem({
+      status: 400,
+      message: ALERT_TARGET_REQUIRED_MESSAGE,
+    });
+
+  const start = yield* publicationSequence(publication);
   yield* sql`INSERT INTO alerts.saved_search
     (id,user_id,name,query,filters,email_alerts_enabled,discord_alerts_enabled,
      email_start_sequence,discord_start_sequence,last_checked_at)
@@ -178,6 +187,13 @@ const update = Effect.fnUntraced(function* (
 
   const email = draft.emailAlertsEnabled ?? old.emailAlertsEnabled;
   const discord = draft.discordAlertsEnabled ?? old.discordAlertsEnabled;
+
+  if ((email || discord) && !hasSavedSearchAlertTarget(draft.query, draft.filters))
+    return yield* new SavedSearchProblem({
+      status: 400,
+      message: ALERT_TARGET_REQUIRED_MESSAGE,
+    });
+
   const emailChanged = email !== old.emailAlertsEnabled;
   const discordChanged = discord !== old.discordAlertsEnabled;
   const startEmail = changed || (email && emailChanged);
@@ -256,7 +272,16 @@ export const mutateSavedSearch = Effect.fnUntraced(function* (
       if (command.action === "alerts") {
         const old = yield* ownedRow(sql, userId, command.id);
 
-        if (command.enabled) yield* planAccess(tier, userId, command);
+        if (command.enabled) {
+          yield* planAccess(tier, userId, command);
+          const filters = criteria(old.filters);
+
+          if (Option.isNone(filters) || !hasSavedSearchAlertTarget(old.query, filters.value))
+            return yield* new SavedSearchProblem({
+              status: 400,
+              message: ALERT_TARGET_REQUIRED_MESSAGE,
+            });
+        }
 
         return yield* toggle(sql, userId, old, command, publication);
       }

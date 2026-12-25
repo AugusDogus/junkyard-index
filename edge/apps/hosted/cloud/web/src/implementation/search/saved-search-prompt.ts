@@ -45,14 +45,24 @@ export function resolveFirstSavePrompt(input: {
   readonly hasSavedReceipt: boolean;
   readonly saveDialogOpen: boolean;
   readonly isThinOrZeroResults: boolean;
+  readonly resultCount?: number | null | undefined;
 }): FirstSavePrompt | null {
+  const suppressForThinOrZero =
+    input.isThinOrZeroResults &&
+    !(
+      input.viewer === "full" &&
+      input.resultCount !== undefined &&
+      input.resultCount !== null &&
+      input.resultCount > 0
+    );
+
   if (
     input.savedCount !== 0 ||
     input.dismissed ||
     input.hasSubscriptionNotice ||
     input.hasSavedReceipt ||
     input.saveDialogOpen ||
-    input.isThinOrZeroResults
+    suppressForThinOrZero
   ) {
     return null;
   }

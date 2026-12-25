@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { savedSearchAlertSubscribeHref, suggestSavedSearchName } from "./editor.tsx";
+import {
+  buildSavedSearchDraft,
+  savedSearchAlertSubscribeHref,
+  suggestSavedSearchName,
+} from "./editor.tsx";
 
 test("suggestSavedSearchName builds concise human names from search criteria and leaves empty search blank", () => {
   expect(suggestSavedSearchName({})).toBe("");
@@ -43,4 +47,68 @@ test("savedSearchAlertSubscribeHref preserves returnTo for both edit and create 
   ).toBe(
     "/subscribe?tier=full&interval=annual&returnTo=%2Fsearch%3Fq%3DHonda%2BCivic%26minYear%3D2006%26maxYear%3D2011",
   );
+});
+
+test("buildSavedSearchDraft never stores an untouched suggested name, and preserves user-typed names", () => {
+  expect(
+    buildSavedSearchDraft({
+      name: "Honda Civic within 50 mi",
+      nameEdited: false,
+      alertsEdited: false,
+      full: true,
+      canAlert: true,
+      alerts: true,
+      email: true,
+      discord: false,
+    }),
+  ).toBeNull();
+
+  expect(
+    buildSavedSearchDraft({
+      name: "Honda Civic within 50 mi",
+      nameEdited: false,
+      alertsEdited: true,
+      full: true,
+      canAlert: true,
+      alerts: false,
+      email: false,
+      discord: false,
+    }),
+  ).toEqual({
+    name: "",
+    alerts: false,
+    email: false,
+    discord: false,
+  });
+
+  expect(
+    buildSavedSearchDraft({
+      name: "My Pontiac G6",
+      nameEdited: true,
+      alertsEdited: false,
+      full: true,
+      canAlert: true,
+      alerts: true,
+      email: true,
+      discord: false,
+    }),
+  ).toEqual({
+    name: "My Pontiac G6",
+    alerts: true,
+    email: true,
+    discord: false,
+  });
+
+  expect(
+    buildSavedSearchDraft({
+      name: "   ",
+      nameEdited: true,
+      alertsEdited: false,
+      full: true,
+      canAlert: true,
+      alerts: true,
+      email: true,
+      discord: false,
+    }),
+  ).toBeNull();
 });

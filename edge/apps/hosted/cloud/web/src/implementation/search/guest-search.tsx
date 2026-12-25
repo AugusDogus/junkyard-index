@@ -11,6 +11,10 @@ import {
   type InitialSearchPayload,
 } from "./guest-page.ts";
 import { IntentDrafts } from "@junkyard-index/marketing/intent-drafts";
+import {
+  hasSavedSearchAlertTarget,
+  savedSearchCriteria,
+} from "@junkyard-index/search/saved-search";
 import { SearchUrl, SearchUrlOrder } from "@junkyard-index/search/url";
 import { useLocation, useRouter } from "@tanstack/react-router";
 import { BookmarkPlus, LoaderCircle, Lock, Search, SlidersHorizontal, X } from "lucide-react";
@@ -172,22 +176,6 @@ export function GuestSearch({
     }
   }
 
-  useEffect(() => {
-    const route = new URLSearchParams(location.searchStr);
-
-    if (route.get("subscription") !== "success") return;
-    setSubscriptionNotice(true);
-    setSaveDialogSource("checkout_return");
-    IntentDrafts.clearPendingReturn();
-    route.delete("subscription");
-    const next = route.toString();
-    void router.navigate({
-      href: "/search" + (next ? "?" + next : "") + (location.hash ? "#" + location.hash : ""),
-      replace: true,
-      resetScroll: false,
-    });
-  }, [location.searchStr, location.hash, router]);
-
   const device = useDeviceLocation(
     Boolean((search.radius || search.sort === "distance") && !search.area && place?.mode !== "zip"),
   );
@@ -229,6 +217,43 @@ export function GuestSearch({
   const draft = useRef<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const knownQuery = useRef(query);
+
+  const urlCriteria = savedSearchCriteria(
+    search.radius && origin ? { ...search, area: { lat: origin.lat, lng: origin.lng } } : search,
+  );
+
+  const urlHasAlertTarget =
+    hasSavedSearchAlertTarget(urlCriteria.query, urlCriteria.filters) || Boolean(search.radius);
+
+  useEffect(() => {
+    const route = new URLSearchParams(location.searchStr);
+    const isCheckoutSuccess = route.get("subscription") === "success";
+    const wantsFocus = route.get("focus") === "search";
+
+    if (!isCheckoutSuccess && !wantsFocus) return;
+
+    if (isCheckoutSuccess) {
+      setSubscriptionNotice(true);
+      setSaveDialogSource("checkout_return");
+      IntentDrafts.clearPendingReturn();
+      route.delete("subscription");
+
+      if (!urlHasAlertTarget) route.delete("saveSearch");
+    }
+
+    if (wantsFocus) route.delete("focus");
+
+    if (wantsFocus || (isCheckoutSuccess && !urlHasAlertTarget)) {
+      requestAnimationFrame(() => field.current?.focus());
+    }
+
+    const next = route.toString();
+    void router.navigate({
+      href: "/search" + (next ? "?" + next : "") + (location.hash ? "#" + location.hash : ""),
+      replace: true,
+      resetScroll: false,
+    });
+  }, [location.searchStr, location.hash, router, urlHasAlertTarget]);
 
   useEffect(() => {
     const route = new URLSearchParams(location.searchStr);
@@ -505,6 +530,16 @@ export function GuestSearch({
     openLimit: () => openUpgrade({ kind: "save_search", criteriaSummary }),
   });
 
+  const effectiveCriteria = savedSearchCriteria(
+    effectiveSearch.radius && origin
+      ? { ...effectiveSearch, area: { lat: origin.lat, lng: origin.lng } }
+      : effectiveSearch,
+  );
+
+  const searchHasAlertTarget =
+    hasSavedSearchAlertTarget(effectiveCriteria.query, effectiveCriteria.filters) ||
+    Boolean(effectiveSearch.radius);
+
   const firstSavePrompt = resolveFirstSavePrompt({
     viewer,
     savedCount: model ? model.searches.length : null,
@@ -515,6 +550,7 @@ export function GuestSearch({
     hasSavedReceipt: savedReceipt !== null || guestSave.noticeShown,
     saveDialogOpen: params.get("saveSearch") === "1",
     isThinOrZeroResults: AsyncResult.isSuccess(firstPage) && firstPage.value.nbHits <= 5,
+    resultCount: AsyncResult.isSuccess(firstPage) ? firstPage.value.nbHits : null,
   });
 
   const postSaveNotice = savedReceipt ? buildPostSaveNotice(savedReceipt) : null;
@@ -760,7 +796,9 @@ export function GuestSearch({
               Subscription active. Full results, filters, and saved searches are unlocked.
             </p>
             <p className="text-muted-foreground text-xs">
-              Save your first search to track arrivals
+              {searchHasAlertTarget
+                ? "Save your first search to track arrivals"
+                : "Search for a vehicle below, then save it to track arrivals"}
               {viewer === "full" ? " and turn on email or Discord alerts." : "."}
             </p>
           </div>
@@ -772,7 +810,7 @@ export function GuestSearch({
             >
               Dismiss
             </button>
-            {accountSave && (
+            {accountSave && searchHasAlertTarget && (
               <a
                 href={accountSave}
                 onClick={(event) => openSaveDialog(event, "checkout_return")}
@@ -851,7 +889,8 @@ export function GuestSearch({
       {model &&
         !guestSave.returning &&
         (paid || (model.tier === "free" && model.searches.length === 0)) &&
-        params.get("saveSearch") === "1" && (
+        params.get("saveSearch") === "1" &&
+        !(params.get("subscription") === "success" && !urlHasAlertTarget) && (
           <SavedEditor
             mode={{
               kind: "create",

@@ -70,6 +70,31 @@ test("safeCheckoutReturn and postCheckoutDestination preserve same-site search, 
     ),
   ).toBe("/search?q=2006+Toyota+Tundra&radius=50&sort=distance&saveSearch=1&subscription=success");
 
+  for (const bareSearch of [
+    "/search",
+    "/search?sort=distance",
+    "/search?yardTypes%5B%5D=all",
+    "/search?yardTypes%5B%5D=self_service&sort=year-desc&arrivalWindow=7d",
+    "/search?advanced=1",
+  ]) {
+    const dest = new URL(AuthPage.postCheckoutDestination(bareSearch), AuthPage.site);
+    expect(dest.pathname).toBe("/search");
+    expect(dest.searchParams.has("saveSearch")).toBe(false);
+    expect(dest.searchParams.get("focus")).toBe("search");
+    expect(dest.searchParams.get("subscription")).toBe("success");
+  }
+
+  for (const targetedSearch of [
+    "/search?minYear=2006",
+    "/search?radius=50",
+    "/search?makes%5B%5D=Honda",
+    "/search?q=YV4C*85**********",
+  ]) {
+    const dest = new URL(AuthPage.postCheckoutDestination(targetedSearch), AuthPage.site);
+    expect(dest.searchParams.get("saveSearch")).toBe("1");
+    expect(dest.searchParams.get("subscription")).toBe("success");
+  }
+
   expect(AuthPage.postCheckoutDestination("/cars/honda/civic")).toBe(
     "/search?q=Honda+Civic&saveSearch=1&subscription=success",
   );

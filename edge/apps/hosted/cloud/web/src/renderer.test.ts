@@ -752,7 +752,7 @@ test("free-tier /settings/searches empty state lets users create 1 free saved se
   expect(res.status).toBe(200);
   expect(html).toContain("No saved searches yet");
   expect(html).toContain("Create a search");
-  expect(html).toContain('href="/search?saveSearch=1"');
+  expect(html).toContain('href="/search?focus=search"');
   expect(html).toContain("Start 7-day free trial");
   expect(html).toContain('href="/subscribe?tier=full&amp;interval=annual"');
   expect(html).not.toContain('href="/search?advanced=1"');

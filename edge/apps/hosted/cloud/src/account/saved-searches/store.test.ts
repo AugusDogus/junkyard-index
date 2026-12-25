@@ -429,3 +429,153 @@ test("an unconfirmed plan or someone else's request id saves nothing", async () 
   await expect(once("free", taken, {}, "b")).rejects.toMatchObject({ status: 409 });
   expect(await db.runPromise(listSavedSearches("b"))).toEqual([]);
 });
+
+test("enforces an alert target on create, update, copy, and alert toggle without altering existing rows", async () => {
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE auth."user" SET discord_id='private-fixture',discord_app_installed=true WHERE id='a'`;
+    }),
+  );
+
+  const expectedMessage = "Add a car first, so we know what to alert you about.";
+  const emptyFilters = { yardTypes: ["self_service"], sortBy: "newest" } as const;
+
+  // Empty / yard-type-only / sort-only searches cannot be created with alerts on.
+  for (const alerts of [{ emailAlertsEnabled: true }, { discordAlertsEnabled: true }]) {
+    await expect(
+      write("full", {
+        action: "create",
+        name: "Pontiac G6",
+        query: "",
+        filters: emptyFilters,
+        ...alerts,
+      }),
+    ).rejects.toMatchObject({ status: 400, message: expectedMessage });
+  }
+
+  // Saving the empty search with alerts off is allowed.
+  const emptySaved = await write("full", {
+    action: "create",
+    name: "All self-service",
+    query: "",
+    filters: emptyFilters,
+    emailAlertsEnabled: false,
+    discordAlertsEnabled: false,
+  });
+
+  // Turning alerts on via toggle is rejected.
+  for (const channel of ["email", "discord"] as const) {
+    await expect(
+      write("full", { action: "alerts", id: emptySaved.id, channel, enabled: true }),
+    ).rejects.toMatchObject({ status: 400, message: expectedMessage });
+  }
+
+  // Copying an empty search keeps alerts off.
+  const emptyCopy = await write("full", {
+    action: "copy",
+    id: emptySaved.id,
+    name: "All self-service (copy)",
+  });
+
+  expect(await readState(emptyCopy.id)).toMatchObject([{ email: false, discord: false }]);
+
+  // VIN-pattern-only searches (and VIN + years) are real searches and keep working with alerts.
+  const vinOnly = await write("full", {
+    action: "create",
+    name: "Volvo VIN",
+    query: "",
+    filters: { vinPattern: "YV4C*85**********" },
+    emailAlertsEnabled: true,
+  });
+
+  expect(await readState(vinOnly.id)).toMatchObject([{ email: true, discord: false }]);
+
+  const vinWithYears = await write("full", {
+    action: "create",
+    name: "Pontiac VIN years",
+    query: "",
+    filters: { vinPattern: "1G2ZG558*64******", minYear: 2006, maxYear: 2008 },
+    emailAlertsEnabled: true,
+  });
+
+  expect(await readState(vinWithYears.id)).toMatchObject([{ email: true, discord: false }]);
+
+  // Clearing criteria on an alerted search via update is rejected and leaves the row untouched.
+  await expect(
+    write("full", {
+      action: "update",
+      id: vinOnly.id,
+      name: "Volvo VIN",
+      query: "",
+      filters: emptyFilters,
+    }),
+  ).rejects.toMatchObject({ status: 400, message: expectedMessage });
+  expect(
+    (await db.runPromise(listSavedSearches("a"))).find((r) => r.id === vinOnly.id)?.filters,
+  ).toMatchObject({ vinPattern: "YV4C*85**********" });
+
+  // An existing pre-rule-2 row with alerts enabled and empty criteria is never modified or deleted
+  // automatically, can turn alerts off via toggle or update, or add a car via update, but cannot
+  // save an update that keeps alerts on without a car.
+  const legacyId = "legacy-empty-alert";
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO alerts.saved_search
+        (id,user_id,name,query,filters,email_alerts_enabled,discord_alerts_enabled,email_start_sequence,discord_start_sequence)
+        VALUES (${legacyId},'a','Pontiac G6','',${JSON.stringify(emptyFilters)},true,false,71,71)`;
+    }),
+  );
+
+  expect(
+    (await db.runPromise(listSavedSearches("a"))).find((r) => r.id === legacyId),
+  ).toMatchObject({ id: legacyId, emailAlertsEnabled: true, query: "" });
+
+  await expect(
+    write("full", {
+      action: "update",
+      id: legacyId,
+      name: "Still empty",
+      query: "",
+      filters: emptyFilters,
+    }),
+  ).rejects.toMatchObject({ status: 400, message: expectedMessage });
+
+  // Turning off via alert toggle succeeds even for unconfirmed plan.
+  await write("unconfirmed", {
+    action: "alerts",
+    id: legacyId,
+    channel: "email",
+    enabled: false,
+  });
+  expect(await readState(legacyId)).toMatchObject([{ email: false, discord: false }]);
+
+  // Re-seeding alert on to verify update with emailAlertsEnabled: false also succeeds.
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE alerts.saved_search SET email_alerts_enabled=true WHERE id=${legacyId}`;
+    }),
+  );
+  await write("full", {
+    action: "update",
+    id: legacyId,
+    name: "Turned off",
+    query: "",
+    filters: emptyFilters,
+    emailAlertsEnabled: false,
+  });
+  expect(await readState(legacyId)).toMatchObject([{ email: false, discord: false }]);
+
+  // Adding a real car via update with alerts on succeeds.
+  await write("full", {
+    action: "update",
+    id: legacyId,
+    name: "Pontiac G6",
+    query: "Pontiac G6",
+    filters: emptyFilters,
+    emailAlertsEnabled: true,
+  });
+  expect(await readState(legacyId)).toMatchObject([{ email: true, discord: false }]);
+});
