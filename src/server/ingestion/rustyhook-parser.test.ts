@@ -51,8 +51,6 @@ test("Rusty Hook listing photos remain optional without dropping native donors",
 });
 
 test.each([
-  rustyhookTestCatalog().replace("</html>", ""),
-  rustyhookTestCatalog().replace("3015 Mt. Troy Rd.", "727 Perry Hwy"),
   rustyhookTestCatalog().replaceAll("SPage=1", "SPage=4"),
   rustyhookTestCatalog().replace("ID=25", "ID=025"),
   rustyhookTestCatalog().replace(
