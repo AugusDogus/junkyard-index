@@ -86,23 +86,18 @@ describe("a run over several tenants", () => {
   });
 
   test("resumes every active tenant exactly where a chunk stopped", async () => {
-    const checkpoints: { cursor: UrgiisRunCursor; reads: number }[] = [];
+    const checkpoints: UrgiisRunCursor[] = [];
     const store = IngestionSnapshotStore.memory();
-    let reads = 0;
     const whole = await crawl({
       store,
-      readPage: (url, tenant) => {
-        reads++;
-        return page(url, tenant);
-      },
-      onChunk: (_, before) => checkpoints.push({ cursor: before, reads }),
+      onChunk: (_, before) => checkpoints.push(before),
     });
     const middle = checkpoints.filter(
-      ({ cursor }) => activeCodes(cursor).length === 3,
+      (cursor) => activeCodes(cursor).length === 3,
     );
     expect(middle.length).toBeGreaterThan(2);
     // `before` cursors were already through the wire. Resume from each.
-    for (const { cursor } of middle) {
+    for (const cursor of middle) {
       const resumed = await crawl({ store, resume: cursor });
       expect(resumed.reads).toHaveLength(
         whole.cursor.requests - cursor.requests,
