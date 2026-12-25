@@ -5,9 +5,7 @@
     "Geist Variable", "Geist Fallback", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono:
     var(--font-brand), "Ioskeley Mono Fallback", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --font-display: var(--font-sans);
   --font-body: var(--font-sans);
-  --font-outlier: var(--font-mono);
 
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -27,19 +25,6 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
-  --color-chart-1: var(--chart-1);
-  --color-chart-2: var(--chart-2);
-  --color-chart-3: var(--chart-3);
-  --color-chart-4: var(--chart-4);
-  --color-chart-5: var(--chart-5);
-  --color-sidebar: var(--sidebar);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar-primary: var(--sidebar-primary);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-  --color-sidebar-border: var(--sidebar-border);
-  --color-sidebar-ring: var(--sidebar-ring);
 
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
@@ -56,7 +41,6 @@
   --text-section: clamp(1.5rem, 1.5vw + 0.875rem, 2.125rem);
   --text-title: clamp(1.0625rem, 0.4vw + 0.875rem, 1.25rem);
   --text-lead: clamp(1rem, 0.2vw + 0.9rem, 1.125rem);
-  --color-error: var(--destructive);
   --color-success: oklch(0.55 0.14 150);
   --color-paper: var(--background);
   --color-paper-2: var(--muted);
@@ -66,24 +50,9 @@
   --color-ink-3: var(--muted-foreground);
   --color-rule: var(--border);
   --color-rule-strong: var(--input);
-  --color-ink-rule: var(--border);
   --color-signal: var(--foreground);
-  --color-signal-fill: var(--primary);
-  --color-signal-ink: var(--primary-foreground);
-  --color-signal-fill-hover: var(--primary);
-  --color-figure: var(--foreground);
   --color-warning: oklch(0.65 0.16 75);
-  --color-board-warning: oklch(0.76 0.14 80);
   --color-focus: var(--ring);
-  --color-board: var(--card);
-  --color-board-ink: var(--card-foreground);
-  --color-board-2: var(--muted);
-  --color-board-muted: var(--muted-foreground);
-  --color-board-rule: var(--border);
-  --color-scrim: oklch(0 0 0 / 0.35);
-  --radius-card: var(--radius-xl);
-  --radius-pill: 999px;
-  --shadow-card: 0 1px 3px 0 oklch(0 0 0 / 0.06), 0 1px 2px -1px oklch(0 0 0 / 0.06);
   --tracking-display: -0.025em;
 }
 
@@ -107,52 +76,18 @@
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
   --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
   --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
 
-  --space-3xs: 2px;
-  --space-2xs: 4px;
-  --space-xs: 8px;
-  --space-sm: 12px;
-  --space-md: 16px;
-  --space-lg: 24px;
-  --space-xl: 40px;
   --space-2xl: 64px;
-  --space-3xl: 96px;
-  --space-4xl: 144px;
   --dur-micro: 120ms;
   --dur-short: 220ms;
-  --dur-long: 420ms;
   --container: 1280px;
   /* Shared by the sticky site header and anything that docks beneath it. */
   --site-header-height: 3.5rem;
   --gutter: 32px;
-  --gap-columns: 24px;
-  --section-gap-s: 80px;
-  --section-gap: 104px;
-  --section-gap-l: 128px;
-  --z-base: 1;
   --z-raised: 10;
   --z-dropdown: 100;
-  --z-sticky: 200;
-  --z-sticky-nav: 300;
   --z-modal: 400;
-  --z-toast: 500;
-  --z-tooltip: 600;
-  --rule-hair: 1px;
-  --rule-bar: 1px;
   --display-weight: 600;
 }
 
@@ -176,36 +111,16 @@
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
 }
 
 @media (max-width: 60rem) {
   :root {
     --gutter: 24px;
-    --section-gap-s: 64px;
-    --section-gap: 80px;
-    --section-gap-l: 96px;
   }
 }
 
 @media (max-width: 40rem) {
   :root {
     --gutter: 16px;
-    --section-gap-s: 48px;
-    --section-gap: 64px;
-    --section-gap-l: 80px;
-    --gap-columns: 16px;
   }
 }
