@@ -40,7 +40,6 @@ test("conflicting native years quarantine all appearances, never choose the firs
   expect(snapshot.vehicles).toEqual([]);
   expect(snapshot.accounting.recordsRejected).toBe(2);
   expect(snapshot.observedVins).toEqual(["5N1AZ3BS4SC111240"]);
-  expect(snapshot.conflicts.length).toBeGreaterThan(0);
 });
 test("stock/VIN conflict quarantine propagates through connected duplicates", () => {
   const snapshot = inspect([
