@@ -130,8 +130,6 @@ export const YardOsVinDecodeSource = Schema.Literals([
   "cache_only",
 ]);
 
-export type YardOsVinDecodeSource = typeof YardOsVinDecodeSource.Type;
-
 export const YardOsVinDecodeResult = Schema.Struct({
   vin: Schema.String,
   year: Schema.Int,
@@ -179,15 +177,11 @@ export type YardOsYardStatus = typeof YardOsYardStatus.Type;
 
 export const YardOsIntakeStatus = Schema.Literals(["on_lot", "crushed", "removed"]);
 
-export type YardOsIntakeStatus = typeof YardOsIntakeStatus.Type;
-
 export const YardOsPersistedDecodeSource = Schema.Literals([
   "vin_decode_cache",
   "vpic_live",
   "manual",
 ]);
-
-export type YardOsPersistedDecodeSource = typeof YardOsPersistedDecodeSource.Type;
 
 export const YardOsPhotoContentType = Schema.Literals(["image/jpeg", "image/png", "image/webp"]);
 
@@ -310,8 +304,6 @@ export const YardOsSelectedYard = Schema.Struct({
   members: Schema.Array(YardOsMemberSummary),
   invites: Schema.Array(YardOsInviteSummary),
 });
-
-export type YardOsSelectedYard = typeof YardOsSelectedYard.Type;
 
 export const YardOsWorkspaceResponse = Schema.Struct({
   authenticated: Schema.Boolean,
