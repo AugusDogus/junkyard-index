@@ -51,7 +51,6 @@ export function meeksSnapshot(
   consistencyAccounting.recordsProcessed = consistency.length;
   const vehicles: MeeksCanonicalVehicle[] = [];
   const observedVins = new Set<string>();
-  const conflictingVins: string[] = [];
   const optionalFields = [
     "color",
     "stockNumber",
@@ -60,10 +59,9 @@ export function meeksSnapshot(
     "section",
     "row",
   ] as const;
-  for (const [key, group] of groups) {
+  for (const group of groups.values()) {
     const conflict =
       new Set([...group.primary, ...group.controls].map(identity)).size > 1;
-    if (conflict) conflictingVins.push(key);
     let vehicle: MeeksCanonicalVehicle | null = null;
     const metadata = new Map<string, Set<string>>();
     for (const [records, counts, isPrimary] of [
@@ -114,7 +112,6 @@ export function meeksSnapshot(
     accounting,
     consistencyAccounting,
     rawViewObservations: primary.length + consistency.length,
-    conflictingVins: conflictingVins.sort(),
     qualityWithinExistingRatios:
       primary.length > 0 &&
       vehicles.length > 0 &&

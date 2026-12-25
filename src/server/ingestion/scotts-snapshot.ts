@@ -133,7 +133,6 @@ export function scottsSnapshot(
     vehicles: [...vehicles.values()],
     observedVins: [...observedVins].sort(),
     accounting,
-    conflictingVins: [...conflicts].sort(),
   };
 }
 

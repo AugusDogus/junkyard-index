@@ -163,7 +163,6 @@ export function aviationSnapshot(
     vehicles: [...vehicles.values()],
     observedVins: [...observedVins],
     accounting,
-    conflictingVins: [...conflicts],
   };
 }
 

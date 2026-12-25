@@ -70,7 +70,6 @@ test("Denton retains genuine required values without requiring optional metadata
       availableDate: null,
       color: null,
       row: null,
-      mileage: null,
     },
   ]);
   expect(snapshot.accounting).toEqual({
@@ -175,9 +174,6 @@ test("Denton merges genuine optional metadata and nulls conflicting observations
       photo + "</div>",
     ),
   );
-  expect(DentonSnapshot.build([blank, supplied]).vehicles[0]?.mileage).toBe(
-    104000,
-  );
   expect(DentonSnapshot.build([blank, supplied]).vehicles[0]?.imageUrl).toBe(
     "https://da8h1v3w8q6n5.cloudfront.net/ks12/images/AD4656/AD4656_0.jpg",
   );
@@ -187,9 +183,6 @@ test("Denton merges genuine optional metadata and nulls conflicting observations
       photo.replace("_0.jpg", "_1.jpg") + "</div>",
     ),
   );
-  expect(
-    DentonSnapshot.build([supplied, conflicting, blank]).vehicles[0]?.mileage,
-  ).toBe(null);
   expect(
     DentonSnapshot.build([supplied, conflicting, blank]).vehicles[0]?.imageUrl,
   ).toBe(null);
