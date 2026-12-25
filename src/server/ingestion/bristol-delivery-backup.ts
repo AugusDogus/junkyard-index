@@ -5,8 +5,6 @@ import {
   randomBytes,
 } from "node:crypto";
 import { z } from "zod/v4";
-import type { BristolStep } from "./bristol-delivery-receipt";
-import { captureBristolDeliveries } from "./bristol-delivery-store";
 
 const maxBytes = 2 * 1024 * 1024;
 const maxWire = 4 * 1024 * 1024;
@@ -86,17 +84,6 @@ export async function verifyBristolDeliveryBackup(
     manifestSha256: hash(raw),
     ciphertextSha256: hash(stored),
   };
-}
-
-export async function backupBristolDeliveries(
-  day: string,
-  steps: readonly BristolStep[],
-  sourceToken: string,
-  key: Uint8Array,
-  destination: BackupTransport,
-) {
-  const { files } = await captureBristolDeliveries(steps, sourceToken);
-  return verifyBristolDeliveryBackup(day, files, key, destination);
 }
 
 // A restore uses the private recovery key and the manifest digest retained in the
