@@ -726,6 +726,7 @@ describe("U Pull R Parts date crawl", () => {
       car(2, "2026-11-23"),
       { ...kept, row: { ...kept.row, StockNumber: "UGDUP" } },
       car(1, "2026-11-23", { VIN: "" }),
+      car(2, "2026-11-23", { VIN: " no-model ", Model: "" }),
       {
         make: "FORD",
         row: {
@@ -741,7 +742,7 @@ describe("U Pull R Parts date crawl", () => {
       answer(params).pipe(
         Effect.map((found) =>
           params.makes === "" && params.beginDate !== ""
-            ? [...found, { Store: "bad" }, rows[4]?.row]
+            ? [...found, { Store: "bad" }, rows[5]?.row]
             : found,
         ),
       );
@@ -753,12 +754,12 @@ describe("U Pull R Parts date crawl", () => {
     );
     expect(result.count).toBe(2);
     expect(result.accounting).toEqual({
-      recordsProcessed: 6,
+      recordsProcessed: 7,
       recordsExcluded: 1,
-      recordsRejected: 2,
+      recordsRejected: 3,
       duplicateVehicles: 1,
     });
-    expect(result.observedVins).toEqual(["OBSERVED-VIN"]);
+    expect(result.observedVins).toEqual(["NO-MODEL", "OBSERVED-VIN"]);
     expect(result.warnings).toContainEqual(
       expect.stringContaining("yard 99: skipped 1 vehicles"),
     );

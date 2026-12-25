@@ -569,6 +569,8 @@ function searchChunk<E, R, S>(
       const vehicle = transformUpullRPartsVehicle(record, yard, make);
       if (!vehicle) {
         accounting.recordsRejected += 1;
+        const vin = record.VIN?.trim().toUpperCase();
+        if (vin) observedVins.add(vin);
         continue;
       }
       if (seen.has(vehicle.vin)) {
