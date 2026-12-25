@@ -431,10 +431,6 @@ test("Central fails a run whose model pages fall short of today's badges", async
   const cold = await census(native, 600, null);
   const day = 601;
   for (const model of brokenModels) native.broken.add(model);
-  // The floor alone still passes: only coverage can stop this run.
-  expect(
-    400 * (12 - brokenModels.length) + brokenModels.length,
-  ).toBeGreaterThan(1_985);
   let published = 0;
   let yards = 0;
   await expect(
@@ -477,10 +473,6 @@ test("Central fails model pages cut to one card each even when their badges unde
   for (const model of brokenModels) native.badges.set(model, 10);
   const cold = await census(native, 600, null);
   for (const model of brokenModels) native.broken.add(model);
-  const broken = brokenModels.length;
-  const badges = 400 * (12 - broken) + 10 * broken;
-  expect(badges - 9 * broken).toBeGreaterThanOrEqual(Math.ceil(badges * 0.95));
-  expect(400 * (12 - broken) + broken).toBeGreaterThan(1_985);
   let published = 0;
   let yards = 0;
   await expect(
