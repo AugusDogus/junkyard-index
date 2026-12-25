@@ -31,7 +31,10 @@ class GuestSearchUnavailable extends Schema.TaggedError<GuestSearchUnavailable>(
   },
 ) {}
 
-const SEED_TTL_MS = 15_000;
+// Matches the search route's staleTime, so Back and toggling a sort or filter reuse
+// results instead of repeating the search.
+const SEED_TTL_MS = 300_000;
+const MAX_SEEDED_PAGES = 24;
 
 const seededPages = new Map<string, { readonly page: BuyerPage; readonly at: number }>();
 
@@ -40,7 +43,13 @@ const isBrowser = () => "document" in globalThis;
 export function seedGuestPage(queryString: string, page: BuyerPage): void {
   if (!isBrowser()) return;
 
-  if (seededPages.size > 24) seededPages.clear();
+  const [oldest] = seededPages.entries();
+
+  // Results from before a sign-in or a plan change do not fit the new access.
+  if (oldest && oldest[1].page.viewer !== page.viewer) seededPages.clear();
+  else if (oldest && seededPages.size >= MAX_SEEDED_PAGES) seededPages.delete(oldest[0]);
+
+  seededPages.delete(queryString);
   seededPages.set(queryString, { page, at: Date.now() });
 }
 
