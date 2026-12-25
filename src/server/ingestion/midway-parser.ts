@@ -7,7 +7,7 @@ import {
 import {
   MIDWAY_ORIGIN,
   midwayMakeInventoryUrl,
-  type MidwayInventoryCode,
+  type MidwayYardCode,
 } from "./midway-yard-metadata";
 
 export interface MidwayRecord {
@@ -63,7 +63,7 @@ function classContains(tag: string, name: string) {
 
 function verifyScope(
   clean: string,
-  code: MidwayInventoryCode,
+  code: MidwayYardCode,
   make?: string,
   empty = false,
 ) {
@@ -136,7 +136,7 @@ function verifyScope(
 
 export function parseMidwayCatalog(
   html: string,
-  code: MidwayInventoryCode,
+  code: MidwayYardCode,
   make?: string,
   cappedWitness = false,
 ): MidwayRecord[] {
@@ -329,7 +329,7 @@ export const MIDWAY_MAKE_CONTROL = /^[A-Z0-9 /-]{1,50}$/;
 /** NISSAN occurs twice in the native menu; query each distinct value once. */
 export function parseMidwayMakeDirectory(
   html: string,
-  code: MidwayInventoryCode,
+  code: MidwayYardCode,
 ): string[] {
   const clean = stripInventoryRawText(html);
   if (!/<\/html>\s*$/i.test(clean))
