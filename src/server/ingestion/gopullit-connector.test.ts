@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Effect, Fiber, TestClock, TestContext } from "effect";
 import {
-  GOPULLIT_MAX_CATALOG_PAGES,
   streamGopullitInventory,
   streamGopullitInventoryWithRequestGate,
 } from "./gopullit-connector";
+import { GOPULLIT_MAX_CATALOG_PAGES } from "./gopullit-pages";
 import type { ProviderRequestGate } from "./provider-http-client";
 import type { CanonicalVehicle } from "./types";
 
