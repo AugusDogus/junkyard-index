@@ -6,7 +6,8 @@ set -euo pipefail
 
 RELEASE=159.0-beta.48
 BUILD=$RELEASE-712e6b1c
-CACHE=$HOME/.cache/camoucat
+# Not ~/.cache: Boat can empty that after a longer sleep.
+CACHE=$HOME/reader/cache/camoucat
 BROWSER=$CACHE/browsers/official/$BUILD
 
 sudo apt-get update -qq

@@ -32,7 +32,13 @@ from contextlib import asynccontextmanager
 from urllib.parse import unquote, urlsplit
 
 from aiohttp import web
-from camoucat.async_api import AsyncCamoucat
+
+# Boat can empty ~/.cache when it restores the machine after a longer sleep,
+# and the next read then downloaded the 1.3 GB browser again. setup.sh installs it here instead. This
+# must be set before camoucat is imported.
+os.environ["XDG_CACHE_HOME"] = os.path.expanduser("~/reader/cache")
+
+from camoucat.async_api import AsyncCamoucat  # noqa: E402
 
 TOKEN = os.environ["READER_TOKEN"]
 MAX_BODY_CHARS = 4 * 1024 * 1024
