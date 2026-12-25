@@ -663,6 +663,7 @@ export const mutateBounty = Effect.fnUntraced(function* (
   }
 
   if (command.action === "create_bounty") {
+    const requestId = command.requestId ?? crypto.randomUUID();
     const geo = yield* resolveZip(command.destinationZip);
 
     const fees = calculateBountyFees(
@@ -675,12 +676,12 @@ export const mutateBounty = Effect.fnUntraced(function* (
       Schema.Array(Schema.Struct({ id: Schema.String })),
     )(
       yield* sql`INSERT INTO bounties.bounty (
-        buyer_user_id, buyer_display_name, part_name, part_number,
+        id, buyer_user_id, buyer_display_name, part_name, part_number,
         year_min, year_max, make, model, trim, color, reference_vin, preferred_yard, notes,
         destination_zip, destination_city, destination_state, destination_lat, destination_lng,
         delivery_preference, bounty_cents, shipping_cents, platform_fee_bps, platform_fee_cents
       ) VALUES (
-        ${userId}, ${displayName}, ${command.partName}, ${optionalText(command.partNumber)},
+        ${requestId}::uuid, ${userId}, ${displayName}, ${command.partName}, ${optionalText(command.partNumber)},
         ${command.yearMin}, ${command.yearMax}, ${command.make}, ${command.model},
         ${optionalText(command.trim)}, ${optionalText(command.color)},
         ${normalizeVin(command.referenceVin)}, ${optionalText(command.preferredYard)},
@@ -689,7 +690,8 @@ export const mutateBounty = Effect.fnUntraced(function* (
         ${geo?.lat ?? null}, ${geo?.lng ?? null},
         ${command.deliveryPreference}, ${fees.bountyCents}, ${fees.shippingCents},
         ${fees.platformFeeBps}, ${fees.platformFeeCents}
-      ) RETURNING id::text AS id`.pipe(
+      ) ON CONFLICT (id) DO NOTHING
+      RETURNING id::text AS id`.pipe(
         Effect.mapError(
           () => new BountyProblem({ status: 503, message: "Could not save bounty right now." }),
         ),
@@ -700,11 +702,24 @@ export const mutateBounty = Effect.fnUntraced(function* (
       ),
     );
 
-    if (!created)
-      return yield* new BountyProblem({ status: 503, message: "Could not save bounty right now." });
+    if (!created) {
+      // The same form arrived before. Only its own buyer is told it worked.
+      const own =
+        yield* sql`SELECT 1 FROM bounties.bounty WHERE id = ${requestId}::uuid AND buyer_user_id = ${userId}`.pipe(
+          Effect.mapError(
+            () => new BountyProblem({ status: 503, message: "Could not save bounty right now." }),
+          ),
+        );
+
+      if (own.length === 0)
+        return yield* new BountyProblem({
+          status: 409,
+          message: "This bounty could not be posted. Submit the form again.",
+        });
+    }
 
     return {
-      id: created.id,
+      id: requestId,
       action: command.action,
       status: "open",
       notifyUserId: null,

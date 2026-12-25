@@ -3,6 +3,7 @@ import {
   accountInitials,
   applyThemeChoice,
   readSessionAccount,
+  SIGNED_IN_EVENT,
   readThemeChoice,
   refreshAccountAvatar,
   signOutAccount,
@@ -111,22 +112,26 @@ function HeaderAccountSlot({
     setTheme(readThemeChoice());
     const controller = new AbortController();
 
-    void readSessionAccount(controller.signal).then((next) => {
-      if (controller.signal.aborted) return;
+    const readAccount = () =>
+      void readSessionAccount(controller.signal).then((next) => {
+        if (controller.signal.aborted) return;
 
-      if (next) {
-        setSlot((current) => {
-          if (current.state === "account" && current.account.image !== next.image) {
-            setImageFailed(false);
-            setAvatarRetried(false);
-          }
+        if (next) {
+          setSlot((current) => {
+            if (current.state === "account" && current.account.image !== next.image) {
+              setImageFailed(false);
+              setAvatarRetried(false);
+            }
 
-          return { state: "account", account: next };
-        });
-      } else {
-        setSlot({ state: "guest" });
-      }
-    });
+            return { state: "account", account: next };
+          });
+        } else {
+          setSlot({ state: "guest" });
+        }
+      });
+
+    readAccount();
+    window.addEventListener(SIGNED_IN_EVENT, readAccount, { signal: controller.signal });
 
     return () => controller.abort();
   }, []);

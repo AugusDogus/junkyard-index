@@ -1,6 +1,5 @@
 import { Badge } from "@junkyard-index/marketing/ui/badge";
 import { Button } from "@junkyard-index/marketing/ui/button";
-import { Checkbox } from "@junkyard-index/marketing/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -17,17 +16,20 @@ import {
   price,
   type Interval,
 } from "@junkyard-index/marketing/pricing-plans";
-import {
-  holdPendingDiscordSignup,
-  recordBuyerEvent,
-} from "@junkyard-index/marketing/record-buyer-event";
+import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
 import { IntentDrafts } from "@junkyard-index/marketing/intent-drafts";
 import { Result, Schema } from "effect";
-import { Check, Eye, EyeOff, LoaderCircle } from "lucide-react";
+import { Check, LoaderCircle } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AuthPage } from "../../contracts/auth-page.ts";
-import { credentialClient } from "../auth/client.ts";
-import { DiscordIcon } from "../auth/discord-icon.tsx";
+import {
+  AuthFields,
+  ConsentBox,
+  continueWithDiscord,
+  emptyAuthValues,
+  signInWithEmail,
+  type AuthMode,
+} from "../auth/auth-step.tsx";
 import type { BuyerPage } from "./guest-page.ts";
 
 export type UpgradeTrigger =
@@ -59,9 +61,6 @@ const consentRequiredError =
 
 const checkoutFailureError =
   "Could not start Stripe checkout. Retry below, or check your plan status.";
-
-const inputClass =
-  "border-input bg-background text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 dark:bg-input/30 block h-9 w-full rounded-lg border px-3 text-sm shadow-xs outline-none transition-colors focus-visible:ring-3";
 
 function parseTrialEligibleHeader(raw: string | null): boolean | null {
   if (raw === "true") return true;
@@ -171,11 +170,8 @@ export function UpgradeModal({
   const initiallySignedIn = Boolean(viewer && viewer !== "guest");
   const tier = "full" as const;
   const [interval, setInterval] = useState<Interval>("annual");
-  const [authMode, setAuthMode] = useState<"sign-up" | "sign-in">("sign-up");
-  const [showPassword, setShowPassword] = useState(false);
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
+  const [authMode, setAuthMode] = useState<AuthMode>("sign-up");
+  const [credentials, setCredentials] = useState(emptyAuthValues);
   const [accepted, setAccepted] = useState(false);
   const [consentError, setConsentError] = useState(false);
   const [pending, setPending] = useState<"checkout" | "discord" | null>(null);
@@ -379,36 +375,12 @@ export function UpgradeModal({
 
     try {
       if (!effectiveSignedIn) {
-        const client = credentialClient();
+        const failure = await signInWithEmail(authMode, credentials, tier === "full");
 
-        const authResult =
-          authMode === "sign-up"
-            ? await client.signUp.email({
-                email,
-                password,
-                name,
-                termsVersion: AuthPage.termsVersion,
-              })
-            : await client.signIn.email({ email, password });
-
-        if (authResult.error) {
-          setError(
-            authResult.error.message ||
-              (authMode === "sign-up" ? "Could not create account." : "Could not sign in."),
-          );
+        if (failure !== null) {
+          setError(failure);
 
           return;
-        }
-
-        if (authMode === "sign-up") {
-          recordBuyerEvent({
-            event: "signup_completed",
-            properties: {
-              method: "email",
-              has_trial_intent: tier === "full",
-              source: "inline_modal",
-            },
-          });
         }
 
         setSessionCreated(true);
@@ -447,36 +419,13 @@ export function UpgradeModal({
       },
     });
 
-    try {
-      const client = credentialClient();
-      const callbackURL = AuthPage.subscribeHref({ tier, interval, returnTo: checkoutReturnTo });
-
-      const result = await client.signIn.social({
-        provider: "discord",
-        callbackURL,
-        disableRedirect: true,
-        requestSignUp: authMode === "sign-up",
-        additionalData:
-          authMode === "sign-up" ? { termsVersion: AuthPage.termsVersion } : undefined,
-      });
-
-      const url = AuthPage.discordAuthorization(result.data?.url);
-
-      if (url) {
-        if (authMode === "sign-up") {
-          holdPendingDiscordSignup({
-            hasTrialIntent: tier === "full",
-            source: "inline_modal",
-          });
-        }
-
-        window.location.assign(url);
-      } else setError(result.error?.message || "Could not connect to Discord. Try again.");
-    } catch {
-      setError("Could not connect to Discord. Try again.");
-    } finally {
-      setPending(null);
-    }
+    setError(
+      await continueWithDiscord(authMode, {
+        callbackURL: AuthPage.subscribeHref({ tier, interval, returnTo: checkoutReturnTo }),
+        hasTrialIntent: tier === "full",
+      }),
+    );
+    setPending(null);
   }
 
   return (
@@ -586,151 +535,46 @@ export function UpgradeModal({
             </ul>
 
             {!effectiveSignedIn && (
-              <div className="flex flex-col gap-2.5 border-t pt-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-foreground text-xs font-medium">
-                    {authMode === "sign-up" ? "Create account to continue" : "Sign in to continue"}
-                  </p>
-                  <button
-                    type="button"
-                    className="text-muted-foreground hover:text-foreground text-xs underline underline-offset-4"
-                    onClick={() => {
-                      setAuthMode(authMode === "sign-up" ? "sign-in" : "sign-up");
-                      setError(null);
-                    }}
-                  >
-                    {authMode === "sign-up"
-                      ? "Already have an account? Sign in"
-                      : "Need an account? Sign up"}
-                  </button>
-                </div>
-
-                <div className={authMode === "sign-up" ? "grid gap-2.5 sm:grid-cols-2" : ""}>
-                  {authMode === "sign-up" && (
-                    <div className="flex flex-col gap-1">
-                      <label htmlFor="upgrade-name" className="text-xs font-medium">
-                        Name
-                      </label>
-                      <input
-                        id="upgrade-name"
-                        name="name"
-                        type="text"
-                        autoComplete="name"
-                        placeholder="Your name"
-                        required
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        className={inputClass}
-                      />
-                    </div>
-                  )}
-
-                  <div className="flex flex-col gap-1">
-                    <label htmlFor="upgrade-email" className="text-xs font-medium">
-                      Email
-                    </label>
-                    <input
-                      id="upgrade-email"
-                      name="email"
-                      type="email"
-                      autoComplete="email"
-                      placeholder="you@example.com"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      className={inputClass}
-                    />
-                  </div>
-                </div>
-
-                <div className="flex flex-col gap-1">
-                  <label htmlFor="upgrade-password" className="text-xs font-medium">
-                    Password
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="upgrade-password"
-                      name="password"
-                      type={showPassword ? "text" : "password"}
-                      autoComplete={authMode === "sign-up" ? "new-password" : "current-password"}
-                      placeholder={
-                        authMode === "sign-up" ? "Create a password" : "Enter your password"
-                      }
-                      required
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      className={inputClass + " pr-9"}
-                    />
-                    <button
-                      type="button"
-                      aria-label={showPassword ? "Hide password" : "Show password"}
-                      onClick={() => setShowPassword(!showPassword)}
-                      className="text-muted-foreground hover:text-foreground absolute top-0 right-0 grid size-9 place-items-center"
-                    >
-                      {showPassword ? (
-                        <EyeOff className="size-4" aria-hidden="true" />
-                      ) : (
-                        <Eye className="size-4" aria-hidden="true" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="w-full"
-                  disabled={pending !== null}
-                  aria-busy={pending === "discord"}
-                  onClick={() => void handleDiscord()}
-                >
-                  {pending === "discord" ? (
-                    <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <DiscordIcon className="size-4" />
-                  )}
-                  <span>Continue with Discord</span>
-                  {pending === "discord" && <span className="sr-only">Connecting to Discord</span>}
-                </Button>
-              </div>
+              <AuthFields
+                idPrefix="upgrade"
+                mode={authMode}
+                values={credentials}
+                disabled={pending !== null}
+                connecting={pending === "discord"}
+                onModeChange={(mode) => {
+                  setAuthMode(mode);
+                  setError(null);
+                }}
+                onChange={setCredentials}
+                onDiscord={() => void handleDiscord()}
+              />
             )}
 
-            <div
-              className={
-                "bg-muted/50 flex items-start gap-2.5 rounded-lg border p-3 text-xs transition-colors " +
-                (consentError ? "border-destructive ring-destructive/20 ring-2" : "")
-              }
+            <ConsentBox
+              id="upgrade-modal-terms"
+              ref={checkboxRef}
+              accepted={accepted}
+              missing={consentError}
+              onChange={(next) => {
+                setAccepted(next);
+
+                if (next) {
+                  setConsentError(false);
+
+                  if (error === consentRequiredError) setError(null);
+                }
+              }}
             >
-              <Checkbox
-                ref={checkboxRef}
-                id="upgrade-modal-terms"
-                checked={accepted}
-                aria-required="true"
-                aria-invalid={consentError || undefined}
-                className="mt-0.5"
-                onCheckedChange={(checked) => {
-                  const next = checked === true;
-                  setAccepted(next);
-
-                  if (next) {
-                    setConsentError(false);
-
-                    if (error === consentRequiredError) setError(null);
-                  }
-                }}
-              />
-              <label htmlFor="upgrade-modal-terms" className="cursor-pointer leading-relaxed">
-                I agree to the{" "}
-                <a href="/terms" className="text-foreground underline underline-offset-4">
-                  Terms of Service
-                </a>
-                ,{" "}
-                <a href="/privacy" className="text-foreground underline underline-offset-4">
-                  Privacy Policy
-                </a>
-                , and auto-renewal ({priceSentence(tier, interval)}, cancel anytime).
-              </label>
-            </div>
+              I agree to the{" "}
+              <a href="/terms" className="text-foreground underline underline-offset-4">
+                Terms of Service
+              </a>
+              ,{" "}
+              <a href="/privacy" className="text-foreground underline underline-offset-4">
+                Privacy Policy
+              </a>
+              , and auto-renewal ({priceSentence(tier, interval)}, cancel anytime).
+            </ConsentBox>
 
             {error && (
               <p role="alert" className="text-destructive text-xs font-medium">

@@ -38,7 +38,7 @@ export type SavedSearchDraft = typeof SavedSearchDraftData.Type;
 
 const DeliveryPreference = Schema.Literals(["ship_to_me", "local_pickup", "either"]);
 
-const BountyDraftData = Schema.Struct({
+export const BountyDraftData = Schema.Struct({
   partName: Schema.String,
   partNumber: Schema.String,
   yearMin: Schema.String,
@@ -57,7 +57,7 @@ const BountyDraftData = Schema.Struct({
 
 export type BountyDraft = typeof BountyDraftData.Type;
 
-const PullerProfileDraftData = Schema.Struct({
+export const PullerProfileDraftData = Schema.Struct({
   displayName: Schema.String,
   homeZip: Schema.String,
   metroArea: Schema.String,

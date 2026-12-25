@@ -205,6 +205,11 @@ export function clearAccountHintCookie(): void {
   document.cookie = clearAccountHintSetCookie(secure);
 }
 
+/** Someone signed in without leaving the page, so the header has to look again. */
+export const SIGNED_IN_EVENT = "jyi:signed-in";
+
+export const announceSignIn = () => window.dispatchEvent(new Event(SIGNED_IN_EVENT));
+
 export async function readSessionAccount(signal?: AbortSignal): Promise<SessionAccount | null> {
   try {
     const response = await fetch("/api/auth/get-session", {

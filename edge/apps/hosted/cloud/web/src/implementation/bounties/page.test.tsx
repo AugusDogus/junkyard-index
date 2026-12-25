@@ -1,6 +1,7 @@
 import type { BountyBoardState } from "@junkyard-index/hosted-cloud-web/bounties";
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { suggestOfferYard } from "./offer-form.tsx";
 import {
   BountyBoardPage,
   buildPostBountyReturnTo,
@@ -360,4 +361,61 @@ test("the line with the buyer's city never gives the distance to a car as if it 
   expect(cardWith(33)).toContain("closest 33 mi");
   expect(cardWith(33)).not.toContain("mi away");
   expect(cardWith(12)).toContain("about 12 mi away");
+});
+
+test("buttons name the action for guests and signed-in people alike", () => {
+  const link = { highlightBountyId: "b-1", openOffer: true } as const;
+
+  const guest = renderToStaticMarkup(
+    <BountyBoardPage initialState={SAMPLE_STATE} prefill={{ ...EMPTY_PREFILL, ...link }} />,
+  );
+
+  for (const html of [guest, renderAs({})]) {
+    expect(html).toContain("Post bounty");
+    expect(html).toContain(">Claim<");
+  }
+
+  expect(guest).not.toMatch(/sign in to (?:claim|post|publish|save)/iu);
+  // A link to the offer form never asks a guest anything by itself.
+  expect(guest).not.toContain("Yard you will pull from");
+  expect(renderAs({}, link)).toContain("Yard you will pull from");
+});
+
+test("a link to the offer form shows an existing offer or the buyer's own view instead", () => {
+  const link = { highlightBountyId: "b-1", openOffer: true } as const;
+
+  const offer = {
+    id: "o-1",
+    pullerDisplayName: "Sam P.",
+    isMine: true,
+    offerCents: 9000,
+    shippingCents: 0,
+    yardName: "Yard",
+    etaDays: 2,
+    message: null,
+    status: "pending",
+    createdAt: "2026-12-21T00:00:00.000Z",
+  } as const;
+
+  const offered = renderAs({ offers: [offer] }, link);
+  expect(offered).toContain("Your offer: $90");
+  expect(offered).not.toContain("Yard you will pull from");
+  expect(renderAs({ isBuyer: true }, link)).not.toContain("Yard you will pull from");
+});
+
+test("the offer form suggests a matching yard the puller visits", () => {
+  const donor = SAMPLE_STATE.bounties[0]?.matchingDonors[0];
+
+  if (!donor) throw new Error("The sample bounty has a donor");
+
+  const bounty = {
+    preferredYard: "Yard the buyer likes",
+    matchingDonors: [donor, { ...donor, locationName: "LKQ Newark" }],
+  };
+
+  expect(suggestOfferYard(bounty, "Somewhere, lkq newark")).toBe("LKQ Newark");
+  expect(suggestOfferYard(bounty, "Somewhere")).toBe("Central Auto Liquidators");
+  expect(suggestOfferYard({ preferredYard: null, matchingDonors: [] }, "Somewhere, Else")).toBe(
+    "Somewhere",
+  );
 });

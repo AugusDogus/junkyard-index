@@ -54,6 +54,8 @@ const optionalShort = (max: number) => Schema.optional(Schema.Trim.check(Schema.
 export const BountyCommand = Schema.Union([
   Schema.Struct({
     action: Schema.Literal("create_bounty"),
+    /** Becomes the bounty's id, so sending the same form again cannot post it twice. */
+    requestId: Schema.optional(uuid),
     partName: Schema.Trim.check(
       Schema.isMinLength(3, { message: "Part name must be at least 3 characters" }),
       Schema.isMaxLength(200),
