@@ -96,8 +96,7 @@ geocoder. It is a qualification evidence subset, not a ledger of every discovery
 request. Two early exploratory Hollander requests overlapped. A process lock
 then serialized the qualification phase with at least 4.2 seconds after each
 completed request. Tests verify those gaps from the first NHTSA batch onward,
-plus every saved response's byte count and SHA-256. Early unreceipted discovery
-responses are retained without fabricated timestamps.
+plus every saved response's byte count and SHA-256.
 
 ## Leads left out
 
