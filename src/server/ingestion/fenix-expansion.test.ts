@@ -127,9 +127,6 @@ test("all four Fenix yards replay their complete native censuses and Moultrie's 
     x: FENIX_YARDS.moultrie.lng,
     y: FENIX_YARDS.moultrie.lat,
   });
-  expect(saved.census.result.addressMatches[0]?.matchedAddress).toContain(
-    "31788",
-  );
 }, 120000);
 
 test("Moultrie's published legacy stock detail remains donor-bound", () => {

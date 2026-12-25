@@ -139,14 +139,15 @@ test("RTP explicit unavailable records provide no presence evidence", () => {
   ).toEqual({ status: "unavailable" });
 });
 
-test.each(["DARK GREY", "WHITE/BLUE", "2 TONE BLUE"])(
-  "RTP retains explicit compound colors: %s",
-  (color) => {
-    expect(
-      transformRtpRecord({ ...rtpTestRecord, color }, rtpTestYard).status,
-    ).toBe("available");
-  },
-);
+test.each([
+  ["DARK GREY", "Dark Grey"],
+  ["WHITE/BLUE", "White/Blue"],
+  ["2 TONE BLUE", "2 Tone Blue"],
+])("RTP retains explicit compound colors: %s", (color, expected) => {
+  expect(
+    transformRtpRecord({ ...rtpTestRecord, color }, rtpTestYard),
+  ).toMatchObject({ status: "available", vehicle: { color: expected } });
+});
 
 test("RTP does not infer availability from an unrecognized active status", () => {
   expect(

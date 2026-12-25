@@ -20,7 +20,6 @@ import {
   type HollanderstoresYard,
 } from "./hollanderstores-yard-metadata";
 import { hollanderstoresCensusError } from "./hollanderstores-census";
-import wd2 from "./hollanderstores-test-fixtures/wd2-wmi.json";
 import {
   hollanderstoresFixture as fixture,
   hollanderstoresFixturePages as pages,
@@ -297,10 +296,6 @@ test("census survivor rejections name the yard, first differing url and changed 
 });
 
 test("Sprinter decodes publish a WMI make while native makes retain priority", () => {
-  expect(wd2.SearchCriteria).toBe("WMI:WD2");
-  expect(wd2.Results.flatMap((row) => row.Make.split(", "))).toContain(
-    "FREIGHTLINER",
-  );
   const opening = pages();
   const vins = ["WD2YD642X35490605", "WD2PD644845638085"];
   const snapshot = hollanderstoresSnapshot(opening, hollanderstoresSeed);

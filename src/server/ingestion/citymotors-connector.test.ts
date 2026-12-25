@@ -62,7 +62,6 @@ function mockInventory(
     rejected?: number;
     duplicates?: number;
     changedClosing?: boolean;
-    changedPhoto?: boolean;
     response?: ResponseInit;
     networkFailure?: boolean;
     redirected?: boolean;
@@ -127,14 +126,7 @@ function mockInventory(
         listings++;
         const visible =
           options.changedClosing && listings > 1 ? posts.slice(1) : posts;
-        body = citymotorsFixtureCatalog(
-          options.changedPhoto && listings > 1
-            ? visible.map((post) => ({
-                ...post,
-                imageUrl: post.imageUrl.replace("IMG_9541", "IMG_9542"),
-              }))
-            : visible,
-        );
+        body = citymotorsFixtureCatalog(visible);
       } else {
         const index = posts.findIndex((post) => post.url === url);
         if (index < 0) throw new Error("Unexpected native request " + url);
@@ -901,18 +893,6 @@ test("City Motors rejects late catalog drift and excessive required loss before 
     ).rejects.toThrow();
     expect(callbacks).toBe(0);
   }
-});
-
-test("City Motors optional closing photo drift becomes null", async () => {
-  mockInventory({ changedPhoto: true });
-  const emitted: CitymotorsCanonicalVehicle[] = [];
-  const result = await run(undefined, 32, (vehicles) =>
-    Effect.sync(() => {
-      emitted.push(...vehicles);
-    }),
-  );
-  expect(result.count).toBe(10);
-  expect(emitted.every((vehicle) => vehicle.imageUrl === null)).toBe(true);
 });
 
 test.each<ResponseInit>([

@@ -47,6 +47,6 @@ test("the server's HTML draws every yard as a light static dot, crowded ones sma
   ]);
   expect(paths.map(dots)).toEqual([336, 336, 50, 50]);
   // The interactive pins mount once the map knows its size.
-  expect(html).not.toContain('class="yard-map-pin"');
+  expect(html).not.toMatch(/class="yard-map-pin[ "]/);
   expect(html).toContain("Use arrow keys to move between yard pins");
 });

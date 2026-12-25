@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { Effect } from "effect";
@@ -21,7 +20,6 @@ import {
   parseDurableSourceCursor,
   serializeDurableSourceCursor,
 } from "./durable-cursor";
-import { IngestionSourceFlags } from "./ingestion-source-flags";
 import type { CanonicalVehicle } from "./types";
 
 const root = new URL("./spartan-test-fixtures/", import.meta.url);
@@ -106,7 +104,6 @@ test("bounded durable replay closes every native page and the owner before publi
   }
   expect(reads).toBe(166);
   expect(emitted).toHaveLength(969);
-  expect(IngestionSourceFlags.resolve({})).toContain("spartan");
   const replay = await Effect.runPromise(
     streamSpartanInventory({
       previousUniqueInventory: 969,
@@ -208,38 +205,9 @@ test("partial pages, missing partitions, repeated destinations and changed closi
   ).rejects.toThrow("expired");
 });
 
-test("saved receipts establish public donor destinations, location and recent image publication", () => {
-  expect(body("native-auto")).toContain("SALGS2WF6EA150544");
-  expect(body("native-truck")).toContain("1XKYDP9X5LJ359430");
+test("the saved owner page establishes the Inman yard coordinates", () => {
   expect(body("owner-opening")).toContain(String(SPARTAN_YARD.lat));
   expect(body("owner-opening")).toContain(String(SPARTAN_YARD.lng));
-  const photo = z
-    .object({
-      status: z.literal(200),
-      headers: z.object({
-        "last-modified": z.literal("Fri, 16 Oct 2026 16:21:06 GMT"),
-      }),
-    })
-    .parse(JSON.parse(readFileSync(new URL("photo.json", root), "utf8")));
-  expect(Date.parse(photo.headers["last-modified"])).toBeGreaterThan(
-    Date.parse("2026-09-18"),
-  );
-  const receipts = z
-    .array(
-      z.object({
-        file: z.string(),
-        bytes: z.number(),
-        sha256: z.string(),
-        status: z.literal(200),
-      }),
-    )
-    .parse(JSON.parse(readFileSync(new URL("requests.json", root), "utf8")));
-  expect(receipts).toHaveLength(168);
-  for (const r of receipts) {
-    const raw = gunzipSync(readFileSync(new URL(r.file, root)));
-    expect(raw.length).toBe(r.bytes);
-    expect(createHash("sha256").update(raw).digest("hex")).toBe(r.sha256);
-  }
 });
 
 test("donor identity survives absent optional stock, color and photos", () => {

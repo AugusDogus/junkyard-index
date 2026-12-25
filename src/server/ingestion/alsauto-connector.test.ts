@@ -183,6 +183,7 @@ test("conflicting VIN identity, missing fields, bad check digits, floor, prior c
 test("durable chunks publish once, only after all 62 actual controls, and do not refetch on terminal replay", async () => {
   const reader = alsautoReader();
   const emitted: AlsautoVehicle[][] = [];
+  let yardCalls = 0;
   const result = await soakAlsautoInventory(async (cursor, maxPages) => {
     const restored = parseDurableSourceCursor(
       "alsauto",
@@ -201,6 +202,7 @@ test("durable chunks publish once, only after all 62 actual controls, and do not
           }),
         onYards: (yards) =>
           Effect.sync(() => {
+            yardCalls++;
             expect(reader.calls).toHaveLength(62);
             expect(yards[0]?.city).toBe("Franklin");
           }),
@@ -218,6 +220,7 @@ test("durable chunks publish once, only after all 62 actual controls, and do not
   expect(result.count).toBe(693);
   expect(reader.calls).toEqual(alsautoUrls);
   expect(emitted).toHaveLength(1);
+  expect(yardCalls).toBe(1);
   expect(
     parseDurableSourceCursor(
       "alsauto",

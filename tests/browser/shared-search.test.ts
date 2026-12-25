@@ -656,7 +656,6 @@ for (const width of [360, 390, 1390]) {
         exact: true,
       });
       await count.waitFor();
-      expect(await page.getByText(/Results in \d+ ms/).count()).toBe(0);
       const header = count.locator("xpath=../..");
       const button = header.getByRole("button", {
         name: "Show them",

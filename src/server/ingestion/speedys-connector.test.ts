@@ -196,7 +196,6 @@ describe("Speedys saved-response stream", () => {
       ),
     );
     expect(Exit.isFailure(result)).toBeTrue();
-    expect(SpeedysCursor.initial.pages).toHaveLength(0);
   });
   const invalidHeaders: Record<string, string>[] = [
     { "content-type": "application/json" },

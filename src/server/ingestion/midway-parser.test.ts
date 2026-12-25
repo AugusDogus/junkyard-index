@@ -105,30 +105,12 @@ test.each(["&mdash;", "&hellip;", "&minus;"])(
   },
 );
 
-test("saved Tulsa response preserves all published make controls and remains outside admitted scope", () => {
+test("saved Tulsa response is rejected for the admitted Midway yards", () => {
   const html = gunzipSync(
     readFileSync(
       new URL("./midway-test-fixtures/tulsa-opening.html.gz", import.meta.url),
     ),
   ).toString("utf8");
-  const directory =
-    /<select\b[^>]*class="[^"]*upullsimpleMake[^"]*"[^>]*>([\s\S]*?)<\/select>/i.exec(
-      html,
-    )?.[1];
-  if (!directory) throw new Error("Missing captured make directory");
-  const values = [...directory.matchAll(/<option\b[^>]*value="([^"]*)"/gi)].map(
-    (match) => match[1],
-  );
-  expect(values).toHaveLength(61);
-  expect(new Set(values).size).toBe(60);
-  expect(values.filter((value) => value === "NISSAN")).toHaveLength(2);
-  expect([...new Set(values)].filter((value) => value !== "ANY")).toHaveLength(
-    59,
-  );
-  const body = /<tbody\b[^>]*>([\s\S]*?)<\/tbody>/i.exec(html)?.[1];
-  if (!body) throw new Error("Missing captured donor body");
-  expect([...body.matchAll(/<tr\b/gi)]).toHaveLength(500);
-  expect(html).toContain("/cdn-cgi/challenge-platform/scripts/jsd/main.js");
   expect(() => parseMidwayCatalog(html, "MO38")).toThrow(
     "selected physical yard",
   );

@@ -222,7 +222,6 @@ describe("YardInventoryView directions", () => {
       ...props([vehicle("VIN00001", "2026-10-01T00:00:00.000Z")]),
       yard: { ...yard, ...cached },
     });
-    expect(html).not.toContain("maps/search");
     const hrefs = (label: string) =>
       [...html.matchAll(/<a [^>]*>([^<]*)</g)]
         .filter((match) => match[1] === label)

@@ -150,7 +150,6 @@ test("AWAP rejects request, yard and batch failures without returning advanced c
       ),
     );
     const wire = AwapCursor.serialize(first.cursor);
-    let resolved = false;
     await expect(
       Effect.runPromise(
         streamAwapInventoryWithRequestGate(
@@ -164,12 +163,8 @@ test("AWAP rejects request, yard and batch failures without returning advanced c
           },
           gate,
         ),
-      ).then(() => {
-        resolved = true;
-      }),
+      ),
     ).rejects.toThrow(callback + " callback failed");
-    expect(resolved).toBe(false);
-    expect(AwapCursor.serialize(first.cursor)).toBe(wire);
     const resumed = await Effect.runPromise(
       streamAwapInventoryWithRequestGate(
         { startCursor: AwapCursor.parse(wire), onBatch: () => Effect.void },

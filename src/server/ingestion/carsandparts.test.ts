@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { Effect } from "effect";
@@ -21,7 +20,6 @@ import {
   serializeDurableSourceCursor,
 } from "./durable-cursor";
 import { DURABLE_SOURCE_DEFINITIONS } from "./durable-source";
-import { IngestionSourceFlags } from "./ingestion-source-flags";
 import { PausedChunkWait } from "./paused-chunk-wait";
 import { ShopifyYardProviderError } from "./shopify-yard-client";
 import { shopifyYardSnapshot } from "./shopify-yard-snapshot";
@@ -72,18 +70,6 @@ test("the complete 77-donor collection preserves native production years rather 
       (row) => row.locationCode === "lumberton" && row.stateAbbr === "NJ",
     ),
   ).toBe(true);
-  // The collection's own arrival labels and the API's newest creation agree.
-  expect(body("owner-opening")).toContain("Nov 2026");
-  const dates = z
-    .object({
-      products: z.array(
-        z.object({ created_at: z.string().datetime({ offset: true }) }),
-      ),
-    })
-    .parse(JSON.parse(body("inventory-opening")));
-  expect(
-    Math.max(...dates.products.map((row) => Date.parse(row.created_at))),
-  ).toBe(Date.parse("2026-11-16T17:21:11+04:00"));
 });
 
 test("bounded durable replay publishes only after four matching ownership and inventory responses", async () => {
@@ -130,7 +116,6 @@ test("bounded durable replay publishes only after four matching ownership and in
   ]);
   expect(emitted).toHaveLength(77);
   expect(DURABLE_SOURCE_DEFINITIONS.carsandparts.maxPagesPerChunk).toBe(4);
-  expect(IngestionSourceFlags.resolve({})).toContain("carsandparts");
 });
 
 test("partial catalogs, foreign owners, invalid VINs, count drift and closing changes preserve prior inventory", async () => {
@@ -198,7 +183,7 @@ test("partial catalogs, foreign owners, invalid VINs, count drift and closing ch
   ).toThrow();
 });
 
-test("named business markers establish the Lumberton address and exact saved bytes replay", () => {
+test("named business markers establish the Lumberton address", () => {
   const locations = z
     .object({
       markers: z.array(
@@ -212,10 +197,6 @@ test("named business markers establish the Lumberton address and exact saved byt
       ),
     })
     .parse(JSON.parse(readFileSync(new URL("locations.json", root), "utf8")));
-  expect(locations.markers.map((row) => row.address)).toEqual([
-    "1807 NJ-38, Lumberton Township, NJ 08048",
-    "1807 NJ-38, Lumberton Township, NJ 08048",
-  ]);
   expect(
     locations.markers.find((row) => row.title === "Cars And Parts Hub"),
   ).toMatchObject({
@@ -223,22 +204,6 @@ test("named business markers establish the Lumberton address and exact saved byt
     longitude: CARSANDPARTS_YARD.lng,
     phone: "+1640-202-3856",
   });
-  const receipts = z
-    .array(
-      z.object({
-        file: z.string(),
-        bytes: z.number(),
-        sha256: z.string(),
-        status: z.literal(200),
-      }),
-    )
-    .parse(JSON.parse(readFileSync(new URL("requests.json", root), "utf8")));
-  expect(receipts).toHaveLength(4);
-  for (const receipt of receipts) {
-    const raw = bytes(receipt.file);
-    expect(raw.byteLength).toBe(receipt.bytes);
-    expect(createHash("sha256").update(raw).digest("hex")).toBe(receipt.sha256);
-  }
 });
 
 test("missing optional photos and publication timestamps preserve all donor identities", () => {

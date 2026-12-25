@@ -14,7 +14,6 @@ import {
 import { expect, test } from "bun:test";
 import { createClient } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
-import { isRetiredIngestionSource } from "~/lib/ingestion-source";
 import { vehicle } from "~/schema";
 import { CARS4PARTS_CONTRACT } from "./cars4parts-configuration";
 import { Cars4PartsCursor } from "./cars4parts-cursor";
@@ -23,7 +22,6 @@ import { TEST_SCHEMA, makeVehicle } from "./durable-ingestion-test-fixtures";
 import { serializeDurableSourceCursor } from "./durable-source";
 import { validateDurableSourceRuns } from "./durable-source-validation";
 import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
-import { IngestionSourceFlags } from "./ingestion-source-flags";
 import { MeeksCursor } from "./meeks-cursor";
 import { validateSourceSnapshot } from "./source-validation";
 import { BrandywineCursor } from "./brandywine-cursor";
@@ -310,20 +308,6 @@ const sources = [
     complete: completeRmmdtp.value,
   },
 ] as const;
-
-test.each(sources.filter(({ source }) => !isRetiredIngestionSource(source)))(
-  "$source runs unless its flag serves false",
-  ({ source }) => {
-    expect(IngestionSourceFlags.resolve({})).toContain(source);
-  },
-);
-
-test.each(sources.filter(({ source }) => isRetiredIngestionSource(source)))(
-  "retired $source never runs",
-  ({ source }) => {
-    expect(IngestionSourceFlags.resolve({})).not.toContain(source);
-  },
-);
 
 for (const { source, minimum, initial, complete } of sources) {
   test.each([

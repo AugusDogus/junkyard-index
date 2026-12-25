@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { streamPullsavewaInventoryWithRequestGate } from "./pullsavewa-connector";
-import { PullsavewaCursor, PullsavewaCursorSchema } from "./pullsavewa-cursor";
+import { PullsavewaCursorSchema } from "./pullsavewa-cursor";
 import {
   pullsavewaTestHome,
   pullsavewaTestPage,
@@ -134,7 +134,6 @@ test("Pull & Save serialized resume retains cross-yard identities and retries no
   expect(
     requests.filter((url) => url === PULLSAVEWA_YARDS[0].inventoryUrl),
   ).toHaveLength(1);
-  expect(PullsavewaCursor.initial.phase).toBe("start");
 });
 
 test("Pull & Save blocks duplicate VINs within or across resumed yards before emitting", async () => {

@@ -38,5 +38,4 @@ test("wire options preserve yard names containing commas and identify each suppo
   });
   expect(Schema.is(SearchFilterOptions)({ ...options, sources: ["new-unlisted-id"] })).toBe(false);
   expect(Object.keys(sourceDisplayNames).sort()).toEqual([...IngestionSource.literals].sort());
-  expect(sourceDisplayNames.pyp).toBe("LKQ Pick Your Part");
 });

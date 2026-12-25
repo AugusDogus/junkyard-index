@@ -193,6 +193,7 @@ test("a deployed gate keeps one request at a time and the gap in process, with n
         yield* Fiber.join(fiber);
       }).pipe(Effect.provide(TestContext.TestContext)),
     );
+    expect(fetch).not.toHaveBeenCalled();
   } finally {
     fetch.mockRestore();
     for (const [key, value] of Object.entries(environment))
@@ -202,5 +203,4 @@ test("a deployed gate keeps one request at a time and the gap in process, with n
   const [first, second] = requests;
   if (!first || !second) throw new Error("Expected two requests");
   expect(second.startedAt - first.endedAt).toBeGreaterThanOrEqual(lane.gapMs);
-  expect(fetch).not.toHaveBeenCalled();
 });

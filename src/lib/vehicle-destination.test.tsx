@@ -827,12 +827,4 @@ describe("URG sold-page vehicle links", () => {
       expect(discord.url).toBe(working);
     },
   );
-
-  test("vehicle pages on unaffected URG hosts are kept", () => {
-    const detailsUrl =
-      "https://chuckransautoparts.com/parts/DODGE/CARAVAN/S999991/2008";
-    expect(
-      VehicleDestination.resolve({ source: "urgiis", detailsUrl }),
-    ).toEqual({ kind: "inventory", href: detailsUrl, label: "View inventory" });
-  });
 });

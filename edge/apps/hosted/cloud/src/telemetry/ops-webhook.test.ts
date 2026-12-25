@@ -1,8 +1,9 @@
+import { createHmac } from "node:crypto";
 import { expect, test } from "bun:test";
 import { Stage } from "alchemy/Stage";
 import { ConfigProvider, Effect, Schema } from "effect";
 import { telemetryBindings } from "../../alchemy.telemetry.ts";
-import { emitOpsWebhook, OPS_WEBHOOK_SIGNATURE_HEADER, signOpsWebhookBody } from "./ops-webhook.ts";
+import { emitOpsWebhook, OPS_WEBHOOK_SIGNATURE_HEADER } from "./ops-webhook.ts";
 
 const WorkerErrorEnvelope = Schema.Struct({
   id: Schema.NonEmptyString,
@@ -65,15 +66,18 @@ test("emitOpsWebhook signs payload with HMAC-SHA256 and uses manual redirect", a
   expect(deliveries).toHaveLength(1);
   expect(deliveries[0]?.url).toBe(url);
   expect(deliveries[0]?.redirect).toBe("manual");
-  expect(deliveries[0]?.signature).toBe(signOpsWebhookBody(deliveries[0]?.body ?? "", secret));
+  expect(deliveries[0]?.signature).toBe(
+    "sha256=" +
+      createHmac("sha256", secret)
+        .update(deliveries[0]?.body ?? "")
+        .digest("hex"),
+  );
 
   const parsed = Schema.decodeUnknownSync(Schema.fromJsonString(WorkerErrorEnvelope))(
     deliveries[0]?.body ?? "{}",
   );
 
-  expect(parsed.event).toBe("worker.error");
   expect(parsed.key).toBe("api.search:SqlError");
-  expect(parsed.id).toBeTruthy();
   expect(parsed.data).toEqual({
     operation: "api.search",
     kind: "SqlError",

@@ -1,12 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, Fiber, TestClock, TestContext } from "effect";
 import { fetchPipesControl } from "./pipes-client";
+import { ProviderRefusedDeferred } from "./provider-chunk-clock";
 
 const originalFetch = globalThis.fetch;
-const originalTimeout = AbortSignal.timeout;
 afterEach(() => {
   globalThis.fetch = originalFetch;
-  AbortSignal.timeout = originalTimeout;
 });
 const immediate = <A, E, R>(request: Effect.Effect<A, E, R>) => request;
 function response(
@@ -53,35 +52,41 @@ test("Pipes rejects oversized and invalid UTF-8 bodies", async () => {
   ).rejects.toThrow();
 });
 test("Pipes shares one request deadline across fetch and complete body reading", async () => {
-  AbortSignal.timeout = (delay) => {
-    expect(delay).toBe(20_000);
-    return originalTimeout(100);
-  };
+  let calls = 0;
+  const headers = Promise.withResolvers<Response>();
   globalThis.fetch = Object.assign(
     async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
-      let timer: ReturnType<typeof setTimeout>;
-      return new Response(
-        new ReadableStream<Uint8Array>({
-          start(controller) {
-            timer = setTimeout(() => {
-              controller.enqueue(new TextEncoder().encode("body"));
-              controller.close();
-            }, 60);
-          },
-          cancel() {
-            clearTimeout(timer);
-          },
-        }),
-        { status: 200, headers: { "content-type": "text/html" } },
-      );
+      calls++;
+      return headers.promise;
     },
     { preconnect: originalFetch.preconnect },
   );
-  // Each half would fit a fresh 100 ms timer. The combined 120 ms must fail.
-  await expect(
-    Effect.runPromise(
-      fetchPipesControl({ kind: "context", index: 0 }, immediate),
-    ),
-  ).rejects.toThrow();
+  const result = await Effect.runPromise(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.fork(
+        Effect.either(
+          fetchPipesControl({ kind: "context", index: 0 }, immediate),
+        ),
+      );
+      yield* TestClock.adjust("12 seconds");
+      // Headers arrive at 12 s and the body stalls: only 8 s remain.
+      headers.resolve(
+        new Response(new ReadableStream<Uint8Array>({}), {
+          headers: { "content-type": "text/html" },
+        }),
+      );
+      yield* Effect.promise(
+        () => new Promise<void>((resolve) => setImmediate(resolve)),
+      );
+      yield* TestClock.adjust("7999 millis");
+      expect(fiber.unsafePoll()).toBeNull();
+      yield* TestClock.adjust("1 millis");
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(TestContext.TestContext)),
+  );
+  expect(calls).toBe(1);
+  if (result._tag !== "Left")
+    throw new Error("Expected the shared deadline to end the read");
+  expect(result.left).toBeInstanceOf(ProviderRefusedDeferred);
+  expect(result.left.message).toContain("within 20 s (timed out)");
 });

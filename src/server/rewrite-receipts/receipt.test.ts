@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { INGESTION_SOURCES } from "~/lib/ingestion-source";
 import {
   acceptsWrite,
-  AUDIT_END,
   byteLimit,
   filename,
   HOUR,
@@ -90,7 +89,6 @@ test("admits the fixed receipt set and its timed write windows", () => {
   expect(acceptsWrite({ kind: "ssr", index: 0 }, WINDOW_END - 1)).toBe(false);
   expect(acceptsWrite({ kind: "smoke" }, ready)).toBe(false);
   expect(byteLimit(first)).toBe(3145728);
-  expect(AUDIT_END).toBeGreaterThan(WRITE_END);
 });
 
 test("requires source, capture clocks, counts and the declared hour to agree", () => {

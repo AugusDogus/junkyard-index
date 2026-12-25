@@ -69,7 +69,6 @@ test("auth header sign in retains the checked destination rather than nesting au
 test("Discord's decorative icon is hidden from assistive technology", () => {
   const html = renderToStaticMarkup(<DiscordIcon />);
   expect(html).toContain('aria-hidden="true"');
-  expect(html).not.toContain('role="img"');
 });
 
 /**

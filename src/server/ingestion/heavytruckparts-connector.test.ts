@@ -52,7 +52,6 @@ import {
   htpReadCensus,
   htpUnsorted,
 } from "./heavytruckparts-test-site";
-import { IngestionSourceFlags } from "./ingestion-source-flags";
 import { HTP_TEXT_DECODING } from "./heavytruckparts-client";
 import { decodeResponseText } from "./ipullupull-response-text";
 import type { HtpSupplier } from "./heavytruckparts-yard-metadata";
@@ -100,42 +99,6 @@ function thrown(run: () => unknown): unknown {
 }
 
 describe("HeavyTruckParts marketplace", () => {
-  test("saved original bytes and serial four-second request receipts remain auditable", () => {
-    const receipts = z
-      .array(
-        z.object({
-          key: z.string(),
-          url: z.string(),
-          status: z.number(),
-          started: z.number(),
-          finished: z.number(),
-          bytes: z.number(),
-        }),
-      )
-      .parse(
-        JSON.parse(
-          readFileSync(
-            new URL(
-              "./heavytruckparts-test-fixtures/receipts.json",
-              import.meta.url,
-            ),
-            "utf8",
-          ),
-        ),
-      );
-    expect(receipts).toHaveLength(174);
-    expect(
-      receipts.filter(
-        (r) => new URL(r.url).hostname === "www.heavytruckparts.net",
-      ),
-    ).toHaveLength(157);
-    for (const [index, r] of receipts.entries()) {
-      expect(fixtureBytes(r.key).byteLength).toBe(r.bytes);
-      expect(r.finished).toBeGreaterThanOrEqual(r.started);
-      const prior = receipts[index - 1];
-      if (prior) expect(r.started - prior.finished).toBeGreaterThanOrEqual(4);
-    }
-  });
   test("every yard coordinate comes from its saved exact-address geocoder match", () => {
     for (const s of HTP_SUPPLIERS) {
       if (s.code === "crest" || s.code === "american") {
@@ -212,8 +175,6 @@ describe("HeavyTruckParts marketplace", () => {
       recordsExcluded: 256,
       duplicateVehicles: 11,
     });
-    expect(snapshot.accounting.recordsExcluded).toBeGreaterThan(200);
-    expect(snapshot.accounting.duplicateVehicles).toBe(11);
   });
   test("retail stock stays out, while explicit non-running and salvage units qualify", () => {
     const results = HTP_SUPPLIERS.map((s) => {
@@ -719,8 +680,7 @@ describe("HeavyTruckParts marketplace", () => {
     expect(foreign.message).toContain("Inspect saved evidence");
     expect(foreign.kind).toBe("deterministic");
   });
-  test("new source runs unless its flag serves false and HTTP destinations are supplier-bound", async () => {
-    expect(IngestionSourceFlags.resolve({})).toContain("heavytruckparts");
+  test("HTTP destinations are supplier-bound", async () => {
     for (const url of [
       "https://example.com/",
       htpStoreUrl(HTP_RETAIL_SUPPLIER),

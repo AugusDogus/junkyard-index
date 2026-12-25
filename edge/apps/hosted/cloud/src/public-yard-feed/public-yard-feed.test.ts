@@ -111,6 +111,8 @@ test("PublicYardFeed schema validates lean zero-PII response and ingress allows 
       topMakes: [{ make: "Subaru", count: 84 }],
       updatedAt: 1797765057591,
       jyiUrl: "https://junkyardindex.com/junkyards/vermont/leblancs-auto-bennington",
+      email: "owner@example.com",
+      source: "hollanderstores",
     },
     vehicles: [
       {

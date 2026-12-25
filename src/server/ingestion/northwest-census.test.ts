@@ -178,9 +178,9 @@ test("Northwest cold start reads every model and publishes its census", async ()
   // Root, makes, one menu, 12 models, closing root and makes.
   expect(cold.requests).toBe(17);
   expect(cold.vins).toEqual(allVins(native));
-  expect(cold.warnings).not.toContain(
-    expect.stringContaining("Previous Northwest"),
-  );
+  expect(
+    cold.warnings.some((warning) => warning.startsWith("Previous Northwest")),
+  ).toBe(false);
   expect(cold.warnings.at(-1)).toBe(
     "Northwest Read 12 of 12 model pages (cold 12); carried 0.",
   );

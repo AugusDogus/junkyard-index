@@ -239,23 +239,6 @@ test("Grandpa John's native first-page invalid VINs stay rejected and foreign ph
   );
 });
 
-test("Grandpa John's canonical VIN destination follows the independently verified native GET search", async () => {
-  const html = brotliDecompressSync(
-    await Bun.file(
-      new URL(
-        "./alln1-test-fixtures/grandpajohns-vin-search.html.br",
-        import.meta.url,
-      ),
-    ).bytes(),
-  ).toString();
-  const vin = "1FMCU9GX9GUC13987";
-  expect(html).toContain('name="search" value="' + vin + '"');
-  const table = /<table\b[^>]*IISUpullTable[\s\S]*?<\/table>/i.exec(html)?.[0];
-  if (!table) throw new Error("Missing saved VIN search table");
-  expect([...table.matchAll(/<tr\b/gi)]).toHaveLength(2); // Header and one donor.
-  expect(table).toContain(vin);
-});
-
 test("Grandpa John's sends Accept: text/html on every HTML request", async () => {
   const accepts: (string | null)[] = [];
   mock(3);

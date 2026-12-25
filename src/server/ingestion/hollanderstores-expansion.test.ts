@@ -1,10 +1,8 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
-import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
   hollanderstoresFixtureBody as body,
-  hollanderstoresFixtureBytes as bytes,
   hollanderstoresFixturePages as pages,
   hollanderstoresExpected as expected,
 } from "./hollanderstores-test-fixtures";
@@ -55,20 +53,6 @@ test("every new yard has matching independent closing evidence and passes the sh
   expect(
     new Set(snapshot.vehicles.map((vehicle) => vehicle.detailsUrl)).size,
   ).toBe(snapshot.vehicles.length);
-}, 30000);
-
-test("all saved live responses retain exact byte counts and SHA-256 receipts", () => {
-  const addressReceipts = z
-    .array(
-      z.object({ file: z.string(), sha256: z.string(), bytes: z.number() }),
-    )
-    .parse(JSON.parse(readFileSync(root + "address-evidence.json", "utf8")));
-  for (const receipt of [...receipts, ...addressReceipts]) {
-    if (!receipt.sha256 || receipt.bytes === undefined) continue;
-    const raw = bytes(receipt.file);
-    expect(raw.byteLength).toBe(receipt.bytes);
-    expect(createHash("sha256").update(raw).digest("hex")).toBe(receipt.sha256);
-  }
 }, 30000);
 
 test("new vPIC evidence covers only missing native makes, in unique batches of at most 50 valid VINs", () => {

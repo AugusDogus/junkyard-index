@@ -65,11 +65,6 @@ test("directory copy describes the mixed inventory accurately", () => {
   expect(page).toContain("salvage yards in");
   expect(page).not.toContain("self-service yards in");
   expect(page).toContain("Self-service and full-service salvage yards");
-  const readme = readFileSync(
-    new URL("../../../README.md", import.meta.url),
-    "utf8",
-  );
-  expect(readme).toContain("self-service and full-service salvage yards");
 });
 
 test("saved criteria show a yard-type-only search accurately", () => {

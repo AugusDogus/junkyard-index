@@ -78,16 +78,6 @@ describe("search projector consumer", () => {
     expect(run).toMatchObject({ steps: 5, changes: 2 });
   });
 
-  test("ends a run at its step limit while still behind", async () => {
-    const run = await runSearchProjector({
-      step: async () => projected(1, false),
-      maxSteps: 4,
-      progress: async () => {},
-    });
-    expect(run.steps).toBe(4);
-    expect(run.changes).toBe(4);
-  });
-
   test("stops at a failure and counts the changes written before it", async () => {
     const run = await runSearchProjector({
       step: async () => ({

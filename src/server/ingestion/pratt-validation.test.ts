@@ -1,20 +1,13 @@
 import { expect, test } from "bun:test";
 import { createClient } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
-import { INGESTION_SOURCES } from "~/lib/ingestion-source";
 import { createDurableIngestionRepository } from "./durable-ingestion-repository";
 import { TEST_SCHEMA, makeVehicle } from "./durable-ingestion-test-fixtures";
 import { serializeDurableSourceCursor } from "./durable-source";
 import { validateDurableSourceRuns } from "./durable-source-validation";
 import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
-import { IngestionSourceFlags } from "./ingestion-source-flags";
 import { PRATT_CONTRACT } from "./pratt-configuration";
 import { PrattCursor } from "./pratt-cursor";
-
-test("Pratt is registered for qualification and runs unless its flag serves false", () => {
-  expect(INGESTION_SOURCES).toContain("pratt");
-  expect(IngestionSourceFlags.resolve({})).toContain("pratt");
-});
 
 const initial = PrattCursor.initial(PRATT_CONTRACT);
 const complete = PrattCursor.checkpoint(

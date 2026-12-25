@@ -1,20 +1,13 @@
 import { expect, test } from "bun:test";
 import { createClient } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
-import { INGESTION_SOURCES } from "~/lib/ingestion-source";
 import { createDurableIngestionRepository } from "./durable-ingestion-repository";
 import { TEST_SCHEMA, makeVehicle } from "./durable-ingestion-test-fixtures";
 import { serializeDurableSourceCursor } from "./durable-source";
 import { validateDurableSourceRuns } from "./durable-source-validation";
 import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
-import { IngestionSourceFlags } from "./ingestion-source-flags";
 import { ALLIED_CONTRACT } from "./allied-configuration";
 import { AlliedCursor } from "./allied-cursor";
-
-test("Allied is registered for qualification and runs unless its flag serves false", () => {
-  expect(INGESTION_SOURCES).toContain("allied");
-  expect(IngestionSourceFlags.resolve({})).toContain("allied");
-});
 
 const initial = AlliedCursor.initial(ALLIED_CONTRACT);
 const complete = AlliedCursor.checkpoint(

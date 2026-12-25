@@ -347,13 +347,10 @@ describe("luckyselfserve cursor, client, and streaming connector", () => {
             headers: { "retry-after": "120" },
           })) as unknown as typeof fetch;
 
-        const deferred = await Effect.runPromiseExit(
-          readLuckyselfservePage(1, immediateGate),
+        const deferred = await Effect.runPromise(
+          Effect.flip(readLuckyselfservePage(1, immediateGate)),
         );
-        expect(deferred._tag).toBe("Failure");
-        if (deferred._tag === "Failure" && deferred.cause._tag === "Fail") {
-          expect(deferred.cause.error).toBeInstanceOf(ProviderNotReadyDeferred);
-        }
+        expect(deferred).toBeInstanceOf(ProviderNotReadyDeferred);
       }
 
       globalThis.fetch = (async () =>
@@ -362,15 +359,10 @@ describe("luckyselfserve cursor, client, and streaming connector", () => {
           headers: { location: "https://luckyselfserve.com/other" },
         })) as unknown as typeof fetch;
 
-      const redirected = await Effect.runPromiseExit(
-        readLuckyselfservePage(1, immediateGate),
+      const redirected = await Effect.runPromise(
+        Effect.flip(readLuckyselfservePage(1, immediateGate)),
       );
-      expect(redirected._tag).toBe("Failure");
-      if (redirected._tag === "Failure" && redirected.cause._tag === "Fail") {
-        expect(redirected.cause.error).toBeInstanceOf(
-          LuckyselfserveProviderError,
-        );
-      }
+      expect(redirected).toBeInstanceOf(LuckyselfserveProviderError);
     } finally {
       globalThis.fetch = originalFetch;
     }

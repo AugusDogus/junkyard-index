@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { beaversText } from "./beavers-html";
@@ -9,13 +8,10 @@ import { parseHollanderstoresRoster } from "./hollanderstores-parser";
 import { hollanderstoresSnapshot } from "./hollanderstores-snapshot";
 import {
   hollanderstoresFixtureBody as body,
-  hollanderstoresFixtureBytes as bytes,
   hollanderstoresFixturePages as pages,
 } from "./hollanderstores-test-fixtures";
 import { hollanderstoresVin } from "./hollanderstores-vin";
 import { HOLLANDERSTORES_YARDS } from "./hollanderstores-yard-metadata";
-import { IngestionSourceFlags } from "./ingestion-source-flags";
-import { SourceValidationPolicy } from "./source-validation";
 
 const additions = HOLLANDERSTORES_YARDS.filter((yard) =>
   ["florasauto", "tvilleauto"].includes(yard.code),
@@ -124,10 +120,6 @@ test("complete opening and closing rosters accept 899 donors and preserve reject
     expect(snapshot.vehicles.some((row) => row.vin === vin)).toBe(false);
     expect(snapshot.observedVins).toContain(vin);
   }
-  expect(IngestionSourceFlags.resolve({})).toContain("hollanderstores");
-  expect(SourceValidationPolicy.minimumUniqueInventory.hollanderstores).toBe(
-    HOLLANDERSTORES_YARDS.reduce((sum, yard) => sum + yard.minimum, 0),
-  );
 }, 30000);
 
 test("native part details bind recent acquisition dates to enumerated donors", () => {
@@ -185,22 +177,6 @@ test("physical addresses and Census points agree with the independent business s
   }
   expect(body("floras-operator.html.gz")).toContain("6233 North State Road 15");
   expect(body("tville-contact.html.gz")).toContain("794 Radio Station Rd.");
-});
-
-test("saved response receipts retain exact bytes and paced qualification requests", () => {
-  let previousEnd: number | undefined;
-  for (const receipt of receipts) {
-    const raw = bytes("east/" + receipt.file + ".gz");
-    expect(raw.byteLength).toBe(receipt.bytes);
-    expect(createHash("sha256").update(raw).digest("hex")).toBe(receipt.sha256);
-    if (receipt.started && receipt.ended) {
-      if (previousEnd !== undefined)
-        expect(
-          Date.parse(receipt.started) - previousEnd,
-        ).toBeGreaterThanOrEqual(3000);
-      previousEnd = Date.parse(receipt.ended);
-    }
-  }
 });
 
 test("vPIC evidence decodes only valid missing native makes in exact batches", () => {

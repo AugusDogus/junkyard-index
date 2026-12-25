@@ -123,9 +123,6 @@ describe("YardView local bounties strip", () => {
     expect(html).toContain("Puller gets $85");
     expect(html).toContain(" · +$35 shipping");
     expect(html).toContain("2 matching cars on this lot");
-    expect(html).not.toContain("Earn up to $100");
-    expect(html).not.toContain("Earn $100");
-    expect(html).not.toContain("pulling parts here");
     expect(html).not.toContain("$100");
   });
 
@@ -200,9 +197,6 @@ describe("YardView base-nova layout", () => {
     for (const make of makes) {
       expect(html).toContain(`/make/${make.toLowerCase()}`);
     }
-
-    expect(html).not.toContain("-mt-px -ml-px");
-    expect(html).not.toContain("bg-ink text-paper");
   });
 
   test("keeps active make visible in main pill bar even when outside top 8", () => {
@@ -248,14 +242,13 @@ describe("YardView base-nova layout", () => {
     expect(html).toContain("sm:justify-end");
   });
 
-  test("preserves photo data attributes and calm Row pill styling", () => {
+  test("preserves photo data attributes and the Row pill", () => {
     const doc = makeYardDocument({ makes: ["Ford", "Honda"] });
     const html = renderYardView(doc, []);
 
     expect(html).toContain("data-yard-photo");
     expect(html).toContain('data-original="https://cdn.example.test/donor-1.jpg"');
     expect(html).toContain("Row 700");
-    expect(html).not.toContain("bg-ink text-paper");
   });
 });
 

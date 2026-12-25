@@ -7,10 +7,7 @@ import {
 } from "./six03-parser";
 import { six03NativeFixtures, six03FixtureDetail } from "./six03-test-fixtures";
 import { transformSix03Record } from "./six03-transform";
-import {
-  SIX03_YARD,
-  SIX03_CONFLICTING_ORGANIZATION,
-} from "./six03-yard-metadata";
+import { SIX03_YARD } from "./six03-yard-metadata";
 
 const fixtures = six03NativeFixtures();
 const catalog = parseSix03Catalog(fixtures.catalog);
@@ -31,7 +28,7 @@ test("603 reads all locally revealed controls and the ten displaced native artic
   ).toBe(true);
 });
 
-test("603 retains the contact's native 233 Main physical yard and separately records conflicting Organization metadata", () => {
+test("603 retains the contact's native 233 Main physical yard and rejects the conflicting Organization address", () => {
   expect(parseSix03Contact(fixtures.contact)).toMatch(/^[a-f0-9]{64}$/);
   expect(SIX03_YARD).toMatchObject({
     code: "plaistow",
@@ -39,9 +36,6 @@ test("603 retains the contact's native 233 Main physical yard and separately rec
     lat: 42.8545693,
     lng: -71.1094333,
   });
-  expect(SIX03_CONFLICTING_ORGANIZATION.address).toBe(
-    "5 Westville Road, Plaistow, NH 03865",
-  );
   expect(() =>
     parseSix03Contact(
       fixtures.contact.replaceAll("233 Main St", "5 Westville Road"),

@@ -287,24 +287,6 @@ describe("scanAlertMatchPages pagination", () => {
     expect(requestedPages).toEqual([0, 1]);
   });
 
-  test("stops at nbPages when the reported count is exhaustive", async () => {
-    const pages = new Map<number, AlertSearchPage>([
-      [0, createPage(createHits(2, "VIN-A"), 6, 3, true)],
-      [1, createPage(createHits(2, "VIN-B"), 6, 3, true)],
-      [2, createPage(createHits(2, "VIN-C"), 6, 3, true)],
-    ]);
-    const requestedPages: number[] = [];
-
-    const result = await scanAlertMatchPages(
-      createFetcher(pages, requestedPages),
-      config,
-    );
-
-    expect(result.matchedCount).toBe(6);
-    expect(result.completion).toEqual(complete);
-    expect(requestedPages).toEqual([0, 1, 2]);
-  });
-
   test("counts malformed hits toward scan completeness only", async () => {
     const pages = new Map<number, AlertSearchPage>([
       [

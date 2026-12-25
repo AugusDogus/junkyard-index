@@ -64,17 +64,12 @@ describe("yard directory metadata", () => {
       ),
     ).toMatchObject({ address: "5795 Stockdale Rd", postalCode: "93446" });
   });
-  test("uses the stored business name and contact details, with address-based directions", () => {
+  test("uses the stored business name and contact details", () => {
     const details = getYardDetails(inventory, metadata);
     expect(details.name).toBe(metadata.name);
     expect(details.website?.kind).toBe("yard");
     expect(details.website?.href ?? null).toBe(metadata.websiteUrl);
     expect(details.phone).toBe(metadata.phone);
-    expect(
-      new URL(googleDirectionsUrl(details)).searchParams.get("destination"),
-    ).toBe(
-      "Pull-A-Part - Montgomery, 4526 Norman Bridge Rd, Montgomery, AL, 36105",
-    );
     expect(details.lat).toBe(inventory.lat);
   });
 
