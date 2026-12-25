@@ -98,7 +98,6 @@ interface State {
   published: IngestionSource[];
   seenSoftDeadline: boolean;
   seenCooldown: boolean;
-  seenBoundedRetryAheadOfCooldown: boolean;
 }
 
 type Reply = typeof ReplySchema.Type;
@@ -355,7 +354,6 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
     published: [],
     seenSoftDeadline: false,
     seenCooldown: false,
-    seenBoundedRetryAheadOfCooldown: false,
   }),
   choices(w): Choice<Act>[] {
     const snap = w.snapshots.scheduler;
