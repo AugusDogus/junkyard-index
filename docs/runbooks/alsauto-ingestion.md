@@ -4,7 +4,7 @@ Enabled source `alsauto` adds one independent Wisconsin business in Franklin.
 The public [parts inventory](https://www.alsautosalvagewi.com/latest-inventory)
 explicitly identifies its donors as dismantled for parts, not complete vehicles
 for sale. The owner page publishes the yard's street address and telephone.
-Coordinates come from an exact-address Census geocoder match, saved with the fixtures.
+Coordinates come from an exact-address Census geocoder match.
 
 ## Qualification
 
@@ -17,7 +17,7 @@ acquisition: **November 6, 2026**. The fixed floor is **231**, one third of 693.
 The 10% rejection, 25% duplicate and 50% previous-run drift guards still apply.
 
 The complete read-only connector crawl passed with 693 accepted, ten rejected,
-zero duplicates and no errors. Its 62 actual opening/closing bodies and receipts
+zero duplicates and no errors. Its 62 actual opening/closing bodies
 are committed in `src/server/ingestion/alsauto-test-fixtures/`. The fixture is
 compressed without removing native records. No database or index was written.
 
