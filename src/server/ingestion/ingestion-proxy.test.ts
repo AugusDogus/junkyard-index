@@ -435,17 +435,33 @@ describe("Migrated IP-blocked connectors bypass Kernel when INGESTION_PROXY_URL 
       ),
     ]);
 
-    expect(seen.map((entry) => entry.proxy)).toEqual([
-      TEST_PROXY,
+    const nonRotating = seen.filter(
+      (entry) => new URL(entry.url).hostname !== "northwestautoparts.com",
+    );
+    const northwest = seen.filter(
+      (entry) => new URL(entry.url).hostname === "northwestautoparts.com",
+    );
+    expect(nonRotating.map((entry) => entry.proxy)).toEqual([
       TEST_PROXY,
       TEST_PROXY,
       TEST_PROXY,
     ]);
-    expect(seen.map((entry) => new URL(entry.url).hostname).sort()).toEqual([
+    expect(
+      nonRotating.map((entry) => new URL(entry.url).hostname).sort(),
+    ).toEqual([
       "603autosalvage.com",
       "alliedautowrecking.com",
       "citymotorsparts.com",
-      "northwestautoparts.com",
     ]);
+    // Northwest rotates its Evomi sticky session up to 2 times on HTTP 403.
+    expect(northwest).toHaveLength(3);
+    expect(northwest[0]?.proxy).toBe(TEST_PROXY);
+    expect(northwest[1]?.proxy).toMatch(
+      /^http:\/\/user_proxy:secretPass99_session-[a-z0-9]{8}@core-residential\.evomi\.com:1000\/$/,
+    );
+    expect(northwest[2]?.proxy).toMatch(
+      /^http:\/\/user_proxy:secretPass99_session-[a-z0-9]{8}@core-residential\.evomi\.com:1000\/$/,
+    );
+    expect(new Set(northwest.map((entry) => entry.proxy)).size).toBe(3);
   }, 15_000);
 });

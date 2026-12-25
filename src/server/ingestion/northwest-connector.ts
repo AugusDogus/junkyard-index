@@ -6,11 +6,14 @@ import type {
 } from "./connector-chunk";
 import {
   NORTHWEST_NATIVE_TRANSPORT,
+  NORTHWEST_PAGE_MS,
   NorthwestProviderError,
   acquireNorthwestBrowser,
   fetchNorthwestPage,
   northwestBrowserSessions,
   northwestProxyTransport,
+  northwestRequestGate,
+  type NorthwestLazyDocumentTransport,
 } from "./northwest-client";
 import {
   NorthwestCursor,
@@ -43,10 +46,7 @@ import {
 } from "./northwest-yard-metadata";
 import type { NorthwestCandidate } from "./northwest-transform";
 import type { ProviderRequestGate } from "./provider-http-client";
-import type {
-  BrowserSessions,
-  LazyDocumentTransport,
-} from "./document-transport";
+import type { BrowserSessions } from "./document-transport";
 import { Config } from "./context";
 import {
   ProviderChunkClock,
@@ -116,9 +116,6 @@ function nextUrl(state: NorthwestProgress): string {
 const closed = (state: NorthwestProgress) =>
   state.phase === "closing" &&
   state.closing === northwestClosingControls(state).length;
-/** The longest a page after a turn's first can take: the URG gap before it,
- * its 20-second request deadline and the 1.6-second gate after it. */
-const NORTHWEST_PAGE_MS = 3_500 + 20_000 + 1_600;
 /** Remaining chunk work headroom required before starting another page inside
  * the 3-minute hard deadline (~120 s soft budget so slow browser chunks pause
  * with validated progress instead of timing out at 180 s). */
@@ -203,7 +200,7 @@ function advance(state: NorthwestProgress, raw: string): NorthwestProgress {
 export function streamNorthwestInventoryWithRequestGate<E, R>(
   options: NorthwestOptions<E, R>,
   gate: ProviderRequestGate,
-  transport: LazyDocumentTransport = NORTHWEST_NATIVE_TRANSPORT,
+  transport: NorthwestLazyDocumentTransport = NORTHWEST_NATIVE_TRANSPORT,
 ) {
   return Effect.gen(function* () {
     const budget = options.maxPages ?? 8;
@@ -343,8 +340,6 @@ export function streamNorthwestInventory<E, R>(
   options: NorthwestOptions<E, R>,
   sessions?: BrowserSessions,
 ) {
-  const gate: ProviderRequestGate = (request) =>
-    request.pipe(Effect.ensuring(Effect.sleep("1600 millis")));
   return Effect.scoped(
     Effect.gen(function* () {
       const config = yield* Config;
@@ -356,7 +351,7 @@ export function streamNorthwestInventory<E, R>(
             );
       return yield* streamNorthwestInventoryWithRequestGate(
         options,
-        gate,
+        northwestRequestGate,
         transport,
       );
     }),
