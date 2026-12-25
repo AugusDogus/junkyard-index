@@ -13,7 +13,6 @@ export type FixtureVehicle = {
   color: string;
   source: string;
   state: string;
-  stateAbbr: string;
   locationName: string;
   yardTypes: string[];
   availableDateTs: number;
@@ -61,7 +60,6 @@ export const FixtureVehicle = {
       color: text(value, "color"),
       source: text(value, "source"),
       state: text(value, "state"),
-      stateAbbr: text(value, "stateAbbr"),
       locationName: text(value, "locationName"),
       yardTypes,
       availableDateTs: number(value, "availableDateTs"),
