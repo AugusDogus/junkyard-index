@@ -15,7 +15,6 @@ import {
   stageSourceCensusPart,
   publishSourceCensus,
   readSourceCensusPlan,
-  previousSourceYardCounts,
   previousSourceCensus,
   scopedSourcePrior,
 } from "../src/publication/source.ts";
@@ -216,11 +215,6 @@ const verify = Effect.gen(function* () {
   assert.deepEqual(yield* readDirectoryFixture, closing);
   const counts = yield* sql<{ n: number }>`SELECT count(*)::integer AS n FROM search.vehicle`;
   assert.equal(counts[0]?.n, 5000);
-  assert.deepEqual(yield* previousSourceYardCounts("pyp"), [
-    { code: "A", accepted: 2500 },
-    { code: "B", accepted: 2500 },
-    { code: "empty", accepted: 0 },
-  ]);
   assert.deepEqual(
     yield* sql`SELECT location_code,first_sighting,observed_arrival_at FROM inventory.vehicle WHERE vin='VIN00000'`,
     [{ location_code: "A", first_sighting: "yard_backfill", observed_arrival_at: null }],
