@@ -11,7 +11,6 @@ export { censusPartDigest, openSourceCensus, stageSourceCensusPart } from "./sta
 
 export {
   previousSourceCensus,
-  previousSourceYardCounts,
   scopedSourcePrior,
   readSourceCensusPlan,
   seedSourceCensusBaseline,
