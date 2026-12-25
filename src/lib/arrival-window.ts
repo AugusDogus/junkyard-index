@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { SearchFilterUrl } from "./search-filter-url";
 
 const schema = z.enum(["24h", "48h", "7d"]);
 export type ArrivalWindow = z.infer<typeof schema>;
@@ -15,10 +14,6 @@ function parse(value: unknown): ArrivalWindow | undefined {
   return parsed.success ? parsed.data : undefined;
 }
 
-function fromUrl(params: URLSearchParams): ArrivalWindow | undefined {
-  return parse(SearchFilterUrl.read(params, "arrivalWindow")[0]);
-}
-
 /** Rolling seconds, using #162's yard or observed date. Unknown dates have timestamp 0. */
 function filter(
   value: ArrivalWindow | undefined,
@@ -31,4 +26,4 @@ function filter(
   return `availableDateTs >= ${end - hours * 3600} AND availableDateTs <= ${end}`;
 }
 
-export const ArrivalWindow = { schema, parse, fromUrl, filter } as const;
+export const ArrivalWindow = { schema, parse, filter } as const;
