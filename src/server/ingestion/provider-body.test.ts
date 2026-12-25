@@ -194,7 +194,8 @@ describe("every saved document in an enforced source's receipts is complete", ()
       (text) => !BodyCheck.documentComplete(text),
     );
     expect(incomplete.length).toBe(CUT_OFF_RECEIPTS[path] ?? 0);
-  });
+    // Lentini's archive holds thousands of pages and takes over 5 s in CI.
+  }, 30_000);
   test("the receipts hold URG IIS, HTP and URG native documents", () => {
     expect(documents).toBeGreaterThan(10_000);
   });
