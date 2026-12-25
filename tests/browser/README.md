@@ -5,7 +5,8 @@ once, then `bun test tests/browser`. These tests bundle their own fixture apps,
 mock external services, and require no Next.js server, database, or secrets.
 Saved-search fixtures define their own dummy public Algolia values.
 
-CI runs two file shards alongside unit tests. Use `launchBrowser`, `createPage`, and `closePage`
+CI runs three file shards alongside unit tests, each with three workers, so keep one
+file under about 45 seconds. Use `launchBrowser`, `createPage`, and `closePage`
 from `browser-page.ts` for new tests so CI can collect diagnostics before pages
 close. Set `BROWSER_TEST_ARTIFACTS=test-results/browser` locally to record them.
 Each page produces a matching PNG screenshot and Playwright trace ZIP. The trace
