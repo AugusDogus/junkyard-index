@@ -115,7 +115,15 @@ class FakeStripe {
 
       return {
         status: 200,
-        body: { id: PAYMENT, latest_charge: { id, refunded: refunded >= amount, disputed } },
+        body: {
+          id: PAYMENT,
+          latest_charge: {
+            id,
+            amount,
+            amount_refunded: refunded,
+            disputed,
+          },
+        },
       };
     }
 
@@ -264,11 +272,16 @@ const chargeRefunded = webhook("charge.refunded", {
 });
 
 // Stripe sends charge.refunded for partial refunds too, with refunded still false.
-const chargePartlyRefunded = webhook("charge.refunded", {
-  payment_intent: PAYMENT,
-  refunded: false,
-  amount_refunded: 500,
-});
+const refundPartOfCharge = (cents: number) =>
+  Effect.suspend(() => {
+    stripe.charge.refunded = cents;
+
+    return webhook("charge.refunded", {
+      payment_intent: PAYMENT,
+      refunded: false,
+      amount_refunded: cents,
+    });
+  });
 
 const cancel = executeBountyCommand(BUYER, { action: "cancel_bounty", bountyId: BOUNTY });
 
@@ -626,24 +639,53 @@ test("a refund that arrives during an unfinished payout is kept and never paid o
     }),
   ));
 
-test("a partial refund leaves the escrow alone and the puller still gets paid", () =>
+test("a partial refund that still leaves the payout keeps paying the puller in full", () =>
   run(() =>
     Effect.gen(function* () {
       yield* seedBounty("completed", "ready_for_payout", PAYMENT);
 
-      expect(yield* chargePartlyRefunded).toBe(200);
+      expect(yield* refundPartOfCharge(AMOUNT - NET)).toBe(200);
       expect((yield* readEscrow).escrow_status).toBe("ready_for_payout");
       expect(yield* release).toMatchObject({ ok: true });
       yield* paidOnce;
     }),
   ));
 
+for (const refunded of [23_000, AMOUNT - NET + 1])
+  test(`a payout is not sent once ${refunded} of ${AMOUNT} cents went back to the buyer`, () =>
+    run(() =>
+      Effect.gen(function* () {
+        yield* seedBounty("completed", "ready_for_payout", PAYMENT);
+
+        expect(yield* refundPartOfCharge(refunded)).toBe(200);
+        expect(yield* release).toMatchObject({
+          ok: false,
+          status: 409,
+          message: expect.stringContaining("Contact support@junkyardindex.com"),
+        });
+        expect(stripe.posts).toEqual([]);
+        expect(stripe.transfers).toEqual([]);
+        expect(yield* readEscrow).toMatchObject({
+          escrow_status: "ready_for_payout",
+          stripe_transfer_id: null,
+        });
+        expect(stripe.alerts).toMatchObject([
+          { data: { action: "payout_blocked_refunded", bountyId: BOUNTY } },
+        ]);
+
+        // The claim is free again, so refunding the rest still closes the bounty.
+        stripe.charge.refunded = AMOUNT;
+        expect(yield* chargeRefunded).toBe(200);
+        expect((yield* readEscrow).escrow_status).toBe("refunded");
+      }),
+    ));
+
 test("a partial refund on a cancelled bounty does not hide the rest still owed", () =>
   run(() =>
     Effect.gen(function* () {
       yield* seedBounty("cancelled", "funded_held", PAYMENT);
 
-      expect(yield* chargePartlyRefunded).toBe(200);
+      expect(yield* refundPartOfCharge(500)).toBe(200);
       expect(yield* retryOwedBountyRefunds).toEqual({ owed: 1, refunded: 1 });
     }),
   ));
