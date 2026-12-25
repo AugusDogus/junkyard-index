@@ -7,6 +7,7 @@ import { OemCursor, OemCursorSchema } from "./oem-cursor";
 import { OEM_ARRIVALS, OEM_MAKES, OEM_ORIGIN } from "./oem-html";
 import { oemControlUrl } from "./oem-parser";
 import { oemFixtureDocument } from "./oem-test-fixtures";
+import { sharedRun } from "./shared-run-test-support";
 
 const location = {
   code: "oem-bluffton",
@@ -45,8 +46,9 @@ const nativeEmpty =
  * arrivals can change between runs. A model badge defaults to its card count;
  * `badges` overrides it, since native badges also count donors that are not
  * on the model page yet. A model without rows renders the native explicit
- * empty result. */
-function yard() {
+ * empty result. `urls` is the request log of the runs this yard already
+ * served. */
+function yard(urls: string[] = []) {
   const rows = new Map(Array.from({ length: 12 }, (_, i) => [i, donors(i)]));
   const badges = new Map<number, number>();
   // Models whose page renders the native empty result while the menu still
@@ -58,7 +60,6 @@ function yard() {
   const count = (i: number, list: Donor[]) => badges.get(i) ?? list.length;
   // Arrivals always list at least one card; this donor is already on M0.
   let arrivals: Donor[] = [donor(0, 1)];
-  const urls: string[] = [];
   const page = (url: string) => {
     const total = [...rows].reduce((n, [i, list]) => n + count(i, list), 0);
     const model = /\/parts\/FORD\/M(\d+)\/$/.exec(url);
@@ -196,9 +197,35 @@ const allVins = (native: ReturnType<typeof yard>, extra: Donor[] = []) =>
     ),
   ].sort();
 
+/** A yard changed by `change`, after its cold run on day 600. The run is made
+ * once for every test that starts with it; the yard and the run are the
+ * caller's own. */
+function coldStart(change: (native: ReturnType<typeof yard>) => void) {
+  const coldRun = sharedRun(async () => {
+    const native = yard();
+    change(native);
+    return { cold: await census(native, 600, null), urls: native.urls };
+  });
+  return async () => {
+    const { cold, urls } = await coldRun();
+    const native = yard(urls);
+    change(native);
+    return { native, cold };
+  };
+}
+const unmodified = coldStart(() => {});
+/** The M5 badge already counts arrival X, but its page lags. */
+const laggingArrival = coldStart((native) => {
+  native.badges.set(5, 41);
+  native.setArrivals([donor(5, 41)]);
+});
+/** Badges overstate cards as they do natively (480 cards under 528). */
+const overstated = coldStart((native) => {
+  for (const model of MODELS) native.badges.set(model, 44);
+});
+
 test("OEM cold start reads every model and publishes its census", async () => {
-  const native = yard();
-  const cold = await census(native, 600, null);
+  const { native, cold } = await unmodified();
   expect(cold.models).toEqual(Array.from({ length: 12 }, (_, i) => i));
   // Arrivals, makes, one menu, 12 models and the closing make directory.
   expect(cold.requests).toBe(16);
@@ -215,8 +242,7 @@ test("OEM cold start reads every model and publishes its census", async () => {
 });
 
 test("OEM unreadable or incompatible previous checkpoints start a warned cold census", async () => {
-  const native = yard();
-  const cold = await census(native, 600, null);
+  const { native, cold } = await unmodified();
   const junk = await census(native, 601, { source: "oem", junk: true });
   expect(junk.models).toHaveLength(12);
   expect(junk.warnings[0]).toBe(
@@ -260,8 +286,7 @@ test("OEM unreadable or incompatible previous checkpoints start a warned cold ce
 }, 30_000);
 
 test("OEM reads every model page daily after an accepted census and labels count changes", async () => {
-  const native = yard();
-  const cold = await census(native, 600, null);
+  const { native, cold } = await unmodified();
   // The next day's incremental run still reads every model page, so its
   // request accounting matches a full read.
   const next = await census(native, 601, cold.wire);
@@ -295,9 +320,8 @@ test("OEM reads a page whose donor was replaced under an unchanged badge", async
   // One donor is crushed and another placed under the same model: the badge
   // and every menu count stay the same. Badge-only reuse would have carried
   // the old page; the daily read publishes the new donor and drops the old.
-  const native = yard();
+  const { native, cold } = await unmodified();
   const m = 5;
-  const cold = await census(native, 600, null);
   const crushed = donor(m, 40);
   const placed = donor(m, 41);
   expect(cold.vins).toContain(crushed.vin);
@@ -324,8 +348,7 @@ test("OEM reads a page whose donor was replaced under an unchanged badge", async
 }, 30_000);
 
 test("OEM arrivals publish lagging donors without triggering model reads", async () => {
-  const native = yard();
-  const cold = await census(native, 600, null);
+  const { native, cold } = await unmodified();
   const lagging = 5;
   // The arrival is not on its model page yet (model pages lag arrivals).
   const arrival = donor(lagging, 41);
@@ -339,14 +362,11 @@ test("OEM arrivals publish lagging donors without triggering model reads", async
 });
 
 test("OEM labels a trigger once when a departing arrival is missing from its last accepted page", async () => {
-  const native = yard();
+  const { native, cold } = await laggingArrival();
   const m = 5;
   // Day 600: the M badge already counts arrival X, but its page lags. A cold
   // run confirms no short page.
   const x = donor(m, 41);
-  native.badges.set(m, 41);
-  native.setArrivals([x]);
-  const cold = await census(native, 600, null);
   expect(cold.vins).toEqual(allVins(native, [x]));
   if (cold.terminal.state.phase !== "complete" || !cold.terminal.state.census)
     throw new Error("Expected a terminal census");
@@ -410,12 +430,8 @@ test("OEM labels a trigger once when a departing arrival is missing from its las
 }, 30_000);
 
 test("OEM departing arrivals trigger one read even while the page still lags", async () => {
-  const native = yard();
+  const { native, cold } = await laggingArrival();
   const m = 5;
-  const x = donor(m, 41);
-  native.badges.set(m, 41);
-  native.setArrivals([x]);
-  const cold = await census(native, 600, null);
   // X leaves arrivals before reaching its page: one trigger, then none.
   native.setArrivals([donor(0, 1)]);
   const departed = await census(native, 601, cold.wire);
@@ -435,8 +451,7 @@ test("OEM departing arrivals trigger one read even while the page still lags", a
 }, 30_000);
 
 test("OEM reads every model after missed runs and on every following day", async () => {
-  const native = yard();
-  const cold = await census(native, 600, null);
+  const { native, cold } = await unmodified();
   // Skip days 601 and 602 entirely: the gap makes day 603 read every model.
   const gap = await census(native, 603, cold.wire);
   expect(gap.models).toEqual(MODELS);
@@ -465,8 +480,7 @@ test("OEM reads every model after missed runs and on every following day", async
 test("OEM rejects a checkpoint that counts a model page as free", async () => {
   // Every model page is a native read, so a paused incremental checkpoint
   // counts one request per page it holds.
-  const native = yard();
-  const cold = await census(native, 600, null);
+  const { native, cold } = await unmodified();
   const day = 601;
   // Arrivals, makes, the menu and the first two model pages fill the budget.
   const paused = await Effect.runPromise(
@@ -645,9 +659,7 @@ test("OEM fails an incremental run whose page lists one card while its badge hol
   // badge floor, so only the replay floor (441 of the last accepted 480 cards)
   // catches it. The real November 15 census loses 9.7% to 18.2% of its cards
   // when a sixth of its model pages is cut this way.
-  const native = yard();
-  for (const model of MODELS) native.badges.set(model, 44);
-  const cold = await census(native, 600, null);
+  const { native, cold } = await overstated();
   expect(cold.vins).toEqual(allVins(native));
   const day = 601;
   native.cut.add(9);
@@ -672,9 +684,8 @@ test("OEM fails a steady-state daily run whose page lists one card", async () =>
   // then one model page (M5) cut to a single card: 441 of 528 badges clears
   // the 82% badge floor, so the replay floor against the previous day's
   // accepted census must reject the run before anything is published.
-  const native = yard();
-  for (const model of MODELS) native.badges.set(model, 44);
-  let previous = (await census(native, 600, null)).wire;
+  const { native, cold } = await overstated();
+  let previous = cold.wire;
   for (let day = 601; day <= 610; day++) {
     const run = await census(native, day, previous);
     // Every page lists 40 of its 44 badge. The first incremental run reads

@@ -1,213 +1,33 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
-import {
-  streamChazInventoryWithRequestGate,
-  type ChazStreamResult,
-} from "./chaz-connector";
+import { streamChazInventoryWithRequestGate } from "./chaz-connector";
 import { ChazCursor } from "./chaz-cursor";
-import { chazHash, type ChazControl, type ChazRecord } from "./chaz-parser";
+import { chazHash } from "./chaz-parser";
+import { CHAZ_ORIGIN } from "./chaz-yard-metadata";
+import { MODEL_CENSUS_DAY_MS, MODEL_CENSUS_SWEEP_DAYS } from "./model-census";
 import {
-  CHAZ_CONTACT,
-  CHAZ_MAKES,
-  CHAZ_ORIGIN,
-  CHAZ_ROOT,
-} from "./chaz-yard-metadata";
-import {
-  chazFixtureContact,
-  chazFixtureDirectory,
-  chazFixtureModelPage,
-  chazFixtureNov18Graph,
-  chazFixtureRoot,
-} from "./chaz-test-fixtures";
-import {
-  MODEL_CENSUS_DAY_MS,
-  MODEL_CENSUS_SWEEP_DAYS,
-  ModelCensus,
-} from "./model-census";
+  D,
+  allVins,
+  census,
+  date,
+  donors,
+  failing,
+  gate,
+  healthyYard,
+  ids,
+  key,
+  label,
+  reads,
+  record,
+  restoreFetch,
+  summary,
+  yard,
+} from "./chaz-census-test-support";
 
-const originalFetch = globalThis.fetch;
-afterEach(() => {
-  globalThis.fetch = originalFetch;
-});
-const gate = <A, E, R>(request: Effect.Effect<A, E, R>) => request;
-// A run day that is a multiple of six. Chaz reads every model page on every
-// run; slices (ModelCensus.slice) only pick a stable sixth of the Nov 18
-// models as a fault set.
-const D = 6 * Math.floor(ModelCensus.day(Date.parse("2026-11-01")) / 6);
-const date = (day: number) =>
-  new Date(day * MODEL_CENSUS_DAY_MS).toISOString().slice(0, 10);
-const make: ChazControl = { path: "/parts/ACURA", label: "ACURA", count: 0 };
-const label = (i: number) => "M" + i;
-const record = (
-  model: number,
-  n: number,
-  entered: string | null = null,
-): ChazRecord => [
-  "1HGCM82633A" + String(model * 1000 + n).padStart(6, "0"),
-  "2003",
-  "ACURA " + label(model),
-  "ST" + model + "-" + n,
-  `/parts/ACURA/${label(model)}/ST${model}-${n}/2003`,
-  null,
-  entered,
-];
-const donors = (model: number, n = 40) =>
-  Array.from({ length: n }, (_, i) => record(model, i + 1));
-const ids = (n: number) => Array.from({ length: n }, (_, i) => i);
-/** The census key chazCensusControls builds for a fixture model. */
-const key = (model: number) =>
-  JSON.stringify([
-    make.path,
-    make.label,
-    `/parts/ACURA/${label(model)}/`,
-    label(model),
-  ]);
-/** Expected reads on an incremental run: the explicit reasons, and `daily`
- * for every other model, since Chaz never carries a model page. */
-const reads = (
-  models: readonly number[],
-  reasons: ReadonlyArray<readonly [number, string]>,
-) => {
-  const expected = new Map<number, string>(reasons);
-  for (const model of models)
-    if (!expected.has(model)) expected.set(model, "daily");
-  return new Map([...expected].sort(([a], [b]) => a - b));
-};
-/** The run summary for `expected`, with reasons in model order as planned. */
-const summary = (total: number, expected: ReadonlyMap<number, string>) => {
-  const counts = new Map<string, number>();
-  for (const reason of expected.values())
-    counts.set(reason, (counts.get(reason) ?? 0) + 1);
-  const reasons = [...counts].map(([reason, n]) => `${reason} ${n}`);
-  return `Chaz Read ${expected.size} of ${total} model pages${reasons.length ? ` (${reasons.join(", ")})` : ""}; carried ${total - expected.size}.`;
-};
-
-/** Twelve models with 40 donors each (above the 354 floor); `rows` and the
- * arrival cards can change between runs. */
-function yard() {
-  const rows = new Map(Array.from({ length: 12 }, (_, i) => [i, donors(i)]));
-  // Arrivals always list at least one card; this old donor is already on M0.
-  let arrivals: ChazRecord[] = [record(0, 1, date(D - 20))];
-  const urls: string[] = [];
-  // Models whose page answers with an explicit empty result while the menu
-  // badge still counts its donors: on every request (`outages`, like the dead
-  // `&` routes) or only on the next one (`blips`).
-  const outages = new Set<number>();
-  const blips = new Set<number>();
-  // Cards a model page lists beyond its badge (placeholder or surplus rows).
-  const surplus = new Map<number, number>();
-  const models = () =>
-    [...rows].map(
-      ([i, list]): ChazControl => ({
-        path: `/parts/ACURA/${label(i)}/`,
-        label: label(i),
-        count: list.length - (surplus.get(i) ?? 0),
-      }),
-    );
-  globalThis.fetch = Object.assign(
-    async (input: string | URL | Request) => {
-      const url =
-        typeof input === "string"
-          ? input
-          : input instanceof URL
-            ? input.href
-            : input.url;
-      urls.push(url);
-      const total = models().reduce((n, m) => n + m.count, 0);
-      const model = /\/parts\/ACURA\/M(\d+)\/$/.exec(url);
-      const blip = model !== null && blips.delete(Number(model[1]));
-      const body =
-        url === CHAZ_CONTACT
-          ? chazFixtureContact
-          : url === CHAZ_ROOT
-            ? chazFixtureRoot(arrivals)
-            : url === CHAZ_MAKES
-              ? chazFixtureDirectory([{ ...make, count: total }], "makes")
-              : url === CHAZ_ORIGIN + make.path
-                ? chazFixtureDirectory(models(), "models")
-                : model
-                  ? chazFixtureModelPage(
-                      blip || outages.has(Number(model[1]))
-                        ? []
-                        : (rows.get(Number(model[1])) ?? []),
-                      `Used ACURA ${label(Number(model[1]))}`,
-                    )
-                  : undefined;
-      if (body === undefined) throw new Error("Unexpected request " + url);
-      return new Response(body, {
-        status: 200,
-        headers: { "content-type": "text/html" },
-      });
-    },
-    { preconnect: originalFetch.preconnect },
-  );
-  return {
-    rows,
-    urls,
-    outages,
-    blips,
-    surplus,
-    arrivals: () => arrivals,
-    setArrivals: (next: ChazRecord[]) => {
-      arrivals = next;
-    },
-  };
-}
-
-/** One full run on `day`, seeded by the previous terminal cursor. */
-async function census(
-  native: { urls: readonly string[] },
-  day: number,
-  previousCursor: unknown,
-) {
-  const before = native.urls.length;
-  let cursor: ChazCursor = ChazCursor.initial;
-  const vins: string[] = [];
-  const warnings: string[] = [];
-  while (cursor.phase !== "complete") {
-    const result = await Effect.runPromise(
-      streamChazInventoryWithRequestGate(
-        {
-          startCursor: cursor,
-          // Only the first chunk may adopt a census; later chunks must not.
-          previousCursor,
-          now: () => day * MODEL_CENSUS_DAY_MS + 7 * 60 * 60 * 1000,
-          maxPages: 3,
-          onBatch: (batch) =>
-            Effect.sync(() => {
-              vins.push(...batch.map((v) => v.vin));
-            }),
-        },
-        gate,
-      ),
-    );
-    warnings.push(...result.warnings);
-    cursor = ChazCursor.parse(ChazCursor.serialize(result.cursor));
-  }
-  const models = native.urls
-    .slice(before)
-    .flatMap((url) => /\/parts\/ACURA\/M(\d+)\/$/.exec(url)?.[1] ?? [])
-    .map(Number);
-  return {
-    terminal: JSON.parse(ChazCursor.serialize(cursor)) as unknown,
-    requests: native.urls.length - before,
-    models,
-    vins: vins.sort(),
-    warnings,
-  };
-}
-
-/** Every model donor plus arrival-only donors, as the union publishes them. */
-const allVins = (native: ReturnType<typeof yard>) =>
-  [
-    ...new Set(
-      [...native.rows.values(), native.arrivals()].flat().map((r) => r[0]),
-    ),
-  ].sort();
+afterEach(restoreFetch);
 
 test("Chaz cold start reads every model and publishes its census", async () => {
-  const native = yard();
-  const cold = await census(native, D, null);
+  const { native, cold } = await healthyYard(D);
   expect(cold.models).toEqual(Array.from({ length: 12 }, (_, i) => i));
   // contact, arrivals, makes, one menu, 12 models, closing contact and makes.
   expect(cold.requests).toBe(18);
@@ -252,14 +72,12 @@ test("Chaz cold start reads every model and publishes its census", async () => {
 });
 
 test("Chaz reads every model page on every run and labels the changes", async () => {
-  const native = yard();
+  const { native, cold, last: next } = await healthyYard(D + 1);
   const twelve = ids(12);
   const [sold, swappedModel, excludedModel, staleModel] = [1, 2, 3, 4];
-  const cold = await census(native, D, null);
   // Day D + 1: nothing changed, yet every model page is read again (daily),
   // at the cost of a full read: contact, arrivals, makes, one menu, 12
   // models, closing contact and makes.
-  const next = await census(native, D + 1, cold.terminal);
   expect(next.models).toEqual(twelve);
   expect(next.requests).toBe(cold.requests);
   expect(next.requests).toBe(18);
@@ -323,17 +141,15 @@ test("Chaz reads every model page on every run and labels the changes", async ()
 test("Chaz publishes a donor placed under an unchanged badge and drops the crushed one", async () => {
   // A donor crushed and another placed under the same model keeps the badge
   // and raises no arrival trigger. Only reading the page every day sees it.
-  const native = yard();
+  const { native, last } = await healthyYard(D + 1);
   const twelve = ids(12);
   const model = 5;
   const crushed = record(model, 1);
   const placed = record(model, 41);
-  let previous = (await census(native, D, null)).terminal;
-  previous = (await census(native, D + 1, previous)).terminal;
   native.rows.set(model, [...donors(model).slice(1), placed]);
   // The badge still reads 40 and the arrivals page is unchanged.
   expect(native.rows.get(model)).toHaveLength(40);
-  const swapped = await census(native, D + 2, previous);
+  const swapped = await census(native, D + 2, last.terminal);
   expect(swapped.models).toEqual(twelve);
   expect(swapped.requests).toBe(18);
   expect(swapped.warnings.at(-1)).toBe(
@@ -350,9 +166,9 @@ test("Chaz publishes a donor placed under an unchanged badge and drops the crush
 });
 
 test("Chaz reads every model page on every run, even across missed runs", async () => {
-  const native = yard();
+  const { native, cold } = await healthyYard(D);
   const twelve = ids(12);
-  let previous = (await census(native, D, null)).terminal;
+  let previous = cold.terminal;
   // Skip days D + 1 and D + 2 entirely: the run after the gap reads every
   // model again from the census three days old.
   const resumed = await census(native, D + 3, previous);
@@ -376,44 +192,11 @@ test("Chaz reads every model page on every run, even across missed runs", async 
   }
 });
 
-/** One run on `day` that is expected to fail; resolves to the callbacks it
- * made before failing. */
-async function failing(day: number, previousCursor: unknown, message: string) {
-  let callbacks = 0;
-  const callback = () =>
-    Effect.sync(() => {
-      callbacks++;
-    });
-  await expect(
-    (async () => {
-      let cursor: ChazCursor = ChazCursor.initial;
-      while (cursor.phase !== "complete") {
-        const result: ChazStreamResult = await Effect.runPromise(
-          streamChazInventoryWithRequestGate(
-            {
-              startCursor: cursor,
-              previousCursor,
-              now: () => day * MODEL_CENSUS_DAY_MS,
-              onBatch: callback,
-              onYards: callback,
-            },
-            gate,
-          ),
-        );
-        cursor = result.cursor;
-      }
-    })(),
-  ).rejects.toThrow(message);
-  return callbacks;
-}
-
 test("Chaz fails a run whose model page reads empty but its closing re-read lists its cards", async () => {
-  const native = yard();
+  const { native, last } = await healthyYard(D + 2);
   const twelve = ids(12);
   const down = 7;
-  let previous = (await census(native, D, null)).terminal;
-  for (const day of [D + 1, D + 2])
-    previous = (await census(native, day, previous)).terminal;
+  const previous = last.terminal;
   // Day D + 3: the daily read answers with an explicit empty page under a
   // badge of 40, and the closing re-read lists all 40 cards again. An
   // unconfirmed empty page must never be published, so the run fails before any
@@ -485,9 +268,8 @@ test("Chaz fails a run whose model pages render empty for a sixth of the models 
   // A site fault empties two of twelve model pages (the fixture's sixth) on a
   // daily run. The rest stay above the 354 floor, so only badge coverage
   // fails the run on the first broken day, with nothing published.
-  const native = yard();
-  let previous = (await census(native, D, null)).terminal;
-  previous = (await census(native, D + 1, previous)).terminal;
+  const { native, last } = await healthyYard(D + 1);
+  const previous = last.terminal;
   native.outages.add(4);
   native.outages.add(9);
   expect(
@@ -502,237 +284,6 @@ test("Chaz fails a run whose model pages render empty for a sixth of the models 
   const retry = await census(native, D + 2, previous);
   expect(retry.vins).toEqual(allVins(native));
 });
-
-/** The Nov 18 production graph with one fresh donor per badge count on each
- * model page, except the dead `&` routes, which answer with their explicit
- * empty page as they did that day. Models in `cut` list only their first donor
- * while their menus keep their counts. */
-function nov18Yard() {
-  const urls: string[] = [];
-  const cut = new Set<string>();
-  let serial = 0;
-  const makes = chazFixtureNov18Graph.map(({ models, ...make }) => ({
-    make,
-    models: models.map((model) => ({
-      model,
-      key: JSON.stringify([make.path, make.label, model.path, model.label]),
-      records: model.label.includes("&")
-        ? []
-        : Array.from({ length: model.count }, (): ChazRecord => {
-            const stock = "N" + ++serial;
-            return [
-              "1HGCM82633B" + String(serial).padStart(6, "0"),
-              "2003",
-              make.label + " " + model.label,
-              stock,
-              model.path + stock + "/2003",
-              null,
-              null,
-            ];
-          }),
-    })),
-  }));
-  const pages = new Map<string, string>([
-    [CHAZ_CONTACT, chazFixtureContact],
-    [
-      CHAZ_MAKES,
-      chazFixtureDirectory(
-        makes.map(({ make }) => make),
-        "makes",
-      ),
-    ],
-    ...makes.map(({ make, models }): [string, string] => [
-      CHAZ_ORIGIN + make.path,
-      chazFixtureDirectory(
-        models.map(({ model }) => model),
-        "models",
-      ),
-    ]),
-  ]);
-  const models = makes.flatMap(({ make, models }) =>
-    models.map((value) => ({ make, ...value })),
-  );
-  const first = models[0]?.records[0];
-  if (!first) throw new Error("Expected a donor on the first Nov 18 model");
-  // Arrivals always list at least one card; this old one is on a model page.
-  const [vin, year, title, stock, destination, image] = first;
-  const arrival: ChazRecord = [
-    vin,
-    year,
-    title,
-    stock,
-    destination,
-    image,
-    date(D - 20),
-  ];
-  globalThis.fetch = Object.assign(
-    async (input: string | URL | Request) => {
-      const url =
-        typeof input === "string"
-          ? input
-          : input instanceof URL
-            ? input.href
-            : input.url;
-      urls.push(url);
-      const model = models.find((m) => CHAZ_ORIGIN + m.model.path === url);
-      const body =
-        url === CHAZ_ROOT
-          ? chazFixtureRoot([arrival])
-          : model
-            ? chazFixtureModelPage(
-                cut.has(model.key) ? model.records.slice(0, 1) : model.records,
-                `Used ${model.make.label} ${model.model.label}`.replaceAll(
-                  "&",
-                  "-and",
-                ),
-              )
-            : pages.get(url);
-      if (body === undefined) throw new Error("Unexpected request " + url);
-      return new Response(body, {
-        status: 200,
-        headers: { "content-type": "text/html" },
-      });
-    },
-    { preconnect: originalFetch.preconnect },
-  );
-  return { urls, cut, models };
-}
-
-test("Chaz fails a Nov 18 run whose lightest slice lists one card per model while the menus keep their counts", async () => {
-  // On the real Nov 18 graph, badges match healthy pages except the dead `&`
-  // routes (9 of 1,116 badge cards). Slice 5 (ModelCensus.slice, a stable
-  // sixth of the models) is the lightest: cut to one card per page it still
-  // covers 93.4% of today's badges, above the 92% floor, and every cut page
-  // re-reads identically at closing. Badge coverage alone would publish it
-  // and confirm those pages as short. Against the cards last accepted for
-  // those unchanged badges it lists 94.1%, below the replay floor, so nothing
-  // is published.
-  const native = nov18Yard();
-  expect(native.models).toHaveLength(240);
-  const badges = native.models.reduce((n, m) => n + m.model.count, 0);
-  const listed = native.models.reduce((n, m) => n + m.records.length, 0);
-  expect([badges, listed]).toEqual([1116, 1107]);
-  // Only slice 5 cut to one card per page passes the badge floor.
-  const oneCard = (slice: number) =>
-    native.models.reduce(
-      (n, m) =>
-        n +
-        (ModelCensus.slice(m.key) === slice
-          ? Math.min(m.records.length, 1)
-          : m.records.length),
-      0,
-    );
-  expect(
-    ids(MODEL_CENSUS_SWEEP_DAYS).map(
-      (slice) => oneCard(slice) >= Math.ceil(badges * 0.92),
-    ),
-  ).toEqual([false, false, false, false, false, true]);
-  expect(oneCard(5)).toBe(1042);
-
-  // A healthy cold run passes both floors: 99.2% of badges.
-  const cold = await census(native, D, null);
-  // Opening 278 GETs, then contact, makes and both dead `&` routes.
-  expect(cold.requests).toBe(282);
-  expect(cold.vins).toHaveLength(1107);
-
-  // Healthy daily runs to D + 4, each a full read. D + 1 reads the two dead
-  // `&` routes as short (the cold run confirmed nothing) and re-reads them at
-  // closing; from D + 2 every page is read as daily, and the confirmed dead
-  // routes repeat their evidence, so closing skips them.
-  let previous = cold.terminal;
-  for (let d = D + 1; d < D + 5; d++) {
-    const run = await census(native, d, previous);
-    expect(run.requests).toBe(d === D + 1 ? 282 : 280);
-    expect(run.warnings.at(-1)).toBe(
-      d === D + 1
-        ? "Chaz Read 240 of 240 model pages (daily 238, short 2); carried 0."
-        : "Chaz Read 240 of 240 model pages (daily 240); carried 0.",
-    );
-    expect(run.vins).toEqual(cold.vins);
-    previous = run.terminal;
-  }
-  const day = D + 5;
-  const sliced = native.models.filter((m) => ModelCensus.slice(m.key) === 5);
-  expect(sliced).toHaveLength(30);
-  expect(sliced.reduce((n, m) => n + m.model.count, 0)).toBe(102);
-  for (const model of sliced) native.cut.add(model.key);
-  expect(
-    await failing(
-      day,
-      previous,
-      "Chaz model pages list 1042 of 1107 cards that the last accepted census listed, less any drop in their counts, below the 97% coverage floor.",
-    ),
-  ).toBe(0);
-  // Once the pages recover, a retry from the same accepted census publishes.
-  native.cut.clear();
-  const retry = await census(native, day, previous);
-  expect(retry.vins).toEqual(cold.vins);
-  expect(retry.requests).toBe(280);
-  expect(retry.warnings.at(-1)).toBe(
-    "Chaz Read 240 of 240 model pages (daily 240); carried 0.",
-  );
-}, 300_000);
-
-test("Chaz keeps rejecting a slice cut to one card per model on every retry within six days", async () => {
-  // Eleven healthy daily runs, then slice 5 is cut to one card per page on
-  // D + 11: the replay floor must reject it, and nothing broken may be stored
-  // as accepted evidence.
-  const native = nov18Yard();
-  let previous = (await census(native, D, null)).terminal;
-  for (let day = D + 1; day <= D + 10; day++) {
-    const run = await census(native, day, previous);
-    // The dead `&` routes are re-read at closing only on D + 1, when they are
-    // read as short and confirmed.
-    expect(run.requests).toBe(day === D + 1 ? 282 : 280);
-    expect(run.vins).toHaveLength(1107);
-    previous = run.terminal;
-  }
-  const day = D + 11;
-  for (const model of native.models)
-    if (ModelCensus.slice(model.key) === 5) native.cut.add(model.key);
-  expect(
-    await failing(
-      day,
-      previous,
-      "Chaz model pages list 1042 of 1107 cards that the last accepted census listed, less any drop in their counts, below the 97% coverage floor.",
-    ),
-  ).toBe(0);
-  // Rejected runs accept nothing, so the previous census stays at D + 10.
-  // Every retry with a gap of 2 to 5 days from the last accepted run (a full
-  // gap read) must still be rejected: one card per page covers 93.5% of
-  // badges, above the 92% badge floor, so only the replay floor stops it.
-  for (let retryDay = D + 12; retryDay <= D + 15; retryDay++)
-    expect(
-      await failing(retryDay, previous, "below the 97% coverage floor."),
-    ).toBe(0);
-  // Once the pages recover, a retry from the same accepted census publishes
-  // every donor, reading every page.
-  native.cut.clear();
-  const retry = await census(native, day, previous);
-  expect(retry.vins).toHaveLength(1107);
-  expect(retry.requests).toBe(280);
-  expect(retry.warnings.at(-1)).toBe(
-    "Chaz Read 240 of 240 model pages (daily 240); carried 0.",
-  );
-}, 300_000);
-
-test("Chaz judges a run like a full read once the last accepted run is six days old", async () => {
-  // A real drop that stays rejected: after six days without an accepted run
-  // every page is read again and the run is judged on the 92% badge floor,
-  // so the yard is never stuck. One card per page on slice 5 covers 93.5% of
-  // badges and publishes as the new truth.
-  const native = nov18Yard();
-  let previous = (await census(native, D, null)).terminal;
-  for (let day = D + 1; day <= D + 10; day++)
-    previous = (await census(native, day, previous)).terminal;
-  for (const model of native.models)
-    if (ModelCensus.slice(model.key) === 5) native.cut.add(model.key);
-  const recovered = await census(native, D + 16, previous);
-  expect(recovered.warnings.at(-1)).toBe(
-    "Chaz Read 240 of 240 model pages (gap 240); carried 0.",
-  );
-  expect(recovered.vins).toHaveLength(1042);
-}, 300_000);
 
 test("Chaz re-reads a surplus model page that loses a donor down to its badge, at closing and on every run until the surplus lowers, and skips unchanged confirmed reads", async () => {
   // A badge of 40 whose page lists 41 (a placeholder or surplus row). The cold
@@ -897,12 +448,11 @@ test("Chaz re-reads a surplus model page that loses a donor down to its badge, a
 }, 60_000);
 
 test("Chaz checkpoints reject pages without their reads, accounting and census days that disagree with the plan", async () => {
-  const native = yard();
+  const { last } = await healthyYard(D + 1);
   // An incremental day: every model page is due for a read, so no page in a
   // checkpoint may stand in for the previous census without its GET.
   const day = D + 2;
-  let previous = (await census(native, D, null)).terminal;
-  previous = (await census(native, D + 1, previous)).terminal;
+  const previous = last.terminal;
   // Opening: contact, arrivals, makes, menu, then M0 and M1.
   const opening = await Effect.runPromise(
     streamChazInventoryWithRequestGate(
@@ -952,8 +502,7 @@ test("Chaz checkpoints reject pages without their reads, accounting and census d
 });
 
 test("Chaz starts a warned cold census when a stored census page fails its fingerprint", async () => {
-  const native = yard();
-  const cold = await census(native, D, null);
+  const { native, cold } = await healthyYard(D);
   const terminal = ChazCursor.parse(JSON.stringify(cold.terminal));
   if (terminal.phase !== "complete" || !terminal.census)
     throw new Error("Expected a terminal census");

@@ -95,8 +95,12 @@ const wrapped = (html: string) =>
   pickapartvaDivs(html, "iis-uPull-col-sm-4").map(
     (wrapper) => wrapper.tag + wrapper.body + "</div>",
   );
+const catalogPages = catalog.map((response, index) => ({
+  url: response.url,
+  page: parsePickapartvaPage(response.body, index + 1),
+}));
 const censusCards = catalog.flatMap((response, index) => {
-  const records = parsePickapartvaPage(response.body, index + 1).records;
+  const records = catalogPages[index]?.page.records ?? [];
   const cards = wrapped(response.body);
   if (cards.length !== records.length)
     throw new Error("Saved catalog card wrappers changed");
@@ -222,9 +226,10 @@ afterEach(() => {
 function serve(
   rewrite: (url: string, body: string) => string = (_, body) => body,
   extra = new Map<string, string>(),
+  calls: string[] = [],
 ) {
-  const calls: string[] = [];
   const reads = new Map<string, number>();
+  for (const url of calls) reads.set(url, (reads.get(url) ?? 0) + 1);
   globalThis.fetch = Object.assign(
     async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = input instanceof Request ? input.url : String(input);
@@ -271,8 +276,8 @@ async function crawl(
   calls: string[],
   startCursor?: PickapartvaCursor,
   maxPages = 15,
+  chunks: string[][] = [],
 ) {
-  const chunks: string[][] = [];
   let cursor = startCursor;
   for (let index = 0; index < 10; index++) {
     const before = calls.length;
@@ -288,6 +293,25 @@ async function crawl(
   }
   throw new Error("Expected the crawl to publish within ten chunks");
 }
+/** The first chunk of a crawl of the saved catalog. */
+async function readPlan() {
+  const calls = serve();
+  const result = await run(() => Effect.die("emitted before the searches"));
+  return { calls, cursor: durable(result.cursor) };
+}
+let plan: ReturnType<typeof readPlan> | undefined;
+/** `crawl` of a site whose catalog is the saved one. Its first chunk reads
+ * only the catalog, so it runs once and each crawl continues from its own
+ * copy, with `rewrite` applied to every later request. */
+async function crawlPlanned(
+  onBatch: (batch: PickapartvaCanonicalVehicle[]) => Effect.Effect<void>,
+  rewrite?: (url: string, body: string) => string,
+) {
+  const { calls, cursor } = structuredClone(await (plan ??= readPlan()));
+  const chunks = [[...calls]];
+  serve(rewrite, undefined, calls);
+  return crawl(onBatch, calls, cursor, 15, chunks);
+}
 const pageUrls = (pages: number[]) =>
   pages.map(
     (page) =>
@@ -295,14 +319,11 @@ const pageUrls = (pages: number[]) =>
   );
 
 test("Pick-A-Part VA recovers donors hidden by catalog Set Date ties before accepting the census", async () => {
-  const calls = serve();
   const emitted: PickapartvaCanonicalVehicle[] = [];
-  const { result, chunks } = await crawl(
-    (batch) =>
-      Effect.sync(() => {
-        emitted.push(...batch);
-      }),
-    calls,
+  const { result, chunks } = await crawlPlanned((batch) =>
+    Effect.sync(() => {
+      emitted.push(...batch);
+    }),
   );
   // The census plans one search per repeated date, the searches run in
   // their own chunk, and the next census reads the catalog again.
@@ -437,16 +458,13 @@ test.each<[string, (body: string) => string, string]>([
 ])(
   "Pick-A-Part VA fails closed when a set-date search has %s",
   async (kind, change, message) => {
-    const calls = serve((url, body) =>
-      url === searchUrl("2026-10-16") ? change(body) : body,
-    );
     let callbacks = 0;
-    const rejection: unknown = await crawl(
+    const rejection: unknown = await crawlPlanned(
       () =>
         Effect.sync(() => {
           callbacks++;
         }),
-      calls,
+      (url, body) => (url === searchUrl("2026-10-16") ? change(body) : body),
     ).catch((error: unknown) => error);
     expect(() => {
       throw rejection;
@@ -695,12 +713,32 @@ test("Pick-A-Part VA fails closed when donors repeat but the catalog is not orde
   expect(calls).toEqual(catalog.map((response) => response.url));
 }, 60_000);
 
+const tieRecoveries = (ties: ReturnType<typeof pickapartvaTies>) =>
+  ties.map((tie) =>
+    PickapartvaRecovery.record(
+      PickapartvaRecovery.plan(tie, 1),
+      searchUrl(tie.date),
+      parsePickapartvaSearch(searches.get(searchUrl(tie.date)) ?? "", tie.date),
+    ),
+  );
+let savedTies:
+  | {
+      ties: ReturnType<typeof pickapartvaTies>;
+      recoveries: ReturnType<typeof tieRecoveries>;
+    }
+  | undefined;
+/** A copy of the saved catalog with its ties and their recoveries, which are
+ * found once per file. */
+function recoveredCatalog() {
+  if (!savedTies) {
+    const ties = pickapartvaTies(catalogPages);
+    savedTies = { ties, recoveries: tieRecoveries(ties) };
+  }
+  return structuredClone({ pages: catalogPages, ...savedTies });
+}
+
 test("Pick-A-Part VA snapshots refuse recoveries that do not match the repeated Set Dates", () => {
-  const pages = catalog.map((response, index) => ({
-    url: response.url,
-    page: parsePickapartvaPage(response.body, index + 1),
-  }));
-  const ties = pickapartvaTies(pages);
+  const { pages, ties, recoveries } = recoveredCatalog();
   expect(ties.map((tie) => [tie.date, tie.slots])).toEqual([
     ["2026-11-07", 1],
     ["2026-11-04", 1],
@@ -709,13 +747,6 @@ test("Pick-A-Part VA snapshots refuse recoveries that do not match the repeated 
     ["2026-10-20", 2],
     ["2026-10-16", 8],
   ]);
-  const recoveries = ties.map((tie) =>
-    PickapartvaRecovery.record(
-      PickapartvaRecovery.plan(tie, 1),
-      searchUrl(tie.date),
-      parsePickapartvaSearch(searches.get(searchUrl(tie.date)) ?? "", tie.date),
-    ),
-  );
   expect(buildPickapartvaSnapshot(pages, recoveries).hash).toMatch(
     /^[a-f0-9]{64}$/,
   );
@@ -793,18 +824,7 @@ test("Pick-A-Part VA set-date search destinations are as narrow as catalog pages
 });
 
 test("Pick-A-Part VA accepts a terminal undated PROCESSING tail without polluting tie dates or arrival dates", () => {
-  const basePages = catalog.map((response, index) => ({
-    url: response.url,
-    page: parsePickapartvaPage(response.body, index + 1),
-  }));
-  const baseTies = pickapartvaTies(basePages);
-  const recoveries = baseTies.map((tie) =>
-    PickapartvaRecovery.record(
-      PickapartvaRecovery.plan(tie, 1),
-      searchUrl(tie.date),
-      parsePickapartvaSearch(searches.get(searchUrl(tie.date)) ?? "", tie.date),
-    ),
-  );
+  const { pages: basePages, ties: baseTies, recoveries } = recoveredCatalog();
   const lastEntry = basePages.at(-1);
   if (!lastEntry) throw new Error("Expected terminal page");
 

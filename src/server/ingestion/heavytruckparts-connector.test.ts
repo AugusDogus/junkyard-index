@@ -71,13 +71,19 @@ function site(s: HtpSupplier) {
   sites.set(s.code, built);
   return built;
 }
-function census(s: HtpSupplier) {
-  const total = parseHtpStore(read(s.code + "-store"), s);
-  const pages = htpReadCensus(htpStoreSource(s), (url) => {
+const readPages = (s: HtpSupplier) =>
+  htpReadCensus(htpStoreSource(s), (url) => {
     const raw = site(s).read(url);
     if (raw === null) throw new Error("Unexpected offline URL " + url);
     return raw;
   });
+// Each supplier's saved census is parsed once; every caller gets its own copy.
+const censusPages = new Map<string, ReturnType<typeof readPages>>();
+function census(s: HtpSupplier) {
+  const total = parseHtpStore(read(s.code + "-store"), s);
+  const parsed = censusPages.get(s.code) ?? readPages(s);
+  censusPages.set(s.code, parsed);
+  const pages = structuredClone(parsed);
   expect(parseHtpStore(read(s.code + "-store-closing"), s)).toBe(total);
   return { code: s.code, total, pages, opening: pages, closing: pages };
 }
