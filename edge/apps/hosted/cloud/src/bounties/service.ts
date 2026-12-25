@@ -892,7 +892,7 @@ export const releaseBountyPayout = Effect.fnUntraced(function* (
   );
 });
 
-/** Reopens and reports a bounty whose refund came back. Returns whether a cancelled bounty owes it again. */
+/** Reopens and reports a bounty whose refund came back. Returns whether we hold its payment again. */
 const reportReturnedRefund = Effect.fnUntraced(function* (
   connect: BountyStripeConnect,
   paymentIntentId: string,
@@ -926,7 +926,7 @@ const reportReturnedRefund = Effect.fnUntraced(function* (
     data: { action: "refund_returned", bountyId, status: bounty?.status ?? "deleted" },
   }).pipe(Effect.ignore);
 
-  return bounty?.status === "cancelled";
+  return bounty !== null && bounty.status !== "completed";
 });
 
 export const receiveBountyStripeWebhook = Effect.fnUntraced(function* (

@@ -1187,6 +1187,65 @@ for (const [status, refundedAgain, left] of [
     ));
 }
 
+test("a manual refund that failed but still counts at Stripe leaves the buyer owed", () =>
+  run((clock) =>
+    Effect.gen(function* () {
+      yield* seedBounty("claimed", "funded_held", PAYMENT);
+      stripe.failNext("POST refunds", "refused");
+      expect(yield* cancel).toMatchObject({ ok: true, refund: "pending" });
+      stripe.refund(AMOUNT);
+      stripe.charge.refunded = AMOUNT;
+      expect(yield* chargeRefunded).toBe(200);
+      yield* returnRefund("refund.failed", "failed", true);
+      expect((yield* readEscrow).escrow_status).toBe("funded_held");
+
+      for (const hours of [1, 2]) {
+        yield* clock.setTime(START + hours * HOUR);
+        expect(yield* retryOwedBountyRefunds).toEqual({ owed: 1, refunded: 0 });
+      }
+
+      expect((yield* readEscrow).escrow_status).toBe("funded_held");
+    }),
+  ));
+
+for (const amount of [AMOUNT, 3000]) {
+  test(`cancelling does not claim a refund while a failed manual one of ${amount} still counts at Stripe`, () =>
+    run((clock) =>
+      Effect.gen(function* () {
+        yield* seedBounty("claimed", "funded_held", PAYMENT);
+        stripe.refund(amount);
+        stripe.charge.refunded = amount;
+        yield* returnRefund("refund.failed", "failed", true);
+
+        expect(yield* cancel).toMatchObject({ ok: true, refund: "pending" });
+        yield* clock.setTime(START + HOUR);
+        expect(yield* retryOwedBountyRefunds).toEqual({ owed: 1, refunded: 0 });
+        expect((yield* readEscrow).escrow_status).toBe("funded_held");
+      }),
+    ));
+}
+
+for (const failedFirst of [true, false]) {
+  test(`cancelling refunds the buyer after a manual full refund failed (failure event first: ${failedFirst})`, () =>
+    run(() =>
+      Effect.gen(function* () {
+        yield* seedBounty("claimed", "funded_held", PAYMENT);
+        stripe.refund(AMOUNT);
+        stripe.charge.refunded = AMOUNT;
+
+        if (!failedFirst) expect(yield* chargeRefunded).toBe(200);
+
+        yield* returnRefund("refund.failed", "failed", false);
+
+        if (failedFirst) expect(yield* chargeRefunded).toBe(200);
+
+        expect(yield* cancel).toMatchObject({ ok: true, refund: "refunded" });
+        expect(stripe.posts).toEqual(["refunds"]);
+        expect((yield* readEscrow).escrow_status).toBe("refunded");
+      }),
+    ));
+}
+
 test("a refund a person made that failed before its refunded event still stops the payout", () =>
   run(() =>
     Effect.gen(function* () {

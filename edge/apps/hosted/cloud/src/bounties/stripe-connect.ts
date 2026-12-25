@@ -668,7 +668,7 @@ export const refundEscrowPayment = Effect.fnUntraced(function* (
 
   const hour = Math.floor((yield* Clock.currentTimeMillis) / HOUR_MS);
 
-  return yield* connectStripeRequest(
+  const refundId = yield* connectStripeRequest(
     connect,
     "refunds",
     fields,
@@ -688,6 +688,21 @@ export const refundEscrowPayment = Effect.fnUntraced(function* (
       error.code === "charge_already_refunded" ? Effect.succeed(null) : Effect.fail(error),
     ),
   );
+
+  if (refundId !== null && before.kind === "owed") return refundId;
+
+  // Stripe may still count a refund that failed, so "already refunded", or a refund of what it says is
+  // left, does not prove that the buyer has the whole payment.
+  const after = yield* readPaymentRefund(connect, input.paymentIntentId);
+
+  if (after.kind === "refunded") return refundId;
+
+  return yield* new RefundReturned({
+    message:
+      after.kind === "returned"
+        ? `refund ${after.refundId} came back (${after.reason}); ${after.owedCents} cents still owed`
+        : `Stripe refunded nothing more for ${input.paymentIntentId}, but the buyer is still owed money`,
+  });
 });
 
 const WebhookEnvelope = Schema.Struct({
