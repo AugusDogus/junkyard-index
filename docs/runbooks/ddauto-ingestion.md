@@ -118,33 +118,7 @@ count-and-discard callback. It accepts the shared runner's optional positive
 integer page budget, capped at 32 for the connector. Local qualification must
 not write inventory to production.
 
-## Saved verification
-
-The current source and replay evidence is under
-`.scratchpad/coverage/parallel-az-nm-nv/ddauto/evidence/`:
-
-- `current-rows.json`: current native Firestore query, one consistent read time.
-- `snapshot-links.json` and `published-app.jzon`: public field and status contracts.
-- `native-browser-parity.json`: exact 264-row, 2,376-cell parity proof.
-- `replay-report.json`: complete production connector replay, accounting and
-  shared validation. It emitted 67 unique vehicles, rejected one and excluded
-  196, with zero duplicates and zero live replay requests.
-- `replay-vehicles.json` and `replay-cache-manifest.json`: canonical output and
-  input byte counts/SHA-256 hashes.
-
-The replay reuses the saved metadata body for its closing schema check; the
-schema-drift failure path is verified separately in focused tests. Its durable
-start/complete cursors round-trip through the shared cursor serializer. The
-complete cursor is also replayed to verify idempotence.
-
-The independent browser scope/status proof and official coordinate extraction
-are under `.scratchpad/coverage/parallel-ut-co-ok/refill-20261112/evidence/`:
-`dd-glide-table.json`, `dd-glide-review.json`,
-`optional-policy-dd-review.json` and `optional-policy-dd-native-coordinates.json`.
-Earlier mandatory-optional-field blockers in that lane are historical.
-
 Focused tests cover required identity, legacy serials, optional nulls, physical
 ownership, private or changed app contracts, native counts, read consistency,
 query bounds, active duplicates, rejection denominator, callbacks and HTTP/body
-boundaries. Scoped lint, formatting and typecheck results are recorded in
-`implementation-validation.json` beside the replay evidence.
+boundaries.

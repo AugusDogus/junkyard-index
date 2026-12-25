@@ -4,11 +4,7 @@ See the current [source flags and census floors](provider-coverage-go-live.md).
 
 Source: `nvpap`. North Las Vegas (`1074`) and Henderson (`1075`) remain
 paused only when `ingestion-source-nvpap` serves false. They are separate
-physical yards from published Pick-n-Pull Carson City and Sparks. Neither
-candidate is counted as published.
-
-The user has directed local-only work. Do not push, open or merge a PR, deploy,
-or enable either Nevada yard without new authorization.
+physical yards from published Pick-n-Pull Carson City and Sparks.
 
 ## Enumeration contract
 
@@ -112,76 +108,11 @@ Henderson's official embed contains a malformed place identifier. An address
 lookup returned the matching named business instead. Google labels its postcode
 89015; preserve the official site's 89011 and do not silently rewrite it.
 
-## November 11, 2026 qualification under the original field requirements
+## Qualification
 
-The exhaustive 432-query audit returned 3,324 unique records and VINs, with no
-duplicate yard stocks. No year exceeded 155 records. The union recovered all
-3,299 earlier records, every independently observed missing broad result and
-both fresh broad control samples.
-
-| Yard                  | Raw records | Complete | Rejected | Rejection rate |
-| --------------------- | ----------: | -------: | -------: | -------------: |
-| North Las Vegas, 1074 |       2,130 |    2,046 |       84 |          3.94% |
-| Henderson, 1075       |       1,194 |    1,084 |      110 |          9.21% |
-
-Failures overlap. North Las Vegas includes 67 missing/invalid colors, nine unknown
-models, nine placeholder-photo records and one invalid VIN. Henderson includes
-57 unknown colors, 30 unknown models, 19 placeholder-photo records and seven
-invalid VINs. Henderson is close to the limit; a quality decline must fail the
-source instead of silently omitting that yard.
-
-A fresh overlap check at 10:01 UTC sampled 30 complete records spread across
-each yard's year-ordered catalog. None matched Row52 active inventory or
-AutoRecycler global inventory. Each exact-VIN filter first returned its own
-known live positive control. This sample does not prove catalog-wide
-exclusivity. One published donor photo from each yard also returned HTTP 200
-with `image/jpeg`.
-
-Scratch evidence: `nv-year-audit-report.json`, `nv-field-audit-report.json` and
-`nv-overlap-report.json` under `.scratchpad/coverage/`. The production parser
-also successfully decoded all 430 cached year responses.
-
-The full live connector crawl finished through 27 production-sized checkpoints:
-3,324 raw records, 3,130 complete listings and 194 rejections, with no duplicate
-emissions. North Las Vegas emitted 2,046; Henderson emitted 1,084. All 432 native
-queries completed in 701.3 seconds with 459 total requests, including contact
-page refreshes, no HTTP 429s and no network errors. The cached response replay
-also passed the current shared source-validation policy and durable cursor
-round-trips. The final link-restoration correction is separately covered by the
-native-loader check and unit tests; it does not change enumeration or admission.
-
-## November 12, 2026 optional-field saved replay
-
-The user confirmed that color, display stock, photos, inventory date and yard
-position follow the existing providers' nullable contract. The revised production
-parser and connector replayed all 432 saved native responses through 27 serialized
-checkpoints and saved official contact metadata, with zero live requests. The
-terminal cursor, broad-control recovery, year caps, stock/yard identity and shared
-minimum-count, rejection, duplicate and prior-run drift validation all passed.
-
-| Yard                  | Raw records | Available | Required-field rejects | Rejection rate |
-| --------------------- | ----------: | --------: | ---------------------: | -------------: |
-| North Las Vegas, 1074 |       2,130 |     2,120 |                     10 |          0.47% |
-| Henderson, 1075       |       1,194 |     1,158 |                     36 |          3.02% |
-
-The replay emitted 3,278 unique vehicles, with 46 required-identity rejections,
-zero duplicate emissions and 38 independently valid rejected VINs retained as
-presence evidence. Available listings preserve 123 null colors and 28 null
-photos. All available listings retain genuine source stock, row and set-date.
-These counts describe the saved November 11 inventory and revised admission
-behavior. Both yards remain unpublished. Serving false from a source flag pauses ingestion.
-
-Evidence and full emitted records are in
-`.scratchpad/coverage/parallel-az-nm-nv/evidence/nvpap-optional-replay-report.json`
-and `nvpap-optional-replay-vehicles.json`. The replay manifest verifies the saved
-response hashes before loading them; unexpected or repeated native queries fail
-instead of reaching the network.
+A quality decline must fail the source instead of silently omitting a yard.
 
 ```sh
 bun run soak:sources -- --sources=nvpap --cycles=1
 bun test src/server/ingestion/nvpap-parser.test.ts src/server/ingestion/nvpap-connector.test.ts
 ```
-
-Before enabling, inspect the exact deployment diff,
-obtain rollout authorization and verify live accepted inventory
-and published yard counts. The 50-state ten-yard target remains incomplete.

@@ -98,10 +98,3 @@ and color reference, exercise request budgets one and eight with serialized
 resume, verify final-only callbacks, and cover required contradictions, missing
 metadata, the rejection limit, optional uncertainty, cursor corruption, source
 drift, transport denials and streaming/body completeness.
-
-Source handoff: `.scratchpad/coverage/parallel-me-nh-vt/al-native-discovery01/awap-census01/source-ready-handoff02.json`.
-Independent source and physical review: `.scratchpad/coverage/parallel-mn-ia-ne-sd/awap-independent-review01/report.json`.
-The captured first page was explicitly reused with later captured pages; all
-183 identities reconcile, without a claim that capture was atomic. Application
-replays use saved bodies only and issue no provider HTTP. Shared registration,
-soak integration, enablement and admission remain owned by the parent task.

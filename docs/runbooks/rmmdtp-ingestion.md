@@ -33,11 +33,3 @@ A module-scoped semaphore preserves a 1.6-second completion gap across chunks an
 ## Saved checks
 
 Run `bun test src/server/ingestion/rmmdtp-*.test.ts` for exact native canonical replay, serialized one-request chunks, all-page closing stability, no-emission failures, conflict precedence, optional metadata, historical identity, quality limits, request ownership, cancellation, body limits and spacing. The fixture manifest pins all ten exact saved native response bodies.
-
-Qualification seals:
-
-- UT36: `.scratchpad/coverage/parallel-ut-co-ok/rmm-corinne-qualification36/report.json`, SHA-256 `6d2ae755b2bcad79fd5efecefdf3d9a1f6cb0681e8f293bb26db08c32ed8254d`.
-- MT22: `.scratchpad/coverage/parallel-mt-wy-nd/rmm-corinne-source-review22/report.json`, SHA-256 `98d02b145f905c2064e189b726fcd60ee9495b4e6c8127a38ea6aff60195c3b0`.
-- AL60: `.scratchpad/coverage/parallel-al-ms-la/rmm-corinne-physical271-review60/report.json`, SHA-256 `5282da1fec5ac44df6bd04648601b9e36b8b5458a03048643feac801cba17aad`.
-
-Root owns shared source admission, flags, dispatcher, durable orchestration, registry, validation policy and production reconciliation. Serving false from the source flag pauses ingestion; missing or failed evaluations keep it enabled.

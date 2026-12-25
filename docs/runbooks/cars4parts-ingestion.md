@@ -41,20 +41,6 @@ maximum next response allowance. Strict checksummed cursors are capped at
 No vehicle batches emit before the complete graph passes validation. Durable
 source validation requires an explicit complete cursor.
 
-Saved registered-dispatcher proofs compare all 25 canonical fields of 71 donors
-at emission, staging and persistence. They preserve prior metadata for five
-rejected VINs, retire an absent seed and replace an AutoRecycler mirror while
-keeping its first-seen date. Additional regressions reject an Armington drop
-from five to two even when the total count passes, accept the exact 50% boundary
-and exclude already-missing rows from the baseline.
-
-Evidence is under `.scratchpad/coverage/parallel-al-ms-la/cars4parts-implementation48/`,
-`parallel-il-mo-ks/cars4parts-shared-review10/`,
-`parallel-mn-ia-ne-sd/cars4parts-review35/`,
-`parallel-wa-or-id/cars4parts-saved-protocol25/` and the AK physical reviews54/55.
-Saved closure is not an atomic provider snapshot or proof of remote storage
-capacity. Source admission counts exclude artificial prior-preservation seeds.
-
 The source runs unless its pause flag serves false. Qualification was local only. On request, checkpoint,
 closure or quality failure, preserve previous inventory and inspect the named
 operation. Resume only the last validated cursor under the unchanged contract.

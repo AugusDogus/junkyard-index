@@ -62,12 +62,3 @@ connector replay emits 470 donors and rejects three, a 0.634 percent rejection
 rate. Two source modern VINs have invalid lengths. The third rejection is the
 trashed destination, with VIN `4S4BRCSC5D3215042` retained as presence evidence.
 Both native pre-1981 serials are preserved unchanged.
-
-Replay uses all retained native response bodies, serialized cursor resumes,
-discarded batches and zero network requests. Evidence is in
-`.scratchpad/coverage/parallel-pa-md-wv/evidence/tritown-connector-replay-next.json`.
-The largest serialized checkpoint observed is 38,125 bytes. Focused tests cover
-optional null fields, identity rejection, changed pages/totals, ownership,
-callback failure/resume, serials, truncated responses and invalid checkpoints.
-
-No production database write, Blob write or source enablement was performed.

@@ -150,19 +150,6 @@ The complete frozen oracle contains 2,027 classified stocks:
 Initial seed evidence includes November 11, 2026 captures. The complete stock
 opening/closing graph and original detail qualification were captured November 12. The final 58 details were captured November 13. This is an offline frozen
 reference, with no newly refreshed membership or atomic availability claim.
-The production previous accepted baseline remains unevaluated by this slice.
-
-Independent packets under `.scratchpad/coverage/`:
-
-- `parallel-mt-wy-nd/brandywine-saved-contract-audit20/`: original required-field,
-  stock/yard, manufacturer-lineage and inactive-marker audit.
-- `parallel-mt-wy-nd/brandywine-inactive-requalification21/`: final 58 native
-  details, independent canonical candidates, dispositions, source accounting and
-  AK81 review. `report.json` SHA-256:
-  `e8385a306c604fefaed408fb20cf13425b93952c390c2af5de755ee7c3472fbe`.
-- `parallel-al-ms-la/brandywine-physical271-review59/`: physical binding and alias
-  screen. `report.json` SHA-256:
-  `304b196c95fe0c538ac638d9f86ef6bffd18bd6ce205fac19523f11cfdda3e67`.
 
 Committed gzip fixtures retain each complete native body and document title,
 removing scripts, styles, comments and other head metadata. Original body paths,
