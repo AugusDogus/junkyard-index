@@ -43,8 +43,6 @@ export type SearchIndexDriftResult = {
  * the projector's tick, so it pages instead of rebuilding again.
  */
 export const SearchIndexDrift = {
-  checkpointName: CHECKPOINT_NAME,
-
   /** Whether today's check has not run yet. */
   async due(
     database: SearchProjectorContext["database"],

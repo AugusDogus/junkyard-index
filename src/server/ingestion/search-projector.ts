@@ -34,8 +34,6 @@ import {
   type SearchRebuildWaitReason,
 } from "./search-rebuild-wait";
 
-export type { SearchProjectorContext } from "./search-projection-batch";
-
 /** Changes read per batch; a step runs several batches. */
 const CHANGE_BATCH_SIZE = 5_000;
 // Leave room in a workflow step for the batch that is already running.
