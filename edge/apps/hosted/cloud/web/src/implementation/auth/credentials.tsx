@@ -1,5 +1,6 @@
 import { plans } from "@junkyard-index/marketing/pricing-plans";
 import {
+  holdPendingDiscordSignIn,
   holdPendingDiscordSignup,
   recordBuyerEvent,
 } from "@junkyard-index/marketing/record-buyer-event";
@@ -145,6 +146,16 @@ export function Credentials({ page, destination, ready }: Props) {
               variant: experiments.trial_proof_geo_v1,
             },
           });
+        } else {
+          recordBuyerEvent({
+            event: "sign_in_completed",
+            properties: {
+              method: "email",
+              source: "auth_page",
+              experiment_id: "trial_proof_geo_v1",
+              variant: experiments.trial_proof_geo_v1,
+            },
+          });
         }
 
         window.location.assign(destination.startsWith("/auth/") ? "/search" : destination);
@@ -178,6 +189,10 @@ export function Credentials({ page, destination, ready }: Props) {
         if (signup) {
           holdPendingDiscordSignup({
             hasTrialIntent,
+            source: "auth_page",
+          });
+        } else {
+          holdPendingDiscordSignIn({
             source: "auth_page",
           });
         }

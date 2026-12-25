@@ -180,6 +180,14 @@ export const BuyerEvent = Schema.Union([
     }),
   }),
   Schema.Struct({
+    event: Schema.Literal("sign_in_completed"),
+    properties: Schema.Struct({
+      method: Schema.Literals(["email", "discord"]),
+      source: Schema.Literals(["auth_page", "inline_modal"]),
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
     event: Schema.Literal("subscribe_viewed"),
     properties: Schema.Struct({
       tier: Schema.Literals(["lite", "full"]),
@@ -233,6 +241,26 @@ export const BuyerEvent = Schema.Union([
     properties: Schema.Struct({
       has_yard_prefill: Schema.Boolean,
       is_new_profile: Schema.Boolean,
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
+    event: Schema.Literal("bounty_posted"),
+    properties: Schema.Struct({
+      delivery_preference: Schema.Literals(["ship_to_me", "local_pickup", "either"]),
+      bounty_cents: count,
+      shipping_cents: count,
+      has_preferred_yard: Schema.Boolean,
+      has_reference_vin: Schema.Boolean,
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
+    event: Schema.Literal("bounty_offer_sent"),
+    properties: Schema.Struct({
+      offer_cents: count,
+      shipping_cents: count,
+      is_update: Schema.Boolean,
       ...ExperimentMeta,
     }),
   }),

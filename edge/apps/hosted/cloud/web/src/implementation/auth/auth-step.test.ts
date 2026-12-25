@@ -46,12 +46,21 @@ test("signing up in a pop-up reports signup_completed once, without trial intent
   ]);
 });
 
-test("signing in, or a refused sign-up, reports no sign-up", async () => {
+test("signing in reports sign_in_completed once, and refused auth reports nothing", async () => {
   const events = page(200);
   expect(await signInWithEmail("sign-in", values, false)).toBeNull();
-  expect(events).toEqual([]);
+  expect(events).toEqual([
+    {
+      event: "sign_in_completed",
+      properties: { method: "email", source: "inline_modal" },
+    },
+  ]);
 
-  const refused = page(422);
+  const refusedSignUp = page(422);
   expect(await signInWithEmail("sign-up", values, false)).toBe("No");
-  expect(refused).toEqual([]);
+  expect(refusedSignUp).toEqual([]);
+
+  const refusedSignIn = page(401);
+  expect(await signInWithEmail("sign-in", values, false)).toBe("No");
+  expect(refusedSignIn).toEqual([]);
 });
