@@ -37,9 +37,6 @@ describe("unsubscribe tokens", () => {
   test("rejects malformed non-ASCII tokens without throwing", () => {
     const malformedToken = "é".repeat(64);
 
-    expect(() =>
-      verifyUserUnsubscribeToken("user-1", malformedToken),
-    ).not.toThrow();
     expect(verifyUserUnsubscribeToken("user-1", malformedToken)).toBe(false);
   });
 });
