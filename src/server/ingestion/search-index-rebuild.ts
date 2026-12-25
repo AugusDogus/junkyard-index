@@ -26,14 +26,6 @@ const LOAD_PER_STEP = 10_000;
 /** A generation still loading after this long is discarded and restarted. */
 export const GENERATION_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 /**
- * The default Algolia record cap (free plan: 1M; ALGOLIA_RECORD_LIMIT sets
- * it). A rebuild briefly holds the live index and its new copy at once, so
- * it starts only when every index's records plus a full copy of `vehicle`
- * stay under the cap less its safety margin (RecordCapacity).
- */
-export const SEARCH_RECORD_CAP = RecordCapacity.defaultLimit;
-
-/**
  * One rebuild step's outcome, as part of the projector's step result.
  *
  * - rebuild_prepared: leftovers swept, the temporary index created and
