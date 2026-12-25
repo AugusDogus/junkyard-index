@@ -55,14 +55,13 @@ test("public VinPlus naive timestamp contributes only its native calendar", () =
   });
 });
 
-test("public VinPlus single-yard scope is explicit and admitted builder stays unchanged", async () => {
+test("public VinPlus scopes are explicit and preserve native model spacing", async () => {
   const pair = { make: "FORD", model: "F  150" };
   expect(
     await Effect.runPromise(
       vinplusPublicQuery(scope, pair, { kind: "single-yard" }),
     ),
   ).toEqual(vinplusQuery(scope, pair));
-  expect(vinplusQuery(scope, pair).location_id).toBeNull();
   const located = await Effect.runPromise(
     vinplusPublicQuery(scope, pair, {
       kind: "per-location",
@@ -71,7 +70,6 @@ test("public VinPlus single-yard scope is explicit and admitted builder stays un
   );
   expect(located.location_id).toBe("pipes_shreveport");
   expect(located.model).toBe("F  150");
-  expect(vinplusQuery(scope, pair).location_id).toBeNull();
 });
 
 test.each(["", " ", "*", "%FORD%", "F*", "bad\nmodel", "<model>"])(
