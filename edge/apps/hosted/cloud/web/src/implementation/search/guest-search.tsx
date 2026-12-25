@@ -41,6 +41,9 @@ import {
 import "./search.css";
 
 const sortItems = sorts.map(([value, label]) => ({ value, label }));
+/** Longer than the gap between keys, so a search starts when the visitor stops typing. */
+const TYPING_PAUSE_MS = 400;
+
 const FIRST_SAVE_DISMISSED_KEY = "junkyard-index:dismissed-first-save-prompt";
 
 function searchParameters(params: URLSearchParams) {
@@ -261,7 +264,7 @@ export function GuestSearch({
     timer.current = setTimeout(() => {
       draft.current ??= latestRoute.current.location.href;
       commit(text, false);
-    }, 1200);
+    }, TYPING_PAUSE_MS);
   }
 
   // Hydration has just put the URL's query back in the field.
