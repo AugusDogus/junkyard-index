@@ -2,7 +2,6 @@ import type { Yard } from "~/lib/yard";
 
 export const PICKERS_ORIGIN = "https://pickerstxk.com";
 export const PICKERS_INVENTORY_URL = PICKERS_ORIGIN + "/Home/Inventory";
-export const PICKERS_PRICES_URL = PICKERS_ORIGIN + "/Home/PartPrices";
 export const PICKERS_APP_URL =
   "https://vinplus.texnrewards.com/parts/pickers-texarkana";
 const api = "https://inventory-search-api-581547763015.us-central1.run.app";

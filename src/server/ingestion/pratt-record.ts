@@ -214,7 +214,6 @@ function assess(
   };
 }
 export const PrattRecord = {
-  schema: PrattRecordSchema,
   assess(
     record: PrattRecord,
     context: PrattContext,

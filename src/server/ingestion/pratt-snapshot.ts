@@ -163,10 +163,6 @@ export function prattSnapshot(
     observedVins: [...observedVins].sort(),
     accounting,
     conflicts,
-    quarantinedRecordIndices: [...quarantine].sort(
-      (left, right) => left - right,
-    ),
-    assessments,
   };
 }
 export type PrattSnapshot = ReturnType<typeof prattSnapshot>;
