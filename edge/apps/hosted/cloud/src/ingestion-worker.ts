@@ -31,15 +31,19 @@ import {
 } from "./ingestion/day-store.ts";
 import {
   clearProgressCheckpoint,
+  parseDiagnosticsPath,
   parseHandoffPath,
   readHandoffSnapshot,
   readProgressCheckpoint,
+  readRunDiagnostics,
   readTerminalCursor,
   storeHandoffSnapshot,
   storeProgressCheckpoint,
+  storeRunDiagnostics,
   storeTerminalCursor,
   type HandoffSnapshot,
 } from "./ingestion/handoff-store.ts";
+import type { RunDiagnostics } from "./ingestion/run-diagnostics.ts";
 import { readPausedSources } from "./source-pause.ts";
 import {
   dueSources,
@@ -183,6 +187,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
   ) => Effect.Effect<{ readonly status: number; readonly text: string }>,
   stopContainer: (slotName: string) => Effect.Effect<void>,
   saveHandoff: (snapshot: HandoffSnapshot) => Effect.Effect<void>,
+  saveDiagnostics: (diagnostics: RunDiagnostics) => Effect.Effect<void>,
   loadPreviousCursor: (source: IngestionSource) => Effect.Effect<unknown>,
   progressStore: ProgressCheckpointStore,
   reportProviderStatus: (
@@ -296,6 +301,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
             progressStore,
             resumeDays: RESUME_DAYS[source] ?? 0,
             onPublished: saveHandoff,
+            onDiagnostics: saveDiagnostics,
             onProviderStatus: (state) => reportProviderStatus(source, state),
             onTerminalFailure: (failure: TerminalSourceFailure) =>
               emitOpsWebhook({
@@ -457,6 +463,21 @@ export default DailyIngestion.make(
         }
       });
 
+    const saveDiagnostics = (diagnostics: RunDiagnostics) =>
+      storeRunDiagnostics(handoffBucket, diagnostics).pipe(
+        Effect.asVoid,
+        Effect.tapCause((cause) =>
+          Effect.logWarning("Failed to write ingestion run diagnostics to R2", {
+            source: diagnostics.source,
+            day: diagnostics.day,
+            runId: diagnostics.runId,
+            outcome: diagnostics.outcome,
+            cause: Cause.pretty(cause).slice(0, 500),
+          }),
+        ),
+        Effect.ignore,
+      );
+
     const loadPreviousCursor = (source: IngestionSource) =>
       readTerminalCursor(handoffBucket, source).pipe(
         Effect.map((record) => record?.terminalCursor),
@@ -571,6 +592,7 @@ export default DailyIngestion.make(
           callContainer,
           stopContainer,
           saveHandoff,
+          saveDiagnostics,
           loadPreviousCursor,
           progressStore,
           reportProviderStatus,
@@ -660,6 +682,26 @@ export default DailyIngestion.make(
           });
         }
 
+        if (req.method === "GET" && url.pathname.startsWith("/diagnostics/")) {
+          const parsed = parseDiagnosticsPath(url.pathname);
+
+          if (!parsed) return HttpServerResponse.empty({ status: 404 });
+
+          const body = yield* readRunDiagnostics(
+            handoffBucket,
+            parsed.day,
+            parsed.source,
+            parsed.runId,
+          );
+
+          if (body === null) return HttpServerResponse.empty({ status: 404 });
+
+          return HttpServerResponse.text(body, {
+            contentType: "application/json",
+            headers: { "cache-control": "private, no-store" },
+          });
+        }
+
         if (req.method === "POST" && url.pathname === "/run") {
           const rawBody = yield* req.json;
           const body = yield* Schema.decodeUnknownEffect(RunRequest)(rawBody);
@@ -683,6 +725,7 @@ export default DailyIngestion.make(
             callContainer,
             stopContainer,
             saveHandoff,
+            saveDiagnostics,
             loadPreviousCursor,
             progressStore,
             reportProviderStatus,

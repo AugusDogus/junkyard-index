@@ -17,13 +17,15 @@ const CENSUS_YARD_KEYS = new Set(Object.keys(CensusYard.fields));
 const CENSUS_VEHICLE_KEYS = new Set(Object.keys(CensusVehicle.fields));
 const OBSERVED_VIN_KEYS = new Set(["vin", "locationCode"]);
 const BATCH_CONTINUATION_KEYS = new Set(["id", "offset"]);
+const YARD_ISSUE_KEYS = new Set(["code", "disposition", "reason"]);
 
 type StrictRecord =
   | ChunkResponse
   | typeof CensusYard.Type
   | typeof CensusVehicle.Type
   | ChunkResponse["observedVins"][number]
-  | NonNullable<ChunkResponse["batchContinuation"]>;
+  | NonNullable<ChunkResponse["batchContinuation"]>
+  | NonNullable<ChunkResponse["yardIssues"]>[number];
 
 function hasExcessKeys(value: StrictRecord, allowed: ReadonlySet<string>): boolean {
   for (const key in value) {
@@ -52,6 +54,12 @@ function isStrictChunkResponse(value: unknown): value is ChunkResponse {
 
   for (const row of value.observedVins) {
     if (hasExcessKeys(row, OBSERVED_VIN_KEYS)) return false;
+  }
+
+  if (value.yardIssues !== undefined) {
+    for (const issue of value.yardIssues) {
+      if (hasExcessKeys(issue, YARD_ISSUE_KEYS)) return false;
+    }
   }
 
   return true;

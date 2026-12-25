@@ -2,19 +2,25 @@ import { describe, expect, it } from "bun:test";
 import { RuntimeContext } from "alchemy";
 import { Effect } from "effect";
 import {
+  diagnosticsLatestKey,
+  diagnosticsRunKey,
   handoffKey,
+  parseDiagnosticsPath,
   parseHandoffPath,
   readHandoffSnapshot,
   readProgressCheckpoint,
+  readRunDiagnostics,
   readTerminalCursor,
   storeHandoffSnapshot,
   storeProgressCheckpoint,
+  storeRunDiagnostics,
   storeTerminalCursor,
   terminalCursorKey,
   type HandoffBucket,
   type HandoffSnapshot,
   type ProgressCheckpoint,
 } from "./handoff-store.ts";
+import type { RunDiagnostics } from "./run-diagnostics.ts";
 
 function fakeBucket(): HandoffBucket {
   const objects = new Map<string, string>();
@@ -292,5 +298,96 @@ describe("handoff-store", () => {
     expect(loaded).toEqual(record);
 
     expect(await Effect.runPromise(readTerminalCursor(client, "citymotors"))).toBeNull();
+  });
+
+  it("parses valid /diagnostics/:day/:source[/:runId] paths and rejects malformed ones", () => {
+    expect(parseDiagnosticsPath("/diagnostics/2026-12-24/urgiis")).toEqual({
+      day: "2026-12-24",
+      source: "urgiis",
+    });
+    expect(parseDiagnosticsPath("/diagnostics/2026-12-24/urgiis/cf-urgiis-2026-12-24-1")).toEqual({
+      day: "2026-12-24",
+      source: "urgiis",
+      runId: "cf-urgiis-2026-12-24-1",
+    });
+    expect(parseDiagnosticsPath("/diagnostics/2026-12-24/unknownsource")).toBeNull();
+    expect(parseDiagnosticsPath("/diagnostics/2026-12-24/urgiis/bad/path")).toBeNull();
+  });
+
+  it("stores and reads back run diagnostics under both per-run and latest keys", async () => {
+    const client = fakeBucket();
+
+    const record: RunDiagnostics = {
+      version: 1,
+      source: "urgiis",
+      day: "2026-12-24",
+      runId: "cf-urgiis-2026-12-24-1798132477000",
+      recordedAt: 1798132477000,
+      outcome: "rejected",
+      error: "SourceCensusConflict: URG yard higgins is below half its previous count.",
+      acceptedYards: ["higgins"],
+      preservedYards: ["norbs", "stroud"],
+      yardIssues: [
+        { code: "norbs", disposition: "blocked", reason: "HTTP 403 on model page" },
+        { code: "stroud", disposition: "blocked", reason: "Badge drift exceeded limit" },
+      ],
+      warnings: ["Norbs blocked after 3 attempts"],
+      errors: [],
+    };
+
+    expect(diagnosticsLatestKey("2026-12-24", "urgiis")).toBe(
+      "diagnostics/v1/2026-12-24/urgiis.json",
+    );
+    expect(diagnosticsRunKey("2026-12-24", "urgiis", "cf-urgiis-2026-12-24-1798132477000")).toBe(
+      "diagnostics/v1/2026-12-24/urgiis/cf-urgiis-2026-12-24-1798132477000.json",
+    );
+
+    await Effect.runPromise(storeRunDiagnostics(client, record));
+
+    const latest = await Effect.runPromise(readRunDiagnostics(client, "2026-12-24", "urgiis"));
+
+    if (latest === null) throw new Error("Expected latest diagnostics");
+
+    expect(JSON.parse(latest)).toEqual(record);
+
+    const byRun = await Effect.runPromise(
+      readRunDiagnostics(client, "2026-12-24", "urgiis", record.runId),
+    );
+
+    if (byRun === null) throw new Error("Expected per-run diagnostics");
+
+    expect(JSON.parse(byRun)).toEqual(record);
+
+    expect(await Effect.runPromise(readRunDiagnostics(client, "2026-12-24", "row52"))).toBeNull();
+  });
+
+  it("round-trips progress checkpoints carrying bounded diagnostics", async () => {
+    const client = fakeBucket();
+
+    const checkpoint: ProgressCheckpoint = {
+      version: 1,
+      source: "urgiis",
+      day: "2026-12-24",
+      cursor: null,
+      pagesProcessed: 0,
+      raw: 0,
+      processed: 0,
+      rejected: 0,
+      reportedDuplicates: 0,
+      yards: [],
+      vehicles: [],
+      observed: [],
+      diagnostics: {
+        acceptedYards: ["higgins"],
+        preservedYards: ["norbs", "stroud"],
+        yardIssues: [{ code: "norbs", disposition: "blocked", reason: "HTTP 403 on model page" }],
+        warnings: ["Norbs blocked"],
+        errors: [],
+      },
+    };
+
+    await Effect.runPromise(storeProgressCheckpoint(client, checkpoint));
+    const loaded = await Effect.runPromise(readProgressCheckpoint(client, "2026-12-24", "urgiis"));
+    expect(loaded).toEqual(checkpoint);
   });
 });

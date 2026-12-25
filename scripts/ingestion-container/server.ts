@@ -161,6 +161,95 @@ export function unpackCursor(value: string): string {
     : value;
 }
 
+export interface ChunkYardIssuePayload {
+  readonly code: string;
+  readonly disposition: "blocked" | "preserved";
+  readonly reason: string;
+}
+
+const MAX_YARD_ISSUE_REASON_CHARS = 500;
+const MAX_CHUNK_WARNINGS = 50;
+const MAX_CHUNK_WARNING_CHARS = 500;
+
+function boundDiagnosticString(value: string, maxChars: number): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  return `${trimmed.slice(0, maxChars - 12)} [truncated]`;
+}
+
+/** Extracts per-yard blocked/preserved reasons before cursor gzip-packing or
+ * Vercel Blob checkpointState offloading hides them from the Worker. */
+export function extractChunkYardIssues(
+  cursor: unknown,
+  checkpointState: unknown,
+): ChunkYardIssuePayload[] {
+  const byCode = new Map<string, ChunkYardIssuePayload>();
+
+  const collectFromObject = (value: unknown) => {
+    if (typeof value !== "object" || value === null) return;
+    const record = value as Record<string, unknown>;
+
+    if (Array.isArray(record.completed)) {
+      for (const entry of record.completed) {
+        if (typeof entry !== "object" || entry === null) continue;
+        const item = entry as Record<string, unknown>;
+        if (
+          typeof item.code === "string" &&
+          item.code.trim().length > 0 &&
+          typeof item.blocked === "string" &&
+          item.blocked.trim().length > 0
+        ) {
+          const code = item.code.trim();
+          byCode.set(code, {
+            code,
+            disposition: "blocked",
+            reason: boundDiagnosticString(item.blocked, MAX_YARD_ISSUE_REASON_CHARS),
+          });
+        }
+      }
+    }
+
+    if (Array.isArray(record.preserved)) {
+      for (const entry of record.preserved) {
+        if (typeof entry !== "object" || entry === null) continue;
+        const item = entry as Record<string, unknown>;
+        if (
+          typeof item.code === "string" &&
+          item.code.trim().length > 0 &&
+          typeof item.reason === "string" &&
+          item.reason.trim().length > 0
+        ) {
+          const code = item.code.trim();
+          byCode.set(code, {
+            code,
+            disposition: "preserved",
+            reason: boundDiagnosticString(item.reason, MAX_YARD_ISSUE_REASON_CHARS),
+          });
+        }
+      }
+    }
+  };
+
+  collectFromObject(cursor);
+  collectFromObject(checkpointState);
+
+  return [...byCode.values()];
+}
+
+function boundChunkWarnings(warnings: readonly string[] | undefined): string[] {
+  if (!warnings?.length) return [];
+  const seen = new Set<string>();
+  const bounded: string[] = [];
+  for (const warning of warnings) {
+    const clean = boundDiagnosticString(warning, MAX_CHUNK_WARNING_CHARS);
+    if (clean.length === 0 || seen.has(clean)) continue;
+    seen.add(clean);
+    bounded.push(clean);
+    if (bounded.length >= MAX_CHUNK_WARNINGS) break;
+  }
+  return bounded;
+}
+
 export interface ChunkRequestPayload {
   source: IngestionSource;
   day: string;
@@ -220,6 +309,7 @@ export async function handleChunkRequest(
       : cause instanceof Error
         ? cause.message
         : String(cause);
+    const yardIssues = extractChunkYardIssues(cursor, payload.checkpointState);
     return {
       source,
       status: "paused" as const,
@@ -234,6 +324,7 @@ export async function handleChunkRequest(
       yards: [],
       observedVins: [],
       errors: deferralMessage ? [deferralMessage] : [],
+      ...(yardIssues.length > 0 ? { yardIssues } : {}),
       ...(payload.checkpointState !== undefined
         ? { checkpointState: payload.checkpointState }
         : {}),
@@ -294,6 +385,9 @@ export async function handleChunkRequest(
     : 0;
   const retryAfterMs = Math.max(pausedWaitMs, cursorRetryAfterMs);
 
+  const warnings = boundChunkWarnings(chunk.warnings);
+  const yardIssues = extractChunkYardIssues(nextCursor, chunk.checkpointState);
+
   return {
     source,
     status: chunk.status,
@@ -308,6 +402,8 @@ export async function handleChunkRequest(
     yards: chunk.yards,
     observedVins,
     errors: chunk.errors,
+    ...(warnings.length > 0 ? { warnings } : {}),
+    ...(yardIssues.length > 0 ? { yardIssues } : {}),
     ...(chunk.checkpointState !== undefined && !checkpointStatePersisted
       ? { checkpointState: chunk.checkpointState }
       : {}),

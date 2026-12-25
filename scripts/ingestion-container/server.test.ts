@@ -1034,3 +1034,121 @@ test("the container sends a large URG cursor compressed, and says when the reque
   expect(requestedAt).toBeGreaterThanOrEqual(before);
   expect(requestedAt).toBeLessThan(bodySentAt);
 });
+
+test("extracts per-yard blocked and preserved reasons and forwards warnings before packing cursors or offloading checkpointState", async () => {
+  const packedUrgCursor = {
+    ...getDurableSourceDefinition("urgiis").initialCursor,
+    completed: [
+      { code: "higgins", accepted: 1100 },
+      { code: "norbs", blocked: "Norbs model page failed 3 attempts: HTTP 403" },
+      { code: "stroud", blocked: "Stroud closing badge drift 14 exceeded limit 5" },
+    ],
+    evidence: "x".repeat(2 * 1024 * 1024),
+  };
+
+  const urgHandler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: (async () => ({
+      cursor: packedUrgCursor,
+      status: "paused",
+      pagesProcessed: 4,
+      vehiclesProcessed: 0,
+      uniqueVehicles: 0,
+      duplicateVehicles: 0,
+      rejectedVehicles: 0,
+      errors: [],
+      warnings: ["Norbs blocked on model page", "Norbs blocked on model page"],
+      vehicles: [],
+      yards: [],
+      observedVins: [],
+    })) as never,
+  });
+
+  const urgRes = await urgHandler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: { authorization: "Bearer test-secret" },
+      body: JSON.stringify({ source: "urgiis", day: "2026-12-24", runId: "urg-1" }),
+    }),
+  );
+  expect(urgRes.status).toBe(200);
+  const urgBody = (await urgRes.json()) as {
+    cursor: unknown;
+    warnings?: string[];
+    yardIssues?: Array<{ code: string; disposition: string; reason: string }>;
+  };
+  expect(typeof urgBody.cursor === "string" && urgBody.cursor.startsWith("gzip:")).toBe(true);
+  expect(urgBody.warnings).toEqual(["Norbs blocked on model page"]);
+  expect(urgBody.yardIssues).toEqual([
+    {
+      code: "norbs",
+      disposition: "blocked",
+      reason: "Norbs model page failed 3 attempts: HTTP 403",
+    },
+    {
+      code: "stroud",
+      disposition: "blocked",
+      reason: "Stroud closing badge drift 14 exceeded limit 5",
+    },
+  ]);
+
+  const hollanderStore = IngestionSnapshotStore.memory();
+  const hollanderHandler = createIngestionContainerHandler({
+    secret: "test-secret",
+    snapshotStore: hollanderStore,
+    fetcher: (async () => ({
+      cursor: {
+        ...getDurableSourceDefinition("hollanderstores").initialCursor,
+        phase: "complete",
+        requests: 10,
+        checksum: "deadbeef",
+        preserved: ["standard"],
+        statePath: null,
+      },
+      checkpointState: {
+        preserved: [
+          { code: "standard", reason: "Closing census drifted beyond tolerance" },
+        ],
+      },
+      status: "complete",
+      pagesProcessed: 1,
+      vehiclesProcessed: 10,
+      uniqueVehicles: 10,
+      duplicateVehicles: 0,
+      rejectedVehicles: 0,
+      errors: [],
+      warnings: ["Preserved standard yard"],
+      vehicles: [],
+      yards: [],
+      observedVins: [],
+    })) as never,
+  });
+
+  const hollanderRes = await hollanderHandler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: { authorization: "Bearer test-secret" },
+      body: JSON.stringify({
+        source: "hollanderstores",
+        day: "2026-12-24",
+        runId: "hollander-1",
+      }),
+    }),
+  );
+  expect(hollanderRes.status).toBe(200);
+  const hollanderBody = (await hollanderRes.json()) as {
+    checkpointState?: unknown;
+    warnings?: string[];
+    yardIssues?: Array<{ code: string; disposition: string; reason: string }>;
+  };
+  // checkpointState was offloaded to snapshotStore, yet yardIssues survived on the response.
+  expect(hollanderBody.checkpointState).toBeUndefined();
+  expect(hollanderBody.warnings).toEqual(["Preserved standard yard"]);
+  expect(hollanderBody.yardIssues).toEqual([
+    {
+      code: "standard",
+      disposition: "preserved",
+      reason: "Closing census drifted beyond tolerance",
+    },
+  ]);
+});

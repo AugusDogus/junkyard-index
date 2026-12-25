@@ -18,6 +18,7 @@ import type {
 } from "../publication/contracts.ts";
 import { type ChunkRequest, IngestionDay, type SourceRunOutcome } from "./contracts.ts";
 import type { HandoffSnapshot, ProgressCheckpoint } from "./handoff-store.ts";
+import { createRunDiagnosticCollector, type RunDiagnostics } from "./run-diagnostics.ts";
 import { activePauseSources, readPausedSources } from "../source-pause.ts";
 import type { ChunkRunner } from "./container-client.ts";
 import {
@@ -185,6 +186,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly resumeDays?: number;
   readonly loadPreviousCursor?: () => Effect.Effect<unknown>;
   readonly onPublished?: (snapshot: HandoffSnapshot) => Effect.Effect<void>;
+  readonly onDiagnostics?: (diagnostics: RunDiagnostics) => Effect.Effect<void, unknown>;
   readonly onProviderStatus?: (state: ProviderReportState) => Effect.Effect<void>;
   readonly onTerminalFailure?: (failure: TerminalSourceFailure) => Effect.Effect<void>;
 }) {
@@ -224,6 +226,63 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   if (!attempt) return { source, day, runId, status: "not_due" } satisfies SourceRunOutcome;
 
   const executeAttempt = Effect.gen(function* () {
+    let collector = createRunDiagnosticCollector();
+
+    const persistDiagnostics = Effect.fnUntraced(function* (record: RunDiagnostics) {
+      let logFields: Omit<
+        RunDiagnostics,
+        "version" | "recordedAt" | "yardIssues" | "warnings" | "errors"
+      > & {
+        readonly yardIssues?: RunDiagnostics["yardIssues"];
+        readonly warnings?: RunDiagnostics["warnings"];
+        readonly errors?: RunDiagnostics["errors"];
+      } = {
+        source: record.source,
+        day: record.day,
+        runId: record.runId,
+        outcome: record.outcome,
+      };
+
+      if (record.error !== undefined) logFields = { ...logFields, error: record.error };
+
+      if (record.acceptedYards !== undefined)
+        logFields = { ...logFields, acceptedYards: record.acceptedYards };
+
+      if (record.preservedYards !== undefined)
+        logFields = { ...logFields, preservedYards: record.preservedYards };
+
+      if (record.yardIssues.length > 0) logFields = { ...logFields, yardIssues: record.yardIssues };
+
+      if (record.warnings.length > 0) logFields = { ...logFields, warnings: record.warnings };
+
+      if (record.errors.length > 0) logFields = { ...logFields, errors: record.errors };
+
+      if (
+        record.outcome !== "published" ||
+        record.yardIssues.length > 0 ||
+        (record.preservedYards !== undefined && record.preservedYards.length > 0)
+      ) {
+        yield* Effect.logWarning("Recorded ingestion run diagnostics", logFields);
+      } else {
+        yield* Effect.logInfo("Recorded ingestion run diagnostics", logFields);
+      }
+
+      if (!params.onDiagnostics) return;
+
+      yield* params.onDiagnostics(record).pipe(
+        Effect.tapCause((cause) =>
+          Effect.logWarning("Failed to persist ingestion run diagnostics", {
+            source,
+            day,
+            runId,
+            outcome: record.outcome,
+            cause: Cause.pretty(cause).slice(0, 500),
+          }),
+        ),
+        Effect.ignore,
+      );
+    });
+
     // Transient runtime failures mark last_completed_at so the 2h retry policy
     // retries cleanly (up to MAX_ATTEMPTS_PER_DAY). Explicit supplier cooldowns
     // leave last_completed_at NULL so the attempt stays held until reconciled.
@@ -232,9 +291,23 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       error: string,
       options?: { readonly holdOpen?: boolean; readonly preserveCheckpoint?: boolean },
     ) {
+      const now = yield* Clock.currentTimeMillis;
+
+      if (!options?.preserveCheckpoint && !isCheckpointResumeError(error)) {
+        yield* persistDiagnostics(
+          collector.finalize({
+            source,
+            day,
+            runId,
+            recordedAt: now,
+            outcome: status,
+            error,
+          }),
+        );
+      }
+
       if (progressStore && !options?.preserveCheckpoint) yield* progressStore.clear(day, source);
 
-      const now = yield* Clock.currentTimeMillis;
       const completedAt = options?.holdOpen ? null : now;
       const validationRejected = status === "rejected";
 
@@ -300,6 +373,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       resumed.pendingPublish.day === day
     ) {
       const pendingPublish = resumed.pendingPublish;
+      collector = createRunDiagnosticCollector(resumed.diagnostics);
       resumed = null;
 
       const deferred = yield* publishSourceCensus(pendingPublish).pipe(Effect.result);
@@ -308,6 +382,18 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
       const completedAt = yield* Clock.currentTimeMillis;
       yield* recordAttemptPublished({ source, day, runId, completedAt });
+
+      if (collector.hasNotableFindings()) {
+        yield* persistDiagnostics(
+          collector.finalize({
+            source,
+            day,
+            runId,
+            recordedAt: completedAt,
+            outcome: "published",
+          }),
+        );
+      }
 
       if (progressStore) yield* progressStore.clear(day, source);
 
@@ -339,6 +425,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       cursor = resumed.cursor;
       checkpointState = resumed.checkpointState;
       consecutiveCooldowns = resumed.consecutiveCooldowns ?? 0;
+      collector = createRunDiagnosticCollector(resumed.diagnostics);
     }
 
     // Release checkpoint arrays before entering the chunk loop to keep Worker RSS low.
@@ -375,7 +462,14 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       const withState =
         checkpointState !== undefined ? { ...baseCheckpoint, checkpointState } : baseCheckpoint;
 
-      return consecutiveCooldowns > 0 ? { ...withState, consecutiveCooldowns } : withState;
+      const withCooldowns =
+        consecutiveCooldowns > 0 ? { ...withState, consecutiveCooldowns } : withState;
+
+      const checkpointDiagnostics = collector.toCheckpoint();
+
+      return checkpointDiagnostics !== undefined
+        ? { ...withCooldowns, diagnostics: checkpointDiagnostics }
+        : withCooldowns;
     };
 
     let completedChunks = 0;
@@ -547,12 +641,15 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           if (completedChunks === 0 && chunk.pagesProcessed === 0) {
             consecutiveCooldowns += 1;
 
-            if (consecutiveCooldowns > MAX_CONSECUTIVE_ZERO_PROGRESS_COOLDOWNS)
+            if (consecutiveCooldowns > MAX_CONSECUTIVE_ZERO_PROGRESS_COOLDOWNS) {
+              collector.recordChunk(chunk);
+
               return yield* stop(
                 "held",
                 chunk.errors.join("; ") ||
                   `Source ${source} stayed in cooldown for ${consecutiveCooldowns} consecutive passes without advancing; clearing stale checkpoint.`,
               );
+            }
           } else {
             consecutiveCooldowns = 0;
           }
@@ -566,7 +663,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             processed = 0;
             rejected = 0;
             reportedDuplicates = 0;
+            collector.reset();
           }
+
+          collector.recordChunk(chunk);
 
           for (const yard of chunk.yards) yardsByCode.set(yard.code, yard);
 
@@ -599,6 +699,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           });
         }
 
+        collector.recordChunk(chunk);
+
         return yield* stop(
           "held",
           `Supplier requested a cooldown of ${chunk.retryAfterMs} ms. Reconcile the original attempt before resuming.`,
@@ -606,11 +708,14 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         );
       }
 
-      if (chunk.status === "failed")
+      if (chunk.status === "failed") {
+        collector.recordChunk(chunk);
+
         return yield* stop(
           chunk.failureKind === "deterministic" ? "rejected" : "held",
           chunk.errors.join("; ") || `Source ${source} chunk failed.`,
         );
+      }
 
       if (chunk.restart) {
         yardsByCode.clear();
@@ -621,7 +726,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         processed = 0;
         rejected = 0;
         reportedDuplicates = 0;
+        collector.reset();
       }
+
+      collector.recordChunk(chunk);
 
       for (const yard of chunk.yards) yardsByCode.set(yard.code, yard);
 
@@ -736,6 +844,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       if (!firstYard) throw new Error("Expected at least one yard disposition.");
 
       const planYards: CensusPlan["yards"] = [firstYard, ...restYards];
+      collector.recordPlanYards(planYards);
       const priorAccepted = yield* scopedSourcePrior(source, planYards);
       const totalProcessed = Math.max(processed, vehicles.length + rejected);
       const totalRaw = Math.max(raw, totalProcessed);
@@ -789,7 +898,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         (vehicles.length >= 20_000 || (deadlineMs !== undefined && beforePublishMs >= deadlineMs));
 
       if (shouldDeferPublish) {
-        yield* progressStore.save({
+        const checkpointDiagnostics = collector.toCheckpoint();
+
+        const deferredBase: ProgressCheckpoint = {
           version: 1 as const,
           source,
           day,
@@ -803,7 +914,14 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           yards: [],
           vehicles: [],
           observed: [],
-        });
+        };
+
+        const deferredCheckpoint =
+          checkpointDiagnostics !== undefined
+            ? { ...deferredBase, diagnostics: checkpointDiagnostics }
+            : deferredBase;
+
+        yield* progressStore.save(deferredCheckpoint);
 
         return { deferred: true as const };
       }
@@ -822,6 +940,18 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     const completedAt = yield* Clock.currentTimeMillis;
     yield* recordAttemptPublished({ source, day, runId, completedAt });
+
+    if (collector.hasNotableFindings()) {
+      yield* persistDiagnostics(
+        collector.finalize({
+          source,
+          day,
+          runId,
+          recordedAt: completedAt,
+          outcome: "published",
+        }),
+      );
+    }
 
     if (progressStore) yield* progressStore.clear(day, source);
 

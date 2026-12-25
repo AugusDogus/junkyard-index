@@ -188,6 +188,7 @@ function toFetchedChunk<Source extends DurableIngestionSource, Cursor>(
     pagesProcessed: result.pagesProcessed,
     ...connectorChunkMetrics(result, vehiclesByVin.size),
     errors: result.errors,
+    ...(result.warnings?.length ? { warnings: result.warnings } : {}),
     vehicles: [...vehiclesByVin.values()],
     yards: [...yardsByCode.values()],
     observedVins: result.observedVins ?? [],
