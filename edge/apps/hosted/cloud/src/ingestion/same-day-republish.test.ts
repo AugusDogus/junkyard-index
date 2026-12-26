@@ -62,7 +62,7 @@ import {
   recordAttemptStop,
 } from "./day-store.ts";
 import type { ProgressCheckpoint, StreamedPartReadResult } from "./handoff-store.ts";
-import { CHECKPOINT_RESUME_ERROR, dueSources, hasActiveLargeSource } from "./schedule.ts";
+import { activeLargeSources, CHECKPOINT_RESUME_ERROR, dueSources } from "./schedule.ts";
 
 const DAY = Schema.decodeUnknownSync(IngestionDay)("2026-08-11");
 const T0 = Date.parse(`${DAY}T10:00:00.000Z`);
@@ -207,7 +207,15 @@ function createMemoryCheckpointStore(): ProgressCheckpointStore & {
   return {
     checkpoints,
     parts,
-    load: (day, source) => Effect.succeed(checkpoints.get(`${day}:${source}`) ?? null),
+    load: (day, source) => {
+      const checkpoint = checkpoints.get(`${day}:${source}`);
+
+      return Effect.succeed(
+        checkpoint === undefined
+          ? ({ status: "missing" } as const)
+          : ({ status: "found", checkpoint } as const),
+      );
+    },
     save: (checkpoint) =>
       Effect.sync(() => {
         checkpoints.set(`${checkpoint.day}:${checkpoint.source}`, checkpoint);
@@ -336,12 +344,12 @@ describe("POST /run validation and cron once-a-day scheduling", () => {
     ).toEqual([]);
 
     expect(
-      hasActiveLargeSource({
+      activeLargeSources({
         days: [{ ...publishedInFlight, source: "pyp" }],
         largeSources: new Set(["pyp"]),
         nowMs: T0 + 60_000,
       }),
-    ).toBe(true);
+    ).toEqual(["pyp"]);
   });
 });
 

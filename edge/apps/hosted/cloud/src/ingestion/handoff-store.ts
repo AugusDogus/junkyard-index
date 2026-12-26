@@ -622,56 +622,91 @@ function parseProgressCheckpointPart(text: string): readonly CensusVehicle[] | n
   return Option.getOrNull(decodeProgressCheckpointVehiclePart(parsed));
 }
 
+export type ProgressCheckpointReadResult =
+  | { readonly status: "found"; readonly checkpoint: ProgressCheckpoint }
+  | { readonly status: "missing" }
+  | { readonly status: "corrupt"; readonly reason: string }
+  | { readonly status: "read_error"; readonly message: string };
+
 export function readProgressCheckpoint(
   bucket: HandoffBucket,
   day: typeof IngestionDay.Type,
   source: IngestionSource,
-) {
+): Effect.Effect<ProgressCheckpointReadResult> {
   const key = progressCheckpointKey(day, source);
 
   return Effect.gen(function* () {
     const object = yield* bucket.get(key);
 
-    if (!object) return null;
+    if (!object) return { status: "missing" } as const;
 
     const text = yield* object.text();
 
-    if (!text) return null;
+    if (!text) return { status: "missing" } as const;
 
     const manifest = parseProgressCheckpoint(text);
 
-    if (!manifest) return null;
+    if (!manifest)
+      return {
+        status: "corrupt",
+        reason: "Invalid JSON or schema in progress checkpoint manifest",
+      } as const;
 
     // Version 2 manifests reference immutable R2 vehicle parts loaded lazily at staging.
-    if (manifest.version === 2) return manifest;
+    if (manifest.version === 2) return { status: "found", checkpoint: manifest } as const;
 
     const partCount = manifest.vehicleParts ?? 0;
 
-    if (partCount === 0) return manifest;
+    if (partCount === 0) return { status: "found", checkpoint: manifest } as const;
 
     const vehicles: CensusVehicle[] = [...manifest.vehicles];
 
     for (let index = 0; index < partCount; index += 1) {
       const partObj = yield* bucket.get(progressCheckpointPartKey(day, source, index));
 
-      if (!partObj) return null;
+      if (!partObj)
+        return {
+          status: "corrupt",
+          reason: `Missing legacy progress checkpoint part ${index}`,
+        } as const;
 
       const partText = yield* partObj.text();
 
-      if (!partText) return null;
+      if (!partText)
+        return {
+          status: "corrupt",
+          reason: `Empty legacy progress checkpoint part ${index}`,
+        } as const;
 
       const partVehicles = parseProgressCheckpointPart(partText);
 
-      if (!partVehicles) return null;
+      if (!partVehicles)
+        return {
+          status: "corrupt",
+          reason: `Invalid JSON or schema in legacy progress checkpoint part ${index}`,
+        } as const;
 
       for (const vehicle of partVehicles) vehicles.push(vehicle);
     }
 
     return {
-      ...manifest,
-      vehicles,
-    } satisfies ProgressCheckpointV1;
-  }).pipe(Effect.provide(RuntimeContext.phantom));
+      status: "found",
+      checkpoint: {
+        ...manifest,
+        vehicles,
+      } satisfies ProgressCheckpointV1,
+    } as const;
+  }).pipe(
+    Effect.provide(RuntimeContext.phantom),
+    Effect.catchCause((cause): Effect.Effect<ProgressCheckpointReadResult> =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.interrupt
+        : Effect.succeed({
+            status: "read_error",
+            message: Cause.pretty(cause).slice(0, 500),
+          }),
+    ),
+  );
 }
 
 function sanitizeRunIdSegment(runId: string): string {

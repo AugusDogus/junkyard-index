@@ -34,6 +34,8 @@ import {
   clearProgressCheckpoint,
   type HandoffBucket,
   type HandoffSnapshot,
+  type ProgressCheckpoint,
+  type ProgressCheckpointReadResult,
   readProgressCheckpoint,
   storeProgressCheckpoint,
   type TerminalCursorRecord,
@@ -48,6 +50,18 @@ import {
   MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
   MAX_CONTAINER_UNAVAILABLE_DEFERRALS,
 } from "./schedule.ts";
+
+const readMapCheckpoint = (
+  checkpoints: ReadonlyMap<string, ProgressCheckpoint>,
+  day: string,
+  source: string,
+): Effect.Effect<ProgressCheckpointReadResult> => {
+  const checkpoint = checkpoints.get(`${day}:${source}`);
+
+  return Effect.succeed(
+    checkpoint === undefined ? { status: "missing" } : { status: "found", checkpoint },
+  );
+};
 
 const makeYard = (source: CensusYard["source"], code: string, name: string): CensusYard => ({
   source,
@@ -656,7 +670,7 @@ test("soft deadline checkpoints resume across invocations and already_published 
       const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
 
       const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
-        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
@@ -783,7 +797,7 @@ test("staged census defers publish via pendingPublish checkpoint past soft deadl
       const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
 
       const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
-        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
@@ -870,7 +884,7 @@ test("a supplier cooldown with progressStore saves the checkpoint and resumes cl
       let chunkCalls = 0;
 
       const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
-        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
@@ -992,7 +1006,7 @@ test("a transient container 503 preserves the validated R2 checkpoint for resume
       let chunkCalls = 0;
 
       const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
-        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
@@ -1242,7 +1256,7 @@ test("onProviderStatus reports published on completion, retrying on failure, and
           }),
         ),
         progressStore: {
-          load: () => Effect.succeed(null),
+          load: () => Effect.succeed({ status: "missing" } as const),
           save: (cp) =>
             Effect.sync(() => {
               saved.set(cp.source, cp);
@@ -1339,7 +1353,7 @@ test("multi-pass checkpoint stops do not consume failed_attempts and allow bound
       const saved = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
 
       const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
-        load: (d, s) => Effect.succeed(saved.get(`${d}:${s}`) ?? null),
+        load: (d, s) => readMapCheckpoint(saved, d, s),
         save: (cp) =>
           Effect.sync(() => {
             saved.set(`${cp.day}:${cp.source}`, cp);
@@ -1494,7 +1508,7 @@ test("mid-crawl HTTP 403 preserves the validated R2 checkpoint while still bound
       let chunkCalls = 0;
 
       const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
-        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
@@ -1627,7 +1641,7 @@ test("root HTTP 403 before any validated cursor does not save a checkpoint", asy
       const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
 
       const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
-        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
@@ -1670,7 +1684,7 @@ test("consecutive zero-progress cooldowns preserve checkpoints up to 4 passes th
       const saved = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
 
       const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
-        load: (d, s) => Effect.succeed(saved.get(`${d}:${s}`) ?? null),
+        load: (d, s) => readMapCheckpoint(saved, d, s),
         save: (cp) =>
           Effect.sync(() => {
             saved.set(`${cp.day}:${cp.source}`, cp);
@@ -2294,7 +2308,7 @@ test("denton mid-crawl HTTP 403 cooldown deferral preserves checkpoint without b
       const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
 
       const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
-        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
@@ -2454,7 +2468,7 @@ test("denton mid-crawl HTTP 403 cooldown deferral preserves checkpoint without b
       const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
 
       const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
-        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
@@ -2570,7 +2584,7 @@ function twoDayCensus(yesterday: string) {
   const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
 
   const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
-    load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+    load: (d, s) => readMapCheckpoint(checkpoints, d, s),
     save: (cp) =>
       Effect.sync(() => {
         checkpoints.set(`${cp.day}:${cp.source}`, cp);
@@ -2847,7 +2861,7 @@ test("persists per-yard blocked reasons and rejection errors before clearing pro
       const recordedDiagnostics: import("./run-diagnostics.ts").RunDiagnostics[] = [];
 
       const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
-        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
         save: (cp) =>
           Effect.sync(() => {
             events.push("save");
@@ -3002,7 +3016,7 @@ test("persists blocked/preserved yard reasons on partial-yard accepted publish a
       const recordedDiagnostics: import("./run-diagnostics.ts").RunDiagnostics[] = [];
 
       const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
-        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
@@ -3097,7 +3111,7 @@ test("persists accumulated yard issues and chunk errors before clearing progress
       const recordedDiagnostics: import("./run-diagnostics.ts").RunDiagnostics[] = [];
 
       const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
-        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
@@ -3275,7 +3289,7 @@ const setupPublishFailures = Effect.fnUntraced(function* (
       }),
   };
 
-  const readCheckpoint = readProgressCheckpoint(bucket, day, source).pipe(Effect.orDie);
+  const readCheckpoint = readProgressCheckpoint(bucket, day, source);
   const cursors: TerminalCursorRecord[] = [];
   const handoffs: HandoffSnapshot[] = [];
   const terminalFailures: TerminalSourceFailure[] = [];
@@ -3305,7 +3319,9 @@ const setupPublishFailures = Effect.fnUntraced(function* (
 
   return {
     day,
-    checkpoint: readCheckpoint,
+    checkpoint: readCheckpoint.pipe(
+      Effect.map((result) => (result.status === "found" ? result.checkpoint : null)),
+    ),
     cursors,
     handoffs,
     terminalFailures,
@@ -3362,7 +3378,9 @@ const setupPublishFailures = Effect.fnUntraced(function* (
             Effect.suspend(() => {
               loads += 1;
 
-              return loads === failedLoad ? Effect.succeed(null) : readCheckpoint;
+              return loads === failedLoad
+                ? Effect.succeed({ status: "missing" } as const)
+                : readCheckpoint;
             }),
           // The Worker carries on after a failed save.
           save: (cp) =>
@@ -3726,7 +3744,7 @@ test("an HTTP worker 503 mid-crawl preserves its checkpoint and resumes without 
       let chunkCalls = 0;
 
       const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
-        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
@@ -3854,7 +3872,7 @@ test("an HTTP worker timeout 503 mid-crawl preserves its checkpoint and resumes 
       let chunkCalls = 0;
 
       const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
-        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
@@ -4063,7 +4081,7 @@ test("persists deferral diagnostics (status, retryAfter, elapsedMs, kind) into R
       const recordedDiagnostics: import("./run-diagnostics.ts").RunDiagnostics[] = [];
 
       const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
-        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
@@ -4201,7 +4219,7 @@ test("calton adopts yesterday's unfinished progress checkpoint across 00:00Z whe
       });
 
       const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
-        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
@@ -4325,7 +4343,7 @@ test("approved five sources (central, scotts, pyp, byot, pontiac) adopt yesterda
         });
 
         const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
-          load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+          load: (d, s) => readMapCheckpoint(checkpoints, d, s),
           save: (cp) =>
             Effect.sync(() => {
               checkpoints.set(`${cp.day}:${cp.source}`, cp);
@@ -4449,7 +4467,7 @@ test("approved five sources discard carried-over checkpoints older than 24h and 
         });
 
         const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
-          load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+          load: (d, s) => readMapCheckpoint(checkpoints, d, s),
           save: (cp) =>
             Effect.sync(() => {
               checkpoints.set(`${cp.day}:${cp.source}`, cp);
@@ -4558,7 +4576,7 @@ test("refuses to publish when a carried-over checkpoint crosses 24h during its f
       });
 
       const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
-        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
@@ -4663,7 +4681,7 @@ test("discards a same-day carried-over checkpoint once crawlStartedAt exceeds 24
       });
 
       const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
-        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
@@ -4769,7 +4787,7 @@ test("allows up to 5 minutes of clock skew on crawlStartedAt but discards checkp
       });
 
       const okStore: import("./census-driver.ts").ProgressCheckpointStore = {
-        load: (d, s) => Effect.succeed(okCheckpoints.get(`${d}:${s}`) ?? null),
+        load: (d, s) => readMapCheckpoint(okCheckpoints, d, s),
         save: (cp) =>
           Effect.sync(() => {
             okCheckpoints.set(`${cp.day}:${cp.source}`, cp);
@@ -4860,7 +4878,7 @@ test("allows up to 5 minutes of clock skew on crawlStartedAt but discards checkp
       });
 
       const badStore: import("./census-driver.ts").ProgressCheckpointStore = {
-        load: (d, s) => Effect.succeed(badCheckpoints.get(`${d}:${s}`) ?? null),
+        load: (d, s) => readMapCheckpoint(badCheckpoints, d, s),
         save: (cp) =>
           Effect.sync(() => {
             badCheckpoints.set(`${cp.day}:${cp.source}`, cp);

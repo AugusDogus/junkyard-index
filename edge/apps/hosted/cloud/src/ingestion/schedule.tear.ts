@@ -14,17 +14,19 @@ import {
   recordAttemptStop,
 } from "./day-store.ts";
 import {
+  activeLargeSources,
   CHECKPOINT_RESUME_ERROR,
   dueSources,
   formatCheckpointCooldownError,
-  hasActiveLargeSource,
   IN_FLIGHT_CONFLICT_WINDOW_MS,
   isCheckpointResumeError,
   LARGE_IN_FLIGHT_WINDOW_MS,
   MAX_ATTEMPTS_PER_DAY,
+  MAX_CONCURRENT_LARGE_SOURCES,
   partitionPassLanes,
   RETRY_DELAY_MS,
   selectPassBatch,
+  sharedOriginConcurrencyLimit,
   sharedOriginGroup,
   STALE_AFTER_MS,
 } from "./schedule.ts";
@@ -81,11 +83,11 @@ type Act =
 const ReplySchema = Schema.Union([
   Schema.Struct({
     op: Schema.Literal("cron_tick"),
-    activeLargeBefore: Schema.Boolean,
+    activeLargeBefore: Schema.Number,
     due: Schema.Array(IngestionSource),
     batch: Schema.Array(IngestionSource),
     claimed: Schema.Array(IngestionSource),
-    lanesSplitConflictGroup: Schema.Boolean,
+    lanesExceededGroupLimit: Schema.Boolean,
   }),
   Schema.Struct({
     op: Schema.Literal("finish"),
@@ -113,7 +115,7 @@ interface Snap {
   readonly nowMs: number;
   readonly days: readonly IngestionSourceDay[];
   readonly due: readonly IngestionSource[];
-  readonly activeLarge: boolean;
+  readonly activeLargeCount: number;
 }
 
 interface State {
@@ -161,7 +163,7 @@ async function getRuntime(): Promise<ManagedRuntime.ManagedRuntime<SqlClient.Sql
 }
 
 function hasLaneConflict(lanes: readonly (readonly IngestionSource[])[]): boolean {
-  const seenGroupToLane = new Map<string, number>();
+  const lanesByGroup = new Map<string, Set<number>>();
 
   for (let laneIndex = 0; laneIndex < lanes.length; laneIndex += 1) {
     const lane = lanes[laneIndex] ?? [];
@@ -170,10 +172,11 @@ function hasLaneConflict(lanes: readonly (readonly IngestionSource[])[]): boolea
       const group = sharedOriginGroup(source);
 
       if (!group) continue;
-      const prior = seenGroupToLane.get(group);
+      const set = lanesByGroup.get(group) ?? new Set<number>();
+      set.add(laneIndex);
+      lanesByGroup.set(group, set);
 
-      if (prior !== undefined && prior !== laneIndex) return true;
-      seenGroupToLane.set(group, laneIndex);
+      if (set.size > sharedOriginConcurrencyLimit(group)) return true;
     }
   }
 
@@ -236,11 +239,11 @@ async function applyAction(harness: SchedulerHarness, action: Act): Promise<Repl
     const nowMs = harness.nowMs;
     const days = await harness.run(listSourceDays(DAY));
 
-    const activeLargeBefore = hasActiveLargeSource({
+    const activeLargeBefore = activeLargeSources({
       days,
       largeSources: LARGE_SOURCES,
       nowMs,
-    });
+    }).length;
 
     const due = dueSources({
       days,
@@ -254,13 +257,13 @@ async function applyAction(harness: SchedulerHarness, action: Act): Promise<Repl
       due,
       maxSources: 6,
       largeSources: LARGE_SOURCES,
-      activeLargeInFlight: activeLargeBefore,
+      activeLargeCount: activeLargeBefore,
       days,
       nowMs,
     });
 
     const lanes = partitionPassLanes(batch, 2);
-    const lanesSplitConflictGroup = hasLaneConflict(lanes);
+    const lanesExceededGroupLimit = hasLaneConflict(lanes);
     const claimed: IngestionSource[] = [];
 
     for (const source of batch) {
@@ -285,7 +288,7 @@ async function applyAction(harness: SchedulerHarness, action: Act): Promise<Repl
       due,
       batch,
       claimed,
-      lanesSplitConflictGroup,
+      lanesExceededGroupLimit,
     };
   }
 
@@ -377,11 +380,11 @@ const schedulerHost = host<SchedulerHarness, Act, Reply, Snap>({
         nowMs: app.nowMs,
         lastPublishedAt: LAST_PUBLISHED_AT,
       }),
-      activeLarge: hasActiveLargeSource({
+      activeLargeCount: activeLargeSources({
         days,
         largeSources: LARGE_SOURCES,
         nowMs: app.nowMs,
-      }),
+      }).length,
     };
   },
 });
@@ -431,28 +434,28 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
     const r = decoded.value;
 
     if (r.op === "cron_tick") {
-      if (r.activeLargeBefore) {
-        expect(r.batch, "large-source-blocks-overlapping-tick").toEqual([]);
-        expect(r.claimed, "large-source-claims-nothing").toEqual([]);
-      }
+      const admittedLarge = r.batch.filter((source) => LARGE_SOURCES.has(source)).length;
 
-      assert(!r.lanesSplitConflictGroup, "conflict-group-single-lane");
-      const batchGroups = new Set<string>();
+      assert(
+        r.activeLargeBefore + admittedLarge <= MAX_CONCURRENT_LARGE_SOURCES,
+        "large-source-respects-k2-cap",
+        `active=${r.activeLargeBefore} + admitted=${admittedLarge} > ${MAX_CONCURRENT_LARGE_SOURCES}`,
+      );
+
+      assert(!r.lanesExceededGroupLimit, "conflict-group-within-concurrency-limit");
+      const batchGroupCounts = new Map<string, number>();
 
       for (const source of r.batch) {
         const group = sharedOriginGroup(source);
 
         if (!group) continue;
+        const count = (batchGroupCounts.get(group) ?? 0) + 1;
         assert(
-          !batchGroups.has(group),
-          "batch-no-duplicate-conflict-group",
-          `batch admitted two peers in ${group}: ${r.batch.join(", ")}`,
+          count <= sharedOriginConcurrencyLimit(group),
+          "batch-respects-group-concurrency-limit",
+          `batch admitted ${count} peers in ${group} (limit ${sharedOriginConcurrencyLimit(group)}): ${r.batch.join(", ")}`,
         );
-        batchGroups.add(group);
-      }
-
-      if (r.batch.some((source) => LARGE_SOURCES.has(source))) {
-        expect(r.batch.length, "large-source-runs-solo").toEqual(1);
+        batchGroupCounts.set(group, count);
       }
 
       for (const source of r.claimed) {
@@ -488,7 +491,7 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
     const snap = w.snapshots.scheduler;
     const bySource = new Map(snap.days.map((d) => [d.source, d]));
 
-    const activeGroups = new Map<string, IngestionSource>();
+    const activeGroupCounts = new Map<string, IngestionSource[]>();
 
     for (const day of snap.days) {
       const inFlight =
@@ -500,17 +503,16 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
       const group = sharedOriginGroup(day.source);
 
       if (!group) continue;
-      const existing = activeGroups.get(group);
+      const list = activeGroupCounts.get(group) ?? [];
+      list.push(day.source);
+      activeGroupCounts.set(group, list);
       assert(
-        existing === undefined,
-        "no-concurrent-conflict-group-peers",
-        `group ${group} has both ${existing} and ${day.source} active`,
+        list.length <= sharedOriginConcurrencyLimit(group),
+        "no-concurrent-conflict-group-peers-over-limit",
+        `group ${group} has ${list.length} active (${list.join(", ")}) > limit ${sharedOriginConcurrencyLimit(group)}`,
       );
-      activeGroups.set(group, day.source);
     }
 
-    // While a LARGE_SOURCE is actively running within LARGE_IN_FLIGHT_WINDOW_MS,
-    // no other source started strictly after it can be running concurrently.
     const activeLargeDays = snap.days.filter(
       (day) =>
         !day.published &&
@@ -522,26 +524,12 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
     );
 
     assert(
-      activeLargeDays.length <= 1,
-      "at-most-one-active-large-source",
-      `multiple large sources active: ${activeLargeDays.map((d) => d.source).join(", ")}`,
+      activeLargeDays.length <= MAX_CONCURRENT_LARGE_SOURCES,
+      "at-most-k2-active-large-sources",
+      `too many large sources active: ${activeLargeDays.map((d) => d.source).join(", ")}`,
     );
 
     const activeLarge = activeLargeDays[0];
-
-    if (activeLarge && activeLarge.lastStartedAt !== null) {
-      for (const other of snap.days) {
-        if (other.source === activeLarge.source) continue;
-
-        if (other.lastStartedAt !== null && other.lastCompletedAt === null) {
-          assert(
-            other.lastStartedAt <= activeLarge.lastStartedAt,
-            "no-source-started-while-large-active",
-            `${other.source} started at ${other.lastStartedAt} while large ${activeLarge.source} was active since ${activeLarge.lastStartedAt}`,
-          );
-        }
-      }
-    }
 
     for (const source of w.state.published) {
       const day = bySource.get(source);

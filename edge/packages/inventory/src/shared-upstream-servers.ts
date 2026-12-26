@@ -24,12 +24,14 @@ export type UrgSharedHost =
 
 export interface UrgSharedServer {
   readonly server: string;
+  readonly maxConcurrentSources?: number;
   readonly hosts: readonly UrgSharedHost[];
 }
 
 export interface SharedApiBackend {
   readonly group: string;
   readonly host: string;
+  readonly maxConcurrentSources?: number;
   readonly sources: readonly string[];
 }
 
@@ -42,10 +44,12 @@ export const URG_SHARED_SERVERS = [
   {
     // URG's own AWS load balancer (`x-urg-storage` header, six shared IPs).
     // All five standalone sources resolve to the exact same six AWS ALB
-    // addresses; running two containers concurrently across `urg:aws` and
-    // `urg:aws-2` tripped mid-crawl HTTP 403 rate limits on Dec 16-18, so all
-    // five share one host lane and one scheduler conflict group.
+    // addresses. The mid-crawl HTTP 403s continued through Dec 22 with a
+    // single lane and stopped when those sources moved to the residential
+    // proxy (`6a7fef617`). Step 1 allows 2 concurrent standalone sources
+    // (of the 2 -> 3 -> 5 rollout) while retaining shared-group refusal backoff.
     server: "aws",
+    maxConcurrentSources: 2,
     hosts: [
       { host: "aviationauto.com", source: "aviation", schedulerScope: "source" },
       { host: "caltonautoparts.com", source: "calton", schedulerScope: "source" },
@@ -188,4 +192,57 @@ export function deriveSharedOriginGroupBySource(
   }
 
   return groups;
+}
+
+function normalizeConcurrencyLimit(group: string, limit: number | undefined): number {
+  if (limit === undefined) return 1;
+
+  if (!Number.isSafeInteger(limit) || limit < 1) {
+    throw new Error(
+      `Shared origin group "${group}" has invalid maxConcurrentSources (${String(limit)}); expected a positive integer.`,
+    );
+  }
+
+  return limit;
+}
+
+/**
+ * Derives the maximum number of distinct sources in each shared origin group
+ * that the scheduler may run concurrently. Defaults to `1` for every shared
+ * group unless explicitly raised on the canonical server/backend entry.
+ */
+export function deriveSharedOriginConcurrencyByGroup(
+  urgServers: readonly UrgSharedServer[] = URG_SHARED_SERVERS,
+  apiBackends: readonly SharedApiBackend[] = SHARED_API_BACKENDS,
+): ReadonlyMap<string, number> {
+  // Validate host and source group consistency first.
+  deriveSharedOriginGroupBySource(urgServers, apiBackends);
+
+  const limits = new Map<string, number>();
+
+  for (const backend of apiBackends) {
+    const uniqueSources = new Set(backend.sources);
+
+    if (uniqueSources.size < 2) continue;
+
+    limits.set(
+      backend.group,
+      normalizeConcurrencyLimit(backend.group, backend.maxConcurrentSources),
+    );
+  }
+
+  for (const { server, maxConcurrentSources, hosts } of urgServers) {
+    const uniqueSources = new Set<string>();
+
+    for (const entry of hosts) {
+      if (entry.schedulerScope === "source") uniqueSources.add(entry.source);
+    }
+
+    if (uniqueSources.size < 2) continue;
+
+    const group = `urg:${server}`;
+    limits.set(group, normalizeConcurrencyLimit(group, maxConcurrentSources));
+  }
+
+  return limits;
 }

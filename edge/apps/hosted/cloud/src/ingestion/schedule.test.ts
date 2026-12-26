@@ -3,6 +3,8 @@ import { activeIngestionSources, IngestionSource } from "@junkyard-index/invento
 import { expect, test } from "bun:test";
 import type { IngestionSourceDay } from "./contracts.ts";
 import {
+  activeLargeSlotNames,
+  activeLargeSources,
   CHECKPOINT_RESUME_DELAY_MS,
   CHECKPOINT_RESUME_ERROR,
   CONTAINER_UNAVAILABLE_COOLDOWN_MS,
@@ -10,7 +12,6 @@ import {
   formatCheckpointCooldownError,
   formatContainerUnavailableCooldownError,
   formatStorageUnavailableCooldownError,
-  hasActiveLargeSource,
   hasSavedCheckpointError,
   IN_FLIGHT_CONFLICT_WINDOW_MS,
   isCheckpointResumeError,
@@ -18,9 +19,9 @@ import {
   MARATHON_CHECKPOINT_ATTEMPTS,
   MAX_ATTEMPTS_PER_DAY,
   MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
+  MAX_CONCURRENT_LARGE_SOURCES,
   MAX_CHECKPOINT_COOLDOWN_MS,
   nextRetryAt,
-  NON_LARGE_RESERVE_INTERVAL_MS,
   parseContainerUnavailableDeferrals,
   parseEnabledSources,
   parseStorageUnavailableDeferrals,
@@ -30,6 +31,7 @@ import {
   RETRY_DELAY_MS,
   selectPassBatch,
   selectPassSources,
+  sharedOriginConcurrencyLimit,
   sharedOriginGroup,
   STALE_AFTER_MS,
   STALE_IN_FLIGHT_TAKEOVER_MS,
@@ -244,33 +246,39 @@ test("dueSources drains active checkpoints depth-first before starting untouched
   ).toEqual(["pontiac", "central", "calton", "budget", "allied"]);
 });
 
-test("selectPassBatch isolates a large source when it leads the queue without letting lower-priority large sources preempt active checkpoints", () => {
-  const large = new Set(["pyp", "hollanderstores"] as const);
+test("selectPassBatch admits up to k=2 concurrent large sources alongside small sources while honoring explicit requests", () => {
+  const large = new Set(["pyp", "hollanderstores", "byot"] as const);
 
+  expect(MAX_CONCURRENT_LARGE_SOURCES).toBe(2);
+
+  // Leading large source runs concurrently with a second large source AND small sources.
   expect(
     selectPassBatch({
-      due: ["pyp", "central", "budget"],
+      due: ["pyp", "central", "hollanderstores", "budget", "byot"],
       maxSources: 8,
       largeSources: large,
     }),
-  ).toEqual(["pyp"]);
+  ).toEqual(["pyp", "central", "hollanderstores", "budget"]);
 
+  // Even when dozens of small sources sit ahead of large sources at 04:00Z,
+  // selectPassBatch reserves k=2 large slots alongside small sources.
   expect(
     selectPassBatch({
-      due: ["central", "pyp", "budget", "hollanderstores", "aero"],
-      maxSources: 3,
+      due: ["central", "budget", "aero", "harrys", "pyp", "hollanderstores", "byot"],
+      maxSources: 4,
       largeSources: large,
     }),
-  ).toEqual(["central", "budget", "aero"]);
+  ).toEqual(["central", "budget", "pyp", "hollanderstores"]);
 
+  // Explicit operator requests bypass automatic concurrency caps.
   expect(
     selectPassBatch({
-      due: ["central", "pyp"],
+      due: ["central", "pyp", "hollanderstores", "byot"],
       maxSources: 8,
       largeSources: large,
       explicitRequest: true,
     }),
-  ).toEqual(["central", "pyp"]);
+  ).toEqual(["central", "pyp", "hollanderstores", "byot"]);
 });
 
 test("dueSources honors checkpoint cooldown duration before resuming a 429-paused source", () => {
@@ -303,7 +311,7 @@ test("dueSources honors checkpoint cooldown duration before resuming a 429-pause
   ).toEqual(["whitebradstreet"]);
 });
 
-test("partitionPassLanes serializes shared-origin sources in the same lane while keeping unrelated sources parallel", () => {
+test("partitionPassLanes enforces per-group concurrency (1 for vinplus/urg:66.42.115.19, 2 for urg:aws) while balancing unrelated sources", () => {
   const lanes = partitionPassLanes(
     ["pickers", "joliet", "aero", "uwrench", "calton", "scotts", "budget"],
     2,
@@ -314,8 +322,10 @@ test("partitionPassLanes serializes shared-origin sources in the same lane while
   expect(lanes[pickersLane]).toContain("joliet");
   expect(lanes[pickersLane]).toContain("uwrench");
 
+  // urg:aws allows 2 concurrent lanes, so calton and scotts spread across both lanes.
   const caltonLane = lanes.findIndex((lane) => lane.includes("calton"));
-  expect(lanes[caltonLane]).toContain("scotts");
+  const scottsLane = lanes.findIndex((lane) => lane.includes("scotts"));
+  expect(caltonLane).not.toBe(scottsLane);
 
   // Unrelated sources still balance across both lanes.
   expect(lanes[0]?.length).toBeGreaterThan(0);
@@ -439,7 +449,7 @@ test("untouched large sources are not starved by rate-limited cooldown checkpoin
       maxSources: 12,
       largeSources: large,
     }),
-  ).toEqual(["pullnsave"]);
+  ).toEqual(["pullnsave", "hollanderstores", "allied", "weberbrothers", "joliet"]);
 });
 
 test("rate-limited cooldown loops cannot starve marathon soft-deadline crawls or older cooldown peers", () => {
@@ -515,7 +525,10 @@ test("bounded failure retries run ahead of marathon checkpoints and 429 cooldown
   });
 
   expect(due).toEqual(["pullnsave", "urgiis", "vinplus"]);
-  expect(selectPassBatch({ due, maxSources: 12, largeSources: large })).toEqual(["pullnsave"]);
+  expect(selectPassBatch({ due, maxSources: 12, largeSources: large })).toEqual([
+    "pullnsave",
+    "urgiis",
+  ]);
 });
 
 test("dueSources holds shared-origin peers while any peer is in an active cooldown window", () => {
@@ -753,14 +766,24 @@ test("multi-pass sources retain bounded failure retries after checkpoint passes 
   ).toBe(true);
 });
 
-test("overlapping cron ticks yield while a large source is in flight so the shared 128 MiB Worker isolate does not OOM", () => {
-  const large = new Set(["calton", "byot", "weberbrothers"] as const);
+test("activeLargeSources caps concurrent large sources at k=2 across overlapping cron ticks while small sources keep running", () => {
+  const large = new Set(["calton", "byot", "weberbrothers", "pyp"] as const);
 
   const caltonInFlight = dayRow({
     source: "calton",
     attempts: 10,
     lastStartedAt: T0,
     lastCompletedAt: null,
+    lastRunId: "cf-calton-2026-12-11-1000-pool-large-1",
+    lastError: null,
+  });
+
+  const byotInFlight = dayRow({
+    source: "byot",
+    attempts: 2,
+    lastStartedAt: T0,
+    lastCompletedAt: null,
+    lastRunId: "cf-byot-2026-12-11-1000-pool-large-2",
     lastError: null,
   });
 
@@ -772,85 +795,149 @@ test("overlapping cron ticks yield while a large source is in flight so the shar
     lastError: null,
   });
 
-  // Active large source blocks overlapping cron batches within LARGE_IN_FLIGHT_WINDOW_MS.
+  // 1 active large source -> 1 remaining large slot + small sources still admitted.
   expect(
-    hasActiveLargeSource({
+    activeLargeSources({
       days: [caltonInFlight],
       largeSources: large,
       nowMs: T0 + 5 * 60_000,
     }),
-  ).toBe(true);
+  ).toEqual(["calton"]);
+
+  expect(
+    activeLargeSlotNames({
+      days: [caltonInFlight],
+      largeSources: large,
+      nowMs: T0 + 5 * 60_000,
+    }),
+  ).toEqual(new Set(["pool-large-1"]));
 
   expect(
     selectPassBatch({
       due: ["chesterfield", "pratt", "byot", "weberbrothers"],
       maxSources: 12,
       largeSources: large,
-      activeLargeInFlight: true,
+      days: [caltonInFlight],
+      nowMs: T0 + 5 * 60_000,
     }),
-  ).toEqual([]);
+  ).toEqual(["chesterfield", "pratt", "byot"]);
 
-  // Explicit operator requests are still allowed.
+  // 2 active large sources -> 0 additional large sources admitted, while small sources still run!
+  expect(
+    activeLargeSources({
+      days: [caltonInFlight, byotInFlight],
+      largeSources: large,
+      nowMs: T0 + 5 * 60_000,
+    }),
+  ).toEqual(["calton", "byot"]);
+
   expect(
     selectPassBatch({
-      due: ["chesterfield"],
+      due: ["chesterfield", "pratt", "pyp", "weberbrothers"],
+      maxSources: 12,
+      largeSources: large,
+      days: [caltonInFlight, byotInFlight],
+      nowMs: T0 + 5 * 60_000,
+    }),
+  ).toEqual(["chesterfield", "pratt"]);
+
+  // Explicit operator requests are still allowed even when k=2 large sources are in flight.
+  expect(
+    selectPassBatch({
+      due: ["pyp", "chesterfield"],
       maxSources: 12,
       largeSources: large,
       explicitRequest: true,
-      activeLargeInFlight: true,
+      activeLargeCount: 2,
     }),
-  ).toEqual(["chesterfield"]);
+  ).toEqual(["pyp", "chesterfield"]);
 
-  // Non-large in-flight sources do not block overlapping ticks.
+  // Non-large in-flight sources do not count toward large concurrency.
   expect(
-    hasActiveLargeSource({
+    activeLargeSources({
       days: [smallInFlight],
       largeSources: large,
       nowMs: T0 + 5 * 60_000,
     }),
-  ).toBe(false);
+  ).toEqual([]);
 
-  // Completed large sources or expired windows do not wedge the scheduler.
+  // Completed large sources or expired windows free their slots cleanly.
   expect(
-    hasActiveLargeSource({
+    activeLargeSources({
       days: [{ ...caltonInFlight, lastCompletedAt: T0 + 7 * 60_000 }],
       largeSources: large,
       nowMs: T0 + 7 * 60_000 + 1_000,
     }),
-  ).toBe(false);
+  ).toEqual([]);
 
   expect(
-    hasActiveLargeSource({
+    activeLargeSources({
       days: [caltonInFlight],
       largeSources: large,
       nowMs: T0 + LARGE_IN_FLIGHT_WINDOW_MS,
     }),
-  ).toBe(false);
+  ).toEqual([]);
 });
 
-test("all five URG AWS ALB sources share one urg:aws group so containers never hit the balancer concurrently", () => {
+test("urg:aws allows 2 concurrent sources while blocking a 3rd and preserving refusal-cooldown backoff", () => {
   const paused = new Set<string>();
-  const urgAwsSources = ["aviation", "calton", "central", "jimsimport", "scotts"] as const;
+  const urgAwsSources = ["calton", "central", "aviation", "jimsimport", "scotts"] as const;
 
-  // selectPassBatch allows at most one URG AWS ALB source per tick even when all are due.
+  expect(sharedOriginConcurrencyLimit("urg:aws")).toBe(2);
+  expect(sharedOriginConcurrencyLimit("urg:66.42.115.19")).toBe(1);
+  expect(sharedOriginConcurrencyLimit("vinplus")).toBe(1);
+  expect(sharedOriginConcurrencyLimit("heavytruckparts")).toBe(1);
+
+  // Single tick: selectPassBatch admits 2 urg:aws sources (calton + central) and blocks 3rd (aviation).
   expect(
     selectPassBatch({
       due: [...urgAwsSources, "aero"],
       maxSources: 12,
       largeSources: new Set(["calton"]),
     }),
-  ).toEqual(["aviation", "aero"]);
+  ).toEqual(["calton", "central", "aero"]);
 
-  // partitionPassLanes keeps all five in the same lane even on explicit operator batches.
+  // Explicit operator batch with all 5 urg:aws sources across 4 lanes caps distinct urg:aws lanes at 2.
   const lanes = partitionPassLanes([...urgAwsSources, "aero"], 4);
-  const urgLane = lanes.findIndex((lane) => lane.includes("aviation"));
-  expect(urgLane).toBeGreaterThanOrEqual(0);
+  const urgAwsSet = new Set<string>(urgAwsSources);
+  const urgLaneIndices = new Set<number>();
 
-  for (const source of urgAwsSources) {
-    expect(lanes[urgLane]).toContain(source);
+  for (const [index, lane] of lanes.entries()) {
+    if (lane.some((source) => urgAwsSet.has(source))) {
+      urgLaneIndices.add(index);
+    }
   }
 
-  // While central is in flight or in cooldown, aviation/scotts/calton/jimsimport all wait.
+  expect(urgLaneIndices.size).toBe(2);
+
+  // While 1 urg:aws source (calton) is in flight, a 2nd peer (central) is due,
+  // and selectPassBatch admits only 1 more urg:aws source (blocking 3rd: aviation).
+  const caltonInFlight = dayRow({
+    source: "calton",
+    attempts: 1,
+    lastStartedAt: T0,
+    lastCompletedAt: null,
+  });
+
+  const dueWithOneInFlight = dueSources({
+    days: [caltonInFlight],
+    enabledSources: [...urgAwsSources, "aero"],
+    pausedSources: paused,
+    nowMs: T0 + 2 * 60_000,
+  });
+
+  expect(dueWithOneInFlight).toEqual(["central", "aviation", "jimsimport", "scotts", "aero"]);
+  expect(
+    selectPassBatch({
+      due: dueWithOneInFlight,
+      maxSources: 12,
+      largeSources: new Set(["calton"]),
+      days: [caltonInFlight],
+      nowMs: T0 + 2 * 60_000,
+    }),
+  ).toEqual(["central", "aero"]);
+
+  // While 2 urg:aws sources (calton + central) are in flight, a 3rd (aviation) is blocked!
   const centralInFlight = dayRow({
     source: "central",
     attempts: 1,
@@ -860,13 +947,14 @@ test("all five URG AWS ALB sources share one urg:aws group so containers never h
 
   expect(
     dueSources({
-      days: [centralInFlight],
+      days: [caltonInFlight, centralInFlight],
       enabledSources: [...urgAwsSources, "aero"],
       pausedSources: paused,
       nowMs: T0 + 2 * 60_000,
     }),
   ).toEqual(["aero"]);
 
+  // Active 403/429 refusal cooldown on any urg:aws peer still holds off the whole group.
   const scottsCooldown = dayRow({
     source: "scotts",
     attempts: 2,
@@ -1148,7 +1236,13 @@ test("starved early non-storm cooldown checkpoints promote ahead of marathons wh
     "chaz",
     "joliet",
   ]);
-  expect(selectPassBatch({ due, maxSources: 12, largeSources: large })).toEqual(["calton"]);
+  expect(selectPassBatch({ due, maxSources: 12, largeSources: large })).toEqual([
+    "calton",
+    "weberbrothers",
+    "pontiac",
+    "vinplus",
+    "chaz",
+  ]);
 });
 
 test("marathon soft-deadline checkpoints rotate oldest-completed first so non-large or deep marathons cannot starve sibling large marathons", () => {
@@ -1187,17 +1281,34 @@ test("marathon soft-deadline checkpoints rotate oldest-completed first so non-la
   });
 
   expect(due).toEqual(["byot", "urgiis", "pontiac"]);
-  expect(selectPassBatch({ due, maxSources: 12, largeSources: large })).toEqual(["byot"]);
+  expect(selectPassBatch({ due, maxSources: 12, largeSources: large })).toEqual([
+    "byot",
+    "urgiis",
+    "pontiac",
+  ]);
 });
 
-test("partitionPassExecutions separates pure-HTTP Worker lanes from bounded container lanes while serializing cross-runner conflict groups", () => {
-  const containerSet = new Set(["allied", "vanderhaags", "northwest", "urgiis"]);
+test("partitionPassExecutions assigns k=2 large sources to dedicated pool-large-1 and pool-large-2 slots alongside small container and HTTP lanes", () => {
+  const containerSet = new Set([
+    "allied",
+    "vanderhaags",
+    "northwest",
+    "urgiis",
+    "pyp",
+    "calton",
+    "central",
+    "aviation",
+  ]);
+
+  const largeSet = new Set<IngestionSourceDay["source"]>(["urgiis", "pyp", "calton", "byot"]);
   const isHttpSource = (source: IngestionSourceDay["source"]) => !containerSet.has(source);
 
   const lanes = partitionPassExecutions({
     batch: [
+      "pyp",
+      "calton",
       "allied",
-      "vanderhaags",
+      "central",
       "northwest",
       "pontiac",
       "chesterfield",
@@ -1207,19 +1318,24 @@ test("partitionPassExecutions separates pure-HTTP Worker lanes from bounded cont
       "aero",
     ],
     isHttpSource,
-    isSoloLarge: false,
+    largeSources: largeSet,
     containerConcurrency: 2,
     httpConcurrency: 6,
   });
 
-  const containerLanes = lanes.filter((lane) => lane.kind === "container");
+  const largeContainerLanes = lanes.filter((lane) => lane.slotName.startsWith("pool-large-"));
+  const smallContainerLanes = lanes.filter((lane) => /^pool-[0-9]+$/u.test(lane.slotName));
   const httpLanes = lanes.filter((lane) => lane.kind === "http");
 
-  expect(containerLanes.map((lane) => lane.slotName)).toEqual(["pool-0", "pool-1"]);
-  expect(containerLanes.flatMap((lane) => lane.sources)).toEqual([
+  expect(largeContainerLanes).toEqual([
+    { kind: "container", slotName: "pool-large-1", sources: ["pyp"] },
+    { kind: "container", slotName: "pool-large-2", sources: ["calton"] },
+  ]);
+  expect(smallContainerLanes.map((lane) => lane.slotName)).toEqual(["pool-0", "pool-1"]);
+  expect(smallContainerLanes.flatMap((lane) => lane.sources).sort()).toEqual([
     "allied",
+    "central",
     "northwest",
-    "vanderhaags",
   ]);
   expect(httpLanes).toHaveLength(6);
   expect(httpLanes.flatMap((lane) => lane.sources).sort()).toEqual([
@@ -1231,32 +1347,70 @@ test("partitionPassExecutions separates pure-HTTP Worker lanes from bounded cont
     "pontiac",
   ]);
 
-  // Explicit operator batch with cross-runner conflict group (urgiis container + pratt HTTP)
+  // Overlapping tick with pool-large-1 busy assigns the next large container source to pool-large-2.
+  const nextTickLanes = partitionPassExecutions({
+    batch: ["pyp", "aero"],
+    isHttpSource,
+    largeSources: largeSet,
+    busyLargeSlots: new Set(["pool-large-1"]),
+    containerConcurrency: 2,
+    httpConcurrency: 6,
+  });
+
+  expect(nextTickLanes).toEqual([
+    { kind: "container", slotName: "pool-large-2", sources: ["pyp"] },
+    { kind: "http", slotName: "http-0", sources: ["aero"] },
+  ]);
+
+  // Large pure-HTTP source (byot) gets its own http-large-1 lane so it never blocks small HTTP lanes.
+  const mixedLargeLanes = partitionPassExecutions({
+    batch: ["pyp", "byot", "aero"],
+    isHttpSource,
+    largeSources: largeSet,
+    containerConcurrency: 2,
+    httpConcurrency: 6,
+  });
+
+  expect(mixedLargeLanes).toEqual([
+    { kind: "container", slotName: "pool-large-1", sources: ["pyp"] },
+    { kind: "http", slotName: "http-large-1", sources: ["byot"] },
+    { kind: "http", slotName: "http-0", sources: ["aero"] },
+  ]);
+
+  // Explicit operator batch with cross-runner limit-1 conflict group (urgiis container + pratt HTTP)
   // keeps both serialized in the same lane so 66.42.115.19 is never hit concurrently.
   const crossGroupLanes = partitionPassExecutions({
     batch: ["urgiis", "pratt", "aero"],
     isHttpSource,
-    isSoloLarge: false,
+    largeSources: largeSet,
     containerConcurrency: 2,
     httpConcurrency: 6,
   });
 
   const sharedLane = crossGroupLanes.find((lane) => lane.sources.includes("urgiis"));
-  expect(sharedLane?.sources).toEqual(["urgiis", "pratt"]);
+  expect(sharedLane).toEqual({
+    kind: "container",
+    slotName: "pool-large-1",
+    sources: ["urgiis", "pratt"],
+  });
   expect(crossGroupLanes.filter((lane) => lane.kind === "http").flatMap((l) => l.sources)).toEqual([
     "aero",
   ]);
 
-  // Solo large container source still uses pool-large.
-  const soloLarge = partitionPassExecutions({
-    batch: ["urgiis"],
+  // Explicit operator batch with calton (large, urg:aws) + central & aviation (small, urg:aws):
+  // calton takes 1 urg:aws lane (pool-large-1), so central and aviation serialize in 1 small lane (total urg:aws = 2).
+  const urgAwsExplicit = partitionPassExecutions({
+    batch: ["calton", "central", "aviation"],
     isHttpSource,
-    isSoloLarge: true,
+    largeSources: largeSet,
     containerConcurrency: 2,
     httpConcurrency: 6,
   });
 
-  expect(soloLarge).toEqual([{ kind: "container", slotName: "pool-large", sources: ["urgiis"] }]);
+  expect(urgAwsExplicit).toEqual([
+    { kind: "container", slotName: "pool-large-1", sources: ["calton"] },
+    { kind: "container", slotName: "pool-0", sources: ["central", "aviation"] },
+  ]);
 });
 
 test("freshness-first ordering puts >36h stale and never-published sources before fresh sources, oldest first", () => {
@@ -1411,90 +1565,54 @@ test("failing stale sources keep RETRY_DELAY_MS backoff and MAX_ATTEMPTS_PER_DAY
   ).toEqual(["byot", "ddauto", "aero", "chaz"]);
 });
 
-test("selectPassBatch reserves periodic non-large batch turns so a giant stale large source cannot starve daily small sources", () => {
-  const large = new Set(["urgiis", "byot"] as const);
-  const startMs = Date.parse("2026-12-23T04:00:00Z");
+test("04:00Z start: large sources (including urg:aws) start immediately alongside small sources without waiting behind small queues", () => {
+  const large = new Set<IngestionSourceDay["source"]>(["urgiis", "byot", "calton", "pyp"]);
+  const startMs = Date.parse("2026-12-26T04:00:00Z");
 
-  // Tick 0 (empty days): leading stale large source runs immediately.
-  expect(
-    selectPassBatch({
-      due: ["urgiis", "aero", "budget", "chesterfield"],
-      maxSources: 12,
-      largeSources: large,
-      days: [],
-      nowMs: startMs,
-    }),
-  ).toEqual(["urgiis"]);
+  // Realistic 04:00Z ordering: 25 fresh small sources published early yesterday sit ahead
+  // of fresh large sources published later yesterday in `due`.
+  const freshSmallPrefix: IngestionSourceDay["source"][] = [
+    "aero",
+    "budget",
+    "chesterfield",
+    "harrys",
+    "partsgalore",
+    "tearapart",
+    "rightway",
+    "upullitwa",
+    "central",
+    "allied",
+    "aplus",
+    "army",
+    "bigd",
+    "alln1",
+    "alsauto",
+    "awap",
+    "cfpickandpay",
+    "chaz",
+    "citymotors",
+    "denton",
+    "ewepullet",
+    "beavers",
+    "gopullit",
+    "jacksused",
+    "jandj",
+  ];
 
-  // After 10m of large source running (< NON_LARGE_RESERVE_INTERVAL_MS): large keeps running solo.
-  const urgiisAfterPass1 = dayRow({
-    source: "urgiis",
-    attempts: 1,
-    lastStartedAt: startMs,
-    lastCompletedAt: startMs + 7 * 60_000,
-    lastError: CHECKPOINT_RESUME_ERROR,
+  const batch = selectPassBatch({
+    due: [...freshSmallPrefix, "calton", "pyp", "byot", "urgiis"],
+    maxSources: 24,
+    largeSources: large,
+    days: [],
+    nowMs: startMs,
   });
 
-  expect(
-    selectPassBatch({
-      due: ["urgiis", "aero", "budget", "chesterfield"],
-      maxSources: 12,
-      largeSources: large,
-      days: [urgiisAfterPass1],
-      nowMs: startMs + NON_LARGE_RESERVE_INTERVAL_MS - 1,
-    }),
-  ).toEqual(["urgiis"]);
-
-  // Once NON_LARGE_RESERVE_INTERVAL_MS elapses without a non-large turn,
-  // selectPassBatch yields one tick to a full non-large batch (excluding large sources).
-  expect(
-    selectPassBatch({
-      due: ["urgiis", "byot", "aero", "budget", "chesterfield"],
-      maxSources: 12,
-      largeSources: large,
-      days: [urgiisAfterPass1],
-      nowMs: startMs + NON_LARGE_RESERVE_INTERVAL_MS,
-    }),
-  ).toEqual(["aero", "budget", "chesterfield"]);
-
-  // Chronic 429 cooldown loops in non-large do NOT interrupt a leading large source.
-  const jolietCooldown = dayRow({
-    source: "joliet",
-    attempts: 3,
-    lastStartedAt: startMs - 30 * 60_000,
-    lastCompletedAt: startMs - 29 * 60_000,
-    lastError: formatCheckpointCooldownError(300_000),
-  });
-
-  expect(
-    selectPassBatch({
-      due: ["urgiis", "joliet"],
-      maxSources: 12,
-      largeSources: large,
-      days: [urgiisAfterPass1, jolietCooldown],
-      nowMs: startMs + NON_LARGE_RESERVE_INTERVAL_MS + 60_000,
-    }),
-  ).toEqual(["urgiis"]);
-
-  // Once a non-large batch starts, large source resumes immediately on the next tick.
-  const aeroRecent = dayRow({
-    source: "aero",
-    attempts: 1,
-    published: true,
-    lastStartedAt: startMs + NON_LARGE_RESERVE_INTERVAL_MS,
-    lastCompletedAt: startMs + NON_LARGE_RESERVE_INTERVAL_MS + 20_000,
-    lastError: null,
-  });
-
-  expect(
-    selectPassBatch({
-      due: ["urgiis", "budget", "chesterfield"],
-      maxSources: 12,
-      largeSources: large,
-      days: [urgiisAfterPass1, aeroRecent],
-      nowMs: startMs + NON_LARGE_RESERVE_INTERVAL_MS + 5 * 60_000,
-    }),
-  ).toEqual(["urgiis"]);
+  expect(batch).toHaveLength(24);
+  // Both k=2 large slots (`calton` + `pyp`) start immediately at 04:00Z alongside 22 small sources,
+  // including `central` (2nd concurrent urg:aws source alongside `calton`)!
+  expect(batch.filter((s) => large.has(s))).toEqual(["calton", "pyp"]);
+  expect(batch).toContain("central");
+  expect(batch).toContain("aero");
 });
 
 test("hasSavedCheckpointError distinguishes saved checkpoints from chunk-1 container deferrals and clearing failures", () => {
@@ -1621,7 +1739,7 @@ test("stale (>36h) source with saved mid-crawl transient cooldown keeps priority
   expect(due.indexOf("byot")).toBeLessThan(due.indexOf("pullnsave"));
   expect(due.indexOf("pullnsave")).toBeLessThan(due.indexOf("aero"));
 
-  // 3. An actively IN-FLIGHT peer in urg:aws MUST still prevent concurrent requests to urg:aws!
+  // 3. Two actively IN-FLIGHT peers in urg:aws block a 3rd urg:aws source (concurrency cap = 2).
   const aviationInFlight = dayRow({
     source: "aviation",
     attempts: 1,
@@ -1630,10 +1748,18 @@ test("stale (>36h) source with saved mid-crawl transient cooldown keeps priority
     lastError: null,
   });
 
+  const centralInFlight = dayRow({
+    source: "central",
+    attempts: 1,
+    lastStartedAt: nowMs - 2 * 60_000,
+    lastCompletedAt: null,
+    lastError: null,
+  });
+
   expect(
     dueSources({
-      days: [caltonTransient, aviationInFlight],
-      enabledSources: ["calton", "aviation", "aero"],
+      days: [caltonTransient, aviationInFlight, centralInFlight],
+      enabledSources: ["calton", "aviation", "central", "aero"],
       pausedSources: paused,
       nowMs,
       lastPublishedAt,
@@ -1907,14 +2033,14 @@ test("24-hour replay comparison: stale calton recovers and finishes while no sma
       }
 
       const days = [...daysBySource.values()];
-      const activeLarge = hasActiveLargeSource({ days, largeSources, nowMs });
+      const activeLarge = activeLargeSources({ days, largeSources, nowMs });
       const due = baselineDue(days, nowMs);
 
       const batch = selectPassBatch({
         due,
         maxSources: 24,
         largeSources,
-        activeLargeInFlight: activeLarge,
+        activeLargeCount: activeLarge.length,
         days,
         nowMs,
       });
@@ -1954,7 +2080,9 @@ test("24-hour replay comparison: stale calton recovers and finishes while no sma
   expect(caltonBaselinePub).toBeDefined();
   expect(caltonOption1Pub ?? Infinity).toBeLessThan(caltonBaselinePub ?? 0);
 
-  // 2. Every small source publishes and NO small source waits longer than today!
+  // 2. Every small source publishes; non-urg:aws small sources never wait longer,
+  //    and urg:aws small peers sharing the 2-slot group with stale calton still finish
+  //    within the first hour of the day.
   for (const source of smallSources) {
     const basePub = baseline.publishedAt.get(source);
     const optPub = option1.publishedAt.get(source);
@@ -1965,8 +2093,13 @@ test("24-hour replay comparison: stale calton recovers and finishes while no sma
     expect(basePub).toBeDefined();
     expect(optStart).toBeDefined();
     expect(baseStart).toBeDefined();
-    expect(optStart ?? Infinity).toBeLessThanOrEqual(baseStart ?? 0);
-    expect(optPub ?? Infinity).toBeLessThanOrEqual(basePub ?? 0);
+
+    if (sharedOriginGroup(source) === "urg:aws") {
+      expect(optPub ?? Infinity).toBeLessThanOrEqual(startMs + 60 * 60_000);
+    } else {
+      expect(optStart ?? Infinity).toBeLessThanOrEqual(baseStart ?? 0);
+      expect(optPub ?? Infinity).toBeLessThanOrEqual(basePub ?? 0);
+    }
   }
 });
 

@@ -144,7 +144,7 @@ describe("handoff-store", () => {
     await Effect.runPromise(storeProgressCheckpoint(client, checkpoint));
 
     const loaded = await Effect.runPromise(readProgressCheckpoint(client, "2026-12-16", "pyp"));
-    expect(loaded).toEqual(checkpoint);
+    expect(loaded).toEqual({ status: "found", checkpoint });
 
     await Effect.runPromise(
       client
@@ -153,7 +153,7 @@ describe("handoff-store", () => {
     );
     expect(
       await Effect.runPromise(readProgressCheckpoint(client, "2026-12-16", "row52")),
-    ).toBeNull();
+    ).toMatchObject({ status: "corrupt" });
 
     await Effect.runPromise(
       client
@@ -162,7 +162,7 @@ describe("handoff-store", () => {
     );
     expect(
       await Effect.runPromise(readProgressCheckpoint(client, "2026-12-16", "row52")),
-    ).toBeNull();
+    ).toMatchObject({ status: "corrupt" });
   });
 
   it("shards large progress checkpoints into bounded R2 vehicle parts and reassembles them", async () => {
@@ -221,16 +221,22 @@ describe("handoff-store", () => {
     await Effect.runPromise(storeProgressCheckpoint(client, checkpoint, 2));
 
     const loaded = await Effect.runPromise(readProgressCheckpoint(client, "2026-12-16", "pyp"));
-    expect(loaded?.vehicles).toEqual(vehicles);
-    expect(loaded?.version === 1 ? loaded.vehicleParts : undefined).toBe(3);
+    expect(loaded.status).toBe("found");
 
-    // A missing shard fails closed so a partial checkpoint is never resumed.
+    if (loaded.status !== "found") throw new Error("Expected found checkpoint");
+
+    expect(loaded.checkpoint.vehicles).toEqual(vehicles);
+    expect(loaded.checkpoint.version === 1 ? loaded.checkpoint.vehicleParts : undefined).toBe(3);
+
+    // A missing/empty shard fails closed as corrupt so a partial checkpoint is never resumed.
     await Effect.runPromise(
       client
         .put("progress/v2/2026-12-16/pyp.part-1.json", "")
         .pipe(Effect.provide(RuntimeContext.phantom)),
     );
-    expect(await Effect.runPromise(readProgressCheckpoint(client, "2026-12-16", "pyp"))).toBeNull();
+    expect(
+      await Effect.runPromise(readProgressCheckpoint(client, "2026-12-16", "pyp")),
+    ).toMatchObject({ status: "corrupt" });
   });
 
   it("strips excess yard properties when reading legacy checkpoints", async () => {
@@ -279,7 +285,7 @@ describe("handoff-store", () => {
       readProgressCheckpoint(client, "2026-12-16", "pullsavewa"),
     );
 
-    const yard = loaded?.yards[0];
+    const yard = loaded.status === "found" ? loaded.checkpoint.yards[0] : undefined;
 
     if (!yard) throw new Error("Expected decoded yard");
 
@@ -396,7 +402,7 @@ describe("handoff-store", () => {
 
     await Effect.runPromise(storeProgressCheckpoint(client, checkpoint));
     const loaded = await Effect.runPromise(readProgressCheckpoint(client, "2026-12-24", "urgiis"));
-    expect(loaded).toEqual(checkpoint);
+    expect(loaded).toEqual({ status: "found", checkpoint });
   });
 
   it("round-trips progress checkpoints carrying crawlStartedAt", async () => {
@@ -420,7 +426,7 @@ describe("handoff-store", () => {
 
     await Effect.runPromise(storeProgressCheckpoint(client, checkpoint));
     const loaded = await Effect.runPromise(readProgressCheckpoint(client, "2026-12-24", "central"));
-    expect(loaded).toEqual(checkpoint);
+    expect(loaded).toEqual({ status: "found", checkpoint });
   });
 
   it("stores and reads v2 streamed manifests lazily without reading R2 part objects on resume, and cleans up parts cleanly", async () => {
@@ -555,7 +561,7 @@ describe("handoff-store", () => {
 
     // Resume reads ONLY the manifest (0 R2 part GETs).
     const loaded = await Effect.runPromise(readProgressCheckpoint(bucket, "2026-12-26", "pyp"));
-    expect(loaded).toEqual(manifest);
+    expect(loaded).toEqual({ status: "found", checkpoint: manifest });
     expect(partGets).toBe(0);
 
     // Individual part read works lazily when staging.
@@ -874,5 +880,114 @@ describe("handoff-store", () => {
     expect(await Effect.runPromise(readStreamedVehiclePart(bucket, key))).toMatchObject({
       status: "corrupt",
     });
+  });
+
+  it("readProgressCheckpoint distinguishes found, missing, corrupt, and read_error results", async () => {
+    const objects = new Map<string, string>();
+    let failNextGet: Error | null = null;
+    let failNextText: Error | null = null;
+
+    const bucket: HandoffBucket = {
+      put: (key, value) => {
+        objects.set(key, value);
+
+        return Effect.succeed(null);
+      },
+      get: (key) =>
+        Effect.suspend(() => {
+          if (failNextGet !== null) {
+            const err = failNextGet;
+            failNextGet = null;
+
+            return Effect.fail(err);
+          }
+
+          const value = objects.get(key);
+
+          if (value === undefined) return Effect.succeed(null);
+
+          return Effect.succeed({
+            text: () =>
+              Effect.suspend(() => {
+                if (failNextText !== null) {
+                  const err = failNextText;
+                  failNextText = null;
+
+                  return Effect.fail(err);
+                }
+
+                return Effect.succeed(value);
+              }),
+          });
+        }),
+    };
+
+    const key = "progress/v2/2026-12-26/pyp.json";
+
+    // Missing object -> { status: "missing" }
+    expect(await Effect.runPromise(readProgressCheckpoint(bucket, "2026-12-26", "pyp"))).toEqual({
+      status: "missing",
+    });
+
+    // Empty cleared object -> { status: "missing" }
+    objects.set(key, "");
+    expect(await Effect.runPromise(readProgressCheckpoint(bucket, "2026-12-26", "pyp"))).toEqual({
+      status: "missing",
+    });
+
+    // Transport error on bucket.get -> { status: "read_error", message }
+    failNextGet = new Error("R2 GET 503 Service Unavailable");
+    expect(
+      await Effect.runPromise(readProgressCheckpoint(bucket, "2026-12-26", "pyp")),
+    ).toMatchObject({
+      status: "read_error",
+      message: expect.stringContaining("R2 GET 503 Service Unavailable"),
+    });
+
+    const checkpoint: ProgressCheckpointV2 = {
+      version: 2,
+      source: "pyp",
+      day: "2026-12-26",
+      cursor: { source: "pyp", storeIndex: 2 },
+      pagesProcessed: 10,
+      raw: 1000,
+      processed: 1000,
+      rejected: 0,
+      reportedDuplicates: 0,
+      yards: [],
+      vehicles: [],
+      observed: [],
+      streamedParts: [],
+      vinYards: [],
+    };
+
+    await Effect.runPromise(storeProgressCheckpoint(bucket, checkpoint));
+
+    // Valid manifest -> { status: "found", checkpoint }
+    expect(await Effect.runPromise(readProgressCheckpoint(bucket, "2026-12-26", "pyp"))).toEqual({
+      status: "found",
+      checkpoint,
+    });
+
+    // Transport error on object.text() -> { status: "read_error", message }
+    failNextText = new Error("R2 manifest stream reset");
+    expect(
+      await Effect.runPromise(readProgressCheckpoint(bucket, "2026-12-26", "pyp")),
+    ).toMatchObject({
+      status: "read_error",
+      message: expect.stringContaining("R2 manifest stream reset"),
+    });
+
+    // Invalid JSON -> { status: "corrupt", reason }
+    objects.set(key, "{not-valid-json");
+    expect(
+      await Effect.runPromise(readProgressCheckpoint(bucket, "2026-12-26", "pyp")),
+    ).toMatchObject({ status: "corrupt" });
+
+    // Invalid schema -> { status: "corrupt", reason }
+    objects.set(key, JSON.stringify({ version: 2, bogus: true }));
+    expect(
+      await Effect.runPromise(readProgressCheckpoint(bucket, "2026-12-26", "pyp")),
+    ).toMatchObject({ status: "corrupt" });
   });
 });

@@ -152,7 +152,15 @@ function createMemoryCheckpointStore(): ProgressCheckpointStore & {
   return {
     checkpoints,
     parts,
-    load: (day, source) => Effect.succeed(checkpoints.get(`${day}:${source}`) ?? null),
+    load: (day, source) => {
+      const checkpoint = checkpoints.get(`${day}:${source}`);
+
+      return Effect.succeed(
+        checkpoint === undefined
+          ? ({ status: "missing" } as const)
+          : ({ status: "found", checkpoint } as const),
+      );
+    },
     save: (checkpoint) =>
       Effect.sync(() => {
         checkpoints.set(`${checkpoint.day}:${checkpoint.source}`, checkpoint);

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { IngestionSource } from "./source.ts";
 import {
+  deriveSharedOriginConcurrencyByGroup,
   deriveSharedOriginGroupBySource,
   HEAVYTRUCKPARTS_SHARED_BACKEND,
   SHARED_API_BACKENDS,
@@ -130,6 +131,32 @@ describe("shared-upstream-servers", () => {
 
     expect(() => urgSharedServerByHost(duplicateHost)).toThrow(
       'URG host "aviationauto.com" is assigned to multiple shared servers ("aws" and "other")',
+    );
+  });
+
+  test("derives per-group scheduler concurrency limits with urg:aws at 2 and all other shared groups at 1", () => {
+    const limits = deriveSharedOriginConcurrencyByGroup();
+
+    expect(Object.fromEntries(limits)).toEqual({
+      vinplus: 1,
+      heavytruckparts: 1,
+      "urg:aws": 2,
+      "urg:66.42.115.19": 1,
+    });
+
+    const invalidLimit: readonly UrgSharedServer[] = [
+      {
+        server: "aws",
+        maxConcurrentSources: 0,
+        hosts: [
+          { host: "aviationauto.com", source: "aviation", schedulerScope: "source" },
+          { host: "caltonautoparts.com", source: "calton", schedulerScope: "source" },
+        ],
+      },
+    ];
+
+    expect(() => deriveSharedOriginConcurrencyByGroup(invalidLimit, [])).toThrow(
+      'Shared origin group "urg:aws" has invalid maxConcurrentSources (0)',
     );
   });
 });

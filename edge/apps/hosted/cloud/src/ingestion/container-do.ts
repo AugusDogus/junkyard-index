@@ -11,10 +11,11 @@ import {
 // killed at the 256 MiB of "lite".
 const INSTANCE_TYPE = "basic" as const;
 
-// Keep headroom above the 5 registered Durable Object container slots
-// (pool-0..pool-3 plus pool-large) so Cloudflare Containers never rejects
-// slot allocation with NoContainerInstanceError. Inactive slots bill $0, and
-// CONTAINER_CONCURRENCY + stop() keep active concurrency at <= 2.
+// Keep headroom above the 4 active Durable Object container slots
+// (`pool-0`, `pool-1`, `pool-large-1`, `pool-large-2`) plus rollout overlap so
+// Cloudflare Containers never rejects slot allocation with
+// NoContainerInstanceError. Inactive slots bill $0, and stop() shuts down each
+// slot as soon as its lane finishes.
 const MAX_INSTANCES = 6;
 
 const IDLE_SHUTDOWN_MS = 60_000;
