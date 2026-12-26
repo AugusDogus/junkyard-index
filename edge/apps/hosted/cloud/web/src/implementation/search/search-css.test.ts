@@ -363,6 +363,7 @@ describe("search.css muted button hover contrast", () => {
       ".guest-search button.guest-destination-info-btn",
       '.guest-location-dialog .paid-advanced > div[role="group"] button',
       ":is(.guest-search, .guest-location-dialog) .guest-segmented button",
+      ".guest-search button.guest-filters-locked-chip",
       ":is(.guest-search, .guest-location-dialog) .paid-filter-add",
       ":is(.guest-search, .guest-location-dialog) button.paid-facet-search-clear",
       ":is(.guest-search, .guest-location-dialog) button.year-inline-clear",
