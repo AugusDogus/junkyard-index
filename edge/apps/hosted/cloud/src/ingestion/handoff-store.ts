@@ -351,7 +351,7 @@ function isStrictVehiclePart(value: unknown): value is readonly CensusVehicle[] 
   return true;
 }
 
-function progressCheckpointKey(day: typeof IngestionDay.Type, source: IngestionSource): string {
+function progressCheckpointKey(day: typeof IngestionDay.Type, source: string): string {
   return `progress/v2/${day}/${source}.json`;
 }
 
@@ -620,6 +620,69 @@ function parseProgressCheckpointPart(text: string): readonly CensusVehicle[] | n
   if (isStrictVehiclePart(parsed)) return parsed;
 
   return Option.getOrNull(decodeProgressCheckpointVehiclePart(parsed));
+}
+
+export type ProgressCheckpointInspection =
+  | { readonly status: "absent" }
+  | {
+      readonly status: "present";
+      readonly pendingPublishRunId: string | null;
+    }
+  | { readonly status: "unreadable"; readonly reason: string };
+
+/**
+ * Inspects only the R2 manifest at `progress/v2/{day}/{source}.json` without
+ * loading vehicle part payloads. Fails closed (`status: "unreadable"`) on any
+ * R2 read error, malformed JSON, schema mismatch, or source/day identity
+ * mismatch so callers never delete staging rows whose checkpoint status is
+ * unknown.
+ */
+export function inspectProgressCheckpoint(
+  bucket: HandoffBucket,
+  day: typeof IngestionDay.Type,
+  source: string,
+): Effect.Effect<ProgressCheckpointInspection> {
+  const key = progressCheckpointKey(day, source);
+
+  return Effect.gen(function* () {
+    const object = yield* bucket.get(key);
+
+    if (!object) return { status: "absent" } as const;
+
+    const text = yield* object.text();
+
+    // `clearProgressCheckpoint` writes an empty string when `bucket.delete` is unavailable.
+    if (!text) return { status: "absent" } as const;
+
+    const manifest = parseProgressCheckpoint(text);
+
+    if (!manifest)
+      return {
+        status: "unreadable",
+        reason: "Invalid JSON or schema in progress checkpoint manifest",
+      } as const;
+
+    if (manifest.source !== source || manifest.day !== day)
+      return {
+        status: "unreadable",
+        reason: "Progress checkpoint manifest identity mismatch",
+      } as const;
+
+    return {
+      status: "present",
+      pendingPublishRunId: manifest.pendingPublish?.runId ?? null,
+    } as const;
+  }).pipe(
+    Effect.provide(RuntimeContext.phantom),
+    Effect.catchCause((cause): Effect.Effect<ProgressCheckpointInspection> =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.interrupt
+        : Effect.succeed({
+            status: "unreadable",
+            reason: Cause.pretty(cause).slice(0, 500),
+          }),
+    ),
+  );
 }
 
 export function readProgressCheckpoint(
