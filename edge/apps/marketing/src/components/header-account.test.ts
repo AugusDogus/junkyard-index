@@ -9,6 +9,7 @@ import {
   hasAccountHintCookieInHeader,
   parseAccountHintFromCookieHeader,
   renderEdgeAccountSlotHtml,
+  signOutAccount,
 } from "./header-account.ts";
 
 test("account hint cookie round-trips valid display identity and rejects malformed or non-http images", () => {
@@ -83,4 +84,52 @@ test("edge HTML slot escapes attributes and renders avatar or neutral pending ri
   expect(withAvatar).toContain('src="https://cdn.discordapp.com/avatars/123/abc.png"');
   expect(withAvatar).toContain("&quot;Boss&quot; &lt;script&gt;");
   expect(withAvatar).not.toContain("<script>");
+});
+
+test("signOutAccount drains the sign-out response body before navigating home", async () => {
+  const events: string[] = [];
+  let finishBody: (() => void) | undefined;
+
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      finishBody = () => {
+        events.push("body-chunk");
+        controller.enqueue(new TextEncoder().encode('{"success":true}'));
+        controller.close();
+      };
+    },
+  });
+
+  const pending = signOutAccount({
+    clearLocalState: () => {
+      events.push("clear");
+    },
+    fetchImpl: async (input, init) => {
+      events.push(`fetch:${init.method}:${input}`);
+
+      return new Response(body, {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    },
+    assignLocation: (url) => {
+      events.push(`assign:${url}`);
+    },
+  });
+
+  await Promise.resolve();
+  await Promise.resolve();
+
+  expect(events).toEqual(["clear", "fetch:POST:/api/auth/sign-out"]);
+  expect(finishBody).toBeDefined();
+  finishBody?.();
+  await pending;
+
+  expect(events).toEqual([
+    "clear",
+    "fetch:POST:/api/auth/sign-out",
+    "body-chunk",
+    "clear",
+    "assign:/",
+  ]);
 });
