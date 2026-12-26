@@ -1,3 +1,7 @@
+import {
+  HEAVYTRUCKPARTS_SHARED_BACKEND,
+  VINPLUS_SHARED_BACKEND,
+} from "@junkyard-index/inventory/shared-upstream-servers";
 import type { DurableSourceCursor } from "./durable-cursor";
 import type { DurableIngestionSource } from "./durable-source";
 import { heavyTruckPartsHostPolicy } from "./heavytruckparts-host-slot";
@@ -48,19 +52,27 @@ const URG_ORIGINS: Partial<Record<DurableIngestionSource, readonly string[]>> =
   };
 
 /** Sources whose every request takes a VinPlus or Heavy Truck Parts slot. */
-const HOST_POLICIES: Partial<
-  Record<DurableIngestionSource, readonly ProviderLeasePolicy[]>
-> = {
-  vinplus: [VINPLUS_HOST_POLICY],
-  joliet: [VINPLUS_HOST_POLICY],
-  littleton: [VINPLUS_HOST_POLICY],
-  pickers: [VINPLUS_HOST_POLICY],
-  pipes: [VINPLUS_HOST_POLICY],
-  uwrench: [VINPLUS_HOST_POLICY],
-  heavytruckparts: [heavyTruckPartsHostPolicy],
-  cstruck: [heavyTruckPartsHostPolicy],
-  dutchers: [heavyTruckPartsHostPolicy],
-};
+const HOST_POLICIES = new Map<
+  DurableIngestionSource,
+  readonly ProviderLeasePolicy[]
+>([
+  ...VINPLUS_SHARED_BACKEND.sources.map(
+    (
+      source,
+    ): readonly [DurableIngestionSource, readonly ProviderLeasePolicy[]] => [
+      source,
+      [VINPLUS_HOST_POLICY],
+    ],
+  ),
+  ...HEAVYTRUCKPARTS_SHARED_BACKEND.sources.map(
+    (
+      source,
+    ): readonly [DurableIngestionSource, readonly ProviderLeasePolicy[]] => [
+      source,
+      [heavyTruckPartsHostPolicy],
+    ],
+  ),
+]);
 
 /** Claims for the lanes of `policies`, with a place in each group for each of
  * its lanes that `atOnce` requests can use together. */
@@ -94,7 +106,7 @@ function claimsOfOrigins(
   return claimsOf(
     [
       ...origins.flatMap((origin) => sharedProviderHostPolicy(origin) ?? []),
-      ...(HOST_POLICIES[source] ?? []),
+      ...(HOST_POLICIES.get(source) ?? []),
     ],
     source === "urgiis" ? URGIIS_ACTIVE_TENANTS : 1,
   );

@@ -6,6 +6,7 @@ RUN bun install --frozen-lockfile --production
 
 COPY tsconfig.json schema.ts ./
 COPY src ./src
+COPY edge/packages/inventory/src/shared-upstream-servers.ts ./edge/packages/inventory/src/shared-upstream-servers.ts
 COPY scripts/ingestion-container ./scripts/ingestion-container
 
 # Bundle server + lazy connector chunks (~14 MB) and install only the 4 native

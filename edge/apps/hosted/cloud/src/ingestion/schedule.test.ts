@@ -1,4 +1,5 @@
-import { activeIngestionSources } from "@junkyard-index/inventory/source";
+import { deriveSharedOriginGroupBySource } from "@junkyard-index/inventory/shared-upstream-servers";
+import { activeIngestionSources, IngestionSource } from "@junkyard-index/inventory/source";
 import { expect, test } from "bun:test";
 import type { IngestionSourceDay } from "./contracts.ts";
 import {
@@ -26,6 +27,7 @@ import {
   RETRY_DELAY_MS,
   selectPassBatch,
   selectPassSources,
+  sharedOriginGroup,
   STALE_AFTER_MS,
 } from "./schedule.ts";
 
@@ -1899,4 +1901,41 @@ test("24-hour replay comparison: stale calton recovers and finishes while no sma
     expect(optStart ?? Infinity).toBeLessThanOrEqual(baseStart ?? 0);
     expect(optPub ?? Infinity).toBeLessThanOrEqual(basePub ?? 0);
   }
+});
+
+test("sharedOriginGroup derives directly from the canonical shared-upstream-servers registry without putting urgiis in urg:aws", () => {
+  const canonical = deriveSharedOriginGroupBySource();
+
+  for (const source of IngestionSource.literals) {
+    expect(sharedOriginGroup(source)).toBe(canonical.get(source) ?? null);
+  }
+
+  // Multi-tenant urgiis stays in urg:66.42.115.19 (shared with pratt via lambert)
+  // rather than blocking urg:aws (aviation, calton, central, jimsimport, scotts)
+  // for all 18 URG IIS yards because tilghmansautoparts.com is host-lane-only.
+  expect(sharedOriginGroup("urgiis")).toBe("urg:66.42.115.19");
+  expect(sharedOriginGroup("pratt")).toBe("urg:66.42.115.19");
+
+  for (const awsSource of ["aviation", "calton", "central", "jimsimport", "scotts"] as const) {
+    expect(sharedOriginGroup(awsSource)).toBe("urg:aws");
+  }
+
+  expect(sharedOriginGroup("chaz")).toBeNull();
+
+  // Behavioral check: an in-flight urgiis run defers pratt (same 66.42.115.19 server)
+  // but does NOT block standalone urg:aws sources.
+  const urgiisInFlight = dayRow({
+    source: "urgiis",
+    lastStartedAt: T0,
+    lastCompletedAt: null,
+  });
+
+  expect(
+    dueSources({
+      days: [urgiisInFlight],
+      enabledSources: ["urgiis", "pratt", "aviation", "calton", "central", "jimsimport", "scotts"],
+      pausedSources: new Set(),
+      nowMs: T0 + 5 * 60_000,
+    }),
+  ).toEqual(["aviation", "calton", "central", "jimsimport", "scotts"]);
 });

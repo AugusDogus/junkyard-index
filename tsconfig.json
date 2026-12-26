@@ -32,7 +32,10 @@
     "baseUrl": ".",
     "paths": {
       "~/*": ["./src/*"],
-      "~/schema": ["./schema.ts"]
+      "~/schema": ["./schema.ts"],
+      "@junkyard-index/inventory/shared-upstream-servers": [
+        "./edge/packages/inventory/src/shared-upstream-servers.ts"
+      ]
     }
   },
   "include": [
