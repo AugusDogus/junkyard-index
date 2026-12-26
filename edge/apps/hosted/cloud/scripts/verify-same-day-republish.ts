@@ -16,6 +16,7 @@ import {
   recordAttemptStart,
   recordAttemptStop,
 } from "../src/ingestion/day-store.ts";
+import { STALE_IN_FLIGHT_TAKEOVER_MS } from "../src/ingestion/schedule.ts";
 import { allowSameDayOperatorRepublish } from "../src/migrations/same-day-operator-republish.ts";
 import type {
   CensusPart,
@@ -662,6 +663,70 @@ const verify = Effect.gen(function* () {
     [{ published: true, validation_rejected: false }],
   );
 
+  // Test 8: Stale in-flight takeover on real PostgreSQL 17.8 (dead republish on published=true
+  //         cannot overlap before takeover window, never triggers cron, and yields exact 1 winner
+  //         across two concurrent connections at takeover cutoff without incrementing failed_attempts).
+  const deadStartAt = T0 + 2 * HOUR_MS;
+
+  const deadRepub = yield* recordAttemptStart({
+    source: "speedys",
+    day: DAY,
+    runId: "op-repub-dead",
+    startedAt: deadStartAt,
+    allowRepublish: true,
+  });
+
+  assert(deadRepub);
+
+  assert.equal(
+    yield* recordAttemptStart({
+      source: "speedys",
+      day: DAY,
+      runId: "op-repub-early",
+      startedAt: deadStartAt + STALE_IN_FLIGHT_TAKEOVER_MS - 1,
+      allowRepublish: true,
+    }),
+    null,
+  );
+
+  assert.equal(
+    yield* recordAttemptStart({
+      source: "speedys",
+      day: DAY,
+      runId: "cron-must-not-take-over",
+      startedAt: deadStartAt + STALE_IN_FLIGHT_TAKEOVER_MS + 60_000,
+      allowRepublish: false,
+    }),
+    null,
+  );
+
+  const takeoverAt = deadStartAt + STALE_IN_FLIGHT_TAKEOVER_MS;
+
+  const [pgRaceA, pgRaceB] = yield* Effect.all(
+    [
+      recordAttemptStart({
+        source: "speedys",
+        day: DAY,
+        runId: "pg-takeover-a",
+        startedAt: takeoverAt,
+        allowRepublish: true,
+      }),
+      recordAttemptStart({
+        source: "speedys",
+        day: DAY,
+        runId: "pg-takeover-b",
+        startedAt: takeoverAt,
+        allowRepublish: true,
+      }),
+    ],
+    { concurrency: "unbounded" },
+  );
+
+  const pgWinners = [pgRaceA, pgRaceB].filter((r) => r !== null);
+  assert.equal(pgWinners.length, 1);
+  assert.equal(pgWinners[0]?.attempts, deadRepub.attempts + 1);
+  assert.equal(pgWinners[0]?.failedAttempts, deadRepub.failedAttempts);
+
   // Verify safe undo AFTER pruning earlier same-day rows succeeds cleanly.
   yield* sql`DELETE FROM alerts.search_publication p
     WHERE EXISTS (
@@ -708,7 +773,7 @@ await Effect.runPromise(
         PgClient.layer({
           path: join(dir, ".s.PGSQL.5432"),
           database: "postgres",
-          maxConnections: 1,
+          maxConnections: 2,
           prepare: false,
         }),
       ),

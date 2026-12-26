@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
-import { Cause, Clock, Effect, Exit, Option, Result, Schema } from "effect";
+import { Cause, Clock, Duration, Effect, Exit, Option, Result, Schema } from "effect";
 import { isSqlError, type SqlError } from "effect/sql/SqlError";
 import {
   censusPartDigest,
@@ -91,6 +91,8 @@ const MAX_BATCH_CONTINUATION_SLICES = 100;
 const MID_CRAWL_HTTP_403_RE = /\b(?:HTTP\s*403|received\s+(?:HTTP\s*)?403)\b/iu;
 const MAX_CONSECUTIVE_ZERO_PROGRESS_COOLDOWNS = 4;
 const DEFAULT_PART_IO_RETRY_DELAYS_MS: readonly number[] = [100, 250, 500];
+const HARD_DEADLINE_CLEANUP_TIMEOUT = Duration.seconds(15);
+const HARD_DEADLINE_ABORT_ERROR = "Pass hard deadline reached; attempt aborted to prevent overlap.";
 
 class StreamedPartIntegrityError extends Error {
   constructor(message: string) {
@@ -302,6 +304,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly runner: ChunkRunner;
   readonly maxChunks?: number;
   readonly deadlineMs?: number;
+  readonly hardDeadlineMs?: number;
   readonly republish?: boolean;
   readonly progressStore?: ProgressCheckpointStore;
   /** Earlier UTC days whose unfinished progress this source may continue. Only
@@ -321,7 +324,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly partIoBackoffMs?: readonly number[];
   readonly sleep?: (delayMs: number) => Effect.Effect<void>;
 }) {
-  const { source, day, runId, runner, deadlineMs, progressStore } = params;
+  const { source, day, runId, runner, deadlineMs, hardDeadlineMs, progressStore } = params;
   const republish = params.republish ?? false;
   const maxChunks = params.maxChunks ?? MAX_CHUNKS_PER_RUN;
   const resumeDays = params.resumeDays ?? 0;
@@ -2060,11 +2063,53 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     } satisfies SourceRunOutcome;
   });
 
-  // Guarantee an unexpected defect or unhandled failure after recordAttemptStart
-  // never leaves last_completed_at NULL and orphans the source for the rest of the day.
+  // Guarantee an unexpected defect, hard pass timeout, or unhandled failure after
+  // recordAttemptStart never leaves last_completed_at NULL when the DB is reachable,
+  // and always terminates strictly before STALE_IN_FLIGHT_TAKEOVER_MS.
   // recordAttemptStop filters on `last_completed_at IS NULL`, so a failure after
   // recordAttemptPublished cannot overwrite a completed publish.
-  return yield* executeAttempt.pipe(
+  const boundedAttempt =
+    hardDeadlineMs === undefined
+      ? executeAttempt
+      : Effect.gen(function* () {
+          const remainingMs = Math.max(1, hardDeadlineMs - startedAt);
+
+          const timed = yield* executeAttempt.pipe(
+            Effect.timeoutOption(Duration.millis(remainingMs)),
+          );
+
+          if (Option.isSome(timed)) return timed.value;
+
+          const abortedAt = yield* Clock.currentTimeMillis;
+
+          yield* Effect.logWarning("Ingestion attempt aborted at hard pass deadline", {
+            source,
+            day,
+            runId,
+            startedAt,
+            hardDeadlineMs,
+            abortedAt,
+          });
+
+          yield* recordAttemptStop({
+            source,
+            day,
+            runId,
+            completedAt: abortedAt,
+            validationRejected: false,
+            error: HARD_DEADLINE_ABORT_ERROR,
+          }).pipe(Effect.timeoutOption(HARD_DEADLINE_CLEANUP_TIMEOUT), Effect.ignore);
+
+          return {
+            source,
+            day,
+            runId,
+            status: "held",
+            error: HARD_DEADLINE_ABORT_ERROR,
+          } satisfies SourceRunOutcome;
+        });
+
+  return yield* boundedAttempt.pipe(
     Effect.onExit((exit) => {
       if (Exit.isSuccess(exit)) return Effect.void;
 
@@ -2079,7 +2124,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           validationRejected: false,
           error: Cause.pretty(exit.cause).slice(0, 500),
         });
-      }).pipe(Effect.ignore);
+      }).pipe(Effect.timeoutOption(HARD_DEADLINE_CLEANUP_TIMEOUT), Effect.ignore);
     }),
   );
 });

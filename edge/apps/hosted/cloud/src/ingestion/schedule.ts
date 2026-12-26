@@ -30,6 +30,16 @@ export const STORAGE_UNAVAILABLE_COOLDOWN_MS = 60 * 1000;
 export const MAX_STORAGE_UNAVAILABLE_DEFERRALS = 6;
 export const MAX_CHECKPOINT_COOLDOWN_MS = 60 * 60 * 1000;
 export const IN_FLIGHT_CONFLICT_WINDOW_MS = 20 * 60 * 1000;
+
+/**
+ * Age after which an unresolved in-flight attempt (`last_completed_at IS NULL`
+ * and `last_error IS NULL`) is unambiguously dead and eligible for atomic
+ * takeover. Strictly greater than both the enforced hard pass timeout (13m +
+ * 30s cleanup) and Cloudflare's 15m wall-clock ceiling for cron / DO alarms,
+ * and aligned with `IN_FLIGHT_CONFLICT_WINDOW_MS` so shared-origin group locks
+ * and self-takeover release together.
+ */
+export const STALE_IN_FLIGHT_TAKEOVER_MS = 20 * 60 * 1000;
 export const LARGE_IN_FLIGHT_WINDOW_MS = 12 * 60 * 1000;
 export const CHECKPOINT_RESUME_ERROR = "Pass soft deadline reached; checkpoint saved for resume.";
 
@@ -155,6 +165,16 @@ export function hasSavedCheckpointError(error: string | null): boolean {
     isRateLimitCooldownError(error) ||
     isTransientCooldownError(error) ||
     isStorageUnavailableCooldownError(error)
+  );
+}
+
+export function isStaleInFlight(day: IngestionSourceDay, nowMs: number): boolean {
+  return (
+    day.lastStartedAt !== null &&
+    day.lastCompletedAt === null &&
+    day.lastError === null &&
+    day.attempts < MAX_CHECKPOINT_ATTEMPTS_PER_DAY &&
+    nowMs - day.lastStartedAt >= STALE_IN_FLIGHT_TAKEOVER_MS
   );
 }
 
@@ -313,6 +333,8 @@ export function dueSources(params: {
     source: IngestionSource,
     day: IngestionSourceDay | undefined,
   ): boolean => {
+    if (day !== undefined && isStaleInFlight(day, params.nowMs)) return true;
+
     if (
       day?.lastError === CHECKPOINT_RESUME_ERROR ||
       isStorageUnavailableCooldownError(day?.lastError ?? null)
@@ -397,9 +419,15 @@ export function dueSources(params: {
 
       if (!day) return true;
 
-      if (params.republish && day.published) return day.lastCompletedAt !== null;
+      if (params.republish && day.published) {
+        return day.lastCompletedAt !== null || isStaleInFlight(day, params.nowMs);
+      }
 
-      if (day.published || day.validationRejected || isExhausted(day)) return false;
+      if (day.published || day.validationRejected) return false;
+
+      if (isStaleInFlight(day, params.nowMs)) return true;
+
+      if (isExhausted(day)) return false;
 
       const groupCount = group !== null ? (cooldownCounts.get(group) ?? 1) : 1;
 

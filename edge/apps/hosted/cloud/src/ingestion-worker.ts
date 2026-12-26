@@ -2,7 +2,18 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { RuntimeContext } from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { IngestionSource } from "@junkyard-index/inventory/source";
-import { Cause, Clock, Config, Effect, Layer, Option, Redacted, Result, Schema } from "effect";
+import {
+  Cause,
+  Clock,
+  Config,
+  Duration,
+  Effect,
+  Layer,
+  Option,
+  Redacted,
+  Result,
+  Schema,
+} from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { SqlClient } from "effect/sql";
 import { requestDatabase } from "./infrastructure/database.ts";
@@ -56,6 +67,14 @@ import {
   type HandoffSnapshot,
 } from "./ingestion/handoff-store.ts";
 import type { RunDiagnostics } from "./ingestion/run-diagnostics.ts";
+import {
+  createOperatorPassCoordinator,
+  summarizePassResult,
+  type EnqueueOperatorPassResult,
+  type OperatorPassRequest,
+  type OperatorPassStatusSnapshot,
+  type OperatorPassStorage,
+} from "./ingestion/pass-runner.ts";
 import { readPausedSources } from "./source-pause.ts";
 import {
   dueSources,
@@ -69,6 +88,18 @@ import {
 } from "./ingestion/schedule.ts";
 
 export class DailyIngestion extends Cloudflare.Worker<DailyIngestion, {}>()("DailyIngestion") {}
+
+interface IngestionPassRunnerRpc extends Cloudflare.DurableObjectShape {
+  readonly enqueue: (
+    request: OperatorPassRequest,
+  ) => Effect.Effect<EnqueueOperatorPassResult, never, RuntimeContext>;
+  readonly getStatus: () => Effect.Effect<OperatorPassStatusSnapshot, never, RuntimeContext>;
+}
+
+class IngestionPassRunner extends Cloudflare.DurableObject<
+  IngestionPassRunner,
+  IngestionPassRunnerRpc
+>()("IngestionPassRunner") {}
 
 const PROGRESS_CHECKPOINT_RETENTION_SECONDS = 60 * 60 * 24 * 7;
 
@@ -88,9 +119,21 @@ const passCron = "*/5 4-23 * * *";
 const CRON_BATCH_LIMIT = 24;
 const CONTAINER_CONCURRENCY = 2;
 const HTTP_WORKER_CONCURRENCY = 6;
-const SOFT_PASS_DEADLINE_MS = 7 * 60 * 1000;
-const CONTAINER_CHUNK_TIMEOUT = "4 minutes" as const;
+export const SOFT_PASS_DEADLINE_MS = 7 * 60 * 1000;
+export const CONTAINER_CHUNK_TIMEOUT_MS = 4 * 60 * 1000;
+
+/**
+ * Enforced hard timeout for a pass invocation. Strictly greater than
+ * `SOFT_PASS_DEADLINE_MS + CONTAINER_CHUNK_TIMEOUT_MS` (11m) so healthy chunks
+ * and staging finish normally, and strictly below both Cloudflare's 15m
+ * cron/DO-alarm wall-clock limit and `STALE_IN_FLIGHT_TAKEOVER_MS` (20m) so a
+ * live pass can mathematically never still be executing when a takeover begins.
+ */
+export const HARD_PASS_TIMEOUT_MS = 13 * 60 * 1000;
+const PASS_OUTER_TIMEOUT_MS = HARD_PASS_TIMEOUT_MS + 30 * 1000;
+const CONTAINER_CHUNK_TIMEOUT = Duration.millis(CONTAINER_CHUNK_TIMEOUT_MS);
 const CONTAINER_STOP_TIMEOUT = "15 seconds" as const;
+const OPERATOR_PASS_DO_NAME = "operator";
 
 const LARGE_SOURCES = new Set<IngestionSource>([
   "hollanderstores",
@@ -196,6 +239,93 @@ export function planRunRequest(body: typeof RunRequest.Type, currentDay: typeof 
     if (body.maxSources !== undefined) passInput = { ...passInput, maxSources: body.maxSources };
 
     return passInput;
+  });
+}
+
+export interface OperatorRunDispatch {
+  readonly isConfigured: boolean;
+  readonly enabledSources: readonly IngestionSource[];
+  readonly enqueue: (request: OperatorPassRequest) => Effect.Effect<EnqueueOperatorPassResult>;
+}
+
+export interface OperatorRunHttpResponse {
+  readonly status: 200 | 202 | 400 | 403 | 429;
+  readonly body: unknown;
+}
+
+export function handleOperatorRunRequest(
+  body: typeof RunRequest.Type,
+  currentDay: typeof IngestionDay.Type,
+  dispatch: OperatorRunDispatch,
+): Effect.Effect<OperatorRunHttpResponse> {
+  return Effect.gen(function* () {
+    const parsed = yield* planRunRequest(body, currentDay).pipe(Effect.result);
+
+    if (Result.isFailure(parsed)) {
+      return {
+        status: 400 as const,
+        body: { error: parsed.failure },
+      };
+    }
+
+    if (!dispatch.isConfigured) {
+      return {
+        status: 200 as const,
+        body: { day: currentDay, status: "unconfigured" as const, outcomes: [] },
+      };
+    }
+
+    const planned = parsed.success;
+    const selected = selectPassSources(dispatch.enabledSources, planned.requestedSources);
+
+    if (selected === null) {
+      return {
+        status: 403 as const,
+        body: { day: currentDay, status: "not_enrolled" as const, outcomes: [] },
+      };
+    }
+
+    if (selected.length === 0) {
+      return {
+        status: 200 as const,
+        body: { day: currentDay, status: "disabled" as const, outcomes: [] },
+      };
+    }
+
+    const request: OperatorPassRequest = {
+      day: planned.day,
+      republish: planned.republish ?? false,
+      ...(planned.requestedSources !== undefined ? { sources: selected } : undefined),
+      ...(planned.maxSources !== undefined ? { maxSources: planned.maxSources } : undefined),
+    };
+
+    const enqueued = yield* dispatch.enqueue(request);
+
+    if (!enqueued.accepted) {
+      return {
+        status: 429 as const,
+        body: {
+          error: `Operator pass queue is full (max ${enqueued.maxQueued} queued passes).`,
+          maxQueued: enqueued.maxQueued,
+        },
+      };
+    }
+
+    return {
+      status: 202 as const,
+      body: {
+        passId: enqueued.pass.passId,
+        status: enqueued.pass.status,
+        day: enqueued.pass.day,
+        ...(enqueued.pass.sources !== undefined ? { sources: enqueued.pass.sources } : undefined),
+        ...(enqueued.pass.maxSources !== undefined
+          ? { maxSources: enqueued.pass.maxSources }
+          : undefined),
+        republish: enqueued.pass.republish,
+        enqueuedAt: enqueued.pass.enqueuedAt,
+        queuePosition: enqueued.queuePosition,
+      },
+    };
   });
 }
 
@@ -307,6 +437,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
 
   const nowMs = yield* Clock.currentTimeMillis;
   const passDeadlineMs = nowMs + SOFT_PASS_DEADLINE_MS;
+  const hardPassDeadlineMs = nowMs + HARD_PASS_TIMEOUT_MS;
 
   const { days, paused, lastPublishedAt, resumableSources } = yield* Effect.gen(function* () {
     const days = yield* listSourceDays(params.day);
@@ -390,6 +521,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
             runId,
             runner,
             deadlineMs: passDeadlineMs,
+            hardDeadlineMs: hardPassDeadlineMs,
             republish,
             progressStore: progressStoreForSource(source),
             resumeDays: RESUME_DAYS[source] ?? 0,
@@ -454,6 +586,19 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
       );
     },
     { concurrency: Math.max(1, executionLanes.length) },
+  ).pipe(
+    Effect.timeoutOption(Duration.millis(PASS_OUTER_TIMEOUT_MS)),
+    Effect.flatMap((timed) => {
+      if (Option.isSome(timed)) return Effect.succeed(timed.value);
+
+      const emptyLanes: readonly (readonly SourceRunOutcome[])[] = [];
+
+      return Effect.logWarning("Daily ingestion pass aborted at outer hard timeout", {
+        day: params.day,
+        hardTimeoutMs: HARD_PASS_TIMEOUT_MS,
+        outerTimeoutMs: PASS_OUTER_TIMEOUT_MS,
+      }).pipe(Effect.as(emptyLanes));
+    }),
   );
 
   const outcomes = laneResults.flat();
@@ -683,23 +828,84 @@ export default DailyIngestion.make(
         Effect.ignore,
       );
 
+    const executeDuePass = (passInput: PassInput) =>
+      runDuePass(
+        passInput,
+        database,
+        callHttpWorker,
+        callContainer,
+        stopContainer,
+        saveHandoff,
+        saveDiagnostics,
+        saveTerminalCursor,
+        loadPreviousCursor,
+        progressStoreForSource,
+        reportProviderStatus,
+      );
+
+    const passRunnerLive = IngestionPassRunner.make(
+      Effect.gen(function* () {
+        const state = yield* Cloudflare.DurableObjectState;
+
+        return Effect.gen(function* () {
+          const runtimeContext = yield* RuntimeContext;
+
+          const storage: OperatorPassStorage = {
+            get: (key) =>
+              state.storage.get(key).pipe(Effect.provideService(RuntimeContext, runtimeContext)),
+            put: (key, value) =>
+              state.storage
+                .put(key, value)
+                .pipe(Effect.provideService(RuntimeContext, runtimeContext)),
+            getAlarm: () =>
+              state.storage.getAlarm().pipe(Effect.provideService(RuntimeContext, runtimeContext)),
+            setAlarm: (scheduledTime) =>
+              state.storage
+                .setAlarm(scheduledTime)
+                .pipe(Effect.provideService(RuntimeContext, runtimeContext)),
+          };
+
+          const coordinator = yield* createOperatorPassCoordinator({
+            storage,
+            now: () => Clock.currentTimeMillis,
+            runPass: (pass) =>
+              executeDuePass({
+                day: pass.day,
+                republish: pass.republish,
+                ...(pass.sources !== undefined ? { requestedSources: pass.sources } : undefined),
+                ...(pass.maxSources !== undefined ? { maxSources: pass.maxSources } : undefined),
+              }).pipe(
+                Effect.tap((result) =>
+                  Effect.logInfo("Daily ingestion operator pass completed", {
+                    passId: pass.passId,
+                    republish: pass.republish,
+                    ...result,
+                  }),
+                ),
+                Effect.map(summarizePassResult),
+              ),
+          });
+
+          return {
+            enqueue: (request: OperatorPassRequest) => coordinator.enqueue(request),
+            getStatus: () => coordinator.getStatus(),
+            alarm: () => coordinator.alarm(),
+          };
+        });
+      }),
+    );
+
+    const passRunnerNamespace = yield* IngestionPassRunner.pipe(Effect.provide(passRunnerLive));
+
     yield* Cloudflare.Workers.cron(passCron, ({ scheduledTime }) =>
       Effect.gen(function* () {
         const day = utcDay(Number(scheduledTime));
 
-        const result = yield* runDuePass(
-          { day, maxSources: CRON_BATCH_LIMIT, republish: false },
-          database,
-          callHttpWorker,
-          callContainer,
-          stopContainer,
-          saveHandoff,
-          saveDiagnostics,
-          saveTerminalCursor,
-          loadPreviousCursor,
-          progressStoreForSource,
-          reportProviderStatus,
-        );
+        const result = yield* executeDuePass({
+          day,
+          maxSources: CRON_BATCH_LIMIT,
+          republish: false,
+        });
 
         yield* Effect.logInfo("Daily ingestion cron tick", result);
       }).pipe(
@@ -752,6 +958,18 @@ export default DailyIngestion.make(
             },
           ).pipe(Effect.provide(database));
 
+          const operatorPasses = yield* passRunnerNamespace
+            .getByName(OPERATOR_PASS_DO_NAME)
+            .getStatus()
+            .pipe(
+              Effect.provide(RuntimeContext.phantom),
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Failed to read operator pass status from Durable Object", {
+                  cause: Cause.pretty(cause).slice(0, 300),
+                }).pipe(Effect.as(null)),
+              ),
+            );
+
           return yield* HttpServerResponse.json({
             day,
             enabledCount: enabled.length,
@@ -767,6 +985,7 @@ export default DailyIngestion.make(
             nextRetryAt: nextRetryAt({ days, enabledSources: enabled, pausedSources: paused }),
             complete: passComplete({ days, enabledSources: enabled, pausedSources: paused }),
             days,
+            operatorPasses,
           });
         }
 
@@ -808,35 +1027,33 @@ export default DailyIngestion.make(
         if (req.method === "POST" && url.pathname === "/run") {
           const rawBody = yield* req.json;
 
-          const parsed = yield* Schema.decodeUnknownEffect(RunRequest)(rawBody).pipe(
-            Effect.mapError(() => "Invalid run request payload."),
-            Effect.flatMap((body) => planRunRequest(body, utcDay(nowMs))),
+          const decoded = yield* Schema.decodeUnknownEffect(RunRequest)(rawBody).pipe(
             Effect.result,
           );
 
-          if (Result.isFailure(parsed)) {
+          if (Result.isFailure(decoded)) {
             return yield* HttpServerResponse.json(
-              { error: parsed.failure },
+              { error: "Invalid run request payload." },
               { status: 400, headers: { "cache-control": "private, no-store" } },
             );
           }
 
-          const result = yield* runDuePass(
-            parsed.success,
-            database,
-            callHttpWorker,
-            callContainer,
-            stopContainer,
-            saveHandoff,
-            saveDiagnostics,
-            saveTerminalCursor,
-            loadPreviousCursor,
-            progressStoreForSource,
-            reportProviderStatus,
-          );
+          const secret = yield* containerSecret;
+          const rawEnabled = yield* enabledSourcesEnv;
 
-          return yield* HttpServerResponse.json(result, {
-            status: result.status === "not_enrolled" ? 403 : 200,
+          const response = yield* handleOperatorRunRequest(decoded.success, utcDay(nowMs), {
+            isConfigured: Option.isSome(secret),
+            enabledSources: parseEnabledSources(Option.getOrUndefined(rawEnabled)),
+            enqueue: (request) =>
+              passRunnerNamespace
+                .getByName(OPERATOR_PASS_DO_NAME)
+                .enqueue(request)
+                .pipe(Effect.provide(RuntimeContext.phantom)),
+          });
+
+          return yield* HttpServerResponse.json(response.body, {
+            status: response.status,
+            headers: { "cache-control": "private, no-store" },
           });
         }
 

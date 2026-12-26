@@ -26,6 +26,7 @@ import {
   RETRY_DELAY_MS,
   selectPassBatch,
   sharedOriginGroup,
+  STALE_AFTER_MS,
 } from "./schedule.ts";
 
 const DAY = Schema.decodeUnknownSync(IngestionDay)("2026-12-22");
@@ -56,9 +57,13 @@ const LAST_PUBLISHED_AT: ReadonlyMap<IngestionSource, number> = new Map([
   ["aero", T0 - 18 * 60 * 60_000],
 ]);
 
-const STALE_SOURCES: ReadonlySet<IngestionSource> = new Set(["calton", "urgiis"]);
-
 const PAUSED: ReadonlySet<string> = new Set();
+
+function isStaleAt(source: IngestionSource, nowMs: number): boolean {
+  const publishedAt = LAST_PUBLISHED_AT.get(source);
+
+  return publishedAt === undefined || nowMs - publishedAt > STALE_AFTER_MS;
+}
 
 type Act =
   | { readonly op: "cron_tick" }
@@ -549,7 +554,7 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
       const day = bySource.get(source);
 
       return (
-        !STALE_SOURCES.has(source) &&
+        !isStaleAt(source, snap.nowMs) &&
         day !== undefined &&
         !isCheckpointResumeError(day.lastError) &&
         (day.failedAttempts ?? 0) > 0 &&
@@ -561,7 +566,7 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
       const day = bySource.get(source);
 
       return (
-        !STALE_SOURCES.has(source) &&
+        !isStaleAt(source, snap.nowMs) &&
         day !== undefined &&
         day.lastError !== null &&
         day.lastError !== CHECKPOINT_RESUME_ERROR &&
@@ -583,14 +588,14 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
       const day = bySource.get(source);
 
       return (
-        STALE_SOURCES.has(source) &&
+        isStaleAt(source, snap.nowMs) &&
         day !== undefined &&
         day.lastError !== null &&
         day.lastError.includes("(transient)")
       );
     });
 
-    const dueFreshIndex = snap.due.findIndex((source) => !STALE_SOURCES.has(source));
+    const dueFreshIndex = snap.due.findIndex((source) => !isStaleAt(source, snap.nowMs));
 
     if (dueStaleTransientIndex !== -1 && dueFreshIndex !== -1) {
       assert(

@@ -11,6 +11,7 @@ import {
   MAX_ATTEMPTS_PER_DAY,
   MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
   RETRY_DELAY_MS,
+  STALE_IN_FLIGHT_TAKEOVER_MS,
 } from "./schedule.ts";
 
 export const listSourceDays = Effect.fnUntraced(function* (day: typeof IngestionDay.Type) {
@@ -172,27 +173,40 @@ export const recordAttemptStart = Effect.fnUntraced(function* (params: {
         last_completed_at = NULL, last_error = NULL,
         last_started_at = ${params.startedAt},
         last_run_id = ${params.runId}
-      WHERE d.last_completed_at IS NOT NULL
-        AND (
-          (${allowRepublish} AND d.published)
-          OR (
-            NOT d.published AND NOT d.validation_rejected
-            AND (
-              (d.last_error = ${CHECKPOINT_RESUME_ERROR}
-                AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
-                AND greatest(d.last_started_at, d.last_completed_at) <= ${params.startedAt - CHECKPOINT_RESUME_DELAY_MS})
-              OR
-              (d.last_error ~ ${CHECKPOINT_COOLDOWN_SQL_RE}
-                AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
-                AND greatest(d.last_started_at, d.last_completed_at)
-                  + greatest(${CHECKPOINT_RESUME_DELAY_MS}::bigint, substring(d.last_error FROM '([0-9]+)')::bigint) <= ${params.startedAt})
-              OR
-              (coalesce(d.last_error, '') <> ${CHECKPOINT_RESUME_ERROR}
-                AND coalesce(d.last_error, '') !~ ${CHECKPOINT_COOLDOWN_SQL_RE}
-                AND d.failed_attempts < ${MAX_ATTEMPTS_PER_DAY}
-                AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
-                AND greatest(d.last_started_at, d.last_completed_at) <= ${params.startedAt - RETRY_DELAY_MS})
+      WHERE (
+          d.last_completed_at IS NOT NULL
+          AND (
+            (${allowRepublish} AND d.published)
+            OR (
+              NOT d.published AND NOT d.validation_rejected
+              AND (
+                (d.last_error = ${CHECKPOINT_RESUME_ERROR}
+                  AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
+                  AND greatest(d.last_started_at, d.last_completed_at) <= ${params.startedAt - CHECKPOINT_RESUME_DELAY_MS})
+                OR
+                (d.last_error ~ ${CHECKPOINT_COOLDOWN_SQL_RE}
+                  AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
+                  AND greatest(d.last_started_at, d.last_completed_at)
+                    + greatest(${CHECKPOINT_RESUME_DELAY_MS}::bigint, substring(d.last_error FROM '([0-9]+)')::bigint) <= ${params.startedAt})
+                OR
+                (coalesce(d.last_error, '') <> ${CHECKPOINT_RESUME_ERROR}
+                  AND coalesce(d.last_error, '') !~ ${CHECKPOINT_COOLDOWN_SQL_RE}
+                  AND d.failed_attempts < ${MAX_ATTEMPTS_PER_DAY}
+                  AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
+                  AND greatest(d.last_started_at, d.last_completed_at) <= ${params.startedAt - RETRY_DELAY_MS})
+              )
             )
+          )
+        )
+        OR (
+          d.last_completed_at IS NULL
+          AND d.last_error IS NULL
+          AND d.last_started_at IS NOT NULL
+          AND d.last_started_at <= ${params.startedAt - STALE_IN_FLIGHT_TAKEOVER_MS}
+          AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
+          AND (
+            (${allowRepublish} AND d.published)
+            OR (NOT d.published AND NOT d.validation_rejected)
           )
         )
       RETURNING attempts, failed_attempts AS "failedAttempts"
