@@ -71,11 +71,28 @@ const SHARED_ORIGIN_GROUP_BY_SOURCE: ReadonlyMap<IngestionSource, string> = (() 
   return derived;
 })();
 
+const SHARED_ORIGIN_SOURCES_BY_GROUP: ReadonlyMap<string, readonly IngestionSource[]> = (() => {
+  const byGroup = new Map<string, IngestionSource[]>();
+
+  for (const [source, group] of SHARED_ORIGIN_GROUP_BY_SOURCE) {
+    const existing = byGroup.get(group);
+
+    if (existing) existing.push(source);
+    else byGroup.set(group, [source]);
+  }
+
+  return byGroup;
+})();
+
 const SHARED_ORIGIN_CONCURRENCY_BY_GROUP: ReadonlyMap<string, number> =
   deriveSharedOriginConcurrencyByGroup();
 
 export function sharedOriginGroup(source: IngestionSource): string | null {
   return SHARED_ORIGIN_GROUP_BY_SOURCE.get(source) ?? null;
+}
+
+export function sharedOriginGroupSources(group: string): readonly IngestionSource[] {
+  return SHARED_ORIGIN_SOURCES_BY_GROUP.get(group) ?? [];
 }
 
 const REFUSAL_HTTP_403_OR_429_RE =
@@ -274,6 +291,65 @@ function retryAt(day: IngestionSourceDay, groupCooldownCount = 1): number {
         : RETRY_DELAY_MS;
 
   return Math.max(day.lastStartedAt ?? 0, day.lastCompletedAt ?? 0) + delay;
+}
+
+function isSharedOriginGroupInCooldown(
+  group: string,
+  days: readonly IngestionSourceDay[],
+  nowMs: number,
+): boolean {
+  const cooldownCounts = sharedGroupCooldownCounts(days);
+  const groupCount = cooldownCounts.get(group) ?? 1;
+
+  return days.some(
+    (day) =>
+      !day.published &&
+      !day.validationRejected &&
+      !isExhausted(day) &&
+      sharedOriginGroup(day.source) === group &&
+      day.lastCompletedAt !== null &&
+      isRateLimitCooldownError(day.lastError) &&
+      nowMs < retryAt(day, groupCount),
+  );
+}
+
+/**
+ * Atomic claim-time guard evaluated inside `recordAttemptStart` under a
+ * per-group Postgres advisory lock so overlapping ticks or concurrent lanes
+ * cannot exceed `sharedOriginConcurrencyLimit(group, days)` (including the
+ * `urg:aws` 2 -> 1 fallback on unresolved 403/429 refusals and active group
+ * refusal cooldowns), while stale in-flight peer rows (`>= IN_FLIGHT_CONFLICT_WINDOW_MS`)
+ * never permanently block the group.
+ */
+export function canClaimSharedOriginGroup(params: {
+  readonly source: IngestionSource;
+  readonly days: readonly IngestionSourceDay[];
+  readonly nowMs: number;
+}): boolean {
+  const group = sharedOriginGroup(params.source);
+
+  if (group === null) return true;
+
+  if (isSharedOriginGroupInCooldown(group, params.days, params.nowMs)) return false;
+
+  const limit = sharedOriginConcurrencyLimit(group, params.days);
+  let activePeers = 0;
+
+  for (const day of params.days) {
+    if (day.source === params.source || day.validationRejected) continue;
+
+    if (sharedOriginGroup(day.source) !== group) continue;
+
+    if (
+      day.lastStartedAt !== null &&
+      day.lastCompletedAt === null &&
+      params.nowMs - day.lastStartedAt < IN_FLIGHT_CONFLICT_WINDOW_MS
+    ) {
+      activePeers += 1;
+    }
+  }
+
+  return activePeers < limit;
 }
 
 const waveSources: readonly IngestionSource[] = activeIngestionSources;
@@ -629,6 +705,30 @@ export function activeLargeSlotNames(params: {
   return busy;
 }
 
+/**
+ * Returns the dedicated `pool-large-N` container slot names not currently
+ * occupied by an active in-flight large source.
+ */
+export function freeLargeSlotNames(params: {
+  readonly busyLargeSlots: ReadonlySet<string>;
+  readonly maxConcurrentLargeSources?: number | undefined;
+}): readonly string[] {
+  const maxLarge = Math.max(
+    0,
+    Math.floor(params.maxConcurrentLargeSources ?? MAX_CONCURRENT_LARGE_SOURCES),
+  );
+
+  const free: string[] = [];
+
+  for (let index = 0; index < maxLarge; index += 1) {
+    const slot = largeContainerSlotName(index);
+
+    if (!params.busyLargeSlots.has(slot)) free.push(slot);
+  }
+
+  return free;
+}
+
 export function selectPassBatch(params: {
   readonly due: readonly IngestionSource[];
   readonly maxSources?: number | undefined;
@@ -644,9 +744,7 @@ export function selectPassBatch(params: {
       ? params.due.length
       : Math.max(0, Math.floor(params.maxSources));
 
-  const limited = params.due.slice(0, maxTotal);
-
-  if (params.explicitRequest || limited.length === 0) return limited;
+  if (maxTotal === 0 || params.due.length === 0) return [];
 
   const maxLarge = Math.max(
     0,
@@ -665,6 +763,25 @@ export function selectPassBatch(params: {
         : 0;
 
   const largeSlotsRemaining = Math.max(0, maxLarge - activeLarge);
+
+  if (params.explicitRequest) {
+    const chosen: IngestionSource[] = [];
+    let selectedLarge = 0;
+
+    for (const source of params.due) {
+      if (chosen.length >= maxTotal) break;
+
+      if (params.largeSources.has(source)) {
+        if (selectedLarge >= largeSlotsRemaining) continue;
+        selectedLarge += 1;
+      }
+
+      chosen.push(source);
+    }
+
+    return chosen;
+  }
+
   const groupCounts = new Map<string, number>();
 
   if (params.days !== undefined && params.nowMs !== undefined) {
@@ -884,36 +1001,35 @@ export function partitionPassExecutions(params: {
   };
 
   if (largeContainerSources.length > 0) {
-    const freeSlots: string[] = [];
-    const fallbackSlots: string[] = [];
+    const freeSlots = freeLargeSlotNames({
+      busyLargeSlots: params.busyLargeSlots ?? new Set(),
+      maxConcurrentLargeSources: maxLarge,
+    });
 
-    for (let index = 0; index < maxLarge; index += 1) {
-      const slot = largeContainerSlotName(index);
+    if (freeSlots.length > 0) {
+      const lanes = partitionPassLanes(
+        largeContainerSources,
+        freeSlots.length,
+        undefined,
+        params.days,
+      );
 
-      if (params.busyLargeSlots?.has(slot)) fallbackSlots.push(slot);
-      else freeSlots.push(slot);
-    }
+      for (const [index, sources] of lanes.entries()) {
+        if (sources.length === 0) continue;
 
-    const orderedSlots = [...freeSlots, ...fallbackSlots];
+        const slotName = freeSlots[index];
 
-    const lanes = partitionPassLanes(
-      largeContainerSources,
-      orderedSlots.length,
-      undefined,
-      params.days,
-    );
+        if (!slotName) continue;
 
-    for (const [index, sources] of lanes.entries()) {
-      if (sources.length === 0) continue;
+        const lane = {
+          kind: "container" as const,
+          slotName,
+          sources: [...sources],
+        };
 
-      const lane = {
-        kind: "container" as const,
-        slotName: orderedSlots[index] ?? largeContainerSlotName(index),
-        sources: [...sources],
-      };
-
-      mutableOut.push(lane);
-      recordLargeLaneGroups(lane);
+        mutableOut.push(lane);
+        recordLargeLaneGroups(lane);
+      }
     }
   }
 

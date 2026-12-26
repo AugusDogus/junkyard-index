@@ -270,7 +270,8 @@ test("selectPassBatch admits up to k=2 concurrent large sources alongside small 
     }),
   ).toEqual(["central", "budget", "pyp", "hollanderstores"]);
 
-  // Explicit operator requests bypass automatic concurrency caps.
+  // Explicit operator requests still respect MAX_CONCURRENT_LARGE_SOURCES so
+  // they never double-book a busy large container slot (small sources still run).
   expect(
     selectPassBatch({
       due: ["central", "pyp", "hollanderstores", "byot"],
@@ -278,7 +279,7 @@ test("selectPassBatch admits up to k=2 concurrent large sources alongside small 
       largeSources: large,
       explicitRequest: true,
     }),
-  ).toEqual(["central", "pyp", "hollanderstores", "byot"]);
+  ).toEqual(["central", "pyp", "hollanderstores"]);
 });
 
 test("dueSources honors checkpoint cooldown duration before resuming a 429-paused source", () => {
@@ -841,7 +842,8 @@ test("activeLargeSources caps concurrent large sources at k=2 across overlapping
     }),
   ).toEqual(["chesterfield", "pratt"]);
 
-  // Explicit operator requests are still allowed even when k=2 large sources are in flight.
+  // Explicit operator requests MUST respect busy large slots (hold pyp while
+  // both large slots are busy; small source chesterfield still runs).
   expect(
     selectPassBatch({
       due: ["pyp", "chesterfield"],
@@ -850,7 +852,7 @@ test("activeLargeSources caps concurrent large sources at k=2 across overlapping
       explicitRequest: true,
       activeLargeCount: 2,
     }),
-  ).toEqual(["pyp", "chesterfield"]);
+  ).toEqual(["chesterfield"]);
 
   // Non-large in-flight sources do not count toward large concurrency.
   expect(
@@ -2214,4 +2216,110 @@ test("sharedOriginGroup derives directly from the canonical shared-upstream-serv
       nowMs: T0 + 5 * 60_000,
     }),
   ).toEqual(["aviation", "calton", "central", "jimsimport", "scotts"]);
+});
+
+test("explicit POST /run for a 3rd large source holds instead of sharing a busy large container slot, then runs once a slot frees", () => {
+  const large = new Set<IngestionSource>(["hollanderstores", "pyp", "row52"]);
+
+  const hollanderInFlight = dayRow({
+    source: "hollanderstores",
+    lastStartedAt: T0,
+    lastCompletedAt: null,
+    lastRunId: "cf-hollanderstores-2026-12-26-1-pool-large-1",
+  });
+
+  const pypInFlight = dayRow({
+    source: "pyp",
+    lastStartedAt: T0 + 60_000,
+    lastCompletedAt: null,
+    lastRunId: "cf-pyp-2026-12-26-2-pool-large-2",
+  });
+
+  const busyNow = T0 + 5 * 60_000;
+  const busyDays = [hollanderInFlight, pypInFlight];
+
+  const busySlots = activeLargeSlotNames({
+    days: busyDays,
+    largeSources: large,
+    nowMs: busyNow,
+    maxConcurrentLargeSources: 2,
+  });
+
+  expect([...busySlots].sort()).toEqual(["pool-large-1", "pool-large-2"]);
+
+  // Explicit operator request for a 3rd large source while both slots are busy holds row52.
+  const heldBatch = selectPassBatch({
+    due: ["row52"],
+    largeSources: large,
+    explicitRequest: true,
+    days: busyDays,
+    nowMs: busyNow,
+    maxConcurrentLargeSources: 2,
+  });
+
+  expect(heldBatch).toEqual([]);
+
+  // Defense in depth: even if partitionPassExecutions receives a large container
+  // source when all large slots are busy, it must NEVER double-book a busy slot.
+  const directLanes = partitionPassExecutions({
+    batch: ["row52", "aero"],
+    isHttpSource: (source) => source === "aero",
+    largeSources: large,
+    busyLargeSlots: busySlots,
+    maxConcurrentLargeSources: 2,
+    containerConcurrency: 2,
+    httpConcurrency: 6,
+    days: busyDays,
+  });
+
+  expect(directLanes).toEqual([{ kind: "http", slotName: "http-0", sources: ["aero"] }]);
+
+  // Once hollanderstores finishes and frees pool-large-1, row52 runs on pool-large-1.
+  const freedDays = [
+    dayRow({
+      source: "hollanderstores",
+      published: true,
+      lastStartedAt: T0,
+      lastCompletedAt: T0 + 8 * 60_000,
+      lastRunId: "cf-hollanderstores-2026-12-26-1-pool-large-1",
+    }),
+    pypInFlight,
+  ];
+
+  const freedNow = T0 + 9 * 60_000;
+
+  const freedBusySlots = activeLargeSlotNames({
+    days: freedDays,
+    largeSources: large,
+    nowMs: freedNow,
+    maxConcurrentLargeSources: 2,
+  });
+
+  expect([...freedBusySlots]).toEqual(["pool-large-2"]);
+
+  const admittedBatch = selectPassBatch({
+    due: ["row52"],
+    largeSources: large,
+    explicitRequest: true,
+    days: freedDays,
+    nowMs: freedNow,
+    maxConcurrentLargeSources: 2,
+  });
+
+  expect(admittedBatch).toEqual(["row52"]);
+
+  const admittedLanes = partitionPassExecutions({
+    batch: admittedBatch,
+    isHttpSource: () => false,
+    largeSources: large,
+    busyLargeSlots: freedBusySlots,
+    maxConcurrentLargeSources: 2,
+    containerConcurrency: 2,
+    httpConcurrency: 6,
+    days: freedDays,
+  });
+
+  expect(admittedLanes).toEqual([
+    { kind: "container", slotName: "pool-large-1", sources: ["row52"] },
+  ]);
 });

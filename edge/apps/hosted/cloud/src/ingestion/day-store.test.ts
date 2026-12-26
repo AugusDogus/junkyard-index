@@ -11,6 +11,7 @@ import { IngestionDay } from "./contracts.ts";
 import {
   listResumableSources,
   listSourceLastPublishedAt,
+  recordAttemptPublished,
   recordAttemptStart,
   recordAttemptStop,
 } from "./day-store.ts";
@@ -19,6 +20,7 @@ import {
   CHECKPOINT_RESUME_ERROR,
   formatCheckpointCooldownError,
   formatContainerUnavailableCooldownError,
+  STALE_IN_FLIGHT_TAKEOVER_MS,
 } from "./schedule.ts";
 
 const runDb = <A, E>(eff: Effect.Effect<A, E, SqlClient.SqlClient>) =>
@@ -200,4 +202,268 @@ describe("day-store freshness and resumable queries", () => {
 
     expect([...resumable].sort()).toEqual(["byot", "central", "pontiac", "pyp", "scotts"]);
   });
+});
+
+describe("recordAttemptStart atomic shared-origin group enforcement", () => {
+  test("limit-1 shared group (vinplus / heavytruckparts) rejects overlapping peer claims and allows claim once peer completes or goes stale", async () => {
+    const day = Schema.decodeUnknownSync(IngestionDay)("2026-12-26");
+    const T0 = Date.UTC(2026, 11, 26, 4, 0, 0);
+
+    await runDb(
+      Effect.gen(function* () {
+        // Concurrent racing claims on limit-1 group `vinplus` allow strictly 1 winner.
+        const [vinplusClaim, jolietClaim] = yield* Effect.all(
+          [
+            recordAttemptStart({
+              source: "vinplus",
+              day,
+              runId: "vinplus-1",
+              startedAt: T0,
+            }),
+            recordAttemptStart({
+              source: "joliet",
+              day,
+              runId: "joliet-1",
+              startedAt: T0 + 100,
+            }),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        const winners = [vinplusClaim, jolietClaim].filter((claim) => claim !== null);
+        expect(winners).toHaveLength(1);
+
+        const activeSource = vinplusClaim !== null ? "vinplus" : "joliet";
+        const activeRunId = vinplusClaim !== null ? "vinplus-1" : "joliet-1";
+        const blockedSource = vinplusClaim !== null ? "joliet" : "vinplus";
+
+        // Overlapping tick 5m later still cannot claim a 2nd peer in `vinplus`.
+        const blockedAgain = yield* recordAttemptStart({
+          source: blockedSource,
+          day,
+          runId: `${blockedSource}-2`,
+          startedAt: T0 + 5 * 60_000,
+        });
+
+        expect(blockedAgain).toBeNull();
+
+        // Once the active peer completes, the waiting peer can claim immediately.
+        yield* recordAttemptPublished({
+          source: activeSource,
+          day,
+          runId: activeRunId,
+          completedAt: T0 + 6 * 60_000,
+        });
+
+        const afterFinish = yield* recordAttemptStart({
+          source: blockedSource,
+          day,
+          runId: `${blockedSource}-3`,
+          startedAt: T0 + 6 * 60_000 + 1_000,
+        });
+
+        expect(afterFinish?.attempts).toBe(1);
+
+        // Dead in-flight peer older than STALE_IN_FLIGHT_TAKEOVER_MS (20m) does NOT block `heavytruckparts`.
+        const htpClaim = yield* recordAttemptStart({
+          source: "heavytruckparts",
+          day,
+          runId: "htp-1",
+          startedAt: T0,
+        });
+
+        expect(htpClaim?.attempts).toBe(1);
+
+        const cstruckBlocked = yield* recordAttemptStart({
+          source: "cstruck",
+          day,
+          runId: "cstruck-1",
+          startedAt: T0 + STALE_IN_FLIGHT_TAKEOVER_MS - 1,
+        });
+
+        expect(cstruckBlocked).toBeNull();
+
+        const cstruckAfterStale = yield* recordAttemptStart({
+          source: "cstruck",
+          day,
+          runId: "cstruck-2",
+          startedAt: T0 + STALE_IN_FLIGHT_TAKEOVER_MS,
+        });
+
+        expect(cstruckAfterStale?.attempts).toBe(1);
+      }),
+    );
+  }, 15_000);
+
+  test("urg:aws allows 2 concurrent claims, blocks a 3rd, respects stale takeover, and enforces 2->1 fallback on unresolved 403/429 refusals", async () => {
+    const day = Schema.decodeUnknownSync(IngestionDay)("2026-12-26");
+    const T0 = Date.UTC(2026, 11, 26, 4, 0, 0);
+
+    await runDb(
+      Effect.gen(function* () {
+        // Concurrent racing claims across 3 urg:aws sources allow strictly 2 winners.
+        const [caltonClaim, centralClaim, aviationClaim] = yield* Effect.all(
+          [
+            recordAttemptStart({ source: "calton", day, runId: "calton-1", startedAt: T0 }),
+            recordAttemptStart({
+              source: "central",
+              day,
+              runId: "central-1",
+              startedAt: T0 + 100,
+            }),
+            recordAttemptStart({
+              source: "aviation",
+              day,
+              runId: "aviation-1",
+              startedAt: T0 + 200,
+            }),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        const claimed = [
+          { source: "calton" as const, runId: "calton-1", claim: caltonClaim },
+          { source: "central" as const, runId: "central-1", claim: centralClaim },
+          { source: "aviation" as const, runId: "aviation-1", claim: aviationClaim },
+        ];
+
+        const active = claimed.filter((entry) => entry.claim !== null);
+        const denied = claimed.filter((entry) => entry.claim === null);
+        expect(active).toHaveLength(2);
+        expect(denied).toHaveLength(1);
+
+        const firstActive = active[0];
+        const secondActive = active[1];
+        const waiting = denied[0];
+
+        if (!firstActive || !secondActive || !waiting) {
+          throw new Error("Expected 2 active and 1 denied urg:aws claims");
+        }
+
+        // If one of the 2 active urg:aws sources hits HTTP 403 (unresolved refusal),
+        // urg:aws falls back from concurrency 2 -> 1 at claim time: while the other
+        // peer is still in flight, a 3rd urg:aws source MUST be rejected.
+        yield* recordAttemptStop({
+          source: secondActive.source,
+          day,
+          runId: secondActive.runId,
+          completedAt: T0 + 2 * 60_000,
+          validationRejected: false,
+          error: "Connector failed: received HTTP 403 Forbidden",
+        });
+
+        const blockedByFallback = yield* recordAttemptStart({
+          source: waiting.source,
+          day,
+          runId: `${waiting.source}-fallback-blocked`,
+          startedAt: T0 + 3 * 60_000,
+        });
+
+        expect(blockedByFallback).toBeNull();
+
+        // Once the remaining in-flight peer completes, 1 urg:aws source can run under fallback.
+        yield* recordAttemptPublished({
+          source: firstActive.source,
+          day,
+          runId: firstActive.runId,
+          completedAt: T0 + 4 * 60_000,
+        });
+
+        const allowedSingle = yield* recordAttemptStart({
+          source: waiting.source,
+          day,
+          runId: `${waiting.source}-single`,
+          startedAt: T0 + 4 * 60_000 + 1_000,
+        });
+
+        expect(allowedSingle?.attempts).toBe(1);
+
+        // While waiting.source is running under 2->1 fallback, jimsimport is still blocked.
+        const jimsBlocked = yield* recordAttemptStart({
+          source: "jimsimport",
+          day,
+          runId: "jims-blocked",
+          startedAt: T0 + 5 * 60_000,
+        });
+
+        expect(jimsBlocked).toBeNull();
+
+        // When the 403-refused source clears by publishing, urg:aws recovers to concurrency 2.
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET published = true, last_error = NULL, last_completed_at = ${T0 + 6 * 60_000}
+          WHERE source = ${secondActive.source} AND day = ${day}::date`;
+
+        const jimsRecovered = yield* recordAttemptStart({
+          source: "jimsimport",
+          day,
+          runId: "jims-recovered",
+          startedAt: T0 + 6 * 60_000 + 1_000,
+        });
+
+        expect(jimsRecovered?.attempts).toBe(1);
+
+        // Active rate-limit refusal cooldown blocks peers until the cooldown expires.
+        yield* recordAttemptStop({
+          source: "jimsimport",
+          day,
+          runId: "jims-recovered",
+          completedAt: T0 + 7 * 60_000,
+          validationRejected: false,
+          error: formatCheckpointCooldownError(300_000),
+        });
+
+        yield* recordAttemptPublished({
+          source: waiting.source,
+          day,
+          runId: `${waiting.source}-single`,
+          completedAt: T0 + 7 * 60_000,
+        });
+
+        const scottsDuringCooldown = yield* recordAttemptStart({
+          source: "scotts",
+          day,
+          runId: "scotts-during-cooldown",
+          startedAt: T0 + 8 * 60_000,
+        });
+
+        expect(scottsDuringCooldown).toBeNull();
+
+        const scottsAfterCooldown = yield* recordAttemptStart({
+          source: "scotts",
+          day,
+          runId: "scotts-after-cooldown",
+          startedAt: T0 + 7 * 60_000 + 300_000,
+        });
+
+        expect(scottsAfterCooldown?.attempts).toBe(1);
+
+        // Stale in-flight peer on urg:aws (>= 20m old) does NOT count against the 2-slot cap.
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET published = true, last_error = NULL, last_completed_at = ${T0 + 12 * 60_000}
+          WHERE source IN ('jimsimport', 'scotts') AND day = ${day}::date`;
+
+        const stalePeerTime = T0 + 13 * 60_000;
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET published = false, last_error = NULL, last_started_at = ${stalePeerTime}, last_completed_at = NULL
+          WHERE source = ${firstActive.source} AND day = ${day}::date`;
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET published = false, last_error = NULL, last_started_at = ${stalePeerTime + STALE_IN_FLIGHT_TAKEOVER_MS - 60_000}, last_completed_at = NULL
+          WHERE source = ${secondActive.source} AND day = ${day}::date`;
+        yield* sql`DELETE FROM inventory.ingestion_source_day
+          WHERE source = ${waiting.source} AND day = ${day}::date`;
+
+        // At stalePeerTime + 20m: firstActive is stale (20m old) and secondActive is live (1m old),
+        // so only 1 live peer counts toward the 2-slot urg:aws limit and waiting.source claims cleanly.
+        const claimedOverStalePeer = yield* recordAttemptStart({
+          source: waiting.source,
+          day,
+          runId: `${waiting.source}-over-stale`,
+          startedAt: stalePeerTime + STALE_IN_FLIGHT_TAKEOVER_MS,
+        });
+
+        expect(claimedOverStalePeer?.attempts).toBe(1);
+      }),
+    );
+  }, 15_000);
 });
