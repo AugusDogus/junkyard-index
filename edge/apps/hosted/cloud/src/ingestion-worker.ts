@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { RuntimeContext } from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { IngestionSource } from "@junkyard-index/inventory/source";
-import { Cause, Clock, Config, Effect, Layer, Option, Redacted, Schema } from "effect";
+import { Cause, Clock, Config, Effect, Layer, Option, Redacted, Result, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { SqlClient } from "effect/sql";
 import { requestDatabase } from "./infrastructure/database.ts";
@@ -174,7 +174,30 @@ const RunRequest = Schema.Struct({
   day: Schema.optionalKey(IngestionDay),
   sources: Schema.optionalKey(Schema.Array(IngestionSource)),
   maxSources: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 94 }))),
+  republish: Schema.optionalKey(Schema.Boolean),
 });
+
+export function planRunRequest(body: typeof RunRequest.Type, currentDay: typeof IngestionDay.Type) {
+  return Effect.gen(function* () {
+    if (body.day !== undefined && body.day !== currentDay) {
+      return yield* Effect.fail("Requested day does not match the current UTC day.");
+    }
+
+    const republish = body.republish ?? false;
+
+    if (republish && (body.sources === undefined || body.sources.length === 0)) {
+      return yield* Effect.fail("Republish requests require an explicit non-empty sources array.");
+    }
+
+    let passInput: PassInput = { day: currentDay, republish };
+
+    if (body.sources !== undefined) passInput = { ...passInput, requestedSources: body.sources };
+
+    if (body.maxSources !== undefined) passInput = { ...passInput, maxSources: body.maxSources };
+
+    return passInput;
+  });
+}
 
 function sha256Bytes(value: string): Buffer {
   return createHash("sha256").update(value).digest();
@@ -238,6 +261,7 @@ interface PassInput {
   readonly day: typeof IngestionDay.Type;
   readonly requestedSources?: readonly IngestionSource[];
   readonly maxSources?: number;
+  readonly republish?: boolean;
 }
 
 const runDuePass = Effect.fnUntraced(function* <DbErr>(
@@ -293,6 +317,8 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
     return { days, paused, lastPublishedAt, resumableSources };
   }).pipe(Effect.provide(database));
 
+  const republish = params.republish ?? false;
+
   const due = dueSources({
     days,
     enabledSources: enabled,
@@ -300,6 +326,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
     nowMs,
     lastPublishedAt,
     resumableSources,
+    republish,
   });
 
   const batch = selectPassBatch({
@@ -363,6 +390,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
             runId,
             runner,
             deadlineMs: passDeadlineMs,
+            republish,
             progressStore: progressStoreForSource(source),
             resumeDays: RESUME_DAYS[source] ?? 0,
             onPublished: saveHandoff,
@@ -660,7 +688,7 @@ export default DailyIngestion.make(
         const day = utcDay(Number(scheduledTime));
 
         const result = yield* runDuePass(
-          { day, maxSources: CRON_BATCH_LIMIT },
+          { day, maxSources: CRON_BATCH_LIMIT, republish: false },
           database,
           callHttpWorker,
           callContainer,
@@ -779,22 +807,22 @@ export default DailyIngestion.make(
 
         if (req.method === "POST" && url.pathname === "/run") {
           const rawBody = yield* req.json;
-          const body = yield* Schema.decodeUnknownEffect(RunRequest)(rawBody);
-          const day = utcDay(nowMs);
 
-          if (body.day !== undefined && body.day !== day)
-            return HttpServerResponse.empty({ status: 400 });
+          const parsed = yield* Schema.decodeUnknownEffect(RunRequest)(rawBody).pipe(
+            Effect.mapError(() => "Invalid run request payload."),
+            Effect.flatMap((body) => planRunRequest(body, utcDay(nowMs))),
+            Effect.result,
+          );
 
-          let passInput: PassInput = { day };
-
-          if (body.sources !== undefined)
-            passInput = { ...passInput, requestedSources: body.sources };
-
-          if (body.maxSources !== undefined)
-            passInput = { ...passInput, maxSources: body.maxSources };
+          if (Result.isFailure(parsed)) {
+            return yield* HttpServerResponse.json(
+              { error: parsed.failure },
+              { status: 400, headers: { "cache-control": "private, no-store" } },
+            );
+          }
 
           const result = yield* runDuePass(
-            passInput,
+            parsed.success,
             database,
             callHttpWorker,
             callContainer,

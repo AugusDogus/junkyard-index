@@ -302,6 +302,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly runner: ChunkRunner;
   readonly maxChunks?: number;
   readonly deadlineMs?: number;
+  readonly republish?: boolean;
   readonly progressStore?: ProgressCheckpointStore;
   /** Earlier UTC days whose unfinished progress this source may continue. Only
    * for a source whose own census deadline is longer than a day. */
@@ -321,6 +322,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly sleep?: (delayMs: number) => Effect.Effect<void>;
 }) {
   const { source, day, runId, runner, deadlineMs, progressStore } = params;
+  const republish = params.republish ?? false;
   const maxChunks = params.maxChunks ?? MAX_CHUNKS_PER_RUN;
   const resumeDays = params.resumeDays ?? 0;
   const partIoBackoffMs = params.partIoBackoffMs ?? DEFAULT_PART_IO_RETRY_DELAYS_MS;
@@ -359,7 +361,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     // A publish whose reply was lost still has its checkpoint. That run goes on
     // to read its receipt and finish what follows a publish.
-    if (publishedCheckpoint?.pendingPublish?.runId !== publishedRunId) {
+    if (!republish && publishedCheckpoint?.pendingPublish?.runId !== publishedRunId) {
       yield* syncDayPublished({ source, day, completedAt: startedAt });
 
       if (progressStore) yield* progressStore.clear(day, source);
@@ -377,7 +379,13 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   if (prior.publishedAt >= startedAt)
     return { source, day, runId, status: "not_due" } satisfies SourceRunOutcome;
 
-  const attempt = yield* recordAttemptStart({ source, day, runId, startedAt });
+  const attempt = yield* recordAttemptStart({
+    source,
+    day,
+    runId,
+    startedAt,
+    allowRepublish: republish,
+  });
 
   if (!attempt) return { source, day, runId, status: "not_due" } satisfies SourceRunOutcome;
 
@@ -749,7 +757,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     if (progressStore && !resumed) resumed = yield* progressStore.load(day, source);
 
-    if (progressStore && !resumed && resumeDays > 0)
+    if (progressStore && !resumed && resumeDays > 0 && publishedRunId === null)
       resumed = yield* adoptEarlierProgress(
         progressStore,
         day,

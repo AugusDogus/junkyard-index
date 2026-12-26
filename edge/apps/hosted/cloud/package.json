@@ -92,7 +92,9 @@
     "verify:polar-redelivery": "bun scripts/polar-redelivery-rehearsal.ts",
     "check:polar-redelivery": "bash scripts/with-test-postgres.sh bun run verify:polar-redelivery",
     "verify:retire-transfer-journals": "bun scripts/verify-retire-transfer-journals.ts",
-    "check:retire-transfer-journals": "bash scripts/with-test-postgres.sh bun run verify:retire-transfer-journals"
+    "check:retire-transfer-journals": "bash scripts/with-test-postgres.sh bun run verify:retire-transfer-journals",
+    "verify:same-day-republish": "bun scripts/verify-same-day-republish.ts",
+    "check:same-day-republish": "bash scripts/with-test-postgres.sh bun run verify:same-day-republish"
   },
   "dependencies": {
     "@alchemy.run/better-auth": "2.0.0-beta.80",

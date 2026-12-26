@@ -23,7 +23,9 @@ export const acceptedKilleenPublication = (sql: SqlClient.SqlClient) => sql`(
     'observed',r.receipt->'observed','yardCount',p.accepted,'yardObserved',p.observed)
   FROM (
     SELECT source,day,run_id,closure_sha256,receipt,plan FROM inventory.source_census
-    WHERE source='vinplus' AND receipt IS NOT NULL ORDER BY day DESC LIMIT 1
+    WHERE source='vinplus' AND receipt IS NOT NULL
+    ORDER BY day DESC, coalesce(plan#>>'{ordinaryClock,publishedAt}',receipt->>'committedAt')::bigint DESC, run_id DESC
+    LIMIT 1
   ) r
   JOIN inventory.source_census_published_yard y USING(source,day,run_id)
   JOIN inventory.crawl_publication p ON (p.source,p.yard,p.day)=(y.source,y.code,y.day)
