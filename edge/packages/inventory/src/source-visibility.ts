@@ -22,12 +22,14 @@ export function catalogVisibility(
   publications: readonly { source: string; publishedAt: number | null }[],
   ownerHidden: readonly string[],
   yards?: readonly YardConfirmation[],
+  sourcesWithFreshYards?: ReadonlySet<string>,
 ) {
   const evaluated = YardFreshness.evaluateVisibility({
     capturedAt,
     publications,
     ownerHidden,
     ...(yards ? { yards } : undefined),
+    ...(sourcesWithFreshYards ? { sourcesWithFreshYards } : undefined),
   });
 
   return {

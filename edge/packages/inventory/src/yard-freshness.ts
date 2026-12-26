@@ -121,8 +121,13 @@ function evaluateVisibility(input: {
   }[];
   readonly ownerHidden: readonly string[];
   readonly yards?: readonly YardConfirmation[];
+  /**
+   * Sources known to have at least one live yard fresher than the 3-day stale
+   * cutoff when `yards` carries only the >3-day stale subset (per-search path).
+   */
+  readonly sourcesWithFreshYards?: ReadonlySet<string>;
 }): YardVisibilityEvaluation {
-  const { capturedAt, publications, ownerHidden, yards } = input;
+  const { capturedAt, publications, ownerHidden, yards, sourcesWithFreshYards } = input;
   const sourceLatest = new Map<string, number | null>();
 
   for (const row of publications) {
@@ -187,7 +192,7 @@ function evaluateVisibility(input: {
           }
         }
 
-        if (expired.length === sourceYards.length) {
+        if (expired.length === sourceYards.length && !sourcesWithFreshYards?.has(source)) {
           hiddenSources.add(source);
         } else {
           for (const yard of expired) {

@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { YardPage } from "@junkyard-index/inventory/yard-page";
 import { Experiments } from "../../telemetry/experiments.ts";
+import { FreshnessBadge } from "../FreshnessBadge.tsx";
 import { VehicleRow } from "./VehicleRow.tsx";
 import { yardPhoneHref } from "./phone.ts";
 
@@ -449,8 +450,8 @@ function YardView({
               (updated == null ? (
                 <p className="text-muted-foreground">Update time unknown</p>
               ) : p.stale ? (
-                <p className="inline-flex items-center rounded-full border border-amber-600/30 bg-amber-500/12 px-2.5 py-0.5 text-xs font-medium text-amber-800 text-pretty dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-300">
-                  {p.stale}, so some listings may be gone.
+                <p>
+                  <FreshnessBadge label={`${p.stale}, so some listings may be gone.`} wrap />
                 </p>
               ) : (
                 <p className="text-muted-foreground flex items-center gap-x-2">

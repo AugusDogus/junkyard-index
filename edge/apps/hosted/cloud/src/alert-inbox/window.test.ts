@@ -15,6 +15,7 @@ import { addVehicleSpecFilters } from "../migrations/search-vehicle-specs.ts";
 import { createSearchVisibility } from "../migrations/search-visibility.ts";
 import { createSourceCensus } from "../migrations/source-census.ts";
 import { indexGuestPhraseFields } from "@junkyard-index/search/phrase-index";
+import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { projectSearchRows } from "../search/publish.ts";
 import { tickInboxWindow } from "./window.ts";
 
@@ -26,6 +27,7 @@ const day = 86_400_000;
 const createTables = Effect.gen(function* () {
   yield* createInventory;
   yield* createSearch;
+  yield* createYardPoints;
   yield* addVehicleSpecFilters;
   yield* createReconciliations;
   yield* createCrawlerPublication;

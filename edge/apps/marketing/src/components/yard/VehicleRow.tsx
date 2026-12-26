@@ -1,6 +1,7 @@
 import { CALL_BEFORE_YOU_GO_COPY } from "@junkyard-index/inventory/yard-freshness";
 import { YardPage } from "@junkyard-index/inventory/yard-page";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
+import { FreshnessBadge } from "../FreshnessBadge.tsx";
 import { listingLink } from "./listing-link.ts";
 import { YardPhotoRelay } from "@junkyard-index/inventory/photo-relay";
 import { siteOrigin } from "../../content/site-origin.ts";
@@ -196,9 +197,7 @@ export function VehicleRow({
           )}
           {stale && (
             <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="inline-flex items-center rounded-md border border-amber-600/30 bg-amber-500/12 px-2 py-0.5 text-xs font-medium text-amber-800 dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-300">
-                {stale}
-              </span>
+              <FreshnessBadge label={stale} />
               {callBeforeYouGo && (
                 <span className="text-muted-foreground text-xs font-medium">
                   {CALL_BEFORE_YOU_GO_COPY}

@@ -203,3 +203,57 @@ test("widespread outage guard holds automatic per-yard hides while preserving ow
   expect(visibility.isYardHidden("ddauto", "logan")).toBe(false);
   expect(visibility.isYardHidden("urgiis", "norbs")).toBe(false);
 });
+
+test("stale-only yard subset with sourcesWithFreshYards matches full-yard visibility", () => {
+  const now = Date.UTC(2027, 1, 15, 12, 0, 0);
+  const fourteenDaysAgo = now - 14 * DAY_MS;
+  const thirtyDaysAgo = now - 30 * DAY_MS;
+  const fourDaysAgo = now - 4 * DAY_MS;
+
+  const publications = freshSourcePublications(
+    now,
+    new Map([
+      ["pyp", now],
+      ["urgiis", now],
+      ["clearsalvage", fourteenDaysAgo],
+      ["upullrparts", fourDaysAgo],
+    ]),
+  );
+
+  const fullYards = [
+    { source: "pyp", code: "fresh", confirmedAt: now },
+    { source: "pyp", code: "expired", confirmedAt: fourteenDaysAgo },
+    { source: "urgiis", code: "fresh", confirmedAt: now },
+    { source: "urgiis", code: "norbs", confirmedAt: thirtyDaysAgo },
+    { source: "clearsalvage", code: "dubois", confirmedAt: fourteenDaysAgo },
+    { source: "upullrparts", code: "UPRRP-1", confirmedAt: fourDaysAgo },
+  ];
+
+  const staleOnlyYards = fullYards.filter((y) => YardFreshness.isStaleLabel(y.confirmedAt, now));
+  const sourcesWithFreshYards = new Set(["pyp", "urgiis"]);
+
+  const full = YardFreshness.evaluateVisibility({
+    capturedAt: now,
+    publications,
+    ownerHidden: ["michigantruck"],
+    yards: fullYards,
+  });
+
+  const compact = YardFreshness.evaluateVisibility({
+    capturedAt: now,
+    publications,
+    ownerHidden: ["michigantruck"],
+    yards: staleOnlyYards,
+    sourcesWithFreshYards,
+  });
+
+  expect(compact.hiddenSources).toEqual(full.hiddenSources);
+  expect(compact.hiddenYards).toEqual(full.hiddenYards);
+  expect(compact.outageGuardActive).toBe(full.outageGuardActive);
+
+  for (const yard of fullYards) {
+    expect(compact.isYardHidden(yard.source, yard.code)).toBe(
+      full.isYardHidden(yard.source, yard.code),
+    );
+  }
+});
