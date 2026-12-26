@@ -171,6 +171,8 @@ export function GuestSearch({
     readonly result: QuickSaveResult;
   } | null>(null);
 
+  const quickSaveShownKeysRef = useRef<Set<string>>(new Set());
+
   useEffect(() => {
     try {
       setFirstSaveDismissed(localStorage.getItem(FIRST_SAVE_DISMISSED_KEY) === "1");
@@ -844,6 +846,8 @@ export function GuestSearch({
       {showQuickSaveCard && model && (
         <QuickSaveAlertCard
           search={effectiveSearchWithOrigin}
+          source={subscriptionNotice ? "checkout_return" : "first_save"}
+          seenShownKeys={quickSaveShownKeysRef.current}
           model={model}
           client={saved}
           savedResult={activeQuickSaveResult}

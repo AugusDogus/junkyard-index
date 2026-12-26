@@ -65,9 +65,100 @@ describe("bounty and sign-in telemetry schemas", () => {
         }),
       ),
     ).toBe(true);
+
+    expect(
+      Option.isSome(
+        decodeStrict({
+          event: "quick_save_card_shown",
+          properties: {
+            source: "checkout_return",
+            has_query: true,
+            has_filters: true,
+            discord_ready: false,
+          },
+        }),
+      ),
+    ).toBe(true);
+
+    expect(
+      Option.isSome(
+        decodeStrict({
+          event: "quick_save_card_dismissed",
+          properties: {
+            source: "first_save",
+            had_failure: false,
+          },
+        }),
+      ),
+    ).toBe(true);
+
+    expect(
+      Option.isSome(
+        decodeStrict({
+          event: "quick_save_card_edit_clicked",
+          properties: {
+            source: "checkout_return",
+          },
+        }),
+      ),
+    ).toBe(true);
   });
 
   test("rejects excess PII fields such as VINs, ZIPs, names, emails, or free text", () => {
+    expect(
+      Option.isNone(
+        decodeStrict({
+          event: "quick_save_card_shown",
+          properties: {
+            source: "checkout_return",
+            has_query: true,
+            has_filters: true,
+            discord_ready: false,
+            query: "2006 Honda Civic",
+          },
+        }),
+      ),
+    ).toBe(true);
+
+    expect(
+      Option.isNone(
+        decodeStrict({
+          event: "quick_save_card_shown",
+          properties: {
+            source: "checkout_return",
+            has_query: true,
+            has_filters: true,
+            discord_ready: false,
+            zip: "78701",
+          },
+        }),
+      ),
+    ).toBe(true);
+
+    expect(
+      Option.isNone(
+        decodeStrict({
+          event: "quick_save_card_dismissed",
+          properties: {
+            source: "first_save",
+            had_failure: false,
+            location: "Austin, TX",
+          },
+        }),
+      ),
+    ).toBe(true);
+
+    expect(
+      Option.isNone(
+        decodeStrict({
+          event: "quick_save_card_edit_clicked",
+          properties: {
+            source: "checkout_return",
+            name: "Pontiac G6",
+          },
+        }),
+      ),
+    ).toBe(true);
     expect(
       Option.isNone(
         decodeStrict({

@@ -8,6 +8,7 @@ import {
 import { Effect, Result } from "effect";
 import { decodeSavedSearchChangeResponse } from "../saved-searches/client.ts";
 import {
+  claimQuickSaveCardShown,
   formatQuickSaveFailure,
   quickSaveAlertCopy,
   quickSaveName,
@@ -281,5 +282,61 @@ describe("quickSaveName", () => {
       "Si Manual",
     );
     expect(quickSaveName({ facets: { sources: ["row52"] } })).toBe("row52");
+  });
+});
+
+describe("claimQuickSaveCardShown", () => {
+  test("claims once per search only when the unsaved card is actually visible", () => {
+    const seen = new Set<string>();
+
+    expect(
+      claimQuickSaveCardShown(seen, "search-a", {
+        hasSavedResult: false,
+        documentVisible: false,
+        intersecting: true,
+      }),
+    ).toBe(false);
+
+    expect(
+      claimQuickSaveCardShown(seen, "search-a", {
+        hasSavedResult: false,
+        documentVisible: true,
+        intersecting: false,
+      }),
+    ).toBe(false);
+
+    expect(
+      claimQuickSaveCardShown(seen, "search-a", {
+        hasSavedResult: true,
+        documentVisible: true,
+        intersecting: true,
+      }),
+    ).toBe(false);
+
+    expect(
+      claimQuickSaveCardShown(seen, "search-a", {
+        hasSavedResult: false,
+        documentVisible: true,
+        intersecting: true,
+      }),
+    ).toBe(true);
+
+    // Deduplicated across re-renders for the same search
+    expect(
+      claimQuickSaveCardShown(seen, "search-a", {
+        hasSavedResult: false,
+        documentVisible: true,
+        intersecting: true,
+      }),
+    ).toBe(false);
+
+    // Fires again once for a distinct search
+    expect(
+      claimQuickSaveCardShown(seen, "search-b", {
+        hasSavedResult: false,
+        documentVisible: true,
+        intersecting: true,
+      }),
+    ).toBe(true);
   });
 });

@@ -155,8 +155,30 @@ type SaveState =
       readonly message: string;
     };
 
+export type QuickSaveCardSource = "checkout_return" | "first_save";
+
+export function claimQuickSaveCardShown(
+  seenCriteriaKeys: Set<string>,
+  criteriaKey: string,
+  input: {
+    readonly hasSavedResult: boolean;
+    readonly documentVisible: boolean;
+    readonly intersecting: boolean;
+  },
+): boolean {
+  if (input.hasSavedResult || !input.documentVisible || !input.intersecting) return false;
+
+  if (seenCriteriaKeys.has(criteriaKey)) return false;
+
+  seenCriteriaKeys.add(criteriaKey);
+
+  return true;
+}
+
 export function QuickSaveAlertCard({
   search,
+  source = "first_save",
+  seenShownKeys,
   model,
   client,
   savedResult,
@@ -165,6 +187,8 @@ export function QuickSaveAlertCard({
   onDismiss,
 }: {
   readonly search: SearchUrl;
+  readonly source?: QuickSaveCardSource;
+  readonly seenShownKeys?: Set<string>;
   readonly model: Candidate;
   readonly client: SavedSearchClient;
   readonly savedResult: QuickSaveResult | null;
@@ -174,10 +198,15 @@ export function QuickSaveAlertCard({
 }) {
   const criteria = savedSearchCriteria(search);
   const criteriaKey = savedSearchCriteriaKey(criteria.query, criteria.filters);
+  const hasQuery = criteria.query.trim().length > 0;
+  const hasFilters = Object.keys(criteria.filters).length > 0;
   const name = quickSaveName(search);
   const [email, setEmail] = useState(true);
   const [discord, setDiscord] = useState(() => model.discordReady);
   const [state, setState] = useState<SaveState>({ kind: "idle" });
+  const cardRef = useRef<HTMLElement>(null);
+  const localSeenShownKeysRef = useRef<Set<string>>(new Set());
+  const activeSeenShownKeys = seenShownKeys ?? localSeenShownKeysRef.current;
   const submittingRef = useRef(false);
   const discordTouchedRef = useRef(false);
 
@@ -193,6 +222,71 @@ export function QuickSaveAlertCard({
       setDiscord(true);
     }
   }, [model.discordReady]);
+
+  useEffect(() => {
+    if (savedResult !== null || activeSeenShownKeys.has(criteriaKey)) return;
+
+    let intersecting = typeof IntersectionObserver === "undefined";
+
+    function emitIfVisible() {
+      if (
+        !claimQuickSaveCardShown(activeSeenShownKeys, criteriaKey, {
+          hasSavedResult: false,
+          documentVisible: document.visibilityState !== "hidden",
+          intersecting,
+        })
+      ) {
+        return false;
+      }
+
+      recordBuyerEvent({
+        event: "quick_save_card_shown",
+        properties: {
+          source,
+          has_query: hasQuery,
+          has_filters: hasFilters,
+          discord_ready: model.discordReady,
+        },
+      });
+
+      return true;
+    }
+
+    const onVisibilityChange = () => {
+      if (emitIfVisible()) cleanup();
+    };
+
+    let observer: IntersectionObserver | null = null;
+
+    function cleanup() {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      observer?.disconnect();
+      observer = null;
+    }
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    if (typeof IntersectionObserver !== "undefined" && cardRef.current) {
+      observer = new IntersectionObserver((entries) => {
+        intersecting = entries.some((entry) => entry.isIntersecting);
+
+        if (intersecting && emitIfVisible()) cleanup();
+      });
+      observer.observe(cardRef.current);
+    } else if (emitIfVisible()) {
+      cleanup();
+    }
+
+    return cleanup;
+  }, [
+    activeSeenShownKeys,
+    criteriaKey,
+    hasFilters,
+    hasQuery,
+    model.discordReady,
+    savedResult,
+    source,
+  ]);
 
   if (savedResult) {
     const alertsOn = savedResult.emailAlertsEnabled || savedResult.discordAlertsEnabled;
@@ -330,6 +424,7 @@ export function QuickSaveAlertCard({
 
   return (
     <aside
+      ref={cardRef}
       aria-label="Save this search for daily arrival alerts"
       className="guest-quick-save bg-card text-card-foreground mb-4 flex flex-col gap-3 rounded-xl border px-4 py-3.5 text-sm shadow-xs"
     >
@@ -407,7 +502,16 @@ export function QuickSaveAlertCard({
           <button
             type="button"
             disabled={saving}
-            onClick={onDismiss}
+            onClick={() => {
+              recordBuyerEvent({
+                event: "quick_save_card_dismissed",
+                properties: {
+                  source,
+                  had_failure: state.kind === "failed",
+                },
+              });
+              onDismiss();
+            }}
             className="guest-btn-ghost order-2 sm:order-1"
           >
             Dismiss
@@ -415,7 +519,15 @@ export function QuickSaveAlertCard({
           <button
             type="button"
             disabled={saving}
-            onClick={onEditFirst}
+            onClick={() => {
+              recordBuyerEvent({
+                event: "quick_save_card_edit_clicked",
+                properties: {
+                  source,
+                },
+              });
+              onEditFirst();
+            }}
             className="order-3 sm:order-2"
           >
             Edit first
