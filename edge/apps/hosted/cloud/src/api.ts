@@ -52,7 +52,14 @@ import { statusResponse } from "./status/response.ts";
 import { statusUnavailable } from "./status/unavailable.ts";
 import { serveYardPhoto } from "./infrastructure/yard-photo-route.ts";
 import { donorPhotos } from "./photos/bucket.ts";
-import { storeDonorPhoto, storeDonorPhotoPath } from "./photos/donor-photo-write.ts";
+import {
+  readDonorPhoto,
+  readDonorPhotoReference,
+  storeDonorPhoto,
+  storeDonorPhotoPath,
+  storeDonorPhotoReference,
+  storeDonorPhotoReferencePath,
+} from "./photos/donor-photo-write.ts";
 import { handleYardOsApiRequest } from "./yard-os/route.ts";
 import { yardOsVinDecodeResponse } from "./yard-os/vin-decode.ts";
 import { handleMcpHttpRequest } from "./mcp/server.ts";
@@ -255,6 +262,16 @@ export default Api.make(
         const inbox = req.method === "POST" && path === "/internal/alerts/test-inbox";
         const matching = req.method === "POST" && path === "/internal/alert-match";
         const donorPhotoWrite = req.method === "PUT" && path.startsWith(storeDonorPhotoPath);
+        const donorPhotoRead = req.method === "GET" && path.startsWith(storeDonorPhotoPath);
+
+        const donorPhotoRefWrite =
+          req.method === "PUT" && path.startsWith(storeDonorPhotoReferencePath);
+
+        const donorPhotoRefRead =
+          req.method === "GET" && path.startsWith(storeDonorPhotoReferencePath);
+
+        const donorPhotoInternal =
+          donorPhotoWrite || donorPhotoRead || donorPhotoRefWrite || donorPhotoRefRead;
 
         const read = req.method === "GET" || req.method === "HEAD";
         const yardPhoto = read && path.startsWith("/api/yard-photos/");
@@ -295,7 +312,7 @@ export default Api.make(
           !searching &&
           !matching &&
           !inbox &&
-          !donorPhotoWrite &&
+          !donorPhotoInternal &&
           !shadow &&
           !livePolar &&
           !liveNightmail &&
@@ -315,7 +332,7 @@ export default Api.make(
             yardBountiesSlug ||
             nearbyBounties ||
             yardPhoto ||
-            donorPhotoWrite ||
+            donorPhotoInternal ||
             yardOsVinDecode ||
             yardOsApi ||
             mcpEndpoint ||
@@ -428,6 +445,12 @@ export default Api.make(
         }
 
         if (donorPhotoWrite) return yield* storeDonorPhoto(path, donorPhotoBucket);
+
+        if (donorPhotoRead) return yield* readDonorPhoto(path, donorPhotoBucket);
+
+        if (donorPhotoRefWrite) return yield* storeDonorPhotoReference(path, donorPhotoBucket);
+
+        if (donorPhotoRefRead) return yield* readDonorPhotoReference(path, donorPhotoBucket);
 
         if (status)
           return yield* statusResponse(status).pipe(

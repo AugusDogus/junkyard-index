@@ -25,21 +25,11 @@ const bundleEntry = resolve(import.meta.dirname, "../../dist/ingestion-http-runn
 export const ingestionHttpRunnerProps = Effect.gen(function* () {
   const secret = yield* Config.Redacted("INGESTION_CONTAINER_SECRET").pipe(Effect.orDie);
 
-  const tursoUrl = yield* Config.option(Config.NonEmptyString("TURSO_DATABASE_URL")).pipe(
-    Effect.orDie,
-  );
-
-  const tursoToken = yield* Config.option(Config.Redacted("TURSO_AUTH_TOKEN")).pipe(Effect.orDie);
-
   const upstashUrl = yield* Config.option(Config.NonEmptyString("UPSTASH_REDIS_REST_URL")).pipe(
     Effect.orDie,
   );
 
   const upstashToken = yield* Config.option(Config.Redacted("UPSTASH_REDIS_REST_TOKEN")).pipe(
-    Effect.orDie,
-  );
-
-  const blobToken = yield* Config.option(Config.Redacted("BLOB_READ_WRITE_TOKEN")).pipe(
     Effect.orDie,
   );
 
@@ -79,13 +69,10 @@ export const ingestionHttpRunnerProps = Effect.gen(function* () {
       SKIP_ENV_VALIDATION: "1",
       NEXT_PUBLIC_APP_URL: Option.getOrElse(appUrl, () => "https://junkyardindex.com"),
       INGESTION_CONTAINER_SECRET: secret,
-      ...(Option.isSome(tursoUrl) ? { TURSO_DATABASE_URL: tursoUrl.value } : undefined),
-      ...(Option.isSome(tursoToken) ? { TURSO_AUTH_TOKEN: tursoToken.value } : undefined),
       ...(Option.isSome(upstashUrl) ? { UPSTASH_REDIS_REST_URL: upstashUrl.value } : undefined),
       ...(Option.isSome(upstashToken)
         ? { UPSTASH_REDIS_REST_TOKEN: upstashToken.value }
         : undefined),
-      ...(Option.isSome(blobToken) ? { BLOB_READ_WRITE_TOKEN: blobToken.value } : undefined),
       ...(Option.isSome(donorMirrorToken)
         ? {
             DONOR_PHOTO_MIRROR_TOKEN: donorMirrorToken.value,

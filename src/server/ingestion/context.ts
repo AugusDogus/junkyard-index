@@ -3,7 +3,7 @@ import type { BoatReaderConfig } from "./boat-reader";
 
 export class Database extends Context.Tag("ingestion/Database")<
   Database,
-  typeof import("~/lib/db").db
+  typeof import("~/lib/db").db | null
 >() {}
 
 export interface IngestionConfig {

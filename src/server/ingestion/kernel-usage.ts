@@ -10,7 +10,72 @@ import {
   type KernelBrowserMode,
   type KernelSource,
 } from "./kernel-sessions";
+import {
+  KernelUsageStoreContext,
+  type KernelUsageEntry,
+  type KernelUsageStore,
+} from "./kernel-usage-store";
 import { PROVIDER_CHUNK_WALL_LIMIT } from "./provider-chunk-clock";
+
+export type { KernelUsageEntry, KernelUsageStore };
+
+export type KernelUsageBacking = LibSQLDatabase | KernelUsageStore | null;
+
+function isKernelUsageStore(
+  value: KernelUsageBacking,
+): value is KernelUsageStore {
+  return (
+    value !== null &&
+    typeof (value as Partial<KernelUsageStore>).listSince === "function" &&
+    typeof (value as Partial<KernelUsageStore>).recordStart === "function" &&
+    typeof (value as Partial<KernelUsageStore>).recordEnd === "function"
+  );
+}
+
+function fromLibSql(database: LibSQLDatabase): KernelUsageStore {
+  return {
+    async listSince(source, fromMs) {
+      const rows = await database
+        .select({
+          id: kernelBrowserUsage.id,
+          source: kernelBrowserUsage.source,
+          mode: kernelBrowserUsage.mode,
+          startedAt: kernelBrowserUsage.startedAt,
+          endedAt: kernelBrowserUsage.endedAt,
+        })
+        .from(kernelBrowserUsage)
+        .where(
+          and(
+            eq(kernelBrowserUsage.source, source),
+            gte(kernelBrowserUsage.startedAt, fromMs),
+          ),
+        );
+      return rows;
+    },
+    async recordStart(entry) {
+      await database.insert(kernelBrowserUsage).values({
+        id: entry.id,
+        source: entry.source,
+        mode: entry.mode,
+        startedAt: entry.startedAt,
+      });
+    },
+    async recordEnd(id, endedAt) {
+      await database
+        .update(kernelBrowserUsage)
+        .set({ endedAt })
+        .where(eq(kernelBrowserUsage.id, id));
+    },
+  };
+}
+
+function resolveStore(backing: KernelUsageBacking): KernelUsageStore {
+  const scoped = KernelUsageStoreContext.current();
+  if (scoped) return scoped;
+  if (isKernelUsageStore(backing)) return backing;
+  if (backing !== null) return fromLibSql(backing);
+  return KernelUsageStoreContext.inMemory();
+}
 
 /** Kernel's price per browser-second (November 2026): $0.06 an hour
  * headless, $0.48 an hour headful. */
@@ -129,7 +194,7 @@ function dayStart(now: Date, daysAhead = 0): Date {
 
 /** The source's Kernel spend from the first of `now`'s UTC month. */
 function monthToDateUsd(
-  database: LibSQLDatabase,
+  database: KernelUsageBacking,
   source: MeteredKernelSource,
   now: Date,
 ): Promise<number> {
@@ -138,7 +203,7 @@ function monthToDateUsd(
 
 /** The source's Kernel spend from the start of `now`'s UTC day. */
 function dayToDateUsd(
-  database: LibSQLDatabase,
+  database: KernelUsageBacking,
   source: MeteredKernelSource,
   now: Date,
 ): Promise<number> {
@@ -147,7 +212,7 @@ function dayToDateUsd(
 
 /** The cap the source's spend has reached, the monthly one first, or null. */
 async function capReached(
-  database: LibSQLDatabase,
+  database: KernelUsageBacking,
   source: MeteredKernelSource,
   now: Date,
 ): Promise<KernelBudgetSpent | null> {
@@ -182,24 +247,13 @@ async function capReached(
  * user, such as the provider link monitor.
  */
 async function spentSinceUsd(
-  database: LibSQLDatabase,
+  database: KernelUsageBacking,
   source: string,
   from: Date,
   now: Date,
 ): Promise<number> {
-  const rows = await database
-    .select({
-      mode: kernelBrowserUsage.mode,
-      startedAt: kernelBrowserUsage.startedAt,
-      endedAt: kernelBrowserUsage.endedAt,
-    })
-    .from(kernelBrowserUsage)
-    .where(
-      and(
-        eq(kernelBrowserUsage.source, source),
-        gte(kernelBrowserUsage.startedAt, from.getTime()),
-      ),
-    );
+  const store = resolveStore(database);
+  const rows = await store.listSince(source, from.getTime());
   return rows.reduce((total, row) => {
     const end =
       row.endedAt ?? Math.min(now.getTime(), row.startedAt + MAX_BROWSER_MS);
@@ -218,7 +272,7 @@ async function spentSinceUsd(
 function metered(
   sessions: BrowserSessions,
   params: {
-    database: LibSQLDatabase;
+    database: KernelUsageBacking;
     source: MeteredKernelSource;
     now?: () => Date;
   },
@@ -227,18 +281,16 @@ function metered(
   const now = params.now ?? (() => new Date());
   const mode = KernelSessions.browserProfile(source).mode;
   const rows = new Map<string, string>();
+  const store = () => resolveStore(database);
   // A row left open counts its longest possible life, more than the browser
   // billed, so a failed write only makes the guard stricter; retry transient
-  // Turso HTTP errors before falling back to a warning so routine hiccups do
+  // storage errors before falling back to a warning so routine hiccups do
   // not inflate daily spend by MAX_BROWSER_MS (420 s).
   const close = async (rowId: string, endedAt: number) => {
     const delaysMs = [200, 500];
     for (let attempt = 0; ; attempt++) {
       try {
-        await database
-          .update(kernelBrowserUsage)
-          .set({ endedAt })
-          .where(eq(kernelBrowserUsage.id, rowId));
+        await store().recordEnd(rowId, endedAt);
         return;
       } catch (cause: unknown) {
         const delayMs = delaysMs[attempt];
@@ -257,12 +309,16 @@ function metered(
     ...sessions,
     create: async () => {
       const at = now();
-      const refused = await capReached(database, source, at);
+      const activeStore = store();
+      const refused = await capReached(activeStore, source, at);
       if (refused) throw refused;
       const rowId = crypto.randomUUID();
-      await database
-        .insert(kernelBrowserUsage)
-        .values({ id: rowId, source, mode, startedAt: at.getTime() });
+      await activeStore.recordStart({
+        id: rowId,
+        source,
+        mode,
+        startedAt: at.getTime(),
+      });
       try {
         const session = await sessions.create();
         rows.set(session.id, rowId);
@@ -299,4 +355,7 @@ export const KernelUsage = {
   dayToDateUsd,
   capReached,
   metered,
+  fromLibSql,
+  inMemory: KernelUsageStoreContext.inMemory,
+  withStore: KernelUsageStoreContext.withStore,
 } as const;

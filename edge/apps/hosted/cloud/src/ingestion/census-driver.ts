@@ -21,10 +21,18 @@ import type {
 import {
   type ChunkRequest,
   IngestionDay,
+  type KernelUsageEvent,
   type SourceRunOutcome,
   UNPLACED_LOCATION,
 } from "./contracts.ts";
-import type { HandoffSnapshot, ProgressCheckpoint, TerminalCursorRecord } from "./handoff-store.ts";
+import {
+  type HandoffSnapshot,
+  isR2CheckpointStatePath,
+  kernelUsageMonth,
+  type ProgressCheckpoint,
+  type TerminalCursorRecord,
+} from "./handoff-store.ts";
+import { METERED_KERNEL_SOURCES } from "./source-context.ts";
 import { createRunDiagnosticCollector, type RunDiagnostics } from "./run-diagnostics.ts";
 import { activePauseSources, readPausedSources } from "../source-pause.ts";
 import type { ChunkRunner } from "./container-client.ts";
@@ -56,6 +64,38 @@ export interface ProgressCheckpointStore {
   ) => Effect.Effect<ProgressCheckpoint | null>;
   readonly save: (checkpoint: ProgressCheckpoint) => Effect.Effect<void>;
   readonly clear: (day: typeof IngestionDay.Type, source: IngestionSource) => Effect.Effect<void>;
+}
+
+export interface CheckpointStateStore {
+  readonly load: (path: string) => Effect.Effect<string | null>;
+  readonly save: (path: string, packed: string) => Effect.Effect<void, unknown>;
+}
+
+export interface KernelUsageLedgerStore {
+  readonly load: (
+    source: IngestionSource,
+    month: string,
+  ) => Effect.Effect<readonly KernelUsageEvent[]>;
+  readonly merge: (
+    source: IngestionSource,
+    month: string,
+    events: readonly KernelUsageEvent[],
+  ) => Effect.Effect<void>;
+}
+
+const CursorStatePath = Schema.Struct({
+  statePath: Schema.String,
+});
+
+const decodeCursorStatePath = Schema.decodeUnknownOption(CursorStatePath);
+const isString = Schema.is(Schema.String);
+
+function extractR2StatePath(cursorValue: ProgressCheckpoint["cursor"]): string | undefined {
+  const decoded = decodeCursorStatePath(cursorValue);
+
+  if (Option.isNone(decoded)) return undefined;
+
+  return isR2CheckpointStatePath(decoded.value.statePath) ? decoded.value.statePath : undefined;
 }
 
 const MAX_VEHICLES_PER_PART = 1000;
@@ -242,6 +282,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly maxChunks?: number;
   readonly deadlineMs?: number;
   readonly progressStore?: ProgressCheckpointStore;
+  readonly checkpointStateStore?: CheckpointStateStore;
+  readonly kernelUsageStore?: KernelUsageLedgerStore;
+  readonly loadSourceContext?: () => Effect.Effect<unknown>;
   /** Earlier UTC days whose unfinished progress this source may continue. Only
    * for a source whose own census deadline is longer than a day. */
   readonly resumeDays?: number;
@@ -256,7 +299,17 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly onProviderStatus?: (state: ProviderReportState) => Effect.Effect<void>;
   readonly onTerminalFailure?: (failure: TerminalSourceFailure) => Effect.Effect<void>;
 }) {
-  const { source, day, runId, runner, deadlineMs, progressStore } = params;
+  const {
+    source,
+    day,
+    runId,
+    runner,
+    deadlineMs,
+    progressStore,
+    checkpointStateStore,
+    kernelUsageStore,
+  } = params;
+
   const maxChunks = params.maxChunks ?? MAX_CHUNKS_PER_RUN;
   const resumeDays = params.resumeDays ?? 0;
 
@@ -483,6 +536,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     let reportedDuplicates = 0;
     let cursor: unknown = undefined;
     let checkpointState: unknown = undefined;
+    let checkpointStatePath: string | undefined = undefined;
     let consecutiveCooldowns = 0;
     let batchContinuation: ChunkRequest["batchContinuation"] = undefined;
     let batchSlices = 0;
@@ -630,6 +684,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       reportedDuplicates = resumed.reportedDuplicates;
       cursor = resumed.cursor;
       checkpointState = resumed.checkpointState;
+      checkpointStatePath = resumed.checkpointStatePath ?? extractR2StatePath(resumed.cursor);
       consecutiveCooldowns = resumed.consecutiveCooldowns ?? 0;
       crawlStartedAt = checkpointCrawlStartedAt(resumed) ?? startedAt;
       collector = createRunDiagnosticCollector(resumed.diagnostics);
@@ -651,6 +706,11 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     let initialPreviousCursor: unknown =
       !completed && cursor === undefined && params.loadPreviousCursor !== undefined
         ? yield* params.loadPreviousCursor()
+        : undefined;
+
+    const sourceContextData: unknown =
+      !completed && params.loadSourceContext !== undefined
+        ? yield* params.loadSourceContext()
         : undefined;
 
     const takeCheckpoint = (): ProgressCheckpoint => {
@@ -678,7 +738,11 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       };
 
       const withState =
-        checkpointState !== undefined ? { ...baseCheckpoint, checkpointState } : baseCheckpoint;
+        checkpointStatePath !== undefined
+          ? { ...baseCheckpoint, checkpointStatePath }
+          : checkpointState !== undefined
+            ? { ...baseCheckpoint, checkpointState }
+            : baseCheckpoint;
 
       const withCooldowns =
         consecutiveCooldowns > 0 ? { ...withState, consecutiveCooldowns } : withState;
@@ -729,7 +793,43 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       if (cursor === undefined && initialPreviousCursor !== undefined)
         chunkRequest = { ...chunkRequest, previousCursor: initialPreviousCursor };
 
-      if (checkpointState !== undefined) chunkRequest = { ...chunkRequest, checkpointState };
+      const neededStatePath =
+        cursor !== undefined
+          ? (checkpointStatePath ?? extractR2StatePath(cursor))
+          : extractR2StatePath(initialPreviousCursor);
+
+      if (neededStatePath !== undefined && checkpointStateStore !== undefined) {
+        const packed = yield* checkpointStateStore.load(neededStatePath);
+
+        if (packed !== null) {
+          chunkRequest = {
+            ...chunkRequest,
+            checkpointStatePath: neededStatePath,
+            checkpointState: packed,
+          };
+        }
+      } else if (checkpointState !== undefined) {
+        chunkRequest = { ...chunkRequest, checkpointState };
+      }
+
+      const chunkNowMs = yield* Clock.currentTimeMillis;
+      const usageMonth = kernelUsageMonth(chunkNowMs);
+
+      const kernelUsage =
+        kernelUsageStore !== undefined && METERED_KERNEL_SOURCES.has(source)
+          ? yield* kernelUsageStore.load(source, usageMonth)
+          : undefined;
+
+      if (sourceContextData !== undefined || kernelUsage !== undefined) {
+        const sourceContext =
+          sourceContextData !== undefined && kernelUsage !== undefined
+            ? { data: sourceContextData, kernelUsage }
+            : sourceContextData !== undefined
+              ? { data: sourceContextData }
+              : { kernelUsage };
+
+        chunkRequest = { ...chunkRequest, sourceContext };
+      }
 
       if (batchContinuation !== undefined) chunkRequest = { ...chunkRequest, batchContinuation };
 
@@ -845,6 +945,14 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
       const chunk = chunkResult.success;
 
+      if (
+        kernelUsageStore !== undefined &&
+        chunk.kernelUsageEvents !== undefined &&
+        chunk.kernelUsageEvents.length > 0
+      ) {
+        yield* kernelUsageStore.merge(source, usageMonth, chunk.kernelUsageEvents);
+      }
+
       if (chunk.source !== source)
         return yield* stop("rejected", "The chunk belongs to a different ingestion source.");
 
@@ -853,6 +961,49 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           "rejected",
           `Source ${source} returned complete status with pending batch continuation.`,
         );
+
+      let nextCheckpointStatePath = checkpointStatePath;
+      let nextCheckpointState = checkpointState;
+
+      if (chunk.restart) {
+        nextCheckpointStatePath = undefined;
+        nextCheckpointState = undefined;
+      }
+
+      if (
+        chunk.checkpointStatePath !== undefined &&
+        isString(chunk.checkpointState) &&
+        checkpointStateStore !== undefined
+      ) {
+        const stored = yield* checkpointStateStore
+          .save(chunk.checkpointStatePath, chunk.checkpointState)
+          .pipe(Effect.result);
+
+        if (Result.isFailure(stored)) {
+          if (progressStore && cursor !== undefined) {
+            yield* progressStore.save(takeCheckpoint());
+
+            return yield* stop(
+              "held",
+              `Failed to persist checkpoint state to R2 (${chunk.checkpointStatePath}): ${String(stored.failure)}`,
+              { preserveCheckpoint: true },
+            );
+          }
+
+          return yield* stop(
+            "held",
+            `Failed to persist checkpoint state to R2 (${chunk.checkpointStatePath}): ${String(stored.failure)}`,
+          );
+        }
+
+        nextCheckpointStatePath = chunk.checkpointStatePath;
+        nextCheckpointState = undefined;
+      } else if (chunk.checkpointStatePath !== undefined) {
+        nextCheckpointStatePath = chunk.checkpointStatePath;
+        nextCheckpointState = undefined;
+      } else if (chunk.checkpointState !== undefined) {
+        nextCheckpointState = chunk.checkpointState;
+      }
 
       if (chunk.retryAfterMs !== undefined && chunk.retryAfterMs > 0) {
         if (progressStore && chunk.status === "paused" && chunk.cursor !== undefined) {
@@ -909,7 +1060,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           rejected += chunk.rejected;
           reportedDuplicates += chunk.duplicateVehicles;
           cursor = chunk.cursor;
-          checkpointState = chunk.checkpointState;
+          checkpointState = nextCheckpointState;
+          checkpointStatePath = nextCheckpointStatePath;
 
           yield* progressStore.save(takeCheckpoint());
 
@@ -993,7 +1145,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       rejected += chunk.rejected;
       reportedDuplicates += chunk.duplicateVehicles;
       cursor = chunk.cursor;
-      checkpointState = chunk.checkpointState;
+      checkpointState = nextCheckpointState;
+      checkpointStatePath = nextCheckpointStatePath;
 
       if (cursor !== undefined) initialPreviousCursor = undefined;
 

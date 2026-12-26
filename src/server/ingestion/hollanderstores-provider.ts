@@ -1,6 +1,5 @@
 import { Redis } from "@upstash/redis";
 import { Effect } from "effect";
-import { env } from "~/env";
 import { HollanderstoresProviderError } from "./hollanderstores-client";
 import {
   streamHollanderstoresInventory,
@@ -13,15 +12,40 @@ import {
 } from "./hollanderstores-make-cache";
 
 const prefix = "hollanderstores:vpic-make:v1:";
-/** Step-only transport wiring. Never import into workflow-side cursor modules. */
-export function streamHollanderstoresInventoryFromProvider<E, R>(
-  options: Omit<HollanderstoresOptions<E, R>, "decodeBatch" | "loadKnownMakes">,
-) {
-  const redis = new Redis({
-    url: env.UPSTASH_REDIS_REST_URL,
-    token: env.UPSTASH_REDIS_REST_TOKEN,
-  });
-  const cache: HollanderstoresMakeCache = {
+const MAX_PROCESS_VIN_MAKES = 100_000;
+const processVinMakes = new Map<string, string>();
+
+function createMemoryMakeCache(
+  seeded?: Readonly<Record<string, string>>,
+): HollanderstoresMakeCache {
+  if (seeded) {
+    for (const [vin, make] of Object.entries(seeded)) {
+      if (processVinMakes.size < MAX_PROCESS_VIN_MAKES || processVinMakes.has(vin)) {
+        processVinMakes.set(vin, make);
+      }
+    }
+  }
+  return {
+    read: (vins) =>
+      Effect.sync(() =>
+        vins.map((vin) => seeded?.[vin] ?? processVinMakes.get(vin) ?? null),
+      ),
+    write: (makes) =>
+      Effect.sync(() => {
+        for (const [vin, make] of Object.entries(makes)) {
+          if (processVinMakes.size >= MAX_PROCESS_VIN_MAKES && !processVinMakes.has(vin)) {
+            const oldest = processVinMakes.keys().next().value;
+            if (oldest !== undefined) processVinMakes.delete(oldest);
+          }
+          processVinMakes.set(vin, make);
+        }
+      }),
+  };
+}
+
+function createRedisMakeCache(url: string, token: string): HollanderstoresMakeCache {
+  const redis = new Redis({ url, token });
+  return {
     read: (vins) =>
       Effect.tryPromise({
         try: () => redis.mget<unknown[]>(...vins.map((vin) => prefix + vin)),
@@ -47,8 +71,26 @@ export function streamHollanderstoresInventoryFromProvider<E, R>(
           }),
       }),
   };
+}
+
+/** Step-only transport wiring. Never import into workflow-side cursor modules. */
+export function streamHollanderstoresInventoryFromProvider<E, R>(
+  options: Omit<
+    HollanderstoresOptions<E, R>,
+    "decodeBatch" | "loadKnownMakes"
+  > & {
+    cachedMakes?: Readonly<Record<string, string>>;
+  },
+) {
+  const { cachedMakes, ...rest } = options;
+  const redisUrl = process.env.UPSTASH_REDIS_REST_URL?.trim();
+  const redisToken = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+  const cache: HollanderstoresMakeCache =
+    cachedMakes !== undefined || !redisUrl || !redisToken
+      ? createMemoryMakeCache(cachedMakes)
+      : createRedisMakeCache(redisUrl, redisToken);
   return streamHollanderstoresInventory({
-    ...options,
+    ...rest,
     decodeBatch: (vins) => loadHollanderstoresMakes(vins, cache),
     loadKnownMakes: (vins) => cachedHollanderstoresMakes(vins, cache),
   });

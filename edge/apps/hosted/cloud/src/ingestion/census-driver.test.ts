@@ -4857,3 +4857,169 @@ test("allows up to 5 minutes of clock skew on crawlStartedAt but discards checkp
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
+
+test("persists and reloads R2 checkpointStatePath across chunks and merges Kernel usage ledger events", async () => {
+  const today = "2026-12-26" as const;
+  const nowMs = Date.parse("2026-12-26T10:00:00Z");
+
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+
+      const yard = makeYard("upullrparts", "UPRRP-1", "U Pull R Parts Rosemount");
+
+      yield* seedSourceCensusBaseline({
+        source: "upullrparts",
+        runId: "uprrp-prior",
+        publishedAt: Date.parse("2026-12-25T06:00:00Z"),
+        accepted: 2_000,
+        sha256: "c".repeat(64),
+        yards: [{ code: yard.code, accepted: 2_000 }],
+      });
+
+      const vehicles = Array.from({ length: 2_000 }, (_, i) => ({
+        ...makeVehicle("upullrparts", yard.code, i + 1, "2026-12-26T10:00:00Z"),
+        vin: `6UPRR000000${String(i + 1).padStart(6, "0")}`,
+      }));
+
+      const r2States = new Map<string, string>();
+      const priorPath = "checkpoint-state/v1/upullrparts/prior-run/00000000-0000.json.gz";
+      const nextPath = "checkpoint-state/v1/upullrparts/uprrp-r2-run/11111111-1111.json.gz";
+      r2States.set(priorPath, "gzip:PRIOR_STATE");
+
+      const checkpointStateStore: import("./census-driver.ts").CheckpointStateStore = {
+        load: (path) => Effect.succeed(r2States.get(path) ?? null),
+        save: (path, packed) =>
+          Effect.sync(() => {
+            r2States.set(path, packed);
+          }),
+      };
+
+      const usageLedger: import("./contracts.ts").KernelUsageEvent[] = [
+        {
+          id: "k-prior",
+          source: "upullrparts",
+          mode: "headful",
+          startedAt: nowMs - 60_000,
+          endedAt: nowMs - 30_000,
+        },
+      ];
+
+      const kernelUsageStore: import("./census-driver.ts").KernelUsageLedgerStore = {
+        load: () => Effect.succeed([...usageLedger]),
+        merge: (_source, _month, events) =>
+          Effect.sync(() => {
+            for (const event of events) usageLedger.push(event);
+          }),
+      };
+
+      const seenRequests: import("./contracts.ts").ChunkRequest[] = [];
+      let callCount = 0;
+      const clock = spyOn(Date, "now").mockReturnValue(nowMs);
+
+      try {
+        const outcome = yield* runSourceDailyIngestion({
+          source: "upullrparts",
+          day: today,
+          runId: "uprrp-r2-run",
+          checkpointStateStore,
+          kernelUsageStore,
+          loadPreviousCursor: () =>
+            Effect.succeed({ source: "upullrparts", phase: "complete", statePath: priorPath }),
+          loadSourceContext: () => Effect.succeed("gzip:CONTEXT_DATA"),
+          runner: {
+            runChunk: (req) => {
+              seenRequests.push(req);
+              callCount += 1;
+
+              if (callCount === 1) {
+                return Effect.succeed({
+                  source: "upullrparts",
+                  status: "paused",
+                  terminal: false,
+                  cursor: {
+                    source: "upullrparts",
+                    phase: "crawl",
+                    location: "1",
+                    today,
+                    end: today,
+                    statePath: nextPath,
+                    storesSeen: [],
+                  },
+                  pagesProcessed: 1,
+                  raw: 0,
+                  processed: 0,
+                  rejected: 0,
+                  duplicateVehicles: 0,
+                  vehicles: [],
+                  yards: [yard],
+                  observedVins: [],
+                  errors: [],
+                  checkpointStatePath: nextPath,
+                  checkpointState: "gzip:NEXT_STATE",
+                  kernelUsageEvents: [
+                    {
+                      id: "k-chunk-1",
+                      source: "upullrparts",
+                      mode: "headful",
+                      startedAt: nowMs,
+                      endedAt: nowMs + 10_000,
+                    },
+                  ],
+                });
+              }
+
+              return Effect.succeed({
+                source: "upullrparts",
+                status: "complete",
+                terminal: true,
+                cursor: { source: "upullrparts", phase: "complete", storesSeen: [1] },
+                pagesProcessed: 1,
+                raw: vehicles.length,
+                processed: vehicles.length,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles,
+                yards: [yard],
+                observedVins: vehicles.map((v) => ({
+                  vin: v.vin,
+                  locationCode: v.locationCode,
+                })),
+                errors: [],
+              });
+            },
+          },
+        });
+
+        expect(outcome).toMatchObject({
+          source: "upullrparts",
+          status: "published",
+          accepted: 2_000,
+        });
+        expect(seenRequests).toHaveLength(2);
+        // Chunk 1 received prior R2 state via previousCursor.statePath + Postgres sourceContext + prior Kernel usage.
+        expect(seenRequests[0]?.checkpointStatePath).toBe(priorPath);
+        expect(seenRequests[0]?.checkpointState).toBe("gzip:PRIOR_STATE");
+        expect(seenRequests[0]?.sourceContext).toEqual({
+          data: "gzip:CONTEXT_DATA",
+          kernelUsage: [
+            {
+              id: "k-prior",
+              source: "upullrparts",
+              mode: "headful",
+              startedAt: nowMs - 60_000,
+              endedAt: nowMs - 30_000,
+            },
+          ],
+        });
+        // Chunk 2 received the newly stored R2 state + merged Kernel usage event from chunk 1.
+        expect(r2States.get(nextPath)).toBe("gzip:NEXT_STATE");
+        expect(seenRequests[1]?.checkpointStatePath).toBe(nextPath);
+        expect(seenRequests[1]?.checkpointState).toBe("gzip:NEXT_STATE");
+        expect(usageLedger).toHaveLength(2);
+      } finally {
+        clock.mockRestore();
+      }
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);

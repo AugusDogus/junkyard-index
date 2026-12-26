@@ -5,12 +5,18 @@ import {
   diagnosticsLatestKey,
   diagnosticsRunKey,
   handoffKey,
+  isR2CheckpointStatePath,
+  kernelUsageMonth,
+  mergeKernelUsageEntries,
   parseDiagnosticsPath,
   parseHandoffPath,
+  readCheckpointState,
   readHandoffSnapshot,
+  readKernelUsageEntries,
   readProgressCheckpoint,
   readRunDiagnostics,
   readTerminalCursor,
+  storeCheckpointState,
   storeHandoffSnapshot,
   storeProgressCheckpoint,
   storeRunDiagnostics,
@@ -413,5 +419,79 @@ describe("handoff-store", () => {
     await Effect.runPromise(storeProgressCheckpoint(client, checkpoint));
     const loaded = await Effect.runPromise(readProgressCheckpoint(client, "2026-12-24", "central"));
     expect(loaded).toEqual(checkpoint);
+  });
+
+  it("round-trips R2 checkpointState payloads and validates R2 statePath format", async () => {
+    const client = fakeBucket();
+    const path = "checkpoint-state/v1/urgiis/cf-urgiis-2026-12-26-1/a1b2c3d4-1234.json.gz";
+
+    expect(isR2CheckpointStatePath(path)).toBe(true);
+    expect(
+      isR2CheckpointStatePath("ingestion-runs/run-1/urgiis/checkpoint-state/state.json.gz"),
+    ).toBe(false);
+
+    await Effect.runPromise(storeCheckpointState(client, path, "gzip:H4sIAAAAAAAA"));
+    expect(await Effect.runPromise(readCheckpointState(client, path))).toBe("gzip:H4sIAAAAAAAA");
+    expect(
+      await Effect.runPromise(
+        readCheckpointState(client, "checkpoint-state/v1/urgiis/missing/0.json.gz"),
+      ),
+    ).toBeNull();
+  });
+
+  it("merges and reads per-month Kernel usage ledger entries in R2", async () => {
+    const client = fakeBucket();
+    const month = kernelUsageMonth(Date.parse("2026-12-26T15:00:00Z"));
+    expect(month).toBe("2026-12");
+
+    expect(await Effect.runPromise(readKernelUsageEntries(client, "urgiis", month))).toEqual([]);
+
+    await Effect.runPromise(
+      mergeKernelUsageEntries(client, "urgiis", month, [
+        {
+          id: "u1",
+          source: "urgiis",
+          mode: "headless",
+          startedAt: 1000,
+          endedAt: 2000,
+        },
+      ]),
+    );
+
+    await Effect.runPromise(
+      mergeKernelUsageEntries(client, "urgiis", month, [
+        {
+          id: "u1",
+          source: "urgiis",
+          mode: "headless",
+          startedAt: 1000,
+          endedAt: 2500,
+        },
+        {
+          id: "u2",
+          source: "urgiis",
+          mode: "headless",
+          startedAt: 3000,
+          endedAt: 4000,
+        },
+      ]),
+    );
+
+    expect(await Effect.runPromise(readKernelUsageEntries(client, "urgiis", month))).toEqual([
+      {
+        id: "u1",
+        source: "urgiis",
+        mode: "headless",
+        startedAt: 1000,
+        endedAt: 2500,
+      },
+      {
+        id: "u2",
+        source: "urgiis",
+        mode: "headless",
+        startedAt: 3000,
+        endedAt: 4000,
+      },
+    ]);
   });
 });

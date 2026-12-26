@@ -34,6 +34,53 @@ export function shouldRefreshPullapartEnrichment(
   return epochDay % ENRICHMENT_REFRESH_DAYS === refreshCohort;
 }
 
+export interface PullapartStoredVehicleRow {
+  readonly vin: string;
+  readonly stockNumber: string | null;
+  readonly locationCode: string;
+  readonly color: string | null;
+  readonly imageUrl: string | null;
+  readonly engine: string | null;
+  readonly trim: string | null;
+  readonly transmission: string | null;
+}
+
+export function resolvePullapartCachedEnrichments(
+  existingRows: ReadonlyArray<PullapartStoredVehicleRow>,
+  incomingRows: ReadonlyArray<PullapartVehicle>,
+  now = new Date(),
+): ReadonlyMap<string, PullapartCachedEnrichment> {
+  const rowsByVin = new Map<string, PullapartVehicle>();
+  for (const row of incomingRows) {
+    const vin = row.vin.trim();
+    if (vin && !rowsByVin.has(vin)) rowsByVin.set(vin, row);
+  }
+  const cached = new Map<string, PullapartCachedEnrichment>();
+  if (rowsByVin.size === 0) return cached;
+
+  for (const existing of existingRows) {
+    const incoming = rowsByVin.get(existing.vin);
+    if (
+      !incoming ||
+      existing.stockNumber !== String(incoming.ticketID) ||
+      existing.locationCode !== String(incoming.locID) ||
+      shouldRefreshPullapartEnrichment(existing.vin, now)
+    ) {
+      continue;
+    }
+
+    cached.set(existing.vin, {
+      color: existing.color,
+      imageUrl: existing.imageUrl,
+      engine: existing.engine,
+      trim: existing.trim,
+      transmission: existing.transmission,
+    });
+  }
+
+  return cached;
+}
+
 export function loadPullapartCachedEnrichments(
   rows: ReadonlyArray<PullapartVehicle>,
   now = new Date(),
@@ -53,6 +100,9 @@ export function loadPullapartCachedEnrichments(
     }
 
     const dbClient = yield* Database;
+    if (dbClient === null) {
+      return new Map<string, PullapartCachedEnrichment>();
+    }
     const existingRows = yield* Effect.tryPromise({
       try: () =>
         dbClient
@@ -80,27 +130,6 @@ export function loadPullapartCachedEnrichments(
         }),
     });
 
-    const cached = new Map<string, PullapartCachedEnrichment>();
-    for (const existing of existingRows) {
-      const incoming = rowsByVin.get(existing.vin);
-      if (
-        !incoming ||
-        existing.stockNumber !== String(incoming.ticketID) ||
-        existing.locationCode !== String(incoming.locID) ||
-        shouldRefreshPullapartEnrichment(existing.vin, now)
-      ) {
-        continue;
-      }
-
-      cached.set(existing.vin, {
-        color: existing.color,
-        imageUrl: existing.imageUrl,
-        engine: existing.engine,
-        trim: existing.trim,
-        transmission: existing.transmission,
-      });
-    }
-
-    return cached;
+    return resolvePullapartCachedEnrichments(existingRows, rows, now);
   });
 }

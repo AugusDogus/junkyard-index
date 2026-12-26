@@ -37,6 +37,16 @@ function storeOf(locationCode: string): number {
   return Number(locationCode.replace("UPRRP-", ""));
 }
 
+export interface UpullRPartsStoredVehicleRow {
+  readonly vin: string;
+  readonly make: string;
+  readonly stockNumber: string | null;
+  readonly imageUrl: string | null;
+  readonly locationCode: string;
+  readonly availableDate: string | null;
+  readonly missingSinceAt: Date | number | null;
+}
+
 export const UpullRPartsHistory = {
   empty: {
     counts: { "1": new Map(), "3": new Map() },
@@ -44,19 +54,10 @@ export const UpullRPartsHistory = {
     known: new Map(),
   } satisfies UpullRPartsHistory,
 
-  async load(database: LibSQLDatabase): Promise<UpullRPartsHistory> {
-    const rows = await database
-      .select({
-        vin: vehicle.vin,
-        make: vehicle.make,
-        stockNumber: vehicle.stockNumber,
-        imageUrl: vehicle.imageUrl,
-        locationCode: vehicle.locationCode,
-        availableDate: vehicle.availableDate,
-        missingSinceAt: vehicle.missingSinceAt,
-      })
-      .from(vehicle)
-      .where(eq(vehicle.source, "upullrparts"));
+  fromRows(
+    rows: ReadonlyArray<UpullRPartsStoredVehicleRow>,
+    publishedDay: string | null,
+  ): UpullRPartsHistory {
     const counts: Record<UpullRPartsLocation, Map<string, number>> = {
       "1": new Map(),
       "3": new Map(),
@@ -74,18 +75,36 @@ export const UpullRPartsHistory = {
       if (location === null || day === null) continue;
       counts[location].set(day, (counts[location].get(day) ?? 0) + 1);
     }
+    return {
+      counts,
+      publishedDay,
+      known,
+    };
+  },
+
+  async load(database: LibSQLDatabase): Promise<UpullRPartsHistory> {
+    const rows = await database
+      .select({
+        vin: vehicle.vin,
+        make: vehicle.make,
+        stockNumber: vehicle.stockNumber,
+        imageUrl: vehicle.imageUrl,
+        locationCode: vehicle.locationCode,
+        availableDate: vehicle.availableDate,
+        missingSinceAt: vehicle.missingSinceAt,
+      })
+      .from(vehicle)
+      .where(eq(vehicle.source, "upullrparts"));
     const publication = await SourcePublication.latestAccepted(
       database,
       "upullrparts",
     );
-    return {
-      counts,
-      publishedDay:
-        publication === null
-          ? null
-          : UpullRPartsDay.of(publication.publishedAt.getTime()),
-      known,
-    };
+    return UpullRPartsHistory.fromRows(
+      rows,
+      publication === null
+        ? null
+        : UpullRPartsDay.of(publication.publishedAt.getTime()),
+    );
   },
 
   /** Vehicles a business day the snapshot has not seen is expected to add:

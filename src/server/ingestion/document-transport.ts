@@ -4,7 +4,6 @@ import {
   ordinaryBrowserReceiptsEnabled,
 } from "./ordinary-provider-receipts";
 import type { Hyperbrowser } from "@hyperbrowser/sdk";
-import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import {
   Effect,
   ExecutionStrategy,
@@ -34,6 +33,7 @@ import {
 import {
   KernelBudgetSpent,
   KernelUsage,
+  type KernelUsageBacking,
   type MeteredKernelSource,
 } from "./kernel-usage";
 import {
@@ -749,7 +749,7 @@ function sourceSessions(
 function meteredSourceSessions(
   source: BrowserSource & MeteredKernelSource,
   keys: BrowserProviderKeys,
-  database: LibSQLDatabase,
+  database: KernelUsageBacking,
   subresources: BrowserSubresources,
 ): BrowserSessions {
   const sessions = sourceSessions(source, keys, subresources);
