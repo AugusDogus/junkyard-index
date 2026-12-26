@@ -4,7 +4,7 @@ export const Column = Schema.Struct({ name: Schema.String, pk: Schema.Int });
 
 const identifier = (value: string) => '"' + value.replaceAll('"', '""') + '"';
 
-export function encodedRow(columns: readonly { readonly name: string }[]) {
+function encodedRow(columns: readonly { readonly name: string }[]) {
   const cells = columns.map((column) => {
     const name = identifier(column.name);
 
@@ -14,7 +14,7 @@ export function encodedRow(columns: readonly { readonly name: string }[]) {
   return `json_array(${cells.join(",")})`;
 }
 
-export function rowQuery(
+function rowQuery(
   table: string,
   columns: readonly (typeof Column.Type)[],
   encode: (row: string) => string,

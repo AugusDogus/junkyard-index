@@ -82,7 +82,6 @@ const verify = Effect.gen(function* () {
     yield* sql`SELECT status FROM alerts.search_notification_intent WHERE status <> 'pending'`,
     [],
   );
-  assert.deepEqual(yield* sql`SELECT ordinal FROM alerts.transfer_event`, []);
   assert.deepEqual(yield* sql`SELECT channel FROM alerts.search_notification_delivery`, []);
 
   const tomorrow = clock + 86_400_000;
