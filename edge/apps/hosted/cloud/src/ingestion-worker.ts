@@ -67,6 +67,7 @@ import {
 import {
   clearProgressCheckpoint,
   deleteBucketKeys,
+  inspectProgressCheckpoint,
   mergeAutorecyclerOrgGeos,
   mergeKernelUsageEntries,
   mergeWeberbrothersDetailCache,
@@ -97,6 +98,7 @@ import {
 } from "./ingestion/handoff-store.ts";
 import { loadSourceCrawlContextData } from "./ingestion/source-context.ts";
 import { createPassPublishLock } from "./ingestion/publish-lock.ts";
+import { runCronStagingCleanup } from "./ingestion/staging-cleanup.ts";
 import type { RunDiagnostics } from "./ingestion/run-diagnostics.ts";
 import {
   createOperatorPassCoordinator,
@@ -1378,6 +1380,7 @@ export default DailyIngestion.make(
     yield* Cloudflare.Workers.cron(passCron, ({ scheduledTime }) =>
       Effect.gen(function* () {
         const day = utcDay(Number(scheduledTime));
+        const passStartedAtMs = yield* Clock.currentTimeMillis;
 
         const result = yield* runCronTickWithDrain({
           day,
@@ -1394,6 +1397,15 @@ export default DailyIngestion.make(
         });
 
         yield* Effect.logInfo("Daily ingestion cron tick", result);
+
+        yield* runCronStagingCleanup({
+          currentDay: day,
+          passStartedAtMs,
+          hardPassTimeoutMs: HARD_PASS_TIMEOUT_MS,
+          resumeDaysBySource: RESUME_DAYS,
+          inspectCheckpoint: (checkpointDay, source) =>
+            inspectProgressCheckpoint(handoffBucket, checkpointDay, source),
+        }).pipe(Effect.provide(database));
       }).pipe(
         Effect.tapCause((cause) => {
           const pretty = Cause.pretty(cause);
