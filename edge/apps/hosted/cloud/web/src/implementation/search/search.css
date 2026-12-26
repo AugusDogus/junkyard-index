@@ -1469,7 +1469,7 @@ section.guest-filters .guest-segmented {
   border-radius: var(--radius-lg);
   background: transparent;
   box-shadow: none;
-  color: color-mix(in oklch, var(--muted-foreground) 80%, transparent);
+  color: var(--muted-foreground);
   font-size: 0.8125rem;
   font-weight: 500;
   text-decoration: none;
