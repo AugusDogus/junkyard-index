@@ -346,3 +346,57 @@ describe("search.css focus-visible rings", () => {
     ).toBeGreaterThanOrEqual(0);
   });
 });
+
+describe("search.css muted button hover contrast", () => {
+  test("every muted-foreground button control raises text color to var(--foreground) on hover", () => {
+    const rules = parseTopLevelRules(searchCss);
+
+    const hoverForegroundRules = rules.filter(
+      (rule) =>
+        declarationsOf(rule.body).get("color") === "var(--foreground)" &&
+        rule.selectors.some((sel) => sel.includes(":hover")),
+    );
+
+    const mutedButtonSelectors = [
+      ".guest-search button.guest-search-clear",
+      ".guest-search .guest-chips .guest-chip-clear",
+      ".guest-search button.guest-destination-info-btn",
+      '.guest-location-dialog .paid-advanced > div[role="group"] button',
+      ":is(.guest-search, .guest-location-dialog) .guest-segmented button",
+      ":is(.guest-search, .guest-location-dialog) .paid-filter-add",
+      ":is(.guest-search, .guest-location-dialog) button.paid-facet-search-clear",
+      ":is(.guest-search, .guest-location-dialog) button.year-inline-clear",
+      ".guest-search button.guest-filters-close",
+    ] as const;
+
+    for (const target of mutedButtonSelectors) {
+      const restingRule = rules.find(
+        (rule) =>
+          declarationsOf(rule.body).get("color") === "var(--muted-foreground)" &&
+          rule.selectors.includes(target),
+      );
+
+      expect(restingRule, `Expected resting rule for ${target}`).toBeDefined();
+
+      if (!restingRule) continue;
+
+      const restingSpec = specificityOf(target);
+
+      const matchingHover = hoverForegroundRules.find(
+        (rule) =>
+          rule.index > restingRule.index &&
+          rule.selectors.some(
+            (sel) =>
+              sel.startsWith(target) &&
+              sel.includes(":hover") &&
+              compareSpecificity(specificityOf(sel), restingSpec) >= 0,
+          ),
+      );
+
+      expect(
+        matchingHover,
+        `Expected a later :hover rule raising ${target} to color: var(--foreground) to avoid 4.35:1 WCAG AA contrast failure on var(--muted) in light theme`,
+      ).toBeDefined();
+    }
+  });
+});
