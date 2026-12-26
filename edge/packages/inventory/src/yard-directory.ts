@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { DirectoryCapture, DirectoryMetadata, resolveDirectoryYard } from "./directory-catalog.ts";
 import { IngestionSource } from "./source.ts";
 import { catalogVisibility } from "./source-visibility.ts";
+import { YardFreshness } from "./yard-freshness.ts";
 import { YardName } from "./yard-name.ts";
 import { YardPath } from "./yard-path.ts";
 import { YardService } from "./yard-service.ts";
@@ -54,32 +55,32 @@ export const DirectoryGroup = Schema.Struct({
 });
 
 const isSource = Schema.is(IngestionSource);
-const staleAfter = 36 * 3_600_000;
-
-function lastChecked(at: number | null, now: number) {
-  if (at === null || now - at <= staleAfter) return null;
-  const days = Math.floor((now - at) / 86_400_000);
-
-  return `Last checked ${days} ${days === 1 ? "day" : "days"} ago`;
-}
 
 export function yardDirectory(capture: typeof YardDirectoryCapture.Type) {
-  const { hidden } = catalogVisibility(
-    capture.capturedAt,
-    capture.publications,
-    capture.ownerHidden,
-  );
-
   const dates = new Map(
     capture.publications.map(({ source, publishedAt }) => [source, publishedAt]),
   );
 
-  const yards = capture.yards
-    .filter(
-      (yard) =>
-        !hidden.has(yard.source) && yard.source !== "brandywine" && yard.source !== "upullitne",
-    )
-    .map(resolveDirectoryYard);
+  const confirmations = capture.yards.map((yard) => ({
+    source: yard.source,
+    code: yard.code,
+    confirmedAt: yard.check !== null ? yard.check.at : (dates.get(yard.source) ?? null),
+  }));
+
+  const visibility = catalogVisibility(
+    capture.capturedAt,
+    capture.publications,
+    capture.ownerHidden,
+    confirmations,
+  );
+
+  const yards = capture.yards.flatMap((yard) =>
+    !visibility.isYardHidden(yard.source, yard.code) &&
+    yard.source !== "brandywine" &&
+    yard.source !== "upullitne"
+      ? [resolveDirectoryYard(yard)]
+      : [],
+  );
 
   const paths = YardPath.assign(yards);
 
@@ -96,18 +97,18 @@ export function yardDirectory(capture: typeof YardDirectoryCapture.Type) {
     const published = [];
 
     for (const yard of members) {
-      const at = dates.get(yard.source) ?? null;
+      const at = yard.check !== null ? yard.check.at : (dates.get(yard.source) ?? null);
 
       if (at !== null) {
         latest = Math.max(latest ?? at, at);
 
-        if (capture.capturedAt - at <= staleAfter) current++;
+        if (!YardFreshness.isStaleLabel(at, capture.capturedAt)) current++;
       }
 
       const checkedLabel =
         yard.check?.at === null
           ? "Last check unknown"
-          : lastChecked(yard.check?.at ?? at, capture.capturedAt);
+          : YardFreshness.staleLabel(at, capture.capturedAt);
 
       published.push({
         name: yard.headline,
@@ -126,10 +127,16 @@ export function yardDirectory(capture: typeof YardDirectoryCapture.Type) {
     return {
       current,
       latest,
-      stale: lastChecked(latest, capture.capturedAt),
+      stale: YardFreshness.staleLabel(latest, capture.capturedAt),
       yards: published,
     };
   };
 
-  return { routed, publishGroup, hidden };
+  return {
+    routed,
+    publishGroup,
+    hidden: visibility.hidden,
+    hiddenYardKeys: visibility.hiddenYardKeys,
+    isYardHidden: visibility.isYardHidden,
+  };
 }

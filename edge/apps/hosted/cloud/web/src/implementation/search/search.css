@@ -736,6 +736,16 @@
   border-color: var(--border);
   color: var(--muted-foreground);
 }
+.guest-badge-stale {
+  border-color: oklch(0.666 0.179 58.318 / 32%);
+  background: oklch(0.962 0.059 95.617);
+  color: oklch(0.473 0.137 46.201);
+}
+:where(.dark) .guest-badge-stale {
+  border-color: oklch(0.769 0.188 70.08 / 32%);
+  background: oklch(0.769 0.188 70.08 / 15%);
+  color: oklch(0.879 0.169 91.605);
+}
 .guest-badge-missing {
   background: color-mix(in oklch, var(--color-warning) 16%, transparent);
   color: color-mix(in oklch, var(--color-warning) 70%, var(--foreground));

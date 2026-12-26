@@ -1,5 +1,6 @@
 import { ModelDetail } from "@junkyard-index/inventory/model-detail";
 import { ModelRoutes } from "@junkyard-index/inventory/model-route";
+import { YardFreshness } from "@junkyard-index/inventory/yard-freshness";
 import { Schema } from "effect";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -38,26 +39,27 @@ export const years = (range: { minYear: number; maxYear: number }) =>
 const compactYears = (range: { minYear: number; maxYear: number }) =>
   range.minYear === range.maxYear ? String(range.minYear) : range.minYear + "-" + range.maxYear;
 
-const stale = (at: number | null, now: number) => at !== null && now - at > 36 * 3_600_000;
-
-const oldLabel = (at: number | null, now: number) =>
-  at !== null && stale(at, now)
-    ? "Last checked " + plural(Math.floor((now - at) / 86_400_000), "day", "days") + " ago"
-    : null;
-
 export function yardLabel(yard: ModelYard, now: number) {
-  return yard.checkUnknown ? "Last check unknown" : oldLabel(yard.checkedAt, now);
+  return yard.checkUnknown
+    ? "Last check unknown"
+    : YardFreshness.staleLabel(yard.checkedAt ?? yard.publishedAt, now);
 }
 
 export function describeModel(page: ModelPage, now: number) {
   const { model, yards } = page;
 
-  const latest = yards.reduce<number | null>(
-    (last, y) => (y.publishedAt === null ? last : Math.max(last ?? y.publishedAt, y.publishedAt)),
-    null,
-  );
+  const latest = yards.reduce<number | null>((last, y) => {
+    const at = y.checkedAt ?? y.publishedAt;
 
-  const current = yards.filter((y) => y.publishedAt !== null && !stale(y.publishedAt, now)).length;
+    return at === null ? last : Math.max(last ?? at, at);
+  }, null);
+
+  const current = yards.filter((y) => {
+    const at = y.checkedAt ?? y.publishedAt;
+
+    return at !== null && !YardFreshness.isStaleLabel(at, now);
+  }).length;
+
   const name = model.title;
   const yearRange = compactYears(model);
   const title = `${name} Junkyard Inventory: ${count(model.count)} in Stock (${yearRange})`;
@@ -69,7 +71,7 @@ export function describeModel(page: ModelPage, now: number) {
     ". See newest arrivals, photos, VINs, and yard row numbers." +
     (latest === null ? "" : " Updated " + date(latest) + ".");
 
-  return { title, description, latest, current, stale: oldLabel(latest, now) };
+  return { title, description, latest, current, stale: YardFreshness.staleLabel(latest, now) };
 }
 
 export function modelRegions(yards: readonly ModelYard[]) {

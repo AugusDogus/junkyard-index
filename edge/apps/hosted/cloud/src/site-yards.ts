@@ -1,5 +1,6 @@
 import { LandingYardInput } from "@junkyard-index/inventory/landing-page";
 import { YardDirectoryCapture } from "@junkyard-index/inventory/yard-directory";
+import type { HiddenYardRef } from "@junkyard-index/inventory/yard-freshness";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
@@ -8,9 +9,21 @@ export const SiteYard = Schema.Struct({
   check: YardDirectoryCapture.fields.yards.value.fields.check,
 });
 
-export const readSiteYards = Effect.fnUntraced(function* (hidden: readonly string[]) {
+export const readSiteYards = Effect.fnUntraced(function* (
+  hidden: readonly string[],
+  hiddenYards: readonly HiddenYardRef[] = [],
+) {
   const sql = yield* SqlClient.SqlClient;
-  const allowed = sql`v.source NOT IN (SELECT jsonb_array_elements_text(${JSON.stringify(hidden)}::jsonb))`;
+
+  const filters = [
+    sql`v.source NOT IN (SELECT jsonb_array_elements_text(${JSON.stringify(hidden)}::jsonb))`,
+  ];
+
+  for (const yard of hiddenYards) {
+    filters.push(sql`NOT (v.source = ${yard.source} AND v.location_code = ${yard.code})`);
+  }
+
+  const allowed = sql.and(filters);
 
   return yield* Schema.decodeUnknownEffect(Schema.Array(SiteYard))(
     yield* sql`
@@ -31,12 +44,15 @@ export const readSiteYards = Effect.fnUntraced(function* (hidden: readonly strin
       SELECT live.source,live.location_code AS code,sample.location_name AS name,
         sample.location_city AS city,sample.state_abbr AS state,sample.lat,sample.lng,
         CASE
-          WHEN yp.checked_at IS NOT NULL OR nullif(c.context #> '{yard,check}', 'null'::jsonb) IS NOT NULL THEN
+          WHEN yp.checked_at IS NOT NULL
+            OR nullif(c.context #> '{yard,check}', 'null'::jsonb) IS NOT NULL
+            OR NULLIF(y.updated_at, 0) IS NOT NULL THEN
             jsonb_build_object(
               'at',
               GREATEST(
                 yp.checked_at,
-                NULLIF(c.context #>> '{yard,check,at}', '')::bigint
+                NULLIF(c.context #>> '{yard,check,at}', '')::bigint,
+                NULLIF(y.updated_at, 0)
               )
             )
           WHEN sp.source IS NOT NULL THEN '{"at":null}'::jsonb

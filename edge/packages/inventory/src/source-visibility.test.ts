@@ -7,12 +7,12 @@ test("an outage holds expired inventory while owner hides and accepted publicati
 
   const fresh = IngestionSource.literals.map((source) => ({
     source,
-    publishedAt: source === "row52" ? now - 8 * 86_400_000 : now,
+    publishedAt: source === "row52" ? now - 15 * 86_400_000 : now,
   }));
 
   expect(catalogVisibility(now, fresh, ["pyp"]).hidden).toEqual(new Set(["pyp", "row52"]));
-  expect(catalogVisibility(now, [{ source: "brandywine", publishedAt: now }], ["pyp"])).toEqual({
-    hidden: new Set(["pyp"]),
-    latest: null,
-  });
+  const outage = catalogVisibility(now, [{ source: "brandywine", publishedAt: now }], ["pyp"]);
+  expect(outage.hidden).toEqual(new Set(["pyp"]));
+  expect(outage.latest).toBeNull();
+  expect(outage.outageGuardActive).toBe(true);
 });

@@ -1,9 +1,14 @@
 import { createHash } from "node:crypto";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
+import { YardFreshness, type HiddenYardRef } from "@junkyard-index/inventory/yard-freshness";
 import { destination, type RenderAlert, type RenderVehicle } from "./render-alert.ts";
 
-function vehicleEmbed(vehicle: RenderVehicle, hidden: readonly IngestionSource[]) {
-  const dest = destination(vehicle, hidden);
+function vehicleEmbed(
+  vehicle: RenderVehicle,
+  hidden: readonly IngestionSource[],
+  hiddenYards: readonly HiddenYardRef[] = [],
+) {
+  const dest = destination(vehicle, hidden, hiddenYards);
 
   const fields = [
     { name: "Location", value: vehicle.locationName, inline: true },
@@ -18,6 +23,13 @@ function vehicleEmbed(vehicle: RenderVehicle, hidden: readonly IngestionSource[]
     });
 
   if (vehicle.color) fields.push({ name: "Color", value: vehicle.color, inline: true });
+
+  if (vehicle.yardConfirmedAt !== undefined)
+    fields.push({
+      name: "Freshness",
+      value: YardFreshness.formatLastChecked(vehicle.yardConfirmedAt),
+      inline: true,
+    });
 
   if (dest.kind !== "inventory" && vehicle.vin.trim())
     fields.push({ name: "VIN", value: vehicle.vin, inline: false });
@@ -52,6 +64,7 @@ export function discordMessage(
   alert: RenderAlert,
   hidden: readonly IngestionSource[],
   groupId: string,
+  hiddenYards: readonly HiddenYardRef[] = [],
 ) {
   const vehicles = alert.match.previewVehicles.slice(0, 9);
   const count = alert.match.count;
@@ -76,7 +89,7 @@ export function discordMessage(
   };
 
   return {
-    embeds: [header, ...vehicles.map((v) => vehicleEmbed(v, hidden))],
+    embeds: [header, ...vehicles.map((v) => vehicleEmbed(v, hidden, hiddenYards))],
     nonce: createHash("sha256")
       .update(groupId + ":" + alert.searchId)
       .digest("hex")

@@ -4,7 +4,7 @@ import type { SearchViewer } from "./dashboard-viewer.ts";
 import { dashboardFilterOptions } from "./dashboard-filter-options.ts";
 import { Clock, Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
-import { readHiddenSources } from "./search-visibility.ts";
+import { readSearchVisibility } from "./search-visibility.ts";
 
 const headers = { "cache-control": "private, no-store" };
 
@@ -21,17 +21,37 @@ export function dashboardSearchResponse(
 
     // Facets, counts and cards come from one statement, so they share a snapshot.
     // A transaction would only add two round trips to the database.
-    const hiddenSources = yield* readHiddenSources(now);
+    const visibility = yield* readSearchVisibility(now);
 
     if (route === "filters")
-      return yield* HttpServerResponse.json(yield* dashboardFilterOptions(hiddenSources), {
-        headers,
-      });
+      return yield* HttpServerResponse.json(
+        yield* dashboardFilterOptions(visibility.hiddenSources, visibility.hiddenYards),
+        {
+          headers,
+        },
+      );
 
     const result =
       viewer === "guest" || viewer === "unconfirmed"
-        ? yield* searchGuest(params, now, hiddenSources)
-        : yield* searchDashboard(params, now, { tier: viewer, hiddenSources });
+        ? yield* searchGuest(
+            params,
+            now,
+            visibility.hiddenSources,
+            visibility.hiddenYards,
+            visibility.yardConfirmedAt,
+          )
+        : yield* searchDashboard(
+            params,
+            now,
+            {
+              tier: viewer,
+              hiddenSources: visibility.hiddenSources,
+              ...(visibility.hiddenYards.length
+                ? { hiddenYards: visibility.hiddenYards }
+                : undefined),
+            },
+            visibility.yardConfirmedAt,
+          );
 
     return yield* HttpServerResponse.json({ ...result, viewer }, { headers });
   }).pipe(

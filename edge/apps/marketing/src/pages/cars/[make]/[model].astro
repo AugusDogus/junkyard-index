@@ -163,22 +163,26 @@ const inlineLink =
         </>
       </div>
       <ul class="border-border bg-card divide-border divide-y rounded-xl border px-4 sm:px-6 lg:col-span-8">
-        {arrivals.map(({ row, vehicle, yard }) => (
-          <VehicleRow
-            {vehicle}
-            source={row.source}
-            layout="stacked"
-            stale={yard ? yardLabel(yard, now) : null}
-            badgesUntil={yard && !yardLabel(yard, now) ? yard.publishedAt : null}
-            yard={
-              yard && {
-                name: yard.name,
-                href: yard.href.replace(/\/make\/.*$/u, ""),
-                place: yard.city + ", " + yard.state,
+        {arrivals.map(({ row, vehicle, yard }) => {
+          const stale = yard ? yardLabel(yard, now) : null;
+          return (
+            <VehicleRow
+              {vehicle}
+              source={row.source}
+              layout="stacked"
+              {stale}
+              callBeforeYouGo={stale !== null}
+              badgesUntil={yard && !stale ? (yard.checkedAt ?? yard.publishedAt) : null}
+              yard={
+                yard && {
+                  name: yard.name,
+                  href: yard.href.replace(/\/make\/.*$/u, ""),
+                  place: yard.city + ", " + yard.state,
+                }
               }
-            }
-          />
-        ))}
+            />
+          );
+        })}
       </ul>
     </section>
   )}

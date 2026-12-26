@@ -5,9 +5,9 @@ import { distanceMeters, radiusBoundingBox, SearchRadius } from "./search-distan
 import { defaultCountRows } from "./default-count.ts";
 import { SearchPageRows, unpackSearchPage } from "./search-page.ts";
 import { wordQuery } from "./word-query.ts";
-import { BuyerAccess, buyerPagination } from "./buyer-access.ts";
+import { BuyerAccess, buyerPagination, type HiddenYard } from "./buyer-access.ts";
 
-export { BuyerAccess } from "./buyer-access.ts";
+export { BuyerAccess, HiddenYard } from "./buyer-access.ts";
 
 const values = Schema.Array(Schema.NonEmptyString).check(Schema.isMaxLength(100));
 
@@ -41,12 +41,16 @@ export const isVinTerm = (term: string) => term.length >= 8 && /\d/u.test(term);
 export function vehicleSelection(
   spec: SearchSpec,
   hiddenSources: BuyerAccess["hiddenSources"] = [],
+  hiddenYards: readonly HiddenYard[] = [],
 ) {
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const clauses = [];
 
     if (hiddenSources.length) clauses.push(sql`source NOT IN ${sql.in(hiddenSources)}`);
+
+    for (const yard of hiddenYards)
+      clauses.push(sql`NOT (source = ${yard.source} AND location_code = ${yard.code})`);
 
     if (spec.service !== null) clauses.push(sql`service IN (${spec.service},'both')`);
 
@@ -104,7 +108,8 @@ export function vehicleSelection(
 
     // With every source visible, the text index also narrows the exact count.
     // Dropping that predicate can make Postgres walk the entire raw-make index.
-    const searchTerms = makeMatchesTerm && hiddenSources.length > 0 ? [] : spec.terms;
+    const searchTerms =
+      makeMatchesTerm && (hiddenSources.length > 0 || hiddenYards.length > 0) ? [] : spec.terms;
 
     for (const [i, term] of searchTerms.entries()) {
       if (isVinTerm(term)) {
@@ -179,11 +184,20 @@ function rankedPage(
   )) AS hits`;
 }
 
-function readSearch(spec: SearchSpec, hiddenSources: BuyerAccess["hiddenSources"]) {
+function readSearch(
+  spec: SearchSpec,
+  hiddenSources: BuyerAccess["hiddenSources"],
+  hiddenYards: readonly HiddenYard[] = [],
+) {
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
 
-    const { where, order, receiptEligible } = yield* vehicleSelection(spec, hiddenSources);
+    const { where, order, receiptEligible } = yield* vehicleSelection(
+      spec,
+      hiddenSources,
+      hiddenYards,
+    );
+
     const exact = sql`SELECT count(*)::integer FROM search.vehicle ${where}`;
     let count = exact;
 
@@ -193,7 +207,7 @@ function readSearch(spec: SearchSpec, hiddenSources: BuyerAccess["hiddenSources"
           ? sql`coalesce(sum(vehicles),0)::integer`
           : sql`coalesce(sum(vehicles) FILTER (WHERE service IN (${spec.service},'both')),0)::integer`;
 
-      count = defaultCountRows(sql, hiddenSources, total, exact, spec);
+      count = defaultCountRows(sql, hiddenSources, total, exact, spec, hiddenYards);
     }
 
     // Both subqueries share the statement snapshot. ARRAY retains the page order
@@ -224,5 +238,9 @@ export function search(spec: SearchSpec) {
 }
 
 export function searchForBuyer(access: BuyerAccess, spec: SearchSpec) {
-  return readSearch({ ...spec, ...buyerPagination(access, spec) }, access.hiddenSources);
+  return readSearch(
+    { ...spec, ...buyerPagination(access, spec) },
+    access.hiddenSources,
+    access.hiddenYards ?? [],
+  );
 }

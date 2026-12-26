@@ -16,7 +16,7 @@ test("server-rendered arrivals keep their yard destinations, indexed UTC date an
     imageUrl: null,
     indexedAt: "2026-11-20T23:30:00.000Z",
     yardHref: "/junkyards/nebraska/omaha",
-    lastChecked: "Last checked 3 days ago",
+    lastChecked: "Last checked Nov 17",
   };
 
   const html = renderToStaticMarkup(
@@ -27,7 +27,7 @@ test("server-rendered arrivals keep their yard destinations, indexed UTC date an
 
   expect(html).toContain('href="/junkyards/nebraska/omaha"');
   expect(html).toContain('href="/search?q=2004%20Honda%20Accord" rel="nofollow"');
-  expect(html.match(/Last checked 3 days ago/g)).toHaveLength(1);
+  expect(html.match(/Last checked Nov 17/g)).toHaveLength(1);
   expect(html.match(/No photo/g)).toHaveLength(2);
   expect(html.match(/Nov 20/g)).toHaveLength(2);
   expect(html).toContain('aria-label="Pause recent vehicles"');

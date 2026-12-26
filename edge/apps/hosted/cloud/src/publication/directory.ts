@@ -76,13 +76,13 @@ export const publishYardDirectory = Effect.fnUntraced(function* (change: Directo
   const catalog = projectDirectory({ ...visibility, yards: inputs, counts: makes });
 
   const models = yield* Schema.decodeUnknownEffect(Schema.Array(CarCount))(
-    yield* sql`SELECT source,make,model,sum(vehicles)::int AS count FROM ${live} GROUP BY source,make,model ORDER BY source COLLATE "C",make COLLATE "C",model COLLATE "C"`,
+    yield* sql`SELECT source,location_code AS "locationCode",make,model,sum(vehicles)::int AS count FROM ${live} GROUP BY source,location_code,make,model ORDER BY source COLLATE "C",location_code COLLATE "C",make COLLATE "C",model COLLATE "C"`,
   );
 
   const excluded = new Set([...facts.hidden, "upullitne", "brandywine"]);
 
   const taxa = yield* Schema.decodeUnknownEffect(Schema.Array(YardTaxon))(
-    yardTaxonomy(models, excluded),
+    yardTaxonomy(models, excluded, facts.hiddenYardKeys),
   );
 
   // Remove vanished and reassigned paths first, including both sides of a

@@ -6,7 +6,7 @@ import { searchDashboard } from "@junkyard-index/search/dashboard";
 import { Clock, Effect, Match, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { resolveZipCoordinates, type ZipCoordinatesResult } from "../dashboard-location.ts";
-import { readHiddenSources } from "../search-visibility.ts";
+import { readSearchVisibility } from "../search-visibility.ts";
 import { StoredYardContext } from "../yard/stored-context.ts";
 import { decodeYardOsVin, type VinDecodeOutcome } from "../yard-os/vin-decode.ts";
 import {
@@ -653,12 +653,18 @@ const runSearchSalvageVehicles = Effect.fnUntraced(function* (
   params.set("sort", mappedSort);
 
   const now = yield* Clock.currentTimeMillis;
-  const hiddenSources = yield* readHiddenSources(now);
+  const visibility = yield* readSearchVisibility(now);
 
-  const searchResult = yield* searchDashboard(params, now, {
-    tier: "full",
-    hiddenSources,
-  }).pipe(
+  const searchResult = yield* searchDashboard(
+    params,
+    now,
+    {
+      tier: "full",
+      hiddenSources: visibility.hiddenSources,
+      ...(visibility.hiddenYards.length ? { hiddenYards: visibility.hiddenYards } : undefined),
+    },
+    visibility.yardConfirmedAt,
+  ).pipe(
     Effect.map((page) => ({ ok: true as const, page })),
     Effect.catchTag("InvalidDashboardSearch", (error) =>
       Effect.succeed({ ok: false as const, message: error.message }),
@@ -833,8 +839,7 @@ const runFindNearbyJunkyards = Effect.fnUntraced(function* (
 
   const sql = yield* SqlClient.SqlClient;
   const now = yield* Clock.currentTimeMillis;
-  const hiddenSources = yield* readHiddenSources(now);
-  const hiddenSet = new Set<string>(hiddenSources);
+  const visibility = yield* readSearchVisibility(now);
 
   const rows = yield* Schema.decodeUnknownEffect(Schema.Array(YardContextRow))(
     yield* sql`
@@ -854,7 +859,7 @@ const runFindNearbyJunkyards = Effect.fnUntraced(function* (
   const candidates: YardCandidate[] = [];
 
   for (const row of rows) {
-    if (hiddenSet.has(row.source)) continue;
+    if (visibility.isYardHidden(row.source, row.code)) continue;
 
     const yard = row.context.yard;
 
@@ -995,8 +1000,7 @@ const runGetYardInventory = Effect.fnUntraced(function* (rawArgs: Schema.Json | 
 
   const sql = yield* SqlClient.SqlClient;
   const now = yield* Clock.currentTimeMillis;
-  const hiddenSources = yield* readHiddenSources(now);
-  const hiddenSet = new Set<string>(hiddenSources);
+  const visibility = yield* readSearchVisibility(now);
 
   const allYards = yield* Schema.decodeUnknownEffect(Schema.Array(YardContextRow))(
     yield* sql`
@@ -1005,7 +1009,7 @@ const runGetYardInventory = Effect.fnUntraced(function* (rawArgs: Schema.Json | 
     `,
   );
 
-  const visibleYards = allYards.filter((row) => !hiddenSet.has(row.source));
+  const visibleYards = allYards.filter((row) => !visibility.isYardHidden(row.source, row.code));
 
   const matchedYard =
     visibleYards.find(
@@ -1256,12 +1260,18 @@ const runDecodeSalvageVin = Effect.fnUntraced(function* (
   }
 
   const now = yield* Clock.currentTimeMillis;
-  const hiddenSources = yield* readHiddenSources(now);
+  const visibility = yield* readSearchVisibility(now);
 
-  const donorSearch = yield* searchDashboard(params, now, {
-    tier: "full",
-    hiddenSources,
-  }).pipe(Effect.orElseSucceed(() => ({ nbHits: 0, extraFullServiceCount: 0, hits: [] })));
+  const donorSearch = yield* searchDashboard(
+    params,
+    now,
+    {
+      tier: "full",
+      hiddenSources: visibility.hiddenSources,
+      ...(visibility.hiddenYards.length ? { hiddenYards: visibility.hiddenYards } : undefined),
+    },
+    visibility.yardConfirmedAt,
+  ).pipe(Effect.orElseSucceed(() => ({ nbHits: 0, extraFullServiceCount: 0, hits: [] })));
 
   const sampleCards: SearchCard[] = [];
 

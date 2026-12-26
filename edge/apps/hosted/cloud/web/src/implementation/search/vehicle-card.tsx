@@ -3,6 +3,7 @@ import { arrivalLabel, type SearchCard } from "@junkyard-index/inventory/search-
 import { VehicleCardDetails } from "@junkyard-index/inventory/vehicle-card-details";
 import { VehicleDestination } from "@junkyard-index/inventory/vehicle-destination";
 import { VehicleName } from "@junkyard-index/inventory/vehicle-name";
+import { YardFreshness } from "@junkyard-index/inventory/yard-freshness";
 import { YardService } from "@junkyard-index/inventory/yard-service";
 import { buttonVariants } from "@junkyard-index/marketing/ui/button";
 import {
@@ -15,6 +16,7 @@ import {
 import {
   ArrowUpRight,
   Check,
+  Clock,
   ImageOff,
   Info,
   LoaderCircle,
@@ -214,6 +216,12 @@ function PhotoLightbox({
           <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
             {vin && <span className="font-mono text-foreground">{`VIN ${vin}`}</span>}
             <span>{`Available ${arrivalLabel(card.arrivalDate)}`}</span>
+            {card.yardConfirmedAt !== undefined && (
+              <span className="guest-badge guest-badge-stale">
+                <Clock aria-hidden="true" />
+                {YardFreshness.formatLastChecked(card.yardConfirmedAt)}
+              </span>
+            )}
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
             <a
@@ -563,6 +571,12 @@ export const VehicleCard = memo(function VehicleCard({
   const miles = VehicleCardDetails.miles(VehicleCardDetails.distance(card, origin));
   const service = YardService.resolve(card.source, card.locationCode);
   const serviceLabel = YardService.label(service);
+
+  const staleLabel =
+    card.yardConfirmedAt === undefined
+      ? null
+      : YardFreshness.formatLastChecked(card.yardConfirmedAt);
+
   const color = VehicleCardDetails.text(card.color);
 
   return (
@@ -581,7 +595,7 @@ export const VehicleCard = memo(function VehicleCard({
             <small className="guest-card-muted">Yard model: {card.sourceModel}</small>
           )}
         </div>
-        {(position || serviceLabel || card.isMissing) && (
+        {(position || serviceLabel || staleLabel || card.isMissing) && (
           <div className="guest-card-badges">
             {position && (
               <span className="guest-badge guest-position">
@@ -593,6 +607,12 @@ export const VehicleCard = memo(function VehicleCard({
               <span className="guest-badge guest-badge-service">
                 <span className="guest-sr">Yard type: </span>
                 {serviceLabel}
+              </span>
+            )}
+            {staleLabel && (
+              <span className="guest-badge guest-badge-stale">
+                <Clock aria-hidden="true" />
+                {staleLabel}
               </span>
             )}
             {card.isMissing && (

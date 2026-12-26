@@ -3,16 +3,19 @@ import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { AlertCard, alertPreview, previewLimit } from "./alert-preview.ts";
 import { alertVinGroups } from "./alert-vin-pattern.ts";
+import { HiddenYard } from "./buyer-access.ts";
 import { dashboardQuery } from "./dashboard-query.ts";
 import { keywordClauses } from "./dashboard-search.ts";
 import { SavedSearchFilters } from "./saved-search.ts";
 import { vehicleSelection } from "./search.ts";
 import { SearchUrl } from "./search-url.ts";
+import { readPageYardConfirmations, staleConfirmedAt } from "./yard-confirmation.ts";
 
 export const AlertRequest = Schema.Struct({
   query: Schema.String,
   filters: SavedSearchFilters,
   hiddenSources: Schema.Array(IngestionSource),
+  hiddenYards: Schema.optionalKey(Schema.Array(HiddenYard)),
   lastCheckedAtMs: Schema.NullOr(Schema.Int),
   checkedThroughMs: Schema.Int,
 }).check(
@@ -43,7 +46,10 @@ export function alertCriteria(request: typeof AlertRequest.Type) {
 }
 
 /** The caller owns a repeatable-read snapshot spanning the count and preview. */
-export function matchAlertInSnapshot(request: typeof AlertRequest.Type) {
+export function matchAlertInSnapshot(
+  request: typeof AlertRequest.Type,
+  yardConfirmedAt?: ReadonlyMap<string, number | null>,
+) {
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const f = request.filters;
@@ -80,6 +86,7 @@ export function matchAlertInSnapshot(request: typeof AlertRequest.Type) {
         hitsPerPage: previewLimit,
       },
       request.hiddenSources,
+      request.hiddenYards ?? [],
     );
 
     const clauses = [
@@ -149,10 +156,29 @@ export function matchAlertInSnapshot(request: typeof AlertRequest.Type) {
       yield* sql`SELECT card FROM search.vehicle ${where} ORDER BY ${base.order} LIMIT ${previewLimit}`,
     );
 
+    const distinctPairs = new Map<string, { readonly source: string; readonly code: string }>();
+
+    for (const { card } of cards) {
+      const key = `${card.source}:${card.locationCode}`;
+
+      if (!distinctPairs.has(key))
+        distinctPairs.set(key, { source: card.source, code: card.locationCode });
+    }
+
+    const confirmations = yield* readPageYardConfirmations(
+      [...distinctPairs.values()],
+      yardConfirmedAt,
+    );
+
     return {
       matchedCount: count.n,
       completion: { status: "complete" } as const,
-      vehicles: cards.map(({ card }) => alertPreview(card)),
+      vehicles: cards.map(({ card }) =>
+        alertPreview(
+          card,
+          staleConfirmedAt(confirmations, card.source, card.locationCode, request.checkedThroughMs),
+        ),
+      ),
     };
   });
 }

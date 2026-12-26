@@ -1,7 +1,7 @@
 import { Effect, Option, Result, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { readNearbyOpenBounties, readRecipientAlertLocation } from "../bounties/nearby.ts";
-import { readHiddenSources } from "../search-visibility.ts";
+import { readSearchVisibility } from "../search-visibility.ts";
 import { emitOpsWebhook } from "../telemetry/ops-webhook.ts";
 import { readInboxEntitlement } from "./entitlement.ts";
 import {
@@ -142,7 +142,7 @@ const claimAndPrepare = Effect.fnUntraced(function* (
     };
   }
 
-  const hidden = yield* readHiddenSources(nowMs);
+  const visibility = yield* readSearchVisibility(nowMs);
 
   const nearbyBounties =
     channel === "email"
@@ -174,7 +174,14 @@ const claimAndPrepare = Effect.fnUntraced(function* (
         }
       : undefined;
 
-  const messages = renderInbox(channel, valid, hidden, first.group_id, emailContext);
+  const messages = renderInbox(
+    channel,
+    valid,
+    visibility.hiddenSources,
+    first.group_id,
+    emailContext,
+    visibility.hiddenYards,
+  );
 
   if (Option.isNone(live)) {
     for (const item of messages) {

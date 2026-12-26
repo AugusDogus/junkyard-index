@@ -1,9 +1,11 @@
 import { Schema } from "effect";
 import { Slug } from "./slug.ts";
 import { VehicleName } from "./vehicle-name.ts";
+import { YardFreshness } from "./yard-freshness.ts";
 
 export const CarCount = Schema.Struct({
   source: Schema.NonEmptyString,
+  locationCode: Schema.optionalKey(Schema.NonEmptyString),
   make: Schema.String,
   model: Schema.String,
   count: Schema.Int.check(Schema.isGreaterThan(0)),
@@ -37,11 +39,20 @@ function indexable(key: string, count: number) {
   return key !== "TTOYOTA" && count >= 20;
 }
 
-function groupCatalog(rows: readonly (typeof CarCount.Type)[], hidden: ReadonlySet<string>) {
+function groupCatalog(
+  rows: readonly (typeof CarCount.Type)[],
+  hidden: ReadonlySet<string>,
+  hiddenYardKeys?: ReadonlySet<string>,
+) {
   const makes = new Map<string, MakeGroup>();
 
   for (const row of rows) {
-    if (hidden.has(row.source)) continue;
+    if (
+      hidden.has(row.source) ||
+      (row.locationCode !== undefined &&
+        hiddenYardKeys?.has(YardFreshness.yardKey(row.source, row.locationCode)))
+    )
+      continue;
     const key = VehicleName.makeKey(row.make);
 
     if (!key) continue;
@@ -72,10 +83,14 @@ function byCount(a: { name: string; count: number }, b: { name: string; count: n
   return b.count - a.count || a.name.localeCompare(b.name);
 }
 
-export function yardTaxonomy(rows: readonly (typeof CarCount.Type)[], hidden: ReadonlySet<string>) {
+export function yardTaxonomy(
+  rows: readonly (typeof CarCount.Type)[],
+  hidden: ReadonlySet<string>,
+  hiddenYardKeys?: ReadonlySet<string>,
+) {
   const result = [];
 
-  for (const [key, group] of groupCatalog(rows, hidden)) {
+  for (const [key, group] of groupCatalog(rows, hidden, hiddenYardKeys)) {
     const make = namedTaxon(
       VehicleName.makeName(VehicleName.preferredSpelling(group.spellings)),
       group.spellings,
@@ -113,8 +128,9 @@ export function makeBoard(rows: readonly (typeof CarCount.Type)[], hidden: Reado
 export function carSitemapPaths(
   rows: readonly (typeof CarCount.Type)[],
   hidden: ReadonlySet<string>,
+  hiddenYardKeys?: ReadonlySet<string>,
 ) {
-  const makes = groupCatalog(rows, hidden);
+  const makes = groupCatalog(rows, hidden, hiddenYardKeys);
   const paths: string[] = [];
 
   for (const [key, group] of makes) {

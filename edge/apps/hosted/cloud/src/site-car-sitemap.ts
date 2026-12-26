@@ -4,7 +4,10 @@ import { SqlClient } from "effect/sql";
 import { CarSitemap } from "./car-sitemap.ts";
 
 // The Site build reads this and the Astro page inputs in one repeatable-read transaction.
-export const readSiteCarSitemap = Effect.fnUntraced(function* (hidden: ReadonlySet<string>) {
+export const readSiteCarSitemap = Effect.fnUntraced(function* (
+  hidden: ReadonlySet<string>,
+  hiddenYardKeys?: ReadonlySet<string>,
+) {
   const sql = yield* SqlClient.SqlClient;
 
   const [clock] = yield* Schema.decodeUnknownEffect(
@@ -17,12 +20,13 @@ export const readSiteCarSitemap = Effect.fnUntraced(function* (hidden: ReadonlyS
   );
 
   const counts = yield* Schema.decodeUnknownEffect(Schema.Array(CarCount))(
-    yield* sql`SELECT source,make,model,count(*)::int AS count FROM inventory.vehicle
-      WHERE missing_since_at IS NULL GROUP BY source,make,model ORDER BY source COLLATE "C",make COLLATE "C",model COLLATE "C"`,
+    yield* sql`SELECT source,location_code AS "locationCode",make,model,count(*)::int AS count FROM inventory.vehicle
+      WHERE missing_since_at IS NULL GROUP BY source,location_code,make,model
+      ORDER BY source COLLATE "C",location_code COLLATE "C",make COLLATE "C",model COLLATE "C"`,
   );
 
   return yield* Schema.decodeUnknownEffect(CarSitemap)({
-    paths: carSitemapPaths(counts, hidden),
+    paths: carSitemapPaths(counts, hidden, hiddenYardKeys),
     published: clock.published,
   });
 });

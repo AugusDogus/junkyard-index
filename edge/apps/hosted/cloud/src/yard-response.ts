@@ -1,5 +1,6 @@
 import { YardListingRow } from "@junkyard-index/inventory/yard-listing";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
+import { DAY_MS, DORMANT_YARD_PAGE_DAYS } from "@junkyard-index/inventory/yard-freshness";
 import { YardPage } from "@junkyard-index/inventory/yard-page";
 import { renderYardView, type LocalYardBounty } from "@junkyard-index/marketing/yard-view";
 import { Clock, Effect, Option, Schema, Struct } from "effect";
@@ -7,6 +8,7 @@ import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import { AcceptedKilleenPublication } from "./infrastructure/killeen-document.ts";
 import { matchOpenBountiesForYard, readOpenBountyCandidatesOption } from "./bounties/yard-match.ts";
+import { readSearchVisibility } from "./search-visibility.ts";
 import { acceptedKilleenPublication, killeenPublicationProof } from "./yard/killeen-publication.ts";
 import { StoredYardContext, YardTaxon } from "./yard/stored-context.ts";
 
@@ -24,6 +26,7 @@ const Lookup = Schema.Tuple([
     rows: Schema.Array(listingValues),
     publication: Schema.NullOr(AcceptedKilleenPublication),
     lastPublishedAt: Schema.NullOr(Schema.Finite),
+    yardUpdatedAt: Schema.NullOr(Schema.Finite),
   }),
 ]);
 
@@ -47,11 +50,13 @@ export const readYardPage = Effect.fnUntraced(function* (
 
   const columns = sql.csv(listingFields.map((field) => sql`${sql(field)}`));
 
-  const [{ context, taxonomy, rows: values, publication, lastPublishedAt }] =
+  const [{ context, taxonomy, rows: values, publication, lastPublishedAt, yardUpdatedAt }] =
     yield* Schema.decodeUnknownEffect(Lookup)(
       yield* sql`SELECT ${taxonomySql} AS taxonomy,c.context,${publicationSql} AS publication,
         (SELECT max(cp.committed_at)::float8 FROM inventory.crawl_publication cp
           WHERE cp.source=c.source AND cp.yard=c.code AND cp.committed_at IS NOT NULL) AS "lastPublishedAt",
+        (SELECT NULLIF(y.updated_at, 0)::float8 FROM inventory.yard y
+          WHERE y.source=c.source AND y.code=c.code) AS "yardUpdatedAt",
         coalesce((SELECT json_agg(json_build_array(${columns})) FROM inventory.vehicle v
           WHERE v.source=c.source AND v.location_code=c.code AND v.missing_since_at IS NULL),'[]'::json) AS rows
         FROM inventory.current_yard_taxonomy p LEFT JOIN inventory.current_yard_context c ON c.path=${route.yard}`,
@@ -59,23 +64,71 @@ export const readYardPage = Effect.fnUntraced(function* (
 
   if (!context) return HttpServerResponse.empty({ status: 404 });
 
-  const effectiveContext =
+  const now = yield* Clock.currentTimeMillis;
+
+  const latestConfirmedAt =
+    lastPublishedAt !== null || yardUpdatedAt !== null
+      ? Math.max(lastPublishedAt ?? 0, yardUpdatedAt ?? 0)
+      : null;
+
+  let effectiveContext =
     mode !== "proof" &&
-    lastPublishedAt !== null &&
-    (context.checkUnknown || context.checkedAt === null || lastPublishedAt > context.checkedAt)
+    latestConfirmedAt !== null &&
+    latestConfirmedAt > 0 &&
+    (context.checkUnknown || context.checkedAt === null || latestConfirmedAt > context.checkedAt)
       ? {
           ...context,
-          checkedAt: Math.max(context.checkedAt ?? 0, lastPublishedAt),
+          checkedAt: Math.max(context.checkedAt ?? 0, latestConfirmedAt),
           checkUnknown: false,
           yard: {
             ...context.yard,
             check: {
-              at: Math.max(context.yard.check?.at ?? 0, lastPublishedAt),
+              at: Math.max(context.yard.check?.at ?? 0, latestConfirmedAt),
               lastArrivalAt: context.yard.check?.lastArrivalAt ?? null,
             },
           },
         }
       : context;
+
+  if (mode !== "proof") {
+    const visibility = yield* readSearchVisibility(now).pipe(Effect.option);
+
+    if (Option.isSome(visibility)) {
+      const hidden = visibility.value.isYardHidden(
+        effectiveContext.yard.source,
+        effectiveContext.yard.code,
+      );
+
+      if (hidden) {
+        const sinceAt =
+          effectiveContext.checkedAt ??
+          effectiveContext.yard.check?.at ??
+          effectiveContext.yard.publishedAt;
+
+        if (sinceAt === null || now - sinceAt > DORMANT_YARD_PAGE_DAYS * DAY_MS) {
+          return HttpServerResponse.empty({ status: 404 });
+        }
+
+        effectiveContext = {
+          ...effectiveContext,
+          yard: {
+            ...effectiveContext.yard,
+            count: 0,
+            dormant: { kind: "unconfirmed", since: new Date(sinceAt).toISOString() },
+          },
+        };
+      } else if (effectiveContext.yard.dormant?.kind === "unconfirmed" && values.length > 0) {
+        effectiveContext = {
+          ...effectiveContext,
+          yard: {
+            ...effectiveContext.yard,
+            count: values.length,
+            dormant: null,
+          },
+        };
+      }
+    }
+  }
 
   if (!effectiveContext.yard.dormant && values.length !== effectiveContext.yard.count)
     return HttpServerResponse.empty({ status: 503 });
@@ -93,8 +146,6 @@ export const readYardPage = Effect.fnUntraced(function* (
       Object.fromEntries(listingFields.map((field, index) => [field, row[index]])),
     ),
   );
-
-  const now = yield* Clock.currentTimeMillis;
 
   const model = YardPage.document(
     effectiveContext,

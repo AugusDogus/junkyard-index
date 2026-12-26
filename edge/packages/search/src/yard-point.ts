@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
-import type { BuyerAccess } from "./buyer-access.ts";
+import type { BuyerAccess, HiddenYard } from "./buyer-access.ts";
 import { distanceMeters } from "./search-distance.ts";
 
 // Publication rewrites only the vehicles that changed, so after a location
@@ -65,8 +65,16 @@ export function nearbyYards(
   origin: { readonly lat: number; readonly lng: number },
   radius: number | null,
   hiddenSources: BuyerAccess["hiddenSources"],
+  hiddenYards: readonly HiddenYard[] = [],
 ) {
-  const visible = hiddenSources.length ? sql`AND source NOT IN ${sql.in(hiddenSources)}` : sql``;
+  const filters = [];
+
+  if (hiddenSources.length) filters.push(sql`source NOT IN ${sql.in(hiddenSources)}`);
+
+  for (const yard of hiddenYards)
+    filters.push(sql`NOT (source = ${yard.source} AND location_code = ${yard.code})`);
+
+  const visible = filters.length ? sql`AND ${sql.and(filters)}` : sql``;
   const point = { lat: sql`lat`, lng: sql`lng` };
 
   return sql`SELECT * FROM (

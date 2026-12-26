@@ -30,7 +30,7 @@ export const readSiteDirectoryPages = Effect.fnUntraced(function* (
   return {
     chains: yield* Schema.decodeUnknownEffect(ChainPages)(chainPages(directory)),
     regions: yield* Schema.decodeUnknownEffect(RegionPages)(
-      regionPages({ ...directory, arrivals }),
+      regionPages({ ...directory, arrivals }, facts.hiddenYardKeys),
     ),
   };
 });

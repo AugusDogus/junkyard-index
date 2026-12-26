@@ -1,13 +1,21 @@
 import type { SqlClient } from "effect/sql";
-import type { BuyerAccess } from "./buyer-access.ts";
+import type { BuyerAccess, HiddenYard } from "./buyer-access.ts";
 
 export function fullServiceOldestPage(
   sql: SqlClient.SqlClient,
   hiddenSources: BuyerAccess["hiddenSources"],
   offset: number,
   hitsPerPage: number,
+  hiddenYards: readonly HiddenYard[] = [],
 ) {
-  const visibility = hiddenSources.length ? sql`AND source NOT IN ${sql.in(hiddenSources)}` : sql``;
+  const filters = [];
+
+  if (hiddenSources.length) filters.push(sql`source NOT IN ${sql.in(hiddenSources)}`);
+
+  for (const yard of hiddenYards)
+    filters.push(sql`NOT (source = ${yard.source} AND location_code = ${yard.code})`);
+
+  const visibility = filters.length ? sql`AND ${sql.and(filters)}` : sql``;
   const pageEnd = sql`(${offset}::bigint + ${hitsPerPage}::bigint)`;
 
   // The newest service index can scan arrival dates backward within a service

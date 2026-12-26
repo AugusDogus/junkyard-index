@@ -7,7 +7,8 @@ import { SavedSearchFilters, savedSearchUrl } from "@junkyard-index/search/saved
 import { SearchUrl } from "@junkyard-index/search/url";
 import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { readHiddenSources } from "../search-visibility.ts";
+import type { HiddenYardRef } from "@junkyard-index/inventory/yard-freshness";
+import { readSearchVisibility } from "../search-visibility.ts";
 
 const natural = Schema.Natural.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER));
 const batchSize = 50;
@@ -84,6 +85,8 @@ const matchSearch = Effect.fnUntraced(function* (
   row: typeof search.Type,
   window: typeof check.Type,
   hiddenSources: (typeof AlertRequest.Type)["hiddenSources"],
+  hiddenYards: readonly HiddenYardRef[],
+  yardConfirmedAt: ReadonlyMap<string, number | null>,
   nowMs: number,
 ) {
   const sql = yield* SqlClient.SqlClient;
@@ -99,6 +102,7 @@ const matchSearch = Effect.fnUntraced(function* (
     lastCheckedAtMs: row.lower,
     checkedThroughMs: window.bound,
     hiddenSources,
+    ...(hiddenYards.length ? { hiddenYards } : undefined),
   }).pipe(Effect.tap(alertCriteria), Effect.option);
 
   if (Option.isNone(request)) return { deferred: 1, intents: 0 };
@@ -119,7 +123,10 @@ const matchSearch = Effect.fnUntraced(function* (
     if (start < window.sequence && lower !== null && lower < window.bound && !passedOver) {
       const match =
         matches.get(lower) ??
-        (yield* matchAlertInSnapshot({ ...request.value, lastCheckedAtMs: lower }));
+        (yield* matchAlertInSnapshot(
+          { ...request.value, lastCheckedAtMs: lower },
+          yardConfirmedAt,
+        ));
 
       matches.set(lower, match);
 
@@ -243,12 +250,23 @@ export const tickInboxWindow = Effect.fnUntraced(function* (nowMs: number) {
           ORDER BY s.id COLLATE "C" LIMIT ${batchSize} FOR SHARE OF s`,
       );
 
-      const hidden = rows.length ? yield* readHiddenSources(nowMs) : [];
+      const visibility = rows.length ? yield* readSearchVisibility(nowMs) : null;
+      const hiddenSources = visibility?.hiddenSources ?? [];
+      const hiddenYards = visibility?.hiddenYards ?? [];
+      const yardConfirmedAt = visibility?.yardConfirmedAt ?? new Map<string, number | null>();
       let intents = 0;
       let deferred = 0;
 
       for (const row of rows) {
-        const handled = yield* matchSearch(row, window, hidden, nowMs);
+        const handled = yield* matchSearch(
+          row,
+          window,
+          hiddenSources,
+          hiddenYards,
+          yardConfirmedAt,
+          nowMs,
+        );
+
         intents += handled.intents;
         deferred += handled.deferred;
       }

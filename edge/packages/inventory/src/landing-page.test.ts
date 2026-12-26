@@ -50,10 +50,12 @@ test("the homepage favors photographed cars and distinct models and yards before
   const other = { ...yard, code: "south", name: "South Yard" };
   const yards = landingYards([yard, other]);
 
+  const dec13 = Date.UTC(2026, 11, 13);
+
   const rows = [
-    arrival,
-    { ...arrival, model: "Corolla", imageUrl: "https://example.org/corolla" },
-    { ...arrival, model: "Crown", imageUrl: "https://example.org/crown" },
+    { ...arrival, checkedAt: dec13 },
+    { ...arrival, model: "Corolla", imageUrl: "https://example.org/corolla", checkedAt: dec13 },
+    { ...arrival, model: "Crown", imageUrl: "https://example.org/crown", checkedAt: dec13 },
     {
       ...arrival,
       model: "RAV4",
@@ -61,10 +63,10 @@ test("the homepage favors photographed cars and distinct models and yards before
       imageUrl: "https://example.org/rav4",
       checkUnknown: true,
     },
-    { ...arrival, model: "Camry", imageUrl: "https://example.org/camry" },
+    { ...arrival, model: "Camry", imageUrl: "https://example.org/camry", checkedAt: dec13 },
   ];
 
-  const published = landingArrivals(rows, yards, 2 * 86400000);
+  const published = landingArrivals(rows, yards, dec13 + 3 * 86400000);
   expect(published.map(({ model }) => model)).toEqual([
     "Corolla",
     "RAV4",
@@ -73,7 +75,7 @@ test("the homepage favors photographed cars and distinct models and yards before
     "Camry",
   ]);
   expect(published[1]?.lastChecked).toBe("Last check unknown");
-  expect(published[0]?.lastChecked).toBe("Last checked 2 days ago");
+  expect(published[0]?.lastChecked).toBe("Last checked Dec 13");
   expect(published[0]?.yardHref).toBe(yards[0]?.path?.href ?? null);
   expect(published.at(-1)?.imageUrl).toBeNull();
 });

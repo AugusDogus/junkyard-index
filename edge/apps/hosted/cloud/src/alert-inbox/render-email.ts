@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { arrivalLabel } from "@junkyard-index/inventory/search-card";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
+import { YardFreshness, type HiddenYardRef } from "@junkyard-index/inventory/yard-freshness";
 import { destination, type RenderAlert, type RenderVehicle } from "./render-alert.ts";
 
 interface NearbyBountyEmailHint {
@@ -158,9 +159,13 @@ function heading(text: string, level: 1 | 2): Segment {
   return { html: "<" + tag + ">" + esc(text) + "</" + tag + ">", text: text.toUpperCase() };
 }
 
-function vehicleLines(v: RenderVehicle, hidden: readonly IngestionSource[]): Segment[] {
+function vehicleLines(
+  v: RenderVehicle,
+  hidden: readonly IngestionSource[],
+  hiddenYards: readonly HiddenYardRef[] = [],
+): Segment[] {
   const name = v.year + " " + v.make + " " + v.model;
-  const dest = destination(v, hidden);
+  const dest = destination(v, hidden, hiddenYards);
 
   const out = v.imageUrl
     ? [
@@ -181,6 +186,9 @@ function vehicleLines(v: RenderVehicle, hidden: readonly IngestionSource[]): Seg
     paragraph(words("Available: " + arrivalLabel(v.arrivalDate))),
   );
 
+  if (v.yardConfirmedAt !== undefined)
+    out.push(paragraph(words(YardFreshness.formatLastChecked(v.yardConfirmedAt))));
+
   if (v.row) out.push(paragraph(words("Row " + v.row + (v.space ? ", Space " + v.space : ""))));
 
   if (dest.kind !== "inventory") {
@@ -198,6 +206,7 @@ export function emailMessage(
   alerts: readonly RenderAlert[],
   hidden: readonly IngestionSource[],
   context: EmailDeliveryContext = defaultEmailContext,
+  hiddenYards: readonly HiddenYardRef[] = [],
 ) {
   const manage = context.origin + "/settings/searches";
   const first = alerts[0];
@@ -225,7 +234,7 @@ export function emailMessage(
       paragraph(words(n + " new " + cars(n) + (alert.query ? ' for "' + alert.query + '"' : ""))),
     );
 
-    for (const vehicle of vehicles) body.push(...vehicleLines(vehicle, hidden));
+    for (const vehicle of vehicles) body.push(...vehicleLines(vehicle, hidden, hiddenYards));
 
     if (remaining > 0)
       body.push(paragraph(words("...and " + remaining + " more " + cars(remaining))));

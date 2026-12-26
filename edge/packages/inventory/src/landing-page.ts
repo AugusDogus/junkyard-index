@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { VehicleName } from "./vehicle-name.ts";
 import { YardContext, YardContextInput } from "./yard-context.ts";
+import { YardFreshness } from "./yard-freshness.ts";
 import { YardPath } from "./yard-path.ts";
 
 const fields = YardContextInput.fields;
@@ -115,10 +116,7 @@ export function landingYards(inputs: readonly (typeof LandingYardInput.Type)[]):
 function checkedLabel(row: typeof LandingArrivalInput.Type, now: number) {
   if (row.checkUnknown) return "Last check unknown";
 
-  if (row.checkedAt === null || now - row.checkedAt <= 36 * 3_600_000) return null;
-  const days = Math.floor((now - row.checkedAt) / 86_400_000);
-
-  return `Last checked ${days} ${days === 1 ? "day" : "days"} ago`;
+  return YardFreshness.staleLabel(row.checkedAt, now);
 }
 
 /** Production showcases one photographed model per yard before repeating either. */

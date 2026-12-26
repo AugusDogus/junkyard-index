@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { chainPages } from "./chain-directory.ts";
 
-test("a preserved yard keeps its own check date while chain coverage follows accepted source publications", () => {
+test("a preserved yard keeps its own check date while chain coverage follows per-yard freshness", () => {
   const day = 86_400_000;
+  const dec10 = Date.UTC(2026, 11, 10);
 
   const yard = {
     source: "pyp",
@@ -15,20 +16,20 @@ test("a preserved yard keeps its own check date while chain coverage follows acc
   };
 
   const [chain] = chainPages({
-    capturedAt: 10 * day,
+    capturedAt: dec10,
     ownerHidden: [],
-    publications: [{ source: "pyp", publishedAt: 9 * day }],
+    publications: [{ source: "pyp", publishedAt: dec10 - day }],
     yards: [
-      { ...yard, code: "a", check: { at: 7 * day } },
+      { ...yard, code: "a", check: { at: dec10 - 3 * day } },
       { ...yard, code: "b", check: { at: null } },
       { ...yard, code: "c", check: null },
     ],
   });
 
-  expect(chain?.current).toBe(3);
-  expect(chain?.latest).toBe(9 * day);
+  expect(chain?.current).toBe(1);
+  expect(chain?.latest).toBe(dec10 - day);
   expect(chain?.yards.map((yard) => yard.checkedLabel)).toEqual([
-    "Last checked 3 days ago",
+    "Last checked Dec 7",
     "Last check unknown",
     null,
   ]);

@@ -1,5 +1,6 @@
 import type { IngestionSource } from "@junkyard-index/inventory/source";
 import { VehicleDestination } from "@junkyard-index/inventory/vehicle-destination";
+import type { HiddenYardRef } from "@junkyard-index/inventory/yard-freshness";
 import { AlertPreview, previewLimit } from "@junkyard-index/search/alert-preview";
 import { Option, Schema } from "effect";
 
@@ -54,8 +55,16 @@ export function decodeRenderAlert(input: string): RenderAlert {
   return { ...search, match: { count: match.count, previewVehicles } };
 }
 
-export function destination(vehicle: RenderVehicle, hidden: readonly IngestionSource[]) {
-  if (hidden.includes(vehicle.source))
+export function destination(
+  vehicle: RenderVehicle,
+  hidden: readonly IngestionSource[],
+  hiddenYards: readonly HiddenYardRef[] = [],
+) {
+  const yardHidden = hiddenYards.some(
+    (yard) => yard.source === vehicle.source && yard.code === vehicle.locationCode,
+  );
+
+  if (hidden.includes(vehicle.source) || yardHidden)
     return {
       kind: "unavailable",
       explanation:

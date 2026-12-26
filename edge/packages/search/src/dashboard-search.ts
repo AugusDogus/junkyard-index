@@ -1,7 +1,7 @@
 import { radiusBoundingBox } from "./search-distance.ts";
 import { Effect, Schema } from "effect";
 import { SqlClient, type Statement } from "effect/sql";
-import type { BuyerAccess } from "./buyer-access.ts";
+import type { BuyerAccess, HiddenYard } from "./buyer-access.ts";
 import { buyerPagination } from "./buyer-access.ts";
 import { defaultCountRows } from "./default-count.ts";
 import { expressionFilter } from "./expression-filter.ts";
@@ -11,16 +11,26 @@ import { phraseFields } from "./phrase-index.ts";
 import { GuestPageRows } from "./search-page.ts";
 import { isVinTerm, vehicleSelection } from "./search.ts";
 import { atMatchPoint, vehicleMatchReady } from "./vehicle-match.ts";
+import { readPageYardConfirmations, staleConfirmedAt } from "./yard-confirmation.ts";
 import { atNearbyYard, nearbyYards } from "./yard-point.ts";
 
 export { InvalidDashboardSearch } from "./guest-text.ts";
+
+const isString = Schema.is(Schema.String);
 
 export function searchGuest(
   params: URLSearchParams,
   now: number,
   hiddenSources: BuyerAccess["hiddenSources"],
+  hiddenYards: readonly HiddenYard[] = [],
+  yardConfirmedAt?: ReadonlyMap<string, number | null>,
 ) {
-  return searchDashboard(params, now, { tier: "free", hiddenSources });
+  return searchDashboard(
+    params,
+    now,
+    { tier: "free", hiddenSources, ...(hiddenYards.length ? { hiddenYards } : undefined) },
+    yardConfirmedAt,
+  );
 }
 
 /** The quoted, excluded, alternative and field terms that vehicleSelection does not cover. */
@@ -62,9 +72,15 @@ export function keywordClauses(
   return clauses;
 }
 
-export function searchDashboard(params: URLSearchParams, now: number, access: BuyerAccess) {
+export function searchDashboard(
+  params: URLSearchParams,
+  now: number,
+  access: BuyerAccess,
+  yardConfirmedAt?: ReadonlyMap<string, number | null>,
+) {
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const hiddenYards = access.hiddenYards ?? [];
 
     // Legacy comma lists can contain a comma inside a registered yard name.
     const names =
@@ -94,6 +110,7 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
     const base = yield* vehicleSelection(
       selfService ? { ...spec, service: null } : spec,
       access.hiddenSources,
+      hiddenYards,
     );
 
     const clauses = keywordClauses(sql, query.keywords);
@@ -132,7 +149,7 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
 
     const near =
       origin && (meters !== null || sort === "distance")
-        ? nearbyYards(sql, origin, meters, access.hiddenSources)
+        ? nearbyYards(sql, origin, meters, access.hiddenSources, hiddenYards)
         : null;
 
     const receiptEligible = base.receiptEligible && clauses.length === 0 && !query.states.length;
@@ -339,12 +356,12 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
         spec.service === "full_service" &&
         spec.minimumYear === null &&
         spec.maximumYear === null
-          ? fullServiceOldestPage(sql, access.hiddenSources, offset, hitsPerPage)
+          ? fullServiceOldestPage(sql, access.hiddenSources, offset, hitsPerPage, hiddenYards)
           : hits;
 
       result = sql`SELECT totals.*, CASE WHEN "nbHits" <= ${offset}::bigint
         THEN '[]'::json ELSE ${page} END AS hits FROM (
-        ${defaultCountRows(sql, access.hiddenSources, summedCounts, exactCounts, spec)}
+        ${defaultCountRows(sql, access.hiddenSources, summedCounts, exactCounts, spec, hiddenYards)}
       ) totals`;
     } else if (
       (sort === "newest" || yearSort) &&
@@ -376,6 +393,39 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
 
     const [page] = yield* Schema.decodeUnknownEffect(GuestPageRows)(yield* result);
 
-    return page;
+    if (page.hits.length === 0) return page;
+
+    const distinctPairs = new Map<string, { readonly source: string; readonly code: string }>();
+
+    for (const hit of page.hits) {
+      const source = hit["source"];
+      const code = hit["locationCode"];
+
+      if (isString(source) && isString(code)) {
+        const key = `${source}:${code}`;
+
+        if (!distinctPairs.has(key)) distinctPairs.set(key, { source, code });
+      }
+    }
+
+    const confirmations = yield* readPageYardConfirmations(
+      [...distinctPairs.values()],
+      yardConfirmedAt,
+    );
+
+    if (confirmations.size === 0) return page;
+
+    const annotatedHits = page.hits.map((hit) => {
+      const source = hit["source"];
+      const code = hit["locationCode"];
+
+      if (!isString(source) || !isString(code)) return hit;
+
+      const confirmedAt = staleConfirmedAt(confirmations, source, code, now);
+
+      return confirmedAt === undefined ? hit : { ...hit, yardConfirmedAt: confirmedAt };
+    });
+
+    return { ...page, hits: annotatedHits };
   });
 }
