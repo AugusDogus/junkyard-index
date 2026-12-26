@@ -66,12 +66,10 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
         );
 
       const later =
-        yield* sql`SELECT 1 FROM inventory.source_census WHERE source=${source} AND day>=${day}::date AND receipt IS NOT NULL LIMIT 1`;
+        yield* sql`SELECT 1 FROM inventory.source_census WHERE source=${source} AND day>${day}::date AND receipt IS NOT NULL LIMIT 1`;
 
       if (later.length)
-        return yield* conflict(
-          "Another accepted source publication already owns this day or a later day.",
-        );
+        return yield* conflict("Another accepted source publication already owns a later day.");
 
       const claims = yield* sql<{
         n: number;
@@ -160,7 +158,11 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
       LEFT JOIN (SELECT code,count(*) AS n FROM inventory.source_census_observation WHERE ${key} GROUP BY code) o ON o.code=y.code`;
       yield* sql`INSERT INTO inventory.crawl_publication(source,yard,day,started_at,digest,accepted,observed,committed_at)
       SELECT source,code,day,${plan.startedAt},${identity.closureSha256},accepted,observed,${time.ms}
-      FROM inventory.source_census_published_yard WHERE ${key} AND disposition='accepted' AND accepted>0`;
+      FROM inventory.source_census_published_yard WHERE ${key} AND disposition='accepted' AND accepted>0
+      ON CONFLICT (source, yard, day) DO UPDATE SET
+        (started_at, digest, accepted, observed, committed_at) =
+        (excluded.started_at, excluded.digest, excluded.accepted, excluded.observed, excluded.committed_at)
+      WHERE excluded.committed_at > inventory.crawl_publication.committed_at`;
 
       const sealed = {
         ...identity,

@@ -87,6 +87,7 @@ import { createYardOs } from "./migrations/yard-os.ts";
 import { indexFacetCountYardVehicles } from "./migrations/search-facet-count-yard-index.ts";
 import { addPullerEmailAlerts } from "./migrations/puller-email-alerts.ts";
 import { retireTursoRollbackJournals } from "./migrations/retire-turso-rollback-journals.ts";
+import { allowSameDayOperatorRepublish } from "./migrations/same-day-operator-republish.ts";
 
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
@@ -161,6 +162,7 @@ const migrate = PgMigrator.run({
     "69_vehicle_match": createVehicleMatch,
     "70_jacksused_census_baseline": seedJacksusedCensusBaseline,
     "71_retire_turso_rollback_journals": retireTursoRollbackJournals,
+    "72_same_day_operator_republish": allowSameDayOperatorRepublish,
   }),
 });
 

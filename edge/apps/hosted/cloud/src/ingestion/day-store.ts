@@ -129,7 +129,7 @@ export const listResumableSources = Effect.fnUntraced(function* (
   return resumable;
 });
 
-/** The census run published for the source and day, or null. One day has at most one. */
+/** The latest census run published for the source and day, or null. */
 export const publishedRunForDay = Effect.fnUntraced(function* (
   source: IngestionSource,
   day: typeof IngestionDay.Type,
@@ -139,7 +139,11 @@ export const publishedRunForDay = Effect.fnUntraced(function* (
   const rows = yield* Schema.decodeUnknownEffect(
     Schema.Array(Schema.Struct({ runId: Schema.NonEmptyString })),
   )(
-    yield* sql`SELECT run_id AS "runId" FROM inventory.source_census WHERE source=${source} AND day=${day}::date AND receipt IS NOT NULL LIMIT 1`,
+    yield* sql`SELECT run_id AS "runId"
+      FROM inventory.source_census
+      WHERE source=${source} AND day=${day}::date AND receipt IS NOT NULL
+      ORDER BY (receipt->>'committedAt')::bigint DESC, run_id DESC
+      LIMIT 1`,
   );
 
   return rows[0]?.runId ?? null;
@@ -150,8 +154,10 @@ export const recordAttemptStart = Effect.fnUntraced(function* (params: {
   readonly day: typeof IngestionDay.Type;
   readonly runId: string;
   readonly startedAt: number;
+  readonly allowRepublish?: boolean;
 }) {
   const sql = yield* SqlClient.SqlClient;
+  const allowRepublish = params.allowRepublish ?? false;
 
   // The pass list is a snapshot. Only the winning claim may dispatch a chunk.
   const rows = yield* sql`WITH prior AS (
@@ -166,23 +172,28 @@ export const recordAttemptStart = Effect.fnUntraced(function* (params: {
         last_completed_at = NULL, last_error = NULL,
         last_started_at = ${params.startedAt},
         last_run_id = ${params.runId}
-      WHERE NOT d.published AND NOT d.validation_rejected
-        AND d.last_completed_at IS NOT NULL
+      WHERE d.last_completed_at IS NOT NULL
         AND (
-          (d.last_error = ${CHECKPOINT_RESUME_ERROR}
-            AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
-            AND greatest(d.last_started_at, d.last_completed_at) <= ${params.startedAt - CHECKPOINT_RESUME_DELAY_MS})
-          OR
-          (d.last_error ~ ${CHECKPOINT_COOLDOWN_SQL_RE}
-            AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
-            AND greatest(d.last_started_at, d.last_completed_at)
-              + greatest(${CHECKPOINT_RESUME_DELAY_MS}::bigint, substring(d.last_error FROM '([0-9]+)')::bigint) <= ${params.startedAt})
-          OR
-          (coalesce(d.last_error, '') <> ${CHECKPOINT_RESUME_ERROR}
-            AND coalesce(d.last_error, '') !~ ${CHECKPOINT_COOLDOWN_SQL_RE}
-            AND d.failed_attempts < ${MAX_ATTEMPTS_PER_DAY}
-            AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
-            AND greatest(d.last_started_at, d.last_completed_at) <= ${params.startedAt - RETRY_DELAY_MS})
+          (${allowRepublish} AND d.published)
+          OR (
+            NOT d.published AND NOT d.validation_rejected
+            AND (
+              (d.last_error = ${CHECKPOINT_RESUME_ERROR}
+                AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
+                AND greatest(d.last_started_at, d.last_completed_at) <= ${params.startedAt - CHECKPOINT_RESUME_DELAY_MS})
+              OR
+              (d.last_error ~ ${CHECKPOINT_COOLDOWN_SQL_RE}
+                AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
+                AND greatest(d.last_started_at, d.last_completed_at)
+                  + greatest(${CHECKPOINT_RESUME_DELAY_MS}::bigint, substring(d.last_error FROM '([0-9]+)')::bigint) <= ${params.startedAt})
+              OR
+              (coalesce(d.last_error, '') <> ${CHECKPOINT_RESUME_ERROR}
+                AND coalesce(d.last_error, '') !~ ${CHECKPOINT_COOLDOWN_SQL_RE}
+                AND d.failed_attempts < ${MAX_ATTEMPTS_PER_DAY}
+                AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
+                AND greatest(d.last_started_at, d.last_completed_at) <= ${params.startedAt - RETRY_DELAY_MS})
+            )
+          )
         )
       RETURNING attempts, failed_attempts AS "failedAttempts"
     )
@@ -255,7 +266,7 @@ export const recordAttemptStop = Effect.fnUntraced(function* (params: {
     params.completedAt !== null && !isCheckpointResumeError(params.error) ? 1 : 0;
 
   const rows = yield* sql`UPDATE inventory.ingestion_source_day
-    SET validation_rejected = ${params.validationRejected},
+    SET validation_rejected = CASE WHEN published THEN false ELSE ${params.validationRejected} END,
       failed_attempts = failed_attempts + ${failedAttemptDelta},
       last_completed_at = ${params.completedAt},
       last_error = ${params.error.slice(0, 1000)}

@@ -268,13 +268,14 @@ export function dueSources(params: {
   readonly nowMs: number;
   readonly lastPublishedAt?: ReadonlyMap<IngestionSource, number> | undefined;
   readonly resumableSources?: ReadonlySet<IngestionSource> | undefined;
+  readonly republish?: boolean | undefined;
 }): readonly IngestionSource[] {
   const bySource = new Map(params.days.map((day) => [day.source, day]));
   const cooldownCounts = sharedGroupCooldownCounts(params.days);
   const activeSharedGroups = new Set<string>();
 
   for (const day of params.days) {
-    if (day.published || day.validationRejected) continue;
+    if (day.validationRejected) continue;
     const group = sharedOriginGroup(day.source);
 
     if (group === null) continue;
@@ -285,6 +286,7 @@ export function dueSources(params: {
       params.nowMs - day.lastStartedAt < IN_FLIGHT_CONFLICT_WINDOW_MS;
 
     const inCooldown =
+      !day.published &&
       day.lastCompletedAt !== null &&
       !isExhausted(day) &&
       isRateLimitCooldownError(day.lastError) &&
@@ -395,6 +397,8 @@ export function dueSources(params: {
 
       if (!day) return true;
 
+      if (params.republish && day.published) return day.lastCompletedAt !== null;
+
       if (day.published || day.validationRejected || isExhausted(day)) return false;
 
       const groupCount = group !== null ? (cooldownCounts.get(group) ?? 1) : 1;
@@ -488,7 +492,6 @@ export function hasActiveLargeSource(params: {
 }): boolean {
   return params.days.some(
     (day) =>
-      !day.published &&
       !day.validationRejected &&
       params.largeSources.has(day.source) &&
       day.lastStartedAt !== null &&
