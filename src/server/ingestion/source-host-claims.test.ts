@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import {
+  deriveSharedOriginGroupBySource,
+  SHARED_API_BACKENDS,
+  URG_SHARED_SERVERS,
+} from "@junkyard-index/inventory/shared-upstream-servers";
+import {
   DURABLE_INGESTION_SOURCES,
   DURABLE_INITIAL_SOURCE_CURSORS,
+  type DurableIngestionSource,
 } from "./durable-source";
 import { heavyTruckPartsHostPolicy } from "./heavytruckparts-host-slot";
 import { HostClaims } from "./host-claims";
@@ -230,5 +236,104 @@ describe("SourceHostClaims.ofCursor", () => {
         SourceHostClaims.ofCursor(initial),
       ),
     ).toBe(false);
+  });
+});
+
+describe("canonical shared-upstream-servers drift prevention", () => {
+  test("shared-provider-host, source-host-claims, and scheduler conflict groups derive from the same registry", () => {
+    const validSources = new Set<string>(DURABLE_INGESTION_SOURCES);
+
+    // 1. Every canonical URG shared host resolves to `urg:<server>` in
+    // sharedProviderHostPolicy and is claimed by its declared source.
+    for (const { server, hosts } of URG_SHARED_SERVERS) {
+      const expectedLane = `urg:${server}`;
+      for (const entry of hosts) {
+        expect(validSources.has(entry.source)).toBe(true);
+        expect(sharedProviderHostPolicy("https://" + entry.host)?.key).toBe(
+          expectedLane,
+        );
+        const source = DURABLE_INGESTION_SOURCES.find(
+          (candidate) => candidate === entry.source,
+        );
+        if (!source) throw new Error(`Unknown source ${entry.source}`);
+        expect(SourceHostClaims.of(source).lanes).toContain(expectedLane);
+
+        if ("tenant" in entry) {
+          const tenant = URGIIS_TENANTS.find(
+            (candidate) => candidate.code === entry.tenant,
+          );
+          if (!tenant) throw new Error(`Unknown URG IIS tenant ${entry.tenant}`);
+          expect(new URL(tenant.origin).hostname.replace(/^www\./, "")).toBe(
+            entry.host,
+          );
+        }
+      }
+    }
+
+    // 2. Every canonical shared API backend host/source matches SourceHostClaims.
+    for (const backend of SHARED_API_BACKENDS) {
+      for (const name of backend.sources) {
+        const source = DURABLE_INGESTION_SOURCES.find(
+          (candidate) => candidate === name,
+        );
+        if (!source) throw new Error(`Unknown source ${name}`);
+        expect(SourceHostClaims.of(source).lanes).toEqual([backend.host]);
+      }
+    }
+
+    // 3. Conversely, every lane shared by 2+ sources in SourceHostClaims must
+    // be accounted for in the canonical registry (either as a derived scheduler
+    // conflict group or as an explicit host-lane-only multi-tenant entry like
+    // tilghmans inside urgiis).
+    const sourcesByLane = new Map<string, DurableIngestionSource[]>();
+    for (const source of DURABLE_INGESTION_SOURCES) {
+      for (const lane of SourceHostClaims.of(source).lanes) {
+        const list = sourcesByLane.get(lane) ?? [];
+        list.push(source);
+        sourcesByLane.set(lane, list);
+      }
+    }
+
+    const hostLaneOnlyByLane = new Map<string, Set<string>>();
+    for (const { server, hosts } of URG_SHARED_SERVERS) {
+      const lane = `urg:${server}`;
+      for (const entry of hosts) {
+        if (entry.schedulerScope !== "host-lane-only") continue;
+        const set = hostLaneOnlyByLane.get(lane) ?? new Set<string>();
+        set.add(entry.source);
+        hostLaneOnlyByLane.set(lane, set);
+      }
+    }
+
+    const derivedGroups = deriveSharedOriginGroupBySource();
+    const expectedGroupByLane = new Map<string, string>([
+      ...SHARED_API_BACKENDS.map(
+        (backend) => [backend.host, backend.group] as const,
+      ),
+      ...URG_SHARED_SERVERS.map(
+        ({ server }) => [`urg:${server}`, `urg:${server}`] as const,
+      ),
+    ]);
+
+    for (const [lane, laneSources] of sourcesByLane) {
+      if (laneSources.length < 2) continue;
+      const expectedGroup = expectedGroupByLane.get(lane);
+      expect(expectedGroup).toBeDefined();
+      const hostLaneOnly = hostLaneOnlyByLane.get(lane) ?? new Set<string>();
+
+      for (const source of laneSources) {
+        if (hostLaneOnly.has(source)) {
+          expect(derivedGroups.get(source)).not.toBe(expectedGroup);
+        } else {
+          expect(derivedGroups.get(source)).toBe(expectedGroup);
+        }
+      }
+    }
+
+    // Explicit guard for tilghmans inside multi-tenant urgiis.
+    expect(
+      sharedProviderHostPolicy("https://tilghmansautoparts.com")?.key,
+    ).toBe("urg:aws");
+    expect(derivedGroups.get("urgiis")).toBe("urg:66.42.115.19");
   });
 });

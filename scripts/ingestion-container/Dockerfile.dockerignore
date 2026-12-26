@@ -2,7 +2,14 @@
 .next
 .reference
 .alchemy
-edge
+edge/*
+!edge/packages
+edge/packages/*
+!edge/packages/inventory
+edge/packages/inventory/*
+!edge/packages/inventory/src
+edge/packages/inventory/src/*
+!edge/packages/inventory/src/shared-upstream-servers.ts
 node_modules
 test-results
 playwright-report

@@ -25,6 +25,7 @@ import {
   partitionPassLanes,
   RETRY_DELAY_MS,
   selectPassBatch,
+  sharedOriginGroup,
 } from "./schedule.ts";
 
 const DAY = Schema.decodeUnknownSync(IngestionDay)("2026-12-22");
@@ -56,15 +57,6 @@ const LAST_PUBLISHED_AT: ReadonlyMap<IngestionSource, number> = new Map([
 ]);
 
 const STALE_SOURCES: ReadonlySet<IngestionSource> = new Set(["calton", "urgiis"]);
-
-const CONFLICT_GROUPS: Readonly<Partial<Record<IngestionSource, string>>> = {
-  calton: "urg:aws",
-  aviation: "urg:aws",
-  urgiis: "urg:66.42.115.19",
-  pratt: "urg:66.42.115.19",
-  joliet: "vinplus",
-  littleton: "vinplus",
-};
 
 const PAUSED: ReadonlySet<string> = new Set();
 
@@ -170,7 +162,7 @@ function hasLaneConflict(lanes: readonly (readonly IngestionSource[])[]): boolea
     const lane = lanes[laneIndex] ?? [];
 
     for (const source of lane) {
-      const group = CONFLICT_GROUPS[source];
+      const group = sharedOriginGroup(source);
 
       if (!group) continue;
       const prior = seenGroupToLane.get(group);
@@ -443,7 +435,7 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
       const batchGroups = new Set<string>();
 
       for (const source of r.batch) {
-        const group = CONFLICT_GROUPS[source];
+        const group = sharedOriginGroup(source);
 
         if (!group) continue;
         assert(
@@ -500,7 +492,7 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
         snap.nowMs - day.lastStartedAt < IN_FLIGHT_CONFLICT_WINDOW_MS;
 
       if (!inFlight) continue;
-      const group = CONFLICT_GROUPS[day.source];
+      const group = sharedOriginGroup(day.source);
 
       if (!group) continue;
       const existing = activeGroups.get(group);

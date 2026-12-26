@@ -1,4 +1,5 @@
 import type { Effect } from "effect";
+import { HEAVYTRUCKPARTS_SHARED_BACKEND } from "@junkyard-index/inventory/shared-upstream-servers";
 import {
   providerHostSlot,
   withProviderHostSlot,
@@ -7,7 +8,7 @@ import {
 
 export type HeavyTruckPartsHostStore = ProviderHostStore;
 export const heavyTruckPartsHostPolicy = {
-  key: "heavytruckparts.net",
+  key: HEAVYTRUCKPARTS_SHARED_BACKEND.host,
   label: "HTP",
   leaseMs: 90_000,
   requestMs: 65_000,

@@ -1,4 +1,8 @@
 import type { Effect } from "effect";
+import {
+  URG_SHARED_SERVERS,
+  VINPLUS_SHARED_BACKEND,
+} from "@junkyard-index/inventory/shared-upstream-servers";
 import type { DeferralCooldown } from "./provider-chunk-clock";
 import type { ProviderRetryPolicy } from "./provider-http-client";
 import { URGIIS_TENANTS } from "./urgiis-configuration";
@@ -29,7 +33,7 @@ const urgLane = (server: string): ProviderHostPolicy => ({
   group: URG_HOST_GROUP,
 });
 export const VINPLUS_HOST_POLICY: ProviderHostPolicy = {
-  key: "inventory-search-api-581547763015.us-central1.run.app",
+  key: VINPLUS_SHARED_BACKEND.host,
   label: "VinPlus",
   leaseMs: 90_000,
   requestMs: 65_000,
@@ -65,27 +69,6 @@ export const URG_LANE_REQUEST_RETRY = {
   cooldown: SHARED_LANE_DEFERRAL_COOLDOWN,
 } as const satisfies Partial<ProviderRetryPolicy>;
 
-/** URG hosts that share an origin server, by lane. Response times correlate
- * within a server but not across them, and DNS resolves each set to the same
- * addresses. See docs/runbooks/provider-launch-readiness.md. */
-const URG_SERVERS: Readonly<Record<string, readonly string[]>> = {
-  // URG's own AWS load balancer (`x-urg-storage` header, six shared IPs).
-  // All five sources resolve to the exact same six AWS ALB addresses; running
-  // two containers concurrently across `urg:aws` and `urg:aws-2` tripped
-  // mid-crawl HTTP 403 rate limits on Dec 16-18, so all five share one lane.
-  aws: [
-    "aviationauto.com",
-    "caltonautoparts.com",
-    "centralautoliq.com",
-    "hondapartsused.com",
-    "jimsimport.com",
-    "tilghmansautoparts.com",
-  ],
-  // Vultr 66.42.115.19 (Cloudways).
-  "66.42.115.19": ["lambertsalvage.com", "prattsautosalvage.com"],
-  // Vultr 149.28.120.41, shared with Metro, which is not a source.
-  "149.28.120.41": ["chazsauto.com"],
-};
 // The URG IIS tenants and native IIS catalogs. Hosts behind Cloudflare, or
 // without evidence of sharing a server, each get their own lane. I-Pull and
 // Indian River are not URG sites and keep only their own client pacing.
@@ -110,10 +93,13 @@ const urgHosts = [
   "midwayupull.com",
   "alliedautowrecking.com",
 ];
-const urgServerLanes = new Map(
-  Object.entries(URG_SERVERS).flatMap(([server, hosts]) => {
+// Shared URG origin servers come from the canonical registry in
+// `@junkyard-index/inventory/shared-upstream-servers` so per-host lanes and
+// Cloudflare scheduler conflict groups cannot drift.
+const urgServerLanes = new Map<string, ProviderHostPolicy>(
+  URG_SHARED_SERVERS.flatMap(({ server, hosts }) => {
     const lane = urgLane(server);
-    return hosts.map((host) => [host, lane] as const);
+    return hosts.map(({ host }) => [host, lane] as const);
   }),
 );
 const urgLanes = new Map(

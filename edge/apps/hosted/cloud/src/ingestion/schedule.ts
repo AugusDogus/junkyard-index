@@ -1,4 +1,5 @@
-import { activeIngestionSources, type IngestionSource } from "@junkyard-index/inventory/source";
+import { deriveSharedOriginGroupBySource } from "@junkyard-index/inventory/shared-upstream-servers";
+import { activeIngestionSources, IngestionSource } from "@junkyard-index/inventory/source";
 import type { IngestionSourceDay } from "./contracts.ts";
 
 export const MAX_ATTEMPTS_PER_DAY = 3;
@@ -32,31 +33,31 @@ export const CHECKPOINT_RESUME_ERROR = "Pass soft deadline reached; checkpoint s
 
 /**
  * Sources that share an upstream origin/rate-limit backend across separate
- * container instances (mirroring `src/server/ingestion/source-host-claims.ts`).
+ * container instances, derived from `@junkyard-index/inventory/shared-upstream-servers`
+ * (the same canonical host/server registry used by `src/server/ingestion/shared-provider-host.ts`).
  * Sources in the same group must never run concurrently in different container
  * pool lanes or across overlapping cron ticks.
  */
-const SHARED_ORIGIN_GROUP_BY_SOURCE: Readonly<Partial<Record<IngestionSource, string>>> = {
-  vinplus: "vinplus",
-  joliet: "vinplus",
-  littleton: "vinplus",
-  pickers: "vinplus",
-  pipes: "vinplus",
-  uwrench: "vinplus",
-  heavytruckparts: "heavytruckparts",
-  cstruck: "heavytruckparts",
-  dutchers: "heavytruckparts",
-  aviation: "urg:aws",
-  calton: "urg:aws",
-  central: "urg:aws",
-  jimsimport: "urg:aws",
-  scotts: "urg:aws",
-  pratt: "urg:66.42.115.19",
-  urgiis: "urg:66.42.115.19",
-};
+const SHARED_ORIGIN_GROUP_BY_SOURCE: ReadonlyMap<IngestionSource, string> = (() => {
+  const derived = new Map<IngestionSource, string>();
 
-function sharedOriginGroup(source: IngestionSource): string | null {
-  return SHARED_ORIGIN_GROUP_BY_SOURCE[source] ?? null;
+  for (const [source, group] of deriveSharedOriginGroupBySource()) {
+    const matched = IngestionSource.literals.find((candidate) => candidate === source);
+
+    if (!matched) {
+      throw new Error(
+        `Shared upstream server source "${source}" in group "${group}" is not a valid IngestionSource.`,
+      );
+    }
+
+    derived.set(matched, group);
+  }
+
+  return derived;
+})();
+
+export function sharedOriginGroup(source: IngestionSource): string | null {
+  return SHARED_ORIGIN_GROUP_BY_SOURCE.get(source) ?? null;
 }
 
 export type CheckpointCooldownKind = "refusal" | "transient";
