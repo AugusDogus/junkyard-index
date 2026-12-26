@@ -246,3 +246,103 @@ describe("search.css hover specificity", () => {
     }
   });
 });
+
+function declarationsOf(body: string): ReadonlyMap<string, string> {
+  const map = new Map<string, string>();
+
+  for (const part of splitTopLevel(body, ";")) {
+    const colon = part.indexOf(":");
+
+    if (colon === -1) continue;
+
+    const prop = part.slice(0, colon).trim().toLowerCase();
+    const val = part.slice(colon + 1).trim();
+
+    if (prop) map.set(prop, val);
+  }
+
+  return map;
+}
+
+describe("search.css focus-visible rings", () => {
+  test("base focus-visible rule renders a visible outline that resting box-shadow resets cannot erase", () => {
+    const rules = parseTopLevelRules(searchCss);
+
+    const baseFocusRule = rules.find((rule) =>
+      rule.selectors.some(
+        (sel) =>
+          sel.startsWith(".guest-search ") &&
+          sel.includes(":focus-visible") &&
+          sel.includes("button") &&
+          sel.includes("a"),
+      ),
+    );
+
+    expect(baseFocusRule).toBeDefined();
+
+    if (!baseFocusRule) return;
+
+    const decls = declarationsOf(baseFocusRule.body);
+    const outline = decls.get("outline");
+
+    expect(outline).toBeDefined();
+    expect(outline).not.toBe("none");
+    expect(outline).not.toBe("0");
+    expect(outline).toContain("var(--ring)");
+  });
+
+  test("no non-focus rule suppresses outline on search controls", () => {
+    const rules = parseTopLevelRules(searchCss);
+
+    for (const rule of rules) {
+      if (rule.selectors.every((sel) => sel.includes(":focus-visible"))) continue;
+
+      const decls = declarationsOf(rule.body);
+      const outline = decls.get("outline");
+
+      if (outline === "none" || outline === "0") {
+        throw new Error(
+          `Rule "${rule.selectors.join(", ")}" sets outline: ${outline} outside :focus-visible`,
+        );
+      }
+    }
+  });
+
+  test("inset photo-trigger focus-visible outline overrides the base focus-visible rule", () => {
+    const rules = parseTopLevelRules(searchCss);
+
+    const baseFocusRule = rules.find((rule) =>
+      rule.selectors.some(
+        (sel) =>
+          sel.startsWith(".guest-search ") &&
+          sel.includes(":focus-visible") &&
+          sel.includes("button"),
+      ),
+    );
+
+    const photoFocusRule = rules.find((rule) =>
+      rule.selectors.some((sel) => sel.includes(".guest-photo-trigger:focus-visible")),
+    );
+
+    expect(baseFocusRule).toBeDefined();
+    expect(photoFocusRule).toBeDefined();
+
+    if (!baseFocusRule || !photoFocusRule) return;
+
+    const baseSel = baseFocusRule.selectors.find((sel) => sel.startsWith(".guest-search "));
+
+    const photoSel = photoFocusRule.selectors.find((sel) =>
+      sel.includes(".guest-photo-trigger:focus-visible"),
+    );
+
+    expect(baseSel).toBeDefined();
+    expect(photoSel).toBeDefined();
+
+    if (!baseSel || !photoSel) return;
+
+    expect(photoFocusRule.index).toBeGreaterThan(baseFocusRule.index);
+    expect(
+      compareSpecificity(specificityOf(photoSel), specificityOf(baseSel)),
+    ).toBeGreaterThanOrEqual(0);
+  });
+});
