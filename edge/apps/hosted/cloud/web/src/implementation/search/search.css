@@ -106,9 +106,9 @@
 }
 .guest-search :is(input, select, button, a, textarea, summary):focus-visible,
 .guest-location-dialog :is(input, select, button, a, textarea, summary):focus-visible {
-  outline: none;
+  outline: 3px solid color-mix(in oklch, var(--ring) 50%, transparent);
+  outline-offset: 0;
   border-color: var(--ring);
-  box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent);
 }
 .guest-search :is(button, input, select):disabled,
 .guest-location-dialog :is(button, input, select):disabled {
@@ -568,7 +568,7 @@
   cursor: zoom-in;
   appearance: none;
 }
-.guest-photo-trigger:focus-visible {
+.guest-search button.guest-photo-trigger:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
 }
@@ -1564,9 +1564,6 @@ section.guest-filters .guest-segmented {
   border-color: var(--input);
   background: color-mix(in oklch, var(--input) 60%, var(--muted));
 }
-:is(.guest-search, .guest-location-dialog) .guest-segmented button:focus-visible {
-  box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent);
-}
 
 /* --- Filter triggers (select-like buttons that open a popover or drawer) --------------- */
 .filter-anchor {
@@ -1821,10 +1818,6 @@ section.guest-filters button.filter-trigger[aria-expanded="true"] {
   input[type="checkbox"]:checked {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' stroke='%23262626' stroke-width='3' stroke-linecap='round' stroke-linejoin='round' viewBox='0 0 24 24'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
 }
-:is(.guest-search, .guest-location-dialog) .paid-facet-list input[type="checkbox"]:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent);
-}
 .paid-facet-footer {
   display: flex;
   align-items: center;
@@ -1907,6 +1900,7 @@ section.guest-filters button.filter-trigger[aria-expanded="true"] {
 }
 :is(.guest-search, .guest-location-dialog) .year-inline input:focus-visible {
   border: 0;
+  outline: none;
   box-shadow: none;
 }
 :is(.guest-search, .guest-location-dialog) button.year-inline-clear,
@@ -1927,7 +1921,8 @@ section.guest-filters button.filter-trigger[aria-expanded="true"] {
 }
 :is(.guest-search, .guest-location-dialog) button.year-inline-clear:focus-visible {
   border-color: transparent;
-  box-shadow: 0 0 0 2px color-mix(in oklch, var(--ring) 60%, transparent);
+  outline: 2px solid color-mix(in oklch, var(--ring) 60%, transparent);
+  outline-offset: 0;
 }
 .guest-search .year-inline-clear > svg {
   width: 0.875rem;
