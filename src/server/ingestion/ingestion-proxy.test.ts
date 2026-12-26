@@ -223,6 +223,7 @@ describe("URG IIS Ace tenant proxy routing", () => {
       "ace-st-paul",
       "lambert",
       "norbs",
+      "tilghmans",
     ]);
     expect(boatTenants.map((t) => t.code)).toEqual([
       "stroud",

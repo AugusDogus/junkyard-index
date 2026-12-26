@@ -377,6 +377,9 @@ export const URGIIS_TENANTS: readonly UrgiisTenant[] = [
   {
     ...standard,
     code: "tilghmans",
+    // URG's AWS ALB answers datacenter container IPs with HTTP 403
+    // (server=awselb/2.0), while the residential HTTP proxy gets HTTP 200.
+    transport: "proxy",
     origin: "https://tilghmansautoparts.com",
     urgid: "NJ11",
     pathStyle: "used-parts",
