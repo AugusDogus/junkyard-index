@@ -18,12 +18,15 @@ import {
 } from "./shared-provider-host";
 import { validationRejectionKind } from "./ingestion-validation";
 import { ProviderFailure } from "./provider-failure";
+import { IngestionProxy } from "./ingestion-proxy";
+import { URGIIS_TENANTS } from "./urgiis-configuration";
+import { tenantScope } from "./urgiis-cursor";
+import { UrgiisTenant } from "./urgiis-tenant";
 import {
   readUrgiisPage,
   URGIIS_MAX_BODY_BYTES,
   urgiisPageReader,
 } from "./urgiis-client";
-import type { UrgiisTenant } from "./urgiis-tenant";
 
 // A complete native document: the shared document grammar checks every read.
 const nativeHtml = "<html><body>native HTML</body></html>";
@@ -753,4 +756,76 @@ test("a browser tenant's refused Kernel create defers its read without a retry",
   expect(error).toBeInstanceOf(ProviderCapacityDeferred);
   expect(browser.events.filter((e) => e === "create")).toHaveLength(1);
   expect(browser.reads).toEqual([]);
+});
+
+test("tilghmans uses proxy transport without changing qualification or cursor scope and routes through sticky INGESTION_PROXY_URL", async () => {
+  const tilghmans = URGIIS_TENANTS.find((t) => t.code === "tilghmans");
+  if (!tilghmans) throw new Error("Missing URG tenant tilghmans");
+  expect(tilghmans.transport).toBe("proxy");
+
+  const directTilghmans: UrgiisTenant = { ...tilghmans, transport: undefined };
+  expect(UrgiisTenant.qualification(tilghmans)).toEqual(
+    UrgiisTenant.qualification(directTilghmans),
+  );
+  expect(tenantScope(URGIIS_TENANTS)).toBe(
+    tenantScope(
+      URGIIS_TENANTS.map((t) => (t.code === "tilghmans" ? directTilghmans : t)),
+    ),
+  );
+
+  const proxyBase =
+    "http://user_proxy:secretPass99@core-residential.evomi.com:1000";
+  const stickyProxy = IngestionProxy.stickyFromEnv(
+    { INGESTION_PROXY_URL: proxyBase },
+    "ab12cd34",
+  );
+  expect(stickyProxy).toBe(
+    "http://user_proxy:secretPass99_session-ab12cd34@core-residential.evomi.com:1000/",
+  );
+
+  const browser = servingBrowser(nativeHtml);
+  const calls: { url: string; proxy: string | undefined }[] = [];
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const proxy =
+          init && "proxy" in init && typeof init.proxy === "string"
+            ? init.proxy
+            : undefined;
+        calls.push({ url: String(input), proxy });
+        return new Response(nativeHtml, {
+          headers: { "content-type": "text/html; charset=UTF-8" },
+        });
+      },
+      { preconnect: globalThis.fetch.preconnect },
+    ),
+  );
+  try {
+    const tilghmansFast = { ...tilghmans, pacingMs: 0 };
+    const html = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const readPage = yield* urgiisPageReader(
+            browser.sessions,
+            undefined,
+            stickyProxy,
+          );
+          return yield* readPage(
+            tilghmansFast.origin + tilghmansFast.makesPath,
+            tilghmansFast,
+          );
+        }),
+      ),
+    );
+    expect(html).toBe(nativeHtml);
+    expect(calls).toEqual([
+      {
+        url: "https://tilghmansautoparts.com/used-parts/makes/",
+        proxy: stickyProxy,
+      },
+    ]);
+    expect(browser.events).toEqual([]);
+  } finally {
+    fetch.mockRestore();
+  }
 });

@@ -8,6 +8,7 @@ import fitzGeocode from "./urgiis-test-fixtures/fitz-geocode.json";
 const admitted = [
   {
     code: "tilghmans",
+    transport: "proxy",
     accepted: 3422,
     accounting: {
       recordsProcessed: 3672,
@@ -20,6 +21,7 @@ const admitted = [
   },
   {
     code: "fitz",
+    transport: undefined,
     accepted: 545,
     accounting: {
       recordsProcessed: 789,
@@ -33,10 +35,10 @@ const admitted = [
 ] as const;
 
 for (const proof of admitted) {
-  test(`${proof.code} passes full-census admission over direct HTTP with a one-third floor`, async () => {
+  test(`${proof.code} passes full-census admission with a one-third floor`, async () => {
     const tenant = URGIIS_TENANTS.find((t) => t.code === proof.code);
     if (!tenant) throw new Error(`Missing URG tenant ${proof.code}`);
-    expect(tenant.transport).toBeUndefined();
+    expect(tenant.transport).toBe(proof.transport);
     expect(tenant.skipBlankVin).toBe(false);
     expect(tenant.placeholderStocks).toEqual(proof.placeholderStocks);
     expect(tenant.minimumInventory).toBe(Math.floor(proof.accepted / 3));
