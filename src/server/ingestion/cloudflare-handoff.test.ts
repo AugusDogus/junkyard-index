@@ -1,3 +1,4 @@
+import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "bun:test";
 import { tryReadCloudflareHandoff } from "./cloudflare-handoff";
 import { DURABLE_SOURCE_DEFINITIONS } from "./durable-source";
@@ -171,5 +172,37 @@ describe("tryReadCloudflareHandoff", () => {
       { locationCode: "TX-AUSTIN", outcome: "fetched" },
       { locationCode: "TX-LUBBOCK", outcome: "fetched" },
     ]);
+  });
+
+  it("unpacks gzip-packed terminalCursor values written by generalized packCursor", async () => {
+    const packedTerminalCursor =
+      "gzip:" + gzipSync(JSON.stringify(initialCursor)).toString("base64");
+    const result = await tryReadCloudflareHandoff({
+      cursor: initialCursor,
+      day: "2026-12-26",
+      config: { url: "https://handoff.example.com", key: "secret-key" },
+      fetchImpl: async () =>
+        Response.json({
+          version: 1,
+          source: "wrenchapart",
+          day: "2026-12-26",
+          runId: "cf-wrenchapart-2026-12-26-1",
+          publishedAt: 1798250000000,
+          terminalCursor: packedTerminalCursor,
+          pagesProcessed: 1,
+          vehiclesProcessed: 1,
+          uniqueVehicles: 1,
+          duplicateVehicles: 0,
+          rejectedVehicles: 0,
+          errors: [],
+          vehicles: [],
+          yards: [],
+          observedVins: ["1HGCM82633A004352"],
+        }),
+    });
+
+    expect(result).not.toBeNull();
+    expect(result?.status).toBe("complete");
+    expect(result?.cursor).toEqual(initialCursor);
   });
 });

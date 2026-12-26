@@ -904,7 +904,7 @@ test("disallowedSources rejects container-only sources with HTTP 400", async () 
   });
 });
 
-test("a large URG cursor travels compressed and resumes; other cursors stay readable", async () => {
+test("any source cursor over 1 MiB travels compressed and resumes; smaller cursors stay readable", async () => {
   const initial = getDurableSourceDefinition("urgiis").initialCursor;
   const large = { ...initial, evidence: "é".repeat(1024 * 1024) };
   const packed = packCursor("urgiis", large);
@@ -912,13 +912,40 @@ test("a large URG cursor travels compressed and resumes; other cursors stay read
   expect(packed.length).toBeLessThan(100_000);
   expect(JSON.parse(unpackCursor(packed))).toEqual(large);
   expect(packCursor("urgiis", initial)).toBe(initial);
-  expect(packCursor("byot", large)).toBe(large);
 
+  // Generalized packing: Calton, BYOT, and any other source over 1 MiB also pack.
+  const caltonInitial = getDurableSourceDefinition("calton").initialCursor;
+  expect(packCursor("calton", caltonInitial)).toBe(caltonInitial);
+  const largeCalton = { ...caltonInitial, padding: "a".repeat(1100 * 1024) };
+  const packedCalton = packCursor("calton", largeCalton as never);
+  if (typeof packedCalton !== "string")
+    throw new Error("Expected a packed Calton cursor");
+  expect(packedCalton.startsWith("gzip:")).toBe(true);
+  expect(JSON.parse(unpackCursor(packedCalton))).toEqual(largeCalton);
+
+  const byotInitial = getDurableSourceDefinition("byot").initialCursor;
+  const largeByot = { ...byotInitial, padding: "b".repeat(1100 * 1024) };
+  const packedByot = packCursor("byot", largeByot as never);
+  if (typeof packedByot !== "string")
+    throw new Error("Expected a packed BYOT cursor");
+  expect(packedByot.startsWith("gzip:")).toBe(true);
+  expect(JSON.parse(unpackCursor(packedByot))).toEqual(largeByot);
+
+  // Packed previousCursor (e.g. Calton's >1 MiB terminal cursor stored in R2)
+  // is unpacked before being passed to the connector on chunk 1.
   const seen: unknown[] = [];
+  const seenPrevious: unknown[] = [];
   const handler = createIngestionContainerHandler({
     secret: "test-secret",
-    fetcher: (async (cursor: unknown) => {
+    fetcher: (async (
+      cursor: unknown,
+      _row52?: unknown,
+      _step?: unknown,
+      _urgiis?: unknown,
+      prev?: unknown,
+    ) => {
       seen.push(cursor);
+      seenPrevious.push(prev);
       throw new Error("stop");
     }) as never,
   });
@@ -938,6 +965,30 @@ test("a large URG cursor travels compressed and resumes; other cursors stay read
     }),
   );
   expect(seen).toEqual([initial]);
+
+  const packedPrev =
+    "gzip:" +
+    gzipSync(JSON.stringify({ source: "calton", phase: "complete", pad: "z".repeat(1100 * 1024) })).toString("base64");
+  await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "calton",
+        day: "2026-12-23",
+        runId: "packed-prev",
+        previousCursor: packedPrev,
+      }),
+    }),
+  );
+  expect(seenPrevious[1]).toEqual({
+    source: "calton",
+    phase: "complete",
+    pad: "z".repeat(1100 * 1024),
+  });
 });
 
 test("the container sends a large URG cursor compressed, and says when the request arrived", async () => {

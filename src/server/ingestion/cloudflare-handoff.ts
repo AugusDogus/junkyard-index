@@ -1,3 +1,4 @@
+import { gunzipSync } from "node:zlib";
 import type { IngestionSource } from "~/lib/ingestion-source";
 import type { Yard } from "~/lib/yard";
 import type { FetchedDurableSourceChunk } from "./durable-ingestion-types";
@@ -143,7 +144,12 @@ export async function tryReadCloudflareHandoff<
   try {
     const serialized =
       typeof parsed.terminalCursor === "string"
-        ? parsed.terminalCursor
+        ? parsed.terminalCursor.startsWith("gzip:")
+          ? gunzipSync(
+              Buffer.from(parsed.terminalCursor.slice("gzip:".length), "base64"),
+              { maxOutputLength: 64 * 1024 * 1024 },
+            ).toString("utf8")
+          : parsed.terminalCursor
         : serializeDurableSourceCursor(
             parsed.terminalCursor as DurableSourceCursor,
           );
