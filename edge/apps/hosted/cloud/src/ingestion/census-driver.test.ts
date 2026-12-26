@@ -318,7 +318,7 @@ test("an unverified baseline and an overlapping start cannot dispatch a chunk", 
       expect(yield* listSourceDays(day)).toEqual([]);
       const sql = yield* SqlClient.SqlClient;
       yield* sql`INSERT INTO inventory.ingestion_source_day(source, day, attempts, last_started_at, last_run_id)
-        VALUES('aero', ${day}::date, 1, 1, 'original')`;
+        VALUES('aero', ${day}::date, 1, ${Date.now()}, 'original')`;
 
       const duplicate = yield* runSourceDailyIngestion({
         ...run,

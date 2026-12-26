@@ -32,6 +32,7 @@ import {
   selectPassSources,
   sharedOriginGroup,
   STALE_AFTER_MS,
+  STALE_IN_FLIGHT_TAKEOVER_MS,
   STORAGE_UNAVAILABLE_COOLDOWN_MS,
 } from "./schedule.ts";
 
@@ -112,16 +113,37 @@ test("an empty or entirely paused wave cannot complete an ingestion pass", () =>
   expect(parseEnabledSources("upullitne,brandywine")).toEqual([]);
 });
 
-test("an unresolved start remains held after the retry delay", () => {
-  const params = {
+test("an unresolved start remains held within the takeover window, becomes due after takeover, and explicit holdOpen stays held", () => {
+  const unresolvedParams = {
     days: [dayRow({ lastCompletedAt: null })],
     enabledSources: ["aero"] as const,
     pausedSources: new Set<string>(),
   };
 
-  expect(dueSources({ ...params, nowMs: T0 + RETRY_DELAY_MS * 2 })).toEqual([]);
-  expect(nextRetryAt(params)).toBeNull();
-  expect(passComplete(params)).toBe(false);
+  expect(dueSources({ ...unresolvedParams, nowMs: T0 + STALE_IN_FLIGHT_TAKEOVER_MS - 1 })).toEqual(
+    [],
+  );
+  expect(dueSources({ ...unresolvedParams, nowMs: T0 + STALE_IN_FLIGHT_TAKEOVER_MS })).toEqual([
+    "aero",
+  ]);
+  expect(nextRetryAt(unresolvedParams)).toBeNull();
+  expect(passComplete(unresolvedParams)).toBe(false);
+
+  const holdOpenParams = {
+    days: [
+      dayRow({
+        lastCompletedAt: null,
+        lastError:
+          "Supplier requested a cooldown of 60000 ms. Reconcile the original attempt before resuming.",
+      }),
+    ],
+    enabledSources: ["aero"] as const,
+    pausedSources: new Set<string>(),
+  };
+
+  expect(dueSources({ ...holdOpenParams, nowMs: T0 + RETRY_DELAY_MS * 2 })).toEqual([]);
+  expect(nextRetryAt(holdOpenParams)).toBeNull();
+  expect(passComplete(holdOpenParams)).toBe(false);
 });
 
 test("manual requests may only narrow a wave, never enroll or repeat sources", () => {
@@ -318,7 +340,8 @@ test("dueSources defers shared-origin peers while a peer is actively in flight w
     }),
   ).toEqual(["aero"]);
 
-  // Once an unresolved start ages past the conflict window, peers are unblocked.
+  // Once an unresolved start ages past the conflict/takeover window, both the
+  // stale source (for takeover) and its peers are unblocked.
   expect(
     dueSources({
       days: [inFlight],
@@ -326,7 +349,7 @@ test("dueSources defers shared-origin peers while a peer is actively in flight w
       pausedSources: paused,
       nowMs: T0 + IN_FLIGHT_CONFLICT_WINDOW_MS,
     }),
-  ).toEqual(["joliet", "aero"]);
+  ).toEqual(["pickers", "joliet", "aero"]);
 });
 
 test("untouched large sources are not starved by rate-limited cooldown checkpoints or marathon soft-deadline crawls", () => {
