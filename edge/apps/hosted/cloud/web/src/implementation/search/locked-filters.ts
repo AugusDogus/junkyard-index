@@ -17,6 +17,26 @@ const POWER_FACET_KEYS = [
   "trims",
 ] as const satisfies readonly FacetKey[];
 
+const ARRIVAL_WINDOW_LABELS = {
+  "24h": "Last 24 hours",
+  "48h": "Last 48 hours",
+  "7d": "Last 7 days",
+} as const satisfies Record<NonNullable<SearchUrl["arrivalWindow"]>, string>;
+
+export function formatArrivalWindowLabel(window: NonNullable<SearchUrl["arrivalWindow"]>): string {
+  return ARRIVAL_WINDOW_LABELS[window];
+}
+
+export function formatYardTypesLabel(yardTypes: SearchUrl["yardTypes"]): string | null {
+  const types = new Set(yardTypes ?? ["self_service"]);
+
+  if (types.size === 0) return "All yards";
+
+  if (types.size === 1) return types.has("full_service") ? "Full-service only" : null;
+
+  return "Full-service included";
+}
+
 export function formatFacetLabel(key: FacetKey, values: readonly string[]): string {
   const single = values[0];
 

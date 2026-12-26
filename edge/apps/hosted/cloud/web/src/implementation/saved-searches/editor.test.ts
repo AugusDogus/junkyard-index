@@ -6,6 +6,7 @@ import {
 } from "@junkyard-index/search/saved-search";
 import {
   buildSavedSearchDraft,
+  formatSearchCriteriaSummary,
   savedSearchAlertSubscribeHref,
   savedSearchSaveBlockReason,
   suggestSavedSearchName,
@@ -13,6 +14,8 @@ import {
 
 test("suggestSavedSearchName builds concise human names from search criteria and leaves empty search blank", () => {
   expect(suggestSavedSearchName({})).toBe("");
+  expect(suggestSavedSearchName({ yardTypes: [] })).toBe("");
+  expect(suggestSavedSearchName({ arrivalWindow: "7d" })).toBe("");
 
   expect(suggestSavedSearchName({ query: "2006 Toyota Tundra" })).toBe("2006 Toyota Tundra");
 
@@ -33,7 +36,48 @@ test("suggestSavedSearchName builds concise human names from search criteria and
     }),
   ).toBe("2015 Honda TX");
 
+  expect(suggestSavedSearchName({ facets: { sources: ["alsauto"] }, yardTypes: [] })).toBe(
+    "Al's Auto Salvage",
+  );
+  expect(suggestSavedSearchName({ facets: { sources: ["alsauto", "row52"] } })).toBe(
+    "Al's Auto Salvage, Row52",
+  );
+  expect(suggestSavedSearchName({ facets: { sources: ["alsauto", "row52", "pyp"] } })).toBe(
+    "3 sources",
+  );
+  expect(suggestSavedSearchName({ facets: { makes: ["Honda"], sources: ["alsauto"] } })).toBe(
+    "Honda Al's Auto Salvage",
+  );
+  expect(
+    suggestSavedSearchName({
+      facets: { yards: ["Al's Auto Salvage - Main"], sources: ["alsauto"] },
+    }),
+  ).toBe("Al's Auto Salvage - Main");
+  expect(suggestSavedSearchName({ facets: { trims: ["Si"], transmissions: ["Manual"] } })).toBe(
+    "Si Manual",
+  );
+
   expect(suggestSavedSearchName({ query: "A".repeat(120) }).length).toBeLessThanOrEqual(80);
+});
+
+test("formatSearchCriteriaSummary formats sources, yard types, and arrival windows with chip labels", () => {
+  expect(formatSearchCriteriaSummary({})).toBe("All vehicles");
+  expect(formatSearchCriteriaSummary({ facets: { sources: ["alsauto"] }, yardTypes: [] })).toBe(
+    "Al's Auto Salvage, All yards",
+  );
+  expect(
+    formatSearchCriteriaSummary({
+      facets: { sources: ["alsauto"] },
+      arrivalWindow: "7d",
+      yardTypes: ["full_service"],
+    }),
+  ).toBe("Al's Auto Salvage, Last 7 days, Full-service only");
+  expect(formatSearchCriteriaSummary({ query: "Civic", yardTypes: ["self_service"] })).toBe(
+    "Civic",
+  );
+  expect(
+    formatSearchCriteriaSummary({ query: "Civic", yardTypes: ["self_service", "full_service"] }),
+  ).toBe("Civic, Full-service included");
 });
 
 test("savedSearchAlertSubscribeHref preserves returnTo for both edit and create flows", () => {

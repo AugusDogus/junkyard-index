@@ -7,6 +7,11 @@ import {
   savedSearchUrl,
 } from "@junkyard-index/search/saved-search";
 import { SearchUrl } from "@junkyard-index/search/url";
+import {
+  formatArrivalWindowLabel,
+  formatFacetLabel,
+  formatYardTypesLabel,
+} from "../search/locked-filters.ts";
 import type { Candidate, SavedSearchClient } from "./client.ts";
 
 const paid = (model: Candidate) => model.tier === "full" || model.tier === "lite";
@@ -159,9 +164,9 @@ export function SavedRows({
             ...(filter.colors ?? []),
             ...(filter.states ?? []),
             ...(filter.salvageYards ?? []),
-            ...(filter.sources ?? []),
-            ...(filter.yardTypes ?? []),
-            filter.arrivalWindow,
+            ...(filter.sources?.length ? [formatFacetLabel("sources", filter.sources)] : []),
+            formatYardTypesLabel(filter.yardTypes ?? []),
+            filter.arrivalWindow ? formatArrivalWindowLabel(filter.arrivalWindow) : null,
             filter.near && `Within ${filter.near.radiusMiles} miles`,
           ]
             .filter(Boolean)

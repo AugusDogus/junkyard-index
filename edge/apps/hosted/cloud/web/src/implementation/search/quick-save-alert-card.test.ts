@@ -274,14 +274,27 @@ describe("formatQuickSaveFailure", () => {
 });
 
 describe("quickSaveName", () => {
-  test("uses suggested name and falls back cleanly for spec or source-only filters", () => {
+  test("uses filter chip display names for sources and other filters instead of raw codes", () => {
     expect(quickSaveName({ query: "2006 Honda Civic", radius: 50 })).toBe(
       "2006 Honda Civic within 50 mi",
     );
     expect(quickSaveName({ facets: { trims: ["Si"], transmissions: ["Manual"] } })).toBe(
       "Si Manual",
     );
-    expect(quickSaveName({ facets: { sources: ["row52"] } })).toBe("row52");
+    expect(quickSaveName({ facets: { sources: ["alsauto"] }, yardTypes: [] })).toBe(
+      "Al's Auto Salvage",
+    );
+    expect(quickSaveName({ facets: { sources: ["row52"] } })).toBe("Row52");
+    expect(quickSaveName({ facets: { sources: ["alsauto", "pyp"] } })).toBe(
+      "Al's Auto Salvage, LKQ Pick Your Part",
+    );
+    expect(quickSaveName({ facets: { sources: ["alsauto", "row52", "pyp"] } })).toBe("3 sources");
+    expect(quickSaveName({ minYear: 2010, facets: { sources: ["alsauto"] } })).toBe(
+      "2010+ Al's Auto Salvage",
+    );
+    expect(quickSaveName({ facets: { yards: ["Pick-n-Pull - Austin"], states: ["Texas"] } })).toBe(
+      "Pick-n-Pull - Austin Texas",
+    );
   });
 });
 
