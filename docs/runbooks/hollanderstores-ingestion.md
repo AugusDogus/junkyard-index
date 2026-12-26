@@ -2,9 +2,23 @@
 
 See the current [source flags and census floors](provider-coverage-go-live.md).
 
-The `hollanderstores` source runs unless its pause flag serves false. It covers 70 physical yard locations belonging to 62 businesses in VT, IA, MA, NJ, CT, MN, MS, NY, OR, WI, AR, IN, MO, FL, LA, MI, AL, CA, CO, GA, KY, OK, WA, OH, NM, NE, UT, ID, MD, TX, BC and ON. The November 15 expansion adds 30 locations from 22 businesses and leaves AAA Auto Parts and OK Auto Parts out of the configured tenant registry. It does not alter the existing `beavers` source, tenant 503, or its make policy.
+The `hollanderstores` source runs unless its pause flag serves false. It covers 71 physical yard locations belonging to 63 businesses in VT, IA, MA, NJ, CT, MN, MS, NY, OR, WI, AR, IN, MO, FL, LA, MI, AL, CA, CO, GA, KY, OK, WA, OH, NM, NE, UT, ID, MD, TX, BC, ON and NL. The November 15 expansion adds 30 locations from 22 businesses and leaves AAA Auto Parts and OK Auto Parts out of the configured tenant registry. It does not alter the existing `beavers` source, tenant 503, or its make policy.
 
-The December 23, 2026 discovery-sweep expansion adds seven verified full-service yards (D & M Auto Recycling in BC, Auto World Salvage in AL, Ace Auto Wreckers in NY, Bluelick Truck & Van in KY, AADCO Auto Parts in ON, All Star Auto Parts in MO, and C & D Auto Parts in TX): 8,662 accepted donors, 14 daily direct-HTTP roster requests, and 2,885 added to the source floor. Current combined replay accepts 84,794 donors across 70 yards (85,992 published rows, 20.46 MiB complete cursor); the combined source floor is 28,244. Earlier batch counts below are historical.
+The December 26, 2026 Newfoundland and Labrador expansion adds Vatcher's Used Auto Parts (`vatchers / 4081`, 225 Thorburn Rd, St. John's, NL A1B 3M9, Canada): 3,746 accepted donors (3,806 published, 60 rejected = 1.58%, 0 duplicates), 2 daily direct-HTTP roster requests, and 1,248 added to the source floor (opening the first yard in NL). Current combined replay accepts 88,540 donors across 71 yards (89,798 published rows); the combined source floor is 29,492. Earlier batch counts below are historical.
+
+## December 26, 2026 Newfoundland and Labrador addition
+
+Vatcher's Used Auto Parts passed live direct-HTTP verification (HTTP 200 without proxy or browser), exact opening/closing stability (3,806 rows, zero duplicate stock numbers, zero drift), check-digit VIN admission (1.58% rejection rate, including exclusion of 2 conflicting 1992 rows sharing VIN `3G1JC51T5NS804630`), December 22, 2026 intake freshness on newest donor `73124846` (`JTEBU5JR0B5044010`, stock `FJ0076`, CloudFront photo `Last-Modified: Tue, 22 Dec 2026 21:05:29 GMT`), single-yard location attribution, and read-only production Postgres deduplication (0 yard collisions and 0.00% VIN overlap across all 3,749 valid VINs).
+
+| Yard                      | Tenant            | Physical address                      | Coordinates (lat, lng) | Published | Accepted | Rejected (%) | Floor | Newest Photo Last-Modified |
+| ------------------------- | ----------------- | ------------------------------------- | ---------------------- | --------: | -------: | -----------: | ----: | -------------------------- |
+| Vatcher's Used Auto Parts | `vatchers / 4081` | 225 Thorburn Rd, St. John's NL A1B 3M9 | 47.5668652, -52.7767641 |     3,806 |    3,746 |   60 (1.58%) | 1,248 | 2026-12-22                 |
+
+Location notes: Vatcher's `/AboutUs` page lists its mailing PO Box 8095 Station A in St. John's, NL A1B 3M9, while its official site (`vatchers.com`) and OpenStreetMap (`way/1308859663`, `shop=car_parts`, `"Vatcher's Used Auto Parts"`) place the physical salvage yard at `225 Thorburn Rd, St. John's, NL A1B 3M9` (`47.5668652, -52.7767641`). Its 14,636,086-byte (13.96 MiB) card roster is registered as a Basic large-card placement (24 MiB cap) in `edge/` so future inventory growth stays off the 16 MiB ordinary native-document limit, and its `minimum: 1,248` (`>= 1,000`) automatically schedules it as a solo yard.
+
+20 serial NHTSA vPIC batch POSTs decoded 950 of 951 unique missing-make VINs and extend `hollanderstores-vpic-seed.json`; one unresolvable VIN (`B24HB25X2RK578026`) remains an explicit reject.
+
+The December 23, 2026 discovery-sweep expansion adds seven verified full-service yards (D & M Auto Recycling in BC, Auto World Salvage in AL, Ace Auto Wreckers in NY, Bluelick Truck & Van in KY, AADCO Auto Parts in ON, All Star Auto Parts in MO, and C & D Auto Parts in TX): 8,662 accepted donors, 14 daily direct-HTTP roster requests, and 2,885 added to the source floor. Earlier batch counts below are historical.
 
 ## December 23, 2026 discovery-sweep addition
 

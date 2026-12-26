@@ -8,6 +8,7 @@ export const HollanderBasicYard = Schema.Literals([
   "nwaupiautoparts",
   "pascoauto",
   "strickerauto",
+  "vatchers",
 ]);
 
 export type HollanderBasicYard = typeof HollanderBasicYard.Type;

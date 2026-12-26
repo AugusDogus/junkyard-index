@@ -13,6 +13,7 @@ const largeCardMiB: Record<HollanderBasicYard, number> = {
   nwaupiautoparts: 32,
   pascoauto: 27,
   strickerauto: 50,
+  vatchers: 24,
 };
 
 const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));

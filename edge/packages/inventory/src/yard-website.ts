@@ -116,6 +116,7 @@ const configuredWebsites = new Map(
     "hollanderstores:aadco": "https://aadco.hollanderstores.com/",
     "hollanderstores:allstarautopart": "https://allstarautopart.hollanderstores.com/",
     "hollanderstores:canddautopart": "https://canddautopart.hollanderstores.com/",
+    "hollanderstores:vatchers": "https://vatchers.hollanderstores.com/",
     "vanderhaags:sioux-falls":
       "https://www.vanderhaags.com/locationtemplate.php?store=Sioux%20Falls",
     "vanderhaags:spencer": "https://www.vanderhaags.com/locationtemplate.php?store=Spencer",

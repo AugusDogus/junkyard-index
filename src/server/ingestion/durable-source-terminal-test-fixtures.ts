@@ -211,7 +211,7 @@ export const TERMINAL_CURSOR_FIXTURES: {
   hollanderstores: {
     kind: "wire",
     terminal:
-      '{"source":"hollanderstores","version":2,"scope":"be118a07","phase":"complete","requests":547,"checksum":"08775259","statePath":null}',
+      '{"source":"hollanderstores","version":2,"scope":"f9f17bfc","phase":"complete","requests":547,"checksum":"08775259","statePath":null}',
   },
   cstruck: { kind: "connector-test", file: "cstruck-connector.test.ts" },
   heavytruckparts: {

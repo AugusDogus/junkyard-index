@@ -144,7 +144,7 @@ test("without preserved yards Hollander keeps its whole-source floor", async () 
     expect(
       validation.status === "released" &&
         validation.rejectedSources[0]?.errors.join(" "),
-    ).toContain("minimum is 28244");
+    ).toContain("minimum is 29492");
     // The drift baseline is the live inventory of every publishing yard.
     expect(
       validation.status === "released" &&

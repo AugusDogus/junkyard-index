@@ -6,7 +6,7 @@ import { hollanderCardPolicy } from "./hollander.ts";
 import { observedTimes, type interval } from "./observation.ts";
 
 // The archived maxima at these Basic placements were 19.7, 24.9, 21.2, 27.7,
-// 22.7 and 45.7 MiB. Keep each below its ordinary source cap.
+// 22.7, 45.7 and 14.0 MiB. Keep each below its ordinary source cap.
 const limits = new Map<string, number>([
   ["aabcoautoparts", 24],
   ["autorecycling", 32],
@@ -14,6 +14,7 @@ const limits = new Map<string, number>([
   ["nwaupiautoparts", 32],
   ["pascoauto", 27],
   ["strickerauto", 50],
+  ["vatchers", 24],
 ]);
 
 const MiB = 1024 * 1024;
