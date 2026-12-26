@@ -36,7 +36,14 @@ export const IN_FLIGHT_CONFLICT_WINDOW_MS = 20 * 60 * 1000;
  * and self-takeover release together.
  */
 export const STALE_IN_FLIGHT_TAKEOVER_MS = 20 * 60 * 1000;
-export const LARGE_IN_FLIGHT_WINDOW_MS = 12 * 60 * 1000;
+
+/**
+ * Window during which an unresolved large source counts as actively in-flight
+ * toward `MAX_CONCURRENT_LARGE_SOURCES`. Kept strictly above
+ * `PASS_OUTER_TIMEOUT_MS` (13.5m) and aligned with `STALE_IN_FLIGHT_TAKEOVER_MS`
+ * (20m) so a new large source cannot start while a long pass is still running.
+ */
+export const LARGE_IN_FLIGHT_WINDOW_MS = 20 * 60 * 1000;
 export const CHECKPOINT_RESUME_ERROR = "Pass soft deadline reached; checkpoint saved for resume.";
 
 /**

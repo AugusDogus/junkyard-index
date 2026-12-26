@@ -272,6 +272,8 @@ export const createOperatorPassCoordinator = (params: {
 
         const startedPass = yield* mutex.withPermits(1)(
           Effect.gen(function* () {
+            if (isExecutingLocally) return null;
+
             const state = yield* readState();
             const nowMs = yield* params.now();
             let recent = state.recent;
@@ -323,8 +325,8 @@ export const createOperatorPassCoordinator = (params: {
               startedAt: nowMs,
             };
 
-            isExecutingLocally = true;
             yield* writeState({ active: running, queued: remaining, recent });
+            isExecutingLocally = true;
 
             return running;
           }),

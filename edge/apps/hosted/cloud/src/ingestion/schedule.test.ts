@@ -861,6 +861,17 @@ test("activeLargeSources caps concurrent large sources at k=2 across overlapping
     }),
   ).toEqual([]);
 
+  // 13m-old active large source (still within PASS_OUTER_TIMEOUT_MS = 13.5m) still counts as in-flight!
+  expect(LARGE_IN_FLIGHT_WINDOW_MS).toBeGreaterThan(13.5 * 60_000);
+  expect(LARGE_IN_FLIGHT_WINDOW_MS).toBe(STALE_IN_FLIGHT_TAKEOVER_MS);
+  expect(
+    activeLargeSources({
+      days: [caltonInFlight],
+      largeSources: large,
+      nowMs: T0 + 13 * 60_000,
+    }),
+  ).toEqual(["calton"]);
+
   // Completed large sources or expired windows free their slots cleanly.
   expect(
     activeLargeSources({
