@@ -32,7 +32,8 @@ const samplePage: ModelPage = {
       count: 10,
       minYear: 2008,
       maxYear: 2018,
-      publishedAt: dec13,
+      // Source-level publication is fresh (dec25), while this yard's own check is stale (dec13).
+      publishedAt: dec25,
       checkedAt: dec13,
       checkUnknown: false,
     },

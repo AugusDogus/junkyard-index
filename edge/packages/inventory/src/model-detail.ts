@@ -117,7 +117,7 @@ function rankedYards(
           state: y.state,
           region: y.path.region,
           href: y.path.href + "/make/" + make + "/model/" + modelSlug,
-          publishedAt: ctx.checkedAt ?? publications.get(y.source) ?? null,
+          publishedAt: publications.get(y.source) ?? null,
           checkedAt: ctx.checkedAt,
           checkUnknown: ctx.checkUnknown,
         },
