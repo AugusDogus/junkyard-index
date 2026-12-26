@@ -20,16 +20,28 @@ import type {
 } from "../publication/contracts.ts";
 import {
   type ChunkRequest,
+  type ChunkResponse,
   IngestionDay,
   type SourceRunOutcome,
   UNPLACED_LOCATION,
 } from "./contracts.ts";
-import type { HandoffSnapshot, ProgressCheckpoint, TerminalCursorRecord } from "./handoff-store.ts";
+import {
+  progressStreamedPartKey,
+  type ClearProgressCheckpointOptions,
+  type HandoffSnapshot,
+  type ProgressCheckpoint,
+  type ProgressCheckpointV1,
+  type ProgressCheckpointV2,
+  type StreamedVehiclePartRef,
+  type TerminalCursorRecord,
+  type VinYardGroup,
+} from "./handoff-store.ts";
 import { createRunDiagnosticCollector, type RunDiagnostics } from "./run-diagnostics.ts";
 import { activePauseSources, readPausedSources } from "../source-pause.ts";
 import type { ChunkRunner } from "./container-client.ts";
 import {
   listKnownSourceYards,
+  listStagedPartOrdinals,
   publishedRunForDay,
   recordAttemptStop,
   recordAttemptPublished,
@@ -55,7 +67,17 @@ export interface ProgressCheckpointStore {
     source: IngestionSource,
   ) => Effect.Effect<ProgressCheckpoint | null>;
   readonly save: (checkpoint: ProgressCheckpoint) => Effect.Effect<void>;
-  readonly clear: (day: typeof IngestionDay.Type, source: IngestionSource) => Effect.Effect<void>;
+  readonly clear: (
+    day: typeof IngestionDay.Type,
+    source: IngestionSource,
+    options?: ClearProgressCheckpointOptions,
+  ) => Effect.Effect<void>;
+  readonly writePart?: (
+    key: string,
+    vehicles: readonly CensusVehicle[],
+  ) => Effect.Effect<void, unknown>;
+  readonly readPart?: (key: string) => Effect.Effect<readonly CensusVehicle[] | null>;
+  readonly deleteParts?: (keys: readonly string[]) => Effect.Effect<void>;
 }
 
 const MAX_VEHICLES_PER_PART = 1000;
@@ -63,6 +85,13 @@ const MAX_CHUNKS_PER_RUN = 250;
 const MAX_BATCH_CONTINUATION_SLICES = 100;
 const MID_CRAWL_HTTP_403_RE = /\b(?:HTTP\s*403|received\s+(?:HTTP\s*)?403)\b/iu;
 const MAX_CONSECUTIVE_ZERO_PROGRESS_COOLDOWNS = 4;
+
+class StreamedPartIntegrityError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StreamedPartIntegrityError";
+  }
+}
 
 function closureDigest(params: {
   readonly source: IngestionSource;
@@ -73,73 +102,86 @@ function closureDigest(params: {
   return createHash("sha256").update(JSON.stringify(params)).digest("hex");
 }
 
-function buildCensusParts(params: {
+function buildVehicleCensusPart(ordinal: number, vehicles: readonly CensusVehicle[]): CensusPart {
+  return {
+    ordinal,
+    yards: [],
+    vehicles: [...vehicles],
+    observed: vehicles.map((vehicle) => ({
+      vin: vehicle.vin,
+      locationCode: vehicle.locationCode,
+    })),
+    raw: vehicles.length,
+    processed: vehicles.length,
+    rejected: 0,
+  };
+}
+
+function buildMetadataCensusPart(params: {
+  readonly ordinal: number;
   readonly yards: readonly CensusYard[];
-  readonly vehicles: readonly CensusVehicle[];
   readonly extraObserved: readonly { readonly vin: string; readonly locationCode: string }[];
+  readonly vehicleCount: number;
   readonly raw: number;
   readonly processed: number;
   readonly rejected: number;
   readonly reportedDuplicates: number;
-}): [CensusPart, ...CensusPart[]] {
-  const parts: CensusPart[] = [];
-  const totalSlices = Math.max(1, Math.ceil(params.vehicles.length / MAX_VEHICLES_PER_PART));
-
-  const totalProcessed = Math.max(params.processed, params.vehicles.length + params.rejected);
+}): CensusPart {
+  const totalProcessed = Math.max(params.processed, params.vehicleCount + params.rejected);
   const totalRaw = Math.max(params.raw, totalProcessed);
-  const extraProcessed = totalProcessed - params.vehicles.length;
-  const extraRaw = totalRaw - totalProcessed;
+  const partProcessed = totalProcessed - params.vehicleCount;
+  const partRaw = totalRaw - params.vehicleCount;
 
-  for (let ordinal = 0; ordinal < totalSlices; ordinal += 1) {
-    const slice = params.vehicles.slice(
-      ordinal * MAX_VEHICLES_PER_PART,
-      (ordinal + 1) * MAX_VEHICLES_PER_PART,
-    );
+  const observedMap = new Map<string, { vin: string; locationCode: string }>();
 
-    const observedMap = new Map<string, { vin: string; locationCode: string }>();
-
-    for (const vehicle of slice) {
-      observedMap.set(`${vehicle.locationCode}\0${vehicle.vin}`, {
-        vin: vehicle.vin,
-        locationCode: vehicle.locationCode,
-      });
-    }
-
-    if (ordinal === 0) {
-      for (const obs of params.extraObserved) {
-        observedMap.set(`${obs.locationCode}\0${obs.vin}`, {
-          vin: obs.vin,
-          locationCode: obs.locationCode,
-        });
-      }
-    }
-
-    const partProcessed = slice.length + (ordinal === 0 ? extraProcessed : 0);
-    const partRaw = partProcessed + (ordinal === 0 ? extraRaw : 0);
-
-    const basePart: CensusPart = {
-      ordinal,
-      yards: ordinal === 0 ? [...params.yards] : [],
-      vehicles: [...slice],
-      observed: [...observedMap.values()],
-      raw: partRaw,
-      processed: partProcessed,
-      rejected: ordinal === 0 ? params.rejected : 0,
-    };
-
-    const part: CensusPart =
-      ordinal === 0 && params.reportedDuplicates > 0
-        ? { ...basePart, reportedDuplicates: params.reportedDuplicates }
-        : basePart;
-
-    parts.push(part);
+  for (const obs of params.extraObserved) {
+    observedMap.set(`${obs.locationCode}\0${obs.vin}`, {
+      vin: obs.vin,
+      locationCode: obs.locationCode,
+    });
   }
 
-  const [first, ...rest] = parts;
+  const basePart: CensusPart = {
+    ordinal: params.ordinal,
+    yards: [...params.yards],
+    vehicles: [],
+    observed: [...observedMap.values()],
+    raw: partRaw,
+    processed: partProcessed,
+    rejected: params.rejected,
+  };
 
-  if (!first) throw new Error("Expected at least one census part.");
+  return params.reportedDuplicates > 0
+    ? { ...basePart, reportedDuplicates: params.reportedDuplicates }
+    : basePart;
+}
 
-  return [first, ...rest];
+function buildVinYards(
+  vinYardIndex: ReadonlyMap<string, string>,
+  excludedVins?: ReadonlySet<string>,
+): VinYardGroup[] {
+  const byLocation = new Map<string, string[]>();
+
+  for (const [vin, locationCode] of vinYardIndex) {
+    if (excludedVins?.has(vin)) continue;
+
+    let group = byLocation.get(locationCode);
+
+    if (group === undefined) {
+      group = [];
+      byLocation.set(locationCode, group);
+    }
+
+    group.push(vin);
+  }
+
+  const groups: VinYardGroup[] = [];
+
+  for (const [locationCode, vins] of byLocation) {
+    groups.push({ locationCode, vins });
+  }
+
+  return groups;
 }
 
 export interface TerminalSourceFailure {
@@ -226,7 +268,11 @@ const adoptEarlierProgress = Effect.fnUntraced(function* (
 
     const moved = yield* store.load(day, source);
 
-    if (moved) yield* store.clear(earlierDay, source);
+    if (moved) {
+      // Preserve immutable R2 vehicle parts written under earlierDay because
+      // the adopted manifest under `day` continues to reference their keys.
+      yield* store.clear(earlierDay, source, { keepParts: true });
+    }
 
     return moved;
   }
@@ -259,6 +305,15 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   const { source, day, runId, runner, deadlineMs, progressStore } = params;
   const maxChunks = params.maxChunks ?? MAX_CHUNKS_PER_RUN;
   const resumeDays = params.resumeDays ?? 0;
+
+  const partStore =
+    progressStore?.writePart !== undefined && progressStore.readPart !== undefined
+      ? {
+          writePart: progressStore.writePart,
+          readPart: progressStore.readPart,
+          deleteParts: progressStore.deleteParts,
+        }
+      : null;
 
   const maxCrawlAgeMs =
     params.maxCrawlAgeMs ?? (resumeDays === 1 ? MAX_SINGLE_DAY_RESUME_CRAWL_AGE_MS : undefined);
@@ -306,6 +361,30 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
   const executeAttempt = Effect.gen(function* () {
     let collector = createRunDiagnosticCollector();
+
+    const yardsByCode = new Map<string, CensusYard>();
+    const vinYardIndex = new Map<string, string>();
+    const yardCodeIntern = new Map<string, string>();
+    const observedByKey = new Map<string, { vin: string; locationCode: string }>();
+    const streamedParts: StreamedVehiclePartRef[] = [];
+    const inMemoryParts: CensusVehicle[][] = [];
+    const activeBatch: CensusVehicle[] = [];
+    const obsoletePartKeys = new Set<string>();
+
+    const collectTrackedPartKeys = (): string[] => [
+      ...streamedParts.map((part) => part.key),
+      ...obsoletePartKeys,
+    ];
+
+    const internYardCode = (code: string): string => {
+      const existing = yardCodeIntern.get(code);
+
+      if (existing !== undefined) return existing;
+
+      yardCodeIntern.set(code, code);
+
+      return code;
+    };
 
     const persistDiagnostics = Effect.fnUntraced(function* (record: RunDiagnostics) {
       let logFields: Omit<
@@ -388,7 +467,11 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         );
       }
 
-      if (progressStore && !options?.preserveCheckpoint) yield* progressStore.clear(day, source);
+      if (progressStore && !options?.preserveCheckpoint) {
+        yield* progressStore.clear(day, source, {
+          extraPartKeys: collectTrackedPartKeys(),
+        });
+      }
 
       const completedAt = options?.holdOpen ? null : now;
       const validationRejected = status === "rejected";
@@ -426,20 +509,34 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     });
 
     const saveTerminalCursor = (
-      publishedRunId: string,
+      terminalRunId: string,
       publishedAt: number,
-      cursor: TerminalCursorRecord["terminalCursor"],
+      terminalCursor: TerminalCursorRecord["terminalCursor"],
     ) =>
-      params.onTerminalCursor && cursor !== undefined
+      params.onTerminalCursor && terminalCursor !== undefined
         ? params.onTerminalCursor({
             version: 1,
             source,
             day,
-            runId: publishedRunId,
+            runId: terminalRunId,
             publishedAt,
-            terminalCursor: cursor,
+            terminalCursor,
           })
         : Effect.void;
+
+    const saveCheckpointAndPruneObsolete = Effect.fnUntraced(function* (
+      checkpoint: ProgressCheckpoint,
+    ) {
+      if (!progressStore) return;
+
+      yield* progressStore.save(checkpoint);
+
+      if (obsoletePartKeys.size > 0 && partStore?.deleteParts) {
+        const stale = [...obsoletePartKeys];
+        obsoletePartKeys.clear();
+        yield* partStore.deleteParts(stale);
+      }
+    });
 
     // A database failure says nothing about the crawl, so its checkpoint stays.
     // The first passes retry the publish quickly; after them each failure waits
@@ -461,7 +558,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
       if (!progressStore) return yield* stop("held", String(failure));
 
-      yield* progressStore.save({ ...checkpoint, consecutiveCooldowns: failures });
+      yield* saveCheckpointAndPruneObsolete({ ...checkpoint, consecutiveCooldowns: failures });
 
       return yield* stop(
         "held",
@@ -472,9 +569,37 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       );
     });
 
-    const yardsByCode = new Map<string, CensusYard>();
-    const vehiclesByVin = new Map<string, CensusVehicle>();
-    const observedByKey = new Map<string, { vin: string; locationCode: string }>();
+    const flushActiveBatch = Effect.fnUntraced(function* () {
+      if (activeBatch.length === 0) return;
+
+      const batch = activeBatch.splice(0, MAX_VEHICLES_PER_PART);
+
+      if (partStore) {
+        const ordinal = streamedParts.length;
+        const part = buildVehicleCensusPart(ordinal, batch);
+        const sha256 = censusPartDigest(part);
+        const key = progressStreamedPartKey({ day, source, runId, ordinal, sha256 });
+
+        const written = yield* partStore.writePart(key, batch).pipe(Effect.result);
+
+        if (Result.isFailure(written)) {
+          activeBatch.unshift(...batch);
+
+          return yield* Effect.fail(written.failure);
+        }
+
+        streamedParts.push({
+          key,
+          ordinal,
+          vehicleCount: batch.length,
+          sha256,
+        });
+
+        return;
+      }
+
+      inMemoryParts.push(batch);
+    });
 
     let raw = 0;
     let pagesProcessed = 0;
@@ -533,22 +658,23 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       }
     }
 
-    if (
-      resumed &&
+    const isDeferredPublishCheckpoint =
+      resumed !== null &&
       resumed.source === source &&
       resumed.day === day &&
-      resumed.pendingPublish &&
+      resumed.pendingPublish !== undefined &&
       resumed.pendingPublish.source === source &&
       resumed.pendingPublish.day === day &&
-      // A finished crawl whose inline publish failed keeps its yards and goes on below.
-      resumed.yards.length === 0
-    ) {
+      (resumed.version === 2 ? resumed.staged === true : resumed.yards.length === 0);
+
+    let reopenFromDeferred = false;
+
+    if (isDeferredPublishCheckpoint && resumed && resumed.pendingPublish) {
       const pending = resumed;
       const pendingPublish = resumed.pendingPublish;
       const terminalCursor = resumed.cursor;
       const pendingOrigin = checkpointCrawlStartedAt(pending);
       collector = createRunDiagnosticCollector(resumed.diagnostics);
-      resumed = null;
 
       if (publishedRunId !== pendingPublish.runId && pendingOrigin !== undefined) {
         const publishCheckMs = yield* Clock.currentTimeMillis;
@@ -570,58 +696,137 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         }
       }
 
-      const deferred = yield* Effect.gen(function* () {
-        const receipt = yield* publishSourceCensus(pendingPublish);
-        const completedAt = yield* Clock.currentTimeMillis;
-        yield* recordAttemptPublished({ source, day, runId, completedAt });
+      // If another source changed priorAccepted while this deferred v2 publish waited,
+      // re-open a new CensusPlan and re-stage from the preserved immutable R2 parts.
+      if (
+        pending.version === 2 &&
+        pending.yards.length > 0 &&
+        publishedRunId !== pendingPublish.runId
+      ) {
+        const priorCheck = yield* Effect.gen(function* () {
+          const opened = yield* readSourceCensusPlan(pendingPublish);
 
-        return { receipt, completedAt };
-      }).pipe(Effect.result);
+          if (!opened) return { needsReopen: true as const };
 
-      if (Result.isFailure(deferred))
-        return isSqlError(deferred.failure)
-          ? yield* holdPublish(deferred.failure, pending)
-          : yield* stop("rejected", String(deferred.failure));
+          const currentPrior = yield* scopedSourcePrior(source, opened.yards);
 
-      const { receipt, completedAt } = deferred.success;
+          return { needsReopen: currentPrior !== opened.priorAccepted };
+        }).pipe(Effect.result);
 
-      if (collector.hasNotableFindings()) {
-        yield* persistDiagnostics(
-          collector.finalize({
-            source,
-            day,
-            runId,
-            recordedAt: completedAt,
-            outcome: "published",
-          }),
-        );
+        if (Result.isFailure(priorCheck)) {
+          if (isSqlError(priorCheck.failure))
+            return yield* holdPublish(priorCheck.failure, pending);
+
+          return yield* stop("rejected", String(priorCheck.failure));
+        }
+
+        if (priorCheck.success.needsReopen) {
+          reopenFromDeferred = true;
+        }
       }
 
-      // Checkpoints from before the cursor was kept hold null.
-      if (terminalCursor !== null)
-        yield* saveTerminalCursor(pendingPublish.runId, completedAt, terminalCursor);
+      if (!reopenFromDeferred) {
+        resumed = null;
 
-      if (progressStore) yield* progressStore.clear(day, source);
+        const deferred = yield* Effect.gen(function* () {
+          const receipt = yield* publishSourceCensus(pendingPublish);
+          const completedAt = yield* Clock.currentTimeMillis;
+          yield* recordAttemptPublished({ source, day, runId, completedAt });
 
-      if (params.onProviderStatus) yield* params.onProviderStatus("published");
+          return { receipt, completedAt };
+        }).pipe(Effect.result);
 
-      return {
-        source,
-        day,
-        runId,
-        status: "published",
-        accepted: receipt.accepted,
-        observed: receipt.observed,
-        yards: receipt.yards,
-      } satisfies SourceRunOutcome;
+        if (Result.isFailure(deferred))
+          return isSqlError(deferred.failure)
+            ? yield* holdPublish(deferred.failure, pending)
+            : yield* stop("rejected", String(deferred.failure));
+
+        const { receipt, completedAt } = deferred.success;
+
+        if (collector.hasNotableFindings()) {
+          yield* persistDiagnostics(
+            collector.finalize({
+              source,
+              day,
+              runId,
+              recordedAt: completedAt,
+              outcome: "published",
+            }),
+          );
+        }
+
+        // Checkpoints from before the cursor was kept hold null.
+        if (terminalCursor !== null)
+          yield* saveTerminalCursor(pendingPublish.runId, completedAt, terminalCursor);
+
+        if (progressStore) yield* progressStore.clear(day, source);
+
+        if (params.onProviderStatus) yield* params.onProviderStatus("published");
+
+        return {
+          source,
+          day,
+          runId,
+          status: "published",
+          accepted: receipt.accepted,
+          observed: receipt.observed,
+          yards: receipt.yards,
+        } satisfies SourceRunOutcome;
+      }
     }
 
     if (resumed && resumed.source === source && resumed.day === day) {
       for (const yard of resumed.yards) yardsByCode.set(yard.code, yard);
 
-      for (const vehicle of resumed.vehicles) vehiclesByVin.set(vehicle.vin, vehicle);
-
       for (const obs of resumed.observed) observedByKey.set(`${obs.locationCode}\0${obs.vin}`, obs);
+
+      if (resumed.version === 2) {
+        for (const group of resumed.vinYards) {
+          const locationCode = internYardCode(group.locationCode);
+
+          for (const vin of group.vins) vinYardIndex.set(vin, locationCode);
+        }
+
+        for (const part of resumed.streamedParts) streamedParts.push(part);
+
+        for (const vehicle of resumed.vehicles) {
+          if (vinYardIndex.has(vehicle.vin)) continue;
+
+          vinYardIndex.set(vehicle.vin, internYardCode(vehicle.locationCode));
+          activeBatch.push(vehicle);
+
+          if (activeBatch.length >= MAX_VEHICLES_PER_PART) {
+            const flushed = yield* flushActiveBatch().pipe(Effect.result);
+
+            if (Result.isFailure(flushed)) {
+              return yield* stop(
+                "held",
+                `Failed to write streamed census part to R2 while resuming checkpoint: ${String(flushed.failure)}`,
+                { preserveCheckpoint: true },
+              );
+            }
+          }
+        }
+      } else {
+        for (const vehicle of resumed.vehicles) {
+          if (vinYardIndex.has(vehicle.vin)) continue;
+
+          vinYardIndex.set(vehicle.vin, internYardCode(vehicle.locationCode));
+          activeBatch.push(vehicle);
+
+          if (activeBatch.length >= MAX_VEHICLES_PER_PART) {
+            const flushed = yield* flushActiveBatch().pipe(Effect.result);
+
+            if (Result.isFailure(flushed)) {
+              return yield* stop(
+                "held",
+                `Failed to write streamed census part to R2 while upgrading legacy checkpoint: ${String(flushed.failure)}`,
+                { preserveCheckpoint: true },
+              );
+            }
+          }
+        }
+      }
 
       raw = resumed.raw;
       pagesProcessed = resumed.pagesProcessed;
@@ -636,12 +841,21 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
       if (resumed.pendingPublish) {
         completed = true;
-        // An unplaced VIN means the crawl was held before its census was sealed.
-        resumedPublish = resumed.observed.some((o) => o.locationCode === UNPLACED_LOCATION)
-          ? null
-          : resumed.pendingPublish;
         publishFailures = consecutiveCooldowns;
         cursor = resumed.cursor ?? undefined;
+
+        if (resumed.version === 1 && partStore !== null) {
+          // Upgrading a pre-deploy v1 held crawl into streamed v2: a committed
+          // inline publish whose reply was lost keeps its identity, while an
+          // uncommitted v1 crawl re-opens cleanly under the streamed v2 layout.
+          resumedPublish =
+            publishedRunId === resumed.pendingPublish.runId ? resumed.pendingPublish : null;
+        } else {
+          // An unplaced VIN means the crawl was held before its census was sealed.
+          resumedPublish = resumed.observed.some((o) => o.locationCode === UNPLACED_LOCATION)
+            ? null
+            : resumed.pendingPublish;
+        }
       }
     }
 
@@ -653,16 +867,123 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         ? yield* params.loadPreviousCursor()
         : undefined;
 
+    const resetCrawlState = Effect.fnUntraced(function* () {
+      for (const part of streamedParts) obsoletePartKeys.add(part.key);
+
+      streamedParts.length = 0;
+      inMemoryParts.length = 0;
+      activeBatch.length = 0;
+      yardsByCode.clear();
+      vinYardIndex.clear();
+      yardCodeIntern.clear();
+      observedByKey.clear();
+      pagesProcessed = 0;
+      raw = 0;
+      processed = 0;
+      rejected = 0;
+      reportedDuplicates = 0;
+      resumedPublish = null;
+      publishFailures = 0;
+      crawlStartedAt = yield* Clock.currentTimeMillis;
+      collector.reset();
+    });
+
+    const absorbChunk = Effect.fnUntraced(function* (chunk: ChunkResponse) {
+      if (chunk.restart) yield* resetCrawlState();
+
+      collector.recordChunk(chunk);
+
+      for (const yard of chunk.yards) yardsByCode.set(yard.code, yard);
+
+      for (const vehicle of chunk.vehicles) {
+        if (vinYardIndex.has(vehicle.vin)) continue;
+
+        vinYardIndex.set(vehicle.vin, internYardCode(vehicle.locationCode));
+        activeBatch.push(vehicle);
+
+        if (activeBatch.length >= MAX_VEHICLES_PER_PART) {
+          yield* flushActiveBatch();
+        }
+      }
+
+      for (const obs of chunk.observedVins) {
+        if (source !== "partsgalore") {
+          const existingLocation = vinYardIndex.get(obs.vin);
+
+          if (existingLocation === obs.locationCode) continue;
+        }
+
+        observedByKey.set(`${obs.locationCode}\0${obs.vin}`, obs);
+      }
+
+      pagesProcessed += chunk.pagesProcessed;
+      raw += chunk.raw;
+      processed += chunk.processed;
+      rejected += chunk.rejected;
+      reportedDuplicates += chunk.duplicateVehicles;
+      cursor = chunk.cursor;
+      checkpointState = chunk.checkpointState;
+    });
+
     const takeCheckpoint = (): ProgressCheckpoint => {
       const yards = [...yardsByCode.values()];
       yardsByCode.clear();
-      const vehicles = [...vehiclesByVin.values()];
-      vehiclesByVin.clear();
       const observed = [...observedByKey.values()];
       observedByKey.clear();
+      const checkpointDiagnostics = collector.toCheckpoint();
 
-      const baseCheckpoint = {
-        version: 1 as const,
+      if (partStore) {
+        const pendingVehicles = [...activeBatch];
+        const activeVins = new Set(pendingVehicles.map((vehicle) => vehicle.vin));
+        const vinYards = buildVinYards(vinYardIndex, activeVins);
+        activeBatch.length = 0;
+        vinYardIndex.clear();
+        yardCodeIntern.clear();
+
+        const baseCheckpoint: ProgressCheckpointV2 = {
+          version: 2,
+          source,
+          day,
+          crawlStartedAt,
+          cursor,
+          pagesProcessed,
+          raw,
+          processed,
+          rejected,
+          reportedDuplicates,
+          yards,
+          vehicles: pendingVehicles,
+          observed,
+          streamedParts: [...streamedParts],
+          vinYards,
+        };
+
+        const withState =
+          checkpointState !== undefined ? { ...baseCheckpoint, checkpointState } : baseCheckpoint;
+
+        const withCooldowns =
+          consecutiveCooldowns > 0 ? { ...withState, consecutiveCooldowns } : withState;
+
+        return checkpointDiagnostics !== undefined
+          ? { ...withCooldowns, diagnostics: checkpointDiagnostics }
+          : withCooldowns;
+      }
+
+      const vehicles: CensusVehicle[] = [];
+
+      for (const part of inMemoryParts) {
+        for (const vehicle of part) vehicles.push(vehicle);
+      }
+
+      for (const vehicle of activeBatch) vehicles.push(vehicle);
+
+      inMemoryParts.length = 0;
+      activeBatch.length = 0;
+      vinYardIndex.clear();
+      yardCodeIntern.clear();
+
+      const baseCheckpoint: ProgressCheckpointV1 = {
+        version: 1,
         source,
         day,
         crawlStartedAt,
@@ -683,8 +1004,6 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       const withCooldowns =
         consecutiveCooldowns > 0 ? { ...withState, consecutiveCooldowns } : withState;
 
-      const checkpointDiagnostics = collector.toCheckpoint();
-
       return checkpointDiagnostics !== undefined
         ? { ...withCooldowns, diagnostics: checkpointDiagnostics }
         : withCooldowns;
@@ -698,7 +1017,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
         if (new Date(now).toISOString().slice(0, 10) !== day) {
           if (resumeDays > 0 && progressStore && cursor !== undefined) {
-            yield* progressStore.save(takeCheckpoint());
+            yield* saveCheckpointAndPruneObsolete(takeCheckpoint());
 
             return yield* stop("held", CHECKPOINT_RESUME_ERROR, { preserveCheckpoint: true });
           }
@@ -708,7 +1027,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
         if (deadlineMs !== undefined && now >= deadlineMs) {
           if (progressStore && cursor !== undefined) {
-            yield* progressStore.save(takeCheckpoint());
+            yield* saveCheckpointAndPruneObsolete(takeCheckpoint());
 
             return yield* stop("held", CHECKPOINT_RESUME_ERROR, {
               preserveCheckpoint: true,
@@ -748,7 +1067,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             runId,
             error: chunkResult.failure.message,
           });
-          yield* progressStore.save(takeCheckpoint());
+          yield* saveCheckpointAndPruneObsolete(takeCheckpoint());
 
           return yield* stop("held", CHECKPOINT_RESUME_ERROR, {
             preserveCheckpoint: true,
@@ -830,7 +1149,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
               error: chunkResult.failure.message,
             },
           );
-          yield* progressStore.save(takeCheckpoint());
+          yield* saveCheckpointAndPruneObsolete(takeCheckpoint());
 
           return yield* stop("held", chunkResult.failure.message, {
             preserveCheckpoint: true,
@@ -872,46 +1191,17 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             consecutiveCooldowns = 0;
           }
 
-          if (chunk.restart) {
-            yardsByCode.clear();
-            vehiclesByVin.clear();
-            observedByKey.clear();
-            pagesProcessed = 0;
-            raw = 0;
-            processed = 0;
-            rejected = 0;
-            reportedDuplicates = 0;
-            crawlStartedAt = yield* Clock.currentTimeMillis;
-            collector.reset();
+          const absorbed = yield* absorbChunk(chunk).pipe(Effect.result);
+
+          if (Result.isFailure(absorbed)) {
+            return yield* stop(
+              "held",
+              `Failed to write streamed census part to R2: ${String(absorbed.failure)}`,
+              { preserveCheckpoint: true },
+            );
           }
 
-          collector.recordChunk(chunk);
-
-          for (const yard of chunk.yards) yardsByCode.set(yard.code, yard);
-
-          for (const vehicle of chunk.vehicles) {
-            if (!vehiclesByVin.has(vehicle.vin)) vehiclesByVin.set(vehicle.vin, vehicle);
-          }
-
-          for (const obs of chunk.observedVins) {
-            if (source !== "partsgalore") {
-              const existing = vehiclesByVin.get(obs.vin);
-
-              if (existing && existing.locationCode === obs.locationCode) continue;
-            }
-
-            observedByKey.set(`${obs.locationCode}\0${obs.vin}`, obs);
-          }
-
-          pagesProcessed += chunk.pagesProcessed;
-          raw += chunk.raw;
-          processed += chunk.processed;
-          rejected += chunk.rejected;
-          reportedDuplicates += chunk.duplicateVehicles;
-          cursor = chunk.cursor;
-          checkpointState = chunk.checkpointState;
-
-          yield* progressStore.save(takeCheckpoint());
+          yield* saveCheckpointAndPruneObsolete(takeCheckpoint());
 
           const cooldownError = formatCheckpointCooldownError(
             chunk.retryAfterMs,
@@ -956,44 +1246,15 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         );
       }
 
-      if (chunk.restart) {
-        yardsByCode.clear();
-        vehiclesByVin.clear();
-        observedByKey.clear();
-        pagesProcessed = 0;
-        raw = 0;
-        processed = 0;
-        rejected = 0;
-        reportedDuplicates = 0;
-        crawlStartedAt = yield* Clock.currentTimeMillis;
-        collector.reset();
+      const absorbed = yield* absorbChunk(chunk).pipe(Effect.result);
+
+      if (Result.isFailure(absorbed)) {
+        return yield* stop(
+          "held",
+          `Failed to write streamed census part to R2: ${String(absorbed.failure)}`,
+          { preserveCheckpoint: true },
+        );
       }
-
-      collector.recordChunk(chunk);
-
-      for (const yard of chunk.yards) yardsByCode.set(yard.code, yard);
-
-      for (const vehicle of chunk.vehicles) {
-        if (!vehiclesByVin.has(vehicle.vin)) vehiclesByVin.set(vehicle.vin, vehicle);
-      }
-
-      for (const obs of chunk.observedVins) {
-        if (source !== "partsgalore") {
-          const existing = vehiclesByVin.get(obs.vin);
-
-          if (existing && existing.locationCode === obs.locationCode) continue;
-        }
-
-        observedByKey.set(`${obs.locationCode}\0${obs.vin}`, obs);
-      }
-
-      pagesProcessed += chunk.pagesProcessed;
-      raw += chunk.raw;
-      processed += chunk.processed;
-      rejected += chunk.rejected;
-      reportedDuplicates += chunk.duplicateVehicles;
-      cursor = chunk.cursor;
-      checkpointState = chunk.checkpointState;
 
       if (cursor !== undefined) initialPreviousCursor = undefined;
 
@@ -1054,13 +1315,20 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       }
     }
 
+    while (activeBatch.length > 0) {
+      const flushed = yield* flushActiveBatch().pipe(Effect.result);
+
+      if (Result.isFailure(flushed)) {
+        return yield* stop(
+          "held",
+          `Failed to flush final streamed census part to R2: ${String(flushed.failure)}`,
+          { preserveCheckpoint: true },
+        );
+      }
+    }
+
     const yards = [...yardsByCode.values()].sort((a, b) => a.code.localeCompare(b.code));
     yardsByCode.clear();
-    // A checkpoint keeps crawl order: its parts share keys with the last one saved
-    // mid-crawl, so a save that stops halfway must leave parts that still agree.
-    const crawledVehicles = [...vehiclesByVin.values()];
-    const vehicles = crawledVehicles.toSorted((a, b) => a.vin.localeCompare(b.vin));
-    vehiclesByVin.clear();
     const acceptedCodes = new Set(yards.map((y) => y.code));
 
     const [firstYard] = yards;
@@ -1071,9 +1339,165 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     const observations = [...observedByKey.values()];
     observedByKey.clear();
 
+    const totalVehicles = partStore
+      ? streamedParts.reduce((sum, part) => sum + part.vehicleCount, 0)
+      : inMemoryParts.reduce((sum, part) => sum + part.length, 0);
+
+    const loadAllVehiclesForHandoff = Effect.fnUntraced(function* () {
+      const all: CensusVehicle[] = [];
+
+      if (partStore) {
+        for (const partRef of streamedParts) {
+          const batch = yield* partStore.readPart(partRef.key);
+
+          if (batch === null) return null;
+
+          for (const vehicle of batch) all.push(vehicle);
+        }
+      } else {
+        for (const batch of inMemoryParts) {
+          for (const vehicle of batch) all.push(vehicle);
+        }
+      }
+
+      return all.sort((a, b) => a.vin.localeCompare(b.vin));
+    });
+
+    // If a previously held inline publish already committed in Postgres (lost reply),
+    // fetch its idempotent receipt and complete post-publish steps without re-staging.
+    if (resumedPublish !== null && publishedRunId === resumedPublish.runId) {
+      const committedIdentity = resumedPublish;
+
+      const settled = yield* Effect.gen(function* () {
+        const receipt = yield* publishSourceCensus(committedIdentity);
+        const completedAt = yield* Clock.currentTimeMillis;
+        yield* recordAttemptPublished({ source, day, runId, completedAt });
+
+        return { receipt, completedAt };
+      }).pipe(Effect.result);
+
+      if (Result.isFailure(settled)) {
+        if (!isSqlError(settled.failure)) return yield* stop("rejected", String(settled.failure));
+
+        const holdCheckpoint: ProgressCheckpoint = partStore
+          ? {
+              version: 2,
+              source,
+              day,
+              crawlStartedAt,
+              cursor: cursor ?? null,
+              pendingPublish: committedIdentity,
+              pagesProcessed,
+              raw,
+              processed,
+              rejected,
+              reportedDuplicates,
+              yards,
+              vehicles: [],
+              observed: observations,
+              streamedParts: [...streamedParts],
+              vinYards: [],
+              consecutiveCooldowns: publishFailures,
+            }
+          : {
+              version: 1,
+              source,
+              day,
+              crawlStartedAt,
+              cursor: cursor ?? null,
+              pendingPublish: committedIdentity,
+              pagesProcessed,
+              raw,
+              processed,
+              rejected,
+              reportedDuplicates,
+              yards,
+              vehicles: inMemoryParts.flat(),
+              observed: observations,
+              consecutiveCooldowns: publishFailures,
+            };
+
+        const checkpointDiagnostics = collector.toCheckpoint();
+
+        return yield* holdPublish(
+          settled.failure,
+          checkpointDiagnostics !== undefined
+            ? { ...holdCheckpoint, diagnostics: checkpointDiagnostics }
+            : holdCheckpoint,
+        );
+      }
+
+      const { receipt, completedAt } = settled.success;
+
+      if (collector.hasNotableFindings()) {
+        yield* persistDiagnostics(
+          collector.finalize({
+            source,
+            day,
+            runId,
+            recordedAt: completedAt,
+            outcome: "published",
+          }),
+        );
+      }
+
+      yield* saveTerminalCursor(committedIdentity.runId, completedAt, cursor);
+
+      if (params.onPublished) {
+        const handoffVehicles = yield* loadAllVehiclesForHandoff();
+
+        if (handoffVehicles !== null) {
+          const observedVins = [
+            ...new Set([
+              ...handoffVehicles.map((v) => v.vin),
+              ...observations.flatMap((o) => (acceptedCodes.has(o.locationCode) ? [o.vin] : [])),
+            ]),
+          ].sort();
+
+          yield* params.onPublished({
+            version: 1,
+            source,
+            day,
+            runId: committedIdentity.runId,
+            publishedAt: completedAt,
+            terminalCursor: cursor,
+            pagesProcessed,
+            vehiclesProcessed: Math.max(processed, handoffVehicles.length + rejected),
+            uniqueVehicles: handoffVehicles.length,
+            duplicateVehicles: reportedDuplicates,
+            rejectedVehicles: rejected,
+            errors: [],
+            vehicles: handoffVehicles,
+            yards,
+            observedVins,
+          });
+        }
+      }
+
+      if (progressStore) {
+        yield* progressStore.clear(day, source, {
+          extraPartKeys: collectTrackedPartKeys(),
+        });
+      }
+
+      if (params.onProviderStatus) yield* params.onProviderStatus("published");
+
+      return {
+        source,
+        day,
+        runId,
+        status: "published",
+        accepted: receipt.accepted,
+        observed: receipt.observed,
+        yards: receipt.yards,
+      } satisfies SourceRunOutcome;
+    }
+
+    const hasUnplacedObservations = observations.some((o) => o.locationCode === UNPLACED_LOCATION);
+
     // Publishing matches presence by VIN across the source, so any accepted yard can carry an
     // unplaced VIN. A preserved yard may own it, which would refuse the whole census.
-    const known = observations.some((o) => o.locationCode === UNPLACED_LOCATION)
+    const known = hasUnplacedObservations
       ? yield* listKnownSourceYards(source).pipe(Effect.result)
       : null;
 
@@ -1082,28 +1506,36 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       Result.isSuccess(known) &&
       known.success.every((code) => acceptedCodes.has(code));
 
-    const acceptedVins = new Set(placeable ? vehicles.map((v) => v.vin) : []);
-
     // Filter extra observations to accepted yards so stageSourceCensusPart accepts them cleanly.
     const extraObserved = observations.flatMap((o) => {
       if (acceptedCodes.has(o.locationCode)) return [o];
 
-      return placeable && o.locationCode === UNPLACED_LOCATION && !acceptedVins.has(o.vin)
+      return placeable && o.locationCode === UNPLACED_LOCATION && !vinYardIndex.has(o.vin)
         ? [{ vin: o.vin, locationCode: firstYard.code }]
         : [];
     });
 
-    const parts = buildCensusParts({
+    const vehiclePartCount = partStore ? streamedParts.length : inMemoryParts.length;
+
+    const vehiclePartDigests = partStore
+      ? streamedParts.map((part) => part.sha256)
+      : inMemoryParts.map((batch, ordinal) =>
+          censusPartDigest(buildVehicleCensusPart(ordinal, batch)),
+        );
+
+    const metadataPart = buildMetadataCensusPart({
+      ordinal: vehiclePartCount,
       yards,
-      vehicles,
       extraObserved,
-      raw: Math.max(raw, processed, vehicles.length),
-      processed: Math.max(processed, vehicles.length + rejected),
+      vehicleCount: totalVehicles,
+      raw: Math.max(raw, processed, totalVehicles),
+      processed: Math.max(processed, totalVehicles + rejected),
       rejected,
       reportedDuplicates,
     });
 
-    const partDigests = parts.map(censusPartDigest);
+    const metadataDigest = censusPartDigest(metadataPart);
+    const partDigests = [...vehiclePartDigests, metadataDigest];
     const [firstDigest, ...restDigests] = partDigests;
 
     if (!firstDigest) throw new Error("Expected at least one part digest.");
@@ -1123,37 +1555,74 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         `The saved crawl of ${source} no longer matches the census sealed from it, so it was not published. The next attempt crawls the source again.`,
       );
 
-    const holdFinishedCrawl = (failure: SqlError, observed: ProgressCheckpoint["observed"]) => {
-      const finished: ProgressCheckpoint = {
+    const buildFinishedCheckpoint = (
+      checkpointIdentity: CensusIdentity,
+      observed: ProgressCheckpoint["observed"],
+      options: { readonly staged?: boolean; readonly keepVinYards?: boolean },
+    ): ProgressCheckpoint => {
+      const diagnostics = collector.toCheckpoint();
+
+      if (partStore) {
+        const base: ProgressCheckpointV2 = {
+          version: 2,
+          source,
+          day,
+          crawlStartedAt,
+          cursor: cursor ?? null,
+          pendingPublish: checkpointIdentity,
+          pagesProcessed,
+          raw,
+          processed,
+          rejected,
+          reportedDuplicates,
+          yards,
+          vehicles: [],
+          observed,
+          streamedParts: [...streamedParts],
+          vinYards: options.keepVinYards ? buildVinYards(vinYardIndex) : [],
+          consecutiveCooldowns: publishFailures,
+        };
+
+        const withStaged = options.staged ? { ...base, staged: true } : base;
+
+        return diagnostics !== undefined ? { ...withStaged, diagnostics } : withStaged;
+      }
+
+      const finished: ProgressCheckpointV1 = {
         version: 1,
         source,
         day,
         crawlStartedAt,
         cursor: cursor ?? null,
-        pendingPublish: identity,
+        pendingPublish: checkpointIdentity,
         pagesProcessed,
         raw,
         processed,
         rejected,
         reportedDuplicates,
         yards,
-        vehicles: crawledVehicles,
+        vehicles: inMemoryParts.flat(),
         observed,
         consecutiveCooldowns: publishFailures,
       };
 
-      const diagnostics = collector.toCheckpoint();
-
-      return holdPublish(
-        failure,
-        diagnostics !== undefined ? { ...finished, diagnostics } : finished,
-      );
+      return diagnostics !== undefined ? { ...finished, diagnostics } : finished;
     };
+
+    const holdFinishedCrawl = (
+      failure: SqlError,
+      observed: ProgressCheckpoint["observed"],
+      keepVinYards = false,
+    ) => holdPublish(failure, buildFinishedCheckpoint(identity, observed, { keepVinYards }));
 
     // Sealing now would drop the unplaced VINs and mark their cars missing, so the
     // next pass places them.
     if (known !== null && Result.isFailure(known) && isSqlError(known.failure))
-      return yield* holdFinishedCrawl(known.failure, observations);
+      return yield* holdFinishedCrawl(known.failure, observations, true);
+
+    // Unplaced VINs are settled; release the VIN -> yard index before staging.
+    vinYardIndex.clear();
+    yardCodeIntern.clear();
 
     const openCensus = Effect.gen(function* () {
       const knownYards = yield* listKnownSourceYards(source);
@@ -1167,21 +1636,21 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         disposition: acceptedCodes.has(code) ? ("accepted" as const) : ("preserved" as const),
       }));
 
-      const [firstYard, ...restYards] = yardDispositions;
+      const [firstYardDisp, ...restYards] = yardDispositions;
 
-      if (!firstYard) throw new Error("Expected at least one yard disposition.");
+      if (!firstYardDisp) throw new Error("Expected at least one yard disposition.");
 
-      const planYards: CensusPlan["yards"] = [firstYard, ...restYards];
+      const planYards: CensusPlan["yards"] = [firstYardDisp, ...restYards];
       collector.recordPlanYards(planYards);
       const priorAccepted = yield* scopedSourcePrior(source, planYards);
-      const totalProcessed = Math.max(processed, vehicles.length + rejected);
+      const totalProcessed = Math.max(processed, totalVehicles + rejected);
       const totalRaw = Math.max(raw, totalProcessed);
 
       const baseExpected: CensusPlan["expected"] = {
         raw: totalRaw,
         processed: totalProcessed,
         rejected,
-        unique: vehicles.length,
+        unique: totalVehicles,
       };
 
       const expected: CensusPlan["expected"] =
@@ -1207,6 +1676,14 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       yield* openSourceCensus(plan);
     });
 
+    // Persist the sealed manifest before staging so an abrupt crash mid-staging
+    // resumes idempotently without re-crawling any chunks.
+    if (partStore && progressStore && streamedParts.length > 0 && !resumedPublish) {
+      yield* saveCheckpointAndPruneObsolete(
+        buildFinishedCheckpoint(identity, extraObserved, { staged: false }),
+      );
+    }
+
     const publishEffect = Effect.gen(function* () {
       // A retried publish keeps the plan its first pass opened: a census run has one plan.
       let opened = resumedPublish ? yield* readSourceCensusPlan(identity) : null;
@@ -1220,15 +1697,61 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       ) {
         identity = identityFor(runId);
         opened = null;
+
+        if (partStore && progressStore && streamedParts.length > 0) {
+          yield* saveCheckpointAndPruneObsolete(
+            buildFinishedCheckpoint(identity, extraObserved, { staged: false }),
+          );
+        }
       }
 
       if (opened) collector.recordPlanYards(opened.yards);
       else yield* openCensus;
 
-      for (const part of parts) yield* stageSourceCensusPart(identity, part);
+      const stagedOrdinals =
+        opened !== null ? yield* listStagedPartOrdinals(identity) : new Set<number>();
 
-      // Drop staged part copies before publishing and snapshotting to keep Worker heap low.
-      parts.length = 0;
+      if (partStore) {
+        for (const partRef of streamedParts) {
+          if (stagedOrdinals.has(partRef.ordinal)) continue;
+
+          const partVehicles = yield* partStore.readPart(partRef.key);
+
+          if (partVehicles === null || partVehicles.length !== partRef.vehicleCount) {
+            return yield* Effect.fail(
+              new StreamedPartIntegrityError(
+                `The saved streamed part ${partRef.ordinal} (${partRef.key}) for ${source} is missing or incomplete, so it was not published. The next attempt crawls the source again.`,
+              ),
+            );
+          }
+
+          const part = buildVehicleCensusPart(partRef.ordinal, partVehicles);
+
+          if (censusPartDigest(part) !== partRef.sha256) {
+            return yield* Effect.fail(
+              new StreamedPartIntegrityError(
+                `The saved streamed part ${partRef.ordinal} (${partRef.key}) for ${source} failed digest verification, so it was not published. The next attempt crawls the source again.`,
+              ),
+            );
+          }
+
+          yield* stageSourceCensusPart(identity, part);
+        }
+      } else {
+        for (let ordinal = 0; ordinal < inMemoryParts.length; ordinal += 1) {
+          if (stagedOrdinals.has(ordinal)) continue;
+
+          const batch = inMemoryParts[ordinal];
+
+          if (!batch) continue;
+
+          yield* stageSourceCensusPart(identity, buildVehicleCensusPart(ordinal, batch));
+        }
+      }
+
+      if (!stagedOrdinals.has(metadataPart.ordinal)) {
+        yield* stageSourceCensusPart(identity, metadataPart);
+      }
 
       const beforePublishMs = yield* Clock.currentTimeMillis;
 
@@ -1237,35 +1760,44 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       // compete for the same 128 MiB isolate heap or CPU slice.
       const shouldDeferPublish =
         progressStore !== undefined &&
-        (vehicles.length >= 20_000 || (deadlineMs !== undefined && beforePublishMs >= deadlineMs));
+        (totalVehicles >= 20_000 || (deadlineMs !== undefined && beforePublishMs >= deadlineMs));
 
       if (shouldDeferPublish) {
-        const checkpointDiagnostics = collector.toCheckpoint();
+        if (partStore) {
+          // Keep streamedParts and summary metadata in the deferred v2 manifest so
+          // all R2 parts stay referenced until publishSourceCensus commits, and can
+          // re-stage under a new CensusPlan if priorAccepted changes before commit.
+          yield* saveCheckpointAndPruneObsolete(
+            buildFinishedCheckpoint(identity, extraObserved, { staged: true }),
+          );
+        } else {
+          const checkpointDiagnostics = collector.toCheckpoint();
 
-        const deferredBase: ProgressCheckpoint = {
-          version: 1 as const,
-          source,
-          day,
-          crawlStartedAt,
-          // The next crawl continues from here once this census is published.
-          cursor: cursor ?? null,
-          pendingPublish: identity,
-          pagesProcessed: 0,
-          raw: 0,
-          processed: 0,
-          rejected: 0,
-          reportedDuplicates: 0,
-          yards: [],
-          vehicles: [],
-          observed: [],
-        };
+          const deferredBase: ProgressCheckpointV1 = {
+            version: 1,
+            source,
+            day,
+            crawlStartedAt,
+            // The next crawl continues from here once this census is published.
+            cursor: cursor ?? null,
+            pendingPublish: identity,
+            pagesProcessed: 0,
+            raw: 0,
+            processed: 0,
+            rejected: 0,
+            reportedDuplicates: 0,
+            yards: [],
+            vehicles: [],
+            observed: [],
+          };
 
-        const deferredCheckpoint =
-          checkpointDiagnostics !== undefined
-            ? { ...deferredBase, diagnostics: checkpointDiagnostics }
-            : deferredBase;
+          const deferredCheckpoint =
+            checkpointDiagnostics !== undefined
+              ? { ...deferredBase, diagnostics: checkpointDiagnostics }
+              : deferredBase;
 
-        yield* progressStore.save(deferredCheckpoint);
+          yield* saveCheckpointAndPruneObsolete(deferredCheckpoint);
+        }
 
         return { deferred: true as const };
       }
@@ -1280,6 +1812,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     const published = yield* publishEffect.pipe(Effect.result);
 
     if (Result.isFailure(published)) {
+      if (published.failure instanceof StreamedPartIntegrityError) {
+        return yield* stop("held", published.failure.message);
+      }
+
       if (!isSqlError(published.failure)) return yield* stop("rejected", String(published.failure));
 
       return yield* holdFinishedCrawl(published.failure, extraObserved);
@@ -1304,29 +1840,37 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     yield* saveTerminalCursor(identity.runId, completedAt, cursor);
 
-    if (progressStore) yield* progressStore.clear(day, source);
-
     if (params.onPublished) {
-      const observedVins = [
-        ...new Set([...vehicles.map((v) => v.vin), ...extraObserved.map((o) => o.vin)]),
-      ].sort();
+      const handoffVehicles = yield* loadAllVehiclesForHandoff();
 
-      yield* params.onPublished({
-        version: 1,
-        source,
-        day,
-        runId: identity.runId,
-        publishedAt: completedAt,
-        terminalCursor: cursor,
-        pagesProcessed,
-        vehiclesProcessed: Math.max(processed, vehicles.length + rejected),
-        uniqueVehicles: vehicles.length,
-        duplicateVehicles: reportedDuplicates,
-        rejectedVehicles: rejected,
-        errors: [],
-        vehicles,
-        yards,
-        observedVins,
+      if (handoffVehicles !== null) {
+        const observedVins = [
+          ...new Set([...handoffVehicles.map((v) => v.vin), ...extraObserved.map((o) => o.vin)]),
+        ].sort();
+
+        yield* params.onPublished({
+          version: 1,
+          source,
+          day,
+          runId: identity.runId,
+          publishedAt: completedAt,
+          terminalCursor: cursor,
+          pagesProcessed,
+          vehiclesProcessed: Math.max(processed, handoffVehicles.length + rejected),
+          uniqueVehicles: handoffVehicles.length,
+          duplicateVehicles: reportedDuplicates,
+          rejectedVehicles: rejected,
+          errors: [],
+          vehicles: handoffVehicles,
+          yards,
+          observedVins,
+        });
+      }
+    }
+
+    if (progressStore) {
+      yield* progressStore.clear(day, source, {
+        extraPartKeys: collectTrackedPartKeys(),
       });
     }
 
