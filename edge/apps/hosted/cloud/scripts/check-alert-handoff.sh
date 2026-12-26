@@ -27,8 +27,9 @@ UPDATE alerts.search_notification_delivery SET delivered_at='2026-11-30T02:01:04
 DELETE FROM auth."user" WHERE id='test';
 DO $$ BEGIN
   IF alerts.current_publication_sequence() <> 18 OR (SELECT count(*) FROM alerts.search_publication) <> 1
-  OR (SELECT count(*) FROM alerts.transfer_event WHERE relation='search_notification_delivery') <> 3
-  THEN RAISE EXCEPTION 'Publication retry or delivery journal failed'; END IF;
+  OR (SELECT count(*) FROM alerts.search_notification_delivery) <> 0
+  OR to_regclass('alerts.transfer_event') IS NOT NULL
+  THEN RAISE EXCEPTION 'Publication retry or delivery cleanup failed'; END IF;
 END $$;
 SQL
 echo 'Verified the legacy floor, publication commit and rollback, retry, delivery updates and cascading deletion.'

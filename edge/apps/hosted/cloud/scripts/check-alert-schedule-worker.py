@@ -38,7 +38,6 @@ def counts():
       (SELECT count(*) FROM alerts.inbox_intent),
       (SELECT count(*) FROM alerts.inbox_state),
       (SELECT count(*) FROM alerts.inbox_receipt),
-      (SELECT count(*) FROM alerts.transfer_event),
       (SELECT count(*) FROM alerts.search_notification_intent),
       (SELECT count(*) FROM alerts.search_notification_delivery))""")
 
@@ -84,13 +83,13 @@ def fire(events, enabled=True, inbox_key=key):
 subprocess.run(["bun", "run", "seed:alert-schedule"], check=True)
 for settings in ({"enabled": False}, {"inbox_key": None}, {"inbox_key": oracle}):
     fire([match, deliver], **settings)
-    assert counts() == [0, 0, 0, 0, 0, 0, 0], "A disabled schedule changed Postgres."
+    assert counts() == [0, 0, 0, 0, 0, 0], "A disabled schedule changed Postgres."
 
 fire([deliver])
-assert counts() == [0, 0, 0, 0, 0, 0, 0], "An empty queue changed Postgres."
+assert counts() == [0, 0, 0, 0, 0, 0], "An empty queue changed Postgres."
 
 fire([match, match])
-assert counts() == [1, 4, 0, 0, 0, 0, 0], "Matching must create each expected channel intent once."
+assert counts() == [1, 4, 0, 0, 0, 0], "Matching must create each expected channel intent once."
 assert query("""SELECT json_agg(json_build_array(status,publication_sequence,deferred_searches))
     FROM alerts.inbox_check""") == [["complete", 41, 0]]
 assert query("""SELECT json_agg(json_build_array(saved_search_id,channel) ORDER BY saved_search_id,channel)
@@ -104,7 +103,7 @@ assert query("""SELECT json_agg(DISTINCT previews.vehicle->>'vin' ORDER BY previ
     """) == ["1TEST0000000000001", "1TEST0000000000002"]
 
 fire([deliver, later])
-assert counts() == [1, 4, 4, 2, 0, 0, 0], "Only the two paid channel messages belong in the inbox."
+assert counts() == [1, 4, 4, 2, 0, 0], "Only the two paid channel messages belong in the inbox."
 assert query("""SELECT json_agg(json_build_array(saved_search_id,channel,status,attempts,reason)
     ORDER BY saved_search_id,channel) FROM alerts.inbox_state""") == [
         ["full", "discord", "delivered", 1, None],
@@ -122,7 +121,7 @@ assert query("""SELECT json_agg(json_build_array(channel, message->>'subject',
     ]
 receipts = query("SELECT json_agg(to_jsonb(r) ORDER BY channel,delivery_key) FROM alerts.inbox_receipt r")
 fire([match, deliver, later])
-assert counts() == [1, 4, 4, 2, 0, 0, 0], "Replay created additional state or captures."
+assert counts() == [1, 4, 4, 2, 0, 0], "Replay created additional state or captures."
 assert query("SELECT json_agg(to_jsonb(r) ORDER BY channel,delivery_key) FROM alerts.inbox_receipt r") == receipts
 print(json.dumps({"indexed": 8, "matched": 2, "intents": 4, "captures": 2, "cancelled": 2,
                   "deferred": 0, "replayCaptures": 0, "customerLedgerWrites": 0}))

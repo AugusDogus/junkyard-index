@@ -86,6 +86,7 @@ import { createBountyBoard } from "./migrations/bounty-board.ts";
 import { createYardOs } from "./migrations/yard-os.ts";
 import { indexFacetCountYardVehicles } from "./migrations/search-facet-count-yard-index.ts";
 import { addPullerEmailAlerts } from "./migrations/puller-email-alerts.ts";
+import { retireTursoRollbackJournals } from "./migrations/retire-turso-rollback-journals.ts";
 
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
@@ -159,6 +160,7 @@ const migrate = PgMigrator.run({
     "68_live_model_count": createLiveModelCount,
     "69_vehicle_match": createVehicleMatch,
     "70_jacksused_census_baseline": seedJacksusedCensusBaseline,
+    "71_retire_turso_rollback_journals": retireTursoRollbackJournals,
   }),
 });
 
