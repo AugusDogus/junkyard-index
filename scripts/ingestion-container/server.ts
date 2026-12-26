@@ -155,31 +155,49 @@ export function isTerminalChunk<Source extends IngestionSource>(
 const UNPLACED_LOCATION = "*";
 
 const PACKED_CURSOR = "gzip:";
-const PACK_CURSOR_BYTES = 1024 * 1024;
-const MAX_CURSOR_BYTES = 32 * 1024 * 1024;
+export const PACK_CURSOR_BYTES = 1024 * 1024;
+const MAX_CURSOR_BYTES = 64 * 1024 * 1024;
 
 /** The Worker sends a packed cursor straight back, usually to the same process.
- * Reading 10 MiB of evidence again takes longer than fetching the next pages,
+ * Reading 10+ MiB of evidence again takes longer than fetching the next pages,
  * so an unchanged one is reused. Anything else is unpacked and validated. */
-let lastPacked: { wire: string; cursor: DurableSourceCursor } | null = null;
+let lastPacked: {
+  source: IngestionSource;
+  wire: string;
+  cursor: DurableSourceCursor;
+} | null = null;
 
-/** URG's cursor holds the evidence of every yard under way, up to about
- * 10 MiB, and the Worker keeps it in a 128 MiB isolate beside the run's
- * vehicles. The Worker only stores it and sends it back, so a large one
- * travels compressed. Terminal cursors are small and stay readable. */
+function canReusePackedCursor(
+  source: IngestionSource,
+  cursor: DurableSourceCursor,
+  wireBytes: number,
+): boolean {
+  if (source === "urgiis") return wireBytes <= URGIIS_MAX_CURSOR_BYTES;
+  if (wireBytes > MAX_CURSOR_BYTES) return false;
+  try {
+    serializeDurableSourceCursor(cursor);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Multi-megabyte cursors (URG, Calton, Hollander, etc.) sit inside the
+ * Worker's 128 MiB isolate and R2 checkpoints. The Worker only stores and
+ * forwards the cursor, so any serialized cursor over 1 MiB travels compressed
+ * while smaller cursors stay plain readable JSON. */
 export function packCursor(
   source: IngestionSource,
   cursor: DurableSourceCursor,
 ): unknown {
-  if (source !== "urgiis") return cursor;
   const wire = JSON.stringify(cursor);
-  if (wire.length <= PACK_CURSOR_BYTES) return cursor;
+  const wireBytes = Buffer.byteLength(wire);
+  if (wireBytes <= PACK_CURSOR_BYTES) return cursor;
   const packed = PACKED_CURSOR + gzipSync(wire).toString("base64");
   // Validation refuses a cursor over the limit, so reuse must not let one pass.
-  lastPacked =
-    Buffer.byteLength(wire) > URGIIS_MAX_CURSOR_BYTES
-      ? null
-      : { wire: packed, cursor };
+  lastPacked = canReusePackedCursor(source, cursor, wireBytes)
+    ? { source, wire: packed, cursor }
+    : null;
   return packed;
 }
 
@@ -189,6 +207,17 @@ export function unpackCursor(value: string): string {
         maxOutputLength: MAX_CURSOR_BYTES,
       }).toString("utf8")
     : value;
+}
+
+function unpackPreviousCursor(value: unknown): unknown {
+  if (typeof value !== "string" || !value.startsWith(PACKED_CURSOR)) {
+    return value ?? null;
+  }
+  try {
+    return JSON.parse(unpackCursor(value));
+  } catch {
+    return value;
+  }
 }
 
 export interface ChunkYardIssuePayload {
@@ -315,7 +344,9 @@ export async function handleChunkRequest(
     payload.cursor === undefined
       ? definition.initialCursor
       : typeof payload.cursor === "string"
-        ? source === "urgiis" && payload.cursor === lastPacked?.wire
+        ? lastPacked !== null &&
+          lastPacked.source === source &&
+          payload.cursor === lastPacked.wire
           ? lastPacked.cursor
           : parseDurableSourceCursor(source, unpackCursor(payload.cursor))
         : parseDurableSourceCursor(
@@ -334,7 +365,7 @@ export async function handleChunkRequest(
       undefined,
       undefined,
       undefined,
-      payload.previousCursor ?? null,
+      unpackPreviousCursor(payload.previousCursor),
       requestedAt,
     );
   } catch (cause) {
