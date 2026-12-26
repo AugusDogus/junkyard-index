@@ -560,7 +560,7 @@ describe("handoff-store", () => {
 
     // Individual part read works lazily when staging.
     const partVehicles = await Effect.runPromise(readStreamedVehiclePart(bucket, adoptedKey));
-    expect(partVehicles).toEqual([vehicle]);
+    expect(partVehicles).toEqual({ status: "found", vehicles: [vehicle] });
     expect(partGets).toBe(1);
 
     // keepParts: true (cross-midnight adoption) clears only the manifest, preserving parts.
@@ -753,5 +753,126 @@ describe("handoff-store", () => {
       // never resuming a partial checkpoint or publishing a partial census).
       expect(legacyParseProgressCheckpoint(rawText)).toBeNull();
     }
+  });
+
+  it("readStreamedVehiclePart distinguishes found, missing, corrupt, and read_error results", async () => {
+    const objects = new Map<string, string>();
+    let failNextGet: Error | null = null;
+    let failNextText: Error | null = null;
+
+    const bucket: HandoffBucket = {
+      put: (key, value) => {
+        objects.set(key, value);
+
+        return Effect.succeed(null);
+      },
+      get: (key) =>
+        Effect.suspend(() => {
+          if (failNextGet !== null) {
+            const err = failNextGet;
+            failNextGet = null;
+
+            return Effect.fail(err);
+          }
+
+          const value = objects.get(key);
+
+          if (value === undefined) return Effect.succeed(null);
+
+          return Effect.succeed({
+            text: () =>
+              Effect.suspend(() => {
+                if (failNextText !== null) {
+                  const err = failNextText;
+                  failNextText = null;
+
+                  return Effect.fail(err);
+                }
+
+                return Effect.succeed(value);
+              }),
+          });
+        }),
+    };
+
+    const vehicle: CensusVehicle = {
+      source: "pyp",
+      vin: "1HGCM82633A004352",
+      year: 2012,
+      make: "Honda",
+      model: "Civic",
+      color: "Blue",
+      stockNumber: "S1",
+      imageUrl: null,
+      availableDate: "2026-12-26",
+      locationCode: "1001",
+      locationName: "LKQ Pick Your Part",
+      locationCity: "Austin",
+      state: "Texas",
+      stateAbbr: "TX",
+      lat: 30.26,
+      lng: -97.74,
+      section: null,
+      row: "12",
+      space: null,
+      detailsUrl: null,
+      partsUrl: null,
+      pricesUrl: null,
+      engine: null,
+      trim: null,
+      transmission: null,
+    };
+
+    const key = progressStreamedPartKey({
+      day: "2026-12-26",
+      source: "pyp",
+      runId: "cf-pyp-2026-12-26-1",
+      ordinal: 0,
+      sha256: "a".repeat(64),
+    });
+
+    // Missing object -> { status: "missing" }
+    expect(await Effect.runPromise(readStreamedVehiclePart(bucket, key))).toEqual({
+      status: "missing",
+    });
+
+    // Transport error on bucket.get -> { status: "read_error", message }
+    failNextGet = new Error("R2 GET 503 Service Unavailable");
+    expect(await Effect.runPromise(readStreamedVehiclePart(bucket, key))).toMatchObject({
+      status: "read_error",
+      message: expect.stringContaining("R2 GET 503 Service Unavailable"),
+    });
+
+    // Valid part -> { status: "found", vehicles }
+    await Effect.runPromise(storeStreamedVehiclePart(bucket, key, [vehicle]));
+    expect(await Effect.runPromise(readStreamedVehiclePart(bucket, key))).toEqual({
+      status: "found",
+      vehicles: [vehicle],
+    });
+
+    // Transport error on object.text() -> { status: "read_error", message }
+    failNextText = new Error("R2 stream reset mid-read");
+    expect(await Effect.runPromise(readStreamedVehiclePart(bucket, key))).toMatchObject({
+      status: "read_error",
+      message: expect.stringContaining("R2 stream reset mid-read"),
+    });
+
+    // Empty body -> { status: "corrupt", reason }
+    objects.set(key, "");
+    expect(await Effect.runPromise(readStreamedVehiclePart(bucket, key))).toMatchObject({
+      status: "corrupt",
+    });
+
+    // Invalid JSON -> { status: "corrupt", reason }
+    objects.set(key, "{not-valid-json");
+    expect(await Effect.runPromise(readStreamedVehiclePart(bucket, key))).toMatchObject({
+      status: "corrupt",
+    });
+
+    // Invalid schema -> { status: "corrupt", reason }
+    objects.set(key, JSON.stringify([{ bogus: true }]));
+    expect(await Effect.runPromise(readStreamedVehiclePart(bucket, key))).toMatchObject({
+      status: "corrupt",
+    });
   });
 });

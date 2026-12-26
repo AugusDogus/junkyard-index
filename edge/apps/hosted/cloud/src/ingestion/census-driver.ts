@@ -32,6 +32,7 @@ import {
   type ProgressCheckpoint,
   type ProgressCheckpointV1,
   type ProgressCheckpointV2,
+  type StreamedPartReadResult,
   type StreamedVehiclePartRef,
   type TerminalCursorRecord,
   type VinYardGroup,
@@ -53,11 +54,15 @@ import {
   CONTAINER_UNAVAILABLE_COOLDOWN_MS,
   formatCheckpointCooldownError,
   formatContainerUnavailableCooldownError,
+  formatStorageUnavailableCooldownError,
   isCheckpointResumeError,
   MAX_ATTEMPTS_PER_DAY,
   MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
   MAX_CONTAINER_UNAVAILABLE_DEFERRALS,
+  MAX_STORAGE_UNAVAILABLE_DEFERRALS,
   parseContainerUnavailableDeferrals,
+  parseStorageUnavailableDeferrals,
+  STORAGE_UNAVAILABLE_COOLDOWN_MS,
 } from "./schedule.ts";
 import type { ProviderReportState } from "./better-stack-providers.ts";
 
@@ -66,7 +71,7 @@ export interface ProgressCheckpointStore {
     day: typeof IngestionDay.Type,
     source: IngestionSource,
   ) => Effect.Effect<ProgressCheckpoint | null>;
-  readonly save: (checkpoint: ProgressCheckpoint) => Effect.Effect<void>;
+  readonly save: (checkpoint: ProgressCheckpoint) => Effect.Effect<boolean>;
   readonly clear: (
     day: typeof IngestionDay.Type,
     source: IngestionSource,
@@ -76,7 +81,7 @@ export interface ProgressCheckpointStore {
     key: string,
     vehicles: readonly CensusVehicle[],
   ) => Effect.Effect<void, unknown>;
-  readonly readPart?: (key: string) => Effect.Effect<readonly CensusVehicle[] | null>;
+  readonly readPart?: (key: string) => Effect.Effect<StreamedPartReadResult>;
   readonly deleteParts?: (keys: readonly string[]) => Effect.Effect<void>;
 }
 
@@ -85,11 +90,19 @@ const MAX_CHUNKS_PER_RUN = 250;
 const MAX_BATCH_CONTINUATION_SLICES = 100;
 const MID_CRAWL_HTTP_403_RE = /\b(?:HTTP\s*403|received\s+(?:HTTP\s*)?403)\b/iu;
 const MAX_CONSECUTIVE_ZERO_PROGRESS_COOLDOWNS = 4;
+const DEFAULT_PART_IO_RETRY_DELAYS_MS: readonly number[] = [100, 250, 500];
 
 class StreamedPartIntegrityError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "StreamedPartIntegrityError";
+  }
+}
+
+class StreamedPartStorageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StreamedPartStorageError";
   }
 }
 
@@ -264,7 +277,9 @@ const adoptEarlierProgress = Effect.fnUntraced(function* (
       continue;
     }
 
-    yield* store.save({ ...earlier, day });
+    const saved = yield* store.save({ ...earlier, day });
+
+    if (!saved) return null;
 
     const moved = yield* store.load(day, source);
 
@@ -301,10 +316,17 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly onDiagnostics?: (diagnostics: RunDiagnostics) => Effect.Effect<void, unknown>;
   readonly onProviderStatus?: (state: ProviderReportState) => Effect.Effect<void>;
   readonly onTerminalFailure?: (failure: TerminalSourceFailure) => Effect.Effect<void>;
+  /** Optional retry backoff schedule (ms) and sleep override for R2 part I/O. */
+  readonly partIoBackoffMs?: readonly number[];
+  readonly sleep?: (delayMs: number) => Effect.Effect<void>;
 }) {
   const { source, day, runId, runner, deadlineMs, progressStore } = params;
   const maxChunks = params.maxChunks ?? MAX_CHUNKS_PER_RUN;
   const resumeDays = params.resumeDays ?? 0;
+  const partIoBackoffMs = params.partIoBackoffMs ?? DEFAULT_PART_IO_RETRY_DELAYS_MS;
+
+  const sleep =
+    params.sleep ?? ((delayMs: number) => (delayMs > 0 ? Effect.sleep(delayMs) : Effect.void));
 
   const partStore =
     progressStore?.writePart !== undefined && progressStore.readPart !== undefined
@@ -527,15 +549,121 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     const saveCheckpointAndPruneObsolete = Effect.fnUntraced(function* (
       checkpoint: ProgressCheckpoint,
     ) {
-      if (!progressStore) return;
+      if (!progressStore) return false;
 
-      yield* progressStore.save(checkpoint);
+      const saved = yield* progressStore.save(checkpoint);
 
-      if (obsoletePartKeys.size > 0 && partStore?.deleteParts) {
+      if (saved && obsoletePartKeys.size > 0 && partStore?.deleteParts) {
         const stale = [...obsoletePartKeys];
         obsoletePartKeys.clear();
         yield* partStore.deleteParts(stale);
       }
+
+      return saved;
+    });
+
+    const readPartWithRetry = Effect.fnUntraced(function* (key: string) {
+      if (!partStore) return { status: "missing" } satisfies StreamedPartReadResult;
+
+      for (let attemptIndex = 0; ; attemptIndex += 1) {
+        const result = yield* partStore.readPart(key);
+
+        if (result.status !== "read_error") return result;
+
+        const delayMs = partIoBackoffMs[attemptIndex];
+
+        if (delayMs === undefined) return result;
+
+        yield* Effect.logWarning("Retrying R2 streamed part read after transient error", {
+          source,
+          day,
+          runId,
+          key,
+          attempt: attemptIndex + 1,
+          maxRetries: partIoBackoffMs.length,
+          delayMs,
+          error: result.message,
+        });
+        yield* sleep(delayMs);
+      }
+    });
+
+    const writePartWithRetry = Effect.fnUntraced(function* (
+      key: string,
+      vehicles: readonly CensusVehicle[],
+    ) {
+      if (!partStore) return Result.succeed(undefined);
+
+      for (let attemptIndex = 0; ; attemptIndex += 1) {
+        const written = yield* partStore.writePart(key, vehicles).pipe(Effect.result);
+
+        if (Result.isSuccess(written)) return written;
+
+        const delayMs = partIoBackoffMs[attemptIndex];
+
+        if (delayMs === undefined) return written;
+
+        yield* Effect.logWarning("Retrying R2 streamed part write after transient error", {
+          source,
+          day,
+          runId,
+          key,
+          attempt: attemptIndex + 1,
+          maxRetries: partIoBackoffMs.length,
+          delayMs,
+          error: String(written.failure),
+        });
+        yield* sleep(delayMs);
+      }
+    });
+
+    const holdStorageUnavailable = Effect.fnUntraced(function* (
+      operation: "read" | "write",
+      detail: string,
+    ) {
+      const priorDeferrals = parseStorageUnavailableDeferrals(attempt.previousError);
+
+      if (
+        priorDeferrals < MAX_STORAGE_UNAVAILABLE_DEFERRALS &&
+        attempt.attempts < MAX_CHECKPOINT_ATTEMPTS_PER_DAY
+      ) {
+        const nextDeferral = priorDeferrals + 1;
+
+        yield* Effect.logWarning(
+          `Deferring ingestion after persistent R2 part ${operation} error`,
+          {
+            source,
+            day,
+            runId,
+            operation,
+            deferral: nextDeferral,
+            maxDeferrals: MAX_STORAGE_UNAVAILABLE_DEFERRALS,
+            error: detail,
+          },
+        );
+
+        return yield* stop(
+          "held",
+          formatStorageUnavailableCooldownError(nextDeferral, STORAGE_UNAVAILABLE_COOLDOWN_MS),
+          { preserveCheckpoint: true },
+        );
+      }
+
+      yield* Effect.logWarning(
+        `R2 part ${operation} deferral cap reached; recording held failure`,
+        {
+          source,
+          day,
+          runId,
+          operation,
+          deferrals: priorDeferrals,
+          maxDeferrals: MAX_STORAGE_UNAVAILABLE_DEFERRALS,
+          attempts: attempt.attempts,
+          error: detail,
+        },
+      );
+
+      return yield* stop("held", detail, { preserveCheckpoint: true });
     });
 
     // A database failure says nothing about the crawl, so its checkpoint stays.
@@ -580,7 +708,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         const sha256 = censusPartDigest(part);
         const key = progressStreamedPartKey({ day, source, runId, ordinal, sha256 });
 
-        const written = yield* partStore.writePart(key, batch).pipe(Effect.result);
+        const written = yield* writePartWithRetry(key, batch);
 
         if (Result.isFailure(written)) {
           activeBatch.unshift(...batch);
@@ -799,10 +927,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             const flushed = yield* flushActiveBatch().pipe(Effect.result);
 
             if (Result.isFailure(flushed)) {
-              return yield* stop(
-                "held",
+              return yield* holdStorageUnavailable(
+                "write",
                 `Failed to write streamed census part to R2 while resuming checkpoint: ${String(flushed.failure)}`,
-                { preserveCheckpoint: true },
               );
             }
           }
@@ -818,10 +945,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             const flushed = yield* flushActiveBatch().pipe(Effect.result);
 
             if (Result.isFailure(flushed)) {
-              return yield* stop(
-                "held",
+              return yield* holdStorageUnavailable(
+                "write",
                 `Failed to write streamed census part to R2 while upgrading legacy checkpoint: ${String(flushed.failure)}`,
-                { preserveCheckpoint: true },
               );
             }
           }
@@ -1194,10 +1320,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           const absorbed = yield* absorbChunk(chunk).pipe(Effect.result);
 
           if (Result.isFailure(absorbed)) {
-            return yield* stop(
-              "held",
+            return yield* holdStorageUnavailable(
+              "write",
               `Failed to write streamed census part to R2: ${String(absorbed.failure)}`,
-              { preserveCheckpoint: true },
             );
           }
 
@@ -1249,10 +1374,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       const absorbed = yield* absorbChunk(chunk).pipe(Effect.result);
 
       if (Result.isFailure(absorbed)) {
-        return yield* stop(
-          "held",
+        return yield* holdStorageUnavailable(
+          "write",
           `Failed to write streamed census part to R2: ${String(absorbed.failure)}`,
-          { preserveCheckpoint: true },
         );
       }
 
@@ -1319,10 +1443,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       const flushed = yield* flushActiveBatch().pipe(Effect.result);
 
       if (Result.isFailure(flushed)) {
-        return yield* stop(
-          "held",
+        return yield* holdStorageUnavailable(
+          "write",
           `Failed to flush final streamed census part to R2: ${String(flushed.failure)}`,
-          { preserveCheckpoint: true },
         );
       }
     }
@@ -1348,11 +1471,24 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
       if (partStore) {
         for (const partRef of streamedParts) {
-          const batch = yield* partStore.readPart(partRef.key);
+          const partRead = yield* readPartWithRetry(partRef.key);
 
-          if (batch === null) return null;
+          if (partRead.status !== "found") {
+            yield* Effect.logWarning(
+              "Skipping handoff snapshot because a streamed R2 part could not be read after publish",
+              {
+                source,
+                day,
+                runId,
+                key: partRef.key,
+                status: partRead.status,
+              },
+            );
 
-          for (const vehicle of batch) all.push(vehicle);
+            return null;
+          }
+
+          for (const vehicle of partRead.vehicles) all.push(vehicle);
         }
       } else {
         for (const batch of inMemoryParts) {
@@ -1715,27 +1851,52 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         for (const partRef of streamedParts) {
           if (stagedOrdinals.has(partRef.ordinal)) continue;
 
-          const partVehicles = yield* partStore.readPart(partRef.key);
+          const partRead = yield* readPartWithRetry(partRef.key);
 
-          if (partVehicles === null || partVehicles.length !== partRef.vehicleCount) {
-            return yield* Effect.fail(
-              new StreamedPartIntegrityError(
-                `The saved streamed part ${partRef.ordinal} (${partRef.key}) for ${source} is missing or incomplete, so it was not published. The next attempt crawls the source again.`,
-              ),
-            );
+          switch (partRead.status) {
+            case "read_error":
+              return yield* Effect.fail(
+                new StreamedPartStorageError(
+                  `Failed to read streamed part ${partRef.ordinal} (${partRef.key}) for ${source} from R2: ${partRead.message}`,
+                ),
+              );
+            case "missing":
+              return yield* Effect.fail(
+                new StreamedPartIntegrityError(
+                  `The saved streamed part ${partRef.ordinal} (${partRef.key}) for ${source} is missing, so it was not published. The next attempt crawls the source again.`,
+                ),
+              );
+            case "corrupt":
+              return yield* Effect.fail(
+                new StreamedPartIntegrityError(
+                  `The saved streamed part ${partRef.ordinal} (${partRef.key}) for ${source} is corrupt (${partRead.reason}), so it was not published. The next attempt crawls the source again.`,
+                ),
+              );
+            case "found": {
+              const partVehicles = partRead.vehicles;
+
+              if (partVehicles.length !== partRef.vehicleCount) {
+                return yield* Effect.fail(
+                  new StreamedPartIntegrityError(
+                    `The saved streamed part ${partRef.ordinal} (${partRef.key}) for ${source} is incomplete (expected ${partRef.vehicleCount} vehicles, got ${partVehicles.length}), so it was not published. The next attempt crawls the source again.`,
+                  ),
+                );
+              }
+
+              const part = buildVehicleCensusPart(partRef.ordinal, partVehicles);
+
+              if (censusPartDigest(part) !== partRef.sha256) {
+                return yield* Effect.fail(
+                  new StreamedPartIntegrityError(
+                    `The saved streamed part ${partRef.ordinal} (${partRef.key}) for ${source} failed digest verification, so it was not published. The next attempt crawls the source again.`,
+                  ),
+                );
+              }
+
+              yield* stageSourceCensusPart(identity, part);
+              break;
+            }
           }
-
-          const part = buildVehicleCensusPart(partRef.ordinal, partVehicles);
-
-          if (censusPartDigest(part) !== partRef.sha256) {
-            return yield* Effect.fail(
-              new StreamedPartIntegrityError(
-                `The saved streamed part ${partRef.ordinal} (${partRef.key}) for ${source} failed digest verification, so it was not published. The next attempt crawls the source again.`,
-              ),
-            );
-          }
-
-          yield* stageSourceCensusPart(identity, part);
         }
       } else {
         for (let ordinal = 0; ordinal < inMemoryParts.length; ordinal += 1) {
@@ -1812,6 +1973,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     const published = yield* publishEffect.pipe(Effect.result);
 
     if (Result.isFailure(published)) {
+      if (published.failure instanceof StreamedPartStorageError) {
+        return yield* holdStorageUnavailable("read", published.failure.message);
+      }
+
       if (published.failure instanceof StreamedPartIntegrityError) {
         return yield* stop("held", published.failure.message);
       }

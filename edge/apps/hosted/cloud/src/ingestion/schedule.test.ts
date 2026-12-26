@@ -9,9 +9,11 @@ import {
   dueSources,
   formatCheckpointCooldownError,
   formatContainerUnavailableCooldownError,
+  formatStorageUnavailableCooldownError,
   hasActiveLargeSource,
   hasSavedCheckpointError,
   IN_FLIGHT_CONFLICT_WINDOW_MS,
+  isCheckpointResumeError,
   LARGE_IN_FLIGHT_WINDOW_MS,
   MARATHON_CHECKPOINT_ATTEMPTS,
   MAX_ATTEMPTS_PER_DAY,
@@ -21,6 +23,7 @@ import {
   NON_LARGE_RESERVE_INTERVAL_MS,
   parseContainerUnavailableDeferrals,
   parseEnabledSources,
+  parseStorageUnavailableDeferrals,
   partitionPassExecutions,
   partitionPassLanes,
   passComplete,
@@ -29,6 +32,7 @@ import {
   selectPassSources,
   sharedOriginGroup,
   STALE_AFTER_MS,
+  STORAGE_UNAVAILABLE_COOLDOWN_MS,
 } from "./schedule.ts";
 
 const T0 = Date.parse("2026-12-11T07:00:00Z");
@@ -909,6 +913,46 @@ test("container-unavailable chunk-1 deferrals retry after 60s without blocking s
       pausedSources: paused,
     }),
   ).toBe(T0 + 10_000 + 300_000);
+});
+
+test("storage-unavailable deferrals preserve saved-checkpoint resumability, retry after 60s, and do not trip rate-limit group backoff", () => {
+  const paused = new Set<string>();
+  const deferredError = formatStorageUnavailableCooldownError(2);
+
+  expect(isCheckpointResumeError(deferredError)).toBe(true);
+  expect(hasSavedCheckpointError(deferredError)).toBe(true);
+  expect(parseStorageUnavailableDeferrals(deferredError)).toBe(2);
+  expect(parseStorageUnavailableDeferrals(formatContainerUnavailableCooldownError(2))).toBe(0);
+  expect(parseContainerUnavailableDeferrals(deferredError)).toBe(0);
+
+  const caltonDeferred = dayRow({
+    source: "calton",
+    attempts: 4,
+    failedAttempts: 0,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 5_000,
+    lastError: deferredError,
+  });
+
+  // Waits out its 60s cooldown without blocking shared-origin peers (urg:aws).
+  expect(
+    dueSources({
+      days: [caltonDeferred],
+      enabledSources: ["calton", "central", "aero"],
+      pausedSources: paused,
+      nowMs: T0 + 5_000 + STORAGE_UNAVAILABLE_COOLDOWN_MS - 1,
+    }),
+  ).toEqual(["central", "aero"]);
+
+  // Becomes due right at STORAGE_UNAVAILABLE_COOLDOWN_MS with saved-progress priority.
+  expect(
+    dueSources({
+      days: [caltonDeferred],
+      enabledSources: ["calton", "aero"],
+      pausedSources: paused,
+      nowMs: T0 + 5_000 + STORAGE_UNAVAILABLE_COOLDOWN_MS,
+    }),
+  ).toEqual(["calton", "aero"]);
 });
 
 test("pratt and urgiis share the urg:66.42.115.19 origin group so Cloudways 66.42.115.19 is never crawled concurrently", () => {

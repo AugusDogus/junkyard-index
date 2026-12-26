@@ -51,6 +51,7 @@ import {
   storeRunDiagnostics,
   storeStreamedVehiclePart,
   storeTerminalCursor,
+  type HandoffBucket,
   type TerminalCursorRecord,
   type HandoffSnapshot,
 } from "./ingestion/handoff-store.ts";
@@ -197,6 +198,42 @@ function utcDay(nowMs: number): typeof IngestionDay.Type {
   return Schema.decodeUnknownSync(IngestionDay)(iso);
 }
 
+export function createSourceProgressStore(
+  handoffBucket: HandoffBucket,
+  source: IngestionSource,
+): ProgressCheckpointStore {
+  const baseStore: ProgressCheckpointStore = {
+    load: (day, checkpointSource) =>
+      readProgressCheckpoint(handoffBucket, day, checkpointSource).pipe(
+        Effect.catchCause(() => Effect.succeed(null)),
+      ),
+    save: (checkpoint) =>
+      storeProgressCheckpoint(handoffBucket, checkpoint).pipe(
+        Effect.as(true),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("Failed to save ingestion progress checkpoint to R2", {
+                source: checkpoint.source,
+                day: checkpoint.day,
+                cause: Cause.pretty(cause).slice(0, 500),
+              }).pipe(Effect.as(false)),
+        ),
+      ),
+    clear: (day, checkpointSource, options) =>
+      clearProgressCheckpoint(handoffBucket, day, checkpointSource, options).pipe(Effect.ignore),
+  };
+
+  if (!LARGE_SOURCES.has(source)) return baseStore;
+
+  return {
+    ...baseStore,
+    writePart: (key, vehicles) => storeStreamedVehiclePart(handoffBucket, key, vehicles),
+    readPart: (key) => readStreamedVehiclePart(handoffBucket, key),
+    deleteParts: (keys) => deleteBucketKeys(handoffBucket, keys).pipe(Effect.ignore),
+  };
+}
+
 interface PassInput {
   readonly day: typeof IngestionDay.Type;
   readonly requestedSources?: readonly IngestionSource[];
@@ -217,7 +254,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
   saveDiagnostics: (diagnostics: RunDiagnostics) => Effect.Effect<void>,
   saveTerminalCursor: (record: TerminalCursorRecord) => Effect.Effect<void>,
   loadPreviousCursor: (source: IngestionSource) => Effect.Effect<unknown>,
-  progressStore: ProgressCheckpointStore,
+  progressStoreForSource: (source: IngestionSource) => ProgressCheckpointStore,
   reportProviderStatus: (
     source: IngestionSource,
     state: ProviderReportState,
@@ -326,7 +363,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
             runId,
             runner,
             deadlineMs: passDeadlineMs,
-            progressStore,
+            progressStore: progressStoreForSource(source),
             resumeDays: RESUME_DAYS[source] ?? 0,
             onPublished: saveHandoff,
             onDiagnostics: saveDiagnostics,
@@ -548,30 +585,8 @@ export default DailyIngestion.make(
         Effect.catchCause(() => Effect.succeed(undefined)),
       );
 
-    const progressStore: ProgressCheckpointStore = {
-      load: (day, source) =>
-        readProgressCheckpoint(handoffBucket, day, source).pipe(
-          Effect.catchCause(() => Effect.succeed(null)),
-        ),
-      save: (checkpoint) =>
-        storeProgressCheckpoint(handoffBucket, checkpoint).pipe(
-          Effect.tapCause(() =>
-            Effect.logWarning("Failed to save ingestion progress checkpoint to R2", {
-              source: checkpoint.source,
-              day: checkpoint.day,
-            }),
-          ),
-          Effect.ignore,
-        ),
-      clear: (day, source, options) =>
-        clearProgressCheckpoint(handoffBucket, day, source, options).pipe(Effect.ignore),
-      writePart: (key, vehicles) => storeStreamedVehiclePart(handoffBucket, key, vehicles),
-      readPart: (key) =>
-        readStreamedVehiclePart(handoffBucket, key).pipe(
-          Effect.catchCause(() => Effect.succeed(null)),
-        ),
-      deleteParts: (keys) => deleteBucketKeys(handoffBucket, keys).pipe(Effect.ignore),
-    };
+    const progressStoreForSource = (source: IngestionSource) =>
+      createSourceProgressStore(handoffBucket, source);
 
     const callContainer = (slotName: string, body: string, authorization: string) =>
       containerNamespace
@@ -654,7 +669,7 @@ export default DailyIngestion.make(
           saveDiagnostics,
           saveTerminalCursor,
           loadPreviousCursor,
-          progressStore,
+          progressStoreForSource,
           reportProviderStatus,
         );
 
@@ -788,7 +803,7 @@ export default DailyIngestion.make(
             saveDiagnostics,
             saveTerminalCursor,
             loadPreviousCursor,
-            progressStore,
+            progressStoreForSource,
             reportProviderStatus,
           );
 

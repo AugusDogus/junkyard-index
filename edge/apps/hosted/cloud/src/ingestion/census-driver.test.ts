@@ -660,6 +660,8 @@ test("soft deadline checkpoints resume across invocations and already_published 
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
           }),
         clear: (d, s) =>
           Effect.sync(() => {
@@ -785,6 +787,8 @@ test("staged census defers publish via pendingPublish checkpoint past soft deadl
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
           }),
         clear: (d, s) =>
           Effect.sync(() => {
@@ -870,6 +874,8 @@ test("a supplier cooldown with progressStore saves the checkpoint and resumes cl
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
           }),
         clear: (d, s) =>
           Effect.sync(() => {
@@ -990,6 +996,8 @@ test("a transient container 503 preserves the validated R2 checkpoint for resume
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
           }),
         clear: (d, s) =>
           Effect.sync(() => {
@@ -1235,7 +1243,12 @@ test("onProviderStatus reports published on completion, retrying on failure, and
         ),
         progressStore: {
           load: () => Effect.succeed(null),
-          save: (cp) => Effect.sync(() => void saved.set(cp.source, cp)),
+          save: (cp) =>
+            Effect.sync(() => {
+              saved.set(cp.source, cp);
+
+              return true;
+            }),
           clear: () => Effect.void,
         },
         onProviderStatus: (state) => Effect.sync(() => void reported.push(state)),
@@ -1330,6 +1343,8 @@ test("multi-pass checkpoint stops do not consume failed_attempts and allow bound
         save: (cp) =>
           Effect.sync(() => {
             saved.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
           }),
         clear: (d, s) =>
           Effect.sync(() => {
@@ -1483,6 +1498,8 @@ test("mid-crawl HTTP 403 preserves the validated R2 checkpoint while still bound
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
           }),
         clear: (d, s) =>
           Effect.sync(() => {
@@ -1614,6 +1631,8 @@ test("root HTTP 403 before any validated cursor does not save a checkpoint", asy
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
           }),
         clear: (d, s) =>
           Effect.sync(() => {
@@ -1655,6 +1674,8 @@ test("consecutive zero-progress cooldowns preserve checkpoints up to 4 passes th
         save: (cp) =>
           Effect.sync(() => {
             saved.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
           }),
         clear: (d, s) =>
           Effect.sync(() => {
@@ -2277,6 +2298,8 @@ test("denton mid-crawl HTTP 403 cooldown deferral preserves checkpoint without b
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
           }),
         clear: (d, s) =>
           Effect.sync(() => {
@@ -2435,6 +2458,8 @@ test("denton mid-crawl HTTP 403 cooldown deferral preserves checkpoint without b
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
           }),
         clear: (d, s) =>
           Effect.sync(() => {
@@ -2509,7 +2534,7 @@ test("an unexpected defect after recordAttemptStart closes last_completed_at ins
           ),
           progressStore: {
             load: () => Effect.die(new Error("Simulated R2 checkpoint load defect")),
-            save: () => Effect.void,
+            save: () => Effect.succeed(true),
             clear: () => Effect.void,
           },
         }),
@@ -2546,7 +2571,12 @@ function twoDayCensus(yesterday: string) {
 
   const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
     load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
-    save: (cp) => Effect.sync(() => void checkpoints.set(`${cp.day}:${cp.source}`, cp)),
+    save: (cp) =>
+      Effect.sync(() => {
+        checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+        return true;
+      }),
     clear: (d, s) => Effect.sync(() => void checkpoints.delete(`${d}:${s}`)),
   };
 
@@ -2656,7 +2686,7 @@ test("earlier progress stays when it cannot be moved to the new day", async () =
         day: utcDay(Date.now()),
         runId: "lost-write",
         runner: census.runner,
-        progressStore: { ...census.progressStore, save: () => Effect.void },
+        progressStore: { ...census.progressStore, save: () => Effect.succeed(false) },
         resumeDays: 2,
       });
 
@@ -2822,6 +2852,8 @@ test("persists per-yard blocked reasons and rejection errors before clearing pro
           Effect.sync(() => {
             events.push("save");
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
           }),
         clear: (d, s) =>
           Effect.sync(() => {
@@ -2974,6 +3006,8 @@ test("persists blocked/preserved yard reasons on partial-yard accepted publish a
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
           }),
         clear: (d, s) =>
           Effect.sync(() => {
@@ -3067,6 +3101,8 @@ test("persists accumulated yard issues and chunk errors before clearing progress
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
           }),
         clear: (d, s) =>
           Effect.sync(() => {
@@ -3329,7 +3365,11 @@ const setupPublishFailures = Effect.fnUntraced(function* (
               return loads === failedLoad ? Effect.succeed(null) : readCheckpoint;
             }),
           // The Worker carries on after a failed save.
-          save: (cp) => storeProgressCheckpoint(bucket, cp, partSize).pipe(Effect.ignore),
+          save: (cp) =>
+            storeProgressCheckpoint(bucket, cp, partSize).pipe(
+              Effect.as(true),
+              Effect.catchCause(() => Effect.succeed(false)),
+            ),
           clear: (d, s) => clearProgressCheckpoint(bucket, d, s).pipe(Effect.orDie),
         },
         onTerminalCursor: (record) => Effect.sync(() => void cursors.push(record)),
@@ -3690,6 +3730,8 @@ test("an HTTP worker 503 mid-crawl preserves its checkpoint and resumes without 
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
           }),
         clear: (d, s) =>
           Effect.sync(() => {
@@ -3816,6 +3858,8 @@ test("an HTTP worker timeout 503 mid-crawl preserves its checkpoint and resumes 
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
           }),
         clear: (d, s) =>
           Effect.sync(() => {
@@ -4023,6 +4067,8 @@ test("persists deferral diagnostics (status, retryAfter, elapsedMs, kind) into R
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
           }),
         clear: (d, s) =>
           Effect.sync(() => {
@@ -4159,6 +4205,8 @@ test("calton adopts yesterday's unfinished progress checkpoint across 00:00Z whe
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
           }),
         clear: (d, s) =>
           Effect.sync(() => {
@@ -4281,6 +4329,8 @@ test("approved five sources (central, scotts, pyp, byot, pontiac) adopt yesterda
           save: (cp) =>
             Effect.sync(() => {
               checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+              return true;
             }),
           clear: (d, s) =>
             Effect.sync(() => {
@@ -4403,6 +4453,8 @@ test("approved five sources discard carried-over checkpoints older than 24h and 
           save: (cp) =>
             Effect.sync(() => {
               checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+              return true;
             }),
           clear: (d, s) =>
             Effect.sync(() => {
@@ -4510,6 +4562,8 @@ test("refuses to publish when a carried-over checkpoint crosses 24h during its f
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
           }),
         clear: (d, s) =>
           Effect.sync(() => {
@@ -4613,6 +4667,8 @@ test("discards a same-day carried-over checkpoint once crawlStartedAt exceeds 24
         save: (cp) =>
           Effect.sync(() => {
             checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
           }),
         clear: (d, s) =>
           Effect.sync(() => {
@@ -4717,6 +4773,8 @@ test("allows up to 5 minutes of clock skew on crawlStartedAt but discards checkp
         save: (cp) =>
           Effect.sync(() => {
             okCheckpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
           }),
         clear: (d, s) =>
           Effect.sync(() => {
@@ -4806,6 +4864,8 @@ test("allows up to 5 minutes of clock skew on crawlStartedAt but discards checkp
         save: (cp) =>
           Effect.sync(() => {
             badCheckpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
           }),
         clear: (d, s) =>
           Effect.sync(() => {
