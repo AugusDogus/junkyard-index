@@ -14,7 +14,7 @@ test("requires the winning, persisted complete native cursor and exact run-owned
   const cursor = {
     source: winner.source,
     version: 2,
-    scope: "be118a07",
+    scope: "f9f17bfc",
     phase: "complete",
     nativeReceipt: winner.nativeReceipt,
     requests: 547,

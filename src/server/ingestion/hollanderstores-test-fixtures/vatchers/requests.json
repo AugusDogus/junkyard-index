@@ -1,0 +1,55 @@
+{
+  "capturedAt": "2026-12-26T16:35:00Z",
+  "newestPhotoUrl": "https://d1vnbry5hm94g5.cloudfront.net/SE/54/4J/MW/I.jpg",
+  "newestPhotoLastModified": "Tue, 22 Dec 2026 21:05:29 GMT",
+  "vpicBatches": 20,
+  "vpicDecoded": 950,
+  "vpicFailed": 1,
+  "requests": [
+    {
+      "key": "vatchers-opening",
+      "file": "vatchers.html.gz",
+      "url": "https://vatchers.hollanderstores.com/VehicleDealerSearch",
+      "method": "POST",
+      "status": 200,
+      "bytes": 14636086,
+      "sha256": "fb5ad01b447b6f99eaefb0a8e902dcd3947383a43919848103a978c0675fcfcd"
+    },
+    {
+      "key": "vatchers-about",
+      "file": "vatchers-about.html.gz",
+      "url": "https://vatchers.hollanderstores.com/AboutUs",
+      "method": "GET",
+      "status": 200,
+      "bytes": 23319,
+      "sha256": "ea7ce262e0a3dad0c1b6d2dfba2e651829a86545bd199b6e513500cc61e7806d"
+    },
+    {
+      "key": "vatchers-newest-vehicle",
+      "file": "vatchers-newest-vehicle.html.gz",
+      "url": "https://vatchers.hollanderstores.com/VehicleDealerShowParts/4081/73124846",
+      "method": "GET",
+      "status": 200,
+      "bytes": 149210,
+      "sha256": "e4d5c23d3c01cf61b40bdaa29e61f49097626e8134c494ad8cd0956f425d8c76"
+    },
+    {
+      "key": "vatchers-geocode",
+      "file": "vatchers-geocode.json.gz",
+      "url": "https://nominatim.openstreetmap.org/search?format=json&q=225+Thorburn+Road,+St.+John%27s,+NL,+Canada&limit=3",
+      "method": "GET",
+      "status": 200,
+      "bytes": 538,
+      "sha256": "ed2a1964595704fcf1f28881e64278166eda24a14edb8722f41fa57e7f8819a0"
+    },
+    {
+      "key": "vatchers-closing",
+      "file": "vatchers-closing.html.gz",
+      "url": "https://vatchers.hollanderstores.com/VehicleDealerSearch",
+      "method": "POST",
+      "status": 200,
+      "bytes": 14636086,
+      "sha256": "fb5ad01b447b6f99eaefb0a8e902dcd3947383a43919848103a978c0675fcfcd"
+    }
+  ]
+}

@@ -1266,6 +1266,24 @@ export const HOLLANDERSTORES_YARDS = [
     websiteUrl: "https://canddautopart.hollanderstores.com/",
     minimum: 18,
   },
+  {
+    source: "hollanderstores",
+    code: "vatchers",
+    tenant: "4081",
+    name: "Vatcher's Used Auto Parts",
+    logo: "Vatchers Used Parts",
+    operator: "Vatcher's Used Auto Parts",
+    address: "225 Thorburn Rd",
+    city: "St. John's",
+    state: "NL",
+    postalCode: "A1B 3M9",
+    phone: "(709) 722-7476",
+    email: null,
+    lat: 47.5668652,
+    lng: -52.7767641,
+    websiteUrl: "https://vatchers.hollanderstores.com/",
+    minimum: 1_248,
+  },
 ] as const satisfies readonly HollanderstoresYard[];
 export type HollanderstoresYard = Yard & {
   source: "hollanderstores";

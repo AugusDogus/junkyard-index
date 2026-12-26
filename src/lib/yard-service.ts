@@ -309,6 +309,7 @@ const yardOverrides: Partial<
     ["sunlineparts", fullService], // Sun Line
     ["terryvilleauto", fullService], // Terryville Auto
     ["tvilleauto", fullService], // T-ville Auto Salvage
+    ["vatchers", fullService], // Vatcher's Used Auto Parts
     ["veldmans", fullService], // Veldman's Auto Parts
     ["waugh", fullService], // Waugh Auto Parts
     ["windyhill", fullService], // Windy Hill Auto Parts
