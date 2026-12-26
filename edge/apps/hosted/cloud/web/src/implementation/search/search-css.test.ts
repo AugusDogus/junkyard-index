@@ -245,6 +245,51 @@ describe("search.css hover specificity", () => {
       );
     }
   });
+
+  test("empty-state primary action button hover rule overrides the muted hover rule", () => {
+    const rules = parseTopLevelRules(searchCss);
+
+    const mutedHoverRule = rules.find(
+      (rule) =>
+        rule.body.includes("background-color: var(--muted)") &&
+        rule.selectors.some((sel) => sel.startsWith(".guest-search ") && sel.includes(":hover")),
+    );
+
+    const emptyPrimaryHoverRule = rules.find(
+      (rule) =>
+        rule.body.includes("color-mix(in oklch, var(--primary) 85%, var(--background))") &&
+        rule.selectors.some((sel) =>
+          sel.startsWith(".guest-search .guest-empty-actions button:first-child:hover"),
+        ),
+    );
+
+    expect(mutedHoverRule).toBeDefined();
+    expect(emptyPrimaryHoverRule).toBeDefined();
+
+    if (!mutedHoverRule || !emptyPrimaryHoverRule) return;
+
+    expect(emptyPrimaryHoverRule.index).toBeGreaterThan(mutedHoverRule.index);
+
+    const guestSearchMutedSelector = mutedHoverRule.selectors.find((sel) =>
+      sel.startsWith(".guest-search "),
+    );
+
+    const emptyHoverSelector = emptyPrimaryHoverRule.selectors.find((sel) =>
+      sel.startsWith(".guest-search .guest-empty-actions button:first-child:hover"),
+    );
+
+    expect(guestSearchMutedSelector).toBeDefined();
+    expect(emptyHoverSelector).toBeDefined();
+
+    if (!guestSearchMutedSelector || !emptyHoverSelector) return;
+
+    expect(
+      compareSpecificity(
+        specificityOf(emptyHoverSelector),
+        specificityOf(guestSearchMutedSelector),
+      ),
+    ).toBeGreaterThanOrEqual(0);
+  });
 });
 
 function declarationsOf(body: string): ReadonlyMap<string, string> {
