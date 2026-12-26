@@ -829,3 +829,84 @@ test("tilghmans uses proxy transport without changing qualification or cursor sc
     fetch.mockRestore();
   }
 });
+
+test("fitz uses proxy transport without changing qualification or cursor scope and routes through sticky INGESTION_PROXY_URL", async () => {
+  const fitz = URGIIS_TENANTS.find((t) => t.code === "fitz");
+  if (!fitz) throw new Error("Missing URG tenant fitz");
+  expect(fitz.transport).toBe("proxy");
+
+  const directFitz: UrgiisTenant = { ...fitz, transport: undefined };
+  expect(UrgiisTenant.qualification(fitz)).toEqual(
+    UrgiisTenant.qualification(directFitz),
+  );
+  expect(tenantScope(URGIIS_TENANTS)).toBe(
+    tenantScope(
+      URGIIS_TENANTS.map((t) => (t.code === "fitz" ? directFitz : t)),
+    ),
+  );
+
+  const proxyBase =
+    "http://user_proxy:secretPass99@core-residential.evomi.com:1000";
+  const stickyProxy = IngestionProxy.stickyFromEnv(
+    { INGESTION_PROXY_URL: proxyBase },
+    "cd34ef56",
+  );
+  expect(stickyProxy).toBe(
+    "http://user_proxy:secretPass99_session-cd34ef56@core-residential.evomi.com:1000/",
+  );
+
+  const browser = servingBrowser(nativeHtml);
+  const calls: {
+    url: string;
+    proxy: string | undefined;
+    cookie: string | null;
+  }[] = [];
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const proxy =
+          init && "proxy" in init && typeof init.proxy === "string"
+            ? init.proxy
+            : undefined;
+        calls.push({
+          url: String(input),
+          proxy,
+          cookie: new Headers(init?.headers).get("cookie"),
+        });
+        return new Response(nativeHtml, {
+          headers: { "content-type": "text/html; charset=UTF-8" },
+        });
+      },
+      { preconnect: globalThis.fetch.preconnect },
+    ),
+  );
+  try {
+    const fitzFast = { ...fitz, pacingMs: 0 };
+    const html = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const readPage = yield* urgiisPageReader(
+            browser.sessions,
+            undefined,
+            stickyProxy,
+          );
+          return yield* readPage(
+            fitzFast.origin + fitzFast.ownerPath,
+            fitzFast,
+          );
+        }),
+      ),
+    );
+    expect(html).toBe(nativeHtml);
+    expect(calls).toEqual([
+      {
+        url: "https://www.fitzautoparts.com/",
+        proxy: stickyProxy,
+        cookie: "urg_hv=1",
+      },
+    ]);
+    expect(browser.events).toEqual([]);
+  } finally {
+    fetch.mockRestore();
+  }
+});

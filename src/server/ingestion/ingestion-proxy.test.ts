@@ -219,11 +219,12 @@ describe("URG IIS Ace tenant proxy routing", () => {
       (t) => t.transport === "browser",
     );
     expect(proxyTenants.map((t) => t.code)).toEqual([
+      "tilghmans",
+      "fitz",
       "chuckran",
       "ace-st-paul",
       "lambert",
       "norbs",
-      "tilghmans",
     ]);
     expect(boatTenants.map((t) => t.code)).toEqual([
       "stroud",

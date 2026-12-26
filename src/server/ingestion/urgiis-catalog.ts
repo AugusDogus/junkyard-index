@@ -81,6 +81,21 @@ export function iisDeclaresSupplier(raw: string, site: UrgiisSite) {
   const { ids, knownSupplierBundle } = supplierDeclaration(raw, site);
   return ids.length > 0 || knownSupplierBundle;
 }
+const MISSING_SUPPLIER_TITLE_CHARS = 120;
+const MISSING_SUPPLIER_TEXT_CHARS = 240;
+
+/** Summarizes an HTTP 200 HTML response that omitted `var urgid` so operators
+ * can distinguish a datacenter interstitial/challenge from a site change. */
+function missingSupplierEvidence(raw: string, html: string): string {
+  const bytes = Buffer.byteLength(raw);
+  const titleMatch = html.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i);
+  const title = titleMatch
+    ? text(titleMatch[1] ?? "").slice(0, MISSING_SUPPLIER_TITLE_CHARS)
+    : null;
+  const prefix = text(html).slice(0, MISSING_SUPPLIER_TEXT_CHARS);
+  return `no supplier declaration (bytes=${bytes}, title=${title ? JSON.stringify(title) : "absent"}, text prefix: ${JSON.stringify(prefix)})`;
+}
+
 export function iisDocument(raw: string, site: UrgiisSite) {
   const html = stripInventoryRawText(raw);
   if (
@@ -97,7 +112,7 @@ export function iisDocument(raw: string, site: UrgiisSite) {
       "IIS supplier identity changed: expected " +
         site.urgid +
         "; observed " +
-        (ids.length ? ids.join(", ") : "no supplier declaration"),
+        (ids.length ? ids.join(", ") : missingSupplierEvidence(raw, html)),
     );
   return html;
 }
