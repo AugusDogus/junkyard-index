@@ -11,8 +11,10 @@ import { createCrawlerPublication } from "../../migrations/crawler-publication.t
 import { createInventory } from "../../migrations/inventory.ts";
 import { addPublicationClock } from "../../migrations/publication-clock.ts";
 import { createSearchVisibility } from "../../migrations/search-visibility.ts";
+import { createSearch } from "../../migrations/search.ts";
 import { createSourceCensus } from "../../migrations/source-census.ts";
 import { createStripeBilling } from "../../migrations/stripe.ts";
+import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { mutateSavedSearch } from "./store.ts";
 
 const USER_ID = "user-entitlement-1";
@@ -105,6 +107,8 @@ async function getRuntime(): Promise<ManagedRuntime.ManagedRuntime<SqlClient.Sql
         const sql = yield* SqlClient.SqlClient;
         yield* createAuth;
         yield* createInventory;
+        yield* createSearch;
+        yield* createYardPoints;
         yield* createCrawlerPublication;
         yield* addPublicationClock;
         yield* createSourceCensus;
