@@ -1,5 +1,6 @@
 ---
 import type { ChainPages } from "@junkyard-index/inventory/chain-directory";
+import { FreshnessBadge } from "./FreshnessBadge.tsx";
 import { count } from "../content/inventory-format.ts";
 
 interface Props {
@@ -34,11 +35,7 @@ const standalone = tone === "paper";
               {yard.service !== null && (
                 <span class="yard-list-service text-muted-foreground">{yard.service}</span>
               )}
-              {lastChecked && (
-                <span class="mt-1 inline-flex items-center rounded-md border border-amber-600/30 bg-amber-500/12 px-2 py-0.5 text-xs font-medium text-amber-800 dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-300">
-                  {lastChecked}
-                </span>
-              )}
+              {lastChecked && <FreshnessBadge label={lastChecked} className="mt-1" />}
             </span>
             <span class="yard-list-place text-muted-foreground">
               {yard.city}, {yard.state}

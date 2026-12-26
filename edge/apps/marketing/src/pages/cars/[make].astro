@@ -5,6 +5,7 @@ import { count, plural } from "../../content/inventory-format.ts";
 import { siteOrigin } from "../../content/site-origin.ts";
 import InventoryLayout from "../../layouts/InventoryLayout.astro";
 import DirectoryFreshness from "../../components/DirectoryFreshness.astro";
+import { FreshnessBadge } from "../../components/FreshnessBadge.tsx";
 import MakeModelRows from "../../components/MakeModelRows.astro";
 import { buttonVariants } from "../../components/ui/button-variants.ts";
 
@@ -160,9 +161,7 @@ const columns =
                   {yard.place}
                 </span>
                 {yard.checkedLabel && (
-                  <span class="mt-1 inline-flex items-center rounded-md border border-amber-600/30 bg-amber-500/12 px-2 py-0.5 text-xs font-medium text-amber-800 dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-300">
-                    {yard.checkedLabel}
-                  </span>
+                  <FreshnessBadge label={yard.checkedLabel} className="mt-1" />
                 )}
               </span>
               <span class="text-foreground shrink-0 text-right font-mono text-base leading-tight font-medium tabular-nums">

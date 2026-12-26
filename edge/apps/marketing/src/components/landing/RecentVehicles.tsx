@@ -1,4 +1,5 @@
 import { ArrowUpRight, Pause, Play } from "lucide-react";
+import { FreshnessBadge } from "../FreshnessBadge.tsx";
 import { ArrivalPhoto, MissingPhoto } from "./ArrivalPhoto.tsx";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
@@ -98,12 +99,9 @@ export function RecentVehicles({
                           {vehicle.city}, {vehicle.state}
                         </p>
                         {vehicle.lastChecked && (
-                          <Badge
-                            variant="outline"
-                            className="text-muted-foreground mt-1 font-normal"
-                          >
-                            {vehicle.lastChecked}
-                          </Badge>
+                          <div className="mt-1">
+                            <FreshnessBadge label={vehicle.lastChecked} />
+                          </div>
                         )}
                         <div className="text-muted-foreground mt-auto flex items-center justify-between gap-2 pt-3 text-xs">
                           <span>Indexed</span>

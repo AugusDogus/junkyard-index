@@ -1,12 +1,14 @@
 import { PgliteClient } from "@effect/sql-pglite";
 import { expect, test } from "bun:test";
 import { IngestionSource } from "@junkyard-index/inventory/source";
+import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { createCrawlerPublication } from "./migrations/crawler-publication.ts";
 import { createInventory } from "./migrations/inventory.ts";
 import { addPublicationClock } from "./migrations/publication-clock.ts";
 import { createSearchVisibility } from "./migrations/search-visibility.ts";
+import { createSearch } from "./migrations/search.ts";
 import { createSourceCensus } from "./migrations/source-census.ts";
 import {
   hiddenSourcesAt,
@@ -88,7 +90,7 @@ test("each source reports its newest publication, on the census clock when it ha
   expect(facts.acceptedAt).toBe(2500);
 });
 
-test("readSearchVisibility evaluates per-yard timestamps from inventory.yard, switch rules, and ignores departed yards", async () => {
+test("readSearchVisibility returns only >3d live yards from search.yard_point and matches full visibility", async () => {
   const dec26 = Date.UTC(2026, 11, 26, 20, 35, 0);
   const ddautoAt = Date.UTC(2026, 11, 14, 5, 1, 0);
   const alsautoAt = Date.UTC(2026, 11, 12, 7, 3, 59);
@@ -114,6 +116,8 @@ test("readSearchVisibility evaluates per-yard timestamps from inventory.yard, sw
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* createInventory;
+      yield* createSearch;
+      yield* createYardPoints;
       yield* createCrawlerPublication;
       yield* addPublicationClock;
       yield* createSourceCensus;
@@ -140,15 +144,29 @@ test("readSearchVisibility evaluates per-yard timestamps from inventory.yard, sw
         ('1TEST000000000006','ddauto','logan','DD Auto','Logan','Utah','UT',2010,'Ford','F-150',41.7,-111.8,${ddautoAt},${ddautoAt}),
         ('1TEST000000000007','upullrparts','UPRRP-1','U Pull R Parts','Rosemount','Minnesota','MN',2010,'Ford','F-150',44.7,-93.1,${upullrpartsAt},${upullrpartsAt})`;
 
+      // Live yard presence for per-search reads comes from search.yard_point (not inventory.vehicle).
+      // Omit urgiis/departed (0 vehicles) to verify departed yards are ignored.
+      yield* sql`INSERT INTO search.yard_point(source,location_code,service,lat,lng,vehicles) VALUES
+        ('michigantruck','westland','full_service',42.3,-83.4,1),
+        ('clearsalvage','dubois','both',41.1,-78.7,1),
+        ('alsauto','franklin','full_service',42.9,-88.0,1),
+        ('urgiis','norbs','full_service',44.3,-87.8,1),
+        ('urgiis','fresh','full_service',43.1,-89.4,1),
+        ('ddauto','logan','self_service',41.7,-111.8,1),
+        ('upullrparts','UPRRP-1','self_service',44.7,-93.1,1),
+        ('urgiis','departed','full_service',44.5,-88.0,0)`;
+
       const onSwitch = yield* readSearchVisibility(dec26);
+      const fullOnSwitch = yield* readSourcePublicationFacts(dec26);
 
       // Move urgiis/norbs past 30 days while keeping urgiis/fresh current.
       const thirtyOneDaysOld = dec26 - 31 * 86_400_000;
       yield* sql`UPDATE inventory.yard SET updated_at = ${thirtyOneDaysOld} WHERE source = 'urgiis' AND code = 'norbs'`;
 
       const afterNorbsExpires = yield* readSearchVisibility(dec26);
+      const fullAfterNorbsExpires = yield* readSourcePublicationFacts(dec26);
 
-      return { onSwitch, afterNorbsExpires };
+      return { onSwitch, fullOnSwitch, afterNorbsExpires, fullAfterNorbsExpires };
     }).pipe(Effect.provide(PgliteClient.layer())),
   );
 
@@ -157,9 +175,19 @@ test("readSearchVisibility evaluates per-yard timestamps from inventory.yard, sw
   expect(result.onSwitch.isYardHidden("alsauto", "franklin")).toBe(false);
   expect(result.onSwitch.isYardHidden("urgiis", "norbs")).toBe(false);
   expect(result.onSwitch.isYardHidden("upullrparts", "UPRRP-1")).toBe(false);
+
+  // Per-search query returns only >3d live yards (omitting fresh urgiis/fresh and departed urgiis/departed).
+  expect(result.onSwitch.yardConfirmedAt.has("urgiis:fresh")).toBe(false);
+  expect(result.onSwitch.yardConfirmedAt.has("urgiis:departed")).toBe(false);
   expect(result.onSwitch.yardConfirmedAt.get("urgiis:norbs")).toBe(norbsAt);
   expect(result.onSwitch.yardConfirmedAt.get("alsauto:franklin")).toBe(alsautoAt);
   expect(result.onSwitch.yardConfirmedAt.get("upullrparts:UPRRP-1")).toBe(upullrpartsAt);
+
+  // Decisions match the full directory/page-builder query identically.
+  expect(result.onSwitch.hiddenYards).toEqual(result.fullOnSwitch.hiddenYards);
+  expect(new Set<string>(result.onSwitch.hiddenSources)).toEqual(
+    new Set(result.fullOnSwitch.hidden),
+  );
 
   expect(result.afterNorbsExpires.hiddenSources).toEqual([
     "ddauto",
@@ -169,4 +197,8 @@ test("readSearchVisibility evaluates per-yard timestamps from inventory.yard, sw
   expect(result.afterNorbsExpires.hiddenYards).toEqual([{ source: "urgiis", code: "norbs" }]);
   expect(result.afterNorbsExpires.isYardHidden("urgiis", "norbs")).toBe(true);
   expect(result.afterNorbsExpires.isYardHidden("urgiis", "fresh")).toBe(false);
+  expect(result.afterNorbsExpires.hiddenYards).toEqual(result.fullAfterNorbsExpires.hiddenYards);
+  expect(new Set<string>(result.afterNorbsExpires.hiddenSources)).toEqual(
+    new Set(result.fullAfterNorbsExpires.hidden),
+  );
 });
