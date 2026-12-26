@@ -16,8 +16,6 @@ import type { Candidate, SavedSearchClient, SavedSearchFailure } from "../saved-
 import { suggestSavedSearchName } from "../saved-searches/editor.tsx";
 import type { BuyerPage } from "./guest-page.ts";
 
-const MAX_QUICK_SAVE_NAME_LENGTH = 80;
-
 export function shouldShowQuickSaveAlertCard(input: {
   readonly viewer: BuyerPage["viewer"] | undefined;
   readonly savedTier: Candidate["tier"] | null;
@@ -50,27 +48,7 @@ export function shouldShowQuickSaveAlertCard(input: {
 }
 
 export function quickSaveName(search: SearchUrl): string {
-  const suggested = suggestSavedSearchName(search);
-
-  if (suggested) return suggested;
-
-  const fallback = [
-    ...(search.facets?.trims ?? []).slice(0, 1),
-    ...(search.facets?.engines ?? []).slice(0, 1),
-    ...(search.facets?.transmissions ?? []).slice(0, 1),
-    ...(search.facets?.drivetrains ?? []).slice(0, 1),
-    ...(search.facets?.sources ?? []).slice(0, 1),
-  ]
-    .filter(Boolean)
-    .join(" ")
-    .replace(/\s+/gu, " ")
-    .trim();
-
-  if (!fallback) return "Saved vehicle search";
-
-  return fallback.length <= MAX_QUICK_SAVE_NAME_LENGTH
-    ? fallback
-    : fallback.slice(0, MAX_QUICK_SAVE_NAME_LENGTH).trim();
+  return suggestSavedSearchName(search) || "Saved vehicle search";
 }
 
 export function quickSaveAlertCopy(input: {

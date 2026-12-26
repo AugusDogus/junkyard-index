@@ -1,6 +1,10 @@
 import { X } from "lucide-react";
 import type { SearchUrl } from "@junkyard-index/search/url";
-import { formatFacetLabel } from "./locked-filters.ts";
+import {
+  formatArrivalWindowLabel,
+  formatFacetLabel,
+  formatYardTypesLabel,
+} from "./locked-filters.ts";
 import type { Preference } from "./location.tsx";
 
 type Chip = { label: string; remove(): void };
@@ -23,7 +27,7 @@ export function ActiveFilters({
 
   if (window)
     chips.push({
-      label: { "7d": "Last 7 days", "24h": "Last 24 hours", "48h": "Last 48 hours" }[window],
+      label: formatArrivalWindowLabel(window),
       remove() {
         const next = { ...search };
         delete next.arrivalWindow;
@@ -51,14 +55,11 @@ export function ActiveFilters({
     });
   }
 
-  const types = search.yardTypes ?? ["self_service"];
+  const yardTypeLabel = formatYardTypesLabel(search.yardTypes);
 
-  if (types.length !== 1 || types[0] !== "self_service") {
-    const label =
-      ["All yards", "Full-service only", "Full-service included"][types.length] ?? "All yards";
-
+  if (yardTypeLabel) {
     chips.push({
-      label,
+      label: yardTypeLabel,
       remove() {
         const next = { ...search };
         delete next.yardTypes;

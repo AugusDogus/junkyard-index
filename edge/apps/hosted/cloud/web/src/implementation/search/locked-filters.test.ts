@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { describeLockedUrlFilters, formatFacetLabel } from "./locked-filters.ts";
+import {
+  describeLockedUrlFilters,
+  formatArrivalWindowLabel,
+  formatFacetLabel,
+  formatYardTypesLabel,
+} from "./locked-filters.ts";
 
 describe("describeLockedUrlFilters", () => {
   test("returns null for paid viewers or searches without facets", () => {
@@ -76,8 +81,21 @@ describe("describeLockedUrlFilters", () => {
   });
 
   test("formatFacetLabel resolves known source display names for guests and paid users", () => {
+    expect(formatFacetLabel("sources", ["alsauto"])).toBe("Al's Auto Salvage");
     expect(formatFacetLabel("sources", ["pyp"])).toBe("LKQ Pick Your Part");
     expect(formatFacetLabel("sources", ["pyp", "row52"])).toBe("LKQ Pick Your Part, Row52");
     expect(formatFacetLabel("sources", ["pyp", "row52", "pullapart"])).toBe("3 sources");
+  });
+
+  test("formatArrivalWindowLabel and formatYardTypesLabel match filter chip labels", () => {
+    expect(formatArrivalWindowLabel("24h")).toBe("Last 24 hours");
+    expect(formatArrivalWindowLabel("48h")).toBe("Last 48 hours");
+    expect(formatArrivalWindowLabel("7d")).toBe("Last 7 days");
+
+    expect(formatYardTypesLabel(undefined)).toBeNull();
+    expect(formatYardTypesLabel(["self_service"])).toBeNull();
+    expect(formatYardTypesLabel([])).toBe("All yards");
+    expect(formatYardTypesLabel(["full_service"])).toBe("Full-service only");
+    expect(formatYardTypesLabel(["self_service", "full_service"])).toBe("Full-service included");
   });
 });

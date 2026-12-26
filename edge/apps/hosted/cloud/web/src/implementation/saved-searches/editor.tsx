@@ -17,6 +17,11 @@ import { SearchUrl } from "@junkyard-index/search/url";
 import { LoaderCircle } from "lucide-react";
 import { AuthPage } from "../../contracts/auth-page.ts";
 import { AdvancedSearch } from "../search/advanced-search.tsx";
+import {
+  formatArrivalWindowLabel,
+  formatFacetLabel,
+  formatYardTypesLabel,
+} from "../search/locked-filters.ts";
 import type { SavedSearchReceipt } from "../search/saved-search-prompt.ts";
 import type { Candidate, SavedSearchClient } from "./client.ts";
 
@@ -76,15 +81,30 @@ export function suggestSavedSearchName(search: SearchUrl): string {
           ? `Up to ${search.maxYear}`
           : "";
 
-  const subject =
+  const yards = search.facets?.yards;
+  const sources = search.facets?.sources;
+
+  const baseSubject =
     search.query?.trim() ||
     [
       ...(search.facets?.makes ?? []).slice(0, 2),
-      ...(search.facets?.yards ?? []).slice(0, 1),
+      ...(yards ?? []).slice(0, 1),
+      !yards?.length && sources?.length ? formatFacetLabel("sources", sources) : "",
       ...(search.facets?.states ?? []).slice(0, 2),
     ]
       .filter(Boolean)
       .join(" ");
+
+  const specFallback = [
+    ...(search.facets?.trims ?? []).slice(0, 1),
+    ...(search.facets?.engines ?? []).slice(0, 1),
+    ...(search.facets?.transmissions ?? []).slice(0, 1),
+    ...(search.facets?.drivetrains ?? []).slice(0, 1),
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const subject = baseSubject || specFallback;
 
   const extras = [
     !subject && (search.facets?.colors?.length ?? 0) > 0
@@ -101,6 +121,50 @@ export function suggestSavedSearchName(search: SearchUrl): string {
   return combined.length <= MAX_SUGGESTED_NAME_LENGTH
     ? combined
     : combined.slice(0, MAX_SUGGESTED_NAME_LENGTH).trim();
+}
+
+export function formatSearchCriteriaSummary(search: SearchUrl): string {
+  const facetLabels = (
+    [
+      "makes",
+      "drivetrains",
+      "transmissions",
+      "engines",
+      "trims",
+      "colors",
+      "states",
+      "yards",
+      "sources",
+    ] as const
+  ).flatMap((key) => {
+    const values = search.facets?.[key];
+
+    return values?.length ? [formatFacetLabel(key, values)] : [];
+  });
+
+  const years =
+    search.minYear && search.maxYear
+      ? search.minYear === search.maxYear
+        ? String(search.minYear)
+        : `${search.minYear}-${search.maxYear}`
+      : search.minYear
+        ? `${search.minYear}+`
+        : search.maxYear
+          ? `Up to ${search.maxYear}`
+          : "";
+
+  return (
+    [
+      search.query?.trim(),
+      ...facetLabels,
+      years,
+      search.arrivalWindow ? formatArrivalWindowLabel(search.arrivalWindow) : "",
+      search.radius ? `Within ${search.radius} miles` : "",
+      formatYardTypesLabel(search.yardTypes),
+    ]
+      .filter(Boolean)
+      .join(", ") || "All vehicles"
+  );
 }
 
 export function savedSearchAlertSubscribeHref(input: {
@@ -410,18 +474,7 @@ export function SavedEditor({
     }
   }
 
-  const criteriaSummary =
-    [
-      search.query,
-      ...Object.values(search.facets ?? {}).flat(),
-      search.minYear,
-      search.maxYear,
-      search.arrivalWindow,
-      search.radius && "Within " + search.radius + " miles",
-      ...(search.yardTypes ?? []),
-    ]
-      .filter(Boolean)
-      .join(", ") || "All vehicles";
+  const criteriaSummary = formatSearchCriteriaSummary(search);
 
   const subscribeAlertsHref = savedSearchAlertSubscribeHref({ rowId: row?.id, search });
 
