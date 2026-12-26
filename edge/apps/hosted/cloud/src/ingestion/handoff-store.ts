@@ -32,6 +32,12 @@ export const HandoffSnapshot = Schema.Struct({
 
 export type HandoffSnapshot = typeof HandoffSnapshot.Type;
 
+interface HandoffBucketListResult {
+  readonly objects: readonly { readonly key: string }[];
+  readonly truncated: boolean;
+  readonly cursor?: string;
+}
+
 export interface HandoffBucket {
   readonly put: (
     key: string,
@@ -48,6 +54,12 @@ export interface HandoffBucket {
     unknown,
     RuntimeContext
   >;
+  readonly delete?: (keys: string | string[]) => Effect.Effect<void, unknown, RuntimeContext>;
+  readonly list?: (options?: {
+    readonly prefix?: string;
+    readonly cursor?: string;
+    readonly limit?: number;
+  }) => Effect.Effect<HandoffBucketListResult, unknown, RuntimeContext>;
 }
 
 export function handoffKey(day: typeof IngestionDay.Type, source: IngestionSource): string {
@@ -157,7 +169,25 @@ export function readTerminalCursor(bucket: HandoffBucket, source: IngestionSourc
   }).pipe(Effect.provide(RuntimeContext.phantom));
 }
 
-export const ProgressCheckpoint = Schema.Struct({
+const sha256Hex = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
+
+const StreamedVehiclePartRef = Schema.Struct({
+  key: Schema.NonEmptyString,
+  ordinal: natural,
+  vehicleCount: Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(1000)),
+  sha256: sha256Hex,
+});
+
+export type StreamedVehiclePartRef = typeof StreamedVehiclePartRef.Type;
+
+const VinYardGroup = Schema.Struct({
+  locationCode: Schema.NonEmptyString,
+  vins: Schema.Array(Schema.NonEmptyString),
+});
+
+export type VinYardGroup = typeof VinYardGroup.Type;
+
+const ProgressCheckpointV1 = Schema.Struct({
   version: Schema.Literal(1),
   source: IngestionSource,
   day: IngestionDay,
@@ -183,9 +213,44 @@ export const ProgressCheckpoint = Schema.Struct({
   diagnostics: Schema.optionalKey(CheckpointDiagnostics),
 });
 
+export type ProgressCheckpointV1 = typeof ProgressCheckpointV1.Type;
+
+const ProgressCheckpointV2 = Schema.Struct({
+  version: Schema.Literal(2),
+  source: IngestionSource,
+  day: IngestionDay,
+  crawlStartedAt: Schema.optionalKey(natural),
+  cursor: Schema.Unknown,
+  checkpointState: Schema.optionalKey(Schema.Unknown),
+  pendingPublish: Schema.optionalKey(CensusIdentity),
+  staged: Schema.optionalKey(Schema.Boolean),
+  pagesProcessed: natural,
+  raw: natural,
+  processed: natural,
+  rejected: natural,
+  reportedDuplicates: natural,
+  yards: Schema.Array(CensusYard),
+  vehicles: Schema.Array(CensusVehicle),
+  observed: Schema.Array(
+    Schema.Struct({
+      vin: Schema.NonEmptyString,
+      locationCode: Schema.NonEmptyString,
+    }),
+  ),
+  streamedParts: Schema.Array(StreamedVehiclePartRef),
+  vinYards: Schema.Array(VinYardGroup),
+  consecutiveCooldowns: Schema.optionalKey(natural),
+  diagnostics: Schema.optionalKey(CheckpointDiagnostics),
+});
+
+export type ProgressCheckpointV2 = typeof ProgressCheckpointV2.Type;
+
+const ProgressCheckpoint = Schema.Union([ProgressCheckpointV1, ProgressCheckpointV2]);
+
 export type ProgressCheckpoint = typeof ProgressCheckpoint.Type;
 
 const CHECKPOINT_VEHICLE_PART_SIZE = 10_000;
+const R2_DELETE_BATCH_SIZE = 1_000;
 const ProgressCheckpointVehiclePart = Schema.Array(CensusVehicle);
 const isProgressCheckpointVehiclePart = Schema.is(ProgressCheckpointVehiclePart);
 
@@ -193,7 +258,10 @@ const decodeProgressCheckpointVehiclePart = Schema.decodeUnknownOption(
   ProgressCheckpointVehiclePart,
 );
 
-const PROGRESS_CHECKPOINT_KEYS = new Set(Object.keys(ProgressCheckpoint.fields));
+const PROGRESS_CHECKPOINT_V1_KEYS = new Set(Object.keys(ProgressCheckpointV1.fields));
+const PROGRESS_CHECKPOINT_V2_KEYS = new Set(Object.keys(ProgressCheckpointV2.fields));
+const STREAMED_PART_REF_KEYS = new Set(Object.keys(StreamedVehiclePartRef.fields));
+const VIN_YARD_GROUP_KEYS = new Set(Object.keys(VinYardGroup.fields));
 const CENSUS_YARD_KEYS = new Set(Object.keys(CensusYard.fields));
 const CENSUS_VEHICLE_KEYS = new Set(Object.keys(CensusVehicle.fields));
 const OBSERVED_KEYS = new Set(["vin", "locationCode"]);
@@ -202,7 +270,10 @@ const YARD_ISSUE_KEYS = new Set(["code", "disposition", "reason"]);
 const DEFERRAL_DIAGNOSTIC_KEYS = new Set(["status", "retryAfter", "elapsedMs", "kind", "message"]);
 
 type StrictCheckpointRecord =
-  | ProgressCheckpoint
+  | ProgressCheckpointV1
+  | ProgressCheckpointV2
+  | StreamedVehiclePartRef
+  | VinYardGroup
   | typeof CensusYard.Type
   | typeof CensusVehicle.Type
   | ProgressCheckpoint["observed"][number]
@@ -218,9 +289,7 @@ function hasExcessKeys(value: StrictCheckpointRecord, allowed: ReadonlySet<strin
   return false;
 }
 
-function isStrictProgressCheckpoint(value: unknown): value is ProgressCheckpoint {
-  if (!isProgressCheckpoint(value) || hasExcessKeys(value, PROGRESS_CHECKPOINT_KEYS)) return false;
-
+function hasValidSharedStrictFields(value: ProgressCheckpointV1 | ProgressCheckpointV2): boolean {
   for (const yard of value.yards) {
     if (hasExcessKeys(yard, CENSUS_YARD_KEYS)) return false;
   }
@@ -250,6 +319,28 @@ function isStrictProgressCheckpoint(value: unknown): value is ProgressCheckpoint
   return true;
 }
 
+function isStrictProgressCheckpointV1(value: unknown): value is ProgressCheckpointV1 {
+  if (!isProgressCheckpointV1(value) || hasExcessKeys(value, PROGRESS_CHECKPOINT_V1_KEYS))
+    return false;
+
+  return hasValidSharedStrictFields(value);
+}
+
+function isStrictProgressCheckpointV2(value: unknown): value is ProgressCheckpointV2 {
+  if (!isProgressCheckpointV2(value) || hasExcessKeys(value, PROGRESS_CHECKPOINT_V2_KEYS))
+    return false;
+
+  for (const part of value.streamedParts) {
+    if (hasExcessKeys(part, STREAMED_PART_REF_KEYS)) return false;
+  }
+
+  for (const group of value.vinYards) {
+    if (hasExcessKeys(group, VIN_YARD_GROUP_KEYS)) return false;
+  }
+
+  return hasValidSharedStrictFields(value);
+}
+
 function isStrictVehiclePart(value: unknown): value is readonly CensusVehicle[] {
   if (!isProgressCheckpointVehiclePart(value)) return false;
 
@@ -272,6 +363,74 @@ function progressCheckpointPartKey(
   return `progress/v2/${day}/${source}.part-${partIndex}.json`;
 }
 
+function progressCheckpointPartsPrefix(
+  day: typeof IngestionDay.Type,
+  source: IngestionSource,
+): string {
+  return `progress/v2/${day}/${source}/parts/`;
+}
+
+export function progressStreamedPartKey(params: {
+  readonly day: typeof IngestionDay.Type;
+  readonly source: IngestionSource;
+  readonly runId: string;
+  readonly ordinal: number;
+  readonly sha256: string;
+}): string {
+  const safeRunId = sanitizeRunIdSegment(params.runId);
+  const hashPrefix = params.sha256.slice(0, 16);
+
+  return `${progressCheckpointPartsPrefix(params.day, params.source)}${safeRunId}-${params.ordinal}-${hashPrefix}.json`;
+}
+
+export function storeStreamedVehiclePart(
+  bucket: HandoffBucket,
+  key: string,
+  vehicles: readonly CensusVehicle[],
+) {
+  return bucket
+    .put(key, JSON.stringify(vehicles), {
+      httpMetadata: { contentType: "application/json" },
+    })
+    .pipe(Effect.asVoid, Effect.provide(RuntimeContext.phantom));
+}
+
+export function readStreamedVehiclePart(bucket: HandoffBucket, key: string) {
+  return Effect.gen(function* () {
+    const object = yield* bucket.get(key);
+
+    if (!object) return null;
+
+    const text = yield* object.text();
+
+    if (!text) return null;
+
+    return parseProgressCheckpointPart(text);
+  }).pipe(Effect.provide(RuntimeContext.phantom));
+}
+
+export function deleteBucketKeys(bucket: HandoffBucket, keys: readonly string[]) {
+  const unique = [...new Set(keys)].filter((key) => key.length > 0);
+
+  if (unique.length === 0) return Effect.void;
+
+  return Effect.gen(function* () {
+    if (bucket.delete) {
+      for (let offset = 0; offset < unique.length; offset += R2_DELETE_BATCH_SIZE) {
+        const batch = unique.slice(offset, offset + R2_DELETE_BATCH_SIZE);
+
+        yield* bucket.delete(batch);
+      }
+
+      return;
+    }
+
+    for (const key of unique) {
+      yield* bucket.put(key, "", { httpMetadata: { contentType: "application/json" } });
+    }
+  }).pipe(Effect.asVoid, Effect.provide(RuntimeContext.phantom));
+}
+
 export function storeProgressCheckpoint(
   bucket: HandoffBucket,
   checkpoint: ProgressCheckpoint,
@@ -280,6 +439,14 @@ export function storeProgressCheckpoint(
   const key = progressCheckpointKey(checkpoint.day, checkpoint.source);
 
   return Effect.gen(function* () {
+    if (checkpoint.version === 2) {
+      yield* bucket.put(key, JSON.stringify(checkpoint), {
+        httpMetadata: { contentType: "application/json" },
+      });
+
+      return;
+    }
+
     if (checkpoint.vehicles.length <= partSize) {
       yield* bucket.put(key, JSON.stringify(checkpoint), {
         httpMetadata: { contentType: "application/json" },
@@ -300,7 +467,7 @@ export function storeProgressCheckpoint(
       );
     }
 
-    const manifest: ProgressCheckpoint = {
+    const manifest: ProgressCheckpointV1 = {
       ...checkpoint,
       vehicles: [],
       vehicleParts: partCount,
@@ -312,19 +479,81 @@ export function storeProgressCheckpoint(
   }).pipe(Effect.provide(RuntimeContext.phantom));
 }
 
+export interface ClearProgressCheckpointOptions {
+  readonly keepParts?: boolean;
+  readonly extraPartKeys?: readonly string[];
+}
+
 export function clearProgressCheckpoint(
   bucket: HandoffBucket,
   day: typeof IngestionDay.Type,
   source: IngestionSource,
+  options?: ClearProgressCheckpointOptions,
 ) {
   const key = progressCheckpointKey(day, source);
 
-  return bucket
-    .put(key, "", { httpMetadata: { contentType: "application/json" } })
-    .pipe(Effect.asVoid, Effect.provide(RuntimeContext.phantom));
+  return Effect.gen(function* () {
+    const keysToDelete: string[] = [];
+
+    if (!options?.keepParts) {
+      const existing = yield* bucket.get(key).pipe(Effect.catchCause(() => Effect.succeed(null)));
+
+      if (existing) {
+        const text = yield* existing.text().pipe(Effect.catchCause(() => Effect.succeed("")));
+
+        if (text) {
+          const manifest = parseProgressCheckpoint(text);
+
+          if (manifest?.version === 2) {
+            for (const part of manifest.streamedParts) keysToDelete.push(part.key);
+          } else if (manifest?.version === 1 && (manifest.vehicleParts ?? 0) > 0) {
+            const count = manifest.vehicleParts ?? 0;
+
+            for (let index = 0; index < count; index += 1) {
+              keysToDelete.push(progressCheckpointPartKey(day, source, index));
+            }
+          }
+        }
+      }
+
+      if (options?.extraPartKeys) {
+        for (const extraKey of options.extraPartKeys) keysToDelete.push(extraKey);
+      }
+
+      if (bucket.list) {
+        const prefix = progressCheckpointPartsPrefix(day, source);
+        let listCursor: string | undefined = undefined;
+
+        while (true) {
+          const listing: HandoffBucketListResult | null = yield* bucket
+            .list(listCursor !== undefined ? { prefix, cursor: listCursor } : { prefix })
+            .pipe(Effect.catchCause(() => Effect.succeed(null)));
+
+          if (!listing) break;
+
+          for (const obj of listing.objects) keysToDelete.push(obj.key);
+
+          if (!listing.truncated || listing.cursor === undefined) break;
+
+          listCursor = listing.cursor;
+        }
+      }
+    }
+
+    if (bucket.delete) {
+      yield* bucket.delete(key);
+    } else {
+      yield* bucket.put(key, "", { httpMetadata: { contentType: "application/json" } });
+    }
+
+    if (keysToDelete.length > 0) {
+      yield* deleteBucketKeys(bucket, keysToDelete);
+    }
+  }).pipe(Effect.asVoid, Effect.provide(RuntimeContext.phantom));
 }
 
-const isProgressCheckpoint = Schema.is(ProgressCheckpoint);
+const isProgressCheckpointV1 = Schema.is(ProgressCheckpointV1);
+const isProgressCheckpointV2 = Schema.is(ProgressCheckpointV2);
 const decodeProgressCheckpoint = Schema.decodeUnknownOption(ProgressCheckpoint);
 
 function parseProgressCheckpoint(text: string): ProgressCheckpoint | null {
@@ -338,7 +567,9 @@ function parseProgressCheckpoint(text: string): ProgressCheckpoint | null {
 
   // Validate in place without deep-cloning 60k+ vehicle objects on Worker resume,
   // while falling back to decoding when excess properties need stripping.
-  if (isStrictProgressCheckpoint(parsed)) return parsed;
+  if (isStrictProgressCheckpointV2(parsed)) return parsed;
+
+  if (isStrictProgressCheckpointV1(parsed)) return parsed;
 
   return Option.getOrNull(decodeProgressCheckpoint(parsed));
 }
@@ -377,6 +608,9 @@ export function readProgressCheckpoint(
 
     if (!manifest) return null;
 
+    // Version 2 manifests reference immutable R2 vehicle parts loaded lazily at staging.
+    if (manifest.version === 2) return manifest;
+
     const partCount = manifest.vehicleParts ?? 0;
 
     if (partCount === 0) return manifest;
@@ -402,7 +636,7 @@ export function readProgressCheckpoint(
     return {
       ...manifest,
       vehicles,
-    } satisfies ProgressCheckpoint;
+    } satisfies ProgressCheckpointV1;
   }).pipe(Effect.provide(RuntimeContext.phantom));
 }
 

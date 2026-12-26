@@ -1,0 +1,2000 @@
+import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
+import { PgliteClient } from "@effect/sql-pglite";
+import { CALTON_MINIMUM_INVENTORY, CALTON_YARD } from "@junkyard-index/crawlers/calton-yard";
+import { HOLLANDER_YARDS } from "@junkyard-index/crawlers/hollander-yards";
+import type { IngestionSource } from "@junkyard-index/inventory/source";
+import { addPackedSearchCards } from "@junkyard-index/search/packed-card";
+import { expect, test } from "bun:test";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql";
+import { createAcceptedCensusBaseline } from "../migrations/accepted-census-baseline.ts";
+import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
+import { createDefaultCountReceipt } from "../migrations/default-count-receipt.ts";
+import {
+  addLegacyInventoryPaths,
+  createDirectorySitemaps,
+} from "../migrations/directory-sitemap.ts";
+import { createIngestionSourceDay } from "../migrations/ingestion-source-day.ts";
+import { addIngestionSourceDayFailedAttempts } from "../migrations/ingestion-source-day-failed-attempts.ts";
+import { createInventory } from "../migrations/inventory.ts";
+import { createReconciliations } from "../migrations/inventory-reconciliation.ts";
+import { createNativeYardDirectory } from "../migrations/native-yard-directory.ts";
+import { addPublicationClock } from "../migrations/publication-clock.ts";
+import { createSearch } from "../migrations/search.ts";
+import { addVehicleSpecFilters } from "../migrations/search-vehicle-specs.ts";
+import { createSearchVisibility } from "../migrations/search-visibility.ts";
+import { createSourceCensus } from "../migrations/source-census.ts";
+import { createSourcePause } from "../migrations/source-pause.ts";
+import { createVehicleObservation } from "../migrations/vehicle-observation.ts";
+import { createYardPageContexts } from "../migrations/yard-page-context.ts";
+import { seedSourceCensusBaseline } from "../publication/baseline.ts";
+import type {
+  CensusIdentity,
+  CensusPart,
+  CensusPlan,
+  CensusVehicle,
+  CensusYard,
+} from "../publication/contracts.ts";
+import { reconcileYardInventory } from "../publication/reconcile-yard.ts";
+import {
+  censusPartDigest,
+  openSourceCensus,
+  publishSourceCensus,
+  scopedSourcePrior,
+  stageSourceCensusPart,
+} from "../publication/source.ts";
+import { runSourceDailyIngestion, type ProgressCheckpointStore } from "./census-driver.ts";
+import type { ChunkRunner } from "./container-client.ts";
+import {
+  IngestionDay,
+  UNPLACED_LOCATION,
+  type ChunkRequest,
+  type ChunkResponse,
+} from "./contracts.ts";
+import { listKnownSourceYards, listSourceDays } from "./day-store.ts";
+import {
+  clearProgressCheckpoint,
+  deleteBucketKeys,
+  readProgressCheckpoint,
+  readStreamedVehiclePart,
+  storeProgressCheckpoint,
+  storeStreamedVehiclePart,
+  type HandoffBucket,
+  type HandoffSnapshot,
+  type ProgressCheckpointV1,
+  type TerminalCursorRecord,
+} from "./handoff-store.ts";
+import { CHECKPOINT_RESUME_ERROR, dueSources } from "./schedule.ts";
+
+const makeYard = (
+  source: CensusYard["source"],
+  code: string,
+  name: string,
+  city = "Chicago",
+  state = "IL",
+): CensusYard => ({
+  source,
+  code,
+  name,
+  operator: name,
+  address: "100 Main St",
+  city,
+  state,
+  postalCode: "60601",
+  lat: 41.88,
+  lng: -87.63,
+  websiteUrl: "https://example.invalid",
+  phone: null,
+  email: null,
+});
+
+const makeVehicle = (
+  source: CensusVehicle["source"],
+  locationCode: string,
+  vinPrefix: string,
+  index: number,
+  availableDate: string,
+): CensusVehicle => ({
+  source,
+  vin: `${vinPrefix}${String(index).padStart(17 - vinPrefix.length, "0")}`,
+  year: 2018,
+  make: "Honda",
+  model: "Civic",
+  color: "Silver",
+  stockNumber: `STK-${locationCode}-${index}`,
+  imageUrl: null,
+  availableDate,
+  locationCode,
+  locationName: `Yard ${locationCode}`,
+  locationCity: "Chicago",
+  state: "Illinois",
+  stateAbbr: "IL",
+  lat: 41.88,
+  lng: -87.63,
+  section: null,
+  row: "A1",
+  space: null,
+  detailsUrl: null,
+  partsUrl: null,
+  pricesUrl: null,
+  engine: null,
+  trim: null,
+  transmission: null,
+});
+
+const setupBaseSchema = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`CREATE TABLE effect_sql_migrations(migration_id integer PRIMARY KEY)`;
+  yield* sql`INSERT INTO effect_sql_migrations SELECT generate_series(1, 37)`;
+  yield* createInventory;
+  yield* createSearch;
+  yield* addVehicleSpecFilters;
+  yield* addPackedSearchCards;
+  yield* createDefaultCountReceipt;
+  yield* createDirectorySitemaps;
+  yield* addLegacyInventoryPaths;
+  yield* createReconciliations;
+  yield* createCrawlerPublication;
+  yield* createAcceptedCensusBaseline;
+  yield* addPublicationClock;
+  yield* createYardPageContexts;
+  yield* createSearchVisibility;
+  yield* createSourceCensus;
+  yield* createNativeYardDirectory;
+  yield* createSourcePause;
+  yield* createVehicleObservation;
+  yield* createIngestionSourceDay;
+  yield* addIngestionSourceDayFailedAttempts;
+  yield* sql`INSERT INTO inventory.source_pause(singleton, captured_at, owner_paused, flag_paused, authority)
+    VALUES(true, 1000, '[]'::jsonb, '[]'::jsonb, 'native')`;
+  yield* sql`INSERT INTO inventory.publication_bootstrap(singleton, sha256, index_version, baselines, departures, patterns)
+    VALUES(true, repeat('0', 64), 1, 0, 0, 0)`;
+});
+
+interface MockR2State {
+  readonly objects: Map<string, string>;
+  readonly bucket: HandoffBucket;
+  readonly progressStore: ProgressCheckpointStore;
+  readonly stats: {
+    partPuts: number;
+    partGets: number;
+    manifestPuts: number;
+    manifestGets: number;
+    deletes: number;
+  };
+  readonly failNextPut: (predicate: (key: string) => boolean) => void;
+}
+
+function createMockR2(): MockR2State {
+  const objects = new Map<string, string>();
+  const stats = { partPuts: 0, partGets: 0, manifestPuts: 0, manifestGets: 0, deletes: 0 };
+  let failPutPredicate: ((key: string) => boolean) | null = null;
+
+  const bucket: HandoffBucket = {
+    put: (key, value) =>
+      Effect.suspend(() => {
+        if (failPutPredicate !== null && failPutPredicate(key)) {
+          failPutPredicate = null;
+
+          return Effect.fail(new Error(`Simulated R2 put failure on ${key}`));
+        }
+
+        if (key.includes("/parts/")) stats.partPuts += 1;
+        else if (key.startsWith("progress/v2/")) stats.manifestPuts += 1;
+
+        objects.set(key, value);
+
+        return Effect.succeed(null);
+      }),
+    get: (key) =>
+      Effect.sync(() => {
+        if (key.includes("/parts/")) stats.partGets += 1;
+        else if (key.startsWith("progress/v2/")) stats.manifestGets += 1;
+
+        const text = objects.get(key);
+
+        return text === undefined ? null : { text: () => Effect.succeed(text) };
+      }),
+    delete: (keys) =>
+      Effect.sync(() => {
+        const list = Array.isArray(keys) ? keys : [keys];
+        stats.deletes += list.length;
+
+        for (const key of list) objects.delete(key);
+      }),
+    list: (options) =>
+      Effect.sync(() => {
+        const prefix = options?.prefix ?? "";
+        const matched: { readonly key: string }[] = [];
+
+        for (const key of objects.keys()) {
+          if (key.startsWith(prefix)) matched.push({ key });
+        }
+
+        return { objects: matched, truncated: false };
+      }),
+  };
+
+  const progressStore: ProgressCheckpointStore = {
+    load: (day, source) =>
+      readProgressCheckpoint(bucket, day, source).pipe(
+        Effect.catchCause(() => Effect.succeed(null)),
+      ),
+    save: (checkpoint) => storeProgressCheckpoint(bucket, checkpoint).pipe(Effect.ignore),
+    clear: (day, source, options) =>
+      clearProgressCheckpoint(bucket, day, source, options).pipe(Effect.ignore),
+    writePart: (key, vehicles) => storeStreamedVehiclePart(bucket, key, vehicles),
+    readPart: (key) =>
+      readStreamedVehiclePart(bucket, key).pipe(Effect.catchCause(() => Effect.succeed(null))),
+    deleteParts: (keys) => deleteBucketKeys(bucket, keys).pipe(Effect.ignore),
+  };
+
+  return {
+    objects,
+    bucket,
+    progressStore,
+    stats,
+    failNextPut: (predicate) => {
+      failPutPredicate = predicate;
+    },
+  };
+}
+
+/** Faithful reference implementation of origin/main's in-memory `vehiclesByVin`
+ * + `buildCensusParts` driver logic for end-to-end Postgres parity checks. */
+const runLegacyInMemoryReference = Effect.fnUntraced(function* (params: {
+  readonly source: IngestionSource;
+  readonly day: typeof IngestionDay.Type;
+  readonly runId: string;
+  readonly chunks: readonly ChunkResponse[];
+  readonly startedAt: number;
+}) {
+  const { source, day, runId, chunks, startedAt } = params;
+  const yardsByCode = new Map<string, CensusYard>();
+  const vehiclesByVin = new Map<string, CensusVehicle>();
+  const observedByKey = new Map<string, { vin: string; locationCode: string }>();
+
+  let raw = 0;
+  let processed = 0;
+  let rejected = 0;
+  let reportedDuplicates = 0;
+
+  for (const chunk of chunks) {
+    if (chunk.restart) {
+      yardsByCode.clear();
+      vehiclesByVin.clear();
+      observedByKey.clear();
+      raw = 0;
+      processed = 0;
+      rejected = 0;
+      reportedDuplicates = 0;
+    }
+
+    for (const yard of chunk.yards) yardsByCode.set(yard.code, yard);
+
+    for (const vehicle of chunk.vehicles) {
+      if (!vehiclesByVin.has(vehicle.vin)) vehiclesByVin.set(vehicle.vin, vehicle);
+    }
+
+    for (const obs of chunk.observedVins) {
+      if (source !== "partsgalore") {
+        const existing = vehiclesByVin.get(obs.vin);
+
+        if (existing && existing.locationCode === obs.locationCode) continue;
+      }
+
+      observedByKey.set(`${obs.locationCode}\0${obs.vin}`, obs);
+    }
+
+    raw += chunk.raw;
+    processed += chunk.processed;
+    rejected += chunk.rejected;
+    reportedDuplicates += chunk.duplicateVehicles;
+  }
+
+  const yards = [...yardsByCode.values()].sort((a, b) => a.code.localeCompare(b.code));
+  const vehicles = [...vehiclesByVin.values()].sort((a, b) => a.vin.localeCompare(b.vin));
+  const acceptedCodes = new Set(yards.map((y) => y.code));
+  const [firstYard] = yards;
+
+  if (!firstYard) throw new Error("Expected at least one yard");
+
+  const observations = [...observedByKey.values()];
+  const knownYards = yield* listKnownSourceYards(source);
+  const placeable = knownYards.every((code) => acceptedCodes.has(code));
+  const acceptedVins = new Set(placeable ? vehicles.map((v) => v.vin) : []);
+
+  const extraObserved = observations.flatMap((o) => {
+    if (acceptedCodes.has(o.locationCode)) return [o];
+
+    return placeable && o.locationCode === UNPLACED_LOCATION && !acceptedVins.has(o.vin)
+      ? [{ vin: o.vin, locationCode: firstYard.code }]
+      : [];
+  });
+
+  const maxPerPart = 1000;
+  const totalSlices = Math.max(1, Math.ceil(vehicles.length / maxPerPart));
+  const totalProcessed = Math.max(processed, vehicles.length + rejected);
+  const totalRaw = Math.max(raw, totalProcessed);
+  const extraProcessed = totalProcessed - vehicles.length;
+  const extraRaw = totalRaw - totalProcessed;
+  const parts: CensusPart[] = [];
+
+  for (let ordinal = 0; ordinal < totalSlices; ordinal += 1) {
+    const slice = vehicles.slice(ordinal * maxPerPart, (ordinal + 1) * maxPerPart);
+    const observedMap = new Map<string, { vin: string; locationCode: string }>();
+
+    for (const vehicle of slice) {
+      observedMap.set(`${vehicle.locationCode}\0${vehicle.vin}`, {
+        vin: vehicle.vin,
+        locationCode: vehicle.locationCode,
+      });
+    }
+
+    if (ordinal === 0) {
+      for (const obs of extraObserved) {
+        observedMap.set(`${obs.locationCode}\0${obs.vin}`, obs);
+      }
+    }
+
+    const partProcessed = slice.length + (ordinal === 0 ? extraProcessed : 0);
+    const partRaw = partProcessed + (ordinal === 0 ? extraRaw : 0);
+
+    const basePart: CensusPart = {
+      ordinal,
+      yards: ordinal === 0 ? yards : [],
+      vehicles: slice,
+      observed: [...observedMap.values()],
+      raw: partRaw,
+      processed: partProcessed,
+      rejected: ordinal === 0 ? rejected : 0,
+    };
+
+    parts.push(
+      ordinal === 0 && reportedDuplicates > 0 ? { ...basePart, reportedDuplicates } : basePart,
+    );
+  }
+
+  const partDigests = parts.map(censusPartDigest);
+  const [firstDigest, ...restDigests] = partDigests;
+
+  if (!firstDigest) throw new Error("Expected at least one part digest");
+
+  const closureSha256 = createHash("sha256")
+    .update(JSON.stringify({ source, day, runId, parts: partDigests }))
+    .digest("hex");
+
+  const identity: CensusIdentity = { source, day, runId, closureSha256 };
+
+  const allCodes = [...new Set([...acceptedCodes, ...knownYards])].sort((a, b) =>
+    a.localeCompare(b),
+  );
+
+  const yardDispositions = allCodes.map((code) => ({
+    code,
+    disposition: acceptedCodes.has(code) ? ("accepted" as const) : ("preserved" as const),
+  }));
+
+  const [firstDisp, ...restDisp] = yardDispositions;
+
+  if (!firstDisp) throw new Error("Expected at least one yard disposition");
+
+  const planYards: CensusPlan["yards"] = [firstDisp, ...restDisp];
+  const priorAccepted = yield* scopedSourcePrior(source, planYards);
+
+  const expected: CensusPlan["expected"] =
+    reportedDuplicates > 0
+      ? {
+          raw: totalRaw,
+          processed: totalProcessed,
+          rejected,
+          unique: vehicles.length,
+          reportedDuplicates,
+        }
+      : { raw: totalRaw, processed: totalProcessed, rejected, unique: vehicles.length };
+
+  const plan: CensusPlan = {
+    ...identity,
+    startedAt,
+    priorAccepted,
+    parts: [firstDigest, ...restDigests],
+    yards: planYards,
+    expected,
+  };
+
+  yield* openSourceCensus(plan);
+
+  for (const part of parts) yield* stageSourceCensusPart(identity, part);
+
+  return yield* publishSourceCensus(identity);
+});
+
+const snapshotPostgresState = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  const vehicles = yield* sql`SELECT
+    vin, source, location_code, year, make, model, stock_number,
+    available_date, missing_since_at IS NULL AS present
+    FROM inventory.vehicle
+    ORDER BY vin COLLATE "C"`;
+
+  const yards = yield* sql`SELECT
+    source, code, name, city, state
+    FROM inventory.yard
+    ORDER BY source, code COLLATE "C"`;
+
+  const publishedYards = yield* sql`SELECT
+    source, code, disposition, accepted, observed
+    FROM inventory.source_census_published_yard
+    ORDER BY source, code COLLATE "C"`;
+
+  const publications = yield* sql`SELECT
+    source, yard, accepted, observed
+    FROM inventory.crawl_publication
+    ORDER BY source, yard COLLATE "C"`;
+
+  const [defaultCount] = yield* sql<{ verified: boolean }>`
+    SELECT search.verify_default_count() AS verified`;
+
+  const [searchCount] = yield* sql<{ n: number }>`
+    SELECT count(*)::integer AS n FROM search.vehicle`;
+
+  return {
+    vehicles,
+    yards,
+    publishedYards,
+    publications,
+    defaultCountVerified: defaultCount?.verified ?? false,
+    searchCount: searchCount?.n ?? 0,
+  };
+});
+
+interface ParityScenario {
+  readonly name: string;
+  readonly source: IngestionSource;
+  readonly setupSource: Effect.Effect<void, unknown, SqlClient.SqlClient>;
+  readonly chunks: readonly ChunkResponse[];
+  readonly maxChunksPerPass?: number;
+}
+
+const buildParityScenarios = (day: typeof IngestionDay.Type, nowMs: number): ParityScenario[] => {
+  const arrivalIso = new Date(nowMs - 86_400_000).toISOString();
+  const yesterday = nowMs - 86_400_000;
+
+  // 1. PYP: 5,100 vehicles across 2 yards, chunk.restart after part flush,
+  //    batchContinuation slices, multi-yard observedVins + unplaced `*`.
+  const pypY1 = makeYard("pyp", "pyp-tx-1", "LKQ Austin", "Austin", "TX");
+  const pypY2 = makeYard("pyp", "pyp-tx-2", "LKQ Dallas", "Dallas", "TX");
+
+  const pypStaleBeforeRestart = Array.from({ length: 1200 }, (_, i) =>
+    makeVehicle("pyp", "pyp-tx-1", "1PYPSTALE", i + 1, arrivalIso),
+  );
+
+  const pypY1Cars = Array.from({ length: 2600 }, (_, i) =>
+    makeVehicle("pyp", "pyp-tx-1", "1PYPY1CAR", i + 1, arrivalIso),
+  );
+
+  const pypY2Cars = Array.from({ length: 2500 }, (_, i) =>
+    makeVehicle("pyp", "pyp-tx-2", "1PYPY2CAR", i + 1, arrivalIso),
+  );
+
+  const pypUnplacedCar = makeVehicle("pyp", "pyp-tx-1", "1PYPUNPLC", 1, arrivalIso);
+  const pypMultiYardVin = pypY1Cars[0]?.vin ?? "1PYPY1CAR00000001";
+
+  const pypChunks: ChunkResponse[] = [
+    // Flushes 1 immutable R2 part (1000 cars) + 200 active before restart wipes it.
+    {
+      source: "pyp",
+      status: "paused",
+      terminal: false,
+      cursor: { source: "pyp", storeIndex: 0, page: 1 },
+      pagesProcessed: 1,
+      raw: 1200,
+      processed: 1200,
+      rejected: 0,
+      duplicateVehicles: 0,
+      vehicles: pypStaleBeforeRestart,
+      yards: [pypY1],
+      observedVins: [{ vin: "1PYPSTALE00000001", locationCode: "pyp-tx-1" }],
+      errors: [],
+      retryAfterMs: 1000,
+    },
+    // chunk.restart clears vinYardIndex, streamedParts (marking stale key obsolete),
+    // observedByKey, yardsByCode, and counters, then streams batchContinuation slices.
+    {
+      source: "pyp",
+      status: "paused",
+      terminal: false,
+      restart: true,
+      cursor: { source: "pyp", storeIndex: 0, page: 1 },
+      pagesProcessed: 0,
+      raw: 0,
+      processed: 0,
+      rejected: 0,
+      duplicateVehicles: 0,
+      vehicles: pypY1Cars.slice(0, 1500),
+      yards: [],
+      observedVins: [],
+      errors: [],
+      batchContinuation: { id: "pyp-batch-1", offset: 1500 },
+    },
+    {
+      source: "pyp",
+      status: "paused",
+      terminal: false,
+      cursor: { source: "pyp", storeIndex: 1, page: 0 },
+      pagesProcessed: 2,
+      raw: 2605,
+      processed: 2605,
+      rejected: 5,
+      duplicateVehicles: 3,
+      vehicles: pypY1Cars.slice(1500),
+      yards: [pypY1],
+      observedVins: [
+        // Same-yard observation for accepted vehicle -> must be skipped by vinYardIndex
+        { vin: pypMultiYardVin, locationCode: "pyp-tx-1" },
+        // Multi-yard observation for accepted vehicle at yard 2 -> must be KEPT!
+        { vin: pypMultiYardVin, locationCode: "pyp-tx-2" },
+        // Unplaced VIN -> must be placed onto first accepted yard at completion
+        { vin: pypUnplacedCar.vin, locationCode: UNPLACED_LOCATION },
+      ],
+      errors: [],
+      retryAfterMs: 1000,
+    },
+    {
+      source: "pyp",
+      status: "complete",
+      terminal: true,
+      cursor: { source: "pyp", storeIndex: 2, page: 0 },
+      pagesProcessed: 2,
+      raw: 2500,
+      processed: 2500,
+      rejected: 0,
+      duplicateVehicles: 0,
+      vehicles: pypY2Cars,
+      yards: [pypY2],
+      observedVins: [],
+      errors: [],
+    },
+  ];
+
+  // 2. Calton: 4,200 vehicles (> CALTON_MINIMUM_INVENTORY = 4183), >1 MiB gzip-packed cursor,
+  //    multi-pass cooldown + unplaced `*` VIN.
+  const caltonYard: CensusYard = { ...CALTON_YARD };
+  const caltonCount = Math.max(CALTON_MINIMUM_INVENTORY + 17, 4200);
+
+  const caltonCars = Array.from({ length: caltonCount }, (_, i) =>
+    makeVehicle("calton", CALTON_YARD.code, "1CALTONCR", i + 1, arrivalIso),
+  );
+
+  const caltonUnplacedCar = makeVehicle("calton", CALTON_YARD.code, "1CALTUNPL", 1, arrivalIso);
+
+  const packedCaltonMidCursor =
+    "gzip:" +
+    gzipSync(
+      JSON.stringify({ source: "calton", phase: "models", pad: "m".repeat(1200 * 1024) }),
+    ).toString("base64");
+
+  const packedCaltonTerminalCursor =
+    "gzip:" +
+    gzipSync(
+      JSON.stringify({ source: "calton", phase: "complete", pad: "t".repeat(1200 * 1024) }),
+    ).toString("base64");
+
+  const caltonChunks: ChunkResponse[] = [
+    {
+      source: "calton",
+      status: "paused",
+      terminal: false,
+      cursor: packedCaltonMidCursor,
+      pagesProcessed: 120,
+      raw: 2100,
+      processed: 2100,
+      rejected: 0,
+      duplicateVehicles: 0,
+      vehicles: caltonCars.slice(0, 2100),
+      yards: [caltonYard],
+      observedVins: [{ vin: caltonUnplacedCar.vin, locationCode: UNPLACED_LOCATION }],
+      errors: [],
+      retryAfterMs: 1000,
+    },
+    {
+      source: "calton",
+      status: "complete",
+      terminal: true,
+      cursor: packedCaltonTerminalCursor,
+      pagesProcessed: 120,
+      raw: caltonCount - 2100 + 2,
+      processed: caltonCount - 2100 + 2,
+      rejected: 2,
+      duplicateVehicles: 1,
+      vehicles: caltonCars.slice(2100),
+      yards: [caltonYard],
+      observedVins: [],
+      errors: [],
+    },
+  ];
+
+  // 3. Hollander Stores: 2 real qualified yards accepted, remaining preserved,
+  //    >2,200 vehicles, multi-yard observedVins + unplaced `*` (must stay unplaced
+  //    because preserved yards exist!).
+  const [holY1Raw, holY2Raw] = HOLLANDER_YARDS;
+
+  if (!holY1Raw || !holY2Raw) throw new Error("Expected at least 2 Hollander yards");
+
+  const toCensusYard = (raw: (typeof HOLLANDER_YARDS)[number]): CensusYard => ({
+    source: "hollanderstores",
+    code: raw.code,
+    name: raw.name,
+    operator: raw.operator,
+    address: raw.address,
+    city: raw.city,
+    state: raw.state,
+    postalCode: raw.postalCode,
+    lat: raw.lat,
+    lng: raw.lng,
+    websiteUrl: raw.websiteUrl,
+    phone: raw.phone,
+    email: raw.email,
+  });
+
+  const holY1 = toCensusYard(holY1Raw);
+  const holY2 = toCensusYard(holY2Raw);
+  const holY1Count = Math.max(holY1Raw.minimum + 100, 1150);
+  const holY2Count = Math.max(holY2Raw.minimum + 100, 1150);
+
+  const holY1Cars = Array.from({ length: holY1Count }, (_, i) =>
+    makeVehicle("hollanderstores", holY1.code, "1HOLY1CAR", i + 1, arrivalIso),
+  );
+
+  const holY2Cars = Array.from({ length: holY2Count }, (_, i) =>
+    makeVehicle("hollanderstores", holY2.code, "1HOLY2CAR", i + 1, arrivalIso),
+  );
+
+  const holMultiVin = holY1Cars[10]?.vin ?? "1HOLY1CAR00000011";
+
+  const holChunks: ChunkResponse[] = [
+    {
+      source: "hollanderstores",
+      status: "paused",
+      terminal: false,
+      cursor: { source: "hollanderstores", phase: "yard", yard: 1 },
+      pagesProcessed: 15,
+      raw: holY1Count,
+      processed: holY1Count,
+      rejected: 0,
+      duplicateVehicles: 0,
+      vehicles: holY1Cars,
+      yards: [holY1],
+      observedVins: [
+        { vin: holMultiVin, locationCode: holY1.code },
+        { vin: holMultiVin, locationCode: holY2.code },
+        // Preserved yards exist in HOLLANDER_YARDS, so unplaced `*` must NOT be placed.
+        { vin: "1HOLPRESERVED0001", locationCode: UNPLACED_LOCATION },
+      ],
+      errors: [],
+      retryAfterMs: 1000,
+    },
+    {
+      source: "hollanderstores",
+      status: "complete",
+      terminal: true,
+      cursor: { source: "hollanderstores", phase: "complete" },
+      pagesProcessed: 15,
+      raw: holY2Count,
+      processed: holY2Count,
+      rejected: 0,
+      duplicateVehicles: 0,
+      vehicles: holY2Cars,
+      yards: [holY2],
+      observedVins: [],
+      errors: [],
+    },
+  ];
+
+  // 4. URG: higgins (1,150 >= 1,100) + chucks (950 >= 900), >1 MiB packed cursor,
+  //    multi-yard observedVins + unplaced `*` VIN.
+  const urgHiggins = makeYard("urgiis", "higgins", "Higgins Auto Parts", "Atlanta", "GA");
+  const urgChucks = makeYard("urgiis", "chucks", "Chuck's Auto Salvage", "Macon", "GA");
+
+  const urgHigginsCars = Array.from({ length: 1150 }, (_, i) =>
+    makeVehicle("urgiis", "higgins", "1URGHIGGN", i + 1, arrivalIso),
+  );
+
+  const urgChucksCars = Array.from({ length: 950 }, (_, i) =>
+    makeVehicle("urgiis", "chucks", "1URGCHUCK", i + 1, arrivalIso),
+  );
+
+  const urgUnplacedCar = makeVehicle("urgiis", "higgins", "1URGUNPLC", 1, arrivalIso);
+
+  const packedUrgCursor =
+    "gzip:" +
+    gzipSync(
+      JSON.stringify({ source: "urgiis", phase: "crawl", evidence: "u".repeat(1200 * 1024) }),
+    ).toString("base64");
+
+  const urgChunks: ChunkResponse[] = [
+    {
+      source: "urgiis",
+      status: "paused",
+      terminal: false,
+      cursor: packedUrgCursor,
+      pagesProcessed: 10,
+      raw: 1150,
+      processed: 1150,
+      rejected: 0,
+      duplicateVehicles: 0,
+      vehicles: urgHigginsCars,
+      yards: [urgHiggins],
+      observedVins: [
+        { vin: urgHigginsCars[0]?.vin ?? "1URGHIGGN00000001", locationCode: "chucks" },
+        { vin: urgUnplacedCar.vin, locationCode: UNPLACED_LOCATION },
+      ],
+      errors: [],
+      retryAfterMs: 1000,
+    },
+    {
+      source: "urgiis",
+      status: "complete",
+      terminal: true,
+      cursor: { source: "urgiis", phase: "complete" },
+      pagesProcessed: 10,
+      raw: 950,
+      processed: 950,
+      rejected: 0,
+      duplicateVehicles: 0,
+      vehicles: urgChucksCars,
+      yards: [urgChucks],
+      observedVins: [],
+      errors: [],
+    },
+  ];
+
+  return [
+    {
+      name: "pyp",
+      source: "pyp",
+      chunks: pypChunks,
+      setupSource: Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedSourceCensusBaseline({
+          source: "pyp",
+          runId: "prev-pyp",
+          publishedAt: yesterday,
+          accepted: 5100,
+          sha256: "1".repeat(64),
+          yards: [
+            { code: "pyp-tx-1", accepted: 2600 },
+            { code: "pyp-tx-2", accepted: 2500 },
+          ],
+        });
+        yield* sql.withTransaction(
+          reconcileYardInventory(
+            { yards: [pypY1], vehicles: [pypUnplacedCar], observedVins: [pypUnplacedCar.vin] },
+            yesterday,
+            { source: "pyp", code: pypY1.code, keepsOwner: () => false },
+          ),
+        );
+      }),
+    },
+    {
+      name: "calton",
+      source: "calton",
+      chunks: caltonChunks,
+      setupSource: Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedSourceCensusBaseline({
+          source: "calton",
+          runId: "prev-calton",
+          publishedAt: yesterday,
+          accepted: caltonCount,
+          sha256: "2".repeat(64),
+          yards: [{ code: CALTON_YARD.code, accepted: caltonCount }],
+        });
+        yield* sql.withTransaction(
+          reconcileYardInventory(
+            {
+              yards: [caltonYard],
+              vehicles: [caltonUnplacedCar],
+              observedVins: [caltonUnplacedCar.vin],
+            },
+            yesterday,
+            { source: "calton", code: caltonYard.code, keepsOwner: () => false },
+          ),
+        );
+      }),
+    },
+    {
+      name: "hollanderstores",
+      source: "hollanderstores",
+      chunks: holChunks,
+      setupSource: seedSourceCensusBaseline({
+        source: "hollanderstores",
+        runId: "prev-hol",
+        publishedAt: yesterday,
+        accepted: HOLLANDER_YARDS.reduce((sum, y) => sum + y.minimum, 0),
+        sha256: "3".repeat(64),
+        yards: HOLLANDER_YARDS.map((y) => ({ code: y.code, accepted: y.minimum })),
+      }),
+    },
+    {
+      name: "urgiis",
+      source: "urgiis",
+      chunks: urgChunks,
+      setupSource: Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedSourceCensusBaseline({
+          source: "urgiis",
+          runId: "prev-urg",
+          publishedAt: yesterday,
+          accepted: 2100,
+          sha256: "4".repeat(64),
+          yards: [
+            { code: "higgins", accepted: 1150 },
+            { code: "chucks", accepted: 950 },
+          ],
+        });
+        yield* sql.withTransaction(
+          reconcileYardInventory(
+            {
+              yards: [urgHiggins],
+              vehicles: [urgUnplacedCar],
+              observedVins: [urgUnplacedCar.vin],
+            },
+            yesterday,
+            { source: "urgiis", code: urgHiggins.code, keepsOwner: () => false },
+          ),
+        );
+      }),
+    },
+  ];
+};
+
+test("old vs new end-to-end parity across pyp, calton, hollanderstores, and urgiis in disposable Postgres", async () => {
+  const nowMs = Date.now();
+  const day = IngestionDay.make(new Date(nowMs).toISOString().slice(0, 10));
+  const scenarios = buildParityScenarios(day, nowMs);
+
+  for (const scenario of scenarios) {
+    // 1. Run reference origin/main in-memory logic against disposable Postgres #1.
+    const legacy = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupBaseSchema;
+        yield* scenario.setupSource;
+
+        const receipt = yield* runLegacyInMemoryReference({
+          source: scenario.source,
+          day,
+          runId: `legacy-${scenario.name}`,
+          chunks: scenario.chunks,
+          startedAt: nowMs,
+        });
+
+        const state = yield* snapshotPostgresState;
+
+        return { receipt, state };
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
+    );
+
+    // 2. Run new R2-streamed census-driver against disposable Postgres #2 across multiple passes.
+    const streamed = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupBaseSchema;
+        yield* scenario.setupSource;
+        const sql = yield* SqlClient.SqlClient;
+        const r2 = createMockR2();
+        const handoffs: HandoffSnapshot[] = [];
+        const terminalCursors: TerminalCursorRecord[] = [];
+        let cursorIdx = 0;
+
+        const runner: ChunkRunner = {
+          runChunk: () => {
+            const next = scenario.chunks[cursorIdx];
+
+            if (!next) return Effect.die(new Error(`Unexpected extra chunk for ${scenario.name}`));
+
+            cursorIdx += 1;
+
+            return Effect.succeed(next);
+          },
+        };
+
+        let outcome = yield* runSourceDailyIngestion({
+          source: scenario.source,
+          day,
+          runId: `streamed-${scenario.name}-pass-0`,
+          runner,
+          progressStore: r2.progressStore,
+          onPublished: (snapshot) => Effect.sync(() => void handoffs.push(snapshot)),
+          onTerminalCursor: (record) => Effect.sync(() => void terminalCursors.push(record)),
+        });
+
+        let pass = 1;
+
+        while (outcome.status === "held" && pass < 10) {
+          yield* sql`UPDATE inventory.ingestion_source_day
+            SET last_started_at = last_started_at - 120000,
+                last_completed_at = last_completed_at - 120000
+            WHERE source = ${scenario.source} AND day = ${day}::date`;
+
+          outcome = yield* runSourceDailyIngestion({
+            source: scenario.source,
+            day,
+            runId: `streamed-${scenario.name}-pass-${pass}`,
+            runner,
+            progressStore: r2.progressStore,
+            onPublished: (snapshot) => Effect.sync(() => void handoffs.push(snapshot)),
+            onTerminalCursor: (record) => Effect.sync(() => void terminalCursors.push(record)),
+          });
+          pass += 1;
+        }
+
+        const state = yield* snapshotPostgresState;
+
+        return { outcome, state, r2, handoffs, terminalCursors };
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
+    );
+
+    expect(streamed.outcome).toMatchObject({
+      status: "published",
+      accepted: legacy.receipt.accepted,
+      observed: legacy.receipt.observed,
+      yards: legacy.receipt.yards,
+    });
+
+    // Exact database state parity (vehicles, yards, observations, publications, search count).
+    expect(streamed.state.defaultCountVerified).toBe(true);
+    expect(streamed.state).toEqual(legacy.state);
+
+    // Streamed parts were actually written to R2 and completely cleaned up after publish.
+    expect(streamed.r2.stats.partPuts).toBeGreaterThanOrEqual(2);
+    expect(streamed.r2.objects.size).toBe(0);
+
+    // Inline <20k publishes still emit HandoffSnapshot with sorted vehicles and terminal cursor.
+    expect(streamed.handoffs).toHaveLength(1);
+    expect(streamed.handoffs[0]?.uniqueVehicles).toBe(legacy.receipt.accepted);
+    expect(streamed.terminalCursors).toHaveLength(1);
+  }
+}, 120_000);
+
+// ---------------------------------------------------------------------------
+// Crash-Recovery Suite (a, b, c, d) + Unplaced SQL Hold + Integrity + v1->v2
+// ---------------------------------------------------------------------------
+
+test("crash (a): crash after R2 parts written, before manifest saved loses/duplicates zero vehicles and sweeps orphans", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupBaseSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const day = IngestionDay.make(new Date().toISOString().slice(0, 10));
+      const arrivalIso = new Date(Date.now() - 86_400_000).toISOString();
+      const yard = makeYard("aero", "chicago", "Aero Auto Parts");
+
+      yield* seedSourceCensusBaseline({
+        source: "aero",
+        runId: "prev-aero",
+        publishedAt: Date.now() - 86_400_000,
+        accepted: 2500,
+        sha256: "a".repeat(64),
+        yards: [{ code: "chicago", accepted: 2500 }],
+      });
+
+      const vehicles = Array.from({ length: 2500 }, (_, i) =>
+        makeVehicle("aero", "chicago", "1AEROCRSH", i + 1, arrivalIso),
+      );
+
+      const r2 = createMockR2();
+      // Fail the manifest write on Pass 1 AFTER the 1,500-vehicle chunk flushes part-0 to R2.
+      r2.failNextPut((key) => key === `progress/v2/${day}/aero.json`);
+
+      const runner: ChunkRunner = {
+        runChunk: (req: ChunkRequest) => {
+          if (req.cursor === undefined) {
+            return Effect.succeed({
+              source: "aero",
+              status: "paused",
+              terminal: false,
+              cursor: { page: 1 },
+              pagesProcessed: 1,
+              raw: 1500,
+              processed: 1500,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: vehicles.slice(0, 1500),
+              yards: [yard],
+              observedVins: [],
+              errors: [],
+              retryAfterMs: 1000,
+            });
+          }
+
+          return Effect.succeed({
+            source: "aero",
+            status: "complete",
+            terminal: true,
+            cursor: { page: 2 },
+            pagesProcessed: 1,
+            raw: 1000,
+            processed: 1000,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles: vehicles.slice(1500),
+            yards: [yard],
+            observedVins: [],
+            errors: [],
+          });
+        },
+      };
+
+      const pass1 = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "crash-a-pass-1",
+        runner,
+        progressStore: r2.progressStore,
+      });
+
+      expect(pass1.status).toBe("held");
+      // Part 0 was written to R2 under crash-a-pass-1, but the manifest was NOT saved.
+      expect(r2.objects.has(`progress/v2/${day}/aero.json`)).toBe(false);
+      const orphanKeys = [...r2.objects.keys()].filter((k) => k.includes("/parts/crash-a-pass-1-"));
+      expect(orphanKeys).toHaveLength(1);
+
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 120000,
+            last_completed_at = last_completed_at - 120000
+        WHERE source = 'aero' AND day = ${day}::date`;
+
+      // Pass 2 starts cleanly from cursor=undefined (since manifest wasn't saved),
+      // writes fresh immutable keys for crash-a-pass-2, and Pass 3 completes.
+      const pass2 = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "crash-a-pass-2",
+        runner,
+        progressStore: r2.progressStore,
+      });
+
+      expect(pass2.status).toBe("held");
+      expect(r2.objects.has(`progress/v2/${day}/aero.json`)).toBe(true);
+
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 120000,
+            last_completed_at = last_completed_at - 120000
+        WHERE source = 'aero' AND day = ${day}::date`;
+
+      const pass3 = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "crash-a-pass-3",
+        runner,
+        progressStore: r2.progressStore,
+      });
+
+      expect(pass3).toMatchObject({
+        status: "published",
+        accepted: 2500,
+        observed: 2500,
+        yards: 1,
+      });
+      // Every R2 object (including crash-a-pass-1's orphaned part!) was swept on clear().
+      expect(r2.objects.size).toBe(0);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("crash (b1): crash mid-staging resumes idempotently without re-reading already-staged R2 parts", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupBaseSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const { pglite } = yield* PgliteClient.PgliteClient;
+      const day = IngestionDay.make(new Date().toISOString().slice(0, 10));
+      const arrivalIso = new Date(Date.now() - 86_400_000).toISOString();
+      const yard = makeYard("aero", "chicago", "Aero Auto Parts");
+
+      yield* seedSourceCensusBaseline({
+        source: "aero",
+        runId: "prev-aero",
+        publishedAt: Date.now() - 86_400_000,
+        accepted: 2500,
+        sha256: "b".repeat(64),
+        yards: [{ code: "chicago", accepted: 2500 }],
+      });
+
+      const vehicles = Array.from({ length: 2500 }, (_, i) =>
+        makeVehicle("aero", "chicago", "1AEROB1CR", i + 1, arrivalIso),
+      );
+
+      const r2 = createMockR2();
+      let stageInserts = 0;
+      let crashOnThirdPart = true;
+      const rawQuery = pglite.query.bind(pglite);
+
+      pglite.query = async <T>(...args: Parameters<typeof rawQuery>) => {
+        const [stmt] = args;
+
+        if (/INSERT INTO inventory\.source_census_part/u.test(stmt)) {
+          stageInserts += 1;
+
+          if (crashOnThirdPart && stageInserts === 3) {
+            crashOnThirdPart = false;
+            throw Object.assign(new Error("Connection terminated mid-staging"), { code: "08006" });
+          }
+        }
+
+        return rawQuery<T>(...args);
+      };
+
+      let crawls = 0;
+
+      const runner: ChunkRunner = {
+        runChunk: () => {
+          crawls += 1;
+
+          return Effect.succeed({
+            source: "aero",
+            status: "complete",
+            terminal: true,
+            cursor: { page: 1 },
+            pagesProcessed: 1,
+            raw: 2500,
+            processed: 2500,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles,
+            yards: [yard],
+            observedVins: [],
+            errors: [],
+          });
+        },
+      };
+
+      const pass1 = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "mid-stage-1",
+        runner,
+        progressStore: r2.progressStore,
+      });
+
+      expect(pass1).toMatchObject({ status: "held", error: CHECKPOINT_RESUME_ERROR });
+      expect(crawls).toBe(1);
+
+      // Parts 0 and 1 succeeded in Postgres; part 2 failed. All 3 R2 parts remain intact.
+      const stagedCount = yield* sql<{ n: number }>`
+        SELECT count(*)::integer AS n FROM inventory.source_census_part WHERE run_id = 'mid-stage-1'`;
+
+      expect(stagedCount[0]?.n).toBe(2);
+      const partGetsBeforeResume = r2.stats.partGets;
+
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 120000,
+            last_completed_at = last_completed_at - 120000
+        WHERE source = 'aero' AND day = ${day}::date`;
+
+      const pass2 = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "mid-stage-2",
+        runner,
+        progressStore: r2.progressStore,
+      });
+
+      expect(pass2).toMatchObject({
+        status: "published",
+        accepted: 2500,
+        observed: 2500,
+        yards: 1,
+      });
+      expect(crawls).toBe(1);
+      // Only part 2 was read from R2 on resume (parts 0 and 1 were skipped via stagedOrdinals!).
+      expect(r2.stats.partGets - partGetsBeforeResume).toBe(1);
+      expect(r2.objects.size).toBe(0);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("crash (b2 & b3): priorAccepted change mid-staging and after deferred staging re-opens a new CensusPlan using preserved R2 parts", async () => {
+  for (const mode of ["mid-staging", "deferred-staged"] as const) {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupBaseSchema;
+        const sql = yield* SqlClient.SqlClient;
+        const { pglite } = yield* PgliteClient.PgliteClient;
+        const day = IngestionDay.make(new Date().toISOString().slice(0, 10));
+        const yesterday = Date.now() - 86_400_000;
+        const arrivalIso = new Date(yesterday).toISOString();
+        const urgYard = makeYard("urgiis", "higgins", "Higgins Auto Parts", "Atlanta", "GA");
+        const aeroYard = makeYard("aero", "chicago", "Aero Auto Parts");
+
+        yield* seedSourceCensusBaseline({
+          source: "aero",
+          runId: "prev-aero",
+          publishedAt: yesterday,
+          accepted: 600,
+          sha256: "a".repeat(64),
+          yards: [{ code: "chicago", accepted: 600 }],
+        });
+
+        yield* seedSourceCensusBaseline({
+          source: "urgiis",
+          runId: "prev-urg",
+          publishedAt: yesterday,
+          accepted: 1200,
+          sha256: "f".repeat(64),
+          yards: [{ code: "higgins", accepted: 1200 }],
+        });
+
+        const urgCars = Array.from({ length: 1200 }, (_, i) =>
+          makeVehicle("urgiis", "higgins", "1URGPRIOR", i + 1, arrivalIso),
+        );
+
+        // Seed yesterday's live URG inventory so scopedSourcePrior starts at 1200.
+        yield* sql.withTransaction(
+          reconcileYardInventory(
+            { yards: [urgYard], vehicles: urgCars, observedVins: urgCars.map((v) => v.vin) },
+            yesterday,
+            { source: "urgiis", code: "higgins", keepsOwner: () => false },
+          ),
+        );
+
+        const r2 = createMockR2();
+        let stageInserts = 0;
+        let failSecondPart = mode === "mid-staging";
+        const rawQuery = pglite.query.bind(pglite);
+
+        pglite.query = async <T>(...args: Parameters<typeof rawQuery>) => {
+          const [stmt] = args;
+
+          if (failSecondPart && /INSERT INTO inventory\.source_census_part/u.test(stmt)) {
+            stageInserts += 1;
+
+            if (stageInserts === 2) {
+              failSecondPart = false;
+              throw Object.assign(new Error("Connection dropped mid-staging"), { code: "08006" });
+            }
+          }
+
+          return rawQuery<T>(...args);
+        };
+
+        let urgCrawls = 0;
+
+        const urgRunner: ChunkRunner = {
+          runChunk: () => {
+            urgCrawls += 1;
+
+            return Effect.succeed({
+              source: "urgiis",
+              status: "complete",
+              terminal: true,
+              cursor: { source: "urgiis", phase: "complete" },
+              pagesProcessed: 1,
+              raw: 1200,
+              processed: 1200,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: urgCars,
+              yards: [urgYard],
+              observedVins: [],
+              errors: [],
+            });
+          },
+        };
+
+        const pass1Params =
+          mode === "deferred-staged"
+            ? {
+                source: "urgiis" as const,
+                day,
+                runId: "urg-prior-1",
+                runner: urgRunner,
+                progressStore: r2.progressStore,
+                deadlineMs: Date.now() - 1,
+              }
+            : {
+                source: "urgiis" as const,
+                day,
+                runId: "urg-prior-1",
+                runner: urgRunner,
+                progressStore: r2.progressStore,
+              };
+
+        const pass1 = yield* runSourceDailyIngestion(pass1Params);
+        expect(pass1.status).toBe("held");
+        expect(urgCrawls).toBe(1);
+
+        const checkpointAfterPass1 = yield* r2.progressStore.load(day, "urgiis");
+        expect(checkpointAfterPass1?.version).toBe(2);
+
+        if (checkpointAfterPass1?.version === 2) {
+          expect(checkpointAfterPass1.streamedParts).toHaveLength(2);
+
+          if (mode === "deferred-staged") expect(checkpointAfterPass1.staged).toBe(true);
+        }
+
+        // Higher-priority source `aero` takes one of URG's VINs, dropping URG's priorAccepted from 1200 -> 1199.
+        const stolenVin = urgCars[0]?.vin ?? "1URGPRIOR00000001";
+
+        const aeroCars = Array.from({ length: 600 }, (_, i) => {
+          const base = makeVehicle("aero", "chicago", "1AEROTAKN", i + 1, new Date().toISOString());
+
+          return i === 0 ? { ...base, vin: stolenVin } : base;
+        });
+
+        const sibling = yield* runSourceDailyIngestion({
+          source: "aero",
+          day,
+          runId: "aero-sibling",
+          runner: {
+            runChunk: () =>
+              Effect.succeed({
+                source: "aero",
+                status: "complete",
+                terminal: true,
+                cursor: { done: true },
+                pagesProcessed: 1,
+                raw: 600,
+                processed: 600,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: aeroCars,
+                yards: [aeroYard],
+                observedVins: [],
+                errors: [],
+              }),
+          },
+        });
+
+        expect(sibling.status).toBe("published");
+
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET last_started_at = last_started_at - 120000,
+              last_completed_at = last_completed_at - 120000
+          WHERE source = 'urgiis' AND day = ${day}::date`;
+
+        // Pass 2 detects priorAccepted changed, re-opens a new CensusPlan under `urg-prior-2`,
+        // re-stages BOTH preserved R2 parts + metadata part, and publishes cleanly!
+        const pass2 = yield* runSourceDailyIngestion({
+          source: "urgiis",
+          day,
+          runId: "urg-prior-2",
+          runner: urgRunner,
+          progressStore: r2.progressStore,
+        });
+
+        expect(pass2).toMatchObject({ status: "published", accepted: 1200, yards: 1 });
+        expect(urgCrawls).toBe(1);
+        expect(r2.objects.size).toBe(0);
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
+    );
+  }
+}, 60_000);
+
+test("crash (c): deferred pendingPublish keeps R2 parts until publishSourceCensus commits and clears them afterward", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupBaseSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const day = IngestionDay.make(new Date().toISOString().slice(0, 10));
+      const arrivalIso = new Date(Date.now() - 86_400_000).toISOString();
+      const yard = makeYard("aero", "chicago", "Aero Auto Parts");
+
+      yield* seedSourceCensusBaseline({
+        source: "aero",
+        runId: "prev-aero",
+        publishedAt: Date.now() - 86_400_000,
+        accepted: 2200,
+        sha256: "c".repeat(64),
+        yards: [{ code: "chicago", accepted: 2200 }],
+      });
+
+      const vehicles = Array.from({ length: 2200 }, (_, i) =>
+        makeVehicle("aero", "chicago", "1AERODEFR", i + 1, arrivalIso),
+      );
+
+      const r2 = createMockR2();
+      const cursors: TerminalCursorRecord[] = [];
+      let crawls = 0;
+
+      const runner: ChunkRunner = {
+        runChunk: () => {
+          crawls += 1;
+
+          return Effect.succeed({
+            source: "aero",
+            status: "complete",
+            terminal: true,
+            cursor: { page: 99 },
+            pagesProcessed: 1,
+            raw: 2200,
+            processed: 2200,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles,
+            yards: [yard],
+            observedVins: [],
+            errors: [],
+          });
+        },
+      };
+
+      const pass1 = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "defer-c-1",
+        deadlineMs: Date.now() - 1,
+        runner,
+        progressStore: r2.progressStore,
+        onTerminalCursor: (record) => Effect.sync(() => void cursors.push(record)),
+      });
+
+      expect(pass1).toMatchObject({ status: "held", error: CHECKPOINT_RESUME_ERROR });
+      expect(crawls).toBe(1);
+      expect(cursors).toEqual([]);
+
+      // All 3 streamed R2 parts + v2 manifest MUST stay alive until publishSourceCensus commits.
+      const saved = yield* r2.progressStore.load(day, "aero");
+      expect(saved?.version).toBe(2);
+
+      if (saved?.version === 2) {
+        expect(saved.staged).toBe(true);
+        expect(saved.pendingPublish?.runId).toBe("defer-c-1");
+        expect(saved.streamedParts).toHaveLength(3);
+
+        for (const part of saved.streamedParts) {
+          expect(r2.objects.has(part.key)).toBe(true);
+        }
+      }
+
+      const partGetsBeforeCommit = r2.stats.partGets;
+
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 120000,
+            last_completed_at = last_completed_at - 120000
+        WHERE source = 'aero' AND day = ${day}::date`;
+
+      const pass2 = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "defer-c-2",
+        runner: {
+          runChunk: () => Effect.die(new Error("Chunk runner must not run on deferred publish")),
+        },
+        progressStore: r2.progressStore,
+        onTerminalCursor: (record) => Effect.sync(() => void cursors.push(record)),
+      });
+
+      expect(pass2).toMatchObject({
+        status: "published",
+        accepted: 2200,
+        observed: 2200,
+        yards: 1,
+      });
+      // Deferred commit needed 0 R2 part reads and cleaned up every R2 part + manifest.
+      expect(r2.stats.partGets).toBe(partGetsBeforeCommit);
+      expect(r2.objects.size).toBe(0);
+      expect(cursors).toMatchObject([{ runId: "defer-c-1", terminalCursor: { page: 99 } }]);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("crash (d): crash after publishSourceCensus commits and before checkpoint/parts clear reconciles idempotently without double-publishing", async () => {
+  for (const deferred of [false, true]) {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupBaseSchema;
+        const sql = yield* SqlClient.SqlClient;
+        const { pglite } = yield* PgliteClient.PgliteClient;
+        const day = IngestionDay.make(new Date().toISOString().slice(0, 10));
+        const arrivalIso = new Date(Date.now() - 86_400_000).toISOString();
+        const yard = makeYard("aero", "chicago", "Aero Auto Parts");
+
+        yield* seedSourceCensusBaseline({
+          source: "aero",
+          runId: "prev-aero",
+          publishedAt: Date.now() - 86_400_000,
+          accepted: 1500,
+          sha256: "d".repeat(64),
+          yards: [{ code: "chicago", accepted: 1500 }],
+        });
+
+        const vehicles = Array.from({ length: 1500 }, (_, i) =>
+          makeVehicle("aero", "chicago", "1AEROLOSt", i + 1, arrivalIso),
+        );
+
+        const r2 = createMockR2();
+        const cursors: TerminalCursorRecord[] = [];
+        let dropCommitReply = !deferred;
+        let sawReceiptUpdate = false;
+        const rawQuery = pglite.query.bind(pglite);
+
+        pglite.query = async <T>(...args: Parameters<typeof rawQuery>) => {
+          const [stmt] = args;
+
+          if (/UPDATE inventory\.source_census SET receipt/u.test(stmt)) sawReceiptUpdate = true;
+
+          if (dropCommitReply && sawReceiptUpdate && /^COMMIT$/iu.test(stmt.trim())) {
+            dropCommitReply = false;
+            await rawQuery<T>(...args);
+            throw Object.assign(new Error("Lost commit reply"), { code: "08006" });
+          }
+
+          return rawQuery<T>(...args);
+        };
+
+        let crawls = 0;
+
+        const runner: ChunkRunner = {
+          runChunk: () => {
+            crawls += 1;
+
+            return Effect.succeed({
+              source: "aero",
+              status: "complete",
+              terminal: true,
+              cursor: { page: 7 },
+              pagesProcessed: 1,
+              raw: 1500,
+              processed: 1500,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles,
+              yards: [yard],
+              observedVins: [],
+              errors: [],
+            });
+          },
+        };
+
+        if (deferred) {
+          const stagePass = yield* runSourceDailyIngestion({
+            source: "aero",
+            day,
+            runId: "lost-1",
+            deadlineMs: Date.now() - 1,
+            runner,
+            progressStore: r2.progressStore,
+            onTerminalCursor: (record) => Effect.sync(() => void cursors.push(record)),
+          });
+
+          expect(stagePass.status).toBe("held");
+          yield* sql`UPDATE inventory.ingestion_source_day
+            SET last_started_at = last_started_at - 120000,
+                last_completed_at = last_completed_at - 120000
+            WHERE source = 'aero' AND day = ${day}::date`;
+          dropCommitReply = true;
+        }
+
+        const commitPass = yield* runSourceDailyIngestion({
+          source: "aero",
+          day,
+          runId: deferred ? "lost-2" : "lost-1",
+          runner,
+          progressStore: r2.progressStore,
+          onTerminalCursor: (record) => Effect.sync(() => void cursors.push(record)),
+        });
+
+        expect(commitPass.status).toBe("held");
+        // Receipt committed in Postgres, yet checkpoint + R2 parts still exist!
+        expect(r2.objects.size).toBeGreaterThanOrEqual(3);
+
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET last_started_at = last_started_at - 120000,
+              last_completed_at = last_completed_at - 120000
+          WHERE source = 'aero' AND day = ${day}::date`;
+
+        const recoveryPass = yield* runSourceDailyIngestion({
+          source: "aero",
+          day,
+          runId: "lost-recover",
+          runner,
+          progressStore: r2.progressStore,
+          onTerminalCursor: (record) => Effect.sync(() => void cursors.push(record)),
+        });
+
+        expect(recoveryPass).toMatchObject({
+          status: "published",
+          accepted: 1500,
+          observed: 1500,
+          yards: 1,
+        });
+        expect(crawls).toBe(1);
+        expect(r2.objects.size).toBe(0);
+        expect(cursors).toMatchObject([{ runId: "lost-1", terminalCursor: { page: 7 } }]);
+
+        const [counts] = yield* sql<{ receipts: number; publications: number }>`
+          SELECT (SELECT count(*)::integer FROM inventory.source_census WHERE receipt IS NOT NULL) AS receipts,
+                 (SELECT count(*)::integer FROM inventory.crawl_publication) AS publications`;
+
+        expect(counts).toEqual({ receipts: 1, publications: 1 });
+
+        // A subsequent run recognizes already_published and does not double-publish.
+        const replay = yield* runSourceDailyIngestion({
+          source: "aero",
+          day,
+          runId: "lost-replay",
+          runner,
+          progressStore: r2.progressStore,
+        });
+
+        expect(replay.status).toBe("already_published");
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
+    );
+  }
+}, 45_000);
+
+test("unplaced VIN (*) listKnownSourceYards SQL failure holds finished v2 crawl with vinYards and publishes cleanly on retry", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupBaseSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const { pglite } = yield* PgliteClient.PgliteClient;
+      const day = IngestionDay.make(new Date().toISOString().slice(0, 10));
+      const yesterday = Date.now() - 86_400_000;
+      const arrivalIso = new Date(yesterday).toISOString();
+      const yard = makeYard("aero", "chicago", "Aero Auto Parts");
+
+      yield* seedSourceCensusBaseline({
+        source: "aero",
+        runId: "prev-aero",
+        publishedAt: yesterday,
+        accepted: 1200,
+        sha256: "e".repeat(64),
+        yards: [{ code: "chicago", accepted: 1200 }],
+      });
+
+      const unplacedCar = makeVehicle("aero", "chicago", "1AEROUNPL", 1, arrivalIso);
+      yield* sql.withTransaction(
+        reconcileYardInventory(
+          { yards: [yard], vehicles: [unplacedCar], observedVins: [unplacedCar.vin] },
+          yesterday,
+          { source: "aero", code: "chicago", keepsOwner: () => false },
+        ),
+      );
+
+      const vehicles = Array.from({ length: 1200 }, (_, i) =>
+        makeVehicle("aero", "chicago", "1AEROKNWN", i + 1, arrivalIso),
+      );
+
+      const r2 = createMockR2();
+      let failKnownYards = true;
+      const rawQuery = pglite.query.bind(pglite);
+
+      pglite.query = async <T>(...args: Parameters<typeof rawQuery>) => {
+        const [stmt] = args;
+
+        if (failKnownYards && /jsonb_array_elements\(b\.yard_counts\)/u.test(stmt)) {
+          failKnownYards = false;
+          throw Object.assign(new Error("Known yards lookup timed out"), { code: "08006" });
+        }
+
+        return rawQuery<T>(...args);
+      };
+
+      let crawls = 0;
+
+      const runner: ChunkRunner = {
+        runChunk: () => {
+          crawls += 1;
+
+          return Effect.succeed({
+            source: "aero",
+            status: "complete",
+            terminal: true,
+            cursor: { page: 1 },
+            pagesProcessed: 1,
+            raw: 1200,
+            processed: 1200,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles,
+            yards: [yard],
+            observedVins: [
+              // Accepted VIN also sent unplaced -> must NOT duplicate
+              { vin: vehicles[0]?.vin ?? "1AEROKNWN00000001", locationCode: UNPLACED_LOCATION },
+              // Truly unplaced prior VIN -> must stay present!
+              { vin: unplacedCar.vin, locationCode: UNPLACED_LOCATION },
+            ],
+            errors: [],
+          });
+        },
+      };
+
+      const pass1 = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "unplaced-1",
+        runner,
+        progressStore: r2.progressStore,
+      });
+
+      expect(pass1.status).toBe("held");
+      const held = yield* r2.progressStore.load(day, "aero");
+      expect(held?.version).toBe(2);
+
+      if (held?.version === 2) {
+        expect(held.streamedParts).toHaveLength(2);
+        expect(held.observed.some((o) => o.locationCode === UNPLACED_LOCATION)).toBe(true);
+        expect(held.vinYards.length).toBeGreaterThan(0);
+      }
+
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 120000,
+            last_completed_at = last_completed_at - 120000
+        WHERE source = 'aero' AND day = ${day}::date`;
+
+      const pass2 = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "unplaced-2",
+        runner,
+        progressStore: r2.progressStore,
+      });
+
+      expect(pass2).toMatchObject({
+        status: "published",
+        accepted: 1200,
+        observed: 1201,
+        yards: 1,
+      });
+      expect(crawls).toBe(1);
+      expect(r2.objects.size).toBe(0);
+
+      const [present] = yield* sql<{ n: number }>`
+        SELECT count(*)::integer AS n FROM inventory.vehicle WHERE missing_since_at IS NULL`;
+
+      expect(present?.n).toBe(1201);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("corrupted or tampered immutable R2 part fails closed without publishing a partial census", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupBaseSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const day = IngestionDay.make(new Date().toISOString().slice(0, 10));
+      const arrivalIso = new Date(Date.now() - 86_400_000).toISOString();
+      const yard = makeYard("aero", "chicago", "Aero Auto Parts");
+
+      yield* seedSourceCensusBaseline({
+        source: "aero",
+        runId: "prev-aero",
+        publishedAt: Date.now() - 86_400_000,
+        accepted: 1500,
+        sha256: "f".repeat(64),
+        yards: [{ code: "chicago", accepted: 1500 }],
+      });
+
+      const vehicles = Array.from({ length: 1500 }, (_, i) =>
+        makeVehicle("aero", "chicago", "1AEROTAMP", i + 1, arrivalIso),
+      );
+
+      const r2 = createMockR2();
+
+      const runner: ChunkRunner = {
+        runChunk: (req) =>
+          Effect.succeed(
+            req.cursor === undefined
+              ? {
+                  source: "aero",
+                  status: "paused",
+                  terminal: false,
+                  cursor: { page: 1 },
+                  pagesProcessed: 1,
+                  raw: 1100,
+                  processed: 1100,
+                  rejected: 0,
+                  duplicateVehicles: 0,
+                  vehicles: vehicles.slice(0, 1100),
+                  yards: [yard],
+                  observedVins: [],
+                  errors: [],
+                  retryAfterMs: 1000,
+                }
+              : {
+                  source: "aero",
+                  status: "complete",
+                  terminal: true,
+                  cursor: { page: 2 },
+                  pagesProcessed: 1,
+                  raw: 400,
+                  processed: 400,
+                  rejected: 0,
+                  duplicateVehicles: 0,
+                  vehicles: vehicles.slice(1100),
+                  yards: [yard],
+                  observedVins: [],
+                  errors: [],
+                },
+          ),
+      };
+
+      const pass1 = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "tamper-1",
+        runner,
+        progressStore: r2.progressStore,
+      });
+
+      expect(pass1.status).toBe("held");
+      const saved = yield* r2.progressStore.load(day, "aero");
+      expect(saved?.version).toBe(2);
+
+      // Tamper with the flushed R2 part's vehicle content (same length, different VIN).
+      if (saved?.version === 2) {
+        const part0Key = saved.streamedParts[0]?.key;
+
+        if (!part0Key) throw new Error("Expected streamed part 0");
+
+        const tampered = vehicles
+          .slice(0, 1000)
+          .map((v, idx) => (idx === 0 ? { ...v, model: "TamperedModel" } : v));
+
+        r2.objects.set(part0Key, JSON.stringify(tampered));
+      }
+
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 120000,
+            last_completed_at = last_completed_at - 120000
+        WHERE source = 'aero' AND day = ${day}::date`;
+
+      const pass2 = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "tamper-2",
+        runner,
+        progressStore: r2.progressStore,
+      });
+
+      expect(pass2).toMatchObject({
+        status: "held",
+        error: expect.stringContaining("failed digest verification"),
+      });
+      expect(r2.objects.size).toBe(0);
+
+      const [receipts] = yield* sql<{ n: number }>`
+        SELECT count(*)::integer AS n FROM inventory.source_census WHERE receipt IS NOT NULL`;
+
+      expect(receipts?.n).toBe(0);
+
+      // After retry backoff, source crawls fresh and publishes cleanly.
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 7200000,
+            last_completed_at = last_completed_at - 7200000
+        WHERE source = 'aero' AND day = ${day}::date`;
+
+      expect(
+        dueSources({
+          days: yield* listSourceDays(day),
+          enabledSources: ["aero"],
+          pausedSources: new Set(),
+          nowMs: Date.now(),
+        }),
+      ).toEqual(["aero"]);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("forward compatibility: new streamed driver seamlessly resumes a legacy v1 sharded checkpoint with exact vinYardIndex semantics", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupBaseSchema;
+      const day = IngestionDay.make(new Date().toISOString().slice(0, 10));
+      const arrivalIso = new Date(Date.now() - 86_400_000).toISOString();
+      const yardA = makeYard("aero", "chicago", "Aero Chicago");
+      const yardB = makeYard("aero", "rockford", "Aero Rockford");
+
+      yield* seedSourceCensusBaseline({
+        source: "aero",
+        runId: "prev-aero",
+        publishedAt: Date.now() - 86_400_000,
+        accepted: 2200,
+        sha256: "9".repeat(64),
+        yards: [
+          { code: "chicago", accepted: 1200 },
+          { code: "rockford", accepted: 1000 },
+        ],
+      });
+
+      const chunk1Cars = Array.from({ length: 1200 }, (_, i) =>
+        makeVehicle("aero", "chicago", "1AEROLEG1", i + 1, arrivalIso),
+      );
+
+      const chunk2Cars = Array.from({ length: 1000 }, (_, i) =>
+        makeVehicle("aero", "rockford", "1AEROLEG2", i + 1, arrivalIso),
+      );
+
+      const r2 = createMockR2();
+
+      // Seed a legacy v1 sharded checkpoint (partSize=500 -> .part-0.json, .part-1.json, .part-2.json).
+      const legacyV1: ProgressCheckpointV1 = {
+        version: 1,
+        source: "aero",
+        day,
+        crawlStartedAt: Date.now() - 60_000,
+        cursor: { page: 1 },
+        pagesProcessed: 1,
+        raw: 1200,
+        processed: 1200,
+        rejected: 0,
+        reportedDuplicates: 0,
+        yards: [yardA],
+        vehicles: chunk1Cars,
+        observed: [],
+      };
+
+      yield* storeProgressCheckpoint(r2.bucket, legacyV1, 500);
+      expect(r2.objects.has(`progress/v2/${day}/aero.part-0.json`)).toBe(true);
+      expect(r2.objects.has(`progress/v2/${day}/aero.part-1.json`)).toBe(true);
+      expect(r2.objects.has(`progress/v2/${day}/aero.part-2.json`)).toBe(true);
+
+      const multiYardVin = chunk1Cars[0]?.vin ?? "1AEROLEG100000001";
+
+      const outcome = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "upgrade-v1-to-v2",
+        progressStore: r2.progressStore,
+        runner: {
+          runChunk: (req) => {
+            expect(req.cursor).toEqual({ page: 1 });
+
+            return Effect.succeed({
+              source: "aero",
+              status: "complete",
+              terminal: true,
+              cursor: { page: 2 },
+              pagesProcessed: 1,
+              raw: 1000,
+              processed: 1000,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: chunk2Cars,
+              yards: [yardB],
+              observedVins: [
+                // Same-yard obs for v1 vehicle -> skipped by upgraded vinYardIndex
+                { vin: multiYardVin, locationCode: "chicago" },
+                // Different-yard obs for v1 vehicle -> preserved by upgraded vinYardIndex!
+                { vin: multiYardVin, locationCode: "rockford" },
+              ],
+              errors: [],
+            });
+          },
+        },
+      });
+
+      expect(outcome).toMatchObject({
+        status: "published",
+        accepted: 2200,
+        observed: 2200,
+        yards: 2,
+      });
+
+      const sql = yield* SqlClient.SqlClient;
+
+      const yardCounts = yield* sql<{ code: string; accepted: number; observed: number }>`
+        SELECT code, accepted, observed
+        FROM inventory.source_census_published_yard
+        WHERE source = 'aero'
+        ORDER BY code`;
+
+      // rockford observed 1000 own vehicles + 1 multi-yard observation from v1's chicago vehicle!
+      expect(yardCounts).toEqual([
+        { code: "chicago", accepted: 1200, observed: 1200 },
+        { code: "rockford", accepted: 1000, observed: 1001 },
+      ]);
+
+      // All v2 parts and manifest cleaned up (legacy .part-* shards also cleaned or expired by lifecycle).
+      const remainingV2 = [...r2.objects.keys()].filter(
+        (k) => k === `progress/v2/${day}/aero.json` || k.includes("/parts/"),
+      );
+
+      expect(remainingV2).toHaveLength(0);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);

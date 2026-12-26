@@ -38,15 +38,18 @@ import {
 } from "./ingestion/day-store.ts";
 import {
   clearProgressCheckpoint,
+  deleteBucketKeys,
   parseDiagnosticsPath,
   parseHandoffPath,
   readHandoffSnapshot,
   readProgressCheckpoint,
   readRunDiagnostics,
+  readStreamedVehiclePart,
   readTerminalCursor,
   storeHandoffSnapshot,
   storeProgressCheckpoint,
   storeRunDiagnostics,
+  storeStreamedVehiclePart,
   storeTerminalCursor,
   type TerminalCursorRecord,
   type HandoffSnapshot,
@@ -66,7 +69,19 @@ import {
 
 export class DailyIngestion extends Cloudflare.Worker<DailyIngestion, {}>()("DailyIngestion") {}
 
-const handoffSnapshots = Cloudflare.R2.Bucket("HandoffSnapshots", {});
+const PROGRESS_CHECKPOINT_RETENTION_SECONDS = 60 * 60 * 24 * 7;
+
+const handoffSnapshots = Cloudflare.R2.Bucket("HandoffSnapshots", {
+  lifecycleRules: [
+    {
+      id: "expire-progress-checkpoints",
+      prefix: "progress/v2/",
+      deleteObjectsTransition: {
+        condition: { type: "Age", maxAge: PROGRESS_CHECKPOINT_RETENTION_SECONDS },
+      },
+    },
+  ],
+});
 
 const passCron = "*/5 4-23 * * *";
 const CRON_BATCH_LIMIT = 24;
@@ -548,8 +563,14 @@ export default DailyIngestion.make(
           ),
           Effect.ignore,
         ),
-      clear: (day, source) =>
-        clearProgressCheckpoint(handoffBucket, day, source).pipe(Effect.ignore),
+      clear: (day, source, options) =>
+        clearProgressCheckpoint(handoffBucket, day, source, options).pipe(Effect.ignore),
+      writePart: (key, vehicles) => storeStreamedVehiclePart(handoffBucket, key, vehicles),
+      readPart: (key) =>
+        readStreamedVehiclePart(handoffBucket, key).pipe(
+          Effect.catchCause(() => Effect.succeed(null)),
+        ),
+      deleteParts: (keys) => deleteBucketKeys(handoffBucket, keys).pipe(Effect.ignore),
     };
 
     const callContainer = (slotName: string, body: string, authorization: string) =>

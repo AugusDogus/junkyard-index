@@ -1,26 +1,34 @@
 import { describe, expect, it } from "bun:test";
 import { RuntimeContext } from "alchemy";
-import { Effect } from "effect";
+import { IngestionSource } from "@junkyard-index/inventory/source";
+import { Effect, Option, Schema } from "effect";
+import { CensusIdentity, CensusVehicle, CensusYard } from "../publication/contracts.ts";
+import { IngestionDay } from "./contracts.ts";
 import {
+  clearProgressCheckpoint,
   diagnosticsLatestKey,
   diagnosticsRunKey,
   handoffKey,
   parseDiagnosticsPath,
   parseHandoffPath,
+  progressStreamedPartKey,
   readHandoffSnapshot,
   readProgressCheckpoint,
   readRunDiagnostics,
+  readStreamedVehiclePart,
   readTerminalCursor,
   storeHandoffSnapshot,
   storeProgressCheckpoint,
   storeRunDiagnostics,
+  storeStreamedVehiclePart,
   storeTerminalCursor,
   terminalCursorKey,
   type HandoffBucket,
   type HandoffSnapshot,
   type ProgressCheckpoint,
+  type ProgressCheckpointV2,
 } from "./handoff-store.ts";
-import type { RunDiagnostics } from "./run-diagnostics.ts";
+import { CheckpointDiagnostics, type RunDiagnostics } from "./run-diagnostics.ts";
 
 function fakeBucket(): HandoffBucket {
   const objects = new Map<string, string>();
@@ -214,7 +222,7 @@ describe("handoff-store", () => {
 
     const loaded = await Effect.runPromise(readProgressCheckpoint(client, "2026-12-16", "pyp"));
     expect(loaded?.vehicles).toEqual(vehicles);
-    expect(loaded?.vehicleParts).toBe(3);
+    expect(loaded?.version === 1 ? loaded.vehicleParts : undefined).toBe(3);
 
     // A missing shard fails closed so a partial checkpoint is never resumed.
     await Effect.runPromise(
@@ -413,5 +421,337 @@ describe("handoff-store", () => {
     await Effect.runPromise(storeProgressCheckpoint(client, checkpoint));
     const loaded = await Effect.runPromise(readProgressCheckpoint(client, "2026-12-24", "central"));
     expect(loaded).toEqual(checkpoint);
+  });
+
+  it("stores and reads v2 streamed manifests lazily without reading R2 part objects on resume, and cleans up parts cleanly", async () => {
+    const objects = new Map<string, string>();
+    let partGets = 0;
+
+    const bucket: HandoffBucket = {
+      put: (key, value) => {
+        objects.set(key, value);
+
+        return Effect.succeed(null);
+      },
+      get: (key) => {
+        if (key.includes("/parts/")) partGets += 1;
+        const value = objects.get(key);
+
+        if (value === undefined) return Effect.succeed(null);
+
+        return Effect.succeed({ text: () => Effect.succeed(value) });
+      },
+      delete: (keys) => {
+        for (const key of Array.isArray(keys) ? keys : [keys]) objects.delete(key);
+
+        return Effect.void;
+      },
+      list: (options) => {
+        const prefix = options?.prefix ?? "";
+        const matched: { readonly key: string }[] = [];
+
+        for (const key of objects.keys()) {
+          if (key.startsWith(prefix)) matched.push({ key });
+        }
+
+        return Effect.succeed({ objects: matched, truncated: false });
+      },
+    };
+
+    const sha0 = "a".repeat(64);
+    const sha1 = "b".repeat(64);
+
+    const adoptedKey = progressStreamedPartKey({
+      day: "2026-12-25",
+      source: "pyp",
+      runId: "cf-pyp-2026-12-25-1",
+      ordinal: 0,
+      sha256: sha0,
+    });
+
+    const todayKey = progressStreamedPartKey({
+      day: "2026-12-26",
+      source: "pyp",
+      runId: "cf-pyp-2026-12-26-2",
+      ordinal: 1,
+      sha256: sha1,
+    });
+
+    const orphanKey = progressStreamedPartKey({
+      day: "2026-12-26",
+      source: "pyp",
+      runId: "cf-pyp-2026-12-26-crashed",
+      ordinal: 1,
+      sha256: "c".repeat(64),
+    });
+
+    const obsoleteKey = progressStreamedPartKey({
+      day: "2026-12-25",
+      source: "pyp",
+      runId: "cf-pyp-2026-12-25-restarted",
+      ordinal: 0,
+      sha256: "d".repeat(64),
+    });
+
+    expect(adoptedKey).toBe(
+      `progress/v2/2026-12-25/pyp/parts/cf-pyp-2026-12-25-1-0-${sha0.slice(0, 16)}.json`,
+    );
+
+    const vehicle: CensusVehicle = {
+      source: "pyp",
+      vin: "1HGCM82633A004352",
+      year: 2012,
+      make: "Honda",
+      model: "Civic",
+      color: "Blue",
+      stockNumber: "S1",
+      imageUrl: null,
+      availableDate: "2026-12-26",
+      locationCode: "1001",
+      locationName: "LKQ Pick Your Part",
+      locationCity: "Austin",
+      state: "Texas",
+      stateAbbr: "TX",
+      lat: 30.26,
+      lng: -97.74,
+      section: null,
+      row: "12",
+      space: null,
+      detailsUrl: null,
+      partsUrl: null,
+      pricesUrl: null,
+      engine: null,
+      trim: null,
+      transmission: null,
+    };
+
+    await Effect.runPromise(storeStreamedVehiclePart(bucket, adoptedKey, [vehicle]));
+    await Effect.runPromise(storeStreamedVehiclePart(bucket, todayKey, [vehicle]));
+    await Effect.runPromise(storeStreamedVehiclePart(bucket, orphanKey, [vehicle]));
+    await Effect.runPromise(storeStreamedVehiclePart(bucket, obsoleteKey, [vehicle]));
+
+    const manifest: ProgressCheckpointV2 = {
+      version: 2,
+      source: "pyp",
+      day: "2026-12-26",
+      crawlStartedAt: Date.parse("2026-12-25T23:00:00Z"),
+      cursor: { source: "pyp", storeIndex: 2 },
+      pagesProcessed: 10,
+      raw: 2,
+      processed: 2,
+      rejected: 0,
+      reportedDuplicates: 0,
+      yards: [],
+      vehicles: [],
+      observed: [],
+      streamedParts: [
+        { key: adoptedKey, ordinal: 0, vehicleCount: 1, sha256: sha0 },
+        { key: todayKey, ordinal: 1, vehicleCount: 1, sha256: sha1 },
+      ],
+      vinYards: [{ locationCode: "1001", vins: [vehicle.vin] }],
+    };
+
+    await Effect.runPromise(storeProgressCheckpoint(bucket, manifest));
+
+    // Resume reads ONLY the manifest (0 R2 part GETs).
+    const loaded = await Effect.runPromise(readProgressCheckpoint(bucket, "2026-12-26", "pyp"));
+    expect(loaded).toEqual(manifest);
+    expect(partGets).toBe(0);
+
+    // Individual part read works lazily when staging.
+    const partVehicles = await Effect.runPromise(readStreamedVehiclePart(bucket, adoptedKey));
+    expect(partVehicles).toEqual([vehicle]);
+    expect(partGets).toBe(1);
+
+    // keepParts: true (cross-midnight adoption) clears only the manifest, preserving parts.
+    await Effect.runPromise(
+      clearProgressCheckpoint(bucket, "2026-12-26", "pyp", { keepParts: true }),
+    );
+    expect(objects.has("progress/v2/2026-12-26/pyp.json")).toBe(false);
+    expect(objects.has(adoptedKey)).toBe(true);
+    expect(objects.has(todayKey)).toBe(true);
+
+    // Re-save manifest, then full clear deletes manifest, adopted parts, today parts,
+    // obsolete extraPartKeys, and orphaned unreferenced parts under today's prefix.
+    await Effect.runPromise(storeProgressCheckpoint(bucket, manifest));
+    await Effect.runPromise(
+      clearProgressCheckpoint(bucket, "2026-12-26", "pyp", { extraPartKeys: [obsoleteKey] }),
+    );
+    expect(objects.size).toBe(0);
+  });
+
+  it("rollback safety: verbatim origin/main readProgressCheckpoint rejects every v2 manifest shape as null", async () => {
+    // Verbatim origin/main (254787496) ProgressCheckpoint v1 validation logic.
+    const natural = Schema.Natural.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER));
+
+    const LegacyProgressCheckpoint = Schema.Struct({
+      version: Schema.Literal(1),
+      source: IngestionSource,
+      day: IngestionDay,
+      crawlStartedAt: Schema.optionalKey(natural),
+      cursor: Schema.Unknown,
+      checkpointState: Schema.optionalKey(Schema.Unknown),
+      pendingPublish: Schema.optionalKey(CensusIdentity),
+      pagesProcessed: natural,
+      raw: natural,
+      processed: natural,
+      rejected: natural,
+      reportedDuplicates: natural,
+      yards: Schema.Array(CensusYard),
+      vehicles: Schema.Array(CensusVehicle),
+      observed: Schema.Array(
+        Schema.Struct({
+          vin: Schema.NonEmptyString,
+          locationCode: Schema.NonEmptyString,
+        }),
+      ),
+      vehicleParts: Schema.optionalKey(natural),
+      consecutiveCooldowns: Schema.optionalKey(natural),
+      diagnostics: Schema.optionalKey(CheckpointDiagnostics),
+    });
+
+    const isLegacyProgressCheckpoint = Schema.is(LegacyProgressCheckpoint);
+    const decodeLegacyProgressCheckpoint = Schema.decodeUnknownOption(LegacyProgressCheckpoint);
+    const legacyKeys = new Set(Object.keys(LegacyProgressCheckpoint.fields));
+
+    const legacyParseProgressCheckpoint = (text: string) => {
+      let parsed: unknown;
+
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        return null;
+      }
+
+      if (isLegacyProgressCheckpoint(parsed)) {
+        let hasExcess = false;
+
+        for (const key in parsed) {
+          if (!legacyKeys.has(key)) {
+            hasExcess = true;
+            break;
+          }
+        }
+
+        if (!hasExcess) return parsed;
+      }
+
+      return Option.getOrNull(decodeLegacyProgressCheckpoint(parsed));
+    };
+
+    const sha = "e".repeat(64);
+
+    const partKey = progressStreamedPartKey({
+      day: "2026-12-26",
+      source: "pyp",
+      runId: "cf-pyp-2026-12-26-1",
+      ordinal: 0,
+      sha256: sha,
+    });
+
+    const variants: readonly ProgressCheckpointV2[] = [
+      // 1. Mid-crawl v2 manifest with streamed parts and compact vinYards
+      {
+        version: 2,
+        source: "pyp",
+        day: "2026-12-26",
+        cursor: { source: "pyp", storeIndex: 4, page: 12 },
+        pagesProcessed: 12,
+        raw: 1000,
+        processed: 1000,
+        rejected: 0,
+        reportedDuplicates: 0,
+        yards: [],
+        vehicles: [],
+        observed: [],
+        streamedParts: [{ key: partKey, ordinal: 0, vehicleCount: 1000, sha256: sha }],
+        vinYards: [{ locationCode: "1001", vins: ["1HGCM82633A004352"] }],
+      },
+      // 2. Held finished v2 manifest (holdFinishedCrawl)
+      {
+        version: 2,
+        source: "pyp",
+        day: "2026-12-26",
+        cursor: { source: "pyp", storeIndex: 70, page: 0 },
+        pendingPublish: {
+          source: "pyp",
+          day: "2026-12-26",
+          runId: "cf-pyp-2026-12-26-1",
+          closureSha256: "f".repeat(64),
+        },
+        pagesProcessed: 70,
+        raw: 1000,
+        processed: 1000,
+        rejected: 0,
+        reportedDuplicates: 0,
+        yards: [],
+        vehicles: [],
+        observed: [],
+        streamedParts: [{ key: partKey, ordinal: 0, vehicleCount: 1000, sha256: sha }],
+        vinYards: [],
+      },
+      // 3. Deferred staged v2 manifest (pendingPublish with staged: true)
+      {
+        version: 2,
+        source: "pyp",
+        day: "2026-12-26",
+        cursor: { source: "pyp", storeIndex: 70, page: 0 },
+        pendingPublish: {
+          source: "pyp",
+          day: "2026-12-26",
+          runId: "cf-pyp-2026-12-26-1",
+          closureSha256: "f".repeat(64),
+        },
+        staged: true,
+        pagesProcessed: 70,
+        raw: 1000,
+        processed: 1000,
+        rejected: 0,
+        reportedDuplicates: 0,
+        yards: [],
+        vehicles: [],
+        observed: [],
+        streamedParts: [{ key: partKey, ordinal: 0, vehicleCount: 1000, sha256: sha }],
+        vinYards: [],
+      },
+      // 4. Empty-parts v2 manifest (<1000 inline vehicles)
+      {
+        version: 2,
+        source: "aero",
+        day: "2026-12-26",
+        cursor: { page: 1 },
+        pagesProcessed: 1,
+        raw: 0,
+        processed: 0,
+        rejected: 0,
+        reportedDuplicates: 0,
+        yards: [],
+        vehicles: [],
+        observed: [],
+        streamedParts: [],
+        vinYards: [],
+      },
+    ];
+
+    for (const variant of variants) {
+      const client = fakeBucket();
+      await Effect.runPromise(storeProgressCheckpoint(client, variant));
+
+      const rawObject = await Effect.runPromise(
+        client
+          .get(`progress/v2/${variant.day}/${variant.source}.json`)
+          .pipe(Effect.provide(RuntimeContext.phantom)),
+      );
+
+      if (!rawObject) throw new Error("Expected v2 manifest stored in R2");
+
+      const rawText = await Effect.runPromise(
+        rawObject.text().pipe(Effect.provide(RuntimeContext.phantom)),
+      );
+
+      // Verbatim origin/main MUST reject every v2 manifest as null (clean full restart,
+      // never resuming a partial checkpoint or publishing a partial census).
+      expect(legacyParseProgressCheckpoint(rawText)).toBeNull();
+    }
   });
 });

@@ -269,6 +269,26 @@ export const recordAttemptStop = Effect.fnUntraced(function* (params: {
   return decoded[0] ?? null;
 });
 
+export const listStagedPartOrdinals = Effect.fnUntraced(function* (params: {
+  readonly source: IngestionSource;
+  readonly day: typeof IngestionDay.Type;
+  readonly runId: string;
+}) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const rows = yield* Schema.decodeUnknownEffect(
+    Schema.Array(Schema.Struct({ ordinal: Schema.Int })),
+  )(
+    yield* sql`SELECT ordinal::integer AS ordinal
+      FROM inventory.source_census_part
+      WHERE source = ${params.source}
+        AND day = ${params.day}::date
+        AND run_id = ${params.runId}`,
+  );
+
+  return new Set(rows.map((row) => row.ordinal));
+});
+
 export const listKnownSourceYards = Effect.fnUntraced(function* (source: IngestionSource) {
   const sql = yield* SqlClient.SqlClient;
 
