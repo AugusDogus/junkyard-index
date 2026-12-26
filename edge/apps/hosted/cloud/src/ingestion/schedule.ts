@@ -26,6 +26,8 @@ export const RETRY_DELAY_MS = 2 * 60 * 60 * 1000;
 export const CHECKPOINT_RESUME_DELAY_MS = 15 * 1000;
 export const CONTAINER_UNAVAILABLE_COOLDOWN_MS = 60 * 1000;
 export const MAX_CONTAINER_UNAVAILABLE_DEFERRALS = 6;
+export const STORAGE_UNAVAILABLE_COOLDOWN_MS = 60 * 1000;
+export const MAX_STORAGE_UNAVAILABLE_DEFERRALS = 6;
 export const MAX_CHECKPOINT_COOLDOWN_MS = 60 * 60 * 1000;
 export const IN_FLIGHT_CONFLICT_WINDOW_MS = 20 * 60 * 1000;
 export const LARGE_IN_FLIGHT_WINDOW_MS = 12 * 60 * 1000;
@@ -63,10 +65,10 @@ export function sharedOriginGroup(source: IngestionSource): string | null {
 export type CheckpointCooldownKind = "refusal" | "transient";
 
 export const CHECKPOINT_COOLDOWN_SQL_RE =
-  "^Pass cooldown saved; checkpoint resumes after [0-9]+ ms( \\((transient|container unavailable [0-9]+/[0-9]+)\\))?\\.$";
+  "^Pass cooldown saved; checkpoint resumes after [0-9]+ ms( \\((transient|(container|storage) unavailable [0-9]+/[0-9]+)\\))?\\.$";
 
 const CHECKPOINT_COOLDOWN_RE =
-  /^Pass cooldown saved; checkpoint resumes after (\d+) ms(?: \((?:(transient)|container unavailable (\d+)\/(\d+))\))?\.$/;
+  /^Pass cooldown saved; checkpoint resumes after (\d+) ms(?: \((?:(transient)|container unavailable (\d+)\/(\d+)|storage unavailable (\d+)\/(\d+))\))?\.$/;
 
 export function formatCheckpointCooldownError(
   retryAfterMs: number,
@@ -96,6 +98,27 @@ export function parseContainerUnavailableDeferrals(error: string | null): number
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
 }
 
+export function formatStorageUnavailableCooldownError(
+  deferral: number,
+  retryAfterMs = STORAGE_UNAVAILABLE_COOLDOWN_MS,
+): string {
+  return `Pass cooldown saved; checkpoint resumes after ${Math.max(1, Math.ceil(retryAfterMs))} ms (storage unavailable ${Math.max(1, Math.floor(deferral))}/${MAX_STORAGE_UNAVAILABLE_DEFERRALS}).`;
+}
+
+export function parseStorageUnavailableDeferrals(error: string | null): number {
+  if (!error) return 0;
+  const match = CHECKPOINT_COOLDOWN_RE.exec(error);
+
+  if (!match?.[5]) return 0;
+  const parsed = Number(match[5]);
+
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function isStorageUnavailableCooldownError(error: string | null): boolean {
+  return parseStorageUnavailableDeferrals(error) > 0;
+}
+
 function isContainerUnavailableCooldownError(error: string | null): boolean {
   return parseContainerUnavailableDeferrals(error) > 0;
 }
@@ -121,6 +144,7 @@ function isRateLimitCooldownError(error: string | null): boolean {
   return (
     parseCheckpointCooldownMs(error) !== null &&
     !isContainerUnavailableCooldownError(error) &&
+    !isStorageUnavailableCooldownError(error) &&
     !isTransientCooldownError(error)
   );
 }
@@ -129,7 +153,8 @@ export function hasSavedCheckpointError(error: string | null): boolean {
   return (
     error === CHECKPOINT_RESUME_ERROR ||
     isRateLimitCooldownError(error) ||
-    isTransientCooldownError(error)
+    isTransientCooldownError(error) ||
+    isStorageUnavailableCooldownError(error)
   );
 }
 
@@ -286,7 +311,11 @@ export function dueSources(params: {
     source: IngestionSource,
     day: IngestionSourceDay | undefined,
   ): boolean => {
-    if (day?.lastError === CHECKPOINT_RESUME_ERROR) return true;
+    if (
+      day?.lastError === CHECKPOINT_RESUME_ERROR ||
+      isStorageUnavailableCooldownError(day?.lastError ?? null)
+    )
+      return true;
 
     return day === undefined && (params.resumableSources?.has(source) ?? false);
   };

@@ -44,7 +44,12 @@ import {
   scopedSourcePrior,
   stageSourceCensusPart,
 } from "../publication/source.ts";
-import { runSourceDailyIngestion, type ProgressCheckpointStore } from "./census-driver.ts";
+import {
+  runSourceDailyIngestion,
+  type ProgressCheckpointStore,
+  type TerminalSourceFailure,
+} from "./census-driver.ts";
+import { createSourceProgressStore } from "../ingestion-worker.ts";
 import type { ChunkRunner } from "./container-client.ts";
 import {
   IngestionDay,
@@ -65,7 +70,13 @@ import {
   type ProgressCheckpointV1,
   type TerminalCursorRecord,
 } from "./handoff-store.ts";
-import { CHECKPOINT_RESUME_ERROR, dueSources } from "./schedule.ts";
+import {
+  CHECKPOINT_RESUME_ERROR,
+  dueSources,
+  formatStorageUnavailableCooldownError,
+  MAX_STORAGE_UNAVAILABLE_DEFERRALS,
+  STORAGE_UNAVAILABLE_COOLDOWN_MS,
+} from "./schedule.ts";
 
 const makeYard = (
   source: CensusYard["source"],
@@ -163,19 +174,29 @@ interface MockR2State {
     manifestGets: number;
     deletes: number;
   };
-  readonly failNextPut: (predicate: (key: string) => boolean) => void;
+  readonly failNextPut: (predicate: (key: string) => boolean, remaining?: number) => void;
+  readonly failNextGet: (predicate: (key: string) => boolean, remaining?: number) => void;
 }
 
 function createMockR2(): MockR2State {
   const objects = new Map<string, string>();
   const stats = { partPuts: 0, partGets: 0, manifestPuts: 0, manifestGets: 0, deletes: 0 };
-  let failPutPredicate: ((key: string) => boolean) | null = null;
+
+  let failPutRule: { readonly predicate: (key: string) => boolean; remaining: number } | null =
+    null;
+
+  let failGetRule: { readonly predicate: (key: string) => boolean; remaining: number } | null =
+    null;
 
   const bucket: HandoffBucket = {
     put: (key, value) =>
       Effect.suspend(() => {
-        if (failPutPredicate !== null && failPutPredicate(key)) {
-          failPutPredicate = null;
+        if (failPutRule !== null && failPutRule.predicate(key)) {
+          if (failPutRule.remaining > 0) {
+            failPutRule.remaining -= 1;
+
+            if (failPutRule.remaining === 0) failPutRule = null;
+          }
 
           return Effect.fail(new Error(`Simulated R2 put failure on ${key}`));
         }
@@ -188,13 +209,23 @@ function createMockR2(): MockR2State {
         return Effect.succeed(null);
       }),
     get: (key) =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
         if (key.includes("/parts/")) stats.partGets += 1;
         else if (key.startsWith("progress/v2/")) stats.manifestGets += 1;
 
+        if (failGetRule !== null && failGetRule.predicate(key)) {
+          if (failGetRule.remaining > 0) {
+            failGetRule.remaining -= 1;
+
+            if (failGetRule.remaining === 0) failGetRule = null;
+          }
+
+          return Effect.fail(new Error(`Simulated R2 get failure on ${key}`));
+        }
+
         const text = objects.get(key);
 
-        return text === undefined ? null : { text: () => Effect.succeed(text) };
+        return Effect.succeed(text === undefined ? null : { text: () => Effect.succeed(text) });
       }),
     delete: (keys) =>
       Effect.sync(() => {
@@ -221,12 +252,15 @@ function createMockR2(): MockR2State {
       readProgressCheckpoint(bucket, day, source).pipe(
         Effect.catchCause(() => Effect.succeed(null)),
       ),
-    save: (checkpoint) => storeProgressCheckpoint(bucket, checkpoint).pipe(Effect.ignore),
+    save: (checkpoint) =>
+      storeProgressCheckpoint(bucket, checkpoint).pipe(
+        Effect.as(true),
+        Effect.catchCause(() => Effect.succeed(false)),
+      ),
     clear: (day, source, options) =>
       clearProgressCheckpoint(bucket, day, source, options).pipe(Effect.ignore),
     writePart: (key, vehicles) => storeStreamedVehiclePart(bucket, key, vehicles),
-    readPart: (key) =>
-      readStreamedVehiclePart(bucket, key).pipe(Effect.catchCause(() => Effect.succeed(null))),
+    readPart: (key) => readStreamedVehiclePart(bucket, key),
     deleteParts: (keys) => deleteBucketKeys(bucket, keys).pipe(Effect.ignore),
   };
 
@@ -235,8 +269,11 @@ function createMockR2(): MockR2State {
     bucket,
     progressStore,
     stats,
-    failNextPut: (predicate) => {
-      failPutPredicate = predicate;
+    failNextPut: (predicate, remaining = 1) => {
+      failPutRule = { predicate, remaining };
+    },
+    failNextGet: (predicate, remaining = 1) => {
+      failGetRule = { predicate, remaining };
     },
   };
 }
@@ -1995,6 +2032,880 @@ test("forward compatibility: new streamed driver seamlessly resumes a legacy v1 
       );
 
       expect(remainingV2).toHaveLength(0);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("transient R2 readPart error mid-staging recovers on retry with backoff and publishes cleanly", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupBaseSchema;
+      const day = IngestionDay.make(new Date().toISOString().slice(0, 10));
+      const arrivalIso = new Date(Date.now() - 86_400_000).toISOString();
+      const yard = makeYard("byot", "byot-1", "BYOT Auto Parts", "Austin", "TX");
+
+      yield* seedSourceCensusBaseline({
+        source: "byot",
+        runId: "prev-byot",
+        publishedAt: Date.now() - 86_400_000,
+        accepted: 2000,
+        sha256: "1".repeat(64),
+        yards: [{ code: "byot-1", accepted: 2000 }],
+      });
+
+      const vehicles = Array.from({ length: 2000 }, (_, i) =>
+        makeVehicle("byot", "byot-1", "1BYOTRTR0", i + 1, arrivalIso),
+      );
+
+      const r2 = createMockR2();
+      const sleepDelays: number[] = [];
+
+      // Fail the first 2 reads of ordinal 1 during staging; 3rd attempt succeeds.
+      r2.failNextGet((key) => /\/parts\/.*-1-[a-f0-9]+\.json$/u.test(key), 2);
+
+      const outcome = yield* runSourceDailyIngestion({
+        source: "byot",
+        day,
+        runId: "read-retry-pass1",
+        progressStore: createSourceProgressStore(r2.bucket, "byot"),
+        sleep: (ms) =>
+          Effect.sync(() => {
+            sleepDelays.push(ms);
+          }),
+        runner: {
+          runChunk: () =>
+            Effect.succeed({
+              source: "byot",
+              status: "complete",
+              terminal: true,
+              cursor: { storeIndex: 1 },
+              pagesProcessed: 1,
+              raw: 2000,
+              processed: 2000,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles,
+              yards: [yard],
+              observedVins: [],
+              errors: [],
+            }),
+        },
+      });
+
+      expect(outcome).toMatchObject({
+        status: "published",
+        accepted: 2000,
+        observed: 2000,
+        yards: 1,
+      });
+      expect(sleepDelays).toEqual([100, 250]);
+      expect(r2.objects.size).toBe(0);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("persistent R2 readPart error holds with manifest and parts intact without provider failure and publishes once R2 recovers; missing/corrupt still clears and recrawls", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupBaseSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const day = IngestionDay.make(new Date().toISOString().slice(0, 10));
+      const arrivalIso = new Date(Date.now() - 86_400_000).toISOString();
+      const yard = makeYard("byot", "byot-1", "BYOT Auto Parts", "Austin", "TX");
+
+      yield* seedSourceCensusBaseline({
+        source: "byot",
+        runId: "prev-byot",
+        publishedAt: Date.now() - 86_400_000,
+        accepted: 2000,
+        sha256: "2".repeat(64),
+        yards: [{ code: "byot-1", accepted: 2000 }],
+      });
+
+      const vehicles = Array.from({ length: 2000 }, (_, i) =>
+        makeVehicle("byot", "byot-1", "1BYOTRDER", i + 1, arrivalIso),
+      );
+
+      const r2 = createMockR2();
+      const store = createSourceProgressStore(r2.bucket, "byot");
+      const providerStatuses: string[] = [];
+      const sleepDelays: number[] = [];
+      let crawls = 0;
+
+      // Fail ALL reads of ordinal 1 persistently on pass 1 (0 = infinite).
+      r2.failNextGet((key) => /\/parts\/.*-1-[a-f0-9]+\.json$/u.test(key), 0);
+
+      const runner: ChunkRunner = {
+        runChunk: () => {
+          crawls += 1;
+
+          return Effect.succeed({
+            source: "byot",
+            status: "complete",
+            terminal: true,
+            cursor: { storeIndex: 1 },
+            pagesProcessed: 1,
+            raw: 2000,
+            processed: 2000,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles,
+            yards: [yard],
+            observedVins: [],
+            errors: [],
+          });
+        },
+      };
+
+      const pass1 = yield* runSourceDailyIngestion({
+        source: "byot",
+        day,
+        runId: "read-err-pass1",
+        runner,
+        progressStore: store,
+        onProviderStatus: (state) =>
+          Effect.sync(() => {
+            providerStatuses.push(state);
+          }),
+        sleep: (ms) =>
+          Effect.sync(() => {
+            sleepDelays.push(ms);
+          }),
+      });
+
+      expect(pass1).toMatchObject({
+        status: "held",
+        error: formatStorageUnavailableCooldownError(1),
+      });
+      // Initial attempt + 3 retries = 3 sleep delays.
+      expect(sleepDelays).toEqual([100, 250, 500]);
+      // Not charged as a provider failure.
+      expect(providerStatuses).toEqual([]);
+
+      const [dayRow1] = yield* listSourceDays(day);
+      expect(dayRow1?.failedAttempts).toBe(0);
+      expect(dayRow1?.lastError).toBe(formatStorageUnavailableCooldownError(1));
+
+      // Part 0 already staged in Postgres; manifest AND every R2 part remain completely intact!
+      const savedManifest = yield* store.load(day, "byot");
+      expect(savedManifest?.version).toBe(2);
+
+      if (savedManifest?.version === 2) {
+        expect(savedManifest.streamedParts).toHaveLength(2);
+
+        for (const part of savedManifest.streamedParts) {
+          expect(r2.objects.has(part.key)).toBe(true);
+        }
+      }
+
+      // Recover R2 reads and advance past the short 60s storage deferral cooldown.
+      r2.failNextGet(() => false, 1);
+
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - ${STORAGE_UNAVAILABLE_COOLDOWN_MS + 1000},
+            last_completed_at = last_completed_at - ${STORAGE_UNAVAILABLE_COOLDOWN_MS + 1000}
+        WHERE source = 'byot' AND day = ${day}::date`;
+
+      const pass2 = yield* runSourceDailyIngestion({
+        source: "byot",
+        day,
+        runId: "read-err-pass2",
+        runner,
+        progressStore: store,
+        onProviderStatus: (state) =>
+          Effect.sync(() => {
+            providerStatuses.push(state);
+          }),
+      });
+
+      expect(pass2).toMatchObject({
+        status: "published",
+        accepted: 2000,
+        observed: 2000,
+        yards: 1,
+      });
+      // Zero re-crawl needed: resumed straight from the preserved manifest + parts!
+      expect(crawls).toBe(1);
+      expect(providerStatuses).toEqual(["published"]);
+      expect(r2.objects.size).toBe(0);
+
+      // Now verify missing and corrupt parts STILL clear manifest + all parts (no retry) and recrawl cleanly.
+      for (const mode of ["missing", "corrupt"] as const) {
+        const source = mode === "missing" ? ("weberbrothers" as const) : ("autorecycler" as const);
+        const yardCode = mode === "missing" ? "wb-1" : "ar-1";
+        const modeYard = makeYard(source, yardCode, `Yard ${source}`);
+
+        yield* seedSourceCensusBaseline({
+          source,
+          runId: `prev-${source}`,
+          publishedAt: Date.now() - 86_400_000,
+          accepted: 2000,
+          sha256: (mode === "missing" ? "3" : "4").repeat(64),
+          yards: [{ code: yardCode, accepted: 2000 }],
+        });
+
+        const modeVehicles = Array.from({ length: 2000 }, (_, i) =>
+          makeVehicle(
+            source,
+            yardCode,
+            mode === "missing" ? "1WBMISS00" : "1ARCORR00",
+            i + 1,
+            arrivalIso,
+          ),
+        );
+
+        const modeR2 = createMockR2();
+        const modeStore = createSourceProgressStore(modeR2.bucket, source);
+        const modeSleeps: number[] = [];
+
+        const modeRunner: ChunkRunner = {
+          runChunk: (req) =>
+            Effect.succeed(
+              req.cursor === undefined
+                ? {
+                    source,
+                    status: "paused",
+                    terminal: false,
+                    cursor: { page: 1 },
+                    pagesProcessed: 1,
+                    raw: 1100,
+                    processed: 1100,
+                    rejected: 0,
+                    duplicateVehicles: 0,
+                    vehicles: modeVehicles.slice(0, 1100),
+                    yards: [modeYard],
+                    observedVins: [],
+                    errors: [],
+                    retryAfterMs: 1000,
+                  }
+                : {
+                    source,
+                    status: "complete",
+                    terminal: true,
+                    cursor: { page: 2 },
+                    pagesProcessed: 1,
+                    raw: 900,
+                    processed: 900,
+                    rejected: 0,
+                    duplicateVehicles: 0,
+                    vehicles: modeVehicles.slice(1100),
+                    yards: [modeYard],
+                    observedVins: [],
+                    errors: [],
+                  },
+            ),
+        };
+
+        const mPass1 = yield* runSourceDailyIngestion({
+          source,
+          day,
+          runId: `${mode}-1`,
+          runner: modeRunner,
+          progressStore: modeStore,
+        });
+
+        expect(mPass1.status).toBe("held");
+        const mSaved = yield* modeStore.load(day, source);
+        expect(mSaved?.version).toBe(2);
+
+        if (mSaved?.version === 2) {
+          const part0Key = mSaved.streamedParts[0]?.key;
+
+          if (!part0Key) throw new Error("Expected streamed part 0");
+
+          if (mode === "missing") modeR2.objects.delete(part0Key);
+          else modeR2.objects.set(part0Key, "{corrupt-json");
+        }
+
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET last_started_at = last_started_at - 120000,
+              last_completed_at = last_completed_at - 120000
+          WHERE source = ${source} AND day = ${day}::date`;
+
+        const mPass2 = yield* runSourceDailyIngestion({
+          source,
+          day,
+          runId: `${mode}-2`,
+          runner: modeRunner,
+          progressStore: modeStore,
+          sleep: (ms) =>
+            Effect.sync(() => {
+              modeSleeps.push(ms);
+            }),
+        });
+
+        expect(mPass2).toMatchObject({
+          status: "held",
+          error: expect.stringContaining(mode === "missing" ? "is missing" : "is corrupt"),
+        });
+        // Missing/corrupt does not waste retries and clears manifest + all parts for clean recrawl.
+        expect(modeSleeps).toEqual([]);
+        expect(modeR2.objects.size).toBe(0);
+
+        const modeRow = (yield* listSourceDays(day)).find((r) => r.source === source);
+        expect(modeRow?.failedAttempts).toBe(1);
+      }
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("transient R2 writePart PUT failure recovers on retry with backoff and publishes cleanly", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupBaseSchema;
+      const day = IngestionDay.make(new Date().toISOString().slice(0, 10));
+      const arrivalIso = new Date(Date.now() - 86_400_000).toISOString();
+      const yard = makeYard("byot", "byot-1", "BYOT Auto Parts", "Austin", "TX");
+
+      yield* seedSourceCensusBaseline({
+        source: "byot",
+        runId: "prev-byot",
+        publishedAt: Date.now() - 86_400_000,
+        accepted: 2000,
+        sha256: "5".repeat(64),
+        yards: [{ code: "byot-1", accepted: 2000 }],
+      });
+
+      const vehicles = Array.from({ length: 2000 }, (_, i) =>
+        makeVehicle("byot", "byot-1", "1BYOTWRTR", i + 1, arrivalIso),
+      );
+
+      const r2 = createMockR2();
+      const sleepDelays: number[] = [];
+
+      // Fail the first 2 PUTs of any R2 part; 3rd attempt succeeds.
+      r2.failNextPut((key) => key.includes("/parts/"), 2);
+
+      const outcome = yield* runSourceDailyIngestion({
+        source: "byot",
+        day,
+        runId: "write-retry-pass1",
+        progressStore: createSourceProgressStore(r2.bucket, "byot"),
+        sleep: (ms) =>
+          Effect.sync(() => {
+            sleepDelays.push(ms);
+          }),
+        runner: {
+          runChunk: () =>
+            Effect.succeed({
+              source: "byot",
+              status: "complete",
+              terminal: true,
+              cursor: { storeIndex: 1 },
+              pagesProcessed: 1,
+              raw: 2000,
+              processed: 2000,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles,
+              yards: [yard],
+              observedVins: [],
+              errors: [],
+            }),
+        },
+      });
+
+      expect(outcome).toMatchObject({
+        status: "published",
+        accepted: 2000,
+        observed: 2000,
+        yards: 1,
+      });
+      expect(sleepDelays).toEqual([100, 250]);
+      expect(r2.objects.size).toBe(0);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("persistent R2 writePart PUT failure holds with checkpoint intact without provider failure and stops cleanly at bounded deferral cap", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupBaseSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const day = IngestionDay.make(new Date().toISOString().slice(0, 10));
+      const arrivalIso = new Date(Date.now() - 86_400_000).toISOString();
+      const yard = makeYard("pyp", "1001", "LKQ Pick Your Part", "Austin", "TX");
+
+      yield* seedSourceCensusBaseline({
+        source: "pyp",
+        runId: "prev-pyp",
+        publishedAt: Date.now() - 86_400_000,
+        accepted: 2200,
+        sha256: "6".repeat(64),
+        yards: [{ code: "1001", accepted: 2200 }],
+      });
+
+      const vehicles = Array.from({ length: 2200 }, (_, i) =>
+        makeVehicle("pyp", "1001", "1PYPWRCAP", i + 1, arrivalIso),
+      );
+
+      const r2 = createMockR2();
+
+      const runner: ChunkRunner = {
+        runChunk: (req) =>
+          Effect.succeed(
+            req.cursor === undefined
+              ? {
+                  source: "pyp",
+                  status: "paused",
+                  terminal: false,
+                  cursor: { page: 1 },
+                  pagesProcessed: 1,
+                  raw: 1100,
+                  processed: 1100,
+                  rejected: 0,
+                  duplicateVehicles: 0,
+                  vehicles: vehicles.slice(0, 1100),
+                  yards: [yard],
+                  observedVins: [],
+                  errors: [],
+                  retryAfterMs: 1000,
+                }
+              : {
+                  source: "pyp",
+                  status: "complete",
+                  terminal: true,
+                  cursor: { page: 2 },
+                  pagesProcessed: 1,
+                  raw: 1100,
+                  processed: 1100,
+                  rejected: 0,
+                  duplicateVehicles: 0,
+                  vehicles: vehicles.slice(1100),
+                  yards: [yard],
+                  observedVins: [],
+                  errors: [],
+                },
+          ),
+      };
+
+      // Pass 1 saves a valid v2 checkpoint with part 0 + manifest.
+      const pass1 = yield* runSourceDailyIngestion({
+        source: "pyp",
+        day,
+        runId: "write-cap-init",
+        runner,
+        progressStore: r2.progressStore,
+      });
+
+      expect(pass1.status).toBe("held");
+      const savedBeforeOutage = yield* r2.progressStore.load(day, "pyp");
+      expect(savedBeforeOutage?.version).toBe(2);
+
+      const part0Key =
+        savedBeforeOutage?.version === 2 ? savedBeforeOutage.streamedParts[0]?.key : undefined;
+
+      if (!part0Key) throw new Error("Expected saved part 0");
+
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 120000,
+            last_completed_at = last_completed_at - 120000
+        WHERE source = 'pyp' AND day = ${day}::date`;
+
+      // Persistent R2 outage on every part PUT.
+      r2.failNextPut((key) => key.includes("/parts/"), 0);
+
+      const providerStatuses: string[] = [];
+      const terminalFailures: TerminalSourceFailure[] = [];
+
+      for (let deferral = 1; deferral <= MAX_STORAGE_UNAVAILABLE_DEFERRALS; deferral += 1) {
+        const sleepDelays: number[] = [];
+
+        const held = yield* runSourceDailyIngestion({
+          source: "pyp",
+          day,
+          runId: `write-cap-defer-${deferral}`,
+          runner,
+          progressStore: r2.progressStore,
+          onProviderStatus: (state) =>
+            Effect.sync(() => {
+              providerStatuses.push(state);
+            }),
+          onTerminalFailure: (failure) =>
+            Effect.sync(() => {
+              terminalFailures.push(failure);
+            }),
+          sleep: (ms) =>
+            Effect.sync(() => {
+              sleepDelays.push(ms);
+            }),
+        });
+
+        expect(held).toMatchObject({
+          status: "held",
+          error: formatStorageUnavailableCooldownError(deferral),
+        });
+        expect(sleepDelays).toHaveLength(3);
+        expect(providerStatuses).toEqual([]);
+        expect(terminalFailures).toEqual([]);
+
+        const [row] = yield* listSourceDays(day);
+        expect(row?.failedAttempts).toBe(0);
+        expect(row?.lastError).toBe(formatStorageUnavailableCooldownError(deferral));
+
+        // Saved manifest and previously written part 0 stay completely intact!
+        expect(r2.objects.has(part0Key)).toBe(true);
+        expect(yield* r2.progressStore.load(day, "pyp")).toEqual(savedBeforeOutage);
+
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET last_started_at = last_started_at - ${STORAGE_UNAVAILABLE_COOLDOWN_MS + 1000},
+              last_completed_at = last_completed_at - ${STORAGE_UNAVAILABLE_COOLDOWN_MS + 1000}
+          WHERE source = 'pyp' AND day = ${day}::date`;
+      }
+
+      // Next attempt hits the bounded deferral cap -> stops deferring, records real failure,
+      // charges failed_attempts, and reports retrying status (cannot loop forever).
+      const capHit = yield* runSourceDailyIngestion({
+        source: "pyp",
+        day,
+        runId: "write-cap-exceeded",
+        runner,
+        progressStore: r2.progressStore,
+        onProviderStatus: (state) =>
+          Effect.sync(() => {
+            providerStatuses.push(state);
+          }),
+        onTerminalFailure: (failure) =>
+          Effect.sync(() => {
+            terminalFailures.push(failure);
+          }),
+        sleep: () => Effect.void,
+      });
+
+      expect(capHit).toMatchObject({
+        status: "held",
+        error: expect.stringContaining("Simulated R2 put failure"),
+      });
+      expect(providerStatuses).toEqual(["retrying"]);
+
+      const [rowAfterCap] = yield* listSourceDays(day);
+      expect(rowAfterCap?.failedAttempts).toBe(1);
+      expect(rowAfterCap?.lastError).toContain("Simulated R2 put failure");
+
+      // Source is NOT immediately due after 60s anymore (waits 2h provider retry window).
+      expect(
+        dueSources({
+          days: yield* listSourceDays(day),
+          enabledSources: ["pyp"],
+          pausedSources: new Set(),
+          nowMs: Date.now() + STORAGE_UNAVAILABLE_COOLDOWN_MS + 5_000,
+        }),
+      ).toEqual([]);
+
+      // Verify manifest & part 0 stayed intact and hitting MAX_ATTEMPTS_PER_DAY exhausts cleanly.
+      expect(r2.objects.has(part0Key)).toBe(true);
+
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET failed_attempts = 2,
+            last_error = ${formatStorageUnavailableCooldownError(MAX_STORAGE_UNAVAILABLE_DEFERRALS)},
+            last_started_at = last_started_at - ${STORAGE_UNAVAILABLE_COOLDOWN_MS + 1000},
+            last_completed_at = last_completed_at - ${STORAGE_UNAVAILABLE_COOLDOWN_MS + 1000}
+        WHERE source = 'pyp' AND day = ${day}::date`;
+
+      const exhausted = yield* runSourceDailyIngestion({
+        source: "pyp",
+        day,
+        runId: "write-cap-exhausted",
+        runner,
+        progressStore: r2.progressStore,
+        onTerminalFailure: (failure) =>
+          Effect.sync(() => {
+            terminalFailures.push(failure);
+          }),
+        sleep: () => Effect.void,
+      });
+
+      expect(exhausted.status).toBe("held");
+      expect(terminalFailures).toHaveLength(1);
+      expect(terminalFailures[0]?.failedAttempts).toBe(3);
+
+      expect(
+        dueSources({
+          days: yield* listSourceDays(day),
+          enabledSources: ["pyp"],
+          pausedSources: new Set(),
+          nowMs: Date.now() + 24 * 60 * 60 * 1000,
+        }),
+      ).toEqual([]);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("failed manifest progressStore.save after chunk.restart leaves all old R2 parts intact", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupBaseSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const day = IngestionDay.make(new Date().toISOString().slice(0, 10));
+      const arrivalIso = new Date(Date.now() - 86_400_000).toISOString();
+      const yard = makeYard("byot", "byot-1", "BYOT Auto Parts", "Austin", "TX");
+
+      yield* seedSourceCensusBaseline({
+        source: "byot",
+        runId: "prev-byot",
+        publishedAt: Date.now() - 86_400_000,
+        accepted: 2000,
+        sha256: "7".repeat(64),
+        yards: [{ code: "byot-1", accepted: 2000 }],
+      });
+
+      const oldVehicles = Array.from({ length: 2000 }, (_, i) =>
+        makeVehicle("byot", "byot-1", "1BYOTOLD0", i + 1, arrivalIso),
+      );
+
+      const restartedVehicles = Array.from({ length: 1200 }, (_, i) =>
+        makeVehicle("byot", "byot-1", "1BYOTRST0", i + 1, arrivalIso),
+      );
+
+      const r2 = createMockR2();
+      const store = createSourceProgressStore(r2.bucket, "byot");
+      let passNumber = 0;
+
+      const runner: ChunkRunner = {
+        runChunk: (req) => {
+          passNumber += 1;
+
+          if (passNumber === 1) {
+            return Effect.succeed({
+              source: "byot",
+              status: "paused",
+              terminal: false,
+              cursor: { page: 1 },
+              pagesProcessed: 1,
+              raw: 1100,
+              processed: 1100,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: oldVehicles.slice(0, 1100),
+              yards: [yard],
+              observedVins: [],
+              errors: [],
+              retryAfterMs: 1000,
+            });
+          }
+
+          if (passNumber === 2) {
+            expect(req.cursor).toEqual({ page: 1 });
+
+            return Effect.succeed({
+              source: "byot",
+              status: "paused",
+              terminal: false,
+              restart: true,
+              cursor: { page: 1, generation: 2 },
+              pagesProcessed: 1,
+              raw: 1200,
+              processed: 1200,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: restartedVehicles,
+              yards: [yard],
+              observedVins: [],
+              errors: [],
+              retryAfterMs: 1000,
+            });
+          }
+
+          // Pass 3 resumes from the still-live Pass 1 manifest!
+          expect(req.cursor).toEqual({ page: 1 });
+
+          return Effect.succeed({
+            source: "byot",
+            status: "complete",
+            terminal: true,
+            cursor: { page: 2 },
+            pagesProcessed: 1,
+            raw: 900,
+            processed: 900,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles: oldVehicles.slice(1100),
+            yards: [yard],
+            observedVins: [],
+            errors: [],
+          });
+        },
+      };
+
+      // Pass 1 writes old part 0 + manifest v2.
+      const pass1 = yield* runSourceDailyIngestion({
+        source: "byot",
+        day,
+        runId: "restart-save-1",
+        runner,
+        progressStore: store,
+      });
+
+      expect(pass1.status).toBe("held");
+      const pass1Manifest = yield* store.load(day, "byot");
+      expect(pass1Manifest?.version).toBe(2);
+
+      const oldPartKey =
+        pass1Manifest?.version === 2 ? pass1Manifest.streamedParts[0]?.key : undefined;
+
+      if (!oldPartKey) throw new Error("Expected pass 1 streamed part");
+
+      expect(r2.objects.has(oldPartKey)).toBe(true);
+
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 120000,
+            last_completed_at = last_completed_at - 120000
+        WHERE source = 'byot' AND day = ${day}::date`;
+
+      // Pass 2: chunk.restart succeeds writing new part, then manifest save FAILS!
+      r2.failNextPut((key) => key === `progress/v2/${day}/byot.json`, 1);
+
+      const pass2 = yield* runSourceDailyIngestion({
+        source: "byot",
+        day,
+        runId: "restart-save-2",
+        runner,
+        progressStore: store,
+      });
+
+      expect(pass2.status).toBe("held");
+
+      // CRITICAL: because manifest save returned false, oldPartKey MUST NOT have been pruned,
+      // and the live manifest in R2 still points to oldPartKey!
+      expect(r2.objects.has(oldPartKey)).toBe(true);
+      expect(yield* store.load(day, "byot")).toEqual(pass1Manifest);
+
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 120000,
+            last_completed_at = last_completed_at - 120000
+        WHERE source = 'byot' AND day = ${day}::date`;
+
+      // Pass 3 resumes cleanly from the intact Pass 1 manifest + oldPartKey and publishes!
+      const pass3 = yield* runSourceDailyIngestion({
+        source: "byot",
+        day,
+        runId: "restart-save-3",
+        runner,
+        progressStore: store,
+      });
+
+      expect(pass3).toMatchObject({
+        status: "published",
+        accepted: 2000,
+        observed: 2000,
+        yards: 1,
+      });
+      expect(r2.objects.size).toBe(0);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("small source (not in LARGE_SOURCES) stays on the untouched v1 inline checkpoint path with zero R2 part writes or reads", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupBaseSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const day = IngestionDay.make(new Date().toISOString().slice(0, 10));
+      const arrivalIso = new Date(Date.now() - 86_400_000).toISOString();
+      const yard = makeYard("aero", "chicago", "Aero Auto Parts");
+
+      yield* seedSourceCensusBaseline({
+        source: "aero",
+        runId: "prev-aero",
+        publishedAt: Date.now() - 86_400_000,
+        accepted: 1500,
+        sha256: "8".repeat(64),
+        yards: [{ code: "chicago", accepted: 1500 }],
+      });
+
+      const vehicles = Array.from({ length: 1500 }, (_, i) =>
+        makeVehicle("aero", "chicago", "1AEROV1IN", i + 1, arrivalIso),
+      );
+
+      const r2 = createMockR2();
+      const smallStore = createSourceProgressStore(r2.bucket, "aero");
+      const largeStore = createSourceProgressStore(r2.bucket, "pyp");
+
+      expect(smallStore.writePart).toBeUndefined();
+      expect(smallStore.readPart).toBeUndefined();
+      expect(smallStore.deleteParts).toBeUndefined();
+      expect(largeStore.writePart).toBeDefined();
+      expect(largeStore.readPart).toBeDefined();
+
+      const runner: ChunkRunner = {
+        runChunk: (req) =>
+          Effect.succeed(
+            req.cursor === undefined
+              ? {
+                  source: "aero",
+                  status: "paused",
+                  terminal: false,
+                  cursor: { page: 1 },
+                  pagesProcessed: 1,
+                  raw: 1100,
+                  processed: 1100,
+                  rejected: 0,
+                  duplicateVehicles: 0,
+                  vehicles: vehicles.slice(0, 1100),
+                  yards: [yard],
+                  observedVins: [],
+                  errors: [],
+                  retryAfterMs: 1000,
+                }
+              : {
+                  source: "aero",
+                  status: "complete",
+                  terminal: true,
+                  cursor: { page: 2 },
+                  pagesProcessed: 1,
+                  raw: 400,
+                  processed: 400,
+                  rejected: 0,
+                  duplicateVehicles: 0,
+                  vehicles: vehicles.slice(1100),
+                  yards: [yard],
+                  observedVins: [],
+                  errors: [],
+                },
+          ),
+      };
+
+      const pass1 = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "small-v1-1",
+        runner,
+        progressStore: smallStore,
+      });
+
+      expect(pass1.status).toBe("held");
+      expect(r2.stats.partPuts).toBe(0);
+      expect(r2.stats.partGets).toBe(0);
+
+      const saved = yield* smallStore.load(day, "aero");
+      expect(saved?.version).toBe(1);
+
+      if (saved?.version === 1) {
+        expect(saved.vehicles).toHaveLength(1100);
+      }
+
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 120000,
+            last_completed_at = last_completed_at - 120000
+        WHERE source = 'aero' AND day = ${day}::date`;
+
+      const pass2 = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "small-v1-2",
+        runner,
+        progressStore: smallStore,
+      });
+
+      expect(pass2).toMatchObject({
+        status: "published",
+        accepted: 1500,
+        observed: 1500,
+        yards: 1,
+      });
+      expect(r2.stats.partPuts).toBe(0);
+      expect(r2.stats.partGets).toBe(0);
+      expect(r2.objects.size).toBe(0);
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);

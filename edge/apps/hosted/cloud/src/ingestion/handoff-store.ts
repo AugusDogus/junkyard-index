@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { RuntimeContext } from "alchemy";
 import { IngestionSource } from "@junkyard-index/inventory/source";
-import { Effect, Option, Schema } from "effect";
+import { Cause, Effect, Option, Schema } from "effect";
 import { CensusIdentity, CensusVehicle, CensusYard } from "../publication/contracts.ts";
 import { IngestionDay } from "./contracts.ts";
 import {
@@ -395,18 +395,52 @@ export function storeStreamedVehiclePart(
     .pipe(Effect.asVoid, Effect.provide(RuntimeContext.phantom));
 }
 
-export function readStreamedVehiclePart(bucket: HandoffBucket, key: string) {
+export type StreamedPartReadResult =
+  | { readonly status: "found"; readonly vehicles: readonly CensusVehicle[] }
+  | { readonly status: "missing" }
+  | { readonly status: "corrupt"; readonly reason: string }
+  | { readonly status: "read_error"; readonly message: string };
+
+export function readStreamedVehiclePart(
+  bucket: HandoffBucket,
+  key: string,
+): Effect.Effect<StreamedPartReadResult> {
   return Effect.gen(function* () {
     const object = yield* bucket.get(key);
 
-    if (!object) return null;
+    if (!object) return { status: "missing" } as const;
 
     const text = yield* object.text();
 
-    if (!text) return null;
+    if (!text)
+      return {
+        status: "corrupt",
+        reason: "Empty streamed vehicle part payload",
+      } as const;
 
-    return parseProgressCheckpointPart(text);
-  }).pipe(Effect.provide(RuntimeContext.phantom));
+    const parsed = parseProgressCheckpointPart(text);
+
+    if (parsed === null)
+      return {
+        status: "corrupt",
+        reason: "Invalid JSON or schema in streamed vehicle part payload",
+      } as const;
+
+    return {
+      status: "found",
+      vehicles: parsed,
+    } as const;
+  }).pipe(
+    Effect.provide(RuntimeContext.phantom),
+    Effect.catchCause((cause): Effect.Effect<StreamedPartReadResult> =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.interrupt
+        : Effect.succeed({
+            status: "read_error",
+            message: Cause.pretty(cause).slice(0, 500),
+          }),
+    ),
+  );
 }
 
 export function deleteBucketKeys(bucket: HandoffBucket, keys: readonly string[]) {
