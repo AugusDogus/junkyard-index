@@ -13,6 +13,7 @@ import {
   Redacted,
   Result,
   Schema,
+  Semaphore,
 } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { SqlClient } from "effect/sql";
@@ -77,8 +78,10 @@ import {
 } from "./ingestion/pass-runner.ts";
 import { readPausedSources } from "./source-pause.ts";
 import {
+  activeLargeSlotNames,
+  activeLargeSources,
   dueSources,
-  hasActiveLargeSource,
+  MAX_CONCURRENT_LARGE_SOURCES,
   nextRetryAt,
   parseEnabledSources,
   partitionPassExecutions,
@@ -356,10 +359,7 @@ export function createSourceProgressStore(
   source: IngestionSource,
 ): ProgressCheckpointStore {
   const baseStore: ProgressCheckpointStore = {
-    load: (day, checkpointSource) =>
-      readProgressCheckpoint(handoffBucket, day, checkpointSource).pipe(
-        Effect.catchCause(() => Effect.succeed(null)),
-      ),
+    load: (day, checkpointSource) => readProgressCheckpoint(handoffBucket, day, checkpointSource),
     save: (checkpoint) =>
       storeProgressCheckpoint(handoffBucket, checkpoint).pipe(
         Effect.as(true),
@@ -413,6 +413,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
     source: IngestionSource,
     state: ProviderReportState,
   ) => Effect.Effect<void>,
+  publishSemaphore: Semaphore.Semaphore,
 ) {
   const baseUrl = yield* containerUrl;
   const secret = yield* containerSecret;
@@ -460,32 +461,46 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
     republish,
   });
 
+  const activeLarge = activeLargeSources({ days, largeSources: LARGE_SOURCES, nowMs });
+
+  const busyLargeSlots = activeLargeSlotNames({
+    days,
+    largeSources: LARGE_SOURCES,
+    nowMs,
+    maxConcurrentLargeSources: MAX_CONCURRENT_LARGE_SOURCES,
+  });
+
   const batch = selectPassBatch({
     due,
     maxSources: params.maxSources,
     largeSources: LARGE_SOURCES,
+    maxConcurrentLargeSources: MAX_CONCURRENT_LARGE_SOURCES,
     explicitRequest: params.requestedSources !== undefined,
-    activeLargeInFlight: hasActiveLargeSource({ days, largeSources: LARGE_SOURCES, nowMs }),
+    activeLargeCount: activeLarge.length,
     days,
     nowMs,
   });
 
-  // Partition Container-only sources onto fixed container pool lanes
-  // (pool-0..pool-1, or pool-large for solo large sources) and pure-HTTP
-  // sources onto separate zero-container-cost IngestionHttpRunner lanes
-  // (up to HTTP_WORKER_CONCURRENCY) so slow container crawls never block
-  // fast HTTP or cooldown-retrying sources. Each container slot stops
+  // Partition large container sources onto dedicated slots (`pool-large-1`,
+  // `pool-large-2`), small container sources onto `pool-0..pool-1` (bounded by
+  // CONTAINER_CONCURRENCY = 2, keeping total active containers <= 4 within
+  // MAX_INSTANCES = 6), large pure-HTTP sources onto `http-large-1..2`, and
+  // small pure-HTTP sources onto `http-0..http-5`. Each container slot stops
   // immediately when its lane finishes so idle containers never bill.
-  const isSoloLarge = batch.length === 1 && batch[0] !== undefined && LARGE_SOURCES.has(batch[0]);
   const useExternalContainerUrl = Option.isSome(baseUrl);
 
   const executionLanes = partitionPassExecutions({
     batch,
     isHttpSource: (source) => !useExternalContainerUrl && isWorkerHttpSource(source),
-    isSoloLarge,
+    largeSources: LARGE_SOURCES,
+    busyLargeSlots,
+    maxConcurrentLargeSources: MAX_CONCURRENT_LARGE_SOURCES,
     containerConcurrency: CONTAINER_CONCURRENCY,
     httpConcurrency: HTTP_WORKER_CONCURRENCY,
   });
+
+  const withPublishLock = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    publishSemaphore.withPermit(effect);
 
   const laneResults = yield* Effect.forEach(
     executionLanes,
@@ -501,7 +516,9 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
 
           if (currentMs >= passDeadlineMs) break;
 
-          const runId = `cf-${source}-${params.day}-${currentMs}`;
+          const runId = slotName.startsWith("pool-large-")
+            ? `cf-${source}-${params.day}-${currentMs}-${slotName}`
+            : `cf-${source}-${params.day}-${currentMs}`;
 
           const runner = Option.isSome(baseUrl)
             ? httpChunkRunner(baseUrl.value, secret.value)
@@ -525,6 +542,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
             republish,
             progressStore: progressStoreForSource(source),
             resumeDays: RESUME_DAYS[source] ?? 0,
+            withPublishLock,
             onPublished: saveHandoff,
             onDiagnostics: saveDiagnostics,
             onProviderStatus: (state) => reportProviderStatus(source, state),
@@ -761,6 +779,11 @@ export default DailyIngestion.make(
     const progressStoreForSource = (source: IngestionSource) =>
       createSourceProgressStore(handoffBucket, source);
 
+    // Serialize publishSourceCensus commits across concurrent lanes and any
+    // overlapping cron ticks sharing this Worker isolate so at most one source
+    // executes a publish transaction at a time while other lanes keep crawling.
+    const publishSemaphore = Semaphore.makeUnsafe(1);
+
     const callContainer = (slotName: string, body: string, authorization: string) =>
       containerNamespace
         .getByName(slotName)
@@ -841,6 +864,7 @@ export default DailyIngestion.make(
         loadPreviousCursor,
         progressStoreForSource,
         reportProviderStatus,
+        publishSemaphore,
       );
 
     const passRunnerLive = IngestionPassRunner.make(

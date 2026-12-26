@@ -30,6 +30,7 @@ import {
   type ClearProgressCheckpointOptions,
   type HandoffSnapshot,
   type ProgressCheckpoint,
+  type ProgressCheckpointReadResult,
   type ProgressCheckpointV1,
   type ProgressCheckpointV2,
   type StreamedPartReadResult,
@@ -70,7 +71,7 @@ export interface ProgressCheckpointStore {
   readonly load: (
     day: typeof IngestionDay.Type,
     source: IngestionSource,
-  ) => Effect.Effect<ProgressCheckpoint | null>;
+  ) => Effect.Effect<ProgressCheckpointReadResult>;
   readonly save: (checkpoint: ProgressCheckpoint) => Effect.Effect<boolean>;
   readonly clear: (
     day: typeof IngestionDay.Type,
@@ -246,20 +247,43 @@ function isCrawlAgeExceeded(
  * and a later reset of `day` cannot bring it back. */
 const adoptEarlierProgress = Effect.fnUntraced(function* (
   store: ProgressCheckpointStore,
+  loadCheckpoint: (
+    targetDay: typeof IngestionDay.Type,
+    targetSource: IngestionSource,
+  ) => Effect.Effect<ProgressCheckpointReadResult>,
   day: typeof IngestionDay.Type,
   source: IngestionSource,
   days: number,
   nowMs: number,
   maxCrawlAgeMs: number | undefined,
-) {
+): Effect.fn.Return<ProgressCheckpointReadResult> {
   for (let back = 1; back <= days; back += 1) {
     const earlierDay = IngestionDay.make(
       new Date(Date.parse(day) - back * 86_400_000).toISOString().slice(0, 10),
     );
 
-    const earlier = yield* store.load(earlierDay, source);
+    const earlierRead = yield* loadCheckpoint(earlierDay, source);
 
-    if (!earlier || earlier.source !== source || earlier.pendingPublish) continue;
+    if (earlierRead.status === "read_error") return earlierRead;
+
+    if (earlierRead.status === "corrupt") {
+      yield* Effect.logWarning(
+        "Ignoring corrupt carried-over ingestion checkpoint; continuing search",
+        {
+          source,
+          day,
+          earlierDay,
+          reason: earlierRead.reason,
+        },
+      );
+      continue;
+    }
+
+    if (earlierRead.status === "missing") continue;
+
+    const earlier = earlierRead.checkpoint;
+
+    if (earlier.source !== source || earlier.pendingPublish) continue;
 
     const origin = checkpointCrawlStartedAt(earlier);
 
@@ -281,20 +305,24 @@ const adoptEarlierProgress = Effect.fnUntraced(function* (
 
     const saved = yield* store.save({ ...earlier, day });
 
-    if (!saved) return null;
+    if (!saved) return { status: "missing" } as const;
 
-    const moved = yield* store.load(day, source);
+    const movedRead = yield* loadCheckpoint(day, source);
 
-    if (moved) {
+    if (movedRead.status === "read_error") return movedRead;
+
+    if (movedRead.status === "found") {
       // Preserve immutable R2 vehicle parts written under earlierDay because
       // the adopted manifest under `day` continues to reference their keys.
       yield* store.clear(earlierDay, source, { keepParts: true });
+
+      return movedRead;
     }
 
-    return moved;
+    return { status: "missing" } as const;
   }
 
-  return null;
+  return { status: "missing" } as const;
 });
 
 export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
@@ -320,9 +348,12 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly onDiagnostics?: (diagnostics: RunDiagnostics) => Effect.Effect<void, unknown>;
   readonly onProviderStatus?: (state: ProviderReportState) => Effect.Effect<void>;
   readonly onTerminalFailure?: (failure: TerminalSourceFailure) => Effect.Effect<void>;
-  /** Optional retry backoff schedule (ms) and sleep override for R2 part I/O. */
+  /** Optional retry backoff schedule (ms) and sleep override for R2 part and checkpoint I/O. */
   readonly partIoBackoffMs?: readonly number[];
   readonly sleep?: (delayMs: number) => Effect.Effect<void>;
+  /** Optional serializer (e.g. a 1-permit Semaphore) so concurrent lanes never
+   * contend inside `publishSourceCensus` at the same time while crawling continues. */
+  readonly withPublishLock?: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
 }) {
   const { source, day, runId, runner, deadlineMs, hardDeadlineMs, progressStore } = params;
   const republish = params.republish ?? false;
@@ -332,6 +363,37 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
   const sleep =
     params.sleep ?? ((delayMs: number) => (delayMs > 0 ? Effect.sleep(delayMs) : Effect.void));
+
+  const runPublish = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    params.withPublishLock ? params.withPublishLock(effect) : effect;
+
+  const loadCheckpointWithRetry = Effect.fnUntraced(function* (
+    targetDay: typeof IngestionDay.Type,
+    targetSource: IngestionSource,
+  ) {
+    if (!progressStore) return { status: "missing" } satisfies ProgressCheckpointReadResult;
+
+    for (let attemptIndex = 0; ; attemptIndex += 1) {
+      const result = yield* progressStore.load(targetDay, targetSource);
+
+      if (result.status !== "read_error") return result;
+
+      const delayMs = partIoBackoffMs[attemptIndex];
+
+      if (delayMs === undefined) return result;
+
+      yield* Effect.logWarning("Retrying R2 progress checkpoint read after transient error", {
+        source: targetSource,
+        day: targetDay,
+        runId,
+        attempt: attemptIndex + 1,
+        maxRetries: partIoBackoffMs.length,
+        delayMs,
+        error: result.message,
+      });
+      yield* sleep(delayMs);
+    }
+  });
 
   const partStore =
     progressStore?.writePart !== undefined && progressStore.readPart !== undefined
@@ -360,7 +422,41 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   let publishedCheckpoint: ProgressCheckpoint | null = null;
 
   if (publishedRunId !== null) {
-    if (progressStore) publishedCheckpoint = yield* progressStore.load(day, source);
+    if (progressStore) {
+      const loaded = yield* loadCheckpointWithRetry(day, source);
+
+      if (loaded.status === "read_error") {
+        const message = `Failed to read progress checkpoint for ${source} (${day}) from R2 while checking published run ${publishedRunId}: ${loaded.message}`;
+
+        yield* Effect.logWarning(
+          "Holding already-published check after persistent R2 checkpoint read error",
+          {
+            source,
+            day,
+            runId,
+            publishedRunId,
+            error: loaded.message,
+          },
+        );
+
+        return { source, day, runId, status: "held", error: message } satisfies SourceRunOutcome;
+      }
+
+      if (loaded.status === "corrupt") {
+        yield* Effect.logWarning(
+          "Ignoring corrupt progress checkpoint for already-published source",
+          {
+            source,
+            day,
+            runId,
+            publishedRunId,
+            reason: loaded.reason,
+          },
+        );
+      } else if (loaded.status === "found") {
+        publishedCheckpoint = loaded.checkpoint;
+      }
+    }
 
     // A publish whose reply was lost still has its checkpoint. That run goes on
     // to read its receipt and finish what follows a publish.
@@ -758,17 +854,54 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     let resumed = publishedCheckpoint;
     publishedCheckpoint = null;
 
-    if (progressStore && !resumed) resumed = yield* progressStore.load(day, source);
+    if (progressStore && !resumed) {
+      const loaded = yield* loadCheckpointWithRetry(day, source);
 
-    if (progressStore && !resumed && resumeDays > 0 && publishedRunId === null)
-      resumed = yield* adoptEarlierProgress(
+      switch (loaded.status) {
+        case "read_error":
+          return yield* holdStorageUnavailable(
+            "read",
+            `Failed to read progress checkpoint for ${source} (${day}) from R2: ${loaded.message}`,
+          );
+        case "corrupt":
+          yield* Effect.logWarning(
+            "Ignoring corrupt progress checkpoint in R2; starting crawl fresh",
+            {
+              source,
+              day,
+              runId,
+              reason: loaded.reason,
+            },
+          );
+          break;
+        case "missing":
+          break;
+        case "found":
+          resumed = loaded.checkpoint;
+          break;
+      }
+    }
+
+    if (progressStore && !resumed && resumeDays > 0 && publishedRunId === null) {
+      const adopted = yield* adoptEarlierProgress(
         progressStore,
+        loadCheckpointWithRetry,
         day,
         source,
         resumeDays,
         startedAt,
         maxCrawlAgeMs,
       );
+
+      if (adopted.status === "read_error") {
+        return yield* holdStorageUnavailable(
+          "read",
+          `Failed to read carried-over progress checkpoint for ${source} (${day}) from R2: ${adopted.message}`,
+        );
+      }
+
+      if (adopted.status === "found") resumed = adopted.checkpoint;
+    }
 
     if (
       resumed &&
@@ -806,8 +939,6 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       resumed.pendingPublish.day === day &&
       (resumed.version === 2 ? resumed.staged === true : resumed.yards.length === 0);
 
-    let reopenFromDeferred = false;
-
     if (isDeferredPublishCheckpoint && resumed && resumed.pendingPublish) {
       const pending = resumed;
       const pendingPublish = resumed.pendingPublish;
@@ -835,52 +966,51 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         }
       }
 
-      // If another source changed priorAccepted while this deferred v2 publish waited,
-      // re-open a new CensusPlan and re-stage from the preserved immutable R2 parts.
-      if (
-        pending.version === 2 &&
-        pending.yards.length > 0 &&
-        publishedRunId !== pendingPublish.runId
-      ) {
-        const priorCheck = yield* Effect.gen(function* () {
-          const opened = yield* readSourceCensusPlan(pendingPublish);
+      // Serialize the deferred priorAccepted check + publishSourceCensus commit so
+      // concurrent lanes never contend inside `publishSourceCensus`, and a cross-source
+      // VIN transfer by a sibling publish cleanly triggers a re-open from preserved R2 parts.
+      const deferredStep = yield* runPublish(
+        Effect.gen(function* () {
+          if (
+            pending.version === 2 &&
+            pending.yards.length > 0 &&
+            publishedRunId !== pendingPublish.runId
+          ) {
+            const opened = yield* readSourceCensusPlan(pendingPublish);
 
-          if (!opened) return { needsReopen: true as const };
+            if (!opened) return { kind: "reopen" as const };
 
-          const currentPrior = yield* scopedSourcePrior(source, opened.yards);
+            const currentPrior = yield* scopedSourcePrior(source, opened.yards);
 
-          return { needsReopen: currentPrior !== opened.priorAccepted };
-        }).pipe(Effect.result);
+            if (currentPrior !== opened.priorAccepted) return { kind: "reopen" as const };
+          }
 
-        if (Result.isFailure(priorCheck)) {
-          if (isSqlError(priorCheck.failure))
-            return yield* holdPublish(priorCheck.failure, pending);
-
-          return yield* stop("rejected", String(priorCheck.failure));
-        }
-
-        if (priorCheck.success.needsReopen) {
-          reopenFromDeferred = true;
-        }
-      }
-
-      if (!reopenFromDeferred) {
-        resumed = null;
-
-        const deferred = yield* Effect.gen(function* () {
           const receipt = yield* publishSourceCensus(pendingPublish);
           const completedAt = yield* Clock.currentTimeMillis;
-          yield* recordAttemptPublished({ source, day, runId, completedAt });
 
-          return { receipt, completedAt };
-        }).pipe(Effect.result);
+          return { kind: "published" as const, receipt, completedAt };
+        }),
+      ).pipe(Effect.result);
 
-        if (Result.isFailure(deferred))
-          return isSqlError(deferred.failure)
-            ? yield* holdPublish(deferred.failure, pending)
-            : yield* stop("rejected", String(deferred.failure));
+      if (Result.isFailure(deferredStep)) {
+        if (isSqlError(deferredStep.failure))
+          return yield* holdPublish(deferredStep.failure, pending);
 
-        const { receipt, completedAt } = deferred.success;
+        return yield* stop("rejected", String(deferredStep.failure));
+      }
+
+      if (deferredStep.success.kind === "published") {
+        resumed = null;
+        const { receipt, completedAt } = deferredStep.success;
+
+        const recorded = yield* recordAttemptPublished({ source, day, runId, completedAt }).pipe(
+          Effect.result,
+        );
+
+        if (Result.isFailure(recorded))
+          return isSqlError(recorded.failure)
+            ? yield* holdPublish(recorded.failure, pending)
+            : yield* stop("rejected", String(recorded.failure));
 
         if (collector.hasNotableFindings()) {
           yield* persistDiagnostics(
@@ -1516,7 +1646,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       const committedIdentity = resumedPublish;
 
       const settled = yield* Effect.gen(function* () {
-        const receipt = yield* publishSourceCensus(committedIdentity);
+        const receipt = yield* runPublish(publishSourceCensus(committedIdentity));
         const completedAt = yield* Clock.currentTimeMillis;
         yield* recordAttemptPublished({ source, day, runId, completedAt });
 
@@ -1974,7 +2104,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         return { deferred: true as const };
       }
 
-      const receipt = yield* publishSourceCensus(identity);
+      const receipt = yield* runPublish(publishSourceCensus(identity));
       const completedAt = yield* Clock.currentTimeMillis;
       yield* recordAttemptPublished({ source, day, runId, completedAt });
 
