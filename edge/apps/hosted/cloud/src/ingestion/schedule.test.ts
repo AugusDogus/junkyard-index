@@ -982,6 +982,69 @@ test("urg:aws allows 2 concurrent sources while blocking a 3rd and preserving re
       nowMs: T0 + 10_000 + 60_000,
     }),
   ).toEqual(["aero"]);
+
+  // Once the 403/refusal cooldown elapses (or when an urg:aws peer holds an HTTP 403 error),
+  // urg:aws automatically falls back from concurrency 2 to 1 until the refusal clears!
+  const afterCooldownMs = T0 + 10_000 + 300_000;
+
+  const dueAfterRefusal = dueSources({
+    days: [scottsCooldown],
+    enabledSources: [...urgAwsSources, "aero"],
+    pausedSources: paused,
+    nowMs: afterCooldownMs,
+  });
+
+  expect(
+    selectPassBatch({
+      due: dueAfterRefusal,
+      maxSources: 12,
+      largeSources: new Set(["calton"]),
+      days: [scottsCooldown],
+      nowMs: afterCooldownMs,
+    }),
+  ).toEqual(["calton", "aero"]);
+
+  // Direct HTTP 403 error on an urg:aws peer also drops concurrency from 2 to 1:
+  // with 1 urg:aws peer in flight (calton), a 2nd peer (central) is blocked!
+  const scottsHttp403 = dayRow({
+    source: "scotts",
+    attempts: 2,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 10_000,
+    lastError: "Container returned HTTP 403: Access Denied",
+  });
+
+  expect(
+    dueSources({
+      days: [scottsHttp403, caltonInFlight],
+      enabledSources: [...urgAwsSources, "aero"],
+      pausedSources: paused,
+      nowMs: T0 + 2 * 60_000,
+    }),
+  ).toEqual(["aero"]);
+
+  expect(
+    selectPassBatch({
+      due: ["calton", "central", "aviation", "aero"],
+      maxSources: 12,
+      largeSources: new Set(["calton"]),
+      days: [scottsHttp403],
+      nowMs: T0 + 2 * 60_000,
+    }),
+  ).toEqual(["calton", "aero"]);
+
+  // Once the refusing peer clears its error (advances/publishes), urg:aws restores to 2!
+  const scottsCleared = { ...scottsHttp403, lastError: CHECKPOINT_RESUME_ERROR };
+
+  expect(
+    selectPassBatch({
+      due: ["calton", "central", "aviation", "aero"],
+      maxSources: 12,
+      largeSources: new Set(["calton"]),
+      days: [scottsCleared],
+      nowMs: T0 + 2 * 60_000,
+    }),
+  ).toEqual(["calton", "central", "aero"]);
 });
 
 test("container-unavailable chunk-1 deferrals retry after 60s without blocking shared-origin peers or exhausting sources", () => {
@@ -2106,7 +2169,9 @@ test("24-hour replay comparison: stale calton recovers and finishes while no sma
     expect(baseStart).toBeDefined();
 
     if (sharedOriginGroup(source) === "urg:aws") {
-      expect(optPub ?? Infinity).toBeLessThanOrEqual(startMs + 60 * 60_000);
+      // Even with 403 refusal fallback from concurrency 2 -> 1 active on scotts/calton,
+      // every urg:aws small source still publishes well within 90 minutes of 04:00Z.
+      expect(optPub ?? Infinity).toBeLessThanOrEqual(startMs + 90 * 60_000);
     } else {
       expect(optStart ?? Infinity).toBeLessThanOrEqual(baseStart ?? 0);
       expect(optPub ?? Infinity).toBeLessThanOrEqual(basePub ?? 0);

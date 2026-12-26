@@ -3203,26 +3203,36 @@ test("concurrent k=2 large sources stream to R2 in parallel while withPublishLoc
       let activePublishes = 0;
       let maxConcurrentPublishes = 0;
       let publishEvents = 0;
+      let secondWaitedForFirst = false;
+
+      const publishIntervals: { readonly startMs: number; readonly endMs: number }[] = [];
 
       const withTrackedPublishLock = <A, E, R>(
         effect: Effect.Effect<A, E, R>,
       ): Effect.Effect<A, E, R> =>
-        publishSemaphore.withPermit(
-          Effect.acquireUseRelease(
-            Effect.sync(() => {
-              activePublishes += 1;
-              publishEvents += 1;
+        Effect.suspend(() => {
+          if (activePublishes > 0) secondWaitedForFirst = true;
 
-              if (activePublishes > maxConcurrentPublishes)
-                maxConcurrentPublishes = activePublishes;
-            }),
-            () => effect,
-            () =>
+          return publishSemaphore.withPermit(
+            Effect.acquireUseRelease(
               Effect.sync(() => {
-                activePublishes -= 1;
+                activePublishes += 1;
+                publishEvents += 1;
+
+                if (activePublishes > maxConcurrentPublishes)
+                  maxConcurrentPublishes = activePublishes;
+
+                return Date.now();
               }),
-          ),
-        );
+              () => Effect.sleep("80 millis").pipe(Effect.andThen(effect)),
+              (startMs) =>
+                Effect.sync(() => {
+                  activePublishes -= 1;
+                  publishIntervals.push({ startMs, endMs: Date.now() });
+                }),
+            ),
+          );
+        });
 
       const makeConcurrentRunner = (
         source: "byot" | "weberbrothers",
@@ -3285,10 +3295,16 @@ test("concurrent k=2 large sources stream to R2 in parallel while withPublishLoc
 
       expect(byotOutcome).toMatchObject({ status: "published", accepted: 2000, yards: 1 });
       expect(wbOutcome).toMatchObject({ status: "published", accepted: 2000, yards: 1 });
-      // Crawls overlapped concurrently (k = 2), while publishSourceCensus commits strictly serialized (1 at a time)!
+      // Crawls overlapped concurrently (k = 2), while publishSourceCensus commits strictly serialized (1 at a time):
+      // the second source explicitly waited for the first to finish and then committed cleanly!
       expect(maxConcurrentCrawls).toBe(2);
       expect(publishEvents).toBe(2);
       expect(maxConcurrentPublishes).toBe(1);
+      expect(secondWaitedForFirst).toBe(true);
+      expect(publishIntervals).toHaveLength(2);
+      expect(publishIntervals[1]?.startMs ?? 0).toBeGreaterThanOrEqual(
+        publishIntervals[0]?.endMs ?? Infinity,
+      );
       expect(r2.stats.partPuts).toBe(4);
       expect(r2.objects.size).toBe(0);
     }).pipe(Effect.provide(PgliteClient.layer({}))),

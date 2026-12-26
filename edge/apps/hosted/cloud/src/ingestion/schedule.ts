@@ -78,8 +78,34 @@ export function sharedOriginGroup(source: IngestionSource): string | null {
   return SHARED_ORIGIN_GROUP_BY_SOURCE.get(source) ?? null;
 }
 
-export function sharedOriginConcurrencyLimit(group: string): number {
-  return SHARED_ORIGIN_CONCURRENCY_BY_GROUP.get(group) ?? 1;
+const REFUSAL_HTTP_403_OR_429_RE =
+  /\b(?:HTTP\s*(?:403|429)|received\s+(?:HTTP\s*)?(?:403|429))\b/iu;
+
+function hasUnresolvedGroupRefusal(
+  group: string,
+  days: readonly IngestionSourceDay[] | undefined,
+): boolean {
+  if (days === undefined) return false;
+
+  return days.some(
+    (day) =>
+      !day.published &&
+      !day.validationRejected &&
+      sharedOriginGroup(day.source) === group &&
+      day.lastError !== null &&
+      (isRateLimitCooldownError(day.lastError) || REFUSAL_HTTP_403_OR_429_RE.test(day.lastError)),
+  );
+}
+
+export function sharedOriginConcurrencyLimit(
+  group: string,
+  days?: readonly IngestionSourceDay[] | undefined,
+): number {
+  const configured = SHARED_ORIGIN_CONCURRENCY_BY_GROUP.get(group) ?? 1;
+
+  if (configured <= 1) return configured;
+
+  return hasUnresolvedGroupRefusal(group, days) ? 1 : configured;
 }
 
 export type CheckpointCooldownKind = "refusal" | "transient";
@@ -430,7 +456,10 @@ export function dueSources(params: {
       if (group !== null) {
         if (cooldownBlockedGroups.has(group)) return false;
 
-        if ((inFlightCountsByGroup.get(group) ?? 0) >= sharedOriginConcurrencyLimit(group))
+        if (
+          (inFlightCountsByGroup.get(group) ?? 0) >=
+          sharedOriginConcurrencyLimit(group, params.days)
+        )
           return false;
       }
 
@@ -661,7 +690,7 @@ export function selectPassBatch(params: {
 
     if (group === null) return true;
 
-    return (groupCounts.get(group) ?? 0) < sharedOriginConcurrencyLimit(group);
+    return (groupCounts.get(group) ?? 0) < sharedOriginConcurrencyLimit(group, params.days);
   };
 
   const claimGroup = (source: IngestionSource): void => {
@@ -728,6 +757,7 @@ export function partitionPassLanes(
   batch: readonly IngestionSource[],
   concurrency: number,
   reservedLanesByGroup?: ReadonlyMap<string, number>,
+  days?: readonly IngestionSourceDay[] | undefined,
 ): readonly (readonly IngestionSource[])[] {
   const laneCount = Math.max(1, Math.floor(concurrency));
   const lanes: IngestionSource[][] = Array.from({ length: laneCount }, () => []);
@@ -739,7 +769,7 @@ export function partitionPassLanes(
 
     if (group !== null) {
       const reserved = reservedLanesByGroup?.get(group) ?? 0;
-      const groupLimit = Math.max(1, sharedOriginConcurrencyLimit(group) - reserved);
+      const groupLimit = Math.max(1, sharedOriginConcurrencyLimit(group, days) - reserved);
       const maxDistinctLanes = Math.min(groupLimit, laneCount);
       const assigned = groupLanes.get(group) ?? [];
 
@@ -808,6 +838,7 @@ export function partitionPassExecutions(params: {
   readonly maxConcurrentLargeSources?: number | undefined;
   readonly containerConcurrency: number;
   readonly httpConcurrency: number;
+  readonly days?: readonly IngestionSourceDay[] | undefined;
 }): readonly PassExecutionLane[] {
   const maxLarge = Math.max(
     1,
@@ -864,7 +895,13 @@ export function partitionPassExecutions(params: {
     }
 
     const orderedSlots = [...freeSlots, ...fallbackSlots];
-    const lanes = partitionPassLanes(largeContainerSources, orderedSlots.length);
+
+    const lanes = partitionPassLanes(
+      largeContainerSources,
+      orderedSlots.length,
+      undefined,
+      params.days,
+    );
 
     for (const [index, sources] of lanes.entries()) {
       if (sources.length === 0) continue;
@@ -881,7 +918,7 @@ export function partitionPassExecutions(params: {
   }
 
   if (largeHttpSources.length > 0) {
-    const lanes = partitionPassLanes(largeHttpSources, maxLarge, reservedLanesByGroup);
+    const lanes = partitionPassLanes(largeHttpSources, maxLarge, reservedLanesByGroup, params.days);
 
     for (const [index, sources] of lanes.entries()) {
       if (sources.length === 0) continue;
@@ -905,7 +942,7 @@ export function partitionPassExecutions(params: {
     if (group !== null) {
       const reserved = reservedLanesByGroup.get(group) ?? 0;
 
-      if (reserved >= sharedOriginConcurrencyLimit(group)) {
+      if (reserved >= sharedOriginConcurrencyLimit(group, params.days)) {
         const existingLargeLane = firstLargeLaneByGroup.get(group);
 
         if (existingLargeLane) {
@@ -944,6 +981,7 @@ export function partitionPassExecutions(params: {
       containerSources,
       params.containerConcurrency,
       reservedLanesByGroup,
+      params.days,
     );
 
     for (const [index, sources] of lanes.entries()) {
@@ -957,7 +995,12 @@ export function partitionPassExecutions(params: {
   }
 
   if (httpSources.length > 0) {
-    const lanes = partitionPassLanes(httpSources, params.httpConcurrency, reservedLanesByGroup);
+    const lanes = partitionPassLanes(
+      httpSources,
+      params.httpConcurrency,
+      reservedLanesByGroup,
+      params.days,
+    );
 
     for (const [index, sources] of lanes.entries()) {
       if (sources.length === 0) continue;

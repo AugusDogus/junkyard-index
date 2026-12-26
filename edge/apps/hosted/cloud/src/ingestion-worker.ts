@@ -497,6 +497,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
     maxConcurrentLargeSources: MAX_CONCURRENT_LARGE_SOURCES,
     containerConcurrency: CONTAINER_CONCURRENCY,
     httpConcurrency: HTTP_WORKER_CONCURRENCY,
+    days,
   });
 
   const withPublishLock = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
