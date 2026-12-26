@@ -326,20 +326,36 @@ export async function refreshAccountAvatar(): Promise<string | null> {
   }
 }
 
-export async function signOutAccount(): Promise<void> {
-  clearAccountHintCookie();
-  IntentDrafts.clearAll();
+export async function signOutAccount(
+  deps: {
+    readonly fetchImpl?: (input: string, init: RequestInit) => Promise<Response>;
+    readonly assignLocation?: (url: string) => void;
+    readonly clearLocalState?: () => void;
+  } = {},
+): Promise<void> {
+  const clearLocalState =
+    deps.clearLocalState ??
+    (() => {
+      clearAccountHintCookie();
+      IntentDrafts.clearAll();
+    });
+
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const assignLocation = deps.assignLocation ?? ((url: string) => window.location.assign(url));
+
+  clearLocalState();
 
   try {
-    await fetch("/api/auth/sign-out", {
+    const response = await fetchImpl("/api/auth/sign-out", {
       method: "POST",
       credentials: "same-origin",
       headers: { "content-type": "application/json" },
       body: "{}",
     });
+
+    await response.arrayBuffer();
   } finally {
-    clearAccountHintCookie();
-    IntentDrafts.clearAll();
-    window.location.assign("/");
+    clearLocalState();
+    assignLocation("/");
   }
 }
