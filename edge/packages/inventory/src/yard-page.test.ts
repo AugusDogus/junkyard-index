@@ -115,4 +115,202 @@ describe("YardPage.document metadata", () => {
     expect(doc.description).toContain("(1 new this week)");
     expect(doc.description).toContain("yard row");
   });
+
+  test("keeps a per-yard hidden yard page alive for 60 days with an honest empty state while sibling yards remain active", () => {
+    const day = 86_400_000;
+    const dec26 = Date.UTC(2026, 11, 26, 20, 0, 0);
+    const expired31d = dec26 - 31 * day;
+    const expired61d = dec26 - 61 * day;
+
+    const activePublications: [
+      { source: string; publishedAt: number },
+      ...{ source: string; publishedAt: number }[],
+    ] = [
+      { source: "urgiis", publishedAt: dec26 },
+      ...[
+        "pyp",
+        "row52",
+        "pullapart",
+        "wrenchapart",
+        "upullrparts",
+        "ipullupull",
+        "gopullit",
+        "pullnsave",
+        "tearapart",
+        "upullitwa",
+        "partsgalore",
+        "rtp",
+        "nvpap",
+        "pontiac",
+        "aero",
+        "vanderhaags",
+        "chesterfield",
+        "utpap",
+        "tritown",
+        "whitebradstreet",
+        "midway",
+        "rightway",
+        "ddauto",
+        "rivervalley",
+        "fenix",
+        "importapart",
+        "army",
+        "idipull",
+        "bigd",
+        "pullsavewa",
+        "littleton",
+        "joliet",
+        "alln1",
+        "grandpajohns",
+        "pickers",
+        "pipes",
+        "uwrench",
+        "millerstown",
+        "pickapartva",
+        "mccauley",
+        "rustyhook",
+        "aviation",
+        "chaz",
+        "citymotors",
+        "awap",
+        "clearsalvage",
+        "aplus",
+        "central",
+        "northwest",
+        "coutu",
+        "kodak",
+        "six03",
+        "rohner",
+        "pratt",
+        "cars4parts",
+        "meeks",
+        "rmmdtp",
+        "calton",
+        "bigtruckpage",
+        "speedys",
+        "sandw",
+        "denton",
+        "beavers",
+        "indianriver",
+        "scotts",
+        "oem",
+        "dutchers",
+        "alsauto",
+        "chasencars",
+        "weberbrothers",
+        "hawaiiparts",
+        "modernmuscle",
+        "carsandparts",
+        "spartan",
+        "oemgarage",
+        "hagerman",
+        "kandr",
+        "jimsimport",
+        "lonestarimports",
+        "alshned",
+        "hollanderstores",
+        "cstruck",
+        "heavytruckparts",
+        "allied",
+        "byot",
+        "vinplus",
+        "harrys",
+        "budget",
+        "ipullupullca",
+        "standardupic",
+        "weller",
+        "picknpullsa",
+        "route34",
+        "cfpickandpay",
+        "jandj",
+        "ewepullet",
+        "luckyselfserve",
+        "lomoca",
+        "jacksused",
+        "autorecycler",
+        "upullitdavie",
+      ].map((source) => ({ source, publishedAt: dec26 })),
+    ];
+
+    const contexts = YardContext.contexts(
+      [
+        {
+          source: "urgiis",
+          code: "fresh-yard",
+          name: "Fresh URG",
+          city: "Madison",
+          state: "WI",
+          lat: 43.1,
+          lng: -89.4,
+          count: 10,
+          metadata: null,
+          inventoryUrl: null,
+          publishedAt: dec26,
+          departedAt: null,
+          check: { at: dec26, lastArrivalAt: dec26 },
+        },
+        {
+          source: "urgiis",
+          code: "norbs",
+          name: "Norb's Auto Salvage",
+          city: "Denmark",
+          state: "WI",
+          lat: 44.3,
+          lng: -87.8,
+          count: 25,
+          metadata: null,
+          inventoryUrl: null,
+          publishedAt: expired31d,
+          departedAt: null,
+          check: { at: expired31d, lastArrivalAt: expired31d },
+        },
+        {
+          source: "urgiis",
+          code: "gone-61d",
+          name: "Old URG Yard",
+          city: "Green Bay",
+          state: "WI",
+          lat: 44.5,
+          lng: -88.0,
+          count: 5,
+          metadata: null,
+          inventoryUrl: null,
+          publishedAt: expired61d,
+          departedAt: null,
+          check: { at: expired61d, lastArrivalAt: expired61d },
+        },
+      ],
+      { capturedAt: dec26, publications: activePublications, ownerHidden: [] },
+    );
+
+    const fresh = contexts.find((ctx) => ctx.yard.code === "fresh-yard");
+    const norbs = contexts.find((ctx) => ctx.yard.code === "norbs");
+    const gone = contexts.find((ctx) => ctx.yard.code === "gone-61d");
+
+    expect(fresh?.yard.dormant).toBeNull();
+    expect(fresh?.yard.count).toBe(10);
+    expect(norbs?.yard.dormant).toEqual({
+      kind: "unconfirmed",
+      since: new Date(expired31d).toISOString(),
+    });
+    expect(norbs?.yard.count).toBe(0);
+    expect(gone).toBeUndefined();
+
+    if (!norbs) throw new Error("Expected dormant context for norbs");
+    const route = YardDetailRoute.parse(norbs.yard.path.href);
+
+    if (!route) throw new Error("Expected route for norbs");
+
+    const doc = YardPage.document(
+      norbs,
+      route,
+      catalog,
+      [vehicleRow("WBA1", "BMW", "328i", "2026-11-20")],
+      dec26,
+      "https://junkyardindex.com",
+    );
+
+    expect(doc?.page.total).toBe(0);
+    expect(doc?.description).toContain("We couldn't confirm the inventory");
+  });
 });

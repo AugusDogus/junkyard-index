@@ -111,7 +111,24 @@ type DirectoryFacts = Pick<
 >;
 
 function contexts(inputs: readonly (typeof YardContextInput.Type)[], facts: DirectoryFacts) {
-  const { hidden } = catalogVisibility(facts.capturedAt, facts.publications, facts.ownerHidden);
+  const liveConfirmations = inputs.flatMap((row) =>
+    row.departedAt === null
+      ? [
+          {
+            source: row.source,
+            code: row.code,
+            confirmedAt: row.check ? (row.check.at ?? row.publishedAt) : row.publishedAt,
+          },
+        ]
+      : [],
+  );
+
+  const { isYardHidden } = catalogVisibility(
+    facts.capturedAt,
+    facts.publications,
+    facts.ownerHidden,
+    liveConfirmations.length > 0 ? liveConfirmations : undefined,
+  );
 
   const permitted = inputs.flatMap((row) =>
     row.source !== "upullitne" &&
@@ -121,7 +138,7 @@ function contexts(inputs: readonly (typeof YardContextInput.Type)[], facts: Dire
       : [],
   );
 
-  const listed = permitted.filter((y) => y.departedAt === null && !hidden.has(y.source));
+  const listed = permitted.filter((y) => y.departedAt === null && !isYardHidden(y.source, y.code));
   const paths = YardPath.assign(listed);
 
   const active = listed.flatMap((yard) => {
@@ -141,12 +158,14 @@ function contexts(inputs: readonly (typeof YardContextInput.Type)[], facts: Dire
           },
         ];
 
-      if (hidden.has(yard.source) && yard.publishedAt !== null)
+      const sinceAt = yard.check?.at ?? yard.publishedAt;
+
+      if (isYardHidden(yard.source, yard.code) && sinceAt !== null)
         return [
           {
             ...yard,
             count: 0,
-            dormant: { kind: "unconfirmed", since: new Date(yard.publishedAt).toISOString() },
+            dormant: { kind: "unconfirmed", since: new Date(sinceAt).toISOString() },
           },
         ];
 
@@ -186,7 +205,9 @@ function contexts(inputs: readonly (typeof YardContextInput.Type)[], facts: Dire
     return {
       yard,
       nearby,
-      checkedAt: yard.check ? yard.check.at : (sourceDates.get(yard.source) ?? null),
+      checkedAt: yard.check
+        ? yard.check.at
+        : (yard.publishedAt ?? sourceDates.get(yard.source) ?? null),
       checkUnknown: yard.check?.at === null,
       chain: chain ? { name: chain.name, href: chain.href, yards: chain.yards.length } : null,
     };

@@ -6,10 +6,12 @@ import {
   timestamp,
   yardDirectory,
 } from "./yard-directory.ts";
+import { YardFreshness } from "./yard-freshness.ts";
 import { YardPath } from "./yard-path.ts";
 
 export const ArrivalGroup = Schema.Struct({
   source: Schema.NonEmptyString,
+  locationCode: Schema.optionalKey(Schema.NonEmptyString),
   state: Schema.String,
   available: Schema.NullOr(Schema.String),
   observed: Schema.NullOr(timestamp),
@@ -33,18 +35,22 @@ export const RegionPages = Schema.Struct({
   ),
 });
 
-export function regionPages(capture: typeof RegionCapture.Type) {
+export function regionPages(
+  capture: typeof RegionCapture.Type,
+  hiddenYardKeys?: ReadonlySet<string>,
+) {
   const directory = yardDirectory(capture);
   const cutoff = capture.capturedAt - 7 * 86_400_000;
   const counts = new Map<string, number>();
 
   for (const row of capture.arrivals) {
-    if (
-      directory.hidden.has(row.source) ||
-      row.source === "brandywine" ||
-      row.source === "upullitne"
-    )
-      continue;
+    const yardHidden =
+      row.locationCode !== undefined
+        ? directory.isYardHidden(row.source, row.locationCode) ||
+          Boolean(hiddenYardKeys?.has(YardFreshness.yardKey(row.source, row.locationCode)))
+        : directory.hidden.has(row.source);
+
+    if (yardHidden || row.source === "brandywine" || row.source === "upullitne") continue;
     const yardDate = row.available === null ? NaN : Date.parse(row.available);
     const at = Number.isFinite(yardDate) ? yardDate : row.observed;
 

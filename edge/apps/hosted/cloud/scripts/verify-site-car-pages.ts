@@ -49,14 +49,14 @@ const verify = Effect.gen(function* () {
   assert.equal(civic?.yards[0]?.checkUnknown, false);
   assert.equal(civic?.yards[0]?.checkedAt, 202);
   assert.equal(catalog.routes.retired["/cars/ford/retired"], "/cars/ford/focus");
-  yield* clock.adjust(36 * 3_600_000);
+  yield* clock.adjust(3 * 86_400_000 - 1);
   assert.equal((yield* read).modelCatalog, native.modelCatalog);
   yield* clock.adjust(1);
   const stale = yield* read;
-  assert.equal(stale.makes.pages[0].stale, "Last checked 1 day ago");
+  assert.equal(stale.makes.pages[0].stale, "Last checked Jan 1");
   assert.equal(
     (yield* Schema.decodeUnknownEffect(modelInput)(stale.modelCatalog)).capturedAt,
-    202 + 36 * 3_600_000 + 1,
+    202 + 3 * 86_400_000,
   );
 
   // Stale legacy yard_page_context checks do not downgrade a fresher crawl_publication,

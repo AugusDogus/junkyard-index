@@ -3,6 +3,7 @@ import {
   landingArrivals,
   landingYards,
 } from "@junkyard-index/inventory/landing-page";
+import type { HiddenYardRef } from "@junkyard-index/inventory/yard-freshness";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import type { SiteYard } from "./site-yards.ts";
@@ -13,9 +14,19 @@ export const landingInventory = Effect.fnUntraced(function* (
   hidden: readonly string[],
   dates: ReadonlyMap<string, number | null>,
   now: number,
+  hiddenYards: readonly HiddenYardRef[] = [],
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const allowed = sql`v.source NOT IN (SELECT jsonb_array_elements_text(${JSON.stringify(hidden)}::jsonb))`;
+
+  const filters = [
+    sql`v.source NOT IN (SELECT jsonb_array_elements_text(${JSON.stringify(hidden)}::jsonb))`,
+  ];
+
+  for (const yard of hiddenYards) {
+    filters.push(sql`NOT (v.source = ${yard.source} AND v.location_code = ${yard.code})`);
+  }
+
+  const allowed = sql.and(filters);
 
   const yards = landingYards(inputs);
 

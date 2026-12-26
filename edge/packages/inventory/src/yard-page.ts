@@ -1,5 +1,6 @@
 import { YardContext } from "./yard-context.ts";
 import { YardDetailRoute } from "./yard-detail-route.ts";
+import { YardFreshness } from "./yard-freshness.ts";
 import { YardListing, type YardListingRow } from "./yard-listing.ts";
 import { VehicleName } from "./vehicle-name.ts";
 
@@ -48,13 +49,10 @@ function document(
   if (!page) return null;
   const { total } = page;
   const place = yard.city + ", " + yard.state;
-  const days = context.checkedAt === null ? null : Math.floor((now - context.checkedAt) / 86400000);
 
   const stale = context.checkUnknown
     ? "Last check unknown"
-    : days !== null && context.checkedAt !== null && now - context.checkedAt > 36 * 3600000
-      ? `Last checked ${days} ${days === 1 ? "day" : "days"} ago`
-      : null;
+    : YardFreshness.staleLabel(context.checkedAt, now);
 
   const { makes, weekly } = YardListing.display(yard.dormant ? [] : listed, scope, now, catalog);
   const badgesUntil = stale === null && weekly !== null ? now : null;

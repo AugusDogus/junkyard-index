@@ -36,6 +36,7 @@
     "./yard-website": "./src/yard-website.ts",
     "./region": "./src/region.ts",
     "./yard-service": "./src/yard-service.ts",
+    "./yard-freshness": "./src/yard-freshness.ts",
     "./photo-relay": "./src/photo-relay.ts",
     "./landing-page": "./src/landing-page.ts",
     "./yard-path": "./src/yard-path.ts",

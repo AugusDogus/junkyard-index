@@ -15,7 +15,7 @@ export const projectModelDocuments = Effect.fnUntraced(function* (
   makes: typeof MakePages.Type,
   byYard: ReadonlyMap<string, typeof ModelYardContext.Type>,
   dates: ReadonlyMap<string, number | null>,
-  hidden: ReadonlySet<string>,
+  isYardHidden: (source: string, code: string) => boolean,
 ) {
   const sql = yield* SqlClient.SqlClient;
   const groups = new Map<string, (typeof Vehicle.Type)[]>();
@@ -28,7 +28,11 @@ export const projectModelDocuments = Effect.fnUntraced(function* (
       const chunk = yield* Schema.decodeUnknownEffect(vehicleRows)(batch);
 
       for (const { doc } of chunk) {
-        if (hidden.has(doc.source) || doc.source === "upullitne" || doc.source === "brandywine")
+        if (
+          isYardHidden(doc.source, doc.location_code) ||
+          doc.source === "upullitne" ||
+          doc.source === "brandywine"
+        )
           continue;
         const key = vehicleModelKey(doc);
 

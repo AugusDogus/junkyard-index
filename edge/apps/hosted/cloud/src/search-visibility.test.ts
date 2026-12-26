@@ -8,7 +8,11 @@ import { createInventory } from "./migrations/inventory.ts";
 import { addPublicationClock } from "./migrations/publication-clock.ts";
 import { createSearchVisibility } from "./migrations/search-visibility.ts";
 import { createSourceCensus } from "./migrations/source-census.ts";
-import { hiddenSourcesAt, readSourcePublicationFacts } from "./search-visibility.ts";
+import {
+  hiddenSourcesAt,
+  readSearchVisibility,
+  readSourcePublicationFacts,
+} from "./search-visibility.ts";
 
 const now = 1_790_000_000_000;
 
@@ -17,7 +21,7 @@ const capture = {
   ownerHidden: ["pyp"] as const,
   publications: IngestionSource.literals.map((source) => ({
     source,
-    publishedAt: source === "allied" ? now - 8 * 86_400_000 : now,
+    publishedAt: source === "allied" ? now - 31 * 86_400_000 : now,
   })),
 };
 
@@ -82,4 +86,87 @@ test("each source reports its newest publication, on the census clock when it ha
   ]);
 
   expect(facts.acceptedAt).toBe(2500);
+});
+
+test("readSearchVisibility evaluates per-yard timestamps from inventory.yard, switch rules, and ignores departed yards", async () => {
+  const dec26 = Date.UTC(2026, 11, 26, 20, 35, 0);
+  const ddautoAt = Date.UTC(2026, 11, 14, 5, 1, 0);
+  const alsautoAt = Date.UTC(2026, 11, 12, 7, 3, 59);
+  const norbsAt = Date.UTC(2026, 11, 13, 12, 13, 17);
+  const clearsalvageAt = Date.UTC(2026, 11, 4, 7, 12, 26);
+  const michigantruckAt = Date.UTC(2026, 10, 23, 7, 2, 7);
+  const upullrpartsAt = Date.UTC(2026, 11, 22, 7, 20, 56);
+
+  const overrides = new Map<string, number>([
+    ["ddauto", ddautoAt],
+    ["alsauto", alsautoAt],
+    ["clearsalvage", clearsalvageAt],
+    ["michigantruck", michigantruckAt],
+    ["upullrparts", upullrpartsAt],
+  ]);
+
+  const baselinePublications = IngestionSource.literals.map((source) => ({
+    source,
+    publishedAt: overrides.get(source) ?? dec26,
+  }));
+
+  const result = await Effect.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* createInventory;
+      yield* createCrawlerPublication;
+      yield* addPublicationClock;
+      yield* createSourceCensus;
+      yield* createSearchVisibility;
+
+      yield* sql`INSERT INTO inventory.search_visibility VALUES(true, ${dec26}, '["michigantruck"]', ${JSON.stringify(baselinePublications)}::jsonb)`;
+
+      yield* sql`INSERT INTO inventory.yard(source,code,name,city,state,lat,lng,updated_at) VALUES
+        ('michigantruck','westland','Michigan Truck Parts','Westland','MI',42.3,-83.4,${michigantruckAt}),
+        ('clearsalvage','dubois','Clear Salvage','DuBois','PA',41.1,-78.7,${clearsalvageAt}),
+        ('alsauto','franklin','Als Auto','Franklin','WI',42.9,-88.0,${alsautoAt}),
+        ('urgiis','norbs','Norbs Auto','Denmark','WI',44.3,-87.8,${norbsAt}),
+        ('urgiis','fresh','Fresh URG','Madison','WI',43.1,-89.4,${dec26}),
+        ('urgiis','departed','Departed URG','Green Bay','WI',44.5,-88.0,${Date.UTC(2026, 9, 1)}),
+        ('ddauto','logan','DD Auto','Logan','UT',41.7,-111.8,${ddautoAt}),
+        ('upullrparts','UPRRP-1','U Pull R Parts','Rosemount','MN',44.7,-93.1,${upullrpartsAt})`;
+
+      yield* sql`INSERT INTO inventory.vehicle(vin,source,location_code,location_name,location_city,state,state_abbr,year,make,model,lat,lng,first_seen_at,last_seen_at) VALUES
+        ('1TEST000000000001','michigantruck','westland','Michigan Truck Parts','Westland','Michigan','MI',2010,'Ford','F-150',42.3,-83.4,${michigantruckAt},${michigantruckAt}),
+        ('1TEST000000000002','clearsalvage','dubois','Clear Salvage','DuBois','Pennsylvania','PA',2010,'Ford','F-150',41.1,-78.7,${clearsalvageAt},${clearsalvageAt}),
+        ('1TEST000000000003','alsauto','franklin','Als Auto','Franklin','Wisconsin','WI',2010,'Ford','F-150',42.9,-88.0,${alsautoAt},${alsautoAt}),
+        ('1TEST000000000004','urgiis','norbs','Norbs Auto','Denmark','Wisconsin','WI',2010,'Ford','F-150',44.3,-87.8,${norbsAt},${norbsAt}),
+        ('1TEST000000000005','urgiis','fresh','Fresh URG','Madison','Wisconsin','WI',2010,'Ford','F-150',43.1,-89.4,${dec26},${dec26}),
+        ('1TEST000000000006','ddauto','logan','DD Auto','Logan','Utah','UT',2010,'Ford','F-150',41.7,-111.8,${ddautoAt},${ddautoAt}),
+        ('1TEST000000000007','upullrparts','UPRRP-1','U Pull R Parts','Rosemount','Minnesota','MN',2010,'Ford','F-150',44.7,-93.1,${upullrpartsAt},${upullrpartsAt})`;
+
+      const onSwitch = yield* readSearchVisibility(dec26);
+
+      // Move urgiis/norbs past 30 days while keeping urgiis/fresh current.
+      const thirtyOneDaysOld = dec26 - 31 * 86_400_000;
+      yield* sql`UPDATE inventory.yard SET updated_at = ${thirtyOneDaysOld} WHERE source = 'urgiis' AND code = 'norbs'`;
+
+      const afterNorbsExpires = yield* readSearchVisibility(dec26);
+
+      return { onSwitch, afterNorbsExpires };
+    }).pipe(Effect.provide(PgliteClient.layer())),
+  );
+
+  expect(result.onSwitch.hiddenSources).toEqual(["ddauto", "michigantruck", "clearsalvage"]);
+  expect(result.onSwitch.hiddenYards).toEqual([]);
+  expect(result.onSwitch.isYardHidden("alsauto", "franklin")).toBe(false);
+  expect(result.onSwitch.isYardHidden("urgiis", "norbs")).toBe(false);
+  expect(result.onSwitch.isYardHidden("upullrparts", "UPRRP-1")).toBe(false);
+  expect(result.onSwitch.yardConfirmedAt.get("urgiis:norbs")).toBe(norbsAt);
+  expect(result.onSwitch.yardConfirmedAt.get("alsauto:franklin")).toBe(alsautoAt);
+  expect(result.onSwitch.yardConfirmedAt.get("upullrparts:UPRRP-1")).toBe(upullrpartsAt);
+
+  expect(result.afterNorbsExpires.hiddenSources).toEqual([
+    "ddauto",
+    "michigantruck",
+    "clearsalvage",
+  ]);
+  expect(result.afterNorbsExpires.hiddenYards).toEqual([{ source: "urgiis", code: "norbs" }]);
+  expect(result.afterNorbsExpires.isYardHidden("urgiis", "norbs")).toBe(true);
+  expect(result.afterNorbsExpires.isYardHidden("urgiis", "fresh")).toBe(false);
 });

@@ -449,7 +449,7 @@ function YardView({
               (updated == null ? (
                 <p className="text-muted-foreground">Update time unknown</p>
               ) : p.stale ? (
-                <p className="inline-flex items-center rounded-full border border-amber-500/25 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-700 text-pretty dark:text-amber-400">
+                <p className="inline-flex items-center rounded-full border border-amber-600/30 bg-amber-500/12 px-2.5 py-0.5 text-xs font-medium text-amber-800 text-pretty dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-300">
                   {p.stale}, so some listings may be gone.
                 </p>
               ) : (

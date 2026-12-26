@@ -9,6 +9,7 @@ import { MakeRoutes, makeRoutes } from "@junkyard-index/inventory/make-route";
 import type { ModelYardContext } from "@junkyard-index/inventory/model-detail";
 import { ModelRoutes, modelRoutesFromRetired } from "@junkyard-index/inventory/model-route";
 import { YardDirectoryCapture, yardDirectory } from "@junkyard-index/inventory/yard-directory";
+import { STALE_LABEL_AFTER_MS, YardFreshness } from "@junkyard-index/inventory/yard-freshness";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { readMakeRollups } from "./make-rollups.ts";
@@ -18,13 +19,12 @@ import type { readSourcePublicationFacts } from "./search-visibility.ts";
 import type { SiteYard } from "./site-yards.ts";
 import { DirectoryPublicationFailed } from "./verified-directory-yards.ts";
 
-// Model HTML changes at the 36-hour stale threshold and at subsequent whole days.
-// Repeated plans between those transitions must identify the same immutable build input.
+// Model HTML changes once when a yard crosses the 3-day stale label threshold.
+// Repeated plans on either side of that boundary identify the same immutable build input.
 function labelClock(at: number | null, now: number) {
-  if (at === null || now - at <= 36 * 3_600_000) return 0;
-  const day = 86_400_000;
+  if (at === null || !YardFreshness.isStaleLabel(at, now)) return 0;
 
-  return at + Math.max(36 * 3_600_000 + 1, Math.floor((now - at) / day) * day);
+  return at + STALE_LABEL_AFTER_MS;
 }
 
 export const readSiteCarPages = Effect.fnUntraced(function* (
@@ -77,7 +77,7 @@ export const readSiteCarPages = Effect.fnUntraced(function* (
   const directory = yield* Schema.decodeUnknownEffect(YardDirectoryCapture)({ ...facts, yards });
 
   const pages = yield* Schema.decodeUnknownEffect(MakePages)(
-    makePages(directory, yield* readMakeRollups),
+    makePages(directory, yield* readMakeRollups, facts.hiddenYardKeys),
   );
 
   const dates = new Map<string, number | null>(
@@ -88,11 +88,16 @@ export const readSiteCarPages = Effect.fnUntraced(function* (
 
   for (const yard of yardDirectory(directory).routed) {
     const { source, code, headline, city, state, path } = yard;
-    const publishedAt = dates.get(source) ?? null;
-    const checkedAt = yard.check ? yard.check.at : publishedAt;
+    const yardKey = YardFreshness.yardKey(source, code);
+
+    const confirmedAt =
+      yard.check !== null
+        ? yard.check.at
+        : (facts.yardConfirmedAt.get(yardKey) ?? dates.get(source) ?? null);
+
     const { name, country } = path.region;
 
-    byYard.set(source + ":" + code, {
+    byYard.set(yardKey, {
       yard: {
         source,
         code,
@@ -101,17 +106,13 @@ export const readSiteCarPages = Effect.fnUntraced(function* (
         state,
         path: { href: path.href, region: { name, country } },
       },
-      checkedAt,
+      checkedAt: confirmedAt,
       checkUnknown: yard.check?.at === null,
     });
-    capturedAt = Math.max(
-      capturedAt,
-      labelClock(publishedAt, facts.capturedAt),
-      labelClock(checkedAt, facts.capturedAt),
-    );
+    capturedAt = Math.max(capturedAt, labelClock(confirmedAt, facts.capturedAt));
   }
 
-  const models = yield* projectModelDocuments(pages, byYard, dates, facts.hidden);
+  const models = yield* projectModelDocuments(pages, byYard, dates, facts.isYardHidden);
 
   return {
     board: boardFromMakePages(pages),

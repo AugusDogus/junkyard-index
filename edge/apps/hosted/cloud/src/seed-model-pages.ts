@@ -53,8 +53,21 @@ const seed = Effect.gen(function* () {
     yield* checkedFile(historyFile, historySha),
   );
 
-  const { hidden } = catalogVisibility(facts.capturedAt, facts.publications, facts.ownerHidden);
   const dates = new Map(facts.publications.map((p) => [p.source, p.publishedAt]));
+
+  const confirmations = facts.yards.map((yard) => ({
+    source: yard.source,
+    code: yard.code,
+    confirmedAt: yard.check !== null ? yard.check.at : (dates.get(yard.source) ?? null),
+  }));
+
+  const { isYardHidden } = catalogVisibility(
+    facts.capturedAt,
+    facts.publications,
+    facts.ownerHidden,
+    confirmations,
+  );
+
   const sql = yield* SqlClient.SqlClient;
 
   return yield* sql.withTransaction(
@@ -100,7 +113,7 @@ const seed = Effect.gen(function* () {
         contexts.map(({ context }) => [context.yard.source + ":" + context.yard.code, context]),
       );
 
-      const pages = yield* projectModelDocuments(makes, byYard, dates, hidden);
+      const pages = yield* projectModelDocuments(makes, byYard, dates, isYardHidden);
       const routes = modelRoutes(makes, history);
       yield* publishModelDocuments(facts.capturedAt, pages, routes);
 

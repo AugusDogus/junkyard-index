@@ -1,4 +1,5 @@
 ---
+import { CALL_BEFORE_YOU_GO_COPY } from "@junkyard-index/inventory/yard-freshness";
 import { yardLabel, years, type ModelYard } from "../content/model-catalog.ts";
 import { count } from "../content/inventory-format.ts";
 
@@ -17,33 +18,41 @@ const { yards, now, board = false } = Astro.props;
     board && yards.length >= 4 ? "grid gap-y-1 sm:grid-cols-2" : "divide-border divide-y max-w-2xl",
   ]}
 >
-  {yards.map((yard) => (
-    <li class="break-inside-avoid">
-      <a
-        href={yard.href}
-        rel="nofollow"
-        class="hover:bg-muted flex items-center justify-between gap-4 rounded-lg px-3 py-2.5 transition-colors"
-      >
-        <span class="min-w-0">
-          <span class="text-foreground block text-sm leading-snug font-medium text-pretty">
-            {yard.name}
-          </span>
-          <span class="text-muted-foreground block truncate text-xs sm:text-sm">
-            {board ? yard.city + ", " + yard.state : yard.city}
-          </span>
-          {yardLabel(yard, now) && (
-            <span class="mt-1 inline-flex items-center rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-400">
-              {yardLabel(yard, now)}
+  {yards.map((yard) => {
+    const label = yardLabel(yard, now);
+    return (
+      <li class="break-inside-avoid">
+        <a
+          href={yard.href}
+          rel="nofollow"
+          class="hover:bg-muted flex items-center justify-between gap-4 rounded-lg px-3 py-2.5 transition-colors"
+        >
+          <span class="min-w-0">
+            <span class="text-foreground block text-sm leading-snug font-medium text-pretty">
+              {yard.name}
             </span>
-          )}
-        </span>
-        <span class="shrink-0 text-right tabular-nums">
-          <span class="text-foreground block font-mono text-base leading-tight font-medium">
-            {count(yard.count)}
+            <span class="text-muted-foreground block truncate text-xs sm:text-sm">
+              {board ? yard.city + ", " + yard.state : yard.city}
+            </span>
+            {label && (
+              <span class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span class="inline-flex items-center rounded-md border border-amber-600/30 bg-amber-500/12 px-2 py-0.5 text-xs font-medium text-amber-800 dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-300">
+                  {label}
+                </span>
+                <span class="text-muted-foreground text-xs font-medium">
+                  {CALL_BEFORE_YOU_GO_COPY}
+                </span>
+              </span>
+            )}
           </span>
-          <span class="text-muted-foreground mt-0.5 block text-xs">{years(yard)}</span>
-        </span>
-      </a>
-    </li>
-  ))}
+          <span class="shrink-0 text-right tabular-nums">
+            <span class="text-foreground block font-mono text-base leading-tight font-medium">
+              {count(yard.count)}
+            </span>
+            <span class="text-muted-foreground mt-0.5 block text-xs">{years(yard)}</span>
+          </span>
+        </a>
+      </li>
+    );
+  })}
 </ul>

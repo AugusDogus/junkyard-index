@@ -1,3 +1,4 @@
+import { DAY_MS, DORMANT_YARD_PAGE_DAYS } from "./yard-freshness.ts";
 import { YardPath } from "./yard-path.ts";
 
 /**
@@ -7,9 +8,7 @@ import { YardPath } from "./yard-path.ts";
  * turn its URL into a 404; after it, the page is gone until the yard shows
  * vehicles again.
  */
-const DORMANT_YARD_DAYS = 60;
-
-const DAY_MS = 24 * 60 * 60 * 1000;
+const DORMANT_YARD_DAYS = DORMANT_YARD_PAGE_DAYS;
 
 /**
  * Why a yard that shows no vehicles still has a page, and since when (ISO):

@@ -18,10 +18,17 @@ export const readSiteCatalog = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       const visibility = yield* readSourcePublicationFacts(now);
       const excluded = [...visibility.hidden, "upullitne", "brandywine"];
-      const yards = yield* readSiteYards(excluded);
+      const yards = yield* readSiteYards(excluded, visibility.hiddenYards);
       const facts = yield* readSiteDirectoryPages(visibility, yards);
       const dates = new Map(visibility.publications.map((p) => [p.source, p.publishedAt]));
-      const inventory = yield* landingInventory(yards, excluded, dates, now);
+
+      const inventory = yield* landingInventory(
+        yards,
+        excluded,
+        dates,
+        now,
+        visibility.hiddenYards,
+      );
 
       const toLinks = (groups: typeof ChainPages.Type, prefix: string) =>
         groups.map(({ name, slug, yards }) => ({
@@ -33,7 +40,7 @@ export const readSiteCatalog = Effect.gen(function* () {
       return {
         ...facts,
         ...(yield* readSiteCarPages(visibility, yards)),
-        carSitemap: yield* readSiteCarSitemap(new Set(excluded)),
+        carSitemap: yield* readSiteCarSitemap(new Set(excluded), visibility.hiddenYardKeys),
         landing: {
           ...inventory,
           regions: toLinks(facts.regions.regions, "/junkyards/"),

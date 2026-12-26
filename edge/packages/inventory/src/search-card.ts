@@ -34,6 +34,7 @@ export const SearchCard = Schema.Struct({
   missingSinceAt: Schema.NullOr(Schema.Int),
   isMissing: Schema.Boolean,
   arrivalDate: Arrival,
+  yardConfirmedAt: Schema.optionalKey(Schema.Int),
   _geoloc: Schema.Struct({ lat: Schema.Finite, lng: Schema.Finite }),
   _rankingInfo: Schema.optionalKey(
     Schema.Struct({

@@ -181,3 +181,28 @@ test("vehicle photos render an accessible lightbox trigger button and build high
     ),
   ).toBeNull();
 });
+
+test("renders Last checked <Mon D> badge when yardConfirmedAt is present and omits it on fresh cards", () => {
+  const freshHtml = renderToStaticMarkup(
+    <VehicleCard card={makeCard()} priority={false} origin={null} />,
+  );
+
+  expect(freshHtml).not.toContain("Last checked");
+  expect(freshHtml).not.toContain("guest-badge-stale");
+
+  const staleHtml = renderToStaticMarkup(
+    <VehicleCard
+      card={makeCard({
+        source: "urgiis",
+        locationCode: "norbs",
+        locationName: "Norb's Auto Salvage",
+        yardConfirmedAt: Date.UTC(2026, 11, 13, 12, 13, 17),
+      })}
+      priority={false}
+      origin={null}
+    />,
+  );
+
+  expect(staleHtml).toContain("guest-badge-stale");
+  expect(staleHtml).toContain("Last checked Dec 13");
+});

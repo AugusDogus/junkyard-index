@@ -1170,3 +1170,168 @@ test("broad searches count and page the same vehicles with and without the narro
     }),
   );
 });
+
+test("per-yard hiddenYards excludes only stale yards across search, counts, radius, and alerts while attaching yardConfirmedAt on >= 3d yards", async () => {
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const nowMs = Date.UTC(2026, 11, 26, 20, 0, 0);
+      const staleConfirmedAt = Date.UTC(2026, 11, 13, 12, 13, 0);
+      const freshConfirmedAt = nowMs - 6 * 3_600_000;
+
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`SAVEPOINT per_yard_visibility`;
+
+          yield* sql`CREATE SCHEMA IF NOT EXISTS inventory`;
+          yield* sql`CREATE TABLE IF NOT EXISTS inventory.yard (
+            source text NOT NULL,
+            code text NOT NULL,
+            updated_at bigint NOT NULL,
+            PRIMARY KEY (source, code)
+          )`;
+
+          // Split two urgiis yards: norbs (13d unconfirmed) and fresh (6h confirmed).
+          const norbsCard = fixture(901, {
+            source: "urgiis",
+            location_code: "norbs",
+            location_name: "Norbs Auto",
+            make: "Honda",
+            model: "Pilot",
+            year: 2019,
+            lat: 44.3,
+            lng: -87.8,
+            observed_arrival_at: checkedSecond * 1000,
+          });
+
+          const freshCard = fixture(902, {
+            source: "urgiis",
+            location_code: "fresh",
+            location_name: "Fresh URG",
+            make: "Honda",
+            model: "Pilot",
+            year: 2019,
+            lat: 44.3,
+            lng: -87.8,
+            observed_arrival_at: (checkedSecond - 1) * 1000,
+          });
+
+          for (const card of [norbsCard, freshCard]) {
+            yield* sql`INSERT INTO search.vehicle(
+              vin, search_vin, source, location_code, make, color, year, service,
+              known, arrival_ts, first_seen, alert_eligible, make_aliases,
+              vin_tokens, search_tokens, words, card, drivetrain, transmission_kind,
+              engine_specs, trim_lower
+            ) VALUES (
+              ${card.vin}, ${card.vin.toUpperCase()}, ${card.source}, ${card.locationCode},
+              ${card.make}, ${card.color}, ${card.year}, ${card.yardServiceType},
+              ${card.arrivalDateKnown}, ${card.availableDateTs}, ${card.firstSeenAt},
+              ${card.firstSighting === "arrival"}, ${card.makeAliases}, ${card.vinPositionTokens},
+              ${card.searchTokens}, to_tsvector('simple', 'honda pilot 2019'),
+              ${JSON.stringify(card)}::jsonb, ${card.drivetrain}, ${card.transmissionKind},
+              ${card.engineSpecs}, ${card.trimLower}
+            )`;
+          }
+
+          yield* sql`INSERT INTO inventory.yard(source, code, updated_at) VALUES
+            ('urgiis', 'norbs', ${staleConfirmedAt}),
+            ('urgiis', 'fresh', ${freshConfirmedAt})
+          ON CONFLICT (source, code) DO UPDATE SET updated_at = excluded.updated_at`;
+
+          yield* sql`UPDATE search.default_count_receipt SET groups = (
+            SELECT jsonb_agg(jsonb_build_object('source', source, 'service', service, 'vehicles', vehicles))
+            FROM (SELECT source, service, sum(vehicles)::int AS vehicles FROM search.yard_point WHERE vehicles > 0 GROUP BY source, service) totals
+          ) WHERE singleton`;
+
+          // 1. Both visible: norbs gets yardConfirmedAt attached (>= 3d), fresh omits it.
+          const visible = yield* searchDashboard(
+            new URLSearchParams("q=pilot&yardTypes[]=all"),
+            nowMs,
+            { tier: "full", hiddenSources: [] },
+          );
+
+          expect(visible.nbHits).toBe(2);
+          const norbsHit = visible.hits.find((hit) => hit["locationCode"] === "norbs");
+          const freshHit = visible.hits.find((hit) => hit["locationCode"] === "fresh");
+          expect(norbsHit?.["yardConfirmedAt"]).toBe(staleConfirmedAt);
+          expect(freshHit?.["yardConfirmedAt"]).toBeUndefined();
+
+          // 2. Hide only urgiis/norbs via hiddenYards: search, radius, default counts, and alerts exclude norbs but keep urgiis/fresh.
+          const hiddenOnlyNorbs = [{ source: "urgiis" as const, code: "norbs" }];
+
+          const filtered = yield* searchDashboard(
+            new URLSearchParams("q=pilot&yardTypes[]=all"),
+            nowMs,
+            { tier: "full", hiddenSources: [], hiddenYards: hiddenOnlyNorbs },
+          );
+
+          expect(filtered.nbHits).toBe(1);
+          expect(filtered.hits.map((hit) => hit["locationCode"])).toEqual(["fresh"]);
+
+          const nearby = yield* searchDashboard(
+            new URLSearchParams("lat=44.3&lng=-87.8&radius=25&yardTypes[]=all"),
+            nowMs,
+            { tier: "full", hiddenSources: [], hiddenYards: hiddenOnlyNorbs },
+          );
+
+          expect(nearby.nbHits).toBe(1);
+          expect(nearby.hits.map((hit) => hit["locationCode"])).toEqual(["fresh"]);
+
+          const unfilteredDefault = yield* searchGuest(
+            new URLSearchParams("yardTypes[]=all"),
+            nowMs,
+            [],
+          );
+
+          const hiddenDefault = yield* searchGuest(
+            new URLSearchParams("yardTypes[]=all"),
+            nowMs,
+            [],
+            hiddenOnlyNorbs,
+          );
+
+          expect(hiddenDefault.nbHits).toBe(unfilteredDefault.nbHits - 1);
+
+          const alertVisible = yield* matchAlertInSnapshot({
+            ...all,
+            query: "pilot",
+            checkedThroughMs: nowMs,
+            hiddenSources: [],
+          });
+
+          expect(alertVisible.matchedCount).toBe(2);
+          expect(
+            alertVisible.vehicles.find((v) => v.locationCode === "norbs")?.yardConfirmedAt,
+          ).toBe(staleConfirmedAt);
+          expect(
+            alertVisible.vehicles.find((v) => v.locationCode === "fresh")?.yardConfirmedAt,
+          ).toBeUndefined();
+
+          const alertFiltered = yield* matchAlertInSnapshot({
+            ...all,
+            query: "pilot",
+            checkedThroughMs: nowMs,
+            hiddenSources: [],
+            hiddenYards: hiddenOnlyNorbs,
+          });
+
+          expect(alertFiltered.matchedCount).toBe(1);
+          expect(alertFiltered.vehicles.map((v) => v.locationCode)).toEqual(["fresh"]);
+
+          // 3. Query plan check: filtering hiddenYards never joins inventory.yard inside search.vehicle queries.
+          const planRows = yield* sql<{ "QUERY PLAN": string }>`EXPLAIN
+            SELECT card FROM search.vehicle
+            WHERE NOT (source = 'urgiis' AND location_code = 'norbs')
+            ORDER BY known DESC, arrival_ts DESC, vin
+            LIMIT 24`;
+
+          const planText = planRows.map((row) => row["QUERY PLAN"]).join("\n");
+          expect(planText).not.toContain("inventory.yard");
+          expect(planText).toContain("Limit");
+
+          yield* sql`ROLLBACK TO SAVEPOINT per_yard_visibility`;
+        }),
+      );
+    }),
+  );
+});

@@ -209,3 +209,42 @@ test("email digest renders a quiet 1-line nearby bounty footer using net puller 
     "Headed to the yard? $100 puller payout near you (2006 Subaru B9 Tribeca) · View bounty",
   );
 });
+
+test("email and Discord alerts render Last checked <Mon D> for stale yards and suppress per-yard hidden links", () => {
+  const payload = decodeRenderAlert(
+    JSON.stringify({
+      ...search,
+      match: {
+        count: 1,
+        previewVehicles: [
+          {
+            ...old,
+            source: "urgiis",
+            locationCode: "norbs",
+            locationName: "Norb's Auto Salvage",
+            arrivalDate: { kind: "yard", date: "2026-12-13" },
+            yardConfirmedAt: Date.UTC(2026, 11, 13, 12, 13, 17),
+          },
+        ],
+      },
+    }),
+  );
+
+  const [email] = renderInbox("email", [{ id: "1", payload }], [], "group");
+  const [discord] = renderInbox("discord", [{ id: "1", payload }], [], "group");
+
+  if (!email || email.channel !== "email" || !discord || discord.channel !== "discord")
+    throw Error("Expected both inbox channels.");
+
+  expect(email.message.html).toContain("Last checked Dec 13");
+  expect(email.message.text).toContain("Last checked Dec 13");
+  expect(JSON.stringify(discord)).toContain("Last checked Dec 13");
+
+  const [hiddenEmail] = renderInbox("email", [{ id: "1", payload }], [], "group", undefined, [
+    { source: "urgiis", code: "norbs" },
+  ]);
+
+  if (!hiddenEmail || hiddenEmail.channel !== "email") throw Error("Expected email.");
+  expect(hiddenEmail.message.html).not.toContain(old.detailsUrl);
+  expect(hiddenEmail.message.text).toContain("This yard's website is temporarily unavailable.");
+});

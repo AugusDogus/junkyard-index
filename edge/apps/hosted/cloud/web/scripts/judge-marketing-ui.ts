@@ -121,7 +121,7 @@ const LANDING_FIXTURE = {
       state: "OH",
       imageUrl: FIXTURE_PHOTO,
       indexedAt: "2026-12-18T11:30:00.000Z",
-      lastChecked: "Last checked 2 days ago",
+      lastChecked: "Last checked Dec 13",
       yardHref: "/junkyards/ohio/pick-n-pull-columbus",
     },
   ],

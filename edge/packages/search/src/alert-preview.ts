@@ -69,6 +69,7 @@ export const AlertPreview = Schema.Struct({
   isMissing: Schema.optionalKey(Schema.Boolean),
   missingRunCount: Schema.optionalKey(Schema.Int),
   missingSinceAt: optional,
+  yardConfirmedAt: Schema.optionalKey(Schema.Int),
 });
 
 export const previewLimit = 10;
@@ -85,7 +86,10 @@ type PreviewDetails = {
   missingSinceAt?: string;
 };
 
-export function alertPreview(card: typeof AlertCard.Type): typeof AlertPreview.Type {
+export function alertPreview(
+  card: typeof AlertCard.Type,
+  yardConfirmedAt?: number,
+): typeof AlertPreview.Type {
   const { lat, lng } = card._geoloc;
   const valid = Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
 
@@ -130,5 +134,6 @@ export function alertPreview(card: typeof AlertCard.Type): typeof AlertPreview.T
     ...details,
     isMissing: card.isMissing,
     missingRunCount: card.missingRunCount,
+    ...(yardConfirmedAt !== undefined ? { yardConfirmedAt } : undefined),
   };
 }

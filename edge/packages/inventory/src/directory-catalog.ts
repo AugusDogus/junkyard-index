@@ -89,7 +89,10 @@ export function resolveDirectoryYard<
   return { ...identity, name: YardName.resolve(identity) };
 }
 
-function routedYards(capture: DirectoryInput, hidden: ReadonlySet<string>) {
+function routedYards(
+  capture: DirectoryInput,
+  isYardHidden: (source: string, code: string) => boolean,
+) {
   const yards = capture.yards.map(resolveDirectoryYard);
 
   const permitted = yards.filter(
@@ -99,7 +102,10 @@ function routedYards(capture: DirectoryInput, hidden: ReadonlySet<string>) {
       !capture.ownerHidden.includes(yard.source),
   );
 
-  const listed = permitted.filter((yard) => !hidden.has(yard.source) && yard.departedAt === null);
+  const listed = permitted.filter(
+    (yard) => !isYardHidden(yard.source, yard.code) && yard.departedAt === null,
+  );
+
   const paths = YardPath.assign(listed);
 
   const active = listed.flatMap((yard) => {
@@ -118,7 +124,7 @@ function routedYards(capture: DirectoryInput, hidden: ReadonlySet<string>) {
           },
         ];
 
-      if (hidden.has(yard.source) && yard.publishedAt !== null)
+      if (isYardHidden(yard.source, yard.code) && yard.publishedAt !== null)
         return [
           {
             ...yard,
@@ -138,14 +144,14 @@ function routedYards(capture: DirectoryInput, hidden: ReadonlySet<string>) {
 
 function yardMakeEntries(
   rows: DirectoryInput["counts"],
-  hidden: ReadonlySet<string>,
+  isYardHidden: (source: string, code: string) => boolean,
   active: ReturnType<typeof routedYards>["active"],
 ) {
   const yards = new Map(active.map((yard) => [YardPath.key(yard), yard]));
   const groups = new Map<string, { spellings: Map<string, number>; yards: Map<string, number> }>();
 
   for (const row of rows) {
-    if (hidden.has(row.source)) continue;
+    if (isYardHidden(row.source, row.code)) continue;
     const key = VehicleName.makeKey(row.make);
 
     if (!key) continue;
@@ -180,18 +186,25 @@ function yardMakeEntries(
 }
 
 export function projectDirectory(capture: DirectoryInput) {
-  const { hidden } = catalogVisibility(
+  const liveConfirmations = capture.yards.flatMap((yard) =>
+    yard.departedAt === null
+      ? [{ source: yard.source, code: yard.code, confirmedAt: yard.publishedAt }]
+      : [],
+  );
+
+  const { isYardHidden } = catalogVisibility(
     capture.capturedAt,
     capture.publications,
     capture.ownerHidden,
+    liveConfirmations.length > 0 ? liveConfirmations : undefined,
   );
 
-  const { active, dormant } = routedYards(capture, hidden);
+  const { active, dormant } = routedYards(capture, isYardHidden);
   const publications = new Map(capture.publications.map((row) => [row.source, row.publishedAt]));
   const yardTotals = new Map<string, number>();
 
   for (const row of capture.counts) {
-    if (hidden.has(row.source)) continue;
+    if (isYardHidden(row.source, row.code)) continue;
     const key = YardPath.key(row);
     yardTotals.set(key, (yardTotals.get(key) ?? 0) + row.count);
   }
@@ -237,6 +250,6 @@ export function projectDirectory(capture: DirectoryInput) {
         newest(chain.yards.map((yard) => publications.get(yard.source) ?? null)) ??
         newest(chain.yards.map((yard) => yard.publishedAt)),
     })),
-    makes: yardMakeEntries(capture.counts, hidden, active),
+    makes: yardMakeEntries(capture.counts, isYardHidden, active),
   };
 }

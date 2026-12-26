@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { Slug } from "./slug.ts";
 import { VehicleName } from "./vehicle-name.ts";
+import { YardFreshness } from "./yard-freshness.ts";
 import {
   DirectoryGroup,
   YardDirectoryCapture,
@@ -144,13 +145,17 @@ function summarizeMake(group: readonly Rollup[]) {
 export function makePages(
   capture: typeof YardDirectoryCapture.Type,
   rows: readonly (typeof MakeRollup.Type)[],
+  hiddenYardKeys?: ReadonlySet<string>,
 ) {
   const directory = yardDirectory(capture);
   const roster = new Map(directory.routed.map((yard) => [yard.source + ":" + yard.code, yard]));
 
   const shown = rows.filter(
-    ([source]) =>
-      !directory.hidden.has(source) && source !== "upullitne" && source !== "brandywine",
+    ([source, code]) =>
+      !directory.isYardHidden(source, code) &&
+      !hiddenYardKeys?.has(YardFreshness.yardKey(source, code)) &&
+      source !== "upullitne" &&
+      source !== "brandywine",
   );
 
   const pages = [];

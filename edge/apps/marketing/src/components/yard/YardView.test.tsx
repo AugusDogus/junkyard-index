@@ -162,10 +162,10 @@ describe("YardView base-nova layout", () => {
     });
 
     const html = renderYardView(doc, []);
-    const matches = html.match(/Last checked 4 days ago/gu) ?? [];
+    const matches = html.match(/Last checked Dec 16/gu) ?? [];
 
     expect(matches).toHaveLength(1);
-    expect(html).toContain("Last checked 4 days ago, so some listings may be gone.");
+    expect(html).toContain("Last checked Dec 16, so some listings may be gone.");
   });
 
   test("shows top 8 makes directly and tucks remaining makes into an inline details disclosure with all SEO links", () => {
