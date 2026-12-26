@@ -20,6 +20,7 @@ const OBSERVED_VIN_KEYS = new Set(["vin", "locationCode"]);
 const BATCH_CONTINUATION_KEYS = new Set(["id", "offset"]);
 const YARD_ISSUE_KEYS = new Set(["code", "disposition", "reason"]);
 const DEFERRAL_DIAGNOSTIC_KEYS = new Set(["status", "retryAfter", "elapsedMs", "kind", "message"]);
+const KERNEL_USAGE_EVENT_KEYS = new Set(["id", "source", "mode", "startedAt", "endedAt"]);
 
 type StrictRecord =
   | ChunkResponse
@@ -28,7 +29,8 @@ type StrictRecord =
   | ChunkResponse["observedVins"][number]
   | NonNullable<ChunkResponse["batchContinuation"]>
   | NonNullable<ChunkResponse["yardIssues"]>[number]
-  | NonNullable<ChunkResponse["deferral"]>;
+  | NonNullable<ChunkResponse["deferral"]>
+  | NonNullable<ChunkResponse["kernelUsageEvents"]>[number];
 
 function hasExcessKeys(value: StrictRecord, allowed: ReadonlySet<string>): boolean {
   for (const key in value) {
@@ -67,6 +69,12 @@ function isStrictChunkResponse(value: unknown): value is ChunkResponse {
 
   if (value.deferral !== undefined && hasExcessKeys(value.deferral, DEFERRAL_DIAGNOSTIC_KEYS)) {
     return false;
+  }
+
+  if (value.kernelUsageEvents !== undefined) {
+    for (const event of value.kernelUsageEvents) {
+      if (hasExcessKeys(event, KERNEL_USAGE_EVENT_KEYS)) return false;
+    }
   }
 
   return true;

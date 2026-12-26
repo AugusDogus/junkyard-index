@@ -26,13 +26,25 @@ const BatchContinuation = Schema.Struct({
   offset: Schema.Int.check(Schema.isGreaterThan(0)),
 });
 
+export const KernelUsageEvent = Schema.Struct({
+  id: Schema.NonEmptyString,
+  source: Schema.NonEmptyString,
+  mode: Schema.Literals(["headless", "headful"]),
+  startedAt: natural,
+  endedAt: Schema.NullOr(natural),
+});
+
+export type KernelUsageEvent = typeof KernelUsageEvent.Type;
+
 export const ChunkRequest = Schema.Struct({
   source: IngestionSource,
   day: IngestionDay,
   runId: Schema.NonEmptyString,
   cursor: Schema.optionalKey(Schema.Unknown),
   checkpointState: Schema.optionalKey(Schema.Unknown),
+  checkpointStatePath: Schema.optionalKey(Schema.NonEmptyString),
   previousCursor: Schema.optionalKey(Schema.Unknown),
+  sourceContext: Schema.optionalKey(Schema.Unknown),
   batchContinuation: Schema.optionalKey(BatchContinuation),
 });
 
@@ -85,6 +97,8 @@ export const ChunkResponse = Schema.Struct({
   yardIssues: Schema.optionalKey(Schema.Array(ChunkYardIssue)),
   deferral: Schema.optionalKey(ChunkDeferralDiagnostic),
   checkpointState: Schema.optionalKey(Schema.Unknown),
+  checkpointStatePath: Schema.optionalKey(Schema.NonEmptyString),
+  kernelUsageEvents: Schema.optionalKey(Schema.Array(KernelUsageEvent)),
   restart: Schema.optionalKey(Schema.Boolean),
   failureKind: Schema.optionalKey(Schema.Literals(["deterministic", "transient"])),
   retryAfterMs: Schema.optionalKey(natural),

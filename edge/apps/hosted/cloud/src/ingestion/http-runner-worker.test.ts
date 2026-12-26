@@ -280,6 +280,26 @@ describe("IngestionHttpRunner US placement and HTTP Service Binding", () => {
     );
 
     expect(overrideProps.placement).toEqual({ region: "aws:us-west-2" });
+
+    // Stage 2: HTTP runner never forwards Turso or Vercel Blob credentials.
+    const propsWithLegacyEnv = await Effect.runPromise(
+      ingestionHttpRunnerProps.pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromUnknown({
+              INGESTION_CONTAINER_SECRET: "test-ingestion-secret",
+              TURSO_DATABASE_URL: "libsql://legacy.turso.io",
+              TURSO_AUTH_TOKEN: "legacy-token",
+              BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_legacy",
+            }),
+          ),
+        ),
+      ),
+    );
+
+    expect("TURSO_DATABASE_URL" in propsWithLegacyEnv.env).toBe(false);
+    expect("TURSO_AUTH_TOKEN" in propsWithLegacyEnv.env).toBe(false);
+    expect("BLOB_READ_WRITE_TOKEN" in propsWithLegacyEnv.env).toBe(false);
   });
 
   it("serializes placement.region verbatim in Alchemy LiveWorkerProvider upload metadata", async () => {

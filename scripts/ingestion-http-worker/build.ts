@@ -9,11 +9,12 @@ const outFile = resolve(
 );
 
 const CONTAINER_ONLY_MODULE_RE =
-  /(?:^|\/)(?:sharp|playwright-core|@hyperbrowser\/sdk|undici|undici-dispatcher|hollanderstores-(?:durable|provider|observation|client|native-checkpoint)|urgiis-(?:ordinary|client|connector|history|run)|allied-connector|six03-connector|northwest-connector|citymotors-connector|michigantruck-connector|bigd-connector|vanderhaags-(?:connector|history)|upullrparts-connector|pyp-connector|row52-(?:capture|yard-exclusion|connector|checkpoint)|autorecycler-connector|pullapart-(?:connector|enrichment-cache)|upullit-davie-connector|gopullit-connector|pullnsave-(?:connector|yard-directory)|crawl-browser-observer|ordinary-browser-observation)(?:\.[cm]?[jt]s)?$/;
+  /(?:^|\/)(?:sharp|playwright-core|@hyperbrowser\/sdk|@libsql\/client(?:\/web)?|undici|undici-dispatcher|lib\/db|hollanderstores-(?:durable|provider|observation|client|native-checkpoint)|urgiis-(?:ordinary|client|connector|history|run)|allied-connector|six03-connector|northwest-connector|citymotors-connector|michigantruck-connector|bigd-connector|vanderhaags-(?:connector|history)|upullrparts-connector|pyp-connector|row52-(?:capture|yard-exclusion|connector|checkpoint)|autorecycler-connector|pullapart-(?:connector|enrichment-cache)|upullit-davie-connector|gopullit-connector|pullnsave-(?:connector|yard-directory)|crawl-browser-observer|ordinary-browser-observation)(?:\.[cm]?[jt]s)?$/;
 
 const FORBIDDEN_SUBSTRINGS = [
   "playwright-core",
   "@hyperbrowser/sdk",
+  "@libsql/client",
   "undici-dispatcher",
   "node:child_process",
   "node:net",

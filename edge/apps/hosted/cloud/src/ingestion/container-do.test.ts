@@ -336,6 +336,28 @@ describe("IngestionContainer placement constraints", () => {
     expect(props.env.CONTAINER_IDLE_SHUTDOWN_MS).toBe("60000");
     expect(props.env.NEXT_PUBLIC_APP_URL).toBe("https://junkyardindex.com");
     expect(Redacted.value(props.env.INGESTION_CONTAINER_SECRET)).toBe("test-ingestion-secret");
+
+    // Stage 2: container props never forward Turso or Upstash credentials.
+    const propsWithLegacyEnv = await Effect.runPromise(
+      ingestionContainerProps.pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromUnknown({
+              INGESTION_CONTAINER_SECRET: "test-ingestion-secret",
+              TURSO_DATABASE_URL: "libsql://legacy.turso.io",
+              TURSO_AUTH_TOKEN: "legacy-token",
+              UPSTASH_REDIS_REST_URL: "https://legacy.upstash.io",
+              UPSTASH_REDIS_REST_TOKEN: "legacy-upstash",
+            }),
+          ),
+        ),
+      ),
+    );
+
+    expect("TURSO_DATABASE_URL" in propsWithLegacyEnv.env).toBe(false);
+    expect("TURSO_AUTH_TOKEN" in propsWithLegacyEnv.env).toBe(false);
+    expect("UPSTASH_REDIS_REST_URL" in propsWithLegacyEnv.env).toBe(false);
+    expect("UPSTASH_REDIS_REST_TOKEN" in propsWithLegacyEnv.env).toBe(false);
   });
 
   it("serializes constraints.regions and constraints.jurisdiction verbatim on create and update", async () => {

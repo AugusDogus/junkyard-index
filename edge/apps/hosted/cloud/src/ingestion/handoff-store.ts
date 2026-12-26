@@ -3,7 +3,7 @@ import { RuntimeContext } from "alchemy";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Effect, Option, Schema } from "effect";
 import { CensusIdentity, CensusVehicle, CensusYard } from "../publication/contracts.ts";
-import { IngestionDay } from "./contracts.ts";
+import { IngestionDay, KernelUsageEvent } from "./contracts.ts";
 import {
   CheckpointDiagnostics,
   type RunDiagnostics,
@@ -164,6 +164,7 @@ export const ProgressCheckpoint = Schema.Struct({
   crawlStartedAt: Schema.optionalKey(natural),
   cursor: Schema.Unknown,
   checkpointState: Schema.optionalKey(Schema.Unknown),
+  checkpointStatePath: Schema.optionalKey(Schema.NonEmptyString),
   pendingPublish: Schema.optionalKey(CensusIdentity),
   pagesProcessed: natural,
   raw: natural,
@@ -477,5 +478,111 @@ export function readRunDiagnostics(
     if (!object) return null;
 
     return yield* object.text();
+  }).pipe(Effect.provide(RuntimeContext.phantom));
+}
+
+const R2_CHECKPOINT_STATE_RE =
+  /^checkpoint-state\/v1\/[a-z0-9-]+\/[A-Za-z0-9._-]+\/[a-f0-9-]+\.json\.gz$/u;
+
+export function isR2CheckpointStatePath(path: string): boolean {
+  return R2_CHECKPOINT_STATE_RE.test(path);
+}
+
+export function storeCheckpointState(bucket: HandoffBucket, path: string, packed: string) {
+  return bucket
+    .put(path, packed, {
+      httpMetadata: { contentType: "text/plain" },
+    })
+    .pipe(Effect.asVoid, Effect.provide(RuntimeContext.phantom));
+}
+
+export function readCheckpointState(bucket: HandoffBucket, path: string) {
+  return Effect.gen(function* () {
+    const object = yield* bucket.get(path);
+
+    if (!object) return null;
+
+    const text = yield* object.text();
+
+    return text.length > 0 ? text : null;
+  }).pipe(Effect.provide(RuntimeContext.phantom));
+}
+
+const KernelUsageLedger = Schema.Struct({
+  version: Schema.Literal(1),
+  source: IngestionSource,
+  month: Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}$/u)),
+  entries: Schema.Array(KernelUsageEvent),
+});
+
+const decodeKernelUsageLedger = Schema.decodeUnknownOption(KernelUsageLedger);
+
+export function kernelUsageMonth(timestampMs: number): string {
+  return new Date(timestampMs).toISOString().slice(0, 7);
+}
+
+const EMPTY_KERNEL_USAGE: readonly KernelUsageEvent[] = [];
+
+function kernelUsageKey(source: IngestionSource, month: string): string {
+  return `kernel-usage/v1/${source}/${month}.json`;
+}
+
+export function readKernelUsageEntries(
+  bucket: HandoffBucket,
+  source: IngestionSource,
+  month: string,
+) {
+  return Effect.gen(function* () {
+    const object = yield* bucket.get(kernelUsageKey(source, month));
+
+    if (!object) return EMPTY_KERNEL_USAGE;
+
+    const text = yield* object.text();
+
+    if (!text) return EMPTY_KERNEL_USAGE;
+
+    let parsed: unknown;
+
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return EMPTY_KERNEL_USAGE;
+    }
+
+    const decoded = decodeKernelUsageLedger(parsed);
+
+    if (Option.isNone(decoded) || decoded.value.source !== source || decoded.value.month !== month)
+      return EMPTY_KERNEL_USAGE;
+
+    return decoded.value.entries;
+  }).pipe(Effect.provide(RuntimeContext.phantom));
+}
+
+export function mergeKernelUsageEntries(
+  bucket: HandoffBucket,
+  source: IngestionSource,
+  month: string,
+  events: readonly KernelUsageEvent[],
+) {
+  if (events.length === 0) return Effect.void;
+
+  return Effect.gen(function* () {
+    const existing = yield* readKernelUsageEntries(bucket, source, month);
+    const byId = new Map<string, KernelUsageEvent>(existing.map((entry) => [entry.id, entry]));
+
+    for (const event of events) {
+      byId.set(event.id, event);
+    }
+
+    const body = JSON.stringify({
+      version: 1,
+      source,
+      month,
+      entries: [...byId.values()],
+    });
+
+    yield* bucket.put(kernelUsageKey(source, month), body, {
+      httpMetadata: { contentType: "application/json" },
+    });
   }).pipe(Effect.provide(RuntimeContext.phantom));
 }

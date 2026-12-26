@@ -4,6 +4,11 @@ import { row52YardExclusion } from "~/schema";
 import { Database } from "./context";
 import { PersistenceError } from "./errors";
 
+/** Static Row52 location exclusions previously seeded in Turso migration 0006
+ * (83: Former PICK-n-PULL Tallahassee yard acquired by GO Pull-It). */
+export const DEFAULT_ROW52_EXCLUDED_LOCATION_IDS: ReadonlySet<number> =
+  new Set([83]);
+
 export async function loadRow52YardExclusionIds(
   database: LibSQLDatabase,
 ): Promise<ReadonlySet<number>> {
@@ -20,6 +25,9 @@ export function loadConfiguredRow52YardExclusionIds(): Effect.Effect<
 > {
   return Effect.gen(function* () {
     const database = yield* Database;
+    if (database === null) {
+      return DEFAULT_ROW52_EXCLUDED_LOCATION_IDS;
+    }
     return yield* Effect.tryPromise({
       try: () => loadRow52YardExclusionIds(database),
       catch: (cause) =>

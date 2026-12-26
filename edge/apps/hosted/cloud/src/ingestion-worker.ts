@@ -14,6 +14,8 @@ import {
   type ProviderReportState,
 } from "./ingestion/better-stack-providers.ts";
 import {
+  type CheckpointStateStore,
+  type KernelUsageLedgerStore,
   runSourceDailyIngestion,
   type ProgressCheckpointStore,
   type TerminalSourceFailure,
@@ -38,12 +40,16 @@ import {
 } from "./ingestion/day-store.ts";
 import {
   clearProgressCheckpoint,
+  mergeKernelUsageEntries,
   parseDiagnosticsPath,
   parseHandoffPath,
+  readCheckpointState,
   readHandoffSnapshot,
+  readKernelUsageEntries,
   readProgressCheckpoint,
   readRunDiagnostics,
   readTerminalCursor,
+  storeCheckpointState,
   storeHandoffSnapshot,
   storeProgressCheckpoint,
   storeRunDiagnostics,
@@ -51,6 +57,7 @@ import {
   type TerminalCursorRecord,
   type HandoffSnapshot,
 } from "./ingestion/handoff-store.ts";
+import { loadSourceCrawlContextData } from "./ingestion/source-context.ts";
 import type { RunDiagnostics } from "./ingestion/run-diagnostics.ts";
 import { readPausedSources } from "./source-pause.ts";
 import {
@@ -203,6 +210,8 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
   saveTerminalCursor: (record: TerminalCursorRecord) => Effect.Effect<void>,
   loadPreviousCursor: (source: IngestionSource) => Effect.Effect<unknown>,
   progressStore: ProgressCheckpointStore,
+  checkpointStateStore: CheckpointStateStore,
+  kernelUsageStore: KernelUsageLedgerStore,
   reportProviderStatus: (
     source: IngestionSource,
     state: ProviderReportState,
@@ -312,6 +321,21 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
             runner,
             deadlineMs: passDeadlineMs,
             progressStore,
+            checkpointStateStore,
+            kernelUsageStore,
+            loadSourceContext: () =>
+              loadSourceCrawlContextData(source).pipe(
+                Effect.provide(database),
+                Effect.tapCause((cause) =>
+                  Effect.logWarning("Failed to load Postgres source crawl context", {
+                    source,
+                    day: params.day,
+                    runId,
+                    cause: Cause.pretty(cause).slice(0, 500),
+                  }),
+                ),
+                Effect.catchCause(() => Effect.succeed(undefined)),
+              ),
             resumeDays: RESUME_DAYS[source] ?? 0,
             onPublished: saveHandoff,
             onDiagnostics: saveDiagnostics,
@@ -552,6 +576,32 @@ export default DailyIngestion.make(
         clearProgressCheckpoint(handoffBucket, day, source).pipe(Effect.ignore),
     };
 
+    const checkpointStateStore: CheckpointStateStore = {
+      load: (path) =>
+        readCheckpointState(handoffBucket, path).pipe(
+          Effect.catchCause(() => Effect.succeed(null)),
+        ),
+      save: (path, packed) => storeCheckpointState(handoffBucket, path, packed),
+    };
+
+    const kernelUsageStore: KernelUsageLedgerStore = {
+      load: (source, month) =>
+        readKernelUsageEntries(handoffBucket, source, month).pipe(
+          Effect.catchCause(() => Effect.succeed([])),
+        ),
+      merge: (source, month, events) =>
+        mergeKernelUsageEntries(handoffBucket, source, month, events).pipe(
+          Effect.tapCause((cause) =>
+            Effect.logWarning("Failed to update Kernel usage ledger in R2", {
+              source,
+              month,
+              cause: Cause.pretty(cause).slice(0, 500),
+            }),
+          ),
+          Effect.ignore,
+        ),
+    };
+
     const callContainer = (slotName: string, body: string, authorization: string) =>
       containerNamespace
         .getByName(slotName)
@@ -634,6 +684,8 @@ export default DailyIngestion.make(
           saveTerminalCursor,
           loadPreviousCursor,
           progressStore,
+          checkpointStateStore,
+          kernelUsageStore,
           reportProviderStatus,
         );
 
@@ -768,6 +820,8 @@ export default DailyIngestion.make(
             saveTerminalCursor,
             loadPreviousCursor,
             progressStore,
+            checkpointStateStore,
+            kernelUsageStore,
             reportProviderStatus,
           );
 
