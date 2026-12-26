@@ -263,6 +263,62 @@ describe("IngestionPassRunner operator pass coordinator (DO alarm detached execu
       maxQueued: MAX_QUEUED_OPERATOR_PASSES,
     });
   });
+
+  test("a failed writeState() during alarm() does not leave isExecutingLocally stuck true and lock out subsequent alarms", async () => {
+    const mem = createMemoryDoStorage();
+    let failNextPut = false;
+    const ran: string[] = [];
+
+    const flakyStorage = {
+      ...mem.storage,
+      put: (key: string, value: Parameters<typeof mem.storage.put>[1]) =>
+        Effect.suspend(() => {
+          if (failNextPut) {
+            failNextPut = false;
+
+            return Effect.die(new Error("Simulated transient DO storage put failure"));
+          }
+
+          return mem.storage.put(key, value);
+        }),
+    };
+
+    const coordinator = Effect.runSync(
+      createOperatorPassCoordinator({
+        storage: flakyStorage,
+        now: () => Effect.succeed(T0),
+        runPass: (pass) =>
+          Effect.sync(() => {
+            ran.push(pass.passId);
+
+            return { status: "ok" as const, dueCount: 1, processedCount: 1, outcomes: [] };
+          }),
+      }),
+    );
+
+    const queued = await Effect.runPromise(
+      coordinator.enqueue({ day: DAY, sources: ["speedys"], republish: false }),
+    );
+
+    expect(queued.accepted).toBe(true);
+
+    // First alarm fails while persisting the running state before runPass starts.
+    failNextPut = true;
+    await expect(Effect.runPromise(coordinator.alarm())).rejects.toThrow(
+      "Simulated transient DO storage put failure",
+    );
+    expect(ran).toEqual([]);
+
+    // Subsequent alarm retry MUST recover and run the queued pass (never locked out!).
+    await Effect.runPromise(coordinator.alarm());
+    expect(ran).toHaveLength(1);
+
+    const status = await Effect.runPromise(coordinator.getStatus());
+    expect(status.active).toBeNull();
+    expect(status.queued).toEqual([]);
+    expect(status.recent).toHaveLength(1);
+    expect(status.recent[0]?.status).toBe("completed");
+  });
 });
 
 describe("POST /run async HTTP dispatch validation", () => {
