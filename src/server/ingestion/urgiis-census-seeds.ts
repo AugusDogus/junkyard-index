@@ -14,8 +14,16 @@ export interface UrgiisCensusSeed {
  * an entry once the yard has published.
  */
 export const URGIIS_CENSUS_SEEDS: ReadonlyMap<string, UrgiisCensusSeed> =
-  // Captured December 24, 2026 through the Boat reader.
   new Map([
+    // Captured December 26, 2026 through the residential HTTP proxy.
+    [
+      "fitz",
+      {
+        path: "ingestion-runs/census-seed-fitz/urgiis/checkpoint-state/state.json-mjCGgAPMxIhT03RDzid3IjiPKXc7xp.gz",
+        stateHash: "680645db",
+      },
+    ],
+    // Captured December 24, 2026 through the Boat reader.
     [
       "united",
       {

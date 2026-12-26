@@ -42,6 +42,8 @@ test("the four tenants still cut stay out of URG IIS with their yards", () => {
     }
   }
   expect(URGIIS_TENANTS.map((tenant) => tenant.code)).toEqual([
+    "tilghmans",
+    "fitz",
     "eagle",
     "linders",
     "chuckran",
@@ -51,8 +53,6 @@ test("the four tenants still cut stay out of URG IIS with their yards", () => {
     "lambert",
     "norbs",
     "stroud",
-    "tilghmans",
-    "fitz",
     "united",
     "ace-iowa",
     "lentini",
