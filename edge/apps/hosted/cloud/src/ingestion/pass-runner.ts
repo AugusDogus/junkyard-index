@@ -31,6 +31,7 @@ const OperatorPassResultSummarySchema = Schema.Struct({
   status: Schema.Literals(["ok", "unconfigured", "not_enrolled", "disabled"]),
   dueCount: Schema.optionalKey(Schema.Number),
   processedCount: Schema.optionalKey(Schema.Number),
+  heldLargeSources: Schema.optionalKey(Schema.Array(IngestionSource)),
   outcomes: Schema.Array(OperatorPassOutcomeSummarySchema),
 });
 
@@ -137,6 +138,7 @@ export function summarizePassResult(result: {
   readonly status: "ok" | "unconfigured" | "not_enrolled" | "disabled";
   readonly dueCount?: number;
   readonly processedCount?: number;
+  readonly heldLargeSources?: readonly IngestionSource[];
   readonly outcomes: readonly SourceRunOutcome[];
 }): OperatorPassResultSummary {
   const outcomes: OperatorPassOutcomeSummary[] = result.outcomes.map((outcome) => ({
@@ -154,6 +156,9 @@ export function summarizePassResult(result: {
     ...(result.dueCount !== undefined ? { dueCount: result.dueCount } : undefined),
     ...(result.processedCount !== undefined
       ? { processedCount: result.processedCount }
+      : undefined),
+    ...(result.heldLargeSources !== undefined && result.heldLargeSources.length > 0
+      ? { heldLargeSources: [...result.heldLargeSources] }
       : undefined),
     outcomes,
   };

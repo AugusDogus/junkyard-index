@@ -1,14 +1,22 @@
 import { describe, expect, test } from "bun:test";
 import { Deferred, Effect, Fiber, Schema } from "effect";
-import { IngestionDay } from "./contracts.ts";
+import { IngestionDay, type IngestionSourceDay } from "./contracts.ts";
 import {
   createOperatorPassCoordinator,
   MAX_QUEUED_OPERATOR_PASSES,
   OPERATOR_PASS_STATE_KEY,
+  summarizePassResult,
   type OperatorPassResultSummary,
   type OperatorPassStorage,
 } from "./pass-runner.ts";
-import { handleOperatorRunRequest, type OperatorRunDispatch } from "../ingestion-worker.ts";
+import {
+  buildIngestionStatusPayload,
+  handleOperatorRunRequest,
+  planPassExecution,
+  type OperatorRunDispatch,
+} from "../ingestion-worker.ts";
+import { dueSources } from "./schedule.ts";
+import { isWorkerHttpSource } from "./worker-http-sources.ts";
 
 const DAY = Schema.decodeUnknownSync(IngestionDay)("2026-12-26");
 const T0 = Date.parse(`${DAY}T22:00:00.000Z`);
@@ -394,5 +402,200 @@ describe("POST /run async HTTP dispatch validation", () => {
 
     expect(unconfigured.status).toBe(200);
     expect(unconfigured.body).toEqual({ day: DAY, status: "unconfigured", outcomes: [] });
+  });
+
+  test("explicit POST /run for a 3rd large source holds instead of sharing a busy large slot, surfaces in GET /status and pass summary, then runs once a slot frees", async () => {
+    const mem = createMemoryDoStorage();
+
+    const dispatchedSlots: Array<{
+      readonly slotName: string;
+      readonly sources: readonly string[];
+    }> = [];
+
+    let nowMs = T0 + 5 * 60_000;
+
+    const hollanderRow: IngestionSourceDay = {
+      source: "hollanderstores",
+      day: DAY,
+      attempts: 1,
+      failedAttempts: 0,
+      published: false,
+      validationRejected: false,
+      lastStartedAt: T0,
+      lastCompletedAt: null,
+      lastRunId: `cf-hollanderstores-${DAY}-${T0}-pool-large-1`,
+      lastError: null,
+    };
+
+    const pypRow: IngestionSourceDay = {
+      source: "pyp",
+      day: DAY,
+      attempts: 1,
+      failedAttempts: 0,
+      published: false,
+      validationRejected: false,
+      lastStartedAt: T0 + 60_000,
+      lastCompletedAt: null,
+      lastRunId: `cf-pyp-${DAY}-${T0 + 60_000}-pool-large-2`,
+      lastError: null,
+    };
+
+    let currentDays: IngestionSourceDay[] = [hollanderRow, pypRow];
+
+    const enabled = ["hollanderstores", "pyp", "row52", "aero"] as const;
+
+    const coordinator = Effect.runSync(
+      createOperatorPassCoordinator({
+        storage: mem.storage,
+        now: () => Effect.succeed(nowMs),
+        runPass: (pass) =>
+          Effect.sync(() => {
+            const due = dueSources({
+              days: currentDays,
+              enabledSources: pass.sources ?? enabled,
+              pausedSources: new Set(),
+              nowMs,
+              republish: pass.republish,
+            });
+
+            const plan = planPassExecution({
+              day: pass.day,
+              due,
+              days: currentDays,
+              nowMs,
+              explicitRequest: pass.sources !== undefined,
+              maxSources: pass.maxSources,
+              isHttpSource: isWorkerHttpSource,
+            });
+
+            const executedOutcomes = plan.executionLanes.flatMap((lane) => {
+              dispatchedSlots.push({ slotName: lane.slotName, sources: lane.sources });
+
+              return lane.sources.map((source) => ({
+                source,
+                day: pass.day,
+                runId: `cf-${source}-${pass.day}-${nowMs}-${lane.slotName}`,
+                status: "published" as const,
+                accepted: 100,
+                observed: 100,
+                yards: 1,
+              }));
+            });
+
+            return summarizePassResult({
+              status: "ok",
+              dueCount: due.length,
+              processedCount: executedOutcomes.length,
+              heldLargeSources: plan.heldLargeSources,
+              outcomes: [...executedOutcomes, ...plan.heldLargeOutcomes],
+            });
+          }),
+      }),
+    );
+
+    const dispatch: OperatorRunDispatch = {
+      isConfigured: true,
+      enabledSources: enabled,
+      enqueue: (request) => coordinator.enqueue(request),
+    };
+
+    // 1. Operator requests a 3rd large source (`row52`) while pool-large-1 and pool-large-2 are busy.
+    const heldAccepted = await Effect.runPromise(
+      handleOperatorRunRequest({ sources: ["row52"] }, DAY, dispatch),
+    );
+
+    expect(heldAccepted.status).toBe(202);
+    await Effect.runPromise(coordinator.alarm());
+
+    // Zero container lanes dispatched: neither busy large slot was double-booked.
+    expect(dispatchedSlots).toEqual([]);
+
+    const operatorStatusWhileBusy = await Effect.runPromise(coordinator.getStatus());
+
+    const statusWhileBusy = buildIngestionStatusPayload({
+      day: DAY,
+      enabled,
+      paused: new Set(),
+      days: currentDays,
+      nowMs,
+      lastPublishedAt: new Map(),
+      resumableSources: new Set(),
+      operatorPasses: operatorStatusWhileBusy,
+    });
+
+    // GET /status clearly surfaces occupied large slots, held due large sources,
+    // and the completed operator pass's heldLargeSources + held outcome reason.
+    expect(statusWhileBusy.largeSlots).toEqual({
+      capacity: 2,
+      busy: ["pool-large-1", "pool-large-2"],
+      free: [],
+      activeSources: ["hollanderstores", "pyp"],
+      heldDueSources: ["row52"],
+    });
+
+    const firstRecent = statusWhileBusy.operatorPasses?.recent[0];
+    expect(firstRecent?.status).toBe("completed");
+
+    if (firstRecent?.status === "completed") {
+      expect(firstRecent.result.processedCount).toBe(0);
+      expect(firstRecent.result.heldLargeSources).toEqual(["row52"]);
+      expect(firstRecent.result.outcomes).toHaveLength(1);
+      expect(firstRecent.result.outcomes[0]?.source).toBe("row52");
+      expect(firstRecent.result.outcomes[0]?.status).toBe("held");
+      expect(firstRecent.result.outcomes[0]?.error).toContain("large container slots are busy");
+      expect(firstRecent.result.outcomes[0]?.error).toContain("hollanderstores, pyp");
+    }
+
+    // 2. Once hollanderstores finishes and frees pool-large-1, GET /status shows
+    //    pool-large-1 free and a new explicit POST /run dispatches row52 onto pool-large-1.
+    nowMs = T0 + 9 * 60_000;
+    currentDays = [
+      {
+        ...hollanderRow,
+        published: true,
+        lastCompletedAt: T0 + 8 * 60_000,
+      },
+      pypRow,
+    ];
+
+    const resumedAccepted = await Effect.runPromise(
+      handleOperatorRunRequest({ sources: ["row52"] }, DAY, dispatch),
+    );
+
+    expect(resumedAccepted.status).toBe(202);
+    await Effect.runPromise(coordinator.alarm());
+
+    expect(dispatchedSlots).toEqual([{ slotName: "pool-large-1", sources: ["row52"] }]);
+
+    const operatorStatusAfterFree = await Effect.runPromise(coordinator.getStatus());
+
+    const statusAfterFree = buildIngestionStatusPayload({
+      day: DAY,
+      enabled,
+      paused: new Set(),
+      days: currentDays,
+      nowMs,
+      lastPublishedAt: new Map(),
+      resumableSources: new Set(),
+      operatorPasses: operatorStatusAfterFree,
+    });
+
+    expect(statusAfterFree.largeSlots).toEqual({
+      capacity: 2,
+      busy: ["pool-large-2"],
+      free: ["pool-large-1"],
+      activeSources: ["pyp"],
+      heldDueSources: [],
+    });
+
+    const secondRecent = statusAfterFree.operatorPasses?.recent[0];
+    expect(secondRecent?.status).toBe("completed");
+
+    if (secondRecent?.status === "completed") {
+      expect(secondRecent.result.processedCount).toBe(1);
+      expect(secondRecent.result.heldLargeSources).toBeUndefined();
+      expect(secondRecent.result.outcomes[0]?.source).toBe("row52");
+      expect(secondRecent.result.outcomes[0]?.status).toBe("published");
+    }
   });
 });

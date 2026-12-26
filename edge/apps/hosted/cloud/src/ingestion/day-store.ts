@@ -3,6 +3,7 @@ import { Effect, Option, Schedule, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { IngestionDay, IngestionSourceDay } from "./contracts.ts";
 import {
+  canClaimSharedOriginGroup,
   CHECKPOINT_COOLDOWN_SQL_RE,
   CHECKPOINT_RESUME_DELAY_MS,
   CHECKPOINT_RESUME_ERROR,
@@ -11,6 +12,8 @@ import {
   MAX_ATTEMPTS_PER_DAY,
   MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
   RETRY_DELAY_MS,
+  sharedOriginGroup,
+  sharedOriginGroupSources,
   STALE_IN_FLIGHT_TAKEOVER_MS,
 } from "./schedule.ts";
 
@@ -150,16 +153,24 @@ export const publishedRunForDay = Effect.fnUntraced(function* (
   return rows[0]?.runId ?? null;
 });
 
-export const recordAttemptStart = Effect.fnUntraced(function* (params: {
-  readonly source: IngestionSource;
-  readonly day: typeof IngestionDay.Type;
-  readonly runId: string;
-  readonly startedAt: number;
-  readonly allowRepublish?: boolean;
-}) {
-  const sql = yield* SqlClient.SqlClient;
-  const allowRepublish = params.allowRepublish ?? false;
+const ClaimAttemptRowSchema = Schema.Array(
+  Schema.Struct({
+    attempts: Schema.Number,
+    failedAttempts: Schema.Number,
+    previousError: Schema.NullOr(Schema.String),
+  }),
+);
 
+const claimAttemptRow = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  params: {
+    readonly source: IngestionSource;
+    readonly day: typeof IngestionDay.Type;
+    readonly runId: string;
+    readonly startedAt: number;
+  },
+  allowRepublish: boolean,
+) {
   // The pass list is a snapshot. Only the winning claim may dispatch a chunk.
   const rows = yield* sql`WITH prior AS (
       SELECT last_error FROM inventory.ingestion_source_day
@@ -217,17 +228,69 @@ export const recordAttemptStart = Effect.fnUntraced(function* (params: {
       (SELECT last_error FROM prior) AS "previousError"
     FROM claimed`;
 
-  const decoded = yield* Schema.decodeUnknownEffect(
-    Schema.Array(
-      Schema.Struct({
-        attempts: Schema.Number,
-        failedAttempts: Schema.Number,
-        previousError: Schema.NullOr(Schema.String),
-      }),
-    ),
-  )(rows);
+  const decoded = yield* Schema.decodeUnknownEffect(ClaimAttemptRowSchema)(rows);
 
   return decoded[0] ?? null;
+});
+
+export const recordAttemptStart = Effect.fnUntraced(function* (params: {
+  readonly source: IngestionSource;
+  readonly day: typeof IngestionDay.Type;
+  readonly runId: string;
+  readonly startedAt: number;
+  readonly allowRepublish?: boolean;
+}) {
+  const sql = yield* SqlClient.SqlClient;
+  const allowRepublish = params.allowRepublish ?? false;
+  const group = sharedOriginGroup(params.source);
+
+  if (group === null) {
+    return yield* claimAttemptRow(sql, params, allowRepublish);
+  }
+
+  const peers = sharedOriginGroupSources(group);
+  const lockKey = `${params.day}:${group}`;
+
+  // Serialize claim-time group checks across overlapping ticks/lanes via a
+  // transaction-scoped advisory lock (safe under Hyperdrive transaction pooling)
+  // so peers queued in lanes cannot exceed the group concurrency limit or
+  // bypass urg:aws 2 -> 1 refusal fallback / group cooldowns.
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      yield* sql`SELECT pg_advisory_xact_lock(hashtext('inventory.ingestion_source_day.group'), hashtext(${lockKey}))`;
+
+      const peerRows = yield* sql`SELECT
+        source,
+        to_char(day, 'YYYY-MM-DD') AS day,
+        attempts,
+        failed_attempts AS "failedAttempts",
+        published,
+        validation_rejected AS "validationRejected",
+        last_started_at::float8 AS "lastStartedAt",
+        last_completed_at::float8 AS "lastCompletedAt",
+        last_run_id AS "lastRunId",
+        last_error AS "lastError"
+        FROM inventory.ingestion_source_day
+        WHERE day = ${params.day}::date
+          AND source IN ${sql.in(peers)}`;
+
+      const decodedPeers = yield* Schema.decodeUnknownEffect(Schema.Array(IngestionSourceDay))(
+        peerRows,
+      );
+
+      if (
+        !canClaimSharedOriginGroup({
+          source: params.source,
+          days: decodedPeers,
+          nowMs: params.startedAt,
+        })
+      ) {
+        return null;
+      }
+
+      return yield* claimAttemptRow(sql, params, allowRepublish);
+    }),
+  );
 });
 
 /** The scheduler never picks up an attempt whose end was not written, so both
