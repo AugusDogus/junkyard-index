@@ -1,18 +1,14 @@
-import { deriveSharedOriginGroupBySource } from "@junkyard-index/inventory/shared-upstream-servers";
+import {
+  deriveSharedOriginConcurrencyByGroup,
+  deriveSharedOriginGroupBySource,
+} from "@junkyard-index/inventory/shared-upstream-servers";
 import { activeIngestionSources, IngestionSource } from "@junkyard-index/inventory/source";
 import type { IngestionSourceDay } from "./contracts.ts";
 
 export const MAX_ATTEMPTS_PER_DAY = 3;
 export const MAX_CHECKPOINT_ATTEMPTS_PER_DAY = 96;
+export const MAX_CONCURRENT_LARGE_SOURCES = 2;
 export const STALE_AFTER_MS = 36 * 60 * 60 * 1000;
-
-/**
- * Maximum interval a non-large batch may wait behind consecutive solo large
- * passes when healthy (non-cooldown) non-large sources are due, ensuring fast
- * daily small sources and multi-pass non-large crawls still finish daily even
- * when a giant stale large source leads the queue.
- */
-export const NON_LARGE_RESERVE_INTERVAL_MS = 20 * 60 * 1000;
 
 /**
  * Fresh (<=36h) active soft-deadline checkpoints drain ahead of untouched
@@ -40,15 +36,22 @@ export const IN_FLIGHT_CONFLICT_WINDOW_MS = 20 * 60 * 1000;
  * and self-takeover release together.
  */
 export const STALE_IN_FLIGHT_TAKEOVER_MS = 20 * 60 * 1000;
-export const LARGE_IN_FLIGHT_WINDOW_MS = 12 * 60 * 1000;
+
+/**
+ * Window during which an unresolved large source counts as actively in-flight
+ * toward `MAX_CONCURRENT_LARGE_SOURCES`. Kept strictly above
+ * `PASS_OUTER_TIMEOUT_MS` (13.5m) and aligned with `STALE_IN_FLIGHT_TAKEOVER_MS`
+ * (20m) so a new large source cannot start while a long pass is still running.
+ */
+export const LARGE_IN_FLIGHT_WINDOW_MS = 20 * 60 * 1000;
 export const CHECKPOINT_RESUME_ERROR = "Pass soft deadline reached; checkpoint saved for resume.";
 
 /**
  * Sources that share an upstream origin/rate-limit backend across separate
  * container instances, derived from `@junkyard-index/inventory/shared-upstream-servers`
  * (the same canonical host/server registry used by `src/server/ingestion/shared-provider-host.ts`).
- * Sources in the same group must never run concurrently in different container
- * pool lanes or across overlapping cron ticks.
+ * Concurrent executions within each group are capped by
+ * `sharedOriginConcurrencyLimit(group)` (default `1`; `2` for `urg:aws`).
  */
 const SHARED_ORIGIN_GROUP_BY_SOURCE: ReadonlyMap<IngestionSource, string> = (() => {
   const derived = new Map<IngestionSource, string>();
@@ -68,8 +71,58 @@ const SHARED_ORIGIN_GROUP_BY_SOURCE: ReadonlyMap<IngestionSource, string> = (() 
   return derived;
 })();
 
+const SHARED_ORIGIN_SOURCES_BY_GROUP: ReadonlyMap<string, readonly IngestionSource[]> = (() => {
+  const byGroup = new Map<string, IngestionSource[]>();
+
+  for (const [source, group] of SHARED_ORIGIN_GROUP_BY_SOURCE) {
+    const existing = byGroup.get(group);
+
+    if (existing) existing.push(source);
+    else byGroup.set(group, [source]);
+  }
+
+  return byGroup;
+})();
+
+const SHARED_ORIGIN_CONCURRENCY_BY_GROUP: ReadonlyMap<string, number> =
+  deriveSharedOriginConcurrencyByGroup();
+
 export function sharedOriginGroup(source: IngestionSource): string | null {
   return SHARED_ORIGIN_GROUP_BY_SOURCE.get(source) ?? null;
+}
+
+export function sharedOriginGroupSources(group: string): readonly IngestionSource[] {
+  return SHARED_ORIGIN_SOURCES_BY_GROUP.get(group) ?? [];
+}
+
+const REFUSAL_HTTP_403_OR_429_RE =
+  /\b(?:HTTP\s*(?:403|429)|received\s+(?:HTTP\s*)?(?:403|429))\b/iu;
+
+function hasUnresolvedGroupRefusal(
+  group: string,
+  days: readonly IngestionSourceDay[] | undefined,
+): boolean {
+  if (days === undefined) return false;
+
+  return days.some(
+    (day) =>
+      !day.published &&
+      !day.validationRejected &&
+      sharedOriginGroup(day.source) === group &&
+      day.lastError !== null &&
+      (isRateLimitCooldownError(day.lastError) || REFUSAL_HTTP_403_OR_429_RE.test(day.lastError)),
+  );
+}
+
+export function sharedOriginConcurrencyLimit(
+  group: string,
+  days?: readonly IngestionSourceDay[] | undefined,
+): number {
+  const configured = SHARED_ORIGIN_CONCURRENCY_BY_GROUP.get(group) ?? 1;
+
+  if (configured <= 1) return configured;
+
+  return hasUnresolvedGroupRefusal(group, days) ? 1 : configured;
 }
 
 export type CheckpointCooldownKind = "refusal" | "transient";
@@ -240,6 +293,65 @@ function retryAt(day: IngestionSourceDay, groupCooldownCount = 1): number {
   return Math.max(day.lastStartedAt ?? 0, day.lastCompletedAt ?? 0) + delay;
 }
 
+function isSharedOriginGroupInCooldown(
+  group: string,
+  days: readonly IngestionSourceDay[],
+  nowMs: number,
+): boolean {
+  const cooldownCounts = sharedGroupCooldownCounts(days);
+  const groupCount = cooldownCounts.get(group) ?? 1;
+
+  return days.some(
+    (day) =>
+      !day.published &&
+      !day.validationRejected &&
+      !isExhausted(day) &&
+      sharedOriginGroup(day.source) === group &&
+      day.lastCompletedAt !== null &&
+      isRateLimitCooldownError(day.lastError) &&
+      nowMs < retryAt(day, groupCount),
+  );
+}
+
+/**
+ * Atomic claim-time guard evaluated inside `recordAttemptStart` under a
+ * per-group Postgres advisory lock so overlapping ticks or concurrent lanes
+ * cannot exceed `sharedOriginConcurrencyLimit(group, days)` (including the
+ * `urg:aws` 2 -> 1 fallback on unresolved 403/429 refusals and active group
+ * refusal cooldowns), while stale in-flight peer rows (`>= IN_FLIGHT_CONFLICT_WINDOW_MS`)
+ * never permanently block the group.
+ */
+export function canClaimSharedOriginGroup(params: {
+  readonly source: IngestionSource;
+  readonly days: readonly IngestionSourceDay[];
+  readonly nowMs: number;
+}): boolean {
+  const group = sharedOriginGroup(params.source);
+
+  if (group === null) return true;
+
+  if (isSharedOriginGroupInCooldown(group, params.days, params.nowMs)) return false;
+
+  const limit = sharedOriginConcurrencyLimit(group, params.days);
+  let activePeers = 0;
+
+  for (const day of params.days) {
+    if (day.source === params.source || day.validationRejected) continue;
+
+    if (sharedOriginGroup(day.source) !== group) continue;
+
+    if (
+      day.lastStartedAt !== null &&
+      day.lastCompletedAt === null &&
+      params.nowMs - day.lastStartedAt < IN_FLIGHT_CONFLICT_WINDOW_MS
+    ) {
+      activePeers += 1;
+    }
+  }
+
+  return activePeers < limit;
+}
+
 const waveSources: readonly IngestionSource[] = activeIngestionSources;
 
 /**
@@ -292,7 +404,8 @@ export function dueSources(params: {
 }): readonly IngestionSource[] {
   const bySource = new Map(params.days.map((day) => [day.source, day]));
   const cooldownCounts = sharedGroupCooldownCounts(params.days);
-  const activeSharedGroups = new Set<string>();
+  const inFlightCountsByGroup = new Map<string, number>();
+  const cooldownBlockedGroups = new Set<string>();
 
   for (const day of params.days) {
     if (day.validationRejected) continue;
@@ -312,7 +425,9 @@ export function dueSources(params: {
       isRateLimitCooldownError(day.lastError) &&
       params.nowMs < retryAt(day, cooldownCounts.get(group) ?? 1);
 
-    if (inFlight || inCooldown) activeSharedGroups.add(group);
+    if (inFlight) inFlightCountsByGroup.set(group, (inFlightCountsByGroup.get(group) ?? 0) + 1);
+
+    if (inCooldown) cooldownBlockedGroups.add(group);
   }
 
   const stalenessMsOf = (source: IngestionSource): number => {
@@ -414,7 +529,16 @@ export function dueSources(params: {
       if (params.pausedSources.has(source)) return false;
       const group = sharedOriginGroup(source);
 
-      if (group !== null && activeSharedGroups.has(group)) return false;
+      if (group !== null) {
+        if (cooldownBlockedGroups.has(group)) return false;
+
+        if (
+          (inFlightCountsByGroup.get(group) ?? 0) >=
+          sharedOriginConcurrencyLimit(group, params.days)
+        )
+          return false;
+      }
+
       const day = bySource.get(source);
 
       if (!day) return true;
@@ -507,18 +631,18 @@ export function dueSources(params: {
     });
 }
 
-/**
- * True when any isolated large/multi-megabyte-checkpoint source is currently
- * running inside the 128 MiB Worker isolate. Overlapping 5m cron ticks yield
- * while this holds so concurrent passes cannot push the shared isolate over
- * Cloudflare's 128 MiB memory ceiling.
- */
-export function hasActiveLargeSource(params: {
+const LARGE_SLOT_RUN_ID_RE = /(?:^|-)(pool-large-[1-9]\d*)$/u;
+
+function largeContainerSlotName(slotIndex: number): string {
+  return `pool-large-${slotIndex + 1}`;
+}
+
+function activeLargeSourceRows(params: {
   readonly days: readonly IngestionSourceDay[];
   readonly largeSources: ReadonlySet<IngestionSource>;
   readonly nowMs: number;
-}): boolean {
-  return params.days.some(
+}): readonly IngestionSourceDay[] {
+  return params.days.filter(
     (day) =>
       !day.validationRejected &&
       params.largeSources.has(day.source) &&
@@ -528,104 +652,273 @@ export function hasActiveLargeSource(params: {
   );
 }
 
+/**
+ * Active large sources currently running within `LARGE_IN_FLIGHT_WINDOW_MS`.
+ * With R2 streamed vehicle parts (`version: 2`), up to
+ * `MAX_CONCURRENT_LARGE_SOURCES` large sources may run concurrently alongside
+ * small lanes across overlapping 5m cron ticks.
+ */
+export function activeLargeSources(params: {
+  readonly days: readonly IngestionSourceDay[];
+  readonly largeSources: ReadonlySet<IngestionSource>;
+  readonly nowMs: number;
+}): readonly IngestionSource[] {
+  return activeLargeSourceRows(params).map((day) => day.source);
+}
+
+/**
+ * Returns the dedicated `pool-large-N` container slot names currently occupied
+ * by in-flight large sources so overlapping cron ticks assign newly admitted
+ * large sources to free slots.
+ */
+export function activeLargeSlotNames(params: {
+  readonly days: readonly IngestionSourceDay[];
+  readonly largeSources: ReadonlySet<IngestionSource>;
+  readonly nowMs: number;
+  readonly maxConcurrentLargeSources?: number | undefined;
+}): ReadonlySet<string> {
+  const maxLarge = Math.max(
+    1,
+    Math.floor(params.maxConcurrentLargeSources ?? MAX_CONCURRENT_LARGE_SOURCES),
+  );
+
+  const rows = activeLargeSourceRows(params);
+  const busy = new Set<string>();
+  let untaggedCount = 0;
+
+  for (const row of rows) {
+    const match = row.lastRunId ? LARGE_SLOT_RUN_ID_RE.exec(row.lastRunId) : null;
+
+    if (match?.[1]) busy.add(match[1]);
+    else untaggedCount += 1;
+  }
+
+  for (let index = 0; index < maxLarge && untaggedCount > 0; index += 1) {
+    const slot = largeContainerSlotName(index);
+
+    if (!busy.has(slot)) {
+      busy.add(slot);
+      untaggedCount -= 1;
+    }
+  }
+
+  return busy;
+}
+
+/**
+ * Returns the dedicated `pool-large-N` container slot names not currently
+ * occupied by an active in-flight large source.
+ */
+export function freeLargeSlotNames(params: {
+  readonly busyLargeSlots: ReadonlySet<string>;
+  readonly maxConcurrentLargeSources?: number | undefined;
+}): readonly string[] {
+  const maxLarge = Math.max(
+    0,
+    Math.floor(params.maxConcurrentLargeSources ?? MAX_CONCURRENT_LARGE_SOURCES),
+  );
+
+  const free: string[] = [];
+
+  for (let index = 0; index < maxLarge; index += 1) {
+    const slot = largeContainerSlotName(index);
+
+    if (!params.busyLargeSlots.has(slot)) free.push(slot);
+  }
+
+  return free;
+}
+
 export function selectPassBatch(params: {
   readonly due: readonly IngestionSource[];
   readonly maxSources?: number | undefined;
   readonly largeSources: ReadonlySet<IngestionSource>;
+  readonly maxConcurrentLargeSources?: number | undefined;
   readonly explicitRequest?: boolean | undefined;
-  readonly activeLargeInFlight?: boolean | undefined;
+  readonly activeLargeCount?: number | undefined;
   readonly days?: readonly IngestionSourceDay[] | undefined;
   readonly nowMs?: number | undefined;
 }): readonly IngestionSource[] {
-  const limited =
-    params.maxSources === undefined ? params.due : params.due.slice(0, params.maxSources);
+  const maxTotal =
+    params.maxSources === undefined
+      ? params.due.length
+      : Math.max(0, Math.floor(params.maxSources));
 
-  if (params.explicitRequest || limited.length === 0) return limited;
+  if (maxTotal === 0 || params.due.length === 0) return [];
 
-  if (params.activeLargeInFlight) return [];
+  const maxLarge = Math.max(
+    0,
+    Math.floor(params.maxConcurrentLargeSources ?? MAX_CONCURRENT_LARGE_SOURCES),
+  );
 
-  const first = limited[0];
-  const nonLarge = params.due.filter((source) => !params.largeSources.has(source));
+  const activeLarge =
+    params.activeLargeCount !== undefined
+      ? Math.max(0, Math.floor(params.activeLargeCount))
+      : params.days !== undefined && params.nowMs !== undefined
+        ? activeLargeSources({
+            days: params.days,
+            largeSources: params.largeSources,
+            nowMs: params.nowMs,
+          }).length
+        : 0;
 
-  // Isolate >=10k-vehicle sources in their own Worker invocation so concurrent
-  // large censuses cannot exceed the 128 MiB Cloudflare Worker memory limit.
-  // Periodically reserve a non-large batch tick when healthy (non-cooldown)
-  // non-large sources have waited >= NON_LARGE_RESERVE_INTERVAL_MS so a giant
-  // stale large crawl cannot starve daily small sources.
-  if (first !== undefined && params.largeSources.has(first)) {
-    let yieldToNonLarge = false;
+  const largeSlotsRemaining = Math.max(0, maxLarge - activeLarge);
 
-    if (nonLarge.length > 0 && params.days !== undefined && params.nowMs !== undefined) {
-      const bySource = new Map(params.days.map((day) => [day.source, day]));
+  if (params.explicitRequest) {
+    const chosen: IngestionSource[] = [];
+    let selectedLarge = 0;
 
-      const hasHealthyNonLarge = nonLarge.some((source) => {
-        const day = bySource.get(source);
+    for (const source of params.due) {
+      if (chosen.length >= maxTotal) break;
 
-        return !day || !isRateLimitCooldownError(day.lastError);
-      });
-
-      if (hasHealthyNonLarge) {
-        let lastNonLargeStartMs: number | null = null;
-        let firstLargeStartMs: number | null = null;
-
-        for (const day of params.days) {
-          if (day.lastStartedAt === null) continue;
-
-          if (params.largeSources.has(day.source)) {
-            if (firstLargeStartMs === null || day.lastStartedAt < firstLargeStartMs) {
-              firstLargeStartMs = day.lastStartedAt;
-            }
-          } else if (lastNonLargeStartMs === null || day.lastStartedAt > lastNonLargeStartMs) {
-            lastNonLargeStartMs = day.lastStartedAt;
-          }
-        }
-
-        const referenceMs = lastNonLargeStartMs ?? firstLargeStartMs;
-
-        if (referenceMs !== null && params.nowMs - referenceMs >= NON_LARGE_RESERVE_INTERVAL_MS) {
-          yieldToNonLarge = true;
-        }
+      if (params.largeSources.has(source)) {
+        if (selectedLarge >= largeSlotsRemaining) continue;
+        selectedLarge += 1;
       }
+
+      chosen.push(source);
     }
 
-    if (!yieldToNonLarge) return [first];
+    return chosen;
   }
 
-  const seenGroups = new Set<string>();
-  const batch: IngestionSource[] = [];
+  const groupCounts = new Map<string, number>();
 
-  for (const source of nonLarge) {
+  if (params.days !== undefined && params.nowMs !== undefined) {
+    for (const day of params.days) {
+      if (day.validationRejected) continue;
+
+      if (
+        day.lastStartedAt === null ||
+        day.lastCompletedAt !== null ||
+        params.nowMs - day.lastStartedAt >= IN_FLIGHT_CONFLICT_WINDOW_MS
+      ) {
+        continue;
+      }
+
+      const group = sharedOriginGroup(day.source);
+
+      if (group !== null) groupCounts.set(group, (groupCounts.get(group) ?? 0) + 1);
+    }
+  }
+
+  const canAdmitGroup = (source: IngestionSource): boolean => {
     const group = sharedOriginGroup(source);
 
-    if (group !== null) {
-      if (seenGroups.has(group)) continue;
-      seenGroups.add(group);
+    if (group === null) return true;
+
+    return (groupCounts.get(group) ?? 0) < sharedOriginConcurrencyLimit(group, params.days);
+  };
+
+  const claimGroup = (source: IngestionSource): void => {
+    const group = sharedOriginGroup(source);
+
+    if (group !== null) groupCounts.set(group, (groupCounts.get(group) ?? 0) + 1);
+  };
+
+  // Reserve up to `largeSlotsRemaining` slots out of `maxTotal` (when `maxTotal`
+  // exceeds `largeSlotsRemaining`) so large sources start immediately at 04:00Z
+  // alongside small lanes even when dozens of fresh small sources sit ahead of
+  // them in `due`. Both large and non-large sources share per-group concurrency
+  // limits (`urg:aws` = 2, all other shared groups = 1).
+  const nonLargeReservedCap =
+    maxTotal > largeSlotsRemaining ? maxTotal - largeSlotsRemaining : maxTotal;
+
+  const chosen = new Set<IngestionSource>();
+  let selectedLarge = 0;
+  let selectedNonLarge = 0;
+
+  for (const source of params.due) {
+    if (chosen.size >= maxTotal) break;
+
+    const isLarge = params.largeSources.has(source);
+
+    if (isLarge) {
+      if (selectedLarge >= largeSlotsRemaining) continue;
+    } else if (selectedNonLarge >= nonLargeReservedCap) {
+      continue;
     }
 
-    batch.push(source);
+    if (!canAdmitGroup(source)) continue;
 
-    if (params.maxSources !== undefined && batch.length >= params.maxSources) break;
+    chosen.add(source);
+    claimGroup(source);
+
+    if (isLarge) selectedLarge += 1;
+    else selectedNonLarge += 1;
   }
 
-  return batch;
+  if (chosen.size < maxTotal) {
+    for (const source of params.due) {
+      if (chosen.size >= maxTotal) break;
+
+      if (chosen.has(source) || params.largeSources.has(source)) continue;
+
+      if (!canAdmitGroup(source)) continue;
+
+      chosen.add(source);
+      claimGroup(source);
+    }
+  }
+
+  return params.due.filter((source) => chosen.has(source));
 }
 
 /**
- * Partition a pass batch across container pool lanes while keeping sources
- * that share an upstream origin backend in the same lane so they run
- * serially instead of tripping shared rate limits across containers.
+ * Partition a pass batch across execution lanes while keeping sources that
+ * share an upstream origin backend within `sharedOriginConcurrencyLimit(group)`
+ * distinct lanes (default `1`, `2` for `urg:aws`) so concurrent lanes never
+ * exceed a shared backend's allowed concurrency.
  */
 export function partitionPassLanes(
   batch: readonly IngestionSource[],
   concurrency: number,
+  reservedLanesByGroup?: ReadonlyMap<string, number>,
+  days?: readonly IngestionSourceDay[] | undefined,
 ): readonly (readonly IngestionSource[])[] {
   const laneCount = Math.max(1, Math.floor(concurrency));
   const lanes: IngestionSource[][] = Array.from({ length: laneCount }, () => []);
-  const groupLane = new Map<string, number>();
+  const groupLanes = new Map<string, number[]>();
 
   for (const source of batch) {
     const group = sharedOriginGroup(source);
-    let targetLane = group !== null ? groupLane.get(group) : undefined;
+    let targetLane: number | undefined;
+
+    if (group !== null) {
+      const reserved = reservedLanesByGroup?.get(group) ?? 0;
+      const groupLimit = Math.max(1, sharedOriginConcurrencyLimit(group, days) - reserved);
+      const maxDistinctLanes = Math.min(groupLimit, laneCount);
+      const assigned = groupLanes.get(group) ?? [];
+
+      if (assigned.length < maxDistinctLanes) {
+        const assignedSet = new Set(assigned);
+
+        for (let index = 0; index < lanes.length; index += 1) {
+          if (assignedSet.has(index)) continue;
+
+          if (
+            targetLane === undefined ||
+            (lanes[index]?.length ?? 0) < (lanes[targetLane]?.length ?? 0)
+          ) {
+            targetLane = index;
+          }
+        }
+
+        if (targetLane !== undefined) {
+          assigned.push(targetLane);
+          groupLanes.set(group, assigned);
+        }
+      } else {
+        for (const index of assigned) {
+          if (
+            targetLane === undefined ||
+            (lanes[index]?.length ?? 0) < (lanes[targetLane]?.length ?? 0)
+          ) {
+            targetLane = index;
+          }
+        }
+      }
+    }
 
     if (targetLane === undefined) {
       targetLane = 0;
@@ -633,8 +926,6 @@ export function partitionPassLanes(
       for (let index = 1; index < lanes.length; index += 1) {
         if ((lanes[index]?.length ?? 0) < (lanes[targetLane]?.length ?? 0)) targetLane = index;
       }
-
-      if (group !== null) groupLane.set(group, targetLane);
     }
 
     lanes[targetLane]?.push(source);
@@ -644,12 +935,11 @@ export function partitionPassLanes(
 }
 
 /**
- * Partition a pass batch into separate container lanes (bounded by
- * `containerConcurrency` to keep container spend inside the included tier)
- * and pure-HTTP Worker lanes (bounded by `httpConcurrency` at zero container
- * cost) so slow Container crawls (`allied`, `vanderhaags`, `northwest`) never
- * block fast pure-HTTP sources (`pontiac`, `chesterfield`, `harrys`, etc.).
- * Shared-origin conflict groups still stay serialized in a single lane.
+ * Partition a pass batch into dedicated large lanes (`pool-large-1`..`pool-large-k`
+ * for large container sources, `http-large-1`..`http-large-k` for large HTTP
+ * sources), bounded small container lanes (`pool-0`..`pool-n`), and pure-HTTP
+ * Worker lanes (`http-0`..`http-m`) while respecting per-group shared-origin
+ * concurrency limits across all lanes.
  */
 export interface PassExecutionLane {
   readonly kind: "container" | "http";
@@ -660,13 +950,130 @@ export interface PassExecutionLane {
 export function partitionPassExecutions(params: {
   readonly batch: readonly IngestionSource[];
   readonly isHttpSource: (source: IngestionSource) => boolean;
-  readonly isSoloLarge: boolean;
+  readonly largeSources: ReadonlySet<IngestionSource>;
+  readonly busyLargeSlots?: ReadonlySet<string> | undefined;
+  readonly maxConcurrentLargeSources?: number | undefined;
   readonly containerConcurrency: number;
   readonly httpConcurrency: number;
+  readonly days?: readonly IngestionSourceDay[] | undefined;
 }): readonly PassExecutionLane[] {
-  const containerGroups = new Set<string>();
+  const maxLarge = Math.max(
+    1,
+    Math.floor(params.maxConcurrentLargeSources ?? MAX_CONCURRENT_LARGE_SOURCES),
+  );
+
+  const largeContainerSources: IngestionSource[] = [];
+  const largeHttpSources: IngestionSource[] = [];
+  const nonLargeBatch: IngestionSource[] = [];
 
   for (const source of params.batch) {
+    if (params.largeSources.has(source)) {
+      if (params.isHttpSource(source)) largeHttpSources.push(source);
+      else largeContainerSources.push(source);
+    } else {
+      nonLargeBatch.push(source);
+    }
+  }
+
+  const mutableOut: {
+    readonly kind: "container" | "http";
+    readonly slotName: string;
+    readonly sources: IngestionSource[];
+  }[] = [];
+
+  const reservedLanesByGroup = new Map<string, number>();
+  const firstLargeLaneByGroup = new Map<string, { readonly sources: IngestionSource[] }>();
+
+  const recordLargeLaneGroups = (lane: { readonly sources: IngestionSource[] }) => {
+    const laneGroups = new Set<string>();
+
+    for (const source of lane.sources) {
+      const group = sharedOriginGroup(source);
+
+      if (group !== null) laneGroups.add(group);
+    }
+
+    for (const group of laneGroups) {
+      reservedLanesByGroup.set(group, (reservedLanesByGroup.get(group) ?? 0) + 1);
+
+      if (!firstLargeLaneByGroup.has(group)) firstLargeLaneByGroup.set(group, lane);
+    }
+  };
+
+  if (largeContainerSources.length > 0) {
+    const freeSlots = freeLargeSlotNames({
+      busyLargeSlots: params.busyLargeSlots ?? new Set(),
+      maxConcurrentLargeSources: maxLarge,
+    });
+
+    if (freeSlots.length > 0) {
+      const lanes = partitionPassLanes(
+        largeContainerSources,
+        freeSlots.length,
+        undefined,
+        params.days,
+      );
+
+      for (const [index, sources] of lanes.entries()) {
+        if (sources.length === 0) continue;
+
+        const slotName = freeSlots[index];
+
+        if (!slotName) continue;
+
+        const lane = {
+          kind: "container" as const,
+          slotName,
+          sources: [...sources],
+        };
+
+        mutableOut.push(lane);
+        recordLargeLaneGroups(lane);
+      }
+    }
+  }
+
+  if (largeHttpSources.length > 0) {
+    const lanes = partitionPassLanes(largeHttpSources, maxLarge, reservedLanesByGroup, params.days);
+
+    for (const [index, sources] of lanes.entries()) {
+      if (sources.length === 0) continue;
+
+      const lane = {
+        kind: "http" as const,
+        slotName: `http-large-${index + 1}`,
+        sources: [...sources],
+      };
+
+      mutableOut.push(lane);
+      recordLargeLaneGroups(lane);
+    }
+  }
+
+  const remainingNonLarge: IngestionSource[] = [];
+
+  for (const source of nonLargeBatch) {
+    const group = sharedOriginGroup(source);
+
+    if (group !== null) {
+      const reserved = reservedLanesByGroup.get(group) ?? 0;
+
+      if (reserved >= sharedOriginConcurrencyLimit(group, params.days)) {
+        const existingLargeLane = firstLargeLaneByGroup.get(group);
+
+        if (existingLargeLane) {
+          existingLargeLane.sources.push(source);
+          continue;
+        }
+      }
+    }
+
+    remainingNonLarge.push(source);
+  }
+
+  const containerGroups = new Set<string>();
+
+  for (const source of remainingNonLarge) {
     if (!params.isHttpSource(source)) {
       const group = sharedOriginGroup(source);
 
@@ -677,7 +1084,7 @@ export function partitionPassExecutions(params: {
   const containerSources: IngestionSource[] = [];
   const httpSources: IngestionSource[] = [];
 
-  for (const source of params.batch) {
+  for (const source of remainingNonLarge) {
     const group = sharedOriginGroup(source);
 
     if (params.isHttpSource(source) && (group === null || !containerGroups.has(group)))
@@ -685,38 +1092,43 @@ export function partitionPassExecutions(params: {
     else containerSources.push(source);
   }
 
-  const out: PassExecutionLane[] = [];
-
   if (containerSources.length > 0) {
     const lanes = partitionPassLanes(
       containerSources,
-      params.isSoloLarge ? 1 : params.containerConcurrency,
+      params.containerConcurrency,
+      reservedLanesByGroup,
+      params.days,
     );
 
     for (const [index, sources] of lanes.entries()) {
       if (sources.length === 0) continue;
-      out.push({
+      mutableOut.push({
         kind: "container",
-        slotName: params.isSoloLarge ? "pool-large" : `pool-${index}`,
-        sources,
+        slotName: `pool-${index}`,
+        sources: [...sources],
       });
     }
   }
 
   if (httpSources.length > 0) {
-    const lanes = partitionPassLanes(httpSources, params.httpConcurrency);
+    const lanes = partitionPassLanes(
+      httpSources,
+      params.httpConcurrency,
+      reservedLanesByGroup,
+      params.days,
+    );
 
     for (const [index, sources] of lanes.entries()) {
       if (sources.length === 0) continue;
-      out.push({
+      mutableOut.push({
         kind: "http",
         slotName: `http-${index}`,
-        sources,
+        sources: [...sources],
       });
     }
   }
 
-  return out;
+  return mutableOut;
 }
 
 export function nextRetryAt(params: {

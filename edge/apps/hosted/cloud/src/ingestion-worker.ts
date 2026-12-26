@@ -13,6 +13,7 @@ import {
   Redacted,
   Result,
   Schema,
+  Semaphore,
 } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { SqlClient } from "effect/sql";
@@ -41,7 +42,11 @@ import {
   IngestionHttpRunner,
 } from "./ingestion/http-runner-worker.ts";
 import { isWorkerHttpSource } from "./ingestion/worker-http-sources.ts";
-import { IngestionDay, type SourceRunOutcome } from "./ingestion/contracts.ts";
+import {
+  IngestionDay,
+  type IngestionSourceDay,
+  type SourceRunOutcome,
+} from "./ingestion/contracts.ts";
 import {
   listResumableSources,
   listSourceDays,
@@ -77,8 +82,11 @@ import {
 } from "./ingestion/pass-runner.ts";
 import { readPausedSources } from "./source-pause.ts";
 import {
+  activeLargeSlotNames,
+  activeLargeSources,
   dueSources,
-  hasActiveLargeSource,
+  freeLargeSlotNames,
+  MAX_CONCURRENT_LARGE_SOURCES,
   nextRetryAt,
   parseEnabledSources,
   partitionPassExecutions,
@@ -356,10 +364,7 @@ export function createSourceProgressStore(
   source: IngestionSource,
 ): ProgressCheckpointStore {
   const baseStore: ProgressCheckpointStore = {
-    load: (day, checkpointSource) =>
-      readProgressCheckpoint(handoffBucket, day, checkpointSource).pipe(
-        Effect.catchCause(() => Effect.succeed(null)),
-      ),
+    load: (day, checkpointSource) => readProgressCheckpoint(handoffBucket, day, checkpointSource),
     save: (checkpoint) =>
       storeProgressCheckpoint(handoffBucket, checkpoint).pipe(
         Effect.as(true),
@@ -384,6 +389,153 @@ export function createSourceProgressStore(
     writePart: (key, vehicles) => storeStreamedVehiclePart(handoffBucket, key, vehicles),
     readPart: (key) => readStreamedVehiclePart(handoffBucket, key),
     deleteParts: (keys) => deleteBucketKeys(handoffBucket, keys).pipe(Effect.ignore),
+  };
+}
+
+export function buildIngestionStatusPayload(params: {
+  readonly day: typeof IngestionDay.Type;
+  readonly enabled: readonly IngestionSource[];
+  readonly paused: ReadonlySet<string>;
+  readonly days: readonly IngestionSourceDay[];
+  readonly nowMs: number;
+  readonly lastPublishedAt: ReadonlyMap<IngestionSource, number>;
+  readonly resumableSources: ReadonlySet<IngestionSource>;
+  readonly operatorPasses: OperatorPassStatusSnapshot | null;
+}) {
+  const due = dueSources({
+    days: params.days,
+    enabledSources: params.enabled,
+    pausedSources: params.paused,
+    nowMs: params.nowMs,
+    lastPublishedAt: params.lastPublishedAt,
+    resumableSources: params.resumableSources,
+  });
+
+  const activeLarge = activeLargeSources({
+    days: params.days,
+    largeSources: LARGE_SOURCES,
+    nowMs: params.nowMs,
+  });
+
+  const busyLargeSlots = activeLargeSlotNames({
+    days: params.days,
+    largeSources: LARGE_SOURCES,
+    nowMs: params.nowMs,
+    maxConcurrentLargeSources: MAX_CONCURRENT_LARGE_SOURCES,
+  });
+
+  const freeLargeSlots = freeLargeSlotNames({
+    busyLargeSlots,
+    maxConcurrentLargeSources: MAX_CONCURRENT_LARGE_SOURCES,
+  });
+
+  return {
+    day: params.day,
+    enabledCount: params.enabled.length,
+    pausedCount: params.paused.size,
+    due,
+    largeSlots: {
+      capacity: MAX_CONCURRENT_LARGE_SOURCES,
+      busy: [...busyLargeSlots].sort(),
+      free: freeLargeSlots,
+      activeSources: activeLarge,
+      heldDueSources:
+        freeLargeSlots.length === 0 ? due.filter((source) => LARGE_SOURCES.has(source)) : [],
+    },
+    nextRetryAt: nextRetryAt({
+      days: params.days,
+      enabledSources: params.enabled,
+      pausedSources: params.paused,
+    }),
+    complete: passComplete({
+      days: params.days,
+      enabledSources: params.enabled,
+      pausedSources: params.paused,
+    }),
+    days: params.days,
+    operatorPasses: params.operatorPasses,
+  };
+}
+
+export function planPassExecution(params: {
+  readonly day: typeof IngestionDay.Type;
+  readonly due: readonly IngestionSource[];
+  readonly days: readonly IngestionSourceDay[];
+  readonly nowMs: number;
+  readonly explicitRequest: boolean;
+  readonly maxSources?: number | undefined;
+  readonly isHttpSource: (source: IngestionSource) => boolean;
+  readonly containerConcurrency?: number | undefined;
+  readonly httpConcurrency?: number | undefined;
+}) {
+  const activeLarge = activeLargeSources({
+    days: params.days,
+    largeSources: LARGE_SOURCES,
+    nowMs: params.nowMs,
+  });
+
+  const busyLargeSlots = activeLargeSlotNames({
+    days: params.days,
+    largeSources: LARGE_SOURCES,
+    nowMs: params.nowMs,
+    maxConcurrentLargeSources: MAX_CONCURRENT_LARGE_SOURCES,
+  });
+
+  const batch = selectPassBatch({
+    due: params.due,
+    maxSources: params.maxSources,
+    largeSources: LARGE_SOURCES,
+    maxConcurrentLargeSources: MAX_CONCURRENT_LARGE_SOURCES,
+    explicitRequest: params.explicitRequest,
+    activeLargeCount: activeLarge.length,
+    days: params.days,
+    nowMs: params.nowMs,
+  });
+
+  const selectedSet = new Set(batch);
+  const selectedLarge = batch.filter((source) => LARGE_SOURCES.has(source));
+
+  const largeSlotsExhausted =
+    activeLarge.length + selectedLarge.length >= MAX_CONCURRENT_LARGE_SOURCES;
+
+  const heldLargeSources =
+    params.explicitRequest && largeSlotsExhausted
+      ? params.due.filter((source) => LARGE_SOURCES.has(source) && !selectedSet.has(source))
+      : [];
+
+  const busyLargeSourceNames = [...activeLarge, ...selectedLarge];
+
+  const busySummary =
+    busyLargeSourceNames.length > 0
+      ? busyLargeSourceNames.join(", ")
+      : `${MAX_CONCURRENT_LARGE_SOURCES} active`;
+
+  const heldLargeOutcomes: readonly SourceRunOutcome[] = heldLargeSources.map((source) => ({
+    source,
+    day: params.day,
+    runId: `cf-${source}-${params.day}-${params.nowMs}-held-busy-large-slot`,
+    status: "held",
+    error: `Held: all ${MAX_CONCURRENT_LARGE_SOURCES} large container slots are busy (${busySummary}); will run once a large slot frees.`,
+  }));
+
+  const executionLanes = partitionPassExecutions({
+    batch,
+    isHttpSource: params.isHttpSource,
+    largeSources: LARGE_SOURCES,
+    busyLargeSlots,
+    maxConcurrentLargeSources: MAX_CONCURRENT_LARGE_SOURCES,
+    containerConcurrency: params.containerConcurrency ?? CONTAINER_CONCURRENCY,
+    httpConcurrency: params.httpConcurrency ?? HTTP_WORKER_CONCURRENCY,
+    days: params.days,
+  });
+
+  return {
+    activeLarge,
+    busyLargeSlots,
+    batch,
+    heldLargeSources,
+    heldLargeOutcomes,
+    executionLanes,
   };
 }
 
@@ -413,6 +565,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
     source: IngestionSource,
     state: ProviderReportState,
   ) => Effect.Effect<void>,
+  publishSemaphore: Semaphore.Semaphore,
 ) {
   const baseUrl = yield* containerUrl;
   const secret = yield* containerSecret;
@@ -460,154 +613,158 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
     republish,
   });
 
-  const batch = selectPassBatch({
-    due,
-    maxSources: params.maxSources,
-    largeSources: LARGE_SOURCES,
-    explicitRequest: params.requestedSources !== undefined,
-    activeLargeInFlight: hasActiveLargeSource({ days, largeSources: LARGE_SOURCES, nowMs }),
-    days,
-    nowMs,
-  });
-
-  // Partition Container-only sources onto fixed container pool lanes
-  // (pool-0..pool-1, or pool-large for solo large sources) and pure-HTTP
-  // sources onto separate zero-container-cost IngestionHttpRunner lanes
-  // (up to HTTP_WORKER_CONCURRENCY) so slow container crawls never block
-  // fast HTTP or cooldown-retrying sources. Each container slot stops
+  // Partition large container sources onto dedicated slots (`pool-large-1`,
+  // `pool-large-2`), small container sources onto `pool-0..pool-1` (bounded by
+  // CONTAINER_CONCURRENCY = 2, keeping total active containers <= 4 within
+  // MAX_INSTANCES = 6), large pure-HTTP sources onto `http-large-1..2`, and
+  // small pure-HTTP sources onto `http-0..http-5`. Each container slot stops
   // immediately when its lane finishes so idle containers never bill.
-  const isSoloLarge = batch.length === 1 && batch[0] !== undefined && LARGE_SOURCES.has(batch[0]);
   const useExternalContainerUrl = Option.isSome(baseUrl);
 
-  const executionLanes = partitionPassExecutions({
-    batch,
+  const { heldLargeSources, heldLargeOutcomes, executionLanes } = planPassExecution({
+    day: params.day,
+    due,
+    days,
+    nowMs,
+    explicitRequest: params.requestedSources !== undefined,
+    maxSources: params.maxSources,
     isHttpSource: (source) => !useExternalContainerUrl && isWorkerHttpSource(source),
-    isSoloLarge,
-    containerConcurrency: CONTAINER_CONCURRENCY,
-    httpConcurrency: HTTP_WORKER_CONCURRENCY,
   });
 
-  const laneResults = yield* Effect.forEach(
-    executionLanes,
-    (lane) => {
-      const slotName = lane.slotName;
-      let usedContainer = false;
+  const withPublishLock = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    publishSemaphore.withPermit(effect);
 
-      return Effect.gen(function* () {
-        const laneOutcomes: SourceRunOutcome[] = [];
+  const emptyLaneResults: readonly (readonly SourceRunOutcome[])[] = [];
 
-        for (const source of lane.sources) {
-          const currentMs = yield* Clock.currentTimeMillis;
+  const laneResults =
+    executionLanes.length === 0
+      ? emptyLaneResults
+      : yield* Effect.forEach(
+          executionLanes,
+          (lane) => {
+            const slotName = lane.slotName;
+            let usedContainer = false;
 
-          if (currentMs >= passDeadlineMs) break;
+            return Effect.gen(function* () {
+              const laneOutcomes: SourceRunOutcome[] = [];
 
-          const runId = `cf-${source}-${params.day}-${currentMs}`;
+              for (const source of lane.sources) {
+                const currentMs = yield* Clock.currentTimeMillis;
 
-          const runner = Option.isSome(baseUrl)
-            ? httpChunkRunner(baseUrl.value, secret.value)
-            : isWorkerHttpSource(source)
-              ? containerChunkRunner((body) =>
-                  callHttpWorker(body, containerSecretHeader(secret.value)),
-                )
-              : containerChunkRunner((body) => {
-                  usedContainer = true;
+                if (currentMs >= passDeadlineMs) break;
 
-                  return callContainer(slotName, body, containerSecretHeader(secret.value));
-                });
+                const runId = slotName.startsWith("pool-large-")
+                  ? `cf-${source}-${params.day}-${currentMs}-${slotName}`
+                  : `cf-${source}-${params.day}-${currentMs}`;
 
-          const runParams: Parameters<typeof runSourceDailyIngestion>[0] = {
-            source,
-            day: params.day,
-            runId,
-            runner,
-            deadlineMs: passDeadlineMs,
-            hardDeadlineMs: hardPassDeadlineMs,
-            republish,
-            progressStore: progressStoreForSource(source),
-            resumeDays: RESUME_DAYS[source] ?? 0,
-            onPublished: saveHandoff,
-            onDiagnostics: saveDiagnostics,
-            onProviderStatus: (state) => reportProviderStatus(source, state),
-            onTerminalFailure: (failure: TerminalSourceFailure) =>
-              emitOpsWebhook({
-                event: "ingestion.source_exhausted",
-                key: `${failure.source}:${failure.day}`,
-                data: {
-                  source: failure.source,
-                  day: failure.day,
-                  status: failure.status,
-                  failedAttempts: failure.failedAttempts,
-                  error: failure.error,
-                },
-              }),
-          };
+                const runner = Option.isSome(baseUrl)
+                  ? httpChunkRunner(baseUrl.value, secret.value)
+                  : isWorkerHttpSource(source)
+                    ? containerChunkRunner((body) =>
+                        callHttpWorker(body, containerSecretHeader(secret.value)),
+                      )
+                    : containerChunkRunner((body) => {
+                        usedContainer = true;
 
-          const outcome = yield* runSourceDailyIngestion(
-            INCREMENTAL_CURSOR_SOURCES.has(source)
-              ? {
-                  ...runParams,
-                  loadPreviousCursor: () => loadPreviousCursor(source),
-                  onTerminalCursor: saveTerminalCursor,
-                }
-              : runParams,
-          ).pipe(
-            Effect.provide(database),
-            Effect.catchCause((cause) => {
-              const pretty = Cause.pretty(cause);
+                        return callContainer(slotName, body, containerSecretHeader(secret.value));
+                      });
 
-              return Effect.logError(
-                `Daily ingestion source failed (${source} ${runId}): ${pretty.slice(0, 240)}`,
-                {
+                const runParams: Parameters<typeof runSourceDailyIngestion>[0] = {
                   source,
                   day: params.day,
                   runId,
-                  cause: pretty,
-                },
-              ).pipe(
-                Effect.as({
-                  source,
-                  day: params.day,
-                  runId,
-                  status: "held",
-                  error: pretty.slice(0, 500),
-                } satisfies SourceRunOutcome),
-              );
-            }),
-          );
+                  runner,
+                  deadlineMs: passDeadlineMs,
+                  hardDeadlineMs: hardPassDeadlineMs,
+                  republish,
+                  progressStore: progressStoreForSource(source),
+                  resumeDays: RESUME_DAYS[source] ?? 0,
+                  withPublishLock,
+                  onPublished: saveHandoff,
+                  onDiagnostics: saveDiagnostics,
+                  onProviderStatus: (state) => reportProviderStatus(source, state),
+                  onTerminalFailure: (failure: TerminalSourceFailure) =>
+                    emitOpsWebhook({
+                      event: "ingestion.source_exhausted",
+                      key: `${failure.source}:${failure.day}`,
+                      data: {
+                        source: failure.source,
+                        day: failure.day,
+                        status: failure.status,
+                        failedAttempts: failure.failedAttempts,
+                        error: failure.error,
+                      },
+                    }),
+                };
 
-          laneOutcomes.push(outcome);
-        }
+                const outcome = yield* runSourceDailyIngestion(
+                  INCREMENTAL_CURSOR_SOURCES.has(source)
+                    ? {
+                        ...runParams,
+                        loadPreviousCursor: () => loadPreviousCursor(source),
+                        onTerminalCursor: saveTerminalCursor,
+                      }
+                    : runParams,
+                ).pipe(
+                  Effect.provide(database),
+                  Effect.catchCause((cause) => {
+                    const pretty = Cause.pretty(cause);
 
-        return laneOutcomes;
-      }).pipe(
-        Effect.ensuring(
-          Effect.suspend(() => (usedContainer ? stopContainer(slotName) : Effect.void)),
-        ),
-      );
-    },
-    { concurrency: Math.max(1, executionLanes.length) },
-  ).pipe(
-    Effect.timeoutOption(Duration.millis(PASS_OUTER_TIMEOUT_MS)),
-    Effect.flatMap((timed) => {
-      if (Option.isSome(timed)) return Effect.succeed(timed.value);
+                    return Effect.logError(
+                      `Daily ingestion source failed (${source} ${runId}): ${pretty.slice(0, 240)}`,
+                      {
+                        source,
+                        day: params.day,
+                        runId,
+                        cause: pretty,
+                      },
+                    ).pipe(
+                      Effect.as({
+                        source,
+                        day: params.day,
+                        runId,
+                        status: "held",
+                        error: pretty.slice(0, 500),
+                      } satisfies SourceRunOutcome),
+                    );
+                  }),
+                );
 
-      const emptyLanes: readonly (readonly SourceRunOutcome[])[] = [];
+                laneOutcomes.push(outcome);
+              }
 
-      return Effect.logWarning("Daily ingestion pass aborted at outer hard timeout", {
-        day: params.day,
-        hardTimeoutMs: HARD_PASS_TIMEOUT_MS,
-        outerTimeoutMs: PASS_OUTER_TIMEOUT_MS,
-      }).pipe(Effect.as(emptyLanes));
-    }),
-  );
+              return laneOutcomes;
+            }).pipe(
+              Effect.ensuring(
+                Effect.suspend(() => (usedContainer ? stopContainer(slotName) : Effect.void)),
+              ),
+            );
+          },
+          { concurrency: Math.max(1, executionLanes.length) },
+        ).pipe(
+          Effect.timeoutOption(Duration.millis(PASS_OUTER_TIMEOUT_MS)),
+          Effect.flatMap((timed) => {
+            if (Option.isSome(timed)) return Effect.succeed(timed.value);
 
-  const outcomes = laneResults.flat();
+            const emptyLanes: readonly (readonly SourceRunOutcome[])[] = [];
+
+            return Effect.logWarning("Daily ingestion pass aborted at outer hard timeout", {
+              day: params.day,
+              hardTimeoutMs: HARD_PASS_TIMEOUT_MS,
+              outerTimeoutMs: PASS_OUTER_TIMEOUT_MS,
+            }).pipe(Effect.as(emptyLanes));
+          }),
+        );
+
+  const executedOutcomes = laneResults.flat();
+  const outcomes = [...executedOutcomes, ...heldLargeOutcomes];
 
   return {
     day: params.day,
     status: "ok" as const,
     dueCount: due.length,
-    processedCount: outcomes.length,
+    processedCount: executedOutcomes.length,
+    ...(heldLargeSources.length > 0 ? { heldLargeSources } : undefined),
     outcomes,
   };
 });
@@ -761,6 +918,11 @@ export default DailyIngestion.make(
     const progressStoreForSource = (source: IngestionSource) =>
       createSourceProgressStore(handoffBucket, source);
 
+    // Serialize publishSourceCensus commits across concurrent lanes and any
+    // overlapping cron ticks sharing this Worker isolate so at most one source
+    // executes a publish transaction at a time while other lanes keep crawling.
+    const publishSemaphore = Semaphore.makeUnsafe(1);
+
     const callContainer = (slotName: string, body: string, authorization: string) =>
       containerNamespace
         .getByName(slotName)
@@ -841,6 +1003,7 @@ export default DailyIngestion.make(
         loadPreviousCursor,
         progressStoreForSource,
         reportProviderStatus,
+        publishSemaphore,
       );
 
     const passRunnerLive = IngestionPassRunner.make(
@@ -970,23 +1133,18 @@ export default DailyIngestion.make(
               ),
             );
 
-          return yield* HttpServerResponse.json({
-            day,
-            enabledCount: enabled.length,
-            pausedCount: paused.size,
-            due: dueSources({
+          return yield* HttpServerResponse.json(
+            buildIngestionStatusPayload({
+              day,
+              enabled,
+              paused,
               days,
-              enabledSources: enabled,
-              pausedSources: paused,
               nowMs,
               lastPublishedAt,
               resumableSources,
+              operatorPasses,
             }),
-            nextRetryAt: nextRetryAt({ days, enabledSources: enabled, pausedSources: paused }),
-            complete: passComplete({ days, enabledSources: enabled, pausedSources: paused }),
-            days,
-            operatorPasses,
-          });
+          );
         }
 
         if (req.method === "GET" && url.pathname.startsWith("/handoff/")) {
