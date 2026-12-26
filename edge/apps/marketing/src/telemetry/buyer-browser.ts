@@ -130,7 +130,10 @@ function experimentForEvent(event: BuyerEvent): ExperimentId {
     event.event === "checkout_started" ||
     event.event === "saved_search_dialog_opened" ||
     event.event === "saved_search_created" ||
-    event.event === "saved_search_failed"
+    event.event === "saved_search_failed" ||
+    event.event === "quick_save_card_shown" ||
+    event.event === "quick_save_card_dismissed" ||
+    event.event === "quick_save_card_edit_clicked"
   ) {
     return "trial_proof_geo_v1";
   }

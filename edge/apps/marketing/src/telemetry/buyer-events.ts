@@ -294,6 +294,31 @@ export const BuyerEvent = Schema.Union([
     }),
   }),
   Schema.Struct({
+    event: Schema.Literal("quick_save_card_shown"),
+    properties: Schema.Struct({
+      source: Schema.Literals(["checkout_return", "first_save"]),
+      has_query: Schema.Boolean,
+      has_filters: Schema.Boolean,
+      discord_ready: Schema.Boolean,
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
+    event: Schema.Literal("quick_save_card_dismissed"),
+    properties: Schema.Struct({
+      source: Schema.Literals(["checkout_return", "first_save"]),
+      had_failure: Schema.Boolean,
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
+    event: Schema.Literal("quick_save_card_edit_clicked"),
+    properties: Schema.Struct({
+      source: Schema.Literals(["checkout_return", "first_save"]),
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
     event: Schema.Literal("web_vital"),
     properties: Schema.Struct({
       metric: VitalMetric,
