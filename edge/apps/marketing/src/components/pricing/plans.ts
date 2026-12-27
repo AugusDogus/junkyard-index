@@ -262,24 +262,36 @@ function pricingProofLine(eligibility: TrialEligibility): string {
   return `${PAID_PLAN_NAME} includes a ${FIRST_TIME_QUALIFIER}. Cancel anytime.`;
 }
 
-function modalSubline(interval: Interval, eligibility: TrialEligibility): string {
-  const sentence = priceSentence(interval);
-
-  if (eligibility === "confirmed") {
-    return `Start a ${SEVEN_DAY} free trial. $0 due today, then ${sentence}. Cancel anytime.`;
-  }
-
-  if (eligibility === "ineligible") {
-    return `${PAID_PLAN_NAME} is ${sentence}. Cancel anytime from Manage Subscription.`;
-  }
-
-  return `${PAID_PLAN_NAME} is ${sentence} (${FIRST_TIME_QUALIFIER}). Cancel anytime.`;
+function modalSubline(interval: Interval): string {
+  return interval === "annual"
+    ? `${price("full", "annual").amount} a month, billed $${plans.full.annual} a year.`
+    : `$${plans.full.monthly} a month, billed monthly.`;
 }
 
-function modalCtaLabel(eligibility: TrialEligibility, sessionCreated: boolean): string {
+function modalConsentRenewal(
+  interval: Interval,
+  options: { readonly offersTrial: boolean; readonly confirmedTrial: boolean },
+): string {
+  const renewal =
+    interval === "annual"
+      ? `and to renew at $${plans.full.annual} a year until I cancel in billing settings`
+      : `and to renew at $${plans.full.monthly} a month until I cancel in billing settings`;
+
+  if (options.confirmedTrial) {
+    return `${renewal}, with the first charge after the ${SEVEN_DAY} free trial.`;
+  }
+
+  if (options.offersTrial) {
+    return `${renewal}, with the first charge after the ${SEVEN_DAY} free trial for ${FIRST_TIME} subscribers.`;
+  }
+
+  return `${renewal}.`;
+}
+
+function modalCtaLabel(offersTrial: boolean, sessionCreated: boolean): string {
   if (sessionCreated) return "Retry Stripe checkout";
 
-  return eligibility === "confirmed" ? START_TRIAL_LABEL : "Continue to checkout";
+  return offersTrial ? START_TRIAL_LABEL : "Continue to checkout";
 }
 
 function subscribeLead(eligibility: TrialEligibility): string {
@@ -318,6 +330,7 @@ export const FullTrial = {
   signupHref,
   pricingProofLine,
   modalSubline,
+  modalConsentRenewal,
   modalCtaLabel,
   subscribeLead,
   subscribeCtaLabel,

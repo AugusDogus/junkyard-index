@@ -127,12 +127,12 @@ export function AuthFields({
         </p>
         <button
           type="button"
-          className="text-muted-foreground hover:text-foreground text-xs underline underline-offset-4"
+          className="text-muted-foreground hover:text-foreground shrink-0 text-xs whitespace-nowrap underline underline-offset-4"
           onClick={() => {
             onModeChange(signingUp ? "sign-in" : "sign-up");
           }}
         >
-          {signingUp ? "Already have an account? Sign in" : "Need an account? Sign up"}
+          {signingUp ? "Sign in instead" : "Sign up instead"}
         </button>
       </div>
 

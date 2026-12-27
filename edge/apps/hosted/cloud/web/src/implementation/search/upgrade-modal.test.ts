@@ -33,8 +33,8 @@ describe("UpgradeModal helpers", () => {
     ]);
   });
 
-  test("eligible first-time subscriber sees $0 due today and Start 7-day free trial", () => {
-    const copy = upgradeModalCopy({
+  test("eligible first-time subscriber sees $0 due today under Start 7-day free trial and clean price subline", () => {
+    const annual = upgradeModalCopy({
       tier: "full",
       interval: "annual",
       signedIn: true,
@@ -43,12 +43,29 @@ describe("UpgradeModal helpers", () => {
       sessionCreated: false,
     });
 
-    expect(copy.confirmedTrial).toBe(true);
-    expect(copy.ineligibleReturning).toBe(false);
-    expect(copy.subline).toContain("$0 due today");
-    expect(copy.subline).toContain("$60/yr");
-    expect(copy.ctaLabel).toBe("Start 7\u2011day free trial");
-    expect(copy.subline).not.toContain("\u2014");
+    expect(annual.offersTrial).toBe(true);
+    expect(annual.confirmedTrial).toBe(true);
+    expect(annual.ineligibleReturning).toBe(false);
+    expect(annual.subline).toBe("$5 a month, billed $60 a year.");
+    expect(annual.ctaLabel).toBe("Start 7\u2011day free trial");
+    expect(annual.ctaSubline).toBe("$0 due today. Cancel anytime.");
+    expect(annual.consentRenewal).toBe(
+      "and to renew at $60 a year until I cancel in billing settings, with the first charge after the 7\u2011day free trial.",
+    );
+
+    const monthly = upgradeModalCopy({
+      tier: "full",
+      interval: "monthly",
+      signedIn: true,
+      overview: "stripe-checkout",
+      trialEligible: true,
+      sessionCreated: false,
+    });
+
+    expect(monthly.subline).toBe("$7 a month, billed monthly.");
+    expect(monthly.consentRenewal).toBe(
+      "and to renew at $7 a month until I cancel in billing settings, with the first charge after the 7\u2011day free trial.",
+    );
   });
 
   test("returning Stripe or former Polar subscriber never sees $0 due today or a trial promise", () => {
@@ -61,34 +78,54 @@ describe("UpgradeModal helpers", () => {
       sessionCreated: false,
     });
 
+    expect(copy.offersTrial).toBe(false);
     expect(copy.confirmedTrial).toBe(false);
     expect(copy.ineligibleReturning).toBe(true);
-    expect(copy.subline).toContain("$7/mo");
-    expect(copy.subline).not.toContain("$0");
-    expect(copy.subline.toLowerCase()).not.toContain("trial");
+    expect(copy.subline).toBe("$7 a month, billed monthly.");
     expect(copy.ctaLabel).toBe("Continue to checkout");
+    expect(copy.ctaSubline).toBe("Cancel anytime.");
+    expect(copy.consentRenewal).toBe(
+      "and to renew at $7 a month until I cancel in billing settings.",
+    );
+    expect(copy.consentRenewal.toLowerCase()).not.toContain("trial");
   });
 
-  test("signed-out guest or unknown eligibility qualifies the trial and uses Continue to checkout", () => {
-    for (const scenario of [
-      { signedIn: false, overview: null, trialEligible: null },
-      { signedIn: true, overview: "stripe-checkout" as const, trialEligible: null },
-    ]) {
-      const copy = upgradeModalCopy({
-        tier: "full",
-        interval: "annual",
-        ...scenario,
-        sessionCreated: false,
-      });
+  test("signed-out guest matches /pricing trial button and qualifier; unknown signed-in stays on Continue to checkout", () => {
+    const guest = upgradeModalCopy({
+      tier: "full",
+      interval: "annual",
+      signedIn: false,
+      overview: null,
+      trialEligible: null,
+      sessionCreated: false,
+    });
 
-      expect(copy.confirmedTrial).toBe(false);
-      expect(copy.subline).toContain("7\u2011day free trial for first\u2011time subscribers");
-      expect(copy.subline).not.toContain("$0");
-      expect(copy.ctaLabel).toBe("Continue to checkout");
-    }
+    expect(guest.offersTrial).toBe(true);
+    expect(guest.confirmedTrial).toBe(false);
+    expect(guest.subline).toBe("$5 a month, billed $60 a year.");
+    expect(guest.ctaLabel).toBe("Start 7\u2011day free trial");
+    expect(guest.ctaSubline).toBe("For first\u2011time subscribers. Cancel anytime.");
+    expect(guest.ctaSubline).not.toContain("$0");
+    expect(guest.consentRenewal).toBe(
+      "and to renew at $60 a year until I cancel in billing settings, with the first charge after the 7\u2011day free trial for first\u2011time subscribers.",
+    );
+
+    const unknownSignedIn = upgradeModalCopy({
+      tier: "full",
+      interval: "annual",
+      signedIn: true,
+      overview: "stripe-checkout",
+      trialEligible: null,
+      sessionCreated: false,
+    });
+
+    expect(unknownSignedIn.offersTrial).toBe(false);
+    expect(unknownSignedIn.confirmedTrial).toBe(false);
+    expect(unknownSignedIn.ctaLabel).toBe("Continue to checkout");
+    expect(unknownSignedIn.ctaSubline).toBe("Cancel anytime.");
   });
 
-  test("Full plan copy applies even for legacy lite callers and post-signup retry label works", () => {
+  test("Full access copy applies even for legacy lite callers and post-signup retry label works", () => {
     const legacyCopy = upgradeModalCopy({
       tier: "lite",
       interval: "annual",
@@ -98,7 +135,7 @@ describe("UpgradeModal helpers", () => {
       sessionCreated: false,
     });
 
-    expect(legacyCopy.subline).toContain("$60/yr ($5/mo)");
+    expect(legacyCopy.subline).toBe("$5 a month, billed $60 a year.");
     expect(legacyCopy.ctaLabel).toBe("Start 7\u2011day free trial");
     expect(legacyCopy.features.some((item) => item.toLowerCase().includes("alerts"))).toBe(true);
 
