@@ -593,7 +593,10 @@ export function finalizeRunYards<TState extends JsonValue | undefined>(input: {
 
     for (const e of input.entries) {
       const code = e.vehicle.locationCode;
-      entriesByYard.set(code, [...(entriesByYard.get(code) ?? []), e]);
+      const list = entriesByYard.get(code);
+
+      if (list === undefined) entriesByYard.set(code, [e]);
+      else list.push(e);
     }
 
     const sliceIndex = new Map<string, readonly CensusVehicle[]>();

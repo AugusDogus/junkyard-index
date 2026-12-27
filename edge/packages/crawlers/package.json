@@ -46,13 +46,16 @@
     "./platforms/vinplus-api": "./src/platforms/vinplus-api.ts",
     "./platforms/vinplus-planner": "./src/platforms/vinplus-planner.ts",
     "./platforms/vinplus-protocol": "./src/platforms/vinplus-protocol.ts",
+    "./platforms/hollanderstores": "./src/platforms/hollanderstores.ts",
     "./sources/pickers": "./src/sources/pickers.ts",
     "./sources/bigd": "./src/sources/bigd.ts",
     "./sources/pipes": "./src/sources/pipes.ts",
     "./sources/joliet": "./src/sources/joliet.ts",
     "./sources/littleton": "./src/sources/littleton.ts",
     "./sources/uwrench": "./src/sources/uwrench.ts",
-    "./sources/vinplus": "./src/sources/vinplus.ts"
+    "./sources/vinplus": "./src/sources/vinplus.ts",
+    "./sources/hollanderstores": "./src/sources/hollanderstores.ts",
+    "./sources/beavers": "./src/sources/beavers.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",

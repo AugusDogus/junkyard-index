@@ -30,6 +30,12 @@ export interface TransportFetchRequest {
   readonly maxBodyBytes: number;
   readonly signal: AbortSignal;
   readonly allowCrossHostRedirect?: boolean | undefined;
+  readonly streamBody?: boolean | undefined;
+}
+
+export interface TransportRawBodyStream {
+  readonly readTextChunks: (onChunk: (chunk: string) => void) => Promise<number>;
+  readonly cancel: () => Promise<void>;
 }
 
 export interface TransportRawResponse {
@@ -40,6 +46,13 @@ export interface TransportRawResponse {
   readonly body: string;
   readonly bytes: number;
   readonly truncated?: boolean | undefined;
+  readonly bodyStream?: TransportRawBodyStream | undefined;
+}
+
+export class StreamTransportFailure extends Error {
+  constructor(readonly failure: TransportFailure) {
+    super(failure.detail);
+  }
 }
 
 export interface TransportAdapter {
@@ -195,6 +208,123 @@ async function readBodyCapped(response: Response, finalUrl: string, req: Transpo
   }
 }
 
+function createStreamedBodyReader(
+  response: Response,
+  finalUrl: string,
+  req: TransportFetchRequest,
+): TransportRawBodyStream {
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = response.body?.getReader() ?? null;
+  let consumed = false;
+
+  const cancel = async () => {
+    const active = reader;
+
+    if (active === null) return;
+    reader = null;
+
+    try {
+      await active.cancel();
+    } catch {
+      // Ignore cancel errors during cleanup.
+    } finally {
+      active.releaseLock();
+    }
+  };
+
+  return {
+    cancel,
+    readTextChunks: async (onChunk) => {
+      if (consumed) {
+        throw new AdapterError(netErr(finalUrl, "Response body stream was already consumed."));
+      }
+
+      consumed = true;
+      const active = reader;
+
+      if (active === null) return 0;
+
+      const decoder = new TextDecoder("utf-8", { fatal: true });
+      let total = 0;
+      let abortError: AdapterError | null = null;
+
+      const onAbort = () => {
+        abortError = new AdapterError(timeoutErr(finalUrl, `Body timed out.`));
+        void active.cancel().catch(() => undefined);
+      };
+
+      if (req.signal.aborted) onAbort();
+      else req.signal.addEventListener("abort", onAbort, { once: true });
+
+      try {
+        for (;;) {
+          if (abortError !== null) throw abortError;
+          let done = false;
+          let piece = "";
+
+          try {
+            const step = await active.read();
+
+            if (abortError !== null) throw abortError;
+
+            if (step.done) {
+              done = true;
+            } else {
+              total += step.value.byteLength;
+
+              if (total > req.maxBodyBytes) {
+                await active.cancel();
+                throw new AdapterError(
+                  TransportFailure.TruncatedBody({
+                    url: finalUrl,
+                    detail: `Body exceeded ${req.maxBodyBytes} B (${total} B).`,
+                  }),
+                );
+              }
+
+              piece = decoder.decode(step.value, { stream: true });
+            }
+          } catch (cause) {
+            if (cause instanceof AdapterError) throw cause;
+
+            if (abortError !== null) throw abortError;
+
+            if (req.signal.aborted) {
+              throw new AdapterError(timeoutErr(finalUrl, `Timed out after ${req.timeoutMs} ms.`));
+            }
+
+            throw new AdapterError(
+              netErr(finalUrl, cause instanceof Error ? cause.message : String(cause)),
+            );
+          }
+
+          if (done) break;
+
+          if (piece.length > 0) onChunk(piece);
+        }
+
+        if (abortError !== null) throw abortError;
+
+        let tail: string;
+
+        try {
+          tail = decoder.decode();
+        } catch (cause) {
+          throw new AdapterError(
+            netErr(finalUrl, cause instanceof Error ? cause.message : String(cause)),
+          );
+        }
+
+        if (tail.length > 0) onChunk(tail);
+
+        return total;
+      } finally {
+        req.signal.removeEventListener("abort", onAbort);
+        await cancel();
+      }
+    },
+  };
+}
+
 export function createHttpTransportAdapter(
   fetchImpl: FetchLike = globalThis.fetch,
 ): TransportAdapter {
@@ -256,14 +386,29 @@ export function createHttpTransportAdapter(
               : splitSetCookies(response.headers.get("set-cookie"));
 
           const finalUrl = response.url.length > 0 ? response.url : url;
+
+          const headersOut = Object.fromEntries(
+            [...response.headers.entries()].map(([k, v]) => [k.toLowerCase(), v]),
+          );
+
+          if (req.streamBody === true) {
+            return {
+              status: response.status,
+              finalUrl,
+              headers: headersOut,
+              setCookies,
+              body: "",
+              bytes: 0,
+              bodyStream: createStreamedBodyReader(response, finalUrl, req),
+            };
+          }
+
           const read = await readBodyCapped(response, finalUrl, req);
 
           return {
             status: response.status,
             finalUrl,
-            headers: Object.fromEntries(
-              [...response.headers.entries()].map(([k, v]) => [k.toLowerCase(), v]),
-            ),
+            headers: headersOut,
             setCookies,
             body: read.text,
             bytes: read.bytes,
@@ -388,6 +533,7 @@ export const EngineTransport = {
           const timeoutMs = Math.min(limits.requestTimeoutMs, remainingMs);
           const controller = new AbortController();
           const handle = setTimeout(() => controller.abort(), timeoutMs);
+          let keepTimerForStream = false;
 
           const res = yield* adapter
             .send({
@@ -398,7 +544,18 @@ export const EngineTransport = {
             })
             .pipe(
               Effect.timeoutOption(timeoutMs),
-              Effect.ensuring(Effect.sync(() => clearTimeout(handle))),
+              Effect.tap((opt) =>
+                Effect.sync(() => {
+                  if (Option.isSome(opt) && opt.value.bodyStream !== undefined) {
+                    keepTimerForStream = true;
+                  }
+                }),
+              ),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  if (!keepTimerForStream) clearTimeout(handle);
+                }),
+              ),
               Effect.mapError((f) =>
                 TransportFailure.$is("Timeout")(f) && (budgetCapped || rem() <= 0)
                   ? wallExceeded(req.url, "Chunk wall budget exceeded.")
@@ -406,13 +563,53 @@ export const EngineTransport = {
               ),
             );
 
-          return Option.isSome(res)
-            ? res.value
-            : yield* Effect.fail(
-                budgetCapped || rem() <= 0
-                  ? wallExceeded(req.url, "Chunk wall budget exceeded.")
-                  : timeoutErr(req.url, `Exceeded ${timeoutMs} ms deadline.`),
-              );
+          if (Option.isNone(res)) {
+            return yield* Effect.fail(
+              budgetCapped || rem() <= 0
+                ? wallExceeded(req.url, "Chunk wall budget exceeded.")
+                : timeoutErr(req.url, `Exceeded ${timeoutMs} ms deadline.`),
+            );
+          }
+
+          const rawValue = res.value;
+
+          if (rawValue.bodyStream === undefined) return rawValue;
+
+          const innerStream = rawValue.bodyStream;
+          let streamCleaned = false;
+
+          const finishTimer = () => {
+            if (streamCleaned) return;
+            streamCleaned = true;
+            clearTimeout(handle);
+          };
+
+          const wrappedStream: TransportRawBodyStream = {
+            cancel: async () => {
+              finishTimer();
+              await innerStream.cancel();
+            },
+            readTextChunks: async (onChunk) => {
+              try {
+                return await innerStream.readTextChunks(onChunk);
+              } catch (cause) {
+                if (cause instanceof AdapterError) {
+                  const mapped =
+                    TransportFailure.$is("Timeout")(cause.failure) && (budgetCapped || rem() <= 0)
+                      ? wallExceeded(req.url, "Chunk wall budget exceeded.")
+                      : cause.failure;
+
+                  throw new StreamTransportFailure(mapped);
+                }
+
+                throw cause;
+              } finally {
+                finishTimer();
+              }
+            },
+          };
+
+          return { ...rawValue, bodyStream: wrappedStream };
         });
 
       if (site.sessionBootstrap !== undefined && !session.bootstrapped) {
@@ -497,6 +694,7 @@ export const EngineTransport = {
             headers: Object.fromEntries(hdrs),
             body: page.body,
             allowCrossHostRedirect: page.allowCrossHostRedirect,
+            streamBody: page.streamBody,
           }),
         );
 
@@ -506,16 +704,36 @@ export const EngineTransport = {
         }
 
         const raw = res.success;
+        const rawStream = raw.bodyStream;
         captureCookies(session, raw.finalUrl, raw.headers, raw.setCookies);
         const failure = classifyResponse(raw, page, limits, now());
 
         if (failure !== null) {
+          if (rawStream !== undefined) {
+            yield* Effect.promise(() => rawStream.cancel());
+          }
+
           yield* retryOrFail(failure);
           continue;
         }
 
         const rawCf = getHeader(raw.headers, "cf-cache-status")?.trim() ?? "";
         const rawAge = getHeader(raw.headers, "age")?.trim() ?? "";
+
+        let streamedBytes = 0;
+
+        const stream =
+          rawStream === undefined
+            ? undefined
+            : {
+                forEachTextChunk: async (onChunk: (chunk: string) => void) => {
+                  streamedBytes = await rawStream.readTextChunks(onChunk);
+
+                  return streamedBytes;
+                },
+                bytesRead: () => streamedBytes,
+                cancel: () => rawStream.cancel(),
+              };
 
         return {
           finalUrl: raw.finalUrl,
@@ -529,6 +747,7 @@ export const EngineTransport = {
           contentType: getHeader(raw.headers, "content-type"),
           bytes: raw.bytes,
           body: raw.body,
+          stream,
         };
       }
     });
