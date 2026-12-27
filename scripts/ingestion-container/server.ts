@@ -20,6 +20,7 @@ import { AutorecyclerOrgGeoStoreContext } from "../../src/server/ingestion/autor
 import { IngestionSnapshotStore } from "../../src/server/ingestion/ingestion-snapshot-store";
 import {
   KernelUsageStoreContext,
+  METERED_KERNEL_SOURCES,
   type KernelUsageEntry,
 } from "../../src/server/ingestion/kernel-usage-store";
 import {
@@ -246,34 +247,78 @@ function unpackSnapshotGzipSeed(path: string, wire: string): unknown {
   return state;
 }
 
-function parseSourceContextEnvelope(raw: unknown): {
+type ParsedKernelUsageState =
+  | { readonly status: "ready"; readonly entries: readonly KernelUsageEntry[] }
+  | { readonly status: "unreadable"; readonly reason: string };
+
+function parseSourceContextEnvelope(
+  source: IngestionSource,
+  raw: unknown,
+): {
   readonly data?: DurableSourceCrawlContext;
-  readonly kernelUsage: readonly KernelUsageEntry[];
+  readonly kernelUsageState: ParsedKernelUsageState;
 } {
-  if (raw === undefined || raw === null) return { kernelUsage: [] };
+  const isMetered = METERED_KERNEL_SOURCES.has(source);
+  const missingState: ParsedKernelUsageState = isMetered
+    ? {
+        status: "unreadable",
+        reason: `Kernel usage ledger was omitted from sourceContext for metered source ${source}`,
+      }
+    : { status: "ready", entries: [] };
+
+  if (raw === undefined || raw === null) {
+    return { kernelUsageState: missingState };
+  }
   if (typeof raw !== "object") {
     return {
       data: unpackSourceContextData(raw),
-      kernelUsage: [],
+      kernelUsageState: missingState,
     };
   }
   const record = raw as Record<string, unknown>;
   if ("kind" in record && typeof record.kind === "string") {
     return {
       data: unpackSourceContextData(record),
-      kernelUsage: [],
+      kernelUsageState: missingState,
     };
   }
-  const kernelUsage: KernelUsageEntry[] = [];
-  if (Array.isArray(record.kernelUsage)) {
-    for (const item of record.kernelUsage) {
+
+  let kernelUsageState: ParsedKernelUsageState;
+  if (
+    typeof record.kernelUsageError === "string" &&
+    record.kernelUsageError.trim().length > 0
+  ) {
+    kernelUsageState = {
+      status: "unreadable",
+      reason: record.kernelUsageError.trim(),
+    };
+  } else if (record.kernelUsage === undefined) {
+    kernelUsageState = missingState;
+  } else if (!Array.isArray(record.kernelUsage)) {
+    kernelUsageState = {
+      status: "unreadable",
+      reason: "Invalid kernelUsage payload in sourceContext (expected array)",
+    };
+  } else {
+    const entries: KernelUsageEntry[] = [];
+    let invalidReason: string | null = null;
+    for (const [index, item] of record.kernelUsage.entries()) {
       const parsed = KernelUsageEntrySchema.safeParse(item);
-      if (parsed.success) kernelUsage.push(parsed.data);
+      if (!parsed.success) {
+        invalidReason = `Invalid Kernel usage entry at index ${index} in sourceContext`;
+        break;
+      }
+      entries.push(parsed.data);
     }
+    kernelUsageState =
+      invalidReason !== null
+        ? { status: "unreadable", reason: invalidReason }
+        : { status: "ready", entries };
   }
+
   return {
     data: unpackSourceContextData(record.data),
-    kernelUsage,
+    kernelUsageState,
   };
 }
 
@@ -474,11 +519,12 @@ export async function handleChunkRequest(
             serializeDurableSourceCursor(payload.cursor as DurableSourceCursor),
           );
 
-  const envelope = parseSourceContextEnvelope(payload.sourceContext);
+  const envelope = parseSourceContextEnvelope(source, payload.sourceContext);
   const sourceContext = envelope.data;
-  const kernelUsageStore = KernelUsageStoreContext.inMemory(
-    envelope.kernelUsage,
-  );
+  const kernelUsageStore =
+    envelope.kernelUsageState.status === "ready"
+      ? KernelUsageStoreContext.inMemory(envelope.kernelUsageState.entries)
+      : KernelUsageStoreContext.unreadable(envelope.kernelUsageState.reason);
   const autorecyclerOrgGeoStore =
     source === "autorecycler"
       ? AutorecyclerOrgGeoStoreContext.inMemory(

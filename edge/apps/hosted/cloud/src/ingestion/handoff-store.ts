@@ -838,44 +838,78 @@ export function kernelUsageKey(source: IngestionSource, month: string): string {
   return `kernel-usage/v1/${source}/${month}.json`;
 }
 
+export type KernelUsageLedgerReadResult =
+  | { readonly status: "found"; readonly entries: readonly KernelUsageEvent[] }
+  | { readonly status: "missing" }
+  | { readonly status: "corrupt"; readonly reason: string }
+  | { readonly status: "read_error"; readonly message: string };
+
+type ParsedKernelUsageLedger =
+  | { readonly ok: true; readonly entries: readonly KernelUsageEvent[] }
+  | { readonly ok: false; readonly reason: string };
+
 function parseKernelUsageLedger(
   text: string,
   source: IngestionSource,
   month: string,
-): readonly KernelUsageEvent[] {
-  if (!text) return EMPTY_KERNEL_USAGE;
+): ParsedKernelUsageLedger {
+  if (!text.trim()) {
+    return { ok: false, reason: "Empty Kernel usage ledger payload" };
+  }
 
   let parsed: unknown;
 
   try {
     parsed = JSON.parse(text);
   } catch {
-    return EMPTY_KERNEL_USAGE;
+    return { ok: false, reason: "Invalid JSON in Kernel usage ledger payload" };
   }
 
   const decoded = decodeKernelUsageLedger(parsed);
 
-  if (Option.isNone(decoded) || decoded.value.source !== source || decoded.value.month !== month) {
-    return EMPTY_KERNEL_USAGE;
+  if (Option.isNone(decoded)) {
+    return { ok: false, reason: "Invalid schema in Kernel usage ledger payload" };
   }
 
-  return decoded.value.entries;
+  if (decoded.value.source !== source || decoded.value.month !== month) {
+    return {
+      ok: false,
+      reason: `Kernel usage ledger source/month mismatch (expected ${source}/${month}, got ${decoded.value.source}/${decoded.value.month})`,
+    };
+  }
+
+  return { ok: true, entries: decoded.value.entries };
 }
 
 export function readKernelUsageEntries(
   bucket: HandoffBucket,
   source: IngestionSource,
   month: string,
-) {
+): Effect.Effect<KernelUsageLedgerReadResult> {
   return Effect.gen(function* () {
     const object = yield* bucket.get(kernelUsageKey(source, month));
 
-    if (!object) return EMPTY_KERNEL_USAGE;
+    if (!object) return { status: "missing" } as const;
 
     const text = yield* object.text();
+    const parsed = parseKernelUsageLedger(text, source, month);
 
-    return parseKernelUsageLedger(text, source, month);
-  }).pipe(Effect.provide(RuntimeContext.phantom));
+    if (!parsed.ok) {
+      return { status: "corrupt", reason: parsed.reason } as const;
+    }
+
+    return { status: "found", entries: parsed.entries } as const;
+  }).pipe(
+    Effect.provide(RuntimeContext.phantom),
+    Effect.catchCause((cause): Effect.Effect<KernelUsageLedgerReadResult> =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.interrupt
+        : Effect.succeed({
+            status: "read_error",
+            message: Cause.pretty(cause).slice(0, 500),
+          }),
+    ),
+  );
 }
 
 export function mergeKernelUsageEntries(
@@ -892,9 +926,21 @@ export function mergeKernelUsageEntries(
     for (let attempt = 1; attempt <= MAX_CONDITIONAL_PUT_ATTEMPTS; attempt += 1) {
       const existingObj = yield* bucket.get(key);
 
-      const existing = existingObj
-        ? parseKernelUsageLedger(yield* existingObj.text(), source, month)
-        : EMPTY_KERNEL_USAGE;
+      let existing: readonly KernelUsageEvent[] = EMPTY_KERNEL_USAGE;
+
+      if (existingObj !== null) {
+        const parsed = parseKernelUsageLedger(yield* existingObj.text(), source, month);
+
+        if (!parsed.ok) {
+          return yield* Effect.fail(
+            new Error(
+              `Refusing to overwrite unreadable Kernel usage ledger ${key}: ${parsed.reason}.`,
+            ),
+          );
+        }
+
+        existing = parsed.entries;
+      }
 
       const byId = new Map<string, KernelUsageEvent>(existing.map((entry) => [entry.id, entry]));
 
@@ -1037,11 +1083,23 @@ const decodeWeberbrothersDetailCacheDocument = Schema.decodeUnknownOption(
   WeberbrothersDetailCacheDocumentSchema,
 );
 
+export type WeberbrothersDetailCacheReadResult =
+  | { readonly status: "found"; readonly entries: WeberbrothersDetailCacheMap }
+  | { readonly status: "missing" }
+  | { readonly status: "corrupt"; readonly reason: string }
+  | { readonly status: "read_error"; readonly message: string };
+
+type ParsedWeberbrothersDetailCache =
+  | { readonly ok: true; readonly entries: Record<string, WeberbrothersDetailCacheEntry> }
+  | { readonly ok: false; readonly reason: string };
+
 function parseWeberbrothersDetailCacheBytes(
   raw: Uint8Array,
   nowMs: number,
-): Record<string, WeberbrothersDetailCacheEntry> {
-  if (raw.byteLength === 0) return {};
+): ParsedWeberbrothersDetailCache {
+  if (raw.byteLength === 0) {
+    return { ok: false, reason: "Empty Weber Brothers detail cache payload" };
+  }
 
   let parsed: unknown;
 
@@ -1052,12 +1110,14 @@ function parseWeberbrothersDetailCacheBytes(
 
     parsed = JSON.parse(json);
   } catch {
-    return {};
+    return { ok: false, reason: "Failed to gunzip or parse JSON in Weber Brothers detail cache" };
   }
 
   const decoded = decodeWeberbrothersDetailCacheDocument(parsed);
 
-  if (Option.isNone(decoded)) return {};
+  if (Option.isNone(decoded)) {
+    return { ok: false, reason: "Invalid schema in Weber Brothers detail cache payload" };
+  }
 
   const entries: Array<[string, WeberbrothersDetailCacheEntry]> = [];
 
@@ -1067,7 +1127,7 @@ function parseWeberbrothersDetailCacheBytes(
     }
   }
 
-  return Object.fromEntries(entries);
+  return { ok: true, entries: Object.fromEntries(entries) };
 }
 
 function readObjectBytes(object: HandoffBucketObject) {
@@ -1085,16 +1145,31 @@ function readObjectBytes(object: HandoffBucketObject) {
 export function readWeberbrothersDetailCache(
   bucket: HandoffBucket,
   nowMs = Date.now(),
-): Effect.Effect<WeberbrothersDetailCacheMap, unknown> {
+): Effect.Effect<WeberbrothersDetailCacheReadResult> {
   return Effect.gen(function* () {
     const object = yield* bucket.get(WEBERBROTHERS_DETAIL_CACHE_KEY);
 
-    if (!object) return EMPTY_WEBERBROTHERS_CACHE;
+    if (!object) return { status: "missing" } as const;
 
     const bytes = yield* readObjectBytes(object);
+    const parsed = parseWeberbrothersDetailCacheBytes(bytes, nowMs);
 
-    return parseWeberbrothersDetailCacheBytes(bytes, nowMs);
-  }).pipe(Effect.provide(RuntimeContext.phantom));
+    if (!parsed.ok) {
+      return { status: "corrupt", reason: parsed.reason } as const;
+    }
+
+    return { status: "found", entries: parsed.entries } as const;
+  }).pipe(
+    Effect.provide(RuntimeContext.phantom),
+    Effect.catchCause((cause): Effect.Effect<WeberbrothersDetailCacheReadResult> =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.interrupt
+        : Effect.succeed({
+            status: "read_error",
+            message: Cause.pretty(cause).slice(0, 500),
+          }),
+    ),
+  );
 }
 
 export function mergeWeberbrothersDetailCache(
@@ -1116,9 +1191,24 @@ export function mergeWeberbrothersDetailCache(
     for (let attempt = 1; attempt <= MAX_CONDITIONAL_PUT_ATTEMPTS; attempt += 1) {
       const existingObj = yield* bucket.get(WEBERBROTHERS_DETAIL_CACHE_KEY);
 
-      const merged = existingObj
-        ? parseWeberbrothersDetailCacheBytes(yield* readObjectBytes(existingObj), nowMs)
-        : {};
+      let merged: Record<string, WeberbrothersDetailCacheEntry> = {};
+
+      if (existingObj !== null) {
+        const parsed = parseWeberbrothersDetailCacheBytes(
+          yield* readObjectBytes(existingObj),
+          nowMs,
+        );
+
+        if (!parsed.ok) {
+          return yield* Effect.fail(
+            new Error(
+              `Refusing to overwrite corrupt Weber Brothers detail cache ${WEBERBROTHERS_DETAIL_CACHE_KEY}: ${parsed.reason}.`,
+            ),
+          );
+        }
+
+        merged = parsed.entries;
+      }
 
       for (const [postId, entry] of validUpdates) {
         merged[postId] = entry;

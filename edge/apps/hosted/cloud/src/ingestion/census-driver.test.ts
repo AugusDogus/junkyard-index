@@ -5085,3 +5085,515 @@ test("chunk work-allowance deferral saves normal 15s CHECKPOINT_RESUME_ERROR whi
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
+
+test("Kernel ledger load retries transient errors and fails closed without running chunks or overwriting ledger on persistent error or corruption", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const today = new Date().toISOString().slice(0, 10);
+      const arrivalIso = new Date(Date.now() - 86_400_000).toISOString();
+      const six03Yard = makeYard("six03", "six03", "603 Auto Salvage");
+
+      yield* seedSourceCensusBaseline({
+        source: "six03",
+        runId: "previous-six03",
+        publishedAt: Date.now() - 86_400_000,
+        accepted: 500,
+        sha256: "a".repeat(64),
+        yards: [{ code: "six03", accepted: 500 }],
+      });
+
+      const savedCheckpoint: ProgressCheckpoint = {
+        version: 1,
+        source: "six03",
+        day: today,
+        cursor: { source: "six03", phase: "details", step: 2 },
+        pagesProcessed: 4,
+        raw: 0,
+        processed: 0,
+        rejected: 0,
+        reportedDuplicates: 0,
+        yards: [],
+        vehicles: [],
+        observed: [],
+      };
+
+      const checkpoints = new Map<string, ProgressCheckpoint>([
+        [`${today}:six03`, savedCheckpoint],
+      ]);
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
+        save: (cp) =>
+          Effect.sync(() => {
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            checkpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      // Case 1: Persistent read_error -> retries with backoff, holds source, preserves checkpoint,
+      // calls runner 0 times (no Kernel browser allocated), calls merge 0 times (never overwrites).
+      let loadCalls = 0;
+      let mergeCalls = 0;
+      let chunkCalls = 0;
+      const sleeps: number[] = [];
+
+      const persistentReadErrOutcome = yield* runSourceDailyIngestion({
+        source: "six03",
+        day: today,
+        runId: "six03-ledger-read-error",
+        progressStore,
+        partIoBackoffMs: [10, 20],
+        sleep: (ms) =>
+          Effect.sync(() => {
+            sleeps.push(ms);
+          }),
+        kernelUsageStore: {
+          load: () => {
+            loadCalls += 1;
+
+            return Effect.succeed({
+              status: "read_error" as const,
+              message: "R2 GET 503 Service Unavailable",
+            });
+          },
+          merge: () =>
+            Effect.sync(() => {
+              mergeCalls += 1;
+            }),
+        },
+        runner: {
+          runChunk: () => {
+            chunkCalls += 1;
+
+            return Effect.die("runner must never be called when Kernel ledger is unreadable");
+          },
+        },
+      });
+
+      expect(loadCalls).toBe(3);
+      expect(sleeps).toEqual([10, 20]);
+      expect(chunkCalls).toBe(0);
+      expect(mergeCalls).toBe(0);
+      expect(persistentReadErrOutcome).toMatchObject({
+        status: "held",
+        error: expect.stringContaining("storage unavailable 1/6"),
+      });
+      expect(checkpoints.has(`${today}:six03`)).toBe(true);
+
+      // Advance past the 60s storage-unavailable cooldown before Case 2.
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 120000,
+            last_completed_at = last_completed_at - 120000
+        WHERE source = 'six03' AND day = ${today}::date`;
+
+      // Case 2: Corrupt ledger -> holds immediately without running chunks or overwriting ledger.
+      let corruptMergeCalls = 0;
+      let corruptChunkCalls = 0;
+
+      const corruptOutcome = yield* runSourceDailyIngestion({
+        source: "six03",
+        day: today,
+        runId: "six03-ledger-corrupt",
+        progressStore,
+        partIoBackoffMs: [10, 20],
+        sleep: () => Effect.void,
+        kernelUsageStore: {
+          load: () =>
+            Effect.succeed({
+              status: "corrupt" as const,
+              reason: "Invalid JSON in Kernel usage ledger payload",
+            }),
+          merge: () =>
+            Effect.sync(() => {
+              corruptMergeCalls += 1;
+            }),
+        },
+        runner: {
+          runChunk: () => {
+            corruptChunkCalls += 1;
+
+            return Effect.die("runner must never be called when Kernel ledger is corrupt");
+          },
+        },
+      });
+
+      expect(corruptChunkCalls).toBe(0);
+      expect(corruptMergeCalls).toBe(0);
+      expect(corruptOutcome.status).toBe("held");
+      expect(checkpoints.has(`${today}:six03`)).toBe(true);
+
+      // Advance past the 60s storage-unavailable cooldown before next pass.
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 120000,
+            last_completed_at = last_completed_at - 120000
+        WHERE source = 'six03' AND day = ${today}::date`;
+
+      // Case 3: Transient read_error then found -> retries and delivers loaded ledger entries (not []).
+      let transientAttempts = 0;
+      const seenSourceContexts: unknown[] = [];
+
+      const recoveredEntries = [
+        {
+          id: "carryover-six03",
+          source: "six03" as const,
+          mode: "headless" as const,
+          startedAt: Date.now() - 3_600_000,
+          endedAt: Date.now() - 3_500_000,
+        },
+      ];
+
+      const six03Vehicles = Array.from({ length: 500 }, (_, i) => ({
+        ...makeVehicle("six03", "six03", i + 1, arrivalIso),
+        vin: `6SIX0300000${String(i + 1).padStart(6, "0")}`,
+      }));
+
+      const transientOutcome = yield* runSourceDailyIngestion({
+        source: "six03",
+        day: today,
+        runId: "six03-ledger-transient-recovery",
+        progressStore,
+        partIoBackoffMs: [5, 10],
+        sleep: () => Effect.void,
+        kernelUsageStore: {
+          load: () => {
+            transientAttempts += 1;
+
+            if (transientAttempts < 3) {
+              return Effect.succeed({
+                status: "read_error" as const,
+                message: "transient R2 503",
+              });
+            }
+
+            return Effect.succeed({
+              status: "found" as const,
+              entries: recoveredEntries,
+            });
+          },
+          merge: () => Effect.void,
+        },
+        runner: {
+          runChunk: (req) => {
+            seenSourceContexts.push(req.sourceContext);
+
+            return Effect.succeed({
+              source: "six03",
+              status: "complete",
+              terminal: true,
+              cursor: { source: "six03", version: 1, phase: "complete" },
+              pagesProcessed: 1,
+              raw: six03Vehicles.length,
+              processed: six03Vehicles.length,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: six03Vehicles,
+              yards: [six03Yard],
+              observedVins: six03Vehicles.map((v) => ({
+                vin: v.vin,
+                locationCode: v.locationCode,
+              })),
+              errors: [],
+            });
+          },
+        },
+      });
+
+      expect(transientAttempts).toBe(3);
+      expect(transientOutcome.status).toBe("published");
+      expect(seenSourceContexts).toEqual([{ kernelUsage: recoveredEntries }]);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("pullapart, hollanderstores, and weberbrothers retry transient context load failures and hold without cold-refetching on persistent failure", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const today = new Date().toISOString().slice(0, 10);
+      const arrivalIso = new Date(Date.now() - 86_400_000).toISOString();
+
+      const sourceConfigs = [
+        {
+          source: "pullapart" as const,
+          yard: makeYard("pullapart", "1", "Pull-A-Part Atlanta"),
+          count: 100,
+          vinPrefix: "1PAPA000000",
+          packedContext: "gzip:pullapart-test-context",
+        },
+        {
+          source: "hollanderstores" as const,
+          yard: makeYard("hollanderstores", "yard1", "Hollander Yard"),
+          count: 100,
+          vinPrefix: "2HOLL000000",
+          packedContext: "gzip:hollander-test-context",
+        },
+        {
+          source: "weberbrothers" as const,
+          yard: makeYard("weberbrothers", "weber", "Weber Brothers"),
+          count: 100,
+          vinPrefix: "3WEBR000000",
+          packedContext: null,
+        },
+      ];
+
+      for (const cfg of sourceConfigs) {
+        yield* seedSourceCensusBaseline({
+          source: cfg.source,
+          runId: `previous-${cfg.source}`,
+          publishedAt: Date.now() - 86_400_000,
+          accepted: cfg.count,
+          sha256: "c".repeat(64),
+          yards: [{ code: cfg.yard.code, accepted: cfg.count }],
+        });
+
+        const savedCheckpoint: ProgressCheckpoint = {
+          version: 1,
+          source: cfg.source,
+          day: today,
+          cursor: { source: cfg.source, step: 1 },
+          pagesProcessed: 3,
+          raw: 0,
+          processed: 0,
+          rejected: 0,
+          reportedDuplicates: 0,
+          yards: [],
+          vehicles: [],
+          observed: [],
+        };
+
+        const checkpoints = new Map<string, ProgressCheckpoint>([
+          [`${today}:${cfg.source}`, savedCheckpoint],
+        ]);
+
+        const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+          load: (d, s) => readMapCheckpoint(checkpoints, d, s),
+          save: (cp) =>
+            Effect.sync(() => {
+              checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+              return true;
+            }),
+          clear: (d, s) =>
+            Effect.sync(() => {
+              checkpoints.delete(`${d}:${s}`);
+            }),
+        };
+
+        // 1) Persistent context load failure -> bounded retries, HELD (storage unavailable),
+        // checkpoint preserved, 0 chunk calls (no cold refetch), failedAttempts stays 0.
+        let persistentAttempts = 0;
+        let persistentChunkCalls = 0;
+        const persistentSleeps: number[] = [];
+
+        const heldOutcome = yield* runSourceDailyIngestion({
+          source: cfg.source,
+          day: today,
+          runId: `${cfg.source}-persistent-context-fail`,
+          progressStore,
+          partIoBackoffMs: [15, 30],
+          sleep: (ms) =>
+            Effect.sync(() => {
+              persistentSleeps.push(ms);
+            }),
+          ...(cfg.source === "weberbrothers"
+            ? {
+                weberbrothersDetailCacheStore: {
+                  load: () => {
+                    persistentAttempts += 1;
+
+                    return Effect.succeed({
+                      status: "read_error" as const,
+                      message: "R2 GET 503 on weberbrothers detail cache",
+                    });
+                  },
+                  merge: () => Effect.void,
+                },
+              }
+            : {
+                loadSourceContext: () =>
+                  Effect.suspend(() => {
+                    persistentAttempts += 1;
+
+                    return Effect.fail(new Error(`Postgres timeout loading ${cfg.source} context`));
+                  }),
+              }),
+          runner: {
+            runChunk: () => {
+              persistentChunkCalls += 1;
+
+              return Effect.die(`must not cold-refetch ${cfg.source} on context load failure`);
+            },
+          },
+        });
+
+        expect(persistentAttempts).toBe(3);
+        expect(persistentSleeps).toEqual([15, 30]);
+        expect(persistentChunkCalls).toBe(0);
+        expect(heldOutcome).toMatchObject({
+          status: "held",
+          error: expect.stringContaining("storage unavailable 1/6"),
+        });
+        expect(checkpoints.has(`${today}:${cfg.source}`)).toBe(true);
+
+        const dayRowAfterHold = (yield* listSourceDays(today)).find((d) => d.source === cfg.source);
+        expect(dayRowAfterHold?.validationRejected).toBe(false);
+        expect(dayRowAfterHold?.failedAttempts).toBe(0);
+
+        // Advance past the 60s storage-unavailable cooldown before the recovery pass.
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET last_started_at = last_started_at - 120000,
+              last_completed_at = last_completed_at - 120000
+          WHERE source = ${cfg.source} AND day = ${today}::date`;
+
+        // 2) Transient failure (fails twice then succeeds) -> retries and passes loaded context.
+        let transientAttempts = 0;
+        const transientSleeps: number[] = [];
+        const seenContexts: unknown[] = [];
+
+        const weberEntries = {
+          "1001": {
+            expiresAt: Date.now() + 86_400_000,
+            record: { id: "1001" },
+          },
+        };
+
+        const recoveredOutcome = yield* runSourceDailyIngestion({
+          source: cfg.source,
+          day: today,
+          runId: `${cfg.source}-transient-context-recover`,
+          progressStore,
+          partIoBackoffMs: [10, 25],
+          sleep: (ms) =>
+            Effect.sync(() => {
+              transientSleeps.push(ms);
+            }),
+          ...(cfg.source === "weberbrothers"
+            ? {
+                weberbrothersDetailCacheStore: {
+                  load: () => {
+                    transientAttempts += 1;
+
+                    if (transientAttempts < 3) {
+                      return Effect.succeed({
+                        status: "read_error" as const,
+                        message: "transient R2 error",
+                      });
+                    }
+
+                    return Effect.succeed({
+                      status: "found" as const,
+                      entries: weberEntries,
+                    });
+                  },
+                  merge: () => Effect.void,
+                },
+              }
+            : {
+                loadSourceContext: () =>
+                  Effect.suspend(() => {
+                    transientAttempts += 1;
+
+                    if (transientAttempts < 3) {
+                      return Effect.fail(new Error(`transient Postgres failure for ${cfg.source}`));
+                    }
+
+                    return Effect.succeed(cfg.packedContext);
+                  }),
+              }),
+          runner: {
+            runChunk: (req) => {
+              seenContexts.push(req.sourceContext);
+
+              return Effect.succeed({
+                source: cfg.source,
+                status: "paused",
+                terminal: false,
+                cursor: { source: cfg.source, step: 2 },
+                pagesProcessed: 1,
+                raw: 1,
+                processed: 1,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: [
+                  {
+                    ...makeVehicle(cfg.source, cfg.yard.code, 1, arrivalIso),
+                    vin: `${cfg.vinPrefix}000001`,
+                  },
+                ],
+                yards: [cfg.yard],
+                observedVins: [{ vin: `${cfg.vinPrefix}000001`, locationCode: cfg.yard.code }],
+                errors: [],
+                retryAfterMs: 60_000,
+              });
+            },
+          },
+        });
+
+        expect(transientAttempts).toBe(3);
+        expect(transientSleeps).toEqual([10, 25]);
+        expect(recoveredOutcome.status).toBe("held");
+
+        if (recoveredOutcome.status === "held") {
+          expect(recoveredOutcome.error).not.toContain("storage unavailable");
+        }
+
+        expect(seenContexts).toHaveLength(1);
+
+        if (cfg.source === "weberbrothers") {
+          expect(seenContexts[0]).toEqual({ data: expect.stringMatching(/^gzip:/u) });
+        } else {
+          expect(seenContexts[0]).toEqual({ data: cfg.packedContext });
+        }
+
+        // 3) For weberbrothers, also verify corrupt R2 detail cache holds without cold-refetching.
+        if (cfg.source === "weberbrothers") {
+          yield* sql`UPDATE inventory.ingestion_source_day
+            SET last_started_at = last_started_at - 120000,
+                last_completed_at = last_completed_at - 120000
+            WHERE source = 'weberbrothers' AND day = ${today}::date`;
+
+          let corruptChunkCalls = 0;
+
+          const corruptWeberOutcome = yield* runSourceDailyIngestion({
+            source: "weberbrothers",
+            day: today,
+            runId: "weberbrothers-corrupt-cache-hold",
+            progressStore,
+            partIoBackoffMs: [5, 10],
+            sleep: () => Effect.void,
+            weberbrothersDetailCacheStore: {
+              load: () =>
+                Effect.succeed({
+                  status: "corrupt" as const,
+                  reason: "Failed to gunzip or parse JSON in Weber Brothers detail cache",
+                }),
+              merge: () => Effect.void,
+            },
+            runner: {
+              runChunk: () => {
+                corruptChunkCalls += 1;
+
+                return Effect.die("must not cold-refetch weberbrothers on corrupt detail cache");
+              },
+            },
+          });
+
+          expect(corruptChunkCalls).toBe(0);
+          expect(corruptWeberOutcome).toMatchObject({
+            status: "held",
+            error: expect.stringContaining("storage unavailable"),
+          });
+          expect(checkpoints.has(`${today}:weberbrothers`)).toBe(true);
+        }
+      }
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);

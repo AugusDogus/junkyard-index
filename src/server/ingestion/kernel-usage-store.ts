@@ -1,6 +1,19 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { Data } from "effect";
 
 export type KernelUsageBrowserMode = "headless" | "headful";
+
+export const METERED_KERNEL_SOURCE_IDS = [
+  "upullrparts",
+  "six03",
+  "citymotors",
+  "allied",
+  "urgiis",
+] as const;
+
+export const METERED_KERNEL_SOURCES: ReadonlySet<string> = new Set(
+  METERED_KERNEL_SOURCE_IDS,
+);
 
 export interface KernelUsageEntry {
   readonly id: string;
@@ -19,6 +32,20 @@ export interface KernelUsageStore {
   recordEnd(id: string, endedAt: number): Promise<void>;
 }
 
+/** The Kernel spend ledger could not be read or validated, so Kernel browser
+ * allocation failed closed without assuming $0 spent or overwriting state. */
+export class KernelLedgerUnreadable extends Data.TaggedError(
+  "KernelLedgerUnreadable",
+)<{
+  readonly source: string;
+  readonly reason: string;
+  readonly cause?: unknown;
+}> {
+  override get message() {
+    return `Kernel usage ledger (kernel_browser_usage) for ${this.source} is unreadable (${this.reason}), so no Kernel browser was opened and the stored ledger was not modified. Prior inventory is preserved; retry once the ledger store is readable.`;
+  }
+}
+
 const activeUsageStore = new AsyncLocalStorage<KernelUsageStore>();
 
 export const KernelUsageStoreContext = {
@@ -27,6 +54,24 @@ export const KernelUsageStoreContext = {
   },
   withStore<A>(store: KernelUsageStore, run: () => Promise<A>): Promise<A> {
     return activeUsageStore.run(store, run);
+  },
+  unreadable(
+    reason: string,
+  ): KernelUsageStore & { recordedEntries(): KernelUsageEntry[] } {
+    return {
+      async listSince(source) {
+        throw new KernelLedgerUnreadable({ source, reason });
+      },
+      async recordStart(entry) {
+        throw new KernelLedgerUnreadable({ source: entry.source, reason });
+      },
+      async recordEnd() {
+        throw new KernelLedgerUnreadable({ source: "kernel", reason });
+      },
+      recordedEntries() {
+        return [];
+      },
+    };
   },
   inMemory(
     initialEntries: readonly KernelUsageEntry[] = [],

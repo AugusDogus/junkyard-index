@@ -482,4 +482,62 @@ describe("City Motors Kernel caps", () => {
       .from(kernelBrowserUsage);
     expect(rows).toEqual([{ endedAt: at("2026-12-18T16:00:25Z").getTime() }]);
   });
+
+  test("fails closed on unreadable Kernel ledger: refuses Kernel browser allocation and never overwrites ledger state", async () => {
+    const { sessions, calls } = fakeSessions();
+    let recordStartCalls = 0;
+    let recordEndCalls = 0;
+    const unreadableStore = {
+      async listSince(): Promise<never> {
+        throw new Error("R2 GET 503 reading kernel_browser_usage");
+      },
+      async recordStart() {
+        recordStartCalls += 1;
+      },
+      async recordEnd() {
+        recordEndCalls += 1;
+      },
+    };
+
+    const metered = KernelUsage.metered(sessions, {
+      database: unreadableStore,
+      source: "six03",
+      now: () => at("2026-12-27T01:00:00Z"),
+    });
+
+    const refused = await metered.create().then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(refused).toBeInstanceOf(Error);
+    expect((refused as { _tag?: string })._tag).toBe("KernelLedgerUnreadable");
+    expect(calls).toEqual([]);
+    expect(recordStartCalls).toBe(0);
+    expect(recordEndCalls).toBe(0);
+
+    // DocumentTransport.acquireSession defers cleanly without opening a Kernel browser.
+    const deferred = await Effect.runPromise(
+      Effect.either(Effect.scoped(DocumentTransport.acquireSession(metered))),
+    );
+    expect(deferred._tag).toBe("Left");
+    const err = deferred._tag === "Left" ? deferred.left : null;
+    expect(err).toBeInstanceOf(ProviderCapacityDeferred);
+    expect(calls).toEqual([]);
+    expect(recordStartCalls).toBe(0);
+
+    // Null backing with no scoped store also fails closed (never counts as $0).
+    const unconfiguredMetered = KernelUsage.metered(sessions, {
+      database: null,
+      source: "six03",
+      now: () => at("2026-12-27T01:00:00Z"),
+    });
+    const unconfiguredRefused = await unconfiguredMetered.create().then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect((unconfiguredRefused as { _tag?: string })._tag).toBe(
+      "KernelLedgerUnreadable",
+    );
+    expect(calls).toEqual([]);
+  });
 });

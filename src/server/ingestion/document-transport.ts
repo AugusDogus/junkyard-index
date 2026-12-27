@@ -32,6 +32,7 @@ import {
 } from "./kernel-sessions";
 import {
   KernelBudgetSpent,
+  KernelLedgerUnreadable,
   KernelUsage,
   type KernelUsageBacking,
   type MeteredKernelSource,
@@ -777,7 +778,8 @@ const PROVIDERS: Readonly<
   },
   kernel: {
     capacityDeferral: (cause) =>
-      cause instanceof KernelBudgetSpent
+      cause instanceof KernelBudgetSpent ||
+      cause instanceof KernelLedgerUnreadable
         ? new ProviderCapacityDeferred({
             provider: "The Kernel spend guard",
             detail: cause.message,

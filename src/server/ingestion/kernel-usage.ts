@@ -11,12 +11,14 @@ import {
   type KernelSource,
 } from "./kernel-sessions";
 import {
+  KernelLedgerUnreadable,
   KernelUsageStoreContext,
   type KernelUsageEntry,
   type KernelUsageStore,
 } from "./kernel-usage-store";
 import { PROVIDER_CHUNK_WALL_LIMIT } from "./provider-chunk-clock";
 
+export { KernelLedgerUnreadable };
 export type { KernelUsageEntry, KernelUsageStore };
 
 export type KernelUsageBacking = LibSQLDatabase | KernelUsageStore | null;
@@ -74,7 +76,9 @@ function resolveStore(backing: KernelUsageBacking): KernelUsageStore {
   if (scoped) return scoped;
   if (isKernelUsageStore(backing)) return backing;
   if (backing !== null) return fromLibSql(backing);
-  return KernelUsageStoreContext.inMemory();
+  return KernelUsageStoreContext.unreadable(
+    "no Kernel usage ledger store is configured",
+  );
 }
 
 /** Kernel's price per browser-second (November 2026): $0.06 an hour
@@ -253,7 +257,17 @@ async function spentSinceUsd(
   now: Date,
 ): Promise<number> {
   const store = resolveStore(database);
-  const rows = await store.listSince(source, from.getTime());
+  let rows: readonly KernelUsageEntry[];
+  try {
+    rows = await store.listSince(source, from.getTime());
+  } catch (cause) {
+    if (cause instanceof KernelLedgerUnreadable) throw cause;
+    throw new KernelLedgerUnreadable({
+      source,
+      reason: cause instanceof Error ? cause.message : String(cause),
+      cause,
+    });
+  }
   return rows.reduce((total, row) => {
     const end =
       row.endedAt ?? Math.min(now.getTime(), row.startedAt + MAX_BROWSER_MS);
