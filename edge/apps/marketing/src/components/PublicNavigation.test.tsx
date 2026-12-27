@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { accountInitials } from "./header-account.ts";
-import { PublicHeader } from "./PublicNavigation.tsx";
+import { PublicFooter, PublicHeader } from "./PublicNavigation.tsx";
 
 function junkyardLinks(pathname: string, activeSection?: string) {
   const props = activeSection === undefined ? { pathname } : { pathname, activeSection };
@@ -62,4 +62,12 @@ test("centers the header account avatar wrapper without baseline inline-flex des
     expect(button).toContain(" flex ");
     expect(button).not.toContain("inline-flex");
   }
+});
+
+test("footer links to Guides without leftover comparison wording", () => {
+  const html = renderToStaticMarkup(<PublicFooter />);
+
+  expect(html).toContain('href="/guides"');
+  expect(html).toContain(">Guides</a>");
+  expect(html.toLowerCase()).not.toContain("comparison");
 });
