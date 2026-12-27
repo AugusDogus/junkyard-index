@@ -14,6 +14,20 @@ module.exports = {
       from: { path: "^apps/(marketing/|hosted/(web/|cloud/web/))" },
       to: { path: "^apps/hosted/(server/|cloud/(?!web/))" },
     },
+    {
+      name: "crawler-sources-public-api-only",
+      severity: "error",
+      from: { path: "^packages/crawlers/src/sources/", pathNot: "\\.test\\.ts$" },
+      to: { pathNot: "^packages/crawlers/src/(engine/public\\.ts|platforms/)" },
+    },
+    {
+      name: "crawler-platforms-no-transport",
+      severity: "error",
+      from: { path: "^packages/crawlers/src/platforms/", pathNot: "\\.test\\.ts$" },
+      to: {
+        path: "^(node:)?(crypto|zlib|http|https|net|child_process)$|playwright-core|undici|@hyperbrowser|^packages/crawlers/src/engine/(?!public\\.ts$)",
+      },
+    },
   ],
   options: {
     builtInModules: { add: ["bun", "cloudflare:workers"] },

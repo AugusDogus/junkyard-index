@@ -33,7 +33,15 @@
     "./pratt-archive": "./src/pratt/archive.ts",
     "./pratt-yard": "./src/pratt/yard.ts",
     "./northwest-ordinary": "./src/northwest/ordinary.ts",
-    "./northwest-yard": "./src/northwest/yard.ts"
+    "./northwest-yard": "./src/northwest/yard.ts",
+    "./engine/public": "./src/engine/public.ts",
+    "./engine/limits": "./src/engine/limits.ts",
+    "./engine/progress": "./src/engine/progress.ts",
+    "./engine/second-read": "./src/engine/second-read.ts",
+    "./engine/transport": "./src/engine/transport.ts",
+    "./engine/runner": "./src/engine/runner.ts",
+    "./engine/replay": "./src/engine/replay.ts",
+    "./engine/registry": "./src/engine/registry.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
