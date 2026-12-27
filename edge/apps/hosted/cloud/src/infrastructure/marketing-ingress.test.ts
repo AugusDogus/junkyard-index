@@ -4,6 +4,8 @@ import { ConfigProvider, Effect, Schema } from "effect";
 import { ingressBindings } from "../../alchemy.ingress.ts";
 import {
   buyerCacheControl,
+  clearLegacyExperimentCookie,
+  hasLegacyExperimentCookie,
   isBuyerRead,
   isRestorableGuestPage,
   readStage,
@@ -129,4 +131,16 @@ test("only successful public build assets can be reused across buyer visits", ()
   for (const path of ["/search", "/api/dashboard/viewer", "/assets/search.js"]) {
     expect(buyerCacheControl("production", path, 200)).toBe("private, no-store");
   }
+});
+
+test("expires legacy jyi_exp cookie only when present in the request", () => {
+  expect(hasLegacyExperimentCookie(undefined)).toBe(false);
+  expect(hasLegacyExperimentCookie("session=abc")).toBe(false);
+  expect(hasLegacyExperimentCookie("other_jyi_exp=abc")).toBe(false);
+  expect(hasLegacyExperimentCookie("jyi_exp=deadbeef")).toBe(true);
+  expect(hasLegacyExperimentCookie("session=abc; jyi_exp=deadbeef")).toBe(true);
+  expect(clearLegacyExperimentCookie(true)).toBe(
+    "jyi_exp=; Path=/; Max-Age=0; SameSite=Lax; Secure",
+  );
+  expect(clearLegacyExperimentCookie(false)).toBe("jyi_exp=; Path=/; Max-Age=0; SameSite=Lax");
 });

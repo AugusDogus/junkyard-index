@@ -1,5 +1,4 @@
 import { brandFontUrls } from "@junkyard-index/marketing/font-preloads";
-import { Experiments, type ExperimentAssignments } from "@junkyard-index/marketing/experiments";
 import {
   PartsAffiliate,
   type PartsAffiliateConfig,
@@ -22,12 +21,11 @@ import {
 import { createIsomorphicFn } from "@tanstack/react-start";
 import { getRequestHeader } from "@tanstack/react-start/server";
 import type { ReactNode } from "react";
-import { ExperimentsProvider } from "../experiments.tsx";
+import { PartsAffiliateProvider } from "../experiments.tsx";
 import "../../styles.css";
 
 interface RootLoaderData {
   readonly initialAccount: InitialAccountSlot;
-  readonly initialExperiments: ExperimentAssignments;
   readonly initialAffiliate: PartsAffiliateConfig;
 }
 
@@ -39,12 +37,6 @@ const resolveInitialAccount = createIsomorphicFn()
     return hinted ? { state: "account", account: hinted } : { state: "guest" };
   });
 
-const resolveInitialExperiments = createIsomorphicFn()
-  .server((): ExperimentAssignments =>
-    Experiments.decodeHeader(getRequestHeader("x-jyi-experiments")),
-  )
-  .client((): ExperimentAssignments => Experiments.readDocumentAssignments());
-
 const resolveInitialAffiliate = createIsomorphicFn()
   .server((): PartsAffiliateConfig =>
     PartsAffiliate.decodeHeader(getRequestHeader("x-jyi-affiliate")),
@@ -54,10 +46,9 @@ const resolveInitialAffiliate = createIsomorphicFn()
 function Document({ children }: { readonly children: ReactNode }) {
   const router = useRouter();
   const location = useRouterState({ select: (state) => state.location });
-  const { initialAccount, initialExperiments, initialAffiliate } = Route.useLoaderData();
+  const { initialAccount, initialAffiliate } = Route.useLoaderData();
   const query = new URLSearchParams(location.searchStr).toString();
   const returnPath = location.pathname + (query ? "?" + query : "");
-  const experimentsJson = JSON.stringify(initialExperiments).replaceAll("<", "\\u003c");
   const affiliateJson = JSON.stringify(initialAffiliate).replaceAll("<", "\\u003c");
 
   const isStandaloneShell =
@@ -70,11 +61,6 @@ function Document({ children }: { readonly children: ReactNode }) {
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <HeadContent />
         <script
-          id="jyi-experiments"
-          type="application/json"
-          dangerouslySetInnerHTML={{ __html: experimentsJson }}
-        />
-        <script
           id="jyi-affiliate"
           type="application/json"
           dangerouslySetInnerHTML={{ __html: affiliateJson }}
@@ -82,7 +68,7 @@ function Document({ children }: { readonly children: ReactNode }) {
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
       <body className="flex min-h-dvh flex-col">
-        <ExperimentsProvider value={initialExperiments} affiliate={initialAffiliate}>
+        <PartsAffiliateProvider affiliate={initialAffiliate}>
           {!isStandaloneShell && (
             <PublicHeader
               pathname={location.pathname}
@@ -100,7 +86,7 @@ function Document({ children }: { readonly children: ReactNode }) {
             {children}
           </div>
           {!isStandaloneShell && <PublicFooter />}
-        </ExperimentsProvider>
+        </PartsAffiliateProvider>
         <Scripts />
       </body>
     </html>
@@ -110,7 +96,6 @@ function Document({ children }: { readonly children: ReactNode }) {
 export const Route = createRootRoute({
   loader: (): RootLoaderData => ({
     initialAccount: resolveInitialAccount(),
-    initialExperiments: resolveInitialExperiments(),
     initialAffiliate: resolveInitialAffiliate(),
   }),
   head: () => ({

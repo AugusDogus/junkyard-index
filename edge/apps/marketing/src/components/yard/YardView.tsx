@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { YardPage } from "@junkyard-index/inventory/yard-page";
-import { Experiments } from "../../telemetry/experiments.ts";
+import { FullTrial } from "../pricing/plans.ts";
 import { FreshnessBadge } from "../FreshnessBadge.tsx";
 import { VehicleRow } from "./VehicleRow.tsx";
 import { yardPhoneHref } from "./phone.ts";
@@ -49,6 +49,47 @@ function formatBountyUsd(cents: number): string {
   return Number.isInteger(dollars)
     ? `$${dollars.toLocaleString("en-US")}`
     : `$${dollars.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function pullerSignupHref(input: {
+  readonly yard?: string | undefined;
+  readonly city?: string | undefined;
+  readonly state?: string | undefined;
+}): string {
+  const params = new URLSearchParams({ action: "become-puller" });
+  const yard = input.yard?.trim() ?? "";
+  const city = input.city?.trim() ?? "";
+  const state = input.state?.trim() ?? "";
+
+  if (yard) params.set("yard", yard);
+
+  if (city) params.set("city", city);
+
+  if (state) params.set("state", state);
+
+  return "/bounties?" + params.toString();
+}
+
+function BellIcon({
+  className = "text-muted-foreground size-3.5 shrink-0",
+}: {
+  className?: string;
+}) {
+  return (
+    <svg
+      aria-hidden="true"
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+      <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+    </svg>
+  );
 }
 
 function MapPinIcon() {
@@ -251,7 +292,7 @@ function LocalBountiesStrip({
   );
 }
 
-function Contact({ model: p, pullerCtaEligible }: { model: Page; pullerCtaEligible: boolean }) {
+function Contact({ model: p }: { model: Page }) {
   const y = p.yard;
   const phone = yardPhoneHref(y.phone);
 
@@ -308,15 +349,6 @@ function Contact({ model: p, pullerCtaEligible }: { model: Page; pullerCtaEligib
           </a>
         </p>
       )}
-      {pullerCtaEligible && (
-        <span
-          data-exp-yard-puller="yard_puller_cta_v1"
-          data-exp-yard-name={y.headline}
-          data-exp-yard-city={y.city}
-          data-exp-yard-state={y.state}
-          data-exp-has-chain={p.context.chain ? "true" : "false"}
-        />
-      )}
     </div>
   );
 }
@@ -361,27 +393,18 @@ function MakePill({
 function YardView({
   model: p,
   localBounties,
-  bountiesVerified,
 }: {
   model: Page;
   localBounties: readonly LocalYardBounty[];
-  bountiesVerified: boolean;
 }) {
   const y = p.yard;
   const v = p.page;
 
-  const pullerSignupHref = Experiments.pullerSignupHref({
+  const bountyPullerHref = pullerSignupHref({
     yard: y.headline,
     city: y.city,
     state: y.state,
   });
-
-  const pullerCtaEligible =
-    y.service === "Self-service" &&
-    !y.dormant &&
-    v.page === 1 &&
-    bountiesVerified &&
-    localBounties.length === 0;
 
   const heading = p.name ? p.name + " at " + y.headline : y.headline;
 
@@ -407,6 +430,15 @@ function YardView({
   const visibleMakes = activeOutsideTop ? [...topMakes, activeOutsideTop] : topMakes;
   const visibleMakeKeys = new Set(visibleMakes.map((m) => m.key));
   const overflowMakes = p.makes.filter((m) => !visibleMakeKeys.has(m.key));
+
+  const searchHref = p.name ? "/search?q=" + encodeURIComponent(p.name) : "/search";
+  const alertHref = FullTrial.signupHref(false, searchHref);
+  // Keep one alert message per screen: short/empty yards show only the footer alert card.
+  const showHeaderAlert = !dormant && v.page === 1 && v.total > 5;
+
+  const vehiclePhrase = p.name
+    ? FullTrial.indefiniteArticle(p.name) + " " + p.name
+    : "a matching car";
 
   return (
     <>
@@ -448,10 +480,25 @@ function YardView({
           <h1 className="text-display-s leading-[1.06] font-semibold tracking-tight text-balance">
             {heading}
           </h1>
-          <div className="mt-3 flex flex-wrap items-center gap-2">
+          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5">
             <span className="border-border/60 bg-secondary text-secondary-foreground inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium">
               {serviceLabels.get(y.service ?? "") ?? y.service ?? "Yard type unknown"}
             </span>
+            {showHeaderAlert && (
+              <a
+                href={alertHref}
+                className="text-foreground decoration-border hover:decoration-foreground inline-flex items-center gap-1.5 text-xs font-medium underline underline-offset-4 transition-colors sm:text-sm"
+                data-alert-cta="yard_header"
+                data-cro-action="start_trial"
+                data-cro-surface="yard_header"
+                data-pricing-source="yard_header"
+                data-pricing-location="inline_alert"
+                data-pricing-tier="full"
+              >
+                <BellIcon />
+                <span>{p.name ? `Get ${p.name} alerts` : "Get arrival alerts"}</span>
+              </a>
+            )}
           </div>
           <p className="text-lead text-muted-foreground mt-4 max-w-[48ch] leading-relaxed text-pretty">
             {dormant || (
@@ -481,14 +528,11 @@ function YardView({
               </a>
             </p>
           )}
-          {!dormant && (
-            <span data-exp-yard-header="inline_alert_cta_v1" data-exp-subject={p.name ?? ""} />
-          )}
         </div>
-        <Contact model={p} pullerCtaEligible={pullerCtaEligible} />
+        <Contact model={p} />
       </header>
       {v.page === 1 && !dormant && (
-        <LocalBountiesStrip bounties={localBounties} pullerSignupHref={pullerSignupHref} />
+        <LocalBountiesStrip bounties={localBounties} pullerSignupHref={bountyPullerHref} />
       )}
       <section aria-labelledby="vehicles-title" className="mt-10 sm:mt-12">
         <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2.5">
@@ -647,39 +691,32 @@ function YardView({
       {v.page === 1 && (
         <aside
           className="border-border bg-card mt-12 grid gap-x-8 gap-y-6 rounded-xl border p-6 sm:p-8 lg:grid-cols-12 lg:items-center"
-          data-exp-cta="inline_alert_cta_v1"
-          data-exp-surface="yard_page"
-          data-exp-variant="control"
-          data-exp-subject={p.name ?? ""}
-          data-exp-place={y.headline}
-          data-exp-city={y.city}
-          data-exp-search-href={p.name ? "/search?q=" + encodeURIComponent(p.name) : "/search"}
+          data-alert-cta="yard_page"
         >
-          <h2 className="text-section leading-tight font-semibold lg:col-span-5">
-            Waiting on a specific car?
+          <h2 className="text-section leading-tight font-semibold text-balance lg:col-span-5">
+            Notify me when {vehiclePhrase} arrives at {y.headline}
           </h2>
           <div className="lg:col-span-7">
             <p className="text-muted-foreground max-w-[60ch] text-sm leading-relaxed text-pretty sm:text-base">
-              Save a search and get an email or Discord alert when{" "}
-              {p.name
-                ? "a " + p.name + " you're after shows up here or at any other yard we track"
-                : "a matching vehicle shows up at " + y.headline + " or any other yard we track"}
-              . New vehicles usually appear here within a day or two of the yard listing them.
+              Get email or Discord alerts when new {p.name ? p.name + " " : ""}arrivals hit{" "}
+              {y.headline}
+              {y.city ? " or nearby " + y.city + " yards" : " or any other yard we track"}.{" "}
+              {FullTrial.alertNote}
             </p>
             <div className="mt-5 flex flex-col gap-2.5 sm:flex-row sm:justify-end">
-              <a
-                href={p.name ? "/search?q=" + encodeURIComponent(p.name) : "/search"}
-                className={btnOutline + " h-10 px-4"}
-              >
+              <a href={searchHref} className={btnOutline + " h-10 px-4"}>
                 {p.name ? "Search every " + p.name : "Search every yard"}
               </a>
               <a
-                href="/pricing"
+                href={alertHref}
                 className={btnPrimary + " h-10 px-4"}
-                data-cro-action="see_plans"
+                data-cro-action="start_trial"
                 data-cro-surface="yard_page"
+                data-pricing-source="yard_page"
+                data-pricing-location="inline_alert"
+                data-pricing-tier="full"
               >
-                See alert plans
+                {FullTrial.alertPrimaryCtaLabel}
               </a>
             </div>
           </div>
@@ -729,20 +766,6 @@ function YardView({
   );
 }
 
-export interface YardViewOptions {
-  readonly bountiesVerified?: boolean;
-}
-
-export function renderYardView(
-  model: Page,
-  localBounties: readonly LocalYardBounty[] = [],
-  options?: YardViewOptions,
-) {
-  return renderToStaticMarkup(
-    <YardView
-      model={model}
-      localBounties={localBounties}
-      bountiesVerified={options?.bountiesVerified ?? true}
-    />,
-  );
+export function renderYardView(model: Page, localBounties: readonly LocalYardBounty[] = []) {
+  return renderToStaticMarkup(<YardView model={model} localBounties={localBounties} />);
 }

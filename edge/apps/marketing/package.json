@@ -5,7 +5,6 @@
   "exports": {
     "./font-preloads": "./src/fonts/preloads.ts",
     "./buyer-events": "./src/telemetry/buyer-events.ts",
-    "./experiments": "./src/telemetry/experiments.ts",
     "./parts-affiliate": "./src/telemetry/parts-affiliate.ts",
     "./record-buyer-event": "./src/telemetry/record-buyer-event.ts",
     "./buyer-browser": "./src/telemetry/buyer-browser.ts",

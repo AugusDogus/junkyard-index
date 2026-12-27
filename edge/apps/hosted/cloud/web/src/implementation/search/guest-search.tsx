@@ -511,7 +511,6 @@ export function GuestSearch({
   const saveHref = "/search?" + saveParams.toString();
   const accountSave = viewer && viewer !== "guest" ? saveHref : null;
 
-  const signup = "/auth/sign-up?returnTo=" + encodeURIComponent(liveSearchHref);
   const yardTypes = search.yardTypes ?? ["self_service"];
 
   const activeFilterCount =
@@ -1136,7 +1135,13 @@ export function GuestSearch({
           zipCode={place?.mode === "zip" ? place.zipCode : null}
           activeFilterCount={activeFilterCount}
           makeHint={search.facets?.makes?.length === 1 ? (search.facets.makes[0] ?? null) : null}
-          signup={signup}
+          suppressThinAlert={Boolean(
+            showQuickSaveCard ||
+            subscriptionNotice ||
+            postSaveNotice ||
+            firstSavePrompt ||
+            lockedFilters,
+          )}
           save={accountSave ?? "/auth/sign-up?returnTo=" + callback}
           onSave={
             viewer === "guest"

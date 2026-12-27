@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from "react";
 import { AuthPage } from "../../contracts/auth-page.ts";
 import {
   BillingOverview as Overview,
+  FullTrial,
   annualSavingsPercent,
   plans,
   price,
@@ -25,14 +26,6 @@ const decode = Schema.decodeUnknownResult(Overview);
 interface SubscribeBillingState {
   readonly overview: typeof Overview.Type;
   readonly trialEligible: boolean | null;
-}
-
-function parseTrialEligibleHeader(raw: string | null | undefined): boolean | null {
-  if (raw === "true") return true;
-
-  if (raw === "false") return false;
-
-  return null;
 }
 
 async function refresh(): Promise<SubscribeBillingState | "guest"> {
@@ -49,7 +42,9 @@ async function refresh(): Promise<SubscribeBillingState | "guest"> {
 
     return {
       overview: Result.isSuccess(result) ? result.success : "unavailable",
-      trialEligible: parseTrialEligibleHeader(response.headers.get("x-jyi-trial-eligible")),
+      trialEligible: FullTrial.parseTrialEligibleHeader(
+        response.headers.get("x-jyi-trial-eligible"),
+      ),
     };
   } catch {
     return { overview: "unavailable", trialEligible: null };
@@ -62,7 +57,7 @@ const billing = createIsomorphicFn()
 
     return {
       overview: Result.isSuccess(result) ? result.success : "unavailable",
-      trialEligible: parseTrialEligibleHeader(getRequestHeader("x-jyi-trial-eligible")),
+      trialEligible: FullTrial.parseTrialEligibleHeader(getRequestHeader("x-jyi-trial-eligible")),
     };
   })
   .client(refresh);
@@ -264,29 +259,28 @@ function Subscribe() {
   }
 
   const savings = annualSavingsPercent(tier);
-  const fullTrial = tier === "full" && stripe && trialEligible === true;
+
+  const eligibility = FullTrial.resolveEligibility({
+    signedIn: true,
+    overview,
+    trialEligible,
+  });
+
+  const fullTrial = tier === "full" && eligibility === "confirmed";
 
   const displayedFeatures =
     tier === "full" && !fullTrial
-      ? plan.features.filter((feature) => !feature.toLowerCase().includes("free trial"))
-      : plan.features;
+      ? FullTrial.featuresFor("full", "ineligible")
+      : FullTrial.featuresFor(tier, eligibility);
 
-  const ctaLabel = fullTrial
-    ? "Start 7-day free trial"
-    : stripe
-      ? "Continue to Full checkout"
-      : "Continue to Polar checkout";
+  const ctaLabel = FullTrial.subscribeCtaLabel(eligibility, stripe);
 
   return (
     <main className="mx-auto max-w-xl px-4 py-8 sm:px-6 sm:py-10 lg:px-8">
       <h1 className="mb-1.5 text-2xl font-semibold tracking-tight text-balance sm:text-3xl">
         Subscribe to Full
       </h1>
-      <p className="text-ink-2 mb-5 text-sm">
-        {fullTrial
-          ? "$0 due today for 7 days. Confirm renewal terms below to continue to Stripe."
-          : "Confirm your plan and renewal terms to continue to secure checkout."}
-      </p>
+      <p className="text-ink-2 mb-5 text-sm">{FullTrial.subscribeLead(eligibility)}</p>
       {legacyLite && (
         <aside
           role="status"

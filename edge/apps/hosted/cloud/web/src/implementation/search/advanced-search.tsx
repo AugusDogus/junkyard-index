@@ -1,4 +1,4 @@
-import { Experiments } from "@junkyard-index/marketing/experiments";
+import { FullTrial } from "@junkyard-index/marketing/pricing-plans";
 import type { SearchUrl } from "@junkyard-index/search/url";
 import { PaidAdvanced } from "./paid-advanced.tsx";
 import { useEffect, useRef } from "react";
@@ -56,7 +56,7 @@ export function AdvancedSearch({
               Compare plans
             </a>
             <a
-              href={Experiments.trialSignupHref(signedIn)}
+              href={FullTrial.signupHref(signedIn)}
               className="guest-btn-primary"
               data-pricing-source="search_filters"
               data-pricing-location="locked_filter"

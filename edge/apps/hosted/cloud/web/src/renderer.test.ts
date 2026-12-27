@@ -452,17 +452,12 @@ test("admin routes SSR preloaded dashboard on byte 1 with zero loading flashes",
   }
 });
 
-test("zero-result /search SSR renders contextual inline alert CTA on byte 1 for treatment variant", async () => {
+test("zero-result /search SSR renders contextual inline alert CTA directly without experiment headers", async () => {
   const location = {
     mode: "zip",
     zipCode: "78701",
     lat: 30.2672,
     lng: -97.7431,
-  };
-
-  const experiments = {
-    inline_alert_cta_v1: "contextual_trial",
-    trial_proof_geo_v1: "control",
   };
 
   const apiFetch: DocumentContext["apiFetch"] = async (url) => {
@@ -481,24 +476,7 @@ test("zero-result /search SSR renders contextual inline alert CTA on byte 1 for 
     return new Response(null, { status: 404 });
   };
 
-  const treatmentRes = await server.fetch(
-    new Request("https://example.test/search?q=Honda%20Civic", {
-      headers: {
-        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
-        "x-jyi-location": encodeURIComponent(JSON.stringify(location)),
-        "x-jyi-experiments": encodeURIComponent(JSON.stringify(experiments)),
-      },
-    }),
-    { context: { apiFetch } },
-  );
-
-  const treatmentHtml = await treatmentRes.text();
-  expect(treatmentRes.status).toBe(200);
-  expect(treatmentHtml).toContain("Notify me when a Honda Civic arrives near 78701");
-  expect(treatmentHtml).toContain("Get arrival alerts");
-  expect(treatmentHtml).toContain('id="jyi-experiments"');
-
-  const controlRes = await server.fetch(
+  const res = await server.fetch(
     new Request("https://example.test/search?q=Honda%20Civic", {
       headers: {
         "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
@@ -508,11 +486,14 @@ test("zero-result /search SSR renders contextual inline alert CTA on byte 1 for 
     { context: { apiFetch } },
   );
 
-  const controlHtml = await controlRes.text();
-  expect(controlRes.status).toBe(200);
-  expect(controlHtml).toContain("No vehicles found");
-  expect(controlHtml).not.toContain("Notify me when a Honda Civic arrives near 78701");
-  expect(controlHtml).not.toContain("Need the part shipped today?");
+  const html = await res.text();
+  expect(res.status).toBe(200);
+  expect(html).toContain("Notify me when a Honda Civic arrives near 78701");
+  expect(html).toContain("Get arrival alerts");
+  expect(html).toContain("7-day free trial for first-time subscribers.");
+  expect(html).not.toContain("$0 today");
+  expect(html).not.toContain('id="jyi-experiments"');
+  expect(html).not.toContain("Need the part shipped today?");
 
   const affiliateRes = await server.fetch(
     new Request("https://example.test/search?q=2012%20Honda%20Civic", {

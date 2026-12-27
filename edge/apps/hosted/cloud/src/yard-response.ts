@@ -180,13 +180,11 @@ export const readYardPage = Effect.fnUntraced(function* (
   if (mode === "proof" && proof === null) return HttpServerResponse.empty({ status: 503 });
 
   let localBounties: readonly LocalYardBounty[] = [];
-  let bountiesVerified = false;
 
   if (mode !== "proof" && !effectiveContext.yard.dormant) {
     const candidates = yield* readOpenBountyCandidatesOption;
 
     if (Option.isSome(candidates)) {
-      bountiesVerified = true;
       localBounties = matchOpenBountiesForYard(
         { lat: effectiveContext.yard.lat, lng: effectiveContext.yard.lng },
         rows,
@@ -195,7 +193,7 @@ export const readYardPage = Effect.fnUntraced(function* (
     }
   }
 
-  const html = yield* Effect.try(() => renderYardView(model, localBounties, { bountiesVerified }));
+  const html = yield* Effect.try(() => renderYardView(model, localBounties));
 
   const document = {
     title: model.title,

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { Schema } from "effect";
 import {
   annualSavingsPercent,
+  FullTrial,
   maxAnnualSavingsPercent,
   planAction,
   plans,
@@ -113,20 +114,67 @@ test("signed-in accounts get direct checkout links when free and billing portal 
 });
 
 test("a verified free account reviews its selected plan without signing up again", () => {
-  for (const billing of ["none", "stripe-checkout"] as const) {
-    const viewer = Schema.decodeUnknownSync(Viewer)({ kind: "account", billing });
+  const noneViewer = Schema.decodeUnknownSync(Viewer)({ kind: "account", billing: "none" });
 
-    for (const interval of ["monthly", "annual"] as const) {
-      for (const tier of ["lite", "full"] as const)
-        expect(planAction(viewer, tier, interval)).toEqual({
-          kind: "link",
-          href: "/subscribe?tier=" + tier + "&interval=" + interval,
-          label: tier === "full" ? "Start 7-day free trial" : "Get " + plans[tier].name,
-        });
+  for (const interval of ["monthly", "annual"] as const) {
+    for (const tier of ["lite", "full"] as const) {
+      expect(planAction(noneViewer, tier, interval)).toEqual({
+        kind: "link",
+        href: "/subscribe?tier=" + tier + "&interval=" + interval,
+        label: tier === "full" ? "Start 7-day free trial" : "Get " + plans[tier].name,
+      });
     }
-
-    expect(planAction(viewer, "free", "annual").kind).toBe("disabled");
   }
+
+  expect(planAction(noneViewer, "free", "annual").kind).toBe("disabled");
+
+  const eligibleStripe = Schema.decodeUnknownSync(Viewer)({
+    kind: "account",
+    billing: "stripe-checkout",
+    trialEligible: true,
+  });
+
+  expect(planAction(eligibleStripe, "full", "annual")).toEqual({
+    kind: "link",
+    href: "/subscribe?tier=full&interval=annual",
+    label: "Start 7-day free trial",
+  });
+
+  const returningStripe = Schema.decodeUnknownSync(Viewer)({
+    kind: "account",
+    billing: "stripe-checkout",
+    trialEligible: false,
+  });
+
+  expect(planAction(returningStripe, "full", "annual")).toEqual({
+    kind: "link",
+    href: "/subscribe?tier=full&interval=annual",
+    label: "Continue to Full checkout",
+  });
+
+  const unconfirmedStripe = Schema.decodeUnknownSync(Viewer)({
+    kind: "account",
+    billing: "stripe-checkout",
+  });
+
+  expect(planAction(unconfirmedStripe, "full", "annual")).toEqual({
+    kind: "link",
+    href: "/subscribe?tier=full&interval=annual",
+    label: "Continue to Full checkout",
+  });
+});
+
+test("FullTrial never promises $0 today unless trial eligibility is confirmed", () => {
+  expect(FullTrial.pricingProofLine("confirmed")).toContain("$0 due today");
+  expect(FullTrial.pricingProofLine("unconfirmed")).not.toContain("$0");
+  expect(FullTrial.pricingProofLine("unconfirmed")).toContain(
+    "7-day free trial for first-time subscribers",
+  );
+  expect(FullTrial.pricingProofLine("ineligible")).not.toContain("$0");
+  expect(FullTrial.pricingProofLine("ineligible")).not.toContain("free trial");
+  expect(FullTrial.featuresFor("full", "ineligible").some((f) => f.includes("free trial"))).toBe(
+    false,
+  );
 });
 
 test("paid and recoverable subscriptions go to billing, and paused sales cannot start", () => {

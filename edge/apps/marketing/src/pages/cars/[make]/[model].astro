@@ -15,6 +15,7 @@ import InventoryLayout from "../../../layouts/InventoryLayout.astro";
 import DirectoryFreshness from "../../../components/DirectoryFreshness.astro";
 import ModelYardRows from "../../../components/ModelYardRows.astro";
 import { buttonVariants } from "../../../components/ui/button-variants.ts";
+import { FullTrial } from "../../../components/pricing/plans.ts";
 import { VehicleRow } from "../../../components/yard/VehicleRow.tsx";
 
 export async function getStaticPaths() {
@@ -200,32 +201,30 @@ const inlineLink =
   <div class="mt-12 sm:mt-16">
     <aside
       class="border-border bg-card grid gap-x-8 gap-y-6 rounded-xl border p-6 sm:p-8 lg:grid-cols-12 lg:items-center"
-      data-exp-cta="inline_alert_cta_v1"
-      data-exp-surface="model_page"
-      data-exp-variant="control"
-      data-exp-subject={name}
-      data-exp-search-href={searchHref}
+      data-alert-cta="model_page"
     >
-      <h2 class="text-section leading-tight font-semibold lg:col-span-5">
-        Waiting on a specific car?
+      <h2 class="text-section leading-tight font-semibold text-balance lg:col-span-5">
+        Notify me when {FullTrial.indefiniteArticle(name)} {name} arrives nearby
       </h2>
       <div class="lg:col-span-7">
         <p class="text-muted-foreground max-w-[60ch] text-sm leading-relaxed text-pretty sm:text-base">
-          Save a search and get an email or Discord alert when a new {name} arrival shows up at any
-          yard we track. New vehicles usually appear here within a day or two of the yard listing
-          them.
+          Get email or Discord alerts the day {FullTrial.indefiniteArticle(name)} {name} hits a yard
+          we track. {FullTrial.alertNote}
         </p>
         <div class="mt-5 flex flex-col gap-2.5 sm:flex-row sm:justify-end">
           <a href={searchHref} class={cn(buttonVariants({ variant: "outline", size: "lg" }))}>
             Search every {name}
           </a>
           <a
-            href="/pricing"
+            href={FullTrial.signupHref(false, searchHref)}
             class={cn(buttonVariants({ variant: "default", size: "lg" }))}
-            data-cro-action="see_plans"
+            data-cro-action="start_trial"
             data-cro-surface="model_page"
+            data-pricing-source="model_page"
+            data-pricing-location="inline_alert"
+            data-pricing-tier="full"
           >
-            See alert plans
+            {FullTrial.alertPrimaryCtaLabel}
           </a>
         </div>
         <div

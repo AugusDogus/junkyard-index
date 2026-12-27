@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   annualSavingsPercent,
   BillingOverview,
+  FullTrial,
   maxAnnualSavingsPercent,
   planAction,
   plans,
@@ -13,7 +14,9 @@ import {
   type Interval,
   type PricingViewer,
   type Tier,
+  type TrialEligibility,
 } from "./plans.ts";
+import { pricingProofHeadline, type GeoProofCatalog } from "./geo-proof.ts";
 import { configurePricingAnalytics } from "./pricing-telemetry.ts";
 import { IntentDrafts } from "../../drafts/intent-drafts.ts";
 import { recordBuyerEvent } from "../../telemetry/record-buyer-event.ts";
@@ -46,7 +49,12 @@ function readInitialPricingViewer(): InitialPricingViewer {
     : { viewer: { kind: "guest" }, fromEdge: false };
 }
 
-const readBillingOverview = Effect.tryPromise({
+interface BillingOverviewResult {
+  readonly billing: BillingOverview;
+  readonly trialEligible: boolean | null;
+}
+
+const readBillingOverview: Effect.Effect<BillingOverviewResult | null> = Effect.tryPromise({
   try: async (signal) => {
     const response = await fetch(billingUrl, {
       signal,
@@ -57,19 +65,39 @@ const readBillingOverview = Effect.tryPromise({
 
     if (response.status === 401) return null;
 
-    if (!response.ok) return '"unavailable"';
+    if (!response.ok) return { text: '"unavailable"', trialEligible: null };
 
-    return response.text();
+    return {
+      text: await response.text(),
+      trialEligible: FullTrial.parseTrialEligibleHeader(
+        response.headers.get("x-jyi-trial-eligible"),
+      ),
+    };
   },
   catch: () => new Error("The billing lookup could not finish."),
 }).pipe(
-  Effect.flatMap((text) =>
-    text === null
+  Effect.flatMap((result) =>
+    result === null
       ? Effect.succeed(null)
-      : Schema.decodeUnknownEffect(Schema.fromJsonString(BillingOverview))(text),
+      : Schema.decodeUnknownEffect(Schema.fromJsonString(BillingOverview))(result.text).pipe(
+          Effect.map((billing): BillingOverviewResult => ({
+            billing,
+            trialEligible: result.trialEligible,
+          })),
+        ),
   ),
-  Effect.catch(() => Effect.succeed("unavailable" as const)),
+  Effect.catch(() =>
+    Effect.succeed<BillingOverviewResult>({ billing: "unavailable", trialEligible: null }),
+  ),
 );
+
+function parseRegionHeader(raw: string | null): string | null {
+  if (!raw) return null;
+
+  const normalized = raw.trim().toUpperCase();
+
+  return /^[A-Z0-9]{1,4}$/u.test(normalized) ? normalized : null;
+}
 
 const readViewer: Effect.Effect<PricingViewer, Error> = Effect.tryPromise({
   try: async (signal) => {
@@ -82,18 +110,54 @@ const readViewer: Effect.Effect<PricingViewer, Error> = Effect.tryPromise({
 
     if (!response.ok) throw new Error("Account lookup returned HTTP " + response.status);
 
-    return response.text();
+    return {
+      text: await response.text(),
+      trialEligible: FullTrial.parseTrialEligibleHeader(
+        response.headers.get("x-jyi-trial-eligible"),
+      ),
+      region: parseRegionHeader(response.headers.get("x-jyi-region")),
+    };
   },
   catch: () => new Error("The account lookup could not finish."),
 }).pipe(
-  Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Viewer))),
-  Effect.mapError(() => new Error("The account lookup returned an unexpected response.")),
-  Effect.flatMap((viewer): Effect.Effect<PricingViewer> => {
-    if (viewer.kind !== "account" || viewer.billing !== undefined) return Effect.succeed(viewer);
+  Effect.flatMap((result) =>
+    Schema.decodeUnknownEffect(Schema.fromJsonString(Viewer))(result.text).pipe(
+      Effect.mapError(() => new Error("The account lookup returned an unexpected response.")),
+      Effect.map((viewer) => ({ viewer, result })),
+    ),
+  ),
+  Effect.flatMap(({ viewer, result }): Effect.Effect<PricingViewer> => {
+    const region = viewer.region ?? result.region ?? undefined;
+
+    if (viewer.kind !== "account") {
+      return Effect.succeed({
+        ...viewer,
+        ...(region ? { region } : undefined),
+      });
+    }
+
+    if (viewer.billing !== undefined) {
+      const trialEligible = viewer.trialEligible ?? result.trialEligible ?? undefined;
+
+      return Effect.succeed({
+        ...viewer,
+        ...(trialEligible !== undefined ? { trialEligible } : undefined),
+        ...(region ? { region } : undefined),
+      });
+    }
 
     return readBillingOverview.pipe(
-      Effect.map((billing): PricingViewer =>
-        billing === null ? { kind: "guest" } : { kind: "account", billing },
+      Effect.map((overview): PricingViewer =>
+        overview === null
+          ? { kind: "guest", ...(region ? { region } : undefined) }
+          : {
+              kind: "account",
+              billing: overview.billing,
+              ...(overview.trialEligible !== null
+                ? { trialEligible: overview.trialEligible }
+                : undefined),
+              ...(region ? { region } : undefined),
+            },
       ),
     );
   }),
@@ -144,12 +208,14 @@ function PlanCard({
   tier,
   interval,
   viewer,
+  eligibility,
   sourcePage,
   returnTo,
 }: {
   tier: Tier;
   interval: Interval;
   viewer: PricingViewer;
+  eligibility: TrialEligibility;
   sourcePage: SourcePage;
   returnTo: string | null;
 }) {
@@ -158,6 +224,8 @@ function PlanCard({
   const amount = price(tier, interval);
   const savings = interval === "annual" ? annualSavingsPercent(tier) : 0;
   const rawAction = planAction(viewer, tier, interval);
+  const features = FullTrial.featuresFor(tier, eligibility);
+  const showTrialBadge = featured && eligibility !== "ineligible";
 
   const action =
     rawAction.kind === "link" && returnTo
@@ -176,7 +244,7 @@ function PlanCard({
           <CardTitle>
             <Heading className="text-lg font-semibold">{plan.name}</Heading>
           </CardTitle>
-          {featured && <Badge>7-day free trial</Badge>}
+          {showTrialBadge && <Badge>7-day free trial</Badge>}
         </div>
         <CardDescription className="min-h-10 text-pretty">{plan.description}</CardDescription>
       </CardHeader>
@@ -221,7 +289,7 @@ function PlanCard({
         )}
         <Separator />
         <ul className="flex flex-col gap-2.5 text-sm">
-          {plan.features.map((feature) => (
+          {features.map((feature) => (
             <li key={feature} className="flex items-start gap-2.5">
               <Check className="text-foreground mt-0.5 size-4 shrink-0" aria-hidden="true" />
               <span className="text-muted-foreground">{feature}</span>
@@ -235,16 +303,25 @@ function PlanCard({
   return featured ? <FeaturedFrame className={tierOrderClass[tier]}>{card}</FeaturedFrame> : card;
 }
 
-export default function PricingPlans({ sourcePage }: { sourcePage: SourcePage }) {
+export default function PricingPlans({
+  sourcePage,
+  proofCatalog,
+}: {
+  sourcePage: SourcePage;
+  proofCatalog?: GeoProofCatalog | undefined;
+}) {
   const [interval, setInterval] = useState<Interval>("annual");
   const initialRef = useRef(readInitialPricingViewer());
   const [viewer, setViewer] = useState<PricingViewer>(() => initialRef.current.viewer);
   const [returnTo, setReturnTo] = useState<string | null>(null);
+  const [fromFilters, setFromFilters] = useState(false);
 
   useEffect(() => {
-    const queryReturn = IntentDrafts.safeReturnPath(
-      new URLSearchParams(window.location.search).get("returnTo"),
-    );
+    const params = new URLSearchParams(window.location.search);
+
+    if (sourcePage === "pricing" && params.get("from") === "filters") setFromFilters(true);
+
+    const queryReturn = IntentDrafts.safeReturnPath(params.get("returnTo"));
 
     const resolved = queryReturn ?? IntentDrafts.readPendingReturn()?.path ?? null;
 
@@ -315,9 +392,30 @@ export default function PricingPlans({ sourcePage }: { sourcePage: SourcePage })
   }, [analytics, sourcePage]);
 
   const maxSavings = maxAnnualSavingsPercent();
+  const eligibility = FullTrial.fromPricingViewer(viewer);
+  const viewerRegion = viewer.kind === "account" || viewer.kind === "guest" ? viewer.region : null;
+  const proof = sourcePage === "pricing" ? pricingProofHeadline(proofCatalog, viewerRegion) : null;
 
   return (
     <div className="flex flex-col gap-6">
+      {proof && (
+        <div
+          className="bg-card border-border flex flex-wrap items-center justify-between gap-x-6 gap-y-2 rounded-xl border px-4 py-3 text-sm"
+          data-pricing-proof-geo={proof.geo}
+        >
+          <p className="text-foreground font-medium text-pretty">{proof.headline}</p>
+          <p className="text-muted-foreground text-xs text-pretty sm:text-sm">
+            {FullTrial.pricingProofLine(eligibility)}
+          </p>
+        </div>
+      )}
+      {fromFilters && (
+        <p className="text-ink text-sm font-medium text-pretty">
+          {eligibility === "ineligible"
+            ? "Power filters (Make, State, Salvage yard, Color, Sources) unlock with Full."
+            : `Power filters (Make, State, Salvage yard, Color, Sources) unlock with Full (${FullTrial.FIRST_TIME_QUALIFIER}).`}
+        </p>
+      )}
       <div className="flex flex-wrap items-center gap-3">
         <Tabs
           value={interval}
@@ -348,6 +446,7 @@ export default function PricingPlans({ sourcePage }: { sourcePage: SourcePage })
             tier={tier}
             interval={interval}
             viewer={viewer}
+            eligibility={eligibility}
             sourcePage={sourcePage}
             returnTo={returnTo}
           />

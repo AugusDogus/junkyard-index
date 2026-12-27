@@ -8,7 +8,6 @@ import { Checkbox } from "@junkyard-index/marketing/ui/checkbox";
 import { LoaderCircle } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AuthPage } from "../../contracts/auth-page.ts";
-import { useExperiments } from "../experiments.tsx";
 import { credentialClient } from "./client.ts";
 import { DiscordIcon } from "./discord-icon.tsx";
 import { PasswordField } from "./password-field.tsx";
@@ -74,7 +73,6 @@ function NextCheckout({ intent }: { readonly intent: CheckoutIntent | null }) {
 export function Credentials({ page, destination, ready }: Props) {
   const signup = page === "sign-up";
   const { termsVersion } = AuthPage;
-  const experiments = useExperiments();
   const checkoutIntent = signup ? parseCheckoutIntent(destination) : null;
   const hasTrialIntent = checkoutIntent?.tier === "full";
   const [consent, setConsent] = useState(false);
@@ -93,11 +91,9 @@ export function Credentials({ page, destination, ready }: Props) {
       properties: {
         has_checkout_intent: checkoutIntent !== null,
         ...(checkoutIntent ? { tier: checkoutIntent.tier } : undefined),
-        experiment_id: "trial_proof_geo_v1",
-        variant: experiments.trial_proof_geo_v1,
       },
     });
-  }, [checkoutIntent, experiments.trial_proof_geo_v1, signup]);
+  }, [checkoutIntent, signup]);
 
   function requireConsent(): boolean {
     if (!signup || consent) return true;
@@ -142,8 +138,6 @@ export function Credentials({ page, destination, ready }: Props) {
               method: "email",
               has_trial_intent: hasTrialIntent,
               source: "auth_page",
-              experiment_id: "trial_proof_geo_v1",
-              variant: experiments.trial_proof_geo_v1,
             },
           });
         } else {
@@ -152,8 +146,6 @@ export function Credentials({ page, destination, ready }: Props) {
             properties: {
               method: "email",
               source: "auth_page",
-              experiment_id: "trial_proof_geo_v1",
-              variant: experiments.trial_proof_geo_v1,
             },
           });
         }

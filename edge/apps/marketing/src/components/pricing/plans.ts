@@ -19,12 +19,20 @@ export const BillingOverview = Schema.Literals([
 
 export type BillingOverview = typeof BillingOverview.Type;
 
+const RegionCode = Schema.String.check(Schema.isPattern(/^[A-Z0-9]{1,4}$/u));
+
 export const Viewer = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("account"),
     billing: Schema.optional(BillingOverview),
+    trialEligible: Schema.optional(Schema.Boolean),
+    region: Schema.optional(RegionCode),
   }),
-  Schema.Struct({ kind: Schema.Literal("guest"), analytics: Schema.optional(Analytics) }),
+  Schema.Struct({
+    kind: Schema.Literal("guest"),
+    analytics: Schema.optional(Analytics),
+    region: Schema.optional(RegionCode),
+  }),
 ]);
 
 export type PricingViewer = typeof Viewer.Type | { kind: "pending" } | { kind: "unavailable" };
@@ -144,6 +152,138 @@ export function pricingStructuredData(origin: string) {
   };
 }
 
+export type TrialEligibility = "confirmed" | "ineligible" | "unconfirmed";
+
+function parseTrialEligibleHeader(raw: string | null | undefined): boolean | null {
+  if (raw === "true") return true;
+
+  if (raw === "false") return false;
+
+  return null;
+}
+
+function resolveEligibility(input: {
+  readonly signedIn: boolean;
+  readonly overview: BillingOverview | null;
+  readonly trialEligible: boolean | null;
+}): TrialEligibility {
+  if (input.signedIn && input.overview === "stripe-checkout" && input.trialEligible === true) {
+    return "confirmed";
+  }
+
+  if (input.signedIn && input.overview === "stripe-checkout" && input.trialEligible === false) {
+    return "ineligible";
+  }
+
+  return "unconfirmed";
+}
+
+function fromPricingViewer(viewer: PricingViewer): TrialEligibility {
+  if (viewer.kind !== "account") return "unconfirmed";
+
+  return resolveEligibility({
+    signedIn: true,
+    overview: viewer.billing ?? null,
+    trialEligible: viewer.trialEligible ?? null,
+  });
+}
+
+function priceSentence(interval: Interval): string {
+  const plan = plans.full;
+
+  return interval === "annual"
+    ? `$${plan.annual}/yr (${price("full", "annual").amount}/mo)`
+    : `$${plan.monthly}/mo`;
+}
+
+function indefiniteArticle(phrase: string): "a" | "an" {
+  return /^[aeiou]/iu.test(phrase.trim()) ? "an" : "a";
+}
+
+function signupHref(signedIn: boolean, returnTo?: string | null): string {
+  const params = new URLSearchParams({ tier: "full", interval: "annual" });
+
+  if (returnTo && returnTo.startsWith("/") && !returnTo.startsWith("//")) {
+    params.set("returnTo", returnTo);
+  }
+
+  const subscribe = "/subscribe?" + params.toString();
+
+  return signedIn ? subscribe : "/auth/sign-up?returnTo=" + encodeURIComponent(subscribe);
+}
+
+const FIRST_TIME_QUALIFIER = "7-day free trial for first-time subscribers";
+
+function pricingProofLine(eligibility: TrialEligibility): string {
+  if (eligibility === "confirmed") {
+    return "7-day free trial on Full. $0 due today, cancel anytime.";
+  }
+
+  if (eligibility === "ineligible") {
+    return `Full is ${price("full", "annual").amount}/mo billed annually ($${plans.full.annual}/yr) or $${plans.full.monthly}/mo. Cancel anytime.`;
+  }
+
+  return `Full includes a ${FIRST_TIME_QUALIFIER}. Cancel anytime.`;
+}
+
+function modalSubline(interval: Interval, eligibility: TrialEligibility): string {
+  const sentence = priceSentence(interval);
+
+  if (eligibility === "confirmed") {
+    return `Start a 7-day free trial on Full. $0 due today, then ${sentence}. Cancel anytime.`;
+  }
+
+  if (eligibility === "ineligible") {
+    return `Full is ${sentence}. Cancel anytime from Manage Subscription.`;
+  }
+
+  return `Full is ${sentence} (${FIRST_TIME_QUALIFIER}). Cancel anytime.`;
+}
+
+function modalCtaLabel(eligibility: TrialEligibility, sessionCreated: boolean): string {
+  if (sessionCreated) return "Retry Stripe checkout";
+
+  return eligibility === "confirmed" ? "Start 7-day free trial" : "Continue to Full checkout";
+}
+
+function subscribeLead(eligibility: TrialEligibility): string {
+  return eligibility === "confirmed"
+    ? "$0 due today for 7 days. Confirm renewal terms below to continue to Stripe."
+    : "Confirm your plan and renewal terms to continue to secure checkout.";
+}
+
+function subscribeCtaLabel(eligibility: TrialEligibility, stripe: boolean): string {
+  if (eligibility === "confirmed" && stripe) return "Start 7-day free trial";
+
+  return stripe ? "Continue to Full checkout" : "Continue to Polar checkout";
+}
+
+function featuresFor(tier: Tier, eligibility: TrialEligibility): readonly string[] {
+  if (tier === "full" && eligibility === "ineligible") {
+    return plans.full.features.filter((feature) => !feature.toLowerCase().includes("free trial"));
+  }
+
+  return plans[tier].features;
+}
+
+export const FullTrial = {
+  FIRST_TIME_QUALIFIER,
+  alertNote: "7-day free trial for first-time subscribers.",
+  alertPrimaryCtaLabel: "Get arrival alerts",
+  parseTrialEligibleHeader,
+  resolveEligibility,
+  fromPricingViewer,
+  priceSentence,
+  indefiniteArticle,
+  signupHref,
+  pricingProofLine,
+  modalSubline,
+  modalCtaLabel,
+  subscribeLead,
+  subscribeCtaLabel,
+  featuresFor,
+} as const;
+
 type PlanAction =
   | { kind: "link"; href: string; label: string }
   | { kind: "disabled"; label: string };
@@ -156,14 +296,34 @@ export function planAction(viewer: PricingViewer, tier: Tier, interval: Interval
       return { kind: "disabled", label: "Account unavailable" };
     case "account": {
       switch (viewer.billing) {
-        case "stripe-checkout":
+        case "stripe-checkout": {
+          if (tier === "free") return { kind: "disabled", label: "Current plan" };
+          const selection = new URLSearchParams({ tier, interval });
+
+          return {
+            kind: "link",
+            label:
+              tier === "full"
+                ? viewer.trialEligible === true
+                  ? "Start 7-day free trial"
+                  : "Continue to Full checkout"
+                : "Get " + plans[tier].name,
+            href: "/subscribe?" + selection,
+          };
+        }
+
         case "none": {
           if (tier === "free") return { kind: "disabled", label: "Current plan" };
           const selection = new URLSearchParams({ tier, interval });
 
           return {
             kind: "link",
-            label: tier === "full" ? "Start 7-day free trial" : "Get " + plans[tier].name,
+            label:
+              tier === "full"
+                ? viewer.trialEligible === false
+                  ? "Continue to Full checkout"
+                  : "Start 7-day free trial"
+                : "Get " + plans[tier].name,
             href: "/subscribe?" + selection,
           };
         }

@@ -145,8 +145,6 @@ test("buyer telemetry accepts only reviewed, same-origin fields and honors brows
             properties: {
               surface: "search_zero",
               cta_action: "start_trial",
-              experiment_id: "inline_alert_cta_v1",
-              variant: "contextual_trial",
             },
           }),
         )
@@ -154,8 +152,8 @@ test("buyer telemetry accepts only reviewed, same-origin fields and honors brows
     ).toBe(204);
     expect(posts).toHaveLength(3);
     expect(posts[2]).toContain('"event":"alert_cta_clicked"');
-    expect(posts[2]).toContain('"experiment_id":"inline_alert_cta_v1"');
-    expect(posts[2]).toContain('"variant":"contextual_trial"');
+    expect(posts[2]).toContain('"surface":"search_zero"');
+    expect(posts[2]).not.toContain("experiment_id");
 
     redirectCollector = true;
     expect((await run(data)).status).toBe(502);
