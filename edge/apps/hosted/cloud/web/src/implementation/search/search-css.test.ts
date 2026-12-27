@@ -1138,6 +1138,32 @@ const SEARCH_BUTTON_SCENARIOS: readonly ButtonScenario[] = [
     ],
   },
   {
+    label: "vehicle card primary listing button (a.guest-card-primary-link)",
+    surface: "--card",
+    nodes: [
+      { tag: "main", classes: ["guest-search"] },
+      { tag: "div", classes: ["guest-card-actions"] },
+      { tag: "a", classes: ["guest-card-primary-link"], attrs: { href: "https://example.com" } },
+    ],
+  },
+  {
+    label: "vehicle card quiet Request a pull link (a.guest-card-pull-link)",
+    surface: "--card",
+    nodes: [
+      { tag: "main", classes: ["guest-search"] },
+      { tag: "div", classes: ["guest-card-actions"] },
+      { tag: "a", classes: ["guest-card-pull-link"], attrs: { href: "/bounties?new=1" } },
+    ],
+  },
+  {
+    label: "vehicle card click-to-copy VIN button (button.guest-vin-copy)",
+    surface: "--card",
+    nodes: [
+      { tag: "main", classes: ["guest-search"] },
+      { tag: "button", classes: ["guest-vin-copy"], attrs: { type: "button" } },
+    ],
+  },
+  {
     label: "mobile filters Add filter button (button.paid-filter-add)",
     surface: "--card",
     nodes: [

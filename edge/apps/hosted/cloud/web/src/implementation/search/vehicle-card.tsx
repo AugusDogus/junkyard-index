@@ -1,9 +1,11 @@
 import { YardPhotoRelay } from "@junkyard-index/inventory/photo-relay";
-import { arrivalLabel, type SearchCard } from "@junkyard-index/inventory/search-card";
-import { VehicleCardDetails } from "@junkyard-index/inventory/vehicle-card-details";
+import type { SearchCard } from "@junkyard-index/inventory/search-card";
+import {
+  VehicleCardDetails,
+  type VehicleDateLine,
+} from "@junkyard-index/inventory/vehicle-card-details";
 import { VehicleDestination } from "@junkyard-index/inventory/vehicle-destination";
 import { VehicleName } from "@junkyard-index/inventory/vehicle-name";
-import { YardFreshness } from "@junkyard-index/inventory/yard-freshness";
 import { YardService } from "@junkyard-index/inventory/yard-service";
 import { buttonVariants } from "@junkyard-index/marketing/ui/button";
 import {
@@ -13,16 +15,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@junkyard-index/marketing/ui/dialog";
-import {
-  ArrowUpRight,
-  Check,
-  ImageOff,
-  Info,
-  LoaderCircle,
-  MapPin,
-  Maximize2,
-  Wrench,
-} from "lucide-react";
+import { ArrowUpRight, Check, ImageOff, Info, LoaderCircle, Maximize2 } from "lucide-react";
 import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
 
 export type PhotoStage = "proxy" | "direct" | "missing";
@@ -94,6 +87,12 @@ export function resolveCompletedPhotoState(
   return { loaded: false, stage: nextPhotoStageOnError(stage, hasProxy) };
 }
 
+const DATE_TONE_CLASS: Record<VehicleDateLine["kind"], string> = {
+  available: "",
+  stale: "guest-card-stale",
+  missing: "guest-card-missing",
+};
+
 const fullPhotoUrl = (source: string) => photoPreviewUrl(source, 1400, 85);
 
 function PhotoLightbox({
@@ -122,22 +121,19 @@ function PhotoLightbox({
   );
 
   const destination = VehicleDestination.resolve(card);
+  const destinationText = VehicleCardDetails.destinationLabel(destination);
   const stock = VehicleCardDetails.text(card.stockNumber);
   const position = VehicleCardDetails.position(card);
 
-  const location = [
-    card.locationCity && card.locationCity !== "Unknown" ? card.locationCity : null,
-    card.stateAbbr || null,
-  ]
-    .filter(Boolean)
-    .join(", ");
+  const place = VehicleCardDetails.yardPlace({
+    name: card.locationName,
+    city: card.locationCity,
+    state: card.stateAbbr,
+  }).full;
 
-  const subtitle = [
-    card.locationName || null,
-    location || null,
-    position,
-    stock ? `Stock #${stock}` : null,
-  ]
+  const dateLine = VehicleCardDetails.searchDate(card);
+
+  const subtitle = [place, position || null, stock ? `Stock ${stock}` : null]
     .filter(Boolean)
     .join(" · ");
 
@@ -212,31 +208,22 @@ function PhotoLightbox({
           )}
         </div>
         <div className="border-border flex flex-col gap-3 border-t pt-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-            {vin && <span className="font-mono text-foreground">{`VIN ${vin}`}</span>}
-            <span>{`Available ${arrivalLabel(card.arrivalDate)}`}</span>
-            {card.yardConfirmedAt !== undefined && (
-              <span className="guest-card-stale">
-                {YardFreshness.formatLastChecked(card.yardConfirmedAt)}
-              </span>
-            )}
+          <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums">
+            {vin && <span className="text-foreground select-all">{`VIN ${vin}`}</span>}
+            <span className={DATE_TONE_CLASS[dateLine.kind] || undefined}>{dateLine.text}</span>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
-            <a
-              href={bountyHref(card)}
-              className={buttonVariants({ variant: "outline", size: "sm" })}
-            >
-              <Wrench className="size-3.5" aria-hidden="true" />
-              Request pull bounty
+            <a href={bountyHref(card)} className={buttonVariants({ variant: "ghost", size: "sm" })}>
+              Request a pull
             </a>
             {destination.kind !== "unavailable" && (
               <a
                 href={destination.href}
                 target="_blank"
                 rel="noopener noreferrer"
-                className={buttonVariants({ variant: "default", size: "sm" })}
+                className={buttonVariants({ variant: "outline", size: "sm" })}
               >
-                {destination.label}
+                {destinationText}
                 <ArrowUpRight className="size-3.5" aria-hidden="true" />
               </a>
             )}
@@ -249,7 +236,6 @@ function PhotoLightbox({
 
 function Photo({ card, title, priority }: { card: SearchCard; title: string; priority: boolean }) {
   const source = card.imageUrl?.trim();
-  const stock = VehicleCardDetails.text(card.stockNumber);
   const proxy = source ? photoPreviewUrl(source, 640, 75, 320) : null;
   const hasProxy = Boolean(proxy);
   const [stage, setStage] = useState<PhotoStage>(hasProxy ? "proxy" : "direct");
@@ -273,7 +259,6 @@ function Photo({ card, title, priority }: { card: SearchCard; title: string; pri
       <div className="guest-no-photo">
         <ImageOff aria-hidden="true" />
         <span>No photo</span>
-        {stock && <span className="guest-photo-stock">Stock #{stock}</span>}
       </div>
     );
 
@@ -325,7 +310,6 @@ function Photo({ card, title, priority }: { card: SearchCard; title: string; pri
           <Maximize2 />
         </span>
       </button>
-      {stock && <span className="guest-photo-stock">Stock #{stock}</span>}
       {lightbox && (
         <PhotoLightbox
           card={card}
@@ -355,7 +339,7 @@ function VinValue({ vin }: { readonly vin: string }) {
     [],
   );
 
-  if (!trimmed) return <dd className="guest-vin">N/A</dd>;
+  if (!trimmed) return null;
 
   async function copyVin() {
     if (timerRef.current !== null) clearTimeout(timerRef.current);
@@ -379,7 +363,8 @@ function VinValue({ vin }: { readonly vin: string }) {
   const copied = status === "copied";
 
   return (
-    <dd className="guest-vin">
+    <span className="guest-vin">
+      <span aria-hidden="true">VIN</span>
       <button
         type="button"
         className={copied ? "guest-vin-copy guest-vin-copy-copied" : "guest-vin-copy"}
@@ -404,7 +389,7 @@ function VinValue({ vin }: { readonly vin: string }) {
             ? "Could not copy VIN. Select and copy the VIN shown."
             : ""}
       </span>
-    </dd>
+    </span>
   );
 }
 
@@ -512,6 +497,7 @@ function DestinationInfoPopover({ explanation }: { readonly explanation: string 
 
 function Destination({ card, title }: { card: SearchCard; title: string }) {
   const destination = VehicleDestination.resolve(card);
+  const label = VehicleCardDetails.destinationLabel(destination);
 
   return (
     <div className="guest-card-actions">
@@ -520,10 +506,10 @@ function Destination({ card, title }: { card: SearchCard; title: string }) {
           href={destination.href}
           target="_blank"
           rel="noopener noreferrer"
-          aria-label={`${destination.label} for the ${title} (opens in a new tab)`}
+          className="guest-card-primary-link"
+          aria-label={`${label} for the ${title} (opens in a new tab)`}
         >
-          {destination.label}
-          <ArrowUpRight aria-hidden="true" />
+          {label}
         </a>
       ) : (
         <div className="guest-card-primary-row">
@@ -533,22 +519,24 @@ function Destination({ card, title }: { card: SearchCard; title: string }) {
               target="_blank"
               rel="noopener noreferrer"
               className="guest-card-primary-link"
-              aria-label={`${destination.label} for the ${title} (opens in a new tab)`}
+              aria-label={`${label} for the ${title} (opens in a new tab). ${destination.explanation}`}
             >
-              {destination.label}
-              <ArrowUpRight aria-hidden="true" />
+              {label}
             </a>
           ) : (
-            <span className="guest-card-unavailable">Provider link unavailable</span>
+            <span className="guest-card-unavailable">{label}</span>
           )}
           {destination.explanation && (
             <DestinationInfoPopover explanation={destination.explanation} />
           )}
         </div>
       )}
-      <a href={bountyHref(card)} aria-label={`Post a pull bounty for the ${title}`}>
-        <Wrench aria-hidden="true" />
-        Request pull bounty
+      <a
+        href={bountyHref(card)}
+        className="guest-card-pull-link"
+        aria-label={`Request a pull for the ${title}`}
+      >
+        Request a pull
       </a>
     </div>
   );
@@ -564,94 +552,103 @@ export const VehicleCard = memo(function VehicleCard({
   priority: boolean;
   origin: { lat: number; lng: number } | null;
 }) {
-  const title = `${card.year} ${card.make} ${VehicleName.display(card.model)}`;
+  const titleParts = VehicleCardDetails.titleParts({
+    year: card.year,
+    make: card.make,
+    model: card.model,
+    trim: card.trim,
+  });
+
+  const yardLine = VehicleCardDetails.yardPlace({
+    name: card.locationName,
+    city: card.locationCity,
+    state: card.stateAbbr,
+  }).full;
+
   const position = VehicleCardDetails.position(card);
   const miles = VehicleCardDetails.miles(VehicleCardDetails.distance(card, origin));
   const service = YardService.resolve(card.source, card.locationCode);
   const serviceLabel = YardService.label(service);
+  const color = VehicleCardDetails.color(card.color);
 
-  const staleLabel =
-    card.yardConfirmedAt === undefined
-      ? null
-      : YardFreshness.formatLastChecked(card.yardConfirmedAt);
+  const yardModel = VehicleCardDetails.yardModel({
+    title: titleParts.full,
+    sourceModel: card.sourceModel,
+  });
 
-  const color = VehicleCardDetails.text(card.color);
+  const specLine = VehicleCardDetails.specs([
+    color,
+    card.engine,
+    card.transmission,
+    serviceLabel,
+    yardModel,
+  ]);
+
+  const dateLine = VehicleCardDetails.searchDate(card);
+  const vin = card.vin.trim();
+  const stock = VehicleCardDetails.text(card.stockNumber);
+  const hasIds = Boolean(vin || stock);
+
+  const toneClass = DATE_TONE_CLASS[dateLine.kind];
+
+  const dateClass =
+    "guest-card-date" +
+    (!position && !specLine ? " guest-card-block-spaced" : "") +
+    (toneClass ? ` ${toneClass}` : "");
 
   return (
-    <article aria-label={title} className="guest-card">
-      <Photo key={card.imageUrl ?? ""} card={card} title={title} priority={priority} />
+    <article aria-label={titleParts.full} className="guest-card">
+      <Photo key={card.imageUrl ?? ""} card={card} title={titleParts.full} priority={priority} />
       <div className="guest-card-body">
-        <div className="guest-card-heading">
-          <h3>{title}</h3>
-          {(card.trim || color) && (
-            <p className="guest-card-sub">
-              {card.trim && <span className="guest-card-trim">{card.trim}</span>}
-              {color && <span>{color}</span>}
-            </p>
-          )}
-          {card.sourceModel && card.sourceModel !== card.model && (
-            <small className="guest-card-muted">Yard model: {card.sourceModel}</small>
-          )}
-        </div>
-        {(position || serviceLabel || card.isMissing) && (
-          <div className="guest-card-badges">
-            {position && (
-              <span className="guest-badge guest-position">
-                <MapPin aria-hidden="true" />
-                {position}
-              </span>
-            )}
-            {serviceLabel && (
-              <span className="guest-badge guest-badge-service">
-                <span className="guest-sr">Yard type: </span>
-                {serviceLabel}
-              </span>
-            )}
-            {card.isMissing && (
-              <span className="guest-badge guest-badge-missing">
-                {card.missingSinceAt === null
-                  ? "Marked missing"
-                  : "Missing since " +
-                    arrivalLabel({
-                      kind: "yard",
-                      date: new Date(card.missingSinceAt * 1000).toISOString(),
-                    })}
-              </span>
-            )}
-          </div>
-        )}
-        {staleLabel && <small className="guest-card-stale">{staleLabel}</small>}
-        {service.kind === "full_service" && (
-          <small className="guest-card-muted">Parts may already be pulled. Call the yard.</small>
-        )}
-        <dl>
-          <dt>Yard</dt>
-          <dd>{card.locationName || "N/A"}</dd>
-          <dt>Location</dt>
-          <dd>
-            {card.locationCity && card.locationCity !== "Unknown" ? card.locationCity + ", " : ""}
-            {card.stateAbbr || "Unknown"}
-            {miles && <span aria-label={miles + " from your location"}> · {miles}</span>}
-          </dd>
-          {VehicleCardDetails.text(card.engine) && (
+        <h3 className="guest-card-title">
+          {titleParts.base}
+          {titleParts.trim && (
             <>
-              <dt>Engine</dt>
-              <dd>{card.engine}</dd>
+              {" "}
+              <span className="guest-card-trim">{titleParts.trim}</span>
             </>
           )}
-          {VehicleCardDetails.text(card.transmission) && (
-            <>
-              <dt>Transmission</dt>
-              <dd>{card.transmission}</dd>
-            </>
-          )}
-          <dt>VIN</dt>
-          <VinValue vin={card.vin} />
-          <dt>Available</dt>
-          <dd>{arrivalLabel(card.arrivalDate)}</dd>
-        </dl>
+        </h3>
+        {(yardLine || miles) && (
+          <p className="guest-card-yard">
+            {yardLine}
+            {miles && (
+              <span className="guest-card-distance" aria-label={`${miles} from your location`}>
+                {yardLine && <span aria-hidden="true"> · </span>}
+                {miles}
+              </span>
+            )}
+          </p>
+        )}
+        {position && <p className="guest-card-location">{position}</p>}
+        {specLine && (
+          <p className={position ? "guest-card-specs" : "guest-card-specs guest-card-block-spaced"}>
+            {specLine}
+          </p>
+        )}
+        <p className={dateClass}>{dateLine.text}</p>
+        {hasIds && (
+          <p className="guest-card-ids">
+            <VinValue vin={card.vin} />
+            {stock && (
+              <span className="guest-stock">
+                {vin ? (
+                  <>
+                    <span className="guest-sr">Stock number </span>
+                    {stock}
+                  </>
+                ) : (
+                  <>
+                    Stock <span className="guest-sr">number </span>
+                    {stock}
+                  </>
+                )}
+              </span>
+            )}
+          </p>
+        )}
       </div>
-      <Destination card={card} title={title} />
+      <Destination card={card} title={titleParts.full} />
     </article>
   );
 });

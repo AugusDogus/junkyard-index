@@ -128,7 +128,7 @@ export function PaidCards({
 
   const virtual = useWindowVirtualizer({
     count: rowCount,
-    estimateSize: () => Math.round((grid.width || 1100) / grid.columns / 2) + 336,
+    estimateSize: () => Math.round((grid.width || 1100) / grid.columns / 2) + 236,
     scrollMargin: grid.margin,
     overscan: 3,
   });

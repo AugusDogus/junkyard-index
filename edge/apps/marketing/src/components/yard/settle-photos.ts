@@ -123,14 +123,14 @@ function ensureLightbox(): LightboxElements {
   const bounty = document.createElement("a");
   bounty.className =
     "border-border bg-background text-foreground hover:bg-muted inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors";
-  bounty.textContent = "Request pull bounty";
+  bounty.textContent = "Request a pull";
 
   const listing = document.createElement("a");
   listing.target = "_blank";
   listing.rel = "noopener noreferrer nofollow";
   listing.className =
     "bg-primary text-primary-foreground hover:bg-primary/90 inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors";
-  listing.textContent = "Yard listing";
+  listing.textContent = "View yard listing";
 
   actions.append(bounty, listing);
   footer.append(vin, actions);

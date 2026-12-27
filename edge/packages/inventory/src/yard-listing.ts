@@ -1,6 +1,7 @@
 import { Struct } from "effect";
 import { Vehicle } from "./projection.ts";
 import { VehicleName } from "./vehicle-name.ts";
+import { VehicleCardDetails } from "./vehicle-card-details.ts";
 import { VehicleEngine } from "./vehicle-engine.ts";
 
 export const YardListingRow = Vehicle.mapFields(
@@ -151,6 +152,7 @@ function display(
   scope: YardListingScope,
   now: number,
   catalog: readonly { key: string; slug: string }[],
+  timeZone = "UTC",
 ) {
   const makeOf = makeNames();
   const groups = new Map<string, Map<string, number>>();
@@ -172,7 +174,15 @@ function display(
 
     const { addedBy, addedAt } = arrival(row);
 
-    if (addedBy !== "first-seen" && addedAt >= now - 7 * 86400000 && addedAt <= now) {
+    if (
+      VehicleCardDetails.isNewYardArrival({
+        addedBy,
+        addedAt,
+        badgesUntil: now,
+        stale: null,
+        timeZone,
+      })
+    ) {
       newAtYard++;
 
       if (matches(row, make, scope)) newInScope++;

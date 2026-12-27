@@ -30,8 +30,14 @@ function ResultsSkeleton() {
           </div>
           <div className="guest-card-body">
             <div className="bg-muted h-5 w-3/4 animate-pulse rounded-md" />
-            <div className="bg-muted h-3.5 w-1/2 animate-pulse rounded-md" />
-            <div className="bg-muted h-24 w-full animate-pulse rounded-md" />
+            <div className="bg-muted mt-1.5 h-3.5 w-2/3 animate-pulse rounded-md" />
+            <div className="bg-muted mt-3 h-4 w-1/2 animate-pulse rounded-md" />
+            <div className="bg-muted mt-1.5 h-3.5 w-4/5 animate-pulse rounded-md" />
+            <div className="bg-muted mt-3 h-3 w-full animate-pulse rounded-md" />
+          </div>
+          <div className="guest-card-actions">
+            <div className="bg-muted h-[38px] flex-1 animate-pulse rounded-[10px]" />
+            <div className="bg-muted h-[38px] w-28 animate-pulse rounded-[10px]" />
           </div>
         </div>
       ))}
