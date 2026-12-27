@@ -78,9 +78,12 @@ jobs:
       - name: Drain active ingestion passes before deploy
         id: drain
         if: steps.changes.outputs.ingestion == 'true'
+        continue-on-error: true
         working-directory: edge/apps/hosted/cloud
         env:
           JUNKYARD_DEPLOY_ENV_JSON: ${{ secrets.JUNKYARD_DEPLOY_ENV_JSON }}
+          JUNKYARD_OPS_WEBHOOK_URL: ${{ secrets.JUNKYARD_OPS_WEBHOOK_URL }}
+          JUNKYARD_OPS_WEBHOOK_SECRET: ${{ secrets.JUNKYARD_OPS_WEBHOOK_SECRET }}
         run: bun run ingestion:drain drain
 
       - name: Deploy ingestion stack via Alchemy
@@ -102,9 +105,12 @@ jobs:
 
       - name: Clear ingestion drain after deploy
         if: always() && steps.changes.outputs.ingestion == 'true' && steps.drain.outcome != 'skipped'
+        continue-on-error: true
         working-directory: edge/apps/hosted/cloud
         env:
           JUNKYARD_DEPLOY_ENV_JSON: ${{ secrets.JUNKYARD_DEPLOY_ENV_JSON }}
+          JUNKYARD_OPS_WEBHOOK_URL: ${{ secrets.JUNKYARD_OPS_WEBHOOK_URL }}
+          JUNKYARD_OPS_WEBHOOK_SECRET: ${{ secrets.JUNKYARD_OPS_WEBHOOK_SECRET }}
         run: bun run ingestion:drain clear
 
       - name: Smoke check live production routes
