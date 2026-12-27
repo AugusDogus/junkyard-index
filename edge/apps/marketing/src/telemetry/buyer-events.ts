@@ -319,6 +319,14 @@ export const BuyerEvent = Schema.Union([
     }),
   }),
   Schema.Struct({
+    event: Schema.Literal("vehicle_listing_clicked"),
+    properties: Schema.Struct({
+      element: Schema.Literals(["title", "button"]),
+      destination_kind: Schema.Literals(["inventory", "manual-search"]),
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
     event: Schema.Literal("web_vital"),
     properties: Schema.Struct({
       metric: VitalMetric,
