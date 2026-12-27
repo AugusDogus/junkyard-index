@@ -10,6 +10,8 @@ export { normalizeCanonicalColor } from "../inventory-color.ts";
 
 export { inventoryVin } from "../inventory-vin.ts";
 
+export { inventoryVinWithCheckDigit } from "../inventory-vin-check-digit.ts";
+
 export { IngestionSource, Schema };
 
 export {
