@@ -12,7 +12,9 @@ import {
   ProviderChunkClock,
   ProviderNotReadyDeferred,
   ProviderRefusedDeferred,
+  ProviderTurnDeferred,
 } from "../../src/server/ingestion/provider-chunk-clock";
+import { WEBERBROTHERS_TRANSIENT_COOLDOWN } from "../../src/server/ingestion/weberbrothers-client";
 import { ProviderFailure } from "../../src/server/ingestion/provider-failure";
 import { ShopifyYardProviderError } from "../../src/server/ingestion/shopify-yard-client";
 import { URGIIS_MAX_CURSOR_BYTES } from "../../src/server/ingestion/urgiis-cursor";
@@ -1357,4 +1359,112 @@ test("handleChunkRequest includes structured deferral diagnostics (status, retry
   expect(pausedWaitBody.warnings?.some((w) => w.includes("status=503"))).toBe(
     true,
   );
+});
+
+test("chunk work-allowance deferral resumes after 15s (not 5m refusal cooldown) with transient diagnostic", async () => {
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: async () => {
+      throw new ProviderTurnDeferred({
+        host: "leblancsauto.hollanderstores.com",
+        stage: "allowance",
+        elapsedMs: 41_000,
+        queuedMs: 0,
+      });
+    },
+  });
+
+  const res = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: { authorization: "Bearer test-secret" },
+      body: JSON.stringify({
+        source: "hollanderstores",
+        day: "2026-12-27",
+        runId: "hollander-allowance-1",
+      }),
+    }),
+  );
+
+  expect(res.status).toBe(200);
+  const body = (await res.json()) as {
+    status: string;
+    terminal: boolean;
+    retryAfterMs?: number;
+    errors: string[];
+    deferral?: {
+      status: number | "timeout";
+      retryAfter: string | null;
+      elapsedMs: number;
+      kind?: string;
+      message?: string;
+    };
+  };
+  expect(body.status).toBe("paused");
+  expect(body.terminal).toBe(false);
+  expect(body.retryAfterMs).toBe(15_000);
+  expect(body.deferral).toMatchObject({
+    status: "timeout",
+    retryAfter: null,
+    elapsedMs: 41_000,
+    kind: "transient",
+  });
+  expect(body.deferral?.message).toContain(
+    "could not end within this chunk's remaining work allowance",
+  );
+});
+
+test("Weber Brothers single-page 25s timeout returns short 60s transient deferral (not 5m untagged refusal)", async () => {
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: async () => {
+      throw new ProviderNotReadyDeferred({
+        provider: "Weber Brothers",
+        detail:
+          "https://weberbrothersauto.com/vehicles/page/7/?perpage=36 did not finish within 25 seconds.",
+        cooldown: WEBERBROTHERS_TRANSIENT_COOLDOWN,
+        kind: "transient",
+        diagnostic: {
+          status: "timeout",
+          retryAfter: null,
+          elapsedMs: 25_000,
+        },
+      });
+    },
+  });
+
+  const res = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: { authorization: "Bearer test-secret" },
+      body: JSON.stringify({
+        source: "weberbrothers",
+        day: "2026-12-27",
+        runId: "weber-timeout-1",
+      }),
+    }),
+  );
+
+  expect(res.status).toBe(200);
+  const body = (await res.json()) as {
+    status: string;
+    terminal: boolean;
+    retryAfterMs?: number;
+    deferral?: {
+      status: number | "timeout";
+      retryAfter: string | null;
+      elapsedMs: number;
+      kind?: string;
+      message?: string;
+    };
+  };
+  expect(body.status).toBe("paused");
+  expect(body.terminal).toBe(false);
+  expect(body.retryAfterMs).toBe(60_000);
+  expect(body.deferral).toMatchObject({
+    status: "timeout",
+    retryAfter: null,
+    elapsedMs: 25_000,
+    kind: "transient",
+  });
 });

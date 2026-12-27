@@ -488,6 +488,7 @@ export function buildIngestionStatusPayload(params: {
     nowMs: params.nowMs,
     lastPublishedAt: params.lastPublishedAt,
     resumableSources: params.resumableSources,
+    largeSources: LARGE_SOURCES,
   });
 
   const activeLarge = activeLargeSources({
@@ -724,6 +725,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
     nowMs,
     lastPublishedAt,
     resumableSources,
+    largeSources: LARGE_SOURCES,
     republish,
   });
 

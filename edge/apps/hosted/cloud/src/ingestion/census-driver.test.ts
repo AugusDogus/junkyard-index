@@ -4935,3 +4935,151 @@ test("allows up to 5 minutes of clock skew on crawlStartedAt but discards checkp
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
+
+test("chunk work-allowance deferral saves normal 15s CHECKPOINT_RESUME_ERROR while single-page timeout saves short transient cooldown", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const now = Date.now();
+      const day = utcDay(now);
+      const hollanderYard = makeYard("hollanderstores", "leblancs", "Leblancs Auto");
+      const weberYard = makeYard("weberbrothers", "annville", "Weber Brothers Auto");
+
+      yield* seedSourceCensusBaseline({
+        source: "hollanderstores",
+        runId: "hollander-prior",
+        publishedAt: now - 20 * 60 * 60_000,
+        accepted: 1000,
+        sha256: "a".repeat(64),
+        yards: [{ code: hollanderYard.code, accepted: 1000 }],
+      });
+      yield* seedSourceCensusBaseline({
+        source: "weberbrothers",
+        runId: "weber-prior",
+        publishedAt: now - 20 * 60 * 60_000,
+        accepted: 1000,
+        sha256: "b".repeat(64),
+        yards: [{ code: weberYard.code, accepted: 1000 }],
+      });
+
+      const checkpoints = new Map<string, ProgressCheckpoint>();
+      const recordedDiagnostics: import("./run-diagnostics.ts").RunDiagnostics[] = [];
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
+        save: (cp) =>
+          Effect.sync(() => {
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            checkpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      const hollanderOutcome = yield* runSourceDailyIngestion({
+        source: "hollanderstores",
+        day,
+        runId: "hollander-allowance-1",
+        progressStore,
+        onDiagnostics: (diag) =>
+          Effect.sync(() => {
+            recordedDiagnostics.push(diag);
+          }),
+        runner: {
+          runChunk: () =>
+            Effect.succeed({
+              source: "hollanderstores",
+              status: "paused",
+              terminal: false,
+              cursor: { source: "hollanderstores", phase: "opening", pages: [] },
+              pagesProcessed: 0,
+              raw: 0,
+              processed: 0,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: [],
+              yards: [],
+              observedVins: [],
+              errors: [
+                "leblancsauto.hollanderstores.com request was not sent because it could not end within this chunk's remaining work allowance (41 s elapsed, 0 s queued).",
+              ],
+              retryAfterMs: 15_000,
+              deferral: {
+                status: "timeout",
+                retryAfter: null,
+                elapsedMs: 41_000,
+                kind: "transient",
+                message:
+                  "leblancsauto.hollanderstores.com request was not sent because it could not end within this chunk's remaining work allowance (41 s elapsed, 0 s queued).",
+              },
+            }),
+        },
+      });
+
+      expect(hollanderOutcome).toMatchObject({
+        source: "hollanderstores",
+        status: "held",
+        error: CHECKPOINT_RESUME_ERROR,
+      });
+
+      const weberOutcome = yield* runSourceDailyIngestion({
+        source: "weberbrothers",
+        day,
+        runId: "weber-timeout-1",
+        progressStore,
+        onDiagnostics: (diag) =>
+          Effect.sync(() => {
+            recordedDiagnostics.push(diag);
+          }),
+        runner: {
+          runChunk: () =>
+            Effect.succeed({
+              source: "weberbrothers",
+              status: "paused",
+              terminal: false,
+              cursor: { source: "weberbrothers", phase: "catalog", pages: [] },
+              pagesProcessed: 0,
+              raw: 0,
+              processed: 0,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: [],
+              yards: [],
+              observedVins: [],
+              errors: [
+                "Weber Brothers is not ready to be read: https://weberbrothersauto.com/vehicles/page/7/?perpage=36 did not finish within 25 seconds.",
+              ],
+              retryAfterMs: 60_000,
+              deferral: {
+                status: "timeout",
+                retryAfter: null,
+                elapsedMs: 25_000,
+                kind: "transient",
+                message:
+                  "Weber Brothers is not ready to be read: https://weberbrothersauto.com/vehicles/page/7/?perpage=36 did not finish within 25 seconds.",
+              },
+            }),
+        },
+      });
+
+      expect(weberOutcome).toMatchObject({
+        source: "weberbrothers",
+        status: "held",
+        error: formatCheckpointCooldownError(60_000, "transient"),
+      });
+
+      const days = yield* listSourceDays(day);
+      const hollanderRow = days.find((row) => row.source === "hollanderstores");
+      const weberRow = days.find((row) => row.source === "weberbrothers");
+
+      expect(hollanderRow?.lastError).toBe(CHECKPOINT_RESUME_ERROR);
+      expect(hollanderRow?.failedAttempts).toBe(0);
+      expect(weberRow?.lastError).toBe(formatCheckpointCooldownError(60_000, "transient"));
+      expect(weberRow?.failedAttempts).toBe(0);
+      expect(recordedDiagnostics).toHaveLength(2);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);

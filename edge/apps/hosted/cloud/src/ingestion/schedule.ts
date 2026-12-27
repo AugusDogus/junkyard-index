@@ -186,7 +186,7 @@ function isContainerUnavailableCooldownError(error: string | null): boolean {
   return parseContainerUnavailableDeferrals(error) > 0;
 }
 
-function isTransientCooldownError(error: string | null): boolean {
+export function isTransientCooldownError(error: string | null): boolean {
   if (!error) return false;
   const match = CHECKPOINT_COOLDOWN_RE.exec(error);
 
@@ -203,7 +203,7 @@ function parseCheckpointCooldownMs(error: string | null): number | null {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
-function isRateLimitCooldownError(error: string | null): boolean {
+export function isRateLimitCooldownError(error: string | null): boolean {
   return (
     parseCheckpointCooldownMs(error) !== null &&
     !isContainerUnavailableCooldownError(error) &&
@@ -426,6 +426,7 @@ export function dueSources(params: {
   readonly nowMs: number;
   readonly lastPublishedAt?: ReadonlyMap<IngestionSource, number> | undefined;
   readonly resumableSources?: ReadonlySet<IngestionSource> | undefined;
+  readonly largeSources?: ReadonlySet<IngestionSource> | undefined;
   readonly republish?: boolean | undefined;
 }): readonly IngestionSource[] {
   const bySource = new Map(params.days.map((day) => [day.source, day]));
@@ -506,18 +507,35 @@ export function dueSources(params: {
     return params.nowMs - retryAt(day, groupCount) >= RETRY_DELAY_MS;
   };
 
+  const isEarlyNonStormLargeCooldown = (
+    source: IngestionSource,
+    day: IngestionSourceDay | undefined,
+  ): boolean => {
+    if (!day || !params.largeSources?.has(source) || !isRateLimitCooldownError(day.lastError))
+      return false;
+
+    if (day.attempts >= MARATHON_CHECKPOINT_ATTEMPTS) return false;
+
+    const group = sharedOriginGroup(day.source);
+    const groupCount = group !== null ? (cooldownCounts.get(group) ?? 1) : 1;
+
+    return groupCount <= 1;
+  };
+
   // Freshness-first priority tiers:
   // 0: Stale (>36h / never published) with active saved progress (soft-deadline,
   //    resumable carryover, or transient timeout/5xx cooldown once its own wait elapses)
   // 1: Stale cold untouched (or chunk-1 container-unavailable deferral)
   // 2: Stale bounded failure retry (after RETRY_DELAY_MS backoff, < MAX_ATTEMPTS_PER_DAY)
   // 3: Stale early refusal cooldown (< MARATHON_CHECKPOINT_ATTEMPTS) once full refusal backoff elapses
-  // 4: Fresh (<=36h) active saved progress (< MARATHON_CHECKPOINT_ATTEMPTS)
+  // 4: Fresh (<=36h) active saved progress (< MARATHON_CHECKPOINT_ATTEMPTS), including
+  //    elapsed transient cooldowns and early single-peer large source cooldowns
   // 5: Fresh cold untouched (or chunk-1 container-unavailable deferral)
   // 6: Fresh bounded failure retry
   // 7: Fresh starved early non-storm cooldown (single-peer, waited >= RETRY_DELAY_MS past retryAt)
-  // 8: Fresh marathon soft-deadline checkpoint (>= MARATHON_CHECKPOINT_ATTEMPTS)
-  // 9: Rate-limited refusal cooldown loops (including stale chronic refusal loops) and fresh cooldowns
+  // 8: Fresh marathon soft-deadline / transient checkpoint (>= MARATHON_CHECKPOINT_ATTEMPTS)
+  // 9: Rate-limited refusal cooldown loops (including stale chronic refusal loops, multi-peer
+  //    refusal storms, and non-large fresh refusal cooldowns)
   const priorityOf = (source: IngestionSource, day: IngestionSourceDay | undefined): number => {
     if (isStale(source)) {
       if (hasSavedProgress(source, day) || (day && isTransientCooldownError(day.lastError)))
@@ -532,10 +550,15 @@ export function dueSources(params: {
       return 2;
     }
 
-    if (
-      day &&
-      (isRateLimitCooldownError(day.lastError) || isTransientCooldownError(day.lastError))
-    ) {
+    if (day && isTransientCooldownError(day.lastError)) {
+      return day.attempts >= MARATHON_CHECKPOINT_ATTEMPTS ? 8 : 4;
+    }
+
+    if (isEarlyNonStormLargeCooldown(source, day)) {
+      return 4;
+    }
+
+    if (day && isRateLimitCooldownError(day.lastError)) {
       return isStarvedEarlyCooldown(day) ? 7 : 9;
     }
 

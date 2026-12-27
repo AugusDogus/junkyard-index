@@ -51,6 +51,7 @@ import {
   syncDayPublished,
 } from "./day-store.ts";
 import {
+  CHECKPOINT_RESUME_DELAY_MS,
   CHECKPOINT_RESUME_ERROR,
   CONTAINER_UNAVAILABLE_COOLDOWN_MS,
   formatCheckpointCooldownError,
@@ -1490,10 +1491,13 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
           yield* saveCheckpointAndPruneObsolete(takeCheckpoint());
 
-          const cooldownError = formatCheckpointCooldownError(
-            chunk.retryAfterMs,
-            chunk.deferral?.kind,
-          );
+          const isWorkAllowanceResume =
+            chunk.deferral?.kind === "transient" &&
+            chunk.retryAfterMs <= CHECKPOINT_RESUME_DELAY_MS;
+
+          const cooldownError = isWorkAllowanceResume
+            ? CHECKPOINT_RESUME_ERROR
+            : formatCheckpointCooldownError(chunk.retryAfterMs, chunk.deferral?.kind);
 
           if (collector.hasNotableFindings()) {
             const recordedAt = yield* Clock.currentTimeMillis;

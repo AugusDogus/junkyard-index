@@ -23,6 +23,7 @@ import { URGIIS_MAX_CURSOR_BYTES } from "../../src/server/ingestion/urgiis-curso
 
 const DEFAULT_DEFERRAL_DELAY_MS = 5 * 60_000;
 const MIN_DEFERRAL_DELAY_MS = 60_000;
+const CHUNK_ALLOWANCE_RESUME_DELAY_MS = 15_000;
 const MAX_SHOPIFY_DEFERRAL_DELAY_MS = 60 * 60_000;
 
 function shopifyRetryAfterMs(error: unknown, now = Date.now()): number | null {
@@ -372,15 +373,19 @@ export async function handleChunkRequest(
     const deferral = ProviderChunkClock.deferralOf(cause);
     const shopifyRetry = deferral ? null : shopifyRetryAfterMs(cause);
     if (!deferral && shopifyRetry === null) throw cause;
+    const isAllowanceDeferral =
+      deferral !== null && ProviderChunkClock.isWorkAllowanceDeferral(deferral);
     const cooldown = deferral ? ProviderChunkClock.cooldownOf(deferral) : null;
     const retryAfterMs =
       shopifyRetry !== null
         ? shopifyRetry
-        : Math.max(
-            MIN_DEFERRAL_DELAY_MS,
-            cooldown?.delayMs ?? DEFAULT_DEFERRAL_DELAY_MS,
-            cooldown?.retryAfterMs ?? 0,
-          );
+        : isAllowanceDeferral
+          ? CHUNK_ALLOWANCE_RESUME_DELAY_MS
+          : Math.max(
+              MIN_DEFERRAL_DELAY_MS,
+              cooldown?.delayMs ?? DEFAULT_DEFERRAL_DELAY_MS,
+              cooldown?.retryAfterMs ?? 0,
+            );
     const deferralMessage = deferral
       ? deferral.message
       : cause instanceof Error
@@ -401,12 +406,17 @@ export async function handleChunkRequest(
         : deferral && !ProviderChunkClock.isServerRefusalDeferral(deferral)
           ? "transient"
           : "refusal";
+    const effectiveDiagnostic =
+      diagnostic ??
+      (deferralKind === "transient"
+        ? { status: "timeout" as const, retryAfter: null, elapsedMs: 0 }
+        : null);
     const deferralPayload: ChunkDeferralDiagnosticPayload | undefined =
-      diagnostic !== null
+      effectiveDiagnostic !== null
         ? {
-            status: diagnostic.status,
-            retryAfter: diagnostic.retryAfter,
-            elapsedMs: Math.max(0, Math.round(diagnostic.elapsedMs)),
+            status: effectiveDiagnostic.status,
+            retryAfter: effectiveDiagnostic.retryAfter,
+            elapsedMs: Math.max(0, Math.round(effectiveDiagnostic.elapsedMs)),
             kind: deferralKind,
             ...(deferralMessage
               ? {
@@ -510,12 +520,20 @@ export async function handleChunkRequest(
   const pausedWaitDiagnostic = chunk.pausedWait?.diagnostic;
   const pausedWaitKind: ProviderDeferralKind =
     chunk.pausedWait?.kind ?? "refusal";
+  const effectivePausedWaitDiagnostic =
+    pausedWaitDiagnostic ??
+    (chunk.pausedWait !== undefined && pausedWaitKind === "transient"
+      ? { status: "timeout" as const, retryAfter: null, elapsedMs: 0 }
+      : undefined);
   const pausedWaitDeferral: ChunkDeferralDiagnosticPayload | undefined =
-    pausedWaitDiagnostic !== undefined
+    effectivePausedWaitDiagnostic !== undefined
       ? {
-          status: pausedWaitDiagnostic.status,
-          retryAfter: pausedWaitDiagnostic.retryAfter,
-          elapsedMs: Math.max(0, Math.round(pausedWaitDiagnostic.elapsedMs)),
+          status: effectivePausedWaitDiagnostic.status,
+          retryAfter: effectivePausedWaitDiagnostic.retryAfter,
+          elapsedMs: Math.max(
+            0,
+            Math.round(effectivePausedWaitDiagnostic.elapsedMs),
+          ),
           kind: pausedWaitKind,
           ...(chunk.pausedWait?.message
             ? {

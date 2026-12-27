@@ -133,6 +133,7 @@ export class ProviderNotReadyDeferred extends Data.TaggedError(
   detail: string;
   cooldown?: DeferralCooldown;
   diagnostic?: ProviderDeferralDiagnostic;
+  kind?: ProviderDeferralKind;
 }> {
   override get message() {
     return `${this.provider} is not ready to be read: ${this.detail} Nothing from this chunk was accepted and the last validated checkpoint is preserved; the source retries this chunk after its deferral delay.`;
@@ -476,8 +477,21 @@ export const ProviderChunkClock = {
     if (deferral instanceof ProviderNotReadyDeferred) {
       return deferral.diagnostic ?? null;
     }
+    if (deferral instanceof ProviderTurnDeferred) {
+      return {
+        status: "timeout",
+        retryAfter: null,
+        elapsedMs: Math.max(0, Math.round(deferral.elapsedMs)),
+      };
+    }
     return null;
   },
+
+  /** True when `deferral` happened because the connector's own chunk work
+   * allowance was too small for the next request, not because the upstream
+   * server refused or errored. */
+  isWorkAllowanceDeferral: (deferral: ProviderChunkDeferral): boolean =>
+    deferral instanceof ProviderTurnDeferred && deferral.stage === "allowance",
 
   /** True when `deferral` represents a real upstream server refusal (HTTP 403/429,
    * WAF challenge, or capacity refusal) that must keep full refusal backoff and
@@ -487,10 +501,17 @@ export const ProviderChunkClock = {
     if (deferral instanceof ProviderRefusedDeferred) {
       return deferral.failure.fault.kind === "rate-limited";
     }
-    if (
-      deferral instanceof ProviderNotReadyDeferred ||
-      deferral instanceof ProviderCapacityDeferred
-    ) {
+    if (deferral instanceof ProviderNotReadyDeferred) {
+      if (deferral.kind !== undefined) return deferral.kind === "refusal";
+      if (deferral.diagnostic !== undefined) {
+        return (
+          deferral.diagnostic.status === 403 ||
+          deferral.diagnostic.status === 429
+        );
+      }
+      return true;
+    }
+    if (deferral instanceof ProviderCapacityDeferred) {
       return true;
     }
     return false;

@@ -1,6 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
-import { Deferred, Effect, Fiber, TestClock, TestContext } from "effect";
-import { fetchWeberbrothersPage } from "./weberbrothers-client";
+import { Deferred, Effect, Either, Fiber, TestClock, TestContext } from "effect";
+import {
+  ProviderChunkClock,
+  ProviderNotReadyDeferred,
+} from "./provider-chunk-clock";
+import {
+  fetchWeberbrothersPage,
+  WEBERBROTHERS_TRANSIENT_COOLDOWN,
+} from "./weberbrothers-client";
 import { streamWeberbrothersInventory } from "./weberbrothers-connector";
 import type { ProviderRequestGate } from "./provider-http-client";
 import { WEBERBROTHERS_CATALOG } from "./weberbrothers-yard-metadata";
@@ -45,6 +52,22 @@ test("Weber stalled body deadline aborts its request and settles reader cleanup"
   expect(canceled).toBe(true);
   expect(signal?.aborted).toBe(true);
   expect(response.body?.locked).toBe(false);
+  expect(Either.isLeft(result) && result.left).toBeInstanceOf(
+    ProviderNotReadyDeferred,
+  );
+  if (Either.isLeft(result) && result.left instanceof ProviderNotReadyDeferred) {
+    expect(ProviderChunkClock.isServerRefusalDeferral(result.left)).toBe(false);
+    expect(ProviderChunkClock.cooldownOf(result.left)).toEqual({
+      ...WEBERBROTHERS_TRANSIENT_COOLDOWN,
+      retryAfterMs: 0,
+    });
+    expect(WEBERBROTHERS_TRANSIENT_COOLDOWN.delayMs).toBeLessThanOrEqual(60_000);
+    expect(ProviderChunkClock.diagnosticOf(result.left)).toMatchObject({
+      status: "timeout",
+      retryAfter: null,
+      elapsedMs: 25_000,
+    });
+  }
 });
 
 test("Weber denied response cancels its unread body exactly once without retry", async () => {
