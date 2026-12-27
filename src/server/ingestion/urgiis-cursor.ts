@@ -44,6 +44,22 @@ export const urgiisCursorBase = {
             accepted: z.number().int().positive(),
             // Model pages that failed this run and reused prior listings.
             deferred: z.number().int().positive().optional(),
+            // Badged models that remained explicitly empty after retry, whose
+            // existing live cars are preserved in Postgres (up to 30% cap).
+            unreadableModels: z.array(z.string().min(1)).max(10_000).optional(),
+            // Models read in full during this run when unreadableModels is set,
+            // used to classify ambiguous-URL (/latest-arrivals/) cars.
+            readModels: z
+              .array(
+                z
+                  .object({
+                    make: z.string().min(1),
+                    model: z.string().min(1),
+                  })
+                  .strict(),
+              )
+              .max(10_000)
+              .optional(),
           })
           .strict(),
         z.object({ code: z.string(), blocked: z.string().min(1) }).strict(),
@@ -169,10 +185,14 @@ function checkpoint(
     throw new Error("IIS census clock is inconsistent");
   state.completed.forEach((done, i) => {
     const tenant = tenants[i];
+    const minFloor =
+      "accepted" in done && done.unreadableModels?.length
+        ? Math.max(1, Math.floor((tenant?.minimumInventory ?? 1) * 0.7))
+        : (tenant?.minimumInventory ?? 0);
     if (
       !tenant ||
       done.code !== tenant.code ||
-      ("accepted" in done && done.accepted < tenant.minimumInventory)
+      ("accepted" in done && done.accepted < minFloor)
     )
       throw new Error("IIS completed tenant prefix or qualified floor changed");
   });
@@ -292,7 +312,7 @@ function checkpoint(
             e.freshness.readAt > state.asOf ||
             (e.freshness.kind === "retry"
               ? e.bytes > 0 && e.freshness.readAt < state.startedAt
-              : e.freshness.kind === "read"
+              : e.freshness.kind === "read" || e.freshness.kind === "unreadable"
                 ? e.freshness.readAt < state.startedAt || e.bytes === 0
                 : // Revalidated detail bodies are counted on the cursor.
                   e.bytes !== 0 ||

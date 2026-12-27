@@ -126,6 +126,7 @@ for (const tenant of rejectedTenants) {
             tenants: [tenant],
             startCursor: cursor,
             maxPages: 3,
+            boundedPages: true,
             readPage: (url) =>
               Effect.tryPromise({
                 try: async () => {
@@ -171,9 +172,7 @@ for (const tenant of rejectedTenants) {
             return;
           }
           expect(result.right.cursor.completed[0]).toMatchObject({
-            blocked: expect.stringContaining(
-              "still returns an explicit empty result",
-            ),
+            blocked: expect.stringContaining("platform-unreachable"),
           });
           const snapshot = await UrgiisReplayArchive.assess(
             tenant.code + "-rejected-census",

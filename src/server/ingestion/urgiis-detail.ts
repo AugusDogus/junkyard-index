@@ -1,4 +1,10 @@
-import { iisAttribute, iisClass, iisElements, iisText } from "./iis-html";
+import {
+  iisAttribute,
+  iisClass,
+  iisElements,
+  iisRegion,
+  iisText,
+} from "./iis-html";
 import { iisDocument } from "./urgiis-catalog";
 import type { UrgiisTenant } from "./urgiis-tenant";
 
@@ -18,14 +24,90 @@ const pageVins = (html: string) =>
     )
     .filter(Boolean);
 
+const escapeRegex = (value: string) =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const hasAlphaNumToken = (haystack: string, needle: string) =>
+  needle.length > 0 &&
+  new RegExp(
+    `(?<![A-Za-z0-9])${escapeRegex(needle)}(?![A-Za-z0-9])`,
+    "i",
+  ).test(haystack);
+
+const hasYearToken = (haystack: string, year: string) =>
+  year.length > 0 &&
+  new RegExp(`(?<!\\d)${escapeRegex(year)}(?!\\d)`).test(haystack);
+
+/**
+ * Checks whether an HTTP 200 detail page with 0 listed part rows still renders
+ * the live vehicle parts template for `expected.stock` and `expected.year`
+ * inside `#iiscont` (as distinct from the sold-car `cstm-error-page-unit`
+ * "No Results.." page or the timed-out model template "No Results Found.").
+ */
+function zeroPartsDetailPresence(
+  html: string,
+  expected: { stock: string; year: string; vins: readonly string[] },
+): "listed" | null {
+  let container: string;
+  try {
+    container = iisRegion(html, (tag) => iisAttribute(tag, "id") === "iiscont");
+  } catch {
+    return null;
+  }
+  const hasPartsSurface =
+    /<[a-z][^>]*\bid\s*=\s*["']products["'][^>]*>/i.test(container) ||
+    /<div\b[^>]*\bclass\s*=\s*["'][^"']*\biisnopartsmatching\b[^"']*["'][^>]*>/i.test(
+      container,
+    ) ||
+    /<table\b[^>]*\bid\s*=\s*["']large["'][^>]*>/i.test(container);
+  if (!hasPartsSurface) return null;
+
+  const headings = iisElements(container, "h1")
+    .map(({ body }) => iisText(body))
+    .filter(Boolean);
+  const activeBreadcrumbs = iisElements(
+    container,
+    "li",
+    (tag) => iisClass(tag, "breadcrumb-item") && iisClass(tag, "active"),
+  )
+    .map(({ body }) => iisText(body))
+    .filter(Boolean);
+  const vins = new Set(
+    expected.vins.map((v) => v.trim().toUpperCase()).filter(Boolean),
+  );
+  const observedVins = pageVins(container);
+
+  if (!headings.length && !activeBreadcrumbs.length) return null;
+
+  const headingMatches =
+    headings.length > 0 &&
+    headings.some(
+      (h) =>
+        hasYearToken(h, expected.year) && hasAlphaNumToken(h, expected.stock),
+    );
+  const breadcrumbConflicts = activeBreadcrumbs.some(
+    (crumb) => crumb.toUpperCase() !== expected.stock.toUpperCase(),
+  );
+  const vinConflicts =
+    vins.size > 0 && observedVins.some((vin) => !vins.has(vin));
+
+  if (!headingMatches || breadcrumbConflicts || vinConflicts)
+    throw new Error(
+      `IIS detail page lists heading ${headings.join(" | ") || "none"}, breadcrumb ${activeBreadcrumbs.join(", ") || "none"}, VIN ${[...new Set(observedVins)].join(", ") || "none"}; expected stock ${expected.stock}, year ${expected.year}${vins.size ? ", VIN " + [...vins].join(", ") : ""}`,
+    );
+  return "listed";
+}
+
 /**
  * Whether a car's native detail page (/parts/MAKE/MODEL/STOCK/YEAR) still
  * lists it. Every listed part row carries the car's stock and year as form
- * inputs, and its VIN. Once the car is gone the page has no part rows and
- * renders "No Results.. Try Browsing Our Parts Or Search Again" (Norb's,
- * November 27, 2026: a sold 2006 Lucerne and an unknown stock). Anything else,
- * including the model template's "No Results Found." or part rows for another
- * car, is not evidence either way and throws.
+ * inputs, and its VIN. A live car with 0 listed parts still renders the
+ * `#iiscont` parts template with its matching year/stock heading and
+ * breadcrumb. Once the car is gone the page has no part rows and renders
+ * "No Results.. Try Browsing Our Parts Or Search Again" (Norb's, November 27,
+ * 2026: a sold 2006 Lucerne and an unknown stock). Anything else, including
+ * the model template's "No Results Found." or part rows for another car, is
+ * not evidence either way and throws.
  */
 export function urgiisDetailPresence(
   raw: string,
@@ -57,6 +139,8 @@ export function urgiisDetailPresence(
     )
   )
     return "gone";
+  const zeroParts = zeroPartsDetailPresence(html, expected);
+  if (zeroParts !== null) return zeroParts;
   throw new Error(
     "IIS detail page has neither part rows nor its native no-results message",
   );

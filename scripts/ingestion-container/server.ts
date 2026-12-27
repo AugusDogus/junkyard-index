@@ -34,6 +34,8 @@ import {
   type DurableSourceCrawlContext,
 } from "../../src/server/ingestion/source-crawl-context";
 import { URGIIS_MAX_CURSOR_BYTES } from "../../src/server/ingestion/urgiis-cursor";
+import { URGIIS_TENANTS } from "../../src/server/ingestion/urgiis-configuration";
+import { UrgiisTenant } from "../../src/server/ingestion/urgiis-tenant";
 import { createWeberbrothersMemoryDetailCache } from "../../src/server/ingestion/weberbrothers-detail-cache";
 import {
   installPageRecorderFetchShim,
@@ -519,6 +521,60 @@ export interface ChunkYardIssuePayload {
   readonly code: string;
   readonly disposition: "blocked" | "preserved";
   readonly reason: string;
+}
+
+export interface ChunkPreservedModelsPayload {
+  readonly code: string;
+  readonly unreadableModels: readonly string[];
+  readonly readModels: readonly { readonly make: string; readonly model: string }[];
+}
+
+/** Extracts per-yard unreadable model preservation directives before cursor gzip-packing. */
+export function extractChunkPreservedModels(
+  source: IngestionSource,
+  cursor: unknown,
+): ChunkPreservedModelsPayload[] {
+  if (source !== "urgiis" || typeof cursor !== "object" || cursor === null) {
+    return [];
+  }
+  const record = cursor as Record<string, unknown>;
+  if (!Array.isArray(record.completed)) return [];
+  const out: ChunkPreservedModelsPayload[] = [];
+  for (const entry of record.completed) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const item = entry as Record<string, unknown>;
+    if (
+      typeof item.code !== "string" ||
+      !Array.isArray(item.unreadableModels) ||
+      item.unreadableModels.length === 0
+    ) {
+      continue;
+    }
+    const unreadableModels = item.unreadableModels.filter(
+      (slug): slug is string => typeof slug === "string" && slug.length > 0,
+    );
+    if (unreadableModels.length === 0) continue;
+    const readModels = Array.isArray(item.readModels)
+      ? item.readModels.flatMap((m) => {
+          if (typeof m !== "object" || m === null) return [];
+          const rec = m as Record<string, unknown>;
+          return typeof rec.make === "string" &&
+            rec.make.length > 0 &&
+            typeof rec.model === "string" &&
+            rec.model.length > 0
+            ? [{ make: rec.make, model: rec.model }]
+            : [];
+        })
+      : [];
+    const tenant = URGIIS_TENANTS.find((t) => t.code === item.code);
+    const yardCodes = tenant
+      ? UrgiisTenant.yards(tenant).map((y) => y.code)
+      : [item.code];
+    for (const code of yardCodes) {
+      out.push({ code, unreadableModels, readModels });
+    }
+  }
+  return out;
 }
 
 export interface ChunkDeferralDiagnosticPayload {
@@ -1059,6 +1115,7 @@ export async function handleChunkRequest(
           )
         : undefined),
   );
+  const preservedModels = extractChunkPreservedModels(source, nextCursor);
   const kernelUsageEvents = kernelUsageStore.recordedEntries();
   const autorecyclerOrgGeoUpdates =
     autorecyclerOrgGeoStore?.recordedUpdates() ?? [];
@@ -1086,6 +1143,7 @@ export async function handleChunkRequest(
     errors: chunk.errors,
     ...(warnings.length > 0 ? { warnings } : {}),
     ...(yardIssues.length > 0 ? { yardIssues } : {}),
+    ...(preservedModels.length > 0 ? { preservedModels } : {}),
     ...(pausedWaitDeferral !== undefined
       ? { deferral: pausedWaitDeferral }
       : {}),

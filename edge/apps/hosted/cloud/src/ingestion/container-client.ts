@@ -2,7 +2,7 @@ import { Effect, Redacted, Schema } from "effect";
 import { CensusVehicle, CensusYard } from "../publication/contracts.ts";
 import { ChunkRequest, ChunkResponse } from "./contracts.ts";
 
-class ChunkRunnerError extends Schema.TaggedError<ChunkRunnerError>()("ChunkRunnerError", {
+export class ChunkRunnerError extends Schema.TaggedError<ChunkRunnerError>()("ChunkRunnerError", {
   message: Schema.String,
   transient: Schema.Boolean,
   status: Schema.optionalKey(Schema.Number),
@@ -64,6 +64,8 @@ function isStrictChunkResponse(value: unknown): value is ChunkResponse {
       if (hasExcessKeys(issue, YARD_ISSUE_KEYS)) return false;
     }
   }
+
+  if (value.keptYards !== undefined || value.preservedModels !== undefined) return false;
 
   if (value.deferral !== undefined && hasExcessKeys(value.deferral, DEFERRAL_DIAGNOSTIC_KEYS)) {
     return false;

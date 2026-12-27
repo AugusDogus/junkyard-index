@@ -414,6 +414,35 @@ describe("a car's detail page shows whether it is still listed", () => {
     ).toBe("gone");
   });
 
+  test("a live 200 detail page with valid supplier and vehicle identity but 0 listed parts keeps the car", () => {
+    // Strip part rows and hidden part-row form inputs from Norb's real live
+    // F150 detail page so 0 parts remain while supplier, breadcrumb, heading,
+    // and #products shell stay intact.
+    const zeroParts = page(f150)
+      .replace(/<tbody\b[^>]*>[\s\S]*?<\/tbody\s*>/gi, "<tbody></tbody>")
+      .replace(/<input\b[^>]*>/gi, "");
+    expect(urgiisDetailPresence(zeroParts, norbs, car)).toBe("listed");
+    expect(
+      urgiisDetailPresence(zeroParts, norbs, { ...car, vins: [""] }),
+    ).toBe("listed");
+    // Another car's 0-part detail page must not confirm this car.
+    for (const wrong of [
+      { ...car, stock: "P21591" },
+      { ...car, year: "2019" },
+    ])
+      expect(() => urgiisDetailPresence(zeroParts, norbs, wrong)).toThrow(
+        "expected stock",
+      );
+    // A 0-part page with the wrong supplier still fails closed.
+    expect(() =>
+      urgiisDetailPresence(
+        zeroParts.replaceAll(norbs.urgid, "OTHER"),
+        norbs,
+        car,
+      ),
+    ).toThrow("supplier");
+  });
+
   test("another car's rows, a timed-out model template or a truncated page are not evidence", () => {
     for (const expected of [
       { ...car, stock: "P21591" },

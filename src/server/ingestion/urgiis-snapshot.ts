@@ -300,6 +300,7 @@ export function urgiisSnapshot(
 export function validateUrgiisSnapshot(
   snapshot: ReturnType<typeof urgiisSnapshot>,
   tenant: UrgiisTenant,
+  unreadableAdvertised = 0,
 ) {
   const { accounting: a, vehicles } = snapshot;
   const eligible = a.recordsProcessed - a.recordsExcluded;
@@ -309,19 +310,34 @@ export function validateUrgiisSnapshot(
       const accepted = vehicles.filter(
         (v) => v.locationCode === yard.code,
       ).length;
-      if (minimum === undefined || minimum < 1 || accepted < minimum)
+      const effectiveFloor =
+        unreadableAdvertised > 0 && minimum !== undefined
+          ? Math.max(1, Math.floor(minimum * 0.7))
+          : minimum;
+      if (
+        minimum === undefined ||
+        minimum < 1 ||
+        accepted + unreadableAdvertised < minimum ||
+        (effectiveFloor !== undefined && accepted < effectiveFloor)
+      )
         throw new Error(
           `IIS ${yard.code} has ${accepted} donors, below its qualified yard floor ${minimum}; preserve prior inventory`,
         );
     }
   }
+  const effectiveTenantFloor =
+    unreadableAdvertised > 0
+      ? Math.max(1, Math.floor(tenant.minimumInventory * 0.7))
+      : tenant.minimumInventory;
+  const effectiveDenominator = eligible + unreadableAdvertised;
   if (
     snapshot.modeledVehicles === 0 ||
-    vehicles.length < tenant.minimumInventory ||
+    vehicles.length + unreadableAdvertised < tenant.minimumInventory ||
+    vehicles.length < effectiveTenantFloor ||
     a.recordsRejected >
-      eligible * SourceValidationPolicy.maximumRejectionRatio ||
+      effectiveDenominator * SourceValidationPolicy.maximumRejectionRatio ||
     a.duplicateVehicles >
-      eligible * SourceValidationPolicy.maximumDuplicateRatio ||
+      effectiveDenominator * SourceValidationPolicy.maximumDuplicateRatio ||
     vehicles.length + a.recordsRejected + a.duplicateVehicles !== eligible
   )
     throw new Error(

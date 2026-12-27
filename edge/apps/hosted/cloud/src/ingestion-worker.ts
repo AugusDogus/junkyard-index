@@ -41,6 +41,7 @@ import {
   httpChunkRunner,
   type ChunkRunnerSendResult,
 } from "./ingestion/container-client.ts";
+import { resolveUrgiisKeptYards, wrapUrgiisChunkRunner } from "./ingestion/urgiis-kept-yards.ts";
 import { containerSecretHeader, IngestionContainerRunner } from "./ingestion/container-do.ts";
 import {
   buildHttpRunnerChunkRequest,
@@ -794,7 +795,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                   ? `cf-${source}-${params.day}-${currentMs}-${slotName}`
                   : `cf-${source}-${params.day}-${currentMs}`;
 
-                const runner = Option.isSome(baseUrl)
+                const baseRunner = Option.isSome(baseUrl)
                   ? httpChunkRunner(baseUrl.value, secret.value)
                   : isWorkerHttpSource(source)
                     ? containerChunkRunner((body) =>
@@ -805,6 +806,13 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
 
                         return callContainer(slotName, body, containerSecretHeader(secret.value));
                       });
+
+                const runner =
+                  source === "urgiis"
+                    ? wrapUrgiisChunkRunner(baseRunner, (specs) =>
+                        resolveUrgiisKeptYards(specs).pipe(Effect.provide(database)),
+                      )
+                    : baseRunner;
 
                 const runParams: Parameters<typeof runSourceDailyIngestion>[0] = {
                   source,

@@ -76,11 +76,12 @@ export function urgiisClosingEvidence(
         observed.records.length === 0 &&
         control.count >= URGIIS_EMPTY_MODEL_MINIMUM &&
         !urgiisBrokenModelRoute(control) &&
-        // A deferred or revalidated model already failed its page this run.
+        // A deferred, revalidated or unreadable model already failed its page this run.
         !(
           observed.kind === "model" &&
           (observed.freshness.kind === "deferred" ||
-            observed.freshness.kind === "revalidated")
+            observed.freshness.kind === "revalidated" ||
+            observed.freshness.kind === "unreadable")
         )
       )
         retry.push(control);

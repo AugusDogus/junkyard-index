@@ -97,6 +97,19 @@ export const ChunkYardIssue = Schema.Struct({
 
 export type ChunkYardIssue = typeof ChunkYardIssue.Type;
 
+export const UrgiisPreservedModels = Schema.Struct({
+  code: Schema.NonEmptyString,
+  unreadableModels: Schema.NonEmptyArray(Schema.NonEmptyString),
+  readModels: Schema.Array(
+    Schema.Struct({
+      make: Schema.NonEmptyString,
+      model: Schema.NonEmptyString,
+    }),
+  ),
+});
+
+export type UrgiisPreservedModels = typeof UrgiisPreservedModels.Type;
+
 export const ChunkDeferralDiagnostic = Schema.Struct({
   status: Schema.Union([Schema.Int, Schema.Literal("timeout")]),
   retryAfter: Schema.NullOr(Schema.String),
@@ -129,6 +142,7 @@ export const ChunkResponse = Schema.Struct({
   warnings: Schema.optionalKey(Schema.Array(Schema.String)),
   yardIssues: Schema.optionalKey(Schema.Array(ChunkYardIssue)),
   keptYards: Schema.optionalKey(Schema.Array(CensusKeptYard)),
+  preservedModels: Schema.optionalKey(Schema.Array(UrgiisPreservedModels)),
   deferral: Schema.optionalKey(ChunkDeferralDiagnostic),
   checkpointState: Schema.optionalKey(Schema.Unknown),
   checkpointStatePath: Schema.optionalKey(Schema.NonEmptyString),

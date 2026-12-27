@@ -61,12 +61,19 @@ let arrivals: UrgiisRecord[] = [];
 const timedOut = document(
   '<div class="alert alert-warning m-3 text-center" role="alert"><h3>No Results Found. Try Browsing Our Parts Or Search Again</h3></div>',
 );
-/** A car's detail page: one part row, or the native no-results message. */
-const detail = (record: UrgiisRecord | undefined) =>
+/** A car's detail page: one part row, a live car with 0 parts, or the native no-results message. */
+const detail = (
+  record: UrgiisRecord | undefined,
+  options: { zeroParts?: boolean } = {},
+) =>
   record
-    ? document(
-        `<table><tr><td><ul><li class="iispartpagevin"><strong>VIN: </strong>${escape(record.vins[0] ?? "")}</li></ul></td><td><form class="carte"><input type="hidden" name="yearin" value="${escape(record.years[0] ?? "")}" /><input type="hidden" name="stockno" value="${escape(record.stock ?? "")}" /></form></td></tr></table>`,
-      )
+    ? options.zeroParts
+      ? document(
+          `<nav class="breadcrumb"><nav aria-label="breadcrumb"><ol class="breadcrumb mobile-breadcrumb"><li class="breadcrumb-item active" aria-current="page">${escape(record.stock ?? "")}</li></ol></nav></nav><h1>Used ${escape(record.years[0] ?? "")} ${escape(record.titles[0] ?? "")} ${escape(record.stock ?? "")}</h1><div id="products" class="table-responsive"><div class="iisnopartsmatching"><h3>No parts found. Please click the inquire button for order assistance or change filter selection.</h3></div><table id="large"><tbody></tbody></table></div>`,
+        )
+      : document(
+          `<table><tr><td><ul><li class="iispartpagevin"><strong>VIN: </strong>${escape(record.vins[0] ?? "")}</li></ul></td><td><form class="carte"><input type="hidden" name="yearin" value="${escape(record.years[0] ?? "")}" /><input type="hidden" name="stockno" value="${escape(record.stock ?? "")}" /></form></td></tr></table>`,
+        )
     : document(
         '<div class="cstm-error-page-unit"><h3 class="text-transform nothing found RRRRSSS">No Results.. Try Browsing Our Parts Or Search Again</h3></div>',
       );
@@ -90,6 +97,10 @@ interface Day {
   equinoxCards?: readonly UrgiisRecord[];
   /** Stocks whose car has left: its detail page has no part rows. */
   gone?: readonly string[];
+  /** Stocks whose detail page returns HTTP 404 (car sold/removed). */
+  missingDetail?: readonly string[];
+  /** Stocks whose detail page is live HTTP 200 with valid vehicle identity but 0 parts. */
+  zeroPartsDetail?: readonly string[];
   /** Stocks whose detail page request always fails. */
   failDetail?: readonly string[];
   /** Live badge changes by model path. */
@@ -162,8 +173,15 @@ async function run(day: Day = {}) {
           const car = cars.get(url);
           if (car) {
             if (day.failDetail?.includes(car.stock ?? "")) return fail();
+            if (day.missingDetail?.includes(car.stock ?? ""))
+              return Effect.fail({
+                ...urgiisError("request/body " + url, "Expected complete HTTP200 text/html; received HTTP404"),
+                kind: "missing" as const,
+              });
             return Effect.succeed(
-              detail(day.gone?.includes(car.stock ?? "") ? undefined : car),
+              detail(day.gone?.includes(car.stock ?? "") ? undefined : car, {
+                zeroParts: day.zeroPartsDetail?.includes(car.stock ?? ""),
+              }),
             );
           }
           const page = pages.get(url);
@@ -507,4 +525,50 @@ test("a rechecked model keeps its new arrivals after they leave the arrivals win
   expect(urgiisYardChecks(later.cursor)).toEqual([
     { locationCode: tenant.yard.code, outcome: "fetched" },
   ]);
+});
+
+test("revalidation treats a sold car HTTP 404 detail page as gone without failing or blocking", async () => {
+  const sold = departing();
+  const result = await run({
+    previous: baseline.cursor,
+    now: start + 6 * DAY,
+    empty: [equinoxPath()],
+    missingDetail: [sold],
+    badge: { [equinoxPath()]: equinox.model.count - 1 },
+  });
+  expect(result.cursor.completed).toEqual([
+    { code: tenant.code, accepted: baseline.vehicles.length - 1 },
+  ]);
+  expect(urgiisYardChecks(result.cursor)).toEqual([
+    { locationCode: tenant.yard.code, outcome: "fetched" },
+  ]);
+  expect(stocks(result.vehicles)).toEqual(
+    stocks(baseline.vehicles.filter((v) => v.stockNumber !== sold)),
+  );
+  // Sold car detail URL was fetched once and treated as gone (no 3-chunk retry).
+  expect(result.details).toHaveLength(equinox.records.length);
+  expect(result.warnings.join(" ")).toContain(
+    `${equinox.records.length - 1} still listed, 1 gone`,
+  );
+});
+
+test("revalidation treats a live HTTP 200 detail page with 0 listed parts as present", async () => {
+  const zeroPartStock = departing();
+  const result = await run({
+    previous: baseline.cursor,
+    now: start + 6 * DAY,
+    empty: [equinoxPath()],
+    zeroPartsDetail: [zeroPartStock],
+  });
+  expect(result.cursor.completed).toEqual([
+    { code: tenant.code, accepted: baseline.vehicles.length },
+  ]);
+  expect(urgiisYardChecks(result.cursor)).toEqual([
+    { locationCode: tenant.yard.code, outcome: "fetched" },
+  ]);
+  expect(stocks(result.vehicles)).toEqual(stocks(baseline.vehicles));
+  expect(result.details).toHaveLength(equinox.records.length);
+  expect(result.warnings.join(" ")).toContain(
+    `${equinox.records.length} still listed, 0 gone`,
+  );
 });
