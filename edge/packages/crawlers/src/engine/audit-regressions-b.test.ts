@@ -180,16 +180,18 @@ describe("Audit regressions B & D (#9-#13, #16-#17)", () => {
       startedAt: 1_800_000_000_000,
       lifetimeExpiresAt: 1_800_086_400_000,
       restartsThisAttempt: 0,
+      retryLaterCount: 0,
       phase: "crawling" as const,
       waiting: [],
       doneKeys: ["p1"],
+      pageAttempts: {},
       closingCandidates: [],
       closingFailedPageKeys: [],
       counts: EngineProgress.emptyCounts(),
-      yardStats: [],
-      sliceObservations: [],
-      unreadableSlices: [],
+      sourceClaimedTotal: null,
+      partRecords: [],
       enrichmentDiscrepancies: [],
+      closingEnrichmentDiscrepancies: [],
       guardFailures: [],
       transportBlockedYards: [],
       discoveredYards: [],
@@ -228,6 +230,7 @@ describe("Audit regressions B & D (#9-#13, #16-#17)", () => {
         {
           identityKey: "1HGCM82633A800001",
           pageKey: "p1",
+          partKey: "__yard__",
           vehicle: makeVehicle("1HGCM82633A800001", yard),
         },
       ]),
@@ -238,6 +241,7 @@ describe("Audit regressions B & D (#9-#13, #16-#17)", () => {
         {
           identityKey: "1HGCM82633A800002",
           pageKey: "p1",
+          partKey: "__yard__",
           vehicle: makeVehicle("1HGCM82633A800002", yard),
         },
       ]),
@@ -271,6 +275,16 @@ describe("Audit regressions B & D (#9-#13, #16-#17)", () => {
             identityKey: "1HGCM82633A700001",
             row: { vin: "1HGCM82633A700001" },
           },
+          {
+            yardCode: yard.code,
+            identityKey: "1HGCM82633A700002",
+            row: { vin: "1HGCM82633A700002" },
+          },
+          {
+            yardCode: yard.code,
+            identityKey: "1HGCM82633A700003",
+            row: { vin: "1HGCM82633A700003" },
+          },
           { yardCode: yard.code, identityKey: "bad-car", row: { vin: "", bad: true } },
         ],
       }),
@@ -296,7 +310,7 @@ describe("Audit regressions B & D (#9-#13, #16-#17)", () => {
     expect(ChunkRunOutcome.$is("Complete")(res11)).toBe(true);
 
     if (ChunkRunOutcome.$is("Complete")(res11)) {
-      expect(res11.counts.accepted).toBe(1);
+      expect(res11.counts.accepted).toBe(3);
       expect(res11.counts.rejected).toBe(1);
     }
   });
@@ -403,7 +417,7 @@ describe("Audit regressions B & D (#9-#13, #16-#17)", () => {
       }),
     );
 
-    await expect(PageBody.readText(shortBudgetPage)).rejects.toThrow(/timed out/i);
+    await expect(PageBody.readText(shortBudgetPage)).rejects.toThrow(/chunk wall budget/i);
   });
 
   test("#16 strict replay fails on missing closing page & unmatched request; compareParity catches tripled cars, missing yards, kept reason diffs, and rejected VIN diffs", async () => {

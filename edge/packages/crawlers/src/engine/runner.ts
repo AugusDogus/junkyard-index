@@ -18,16 +18,16 @@ import type {
   IngestionDay,
   JsonValue,
   KeptYardReason,
+  PriorRunSnapshot,
   SourceDefinition,
   YardOutcome,
 } from "./public.ts";
 import { selectClosingPagesForYards } from "./runner-closing.ts";
-import { finalizeRunYards, type PriorRunSnapshot } from "./runner-finalize.ts";
+import { finalizeRunYards } from "./runner-finalize.ts";
 import {
   executeSinglePageStep,
   resolveAllYards,
   type ChunkStepState,
-  type PageStepDirective,
   type RejectedVehicleDiagnostic,
 } from "./runner-step.ts";
 import {
@@ -50,6 +50,23 @@ export interface EngineDiagnostics {
   readonly enrichmentOnlyDroppedCount: number;
   readonly confirmedFromPriorRoster: number;
   readonly conflictCount: number;
+}
+
+export function emptyDiagnostics(overrides?: Partial<EngineDiagnostics>): EngineDiagnostics {
+  return {
+    warnings: [],
+    restartedFromExpiry: false,
+    cachedEmptyRetries: 0,
+    cachedEmptyPreserved: 0,
+    rejectedDetails: [],
+    cursorExceededSoftLimit: false,
+    pagesExecutedThisChunk: 0,
+    waitingForVinCount: 0,
+    enrichmentOnlyDroppedCount: 0,
+    confirmedFromPriorRoster: 0,
+    conflictCount: 0,
+    ...overrides,
+  };
 }
 
 export type ChunkRunOutcome = Data.TaggedEnum<{
@@ -104,22 +121,19 @@ export interface RunEngineChunkInput<TRow, TState extends JsonValue | undefined>
   readonly cursorSoftLimitBytes?: number | undefined;
 }
 
-const TRANSIENT_KEPT_REASONS = new Set<KeptYardReason>([
+const TRANSIENT_KEPT = new Set<KeptYardReason>([
   "second-read-drift",
   "transport-blocked",
   "unreadable-opening",
   "empty-closing-unconfirmed",
 ]);
 
-function readAllVehicles(
-  store: EnginePartStore,
-  parts: readonly VehiclePartRef[],
-): Effect.Effect<readonly StagedVehicleEntry[], PartStoreError> {
+function readAllVehicles(store: EnginePartStore, parts: readonly VehiclePartRef[]) {
   return Effect.gen(function* () {
     const all: StagedVehicleEntry[] = [];
 
     for (const ref of parts) {
-      for (const entry of yield* EngineProgress.readVehiclePart(store, ref)) all.push(entry);
+      for (const e of yield* EngineProgress.readVehiclePart(store, ref)) all.push(e);
     }
 
     return all;
@@ -130,78 +144,50 @@ function flushBatched<T, TRef>(
   items: T[],
   batchSize: number,
   target: TRef[],
-  writeBatch: (ordinal: number, batch: readonly T[]) => Effect.Effect<TRef, PartStoreError>,
-): Effect.Effect<void, PartStoreError> {
+  write: (ordinal: number, batch: readonly T[]) => Effect.Effect<TRef, PartStoreError>,
+) {
   return Effect.gen(function* () {
-    for (let offset = 0; offset < items.length; offset += batchSize) {
-      target.push(yield* writeBatch(target.length, items.slice(offset, offset + batchSize)));
+    for (let i = 0; i < items.length; i += batchSize) {
+      target.push(yield* write(target.length, items.slice(i, i + batchSize)));
     }
 
     items.length = 0;
   });
 }
 
-function createStepState<TState extends JsonValue | undefined>(
-  base: EngineProgressV1<TState>,
+function toStepState<TState extends JsonValue | undefined>(
+  b: EngineProgressV1<TState>,
 ): ChunkStepState<TState> {
   return {
-    waiting: [...base.waiting],
-    doneKeySet: new Set(base.doneKeys),
-    closingCandidates: [...base.closingCandidates],
-    closingFailedPageKeys: new Set(base.closingFailedPageKeys),
-    yardStats: [...base.yardStats],
-    sliceObservations: [...base.sliceObservations],
-    unreadableSlices: [...base.unreadableSlices],
-    enrichmentDiscrepancies: [...base.enrichmentDiscrepancies],
-    guardFailures: [...base.guardFailures],
-    transportBlockedYards: [...base.transportBlockedYards],
-    discoveredYards: [...base.discoveredYards],
+    waiting: [...b.waiting],
+    doneKeySet: new Set(b.doneKeys),
+    pageAttempts: { ...b.pageAttempts },
+    closingCandidates: [...b.closingCandidates],
+    closingFailedPageKeys: new Set(b.closingFailedPageKeys),
+    partRecords: b.partRecords.map((r) => ({ ...r })),
+    enrichmentDiscrepancies: [...b.enrichmentDiscrepancies],
+    closingEnrichmentDiscrepancies: [...b.closingEnrichmentDiscrepancies],
+    guardFailures: [...b.guardFailures],
+    transportBlockedYards: [...b.transportBlockedYards],
+    discoveredYards: [...b.discoveredYards],
     stagedOpeningVehicles: [],
     stagedClosingVehicles: [],
     stagedObservedVins: [],
     stagedReceipts: [],
-    vehicleParts: [...base.vehicleParts],
-    closingVehicleParts: [...base.closingVehicleParts],
-    observedVinParts: [...base.observedVinParts],
-    receiptParts: [...base.receiptParts],
+    vehicleParts: [...b.vehicleParts],
+    closingVehicleParts: [...b.closingVehicleParts],
+    observedVinParts: [...b.observedVinParts],
+    receiptParts: [...b.receiptParts],
     seenOpeningVinsByYard: new Map(),
     rejectedDetails: [],
-    counts: { ...base.counts },
-    // SAFETY: base.sourceState is initialized from TState.
-    sourceState: base.sourceState as TState,
+    counts: { ...b.counts },
+    sourceClaimedTotal: b.sourceClaimedTotal,
+    // SAFETY: b.sourceState was initialized from TState.
+    sourceState: b.sourceState as TState,
     cachedEmptyRetries: 0,
     cachedEmptyPreserved: 0,
     pagesExecutedThisChunk: 0,
   };
-}
-
-function outcomeFromDirective(
-  directive: Exclude<PageStepDirective, { readonly kind: "next" }>,
-  cursor: EngineCursorEnvelope,
-  diagnostics: EngineDiagnostics,
-): ChunkRunOutcome {
-  if (directive.kind === "continue-chunk") return ChunkRunOutcome.Continue({ cursor, diagnostics });
-
-  if (directive.kind === "defer") {
-    return ChunkRunOutcome.Defer({
-      cursor,
-      deferMs: directive.deferMs,
-      reason: directive.reason,
-      diagnostics,
-    });
-  }
-
-  if (directive.kind === "retry-later") {
-    return ChunkRunOutcome.RetryLater({
-      cursor,
-      retryAfterMs: directive.retryAfterMs,
-      reason: directive.reason,
-      outcomes: [],
-      diagnostics,
-    });
-  }
-
-  return ChunkRunOutcome.Failed({ cursor, reason: directive.reason, outcomes: [], diagnostics });
 }
 
 export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
@@ -224,36 +210,43 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
 
     const warnings: string[] = [];
 
-    const emitWarning = (warning: string) => {
-      warnings.push(warning);
-      input.onWarning?.(warning);
+    const emitWarning = (w: string) => {
+      warnings.push(w);
+      input.onWarning?.(w);
     };
 
     let restartedFromExpiry = false;
     let cursorExceededSoftLimit = false;
 
-    const buildFreshProgress = (restartsThisAttempt: number): EngineProgressV1<TState> => {
-      const started = input.definition.start();
-      const startTime = now();
+    const freshProgress = (
+      restartsThisAttempt: number,
+      keep?: {
+        readonly startedAt: number;
+        readonly lifetimeExpiresAt: number;
+        readonly retryLaterCount: number;
+      },
+    ): EngineProgressV1<TState> => {
+      const started = input.definition.start(input.priorState);
+      const startedAt = keep?.startedAt ?? now();
 
       return {
         version: 1,
-        source: input.definition.source,
-        day: input.day,
-        runId: input.runId,
-        startedAt: startTime,
-        lifetimeExpiresAt: startTime + limits.censusLifetimeMs,
+        ...scope,
+        startedAt,
+        lifetimeExpiresAt: keep?.lifetimeExpiresAt ?? startedAt + limits.censusLifetimeMs,
         restartsThisAttempt,
+        retryLaterCount: keep?.retryLaterCount ?? 0,
         phase: "opening",
         waiting: [...started.pages],
         doneKeys: [],
+        pageAttempts: {},
         closingCandidates: [],
         closingFailedPageKeys: [],
         counts: EngineProgress.emptyCounts(),
-        yardStats: [],
-        sliceObservations: [],
-        unreadableSlices: [],
+        sourceClaimedTotal: null,
+        partRecords: [],
         enrichmentDiscrepancies: [],
+        closingEnrichmentDiscrepancies: [],
         guardFailures: [],
         transportBlockedYards: [],
         discoveredYards: [],
@@ -265,30 +258,31 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       };
     };
 
-    const packProgress = (target: EngineProgressV1<TState>) =>
+    const pack = (target: EngineProgressV1<TState>) =>
       EngineProgress.packCursor(target, input.partStore, {
         warnBytes: input.cursorWarnBytes,
         softLimitBytes: input.cursorSoftLimitBytes,
         onWarning: emitWarning,
       }).pipe(
-        Effect.tap((packed) =>
+        Effect.tap((p) =>
           Effect.sync(() => {
-            if (packed.exceededSoftLimit) cursorExceededSoftLimit = true;
+            if (p.exceededSoftLimit) cursorExceededSoftLimit = true;
           }),
         ),
+        Effect.map((p) => p.envelope),
       );
 
     let progress: EngineProgressV1<TState> =
       input.cursor === null
-        ? buildFreshProgress(0)
+        ? freshProgress(0)
         : yield* EngineProgress.unpackCursor(input.cursor, input.partStore, {
             source: input.definition.source,
             runId: input.runId,
           }).pipe(
-            Effect.map((unpacked) => ({
-              ...unpacked,
+            Effect.map((u) => ({
+              ...u,
               // SAFETY: sourceState was serialized from this SourceDefinition's TState.
-              sourceState: unpacked.sourceState as TState,
+              sourceState: u.sourceState as TState,
             })),
           );
 
@@ -299,10 +293,8 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
 
       if (progress.restartsThisAttempt < limits.maxInAttemptRestarts) {
         restartedFromExpiry = true;
-        emitWarning(
-          `Census lifetime expired for ${progress.source} (${progress.runId}); restarting cleanly from page 1.`,
-        );
-        progress = buildFreshProgress(progress.restartsThisAttempt + 1);
+        emitWarning(`Census lifetime expired for ${progress.source}; restarting from page 1.`);
+        progress = freshProgress(progress.restartsThisAttempt + 1);
 
         return "restarted";
       }
@@ -311,257 +303,292 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
     };
 
     const initialExpiry = checkLifetime();
-    let stepState = createStepState(progress);
+    let state = toStepState(progress);
     let phase = progress.phase;
 
-    const buildDiagnostics = (reconciled?: {
-      readonly waitingForVinCount: number;
-      readonly enrichmentOnlyDroppedCount: number;
-      readonly confirmedFromPriorRoster: number;
-      readonly conflictCount: number;
-    }): EngineDiagnostics => ({
-      warnings,
-      restartedFromExpiry,
-      cachedEmptyRetries: stepState.cachedEmptyRetries,
-      cachedEmptyPreserved: stepState.cachedEmptyPreserved,
-      rejectedDetails: stepState.rejectedDetails,
-      cursorExceededSoftLimit,
-      pagesExecutedThisChunk: stepState.pagesExecutedThisChunk,
-      waitingForVinCount: reconciled?.waitingForVinCount ?? 0,
-      enrichmentOnlyDroppedCount: reconciled?.enrichmentOnlyDroppedCount ?? 0,
-      confirmedFromPriorRoster: reconciled?.confirmedFromPriorRoster ?? 0,
-      conflictCount: reconciled?.conflictCount ?? 0,
-    });
+    const diag = (rec?: Partial<EngineDiagnostics>) =>
+      emptyDiagnostics({
+        warnings,
+        restartedFromExpiry,
+        cachedEmptyRetries: state.cachedEmptyRetries,
+        cachedEmptyPreserved: state.cachedEmptyPreserved,
+        rejectedDetails: state.rejectedDetails,
+        cursorExceededSoftLimit,
+        pagesExecutedThisChunk: state.pagesExecutedThisChunk,
+        ...rec,
+      });
 
     const failSecondExpiry = (cursor: EngineCursorEnvelope) =>
       ChunkRunOutcome.Failed({
         cursor,
-        reason: `Census lifetime expired a second time in the same attempt for ${progress.source}.`,
+        reason: `Census lifetime expired a second time for ${progress.source}.`,
         outcomes: [],
-        diagnostics: buildDiagnostics(),
+        diagnostics: diag(),
       });
 
-    if (initialExpiry === "expired-second") {
-      return failSecondExpiry((yield* packProgress(progress)).envelope);
-    }
+    if (initialExpiry === "expired-second") return failSecondExpiry(yield* pack(progress));
 
-    if (stepState.vehicleParts.length > 0) {
-      for (const entry of yield* readAllVehicles(input.partStore, stepState.vehicleParts)) {
-        let set = stepState.seenOpeningVinsByYard.get(entry.vehicle.locationCode);
-
-        if (set === undefined) {
-          set = new Set();
-          stepState.seenOpeningVinsByYard.set(entry.vehicle.locationCode, set);
-        }
-
-        set.add(entry.vehicle.vin.toUpperCase());
-      }
+    for (const entry of yield* readAllVehicles(input.partStore, state.vehicleParts)) {
+      const set = state.seenOpeningVinsByYard.get(entry.vehicle.locationCode) ?? new Set<string>();
+      set.add(entry.vehicle.vin.toUpperCase());
+      state.seenOpeningVinsByYard.set(entry.vehicle.locationCode, set);
     }
 
     const flushStaged = () =>
       Effect.gen(function* () {
         yield* flushBatched(
-          stepState.stagedOpeningVehicles,
+          state.stagedOpeningVehicles,
           ENGINE_LIMITS.maxVehiclesPerPart,
-          stepState.vehicleParts,
-          (ord, b) => EngineProgress.writeVehiclePart(input.partStore, scope, ord, b, "opening"),
+          state.vehicleParts,
+          (o, b) => EngineProgress.writeVehiclePart(input.partStore, scope, o, b, "opening"),
         );
-
         yield* flushBatched(
-          stepState.stagedClosingVehicles,
+          state.stagedClosingVehicles,
           ENGINE_LIMITS.maxVehiclesPerPart,
-          stepState.closingVehicleParts,
-          (ord, b) => EngineProgress.writeVehiclePart(input.partStore, scope, ord, b, "closing"),
+          state.closingVehicleParts,
+          (o, b) => EngineProgress.writeVehiclePart(input.partStore, scope, o, b, "closing"),
         );
-
         yield* flushBatched(
-          stepState.stagedObservedVins,
+          state.stagedObservedVins,
           Number.MAX_SAFE_INTEGER,
-          stepState.observedVinParts,
-          (ord, b) => EngineProgress.writeObservedVinPart(input.partStore, scope, ord, b),
+          state.observedVinParts,
+          (o, b) => EngineProgress.writeObservedVinPart(input.partStore, scope, o, b),
         );
-
         yield* flushBatched(
-          stepState.stagedReceipts,
+          state.stagedReceipts,
           ENGINE_LIMITS.maxReceiptsPerPart,
-          stepState.receiptParts,
-          (ord, b) => EngineProgress.writeReceiptPart(input.partStore, scope, ord, b),
+          state.receiptParts,
+          (o, b) => EngineProgress.writeReceiptPart(input.partStore, scope, o, b),
         );
       });
 
-    const snapshotProgress = (
-      overrideVehicleParts?: readonly VehiclePartRef[],
+    const snapshot = (
+      vehicleParts: readonly VehiclePartRef[] = state.vehicleParts,
+      retryLaterCount = progress.retryLaterCount,
     ): EngineProgressV1<TState> => ({
       ...progress,
+      retryLaterCount,
       phase,
-      waiting: stepState.waiting,
-      doneKeys: [...stepState.doneKeySet],
-      closingCandidates: stepState.closingCandidates,
-      closingFailedPageKeys: [...stepState.closingFailedPageKeys],
-      counts: stepState.counts,
-      yardStats: stepState.yardStats,
-      sliceObservations: stepState.sliceObservations,
-      unreadableSlices: stepState.unreadableSlices,
-      enrichmentDiscrepancies: stepState.enrichmentDiscrepancies,
-      guardFailures: stepState.guardFailures,
-      transportBlockedYards: stepState.transportBlockedYards,
-      discoveredYards: stepState.discoveredYards,
-      vehicleParts: overrideVehicleParts ?? stepState.vehicleParts,
-      closingVehicleParts: stepState.closingVehicleParts,
-      observedVinParts: stepState.observedVinParts,
-      receiptParts: stepState.receiptParts,
-      sourceState: stepState.sourceState,
+      waiting: state.waiting,
+      doneKeys: [...state.doneKeySet],
+      pageAttempts: state.pageAttempts,
+      closingCandidates: state.closingCandidates,
+      closingFailedPageKeys: [...state.closingFailedPageKeys],
+      counts: state.counts,
+      sourceClaimedTotal: state.sourceClaimedTotal,
+      partRecords: state.partRecords,
+      enrichmentDiscrepancies: state.enrichmentDiscrepancies,
+      closingEnrichmentDiscrepancies: state.closingEnrichmentDiscrepancies,
+      guardFailures: state.guardFailures,
+      transportBlockedYards: state.transportBlockedYards,
+      discoveredYards: state.discoveredYards,
+      vehicleParts,
+      closingVehicleParts: state.closingVehicleParts,
+      observedVinParts: state.observedVinParts,
+      receiptParts: state.receiptParts,
+      sourceState: state.sourceState,
     });
 
-    const flushAndPack = () =>
-      flushStaged().pipe(Effect.andThen(Effect.suspend(() => packProgress(snapshotProgress()))));
+    const flushAndPack = (retryLaterCount?: number) =>
+      flushStaged().pipe(
+        Effect.andThen(Effect.suspend(() => pack(snapshot(state.vehicleParts, retryLaterCount)))),
+      );
 
-    const enqueueClosingIfNeeded = (): boolean => {
+    const enqueueClosing = (): boolean => {
       if (phase === "closing" || phase === "complete") return false;
 
-      const closingPages = selectClosingPagesForYards({
+      const closing = selectClosingPagesForYards({
         pagination: input.definition.pagination,
-        yards: resolveAllYards(input.definition, stepState.discoveredYards),
-        closingCandidates: stepState.closingCandidates,
-        yardStats: stepState.yardStats,
-        transportBlockedYards: stepState.transportBlockedYards,
-        guardFailures: stepState.guardFailures,
-        doneKeySet: stepState.doneKeySet,
+        yards: resolveAllYards(input.definition, state.discoveredYards),
+        closingCandidates: state.closingCandidates,
+        partRecords: state.partRecords,
+        transportBlockedYards: state.transportBlockedYards,
+        guardFailures: state.guardFailures,
+        doneKeySet: state.doneKeySet,
       });
 
-      if (closingPages.length === 0) return false;
+      if (closing.length === 0) return false;
 
-      for (const closingPage of closingPages) stepState.waiting.push(closingPage);
+      state.waiting.push(...closing);
       phase = "closing";
 
       return true;
     };
 
-    const transportSession = createChunkTransportSession(now());
+    const session = createChunkTransportSession(now());
 
-    while (stepState.pagesExecutedThisChunk < limits.maxPagesPerChunk) {
+    while (state.pagesExecutedThisChunk < limits.maxPagesPerChunk) {
       const midExpiry = checkLifetime();
 
       if (midExpiry === "restarted") {
-        stepState = createStepState(progress);
+        state = toStepState(progress);
         phase = progress.phase;
         continue;
       }
 
-      if (midExpiry === "expired-second") return failSecondExpiry((yield* flushAndPack()).envelope);
+      if (midExpiry === "expired-second") return failSecondExpiry(yield* flushAndPack());
 
-      if (stepState.waiting.length === 0 && !enqueueClosingIfNeeded()) {
+      if (state.waiting.length === 0 && !enqueueClosing()) {
         phase = "complete";
         break;
       }
 
-      const nextPage = stepState.waiting.shift();
+      const nextPage = state.waiting.shift();
 
       if (nextPage === undefined) break;
 
-      if (stepState.doneKeySet.has(nextPage.key)) continue;
+      if (state.doneKeySet.has(nextPage.key)) continue;
 
       if (
         nextPage.yardCode !== undefined &&
-        (stepState.transportBlockedYards.some((e) => e.yardCode === nextPage.yardCode) ||
-          stepState.guardFailures.some((e) => e.yardCode === nextPage.yardCode))
+        (state.transportBlockedYards.some((e) => e.yardCode === nextPage.yardCode) ||
+          state.guardFailures.some((e) => e.yardCode === nextPage.yardCode))
       ) {
-        stepState.doneKeySet.add(nextPage.key);
+        state.doneKeySet.add(nextPage.key);
         continue;
       }
 
       if (phase === "opening") phase = "crawling";
 
-      const directive = yield* executeSinglePageStep({
+      const d = yield* executeSinglePageStep({
         definition: input.definition,
         page: nextPage,
-        state: stepState,
+        state,
         limits,
         transports: input.transports,
-        session: transportSession,
+        session,
+        priorRun: input.priorState,
         now,
         sleep,
         emitWarning,
       });
 
-      if (directive.kind !== "next") {
-        return outcomeFromDirective(
-          directive,
-          (yield* flushAndPack()).envelope,
-          buildDiagnostics(),
-        );
+      if (d.kind === "continue-chunk") {
+        return ChunkRunOutcome.Continue({ cursor: yield* flushAndPack(), diagnostics: diag() });
       }
 
-      if (stepState.stagedOpeningVehicles.length >= ENGINE_LIMITS.maxVehiclesPerPart) {
+      if (d.kind === "defer") {
+        return ChunkRunOutcome.Defer({
+          cursor: yield* flushAndPack(),
+          deferMs: d.deferMs,
+          reason: d.reason,
+          diagnostics: diag(),
+        });
+      }
+
+      if (d.kind === "retry-later") {
+        const nextRetries = progress.retryLaterCount + 1;
+        const cursor = yield* flushAndPack(nextRetries);
+
+        return nextRetries >= limits.maxRetryLaterAttempts
+          ? ChunkRunOutcome.Failed({
+              cursor,
+              reason: `Exhausted ${limits.maxRetryLaterAttempts} retry-later attempts: ${d.reason}`,
+              outcomes: [],
+              diagnostics: diag(),
+            })
+          : ChunkRunOutcome.RetryLater({
+              cursor,
+              retryAfterMs: d.retryAfterMs,
+              reason: d.reason,
+              outcomes: [],
+              diagnostics: diag(),
+            });
+      }
+
+      if (d.kind === "failed") {
+        return ChunkRunOutcome.Failed({
+          cursor: yield* flushAndPack(),
+          reason: d.reason,
+          outcomes: [],
+          diagnostics: diag(),
+        });
+      }
+
+      if (state.stagedOpeningVehicles.length >= ENGINE_LIMITS.maxVehiclesPerPart)
         yield* flushStaged();
-      }
     }
 
-    if (stepState.waiting.length === 0 && phase !== "complete" && !enqueueClosingIfNeeded()) {
-      phase = "complete";
-    }
-
+    if (state.waiting.length === 0 && phase !== "complete" && !enqueueClosing()) phase = "complete";
     yield* flushStaged();
 
     if (phase !== "complete") {
-      return ChunkRunOutcome.Continue({
-        cursor: (yield* packProgress(snapshotProgress())).envelope,
-        diagnostics: buildDiagnostics(),
+      return ChunkRunOutcome.Continue({ cursor: yield* pack(snapshot()), diagnostics: diag() });
+    }
+
+    const allYards = resolveAllYards(input.definition, state.discoveredYards);
+
+    if (allYards.length === 0) {
+      const cursor = yield* pack(
+        freshProgress(progress.restartsThisAttempt, {
+          startedAt: progress.startedAt,
+          lifetimeExpiresAt: progress.lifetimeExpiresAt,
+          retryLaterCount: progress.retryLaterCount + 1,
+        }),
+      );
+
+      return ChunkRunOutcome.Failed({
+        cursor,
+        reason: `Source ${input.definition.source} discovered zero yards.`,
+        outcomes: [],
+        diagnostics: diag(),
       });
     }
 
     const finalized = yield* finalizeRunYards({
       pagination: input.definition.pagination,
-      yards: resolveAllYards(input.definition, stepState.discoveredYards),
-      openingEntries: yield* readAllVehicles(input.partStore, stepState.vehicleParts),
-      closingEntries: yield* readAllVehicles(input.partStore, stepState.closingVehicleParts),
-      stepState,
+      yards: allYards,
+      openingEntries: yield* readAllVehicles(input.partStore, state.vehicleParts),
+      closingEntries: yield* readAllVehicles(input.partStore, state.closingVehicleParts),
+      stepState: state,
       priorState: input.priorState,
       partStore: input.partStore,
       scope,
     });
 
-    const diagnostics = buildDiagnostics(finalized);
+    const finalDiag = diag(finalized);
+    const accepted = finalized.outcomes.filter((o) => VerifiedYardOutcomes.$is("AcceptedYard")(o));
 
-    const acceptedCount = finalized.outcomes.filter((o) =>
-      VerifiedYardOutcomes.$is("AcceptedYard")(o),
-    ).length;
-
-    const keptYards = finalized.outcomes.flatMap((o) =>
+    const kept = finalized.outcomes.flatMap((o) =>
       VerifiedYardOutcomes.$is("KeptYard")(o) ? [o] : [],
     );
 
-    if (acceptedCount === 0 && keptYards.length > 0) {
-      const retryCursor = yield* packProgress(buildFreshProgress(progress.restartsThisAttempt));
+    if (accepted.length === 0 && kept.length > 0) {
+      const nextRetries = progress.retryLaterCount + 1;
 
-      if (keptYards.every((kept) => TRANSIENT_KEPT_REASONS.has(kept.reason))) {
-        return ChunkRunOutcome.RetryLater({
-          cursor: retryCursor.envelope,
-          retryAfterMs: computeDeferredCooldownMs(null, limits),
-          reason: `All ${keptYards.length} yard(s) kept due to transient drift or transport block; retrying later today.`,
-          outcomes: finalized.outcomes,
-          diagnostics,
-        });
-      }
+      const cursor = yield* pack(
+        freshProgress(progress.restartsThisAttempt, {
+          startedAt: progress.startedAt,
+          lifetimeExpiresAt: progress.lifetimeExpiresAt,
+          retryLaterCount: nextRetries,
+        }),
+      );
 
-      return ChunkRunOutcome.Failed({
-        cursor: retryCursor.envelope,
-        reason: `Zero accepted yards (${keptYards.map((y) => `${y.code}:${y.reason}`).join(", ")}).`,
-        outcomes: finalized.outcomes,
-        diagnostics,
-      });
+      return kept.every((k) => TRANSIENT_KEPT.has(k.reason)) &&
+        nextRetries < limits.maxRetryLaterAttempts
+        ? ChunkRunOutcome.RetryLater({
+            cursor,
+            retryAfterMs: computeDeferredCooldownMs(null, limits),
+            reason: `All ${kept.length} yard(s) kept due to transient drift or transport block; retrying later today.`,
+            outcomes: finalized.outcomes,
+            diagnostics: finalDiag,
+          })
+        : ChunkRunOutcome.Failed({
+            cursor,
+            reason: `Zero accepted yards (${kept.map((y) => `${y.code}:${y.reason}`).join(", ")}).`,
+            outcomes: finalized.outcomes,
+            diagnostics: finalDiag,
+          });
     }
 
-    const packed = yield* packProgress(snapshotProgress(finalized.finalVehicleParts));
-
     return ChunkRunOutcome.Complete({
-      cursor: packed.envelope,
+      cursor: yield* pack(snapshot(finalized.finalVehicleParts)),
       outcomes: finalized.outcomes,
       vehicleParts: finalized.finalVehicleParts,
-      observedVinParts: stepState.observedVinParts,
-      receiptParts: stepState.receiptParts,
-      counts: stepState.counts,
-      diagnostics,
+      observedVinParts: state.observedVinParts,
+      receiptParts: state.receiptParts,
+      counts: state.counts,
+      diagnostics: finalDiag,
     });
   });
 }

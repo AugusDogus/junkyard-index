@@ -5,6 +5,9 @@
       "entry": [".dependency-cruiser.cjs"]
     },
     "tools/boundaries": {},
+    "packages/crawlers": {
+      "entry": ["src/**/*.tear.ts", "scripts/check-engine-mutations.ts"]
+    },
     "apps/hosted/cloud": {
       "entry": [
         "alchemy.dns.ts",

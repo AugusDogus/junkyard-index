@@ -286,11 +286,21 @@ describe("Second-review probes 7-11 & Rule B", () => {
                 },
                 {
                   yardCode: yardB.code,
+                  identityKey: "1FAHP3F20GL900002",
+                  row: { vin: "1FAHP3F20GL900002" },
+                },
+                {
+                  yardCode: yardB.code,
+                  identityKey: "1FAHP3F20GL900003",
+                  row: { vin: "1FAHP3F20GL900003" },
+                },
+                {
+                  yardCode: yardB.code,
                   identityKey: "placeholder-b",
                   row: { vin: "00000000000000000" },
                 },
               ],
-              claimedTotal: { scope: "yard", count: 2 },
+              claimedTotal: { scope: "yard", count: 4 },
             },
       toVehicle: (row, y) => VehicleResult.accepted(makeVehicle(row.vin, y)),
     };

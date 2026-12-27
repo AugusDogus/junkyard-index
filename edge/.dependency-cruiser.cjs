@@ -17,14 +17,23 @@ module.exports = {
     {
       name: "crawler-sources-public-api-only",
       severity: "error",
-      from: { path: "^packages/crawlers/src/sources/", pathNot: "\\.test\\.ts$" },
+      from: { path: "^packages/crawlers/src/sources/", pathNot: "\\.test(?:-support)?\\.ts$" },
       to: { pathNot: "^packages/crawlers/src/(engine/public\\.ts|platforms/)" },
     },
     {
       name: "crawler-platforms-public-api-only",
       severity: "error",
-      from: { path: "^packages/crawlers/src/platforms/", pathNot: "\\.test\\.ts$" },
+      from: { path: "^packages/crawlers/src/platforms/", pathNot: "\\.test(?:-support)?\\.ts$" },
       to: { pathNot: "^packages/crawlers/src/(engine/public\\.ts|platforms/)" },
+    },
+    {
+      name: "crawler-no-test-support-imports",
+      severity: "error",
+      from: {
+        path: "^packages/crawlers/src/(sources|platforms)/",
+        pathNot: "\\.test(?:-support)?\\.ts$",
+      },
+      to: { path: "\\.test(?:-support)?\\.ts$" },
     },
   ],
   options: {

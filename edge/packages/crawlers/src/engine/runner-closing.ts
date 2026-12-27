@@ -1,4 +1,8 @@
-import type { TransportBlockedYard, YardProgressStats } from "./progress.ts";
+import {
+  YARD_PART_KEY,
+  type PartCompletenessRecord,
+  type TransportBlockedYard,
+} from "./progress.ts";
 import type {
   PaginationStructure,
   PageRequest,
@@ -8,7 +12,6 @@ import type {
 import { SecondRead, SecondReadMode } from "./second-read.ts";
 
 const CLOSING_KEY_PREFIX = "closing::";
-
 const EMPTY_PAGE_LIST: readonly PageRequest[] = [];
 
 export function isClosingKey(key: string): boolean {
@@ -19,18 +22,7 @@ export function originPageKey(key: string): string {
   return key.startsWith(CLOSING_KEY_PREFIX) ? key.slice(CLOSING_KEY_PREFIX.length) : key;
 }
 
-/**
- * Preserves original `page.kind` so readers switching on `page.kind` work
- * identically on closing reads (`ReadContext.isSecondRead` signals second read).
- */
-function makeClosingPage(page: PageRequest): PageRequest {
-  return {
-    ...page,
-    key: `${CLOSING_KEY_PREFIX}${page.key}`,
-  };
-}
-
-export function selectBookendPages(pages: readonly PageRequest[]): readonly PageRequest[] {
+function selectBookendPages(pages: readonly PageRequest[]): readonly PageRequest[] {
   const explicit = pages.filter(
     (page) => page.secondRead === "bookend" || page.secondRead === "required",
   );
@@ -47,15 +39,11 @@ export function selectBookendPages(pages: readonly PageRequest[]): readonly Page
   return first !== undefined && last !== undefined ? [first, last] : eligible;
 }
 
-/**
- * Derives closing pages per yard from pagination structure and car-producing
- * opening candidates (listing, enrichment, and detail pages).
- */
 export function selectClosingPagesForYards(input: {
   readonly pagination: PaginationStructure;
   readonly yards: readonly YardDefinition[];
   readonly closingCandidates: readonly PageRequest[];
-  readonly yardStats: readonly YardProgressStats[];
+  readonly partRecords: readonly PartCompletenessRecord[];
   readonly transportBlockedYards: readonly TransportBlockedYard[];
   readonly guardFailures: readonly YardGuardFailure[];
   readonly doneKeySet: ReadonlySet<string>;
@@ -67,17 +55,17 @@ export function selectClosingPagesForYards(input: {
   for (const yard of input.yards) {
     if (blockedSet.has(yard.code) || guardFailedSet.has(yard.code)) continue;
 
-    const stats = input.yardStats.find((entry) => entry.yardCode === yard.code);
-
-    const yardCandidates = input.closingCandidates.filter(
-      (candidate) => candidate.yardCode === yard.code,
+    const yardPart = input.partRecords.find(
+      (r) => r.yardCode === yard.code && r.partKey === YARD_PART_KEY,
     );
 
+    const yardCandidates = input.closingCandidates.filter((c) => c.yardCode === yard.code);
+
     const derived = SecondRead.deriveMode(input.pagination, {
-      listingPageCount: stats?.listingPages ?? yardCandidates.length,
-      observedCount: stats?.observedRows ?? 0,
-      claimedTotal: stats?.claimedTotal ?? null,
-      truncated: stats?.truncated ?? false,
+      listingPageCount: yardPart?.listingPages ?? yardCandidates.length,
+      observedCount: yardPart?.observedRows ?? 0,
+      claimedTotal: yardPart?.claimedTotal ?? null,
+      truncated: yardPart?.truncated ?? false,
     });
 
     const selected = SecondReadMode.$match(derived, {
@@ -87,11 +75,12 @@ export function selectClosingPagesForYards(input: {
     });
 
     for (const candidate of selected) {
-      const closingPage = makeClosingPage(candidate);
+      const closingPage: PageRequest = {
+        ...candidate,
+        key: `${CLOSING_KEY_PREFIX}${candidate.key}`,
+      };
 
-      if (!input.doneKeySet.has(closingPage.key)) {
-        closingPages.push(closingPage);
-      }
+      if (!input.doneKeySet.has(closingPage.key)) closingPages.push(closingPage);
     }
   }
 

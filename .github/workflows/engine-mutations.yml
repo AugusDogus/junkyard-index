@@ -1,0 +1,32 @@
+name: Crawler Engine Mutations
+
+on:
+  schedule:
+    - cron: "0 9 * * *"
+  pull_request:
+    paths:
+      - "edge/packages/crawlers/src/engine/**"
+      - "edge/packages/crawlers/scripts/check-engine-mutations.ts"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-mutations-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  engine-mutations:
+    name: Verify 33 planted engine bugs are caught
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4.4.0
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: "1.4.1"
+      - name: Install edge dependencies
+        working-directory: edge
+        run: bun install --frozen-lockfile
+      - name: Run 33-bug crawler engine mutation check
+        run: bun edge/packages/crawlers/scripts/check-engine-mutations.ts

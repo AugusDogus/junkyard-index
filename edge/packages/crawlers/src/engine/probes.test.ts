@@ -391,11 +391,11 @@ describe("Second-review 11 probes (failing-first red-green)", () => {
             identityKey: "1HGCM82633A400003",
             row: { vin: "1HGCM82633A400003" },
           },
-          {
+          ...Array.from({ length: 8 }, (_, idx) => ({
             yardCode: yard.code,
-            identityKey: "1HGCM82633A400004",
-            row: { vin: "1HGCM82633A400004" },
-          },
+            identityKey: `1HGCM82633A40001${idx}`,
+            row: { vin: `1HGCM82633A40001${idx}` },
+          })),
           {
             yardCode: yard.code,
             identityKey: "1HGCM82633A400005",
@@ -445,7 +445,7 @@ describe("Second-review 11 probes (failing-first red-green)", () => {
         partStore: store,
         transports: { adapters: new Map([["http", okAdapter()]]) },
         priorState: {
-          priorCountsByYard: new Map([[yard.code, 5]]),
+          priorCountsByYard: new Map([[yard.code, 11]]),
           priorVehiclesByYard: new Map([[yard.code, [priorHonda]]]),
         },
         now: () => 1_700_000_000_000,

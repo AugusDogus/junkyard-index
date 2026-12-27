@@ -1,15 +1,9 @@
 import { createHash } from "node:crypto";
 import { Data, Effect, Result } from "effect";
 import type { ResolvedEngineLimits } from "./limits.ts";
-import type {
-  BodyMode,
-  PageBody,
-  PageCacheMetadata,
-  PageRequest,
-  SiteConfig,
-  TransportKind,
-} from "./public.ts";
+import type { BodyMode, PageBody, PageRequest, SiteConfig, TransportKind } from "./public.ts";
 import {
+  ChunkWallBudgetStreamError,
   computeDeferredCooldownMs,
   createCookieJar,
   createHttpTransportAdapter,
@@ -23,7 +17,12 @@ import {
   type RequestPacer,
 } from "./transport-http.ts";
 
-export { computeDeferredCooldownMs, createHttpTransportAdapter, type FetchLike };
+export {
+  ChunkWallBudgetStreamError,
+  computeDeferredCooldownMs,
+  createHttpTransportAdapter,
+  type FetchLike,
+};
 
 export type TransportFailure = Data.TaggedEnum<{
   readonly Refusal: { readonly status: number; readonly url: string; readonly detail: string };
@@ -104,7 +103,6 @@ export interface TransportAdapter {
 
 export interface TransportRegistry {
   readonly adapters: ReadonlyMap<TransportKind, TransportAdapter>;
-  readonly yardAdapters?: ReadonlyMap<string, TransportAdapter> | undefined;
 }
 
 export interface ChunkTransportSession {
@@ -125,22 +123,7 @@ export interface ExecutePageParams {
   readonly bypassCache?: boolean | undefined;
 }
 
-interface AttemptContext {
-  readonly adapter: TransportAdapter;
-  readonly site: SiteConfig;
-  readonly limits: ResolvedEngineLimits;
-  readonly session: ChunkTransportSession;
-  readonly now: () => number;
-  readonly sleep: (ms: number) => Effect.Effect<void>;
-}
-
-interface AttemptSuccess {
-  readonly raw: TransportRawResponse;
-  readonly signal: AbortSignal;
-  readonly clearDeadline: () => void;
-}
-
-const DEFAULT_ENGINE_USER_AGENT =
+const DEFAULT_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 
 export function createChunkTransportSession(startedAt: number): ChunkTransportSession {
@@ -152,51 +135,32 @@ export function createChunkTransportSession(startedAt: number): ChunkTransportSe
   };
 }
 
-function extractCacheMetadata(headers: HeaderRecord): PageCacheMetadata {
-  const rawCf = getHeaderCaseInsensitive(headers, "cf-cache-status")?.trim() ?? "";
-  const rawAge = getHeaderCaseInsensitive(headers, "age")?.trim() ?? "";
-  const parsedAge = /^\d+$/.test(rawAge) ? Number(rawAge) : null;
-
-  return {
-    cfCacheStatus: rawCf.length > 0 ? rawCf : null,
-    ageSeconds: parsedAge !== null && Number.isSafeInteger(parsedAge) ? parsedAge : null,
-  };
-}
-
 function resolveAdapter(
   site: SiteConfig,
   transports: TransportRegistry,
   yardCode?: string,
   url?: string,
 ): Effect.Effect<TransportAdapter, TransportFailure> {
-  const yardAdapter = yardCode !== undefined ? transports.yardAdapters?.get(yardCode) : undefined;
-
-  if (yardAdapter !== undefined) return Effect.succeed(yardAdapter);
-
   const kind: TransportKind =
     (yardCode !== undefined ? site.yardTransports?.[yardCode] : undefined) ?? site.transport;
 
   const adapter = transports.adapters.get(kind);
-  const targetUrl = url ?? site.baseUrl;
+  const target = url ?? site.baseUrl;
 
   return adapter !== undefined
     ? Effect.succeed(adapter)
     : Effect.fail(
         TransportFailure.AdapterMissing({
           kind,
-          url: targetUrl,
-          detail: `No TransportAdapter registered for "${kind}" (${targetUrl}).`,
+          url: target,
+          detail: `No TransportAdapter registered for "${kind}" (${target}).`,
         }),
       );
 }
 
-function buildEngineHeaders(
-  page: PageRequest,
-  cookieJar: CookieJar,
-  bypassCache: boolean,
-): HeaderRecord {
-  const entries = new Map<string, string>([
-    ["user-agent", DEFAULT_ENGINE_USER_AGENT],
+function buildHeaders(page: PageRequest, jar: CookieJar, bypassCache: boolean): HeaderRecord {
+  const map = new Map<string, string>([
+    ["user-agent", DEFAULT_UA],
     [
       "accept",
       page.expectedMime === "application/json"
@@ -205,37 +169,25 @@ function buildEngineHeaders(
     ],
   ]);
 
-  if (page.contentType !== undefined) entries.set("content-type", page.contentType);
+  if (page.contentType !== undefined) map.set("content-type", page.contentType);
 
-  for (const [key, value] of Object.entries(page.extraHeaders ?? {})) {
-    if (key.toLowerCase() !== "user-agent") entries.set(key, value);
+  for (const [k, v] of Object.entries(page.extraHeaders ?? {})) {
+    if (k.toLowerCase() !== "user-agent") map.set(k, v);
   }
 
-  const cookie = cookieJar.headerFor(page.url);
+  const cookie = jar.headerFor(page.url);
 
-  if (cookie !== null) entries.set("cookie", cookie);
+  if (cookie !== null) map.set("cookie", cookie);
 
   if (bypassCache) {
-    entries.set("cache-control", "no-cache");
-    entries.set("pragma", "no-cache");
+    map.set("cache-control", "no-cache");
+    map.set("pragma", "no-cache");
   }
 
-  return Object.fromEntries(entries);
+  return Object.fromEntries(map);
 }
 
-function mimeMatchesExpected(page: PageRequest, contentType: string | null): boolean {
-  if (contentType === null || contentType.trim().length === 0) return true;
-
-  const mediaType = (contentType.split(";")[0] ?? "").trim().toLowerCase();
-
-  return (
-    mediaType === page.expectedMime ||
-    (page.expectedMime === "application/xml" && mediaType === "text/xml") ||
-    page.allowedContentTypes?.some((a) => mediaType === a.trim().toLowerCase()) === true
-  );
-}
-
-function classifyHttpResponse(
+function classifyResponse(
   raw: TransportRawResponse,
   page: PageRequest,
   limits: ResolvedEngineLimits,
@@ -246,7 +198,7 @@ function classifyHttpResponse(
       maxBodyBytes: limits.maxBodyBytes,
       receivedBytes: raw.bytes,
       url: raw.finalUrl,
-      detail: `Response for ${page.url} (${raw.bytes} bytes) exceeded ${limits.maxBodyBytes} byte cap.`,
+      detail: `Response (${raw.bytes} bytes) exceeded ${limits.maxBodyBytes} byte cap.`,
     });
   }
 
@@ -260,25 +212,27 @@ function classifyHttpResponse(
   }
 
   const allowed = page.allowedStatuses?.includes(raw.status) === true;
-  const statusBase = { status: raw.status, url: raw.finalUrl };
 
   if ((raw.status === 401 || raw.status === 403 || raw.status === 451) && !allowed) {
     return TransportFailure.Refusal({
-      ...statusBase,
+      status: raw.status,
+      url: raw.finalUrl,
       detail: `Upstream refused HTTP ${raw.status} for ${raw.finalUrl}.`,
     });
   }
 
   if (raw.status >= 500) {
     return TransportFailure.ServerError({
-      ...statusBase,
+      status: raw.status,
+      url: raw.finalUrl,
       detail: `Upstream HTTP ${raw.status} for ${raw.finalUrl}.`,
     });
   }
 
   if ((raw.status < 200 || raw.status >= 300) && !allowed) {
     return TransportFailure.HttpError({
-      ...statusBase,
+      status: raw.status,
+      url: raw.finalUrl,
       detail: `Unexpected HTTP ${raw.status} for ${raw.finalUrl}.`,
     });
   }
@@ -299,19 +253,28 @@ function classifyHttpResponse(
     });
   }
 
-  const contentType = getHeaderCaseInsensitive(raw.headers, "content-type");
+  const ct = getHeaderCaseInsensitive(raw.headers, "content-type");
 
-  return mimeMatchesExpected(page, contentType)
+  if (ct === null || ct.trim().length === 0) return null;
+
+  const media = (ct.split(";")[0] ?? "").trim().toLowerCase();
+
+  const okMime =
+    media === page.expectedMime ||
+    (page.expectedMime === "application/xml" && media === "text/xml") ||
+    page.allowedContentTypes?.some((a) => media === a.trim().toLowerCase()) === true;
+
+  return okMime
     ? null
     : TransportFailure.UnexpectedContentType({
         url: raw.finalUrl,
         expected: page.expectedMime,
-        actual: contentType,
-        detail: `Expected MIME ${page.expectedMime} for ${raw.finalUrl}, got ${String(contentType)}.`,
+        actual: ct,
+        detail: `Expected MIME ${page.expectedMime}, got ${ct}.`,
       });
 }
 
-function retryDelayForFailure(
+function retryDelay(
   failure: TransportFailure,
   attempt: number,
   limits: ResolvedEngineLimits,
@@ -331,15 +294,15 @@ function retryDelayForFailure(
   }
 
   if (TransportFailure.$is("RateLimited")(failure)) {
-    const waitMs = failure.retryAfterMs ?? backoff;
+    const wait = failure.retryAfterMs ?? backoff;
 
-    return waitMs <= limits.retryAfterInPlaceCapMs ? waitMs : null;
+    return wait <= limits.retryAfterInPlaceCapMs ? wait : null;
   }
 
   return null;
 }
 
-function laneKeyFor(site: SiteConfig, url: string): string {
+function laneKey(site: SiteConfig, url: string): string {
   if (site.sharedOriginGroup !== undefined && site.sharedOriginGroup.trim().length > 0) {
     return `shared:${site.sharedOriginGroup.trim()}`;
   }
@@ -351,76 +314,57 @@ function laneKeyFor(site: SiteConfig, url: string): string {
   }
 }
 
-function budgetExceeded(ctx: AttemptContext, url: string): TransportFailure {
-  return TransportFailure.ChunkWallBudgetExceeded({
-    elapsedMs: ctx.now() - ctx.session.chunkStartedAt,
-    budgetMs: ctx.limits.chunkWorkBudgetMs,
-    url,
-    detail: `Chunk wall budget exceeded for ${url}.`,
-  });
-}
-
-function sendBudgetedAttempt(
-  ctx: AttemptContext,
-  req: {
-    readonly url: string;
-    readonly method: "GET" | "POST";
-    readonly headers: HeaderRecord;
-    readonly body?: string | undefined;
-    readonly bodyMode: BodyMode;
-    readonly yardCode?: string | undefined;
-    readonly allowCrossHostRedirect?: boolean | undefined;
-  },
-): Effect.Effect<AttemptSuccess, TransportFailure> {
+function sendBudgeted(
+  adapter: TransportAdapter,
+  params: Omit<ExecutePageParams, "page" | "transports" | "bypassCache">,
+  req: Omit<TransportFetchRequest, "timeoutMs" | "maxBodyBytes" | "signal">,
+) {
   return Effect.gen(function* () {
-    const remaining = () => ctx.limits.chunkWorkBudgetMs - (ctx.now() - ctx.session.chunkStartedAt);
+    const { site, limits, session, now, sleep } = params;
+    const rem = () => limits.chunkWorkBudgetMs - (now() - session.chunkStartedAt);
 
-    if (remaining() <= 0) return yield* Effect.fail(budgetExceeded(ctx, req.url));
+    const wallExceeded = () =>
+      TransportFailure.ChunkWallBudgetExceeded({
+        elapsedMs: now() - session.chunkStartedAt,
+        budgetMs: limits.chunkWorkBudgetMs,
+        url: req.url,
+        detail: `Chunk wall budget exceeded for ${req.url}.`,
+      });
 
-    yield* ctx.session.pacer.waitTurn(
-      laneKeyFor(ctx.site, req.url),
-      ctx.limits.spacingMs,
-      ctx.now,
-      ctx.sleep,
-    );
+    if (rem() <= 0) return yield* Effect.fail(wallExceeded());
 
-    const remainingMs = remaining();
+    yield* session.pacer.waitTurn(laneKey(site, req.url), limits.spacingMs, now, sleep);
 
-    if (remainingMs <= 0) return yield* Effect.fail(budgetExceeded(ctx, req.url));
+    const remainingMs = rem();
 
-    const budgetCapped = remainingMs < ctx.limits.requestTimeoutMs;
-    const timeoutMs = Math.min(ctx.limits.requestTimeoutMs, remainingMs);
+    if (remainingMs <= 0) return yield* Effect.fail(wallExceeded());
+
+    const budgetCapped = remainingMs < limits.requestTimeoutMs;
+    const timeoutMs = Math.min(limits.requestTimeoutMs, remainingMs);
     const controller = new AbortController();
     const handle = setTimeout(() => controller.abort(), timeoutMs);
     const clearDeadline = () => clearTimeout(handle);
 
-    const deadlineFail = (): TransportFailure =>
-      budgetCapped || remaining() <= 0
-        ? budgetExceeded(ctx, req.url)
+    const deadlineFail = () =>
+      budgetCapped || rem() <= 0
+        ? wallExceeded()
         : TransportFailure.Timeout({
             timeoutMs,
             url: req.url,
             detail: `Request exceeded engine deadline of ${timeoutMs} ms for ${req.url}.`,
           });
 
-    const guardedSend = ctx.adapter
-      .send({
-        ...req,
-        timeoutMs,
-        maxBodyBytes: ctx.limits.maxBodyBytes,
-        signal: controller.signal,
-      })
+    const guarded = adapter
+      .send({ ...req, timeoutMs, maxBodyBytes: limits.maxBodyBytes, signal: controller.signal })
       .pipe(
-        Effect.mapError((failure) =>
-          TransportFailure.$is("Timeout")(failure) && (budgetCapped || remaining() <= 0)
-            ? budgetExceeded(ctx, req.url)
-            : failure,
+        Effect.mapError((f) =>
+          TransportFailure.$is("Timeout")(f) && (budgetCapped || rem() <= 0) ? wallExceeded() : f,
         ),
       );
 
     const raced = yield* Effect.result(
       Effect.raceFirst(
-        guardedSend,
+        guarded,
         Effect.sleep(timeoutMs).pipe(
           Effect.andThen(Effect.suspend(() => Effect.fail(deadlineFail()))),
         ),
@@ -433,7 +377,7 @@ function sendBudgetedAttempt(
       return yield* Effect.fail(raced.failure);
     }
 
-    return { raw: raced.success, signal: controller.signal, clearDeadline };
+    return { raw: raced.success, signal: controller.signal, budgetCapped, clearDeadline };
   });
 }
 
@@ -447,21 +391,19 @@ export const EngineTransport = {
     sleep: (ms: number) => Effect.Effect<void>,
   ): Effect.Effect<void, TransportFailure> {
     return Effect.gen(function* () {
-      const bootstrap = site.sessionBootstrap;
+      const boot = site.sessionBootstrap;
 
-      if (bootstrap === undefined || session.bootstrapped) return;
+      if (boot === undefined || session.bootstrapped) return;
 
-      const adapter = yield* resolveAdapter(site, transports, undefined, bootstrap.url);
+      const adapter = yield* resolveAdapter(site, transports, undefined, boot.url);
 
-      const { raw, clearDeadline } = yield* sendBudgetedAttempt(
-        { adapter, site, limits, session, now, sleep },
+      const { raw, clearDeadline } = yield* sendBudgeted(
+        adapter,
+        { site, limits, session, now, sleep },
         {
-          url: bootstrap.url,
+          url: boot.url,
           method: "GET",
-          headers: {
-            "user-agent": DEFAULT_ENGINE_USER_AGENT,
-            accept: "text/html,application/xhtml+xml,*/*;q=0.8",
-          },
+          headers: { "user-agent": DEFAULT_UA, accept: "text/html,*/*;q=0.8" },
           bodyMode: "text",
         },
       );
@@ -469,7 +411,7 @@ export const EngineTransport = {
       clearDeadline();
       session.cookieJar.captureFromHeaders(raw.finalUrl, raw.headers, raw.setCookies);
 
-      if (!bootstrap.acceptStatuses.includes(raw.status)) {
+      if (!boot.acceptStatuses.includes(raw.status)) {
         return yield* Effect.fail(
           TransportFailure.Refusal({
             status: raw.status,
@@ -489,53 +431,60 @@ export const EngineTransport = {
       yield* EngineTransport.runSessionBootstrap(site, limits, transports, session, now, sleep);
 
       const adapter = yield* resolveAdapter(site, transports, page.yardCode, page.url);
-      const ctx: AttemptContext = { adapter, site, limits, session, now, sleep };
-      const bodyMode: BodyMode = page.bodyMode ?? "text";
       let attempt = 0;
 
-      const handleFailure = (failure: TransportFailure) =>
+      const onFailure = (f: TransportFailure) =>
         Effect.gen(function* () {
-          const delayMs = retryDelayForFailure(failure, attempt, limits);
+          const delay = retryDelay(f, attempt, limits);
 
-          if (delayMs === null) return yield* Effect.fail(failure);
+          if (delay === null) return yield* Effect.fail(f);
 
-          if (delayMs >= limits.chunkWorkBudgetMs - (now() - session.chunkStartedAt)) {
+          if (delay >= limits.chunkWorkBudgetMs - (now() - session.chunkStartedAt)) {
             return yield* Effect.fail(
-              TransportFailure.$is("RateLimited")(failure)
-                ? failure
-                : budgetExceeded(ctx, page.url),
+              TransportFailure.$is("RateLimited")(f)
+                ? f
+                : TransportFailure.ChunkWallBudgetExceeded({
+                    elapsedMs: now() - session.chunkStartedAt,
+                    budgetMs: limits.chunkWorkBudgetMs,
+                    url: page.url,
+                    detail: `Chunk wall budget exceeded during retry backoff for ${page.url}.`,
+                  }),
             );
           }
 
-          yield* sleep(delayMs);
+          yield* sleep(delay);
           attempt += 1;
         });
 
       for (;;) {
-        const attemptResult = yield* Effect.result(
-          sendBudgetedAttempt(ctx, {
-            url: page.url,
-            method: page.method ?? "GET",
-            headers: buildEngineHeaders(page, session.cookieJar, params.bypassCache === true),
-            body: page.body,
-            bodyMode,
-            yardCode: page.yardCode,
-            allowCrossHostRedirect: page.allowCrossHostRedirect,
-          }),
+        const res = yield* Effect.result(
+          sendBudgeted(
+            adapter,
+            { site, limits, session, now, sleep },
+            {
+              url: page.url,
+              method: page.method ?? "GET",
+              headers: buildHeaders(page, session.cookieJar, params.bypassCache === true),
+              body: page.body,
+              bodyMode: page.bodyMode ?? "text",
+              yardCode: page.yardCode,
+              allowCrossHostRedirect: page.allowCrossHostRedirect,
+            },
+          ),
         );
 
-        if (Result.isFailure(attemptResult)) {
-          yield* handleFailure(attemptResult.failure);
+        if (Result.isFailure(res)) {
+          yield* onFailure(res.failure);
           continue;
         }
 
-        const { raw, signal, clearDeadline } = attemptResult.success;
+        const { raw, signal, budgetCapped, clearDeadline } = res.success;
         session.cookieJar.captureFromHeaders(raw.finalUrl, raw.headers, raw.setCookies);
-        const failure = classifyHttpResponse(raw, page, limits, now());
+        const failure = classifyResponse(raw, page, limits, now());
 
         if (failure !== null) {
           clearDeadline();
-          yield* handleFailure(failure);
+          yield* onFailure(failure);
           continue;
         }
 
@@ -550,27 +499,32 @@ export const EngineTransport = {
                 raw.finalUrl,
                 limits.maxBodyBytes,
                 signal,
+                budgetCapped,
                 clearDeadline,
               )
             : raw.body;
 
-        const sha256 = createHash("sha256")
-          .update(
-            body instanceof ReadableStream
-              ? `stream:${raw.finalUrl}:${raw.bytes}:${fetchedAt}`
-              : body,
-            "utf8",
-          )
-          .digest("hex");
+        const rawCf = getHeaderCaseInsensitive(raw.headers, "cf-cache-status")?.trim() ?? "";
+        const rawAge = getHeaderCaseInsensitive(raw.headers, "age")?.trim() ?? "";
+
+        const age =
+          /^\d+$/.test(rawAge) && Number.isSafeInteger(Number(rawAge)) ? Number(rawAge) : null;
 
         return {
           finalUrl: raw.finalUrl,
           status: raw.status,
           fetchedAt,
-          cache: extractCacheMetadata(raw.headers),
+          cache: { cfCacheStatus: rawCf.length > 0 ? rawCf : null, ageSeconds: age },
           contentType: getHeaderCaseInsensitive(raw.headers, "content-type"),
           bytes: raw.bytes,
-          sha256,
+          sha256: createHash("sha256")
+            .update(
+              body instanceof ReadableStream
+                ? `stream:${raw.finalUrl}:${raw.bytes}:${fetchedAt}`
+                : body,
+              "utf8",
+            )
+            .digest("hex"),
           body,
         };
       }

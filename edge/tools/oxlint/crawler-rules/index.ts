@@ -6,6 +6,7 @@ const TEST_FILE_PATH = /\.test(?:-support)?\.ts$/u;
 
 const SOURCE_IMPORT_ALLOWLIST = /^\.\.\/(engine\/public\.ts|platforms\/)/u;
 const PLATFORM_IMPORT_ALLOWLIST = /^(\.\.\/engine\/public\.ts|\.\.?\/platforms\/|\.\/)/u;
+const FORBIDDEN_TEST_SUPPORT_IMPORT = /\.test(?:-support)?\.ts$/u;
 
 const BANNED_GLOBALS = new Set([
   "fetch",
@@ -144,7 +145,7 @@ export const noCrawlerPlumbingRule = defineRule({
     const checkSpecifier = (node: ESTree.Node, specifier: string, kind: "source" | "platform") => {
       const allowlist = kind === "source" ? SOURCE_IMPORT_ALLOWLIST : PLATFORM_IMPORT_ALLOWLIST;
 
-      if (!allowlist.test(specifier)) {
+      if (!allowlist.test(specifier) || FORBIDDEN_TEST_SUPPORT_IMPORT.test(specifier)) {
         context.report({ node, messageId: "forbiddenImport", data: { source: specifier } });
       }
     };
