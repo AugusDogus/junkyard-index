@@ -241,6 +241,7 @@ describe("IngestionHttpRunner US placement and HTTP Service Binding", () => {
   it("pins IngestionHttpRunner to aws:us-east-1 by default and honors CLOUD_PLACEMENT_REGION", async () => {
     const defaultProps = await Effect.runPromise(
       ingestionHttpRunnerProps.pipe(
+        Effect.provideService(Stage, "production"),
         Effect.provide(
           ConfigProvider.layer(
             ConfigProvider.fromUnknown({
@@ -270,6 +271,7 @@ describe("IngestionHttpRunner US placement and HTTP Service Binding", () => {
 
     const overrideProps = await Effect.runPromise(
       ingestionHttpRunnerProps.pipe(
+        Effect.provideService(Stage, "production"),
         Effect.provide(
           ConfigProvider.layer(
             ConfigProvider.fromUnknown({
@@ -286,6 +288,7 @@ describe("IngestionHttpRunner US placement and HTTP Service Binding", () => {
     // Stage 2b: HTTP runner never forwards Turso, Upstash, or Vercel Blob credentials.
     const propsWithLegacyEnv = await Effect.runPromise(
       ingestionHttpRunnerProps.pipe(
+        Effect.provideService(Stage, "production"),
         Effect.provide(
           ConfigProvider.layer(
             ConfigProvider.fromUnknown({

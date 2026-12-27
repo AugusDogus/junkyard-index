@@ -6,6 +6,7 @@ import {
   CONTAINER_INACTIVITY_TIMEOUT_MS,
   createContainerSlotLifecycle,
 } from "./container-slot-lifecycle.ts";
+import { resolveIngestionStage, stageWorkerUrl } from "./stage-isolation.ts";
 
 // 1 GiB: a URG chunk with its three largest yards peaks near 600 MiB, and was
 // killed at the 256 MiB of "lite".
@@ -28,6 +29,8 @@ const PLACEMENT_CONSTRAINTS: Cloudflare.ContainerApplication.Constraints = {
 };
 
 export const ingestionContainerProps = Effect.gen(function* () {
+  const stageConfig = yield* resolveIngestionStage;
+  const workerUrl = yield* stageWorkerUrl(stageConfig);
   const secret = yield* Config.Redacted("INGESTION_CONTAINER_SECRET");
   const browserbaseKey = yield* Config.option(Config.Redacted("BROWSERBASE_API_KEY"));
 
@@ -58,17 +61,15 @@ export const ingestionContainerProps = Effect.gen(function* () {
     maxInstances: MAX_INSTANCES,
     constraints: PLACEMENT_CONSTRAINTS,
     ports: [{ name: "http", port: 8080 }],
-    publish: { repository: "junkyard-index-ingestion" },
+    publish: { repository: stageConfig.containerRepository },
     env: {
       PORT: "8080",
       SKIP_ENV_VALIDATION: "1",
       CONTAINER_IDLE_SHUTDOWN_MS: String(IDLE_SHUTDOWN_MS),
       NEXT_PUBLIC_APP_URL: Option.getOrElse(appUrl, () => "https://junkyardindex.com"),
       INGESTION_CONTAINER_SECRET: secret,
-      INGESTION_RECORDINGS_URL: Option.getOrElse(
-        recordingsUrl,
-        () => "https://junkyard-index-daily-ingestion.augusdogus.workers.dev",
-      ),
+      INGESTION_WORKER_URL: workerUrl,
+      INGESTION_RECORDINGS_URL: Option.getOrElse(recordingsUrl, () => workerUrl),
       ...(Option.isSome(browserbaseKey)
         ? { BROWSERBASE_API_KEY: browserbaseKey.value }
         : undefined),
@@ -85,7 +86,7 @@ export const ingestionContainerProps = Effect.gen(function* () {
       ...(Option.isSome(boatApiKey) ? { BOAT_API_KEY: boatApiKey.value } : undefined),
       ...(Option.isSome(boatSandbox) ? { BOAT_READER_SANDBOX_ID: boatSandbox.value } : undefined),
       ...(Option.isSome(boatToken) ? { BOAT_READER_TOKEN: boatToken.value } : undefined),
-      ...(Option.isSome(donorMirrorToken)
+      ...(stageConfig.kind !== "preview" && Option.isSome(donorMirrorToken)
         ? {
             DONOR_PHOTO_MIRROR_TOKEN: donorMirrorToken.value,
             DONOR_PHOTO_MIRROR_URL: Option.getOrElse(
@@ -98,7 +99,7 @@ export const ingestionContainerProps = Effect.gen(function* () {
       ...(Option.isSome(hollanderYards)
         ? { HOLLANDER_NATIVE_YARDS: hollanderYards.value }
         : undefined),
-      ...(Option.isSome(legacyBlobToken)
+      ...(stageConfig.kind !== "preview" && Option.isSome(legacyBlobToken)
         ? { BLOB_READ_WRITE_TOKEN: legacyBlobToken.value }
         : undefined),
     },
@@ -107,7 +108,7 @@ export const ingestionContainerProps = Effect.gen(function* () {
 
 export class IngestionContainer extends Cloudflare.Container<IngestionContainer>()(
   "IngestionContainer",
-  ingestionContainerProps,
+  ingestionContainerProps.pipe(Effect.orDie),
 ) {}
 
 export class IngestionContainerRunner extends Cloudflare.DurableObject<IngestionContainerRunner>()(

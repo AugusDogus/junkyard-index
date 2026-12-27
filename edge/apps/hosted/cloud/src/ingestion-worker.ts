@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { RuntimeContext } from "alchemy";
+import { RuntimeContext, Stack } from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import {
@@ -52,6 +52,11 @@ import {
   IngestionHttpRunner,
 } from "./ingestion/http-runner-worker.ts";
 import { HANDOFF_SNAPSHOTS_LIFECYCLE_RULES, handoffSnapshots } from "./ingestion/handoff-bucket.ts";
+import {
+  isPreviewIngestionStage,
+  resolveIngestionStage,
+  stageWorkerUrl,
+} from "./ingestion/stage-isolation.ts";
 import { handleRecordingUploadRequest, parseRecordingSources } from "./ingestion/recordings.ts";
 import { isWorkerHttpSource } from "./ingestion/worker-http-sources.ts";
 import {
@@ -1002,34 +1007,35 @@ export const bindDailyIngestionHttpRunner = <R>(
       );
   });
 
-export default DailyIngestion.make(
-  Effect.gen(function* () {
-    if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url };
+export const dailyIngestionProps = Effect.gen(function* () {
+  const stageConfig = yield* resolveIngestionStage;
+  const workerUrl = yield* stageWorkerUrl(stageConfig);
+  const env: Record<string, string> = {};
+  const op = yield* operatorKey;
+  const url = yield* containerUrl;
+  const sec = yield* containerSecret;
+  const enabled = yield* enabledSourcesEnv;
+  const recordingSources = yield* recordingSourcesEnv;
 
-    const env: Record<string, string> = {};
-    const op = yield* operatorKey.pipe(Effect.orDie);
-    const url = yield* containerUrl.pipe(Effect.orDie);
-    const sec = yield* containerSecret.pipe(Effect.orDie);
-    const enabled = yield* enabledSourcesEnv.pipe(Effect.orDie);
-    const recordingSources = yield* recordingSourcesEnv.pipe(Effect.orDie);
-    const bsProviders = optionalNonEmptyRedacted(yield* betterStackProvidersEnv.pipe(Effect.orDie));
-    const bsApiToken = optionalNonEmptyRedacted(yield* betterStackApiTokenEnv.pipe(Effect.orDie));
-    const opsUrl = optionalNonEmptyRedacted(yield* opsWebhookUrlEnv.pipe(Effect.orDie));
-    const opsSecret = optionalNonEmptyRedacted(yield* opsWebhookSecretEnv.pipe(Effect.orDie));
+  env.INGESTION_WORKER_URL = workerUrl;
 
-    const bsStatusPageId = parseOptionalStatusPageId(
-      yield* betterStackStatusPageIdEnv.pipe(Effect.orDie),
-    );
+  if (Option.isSome(op)) env.INGESTION_OPERATOR_KEY = Redacted.value(op.value);
 
-    if (Option.isSome(op)) env.INGESTION_OPERATOR_KEY = Redacted.value(op.value);
+  if (Option.isSome(url)) env.INGESTION_CONTAINER_URL = url.value;
 
-    if (Option.isSome(url)) env.INGESTION_CONTAINER_URL = url.value;
+  if (Option.isSome(sec)) env.INGESTION_CONTAINER_SECRET = Redacted.value(sec.value);
 
-    if (Option.isSome(sec)) env.INGESTION_CONTAINER_SECRET = Redacted.value(sec.value);
+  if (Option.isSome(enabled)) env.INGESTION_ENABLED_SOURCES = enabled.value;
 
-    if (Option.isSome(enabled)) env.INGESTION_ENABLED_SOURCES = enabled.value;
+  if (Option.isSome(recordingSources)) env.INGESTION_RECORDING_SOURCES = recordingSources.value;
 
-    if (Option.isSome(recordingSources)) env.INGESTION_RECORDING_SOURCES = recordingSources.value;
+  if (stageConfig.kind !== "preview") {
+    const bsProviders = optionalNonEmptyRedacted(yield* betterStackProvidersEnv);
+    const bsApiToken = optionalNonEmptyRedacted(yield* betterStackApiTokenEnv);
+    const opsUrl = optionalNonEmptyRedacted(yield* opsWebhookUrlEnv);
+    const opsSecret = optionalNonEmptyRedacted(yield* opsWebhookSecretEnv);
+
+    const bsStatusPageId = parseOptionalStatusPageId(yield* betterStackStatusPageIdEnv);
 
     if (bsProviders !== undefined) env.BETTERSTACK_PROVIDERS = bsProviders;
 
@@ -1041,16 +1047,25 @@ export default DailyIngestion.make(
       env.JUNKYARD_OPS_WEBHOOK_URL = opsUrl;
       env.JUNKYARD_OPS_WEBHOOK_SECRET = opsSecret;
     }
+  }
 
-    return {
-      name: "junkyard-index-daily-ingestion",
-      main: import.meta.url,
-      build: workerBuild,
-      workersDev: true,
-      compatibility: { date: "2026-09-08", flags: ["nodejs_compat"] },
-      limits: { cpuMs: 300_000 },
-      env,
-    };
+  return {
+    name: stageConfig.dailyIngestionWorkerName,
+    main: import.meta.url,
+    build: workerBuild,
+    workersDev: true,
+    compatibility: { date: "2026-09-08", flags: ["nodejs_compat" as const] },
+    limits: { cpuMs: 300_000 },
+    ...(stageConfig.cronEnabled ? undefined : { crons: [] }),
+    env,
+  };
+});
+
+export default DailyIngestion.make(
+  Effect.gen(function* () {
+    if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url };
+
+    return yield* dailyIngestionProps.pipe(Effect.orDie);
   }),
   Effect.gen(function* () {
     const database = yield* requestDatabase;
@@ -1377,53 +1392,59 @@ export default DailyIngestion.make(
         return [...new Set(activeInFlightSources(daysToCheck, nowMs))];
       }).pipe(Effect.provide(database));
 
-    yield* Cloudflare.Workers.cron(passCron, ({ scheduledTime }) =>
-      Effect.gen(function* () {
-        const day = utcDay(Number(scheduledTime));
-        const passStartedAtMs = yield* Clock.currentTimeMillis;
+    const cronEnabled = globalThis.__ALCHEMY_RUNTIME__
+      ? !isPreviewIngestionStage((yield* Stack).stage)
+      : (yield* resolveIngestionStage.pipe(Effect.orDie)).cronEnabled;
 
-        const result = yield* runCronTickWithDrain({
-          day,
-          getDrainState: readDrainState,
-          executePass: () =>
-            executeDuePass(
-              {
-                day,
-                maxSources: CRON_BATCH_LIMIT,
-                republish: false,
-              },
-              () => readDrainState().pipe(Effect.map((drain) => drain.active)),
-            ),
-        });
-
-        yield* Effect.logInfo("Daily ingestion cron tick", result);
-
-        yield* runCronStagingCleanup({
-          currentDay: day,
-          passStartedAtMs,
-          hardPassTimeoutMs: HARD_PASS_TIMEOUT_MS,
-          resumeDaysBySource: RESUME_DAYS,
-          inspectCheckpoint: (checkpointDay, source) =>
-            inspectProgressCheckpoint(handoffBucket, checkpointDay, source),
-          archiveBucket: handoffBucket,
-        }).pipe(Effect.provide(database));
-      }).pipe(
-        Effect.tapCause((cause) => {
-          const pretty = Cause.pretty(cause);
+    if (cronEnabled) {
+      yield* Cloudflare.Workers.cron(passCron, ({ scheduledTime }) =>
+        Effect.gen(function* () {
           const day = utcDay(Number(scheduledTime));
+          const passStartedAtMs = yield* Clock.currentTimeMillis;
 
-          return Effect.logError("Daily ingestion cron tick failed", { cause: pretty }).pipe(
-            Effect.andThen(
-              emitOpsWebhook({
-                event: "ingestion.cron_failed",
-                key: day,
-                data: { day, error: pretty.slice(0, 500) },
-              }),
-            ),
-          );
-        }),
-      ),
-    );
+          const result = yield* runCronTickWithDrain({
+            day,
+            getDrainState: readDrainState,
+            executePass: () =>
+              executeDuePass(
+                {
+                  day,
+                  maxSources: CRON_BATCH_LIMIT,
+                  republish: false,
+                },
+                () => readDrainState().pipe(Effect.map((drain) => drain.active)),
+              ),
+          });
+
+          yield* Effect.logInfo("Daily ingestion cron tick", result);
+
+          yield* runCronStagingCleanup({
+            currentDay: day,
+            passStartedAtMs,
+            hardPassTimeoutMs: HARD_PASS_TIMEOUT_MS,
+            resumeDaysBySource: RESUME_DAYS,
+            inspectCheckpoint: (checkpointDay, source) =>
+              inspectProgressCheckpoint(handoffBucket, checkpointDay, source),
+            archiveBucket: handoffBucket,
+          }).pipe(Effect.provide(database));
+        }).pipe(
+          Effect.tapCause((cause) => {
+            const pretty = Cause.pretty(cause);
+            const day = utcDay(Number(scheduledTime));
+
+            return Effect.logError("Daily ingestion cron tick failed", { cause: pretty }).pipe(
+              Effect.andThen(
+                emitOpsWebhook({
+                  event: "ingestion.cron_failed",
+                  key: day,
+                  data: { day, error: pretty.slice(0, 500) },
+                }),
+              ),
+            );
+          }),
+        ),
+      );
+    }
 
     return {
       fetch: Effect.gen(function* () {
