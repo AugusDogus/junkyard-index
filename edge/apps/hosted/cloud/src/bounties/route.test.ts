@@ -1,5 +1,8 @@
+import { WHOLE_VEHICLE_PART_ERROR } from "@junkyard-index/hosted-cloud-web/bounties";
 import { describe, expect, test } from "bun:test";
-import { parseBountiesPreloadFilter } from "./route.ts";
+import { Effect } from "effect";
+import { HttpServerRequest, HttpServerResponse } from "effect/http";
+import { bountyApiResponse, parseBountiesPreloadFilter, type BountyAccount } from "./route.ts";
 
 describe("parseBountiesPreloadFilter", () => {
   test("ignores state prefill when opening the puller profile dialog", () => {
@@ -69,5 +72,68 @@ describe("parseBountiesPreloadFilter", () => {
 
     expect(filter(id)).toMatchObject({ status: "open", bounty: id });
     expect(filter("nope").bounty).toBeUndefined();
+  });
+});
+
+describe("bountyApiResponse part-name guard", () => {
+  const stubAccount = (written: unknown[]): BountyAccount => ({
+    readBountyBoard: () => Effect.die("unused"),
+    writeBountyBoard: (_cookie, command) => {
+      written.push(command);
+
+      return Effect.succeed({ ok: true, id: "b-new", status: "open", refund: "none" });
+    },
+    canUploadBountyProof: () => Effect.die("unused"),
+    startPullerConnectOnboarding: () => Effect.die("unused"),
+    syncPullerConnectStatus: () => Effect.die("unused"),
+    startBountyEscrowCheckout: () => Effect.die("unused"),
+    releaseBountyPayout: () => Effect.die("unused"),
+    bountyStripeWebhook: () => Effect.die("unused"),
+  });
+
+  const postPart = async (partName: string, written: unknown[]) => {
+    const request = HttpServerRequest.fromWeb(
+      new Request("https://junkyardindex.com/api/bounties", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://junkyardindex.com",
+        },
+        body: JSON.stringify({
+          action: "create_bounty",
+          partName,
+          yearMin: 2006,
+          yearMax: 2006,
+          make: "Chevrolet",
+          model: "Silverado",
+          destinationZip: "78701",
+          deliveryPreference: "ship_to_me",
+          bountyCents: 15_000,
+          shippingCents: 3_500,
+        }),
+      }),
+    );
+
+    const response = await Effect.runPromise(
+      bountyApiResponse(stubAccount(written), true).pipe(
+        Effect.provideService(HttpServerRequest.HttpServerRequest, request),
+      ),
+    );
+
+    const web = HttpServerResponse.toWeb(response);
+
+    return { status: web.status, body: await web.json() };
+  };
+
+  test("rejects whole-vehicle requests at the API boundary with actionable guidance", async () => {
+    const written: unknown[] = [];
+    const rejected = await postPart("Truck donor", written);
+    expect(rejected.status).toBe(400);
+    expect(rejected.body).toEqual({ error: WHOLE_VEHICLE_PART_ERROR });
+    expect(written).toHaveLength(0);
+
+    const accepted = await postPart("complete 5.3L engine", written);
+    expect(accepted.status).toBe(200);
+    expect(written).toHaveLength(1);
   });
 });

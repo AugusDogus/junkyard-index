@@ -51,6 +51,95 @@ export const ProofPhotoUrl = Schema.String.check(
 
 const optionalShort = (max: number) => Schema.optional(Schema.Trim.check(Schema.isMaxLength(max)));
 
+const WHOLE_VEHICLE_CORE = new Set([
+  "car",
+  "cars",
+  "truck",
+  "trucks",
+  "vehicle",
+  "vehicles",
+  "auto",
+  "automobile",
+  "suv",
+  "van",
+  "pickup",
+  "sedan",
+  "coupe",
+  "wagon",
+  "donor",
+  "donors",
+  "roller",
+  "chassis",
+]);
+
+const WHOLE_VEHICLE_MODIFIERS = new Set([
+  "a",
+  "an",
+  "the",
+  "any",
+  "one",
+  "1",
+  "whole",
+  "entire",
+  "full",
+  "complete",
+  "all",
+  "part",
+  "parts",
+  "donor",
+  "donors",
+  "rolling",
+  "salvage",
+  "junk",
+  "junkyard",
+  "scrap",
+  "used",
+  "wrecked",
+  "totaled",
+  "project",
+  "running",
+  "non",
+  "bare",
+  "shell",
+  "pick",
+  "up",
+  "for",
+  "as",
+  "of",
+  "4x4",
+  "4wd",
+  "awd",
+  "2wd",
+]);
+
+const WHOLE_PREFIX_VEHICLE =
+  /^(?:(?:a|an|the)\s+)?(?:whole|entire)\s+(?:[a-z0-9]+\s+){0,3}(?:car|cars|truck|trucks|vehicle|vehicles|auto|automobile|suv|van|pickup|donor)$/u;
+
+export const WHOLE_VEHICLE_PART_ERROR =
+  "Name one specific part instead of a whole vehicle, like a driver headlight, tailgate, or alternator.";
+
+/** Rejects whole-vehicle requests while allowing specific parts ("truck bed", "donor wiring harness"). */
+export function isWholeVehiclePartName(raw: string): boolean {
+  const normalized = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, " ")
+    .trim();
+
+  if (!normalized) return false;
+
+  const tokens = normalized.split(" ");
+
+  if (
+    tokens.some((token) => WHOLE_VEHICLE_CORE.has(token)) &&
+    tokens.every((token) => WHOLE_VEHICLE_CORE.has(token) || WHOLE_VEHICLE_MODIFIERS.has(token))
+  ) {
+    return true;
+  }
+
+  return WHOLE_PREFIX_VEHICLE.test(normalized);
+}
+
 export const BountyCommand = Schema.Union([
   Schema.Struct({
     action: Schema.Literal("create_bounty"),
@@ -59,6 +148,9 @@ export const BountyCommand = Schema.Union([
     partName: Schema.Trim.check(
       Schema.isMinLength(3, { message: "Part name must be at least 3 characters" }),
       Schema.isMaxLength(200),
+      Schema.makeFilter((value) => !isWholeVehiclePartName(value), {
+        message: WHOLE_VEHICLE_PART_ERROR,
+      }),
     ),
     partNumber: optionalShort(80),
     yearMin: Schema.Int.check(Schema.isBetween({ minimum: 1950, maximum: 2030 })),
