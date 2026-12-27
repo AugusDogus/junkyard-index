@@ -24,6 +24,7 @@ export const CONTAINER_UNAVAILABLE_COOLDOWN_MS = 60 * 1000;
 export const MAX_CONTAINER_UNAVAILABLE_DEFERRALS = 6;
 export const STORAGE_UNAVAILABLE_COOLDOWN_MS = 60 * 1000;
 export const MAX_STORAGE_UNAVAILABLE_DEFERRALS = 6;
+export const MAX_CONSECUTIVE_HARD_DEADLINE_RESUMES = 2;
 export const MAX_CHECKPOINT_COOLDOWN_MS = 60 * 60 * 1000;
 export const IN_FLIGHT_CONFLICT_WINDOW_MS = 20 * 60 * 1000;
 
@@ -128,10 +129,10 @@ export function sharedOriginConcurrencyLimit(
 export type CheckpointCooldownKind = "refusal" | "transient";
 
 export const CHECKPOINT_COOLDOWN_SQL_RE =
-  "^Pass cooldown saved; checkpoint resumes after [0-9]+ ms( \\((transient|(container|storage) unavailable [0-9]+/[0-9]+)\\))?\\.$";
+  "^Pass cooldown saved; checkpoint resumes after [0-9]+ ms( \\((transient|(container|storage) unavailable [0-9]+/[0-9]+|hard deadline [0-9]+/[0-9]+)\\))?\\.$";
 
 const CHECKPOINT_COOLDOWN_RE =
-  /^Pass cooldown saved; checkpoint resumes after (\d+) ms(?: \((?:(transient)|container unavailable (\d+)\/(\d+)|storage unavailable (\d+)\/(\d+))\))?\.$/;
+  /^Pass cooldown saved; checkpoint resumes after (\d+) ms(?: \((?:(transient)|container unavailable (\d+)\/(\d+)|storage unavailable (\d+)\/(\d+)|hard deadline (\d+)\/(\d+))\))?\.$/;
 
 export function formatCheckpointCooldownError(
   retryAfterMs: number,
@@ -178,6 +179,27 @@ export function parseStorageUnavailableDeferrals(error: string | null): number {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
 }
 
+export function formatHardDeadlineResumeError(
+  resumeCount: number,
+  retryAfterMs = CHECKPOINT_RESUME_DELAY_MS,
+): string {
+  return `Pass cooldown saved; checkpoint resumes after ${Math.max(1, Math.ceil(retryAfterMs))} ms (hard deadline ${Math.max(1, Math.floor(resumeCount))}/${MAX_CONSECUTIVE_HARD_DEADLINE_RESUMES}).`;
+}
+
+function parseHardDeadlineResumes(error: string | null): number {
+  if (!error) return 0;
+  const match = CHECKPOINT_COOLDOWN_RE.exec(error);
+
+  if (!match?.[7]) return 0;
+  const parsed = Number(match[7]);
+
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function isHardDeadlineResumeError(error: string | null): boolean {
+  return parseHardDeadlineResumes(error) > 0;
+}
+
 function isStorageUnavailableCooldownError(error: string | null): boolean {
   return parseStorageUnavailableDeferrals(error) > 0;
 }
@@ -208,6 +230,7 @@ export function isRateLimitCooldownError(error: string | null): boolean {
     parseCheckpointCooldownMs(error) !== null &&
     !isContainerUnavailableCooldownError(error) &&
     !isStorageUnavailableCooldownError(error) &&
+    !isHardDeadlineResumeError(error) &&
     !isTransientCooldownError(error)
   );
 }
@@ -217,7 +240,8 @@ export function hasSavedCheckpointError(error: string | null): boolean {
     error === CHECKPOINT_RESUME_ERROR ||
     isRateLimitCooldownError(error) ||
     isTransientCooldownError(error) ||
-    isStorageUnavailableCooldownError(error)
+    isStorageUnavailableCooldownError(error) ||
+    isHardDeadlineResumeError(error)
   );
 }
 
@@ -479,7 +503,8 @@ export function dueSources(params: {
 
     if (
       day?.lastError === CHECKPOINT_RESUME_ERROR ||
-      isStorageUnavailableCooldownError(day?.lastError ?? null)
+      isStorageUnavailableCooldownError(day?.lastError ?? null) ||
+      isHardDeadlineResumeError(day?.lastError ?? null)
     )
       return true;
 
@@ -787,6 +812,7 @@ function isDueMarathonCheckpoint(
   return (
     day.lastError === CHECKPOINT_RESUME_ERROR ||
     isStorageUnavailableCooldownError(day.lastError) ||
+    isHardDeadlineResumeError(day.lastError) ||
     isTransientCooldownError(day.lastError) ||
     (nowMs !== undefined && isStaleInFlight(day, nowMs))
   );
