@@ -107,3 +107,51 @@ test("fails when a new TSX source is missing from an otherwise populated graph",
   expect(output).toContain("Incomplete boundary check");
   expect(output).toContain("apps/marketing/omitted.tsx");
 });
+
+test("allows crawler sources to import engine/public and platforms", () => {
+  const { write, check } = fixture();
+  write("packages/crawlers/src/engine/public.ts", "export const ok = true;");
+  write(
+    "packages/crawlers/src/platforms/good-platform.ts",
+    'export { ok } from "../engine/public.ts";',
+  );
+  write(
+    "packages/crawlers/src/sources/good-source.ts",
+    [
+      'import { ok } from "../engine/public.ts";',
+      'import { ok as platformOk } from "../platforms/good-platform.ts";',
+      "export const ready = ok && platformOk;",
+    ].join("\n"),
+  );
+
+  expect(check().status).toBe(0);
+});
+
+test("enforces crawler-sources-public-api-only and crawler-platforms-no-transport", () => {
+  const { write, check } = fixture();
+  write("packages/crawlers/src/engine/transport.ts", "export const secret = true;");
+  write(
+    "packages/crawlers/src/sources/bad-source.ts",
+    'export { secret } from "../engine/transport.ts";',
+  );
+  write(
+    "packages/crawlers/src/platforms/bad-platform.ts",
+    [
+      'import { createHash } from "node:crypto";',
+      'import { secret } from "../engine/transport.ts";',
+      "export const bad = [createHash, secret];",
+    ].join("\n"),
+  );
+
+  const { status, output } = check();
+  expect(status).toBe(1);
+  expect(output).toContain(
+    "crawler-sources-public-api-only: packages/crawlers/src/sources/bad-source.ts → packages/crawlers/src/engine/transport.ts",
+  );
+  expect(output).toContain(
+    "crawler-platforms-no-transport: packages/crawlers/src/platforms/bad-platform.ts → packages/crawlers/src/engine/transport.ts",
+  );
+  expect(output).toContain(
+    "crawler-platforms-no-transport: packages/crawlers/src/platforms/bad-platform.ts → crypto",
+  );
+});

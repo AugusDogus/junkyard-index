@@ -8,6 +8,10 @@
     {
       "name": "anti-slop-effect",
       "specifier": "./tools/oxlint/anti-slop/effect/index.ts"
+    },
+    {
+      "name": "crawler-rules",
+      "specifier": "./tools/oxlint/crawler-rules/index.ts"
     }
   ],
   "ignorePatterns": [
@@ -44,6 +48,8 @@
     "anti-slop-effect/no-manual-tagged-construction": "error",
     "anti-slop-effect/no-service-constructor-imports": "error",
     "anti-slop-effect/prefer-effect-match": "error",
+    "crawler-rules/no-crawler-plumbing": "error",
+    "crawler-rules/require-documented-limit-override": "error",
     "typescript/no-explicit-any": "error",
     "typescript/no-non-null-assertion": "error"
   }
