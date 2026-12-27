@@ -396,3 +396,26 @@ test("recordListingClick dispatches vehicle_listing_clicked with the clicked ele
     expect(decoded.event).toBe("vehicle_listing_clicked");
   }
 });
+
+test("a car without a photo shows its drawing, or the plain label when the page has none", () => {
+  const drawn = renderToStaticMarkup(
+    <VehicleCard
+      card={makeCard({ bodyType: "suv", drawing: "suv" })}
+      priority={false}
+      origin={null}
+    />,
+  );
+
+  expect(drawn).toContain(
+    'aria-label="No photo from the yard. Drawing of a gray SUV, not the actual vehicle."',
+  );
+  expect(drawn).toContain('href="#si-suv"');
+
+  // With Save-Data the search leaves drawings out.
+  const plain = renderToStaticMarkup(
+    <VehicleCard card={makeCard()} priority={false} origin={null} />,
+  );
+
+  expect(plain).toContain("<span>No photo</span>");
+  expect(plain).not.toContain("si-tile");
+});

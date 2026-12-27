@@ -11,6 +11,8 @@ import { AcceptedKilleenPublication } from "./infrastructure/killeen-document.ts
 import { matchOpenBountiesForYard, readOpenBountyCandidatesOption } from "./bounties/yard-match.ts";
 import { readSearchVisibility } from "./search-visibility.ts";
 import { acceptedKilleenPublication, killeenPublicationProof } from "./yard/killeen-publication.ts";
+import { readBodyTypes } from "./stand-ins.ts";
+import { reportFailure } from "./telemetry/sentry.ts";
 import { StoredYardContext, YardTaxon } from "./yard/stored-context.ts";
 
 // The SELECT and decoder share this order. Each vehicle crosses Hyperdrive without repeated keys.
@@ -273,7 +275,13 @@ export const readYardPage = Effect.fnUntraced(function* (
     }
   }
 
-  const html = yield* Effect.try(() => renderYardView(model, localBounties));
+  // A failed read costs the drawings, never the yard page.
+  const bodyTypes = yield* readBodyTypes(model.page.vehicles).pipe(
+    Effect.tapCause(reportFailure("api.read")),
+    Effect.orElseSucceed(() => new Map()),
+  );
+
+  const html = yield* Effect.try(() => renderYardView(model, localBounties, bodyTypes));
 
   const document = {
     title: model.title,

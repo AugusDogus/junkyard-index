@@ -17,6 +17,8 @@ import ModelYardRows from "../../../components/ModelYardRows.astro";
 import { buttonVariants } from "../../../components/ui/button-variants.ts";
 import { FullTrial } from "../../../components/pricing/plans.ts";
 import { VehicleRow } from "../../../components/yard/VehicleRow.tsx";
+import { StandInArt } from "../../../components/stand-in/StandIn.tsx";
+import { artForList, standInFor } from "../../../components/stand-in/stand-in-for.ts";
 
 export async function getStaticPaths() {
   const catalog = await readModelCatalog();
@@ -69,6 +71,25 @@ const arrivals = page.arrivals
     yard: byYard.get(row.source + ":" + row.location_code),
   }))
   .sort((a, b) => YardListing.newestFirst(a.vehicle, b.vehicle));
+
+const bodyTypes = new Map(Object.entries(page.bodyTypes ?? {}));
+
+const standIns = new Map(
+  arrivals.flatMap(({ vehicle, row }) => {
+    const standIn = standInFor(
+      vehicle,
+      { source: row.source, code: row.location_code, state: row.state_abbr },
+      bodyTypes,
+    );
+
+    return standIn ? [[vehicle.vin, standIn] as const] : [];
+  }),
+);
+
+const art = artForList(
+  arrivals.map(({ vehicle }) => vehicle),
+  standIns,
+);
 
 const nodes = [
   {
@@ -146,6 +167,7 @@ const inlineLink =
       </a>
     )}
   </section>
+  <StandInArt {art} />
   {arrivals.length > 0 && (
     <section
       aria-labelledby="arrivals-title"
@@ -178,6 +200,7 @@ const inlineLink =
           return (
             <VehicleRow
               {vehicle}
+              standIn={standIns.get(vehicle.vin)}
               source={row.source}
               layout="stacked"
               {stale}

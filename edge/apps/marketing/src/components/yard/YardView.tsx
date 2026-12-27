@@ -3,6 +3,8 @@ import { YardPage } from "@junkyard-index/inventory/yard-page";
 import { FullTrial } from "../pricing/plans.ts";
 import { FreshnessBadge } from "../FreshnessBadge.tsx";
 import { VehicleRow } from "./VehicleRow.tsx";
+import { StandInArt } from "../stand-in/StandIn.tsx";
+import { artForList, type BodyTypes, standInFor } from "../stand-in/stand-in-for.ts";
 import { yardPhoneHref } from "./phone.ts";
 
 type Page = NonNullable<ReturnType<typeof YardPage.document>>;
@@ -393,12 +395,22 @@ function MakePill({
 function YardView({
   model: p,
   localBounties,
+  bodyTypes,
 }: {
   model: Page;
   localBounties: readonly LocalYardBounty[];
+  bodyTypes: BodyTypes;
 }) {
   const y = p.yard;
   const v = p.page;
+
+  const standIns = new Map(
+    v.vehicles.flatMap((row) => {
+      const standIn = standInFor(row, y, bodyTypes);
+
+      return standIn ? [[row.vin, standIn] as const] : [];
+    }),
+  );
 
   const bountyPullerHref = pullerSignupHref({
     yard: y.headline,
@@ -626,23 +638,27 @@ function YardView({
                 : "The yard lists no vehicles right now."}
           </div>
         ) : (
-          <ul
-            data-yard-list-name={y.headline}
-            data-yard-list-place={y.city && y.state ? `${y.city}, ${y.state}` : y.state}
-            className="border-border bg-card divide-border mt-5 divide-y rounded-xl border px-4 sm:px-6"
-          >
-            {v.vehicles.map((row) => (
-              <VehicleRow
-                key={row.vin}
-                source={y.source}
-                vehicle={row}
-                stale={row.staleLabel}
-                badgesUntil={p.badgesUntil}
-                now={p.now}
-                timeZone={p.timeZone}
-              />
-            ))}
-          </ul>
+          <>
+            <StandInArt art={artForList(v.vehicles, standIns)} />
+            <ul
+              data-yard-list-name={y.headline}
+              data-yard-list-place={y.city && y.state ? `${y.city}, ${y.state}` : y.state}
+              className="border-border bg-card divide-border mt-5 divide-y rounded-xl border px-4 sm:px-6"
+            >
+              {v.vehicles.map((row) => (
+                <VehicleRow
+                  key={row.vin}
+                  standIn={standIns.get(row.vin)}
+                  source={y.source}
+                  vehicle={row}
+                  stale={row.staleLabel}
+                  badgesUntil={p.badgesUntil}
+                  now={p.now}
+                  timeZone={p.timeZone}
+                />
+              ))}
+            </ul>
+          </>
         )}
         {v.pageCount > 1 && (
           <nav aria-label="Inventory pages" className="mt-6">
@@ -766,6 +782,13 @@ function YardView({
   );
 }
 
-export function renderYardView(model: Page, localBounties: readonly LocalYardBounty[] = []) {
-  return renderToStaticMarkup(<YardView model={model} localBounties={localBounties} />);
+/** Rows get drawings for the VINs in `bodyTypes`. */
+export function renderYardView(
+  model: Page,
+  localBounties: readonly LocalYardBounty[] = [],
+  bodyTypes: BodyTypes = new Map(),
+) {
+  return renderToStaticMarkup(
+    <YardView model={model} localBounties={localBounties} bodyTypes={bodyTypes} />,
+  );
 }

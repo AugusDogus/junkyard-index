@@ -10,6 +10,7 @@ import { usePartsAffiliate } from "../experiments.tsx";
 import { guestPageAtom, type BuyerPage } from "./guest-page.ts";
 import { NearbyBountyPill } from "./nearby-bounty-pill.tsx";
 import { PaidCards } from "./paid-cards.tsx";
+import { StandInArt } from "@junkyard-index/marketing/stand-in";
 import type { UpgradeTrigger } from "./upgrade-modal.tsx";
 import { VehicleCard } from "./vehicle-card.tsx";
 
@@ -626,6 +627,7 @@ export function GuestResults({
         />
       ) : (
         <>
+          {page.art && <StandInArt art={page.art} />}
           <div className="guest-cards">
             {page.hits.map((card, index) => (
               <VehicleCard key={card.objectID} card={card} priority={index < 3} origin={origin} />

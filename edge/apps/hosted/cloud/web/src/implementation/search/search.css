@@ -579,6 +579,16 @@
   object-fit: cover;
   transition: transform 200ms cubic-bezier(0.23, 1, 0.32, 1);
 }
+/* Hides the browser's broken-image mark while the next copy or the drawing is on its way. */
+.guest-photo img[data-failed] {
+  opacity: 0;
+}
+.guest-photo img::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--muted);
+}
 @media (hover: hover) and (pointer: fine) {
   .guest-photo-trigger:hover img {
     transform: scale(1.02);

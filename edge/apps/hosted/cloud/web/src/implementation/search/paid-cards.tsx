@@ -2,6 +2,7 @@ import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import type { SearchCard } from "@junkyard-index/inventory/search-card";
+import { StandInArt } from "@junkyard-index/marketing/stand-in";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { guestPageAtom, type BuyerPage } from "./guest-page.ts";
 import { VehicleCard } from "./vehicle-card.tsx";
@@ -48,12 +49,22 @@ export interface PaidCardsState {
   readonly hits: readonly SearchCard[];
   readonly total: number;
   readonly next: number;
+  /** Drawings of every page loaded so far. */
+  readonly art: Readonly<Record<string, string>>;
 }
+
+const firstPageState = (first: BuyerPage): PaidCardsState => ({
+  first,
+  hits: first.hits,
+  total: first.nbHits,
+  next: 1,
+  art: first.art ?? {},
+});
 
 export function syncPaidCardsState(current: PaidCardsState, first: BuyerPage): PaidCardsState {
   if (current.first === first) return current;
 
-  return { first, hits: first.hits, total: first.nbHits, next: 1 };
+  return firstPageState(first);
 }
 
 export function PaidCards({
@@ -69,12 +80,7 @@ export function PaidCards({
   origin: Origin;
   updating?: boolean;
 }) {
-  const [loaded, setLoaded] = useState<PaidCardsState>(() => ({
-    first,
-    hits: first.hits,
-    total: first.nbHits,
-    next: 1,
-  }));
+  const [loaded, setLoaded] = useState<PaidCardsState>(() => firstPageState(first));
 
   const [loading, setLoading] = useState(false);
 
@@ -152,6 +158,7 @@ export function PaidCards({
         hits: [...previous.hits, ...page.hits.filter((hit) => !ids.has(hit.objectID))],
         total: page.nbHits,
         next: previous.next + 1,
+        art: { ...previous.art, ...page.art },
       };
     });
     setLoading(false);
@@ -162,6 +169,7 @@ export function PaidCards({
 
   return (
     <>
+      <StandInArt art={loaded.art} />
       <div className="guest-cards">
         {loaded.hits.slice(0, staticCount).map((card, i) => (
           <VehicleCard key={card.objectID} card={card} priority={i < 3} origin={origin} />
