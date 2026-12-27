@@ -51,6 +51,7 @@ export async function closePage(page: Page): Promise<void> {
       }
     }
   } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {});
     await page.close();
   }
 }

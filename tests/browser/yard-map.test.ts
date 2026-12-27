@@ -49,29 +49,45 @@ const BLANK_TILE = Buffer.from(
 
 /** Serve the fixture app; `located` holds the visitor-location reply. */
 async function serveFixture(page: Page, located: Promise<void>) {
-  await page.route("http://yard-map.test/**", async (route) => {
-    const path = new URL(route.request().url()).pathname;
-    if (path === "/app.js")
-      return route.fulfill({ contentType: "text/javascript", body: script });
-    if (path === "/app.css")
-      return route.fulfill({ contentType: "text/css", body: stylesheet });
-    if (path === "/api/visitor-location") {
-      await located;
-      return route.fulfill({
-        contentType: "application/json",
-        body: JSON.stringify({ location: { lat: 25, lng: -97 } }),
-      });
+  await page.route("**/*", async (route) => {
+    const url = new URL(route.request().url());
+    try {
+      if (url.origin === "http://yard-map.test") {
+        const path = url.pathname;
+        if (path === "/app.js")
+          return await route.fulfill({
+            contentType: "text/javascript",
+            body: script,
+          });
+        if (path === "/app.css")
+          return await route.fulfill({
+            contentType: "text/css",
+            body: stylesheet,
+          });
+        if (path === "/api/visitor-location") {
+          await located;
+          return await route.fulfill({
+            contentType: "application/json",
+            body: JSON.stringify({ location: { lat: 25, lng: -97 } }),
+          });
+        }
+        return await route.fulfill({
+          contentType: "text/html",
+          body: `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/app.css"></head><body><script>globalThis.process={env:{NODE_ENV:"production"}}</script><script type="module" src="/app.js"></script></body></html>`,
+        });
+      }
+      // Blank tiles, so map moves that wait for their tiles can finish.
+      if (url.origin === "https://tile.openstreetmap.org") {
+        return await route.fulfill({
+          contentType: "image/png",
+          body: BLANK_TILE,
+        });
+      }
+      return await route.abort();
+    } catch {
+      // Page closed or navigated while a background tile request was in flight.
     }
-    return route.fulfill({
-      contentType: "text/html",
-      body: `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/app.css"></head><body><script>globalThis.process={env:{NODE_ENV:"production"}}</script><script type="module" src="/app.js"></script></body></html>`,
-    });
   });
-  await page.route(/^https?:\/\/(?!yard-map\.test)/, (route) => route.abort());
-  // Blank tiles, so map moves that wait for their tiles can finish.
-  await page.route("https://tile.openstreetmap.org/**", (route) =>
-    route.fulfill({ contentType: "image/png", body: BLANK_TILE }),
-  );
 }
 
 test("Skip map focuses the availability note on /map and Tab continues past it", async () => {
@@ -283,7 +299,10 @@ test("every yard is drawn, and a tap on stacked dots lists the yards under it", 
     page.setDefaultTimeout(5_000);
     await serveFixture(page, Promise.resolve());
     await page.goto("http://yard-map.test/");
-    await page.locator(".yard-map-pin").first().waitFor();
+    await page.locator(".yard-map-dots").waitFor({ state: "detached" });
+    await page.waitForFunction(
+      () => document.querySelectorAll(".yard-map-pin").length === 40,
+    );
     // The fixture's 40 yards sit half a degree apart on one meridian.
     const markers = await markerCenters(page);
     expect(markers).toHaveLength(40);
@@ -340,6 +359,7 @@ test("a tap on a pin standing clear opens its card directly", async () => {
     page.setDefaultTimeout(5_000);
     await serveFixture(page, Promise.resolve());
     await page.goto("http://yard-map.test/?at=40%2C-97%2C8");
+    await page.locator(".yard-map-dots").waitFor({ state: "detached" });
     const pin = page.getByRole("button", {
       name: "Yard 10, Town, TX",
       exact: true,
@@ -524,6 +544,7 @@ test("on a phone, a card that opens below the fold scrolls into view and is anno
     page.setDefaultTimeout(5_000);
     await serveFixture(page, Promise.resolve());
     await page.goto("http://yard-map.test/?at=40%2C-97%2C8");
+    await page.locator(".yard-map-dots").waitFor({ state: "detached" });
     const pin = page.getByRole("button", {
       name: "Yard 10, Town, TX",
       exact: true,
@@ -563,11 +584,15 @@ test("markers redraw sharp when the screen's density changes without a resize", 
     viewport: { width: 1280, height: 900 },
     deviceScaleFactor: 1,
   });
+  let session: Awaited<
+    ReturnType<ReturnType<Page["context"]>["newCDPSession"]>
+  > | null = null;
   try {
     page.setDefaultTimeout(5_000);
     await serveFixture(page, Promise.resolve());
     await page.goto("http://yard-map.test/");
     await page.locator(".yard-map-dots").waitFor({ state: "detached" });
+    await page.locator('[aria-busy="false"]').waitFor();
     const density = () =>
       page.evaluate(() => {
         const canvas =
@@ -577,17 +602,26 @@ test("markers redraw sharp when the screen's density changes without a resize", 
       });
     expect(await density()).toBe(1);
     // As when the window moves to a 2x screen: the same CSS size.
-    const session = await page.context().newCDPSession(page);
+    session = await page.context().newCDPSession(page);
     await session.send("Emulation.setDeviceMetricsOverride", {
       width: 1280,
       height: 900,
       deviceScaleFactor: 2,
       mobile: false,
     });
-    await page.waitForFunction(() => devicePixelRatio === 2);
-    await page.waitForTimeout(300);
+    await page.waitForFunction(
+      () => {
+        const canvas =
+          document.querySelector<HTMLCanvasElement>(".yard-map-markers");
+        if (!canvas || devicePixelRatio !== 2) return false;
+        return canvas.width / canvas.getBoundingClientRect().width === 2;
+      },
+      undefined,
+      { polling: 50 },
+    );
     expect(await density()).toBe(2);
   } finally {
+    await session?.detach().catch(() => {});
     await closePage(page);
   }
 }, 20_000);
