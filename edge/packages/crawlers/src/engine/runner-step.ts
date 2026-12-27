@@ -22,6 +22,7 @@ import {
   type PageRequest,
   type PriorRunSnapshot,
   type ReadOutcome,
+  type RejectedVehicleContext,
   type RosterEnrichmentDiscrepancy,
   type SourceDefinition,
   type YardDefinition,
@@ -42,6 +43,7 @@ export interface RejectedVehicleDiagnostic {
   readonly yardCode: string;
   readonly reason: string;
   readonly vin: string | null;
+  readonly context?: RejectedVehicleContext | undefined;
 }
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
@@ -263,9 +265,12 @@ function recordRejection<TState extends JsonValue | undefined>(
   vin: string | null,
   targets: readonly string[],
   identityKey?: string,
+  context?: RejectedVehicleContext,
 ): void {
   state.counts = { ...state.counts, rejected: state.counts.rejected + 1 };
-  state.rejectedDetails.push({ yardCode, reason, vin });
+  state.rejectedDetails.push(
+    context === undefined ? { yardCode, reason, vin } : { yardCode, reason, vin, context },
+  );
 
   for (const t of targets) getPart(state.partRecords, t, partKey).rejectedOrBadRows += 1;
 
@@ -329,7 +334,13 @@ function processCars<TRow, TState extends JsonValue | undefined>(
   const emittedYardCodes = new Set<string>();
   const pageVinsByYard = new Map<string, Set<string>>();
 
-  const reject = (code: string, reason: string, vin: string | null, key?: string) => {
+  const reject = (
+    code: string,
+    reason: string,
+    vin: string | null,
+    key?: string,
+    context?: RejectedVehicleContext,
+  ) => {
     if (isSecondRead) {
       if (
         outcome.claimedTotal?.scope === "yard" &&
@@ -341,7 +352,7 @@ function processCars<TRow, TState extends JsonValue | undefined>(
       }
     } else {
       const targets = targetYards(code, page.yardCode, knownYards, allYards);
-      recordRejection(state, code, partKey, reason, vin, targets, key);
+      recordRejection(state, code, partKey, reason, vin, targets, key, context);
     }
   };
 
@@ -432,7 +443,8 @@ function processCars<TRow, TState extends JsonValue | undefined>(
         });
         state.counts = { ...state.counts, accepted: state.counts.accepted + 1 };
       },
-      Rejected: ({ reason, vin }) => reject(yard.code, reason, vin ?? null, identityKey),
+      Rejected: ({ reason, vin, context }) =>
+        reject(yard.code, reason, vin ?? null, identityKey, context),
     });
   }
 
@@ -689,6 +701,8 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
           rej.detail ?? rej.reason,
           rej.vin,
           targetYards(rej.yardCode, page.yardCode, knownYards, allYards),
+          undefined,
+          rej.context,
         );
       }
 

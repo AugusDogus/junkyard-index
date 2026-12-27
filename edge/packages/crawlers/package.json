@@ -35,16 +35,20 @@
     "./northwest-ordinary": "./src/northwest/ordinary.ts",
     "./northwest-yard": "./src/northwest/yard.ts",
     "./engine/public": "./src/engine/public.ts",
+    "./engine/html-table": "./src/engine/html-table.ts",
     "./engine/limits": "./src/engine/limits.ts",
     "./engine/progress": "./src/engine/progress.ts",
     "./engine/second-read": "./src/engine/second-read.ts",
     "./engine/transport": "./src/engine/transport.ts",
     "./engine/runner": "./src/engine/runner.ts",
     "./engine/replay": "./src/engine/replay.ts",
-    "./engine/registry": "./src/engine/registry.ts"
+    "./engine/registry": "./src/engine/registry.ts",
+    "./platforms/vinplus": "./src/platforms/vinplus.ts",
+    "./sources/pickers": "./src/sources/pickers.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
-    "effect": "4.1.4"
+    "effect": "4.1.4",
+    "htmlparser2": "10.1.0"
   }
 }
