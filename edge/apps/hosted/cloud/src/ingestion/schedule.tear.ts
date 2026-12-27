@@ -20,6 +20,8 @@ import {
   formatCheckpointCooldownError,
   IN_FLIGHT_CONFLICT_WINDOW_MS,
   isCheckpointResumeError,
+  isRateLimitCooldownError,
+  isTransientCooldownError,
   LARGE_IN_FLIGHT_WINDOW_MS,
   MARATHON_CHECKPOINT_ATTEMPTS,
   MAX_ATTEMPTS_PER_DAY,
@@ -557,9 +559,7 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
       return (
         !isStaleAt(source, snap.nowMs) &&
         day !== undefined &&
-        day.lastError !== null &&
-        day.lastError !== CHECKPOINT_RESUME_ERROR &&
-        isCheckpointResumeError(day.lastError)
+        isRateLimitCooldownError(day.lastError)
       );
     });
 
@@ -579,8 +579,7 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
       return (
         isStaleAt(source, snap.nowMs) &&
         day !== undefined &&
-        day.lastError !== null &&
-        day.lastError.includes("(transient)")
+        isTransientCooldownError(day.lastError)
       );
     });
 
@@ -1016,5 +1015,304 @@ export const largeSlotMarathonFairness = test<
     if (w.state.coScheduledMarathonAndUntouched) w.collect("marathon-plus-untouched-co-scheduled");
 
     if (w.state.allElevenFinished) w.collect("all-11-large-finished");
+  },
+});
+
+type SingleTimeoutAct =
+  | {
+      readonly op: "simulate";
+      readonly targetSource: IngestionSource;
+      readonly timeoutAtOffsetMs: number;
+      readonly waitMs: number;
+      readonly passDurationMs: number;
+    }
+  | { readonly op: "tick_5m" };
+
+const SingleTimeoutReplySchema = Schema.Struct({
+  op: Schema.Literal("result"),
+  targetSource: IngestionSource,
+  retryAt: Schema.Number,
+  firstEligibleSlotTick: Schema.NullOr(Schema.Number),
+  resumedAt: Schema.NullOr(Schema.Number),
+  delayBeyondEligibleTickMs: Schema.NullOr(Schema.Number),
+  delayBeyondWaitMs: Schema.NullOr(Schema.Number),
+  restartedBeforeUntouched: Schema.Boolean,
+});
+
+const decodeSingleTimeoutReply = Schema.decodeUnknownOption(SingleTimeoutReplySchema);
+
+interface SingleTimeoutHarness {
+  lastResult: typeof SingleTimeoutReplySchema.Type | null;
+}
+
+interface SingleTimeoutSnap {
+  readonly completed: boolean;
+  readonly lastResult: typeof SingleTimeoutReplySchema.Type | null;
+}
+
+interface SingleTimeoutState {
+  checkedCount: number;
+}
+
+function runSingleTimeoutScenario(params: {
+  readonly targetSource: IngestionSource;
+  readonly timeoutAtOffsetMs: number;
+  readonly waitMs: number;
+  readonly passDurationMs: number;
+}): typeof SingleTimeoutReplySchema.Type {
+  const tickMs = 5 * 60_000;
+
+  // Place targetSource first so it starts on tick 0 alongside sibling large source
+  // while all 9 other large sources sit untouched in tier 5.
+  const orderedSources: readonly IngestionSource[] = [
+    params.targetSource,
+    ...ALL_11_LARGE_SOURCES.filter((source) => source !== params.targetSource),
+  ];
+
+  const daysBySource = new Map<IngestionSource, IngestionSourceDay>();
+  const runningEndsAt = new Map<IngestionSource, number>();
+
+  const remainingPasses = new Map<IngestionSource, number>(
+    orderedSources.map((source) => [source, 4]),
+  );
+
+  let targetTimedOut = false;
+  let retryAt = 0;
+  let firstEligibleSlotTick: number | null = null;
+  let resumedAt: number | null = null;
+  let untouchedAdmittedAfterRetryAt = 0;
+
+  for (let tick = 0; tick < 48; tick += 1) {
+    const nowMs = T0 + tick * tickMs;
+
+    for (const [source, endsAt] of [...runningEndsAt.entries()]) {
+      if (endsAt > nowMs) continue;
+      runningEndsAt.delete(source);
+      const row = daysBySource.get(source);
+
+      if (!row) continue;
+
+      if (source === params.targetSource && !targetTimedOut) {
+        targetTimedOut = true;
+        retryAt = endsAt + params.waitMs;
+        daysBySource.set(source, {
+          ...row,
+          lastCompletedAt: endsAt,
+          lastError: formatCheckpointCooldownError(params.waitMs, "transient"),
+        });
+        continue;
+      }
+
+      const left = (remainingPasses.get(source) ?? 1) - 1;
+      remainingPasses.set(source, left);
+      daysBySource.set(source, {
+        ...row,
+        published: left <= 0,
+        lastCompletedAt: endsAt,
+        lastError: left <= 0 ? null : CHECKPOINT_RESUME_ERROR,
+      });
+    }
+
+    const days = [...daysBySource.values()];
+    const activeLarge = activeLargeSources({ days, largeSources: ALL_11_LARGE_SET, nowMs });
+
+    const due = dueSources({
+      days,
+      enabledSources: orderedSources,
+      pausedSources: PAUSED,
+      nowMs,
+      lastPublishedAt: FRESH_LAST_PUBLISHED_AT,
+      largeSources: ALL_11_LARGE_SET,
+    });
+
+    if (
+      targetTimedOut &&
+      resumedAt === null &&
+      nowMs >= retryAt &&
+      activeLarge.length < MAX_CONCURRENT_LARGE_SOURCES &&
+      due.includes(params.targetSource) &&
+      firstEligibleSlotTick === null
+    ) {
+      firstEligibleSlotTick = nowMs;
+    }
+
+    const batch = selectPassBatch({
+      due,
+      maxSources: 24,
+      largeSources: ALL_11_LARGE_SET,
+      activeLargeCount: activeLarge.length,
+      days,
+      nowMs,
+    });
+
+    for (const source of batch) {
+      const existing = daysBySource.get(source);
+
+      if (targetTimedOut && resumedAt === null && nowMs >= retryAt) {
+        if (source === params.targetSource) {
+          resumedAt = nowMs;
+        } else if (existing === undefined) {
+          untouchedAdmittedAfterRetryAt += 1;
+        }
+      }
+
+      const attempts = (existing?.attempts ?? 0) + 1;
+      const isTargetFirstPass = source === params.targetSource && !targetTimedOut;
+
+      daysBySource.set(source, {
+        source,
+        day: DAY,
+        attempts,
+        failedAttempts: 0,
+        published: false,
+        validationRejected: false,
+        lastStartedAt: nowMs,
+        lastCompletedAt: null,
+        lastRunId: `timeout-${source}-${attempts}`,
+        lastError: null,
+      });
+
+      runningEndsAt.set(
+        source,
+        nowMs + (isTargetFirstPass ? params.timeoutAtOffsetMs : params.passDurationMs),
+      );
+    }
+
+    if (resumedAt !== null) break;
+  }
+
+  return {
+    op: "result",
+    targetSource: params.targetSource,
+    retryAt,
+    firstEligibleSlotTick,
+    resumedAt,
+    delayBeyondEligibleTickMs:
+      resumedAt !== null && firstEligibleSlotTick !== null
+        ? resumedAt - firstEligibleSlotTick
+        : null,
+    delayBeyondWaitMs: resumedAt !== null ? resumedAt - retryAt : null,
+    restartedBeforeUntouched: untouchedAdmittedAfterRetryAt === 0,
+  };
+}
+
+const singleTimeoutHost = host<
+  SingleTimeoutHarness,
+  SingleTimeoutAct,
+  typeof SingleTimeoutReplySchema.Type,
+  SingleTimeoutSnap
+>({
+  open() {
+    return { lastResult: null };
+  },
+  act(app, action) {
+    if (action.op === "simulate") {
+      const result = runSingleTimeoutScenario(action);
+      app.lastResult = result;
+
+      return result;
+    }
+
+    return (
+      app.lastResult ??
+      runSingleTimeoutScenario({
+        targetSource: "weberbrothers",
+        timeoutAtOffsetMs: 4 * 60_000,
+        waitMs: 60_000,
+        passDurationMs: 7 * 60_000,
+      })
+    );
+  },
+  observe(app): SingleTimeoutSnap {
+    return {
+      completed: app.lastResult !== null,
+      lastResult: app.lastResult,
+    };
+  },
+});
+
+export const largeSourceSingleTimeoutBound = test<
+  SingleTimeoutAct,
+  SingleTimeoutState,
+  { timeoutModel: typeof singleTimeoutHost }
+>({
+  id: "large-source-single-timeout-at-most-one-tick",
+  maxSteps: 6,
+  hosts: { timeoutModel: singleTimeoutHost },
+  state: () => ({ checkedCount: 0 }),
+  choices(): Choice<SingleTimeoutAct>[] {
+    const targets: readonly IngestionSource[] = [
+      "weberbrothers",
+      "hollanderstores",
+      "calton",
+      "pullapart",
+    ];
+
+    const waits = [60_000, 180_000, 300_000] as const;
+    const timeoutOffsets = [2 * 60_000, 4 * 60_000] as const;
+    const passDurations = [6 * 60_000, 7 * 60_000] as const;
+    const out: Choice<SingleTimeoutAct>[] = [];
+
+    for (const targetSource of targets) {
+      for (const waitMs of waits) {
+        for (const timeoutAtOffsetMs of timeoutOffsets) {
+          for (const passDurationMs of passDurations) {
+            out.push(
+              choice<SingleTimeoutAct>(
+                { op: "simulate", targetSource, timeoutAtOffsetMs, waitMs, passDurationMs },
+                1,
+              ),
+            );
+          }
+        }
+      }
+    }
+
+    return out;
+  },
+  act(w, a) {
+    w.hosts.timeoutModel.send(a);
+  },
+  reply(w, _sent, rawReply) {
+    const decoded = decodeSingleTimeoutReply(rawReply);
+
+    if (Option.isNone(decoded)) return;
+    const r = decoded.value;
+
+    assert(
+      r.resumedAt !== null,
+      "timed-out-large-source-resumes",
+      `${r.targetSource} never resumed`,
+    );
+    assert(
+      r.firstEligibleSlotTick !== null,
+      "eligible-slot-observed",
+      `${r.targetSource} never saw an eligible slot`,
+    );
+    assert(
+      r.delayBeyondEligibleTickMs !== null && r.delayBeyondEligibleTickMs <= 5 * 60_000,
+      "single-timeout-costs-at-most-one-tick-beyond-wait",
+      `${r.targetSource} waited ${(r.delayBeyondEligibleTickMs ?? -1) / 60_000}m (> 5m / 1 tick) after wait+slot`,
+    );
+    assert(
+      r.restartedBeforeUntouched,
+      "timed-out-large-source-beats-untouched-sources",
+      `untouched large sources jumped ahead of ${r.targetSource} after its transient wait elapsed`,
+    );
+
+    w.state.checkedCount += 1;
+  },
+  check(w) {
+    const snap = w.snapshots.timeoutModel;
+
+    if (snap.lastResult) {
+      assert(
+        snap.lastResult.delayBeyondEligibleTickMs !== null &&
+          snap.lastResult.delayBeyondEligibleTickMs <= 5 * 60_000,
+        "single-timeout-invariant",
+        `delay ${(snap.lastResult.delayBeyondEligibleTickMs ?? -1) / 60_000}m > 5m`,
+      );
+      w.collect("single-timeout-within-one-tick");
+    }
   },
 });

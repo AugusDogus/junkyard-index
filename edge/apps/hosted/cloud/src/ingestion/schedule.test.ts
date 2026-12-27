@@ -2782,3 +2782,158 @@ test("all 11 large sources multi-pass simulation: zero checkpoint starvation (>2
   expect(finishedAt.get("urgiis") ?? Infinity).toBeLessThanOrEqual(startMs + 30 * 60_000);
   expect(finishedAt.get("calton") ?? Infinity).toBeLessThanOrEqual(startMs + 60 * 60_000);
 });
+
+test("fresh large source with elapsed transient or early non-storm cooldown resumes at tier 4 while refusal storms and chronic refusal loops stay in tier 9", () => {
+  const paused = new Set<string>();
+  const nowMs = Date.parse("2026-12-27T04:15:00Z");
+  const hoursAgo = (hours: number) => nowMs - hours * 3_600_000;
+
+  const largeSources = new Set<IngestionSource>([
+    "weberbrothers",
+    "hollanderstores",
+    "pyp",
+    "row52",
+    "calton",
+    "urgiis",
+    "pullnsave",
+  ]);
+
+  const lastPublishedAt = new Map<IngestionSource, number>([
+    ["weberbrothers", hoursAgo(20)],
+    ["hollanderstores", hoursAgo(20)],
+    ["pyp", hoursAgo(20)],
+    ["row52", hoursAgo(20)],
+    ["calton", hoursAgo(20)],
+    ["urgiis", hoursAgo(20)],
+    ["pullnsave", hoursAgo(20)],
+    ["central", hoursAgo(20)],
+  ]);
+
+  // 1. Fresh weberbrothers hits a 60s transient timeout on chunk 1.
+  //    Before 60s elapses, it is not due; the instant 60s elapses, it resumes at tier 4
+  //    ahead of untouched fresh large sources (pyp, row52), NOT trapped in tier 9 for 2h.
+  const weberTransient = dayRow({
+    source: "weberbrothers",
+    attempts: 1,
+    lastStartedAt: nowMs - 2 * 60_000,
+    lastCompletedAt: nowMs - 60_000,
+    lastError: formatCheckpointCooldownError(60_000, "transient"),
+  });
+
+  expect(
+    dueSources({
+      days: [weberTransient],
+      enabledSources: ["pyp", "row52", "weberbrothers"],
+      pausedSources: paused,
+      nowMs: nowMs - 1,
+      lastPublishedAt,
+      largeSources,
+    }),
+  ).toEqual(["pyp", "row52"]);
+
+  const dueAfterTransient = dueSources({
+    days: [weberTransient],
+    enabledSources: ["pyp", "row52", "weberbrothers"],
+    pausedSources: paused,
+    nowMs,
+    lastPublishedAt,
+    largeSources,
+  });
+
+  expect(dueAfterTransient).toEqual(["weberbrothers", "pyp", "row52"]);
+
+  // Transient cooldown on urg:aws peer calton must NOT trigger 2->1 refusal fallback.
+  const caltonTransient = dayRow({
+    source: "calton",
+    attempts: 2,
+    lastStartedAt: nowMs - 3 * 60_000,
+    lastCompletedAt: nowMs - 60_000,
+    lastError: formatCheckpointCooldownError(60_000, "transient"),
+  });
+
+  expect(sharedOriginConcurrencyLimit("urg:aws", [caltonTransient])).toBe(2);
+
+  // 2. Early single-peer refusal on large source calton (attempts=2, 10m refusal elapsed):
+  //    still drops urg:aws concurrency limit 2->1 while unresolved, still waits full 10m,
+  //    and once elapsed resumes at tier 4 ahead of untouched large sources.
+  const caltonEarlyRefusal = dayRow({
+    source: "calton",
+    attempts: 2,
+    lastStartedAt: nowMs - 12 * 60_000,
+    lastCompletedAt: nowMs - 10 * 60_000,
+    lastError: formatCheckpointCooldownError(600_000, "refusal"),
+  });
+
+  expect(sharedOriginConcurrencyLimit("urg:aws", [caltonEarlyRefusal])).toBe(1);
+  expect(
+    dueSources({
+      days: [caltonEarlyRefusal],
+      enabledSources: ["pyp", "calton"],
+      pausedSources: paused,
+      nowMs: nowMs - 1,
+      lastPublishedAt,
+      largeSources,
+    }),
+  ).toEqual(["pyp"]);
+
+  expect(
+    dueSources({
+      days: [caltonEarlyRefusal],
+      enabledSources: ["pyp", "calton"],
+      pausedSources: paused,
+      nowMs,
+      lastPublishedAt,
+      largeSources,
+    }),
+  ).toEqual(["calton", "pyp"]);
+
+  // 3. Multi-peer refusal storm on urg:aws (calton + central both in refusal cooldown, groupCount=2)
+  //    MUST stay in tier 9 behind untouched large sources even after 2x backoff elapses.
+  const centralStormRefusal = dayRow({
+    source: "central",
+    attempts: 2,
+    lastStartedAt: nowMs - 30 * 60_000,
+    lastCompletedAt: nowMs - 25 * 60_000,
+    lastError: formatCheckpointCooldownError(600_000, "refusal"),
+  });
+
+  const dueAfterStormBackoff = dueSources({
+    days: [caltonEarlyRefusal, centralStormRefusal],
+    enabledSources: ["pyp", "calton", "central"],
+    pausedSources: paused,
+    nowMs: nowMs + 10 * 60_000, // 20m past calton's completion (full 2x storm backoff)
+    lastPublishedAt,
+    largeSources,
+  });
+
+  expect(dueAfterStormBackoff).toEqual(["pyp", "central", "calton"]);
+
+  // 4. Chronic refusal loop (attempts >= MARATHON_CHECKPOINT_ATTEMPTS) MUST stay in tier 9
+  //    behind untouched large sources and behind marathon soft-deadline checkpoints.
+  const urgiisChronicRefusal = dayRow({
+    source: "urgiis",
+    attempts: MARATHON_CHECKPOINT_ATTEMPTS,
+    lastStartedAt: nowMs - 15 * 60_000,
+    lastCompletedAt: nowMs - 10 * 60_000,
+    lastError: formatCheckpointCooldownError(300_000, "refusal"),
+  });
+
+  const pullnsaveMarathon = dayRow({
+    source: "pullnsave",
+    attempts: MARATHON_CHECKPOINT_ATTEMPTS,
+    lastStartedAt: nowMs - 10 * 60_000,
+    lastCompletedAt: nowMs - 3 * 60_000,
+    lastError: CHECKPOINT_RESUME_ERROR,
+  });
+
+  expect(
+    dueSources({
+      days: [urgiisChronicRefusal, pullnsaveMarathon],
+      enabledSources: ["urgiis", "pullnsave", "pyp"],
+      pausedSources: paused,
+      nowMs,
+      lastPublishedAt,
+      largeSources,
+    }),
+  ).toEqual(["pyp", "pullnsave", "urgiis"]);
+});

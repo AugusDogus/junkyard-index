@@ -10,6 +10,8 @@ import { BodyCheck } from "~/server/ingestion/provider-body";
 import {
   ProviderChunkClock,
   ProviderNotReadyDeferred,
+  type DeferralCooldown,
+  type ProviderDeferralDiagnostic,
 } from "./provider-chunk-clock";
 import { WEBERBROTHERS_MAX_RESPONSE_BYTES } from "./weberbrothers-html";
 import {
@@ -30,15 +32,31 @@ export class WeberbrothersProviderError extends Data.TaggedError(
   }
 }
 
+export const WEBERBROTHERS_TRANSIENT_COOLDOWN: DeferralCooldown = {
+  delayMs: 60_000,
+  doubling: false,
+  limitMs: 30 * 60_000,
+};
+
+const WEBERBROTHERS_PAGE_TIMEOUT_MS = 25_000;
+
 /** Weber's server intermittently answers single pages with HTTP 500, 502,
  * 503 or 504, drops or resets the connection, or stalls, and the same page
- * succeeds later. Such a GET defers instead of failing the source. Every
- * other outcome, including other 5xx statuses and DNS, TLS or refused
- * connections, stays a `WeberbrothersProviderError` and fails fast. */
-const transient = (url: string, outcome: string) =>
+ * succeeds later. Such a GET defers with a short transient wait instead of
+ * failing the source or masquerading as a 403/429 refusal. Every other outcome,
+ * including other 5xx statuses and DNS, TLS or refused connections, stays a
+ * `WeberbrothersProviderError` and fails fast. */
+const transient = (
+  url: string,
+  outcome: string,
+  diagnostic: ProviderDeferralDiagnostic,
+) =>
   new ProviderNotReadyDeferred({
     provider: "Weber Brothers",
     detail: `${url} ${outcome}.`,
+    cooldown: WEBERBROTHERS_TRANSIENT_COOLDOWN,
+    kind: "transient",
+    diagnostic,
   });
 const TRANSIENT_STATUSES: ReadonlySet<number> = new Set([500, 502, 503, 504]);
 /** Socket codes for a connection that opened and then dropped, reset or
@@ -67,6 +85,7 @@ function networkCode(error: unknown): string | null {
 }
 
 async function readDocument(url: string, signal: AbortSignal): Promise<string> {
+  const startedAt = Date.now();
   const response = await fetchObservedProviderDocument(
     url,
     {
@@ -82,6 +101,11 @@ async function readDocument(url: string, signal: AbortSignal): Promise<string> {
     throw transient(
       url,
       `failed before a response (${code}: ${cause instanceof Error ? cause.message : String(cause)})`,
+      {
+        status: "timeout",
+        retryAfter: null,
+        elapsedMs: Math.max(0, Date.now() - startedAt),
+      },
     );
   });
   if (
@@ -96,7 +120,11 @@ async function readDocument(url: string, signal: AbortSignal): Promise<string> {
       .toLowerCase() !== "text/html"
   ) {
     const failure = TRANSIENT_STATUSES.has(response.status)
-      ? transient(url, `answered HTTP ${response.status}`)
+      ? transient(url, `answered HTTP ${response.status}`, {
+          status: response.status,
+          retryAfter: response.headers.get("retry-after"),
+          elapsedMs: Math.max(0, Date.now() - startedAt),
+        })
       : new Error(
           `Expected complete, unredirected HTTP 200 HTML from ${url}; received ${response.status}`,
         );
@@ -144,7 +172,11 @@ export function fetchWeberbrothersPage(url: string, gate: ProviderRequestGate) {
         },
         catch: (cause) =>
           deadline.aborted && !ProviderChunkClock.isDeferral(cause)
-            ? transient(url, "did not finish within 25 seconds")
+            ? transient(url, "did not finish within 25 seconds", {
+                status: "timeout",
+                retryAfter: null,
+                elapsedMs: WEBERBROTHERS_PAGE_TIMEOUT_MS,
+              })
             : cause,
       }).pipe(
         Effect.ensuring(
@@ -163,6 +195,11 @@ export function fetchWeberbrothersPage(url: string, gate: ProviderRequestGate) {
             transient(
               url,
               "exceeded the combined 25-second request and complete-body deadline",
+              {
+                status: "timeout",
+                retryAfter: null,
+                elapsedMs: WEBERBROTHERS_PAGE_TIMEOUT_MS,
+              },
             ),
         }),
       );

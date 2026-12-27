@@ -536,3 +536,55 @@ test("a lease is never awaited inside a shared host turn, so a turn holder canno
   // Only the turn reserved.
   expect(reserved).toHaveLength(1);
 });
+
+test("work-allowance deferrals and transient ProviderNotReadyDeferred are classified separately from server refusals", () => {
+  const allowance = new ProviderTurnDeferred({
+    host: "leblancsauto.hollanderstores.com",
+    stage: "allowance",
+    elapsedMs: 41_200,
+    queuedMs: 0,
+  });
+  const queueWait = new ProviderTurnDeferred({
+    host: "urg",
+    stage: "wait",
+    elapsedMs: 120_000,
+    queuedMs: 118_000,
+  });
+  const transientNotReady = new ProviderNotReadyDeferred({
+    provider: "Weber Brothers",
+    detail: "https://weberbrothersauto.com/page/7/?perpage=36 did not finish within 25 seconds.",
+    kind: "transient",
+    diagnostic: { status: "timeout", retryAfter: null, elapsedMs: 25_000 },
+  });
+  const refusalNotReady = new ProviderNotReadyDeferred({
+    provider: "Calton",
+    detail: "HTTP 403 mid-crawl refusal",
+    diagnostic: { status: 403, retryAfter: "600", elapsedMs: 320 },
+  });
+  const untaggedNotReady = new ProviderNotReadyDeferred({
+    provider: "Littleton",
+    detail: "SiteGround bot challenge.",
+  });
+
+  expect(ProviderChunkClock.isWorkAllowanceDeferral(allowance)).toBe(true);
+  expect(ProviderChunkClock.isWorkAllowanceDeferral(queueWait)).toBe(false);
+  expect(ProviderChunkClock.isWorkAllowanceDeferral(transientNotReady)).toBe(
+    false,
+  );
+  expect(ProviderChunkClock.isServerRefusalDeferral(allowance)).toBe(false);
+  expect(ProviderChunkClock.isServerRefusalDeferral(queueWait)).toBe(false);
+  expect(ProviderChunkClock.isServerRefusalDeferral(transientNotReady)).toBe(
+    false,
+  );
+  expect(ProviderChunkClock.isServerRefusalDeferral(refusalNotReady)).toBe(
+    true,
+  );
+  expect(ProviderChunkClock.isServerRefusalDeferral(untaggedNotReady)).toBe(
+    true,
+  );
+  expect(ProviderChunkClock.diagnosticOf(allowance)).toEqual({
+    status: "timeout",
+    retryAfter: null,
+    elapsedMs: 41_200,
+  });
+});
