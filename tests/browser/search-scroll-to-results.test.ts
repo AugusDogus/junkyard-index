@@ -77,21 +77,21 @@ async function open(
   );
   await page.goto(`http://shared-search.test/search?${search}`);
   await page.getByRole("heading", { name: /^[\d,]+ vehicles?$/ }).waitFor();
+  await page.waitForFunction(() => "fixtureRouterTransitionStart" in window);
   return page;
 }
 
 /** Scrolls well past the results' heading, as a buyer reading the list. */
 async function scrollDown(page: Page) {
-  await page.mouse.wheel(0, 2500);
+  await page.waitForFunction(
+    () => document.documentElement.scrollHeight >= window.innerHeight + 1600,
+  );
+  await page.evaluate(() => window.scrollTo(0, 2500));
   await page.waitForFunction(() => window.scrollY > 1500);
 }
 
-/**
- * Where the results' top sits against what the sticky toolbar covers, once
- * scrolling settles.
- */
-async function resultsTop(page: Page) {
-  await page.waitForTimeout(400);
+/** Where the results' top sits against what the sticky toolbar covers. */
+function resultsTop(page: Page) {
   return page.evaluate(() => {
     const heading = [...document.querySelectorAll("h2")].find((element) =>
       /vehicles?$|^No /.test(element.textContent ?? ""),
@@ -103,6 +103,34 @@ async function resultsTop(page: Page) {
       scrollY: window.scrollY,
     };
   });
+}
+
+async function waitForHeadingJustBelowToolbar(page: Page) {
+  await page.waitForFunction(() => {
+    const heading = [...document.querySelectorAll("h2")].find((element) =>
+      /vehicles?$|^No /.test(element.textContent ?? ""),
+    );
+    const toolbar = document.querySelector("main .sticky");
+    if (!heading || !toolbar) return false;
+    const headingTop = heading.getBoundingClientRect().top;
+    const covered = toolbar.getBoundingClientRect().bottom;
+    return headingTop >= covered && headingTop - covered < 120;
+  });
+  expectHeadingJustBelowToolbar(await resultsTop(page));
+}
+
+async function waitAnimationFrames(page: Page, count: number) {
+  await page.evaluate(
+    (frames) =>
+      new Promise<void>((resolve) => {
+        const step = (remaining: number) => {
+          if (remaining <= 0) resolve();
+          else requestAnimationFrame(() => step(remaining - 1));
+        };
+        step(frames);
+      }),
+    count,
+  );
 }
 
 function expectHeadingJustBelowToolbar(top: {
@@ -134,7 +162,7 @@ for (const [width, height] of [
       await page
         .getByRole("combobox", { name: /^Sort vehicles: Oldest/ })
         .waitFor();
-      expectHeadingJustBelowToolbar(await resultsTop(page));
+      await waitForHeadingJustBelowToolbar(page);
     } finally {
       await closePage(page);
     }
@@ -147,6 +175,7 @@ for (const [width, height] of [
       await page
         .getByRole("combobox", { name: /^Sort vehicles: Oldest/ })
         .waitFor();
+      await waitAnimationFrames(page, 4);
       expect((await resultsTop(page)).scrollY).toBe(0);
     } finally {
       await closePage(page);
@@ -163,7 +192,7 @@ test("removing a chip while scrolled down shows the results from the top", async
       .getByRole("button", { name: /^Remove .*Alabama/ })
       .click();
     await page.waitForFunction(() => !location.search.includes("states="));
-    expectHeadingJustBelowToolbar(await resultsTop(page));
+    await waitForHeadingJustBelowToolbar(page);
   } finally {
     await closePage(page);
   }
@@ -186,7 +215,7 @@ test("a filter from the phone drawer that empties the results shows the empty st
     );
     await drawer.getByRole("button", { name: /^Show / }).click();
     await drawer.waitFor({ state: "detached" });
-    expectHeadingJustBelowToolbar(await resultsTop(page));
+    await waitForHeadingJustBelowToolbar(page);
   } finally {
     await closePage(page);
   }
