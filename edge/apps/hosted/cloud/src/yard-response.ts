@@ -2,6 +2,7 @@ import { YardListingRow } from "@junkyard-index/inventory/yard-listing";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
 import { DAY_MS, DORMANT_YARD_PAGE_DAYS } from "@junkyard-index/inventory/yard-freshness";
 import { YardPage } from "@junkyard-index/inventory/yard-page";
+import { YardPathRedirect } from "@junkyard-index/inventory/yard-path-redirect";
 import { renderYardView, type LocalYardBounty } from "@junkyard-index/marketing/yard-view";
 import { Clock, Effect, Option, Schema, Struct } from "effect";
 import { HttpServerResponse } from "effect/http";
@@ -30,13 +31,55 @@ const Lookup = Schema.Tuple([
   }),
 ]);
 
-export const readYardPage = Effect.fnUntraced(function* (
-  path: string,
-  route: NonNullable<ReturnType<typeof YardDetailRoute.parse>>,
-  mode: "canonical" | "redirect-metadata" | "proof" = "canonical",
-) {
-  const sql = yield* SqlClient.SqlClient;
+const PathRow = Schema.Array(Schema.Struct({ path: Schema.String }));
 
+const resolveRenamedYardPath = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  oldYardPath: string,
+) {
+  const [{ hasRedirectTable }] = yield* Schema.decodeUnknownEffect(
+    Schema.Tuple([Schema.Struct({ hasRedirectTable: Schema.Boolean })]),
+  )(
+    yield* sql`SELECT to_regclass('inventory.yard_path_redirect') IS NOT NULL AS "hasRedirectTable"`,
+  );
+
+  if (hasRedirectTable) {
+    const [recorded] = yield* Schema.decodeUnknownEffect(PathRow)(
+      yield* sql`SELECT c.path FROM inventory.yard_path_redirect r
+        JOIN inventory.current_yard_context c USING (source, code)
+        WHERE r.old_path = ${oldYardPath} AND c.path <> ${oldYardPath}
+        LIMIT 1`,
+    );
+
+    if (recorded) return recorded.path;
+  }
+
+  const [fromLegacy] = yield* Schema.decodeUnknownEffect(PathRow)(
+    yield* sql`SELECT c.path FROM inventory.yard_page_context o
+      JOIN inventory.current_yard_context c USING (source, code)
+      WHERE o.path = ${oldYardPath} AND c.path <> ${oldYardPath}
+      LIMIT 1`,
+  );
+
+  if (fromLegacy) return fromLegacy.path;
+
+  const historicalTarget = YardPathRedirect.target(oldYardPath);
+
+  if (!historicalTarget) return null;
+
+  const [live] = yield* Schema.decodeUnknownEffect(PathRow)(
+    yield* sql`SELECT path FROM inventory.current_yard_context
+      WHERE path = ${historicalTarget} LIMIT 1`,
+  );
+
+  return live ? live.path : null;
+});
+
+const loadYardSnapshot = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  route: NonNullable<ReturnType<typeof YardDetailRoute.parse>>,
+  mode: "canonical" | "redirect-metadata" | "proof",
+) {
   // One MVCC snapshot covers the page, taxonomy and physical-yard index scan.
   // No publication returns no row; a published unknown yard returns a null context.
   const publicationSql = mode === "proof" ? acceptedKilleenPublication(sql) : sql`NULL::jsonb`;
@@ -50,19 +93,56 @@ export const readYardPage = Effect.fnUntraced(function* (
 
   const columns = sql.csv(listingFields.map((field) => sql`${sql(field)}`));
 
-  const [{ context, taxonomy, rows: values, publication, lastPublishedAt, yardUpdatedAt }] =
-    yield* Schema.decodeUnknownEffect(Lookup)(
-      yield* sql`SELECT ${taxonomySql} AS taxonomy,c.context,${publicationSql} AS publication,
-        (SELECT max(cp.committed_at)::float8 FROM inventory.crawl_publication cp
-          WHERE cp.source=c.source AND cp.yard=c.code AND cp.committed_at IS NOT NULL) AS "lastPublishedAt",
-        (SELECT NULLIF(y.updated_at, 0)::float8 FROM inventory.yard y
-          WHERE y.source=c.source AND y.code=c.code) AS "yardUpdatedAt",
-        coalesce((SELECT json_agg(json_build_array(${columns})) FROM inventory.vehicle v
-          WHERE v.source=c.source AND v.location_code=c.code AND v.missing_since_at IS NULL),'[]'::json) AS rows
-        FROM inventory.current_yard_taxonomy p LEFT JOIN inventory.current_yard_context c ON c.path=${route.yard}`,
-    );
+  const [row] = yield* Schema.decodeUnknownEffect(Lookup)(
+    yield* sql`SELECT ${taxonomySql} AS taxonomy,c.context,${publicationSql} AS publication,
+      (SELECT max(cp.committed_at)::float8 FROM inventory.crawl_publication cp
+        WHERE cp.source=c.source AND cp.yard=c.code AND cp.committed_at IS NOT NULL) AS "lastPublishedAt",
+      (SELECT NULLIF(y.updated_at, 0)::float8 FROM inventory.yard y
+        WHERE y.source=c.source AND y.code=c.code) AS "yardUpdatedAt",
+      coalesce((SELECT json_agg(json_build_array(${columns})) FROM inventory.vehicle v
+        WHERE v.source=c.source AND v.location_code=c.code AND v.missing_since_at IS NULL),'[]'::json) AS rows
+      FROM inventory.current_yard_taxonomy p LEFT JOIN inventory.current_yard_context c ON c.path=${route.yard}`,
+  );
 
-  if (!context) return HttpServerResponse.empty({ status: 404 });
+  return row;
+});
+
+export const readYardPage = Effect.fnUntraced(function* (
+  path: string,
+  route: NonNullable<ReturnType<typeof YardDetailRoute.parse>>,
+  mode: "canonical" | "redirect-metadata" | "proof" = "canonical",
+) {
+  const sql = yield* SqlClient.SqlClient;
+
+  let activeRoute = route;
+  let snapshot = yield* loadYardSnapshot(sql, activeRoute, mode);
+
+  if (!snapshot.context) {
+    if (mode === "proof") return HttpServerResponse.empty({ status: 404 });
+
+    const targetYard = yield* resolveRenamedYardPath(sql, route.yard);
+
+    if (!targetYard) return HttpServerResponse.empty({ status: 404 });
+
+    activeRoute = YardPathRedirect.rewrite(route, targetYard);
+
+    if (mode !== "redirect-metadata") {
+      const redirected = YardDetailRoute.resolve(activeRoute, snapshot.taxonomy);
+
+      if (!redirected) return HttpServerResponse.empty({ status: 404 });
+
+      return HttpServerResponse.empty({
+        status: 308,
+        headers: { location: redirected.canonical },
+      });
+    }
+
+    snapshot = yield* loadYardSnapshot(sql, activeRoute, mode);
+
+    if (!snapshot.context) return HttpServerResponse.empty({ status: 404 });
+  }
+
+  const { context, taxonomy, rows: values, publication, lastPublishedAt, yardUpdatedAt } = snapshot;
 
   const now = yield* Clock.currentTimeMillis;
 
@@ -132,7 +212,7 @@ export const readYardPage = Effect.fnUntraced(function* (
 
   if (!effectiveContext.yard.dormant && values.length !== effectiveContext.yard.count)
     return HttpServerResponse.empty({ status: 503 });
-  const resolved = YardDetailRoute.resolve(route, taxonomy);
+  const resolved = YardDetailRoute.resolve(activeRoute, taxonomy);
 
   if (!resolved) return HttpServerResponse.empty({ status: 404 });
 
@@ -149,7 +229,7 @@ export const readYardPage = Effect.fnUntraced(function* (
 
   const model = YardPage.document(
     effectiveContext,
-    route,
+    activeRoute,
     taxonomy,
     rows,
     now,

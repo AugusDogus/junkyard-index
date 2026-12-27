@@ -3,6 +3,7 @@ import { projectDirectory, YardMakeCount } from "@junkyard-index/inventory/direc
 import { YardContext, YardContextInput } from "@junkyard-index/inventory/yard-context";
 import { YardDirectoryCapture } from "@junkyard-index/inventory/yard-directory";
 import { YardPath } from "@junkyard-index/inventory/yard-path";
+import { YardPathRedirect } from "@junkyard-index/inventory/yard-path-redirect";
 import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { readSourcePublicationFacts } from "../search-visibility.ts";
@@ -92,6 +93,36 @@ export const publishYardDirectory = Effect.fnUntraced(function* (change: Directo
     source: yard.source,
     code: yard.code,
   }));
+
+  const [{ hasRedirectTable }] = yield* Schema.decodeUnknownEffect(
+    Schema.Tuple([Schema.Struct({ hasRedirectTable: Schema.Boolean })]),
+  )(
+    yield* sql`SELECT to_regclass('inventory.yard_path_redirect') IS NOT NULL AS "hasRedirectTable"`,
+  );
+
+  if (hasRedirectTable) {
+    const existing = yield* Schema.decodeUnknownEffect(
+      Schema.Array(
+        Schema.Struct({ path: Schema.String, source: Schema.String, code: Schema.String }),
+      ),
+    )(yield* sql`SELECT path, source, code FROM inventory.native_yard_context`);
+
+    const renamed = YardPathRedirect.moved(existing, keys);
+
+    if (renamed.length > 0) {
+      yield* sql`INSERT INTO inventory.yard_path_redirect (old_path, source, code, recorded_at)
+        SELECT r.path, r.source, r.code, ${change.committedAt}
+        FROM jsonb_to_recordset(${JSON.stringify(renamed)}::jsonb) r(path text, source text, code text)
+        ON CONFLICT (old_path) DO UPDATE
+        SET source = excluded.source, code = excluded.code, recorded_at = excluded.recorded_at`;
+    }
+
+    if (keys.length > 0) {
+      yield* sql`DELETE FROM inventory.yard_path_redirect r WHERE EXISTS (
+        SELECT FROM jsonb_to_recordset(${JSON.stringify(keys)}::jsonb) k(path text)
+        WHERE k.path = r.old_path)`;
+    }
+  }
 
   yield* sql`DELETE FROM inventory.native_yard_context c WHERE NOT EXISTS (
     SELECT FROM jsonb_to_recordset(${JSON.stringify(keys)}::jsonb) k(path text,source text,code text)

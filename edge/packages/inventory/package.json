@@ -40,6 +40,7 @@
     "./photo-relay": "./src/photo-relay.ts",
     "./landing-page": "./src/landing-page.ts",
     "./yard-path": "./src/yard-path.ts",
+    "./yard-path-redirect": "./src/yard-path-redirect.ts",
     "./slug": "./src/slug.ts",
     "./map-location": "./src/map-location.ts",
     "./distance": "./src/distance.ts"
