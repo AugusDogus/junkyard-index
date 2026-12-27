@@ -104,6 +104,10 @@ import {
 } from "./ingestion/pass-runner.ts";
 import { readPausedSources } from "./source-pause.ts";
 import {
+  shouldRunPeriodicDirectorySync,
+  syncDirectoryPagesFailOpen,
+} from "./directory-pages/sync.ts";
+import {
   activeInFlightSources,
   activeLargeSlotNames,
   activeLargeSources,
@@ -702,6 +706,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
   checkDrain: () => Effect.Effect<boolean>,
   options?: {
     readonly runSource?: typeof runSourceDailyIngestion;
+    readonly onDirectoryPublished?: () => Effect.Effect<void>;
   },
 ) {
   const baseUrl = yield* containerUrl;
@@ -794,6 +799,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
   });
 
   const withPublishLock = createPassPublishLock();
+  const withDirectorySyncLock = createPassPublishLock();
   const runSource = options?.runSource ?? runSourceDailyIngestion;
 
   const emptyLaneResults: readonly (readonly SourceRunOutcome[])[] = [];
@@ -921,6 +927,10 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                 );
 
                 laneOutcomes.push(outcome);
+
+                if (outcome.status === "published" && options?.onDirectoryPublished) {
+                  yield* withDirectorySyncLock(options.onDirectoryPublished());
+                }
               }
 
               return laneOutcomes;
@@ -1060,6 +1070,45 @@ export default DailyIngestion.make(
     const handoffBucket = yield* Cloudflare.R2.ReadWriteBucket(handoffSnapshots).pipe(
       Effect.provide(Cloudflare.R2.ReadWriteBucketBinding),
     );
+
+    const dashboardAssetsRef = yield* Cloudflare.R2.Bucket.ref("DashboardAssets", {
+      stack: "junkyard-index-rewrite",
+    });
+
+    const directoryBucket = yield* Cloudflare.R2.ReadWriteBucket(dashboardAssetsRef).pipe(
+      Effect.provide(Cloudflare.R2.ReadWriteBucketBinding),
+    );
+
+    let lastDirectoryCheckAt: number | null = null;
+
+    const syncDirectoryPages = (trigger: "publish" | "periodic") =>
+      Effect.gen(function* () {
+        const nowMs = yield* Clock.currentTimeMillis;
+
+        if (
+          trigger === "periodic" &&
+          !shouldRunPeriodicDirectorySync({ nowMs, lastCheckedAt: lastDirectoryCheckAt })
+        ) {
+          return;
+        }
+
+        const synced = yield* syncDirectoryPagesFailOpen(directoryBucket, nowMs).pipe(
+          Effect.provide(database),
+        );
+
+        if (synced !== null) {
+          lastDirectoryCheckAt = nowMs;
+
+          if (synced.writtenKeys.length > 0 || synced.deletedKeys.length > 0) {
+            yield* Effect.logInfo("Synced directory pages to R2", {
+              trigger,
+              writtenCount: synced.writtenKeys.length,
+              deletedCount: synced.deletedKeys.length,
+              skippedCount: synced.skippedCount,
+            });
+          }
+        }
+      }).pipe(Effect.timeoutOption(Duration.seconds(15)), Effect.ignore);
 
     const saveHandoff = (snapshot: HandoffSnapshot) =>
       storeHandoffSnapshot(handoffBucket, snapshot).pipe(
@@ -1287,6 +1336,7 @@ export default DailyIngestion.make(
         loadUrgiisCensusSeeds,
         reportProviderStatus,
         checkDrain,
+        { onDirectoryPublished: () => syncDirectoryPages("publish") },
       );
 
     const passRunnerLive = IngestionPassRunner.make(
@@ -1394,6 +1444,13 @@ export default DailyIngestion.make(
               () => readDrainState().pipe(Effect.map((drain) => drain.active)),
             ),
         });
+
+        if (
+          result.status !== "draining" &&
+          !result.outcomes.some((outcome) => outcome.status === "published")
+        ) {
+          yield* syncDirectoryPages("periodic");
+        }
 
         yield* Effect.logInfo("Daily ingestion cron tick", result);
       }).pipe(

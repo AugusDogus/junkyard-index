@@ -37,6 +37,7 @@ const siteEnvironment = Effect.gen(function* () {
     CARS_MAKE_BOARD: JSON.stringify(catalog.board),
     CHAIN_PAGES: JSON.stringify(catalog.chains),
     REGION_PAGES: JSON.stringify(catalog.regions),
+    DIRECTORY_BUILD_GENERATED_AT: String(catalog.generatedAt),
   };
 }).pipe(Effect.orDie);
 

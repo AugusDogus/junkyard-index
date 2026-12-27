@@ -91,6 +91,7 @@ import { AccountSettingsAction } from "./account/settings-contract.ts";
 import { protectedRoute, sessionCookie } from "./account/guest-route.ts";
 import { Api, type InventoryReader } from "./infrastructure/api-worker.ts";
 import { Marketing } from "./infrastructure/marketing-worker.ts";
+import { serveDirectoryPage } from "./infrastructure/directory-page-route.ts";
 import { serveModelPage } from "./infrastructure/model-page-route.ts";
 import { fetchSiteAsset, serveMakePage } from "./infrastructure/make-page-route.ts";
 import { legacyInventorySlug } from "./infrastructure/legacy-inventory-route.ts";
@@ -1590,7 +1591,20 @@ const serve = Effect.fnUntraced(function* (
     if (page.status !== 404) return page;
   }
 
-  const directory = /^(\/(?:chains|junkyards)\/)([^/]+)$/u.exec(path);
+  if (path === "/junkyards" || /^\/junkyards\/[^/]+$/u.test(path)) {
+    const directoryPage = yield* serveDirectoryPage({
+      stage,
+      path,
+      method: request.method,
+      url,
+      assets,
+      archive,
+    });
+
+    if (directoryPage) return directoryPage;
+  }
+
+  const directory = /^(\/chains\/)([^/]+)$/u.exec(path);
   const directorySlug = directory?.[2] && Slug.decodeUnreserved(directory[2]);
 
   if (directory?.[1] && directorySlug && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(directorySlug)) {

@@ -1,0 +1,19 @@
+---
+import PublicLayout from "../../layouts/PublicLayout.astro";
+import SiteHead from "../../components/SiteHead.astro";
+---
+
+<PublicLayout
+  mainClass="shell flex-1 pt-8 pb-20 sm:pt-12 sm:pb-28"
+  returnPath="/DIRECTORY_CANONICAL_PATH"
+  activeSection="/junkyards"
+>
+  <SiteHead
+    slot="head"
+    pageTitle="DIRECTORY_DOCUMENT_TITLE"
+    socialTitle="DIRECTORY_DOCUMENT_TITLE"
+    description="DIRECTORY_DOCUMENT_DESCRIPTION"
+    canonicalPath="/DIRECTORY_CANONICAL_PATH"
+  />
+  <div data-directory-content></div>
+</PublicLayout>

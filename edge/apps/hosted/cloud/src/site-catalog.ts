@@ -38,6 +38,7 @@ export const readSiteCatalog = Effect.gen(function* () {
         }));
 
       return {
+        generatedAt: now,
         ...facts,
         ...(yield* readSiteCarPages(visibility, yards)),
         carSitemap: yield* readSiteCarSitemap(new Set(excluded), visibility.hiddenYardKeys),
