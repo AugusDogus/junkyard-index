@@ -65,7 +65,7 @@ function NextCheckout({ intent }: { readonly intent: CheckoutIntent | null }) {
 
   return (
     <p className="bg-muted text-foreground rounded-lg px-3 py-2 text-sm">
-      {`Next: Full plan checkout (${priceLabel}, 7-day free trial for first-time subscribers)`}
+      {`Next: Full plan checkout (${priceLabel}, 7\u2011day free trial for first\u2011time subscribers)`}
     </p>
   );
 }

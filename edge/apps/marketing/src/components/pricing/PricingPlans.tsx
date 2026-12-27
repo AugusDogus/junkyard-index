@@ -225,7 +225,8 @@ function PlanCard({
   const savings = interval === "annual" ? annualSavingsPercent(tier) : 0;
   const rawAction = planAction(viewer, tier, interval);
   const features = FullTrial.featuresFor(tier, eligibility);
-  const showTrialBadge = featured && eligibility !== "ineligible";
+  const showTrialBadge = featured && FullTrial.pricingCardOffersTrial(viewer, eligibility);
+  const ctaSubline = featured ? FullTrial.pricingCardSubline(viewer, eligibility) : null;
 
   const action =
     rawAction.kind === "link" && returnTo
@@ -244,7 +245,7 @@ function PlanCard({
           <CardTitle>
             <Heading className="text-lg font-semibold">{plan.name}</Heading>
           </CardTitle>
-          {showTrialBadge && <Badge>7-day free trial</Badge>}
+          {showTrialBadge && <Badge>{FullTrial.badgeLabel}</Badge>}
         </div>
         <CardDescription className="min-h-10 text-pretty">{plan.description}</CardDescription>
       </CardHeader>
@@ -261,32 +262,37 @@ function PlanCard({
             {savings > 0 && <Badge variant="secondary">Save {savings}%</Badge>}
           </div>
         </div>
-        {action.kind === "link" ? (
-          <a
-            href={action.href}
-            className={cn(
-              buttonVariants({ variant: featured ? "default" : "outline", size: "lg" }),
-              "w-full",
-            )}
-            data-pricing-source={sourcePage}
-            data-pricing-location="pricing_plan"
-            data-pricing-tier={tier}
-            data-pricing-interval={interval}
-          >
-            {action.label}
-          </a>
-        ) : (
-          <Button
-            type="button"
-            variant={featured ? "default" : "outline"}
-            size="lg"
-            className="w-full"
-            data-pricing-tier={tier}
-            disabled
-          >
-            {action.label}
-          </Button>
-        )}
+        <div className="flex flex-col gap-2 md:min-h-[4.25rem]">
+          {action.kind === "link" ? (
+            <a
+              href={action.href}
+              className={cn(
+                buttonVariants({ variant: featured ? "default" : "outline", size: "lg" }),
+                "w-full",
+              )}
+              data-pricing-source={sourcePage}
+              data-pricing-location="pricing_plan"
+              data-pricing-tier={tier}
+              data-pricing-interval={interval}
+            >
+              {action.label}
+            </a>
+          ) : (
+            <Button
+              type="button"
+              variant={featured ? "default" : "outline"}
+              size="lg"
+              className="w-full"
+              data-pricing-tier={tier}
+              disabled
+            >
+              {action.label}
+            </Button>
+          )}
+          {ctaSubline && (
+            <p className="text-muted-foreground text-center text-xs text-pretty">{ctaSubline}</p>
+          )}
+        </div>
         <Separator />
         <ul className="flex flex-col gap-2.5 text-sm">
           {features.map((feature) => (
@@ -400,13 +406,10 @@ export default function PricingPlans({
     <div className="flex flex-col gap-6">
       {proof && (
         <div
-          className="bg-card border-border flex flex-wrap items-center justify-between gap-x-6 gap-y-2 rounded-xl border px-4 py-3 text-sm"
+          className="bg-card border-border rounded-xl border px-4 py-3 text-sm"
           data-pricing-proof-geo={proof.geo}
         >
           <p className="text-foreground font-medium text-pretty">{proof.headline}</p>
-          <p className="text-muted-foreground text-xs text-pretty sm:text-sm">
-            {FullTrial.pricingProofLine(eligibility)}
-          </p>
         </div>
       )}
       {fromFilters && (
@@ -439,7 +442,7 @@ export default function PricingPlans({
         </Tabs>
         {maxSavings > 0 && <Badge variant="secondary">Save {maxSavings}% annually</Badge>}
       </div>
-      <div className="grid max-w-4xl gap-4 md:grid-cols-2 lg:gap-6">
+      <div className="grid gap-4 md:grid-cols-2 lg:gap-6">
         {displayTiers.map((tier) => (
           <PlanCard
             key={tier}

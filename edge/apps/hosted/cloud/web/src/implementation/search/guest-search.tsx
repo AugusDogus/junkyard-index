@@ -513,6 +513,15 @@ export function GuestSearch({
 
   const yardTypes = search.yardTypes ?? ["self_service"];
 
+  const hasClearableFilters = Boolean(
+    search.arrivalWindow ||
+    search.radius ||
+    search.area ||
+    search.minYear ||
+    search.maxYear ||
+    Object.values(search.facets ?? {}).some((values) => (values?.length ?? 0) > 0),
+  );
+
   const activeFilterCount =
     (search.arrivalWindow ? 1 : 0) +
     (search.radius ? 1 : 0) +
@@ -1083,8 +1092,8 @@ export function GuestSearch({
             </p>
             <p className="guest-locked-notice-body">
               {lockedFilters.canUnlockWith7d
-                ? "Showing all yards right now. View arrivals from the last 7 days for free, or unlock all dates, every result, and daily arrival alerts with a 7-day free trial on Full."
-                : "Showing unfiltered results right now. Unlock power filters, every result, unlimited saved searches, and daily arrival alerts with a 7-day free trial on Full."}
+                ? "Showing all yards right now. View arrivals from the last 7 days for free, or unlock all dates, every result, and daily arrival alerts with a 7\u2011day free trial on Full."
+                : "Showing unfiltered results right now. Unlock power filters, every result, unlimited saved searches, and daily arrival alerts with a 7\u2011day free trial on Full."}
             </p>
           </div>
           <div className="guest-locked-notice-actions">
@@ -1112,7 +1121,7 @@ export function GuestSearch({
               data-pricing-location="locked_filter"
               data-pricing-tier="full"
             >
-              Start 7-day free trial
+              {"Start 7\u2011day free trial"}
             </a>
           </div>
         </aside>
@@ -1134,6 +1143,7 @@ export function GuestSearch({
           origin={origin}
           zipCode={place?.mode === "zip" ? place.zipCode : null}
           activeFilterCount={activeFilterCount}
+          hasClearableFilters={hasClearableFilters}
           makeHint={search.facets?.makes?.length === 1 ? (search.facets.makes[0] ?? null) : null}
           suppressThinAlert={Boolean(
             showQuickSaveCard ||

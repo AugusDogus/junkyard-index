@@ -107,7 +107,7 @@ export function buildPostSaveNotice(receipt: SavedSearchReceipt): PostSaveNotice
       kind: "free_upgrade_alerts",
       heading,
       description:
-        "Free accounts save 1 search without alerts. Start a 7-day free trial on Full (for first-time subscribers) for daily email or Discord arrival alerts.",
+        "Free accounts save 1 search without alerts. Start a 7\u2011day free trial on Full (for first\u2011time subscribers) for daily email or Discord arrival alerts.",
       manageHref: "/settings/searches",
       alertsReturnTo: `/saved-searches/${receipt.id}/edit?focus=alerts`,
       upgradeLabel: "Turn on arrival alerts",

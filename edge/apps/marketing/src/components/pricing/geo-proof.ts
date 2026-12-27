@@ -96,8 +96,8 @@ export function pricingProofHeadline(
   if (local) {
     const headline =
       local.weekly > 0
-        ? `Tracking ${local.yards.toLocaleString("en-US")} yards and ${local.weekly.toLocaleString("en-US")} new donor arrivals this week in ${local.name}.`
-        : `Tracking ${local.yards.toLocaleString("en-US")} yards and ${local.vehicles.toLocaleString("en-US")} live vehicles in ${local.name}.`;
+        ? `${local.yards.toLocaleString("en-US")} yards and ${local.weekly.toLocaleString("en-US")} new cars this week in ${local.name}.`
+        : `${local.yards.toLocaleString("en-US")} yards and ${local.vehicles.toLocaleString("en-US")} cars in stock in ${local.name}.`;
 
     return { headline, geo: local.code };
   }
@@ -105,15 +105,14 @@ export function pricingProofHeadline(
   if (catalog && catalog.totalYards > 0) {
     const headline =
       catalog.totalWeekly > 0
-        ? `Tracking ${catalog.totalYards.toLocaleString("en-US")} yards and ${catalog.totalWeekly.toLocaleString("en-US")} new donor arrivals this week across North America.`
-        : `Tracking ${catalog.totalYards.toLocaleString("en-US")} yards and ${catalog.totalVehicles.toLocaleString("en-US")} live donor vehicles, rechecked daily.`;
+        ? `${catalog.totalYards.toLocaleString("en-US")} yards and ${catalog.totalWeekly.toLocaleString("en-US")} new cars this week across North America.`
+        : `${catalog.totalYards.toLocaleString("en-US")} yards and ${catalog.totalVehicles.toLocaleString("en-US")} cars in stock across North America, updated daily.`;
 
     return { headline, geo: "national" };
   }
 
   return {
-    headline:
-      "Live donor inventory across self-service and regional salvage yards, rechecked daily.",
+    headline: "Live salvage yard inventory across self-service and regional yards, updated daily.",
     geo: "national",
   };
 }

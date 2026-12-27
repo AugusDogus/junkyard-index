@@ -435,7 +435,7 @@ export function PublicFooter() {
             Junkyard Index
           </p>
           <p className="text-muted-foreground max-w-[32ch] text-sm text-pretty">
-            Live donor vehicle inventory from salvage yards across North America.
+            Live vehicle inventory from salvage yards across North America.
           </p>
           <StatusChip />
         </div>

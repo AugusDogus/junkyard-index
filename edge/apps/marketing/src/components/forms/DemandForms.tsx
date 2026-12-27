@@ -40,7 +40,7 @@ const proPriceItems = [
 const proFeatureItems = [
   { value: "vin_filters", label: "VIN spec filters (trim, AWD/4WD, engine, trans)" },
   { value: "instant_alerts", label: "Instant arrival alerts (webhook, Discord, email)" },
-  { value: "bulk_watchlists", label: "Bulk watchlists (50+ donor models)" },
+  { value: "bulk_watchlists", label: "Bulk watchlists (50+ models)" },
   { value: "high_value_feed", label: "Fresh high-value arrivals feed (2015+, Euro, 4WD)" },
   { value: "csv_export", label: "CSV / JSON pull-list export (VIN & row)" },
 ] as const;
@@ -271,7 +271,7 @@ export function ProWaitlistForm({
 
         <div className="flex flex-col gap-1.5">
           <label htmlFor="pro-focus" className={labelClass}>
-            What donor vehicles or parts do you hunt most? (optional)
+            What vehicles or parts do you hunt most? (optional)
           </label>
           <input
             id="pro-focus"
@@ -384,7 +384,7 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
           </h3>
           <p className="text-muted-foreground mx-auto mb-6 max-w-md text-sm leading-relaxed">
             {tab === "request"
-              ? "We will check matching live donor vehicles and email you if a verified local puller covers a yard with your vehicle."
+              ? "We will check matching live vehicles and email you if a verified local puller covers a yard with your vehicle."
               : "Thanks for signing up. We will notify you as buyer pull requests arrive for yards in your metro area."}
           </p>
           <button
@@ -556,14 +556,14 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
 
             <div className="flex flex-col gap-1.5">
               <label htmlFor="pull-vin" className={labelClass}>
-                Donor VIN from Junkyard Index (optional)
+                Vehicle VIN from Junkyard Index (optional)
               </label>
               <input
                 id="pull-vin"
                 name="referenceVin"
                 type="text"
                 maxLength={17}
-                placeholder="Optional 17-character VIN if you already spotted a donor"
+                placeholder="Optional 17-character VIN if you already spotted a car"
                 className={controlClass + " h-9 py-1 font-mono uppercase"}
               />
             </div>

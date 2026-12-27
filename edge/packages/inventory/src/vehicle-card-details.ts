@@ -204,6 +204,26 @@ export interface YardPlaceParts {
   readonly full: string | null;
 }
 
+function trimWithoutModel(model: string, trim: string): string | null {
+  const normalizedModel = model.replace(/\s+/g, " ").trim();
+  const normalizedTrim = trim.replace(/\s+/g, " ").trim();
+
+  if (!normalizedTrim) return null;
+
+  if (!normalizedModel) return normalizedTrim;
+
+  if (normalizedTrim.toLowerCase() === normalizedModel.toLowerCase()) return null;
+
+  const prefix = new RegExp(`^${escapeRegExp(normalizedModel)}\\s+(.+)$`, "i");
+  const match = prefix.exec(normalizedTrim);
+
+  if (!match) return normalizedTrim;
+
+  const remainder = match[1]?.trim() ?? "";
+
+  return remainder || null;
+}
+
 function titleParts(input: {
   readonly year: number;
   readonly make: string;
@@ -214,7 +234,7 @@ function titleParts(input: {
   const model = VehicleName.display(input.model.trim());
   const base = [String(input.year), make, model].filter(Boolean).join(" ");
   const rawTrim = text(input.trim);
-  const trim = rawTrim ? VehicleName.display(rawTrim) : null;
+  const trim = rawTrim ? trimWithoutModel(model, VehicleName.display(rawTrim)) : null;
 
   return { base, trim, full: trim ? `${base} ${trim}` : base };
 }

@@ -289,8 +289,8 @@ function Subscribe() {
           <p className="font-medium">The Lite plan is no longer available for new sign-ups.</p>
           <p className="text-ink-2 mt-1 text-xs leading-relaxed sm:text-sm">
             Everything Lite included (every result, all power filters, and unlimited saved searches)
-            is now in Full (${plans.full.monthly}/mo or ${plans.full.annual}/yr, with a 7-day free
-            trial for first-time subscribers), and Free accounts now include 1 saved search. Nothing
+            is now in Full (${plans.full.monthly}/mo or ${plans.full.annual}/yr, with a{" "}
+            {FullTrial.FIRST_TIME_QUALIFIER}), and Free accounts now include 1 saved search. Nothing
             has been charged.{" "}
             <a
               href={
@@ -350,7 +350,7 @@ function Subscribe() {
           <div className="flex items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-lg font-semibold">{plan.name} Plan</h2>
-              {fullTrial && <Badge>7-day free trial</Badge>}
+              {fullTrial && <Badge>{FullTrial.badgeLabel}</Badge>}
             </div>
             <a
               href={
@@ -424,8 +424,8 @@ function Subscribe() {
               <p className="text-3xl font-semibold tracking-tight tabular-nums">$0 due today</p>
               <p className="text-ink-2 mt-1 text-sm tabular-nums">
                 {interval === "annual"
-                  ? `Then $${plan.annual}/year (${price(tier, interval).amount}/mo) after 7-day free trial. Cancel anytime.`
-                  : `Then $${plan.monthly}/month after 7-day free trial. Cancel anytime.`}
+                  ? `Then $${plan.annual}/year (${price(tier, interval).amount}/mo) after ${FullTrial.badgeLabel}. Cancel anytime.`
+                  : `Then $${plan.monthly}/month after ${FullTrial.badgeLabel}. Cancel anytime.`}
               </p>
             </div>
           ) : (
@@ -453,7 +453,7 @@ function Subscribe() {
           </ul>
           <p className="text-ink-2 mt-3.5 text-xs leading-relaxed">
             {fullTrial
-              ? "First-time subscribers will not be charged until the 7-day trial ends. Your subscription then renews automatically "
+              ? `First\u2011time subscribers will not be charged until the ${FullTrial.SEVEN_DAY} trial ends. Your subscription then renews automatically `
               : "Your subscription renews automatically "}
             {interval === "annual" ? "each year" : "each month"} until you cancel in Manage
             Subscription.{" "}

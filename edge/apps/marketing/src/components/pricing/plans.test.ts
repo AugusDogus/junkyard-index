@@ -73,7 +73,7 @@ test("signed-in accounts get direct checkout links when free and billing portal 
   });
   expect(planAction({ kind: "account", billing: "none" }, "full", "monthly")).toEqual({
     kind: "link",
-    label: "Start 7-day free trial",
+    label: "Start 7\u2011day free trial",
     href: "/subscribe?tier=full&interval=monthly",
   });
 
@@ -121,7 +121,7 @@ test("a verified free account reviews its selected plan without signing up again
       expect(planAction(noneViewer, tier, interval)).toEqual({
         kind: "link",
         href: "/subscribe?tier=" + tier + "&interval=" + interval,
-        label: tier === "full" ? "Start 7-day free trial" : "Get " + plans[tier].name,
+        label: tier === "full" ? "Start 7\u2011day free trial" : "Get " + plans[tier].name,
       });
     }
   }
@@ -137,7 +137,7 @@ test("a verified free account reviews its selected plan without signing up again
   expect(planAction(eligibleStripe, "full", "annual")).toEqual({
     kind: "link",
     href: "/subscribe?tier=full&interval=annual",
-    label: "Start 7-day free trial",
+    label: "Start 7\u2011day free trial",
   });
 
   const returningStripe = Schema.decodeUnknownSync(Viewer)({
@@ -164,17 +164,53 @@ test("a verified free account reviews its selected plan without signing up again
   });
 });
 
-test("FullTrial never promises $0 today unless trial eligibility is confirmed", () => {
+test("FullTrial never promises $0 today unless trial eligibility is confirmed and uses non-breaking hyphens", () => {
   expect(FullTrial.pricingProofLine("confirmed")).toContain("$0 due today");
   expect(FullTrial.pricingProofLine("unconfirmed")).not.toContain("$0");
   expect(FullTrial.pricingProofLine("unconfirmed")).toContain(
-    "7-day free trial for first-time subscribers",
+    "7\u2011day free trial for first\u2011time subscribers",
   );
   expect(FullTrial.pricingProofLine("ineligible")).not.toContain("$0");
   expect(FullTrial.pricingProofLine("ineligible")).not.toContain("free trial");
-  expect(FullTrial.featuresFor("full", "ineligible").some((f) => f.includes("free trial"))).toBe(
-    false,
+  expect(plans.full.features.some((f) => f.toLowerCase().includes("free trial"))).toBe(false);
+
+  expect(FullTrial.pricingCardOffersTrial({ kind: "guest" }, "unconfirmed")).toBe(true);
+  expect(FullTrial.pricingCardSubline({ kind: "guest" }, "unconfirmed")).toBe(
+    "For first\u2011time subscribers. Cancel anytime.",
   );
+
+  expect(
+    FullTrial.pricingCardOffersTrial(
+      { kind: "account", billing: "stripe-checkout", trialEligible: true },
+      "confirmed",
+    ),
+  ).toBe(true);
+  expect(
+    FullTrial.pricingCardSubline(
+      { kind: "account", billing: "stripe-checkout", trialEligible: true },
+      "confirmed",
+    ),
+  ).toBe("$0 due today. Cancel anytime.");
+
+  expect(
+    FullTrial.pricingCardOffersTrial(
+      { kind: "account", billing: "stripe-checkout", trialEligible: false },
+      "ineligible",
+    ),
+  ).toBe(false);
+  expect(
+    FullTrial.pricingCardSubline(
+      { kind: "account", billing: "stripe-checkout", trialEligible: false },
+      "ineligible",
+    ),
+  ).toBe("Cancel anytime.");
+
+  expect(
+    FullTrial.pricingCardOffersTrial({ kind: "account", billing: "active-full" }, "unconfirmed"),
+  ).toBe(false);
+  expect(
+    FullTrial.pricingCardSubline({ kind: "account", billing: "active-full" }, "unconfirmed"),
+  ).toBeNull();
 });
 
 test("paid and recoverable subscriptions go to billing, and paused sales cannot start", () => {

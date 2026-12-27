@@ -4,7 +4,7 @@ export function authHead(page: AuthPage) {
   const title = AuthPage.pages[page].title + " | Junkyard Index";
 
   const description =
-    "Search salvage yard inventory across major yard networks, save searches, and get alerts when new donor vehicles arrive.";
+    "Search salvage yard inventory across major yard networks, save searches, and get alerts when new vehicles arrive.";
 
   const canonical = AuthPage.site + "/auth/" + page;
   const image = AuthPage.site + "/opengraph-image";

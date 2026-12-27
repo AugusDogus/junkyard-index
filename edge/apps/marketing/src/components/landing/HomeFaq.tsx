@@ -11,8 +11,8 @@ const FAQ_ITEMS = [
     answer: (
       <p>
         Junkyard Index brings vehicle listings from multiple salvage yards into one search. Look up
-        a year, make, model, or VIN to find potential donor vehicles, then check the yard listing
-        for details before you visit.
+        a year, make, model, or VIN to find matching vehicles, then check the yard listing for
+        details before you visit.
       </p>
     ),
   },

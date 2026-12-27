@@ -99,7 +99,7 @@ test("landing metadata, mobile text entry, nearby search and native FAQ disclosu
   expect(homeMetadata(399, 214500).pageTitle).toBe(
     "Junkyard Search: 214,500 Vehicles at 399 Yards",
   );
-  expect(homeMetadata(399, 214500).description).toContain("214,500 live donor vehicles");
+  expect(homeMetadata(399, 214500).description).toContain("214,500 live vehicles");
   expect(homeStructuredData["@graph"].map((node) => node["@type"])).toEqual([
     "Organization",
     "WebSite",

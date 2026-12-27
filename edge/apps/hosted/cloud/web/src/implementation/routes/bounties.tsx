@@ -40,7 +40,7 @@ export const Route = createFileRoute("/bounties")({
       {
         name: "description",
         content:
-          "Post a salvage part bounty or earn pull bounties at local self-service yards. Every bounty automatically matches live donor vehicles across 459 yards.",
+          "Post a salvage part bounty or earn pull bounties at local self-service yards. Every bounty automatically matches live vehicles across 459 yards.",
       },
     ],
   }),

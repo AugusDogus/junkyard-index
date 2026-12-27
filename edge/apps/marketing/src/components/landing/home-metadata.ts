@@ -4,7 +4,7 @@ export const HOME_FAQ_ENTRIES = [
   {
     question: "What is Junkyard Index?",
     answerText:
-      "Junkyard Index brings vehicle listings from multiple salvage yards into one search. Look up a year, make, model, or VIN to find potential donor vehicles, then check the yard listing for details before you visit.",
+      "Junkyard Index brings vehicle listings from multiple salvage yards into one search. Look up a year, make, model, or VIN to find matching vehicles, then check the yard listing for details before you visit.",
   },
   {
     question: "Can I search for a specific part?",
@@ -42,7 +42,7 @@ export function homeMetadata(yardCount: number, vehicleCount?: number) {
     : `Search Junkyard Inventory at ${yards} Salvage Yards`;
 
   const description = vehicles
-    ? `Search ${vehicles} live donor vehicles across ${yards} salvage yards, including LKQ Pick Your Part, Pick-n-Pull, and Pull-A-Part. Updated daily with VINs, photos, and arrival alerts.`
+    ? `Search ${vehicles} live vehicles across ${yards} salvage yards, including LKQ Pick Your Part, Pick-n-Pull, and Pull-A-Part. Updated daily with VINs, photos, and arrival alerts.`
     : `Search live inventory at ${yards} salvage yards, including LKQ Pick Your Part, Pick-n-Pull, and Pull-A-Part. Updated daily, with alerts when a match arrives.`;
 
   return {

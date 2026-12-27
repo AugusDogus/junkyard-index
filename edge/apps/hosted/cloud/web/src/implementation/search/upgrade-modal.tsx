@@ -450,7 +450,7 @@ export function UpgradeModal({
         <DialogHeader>
           <div className="flex flex-wrap items-center gap-2">
             <DialogTitle>{upgradeModalHeading(trigger)}</DialogTitle>
-            {copy.confirmedTrial && <Badge>7-day free trial</Badge>}
+            {copy.confirmedTrial && <Badge>{FullTrial.badgeLabel}</Badge>}
           </div>
           <DialogDescription>{copy.subline}</DialogDescription>
         </DialogHeader>

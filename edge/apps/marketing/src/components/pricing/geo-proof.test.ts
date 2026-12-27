@@ -14,18 +14,18 @@ const catalog: GeoProofCatalog = {
 describe("pricingProofHeadline", () => {
   test("uses local regional counts when the state has at least 3 yards", () => {
     expect(pricingProofHeadline(catalog, "TX")).toEqual({
-      headline: "Tracking 24 yards and 820 new donor arrivals this week in Texas.",
+      headline: "24 yards and 820 new cars this week in Texas.",
       geo: "TX",
     });
   });
 
   test("falls back to national totals for low-density or unknown regions", () => {
     expect(pricingProofHeadline(catalog, "WY")).toEqual({
-      headline: "Tracking 162 yards and 4,200 new donor arrivals this week across North America.",
+      headline: "162 yards and 4,200 new cars this week across North America.",
       geo: "national",
     });
     expect(pricingProofHeadline(catalog, null)).toEqual({
-      headline: "Tracking 162 yards and 4,200 new donor arrivals this week across North America.",
+      headline: "162 yards and 4,200 new cars this week across North America.",
       geo: "national",
     });
   });
@@ -33,7 +33,7 @@ describe("pricingProofHeadline", () => {
   test("falls back cleanly when catalog is empty", () => {
     expect(pricingProofHeadline(null, "TX")).toEqual({
       headline:
-        "Live donor inventory across self-service and regional salvage yards, rechecked daily.",
+        "Live salvage yard inventory across self-service and regional yards, updated daily.",
       geo: "national",
     });
   });

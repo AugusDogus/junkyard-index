@@ -27,7 +27,7 @@ function emptyCardCopy(tier: Candidate["tier"]): string {
     case "lite":
       return "Save a search when you want to revisit the same vehicle and filters later.";
     default:
-      return "Free accounts include 1 saved search (no alerts). Save a search to revisit your vehicle anytime, or start a 7-day free trial on Full for unlimited saved searches and daily arrival alerts.";
+      return "Free accounts include 1 saved search (no alerts). Save a search to revisit your vehicle anytime, or start a 7\u2011day free trial on Full for unlimited saved searches and daily arrival alerts.";
   }
 }
 
@@ -96,7 +96,7 @@ export function SavedRows({
                   data-pricing-location="upgrade_card"
                   data-pricing-tier="full"
                 >
-                  Start 7-day free trial
+                  {"Start 7\u2011day free trial"}
                 </a>
               )}
               <a href="/search?focus=search" className="saved-btn-primary">
@@ -108,8 +108,9 @@ export function SavedRows({
           <div className="saved-empty-card">
             <h3>No saved searches yet</h3>
             <p>
-              Full includes a 7-day free trial for first-time subscribers to save unlimited searches
-              and get email or Discord alerts when new matches hit a yard.
+              {
+                "Full includes a 7\u2011day free trial for first\u2011time subscribers to save unlimited searches and get email or Discord alerts when new matches hit a yard."
+              }
             </p>
             <div className="saved-empty-actions">
               <a
@@ -128,7 +129,7 @@ export function SavedRows({
                 data-pricing-location="upgrade_card"
                 data-pricing-tier="full"
               >
-                Start 7-day free trial
+                {"Start 7\u2011day free trial"}
               </a>
             </div>
           </div>

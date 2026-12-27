@@ -791,7 +791,7 @@ export function BillingSettingsPage({ initialLoad }: { readonly initialLoad?: Se
                   data-pricing-location="upgrade_card"
                   data-pricing-tier="full"
                 >
-                  Start 7-day free trial
+                  {"Start 7\u2011day free trial"}
                 </a>
               </>
             )}

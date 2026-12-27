@@ -61,10 +61,19 @@ function vehicleSubjectPhrase(terms: string, makeHint: string | null): string {
   return "a matching vehicle";
 }
 
+function alertLocationSuffix(zipCode: string | null, hasLocation: boolean): string {
+  if (zipCode) return " near " + zipCode;
+
+  if (hasLocation) return " nearby";
+
+  return "";
+}
+
 export function InlineAlertBanner({
   surface,
   vehiclePhrase,
   zipCode,
+  hasLocation = Boolean(zipCode),
   resultCount,
   signedIn,
   isFull,
@@ -76,6 +85,7 @@ export function InlineAlertBanner({
   readonly surface: "search_zero" | "search_thin";
   readonly vehiclePhrase: string;
   readonly zipCode: string | null;
+  readonly hasLocation?: boolean;
   readonly resultCount: number;
   readonly signedIn: boolean;
   readonly isFull: boolean;
@@ -84,7 +94,7 @@ export function InlineAlertBanner({
   readonly onUpgrade?: ((trigger: UpgradeTrigger) => void) | undefined;
   readonly onAction: (action: "start_trial" | "save_search") => void;
 }) {
-  const locationSuffix = zipCode ? " near " + zipCode : " nearby";
+  const locationSuffix = alertLocationSuffix(zipCode, hasLocation);
 
   const heading =
     surface === "search_zero"
@@ -236,6 +246,7 @@ export function GuestResults({
   origin,
   zipCode = null,
   activeFilterCount = 0,
+  hasClearableFilters,
   makeHint = null,
   suppressThinAlert = false,
   includeAll,
@@ -251,6 +262,7 @@ export function GuestResults({
   origin: { lat: number; lng: number } | null;
   zipCode?: string | null;
   activeFilterCount?: number;
+  hasClearableFilters?: boolean;
   makeHint?: string | null;
   suppressThinAlert?: boolean;
   includeAll(): void;
@@ -293,6 +305,7 @@ export function GuestResults({
   const reportedExtraFull = settledPage?.extraFullServiceCount ?? 0;
   const hasLocation = Boolean(origin || zipCode);
   const hasFilters = activeFilterCount > 0;
+  const showClearFilters = hasClearableFilters ?? hasFilters;
 
   useEffect(() => {
     if (!terms || reportedCount === undefined || lastLegacyTracked.current === terms) return;
@@ -484,7 +497,7 @@ export function GuestResults({
   }
 
   if (!page.nbHits) {
-    const locationSuffix = zipCode ? " near " + zipCode : " nearby";
+    const locationSuffix = alertLocationSuffix(zipCode, hasLocation);
     const trialHref = FullTrial.signupHref(signedIn);
 
     return (
@@ -546,9 +559,11 @@ export function GuestResults({
             )}
           </div>
           <p className="guest-empty-links">
-            <button type="button" className="guest-empty-inline-btn" onClick={clear}>
-              Clear filters
-            </button>
+            {showClearFilters && (
+              <button type="button" className="guest-empty-inline-btn" onClick={clear}>
+                Clear filters
+              </button>
+            )}
             {!allYards && (
               <button type="button" className="guest-empty-inline-btn" onClick={includeAll}>
                 Include all yards
@@ -621,6 +636,7 @@ export function GuestResults({
               surface="search_thin"
               vehiclePhrase={vehiclePhrase}
               zipCode={zipCode}
+              hasLocation={hasLocation}
               resultCount={page.nbHits}
               signedIn={signedIn}
               isFull={isFull}
@@ -645,6 +661,7 @@ export function GuestResults({
             surface="search_thin"
             vehiclePhrase={vehiclePhrase}
             zipCode={zipCode}
+            hasLocation={hasLocation}
             resultCount={page.nbHits}
             signedIn={signedIn}
             isFull={isFull}

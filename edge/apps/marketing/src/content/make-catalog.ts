@@ -35,7 +35,7 @@ export function describeMake(page: MakePage) {
   const yardSuffix = page.totalYards > 0 ? ` (${plural(page.totalYards, "Yard", "Yards")})` : "";
 
   const title = `${page.name} Junkyard Inventory: ${plural(page.count, "Vehicle", "Vehicles")}${yardSuffix}`;
-  const vehicles = `${count(page.count)} live ${page.name} donor ${page.count === 1 ? "vehicle" : "vehicles"}`;
+  const vehicles = `${count(page.count)} live ${page.name} ${page.count === 1 ? "vehicle" : "vehicles"}`;
   const topModels = listPreview(page.models.slice(0, 3).map((model) => model.name));
 
   const description = `Search ${vehicles} at ${plural(page.totalYards, "salvage yard", "salvage yards")}${topModels}. See counts by model, VINs, and yard locations.${page.latest === null ? "" : " Updated " + date(page.latest) + "."}`;

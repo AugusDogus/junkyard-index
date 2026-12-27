@@ -74,8 +74,8 @@ export function SubmissionForm({ kind }: { kind: FormKind }) {
         <p className="text-muted-foreground text-pretty">{page.introduction}</p>
         {kind === "contact" && (
           <p className="border-border bg-card text-muted-foreground mt-4 rounded-xl border px-4 py-3 text-left text-sm leading-relaxed">
-            Looking for a specific car part? Junkyard Index lists whole donor vehicles at salvage
-            yards and does not sell parts directly.{" "}
+            Looking for a specific car part? Junkyard Index lists whole vehicles at salvage yards
+            and does not sell parts directly.{" "}
             <a
               href="/search"
               className="text-foreground font-medium underline underline-offset-4 hover:opacity-80"
