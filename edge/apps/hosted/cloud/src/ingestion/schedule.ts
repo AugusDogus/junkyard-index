@@ -608,7 +608,7 @@ export function dueSources(params: {
 
         if (completedDiff !== 0) return completedDiff;
 
-        return (leftDay?.attempts ?? 0) - (rightDay?.attempts ?? 0);
+        return (rightDay?.attempts ?? 0) - (leftDay?.attempts ?? 0);
       }
 
       if (leftPrio === 2 || leftPrio === 6) {
@@ -755,6 +755,20 @@ export function freeLargeSlotNames(params: {
   return free;
 }
 
+function isDueMarathonCheckpoint(
+  day: IngestionSourceDay | undefined,
+  nowMs: number | undefined,
+): boolean {
+  if (day === undefined || day.attempts < MARATHON_CHECKPOINT_ATTEMPTS) return false;
+
+  return (
+    day.lastError === CHECKPOINT_RESUME_ERROR ||
+    isStorageUnavailableCooldownError(day.lastError) ||
+    isTransientCooldownError(day.lastError) ||
+    (nowMs !== undefined && isStaleInFlight(day, nowMs))
+  );
+}
+
 export function selectPassBatch(params: {
   readonly due: readonly IngestionSource[];
   readonly maxSources?: number | undefined;
@@ -777,16 +791,19 @@ export function selectPassBatch(params: {
     Math.floor(params.maxConcurrentLargeSources ?? MAX_CONCURRENT_LARGE_SOURCES),
   );
 
+  const activeRows =
+    params.days !== undefined && params.nowMs !== undefined
+      ? activeLargeSourceRows({
+          days: params.days,
+          largeSources: params.largeSources,
+          nowMs: params.nowMs,
+        })
+      : [];
+
   const activeLarge =
     params.activeLargeCount !== undefined
       ? Math.max(0, Math.floor(params.activeLargeCount))
-      : params.days !== undefined && params.nowMs !== undefined
-        ? activeLargeSources({
-            days: params.days,
-            largeSources: params.largeSources,
-            nowMs: params.nowMs,
-          }).length
-        : 0;
+      : activeRows.length;
 
   const largeSlotsRemaining = Math.max(0, maxLarge - activeLarge);
 
@@ -847,6 +864,14 @@ export function selectPassBatch(params: {
   // alongside small lanes even when dozens of fresh small sources sit ahead of
   // them in `due`. Both large and non-large sources share per-group concurrency
   // limits (`urg:aws` = 2, all other shared groups = 1).
+  //
+  // With `maxLarge >= 2`, reserve 1 large slot for a waiting marathon saved-checkpoint
+  // large source (>= MARATHON_CHECKPOINT_ATTEMPTS) whenever none is already running,
+  // so untouched/early large sources use at most `maxLarge - 1` slots while a marathon
+  // checkpoint is waiting instead of starving deep checkpoints behind untouched sources.
+  // When no marathon checkpoint is due (or claimable), untouched/early large sources
+  // still use all `maxLarge` slots; when no untouched/early large source is due,
+  // marathon checkpoints still use all `maxLarge` slots.
   const nonLargeReservedCap =
     maxTotal > largeSlotsRemaining ? maxTotal - largeSlotsRemaining : maxTotal;
 
@@ -854,8 +879,50 @@ export function selectPassBatch(params: {
   let selectedLarge = 0;
   let selectedNonLarge = 0;
 
+  const activeMarathonLarge = activeRows.filter(
+    (day) => day.attempts > MARATHON_CHECKPOINT_ATTEMPTS,
+  ).length;
+
+  const activeNonMarathonLarge = Math.max(0, activeLarge - activeMarathonLarge);
+  const nonMarathonLimitWhenMarathonWaiting = Math.max(0, maxLarge - 1);
+
+  const nonMarathonHeadroom = Math.max(
+    0,
+    nonMarathonLimitWhenMarathonWaiting - activeNonMarathonLarge,
+  );
+
+  const slotsAvailableThisTick = Math.min(largeSlotsRemaining, maxTotal);
+
+  const neededMarathonSlots =
+    params.days !== undefined &&
+    maxLarge >= 2 &&
+    activeMarathonLarge === 0 &&
+    slotsAvailableThisTick > nonMarathonHeadroom
+      ? slotsAvailableThisTick - nonMarathonHeadroom
+      : 0;
+
+  if (neededMarathonSlots > 0 && params.days !== undefined) {
+    const dayBySource = new Map(params.days.map((day) => [day.source, day]));
+
+    for (const source of params.due) {
+      if (selectedLarge >= neededMarathonSlots || chosen.size >= maxTotal) break;
+
+      if (!params.largeSources.has(source)) continue;
+
+      if (!isDueMarathonCheckpoint(dayBySource.get(source), params.nowMs)) continue;
+
+      if (!canAdmitGroup(source)) continue;
+
+      chosen.add(source);
+      claimGroup(source);
+      selectedLarge += 1;
+    }
+  }
+
   for (const source of params.due) {
     if (chosen.size >= maxTotal) break;
+
+    if (chosen.has(source)) continue;
 
     const isLarge = params.largeSources.has(source);
 

@@ -3,6 +3,8 @@ import { Deferred, Effect, Fiber, Schema } from "effect";
 import { IngestionDay, type IngestionSourceDay } from "./contracts.ts";
 import {
   createOperatorPassCoordinator,
+  HELD_LARGE_SLOT_RETRY_DELAY_MS,
+  MAX_HELD_LARGE_SLOT_WAIT_MS,
   MAX_QUEUED_OPERATOR_PASSES,
   OPERATOR_PASS_STATE_KEY,
   summarizePassResult,
@@ -505,6 +507,12 @@ describe("POST /run async HTTP dispatch validation", () => {
     );
 
     expect(heldAccepted.status).toBe(202);
+
+    const { passId: originalPassId } = Schema.decodeUnknownSync(
+      Schema.Struct({ passId: Schema.NonEmptyString }),
+    )(heldAccepted.body);
+
+    mem.clearAlarmForFire();
     await Effect.runPromise(coordinator.alarm());
 
     // Zero container lanes dispatched: neither busy large slot was double-booked.
@@ -524,7 +532,8 @@ describe("POST /run async HTTP dispatch validation", () => {
     });
 
     // GET /status clearly surfaces occupied large slots, held due large sources,
-    // and the completed operator pass's heldLargeSources + held outcome reason.
+    // and keeps the held operator pass honestly in queued/waiting_large_slot state
+    // (NOT falsely marked completed!) with a 30s follow-up DO alarm armed.
     expect(statusWhileBusy.largeSlots).toEqual({
       capacity: 2,
       busy: ["pool-large-1", "pool-large-2"],
@@ -533,21 +542,40 @@ describe("POST /run async HTTP dispatch validation", () => {
       heldDueSources: ["row52"],
     });
 
-    const firstRecent = statusWhileBusy.operatorPasses?.recent[0];
-    expect(firstRecent?.status).toBe("completed");
+    expect(statusWhileBusy.operatorPasses?.active).toBeNull();
+    expect(statusWhileBusy.operatorPasses?.recent).toEqual([]);
+    expect(statusWhileBusy.operatorPasses?.queued).toHaveLength(1);
+    expect(statusWhileBusy.operatorPasses?.queued[0]).toMatchObject({
+      passId: originalPassId,
+      status: "waiting_large_slot",
+      sources: ["row52"],
+      notBefore: nowMs + HELD_LARGE_SLOT_RETRY_DELAY_MS,
+      holdStartedAt: nowMs,
+      holdUntil: nowMs + MAX_HELD_LARGE_SLOT_WAIT_MS,
+      holdAttempts: 1,
+    });
+    expect(statusWhileBusy.operatorPasses?.queued[0]?.lastHoldError).toContain(
+      "large container slots are busy",
+    );
+    expect(statusWhileBusy.operatorPasses?.queued[0]?.lastHoldError).toContain(
+      "hollanderstores, pyp",
+    );
+    expect(mem.getAlarmAt()).toBe(nowMs + HELD_LARGE_SLOT_RETRY_DELAY_MS);
 
-    if (firstRecent?.status === "completed") {
-      expect(firstRecent.result.processedCount).toBe(0);
-      expect(firstRecent.result.heldLargeSources).toEqual(["row52"]);
-      expect(firstRecent.result.outcomes).toHaveLength(1);
-      expect(firstRecent.result.outcomes[0]?.source).toBe("row52");
-      expect(firstRecent.result.outcomes[0]?.status).toBe("held");
-      expect(firstRecent.result.outcomes[0]?.error).toContain("large container slots are busy");
-      expect(firstRecent.result.outcomes[0]?.error).toContain("hollanderstores, pyp");
-    }
+    // 2. Retry alarm 30s later while slots are STILL busy: stays waiting without spamming recent.
+    nowMs += HELD_LARGE_SLOT_RETRY_DELAY_MS;
+    mem.clearAlarmForFire();
+    await Effect.runPromise(coordinator.alarm());
+    expect(dispatchedSlots).toEqual([]);
 
-    // 2. Once hollanderstores finishes and frees pool-large-1, GET /status shows
-    //    pool-large-1 free and a new explicit POST /run dispatches row52 onto pool-large-1.
+    const stillWaiting = await Effect.runPromise(coordinator.getStatus());
+    expect(stillWaiting.recent).toEqual([]);
+    expect(stillWaiting.queued).toHaveLength(1);
+    expect(stillWaiting.queued[0]?.holdAttempts).toBe(2);
+    expect(mem.getAlarmAt()).toBe(nowMs + HELD_LARGE_SLOT_RETRY_DELAY_MS);
+
+    // 3. Once hollanderstores finishes and frees pool-large-1, the follow-up alarm
+    //    AUTOMATICALLY runs row52 on pool-large-1 without requiring a second POST /run!
     nowMs = T0 + 9 * 60_000;
     currentDays = [
       {
@@ -558,14 +586,11 @@ describe("POST /run async HTTP dispatch validation", () => {
       pypRow,
     ];
 
-    const resumedAccepted = await Effect.runPromise(
-      handleOperatorRunRequest({ sources: ["row52"] }, DAY, dispatch),
-    );
-
-    expect(resumedAccepted.status).toBe(202);
+    mem.clearAlarmForFire();
     await Effect.runPromise(coordinator.alarm());
 
     expect(dispatchedSlots).toEqual([{ slotName: "pool-large-1", sources: ["row52"] }]);
+    expect(mem.getAlarmAt()).toBeNull();
 
     const operatorStatusAfterFree = await Effect.runPromise(coordinator.getStatus());
 
@@ -588,14 +613,189 @@ describe("POST /run async HTTP dispatch validation", () => {
       heldDueSources: [],
     });
 
-    const secondRecent = statusAfterFree.operatorPasses?.recent[0];
-    expect(secondRecent?.status).toBe("completed");
+    expect(statusAfterFree.operatorPasses?.queued).toEqual([]);
+    const completed = statusAfterFree.operatorPasses?.recent[0];
+    expect(completed?.passId).toBe(originalPassId);
+    expect(completed?.status).toBe("completed");
 
-    if (secondRecent?.status === "completed") {
-      expect(secondRecent.result.processedCount).toBe(1);
-      expect(secondRecent.result.heldLargeSources).toBeUndefined();
-      expect(secondRecent.result.outcomes[0]?.source).toBe("row52");
-      expect(secondRecent.result.outcomes[0]?.status).toBe("published");
+    if (completed?.status === "completed") {
+      expect(completed.result.processedCount).toBe(1);
+      expect(completed.result.heldLargeSources).toBeUndefined();
+      expect(completed.result.outcomes[0]?.source).toBe("row52");
+      expect(completed.result.outcomes[0]?.status).toBe("published");
+    }
+  });
+
+  test("held explicit POST /run respects drain mode, never starves newly queued small passes, handles mixed batches, and times out cleanly after MAX_HELD_LARGE_SLOT_WAIT_MS", async () => {
+    let nowMs = T0;
+    const mem = createMemoryDoStorage();
+    let slotsBusy = true;
+
+    const executedBatches: Array<{
+      readonly passId: string;
+      readonly sources?: readonly string[];
+    }> = [];
+
+    const coordinator = Effect.runSync(
+      createOperatorPassCoordinator({
+        storage: mem.storage,
+        now: () => Effect.sync(() => nowMs),
+        runPass: (pass) =>
+          Effect.sync(() => {
+            executedBatches.push({
+              passId: pass.passId,
+              ...(pass.sources !== undefined ? { sources: pass.sources } : undefined),
+            });
+
+            const requested = pass.sources ?? [];
+            const largeRequested = requested.filter((s) => s === "urgiis" || s === "calton");
+            const smallRequested = requested.filter((s) => s !== "urgiis" && s !== "calton");
+
+            const runNow = slotsBusy ? smallRequested : requested;
+            const heldLarge = slotsBusy ? largeRequested : [];
+
+            return summarizePassResult({
+              status: "ok",
+              dueCount: requested.length,
+              processedCount: runNow.length,
+              heldLargeSources: heldLarge,
+              outcomes: [
+                ...runNow.map((source) => ({
+                  source,
+                  day: pass.day,
+                  runId: `run-${source}-${nowMs}`,
+                  status: "published" as const,
+                  accepted: 10,
+                  observed: 10,
+                  yards: 1,
+                })),
+                ...heldLarge.map((source) => ({
+                  source,
+                  day: pass.day,
+                  runId: `held-${source}-${nowMs}`,
+                  status: "held" as const,
+                  error:
+                    "Held: all 2 large container slots are busy (pullapart, byot); will run once a large slot frees.",
+                })),
+              ],
+            });
+          }),
+      }),
+    );
+
+    // 1. Mixed batch ["aero", "urgiis"] while large slots are busy:
+    //    `aero` completes immediately and records in recent; follow-up pass for ONLY `urgiis`
+    //    is automatically queued in `waiting_large_slot` state with a 30s alarm.
+    const mixed = await Effect.runPromise(
+      coordinator.enqueue({ day: DAY, sources: ["aero", "urgiis"], republish: false }),
+    );
+
+    expect(mixed.accepted).toBe(true);
+
+    if (!mixed.accepted) throw new Error("Expected accepted mixed pass");
+
+    mem.clearAlarmForFire();
+    await Effect.runPromise(coordinator.alarm());
+
+    const afterMixed = await Effect.runPromise(coordinator.getStatus());
+    expect(afterMixed.recent).toHaveLength(1);
+    expect(afterMixed.recent[0]?.passId).toBe(mixed.pass.passId);
+    expect(afterMixed.recent[0]?.status).toBe("completed");
+    expect(afterMixed.queued).toHaveLength(1);
+    expect(afterMixed.queued[0]).toMatchObject({
+      status: "waiting_large_slot",
+      sources: ["urgiis"],
+      resumedFromPassId: mixed.pass.passId,
+      notBefore: T0 + HELD_LARGE_SLOT_RETRY_DELAY_MS,
+      holdAttempts: 1,
+    });
+    expect(mem.getAlarmAt()).toBe(T0 + HELD_LARGE_SLOT_RETRY_DELAY_MS);
+
+    // 2. While `urgiis` is waiting its 30s backoff, operator enqueues small source `speedys`.
+    //    `speedys` MUST NOT be starved behind `urgiis`'s 30s wait: alarm pulls forward immediately!
+    nowMs = T0 + 5_000;
+
+    const smallPass = await Effect.runPromise(
+      coordinator.enqueue({ day: DAY, sources: ["speedys"], republish: false }),
+    );
+
+    expect(smallPass.accepted).toBe(true);
+
+    if (!smallPass.accepted) throw new Error("Expected accepted small pass");
+
+    expect(mem.getAlarmAt()).toBe(T0 + 5_000);
+
+    mem.clearAlarmForFire();
+    await Effect.runPromise(coordinator.alarm());
+
+    expect(executedBatches.at(-1)).toEqual({
+      passId: smallPass.pass.passId,
+      sources: ["speedys"],
+    });
+    // Alarm re-arms for `urgiis`'s original 30s retry time.
+    expect(mem.getAlarmAt()).toBe(T0 + HELD_LARGE_SLOT_RETRY_DELAY_MS);
+
+    // 3. Deploy sets drain while `urgiis` is waiting; even if large slots free during drain,
+    //    the held pass waits until drain clears!
+    nowMs = T0 + 10_000;
+    const drain = await Effect.runPromise(coordinator.setDrain(5 * 60_000));
+    expect(mem.getAlarmAt()).toBe(drain.drainUntil);
+
+    slotsBusy = false;
+    nowMs = T0 + HELD_LARGE_SLOT_RETRY_DELAY_MS;
+    mem.clearAlarmForFire();
+    await Effect.runPromise(coordinator.alarm());
+    // Must NOT have executed `urgiis` during drain!
+    expect(executedBatches.map((b) => b.sources)).toEqual([["aero", "urgiis"], ["speedys"]]);
+    expect(mem.getAlarmAt()).toBe(drain.drainUntil);
+
+    // Clear drain -> alarm fires immediately and runs `urgiis` automatically!
+    nowMs = T0 + 40_000;
+    await Effect.runPromise(coordinator.clearDrain());
+    expect(mem.getAlarmAt()).toBe(nowMs);
+
+    mem.clearAlarmForFire();
+    await Effect.runPromise(coordinator.alarm());
+
+    expect(executedBatches.at(-1)?.sources).toEqual(["urgiis"]);
+    const afterUrgiis = await Effect.runPromise(coordinator.getStatus());
+    expect(afterUrgiis.queued).toEqual([]);
+    expect(afterUrgiis.recent[0]?.status).toBe("completed");
+    expect(mem.getAlarmAt()).toBeNull();
+
+    // 4. Bounded max hold window: if slots stay wedged past MAX_HELD_LARGE_SLOT_WAIT_MS,
+    //    the held pass terminates cleanly as failed and stops arming alarms.
+    slotsBusy = true;
+    const wedgeStart = T0 + 60_000;
+    nowMs = wedgeStart;
+
+    const wedged = await Effect.runPromise(
+      coordinator.enqueue({ day: DAY, sources: ["calton"], republish: false }),
+    );
+
+    expect(wedged.accepted).toBe(true);
+
+    if (!wedged.accepted) throw new Error("Expected accepted wedged pass");
+
+    mem.clearAlarmForFire();
+    await Effect.runPromise(coordinator.alarm());
+    expect(mem.getAlarmAt()).toBe(wedgeStart + HELD_LARGE_SLOT_RETRY_DELAY_MS);
+
+    // Advance straight to holdUntil (30m later) with slots still busy -> times out cleanly!
+    nowMs = wedgeStart + MAX_HELD_LARGE_SLOT_WAIT_MS;
+    mem.clearAlarmForFire();
+    await Effect.runPromise(coordinator.alarm());
+
+    const afterTimeout = await Effect.runPromise(coordinator.getStatus());
+    expect(afterTimeout.active).toBeNull();
+    expect(afterTimeout.queued).toEqual([]);
+    expect(mem.getAlarmAt()).toBeNull();
+    expect(afterTimeout.recent[0]?.passId).toBe(wedged.pass.passId);
+    expect(afterTimeout.recent[0]?.status).toBe("failed");
+
+    if (afterTimeout.recent[0]?.status === "failed") {
+      expect(afterTimeout.recent[0].error).toContain("Timed out waiting");
+      expect(afterTimeout.recent[0].error).toContain("calton");
     }
   });
 });

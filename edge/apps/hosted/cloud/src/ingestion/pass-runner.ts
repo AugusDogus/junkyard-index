@@ -8,6 +8,8 @@ export const OPERATOR_PASS_STATE_KEY = "operator-pass-state:v1";
 export const MAX_QUEUED_OPERATOR_PASSES = 16;
 export const DEFAULT_DRAIN_TTL_MS = 15 * 60 * 1000;
 export const MAX_DRAIN_TTL_MS = 15 * 60 * 1000;
+export const HELD_LARGE_SLOT_RETRY_DELAY_MS = 30 * 1000;
+export const MAX_HELD_LARGE_SLOT_WAIT_MS = 30 * 60 * 1000;
 const MAX_RECENT_OPERATOR_PASSES = 10;
 const MAX_OUTCOME_ERROR_LEN = 300;
 
@@ -63,7 +65,7 @@ export type OperatorPassResultSummary = typeof OperatorPassResultSummarySchema.T
 
 const QueuedOperatorPassSchema = Schema.Struct({
   passId: Schema.NonEmptyString,
-  status: Schema.Literal("queued"),
+  status: Schema.Literals(["queued", "waiting_large_slot"]),
   day: IngestionDay,
   sources: Schema.optionalKey(Schema.Array(IngestionSource)),
   maxSources: Schema.optionalKey(Schema.Number),
@@ -71,6 +73,10 @@ const QueuedOperatorPassSchema = Schema.Struct({
   enqueuedAt: Schema.Number,
   notBefore: Schema.optionalKey(Schema.Number),
   resumedFromPassId: Schema.optionalKey(Schema.NonEmptyString),
+  holdStartedAt: Schema.optionalKey(Schema.Number),
+  holdUntil: Schema.optionalKey(Schema.Number),
+  holdAttempts: Schema.optionalKey(Schema.Number),
+  lastHoldError: Schema.optionalKey(Schema.String),
 });
 
 const RunningOperatorPassSchema = Schema.Struct({
@@ -82,6 +88,10 @@ const RunningOperatorPassSchema = Schema.Struct({
   republish: Schema.Boolean,
   enqueuedAt: Schema.Number,
   startedAt: Schema.Number,
+  resumedFromPassId: Schema.optionalKey(Schema.NonEmptyString),
+  holdStartedAt: Schema.optionalKey(Schema.Number),
+  holdUntil: Schema.optionalKey(Schema.Number),
+  holdAttempts: Schema.optionalKey(Schema.Number),
 });
 
 const CompletedOperatorPassSchema = Schema.Struct({
@@ -182,11 +192,17 @@ function nextAlarmTime(
   effectiveDrainUntil: number | null,
   nowMs: number,
 ): number | null {
-  const head = queued[0];
+  if (queued.length === 0) return null;
 
-  if (!head) return null;
+  let earliestReady = Number.POSITIVE_INFINITY;
 
-  return Math.max(nowMs, effectiveDrainUntil ?? nowMs, head.notBefore ?? nowMs);
+  for (const pass of queued) {
+    const readyAt = pass.notBefore ?? nowMs;
+
+    if (readyAt < earliestReady) earliestReady = readyAt;
+  }
+
+  return Math.max(nowMs, effectiveDrainUntil ?? nowMs, earliestReady);
 }
 
 function clampDrainTtlMs(ttlMs: number | undefined): number {
@@ -494,9 +510,7 @@ export const createOperatorPassCoordinator = (params: {
               return null;
             }
 
-            const [next, ...remaining] = state.queued;
-
-            if (!next) {
+            if (state.queued.length === 0) {
               if (stateDirty) {
                 yield* writeState({ active: null, queued: [], recent, drainUntil: null });
               }
@@ -504,9 +518,14 @@ export const createOperatorPassCoordinator = (params: {
               return null;
             }
 
-            // Respect checkpoint resume delay so an auto-requeued pass never
-            // wakes early and no-ops against the 15s resume cooldown.
-            if (next.notBefore !== undefined && nowMs < next.notBefore) {
+            // Pick the earliest queued pass whose `notBefore` backoff has elapsed
+            // so newly enqueued passes (e.g. small sources) are never starved
+            // behind another pass waiting on a checkpoint resume or busy large slot.
+            const readyIndex = state.queued.findIndex(
+              (pass) => pass.notBefore === undefined || nowMs >= pass.notBefore,
+            );
+
+            if (readyIndex === -1) {
               if (stateDirty) {
                 yield* writeState({
                   active: null,
@@ -516,10 +535,20 @@ export const createOperatorPassCoordinator = (params: {
                 });
               }
 
-              yield* params.storage.setAlarm(next.notBefore);
+              const targetAlarm = nextAlarmTime(state.queued, null, nowMs);
+
+              if (targetAlarm !== null) {
+                yield* params.storage.setAlarm(targetAlarm);
+              }
 
               return null;
             }
+
+            const next = state.queued[readyIndex];
+
+            if (!next) return null;
+
+            const remaining = state.queued.filter((_, index) => index !== readyIndex);
 
             const running: RunningOperatorPass = {
               passId: next.passId,
@@ -530,6 +559,16 @@ export const createOperatorPassCoordinator = (params: {
               republish: next.republish,
               enqueuedAt: next.enqueuedAt,
               startedAt: nowMs,
+              ...(next.resumedFromPassId !== undefined
+                ? { resumedFromPassId: next.resumedFromPassId }
+                : undefined),
+              ...(next.holdStartedAt !== undefined
+                ? { holdStartedAt: next.holdStartedAt }
+                : undefined),
+              ...(next.holdUntil !== undefined ? { holdUntil: next.holdUntil } : undefined),
+              ...(next.holdAttempts !== undefined
+                ? { holdAttempts: next.holdAttempts }
+                : undefined),
             };
 
             yield* writeState({ active: running, queued: remaining, recent, drainUntil: null });
@@ -584,13 +623,27 @@ export const createOperatorPassCoordinator = (params: {
                   finishedAt,
                 };
 
-                const finishedRecord: RecentOperatorPass = outcome.ok
-                  ? { ...baseFields, status: "completed", result: outcome.result }
-                  : { ...baseFields, status: "failed", error: outcome.error };
-
                 let nextQueued = fresh.queued;
+                let nextRecent = fresh.recent;
 
-                if (outcome.ok && outcome.result.drained === true) {
+                const heldLargeSources =
+                  outcome.ok && outcome.result.heldLargeSources !== undefined
+                    ? outcome.result.heldLargeSources
+                    : [];
+
+                if (!outcome.ok) {
+                  nextRecent = prependRecent(fresh.recent, {
+                    ...baseFields,
+                    status: "failed",
+                    error: outcome.error,
+                  });
+                } else if (outcome.result.drained === true) {
+                  nextRecent = prependRecent(fresh.recent, {
+                    ...baseFields,
+                    status: "completed",
+                    result: outcome.result,
+                  });
+
                   const settledSources = new Set(
                     outcome.result.outcomes
                       .filter((item) => SETTLED_OUTCOME_STATUSES.has(item.status))
@@ -619,6 +672,92 @@ export const createOperatorPassCoordinator = (params: {
 
                     nextQueued = [requeuedPass, ...fresh.queued];
                   }
+                } else if (heldLargeSources.length > 0) {
+                  const processedCount = outcome.result.processedCount ?? 0;
+
+                  const lastHoldError = truncateError(
+                    outcome.result.outcomes.find(
+                      (item) => item.status === "held" && item.error !== undefined,
+                    )?.error ??
+                      `Held: all large container slots are busy for ${heldLargeSources.join(", ")}; waiting for a free large slot.`,
+                  );
+
+                  if (processedCount > 0) {
+                    nextRecent = prependRecent(fresh.recent, {
+                      ...baseFields,
+                      status: "completed",
+                      result: outcome.result,
+                    });
+
+                    const holdUntil = finishedAt + MAX_HELD_LARGE_SLOT_WAIT_MS;
+
+                    const followUpPass: QueuedOperatorPass = {
+                      passId: makeId(startedPass.day, finishedAt),
+                      status: "waiting_large_slot",
+                      day: startedPass.day,
+                      sources: [...heldLargeSources],
+                      ...(startedPass.maxSources !== undefined
+                        ? { maxSources: startedPass.maxSources }
+                        : undefined),
+                      republish: startedPass.republish,
+                      enqueuedAt: finishedAt,
+                      notBefore: Math.min(holdUntil, finishedAt + HELD_LARGE_SLOT_RETRY_DELAY_MS),
+                      resumedFromPassId: startedPass.passId,
+                      holdStartedAt: finishedAt,
+                      holdUntil,
+                      holdAttempts: 1,
+                      lastHoldError,
+                    };
+
+                    nextQueued = [...fresh.queued, followUpPass];
+                  } else {
+                    const holdStartedAt = startedPass.holdStartedAt ?? finishedAt;
+
+                    const holdUntil =
+                      startedPass.holdUntil ?? holdStartedAt + MAX_HELD_LARGE_SLOT_WAIT_MS;
+
+                    const holdAttempts = (startedPass.holdAttempts ?? 0) + 1;
+
+                    if (finishedAt >= holdUntil) {
+                      const waitedMs = Math.max(0, finishedAt - holdStartedAt);
+
+                      nextRecent = prependRecent(fresh.recent, {
+                        ...baseFields,
+                        status: "failed",
+                        error: truncateError(
+                          `Timed out waiting ${waitedMs} ms (${holdAttempts} checks) for a free large container slot for ${heldLargeSources.join(", ")}. Last status: ${lastHoldError}`,
+                        ),
+                      });
+                    } else {
+                      const waitingPass: QueuedOperatorPass = {
+                        passId: startedPass.passId,
+                        status: "waiting_large_slot",
+                        day: startedPass.day,
+                        sources: [...heldLargeSources],
+                        ...(startedPass.maxSources !== undefined
+                          ? { maxSources: startedPass.maxSources }
+                          : undefined),
+                        republish: startedPass.republish,
+                        enqueuedAt: startedPass.enqueuedAt,
+                        notBefore: Math.min(holdUntil, finishedAt + HELD_LARGE_SLOT_RETRY_DELAY_MS),
+                        ...(startedPass.resumedFromPassId !== undefined
+                          ? { resumedFromPassId: startedPass.resumedFromPassId }
+                          : undefined),
+                        holdStartedAt,
+                        holdUntil,
+                        holdAttempts,
+                        lastHoldError,
+                      };
+
+                      nextQueued = [...fresh.queued, waitingPass];
+                    }
+                  }
+                } else {
+                  nextRecent = prependRecent(fresh.recent, {
+                    ...baseFields,
+                    status: "completed",
+                    result: outcome.result,
+                  });
                 }
 
                 const nextActive =
@@ -627,7 +766,7 @@ export const createOperatorPassCoordinator = (params: {
                 yield* writeState({
                   active: nextActive,
                   queued: nextQueued,
-                  recent: prependRecent(fresh.recent, finishedRecord),
+                  recent: nextRecent,
                   drainUntil: effectiveDrainUntil,
                 });
 
