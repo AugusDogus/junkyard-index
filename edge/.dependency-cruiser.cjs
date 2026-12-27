@@ -21,12 +21,10 @@ module.exports = {
       to: { pathNot: "^packages/crawlers/src/(engine/public\\.ts|platforms/)" },
     },
     {
-      name: "crawler-platforms-no-transport",
+      name: "crawler-platforms-public-api-only",
       severity: "error",
       from: { path: "^packages/crawlers/src/platforms/", pathNot: "\\.test\\.ts$" },
-      to: {
-        path: "^(node:)?(crypto|zlib|http|https|net|child_process|fs)$|playwright-core|undici|@hyperbrowser|^packages/crawlers/src/engine/(?!public\\.ts$)",
-      },
+      to: { pathNot: "^packages/crawlers/src/(engine/public\\.ts|platforms/)" },
     },
   ],
   options: {

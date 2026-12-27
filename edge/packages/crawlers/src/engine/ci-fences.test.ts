@@ -128,77 +128,123 @@ describe("CI fence rules: crawler-rules oxlint plugin", () => {
     expect(res.output).toContain("crawler-rules(no-crawler-plumbing)");
   });
 
-  test("blocks all 12 bypass attempts in sources and platforms", () => {
-    const bypassCases: readonly {
+  test("blocks all 17 bypass attempts in BOTH sources/ and platforms/", () => {
+    const bypassTemplates: readonly {
       readonly name: string;
-      readonly file: string;
       readonly code: string;
     }[] = [
       {
         name: "1. globalThis.fetch member call",
-        file: "packages/crawlers/src/sources/b1.ts",
         code: "export const run = (u: string) => globalThis.fetch(u);",
       },
       {
-        name: "2. Bun.fetch member call",
-        file: "packages/crawlers/src/sources/b2.ts",
+        name: "2. Bun.fetch / Bun.* runtime escape hatch",
         code: "export const run = (u: string) => Bun.fetch(u);",
       },
       {
-        name: "3. computed globalThis['fetch'] access",
-        file: "packages/crawlers/src/sources/b3.ts",
-        code: 'export const run = () => globalThis["fetch"];',
+        name: "3. computed globalThis['fetch'] / bracket access",
+        code: "export const run = (k: string) => globalThis[k];",
       },
       {
         name: "4. destructuring banned global from globalThis",
-        file: "packages/crawlers/src/sources/b4.ts",
         code: "export const run = () => { const { fetch: f } = globalThis; return f; };",
       },
       {
         name: "5. crypto.subtle web crypto hashing",
-        file: "packages/crawlers/src/sources/b5.ts",
         code: "export const run = () => crypto.subtle;",
       },
       {
         name: "6. switch case 429 status handling",
-        file: "packages/crawlers/src/sources/b6.ts",
         code: "export const run = (s: number) => { switch (s) { case 429: return true; default: return false; } };",
       },
       {
         name: "7. array includes 429 retry branching",
-        file: "packages/crawlers/src/sources/b7.ts",
         code: "export const run = (s: number) => [429, 503].includes(s);",
       },
       {
         name: "8. limits: variable indirection",
-        file: "packages/crawlers/src/sources/b8.ts",
         code: "const custom = {}; export const cfg = { site: { limits: custom } };",
       },
       {
         name: "9. spread inside limits object",
-        file: "packages/crawlers/src/sources/b9.ts",
         code: "const extra = {}; export const cfg = { site: { limits: { ...extra } } };",
       },
       {
         name: "10. oxlint-disable / eslint-disable suppression comment",
-        file: "packages/crawlers/src/sources/b10.ts",
         code: "// oxlint-disable-next-line crawler-rules/no-crawler-plumbing\nexport const x = 1;",
       },
       {
-        name: "11. non-allowlisted import in source file",
-        file: "packages/crawlers/src/sources/b11.ts",
+        name: "11. non-allowlisted static import",
         code: 'import { readFileSync } from "node:fs"; export const f = readFileSync;',
       },
       {
         name: "12. dynamic import() escape hatch",
-        file: "packages/crawlers/src/platforms/b12.ts",
         code: 'export const run = () => import("node:crypto");',
+      },
+      {
+        name: "13. Reflect.get / Reflect.apply indirection",
+        code: 'export const run = () => Reflect.get(globalThis, "fetch");',
+      },
+      {
+        name: "14. new Function / eval dynamic code execution",
+        code: 'export const run = () => new Function("return fetch")();',
+      },
+      {
+        name: "15. window / self global lookup",
+        code: "export const run = (u: string) => self.fetch(u);",
+      },
+      {
+        name: "16. Response / Request construction",
+        code: "export const run = (u: string) => new Request(u);",
+      },
+      {
+        name: "17. process.* / re-exported non-allowlisted helper",
+        code: "export const env = process.env;",
       },
     ];
 
-    for (const bypass of bypassCases) {
-      const res = runCrawlerOxlint(bypass.file, bypass.code);
-      expect(res.exitCode, `Expected bypass to fail: ${bypass.name}\n${res.output}`).not.toBe(0);
+    const root = mkdtempSync(join(tmpdir(), "crawler-oxlint-batch-"));
+    tempDirs.push(root);
+
+    const configPath = join(root, ".oxlintrc.json");
+
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        plugins: ["typescript"],
+        jsPlugins: [{ name: "crawler-rules", specifier: PLUGIN_SPECIFIER }],
+        rules: {
+          "crawler-rules/no-crawler-plumbing": "error",
+          "crawler-rules/require-documented-limit-override": "error",
+        },
+      }),
+    );
+
+    const expectedFiles: { readonly rel: string; readonly label: string }[] = [];
+    const absPaths: string[] = [];
+
+    for (const dir of ["packages/crawlers/src/sources", "packages/crawlers/src/platforms"]) {
+      for (let idx = 0; idx < bypassTemplates.length; idx += 1) {
+        const bypass = bypassTemplates[idx];
+
+        if (bypass === undefined) continue;
+
+        const rel = `${dir}/bypass-${idx + 1}.ts`;
+        const abs = join(root, rel);
+        mkdirSync(dirname(abs), { recursive: true });
+        writeFileSync(abs, bypass.code);
+        expectedFiles.push({ rel, label: `${dir}: ${bypass.name}` });
+        absPaths.push(abs);
+      }
+    }
+
+    const proc = Bun.spawnSync([OXLINT_BIN, "-c", configPath, ...absPaths], { cwd: root });
+    const output = proc.stdout.toString() + proc.stderr.toString();
+
+    expect(proc.exitCode).not.toBe(0);
+
+    for (const item of expectedFiles) {
+      expect(output, `Expected bypass to fail in ${item.label}\n${output}`).toContain(item.rel);
     }
   });
 });

@@ -127,7 +127,7 @@ test("allows crawler sources to import engine/public and platforms", () => {
   expect(check().status).toBe(0);
 });
 
-test("enforces crawler-sources-public-api-only and crawler-platforms-no-transport", () => {
+test("enforces crawler-sources-public-api-only and crawler-platforms-public-api-only", () => {
   const { write, check } = fixture();
   write("packages/crawlers/src/engine/transport.ts", "export const secret = true;");
   write(
@@ -149,9 +149,9 @@ test("enforces crawler-sources-public-api-only and crawler-platforms-no-transpor
     "crawler-sources-public-api-only: packages/crawlers/src/sources/bad-source.ts → packages/crawlers/src/engine/transport.ts",
   );
   expect(output).toContain(
-    "crawler-platforms-no-transport: packages/crawlers/src/platforms/bad-platform.ts → packages/crawlers/src/engine/transport.ts",
+    "crawler-platforms-public-api-only: packages/crawlers/src/platforms/bad-platform.ts → packages/crawlers/src/engine/transport.ts",
   );
   expect(output).toContain(
-    "crawler-platforms-no-transport: packages/crawlers/src/platforms/bad-platform.ts → crypto",
+    "crawler-platforms-public-api-only: packages/crawlers/src/platforms/bad-platform.ts → crypto",
   );
 });

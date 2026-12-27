@@ -3,10 +3,6 @@ import { ENGINE_LIMITS } from "./limits.ts";
 import type { StagedVehicleEntry } from "./progress.ts";
 import type { CensusVehicle, PaginationStructure } from "./public.ts";
 
-// ============================================================================
-// 1. Derived Second-Read Strategy
-// ============================================================================
-
 export type SecondReadMode = Data.TaggedEnum<{
   readonly FullYard: {};
   readonly Bookends: {};
@@ -22,14 +18,7 @@ export interface YardPaginationObservation {
   readonly truncated: boolean;
 }
 
-// ============================================================================
-// 2. Buyer-Shown Comparable View & Turnover Comparison
-// ============================================================================
-
-/**
- * Buyer-shown fields only. Explicitly excludes row order, internal IDs,
- * `daysInYard`, and signed/ephemeral photo or destination URLs.
- */
+/** Buyer-shown fields only (excludes row order, internal IDs, `daysInYard`, signed photo URLs). */
 export interface ComparableVehicleView {
   readonly identityKey: string;
   readonly vin: string | null;
@@ -118,19 +107,11 @@ export function toComparableVehicleView(
   };
 }
 
-function normalizeComparableValue(value: string | number | null): string | number | null {
-  if (value === null) return null;
-
-  if (Number.isInteger(value)) return value;
-
-  return String(value).trim();
+function normalizeComparable(value: string | number | null): string | number | null {
+  return value === null || Number.isInteger(value) ? value : String(value).trim();
 }
 
 export const SecondRead = {
-  /**
-   * Derives whether a yard needs a closing second read from its pagination
-   * structure and opening observation instead of arbitrary per-source flags.
-   */
   deriveMode(
     pagination: PaginationStructure,
     observation: YardPaginationObservation,
@@ -142,21 +123,16 @@ export const SecondRead = {
     }
 
     if (pagination.kind === "single-response") {
-      const verifiedSingleResponse =
-        pagination.verifiesCompleteTotal &&
+      return pagination.verifiesCompleteTotal &&
         !observation.truncated &&
         observation.listingPageCount === 1 &&
         observation.claimedTotal !== null &&
-        observation.claimedTotal === observation.observedCount;
-
-      if (verifiedSingleResponse) {
-        return SecondReadMode.None({
-          reason:
-            "Yard arrived whole in one complete response with verified claimed total matching observed count.",
-        });
-      }
-
-      return SecondReadMode.FullYard();
+        observation.claimedTotal === observation.observedCount
+        ? SecondReadMode.None({
+            reason:
+              "Yard arrived whole in one complete response with verified claimed total matching observed count.",
+          })
+        : SecondReadMode.FullYard();
     }
 
     return pagination.closingScope === "bookends"
@@ -171,46 +147,23 @@ export const SecondRead = {
     );
   },
 
-  /**
-   * Checks whether observed rows disagree with the site's claimed total beyond
-   * tolerance (enforced across all three pagination modes).
-   */
   claimedTotalDisagreement(observedCount: number, claimedTotal: number | null): string | null {
     if (claimedTotal === null) return null;
 
     const delta = Math.abs(observedCount - claimedTotal);
     const tolerance = SecondRead.toleranceFor(claimedTotal);
 
-    if (delta <= tolerance) return null;
-
-    return `Observed ${observedCount} vehicles against claimed total ${claimedTotal} (delta ${delta} exceeds tolerance ${tolerance}).`;
+    return delta <= tolerance
+      ? null
+      : `Observed ${observedCount} vehicles against claimed total ${claimedTotal} (delta ${delta} exceeds tolerance ${tolerance}).`;
   },
 
-  /**
-   * Compares opening and closing views independently of row order, internal IDs,
-   * `daysInYard`, and signed photo URLs.
-   *
-   * Changed surviving vehicles count as turnover inside the same tolerance:
-   * `added + removed + changed <= max(3, floor(openingCount * 0.01))`.
-   * When within tolerance, the engine publishes the closing list (new cars
-   * included, removed cars left out, changed fields updated).
-   */
   compare(
     opening: readonly ComparableVehicleView[],
     closing: readonly ComparableVehicleView[],
   ): SecondReadComparisonResult {
-    const openingByKey = new Map<string, ComparableVehicleView>();
-
-    for (const view of opening) {
-      openingByKey.set(view.identityKey, view);
-    }
-
-    const closingByKey = new Map<string, ComparableVehicleView>();
-
-    for (const view of closing) {
-      closingByKey.set(view.identityKey, view);
-    }
-
+    const openingByKey = new Map(opening.map((v) => [v.identityKey, v]));
+    const closingByKey = new Map(closing.map((v) => [v.identityKey, v]));
     const removedKeys: string[] = [];
     const addedKeys: string[] = [];
     const changedKeys: string[] = [];
@@ -227,9 +180,7 @@ export const SecondRead = {
       let vehicleChanged = false;
 
       for (const field of COMPARABLE_FIELDS) {
-        if (
-          normalizeComparableValue(openView[field]) !== normalizeComparableValue(closeView[field])
-        ) {
+        if (normalizeComparable(openView[field]) !== normalizeComparable(closeView[field])) {
           vehicleChanged = true;
           fieldMutations.push({
             identityKey,
@@ -240,15 +191,11 @@ export const SecondRead = {
         }
       }
 
-      if (vehicleChanged) {
-        changedKeys.push(identityKey);
-      }
+      if (vehicleChanged) changedKeys.push(identityKey);
     }
 
     for (const identityKey of closingByKey.keys()) {
-      if (!openingByKey.has(identityKey)) {
-        addedKeys.push(identityKey);
-      }
+      if (!openingByKey.has(identityKey)) addedKeys.push(identityKey);
     }
 
     const tolerance = SecondRead.toleranceFor(openingByKey.size);
@@ -274,16 +221,10 @@ export const SecondRead = {
       changedKeys,
       fieldMutations,
       tolerance,
-      detail: `Closing census turnover (${turnover} = ${removedKeys.length} removed + ${addedKeys.length} added + ${changedKeys.length} changed) exceeded tolerance ${tolerance} (${openingByKey.size} opening, ${closingByKey.size} closing).`,
+      detail: `Closing census turnover (${turnover} = ${removedKeys.length} removed + ${addedKeys.length} added + ${changedKeys.length} changed) exceeded tolerance ${tolerance}.`,
     });
   },
 
-  /**
-   * Produces the published vehicle list for a passed bookend second read:
-   * non-bookend middle pages stay from opening, while bookend pages are replaced
-   * wholesale by their closing entries (new cars included, removed cars left out,
-   * changed fields updated).
-   */
   publishBookendClosing(
     openingEntries: readonly StagedVehicleEntry[],
     closingEntries: readonly StagedVehicleEntry[],
@@ -299,9 +240,7 @@ export const SecondRead = {
     }
 
     for (const entry of openingEntries) {
-      if (bookendPageKeys.has(entry.pageKey)) continue;
-
-      if (seenVins.has(entry.vehicle.vin)) continue;
+      if (bookendPageKeys.has(entry.pageKey) || seenVins.has(entry.vehicle.vin)) continue;
       seenVins.add(entry.vehicle.vin);
       merged.push(entry);
     }

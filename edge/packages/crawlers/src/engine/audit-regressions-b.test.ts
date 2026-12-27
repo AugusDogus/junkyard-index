@@ -184,8 +184,10 @@ describe("Audit regressions B & D (#9-#13, #16-#17)", () => {
       waiting: [],
       doneKeys: ["p1"],
       closingCandidates: [],
+      closingFailedPageKeys: [],
       counts: EngineProgress.emptyCounts(),
       yardStats: [],
+      sliceObservations: [],
       unreadableSlices: [],
       enrichmentDiscrepancies: [],
       guardFailures: [],
@@ -197,9 +199,7 @@ describe("Audit regressions B & D (#9-#13, #16-#17)", () => {
       receiptParts: [],
     };
 
-    const packed = await Effect.runPromise(
-      EngineProgress.packCursor(janProgress, store, { gzipThresholdBytes: 10 }),
-    );
+    const packed = await Effect.runPromise(EngineProgress.packCursor(janProgress, store));
 
     const unpacked = await Effect.runPromise(
       EngineProgress.unpackCursor(packed.envelope, store, { source: "bigd", runId: "jan-run" }),

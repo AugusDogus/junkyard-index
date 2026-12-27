@@ -19,11 +19,14 @@ export function originPageKey(key: string): string {
   return key.startsWith(CLOSING_KEY_PREFIX) ? key.slice(CLOSING_KEY_PREFIX.length) : key;
 }
 
+/**
+ * Preserves original `page.kind` so readers switching on `page.kind` work
+ * identically on closing reads (`ReadContext.isSecondRead` signals second read).
+ */
 function makeClosingPage(page: PageRequest): PageRequest {
   return {
     ...page,
     key: `${CLOSING_KEY_PREFIX}${page.key}`,
-    kind: "closing-check",
   };
 }
 
@@ -46,8 +49,7 @@ export function selectBookendPages(pages: readonly PageRequest[]): readonly Page
 
 /**
  * Derives closing pages per yard from pagination structure and car-producing
- * opening candidates (covering listing, enrichment, and detail pages so
- * enrichment-backed sources like `pickers` receive closing reads too).
+ * opening candidates (listing, enrichment, and detail pages).
  */
 export function selectClosingPagesForYards(input: {
   readonly pagination: PaginationStructure;

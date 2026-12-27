@@ -8,14 +8,13 @@ import type {
 } from "./public.ts";
 
 /**
- * Runtime symbol kept internal to the crawler engine. `public.ts` imports only
- * its type and dependency-cruiser blocks `sources/` and `platforms/` from
- * importing this module, making it impossible for a source to forge an
- * `AcceptedYard`.
+ * Runtime symbol kept internal to the crawler engine. `public.ts` re-exports
+ * only the `YardOutcome` types and CI fences block `sources/` and `platforms/`
+ * from importing this module, so a source can never forge an `AcceptedYard`.
  */
-export const EngineVerifiedBrand: unique symbol = Symbol("EngineVerifiedBrand");
+const EngineVerifiedBrand: unique symbol = Symbol("EngineVerifiedBrand");
 
-export type VerifiedYardOutcome = Data.TaggedEnum<{
+export type YardOutcome = Data.TaggedEnum<{
   readonly AcceptedYard: {
     readonly [EngineVerifiedBrand]: "accepted";
     readonly yard: YardDefinition;
@@ -38,7 +37,11 @@ export type VerifiedYardOutcome = Data.TaggedEnum<{
   };
 }>;
 
-const YardOutcomeEnum = Data.taggedEnum<VerifiedYardOutcome>();
+export type AcceptedYard = Extract<YardOutcome, { readonly _tag: "AcceptedYard" }>;
+
+export type KeptYard = Extract<YardOutcome, { readonly _tag: "KeptYard" }>;
+
+const YardOutcomeEnum = Data.taggedEnum<YardOutcome>();
 
 export const VerifiedYardOutcomes = {
   accepted(input: {
@@ -51,7 +54,7 @@ export const VerifiedYardOutcomes = {
     readonly enrichmentOnlyDroppedCount?: number | undefined;
     readonly unsettledShareRatio?: number | undefined;
     readonly secondRead: SecondReadPassedVerdict;
-  }): Extract<VerifiedYardOutcome, { readonly _tag: "AcceptedYard" }> {
+  }): AcceptedYard {
     return YardOutcomeEnum.AcceptedYard({
       [EngineVerifiedBrand]: "accepted",
       yard: input.yard,
@@ -72,7 +75,7 @@ export const VerifiedYardOutcomes = {
     readonly detail: string;
     readonly priorCount: number;
     readonly observedCount: number | null;
-  }): Extract<VerifiedYardOutcome, { readonly _tag: "KeptYard" }> {
+  }): KeptYard {
     return YardOutcomeEnum.KeptYard({
       [EngineVerifiedBrand]: "kept",
       code: input.code,

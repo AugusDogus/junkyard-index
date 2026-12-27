@@ -12,15 +12,15 @@ import {
   type PartStoreError,
   type StagedVehicleEntry,
 } from "./progress.ts";
-import type {
+import {
   CensusVehicle,
-  IngestionDay,
-  IngestionSource,
-  JsonValue,
-  KeptYardReason,
-  SourceDefinition,
-  TransportKind,
-  YardOutcome,
+  type IngestionDay,
+  type IngestionSource,
+  type JsonValue,
+  type KeptYardReason,
+  type SourceDefinition,
+  type TransportKind,
+  type YardOutcome,
 } from "./public.ts";
 import {
   ChunkRunOutcome,
@@ -34,10 +34,6 @@ import {
   type TransportAdapter,
   type TransportRegistry,
 } from "./transport.ts";
-
-// ============================================================================
-// 1. Recorded Page Envelopes & Strict Offline Replay (Via Real HTTP Adapter)
-// ============================================================================
 
 export interface RecordedPageEnvelope {
   readonly version: 1;
@@ -89,11 +85,8 @@ export interface ReplayInput<TRow, TState extends JsonValue | undefined> {
   readonly priorState?: PriorRunSnapshot | undefined;
   readonly baseTimeMs?: number | undefined;
   readonly maxChunks?: number | undefined;
-  /** Advance past Defer / RetryLater outcomes up to this many times (default: 4). */
   readonly maxTransientAdvances?: number | undefined;
-  /** Optional hook wrapping the strict recorded FetchLike (used by test fault harnesses). */
   readonly wrapFetch?: ((baseFetch: FetchLike) => FetchLike) | undefined;
-  /** Optional clock hook invoked before each chunk (used by test expiry harnesses). */
   readonly onBeforeChunk?: ((chunkIdx: number, clockMs: number) => number) | undefined;
   readonly cursorWarnBytes?: number | undefined;
   readonly cursorSoftLimitBytes?: number | undefined;
@@ -104,7 +97,7 @@ export interface ReplayResult {
   readonly totalRestartsFromExpiry: number;
   readonly cachedEmptyRetries: number;
   readonly cachedEmptyPreserved: number;
-  readonly cursorSpilledToR2: boolean;
+  readonly cursorExceededSoftLimit: boolean;
   readonly deferCount: number;
   readonly retryLaterCount: number;
   readonly finalOutcome: ChunkRunOutcome;
@@ -133,11 +126,8 @@ function createStrictRecordedFetch(recording: RecordedRun, onServe: () => void):
 
     const queue = queues.get(key);
 
-    if (queue === undefined) {
-      queues.set(key, [entry]);
-    } else {
-      queue.push(entry);
-    }
+    if (queue === undefined) queues.set(key, [entry]);
+    else queue.push(entry);
   }
 
   return async (input, init) => {
@@ -145,20 +135,15 @@ function createStrictRecordedFetch(recording: RecordedRun, onServe: () => void):
     const url = input instanceof URL ? input.href : input;
     const method = (init?.method ?? "GET").toUpperCase();
     const bodyText = init?.body !== undefined && init.body !== null ? String(init.body) : "";
-    const key = exactRequestKey(method, url, bodyText);
-    const queue = queues.get(key);
-    const next = queue?.shift();
+    const next = queues.get(exactRequestKey(method, url, bodyText))?.shift();
 
-    // Strict matching: unmatched request or missing closing page MUST fail (never reuse opening!).
     if (next === undefined) {
       throw new Error(`Strict replay miss: no remaining recorded response for ${method} ${url}.`);
     }
 
-    const headers = new Headers(next.envelope.response.headers);
-
     const response = new Response(next.bodyText, {
       status: next.envelope.response.status,
-      headers,
+      headers: new Headers(next.envelope.response.headers),
     });
 
     if (next.envelope.response.finalUrl !== url) {
@@ -167,6 +152,21 @@ function createStrictRecordedFetch(recording: RecordedRun, onServe: () => void):
 
     return response;
   };
+}
+
+function readAllParts<TRef, TItem>(
+  refs: readonly TRef[],
+  read: (ref: TRef) => Effect.Effect<readonly TItem[], PartStoreError>,
+): Effect.Effect<readonly TItem[], PartStoreError> {
+  return Effect.gen(function* () {
+    const out: TItem[] = [];
+
+    for (const ref of refs) {
+      for (const item of yield* read(ref)) out.push(item);
+    }
+
+    return out;
+  });
 }
 
 export function replayRecordedRun<TRow, TState extends JsonValue | undefined>(
@@ -181,8 +181,9 @@ export function replayRecordedRun<TRow, TState extends JsonValue | undefined>(
       requestsServed += 1;
     });
 
-    const fetchImpl = input.wrapFetch !== undefined ? input.wrapFetch(baseFetch) : baseFetch;
-    const realHttpAdapter = createHttpTransportAdapter(fetchImpl);
+    const realHttpAdapter = createHttpTransportAdapter(
+      input.wrapFetch !== undefined ? input.wrapFetch(baseFetch) : baseFetch,
+    );
 
     const transports: TransportRegistry = {
       adapters: new Map<TransportKind, TransportAdapter>([
@@ -193,13 +194,6 @@ export function replayRecordedRun<TRow, TState extends JsonValue | undefined>(
     };
 
     let cursor: EngineCursorEnvelope | null = null;
-    let chunksExecuted = 0;
-    let totalRestartsFromExpiry = 0;
-    let cachedEmptyRetries = 0;
-    let cachedEmptyPreserved = 0;
-    let cursorSpilledToR2 = false;
-    let deferCount = 0;
-    let retryLaterCount = 0;
     const warnings: string[] = [];
     const rejectedDetails: RejectedVehicleDiagnostic[] = [];
     const maxChunks = input.maxChunks ?? 200;
@@ -207,19 +201,26 @@ export function replayRecordedRun<TRow, TState extends JsonValue | undefined>(
     let transientAdvances = 0;
     let finalOutcome: ChunkRunOutcome | null = null;
 
-    while (chunksExecuted < maxChunks) {
-      if (input.onBeforeChunk !== undefined) {
-        clockMs = input.onBeforeChunk(chunksExecuted, clockMs);
-      }
+    const stats = {
+      chunksExecuted: 0,
+      totalRestartsFromExpiry: 0,
+      cachedEmptyRetries: 0,
+      cachedEmptyPreserved: 0,
+      cursorExceededSoftLimit: false,
+      deferCount: 0,
+      retryLaterCount: 0,
+    };
 
-      const clonedCursor: EngineCursorEnvelope | null =
-        cursor === null ? null : structuredClone(cursor);
+    while (stats.chunksExecuted < maxChunks) {
+      if (input.onBeforeChunk !== undefined) {
+        clockMs = input.onBeforeChunk(stats.chunksExecuted, clockMs);
+      }
 
       const outcome: ChunkRunOutcome = yield* runEngineChunk({
         definition: input.definition,
         day: input.recording.day,
         runId: input.recording.runId,
-        cursor: clonedCursor,
+        cursor: cursor === null ? null : structuredClone(cursor),
         partStore,
         transports,
         priorState: input.priorState,
@@ -235,40 +236,29 @@ export function replayRecordedRun<TRow, TState extends JsonValue | undefined>(
         cursorSoftLimitBytes: input.cursorSoftLimitBytes,
       });
 
-      chunksExecuted += 1;
+      stats.chunksExecuted += 1;
 
-      if (outcome.diagnostics.restartedFromExpiry) totalRestartsFromExpiry += 1;
-      cachedEmptyRetries += outcome.diagnostics.cachedEmptyRetries;
-      cachedEmptyPreserved += outcome.diagnostics.cachedEmptyPreserved;
+      if (outcome.diagnostics.restartedFromExpiry) stats.totalRestartsFromExpiry += 1;
+      stats.cachedEmptyRetries += outcome.diagnostics.cachedEmptyRetries;
+      stats.cachedEmptyPreserved += outcome.diagnostics.cachedEmptyPreserved;
 
-      if (outcome.diagnostics.cursorSpilledToR2) cursorSpilledToR2 = true;
+      if (outcome.diagnostics.cursorExceededSoftLimit) stats.cursorExceededSoftLimit = true;
 
-      for (const detail of outcome.diagnostics.rejectedDetails) {
-        rejectedDetails.push(detail);
-      }
+      for (const detail of outcome.diagnostics.rejectedDetails) rejectedDetails.push(detail);
 
       if (ChunkRunOutcome.$is("Continue")(outcome)) {
         cursor = outcome.cursor;
         continue;
       }
 
-      if (ChunkRunOutcome.$is("Defer")(outcome)) {
-        deferCount += 1;
+      if (ChunkRunOutcome.$is("Defer")(outcome) || ChunkRunOutcome.$is("RetryLater")(outcome)) {
+        const waitMs = ChunkRunOutcome.$is("Defer")(outcome)
+          ? ((stats.deferCount += 1), outcome.deferMs)
+          : ((stats.retryLaterCount += 1), outcome.retryAfterMs);
 
         if (transientAdvances < maxTransientAdvances) {
           transientAdvances += 1;
-          clockMs += outcome.deferMs;
-          cursor = outcome.cursor;
-          continue;
-        }
-      }
-
-      if (ChunkRunOutcome.$is("RetryLater")(outcome)) {
-        retryLaterCount += 1;
-
-        if (transientAdvances < maxTransientAdvances) {
-          transientAdvances += 1;
-          clockMs += outcome.retryAfterMs;
+          clockMs += waitMs;
           cursor = outcome.cursor;
           continue;
         }
@@ -281,15 +271,15 @@ export function replayRecordedRun<TRow, TState extends JsonValue | undefined>(
     if (finalOutcome === null) {
       finalOutcome = ChunkRunOutcome.Failed({
         cursor,
-        reason: `Replay exceeded maxChunks (${maxChunks}) without reaching a terminal outcome.`,
+        reason: `Replay exceeded maxChunks (${maxChunks}).`,
         outcomes: [],
         diagnostics: {
           warnings,
-          restartedFromExpiry: totalRestartsFromExpiry > 0,
-          cachedEmptyRetries,
-          cachedEmptyPreserved,
+          restartedFromExpiry: stats.totalRestartsFromExpiry > 0,
+          cachedEmptyRetries: stats.cachedEmptyRetries,
+          cachedEmptyPreserved: stats.cachedEmptyPreserved,
           rejectedDetails,
-          cursorSpilledToR2,
+          cursorExceededSoftLimit: stats.cursorExceededSoftLimit,
           pagesExecutedThisChunk: 0,
           waitingForVinCount: 0,
           enrichmentOnlyDroppedCount: 0,
@@ -299,38 +289,26 @@ export function replayRecordedRun<TRow, TState extends JsonValue | undefined>(
       });
     }
 
-    const vehicles: StagedVehicleEntry[] = [];
-    const receipts: CompletedPageReceipt[] = [];
-    const observedVins: ObservedVinEntry[] = [];
+    const vehicles = ChunkRunOutcome.$is("Complete")(finalOutcome)
+      ? yield* readAllParts(finalOutcome.vehicleParts, (r) =>
+          EngineProgress.readVehiclePart(partStore, r),
+        )
+      : [];
 
-    if (ChunkRunOutcome.$is("Complete")(finalOutcome)) {
-      for (const ref of finalOutcome.vehicleParts) {
-        for (const entry of yield* EngineProgress.readVehiclePart(partStore, ref)) {
-          vehicles.push(entry);
-        }
-      }
+    const receipts = ChunkRunOutcome.$is("Complete")(finalOutcome)
+      ? yield* readAllParts(finalOutcome.receiptParts, (r) =>
+          EngineProgress.readReceiptPart(partStore, r),
+        )
+      : [];
 
-      for (const ref of finalOutcome.receiptParts) {
-        for (const entry of yield* EngineProgress.readReceiptPart(partStore, ref)) {
-          receipts.push(entry);
-        }
-      }
-
-      for (const ref of finalOutcome.observedVinParts) {
-        for (const entry of yield* EngineProgress.readObservedVinPart(partStore, ref)) {
-          observedVins.push(entry);
-        }
-      }
-    }
+    const observedVins = ChunkRunOutcome.$is("Complete")(finalOutcome)
+      ? yield* readAllParts(finalOutcome.observedVinParts, (r) =>
+          EngineProgress.readObservedVinPart(partStore, r),
+        )
+      : [];
 
     return {
-      chunksExecuted,
-      totalRestartsFromExpiry,
-      cachedEmptyRetries,
-      cachedEmptyPreserved,
-      cursorSpilledToR2,
-      deferCount,
-      retryLaterCount,
+      ...stats,
       finalOutcome,
       vehicles,
       receipts,
@@ -342,10 +320,6 @@ export function replayRecordedRun<TRow, TState extends JsonValue | undefined>(
     };
   });
 }
-
-// ============================================================================
-// 2. Strict List-Based Parity Comparison (Vehicles, Yards, Kept Reasons, Rejects)
-// ============================================================================
 
 export type CensusFieldValue = string | number | null | undefined;
 
@@ -403,35 +377,8 @@ export interface ParityReport {
   readonly engineCounts: EngineCounts;
 }
 
-const VEHICLE_PARITY_FIELDS: readonly (keyof CensusVehicle)[] = [
-  "source",
-  "vin",
-  "year",
-  "make",
-  "model",
-  "sourceMake",
-  "sourceModel",
-  "color",
-  "stockNumber",
-  "imageUrl",
-  "availableDate",
-  "locationCode",
-  "locationName",
-  "locationCity",
-  "state",
-  "stateAbbr",
-  "lat",
-  "lng",
-  "section",
-  "row",
-  "space",
-  "detailsUrl",
-  "partsUrl",
-  "pricesUrl",
-  "engine",
-  "trim",
-  "transmission",
-];
+// SAFETY: `CensusVehicle.fields` keys are the exact `keyof CensusVehicle` union.
+const VEHICLE_PARITY_FIELDS = Object.keys(CensusVehicle.fields) as readonly (keyof CensusVehicle)[];
 
 export function yardSummariesFromOutcomes(
   outcomes: readonly YardOutcome[],
@@ -460,20 +407,18 @@ function summarizeYardParity(summary: ParityYardOutcomeSummary | undefined): str
 
   if (summary.status === "KeptYard") return `KeptYard:${summary.keptReason ?? "unknown"}`;
 
-  const kept = [...(summary.keptVehicleVins ?? [])].sort().join(",");
-
-  return `AcceptedYard:kept=[${kept}]`;
+  return `AcceptedYard:kept=[${[...(summary.keptVehicleVins ?? [])].sort().join(",")}]`;
 }
 
 function groupByYardVin(vehicles: readonly CensusVehicle[]): Map<string, CensusVehicle[]> {
   const lists = new Map<string, CensusVehicle[]>();
 
-  for (const vehicle of vehicles) {
-    const key = `${vehicle.locationCode}::${vehicle.vin}`;
+  for (const v of vehicles) {
+    const key = `${v.locationCode}::${v.vin}`;
     const list = lists.get(key);
 
-    if (list === undefined) lists.set(key, [vehicle]);
-    else list.push(vehicle);
+    if (list === undefined) lists.set(key, [v]);
+    else list.push(v);
   }
 
   return lists;
@@ -491,14 +436,7 @@ export function compareParity(input: {
 
   const missingVehicles: { readonly vin: string; readonly yardCode: string }[] = [];
   const extraVehicles: { readonly vin: string; readonly yardCode: string }[] = [];
-
-  const duplicateCountMismatches: {
-    readonly vin: string;
-    readonly yardCode: string;
-    readonly legacyCount: number;
-    readonly engineCount: number;
-  }[] = [];
-
+  const duplicateCountMismatches: ParityDiff["duplicateCountMismatches"][number][] = [];
   const fieldMismatches: ParityFieldMismatch[] = [];
 
   for (const [key, legacyGroup] of legacyLists) {
@@ -550,11 +488,7 @@ export function compareParity(input: {
     ...input.engine.yardOutcomes.keys(),
   ]);
 
-  const yardOutcomeMismatches: {
-    readonly code: string;
-    readonly legacy: string;
-    readonly engine: string;
-  }[] = [];
+  const yardOutcomeMismatches: ParityDiff["yardOutcomeMismatches"][number][] = [];
 
   for (const code of allYards) {
     const legacySummary = summarizeYardParity(input.legacy.yardOutcomes.get(code));
@@ -572,39 +506,36 @@ export function compareParity(input: {
 
   const countDiffs: Record<string, { readonly legacy: number; readonly engine: number }> = {};
 
-  for (const field of ["raw", "accepted", "rejected", "duplicates"] as const) {
-    if (input.legacy.counts[field] !== input.engine.counts[field]) {
-      countDiffs[field] = {
-        legacy: input.legacy.counts[field],
-        engine: input.engine.counts[field],
-      };
+  for (const f of ["raw", "accepted", "rejected", "duplicates"] as const) {
+    if (input.legacy.counts[f] !== input.engine.counts[f]) {
+      countDiffs[f] = { legacy: input.legacy.counts[f], engine: input.engine.counts[f] };
     }
   }
 
-  const exactMatch =
-    missingVehicles.length === 0 &&
-    extraVehicles.length === 0 &&
-    duplicateCountMismatches.length === 0 &&
-    fieldMismatches.length === 0 &&
-    yardOutcomeMismatches.length === 0 &&
-    missingRej.length === 0 &&
-    extraRej.length === 0 &&
-    Object.keys(countDiffs).length === 0;
+  const diff: ParityDiff = {
+    missingVehicles,
+    extraVehicles,
+    duplicateCountMismatches,
+    fieldMismatches,
+    yardOutcomeMismatches,
+    rejectedVinDiffs: { missing: missingRej, extra: extraRej },
+    countDiffs,
+  };
 
   return {
     source: input.source,
     day: input.day,
     runId: input.runId,
-    exactMatch,
-    diff: {
-      missingVehicles,
-      extraVehicles,
-      duplicateCountMismatches,
-      fieldMismatches,
-      yardOutcomeMismatches,
-      rejectedVinDiffs: { missing: missingRej, extra: extraRej },
-      countDiffs,
-    },
+    exactMatch:
+      missingVehicles.length === 0 &&
+      extraVehicles.length === 0 &&
+      duplicateCountMismatches.length === 0 &&
+      fieldMismatches.length === 0 &&
+      yardOutcomeMismatches.length === 0 &&
+      missingRej.length === 0 &&
+      extraRej.length === 0 &&
+      Object.keys(countDiffs).length === 0,
+    diff,
     legacyCounts: input.legacy.counts,
     engineCounts: input.engine.counts,
   };
