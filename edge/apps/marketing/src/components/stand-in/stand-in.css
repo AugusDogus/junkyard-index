@@ -1,0 +1,393 @@
+/*
+ * Drawn pictures for cars without a photo. The shapes live once per page in .si-art and every
+ * picture points into them with <use>. Selectors do not reach inside a <use>, custom properties
+ * do, so everything that varies per picture or theme is a variable on .si.
+ */
+.si-art {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+.si-tile {
+  position: absolute;
+  inset: 0;
+  display: block;
+  overflow: hidden;
+  border-radius: inherit;
+  background: var(--muted);
+}
+.si-tile > .si {
+  display: block;
+  width: 100%;
+  height: 100%;
+  opacity: 1;
+}
+.si-label {
+  position: absolute;
+  left: 0.75rem;
+  bottom: 0.5rem;
+  color: #45494c;
+  font-size: 0.6875rem;
+  line-height: 1rem;
+}
+.dark .si-label {
+  color: #d3d7da;
+}
+
+.si {
+  --si-line-width: 1.8;
+  --si-paint: var(--si-color, #e6e6e4);
+  --si-ink: #2a2d30;
+  --si-glass: #c5d0d6;
+  --si-metal: #d5d8da;
+  --si-box: #f4f4f2;
+  --si-cloth: #dddcd7;
+  --si-seam: rgb(0 0 0 / 0.42);
+  --si-lamp: #fff6da;
+  --si-amber: #e59a3c;
+  --si-tail: #b9544c;
+  --si-far: #a3afb4;
+  --si-leaf: #b9c6ac;
+  --si-ground: #dad7cd;
+}
+.dark .si {
+  --si-paint: color-mix(in oklab, var(--si-color, #868b8e) 86%, #fff);
+  --si-ink: #dfe3e6;
+  --si-glass: #6d7b85;
+  --si-metal: #b4b9bd;
+  --si-box: #dcdddb;
+  --si-cloth: #7d8184;
+  --si-lamp: #fbf0c8;
+  --si-tail: #cf6259;
+  --si-far: #14181a;
+  --si-leaf: #1f2a22;
+  --si-ground: #333534;
+}
+.si[data-size="thumb"] {
+  --si-line-width: 2.6;
+}
+.si[data-paint="dark"] {
+  --si-seam: rgb(255 255 255 / 0.42);
+}
+/* Nobody told us the color, so the lamps stay uncolored as well: a drawing not filled in yet. */
+.si[data-paint="none"] {
+  --si-lamp: #f1f1ef;
+  --si-amber: #d9d9d6;
+  --si-tail: #b3b5b5;
+}
+.dark .si[data-paint="none"] {
+  --si-lamp: #b9bdc0;
+  --si-amber: #9fa4a7;
+  --si-tail: #6f7477;
+}
+
+.si[data-season="spring"] {
+  --si-ground: #d6d9ca;
+}
+.si[data-season="autumn"] {
+  --si-ground: #ddd5c6;
+  --si-leaf: #d3b48a;
+}
+.si[data-season="winter"] {
+  --si-ground: #d9d8d1;
+  --si-leaf: #c0c2b8;
+}
+.si[data-season="snow"] {
+  --si-ground: #e6e9ea;
+  --si-leaf: #c2c9cb;
+}
+.dark .si[data-season="spring"] {
+  --si-ground: #30352f;
+}
+.dark .si[data-season="autumn"] {
+  --si-ground: #36322c;
+  --si-leaf: #3f3122;
+}
+.dark .si[data-season="winter"] {
+  --si-ground: #343533;
+  --si-leaf: #292c29;
+}
+.dark .si[data-season="snow"] {
+  --si-ground: #3f4447;
+  --si-leaf: #262c2f;
+}
+
+.si[data-time="0"] {
+  --si-sky: #f3e8df;
+  --si-land: #ddcfc4;
+  --si-sun: #f7f1e6;
+}
+.si[data-time="1"] {
+  --si-sky: #dfe9ef;
+  --si-land: #c4d1d6;
+  --si-sun: #f8f6ea;
+}
+.si[data-time="2"] {
+  --si-sky: #ece9dc;
+  --si-land: #d0cfbf;
+  --si-sun: #f8f3df;
+}
+.si[data-time="3"] {
+  --si-sky: #e5e1ea;
+  --si-land: #cbc6d3;
+  --si-sun: #f5e6d8;
+}
+.dark .si[data-time="0"] {
+  --si-sky: #403834;
+  --si-land: #2c2623;
+  --si-sun: #a08b79;
+}
+.dark .si[data-time="1"] {
+  --si-sky: #2f3b44;
+  --si-land: #222b31;
+  --si-sun: #a3adb2;
+}
+.dark .si[data-time="2"] {
+  --si-sky: #373b36;
+  --si-land: #282b28;
+  --si-sun: #a3a08b;
+}
+.dark .si[data-time="3"] {
+  --si-sky: #383443;
+  --si-land: #28262f;
+  --si-sun: #a099b0;
+}
+
+.si[data-fence="0"] {
+  --si-fence: #ccd1d2;
+}
+.si[data-fence="1"] {
+  --si-fence: #d5cec3;
+}
+.si[data-fence="2"] {
+  --si-fence: #c9cfc5;
+}
+.si[data-fence="3"] {
+  --si-fence: #cfccd2;
+}
+.dark .si[data-fence="0"] {
+  --si-fence: #485157;
+}
+.dark .si[data-fence="1"] {
+  --si-fence: #524e48;
+}
+.dark .si[data-fence="2"] {
+  --si-fence: #4a5049;
+}
+.dark .si[data-fence="3"] {
+  --si-fence: #4e4b55;
+}
+
+/* The car */
+.si-paint {
+  fill: var(--si-paint);
+}
+.si-line {
+  fill: none;
+}
+.si-line,
+.si-edge,
+.si-box,
+.si-cloth {
+  stroke: var(--si-ink);
+  stroke-width: var(--si-line-width);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.si-box {
+  fill: var(--si-box);
+}
+.si-cloth {
+  fill: var(--si-cloth);
+}
+.si-glass,
+.si-lamp,
+.si-amber,
+.si-tail,
+.si-trim,
+.si-metal,
+.si-tire {
+  stroke: var(--si-ink);
+  stroke-width: calc(var(--si-line-width) * 0.6);
+  stroke-linejoin: round;
+}
+.si-glass {
+  fill: var(--si-glass);
+}
+.si-lamp {
+  fill: var(--si-lamp);
+}
+.si-amber {
+  fill: var(--si-amber);
+}
+.si-tail {
+  fill: var(--si-tail);
+}
+.si-trim {
+  fill: #4a4e52;
+}
+.si-metal {
+  fill: #aab0b4;
+}
+.si-tire {
+  fill: #2b2d30;
+}
+.si-rim {
+  fill: var(--si-metal);
+}
+.si-well {
+  fill: #54595d;
+}
+.si-dark {
+  fill: #1d1f21;
+}
+.si-shade {
+  fill: #000;
+  opacity: 0.13;
+}
+.si-shine {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 2.2;
+  opacity: 0.28;
+}
+.si-dlo {
+  fill: none;
+  stroke: #1d1f21;
+  stroke-width: 4.6;
+  stroke-linejoin: round;
+}
+.si-cut,
+.si-mold {
+  fill: none;
+  stroke: var(--si-seam);
+  stroke-width: calc(var(--si-line-width) * 0.72);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.si-mold {
+  stroke-width: calc(var(--si-line-width) * 0.95);
+}
+.si-pipe {
+  fill: none;
+  stroke: #7d8388;
+  stroke-width: 6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.si-fold {
+  fill: #000;
+  opacity: 0.085;
+}
+.si-crease {
+  fill: none;
+  stroke: rgb(0 0 0 / 0.34);
+  stroke-width: calc(var(--si-line-width) * 0.7);
+  stroke-linecap: round;
+}
+.si-shadow {
+  fill: #000;
+  opacity: 0.12;
+}
+
+/* The yard */
+.si-sky {
+  fill: var(--si-sky);
+}
+.si-sun {
+  fill: var(--si-sun);
+}
+.si-land {
+  fill: var(--si-land);
+}
+.si-cloud {
+  fill: #fff;
+  opacity: 0.55;
+}
+.dark .si-cloud {
+  opacity: 0.08;
+}
+.si-prop {
+  fill: var(--si-far);
+}
+.si-leaf {
+  fill: var(--si-leaf);
+}
+.si-ground {
+  fill: var(--si-ground);
+}
+.si-fence {
+  fill: var(--si-fence);
+}
+.si-mesh {
+  opacity: 0.5;
+}
+.si-slats {
+  fill: none;
+  stroke: #000;
+  stroke-opacity: 0.09;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+}
+.dark .si-slats {
+  stroke-opacity: 0.24;
+}
+.si-rail {
+  fill: none;
+  stroke: var(--si-ink);
+  stroke-opacity: 0.5;
+  stroke-width: 2;
+}
+.si-landmark {
+  fill: #000;
+  fill-opacity: 0.2;
+}
+.dark .si-landmark {
+  fill-opacity: 0.42;
+}
+.si-weed {
+  fill: color-mix(in oklab, var(--si-leaf) 78%, #2f3a2c);
+}
+.si-snow,
+.si-flake {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+.dark :is(.si-snow, .si-flake) {
+  stroke: #aab3b8;
+}
+
+/* A reader's own colors: a plain line drawing without the yard. */
+@media (forced-colors: active) {
+  .si,
+  .dark .si,
+  .si[data-paint],
+  .dark .si[data-paint] {
+    --si-paint: Canvas;
+    --si-ink: CanvasText;
+    --si-seam: CanvasText;
+    --si-glass: Canvas;
+    --si-metal: CanvasText;
+    --si-box: Canvas;
+    --si-cloth: Canvas;
+    --si-lamp: Canvas;
+    --si-amber: Canvas;
+    --si-tail: Canvas;
+  }
+  .si-scene {
+    display: none;
+  }
+  .si-label,
+  .dark .si-label {
+    color: CanvasText;
+  }
+}
+/* The search page already leaves the drawings out when the browser sends Save-Data. */
+@media (prefers-reduced-data: reduce) {
+  .si-scene {
+    display: none;
+  }
+}

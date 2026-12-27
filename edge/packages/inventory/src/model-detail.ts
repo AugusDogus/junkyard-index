@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { BodyTypeName } from "./body-type.ts";
 import { MakePages } from "./make-pages.ts";
 import { Vehicle } from "./projection.ts";
 import { YardListing } from "./yard-listing.ts";
@@ -48,6 +49,8 @@ export const ModelDetail = Schema.Struct({
   siblings: Schema.Array(sibling),
   yards: Schema.Array(modelYard),
   arrivals: Schema.Array(Vehicle),
+  /** Shapes of the arrivals by VIN, null when unknown. */
+  bodyTypes: Schema.optionalKey(Schema.Record(Schema.String, Schema.NullOr(BodyTypeName))),
 });
 
 export function pickArrivals(rows: readonly (typeof Vehicle.Type)[]) {

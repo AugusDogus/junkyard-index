@@ -15,6 +15,7 @@ import { SqlClient } from "effect/sql";
 import { readMakeRollups } from "./make-rollups.ts";
 import { readModelBuildInput } from "./model-publication.ts";
 import { projectModelDocuments } from "./project-model-documents.ts";
+import { readBodyTypes } from "./stand-ins.ts";
 import type { readSourcePublicationFacts } from "./search-visibility.ts";
 import type { SiteYard } from "./site-yards.ts";
 import { DirectoryPublicationFailed } from "./verified-directory-yards.ts";
@@ -113,13 +114,19 @@ export const readSiteCarPages = Effect.fnUntraced(function* (
   }
 
   const models = yield* projectModelDocuments(pages, byYard, dates, facts.isYardHidden);
+  const bodyTypes = yield* readBodyTypes(models.flatMap((page) => page.arrivals));
 
   return {
     board: boardFromMakePages(pages),
     makes: { pages, routes: makeRoutes(pages, history.makes) },
     modelCatalog: JSON.stringify({
       capturedAt,
-      pages: models,
+      pages: models.map((page) => ({
+        ...page,
+        bodyTypes: Object.fromEntries(
+          page.arrivals.map(({ vin }) => [vin, bodyTypes.get(vin) ?? null]),
+        ),
+      })),
       routes: modelRoutesFromRetired(pages, history.models),
     }),
   };

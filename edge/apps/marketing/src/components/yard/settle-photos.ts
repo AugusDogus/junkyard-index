@@ -17,31 +17,52 @@ function disableTriggerForMissingPhoto(container: HTMLElement) {
   }
 }
 
+// Loaded with the first failed photo. Pages whose photos all work never ask for it.
+const standIns = () => import("../stand-in/replace-photo.ts");
+
+/** Draws the car over its failed photo, or says there is none when the drawing fails as well. */
+async function showStandIn(container: HTMLElement) {
+  const drawn = await standIns()
+    .then(({ drawStandIn }) => drawStandIn(container, container, "thumb"))
+    .catch(() => false);
+
+  if (drawn) return;
+
+  const label = document.createElement("span");
+  label.className = "text-ink-3 absolute inset-0 grid place-items-center px-1 text-center text-xs";
+  label.textContent = "No photo";
+  container.replaceChildren(label);
+}
+
 function settled(img: HTMLImageElement, loaded: boolean) {
   const container = img.parentElement;
 
   if (!container) return;
 
   if (loaded) {
+    img.style.visibility = "";
     container.querySelector("[data-photo-loading]")?.remove();
 
     return;
   }
 
+  // The loading shimmer stays in view instead of the browser's broken-image mark.
+  img.style.visibility = "hidden";
   const original = img.dataset.original;
 
   if (original && img.getAttribute("src") !== original) {
     img.referrerPolicy = "no-referrer";
     img.src = original;
+    // The original may still work. If not, its drawing is ready by then.
+    void standIns()
+      .then(({ loadStandIn }) => loadStandIn(container))
+      .catch(() => false);
 
     return;
   }
 
-  const label = document.createElement("span");
-  label.className = "text-ink-3 absolute inset-0 grid place-items-center px-1 text-center text-xs";
-  label.textContent = "No photo";
-  container.replaceChildren(label);
   disableTriggerForMissingPhoto(container);
+  void showStandIn(container);
 }
 
 for (const img of document.querySelectorAll<HTMLImageElement>("img[data-yard-photo]")) {
@@ -229,10 +250,28 @@ function openLightbox(trigger: HTMLButtonElement) {
       return;
     }
 
+    // A smaller copy that did load is still the real car, so keep showing it.
+    if (thumbImg.naturalWidth > 0) {
+      img.remove();
+
+      return;
+    }
+
+    const photo = thumbImg.parentElement;
+    const drawing = document.createElement("div");
+    drawing.className = "relative aspect-[4/3] w-full self-stretch";
+
     const fallback = document.createElement("p");
     fallback.className = "text-muted-foreground py-12 text-sm";
     fallback.textContent = "Photo could not be loaded.";
-    lb.frame.replaceChildren(fallback);
+
+    void (
+      photo
+        ? standIns().then(({ drawStandIn }) => drawStandIn(photo, drawing, "dialog"))
+        : Promise.resolve(false)
+    )
+      .catch(() => false)
+      .then((drawn) => lb.frame.replaceChildren(drawn ? drawing : fallback));
   });
 
   if (!lb.dialog.open) lb.dialog.showModal();

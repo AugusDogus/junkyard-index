@@ -171,6 +171,12 @@ function isCrawlerUserAgent(userAgent: string | undefined): boolean {
   return !agent || nonPersonAgent.test(agent);
 }
 
+/** What the inventory search needs from the reader: who they are, and whether they save data. */
+const searchHeaders = (headers: Readonly<Record<string, string | undefined>>, cookie?: string) => ({
+  ...(cookie ? { cookie } : undefined),
+  ...(headers["save-data"] === "on" ? { "save-data": "on" } : undefined),
+});
+
 const redirect = (location: string) =>
   HttpServerResponse.empty({ status: 308, headers: { location } });
 
@@ -1378,7 +1384,7 @@ const serve = Effect.fnUntraced(function* (
           api
             .readInventoryBuffered(
               serializeRequestInit(searchApiUrl, {
-                headers: cookie ? { cookie } : undefined,
+                headers: searchHeaders(request.headers, cookie),
               }),
             )
             .pipe(Effect.option),
@@ -1485,7 +1491,7 @@ const serve = Effect.fnUntraced(function* (
     return serializedResponseToHttp(
       yield* api.readInventoryBuffered(
         serializeRequestInit(url, {
-          headers: cookie ? { cookie } : undefined,
+          headers: searchHeaders(request.headers, cookie),
         }),
       ),
     );

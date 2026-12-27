@@ -5,6 +5,7 @@ import { dashboardFilterOptions } from "./dashboard-filter-options.ts";
 import { Clock, Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { readSearchVisibility } from "./search-visibility.ts";
+import { withStandIns } from "./stand-ins.ts";
 
 const headers = { "cache-control": "private, no-store" };
 
@@ -12,6 +13,7 @@ export function dashboardSearchResponse(
   params: URLSearchParams,
   viewer: SearchViewer,
   route: "search" | "filters",
+  saveData = false,
 ) {
   if (route === "filters" && (params.size || (viewer !== "lite" && viewer !== "full")))
     return Effect.succeed(HttpServerResponse.empty({ status: params.size ? 400 : 403, headers }));
@@ -53,7 +55,15 @@ export function dashboardSearchResponse(
             visibility.yardConfirmedAt,
           );
 
-    return yield* HttpServerResponse.json({ ...result, viewer }, { headers });
+    // A failed read costs the drawings, never the search.
+    const page = saveData
+      ? result
+      : yield* withStandIns(result).pipe(
+          Effect.tapCause(reportFailure("api.search")),
+          Effect.orElseSucceed(() => result),
+        );
+
+    return yield* HttpServerResponse.json({ ...page, viewer }, { headers });
   }).pipe(
     Effect.catchTag("InvalidDashboardSearch", (error) =>
       HttpServerResponse.json({ message: error.message }, { status: 400, headers }),

@@ -3,11 +3,13 @@ import type { IngestionSource } from "@junkyard-index/inventory/source";
 import { VehicleCardDetails } from "@junkyard-index/inventory/vehicle-card-details";
 import { YardListing } from "@junkyard-index/inventory/yard-listing";
 import { siteOrigin } from "../../content/site-origin.ts";
+import { StandIn, type StandInCar } from "../stand-in/StandIn.tsx";
 import { listingLink } from "./listing-link.ts";
 
 type Row = ReturnType<typeof YardListing.vehicle>;
 
-function photo(src: string) {
+/** `standIn` is what settle-photos.ts draws when this photo fails. */
+function photo(src: string, standIn: StandInCar | null) {
   const target = YardPhotoRelay.wsrvSource(src, siteOrigin);
 
   const proxy =
@@ -17,7 +19,16 @@ function photo(src: string) {
         new URLSearchParams({ url: target, w: "256", q: "75", output: "webp" });
 
   return (
-    <div className="border-border bg-muted relative aspect-[4/3] w-24 shrink-0 self-start overflow-hidden rounded-lg border sm:w-32">
+    <div
+      data-car={standIn?.id}
+      data-drawing={standIn?.drawing}
+      data-body={standIn?.body ?? undefined}
+      data-color={standIn?.color ?? undefined}
+      data-yard={standIn?.yard}
+      data-state={standIn?.state}
+      data-arrival={standIn?.arrival ?? undefined}
+      className="border-border bg-muted relative aspect-[4/3] w-24 shrink-0 self-start overflow-hidden rounded-lg border sm:w-32"
+    >
       <span
         aria-hidden="true"
         data-photo-loading
@@ -44,6 +55,7 @@ export function VehicleRow({
   badgesUntil,
   stale,
   layout = "columns",
+  standIn,
   yard,
   now,
   timeZone,
@@ -53,6 +65,8 @@ export function VehicleRow({
   badgesUntil: number | null;
   stale: string | null;
   layout?: "stacked" | "columns";
+  /** The drawing for this car, shown without a photo or when its photo fails. */
+  standIn?: StandInCar | undefined;
   yard?: { name: string; href: string; place: string; city?: string; state?: string };
   now?: number;
   timeZone?: string;
@@ -100,7 +114,7 @@ export function VehicleRow({
 
   const url = listingLink({ source, detailsUrl: v.detailsUrl });
   const rawPhoto = v.imageUrl?.trim() || null;
-  const thumb = rawPhoto ? photo(rawPhoto) : null;
+  const thumb = rawPhoto ? photo(rawPhoto, standIn ?? null) : null;
   const vin = v.vin.trim();
   const stock = VehicleCardDetails.text(v.stockNumber);
 
@@ -153,6 +167,11 @@ export function VehicleRow({
         >
           {thumb}
         </button>
+      )}
+      {!thumb && standIn && (
+        <div className="border-border relative aspect-[4/3] w-24 shrink-0 self-start overflow-hidden rounded-lg border sm:w-32">
+          <StandIn size="thumb" car={standIn} />
+        </div>
       )}
       <div className="grid min-w-0 flex-1 grid-cols-1 content-start sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-x-6">
         <div className="col-start-1 row-start-1 flex flex-wrap items-center gap-x-2 gap-y-1">

@@ -1,0 +1,83 @@
+import { PublishedVehicle } from "@junkyard-index/inventory/published-vehicle";
+import { BodyType, type BodyFacts } from "@junkyard-index/inventory/search-card";
+import { artFor, drawingFor } from "@junkyard-index/marketing/stand-in/catalog";
+import { Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql";
+
+const BodyClassRows = Schema.Array(
+  Schema.Struct({ pattern: Schema.String, bodyClass: Schema.NullOr(Schema.String) }),
+);
+
+type Car = Omit<BodyFacts, "bodyClass">;
+
+/**
+ * The shape of each car, by VIN. Reads one primary-key row per VIN pattern, so call it with the
+ * cars being shown, not with a whole yard.
+ */
+export const readBodyTypes = Effect.fnUntraced(function* (cars: readonly Car[]) {
+  const patterns = new Map<string, string>();
+
+  for (const car of cars) {
+    const pattern = PublishedVehicle.pattern(car.vin, car.year);
+
+    if (pattern !== null) patterns.set(car.vin, pattern);
+  }
+
+  const classes = new Map<string, string | null>();
+
+  if (patterns.size > 0) {
+    const sql = yield* SqlClient.SqlClient;
+
+    const rows = yield* Schema.decodeUnknownEffect(BodyClassRows)(
+      yield* sql`SELECT c.pattern, c.data->>'bodyClass' AS "bodyClass"
+        FROM jsonb_array_elements_text(${JSON.stringify([...new Set(patterns.values())])}::jsonb) k(pattern)
+        JOIN inventory.vin_decode_cache c ON c.pattern = k.pattern`,
+    );
+
+    for (const row of rows) classes.set(row.pattern, row.bodyClass);
+  }
+
+  return new Map(
+    cars.map((car) => [
+      car.vin,
+      BodyType.resolve({ ...car, bodyClass: classes.get(patterns.get(car.vin) ?? "") }),
+    ]),
+  );
+});
+
+const Hit = Schema.Struct({
+  vin: Schema.String,
+  year: Schema.Int,
+  make: Schema.String,
+  model: Schema.String,
+  imageUrl: Schema.NullOr(Schema.String),
+});
+
+const isHit = Schema.is(Hit);
+
+/**
+ * Names the drawing for every card on a search page and adds the art for those without a photo. A
+ * card whose photo fails in the browser loads its own drawing then.
+ */
+export const withStandIns = Effect.fnUntraced(function* <
+  Page extends { readonly hits: readonly Schema.JsonObject[] },
+>(page: Page) {
+  const bodies = yield* readBodyTypes(page.hits.filter(isHit));
+  const photoless: ReturnType<typeof drawingFor>[] = [];
+  const hits: Schema.JsonObject[] = [];
+
+  for (const hit of page.hits) {
+    if (!isHit(hit)) {
+      hits.push(hit);
+      continue;
+    }
+
+    const bodyType = bodies.get(hit.vin) ?? null;
+    const drawing = drawingFor({ ...hit, body: bodyType });
+
+    if (!hit.imageUrl?.trim()) photoless.push(drawing);
+    hits.push({ ...hit, bodyType, drawing });
+  }
+
+  return { ...page, hits, art: artFor(photoless) };
+});

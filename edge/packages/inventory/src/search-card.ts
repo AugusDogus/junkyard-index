@@ -1,5 +1,8 @@
 import { Schema } from "effect";
+import { BodyTypeName } from "./body-type.ts";
 import { IngestionSource } from "./source.ts";
+
+export { BodyType, type BodyFacts } from "./body-type.ts";
 
 const text = Schema.NullOr(Schema.String);
 const date = Schema.String.check(Schema.makeFilter((value) => Number.isFinite(Date.parse(value))));
@@ -35,6 +38,10 @@ export const SearchCard = Schema.Struct({
   isMissing: Schema.Boolean,
   arrivalDate: Arrival,
   yardConfirmedAt: Schema.optionalKey(Schema.Int),
+  /** The vehicle's shape, null when unknown. Absent when the reader asked for less data. */
+  bodyType: Schema.optionalKey(Schema.NullOr(BodyTypeName)),
+  /** The drawing to show when there is no photo. */
+  drawing: Schema.optionalKey(Schema.String),
   _geoloc: Schema.Struct({ lat: Schema.Finite, lng: Schema.Finite }),
   _rankingInfo: Schema.optionalKey(
     Schema.Struct({

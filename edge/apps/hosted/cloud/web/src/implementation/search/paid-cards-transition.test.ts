@@ -109,6 +109,7 @@ test("syncPaidCardsState resets hits, total, and pagination whenever first prop 
     hits: [...honda.hits, hondaPage2],
     total: 48,
     next: 2,
+    art: { base: "<g/>", sedan: "<g/>" },
   };
 
   // Same reference preserves appended pages.
@@ -121,5 +122,6 @@ test("syncPaidCardsState resets hits, total, and pagination whenever first prop 
     hits: subaru.hits,
     total: 12,
     next: 1,
+    art: {},
   });
 });

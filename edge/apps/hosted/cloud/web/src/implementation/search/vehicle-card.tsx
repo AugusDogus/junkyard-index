@@ -8,6 +8,7 @@ import { VehicleDestination } from "@junkyard-index/inventory/vehicle-destinatio
 import { VehicleName } from "@junkyard-index/inventory/vehicle-name";
 import { YardService } from "@junkyard-index/inventory/yard-service";
 import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
+import { StandIn } from "@junkyard-index/marketing/stand-in";
 import { buttonVariants } from "@junkyard-index/marketing/ui/button";
 import {
   Dialog,
@@ -171,10 +172,18 @@ function PhotoLightbox({
         {/* One size for every photo and state, so the dialog never moves while loading. */}
         <div className="bg-muted/60 border-border relative aspect-[4/3] max-h-[66dvh] w-full overflow-hidden rounded-lg border">
           {stage === "missing" ? (
-            <div className="text-muted-foreground flex size-full flex-col items-center justify-center gap-2 text-sm">
-              <ImageOff className="size-6 opacity-70" aria-hidden="true" />
-              <span>Photo could not be loaded.</span>
-            </div>
+            preview ? (
+              // The full photo failed. The card's smaller one is still the real car.
+              <img
+                src={preview}
+                alt={title}
+                className="absolute inset-0 size-full object-contain"
+              />
+            ) : (
+              <div className="text-muted-foreground flex size-full flex-col items-center justify-center gap-2 text-sm">
+                <NoPhoto card={card} failed size="dialog" />
+              </div>
+            )
           ) : (
             <>
               {!loaded &&
@@ -251,6 +260,71 @@ function PhotoLightbox({
   );
 }
 
+/** Brings a car's drawing into the page. Repeated calls share one download. */
+const loadDrawing = (drawing: string) =>
+  import("@junkyard-index/marketing/stand-in/load").then(({ loadArt }) => loadArt(drawing));
+
+/**
+ * Stands in for a missing photo. The page brings the drawings for cars listed without one. When a
+ * photo fails instead, the shimmer stays until the car's drawing has loaded, and the plain label
+ * is left for when that fails too.
+ */
+function NoPhoto({
+  card,
+  failed,
+  size = "card",
+}: {
+  readonly card: SearchCard;
+  readonly failed: boolean;
+  readonly size?: "card" | "dialog";
+}) {
+  const { drawing, bodyType } = card;
+
+  const [state, setState] = useState<"loading" | "drawn" | "plain">(
+    drawing === undefined ? "plain" : failed ? "loading" : "drawn",
+  );
+
+  useEffect(() => {
+    if (state !== "loading" || drawing === undefined) return;
+    let current = true;
+
+    loadDrawing(drawing)
+      .catch(() => false)
+      .then((loaded) => {
+        if (current) setState(loaded ? "drawn" : "plain");
+      });
+
+    return () => {
+      current = false;
+    };
+  }, [state, drawing]);
+
+  if (state === "loading") return <span aria-hidden="true" className="guest-photo-shimmer" />;
+
+  if (state === "drawn" && drawing !== undefined)
+    return (
+      <StandIn
+        size={size}
+        car={{
+          id: card.vin,
+          drawing,
+          body: bodyType ?? null,
+          color: card.color,
+          yard: `${card.source}:${card.locationCode}`,
+          state: card.stateAbbr,
+          arrival: card.arrivalDate.kind === "yard" ? card.arrivalDate.date : null,
+        }}
+      />
+    );
+
+  return (
+    <>
+      <ImageOff aria-hidden="true" />
+      <span>{failed ? "Photo could not be loaded." : "No photo"}</span>
+    </>
+  );
+}
+
 function Photo({ card, title, priority }: { card: SearchCard; title: string; priority: boolean }) {
   const source = card.imageUrl?.trim();
   const proxy = source ? photoPreviewUrl(source, 640, 75, 320) : null;
@@ -271,12 +345,29 @@ function Photo({ card, title, priority }: { card: SearchCard; title: string; pri
     if (resolved.stage !== stage) setStage(resolved.stage);
   }, [stage, source, hasProxy]);
 
-  if (!source || !/^https?:\/\//iu.test(source) || stage === "missing")
+  const hasPhoto = source !== undefined && /^https?:\/\//iu.test(source);
+
+  // Kept in both returns below, so an open dialog survives the card's own photo failing.
+  const dialog = lightbox && source && (
+    <PhotoLightbox
+      card={card}
+      title={title}
+      source={source}
+      preview={lightbox.preview}
+      initialStage={stage}
+      hasProxy={hasProxy}
+      onClose={() => setLightbox(null)}
+    />
+  );
+
+  if (!hasPhoto || stage === "missing")
     return (
-      <div className="guest-no-photo">
-        <ImageOff aria-hidden="true" />
-        <span>No photo</span>
-      </div>
+      <>
+        <div className="guest-no-photo">
+          <NoPhoto card={card} failed={hasPhoto} />
+        </div>
+        {dialog}
+      </>
     );
 
   const fromProxy = stage === "proxy" && hasProxy;
@@ -292,53 +383,49 @@ function Photo({ card, title, priority }: { card: SearchCard; title: string; pri
   };
 
   return (
-    <div className="guest-photo">
-      <button
-        type="button"
-        className="guest-photo-trigger"
-        aria-label={`Inspect photo of ${title}`}
-        onPointerEnter={(event) => {
-          if (event.pointerType === "mouse") prefetchFullPhoto();
-        }}
-        onPointerDown={prefetchFullPhoto}
-        onFocus={prefetchFullPhoto}
-        onClick={() =>
-          setLightbox({ preview: loaded ? (imgRef.current?.currentSrc ?? null) : null })
-        }
-      >
-        {!loaded && <span aria-hidden="true" className="guest-photo-shimmer" />}
-        <img
-          ref={imgRef}
-          sizes={fromProxy ? cardPhotoSizes : undefined}
-          srcSet={fromProxy ? cardPhotoSrcSet(source) : undefined}
-          src={fromProxy && proxy ? proxy : source}
-          alt={title}
-          loading={priority ? "eager" : "lazy"}
-          fetchPriority={priority ? "high" : "auto"}
-          decoding="async"
-          referrerPolicy={stage === "direct" && hasProxy ? "no-referrer" : undefined}
-          onLoad={() => setLoaded(true)}
-          onError={() => {
-            setLoaded(false);
-            setStage((current) => nextPhotoStageOnError(current, hasProxy));
+    <>
+      <div className="guest-photo">
+        <button
+          type="button"
+          className="guest-photo-trigger"
+          aria-label={`Inspect photo of ${title}`}
+          onPointerEnter={(event) => {
+            if (event.pointerType === "mouse") prefetchFullPhoto();
           }}
-        />
-        <span aria-hidden="true" className="guest-photo-expand">
-          <Maximize2 />
-        </span>
-      </button>
-      {lightbox && (
-        <PhotoLightbox
-          card={card}
-          title={title}
-          source={source}
-          preview={lightbox.preview}
-          initialStage={stage}
-          hasProxy={hasProxy}
-          onClose={() => setLightbox(null)}
-        />
-      )}
-    </div>
+          onPointerDown={prefetchFullPhoto}
+          onFocus={prefetchFullPhoto}
+          onClick={() =>
+            setLightbox({ preview: loaded ? (imgRef.current?.currentSrc ?? null) : null })
+          }
+        >
+          {!loaded && <span aria-hidden="true" className="guest-photo-shimmer" />}
+          <img
+            ref={imgRef}
+            sizes={fromProxy ? cardPhotoSizes : undefined}
+            srcSet={fromProxy ? cardPhotoSrcSet(source) : undefined}
+            src={fromProxy && proxy ? proxy : source}
+            alt={title}
+            data-failed={stage === "direct" && hasProxy && !loaded ? "" : undefined}
+            loading={priority ? "eager" : "lazy"}
+            fetchPriority={priority ? "high" : "auto"}
+            decoding="async"
+            referrerPolicy={stage === "direct" && hasProxy ? "no-referrer" : undefined}
+            onLoad={() => setLoaded(true)}
+            onError={() => {
+              setLoaded(false);
+              setStage((current) => nextPhotoStageOnError(current, hasProxy));
+
+              // The yard's own copy may still work. If not, the drawing is ready by then.
+              if (card.drawing !== undefined) loadDrawing(card.drawing).catch(() => false);
+            }}
+          />
+          <span aria-hidden="true" className="guest-photo-expand">
+            <Maximize2 />
+          </span>
+        </button>
+      </div>
+      {dialog}
+    </>
   );
 }
 

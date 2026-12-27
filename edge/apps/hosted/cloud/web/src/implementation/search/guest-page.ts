@@ -12,6 +12,8 @@ const BuyerPage = Schema.Struct({
   nbHits: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   extraFullServiceCount: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   hits: Schema.Array(SearchCard).check(Schema.isMaxLength(24)),
+  /** The drawings this page needs, by name. */
+  art: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 });
 
 export type BuyerPage = Omit<typeof BuyerPage.Type, "viewer"> & {

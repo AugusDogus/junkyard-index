@@ -465,3 +465,35 @@ describe("YardView vehicle photo lightbox triggers", () => {
     expect(deepHtml).not.toContain("data-yard-photo-open");
   });
 });
+
+test("rows without a photo are drawn, and rows with one say what to draw if it fails", () => {
+  const doc = makeYardDocument();
+  const [first] = doc.page.vehicles;
+
+  if (!first) throw new Error("Expected a vehicle");
+  const second = { ...first, vin: "1FMCU93138KD92008" };
+
+  const vehicles = [
+    { ...first, imageUrl: null },
+    { ...second, imageUrl: "https://photos.test/second.jpg" },
+  ];
+
+  const model = { ...doc, page: { ...doc.page, vehicles } };
+
+  const html = renderYardView(
+    model,
+    [],
+    new Map([
+      [first.vin, "sedan"],
+      [second.vin, "van"],
+    ]),
+  );
+
+  expect(html.match(/<g id="si-sedan">/gu)).toHaveLength(1);
+  expect(html).not.toContain('<g id="si-van">');
+  expect(html).toContain('href="#si-sedan"');
+  expect(html).toContain(`data-car="${second.vin}" data-drawing="van" data-body="van"`);
+
+  // Without body types the rows stay as they were.
+  expect(renderYardView(model, [])).not.toContain("si-");
+});

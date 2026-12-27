@@ -476,6 +476,7 @@ export default Api.make(
                 url.searchParams,
                 viewer,
                 path === "/internal/dashboard-search" ? "search" : "filters",
+                req.headers["save-data"] === "on",
               ),
             ),
             Effect.provide(database),

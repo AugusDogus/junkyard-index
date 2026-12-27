@@ -4,6 +4,7 @@
 @import "@fontsource-variable/geist";
 @import "./tokens.css";
 @import "./base.css" layer(base);
+@import "../components/stand-in/stand-in.css";
 
 @custom-variant dark (&:is(.dark *));
 
