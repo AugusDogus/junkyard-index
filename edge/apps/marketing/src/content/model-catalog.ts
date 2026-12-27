@@ -65,7 +65,7 @@ export function describeModel(page: ModelPage, now: number) {
   const title = `${name} Junkyard Inventory: ${count(model.count)} in Stock (${yearRange})`;
 
   const description =
-    plural(model.count, `${name} donor vehicle`, `${name} donor vehicles`) +
+    plural(model.count, `${name} vehicle`, `${name} vehicles`) +
     ` (${yearRange}) at ` +
     plural(yards.length, "salvage yard", "salvage yards") +
     ". See newest arrivals, photos, VINs, and yard row numbers." +

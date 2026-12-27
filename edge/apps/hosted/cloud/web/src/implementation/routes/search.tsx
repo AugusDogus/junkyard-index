@@ -94,8 +94,8 @@ function Search() {
       <section className="sr-only" aria-labelledby="search-heading">
         <h1 id="search-heading">Search salvage yard inventory</h1>
         <p>
-          Search live donor vehicles across salvage yard networks by year, make, model and distance,
-          then save a search to hear when a match arrives.
+          Search live vehicles across salvage yard networks by year, make, model and distance, then
+          save a search to hear when a match arrives.
         </p>
       </section>
       <SearchAccess crawler={crawler} preloaded={initialSearch !== null}>

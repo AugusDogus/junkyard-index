@@ -40,7 +40,7 @@ export function RecentVehicles({
               Fresh arrivals
             </h2>
             <p className="text-muted-foreground text-sm">
-              Recently indexed donor vehicles from across our yard network.
+              Recently added vehicles from across our yard network.
             </p>
           </div>
           {vehicles.length > 1 && (

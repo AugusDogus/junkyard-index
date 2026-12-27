@@ -41,7 +41,7 @@ export function AdvancedSearch({
           <h2 id="advanced-search-title">Upgrade to use advanced search</h2>
           <p>
             Build Boolean queries, unlock all power filters, save unlimited searches, and get daily
-            arrival alerts with Full (7-day free trial for first-time subscribers).
+            arrival alerts with Full ({FullTrial.FIRST_TIME_QUALIFIER}).
           </p>
           <div className="guest-dialog-actions">
             <button type="button" aria-label="Close advanced search" onClick={close}>
@@ -62,7 +62,7 @@ export function AdvancedSearch({
               data-pricing-location="locked_filter"
               data-pricing-tier="full"
             >
-              Start 7-day free trial
+              {FullTrial.startTrialLabel}
             </a>
           </div>
         </>

@@ -47,7 +47,7 @@ describe("UpgradeModal helpers", () => {
     expect(copy.ineligibleReturning).toBe(false);
     expect(copy.subline).toContain("$0 due today");
     expect(copy.subline).toContain("$60/yr");
-    expect(copy.ctaLabel).toBe("Start 7-day free trial");
+    expect(copy.ctaLabel).toBe("Start 7\u2011day free trial");
     expect(copy.subline).not.toContain("\u2014");
   });
 
@@ -82,7 +82,7 @@ describe("UpgradeModal helpers", () => {
       });
 
       expect(copy.confirmedTrial).toBe(false);
-      expect(copy.subline).toContain("7-day free trial for first-time subscribers");
+      expect(copy.subline).toContain("7\u2011day free trial for first\u2011time subscribers");
       expect(copy.subline).not.toContain("$0");
       expect(copy.ctaLabel).toBe("Continue to Full checkout");
     }
@@ -99,7 +99,7 @@ describe("UpgradeModal helpers", () => {
     });
 
     expect(legacyCopy.subline).toContain("$60/yr ($5/mo)");
-    expect(legacyCopy.ctaLabel).toBe("Start 7-day free trial");
+    expect(legacyCopy.ctaLabel).toBe("Start 7\u2011day free trial");
     expect(legacyCopy.features.some((item) => item.toLowerCase().includes("alerts"))).toBe(true);
 
     const retryCopy = upgradeModalCopy({

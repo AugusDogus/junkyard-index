@@ -510,8 +510,8 @@ export function SavedEditor({
           </section>
           <p>
             {freeAtLimit
-              ? "Free accounts include 1 saved search. Delete or edit your existing saved search to replace it, or start a 7-day free trial on Full for unlimited saved searches and daily email or Discord alerts."
-              : "Full includes a 7-day free trial for first-time subscribers to save unlimited searches and get email or Discord alerts when matching vehicles arrive."}
+              ? "Free accounts include 1 saved search. Delete or edit your existing saved search to replace it, or start a 7\u2011day free trial on Full for unlimited saved searches and daily email or Discord alerts."
+              : "Full includes a 7\u2011day free trial for first\u2011time subscribers to save unlimited searches and get email or Discord alerts when matching vehicles arrive."}
           </p>
           <footer>
             <button type="button" onClick={close}>
@@ -533,7 +533,7 @@ export function SavedEditor({
               data-pricing-location="upgrade_card"
               data-pricing-tier="full"
             >
-              Start 7-day free trial
+              {"Start 7\u2011day free trial"}
             </a>
           </footer>
         </div>

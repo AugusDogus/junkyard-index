@@ -43,6 +43,126 @@ describe("VehicleCardDetails", () => {
     });
   });
 
+  test("drops repeated model prefixes from trims while preserving distinct trims and models", () => {
+    expect(
+      VehicleCardDetails.titleParts({
+        year: 2005,
+        make: "Subaru",
+        model: "Baja",
+        trim: "Baja S",
+      }),
+    ).toEqual({
+      base: "2005 Subaru Baja",
+      trim: "S",
+      full: "2005 Subaru Baja S",
+    });
+
+    expect(
+      VehicleCardDetails.titleParts({
+        year: 2005,
+        make: "Subaru",
+        model: "Baja",
+        trim: "Baja",
+      }),
+    ).toEqual({
+      base: "2005 Subaru Baja",
+      trim: null,
+      full: "2005 Subaru Baja",
+    });
+
+    expect(
+      VehicleCardDetails.titleParts({
+        year: 2015,
+        make: "Ram",
+        model: "1500",
+        trim: "1500",
+      }),
+    ).toEqual({
+      base: "2015 Ram 1500",
+      trim: null,
+      full: "2015 Ram 1500",
+    });
+
+    // Cases that must stay as they are: Ram 1500 trims/models, non-word-boundary prefixes, Civic Si.
+    expect(
+      VehicleCardDetails.titleParts({
+        year: 2015,
+        make: "Ram",
+        model: "1500",
+        trim: "Laramie",
+      }),
+    ).toEqual({
+      base: "2015 Ram 1500",
+      trim: "Laramie",
+      full: "2015 Ram 1500 Laramie",
+    });
+
+    expect(
+      VehicleCardDetails.titleParts({
+        year: 2008,
+        make: "Dodge",
+        model: "Ram",
+        trim: "1500",
+      }),
+    ).toEqual({
+      base: "2008 Dodge Ram",
+      trim: "1500",
+      full: "2008 Dodge Ram 1500",
+    });
+
+    expect(
+      VehicleCardDetails.titleParts({
+        year: 2005,
+        make: "Ram",
+        model: "1500",
+        trim: "1500HD",
+      }),
+    ).toEqual({
+      base: "2005 Ram 1500",
+      trim: "1500HD",
+      full: "2005 Ram 1500 1500HD",
+    });
+
+    expect(
+      VehicleCardDetails.titleParts({
+        year: 2012,
+        make: "Honda",
+        model: "Civic",
+        trim: "Si",
+      }),
+    ).toEqual({
+      base: "2012 Honda Civic",
+      trim: "Si",
+      full: "2012 Honda Civic Si",
+    });
+
+    expect(
+      VehicleCardDetails.titleParts({
+        year: 2012,
+        make: "Honda",
+        model: "Civic",
+        trim: "Civic Si",
+      }),
+    ).toEqual({
+      base: "2012 Honda Civic",
+      trim: "Si",
+      full: "2012 Honda Civic Si",
+    });
+
+    expect(
+      VehicleCardDetails.titleParts({
+        year: 2010,
+        make: "Mazda",
+        model: "3",
+        trim: "3-Door",
+      }),
+    ).toEqual({
+      base: "2010 Mazda 3",
+      trim: "3-Door",
+      full: "2010 Mazda 3 3-Door",
+    });
+  });
+
   test("deduplicates yard name and city on one line", () => {
     expect(
       VehicleCardDetails.yardPlace({

@@ -62,14 +62,14 @@ function buildHeadline(data: PersonalInviteReady): string {
 
   if (data.segment === 2) {
     return name
-      ? `Hey ${name}, your 7-day Full trial is ready.`
-      : "Your 7-day Full trial is ready.";
+      ? `Hey ${name}, your 7\u2011day Full trial is ready.`
+      : "Your 7\u2011day Full trial is ready.";
   }
 
   if (data.segment === 3) {
     return name
-      ? `Hey ${name}, we added a 7-day free trial on Full.`
-      : "We added a 7-day free trial on Full.";
+      ? `Hey ${name}, we added a 7\u2011day free trial on Full.`
+      : "We added a 7\u2011day free trial on Full.";
   }
 
   return name
@@ -89,18 +89,18 @@ function buildIntro(data: PersonalInviteReady): string {
   }
 
   if (data.mode === "local-zip" && data.focusLabel && data.radiusMiles) {
-    return `There are ${data.matchCount.toLocaleString()} live vehicles within ${data.radiusMiles} miles of ${data.focusLabel} right now. With a 7-day free trial on Full, you can save searches and get emailed the same day a matching donor hits a yard near you.`;
+    return `There are ${data.matchCount.toLocaleString()} live vehicles within ${data.radiusMiles} miles of ${data.focusLabel} right now. With a 7\u2011day free trial on Full, you can save searches and get emailed the same day a matching car hits a yard near you.`;
   }
 
   if (data.segment === 2) {
-    return "Thanks for signing up this week. We were finishing a billing upgrade earlier this week, so paid plans were briefly unavailable. Everything is live again now, and we just added a 7-day free trial on Full so you can try daily alerts and every filter risk-free.";
+    return "Thanks for signing up this week. We were finishing a billing upgrade earlier this week, so paid plans were briefly unavailable. Everything is live again now, and we just added a 7\u2011day free trial on Full so you can try daily alerts and every filter risk-free.";
   }
 
   if (data.segment === 3) {
-    return `We're now indexing ${data.networkVehicles.toLocaleString()} vehicles across ${data.networkYards.toLocaleString()} salvage yards nationwide. Start a 7-day free trial on Full to unlock same-day email and Discord alerts, unlimited saved searches, and every filter.`;
+    return `We're now indexing ${data.networkVehicles.toLocaleString()} vehicles across ${data.networkYards.toLocaleString()} salvage yards nationwide. Start a 7\u2011day free trial on Full to unlock same-day email and Discord alerts, unlimited saved searches, and every filter.`;
   }
 
-  return `A lot has been added since you last stopped by: ${data.networkVehicles.toLocaleString()} live vehicles across ${data.networkYards.toLocaleString()} self-service and full-service yards, plus a new 7-day free trial on our Full plan.`;
+  return `A lot has been added since you last stopped by: ${data.networkVehicles.toLocaleString()} live vehicles across ${data.networkYards.toLocaleString()} self-service and full-service yards, plus a new 7\u2011day free trial on our Full plan.`;
 }
 
 function buildSectionHeading(data: PersonalInviteReady): string {
@@ -142,15 +142,16 @@ export function PersonalInvitePage({ data }: { readonly data: PersonalInvitePayl
             This personal link isn&apos;t active
           </h1>
           <p className="text-muted-foreground mt-3 text-sm leading-relaxed text-pretty sm:text-base">
-            You can still search live inventory across 400+ salvage yards nationwide or start a
-            7-day free trial on the Full plan.
+            {
+              "You can still search live inventory across 400+ salvage yards nationwide or start a 7\u2011day free trial on the Full plan."
+            }
           </p>
           <div className="mt-6 flex flex-wrap justify-end gap-3">
             <a href="/search" className={outlineButtonClass("lg")}>
               Search inventory
             </a>
             <a href="/pricing" className={buttonVariants({ size: "lg" })}>
-              See plans &amp; 7-day free trial
+              {"See plans & 7\u2011day free trial"}
             </a>
           </div>
         </section>
@@ -170,7 +171,7 @@ export function PersonalInvitePage({ data }: { readonly data: PersonalInvitePayl
           <Badge variant="secondary">
             {data.firstName ? `Prepared for ${data.firstName}` : "Junkyard Index invite"}
           </Badge>
-          <Badge>{data.isPaid ? "Active subscriber" : "7-day free trial"}</Badge>
+          <Badge>{data.isPaid ? "Active subscriber" : "7\u2011day free trial"}</Badge>
         </div>
 
         <h1 className="mt-4 max-w-3xl text-3xl font-semibold tracking-tight text-balance sm:text-4xl">
@@ -201,7 +202,7 @@ export function PersonalInvitePage({ data }: { readonly data: PersonalInvitePayl
                 href="/subscribe?tier=full&interval=monthly"
                 className={buttonVariants({ size: "lg" })}
               >
-                Start 7-day free trial
+                {"Start 7\u2011day free trial"}
                 <ArrowRight className="ml-1.5 size-4" aria-hidden="true" />
               </a>
             </>
@@ -217,9 +218,9 @@ export function PersonalInvitePage({ data }: { readonly data: PersonalInvitePayl
             >
               $60/yr annually
             </a>
-            ). Cancel anytime. Just want filters without alerts?{" "}
+            ). Cancel anytime.{" "}
             <a href="/pricing" className="text-foreground underline underline-offset-4">
-              Compare Lite ($3/mo) and Full
+              Compare Free and Full
             </a>
             .
           </p>
@@ -263,10 +264,9 @@ export function PersonalInvitePage({ data }: { readonly data: PersonalInvitePayl
         <section className="mt-12 grid gap-4 md:grid-cols-3">
           <div className="bg-card text-card-foreground rounded-xl border p-5">
             <Bell className="text-foreground size-5" aria-hidden="true" />
-            <h3 className="mt-3 text-base font-semibold">Same-day donor alerts</h3>
+            <h3 className="mt-3 text-base font-semibold">Same-day arrival alerts</h3>
             <p className="text-muted-foreground mt-1.5 text-sm leading-relaxed">
-              Get emailed or pinged in Discord the same day a matching donor car hits a yard near
-              you.
+              Get emailed or pinged in Discord the same day a matching car hits a yard near you.
             </p>
           </div>
           <div className="bg-card text-card-foreground rounded-xl border p-5">

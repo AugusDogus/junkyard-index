@@ -276,7 +276,6 @@ export const BuyerEvent = Schema.Union([
     properties: Schema.Struct({
       element: Schema.Literals(["title", "button"]),
       destination_kind: Schema.Literals(["inventory", "manual-search"]),
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({

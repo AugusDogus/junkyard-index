@@ -235,6 +235,6 @@ describe("directory and catalog SEO metadata", () => {
     );
 
     expect(modelMeta.title).toBe("Nissan 350Z Junkyard Inventory: 153 in Stock (2003-2008)");
-    expect(modelMeta.description).toContain("153 Nissan 350Z donor vehicles (2003-2008)");
+    expect(modelMeta.description).toContain("153 Nissan 350Z vehicles (2003-2008)");
   });
 });

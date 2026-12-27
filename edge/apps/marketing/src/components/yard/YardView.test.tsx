@@ -412,7 +412,7 @@ describe("YardView contextual alert placement", () => {
 
     expect(html).toContain('data-alert-cta="yard_page"');
     expect(html).toContain("Notify me when a matching car arrives at PICK-n-PULL San Antonio");
-    expect(html).toContain("7-day free trial for first-time subscribers.");
+    expect(html).toContain("7\u2011day free trial for first\u2011time subscribers.");
     expect(html).not.toContain("$0 today");
     expect(html).not.toContain("data-exp-");
     expect(html).not.toContain("data-puller-");

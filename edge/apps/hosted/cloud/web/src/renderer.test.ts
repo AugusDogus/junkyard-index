@@ -490,10 +490,39 @@ test("zero-result /search SSR renders contextual inline alert CTA directly witho
   expect(res.status).toBe(200);
   expect(html).toContain("Notify me when a Honda Civic arrives near 78701");
   expect(html).toContain("Get arrival alerts");
-  expect(html).toContain("7-day free trial for first-time subscribers.");
+  expect(html).toContain("7\u2011day free trial for first\u2011time subscribers.");
+  expect(html).not.toContain("Clear filters");
   expect(html).not.toContain("$0 today");
   expect(html).not.toContain('id="jyi-experiments"');
   expect(html).not.toContain("Need the part shipped today?");
+
+  const noLocRes = await server.fetch(
+    new Request("https://example.test/search?q=1998%20McLaren%20F1", {
+      headers: {
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+      },
+    }),
+    { context: { apiFetch } },
+  );
+
+  const noLocHtml = await noLocRes.text();
+  expect(noLocRes.status).toBe(200);
+  expect(noLocHtml).toContain("Notify me when a 1998 McLaren F1 arrives</h2>");
+  expect(noLocHtml).not.toContain("arrives nearby");
+  expect(noLocHtml).not.toContain("Clear filters");
+
+  const filteredEmptyRes = await server.fetch(
+    new Request("https://example.test/search?q=1998%20McLaren%20F1&minYear=2020", {
+      headers: {
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+      },
+    }),
+    { context: { apiFetch } },
+  );
+
+  const filteredEmptyHtml = await filteredEmptyRes.text();
+  expect(filteredEmptyRes.status).toBe(200);
+  expect(filteredEmptyHtml).toContain("Clear filters");
 
   const affiliateRes = await server.fetch(
     new Request("https://example.test/search?q=2012%20Honda%20Civic", {
@@ -531,7 +560,7 @@ test("sign-up preserves qualified Full trial and routes legacy Lite intent clean
   const fullHtml = await fullRes.text();
   expect(fullRes.status).toBe(200);
   expect(fullHtml).toContain(
-    "Next: Full plan checkout ($60/yr, 7-day free trial for first-time subscribers)",
+    "Next: Full plan checkout ($60/yr, 7\u2011day free trial for first\u2011time subscribers)",
   );
   expect(fullHtml).toContain("Continue to Full checkout");
   expect(fullHtml).toContain('data-slot="checkbox"');
@@ -615,7 +644,7 @@ test("/subscribe renders trial copy only when server confirms trial eligibility"
   const eligibleHtml = await eligibleRes.text();
   expect(eligibleRes.status).toBe(200);
   expect(eligibleHtml).toContain("Subscribe to Full");
-  expect(eligibleHtml).toContain("Start 7-day free trial");
+  expect(eligibleHtml).toContain("Start 7\u2011day free trial");
   expect(eligibleHtml).toContain("$0 due today");
   expect(eligibleHtml).toContain("Save 29%");
   expect(eligibleHtml).toContain('data-slot="checkbox"');
@@ -638,8 +667,8 @@ test("/subscribe renders trial copy only when server confirms trial eligibility"
   expect(returningRes.status).toBe(200);
   expect(returningHtml).toContain("Continue to Full checkout");
   expect(returningHtml).not.toContain("$0 due today");
-  expect(returningHtml).not.toContain("Start 7-day free trial");
-  expect(returningHtml).not.toContain("7-day free trial");
+  expect(returningHtml).not.toContain("Start 7\u2011day free trial");
+  expect(returningHtml).not.toContain("7\u2011day free trial");
 
   const unknownRes = await server.fetch(
     new Request("https://example.test/subscribe?tier=full&interval=monthly", {
@@ -655,7 +684,7 @@ test("/subscribe renders trial copy only when server confirms trial eligibility"
   expect(unknownRes.status).toBe(200);
   expect(unknownHtml).toContain("Continue to Full checkout");
   expect(unknownHtml).not.toContain("$0 due today");
-  expect(unknownHtml).not.toContain("Start 7-day free trial");
+  expect(unknownHtml).not.toContain("Start 7\u2011day free trial");
 
   const liteRes = await server.fetch(
     new Request("https://example.test/subscribe?tier=lite&interval=annual", {
@@ -735,7 +764,7 @@ test("free-tier /settings/searches empty state lets users create 1 free saved se
   expect(html).toContain("No saved searches yet");
   expect(html).toContain("Create a search");
   expect(html).toContain('href="/search?focus=search"');
-  expect(html).toContain("Start 7-day free trial");
+  expect(html).toContain("Start 7\u2011day free trial");
   expect(html).toContain('href="/subscribe?tier=full&amp;interval=annual"');
   expect(html).not.toContain('href="/search?advanced=1"');
 

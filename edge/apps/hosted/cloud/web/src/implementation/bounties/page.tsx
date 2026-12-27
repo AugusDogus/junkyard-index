@@ -469,8 +469,8 @@ function PostBountyDialog({
         <DialogHeader>
           <DialogTitle>Post a part bounty</DialogTitle>
           <DialogDescription>
-            We automatically link matching donor cars across 459 yards so local pullers can see
-            exact yards and rows near them.
+            We automatically link matching cars across 459 yards so local pullers can see exact
+            yards and rows near them.
           </DialogDescription>
         </DialogHeader>
 
@@ -643,7 +643,7 @@ function PostBountyDialog({
 
           <div className="bounty-form-grid bounty-form-grid-2">
             <div className="bounty-field">
-              <label htmlFor="b-vin">Reference donor VIN (optional)</label>
+              <label htmlFor="b-vin">Reference VIN (optional)</label>
               <input
                 id="b-vin"
                 className="bounties-input font-mono uppercase"
@@ -2601,11 +2601,11 @@ export function BountyBoardPage({
           </div>
           <h2 className="text-base font-semibold">No matching bounties yet</h2>
           <p className="text-muted-foreground mx-auto mt-1 max-w-md text-sm">
-            Post the part you need and we link live donor cars across 459 yards.
+            Post the part you need and we link live cars across 459 yards.
           </p>
           <div className="mt-4 flex flex-wrap justify-center gap-2.5">
             <a href="/search" className="bounties-btn">
-              Browse donors
+              Browse vehicles
             </a>
             <button
               type="button"
@@ -2658,9 +2658,7 @@ export function BountyBoardPage({
       <details className="bounties-how">
         <summary>How bounties work</summary>
         <ul>
-          <li>
-            Post the part, donor vehicle, and offer; live matching yard cars attach automatically.
-          </li>
+          <li>Post the part, vehicle, and offer; live matching yard cars attach automatically.</li>
           <li>
             Accept a local puller offer, then review their proof-of-pull photo and tracking number.
           </li>

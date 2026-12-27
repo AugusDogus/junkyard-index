@@ -796,7 +796,7 @@ const CASES: readonly StateCase[] = [
       await dialog.getByText("$0 due today").waitFor({ state: "visible" });
 
       // Submitting before checking terms surfaces inline alert instead of native hidden-input tooltip
-      await dialog.getByRole("button", { name: "Start 7-day free trial" }).click();
+      await dialog.getByRole("button", { name: "Start 7\u2011day free trial" }).click();
       const consentAlert = await dialog.locator('[role="alert"]').textContent();
 
       if (!consentAlert?.includes("Confirm the Terms of Service")) {
@@ -810,7 +810,7 @@ const CASES: readonly StateCase[] = [
       }
 
       await dialog.locator('[data-slot="checkbox"]').click();
-      await dialog.getByRole("button", { name: "Start 7-day free trial" }).click();
+      await dialog.getByRole("button", { name: "Start 7\u2011day free trial" }).click();
       await dialog.locator('[role="alert"]').waitFor({ state: "visible" });
 
       const checkoutBody = checkoutBodies[0] ?? "";
@@ -998,7 +998,7 @@ const CASES: readonly StateCase[] = [
       const dialog = page.locator('[data-slot="dialog-content"]');
       await dialog.waitFor({ state: "visible" });
       await dialog.getByRole("link", { name: "Compare plans" }).waitFor();
-      await dialog.getByRole("button", { name: "Start 7-day free trial" }).waitFor();
+      await dialog.getByRole("button", { name: "Start 7\u2011day free trial" }).waitFor();
     },
   },
   {
@@ -1100,9 +1100,9 @@ const CASES: readonly StateCase[] = [
 
       const upgradeDialog = page.locator('[data-slot="dialog-content"]');
       await upgradeDialog.waitFor({ state: "visible" });
-      await upgradeDialog.getByRole("button", { name: "Start 7-day free trial" }).waitFor();
+      await upgradeDialog.getByRole("button", { name: "Start 7\u2011day free trial" }).waitFor();
       await upgradeDialog.locator('[data-slot="checkbox"]').click();
-      await upgradeDialog.getByRole("button", { name: "Start 7-day free trial" }).click();
+      await upgradeDialog.getByRole("button", { name: "Start 7\u2011day free trial" }).click();
       await page.waitForTimeout(150);
 
       const parsedBody = checkoutBodies[0] ? JSON.parse(checkoutBodies[0]) : null;
@@ -1443,7 +1443,7 @@ const CASES: readonly StateCase[] = [
     signedIn: true,
     billingOverview: "stripe-checkout",
     trialEligible: true,
-    expectText: "Start 7-day free trial",
+    expectText: "Start 7\u2011day free trial",
     interact: async (page) => {
       await page.locator("nav[aria-label='Billing interval'] a[aria-current='page']").waitFor();
     },
@@ -1457,7 +1457,13 @@ const CASES: readonly StateCase[] = [
     billingOverview: "stripe-checkout",
     trialEligible: false,
     expectText: "Continue to Full checkout",
-    forbidText: ["$0 due today", "Start 7-day free trial", "7-day free trial"],
+    forbidText: [
+      "$0 due today",
+      "Start 7\u2011day free trial",
+      "7\u2011day free trial",
+      "Start 7-day free trial",
+      "7-day free trial",
+    ],
   },
   {
     name: "subscribe-lite-mobile-light",
@@ -2380,7 +2386,7 @@ const SEARCH_CONTRAST_MATRIX: readonly StateCase[] = SEARCH_CONTRAST_THEMES.flat
   },
   {
     name: `contrast-search-empty-clear-${theme}`,
-    path: "/search?q=nonexistent",
+    path: "/search?q=nonexistent&minYear=2020",
     viewport: DESKTOP,
     theme,
     signedIn: true,

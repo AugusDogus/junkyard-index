@@ -32,7 +32,7 @@ export function HomeClosingCta() {
             Get to the part before the crusher does.
           </h2>
           <p className="text-muted-foreground max-w-[46ch] text-base leading-relaxed text-pretty sm:text-lg">
-            Yards rotate their rows constantly, and the good donors get picked over fast. Know which
+            Yards rotate their rows constantly, and the good cars get picked over fast. Know which
             yard has yours before you load the toolbox.
           </p>
           <div className="flex flex-col gap-3 sm:flex-row sm:justify-end">
