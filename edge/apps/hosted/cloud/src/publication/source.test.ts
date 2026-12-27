@@ -314,3 +314,247 @@ test("publishSourceCensus rejects an accepted yard with 0 staged vehicles and 0 
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
+
+test("publishSourceCensus allows overlapping same-day per-tenant urgiis publishes without rejecting the second tenant", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      // Mirror the inventory portion of allowSameDayOperatorRepublish (production migration).
+      yield* sql`DROP INDEX IF EXISTS inventory.one_source_publication_per_day`;
+      yield* sql`ALTER TABLE inventory.source_census_published_yard
+        DROP CONSTRAINT IF EXISTS source_census_published_yard_pkey,
+        ADD PRIMARY KEY (source, day, run_id, code)`;
+
+      const day = "2026-12-27";
+      const tEagleStart = Date.parse(`${day}T04:00:00Z`);
+      // Tenant 2 (fitz) started BEFORE tenant 1 (eagle-martinsburg) published.
+      const tFitzStart = Date.parse(`${day}T04:01:00Z`);
+      const tEaglePublished = Date.parse(`${day}T04:05:00Z`);
+      const tFitzPublished = Date.parse(`${day}T04:06:00Z`);
+      const arrivalIso = `${day}T03:00:00.000Z`;
+
+      const makeUrgYard = (code: string): CensusYard => ({
+        ...makeYard(code),
+        source: "urgiis",
+      });
+
+      const makeUrgVehicle = (code: string, prefix: string, index: number): CensusVehicle => ({
+        ...makeVehicle(code, prefix, index, arrivalIso),
+        source: "urgiis",
+      });
+
+      yield* seedSourceCensusBaseline({
+        source: "urgiis",
+        runId: "urg-seed",
+        publishedAt: tEagleStart - 86_400_000,
+        accepted: 570,
+        sha256: "b".repeat(64),
+        yards: [
+          { code: "dings", accepted: 380 },
+          { code: "fitz", accepted: 190 },
+        ],
+      });
+
+      const dingsCars = Array.from({ length: 380 }, (_, i) =>
+        makeUrgVehicle("dings", "1UDNG", i + 1),
+      );
+
+      const fitzCars = Array.from({ length: 190 }, (_, i) =>
+        makeUrgVehicle("fitz", "1UFIT", i + 1),
+      );
+
+      const dingsPart: CensusPart = {
+        ordinal: 0,
+        yards: [makeUrgYard("dings")],
+        vehicles: dingsCars,
+        observed: dingsCars.map((v) => ({ vin: v.vin, locationCode: v.locationCode })),
+        raw: 380,
+        processed: 380,
+        rejected: 0,
+      };
+
+      const dingsDigest = censusPartDigest(dingsPart);
+
+      const dingsId: CensusIdentity = {
+        source: "urgiis",
+        day,
+        runId: "auto-urgiis_dings-1",
+        closureSha256: closureSha("urgiis", day, "auto-urgiis_dings-1", [dingsDigest]),
+      };
+
+      yield* openSourceCensus({
+        ...dingsId,
+        startedAt: tEagleStart,
+        ordinaryClock: { commitStartedAt: tEaglePublished - 1_000, publishedAt: tEaglePublished },
+        priorAccepted: 0,
+        parts: [dingsDigest],
+        yards: [
+          { code: "dings", disposition: "accepted" },
+          { code: "fitz", disposition: "preserved" },
+        ],
+        expected: { raw: 380, processed: 380, rejected: 0, unique: 380 },
+      });
+      yield* stageSourceCensusPart(dingsId, dingsPart);
+      const dingsReceipt = yield* publishSourceCensus(dingsId);
+      expect(dingsReceipt.accepted).toBe(380);
+
+      // Now publish fitz with startedAt < tEaglePublished (overlapping crawl!).
+      const fitzPart: CensusPart = {
+        ordinal: 0,
+        yards: [makeUrgYard("fitz")],
+        vehicles: fitzCars,
+        observed: fitzCars.map((v) => ({ vin: v.vin, locationCode: v.locationCode })),
+        raw: 190,
+        processed: 190,
+        rejected: 0,
+      };
+
+      const fitzDigest = censusPartDigest(fitzPart);
+
+      const fitzId: CensusIdentity = {
+        source: "urgiis",
+        day,
+        runId: "auto-urgiis_fitz-1",
+        closureSha256: closureSha("urgiis", day, "auto-urgiis_fitz-1", [fitzDigest]),
+      };
+
+      yield* openSourceCensus({
+        ...fitzId,
+        startedAt: tFitzStart,
+        ordinaryClock: { commitStartedAt: tFitzPublished - 1_000, publishedAt: tFitzPublished },
+        priorAccepted: 0,
+        parts: [fitzDigest],
+        yards: [
+          { code: "dings", disposition: "preserved" },
+          { code: "fitz", disposition: "accepted" },
+        ],
+        expected: { raw: 190, processed: 190, rejected: 0, unique: 190 },
+      });
+      yield* stageSourceCensusPart(fitzId, fitzPart);
+      const fitzReceipt = yield* publishSourceCensus(fitzId);
+      expect(fitzReceipt.accepted).toBe(190);
+
+      // Both yards are live and preserve independent crawl_publication timestamps.
+      const rows = yield* sql<{ yard: string; accepted: number; committed_at: number }>`
+        SELECT yard, accepted, committed_at::float8 AS committed_at
+        FROM inventory.crawl_publication
+        WHERE source='urgiis'
+        ORDER BY yard`;
+
+      expect(rows).toEqual([
+        { yard: "dings", accepted: 380, committed_at: dingsReceipt.committedAt },
+        { yard: "fitz", accepted: 190, committed_at: fitzReceipt.committedAt },
+      ]);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("whole-source multi-yard urgiis publish matches legacy previousSourceCensus when all yards are accepted", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+
+      const { previousSourceCensus, scopedSourcePreviousPublishedAt } = yield* Effect.promise(
+        () => import("./baseline.ts"),
+      );
+
+      const day = "2026-12-27";
+      const tSeed = Date.parse("2026-12-26T04:30:00Z");
+      const tRunStart = Date.parse(`${day}T04:00:00Z`);
+      const tRunPub = Date.parse(`${day}T04:30:00Z`);
+      const arrivalIso = `${day}T03:00:00.000Z`;
+
+      yield* seedSourceCensusBaseline({
+        source: "urgiis",
+        runId: "urg-seed-mono",
+        publishedAt: tSeed,
+        accepted: 570,
+        sha256: "c".repeat(64),
+        yards: [
+          { code: "dings", accepted: 380 },
+          { code: "fitz", accepted: 190 },
+        ],
+      });
+
+      const wholeSourceYards = [
+        { code: "dings", disposition: "accepted" },
+        { code: "fitz", disposition: "accepted" },
+      ] as const;
+
+      // Before publish: scopedSourcePreviousPublishedAt equals previousSourceCensus.publishedAt.
+      const prevLegacy = yield* previousSourceCensus("urgiis");
+      const prevScoped = yield* scopedSourcePreviousPublishedAt("urgiis", wholeSourceYards);
+      expect(prevScoped).toBe(prevLegacy.publishedAt);
+      expect(prevScoped).toBe(tSeed);
+
+      const makeUrgYard = (code: string): CensusYard => ({ ...makeYard(code), source: "urgiis" });
+
+      const makeUrgVehicle = (code: string, prefix: string, index: number): CensusVehicle => ({
+        ...makeVehicle(code, prefix, index, arrivalIso),
+        source: "urgiis",
+      });
+
+      const dingsCars = Array.from({ length: 380 }, (_, i) =>
+        makeUrgVehicle("dings", "1UMDG", i + 1),
+      );
+
+      const fitzCars = Array.from({ length: 190 }, (_, i) =>
+        makeUrgVehicle("fitz", "1UMFT", i + 1),
+      );
+
+      const part: CensusPart = {
+        ordinal: 0,
+        yards: [makeUrgYard("dings"), makeUrgYard("fitz")],
+        vehicles: [...dingsCars, ...fitzCars],
+        observed: [...dingsCars, ...fitzCars].map((v) => ({
+          vin: v.vin,
+          locationCode: v.locationCode,
+        })),
+        raw: 570,
+        processed: 570,
+        rejected: 0,
+      };
+
+      const digest = censusPartDigest(part);
+
+      const id: CensusIdentity = {
+        source: "urgiis",
+        day,
+        runId: `cf-urgiis-${day}-mono`,
+        closureSha256: closureSha("urgiis", day, `cf-urgiis-${day}-mono`, [digest]),
+      };
+
+      yield* openSourceCensus({
+        ...id,
+        startedAt: tRunStart,
+        ordinaryClock: { commitStartedAt: tRunPub - 1_000, publishedAt: tRunPub },
+        priorAccepted: 0,
+        parts: [digest],
+        yards: wholeSourceYards,
+        expected: { raw: 570, processed: 570, rejected: 0, unique: 570 },
+      });
+      yield* stageSourceCensusPart(id, part);
+      const receipt = yield* publishSourceCensus(id);
+      expect(receipt.accepted).toBe(570);
+
+      // After whole-source publish: scopedSourcePreviousPublishedAt still equals previousSourceCensus.
+      const afterLegacy = yield* previousSourceCensus("urgiis");
+      const afterScoped = yield* scopedSourcePreviousPublishedAt("urgiis", wholeSourceYards);
+      expect(afterScoped).toBe(afterLegacy.publishedAt);
+      expect(afterScoped).toBe(tRunPub);
+
+      const rows = yield* sql<{ yard: string; accepted: number; committed_at: number }>`
+        SELECT yard, accepted, committed_at::float8 AS committed_at
+        FROM inventory.crawl_publication
+        WHERE source='urgiis'
+        ORDER BY yard`;
+
+      expect(rows).toEqual([
+        { yard: "dings", accepted: 380, committed_at: receipt.committedAt },
+        { yard: "fitz", accepted: 190, committed_at: receipt.committedAt },
+      ]);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);

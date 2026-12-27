@@ -127,6 +127,38 @@ export const scopedSourcePrior = Effect.fnUntraced(function* (
   return t.n;
 });
 
+/** Latest accepted publication timestamp for `source`, scoped to accepted yards
+ * for `hasIndependentYards` sources so concurrent URG tenants do not conflict. */
+export const scopedSourcePreviousPublishedAt = Effect.fnUntraced(function* (
+  source: typeof CensusSource.Type,
+  yards: CensusPlan["yards"],
+) {
+  if (!hasIndependentYards(source)) return (yield* previousSourceCensus(source)).publishedAt;
+
+  const codes = yards.filter((y) => y.disposition === "accepted").map((y) => y.code);
+
+  if (codes.length === 0) return 0;
+
+  const sql = yield* SqlClient.SqlClient;
+  const codesJson = JSON.stringify(codes);
+
+  const [row] = yield* sql<{
+    published_at: number | null;
+  }>`SELECT max(p.published_at)::float8 AS published_at FROM (
+      SELECT coalesce((c.plan#>>'{ordinaryClock,publishedAt}')::float8, (c.receipt->>'committedAt')::float8, 0) AS published_at
+      FROM inventory.source_census_published_yard y
+      JOIN inventory.source_census c ON (c.source, c.day, c.run_id) = (y.source, y.day, y.run_id)
+      WHERE y.source=${source} AND y.disposition='accepted' AND c.receipt IS NOT NULL
+        AND y.code IN (SELECT jsonb_array_elements_text(${codesJson}::jsonb))
+      UNION ALL
+      SELECT b.published_at::float8 AS published_at FROM inventory.source_census_baseline b
+      CROSS JOIN jsonb_to_recordset(b.yard_counts) AS j(code text, accepted integer)
+      WHERE b.source=${source} AND j.code IN (SELECT jsonb_array_elements_text(${codesJson}::jsonb))
+    ) p`;
+
+  return row?.published_at ?? 0;
+});
+
 export const readSourceCensusPlan = Effect.fnUntraced(function* (id: CensusIdentity) {
   const sql = yield* SqlClient.SqlClient;
 
