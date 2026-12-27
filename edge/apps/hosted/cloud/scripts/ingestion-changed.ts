@@ -16,7 +16,7 @@ const buildInputs = [
   /^(package\.json|bun\.lock|tsconfig\.json)$/u,
   /^edge\/(package\.json|bun\.lock|tsconfig\.json|patches\/.*)$/u,
   /^edge\/(apps\/hosted\/cloud|packages\/[\w-]+)\/package\.json$/u,
-  /^edge\/apps\/hosted\/cloud\/scripts\/(ci-deploy|ingestion-changed)\.ts$/u,
+  /^edge\/apps\/hosted\/cloud\/scripts\/(ci-deploy|ingestion-changed|ingestion-drain)\.ts$/u,
   /^scripts\/ingestion-container\/Dockerfile(\.dockerignore)?$/u,
   /^\.github\/workflows\/deploy\.yml$/u,
 ];
