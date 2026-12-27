@@ -3580,8 +3580,9 @@ test("a publish that keeps failing slows to the daily attempt limit and then sto
 test("a census conflict found while retrying a failed publish is still rejected", async () => {
   await Effect.runPromise(
     Effect.gen(function* () {
-      // Aero's floor is 43 cars.
-      const aero = yield* setupPublishFailures(5);
+      // 500 cars is below half of Aero's 1100 prior (550), so publishSourceCensus
+      // rejects with SourceCensusConflict while staying within the 60% per-yard drop guard.
+      const aero = yield* setupPublishFailures(500);
       aero.failAt("publish");
 
       expect((yield* aero.run("first")).status).toBe("held");

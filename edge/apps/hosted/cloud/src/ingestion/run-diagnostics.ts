@@ -157,6 +157,9 @@ export interface RunDiagnosticCollector {
       "cursor" | "checkpointState" | "errors" | "warnings" | "yardIssues" | "deferral"
     >,
   ) => void;
+  readonly recordYardIssue: (issue: ChunkYardIssue) => void;
+  readonly recordWarning: (warning: string) => void;
+  readonly preservedYardCodes: () => ReadonlySet<string>;
   readonly recordPlanYards: (yards: CensusPlan["yards"]) => void;
   readonly hasNotableFindings: () => boolean;
   readonly toCheckpoint: () => CheckpointDiagnostics | undefined;
@@ -262,7 +265,12 @@ export function createRunDiagnosticCollector(
 
     recordChunk(chunk) {
       if (chunk.yardIssues) {
-        for (const issue of chunk.yardIssues) addYardIssue(issue);
+        for (const issue of chunk.yardIssues) {
+          addYardIssue(issue);
+
+          if (issue.disposition === "preserved" && issue.code.trim().length > 0)
+            preservedYards.add(issue.code.trim());
+        }
       }
 
       for (const extracted of [
@@ -281,6 +289,27 @@ export function createRunDiagnosticCollector(
       for (const error of chunk.errors) addError(error);
 
       if (chunk.deferral) addDeferral(chunk.deferral);
+    },
+
+    recordYardIssue(issue) {
+      addYardIssue(issue);
+
+      if (issue.disposition === "preserved" && issue.code.trim().length > 0)
+        preservedYards.add(issue.code.trim());
+    },
+
+    recordWarning(warning) {
+      addWarning(warning);
+    },
+
+    preservedYardCodes() {
+      const codes = new Set<string>(preservedYards);
+
+      for (const issue of yardIssuesByCode.values()) {
+        if (issue.disposition === "preserved") codes.add(issue.code);
+      }
+
+      return codes;
     },
 
     recordPlanYards(yards) {

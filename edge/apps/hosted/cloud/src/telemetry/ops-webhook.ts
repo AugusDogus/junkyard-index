@@ -23,6 +23,19 @@ export type OpsWebhookInput =
       };
     }
   | {
+      readonly event: "ingestion.yard_drop_preserved";
+      readonly key: string;
+      readonly data: {
+        readonly source: string;
+        readonly yard: string;
+        readonly day: string;
+        readonly priorAccepted: number;
+        readonly observedCount: number;
+        readonly dropPercent: number;
+        readonly reason: string;
+      };
+    }
+  | {
       readonly event: "ingestion.cron_failed";
       readonly key: string;
       readonly data: {

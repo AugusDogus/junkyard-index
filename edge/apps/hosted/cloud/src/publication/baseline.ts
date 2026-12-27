@@ -81,6 +81,31 @@ export const previousSourceCensus = Effect.fnUntraced(function* (source: typeof 
   return prior;
 });
 
+/** Latest accepted vehicle count per yard for `source`, across all prior committed
+ * publications (falling back to the bootstrap baseline when never republished). */
+export const previousSourceYardCounts = Effect.fnUntraced(function* (
+  source: typeof CensusSource.Type,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* previousSourceCensus(source);
+
+  return yield* Schema.decodeUnknownEffect(rows)(
+    yield* sql`SELECT DISTINCT ON (code) code, accepted FROM (
+      SELECT y.code, y.accepted, y.day,
+        coalesce((c.plan#>>'{ordinaryClock,publishedAt}')::float8, (c.receipt->>'committedAt')::float8, 0) AS published_at
+      FROM inventory.source_census_published_yard y
+      JOIN inventory.source_census c
+        ON (c.source, c.day, c.run_id) = (y.source, y.day, y.run_id)
+      WHERE y.source=${source} AND y.disposition='accepted' AND c.receipt IS NOT NULL
+      UNION ALL
+      SELECT j.code, j.accepted, '-infinity'::date AS day, b.published_at::float8 AS published_at
+      FROM inventory.source_census_baseline b
+      CROSS JOIN jsonb_to_recordset(b.yard_counts) AS j(code text, accepted integer)
+      WHERE b.source=${source}
+    ) r ORDER BY code, day DESC, published_at DESC`,
+  );
+});
+
 export const scopedSourcePrior = Effect.fnUntraced(function* (
   source: typeof CensusSource.Type,
   yards: CensusPlan["yards"],

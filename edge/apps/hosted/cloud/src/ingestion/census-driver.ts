@@ -7,6 +7,7 @@ import {
   openSourceCensus,
   publishSourceCensus,
   previousSourceCensus,
+  previousSourceYardCounts,
   readSourceCensusPlan,
   scopedSourcePrior,
   stageSourceCensusPart,
@@ -44,6 +45,8 @@ import {
   type TerminalCursorRecord,
   type VinYardGroup,
   type WeberbrothersDetailCacheReadResult,
+  type YardDropFlagEntry,
+  type YardDropGuardState,
 } from "./handoff-store.ts";
 import { METERED_KERNEL_SOURCES, packContextData } from "./source-context.ts";
 import { createRunDiagnosticCollector, type RunDiagnostics } from "./run-diagnostics.ts";
@@ -115,6 +118,100 @@ export interface AutorecyclerOrgGeoLedgerStore {
 export interface WeberbrothersDetailCacheStore {
   readonly load: (nowMs: number) => Effect.Effect<WeberbrothersDetailCacheReadResult, unknown>;
   readonly merge: (updates: WeberbrothersDetailCacheMap, nowMs: number) => Effect.Effect<void>;
+}
+
+export interface YardDropGuardStore {
+  readonly load: (source: IngestionSource) => Effect.Effect<YardDropGuardState>;
+  readonly save: (
+    source: IngestionSource,
+    yards: YardDropGuardState,
+    nowMs: number,
+  ) => Effect.Effect<void>;
+}
+
+export interface YardDropPreservedAlert {
+  readonly source: IngestionSource;
+  readonly yard: string;
+  readonly day: typeof IngestionDay.Type;
+  readonly priorAccepted: number;
+  readonly observedCount: number;
+  readonly dropPercent: number;
+  readonly reason: string;
+}
+
+/** Minimum prior accepted vehicle count before the per-yard drop/zero guard applies. */
+export const YARD_DROP_GUARD_MIN_PRIOR = 50;
+
+/** Maximum tolerated fractional drop (0.6 = 60%) before a yard is preserved for
+ * second-day confirmation; returning 0 vehicles always triggers when prior >= 50. */
+export const YARD_DROP_GUARD_MAX_DROP_RATIO = 0.6;
+
+/** Window (in UTC days) during which a second clean, complete read on a later
+ * UTC day confirms a real closure/shrinkage. */
+export const YARD_DROP_GUARD_CONFIRM_WINDOW_DAYS = 7;
+
+function utcDayDiff(laterDay: string, earlierDay: string): number {
+  return Math.round((Date.parse(laterDay) - Date.parse(earlierDay)) / 86_400_000);
+}
+
+function isYardDropTriggered(priorAccepted: number, observedCount: number): boolean {
+  if (priorAccepted < YARD_DROP_GUARD_MIN_PRIOR) return false;
+
+  if (observedCount === 0) return true;
+
+  return (priorAccepted - observedCount) * 10 > priorAccepted * 6;
+}
+
+const PreservedCodeObject = Schema.Struct({ code: Schema.NonEmptyString });
+
+const PreservedFieldEnvelope = Schema.Struct({
+  preserved: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+});
+
+const decodePreservedEnvelope = Schema.decodeUnknownOption(PreservedFieldEnvelope);
+const decodePreservedCodeString = Schema.decodeUnknownOption(Schema.NonEmptyString);
+const decodePreservedCodeObject = Schema.decodeUnknownOption(PreservedCodeObject);
+
+function extractPreservedCodes(
+  envelope: Option.Option<typeof PreservedFieldEnvelope.Type>,
+): readonly string[] {
+  if (Option.isNone(envelope) || envelope.value.preserved === undefined) return [];
+
+  const codes: string[] = [];
+
+  for (const entry of envelope.value.preserved) {
+    const plain = decodePreservedCodeString(entry);
+
+    if (Option.isSome(plain)) {
+      const trimmed = plain.value.trim();
+
+      if (trimmed.length > 0) codes.push(trimmed);
+
+      continue;
+    }
+
+    const obj = decodePreservedCodeObject(entry);
+
+    if (Option.isSome(obj)) {
+      const trimmed = obj.value.code.trim();
+
+      if (trimmed.length > 0) codes.push(trimmed);
+    }
+  }
+
+  return codes;
+}
+
+function pruneExpiredDropFlags(flags: YardDropGuardState, today: string) {
+  const kept = new Map<string, YardDropFlagEntry>();
+
+  for (const [code, entry] of Object.entries(flags)) {
+    const diff = utcDayDiff(today, entry.flaggedDay);
+
+    if (diff >= 0 && diff <= YARD_DROP_GUARD_CONFIRM_WINDOW_DAYS) kept.set(code, entry);
+  }
+
+  return kept;
 }
 
 const REQUIRED_POSTGRES_CONTEXT_SOURCES: ReadonlySet<IngestionSource> = new Set<IngestionSource>([
@@ -395,6 +492,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly onDiagnostics?: (diagnostics: RunDiagnostics) => Effect.Effect<void, unknown>;
   readonly onProviderStatus?: (state: ProviderReportState) => Effect.Effect<void>;
   readonly onTerminalFailure?: (failure: TerminalSourceFailure) => Effect.Effect<void>;
+  /** R2-backed per-yard drop guard state for 2nd-day confirmation across UTC days. */
+  readonly yardDropGuardStore?: YardDropGuardStore;
+  /** Emitted the first time a yard is preserved by the per-yard drop guard. */
+  readonly onYardDropPreserved?: (alert: YardDropPreservedAlert) => Effect.Effect<void>;
   /** Optional retry backoff schedule (ms) and sleep override for R2 part and checkpoint I/O. */
   readonly partIoBackoffMs?: readonly number[];
   readonly sleep?: (delayMs: number) => Effect.Effect<void>;
@@ -1021,13 +1122,13 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       // VIN transfer by a sibling publish cleanly triggers a re-open from preserved R2 parts.
       const deferredStep = yield* runPublish(
         Effect.gen(function* () {
+          const opened = yield* readSourceCensusPlan(pendingPublish);
+
           if (
             pending.version === 2 &&
             pending.yards.length > 0 &&
             publishedRunId !== pendingPublish.runId
           ) {
-            const opened = yield* readSourceCensusPlan(pendingPublish);
-
             if (!opened) return { kind: "reopen" as const };
 
             const currentPrior = yield* scopedSourcePrior(source, opened.yards);
@@ -1038,7 +1139,13 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           const receipt = yield* publishSourceCensus(pendingPublish);
           const completedAt = yield* Clock.currentTimeMillis;
 
-          return { kind: "published" as const, receipt, completedAt };
+          const acceptedYardCodes = new Set(
+            opened !== null
+              ? opened.yards.filter((y) => y.disposition === "accepted").map((y) => y.code)
+              : pending.yards.map((y) => y.code),
+          );
+
+          return { kind: "published" as const, receipt, completedAt, acceptedYardCodes };
         }),
       ).pipe(Effect.result);
 
@@ -1051,7 +1158,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
       if (deferredStep.success.kind === "published") {
         resumed = null;
-        const { receipt, completedAt } = deferredStep.success;
+        const { receipt, completedAt, acceptedYardCodes } = deferredStep.success;
 
         const recorded = yield* recordAttemptPublished({ source, day, runId, completedAt }).pipe(
           Effect.result,
@@ -1061,6 +1168,23 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           return isSqlError(recorded.failure)
             ? yield* holdPublish(recorded.failure, pending)
             : yield* stop("rejected", String(recorded.failure));
+
+        if (params.yardDropGuardStore !== undefined && acceptedYardCodes.size > 0) {
+          const currentFlags = yield* params.yardDropGuardStore.load(source);
+          const nextFlags = pruneExpiredDropFlags(currentFlags, day);
+          let changed = nextFlags.size !== Object.keys(currentFlags).length;
+
+          for (const code of acceptedYardCodes) {
+            if (nextFlags.delete(code)) changed = true;
+          }
+
+          if (changed)
+            yield* params.yardDropGuardStore.save(
+              source,
+              Object.fromEntries(nextFlags),
+              completedAt,
+            );
+        }
 
         if (collector.hasNotableFindings()) {
           yield* persistDiagnostics(
@@ -2021,14 +2145,315 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       }
     }
 
+    const connectorPreservedCodes = new Set<string>();
+    const dropGuardPreservedCodes = new Set<string>();
+    const confirmedDropYards: string[] = [];
+
+    if (resumedPublish === null) {
+      // Defense-in-depth: strip any yard listed as preserved in cursor/checkpointState
+      // or chunk yardIssues so a connector can never accidentally accept a preserved yard.
+      for (const code of collector.preservedYardCodes()) connectorPreservedCodes.add(code);
+
+      for (const code of extractPreservedCodes(decodePreservedEnvelope(cursor)))
+        connectorPreservedCodes.add(code);
+
+      for (const code of extractPreservedCodes(decodePreservedEnvelope(checkpointState)))
+        connectorPreservedCodes.add(code);
+
+      for (const code of connectorPreservedCodes) {
+        if (yardsByCode.delete(code)) {
+          yield* Effect.logWarning(
+            "Stripped connector-preserved yard from accepted yards before publication",
+            { source, day, runId, yard: code },
+          );
+        }
+      }
+
+      // Count unique vehicles per yard across both in-memory and streamed R2 parts.
+      const vehicleCountByYard = new Map<string, number>();
+
+      for (const locationCode of vinYardIndex.values()) {
+        vehicleCountByYard.set(locationCode, (vehicleCountByYard.get(locationCode) ?? 0) + 1);
+      }
+
+      const candidateCodes = [...yardsByCode.keys()].sort((a, b) => a.localeCompare(b));
+
+      if (candidateCodes.length > 0) {
+        const priorYardResult = yield* previousSourceYardCounts(source).pipe(Effect.result);
+
+        if (Result.isFailure(priorYardResult)) {
+          return yield* stop(
+            isSqlError(priorYardResult.failure) ? "held" : "rejected",
+            String(priorYardResult.failure),
+          );
+        }
+
+        const priorYardCounts = new Map(
+          priorYardResult.success.map((row) => [row.code, row.accepted]),
+        );
+
+        const existingFlags = params.yardDropGuardStore
+          ? yield* params.yardDropGuardStore.load(source)
+          : {};
+
+        const nextFlags = pruneExpiredDropFlags(existingFlags, day);
+        let flagsDirty = nextFlags.size !== Object.keys(existingFlags).length;
+        const alertsToEmit: YardDropPreservedAlert[] = [];
+        const guardCheckedAt = yield* Clock.currentTimeMillis;
+
+        for (const code of candidateCodes) {
+          const priorAcceptedCount = priorYardCounts.get(code) ?? 0;
+          const observedCount = vehicleCountByYard.get(code) ?? 0;
+
+          if (!isYardDropTriggered(priorAcceptedCount, observedCount)) continue;
+
+          const existingFlag = existingFlags[code];
+
+          const daysSinceFlag =
+            existingFlag !== undefined ? utcDayDiff(day, existingFlag.flaggedDay) : -1;
+
+          const isConfirmedSecondDay =
+            existingFlag !== undefined &&
+            daysSinceFlag >= 1 &&
+            daysSinceFlag <= YARD_DROP_GUARD_CONFIRM_WINDOW_DAYS;
+
+          if (isConfirmedSecondDay) {
+            confirmedDropYards.push(code);
+            yield* Effect.logWarning(
+              "Accepting per-yard inventory drop confirmed on a second UTC day",
+              {
+                source,
+                day,
+                runId,
+                yard: code,
+                priorAccepted: priorAcceptedCount,
+                observedCount,
+                flaggedDay: existingFlag.flaggedDay,
+              },
+            );
+            continue;
+          }
+
+          dropGuardPreservedCodes.add(code);
+          yardsByCode.delete(code);
+
+          const dropPercent =
+            Math.round(((priorAcceptedCount - observedCount) / priorAcceptedCount) * 1000) / 10;
+
+          const reason = `Yard ${code} dropped from ${priorAcceptedCount} to ${observedCount} vehicles (${dropPercent}% drop, threshold >${Math.round(YARD_DROP_GUARD_MAX_DROP_RATIO * 100)}% with prior >=${YARD_DROP_GUARD_MIN_PRIOR}); preserved prior inventory and will accept if confirmed on a later UTC day.`;
+
+          collector.recordYardIssue({
+            code,
+            disposition: "preserved",
+            reason,
+          });
+          collector.recordWarning(reason);
+
+          yield* Effect.logWarning("Preserving yard after per-yard drop guard triggered", {
+            source,
+            day,
+            runId,
+            yard: code,
+            priorAccepted: priorAcceptedCount,
+            observedCount,
+            dropPercent,
+            sameDayRetry: existingFlag !== undefined && daysSinceFlag === 0,
+          });
+
+          if (
+            existingFlag === undefined ||
+            daysSinceFlag < 0 ||
+            daysSinceFlag > YARD_DROP_GUARD_CONFIRM_WINDOW_DAYS
+          ) {
+            nextFlags.set(code, {
+              flaggedDay: day,
+              priorAccepted: priorAcceptedCount,
+              observedCount,
+              flaggedAt: guardCheckedAt,
+            });
+            flagsDirty = true;
+            alertsToEmit.push({
+              source,
+              yard: code,
+              day,
+              priorAccepted: priorAcceptedCount,
+              observedCount,
+              dropPercent,
+              reason,
+            });
+          } else if (
+            existingFlag.priorAccepted !== priorAcceptedCount ||
+            existingFlag.observedCount !== observedCount
+          ) {
+            nextFlags.set(code, {
+              ...existingFlag,
+              priorAccepted: priorAcceptedCount,
+              observedCount,
+            });
+            flagsDirty = true;
+          }
+        }
+
+        if (flagsDirty && params.yardDropGuardStore !== undefined) {
+          yield* params.yardDropGuardStore.save(
+            source,
+            Object.fromEntries(nextFlags),
+            guardCheckedAt,
+          );
+        }
+
+        if (params.onYardDropPreserved !== undefined) {
+          for (const alert of alertsToEmit) {
+            yield* params.onYardDropPreserved(alert).pipe(
+              Effect.tapCause((cause) =>
+                Effect.logWarning("Failed to deliver yard drop preserved alert", {
+                  source,
+                  day,
+                  runId,
+                  yard: alert.yard,
+                  cause: Cause.pretty(cause).slice(0, 500),
+                }),
+              ),
+              Effect.ignore,
+            );
+          }
+        }
+      }
+
+      const excludedCodes = new Set<string>([
+        ...connectorPreservedCodes,
+        ...dropGuardPreservedCodes,
+      ]);
+
+      if (excludedCodes.size > 0) {
+        let excludedVehicleCount = 0;
+
+        for (const [vin, locationCode] of vinYardIndex) {
+          if (excludedCodes.has(locationCode)) {
+            excludedVehicleCount += 1;
+            vinYardIndex.delete(vin);
+          }
+        }
+
+        if (excludedVehicleCount > 0) {
+          if (partStore) {
+            const oldParts = streamedParts.splice(0, streamedParts.length);
+            const filteredBatch: CensusVehicle[] = [];
+
+            const flushFilteredBatch = Effect.fnUntraced(function* () {
+              if (filteredBatch.length === 0) return;
+
+              const slice = filteredBatch.splice(0, MAX_VEHICLES_PER_PART);
+              const ordinal = streamedParts.length;
+              const part = buildVehicleCensusPart(ordinal, slice);
+              const sha256 = censusPartDigest(part);
+              const key = progressStreamedPartKey({ day, source, runId, ordinal, sha256 });
+              const written = yield* writePartWithRetry(key, slice);
+
+              if (Result.isFailure(written)) return yield* Effect.fail(written.failure);
+
+              streamedParts.push({
+                key,
+                ordinal,
+                vehicleCount: slice.length,
+                sha256,
+              });
+            });
+
+            for (const partRef of oldParts) {
+              obsoletePartKeys.add(partRef.key);
+              const partRead = yield* readPartWithRetry(partRef.key);
+
+              if (partRead.status !== "found") {
+                return yield* holdStorageUnavailable(
+                  "read",
+                  `Failed to read streamed part ${partRef.ordinal} (${partRef.key}) while filtering preserved yards for ${source}: ${partRead.status}`,
+                );
+              }
+
+              for (const vehicle of partRead.vehicles) {
+                if (excludedCodes.has(vehicle.locationCode)) continue;
+
+                filteredBatch.push(vehicle);
+
+                if (filteredBatch.length >= MAX_VEHICLES_PER_PART) {
+                  const flushed = yield* flushFilteredBatch().pipe(Effect.result);
+
+                  if (Result.isFailure(flushed)) {
+                    return yield* holdStorageUnavailable(
+                      "write",
+                      `Failed to write filtered streamed census part to R2: ${String(flushed.failure)}`,
+                    );
+                  }
+                }
+              }
+            }
+
+            while (filteredBatch.length > 0) {
+              const flushed = yield* flushFilteredBatch().pipe(Effect.result);
+
+              if (Result.isFailure(flushed)) {
+                return yield* holdStorageUnavailable(
+                  "write",
+                  `Failed to write final filtered streamed census part to R2: ${String(flushed.failure)}`,
+                );
+              }
+            }
+
+            // A part whose vehicles were unaffected hashes to the exact same key;
+            // never prune keys that remain referenced by the rebuilt streamedParts.
+            for (const part of streamedParts) obsoletePartKeys.delete(part.key);
+          } else {
+            const keptVehicles: CensusVehicle[] = [];
+
+            for (const batch of inMemoryParts) {
+              for (const vehicle of batch) {
+                if (!excludedCodes.has(vehicle.locationCode)) keptVehicles.push(vehicle);
+              }
+            }
+
+            inMemoryParts.length = 0;
+
+            for (let offset = 0; offset < keptVehicles.length; offset += MAX_VEHICLES_PER_PART) {
+              inMemoryParts.push(keptVehicles.slice(offset, offset + MAX_VEHICLES_PER_PART));
+            }
+          }
+
+          const remainingVehicles = partStore
+            ? streamedParts.reduce((sum, part) => sum + part.vehicleCount, 0)
+            : inMemoryParts.reduce((sum, part) => sum + part.length, 0);
+
+          processed = Math.max(remainingVehicles + rejected, processed - excludedVehicleCount);
+          raw = Math.max(processed, raw - excludedVehicleCount);
+        }
+      }
+    }
+
+    const allPreservedCodes = new Set<string>([
+      ...connectorPreservedCodes,
+      ...dropGuardPreservedCodes,
+    ]);
+
     const yards = [...yardsByCode.values()].sort((a, b) => a.code.localeCompare(b.code));
     yardsByCode.clear();
     const acceptedCodes = new Set(yards.map((y) => y.code));
 
     const [firstYard] = yards;
 
-    if (!firstYard)
+    if (!firstYard) {
+      if (dropGuardPreservedCodes.size > 0) {
+        const preservedList = [...dropGuardPreservedCodes]
+          .sort((a, b) => a.localeCompare(b))
+          .join(", ");
+
+        return yield* stop(
+          "rejected",
+          `All yards in ${source} were preserved by the per-yard drop guard (${preservedList}); prior inventory is preserved.`,
+        );
+      }
+
       return yield* stop("rejected", `Source ${source} completed with zero accepted yards.`);
+    }
 
     const observations = [...observedByKey.values()];
     observedByKey.clear();
@@ -2135,6 +2560,19 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       }
 
       const { receipt, completedAt } = settled.success;
+
+      if (params.yardDropGuardStore !== undefined && acceptedCodes.size > 0) {
+        const currentFlags = yield* params.yardDropGuardStore.load(source);
+        const nextFlags = pruneExpiredDropFlags(currentFlags, day);
+        let changed = nextFlags.size !== Object.keys(currentFlags).length;
+
+        for (const code of acceptedCodes) {
+          if (nextFlags.delete(code)) changed = true;
+        }
+
+        if (changed)
+          yield* params.yardDropGuardStore.save(source, Object.fromEntries(nextFlags), completedAt);
+      }
 
       if (collector.hasNotableFindings()) {
         yield* persistDiagnostics(
@@ -2331,11 +2769,13 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     vinYardIndex.clear();
     yardCodeIntern.clear();
 
-    const openCensus = Effect.gen(function* () {
+    const openCensus = Effect.fnUntraced(function* (
+      reopenedConfirmedDropYards?: readonly string[],
+    ) {
       const knownYards = yield* listKnownSourceYards(source);
 
-      const allCodes = [...new Set([...acceptedCodes, ...knownYards])].sort((a, b) =>
-        a.localeCompare(b),
+      const allCodes = [...new Set([...acceptedCodes, ...knownYards, ...allPreservedCodes])].sort(
+        (a, b) => a.localeCompare(b),
       );
 
       const yardDispositions = allCodes.map((code) => ({
@@ -2363,6 +2803,14 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       const expected: CensusPlan["expected"] =
         reportedDuplicates > 0 ? { ...baseExpected, reportedDuplicates } : baseExpected;
 
+      const confirmedList = [
+        ...new Set(
+          (reopenedConfirmedDropYards ?? confirmedDropYards).filter((code) =>
+            acceptedCodes.has(code),
+          ),
+        ),
+      ].sort((a, b) => a.localeCompare(b));
+
       const basePlan: CensusPlan = {
         ...identity,
         startedAt,
@@ -2370,6 +2818,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         parts: [firstDigest, ...restDigests],
         yards: planYards,
         expected,
+        ...(confirmedList.length > 0 ? { confirmedDropYards: confirmedList } : undefined),
       };
 
       const plan =
@@ -2394,6 +2843,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     const publishEffect = Effect.gen(function* () {
       // A retried publish keeps the plan its first pass opened: a census run has one plan.
       let opened = resumedPublish ? yield* readSourceCensusPlan(identity) : null;
+      let reopenedConfirmed: readonly string[] | undefined = undefined;
 
       // Another source can take a car from this one between passes. The opened plan
       // counted it and cannot change, so an unpublished one gives way to a new plan.
@@ -2402,6 +2852,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         publishedRunId !== identity.runId &&
         (yield* scopedSourcePrior(source, opened.yards)) !== opened.priorAccepted
       ) {
+        reopenedConfirmed = opened.confirmedDropYards;
         identity = identityFor(runId);
         opened = null;
 
@@ -2413,7 +2864,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       }
 
       if (opened) collector.recordPlanYards(opened.yards);
-      else yield* openCensus;
+      else yield* openCensus(reopenedConfirmed);
 
       const stagedOrdinals =
         opened !== null ? yield* listStagedPartOrdinals(identity) : new Set<number>();
@@ -2561,6 +3012,19 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       return yield* stop("held", CHECKPOINT_RESUME_ERROR, { preserveCheckpoint: true });
 
     const { receipt, completedAt } = published.success;
+
+    if (params.yardDropGuardStore !== undefined && acceptedCodes.size > 0) {
+      const currentFlags = yield* params.yardDropGuardStore.load(source);
+      const nextFlags = pruneExpiredDropFlags(currentFlags, day);
+      let changed = nextFlags.size !== Object.keys(currentFlags).length;
+
+      for (const code of acceptedCodes) {
+        if (nextFlags.delete(code)) changed = true;
+      }
+
+      if (changed)
+        yield* params.yardDropGuardStore.save(source, Object.fromEntries(nextFlags), completedAt);
+    }
 
     if (collector.hasNotableFindings()) {
       yield* persistDiagnostics(

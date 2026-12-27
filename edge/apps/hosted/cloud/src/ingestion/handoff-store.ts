@@ -1289,3 +1289,116 @@ export function readUrgiisCensusSeeds(bucket: HandoffBucket) {
     return seeds;
   }).pipe(Effect.provide(RuntimeContext.phantom));
 }
+
+const YardDropFlagEntrySchema = Schema.Struct({
+  flaggedDay: IngestionDay,
+  priorAccepted: natural,
+  observedCount: natural,
+  flaggedAt: natural,
+});
+
+export type YardDropFlagEntry = typeof YardDropFlagEntrySchema.Type;
+
+const YardDropGuardStateSchema = Schema.Record(Schema.NonEmptyString, YardDropFlagEntrySchema);
+
+export type YardDropGuardState = typeof YardDropGuardStateSchema.Type;
+
+const YardDropGuardDocumentSchema = Schema.Struct({
+  version: Schema.Literal(1),
+  source: IngestionSource,
+  updatedAt: natural,
+  yards: YardDropGuardStateSchema,
+});
+
+const decodeYardDropGuardDocument = Schema.decodeUnknownOption(YardDropGuardDocumentSchema);
+const EMPTY_YARD_DROP_GUARD_STATE: YardDropGuardState = {};
+
+function yardDropGuardKey(source: IngestionSource): string {
+  return `yard-drop-guard/v1/${source}.json`;
+}
+
+export function readYardDropGuardState(
+  bucket: HandoffBucket,
+  source: IngestionSource,
+): Effect.Effect<YardDropGuardState> {
+  const key = yardDropGuardKey(source);
+
+  return Effect.gen(function* () {
+    const object = yield* bucket.get(key);
+
+    if (!object) return EMPTY_YARD_DROP_GUARD_STATE;
+
+    const text = yield* object.text();
+
+    if (!text) return EMPTY_YARD_DROP_GUARD_STATE;
+
+    let parsed: unknown;
+
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      yield* Effect.logWarning("Ignoring unreadable yard drop guard state in R2", {
+        source,
+        key,
+      });
+
+      return EMPTY_YARD_DROP_GUARD_STATE;
+    }
+
+    const decoded = decodeYardDropGuardDocument(parsed);
+
+    if (Option.isNone(decoded) || decoded.value.source !== source) {
+      yield* Effect.logWarning("Ignoring invalid yard drop guard document in R2", {
+        source,
+        key,
+      });
+
+      return EMPTY_YARD_DROP_GUARD_STATE;
+    }
+
+    return decoded.value.yards;
+  }).pipe(
+    Effect.provide(RuntimeContext.phantom),
+    Effect.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.interrupt
+        : Effect.logWarning("Failed to read yard drop guard state from R2; failing closed", {
+            source,
+            key,
+            cause: Cause.pretty(cause).slice(0, 500),
+          }).pipe(Effect.as(EMPTY_YARD_DROP_GUARD_STATE)),
+    ),
+  );
+}
+
+export function storeYardDropGuardState(
+  bucket: HandoffBucket,
+  source: IngestionSource,
+  yards: YardDropGuardState,
+  nowMs = Date.now(),
+): Effect.Effect<void, unknown> {
+  const key = yardDropGuardKey(source);
+
+  return Effect.gen(function* () {
+    const entries = Object.entries(yards);
+
+    if (entries.length === 0 && bucket.delete) {
+      yield* bucket.delete(key);
+
+      return;
+    }
+
+    yield* bucket.put(
+      key,
+      JSON.stringify({
+        version: 1,
+        source,
+        updatedAt: nowMs,
+        yards: Object.fromEntries(entries.sort(([a], [b]) => a.localeCompare(b))),
+      }),
+      {
+        httpMetadata: { contentType: "application/json" },
+      },
+    );
+  }).pipe(Effect.provide(RuntimeContext.phantom));
+}

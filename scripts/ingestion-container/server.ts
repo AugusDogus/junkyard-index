@@ -408,6 +408,9 @@ function boundDiagnosticString(value: string, maxChars: number): string {
   return `${trimmed.slice(0, maxChars - 12)} [truncated]`;
 }
 
+const PRESERVED_SNAPSHOT_FALLBACK_REASON =
+  "Yard preserved by connector (detailed reason stored in checkpoint snapshot).";
+
 /** Extracts per-yard blocked/preserved reasons before cursor gzip-packing or
  * Vercel Blob checkpointState offloading hides them from the Worker. */
 export function extractChunkYardIssues(
@@ -415,6 +418,7 @@ export function extractChunkYardIssues(
   checkpointState: unknown,
 ): ChunkYardIssuePayload[] {
   const byCode = new Map<string, ChunkYardIssuePayload>();
+  const preservedFallbackCodes: string[] = [];
 
   const collectFromObject = (value: unknown) => {
     if (typeof value !== "object" || value === null) return;
@@ -445,6 +449,11 @@ export function extractChunkYardIssues(
 
     if (Array.isArray(record.preserved)) {
       for (const entry of record.preserved) {
+        if (typeof entry === "string") {
+          const code = entry.trim();
+          if (code.length > 0) preservedFallbackCodes.push(code);
+          continue;
+        }
         if (typeof entry !== "object" || entry === null) continue;
         const item = entry as Record<string, unknown>;
         if (
@@ -469,6 +478,16 @@ export function extractChunkYardIssues(
 
   collectFromObject(cursor);
   collectFromObject(checkpointState);
+
+  for (const code of preservedFallbackCodes) {
+    if (!byCode.has(code)) {
+      byCode.set(code, {
+        code,
+        disposition: "preserved",
+        reason: PRESERVED_SNAPSHOT_FALLBACK_REASON,
+      });
+    }
+  }
 
   return [...byCode.values()];
 }

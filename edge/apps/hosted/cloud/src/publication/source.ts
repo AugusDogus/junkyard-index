@@ -11,6 +11,7 @@ export { censusPartDigest, openSourceCensus, stageSourceCensusPart } from "./sta
 
 export {
   previousSourceCensus,
+  previousSourceYardCounts,
   scopedSourcePrior,
   readSourceCensusPlan,
   seedSourceCensusBaseline,
@@ -105,6 +106,56 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
 
       if (quality) return yield* conflict(quality);
 
+      const confirmedDropYards = new Set(plan.confirmedDropYards ?? []);
+
+      // Hard invariant: never accept a yard with 0 staged vehicles AND 0 staged
+      // observations when it had prior cars (last accepted count > 0 or live
+      // vehicles > 0), unless explicitly confirmed on a second separate UTC day.
+      const emptyAccepted = yield* sql<{
+        code: string;
+        prior_accepted: number;
+        live_vehicles: number;
+      }>`SELECT y.code,
+        coalesce((
+          SELECT p.accepted FROM (
+            SELECT py.accepted, py.day,
+              coalesce((c.plan#>>'{ordinaryClock,publishedAt}')::float8, (c.receipt->>'committedAt')::float8, 0) AS published_at
+            FROM inventory.source_census_published_yard py
+            JOIN inventory.source_census c
+              ON (c.source, c.day, c.run_id) = (py.source, py.day, py.run_id)
+            WHERE py.source=${source} AND py.code=y.code AND py.disposition='accepted' AND c.receipt IS NOT NULL
+            UNION ALL
+            SELECT j.accepted, '-infinity'::date AS day, b.published_at::float8 AS published_at
+            FROM inventory.source_census_baseline b
+            CROSS JOIN jsonb_to_recordset(b.yard_counts) AS j(code text, accepted integer)
+            WHERE b.source=${source} AND j.code=y.code
+          ) p
+          ORDER BY p.day DESC, p.published_at DESC
+          LIMIT 1
+        ), 0)::integer AS prior_accepted,
+        (SELECT count(*)::integer FROM inventory.vehicle v
+          WHERE v.source=${source} AND v.location_code=y.code AND v.missing_since_at IS NULL) AS live_vehicles
+      FROM jsonb_to_recordset(${JSON.stringify(plan.yards)}::jsonb) AS y(code text,disposition text)
+      WHERE y.disposition='accepted'
+        AND NOT EXISTS (
+          SELECT 1 FROM inventory.source_census_vehicle s
+          WHERE (s.source,s.day,s.run_id)=(${source},${day}::date,${runId}) AND s.code=y.code
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM inventory.source_census_observation o
+          WHERE (o.source,o.day,o.run_id)=(${source},${day}::date,${runId}) AND o.code=y.code
+        )`;
+
+      const unconfirmedEmpty = emptyAccepted.find(
+        (row) =>
+          (row.prior_accepted > 0 || row.live_vehicles > 0) && !confirmedDropYards.has(row.code),
+      );
+
+      if (unconfirmedEmpty)
+        return yield* conflict(
+          `Accepted yard ${unconfirmedEmpty.code} has 0 staged vehicles and 0 staged observations despite prior inventory (last accepted: ${unconfirmedEmpty.prior_accepted}, live: ${unconfirmedEmpty.live_vehicles}). Mark it preserved or confirm the drop on a second UTC day before publishing.`,
+        );
+
       if (source === "urgiis") {
         const yards = yield* sql<{ code: string; accepted: number; prior: number }>`SELECT y.code,
         (SELECT count(*)::integer FROM inventory.source_census_vehicle s
@@ -114,7 +165,7 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
         FROM jsonb_to_recordset(${JSON.stringify(plan.yards)}::jsonb) AS y(code text,disposition text)
         WHERE y.disposition='accepted'`;
 
-        const yardQuality = urgiisYardQuality(yards);
+        const yardQuality = urgiisYardQuality(yards.filter((y) => !confirmedDropYards.has(y.code)));
 
         if (yardQuality) return yield* conflict(yardQuality);
       }

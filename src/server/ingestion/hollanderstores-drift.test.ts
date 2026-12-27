@@ -295,6 +295,180 @@ test("census survivor rejections name the yard, first differing url and changed 
   );
 });
 
+test("closing census tie-breaker accepts swapped rows with identical stock, VIN, and shown fields differing only in part-show ID", () => {
+  const strickerIndex = HOLLANDERSTORES_YARDS.findIndex(
+    (yard) => yard.code === "strickerauto",
+  );
+  expect(strickerIndex).toBeGreaterThanOrEqual(0);
+  const stricker = HOLLANDERSTORES_YARDS[strickerIndex];
+  if (!stricker) throw new Error("Missing strickerauto yard");
+
+  const sharedFields = {
+    displayYear: "'18",
+    make: "TOYOTA",
+    model: "PRIUS",
+    vin: "JTDKARFP4J3093605",
+    stock: "B08105",
+    imageUrl: "https://d1vnbry5hm94g5.cloudfront.net/example-prius.jpg",
+  };
+  const rowA = {
+    ...sharedFields,
+    url: `https://strickerauto.hollanderstores.com/VehicleDealerShowParts/${stricker.tenant}/72421697`,
+  };
+  const rowB = {
+    ...sharedFields,
+    url: `https://strickerauto.hollanderstores.com/VehicleDealerShowParts/${stricker.tenant}/72595109`,
+  };
+  const other = {
+    displayYear: "'19",
+    make: "HONDA",
+    model: "CIVIC",
+    vin: "2HGFC2F69KH500001",
+    stock: "B08106",
+    url: `https://strickerauto.hollanderstores.com/VehicleDealerShowParts/${stricker.tenant}/72595110`,
+    imageUrl: null,
+  };
+
+  const opening: HollanderstoresPage = {
+    yard: stricker.code,
+    total: 3,
+    rows: [rowA, rowB, other],
+  };
+  const swappedClosing: HollanderstoresPage = {
+    yard: stricker.code,
+    total: 3,
+    rows: [rowB, rowA, other],
+  };
+
+  expect(hollanderstoresCensusError(opening, swappedClosing)).toBeNull();
+
+  // A genuine shown-field change on one of the tied rows must still trigger drift.
+  const fieldChangedClosing: HollanderstoresPage = {
+    yard: stricker.code,
+    total: 3,
+    rows: [{ ...rowB, model: "COROLLA" }, rowA, other],
+  };
+  expect(hollanderstoresCensusError(opening, fieldChangedClosing)).toContain(
+    "changed fields",
+  );
+
+  // Swapping rows that differ in shown fields must still trigger drift.
+  const differentVehicleSwap: HollanderstoresPage = {
+    yard: stricker.code,
+    total: 3,
+    rows: [rowA, other, rowB],
+  };
+  expect(hollanderstoresCensusError(opening, differentVehicleSwap)).toContain(
+    "order changed",
+  );
+
+  // Missing/extra surviving rows beyond turnover bound must still trigger drift.
+  const excessiveTurnoverClosing: HollanderstoresPage = {
+    yard: stricker.code,
+    total: 5,
+    rows: [
+      rowA,
+      rowB,
+      other,
+      {
+        ...other,
+        vin: "2HGFC2F69KH500002",
+        stock: "B08107",
+        url: `https://strickerauto.hollanderstores.com/VehicleDealerShowParts/${stricker.tenant}/72595111`,
+      },
+      {
+        ...other,
+        vin: "2HGFC2F69KH500003",
+        stock: "B08108",
+        url: `https://strickerauto.hollanderstores.com/VehicleDealerShowParts/${stricker.tenant}/72595112`,
+      },
+    ],
+  };
+  expect(
+    hollanderstoresCensusError(
+      {
+        yard: stricker.code,
+        total: 5,
+        rows: [
+          rowA,
+          rowB,
+          other,
+          {
+            ...other,
+            vin: "2HGFC2F69KH500004",
+            stock: "B08109",
+            url: `https://strickerauto.hollanderstores.com/VehicleDealerShowParts/${stricker.tenant}/72595113`,
+          },
+          {
+            ...other,
+            vin: "2HGFC2F69KH500005",
+            stock: "B08110",
+            url: `https://strickerauto.hollanderstores.com/VehicleDealerShowParts/${stricker.tenant}/72595114`,
+          },
+        ],
+      },
+      excessiveTurnoverClosing,
+    ),
+  ).toContain("closing census drift exceeds");
+});
+
+test("onYards omits yards preserved by closing drift so downstream publication never accepts them empty", async () => {
+  const drifted = HOLLANDERSTORES_YARDS[0];
+  if (!drifted) throw new Error("Missing first Hollander yard");
+
+  // Use the real saved fixtures for opening and drift the first yard on closing.
+  const opening = pages();
+  for (const code of ["piperautoparts", "aabcoautoparts"]) {
+    const index = HOLLANDERSTORES_YARDS.findIndex((yard) => yard.code === code);
+    opening[index] = parseHollanderstoresPage(
+      fixture(code + "-initial"),
+      index,
+    );
+  }
+  const first = opening[0];
+  if (!first) throw new Error("Missing saved first-yard census");
+  let closing = fixture(drifted.code + "-closing");
+  for (const [index, row] of first.rows.slice(0, 4).entries())
+    closing = closing.replace(
+      new URL(row.url).pathname,
+      `/VehicleDealerShowParts/${drifted.tenant}/${90000000 + index}`,
+    );
+
+  let cursor = closingCursor(opening);
+  const emittedYards: HollanderstoresYard[][] = [];
+  while (cursor.phase !== "complete") {
+    const result = await Effect.runPromise(
+      streamHollanderstoresInventory({
+        startCursor: cursor,
+        maxPages: 8,
+        decodeBatch: () => Effect.die("Opening VINs are already decoded"),
+        readPage: (yard) =>
+          Effect.sync(() =>
+            yard.code === drifted.code
+              ? closing
+              : fixture(
+                  yard.code +
+                    (yard.code === "bandmauto" ? "-initial" : "-closing"),
+                ),
+          ),
+        onYards: (yards) =>
+          Effect.sync(() => {
+            emittedYards.push(yards);
+          }),
+        onBatch: () => Effect.void,
+      }),
+    );
+    expect(result.status).not.toBe("failed");
+    cursor = result.cursor;
+  }
+
+  expect(emittedYards).toHaveLength(1);
+  const codes = emittedYards[0]?.map((yard) => yard.code) ?? [];
+  expect(codes).not.toContain(drifted.code);
+  expect(codes).toHaveLength(HOLLANDERSTORES_YARDS.length - 1);
+  expect(cursor.preserved?.map((yard) => yard.code)).toEqual([drifted.code]);
+}, 300000);
+
 test("Sprinter decodes publish a WMI make while native makes retain priority", () => {
   const opening = pages();
   const vins = ["WD2YD642X35490605", "WD2PD644845638085"];

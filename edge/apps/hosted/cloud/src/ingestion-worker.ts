@@ -32,6 +32,8 @@ import {
   type ProgressCheckpointStore,
   type TerminalSourceFailure,
   type WeberbrothersDetailCacheStore,
+  type YardDropGuardStore,
+  type YardDropPreservedAlert,
 } from "./ingestion/census-driver.ts";
 import { emitOpsWebhook } from "./telemetry/ops-webhook.ts";
 import {
@@ -72,11 +74,13 @@ import {
   readTerminalCursor,
   readUrgiisCensusSeeds,
   readWeberbrothersDetailCache,
+  readYardDropGuardState,
   storeHandoffSnapshot,
   storeProgressCheckpoint,
   storeRunDiagnostics,
   storeStreamedVehiclePart,
   storeTerminalCursor,
+  storeYardDropGuardState,
   type HandoffBucket,
   type TerminalCursorRecord,
   type HandoffSnapshot,
@@ -665,6 +669,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
   kernelUsageStore: KernelUsageLedgerStore,
   autorecyclerOrgGeoStore: AutorecyclerOrgGeoLedgerStore,
   weberbrothersDetailCacheStore: WeberbrothersDetailCacheStore,
+  yardDropGuardStore: YardDropGuardStore,
   loadUrgiisCensusSeeds: () => Effect.Effect<Readonly<Record<string, string>>>,
   reportProviderStatus: (
     source: IngestionSource,
@@ -814,6 +819,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
                   kernelUsageStore,
                   autorecyclerOrgGeoStore,
                   weberbrothersDetailCacheStore,
+                  yardDropGuardStore,
                   loadUrgiisCensusSeeds,
                   loadSourceContext: () =>
                     loadSourceCrawlContextData(source).pipe(Effect.provide(database)),
@@ -823,6 +829,20 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
                   onPublished: saveHandoff,
                   onDiagnostics: saveDiagnostics,
                   onProviderStatus: (state) => reportProviderStatus(source, state),
+                  onYardDropPreserved: (alert: YardDropPreservedAlert) =>
+                    emitOpsWebhook({
+                      event: "ingestion.yard_drop_preserved",
+                      key: `${alert.source}:${alert.yard}:${alert.day}`,
+                      data: {
+                        source: alert.source,
+                        yard: alert.yard,
+                        day: alert.day,
+                        priorAccepted: alert.priorAccepted,
+                        observedCount: alert.observedCount,
+                        dropPercent: alert.dropPercent,
+                        reason: alert.reason,
+                      },
+                    }),
                   onTerminalFailure: (failure: TerminalSourceFailure) =>
                     emitOpsWebhook({
                       event: "ingestion.source_exhausted",
@@ -1110,6 +1130,20 @@ export default DailyIngestion.make(
         ),
     };
 
+    const yardDropGuardStore: YardDropGuardStore = {
+      load: (source) => readYardDropGuardState(handoffBucket, source),
+      save: (source, yards, nowMs) =>
+        storeYardDropGuardState(handoffBucket, source, yards, nowMs).pipe(
+          Effect.tapCause((cause) =>
+            Effect.logWarning("Failed to persist yard drop guard state in R2", {
+              source,
+              cause: Cause.pretty(cause).slice(0, 500),
+            }),
+          ),
+          Effect.ignore,
+        ),
+    };
+
     const loadUrgiisCensusSeeds = () =>
       readUrgiisCensusSeeds(handoffBucket).pipe(
         Effect.tapCause((cause) =>
@@ -1207,6 +1241,7 @@ export default DailyIngestion.make(
         kernelUsageStore,
         autorecyclerOrgGeoStore,
         weberbrothersDetailCacheStore,
+        yardDropGuardStore,
         loadUrgiisCensusSeeds,
         reportProviderStatus,
         publishSemaphore,
