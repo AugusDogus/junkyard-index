@@ -2801,7 +2801,7 @@ const liveUrgCounts = Effect.gen(function* () {
 const seedUrg = seedSourceCensusBaseline({
   source: "urgiis",
   runId: "previous-urgiis",
-  publishedAt: Date.now() - 3 * 86_400_000,
+  publishedAt: Date.now() - 10 * 86_400_000,
   accepted: 2_000,
   sha256: "b".repeat(64),
   yards: [
@@ -2809,6 +2809,14 @@ const seedUrg = seedSourceCensusBaseline({
     { code: "chucks", accepted: 900 },
   ],
 });
+
+const backdateUrgCommittedAt = (committedAtMs: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE inventory.source_census
+      SET receipt = jsonb_set(receipt, '{committedAt}', to_jsonb(${committedAtMs}::bigint))
+      WHERE source = 'urgiis' AND receipt IS NOT NULL`;
+  });
 
 test("a URG yard publishes while a blocked yard keeps its cars", async () => {
   await Effect.runPromise(
@@ -2818,8 +2826,8 @@ test("a URG yard publishes while a blocked yard keeps its cars", async () => {
       const yesterday = yield* publishUrg(Date.now() - 86_400_000, { higgins: 1_100, chucks: 900 });
       expect(yesterday.status).toBe("published");
 
-      const today = yield* publishUrg(Date.now(), { higgins: 600 });
-      expect(today).toMatchObject({ status: "published", accepted: 600 });
+      const today = yield* publishUrg(Date.now(), { higgins: 900 });
+      expect(today).toMatchObject({ status: "published", accepted: 900 });
       expect((yield* liveUrgCounts)["chucks"]).toBe(900);
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
@@ -2830,9 +2838,11 @@ test("a URG yard that lost over half its cars is refused even when the others ar
     Effect.gen(function* () {
       yield* setupSchema;
       yield* seedUrg;
-      yield* publishUrg(Date.now() - 86_400_000, { higgins: 1_100, chucks: 900 });
+      const nineDaysAgo = Date.now() - 9 * 86_400_000;
+      yield* publishUrg(nineDaysAgo, { higgins: 1_100, chucks: 900 });
+      yield* backdateUrgCommittedAt(nineDaysAgo);
 
-      // 540 cars meet the yard's floor of 492, but not half of 1,100.
+      // 540 cars meet the yard's floor of 492 and the 9-day 60% drop guard cap, but not half of 1,100.
       const today = yield* publishUrg(Date.now(), { higgins: 540, chucks: 900 });
       expect(today).toMatchObject({ status: "rejected" });
       expect("error" in today ? today.error : "").toContain("URG yard higgins");
@@ -2846,8 +2856,9 @@ test("persists per-yard blocked reasons and rejection errors before clearing pro
     Effect.gen(function* () {
       yield* setupSchema;
       yield* seedUrg;
-      const yesterday = Date.now() - 86_400_000;
-      yield* publishUrg(yesterday, { higgins: 1_100, chucks: 900 });
+      const nineDaysAgo = Date.now() - 9 * 86_400_000;
+      yield* publishUrg(nineDaysAgo, { higgins: 1_100, chucks: 900 });
+      yield* backdateUrgCommittedAt(nineDaysAgo);
 
       const now = Date.now();
       const day = utcDay(now);
@@ -3009,7 +3020,7 @@ test("persists blocked/preserved yard reasons on partial-yard accepted publish a
       const day = utcDay(now);
       const readAt = new Date(now - 3_600_000).toISOString();
 
-      const vehicles = Array.from({ length: 600 }, (_, i) =>
+      const vehicles = Array.from({ length: 900 }, (_, i) =>
         makeVehicle("urgiis", "higgins", i, readAt),
       );
 
@@ -3050,7 +3061,7 @@ test("persists blocked/preserved yard reasons on partial-yard accepted publish a
                   source: "urgiis",
                   phase: "complete",
                   completed: [
-                    { code: "higgins", accepted: 600 },
+                    { code: "higgins", accepted: 900 },
                     { code: "chucks", blocked: "Chucks closing badge drift 12 exceeded limit 5" },
                   ],
                 },
@@ -3076,7 +3087,7 @@ test("persists blocked/preserved yard reasons on partial-yard accepted publish a
             }),
         });
 
-        expect(outcome).toMatchObject({ status: "published", accepted: 600, yards: 1 });
+        expect(outcome).toMatchObject({ status: "published", accepted: 900, yards: 1 });
         expect((yield* liveUrgCounts)["chucks"]).toBe(900);
         expect(events).toEqual(["diagnostics", "clear"]);
         expect(recordedDiagnostics).toHaveLength(1);

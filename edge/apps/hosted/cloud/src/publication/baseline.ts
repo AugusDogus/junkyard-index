@@ -7,6 +7,14 @@ import { conflict, hasIndependentYards } from "./source-policy.ts";
 const count = Schema.Natural.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER));
 const rows = Schema.Array(Schema.Struct({ code: Schema.NonEmptyString, accepted: count }));
 
+const yardHistoryRows = Schema.Array(
+  Schema.Struct({
+    code: Schema.NonEmptyString,
+    accepted: count,
+    publishedAt: Schema.NullOr(count),
+  }),
+);
+
 const base = Schema.Struct({
   source: CensusIdentity.fields.source,
   runId: Schema.NonEmptyString,
@@ -82,28 +90,28 @@ export const previousSourceCensus = Effect.fnUntraced(function* (source: typeof 
   return prior;
 });
 
-/** Latest accepted vehicle count per yard for `source`, across all prior committed
- * publications (falling back to the bootstrap baseline when never republished). */
+/** Latest accepted vehicle count and publish timestamp per yard for `source`, across
+ * prior committed publications (falling back to bootstrap counts with null `publishedAt`). */
 export const previousSourceYardCounts = Effect.fnUntraced(function* (
   source: typeof CensusSource.Type,
 ) {
   const sql = yield* SqlClient.SqlClient;
   yield* previousSourceCensus(source);
 
-  return yield* Schema.decodeUnknownEffect(rows)(
-    yield* sql`SELECT DISTINCT ON (code) code, accepted FROM (
+  return yield* Schema.decodeUnknownEffect(yardHistoryRows)(
+    yield* sql`SELECT DISTINCT ON (code) code, accepted, published_at AS "publishedAt" FROM (
       SELECT y.code, y.accepted, y.day,
-        coalesce((c.plan#>>'{ordinaryClock,publishedAt}')::float8, (c.receipt->>'committedAt')::float8, 0) AS published_at
+        coalesce((c.plan#>>'{ordinaryClock,publishedAt}')::float8, (c.receipt->>'committedAt')::float8) AS published_at
       FROM inventory.source_census_published_yard y
       JOIN inventory.source_census c
         ON (c.source, c.day, c.run_id) = (y.source, y.day, y.run_id)
       WHERE y.source=${source} AND y.disposition='accepted' AND c.receipt IS NOT NULL
       UNION ALL
-      SELECT j.code, j.accepted, '-infinity'::date AS day, b.published_at::float8 AS published_at
+      SELECT j.code, j.accepted, '-infinity'::date AS day, NULL::float8 AS published_at
       FROM inventory.source_census_baseline b
       CROSS JOIN jsonb_to_recordset(b.yard_counts) AS j(code text, accepted integer)
       WHERE b.source=${source}
-    ) r ORDER BY code, day DESC, published_at DESC`,
+    ) r ORDER BY code, day DESC, published_at DESC NULLS LAST`,
   );
 });
 

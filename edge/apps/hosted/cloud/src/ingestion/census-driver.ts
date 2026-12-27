@@ -5,6 +5,14 @@ import { isSqlError, LockTimeoutError, type SqlError } from "effect/sql/SqlError
 import { eligibleKeptVinsByYard, liveSourceYardCounts } from "../publication/baseline.ts";
 import { KEPT_VEHICLE_LIMIT_PERCENT } from "../publication/source-policy.ts";
 import {
+  isYardDropTriggered,
+  YARD_DROP_GUARD_CONFIRM_WINDOW_DAYS,
+  YARD_DROP_GUARD_LARGE_CONFIRM_DAYS,
+  YARD_DROP_GUARD_MIN_PRIOR,
+  YARD_DROP_GUARD_SMALL_CONFIRM_DAYS,
+  yardDropGuardThreshold,
+} from "../publication/yard-drop-guard.ts";
+import {
   censusPartDigest,
   openSourceCensus,
   publishSourceCensus,
@@ -158,38 +166,10 @@ export interface YardDropPreservedAlert {
   readonly reason: string;
 }
 
-/** Minimum prior accepted vehicle count before the >60% non-zero drop rule applies.
- * Returning 0 vehicles triggers for ANY yard with priorAccepted > 0 regardless of size. */
-export const YARD_DROP_GUARD_MIN_PRIOR = 50;
-
-/** Maximum tolerated fractional drop (0.6 = 60%) before a yard with prior >= 50
- * is preserved for multi-day confirmation. */
-export const YARD_DROP_GUARD_MAX_DROP_RATIO = 0.6;
-
-/** Separate clean UTC days required to confirm a drop/zero when prior >= 50
- * (held on Day 1 and Day 2, confirmed and accepted on Day 3). */
-export const YARD_DROP_GUARD_LARGE_CONFIRM_DAYS = 3;
-
-/** Separate clean UTC days required to confirm a drop to 0 when 0 < prior < 50
- * (held on Day 1, confirmed and accepted on Day 2). */
-export const YARD_DROP_GUARD_SMALL_CONFIRM_DAYS = 2;
-
-/** Window (in UTC days) within which distinct clean UTC day reads accumulate
- * toward confirming a real closure or shrinkage. */
-export const YARD_DROP_GUARD_CONFIRM_WINDOW_DAYS = 7;
+export * from "../publication/yard-drop-guard.ts";
 
 function utcDayDiff(laterDay: string, earlierDay: string): number {
   return Math.round((Date.parse(laterDay) - Date.parse(earlierDay)) / 86_400_000);
-}
-
-export function isYardDropTriggered(priorAccepted: number, observedCount: number): boolean {
-  if (priorAccepted <= 0) return false;
-
-  if (observedCount === 0) return true;
-
-  if (priorAccepted < YARD_DROP_GUARD_MIN_PRIOR) return false;
-
-  return (priorAccepted - observedCount) * 10 > priorAccepted * 6;
 }
 
 const PreservedCodeObject = Schema.Struct({ code: Schema.NonEmptyString });
@@ -2908,7 +2888,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         }
 
         const [priorYardRows, liveYardCounts, eligibleKept] = guardInputs.success;
-        const priorYardCounts = new Map(priorYardRows.map((row) => [row.code, row.accepted]));
+        const priorYardByCode = new Map(priorYardRows.map((row) => [row.code, row]));
 
         const existingFlags = params.yardDropGuardStore
           ? yield* params.yardDropGuardStore.load(source)
@@ -2942,12 +2922,19 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             continue;
           }
 
+          const priorYard = priorYardByCode.get(code);
+
           const priorAcceptedCount = Math.max(
-            priorYardCounts.get(code) ?? 0,
+            priorYard?.accepted ?? 0,
             liveYardCounts.get(code) ?? 0,
           );
 
-          if (!isYardDropTriggered(priorAcceptedCount, effectiveCount)) continue;
+          const threshold = yardDropGuardThreshold(guardCheckedAt, priorYard?.publishedAt);
+
+          if (
+            !isYardDropTriggered(priorAcceptedCount, effectiveCount, threshold.daysSinceLastPublish)
+          )
+            continue;
 
           const confirmationDaysRequired =
             priorAcceptedCount >= YARD_DROP_GUARD_MIN_PRIOR
@@ -3001,10 +2988,15 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           const dropPercent =
             Math.round(((priorAcceptedCount - effectiveCount) / priorAcceptedCount) * 1000) / 10;
 
+          const thresholdDetail =
+            threshold.daysSinceLastPublish === null
+              ? `threshold >${threshold.maxDropPercent}% with prior >=${YARD_DROP_GUARD_MIN_PRIOR}`
+              : `threshold >${threshold.maxDropPercent}% after ${threshold.daysSinceLastPublish} ${threshold.daysSinceLastPublish === 1 ? "day" : "days"} since last publish with prior >=${YARD_DROP_GUARD_MIN_PRIOR}`;
+
           const reason =
             effectiveCount === 0
               ? `Yard ${code} dropped from ${priorAcceptedCount} to 0 vehicles (100% drop; held day ${heldDays} of ${holdDaysBeforeConfirm} before confirmation). Existing inventory stays preserved; will confirm and accept if 0 vehicles repeat on ${remainingDaysToConfirm} more separate clean UTC ${remainingLabel}, or clears automatically on recovery.`
-              : `Yard ${code} dropped from ${priorAcceptedCount} to ${effectiveCount} vehicles (${dropPercent}% drop, threshold >${Math.round(YARD_DROP_GUARD_MAX_DROP_RATIO * 100)}% with prior >=${YARD_DROP_GUARD_MIN_PRIOR}; held day ${heldDays} of ${holdDaysBeforeConfirm} before confirmation). Existing inventory stays preserved; will confirm and accept if the drop repeats on ${remainingDaysToConfirm} more separate clean UTC ${remainingLabel}, or clears automatically on recovery.`;
+              : `Yard ${code} dropped from ${priorAcceptedCount} to ${effectiveCount} vehicles (${dropPercent}% drop, ${thresholdDetail}; held day ${heldDays} of ${holdDaysBeforeConfirm} before confirmation). Existing inventory stays preserved; will confirm and accept if the drop repeats on ${remainingDaysToConfirm} more separate clean UTC ${remainingLabel}, or clears automatically on recovery.`;
 
           collector.recordYardIssue({
             code,
@@ -3021,6 +3013,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             priorAccepted: priorAcceptedCount,
             observedCount,
             dropPercent,
+            daysSinceLastPublish: threshold.daysSinceLastPublish,
+            maxDropPercent: threshold.maxDropPercent,
             heldDays,
             confirmationDaysRequired,
             remainingDaysToConfirm,
