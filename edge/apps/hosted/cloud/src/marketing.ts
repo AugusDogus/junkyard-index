@@ -6,12 +6,12 @@ import {
   renderEdgeAccountSlotHtml,
   type InitialAccountSlot,
 } from "@junkyard-index/marketing/header-account";
-import { Experiments, type ExperimentAssignments } from "@junkyard-index/marketing/experiments";
 import {
   PartsAffiliate,
   type PartsAffiliateConfig,
 } from "@junkyard-index/marketing/parts-affiliate";
 import { planAction, type PricingViewer } from "@junkyard-index/marketing/pricing-plans";
+import { decodeEdgeGeoEnvelope, extractEdgeGeo } from "./telemetry/edge-geo.ts";
 import { donorPhotos } from "./photos/bucket.ts";
 import { photoPrefix } from "./photos/donor-photo.ts";
 import { storeDonorPhotoPath, storeDonorPhotoReferencePath } from "./photos/donor-photo-write.ts";
@@ -28,6 +28,8 @@ import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { ingressBindings } from "../alchemy.ingress.ts";
 import {
   buyerCacheControl,
+  clearLegacyExperimentCookie,
+  hasLegacyExperimentCookie,
   readStage,
   isBuyerRead,
   isRestorableGuestPage,
@@ -176,6 +178,43 @@ const fetchBinding = (target: typeof FetchBinding.Type, url: URL, method: string
     Effect.map(HttpServerResponse.fromWeb),
   );
 
+const HTML_NAMED_ENTITIES = new Map<string, string>([
+  ["amp", "&"],
+  ["lt", "<"],
+  ["gt", ">"],
+  ["quot", '"'],
+  ["apos", "'"],
+]);
+
+function decodeHtmlAttribute(raw: string): string {
+  if (!raw.includes("&")) return raw;
+
+  return raw.replace(
+    /&(?:#x([0-9a-fA-F]+)|#([0-9]+)|(amp|lt|gt|quot|apos));/gu,
+    (match, hex: string | undefined, dec: string | undefined, named: string | undefined) => {
+      if (named !== undefined) return HTML_NAMED_ENTITIES.get(named) ?? match;
+
+      const codePoint =
+        hex !== undefined
+          ? Number.parseInt(hex, 16)
+          : dec !== undefined
+            ? Number.parseInt(dec, 10)
+            : Number.NaN;
+
+      if (
+        !Number.isInteger(codePoint) ||
+        codePoint <= 0 ||
+        codePoint > 0x10ffff ||
+        (codePoint >= 0xd800 && codePoint <= 0xdfff)
+      ) {
+        return match;
+      }
+
+      return String.fromCodePoint(codePoint);
+    },
+  );
+}
+
 const serve = Effect.fnUntraced(function* (
   dashboard: DashboardRenderer,
   account: ViewerService,
@@ -185,7 +224,6 @@ const serve = Effect.fnUntraced(function* (
   request: HttpServerRequest.HttpServerRequest,
   url: URL,
   stage: ReturnType<typeof readStage>,
-  experimentAssignments: ExperimentAssignments,
   affiliateConfig: PartsAffiliateConfig,
 ) {
   const path = url.pathname;
@@ -946,17 +984,39 @@ const serve = Effect.fnUntraced(function* (
   if (viewerRequest || (protectedPage && !overview)) {
     const cookie = sessionCookie(request.headers.cookie);
 
-    if (
-      viewerRequest &&
-      interactiveWrites &&
-      cookie &&
-      url.searchParams.get("kind") === "pricing"
-    ) {
-      const billing = yield* account.billingOverview(cookie);
+    if (viewerRequest && url.searchParams.get("kind") === "pricing") {
+      const region = extractEdgeGeo(decodeEdgeGeoEnvelope(request.source)).region;
 
-      return yield* HttpServerResponse.json(
-        billing ? { kind: "account", billing } : { kind: "guest" },
-      );
+      if (interactiveWrites && cookie) {
+        const billing = yield* account.billingOverview(cookie);
+
+        if (billing) {
+          const pricingTrialEligible =
+            billing === "stripe-checkout"
+              ? yield* account.fullTrialEligible(cookie).pipe(Effect.orElseSucceed(() => null))
+              : null;
+
+          let jsonResponse = yield* HttpServerResponse.json({ kind: "account", billing });
+
+          if (pricingTrialEligible !== null) {
+            jsonResponse = HttpServerResponse.setHeader(
+              jsonResponse,
+              "x-jyi-trial-eligible",
+              pricingTrialEligible ? "true" : "false",
+            );
+          }
+
+          return region
+            ? HttpServerResponse.setHeader(jsonResponse, "x-jyi-region", region)
+            : jsonResponse;
+        }
+      }
+
+      const guestResponse = yield* HttpServerResponse.json({ kind: "guest" });
+
+      return region
+        ? HttpServerResponse.setHeader(guestResponse, "x-jyi-region", region)
+        : guestResponse;
     }
 
     if (viewerRequest) {
@@ -1364,7 +1424,6 @@ const serve = Effect.fnUntraced(function* (
         : { state: "pending" };
 
     headers.set("x-jyi-account-hint", encodeHeaderSlot(initialSlot));
-    headers.set("x-jyi-experiments", Experiments.encodeHeader(experimentAssignments));
     headers.set("x-jyi-affiliate", PartsAffiliate.encodeHeader(affiliateConfig));
 
     const response = yield* dashboard.renderBuffered(
@@ -1708,23 +1767,6 @@ export default Marketing.make(
           url.origin,
         );
 
-        const crawler = isCrawlerUserAgent(request.headers["user-agent"]);
-
-        const edgeGeo = Experiments.extractEdgeGeo(
-          Experiments.decodeEdgeGeoEnvelope(request.source),
-        );
-
-        const resolvedExperiments = Experiments.resolveRequest({
-          cookie: request.headers.cookie,
-          dnt: request.headers.dnt,
-          secGpc: request.headers["sec-gpc"],
-          crawler,
-          secure: url.protocol === "https:",
-          allowOverride: stage !== "production",
-          searchParams: url.searchParams,
-          geo: edgeGeo,
-        });
-
         const affiliateConfig = PartsAffiliate.resolveConfig({
           envCampaignId: Schema.is(Schema.String)(workerEnv.JUNKYARD_EBAY_CAMPAIGN_ID)
             ? workerEnv.JUNKYARD_EBAY_CAMPAIGN_ID
@@ -1742,7 +1784,6 @@ export default Marketing.make(
           request,
           url,
           stage,
-          resolvedExperiments.assignments,
           affiliateConfig,
         ).pipe(
           Effect.tapCause(reportFailure("marketing.fetch")),
@@ -1801,8 +1842,8 @@ export default Marketing.make(
           extraCookies.push(clearAccountHintSetCookie(url.protocol === "https:"));
         }
 
-        if (isHtmlResponse && resolvedExperiments.setCookie) {
-          extraCookies.push(resolvedExperiments.setCookie);
+        if (hasLegacyExperimentCookie(request.headers.cookie)) {
+          extraCookies.push(clearLegacyExperimentCookie(url.protocol === "https:"));
         }
 
         const isDashboardPath =
@@ -1838,100 +1879,37 @@ export default Marketing.make(
             ? yield* account.billingOverview(cookie).pipe(Effect.orElseSucceed(() => null))
             : null;
 
+          const edgeTrialEligible =
+            cookie && edgeBilling === "stripe-checkout"
+              ? yield* account.fullTrialEligible(cookie).pipe(Effect.orElseSucceed(() => null))
+              : null;
+
+          const edgeRegion = isPricingHtml
+            ? extractEdgeGeo(decodeEdgeGeoEnvelope(request.source)).region
+            : undefined;
+
           const edgePricingViewer: PricingViewer | null = isPricingHtml
             ? edgeBilling !== null
-              ? { kind: "account", billing: edgeBilling }
-              : { kind: "guest" }
+              ? {
+                  kind: "account",
+                  billing: edgeBilling,
+                  ...(edgeTrialEligible !== null
+                    ? { trialEligible: edgeTrialEligible }
+                    : undefined),
+                  ...(edgeRegion ? { region: edgeRegion } : undefined),
+                }
+              : { kind: "guest", ...(edgeRegion ? { region: edgeRegion } : undefined) }
             : null;
-
-          const rewriteContextualAlert =
-            resolvedExperiments.assignments.inline_alert_cta_v1 === "contextual_trial";
-
-          const rewriteYardPullerCta =
-            resolvedExperiments.assignments.yard_puller_cta_v1 === "contact_row";
-
-          const rewritePricingGeoProof =
-            requestPath === "/pricing" &&
-            resolvedExperiments.assignments.trial_proof_geo_v1 === "geo_proof_trial";
-
-          const rewritePricingFilterContext =
-            requestPath === "/pricing" && url.searchParams.get("from") === "filters";
-
-          let pricingGeoProofHtml: string | null = null;
-
-          if (rewritePricingGeoProof) {
-            const proofCatalog = yield* Effect.gen(function* () {
-              const siteAssets = yield* decodeBinding(workerEnv.ASSETS);
-
-              const proofAsset = yield* fetchSiteAsset(
-                siteAssets,
-                url,
-                "/build-data/geo-proof.json",
-                "GET",
-              );
-
-              if (proofAsset.status !== 200) {
-                yield* Effect.tryPromise({
-                  try: () => proofAsset.body?.cancel() ?? Promise.resolve(),
-                  catch: () => new AssetUnavailable(),
-                }).pipe(Effect.ignore);
-
-                return null;
-              }
-
-              const text = yield* Effect.tryPromise({
-                try: () => proofAsset.text(),
-                catch: () => new AssetUnavailable(),
-              });
-
-              return Option.getOrNull(Experiments.decodeGeoProofJson(text));
-            }).pipe(Effect.orElseSucceed(() => null));
-
-            pricingGeoProofHtml = Experiments.renderPricingGeoProofHtml(proofCatalog, edgeGeo);
-          }
 
           const ebayCampaignId = affiliateConfig.ebayCampaignId;
 
-          const injectExperimentsScript =
-            !crawler || rewriteContextualAlert || rewritePricingGeoProof || rewriteYardPullerCta;
-
-          if (
-            slotHtml ||
-            edgePricingViewer ||
-            injectExperimentsScript ||
-            rewriteContextualAlert ||
-            rewriteYardPullerCta ||
-            pricingGeoProofHtml ||
-            rewritePricingFilterContext ||
-            ebayCampaignId
-          ) {
+          if (slotHtml || edgePricingViewer || ebayCampaignId) {
             const rewriter = new HTMLRewriter();
 
             if (slotHtml) {
               rewriter.on("a[data-sign-in]", {
                 element(element) {
                   element.replace(slotHtml, { html: true });
-                },
-              });
-            }
-
-            if (pricingGeoProofHtml) {
-              const renderedProof = pricingGeoProofHtml;
-
-              rewriter.on('div[data-exp-slot="trial_proof_geo_v1"]', {
-                element(element) {
-                  element.replace(renderedProof, { html: true });
-                },
-              });
-            }
-
-            if (rewritePricingFilterContext) {
-              rewriter.on("div[data-pricing-context]", {
-                element(element) {
-                  element.replace(
-                    '<p class="text-ink mt-4 text-sm font-medium text-pretty">Power filters (Make, State, Salvage yard, Color, Sources) unlock with Full (7-day free trial for first-time subscribers).</p>',
-                    { html: true },
-                  );
                 },
               });
             }
@@ -1952,88 +1930,12 @@ export default Marketing.make(
                   const html = PartsAffiliate.renderModelAffiliateHtml({
                     campaignId: ebayCampaignId,
                     surface,
-                    subject: Experiments.decodeHtmlAttribute(
+                    subject: decodeHtmlAttribute(
                       element.getAttribute("data-affiliate-subject") ?? "",
                     ),
                   });
 
                   if (html) element.replace(html, { html: true });
-                },
-              });
-            }
-
-            if (rewriteContextualAlert) {
-              rewriter.on('aside[data-exp-cta="inline_alert_cta_v1"]', {
-                element(element) {
-                  const surface = element.getAttribute("data-exp-surface");
-
-                  if (surface !== "model_page" && surface !== "yard_page") return;
-
-                  const subject = Experiments.decodeHtmlAttribute(
-                    element.getAttribute("data-exp-subject") ?? "",
-                  );
-
-                  const affiliateFooterHtml =
-                    surface === "model_page" && ebayCampaignId
-                      ? PartsAffiliate.renderModelAffiliateHtml({
-                          campaignId: ebayCampaignId,
-                          surface: "model_page",
-                          subject,
-                        })
-                      : null;
-
-                  const rawPlace = element.getAttribute("data-exp-place");
-                  const rawCity = element.getAttribute("data-exp-city");
-
-                  const html = Experiments.renderContextualAlertAsideHtml({
-                    surface,
-                    subject,
-                    place:
-                      rawPlace !== null ? Experiments.decodeHtmlAttribute(rawPlace) : undefined,
-                    city: rawCity !== null ? Experiments.decodeHtmlAttribute(rawCity) : undefined,
-                    searchHref: Experiments.decodeHtmlAttribute(
-                      element.getAttribute("data-exp-search-href") ?? "/search",
-                    ),
-                    hasSession,
-                    affiliateFooterHtml,
-                  });
-
-                  element.setAttribute("data-exp-variant", "contextual_trial");
-                  element.setInnerContent(html, { html: true });
-                },
-              });
-
-              rewriter.on('span[data-exp-yard-header="inline_alert_cta_v1"]', {
-                element(element) {
-                  const html = Experiments.renderYardHeaderAlertHtml({
-                    subject: Experiments.decodeHtmlAttribute(
-                      element.getAttribute("data-exp-subject") ?? "",
-                    ),
-                    hasSession,
-                  });
-
-                  element.replace(html, { html: true });
-                },
-              });
-            }
-
-            if (rewriteYardPullerCta) {
-              rewriter.on('span[data-exp-yard-puller="yard_puller_cta_v1"]', {
-                element(element) {
-                  const html = Experiments.renderYardPullerContactRowHtml({
-                    yardName: Experiments.decodeHtmlAttribute(
-                      element.getAttribute("data-exp-yard-name") ?? "",
-                    ),
-                    city: Experiments.decodeHtmlAttribute(
-                      element.getAttribute("data-exp-yard-city") ?? "",
-                    ),
-                    state: Experiments.decodeHtmlAttribute(
-                      element.getAttribute("data-exp-yard-state") ?? "",
-                    ),
-                    hasChain: element.getAttribute("data-exp-has-chain") === "true",
-                  });
-
-                  element.replace(html, { html: true });
                 },
               });
             }
@@ -2065,30 +1967,14 @@ export default Marketing.make(
                   }
                 },
               });
-            }
 
-            if (edgePricingViewer || injectExperimentsScript) {
               rewriter.on("head", {
                 element(element) {
-                  if (injectExperimentsScript) {
-                    const safeExp = JSON.stringify(resolvedExperiments.assignments).replaceAll(
-                      "<",
-                      "\\u003c",
-                    );
-
-                    element.append(
-                      `<script id="jyi-experiments" type="application/json">${safeExp}</script>`,
-                      { html: true },
-                    );
-                  }
-
-                  if (edgePricingViewer) {
-                    const safeJson = JSON.stringify(edgePricingViewer).replaceAll("<", "\\u003c");
-                    element.append(
-                      `<script id="jyi-pricing-viewer" type="application/json">${safeJson}</script>`,
-                      { html: true },
-                    );
-                  }
+                  const safeJson = JSON.stringify(edgePricingViewer).replaceAll("<", "\\u003c");
+                  element.append(
+                    `<script id="jyi-pricing-viewer" type="application/json">${safeJson}</script>`,
+                    { html: true },
+                  );
                 },
               });
             }

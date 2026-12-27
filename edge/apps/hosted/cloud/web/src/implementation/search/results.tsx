@@ -1,12 +1,12 @@
-import { Bell, CloudOff, ExternalLink, SearchX } from "lucide-react";
+import { Bell, CloudOff, ExternalLink } from "lucide-react";
 import { useEffect, useRef, type MouseEvent } from "react";
-import { Experiments } from "@junkyard-index/marketing/experiments";
+import { FullTrial } from "@junkyard-index/marketing/pricing-plans";
 import { PartsAffiliate } from "@junkyard-index/marketing/parts-affiliate";
 import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { Cause, Option } from "effect";
 import { AsyncResult } from "effect/reactivity";
-import { useExperiments, usePartsAffiliate } from "../experiments.tsx";
+import { usePartsAffiliate } from "../experiments.tsx";
 import { guestPageAtom, type BuyerPage } from "./guest-page.ts";
 import { NearbyBountyPill } from "./nearby-bounty-pill.tsx";
 import { PaidCards } from "./paid-cards.tsx";
@@ -51,12 +51,12 @@ function vehicleSubjectPhrase(terms: string, makeHint: string | null): string {
   if (cleaned) {
     if (VIN_PATTERN.test(cleaned)) return "a matching VIN";
 
-    if (cleaned.length <= 40) return Experiments.indefiniteArticle(cleaned) + " " + cleaned;
+    if (cleaned.length <= 40) return FullTrial.indefiniteArticle(cleaned) + " " + cleaned;
   }
 
   const make = makeHint?.trim();
 
-  if (make && make.length <= 40) return Experiments.indefiniteArticle(make) + " " + make;
+  if (make && make.length <= 40) return FullTrial.indefiniteArticle(make) + " " + make;
 
   return "a matching vehicle";
 }
@@ -95,20 +95,20 @@ export function InlineAlertBanner({
         " right now. Notify me when another arrives" +
         locationSuffix;
 
-  const trialHref = Experiments.trialSignupHref(signedIn);
+  const trialHref = FullTrial.signupHref(signedIn);
 
   return (
     <aside className="guest-inline-alert" aria-label="Vehicle arrival alerts">
       <div className="guest-inline-alert-copy">
         <p className="guest-inline-alert-eyebrow">
           <Bell aria-hidden="true" />
-          {isFull ? "Daily arrival alerts" : "7-day free trial on Full"}
+          {isFull ? "Daily arrival alerts" : "Daily arrival alerts on Full"}
         </p>
         <h3>{heading}</h3>
         <p>
           {isFull
             ? "Save this search to get email or Discord alerts the day a new match hits a yard."
-            : "Get email or Discord alerts the day a new match hits a yard. 7-day free trial for first-time subscribers."}
+            : `Get email or Discord alerts the day a new match hits a yard. ${FullTrial.alertNote}`}
         </p>
       </div>
       <div className="guest-inline-alert-actions">
@@ -237,10 +237,10 @@ export function GuestResults({
   zipCode = null,
   activeFilterCount = 0,
   makeHint = null,
+  suppressThinAlert = false,
   includeAll,
   includeFullService,
   clear,
-  signup,
   save,
   onSave,
   onUpgrade,
@@ -252,10 +252,10 @@ export function GuestResults({
   zipCode?: string | null;
   activeFilterCount?: number;
   makeHint?: string | null;
+  suppressThinAlert?: boolean;
   includeAll(): void;
   includeFullService(): void;
   clear(): void;
-  signup: string;
   save: string;
   /** Saves in place for a guest. Without it the link opens the save window. */
   onSave?: SaveClick | undefined;
@@ -264,10 +264,7 @@ export function GuestResults({
   const atom = guestPageAtom(queryString);
   const result = useAtomValue(atom);
   const retry = useAtomRefresh(atom);
-  const experiments = useExperiments();
   const affiliate = usePartsAffiliate();
-  const variant = experiments.inline_alert_cta_v1;
-  const trialProofVariant = experiments.trial_proof_geo_v1;
   const lastLegacyTracked = useRef("");
   const lastFunnelTracked = useRef("");
   const lastCtaShown = useRef("");
@@ -308,8 +305,6 @@ export function GuestResults({
             properties: {
               query_length: terms.length,
               result_count: 0,
-              experiment_id: "inline_alert_cta_v1",
-              variant,
             },
           }
         : {
@@ -317,12 +312,10 @@ export function GuestResults({
             properties: {
               query_length: terms.length,
               result_count: reportedCount,
-              experiment_id: "inline_alert_cta_v1",
-              variant,
             },
           },
     );
-  }, [terms, reportedCount, variant]);
+  }, [terms, reportedCount]);
 
   useEffect(() => {
     if (reportedCount === undefined || !reportedViewer) return;
@@ -341,8 +334,6 @@ export function GuestResults({
         has_filters: hasFilters,
         has_location: hasLocation,
         viewer: reportedViewer,
-        experiment_id: "inline_alert_cta_v1",
-        variant,
       },
     });
 
@@ -355,8 +346,6 @@ export function GuestResults({
           has_location: hasLocation,
           extra_full_service_count: reportedExtraFull,
           viewer: reportedViewer,
-          experiment_id: "inline_alert_cta_v1",
-          variant,
         },
       });
     }
@@ -368,13 +357,12 @@ export function GuestResults({
     reportedExtraFull,
     hasFilters,
     hasLocation,
-    variant,
   ]);
 
   const showZeroAlertCta = reportedCount === 0;
 
   const showThinAlertCta =
-    variant === "contextual_trial" &&
+    !suppressThinAlert &&
     reportedCount !== undefined &&
     reportedCount > 0 &&
     reportedCount <= THIN_RESULT_MAX &&
@@ -387,7 +375,7 @@ export function GuestResults({
 
     if (!surface) return;
 
-    const ctaKey = `${queryString}:${surface}:${variant}`;
+    const ctaKey = `${queryString}:${surface}`;
 
     if (lastCtaShown.current === ctaKey) return;
 
@@ -398,11 +386,9 @@ export function GuestResults({
         surface,
         result_count: reportedCount,
         has_location: hasLocation,
-        experiment_id: "inline_alert_cta_v1",
-        variant,
       },
     });
-  }, [queryString, reportedCount, showZeroAlertCta, showThinAlertCta, hasLocation, variant]);
+  }, [queryString, reportedCount, showZeroAlertCta, showThinAlertCta, hasLocation]);
 
   if (AsyncResult.isFailure(result)) {
     const problem = Option.getOrUndefined(Cause.findErrorOption(result.cause));
@@ -452,8 +438,6 @@ export function GuestResults({
       properties: {
         surface,
         cta_action: action,
-        experiment_id: "inline_alert_cta_v1",
-        variant,
       },
     });
 
@@ -465,8 +449,6 @@ export function GuestResults({
           tier: "full",
           interval: "annual",
           cta_location: "inline_alert",
-          experiment_id: "inline_alert_cta_v1",
-          variant,
         },
       });
     }
@@ -503,136 +485,77 @@ export function GuestResults({
 
   if (!page.nbHits) {
     const locationSuffix = zipCode ? " near " + zipCode : " nearby";
-    const trialHref = Experiments.trialSignupHref(signedIn);
-
-    if (variant === "contextual_trial") {
-      return (
-        <>
-          <section className="guest-results-empty guest-results-empty-alert">
-            <span className="guest-empty-icon" aria-hidden="true">
-              <Bell />
-            </span>
-            <p className="guest-inline-alert-eyebrow">
-              {isFull ? "No matches right now" : "No matches right now · 7-day free trial on Full"}
-            </p>
-            <h2>{"Notify me when " + vehiclePhrase + " arrives" + locationSuffix}</h2>
-            <p>
-              {isFull
-                ? "Save this search to get email or Discord alerts the day a new match hits a yard."
-                : "Get email or Discord alerts the day a new match hits a yard. Cancel anytime during your 7-day free trial."}
-            </p>
-            <div className="guest-empty-actions">
-              {isFull ? (
-                <a
-                  className="guest-btn-primary"
-                  href={save}
-                  onClick={() => trackAlertClick("search_zero", "save_search")}
-                >
-                  Save search for alerts
-                </a>
-              ) : (
-                <>
-                  <a
-                    href={save}
-                    onClick={(event) => {
-                      trackAlertClick("search_zero", "save_search");
-                      onSave?.(event);
-                    }}
-                  >
-                    Save this search
-                  </a>
-                  {onUpgrade ? (
-                    <button
-                      type="button"
-                      className="guest-btn-primary"
-                      onClick={() => {
-                        trackAlertClick("search_zero", "start_trial");
-                        onUpgrade({ kind: "alert_cta", surface: "search_zero" });
-                      }}
-                    >
-                      Get arrival alerts
-                    </button>
-                  ) : (
-                    <a
-                      className="guest-btn-primary"
-                      href={trialHref}
-                      onClick={() => trackAlertClick("search_zero", "start_trial")}
-                    >
-                      Get arrival alerts
-                    </a>
-                  )}
-                </>
-              )}
-            </div>
-            <p className="guest-empty-links">
-              <button type="button" className="guest-empty-inline-btn" onClick={clear}>
-                Clear filters
-              </button>
-              {!allYards && (
-                <button type="button" className="guest-empty-inline-btn" onClick={includeAll}>
-                  Include all yards
-                </button>
-              )}
-              <span>
-                Missing a yard? <a href="/request-yard">Request it</a>
-              </span>
-            </p>
-          </section>
-          <PartsAffiliateNote
-            campaignId={affiliate.ebayCampaignId}
-            surface="search_zero"
-            vehicleQuery={terms || makeHint}
-          />
-        </>
-      );
-    }
+    const trialHref = FullTrial.signupHref(signedIn);
 
     return (
       <>
-        <section className="guest-results-empty">
+        <section className="guest-results-empty guest-results-empty-alert">
           <span className="guest-empty-icon" aria-hidden="true">
-            <SearchX />
+            <Bell />
           </span>
-          <h2>No vehicles found</h2>
-          <p>No vehicles match this search. Try nearby years or remove a search term.</p>
+          <p className="guest-inline-alert-eyebrow">
+            {isFull ? "No matches right now" : "No matches right now · Daily arrival alerts"}
+          </p>
+          <h2>{"Notify me when " + vehiclePhrase + " arrives" + locationSuffix}</h2>
+          <p>
+            {isFull
+              ? "Save this search to get email or Discord alerts the day a new match hits a yard."
+              : `Get email or Discord alerts the day a new match hits a yard. ${FullTrial.alertNote}`}
+          </p>
           <div className="guest-empty-actions">
-            <button type="button" onClick={clear}>
-              Clear filters
-            </button>
-            {!allYards && (
-              <button type="button" onClick={includeAll}>
-                Include all yards
-              </button>
+            {isFull ? (
+              <a
+                className="guest-btn-primary"
+                href={save}
+                onClick={() => trackAlertClick("search_zero", "save_search")}
+              >
+                Save search for alerts
+              </a>
+            ) : (
+              <>
+                <a
+                  href={save}
+                  onClick={(event) => {
+                    trackAlertClick("search_zero", "save_search");
+                    onSave?.(event);
+                  }}
+                >
+                  Save this search
+                </a>
+                {onUpgrade ? (
+                  <button
+                    type="button"
+                    className="guest-btn-primary"
+                    onClick={() => {
+                      trackAlertClick("search_zero", "start_trial");
+                      onUpgrade({ kind: "alert_cta", surface: "search_zero" });
+                    }}
+                  >
+                    Get arrival alerts
+                  </button>
+                ) : (
+                  <a
+                    className="guest-btn-primary"
+                    href={trialHref}
+                    onClick={() => trackAlertClick("search_zero", "start_trial")}
+                  >
+                    Get arrival alerts
+                  </a>
+                )}
+              </>
             )}
           </div>
           <p className="guest-empty-links">
-            <a
-              href={save}
-              onClick={(event) => {
-                trackAlertClick("search_zero", "save_search");
-                onSave?.(event);
-              }}
-            >
-              Save this search
-            </a>
-            {onUpgrade && !isFull ? (
-              <button
-                type="button"
-                className="guest-empty-inline-btn"
-                onClick={() => {
-                  trackAlertClick("search_zero", "see_plans");
-                  onUpgrade({ kind: "alert_cta", surface: "search_zero" });
-                }}
-              >
-                Get alerts
+            <button type="button" className="guest-empty-inline-btn" onClick={clear}>
+              Clear filters
+            </button>
+            {!allYards && (
+              <button type="button" className="guest-empty-inline-btn" onClick={includeAll}>
+                Include all yards
               </button>
-            ) : (
-              <a href="/pricing" onClick={() => trackAlertClick("search_zero", "see_plans")}>
-                Get alerts
-              </a>
             )}
             <span>
-              Missing a salvage yard? <a href="/request-yard">Request it</a>
+              Missing a yard? <a href="/request-yard">Request it</a>
             </span>
           </p>
         </section>
@@ -693,7 +616,7 @@ export function GuestResults({
               <VehicleCard key={card.objectID} card={card} priority={index < 3} origin={origin} />
             ))}
           </div>
-          {variant === "contextual_trial" && page.nbHits > 0 && page.nbHits <= THIN_RESULT_MAX && (
+          {!suppressThinAlert && page.nbHits > 0 && page.nbHits <= THIN_RESULT_MAX && (
             <InlineAlertBanner
               surface="search_thin"
               vehiclePhrase={vehiclePhrase}
@@ -714,7 +637,7 @@ export function GuestResults({
         </>
       )}
       {paid &&
-        variant === "contextual_trial" &&
+        !suppressThinAlert &&
         !isFull &&
         page.nbHits > 0 &&
         page.nbHits <= THIN_RESULT_MAX && (
@@ -746,82 +669,40 @@ export function GuestResults({
             {remaining.toLocaleString("en-US")} more {remaining === 1 ? "vehicle" : "vehicles"} not
             shown
           </p>
-          {trialProofVariant === "geo_proof_trial" ? (
-            <>
-              <h3>See every result and get daily arrival alerts.</h3>
-              <p>
-                Unlock all {count} matches, all power filters, unlimited saved searches, and email
-                and Discord arrival alerts with Full (7-day free trial for first-time subscribers).
-              </p>
-              <div className="guest-upgrade-actions">
-                <a
-                  href="/pricing"
-                  data-pricing-source="search_upgrade"
-                  data-pricing-location="upgrade_card"
-                  data-pricing-tier="full"
-                >
-                  Compare plans
-                </a>
-                {onUpgrade ? (
-                  <button
-                    type="button"
-                    className="guest-btn-primary"
-                    onClick={() => onUpgrade({ kind: "result_cap", remaining })}
-                  >
-                    Unlock all results
-                  </button>
-                ) : (
-                  <a
-                    className="guest-btn-primary"
-                    href={Experiments.trialSignupHref(signedIn)}
-                    data-pricing-source="search_upgrade"
-                    data-pricing-location="upgrade_card"
-                    data-pricing-tier="full"
-                  >
-                    Unlock all results
-                  </a>
-                )}
-              </div>
-            </>
-          ) : (
-            <>
-              <h3>Upgrade to see every result.</h3>
-              <p>
-                Free search shows the first {visible} results and includes 1 saved search. Full adds
-                every result, power filters, unlimited saved searches, and daily arrival alerts
-                (7-day free trial for first-time subscribers).
-              </p>
-              <div className="guest-upgrade-actions">
-                <a
-                  href="/pricing"
-                  data-pricing-source="search_upgrade"
-                  data-pricing-location="upgrade_card"
-                  data-pricing-tier="full"
-                >
-                  Compare plans
-                </a>
-                {onUpgrade ? (
-                  <button
-                    type="button"
-                    className="guest-btn-primary"
-                    onClick={() => onUpgrade({ kind: "result_cap", remaining })}
-                  >
-                    Unlock all results
-                  </button>
-                ) : (
-                  <a
-                    className="guest-btn-primary"
-                    href={signup}
-                    data-pricing-source="search_upgrade"
-                    data-pricing-location="upgrade_card"
-                    data-pricing-tier="full"
-                  >
-                    Unlock all results
-                  </a>
-                )}
-              </div>
-            </>
-          )}
+          <h3>See every result and get daily arrival alerts.</h3>
+          <p>
+            Unlock all {count} matches, all power filters, unlimited saved searches, and email and
+            Discord arrival alerts with Full ({FullTrial.FIRST_TIME_QUALIFIER}).
+          </p>
+          <div className="guest-upgrade-actions">
+            <a
+              href="/pricing"
+              data-pricing-source="search_upgrade"
+              data-pricing-location="upgrade_card"
+              data-pricing-tier="full"
+            >
+              Compare plans
+            </a>
+            {onUpgrade ? (
+              <button
+                type="button"
+                className="guest-btn-primary"
+                onClick={() => onUpgrade({ kind: "result_cap", remaining })}
+              >
+                Unlock all results
+              </button>
+            ) : (
+              <a
+                className="guest-btn-primary"
+                href={FullTrial.signupHref(signedIn)}
+                data-pricing-source="search_upgrade"
+                data-pricing-location="upgrade_card"
+                data-pricing-tier="full"
+              >
+                Unlock all results
+              </a>
+            )}
+          </div>
         </aside>
       )}
     </section>

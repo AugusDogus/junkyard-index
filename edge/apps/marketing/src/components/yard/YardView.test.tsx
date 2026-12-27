@@ -389,9 +389,9 @@ describe("YardView base-nova layout", () => {
     expect(directionsIndex).toBeGreaterThan(appleIndex);
 
     const searchIndex = html.indexOf("Search every yard");
-    const plansIndex = html.indexOf("See alert plans");
+    const alertsIndex = html.indexOf("Get arrival alerts");
     expect(searchIndex).toBeGreaterThan(-1);
-    expect(plansIndex).toBeGreaterThan(searchIndex);
+    expect(alertsIndex).toBeGreaterThan(searchIndex);
     expect(html).toContain("sm:justify-end");
   });
 
@@ -405,85 +405,40 @@ describe("YardView base-nova layout", () => {
   });
 });
 
-describe("YardView yard_puller_cta_v1 eligibility", () => {
-  const sampleBounty: LocalYardBounty = {
-    id: "bounty-1",
-    partName: "Alternator",
-    yearMin: 2010,
-    yearMax: 2015,
-    make: "Subaru",
-    model: "Outback",
-    bountyCents: 9000,
-    pullerPayoutCents: 7650,
-    shippingCents: 0,
-    matchKind: "nearby",
-    matchingVehiclesCount: 0,
-    distanceMiles: 12,
-  };
-
-  test("emits puller CTA marker only for active Self-service page 1 yards with verified 0 bounties", () => {
+describe("YardView contextual alert placement", () => {
+  test("renders contextual alert card directly without experiment markers or puller contact row", () => {
     const doc = makeYardDocument();
-    const html = renderYardView(doc, [], { bountiesVerified: true });
+    const html = renderYardView(doc, []);
 
-    expect(html).toContain('data-exp-yard-puller="yard_puller_cta_v1"');
-    expect(html).toContain('data-exp-yard-city="San Antonio"');
-    expect(html).toContain('data-exp-yard-state="TX"');
-    expect(html).toContain('data-exp-has-chain="false"');
-
-    const chainDoc = {
-      ...doc,
-      context: {
-        ...doc.context,
-        chain: { name: "PICK-n-PULL", href: "/chains/pick-n-pull", yards: 24 },
-      },
-    };
-
-    const chainHtml = renderYardView(chainDoc, [], { bountiesVerified: true });
-
-    expect(chainHtml).toContain('data-exp-yard-puller="yard_puller_cta_v1"');
-    expect(chainHtml).toContain('data-exp-has-chain="true"');
+    expect(html).toContain('data-alert-cta="yard_page"');
+    expect(html).toContain("Notify me when a matching car arrives at PICK-n-PULL San Antonio");
+    expect(html).toContain("7-day free trial for first-time subscribers.");
+    expect(html).not.toContain("$0 today");
+    expect(html).not.toContain("data-exp-");
+    expect(html).not.toContain("data-puller-");
   });
 
-  test("suppresses puller CTA marker for Full-service, dormant, page > 1, active bounties, and unverified bounty reads", () => {
-    const doc = makeYardDocument();
+  test("shows header alert link only when there are more than 5 vehicles so one alert message shows per screen", () => {
+    const shortDoc = makeYardDocument();
+    const shortHtml = renderYardView(shortDoc, []);
+    expect(shortHtml).not.toContain('data-alert-cta="yard_header"');
+    expect(shortHtml).toContain('data-alert-cta="yard_page"');
 
-    const fullServiceDoc = {
-      ...doc,
-      yard: { ...doc.yard, service: "Full-service" },
+    const longDoc = {
+      ...shortDoc,
+      page: { ...shortDoc.page, total: 12 },
     };
 
-    expect(renderYardView(fullServiceDoc, [], { bountiesVerified: true })).not.toContain(
-      "data-exp-yard-puller",
-    );
+    const longHtml = renderYardView(longDoc, []);
+    expect(longHtml).toContain('data-alert-cta="yard_header"');
+    expect(longHtml).toContain('data-alert-cta="yard_page"');
 
     const dormantDoc = {
-      ...doc,
-      yard: { ...doc.yard, dormant: { kind: "emptied" as const, since: "2026-12-19" } },
+      ...longDoc,
+      yard: { ...longDoc.yard, dormant: { kind: "emptied" as const, since: "2026-12-19" } },
     };
 
-    expect(renderYardView(dormantDoc, [], { bountiesVerified: true })).not.toContain(
-      "data-exp-yard-puller",
-    );
-
-    const pageTwoDoc = {
-      ...doc,
-      page: { ...doc.page, page: 2 },
-    };
-
-    expect(renderYardView(pageTwoDoc, [], { bountiesVerified: true })).not.toContain(
-      "data-exp-yard-puller",
-    );
-
-    const withBountiesHtml = renderYardView(doc, [sampleBounty], { bountiesVerified: true });
-
-    expect(withBountiesHtml).not.toContain("data-exp-yard-puller");
-    expect(withBountiesHtml).toContain(
-      'href="/bounties?action=become-puller&amp;yard=PICK-n-PULL+San+Antonio&amp;city=San+Antonio&amp;state=TX"',
-    );
-
-    expect(renderYardView(doc, [], { bountiesVerified: false })).not.toContain(
-      "data-exp-yard-puller",
-    );
+    expect(renderYardView(dormantDoc, [])).not.toContain('data-alert-cta="yard_header"');
   });
 });
 

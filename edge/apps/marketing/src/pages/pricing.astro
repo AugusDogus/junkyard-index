@@ -2,13 +2,15 @@
 import PublicLayout from "../layouts/PublicLayout.astro";
 import SiteHead from "../components/SiteHead.astro";
 import PricingPlans from "../components/pricing/PricingPlans.tsx";
+import { buildGeoProofCatalogFromEnv } from "../components/pricing/geo-proof.ts";
 import { plans, pricingStructuredData } from "../components/pricing/plans.ts";
 import { siteOrigin } from "../content/site-origin.ts";
 import { buttonVariants } from "../components/ui/button.tsx";
 import { cn } from "cn";
 
-const description = `Search salvage yard inventory free with year range, radius filters, and 1 saved search. Upgrade to Full ($${plans.full.monthly}/mo or $${plans.full.annual}/yr, 7-day free trial) for every result, all filters, unlimited saved searches, and alerts.`;
+const description = `Search salvage yard inventory free with year range, radius filters, and 1 saved search. Upgrade to Full ($${plans.full.monthly}/mo or $${plans.full.annual}/yr, 7-day free trial for first-time subscribers) for every result, all filters, unlimited saved searches, and alerts.`;
 const structuredData = pricingStructuredData(siteOrigin);
+const proofCatalog = buildGeoProofCatalogFromEnv(process.env.REGION_PAGES);
 ---
 <script>
   import { startPricingTelemetry } from "../components/pricing/pricing-telemetry.ts";
@@ -21,11 +23,9 @@ const structuredData = pricingStructuredData(siteOrigin);
   <div>
     <div class="max-w-2xl">
       <h1 class="text-display-s leading-[1.02] font-medium">Pricing</h1>
-      <p class="text-ink-2 text-lead mt-4 text-pretty">Search by year range and distance radius for free, with 1 saved search included. Start a 7-day free trial on Full for every result, power filters, unlimited saved searches, and daily donor alerts.</p>
+      <p class="text-ink-2 text-lead mt-4 text-pretty">Search by year range and distance radius for free, with 1 saved search included. Upgrade to Full for every result, power filters, unlimited saved searches, and daily donor alerts (7-day free trial for first-time subscribers).</p>
     </div>
-    <div data-exp-slot="trial_proof_geo_v1" />
-    <div data-pricing-context />
-    <div class="mt-10 sm:mt-12"><PricingPlans sourcePage="pricing" client:load /></div>
+    <div class="mt-6 sm:mt-8"><PricingPlans sourcePage="pricing" proofCatalog={proofCatalog} client:load /></div>
     <section class="mt-10 rounded-xl border border-rule bg-paper-3 p-6 sm:flex sm:items-center sm:justify-between sm:gap-6 sm:p-8">
       <div class="max-w-2xl">
         <p class="font-mono text-xs uppercase tracking-wider text-muted-foreground">

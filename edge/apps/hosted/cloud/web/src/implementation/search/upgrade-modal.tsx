@@ -11,8 +11,8 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@junkyard-index/marketing/ui/tabs";
 import {
   BillingOverview,
+  FullTrial,
   annualSavingsPercent,
-  plans,
   price,
   type Interval,
 } from "@junkyard-index/marketing/pricing-plans";
@@ -62,14 +62,6 @@ const consentRequiredError =
 
 const checkoutFailureError =
   "Could not start Stripe checkout. Retry below, or check your plan status.";
-
-function parseTrialEligibleHeader(raw: string | null): boolean | null {
-  if (raw === "true") return true;
-
-  if (raw === "false") return false;
-
-  return null;
-}
 
 export function upgradeTriggerKey(trigger: UpgradeTrigger | null): string | null {
   if (!trigger) return null;
@@ -127,14 +119,6 @@ export function upgradeModalHeading(trigger: UpgradeTrigger): string {
   }
 }
 
-function priceSentence(tier: "full" | "lite", interval: Interval): string {
-  const plan = plans[tier];
-
-  return interval === "annual"
-    ? `$${plan.annual}/yr (${price(tier, "annual").amount}/mo)`
-    : `$${plan.monthly}/mo`;
-}
-
 export function upgradeModalCopy(input: {
   readonly tier: "full" | "lite";
   readonly interval: Interval;
@@ -143,25 +127,16 @@ export function upgradeModalCopy(input: {
   readonly trialEligible: boolean | null;
   readonly sessionCreated: boolean;
 }) {
-  const sentence = priceSentence("full", input.interval);
+  const eligibility = FullTrial.resolveEligibility({
+    signedIn: input.signedIn,
+    overview: input.overview,
+    trialEligible: input.trialEligible,
+  });
 
-  const confirmedTrial =
-    input.signedIn && input.overview === "stripe-checkout" && input.trialEligible === true;
-
-  const ineligibleReturning =
-    input.signedIn && input.overview === "stripe-checkout" && input.trialEligible === false;
-
-  const subline = confirmedTrial
-    ? `Start a 7-day free trial on Full. $0 due today, then ${sentence}. Cancel anytime.`
-    : ineligibleReturning
-      ? `Full is ${sentence}. Cancel anytime from Manage Subscription.`
-      : `Full is ${sentence} (7-day free trial for first-time subscribers). Cancel anytime.`;
-
-  const ctaLabel = input.sessionCreated
-    ? "Retry Stripe checkout"
-    : confirmedTrial
-      ? "Start 7-day free trial"
-      : "Continue to Full checkout";
+  const confirmedTrial = eligibility === "confirmed";
+  const ineligibleReturning = eligibility === "ineligible";
+  const subline = FullTrial.modalSubline(input.interval, eligibility);
+  const ctaLabel = FullTrial.modalCtaLabel(eligibility, input.sessionCreated);
 
   const features = [
     "All power filters (Make, State, Yard, Color, Sources)",
@@ -289,7 +264,9 @@ export function UpgradeModal({
         setBillingState({
           kind: "ready",
           overview: Result.isSuccess(parsed) ? parsed.success : "unavailable",
-          trialEligible: parseTrialEligibleHeader(response.headers.get("x-jyi-trial-eligible")),
+          trialEligible: FullTrial.parseTrialEligibleHeader(
+            response.headers.get("x-jyi-trial-eligible"),
+          ),
         });
       })
       .catch(() => {
@@ -607,7 +584,7 @@ export function UpgradeModal({
               <a href="/privacy" className="text-foreground underline underline-offset-4">
                 Privacy Policy
               </a>
-              , and auto-renewal ({priceSentence(tier, interval)}, cancel anytime).
+              , and auto-renewal ({FullTrial.priceSentence(interval)}, cancel anytime).
             </ConsentBox>
 
             {error && (

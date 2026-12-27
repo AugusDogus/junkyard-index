@@ -397,7 +397,6 @@ interface StateCase {
   readonly adminForbidden?: boolean;
   readonly billingOverview?: string;
   readonly trialEligible?: boolean;
-  readonly experiments?: Readonly<Record<string, string>>;
   readonly expectText: string;
   readonly forbidText?: readonly string[];
   readonly checkSearchCards?: boolean;
@@ -1220,7 +1219,7 @@ const CASES: readonly StateCase[] = [
       extraFullServiceCount: 0,
       hits: [],
     },
-    expectText: "No vehicles found",
+    expectText: "Notify me when a nonexistent arrives",
     forbidText: ["Searching inventory"],
   },
   {
@@ -1715,13 +1714,6 @@ async function runCase(
 
       if (testCase.trialEligible !== undefined) {
         ssrHeaders.set("x-jyi-trial-eligible", testCase.trialEligible ? "true" : "false");
-      }
-
-      if (testCase.experiments) {
-        ssrHeaders.set(
-          "x-jyi-experiments",
-          encodeURIComponent(JSON.stringify(testCase.experiments)),
-        );
       }
 
       const response = await dashboard.fetch(new Request(url, { headers: ssrHeaders }), {
@@ -2429,7 +2421,6 @@ const SEARCH_CONTRAST_MATRIX: readonly StateCase[] = SEARCH_CONTRAST_THEMES.flat
     viewport: DESKTOP,
     theme,
     signedIn: false,
-    experiments: { inline_alert_cta_v1: "contextual_trial", trial_proof_geo_v1: "control" },
     searchPayload: {
       viewer: "guest",
       nbHits: 0,

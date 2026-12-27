@@ -93,6 +93,16 @@ const publicApis = new Set([
 export const isPhotoRead = (path: string) =>
   path.startsWith(photoPrefix) || path.startsWith("/api/yard-photos/");
 
+const LEGACY_EXPERIMENT_COOKIE = /(?:^|;\s*)jyi_exp=/u;
+
+export function hasLegacyExperimentCookie(cookieHeader: string | undefined): boolean {
+  return Boolean(cookieHeader && LEGACY_EXPERIMENT_COOKIE.test(cookieHeader));
+}
+
+export function clearLegacyExperimentCookie(secure: boolean): string {
+  return "jyi_exp=; Path=/; Max-Age=0; SameSite=Lax" + (secure ? "; Secure" : "");
+}
+
 export const isBuyerRead = (path: string, documents: ReadonlySet<string>) =>
   documents.has(path) ||
   publicApis.has(path) ||

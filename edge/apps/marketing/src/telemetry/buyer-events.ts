@@ -1,5 +1,4 @@
 import { Schema } from "effect";
-import { ExperimentId, ExperimentVariant } from "./experiments.ts";
 
 const VitalMetric = Schema.Literals(["LCP", "CLS", "INP", "FCP", "TTFB"]);
 const VitalRating = Schema.Literals(["good", "needs-improvement", "poor"]);
@@ -15,11 +14,6 @@ const AlertSurface = Schema.Literals([
 
 const count = Schema.Natural;
 
-const ExperimentMeta = {
-  experiment_id: Schema.optionalKey(ExperimentId),
-  variant: Schema.optionalKey(ExperimentVariant),
-};
-
 export const BuyerEvent = Schema.Union([
   Schema.Struct({
     event: Schema.Literal("landing_search_submitted"),
@@ -27,7 +21,6 @@ export const BuyerEvent = Schema.Union([
       source_page: Schema.Literal("home"),
       submit_source: Schema.Literal("typed"),
       query_length: count,
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -35,7 +28,6 @@ export const BuyerEvent = Schema.Union([
     properties: Schema.Struct({
       query_length: count,
       result_count: count.check(Schema.isGreaterThan(0)),
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -43,7 +35,6 @@ export const BuyerEvent = Schema.Union([
     properties: Schema.Struct({
       query_length: count,
       result_count: Schema.Literal(0),
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -54,7 +45,6 @@ export const BuyerEvent = Schema.Union([
       has_filters: Schema.Boolean,
       has_location: Schema.Boolean,
       viewer: ViewerKind,
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -65,7 +55,6 @@ export const BuyerEvent = Schema.Union([
       has_location: Schema.Boolean,
       extra_full_service_count: count,
       viewer: ViewerKind,
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -74,7 +63,6 @@ export const BuyerEvent = Schema.Union([
       surface: AlertSurface,
       result_count: Schema.optionalKey(count),
       has_location: Schema.optionalKey(Schema.Boolean),
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -82,7 +70,6 @@ export const BuyerEvent = Schema.Union([
     properties: Schema.Struct({
       surface: AlertSurface,
       cta_action: Schema.Literals(["start_trial", "save_search", "see_plans"]),
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -90,7 +77,6 @@ export const BuyerEvent = Schema.Union([
     properties: Schema.Struct({
       source_page: Schema.Literals(["pricing", "home"]),
       viewer: Schema.Literals(["guest", "account"]),
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -98,7 +84,6 @@ export const BuyerEvent = Schema.Union([
     properties: Schema.Struct({
       source_page: Schema.Literals(["pricing", "home", "subscribe", "search_modal"]),
       interval: Schema.Literals(["monthly", "annual"]),
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -113,7 +98,6 @@ export const BuyerEvent = Schema.Union([
         "alert_cta",
       ]),
       viewer: ViewerKind,
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -149,7 +133,6 @@ export const BuyerEvent = Schema.Union([
         "save_search",
         "alert_cta",
       ]),
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -159,7 +142,6 @@ export const BuyerEvent = Schema.Union([
       interval: Schema.Literals(["monthly", "annual"]),
       provider: Schema.Literals(["stripe", "polar"]),
       source: Schema.optionalKey(Schema.Literals(["subscribe_page", "inline_modal"])),
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -167,7 +149,6 @@ export const BuyerEvent = Schema.Union([
     properties: Schema.Struct({
       has_checkout_intent: Schema.Boolean,
       tier: Schema.optionalKey(Schema.Literals(["lite", "full"])),
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -176,7 +157,6 @@ export const BuyerEvent = Schema.Union([
       method: Schema.Literals(["email", "discord"]),
       has_trial_intent: Schema.Boolean,
       source: Schema.optionalKey(Schema.Literals(["auth_page", "inline_modal"])),
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -184,7 +164,6 @@ export const BuyerEvent = Schema.Union([
     properties: Schema.Struct({
       method: Schema.Literals(["email", "discord"]),
       source: Schema.Literals(["auth_page", "inline_modal"]),
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -201,7 +180,6 @@ export const BuyerEvent = Schema.Union([
         "needs_attention",
         "unavailable",
       ]),
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -210,7 +188,6 @@ export const BuyerEvent = Schema.Union([
       surface: AlertSurface,
       partner: Schema.Literals(["ebay_motors"]),
       has_vehicle_context: Schema.Boolean,
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -219,21 +196,6 @@ export const BuyerEvent = Schema.Union([
       bounty_count: count,
       max_bounty_cents: count,
       radius_miles: count,
-      ...ExperimentMeta,
-    }),
-  }),
-  Schema.Struct({
-    event: Schema.Literal("yard_puller_cta_exposed"),
-    properties: Schema.Struct({
-      has_chain: Schema.Boolean,
-      ...ExperimentMeta,
-    }),
-  }),
-  Schema.Struct({
-    event: Schema.Literal("yard_puller_cta_clicked"),
-    properties: Schema.Struct({
-      has_chain: Schema.Boolean,
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -241,7 +203,6 @@ export const BuyerEvent = Schema.Union([
     properties: Schema.Struct({
       has_yard_prefill: Schema.Boolean,
       is_new_profile: Schema.Boolean,
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -252,7 +213,6 @@ export const BuyerEvent = Schema.Union([
       shipping_cents: count,
       has_preferred_yard: Schema.Boolean,
       has_reference_vin: Schema.Boolean,
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -261,7 +221,6 @@ export const BuyerEvent = Schema.Union([
       offer_cents: count,
       shipping_cents: count,
       is_update: Schema.Boolean,
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -271,7 +230,6 @@ export const BuyerEvent = Schema.Union([
       has_query: Schema.Boolean,
       has_filters: Schema.Boolean,
       source: Schema.Literals(["search_toolbar", "checkout_return", "inline_prompt", "direct_url"]),
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -282,7 +240,6 @@ export const BuyerEvent = Schema.Union([
       has_filters: Schema.Boolean,
       email_alerts_enabled: Schema.Boolean,
       discord_alerts_enabled: Schema.Boolean,
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -290,7 +247,6 @@ export const BuyerEvent = Schema.Union([
     properties: Schema.Struct({
       tier: Schema.Literals(["free", "lite", "full", "unconfirmed"]),
       status: count,
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -300,7 +256,6 @@ export const BuyerEvent = Schema.Union([
       has_query: Schema.Boolean,
       has_filters: Schema.Boolean,
       discord_ready: Schema.Boolean,
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -308,14 +263,12 @@ export const BuyerEvent = Schema.Union([
     properties: Schema.Struct({
       source: Schema.Literals(["checkout_return", "first_save"]),
       had_failure: Schema.Boolean,
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
     event: Schema.Literal("quick_save_card_edit_clicked"),
     properties: Schema.Struct({
       source: Schema.Literals(["checkout_return", "first_save"]),
-      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
