@@ -165,21 +165,27 @@ function page(
 
 function searchPage(
   yard: SyntheticPickersYard,
-  make: string,
-  model: string,
+  query: {
+    readonly yearMin: number | null;
+    readonly yearMax: number | null;
+    readonly make: string | null;
+    readonly model: string | null;
+  },
   matches: readonly {
     readonly stock: string;
     readonly year: number;
     readonly vin: string;
+    readonly make: string;
+    readonly model: string;
     readonly daysInYard?: number;
   }[],
 ): RecordedPageEntry {
   const requestBody = JSON.stringify({
     yard_id: "tri_state_iron_metal",
-    year_min: null,
-    year_max: null,
-    make,
-    model,
+    year_min: query.yearMin,
+    year_max: query.yearMax,
+    make: query.make,
+    model: query.model,
     language: "en",
     location_id: yard.locationId,
   });
@@ -193,16 +199,16 @@ function searchPage(
       yardLocation: yard.vendorName,
       sourceSystem: "crush",
       vin: m.vin,
-      make,
-      model,
+      make: m.make,
+      model: m.model,
       daysInYard: m.daysInYard ?? 10,
     })),
     search_criteria: {
       yard_id: "tri_state_iron_metal",
-      year_min: null,
-      year_max: null,
-      make,
-      model,
+      year_min: query.yearMin,
+      year_max: query.yearMax,
+      make: query.make,
+      model: query.model,
     },
   });
 
@@ -392,35 +398,26 @@ describe("Pickers source module (3 yards: Texarkana, Longview, Reno)", () => {
       ),
     );
 
-    // Search opening + bookend closing frames for all 3 yards.
-    const txkFord = searchPage(txk, "FORD", "F150", [
-      { stock: "STK010001", year: 2014, vin: "1FTFW1ET5EFA00001" },
-    ]);
+    // Contiguous [1886..2100] year-range search responses for all 3 yards (1 search call per yard).
+    const wide = { yearMin: 1886, yearMax: 2100, make: null, model: null } as const;
 
-    const txkHonda = searchPage(txk, "HONDA", "CIVIC", [
-      { stock: "STK010002", year: 2016, vin: "19XFC2F59GE000002" },
-    ]);
-
-    const lvEscape = searchPage(lv, "FORD", "ESCAPE", [
-      { stock: "STK020001", year: 2015, vin: "1FMCU0G72FUA00001" },
+    const txkWide = searchPage(txk, wide, [
+      { stock: "STK010001", year: 2014, vin: "1FTFW1ET5EFA00001", make: "FORD", model: "F150" },
+      { stock: "STK010002", year: 2016, vin: "19XFC2F59GE000002", make: "HONDA", model: "CIVIC" },
     ]);
 
     // STK020002 absent from API (tests priorRun confirmation on real Longview pattern).
-    const lvFusion = searchPage(lv, "FORD", "FUSION", []);
-
-    const lvAccord = searchPage(lv, "HONDA", "ACCORD", [
-      { stock: "STK020003", year: 2017, vin: "1HGCR2F36HA000003" },
+    const lvWide = searchPage(lv, wide, [
+      { stock: "STK020001", year: 2015, vin: "1FMCU0G72FUA00001", make: "FORD", model: "ESCAPE" },
+      { stock: "STK020003", year: 2017, vin: "1HGCR2F36HA000003", make: "HONDA", model: "ACCORD" },
     ]);
 
-    const renoFocus = searchPage(reno, "FORD", "FOCUS", [
-      { stock: "STK030001", year: 2012, vin: "1FAHP3F22CL000001" },
+    const renoWide = searchPage(reno, wide, [
+      { stock: "STK030001", year: 2012, vin: "1FAHP3F22CL000001", make: "FORD", model: "FOCUS" },
+      { stock: "STK030002", year: 2018, vin: "2HKRW2H58JH000002", make: "HONDA", model: "CR-V" },
     ]);
 
-    const renoCrv = searchPage(reno, "HONDA", "CR-V", [
-      { stock: "STK030002", year: 2018, vin: "2HKRW2H58JH000002" },
-    ]);
-
-    pages.push(txkFord, txkHonda, lvEscape, lvFusion, lvAccord, renoFocus, renoCrv);
+    pages.push(txkWide, lvWide, renoWide);
 
     const priorLongviewFusion: CensusVehicle = {
       source: "pickers",
@@ -534,15 +531,17 @@ describe("Pickers source module (3 yards: Texarkana, Longview, Reno)", () => {
       '<form><select name="VehicleMake"><option value="">Select Make</option><option value="FORD">FORD</option>',
     ].join("");
 
-    const txkSearch = searchPage(txk, "FORD", "F150", [
-      { stock: "STK010001", year: 2014, vin: "1FTFW1ET5EFA00001" },
-      { stock: "STK010002", year: 2015, vin: "1FTFW1ET5FFA00002" },
-      { stock: "STK010003", year: 2016, vin: "1FTFW1ET5GFA00003" },
-      { stock: "STK010004", year: 2017, vin: "1FTFW1ET5HFA00004" },
+    const wide = { yearMin: 1886, yearMax: 2100, make: null, model: null } as const;
+
+    const txkSearch = searchPage(txk, wide, [
+      { stock: "STK010001", year: 2014, vin: "1FTFW1ET5EFA00001", make: "FORD", model: "F150" },
+      { stock: "STK010002", year: 2015, vin: "1FTFW1ET5FFA00002", make: "FORD", model: "F150" },
+      { stock: "STK010003", year: 2016, vin: "1FTFW1ET5GFA00003", make: "FORD", model: "F150" },
+      { stock: "STK010004", year: 2017, vin: "1FTFW1ET5HFA00004", make: "FORD", model: "F150" },
     ]);
 
-    const renoSearch = searchPage(reno, "FORD", "FOCUS", [
-      { stock: "STK030001", year: 2012, vin: "1FAHP3F22CL000001" },
+    const renoSearch = searchPage(reno, wide, [
+      { stock: "STK030001", year: 2012, vin: "1FAHP3F22CL000001", make: "FORD", model: "FOCUS" },
     ]);
 
     const recording: RecordedRun = {
