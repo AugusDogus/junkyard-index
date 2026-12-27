@@ -434,35 +434,50 @@ let lastPacked: {
   cursor: DurableSourceCursor;
 } | null = null;
 
-function canReusePackedCursor(
+function serializeCursorForPacking(
   source: IngestionSource,
   cursor: DurableSourceCursor,
+  rawWire: string,
+): { readonly wire: string; readonly canonical: boolean } {
+  if (cursor.source !== source) {
+    return { wire: rawWire, canonical: false };
+  }
+  try {
+    return { wire: serializeDurableSourceCursor(cursor), canonical: true };
+  } catch {
+    return { wire: rawWire, canonical: false };
+  }
+}
+
+function canReusePackedCursor(
+  source: IngestionSource,
   wireBytes: number,
+  canonical: boolean,
 ): boolean {
   if (source === "urgiis") return wireBytes <= URGIIS_MAX_CURSOR_BYTES;
-  if (wireBytes > MAX_CURSOR_BYTES) return false;
-  try {
-    serializeDurableSourceCursor(cursor);
-    return true;
-  } catch {
-    return false;
-  }
+  return canonical && wireBytes <= MAX_CURSOR_BYTES;
 }
 
 /** Multi-megabyte cursors (URG, Calton, Hollander, etc.) sit inside the
  * Worker's 128 MiB isolate and R2 checkpoints. The Worker only stores and
- * forwards the cursor, so any serialized cursor over 1 MiB travels compressed
- * while smaller cursors stay plain readable JSON. */
+ * forwards the cursor, so any cursor whose raw JSON exceeds 1 MiB travels
+ * compressed in its canonical serialized wire form while smaller cursors stay
+ * plain readable JSON. */
 export function packCursor(
   source: IngestionSource,
   cursor: DurableSourceCursor,
 ): unknown {
-  const wire = JSON.stringify(cursor);
+  const rawWire = JSON.stringify(cursor);
+  if (Buffer.byteLength(rawWire) <= PACK_CURSOR_BYTES) return cursor;
+  const { wire, canonical } = serializeCursorForPacking(
+    source,
+    cursor,
+    rawWire,
+  );
   const wireBytes = Buffer.byteLength(wire);
-  if (wireBytes <= PACK_CURSOR_BYTES) return cursor;
   const packed = PACKED_CURSOR + gzipSync(wire).toString("base64");
   // Validation refuses a cursor over the limit, so reuse must not let one pass.
-  lastPacked = canReusePackedCursor(source, cursor, wireBytes)
+  lastPacked = canReusePackedCursor(source, wireBytes, canonical)
     ? { source, wire: packed, cursor }
     : null;
   return packed;
@@ -476,12 +491,20 @@ export function unpackCursor(value: string): string {
     : value;
 }
 
-function unpackPreviousCursor(value: unknown): unknown {
+function unpackPreviousCursor(
+  source: IngestionSource,
+  value: unknown,
+): unknown {
   if (typeof value !== "string" || !value.startsWith(PACKED_CURSOR)) {
     return value ?? null;
   }
   try {
-    return JSON.parse(unpackCursor(value));
+    const unpacked = unpackCursor(value);
+    try {
+      return parseDurableSourceCursor(source, unpacked);
+    } catch {
+      return JSON.parse(unpacked);
+    }
   } catch {
     return value;
   }
@@ -753,7 +776,7 @@ export async function handleChunkRequest(
       undefined,
       undefined,
       undefined,
-      unpackPreviousCursor(payload.previousCursor),
+      unpackPreviousCursor(source, payload.previousCursor),
       requestedAt,
       runtimeOptions,
     );
