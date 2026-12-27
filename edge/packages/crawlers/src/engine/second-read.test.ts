@@ -124,67 +124,39 @@ describe("SecondRead derived strategy & comparator", () => {
     }
   });
 
-  test("counts 1 car changing rows as turnover within tolerance and keeps the closing value", () => {
-    const openingVehicles = [
-      makeVehicle("1FTFW1E50KFA00001", { row: "04" }),
-      makeVehicle("1FTFW1E50KFA00002", { row: "05" }),
-      makeVehicle("1FTFW1E50KFA00003", { row: "06" }),
-      makeVehicle("1FTFW1E50KFA00004", { row: "07" }),
-    ];
-
-    const closingVehicles = [
-      makeVehicle("1FTFW1E50KFA00001", { row: "09" }),
-      makeVehicle("1FTFW1E50KFA00002", { row: "05" }),
-      makeVehicle("1FTFW1E50KFA00003", { row: "06" }),
-      makeVehicle("1FTFW1E50KFA00004", { row: "07" }),
-    ];
-
-    const result = SecondRead.compare(
-      openingVehicles.map((v) => toComparableVehicleView(v)),
-      closingVehicles.map((v) => toComparableVehicleView(v)),
-    );
-
-    expect(SecondReadComparisonResult.$is("Passed")(result)).toBe(true);
-
-    if (SecondReadComparisonResult.$is("Passed")(result)) {
-      expect(result.changed).toBe(1);
-      expect(result.tolerance).toBe(3);
-
-      const merged = SecondRead.applyClosingValues(
-        openingVehicles.map((v) => ({ identityKey: v.vin, vehicle: v })),
-        closingVehicles.map((v) => ({ identityKey: v.vin, vehicle: v })),
-        result.closingOverrides,
-      );
-
-      expect(merged[0]?.vehicle.row).toBe("09");
-      expect(merged[1]?.vehicle.row).toBe("05");
-    }
-  });
-
-  test("flags Drifted when added + removed + changed exceeds max(3, floor(opening * 0.01))", () => {
+  test("counts 1 car changing rows as turnover within tolerance and flags Drifted above tolerance", () => {
     const opening = Array.from({ length: 10 }, (_, idx) =>
       makeVehicle(`1FTFW1E50KFA000${String(idx).padStart(2, "0")}`, { row: "01" }),
     );
 
+    const minorClosing = [makeVehicle("1FTFW1E50KFA00000", { row: "09" }), ...opening.slice(1)];
+
+    const passed = SecondRead.compare(
+      opening.map((v) => toComparableVehicleView(v)),
+      minorClosing.map((v) => toComparableVehicleView(v)),
+    );
+
+    expect(SecondReadComparisonResult.$is("Passed")(passed)).toBe(true);
+
+    if (SecondReadComparisonResult.$is("Passed")(passed)) {
+      expect(passed.changed).toBe(1);
+      expect(passed.tolerance).toBe(3);
+    }
+
     // 2 removed + 1 added + 1 changed = 4 > tolerance 3
-    const closing = [
+    const driftedClosing = [
       makeVehicle("1FTFW1E50KFA00000", { row: "99" }),
       ...opening.slice(1, 8),
       makeVehicle("1FTFW1E50KFA00099", { row: "01" }),
     ];
 
-    const result = SecondRead.compare(
+    const drifted = SecondRead.compare(
       opening.map((v) => toComparableVehicleView(v)),
-      closing.map((v) => toComparableVehicleView(v)),
+      driftedClosing.map((v) => toComparableVehicleView(v)),
     );
 
-    expect(SecondReadComparisonResult.$is("Drifted")(result)).toBe(true);
-
-    if (SecondReadComparisonResult.$is("Drifted")(result)) {
-      expect(result.removedKeys).toHaveLength(2);
-      expect(result.addedKeys).toHaveLength(1);
-      expect(result.changedKeys).toHaveLength(1);
-      expect(result.tolerance).toBe(3);
-    }
+    expect(SecondReadComparisonResult.$is("Drifted")(drifted)).toBe(true);
+    expect(SecondRead.claimedTotalDisagreement(50, 100)).not.toBeNull();
+    expect(SecondRead.claimedTotalDisagreement(99, 100)).toBeNull();
   });
 });

@@ -4,14 +4,8 @@ import type { DocumentedOverride, SiteConfig, SourceLimitOverrides } from "./pub
 /**
  * Single source of truth for crawler engine limits.
  *
- * Every default is grounded in production ingestion telemetry and audit findings:
- * - Request timeout: 30s default (replaces 16 divergent per-source values from 2s to 120s).
- * - Body byte cap: 4 MiB default (covers >95% of responses safely inside 128 MiB Workers;
- *   50 MiB strickerauto overrides with `bodyMode: "stream"` in the 1 GiB Container).
- * - Cursor size: 512 KiB warning (50% of 1 MiB soft limit); past 1 MiB spills cleanly to R2
- *   instead of failing a crawl.
- * - Census lifetime: 24h default matching the driver's 24h age limit (safe for calton);
- *   urgiis full sweep may override up to 72h with a written DocumentedOverride reason.
+ * Drop guard, publication quality ratios, and inventory-age publishing rules
+ * stay owned by the driver and publisher (single owner).
  */
 export const ENGINE_LIMITS = {
   // Transport & HTTP execution
@@ -28,17 +22,15 @@ export const ENGINE_LIMITS = {
   concurrency: 1,
   maxPagesPerChunk: 50,
 
-  // Chunk & pass wall budgets (matching Cloudflare Worker / Container runner)
+  // Chunk wall budget (matching Cloudflare Worker / Container runner)
   chunkWorkBudgetMs: 180_000,
-  chunkHardRpcTimeoutMs: 240_000,
-  passSoftDeadlineMs: 420_000,
 
   // Progress cursor bounds (auto-gzip > 64 KiB, warn >= 512 KiB, R2 spill > 1 MiB, never fail)
   cursorGzipThresholdBytes: 64 * 1024,
   cursorWarnBytes: 512 * 1024,
   cursorSoftLimitBytes: 1_048_576,
 
-  // Census lifetime (24h default; expiry restarts cleanly in-attempt, never a failure)
+  // Census lifetime (24h default; 72h URG override; 1st expiry restarts cleanly, 2nd fails)
   censusLifetimeMs: 24 * 60 * 60 * 1_000,
   maxInAttemptRestarts: 1,
 
@@ -46,32 +38,12 @@ export const ENGINE_LIMITS = {
   secondReadMinTolerance: 3,
   secondReadToleranceRatio: 0.01,
 
-  // Partial unreadable-slice preservation cap (#1264)
+  // Unsettled share cap (unreadable slices + conflicts + waitingForVin <= 30%)
   unreadableSliceMaxRatio: 0.3,
-
-  // Per-yard drop guard
-  dropGuardMinPrior: 50,
-  dropGuardMaxDropRatio: 0.6,
-  dropGuardLargeConfirmDays: 3,
-  dropGuardSmallConfirmDays: 2,
-  dropGuardConfirmWindowDays: 7,
-
-  // Source-level quality policy floors (unchanged publication contract)
-  maxDuplicateRatio: 0.25,
-  maxRejectionRatio: 0.1,
-  minPriorRetentionRatio: 0.5,
-  maxInventoryAgeDays: 30,
 
   // R2 part sizing (matching CensusPart schema 1,000-vehicle cap)
   maxVehiclesPerPart: 1_000,
   maxReceiptsPerPart: 500,
-
-  // Recorder retention and safety caps
-  recorderMaxRawBytes: 55 * 1024 * 1024,
-  recorderMaxCompressedBytes: 12 * 1024 * 1024,
-  recorderMaxRunCompressedBytes: 256 * 1024 * 1024,
-  recorderMaxRunPages: 10_000,
-  recorderRetentionSeconds: 7 * 24 * 60 * 60,
 } as const;
 
 export const ENGINE_OVERRIDE_BOUNDS = {
@@ -81,7 +53,6 @@ export const ENGINE_OVERRIDE_BOUNDS = {
   censusLifetimeMs: { min: 60 * 60 * 1_000, max: 72 * 60 * 60 * 1_000 },
   maxPagesPerChunk: { min: 1, max: 500 },
   concurrency: { min: 1, max: 10 },
-  maxInventoryAgeDays: { min: 7, max: 60 },
 } as const;
 
 const MIN_OVERRIDE_REASON_LENGTH = 8;
@@ -111,7 +82,6 @@ export interface ResolvedEngineLimits {
   readonly cursorSoftLimitBytes: number;
   readonly censusLifetimeMs: number;
   readonly maxInAttemptRestarts: number;
-  readonly maxInventoryAgeDays: number;
 }
 
 function validateNumericOverride(
@@ -142,7 +112,7 @@ function validateNumericOverride(
     return Effect.fail(
       new LimitOverrideError({
         field,
-        message: `Limit override for ${field} (${override.value}) is outside allowed bounds [${bounds.min}, ${bounds.max}]. Keep within engine bounds or update limits.ts with justification.`,
+        message: `Limit override for ${field} (${override.value}) is outside allowed bounds [${bounds.min}, ${bounds.max}].`,
       }),
     );
   }
@@ -192,12 +162,6 @@ export const EngineLimits = {
         ENGINE_LIMITS.concurrency,
       );
 
-      const maxInventoryAgeDays = yield* validateNumericOverride(
-        "maxInventoryAgeDays",
-        overrides?.maxInventoryAgeDays,
-        ENGINE_LIMITS.maxInventoryAgeDays,
-      );
-
       const isSharedOrigin = sharedOriginGroup !== undefined && sharedOriginGroup.trim().length > 0;
 
       return {
@@ -221,15 +185,10 @@ export const EngineLimits = {
         cursorSoftLimitBytes: ENGINE_LIMITS.cursorSoftLimitBytes,
         censusLifetimeMs,
         maxInAttemptRestarts: ENGINE_LIMITS.maxInAttemptRestarts,
-        maxInventoryAgeDays,
       };
     });
   },
 
-  /**
-   * Derives whether a source requires the 1 GiB container runner rather than
-   * the 128 MiB HTTP Worker, eliminating manually maintained duplicate lists.
-   */
   requiresContainer(site: SiteConfig): boolean {
     if (site.transport !== "http") return true;
 

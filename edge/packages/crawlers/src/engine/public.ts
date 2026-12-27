@@ -6,7 +6,7 @@ import type { EngineVerifiedBrand } from "./brand.ts";
 export { IngestionSource, YardService };
 
 // ============================================================================
-// 1. Core Domain Primitives & Typed JSON Values
+// 1. Core Domain Primitives & Documented Overrides
 // ============================================================================
 
 export type IngestionDay = `${number}-${number}-${number}`;
@@ -15,11 +15,7 @@ export type TransportKind = "http" | "proxy" | "browser";
 
 export type BodyMode = "text" | "stream";
 
-export type JsonPrimitive = string | number | boolean | null;
-
 export type JsonValue = Schema.Json;
-
-export type JsonRecord = Readonly<Record<string, JsonPrimitive>>;
 
 /** Every limit override requires an explicit written justification enforced by type and CI. */
 export interface DocumentedOverride<T> {
@@ -38,11 +34,10 @@ export interface SourceLimitOverrides {
   readonly censusLifetimeMs?: DocumentedOverride<number> | undefined;
   readonly maxPagesPerChunk?: DocumentedOverride<number> | undefined;
   readonly concurrency?: DocumentedOverride<number> | undefined;
-  readonly maxInventoryAgeDays?: DocumentedOverride<number> | undefined;
 }
 
 // ============================================================================
-// 2. Census Yard & Vehicle Contracts (Compatible with Cloud Publication Schema)
+// 2. Census Yard & Vehicle Contracts
 // ============================================================================
 
 const nonEmptyText = Schema.NonEmptyString;
@@ -145,11 +140,7 @@ export interface YardDefinition {
   readonly email: string | null;
   /** Exact site service classification from `@junkyard-index/inventory/yard-service`. */
   readonly service: YardService;
-  /**
-   * Parity floor retained during migration so engine parity matches legacy
-   * acceptance floors. Post-first-publish floors will be retired in a separate
-   * follow-up PR once drop guard + last accepted count owns live yards.
-   */
+  /** Parity floor retained during migration; retired once drop guard owns live yards. */
   readonly initialMinimumCount: number;
 }
 
@@ -157,15 +148,12 @@ export type YardRoster =
   | {
       readonly kind: "static";
       readonly yards: readonly YardDefinition[];
-      /** Parity floor for source-wide vehicle count during migration. */
       readonly initialSourceMinimum?: number | undefined;
     }
   | {
       readonly kind: "discovered";
       readonly minimumYards: number;
-      /** Parity floor for source-wide vehicle count during migration. */
       readonly initialSourceMinimum: number;
-      /** Parity floor per discovered yard during migration. */
       readonly initialPerYardMinimum?: number | undefined;
     };
 
@@ -179,22 +167,11 @@ export interface SiteConfig {
   readonly platform: string;
   readonly sharedOriginGroup?: string | undefined;
   readonly transport: TransportKind;
-  /** Optional per-yard transport override (e.g. `tilghmans` in `urgiis` uses proxy). */
   readonly yardTransports?: Readonly<Record<string, TransportKind>> | undefined;
-  /** Optional cookie/session warmup executed once per chunk before reading pages. */
   readonly sessionBootstrap?: SessionBootstrapConfig | undefined;
   readonly limits?: SourceLimitOverrides | undefined;
 }
 
-/**
- * Declares how a site paginates its inventory so the engine derives whether a
- * closing second read is needed instead of relying on arbitrary per-source flags.
- * - `single-response`: a yard arriving whole in one complete response with a
- *   verified claimed total needs no second read (e.g. `strickerauto` 50 MiB HTML).
- * - `paged-list`: a paginated list always receives a closing pass (`bookends` or `full-yard`).
- * - `none`: reserved for 20k+ dynamic APIs (`row52`, `pyp`, `pullapart`, `autorecycler`)
- *   with a mandatory written reason.
- */
 export type PaginationStructure =
   | { readonly kind: "single-response"; readonly verifiesCompleteTotal: boolean }
   | { readonly kind: "paged-list"; readonly closingScope: "full-yard" | "bookends" }
@@ -221,26 +198,23 @@ export interface PageSlice {
 }
 
 export interface PageRequest {
-  /** Stable deterministic key within a run (dedupe, receipt tracking, closing pairing). */
   readonly key: string;
   readonly kind: PageKind;
   readonly url: string;
   readonly method?: "GET" | "POST" | undefined;
   readonly contentType?: "application/json" | "application/x-www-form-urlencoded" | undefined;
   readonly body?: string | undefined;
-  /** Narrow per-request headers for site APIs; User-Agent is owned by the engine. */
   readonly extraHeaders?: Readonly<Record<string, string>> | undefined;
   readonly expectedMime: "text/html" | "application/json" | "application/xml";
+  /** Explicit non-2xx statuses accepted for this request (default: only 2xx). */
+  readonly allowedStatuses?: readonly number[] | undefined;
+  /** Explicit opt-in for cross-host redirects (default: fail closed). */
+  readonly allowCrossHostRedirect?: boolean | undefined;
+  /** Explicit alternate MIME prefixes accepted alongside `expectedMime`. */
+  readonly allowedContentTypes?: readonly string[] | undefined;
   readonly bodyMode?: BodyMode | undefined;
-  /** Associates this page with a specific yard for per-yard isolation and KeptYard handling. */
   readonly yardCode?: string | undefined;
-  /** Identifies a slice/model within a yard for partial unreadable-slice preservation. */
   readonly slice?: PageSlice | undefined;
-  /** Optional persistent KV cache key (e.g. detail pages, org geo, enrichment). */
-  readonly kvCacheKey?: string | undefined;
-  /** Optional carry fingerprint key from the previous accepted run. */
-  readonly carryKey?: string | undefined;
-  /** Optional hint for bookend closing selection. */
   readonly secondRead?: "required" | "bookend" | "skip" | undefined;
 }
 
@@ -310,22 +284,11 @@ export interface UnreadableSlice {
 export type RosterEnrichmentDiscrepancyKind = "roster-only" | "enrichment-only" | "conflict";
 
 /**
- * Engine-level asymmetric roster-vs-enrichment discrepancy record declared by a
- * platform module (never a per-source switch or per-source threshold):
- *
- * The yard's own complete roster decides what is on the lot; the secondary
- * enrichment list only adds details such as the VIN:
- * 1. `roster-only` + already in prior inventory (matched by stock AND matching
- *    year, make, and model): present, seen today (updates `last_seen_at`) using
- *    its prior VIN.
- * 2. `roster-only` + new (no VIN yet): left out until it has a VIN; reported in
- *    run summary/diagnostics (`waitingForVinCount`) and counted in the 30% cap.
- * 3. `enrichment-only` (not on yard's roster): yard no longer lists it, so it
- *    goes missing via the normal 72h rule (NOT kept, NOT counted in 30% cap).
- * 4. `conflict` (year/make/model or identity conflict): keep existing prior car
- *    with its own `last_seen_at` unchanged; counted in the 30% cap.
- * 5. Combined 30% hold threshold counts ONLY unsettled items: unreadable slices
- *    + conflicts + new cars waiting for a VIN.
+ * Platform-declared asymmetric authoritative-roster vs enrichment-list discrepancy:
+ * 1. `roster-only` + prior stock & YMM match: present, seen today (prior VIN, fresh last_seen_at).
+ * 2. `roster-only` + new (no VIN): left out, reported in `waitingForVinCount`, counted in 30% cap.
+ * 3. `enrichment-only`: yard no longer lists it; goes missing normally (NOT kept, NOT in 30% cap).
+ * 4. `conflict`: emitted in `keptVehicles` (publisher keeps existing row without stamping today), counted in 30% cap.
  */
 export interface RosterEnrichmentDiscrepancy {
   readonly yardCode: string;
@@ -357,10 +320,7 @@ export interface EnrichmentListEntry<TEnrichment> {
 
 export type RosterEnrichmentMergeResult<TJoined> = Data.TaggedEnum<{
   readonly Agreed: { readonly row: TJoined };
-  readonly Conflict: {
-    readonly detail: string;
-    readonly vin?: string | null | undefined;
-  };
+  readonly Conflict: { readonly detail: string; readonly vin?: string | null | undefined };
 }>;
 
 export function rosterEnrichmentAgreed<TJoined>(
@@ -386,11 +346,6 @@ function normalizeYmmToken(value: string | null | undefined): string {
 }
 
 export const AuthoritativeRosterJoin = {
-  /**
-   * Checks whether year, make, and model agree between a yard's authoritative
-   * roster row and an existing inventory vehicle (required before carrying a
-   * prior VIN forward on a stock match).
-   */
   ymmAgrees(
     roster: {
       readonly year: number | null;
@@ -407,10 +362,6 @@ export const AuthoritativeRosterJoin = {
     );
   },
 
-  /**
-   * Reconciles a yard's authoritative lot roster against a secondary enrichment
-   * API list (e.g. VinPlus) by stock number. Declared by the platform module.
-   */
   join<TRoster, TEnrichment, TJoined>(input: {
     readonly yardCode: string;
     readonly authoritativeRoster: readonly AuthoritativeRosterEntry<TRoster>[];
@@ -456,11 +407,7 @@ export const AuthoritativeRosterJoin = {
 
       Data.taggedEnum<RosterEnrichmentMergeResult<TJoined>>().$match(merged, {
         Agreed: ({ row }) => {
-          agreed.push({
-            yardCode: input.yardCode,
-            identityKey: rosterItem.stockNumber,
-            row,
-          });
+          agreed.push({ yardCode: input.yardCode, identityKey: rosterItem.stockNumber, row });
         },
         Conflict: ({ detail, vin }) => {
           discrepancies.push({
@@ -502,7 +449,6 @@ export type EmptyPageSignal =
 
 export interface RawRowObservation<TRow> {
   readonly yardCode: string;
-  /** Stable record identity for second-read comparison even when VIN is enriched later. */
   readonly identityKey: string;
   readonly row: TRow;
 }
@@ -524,18 +470,6 @@ export interface YardGuardFailure {
   readonly detail: string;
 }
 
-export interface KvCacheWrite {
-  readonly key: string;
-  readonly value: JsonRecord;
-  readonly ttlSeconds: number;
-}
-
-export interface CarryFingerprint {
-  readonly key: string;
-  readonly hash: string;
-  readonly count: number;
-}
-
 export interface ClaimedTotal {
   readonly scope: "page" | "yard" | "slice";
   readonly count: number;
@@ -548,19 +482,14 @@ export interface ReadOutcome<TRow, TState extends JsonValue | undefined = undefi
   readonly next?: readonly PageRequest[] | undefined;
   readonly claimedTotal?: ClaimedTotal | undefined;
   readonly unreadable?: UnreadableSlice | undefined;
-  /** Discrepancies from platform-declared authoritative-roster + enrichment-list joins. */
   readonly enrichmentDiscrepancies?: readonly RosterEnrichmentDiscrepancy[] | undefined;
   readonly empty?: EmptyPageSignal | undefined;
   readonly yardGuardFailure?: YardGuardFailure | undefined;
   readonly state?: TState | undefined;
-  readonly kvWrites?: readonly KvCacheWrite[] | undefined;
-  readonly carryFingerprint?: CarryFingerprint | undefined;
 }
 
 export interface ReadContext<TState extends JsonValue | undefined> {
   readonly state: TState;
-  readonly kvHits: ReadonlyMap<string, JsonRecord>;
-  readonly previousBaseline: ReadonlyMap<string, { readonly hash: string; readonly count: number }>;
   readonly isSecondRead: boolean;
 }
 
@@ -582,7 +511,6 @@ export interface SourceDefinition<TRow, TState extends JsonValue | undefined = u
     body: PageBody,
     ctx: ReadContext<TState>,
   ) => ReadOutcome<TRow, TState> | Promise<ReadOutcome<TRow, TState>>;
-  /** Maps a parsed row into an explicit Accepted or Rejected `VehicleResult` (never null). */
   readonly toVehicle: (row: TRow, yard: YardDefinition) => VehicleResult;
 }
 
@@ -625,29 +553,33 @@ export function registerSource<TRow, TState extends JsonValue | undefined>(
 export interface PreservedSliceSummary {
   readonly sliceKey: string;
   readonly reason: string;
-  readonly preservedVehicleCount: number;
-  readonly preservedRatioOfPrior: number;
+  readonly keptVehicleCount: number;
+  readonly advertisedCount: number | null;
+  readonly unsettledRatioOfPrior: number;
 }
 
-export interface PreservedPriorVehicle {
-  readonly vehicle: CensusVehicle;
-  /** Preserved verbatim from prior inventory; unchanged when kept on a conflict. */
-  readonly lastSeenAt: number;
-}
-
-export interface KeptConflictSummary {
-  readonly stockNumber: string;
+/**
+ * Unified kept-vehicle contract between the engine and publisher:
+ * emitted per accepted yard for unreadable slices and two-list conflicts.
+ * Never counted as observed, never added to `vehicleParts`, never stamped with
+ * today's `last_seen_at`, and never triggers new-arrival alerts; the publisher
+ * keeps each live VIN while its existing `last_seen_at` stays inside the yard's
+ * age limit (14d self-service / 30d full-service).
+ */
+export interface KeptVehicleRef {
   readonly vin: string;
-  readonly detail: string;
-  readonly preservedLastSeenAt: number;
+  readonly reason: string;
+  readonly source: "unreadable-slice" | "two-list-conflict";
 }
 
 export type KeptYardReason =
   | "second-read-drift"
+  | "claimed-total-mismatch"
   | "unreadable-opening"
   | "unreadable-slice-cap-exceeded"
+  | "unreadable-slice-unmatched-prior"
   | "unsettled-share-cap-exceeded"
-  | "drop-guard-pending-confirmation"
+  | "cross-yard-vin-conflict"
   | "below-minimum-floor"
   | "owner-or-config-changed"
   | "transport-blocked";
@@ -666,22 +598,16 @@ export type SecondReadPassedVerdict = Data.TaggedEnum<{
 
 export const SecondReadPassedVerdict = Data.taggedEnum<SecondReadPassedVerdict>();
 
-export interface DropGuardProgress {
-  readonly flaggedDays: readonly IngestionDay[];
-  readonly requiredDays: 2 | 3;
-}
-
 export interface AcceptedYard {
   readonly _tag: "AcceptedYard";
   readonly [EngineVerifiedBrand]: "accepted";
   readonly yard: YardDefinition;
-  readonly vehicleCount: number;
   readonly observedCount: number;
+  readonly keptVehicles: readonly KeptVehicleRef[];
   readonly preservedSlices: readonly PreservedSliceSummary[];
   readonly confirmedFromPriorRoster: number;
   readonly waitingForVinCount: number;
   readonly enrichmentOnlyDroppedCount: number;
-  readonly keptConflicts: readonly KeptConflictSummary[];
   readonly unsettledShareRatio: number;
   readonly secondRead: SecondReadPassedVerdict;
 }
@@ -694,17 +620,6 @@ export interface KeptYard {
   readonly detail: string;
   readonly priorCount: number;
   readonly observedCount: number | null;
-  readonly dropGuardProgress?: DropGuardProgress | undefined;
 }
 
-export interface ConfirmedClosedYard {
-  readonly _tag: "ConfirmedClosedYard";
-  readonly [EngineVerifiedBrand]: "confirmed-closed";
-  readonly code: string;
-  readonly priorCount: number;
-  readonly observedCount: number;
-  readonly confirmedDays: readonly IngestionDay[];
-  readonly requiredDays: 2 | 3;
-}
-
-export type YardOutcome = AcceptedYard | KeptYard | ConfirmedClosedYard;
+export type YardOutcome = AcceptedYard | KeptYard;

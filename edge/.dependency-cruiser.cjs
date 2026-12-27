@@ -25,7 +25,7 @@ module.exports = {
       severity: "error",
       from: { path: "^packages/crawlers/src/platforms/", pathNot: "\\.test\\.ts$" },
       to: {
-        path: "^(node:)?(crypto|zlib|http|https|net|child_process)$|playwright-core|undici|@hyperbrowser|^packages/crawlers/src/engine/(?!public\\.ts$)",
+        path: "^(node:)?(crypto|zlib|http|https|net|child_process|fs)$|playwright-core|undici|@hyperbrowser|^packages/crawlers/src/engine/(?!public\\.ts$)",
       },
     },
   ],
