@@ -303,9 +303,15 @@ export default {
       throw new Error("Healthy R2 leaked sensitive headers: " + JSON.stringify(healthy.decodedHeader.headers));
     }
 
-    // 4. Bounded memory on real workerd under multi-MB incompressible chunk exceeding 12 MiB cap.
+    // 4. Bounded memory on real workerd under multi-MB incompressible chunk exceeding 6 MiB cap.
     const mem = await env.TARGET.fetch("http://target/?mode=bounded-memory").then((r) => r.json());
-    if (!mem.ok || !mem.flush.uploaded || mem.uploadedBytes > mem.maxBundleCap || mem.truncatedCount < 1) {
+    if (
+      !mem.ok ||
+      !mem.flush.uploaded ||
+      mem.maxBundleCap !== 6 * 1024 * 1024 ||
+      mem.uploadedBytes > mem.maxBundleCap ||
+      mem.truncatedCount < 1
+    ) {
       throw new Error("Bounded memory test failed: " + JSON.stringify(mem));
     }
     for (const size of mem.callerSizes) {
