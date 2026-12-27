@@ -77,6 +77,13 @@ test("empty arrivals and every state and chain remain navigable before hydration
           vehicles: 1420,
         },
       ]}
+      topModels={[
+        {
+          title: "Ford F-150",
+          href: "/cars/ford/f-150",
+          count: 14955,
+        },
+      ]}
     />,
   );
 
@@ -87,11 +94,14 @@ test("empty arrivals and every state and chain remain navigable before hydration
     "/junkyards/alberta",
     "/chains/example",
     "/junkyards/texas/pick-your-part-austin",
+    "/cars/ford/f-150",
   ])
     expect(states).toContain(`href="${href}"`);
   expect(states).toContain("Example inventory");
+  expect(states).toContain("Most common cars");
   expect(states).toContain("1 yard");
   expect(states).toContain("1,420 vehicles");
+  expect(states).toContain("14,955 vehicles");
 });
 
 test("landing metadata, mobile text entry, nearby search and native FAQ disclosures keep their production contracts", () => {

@@ -1,4 +1,5 @@
 import { count } from "../../content/inventory-format.ts";
+import type { CommonModelLink } from "../../content/make-catalog.ts";
 import { Card } from "../ui/card.tsx";
 
 const inlineLinkClassName =
@@ -14,12 +15,15 @@ export function HomeStateIndex({
   regions,
   chains,
   topYards = [],
+  topModels = [],
 }: {
   regions: readonly { name: string; href: string; yards: number }[];
   /** Brands with more than one yard, largest first. */
   chains: readonly { name: string; href: string; yards: number }[];
   /** Largest active yards by live inventory, for direct homepage crawl paths. */
   topYards?: readonly { name: string; place: string; href: string; vehicles: number }[];
+  /** Most common indexable models in stock, for direct visitor and crawler access. */
+  topModels?: readonly CommonModelLink[];
 }) {
   return (
     <section
@@ -85,6 +89,41 @@ export function HomeStateIndex({
                     <span className="truncate text-sm font-medium">{chain.name} inventory</span>
                     <span className="text-muted-foreground shrink-0 text-xs whitespace-nowrap tabular-nums">
                       {count(chain.yards)} yards
+                    </span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </Card>
+        </div>
+      )}
+      {topModels.length > 0 && (
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2">
+            <h3
+              id="home-top-models-title"
+              className="text-lg font-semibold tracking-tight sm:text-xl"
+            >
+              Most common cars
+            </h3>
+            <a href="/cars" className={`text-sm ${inlineLinkClassName}`}>
+              All makes and models
+            </a>
+          </div>
+          <Card className="gap-0 p-2">
+            <ul
+              aria-labelledby="home-top-models-title"
+              className="grid grid-cols-1 gap-0.5 sm:grid-cols-2 lg:grid-cols-3"
+            >
+              {topModels.map((model) => (
+                <li key={model.href}>
+                  <a
+                    href={model.href}
+                    className="hover:bg-muted flex items-center justify-between gap-3 rounded-lg px-3 py-2 transition-colors"
+                  >
+                    <span className="truncate text-sm font-medium">{model.title}</span>
+                    <span className="text-muted-foreground shrink-0 text-xs whitespace-nowrap tabular-nums">
+                      {count(model.count)} {model.count === 1 ? "vehicle" : "vehicles"}
                     </span>
                   </a>
                 </li>

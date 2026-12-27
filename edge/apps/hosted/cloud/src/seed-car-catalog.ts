@@ -70,12 +70,13 @@ const seed = Effect.gen(function* () {
       );
 
       const candidate = carSitemapPaths(rows, hidden);
+      const candidateSet = new Set(candidate);
 
       if (
         !paths.length ||
         new Set(paths).size !== paths.length ||
         paths.length !== candidate.length ||
-        paths.some((path, index) => path !== candidate[index])
+        paths.some((path) => !candidateSet.has(path))
       )
         return yield* new CatalogSeedFailed({
           message:
