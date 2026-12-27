@@ -427,9 +427,102 @@ describe("handoff-store", () => {
     expect(terminalCursorKey("six03")).toBe("terminal-cursor/v1/six03.json");
 
     const loaded = await Effect.runPromise(readTerminalCursor(client, "six03"));
-    expect(loaded).toEqual(record);
+    expect(loaded).toEqual({ status: "found", record });
 
-    expect(await Effect.runPromise(readTerminalCursor(client, "citymotors"))).toBeNull();
+    expect(await Effect.runPromise(readTerminalCursor(client, "citymotors"))).toEqual({
+      status: "missing",
+    });
+  });
+
+  it("readTerminalCursor distinguishes found, missing, corrupt, and read_error results without returning null on R2 failures", async () => {
+    const objects = new Map<string, string>();
+    let failNextGet: Error | null = null;
+    let failNextText: Error | null = null;
+
+    const bucket: HandoffBucket = {
+      put: (key, value) => {
+        objects.set(key, toText(value));
+
+        return Effect.succeed(null);
+      },
+      get: (key) =>
+        Effect.suspend(() => {
+          if (failNextGet !== null) {
+            const err = failNextGet;
+            failNextGet = null;
+
+            return Effect.fail(err);
+          }
+
+          const value = objects.get(key);
+
+          if (value === undefined) return Effect.succeed(null);
+
+          return Effect.succeed({
+            text: () =>
+              Effect.suspend(() => {
+                if (failNextText !== null) {
+                  const err = failNextText;
+                  failNextText = null;
+
+                  return Effect.fail(err);
+                }
+
+                return Effect.succeed(value);
+              }),
+          });
+        }),
+    };
+
+    const key = terminalCursorKey("urgiis");
+
+    expect(await Effect.runPromise(readTerminalCursor(bucket, "urgiis"))).toEqual({
+      status: "missing",
+    });
+
+    failNextGet = new Error("R2 GET 503 Service Unavailable");
+    expect(await Effect.runPromise(readTerminalCursor(bucket, "urgiis"))).toMatchObject({
+      status: "read_error",
+      message: expect.stringContaining("R2 GET 503 Service Unavailable"),
+    });
+
+    const record = {
+      version: 1 as const,
+      source: "urgiis" as const,
+      day: "2026-12-27" as const,
+      runId: "cf-urgiis-2026-12-27-1",
+      publishedAt: 1798345842435,
+      terminalCursor: { source: "urgiis", phase: "complete" },
+      checkpointStatePath:
+        "terminal-checkpoint-state/v1/urgiis/cf-urgiis-2026-12-27-1/00000000-0001.json.gz",
+    };
+
+    await Effect.runPromise(storeTerminalCursor(bucket, record));
+    expect(await Effect.runPromise(readTerminalCursor(bucket, "urgiis"))).toEqual({
+      status: "found",
+      record,
+    });
+
+    failNextText = new Error("R2 terminal cursor stream reset");
+    expect(await Effect.runPromise(readTerminalCursor(bucket, "urgiis"))).toMatchObject({
+      status: "read_error",
+      message: expect.stringContaining("R2 terminal cursor stream reset"),
+    });
+
+    objects.set(key, "");
+    expect(await Effect.runPromise(readTerminalCursor(bucket, "urgiis"))).toMatchObject({
+      status: "corrupt",
+    });
+
+    objects.set(key, "{not-valid-json");
+    expect(await Effect.runPromise(readTerminalCursor(bucket, "urgiis"))).toMatchObject({
+      status: "corrupt",
+    });
+
+    objects.set(key, JSON.stringify({ ...record, source: "citymotors" }));
+    expect(await Effect.runPromise(readTerminalCursor(bucket, "urgiis"))).toMatchObject({
+      status: "corrupt",
+    });
   });
 
   it("parses valid /diagnostics/:day/:source[/:runId] paths and rejects malformed ones", () => {

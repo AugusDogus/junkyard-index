@@ -157,30 +157,61 @@ export function storeTerminalCursor(bucket: HandoffBucket, record: TerminalCurso
     .pipe(Effect.as(true), Effect.provide(RuntimeContext.phantom));
 }
 
-export function readTerminalCursor(bucket: HandoffBucket, source: IngestionSource) {
+export type TerminalCursorReadResult =
+  | { readonly status: "found"; readonly record: TerminalCursorRecord }
+  | { readonly status: "missing" }
+  | { readonly status: "corrupt"; readonly reason: string }
+  | { readonly status: "read_error"; readonly message: string };
+
+export function readTerminalCursor(
+  bucket: HandoffBucket,
+  source: IngestionSource,
+): Effect.Effect<TerminalCursorReadResult> {
   return Effect.gen(function* () {
     const object = yield* bucket.get(terminalCursorKey(source));
 
-    if (!object) return null;
+    if (!object) return { status: "missing" } as const;
 
     const text = yield* object.text();
 
-    if (!text) return null;
+    if (!text)
+      return {
+        status: "corrupt",
+        reason: "Empty terminal cursor payload",
+      } as const;
 
     let parsed: unknown;
 
     try {
       parsed = JSON.parse(text);
     } catch {
-      return null;
+      return {
+        status: "corrupt",
+        reason: "Invalid JSON in terminal cursor payload",
+      } as const;
     }
 
     const decoded = decodeTerminalCursorRecord(parsed);
 
-    if (Option.isNone(decoded) || decoded.value.source !== source) return null;
+    if (Option.isNone(decoded) || decoded.value.source !== source) {
+      return {
+        status: "corrupt",
+        reason: "Invalid schema or source mismatch in terminal cursor payload",
+      } as const;
+    }
 
-    return decoded.value;
-  }).pipe(Effect.provide(RuntimeContext.phantom));
+    return { status: "found", record: decoded.value } as const;
+  }).pipe(
+    Effect.provide(RuntimeContext.phantom),
+    Effect.catchCause((cause): Effect.Effect<TerminalCursorReadResult> =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.interrupt
+        : Effect.succeed({
+            status: "read_error",
+            message: Cause.pretty(cause).slice(0, 500),
+          }),
+    ),
+  );
 }
 
 const sha256Hex = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
