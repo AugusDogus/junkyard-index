@@ -26,6 +26,43 @@ const BatchContinuation = Schema.Struct({
   offset: Schema.Int.check(Schema.isGreaterThan(0)),
 });
 
+export const KernelUsageEvent = Schema.Struct({
+  id: Schema.NonEmptyString,
+  source: Schema.NonEmptyString,
+  mode: Schema.Literals(["headless", "headful"]),
+  startedAt: natural,
+  endedAt: Schema.NullOr(natural),
+});
+
+export type KernelUsageEvent = typeof KernelUsageEvent.Type;
+
+export const AutorecyclerOrgGeoRecord = Schema.Struct({
+  orgLookup: Schema.NonEmptyString,
+  lat: Schema.Finite,
+  lng: Schema.Finite,
+  locationName: Schema.String,
+  locationCity: Schema.String,
+  state: Schema.String,
+  stateAbbr: Schema.String,
+  address: Schema.optionalKey(Schema.String),
+});
+
+export type AutorecyclerOrgGeoRecord = typeof AutorecyclerOrgGeoRecord.Type;
+
+export const WeberbrothersDetailCacheEntry = Schema.Struct({
+  expiresAt: natural,
+  record: Schema.Unknown,
+});
+
+export type WeberbrothersDetailCacheEntry = typeof WeberbrothersDetailCacheEntry.Type;
+
+export const WeberbrothersDetailCacheMap = Schema.Record(
+  Schema.NonEmptyString,
+  WeberbrothersDetailCacheEntry,
+);
+
+export type WeberbrothersDetailCacheMap = typeof WeberbrothersDetailCacheMap.Type;
+
 export const ChunkRequest = Schema.Struct({
   source: IngestionSource,
   day: IngestionDay,
@@ -33,6 +70,7 @@ export const ChunkRequest = Schema.Struct({
   cursor: Schema.optionalKey(Schema.Unknown),
   checkpointState: Schema.optionalKey(Schema.Unknown),
   previousCursor: Schema.optionalKey(Schema.Unknown),
+  sourceContext: Schema.optionalKey(Schema.Unknown),
   batchContinuation: Schema.optionalKey(BatchContinuation),
 });
 
@@ -85,6 +123,9 @@ export const ChunkResponse = Schema.Struct({
   yardIssues: Schema.optionalKey(Schema.Array(ChunkYardIssue)),
   deferral: Schema.optionalKey(ChunkDeferralDiagnostic),
   checkpointState: Schema.optionalKey(Schema.Unknown),
+  kernelUsageEvents: Schema.optionalKey(Schema.Array(KernelUsageEvent)),
+  autorecyclerOrgGeoUpdates: Schema.optionalKey(Schema.Array(AutorecyclerOrgGeoRecord)),
+  weberbrothersDetailUpdates: Schema.optionalKey(WeberbrothersDetailCacheMap),
   restart: Schema.optionalKey(Schema.Boolean),
   failureKind: Schema.optionalKey(Schema.Literals(["deterministic", "transient"])),
   retryAfterMs: Schema.optionalKey(natural),

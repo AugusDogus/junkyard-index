@@ -280,6 +280,28 @@ describe("IngestionHttpRunner US placement and HTTP Service Binding", () => {
     );
 
     expect(overrideProps.placement).toEqual({ region: "aws:us-west-2" });
+
+    // Stage 2a: HTTP runner never forwards Turso or Upstash credentials.
+    const propsWithLegacyEnv = await Effect.runPromise(
+      ingestionHttpRunnerProps.pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromUnknown({
+              INGESTION_CONTAINER_SECRET: "test-ingestion-secret",
+              TURSO_DATABASE_URL: "libsql://legacy.turso.io",
+              TURSO_AUTH_TOKEN: "legacy-token",
+              UPSTASH_REDIS_REST_URL: "https://legacy.upstash.io",
+              UPSTASH_REDIS_REST_TOKEN: "legacy-upstash",
+            }),
+          ),
+        ),
+      ),
+    );
+
+    expect("TURSO_DATABASE_URL" in propsWithLegacyEnv.env).toBe(false);
+    expect("TURSO_AUTH_TOKEN" in propsWithLegacyEnv.env).toBe(false);
+    expect("UPSTASH_REDIS_REST_URL" in propsWithLegacyEnv.env).toBe(false);
+    expect("UPSTASH_REDIS_REST_TOKEN" in propsWithLegacyEnv.env).toBe(false);
   });
 
   it("serializes placement.region verbatim in Alchemy LiveWorkerProvider upload metadata", async () => {

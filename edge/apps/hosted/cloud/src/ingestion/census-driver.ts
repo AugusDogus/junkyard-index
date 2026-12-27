@@ -19,13 +19,18 @@ import type {
   CensusYard,
 } from "../publication/contracts.ts";
 import {
+  type AutorecyclerOrgGeoRecord,
   type ChunkRequest,
   type ChunkResponse,
   IngestionDay,
+  type KernelUsageEvent,
   type SourceRunOutcome,
   UNPLACED_LOCATION,
+  type WeberbrothersDetailCacheEntry,
+  type WeberbrothersDetailCacheMap,
 } from "./contracts.ts";
 import {
+  kernelUsageMonth,
   progressStreamedPartKey,
   type ClearProgressCheckpointOptions,
   type HandoffSnapshot,
@@ -38,6 +43,7 @@ import {
   type TerminalCursorRecord,
   type VinYardGroup,
 } from "./handoff-store.ts";
+import { METERED_KERNEL_SOURCES, packContextData } from "./source-context.ts";
 import { createRunDiagnosticCollector, type RunDiagnostics } from "./run-diagnostics.ts";
 import { activePauseSources, readPausedSources } from "../source-pause.ts";
 import type { ChunkRunner } from "./container-client.ts";
@@ -85,6 +91,28 @@ export interface ProgressCheckpointStore {
   ) => Effect.Effect<void, unknown>;
   readonly readPart?: (key: string) => Effect.Effect<StreamedPartReadResult>;
   readonly deleteParts?: (keys: readonly string[]) => Effect.Effect<void>;
+}
+
+export interface KernelUsageLedgerStore {
+  readonly load: (
+    source: IngestionSource,
+    month: string,
+  ) => Effect.Effect<readonly KernelUsageEvent[]>;
+  readonly merge: (
+    source: IngestionSource,
+    month: string,
+    events: readonly KernelUsageEvent[],
+  ) => Effect.Effect<void>;
+}
+
+export interface AutorecyclerOrgGeoLedgerStore {
+  readonly load: () => Effect.Effect<readonly AutorecyclerOrgGeoRecord[]>;
+  readonly merge: (updates: readonly AutorecyclerOrgGeoRecord[]) => Effect.Effect<void>;
+}
+
+export interface WeberbrothersDetailCacheStore {
+  readonly load: (nowMs: number) => Effect.Effect<WeberbrothersDetailCacheMap>;
+  readonly merge: (updates: WeberbrothersDetailCacheMap, nowMs: number) => Effect.Effect<void>;
 }
 
 const MAX_VEHICLES_PER_PART = 1000;
@@ -343,6 +371,17 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
    * Defaults to 24 hours when `resumeDays === 1`. */
   readonly maxCrawlAgeMs?: number;
   readonly loadPreviousCursor?: () => Effect.Effect<unknown>;
+  /** Live per-source crawl context hydrated from Postgres (`pullapart`,
+   * `upullrparts`, `pullnsave`, `hollanderstores`). */
+  readonly loadSourceContext?: () => Effect.Effect<unknown>;
+  /** R2-backed monthly Kernel browser spend ledger for metered sources. */
+  readonly kernelUsageStore?: KernelUsageLedgerStore;
+  /** R2-backed AutoRecycler organization geo cache (seeded from Turso). */
+  readonly autorecyclerOrgGeoStore?: AutorecyclerOrgGeoLedgerStore;
+  /** R2-backed Weber Brothers detail cache (90-day TTL, replacing Upstash). */
+  readonly weberbrothersDetailCacheStore?: WeberbrothersDetailCacheStore;
+  /** R2-backed URG IIS captured census seeds (`urgiis-census-seeds/v1/`). */
+  readonly loadUrgiisCensusSeeds?: () => Effect.Effect<Readonly<Record<string, string>>>;
   readonly onPublished?: (snapshot: HandoffSnapshot) => Effect.Effect<void>;
   /** Called after every accepted publish that has a cursor, deferred ones included. */
   readonly onTerminalCursor?: (record: TerminalCursorRecord) => Effect.Effect<void>;
@@ -1138,6 +1177,159 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         ? yield* params.loadPreviousCursor()
         : undefined;
 
+    const postgresSourceContext: unknown =
+      !completed && params.loadSourceContext !== undefined
+        ? yield* params.loadSourceContext()
+        : undefined;
+
+    let autorecyclerOrgs: AutorecyclerOrgGeoRecord[] | undefined = undefined;
+
+    if (
+      !completed &&
+      source === "autorecycler" &&
+      postgresSourceContext === undefined &&
+      params.autorecyclerOrgGeoStore !== undefined
+    ) {
+      autorecyclerOrgs = [...(yield* params.autorecyclerOrgGeoStore.load())];
+    }
+
+    let weberbrothersEntries: Record<string, WeberbrothersDetailCacheEntry> | undefined = undefined;
+    let weberbrothersPackedContext: string | undefined = undefined;
+
+    if (
+      !completed &&
+      source === "weberbrothers" &&
+      postgresSourceContext === undefined &&
+      params.weberbrothersDetailCacheStore !== undefined
+    ) {
+      const loaded = yield* params.weberbrothersDetailCacheStore.load(startedAt);
+      weberbrothersEntries = { ...loaded };
+      weberbrothersPackedContext = packContextData({
+        kind: "weberbrothers",
+        entries: weberbrothersEntries,
+      });
+    }
+
+    let urgiisSeedContextData: string | undefined = undefined;
+
+    if (
+      !completed &&
+      source === "urgiis" &&
+      cursor === undefined &&
+      params.loadUrgiisCensusSeeds !== undefined
+    ) {
+      const seeds = yield* params.loadUrgiisCensusSeeds();
+
+      if (Object.keys(seeds).length > 0) {
+        urgiisSeedContextData = packContextData({
+          kind: "urgiis",
+          censusSeeds: seeds,
+        });
+      }
+    }
+
+    const isMeteredKernel = METERED_KERNEL_SOURCES.has(source);
+    let kernelUsageMonthLoaded: string | null = null;
+    let kernelUsageEntries: readonly KernelUsageEvent[] = [];
+
+    const loadKernelUsageForPass = Effect.fnUntraced(function* (nowMs: number) {
+      if (!isMeteredKernel || !params.kernelUsageStore) return;
+
+      const month = kernelUsageMonth(nowMs);
+
+      if (kernelUsageMonthLoaded === month) return;
+
+      kernelUsageEntries = yield* params.kernelUsageStore.load(source, month);
+      kernelUsageMonthLoaded = month;
+    });
+
+    const recordChunkR2StateUpdates = Effect.fnUntraced(function* (
+      chunk: ChunkResponse,
+      nowMs: number,
+    ) {
+      if (
+        isMeteredKernel &&
+        params.kernelUsageStore &&
+        chunk.kernelUsageEvents !== undefined &&
+        chunk.kernelUsageEvents.length > 0
+      ) {
+        const byMonth = new Map<string, KernelUsageEvent[]>();
+
+        for (const event of chunk.kernelUsageEvents) {
+          const month = kernelUsageMonth(event.startedAt);
+          const bucket = byMonth.get(month) ?? [];
+          bucket.push(event);
+          byMonth.set(month, bucket);
+        }
+
+        for (const [month, events] of byMonth) {
+          yield* params.kernelUsageStore.merge(source, month, events);
+        }
+
+        const activeMonth = kernelUsageMonth(nowMs);
+        const activeEvents = byMonth.get(activeMonth);
+
+        if (activeEvents && activeEvents.length > 0) {
+          const byId = new Map<string, KernelUsageEvent>(
+            kernelUsageEntries.map((entry) => [entry.id, entry]),
+          );
+
+          for (const event of activeEvents) {
+            const prior = byId.get(event.id);
+
+            byId.set(
+              event.id,
+              prior ? { ...prior, ...event, endedAt: event.endedAt ?? prior.endedAt } : event,
+            );
+          }
+
+          kernelUsageEntries = [...byId.values()].sort((a, b) => a.startedAt - b.startedAt);
+          kernelUsageMonthLoaded = activeMonth;
+        }
+      }
+
+      if (
+        source === "autorecycler" &&
+        params.autorecyclerOrgGeoStore &&
+        chunk.autorecyclerOrgGeoUpdates !== undefined &&
+        chunk.autorecyclerOrgGeoUpdates.length > 0
+      ) {
+        yield* params.autorecyclerOrgGeoStore.merge(chunk.autorecyclerOrgGeoUpdates);
+
+        if (autorecyclerOrgs !== undefined) {
+          const byOrg = new Map<string, AutorecyclerOrgGeoRecord>(
+            autorecyclerOrgs.map((org) => [org.orgLookup, org]),
+          );
+
+          for (const update of chunk.autorecyclerOrgGeoUpdates) {
+            byOrg.set(update.orgLookup, update);
+          }
+
+          autorecyclerOrgs = [...byOrg.values()];
+        }
+      }
+
+      if (
+        source === "weberbrothers" &&
+        params.weberbrothersDetailCacheStore &&
+        chunk.weberbrothersDetailUpdates !== undefined &&
+        Object.keys(chunk.weberbrothersDetailUpdates).length > 0
+      ) {
+        yield* params.weberbrothersDetailCacheStore.merge(chunk.weberbrothersDetailUpdates, nowMs);
+
+        if (weberbrothersEntries !== undefined) {
+          for (const [postId, entry] of Object.entries(chunk.weberbrothersDetailUpdates)) {
+            weberbrothersEntries[postId] = entry;
+          }
+
+          weberbrothersPackedContext = packContextData({
+            kind: "weberbrothers",
+            entries: weberbrothersEntries,
+          });
+        }
+      }
+    });
+
     const resetCrawlState = Effect.fnUntraced(function* () {
       for (const part of streamedParts) obsoletePartKeys.add(part.key);
 
@@ -1330,6 +1522,12 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           return yield* stop("held", "The source was paused during ingestion.");
       }
 
+      const chunkNowMs = yield* Clock.currentTimeMillis;
+
+      if (batchContinuation === undefined && isMeteredKernel) {
+        yield* loadKernelUsageForPass(chunkNowMs);
+      }
+
       let chunkRequest: ChunkRequest = { source, day, runId };
 
       if (cursor !== undefined) chunkRequest = { ...chunkRequest, cursor };
@@ -1338,6 +1536,29 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         chunkRequest = { ...chunkRequest, previousCursor: initialPreviousCursor };
 
       if (checkpointState !== undefined) chunkRequest = { ...chunkRequest, checkpointState };
+
+      if (batchContinuation === undefined) {
+        const activeContextData =
+          cursor === undefined && urgiisSeedContextData !== undefined
+            ? urgiisSeedContextData
+            : autorecyclerOrgs !== undefined
+              ? { kind: "autorecycler" as const, orgs: autorecyclerOrgs }
+              : weberbrothersPackedContext !== undefined
+                ? weberbrothersPackedContext
+                : postgresSourceContext;
+
+        if (activeContextData !== undefined || (isMeteredKernel && params.kernelUsageStore)) {
+          chunkRequest = {
+            ...chunkRequest,
+            sourceContext: {
+              ...(activeContextData !== undefined ? { data: activeContextData } : undefined),
+              ...(isMeteredKernel && params.kernelUsageStore
+                ? { kernelUsage: kernelUsageEntries }
+                : undefined),
+            },
+          };
+        }
+      }
 
       if (batchContinuation !== undefined) chunkRequest = { ...chunkRequest, batchContinuation };
 
@@ -1462,6 +1683,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           `Source ${source} returned complete status with pending batch continuation.`,
         );
 
+      yield* recordChunkR2StateUpdates(chunk, yield* Clock.currentTimeMillis);
+
       if (chunk.retryAfterMs !== undefined && chunk.retryAfterMs > 0) {
         if (progressStore && chunk.status === "paused" && chunk.cursor !== undefined) {
           if (completedChunks === 0 && chunk.pagesProcessed === 0) {
@@ -1546,7 +1769,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         );
       }
 
-      if (cursor !== undefined) initialPreviousCursor = undefined;
+      if (cursor !== undefined) {
+        initialPreviousCursor = undefined;
+        urgiisSeedContextData = undefined;
+      }
 
       if (chunk.pagesProcessed > 0) consecutiveCooldowns = 0;
 

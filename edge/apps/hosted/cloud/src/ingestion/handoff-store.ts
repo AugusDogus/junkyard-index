@@ -1,9 +1,16 @@
 import { createHash } from "node:crypto";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { RuntimeContext } from "alchemy";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Cause, Effect, Option, Schema } from "effect";
 import { CensusIdentity, CensusVehicle, CensusYard } from "../publication/contracts.ts";
-import { IngestionDay } from "./contracts.ts";
+import {
+  AutorecyclerOrgGeoRecord,
+  IngestionDay,
+  KernelUsageEvent,
+  WeberbrothersDetailCacheEntry,
+  WeberbrothersDetailCacheMap,
+} from "./contracts.ts";
 import {
   CheckpointDiagnostics,
   type RunDiagnostics,
@@ -38,22 +45,28 @@ interface HandoffBucketListResult {
   readonly cursor?: string;
 }
 
+interface HandoffBucketObject {
+  readonly etag?: string;
+  readonly text: () => Effect.Effect<string, unknown, RuntimeContext>;
+  readonly arrayBuffer?: () => Effect.Effect<ArrayBuffer, unknown, RuntimeContext>;
+}
+
+interface HandoffBucketPutOptions {
+  readonly httpMetadata?: { readonly contentType?: string };
+  readonly customMetadata?: Record<string, string>;
+  readonly onlyIf?: {
+    readonly etagMatches?: string;
+    readonly etagDoesNotMatch?: string;
+  };
+}
+
 export interface HandoffBucket {
   readonly put: (
     key: string,
-    value: string,
-    options?: {
-      readonly httpMetadata?: { readonly contentType?: string };
-      readonly customMetadata?: Record<string, string>;
-    },
+    value: string | Uint8Array,
+    options?: HandoffBucketPutOptions,
   ) => Effect.Effect<unknown, unknown, RuntimeContext>;
-  readonly get: (
-    key: string,
-  ) => Effect.Effect<
-    { readonly text: () => Effect.Effect<string, unknown, RuntimeContext> } | null,
-    unknown,
-    RuntimeContext
-  >;
+  readonly get: (key: string) => Effect.Effect<HandoffBucketObject | null, unknown, RuntimeContext>;
   readonly delete?: (keys: string | string[]) => Effect.Effect<void, unknown, RuntimeContext>;
   readonly list?: (options?: {
     readonly prefix?: string;
@@ -780,5 +793,409 @@ export function readRunDiagnostics(
     if (!object) return null;
 
     return yield* object.text();
+  }).pipe(Effect.provide(RuntimeContext.phantom));
+}
+
+const MAX_CONDITIONAL_PUT_ATTEMPTS = 5;
+
+function conditionalPutOptions(
+  existing: HandoffBucketObject | null,
+  contentType: string,
+): HandoffBucketPutOptions {
+  if (existing === null) {
+    return {
+      httpMetadata: { contentType },
+      onlyIf: { etagDoesNotMatch: "*" },
+    };
+  }
+
+  if (existing.etag !== undefined && existing.etag.length > 0) {
+    return {
+      httpMetadata: { contentType },
+      onlyIf: { etagMatches: existing.etag },
+    };
+  }
+
+  return { httpMetadata: { contentType } };
+}
+
+const KernelUsageLedger = Schema.Struct({
+  version: Schema.Literal(1),
+  source: IngestionSource,
+  month: Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}$/u)),
+  entries: Schema.Array(KernelUsageEvent),
+});
+
+const decodeKernelUsageLedger = Schema.decodeUnknownOption(KernelUsageLedger);
+
+export function kernelUsageMonth(timestampMs: number): string {
+  return new Date(timestampMs).toISOString().slice(0, 7);
+}
+
+const EMPTY_KERNEL_USAGE: readonly KernelUsageEvent[] = [];
+
+export function kernelUsageKey(source: IngestionSource, month: string): string {
+  return `kernel-usage/v1/${source}/${month}.json`;
+}
+
+function parseKernelUsageLedger(
+  text: string,
+  source: IngestionSource,
+  month: string,
+): readonly KernelUsageEvent[] {
+  if (!text) return EMPTY_KERNEL_USAGE;
+
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return EMPTY_KERNEL_USAGE;
+  }
+
+  const decoded = decodeKernelUsageLedger(parsed);
+
+  if (Option.isNone(decoded) || decoded.value.source !== source || decoded.value.month !== month) {
+    return EMPTY_KERNEL_USAGE;
+  }
+
+  return decoded.value.entries;
+}
+
+export function readKernelUsageEntries(
+  bucket: HandoffBucket,
+  source: IngestionSource,
+  month: string,
+) {
+  return Effect.gen(function* () {
+    const object = yield* bucket.get(kernelUsageKey(source, month));
+
+    if (!object) return EMPTY_KERNEL_USAGE;
+
+    const text = yield* object.text();
+
+    return parseKernelUsageLedger(text, source, month);
+  }).pipe(Effect.provide(RuntimeContext.phantom));
+}
+
+export function mergeKernelUsageEntries(
+  bucket: HandoffBucket,
+  source: IngestionSource,
+  month: string,
+  incoming: readonly KernelUsageEvent[],
+): Effect.Effect<readonly KernelUsageEvent[], unknown> {
+  const key = kernelUsageKey(source, month);
+
+  return Effect.gen(function* () {
+    if (incoming.length === 0) return EMPTY_KERNEL_USAGE;
+
+    for (let attempt = 1; attempt <= MAX_CONDITIONAL_PUT_ATTEMPTS; attempt += 1) {
+      const existingObj = yield* bucket.get(key);
+
+      const existing = existingObj
+        ? parseKernelUsageLedger(yield* existingObj.text(), source, month)
+        : EMPTY_KERNEL_USAGE;
+
+      const byId = new Map<string, KernelUsageEvent>(existing.map((entry) => [entry.id, entry]));
+
+      for (const entry of incoming) {
+        const prior = byId.get(entry.id);
+
+        if (!prior) {
+          byId.set(entry.id, entry);
+          continue;
+        }
+
+        byId.set(entry.id, {
+          ...prior,
+          ...entry,
+          endedAt: entry.endedAt ?? prior.endedAt,
+        });
+      }
+
+      const merged = [...byId.values()].sort((a, b) => a.startedAt - b.startedAt);
+      const putOptions = conditionalPutOptions(existingObj, "application/json");
+
+      const written = yield* bucket.put(
+        key,
+        JSON.stringify({
+          version: 1,
+          source,
+          month,
+          entries: merged,
+        }),
+        putOptions,
+      );
+
+      // Cloudflare R2 returns `null` when an `onlyIf` precondition fails.
+      if (putOptions.onlyIf === undefined || written !== null) return merged;
+    }
+
+    return yield* Effect.fail(
+      new Error(
+        `Concurrent R2 conditional PUT retries exhausted for ${key} after ${MAX_CONDITIONAL_PUT_ATTEMPTS} attempts.`,
+      ),
+    );
+  }).pipe(Effect.provide(RuntimeContext.phantom));
+}
+
+export const AUTORECYCLER_ORG_GEO_KEY = "autorecycler-org-geo/v1/orgs.json";
+
+const AutorecyclerOrgGeoStoreSchema = Schema.Struct({
+  version: Schema.Literal(1),
+  updatedAt: natural,
+  orgs: Schema.Array(AutorecyclerOrgGeoRecord),
+});
+
+const decodeAutorecyclerOrgGeoStore = Schema.decodeUnknownOption(AutorecyclerOrgGeoStoreSchema);
+const EMPTY_AUTORECYCLER_ORGS: readonly AutorecyclerOrgGeoRecord[] = [];
+
+function parseAutorecyclerOrgGeoStore(text: string): readonly AutorecyclerOrgGeoRecord[] {
+  if (!text) return EMPTY_AUTORECYCLER_ORGS;
+
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return EMPTY_AUTORECYCLER_ORGS;
+  }
+
+  const decoded = decodeAutorecyclerOrgGeoStore(parsed);
+
+  return Option.isSome(decoded) ? decoded.value.orgs : EMPTY_AUTORECYCLER_ORGS;
+}
+
+export function readAutorecyclerOrgGeos(bucket: HandoffBucket) {
+  return Effect.gen(function* () {
+    const object = yield* bucket.get(AUTORECYCLER_ORG_GEO_KEY);
+
+    if (!object) return EMPTY_AUTORECYCLER_ORGS;
+
+    return parseAutorecyclerOrgGeoStore(yield* object.text());
+  }).pipe(Effect.provide(RuntimeContext.phantom));
+}
+
+export function mergeAutorecyclerOrgGeos(
+  bucket: HandoffBucket,
+  updates: readonly AutorecyclerOrgGeoRecord[],
+  nowMs = Date.now(),
+): Effect.Effect<readonly AutorecyclerOrgGeoRecord[], unknown> {
+  return Effect.gen(function* () {
+    if (updates.length === 0) return EMPTY_AUTORECYCLER_ORGS;
+
+    for (let attempt = 1; attempt <= MAX_CONDITIONAL_PUT_ATTEMPTS; attempt += 1) {
+      const existingObj = yield* bucket.get(AUTORECYCLER_ORG_GEO_KEY);
+
+      const existing = existingObj
+        ? parseAutorecyclerOrgGeoStore(yield* existingObj.text())
+        : EMPTY_AUTORECYCLER_ORGS;
+
+      const byOrg = new Map<string, AutorecyclerOrgGeoRecord>(
+        existing.map((org) => [org.orgLookup, org]),
+      );
+
+      for (const update of updates) {
+        byOrg.set(update.orgLookup, update);
+      }
+
+      const merged = [...byOrg.values()].sort((a, b) => a.orgLookup.localeCompare(b.orgLookup));
+      const putOptions = conditionalPutOptions(existingObj, "application/json");
+
+      const written = yield* bucket.put(
+        AUTORECYCLER_ORG_GEO_KEY,
+        JSON.stringify({
+          version: 1,
+          updatedAt: nowMs,
+          orgs: merged,
+        }),
+        putOptions,
+      );
+
+      if (putOptions.onlyIf === undefined || written !== null) return merged;
+    }
+
+    return yield* Effect.fail(
+      new Error(
+        `Concurrent R2 conditional PUT retries exhausted for ${AUTORECYCLER_ORG_GEO_KEY} after ${MAX_CONDITIONAL_PUT_ATTEMPTS} attempts.`,
+      ),
+    );
+  }).pipe(Effect.provide(RuntimeContext.phantom));
+}
+
+export const WEBERBROTHERS_DETAIL_CACHE_KEY = "weberbrothers-detail-cache/v1/cache.json.gz";
+const MAX_WEBERBROTHERS_CACHE_UNCOMPRESSED_BYTES = 32 * 1024 * 1024;
+const EMPTY_WEBERBROTHERS_CACHE: WeberbrothersDetailCacheMap = {};
+
+const WeberbrothersDetailCacheDocumentSchema = Schema.Struct({
+  version: Schema.Literal(1),
+  updatedAt: natural,
+  entries: WeberbrothersDetailCacheMap,
+});
+
+const decodeWeberbrothersDetailCacheDocument = Schema.decodeUnknownOption(
+  WeberbrothersDetailCacheDocumentSchema,
+);
+
+function parseWeberbrothersDetailCacheBytes(
+  raw: Uint8Array,
+  nowMs: number,
+): Record<string, WeberbrothersDetailCacheEntry> {
+  if (raw.byteLength === 0) return {};
+
+  let parsed: unknown;
+
+  try {
+    const json = gunzipSync(raw, {
+      maxOutputLength: MAX_WEBERBROTHERS_CACHE_UNCOMPRESSED_BYTES,
+    }).toString("utf8");
+
+    parsed = JSON.parse(json);
+  } catch {
+    return {};
+  }
+
+  const decoded = decodeWeberbrothersDetailCacheDocument(parsed);
+
+  if (Option.isNone(decoded)) return {};
+
+  const entries: Array<[string, WeberbrothersDetailCacheEntry]> = [];
+
+  for (const [postId, entry] of Object.entries(decoded.value.entries)) {
+    if (entry.expiresAt > nowMs) {
+      entries.push([postId, entry]);
+    }
+  }
+
+  return Object.fromEntries(entries);
+}
+
+function readObjectBytes(object: HandoffBucketObject) {
+  return Effect.gen(function* () {
+    if (object.arrayBuffer) {
+      return new Uint8Array(yield* object.arrayBuffer());
+    }
+
+    const text = yield* object.text();
+
+    return new TextEncoder().encode(text);
+  });
+}
+
+export function readWeberbrothersDetailCache(
+  bucket: HandoffBucket,
+  nowMs = Date.now(),
+): Effect.Effect<WeberbrothersDetailCacheMap, unknown> {
+  return Effect.gen(function* () {
+    const object = yield* bucket.get(WEBERBROTHERS_DETAIL_CACHE_KEY);
+
+    if (!object) return EMPTY_WEBERBROTHERS_CACHE;
+
+    const bytes = yield* readObjectBytes(object);
+
+    return parseWeberbrothersDetailCacheBytes(bytes, nowMs);
+  }).pipe(Effect.provide(RuntimeContext.phantom));
+}
+
+export function mergeWeberbrothersDetailCache(
+  bucket: HandoffBucket,
+  updates: WeberbrothersDetailCacheMap,
+  nowMs = Date.now(),
+): Effect.Effect<WeberbrothersDetailCacheMap, unknown> {
+  return Effect.gen(function* () {
+    const validUpdates: Array<[string, WeberbrothersDetailCacheEntry]> = [];
+
+    for (const [postId, entry] of Object.entries(updates)) {
+      if (entry.expiresAt > nowMs) {
+        validUpdates.push([postId, entry]);
+      }
+    }
+
+    if (validUpdates.length === 0) return EMPTY_WEBERBROTHERS_CACHE;
+
+    for (let attempt = 1; attempt <= MAX_CONDITIONAL_PUT_ATTEMPTS; attempt += 1) {
+      const existingObj = yield* bucket.get(WEBERBROTHERS_DETAIL_CACHE_KEY);
+
+      const merged = existingObj
+        ? parseWeberbrothersDetailCacheBytes(yield* readObjectBytes(existingObj), nowMs)
+        : {};
+
+      for (const [postId, entry] of validUpdates) {
+        merged[postId] = entry;
+      }
+
+      const payload = gzipSync(
+        Buffer.from(
+          JSON.stringify({
+            version: 1,
+            updatedAt: nowMs,
+            entries: merged,
+          }),
+          "utf8",
+        ),
+      );
+
+      const putOptions = conditionalPutOptions(existingObj, "application/gzip");
+
+      const written = yield* bucket.put(
+        WEBERBROTHERS_DETAIL_CACHE_KEY,
+        new Uint8Array(payload),
+        putOptions,
+      );
+
+      if (putOptions.onlyIf === undefined || written !== null) return merged;
+    }
+
+    return yield* Effect.fail(
+      new Error(
+        `Concurrent R2 conditional PUT retries exhausted for ${WEBERBROTHERS_DETAIL_CACHE_KEY} after ${MAX_CONDITIONAL_PUT_ATTEMPTS} attempts.`,
+      ),
+    );
+  }).pipe(Effect.provide(RuntimeContext.phantom));
+}
+
+export const URGIIS_CENSUS_SEEDS_PREFIX = "urgiis-census-seeds/v1/";
+const PACKED_SNAPSHOT_GZIP_PREFIX = "snapshot-gzip-v1:";
+
+export function readUrgiisCensusSeeds(bucket: HandoffBucket) {
+  return Effect.gen(function* () {
+    const seeds: Record<string, string> = {};
+
+    if (!bucket.list) return seeds;
+
+    let listCursor: string | undefined = undefined;
+    const keys: string[] = [];
+
+    while (true) {
+      const listing: HandoffBucketListResult = yield* bucket.list(
+        listCursor !== undefined
+          ? { prefix: URGIIS_CENSUS_SEEDS_PREFIX, cursor: listCursor }
+          : { prefix: URGIIS_CENSUS_SEEDS_PREFIX },
+      );
+
+      for (const obj of listing.objects) {
+        if (obj.key.startsWith(URGIIS_CENSUS_SEEDS_PREFIX)) {
+          keys.push(obj.key);
+        }
+      }
+
+      if (!listing.truncated || listing.cursor === undefined) break;
+
+      listCursor = listing.cursor;
+    }
+
+    for (const key of keys) {
+      const object = yield* bucket.get(key);
+
+      if (!object) continue;
+
+      const bytes = yield* readObjectBytes(object);
+
+      if (bytes.byteLength === 0) continue;
+
+      seeds[key] = PACKED_SNAPSHOT_GZIP_PREFIX + Buffer.from(bytes).toString("base64");
+    }
+
+    return seeds;
   }).pipe(Effect.provide(RuntimeContext.phantom));
 }

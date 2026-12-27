@@ -11,15 +11,29 @@ import {
   parseDurableSourceCursor,
   serializeDurableSourceCursor,
 } from "../../src/server/ingestion/durable-source";
-import type { fetchDurableSourceChunk } from "../../src/server/ingestion/durable-source-fetch";
+import type {
+  DurableSourceFetchRuntimeOptions,
+  fetchDurableSourceChunk,
+} from "../../src/server/ingestion/durable-source-fetch";
 import type { FetchedDurableSourceChunk } from "../../src/server/ingestion/durable-ingestion-types";
+import { AutorecyclerOrgGeoStoreContext } from "../../src/server/ingestion/autorecycler-geo";
 import { IngestionSnapshotStore } from "../../src/server/ingestion/ingestion-snapshot-store";
+import {
+  KernelUsageStoreContext,
+  type KernelUsageEntry,
+} from "../../src/server/ingestion/kernel-usage-store";
 import {
   ProviderChunkClock,
   type ProviderDeferralKind,
 } from "../../src/server/ingestion/provider-chunk-clock";
 import { ShopifyYardProviderError } from "../../src/server/ingestion/shopify-yard-client";
+import {
+  KernelUsageEntrySchema,
+  parseDurableSourceCrawlContext,
+  type DurableSourceCrawlContext,
+} from "../../src/server/ingestion/source-crawl-context";
 import { URGIIS_MAX_CURSOR_BYTES } from "../../src/server/ingestion/urgiis-cursor";
+import { createWeberbrothersMemoryDetailCache } from "../../src/server/ingestion/weberbrothers-detail-cache";
 
 const DEFAULT_DEFERRAL_DELAY_MS = 5 * 60_000;
 const MIN_DEFERRAL_DELAY_MS = 60_000;
@@ -156,8 +170,112 @@ export function isTerminalChunk<Source extends IngestionSource>(
 const UNPLACED_LOCATION = "*";
 
 const PACKED_CURSOR = "gzip:";
+const PACKED_JSON_PREFIX = "gzip-json-v1:";
+const PACKED_SNAPSHOT_GZIP_PREFIX = "snapshot-gzip-v1:";
 export const PACK_CURSOR_BYTES = 1024 * 1024;
 const MAX_CURSOR_BYTES = 64 * 1024 * 1024;
+const MAX_SOURCE_CONTEXT_BYTES = 32 * 1024 * 1024;
+const MAX_SNAPSHOT_SEED_BYTES = 16 * 1024 * 1024;
+const MAX_SOURCE_CONTEXT_CACHE = 4;
+
+const parsedSourceContextCache = new Map<string, DurableSourceCrawlContext>();
+const parsedUrgiisSeedCache = new Map<
+  string,
+  { readonly wire: string; readonly state: unknown }
+>();
+
+function unpackSourceContextData(
+  raw: unknown,
+): DurableSourceCrawlContext | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const gzipPrefix =
+    typeof raw === "string"
+      ? raw.startsWith(PACKED_JSON_PREFIX)
+        ? PACKED_JSON_PREFIX
+        : raw.startsWith(PACKED_CURSOR)
+          ? PACKED_CURSOR
+          : null
+      : null;
+  if (typeof raw === "string" && gzipPrefix !== null) {
+    const cached = parsedSourceContextCache.get(raw);
+    if (cached !== undefined) {
+      parsedSourceContextCache.delete(raw);
+      parsedSourceContextCache.set(raw, cached);
+      return cached;
+    }
+    const json = gunzipSync(
+      Buffer.from(raw.slice(gzipPrefix.length), "base64"),
+      { maxOutputLength: MAX_SOURCE_CONTEXT_BYTES },
+    ).toString("utf8");
+    const parsed = parseDurableSourceCrawlContext(JSON.parse(json));
+    if (parsed !== undefined) {
+      parsedSourceContextCache.set(raw, parsed);
+      while (parsedSourceContextCache.size > MAX_SOURCE_CONTEXT_CACHE) {
+        const oldest = parsedSourceContextCache.keys().next().value;
+        if (oldest === undefined) break;
+        parsedSourceContextCache.delete(oldest);
+      }
+    }
+    return parsed;
+  }
+  return parseDurableSourceCrawlContext(raw);
+}
+
+function unpackSnapshotGzipSeed(path: string, wire: string): unknown {
+  const cached = parsedUrgiisSeedCache.get(path);
+  if (cached !== undefined && cached.wire === wire) {
+    return cached.state;
+  }
+  if (!wire.startsWith(PACKED_SNAPSHOT_GZIP_PREFIX)) {
+    throw new Error(
+      `Invalid URG IIS census seed encoding for ${path}: expected ${PACKED_SNAPSHOT_GZIP_PREFIX}.`,
+    );
+  }
+  const json = gunzipSync(
+    Buffer.from(wire.slice(PACKED_SNAPSHOT_GZIP_PREFIX.length), "base64"),
+    { maxOutputLength: MAX_SNAPSHOT_SEED_BYTES },
+  ).toString("utf8");
+  const parsed: unknown = JSON.parse(json);
+  const state =
+    typeof parsed === "object" &&
+    parsed !== null &&
+    "checkpointState" in parsed
+      ? (parsed as { checkpointState: unknown }).checkpointState
+      : parsed;
+  parsedUrgiisSeedCache.set(path, { wire, state });
+  return state;
+}
+
+function parseSourceContextEnvelope(raw: unknown): {
+  readonly data?: DurableSourceCrawlContext;
+  readonly kernelUsage: readonly KernelUsageEntry[];
+} {
+  if (raw === undefined || raw === null) return { kernelUsage: [] };
+  if (typeof raw !== "object") {
+    return {
+      data: unpackSourceContextData(raw),
+      kernelUsage: [],
+    };
+  }
+  const record = raw as Record<string, unknown>;
+  if ("kind" in record && typeof record.kind === "string") {
+    return {
+      data: unpackSourceContextData(record),
+      kernelUsage: [],
+    };
+  }
+  const kernelUsage: KernelUsageEntry[] = [];
+  if (Array.isArray(record.kernelUsage)) {
+    for (const item of record.kernelUsage) {
+      const parsed = KernelUsageEntrySchema.safeParse(item);
+      if (parsed.success) kernelUsage.push(parsed.data);
+    }
+  }
+  return {
+    data: unpackSourceContextData(record.data),
+    kernelUsage,
+  };
+}
 
 /** The Worker sends a packed cursor straight back, usually to the same process.
  * Reading 10+ MiB of evidence again takes longer than fetching the next pages,
@@ -331,6 +449,7 @@ export interface ChunkRequestPayload {
   cursor?: unknown;
   checkpointState?: unknown;
   previousCursor?: unknown;
+  sourceContext?: unknown;
 }
 
 export async function handleChunkRequest(
@@ -355,6 +474,51 @@ export async function handleChunkRequest(
             serializeDurableSourceCursor(payload.cursor as DurableSourceCursor),
           );
 
+  const envelope = parseSourceContextEnvelope(payload.sourceContext);
+  const sourceContext = envelope.data;
+  const kernelUsageStore = KernelUsageStoreContext.inMemory(
+    envelope.kernelUsage,
+  );
+  const autorecyclerOrgGeoStore =
+    source === "autorecycler"
+      ? AutorecyclerOrgGeoStoreContext.inMemory(
+          sourceContext?.kind === "autorecycler" ? sourceContext.orgs : [],
+        )
+      : undefined;
+  const weberbrothersDetailCache =
+    source === "weberbrothers"
+      ? createWeberbrothersMemoryDetailCache(
+          sourceContext?.kind === "weberbrothers" ? sourceContext.entries : {},
+        )
+      : undefined;
+  const urgiisCensusSeeds =
+    source === "urgiis" && sourceContext?.kind === "urgiis"
+      ? sourceContext.censusSeeds
+      : undefined;
+  const loadUrgiisCensusSeed = urgiisCensusSeeds
+    ? async (path: string): Promise<unknown> => {
+        const wire = urgiisCensusSeeds[path];
+        if (wire === undefined) {
+          throw new Error(
+            `URG IIS census seed ${path} is missing from R2 HandoffSnapshots sourceContext. Prior published inventory is preserved.`,
+          );
+        }
+        return unpackSnapshotGzipSeed(path, wire);
+      }
+    : undefined;
+
+  const runtimeOptions: DurableSourceFetchRuntimeOptions = {
+    ...(sourceContext !== undefined ? { sourceContext } : {}),
+    ...(loadUrgiisCensusSeed !== undefined ? { loadUrgiisCensusSeed } : {}),
+    ...(autorecyclerOrgGeoStore !== undefined
+      ? { autorecyclerOrgGeoStore }
+      : {}),
+    ...(weberbrothersDetailCache !== undefined
+      ? { weberbrothersDetailCache }
+      : {}),
+    kernelUsageStore,
+  };
+
   const runFetch = fetcher ?? (await loadDefaultFetcher());
   let chunk: FetchedDurableSourceChunk<typeof source>;
   try {
@@ -368,6 +532,7 @@ export async function handleChunkRequest(
       undefined,
       unpackPreviousCursor(payload.previousCursor),
       requestedAt,
+      runtimeOptions,
     );
   } catch (cause) {
     const deferral = ProviderChunkClock.deferralOf(cause);
@@ -436,6 +601,13 @@ export async function handleChunkRequest(
         ? ProviderChunkClock.formatDiagnostic(diagnostic)
         : "";
     const yardIssues = extractChunkYardIssues(cursor, payload.checkpointState);
+    const kernelUsageEvents = kernelUsageStore.recordedEntries();
+    const autorecyclerOrgGeoUpdates =
+      autorecyclerOrgGeoStore?.recordedUpdates() ?? [];
+    const weberbrothersDetailUpdates =
+      weberbrothersDetailCache?.recordedWrites() ?? {};
+    const hasWeberbrothersUpdates =
+      Object.keys(weberbrothersDetailUpdates).length > 0;
     return {
       source,
       status: "paused" as const,
@@ -455,6 +627,11 @@ export async function handleChunkRequest(
       ...(payload.checkpointState !== undefined
         ? { checkpointState: payload.checkpointState }
         : {}),
+      ...(kernelUsageEvents.length > 0 ? { kernelUsageEvents } : {}),
+      ...(autorecyclerOrgGeoUpdates.length > 0
+        ? { autorecyclerOrgGeoUpdates }
+        : {}),
+      ...(hasWeberbrothersUpdates ? { weberbrothersDetailUpdates } : {}),
       retryAfterMs,
     };
   }
@@ -556,6 +733,13 @@ export async function handleChunkRequest(
       : chunk.warnings,
   );
   const yardIssues = extractChunkYardIssues(nextCursor, chunk.checkpointState);
+  const kernelUsageEvents = kernelUsageStore.recordedEntries();
+  const autorecyclerOrgGeoUpdates =
+    autorecyclerOrgGeoStore?.recordedUpdates() ?? [];
+  const weberbrothersDetailUpdates =
+    weberbrothersDetailCache?.recordedWrites() ?? {};
+  const hasWeberbrothersUpdates =
+    Object.keys(weberbrothersDetailUpdates).length > 0;
 
   return {
     source,
@@ -582,6 +766,11 @@ export async function handleChunkRequest(
     ...(chunk.checkpointState !== undefined && !checkpointStatePersisted
       ? { checkpointState: chunk.checkpointState }
       : {}),
+    ...(kernelUsageEvents.length > 0 ? { kernelUsageEvents } : {}),
+    ...(autorecyclerOrgGeoUpdates.length > 0
+      ? { autorecyclerOrgGeoUpdates }
+      : {}),
+    ...(hasWeberbrothersUpdates ? { weberbrothersDetailUpdates } : {}),
     ...(chunk.restart ? { restart: true } : {}),
     ...(chunk.failureKind ? { failureKind: chunk.failureKind } : {}),
     ...(retryAfterMs > 0 ? { retryAfterMs } : {}),
@@ -803,6 +992,7 @@ export function createIngestionContainerHandler(options?: {
               cursor: candidate.cursor,
               checkpointState: candidate.checkpointState,
               previousCursor: candidate.previousCursor,
+              sourceContext: candidate.sourceContext,
             },
             fetcher,
             snapshotStore,

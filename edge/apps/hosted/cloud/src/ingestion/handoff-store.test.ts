@@ -1,28 +1,41 @@
 import { describe, expect, it } from "bun:test";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { RuntimeContext } from "alchemy";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Effect, Option, Schema } from "effect";
 import { CensusIdentity, CensusVehicle, CensusYard } from "../publication/contracts.ts";
 import { IngestionDay } from "./contracts.ts";
 import {
+  AUTORECYCLER_ORG_GEO_KEY,
   clearProgressCheckpoint,
   diagnosticsLatestKey,
   diagnosticsRunKey,
   handoffKey,
+  kernelUsageKey,
+  kernelUsageMonth,
+  mergeAutorecyclerOrgGeos,
+  mergeKernelUsageEntries,
+  mergeWeberbrothersDetailCache,
   parseDiagnosticsPath,
   parseHandoffPath,
   progressStreamedPartKey,
+  readAutorecyclerOrgGeos,
   readHandoffSnapshot,
+  readKernelUsageEntries,
   readProgressCheckpoint,
   readRunDiagnostics,
   readStreamedVehiclePart,
   readTerminalCursor,
+  readUrgiisCensusSeeds,
+  readWeberbrothersDetailCache,
   storeHandoffSnapshot,
   storeProgressCheckpoint,
   storeRunDiagnostics,
   storeStreamedVehiclePart,
   storeTerminalCursor,
   terminalCursorKey,
+  URGIIS_CENSUS_SEEDS_PREFIX,
+  WEBERBROTHERS_DETAIL_CACHE_KEY,
   type HandoffBucket,
   type HandoffSnapshot,
   type ProgressCheckpoint,
@@ -30,12 +43,16 @@ import {
 } from "./handoff-store.ts";
 import { CheckpointDiagnostics, type RunDiagnostics } from "./run-diagnostics.ts";
 
+function toText(value: string | Uint8Array): string {
+  return value instanceof Uint8Array ? new TextDecoder().decode(value) : value;
+}
+
 function fakeBucket(): HandoffBucket {
   const objects = new Map<string, string>();
 
   return {
     put: (key, value) => {
-      objects.set(key, value);
+      objects.set(key, toText(value));
 
       return Effect.succeed(null);
     },
@@ -46,6 +63,99 @@ function fakeBucket(): HandoffBucket {
 
       return Effect.succeed({ text: () => Effect.succeed(value) });
     },
+  };
+}
+
+function makeEtagBucket(options?: {
+  readonly injectConflictOnce?: {
+    readonly key: string;
+    readonly value: Uint8Array;
+  };
+}) {
+  const objects = new Map<string, { bytes: Uint8Array; etag: string }>();
+  let version = 0;
+  let conflictInjected = false;
+  let putCalls = 0;
+  let preconditionFailures = 0;
+
+  const setRaw = (key: string, value: string | Uint8Array) => {
+    version += 1;
+
+    const bytes =
+      value instanceof Uint8Array ? new Uint8Array(value) : new TextEncoder().encode(value);
+
+    const etag = `etag-${version}`;
+    objects.set(key, { bytes, etag });
+
+    return etag;
+  };
+
+  const bucket: HandoffBucket = {
+    put: (key, value, putOptions) =>
+      Effect.sync(() => {
+        putCalls += 1;
+
+        if (
+          !conflictInjected &&
+          options?.injectConflictOnce !== undefined &&
+          options.injectConflictOnce.key === key
+        ) {
+          conflictInjected = true;
+          setRaw(key, options.injectConflictOnce.value);
+        }
+
+        const current = objects.get(key);
+        const onlyIf = putOptions?.onlyIf;
+
+        if (onlyIf?.etagDoesNotMatch === "*" && current !== undefined) {
+          preconditionFailures += 1;
+
+          return null;
+        }
+
+        if (
+          onlyIf?.etagMatches !== undefined &&
+          (current === undefined || current.etag !== onlyIf.etagMatches)
+        ) {
+          preconditionFailures += 1;
+
+          return null;
+        }
+
+        const etag = setRaw(key, value);
+
+        return { key, etag };
+      }),
+    get: (key) =>
+      Effect.sync(() => {
+        const entry = objects.get(key);
+
+        if (!entry) return null;
+
+        return {
+          etag: entry.etag,
+          text: () => Effect.succeed(new TextDecoder().decode(entry.bytes)),
+          arrayBuffer: () => Effect.succeed(new Uint8Array(entry.bytes).buffer),
+        };
+      }),
+    list: (listOptions) =>
+      Effect.sync(() => {
+        const prefix = listOptions?.prefix ?? "";
+        const matched: { readonly key: string }[] = [];
+
+        for (const key of objects.keys()) {
+          if (key.startsWith(prefix)) matched.push({ key });
+        }
+
+        return { objects: matched, truncated: false };
+      }),
+  };
+
+  return {
+    bucket,
+    objects,
+    setRaw,
+    stats: () => ({ putCalls, preconditionFailures }),
   };
 }
 
@@ -435,7 +545,7 @@ describe("handoff-store", () => {
 
     const bucket: HandoffBucket = {
       put: (key, value) => {
-        objects.set(key, value);
+        objects.set(key, toText(value));
 
         return Effect.succeed(null);
       },
@@ -768,7 +878,7 @@ describe("handoff-store", () => {
 
     const bucket: HandoffBucket = {
       put: (key, value) => {
-        objects.set(key, value);
+        objects.set(key, toText(value));
 
         return Effect.succeed(null);
       },
@@ -889,7 +999,7 @@ describe("handoff-store", () => {
 
     const bucket: HandoffBucket = {
       put: (key, value) => {
-        objects.set(key, value);
+        objects.set(key, toText(value));
 
         return Effect.succeed(null);
       },
@@ -989,5 +1099,170 @@ describe("handoff-store", () => {
     expect(
       await Effect.runPromise(readProgressCheckpoint(bucket, "2026-12-26", "pyp")),
     ).toMatchObject({ status: "corrupt" });
+  });
+
+  it("merges Kernel usage ledgers with conditional PUT etag retry so concurrent updates are never lost", async () => {
+    const month = kernelUsageMonth(Date.parse("2026-12-27T01:00:00Z"));
+    expect(month).toBe("2026-12");
+
+    const key = kernelUsageKey("urgiis", month);
+
+    const concurrentPayload = new TextEncoder().encode(
+      JSON.stringify({
+        version: 1,
+        source: "urgiis",
+        month,
+        entries: [
+          {
+            id: "concurrent-writer",
+            source: "urgiis",
+            mode: "headless",
+            startedAt: 500,
+            endedAt: 1500,
+          },
+        ],
+      }),
+    );
+
+    const r2 = makeEtagBucket({
+      injectConflictOnce: { key, value: concurrentPayload },
+    });
+
+    await Effect.runPromise(
+      mergeKernelUsageEntries(r2.bucket, "urgiis", month, [
+        {
+          id: "local-writer",
+          source: "urgiis",
+          mode: "headless",
+          startedAt: 2000,
+          endedAt: 3000,
+        },
+      ]),
+    );
+
+    expect(r2.stats()).toEqual({ putCalls: 2, preconditionFailures: 1 });
+    expect(await Effect.runPromise(readKernelUsageEntries(r2.bucket, "urgiis", month))).toEqual([
+      {
+        id: "concurrent-writer",
+        source: "urgiis",
+        mode: "headless",
+        startedAt: 500,
+        endedAt: 1500,
+      },
+      {
+        id: "local-writer",
+        source: "urgiis",
+        mode: "headless",
+        startedAt: 2000,
+        endedAt: 3000,
+      },
+    ]);
+  });
+
+  it("reads and merges AutoRecycler org geo cache in R2 with conditional PUT retry", async () => {
+    const concurrentGeo = {
+      orgLookup: "100__LOOKUP__100x1",
+      lat: 39.7,
+      lng: -86.1,
+      locationName: "Yard A",
+      locationCity: "Indianapolis",
+      state: "Indiana",
+      stateAbbr: "IN",
+    };
+
+    const newGeo = {
+      orgLookup: "200__LOOKUP__200x2",
+      lat: 35.2,
+      lng: -80.8,
+      locationName: "Yard B",
+      locationCity: "Charlotte",
+      state: "North Carolina",
+      stateAbbr: "NC",
+      address: "123 Yard Way",
+    };
+
+    const r2 = makeEtagBucket({
+      injectConflictOnce: {
+        key: AUTORECYCLER_ORG_GEO_KEY,
+        value: new TextEncoder().encode(
+          JSON.stringify({ version: 1, updatedAt: 1000, orgs: [concurrentGeo] }),
+        ),
+      },
+    });
+
+    await Effect.runPromise(mergeAutorecyclerOrgGeos(r2.bucket, [newGeo], 2000));
+
+    expect(r2.stats()).toEqual({ putCalls: 2, preconditionFailures: 1 });
+    expect(await Effect.runPromise(readAutorecyclerOrgGeos(r2.bucket))).toEqual([
+      concurrentGeo,
+      newGeo,
+    ]);
+  });
+
+  it("reads, prunes expired 90-day entries, and merges Weber Brothers detail cache in R2 with conditional PUT retry", async () => {
+    const nowMs = Date.parse("2026-12-27T00:00:00Z");
+
+    const concurrentGz = new Uint8Array(
+      gzipSync(
+        Buffer.from(
+          JSON.stringify({
+            version: 1,
+            updatedAt: nowMs - 10_000,
+            entries: {
+              "1001": { expiresAt: nowMs + 60_000, record: { id: "1001" } },
+              expired: { expiresAt: nowMs - 1, record: { id: "expired" } },
+            },
+          }),
+          "utf8",
+        ),
+      ),
+    );
+
+    const r2 = makeEtagBucket({
+      injectConflictOnce: {
+        key: WEBERBROTHERS_DETAIL_CACHE_KEY,
+        value: concurrentGz,
+      },
+    });
+
+    await Effect.runPromise(
+      mergeWeberbrothersDetailCache(
+        r2.bucket,
+        {
+          "1002": { expiresAt: nowMs + 120_000, record: { id: "1002" } },
+        },
+        nowMs,
+      ),
+    );
+
+    expect(r2.stats()).toEqual({ putCalls: 2, preconditionFailures: 1 });
+    expect(await Effect.runPromise(readWeberbrothersDetailCache(r2.bucket, nowMs))).toEqual({
+      "1001": { expiresAt: nowMs + 60_000, record: { id: "1001" } },
+      "1002": { expiresAt: nowMs + 120_000, record: { id: "1002" } },
+    });
+  });
+
+  it("loads URG IIS census seed blobs from R2 prefix without altering gzipped bytes", async () => {
+    const r2 = makeEtagBucket();
+    const key = `${URGIIS_CENSUS_SEEDS_PREFIX}fitz/state.json-test.gz`;
+
+    const rawPayload = JSON.stringify({
+      vehicles: [],
+      observedVins: [],
+      checkpointState: { ok: 1 },
+    });
+
+    const gz = new Uint8Array(gzipSync(Buffer.from(rawPayload, "utf8")));
+    r2.setRaw(key, gz);
+
+    const loaded = await Effect.runPromise(readUrgiisCensusSeeds(r2.bucket));
+    expect(Object.keys(loaded)).toEqual([key]);
+    expect(loaded[key]?.startsWith("snapshot-gzip-v1:")).toBe(true);
+
+    const decoded = gunzipSync(
+      Buffer.from((loaded[key] ?? "").slice("snapshot-gzip-v1:".length), "base64"),
+    ).toString("utf8");
+
+    expect(decoded).toBe(rawPayload);
   });
 });

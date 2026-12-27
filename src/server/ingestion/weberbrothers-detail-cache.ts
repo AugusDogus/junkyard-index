@@ -14,6 +14,11 @@ export const WEBERBROTHERS_DETAIL_CACHE_TTL_SECONDS = 90 * 24 * 60 * 60;
 const CACHE_READ_BATCH_SIZE = 200;
 const CACHE_READ_CONCURRENCY = 4;
 
+export interface WeberbrothersDetailCacheEntry {
+  readonly expiresAt: number;
+  readonly record: WeberbrothersRecord;
+}
+
 export interface WeberbrothersDetailCache {
   read: (
     postIds: readonly string[],
@@ -24,6 +29,49 @@ export interface WeberbrothersDetailCache {
   write: (
     records: Readonly<Record<string, WeberbrothersRecord>>,
   ) => Effect.Effect<void, WeberbrothersProviderError | ProviderChunkDeferral>;
+}
+
+/** In-memory Weber Brothers detail cache backed by an R2 snapshot passed via
+ * `sourceContext` and merged back to R2 via `recordedWrites()` after each chunk.
+ * Enforces the same 90-day TTL semantics as the retired Upstash Redis cache. */
+export function createWeberbrothersMemoryDetailCache(
+  initialEntries: Readonly<Record<string, WeberbrothersDetailCacheEntry>> = {},
+  options?: {
+    readonly now?: () => number;
+    readonly ttlSeconds?: number;
+  },
+): WeberbrothersDetailCache & {
+  recordedWrites(): Record<string, WeberbrothersDetailCacheEntry>;
+} {
+  const now = options?.now ?? (() => Date.now());
+  const ttlMs =
+    (options?.ttlSeconds ?? WEBERBROTHERS_DETAIL_CACHE_TTL_SECONDS) * 1_000;
+  const store = new Map<string, WeberbrothersDetailCacheEntry>(
+    Object.entries(initialEntries),
+  );
+  const writes = new Map<string, WeberbrothersDetailCacheEntry>();
+
+  return {
+    read: (postIds) =>
+      Effect.sync(() => {
+        const currentMs = now();
+        return postIds.map((postId) => {
+          const entry = store.get(postId);
+          if (!entry || entry.expiresAt <= currentMs) return null;
+          return entry.record;
+        });
+      }),
+    write: (records) =>
+      Effect.sync(() => {
+        const expiresAt = now() + ttlMs;
+        for (const [postId, record] of Object.entries(records)) {
+          const entry: WeberbrothersDetailCacheEntry = { expiresAt, record };
+          store.set(postId, entry);
+          writes.set(postId, entry);
+        }
+      }),
+    recordedWrites: () => Object.fromEntries(writes),
+  };
 }
 
 /** Validate a cached detail record against the live listing post. Any schema
