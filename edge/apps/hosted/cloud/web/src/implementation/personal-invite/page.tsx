@@ -130,8 +130,7 @@ function buildSecondaryCtaLabel(data: PersonalInviteReady): string {
   return "Browse all vehicles";
 }
 
-const outlineButtonClass = (size: "sm" | "lg") =>
-  `${buttonVariants({ variant: "outline", size })} !border-border dark:!border-input`;
+const outlineButtonClass = (size: "sm" | "lg") => buttonVariants({ variant: "outline", size });
 
 export function PersonalInvitePage({ data }: { readonly data: PersonalInvitePayload }) {
   if (data.kind === "invalid") {
