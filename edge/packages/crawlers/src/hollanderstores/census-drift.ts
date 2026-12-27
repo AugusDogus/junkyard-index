@@ -16,15 +16,17 @@ function fieldValue(row: HollanderRow, field: keyof HollanderRow) {
   return value === undefined ? "absent" : JSON.stringify(value);
 }
 
-/** Shown vehicle fields excluding the internal VehicleDealerShowParts path ID (`url`). */
+/** Shown vehicle identity fields excluding the internal VehicleDealerShowParts
+ * path ID (`url`) and photo (`imageUrl`), which often differs across duplicate
+ * listings of the same physical vehicle; per-URL `fieldChanges` still checks
+ * `imageUrl` on every surviving row. */
 function sameShownFields(a: HollanderRow, b: HollanderRow): boolean {
   return (
     a.displayYear === b.displayYear &&
     a.make === b.make &&
     a.model === b.model &&
     a.vin === b.vin &&
-    a.stock === b.stock &&
-    (a.imageUrl ?? null) === (b.imageUrl ?? null)
+    a.stock === b.stock
   );
 }
 
