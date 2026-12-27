@@ -46,6 +46,7 @@ export interface EngineDiagnostics {
   readonly rejectedDetails: readonly RejectedVehicleDiagnostic[];
   readonly cursorExceededSoftLimit: boolean;
   readonly pagesExecutedThisChunk: number;
+  readonly yardsMissingPriorCarList: readonly string[];
   readonly waitingForVinCount: number;
   readonly enrichmentOnlyDroppedCount: number;
   readonly confirmedFromPriorRoster: number;
@@ -61,6 +62,7 @@ export function emptyDiagnostics(overrides?: Partial<EngineDiagnostics>): Engine
     rejectedDetails: [],
     cursorExceededSoftLimit: false,
     pagesExecutedThisChunk: 0,
+    yardsMissingPriorCarList: [],
     waitingForVinCount: 0,
     enrichmentOnlyDroppedCount: 0,
     confirmedFromPriorRoster: 0,
@@ -165,6 +167,7 @@ function toStepState<TState extends JsonValue | undefined>(
     closingCandidates: [...b.closingCandidates],
     closingFailedPageKeys: new Set(b.closingFailedPageKeys),
     partRecords: b.partRecords.map((r) => ({ ...r })),
+    badRows: [...(b.badRows ?? [])],
     enrichmentDiscrepancies: [...b.enrichmentDiscrepancies],
     closingEnrichmentDiscrepancies: [...b.closingEnrichmentDiscrepancies],
     guardFailures: [...b.guardFailures],
@@ -179,9 +182,11 @@ function toStepState<TState extends JsonValue | undefined>(
     observedVinParts: [...b.observedVinParts],
     receiptParts: [...b.receiptParts],
     seenOpeningVinsByYard: new Map(),
+    seenOpeningVinsByYardPart: new Map(),
     rejectedDetails: [],
     counts: { ...b.counts },
     sourceClaimedTotal: b.sourceClaimedTotal,
+    closingSourceClaimedTotal: b.closingSourceClaimedTotal ?? null,
     // SAFETY: b.sourceState was initialized from TState.
     sourceState: b.sourceState as TState,
     cachedEmptyRetries: 0,
@@ -244,7 +249,9 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         closingFailedPageKeys: [],
         counts: EngineProgress.emptyCounts(),
         sourceClaimedTotal: null,
+        closingSourceClaimedTotal: null,
         partRecords: [],
+        badRows: [],
         enrichmentDiscrepancies: [],
         closingEnrichmentDiscrepancies: [],
         guardFailures: [],
@@ -272,19 +279,26 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         Effect.map((p) => p.envelope),
       );
 
-    let progress: EngineProgressV1<TState> =
-      input.cursor === null
-        ? freshProgress(0)
-        : yield* EngineProgress.unpackCursor(input.cursor, input.partStore, {
-            source: input.definition.source,
-            runId: input.runId,
-          }).pipe(
-            Effect.map((u) => ({
-              ...u,
-              // SAFETY: sourceState was serialized from this SourceDefinition's TState.
-              sourceState: u.sourceState as TState,
-            })),
-          );
+    let progress: EngineProgressV1<TState>;
+
+    if (input.cursor === null) {
+      progress = freshProgress(0);
+    } else {
+      const unpacked = yield* EngineProgress.unpackCursor(input.cursor, input.partStore, {
+        source: input.definition.source,
+        runId: input.runId,
+      });
+
+      if (unpacked.day !== input.day || input.cursor.day !== input.day) {
+        emitWarning(
+          `Cursor from day ${unpacked.day} discarded on day ${input.day}; restarting fresh from page 1.`,
+        );
+        progress = freshProgress(0);
+      } else {
+        // SAFETY: sourceState was serialized from this SourceDefinition's TState.
+        progress = { ...unpacked, sourceState: unpacked.sourceState as TState };
+      }
+    }
 
     const checkLifetime = (): "ok" | "restarted" | "expired-second" => {
       const t = now();
@@ -329,9 +343,24 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
     if (initialExpiry === "expired-second") return failSecondExpiry(yield* pack(progress));
 
     for (const entry of yield* readAllVehicles(input.partStore, state.vehicleParts)) {
+      const vin = entry.vehicle.vin.toUpperCase();
       const set = state.seenOpeningVinsByYard.get(entry.vehicle.locationCode) ?? new Set<string>();
-      set.add(entry.vehicle.vin.toUpperCase());
+      set.add(vin);
       state.seenOpeningVinsByYard.set(entry.vehicle.locationCode, set);
+      const pk = `${entry.vehicle.locationCode}::${entry.partKey.toLowerCase()}`;
+      const pSet = state.seenOpeningVinsByYardPart.get(pk) ?? new Set<string>();
+      pSet.add(vin);
+      state.seenOpeningVinsByYardPart.set(pk, pSet);
+    }
+
+    for (const ref of state.observedVinParts) {
+      for (const obs of yield* EngineProgress.readObservedVinPart(input.partStore, ref)) {
+        if (!obs.accepted || obs.partKey === undefined || obs.partKey === null) continue;
+        const pk = `${obs.yardCode}::${obs.partKey.toLowerCase()}`;
+        const pSet = state.seenOpeningVinsByYardPart.get(pk) ?? new Set<string>();
+        pSet.add(obs.vin.toUpperCase());
+        state.seenOpeningVinsByYardPart.set(pk, pSet);
+      }
     }
 
     const flushStaged = () =>
@@ -376,7 +405,9 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       closingFailedPageKeys: [...state.closingFailedPageKeys],
       counts: state.counts,
       sourceClaimedTotal: state.sourceClaimedTotal,
+      closingSourceClaimedTotal: state.closingSourceClaimedTotal,
       partRecords: state.partRecords,
+      badRows: state.badRows,
       enrichmentDiscrepancies: state.enrichmentDiscrepancies,
       closingEnrichmentDiscrepancies: state.closingEnrichmentDiscrepancies,
       guardFailures: state.guardFailures,
@@ -545,6 +576,12 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       partStore: input.partStore,
       scope,
     });
+
+    if (finalized.yardsMissingPriorCarList.length > 0) {
+      emitWarning(
+        `Prior car list missing for yard(s) ${finalized.yardsMissingPriorCarList.join(", ")}; nothing can be proved gone.`,
+      );
+    }
 
     const finalDiag = diag(finalized);
     const accepted = finalized.outcomes.filter((o) => VerifiedYardOutcomes.$is("AcceptedYard")(o));

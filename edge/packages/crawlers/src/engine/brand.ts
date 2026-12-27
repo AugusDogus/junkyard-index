@@ -19,6 +19,7 @@ export interface CompleteRead {
   readonly yardCode: string;
   readonly completePartKeys: ReadonlySet<string>;
   readonly provedGoneVins: readonly string[];
+  readonly priorCarListMissing: boolean;
   readonly unsettledShareRatio: number;
   readonly secondRead: SecondReadPassedVerdict;
 }
@@ -30,6 +31,7 @@ export interface CompleteReadEvidence {
   readonly secondRead: SecondReadPassedVerdict;
   readonly completePartKeys: ReadonlySet<string>;
   readonly candidateGoneVins: readonly string[];
+  readonly priorCarListMissing: boolean;
   readonly unsettledShareRatio: number;
   readonly maxUnsettledRatio: number;
   readonly unsettledHoldReason: "unreadable-slice-cap-exceeded" | "unsettled-share-cap-exceeded";
@@ -92,7 +94,8 @@ export function proveCompleteRead(
       [CompleteReadBrand]: "complete-read",
       yardCode: code,
       completePartKeys: e.completePartKeys,
-      provedGoneVins: e.candidateGoneVins,
+      provedGoneVins: e.priorCarListMissing ? [] : e.candidateGoneVins,
+      priorCarListMissing: e.priorCarListMissing,
       unsettledShareRatio: e.unsettledShareRatio,
       secondRead: e.secondRead,
     },
@@ -107,6 +110,7 @@ export type YardOutcome = Data.TaggedEnum<{
     readonly observedCount: number;
     readonly keptVehicles: readonly KeptVehicleRef[];
     readonly provedGoneVins: readonly string[];
+    readonly priorCarListMissing: boolean;
     readonly preservedSlices: readonly PreservedSliceSummary[];
     readonly confirmedFromPriorRoster: number;
     readonly waitingForVinCount: number;
@@ -148,6 +152,7 @@ export const VerifiedYardOutcomes = {
       observedCount: input.observedCount,
       keptVehicles: input.keptVehicles ?? [],
       provedGoneVins: input.proof.provedGoneVins,
+      priorCarListMissing: input.proof.priorCarListMissing,
       preservedSlices: input.preservedSlices,
       confirmedFromPriorRoster: input.confirmedFromPriorRoster ?? 0,
       waitingForVinCount: input.waitingForVinCount ?? 0,

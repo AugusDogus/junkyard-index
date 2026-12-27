@@ -172,6 +172,14 @@ export function recordedRunFromBundles(bundles: readonly Uint8Array[]): Recorded
 
   if (first === undefined) throw new Error("Cannot build RecordedRun from empty bundles.");
 
+  const truncatedFrame = frames.find((f) => f.header.truncated || f.header.requestBodyTruncated);
+
+  if (truncatedFrame !== undefined) {
+    throw new Error(
+      `Cannot replay truncated recording bundle: page seq ${truncatedFrame.header.seq} (${truncatedFrame.header.url}) is marked truncated.`,
+    );
+  }
+
   const dec = new TextDecoder();
 
   return {
@@ -278,6 +286,33 @@ export function replayRecordedRun<TRow, TState extends JsonValue | undefined>(in
 }): Effect.Effect<ReplayResult, LimitOverrideError | PartStoreError> {
   return Effect.gen(function* () {
     const partStore = createInMemoryPartStore();
+    const truncatedPage = input.recording.pages.find((p) => p.envelope.response.truncated === true);
+
+    if (truncatedPage !== undefined) {
+      return {
+        chunksExecuted: 0,
+        totalRestartsFromExpiry: 0,
+        cachedEmptyRetries: 0,
+        cachedEmptyPreserved: 0,
+        cursorExceededSoftLimit: false,
+        deferCount: 0,
+        retryLaterCount: 0,
+        finalOutcome: ChunkRunOutcome.Failed({
+          cursor: null,
+          reason: `Cannot replay truncated recording: ${truncatedPage.envelope.request.url} is marked truncated.`,
+          outcomes: [],
+          diagnostics: emptyDiagnostics(),
+        }),
+        vehicles: [],
+        receipts: [],
+        observedVins: [],
+        rejectedDetails: [],
+        warnings: [],
+        partStore,
+        requestsServed: 0,
+      };
+    }
+
     let clockMs = input.baseTimeMs ?? Date.parse(`${input.recording.day}T06:00:00.000Z`);
     let requestsServed = 0;
 

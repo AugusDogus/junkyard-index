@@ -1,33 +1,31 @@
-import { createHash } from "node:crypto";
 import { Effect, Result, Schema } from "effect";
-import { inventoryVin } from "../inventory-vin.ts";
 import type { ResolvedEngineLimits } from "./limits.ts";
-import {
-  YARD_PART_KEY,
-  type CompletedPageReceipt,
-  type EngineCounts,
-  type ObservedVinEntry,
-  type ObservedVinPartRef,
-  type PartCompletenessRecord,
-  type ReceiptPartRef,
-  type StagedVehicleEntry,
-  type TransportBlockedYard,
-  type VehiclePartRef,
-} from "./progress.ts";
+import { YARD_PART_KEY, type StagedVehicleEntry } from "./progress.ts";
 import {
   CensusVehicle,
   PageBody,
   VehicleResult,
+  type BadRowHint,
   type JsonValue,
   type PageRequest,
   type PriorRunSnapshot,
   type ReadOutcome,
-  type RosterEnrichmentDiscrepancy,
   type SourceDefinition,
   type YardDefinition,
-  type YardGuardFailure,
 } from "./public.ts";
-import { isClosingKey, originPageKey } from "./runner-closing.ts";
+import {
+  getPart,
+  isClosingKey,
+  originPageKey,
+  recordReceipt,
+  recordRejection,
+  resolveAllYards,
+  setMaxTotal,
+  targetYards,
+  validCanonicalVin,
+  type ChunkStepState,
+  type RejectedVehicleDiagnostic,
+} from "./runner-closing.ts";
 import { SecondRead } from "./second-read.ts";
 import {
   ChunkWallBudgetStreamError,
@@ -38,43 +36,7 @@ import {
   type TransportRegistry,
 } from "./transport.ts";
 
-export interface RejectedVehicleDiagnostic {
-  readonly yardCode: string;
-  readonly reason: string;
-  readonly vin: string | null;
-}
-
-type Mutable<T> = { -readonly [K in keyof T]: T[K] };
-
-export interface ChunkStepState<TState extends JsonValue | undefined> {
-  readonly waiting: PageRequest[];
-  readonly doneKeySet: Set<string>;
-  readonly pageAttempts: Record<string, number>;
-  readonly closingCandidates: PageRequest[];
-  readonly closingFailedPageKeys: Set<string>;
-  readonly partRecords: Mutable<PartCompletenessRecord>[];
-  readonly enrichmentDiscrepancies: RosterEnrichmentDiscrepancy[];
-  readonly closingEnrichmentDiscrepancies: RosterEnrichmentDiscrepancy[];
-  readonly guardFailures: YardGuardFailure[];
-  readonly transportBlockedYards: TransportBlockedYard[];
-  readonly discoveredYards: YardDefinition[];
-  readonly stagedOpeningVehicles: StagedVehicleEntry[];
-  readonly stagedClosingVehicles: StagedVehicleEntry[];
-  readonly stagedObservedVins: ObservedVinEntry[];
-  readonly stagedReceipts: CompletedPageReceipt[];
-  readonly vehicleParts: VehiclePartRef[];
-  readonly closingVehicleParts: VehiclePartRef[];
-  readonly observedVinParts: ObservedVinPartRef[];
-  readonly receiptParts: ReceiptPartRef[];
-  readonly seenOpeningVinsByYard: Map<string, Set<string>>;
-  readonly rejectedDetails: RejectedVehicleDiagnostic[];
-  counts: EngineCounts;
-  sourceClaimedTotal: number | null;
-  sourceState: TState;
-  cachedEmptyRetries: number;
-  cachedEmptyPreserved: number;
-  pagesExecutedThisChunk: number;
-}
+export { resolveAllYards, type ChunkStepState, type RejectedVehicleDiagnostic };
 
 export type PageStepDirective =
   | { readonly kind: "next" }
@@ -97,73 +59,6 @@ export interface PageStepContext<TRow, TState extends JsonValue | undefined> {
 }
 
 const isValidCensusVehicle = Schema.is(CensusVehicle);
-
-export function validCanonicalVin(vin: string, year: number): string | null {
-  const canonical = inventoryVin(vin, String(year));
-
-  return canonical === null || /^(.)\1+$/u.test(canonical) ? null : canonical;
-}
-
-export function resolveAllYards<TRow, TState extends JsonValue | undefined>(
-  definition: SourceDefinition<TRow, TState>,
-  discovered: readonly YardDefinition[],
-): readonly YardDefinition[] {
-  return definition.yards.kind === "static" ? definition.yards.yards : discovered;
-}
-
-function getPart(
-  records: Mutable<PartCompletenessRecord>[],
-  yardCode: string,
-  partKey: string,
-): Mutable<PartCompletenessRecord> {
-  const lower = partKey.toLowerCase();
-  const found = records.find((r) => r.yardCode === yardCode && r.partKey.toLowerCase() === lower);
-
-  if (found !== undefined) return found;
-
-  const created: Mutable<PartCompletenessRecord> = {
-    yardCode,
-    partKey,
-    make: null,
-    model: null,
-    pagesCompleted: 0,
-    listingPages: 0,
-    observedRows: 0,
-    rejectedOrBadRows: 0,
-    claimedTotal: null,
-    closingClaimedTotal: null,
-    failedOrIncomplete: false,
-    emptyUnconfirmed: false,
-    pageTotalFailed: false,
-    ambiguousJoin: false,
-    confirmedEmpty: false,
-    confirmedEmptyClosing: false,
-    truncated: false,
-    reason: null,
-  };
-
-  records.push(created);
-
-  return created;
-}
-
-function setMaxTotal(part: Mutable<PartCompletenessRecord>, count: number | undefined): void {
-  if (count === undefined) return;
-  part.claimedTotal = part.claimedTotal === null ? count : Math.max(part.claimedTotal, count);
-}
-
-function targetYards(
-  explicit: string | undefined,
-  pageYard: string | undefined,
-  known: ReadonlySet<string>,
-  all: readonly YardDefinition[],
-): readonly string[] {
-  if (explicit !== undefined && known.has(explicit)) return [explicit];
-
-  if (pageYard !== undefined && known.has(pageYard)) return [pageYard];
-
-  return all.map((y) => y.code);
-}
 
 function isolateFailedPage<TRow, TState extends JsonValue | undefined>(
   ctx: PageStepContext<TRow, TState>,
@@ -255,67 +150,6 @@ function pauseOnWallBudget<TRow, TState extends JsonValue | undefined>(
   return { kind: "continue-chunk" };
 }
 
-function recordRejection<TState extends JsonValue | undefined>(
-  state: ChunkStepState<TState>,
-  yardCode: string,
-  partKey: string,
-  reason: string,
-  vin: string | null,
-  targets: readonly string[],
-  identityKey?: string,
-): void {
-  state.counts = { ...state.counts, rejected: state.counts.rejected + 1 };
-  state.rejectedDetails.push({ yardCode, reason, vin });
-
-  for (const t of targets) getPart(state.partRecords, t, partKey).rejectedOrBadRows += 1;
-
-  if (vin !== null && vin.trim().length > 0) {
-    state.stagedObservedVins.push({
-      vin: vin.trim().toUpperCase(),
-      yardCode,
-      identityKey: identityKey?.trim() ?? "",
-      accepted: false,
-      rejectionReason: reason,
-    });
-  }
-}
-
-function recordReceipt<TState extends JsonValue | undefined>(
-  state: ChunkStepState<TState>,
-  page: PageRequest,
-  body: PageBody,
-  rowCount: number,
-  claimedTotal: number | null,
-  completedAt: number,
-): void {
-  const requestSha256 = createHash("sha256")
-    .update(JSON.stringify([page.key, page.method ?? "GET", page.url, page.body ?? null]))
-    .digest("hex");
-
-  state.stagedReceipts.push({
-    key: page.key,
-    kind: page.kind,
-    yardCode: page.yardCode ?? null,
-    sliceKey: page.slice?.key ?? null,
-    requestSha256,
-    bodySha256: body.sha256,
-    bytes: body.bytes,
-    rowCount,
-    claimedTotal,
-    status: body.status,
-    cfCacheStatus: body.cache.cfCacheStatus,
-    ageSeconds: body.cache.ageSeconds,
-    completedAt,
-  });
-  state.doneKeySet.add(page.key);
-  state.counts = {
-    ...state.counts,
-    pagesDone: state.counts.pagesDone + 1,
-    totalBytes: state.counts.totalBytes + body.bytes,
-  };
-  state.pagesExecutedThisChunk += 1;
-}
-
 function processCars<TRow, TState extends JsonValue | undefined>(
   ctx: PageStepContext<TRow, TState>,
   outcome: ReadOutcome<TRow, TState>,
@@ -329,7 +163,13 @@ function processCars<TRow, TState extends JsonValue | undefined>(
   const emittedYardCodes = new Set<string>();
   const pageVinsByYard = new Map<string, Set<string>>();
 
-  const reject = (code: string, reason: string, vin: string | null, key?: string) => {
+  const reject = (
+    code: string,
+    reason: string,
+    vin: string | null,
+    key?: string,
+    hint?: BadRowHint,
+  ) => {
     if (isSecondRead) {
       if (
         outcome.claimedTotal?.scope === "yard" &&
@@ -341,7 +181,7 @@ function processCars<TRow, TState extends JsonValue | undefined>(
       }
     } else {
       const targets = targetYards(code, page.yardCode, knownYards, allYards);
-      recordRejection(state, code, partKey, reason, vin, targets, key);
+      recordRejection(state, code, partKey, reason, vin, targets, key, hint);
     }
   };
 
@@ -386,7 +226,13 @@ function processCars<TRow, TState extends JsonValue | undefined>(
                 : null;
 
         if (err !== null || canonicalVin === null) {
-          reject(yard.code, err ?? "Invalid VIN.", canonicalVin, identityKey);
+          reject(yard.code, err ?? "Invalid VIN.", canonicalVin, identityKey, {
+            stockNumber: vehicle.stockNumber ?? undefined,
+            partialVin: vehicle.vin,
+            year: vehicle.year,
+            make: vehicle.make,
+            model: vehicle.model,
+          });
 
           return;
         }
@@ -414,25 +260,47 @@ function processCars<TRow, TState extends JsonValue | undefined>(
 
         const seen = state.seenOpeningVinsByYard.get(yard.code) ?? new Set<string>();
         state.seenOpeningVinsByYard.set(yard.code, seen);
+        const partMapKey = `${yard.code}::${partKey.toLowerCase()}`;
+        const seenInPart = state.seenOpeningVinsByYardPart.get(partMapKey) ?? new Set<string>();
+        state.seenOpeningVinsByYardPart.set(partMapKey, seenInPart);
 
         if (seen.has(canonicalVin)) {
-          state.counts = { ...state.counts, duplicates: state.counts.duplicates + 1 };
+          if (partKey !== YARD_PART_KEY && !seenInPart.has(canonicalVin)) {
+            seenInPart.add(canonicalVin);
+            const sp = getPart(state.partRecords, yard.code, partKey);
+            sp.make ??= page.slice?.make ?? null;
+            sp.model ??= page.slice?.model ?? null;
+            sp.crossSliceObserved += 1;
+            state.stagedObservedVins.push({
+              vin: canonicalVin,
+              yardCode: yard.code,
+              identityKey,
+              partKey,
+              accepted: true,
+              rejectionReason: null,
+            });
+          } else {
+            state.counts = { ...state.counts, duplicates: state.counts.duplicates + 1 };
+          }
 
           return;
         }
 
         seen.add(canonicalVin);
+        seenInPart.add(canonicalVin);
         state.stagedOpeningVehicles.push(staged);
         state.stagedObservedVins.push({
           vin: canonicalVin,
           yardCode: yard.code,
           identityKey,
+          partKey,
           accepted: true,
           rejectionReason: null,
         });
         state.counts = { ...state.counts, accepted: state.counts.accepted + 1 };
       },
-      Rejected: ({ reason, vin }) => reject(yard.code, reason, vin ?? null, identityKey),
+      Rejected: ({ reason, vin, hint }) =>
+        reject(yard.code, reason, vin ?? null, identityKey, hint),
     });
   }
 
@@ -633,21 +501,31 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
       );
 
       if (d.kind !== "next") return d;
-    } else if (
-      outcome.empty?.kind === "confirmed-empty" &&
-      page.yardCode !== undefined &&
-      knownYards.has(page.yardCode)
-    ) {
-      const yp = getPart(state.partRecords, page.yardCode, YARD_PART_KEY);
+    } else if (outcome.empty?.kind === "confirmed-empty") {
+      const emptyTargets = targetYards(undefined, page.yardCode, knownYards, allYards);
 
-      if (isSecondRead) yp.confirmedEmptyClosing = true;
-      else yp.confirmedEmpty = true;
+      for (const code of emptyTargets) {
+        const yp = getPart(state.partRecords, code, YARD_PART_KEY);
 
-      if (!isSecondRead && page.slice !== undefined) {
-        const sp = getPart(state.partRecords, page.yardCode, page.slice.key);
-        sp.make ??= page.slice.make ?? null;
-        sp.model ??= page.slice.model ?? null;
-        sp.confirmedEmpty = true;
+        if (isSecondRead) {
+          yp.confirmedEmptyClosing = true;
+          yp.sawLastPageClosing = true;
+        } else {
+          yp.confirmedEmpty = true;
+          yp.sawLastPage = true;
+        }
+
+        if (page.slice !== undefined) {
+          const sp = getPart(state.partRecords, code, page.slice.key);
+          sp.make ??= page.slice.make ?? null;
+          sp.model ??= page.slice.model ?? null;
+
+          if (isSecondRead) sp.sawLastPageClosing = true;
+          else {
+            sp.confirmedEmpty = true;
+            sp.sawLastPage = true;
+          }
+        }
       }
     }
 
@@ -671,13 +549,51 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
     }
 
     if (isSecondRead) {
-      if (
-        outcome.claimedTotal?.scope === "yard" &&
-        page.yardCode !== undefined &&
-        knownYards.has(page.yardCode)
-      ) {
-        getPart(state.partRecords, page.yardCode, YARD_PART_KEY).closingClaimedTotal =
-          outcome.claimedTotal.count;
+      const closingTargets = targetYards(undefined, page.yardCode, knownYards, allYards);
+
+      if (outcome.claimedTotal?.scope === "yard") {
+        if (page.yardCode !== undefined && knownYards.has(page.yardCode)) {
+          getPart(state.partRecords, page.yardCode, YARD_PART_KEY).closingClaimedTotal =
+            outcome.claimedTotal.count;
+        } else if (page.yardCode === undefined) {
+          if (allYards.length === 1 && allYards[0] !== undefined) {
+            getPart(state.partRecords, allYards[0].code, YARD_PART_KEY).closingClaimedTotal =
+              outcome.claimedTotal.count;
+          } else if (allYards.length > 1) {
+            state.closingSourceClaimedTotal =
+              state.closingSourceClaimedTotal === null
+                ? outcome.claimedTotal.count
+                : Math.max(state.closingSourceClaimedTotal, outcome.claimedTotal.count);
+          }
+        }
+      }
+
+      const closingBlank =
+        isCarPage &&
+        emittedCars.length === 0 &&
+        outcome.empty?.kind !== "confirmed-empty" &&
+        outcome.unreadable === undefined;
+
+      if (closingBlank || outcome.unreadable !== undefined) {
+        if (closingBlank) state.closingFailedPageKeys.add(originPageKey(page.key));
+
+        for (const code of closingTargets) {
+          getPart(state.partRecords, code, YARD_PART_KEY).closingBlankOrUnreadable = true;
+
+          if (page.slice !== undefined) {
+            getPart(state.partRecords, code, page.slice.key).closingBlankOrUnreadable = true;
+          }
+        }
+      }
+
+      if (outcome.isLastPage === true) {
+        for (const code of closingTargets) {
+          getPart(state.partRecords, code, YARD_PART_KEY).sawLastPageClosing = true;
+
+          if (page.slice !== undefined) {
+            getPart(state.partRecords, code, page.slice.key).sawLastPageClosing = true;
+          }
+        }
       }
     } else {
       for (const rej of outcome.rejected ?? []) {
@@ -689,6 +605,8 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
           rej.detail ?? rej.reason,
           rej.vin,
           targetYards(rej.yardCode, page.yardCode, knownYards, allYards),
+          undefined,
+          rej.hint,
         );
       }
 
@@ -704,26 +622,47 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
             outcome.claimedTotal.count,
           );
         } else {
-          state.sourceClaimedTotal = outcome.claimedTotal.count;
+          state.sourceClaimedTotal =
+            state.sourceClaimedTotal === null
+              ? outcome.claimedTotal.count
+              : Math.max(state.sourceClaimedTotal, outcome.claimedTotal.count);
         }
       }
 
       const touched = new Set<string>(obs.emittedYardCodes);
 
       if (page.yardCode !== undefined && knownYards.has(page.yardCode)) touched.add(page.yardCode);
+      else if (page.yardCode === undefined && isCarPage) {
+        for (const y of allYards) touched.add(y.code);
+      }
 
       const isClosingEligible =
         page.kind === "listing" ||
-        ((page.kind === "enrichment" || page.kind === "detail") && obs.emittedYardCodes.size > 0);
+        ((page.kind === "enrichment" || page.kind === "detail") &&
+          (obs.emittedYardCodes.size > 0 || page.yardCode === undefined));
+
+      if (
+        isClosingEligible &&
+        page.yardCode === undefined &&
+        !state.closingCandidates.some((e) => e.key === page.key && e.yardCode === undefined)
+      ) {
+        state.closingCandidates.push(page);
+      }
 
       const wholePageMismatch =
         outcome.claimedTotal?.scope === "page" &&
         page.yardCode === undefined &&
         SecondRead.claimedTotalDisagreement(obs.totalUnique, outcome.claimedTotal.count) !== null;
 
+      const wholePageShortfall =
+        outcome.claimedTotal?.scope === "page" &&
+        page.yardCode === undefined &&
+        obs.totalUnique !== outcome.claimedTotal.count;
+
       for (const yardCode of touched) {
         if (
           isClosingEligible &&
+          page.yardCode !== undefined &&
           !state.closingCandidates.some((e) => e.key === page.key && e.yardCode === yardCode)
         ) {
           state.closingCandidates.push({ ...page, yardCode });
@@ -737,19 +676,38 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
             page.yardCode !== undefined &&
             SecondRead.claimedTotalDisagreement(yardUnique, outcome.claimedTotal.count) !== null);
 
+        const pageShortfall =
+          wholePageShortfall ||
+          (outcome.claimedTotal?.scope === "page" &&
+            page.yardCode !== undefined &&
+            yardUnique !== outcome.claimedTotal.count);
+
         const emptyUnconfirmed =
           isCarPage &&
-          emittedCars.filter((car) => car.yardCode === yardCode).length === 0 &&
+          (page.yardCode === undefined
+            ? emittedCars.length === 0
+            : emittedCars.filter((car) => car.yardCode === yardCode).length === 0) &&
           outcome.empty?.kind !== "confirmed-empty" &&
           outcome.unreadable === undefined;
+
+        const hasNextForYard = (outcome.next ?? []).some(
+          (n) => n.yardCode === undefined || n.yardCode === yardCode,
+        );
 
         const yp = getPart(state.partRecords, yardCode, YARD_PART_KEY);
         yp.pagesCompleted += 1;
         yp.listingPages += isClosingEligible ? 1 : 0;
         yp.observedRows += yardUnique;
 
-        if (outcome.claimedTotal?.scope === "yard") setMaxTotal(yp, outcome.claimedTotal.count);
+        if (outcome.claimedTotal?.scope === "yard" && page.yardCode !== undefined) {
+          setMaxTotal(yp, outcome.claimedTotal.count);
+        }
+
         yp.pageTotalFailed ||= pageMismatch;
+        yp.pageTotalShortfall ||= pageShortfall;
+
+        if (hasNextForYard) yp.sawLastPage = false;
+        else if (outcome.isLastPage === true) yp.sawLastPage = true;
 
         if (page.slice === undefined) yp.emptyUnconfirmed ||= emptyUnconfirmed;
 
@@ -766,6 +724,16 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
               : page.slice?.advertisedCount,
           );
           sp.pageTotalFailed ||= pageMismatch;
+          sp.pageTotalShortfall ||= pageShortfall;
+
+          const hasNextForSlice = (outcome.next ?? []).some(
+            (n) =>
+              (n.yardCode === undefined || n.yardCode === yardCode) &&
+              (n.slice?.key ?? n.key) === sp.partKey,
+          );
+
+          if (hasNextForSlice) sp.sawLastPage = false;
+          else if (outcome.isLastPage === true) sp.sawLastPage = true;
           sp.emptyUnconfirmed ||= emptyUnconfirmed;
         }
       }

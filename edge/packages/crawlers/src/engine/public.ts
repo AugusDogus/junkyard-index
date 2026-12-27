@@ -68,9 +68,23 @@ export const CensusVehicle = Schema.Struct({
 
 export type CensusVehicle = typeof CensusVehicle.Type;
 
+export const BadRowHint = Schema.Struct({
+  stockNumber: optStr,
+  partialVin: optStr,
+  year: Schema.optionalKey(Schema.UndefinedOr(Schema.Int)),
+  make: optStr,
+  model: optStr,
+});
+
+export type BadRowHint = typeof BadRowHint.Type;
+
 export type VehicleResult = Data.TaggedEnum<{
   readonly Accepted: { readonly vehicle: CensusVehicle };
-  readonly Rejected: { readonly reason: string; readonly vin?: string | undefined };
+  readonly Rejected: {
+    readonly reason: string;
+    readonly vin?: string | undefined;
+    readonly hint?: BadRowHint | undefined;
+  };
 }>;
 
 const VehicleResultEnum = Data.taggedEnum<VehicleResult>();
@@ -81,7 +95,8 @@ export const VehicleResult = {
   $is: VehicleResultEnum.$is,
   $match: VehicleResultEnum.$match,
   accepted: (vehicle: CensusVehicle) => VehicleResultEnum.Accepted({ vehicle }),
-  rejected: (reason: string, vin?: string) => VehicleResultEnum.Rejected({ reason, vin }),
+  rejected: (reason: string, vin?: string, hint?: BadRowHint) =>
+    VehicleResultEnum.Rejected({ reason, vin, hint }),
 } as const;
 
 const YardServiceSchema = Schema.Union([
@@ -209,6 +224,7 @@ export const PageBody = {
 
     return (
       (cf !== null && STALE_CACHE.has(cf)) ||
+      (cf === "HIT" && cache.ageSeconds === null) ||
       (cache.ageSeconds !== null && cache.ageSeconds > maxAgeSec)
     );
   },
@@ -293,6 +309,8 @@ export const rosterEnrichmentConflict = <TJoined = never>(input: {
 
 const normToken = (v: string | null | undefined): string => (v ?? "").trim().toUpperCase();
 
+const normAlnum = (v: string | null | undefined): string => normToken(v).replace(/[^A-Z0-9]/gu, "");
+
 export interface AuthoritativeRosterJoinResult<TJoined> {
   readonly agreed: readonly RawRowObservation<TJoined>[];
   readonly discrepancies: readonly RosterEnrichmentDiscrepancy[];
@@ -307,12 +325,12 @@ export const AuthoritativeRosterJoin = {
     },
     prior: { readonly year: number; readonly make: string; readonly model: string },
   ): boolean {
-    return (
-      roster.year !== null &&
-      roster.year === prior.year &&
-      normToken(roster.make) === normToken(prior.make) &&
-      normToken(roster.model) === normToken(prior.model)
-    );
+    const yearOk = roster.year === null || roster.year === prior.year;
+    const rModel = normAlnum(roster.model);
+    const pModel = normAlnum(prior.model);
+    const modelOk = rModel.length === 0 || pModel.length === 0 || rModel === pModel;
+
+    return yearOk && modelOk;
   },
 
   join<TRoster, TEnrichment, TJoined>(input: {
@@ -442,6 +460,7 @@ export interface RejectedRowObservation {
     | "quarantined"
     | "duplicate-stock";
   readonly detail?: string | undefined;
+  readonly hint?: BadRowHint | undefined;
 }
 
 export const YardGuardFailure = Schema.Struct({
@@ -473,6 +492,7 @@ export interface ReadOutcome<TRow, TState extends JsonValue | undefined = undefi
   readonly unreadable?: UnreadableSlice | undefined;
   readonly enrichmentDiscrepancies?: readonly RosterEnrichmentDiscrepancy[] | undefined;
   readonly empty?: EmptyPageSignal | undefined;
+  readonly isLastPage?: boolean | undefined;
   readonly yardGuardFailure?: YardGuardFailure | undefined;
   readonly state?: TState | undefined;
 }

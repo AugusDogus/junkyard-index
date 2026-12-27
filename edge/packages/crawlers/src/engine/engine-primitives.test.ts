@@ -367,6 +367,7 @@ describe("Asymmetric authoritative-roster + enrichment-list join & keptVehicles 
           reason: "Upstream slice 503",
           advertisedCount: 15,
         },
+        claimedTotal: { scope: "yard", count: 65 + 15 + newWaitingCount },
         enrichmentDiscrepancies: Array.from({ length: newWaitingCount }, (_, idx) => ({
           yardCode: yard.code,
           stockNumber: `NEW${idx}`,

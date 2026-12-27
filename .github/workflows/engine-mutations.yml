@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   engine-mutations:
-    name: Verify 33 planted engine bugs are caught
+    name: Verify 55 planted engine bugs are caught
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4.4.0
@@ -28,5 +28,16 @@ jobs:
       - name: Install edge dependencies
         working-directory: edge
         run: bun install --frozen-lockfile
-      - name: Run 33-bug crawler engine mutation check
-        run: bun edge/packages/crawlers/scripts/check-engine-mutations.ts
+      - name: Select deterministic PR seed or daily UTC schedule seed
+        id: seed
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            echo "value=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=20261227" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Run Tear models with selected seed
+        working-directory: edge
+        run: bunx tear test packages/crawlers/src/engine/engine.tear.ts --runs 100 --seed "${{ steps.seed.outputs.value }}"
+      - name: Run 55-bug crawler engine mutation check
+        run: bun edge/packages/crawlers/scripts/check-engine-mutations.ts --seed="${{ steps.seed.outputs.value }}"

@@ -87,6 +87,7 @@ const ObservedVinEntrySchema = Schema.Struct({
   vin: nonEmpty,
   yardCode: nonEmpty,
   identityKey: Schema.String,
+  partKey: Schema.optionalKey(nullStr),
   accepted: Schema.Boolean,
   rejectionReason: nullStr,
 });
@@ -139,15 +140,20 @@ const PartCompletenessSchema = Schema.Struct({
   pagesCompleted: nat,
   listingPages: nat,
   observedRows: nat,
+  crossSliceObserved: nat,
   rejectedOrBadRows: nat,
   claimedTotal: nullNat,
   closingClaimedTotal: nullNat,
   failedOrIncomplete: Schema.Boolean,
   emptyUnconfirmed: Schema.Boolean,
   pageTotalFailed: Schema.Boolean,
+  pageTotalShortfall: Schema.Boolean,
   ambiguousJoin: Schema.Boolean,
   confirmedEmpty: Schema.Boolean,
   confirmedEmptyClosing: Schema.Boolean,
+  sawLastPage: Schema.Boolean,
+  sawLastPageClosing: Schema.Boolean,
+  closingBlankOrUnreadable: Schema.Boolean,
   truncated: Schema.Boolean,
   reason: nullStr,
 });
@@ -161,6 +167,20 @@ const TransportBlockedYardSchema = Schema.Struct({
 });
 
 export type TransportBlockedYard = typeof TransportBlockedYardSchema.Type;
+
+const BadRowRecordSchema = Schema.Struct({
+  yardCode: nonEmpty,
+  partKey: nonEmpty,
+  vin: nullStr,
+  stockNumber: nullStr,
+  partialVin: nullStr,
+  year: Schema.NullOr(Schema.Int),
+  make: nullStr,
+  model: nullStr,
+  reason: Schema.String,
+});
+
+export type BadRowRecord = typeof BadRowRecordSchema.Type;
 
 const EngineProgressPayloadSchema = Schema.Struct({
   version: Schema.Literal(1),
@@ -179,7 +199,9 @@ const EngineProgressPayloadSchema = Schema.Struct({
   closingFailedPageKeys: Schema.Array(nonEmpty),
   counts: EngineCountsSchema,
   sourceClaimedTotal: nullNat,
+  closingSourceClaimedTotal: Schema.optionalKey(nullNat),
   partRecords: Schema.Array(PartCompletenessSchema),
+  badRows: Schema.optionalKey(Schema.Array(BadRowRecordSchema)),
   enrichmentDiscrepancies: Schema.Array(RosterEnrichmentDiscrepancy),
   closingEnrichmentDiscrepancies: Schema.Array(RosterEnrichmentDiscrepancy),
   guardFailures: Schema.Array(YardGuardFailure),

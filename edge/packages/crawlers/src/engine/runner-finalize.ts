@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { proveCompleteRead, VerifiedYardOutcomes, type CompleteReadEvidence } from "./brand.ts";
+import { proveCompleteRead, VerifiedYardOutcomes } from "./brand.ts";
 import { ENGINE_LIMITS } from "./limits.ts";
 import {
   EngineProgress,
@@ -25,7 +25,20 @@ import {
   type YardDefinition,
   type YardOutcome,
 } from "./public.ts";
-import { validCanonicalVin, type ChunkStepState } from "./runner-step.ts";
+import {
+  applyBadRowProtection,
+  dedupeByVin,
+  findCrossYardConflicts,
+  groupByYard,
+  indexUniqueStocks,
+  matchSlicePrior,
+  normUpper,
+  priorBelongsToSlice,
+  validCanonicalVin,
+  type ChunkStepState,
+  type RosterTotals,
+  type YardCandidate,
+} from "./runner-closing.ts";
 import {
   SecondRead,
   SecondReadComparisonResult,
@@ -36,59 +49,11 @@ import {
 export interface FinalizeYardsSummary {
   readonly outcomes: readonly YardOutcome[];
   readonly finalVehicleParts: readonly VehiclePartRef[];
+  readonly yardsMissingPriorCarList: readonly string[];
   readonly waitingForVinCount: number;
   readonly enrichmentOnlyDroppedCount: number;
   readonly confirmedFromPriorRoster: number;
   readonly conflictCount: number;
-}
-
-interface RosterTotals {
-  waitingForVin: number;
-  enrichmentOnly: number;
-  confirmed: number;
-  conflicts: number;
-}
-
-interface YardCandidate {
-  readonly evidence: Omit<CompleteReadEvidence, "crossYardConflict" | "maxUnsettledRatio">;
-  readonly priorCount: number;
-  readonly publishedEntries: readonly StagedVehicleEntry[];
-  readonly keptVehicles: readonly KeptVehicleRef[];
-  readonly preservedSlices: readonly PreservedSliceSummary[];
-  readonly totalAccounted: number;
-  readonly roster: {
-    readonly confirmed: number;
-    readonly waiting: number;
-    readonly dropped: number;
-  };
-}
-
-const norm = (v: string | null | undefined): string => (v ?? "").trim().toUpperCase();
-
-function groupByYard(entries: readonly StagedVehicleEntry[]) {
-  const map = new Map<string, StagedVehicleEntry[]>();
-
-  for (const e of entries) {
-    const list = map.get(e.vehicle.locationCode);
-
-    if (list === undefined) map.set(e.vehicle.locationCode, [e]);
-    else list.push(e);
-  }
-
-  return map;
-}
-
-function dedupeByVin(entries: readonly StagedVehicleEntry[]): StagedVehicleEntry[] {
-  const seen = new Set<string>();
-
-  return entries.filter((e) => {
-    const v = e.vehicle.vin.toUpperCase();
-
-    if (seen.has(v)) return false;
-    seen.add(v);
-
-    return true;
-  });
 }
 
 function assembleSecondRead(
@@ -113,6 +78,8 @@ function assembleSecondRead(
       verdict: SecondReadPassedVerdict.NotApplicable({ reason: mode.reason }),
       published: dedupeByVin(opening),
       closingFailedCars: 0,
+      closingFailedPages: 0,
+      hasUnreadMiddle: false,
       ranClosing: false,
     };
   }
@@ -172,78 +139,10 @@ function assembleSecondRead(
         ])
       : dedupeByVin([...closeCmp, ...failedOpening]),
     closingFailedCars: failedOpening.length,
+    closingFailedPages: failedKeys.size,
+    hasUnreadMiddle,
     ranClosing: true,
   };
-}
-
-function indexUniqueStocks(vehicles: readonly CensusVehicle[]) {
-  const map = new Map<string, CensusVehicle>();
-  const dupes = new Set<string>();
-
-  for (const v of vehicles) {
-    const key = norm(v.stockNumber);
-
-    if (key.length === 0 || dupes.has(key)) continue;
-    const prev = map.get(key);
-
-    if (prev !== undefined && prev.vin.toUpperCase() !== v.vin.toUpperCase()) {
-      map.delete(key);
-      dupes.add(key);
-    } else {
-      map.set(key, v);
-    }
-  }
-
-  return map;
-}
-
-function matchSlicePrior(
-  yardCode: string,
-  part: PartCompletenessRecord,
-  sliceIndex: ReadonlyMap<string, readonly CensusVehicle[]>,
-  priorVehicles: readonly CensusVehicle[],
-): readonly CensusVehicle[] {
-  const byKey = sliceIndex.get(`${yardCode}::${part.partKey}`.toLowerCase());
-
-  if (byKey !== undefined && byKey.length > 0) return byKey;
-
-  const mk = norm(part.make);
-  const md = norm(part.model);
-
-  return mk.length === 0 && md.length === 0
-    ? []
-    : priorVehicles.filter(
-        (v) =>
-          (mk.length === 0 || norm(v.make) === mk) && (md.length === 0 || norm(v.model) === md),
-      );
-}
-
-function findCrossYardConflicts(candidates: readonly YardCandidate[]): ReadonlySet<string> {
-  const owner = new Map<string, string>();
-  const conflicted = new Set<string>();
-
-  const claim = (vin: string, year: number, code: string) => {
-    const valid = validCanonicalVin(vin, year);
-
-    if (valid === null) return;
-    const prev = owner.get(valid);
-
-    if (prev === undefined) owner.set(valid, code);
-    else if (prev !== code) {
-      conflicted.add(prev);
-      conflicted.add(code);
-    }
-  };
-
-  for (const c of candidates) {
-    const code = c.evidence.yard.code;
-
-    for (const e of c.publishedEntries) claim(e.vehicle.vin, e.vehicle.year, code);
-
-    for (const k of c.keptVehicles) claim(k.vin, 2020, code);
-  }
-
-  return conflicted;
 }
 
 function evaluateYardRuleC<TState extends JsonValue | undefined>(ctx: {
@@ -254,10 +153,16 @@ function evaluateYardRuleC<TState extends JsonValue | undefined>(ctx: {
   readonly stepState: ChunkStepState<TState>;
   readonly priorVehicles: readonly CensusVehicle[];
   readonly priorCount: number;
+  readonly hasPriorCarList: boolean;
+  readonly hasPriorSlicesForYard: boolean;
+  readonly hasSourceTotal: boolean;
   readonly sliceIndex: ReadonlyMap<string, readonly CensusVehicle[]>;
   readonly totals: RosterTotals;
 }): YardCandidate | YardOutcome {
   const { yard, stepState, priorVehicles, priorCount, totals } = ctx;
+
+  const priorCarListMissing =
+    !ctx.hasPriorCarList || (priorCount > 0 && priorVehicles.length === 0);
 
   const kept = (reason: KeptYardReason, detail: string, observedCount: number | null) =>
     VerifiedYardOutcomes.kept({ code: yard.code, reason, detail, priorCount, observedCount });
@@ -283,7 +188,7 @@ function evaluateYardRuleC<TState extends JsonValue | undefined>(ctx: {
     ctx.pagination,
     ctx.yardOpening,
     ctx.yardClosing,
-    stepState.closingCandidates.filter((c) => c.yardCode === yard.code),
+    stepState.closingCandidates.filter((c) => c.yardCode === yard.code || c.yardCode === undefined),
     stepState.closingFailedPageKeys,
     yardPart,
   );
@@ -316,7 +221,7 @@ function evaluateYardRuleC<TState extends JsonValue | undefined>(ctx: {
       continue;
     }
 
-    const match = stockMap.get(norm(item.stockNumber));
+    const match = stockMap.get(normUpper(item.stockNumber));
 
     const c =
       match !== undefined && AuthoritativeRosterJoin.ymmAgrees(item, match)
@@ -369,9 +274,19 @@ function evaluateYardRuleC<TState extends JsonValue | undefined>(ctx: {
   const keptVins = new Set<string>();
   const preservedSlices: PreservedSliceSummary[] = [];
   const completePartKeys = new Set<string>();
+  const completeSlices: PartCompletenessRecord[] = [];
   const incompleteSlices: PartCompletenessRecord[] = [];
   let sliceUnsettled = 0;
   let unresolvedConflict = false;
+
+  const twoCompleteReadsAgreed = (part: PartCompletenessRecord): boolean =>
+    sr.ranClosing &&
+    !sr.hasUnreadMiddle &&
+    sr.closingFailedPages === 0 &&
+    !part.closingBlankOrUnreadable &&
+    !yardPart.closingBlankOrUnreadable &&
+    part.sawLastPage &&
+    part.sawLastPageClosing;
 
   const keepPrior = (
     vin: string,
@@ -390,11 +305,13 @@ function evaluateYardRuleC<TState extends JsonValue | undefined>(ctx: {
 
   for (const item of conflictItems) {
     const byStock =
-      item.stockNumber.trim().length > 0 ? stockMap.get(norm(item.stockNumber)) : undefined;
+      item.stockNumber.trim().length > 0 ? stockMap.get(normUpper(item.stockNumber)) : undefined;
 
     const matched =
       byStock ??
-      (item.vin !== null ? priorVehicles.find((pv) => norm(pv.vin) === norm(item.vin)) : undefined);
+      (item.vin !== null
+        ? priorVehicles.find((pv) => normUpper(pv.vin) === normUpper(item.vin))
+        : undefined);
 
     if (matched !== undefined)
       keepPrior(matched.vin, matched.year, item.detail, "two-list-conflict");
@@ -406,21 +323,28 @@ function evaluateYardRuleC<TState extends JsonValue | undefined>(ctx: {
     : null;
 
   for (const slice of sliceParts) {
-    const unique = pubByPart.get(slice.partKey.toLowerCase()) ?? 0;
+    const unique = (pubByPart.get(slice.partKey.toLowerCase()) ?? 0) + slice.crossSliceObserved;
+
+    const exactSliceTotal =
+      slice.claimedTotal !== null && unique + slice.rejectedOrBadRows === slice.claimedTotal;
+
+    const noTotalSliceProved =
+      slice.claimedTotal === null &&
+      (yardPart.claimedTotal !== null || twoCompleteReadsAgreed(slice));
 
     const complete =
       slice.pagesCompleted > 0 &&
       !slice.failedOrIncomplete &&
       !slice.emptyUnconfirmed &&
       !slice.pageTotalFailed &&
+      !slice.pageTotalShortfall &&
       !slice.ambiguousJoin &&
       !slice.truncated &&
-      slice.rejectedOrBadRows === 0 &&
-      (slice.claimedTotal === null ||
-        SecondRead.claimedTotalDisagreement(unique, slice.claimedTotal) === null);
+      (exactSliceTotal || noTotalSliceProved);
 
     if (complete) {
       completePartKeys.add(slice.partKey);
+      completeSlices.push(slice);
       continue;
     }
 
@@ -478,12 +402,25 @@ function evaluateYardRuleC<TState extends JsonValue | undefined>(ctx: {
     }
   }
 
+  const yardBadRows = stepState.badRows.filter((b) => b.yardCode === yard.code);
+
+  applyBadRowProtection({
+    yardCode: yard.code,
+    badRows: yardBadRows,
+    sliceParts,
+    sliceIndex: ctx.sliceIndex,
+    priorVehicles,
+    keepPrior,
+  });
+
+  const keptConflicts = keptVehicles.filter((k) => k.source === "two-list-conflict").length;
   const totalRejected = yardParts.reduce((s, p) => s + p.rejectedOrBadRows, 0);
 
   const openingAccounted =
-    ctx.yardOpening.length + confirmed + waiting + keptVehicles.length + totalRejected;
+    ctx.yardOpening.length + confirmed + waiting + totalRejected + sliceUnsettled + keptConflicts;
 
-  const closingAccounted = publishedEntries.length + waiting + keptVehicles.length + totalRejected;
+  const closingAccounted =
+    publishedEntries.length + waiting + totalRejected + sliceUnsettled + keptConflicts;
 
   const effectiveClaimedTotal =
     sr.ranClosing && yardPart.closingClaimedTotal !== null
@@ -494,17 +431,24 @@ function evaluateYardRuleC<TState extends JsonValue | undefined>(ctx: {
     !yardPart.failedOrIncomplete &&
     !yardPart.emptyUnconfirmed &&
     !yardPart.pageTotalFailed &&
+    !yardPart.pageTotalShortfall &&
     !yardPart.ambiguousJoin &&
     !unresolvedConflict &&
     !yardPart.truncated &&
-    yardPart.rejectedOrBadRows === 0 &&
     sr.closingFailedCars === 0 &&
     (yardPart.claimedTotal === null || openingAccounted === yardPart.claimedTotal) &&
     (!sr.ranClosing ||
       yardPart.closingClaimedTotal === null ||
       closingAccounted === yardPart.closingClaimedTotal);
 
-  if (yardComplete) completePartKeys.add(YARD_PART_KEY);
+  const yardTwoReadProved = twoCompleteReadsAgreed(yardPart);
+
+  const deferredSourceTotalProof =
+    yardPart.claimedTotal === null && !yardTwoReadProved && ctx.hasSourceTotal;
+
+  if (yardComplete && (yardPart.claimedTotal !== null || yardTwoReadProved || ctx.hasSourceTotal)) {
+    completePartKeys.add(YARD_PART_KEY);
+  }
 
   if (yardPart.emptyUnconfirmed && priorVehicles.length === 0) {
     return kept(
@@ -514,12 +458,13 @@ function evaluateYardRuleC<TState extends JsonValue | undefined>(ctx: {
     );
   }
 
+  const isSliced = sliceParts.length > 0 || ctx.hasPriorSlicesForYard;
   const candidateGoneVins: string[] = [];
 
   for (const prior of priorVehicles) {
     const c = validCanonicalVin(prior.vin, prior.year);
 
-    if (c === null || publishedVins.has(c) || keptVins.has(c)) continue;
+    if (c === null || publishedVins.has(c) || keptVins.has(c) || priorCarListMissing) continue;
 
     if (!yardComplete) {
       keepPrior(
@@ -533,18 +478,42 @@ function evaluateYardRuleC<TState extends JsonValue | undefined>(ctx: {
       continue;
     }
 
-    const inIncomplete = incompleteSlices.some(
-      (s) =>
-        norm(s.make).length > 0 &&
-        norm(s.make) === norm(prior.make) &&
-        (norm(s.model).length === 0 || norm(s.model) === norm(prior.model)),
-    );
+    if (isSliced) {
+      if (incompleteSlices.some((s) => priorBelongsToSlice(yard.code, prior, s, ctx.sliceIndex))) {
+        keepPrior(prior.vin, prior.year, "Incomplete slice.", "unreadable-slice");
+        continue;
+      }
 
-    if (inIncomplete) keepPrior(prior.vin, prior.year, "Incomplete slice.", "unreadable-slice");
-    else candidateGoneVins.push(c);
+      if (completeSlices.some((s) => priorBelongsToSlice(yard.code, prior, s, ctx.sliceIndex))) {
+        candidateGoneVins.push(c);
+      } else if (yardPart.claimedTotal !== null || ctx.hasSourceTotal) {
+        candidateGoneVins.push(c);
+      } else {
+        keepPrior(
+          prior.vin,
+          prior.year,
+          "Part missing from tonight's menu without complete yard total.",
+          "unreadable-slice",
+        );
+      }
+
+      continue;
+    }
+
+    if (yardPart.claimedTotal === null && !yardTwoReadProved && !ctx.hasSourceTotal) {
+      keepPrior(
+        prior.vin,
+        prior.year,
+        "No stated total without two complete reads to last page.",
+        "unreadable-slice",
+      );
+      continue;
+    }
+
+    candidateGoneVins.push(c);
   }
 
-  const totalAccounted = publishedEntries.length + keptVehicles.length + waiting + totalRejected;
+  const totalAccounted = closingAccounted;
 
   if (totalsError === null && yardPart.claimedTotal !== null) {
     const err = SecondRead.claimedTotalDisagreement(openingAccounted, yardPart.claimedTotal);
@@ -558,14 +527,17 @@ function evaluateYardRuleC<TState extends JsonValue | undefined>(ctx: {
     if (err !== null) totalsError = `${yard.code}: ${err}`;
   }
 
+  const nonFailedRejected = yardParts
+    .filter((p) => !p.failedOrIncomplete)
+    .reduce((s, p) => s + p.rejectedOrBadRows, 0);
+
   const keptSlices = keptVehicles.filter((k) => k.source === "unreadable-slice").length;
-  const keptConflicts = keptVehicles.filter((k) => k.source === "two-list-conflict").length;
+
+  const unresolvedWithoutKept =
+    Math.max(keptConflicts, conflictItems.length) + waiting + sr.closingFailedCars;
 
   const unsettled =
-    Math.max(keptSlices, sliceUnsettled, totalRejected) +
-    Math.max(keptConflicts, conflictItems.length) +
-    waiting +
-    sr.closingFailedCars;
+    Math.max(keptSlices, sliceUnsettled + nonFailedRejected) + unresolvedWithoutKept;
 
   const denom = Math.max(priorCount, totalAccounted);
 
@@ -575,6 +547,9 @@ function evaluateYardRuleC<TState extends JsonValue | undefined>(ctx: {
     keptVehicles,
     preservedSlices,
     totalAccounted,
+    observedForSourceTotal: publishedEntries.length + waiting + totalRejected,
+    deferredSourceTotalProof,
+    unresolvedWithoutKept,
     roster: { confirmed, waiting, dropped },
     evidence: {
       yard,
@@ -588,6 +563,7 @@ function evaluateYardRuleC<TState extends JsonValue | undefined>(ctx: {
       secondRead: sr.verdict,
       completePartKeys,
       candidateGoneVins,
+      priorCarListMissing,
       unsettledShareRatio: denom > 0 ? unsettled / denom : unsettled > 0 ? 1 : 0,
       unsettledHoldReason:
         activeDisc.length > 0 ? "unsettled-share-cap-exceeded" : "unreadable-slice-cap-exceeded",
@@ -626,8 +602,24 @@ export function finalizeRunYards<TState extends JsonValue | undefined>(input: {
       conflicts: 0,
     };
 
+    const hasSourceTotal = input.stepState.sourceClaimedTotal !== null;
+    const yardsMissingPriorCarList: string[] = [];
+
     for (const yard of input.yards) {
+      const hasPriorCarList = input.priorState?.priorVehiclesByYard?.has(yard.code) === true;
       const priorVehicles = input.priorState?.priorVehiclesByYard?.get(yard.code) ?? [];
+
+      const priorCount = Math.max(
+        input.priorState?.priorCountsByYard.get(yard.code) ?? 0,
+        priorVehicles.length,
+      );
+
+      if (!hasPriorCarList || (priorCount > 0 && priorVehicles.length === 0)) {
+        yardsMissingPriorCarList.push(yard.code);
+      }
+
+      const prefix = `${yard.code}::`.toLowerCase();
+      const hasPriorSlicesForYard = [...sliceIndex.keys()].some((k) => k.startsWith(prefix));
 
       const res = evaluateYardRuleC({
         yard,
@@ -636,10 +628,10 @@ export function finalizeRunYards<TState extends JsonValue | undefined>(input: {
         yardClosing: closingByYard.get(yard.code) ?? [],
         stepState: input.stepState,
         priorVehicles,
-        priorCount: Math.max(
-          input.priorState?.priorCountsByYard.get(yard.code) ?? 0,
-          priorVehicles.length,
-        ),
+        priorCount,
+        hasPriorCarList,
+        hasPriorSlicesForYard,
+        hasSourceTotal,
         sliceIndex,
         totals,
       });
@@ -648,22 +640,57 @@ export function finalizeRunYards<TState extends JsonValue | undefined>(input: {
       else candidates.push(res);
     }
 
+    const effectiveSourceTotal =
+      input.stepState.closingSourceClaimedTotal ?? input.stepState.sourceClaimedTotal;
+
+    const sumAccounted = candidates.reduce((sum, c) => sum + c.totalAccounted, 0);
+    const sumObserved = candidates.reduce((sum, c) => sum + c.observedForSourceTotal, 0);
+
     const sourceTotalError =
-      input.stepState.sourceClaimedTotal !== null
-        ? SecondRead.claimedTotalDisagreement(
-            candidates.reduce((sum, c) => sum + c.totalAccounted, 0),
-            input.stepState.sourceClaimedTotal,
-          )
+      effectiveSourceTotal !== null && candidates.length === input.yards.length
+        ? SecondRead.claimedTotalDisagreement(sumAccounted, effectiveSourceTotal)
         : null;
 
-    const conflicted = findCrossYardConflicts(candidates);
+    const sourceSumExact =
+      effectiveSourceTotal !== null &&
+      candidates.length === input.yards.length &&
+      sumObserved === effectiveSourceTotal;
+
+    const conflicted = findCrossYardConflicts(
+      candidates.map((c) => ({
+        code: c.evidence.yard.code,
+        publishedEntries: c.publishedEntries,
+        keptVehicles: c.keptVehicles,
+      })),
+    );
+
     const acceptedEntries: StagedVehicleEntry[] = [];
 
     for (const c of candidates) {
       const code = c.evidence.yard.code;
+      let candidateGone = c.evidence.candidateGoneVins;
+      let keptList = c.keptVehicles;
+      let ratio = c.evidence.unsettledShareRatio;
+
+      if (c.deferredSourceTotalProof && !sourceSumExact && candidateGone.length > 0) {
+        const extraKept: KeptVehicleRef[] = candidateGone.map((vin) => ({
+          vin,
+          reason: "Combined multi-yard total short of exact sum; keeping unseen car.",
+          source: "unreadable-slice",
+        }));
+
+        keptList = [...keptList, ...extraKept];
+        candidateGone = [];
+        const denom = Math.max(c.priorCount, c.totalAccounted + extraKept.length);
+        const unsettled = keptList.length + c.unresolvedWithoutKept;
+        ratio = denom > 0 ? unsettled / denom : unsettled > 0 ? 1 : 0;
+      }
 
       const attempt = proveCompleteRead({
         ...c.evidence,
+        candidateGoneVins: candidateGone,
+        unsettledShareRatio: ratio,
+        totalCoverage: c.publishedEntries.length + keptList.length,
         maxUnsettledRatio: ENGINE_LIMITS.unreadableSliceMaxRatio,
         totalsError: c.evidence.totalsError ?? sourceTotalError,
         crossYardConflict: conflicted.has(code),
@@ -690,7 +717,7 @@ export function finalizeRunYards<TState extends JsonValue | undefined>(input: {
           proof: attempt.proof,
           yard: c.evidence.yard,
           observedCount: c.publishedEntries.length,
-          keptVehicles: c.keptVehicles,
+          keptVehicles: keptList,
           preservedSlices: c.preservedSlices,
           confirmedFromPriorRoster: c.roster.confirmed,
           waitingForVinCount: c.roster.waiting,
@@ -742,6 +769,7 @@ export function finalizeRunYards<TState extends JsonValue | undefined>(input: {
     return {
       outcomes,
       finalVehicleParts,
+      yardsMissingPriorCarList,
       waitingForVinCount: totals.waitingForVin,
       enrichmentOnlyDroppedCount: totals.enrichmentOnly,
       confirmedFromPriorRoster: totals.confirmed,

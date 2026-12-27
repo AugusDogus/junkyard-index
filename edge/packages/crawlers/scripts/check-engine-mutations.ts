@@ -13,7 +13,7 @@ import { dirname, join, resolve } from "node:path";
 
 interface EngineMutation {
   readonly id: string;
-  readonly group: "uncaught-9" | "elsewhere-13" | "core-11";
+  readonly group: "uncaught-9" | "elsewhere-13" | "core-11" | "fresh-20";
   readonly file: string;
   readonly target: string;
   readonly replacement: string;
@@ -311,6 +311,198 @@ const MUTATIONS: readonly EngineMutation[] = [
     replacement: "true &&",
     description: "Opening claimed total mismatch hidden by closing claimed total (Tear-found bug).",
   },
+
+  // Group 4: 20 fresh planted bugs covering pre-live hardening items a through h
+  {
+    id: "34-slice-tolerance-proves-gone",
+    group: "fresh-20",
+    file: "runner-finalize.ts",
+    target:
+      "slice.claimedTotal !== null && unique + slice.rejectedOrBadRows === slice.claimedTotal;",
+    replacement:
+      "slice.claimedTotal !== null && SecondRead.claimedTotalDisagreement(unique + slice.rejectedOrBadRows, slice.claimedTotal) === null;",
+    description:
+      "Item a: tolerance proves unseen cars in short slices gone instead of keeping them.",
+  },
+  {
+    id: "35-page-shortfall-tolerance-proves-gone",
+    group: "fresh-20",
+    file: "runner-finalize.ts",
+    target: "!yardPart.pageTotalShortfall &&",
+    replacement: "true &&",
+    description: "Item a: page shortfall within tolerance proves unseen cars gone.",
+  },
+  {
+    id: "36-missing-menu-slice-proves-gone",
+    group: "fresh-20",
+    file: "runner-finalize.ts",
+    target: "} else if (yardPart.claimedTotal !== null || ctx.hasSourceTotal) {",
+    replacement: "} else if (true) {",
+    description:
+      "Item b: part missing from tonight's menu proves its cars gone without yard total.",
+  },
+  {
+    id: "37-missing-menu-slice-ignores-yard-total",
+    group: "fresh-20",
+    file: "runner-finalize.ts",
+    target: "} else if (yardPart.claimedTotal !== null || ctx.hasSourceTotal) {",
+    replacement: "} else if (false && (yardPart.claimedTotal !== null || ctx.hasSourceTotal)) {",
+    description: "Item b: complete yard total agreeing without missing menu part is ignored.",
+  },
+  {
+    id: "38-no-total-single-read-proves-gone",
+    group: "fresh-20",
+    file: "runner-finalize.ts",
+    target: "if (yardPart.claimedTotal === null && !yardTwoReadProved && !ctx.hasSourceTotal) {",
+    replacement: "if (false && yardPart.claimedTotal === null) {",
+    description: "Item c: unsliced yard with no stated total proves cars gone on a single read.",
+  },
+  {
+    id: "39-no-total-missing-last-page-proves-gone",
+    group: "fresh-20",
+    file: "runner-finalize.ts",
+    target: "part.sawLastPage &&",
+    replacement: "true &&",
+    description:
+      "Item c: no-total two reads prove cars gone without knowing opening reached last page.",
+  },
+  {
+    id: "40-no-total-closing-missing-last-page-proves-gone",
+    group: "fresh-20",
+    file: "runner-finalize.ts",
+    target: "part.sawLastPageClosing;",
+    replacement: "true;",
+    description:
+      "Item c: no-total two reads prove cars gone without knowing closing reached last page.",
+  },
+  {
+    id: "41-no-total-blank-closing-page-proves-gone",
+    group: "fresh-20",
+    file: "runner-step.ts",
+    target: "if (closingBlank) state.closingFailedPageKeys.add(originPageKey(page.key));",
+    replacement:
+      "if (false && closingBlank) state.closingFailedPageKeys.add(originPageKey(page.key));",
+    description: "Item c: blank closing page not recorded as failed, dropping opening cars.",
+  },
+  {
+    id: "42-no-total-slice-single-read-proves-gone",
+    group: "fresh-20",
+    file: "runner-finalize.ts",
+    target: "(yardPart.claimedTotal !== null || twoCompleteReadsAgreed(slice));",
+    replacement: "true;",
+    description: "Item c: slice with no stated total proves cars gone without two complete reads.",
+  },
+  {
+    id: "43-unscoped-empty-page-ignored",
+    group: "fresh-20",
+    file: "runner-step.ts",
+    target: "else if (page.yardCode === undefined && isCarPage) {",
+    replacement: "else if (false && page.yardCode === undefined && isCarPage) {",
+    description:
+      "Item d: unscoped car page without yardCode ignored instead of covering all yards.",
+  },
+  {
+    id: "44-unscoped-closing-page-dropped",
+    group: "fresh-20",
+    file: "runner-closing.ts",
+    target: "(c) => c.yardCode === yard.code || c.yardCode === undefined,",
+    replacement: "(c) => c.yardCode === yard.code,",
+    description: "Item d: unscoped car pages dropped from closing selection.",
+  },
+  {
+    id: "45-missing-prior-car-list-not-flagged",
+    group: "fresh-20",
+    file: "brand.ts",
+    target: "priorCarListMissing: e.priorCarListMissing,",
+    replacement: "priorCarListMissing: false,",
+    description: "Item e: missing prior car list not surfaced on CompleteRead/AcceptedYard.",
+  },
+  {
+    id: "46-missing-prior-car-list-still-proves-gone",
+    group: "fresh-20",
+    file: "runner-finalize.ts",
+    target: "!ctx.hasPriorCarList || (priorCount > 0 && priorVehicles.length === 0);",
+    replacement: "false;",
+    description: "Item e: missing prior car list detection bypassed in finalization.",
+  },
+  {
+    id: "47-roster-missing-year-rejected",
+    group: "fresh-20",
+    file: "public.ts",
+    target: "const yearOk = roster.year === null || roster.year === prior.year;",
+    replacement: "const yearOk = roster.year !== null && roster.year === prior.year;",
+    description: "Item f: roster stock without VIN and missing year rejected instead of seen.",
+  },
+  {
+    id: "48-roster-make-spelling-rejected",
+    group: "fresh-20",
+    file: "public.ts",
+    target: "return yearOk && modelOk;",
+    replacement: "return yearOk && modelOk && normToken(roster.make) === normToken(prior.make);",
+    description: "Item f: roster stock without VIN and differing make spelling rejected.",
+  },
+  {
+    id: "49-cross-day-cursor-reused",
+    group: "fresh-20",
+    file: "runner.ts",
+    target: "if (unpacked.day !== input.day || input.cursor.day !== input.day) {",
+    replacement: "if (false && unpacked.day !== input.day) {",
+    description: "Item g: cursor from another day reused instead of discarded/re-read.",
+  },
+  {
+    id: "50-cached-hit-without-age-accepted-as-fresh",
+    group: "fresh-20",
+    file: "public.ts",
+    target: '(cf === "HIT" && cache.ageSeconds === null) ||',
+    replacement: "false ||",
+    description: "Item g: cached HIT without Age header accepted as fresh.",
+  },
+  {
+    id: "51-multi-yard-total-copied-to-each-yard",
+    group: "fresh-20",
+    file: "runner-step.ts",
+    target: 'if (outcome.claimedTotal?.scope === "yard" && page.yardCode !== undefined) {',
+    replacement: 'if (outcome.claimedTotal?.scope === "yard") {',
+    description:
+      "Item h: combined total for two yards copied onto each yard instead of comparing sum.",
+  },
+  {
+    id: "52-multi-model-shared-cars-hold-yard",
+    group: "fresh-20",
+    file: "runner-step.ts",
+    target: "if (partKey !== YARD_PART_KEY && !seenInPart.has(canonicalVin)) {",
+    replacement: "if (false && partKey !== YARD_PART_KEY && !seenInPart.has(canonicalVin)) {",
+    description:
+      "Item h: cars listed under 2 models dropped from second slice count and hold yard.",
+  },
+  {
+    id: "53-truncated-replay-bundle-accepted",
+    group: "fresh-20",
+    file: "replay.ts",
+    target: "if (truncatedFrame !== undefined) {",
+    replacement: "if (false && truncatedFrame !== undefined) {",
+    description: "Item h: replay bundle marked truncated accepted instead of rejected.",
+  },
+  {
+    id: "54-bad-row-unmatched-stock-protects-all",
+    group: "fresh-20",
+    file: "runner-closing.ts",
+    target:
+      "// Tier 1 matched or unmatched: never fall through to protect everybody.\n      continue;",
+    replacement: "// Mutated: falls through to Tier 3 and protects everybody!",
+    description: "Bad-row rule: bad row with unmatched stock protects everybody instead of nobody.",
+  },
+  {
+    id: "55-unusable-bad-row-protects-nobody",
+    group: "fresh-20",
+    file: "runner-closing.ts",
+    target:
+      "// Tier 3: no usable fields -> protects every unseen prior car in that part.\n    for (const pv of partPrior) {",
+    replacement:
+      "// Mutated: unusable bad row protects nobody!\n    for (const pv of [] as typeof partPrior) {",
+    description:
+      "Bad-row rule: unusable bad row protects nobody instead of everybody in that part.",
+  },
 ];
 
 // Mutation #14 needs a clean behavioral mutation that genuinely drops roster-confirmed cars.
@@ -374,42 +566,101 @@ const UNIT_TEST_FILES = [
   "packages/crawlers/src/engine/second-read.test.ts",
 ] as const;
 
+const TEAR_ONLY = process.argv.includes("--tear-only");
+
+const TEAR_RUNS_ARG = process.argv.find((a) => a.startsWith("--runs="));
+const TEAR_RUNS = TEAR_RUNS_ARG !== undefined ? TEAR_RUNS_ARG.slice("--runs=".length) : "80";
+
+const TEAR_SEED_ARG = process.argv.find((a) => a.startsWith("--seed="));
+const TEAR_SEED = TEAR_SEED_ARG !== undefined ? TEAR_SEED_ARG.slice("--seed=".length) : "20261227";
+
+const GROUP_ARG = process.argv.find((a) => a.startsWith("--group="));
+const GROUP_FILTER = GROUP_ARG !== undefined ? GROUP_ARG.slice("--group=".length) : "all";
+
+const SELECTED_MUTATIONS = EFFECTIVE_MUTATIONS.filter((m) => {
+  if (GROUP_FILTER === "original-33") return m.group !== "fresh-20";
+
+  if (GROUP_FILTER === "fresh-20") return m.group === "fresh-20";
+
+  return true;
+});
+
+const TEAR_REPLAY_TOKENS = [
+  "tpbt1_VFBCVAEBoR7Dtiuu3mUGAAAWAAAAAAAAFgAAAAAAABYAAAAAAAgWAAAAAAAAFgAAAAAABBYAAAAASD-zqg",
+  "tpbt1_VFBCVAEBAxkeFdZKI4UIAAAWAAAAAAAAFgAAAAAAABYAAAAAAAMWAAAAAAAGFgAAAAAAABYAAAAAABIWAAAAAAAAAgAAAACJIbmk",
+] as const;
+
+const tearArgs = [
+  "bunx",
+  "tear",
+  "test",
+  "packages/crawlers/src/engine/engine.tear.ts",
+  "--runs",
+  TEAR_RUNS,
+  "--seed",
+  TEAR_SEED,
+];
+
+async function runTearSuite(cwd: string): Promise<{ readonly exit: number; readonly err: string }> {
+  for (const token of TEAR_REPLAY_TOKENS) {
+    const p = Bun.spawn(
+      [
+        "bunx",
+        "tear",
+        "test",
+        "packages/crawlers/src/engine/engine.tear.ts",
+        "--test",
+        "crawler-engine-rule-c",
+        "--replay",
+        token,
+      ],
+      { cwd, stdout: "pipe", stderr: "pipe" },
+    );
+
+    const [exit, err] = await Promise.all([p.exited, new Response(p.stderr).text()]);
+
+    if (exit !== 0) return { exit, err };
+  }
+
+  const p = Bun.spawn(tearArgs, { cwd, stdout: "pipe", stderr: "pipe" });
+  const [exit, err] = await Promise.all([p.exited, new Response(p.stderr).text()]);
+
+  return { exit, err };
+}
+
 async function verifyUnmutatedBaseline(): Promise<void> {
   const { root, fakeEdge } = createIsolatedEdgeCopy("baseline");
 
   try {
-    const unitProc = Bun.spawn(["bun", "test", ...UNIT_TEST_FILES], {
-      cwd: fakeEdge,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+    if (!TEAR_ONLY) {
+      const unitProc = Bun.spawn(["bun", "test", ...UNIT_TEST_FILES], {
+        cwd: fakeEdge,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
 
-    const [unitExit, unitOut, unitErr] = await Promise.all([
-      unitProc.exited,
-      new Response(unitProc.stdout).text(),
-      new Response(unitProc.stderr).text(),
-    ]);
+      const [unitExit, unitOut, unitErr] = await Promise.all([
+        unitProc.exited,
+        new Response(unitProc.stdout).text(),
+        new Response(unitProc.stderr).text(),
+      ]);
 
-    if (unitExit !== 0) {
-      throw new Error(`Unmutated baseline unit tests failed:\n${unitOut}\n${unitErr}`);
+      if (unitExit !== 0) {
+        throw new Error(`Unmutated baseline unit tests failed:\n${unitOut}\n${unitErr}`);
+      }
     }
 
-    const tearProc = Bun.spawn(
-      ["bunx", "tear", "test", "packages/crawlers/src/engine/engine.tear.ts", "--runs", "30"],
-      { cwd: fakeEdge, stdout: "pipe", stderr: "pipe" },
-    );
-
-    const [tearExit, tearOut, tearErr] = await Promise.all([
-      tearProc.exited,
-      new Response(tearProc.stdout).text(),
-      new Response(tearProc.stderr).text(),
-    ]);
+    const { exit: tearExit, err: tearErr } = await runTearSuite(fakeEdge);
 
     if (tearExit !== 0) {
-      throw new Error(`Unmutated baseline Tear model failed:\n${tearOut}\n${tearErr}`);
+      throw new Error(`Unmutated baseline Tear model failed:\n${tearErr}`);
     }
 
-    console.log("Baseline unmutated suite: PASS (unit tests + Tear model)\n");
+    console.log(
+      TEAR_ONLY
+        ? `Baseline unmutated suite: PASS (Tear-only, --runs=${TEAR_RUNS}, --seed=${TEAR_SEED}, --group=${GROUP_FILTER})\n`
+        : `Baseline unmutated suite: PASS (unit tests + Tear model, --runs=${TEAR_RUNS}, --seed=${TEAR_SEED}, --group=${GROUP_FILTER})\n`,
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -436,51 +687,55 @@ async function runSingleMutation(mut: EngineMutation): Promise<MutationOutcome> 
 
     writeFileSync(targetPath, original.replace(mut.target, mut.replacement));
 
-    const unitProc = Bun.spawn(["bun", "test", ...UNIT_TEST_FILES], {
-      cwd: fakeEdge,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+    if (!TEAR_ONLY) {
+      const unitProc = Bun.spawn(["bun", "test", ...UNIT_TEST_FILES], {
+        cwd: fakeEdge,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
 
-    const [unitExit, unitErr] = await Promise.all([
-      unitProc.exited,
-      new Response(unitProc.stderr).text(),
-    ]);
+      const [unitExit, unitErr] = await Promise.all([
+        unitProc.exited,
+        new Response(unitProc.stderr).text(),
+      ]);
 
-    if (unitExit !== 0) {
-      if (unitErr.includes("Cannot find package") || unitErr.includes("SyntaxError")) {
+      if (unitExit !== 0) {
+        if (unitErr.includes("Cannot find package") || unitErr.includes("SyntaxError")) {
+          return {
+            id: mut.id,
+            group: mut.group,
+            caught: false,
+            caughtBy: "patch-error",
+            durationMs: Date.now() - start,
+            detail: `Patch broke compilation/imports:\n${unitErr.slice(0, 300)}`,
+          };
+        }
+
+        return {
+          id: mut.id,
+          group: mut.group,
+          caught: true,
+          caughtBy: "bun-test",
+          durationMs: Date.now() - start,
+          detail: mut.description,
+        };
+      }
+    }
+
+    const { exit: tearExit, err: tearErr } = await runTearSuite(fakeEdge);
+
+    if (tearExit !== 0) {
+      if (tearErr.includes("Cannot find package") || tearErr.includes("SyntaxError")) {
         return {
           id: mut.id,
           group: mut.group,
           caught: false,
           caughtBy: "patch-error",
           durationMs: Date.now() - start,
-          detail: `Patch broke compilation/imports:\n${unitErr.slice(0, 300)}`,
+          detail: `Patch broke compilation/imports:\n${tearErr.slice(0, 300)}`,
         };
       }
 
-      return {
-        id: mut.id,
-        group: mut.group,
-        caught: true,
-        caughtBy: "bun-test",
-        durationMs: Date.now() - start,
-        detail: mut.description,
-      };
-    }
-
-    const tearProc = Bun.spawn(
-      ["bunx", "tear", "test", "packages/crawlers/src/engine/engine.tear.ts", "--runs", "40"],
-      {
-        cwd: fakeEdge,
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    );
-
-    const tearExit = await tearProc.exited;
-
-    if (tearExit !== 0) {
       return {
         id: mut.id,
         group: mut.group,
@@ -507,7 +762,7 @@ async function runSingleMutation(mut: EngineMutation): Promise<MutationOutcome> 
 async function main(): Promise<void> {
   await verifyUnmutatedBaseline();
   const concurrency = Math.max(1, Number(process.env.MUTATION_CONCURRENCY ?? "6"));
-  const queue = [...EFFECTIVE_MUTATIONS];
+  const queue = [...SELECTED_MUTATIONS];
   const results: MutationOutcome[] = [];
   const startedAt = Date.now();
 
@@ -520,7 +775,7 @@ async function main(): Promise<void> {
       results.push(res);
       const tag = res.caught ? `CAUGHT (${res.caughtBy})` : res.caughtBy.toUpperCase();
       console.log(
-        `[${results.length}/${EFFECTIVE_MUTATIONS.length}] ${tag.padEnd(18)} ${res.id} (${res.durationMs}ms)`,
+        `[${results.length}/${SELECTED_MUTATIONS.length}] ${tag.padEnd(18)} ${res.id} (${res.durationMs}ms)`,
       );
     }
   });
