@@ -129,10 +129,12 @@ export function sharedOriginConcurrencyLimit(
 export type CheckpointCooldownKind = "refusal" | "transient";
 
 export const CHECKPOINT_COOLDOWN_SQL_RE =
-  "^Pass cooldown saved; checkpoint resumes after [0-9]+ ms( \\((transient|(container|storage) unavailable [0-9]+/[0-9]+|hard deadline [0-9]+/[0-9]+)\\))?\\.$";
+  "^Pass cooldown saved; checkpoint resumes after [0-9]+ ms( \\((transient|(container|storage) unavailable [0-9]+/[0-9]+|hard deadline [0-9]+/[0-9]+|expired lifetime restart)\\))?\\.$";
 
 const CHECKPOINT_COOLDOWN_RE =
-  /^Pass cooldown saved; checkpoint resumes after (\d+) ms(?: \((?:(transient)|container unavailable (\d+)\/(\d+)|storage unavailable (\d+)\/(\d+)|hard deadline (\d+)\/(\d+))\))?\.$/;
+  /^Pass cooldown saved; checkpoint resumes after (\d+) ms(?: \((?:(transient)|container unavailable (\d+)\/(\d+)|storage unavailable (\d+)\/(\d+)|hard deadline (\d+)\/(\d+)|(expired lifetime restart))\))?\.$/;
+
+export const EXPIRED_LIFETIME_RESTART_ERROR = `Pass cooldown saved; checkpoint resumes after ${CHECKPOINT_RESUME_DELAY_MS} ms (expired lifetime restart).`;
 
 export function formatCheckpointCooldownError(
   retryAfterMs: number,
@@ -228,6 +230,7 @@ function parseCheckpointCooldownMs(error: string | null): number | null {
 export function isRateLimitCooldownError(error: string | null): boolean {
   return (
     parseCheckpointCooldownMs(error) !== null &&
+    error !== EXPIRED_LIFETIME_RESTART_ERROR &&
     !isContainerUnavailableCooldownError(error) &&
     !isStorageUnavailableCooldownError(error) &&
     !isHardDeadlineResumeError(error) &&

@@ -46,6 +46,7 @@ import {
   dueSources,
   formatCheckpointCooldownError,
   formatContainerUnavailableCooldownError,
+  isCheckpointResumeError,
   MAX_ATTEMPTS_PER_DAY,
   MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
   MAX_CONTAINER_UNAVAILABLE_DEFERRALS,
@@ -5594,6 +5595,492 @@ test("pullapart, hollanderstores, and weberbrothers retry transient context load
           });
           expect(checkpoints.has(`${today}:weberbrothers`)).toBe(true);
         }
+      }
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("forgives an expired-lifetime failure on a resumed checkpoint at most once per source per day, clears stale R2 state, and lets the next pass restart clean", async () => {
+  const today = "2026-12-27" as const;
+  const pass1At = Date.parse("2026-12-27T07:40:55Z");
+  const pass2At = pass1At + 20_000;
+  const pass3At = pass2At + 3 * 60 * 60 * 1000;
+
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const yard = makeYard("spartan", "spartan", "Spartan Autoworks");
+
+      yield* seedSourceCensusBaseline({
+        source: "spartan",
+        runId: "spartan-prior",
+        publishedAt: Date.parse("2026-12-26T06:00:00Z"),
+        accepted: 350,
+        sha256: "a".repeat(64),
+        yards: [{ code: yard.code, accepted: 350 }],
+      });
+
+      const oldPartKey = `progress/v2/${today}/spartan/parts/old-run-0-aaaaaaaaaaaaaaaa.json`;
+
+      const prevTerminalStatePath =
+        "terminal-checkpoint-state/v1/spartan/prev-run/00000000-0000.json.gz";
+
+      const oldStatePath = "checkpoint-state/v1/spartan/old-run/00000000-0001.json.gz";
+
+      const checkpoints = new Map<string, ProgressCheckpoint>();
+
+      const parts = new Map<string, readonly CensusVehicle[]>([
+        [oldPartKey, [makeVehicle("spartan", yard.code, 1, "2026-12-27T04:38:54Z")]],
+      ]);
+
+      const states = new Map<string, string>([
+        [prevTerminalStatePath, "gzip:prev-terminal"],
+        [oldStatePath, "gzip:old-ephemeral"],
+      ]);
+
+      checkpoints.set(`${today}:spartan`, {
+        version: 2,
+        source: "spartan",
+        day: today,
+        crawlStartedAt: Date.parse("2026-12-27T04:38:54Z"),
+        cursor: {
+          source: "spartan",
+          phase: "opening",
+          startedAt: Date.parse("2026-12-27T04:38:54Z"),
+        },
+        checkpointStatePath: oldStatePath,
+        previousTerminalStatePath: prevTerminalStatePath,
+        pagesProcessed: 2,
+        raw: 1,
+        processed: 1,
+        rejected: 0,
+        reportedDuplicates: 0,
+        yards: [yard],
+        vehicles: [],
+        observed: [],
+        streamedParts: [{ key: oldPartKey, ordinal: 0, vehicleCount: 1, sha256: "a".repeat(64) }],
+        vinYards: [{ locationCode: yard.code, vins: ["1AERO000000000001"] }],
+      });
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
+        save: (cp) =>
+          Effect.sync(() => {
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
+          }),
+        clear: (d, s, opts) =>
+          Effect.sync(() => {
+            checkpoints.delete(`${d}:${s}`);
+
+            for (const key of opts?.extraPartKeys ?? []) parts.delete(key);
+          }),
+        writePart: (key, vehicles) =>
+          Effect.sync(() => {
+            parts.set(key, vehicles);
+          }),
+        readPart: (key) =>
+          Effect.sync(() => {
+            const found = parts.get(key);
+
+            return found
+              ? { status: "found" as const, vehicles: found }
+              : { status: "missing" as const };
+          }),
+        deleteParts: (keys) =>
+          Effect.sync(() => {
+            for (const key of keys) parts.delete(key);
+          }),
+      };
+
+      const checkpointStateStore: import("./census-driver.ts").CheckpointStateStore = {
+        load: (path) =>
+          Effect.sync(() => {
+            const packed = states.get(path);
+
+            return packed ? { status: "found" as const, packed } : { status: "missing" as const };
+          }),
+        save: (path, packed) =>
+          Effect.sync(() => {
+            states.set(path, packed);
+          }),
+        delete: (paths) =>
+          Effect.sync(() => {
+            for (const path of paths) states.delete(path);
+          }),
+      };
+
+      let now = pass1At;
+      const clock = spyOn(Date, "now").mockImplementation(() => now);
+
+      try {
+        // Pass 1: resumed checkpoint hits spartan census lifetime error -> forgiven once.
+        const pass1 = yield* runSourceDailyIngestion({
+          source: "spartan",
+          day: today,
+          runId: "spartan-expired-1",
+          progressStore,
+          checkpointStateStore,
+          runner: containerChunkRunner(() =>
+            Effect.succeed({
+              status: 500,
+              text: JSON.stringify({
+                error: "Two-hour source census expired; restart both complete passes",
+              }),
+            }),
+          ),
+        });
+
+        expect(pass1.status).toBe("held");
+
+        if (pass1.status === "held") {
+          expect(isCheckpointResumeError(pass1.error)).toBe(true);
+        }
+
+        expect(checkpoints.has(`${today}:spartan`)).toBe(false);
+        expect(parts.has(oldPartKey)).toBe(false);
+        expect(states.has(oldStatePath)).toBe(false);
+        expect(states.has(prevTerminalStatePath)).toBe(true);
+
+        const afterPass1 = yield* sql<{ failed_attempts: number }>`
+          SELECT failed_attempts FROM inventory.ingestion_source_day
+          WHERE source = 'spartan' AND day = ${today}::date`;
+
+        expect(afterPass1).toEqual([{ failed_attempts: 0 }]);
+
+        // Pass 2 (20s later): starts clean from scratch (cursor=undefined), pauses with a fresh checkpoint.
+        now = pass2At;
+        const seenPass2Cursors: unknown[] = [];
+
+        const pass2 = yield* runSourceDailyIngestion({
+          source: "spartan",
+          day: today,
+          runId: "spartan-fresh-2",
+          deadlineMs: pass2At,
+          progressStore,
+          checkpointStateStore,
+          runner: {
+            runChunk: (req) => {
+              seenPass2Cursors.push(req.cursor);
+
+              return Effect.succeed({
+                source: "spartan",
+                status: "paused",
+                terminal: false,
+                cursor: { source: "spartan", phase: "opening", startedAt: pass2At },
+                pagesProcessed: 1,
+                raw: 0,
+                processed: 0,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: [],
+                yards: [],
+                observedVins: [],
+                errors: [],
+              });
+            },
+          },
+        });
+
+        expect(seenPass2Cursors).toEqual([undefined]);
+        expect(pass2).toMatchObject({ status: "held", error: CHECKPOINT_RESUME_ERROR });
+        expect(checkpoints.has(`${today}:spartan`)).toBe(true);
+
+        // Pass 3 (later same UTC day): resumes Pass 2's checkpoint and hits expired lifetime AGAIN -> NOT forgiven.
+        now = pass3At;
+
+        const pass3 = yield* runSourceDailyIngestion({
+          source: "spartan",
+          day: today,
+          runId: "spartan-expired-3",
+          progressStore,
+          checkpointStateStore,
+          runner: containerChunkRunner(() =>
+            Effect.succeed({
+              status: 500,
+              text: JSON.stringify({
+                error: "Two-hour source census expired; restart both complete passes",
+              }),
+            }),
+          ),
+        });
+
+        expect(pass3.status).toBe("held");
+
+        if (pass3.status === "held") {
+          expect(isCheckpointResumeError(pass3.error)).toBe(false);
+          expect(pass3.error).toContain("Two-hour source census expired");
+        }
+
+        const afterPass3 = yield* sql<{ failed_attempts: number }>`
+          SELECT failed_attempts FROM inventory.ingestion_source_day
+          WHERE source = 'spartan' AND day = ${today}::date`;
+
+        expect(afterPass3).toEqual([{ failed_attempts: 1 }]);
+      } finally {
+        clock.mockRestore();
+      }
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("forgives a chunk.status=failed expired-deadline checkpoint once (e.g. urgiis) and lets the next pass start clean", async () => {
+  const today = "2026-12-27" as const;
+  const pass1At = Date.parse("2026-12-27T08:00:00Z");
+  const pass2At = pass1At + 20_000;
+
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const yard = makeYard("urgiis", "higgins", "Higgins Auto");
+
+      yield* seedSourceCensusBaseline({
+        source: "urgiis",
+        runId: "urgiis-prior",
+        publishedAt: Date.parse("2026-12-26T06:00:00Z"),
+        accepted: 50,
+        sha256: "b".repeat(64),
+        yards: [{ code: yard.code, accepted: 50 }],
+      });
+
+      const checkpoints = new Map<string, ProgressCheckpoint>();
+
+      checkpoints.set(`${today}:urgiis`, {
+        version: 1,
+        source: "urgiis",
+        day: today,
+        cursor: { source: "urgiis", phase: "crawling", startedAt: pass1At - 24 * 60 * 60 * 1000 },
+        pagesProcessed: 5,
+        raw: 0,
+        processed: 0,
+        rejected: 0,
+        reportedDuplicates: 0,
+        yards: [],
+        vehicles: [],
+        observed: [],
+      });
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
+        save: (cp) =>
+          Effect.sync(() => {
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            checkpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      let now = pass1At;
+      const clock = spyOn(Date, "now").mockImplementation(() => now);
+
+      try {
+        const pass1 = yield* runSourceDailyIngestion({
+          source: "urgiis",
+          day: today,
+          runId: "urgiis-expired-failed-chunk",
+          progressStore,
+          runner: {
+            runChunk: () =>
+              Effect.succeed({
+                source: "urgiis",
+                status: "failed",
+                terminal: false,
+                cursor: { source: "urgiis", phase: "crawling" },
+                pagesProcessed: 0,
+                raw: 0,
+                processed: 0,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: [],
+                yards: [],
+                observedVins: [],
+                errors: [
+                  "URG IIS census has less than one chunk left before its one-day deadline; restart with fresh evidence. Prior inventory is preserved.",
+                ],
+              }),
+          },
+        });
+
+        expect(pass1.status).toBe("held");
+
+        if (pass1.status === "held") {
+          expect(isCheckpointResumeError(pass1.error)).toBe(true);
+        }
+
+        expect(checkpoints.has(`${today}:urgiis`)).toBe(false);
+
+        const afterPass1 = yield* sql<{ failed_attempts: number }>`
+          SELECT failed_attempts FROM inventory.ingestion_source_day
+          WHERE source = 'urgiis' AND day = ${today}::date`;
+
+        expect(afterPass1).toEqual([{ failed_attempts: 0 }]);
+
+        // Next pass starts clean from cursor=undefined.
+        now = pass2At;
+        const seenCursors: unknown[] = [];
+
+        const pass2 = yield* runSourceDailyIngestion({
+          source: "urgiis",
+          day: today,
+          runId: "urgiis-fresh-2",
+          deadlineMs: pass2At,
+          progressStore,
+          runner: {
+            runChunk: (req) => {
+              seenCursors.push(req.cursor);
+
+              return Effect.succeed({
+                source: "urgiis",
+                status: "paused",
+                terminal: false,
+                cursor: { source: "urgiis", phase: "crawling", startedAt: pass2At },
+                pagesProcessed: 1,
+                raw: 0,
+                processed: 0,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: [],
+                yards: [],
+                observedVins: [],
+                errors: [],
+              });
+            },
+          },
+        });
+
+        expect(seenCursors).toEqual([undefined]);
+        expect(pass2).toMatchObject({ status: "held", error: CHECKPOINT_RESUME_ERROR });
+      } finally {
+        clock.mockRestore();
+      }
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("does not forgive non-lifetime errors or expired-lifetime errors when no checkpoint was resumed", async () => {
+  const today = "2026-12-27" as const;
+  const nowMs = Date.parse("2026-12-27T09:00:00Z");
+
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const centralYard = makeYard("central", "central", "Central Auto");
+      const spartanYard = makeYard("spartan", "spartan", "Spartan Autoworks");
+
+      yield* seedSourceCensusBaseline({
+        source: "central",
+        runId: "central-prior",
+        publishedAt: Date.parse("2026-12-26T06:00:00Z"),
+        accepted: 200,
+        sha256: "c".repeat(64),
+        yards: [{ code: centralYard.code, accepted: 200 }],
+      });
+      yield* seedSourceCensusBaseline({
+        source: "spartan",
+        runId: "spartan-prior",
+        publishedAt: Date.parse("2026-12-26T06:00:00Z"),
+        accepted: 350,
+        sha256: "d".repeat(64),
+        yards: [{ code: spartanYard.code, accepted: 350 }],
+      });
+
+      const checkpoints = new Map<string, ProgressCheckpoint>();
+
+      checkpoints.set(`${today}:central`, {
+        version: 1,
+        source: "central",
+        day: today,
+        cursor: { source: "central", phase: "models" },
+        pagesProcessed: 4,
+        raw: 0,
+        processed: 0,
+        rejected: 0,
+        reportedDuplicates: 0,
+        yards: [],
+        vehicles: [],
+        observed: [],
+      });
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
+        save: (cp) =>
+          Effect.sync(() => {
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            checkpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      const clock = spyOn(Date, "now").mockReturnValue(nowMs);
+
+      try {
+        // 1. Capacity/budget error on a resumed checkpoint -> NOT forgiven.
+        const capacityFail = yield* runSourceDailyIngestion({
+          source: "central",
+          day: today,
+          runId: "central-capacity-fail",
+          progressStore,
+          runner: containerChunkRunner(() =>
+            Effect.succeed({
+              status: 500,
+              text: JSON.stringify({
+                error: "1600 native GET limit reached; preserve prior inventory",
+              }),
+            }),
+          ),
+        });
+
+        expect(capacityFail.status).toBe("held");
+
+        if (capacityFail.status === "held") {
+          expect(isCheckpointResumeError(capacityFail.error)).toBe(false);
+        }
+
+        // 2. Expired-lifetime error with NO resumed checkpoint -> NOT forgiven.
+        const coldExpiredFail = yield* runSourceDailyIngestion({
+          source: "spartan",
+          day: today,
+          runId: "spartan-cold-expired-fail",
+          progressStore,
+          runner: containerChunkRunner(() =>
+            Effect.succeed({
+              status: 500,
+              text: JSON.stringify({
+                error: "Two-hour source census expired; restart both complete passes",
+              }),
+            }),
+          ),
+        });
+
+        expect(coldExpiredFail.status).toBe("held");
+
+        if (coldExpiredFail.status === "held") {
+          expect(isCheckpointResumeError(coldExpiredFail.error)).toBe(false);
+        }
+
+        const rows = yield* sql<{ source: string; failed_attempts: number }>`
+          SELECT source, failed_attempts FROM inventory.ingestion_source_day
+          WHERE source IN ('central', 'spartan') AND day = ${today}::date
+          ORDER BY source`;
+
+        expect(rows).toEqual([
+          { source: "central", failed_attempts: 1 },
+          { source: "spartan", failed_attempts: 1 },
+        ]);
+      } finally {
+        clock.mockRestore();
       }
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );

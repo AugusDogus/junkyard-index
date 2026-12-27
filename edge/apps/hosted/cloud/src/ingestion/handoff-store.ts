@@ -258,6 +258,7 @@ const ProgressCheckpointV1 = Schema.Struct({
   vehicleParts: Schema.optionalKey(natural),
   consecutiveCooldowns: Schema.optionalKey(natural),
   consecutiveHardDeadlines: Schema.optionalKey(natural),
+  expiredRestartUsed: Schema.optionalKey(Schema.Boolean),
   diagnostics: Schema.optionalKey(CheckpointDiagnostics),
 });
 
@@ -291,6 +292,7 @@ const ProgressCheckpointV2 = Schema.Struct({
   vinYards: Schema.Array(VinYardGroup),
   consecutiveCooldowns: Schema.optionalKey(natural),
   consecutiveHardDeadlines: Schema.optionalKey(natural),
+  expiredRestartUsed: Schema.optionalKey(Schema.Boolean),
   diagnostics: Schema.optionalKey(CheckpointDiagnostics),
 });
 
