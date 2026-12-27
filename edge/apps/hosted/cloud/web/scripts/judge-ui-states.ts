@@ -658,7 +658,7 @@ const CASES: readonly StateCase[] = [
       await dialog.locator("#upgrade-name").fill("Alex Driver");
       await dialog.locator("#upgrade-email").fill("alex@example.com");
       await dialog.locator("#upgrade-password").fill("TestPassword123!");
-      await dialog.getByRole("button", { name: "Continue to checkout" }).click();
+      await dialog.getByRole("button", { name: "Start 7\u2011day free trial" }).click();
 
       const alertText = await dialog.locator('[role="alert"]').textContent();
 

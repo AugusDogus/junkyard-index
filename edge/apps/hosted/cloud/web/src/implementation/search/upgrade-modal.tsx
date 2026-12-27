@@ -15,6 +15,7 @@ import {
   annualSavingsPercent,
   price,
   type Interval,
+  type PricingViewer,
 } from "@junkyard-index/marketing/pricing-plans";
 import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
 import { IntentDrafts } from "@junkyard-index/marketing/intent-drafts";
@@ -133,10 +134,25 @@ export function upgradeModalCopy(input: {
     trialEligible: input.trialEligible,
   });
 
+  const pricingViewer: PricingViewer = !input.signedIn
+    ? { kind: "guest" }
+    : {
+        kind: "account",
+        ...(input.overview !== null ? { billing: input.overview } : undefined),
+        ...(input.trialEligible !== null ? { trialEligible: input.trialEligible } : undefined),
+      };
+
+  const offersTrial = FullTrial.pricingCardOffersTrial(pricingViewer, eligibility);
   const confirmedTrial = eligibility === "confirmed";
   const ineligibleReturning = eligibility === "ineligible";
-  const subline = FullTrial.modalSubline(input.interval, eligibility);
-  const ctaLabel = FullTrial.modalCtaLabel(eligibility, input.sessionCreated);
+  const subline = FullTrial.modalSubline(input.interval);
+  const ctaLabel = FullTrial.modalCtaLabel(offersTrial, input.sessionCreated);
+  const ctaSubline = FullTrial.pricingCardSubline(pricingViewer, eligibility);
+
+  const consentRenewal = FullTrial.modalConsentRenewal(input.interval, {
+    offersTrial,
+    confirmedTrial,
+  });
 
   const features = [
     "All power filters (Make, State, Yard, Color, Sources)",
@@ -144,7 +160,16 @@ export function upgradeModalCopy(input: {
     "Daily email & Discord arrival alerts",
   ];
 
-  return { confirmedTrial, ineligibleReturning, subline, ctaLabel, features };
+  return {
+    offersTrial,
+    confirmedTrial,
+    ineligibleReturning,
+    subline,
+    ctaLabel,
+    ctaSubline,
+    consentRenewal,
+    features,
+  };
 }
 
 export function UpgradeModal({
@@ -450,7 +475,7 @@ export function UpgradeModal({
         <DialogHeader>
           <div className="flex flex-wrap items-center gap-2">
             <DialogTitle>{upgradeModalHeading(trigger)}</DialogTitle>
-            {copy.confirmedTrial && <Badge>{FullTrial.badgeLabel}</Badge>}
+            {copy.offersTrial && <Badge>{FullTrial.badgeLabel}</Badge>}
           </div>
           <DialogDescription>{copy.subline}</DialogDescription>
         </DialogHeader>
@@ -579,12 +604,12 @@ export function UpgradeModal({
               I agree to the{" "}
               <a href="/terms" className="text-foreground underline underline-offset-4">
                 Terms of Service
-              </a>
-              ,{" "}
+              </a>{" "}
+              and{" "}
               <a href="/privacy" className="text-foreground underline underline-offset-4">
                 Privacy Policy
               </a>
-              , and auto-renewal ({FullTrial.priceSentence(interval)}, cancel anytime).
+              , {copy.consentRenewal}
             </ConsentBox>
 
             {error && (
@@ -593,18 +618,35 @@ export function UpgradeModal({
               </p>
             )}
 
-            <DialogFooter>
-              <Button type="button" variant="outline" disabled={pending !== null} onClick={onClose}>
-                Cancel
-              </Button>
-              <Button type="submit" disabled={pending !== null} aria-busy={pending === "checkout"}>
-                {pending === "checkout" && (
-                  <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
-                )}
-                <span>{copy.ctaLabel}</span>
-                {pending === "checkout" && <span className="sr-only">Starting checkout</span>}
-              </Button>
-            </DialogFooter>
+            <div className="flex flex-col gap-1.5">
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="hidden sm:inline-flex"
+                  disabled={pending !== null}
+                  onClick={onClose}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={pending !== null}
+                  aria-busy={pending === "checkout"}
+                >
+                  {pending === "checkout" && (
+                    <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+                  )}
+                  <span>{copy.ctaLabel}</span>
+                  {pending === "checkout" && <span className="sr-only">Starting checkout</span>}
+                </Button>
+              </DialogFooter>
+              {copy.ctaSubline && (
+                <p className="text-muted-foreground text-center text-xs sm:text-right">
+                  {copy.ctaSubline}
+                </p>
+              )}
+            </div>
 
             <div className="text-muted-foreground flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs">
               {trigger.kind === "save_search" ? (
