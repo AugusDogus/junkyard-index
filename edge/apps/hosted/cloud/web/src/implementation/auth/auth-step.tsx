@@ -21,6 +21,13 @@ export interface AuthValues {
 
 export const emptyAuthValues: AuthValues = { name: "", email: "", password: "" };
 
+/** Uses the email local-part as a default display name when signup omits the name field. */
+export function deriveNameFromEmail(email: string): string {
+  const local = email.trim().split("@")[0]?.trim() ?? "";
+
+  return local.length > 0 ? local : "Member";
+}
+
 const inputClass =
   "border-input bg-background text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 dark:bg-input/30 block h-9 w-full rounded-lg border px-3 text-sm shadow-xs outline-none transition-colors focus-visible:ring-3";
 
@@ -31,10 +38,16 @@ export async function signInWithEmail(
   hasTrialIntent: boolean,
 ): Promise<string | null> {
   const client = credentialClient();
+  const resolvedName = name.trim() || deriveNameFromEmail(email);
 
   const result =
     mode === "sign-up"
-      ? await client.signUp.email({ email, password, name, termsVersion: AuthPage.termsVersion })
+      ? await client.signUp.email({
+          email,
+          password,
+          name: resolvedName,
+          termsVersion: AuthPage.termsVersion,
+        })
       : await client.signIn.email({ email, password });
 
   if (result.error)
@@ -221,6 +234,103 @@ export function AuthFields({
         <span>Continue with Discord</span>
         {connecting && <span className="sr-only">Connecting to Discord</span>}
       </Button>
+    </div>
+  );
+}
+
+/** Centered modal account step: Discord first, thin "or" divider, then email and password (no name field). */
+export function CenteredAuthFields({
+  idPrefix,
+  mode,
+  values,
+  disabled,
+  connecting,
+  onChange,
+  onDiscord,
+}: {
+  readonly idPrefix: string;
+  readonly mode: AuthMode;
+  readonly values: AuthValues;
+  readonly disabled: boolean;
+  readonly connecting: boolean;
+  readonly onChange: (values: AuthValues) => void;
+  readonly onDiscord: () => void;
+}) {
+  const signingUp = mode === "sign-up";
+  const [showPassword, setShowPassword] = useState(false);
+
+  return (
+    <div className="flex flex-col gap-2.5">
+      <Button
+        type="button"
+        variant="outline"
+        className="w-full transition-transform duration-150 ease-out active:scale-[0.98]"
+        disabled={disabled}
+        aria-busy={connecting}
+        onClick={() => onDiscord()}
+      >
+        {connecting ? (
+          <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+        ) : (
+          <DiscordIcon className="size-4" />
+        )}
+        <span>Continue with Discord</span>
+        {connecting && <span className="sr-only">Connecting to Discord</span>}
+      </Button>
+
+      <div className="flex items-center gap-3" aria-hidden="true">
+        <span className="bg-border h-px flex-1" />
+        <span className="text-muted-foreground text-xs">or</span>
+        <span className="bg-border h-px flex-1" />
+      </div>
+
+      <div className="flex flex-col gap-1 text-left">
+        <label htmlFor={`${idPrefix}-email`} className="text-xs font-medium">
+          Email
+        </label>
+        <input
+          id={`${idPrefix}-email`}
+          name="email"
+          type="email"
+          autoComplete="email"
+          placeholder="you@example.com"
+          required
+          value={values.email}
+          onChange={(e) => onChange({ ...values, email: e.target.value })}
+          className={inputClass}
+        />
+      </div>
+
+      <div className="flex flex-col gap-1 text-left">
+        <label htmlFor={`${idPrefix}-password`} className="text-xs font-medium">
+          Password
+        </label>
+        <div className="relative">
+          <input
+            id={`${idPrefix}-password`}
+            name="password"
+            type={showPassword ? "text" : "password"}
+            autoComplete={signingUp ? "new-password" : "current-password"}
+            placeholder={signingUp ? "Create a password" : "Enter your password"}
+            required
+            value={values.password}
+            onChange={(e) => onChange({ ...values, password: e.target.value })}
+            className={inputClass + " pr-9"}
+          />
+          <button
+            type="button"
+            aria-label={showPassword ? "Hide password" : "Show password"}
+            onClick={() => setShowPassword(!showPassword)}
+            className="text-muted-foreground hover:text-foreground absolute top-0 right-0 grid size-9 place-items-center"
+          >
+            {showPassword ? (
+              <EyeOff className="size-4" aria-hidden="true" />
+            ) : (
+              <Eye className="size-4" aria-hidden="true" />
+            )}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
