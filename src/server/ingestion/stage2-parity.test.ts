@@ -1,10 +1,7 @@
 import { gzipSync } from "node:zlib";
-import { createClient } from "@libsql/client";
-import { drizzle } from "drizzle-orm/libsql";
 import { Effect, Layer } from "effect";
 import sharp from "sharp";
 import { describe, expect, test } from "bun:test";
-import { vehicle, yard } from "~/schema";
 import {
   AutorecyclerOrgGeoStoreContext,
   createAutorecyclerOrgGeoResolver,
@@ -15,15 +12,10 @@ import { DonorPhotoStore } from "./donor-photo-store";
 import { KernelBudgetSpent, KernelUsage } from "./kernel-usage";
 import { KernelUsageStoreContext } from "./kernel-usage-store";
 import {
-  loadPullapartCachedEnrichments,
   resolvePullapartCachedEnrichments,
   type PullapartStoredVehicleRow,
 } from "./pullapart-enrichment-cache";
 import type { PullapartVehicle } from "./pullapart-client";
-import {
-  createPullNSaveYardResolver,
-  loadCachedPullNSaveYards,
-} from "./pullnsave-yard-directory";
 import {
   DEFAULT_ROW52_EXCLUDED_LOCATION_IDS,
   loadConfiguredRow52YardExclusionIds,
@@ -51,224 +43,119 @@ import {
   unpackCheckpointState,
 } from "../../../scripts/ingestion-container/server";
 
-async function createMemorySqliteDb() {
-  const client = createClient({ url: ":memory:" });
-  await client.executeMultiple(`
-    CREATE TABLE vehicle (
-      vin TEXT PRIMARY KEY,
-      source TEXT NOT NULL,
-      year INTEGER NOT NULL,
-      make TEXT NOT NULL,
-      model TEXT NOT NULL,
-      source_make TEXT,
-      source_model TEXT,
-      color TEXT,
-      stock_number TEXT,
-      image_url TEXT,
-      available_date TEXT,
-      observed_arrival_at INTEGER,
-      location_code TEXT NOT NULL,
-      location_name TEXT NOT NULL,
-      location_city TEXT NOT NULL DEFAULT 'Unknown',
-      state TEXT NOT NULL,
-      state_abbr TEXT NOT NULL,
-      lat REAL NOT NULL,
-      lng REAL NOT NULL,
-      section TEXT,
-      row TEXT,
-      space TEXT,
-      details_url TEXT,
-      parts_url TEXT,
-      prices_url TEXT,
-      engine TEXT,
-      trim TEXT,
-      transmission TEXT,
-      first_seen_at INTEGER NOT NULL,
-      first_sighting TEXT NOT NULL DEFAULT 'arrival',
-      last_seen_at INTEGER NOT NULL,
-      missing_since_at INTEGER,
-      missing_run_count INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE TABLE ingestion_run (
-      id TEXT PRIMARY KEY,
-      trigger TEXT NOT NULL,
-      status TEXT NOT NULL,
-      started_at INTEGER NOT NULL,
-      inventory_published_at INTEGER
-    );
-    CREATE TABLE ingestion_source_run (
-      id TEXT PRIMARY KEY,
-      run_id TEXT NOT NULL,
-      source TEXT NOT NULL,
-      status TEXT NOT NULL,
-      acceptance_status TEXT,
-      unique_vehicles INTEGER NOT NULL DEFAULT 0,
-      started_at INTEGER NOT NULL
-    );
-    CREATE TABLE yard (
-      source TEXT NOT NULL,
-      code TEXT NOT NULL,
-      name TEXT NOT NULL,
-      operator TEXT,
-      address TEXT,
-      city TEXT NOT NULL,
-      state TEXT NOT NULL,
-      postal_code TEXT,
-      lat REAL,
-      lng REAL,
-      website_url TEXT,
-      phone TEXT,
-      email TEXT,
-      updated_at INTEGER NOT NULL,
-      PRIMARY KEY (source, code)
-    );
-  `);
-  return { client, db: drizzle(client) };
-}
+describe("Stage 2a Postgres/R2 reads", () => {
+  test("pullapart: resolvePullapartCachedEnrichments matches stock and location and rotates across 7-day refresh cohorts", () => {
+    const storedRows: PullapartStoredVehicleRow[] = [
+      {
+        vin: "1HGCM82633A004352",
+        stockNumber: "101",
+        locationCode: "1",
+        color: "Blue",
+        imageUrl: "https://img.example/101.jpg",
+        engine: "2.4L",
+        trim: "EX",
+        transmission: "Auto",
+      },
+      {
+        vin: "2T1BURHE0EC012345",
+        stockNumber: "202",
+        locationCode: "1",
+        color: "Silver",
+        imageUrl: "https://img.example/202.jpg",
+        engine: "1.8L",
+        trim: "LE",
+        transmission: "CVT",
+      },
+      {
+        vin: "3FA6P0H71ER123456",
+        stockNumber: "303",
+        locationCode: "2",
+        color: "Red",
+        imageUrl: "https://img.example/303.jpg",
+        engine: "2.5L",
+        trim: "SE",
+        transmission: "Auto",
+      },
+    ];
 
-describe("Stage 2a Turso and Upstash -> Postgres/R2 parity", () => {
-  test("pullapart: Postgres sourceContext matches Turso loadPullapartCachedEnrichments across stock, location, and 7-day refresh cohorts", async () => {
-    const { client, db } = await createMemorySqliteDb();
-    try {
-      const storedRows: PullapartStoredVehicleRow[] = [
-        {
-          vin: "1HGCM82633A004352",
-          stockNumber: "101",
-          locationCode: "1",
-          color: "Blue",
-          imageUrl: "https://img.example/101.jpg",
-          engine: "2.4L",
-          trim: "EX",
-          transmission: "Auto",
-        },
-        {
-          vin: "2T1BURHE0EC012345",
-          stockNumber: "202",
-          locationCode: "1",
-          color: "Silver",
-          imageUrl: "https://img.example/202.jpg",
-          engine: "1.8L",
-          trim: "LE",
-          transmission: "CVT",
-        },
-        {
-          vin: "3FA6P0H71ER123456",
-          stockNumber: "303",
-          locationCode: "2",
-          color: "Red",
-          imageUrl: "https://img.example/303.jpg",
-          engine: "2.5L",
-          trim: "SE",
-          transmission: "Auto",
-        },
-      ];
+    const incoming: PullapartVehicle[] = [
+      {
+        vin: "1HGCM82633A004352",
+        vinID: 1,
+        locID: 1,
+        locName: "Atlanta",
+        ticketID: 101,
+        lineID: 1,
+        makeID: 1,
+        modelID: 1,
+        modelYear: 2015,
+        dateYardOn: "2026-12-20T00:00:00",
+        row: "10",
+        makeName: "Honda",
+        modelName: "Accord",
+        vinDecodedId: 1,
+        extendedInfo: null,
+      },
+      {
+        vin: "2T1BURHE0EC012345",
+        vinID: 2,
+        locID: 1,
+        locName: "Atlanta",
+        ticketID: 999,
+        lineID: 2,
+        makeID: 2,
+        modelID: 2,
+        modelYear: 2014,
+        dateYardOn: "2026-12-21T00:00:00",
+        row: "11",
+        makeName: "Toyota",
+        modelName: "Corolla",
+        vinDecodedId: 2,
+        extendedInfo: null,
+      },
+      {
+        vin: "3FA6P0H71ER123456",
+        vinID: 3,
+        locID: 99,
+        locName: "Atlanta",
+        ticketID: 303,
+        lineID: 3,
+        makeID: 3,
+        modelID: 3,
+        modelYear: 2014,
+        dateYardOn: "2026-12-22T00:00:00",
+        row: "12",
+        makeName: "Ford",
+        modelName: "Fusion",
+        vinDecodedId: 3,
+        extendedInfo: null,
+      },
+    ];
 
-      for (const row of storedRows) {
-        await db.insert(vehicle).values({
-          vin: row.vin,
-          source: "pullapart",
-          year: 2015,
-          make: "Honda",
-          model: "Accord",
-          color: row.color,
-          stockNumber: row.stockNumber,
-          imageUrl: row.imageUrl,
-          availableDate: "2026-12-20",
-          locationCode: row.locationCode,
-          locationName: "Atlanta",
-          locationCity: "Atlanta",
-          state: "Georgia",
-          stateAbbr: "GA",
-          lat: 33.7,
-          lng: -84.3,
-          engine: row.engine,
-          trim: row.trim,
-          transmission: row.transmission,
-          firstSeenAt: new Date("2026-12-20T00:00:00Z"),
-          lastSeenAt: new Date("2026-12-25T00:00:00Z"),
-          missingSinceAt: null,
-          missingRunCount: 0,
-        });
+    let refreshMissDays = 0;
+    for (let dayOffset = 0; dayOffset < 7; dayOffset += 1) {
+      const now = new Date(Date.UTC(2026, 11, 20 + dayOffset));
+      const resolved = resolvePullapartCachedEnrichments(
+        storedRows,
+        incoming,
+        now,
+      );
+      // Mismatched stockNumber or locationCode never reuses cached enrichment.
+      expect(resolved.has("2T1BURHE0EC012345")).toBe(false);
+      expect(resolved.has("3FA6P0H71ER123456")).toBe(false);
+      if (!resolved.has("1HGCM82633A004352")) {
+        refreshMissDays += 1;
+      } else {
+        expect(resolved.get("1HGCM82633A004352")?.color).toBe("Blue");
       }
-
-      const incoming: PullapartVehicle[] = [
-        {
-          vin: "1HGCM82633A004352",
-          vinID: 1,
-          locID: 1,
-          locName: "Atlanta",
-          ticketID: 101,
-          lineID: 1,
-          makeID: 1,
-          modelID: 1,
-          modelYear: 2015,
-          dateYardOn: "2026-12-20T00:00:00",
-          row: "10",
-          makeName: "Honda",
-          modelName: "Accord",
-          vinDecodedId: 1,
-          extendedInfo: null,
-        },
-        {
-          vin: "2T1BURHE0EC012345",
-          vinID: 2,
-          locID: 1,
-          locName: "Atlanta",
-          ticketID: 999,
-          lineID: 2,
-          makeID: 2,
-          modelID: 2,
-          modelYear: 2014,
-          dateYardOn: "2026-12-21T00:00:00",
-          row: "11",
-          makeName: "Toyota",
-          modelName: "Corolla",
-          vinDecodedId: 2,
-          extendedInfo: null,
-        },
-        {
-          vin: "3FA6P0H71ER123456",
-          vinID: 3,
-          locID: 99,
-          locName: "Atlanta",
-          ticketID: 303,
-          lineID: 3,
-          makeID: 3,
-          modelID: 3,
-          modelYear: 2014,
-          dateYardOn: "2026-12-22T00:00:00",
-          row: "12",
-          makeName: "Ford",
-          modelName: "Fusion",
-          vinDecodedId: 3,
-          extendedInfo: null,
-        },
-      ];
-
-      for (let dayOffset = 0; dayOffset < 7; dayOffset += 1) {
-        const now = new Date(Date.UTC(2026, 11, 20 + dayOffset));
-        const fromTurso = await Effect.runPromise(
-          loadPullapartCachedEnrichments(incoming, now).pipe(
-            Effect.provide(Layer.succeed(Database, db)),
-          ),
-        );
-        const fromPostgres = resolvePullapartCachedEnrichments(
-          storedRows,
-          incoming,
-          now,
-        );
-        expect([...fromPostgres.entries()]).toEqual([...fromTurso.entries()]);
-      }
-    } finally {
-      client.close();
     }
+    expect(refreshMissDays).toBe(1);
   });
 
-  test("upullrparts: UpullRPartsHistory.fromRows matches Turso UpullRPartsHistory.load bit-for-bit", async () => {
-    const { client, db } = await createMemorySqliteDb();
-    try {
-      const publishedAt = new Date("2026-12-25T15:30:00Z");
-      const rows = [
+  test("upullrparts: UpullRPartsHistory.fromRows builds active and missing history from Postgres rows", () => {
+    const missingAt = Date.parse("2026-12-24T00:00:00Z");
+    const history = UpullRPartsHistory.fromRows(
+      [
         {
           vin: "1FA6P8CF5H5100001",
           make: "Ford",
@@ -285,86 +172,26 @@ describe("Stage 2a Turso and Upstash -> Postgres/R2 parity", () => {
           imageUrl: null,
           locationCode: "UPRRP-3",
           availableDate: "2026-12-21",
-          missingSinceAt: new Date("2026-12-24T00:00:00Z"),
+          missingSinceAt: missingAt,
         },
-      ];
-      for (const row of rows) {
-        await db.insert(vehicle).values({
-          vin: row.vin,
-          source: "upullrparts",
-          year: 2017,
-          make: row.make,
-          model: "Civic",
-          stockNumber: row.stockNumber,
-          imageUrl: row.imageUrl,
-          availableDate: row.availableDate,
-          locationCode: row.locationCode,
-          locationName: "Rosemount",
-          locationCity: "Rosemount",
-          state: "Minnesota",
-          stateAbbr: "MN",
-          lat: 44.7,
-          lng: -93.1,
-          firstSeenAt: new Date("2026-12-20T00:00:00Z"),
-          lastSeenAt: new Date("2026-12-25T00:00:00Z"),
-          missingSinceAt: row.missingSinceAt,
-          missingRunCount: row.missingSinceAt ? 1 : 0,
-        });
-      }
-      await client.execute({
-        sql: `INSERT INTO ingestion_run (id, trigger, status, started_at, inventory_published_at) VALUES (?, 'cron', 'completed', ?, ?)`,
-        args: ["run-1", publishedAt.getTime(), publishedAt.getTime()],
-      });
-      await client.execute({
-        sql: `INSERT INTO ingestion_source_run (id, run_id, source, status, acceptance_status, unique_vehicles, started_at) VALUES (?, ?, 'upullrparts', 'completed', 'accepted', 2, ?)`,
-        args: ["sr-1", "run-1", publishedAt.getTime()],
-      });
+      ],
+      "2026-12-25",
+    );
 
-      const fromTurso = await UpullRPartsHistory.load(db);
-      const fromPostgres = UpullRPartsHistory.fromRows(
-        rows.map((r) => ({
-          ...r,
-          missingSinceAt: r.missingSinceAt ? r.missingSinceAt.getTime() : null,
-        })),
-        fromTurso.publishedDay,
-      );
-      expect(fromPostgres).toEqual(fromTurso);
-    } finally {
-      client.close();
-    }
-  });
-
-  test("pullnsave: Postgres cachedYards matches Turso loadCachedPullNSaveYards", async () => {
-    const { client, db } = await createMemorySqliteDb();
-    try {
-      await db.insert(yard).values({
-        source: "pullnsave",
-        code: "99",
-        name: "Pull-N-Save Test Yard",
-        operator: "Pull-N-Save",
-        address: "123 Yard Rd",
-        city: "Phoenix",
-        state: "AZ",
-        postalCode: "85001",
-        lat: 33.44,
-        lng: -112.07,
-        websiteUrl: "https://pullnsave.com",
-        phone: "555-0100",
-        email: null,
-        updatedAt: new Date("2026-12-25T00:00:00Z"),
-      });
-
-      const fromTurso = await loadCachedPullNSaveYards(db);
-      expect(fromTurso).toHaveLength(1);
-      expect(fromTurso[0]?.code).toBe("99");
-      expect(fromTurso[0]?.name).toBe("Pull-N-Save Test Yard");
-      const resolveYard = await Effect.runPromise(
-        createPullNSaveYardResolver((req) => req, fromTurso),
-      );
-      expect(typeof resolveYard).toBe("function");
-    } finally {
-      client.close();
-    }
+    expect(history.publishedDay).toBe("2026-12-25");
+    expect(history.known.size).toBe(2);
+    expect(history.known.get("1FA6P8CF5H5100001")).toEqual({
+      make: "Ford",
+      stockNumber: "ST-1",
+      imageUrl: "https://img.example/u1.jpg",
+    });
+    expect(history.known.get("2HGFC2F59HH500002")).toEqual({
+      make: "Honda",
+      stockNumber: "ST-2",
+      imageUrl: null,
+    });
+    expect(history.counts["1"].get("2026-12-20")).toBe(1);
+    expect(history.counts["3"].size).toBe(0);
   });
 
   test("row52: returns static {83} exclusion when Turso Database is null", async () => {
