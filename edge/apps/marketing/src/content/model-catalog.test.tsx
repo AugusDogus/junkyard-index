@@ -113,4 +113,106 @@ test("car page VehicleRow renders both Last checked <Mon D> and Call before you 
   expect(html).not.toContain("Call before you go");
   expect(html).not.toContain("rounded-full");
   expect(html).not.toContain('<circle cx="12" cy="12" r="10"');
+  expect(html).not.toContain("Yard listing");
+  expect(html).not.toContain("listed as ");
+  expect(html).toContain("Row 4");
+  expect(html).toContain("2012 Honda Civic");
+  expect(html).toContain('<span class="text-muted-foreground font-normal">EX</span>');
+  expect(html).toContain("Norb&#x27;s Auto Salvage");
+  expect(html).toContain(", Denmark, WI");
+});
+
+test("car page VehicleRow keeps Yard model when distinct, fixes all-caps color, deduplicates yard city, and shows only New pill", () => {
+  const vehicle = YardListing.vehicle({
+    vin: "1GCCS14W818123456",
+    year: 2001,
+    make: "Chevrolet",
+    model: "S10",
+    source_model: "S10/S15/SONOMA",
+    trim: "LS",
+    engine: "4.3L V6",
+    color: "GRAY",
+    stock_number: "1287-72805",
+    section: "Domestic",
+    row: "A 21",
+    space: "5",
+    image_url: null,
+    details_url: "https://www.lkqpickyourpart.com/inventory/victorville-1287/2001-chevrolet-s10/",
+    available_date: "2026-12-25",
+    observed_arrival_at: null,
+    first_seen_at: dec25,
+    missing_since_at: null,
+  });
+
+  const html = renderToStaticMarkup(
+    <VehicleRow
+      vehicle={vehicle}
+      source="pyp"
+      layout="stacked"
+      stale={null}
+      badgesUntil={dec26}
+      now={dec26}
+      timeZone="America/Los_Angeles"
+      yard={{
+        name: "Pick Your Part - Victorville",
+        href: "/junkyards/california/pick-your-part-victorville",
+        place: "Victorville, CA",
+        city: "Victorville",
+        state: "CA",
+      }}
+    />,
+  );
+
+  expect(html).toContain("2001 Chevrolet S10");
+  expect(html).toContain('<span class="text-muted-foreground font-normal">LS</span>');
+  expect(html).toContain("Pick Your Part Victorville");
+  expect(html).toContain(", CA");
+  expect(html).not.toContain("Victorville, Victorville");
+  expect(html).toContain("Section Domestic, Row A 21, Space 5");
+  expect(html).toContain("Gray, 4.3L V6, listed as S10/S15/SONOMA");
+  expect(html).toContain("In the yard since Dec 25");
+  expect(html).toContain("sm:col-start-2 sm:row-start-1");
+  expect(html).toContain("New");
+  expect(html).toContain("data-yard-listing");
+  expect(html).not.toContain("Yard listing");
+  expect(html).toContain('Stock <span class="sr-only">number </span>1287-72805');
+});
+
+test("car page VehicleRow labels future yard dates as Available and omits New badge", () => {
+  const futureVehicle = YardListing.vehicle({
+    vin: "3FA6P0LU5ER260864",
+    year: 2014,
+    make: "Ford",
+    model: "Fusion",
+    source_model: "FUSION",
+    trim: "SE Hybrid",
+    engine: "2.0L I4",
+    color: null,
+    stock_number: "1287-72617",
+    section: null,
+    row: null,
+    space: null,
+    image_url: null,
+    details_url: null,
+    available_date: "2027-01-02",
+    observed_arrival_at: null,
+    first_seen_at: dec26,
+    missing_since_at: null,
+  });
+
+  const html = renderToStaticMarkup(
+    <VehicleRow
+      vehicle={futureVehicle}
+      source="pyp"
+      layout="columns"
+      stale={null}
+      badgesUntil={dec26}
+      now={dec26}
+      timeZone="America/Los_Angeles"
+    />,
+  );
+
+  expect(html).toContain("Available Jan 2, 2027");
+  expect(html).not.toContain("In the yard since");
+  expect(html).not.toContain(">New<");
 });

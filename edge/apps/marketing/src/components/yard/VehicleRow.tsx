@@ -1,28 +1,11 @@
-import { YardListing } from "@junkyard-index/inventory/yard-listing";
-import { YardPage } from "@junkyard-index/inventory/yard-page";
-import type { IngestionSource } from "@junkyard-index/inventory/source";
-import { listingLink } from "./listing-link.ts";
 import { YardPhotoRelay } from "@junkyard-index/inventory/photo-relay";
+import type { IngestionSource } from "@junkyard-index/inventory/source";
+import { VehicleCardDetails } from "@junkyard-index/inventory/vehicle-card-details";
+import { YardListing } from "@junkyard-index/inventory/yard-listing";
 import { siteOrigin } from "../../content/site-origin.ts";
+import { listingLink } from "./listing-link.ts";
 
 type Row = ReturnType<typeof YardListing.vehicle>;
-
-function ExternalArrow() {
-  return (
-    <svg
-      aria-hidden="true"
-      className="pointer-events-none size-3.5 shrink-0"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M7 7h10v10M7 17 17 7" />
-    </svg>
-  );
-}
 
 function photo(src: string) {
   const target = YardPhotoRelay.wsrvSource(src, siteOrigin);
@@ -62,166 +45,193 @@ export function VehicleRow({
   stale,
   layout = "columns",
   yard,
+  now,
+  timeZone,
 }: {
   vehicle: Row;
   source: IngestionSource;
   badgesUntil: number | null;
   stale: string | null;
   layout?: "stacked" | "columns";
-  yard?: { name: string; href: string; place: string };
+  yard?: { name: string; href: string; place: string; city?: string; state?: string };
+  now?: number;
+  timeZone?: string;
 }) {
   const columns = layout === "columns";
   const v = vehicle;
-  const title = v.title;
+  const resolvedNow = now ?? badgesUntil ?? Date.now();
 
-  const prefix = { yard: "In the yard since ", observed: "Seen ", "first-seen": "First seen " };
-  const added = prefix[v.addedBy] + YardPage.date(v.addedAt);
+  const resolvedTimeZone =
+    timeZone ?? (yard?.state ? VehicleCardDetails.yardTimeZone({ state: yard.state }) : "UTC");
 
-  const details = [
-    v.color,
-    v.engine,
-    v.sourceModel && v.sourceModel !== v.model ? "Yard model: " + v.sourceModel : null,
-    added,
-  ].filter((item): item is string => Boolean(item));
+  const titleParts = VehicleCardDetails.titleParts({
+    year: v.year,
+    make: v.make,
+    model: v.model,
+    trim: v.trim,
+  });
 
-  const location = [
-    v.row && !/^0+$/u.test(v.row) ? "Row " + v.row : null,
-    v.section ? "Section " + v.section : null,
-    v.space ? "Space " + v.space : null,
-  ]
-    .filter(Boolean)
-    .join(", ");
+  const color = VehicleCardDetails.color(v.color);
+  const engine = VehicleCardDetails.text(v.engine);
 
-  const isFresh =
-    stale === null &&
-    badgesUntil !== null &&
-    v.addedBy !== "first-seen" &&
-    v.addedAt >= badgesUntil - 7 * 86400000 &&
-    v.addedAt <= badgesUntil;
+  const yardModel = VehicleCardDetails.yardModel({
+    title: titleParts.full,
+    sourceModel: v.sourceModel,
+  });
+
+  const detailLine = VehicleCardDetails.specs([color, engine, yardModel]);
+
+  const dateText =
+    stale ??
+    VehicleCardDetails.yardAddedDate(v.addedBy, v.addedAt, {
+      now: resolvedNow,
+      timeZone: resolvedTimeZone,
+    });
+
+  const location = VehicleCardDetails.position(v);
+
+  const isFresh = VehicleCardDetails.isNewYardArrival({
+    addedBy: v.addedBy,
+    addedAt: v.addedAt,
+    badgesUntil,
+    stale,
+    timeZone: resolvedTimeZone,
+  });
 
   const url = listingLink({ source, detailsUrl: v.detailsUrl });
   const rawPhoto = v.imageUrl?.trim() || null;
   const thumb = rawPhoto ? photo(rawPhoto) : null;
+  const vin = v.vin.trim();
+  const stock = VehicleCardDetails.text(v.stockNumber);
+
+  const yardDisplay = yard
+    ? yard.city !== undefined || yard.state !== undefined
+      ? VehicleCardDetails.yardPlace({
+          name: yard.name,
+          city: yard.city,
+          state: yard.state,
+        })
+      : (() => {
+          const [city, state] = yard.place.split(",").map((part) => part.trim());
+
+          return VehicleCardDetails.yardPlace({
+            name: yard.name,
+            city,
+            state,
+          });
+        })()
+    : null;
+
+  const titleContent = (
+    <>
+      {titleParts.base}
+      {titleParts.trim && (
+        <>
+          {" "}
+          <span className="text-muted-foreground font-normal">{titleParts.trim}</span>
+        </>
+      )}
+    </>
+  );
 
   return (
     <li
       data-yard-vehicle-row
       className={
-        "flex gap-3.5 py-4 [content-visibility:auto] sm:gap-5 " +
+        "flex gap-3.5 py-3.5 [content-visibility:auto] sm:gap-5 sm:py-4 " +
         (columns
-          ? "[contain-intrinsic-size:auto_7.5rem] sm:[contain-intrinsic-size:auto_5.25rem]"
-          : "[contain-intrinsic-size:auto_9rem] sm:[contain-intrinsic-size:auto_6.5rem]")
+          ? "[contain-intrinsic-size:auto_7rem] sm:[contain-intrinsic-size:auto_6rem]"
+          : "[contain-intrinsic-size:auto_8rem] sm:[contain-intrinsic-size:auto_6.5rem]")
       }
     >
       {thumb && (
         <button
           type="button"
           data-yard-photo-trigger
-          aria-label={`Inspect photo of ${title}`}
+          aria-label={`Inspect photo of ${titleParts.full}`}
           className="group/photo relative shrink-0 cursor-zoom-in self-start rounded-lg text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
         >
           {thumb}
         </button>
       )}
-      <div
-        className={
-          "flex min-w-0 flex-1 flex-col gap-2 " +
-          (columns
-            ? "sm:flex-row sm:items-start sm:justify-between sm:gap-6"
-            : "md:flex-row md:items-start md:justify-between md:gap-6")
-        }
-      >
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <h3 className="text-foreground text-[0.975rem] leading-snug font-semibold tracking-tight sm:text-base">
-              {url ? (
-                <a
-                  href={url}
-                  target="_blank"
-                  rel="noopener noreferrer nofollow"
-                  data-yard-listing
-                  className="underline-offset-4 transition-colors hover:underline"
-                >
-                  {title}
-                </a>
-              ) : thumb ? (
-                <button
-                  type="button"
-                  data-yard-photo-open
-                  className="cursor-pointer text-left underline-offset-4 transition-colors hover:underline focus-visible:rounded-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                >
-                  {title}
-                </button>
-              ) : (
-                title
-              )}
-            </h3>
-            {isFresh && (
-              <span className="inline-flex shrink-0 items-center rounded-full border border-emerald-500/25 bg-emerald-500/12 px-2 py-0.5 text-xs leading-tight font-medium text-emerald-700 dark:text-emerald-400">
-                New
-              </span>
-            )}
-            {location && (
-              <span className="border-border bg-muted text-foreground inline-flex shrink-0 items-center rounded-md border px-2 py-0.5 text-xs leading-tight font-medium tabular-nums">
-                {location}
-              </span>
-            )}
-          </div>
-          {yard && (
-            <p className="text-muted-foreground mt-1 flex flex-wrap items-baseline gap-x-1.5 text-sm">
+      <div className="grid min-w-0 flex-1 grid-cols-1 content-start sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-x-6">
+        <div className="col-start-1 row-start-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+          <h3 className="text-foreground text-[0.975rem] leading-snug font-semibold tracking-tight text-balance sm:text-base">
+            {url ? (
               <a
-                className="text-foreground decoration-border hover:decoration-foreground font-medium underline underline-offset-4 transition-colors"
-                href={yard.href}
+                href={url}
+                target="_blank"
+                rel="noopener noreferrer nofollow"
+                data-yard-listing
+                aria-label={`${titleParts.full} (opens yard listing in a new tab)`}
+                className="underline-offset-4 transition-colors hover:underline focus-visible:rounded-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
               >
-                {yard.name}
+                {titleContent}
               </a>
-              <span aria-hidden="true">·</span>
-              <span>{yard.place}</span>
-            </p>
-          )}
-          {details.length > 0 && (
-            <p className="text-muted-foreground mt-1 text-sm leading-relaxed tabular-nums">
-              {details.map((detail, index) => (
-                <span key={detail}>
-                  {index > 0 && (
-                    <span aria-hidden="true" className="text-muted-foreground/60 mx-1.5">
-                      ·
-                    </span>
-                  )}
-                  {detail}
-                </span>
-              ))}
-            </p>
-          )}
-          {stale && (
-            <p className="mt-1.5 text-xs font-medium text-amber-800 dark:text-amber-400">{stale}</p>
+            ) : thumb ? (
+              <button
+                type="button"
+                data-yard-photo-open
+                className="cursor-pointer text-left underline-offset-4 transition-colors hover:underline focus-visible:rounded-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              >
+                {titleContent}
+              </button>
+            ) : (
+              titleContent
+            )}
+          </h3>
+          {isFresh && (
+            <span className="inline-flex shrink-0 items-center rounded-full border border-emerald-500/25 bg-emerald-500/12 px-2 py-0.5 text-xs leading-tight font-medium text-emerald-700 dark:text-emerald-400">
+              New
+            </span>
           )}
         </div>
-        <div
-          className={
-            "text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1 text-xs " +
-            (columns
-              ? "sm:shrink-0 sm:flex-col sm:items-end sm:gap-1 sm:text-right"
-              : "md:shrink-0 md:flex-col md:items-end md:gap-1 md:text-right")
-          }
-        >
-          <span className="min-w-0 font-mono [overflow-wrap:anywhere]">
-            VIN <span className="text-foreground/85 select-all">{v.vin}</span>
-          </span>
-          {v.stockNumber && <span className="font-mono tabular-nums">Stock #{v.stockNumber}</span>}
-          {url && (
+        {yard && yardDisplay?.yard && (
+          <p className="text-muted-foreground col-start-1 mt-0.5 text-sm leading-snug">
             <a
-              href={url}
-              target="_blank"
-              rel="noopener noreferrer nofollow"
-              className="text-foreground decoration-border hover:decoration-foreground inline-flex min-h-8 items-center gap-1 font-medium underline underline-offset-4 transition-colors"
+              className="text-foreground decoration-border hover:decoration-foreground font-medium underline underline-offset-4 transition-colors"
+              href={yard.href}
             >
-              Yard listing
-              <ExternalArrow />
-              <span className="sr-only"> for the {title} (opens in a new tab)</span>
+              {yardDisplay.yard}
             </a>
-          )}
-        </div>
+            {yardDisplay.suffix && <span>{yardDisplay.suffix}</span>}
+          </p>
+        )}
+        {location && (
+          <p className="text-foreground col-start-1 mt-1 text-sm leading-snug font-semibold tabular-nums">
+            {location}
+          </p>
+        )}
+        {detailLine && (
+          <p className="text-muted-foreground col-start-1 mt-1 text-sm leading-relaxed tabular-nums">
+            {detailLine}
+          </p>
+        )}
+        {dateText && (
+          <p
+            className={
+              "col-start-1 mt-1 text-sm leading-snug whitespace-nowrap tabular-nums sm:col-start-2 sm:row-start-1 sm:mt-0 sm:self-baseline sm:justify-self-end " +
+              (stale ? "font-medium text-amber-800 dark:text-amber-400" : "text-muted-foreground")
+            }
+          >
+            {dateText}
+          </p>
+        )}
+        {(vin || stock) && (
+          <p className="text-muted-foreground col-start-1 mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs leading-relaxed tabular-nums">
+            {vin && (
+              <span className="whitespace-nowrap">
+                VIN <span className="select-all">{vin}</span>
+              </span>
+            )}
+            {stock && (
+              <span className="whitespace-nowrap">
+                Stock <span className="sr-only">number </span>
+                {stock}
+              </span>
+            )}
+          </p>
+        )}
       </div>
     </li>
   );

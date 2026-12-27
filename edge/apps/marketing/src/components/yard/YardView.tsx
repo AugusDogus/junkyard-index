@@ -594,6 +594,8 @@ function YardView({
                 vehicle={row}
                 stale={row.staleLabel}
                 badgesUntil={p.badgesUntil}
+                now={p.now}
+                timeZone={p.timeZone}
               />
             ))}
           </ul>

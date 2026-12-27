@@ -304,7 +304,8 @@ test("human /search visits SSR preloaded vehicles and saved searches on byte 1 w
   const html = await response.text();
   expect(response.status).toBe(200);
   expect(html).toContain("2011 GMC Yukon");
-  expect(html).toContain("Stock #<!-- -->1287-72546");
+  expect(html).toContain('<span class="guest-sr">Stock number </span>1287-72546');
+  expect(html).not.toContain("guest-photo-stock");
   expect(html).toContain("Only a few self-service matches");
   expect(html).toContain("Saved (<!-- -->1<!-- -->)");
   expect(html).not.toContain('aria-label="Loading search"');

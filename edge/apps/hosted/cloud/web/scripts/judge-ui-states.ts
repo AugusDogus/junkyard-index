@@ -1895,32 +1895,18 @@ async function runCase(
             issues.push("Search card still renders <details> inside .guest-card-actions");
           }
 
-          const vinCell = card.querySelector<HTMLElement>("dd.guest-vin");
-          const vinText = vinCell?.textContent?.trim();
+          if (card.querySelector(".guest-photo-stock")) {
+            issues.push("Search card still renders .guest-photo-stock pill on photo");
+          }
 
-          if (vinText && vinText !== "N/A") {
-            const vinBtn = vinCell?.querySelector<HTMLButtonElement>(
-              'button.guest-vin-copy[aria-label^="Copy VIN"]',
-            );
+          const vinCell = card.querySelector<HTMLElement>(".guest-vin");
 
-            if (!vinBtn) {
-              issues.push(`Missing click-to-copy VIN button for VIN ${vinText}`);
-            } else {
-              const dts = [...card.querySelectorAll<HTMLElement>("dl dt")];
-              const availableDt = dts.find((dt) => dt.textContent?.trim() === "Available");
-              const availableDd = availableDt?.nextElementSibling;
+          const vinBtn = vinCell?.querySelector<HTMLButtonElement>(
+            'button.guest-vin-copy[aria-label^="Copy VIN"]',
+          );
 
-              if (availableDd instanceof HTMLElement) {
-                const vinRect = vinBtn.getBoundingClientRect();
-                const availableRect = availableDd.getBoundingClientRect();
-
-                if (Math.abs(vinRect.right - availableRect.right) > 2) {
-                  issues.push(
-                    `VIN button right edge misaligned with Available: vinRight=${vinRect.right.toFixed(1)} availableRight=${availableRect.right.toFixed(1)}`,
-                  );
-                }
-              }
-            }
+          if (vinCell && !vinBtn) {
+            issues.push(`Missing click-to-copy VIN button inside .guest-vin`);
           }
         }
 
@@ -1977,13 +1963,13 @@ async function runCase(
     }
 
     if (testCase.checkSearchCards) {
-      const firstVinBtn = page.locator('dd.guest-vin button[aria-label^="Copy VIN"]').first();
+      const firstVinBtn = page.locator('.guest-vin button[aria-label^="Copy VIN"]').first();
 
       if ((await firstVinBtn.count()) > 0) {
         const expectedVin = (await firstVinBtn.innerText()).trim();
 
         const beforeHeight = await firstVinBtn.evaluate(
-          (el) => el.closest("dd.guest-vin")?.getBoundingClientRect().height ?? 0,
+          (el) => el.closest(".guest-vin")?.getBoundingClientRect().height ?? 0,
         );
 
         await firstVinBtn.click();
@@ -1993,8 +1979,8 @@ async function runCase(
           copiedAttr: el.getAttribute("data-copied"),
           text: el.textContent?.trim() ?? "",
           statusText:
-            el.closest("dd.guest-vin")?.querySelector('[role="status"]')?.textContent?.trim() ?? "",
-          afterHeight: el.closest("dd.guest-vin")?.getBoundingClientRect().height ?? 0,
+            el.closest(".guest-vin")?.querySelector('[role="status"]')?.textContent?.trim() ?? "",
+          afterHeight: el.closest(".guest-vin")?.getBoundingClientRect().height ?? 0,
           clipboard: await navigator.clipboard.readText(),
         }));
 

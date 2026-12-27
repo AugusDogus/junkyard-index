@@ -1,3 +1,4 @@
+import { VehicleCardDetails } from "./vehicle-card-details.ts";
 import { YardContext } from "./yard-context.ts";
 import { YardDetailRoute } from "./yard-detail-route.ts";
 import { YardFreshness } from "./yard-freshness.ts";
@@ -54,7 +55,16 @@ function document(
     ? "Last check unknown"
     : YardFreshness.staleLabel(context.checkedAt, now);
 
-  const { makes, weekly } = YardListing.display(yard.dormant ? [] : listed, scope, now, catalog);
+  const timeZone = VehicleCardDetails.yardTimeZone({ state: yard.state, lng: yard.lng });
+
+  const { makes, weekly } = YardListing.display(
+    yard.dormant ? [] : listed,
+    scope,
+    now,
+    catalog,
+    timeZone,
+  );
+
   const badgesUntil = stale === null && weekly !== null ? now : null;
   const headerCount = badgesUntil !== null && weekly !== null && weekly > 0 ? weekly : null;
 
@@ -181,6 +191,8 @@ function document(
   searchParams.set("yardTypes[]", "all");
 
   return {
+    now,
+    timeZone,
     makeName:
       scope.kind === "yard" ? null : (catalog.find((m) => m.key === scope.makeKey)?.name ?? null),
     makes,

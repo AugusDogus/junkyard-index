@@ -17,7 +17,7 @@ function makeCard(overrides: Partial<SearchCard> = {}): SearchCard {
     make: "GMC",
     model: "Yukon",
     sourceModel: "YUKON",
-    color: "White",
+    color: "GRAY",
     trim: "Denali",
     transmission: "Automatic",
     engine: "6.2L V8",
@@ -28,9 +28,9 @@ function makeCard(overrides: Partial<SearchCard> = {}): SearchCard {
     locationName: "Pick Your Part - Victorville",
     locationCity: "Victorville",
     stateAbbr: "CA",
-    section: null,
-    row: "718",
-    space: null,
+    section: "Domestic",
+    row: "A 21",
+    space: "5",
     missingSinceAt: null,
     isMissing: false,
     arrivalDate: { kind: "yard", date: "2026-12-16" },
@@ -39,22 +39,50 @@ function makeCard(overrides: Partial<SearchCard> = {}): SearchCard {
   };
 }
 
-test("direct-inventory cards render the VIN text itself as a copy button and keep clean 2-row actions", () => {
+test("direct-inventory cards render calm typography, deduplicated yard, bold lot position, specs, IDs, and horizontal actions", () => {
   const html = renderToStaticMarkup(
-    <VehicleCard card={makeCard()} priority={false} origin={null} />,
+    <VehicleCard card={makeCard()} priority={false} origin={{ lat: 34.5362, lng: -117.2912 }} />,
   );
 
+  // No stock pill on photo
+  expect(html).not.toContain("guest-photo-stock");
+
+  // Title with lighter trim on the same line
+  expect(html).toContain(
+    '<h3 class="guest-card-title">2011 GMC Yukon <span class="guest-card-trim">Denali</span></h3>',
+  );
+
+  // Yard and city deduplicated with distance
+  expect(html).toContain("Pick Your Part Victorville, CA");
+  expect(html).not.toContain("Victorville, Victorville");
+  expect(html).toContain("0 mi");
+
+  // Bold lot position without pill
+  expect(html).toContain('<p class="guest-card-location">Section Domestic, Row A 21, Space 5</p>');
+  expect(html).not.toContain("guest-badge");
+
+  // Muted spec line with fixed color and no redundant listed as note
+  expect(html).toContain("Gray, 6.2L V8, Automatic, Self-service");
+  expect(html).not.toContain("listed as ");
+
+  // Single short date line (omits current year 2026)
+  expect(html).toContain('<p class="guest-card-date">Available Dec 16</p>');
+
+  // VIN copy button and SR-labelled stock number
   expect(html).toContain('class="guest-vin"');
   expect(html).toContain(
     '<button type="button" class="guest-vin-copy" aria-label="Copy VIN 1GKS2EEF8BR388272" title="Click to copy VIN">1GKS2EEF8BR388272</button>',
   );
-  expect(html).toContain("View inventory");
-  expect(html).toContain("Request pull bounty");
+  expect(html).toContain('<span class="guest-sr">Stock number </span>1287-72546');
+
+  // Outlined yard listing button + quiet Request a pull link
+  expect(html).toContain("View yard listing");
+  expect(html).toContain("Request a pull");
   expect(html).not.toContain("<details");
   expect(html).not.toContain("How to find this vehicle");
 });
 
-test("manual-search cards replace the details block and full-width Copy VIN button with click-to-copy VIN and an info popover trigger", () => {
+test("manual-search cards preserve resolver label, How to find this vehicle popover, and click-to-copy VIN", () => {
   const html = renderToStaticMarkup(
     <VehicleCard
       card={makeCard({
@@ -63,9 +91,12 @@ test("manual-search cards replace the details block and full-width Copy VIN butt
         vin: "1FADP3F29FL123456",
         detailsUrl: "https://bigdsalvage.com/inventory/",
         locationCode: "dallas",
-        locationName: "Big D Pick &amp; Pull",
+        locationName: "Big D Pick & Pull",
         locationCity: "Dallas",
         stateAbbr: "TX",
+        section: null,
+        row: null,
+        space: null,
       })}
       priority={false}
       origin={null}
@@ -75,17 +106,35 @@ test("manual-search cards replace the details block and full-width Copy VIN butt
   expect(html).toContain(
     '<button type="button" class="guest-vin-copy" aria-label="Copy VIN 1FADP3F29FL123456" title="Click to copy VIN">1FADP3F29FL123456</button>',
   );
-  expect(html).toContain("Search provider inventory");
+  expect(html).toContain("Big D Pick &amp; Pull, Dallas, TX");
+  expect(html).not.toContain("guest-card-location");
+  expect(html).toContain(">Search yard site</a>");
+  expect(html).toContain(
+    "Search the inventory table by VIN, then match the year, make, model and yard row.",
+  );
   expect(html).toContain('class="guest-destination-info-btn"');
   expect(html).toContain('aria-label="How to find this vehicle"');
   expect(html).toContain('aria-expanded="false"');
-  expect(html).toContain("Request pull bounty");
+  expect(html).toContain("Request a pull");
   expect(html).not.toContain("<details");
-  expect(html).not.toContain("Search the inventory table by VIN");
 });
 
-test("unavailable destination cards keep uniform 2-row actions with click-to-copy VIN and the info popover trigger", () => {
-  const html = renderToStaticMarkup(
+test("preserves View matching inventory and Provider link unavailable resolver labels", () => {
+  const matchingHtml = renderToStaticMarkup(
+    <VehicleCard
+      card={makeCard({
+        source: "ipullupull",
+        detailsUrl: "https://ipullupull.com/inventory/search?make=GMC",
+      })}
+      priority={false}
+      origin={null}
+    />,
+  );
+
+  expect(matchingHtml).toContain("View matching inventory");
+  expect(matchingHtml).not.toContain("View yard listing");
+
+  const unavailableHtml = renderToStaticMarkup(
     <VehicleCard
       card={makeCard({
         objectID: "card-unavailable",
@@ -97,20 +146,55 @@ test("unavailable destination cards keep uniform 2-row actions with click-to-cop
     />,
   );
 
-  expect(html).toContain('aria-label="Copy VIN 1GKS2EEF8BR388272"');
-  expect(html).toContain("Provider link unavailable");
-  expect(html).toContain('aria-label="How to find this vehicle"');
-  expect(html).toContain("Request pull bounty");
-  expect(html).not.toContain("<details");
+  expect(unavailableHtml).toContain('aria-label="Copy VIN 1GKS2EEF8BR388272"');
+  expect(unavailableHtml).toContain("Provider link unavailable");
+  expect(unavailableHtml).toContain('aria-label="How to find this vehicle"');
+  expect(unavailableHtml).toContain("Request a pull");
+  expect(unavailableHtml).not.toContain("<details");
 });
 
-test("cards without a VIN render plain N/A without a copy button", () => {
+test("shows Yard model only when it adds info beyond title and omits full-service disclaimer", () => {
+  const distinctHtml = renderToStaticMarkup(
+    <VehicleCard
+      card={makeCard({
+        source: "urgiis",
+        locationCode: "norbs",
+        locationName: "Norb's Auto Salvage",
+        locationCity: "Denmark",
+        stateAbbr: "WI",
+        make: "Chevrolet",
+        model: "S10",
+        trim: null,
+        sourceModel: "S10/S15/SONOMA",
+      })}
+      priority={false}
+      origin={null}
+    />,
+  );
+
+  expect(distinctHtml).toContain("listed as S10/S15/SONOMA");
+  expect(distinctHtml).toContain("Full-service");
+  expect(distinctHtml).not.toContain("Parts may already be pulled. Call the yard.");
+});
+
+test("cards without a VIN omit the copy button and label stock cleanly", () => {
   const html = renderToStaticMarkup(
     <VehicleCard card={makeCard({ vin: "   " })} priority={false} origin={null} />,
   );
 
-  expect(html).toContain('<dd class="guest-vin">N/A</dd>');
   expect(html).not.toContain("guest-vin-copy");
+  expect(html).not.toContain("guest-vin");
+  expect(html).toContain('Stock <span class="guest-sr">number </span>1287-72546');
+
+  const noIdsHtml = renderToStaticMarkup(
+    <VehicleCard
+      card={makeCard({ vin: "   ", stockNumber: null })}
+      priority={false}
+      origin={null}
+    />,
+  );
+
+  expect(noIdsHtml).not.toContain("guest-card-ids");
 });
 
 test("U-Pull And Save photos bypass wsrv on SSR instead of proxying through a 403-blocked relay", () => {
@@ -159,10 +243,11 @@ test("vehicle photos render an accessible lightbox trigger button and build high
   );
 
   expect(html).toContain(
-    '<button type="button" class="guest-photo-trigger" aria-label="Inspect photo of 2011 GMC Yukon">',
+    '<button type="button" class="guest-photo-trigger" aria-label="Inspect photo of 2011 GMC Yukon Denali">',
   );
   expect(html).toContain("w=640&amp;h=320&amp;fit=cover&amp;we=&amp;q=75&amp;output=webp");
   expect(html).toContain("w=400&amp;h=200&amp;fit=cover&amp;we=&amp;q=75&amp;output=webp 400w,");
+  expect(html).not.toContain("guest-photo-stock");
 
   const noPhotoHtml = renderToStaticMarkup(
     <VehicleCard card={makeCard({ imageUrl: null })} priority={false} origin={null} />,
@@ -182,11 +267,12 @@ test("vehicle photos render an accessible lightbox trigger button and build high
   ).toBeNull();
 });
 
-test("renders plain amber Last checked <Mon D> text when yardConfirmedAt is present and omits it on fresh cards", () => {
+test("renders one date line: Available, plain amber Last checked, or Missing since", () => {
   const freshHtml = renderToStaticMarkup(
     <VehicleCard card={makeCard()} priority={false} origin={null} />,
   );
 
+  expect(freshHtml).toContain("Available Dec 16");
   expect(freshHtml).not.toContain("Last checked");
   expect(freshHtml).not.toContain("guest-card-stale");
 
@@ -205,6 +291,21 @@ test("renders plain amber Last checked <Mon D> text when yardConfirmedAt is pres
 
   expect(staleHtml).toContain("guest-card-stale");
   expect(staleHtml).toContain("Last checked Dec 13");
-  expect(staleHtml).not.toContain("guest-badge-stale");
+  expect(staleHtml).not.toContain("Available Dec 16");
   expect(staleHtml).not.toContain("Call before you go");
+
+  const missingHtml = renderToStaticMarkup(
+    <VehicleCard
+      card={makeCard({
+        isMissing: true,
+        missingSinceAt: Math.floor(Date.UTC(2026, 11, 20) / 1000),
+      })}
+      priority={false}
+      origin={null}
+    />,
+  );
+
+  expect(missingHtml).toContain("guest-card-missing");
+  expect(missingHtml).toContain("Missing since Dec 20");
+  expect(missingHtml).not.toContain("Available Dec 16");
 });

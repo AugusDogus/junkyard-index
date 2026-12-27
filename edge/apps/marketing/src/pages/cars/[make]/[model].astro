@@ -181,11 +181,14 @@ const inlineLink =
               layout="stacked"
               {stale}
               badgesUntil={yard && !stale ? (yard.checkedAt ?? yard.publishedAt) : null}
+              now={now}
               yard={
                 yard && {
                   name: yard.name,
                   href: yard.href.replace(/\/make\/.*$/u, ""),
                   place: yard.city + ", " + yard.state,
+                  city: yard.city,
+                  state: yard.state,
                 }
               }
             />
