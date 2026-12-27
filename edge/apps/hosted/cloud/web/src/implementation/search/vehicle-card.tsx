@@ -7,6 +7,7 @@ import {
 import { VehicleDestination } from "@junkyard-index/inventory/vehicle-destination";
 import { VehicleName } from "@junkyard-index/inventory/vehicle-name";
 import { YardService } from "@junkyard-index/inventory/yard-service";
+import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
 import { buttonVariants } from "@junkyard-index/marketing/ui/button";
 import {
   Dialog,
@@ -94,6 +95,21 @@ const DATE_TONE_CLASS: Record<VehicleDateLine["kind"], string> = {
 };
 
 const fullPhotoUrl = (source: string) => photoPreviewUrl(source, 1400, 85);
+
+export type ListingClickElement = "title" | "button";
+
+export function recordListingClick(
+  element: ListingClickElement,
+  destinationKind: "inventory" | "manual-search",
+) {
+  recordBuyerEvent({
+    event: "vehicle_listing_clicked",
+    properties: {
+      element,
+      destination_kind: destinationKind,
+    },
+  });
+}
 
 function PhotoLightbox({
   card,
@@ -222,6 +238,7 @@ function PhotoLightbox({
                 target="_blank"
                 rel="noopener noreferrer"
                 className={buttonVariants({ variant: "outline", size: "sm" })}
+                onClick={() => recordListingClick("button", destination.kind)}
               >
                 {destinationText}
                 <ArrowUpRight className="size-3.5" aria-hidden="true" />
@@ -495,10 +512,17 @@ function DestinationInfoPopover({ explanation }: { readonly explanation: string 
   );
 }
 
-function Destination({ card, title }: { card: SearchCard; title: string }) {
-  const destination = VehicleDestination.resolve(card);
-  const label = VehicleCardDetails.destinationLabel(destination);
-
+function Destination({
+  card,
+  title,
+  destination,
+  label,
+}: {
+  card: SearchCard;
+  title: string;
+  destination: ReturnType<typeof VehicleDestination.resolve>;
+  label: string;
+}) {
   return (
     <div className="guest-card-actions">
       {destination.kind === "inventory" ? (
@@ -508,6 +532,7 @@ function Destination({ card, title }: { card: SearchCard; title: string }) {
           rel="noopener noreferrer"
           className="guest-card-primary-link"
           aria-label={`${label} for the ${title} (opens in a new tab)`}
+          onClick={() => recordListingClick("button", "inventory")}
         >
           {label}
         </a>
@@ -520,6 +545,7 @@ function Destination({ card, title }: { card: SearchCard; title: string }) {
               rel="noopener noreferrer"
               className="guest-card-primary-link"
               aria-label={`${label} for the ${title} (opens in a new tab). ${destination.explanation}`}
+              onClick={() => recordListingClick("button", "manual-search")}
             >
               {label}
             </a>
@@ -585,6 +611,8 @@ export const VehicleCard = memo(function VehicleCard({
   ]);
 
   const dateLine = VehicleCardDetails.searchDate(card);
+  const destination = VehicleDestination.resolve(card);
+  const destinationLabel = VehicleCardDetails.destinationLabel(destination);
   const vin = card.vin.trim();
   const stock = VehicleCardDetails.text(card.stockNumber);
   const hasIds = Boolean(vin || stock);
@@ -596,17 +624,40 @@ export const VehicleCard = memo(function VehicleCard({
     (!position && !specLine ? " guest-card-block-spaced" : "") +
     (toneClass ? ` ${toneClass}` : "");
 
+  const titleContent = (
+    <>
+      {titleParts.base}
+      {titleParts.trim && (
+        <>
+          {" "}
+          <span className="guest-card-trim">{titleParts.trim}</span>
+        </>
+      )}
+    </>
+  );
+
   return (
     <article aria-label={titleParts.full} className="guest-card">
       <Photo key={card.imageUrl ?? ""} card={card} title={titleParts.full} priority={priority} />
       <div className="guest-card-body">
         <h3 className="guest-card-title">
-          {titleParts.base}
-          {titleParts.trim && (
-            <>
-              {" "}
-              <span className="guest-card-trim">{titleParts.trim}</span>
-            </>
+          {destination.kind === "unavailable" ? (
+            titleContent
+          ) : (
+            <a
+              href={destination.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="guest-card-title-link"
+              aria-label={
+                destination.kind === "manual-search" && destination.explanation
+                  ? `${titleParts.full} (${destinationLabel}, opens in a new tab). ${destination.explanation}`
+                  : `${titleParts.full} (${destinationLabel}, opens in a new tab)`
+              }
+              onClick={() => recordListingClick("title", destination.kind)}
+            >
+              {titleContent}
+            </a>
           )}
         </h3>
         {(yardLine || miles) && (
@@ -648,7 +699,12 @@ export const VehicleCard = memo(function VehicleCard({
           </p>
         )}
       </div>
-      <Destination card={card} title={titleParts.full} />
+      <Destination
+        card={card}
+        title={titleParts.full}
+        destination={destination}
+        label={destinationLabel}
+      />
     </article>
   );
 });

@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test";
 import type { SearchCard } from "@junkyard-index/inventory/search-card";
+import { BuyerEvent } from "@junkyard-index/marketing/buyer-events";
+import { Schema } from "effect";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   nextPhotoStageOnError,
   photoPreviewUrl,
+  recordListingClick,
   resolveCompletedPhotoState,
   VehicleCard,
 } from "./vehicle-card.tsx";
@@ -47,10 +50,12 @@ test("direct-inventory cards render calm typography, deduplicated yard, bold lot
   // No stock pill on photo
   expect(html).not.toContain("guest-photo-stock");
 
-  // Title with lighter trim on the same line
+  // Clickable title with lighter trim opening the same destination as the primary button
+  expect(html).toContain('class="guest-card-title-link"');
   expect(html).toContain(
-    '<h3 class="guest-card-title">2011 GMC Yukon <span class="guest-card-trim">Denali</span></h3>',
+    'href="https://www.lkqpickyourpart.com/inventory/victorville-1287/2011-gmc-yukon/" target="_blank" rel="noopener noreferrer" class="guest-card-title-link"',
   );
+  expect(html).toContain('2011 GMC Yukon <span class="guest-card-trim">Denali</span></a></h3>');
 
   // Yard and city deduplicated with distance
   expect(html).toContain("Pick Your Part Victorville, CA");
@@ -308,4 +313,86 @@ test("renders one date line: Available, plain amber Last checked, or Missing sin
   expect(missingHtml).toContain("guest-card-missing");
   expect(missingHtml).toContain("Missing since Dec 20");
   expect(missingHtml).not.toContain("Available Dec 16");
+});
+
+test("card title opens the same destination as the button when available and stays plain text when unavailable", () => {
+  const manualHtml = renderToStaticMarkup(
+    <VehicleCard
+      card={makeCard({
+        source: "bigd",
+        detailsUrl: "https://bigdsalvage.com/inventory/",
+      })}
+      priority={false}
+      origin={null}
+    />,
+  );
+
+  expect(manualHtml).toContain(
+    'href="https://bigdsalvage.com/inventory/" target="_blank" rel="noopener noreferrer" class="guest-card-title-link"',
+  );
+
+  const unavailableHtml = renderToStaticMarkup(
+    <VehicleCard
+      card={makeCard({
+        source: "pyp",
+        detailsUrl: null,
+      })}
+      priority={false}
+      origin={null}
+    />,
+  );
+
+  expect(unavailableHtml).not.toContain("guest-card-title-link");
+  expect(unavailableHtml).toContain(
+    '<h3 class="guest-card-title">2011 GMC Yukon <span class="guest-card-trim">Denali</span></h3>',
+  );
+});
+
+test("recordListingClick dispatches vehicle_listing_clicked with the clicked element and destination kind", () => {
+  const dispatched: unknown[] = [];
+
+  const originalWindow = globalThis.window;
+
+  const stubWindow = {
+    dispatchEvent(event: Event) {
+      if (event instanceof CustomEvent) dispatched.push(event.detail);
+
+      return true;
+    },
+  };
+
+  Object.defineProperty(globalThis, "window", {
+    value: stubWindow,
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    recordListingClick("title", "inventory");
+    recordListingClick("button", "manual-search");
+  } finally {
+    Object.defineProperty(globalThis, "window", {
+      value: originalWindow,
+      configurable: true,
+      writable: true,
+    });
+  }
+
+  expect(dispatched).toEqual([
+    {
+      event: "vehicle_listing_clicked",
+      properties: { element: "title", destination_kind: "inventory" },
+    },
+    {
+      event: "vehicle_listing_clicked",
+      properties: { element: "button", destination_kind: "manual-search" },
+    },
+  ]);
+
+  const decode = Schema.decodeUnknownSync(BuyerEvent, { onExcessProperty: "error" });
+
+  for (const payload of dispatched) {
+    const decoded = decode(payload);
+    expect(decoded.event).toBe("vehicle_listing_clicked");
+  }
 });

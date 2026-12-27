@@ -655,6 +655,16 @@
   text-wrap: balance;
   overflow-wrap: break-word;
 }
+.guest-card-title-link {
+  color: inherit;
+  text-decoration: none;
+  border-radius: 0.25rem;
+}
+.guest-card-title-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+  text-decoration-thickness: 1px;
+}
 .guest-card-trim {
   color: var(--muted-foreground);
   font-weight: 400;
