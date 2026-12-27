@@ -5,23 +5,14 @@ import { ENGINE_LIMITS } from "./limits.ts";
 import {
   CensusVehicle,
   IngestionSource,
-  PageKind,
   PageRequest,
   RosterEnrichmentDiscrepancy,
   YardDefinition,
-  YardGuardFailure,
   type IngestionDay,
   type JsonValue,
 } from "./public.ts";
 
-/**
- * Ephemeral R2 prefix for unified crawler engine parts and cursors.
- * Add a 7-day Age lifecycle rule alongside `HANDOFF_SNAPSHOTS_LIFECYCLE_RULES`
- * in `edge/apps/hosted/cloud/src/ingestion-worker.ts` when wiring live sources.
- */
 export const ENGINE_PROGRESS_R2_PREFIX = "engine-progress/v1";
-
-/** Default partKey representing yard-level / unsliced completeness. */
 export const YARD_PART_KEY = "__yard__";
 
 export class PartStoreError extends Schema.TaggedError<PartStoreError>()("PartStoreError", {
@@ -35,63 +26,10 @@ export interface EnginePartStore {
   readonly getBytes: (key: string) => Effect.Effect<Uint8Array | null, PartStoreError>;
 }
 
-export interface InMemoryPartStore extends EnginePartStore {
-  readonly keys: () => readonly string[];
-  readonly size: () => number;
-}
-
-export function createInMemoryPartStore(): InMemoryPartStore {
-  const objects = new Map<string, Uint8Array>();
-
-  return {
-    putBytes: (key, bytes) =>
-      Effect.sync(() => {
-        objects.set(key, new Uint8Array(bytes));
-      }),
-    getBytes: (key) =>
-      Effect.sync(() => {
-        const found = objects.get(key);
-
-        return found === undefined ? null : new Uint8Array(found);
-      }),
-    keys: () => [...objects.keys()].sort(),
-    size: () => objects.size,
-  };
-}
-
 const nonEmpty = Schema.NonEmptyString;
 const nat = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const sha256 = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const nullStr = Schema.NullOr(Schema.String);
-const nullNat = Schema.NullOr(nat);
-
-const CompletedPageReceiptSchema = Schema.Struct({
-  key: nonEmpty,
-  kind: PageKind,
-  yardCode: nullStr,
-  sliceKey: nullStr,
-  requestSha256: sha256,
-  bodySha256: sha256,
-  bytes: nat,
-  rowCount: nat,
-  claimedTotal: nullNat,
-  status: Schema.Int,
-  cfCacheStatus: nullStr,
-  ageSeconds: nullNat,
-  completedAt: nat,
-});
-
-export type CompletedPageReceipt = typeof CompletedPageReceiptSchema.Type;
-
-const ObservedVinEntrySchema = Schema.Struct({
-  vin: nonEmpty,
-  yardCode: nonEmpty,
-  identityKey: Schema.String,
-  accepted: Schema.Boolean,
-  rejectionReason: nullStr,
-});
-
-export type ObservedVinEntry = typeof ObservedVinEntrySchema.Type;
 
 const StagedVehicleEntrySchema = Schema.Struct({
   identityKey: nonEmpty,
@@ -102,9 +40,6 @@ const StagedVehicleEntrySchema = Schema.Struct({
 
 export type StagedVehicleEntry = typeof StagedVehicleEntrySchema.Type;
 
-const partItemsSchema = <S extends Schema.Top & { readonly DecodingServices: never }>(item: S) =>
-  Schema.Struct({ version: Schema.Literal(1), ordinal: nat, items: Schema.Array(item) });
-
 const VehiclePartRefSchema = Schema.Struct({
   key: nonEmpty,
   sha256,
@@ -113,12 +48,6 @@ const VehiclePartRefSchema = Schema.Struct({
 });
 
 export type VehiclePartRef = typeof VehiclePartRefSchema.Type;
-
-const CountedPartRefSchema = Schema.Struct({ key: nonEmpty, sha256, count: nat });
-
-export type ObservedVinPartRef = typeof CountedPartRefSchema.Type;
-
-export type ReceiptPartRef = typeof CountedPartRefSchema.Type;
 
 const EngineCountsSchema = Schema.Struct({
   raw: nat,
@@ -131,36 +60,41 @@ const EngineCountsSchema = Schema.Struct({
 
 export type EngineCounts = typeof EngineCountsSchema.Type;
 
-const PartCompletenessSchema = Schema.Struct({
+const PartRecordSchema = Schema.Struct({
   yardCode: nonEmpty,
   partKey: nonEmpty,
   make: nullStr,
   model: nullStr,
   pagesCompleted: nat,
-  listingPages: nat,
-  observedRows: nat,
+  crossSliceObserved: nat,
   rejectedOrBadRows: nat,
-  claimedTotal: nullNat,
-  closingClaimedTotal: nullNat,
+  claimedTotal: Schema.NullOr(nat),
   failedOrIncomplete: Schema.Boolean,
   emptyUnconfirmed: Schema.Boolean,
   pageTotalFailed: Schema.Boolean,
-  ambiguousJoin: Schema.Boolean,
   confirmedEmpty: Schema.Boolean,
-  confirmedEmptyClosing: Schema.Boolean,
-  truncated: Schema.Boolean,
   reason: nullStr,
 });
 
-export type PartCompletenessRecord = typeof PartCompletenessSchema.Type;
+export type PartRecord = typeof PartRecordSchema.Type;
 
-const TransportBlockedYardSchema = Schema.Struct({
+const BadRowRecordSchema = Schema.Struct({
   yardCode: nonEmpty,
-  reason: Schema.Literals(["transport-blocked", "unreadable-opening"]),
+  partKey: nonEmpty,
+  vin: nullStr,
+  stockNumber: nullStr,
+  reason: Schema.String,
+});
+
+export type BadRowRecord = typeof BadRowRecordSchema.Type;
+
+const HeldYardSchema = Schema.Struct({
+  yardCode: nonEmpty,
+  reason: Schema.Literals(["owner-or-config-changed", "transport-blocked", "unreadable-opening"]),
   detail: Schema.String,
 });
 
-export type TransportBlockedYard = typeof TransportBlockedYardSchema.Type;
+export type HeldYardRecord = typeof HeldYardSchema.Type;
 
 const EngineProgressPayloadSchema = Schema.Struct({
   version: Schema.Literal(1),
@@ -171,24 +105,17 @@ const EngineProgressPayloadSchema = Schema.Struct({
   lifetimeExpiresAt: nat,
   restartsThisAttempt: nat,
   retryLaterCount: nat,
-  phase: Schema.Literals(["opening", "crawling", "closing", "complete"]),
   waiting: Schema.Array(PageRequest),
   doneKeys: Schema.Array(nonEmpty),
   pageAttempts: Schema.Record(Schema.String, nat),
-  closingCandidates: Schema.Array(PageRequest),
-  closingFailedPageKeys: Schema.Array(nonEmpty),
   counts: EngineCountsSchema,
-  sourceClaimedTotal: nullNat,
-  partRecords: Schema.Array(PartCompletenessSchema),
+  sourceClaimedTotal: Schema.NullOr(nat),
+  partRecords: Schema.Array(PartRecordSchema),
+  badRows: Schema.Array(BadRowRecordSchema),
   enrichmentDiscrepancies: Schema.Array(RosterEnrichmentDiscrepancy),
-  closingEnrichmentDiscrepancies: Schema.Array(RosterEnrichmentDiscrepancy),
-  guardFailures: Schema.Array(YardGuardFailure),
-  transportBlockedYards: Schema.Array(TransportBlockedYardSchema),
+  heldYards: Schema.Array(HeldYardSchema),
   discoveredYards: Schema.Array(YardDefinition),
   vehicleParts: Schema.Array(VehiclePartRefSchema),
-  closingVehicleParts: Schema.Array(VehiclePartRefSchema),
-  observedVinParts: Schema.Array(CountedPartRefSchema),
-  receiptParts: Schema.Array(CountedPartRefSchema),
   sourceState: Schema.optionalKey(Schema.Json),
 });
 
@@ -204,17 +131,10 @@ export interface EngineCursorEnvelope {
   readonly version: 1;
   readonly cursorKey: string;
   readonly sha256: string;
-  readonly rawBytes: number;
   readonly compressedBytes: number;
   readonly source: IngestionSource;
   readonly day: IngestionDay;
   readonly runId: string;
-  readonly phase: EngineProgressV1["phase"];
-  readonly lifetime: {
-    readonly startedAt: number;
-    readonly lifetimeExpiresAt: number;
-    readonly restartsThisAttempt: number;
-  };
   readonly counts: EngineCounts;
 }
 
@@ -231,34 +151,13 @@ const storeErr = (key: string, operation: PartStoreError["operation"], message: 
 
 function putGzipped(store: EnginePartStore, scope: RunKeyScope, namePrefix: string, json: string) {
   return Effect.gen(function* () {
-    const raw = new TextEncoder().encode(json);
-    const compressed = new Uint8Array(gzipSync(raw));
+    const compressed = new Uint8Array(gzipSync(new TextEncoder().encode(json)));
     const digest = sha256Hex(compressed);
     const key = `${ENGINE_PROGRESS_R2_PREFIX}/${scope.day}/${scope.source}/${scope.runId}/${namePrefix}-${digest.slice(0, 12)}.json.gz`;
     yield* store.putBytes(key, compressed);
 
-    return {
-      key,
-      sha256: digest,
-      rawBytes: raw.byteLength,
-      compressedBytes: compressed.byteLength,
-    };
+    return { key, sha256: digest, compressedBytes: compressed.byteLength };
   });
-}
-
-function writePart<T>(
-  store: EnginePartStore,
-  scope: RunKeyScope,
-  prefix: string,
-  ordinal: number,
-  items: readonly T[],
-) {
-  return putGzipped(
-    store,
-    scope,
-    `${prefix}-${String(ordinal).padStart(5, "0")}`,
-    JSON.stringify({ version: 1, ordinal, items }),
-  ).pipe(Effect.map(({ key, sha256: digest }) => ({ key, sha256: digest, count: items.length })));
 }
 
 function readGzipped<S extends Schema.Top & { readonly DecodingServices: never }>(
@@ -272,11 +171,8 @@ function readGzipped<S extends Schema.Top & { readonly DecodingServices: never }
 
     if (compressed === null) return yield* storeErr(key, "get", `Missing R2 object at ${key}.`);
 
-    const actual = sha256Hex(compressed);
-
-    if (actual !== expectedSha256) {
+    if (sha256Hex(compressed) !== expectedSha256)
       return yield* storeErr(key, "integrity", `SHA-256 mismatch for ${key}.`);
-    }
 
     const text = yield* Effect.try({
       try: () => new TextDecoder().decode(gunzipSync(compressed)),
@@ -287,33 +183,6 @@ function readGzipped<S extends Schema.Top & { readonly DecodingServices: never }
       Effect.mapError((e) => storeErr(key, "decode", `Failed to decode ${key}: ${String(e)}`)),
     );
   });
-}
-
-function readPart<S extends Schema.Top & { readonly DecodingServices: never }>(
-  store: EnginePartStore,
-  ref: { readonly key: string; readonly sha256: string },
-  schema: S,
-) {
-  return readGzipped(store, ref.key, ref.sha256, partItemsSchema(schema)).pipe(
-    Effect.map((d) => d.items),
-  );
-}
-
-function assertOwner(
-  key: string,
-  actual: { readonly source: IngestionSource; readonly runId: string },
-  expected?: { readonly source: IngestionSource; readonly runId: string },
-): Effect.Effect<void, PartStoreError> {
-  return expected !== undefined &&
-    (actual.source !== expected.source || actual.runId !== expected.runId)
-    ? Effect.fail(
-        storeErr(
-          key,
-          "ownership",
-          `Cursor belongs to ${actual.source}/${actual.runId}, not ${expected.source}/${expected.runId}.`,
-        ),
-      )
-    : Effect.void;
 }
 
 export const EngineProgress = {
@@ -331,39 +200,32 @@ export const EngineProgress = {
     scope: RunKeyScope,
     ordinal: number,
     entries: readonly StagedVehicleEntry[],
-    phaseTag: "opening" | "closing" = "opening",
   ): Effect.Effect<VehiclePartRef, PartStoreError> =>
-    writePart(store, scope, `vehicles-${phaseTag}`, ordinal, entries).pipe(
-      Effect.map((w) => ({
-        ...w,
+    putGzipped(
+      store,
+      scope,
+      `vehicles-${String(ordinal).padStart(5, "0")}`,
+      JSON.stringify({ version: 1, ordinal, items: entries }),
+    ).pipe(
+      Effect.map(({ key, sha256: digest }) => ({
+        key,
+        sha256: digest,
+        count: entries.length,
         yardCodes: [...new Set(entries.map((e) => e.vehicle.locationCode))].sort(),
       })),
     ),
 
   readVehiclePart: (store: EnginePartStore, ref: VehiclePartRef) =>
-    readPart(store, ref, StagedVehicleEntrySchema),
-
-  writeObservedVinPart: (
-    store: EnginePartStore,
-    scope: RunKeyScope,
-    ordinal: number,
-    items: readonly ObservedVinEntry[],
-  ): Effect.Effect<ObservedVinPartRef, PartStoreError> =>
-    writePart(store, scope, "observed-vins", ordinal, items),
-
-  readObservedVinPart: (store: EnginePartStore, ref: ObservedVinPartRef) =>
-    readPart(store, ref, ObservedVinEntrySchema),
-
-  writeReceiptPart: (
-    store: EnginePartStore,
-    scope: RunKeyScope,
-    ordinal: number,
-    items: readonly CompletedPageReceipt[],
-  ): Effect.Effect<ReceiptPartRef, PartStoreError> =>
-    writePart(store, scope, "receipts", ordinal, items),
-
-  readReceiptPart: (store: EnginePartStore, ref: ReceiptPartRef) =>
-    readPart(store, ref, CompletedPageReceiptSchema),
+    readGzipped(
+      store,
+      ref.key,
+      ref.sha256,
+      Schema.Struct({
+        version: Schema.Literal(1),
+        ordinal: nat,
+        items: Schema.Array(StagedVehicleEntrySchema),
+      }),
+    ).pipe(Effect.map((d) => d.items)),
 
   packCursor<TState extends JsonValue | undefined>(
     progress: EngineProgressV1<TState>,
@@ -377,12 +239,6 @@ export const EngineProgress = {
     return Effect.gen(function* () {
       const warnBytes = options?.warnBytes ?? ENGINE_LIMITS.cursorWarnBytes;
       const softLimit = options?.softLimitBytes ?? ENGINE_LIMITS.cursorSoftLimitBytes;
-      const warnings: string[] = [];
-
-      const warn = (msg: string) => {
-        warnings.push(msg);
-        options?.onWarning?.(msg);
-      };
 
       const saved = yield* putGzipped(
         store,
@@ -391,17 +247,13 @@ export const EngineProgress = {
         JSON.stringify(progress),
       );
 
-      if (saved.compressedBytes >= warnBytes) {
-        warn(
-          `Cursor payload for ${progress.source} (${progress.runId}) reached ${saved.compressedBytes} compressed bytes (warning threshold ${warnBytes} bytes).`,
-        );
-      }
-
       const exceededSoftLimit = saved.compressedBytes > softLimit;
 
-      if (exceededSoftLimit) {
-        warn(
-          `Cursor payload for ${progress.source} (${progress.runId}) exceeded ${softLimit}-byte soft limit; stored safely in R2 at ${saved.key}.`,
+      if (saved.compressedBytes >= warnBytes) {
+        options?.onWarning?.(
+          exceededSoftLimit
+            ? `Cursor payload exceeded ${softLimit}-byte soft limit; stored in R2 at ${saved.key}.`
+            : `Cursor payload for ${progress.source} (${progress.runId}) reached ${saved.compressedBytes} compressed bytes.`,
         );
       }
 
@@ -409,21 +261,14 @@ export const EngineProgress = {
         version: 1,
         cursorKey: saved.key,
         sha256: saved.sha256,
-        rawBytes: saved.rawBytes,
         compressedBytes: saved.compressedBytes,
         source: progress.source,
         day: progress.day,
         runId: progress.runId,
-        phase: progress.phase,
-        lifetime: {
-          startedAt: progress.startedAt,
-          lifetimeExpiresAt: progress.lifetimeExpiresAt,
-          restartsThisAttempt: progress.restartsThisAttempt,
-        },
         counts: progress.counts,
       };
 
-      return { envelope, warnings, exceededSoftLimit };
+      return { envelope, exceededSoftLimit };
     });
   },
 
@@ -433,7 +278,19 @@ export const EngineProgress = {
     expected?: { readonly source: IngestionSource; readonly runId: string },
   ): Effect.Effect<EngineProgressV1, PartStoreError> {
     return Effect.gen(function* () {
-      yield* assertOwner(envelope.cursorKey, envelope, expected);
+      const checkOwner = (actual: { readonly source: IngestionSource; readonly runId: string }) =>
+        expected !== undefined &&
+        (actual.source !== expected.source || actual.runId !== expected.runId)
+          ? Effect.fail(
+              storeErr(
+                envelope.cursorKey,
+                "ownership",
+                `Cursor belongs to ${actual.source}/${actual.runId}, not ${expected.source}/${expected.runId}.`,
+              ),
+            )
+          : Effect.void;
+
+      yield* checkOwner(envelope);
 
       const decoded = yield* readGzipped(
         store,
@@ -442,7 +299,7 @@ export const EngineProgress = {
         EngineProgressPayloadSchema,
       );
 
-      yield* assertOwner(envelope.cursorKey, decoded, expected);
+      yield* checkOwner(decoded);
 
       // SAFETY: EngineProgressPayloadSchema validated exact YYYY-MM-DD day format.
       return { ...decoded, day: decoded.day as IngestionDay };

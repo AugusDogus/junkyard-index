@@ -1,0 +1,655 @@
+import { describe, expect, test } from "bun:test";
+import { gzipSync } from "node:zlib";
+import { Effect, Result, Schema } from "effect";
+import {
+  createInMemoryPartStore,
+  recordedRunFromBundles,
+  replayRecordedRun,
+  type RecordedPageEntry,
+  type RecordedPageHeader,
+  type RecordedRun,
+} from "../testing/replay.ts";
+import { VerifiedYardOutcomes } from "./brand.ts";
+import { ENGINE_LIMITS, EngineLimits } from "./limits.ts";
+import { EngineProgress, type EngineCursorEnvelope } from "./progress.ts";
+import {
+  PageBody,
+  VehicleResult,
+  documentedOverride,
+  type CensusVehicle,
+  type IngestionDay,
+  type PageRequest,
+  type SourceDefinition,
+  type YardDefinition,
+} from "./public.ts";
+import { ChunkRunOutcome, runEngineChunk } from "./runner.ts";
+import {
+  EngineTransport,
+  TransportFailure,
+  createChunkTransportSession,
+  createHttpTransportAdapter,
+  type TransportAdapter,
+} from "./transport.ts";
+
+const DAY: IngestionDay = "2027-01-05";
+
+const YARD: YardDefinition = {
+  code: "yard-1",
+  name: "Yard One",
+  operator: "Op",
+  address: "1 Main",
+  city: "Austin",
+  state: "TX",
+  stateName: "Texas",
+  postalCode: "78701",
+  lat: 30.26,
+  lng: -97.74,
+  websiteUrl: "https://yard.example",
+  phone: "512-555-0100",
+  email: null,
+  service: { kind: "self_service" },
+  initialMinimumCount: 1,
+};
+
+function makeVehicle(vin: string, overrides?: Partial<CensusVehicle>): CensusVehicle {
+  return {
+    source: "calton",
+    vin,
+    year: 2018,
+    make: "Honda",
+    model: "Civic",
+    color: "Blue",
+    stockNumber: "STK-1",
+    imageUrl: null,
+    availableDate: DAY,
+    locationCode: YARD.code,
+    locationName: YARD.name,
+    locationCity: YARD.city,
+    state: YARD.stateName,
+    stateAbbr: YARD.state,
+    lat: 30.26,
+    lng: -97.74,
+    section: null,
+    row: "1",
+    space: null,
+    detailsUrl: YARD.websiteUrl,
+    partsUrl: null,
+    pricesUrl: null,
+    engine: null,
+    trim: null,
+    transmission: null,
+    ...overrides,
+  };
+}
+
+const SimplePayloadSchema = Schema.fromJsonString(
+  Schema.Struct({
+    cars: Schema.optionalKey(
+      Schema.Array(Schema.Struct({ vin: Schema.String, stock: Schema.optionalKey(Schema.String) })),
+    ),
+    claimedTotal: Schema.optionalKey(Schema.Int),
+  }),
+);
+
+const decodeSimplePayload = Schema.decodeUnknownSync(SimplePayloadSchema);
+
+function makeSimpleSource(
+  overrides?: Partial<
+    SourceDefinition<{ readonly vin: string; readonly stock?: string | undefined }, undefined>
+  >,
+): SourceDefinition<{ readonly vin: string; readonly stock?: string | undefined }, undefined> {
+  return {
+    source: "calton",
+    yards: { kind: "static", yards: [YARD] },
+    site: {
+      baseUrl: "https://yard.example",
+      platform: "test",
+      transport: "http",
+      limits: { spacingMs: documentedOverride(0, "Unit test runs without network spacing.") },
+    },
+    start: () => ({
+      pages: [
+        {
+          key: "p1",
+          kind: "listing",
+          url: "https://yard.example/list",
+          expectedMime: "application/json",
+          yardCode: YARD.code,
+        },
+      ],
+      initialState: undefined,
+    }),
+    read: (_page, body) => {
+      const parsed = decodeSimplePayload(PageBody.readText(body));
+
+      const cars = (parsed.cars ?? []).map((row, idx) => ({
+        yardCode: YARD.code,
+        identityKey: row.stock ?? `id-${idx}`,
+        row,
+      }));
+
+      return {
+        cars,
+        claimedTotal:
+          parsed.claimedTotal !== undefined
+            ? { scope: "yard" as const, count: parsed.claimedTotal }
+            : undefined,
+      };
+    },
+    toVehicle: (row, yard) =>
+      VehicleResult.accepted(
+        makeVehicle(row.vin, { locationCode: yard.code, stockNumber: row.stock ?? "STK-1" }),
+      ),
+    ...overrides,
+  };
+}
+
+function encodeRecFrame(header: RecordedPageHeader, bodyText: string): Uint8Array {
+  const hBytes = new TextEncoder().encode(JSON.stringify(header));
+  const bBytes = new Uint8Array(gzipSync(new TextEncoder().encode(bodyText)));
+  const out = new Uint8Array(4 + hBytes.byteLength + 4 + bBytes.byteLength);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, hBytes.byteLength, false);
+  out.set(hBytes, 4);
+  view.setUint32(4 + hBytes.byteLength, bBytes.byteLength, false);
+  out.set(bBytes, 8 + hBytes.byteLength);
+
+  return out;
+}
+
+describe("engine core mechanics", () => {
+  test("transport strips sensitive headers on allowed cross-host redirect, blocks disallowed redirect, captures all Set-Cookie headers, and enforces unresponsive adapter deadline", async () => {
+    const seenHeaders: Record<string, string>[] = [];
+
+    const fetchImpl = async (input: string | URL, init?: RequestInit) => {
+      const url = input instanceof URL ? input.href : input;
+      const hdrs = Object.fromEntries(new Headers(init?.headers).entries());
+      seenHeaders.push(hdrs);
+
+      if (url === "https://yard.example/boot") {
+        const headers = new Headers({ "content-type": "text/html" });
+        headers.append("set-cookie", "a=1; Path=/");
+        headers.append("set-cookie", "b=2; Path=/");
+
+        return new Response("ok", { status: 200, headers });
+      }
+
+      if (url === "https://yard.example/redirect") {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://other.example/final" },
+        });
+      }
+
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+    };
+
+    const http = createHttpTransportAdapter(fetchImpl);
+
+    const limits = await Effect.runPromise(
+      EngineLimits.resolve({
+        spacingMs: documentedOverride(0, "Test without pacing delay."),
+      }),
+    );
+
+    const session = createChunkTransportSession(1_000);
+
+    const site = {
+      baseUrl: "https://yard.example",
+      platform: "test",
+      transport: "http" as const,
+      sessionBootstrap: { url: "https://yard.example/boot", acceptStatuses: [200] },
+    };
+
+    // Disallowed cross-host redirect fails.
+    const blockedPage: PageRequest = {
+      key: "r1",
+      kind: "listing",
+      url: "https://yard.example/redirect",
+      expectedMime: "application/json",
+    };
+
+    const blocked = await Effect.runPromise(
+      Effect.result(
+        EngineTransport.executePage({
+          site,
+          page: blockedPage,
+          limits,
+          transports: { adapters: new Map([["http", http]]) },
+          session,
+          now: () => 1_000,
+          sleep: () => Effect.void,
+        }),
+      ),
+    );
+
+    expect(Result.isFailure(blocked)).toBe(true);
+    // Both Set-Cookie values captured on bootstrap and sent to origin.
+    expect(seenHeaders[1]?.cookie).toContain("a=1");
+    expect(seenHeaders[1]?.cookie).toContain("b=2");
+
+    // Allowed cross-host redirect succeeds and strips authorization / x-api-key / cookie.
+    const allowed = await Effect.runPromise(
+      EngineTransport.executePage({
+        site,
+        page: {
+          ...blockedPage,
+          allowCrossHostRedirect: true,
+          extraHeaders: { authorization: "Bearer secret", "x-api-key": "k1" },
+        },
+        limits,
+        transports: { adapters: new Map([["http", http]]) },
+        session,
+        now: () => 1_000,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(allowed.finalUrl).toBe("https://other.example/final");
+    const lastHeaders = seenHeaders[seenHeaders.length - 1];
+    expect(lastHeaders?.authorization).toBeUndefined();
+    expect(lastHeaders?.["x-api-key"]).toBeUndefined();
+    expect(lastHeaders?.cookie).toBeUndefined();
+
+    // Unresponsive adapter that ignores AbortSignal is timed out by the engine deadline.
+    const hangingAdapter: TransportAdapter = {
+      kind: "http",
+      name: "hanging",
+      send: () => Effect.never,
+    };
+
+    const hung = await Effect.runPromise(
+      Effect.result(
+        EngineTransport.executePage({
+          site: { baseUrl: "https://yard.example", platform: "test", transport: "http" },
+          page: {
+            key: "h1",
+            kind: "listing",
+            url: "https://yard.example/hang",
+            expectedMime: "application/json",
+          },
+          limits: { ...limits, requestTimeoutMs: 40, maxRetries: 0 },
+          transports: { adapters: new Map([["http", hangingAdapter]]) },
+          session: createChunkTransportSession(1_000),
+          now: () => 1_000,
+          sleep: () => Effect.void,
+        }),
+      ),
+    );
+
+    expect(Result.isFailure(hung) && TransportFailure.$is("Timeout")(hung.failure)).toBe(true);
+  });
+
+  test("progress preserves exact YYYY-MM-DD, warns at 50%, spills past soft limit without failing, enforces SHA-256 and ownership, and discards cross-day cursors", async () => {
+    const store = createInMemoryPartStore();
+    const warnings: string[] = [];
+
+    const base = {
+      version: 1 as const,
+      source: "calton" as const,
+      day: DAY,
+      runId: "run-1",
+      startedAt: 1_000,
+      lifetimeExpiresAt: 100_000,
+      restartsThisAttempt: 0,
+      retryLaterCount: 0,
+      waiting: [],
+      doneKeys: ["p1"],
+      pageAttempts: {},
+      counts: EngineProgress.emptyCounts(),
+      sourceClaimedTotal: null,
+      partRecords: [],
+      badRows: [],
+      enrichmentDiscrepancies: [],
+      heldYards: [],
+      discoveredYards: [],
+      vehicleParts: [],
+    };
+
+    const packed = await Effect.runPromise(
+      EngineProgress.packCursor(base, store, {
+        warnBytes: 10,
+        softLimitBytes: 20,
+        onWarning: (w) => warnings.push(w),
+      }),
+    );
+
+    expect(packed.exceededSoftLimit).toBe(true);
+    expect(warnings.some((w) => w.includes("soft limit"))).toBe(true);
+
+    const unpacked = await Effect.runPromise(
+      EngineProgress.unpackCursor(packed.envelope, store, { source: "calton", runId: "run-1" }),
+    );
+
+    expect(unpacked.day).toBe(DAY);
+
+    // Wrong runId rejected as ownership error.
+    const wrongOwner = await Effect.runPromise(
+      Effect.result(
+        EngineProgress.unpackCursor(packed.envelope, store, { source: "calton", runId: "other" }),
+      ),
+    );
+
+    expect(Result.isFailure(wrongOwner) && wrongOwner.failure.operation === "ownership").toBe(true);
+
+    // Tampered R2 bytes rejected as integrity error.
+    await Effect.runPromise(store.putBytes(packed.envelope.cursorKey, new Uint8Array([1, 2, 3])));
+
+    const tampered = await Effect.runPromise(
+      Effect.result(
+        EngineProgress.unpackCursor(packed.envelope, store, { source: "calton", runId: "run-1" }),
+      ),
+    );
+
+    expect(Result.isFailure(tampered) && tampered.failure.operation === "integrity").toBe(true);
+
+    // Cross-day cursor restarts fresh from page 1 instead of reusing yesterday's doneKeys.
+    const store2 = createInMemoryPartStore();
+    const yesterdayDay: IngestionDay = "2027-01-04";
+
+    const yesterday = await Effect.runPromise(
+      EngineProgress.packCursor({ ...base, day: yesterdayDay }, store2),
+    );
+
+    const http = createHttpTransportAdapter(
+      async () =>
+        new Response(JSON.stringify({ cars: [{ vin: "1HGCM82633A100001" }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+
+    const resumed = await Effect.runPromise(
+      runEngineChunk({
+        definition: makeSimpleSource(),
+        day: DAY,
+        runId: "run-1",
+        cursor: yesterday.envelope,
+        partStore: store2,
+        transports: { adapters: new Map([["http", http]]) },
+        now: () => 5_000,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(resumed)).toBe(true);
+    expect(resumed.diagnostics.warnings.some((w) => w.includes("discarded"))).toBe(true);
+  });
+
+  test("cached HIT without Age triggers uncached retry, 24h expiry restarts once then fails on second expiry, and maxAttemptsPerPage + RetryLater cap prevent infinite loops", async () => {
+    // 1. Cached HIT without Age retries uncached; fresh response succeeds.
+    let calls = 0;
+
+    const hitNoAgeAdapter = createHttpTransportAdapter(async (_u, init) => {
+      calls += 1;
+      const cc = new Headers(init?.headers).get("cache-control");
+
+      if (cc !== "no-cache") {
+        return new Response(JSON.stringify({ cars: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json", "cf-cache-status": "HIT" },
+        });
+      }
+
+      return new Response(JSON.stringify({ cars: [{ vin: "1HGCM82633A100001" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json", "cf-cache-status": "DYNAMIC" },
+      });
+    });
+
+    const freshOut = await Effect.runPromise(
+      runEngineChunk({
+        definition: makeSimpleSource(),
+        day: DAY,
+        runId: "hit-no-age",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: { adapters: new Map([["http", hitNoAgeAdapter]]) },
+        now: () => 10_000,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(calls).toBe(2);
+    expect(ChunkRunOutcome.$is("Complete")(freshOut)).toBe(true);
+
+    // 2. 24h expired lifetime restarts once cleanly in-attempt, fails on second expiry.
+    const store = createInMemoryPartStore();
+    const t0 = Date.parse("2027-01-05T00:00:00.000Z");
+    let nowMs = t0;
+
+    const twoPageSource = makeSimpleSource({
+      site: {
+        baseUrl: "https://yard.example",
+        platform: "test",
+        transport: "http",
+        limits: {
+          spacingMs: documentedOverride(0, "Test without spacing delay."),
+          maxPagesPerChunk: documentedOverride(1, "Stop after one page to simulate expiry."),
+        },
+      },
+      start: () => ({
+        pages: [
+          {
+            key: "p1",
+            kind: "listing",
+            url: "https://yard.example/1",
+            expectedMime: "application/json",
+            yardCode: YARD.code,
+          },
+          {
+            key: "p2",
+            kind: "listing",
+            url: "https://yard.example/2",
+            expectedMime: "application/json",
+            yardCode: YARD.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+    });
+
+    const okHttp = createHttpTransportAdapter(
+      async () =>
+        new Response(JSON.stringify({ cars: [{ vin: "1HGCM82633A100001" }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+
+    const c1 = await Effect.runPromise(
+      runEngineChunk({
+        definition: twoPageSource,
+        day: DAY,
+        runId: "expiry-test",
+        cursor: null,
+        partStore: store,
+        transports: { adapters: new Map([["http", okHttp]]) },
+        now: () => nowMs,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Continue")(c1)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Continue")(c1)) return;
+
+    // Advance past 24h -> restarts cleanly once.
+    nowMs = t0 + ENGINE_LIMITS.censusLifetimeMs + 1_000;
+
+    const c2 = await Effect.runPromise(
+      runEngineChunk({
+        definition: twoPageSource,
+        day: DAY,
+        runId: "expiry-test",
+        cursor: c1.cursor,
+        partStore: store,
+        transports: { adapters: new Map([["http", okHttp]]) },
+        now: () => nowMs,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Continue")(c2)).toBe(true);
+    expect(c2.diagnostics.restartedFromExpiry).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Continue")(c2)) return;
+
+    // Advance past 24h a second time -> fails cleanly.
+    nowMs += ENGINE_LIMITS.censusLifetimeMs + 1_000;
+
+    const c3 = await Effect.runPromise(
+      runEngineChunk({
+        definition: twoPageSource,
+        day: DAY,
+        runId: "expiry-test",
+        cursor: c2.cursor,
+        partStore: store,
+        transports: { adapters: new Map([["http", okHttp]]) },
+        now: () => nowMs,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(c3)).toBe(true);
+
+    // 3. Permanent 403 caps at maxRetryLaterAttempts instead of retrying forever.
+    const refuseHttp = createHttpTransportAdapter(
+      async () =>
+        new Response("blocked", { status: 403, headers: { "content-type": "text/plain" } }),
+    );
+
+    const retryStore = createInMemoryPartStore();
+    let retryCursor: EngineCursorEnvelope | null = null;
+    let lastTag = "";
+
+    for (let i = 0; i < ENGINE_LIMITS.maxRetryLaterAttempts + 2; i += 1) {
+      const out: ChunkRunOutcome = await Effect.runPromise(
+        runEngineChunk({
+          definition: makeSimpleSource(),
+          day: DAY,
+          runId: "retry-cap",
+          cursor: retryCursor,
+          partStore: retryStore,
+          transports: { adapters: new Map([["http", refuseHttp]]) },
+          now: () => t0 + i * 60_000,
+          sleep: () => Effect.void,
+        }),
+      );
+
+      lastTag = out._tag;
+
+      if (ChunkRunOutcome.$is("RetryLater")(out)) {
+        retryCursor = out.cursor;
+        continue;
+      }
+
+      break;
+    }
+
+    expect(lastTag).toBe("Failed");
+  });
+
+  test("stated total tolerance uses max(3, 5%) and replay rejects truncated bundles", async () => {
+    // 95 observed against 100 stated (5% exactly) -> accepted; 94 -> held.
+    expect(EngineLimits.statedTotalDisagreement(95, 100)).toBeNull();
+    expect(EngineLimits.statedTotalDisagreement(94, 100)).not.toBeNull();
+    expect(EngineLimits.statedTotalDisagreement(7, 10)).toBeNull();
+    expect(EngineLimits.statedTotalDisagreement(6, 10)).not.toBeNull();
+
+    // Truncated .rec bundle frame rejected immediately.
+    const truncBundle = encodeRecFrame(
+      {
+        version: 1,
+        seq: 0,
+        source: "calton",
+        day: DAY,
+        runId: "trunc-1",
+        chunkSeq: 0,
+        transport: "http",
+        method: "GET",
+        url: "https://yard.example/list",
+        finalUrl: "https://yard.example/list",
+        status: 200,
+        fetchedAt: 1_000,
+        cfCacheStatus: null,
+        ageSeconds: null,
+        contentType: "application/json",
+        headers: {},
+        requestContentType: null,
+        requestBody: null,
+        requestBodyTruncated: false,
+        requestBodySha256: null,
+        rawBytes: 100,
+        sha256: "0".repeat(64),
+        truncated: true,
+      },
+      "{}",
+    );
+
+    expect(() => recordedRunFromBundles([truncBundle])).toThrow(/Truncated/u);
+
+    // Truncated RecordedPageEntry rejected by replayRecordedRun too.
+    const entry: RecordedPageEntry = {
+      envelope: {
+        version: 1,
+        source: "calton",
+        day: DAY,
+        runId: "trunc-2",
+        request: { method: "GET", url: "https://yard.example/list" },
+        response: {
+          status: 200,
+          finalUrl: "https://yard.example/list",
+          headers: {},
+          truncated: true,
+        },
+      },
+      bodyText: "{}",
+    };
+
+    const rec: RecordedRun = { source: "calton", day: DAY, runId: "trunc-2", pages: [entry] };
+    await expect(
+      Effect.runPromise(replayRecordedRun({ definition: makeSimpleSource(), recording: rec })),
+    ).rejects.toThrow(/Truncated/u);
+
+    // 100 cars with 95 returned and claimedTotal=100 succeeds.
+    const ninetyFive = Array.from({ length: 95 }, (_, i) => ({
+      vin: `1HGCM82633A${String(100000 + i)}`,
+      stock: `S${i}`,
+    }));
+
+    const okRec: RecordedRun = {
+      source: "calton",
+      day: DAY,
+      runId: "tol-5pct",
+      pages: [
+        {
+          envelope: {
+            version: 1,
+            source: "calton",
+            day: DAY,
+            runId: "tol-5pct",
+            request: { method: "GET", url: "https://yard.example/list" },
+            response: {
+              status: 200,
+              finalUrl: "https://yard.example/list",
+              headers: { "content-type": "application/json" },
+            },
+          },
+          bodyText: JSON.stringify({ cars: ninetyFive, claimedTotal: 100 }),
+        },
+      ],
+    };
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({ definition: makeSimpleSource(), recording: okRec }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
+      const o = res.finalOutcome.outcomes[0];
+      expect(o !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(o)).toBe(true);
+    }
+  });
+});

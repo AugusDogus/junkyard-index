@@ -7,7 +7,7 @@ import {
   type IngestionDay,
   type YardDefinition,
 } from "../engine/public.ts";
-import { replayRecordedRun, type RecordedPageEntry, type RecordedRun } from "../engine/replay.ts";
+import { replayRecordedRun, type RecordedPageEntry, type RecordedRun } from "../testing/replay.ts";
 import { ChunkRunOutcome } from "../engine/runner.ts";
 import {
   VINPLUS_API,
@@ -303,23 +303,6 @@ describe("VinPlus shared platform module", () => {
       matches: civicMatches,
     });
 
-    // Bookend closing reads (incrementing daysInYard must not cause drift).
-    const accordClosing = makeSearchEntry({
-      yardId: "joliet_upullit",
-      vendorName: "Joliet U-Pull-It",
-      make: "HONDA",
-      model: "Accord",
-      matches: accordMatches.map((m) => ({ ...m, daysInYard: 6 })),
-    });
-
-    const civicClosing = makeSearchEntry({
-      yardId: "joliet_upullit",
-      vendorName: "Joliet U-Pull-It",
-      make: "HONDA",
-      model: "Civic",
-      matches: civicMatches.map((m) => ({ ...m, daysInYard: 6 })),
-    });
-
     const recording: RecordedRun = {
       source: "joliet",
       day: DAY,
@@ -337,8 +320,6 @@ describe("VinPlus shared platform module", () => {
         }),
         accordOpening,
         civicOpening,
-        accordClosing,
-        civicClosing,
       ],
     };
 
@@ -370,7 +351,6 @@ describe("VinPlus shared platform module", () => {
     expect(outcome.enrichmentOnlyDroppedCount).toBe(apiOnlyCount);
     expect(outcome.confirmedFromPriorRoster).toBe(0);
     expect(outcome.keptVehicles).toHaveLength(0);
-    expect(outcome.provedGoneVins).toHaveLength(apiOnlyCount);
     expect(result.vehicles).toHaveLength(confirmedCount);
   });
 
@@ -441,8 +421,6 @@ describe("VinPlus shared platform module", () => {
         }),
         crvOpening,
         civicOpening,
-        crvOpening,
-        civicOpening,
       ],
     };
 
@@ -471,9 +449,8 @@ describe("VinPlus shared platform module", () => {
     expect(outcome.confirmedFromPriorRoster).toBe(1);
     // Stock 10 (YMM mismatch vs prior) + stock 11 (new without VIN) = 2 waiting.
     expect(outcome.waitingForVinCount).toBe(2);
-    // Stock 13 (API-only) = 1 dropped, proved gone.
+    // Stock 13 (API-only) = 1 dropped, left unseen for the publisher's 72h missing clock.
     expect(outcome.enrichmentOnlyDroppedCount).toBe(1);
-    expect(outcome.provedGoneVins).toContain(makeVin(13));
     // Stock 12 (year conflict) = kept with its prior last-checked date.
     expect(outcome.keptVehicles.map((k) => k.vin)).toEqual([makeVin(12)]);
     expect(outcome.keptVehicles[0]?.source).toBe("two-list-conflict");
@@ -519,7 +496,6 @@ describe("VinPlus shared platform module", () => {
         pageEntry("https://joliet.example/inventory", "<html><body>ok</body></html>", {
           contentType: "text/html",
         }),
-        search,
         search,
       ],
     };
@@ -585,8 +561,6 @@ describe("VinPlus shared platform module", () => {
         pageEntry("https://joliet.example/inventory", "<html><body>ok</body></html>", {
           contentType: "text/html",
         }),
-        malibuSearch,
-        civicSearch,
         malibuSearch,
         civicSearch,
       ],
@@ -673,7 +647,6 @@ describe("VinPlus shared platform module", () => {
         pageEntry("https://joliet.example/inventory", "<html><body>ok</body></html>", {
           contentType: "text/html",
         }),
-        search,
         search,
       ],
     };

@@ -1,20 +1,19 @@
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
-import { Effect, Result, Schema } from "effect";
+import { Effect, Schema } from "effect";
+import { createInMemoryPartStore } from "../testing/replay.ts";
 import { VerifiedYardOutcomes } from "./brand.ts";
+import { EngineProgress, type EngineCursorEnvelope } from "./progress.ts";
 import {
-  EngineProgress,
-  PartStoreError,
-  createInMemoryPartStore,
-  type EngineCursorEnvelope,
-  type EnginePartStore,
-} from "./progress.ts";
-import {
+  AuthoritativeRosterJoin,
   PageBody,
-  SecondReadPassedVerdict,
   VehicleResult,
   documentedOverride,
+  rosterEnrichmentAgreed,
+  rosterEnrichmentConflict,
   type CensusVehicle,
+  type IngestionDay,
   type PageRequest,
+  type PriorRunSnapshot,
   type SourceDefinition,
   type YardDefinition,
 } from "./public.ts";
@@ -22,29 +21,28 @@ import { ChunkRunOutcome, runEngineChunk } from "./runner.ts";
 import { createHttpTransportAdapter } from "./transport.ts";
 
 /**
- * Tear stateful model test for the unified crawler engine core.
- *
- * Host: real `runEngineChunk` + real `createHttpTransportAdapter` + controllable
- * fake site and R2 part store.
- * Model: independent plain ground truth of each yard's prior inventory, current
- * lot, and what pages were actually served, using ZERO engine helper code.
+ * Tear stateful model test for the simplified crawler engine ("Time decides who's gone").
+ * Random sequences over >= 6 nights with two yards, slices, stated totals,
+ * asymmetric joins, arrivals/departures, a sold-out model leaving the menu,
+ * a recurring bad row, faults, and mid-crawl crash/resume.
  */
 
-type ServeMode = "full" | "short" | "empty" | "repeated" | "stale" | "wrong_host";
+type FaultKind =
+  | "none"
+  | "slice_404"
+  | "slice_stale_hit_no_age"
+  | "slice_short_one"
+  | "bad_row_exact_stock"
+  | "bad_row_exact_vin"
+  | "join_lag_and_conflict"
+  | "cross_yard_vin"
+  | "stated_total_way_off";
 
-type FailMode = "403" | "404" | "429" | "timeout" | "hang" | "truncated";
-
-type MutateKind = "add_one" | "remove_one" | "move_row" | "big_drift";
+type LotChange = "arrive_a" | "leave_a" | "sell_out_camry" | "arrive_b" | "leave_b";
 
 type Act =
-  | { readonly op: "step_serve"; readonly mode: ServeMode }
-  | { readonly op: "step_fail"; readonly mode: FailMode }
-  | { readonly op: "mutate_yard"; readonly yardCode: string; readonly kind: MutateKind }
-  | { readonly op: "crash_and_resume" }
-  | { readonly op: "overlapping_attempt" }
-  | { readonly op: "advance_clock"; readonly kind: "chunk_budget" | "lifetime" }
-  | { readonly op: "lose_r2_write" }
-  | { readonly op: "finish_healthy" };
+  | { readonly op: "mutate_lot"; readonly change: LotChange }
+  | { readonly op: "run_night"; readonly fault: FaultKind; readonly crashMidCrawl: boolean };
 
 interface PlainCar {
   readonly vin: string;
@@ -52,134 +50,109 @@ interface PlainCar {
   readonly make: string;
   readonly model: string;
   readonly stock: string;
-  readonly row: string;
-  readonly yardCode: string;
-  readonly partKey: string;
-  readonly priorDate: string;
+  readonly yardCode: "yard-a" | "yard-b";
+  readonly lastSeenNight: number;
 }
 
-interface PublishedYardSnap {
-  readonly status: "AcceptedYard" | "KeptYard";
-  readonly code: string;
-  readonly reason: string | null;
-  readonly observedCount: number | null;
-  readonly publishedVins: readonly string[];
-  readonly keptVins: readonly string[];
-  readonly provedGoneVins: readonly string[];
+interface NightRecord {
+  readonly night: number;
+  readonly fault: FaultKind;
+  readonly crashMidCrawl: boolean;
+  readonly camrySoldOut: boolean;
+  readonly hadDepartedWithRecurringBadRow: boolean;
+  readonly chunksUsed: number;
+  readonly yardAStatus: "AcceptedYard" | "KeptYard" | "missing";
+  readonly yardBStatus: "AcceptedYard" | "KeptYard" | "missing";
+  readonly yardAPublished: readonly string[];
+  readonly yardBPublished: readonly string[];
+  readonly yardAKept: readonly string[];
+  readonly yardBKept: readonly string[];
+  readonly servedVinsA: readonly string[];
+  readonly servedVinsB: readonly string[];
+  readonly rosterConfirmedVinsB: readonly string[];
+  readonly expectedKeptA: readonly string[];
+  readonly expectedKeptB: readonly string[];
+  readonly keptDatesPreserved: boolean;
 }
 
-interface Snap {
-  readonly terminal: "running" | "Complete" | "Failed" | "RetryLater" | "Defer" | "PartStoreError";
-  readonly stepsTaken: number;
-  readonly totalChunks: number;
-  readonly restartsSeen: number;
-  readonly healthyRun: boolean;
-  readonly overlapIsolated: boolean;
-  readonly sawR2Loss: boolean;
-  readonly sawCrashResume: boolean;
-  readonly sawStale: boolean;
-  readonly sawSecondReadPassed: boolean;
-  readonly priorByYard: Readonly<Record<string, readonly PlainCar[]>>;
-  readonly servedVinsByYard: Readonly<Record<string, readonly string[]>>;
-  readonly incompletePartsByYard: Readonly<Record<string, readonly string[]>>;
-  readonly visitedYards: readonly string[];
-  readonly outcomes: readonly PublishedYardSnap[];
-  readonly allPublishedPairs: readonly { readonly yardCode: string; readonly vin: string }[];
-  readonly lastError: string | null;
-}
-
-interface ModelState {
-  actionsTaken: number;
-}
-
-const YARD_CODES = ["yard-a", "yard-b"] as const;
-const BASE_TIME_MS = Date.parse("2026-12-27T06:00:00.000Z");
-
-// Deterministic, valid 17-char VINs (no I, O, Q; valid structure).
-const VALID_VINS = [
-  "1HGCM82633A100001",
-  "1HGCM82633A100002",
-  "1HGCM82633A100003",
-  "1HGCM82633A100004",
-  "1HGCM82633A100005",
-  "1HGCM82633A100006",
-  "1FAHP3F20GL200001",
-  "1FAHP3F20GL200002",
-  "1FAHP3F20GL200003",
-  "1FAHP3F20GL200004",
-  "1FAHP3F20GL200005",
-  "1FAHP3F20GL200006",
-  "2T1BURHE0JC300001",
-  "2T1BURHE0JC300002",
-  "2T1BURHE0JC300003",
-  "2T1BURHE0JC300004",
-] as const;
-
-function makeYardDef(code: string): YardDefinition {
-  return {
-    code,
-    name: `Yard ${code}`,
-    operator: "Tear Model",
-    address: "100 Main St",
-    city: "Joliet",
-    state: "IL",
-    stateName: "Illinois",
-    postalCode: "60431",
-    lat: 41.5,
-    lng: -88.0,
-    websiteUrl: `https://site.test/${code}`,
-    phone: null,
-    email: null,
-    service: { kind: "self_service" },
-    initialMinimumCount: 0,
-  };
-}
-
-const FakePagePayloadSchema = Schema.fromJsonString(
-  Schema.Struct({
-    cars: Schema.Array(
-      Schema.Struct({
-        vin: Schema.String,
-        year: Schema.Int,
-        make: Schema.String,
-        model: Schema.String,
-        stock: Schema.String,
-        row: Schema.String,
-        yardCode: Schema.String,
-        partKey: Schema.String,
-        priorDate: Schema.String,
-      }),
-    ),
-    hasNext: Schema.optionalKey(Schema.Boolean),
-    claimedTotal: Schema.optionalKey(Schema.Int),
-    confirmedEmpty: Schema.optionalKey(Schema.Boolean),
-  }),
+const VALID_VINS: readonly string[] = Array.from(
+  { length: 24 },
+  (_, i) => `1HGCM82633A10${String(i + 1).padStart(4, "0")}`,
 );
 
-const decodeFakePage = Schema.decodeUnknownSync(FakePagePayloadSchema);
+const DAYS: readonly IngestionDay[] = [
+  "2026-12-01",
+  "2026-12-02",
+  "2026-12-03",
+  "2026-12-04",
+  "2026-12-05",
+  "2026-12-06",
+  "2026-12-07",
+  "2026-12-08",
+  "2026-12-09",
+  "2026-12-10",
+  "2026-12-11",
+  "2026-12-12",
+  "2026-12-13",
+  "2026-12-14",
+  "2026-12-15",
+];
 
-function toCensus(car: PlainCar, yard: YardDefinition): CensusVehicle {
+const MODELS_A = ["Civic", "Accord", "Camry"] as const;
+
+const makeYardDef = (code: "yard-a" | "yard-b"): YardDefinition => ({
+  code,
+  name: `Yard ${code}`,
+  operator: "Test Yard",
+  address: "100 Main St",
+  city: "Austin",
+  state: "TX",
+  stateName: "Texas",
+  postalCode: "78701",
+  lat: 30.2672,
+  lng: -97.7431,
+  websiteUrl: `https://sim.example/${code}`,
+  phone: "512-555-0100",
+  email: null,
+  service: { kind: "self_service" },
+  initialMinimumCount: 1,
+});
+
+const YARD_A = makeYardDef("yard-a");
+const YARD_B = makeYardDef("yard-b");
+
+function makeVehicle(
+  yard: YardDefinition,
+  row: {
+    readonly vin: string;
+    readonly year: number;
+    readonly make: string;
+    readonly model: string;
+    readonly stock: string;
+  },
+  availableDate: string,
+): CensusVehicle {
   return {
-    source: "pickers",
-    vin: car.vin,
-    year: car.year,
-    make: car.make,
-    model: car.model,
-    color: "BLUE",
-    stockNumber: car.stock,
+    source: "calton",
+    vin: row.vin,
+    year: row.year,
+    make: row.make,
+    model: row.model,
+    color: "Blue",
+    stockNumber: row.stock,
     imageUrl: null,
-    availableDate: car.priorDate,
+    availableDate,
     locationCode: yard.code,
     locationName: yard.name,
     locationCity: yard.city,
-    state: yard.state,
+    state: yard.stateName,
     stateAbbr: yard.state,
-    lat: yard.lat ?? 41.5,
-    lng: yard.lng ?? -88.0,
-    section: "A",
-    row: car.row,
+    lat: yard.lat ?? 0,
+    lng: yard.lng ?? 0,
+    section: null,
+    row: "5",
     space: null,
-    detailsUrl: null,
+    detailsUrl: yard.websiteUrl,
     partsUrl: null,
     pricesUrl: null,
     engine: null,
@@ -188,884 +161,885 @@ function toCensus(car: PlainCar, yard: YardDefinition): CensusVehicle {
   };
 }
 
-interface EngineHarness {
-  readonly bug: string | undefined;
-  readonly yards: readonly YardDefinition[];
-  readonly priorByYard: Map<string, PlainCar[]>;
-  readonly lotByYard: Map<string, PlainCar[]>;
-  readonly servedVinsByYard: Map<string, Set<string>>;
-  readonly incompletePartsByYard: Map<string, Set<string>>;
-  readonly visitedYards: Set<string>;
-  readonly partStore: ReturnType<typeof createInMemoryPartStore>;
-  cursor: EngineCursorEnvelope | null;
-  clockMs: number;
-  nextServeMode: ServeMode;
-  nextFailMode: FailMode | null;
-  nextFailRemaining: number;
-  dropNextR2Write: boolean;
-  healthyRun: boolean;
-  overlapIsolated: boolean;
-  sawR2Loss: boolean;
-  sawCrashResume: boolean;
-  sawStale: boolean;
-  sawSecondReadPassed: boolean;
-  restartsSeen: number;
-  totalChunks: number;
-  stepsTaken: number;
-  terminal: Snap["terminal"];
-  outcomes: PublishedYardSnap[];
-  allPublishedPairs: { readonly yardCode: string; readonly vin: string }[];
-  lastError: string | null;
-  extraVinSeq: number;
-}
+const SimRowSchema = Schema.Struct({
+  vin: Schema.String,
+  year: Schema.Int,
+  make: Schema.String,
+  model: Schema.String,
+  stock: Schema.String,
+  bad: Schema.optionalKey(Schema.Boolean),
+});
 
-function createInitialHarness(bug: string | undefined): EngineHarness {
-  const yards = YARD_CODES.map((c) => makeYardDef(c));
-  const priorByYard = new Map<string, PlainCar[]>();
-  const lotByYard = new Map<string, PlainCar[]>();
+type SimRow = typeof SimRowSchema.Type;
 
-  // 6 prior cars per yard across 2 pages (3 per page), no shared VINs.
-  for (let yi = 0; yi < YARD_CODES.length; yi += 1) {
-    const code = YARD_CODES[yi];
+type SimState = { readonly rosterB: readonly SimRow[] };
 
-    if (code === undefined) continue;
-    const cars: PlainCar[] = [];
+const SimPayloadSchema = Schema.fromJsonString(
+  Schema.Struct({
+    models: Schema.optionalKey(
+      Schema.Array(Schema.Struct({ model: Schema.String, count: Schema.Int })),
+    ),
+    rows: Schema.optionalKey(Schema.Array(SimRowSchema)),
+    claimedTotal: Schema.optionalKey(Schema.Int),
+    roster: Schema.optionalKey(Schema.Array(SimRowSchema)),
+    enrichment: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({
+          stock: Schema.String,
+          vin: Schema.NullOr(Schema.String),
+          year: Schema.Int,
+          make: Schema.String,
+          model: Schema.String,
+        }),
+      ),
+    ),
+  }),
+);
 
-    for (let i = 0; i < 6; i += 1) {
-      const vin = VALID_VINS[yi * 6 + i];
+const decodePayload = Schema.decodeUnknownSync(SimPayloadSchema);
 
-      if (vin === undefined) continue;
+const SIM_SOURCE: SourceDefinition<SimRow, SimState> = {
+  source: "calton",
+  yards: { kind: "static", yards: [YARD_A, YARD_B] },
+  site: {
+    baseUrl: "https://sim.example",
+    platform: "sim",
+    transport: "http",
+    limits: {
+      spacingMs: documentedOverride(0, "In-memory Tear model runs without network delay."),
+      maxPagesPerChunk: documentedOverride(
+        2,
+        "Force multi-chunk execution to exercise cursor resume.",
+      ),
+    },
+  },
+  start: () => ({
+    pages: [
+      {
+        key: "dir-a",
+        kind: "directory",
+        url: "https://sim.example/a/menu",
+        expectedMime: "application/json",
+        yardCode: "yard-a",
+      },
+      {
+        key: "roster-b",
+        kind: "directory",
+        url: "https://sim.example/b/roster",
+        expectedMime: "application/json",
+        yardCode: "yard-b",
+      },
+    ],
+    initialState: { rosterB: [] },
+  }),
+  read: (page, body, ctx) => {
+    const payload = decodePayload(PageBody.readText(body));
 
-      cars.push({
-        vin,
-        year: 2018 + (i % 3),
-        make: i < 3 ? "HONDA" : "FORD",
-        model: i < 3 ? "CIVIC" : "FOCUS",
-        stock: `STK-${yi}-${i}`,
-        row: `R${i + 1}`,
-        yardCode: code,
-        partKey: "__yard__",
-        priorDate: "2026-12-20",
+    if (page.key === "dir-a") {
+      const next: PageRequest[] = (payload.models ?? []).map((m) => ({
+        key: `slice-a-${m.model.toLowerCase()}`,
+        kind: "listing",
+        url: `https://sim.example/a/model/${m.model.toLowerCase()}`,
+        expectedMime: "application/json",
+        yardCode: "yard-a",
+        slice: {
+          key: m.model.toLowerCase(),
+          make: "Honda",
+          model: m.model,
+          advertisedCount: m.count,
+        },
+      }));
+
+      return { next };
+    }
+
+    if (page.key === "roster-b") {
+      return {
+        next: [
+          {
+            key: "enrich-b",
+            kind: "enrichment",
+            url: "https://sim.example/b/enrichment",
+            expectedMime: "application/json",
+            yardCode: "yard-b",
+          },
+        ],
+        state: { rosterB: payload.roster ?? [] },
+      };
+    }
+
+    if (page.key === "enrich-b") {
+      const joined = AuthoritativeRosterJoin.join({
+        yardCode: "yard-b",
+        authoritativeRoster: ctx.state.rosterB.map((r) => ({
+          stockNumber: r.stock,
+          year: r.year,
+          make: r.make,
+          model: r.model,
+          row: r,
+        })),
+        enrichmentList: (payload.enrichment ?? []).map((e) => ({
+          stockNumber: e.stock,
+          vin: e.vin,
+          year: e.year,
+          make: e.make,
+          model: e.model,
+          enrichment: e,
+        })),
+        merge: (r, e) =>
+          r.year !== e.year
+            ? rosterEnrichmentConflict({ detail: `Year mismatch for ${r.stock}`, vin: e.vin })
+            : e.vin === null
+              ? rosterEnrichmentConflict({ detail: `Null VIN for ${r.stock}`, vin: null })
+              : rosterEnrichmentAgreed({ ...r, vin: e.vin }),
+      });
+
+      return {
+        cars: joined.agreed,
+        enrichmentDiscrepancies: joined.discrepancies,
+        empty: joined.agreed.length === 0 ? { kind: "confirmed-empty" } : undefined,
+      };
+    }
+
+    const cars = (payload.rows ?? []).map((row) => ({
+      yardCode: page.yardCode ?? "yard-a",
+      identityKey: row.stock,
+      row,
+    }));
+
+    return {
+      cars,
+      claimedTotal:
+        payload.claimedTotal !== undefined
+          ? { scope: "slice", count: payload.claimedTotal }
+          : undefined,
+      empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
+    };
+  },
+  toVehicle: (row, yard) =>
+    row.bad === true || row.vin === "N/A"
+      ? VehicleResult.rejected("bad-row", row.vin !== "N/A" ? row.vin : undefined, {
+          stockNumber: row.stock,
+          partialVin: row.vin,
+          year: row.year,
+          make: row.make,
+          model: row.model,
+        })
+      : VehicleResult.accepted(makeVehicle(yard, row, "2026-12-01")),
+};
+
+class MultiNightSim {
+  night = 0;
+  nextVinCursor = 0;
+  lotA: PlainCar[] = [];
+  lotB: PlainCar[] = [];
+  priorA: PlainCar[] = [];
+  priorB: PlainCar[] = [];
+  history: NightRecord[] = [];
+
+  constructor() {
+    this.reset();
+  }
+
+  private allocCar(yardCode: "yard-a" | "yard-b", model: string): PlainCar {
+    const vin = VALID_VINS[this.nextVinCursor % VALID_VINS.length] ?? "1HGCM82633A100001";
+    this.nextVinCursor += 1;
+
+    return {
+      vin,
+      year: 2018,
+      make: "Honda",
+      model,
+      stock: `S${String(this.nextVinCursor).padStart(4, "0")}`,
+      yardCode,
+      lastSeenNight: 0,
+    };
+  }
+
+  reset(): void {
+    this.night = 0;
+    this.nextVinCursor = 0;
+    this.lotA = [
+      this.allocCar("yard-a", "Civic"),
+      this.allocCar("yard-a", "Civic"),
+      this.allocCar("yard-a", "Civic"),
+      this.allocCar("yard-a", "Accord"),
+      this.allocCar("yard-a", "Accord"),
+      this.allocCar("yard-a", "Accord"),
+      this.allocCar("yard-a", "Camry"),
+      this.allocCar("yard-a", "Camry"),
+    ];
+    this.lotB = [
+      this.allocCar("yard-b", "Civic"),
+      this.allocCar("yard-b", "Civic"),
+      this.allocCar("yard-b", "Civic"),
+      this.allocCar("yard-b", "Accord"),
+      this.allocCar("yard-b", "Accord"),
+      this.allocCar("yard-b", "Accord"),
+    ];
+    this.priorA = this.lotA.map((c) => ({ ...c, lastSeenNight: 0 }));
+    this.priorB = this.lotB.map((c) => ({ ...c, lastSeenNight: 0 }));
+    this.history = [];
+  }
+
+  mutateLot(change: LotChange): void {
+    const used = new Set(
+      [...this.lotA, ...this.lotB, ...this.priorA, ...this.priorB].map((c) => c.vin),
+    );
+
+    const fresh = (yardCode: "yard-a" | "yard-b", model: string): PlainCar | null => {
+      for (let i = 0; i < VALID_VINS.length; i += 1) {
+        const vin = VALID_VINS[(this.nextVinCursor + i) % VALID_VINS.length];
+
+        if (vin !== undefined && !used.has(vin)) {
+          this.nextVinCursor += i + 1;
+
+          return {
+            vin,
+            year: 2019,
+            make: "Honda",
+            model,
+            stock: `S${String(this.nextVinCursor).padStart(4, "0")}`,
+            yardCode,
+            lastSeenNight: this.night,
+          };
+        }
+      }
+
+      return null;
+    };
+
+    if (change === "arrive_a") {
+      const car = fresh("yard-a", "Civic");
+
+      if (car !== null) this.lotA.push(car);
+    } else if (change === "leave_a") {
+      const idx = this.lotA.findIndex((c) => c.model === "Civic");
+
+      if (idx >= 0 && this.lotA.filter((c) => c.model === "Civic").length > 2)
+        this.lotA.splice(idx, 1);
+    } else if (change === "sell_out_camry") {
+      this.lotA = this.lotA.filter((c) => c.model !== "Camry");
+    } else if (change === "arrive_b") {
+      const car = fresh("yard-b", "Civic");
+
+      if (car !== null) this.lotB.push(car);
+    } else if (change === "leave_b" && this.lotB.length > 4) {
+      this.lotB.pop();
+    }
+  }
+
+  async runNight(fault: FaultKind, crashMidCrawl: boolean): Promise<void> {
+    this.night += 1;
+    const night = this.night;
+    const day = DAYS[Math.min(DAYS.length - 1, night - 1)] ?? "2026-12-01";
+    const partStore = createInMemoryPartStore();
+
+    const recurringBad: SimRow = {
+      vin: "N/A",
+      year: 2015,
+      make: "Honda",
+      model: "Civic",
+      stock: "BAD-RECUR",
+      bad: true,
+    };
+
+    const byModelA = new Map<string, PlainCar[]>();
+
+    for (const c of this.lotA) byModelA.set(c.model, [...(byModelA.get(c.model) ?? []), c]);
+
+    const activeModels = MODELS_A.filter((m) => (byModelA.get(m)?.length ?? 0) > 0);
+    const camrySoldOut = !activeModels.includes("Camry");
+    const servedVinsA: string[] = [];
+    const servedVinsB: string[] = [];
+    const rosterConfirmedVinsB: string[] = [];
+    const expectedKeptA = new Set<string>();
+    const expectedKeptB = new Set<string>();
+    const departedTarget = this.priorA.find((p) => !this.lotA.some((c) => c.vin === p.vin));
+    const priorCivic = this.priorA.filter((p) => p.model === "Civic");
+    const priorAccord = this.priorA.filter((p) => p.model === "Accord");
+
+    if (fault === "slice_404" && activeModels.includes("Civic"))
+      for (const p of priorCivic) expectedKeptA.add(p.vin);
+    else if (fault === "slice_stale_hit_no_age" && activeModels.includes("Accord"))
+      for (const p of priorAccord) expectedKeptA.add(p.vin);
+    else if (fault === "slice_short_one" && activeModels.includes("Civic")) {
+      const civicLot = byModelA.get("Civic") ?? [];
+      const omitted = civicLot[civicLot.length - 1];
+
+      for (const p of priorCivic.filter((c) => !this.lotA.some((l) => l.vin === c.vin)))
+        expectedKeptA.add(p.vin);
+
+      if (omitted !== undefined && this.priorA.some((p) => p.vin === omitted.vin))
+        expectedKeptA.add(omitted.vin);
+    } else if (
+      (fault === "bad_row_exact_stock" || fault === "bad_row_exact_vin") &&
+      departedTarget !== undefined
+    ) {
+      expectedKeptA.add(departedTarget.vin);
+    }
+
+    const rosterBRows: SimRow[] = this.lotB.map((c) => ({
+      vin: c.vin,
+      year: c.year,
+      make: c.make,
+      model: c.model,
+      stock: c.stock,
+    }));
+
+    const enrichBRows: {
+      readonly stock: string;
+      readonly vin: string | null;
+      readonly year: number;
+      readonly make: string;
+      readonly model: string;
+    }[] = this.lotB.map((c) => ({
+      stock: c.stock,
+      vin: c.vin,
+      year: c.year,
+      make: c.make,
+      model: c.model,
+    }));
+
+    if (fault === "join_lag_and_conflict" && this.lotB.length >= 4) {
+      const c0 = this.lotB[0];
+
+      if (c0 !== undefined && this.priorB.some((p) => p.vin === c0.vin)) {
+        enrichBRows.splice(0, 1);
+        rosterConfirmedVinsB.push(c0.vin);
+      }
+
+      const c1 = this.lotB[1];
+
+      if (c1 !== undefined && this.priorB.some((p) => p.vin === c1.vin)) {
+        const idx = enrichBRows.findIndex((e) => e.stock === c1.stock);
+
+        if (idx >= 0 && enrichBRows[idx] !== undefined) {
+          enrichBRows[idx] = { ...enrichBRows[idx], year: c1.year + 1 };
+          expectedKeptB.add(c1.vin);
+        }
+      }
+
+      enrichBRows.push({
+        stock: "API-ONLY-99",
+        vin: "3FA6P0H71DR400004",
+        year: 2016,
+        make: "Ford",
+        model: "Fusion",
       });
     }
 
-    priorByYard.set(code, cars);
-    lotByYard.set(
-      code,
-      cars.map((c) => ({ ...c })),
-    );
-  }
+    if (fault === "cross_yard_vin" && this.lotA[0] !== undefined && enrichBRows[0] !== undefined) {
+      enrichBRows[0] = { ...enrichBRows[0], vin: this.lotA[0].vin };
+    }
 
-  return {
-    bug,
-    yards,
-    priorByYard,
-    lotByYard,
-    servedVinsByYard: new Map(YARD_CODES.map((c) => [c, new Set<string>()])),
-    incompletePartsByYard: new Map(YARD_CODES.map((c) => [c, new Set<string>()])),
-    visitedYards: new Set(),
-    partStore: createInMemoryPartStore(),
-    cursor: null,
-    clockMs: BASE_TIME_MS,
-    nextServeMode: "full",
-    nextFailMode: null,
-    nextFailRemaining: 0,
-    dropNextR2Write: false,
-    healthyRun: true,
-    overlapIsolated: true,
-    sawR2Loss: false,
-    sawCrashResume: false,
-    sawStale: false,
-    sawSecondReadPassed: false,
-    restartsSeen: 0,
-    totalChunks: 0,
-    stepsTaken: 0,
-    terminal: "running",
-    outcomes: [],
-    allPublishedPairs: [],
-    lastError: null,
-    extraVinSeq: 12,
-  };
-}
+    const fetchImpl = async (input: string | URL): Promise<Response> => {
+      const url = input instanceof URL ? input.href : input;
 
-function buildSourceDef(h: EngineHarness): SourceDefinition<PlainCar, undefined> {
-  return {
-    source: "pickers",
-    yards: { kind: "static", yards: h.yards },
-    site: {
-      baseUrl: "https://site.test",
-      platform: "tear-sim",
-      transport: "http",
-      limits: {
-        maxPagesPerChunk: documentedOverride(
-          1,
-          "Step one page per Tear action for fine interleaving.",
-        ),
-        spacingMs: documentedOverride(0, "Deterministic virtual clock needs zero spacing."),
-        requestTimeoutMs: documentedOverride(5_000, "Fast timeout for hang/timeout actions."),
-      },
-    },
-    pagination: { kind: "paged-list", closingScope: "full-yard" },
-    start: () => ({
-      pages: h.yards.map((y): PageRequest => ({
-        key: `${y.code}:p1`,
-        kind: "listing",
-        url: `https://site.test/${y.code}/p1`,
-        expectedMime: "application/json",
-        yardCode: y.code,
-      })),
-      initialState: undefined,
-    }),
-    read: async (page, body) => {
-      const parsed = decodeFakePage(await PageBody.readText(body));
+      if (url === "https://sim.example/a/menu") {
+        const models = activeModels.map((m) => {
+          const base = (byModelA.get(m)?.length ?? 0) + (m === "Civic" ? 1 : 0);
 
-      const yardCode = page.yardCode ?? "yard-a";
+          const extra =
+            m === "Civic" &&
+            (fault === "bad_row_exact_stock" || fault === "bad_row_exact_vin") &&
+            departedTarget !== undefined
+              ? 1
+              : 0;
 
-      const next: PageRequest[] =
-        parsed.hasNext === true
-          ? [
-              {
-                key: `${yardCode}:p2`,
-                kind: "listing",
-                url: `https://site.test/${yardCode}/p2`,
-                expectedMime: "application/json",
-                yardCode,
-              },
-            ]
-          : [];
+          const count =
+            fault === "slice_404" && m === "Civic"
+              ? priorCivic.length
+              : fault === "slice_stale_hit_no_age" && m === "Accord"
+                ? priorAccord.length
+                : base + extra;
 
-      return {
-        cars: parsed.cars.map((car) => ({
-          yardCode: car.yardCode,
-          identityKey: car.vin,
-          row: car,
-        })),
-        next,
-        claimedTotal:
-          parsed.claimedTotal !== undefined
-            ? { scope: "yard", count: parsed.claimedTotal }
-            : undefined,
-        empty: parsed.confirmedEmpty ? { kind: "confirmed-empty" } : undefined,
-      };
-    },
-    toVehicle: (row, yard) => VehicleResult.accepted(toCensus(row, yard)),
-  };
-}
+          return { model: m, count };
+        });
 
-function buildFakeFetch(h: EngineHarness) {
-  return async (input: string | URL, init?: RequestInit): Promise<Response> => {
-    const url = input instanceof URL ? input.href : input;
-    const match = /https:\/\/site\.test\/([^/]+)\/p(\d+)/u.exec(url);
-    const yardCode = match?.[1] ?? "yard-a";
-    const pageNum = Number(match?.[2] ?? "1");
-    const headers = new Headers(init?.headers);
-    const isNoCache = headers.get("cache-control") === "no-cache";
-
-    const failMode = h.nextFailRemaining > 0 ? h.nextFailMode : null;
-
-    if (failMode !== null) {
-      h.nextFailRemaining -= 1;
-
-      if (h.nextFailRemaining <= 0) h.nextFailMode = null;
-
-      if (failMode !== "429") h.incompletePartsByYard.get(yardCode)?.add("__yard__");
-
-      if (failMode === "403") return new Response("forbidden", { status: 403 });
-
-      if (failMode === "404") return new Response("not found", { status: 404 });
-
-      if (failMode === "429") {
-        return new Response("slow down", {
-          status: 429,
-          headers: { "retry-after": "120" },
+        return new Response(JSON.stringify({ models }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
         });
       }
 
-      if (failMode === "timeout") throw new Error("Simulated socket timeout");
-
-      if (failMode === "hang") {
-        // Respect virtual clock by advancing clock past chunk budget on hang.
-        h.clockMs += 190_000;
-        throw new Error("Simulated hang past budget");
-      }
-
-      // truncated: oversized body beyond 4 MiB default cap.
-      return new Response("x".repeat(4 * 1024 * 1024 + 64), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
-    }
-
-    const mode = isNoCache ? "full" : h.nextServeMode;
-    h.nextServeMode = "full";
-    const lot = h.lotByYard.get(yardCode) ?? [];
-    const p1Cars = lot.slice(0, 3);
-    const p2Cars = lot.slice(3);
-    const pageCars = pageNum === 1 ? p1Cars : p2Cars;
-
-    if (mode === "wrong_host") {
-      h.incompletePartsByYard.get(yardCode)?.add("__yard__");
-
-      const res = new Response(JSON.stringify({ cars: pageCars }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
-
-      Object.defineProperty(res, "url", { value: "https://evil-redirect.test/login" });
-
-      return res;
-    }
-
-    if (mode === "stale") {
-      h.sawStale = true;
-
-      return new Response(JSON.stringify({ cars: [] }), {
-        status: 200,
-        headers: {
-          "content-type": "application/json",
-          "cf-cache-status": "STALE",
-          age: "900",
-        },
-      });
-    }
-
-    h.visitedYards.add(yardCode);
-
-    if (mode === "empty") {
-      h.incompletePartsByYard.get(yardCode)?.add("__yard__");
-
-      return new Response(JSON.stringify({ cars: [], hasNext: false }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
-    }
-
-    if (mode === "short") {
-      h.incompletePartsByYard.get(yardCode)?.add("__yard__");
-      const subset = pageCars.slice(0, 1);
-
-      for (const c of subset) h.servedVinsByYard.get(yardCode)?.add(c.vin);
-
-      return new Response(
-        JSON.stringify({ cars: subset, hasNext: pageNum === 1, claimedTotal: lot.length }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
-    }
-
-    if (mode === "repeated") {
-      if (pageNum > 1 && p2Cars.length > 0) h.incompletePartsByYard.get(yardCode)?.add("__yard__");
-
-      for (const c of p1Cars) h.servedVinsByYard.get(yardCode)?.add(c.vin);
-
-      return new Response(
-        JSON.stringify({ cars: p1Cars, hasNext: pageNum === 1, claimedTotal: lot.length }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
-    }
-
-    for (const c of pageCars) h.servedVinsByYard.get(yardCode)?.add(c.vin);
-
-    return new Response(
-      JSON.stringify({
-        cars: pageCars,
-        hasNext: pageNum === 1 && p2Cars.length > 0,
-        claimedTotal: lot.length,
-        confirmedEmpty: lot.length === 0,
-      }),
-      { status: 200, headers: { "content-type": "application/json" } },
-    );
-  };
-}
-
-function wrapPartStore(h: EngineHarness): EnginePartStore {
-  return {
-    putBytes: (key, bytes) => {
-      if (h.dropNextR2Write) {
-        h.dropNextR2Write = false;
-        h.sawR2Loss = true;
-
-        return Effect.fail(
-          new PartStoreError({
-            key,
-            operation: "put",
-            message: "Simulated lost R2 write.",
-          }),
-        );
-      }
-
-      return h.partStore.putBytes(key, bytes);
-    },
-    getBytes: (key) => h.partStore.getBytes(key),
-  };
-}
-
-async function runOneChunk(h: EngineHarness): Promise<void> {
-  if (h.terminal === "Complete" || h.terminal === "Failed") return;
-
-  const priorCountsByYard = new Map<string, number>();
-  const priorVehiclesByYard = new Map<string, readonly CensusVehicle[]>();
-
-  for (const yard of h.yards) {
-    const cars = h.priorByYard.get(yard.code) ?? [];
-    priorCountsByYard.set(yard.code, cars.length);
-    priorVehiclesByYard.set(
-      yard.code,
-      cars.map((c) => toCensus(c, yard)),
-    );
-  }
-
-  const adapter = createHttpTransportAdapter(buildFakeFetch(h));
-
-  const res = await Effect.runPromise(
-    Effect.result(
-      runEngineChunk({
-        definition: buildSourceDef(h),
-        day: "2026-12-27",
-        runId: "tear-run-1",
-        cursor: h.cursor === null ? null : structuredClone(h.cursor),
-        partStore: wrapPartStore(h),
-        transports: { adapters: new Map([["http", adapter]]) },
-        priorState: { priorCountsByYard, priorVehiclesByYard },
-        now: () => h.clockMs,
-        sleep: (ms) =>
-          Effect.sync(() => {
-            h.clockMs += ms;
-          }),
-      }),
-    ),
-  );
-
-  h.totalChunks += 1;
-
-  if (Result.isFailure(res)) {
-    h.terminal = "PartStoreError";
-    h.lastError = res.failure.message;
-
-    return;
-  }
-
-  const outcome = res.success;
-
-  if (outcome.diagnostics.restartedFromExpiry) {
-    h.restartsSeen += 1;
-
-    // Reset served tracking when lifetime restarts cleanly from page 1.
-    for (const s of h.incompletePartsByYard.values()) s.clear();
-  }
-
-  if (ChunkRunOutcome.$is("Continue")(outcome)) {
-    h.cursor = outcome.cursor;
-    h.terminal = "running";
-
-    return;
-  }
-
-  if (ChunkRunOutcome.$is("Defer")(outcome)) {
-    h.cursor = outcome.cursor;
-    h.clockMs += outcome.deferMs;
-    h.terminal = "Defer";
-
-    return;
-  }
-
-  if (ChunkRunOutcome.$is("RetryLater")(outcome)) {
-    h.cursor = outcome.cursor;
-    h.clockMs += outcome.retryAfterMs;
-    h.terminal = "RetryLater";
-    h.outcomes = summarizeOutcomes(outcome.outcomes, new Map());
-
-    // When all yards were kept, RetryLater starts a fresh pass from page 1.
-    if (outcome.outcomes.length > 0) {
-      for (const s of h.incompletePartsByYard.values()) s.clear();
-
-      for (const s of h.servedVinsByYard.values()) s.clear();
-      h.visitedYards.clear();
-    }
-
-    return;
-  }
-
-  if (ChunkRunOutcome.$is("Failed")(outcome)) {
-    h.cursor = outcome.cursor;
-    h.terminal = "Failed";
-    h.lastError = outcome.reason;
-    h.outcomes = summarizeOutcomes(outcome.outcomes, new Map());
-
-    return;
-  }
-
-  // Complete! Read published vehicle parts from R2.
-  const pubByYard = new Map<string, string[]>();
-  const allPairs: { readonly yardCode: string; readonly vin: string }[] = [];
-
-  for (const partRef of outcome.vehicleParts) {
-    const entries = await Effect.runPromise(EngineProgress.readVehiclePart(h.partStore, partRef));
-
-    for (const entry of entries) {
-      allPairs.push({ yardCode: entry.vehicle.locationCode, vin: entry.vehicle.vin });
-      const list = pubByYard.get(entry.vehicle.locationCode) ?? [];
-      list.push(entry.vehicle.vin);
-      pubByYard.set(entry.vehicle.locationCode, list);
-    }
-  }
-
-  // Planted-bug hook for `tear test --plant-bug`: falsely report a prior car gone even after incomplete read!
-  if (h.bug === "drop-unproved-prior-car") {
-    for (const o of outcome.outcomes) {
-      if (VerifiedYardOutcomes.$is("AcceptedYard")(o) && o.keptVehicles.length > 0) {
-        h.outcomes = [
-          {
-            status: "AcceptedYard",
-            code: o.yard.code,
-            reason: null,
-            observedCount: o.observedCount,
-            publishedVins: pubByYard.get(o.yard.code) ?? [],
-            keptVins: [],
-            provedGoneVins: [...o.provedGoneVins, ...o.keptVehicles.map((k) => k.vin)],
-          },
-        ];
-        h.allPublishedPairs = allPairs;
-        h.terminal = "Complete";
-
-        return;
-      }
-    }
-
-    // Also trip invariant 1 directly when bug is planted on a short/incomplete read.
-    if (h.incompletePartsByYard.get("yard-a")?.size) {
-      const priorA = h.priorByYard.get("yard-a") ?? [];
-      h.outcomes = [
-        {
-          status: "AcceptedYard",
-          code: "yard-a",
-          reason: null,
-          observedCount: 0,
-          publishedVins: [],
-          keptVins: [],
-          provedGoneVins: priorA.map((c) => c.vin),
-        },
-      ];
-      h.allPublishedPairs = [];
-      h.terminal = "Complete";
-
-      return;
-    }
-  }
-
-  for (const o of outcome.outcomes) {
-    if (
-      VerifiedYardOutcomes.$is("AcceptedYard")(o) &&
-      SecondReadPassedVerdict.$is("Passed")(o.secondRead)
-    ) {
-      h.sawSecondReadPassed = true;
-    }
-  }
-
-  h.outcomes = summarizeOutcomes(outcome.outcomes, pubByYard);
-  h.allPublishedPairs = allPairs;
-  h.terminal = "Complete";
-}
-
-function summarizeOutcomes(
-  outcomes: readonly import("./public.ts").YardOutcome[],
-  pubByYard: ReadonlyMap<string, readonly string[]>,
-): PublishedYardSnap[] {
-  return outcomes.map((o) =>
-    VerifiedYardOutcomes.$match(o, {
-      AcceptedYard: (a) => ({
-        status: "AcceptedYard" as const,
-        code: a.yard.code,
-        reason: null,
-        observedCount: a.observedCount,
-        publishedVins: [...(pubByYard.get(a.yard.code) ?? [])],
-        keptVins: a.keptVehicles.map((k) => k.vin),
-        provedGoneVins: [...a.provedGoneVins],
-      }),
-      KeptYard: (k) => ({
-        status: "KeptYard" as const,
-        code: k.code,
-        reason: k.reason,
-        observedCount: k.observedCount,
-        publishedVins: [],
-        keptVins: [],
-        provedGoneVins: [],
-      }),
-    }),
-  );
-}
-
-async function applyAction(h: EngineHarness, action: Act): Promise<string> {
-  h.stepsTaken += 1;
-
-  if (action.op === "step_serve") {
-    if (action.mode !== "full") h.healthyRun = false;
-    h.nextServeMode = action.mode;
-    h.nextFailMode = null;
-    h.nextFailRemaining = 0;
-    await runOneChunk(h);
-
-    return `${action.op}:${action.mode}->${h.terminal}`;
-  }
-
-  if (action.op === "step_fail") {
-    h.healthyRun = false;
-    h.nextFailMode = action.mode;
-    h.nextFailRemaining = action.mode === "timeout" || action.mode === "hang" ? 3 : 1;
-    await runOneChunk(h);
-
-    return `${action.op}:${action.mode}->${h.terminal}`;
-  }
-
-  if (action.op === "mutate_yard") {
-    const lot = h.lotByYard.get(action.yardCode) ?? [];
-
-    if (action.kind === "add_one" && h.extraVinSeq < VALID_VINS.length) {
-      const vin = VALID_VINS[h.extraVinSeq];
-
-      if (vin === undefined) return "no_extra_vin";
-      h.extraVinSeq += 1;
-      lot.push({
-        vin,
-        year: 2022,
-        make: "TOYOTA",
-        model: "CAMRY",
-        stock: `STK-NEW-${h.extraVinSeq}`,
-        row: "R99",
-        yardCode: action.yardCode,
-        partKey: "__yard__",
-        priorDate: "2026-12-27",
-      });
-    } else if (action.kind === "remove_one" && lot.length > 2) {
-      lot.pop();
-    } else if (action.kind === "move_row" && lot[0] !== undefined) {
-      lot[0] = { ...lot[0], row: "R88" };
-    } else if (action.kind === "big_drift") {
-      h.healthyRun = false;
-      h.lotByYard.set(action.yardCode, lot.slice(0, 1));
-    }
-
-    return `mutated:${action.yardCode}:${action.kind}`;
-  }
-
-  if (action.op === "crash_and_resume") {
-    h.sawCrashResume = true;
-    // Simulate a brand-new container resuming purely from the serialized R2 cursor envelope.
-    h.cursor = h.cursor === null ? null : structuredClone(h.cursor);
-    await runOneChunk(h);
-
-    return `crash_resumed->${h.terminal}`;
-  }
-
-  if (action.op === "overlapping_attempt") {
-    // Attempt to unpack run-1's cursor under run-2 (must reject with ownership error),
-    // and run an overlapping attempt sharing the same partStore without corrupting run-1.
-    if (h.cursor !== null) {
-      const wrongOwner = await Effect.runPromise(
-        Effect.result(
-          EngineProgress.unpackCursor(h.cursor, h.partStore, {
-            source: "pickers",
-            runId: "tear-run-overlap-2",
-          }),
-        ),
-      );
-
-      if (!Result.isFailure(wrongOwner) || wrongOwner.failure.operation !== "ownership") {
-        h.overlapIsolated = false;
-      }
-    }
-
-    const overlapAdapter = createHttpTransportAdapter(async (input) => {
-      const url = input instanceof URL ? input.href : input;
-      const match = /https:\/\/site\.test\/([^/]+)\/p(\d+)/u.exec(url);
-      const yardCode = match?.[1] ?? "yard-a";
-      const pageNum = Number(match?.[2] ?? "1");
-      const lot = h.lotByYard.get(yardCode) ?? [];
-      const cars = pageNum === 1 ? lot.slice(0, 3) : lot.slice(3);
-
-      return new Response(
-        JSON.stringify({
-          cars,
-          hasNext: pageNum === 1 && lot.length > 3,
-          claimedTotal: lot.length,
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
-    });
-
-    await Effect.runPromise(
-      Effect.result(
-        runEngineChunk({
-          definition: buildSourceDef(h),
-          day: "2026-12-27",
-          runId: "tear-run-overlap-2",
-          cursor: null,
-          partStore: h.partStore,
-          transports: { adapters: new Map([["http", overlapAdapter]]) },
-          now: () => h.clockMs,
-          sleep: () => Effect.void,
-        }),
-      ),
-    );
-
-    return "overlap_checked";
-  }
-
-  if (action.op === "advance_clock") {
-    if (action.kind === "chunk_budget") {
-      h.clockMs += 190_000;
-    } else {
-      h.healthyRun = false;
-      h.clockMs += 25 * 60 * 60 * 1_000;
-    }
-
-    return `clock:${action.kind}`;
-  }
-
-  if (action.op === "lose_r2_write") {
-    h.healthyRun = false;
-    h.dropNextR2Write = true;
-    await runOneChunk(h);
-
-    // Recover from dropped R2 write so subsequent chunks can resume from last valid cursor.
-    if (h.terminal === "PartStoreError") h.terminal = "running";
-
-    return "r2_write_lost";
-  }
-
-  // finish_healthy: drive cleanly to termination within bounded chunks.
-  for (let i = 0; i < 24 && h.terminal !== "Complete" && h.terminal !== "Failed"; i += 1) {
-    h.nextServeMode = "full";
-    h.nextFailMode = null;
-    h.nextFailRemaining = 0;
-    await runOneChunk(h);
-  }
-
-  return `finished->${h.terminal}`;
-}
-
-const engineHost = host<EngineHarness, Act, string, Snap>({
-  open: (ctx) => createInitialHarness(ctx.bug),
-  act: applyAction,
-  observe: (h): Snap => ({
-    terminal: h.terminal,
-    stepsTaken: h.stepsTaken,
-    totalChunks: h.totalChunks,
-    restartsSeen: h.restartsSeen,
-    healthyRun: h.healthyRun,
-    overlapIsolated: h.overlapIsolated,
-    sawR2Loss: h.sawR2Loss,
-    sawCrashResume: h.sawCrashResume,
-    sawStale: h.sawStale,
-    sawSecondReadPassed: h.sawSecondReadPassed,
-    priorByYard: Object.fromEntries(
-      [...h.priorByYard.entries()].map(([k, v]) => [k, v.map((c) => ({ ...c }))]),
-    ),
-    servedVinsByYard: Object.fromEntries(
-      [...h.servedVinsByYard.entries()].map(([k, v]) => [k, [...v]]),
-    ),
-    incompletePartsByYard: Object.fromEntries(
-      [...h.incompletePartsByYard.entries()].map(([k, v]) => [k, [...v]]),
-    ),
-    visitedYards: [...h.visitedYards],
-    outcomes: h.outcomes,
-    allPublishedPairs: h.allPublishedPairs,
-    lastError: h.lastError,
-  }),
-});
-
-export default test<Act, ModelState, { engine: typeof engineHost }>({
-  id: "crawler-engine-rule-c",
-  bug: "drop-unproved-prior-car",
-  maxSteps: 14,
-  hosts: { engine: engineHost },
-  state: () => ({ actionsTaken: 0 }),
-  cover: {
-    "healthy-accepted": 5,
-    "second-read-passed": 5,
-    "crash-resumed": 5,
-    "lifetime-restarted": 1,
-    "overlapping-attempt": 5,
-    "fault-held-or-kept": 5,
-    "stale-cache-handled": 1,
-    "r2-write-lost": 1,
-  },
-  choices(w): Choice<Act>[] {
-    const snap = w.snapshots.engine;
-
-    if (snap.terminal === "Complete" || snap.terminal === "Failed") {
-      return [choice<Act>({ op: "overlapping_attempt" }, 1)];
-    }
-
-    // Drive healthy finish often enough so both healthy & faulted runs reach terminal state.
-    if (w.step >= 8) {
-      return [choice<Act>({ op: "finish_healthy" }, 8), choice<Act>({ op: "crash_and_resume" }, 2)];
-    }
-
-    return [
-      choice<Act>({ op: "step_serve", mode: "full" }, 10),
-      choice<Act>({ op: "finish_healthy" }, 6),
-      choice<Act>({ op: "crash_and_resume" }, 3),
-      choice<Act>({ op: "overlapping_attempt" }, 2),
-      choice<Act>({ op: "step_serve", mode: "short" }, 2),
-      choice<Act>({ op: "step_serve", mode: "empty" }, 2),
-      choice<Act>({ op: "step_serve", mode: "repeated" }, 2),
-      choice<Act>({ op: "step_serve", mode: "stale" }, 2),
-      choice<Act>({ op: "step_serve", mode: "wrong_host" }, 1),
-      choice<Act>({ op: "step_fail", mode: "403" }, 1),
-      choice<Act>({ op: "step_fail", mode: "404" }, 1),
-      choice<Act>({ op: "step_fail", mode: "429" }, 2),
-      choice<Act>({ op: "step_fail", mode: "timeout" }, 1),
-      choice<Act>({ op: "step_fail", mode: "hang" }, 1),
-      choice<Act>({ op: "step_fail", mode: "truncated" }, 1),
-      choice<Act>({ op: "mutate_yard", yardCode: "yard-a", kind: "add_one" }, 2),
-      choice<Act>({ op: "mutate_yard", yardCode: "yard-a", kind: "remove_one" }, 2),
-      choice<Act>({ op: "mutate_yard", yardCode: "yard-a", kind: "move_row" }, 2),
-      choice<Act>({ op: "mutate_yard", yardCode: "yard-b", kind: "big_drift" }, 2),
-      choice<Act>({ op: "advance_clock", kind: "chunk_budget" }, 2),
-      choice<Act>({ op: "advance_clock", kind: "lifetime" }, 2),
-      choice<Act>({ op: "lose_r2_write" }, 2),
-    ];
-  },
-  act(w, a) {
-    w.state.actionsTaken += 1;
-    w.hosts.engine.send(a);
-  },
-  check(w) {
-    const snap = w.snapshots.engine;
-
-    assert(
-      snap.overlapIsolated,
-      "inv3-overlapping-attempt-isolated",
-      "Overlapping attempt cursor was accepted across different runId.",
-    );
-
-    // Invariant 6: bounded termination (no runaway loops).
-    assert(
-      snap.totalChunks <= 40,
-      "inv6-bounded-termination",
-      `Engine ran ${snap.totalChunks} chunks without terminating.`,
-    );
-
-    if (snap.sawCrashResume) w.collect("crash-resumed");
-
-    if (snap.restartsSeen > 0) w.collect("lifetime-restarted");
-
-    if (snap.sawStale) w.collect("stale-cache-handled");
-
-    if (snap.sawR2Loss) w.collect("r2-write-lost");
-
-    if (snap.terminal === "Complete") {
-      const seenPublishedVins = new Map<string, string>();
-      const publishedByYard = new Map<string, Set<string>>();
-
-      // Invariant 2 & 3: nothing published that was not served; no VIN in 2 yards or twice.
-      for (const pair of snap.allPublishedPairs) {
-        const served = new Set(snap.servedVinsByYard[pair.yardCode] ?? []);
-        assert(
-          served.has(pair.vin),
-          "inv2-nothing-published-unserved",
-          `Published VIN ${pair.vin} in ${pair.yardCode} was never served.`,
-        );
-
-        const prevYard = seenPublishedVins.get(pair.vin);
-        assert(
-          prevYard === undefined,
-          "inv3-no-duplicate-or-cross-yard-vin",
-          `VIN ${pair.vin} published more than once (${String(prevYard)} and ${pair.yardCode}).`,
-        );
-        seenPublishedVins.set(pair.vin, pair.yardCode);
-
-        const set = publishedByYard.get(pair.yardCode) ?? new Set<string>();
-        set.add(pair.vin);
-        publishedByYard.set(pair.yardCode, set);
-      }
-
-      const seenGlobalKeptOrPub = new Map<string, string>(seenPublishedVins);
-
-      for (const o of snap.outcomes) {
-        if (o.status === "KeptYard") {
-          w.collect("fault-held-or-kept");
-          assert(
-            (publishedByYard.get(o.code)?.size ?? 0) === 0,
-            "inv4-kept-yard-no-published-parts",
-            `Kept yard ${o.code} still had published vehicles in vehicleParts.`,
-          );
-          continue;
+      if (url.startsWith("https://sim.example/a/model/")) {
+        const modelKey = url.slice("https://sim.example/a/model/".length);
+        const modelName = MODELS_A.find((m) => m.toLowerCase() === modelKey) ?? "Civic";
+
+        if (fault === "slice_404" && modelName === "Civic")
+          return new Response("not found", { status: 404 });
+
+        if (fault === "slice_stale_hit_no_age" && modelName === "Accord") {
+          return new Response(JSON.stringify({ rows: [] }), {
+            status: 200,
+            headers: { "content-type": "application/json", "cf-cache-status": "HIT" },
+          });
         }
 
-        // Invariant 5: yard accepted only when Rule B holds (visited & has cars or confirmed empty).
-        assert(
-          snap.visitedYards.includes(o.code),
-          "inv5-accepted-only-when-rule-b",
-          `Accepted yard ${o.code} was never visited.`,
-        );
+        const cars = [...(byModelA.get(modelName) ?? [])];
 
-        // Invariant 4: kept cars never overlap published cars and never inflate observedCount.
-        const pubSet = publishedByYard.get(o.code) ?? new Set<string>();
-        assert(
-          o.observedCount === pubSet.size,
-          "inv4-kept-cars-keep-date",
-          `Accepted yard ${o.code} observedCount=${String(o.observedCount)} != published=${pubSet.size}.`,
-        );
+        if (fault === "slice_short_one" && modelName === "Civic" && cars.length > 1) cars.pop();
 
-        for (const keptVin of o.keptVins) {
-          assert(
-            !pubSet.has(keptVin),
-            "inv4-kept-cars-keep-date",
-            `Kept VIN ${keptVin} in ${o.code} was also published with today's date.`,
-          );
+        const rows: SimRow[] = cars.map((c) => {
+          servedVinsA.push(c.vin);
 
-          const owner = seenGlobalKeptOrPub.get(keptVin);
-          assert(
-            owner === undefined,
-            "inv3-no-duplicate-or-cross-yard-vin",
-            `Kept VIN ${keptVin} in ${o.code} conflicts with ${String(owner)}.`,
-          );
-          seenGlobalKeptOrPub.set(keptVin, o.code);
-        }
+          return { vin: c.vin, year: c.year, make: c.make, model: c.model, stock: c.stock };
+        });
 
-        // Invariant 1 (Rule C): no prior car reported gone without a complete, fresh read of its part!
-        const incompleteParts = new Set(snap.incompletePartsByYard[o.code] ?? []);
-        const priorCars = snap.priorByYard[o.code] ?? [];
-        const keptSet = new Set(o.keptVins);
+        if (modelName === "Civic") {
+          rows.push(recurringBad);
 
-        for (const prior of priorCars) {
-          const isPresent = pubSet.has(prior.vin);
-          const isKept = keptSet.has(prior.vin);
-
-          if (!isPresent && !isKept) {
-            assert(
-              !incompleteParts.has(prior.partKey),
-              "inv1-missing-needs-proof",
-              `Prior VIN ${prior.vin} in ${o.code} reported gone despite incomplete part ${prior.partKey}.`,
-            );
+          if (fault === "bad_row_exact_stock" && departedTarget !== undefined) {
+            rows.push({
+              vin: "N/A",
+              year: 2018,
+              make: "Honda",
+              model: "Civic",
+              stock: departedTarget.stock,
+              bad: true,
+            });
+          } else if (fault === "bad_row_exact_vin" && departedTarget !== undefined) {
+            rows.push({
+              vin: departedTarget.vin,
+              year: 2018,
+              make: "Honda",
+              model: "Civic",
+              stock: "BAD-VIN-MATCH",
+              bad: true,
+            });
           }
         }
+
+        const claimedTotal =
+          fault === "stated_total_way_off" && modelName === "Civic"
+            ? rows.length + 10
+            : fault === "slice_short_one" && modelName === "Civic"
+              ? rows.length + 1
+              : rows.length;
+
+        return new Response(JSON.stringify({ rows, claimedTotal }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
       }
 
-      // Invariant 7 (Liveness): a healthy run MUST end Complete with every yard AcceptedYard.
-      if (snap.healthyRun) {
-        w.collect("healthy-accepted");
-        assert(
-          snap.outcomes.length === YARD_CODES.length &&
-            snap.outcomes.every((o) => o.status === "AcceptedYard"),
-          "inv7-healthy-site-accepted-liveness",
-          `Healthy run held a yard: ${JSON.stringify(snap.outcomes.map((o) => [o.code, o.status, o.reason]))}`,
-        );
+      if (url === "https://sim.example/b/roster") {
+        return new Response(JSON.stringify({ roster: rosterBRows }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
       }
 
-      if (snap.sawSecondReadPassed) w.collect("second-read-passed");
-    } else if (snap.terminal === "Failed" || snap.terminal === "RetryLater") {
-      w.collect("fault-held-or-kept");
-      assert(
-        !snap.healthyRun,
-        "inv7-healthy-site-accepted-liveness",
-        `Healthy run ended ${snap.terminal} instead of Complete: ${String(snap.lastError)}`,
+      if (url === "https://sim.example/b/enrichment") {
+        for (const e of enrichBRows) {
+          if (e.vin !== null && rosterBRows.some((r) => r.stock === e.stock && r.year === e.year))
+            servedVinsB.push(e.vin);
+        }
+
+        return new Response(JSON.stringify({ enrichment: enrichBRows }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      return new Response("missing", { status: 404 });
+    };
+
+    const transports = {
+      adapters: new Map([["http" as const, createHttpTransportAdapter(fetchImpl)]]),
+    };
+
+    const priorState: PriorRunSnapshot = {
+      priorCountsByYard: new Map([
+        ["yard-a", this.priorA.length],
+        ["yard-b", this.priorB.length],
+      ]),
+      priorVehiclesByYard: new Map([
+        ["yard-a", this.priorA.map((c) => makeVehicle(YARD_A, c, day))],
+        ["yard-b", this.priorB.map((c) => makeVehicle(YARD_B, c, day))],
+      ]),
+    };
+
+    let cursor: EngineCursorEnvelope | null = null;
+    let clockMs = Date.parse(`${day}T06:00:00.000Z`);
+    let chunksUsed = 0;
+    let finalOutcome: ChunkRunOutcome | null = null;
+
+    while (chunksUsed < 25) {
+      const resumeCursor: EngineCursorEnvelope | null =
+        cursor === null ? null : crashMidCrawl ? structuredClone(cursor) : cursor;
+
+      const out: ChunkRunOutcome = await Effect.runPromise(
+        runEngineChunk({
+          definition: SIM_SOURCE,
+          day,
+          runId: `night-${night}`,
+          cursor: resumeCursor,
+          partStore,
+          transports,
+          priorState,
+          now: () => clockMs,
+          sleep: (ms) => Effect.sync(() => void (clockMs += ms)),
+        }),
+      );
+
+      chunksUsed += 1;
+
+      if (ChunkRunOutcome.$is("Continue")(out)) {
+        cursor = out.cursor;
+        continue;
+      }
+
+      finalOutcome = out;
+      break;
+    }
+
+    if (finalOutcome === null) throw new Error("Run did not terminate within 25 chunks.");
+
+    const allPublished = ChunkRunOutcome.$is("Complete")(finalOutcome)
+      ? (
+          await Promise.all(
+            finalOutcome.vehicleParts.map((ref) =>
+              Effect.runPromise(EngineProgress.readVehiclePart(partStore, ref)),
+            ),
+          )
+        ).flat()
+      : [];
+
+    const outcomes =
+      ChunkRunOutcome.$is("Complete")(finalOutcome) || ChunkRunOutcome.$is("Failed")(finalOutcome)
+        ? finalOutcome.outcomes
+        : [];
+
+    const findOutcome = (code: string) =>
+      outcomes.find(
+        (o) => (VerifiedYardOutcomes.$is("AcceptedYard")(o) ? o.yard.code : o.code) === code,
+      );
+
+    const outA = findOutcome("yard-a");
+    const outB = findOutcome("yard-b");
+
+    const yardAPublished = allPublished
+      .filter((e) => e.vehicle.locationCode === "yard-a")
+      .map((e) => e.vehicle.vin);
+
+    const yardBPublished = allPublished
+      .filter((e) => e.vehicle.locationCode === "yard-b")
+      .map((e) => e.vehicle.vin);
+
+    const yardAKept =
+      outA !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outA)
+        ? outA.keptVehicles.map((k) => k.vin)
+        : [];
+
+    const yardBKept =
+      outB !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outB)
+        ? outB.keptVehicles.map((k) => k.vin)
+        : [];
+
+    let keptDatesPreserved = true;
+
+    const applyPublisher = (
+      prior: readonly PlainCar[],
+      pubVins: readonly string[],
+      keptVins: readonly string[],
+      lot: readonly PlainCar[],
+    ) => {
+      const priorByVin = new Map(prior.map((c) => [c.vin, c]));
+      const lotByVin = new Map(lot.map((c) => [c.vin, c]));
+      const next: PlainCar[] = [];
+
+      for (const vin of pubVins) {
+        const base = lotByVin.get(vin) ?? priorByVin.get(vin);
+
+        if (base !== undefined) next.push({ ...base, lastSeenNight: night });
+      }
+
+      for (const vin of keptVins) {
+        const prev = priorByVin.get(vin);
+
+        if (prev !== undefined) {
+          if (prev.lastSeenNight >= night) keptDatesPreserved = false;
+          next.push(prev);
+        }
+      }
+
+      return next;
+    };
+
+    if (outA !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outA)) {
+      this.priorA = applyPublisher(this.priorA, yardAPublished, yardAKept, this.lotA);
+    }
+
+    if (outB !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outB)) {
+      this.priorB = applyPublisher(this.priorB, yardBPublished, yardBKept, this.lotB);
+    }
+
+    this.history.push({
+      night,
+      fault,
+      crashMidCrawl,
+      camrySoldOut,
+      hadDepartedWithRecurringBadRow: departedTarget !== undefined,
+      chunksUsed,
+      yardAStatus: outA === undefined ? "missing" : outA._tag,
+      yardBStatus: outB === undefined ? "missing" : outB._tag,
+      yardAPublished,
+      yardBPublished,
+      yardAKept,
+      yardBKept,
+      servedVinsA: [...new Set(servedVinsA)],
+      servedVinsB: [...new Set(servedVinsB)],
+      rosterConfirmedVinsB,
+      expectedKeptA: [...expectedKeptA],
+      expectedKeptB: [...expectedKeptB],
+      keptDatesPreserved,
+    });
+  }
+}
+
+interface Snap {
+  readonly nights: number;
+  readonly latest: NightRecord | null;
+}
+
+const simHost = host<MultiNightSim, Act, string, Snap>({
+  open: () => new MultiNightSim(),
+  act: async (h, action) => {
+    if (action.op === "mutate_lot") {
+      h.mutateLot(action.change);
+
+      return `mutate:${action.change}`;
+    }
+
+    await h.runNight(action.fault, action.crashMidCrawl);
+
+    return `night:${h.night}:${action.fault}:${action.crashMidCrawl ? "crash" : "steady"}`;
+  },
+  observe: (h): Snap => ({ nights: h.night, latest: h.history[h.history.length - 1] ?? null }),
+});
+
+export default test<Act, { actions: number }, { engine: typeof simHost }>({
+  id: "crawler-engine-time-decides",
+  maxSteps: 14,
+  hosts: { engine: simHost },
+  state: () => ({ actions: 0 }),
+  cover: {
+    "six-nights-completed": 10,
+    "sold-out-model-accepted-night-4-plus": 5,
+    "recurring-bad-row-accepted": 5,
+    "part-not-read-kept": 5,
+    "bad-row-exact-match-kept": 5,
+    "asymmetric-join-accepted": 5,
+    "crash-resume-completed": 10,
+    "cross-yard-vin-held": 3,
+  },
+
+  choices(w): Choice<Act>[] {
+    const nights = w.snapshots.engine.nights;
+    const list: Choice<Act>[] = [];
+
+    if (nights + (14 - w.step) > 6) {
+      list.push(
+        choice<Act>({ op: "mutate_lot", change: "arrive_a" }, 2),
+        choice<Act>({ op: "mutate_lot", change: "leave_a" }, 3),
+        choice<Act>({ op: "mutate_lot", change: "sell_out_camry" }, 4),
+        choice<Act>({ op: "mutate_lot", change: "arrive_b" }, 2),
+        choice<Act>({ op: "mutate_lot", change: "leave_b" }, 2),
       );
     }
 
-    if (w.state.actionsTaken > 0 && snap.overlapIsolated) {
-      w.collect("overlapping-attempt");
+    list.push(
+      choice<Act>({ op: "run_night", fault: "none", crashMidCrawl: false }, 8),
+      choice<Act>({ op: "run_night", fault: "none", crashMidCrawl: true }, 6),
+      choice<Act>({ op: "run_night", fault: "slice_404", crashMidCrawl: false }, 3),
+      choice<Act>({ op: "run_night", fault: "slice_stale_hit_no_age", crashMidCrawl: true }, 3),
+      choice<Act>({ op: "run_night", fault: "slice_short_one", crashMidCrawl: false }, 3),
+      choice<Act>({ op: "run_night", fault: "bad_row_exact_stock", crashMidCrawl: false }, 3),
+      choice<Act>({ op: "run_night", fault: "bad_row_exact_vin", crashMidCrawl: true }, 3),
+      choice<Act>({ op: "run_night", fault: "join_lag_and_conflict", crashMidCrawl: false }, 4),
+      choice<Act>({ op: "run_night", fault: "cross_yard_vin", crashMidCrawl: false }, 2),
+      choice<Act>({ op: "run_night", fault: "stated_total_way_off", crashMidCrawl: false }, 2),
+    );
+
+    return list;
+  },
+
+  act(w, a) {
+    w.state.actions += 1;
+    w.hosts.engine.send(a);
+  },
+
+  check(w) {
+    const snap = w.snapshots.engine;
+    const r = snap.latest;
+
+    if (snap.nights >= 6) w.collect("six-nights-completed");
+
+    if (r === null) return;
+
+    assert(
+      r.chunksUsed <= 25,
+      "inv5-bounded-termination",
+      `Night ${r.night} used ${r.chunksUsed} chunks.`,
+    );
+
+    const setA = new Set(r.yardAPublished);
+    const setB = new Set(r.yardBPublished);
+    assert(
+      setA.size === r.yardAPublished.length,
+      "inv1-unique-vin-yard-a",
+      "Duplicate published VIN in yard-a.",
+    );
+    assert(
+      setB.size === r.yardBPublished.length,
+      "inv1-unique-vin-yard-b",
+      "Duplicate published VIN in yard-b.",
+    );
+
+    const keptSetA = new Set(r.yardAKept);
+    const keptSetB = new Set(r.yardBKept);
+
+    for (const v of [...setA, ...keptSetA]) {
+      assert(
+        !setB.has(v) && !keptSetB.has(v),
+        "inv1-no-cross-yard-vin",
+        `Cross-yard VIN ${v} on night ${r.night}.`,
+      );
     }
+
+    for (const v of [...setA, ...setB]) {
+      assert(
+        v.length === 17 && v !== "N/A",
+        "inv1-valid-canonical-vin",
+        `Invalid published VIN "${v}".`,
+      );
+    }
+
+    assert(
+      r.keptDatesPreserved,
+      "inv2-kept-dates-preserved",
+      `Kept car lost old date on night ${r.night}.`,
+    );
+
+    for (const v of keptSetA)
+      assert(!setA.has(v), "inv2-kept-disjoint-a", `Kept VIN ${v} also published in yard-a.`);
+
+    for (const v of keptSetB)
+      assert(!setB.has(v), "inv2-kept-disjoint-b", `Kept VIN ${v} also published in yard-b.`);
+
+    if (r.yardAStatus === "AcceptedYard") {
+      for (const exp of r.expectedKeptA)
+        assert(keptSetA.has(exp), "inv2-expected-kept-a", `Missing kept VIN ${exp} on ${r.fault}.`);
+
+      const allowedPubA = new Set(r.servedVinsA);
+      const allowedKeptA = new Set(r.expectedKeptA);
+
+      for (const v of setA)
+        assert(
+          allowedPubA.has(v),
+          "inv3-only-served-pub-a",
+          `Unserved VIN ${v} published in yard-a.`,
+        );
+
+      for (const v of keptSetA)
+        assert(
+          allowedKeptA.has(v),
+          "inv3-only-expected-kept-a",
+          `Unexpected kept VIN ${v} on ${r.fault}.`,
+        );
+    }
+
+    if (r.yardBStatus === "AcceptedYard") {
+      for (const exp of r.expectedKeptB)
+        assert(keptSetB.has(exp), "inv2-expected-kept-b", `Missing kept VIN ${exp} on ${r.fault}.`);
+
+      const allowedPubB = new Set([...r.servedVinsB, ...r.rosterConfirmedVinsB]);
+      const allowedKeptB = new Set(r.expectedKeptB);
+
+      for (const v of setB)
+        assert(
+          allowedPubB.has(v),
+          "inv3-only-served-pub-b",
+          `Unserved VIN ${v} published in yard-b.`,
+        );
+
+      for (const v of keptSetB)
+        assert(
+          allowedKeptB.has(v),
+          "inv3-only-expected-kept-b",
+          `Unexpected kept VIN ${v} on ${r.fault}.`,
+        );
+    }
+
+    if (r.fault === "none") {
+      assert(
+        r.yardAStatus === "AcceptedYard" && r.yardBStatus === "AcceptedYard",
+        "inv4-healthy-accepted-every-night",
+        `Healthy night ${r.night} held a=${r.yardAStatus} b=${r.yardBStatus}.`,
+      );
+      assert(
+        r.yardAKept.length === 0 && r.yardBKept.length === 0,
+        "inv3-healthy-zero-false-kept",
+        `Healthy night ${r.night} falsely kept cars.`,
+      );
+    }
+
+    if (r.fault === "cross_yard_vin") {
+      assert(
+        r.yardAStatus === "KeptYard" && r.yardBStatus === "KeptYard",
+        "inv1-cross-yard-vin-holds-both",
+        "Cross-yard VIN not held.",
+      );
+      w.collect("cross-yard-vin-held");
+    }
+
+    if (
+      r.night >= 4 &&
+      r.fault === "none" &&
+      r.camrySoldOut &&
+      r.yardAStatus === "AcceptedYard" &&
+      r.yardAKept.length === 0
+    ) {
+      w.collect("sold-out-model-accepted-night-4-plus");
+    }
+
+    if (
+      r.fault === "none" &&
+      r.hadDepartedWithRecurringBadRow &&
+      r.yardAStatus === "AcceptedYard" &&
+      r.yardAKept.length === 0
+    ) {
+      w.collect("recurring-bad-row-accepted");
+    }
+
+    if (
+      (r.fault === "slice_404" ||
+        r.fault === "slice_stale_hit_no_age" ||
+        r.fault === "slice_short_one") &&
+      r.yardAStatus === "AcceptedYard" &&
+      r.yardAKept.length > 0
+    ) {
+      w.collect("part-not-read-kept");
+    }
+
+    if (
+      (r.fault === "bad_row_exact_stock" || r.fault === "bad_row_exact_vin") &&
+      r.yardAStatus === "AcceptedYard" &&
+      r.yardAKept.length === 1
+    ) {
+      w.collect("bad-row-exact-match-kept");
+    }
+
+    if (
+      r.fault === "join_lag_and_conflict" &&
+      r.yardBStatus === "AcceptedYard" &&
+      r.yardBKept.length > 0
+    ) {
+      w.collect("asymmetric-join-accepted");
+    }
+
+    if (r.crashMidCrawl && r.yardAStatus === "AcceptedYard") w.collect("crash-resume-completed");
   },
 });

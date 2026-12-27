@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect";
-import type { DocumentedOverride, SiteConfig, SourceLimitOverrides } from "./public.ts";
+import type { DocumentedOverride, SourceLimitOverrides } from "./public.ts";
 
 /** Single source of truth for crawler engine limits. */
 export const ENGINE_LIMITS = {
@@ -22,19 +22,18 @@ export const ENGINE_LIMITS = {
   cursorSoftLimitBytes: 1_048_576,
   censusLifetimeMs: 24 * 60 * 60 * 1_000,
   maxInAttemptRestarts: 1,
-  secondReadMinTolerance: 3,
-  secondReadToleranceRatio: 0.01,
-  unreadableSliceMaxRatio: 0.3,
+  statedTotalMinTolerance: 3,
+  statedTotalToleranceRatio: 0.05,
+  notReadMaxRatio: 0.3,
   maxVehiclesPerPart: 1_000,
-  maxReceiptsPerPart: 500,
 } as const;
 
-export const ENGINE_OVERRIDE_BOUNDS = {
-  requestTimeoutMs: { min: 5_000, max: 120_000 },
-  maxBodyBytes: { min: 256 * 1024, max: 55 * 1024 * 1024 },
-  spacingMs: { min: 0, max: 30_000 },
-  censusLifetimeMs: { min: 60 * 60 * 1_000, max: 72 * 60 * 60 * 1_000 },
-  maxPagesPerChunk: { min: 1, max: 500 },
+const BOUNDS = {
+  requestTimeoutMs: [5_000, 120_000],
+  maxBodyBytes: [256 * 1024, 55 * 1024 * 1024],
+  spacingMs: [0, 30_000],
+  censusLifetimeMs: [60 * 60 * 1_000, 72 * 60 * 60 * 1_000],
+  maxPagesPerChunk: [1, 500],
 } as const;
 
 export class LimitOverrideError extends Schema.TaggedError<LimitOverrideError>()(
@@ -42,37 +41,28 @@ export class LimitOverrideError extends Schema.TaggedError<LimitOverrideError>()
   { field: Schema.String, message: Schema.String },
 ) {}
 
-export type ResolvedEngineLimits = {
-  readonly [K in keyof typeof ENGINE_LIMITS]: number;
-} & { readonly maxRetries: number };
+export type ResolvedEngineLimits = { readonly [K in keyof typeof ENGINE_LIMITS]: number } & {
+  readonly maxRetries: number;
+};
 
-function checkOverride(
-  field: keyof typeof ENGINE_OVERRIDE_BOUNDS,
+function check(
+  field: keyof typeof BOUNDS,
   override: DocumentedOverride<number> | undefined,
 ): Effect.Effect<number, LimitOverrideError> {
   if (override === undefined) return Effect.succeed(ENGINE_LIMITS[field]);
 
-  if (override.reason.trim().length < 8) {
-    return Effect.fail(
-      new LimitOverrideError({
-        field,
-        message: `Limit override for ${field} requires a written reason of at least 8 characters.`,
-      }),
-    );
-  }
+  const [min, max] = BOUNDS[field];
 
-  const { min, max } = ENGINE_OVERRIDE_BOUNDS[field];
+  const err =
+    override.reason.trim().length < 8
+      ? `Override for ${field} needs a reason (>= 8 chars).`
+      : !Number.isFinite(override.value) || override.value < min || override.value > max
+        ? `Override for ${field} (${override.value}) outside [${min}, ${max}].`
+        : null;
 
-  if (!Number.isFinite(override.value) || override.value < min || override.value > max) {
-    return Effect.fail(
-      new LimitOverrideError({
-        field,
-        message: `Limit override for ${field} (${override.value}) is outside [${min}, ${max}].`,
-      }),
-    );
-  }
-
-  return Effect.succeed(override.value);
+  return err !== null
+    ? Effect.fail(new LimitOverrideError({ field, message: err }))
+    : Effect.succeed(override.value);
 }
 
 export const EngineLimits = {
@@ -81,15 +71,15 @@ export const EngineLimits = {
     sharedOriginGroup?: string,
   ): Effect.Effect<ResolvedEngineLimits, LimitOverrideError> {
     return Effect.gen(function* () {
-      const shared = sharedOriginGroup !== undefined && sharedOriginGroup.trim().length > 0;
+      const shared = (sharedOriginGroup?.trim().length ?? 0) > 0;
 
       return {
         ...ENGINE_LIMITS,
-        requestTimeoutMs: yield* checkOverride("requestTimeoutMs", overrides?.requestTimeoutMs),
-        maxBodyBytes: yield* checkOverride("maxBodyBytes", overrides?.maxBodyBytes),
-        spacingMs: yield* checkOverride("spacingMs", overrides?.spacingMs),
-        censusLifetimeMs: yield* checkOverride("censusLifetimeMs", overrides?.censusLifetimeMs),
-        maxPagesPerChunk: yield* checkOverride("maxPagesPerChunk", overrides?.maxPagesPerChunk),
+        requestTimeoutMs: yield* check("requestTimeoutMs", overrides?.requestTimeoutMs),
+        maxBodyBytes: yield* check("maxBodyBytes", overrides?.maxBodyBytes),
+        spacingMs: yield* check("spacingMs", overrides?.spacingMs),
+        censusLifetimeMs: yield* check("censusLifetimeMs", overrides?.censusLifetimeMs),
+        maxPagesPerChunk: yield* check("maxPagesPerChunk", overrides?.maxPagesPerChunk),
         maxRetries: shared
           ? ENGINE_LIMITS.sharedOriginMaxRetries
           : ENGINE_LIMITS.soloOriginMaxRetries,
@@ -100,9 +90,18 @@ export const EngineLimits = {
     });
   },
 
-  requiresContainer: (site: SiteConfig): boolean =>
-    site.transport !== "http" ||
-    (site.limits?.maxBodyBytes !== undefined &&
-      site.limits.maxBodyBytes.value > ENGINE_LIMITS.maxBodyBytes) ||
-    Object.values(site.yardTransports ?? {}).some((kind) => kind !== "http"),
+  statedTotalDisagreement(observed: number, claimed: number | null): string | null {
+    if (claimed === null) return null;
+
+    const tol = Math.max(
+      ENGINE_LIMITS.statedTotalMinTolerance,
+      Math.floor(claimed * ENGINE_LIMITS.statedTotalToleranceRatio),
+    );
+
+    const delta = Math.abs(observed - claimed);
+
+    return delta <= tol
+      ? null
+      : `Observed ${observed} unique vehicles against stated total ${claimed} (delta ${delta} > tolerance ${tol}).`;
+  },
 } as const;
