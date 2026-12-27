@@ -1,5 +1,6 @@
 import { Data } from "effect";
 import { ENGINE_LIMITS } from "./limits.ts";
+import type { StagedVehicleEntry } from "./progress.ts";
 import type { CensusVehicle, PaginationStructure } from "./public.ts";
 
 // ============================================================================
@@ -80,8 +81,6 @@ export type SecondReadComparisonResult = Data.TaggedEnum<{
     readonly changed: number;
     readonly tolerance: number;
     readonly fieldMutations: readonly SecondReadFieldMutation[];
-    /** Closing views for changed surviving identities so the engine keeps closing values. */
-    readonly closingOverrides: ReadonlyMap<string, ComparableVehicleView>;
   };
   readonly Drifted: {
     readonly openingCount: number;
@@ -119,7 +118,7 @@ export function toComparableVehicleView(
   };
 }
 
-function normalizeComparableText(value: string | number | null): string | number | null {
+function normalizeComparableValue(value: string | number | null): string | number | null {
   if (value === null) return null;
 
   if (Number.isInteger(value)) return value;
@@ -130,11 +129,7 @@ function normalizeComparableText(value: string | number | null): string | number
 export const SecondRead = {
   /**
    * Derives whether a yard needs a closing second read from its pagination
-   * structure and opening observation instead of arbitrary per-source flags:
-   * - Single complete response with verified claimed total matching observed rows
-   *   (e.g. `strickerauto` 50 MiB HTML): `None` (no second read needed).
-   * - Paged list: `Bookends` or `FullYard` matching pagination scope.
-   * - 20k+ dynamic API (`kind: "none"`): `None` with written reason.
+   * structure and opening observation instead of arbitrary per-source flags.
    */
   deriveMode(
     pagination: PaginationStructure,
@@ -143,11 +138,7 @@ export const SecondRead = {
     if (pagination.kind === "none") {
       const reason = pagination.reason.trim();
 
-      if (reason.length === 0) {
-        return SecondReadMode.FullYard();
-      }
-
-      return SecondReadMode.None({ reason });
+      return reason.length === 0 ? SecondReadMode.FullYard() : SecondReadMode.None({ reason });
     }
 
     if (pagination.kind === "single-response") {
@@ -173,11 +164,26 @@ export const SecondRead = {
       : SecondReadMode.FullYard();
   },
 
-  toleranceFor(openingCount: number): number {
+  toleranceFor(referenceCount: number): number {
     return Math.max(
       ENGINE_LIMITS.secondReadMinTolerance,
-      Math.floor(openingCount * ENGINE_LIMITS.secondReadToleranceRatio),
+      Math.floor(referenceCount * ENGINE_LIMITS.secondReadToleranceRatio),
     );
+  },
+
+  /**
+   * Checks whether observed rows disagree with the site's claimed total beyond
+   * tolerance (enforced across all three pagination modes).
+   */
+  claimedTotalDisagreement(observedCount: number, claimedTotal: number | null): string | null {
+    if (claimedTotal === null) return null;
+
+    const delta = Math.abs(observedCount - claimedTotal);
+    const tolerance = SecondRead.toleranceFor(claimedTotal);
+
+    if (delta <= tolerance) return null;
+
+    return `Observed ${observedCount} vehicles against claimed total ${claimedTotal} (delta ${delta} exceeds tolerance ${tolerance}).`;
   },
 
   /**
@@ -186,8 +192,8 @@ export const SecondRead = {
    *
    * Changed surviving vehicles count as turnover inside the same tolerance:
    * `added + removed + changed <= max(3, floor(openingCount * 0.01))`.
-   * When within tolerance, the engine keeps the closing values for changed cars
-   * instead of holding the whole yard because one vehicle moved rows.
+   * When within tolerance, the engine publishes the closing list (new cars
+   * included, removed cars left out, changed fields updated).
    */
   compare(
     opening: readonly ComparableVehicleView[],
@@ -209,7 +215,6 @@ export const SecondRead = {
     const addedKeys: string[] = [];
     const changedKeys: string[] = [];
     const fieldMutations: SecondReadFieldMutation[] = [];
-    const closingOverrides = new Map<string, ComparableVehicleView>();
 
     for (const [identityKey, openView] of openingByKey) {
       const closeView = closingByKey.get(identityKey);
@@ -222,10 +227,9 @@ export const SecondRead = {
       let vehicleChanged = false;
 
       for (const field of COMPARABLE_FIELDS) {
-        const openVal = normalizeComparableText(openView[field]);
-        const closeVal = normalizeComparableText(closeView[field]);
-
-        if (openVal !== closeVal) {
+        if (
+          normalizeComparableValue(openView[field]) !== normalizeComparableValue(closeView[field])
+        ) {
           vehicleChanged = true;
           fieldMutations.push({
             identityKey,
@@ -238,7 +242,6 @@ export const SecondRead = {
 
       if (vehicleChanged) {
         changedKeys.push(identityKey);
-        closingOverrides.set(identityKey, closeView);
       }
     }
 
@@ -260,11 +263,8 @@ export const SecondRead = {
         changed: changedKeys.length,
         tolerance,
         fieldMutations,
-        closingOverrides,
       });
     }
-
-    const detail = `Closing census turnover (${turnover} = ${removedKeys.length} removed + ${addedKeys.length} added + ${changedKeys.length} changed) exceeded tolerance ${tolerance} (${openingByKey.size} opening, ${closingByKey.size} closing). Yard is kept with prior published inventory while sibling yards still publish.`;
 
     return SecondReadComparisonResult.Drifted({
       openingCount: openingByKey.size,
@@ -274,37 +274,38 @@ export const SecondRead = {
       changedKeys,
       fieldMutations,
       tolerance,
-      detail,
+      detail: `Closing census turnover (${turnover} = ${removedKeys.length} removed + ${addedKeys.length} added + ${changedKeys.length} changed) exceeded tolerance ${tolerance} (${openingByKey.size} opening, ${closingByKey.size} closing).`,
     });
   },
 
   /**
-   * Applies closing field values to surviving changed vehicles when a closing
-   * pass succeeded within turnover tolerance.
+   * Produces the published vehicle list for a passed bookend second read:
+   * non-bookend middle pages stay from opening, while bookend pages are replaced
+   * wholesale by their closing entries (new cars included, removed cars left out,
+   * changed fields updated).
    */
-  applyClosingValues(
-    openingEntries: readonly { readonly identityKey: string; readonly vehicle: CensusVehicle }[],
-    closingEntries: readonly { readonly identityKey: string; readonly vehicle: CensusVehicle }[],
-    closingOverrides: ReadonlyMap<string, ComparableVehicleView>,
-  ): readonly { readonly identityKey: string; readonly vehicle: CensusVehicle }[] {
-    if (closingOverrides.size === 0) return openingEntries;
-
-    const closingVehicleByKey = new Map<string, CensusVehicle>();
+  publishBookendClosing(
+    openingEntries: readonly StagedVehicleEntry[],
+    closingEntries: readonly StagedVehicleEntry[],
+    bookendPageKeys: ReadonlySet<string>,
+  ): readonly StagedVehicleEntry[] {
+    const merged: StagedVehicleEntry[] = [];
+    const seenVins = new Set<string>();
 
     for (const entry of closingEntries) {
-      closingVehicleByKey.set(entry.identityKey, entry.vehicle);
+      if (seenVins.has(entry.vehicle.vin)) continue;
+      seenVins.add(entry.vehicle.vin);
+      merged.push(entry);
     }
 
-    return openingEntries.map((entry) => {
-      if (!closingOverrides.has(entry.identityKey)) return entry;
-      const closingVehicle = closingVehicleByKey.get(entry.identityKey);
+    for (const entry of openingEntries) {
+      if (bookendPageKeys.has(entry.pageKey)) continue;
 
-      if (closingVehicle === undefined) return entry;
+      if (seenVins.has(entry.vehicle.vin)) continue;
+      seenVins.add(entry.vehicle.vin);
+      merged.push(entry);
+    }
 
-      return {
-        identityKey: entry.identityKey,
-        vehicle: closingVehicle,
-      };
-    });
+    return merged;
   },
 } as const;
