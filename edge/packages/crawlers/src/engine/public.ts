@@ -178,11 +178,11 @@ export const PageRequest = Schema.Struct({
   key: nonEmpty,
   kind: PageKind,
   url: nonEmpty,
-  method: opt(Schema.Literals(["GET", "POST"])),
+  method: opt(Schema.Literals(["GET", "POST", "HEAD"])),
   contentType: opt(Schema.Literals(["application/json", "application/x-www-form-urlencoded"])),
   body: opt(Schema.String),
   extraHeaders: opt(Schema.Record(Schema.String, Schema.String)),
-  expectedMime: Schema.Literals(["text/html", "application/json", "application/xml"]),
+  expectedMime: Schema.Literals(["text/html", "application/json", "application/xml", "image/*"]),
   allowedStatuses: opt(Schema.Array(Schema.Int)),
   allowCrossHostRedirect: opt(Schema.Boolean),
   allowedContentTypes: opt(Schema.Array(Schema.String)),
@@ -402,10 +402,21 @@ export type EmptyPageSignal =
   | { readonly kind: "confirmed-empty" }
   | { readonly kind: "transient-empty"; readonly reason: string };
 
+export interface PhotoMirrorRequest {
+  readonly sourceUrl: string;
+  readonly stableKey: string;
+}
+
+export type PhotoMirrorResult =
+  | { readonly kind: "preserved"; readonly imageUrl: string }
+  | { readonly kind: "missing" }
+  | { readonly kind: "oversized"; readonly detail: string };
+
 export interface RawRowObservation<TRow> {
   readonly yardCode: string;
   readonly identityKey: string;
   readonly row: TRow;
+  readonly photoMirror?: PhotoMirrorRequest | undefined;
 }
 
 export interface RejectedRowObservation {

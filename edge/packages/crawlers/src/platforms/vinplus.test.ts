@@ -1092,4 +1092,232 @@ describe("VinPlus shared platform module", () => {
     expect(withPriorQueries[0]).toEqual({ yearMin: 1886, yearMax: 2012, make: null, model: null });
     expect(withPriorQueries.length).toBeLessThan(coldQueries.length);
   });
+
+  test("API-only capped single year finds rare hidden makes (ISUZU, SAAB) in rows 101+ even when absent from priorRun", async () => {
+    const apiOnlyYard: YardDefinition = {
+      ...JOLIET_YARD,
+      code: "ryans",
+      name: "Ryans Pick-a-Part",
+      service: YardService.resolve("vinplus", "ryans"),
+    };
+
+    const secondYard: YardDefinition = {
+      ...JOLIET_YARD,
+      code: "killeen",
+      name: "195 Used Auto Parts",
+      service: YardService.resolve("vinplus", "killeen"),
+    };
+
+    const apiOnlySource = createVinplusApiOnlySource({
+      source: "vinplus",
+      baseUrl: VINPLUS_APP_ORIGIN,
+      yards: [
+        {
+          yard: apiOnlyYard,
+          operatorId: "ryans_pick_a_part",
+          vendorName: "Ryans Pick-a-Part",
+          stockPattern: /^J\d{5}$/u,
+        },
+      ],
+    });
+
+    const apiRows: FakeApiMatch[] = [];
+
+    // Rows 1..100 in 2013 are strictly FORD and CHEVROLET, saturating the silent 100-row cap.
+    for (let i = 1; i <= 50; i += 1) {
+      apiRows.push({
+        stock: makeStock(i),
+        year: 2013,
+        vin: makeVin(i),
+        make: "FORD",
+        model: "ESCAPE",
+      });
+    }
+
+    for (let i = 51; i <= 100; i += 1) {
+      apiRows.push({
+        stock: makeStock(i),
+        year: 2013,
+        vin: makeVin(i),
+        make: "CHEVROLET",
+        model: "MALIBU",
+      });
+    }
+
+    // Rows 101..104 sit strictly behind the 100-row cap:
+    // - ISUZU & SAAB: NOT in priorRun at all (found via curated VinPlus-group make catalog)
+    // - CUSTOMMAKE: only seen at this yard in another year (2009) in priorRun
+    // - SISTERMAKE: only seen at another yard in priorRun
+    apiRows.push(
+      { stock: makeStock(101), year: 2013, vin: makeVin(101), make: "ISUZU", model: "RODEO" },
+      { stock: makeStock(102), year: 2013, vin: makeVin(102), make: "SAAB", model: "9-3" },
+      { stock: makeStock(103), year: 2013, vin: makeVin(103), make: "CUSTOMMAKE", model: "ALPHA" },
+      { stock: makeStock(104), year: 2013, vin: makeVin(104), make: "SISTERMAKE", model: "BETA" },
+    );
+
+    const recording: RecordedRun = {
+      source: "vinplus",
+      day: DAY,
+      runId: "api-only-rare-hidden-makes",
+      pages: [
+        pageEntry(
+          `${VINPLUS_API}/api/yard-info/ryans_pick_a_part`,
+          makeYardInfoJson({ yardId: "ryans_pick_a_part" }),
+        ),
+      ],
+    };
+
+    // 1. Cold start (empty priorRun): ISUZU and SAAB MUST still be found and published.
+    const coldRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: apiOnlySource,
+        recording,
+        wrapFetch: createFakeVinplusSearchWrapper({
+          yardId: "ryans_pick_a_part",
+          vendorName: "Ryans Pick-a-Part",
+          rows: apiRows.slice(0, 102),
+        }),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(coldRes.finalOutcome)).toBe(true);
+    const coldVins = new Set(coldRes.vehicles.map((e) => e.vehicle.vin));
+    expect(coldVins.size).toBe(102);
+    expect(coldVins.has(makeVin(101))).toBe(true);
+    expect(coldVins.has(makeVin(102))).toBe(true);
+
+    // 2. With priorRun containing CUSTOMMAKE in a different year (2009) and SISTERMAKE on another yard:
+    //    all 104 vehicles (including ISUZU, SAAB, CUSTOMMAKE, SISTERMAKE) MUST be found and published.
+    const queries: VinplusSearchQuery[] = [];
+
+    const warmRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: apiOnlySource,
+        recording,
+        wrapFetch: createFakeVinplusSearchWrapper({
+          yardId: "ryans_pick_a_part",
+          vendorName: "Ryans Pick-a-Part",
+          rows: apiRows,
+          recordedQueries: queries,
+        }),
+        priorState: {
+          priorCountsByYard: new Map([[apiOnlyYard.code, 1]]),
+          priorVehiclesByYard: new Map([
+            [
+              apiOnlyYard.code,
+              [
+                makePriorVehicle(apiOnlyYard, 900, {
+                  source: "vinplus",
+                  year: 2009,
+                  make: "CUSTOMMAKE",
+                  model: "ALPHA",
+                }),
+              ],
+            ],
+            [
+              secondYard.code,
+              [
+                makePriorVehicle(secondYard, 901, {
+                  source: "vinplus",
+                  year: 2010,
+                  make: "SISTERMAKE",
+                  model: "BETA",
+                }),
+              ],
+            ],
+          ]),
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(warmRes.finalOutcome)).toBe(true);
+    const warmVins = new Set(warmRes.vehicles.map((e) => e.vehicle.vin));
+    expect(warmVins.size).toBe(104);
+    expect(warmVins.has(makeVin(101))).toBe(true);
+    expect(warmVins.has(makeVin(102))).toBe(true);
+    expect(warmVins.has(makeVin(103))).toBe(true);
+    expect(warmVins.has(makeVin(104))).toBe(true);
+    expect(queries.some((q) => q.yearMin === 2013 && q.make === "ISUZU")).toBe(true);
+    expect(queries.some((q) => q.yearMin === 2013 && q.make === "SAAB")).toBe(true);
+  });
+
+  test("API-only capped (year, make) finds a rare hidden model (FORD FLEX) in row 101 even when absent from priorRun", async () => {
+    const apiOnlyYard: YardDefinition = {
+      ...JOLIET_YARD,
+      code: "ryans",
+      name: "Ryans Pick-a-Part",
+      service: YardService.resolve("vinplus", "ryans"),
+    };
+
+    const apiOnlySource = createVinplusApiOnlySource({
+      source: "vinplus",
+      baseUrl: VINPLUS_APP_ORIGIN,
+      yards: [
+        {
+          yard: apiOnlyYard,
+          operatorId: "ryans_pick_a_part",
+          vendorName: "Ryans Pick-a-Part",
+          stockPattern: /^J\d{5}$/u,
+        },
+      ],
+    });
+
+    const apiRows: FakeApiMatch[] = [];
+
+    for (let i = 1; i <= 55; i += 1) {
+      apiRows.push({
+        stock: makeStock(i),
+        year: 2013,
+        vin: makeVin(i),
+        make: "FORD",
+        model: "F-150",
+      });
+    }
+
+    for (let i = 56; i <= 100; i += 1) {
+      apiRows.push({
+        stock: makeStock(i),
+        year: 2013,
+        vin: makeVin(i),
+        make: "FORD",
+        model: "ESCAPE",
+      });
+    }
+
+    // Row 101: rare FORD FLEX hidden behind the 100 F-150/ESCAPE rows, not in priorRun!
+    apiRows.push({
+      stock: makeStock(101),
+      year: 2013,
+      vin: makeVin(101),
+      make: "FORD",
+      model: "FLEX",
+    });
+
+    const result = await Effect.runPromise(
+      replayRecordedRun({
+        definition: apiOnlySource,
+        recording: {
+          source: "vinplus",
+          day: DAY,
+          runId: "api-only-rare-hidden-model",
+          pages: [
+            pageEntry(
+              `${VINPLUS_API}/api/yard-info/ryans_pick_a_part`,
+              makeYardInfoJson({ yardId: "ryans_pick_a_part" }),
+            ),
+          ],
+        },
+        wrapFetch: createFakeVinplusSearchWrapper({
+          yardId: "ryans_pick_a_part",
+          vendorName: "Ryans Pick-a-Part",
+          rows: apiRows,
+        }),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
+    const vins = new Set(result.vehicles.map((e) => e.vehicle.vin));
+    expect(vins.size).toBe(101);
+    expect(vins.has(makeVin(101))).toBe(true);
+  });
 });

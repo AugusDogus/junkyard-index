@@ -2,6 +2,7 @@ import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import { Data, Effect } from "effect";
 import { VerifiedYardOutcomes } from "./brand.ts";
 import { ENGINE_LIMITS, EngineLimits, type LimitOverrideError } from "./limits.ts";
+import type { EnginePhotoMirror } from "./photo-mirror.ts";
 import {
   EngineProgress,
   type EngineCounts,
@@ -87,6 +88,7 @@ export interface RunEngineChunkInput<TRow, TState extends JsonValue | undefined>
   readonly partStore: EnginePartStore;
   readonly transports: TransportRegistry;
   readonly priorState?: PriorRunSnapshot | undefined;
+  readonly photoMirror?: EnginePhotoMirror | undefined;
   readonly now?: (() => number) | undefined;
   readonly sleep?: ((ms: number) => Effect.Effect<void>) | undefined;
   readonly onWarning?: ((warning: string) => void) | undefined;
@@ -355,6 +357,7 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         transports: input.transports,
         session,
         priorRun: input.priorState,
+        photoMirror: input.photoMirror,
         now,
         sleep,
         emitWarning,

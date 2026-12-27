@@ -58,10 +58,13 @@ import { dashboardAssets } from "./infrastructure/dashboard-assets-bucket.ts";
 import {
   readDonorPhoto,
   readDonorPhotoReference,
+  readMirroredPhoto,
   storeDonorPhoto,
   storeDonorPhotoPath,
   storeDonorPhotoReference,
   storeDonorPhotoReferencePath,
+  storeMirroredPhoto,
+  storeMirroredPhotoPath,
 } from "./photos/donor-photo-write.ts";
 import { handleYardOsApiRequest } from "./yard-os/route.ts";
 import { yardOsVinDecodeResponse } from "./yard-os/vin-decode.ts";
@@ -270,6 +273,8 @@ export default Api.make(
         const matching = req.method === "POST" && path === "/internal/alert-match";
         const donorPhotoWrite = req.method === "PUT" && path.startsWith(storeDonorPhotoPath);
         const donorPhotoRead = req.method === "GET" && path.startsWith(storeDonorPhotoPath);
+        const mirroredPhotoWrite = req.method === "PUT" && path.startsWith(storeMirroredPhotoPath);
+        const mirroredPhotoRead = req.method === "GET" && path.startsWith(storeMirroredPhotoPath);
 
         const donorPhotoRefWrite =
           req.method === "PUT" && path.startsWith(storeDonorPhotoReferencePath);
@@ -278,7 +283,12 @@ export default Api.make(
           req.method === "GET" && path.startsWith(storeDonorPhotoReferencePath);
 
         const donorPhotoInternal =
-          donorPhotoWrite || donorPhotoRead || donorPhotoRefWrite || donorPhotoRefRead;
+          donorPhotoWrite ||
+          donorPhotoRead ||
+          mirroredPhotoWrite ||
+          mirroredPhotoRead ||
+          donorPhotoRefWrite ||
+          donorPhotoRefRead;
 
         const read = req.method === "GET" || req.method === "HEAD";
         const yardPhoto = read && path.startsWith("/api/yard-photos/");
@@ -471,6 +481,10 @@ export default Api.make(
         if (donorPhotoWrite) return yield* storeDonorPhoto(path, donorPhotoBucket);
 
         if (donorPhotoRead) return yield* readDonorPhoto(path, donorPhotoBucket);
+
+        if (mirroredPhotoWrite) return yield* storeMirroredPhoto(path, donorPhotoBucket);
+
+        if (mirroredPhotoRead) return yield* readMirroredPhoto(path, donorPhotoBucket);
 
         if (donorPhotoRefWrite) return yield* storeDonorPhotoReference(path, donorPhotoBucket);
 
