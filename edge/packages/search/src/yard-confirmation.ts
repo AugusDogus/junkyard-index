@@ -1,46 +1,68 @@
-import { YardFreshness } from "@junkyard-index/inventory/yard-freshness";
+import { STALE_LABEL_AFTER_MS, YardFreshness } from "@junkyard-index/inventory/yard-freshness";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
-const YardUpdatedRow = Schema.Struct({
-  source: Schema.String,
-  code: Schema.String,
-  updatedAt: Schema.Finite,
-});
+const FreshnessRows = Schema.Array(
+  Schema.Struct({
+    kind: Schema.Literals(["yard", "vehicle"]),
+    key: Schema.String,
+    at: Schema.Finite,
+  }),
+);
 
-const YardUpdatedRows = Schema.Array(YardUpdatedRow);
+const TableNameRows = Schema.Array(Schema.Struct({ tablename: Schema.String }));
 
-export const readPageYardConfirmations = Effect.fnUntraced(function* (
+export const readPageFreshness = Effect.fnUntraced(function* (
   pairs: readonly { readonly source: string; readonly code: string }[],
+  vins: readonly string[],
+  now: number,
   preloaded?: ReadonlyMap<string, number | null>,
 ) {
-  if (preloaded !== undefined) return preloaded;
+  const yards = new Map<string, number | null>(preloaded);
+  const vehicles = new Map<string, number>();
+  let queryYards = preloaded === undefined && pairs.length > 0;
+  let queryVehicles = vins.length > 0;
 
-  if (pairs.length === 0) return new Map<string, number | null>();
+  if (!queryYards && !queryVehicles) return { yards, vehicles };
 
   const sql = yield* SqlClient.SqlClient;
 
-  const hasYardTable =
-    yield* sql`SELECT FROM pg_catalog.pg_tables WHERE schemaname='inventory' AND tablename='yard'`;
-
-  if (hasYardTable.length === 0) return new Map<string, number | null>();
-
-  const rows = yield* Schema.decodeUnknownEffect(YardUpdatedRows)(
-    yield* sql`SELECT y.source, y.code, y.updated_at::float8 AS "updatedAt"
-      FROM jsonb_to_recordset(${JSON.stringify(pairs)}::jsonb) k(source text, code text)
-      JOIN inventory.yard y ON (y.source, y.code) = (k.source, k.code)`,
-  );
-
-  const byYard = new Map<string, number | null>();
-
-  for (const row of rows) {
-    byYard.set(
-      YardFreshness.yardKey(row.source, row.code),
-      row.updatedAt > 0 ? row.updatedAt : null,
+  if (preloaded === undefined) {
+    const tables = new Set(
+      (yield* Schema.decodeUnknownEffect(TableNameRows)(
+        yield* sql`SELECT tablename FROM pg_catalog.pg_tables
+            WHERE schemaname='inventory' AND tablename IN ('yard','vehicle')`,
+      )).map((r) => r.tablename),
     );
+
+    queryYards = queryYards && tables.has("yard");
+    queryVehicles = queryVehicles && tables.has("vehicle");
+
+    if (!queryYards && !queryVehicles) return { yards, vehicles };
   }
 
-  return byYard;
+  const yardSql = sql`SELECT 'yard' AS kind, (y.source || ':' || y.code) AS key, y.updated_at::float8 AS at
+    FROM jsonb_to_recordset(${JSON.stringify(pairs)}::jsonb) k(source text, code text)
+    JOIN inventory.yard y ON (y.source, y.code) = (k.source, k.code)`;
+
+  const vehicleSql = sql`SELECT 'vehicle' AS kind, v.vin AS key, v.last_seen_at::float8 AS at
+    FROM jsonb_array_elements_text(${JSON.stringify(vins)}::jsonb) k(vin)
+    JOIN inventory.vehicle v ON v.vin = k.vin AND v.last_seen_at <= ${Math.trunc(now) - STALE_LABEL_AFTER_MS}`;
+
+  const rows = yield* Schema.decodeUnknownEffect(FreshnessRows)(
+    yield* queryYards && queryVehicles
+      ? sql`${yardSql} UNION ALL ${vehicleSql}`
+      : queryYards
+        ? yardSql
+        : vehicleSql,
+  );
+
+  for (const row of rows) {
+    if (row.kind === "yard") yards.set(row.key, row.at > 0 ? row.at : null);
+    else if (row.at > 0) vehicles.set(row.key, row.at);
+  }
+
+  return { yards, vehicles };
 });
 
 export function staleConfirmedAt(
@@ -48,8 +70,12 @@ export function staleConfirmedAt(
   source: string,
   code: string,
   now: number,
+  vehicleLastSeenAt?: number,
 ): number | undefined {
-  const confirmedAt = confirmations.get(YardFreshness.yardKey(source, code)) ?? null;
+  const confirmedAt = YardFreshness.vehicleConfirmedAt(
+    confirmations.get(YardFreshness.yardKey(source, code)) ?? null,
+    vehicleLastSeenAt ?? null,
+  );
 
   if (confirmedAt === null || !YardFreshness.isStaleLabel(confirmedAt, now)) return undefined;
 

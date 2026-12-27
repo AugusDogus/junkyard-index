@@ -162,7 +162,22 @@ test("each URG yard must meet its own floor and keep half its last count", () =>
   expect(urgiisYardQuality([{ ...eagle, accepted: 481, prior: 0 }])).toContain("eagle-martinsburg");
   expect(urgiisYardQuality([{ ...eagle, accepted: 722 }])).toContain("eagle-martinsburg");
   expect(urgiisYardQuality([{ ...eagle, accepted: 723 }])).toBeNull();
+  expect(urgiisYardQuality([{ ...eagle, accepted: 500, kept: 223 }])).toBeNull();
+  expect(urgiisYardQuality([{ ...eagle, accepted: 500, kept: 222 }])).toContain(
+    "eagle-martinsburg",
+  );
   expect(urgiisYardQuality([{ code: "unreviewed", accepted: 9_000, prior: 0 }])).toContain(
     "no reviewed inventory floor",
   );
+});
+
+test("sourceQuality counts kept vehicles toward the inventory floor without relaxing staged ratios", () => {
+  const lowStaged = {
+    ...plan,
+    priorAccepted: 20_000,
+    expected: { raw: 8_000, processed: 8_000, rejected: 0, unique: 8_000 },
+  };
+
+  expect(sourceQuality(lowStaged, null, 0)).not.toBeNull();
+  expect(sourceQuality(lowStaged, null, 2_000)).toBeNull();
 });

@@ -257,3 +257,17 @@ test("stale-only yard subset with sourcesWithFreshYards matches full-yard visibi
     );
   }
 });
+
+test("vehicleConfirmedAt chooses the older of yard confirmation and vehicle last_seen_at", () => {
+  const now = Date.UTC(2026, 11, 27, 12, 0, 0);
+  const freshYardAt = now - 2 * HOUR_MS;
+  const keptVehicleAt = Date.UTC(2026, 11, 20, 10, 0, 0);
+
+  expect(YardFreshness.vehicleConfirmedAt(freshYardAt, keptVehicleAt)).toBe(keptVehicleAt);
+  expect(YardFreshness.vehicleConfirmedAt(keptVehicleAt, freshYardAt)).toBe(keptVehicleAt);
+  expect(YardFreshness.vehicleConfirmedAt(null, keptVehicleAt)).toBe(keptVehicleAt);
+  expect(YardFreshness.vehicleConfirmedAt(freshYardAt, null)).toBe(freshYardAt);
+  expect(
+    YardFreshness.staleLabel(YardFreshness.vehicleConfirmedAt(freshYardAt, keptVehicleAt), now),
+  ).toBe("Last checked Dec 20");
+});

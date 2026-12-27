@@ -22,6 +22,7 @@ export const YardListingRow = Vehicle.mapFields(
     "available_date",
     "observed_arrival_at",
     "first_seen_at",
+    "last_seen_at",
     "missing_since_at",
   ]),
 );
@@ -69,6 +70,7 @@ function vehicle(row: typeof YardListingRow.Type) {
     space: text(row.space),
     imageUrl: row.image_url,
     detailsUrl: row.details_url,
+    lastSeenAt: row.last_seen_at ?? null,
     ...arrival(row),
   };
 }

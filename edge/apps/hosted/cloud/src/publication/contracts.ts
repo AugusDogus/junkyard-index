@@ -63,6 +63,20 @@ export const CensusIdentity = Schema.Struct({
   closureSha256: sha,
 });
 
+export const CensusKeptVehicle = Schema.Struct({
+  vin: key,
+  reason: key,
+});
+
+export type CensusKeptVehicle = typeof CensusKeptVehicle.Type;
+
+export const CensusKeptYard = Schema.Struct({
+  code: key,
+  vehicles: Schema.NonEmptyArray(CensusKeptVehicle),
+});
+
+export type CensusKeptYard = typeof CensusKeptYard.Type;
+
 // Each digest covers the canonical staged part. The source adapter has already
 // verified its upstream receipt bytes before deriving this manifest.
 export const CensusPlan = Schema.Struct({
@@ -72,6 +86,7 @@ export const CensusPlan = Schema.Struct({
     Schema.Struct({ commitStartedAt: natural, publishedAt: natural }),
   ),
   confirmedDropYards: Schema.optionalKey(Schema.Array(key)),
+  keptYards: Schema.optionalKey(Schema.Array(CensusKeptYard)),
   priorAccepted: natural,
   parts: Schema.NonEmptyArray(sha),
   yards: Schema.NonEmptyArray(

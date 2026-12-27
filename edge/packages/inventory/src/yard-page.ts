@@ -201,7 +201,19 @@ function document(
     noArrivals,
     noIndexFollow: scope.kind === "model" || (scope.kind === "make" && total < 5),
     totalLabel,
-    page,
+    page: {
+      ...page,
+      vehicles: page.vehicles.map((v) => ({
+        ...v,
+        staleLabel:
+          stale === null && v.lastSeenAt !== null
+            ? YardFreshness.staleLabel(
+                YardFreshness.vehicleConfirmedAt(context.checkedAt, v.lastSeenAt),
+                now,
+              )
+            : null,
+      })),
+    },
   };
 }
 

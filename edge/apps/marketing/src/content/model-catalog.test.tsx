@@ -98,7 +98,6 @@ test("car page VehicleRow renders both Last checked <Mon D> and Call before you 
       source="urgiis"
       layout="stacked"
       stale="Last checked Dec 13"
-      callBeforeYouGo
       badgesUntil={null}
       yard={{
         name: "Norb's Auto Salvage",
@@ -109,9 +108,9 @@ test("car page VehicleRow renders both Last checked <Mon D> and Call before you 
   );
 
   expect(html).toContain("Last checked Dec 13");
-  expect(html).toContain("Call before you go");
-  expect(html).toContain("rounded-full");
-  expect(html).toContain("bg-[oklch(0.962_0.059_95.617)]");
-  expect(html).toContain('<circle cx="12" cy="12" r="10"');
-  expect(html).toContain('<polyline points="12 6 12 12 16 14"');
+  expect(html).toContain("text-amber-800");
+  expect(html).toContain("dark:text-amber-400");
+  expect(html).not.toContain("Call before you go");
+  expect(html).not.toContain("rounded-full");
+  expect(html).not.toContain('<circle cx="12" cy="12" r="10"');
 });

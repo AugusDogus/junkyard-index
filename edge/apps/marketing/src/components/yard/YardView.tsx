@@ -592,7 +592,7 @@ function YardView({
                 key={row.vin}
                 source={y.source}
                 vehicle={row}
-                stale={null}
+                stale={row.staleLabel}
                 badgesUntil={p.badgesUntil}
               />
             ))}

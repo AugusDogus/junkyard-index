@@ -1,4 +1,5 @@
 ---
+import { YardFreshness } from "@junkyard-index/inventory/yard-freshness";
 import { YardListing } from "@junkyard-index/inventory/yard-listing";
 import { cn } from "cn";
 import { count, plural } from "../../../content/inventory-format.ts";
@@ -164,14 +165,21 @@ const inlineLink =
       </div>
       <ul class="border-border bg-card divide-border divide-y rounded-xl border px-4 sm:px-6 lg:col-span-8">
         {arrivals.map(({ row, vehicle, yard }) => {
-          const stale = yard ? yardLabel(yard, now) : null;
+          const yardCheckedAt = yard ? (yard.checkedAt ?? yard.publishedAt) : null;
+          const stale =
+            (yard ? yardLabel(yard, now) : null) ??
+            (vehicle.lastSeenAt !== null
+              ? YardFreshness.staleLabel(
+                  YardFreshness.vehicleConfirmedAt(yardCheckedAt, vehicle.lastSeenAt),
+                  now,
+                )
+              : null);
           return (
             <VehicleRow
               {vehicle}
               source={row.source}
               layout="stacked"
               {stale}
-              callBeforeYouGo={stale !== null}
               badgesUntil={yard && !stale ? (yard.checkedAt ?? yard.publishedAt) : null}
               yard={
                 yard && {

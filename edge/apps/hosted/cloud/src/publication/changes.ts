@@ -14,6 +14,7 @@ type Listing = Omit<CensusVehicle, "source"> & { readonly source: Source };
 export interface YardSlice {
   readonly vehicles: readonly Listing[];
   readonly observedVins: readonly string[];
+  readonly preservedVins?: ReadonlySet<string> | undefined;
   readonly yards: readonly PublishingYard[];
 }
 
@@ -166,6 +167,8 @@ export function planYardChanges(
         }
       }
     } else if (old.source === scope.source && old.location_code === scope.code) {
+      if (closed.preservedVins?.has(old.vin) && old.missing_since_at === null) continue;
+
       if (old.missing_since_at !== null && old.missing_since_at <= claim - 3 * 86400000)
         deleted.push(old.vin);
       else missing.push(old.vin);

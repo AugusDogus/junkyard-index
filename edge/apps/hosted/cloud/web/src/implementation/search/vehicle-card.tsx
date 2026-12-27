@@ -16,7 +16,6 @@ import {
 import {
   ArrowUpRight,
   Check,
-  Clock,
   ImageOff,
   Info,
   LoaderCircle,
@@ -217,8 +216,7 @@ function PhotoLightbox({
             {vin && <span className="font-mono text-foreground">{`VIN ${vin}`}</span>}
             <span>{`Available ${arrivalLabel(card.arrivalDate)}`}</span>
             {card.yardConfirmedAt !== undefined && (
-              <span className="guest-badge guest-badge-stale">
-                <Clock aria-hidden="true" />
+              <span className="guest-card-stale">
                 {YardFreshness.formatLastChecked(card.yardConfirmedAt)}
               </span>
             )}
@@ -595,7 +593,7 @@ export const VehicleCard = memo(function VehicleCard({
             <small className="guest-card-muted">Yard model: {card.sourceModel}</small>
           )}
         </div>
-        {(position || serviceLabel || staleLabel || card.isMissing) && (
+        {(position || serviceLabel || card.isMissing) && (
           <div className="guest-card-badges">
             {position && (
               <span className="guest-badge guest-position">
@@ -607,12 +605,6 @@ export const VehicleCard = memo(function VehicleCard({
               <span className="guest-badge guest-badge-service">
                 <span className="guest-sr">Yard type: </span>
                 {serviceLabel}
-              </span>
-            )}
-            {staleLabel && (
-              <span className="guest-badge guest-badge-stale">
-                <Clock aria-hidden="true" />
-                {staleLabel}
               </span>
             )}
             {card.isMissing && (
@@ -628,6 +620,7 @@ export const VehicleCard = memo(function VehicleCard({
             )}
           </div>
         )}
+        {staleLabel && <small className="guest-card-stale">{staleLabel}</small>}
         {service.kind === "full_service" && (
           <small className="guest-card-muted">Parts may already be pulled. Call the yard.</small>
         )}

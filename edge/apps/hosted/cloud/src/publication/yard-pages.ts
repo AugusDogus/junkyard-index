@@ -181,7 +181,11 @@ function protectsLiveOwner(source: CensusPlan["source"], old: string, missing: n
   }
 }
 
-export const reconcileCensusYards = Effect.fnUntraced(function* (plan: CensusPlan, now: number) {
+export const reconcileCensusYards = Effect.fnUntraced(function* (
+  plan: CensusPlan,
+  now: number,
+  preservedVinsByYard?: ReadonlyMap<string, ReadonlySet<string>>,
+) {
   const sql = yield* SqlClient.SqlClient;
   const key = sql`(source,day,run_id)=(${plan.source},${plan.day}::date,${plan.runId})`;
   // Freeze all donor memberships before moving a VIN between two accepted yards.
@@ -232,6 +236,7 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (plan: CensusPla
       const change = yield* reconcileYardInventory(
         {
           yards: [yard.data],
+          preservedVins: preservedVinsByYard?.get(entry.code),
           vehicles,
           observedVins: members.filter((m) => m.present).map((m) => m.vin),
         },

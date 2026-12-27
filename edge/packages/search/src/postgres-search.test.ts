@@ -1335,3 +1335,112 @@ test("per-yard hiddenYards excludes only stale yards across search, counts, radi
     }),
   );
 });
+
+test("kept vehicle in a fresh yard displays its own last_seen_at in search and alerts while fresh cars in the same yard omit it", async () => {
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const nowMs = Date.UTC(2026, 11, 27, 12, 0, 0);
+      const freshYardAt = nowMs - 2 * 3_600_000;
+      const keptCarAt = Date.UTC(2026, 11, 20, 10, 0, 0);
+
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`SAVEPOINT kept_vehicle_freshness`;
+
+          yield* sql`CREATE SCHEMA IF NOT EXISTS inventory`;
+          yield* sql`CREATE TABLE IF NOT EXISTS inventory.yard (
+            source text NOT NULL,
+            code text NOT NULL,
+            updated_at bigint NOT NULL,
+            PRIMARY KEY (source, code)
+          )`;
+          yield* sql`CREATE TABLE IF NOT EXISTS inventory.vehicle (
+            vin text PRIMARY KEY,
+            last_seen_at bigint NOT NULL
+          )`;
+
+          const keptCard = fixture(911, {
+            source: "urgiis",
+            location_code: "norbs",
+            location_name: "Norbs Auto",
+            make: "Chevrolet",
+            model: "Equinox",
+            year: 2019,
+            lat: 44.3,
+            lng: -87.8,
+            observed_arrival_at: checkedSecond * 1000,
+          });
+
+          const freshCard = fixture(912, {
+            source: "urgiis",
+            location_code: "norbs",
+            location_name: "Norbs Auto",
+            make: "Chevrolet",
+            model: "Equinox",
+            year: 2020,
+            lat: 44.3,
+            lng: -87.8,
+            observed_arrival_at: (checkedSecond - 1) * 1000,
+          });
+
+          for (const card of [keptCard, freshCard]) {
+            yield* sql`INSERT INTO search.vehicle(
+              vin, search_vin, source, location_code, make, color, year, service,
+              known, arrival_ts, first_seen, alert_eligible, make_aliases,
+              vin_tokens, search_tokens, words, card, drivetrain, transmission_kind,
+              engine_specs, trim_lower
+            ) VALUES (
+              ${card.vin}, ${card.vin.toUpperCase()}, ${card.source}, ${card.locationCode},
+              ${card.make}, ${card.color}, ${card.year}, ${card.yardServiceType},
+              ${card.arrivalDateKnown}, ${card.availableDateTs}, ${card.firstSeenAt},
+              ${card.firstSighting === "arrival"}, ${card.makeAliases}, ${card.vinPositionTokens},
+              ${card.searchTokens}, to_tsvector('simple', 'chevrolet equinox'),
+              ${JSON.stringify(card)}::jsonb, ${card.drivetrain}, ${card.transmissionKind},
+              ${card.engineSpecs}, ${card.trimLower}
+            )`;
+          }
+
+          yield* sql`INSERT INTO inventory.yard(source, code, updated_at)
+            VALUES ('urgiis', 'norbs', ${freshYardAt})
+            ON CONFLICT (source, code) DO UPDATE SET updated_at = excluded.updated_at`;
+
+          yield* sql`INSERT INTO inventory.vehicle(vin, last_seen_at) VALUES
+            (${keptCard.vin}, ${keptCarAt}),
+            (${freshCard.vin}, ${freshYardAt})
+          ON CONFLICT (vin) DO UPDATE SET last_seen_at = excluded.last_seen_at`;
+
+          const page = yield* searchDashboard(
+            new URLSearchParams("q=equinox&yardTypes[]=all"),
+            nowMs,
+            { tier: "full", hiddenSources: [] },
+          );
+
+          expect(page.nbHits).toBe(2);
+          expect(page.hits.find((h) => h["vin"] === keptCard.vin)?.["yardConfirmedAt"]).toBe(
+            keptCarAt,
+          );
+          expect(
+            page.hits.find((h) => h["vin"] === freshCard.vin)?.["yardConfirmedAt"],
+          ).toBeUndefined();
+
+          const alert = yield* matchAlertInSnapshot({
+            ...all,
+            query: "equinox",
+            checkedThroughMs: nowMs,
+            hiddenSources: [],
+          });
+
+          expect(alert.vehicles.find((v) => v.vin === keptCard.vin)?.yardConfirmedAt).toBe(
+            keptCarAt,
+          );
+          expect(
+            alert.vehicles.find((v) => v.vin === freshCard.vin)?.yardConfirmedAt,
+          ).toBeUndefined();
+
+          yield* sql`ROLLBACK TO SAVEPOINT kept_vehicle_freshness`;
+        }),
+      );
+    }),
+  );
+});

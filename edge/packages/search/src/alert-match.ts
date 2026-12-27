@@ -9,7 +9,7 @@ import { keywordClauses } from "./dashboard-search.ts";
 import { SavedSearchFilters } from "./saved-search.ts";
 import { vehicleSelection } from "./search.ts";
 import { SearchUrl } from "./search-url.ts";
-import { readPageYardConfirmations, staleConfirmedAt } from "./yard-confirmation.ts";
+import { readPageFreshness, staleConfirmedAt } from "./yard-confirmation.ts";
 
 export const AlertRequest = Schema.Struct({
   query: Schema.String,
@@ -165,8 +165,10 @@ export function matchAlertInSnapshot(
         distinctPairs.set(key, { source: card.source, code: card.locationCode });
     }
 
-    const confirmations = yield* readPageYardConfirmations(
+    const { yards: confirmations, vehicles: vehicleLastSeen } = yield* readPageFreshness(
       [...distinctPairs.values()],
+      cards.map(({ card }) => card.vin),
+      request.checkedThroughMs,
       yardConfirmedAt,
     );
 
@@ -176,7 +178,13 @@ export function matchAlertInSnapshot(
       vehicles: cards.map(({ card }) =>
         alertPreview(
           card,
-          staleConfirmedAt(confirmations, card.source, card.locationCode, request.checkedThroughMs),
+          staleConfirmedAt(
+            confirmations,
+            card.source,
+            card.locationCode,
+            request.checkedThroughMs,
+            vehicleLastSeen.get(card.vin),
+          ),
         ),
       ),
     };

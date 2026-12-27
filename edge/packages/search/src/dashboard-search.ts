@@ -11,7 +11,7 @@ import { phraseFields } from "./phrase-index.ts";
 import { GuestPageRows } from "./search-page.ts";
 import { isVinTerm, vehicleSelection } from "./search.ts";
 import { atMatchPoint, vehicleMatchReady } from "./vehicle-match.ts";
-import { readPageYardConfirmations, staleConfirmedAt } from "./yard-confirmation.ts";
+import { readPageFreshness, staleConfirmedAt } from "./yard-confirmation.ts";
 import { atNearbyYard, nearbyYards } from "./yard-point.ts";
 
 export { InvalidDashboardSearch } from "./guest-text.ts";
@@ -396,10 +396,14 @@ export function searchDashboard(
     if (page.hits.length === 0) return page;
 
     const distinctPairs = new Map<string, { readonly source: string; readonly code: string }>();
+    const vins: string[] = [];
 
     for (const hit of page.hits) {
       const source = hit["source"];
       const code = hit["locationCode"];
+      const vin = hit["vin"];
+
+      if (isString(vin)) vins.push(vin);
 
       if (isString(source) && isString(code)) {
         const key = `${source}:${code}`;
@@ -408,20 +412,29 @@ export function searchDashboard(
       }
     }
 
-    const confirmations = yield* readPageYardConfirmations(
+    const { yards: confirmations, vehicles: vehicleLastSeen } = yield* readPageFreshness(
       [...distinctPairs.values()],
+      vins,
+      now,
       yardConfirmedAt,
     );
 
-    if (confirmations.size === 0) return page;
+    if (confirmations.size === 0 && vehicleLastSeen.size === 0) return page;
 
     const annotatedHits = page.hits.map((hit) => {
       const source = hit["source"];
       const code = hit["locationCode"];
+      const vin = hit["vin"];
 
       if (!isString(source) || !isString(code)) return hit;
 
-      const confirmedAt = staleConfirmedAt(confirmations, source, code, now);
+      const confirmedAt = staleConfirmedAt(
+        confirmations,
+        source,
+        code,
+        now,
+        isString(vin) ? vehicleLastSeen.get(vin) : undefined,
+      );
 
       return confirmedAt === undefined ? hit : { ...hit, yardConfirmedAt: confirmedAt };
     });

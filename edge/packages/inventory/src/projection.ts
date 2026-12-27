@@ -43,6 +43,7 @@ export const Vehicle = Schema.Struct({
   transmission: text,
   drive_type: Schema.optionalKey(text),
   first_seen_at: Schema.Int,
+  last_seen_at: Schema.optionalKey(Schema.Int),
   first_sighting: Schema.Literals(["arrival", "yard_backfill"]),
   missing_since_at: time,
   missing_run_count: time,

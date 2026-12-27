@@ -3,7 +3,13 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { RuntimeContext } from "alchemy";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Cause, Effect, Option, Schema } from "effect";
-import { CensusIdentity, CensusVehicle, CensusYard } from "../publication/contracts.ts";
+import {
+  CensusIdentity,
+  CensusKeptVehicle,
+  CensusKeptYard,
+  CensusVehicle,
+  CensusYard,
+} from "../publication/contracts.ts";
 import {
   AutorecyclerOrgGeoRecord,
   IngestionDay,
@@ -248,6 +254,7 @@ const ProgressCheckpointV1 = Schema.Struct({
   rejected: natural,
   reportedDuplicates: natural,
   yards: Schema.Array(CensusYard),
+  keptYards: Schema.optionalKey(Schema.Array(CensusKeptYard)),
   vehicles: Schema.Array(CensusVehicle),
   observed: Schema.Array(
     Schema.Struct({
@@ -281,6 +288,7 @@ const ProgressCheckpointV2 = Schema.Struct({
   rejected: natural,
   reportedDuplicates: natural,
   yards: Schema.Array(CensusYard),
+  keptYards: Schema.optionalKey(Schema.Array(CensusKeptYard)),
   vehicles: Schema.Array(CensusVehicle),
   observed: Schema.Array(
     Schema.Struct({
@@ -316,6 +324,8 @@ const PROGRESS_CHECKPOINT_V2_KEYS = new Set(Object.keys(ProgressCheckpointV2.fie
 const STREAMED_PART_REF_KEYS = new Set(Object.keys(StreamedVehiclePartRef.fields));
 const VIN_YARD_GROUP_KEYS = new Set(Object.keys(VinYardGroup.fields));
 const CENSUS_YARD_KEYS = new Set(Object.keys(CensusYard.fields));
+const KEPT_YARD_KEYS = new Set(Object.keys(CensusKeptYard.fields));
+const KEPT_VEHICLE_KEYS = new Set(Object.keys(CensusKeptVehicle.fields));
 const CENSUS_VEHICLE_KEYS = new Set(Object.keys(CensusVehicle.fields));
 const OBSERVED_KEYS = new Set(["vin", "locationCode"]);
 const CHECKPOINT_DIAGNOSTICS_KEYS = new Set(Object.keys(CheckpointDiagnostics.fields));
@@ -328,6 +338,8 @@ type StrictCheckpointRecord =
   | StreamedVehiclePartRef
   | VinYardGroup
   | typeof CensusYard.Type
+  | typeof CensusKeptYard.Type
+  | typeof CensusKeptVehicle.Type
   | typeof CensusVehicle.Type
   | ProgressCheckpoint["observed"][number]
   | CheckpointDiagnostics
@@ -345,6 +357,16 @@ function hasExcessKeys(value: StrictCheckpointRecord, allowed: ReadonlySet<strin
 function hasValidSharedStrictFields(value: ProgressCheckpointV1 | ProgressCheckpointV2): boolean {
   for (const yard of value.yards) {
     if (hasExcessKeys(yard, CENSUS_YARD_KEYS)) return false;
+  }
+
+  if (value.keptYards !== undefined) {
+    for (const keptYard of value.keptYards) {
+      if (hasExcessKeys(keptYard, KEPT_YARD_KEYS)) return false;
+
+      for (const keptVehicle of keptYard.vehicles) {
+        if (hasExcessKeys(keptVehicle, KEPT_VEHICLE_KEYS)) return false;
+      }
+    }
   }
 
   for (const vehicle of value.vehicles) {

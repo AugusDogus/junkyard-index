@@ -1,12 +1,11 @@
-import { CALL_BEFORE_YOU_GO_COPY } from "@junkyard-index/inventory/yard-freshness";
+import { YardListing } from "@junkyard-index/inventory/yard-listing";
 import { YardPage } from "@junkyard-index/inventory/yard-page";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
-import { FreshnessBadge } from "../FreshnessBadge.tsx";
 import { listingLink } from "./listing-link.ts";
 import { YardPhotoRelay } from "@junkyard-index/inventory/photo-relay";
 import { siteOrigin } from "../../content/site-origin.ts";
 
-type Row = NonNullable<ReturnType<typeof YardPage.document>>["page"]["vehicles"][number];
+type Row = ReturnType<typeof YardListing.vehicle>;
 
 function ExternalArrow() {
   return (
@@ -61,7 +60,6 @@ export function VehicleRow({
   source,
   badgesUntil,
   stale,
-  callBeforeYouGo = false,
   layout = "columns",
   yard,
 }: {
@@ -69,7 +67,6 @@ export function VehicleRow({
   source: IngestionSource;
   badgesUntil: number | null;
   stale: string | null;
-  callBeforeYouGo?: boolean;
   layout?: "stacked" | "columns";
   yard?: { name: string; href: string; place: string };
 }) {
@@ -96,6 +93,7 @@ export function VehicleRow({
     .join(", ");
 
   const isFresh =
+    stale === null &&
     badgesUntil !== null &&
     v.addedBy !== "first-seen" &&
     v.addedAt >= badgesUntil - 7 * 86400000 &&
@@ -196,14 +194,7 @@ export function VehicleRow({
             </p>
           )}
           {stale && (
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
-              <FreshnessBadge label={stale} />
-              {callBeforeYouGo && (
-                <span className="text-muted-foreground text-xs font-medium">
-                  {CALL_BEFORE_YOU_GO_COPY}
-                </span>
-              )}
-            </div>
+            <p className="mt-1.5 text-xs font-medium text-amber-800 dark:text-amber-400">{stale}</p>
           )}
         </div>
         <div
