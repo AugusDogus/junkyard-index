@@ -130,9 +130,6 @@ const documents = new Set([
   "/guides",
   "/guides/salvage-yard-arrival-alerts",
   "/guides/how-to-search-junkyard-inventory",
-  "/compare/row52-vs-junkyard-index",
-  "/compare/pick-n-pull-vs-lkq-pick-your-part",
-  "/compare/car-part-vs-junkyard-index",
   "/map",
   "/privacy",
   "/terms",
@@ -143,8 +140,15 @@ const documents = new Set([
   "/request-yard",
 ]);
 
+const retiredCompareRoutes = new Set([
+  "/compare/row52-vs-junkyard-index",
+  "/compare/pick-n-pull-vs-lkq-pick-your-part",
+  "/compare/car-part-vs-junkyard-index",
+]);
+
 const routes = new Set([
   ...documents,
+  ...retiredCompareRoutes,
   "/",
   "/yards",
   "/status",
@@ -908,6 +912,9 @@ const serve = Effect.fnUntraced(function* (
   if (path !== route && !path.startsWith("//")) return redirect(route + url.search);
 
   if (route === "/parts-puller") return redirect("/bounties" + url.search);
+
+  if (retiredCompareRoutes.has(route))
+    return redirect("/guides/how-to-search-junkyard-inventory" + url.search);
 
   if (statusPath(path))
     return yield* api

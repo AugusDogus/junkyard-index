@@ -18,7 +18,7 @@ export function searchHead(parameterized: boolean) {
       {
         name: "keywords",
         content:
-          "junkyard,salvage yard,auto parts,used car parts,pick your part,LKQ,Row52,self-service auto parts,car parts search,junkyard inventory",
+          "junkyard,salvage yard,auto parts,used car parts,pick your part,LKQ,Pick-n-Pull,self-service auto parts,car parts search,junkyard inventory",
       },
       { name: "robots", content: parameterized ? "noindex, follow" : "index, follow" },
       ...(parameterized
