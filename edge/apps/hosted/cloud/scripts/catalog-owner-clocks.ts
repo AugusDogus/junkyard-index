@@ -36,22 +36,12 @@ export const verifyCatalogOwnerClocks = Effect.fnUntraced(function* (
   const vins = fixture.map((v) => v.vin);
   const page = { vins, baselined: true, reprojectYard: false };
 
-  const reconcile = (
-    vehicles: typeof fixture,
-    observedVins: string[],
-    explicit: string[],
-    at: number,
-  ) =>
+  const reconcile = (vehicles: typeof fixture, observedVins: string[], at: number) =>
     sql.withTransaction(
-      reconcileYardInventory(
-        { yards: [yard], vehicles, observedVins, explicitlyObservedVins: new Set(explicit) },
-        at,
-        scope,
-        page,
-      ),
+      reconcileYardInventory({ yards: [yard], vehicles, observedVins }, at, scope, page),
     );
 
-  yield* reconcile(fixture, vins, [], prior);
+  yield* reconcile(fixture, vins, prior);
   yield* sql`INSERT INTO inventory.yard(source,code,name,city,state,updated_at)
     VALUES ('pyp','clock-owner','High','City','MI',1),('pratt','clock-owner','Low','City','MI',1)`;
   yield* sql`UPDATE inventory.vehicle SET source='pyp', location_code='clock-owner' WHERE vin IN ('higher','explicit')`;
@@ -66,7 +56,7 @@ export const verifyCatalogOwnerClocks = Effect.fnUntraced(function* (
 
   const observed = [...accepted.map((v) => v.vin), "explicit"];
 
-  yield* reconcile(accepted, observed, ["explicit"], clock);
+  yield* reconcile(accepted, observed, clock);
 
   const actual =
     yield* sql`SELECT v.vin,v.source,v.last_seen_at::float8 AS last,v.missing_since_at::float8 AS missing,
@@ -86,18 +76,12 @@ export const verifyCatalogOwnerClocks = Effect.fnUntraced(function* (
   assert.deepEqual(actual, [
     expected("changed", yard.source, clock, null, 0, null),
     expected("explicit", "pyp", clock, null, 0, null),
-    expected("higher", "pyp", prior, null, 0, clock),
+    expected("higher", "pyp", clock, null, 0, null),
     expected("lower", yard.source, clock, null, 0, null),
     expected("missing", yard.source, prior, clock, 1, null),
     expected("restored", yard.source, clock, null, 0, null),
-    expected("unchanged", yard.source, prior, null, 0, clock),
+    expected("unchanged", yard.source, clock, null, 0, null),
   ]);
   // An older publisher may neither claim a protected VIN nor mark it missing.
-  assert(
-    yield* Effect.isFailure(
-      sql.withTransaction(
-        sql`UPDATE inventory.vehicle SET last_seen_at=${clock - 1} WHERE vin='higher'`,
-      ),
-    ),
-  );
+  assert(yield* Effect.isFailure(reconcile(accepted, observed, clock - 1)));
 });

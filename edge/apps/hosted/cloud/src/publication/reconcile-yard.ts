@@ -141,11 +141,6 @@ export function reconcileYardInventory(
         ON CONFLICT(vin) DO UPDATE SET ${sql.csv(fields)}`;
     }
 
-    if (change.observedOnly.length)
-      yield* sql`INSERT INTO inventory.vehicle_observation AS o(vin,observed_at)
-        SELECT vin,${commitClaimMs} FROM (${vins(change.observedOnly)}) s(vin)
-        ON CONFLICT(vin) DO UPDATE SET observed_at=excluded.observed_at WHERE o.observed_at < excluded.observed_at`;
-
     if (change.heartbeat.length)
       yield* sql`UPDATE inventory.vehicle SET last_seen_at=${commitClaimMs}, missing_since_at=NULL, missing_run_count=0 WHERE vin IN (${vins(change.heartbeat)})`;
 

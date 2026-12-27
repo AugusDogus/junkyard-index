@@ -14,7 +14,6 @@ type Listing = Omit<CensusVehicle, "source"> & { readonly source: Source };
 export interface YardSlice {
   readonly vehicles: readonly Listing[];
   readonly observedVins: readonly string[];
-  readonly explicitlyObservedVins?: ReadonlySet<string> | undefined;
   readonly yards: readonly PublishingYard[];
 }
 
@@ -144,8 +143,6 @@ export function planYardChanges(
 
   const observed = new Set(closed.observedVins);
 
-  const observedOnly: string[] = [];
-
   const heartbeat: string[] = [],
     restored: string[] = [],
     missing: string[] = [],
@@ -156,9 +153,7 @@ export function planYardChanges(
     if (changed.has(old.vin)) continue;
 
     if (observed.has(old.vin)) {
-      if (closed.explicitlyObservedVins && !closed.explicitlyObservedVins.has(old.vin)) {
-        observedOnly.push(old.vin);
-      } else if (isRetiredMirror(old.source, old.location_code)) {
+      if (isRetiredMirror(old.source, old.location_code)) {
         retiredMirrors.push(old.vin);
         changed.add(old.vin);
       } else {
@@ -180,7 +175,6 @@ export function planYardChanges(
 
   return {
     upserts,
-    observedOnly,
     heartbeat,
     restored,
     missing,
