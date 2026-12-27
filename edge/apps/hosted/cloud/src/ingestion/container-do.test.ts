@@ -336,6 +336,9 @@ describe("IngestionContainer placement constraints", () => {
     expect(props.env.CONTAINER_IDLE_SHUTDOWN_MS).toBe("60000");
     expect(props.env.NEXT_PUBLIC_APP_URL).toBe("https://junkyardindex.com");
     expect(Redacted.value(props.env.INGESTION_CONTAINER_SECRET)).toBe("test-ingestion-secret");
+    expect(props.env.INGESTION_RECORDINGS_URL).toBe(
+      "https://junkyard-index-daily-ingestion.augusdogus.workers.dev",
+    );
 
     // Stage 2b: container props never forward Turso or Upstash credentials,
     // and optionally forward BLOB_READ_WRITE_TOKEN only as a one-run read-only

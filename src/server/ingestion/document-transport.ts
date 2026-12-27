@@ -41,6 +41,7 @@ import {
   ProviderCapacityDeferred,
   type ProviderTurnDeferred,
 } from "./provider-chunk-clock";
+import { recordCapturedPage } from "./page-recorder";
 
 /** The part of a fetch Response that native HTML clients validate. Clients
  * keep owning status, redirect, URL, MIME, range and body checks. */
@@ -218,6 +219,7 @@ function isEvictedNavigationBodyError(cause: unknown): boolean {
  * fetch would, so the client's status check refuses it. */
 async function navigationDocument(
   response: BrowserNavigationResponse,
+  requestedUrl?: string,
 ): Promise<DocumentResponse> {
   let first = response.request();
   for (
@@ -228,19 +230,23 @@ async function navigationDocument(
     first = previous;
   if (first !== response.request()) {
     const hop = await first.response();
+    const hopHeaders = await navigationHeaders(hop);
+    recordCapturedPage({ transport: "browser", url: requestedUrl ?? response.url(), finalUrl: response.url(), status: hop?.status() ?? 0, headers: hopHeaders, body: null });
     return {
       status: hop?.status() ?? 0,
       url: response.url(),
       redirected: true,
-      headers: await navigationHeaders(hop),
+      headers: hopHeaders,
       body: null,
     };
   }
   const status = response.status();
   const headers = await navigationHeaders(response);
+  let rawBytes: Uint8Array | null = null;
   let body: Response["body"];
   try {
-    body = bodyStream(await response.body());
+    rawBytes = await response.body();
+    body = bodyStream(rawBytes);
   } catch (cause) {
     if (!isEvictedNavigationBodyError(cause)) throw cause;
     if (status !== 200) {
@@ -256,6 +262,7 @@ async function navigationDocument(
       );
     }
   }
+  recordCapturedPage({ transport: "browser", url: requestedUrl ?? response.url(), finalUrl: response.url(), status, headers, body: rawBytes });
   return {
     status,
     url: response.url(),
@@ -391,15 +398,15 @@ function browser(
           },
           init.signal,
         );
+        const rawBytes = document.body === null ? null : Buffer.from(document.body, "base64");
+        const docHeaders = new Headers(document.headers);
+        recordCapturedPage({ transport: "browser", url, finalUrl: document.url || url, status: document.status, headers: docHeaders, body: rawBytes });
         return {
           status: document.status,
           url: document.url,
           redirected: document.redirected,
-          headers: new Headers(document.headers),
-          body:
-            document.body === null
-              ? null
-              : bodyStream(Buffer.from(document.body, "base64")),
+          headers: docHeaders,
+          body: rawBytes === null ? null : bodyStream(rawBytes),
         };
       }
       const response = await page.goto(url, {
@@ -410,7 +417,7 @@ function browser(
         throw new Error(
           `Browser navigation to ${url} returned no document response; the page did not load a new document.`,
         );
-      return navigationDocument(response);
+      return navigationDocument(response, url);
     });
   return (url, init) =>
     observeProviderBrowserDocument(url, page.ordinaryReceipt, () =>

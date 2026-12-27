@@ -597,6 +597,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   /** Checked before starting each chunk so deploy drain saves progress cleanly
    * without cutting off staging or publishing once crawling completes. */
   readonly shouldDrain?: () => Effect.Effect<boolean>;
+  /** Enables chunk-bundled raw-page recording for this pass when true. */
+  readonly recordingEnabled?: boolean;
 }) {
   const { source, day, runId, runner, deadlineMs, hardDeadlineMs, progressStore } = params;
   const republish = params.republish ?? false;
@@ -1355,6 +1357,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     let consecutiveCooldowns = 0;
     let batchContinuation: ChunkRequest["batchContinuation"] = undefined;
     let batchSlices = 0;
+    let recordingChunkSeq = 0;
     let completed = false;
     let resumedPublish: CensusIdentity | null = null;
     let publishFailures = 0;
@@ -2510,6 +2513,14 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       }
 
       if (batchContinuation !== undefined) chunkRequest = { ...chunkRequest, batchContinuation };
+
+      if (batchContinuation === undefined && params.recordingEnabled) {
+        recordingChunkSeq += 1;
+        chunkRequest = {
+          ...chunkRequest,
+          recording: { enabled: true, chunkSeq: recordingChunkSeq },
+        };
+      }
 
       const chunkResult = yield* runner.runChunk(chunkRequest).pipe(Effect.result);
 

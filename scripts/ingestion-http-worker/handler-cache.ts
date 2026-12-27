@@ -1,7 +1,11 @@
+import type { RecordingsR2Bucket } from "../../src/server/ingestion/page-recorder";
 import { createIngestionContainerHandler } from "../ingestion-container/server";
 import { CONTAINER_ONLY_SOURCES } from "./container-only-sources";
 
-export type WorkerEnvBindings = Record<string, string | undefined>;
+export type WorkerEnvBindings = Record<string, unknown> & {
+  readonly INGESTION_CONTAINER_SECRET?: string;
+  readonly RECORDINGS_BUCKET?: RecordingsR2Bucket;
+};
 export type ChunkHandler = ReturnType<typeof createIngestionContainerHandler>;
 
 // JSRPC returns a single JSON string directly without DO TCP framing overhead.

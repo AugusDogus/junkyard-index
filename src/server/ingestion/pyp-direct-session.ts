@@ -22,6 +22,7 @@ import {
   type PypCurlCall,
 } from "./pyp-field-step";
 import { recordPypNativeResponse } from "./pyp-native-observer";
+import { recordCapturedPage } from "./page-recorder";
 
 export type PypPageFetchResult =
   | { readonly kind: "page"; readonly page: PypInventoryPage }
@@ -214,7 +215,7 @@ async function requestOnce(
     USER_AGENT,
     ...options.headers.flatMap((header) => ["--header", header]),
     "--write-out",
-    `%{stderr}${STATUS_MARKER}%{http_code}\t%{size_request}\t%header{cf-mitigated}\t%header{retry-after}`,
+    `%{stderr}${STATUS_MARKER}%{http_code}\t%{size_request}\t%header{cf-mitigated}\t%header{retry-after}\t%{url_effective}\t%header{content-type}\t%header{cf-cache-status}\t%header{age}`,
     url,
   ];
   const { error, body, stderr } = await new Promise<{
@@ -247,10 +248,11 @@ async function requestOnce(
       passive,
     );
   if (error) throw curlFailure(error, diagnostic);
-  const [statusRaw, , mitigation, retryAfterRaw] = metadata.split("\t");
+  const [statusRaw, , mitigation, retryAfterRaw, effectiveUrlRaw, contentTypeRaw, cfCacheStatusRaw, ageRaw] = metadata.split("\t");
   if (!statusRaw || !/^\d{3}$/.test(statusRaw))
     throw new Error("PYP curl response omitted HTTP status");
   const status = Number(statusRaw);
+  recordCapturedPage({ transport: "curl", url, finalUrl: effectiveUrlRaw?.trim() || url, status, fetchedAt: receivedAt, headers: ([["content-type", contentTypeRaw], ["cf-cache-status", cfCacheStatusRaw], ["age", ageRaw], ["retry-after", retryAfterRaw]] as const).flatMap(([k, v]) => (v?.trim() ? [[k, v.trim()] as const] : [])), body: body.length > 0 ? body : null });
   const challenge = mitigation?.trim().toLowerCase() === "challenge";
   const retryAfterMs = parseRetryAfterHeader(retryAfterRaw);
   if (status === 404 && options.allowNotFound) {
@@ -420,7 +422,7 @@ async function requestBatchOnce(
       "--output",
       item.outputPath,
       "--write-out",
-      `${BATCH_MARKER}${item.index}\t%{http_code}\t%{size_request}\t%header{cf-mitigated}\t%header{retry-after}\t%{exitcode}\n`,
+      `${BATCH_MARKER}${item.index}\t%{http_code}\t%{size_request}\t%header{cf-mitigated}\t%header{retry-after}\t%{exitcode}\t%{url_effective}\t%header{content-type}\t%header{cf-cache-status}\t%header{age}\n`,
       item.url,
     );
   }
@@ -447,6 +449,7 @@ async function requestBatchOnce(
         readonly mitigation: string;
         readonly retryAfterRaw: string;
         readonly exitCode: number | null;
+        readonly extra: readonly string[];
       }
     >();
     for (const line of stdout.split("\n")) {
@@ -459,6 +462,7 @@ async function requestBatchOnce(
         mitigation = "",
         retryAfterRaw = "",
         exitCodeRaw = "",
+        ...extra
       ] = line.split("\t");
       const parsedIndex = Number(indexRaw);
       if (!Number.isSafeInteger(parsedIndex)) continue;
@@ -471,6 +475,7 @@ async function requestBatchOnce(
         mitigation: mitigation.trim(),
         retryAfterRaw: retryAfterRaw.trim(),
         exitCode: parsedExit,
+        extra: extra.map((s) => s.trim()),
       });
     }
 
@@ -509,6 +514,7 @@ async function requestBatchOnce(
         responses.push({ kind: "retry_single" });
         continue;
       }
+      recordCapturedPage({ transport: "curl", url: item.url, finalUrl: meta.extra[0] || item.url, status, fetchedAt: receivedAt, headers: ([["content-type", meta.extra[1]], ["cf-cache-status", meta.extra[2]], ["age", meta.extra[3]], ["retry-after", meta.retryAfterRaw]] as const).flatMap(([k, v]) => (v ? [[k, v] as const] : [])), body: body && body.length > 0 ? body : null });
       const challenge = meta.mitigation.toLowerCase() === "challenge";
       const retryAfterMs = parseRetryAfterHeader(meta.retryAfterRaw);
       if (status === 404 && item.allowNotFound) {

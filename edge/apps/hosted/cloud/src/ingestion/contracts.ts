@@ -26,6 +26,11 @@ const BatchContinuation = Schema.Struct({
   offset: Schema.Int.check(Schema.isGreaterThan(0)),
 });
 
+const ChunkRecordingOption = Schema.Struct({
+  enabled: Schema.Boolean,
+  chunkSeq: Schema.Int.check(Schema.isGreaterThan(0)),
+});
+
 export const KernelUsageEvent = Schema.Struct({
   id: Schema.NonEmptyString,
   source: Schema.NonEmptyString,
@@ -73,6 +78,7 @@ export const ChunkRequest = Schema.Struct({
   previousCursor: Schema.optionalKey(Schema.Unknown),
   sourceContext: Schema.optionalKey(Schema.Unknown),
   batchContinuation: Schema.optionalKey(BatchContinuation),
+  recording: Schema.optionalKey(ChunkRecordingOption),
 });
 
 export type ChunkRequest = typeof ChunkRequest.Type;
