@@ -68,6 +68,7 @@ import {
   CHECKPOINT_RESUME_DELAY_MS,
   CHECKPOINT_RESUME_ERROR,
   CONTAINER_UNAVAILABLE_COOLDOWN_MS,
+  EXPIRED_LIFETIME_RESTART_ERROR,
   formatCheckpointCooldownError,
   formatContainerUnavailableCooldownError,
   formatHardDeadlineResumeError,
@@ -261,6 +262,10 @@ const MAX_VEHICLES_PER_PART = 1000;
 const MAX_CHUNKS_PER_RUN = 250;
 const MAX_BATCH_CONTINUATION_SLICES = 100;
 const MID_CRAWL_HTTP_403_RE = /\b(?:HTTP\s*403|received\s+(?:HTTP\s*)?403)\b/iu;
+
+const EXPIRED_CENSUS_LIFETIME_RE =
+  /(?:census(?:\s+lifetime)?\s+expired|run\s+deadline\s+expired|one-day\s+deadline\s+expired|one-hour\s+census\s+deadline|48-hour\s+deadline\s+exceeded|census\s+exceeded\s+(?:one\s+hour|its\s+one-hour\s+bound)|24-hour\s+crawl\s+limit\s+exceeded|18-hour\s+limit(?:\s+exceeded|\s+for\s+evidence)|run\s+start\s+timestamp\s+is\s+more\s+than\s+5\s+minutes\s+in\s+the\s+future|less\s+than\s+one\s+chunk\s+left\s+before\s+its\s+(?:one-day|three-day\s+\w+\s+census)\s+deadline|set-date\s+searches\s+no\s+longer\s+answer\s+for\s+the\s+catalog:.*older\s+than)/iu;
+
 const MAX_CONSECUTIVE_ZERO_PROGRESS_COOLDOWNS = 4;
 const DEFAULT_PART_IO_RETRY_DELAYS_MS: readonly number[] = [100, 250, 500];
 const HARD_DEADLINE_CLEANUP_TIMEOUT = Duration.seconds(15);
@@ -505,7 +510,9 @@ const adoptEarlierProgress = Effect.fnUntraced(function* (
       continue;
     }
 
-    const saved = yield* store.save({ ...earlier, day });
+    const { expiredRestartUsed: _priorDayRestart, ...carriedEarlier } = earlier;
+    void _priorDayRestart;
+    const saved = yield* store.save({ ...carriedEarlier, day });
 
     if (!saved) return { status: "missing" } as const;
 
@@ -1352,6 +1359,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     let resumedPublish: CensusIdentity | null = null;
     let publishFailures = 0;
     let crawlStartedAt = startedAt;
+    let resumedFromCheckpoint = false;
+    let expiredRestartUsed = attempt.previousError === EXPIRED_LIFETIME_RESTART_ERROR;
 
     let resumed = publishedCheckpoint;
     publishedCheckpoint = null;
@@ -1707,6 +1716,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           : undefined;
       consecutiveCooldowns = resumed.consecutiveCooldowns ?? 0;
       crawlStartedAt = checkpointCrawlStartedAt(resumed) ?? startedAt;
+      resumedFromCheckpoint = cursor !== undefined;
+
+      if (resumed.expiredRestartUsed) expiredRestartUsed = true;
+
       collector = createRunDiagnosticCollector(resumed.diagnostics);
 
       if (resumed.pendingPublish) {
@@ -2272,6 +2285,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           observed,
           streamedParts: [...streamedParts],
           vinYards,
+          ...(expiredRestartUsed ? { expiredRestartUsed: true } : undefined),
         };
 
         const withState =
@@ -2323,6 +2337,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         yards,
         vehicles,
         observed,
+        ...(expiredRestartUsed ? { expiredRestartUsed: true } : undefined),
       };
 
       const withState =
@@ -2345,6 +2360,22 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       return checkpointDiagnostics !== undefined
         ? { ...withCooldowns, diagnostics: checkpointDiagnostics }
         : withCooldowns;
+    };
+
+    const forgiveExpiredCheckpoint = (errorMessage: string) => {
+      if (
+        progressStore === undefined ||
+        !resumedFromCheckpoint ||
+        expiredRestartUsed ||
+        !EXPIRED_CENSUS_LIFETIME_RE.test(errorMessage)
+      ) {
+        return null;
+      }
+
+      return Effect.logWarning(
+        "Discarding expired checkpoint after census lifetime error; scheduling fresh restart",
+        { source, day, runId, error: errorMessage },
+      ).pipe(Effect.andThen(stop("held", EXPIRED_LIFETIME_RESTART_ERROR)));
     };
 
     let completedChunks = 0;
@@ -2584,6 +2615,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           });
         }
 
+        const forgiven = forgiveExpiredCheckpoint(chunkResult.failure.message);
+
+        if (forgiven !== null) return yield* forgiven;
+
         return yield* stop(
           chunkResult.failure.transient ? "held" : "rejected",
           chunkResult.failure.message,
@@ -2670,11 +2705,16 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       }
 
       if (chunk.status === "failed") {
+        const failureError = chunk.errors.join("; ") || `Source ${source} chunk failed.`;
+        const forgiven = forgiveExpiredCheckpoint(failureError);
+
+        if (forgiven !== null) return yield* forgiven;
+
         collector.recordChunk(chunk);
 
         return yield* stop(
           chunk.failureKind === "deterministic" ? "rejected" : "held",
-          chunk.errors.join("; ") || `Source ${source} chunk failed.`,
+          failureError,
         );
       }
 
