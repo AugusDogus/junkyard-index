@@ -2,7 +2,7 @@ import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 import { Effect, Schema } from "effect";
 import { createInMemoryPartStore } from "../testing/replay.ts";
 import { VerifiedYardOutcomes } from "./brand.ts";
-import { EngineProgress, type EngineCursorEnvelope } from "./progress.ts";
+import { EngineProgress, type EngineCursorEnvelope, type StagedVehicleEntry } from "./progress.ts";
 import {
   AuthoritativeRosterJoin,
   PageBody,
@@ -35,7 +35,9 @@ type FaultKind =
   | "bad_row_exact_stock"
   | "bad_row_exact_vin"
   | "join_lag_and_conflict"
-  | "cross_yard_vin"
+  | "cross_yard_seen_beats_kept"
+  | "cross_yard_seen_both_prior_b"
+  | "cross_yard_seen_both_tie_first"
   | "stated_total_way_off";
 
 type LotChange = "arrive_a" | "leave_a" | "sell_out_camry" | "arrive_b" | "leave_b";
@@ -73,6 +75,8 @@ interface NightRecord {
   readonly expectedKeptA: readonly string[];
   readonly expectedKeptB: readonly string[];
   readonly keptDatesPreserved: boolean;
+  readonly crossYardVin: string | null;
+  readonly warnings: readonly string[];
 }
 
 const VALID_VINS: readonly string[] = Array.from(
@@ -529,8 +533,73 @@ class MultiNightSim {
       });
     }
 
-    if (fault === "cross_yard_vin" && this.lotA[0] !== undefined && enrichBRows[0] !== undefined) {
-      enrichBRows[0] = { ...enrichBRows[0], vin: this.lotA[0].vin };
+    let crossYardVin: string | null = null;
+    let movedFromA: PlainCar | null = null;
+    let extraCivicRowA: SimRow | null = null;
+
+    if (fault === "cross_yard_seen_beats_kept") {
+      movedFromA = this.priorA.find((p) => p.model === "Civic") ?? null;
+
+      if (movedFromA !== null) {
+        crossYardVin = movedFromA.vin;
+        const movedStock = `MOVED-B-${night}`;
+
+        rosterBRows.push({
+          vin: movedFromA.vin,
+          year: movedFromA.year,
+          make: movedFromA.make,
+          model: movedFromA.model,
+          stock: movedStock,
+        });
+        enrichBRows.push({
+          stock: movedStock,
+          vin: movedFromA.vin,
+          year: movedFromA.year,
+          make: movedFromA.make,
+          model: movedFromA.model,
+        });
+      }
+    } else if (fault === "cross_yard_seen_both_prior_b") {
+      const sharedFromB =
+        this.lotB.find(
+          (c) =>
+            this.priorB.some((p) => p.vin === c.vin) && !this.priorA.some((p) => p.vin === c.vin),
+        ) ?? null;
+
+      if (sharedFromB !== null) {
+        crossYardVin = sharedFromB.vin;
+        extraCivicRowA = {
+          vin: sharedFromB.vin,
+          year: sharedFromB.year,
+          make: sharedFromB.make,
+          model: "Civic",
+          stock: `DUP-A-${night}`,
+        };
+      }
+    } else if (fault === "cross_yard_seen_both_tie_first") {
+      const freshVin = `1HGCM82633A20${String(night).padStart(4, "0")}`;
+      crossYardVin = freshVin;
+      extraCivicRowA = {
+        vin: freshVin,
+        year: 2020,
+        make: "Honda",
+        model: "Civic",
+        stock: `TIE-A-${night}`,
+      };
+      rosterBRows.push({
+        vin: freshVin,
+        year: 2020,
+        make: "Honda",
+        model: "Civic",
+        stock: `TIE-B-${night}`,
+      });
+      enrichBRows.push({
+        stock: `TIE-B-${night}`,
+        vin: freshVin,
+        year: 2020,
+        make: "Honda",
+        model: "Civic",
+      });
     }
 
     const fetchImpl = async (input: string | URL): Promise<Response> => {
@@ -538,12 +607,18 @@ class MultiNightSim {
 
       if (url === "https://sim.example/a/menu") {
         const models = activeModels.map((m) => {
-          const base = (byModelA.get(m)?.length ?? 0) + (m === "Civic" ? 1 : 0);
+          const civicFiltered =
+            m === "Civic" && movedFromA !== null
+              ? (byModelA.get(m) ?? []).filter((c) => c.vin !== movedFromA?.vin).length
+              : (byModelA.get(m)?.length ?? 0);
+
+          const base = civicFiltered + (m === "Civic" ? 1 : 0);
 
           const extra =
             m === "Civic" &&
-            (fault === "bad_row_exact_stock" || fault === "bad_row_exact_vin") &&
-            departedTarget !== undefined
+            (((fault === "bad_row_exact_stock" || fault === "bad_row_exact_vin") &&
+              departedTarget !== undefined) ||
+              extraCivicRowA !== null)
               ? 1
               : 0;
 
@@ -577,7 +652,10 @@ class MultiNightSim {
           });
         }
 
-        const cars = [...(byModelA.get(modelName) ?? [])];
+        const cars =
+          modelName === "Civic" && movedFromA !== null
+            ? (byModelA.get(modelName) ?? []).filter((c) => c.vin !== movedFromA?.vin)
+            : [...(byModelA.get(modelName) ?? [])];
 
         if (fault === "slice_short_one" && modelName === "Civic" && cars.length > 1) cars.pop();
 
@@ -588,7 +666,23 @@ class MultiNightSim {
         });
 
         if (modelName === "Civic") {
-          rows.push(recurringBad);
+          if (extraCivicRowA !== null) {
+            servedVinsA.push(extraCivicRowA.vin);
+            rows.push(extraCivicRowA);
+          }
+
+          if (movedFromA !== null) {
+            rows.push({
+              vin: movedFromA.vin,
+              year: movedFromA.year,
+              make: movedFromA.make,
+              model: movedFromA.model,
+              stock: "BAD-MOVED",
+              bad: true,
+            });
+          } else {
+            rows.push(recurringBad);
+          }
 
           if (fault === "bad_row_exact_stock" && departedTarget !== undefined) {
             rows.push({
@@ -720,13 +814,10 @@ class MultiNightSim {
     const outA = findOutcome("yard-a");
     const outB = findOutcome("yard-b");
 
-    const yardAPublished = allPublished
-      .filter((e) => e.vehicle.locationCode === "yard-a")
-      .map((e) => e.vehicle.vin);
-
-    const yardBPublished = allPublished
-      .filter((e) => e.vehicle.locationCode === "yard-b")
-      .map((e) => e.vehicle.vin);
+    const yardAEntries = allPublished.filter((e) => e.vehicle.locationCode === "yard-a");
+    const yardBEntries = allPublished.filter((e) => e.vehicle.locationCode === "yard-b");
+    const yardAPublished = yardAEntries.map((e) => e.vehicle.vin);
+    const yardBPublished = yardBEntries.map((e) => e.vehicle.vin);
 
     const yardAKept =
       outA !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outA)
@@ -741,8 +832,9 @@ class MultiNightSim {
     let keptDatesPreserved = true;
 
     const applyPublisher = (
+      yardCode: "yard-a" | "yard-b",
       prior: readonly PlainCar[],
-      pubVins: readonly string[],
+      pubEntries: readonly StagedVehicleEntry[],
       keptVins: readonly string[],
       lot: readonly PlainCar[],
     ) => {
@@ -750,10 +842,23 @@ class MultiNightSim {
       const lotByVin = new Map(lot.map((c) => [c.vin, c]));
       const next: PlainCar[] = [];
 
-      for (const vin of pubVins) {
-        const base = lotByVin.get(vin) ?? priorByVin.get(vin);
+      for (const entry of pubEntries) {
+        const v = entry.vehicle;
+        const base = lotByVin.get(v.vin) ?? priorByVin.get(v.vin);
 
-        if (base !== undefined) next.push({ ...base, lastSeenNight: night });
+        next.push(
+          base !== undefined
+            ? { ...base, yardCode, lastSeenNight: night }
+            : {
+                vin: v.vin,
+                year: v.year,
+                make: v.make,
+                model: v.model,
+                stock: v.stockNumber ?? entry.identityKey,
+                yardCode,
+                lastSeenNight: night,
+              },
+        );
       }
 
       for (const vin of keptVins) {
@@ -769,12 +874,17 @@ class MultiNightSim {
     };
 
     if (outA !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outA)) {
-      this.priorA = applyPublisher(this.priorA, yardAPublished, yardAKept, this.lotA);
+      this.priorA = applyPublisher("yard-a", this.priorA, yardAEntries, yardAKept, this.lotA);
     }
 
     if (outB !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outB)) {
-      this.priorB = applyPublisher(this.priorB, yardBPublished, yardBKept, this.lotB);
+      this.priorB = applyPublisher("yard-b", this.priorB, yardBEntries, yardBKept, this.lotB);
     }
+
+    const warnings =
+      ChunkRunOutcome.$is("Complete")(finalOutcome) || ChunkRunOutcome.$is("Failed")(finalOutcome)
+        ? finalOutcome.diagnostics.warnings
+        : [];
 
     this.history.push({
       night,
@@ -795,6 +905,8 @@ class MultiNightSim {
       expectedKeptA: [...expectedKeptA],
       expectedKeptB: [...expectedKeptB],
       keptDatesPreserved,
+      crossYardVin,
+      warnings,
     });
   }
 }
@@ -833,7 +945,9 @@ export default test<Act, { actions: number }, { engine: typeof simHost }>({
     "bad-row-exact-match-kept": 5,
     "asymmetric-join-accepted": 5,
     "crash-resume-completed": 10,
-    "cross-yard-vin-held": 3,
+    "cross-yard-seen-beats-kept": 3,
+    "cross-yard-prior-owner-resolved": 3,
+    "cross-yard-first-yard-resolved": 3,
   },
 
   choices(w): Choice<Act>[] {
@@ -859,7 +973,18 @@ export default test<Act, { actions: number }, { engine: typeof simHost }>({
       choice<Act>({ op: "run_night", fault: "bad_row_exact_stock", crashMidCrawl: false }, 3),
       choice<Act>({ op: "run_night", fault: "bad_row_exact_vin", crashMidCrawl: true }, 3),
       choice<Act>({ op: "run_night", fault: "join_lag_and_conflict", crashMidCrawl: false }, 4),
-      choice<Act>({ op: "run_night", fault: "cross_yard_vin", crashMidCrawl: false }, 2),
+      choice<Act>(
+        { op: "run_night", fault: "cross_yard_seen_beats_kept", crashMidCrawl: false },
+        3,
+      ),
+      choice<Act>(
+        { op: "run_night", fault: "cross_yard_seen_both_prior_b", crashMidCrawl: false },
+        3,
+      ),
+      choice<Act>(
+        { op: "run_night", fault: "cross_yard_seen_both_tie_first", crashMidCrawl: false },
+        3,
+      ),
       choice<Act>({ op: "run_night", fault: "stated_total_way_off", crashMidCrawl: false }, 2),
     );
 
@@ -986,13 +1111,58 @@ export default test<Act, { actions: number }, { engine: typeof simHost }>({
       );
     }
 
-    if (r.fault === "cross_yard_vin") {
+    const crossVin = r.crossYardVin;
+
+    if (r.fault === "cross_yard_seen_beats_kept" && crossVin !== null) {
       assert(
-        r.yardAStatus === "KeptYard" && r.yardBStatus === "KeptYard",
-        "inv1-cross-yard-vin-holds-both",
-        "Cross-yard VIN not held.",
+        r.yardAStatus === "AcceptedYard" && r.yardBStatus === "AcceptedYard",
+        "inv1-cross-yard-seen-beats-kept-not-held",
+        `Cross-yard seen-beats-kept held yard(s): a=${r.yardAStatus} b=${r.yardBStatus}.`,
       );
-      w.collect("cross-yard-vin-held");
+      assert(
+        setB.has(crossVin) && !setA.has(crossVin) && !keptSetA.has(crossVin),
+        "inv1-cross-yard-seen-beats-kept",
+        `Seen VIN ${crossVin} was not published in yard-b and dropped from yard-a kept.`,
+      );
+      w.collect("cross-yard-seen-beats-kept");
+    }
+
+    if (r.fault === "cross_yard_seen_both_prior_b" && crossVin !== null) {
+      assert(
+        r.yardAStatus === "AcceptedYard" && r.yardBStatus === "AcceptedYard",
+        "inv1-cross-yard-prior-owner-not-held",
+        `Cross-yard prior-owner held yard(s): a=${r.yardAStatus} b=${r.yardBStatus}.`,
+      );
+      assert(
+        setB.has(crossVin) && !setA.has(crossVin),
+        "inv1-cross-yard-prior-owner-wins",
+        `Prior owner yard-b did not win cross-yard VIN ${crossVin}.`,
+      );
+      assert(
+        r.warnings.some((msg) => msg.includes(crossVin)),
+        "inv1-cross-yard-prior-owner-noted",
+        `Missing diagnostic note for cross-yard VIN ${crossVin}.`,
+      );
+      w.collect("cross-yard-prior-owner-resolved");
+    }
+
+    if (r.fault === "cross_yard_seen_both_tie_first" && crossVin !== null) {
+      assert(
+        r.yardAStatus === "AcceptedYard" && r.yardBStatus === "AcceptedYard",
+        "inv1-cross-yard-first-yard-not-held",
+        `Cross-yard first-yard tie-break held yard(s): a=${r.yardAStatus} b=${r.yardBStatus}.`,
+      );
+      assert(
+        setA.has(crossVin) && !setB.has(crossVin),
+        "inv1-cross-yard-first-yard-wins",
+        `First yard yard-a did not win cross-yard tie VIN ${crossVin}.`,
+      );
+      assert(
+        r.warnings.some((msg) => msg.includes(crossVin)),
+        "inv1-cross-yard-first-yard-noted",
+        `Missing diagnostic note for cross-yard VIN ${crossVin}.`,
+      );
+      w.collect("cross-yard-first-yard-resolved");
     }
 
     if (
