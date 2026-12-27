@@ -84,8 +84,8 @@ const MINIMUM_UNIQUE_INVENTORY: Record<IngestionSource, number> = {
   lonestarimports: 843,
   // Complete 43-donor native catalog and details: 41 accepted, two rejects.
   alshned: 13,
-  // 71 complete Hollander Stores yards, 88,540 accepted donors.
-  hollanderstores: 29_492,
+  // 72 complete Hollander Stores yards, 90,928 accepted donors.
+  hollanderstores: 30_288,
   // Complete C&S native store: 59 accepted of 64 items.
   cstruck: 19,
   // Six complete HTP supplier stores, with per-supplier quality floors.
