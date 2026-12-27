@@ -207,6 +207,7 @@ const ProgressCheckpointV1 = Schema.Struct({
   crawlStartedAt: Schema.optionalKey(natural),
   cursor: Schema.Unknown,
   checkpointState: Schema.optionalKey(Schema.Unknown),
+  checkpointStatePath: Schema.optionalKey(Schema.NonEmptyString),
   pendingPublish: Schema.optionalKey(CensusIdentity),
   pagesProcessed: natural,
   raw: natural,
@@ -236,6 +237,7 @@ const ProgressCheckpointV2 = Schema.Struct({
   crawlStartedAt: Schema.optionalKey(natural),
   cursor: Schema.Unknown,
   checkpointState: Schema.optionalKey(Schema.Unknown),
+  checkpointStatePath: Schema.optionalKey(Schema.NonEmptyString),
   pendingPublish: Schema.optionalKey(CensusIdentity),
   staged: Schema.optionalKey(Schema.Boolean),
   pagesProcessed: natural,
@@ -531,6 +533,7 @@ export function storeProgressCheckpoint(
 export interface ClearProgressCheckpointOptions {
   readonly keepParts?: boolean;
   readonly extraPartKeys?: readonly string[];
+  readonly preserveCheckpointStatePaths?: readonly string[];
 }
 
 export function clearProgressCheckpoint(
@@ -543,6 +546,7 @@ export function clearProgressCheckpoint(
 
   return Effect.gen(function* () {
     const keysToDelete: string[] = [];
+    const preservedStatePaths = new Set(options?.preserveCheckpointStatePaths ?? []);
 
     if (!options?.keepParts) {
       const existing = yield* bucket.get(key).pipe(Effect.catchCause(() => Effect.succeed(null)));
@@ -562,11 +566,21 @@ export function clearProgressCheckpoint(
               keysToDelete.push(progressCheckpointPartKey(day, source, index));
             }
           }
+
+          if (
+            manifest?.checkpointStatePath !== undefined &&
+            isR2CheckpointStatePath(manifest.checkpointStatePath) &&
+            !preservedStatePaths.has(manifest.checkpointStatePath)
+          ) {
+            keysToDelete.push(manifest.checkpointStatePath);
+          }
         }
       }
 
       if (options?.extraPartKeys) {
-        for (const extraKey of options.extraPartKeys) keysToDelete.push(extraKey);
+        for (const extraKey of options.extraPartKeys) {
+          if (!preservedStatePaths.has(extraKey)) keysToDelete.push(extraKey);
+        }
       }
 
       if (bucket.list) {
@@ -795,6 +809,33 @@ export function readRunDiagnostics(
     if (!object) return null;
 
     return yield* object.text();
+  }).pipe(Effect.provide(RuntimeContext.phantom));
+}
+
+const R2_CHECKPOINT_STATE_RE =
+  /^checkpoint-state\/v1\/[a-z0-9-]+\/[A-Za-z0-9._-]+\/[a-f0-9-]+\.json\.gz$/u;
+
+export function isR2CheckpointStatePath(path: string): boolean {
+  return R2_CHECKPOINT_STATE_RE.test(path);
+}
+
+export function storeCheckpointState(bucket: HandoffBucket, path: string, packed: string) {
+  return bucket
+    .put(path, packed, {
+      httpMetadata: { contentType: "text/plain" },
+    })
+    .pipe(Effect.asVoid, Effect.provide(RuntimeContext.phantom));
+}
+
+export function readCheckpointState(bucket: HandoffBucket, path: string) {
+  return Effect.gen(function* () {
+    const object = yield* bucket.get(path);
+
+    if (!object) return null;
+
+    const text = yield* object.text();
+
+    return text.length > 0 ? text : null;
   }).pipe(Effect.provide(RuntimeContext.phantom));
 }
 

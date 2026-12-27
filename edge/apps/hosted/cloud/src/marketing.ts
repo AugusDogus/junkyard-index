@@ -14,7 +14,7 @@ import {
 import { planAction, type PricingViewer } from "@junkyard-index/marketing/pricing-plans";
 import { donorPhotos } from "./photos/bucket.ts";
 import { photoPrefix } from "./photos/donor-photo.ts";
-import { storeDonorPhotoPath } from "./photos/donor-photo-write.ts";
+import { storeDonorPhotoPath, storeDonorPhotoReferencePath } from "./photos/donor-photo-write.ts";
 import { preservedPhotoResponse } from "./photos/photo-response.ts";
 import {
   permitsKilleenRead,
@@ -455,9 +455,20 @@ const serve = Effect.fnUntraced(function* (
       : yield* HttpServerResponse.json({ error: result.error }, { status: result.status });
   }
 
-  if (request.method === "PUT" && path.startsWith(storeDonorPhotoPath)) {
+  if (
+    (request.method === "PUT" || request.method === "GET") &&
+    (path.startsWith(storeDonorPhotoPath) || path.startsWith(storeDonorPhotoReferencePath))
+  ) {
     if (!(yield* hasOracleAccess(request.headers.authorization)))
       return HttpServerResponse.empty({ status: 404 });
+
+    if (request.method === "GET") {
+      const loaded = yield* api.readInventoryBuffered(
+        serializeRequestInit(new URL(path, url.origin), { method: "GET" }),
+      );
+
+      return serializedResponseToHttp(loaded);
+    }
 
     const body = yield* request.arrayBuffer.pipe(
       Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(4_000_000)),

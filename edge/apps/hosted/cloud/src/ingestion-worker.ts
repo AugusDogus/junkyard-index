@@ -26,6 +26,7 @@ import {
 } from "./ingestion/better-stack-providers.ts";
 import {
   type AutorecyclerOrgGeoLedgerStore,
+  type CheckpointStateStore,
   type KernelUsageLedgerStore,
   runSourceDailyIngestion,
   type ProgressCheckpointStore,
@@ -65,6 +66,7 @@ import {
   parseDiagnosticsPath,
   parseHandoffPath,
   readAutorecyclerOrgGeos,
+  readCheckpointState,
   readHandoffSnapshot,
   readKernelUsageEntries,
   readProgressCheckpoint,
@@ -74,6 +76,7 @@ import {
   readUrgiisCensusSeeds,
   readWeberbrothersDetailCache,
   readYardDropGuardState,
+  storeCheckpointState,
   storeHandoffSnapshot,
   storeProgressCheckpoint,
   storeRunDiagnostics,
@@ -139,6 +142,13 @@ const handoffSnapshots = Cloudflare.R2.Bucket("HandoffSnapshots", {
     {
       id: "expire-progress-checkpoints",
       prefix: "progress/v2/",
+      deleteObjectsTransition: {
+        condition: { type: "Age", maxAge: PROGRESS_CHECKPOINT_RETENTION_SECONDS },
+      },
+    },
+    {
+      id: "expire-checkpoint-states",
+      prefix: "checkpoint-state/v1/",
       deleteObjectsTransition: {
         condition: { type: "Age", maxAge: PROGRESS_CHECKPOINT_RETENTION_SECONDS },
       },
@@ -666,6 +676,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
   saveTerminalCursor: (record: TerminalCursorRecord) => Effect.Effect<void>,
   loadPreviousCursor: (source: IngestionSource) => Effect.Effect<unknown>,
   progressStoreForSource: (source: IngestionSource) => ProgressCheckpointStore,
+  checkpointStateStore: CheckpointStateStore,
   kernelUsageStore: KernelUsageLedgerStore,
   autorecyclerOrgGeoStore: AutorecyclerOrgGeoLedgerStore,
   weberbrothersDetailCacheStore: WeberbrothersDetailCacheStore,
@@ -818,6 +829,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                   hardDeadlineMs: hardPassDeadlineMs,
                   republish,
                   progressStore: progressStoreForSource(source),
+                  checkpointStateStore,
                   kernelUsageStore,
                   autorecyclerOrgGeoStore,
                   weberbrothersDetailCacheStore,
@@ -1084,6 +1096,15 @@ export default DailyIngestion.make(
     const progressStoreForSource = (source: IngestionSource) =>
       createSourceProgressStore(handoffBucket, source);
 
+    const checkpointStateStore: CheckpointStateStore = {
+      load: (path) =>
+        readCheckpointState(handoffBucket, path).pipe(
+          Effect.catchCause(() => Effect.succeed(null)),
+        ),
+      save: (path, packed) => storeCheckpointState(handoffBucket, path, packed),
+      delete: (paths) => deleteBucketKeys(handoffBucket, paths).pipe(Effect.ignore),
+    };
+
     const kernelUsageStore: KernelUsageLedgerStore = {
       load: (source, month) => readKernelUsageEntries(handoffBucket, source, month),
       merge: (source, month, events) =>
@@ -1238,6 +1259,7 @@ export default DailyIngestion.make(
         saveTerminalCursor,
         loadPreviousCursor,
         progressStoreForSource,
+        checkpointStateStore,
         kernelUsageStore,
         autorecyclerOrgGeoStore,
         weberbrothersDetailCacheStore,

@@ -3,9 +3,10 @@ import { createHash } from "node:crypto";
 import { RuntimeContext } from "alchemy";
 import { ByteSize, Effect, Option, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
-import { photoHash, photoSize } from "./donor-photo.ts";
+import { photoHash, photoSize, photoType } from "./donor-photo.ts";
 
 export const storeDonorPhotoPath = "/internal/donor-photos/";
+export const storeDonorPhotoReferencePath = "/internal/donor-photo-references/";
 
 export interface DonorPhotoWriter {
   readonly put: (
@@ -15,6 +16,16 @@ export interface DonorPhotoWriter {
       readonly httpMetadata?: { readonly contentType?: string };
     },
   ) => Effect.Effect<unknown, unknown, RuntimeContext>;
+  readonly get?: (key: string) => Effect.Effect<
+    {
+      readonly size: number;
+      readonly httpMetadata?: { readonly contentType?: string };
+      readonly bytes: () => Effect.Effect<Uint8Array, unknown, RuntimeContext>;
+      readonly text: () => Effect.Effect<string, unknown, RuntimeContext>;
+    } | null,
+    unknown,
+    RuntimeContext
+  >;
 }
 
 function detectPhotoType(bytes: Uint8Array): "image/jpeg" | "image/png" | null {
@@ -67,5 +78,124 @@ export const storeDonorPhoto = Effect.fnUntraced(function* (
   return HttpServerResponse.empty({
     status: 204,
     headers: { "cache-control": "private, no-store" },
+  });
+});
+
+export const readDonorPhoto = Effect.fnUntraced(function* (
+  pathname: string,
+  bucket: DonorPhotoWriter,
+) {
+  const hash = pathname.slice(storeDonorPhotoPath.length);
+
+  if (!Schema.is(photoHash)(hash)) return HttpServerResponse.empty({ status: 400 });
+
+  if (!bucket.get) return HttpServerResponse.empty({ status: 503 });
+
+  const object = yield* bucket
+    .get("donor-photos/" + hash)
+    .pipe(Effect.provide(RuntimeContext.phantom), Effect.option);
+
+  if (Option.isNone(object)) return HttpServerResponse.empty({ status: 503 });
+
+  if (object.value === null)
+    return HttpServerResponse.empty({
+      status: 404,
+      headers: { "cache-control": "private, no-store" },
+    });
+
+  const contentType = object.value.httpMetadata?.contentType;
+
+  if (!Schema.is(photoSize)(object.value.size) || !Schema.is(photoType)(contentType))
+    return HttpServerResponse.empty({ status: 503 });
+
+  const bytes = yield* object.value
+    .bytes()
+    .pipe(Effect.provide(RuntimeContext.phantom), Effect.option);
+
+  if (Option.isNone(bytes)) return HttpServerResponse.empty({ status: 503 });
+
+  return HttpServerResponse.uint8Array(bytes.value, {
+    status: 200,
+    headers: {
+      "content-type": contentType,
+      "content-length": String(bytes.value.byteLength),
+      "cache-control": "private, no-store",
+    },
+  });
+});
+
+export const storeDonorPhotoReference = Effect.fnUntraced(function* (
+  pathname: string,
+  bucket: DonorPhotoWriter,
+) {
+  const refHash = pathname.slice(storeDonorPhotoReferencePath.length);
+
+  if (!Schema.is(photoHash)(refHash)) return HttpServerResponse.empty({ status: 400 });
+
+  const request = yield* HttpServerRequest.HttpServerRequest;
+
+  const text = yield* request.text.pipe(
+    Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(1024)),
+    Effect.option,
+  );
+
+  if (Option.isNone(text)) return HttpServerResponse.empty({ status: 400 });
+
+  const photoSha = text.value.trim();
+
+  if (!Schema.is(photoHash)(photoSha)) return HttpServerResponse.empty({ status: 400 });
+
+  const stored = yield* bucket
+    .put("donor-photo-references/" + refHash, new TextEncoder().encode(photoSha), {
+      httpMetadata: { contentType: "text/plain" },
+    })
+    .pipe(Effect.provide(RuntimeContext.phantom), Effect.option);
+
+  if (Option.isNone(stored)) return HttpServerResponse.empty({ status: 503 });
+
+  return HttpServerResponse.empty({
+    status: 204,
+    headers: { "cache-control": "private, no-store" },
+  });
+});
+
+export const readDonorPhotoReference = Effect.fnUntraced(function* (
+  pathname: string,
+  bucket: DonorPhotoWriter,
+) {
+  const refHash = pathname.slice(storeDonorPhotoReferencePath.length);
+
+  if (!Schema.is(photoHash)(refHash)) return HttpServerResponse.empty({ status: 400 });
+
+  if (!bucket.get) return HttpServerResponse.empty({ status: 503 });
+
+  const object = yield* bucket
+    .get("donor-photo-references/" + refHash)
+    .pipe(Effect.provide(RuntimeContext.phantom), Effect.option);
+
+  if (Option.isNone(object)) return HttpServerResponse.empty({ status: 503 });
+
+  if (object.value === null)
+    return HttpServerResponse.empty({
+      status: 404,
+      headers: { "cache-control": "private, no-store" },
+    });
+
+  const text = yield* object.value
+    .text()
+    .pipe(Effect.provide(RuntimeContext.phantom), Effect.option);
+
+  if (Option.isNone(text)) return HttpServerResponse.empty({ status: 503 });
+
+  const photoSha = text.value.trim();
+
+  if (!Schema.is(photoHash)(photoSha)) return HttpServerResponse.empty({ status: 503 });
+
+  return HttpServerResponse.text(photoSha, {
+    status: 200,
+    headers: {
+      "content-type": "text/plain",
+      "cache-control": "private, no-store",
+    },
   });
 });

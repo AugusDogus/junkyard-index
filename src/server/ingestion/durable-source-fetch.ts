@@ -157,6 +157,9 @@ type OnVehicleBatch = (
 ) => Effect.Effect<void, never, never>;
 
 export interface DurableSourceFetchRuntimeOptions {
+  /** Loads checkpoint state (URG census, Hollander cursor, U Pull R Parts
+   * directory, AutoRecycler Ario state) from R2 handoff or fallback store. */
+  readonly loadCheckpointState?: (path: string) => Promise<unknown>;
   /** Loads an R2-backed URG IIS census seed (under `urgiis-census-seeds/v1/`). */
   readonly loadUrgiisCensusSeed?: (path: string) => Promise<unknown>;
   /** Live per-source crawl context hydrated from Postgres / R2 by the Worker. */
@@ -175,6 +178,7 @@ interface FetchContext {
   urgiisRun?: UrgiisRun;
   previousCursor?: unknown;
   requestedAt?: number;
+  loadCheckpointState?: (path: string) => Promise<unknown>;
   loadUrgiisCensusSeed?: (path: string) => Promise<unknown>;
   sourceContext?: DurableSourceCrawlContext;
   weberbrothersDetailCache?: WeberbrothersDetailCache;
@@ -183,6 +187,41 @@ interface FetchContext {
   onYards: OnYards;
   yardsByCode: Map<string, Yard>;
   vehiclesByVin: Map<string, CanonicalVehicle>;
+}
+
+function resolveCheckpointStateLoader(
+  context: FetchContext,
+): (path: string) => Promise<unknown> {
+  if (context.loadCheckpointState) return context.loadCheckpointState;
+  const blobToken = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+  if (blobToken) {
+    return async (path) =>
+      (await IngestionSnapshotStore.vercelBlob(blobToken).load(path))
+        .checkpointState;
+  }
+  return async (path) => {
+    throw new Error(
+      `Checkpoint state ${path} cannot be loaded because no R2 checkpoint loader or BLOB_READ_WRITE_TOKEN is configured. Prior published inventory is preserved; restart the run.`,
+    );
+  };
+}
+
+function resolveDonorPhotoStore(): DonorPhotoStore {
+  const mirrorUrl = process.env.DONOR_PHOTO_MIRROR_URL?.trim();
+  const mirrorToken = process.env.DONOR_PHOTO_MIRROR_TOKEN?.trim();
+  if (mirrorUrl && mirrorToken) {
+    return DonorPhotoStore.remoteR2({
+      url: mirrorUrl,
+      token: mirrorToken,
+    });
+  }
+  const blobToken = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+  if (blobToken) {
+    return DonorPhotoStore.vercelBlob(blobToken);
+  }
+  throw new Error(
+    "Donor photo storage is not configured: set DONOR_PHOTO_MIRROR_URL and DONOR_PHOTO_MIRROR_TOKEN for R2 storage. Prior published inventory is preserved.",
+  );
 }
 
 async function resolvePreviousCursor(
@@ -282,12 +321,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
                 );
               },
             }),
-            loadState: async (path) =>
-              (
-                await IngestionSnapshotStore.vercelBlob(
-                  env.BLOB_READ_WRITE_TOKEN,
-                ).load(path)
-              ).checkpointState,
+            loadState: resolveCheckpointStateLoader(context),
             startCursor: cursor,
             maxPages: chunkPages,
             previousAcceptedCount: null,
@@ -1132,11 +1166,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
               ) {
                 return await context.loadUrgiisCensusSeed(path);
               }
-              return (
-                await IngestionSnapshotStore.vercelBlob(
-                  env.BLOB_READ_WRITE_TOKEN,
-                ).load(path)
-              ).checkpointState;
+              return await resolveCheckpointStateLoader(context)(path);
             },
             maxPages: context.maxPages,
             onBatch: context.onBatch,
@@ -1857,18 +1887,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.yardsByCode,
     ),
   utpap: async (cursor, context) => {
-    const basePhotoStore = DonorPhotoStore.vercelBlob(
-      env.BLOB_READ_WRITE_TOKEN,
-    );
-    const mirrorUrl = process.env.DONOR_PHOTO_MIRROR_URL;
-    const mirrorToken = process.env.DONOR_PHOTO_MIRROR_TOKEN;
-    const photoStore =
-      mirrorUrl && mirrorToken
-        ? DonorPhotoStore.withMirror(basePhotoStore, {
-            url: mirrorUrl,
-            token: mirrorToken,
-          })
-        : basePhotoStore;
+    const photoStore = resolveDonorPhotoStore();
     return toFetchedChunk(
       await runIngestionEffect(
         streamUtpapInventory({
@@ -1892,18 +1911,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
     );
   },
   chesterfield: async (cursor, context) => {
-    const basePhotoStore = DonorPhotoStore.vercelBlob(
-      env.BLOB_READ_WRITE_TOKEN,
-    );
-    const mirrorUrl = process.env.DONOR_PHOTO_MIRROR_URL;
-    const mirrorToken = process.env.DONOR_PHOTO_MIRROR_TOKEN;
-    const photoStore =
-      mirrorUrl && mirrorToken
-        ? DonorPhotoStore.withMirror(basePhotoStore, {
-            url: mirrorUrl,
-            token: mirrorToken,
-          })
-        : basePhotoStore;
+    const photoStore = resolveDonorPhotoStore();
     return toFetchedChunk(
       await runIngestionEffect(
         streamChesterfieldInventory({
@@ -2124,12 +2132,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
           startCursor: cursor,
           onBatch: context.onBatch,
           onYards: context.onYards,
-          loadState: async (path) =>
-            (
-              await IngestionSnapshotStore.vercelBlob(
-                env.BLOB_READ_WRITE_TOKEN,
-              ).load(path)
-            ).checkpointState,
+          loadState: resolveCheckpointStateLoader(context),
           ...(loadHistory ? { loadHistory } : {}),
         }),
       ),
@@ -2207,12 +2210,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
     return toFetchedChunk(
       await runIngestionEffect(
         streamAutorecyclerInventory({
-          loadArioState: async (path) =>
-            (
-              await IngestionSnapshotStore.vercelBlob(
-                env.BLOB_READ_WRITE_TOKEN,
-              ).load(path)
-            ).checkpointState,
+          loadArioState: resolveCheckpointStateLoader(context),
           onBatch: context.onBatch,
           onYards: context.onYards,
           startCursor: cursor,
@@ -2429,6 +2427,7 @@ export async function fetchDurableSourceChunk<
           urgiisRun,
           previousCursor,
           requestedAt,
+          loadCheckpointState: runtimeOptions?.loadCheckpointState,
           loadUrgiisCensusSeed: runtimeOptions?.loadUrgiisCensusSeed,
           sourceContext: runtimeOptions?.sourceContext,
           weberbrothersDetailCache: runtimeOptions?.weberbrothersDetailCache,
