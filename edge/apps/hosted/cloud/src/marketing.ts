@@ -97,6 +97,8 @@ import { serveModelPage } from "./infrastructure/model-page-route.ts";
 import { fetchSiteAsset, serveMakePage } from "./infrastructure/make-page-route.ts";
 import { legacyInventorySlug } from "./infrastructure/legacy-inventory-route.ts";
 import { sitemapKind } from "./infrastructure/sitemap-route.ts";
+import { readPageArt, withSearchArt } from "./infrastructure/drawing-art.ts";
+import { artMarkup } from "@junkyard-index/marketing/stand-in/page-art";
 import { marketingBuild, marketingCompatibility } from "./infrastructure/worker-build.ts";
 import { hasOracleAccess, oracleKey, oracleKeyName } from "./infrastructure/oracle-access.ts";
 import { statusPath } from "./status/path.ts";
@@ -1401,7 +1403,9 @@ const serve = Effect.fnUntraced(function* (
       browseJson = loadedBrowse;
 
       if (Option.isSome(searchRes) && searchRes.value.status === 200) {
-        preloadedSearchBody = serializedResponseText(searchRes.value);
+        preloadedSearchBody = serializedResponseText(
+          yield* withSearchArt(searchRes.value, yield* decodeBinding(env.ASSETS), url),
+        );
       }
 
       if (Option.isSome(savedRes) && "state" in savedRes.value) {
@@ -1488,12 +1492,14 @@ const serve = Effect.fnUntraced(function* (
 
     const cookie = sessionCookie(request.headers.cookie);
 
+    const found = yield* api.readInventoryBuffered(
+      serializeRequestInit(url, {
+        headers: searchHeaders(request.headers, cookie),
+      }),
+    );
+
     return serializedResponseToHttp(
-      yield* api.readInventoryBuffered(
-        serializeRequestInit(url, {
-          headers: searchHeaders(request.headers, cookie),
-        }),
-      ),
+      yield* withSearchArt(found, yield* decodeBinding(env.ASSETS), url),
     );
   }
 
@@ -1620,7 +1626,11 @@ const serve = Effect.fnUntraced(function* (
         catch: () => new AssetUnavailable(),
       });
 
-      const page = yardDocument(shell, model);
+      const art = yield* readPageArt(assets, url, model.drawings ?? "").pipe(
+        Effect.catch(() => Effect.fail(new AssetUnavailable())),
+      );
+
+      const page = yardDocument(shell, model, artMarkup(art));
 
       if (page === null) return HttpServerResponse.empty({ status: 503 });
 

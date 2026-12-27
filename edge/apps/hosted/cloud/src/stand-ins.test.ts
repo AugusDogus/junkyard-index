@@ -41,7 +41,7 @@ test("a page's cars get the shape stored for their VIN pattern", async () => {
 });
 
 test("every card names its drawing, and only cars without a photo bring theirs", async () => {
-  const page = await db.runPromise(
+  const { page, needed } = await db.runPromise(
     withStandIns({
       nbHits: 4,
       hits: [
@@ -65,13 +65,13 @@ test("every card names its drawing, and only cars without a photo bring theirs",
     { ...undecoded, imageUrl: " ", bodyType: null, drawing: "covered" },
     { objectID: "partial" },
   ]);
-  expect(Object.keys(page.art).toSorted()).toEqual(["base", "covered", "ford_focus-2008"]);
+  expect(needed).toBe("ford_focus-2008:sedan,covered");
 });
 
-test("a page where every car has a photo carries no art", async () => {
-  const page = await db.runPromise(
+test("a page where every car has a photo needs no drawing", async () => {
+  const { needed } = await db.runPromise(
     withStandIns({ hits: [{ ...sedan, imageUrl: "https://photos.test/1.jpg" }] }),
   );
 
-  expect(page.art).toEqual({});
+  expect(needed).toBe("");
 });

@@ -18,7 +18,9 @@ import { buttonVariants } from "../../../components/ui/button-variants.ts";
 import { FullTrial } from "../../../components/pricing/plans.ts";
 import { VehicleRow } from "../../../components/yard/VehicleRow.tsx";
 import { StandInArt } from "../../../components/stand-in/StandIn.tsx";
-import { artForList, standInFor } from "../../../components/stand-in/stand-in-for.ts";
+import { drawingFiles } from "../../../components/stand-in/drawing-files.ts";
+import { pageArt } from "../../../components/stand-in/page-art.ts";
+import { neededForList, standInFor } from "../../../components/stand-in/stand-in-for.ts";
 
 export async function getStaticPaths() {
   const catalog = await readModelCatalog();
@@ -86,9 +88,12 @@ const standIns = new Map(
   }),
 );
 
-const art = artForList(
-  arrivals.map(({ vehicle }) => vehicle),
-  standIns,
+const art = pageArt(
+  neededForList(
+    arrivals.map(({ vehicle }) => vehicle),
+    standIns,
+  ),
+  new Map(Object.entries(drawingFiles)),
 );
 
 const nodes = [

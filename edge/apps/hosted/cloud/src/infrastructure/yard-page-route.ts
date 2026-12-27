@@ -15,6 +15,8 @@ export const YardHead = Schema.Struct({
 export const YardDocument = Schema.Struct({
   ...YardHead.fields,
   html: Schema.NonEmptyString,
+  /** The drawings the page points at, as page-art.ts writes them. */
+  drawings: Schema.optionalKey(Schema.String),
   proof: Schema.optionalKey(KilleenDocumentProof),
 });
 
@@ -25,7 +27,8 @@ const escape = (text: string) =>
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;");
 
-export function yardDocument(shell: string, model: typeof YardDocument.Type) {
+/** Puts a yard page together. `art` is the markup of its drawings. */
+export function yardDocument(shell: string, model: typeof YardDocument.Type, art = "") {
   const marker = "<div data-yard-content></div>";
 
   if (
@@ -41,7 +44,7 @@ export function yardDocument(shell: string, model: typeof YardDocument.Type) {
     ["YARD_DOCUMENT_DESCRIPTION", escape(model.description)],
     ["/YARD_CANONICAL_PATH", model.canonical],
     ["%2FYARD_CANONICAL_PATH", encodeURIComponent(model.canonical)],
-    [marker, model.html],
+    [marker, art + model.html],
   ]);
 
   const template = model.noIndexFollow

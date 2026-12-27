@@ -2,7 +2,7 @@ import type { BodyType } from "@junkyard-index/inventory/search-card";
 import { type BodySpec, bodies } from "./bodies.ts";
 import { unknownCover } from "./cover.ts";
 import { domId } from "./drawing-id.ts";
-import type { ModelSpec } from "./model-drawing.ts";
+import type { ModelSpec } from "./model-spec.ts";
 
 const round = (value: number) => Number(value.toFixed(1));
 

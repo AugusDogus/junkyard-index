@@ -1,6 +1,7 @@
 import type { BodyType } from "@junkyard-index/inventory/search-card";
-import { artFor, drawingFor } from "./catalog.ts";
 import type { DrawingId } from "./drawing-id.ts";
+import { drawingFor } from "./drawing-index.ts";
+import { writeNeeded } from "./page-art.ts";
 import type { StandInCar } from "./picture.ts";
 
 /** A picture whose drawing the catalog named. */
@@ -19,16 +20,16 @@ interface Listed {
   readonly addedAt: number;
 }
 
-/** The art for a list: only cars without a photo need theirs in the page. */
-export const artForList = (
+/** The drawings a list needs in its page: only those of cars without a photo. */
+export const neededForList = (
   cars: readonly { readonly vin: string; readonly imageUrl: string | null }[],
   standIns: ReadonlyMap<string, ListedStandIn>,
 ) =>
-  artFor(
+  writeNeeded(
     cars.flatMap((car) => {
       const standIn = car.imageUrl?.trim() ? undefined : standIns.get(car.vin);
 
-      return standIn ? [standIn.drawing] : [];
+      return standIn ? [standIn] : [];
     }),
   );
 

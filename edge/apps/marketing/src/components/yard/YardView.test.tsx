@@ -95,6 +95,8 @@ function makeYardDocument(options?: {
   return doc;
 }
 
+const yardHtml = (...input: Parameters<typeof renderYardView>) => renderYardView(...input).html;
+
 function bountiesStripHtml(html: string): string {
   return html.match(/<aside aria-labelledby="yard-bounties-title"[\s\S]*?<\/aside>/u)?.[0] ?? "";
 }
@@ -121,7 +123,7 @@ describe("YardView local bounties strip", () => {
       },
     ];
 
-    const stripHtml = bountiesStripHtml(renderYardView(doc, bounties));
+    const stripHtml = bountiesStripHtml(yardHtml(doc, bounties));
 
     expect(stripHtml).toContain("Parts requests near this yard");
     expect(stripHtml).toContain("Become a puller");
@@ -171,7 +173,7 @@ describe("YardView local bounties strip", () => {
       },
     ];
 
-    const stripHtml = bountiesStripHtml(renderYardView(doc, bounties));
+    const stripHtml = bountiesStripHtml(yardHtml(doc, bounties));
     const [beforeDetails = "", insideDetails = ""] = stripHtml.split("<details");
 
     expect(beforeDetails).toContain("Oil pump plate and gears");
@@ -237,7 +239,7 @@ describe("YardView local bounties strip", () => {
       },
     ];
 
-    const strip3 = bountiesStripHtml(renderYardView(doc, threeBounties));
+    const strip3 = bountiesStripHtml(yardHtml(doc, threeBounties));
     const [before3 = "", inside3 = ""] = strip3.split("<details");
 
     expect(before3).toContain("Oil pump plate and gears");
@@ -273,7 +275,7 @@ describe("YardView local bounties strip", () => {
       },
     ];
 
-    const strip4 = bountiesStripHtml(renderYardView(doc, fourBounties));
+    const strip4 = bountiesStripHtml(yardHtml(doc, fourBounties));
 
     expect(strip4).toContain("3 more parts requests, up to $120");
     expect(strip4).toContain("Instrument cluster");
@@ -298,7 +300,7 @@ describe("YardView local bounties strip", () => {
       },
     ];
 
-    const html = renderYardView(doc, bounties);
+    const html = yardHtml(doc, bounties);
 
     expect(html).toContain("Parts requests near this yard");
     expect(html).toContain("Puller gets $100");
@@ -314,7 +316,7 @@ describe("YardView base-nova layout", () => {
       makes: ["Ford", "Honda", "Toyota"],
     });
 
-    const html = renderYardView(doc, []);
+    const html = yardHtml(doc, []);
     const matches = html.match(/Last checked Dec 16/gu) ?? [];
 
     expect(matches).toHaveLength(1);
@@ -342,7 +344,7 @@ describe("YardView base-nova layout", () => {
     ];
 
     const doc = makeYardDocument({ makes });
-    const html = renderYardView(doc, []);
+    const html = yardHtml(doc, []);
 
     expect(html).toContain("More makes (+8)");
     expect(html).toContain("<details");
@@ -372,7 +374,7 @@ describe("YardView base-nova layout", () => {
     ];
 
     const doc = makeYardDocument({ makes, routeSuffix: "/make/volvo" });
-    const html = renderYardView(doc, []);
+    const html = yardHtml(doc, []);
     const beforeDetails = html.split("<details")[0] ?? "";
 
     expect(beforeDetails).toContain("/make/volvo");
@@ -381,7 +383,7 @@ describe("YardView base-nova layout", () => {
 
   test("right-aligns contact and alert CTA groups with secondary actions left and primary action right", () => {
     const doc = makeYardDocument({ makes: ["Ford", "Honda"] });
-    const html = renderYardView(doc, []);
+    const html = yardHtml(doc, []);
 
     const appleIndex = html.indexOf("Apple Maps");
     const directionsIndex = html.indexOf("Directions");
@@ -397,7 +399,7 @@ describe("YardView base-nova layout", () => {
 
   test("preserves photo data attributes and the Row pill", () => {
     const doc = makeYardDocument({ makes: ["Ford", "Honda"] });
-    const html = renderYardView(doc, []);
+    const html = yardHtml(doc, []);
 
     expect(html).toContain("data-yard-photo");
     expect(html).toContain('data-original="https://cdn.example.test/donor-1.jpg"');
@@ -408,7 +410,7 @@ describe("YardView base-nova layout", () => {
 describe("YardView contextual alert placement", () => {
   test("renders contextual alert card directly without experiment markers or puller contact row", () => {
     const doc = makeYardDocument();
-    const html = renderYardView(doc, []);
+    const html = yardHtml(doc, []);
 
     expect(html).toContain('data-alert-cta="yard_page"');
     expect(html).toContain("Notify me when a matching car arrives at PICK-n-PULL San Antonio");
@@ -420,7 +422,7 @@ describe("YardView contextual alert placement", () => {
 
   test("shows header alert link only when there are more than 5 vehicles so one alert message shows per screen", () => {
     const shortDoc = makeYardDocument();
-    const shortHtml = renderYardView(shortDoc, []);
+    const shortHtml = yardHtml(shortDoc, []);
     expect(shortHtml).not.toContain('data-alert-cta="yard_header"');
     expect(shortHtml).toContain('data-alert-cta="yard_page"');
 
@@ -429,7 +431,7 @@ describe("YardView contextual alert placement", () => {
       page: { ...shortDoc.page, total: 12 },
     };
 
-    const longHtml = renderYardView(longDoc, []);
+    const longHtml = yardHtml(longDoc, []);
     expect(longHtml).toContain('data-alert-cta="yard_header"');
     expect(longHtml).toContain('data-alert-cta="yard_page"');
 
@@ -438,14 +440,14 @@ describe("YardView contextual alert placement", () => {
       yard: { ...longDoc.yard, dormant: { kind: "emptied" as const, since: "2026-12-19" } },
     };
 
-    expect(renderYardView(dormantDoc, [])).not.toContain('data-alert-cta="yard_header"');
+    expect(yardHtml(dormantDoc, [])).not.toContain('data-alert-cta="yard_header"');
   });
 });
 
 describe("YardView vehicle photo lightbox triggers", () => {
   test("wraps donor photos in lightbox trigger buttons and opens lightbox from non-linked titles", () => {
     const manualDoc = makeYardDocument({ makes: ["Ford"] });
-    const manualHtml = renderYardView(manualDoc, []);
+    const manualHtml = yardHtml(manualDoc, []);
 
     expect(manualHtml).toContain("data-yard-photo-trigger");
     expect(manualHtml).toContain('aria-label="Inspect photo of 2014 Ford Model1 SE"');
@@ -459,7 +461,7 @@ describe("YardView vehicle photo lightbox triggers", () => {
       yard: { ...manualDoc.yard, source: "pyp" as const },
     };
 
-    const deepHtml = renderYardView(deepLinkedDoc, []);
+    const deepHtml = yardHtml(deepLinkedDoc, []);
     expect(deepHtml).toContain("data-yard-photo-trigger");
     expect(deepHtml).toContain("data-yard-listing");
     expect(deepHtml).not.toContain("data-yard-photo-open");
@@ -480,7 +482,7 @@ test("rows without a photo are drawn, and rows with one say what to draw if it f
 
   const model = { ...doc, page: { ...doc.page, vehicles } };
 
-  const html = renderYardView(
+  const { html, drawings } = renderYardView(
     model,
     [],
     new Map([
@@ -489,11 +491,11 @@ test("rows without a photo are drawn, and rows with one say what to draw if it f
     ]),
   );
 
-  expect(html.match(/<g id="si-sedan">/gu)).toHaveLength(1);
-  expect(html).not.toContain('<g id="si-van">');
+  // The page needs the first car's drawing. The second loads its own if its photo fails.
+  expect(drawings).toBe("sedan");
   expect(html).toContain('href="#si-sedan"');
   expect(html).toContain(`data-car="${second.vin}" data-drawing="van" data-body="van"`);
 
   // Without body types the rows stay as they were.
-  expect(renderYardView(model, [])).not.toContain("si-");
+  expect(yardHtml(model, [])).not.toContain("si-");
 });

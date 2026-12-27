@@ -281,7 +281,9 @@ export const readYardPage = Effect.fnUntraced(function* (
     Effect.orElseSucceed(() => new Map()),
   );
 
-  const html = yield* Effect.try(() => renderYardView(model, localBounties, bodyTypes));
+  const { html, drawings } = yield* Effect.try(() =>
+    renderYardView(model, localBounties, bodyTypes),
+  );
 
   const document = {
     title: model.title,
@@ -289,6 +291,7 @@ export const readYardPage = Effect.fnUntraced(function* (
     canonical: model.canonical,
     noIndexFollow: model.noIndexFollow,
     html,
+    ...(drawings ? { drawings } : undefined),
   };
 
   return yield* HttpServerResponse.json(proof ? { ...document, proof } : document, {
