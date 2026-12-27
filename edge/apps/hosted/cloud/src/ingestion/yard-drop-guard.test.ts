@@ -1271,3 +1271,274 @@ test("single-yard source dropping >60% preserves live inventory, saves Day 1 fla
     }).pipe(Effect.scoped, Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
+
+test("keptYards avoids false >60% drop-guard triggers without counting kept cars as observed, catches genuine >60% drops on confirmed+kept, and holds only the yard over 30%", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const clock = yield* TestClock.make();
+      const r2 = createMockR2();
+      const day1 = "2026-12-24";
+      const day2 = "2026-12-25";
+      const day3 = "2026-12-26";
+      const day1Ms = Date.parse(`${day1}T10:00:00Z`);
+      const day2Ms = Date.parse(`${day2}T10:00:00Z`);
+      const day3Ms = Date.parse(`${day3}T10:00:00Z`);
+      const arrivalIso = `${day1}T08:00:00.000Z`;
+
+      yield* seedSourceCensusBaseline({
+        source: "row52",
+        runId: "r52-seed",
+        publishedAt: day1Ms - 86_400_000,
+        accepted: 10_200,
+        sha256: "f".repeat(64),
+        yards: [
+          { code: "Y1", accepted: 100 },
+          { code: "Y2", accepted: 10_100 },
+        ],
+      });
+
+      const y1Vehicles = Array.from({ length: 100 }, (_, i) =>
+        makeVehicle("row52", "Y1", "5KPY1", i + 1, arrivalIso),
+      );
+
+      const y2Vehicles = Array.from({ length: 10_100 }, (_, i) =>
+        makeVehicle("row52", "Y2", "5KPY2", i + 1, arrivalIso),
+      );
+
+      yield* TestClock.setTime(day1Ms).pipe(Effect.provideService(Clock.Clock, clock));
+
+      const d1 = yield* runSourceDailyIngestion({
+        source: "row52",
+        day: day1,
+        runId: "r52-d1",
+        yardDropGuardStore: r2.yardDropGuardStore,
+        runner: {
+          runChunk: () =>
+            Effect.succeed({
+              source: "row52",
+              status: "complete",
+              terminal: true,
+              cursor: { done: true },
+              pagesProcessed: 1,
+              raw: 10_200,
+              processed: 10_200,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: [...y1Vehicles, ...y2Vehicles],
+              yards: [makeYard("row52", "Y1"), makeYard("row52", "Y2")],
+              observedVins: [],
+              errors: [],
+            }),
+        },
+      }).pipe(Effect.provideService(Clock.Clock, clock));
+
+      expect(d1.status).toBe("published");
+
+      const [y1Day1Row] = yield* sql<{ last_seen_at: number }>`
+        SELECT last_seen_at::float8 AS last_seen_at FROM inventory.vehicle
+        WHERE source = 'row52' AND location_code = 'Y1' LIMIT 1`;
+
+      const day1SeenAt = y1Day1Row?.last_seen_at ?? 0;
+      expect(day1SeenAt).toBeGreaterThan(0);
+      yield* backdateCommittedAt("row52", day1, day1Ms + 1_000);
+
+      // Day 2: Y1 has 39 confirmed + 16 kept = 55 effective (45% drop <= 60%, 16/55 = 29.1% <= 30%).
+      // Confirmed alone (39) would look like a 61% drop > 60%, so drop guard must count confirmed + kept!
+      const y1KeptSlice = y1Vehicles.slice(39, 55);
+      const [firstKept, ...restKept] = y1KeptSlice.map((v) => ({ vin: v.vin, reason: "partial" }));
+
+      if (!firstKept) throw new Error("Expected kept vehicles");
+
+      yield* TestClock.setTime(day2Ms).pipe(Effect.provideService(Clock.Clock, clock));
+
+      const d2 = yield* runSourceDailyIngestion({
+        source: "row52",
+        day: day2,
+        runId: "r52-d2",
+        yardDropGuardStore: r2.yardDropGuardStore,
+        runner: {
+          runChunk: () =>
+            Effect.succeed({
+              source: "row52",
+              status: "complete",
+              terminal: true,
+              cursor: { done: true },
+              pagesProcessed: 1,
+              raw: 10_139,
+              processed: 10_139,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: [...y1Vehicles.slice(0, 39), ...y2Vehicles],
+              yards: [makeYard("row52", "Y1"), makeYard("row52", "Y2")],
+              keptYards: [{ code: "Y1", vehicles: [firstKept, ...restKept] }],
+              observedVins: [],
+              errors: [],
+            }),
+        },
+      }).pipe(Effect.provideService(Clock.Clock, clock));
+
+      expect(d2.status).toBe("published");
+
+      if (d2.status === "published") {
+        expect(d2.observed).toBe(10_139);
+        expect(d2.accepted).toBe(10_139);
+      }
+
+      expect(yield* liveCountForYard("row52", "Y1")).toBe(55);
+
+      const keptDates = yield* sql<{ last_seen_at: number }>`
+        SELECT last_seen_at::float8 AS last_seen_at FROM inventory.vehicle
+        WHERE vin IN (SELECT jsonb_array_elements_text(${JSON.stringify(y1KeptSlice.map((v) => v.vin))}::jsonb))`;
+
+      const [confirmedRow] = yield* sql<{ last_seen_at: number }>`
+        SELECT last_seen_at::float8 AS last_seen_at FROM inventory.vehicle
+        WHERE vin = ${y1Vehicles[0]?.vin ?? ""}`;
+
+      expect(keptDates).toHaveLength(16);
+      expect(keptDates.every((row) => row.last_seen_at === day1SeenAt)).toBe(true);
+      expect(confirmedRow?.last_seen_at ?? 0).toBeGreaterThan(day1SeenAt);
+      yield* backdateCommittedAt("row52", day2, day2Ms + 1_000);
+
+      // Day 3: Y1 has 20 confirmed + 20 kept = 40 effective -> 50% kept > 30% cap -> holds ONLY Y1 while Y2 publishes!
+      const overSlice = y1Vehicles.slice(20, 40);
+      const [firstOver, ...restOver] = overSlice.map((v) => ({ vin: v.vin, reason: "partial" }));
+
+      if (!firstOver) throw new Error("Expected over-cap kept vehicles");
+
+      yield* TestClock.setTime(day3Ms).pipe(Effect.provideService(Clock.Clock, clock));
+
+      const d3 = yield* runSourceDailyIngestion({
+        source: "row52",
+        day: day3,
+        runId: "r52-d3",
+        yardDropGuardStore: r2.yardDropGuardStore,
+        runner: {
+          runChunk: () =>
+            Effect.succeed({
+              source: "row52",
+              status: "complete",
+              terminal: true,
+              cursor: { done: true },
+              pagesProcessed: 1,
+              raw: 10_120,
+              processed: 10_120,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: [...y1Vehicles.slice(0, 20), ...y2Vehicles],
+              yards: [makeYard("row52", "Y1"), makeYard("row52", "Y2")],
+              keptYards: [{ code: "Y1", vehicles: [firstOver, ...restOver] }],
+              observedVins: [],
+              errors: [],
+            }),
+        },
+      }).pipe(Effect.provideService(Clock.Clock, clock));
+
+      expect(d3.status).toBe("published");
+
+      if (d3.status === "published") {
+        expect(d3.accepted).toBe(10_100);
+      }
+
+      // Y1 was preserved intact (55 live cars untouched), Y2 published cleanly.
+      expect(yield* liveCountForYard("row52", "Y1")).toBe(55);
+      expect(yield* liveCountForYard("row52", "Y2")).toBe(10_100);
+    }).pipe(Effect.scoped, Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("genuine >60% drop even after counting confirmed + kept is still held by drop guard", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const clock = yield* TestClock.make();
+      const r2 = createMockR2();
+      const day1 = "2026-12-24";
+      const day2 = "2026-12-25";
+      const day1Ms = Date.parse(`${day1}T10:00:00Z`);
+      const day2Ms = Date.parse(`${day2}T10:00:00Z`);
+      const arrivalIso = `${day1}T08:00:00.000Z`;
+
+      yield* seedSourceCensusBaseline({
+        source: "aero",
+        runId: "aero-seed-kept-drop",
+        publishedAt: day1Ms - 86_400_000,
+        accepted: 100,
+        sha256: "9".repeat(64),
+        yards: [{ code: "chicago", accepted: 100 }],
+      });
+
+      const vehicles = Array.from({ length: 100 }, (_, i) =>
+        makeVehicle("aero", "chicago", "5KPDR", i + 1, arrivalIso),
+      );
+
+      yield* TestClock.setTime(day1Ms).pipe(Effect.provideService(Clock.Clock, clock));
+
+      const d1 = yield* runSourceDailyIngestion({
+        source: "aero",
+        day: day1,
+        runId: "aero-kd1",
+        yardDropGuardStore: r2.yardDropGuardStore,
+        runner: {
+          runChunk: () =>
+            Effect.succeed({
+              source: "aero",
+              status: "complete",
+              terminal: true,
+              cursor: { done: true },
+              pagesProcessed: 1,
+              raw: 100,
+              processed: 100,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles,
+              yards: [makeYard("aero", "chicago")],
+              observedVins: [],
+              errors: [],
+            }),
+        },
+      }).pipe(Effect.provideService(Clock.Clock, clock));
+
+      expect(d1.status).toBe("published");
+      yield* backdateCommittedAt("aero", day1, day1Ms + 1_000);
+
+      // Day 2: 28 confirmed + 11 kept = 39 effective (28.2% kept <= 30%, 61% drop > 60%) -> held!
+      const keptSlice = vehicles.slice(28, 39);
+      const [first, ...rest] = keptSlice.map((v) => ({ vin: v.vin, reason: "partial" }));
+
+      if (!first) throw new Error("Expected kept slice");
+
+      yield* TestClock.setTime(day2Ms).pipe(Effect.provideService(Clock.Clock, clock));
+
+      const d2 = yield* runSourceDailyIngestion({
+        source: "aero",
+        day: day2,
+        runId: "aero-kd2",
+        yardDropGuardStore: r2.yardDropGuardStore,
+        runner: {
+          runChunk: () =>
+            Effect.succeed({
+              source: "aero",
+              status: "complete",
+              terminal: true,
+              cursor: { done: true },
+              pagesProcessed: 1,
+              raw: 28,
+              processed: 28,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: vehicles.slice(0, 28),
+              yards: [makeYard("aero", "chicago")],
+              keptYards: [{ code: "chicago", vehicles: [first, ...rest] }],
+              observedVins: [],
+              errors: [],
+            }),
+        },
+      }).pipe(Effect.provideService(Clock.Clock, clock));
+
+      expect(d2.status).toBe("rejected");
+      expect(yield* liveCountForYard("aero", "chicago")).toBe(100);
+    }).pipe(Effect.scoped, Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);

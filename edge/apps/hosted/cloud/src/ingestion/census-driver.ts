@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
 import { Cause, Clock, Duration, Effect, Exit, Option, Result, Schema } from "effect";
 import { isSqlError, LockTimeoutError, type SqlError } from "effect/sql/SqlError";
+import { eligibleKeptVinsByYard, liveSourceYardCounts } from "../publication/baseline.ts";
+import { KEPT_VEHICLE_LIMIT_PERCENT } from "../publication/source-policy.ts";
 import {
   censusPartDigest,
   openSourceCensus,
@@ -14,6 +16,8 @@ import {
 } from "../publication/source.ts";
 import type {
   CensusIdentity,
+  CensusKeptVehicle,
+  CensusKeptYard,
   CensusPart,
   CensusPlan,
   CensusVehicle,
@@ -765,7 +769,30 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     let collector = createRunDiagnosticCollector();
 
     const yardsByCode = new Map<string, CensusYard>();
+    const keptByYard = new Map<string, Map<string, string>>();
     const vinYardIndex = new Map<string, string>();
+
+    const recordKeptYards = (entries?: readonly CensusKeptYard[]) => {
+      for (const { code, vehicles } of entries ?? []) {
+        const byVin = keptByYard.get(code) ?? new Map<string, string>();
+        keptByYard.set(code, byVin);
+
+        for (const v of vehicles) byVin.set(v.vin, v.reason);
+      }
+    };
+
+    const serializeKeptYards = (filterCodes?: ReadonlySet<string>): CensusKeptYard[] =>
+      [...keptByYard]
+        .filter(([code]) => !filterCodes || filterCodes.has(code))
+        .sort(([a], [b]) => a.localeCompare(b))
+        .flatMap(([code, byVin]) => {
+          const [first, ...rest] = [...byVin]
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([vin, reason]): CensusKeptVehicle => ({ vin, reason }));
+
+          return first ? [{ code, vehicles: [first, ...rest] }] : [];
+        });
+
     const yardCodeIntern = new Map<string, string>();
     const observedByKey = new Map<string, { vin: string; locationCode: string }>();
     const streamedParts: StreamedVehiclePartRef[] = [];
@@ -1654,6 +1681,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     if (resumed && resumed.source === source && resumed.day === day) {
       for (const yard of resumed.yards) yardsByCode.set(yard.code, yard);
+      recordKeptYards(resumed.keptYards);
 
       for (const obs of resumed.observed) observedByKey.set(`${obs.locationCode}\0${obs.vin}`, obs);
 
@@ -2126,6 +2154,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       inMemoryParts.length = 0;
       activeBatch.length = 0;
       yardsByCode.clear();
+      keptByYard.clear();
       vinYardIndex.clear();
       yardCodeIntern.clear();
       observedByKey.clear();
@@ -2146,6 +2175,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       collector.recordChunk(chunk);
 
       for (const yard of chunk.yards) yardsByCode.set(yard.code, yard);
+      recordKeptYards(chunk.keptYards);
 
       for (const vehicle of chunk.vehicles) {
         if (vinYardIndex.has(vehicle.vin)) continue;
@@ -2258,6 +2288,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     const takeCheckpoint = (): ProgressCheckpoint => {
       const yards = [...yardsByCode.values()];
       yardsByCode.clear();
+      const keptYards = serializeKeptYards();
+      keptByYard.clear();
       const observed = [...observedByKey.values()];
       observedByKey.clear();
       const checkpointDiagnostics = collector.toCheckpoint();
@@ -2282,6 +2314,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           rejected,
           reportedDuplicates,
           yards,
+          ...(keptYards.length > 0 ? { keptYards } : undefined),
           vehicles: pendingVehicles,
           observed,
           streamedParts: [...streamedParts],
@@ -2336,6 +2369,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         rejected,
         reportedDuplicates,
         yards,
+        ...(keptYards.length > 0 ? { keptYards } : undefined),
         vehicles,
         observed,
         ...(expiredRestartUsed ? { expiredRestartUsed: true } : undefined),
@@ -2810,6 +2844,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     }
 
     const connectorPreservedCodes = new Set<string>();
+    const keptLimitPreservedCodes = new Set<string>();
     const dropGuardPreservedCodes = new Set<string>();
     const confirmedDropYards: string[] = [];
 
@@ -2843,18 +2878,37 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       const candidateCodes = [...yardsByCode.keys()].sort((a, b) => a.localeCompare(b));
 
       if (candidateCodes.length > 0) {
-        const priorYardResult = yield* previousSourceYardCounts(source).pipe(Effect.result);
+        const guardCheckedAt = yield* Clock.currentTimeMillis;
+        const candidateKept = serializeKeptYards(new Set(candidateCodes));
 
-        if (Result.isFailure(priorYardResult)) {
+        const guardInputs = yield* Effect.all(
+          [
+            previousSourceYardCounts(source),
+            liveSourceYardCounts(source, candidateCodes),
+            candidateKept.length > 0
+              ? eligibleKeptVinsByYard(
+                  source,
+                  candidateKept,
+                  guardCheckedAt,
+                  new Set([
+                    ...vinYardIndex.keys(),
+                    ...[...observedByKey.values()].map((o) => o.vin),
+                  ]),
+                )
+              : Effect.succeed(new Map<string, Set<string>>()),
+          ],
+          { concurrency: "unbounded" },
+        ).pipe(Effect.result);
+
+        if (Result.isFailure(guardInputs)) {
           return yield* stop(
-            isSqlError(priorYardResult.failure) ? "held" : "rejected",
-            String(priorYardResult.failure),
+            isSqlError(guardInputs.failure) ? "held" : "rejected",
+            String(guardInputs.failure),
           );
         }
 
-        const priorYardCounts = new Map(
-          priorYardResult.success.map((row) => [row.code, row.accepted]),
-        );
+        const [priorYardRows, liveYardCounts, eligibleKept] = guardInputs.success;
+        const priorYardCounts = new Map(priorYardRows.map((row) => [row.code, row.accepted]));
 
         const existingFlags = params.yardDropGuardStore
           ? yield* params.yardDropGuardStore.load(source)
@@ -2870,13 +2924,30 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           );
 
         const alertsToEmit: YardDropPreservedAlert[] = [];
-        const guardCheckedAt = yield* Clock.currentTimeMillis;
 
         for (const code of candidateCodes) {
-          const priorAcceptedCount = priorYardCounts.get(code) ?? 0;
           const observedCount = vehicleCountByYard.get(code) ?? 0;
+          const keptCount = eligibleKept.get(code)?.size ?? 0;
+          const effectiveCount = observedCount + keptCount;
 
-          if (!isYardDropTriggered(priorAcceptedCount, observedCount)) continue;
+          if (keptCount > 0 && keptCount * 100 > effectiveCount * KEPT_VEHICLE_LIMIT_PERCENT) {
+            keptLimitPreservedCodes.add(code);
+            yardsByCode.delete(code);
+            const pct = Math.round((keptCount / effectiveCount) * 1000) / 10;
+
+            const reason = `Yard ${code} has ${keptCount}/${effectiveCount} kept vehicles (${pct}%, limit ${KEPT_VEHICLE_LIMIT_PERCENT}%). Existing inventory stays preserved.`;
+
+            collector.recordYardIssue({ code, disposition: "preserved", reason });
+            collector.recordWarning(reason);
+            continue;
+          }
+
+          const priorAcceptedCount = Math.max(
+            priorYardCounts.get(code) ?? 0,
+            liveYardCounts.get(code) ?? 0,
+          );
+
+          if (!isYardDropTriggered(priorAcceptedCount, effectiveCount)) continue;
 
           const confirmationDaysRequired =
             priorAcceptedCount >= YARD_DROP_GUARD_MIN_PRIOR
@@ -2928,12 +2999,12 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           const remainingLabel = remainingDaysToConfirm === 1 ? "day" : "days";
 
           const dropPercent =
-            Math.round(((priorAcceptedCount - observedCount) / priorAcceptedCount) * 1000) / 10;
+            Math.round(((priorAcceptedCount - effectiveCount) / priorAcceptedCount) * 1000) / 10;
 
           const reason =
-            observedCount === 0
+            effectiveCount === 0
               ? `Yard ${code} dropped from ${priorAcceptedCount} to 0 vehicles (100% drop; held day ${heldDays} of ${holdDaysBeforeConfirm} before confirmation). Existing inventory stays preserved; will confirm and accept if 0 vehicles repeat on ${remainingDaysToConfirm} more separate clean UTC ${remainingLabel}, or clears automatically on recovery.`
-              : `Yard ${code} dropped from ${priorAcceptedCount} to ${observedCount} vehicles (${dropPercent}% drop, threshold >${Math.round(YARD_DROP_GUARD_MAX_DROP_RATIO * 100)}% with prior >=${YARD_DROP_GUARD_MIN_PRIOR}; held day ${heldDays} of ${holdDaysBeforeConfirm} before confirmation). Existing inventory stays preserved; will confirm and accept if the drop repeats on ${remainingDaysToConfirm} more separate clean UTC ${remainingLabel}, or clears automatically on recovery.`;
+              : `Yard ${code} dropped from ${priorAcceptedCount} to ${effectiveCount} vehicles (${dropPercent}% drop, threshold >${Math.round(YARD_DROP_GUARD_MAX_DROP_RATIO * 100)}% with prior >=${YARD_DROP_GUARD_MIN_PRIOR}; held day ${heldDays} of ${holdDaysBeforeConfirm} before confirmation). Existing inventory stays preserved; will confirm and accept if the drop repeats on ${remainingDaysToConfirm} more separate clean UTC ${remainingLabel}, or clears automatically on recovery.`;
 
           collector.recordYardIssue({
             code,
@@ -3017,6 +3088,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
       const excludedCodes = new Set<string>([
         ...connectorPreservedCodes,
+        ...keptLimitPreservedCodes,
         ...dropGuardPreservedCodes,
       ]);
 
@@ -3126,6 +3198,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     const allPreservedCodes = new Set<string>([
       ...connectorPreservedCodes,
+      ...keptLimitPreservedCodes,
       ...dropGuardPreservedCodes,
     ]);
 
@@ -3136,14 +3209,19 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     const [firstYard] = yards;
 
     if (!firstYard) {
-      if (dropGuardPreservedCodes.size > 0) {
-        const preservedList = [...dropGuardPreservedCodes]
+      if (dropGuardPreservedCodes.size > 0 || keptLimitPreservedCodes.size > 0) {
+        const preservedList = [...new Set([...dropGuardPreservedCodes, ...keptLimitPreservedCodes])]
           .sort((a, b) => a.localeCompare(b))
           .join(", ");
 
+        const cause =
+          dropGuardPreservedCodes.size > 0
+            ? "by the per-yard drop guard"
+            : `by the ${KEPT_VEHICLE_LIMIT_PERCENT}% kept vehicle limit`;
+
         return yield* stop(
           "rejected",
-          `All yards in ${source} were preserved by the per-yard drop guard (${preservedList}); prior inventory is preserved.`,
+          `All yards in ${source} were preserved ${cause} (${preservedList}); prior inventory is preserved.`,
         );
       }
 
@@ -3459,6 +3537,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       options: { readonly staged?: boolean; readonly keepVinYards?: boolean },
     ): ProgressCheckpoint => {
       const diagnostics = collector.toCheckpoint();
+      const keptYards = serializeKeptYards(acceptedCodes);
 
       if (partStore) {
         const base: ProgressCheckpointV2 = {
@@ -3478,6 +3557,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           rejected,
           reportedDuplicates,
           yards,
+          ...(keptYards.length > 0 ? { keptYards } : undefined),
           vehicles: [],
           observed,
           streamedParts: [...streamedParts],
@@ -3507,6 +3587,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         rejected,
         reportedDuplicates,
         yards,
+        ...(keptYards.length > 0 ? { keptYards } : undefined),
         vehicles: inMemoryParts.flat(),
         observed,
         consecutiveCooldowns: publishFailures,
@@ -3532,6 +3613,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     const openCensus = Effect.fnUntraced(function* (
       reopenedConfirmedDropYards?: readonly string[],
+      reopenedKeptYards?: CensusPlan["keptYards"],
     ) {
       const knownYards = yield* listKnownSourceYards(source);
 
@@ -3572,6 +3654,11 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         ),
       ].sort((a, b) => a.localeCompare(b));
 
+      const activePlanKept =
+        reopenedKeptYards !== undefined
+          ? reopenedKeptYards.filter((y) => acceptedCodes.has(y.code))
+          : serializeKeptYards(acceptedCodes);
+
       const plan: CensusPlan = {
         ...identity,
         startedAt,
@@ -3580,6 +3667,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         yards: planYards,
         expected,
         ...(confirmedList.length > 0 ? { confirmedDropYards: confirmedList } : undefined),
+        ...(activePlanKept.length > 0 ? { keptYards: activePlanKept } : undefined),
       };
 
       yield* openSourceCensus(plan);
@@ -3597,6 +3685,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       // A retried publish keeps the plan its first pass opened: a census run has one plan.
       let opened = resumedPublish ? yield* readSourceCensusPlan(identity) : null;
       let reopenedConfirmed: readonly string[] | undefined = undefined;
+      let reopenedKept: CensusPlan["keptYards"] = undefined;
 
       // Another source can take a car from this one between passes. The opened plan
       // counted it and cannot change, so an unpublished one gives way to a new plan.
@@ -3606,6 +3695,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         (yield* scopedSourcePrior(source, opened.yards)) !== opened.priorAccepted
       ) {
         reopenedConfirmed = opened.confirmedDropYards;
+        reopenedKept = opened.keptYards;
         identity = identityFor(runId);
         opened = null;
 
@@ -3617,7 +3707,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       }
 
       if (opened) collector.recordPlanYards(opened.yards);
-      else yield* openCensus(reopenedConfirmed);
+      else yield* openCensus(reopenedConfirmed, reopenedKept);
 
       const stagedOrdinals =
         opened !== null ? yield* listStagedPartOrdinals(identity) : new Set<number>();

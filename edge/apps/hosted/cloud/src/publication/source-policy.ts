@@ -33,17 +33,28 @@ const yardFloors: Partial<Record<typeof CensusSource.Type, ReadonlyMap<string, n
 export const hasIndependentYards = (source: typeof CensusSource.Type) =>
   yardFloors[source] !== undefined;
 
+/** Maximum percentage of an accepted yard's live inventory that may be kept
+ * without observation during a publish. Above this cap, hold that yard instead. */
+export const KEPT_VEHICLE_LIMIT_PERCENT = 30;
+
 /** Why an accepted URG yard may not publish: each must meet its own floor and
  * keep half its last count, so a healthy yard cannot hide another's collapse. */
 export function urgiisYardQuality(
-  yards: readonly { readonly code: string; readonly accepted: number; readonly prior: number }[],
+  yards: readonly {
+    readonly code: string;
+    readonly accepted: number;
+    readonly prior: number;
+    readonly kept?: number;
+  }[],
 ) {
-  for (const { code, accepted, prior } of yards) {
+  for (const { code, accepted, prior, kept = 0 } of yards) {
     const floor = yardFloors.urgiis?.get(code);
 
     if (floor === undefined) return `URG yard ${code} has no reviewed inventory floor.`;
 
-    if (accepted < floor || accepted < Math.floor(prior / 2))
+    const effective = accepted + kept;
+
+    if (effective < floor || effective < Math.floor(prior / 2))
       return `URG yard ${code} is below its own floor or half its previous count.`;
   }
 
@@ -168,7 +179,7 @@ const ageLimitDays: Partial<Record<typeof CensusSource.Type, number>> = {
   pratt: 60,
 };
 
-export function sourceQuality(plan: CensusPlan, latest: number | null) {
+export function sourceQuality(plan: CensusPlan, latest: number | null, keptTotal = 0) {
   const {
     expected: { processed, unique, rejected },
   } = plan;
@@ -236,7 +247,9 @@ export function sourceQuality(plan: CensusPlan, latest: number | null) {
   )
     return "A single-catalog source requires exactly its qualified yard.";
 
-  if (unique < floor || unique < Math.floor(plan.priorAccepted / 2))
+  const effectiveUnique = unique + keptTotal;
+
+  if (effectiveUnique < floor || effectiveUnique < Math.floor(plan.priorAccepted / 2))
     return "Source census is below its absolute or previous accepted count floor.";
 
   if (processed < unique || total <= 0 || duplicates / total > 0.25 || rejected / total > 0.1)

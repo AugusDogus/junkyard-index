@@ -1,6 +1,6 @@
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Schema } from "effect";
-import { CensusVehicle, CensusYard } from "../publication/contracts.ts";
+import { CensusKeptYard, CensusVehicle, CensusYard } from "../publication/contracts.ts";
 
 const natural = Schema.Natural.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER));
 
@@ -128,6 +128,7 @@ export const ChunkResponse = Schema.Struct({
   errors: Schema.Array(Schema.String),
   warnings: Schema.optionalKey(Schema.Array(Schema.String)),
   yardIssues: Schema.optionalKey(Schema.Array(ChunkYardIssue)),
+  keptYards: Schema.optionalKey(Schema.Array(CensusKeptYard)),
   deferral: Schema.optionalKey(ChunkDeferralDiagnostic),
   checkpointState: Schema.optionalKey(Schema.Unknown),
   checkpointStatePath: Schema.optionalKey(Schema.NonEmptyString),

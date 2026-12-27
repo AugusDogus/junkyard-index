@@ -23,6 +23,13 @@ export const openSourceCensus = Effect.fnUntraced(function* (input: CensusPlan) 
     (plan.confirmedDropYards !== undefined &&
       (new Set(plan.confirmedDropYards).size !== plan.confirmedDropYards.length ||
         plan.confirmedDropYards.some((code) => !acceptedYards.has(code)))) ||
+    (plan.keptYards !== undefined &&
+      (new Set(plan.keptYards.map((entry) => entry.code)).size !== plan.keptYards.length ||
+        plan.keptYards.some(
+          (entry) =>
+            !acceptedYards.has(entry.code) ||
+            new Set(entry.vehicles.map((v) => v.vin)).size !== entry.vehicles.length,
+        ))) ||
     yards.size !== plan.yards.length ||
     new Date(plan.startedAt).toISOString().slice(0, 10) !== plan.day
   )

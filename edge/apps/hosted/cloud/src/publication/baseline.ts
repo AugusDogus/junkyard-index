@@ -1,6 +1,7 @@
+import { DAY_MS, YardFreshness } from "@junkyard-index/inventory/yard-freshness";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { CensusIdentity, CensusPlan, type CensusSource } from "./contracts.ts";
+import { CensusIdentity, CensusPlan, type CensusKeptYard, type CensusSource } from "./contracts.ts";
 import { conflict, hasIndependentYards } from "./source-policy.ts";
 
 const count = Schema.Natural.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER));
@@ -133,4 +134,60 @@ export const readSourceCensusPlan = Effect.fnUntraced(function* (id: CensusIdent
     WHERE source=${id.source} AND day=${id.day}::date AND run_id=${id.runId} AND closure_sha256=${id.closureSha256}`;
 
   return v ? yield* Schema.decodeUnknownEffect(CensusPlan)(v.plan) : null;
+});
+
+/** Current live (`missing_since_at IS NULL`) vehicle count per yard for `source`. */
+export const liveSourceYardCounts = Effect.fnUntraced(function* (
+  source: typeof CensusSource.Type,
+  codes: readonly string[],
+) {
+  if (codes.length === 0) return new Map<string, number>();
+
+  const sql = yield* SqlClient.SqlClient;
+
+  const rows = yield* sql<{ code: string; live: number }>`
+    SELECT location_code AS code, count(*)::integer AS live FROM inventory.vehicle
+    WHERE source = ${source} AND missing_since_at IS NULL
+      AND location_code IN (SELECT jsonb_array_elements_text(${JSON.stringify(codes)}::jsonb))
+    GROUP BY location_code`;
+
+  return new Map(rows.map((row) => [row.code, row.live]));
+});
+
+/** Resolves requested kept VINs that are live in that yard, unobserved in this run,
+ * and inside the yard's age limit (14d self-service / 30d full-service). */
+export const eligibleKeptVinsByYard = Effect.fnUntraced(function* (
+  source: typeof CensusSource.Type,
+  keptYards: readonly CensusKeptYard[],
+  nowMs: number,
+  excludeVins: ReadonlySet<string>,
+) {
+  const requests = keptYards.flatMap((yard) => {
+    const cutoff =
+      Math.trunc(nowMs) - YardFreshness.hideAfterDaysForYard(source, yard.code) * DAY_MS;
+
+    return yard.vehicles
+      .filter((v) => !excludeVins.has(v.vin))
+      .map((v) => ({ code: yard.code, vin: v.vin, cutoff }));
+  });
+
+  const byYard = new Map<string, Set<string>>();
+
+  if (requests.length === 0) return byYard;
+
+  const sql = yield* SqlClient.SqlClient;
+
+  const matched = yield* sql<{ code: string; vin: string }>`
+    SELECT r.code, v.vin
+    FROM jsonb_to_recordset(${JSON.stringify(requests)}::jsonb) AS r(code text, vin text, cutoff bigint)
+    JOIN inventory.vehicle v ON v.vin = r.vin AND v.source = ${source}
+      AND v.location_code = r.code AND v.missing_since_at IS NULL AND v.last_seen_at > r.cutoff`;
+
+  for (const { code, vin } of matched) {
+    const set = byYard.get(code) ?? new Set<string>();
+    set.add(vin);
+    byYard.set(code, set);
+  }
+
+  return byYard;
 });

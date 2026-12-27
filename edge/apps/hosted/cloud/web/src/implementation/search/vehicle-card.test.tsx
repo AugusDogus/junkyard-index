@@ -182,13 +182,13 @@ test("vehicle photos render an accessible lightbox trigger button and build high
   ).toBeNull();
 });
 
-test("renders Last checked <Mon D> badge when yardConfirmedAt is present and omits it on fresh cards", () => {
+test("renders plain amber Last checked <Mon D> text when yardConfirmedAt is present and omits it on fresh cards", () => {
   const freshHtml = renderToStaticMarkup(
     <VehicleCard card={makeCard()} priority={false} origin={null} />,
   );
 
   expect(freshHtml).not.toContain("Last checked");
-  expect(freshHtml).not.toContain("guest-badge-stale");
+  expect(freshHtml).not.toContain("guest-card-stale");
 
   const staleHtml = renderToStaticMarkup(
     <VehicleCard
@@ -203,6 +203,8 @@ test("renders Last checked <Mon D> badge when yardConfirmedAt is present and omi
     />,
   );
 
-  expect(staleHtml).toContain("guest-badge-stale");
+  expect(staleHtml).toContain("guest-card-stale");
   expect(staleHtml).toContain("Last checked Dec 13");
+  expect(staleHtml).not.toContain("guest-badge-stale");
+  expect(staleHtml).not.toContain("Call before you go");
 });

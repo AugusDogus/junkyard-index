@@ -80,6 +80,17 @@ function formatLastChecked(confirmedAt: number): string {
   return `Last checked ${monthDayUtc.format(new Date(confirmedAt))}`;
 }
 
+function vehicleConfirmedAt(
+  yardConfirmedAt: number | null,
+  lastSeenAt: number | null,
+): number | null {
+  return yardConfirmedAt === null
+    ? lastSeenAt
+    : lastSeenAt === null
+      ? yardConfirmedAt
+      : Math.min(yardConfirmedAt, lastSeenAt);
+}
+
 function staleLabel(confirmedAt: number | null, now: number): string | null {
   if (confirmedAt === null || !isStaleLabel(confirmedAt, now)) return null;
 
@@ -231,6 +242,7 @@ export const YardFreshness = {
   hideAfterDaysForYard,
   isStaleLabel,
   formatLastChecked,
+  vehicleConfirmedAt,
   staleLabel,
   evaluateVisibility,
 } as const;

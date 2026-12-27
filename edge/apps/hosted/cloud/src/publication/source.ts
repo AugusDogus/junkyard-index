@@ -1,8 +1,13 @@
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { previousSourceCensus, scopedSourcePrior } from "./baseline.ts";
+import { eligibleKeptVinsByYard, previousSourceCensus, scopedSourcePrior } from "./baseline.ts";
 import { CensusIdentity } from "./contracts.ts";
-import { conflict, sourceQuality, urgiisYardQuality } from "./source-policy.ts";
+import {
+  conflict,
+  KEPT_VEHICLE_LIMIT_PERCENT,
+  sourceQuality,
+  urgiisYardQuality,
+} from "./source-policy.ts";
 import { lockSourceCensus } from "./stage.ts";
 import { publishYardDirectory } from "./directory.ts";
 import { reconcileCensusYards } from "./yard-pages.ts";
@@ -148,7 +153,50 @@ export const publishSourceCensus = Effect.fnUntraced(function* (
         return yield* conflict(
           "The staged source parts, accounting or distinct VINs differ from the sealed census.",
         );
-      const quality = sourceQuality(plan, actual.latest);
+      const claimAt = clock?.commitStartedAt ?? time.ms;
+      let keptVinsByYard = new Map<string, Set<string>>();
+      let keptTotal = 0;
+
+      const acceptedCodes = new Set(
+        plan.yards.filter((y) => y.disposition === "accepted").map((y) => y.code),
+      );
+
+      const activeKeptYards = (plan.keptYards ?? []).filter((y) => acceptedCodes.has(y.code));
+
+      if (activeKeptYards.length > 0) {
+        const [observedRows, stagedCounts] = yield* Effect.all(
+          [
+            sql<{ vin: string }>`SELECT vin FROM inventory.source_census_observation WHERE ${key}`,
+            sql<{ code: string; accepted: number }>`
+              SELECT code, count(*)::integer AS accepted FROM inventory.source_census_vehicle
+              WHERE ${key} AND code IN (SELECT jsonb_array_elements_text(${JSON.stringify(activeKeptYards.map((y) => y.code))}::jsonb))
+              GROUP BY code`,
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        keptVinsByYard = yield* eligibleKeptVinsByYard(
+          source,
+          activeKeptYards,
+          claimAt,
+          new Set(observedRows.map((row) => row.vin)),
+        );
+
+        const acceptedByCode = new Map(stagedCounts.map((row) => [row.code, row.accepted]));
+
+        for (const [code, vins] of keptVinsByYard) {
+          const total = (acceptedByCode.get(code) ?? 0) + vins.size;
+
+          if (vins.size > 0 && vins.size * 100 > total * KEPT_VEHICLE_LIMIT_PERCENT)
+            return yield* conflict(
+              `Accepted yard ${code} exceeds the ${KEPT_VEHICLE_LIMIT_PERCENT}% kept vehicle limit (${vins.size}/${total} kept). Hold that yard instead of publishing.`,
+            );
+
+          keptTotal += vins.size;
+        }
+      }
+
+      const quality = sourceQuality(plan, actual.latest, keptTotal);
 
       if (quality) return yield* conflict(quality);
 
@@ -211,7 +259,14 @@ export const publishSourceCensus = Effect.fnUntraced(function* (
         FROM jsonb_to_recordset(${JSON.stringify(plan.yards)}::jsonb) AS y(code text,disposition text)
         WHERE y.disposition='accepted'`;
 
-        const yardQuality = urgiisYardQuality(yards.filter((y) => !confirmedDropYards.has(y.code)));
+        const yardQuality = urgiisYardQuality(
+          yards
+            .filter((y) => !confirmedDropYards.has(y.code))
+            .map((y) => ({
+              ...y,
+              kept: keptVinsByYard.get(y.code)?.size ?? 0,
+            })),
+        );
 
         if (yardQuality) return yield* conflict(yardQuality);
       }
@@ -242,7 +297,7 @@ export const publishSourceCensus = Effect.fnUntraced(function* (
         return yield* conflict(
           "A staged VIN is still owned by a preserved yard. Resolve its ownership before publishing.",
         );
-      const directory = yield* reconcileCensusYards(plan, clock?.commitStartedAt ?? time.ms);
+      const directory = yield* reconcileCensusYards(plan, claimAt, keptVinsByYard);
 
       const [seen] = yield* sql<{
         n: number;
