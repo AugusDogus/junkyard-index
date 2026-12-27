@@ -397,6 +397,7 @@ interface StateCase {
   readonly adminForbidden?: boolean;
   readonly billingOverview?: string;
   readonly trialEligible?: boolean;
+  readonly experiments?: Readonly<Record<string, string>>;
   readonly expectText: string;
   readonly forbidText?: readonly string[];
   readonly checkSearchCards?: boolean;
@@ -1716,6 +1717,13 @@ async function runCase(
         ssrHeaders.set("x-jyi-trial-eligible", testCase.trialEligible ? "true" : "false");
       }
 
+      if (testCase.experiments) {
+        ssrHeaders.set(
+          "x-jyi-experiments",
+          encodeURIComponent(JSON.stringify(testCase.experiments)),
+        );
+      }
+
       const response = await dashboard.fetch(new Request(url, { headers: ssrHeaders }), {
         context: {
           apiFetch: async (apiUrl) => {
@@ -1964,6 +1972,10 @@ async function runCase(
       screenshotBase64 = buf.toString("base64");
     }
 
+    if (testCase.path.startsWith("/search")) {
+      failures.push(...(await auditSearchButtonContrast(page, testCase.theme)));
+    }
+
     if (testCase.checkSearchCards) {
       const firstVinBtn = page.locator('dd.guest-vin button[aria-label^="Copy VIN"]').first();
 
@@ -2133,6 +2145,355 @@ async function writeSpriteSheets(
   return written;
 }
 
+type PseudoAuditState = {
+  readonly label: string;
+  readonly pseudos: readonly string[];
+};
+
+const CONTRAST_AUDIT_STATES: readonly PseudoAuditState[] = [
+  { label: "resting", pseudos: [] },
+  { label: "hover", pseudos: ["hover"] },
+  { label: "focus-visible", pseudos: ["focus-visible", "focus"] },
+  { label: "active", pseudos: ["active"] },
+  { label: "hover+active", pseudos: ["hover", "active"] },
+];
+
+/**
+ * Measures real browser-computed WCAG 2.1 contrast ratios for every visible, enabled control
+ * inside `/search` surfaces across resting, `:hover`, `:focus-visible`, and `:active` states.
+ */
+async function auditSearchButtonContrast(
+  page: Page,
+  theme: "dark" | "light",
+): Promise<readonly string[]> {
+  const targets = await page.evaluate(() => {
+    const controls = [
+      ...document.querySelectorAll<HTMLElement>(
+        [
+          ".guest-search button:not(.guest-photo-trigger):not([data-slot='checkbox'])",
+          ".guest-search a.guest-btn-primary",
+          ".guest-search dialog.saved-dialog button:not([data-slot='checkbox'])",
+          ".guest-search dialog.saved-dialog a.saved-btn-primary",
+          ".guest-location-dialog button:not([data-slot='checkbox'])",
+          ".guest-location-dialog a.guest-btn-primary",
+          '[data-slot="dialog-content"] button:not([data-slot="checkbox"])',
+        ].join(", "),
+      ),
+    ];
+
+    const seen = new Set<HTMLElement>();
+    const list: Array<{ readonly idx: number; readonly label: string }> = [];
+
+    for (const el of controls) {
+      if (seen.has(el)) continue;
+      seen.add(el);
+
+      if (el instanceof HTMLButtonElement && el.disabled) continue;
+
+      if (el.getAttribute("aria-disabled") === "true") continue;
+
+      const style = getComputedStyle(el);
+
+      if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) < 0.9)
+        continue;
+
+      const rect = el.getBoundingClientRect();
+
+      if (rect.width === 0 || rect.height === 0) continue;
+
+      const idx = list.length;
+      el.setAttribute("data-contrast-idx", String(idx));
+
+      const text = (el.innerText || el.getAttribute("aria-label") || el.className || el.tagName)
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 60);
+
+      list.push({ idx, label: text });
+    }
+
+    return list;
+  });
+
+  if (targets.length === 0) return [];
+
+  const cdp = await page.context().newCDPSession(page);
+  const issues: string[] = [];
+
+  await page.evaluate(() => {
+    const style = document.createElement("style");
+    style.setAttribute("data-contrast-audit-freeze", "1");
+    style.textContent = "* { transition: none !important; animation: none !important; }";
+    document.head.appendChild(style);
+    void document.body.offsetHeight;
+  });
+
+  try {
+    await cdp.send("DOM.enable");
+    await cdp.send("CSS.enable");
+
+    const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
+
+    for (const target of targets) {
+      const { nodeId } = await cdp.send("DOM.querySelector", {
+        nodeId: root.nodeId,
+        selector: `[data-contrast-idx="${target.idx}"]`,
+      });
+
+      if (!nodeId) continue;
+
+      try {
+        for (const state of CONTRAST_AUDIT_STATES) {
+          await cdp.send("CSS.forcePseudoState", {
+            nodeId,
+            forcedPseudoClasses: [...state.pseudos],
+          });
+
+          const measurement = await page.evaluate(
+            ({ idx, fallbackBg }) => {
+              const el = document.querySelector<HTMLElement>(`[data-contrast-idx="${idx}"]`);
+
+              if (!el) return null;
+
+              const canvas = document.createElement("canvas");
+              canvas.width = 1;
+              canvas.height = 1;
+              const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+              if (!ctx) return null;
+
+              const parseRgba = (color: string): [number, number, number, number] => {
+                ctx.clearRect(0, 0, 1, 1);
+                ctx.fillStyle = "rgba(0, 0, 0, 0)";
+                ctx.fillStyle = color;
+                ctx.fillRect(0, 0, 1, 1);
+                const d = ctx.getImageData(0, 0, 1, 1).data;
+
+                return [d[0] ?? 0, d[1] ?? 0, d[2] ?? 0, (d[3] ?? 0) / 255];
+              };
+
+              const layers: Array<[number, number, number, number]> = [];
+              let cur: HTMLElement | null = el;
+
+              while (cur) {
+                const bg = parseRgba(getComputedStyle(cur).backgroundColor);
+
+                if (bg[3] > 0) {
+                  layers.push(bg);
+
+                  if (bg[3] >= 0.999) break;
+                }
+
+                cur = cur.parentElement;
+              }
+
+              let [r, g, b] = [fallbackBg[0] ?? 0, fallbackBg[1] ?? 0, fallbackBg[2] ?? 0];
+
+              for (let i = layers.length - 1; i >= 0; i -= 1) {
+                const [lr, lg, lb, la] = layers[i] ?? [0, 0, 0, 0];
+                r = lr * la + r * (1 - la);
+                g = lg * la + g * (1 - la);
+                b = lb * la + b * (1 - la);
+              }
+
+              const fgRaw = parseRgba(getComputedStyle(el).color);
+              const fr = fgRaw[0] * fgRaw[3] + r * (1 - fgRaw[3]);
+              const fg = fgRaw[1] * fgRaw[3] + g * (1 - fgRaw[3]);
+              const fb = fgRaw[2] * fgRaw[3] + b * (1 - fgRaw[3]);
+
+              const lum = (cr: number, cg: number, cb: number) => {
+                const c = [cr, cg, cb].map((v) => {
+                  const s = Math.min(1, Math.max(0, v / 255));
+
+                  return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+                });
+
+                return 0.2126 * (c[0] ?? 0) + 0.7152 * (c[1] ?? 0) + 0.0722 * (c[2] ?? 0);
+              };
+
+              const l1 = lum(fr, fg, fb);
+              const l2 = lum(r, g, b);
+              const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+
+              return {
+                ratio,
+                fg: `rgb(${Math.round(fr)}, ${Math.round(fg)}, ${Math.round(fb)})`,
+                bg: `rgb(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)})`,
+              };
+            },
+            { idx: target.idx, fallbackBg: theme === "dark" ? [23, 23, 23] : [255, 255, 255] },
+          );
+
+          if (measurement && measurement.ratio < 4.5) {
+            issues.push(
+              `Contrast [${theme}] "${target.label}" (${state.label}): ${measurement.ratio.toFixed(2)}:1 < 4.5:1 (fg=${measurement.fg}, bg=${measurement.bg})`,
+            );
+          }
+        }
+      } finally {
+        await cdp.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: [] });
+      }
+    }
+  } finally {
+    await page.evaluate(() => {
+      document.querySelector('[data-contrast-audit-freeze="1"]')?.remove();
+
+      for (const el of document.querySelectorAll("[data-contrast-idx]")) {
+        el.removeAttribute("data-contrast-idx");
+      }
+    });
+    await cdp.detach();
+  }
+
+  return issues;
+}
+
+const SEARCH_CONTRAST_THEMES: readonly ("light" | "dark")[] = ["light", "dark"];
+
+/**
+ * Dedicated light + dark contrast sweep covering every primary and pressed search surface
+ * (QuickSaveAlertCard, Load more, empty Clear filters, fallback Show full-service results,
+ * error Try again, zero-result Get arrival alerts, open filters, Unlock filters, Save search
+ * dialog, Advanced search dialog, Distance location dialog, upgrade & locked notices).
+ */
+const SEARCH_CONTRAST_MATRIX: readonly StateCase[] = SEARCH_CONTRAST_THEMES.flatMap((theme) => [
+  {
+    name: `contrast-search-quicksave-loadmore-filters-${theme}`,
+    path: "/search?q=civic",
+    viewport: DESKTOP,
+    theme,
+    signedIn: true,
+    savedPayload: SAVED_EMPTY,
+    searchPayload: {
+      viewer: "full",
+      nbHits: 50,
+      extraFullServiceCount: 0,
+      hits: Array.from({ length: 8 }, (_, round) =>
+        SAMPLE_CARDS.map((card, idx) => ({ ...card, objectID: `v-qs-${round}-${idx}` })),
+      ).flat(),
+    },
+    expectText: "Save this and alert me",
+    interact: async (page) => {
+      await page.getByRole("button", { name: /^Filters/u }).click();
+      await page.locator(".guest-quick-save button.guest-btn-primary").waitFor();
+      await page.locator("button.guest-load-more").waitFor();
+    },
+  },
+  {
+    name: `contrast-search-guest-filters-unlock-${theme}`,
+    path: "/search?q=civic",
+    viewport: DESKTOP,
+    theme,
+    signedIn: false,
+    searchPayload: {
+      viewer: "guest",
+      nbHits: 500,
+      extraFullServiceCount: 0,
+      hits: Array.from({ length: 8 }, (_, round) =>
+        SAMPLE_CARDS.map((card, idx) => ({ ...card, objectID: `v-gu-${round}-${idx}` })),
+      ).flat(),
+    },
+    expectText: "Unlock filters",
+    interact: async (page) => {
+      await page.getByRole("button", { name: /^Filters/u }).click();
+      await page.locator("button.guest-filters-unlock").waitFor();
+      await page.locator(".guest-upgrade button.guest-btn-primary").waitFor();
+    },
+  },
+  {
+    name: `contrast-search-empty-clear-${theme}`,
+    path: "/search?q=nonexistent",
+    viewport: DESKTOP,
+    theme,
+    signedIn: true,
+    searchPayload: {
+      viewer: "full",
+      nbHits: 0,
+      extraFullServiceCount: 0,
+      hits: [],
+    },
+    expectText: "Clear filters",
+  },
+  {
+    name: `contrast-search-fallback-fullservice-${theme}`,
+    path: "/search?q=civic",
+    viewport: DESKTOP,
+    theme,
+    signedIn: true,
+    searchPayload: {
+      viewer: "full",
+      nbHits: 0,
+      extraFullServiceCount: 42,
+      hits: [],
+    },
+    expectText: "Show full-service results",
+  },
+  {
+    name: `contrast-search-error-retry-${theme}`,
+    path: "/search?q=broken",
+    viewport: DESKTOP,
+    theme,
+    signedIn: true,
+    searchStatus: 503,
+    expectText: "Try again",
+  },
+  {
+    name: `contrast-search-zero-alerts-${theme}`,
+    path: "/search?q=civic",
+    viewport: DESKTOP,
+    theme,
+    signedIn: false,
+    experiments: { inline_alert_cta_v1: "contextual_trial", trial_proof_geo_v1: "control" },
+    searchPayload: {
+      viewer: "guest",
+      nbHits: 0,
+      extraFullServiceCount: 0,
+      hits: [],
+    },
+    expectText: "Get arrival alerts",
+  },
+  {
+    name: `contrast-search-save-dialog-${theme}`,
+    path: "/search?q=civic&saveSearch=1",
+    viewport: DESKTOP,
+    theme,
+    signedIn: true,
+    searchPayload: FULL_SEARCH,
+    expectText: "Search name",
+  },
+  {
+    name: `contrast-search-advanced-dialog-${theme}`,
+    path: "/search?q=civic",
+    viewport: DESKTOP,
+    theme,
+    signedIn: true,
+    searchPayload: FULL_SEARCH,
+    expectText: "Search inventory",
+    interact: async (page) => {
+      await page.getByRole("button", { name: /^Filters/u }).click();
+      await page.getByRole("button", { name: "Advanced search" }).click();
+    },
+  },
+  {
+    name: `contrast-search-location-dialog-${theme}`,
+    path: "/search",
+    viewport: DESKTOP,
+    theme,
+    signedIn: false,
+    searchPayload: {
+      viewer: "guest",
+      nbHits: 3,
+      extraFullServiceCount: 0,
+      hits: SAMPLE_CARDS,
+    },
+    expectText: "Save location",
+    interact: async (page) => {
+      await page.getByRole("button", { name: /^Filters/u }).click();
+      await page.getByRole("button", { name: /Set location|ZIP/u }).click();
+    },
+  },
+]);
+
 function readSheetsDir(): string | null {
   const flagIndex = process.argv.indexOf("--sheets");
   const nextArg = flagIndex !== -1 ? process.argv[flagIndex + 1] : undefined;
@@ -2171,10 +2532,19 @@ try {
     for (const file of files) console.log(`  ${file}`);
   }
 
-  const elapsed = ((performance.now() - started) / 1000).toFixed(2);
-  const failed = results.filter((r) => r.failures.length > 0);
+  const contrastResults: CaseOutcome[] = [];
 
-  for (const r of results) {
+  for (let i = 0; i < SEARCH_CONTRAST_MATRIX.length; i += batchSize) {
+    const batch = SEARCH_CONTRAST_MATRIX.slice(i, i + batchSize);
+    const batchResults = await Promise.all(batch.map((entry) => runCase(browser, entry, false)));
+    contrastResults.push(...batchResults);
+  }
+
+  const elapsed = ((performance.now() - started) / 1000).toFixed(2);
+  const allResults = [...results, ...contrastResults];
+  const failed = allResults.filter((r) => r.failures.length > 0);
+
+  for (const r of allResults) {
     const icon = r.failures.length === 0 ? "✓" : "✗";
     console.log(`${icon} ${r.name}`);
 
@@ -2182,7 +2552,7 @@ try {
   }
 
   console.log(
-    `\nUI state matrix: ${results.length - failed.length}/${results.length} states passed in ${elapsed}s`,
+    `\nUI state matrix: ${results.length - results.filter((r) => r.failures.length > 0).length}/${results.length} states + ${contrastResults.length - contrastResults.filter((r) => r.failures.length > 0).length}/${contrastResults.length} light/dark search contrast sweeps passed in ${elapsed}s`,
   );
 
   if (failed.length > 0) process.exit(1);
