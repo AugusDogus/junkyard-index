@@ -1,18 +1,15 @@
 import { gunzipSync } from "node:zlib";
 import { Effect, Schema } from "effect";
-import { VerifiedYardOutcomes } from "./brand.ts";
-import type { LimitOverrideError } from "./limits.ts";
+import { VerifiedYardOutcomes } from "../engine/brand.ts";
+import type { LimitOverrideError } from "../engine/limits.ts";
 import {
   EngineProgress,
-  createInMemoryPartStore,
-  type CompletedPageReceipt,
   type EngineCounts,
   type EngineCursorEnvelope,
-  type InMemoryPartStore,
-  type ObservedVinEntry,
+  type EnginePartStore,
   type PartStoreError,
   type StagedVehicleEntry,
-} from "./progress.ts";
+} from "../engine/progress.ts";
 import {
   CensusVehicle,
   IngestionSource,
@@ -22,52 +19,58 @@ import {
   type SourceDefinition,
   type TransportKind,
   type YardOutcome,
-} from "./public.ts";
+} from "../engine/public.ts";
 import {
   ChunkRunOutcome,
-  emptyDiagnostics,
   runEngineChunk,
   type PriorRunSnapshot,
   type RejectedVehicleDiagnostic,
-} from "./runner.ts";
+} from "../engine/runner.ts";
 import {
   createHttpTransportAdapter,
   type FetchLike,
   type TransportAdapter,
   type TransportRegistry,
-} from "./transport.ts";
+} from "../engine/transport.ts";
+
+export interface InMemoryPartStore extends EnginePartStore {
+  readonly keys: () => readonly string[];
+  readonly size: () => number;
+}
+
+export function createInMemoryPartStore(): InMemoryPartStore {
+  const objects = new Map<string, Uint8Array>();
+
+  return {
+    putBytes: (key, bytes) => Effect.sync(() => void objects.set(key, new Uint8Array(bytes))),
+    getBytes: (key) =>
+      Effect.sync(() => {
+        const found = objects.get(key);
+
+        return found === undefined ? null : new Uint8Array(found);
+      }),
+    keys: () => [...objects.keys()].sort(),
+    size: () => objects.size,
+  };
+}
 
 export interface RecordedPageEnvelope {
   readonly version: 1;
   readonly source: IngestionSource;
   readonly day: IngestionDay;
   readonly runId: string;
-  readonly chunkSeq?: number | undefined;
-  readonly pageSeq?: number | undefined;
-  readonly capturedAt?: number | undefined;
-  readonly transport?: TransportKind | undefined;
   readonly request: {
     readonly method: string;
     readonly url: string;
-    readonly contentType?: string | null | undefined;
-    readonly bodySha256?: string | null | undefined;
-    readonly bodyPreview?: string | null | undefined;
     readonly requestBody?: string | null | undefined;
-    readonly headers?: Readonly<Record<string, string>> | undefined;
+    readonly bodyPreview?: string | null | undefined;
   };
   readonly response: {
     readonly status: number;
     readonly finalUrl: string;
-    readonly redirected?: boolean | undefined;
-    readonly contentType?: string | null | undefined;
     readonly headers: Readonly<Record<string, string>>;
-    readonly rawBytes?: number | undefined;
-    readonly compressedBytes?: number | undefined;
-    readonly bodySha256?: string | undefined;
-    readonly bodyKey?: string | undefined;
     readonly truncated?: boolean | undefined;
   };
-  readonly durationMs?: number | undefined;
 }
 
 export interface RecordedPageEntry {
@@ -85,15 +88,11 @@ export interface RecordedRun {
 export interface ReplayResult {
   readonly chunksExecuted: number;
   readonly totalRestartsFromExpiry: number;
-  readonly cachedEmptyRetries: number;
-  readonly cachedEmptyPreserved: number;
   readonly cursorExceededSoftLimit: boolean;
   readonly deferCount: number;
   readonly retryLaterCount: number;
   readonly finalOutcome: ChunkRunOutcome;
   readonly vehicles: readonly StagedVehicleEntry[];
-  readonly receipts: readonly CompletedPageReceipt[];
-  readonly observedVins: readonly ObservedVinEntry[];
   readonly rejectedDetails: readonly RejectedVehicleDiagnostic[];
   readonly warnings: readonly string[];
   readonly partStore: InMemoryPartStore;
@@ -165,7 +164,7 @@ export function decodeRecordingBundle(
   return out;
 }
 
-/** Converts one or more raw `.rec` chunk bundles directly into a replayable `RecordedRun`. */
+/** Converts one or more raw `.rec` chunk bundles into a replayable `RecordedRun`. Rejects truncated frames. */
 export function recordedRunFromBundles(bundles: readonly Uint8Array[]): RecordedRun {
   const frames = bundles.flatMap((b) => decodeRecordingBundle(b));
   const first = frames[0];
@@ -180,14 +179,19 @@ export function recordedRunFromBundles(bundles: readonly Uint8Array[]): Recorded
     day: first.header.day as IngestionDay,
     runId: first.header.runId,
     pages: frames.map(({ header: h, body }) => {
+      if (h.truncated || h.requestBodyTruncated) {
+        throw new Error(
+          `Truncated recording bundle frame for ${h.method} ${h.url} cannot be replayed.`,
+        );
+      }
+
       const headers = { ...h.headers };
 
       if (h.contentType !== null && !("content-type" in headers))
         headers["content-type"] = h.contentType;
 
-      if (h.cfCacheStatus !== null && !("cf-cache-status" in headers)) {
+      if (h.cfCacheStatus !== null && !("cf-cache-status" in headers))
         headers["cf-cache-status"] = h.cfCacheStatus;
-      }
 
       if (h.ageSeconds !== null && !("age" in headers)) headers.age = String(h.ageSeconds);
 
@@ -199,7 +203,7 @@ export function recordedRunFromBundles(bundles: readonly Uint8Array[]): Recorded
           day: h.day as IngestionDay,
           runId: h.runId,
           request: { method: h.method, url: h.url, requestBody: h.requestBody },
-          response: { status: h.status, finalUrl: h.finalUrl, headers, truncated: h.truncated },
+          response: { status: h.status, finalUrl: h.finalUrl, headers, truncated: false },
         },
         bodyText: dec.decode(body),
       };
@@ -213,6 +217,12 @@ function createStrictRecordedFetch(recording: RecordedRun, onServe: () => void):
   const queues = new Map<string, RecordedPageEntry[]>();
 
   for (const e of recording.pages) {
+    if (e.envelope.response.truncated === true) {
+      throw new Error(
+        `Truncated recorded response for ${e.envelope.request.method} ${e.envelope.request.url} cannot be replayed.`,
+      );
+    }
+
     const k = reqKey(
       e.envelope.request.method,
       e.envelope.request.url,
@@ -247,21 +257,6 @@ function createStrictRecordedFetch(recording: RecordedRun, onServe: () => void):
 
     return res;
   };
-}
-
-function readAllParts<TRef, TItem>(
-  refs: readonly TRef[],
-  read: (ref: TRef) => Effect.Effect<readonly TItem[], PartStoreError>,
-) {
-  return Effect.gen(function* () {
-    const out: TItem[] = [];
-
-    for (const r of refs) {
-      for (const item of yield* read(r)) out.push(item);
-    }
-
-    return out;
-  });
 }
 
 export function replayRecordedRun<TRow, TState extends JsonValue | undefined>(input: {
@@ -304,20 +299,14 @@ export function replayRecordedRun<TRow, TState extends JsonValue | undefined>(in
     const maxTransientAdvances = input.maxTransientAdvances ?? 4;
     let transientAdvances = 0;
     let finalOutcome: ChunkRunOutcome | null = null;
+    let chunksExecuted = 0;
+    let totalRestartsFromExpiry = 0;
+    let cursorExceededSoftLimit = false;
+    let deferCount = 0;
+    let retryLaterCount = 0;
 
-    const stats = {
-      chunksExecuted: 0,
-      totalRestartsFromExpiry: 0,
-      cachedEmptyRetries: 0,
-      cachedEmptyPreserved: 0,
-      cursorExceededSoftLimit: false,
-      deferCount: 0,
-      retryLaterCount: 0,
-    };
-
-    while (stats.chunksExecuted < maxChunks) {
-      if (input.onBeforeChunk !== undefined)
-        clockMs = input.onBeforeChunk(stats.chunksExecuted, clockMs);
+    while (chunksExecuted < maxChunks) {
+      if (input.onBeforeChunk !== undefined) clockMs = input.onBeforeChunk(chunksExecuted, clockMs);
 
       const outcome: ChunkRunOutcome = yield* runEngineChunk({
         definition: input.definition,
@@ -328,24 +317,17 @@ export function replayRecordedRun<TRow, TState extends JsonValue | undefined>(in
         transports,
         priorState: input.priorState,
         now: () => clockMs,
-        sleep: (ms) =>
-          Effect.sync(() => {
-            clockMs += ms;
-          }),
-        onWarning: (w) => {
-          warnings.push(w);
-        },
+        sleep: (ms) => Effect.sync(() => void (clockMs += ms)),
+        onWarning: (w) => void warnings.push(w),
         cursorWarnBytes: input.cursorWarnBytes,
         cursorSoftLimitBytes: input.cursorSoftLimitBytes,
       });
 
-      stats.chunksExecuted += 1;
+      chunksExecuted += 1;
 
-      if (outcome.diagnostics.restartedFromExpiry) stats.totalRestartsFromExpiry += 1;
-      stats.cachedEmptyRetries += outcome.diagnostics.cachedEmptyRetries;
-      stats.cachedEmptyPreserved += outcome.diagnostics.cachedEmptyPreserved;
+      if (outcome.diagnostics.restartedFromExpiry) totalRestartsFromExpiry += 1;
 
-      if (outcome.diagnostics.cursorExceededSoftLimit) stats.cursorExceededSoftLimit = true;
+      if (outcome.diagnostics.cursorExceededSoftLimit) cursorExceededSoftLimit = true;
       rejectedDetails.push(...outcome.diagnostics.rejectedDetails);
 
       if (ChunkRunOutcome.$is("Continue")(outcome)) {
@@ -355,8 +337,8 @@ export function replayRecordedRun<TRow, TState extends JsonValue | undefined>(in
 
       if (ChunkRunOutcome.$is("Defer")(outcome) || ChunkRunOutcome.$is("RetryLater")(outcome)) {
         const waitMs = ChunkRunOutcome.$is("Defer")(outcome)
-          ? ((stats.deferCount += 1), outcome.deferMs)
-          : ((stats.retryLaterCount += 1), outcome.retryAfterMs);
+          ? ((deferCount += 1), outcome.deferMs)
+          : ((retryLaterCount += 1), outcome.retryAfterMs);
 
         if (transientAdvances < maxTransientAdvances) {
           transientAdvances += 1;
@@ -375,40 +357,31 @@ export function replayRecordedRun<TRow, TState extends JsonValue | undefined>(in
         cursor,
         reason: `Replay exceeded maxChunks (${maxChunks}).`,
         outcomes: [],
-        diagnostics: emptyDiagnostics({
+        diagnostics: {
           warnings,
-          restartedFromExpiry: stats.totalRestartsFromExpiry > 0,
-          cachedEmptyRetries: stats.cachedEmptyRetries,
-          cachedEmptyPreserved: stats.cachedEmptyPreserved,
+          restartedFromExpiry: totalRestartsFromExpiry > 0,
           rejectedDetails,
-          cursorExceededSoftLimit: stats.cursorExceededSoftLimit,
-        }),
+          cursorExceededSoftLimit,
+        },
       });
     }
 
-    const complete = ChunkRunOutcome.$is("Complete")(finalOutcome) ? finalOutcome : null;
+    const vehicles: StagedVehicleEntry[] = [];
+
+    if (ChunkRunOutcome.$is("Complete")(finalOutcome)) {
+      for (const ref of finalOutcome.vehicleParts) {
+        vehicles.push(...(yield* EngineProgress.readVehiclePart(partStore, ref)));
+      }
+    }
 
     return {
-      ...stats,
+      chunksExecuted,
+      totalRestartsFromExpiry,
+      cursorExceededSoftLimit,
+      deferCount,
+      retryLaterCount,
       finalOutcome,
-      vehicles:
-        complete !== null
-          ? yield* readAllParts(complete.vehicleParts, (r) =>
-              EngineProgress.readVehiclePart(partStore, r),
-            )
-          : [],
-      receipts:
-        complete !== null
-          ? yield* readAllParts(complete.receiptParts, (r) =>
-              EngineProgress.readReceiptPart(partStore, r),
-            )
-          : [],
-      observedVins:
-        complete !== null
-          ? yield* readAllParts(complete.observedVinParts, (r) =>
-              EngineProgress.readObservedVinPart(partStore, r),
-            )
-          : [],
+      vehicles,
       rejectedDetails,
       warnings,
       partStore,
@@ -418,7 +391,7 @@ export function replayRecordedRun<TRow, TState extends JsonValue | undefined>(in
 }
 
 export interface ParityYardOutcomeSummary {
-  readonly status: YardOutcome["_tag"];
+  readonly status: "AcceptedYard" | "KeptYard";
   readonly keptReason?: KeptYardReason | undefined;
   readonly keptVehicleVins?: readonly string[] | undefined;
 }
@@ -427,11 +400,36 @@ export interface ParityRunSnapshot {
   readonly vehicles: readonly CensusVehicle[];
   readonly yardOutcomes: ReadonlyMap<string, ParityYardOutcomeSummary>;
   readonly rejectedVins?: readonly string[] | undefined;
-  readonly counts: EngineCounts;
+  readonly counts: Pick<EngineCounts, "raw" | "accepted" | "rejected" | "duplicates">;
 }
 
-// SAFETY: `CensusVehicle.fields` keys are the exact `keyof CensusVehicle` union.
-const VEHICLE_FIELDS = Object.keys(CensusVehicle.fields) as readonly (keyof CensusVehicle)[];
+const VEHICLE_FIELDS: readonly (keyof CensusVehicle)[] = [
+  "source",
+  "vin",
+  "year",
+  "make",
+  "model",
+  "color",
+  "stockNumber",
+  "imageUrl",
+  "availableDate",
+  "locationCode",
+  "locationName",
+  "locationCity",
+  "state",
+  "stateAbbr",
+  "lat",
+  "lng",
+  "section",
+  "row",
+  "space",
+  "detailsUrl",
+  "partsUrl",
+  "pricesUrl",
+  "engine",
+  "trim",
+  "transmission",
+];
 
 export function yardSummariesFromOutcomes(
   outcomes: readonly YardOutcome[],
@@ -532,9 +530,8 @@ export function compareParity(input: {
   }
 
   for (const [k, eGroup] of eLists) {
-    if (!lLists.has(k) && eGroup[0] !== undefined) {
+    if (!lLists.has(k) && eGroup[0] !== undefined)
       extraVehicles.push({ vin: eGroup[0].vin, yardCode: eGroup[0].locationCode });
-    }
   }
 
   const yardOutcomeMismatches: {

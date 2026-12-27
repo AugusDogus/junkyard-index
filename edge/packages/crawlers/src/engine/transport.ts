@@ -1,74 +1,25 @@
-import { createHash } from "node:crypto";
-import { Data, Effect, Result } from "effect";
-import type { ResolvedEngineLimits } from "./limits.ts";
-import type { BodyMode, PageBody, PageRequest, SiteConfig, TransportKind } from "./public.ts";
-import {
-  ChunkWallBudgetStreamError,
-  computeDeferredCooldownMs,
-  createCookieJar,
-  createHttpTransportAdapter,
-  createRequestPacer,
-  getHeaderCaseInsensitive,
-  hostOf,
-  parseRetryAfterMs,
-  wrapDeadlineCappedStream,
-  type CookieJar,
-  type FetchLike,
-  type RequestPacer,
-} from "./transport-http.ts";
+import { Data, Effect, Option, Result } from "effect";
+import { ENGINE_LIMITS, type ResolvedEngineLimits } from "./limits.ts";
+import type { PageBody, PageRequest, SiteConfig, TransportKind } from "./public.ts";
 
-export {
-  ChunkWallBudgetStreamError,
-  computeDeferredCooldownMs,
-  createHttpTransportAdapter,
-  type FetchLike,
-};
+export type FetchLike = (input: string | URL, init?: RequestInit) => Promise<Response>;
+
+export type HeaderRecord = Readonly<Record<string, string>>;
 
 export type TransportFailure = Data.TaggedEnum<{
-  readonly Refusal: { readonly status: number; readonly url: string; readonly detail: string };
   readonly HttpError: { readonly status: number; readonly url: string; readonly detail: string };
-  readonly UnexpectedRedirect: {
-    readonly fromUrl: string;
-    readonly finalUrl: string;
-    readonly detail: string;
-  };
-  readonly UnexpectedContentType: {
-    readonly url: string;
-    readonly expected: string;
-    readonly actual: string | null;
-    readonly detail: string;
-  };
   readonly RateLimited: {
-    readonly status: 429;
     readonly url: string;
     readonly retryAfterMs: number | null;
     readonly detail: string;
   };
-  readonly ServerError: { readonly status: number; readonly url: string; readonly detail: string };
-  readonly Timeout: { readonly timeoutMs: number; readonly url: string; readonly detail: string };
-  readonly TruncatedBody: {
-    readonly maxBodyBytes: number;
-    readonly receivedBytes: number;
-    readonly url: string;
-    readonly detail: string;
-  };
-  readonly ChunkWallBudgetExceeded: {
-    readonly elapsedMs: number;
-    readonly budgetMs: number;
-    readonly url: string;
-    readonly detail: string;
-  };
+  readonly Timeout: { readonly url: string; readonly detail: string };
+  readonly TruncatedBody: { readonly url: string; readonly detail: string };
+  readonly ChunkWallBudgetExceeded: { readonly url: string; readonly detail: string };
   readonly NetworkError: { readonly url: string; readonly detail: string };
-  readonly AdapterMissing: {
-    readonly kind: TransportKind;
-    readonly url: string;
-    readonly detail: string;
-  };
 }>;
 
 export const TransportFailure = Data.taggedEnum<TransportFailure>();
-
-export type HeaderRecord = Readonly<Record<string, string>>;
 
 export interface TransportFetchRequest {
   readonly url: string;
@@ -77,9 +28,7 @@ export interface TransportFetchRequest {
   readonly body?: string | undefined;
   readonly timeoutMs: number;
   readonly maxBodyBytes: number;
-  readonly bodyMode: BodyMode;
   readonly signal: AbortSignal;
-  readonly yardCode?: string | undefined;
   readonly allowCrossHostRedirect?: boolean | undefined;
 }
 
@@ -88,7 +37,7 @@ export interface TransportRawResponse {
   readonly finalUrl: string;
   readonly headers: HeaderRecord;
   readonly setCookies?: readonly string[] | undefined;
-  readonly body: string | ReadableStream<Uint8Array>;
+  readonly body: string;
   readonly bytes: number;
   readonly truncated?: boolean | undefined;
 }
@@ -106,85 +55,219 @@ export interface TransportRegistry {
 }
 
 export interface ChunkTransportSession {
-  readonly cookieJar: CookieJar;
-  readonly pacer: RequestPacer;
+  readonly cookiesByOrigin: Map<string, Map<string, string>>;
+  readonly lastByLane: Map<string, number>;
   readonly chunkStartedAt: number;
   bootstrapped: boolean;
 }
 
-export interface ExecutePageParams {
-  readonly site: SiteConfig;
-  readonly page: PageRequest;
-  readonly limits: ResolvedEngineLimits;
-  readonly transports: TransportRegistry;
-  readonly session: ChunkTransportSession;
-  readonly now: () => number;
-  readonly sleep: (ms: number) => Effect.Effect<void>;
-  readonly bypassCache?: boolean | undefined;
+class AdapterError {
+  constructor(readonly failure: TransportFailure) {}
 }
 
 const DEFAULT_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 
+const SENSITIVE_HEADERS = new Set(["authorization", "proxy-authorization", "x-api-key", "cookie"]);
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+
+const httpErr = (status: number, url: string, detail: string) =>
+  TransportFailure.HttpError({ status, url, detail });
+
+const timeoutErr = (url: string, detail: string) => TransportFailure.Timeout({ url, detail });
+
+const netErr = (url: string, detail: string) => TransportFailure.NetworkError({ url, detail });
+
+const splitSetCookies = (raw: string | null): readonly string[] =>
+  raw !== null ? raw.split(/,(?=\s*[^;=,\s]+=)/) : [];
+
+const getHeader = (headers: HeaderRecord, target: string): string | null =>
+  Object.entries(headers).find(([k]) => k.toLowerCase() === target.toLowerCase())?.[1] ?? null;
+
+const parseUrl = (url: string): URL | null => {
+  try {
+    return new URL(url);
+  } catch {
+    return null;
+  }
+};
+
+function parseRetryAfterMs(raw: string | null, nowMs: number): number | null {
+  const t = raw?.trim() ?? "";
+
+  if (t.length === 0) return null;
+
+  const ms = /^\d+$/.test(t) ? Number(t) * 1_000 : Date.parse(t) - nowMs;
+
+  return Number.isNaN(ms)
+    ? null
+    : Math.min(Math.max(0, ms), ENGINE_LIMITS.retryAfterHeaderCeilingMs);
+}
+
+export function computeDeferredCooldownMs(
+  retryAfterMs: number | null,
+  limits: ResolvedEngineLimits,
+): number {
+  return retryAfterMs === null
+    ? Math.min(60_000, limits.retryAfterDeferCapMs)
+    : Math.max(1_000, Math.min(retryAfterMs, limits.retryAfterDeferCapMs));
+}
+
 export function createChunkTransportSession(startedAt: number): ChunkTransportSession {
   return {
-    cookieJar: createCookieJar(),
-    pacer: createRequestPacer(),
+    cookiesByOrigin: new Map(),
+    lastByLane: new Map(),
     chunkStartedAt: startedAt,
     bootstrapped: false,
   };
 }
 
-function resolveAdapter(
-  site: SiteConfig,
-  transports: TransportRegistry,
-  yardCode?: string,
-  url?: string,
-): Effect.Effect<TransportAdapter, TransportFailure> {
-  const kind: TransportKind =
-    (yardCode !== undefined ? site.yardTransports?.[yardCode] : undefined) ?? site.transport;
+function captureCookies(
+  session: ChunkTransportSession,
+  url: string,
+  headers: HeaderRecord,
+  setCookies?: readonly string[],
+) {
+  const origin = parseUrl(url)?.origin ?? url;
+  const list = setCookies?.length ? setCookies : splitSetCookies(getHeader(headers, "set-cookie"));
 
-  const adapter = transports.adapters.get(kind);
-  const target = url ?? site.baseUrl;
+  for (const raw of list) {
+    const pair = raw.split(";")[0]?.trim() ?? "";
+    const eq = pair.indexOf("=");
 
-  return adapter !== undefined
-    ? Effect.succeed(adapter)
-    : Effect.fail(
-        TransportFailure.AdapterMissing({
-          kind,
-          url: target,
-          detail: `No TransportAdapter registered for "${kind}" (${target}).`,
-        }),
-      );
+    if (eq <= 0) continue;
+    const jar = session.cookiesByOrigin.get(origin) ?? new Map<string, string>();
+    jar.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+    session.cookiesByOrigin.set(origin, jar);
+  }
 }
 
-function buildHeaders(page: PageRequest, jar: CookieJar, bypassCache: boolean): HeaderRecord {
-  const map = new Map<string, string>([
-    ["user-agent", DEFAULT_UA],
-    [
-      "accept",
-      page.expectedMime === "application/json"
-        ? "application/json, text/plain, */*"
-        : "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    ],
-  ]);
+async function readBodyCapped(response: Response, finalUrl: string, req: TransportFetchRequest) {
+  if (response.body === null) return { text: "", bytes: 0 };
 
-  if (page.contentType !== undefined) map.set("content-type", page.contentType);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let onAbort: (() => void) | null = null;
 
-  for (const [k, v] of Object.entries(page.extraHeaders ?? {})) {
-    if (k.toLowerCase() !== "user-agent") map.set(k, v);
+  const aborted = new Promise<never>((_r, reject) => {
+    onAbort = () => {
+      reject(new AdapterError(timeoutErr(finalUrl, `Body timed out.`)));
+      void reader.cancel();
+    };
+
+    if (req.signal.aborted) onAbort();
+    else req.signal.addEventListener("abort", onAbort, { once: true });
+  });
+
+  try {
+    for (;;) {
+      const step = await Promise.race([reader.read(), aborted]);
+
+      if (step.done) break;
+      total += step.value.byteLength;
+
+      if (total > req.maxBodyBytes) {
+        await reader.cancel();
+        throw new AdapterError(
+          TransportFailure.TruncatedBody({
+            url: finalUrl,
+            detail: `Body exceeded ${req.maxBodyBytes} B (${total} B).`,
+          }),
+        );
+      }
+
+      chunks.push(step.value);
+    }
+
+    return { text: Buffer.concat(chunks).toString("utf8"), bytes: total };
+  } finally {
+    if (onAbort !== null) req.signal.removeEventListener("abort", onAbort);
   }
+}
 
-  const cookie = jar.headerFor(page.url);
+export function createHttpTransportAdapter(
+  fetchImpl: FetchLike = globalThis.fetch,
+): TransportAdapter {
+  return {
+    kind: "http",
+    name: "default-http",
+    send: (req) =>
+      Effect.tryPromise({
+        try: async () => {
+          let { url, method, body, headers } = req;
+          const initialHost = parseUrl(url)?.host.toLowerCase() ?? null;
+          let response: Response | null = null;
 
-  if (cookie !== null) map.set("cookie", cookie);
+          for (let hop = 0; hop <= 5; hop += 1) {
+            const init: RequestInit = { method, headers, signal: req.signal, redirect: "manual" };
 
-  if (bypassCache) {
-    map.set("cache-control", "no-cache");
-    map.set("pragma", "no-cache");
-  }
+            if (body !== undefined) init.body = body;
+            const res = await fetchImpl(url, init);
 
-  return Object.fromEntries(map);
+            if (!REDIRECTS.has(res.status)) {
+              response = res;
+              break;
+            }
+
+            const loc = res.headers.get("location");
+
+            if (loc === null || hop === 5)
+              throw new AdapterError(
+                httpErr(res.status, loc ?? url, `Redirect error from ${url}.`),
+              );
+
+            const nextUrl = new URL(loc, url).href;
+
+            if ((parseUrl(nextUrl)?.host.toLowerCase() ?? null) !== initialHost) {
+              if (req.allowCrossHostRedirect !== true) {
+                throw new AdapterError(
+                  httpErr(res.status, nextUrl, `Blocked cross-host redirect to ${nextUrl}.`),
+                );
+              }
+
+              headers = Object.fromEntries(
+                Object.entries(headers).filter(([k]) => !SENSITIVE_HEADERS.has(k.toLowerCase())),
+              );
+            }
+
+            if (res.status === 303) {
+              method = "GET";
+              body = undefined;
+            }
+
+            url = nextUrl;
+          }
+
+          if (response === null) throw new AdapterError(netErr(req.url, "No HTTP response."));
+
+          const setCookies =
+            "getSetCookie" in response.headers && response.headers.getSetCookie().length > 0
+              ? response.headers.getSetCookie()
+              : splitSetCookies(response.headers.get("set-cookie"));
+
+          const finalUrl = response.url.length > 0 ? response.url : url;
+          const read = await readBodyCapped(response, finalUrl, req);
+
+          return {
+            status: response.status,
+            finalUrl,
+            headers: Object.fromEntries(
+              [...response.headers.entries()].map(([k, v]) => [k.toLowerCase(), v]),
+            ),
+            setCookies,
+            body: read.text,
+            bytes: read.bytes,
+          };
+        },
+        catch: (cause) =>
+          cause instanceof AdapterError
+            ? cause.failure
+            : req.signal.aborted
+              ? timeoutErr(req.url, `Timed out after ${req.timeoutMs} ms.`)
+              : netErr(req.url, cause instanceof Error ? cause.message : String(cause)),
+      }),
+  };
 }
 
 function classifyResponse(
@@ -193,52 +276,32 @@ function classifyResponse(
   limits: ResolvedEngineLimits,
   nowMs: number,
 ): TransportFailure | null {
+  const url = raw.finalUrl;
+
   if (raw.truncated === true || raw.bytes > limits.maxBodyBytes) {
     return TransportFailure.TruncatedBody({
-      maxBodyBytes: limits.maxBodyBytes,
-      receivedBytes: raw.bytes,
-      url: raw.finalUrl,
-      detail: `Response (${raw.bytes} bytes) exceeded ${limits.maxBodyBytes} byte cap.`,
+      url,
+      detail: `Response (${raw.bytes} B) > ${limits.maxBodyBytes} B.`,
     });
   }
 
   if (raw.status === 429) {
     return TransportFailure.RateLimited({
-      status: 429,
-      url: raw.finalUrl,
-      retryAfterMs: parseRetryAfterMs(getHeaderCaseInsensitive(raw.headers, "retry-after"), nowMs),
-      detail: `HTTP 429 rate limited for ${raw.finalUrl}.`,
+      url,
+      retryAfterMs: parseRetryAfterMs(getHeader(raw.headers, "retry-after"), nowMs),
+      detail: `HTTP 429 for ${url}.`,
     });
   }
 
-  const allowed = page.allowedStatuses?.includes(raw.status) === true;
-
-  if ((raw.status === 401 || raw.status === 403 || raw.status === 451) && !allowed) {
-    return TransportFailure.Refusal({
-      status: raw.status,
-      url: raw.finalUrl,
-      detail: `Upstream refused HTTP ${raw.status} for ${raw.finalUrl}.`,
-    });
+  if (
+    (raw.status < 200 || raw.status >= 300) &&
+    page.allowedStatuses?.includes(raw.status) !== true
+  ) {
+    return httpErr(raw.status, url, `HTTP ${raw.status} for ${url}.`);
   }
 
-  if (raw.status >= 500) {
-    return TransportFailure.ServerError({
-      status: raw.status,
-      url: raw.finalUrl,
-      detail: `Upstream HTTP ${raw.status} for ${raw.finalUrl}.`,
-    });
-  }
-
-  if ((raw.status < 200 || raw.status >= 300) && !allowed) {
-    return TransportFailure.HttpError({
-      status: raw.status,
-      url: raw.finalUrl,
-      detail: `Unexpected HTTP ${raw.status} for ${raw.finalUrl}.`,
-    });
-  }
-
-  const reqHost = hostOf(page.url);
-  const finalHost = hostOf(raw.finalUrl);
+  const reqHost = parseUrl(page.url)?.host.toLowerCase() ?? null;
+  const finalHost = parseUrl(url)?.host.toLowerCase() ?? null;
 
   if (
     reqHost !== null &&
@@ -246,16 +309,12 @@ function classifyResponse(
     reqHost !== finalHost &&
     page.allowCrossHostRedirect !== true
   ) {
-    return TransportFailure.UnexpectedRedirect({
-      fromUrl: page.url,
-      finalUrl: raw.finalUrl,
-      detail: `Cross-host redirect from ${reqHost} to ${finalHost} rejected.`,
-    });
+    return httpErr(raw.status, url, `Cross-host redirect ${reqHost} -> ${finalHost}.`);
   }
 
-  const ct = getHeaderCaseInsensitive(raw.headers, "content-type");
+  const ct = getHeader(raw.headers, "content-type")?.trim() ?? "";
 
-  if (ct === null || ct.trim().length === 0) return null;
+  if (ct.length === 0) return null;
 
   const media = (ct.split(";")[0] ?? "").trim().toLowerCase();
 
@@ -264,191 +323,131 @@ function classifyResponse(
     (page.expectedMime === "application/xml" && media === "text/xml") ||
     page.allowedContentTypes?.some((a) => media === a.trim().toLowerCase()) === true;
 
-  return okMime
-    ? null
-    : TransportFailure.UnexpectedContentType({
-        url: raw.finalUrl,
-        expected: page.expectedMime,
-        actual: ct,
-        detail: `Expected MIME ${page.expectedMime}, got ${ct}.`,
-      });
-}
-
-function retryDelay(
-  failure: TransportFailure,
-  attempt: number,
-  limits: ResolvedEngineLimits,
-): number | null {
-  if (attempt >= limits.maxRetries) return null;
-
-  const backoff = limits.retryBaseBackoffMs * 2 ** attempt;
-
-  if (TransportFailure.$is("Timeout")(failure) || TransportFailure.$is("NetworkError")(failure)) {
-    return backoff;
-  }
-
-  if (TransportFailure.$is("ServerError")(failure)) {
-    return failure.status === 502 || failure.status === 503 || failure.status === 504
-      ? backoff
-      : null;
-  }
-
-  if (TransportFailure.$is("RateLimited")(failure)) {
-    const wait = failure.retryAfterMs ?? backoff;
-
-    return wait <= limits.retryAfterInPlaceCapMs ? wait : null;
-  }
-
-  return null;
-}
-
-function laneKey(site: SiteConfig, url: string): string {
-  if (site.sharedOriginGroup !== undefined && site.sharedOriginGroup.trim().length > 0) {
-    return `shared:${site.sharedOriginGroup.trim()}`;
-  }
-
-  try {
-    return `origin:${new URL(url).origin}`;
-  } catch {
-    return `site:${site.baseUrl}`;
-  }
-}
-
-function sendBudgeted(
-  adapter: TransportAdapter,
-  params: Omit<ExecutePageParams, "page" | "transports" | "bypassCache">,
-  req: Omit<TransportFetchRequest, "timeoutMs" | "maxBodyBytes" | "signal">,
-) {
-  return Effect.gen(function* () {
-    const { site, limits, session, now, sleep } = params;
-    const rem = () => limits.chunkWorkBudgetMs - (now() - session.chunkStartedAt);
-
-    const wallExceeded = () =>
-      TransportFailure.ChunkWallBudgetExceeded({
-        elapsedMs: now() - session.chunkStartedAt,
-        budgetMs: limits.chunkWorkBudgetMs,
-        url: req.url,
-        detail: `Chunk wall budget exceeded for ${req.url}.`,
-      });
-
-    if (rem() <= 0) return yield* Effect.fail(wallExceeded());
-
-    yield* session.pacer.waitTurn(laneKey(site, req.url), limits.spacingMs, now, sleep);
-
-    const remainingMs = rem();
-
-    if (remainingMs <= 0) return yield* Effect.fail(wallExceeded());
-
-    const budgetCapped = remainingMs < limits.requestTimeoutMs;
-    const timeoutMs = Math.min(limits.requestTimeoutMs, remainingMs);
-    const controller = new AbortController();
-    const handle = setTimeout(() => controller.abort(), timeoutMs);
-    const clearDeadline = () => clearTimeout(handle);
-
-    const deadlineFail = () =>
-      budgetCapped || rem() <= 0
-        ? wallExceeded()
-        : TransportFailure.Timeout({
-            timeoutMs,
-            url: req.url,
-            detail: `Request exceeded engine deadline of ${timeoutMs} ms for ${req.url}.`,
-          });
-
-    const guarded = adapter
-      .send({ ...req, timeoutMs, maxBodyBytes: limits.maxBodyBytes, signal: controller.signal })
-      .pipe(
-        Effect.mapError((f) =>
-          TransportFailure.$is("Timeout")(f) && (budgetCapped || rem() <= 0) ? wallExceeded() : f,
-        ),
-      );
-
-    const raced = yield* Effect.result(
-      Effect.raceFirst(
-        guarded,
-        Effect.sleep(timeoutMs).pipe(
-          Effect.andThen(Effect.suspend(() => Effect.fail(deadlineFail()))),
-        ),
-      ),
-    );
-
-    if (Result.isFailure(raced)) {
-      clearDeadline();
-
-      return yield* Effect.fail(raced.failure);
-    }
-
-    return { raw: raced.success, signal: controller.signal, budgetCapped, clearDeadline };
-  });
+  return okMime ? null : httpErr(raw.status, url, `Expected ${page.expectedMime}, got ${ct}.`);
 }
 
 export const EngineTransport = {
-  runSessionBootstrap(
-    site: SiteConfig,
-    limits: ResolvedEngineLimits,
-    transports: TransportRegistry,
-    session: ChunkTransportSession,
-    now: () => number,
-    sleep: (ms: number) => Effect.Effect<void>,
-  ): Effect.Effect<void, TransportFailure> {
+  executePage(params: {
+    readonly site: SiteConfig;
+    readonly page: PageRequest;
+    readonly limits: ResolvedEngineLimits;
+    readonly transports: TransportRegistry;
+    readonly session: ChunkTransportSession;
+    readonly now: () => number;
+    readonly sleep: (ms: number) => Effect.Effect<void>;
+    readonly bypassCache?: boolean | undefined;
+  }): Effect.Effect<PageBody, TransportFailure> {
     return Effect.gen(function* () {
-      const boot = site.sessionBootstrap;
+      const { site, page, limits, transports, session, now, sleep } = params;
+      const adapter = transports.adapters.get(site.transport);
 
-      if (boot === undefined || session.bootstrapped) return;
+      if (adapter === undefined)
+        return yield* Effect.fail(netErr(page.url, `No adapter for "${site.transport}".`));
 
-      const adapter = yield* resolveAdapter(site, transports, undefined, boot.url);
+      const rem = () => limits.chunkWorkBudgetMs - (now() - session.chunkStartedAt);
 
-      const { raw, clearDeadline } = yield* sendBudgeted(
-        adapter,
-        { site, limits, session, now, sleep },
-        {
+      const wallExceeded = (url: string, detail: string) =>
+        TransportFailure.ChunkWallBudgetExceeded({ url, detail });
+
+      const sendBudgeted = (
+        req: Omit<TransportFetchRequest, "timeoutMs" | "maxBodyBytes" | "signal">,
+      ) =>
+        Effect.gen(function* () {
+          if (rem() <= 0)
+            return yield* Effect.fail(wallExceeded(req.url, "Chunk wall budget exceeded."));
+
+          const lane =
+            (site.sharedOriginGroup?.trim().length ?? 0) > 0
+              ? `shared:${site.sharedOriginGroup?.trim()}`
+              : `origin:${parseUrl(req.url)?.origin ?? site.baseUrl}`;
+
+          const last = limits.spacingMs > 0 ? session.lastByLane.get(lane) : undefined;
+
+          if (last !== undefined && now() - last < limits.spacingMs)
+            yield* sleep(limits.spacingMs - (now() - last));
+
+          session.lastByLane.set(lane, now());
+          const remainingMs = rem();
+
+          if (remainingMs <= 0)
+            return yield* Effect.fail(wallExceeded(req.url, "Chunk wall budget exceeded."));
+
+          const budgetCapped = remainingMs < limits.requestTimeoutMs;
+          const timeoutMs = Math.min(limits.requestTimeoutMs, remainingMs);
+          const controller = new AbortController();
+          const handle = setTimeout(() => controller.abort(), timeoutMs);
+
+          const res = yield* adapter
+            .send({
+              ...req,
+              timeoutMs,
+              maxBodyBytes: limits.maxBodyBytes,
+              signal: controller.signal,
+            })
+            .pipe(
+              Effect.timeoutOption(timeoutMs),
+              Effect.ensuring(Effect.sync(() => clearTimeout(handle))),
+              Effect.mapError((f) =>
+                TransportFailure.$is("Timeout")(f) && (budgetCapped || rem() <= 0)
+                  ? wallExceeded(req.url, "Chunk wall budget exceeded.")
+                  : f,
+              ),
+            );
+
+          return Option.isSome(res)
+            ? res.value
+            : yield* Effect.fail(
+                budgetCapped || rem() <= 0
+                  ? wallExceeded(req.url, "Chunk wall budget exceeded.")
+                  : timeoutErr(req.url, `Exceeded ${timeoutMs} ms deadline.`),
+              );
+        });
+
+      if (site.sessionBootstrap !== undefined && !session.bootstrapped) {
+        const boot = site.sessionBootstrap;
+
+        const bootRaw = yield* sendBudgeted({
           url: boot.url,
           method: "GET",
           headers: { "user-agent": DEFAULT_UA, accept: "text/html,*/*;q=0.8" },
-          bodyMode: "text",
-        },
-      );
+        });
 
-      clearDeadline();
-      session.cookieJar.captureFromHeaders(raw.finalUrl, raw.headers, raw.setCookies);
+        captureCookies(session, bootRaw.finalUrl, bootRaw.headers, bootRaw.setCookies);
 
-      if (!boot.acceptStatuses.includes(raw.status)) {
-        return yield* Effect.fail(
-          TransportFailure.Refusal({
-            status: raw.status,
-            url: raw.finalUrl,
-            detail: `Session bootstrap returned unexpected HTTP ${raw.status}.`,
-          }),
-        );
+        if (!boot.acceptStatuses.includes(bootRaw.status)) {
+          return yield* Effect.fail(
+            httpErr(bootRaw.status, bootRaw.finalUrl, `Bootstrap HTTP ${bootRaw.status}.`),
+          );
+        }
+
+        session.bootstrapped = true;
       }
 
-      session.bootstrapped = true;
-    });
-  },
-
-  executePage(params: ExecutePageParams): Effect.Effect<PageBody, TransportFailure> {
-    return Effect.gen(function* () {
-      const { site, page, limits, transports, session, now, sleep } = params;
-      yield* EngineTransport.runSessionBootstrap(site, limits, transports, session, now, sleep);
-
-      const adapter = yield* resolveAdapter(site, transports, page.yardCode, page.url);
       let attempt = 0;
 
-      const onFailure = (f: TransportFailure) =>
+      const retryOrFail = (f: TransportFailure) =>
         Effect.gen(function* () {
-          const delay = retryDelay(f, attempt, limits);
+          const backoff = limits.retryBaseBackoffMs * 2 ** attempt;
+
+          const delay =
+            attempt >= limits.maxRetries
+              ? null
+              : TransportFailure.$is("Timeout")(f) ||
+                  TransportFailure.$is("NetworkError")(f) ||
+                  (TransportFailure.$is("HttpError")(f) && [502, 503, 504].includes(f.status))
+                ? backoff
+                : TransportFailure.$is("RateLimited")(f) &&
+                    (f.retryAfterMs ?? backoff) <= limits.retryAfterInPlaceCapMs
+                  ? (f.retryAfterMs ?? backoff)
+                  : null;
 
           if (delay === null) return yield* Effect.fail(f);
 
-          if (delay >= limits.chunkWorkBudgetMs - (now() - session.chunkStartedAt)) {
+          if (delay >= rem()) {
             return yield* Effect.fail(
               TransportFailure.$is("RateLimited")(f)
                 ? f
-                : TransportFailure.ChunkWallBudgetExceeded({
-                    elapsedMs: now() - session.chunkStartedAt,
-                    budgetMs: limits.chunkWorkBudgetMs,
-                    url: page.url,
-                    detail: `Chunk wall budget exceeded during retry backoff for ${page.url}.`,
-                  }),
+                : wallExceeded(page.url, "Wall budget exceeded during retry."),
             );
           }
 
@@ -457,75 +456,70 @@ export const EngineTransport = {
         });
 
       for (;;) {
+        const hdrs = new Map<string, string>([
+          ["user-agent", DEFAULT_UA],
+          [
+            "accept",
+            page.expectedMime === "application/json"
+              ? "application/json, text/plain, */*"
+              : "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          ],
+        ]);
+
+        if (page.contentType !== undefined) hdrs.set("content-type", page.contentType);
+
+        for (const [k, v] of Object.entries(page.extraHeaders ?? {}))
+          if (k.toLowerCase() !== "user-agent") hdrs.set(k, v);
+
+        const jar = session.cookiesByOrigin.get(parseUrl(page.url)?.origin ?? page.url);
+
+        if (jar && jar.size > 0)
+          hdrs.set("cookie", [...jar.entries()].map(([k, v]) => `${k}=${v}`).join("; "));
+
+        if (params.bypassCache === true) {
+          hdrs.set("cache-control", "no-cache");
+          hdrs.set("pragma", "no-cache");
+        }
+
         const res = yield* Effect.result(
-          sendBudgeted(
-            adapter,
-            { site, limits, session, now, sleep },
-            {
-              url: page.url,
-              method: page.method ?? "GET",
-              headers: buildHeaders(page, session.cookieJar, params.bypassCache === true),
-              body: page.body,
-              bodyMode: page.bodyMode ?? "text",
-              yardCode: page.yardCode,
-              allowCrossHostRedirect: page.allowCrossHostRedirect,
-            },
-          ),
+          sendBudgeted({
+            url: page.url,
+            method: page.method ?? "GET",
+            headers: Object.fromEntries(hdrs),
+            body: page.body,
+            allowCrossHostRedirect: page.allowCrossHostRedirect,
+          }),
         );
 
         if (Result.isFailure(res)) {
-          yield* onFailure(res.failure);
+          yield* retryOrFail(res.failure);
           continue;
         }
 
-        const { raw, signal, budgetCapped, clearDeadline } = res.success;
-        session.cookieJar.captureFromHeaders(raw.finalUrl, raw.headers, raw.setCookies);
+        const raw = res.success;
+        captureCookies(session, raw.finalUrl, raw.headers, raw.setCookies);
         const failure = classifyResponse(raw, page, limits, now());
 
         if (failure !== null) {
-          clearDeadline();
-          yield* onFailure(failure);
+          yield* retryOrFail(failure);
           continue;
         }
 
-        if (!(raw.body instanceof ReadableStream)) clearDeadline();
-
-        const fetchedAt = now();
-
-        const body: string | ReadableStream<Uint8Array> =
-          raw.body instanceof ReadableStream
-            ? wrapDeadlineCappedStream(
-                raw.body,
-                raw.finalUrl,
-                limits.maxBodyBytes,
-                signal,
-                budgetCapped,
-                clearDeadline,
-              )
-            : raw.body;
-
-        const rawCf = getHeaderCaseInsensitive(raw.headers, "cf-cache-status")?.trim() ?? "";
-        const rawAge = getHeaderCaseInsensitive(raw.headers, "age")?.trim() ?? "";
-
-        const age =
-          /^\d+$/.test(rawAge) && Number.isSafeInteger(Number(rawAge)) ? Number(rawAge) : null;
+        const rawCf = getHeader(raw.headers, "cf-cache-status")?.trim() ?? "";
+        const rawAge = getHeader(raw.headers, "age")?.trim() ?? "";
 
         return {
           finalUrl: raw.finalUrl,
           status: raw.status,
-          fetchedAt,
-          cache: { cfCacheStatus: rawCf.length > 0 ? rawCf : null, ageSeconds: age },
-          contentType: getHeaderCaseInsensitive(raw.headers, "content-type"),
+          fetchedAt: now(),
+          cache: {
+            cfCacheStatus: rawCf.length > 0 ? rawCf : null,
+            ageSeconds:
+              /^\d+$/.test(rawAge) && Number.isSafeInteger(Number(rawAge)) ? Number(rawAge) : null,
+          },
+          contentType: getHeader(raw.headers, "content-type"),
           bytes: raw.bytes,
-          sha256: createHash("sha256")
-            .update(
-              body instanceof ReadableStream
-                ? `stream:${raw.finalUrl}:${raw.bytes}:${fetchedAt}`
-                : body,
-              "utf8",
-            )
-            .digest("hex"),
-          body,
+          body: raw.body,
         };
       }
     });

@@ -6,7 +6,7 @@
     },
     "tools/boundaries": {},
     "packages/crawlers": {
-      "entry": ["src/**/*.tear.ts", "scripts/check-engine-mutations.ts"]
+      "entry": ["src/**/*.tear.ts"]
     },
     "apps/hosted/cloud": {
       "entry": [

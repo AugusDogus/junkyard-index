@@ -38,11 +38,9 @@
     "./engine/html-table": "./src/engine/html-table.ts",
     "./engine/limits": "./src/engine/limits.ts",
     "./engine/progress": "./src/engine/progress.ts",
-    "./engine/second-read": "./src/engine/second-read.ts",
     "./engine/transport": "./src/engine/transport.ts",
     "./engine/runner": "./src/engine/runner.ts",
-    "./engine/replay": "./src/engine/replay.ts",
-    "./engine/registry": "./src/engine/registry.ts",
+    "./testing/replay": "./src/testing/replay.ts",
     "./platforms/vinplus": "./src/platforms/vinplus.ts",
     "./sources/pickers": "./src/sources/pickers.ts"
   },

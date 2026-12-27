@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { VerifiedYardOutcomes } from "../engine/brand.ts";
 import type { CensusVehicle, IngestionDay } from "../engine/public.ts";
-import { replayRecordedRun, type RecordedPageEntry, type RecordedRun } from "../engine/replay.ts";
+import { replayRecordedRun, type RecordedPageEntry, type RecordedRun } from "../testing/replay.ts";
 import { ChunkRunOutcome } from "../engine/runner.ts";
 import { VINPLUS_API, VINPLUS_APP_ORIGIN, VINPLUS_SEARCH_URL } from "../platforms/vinplus.ts";
 import { PICKERS_SOURCE } from "./pickers.ts";
@@ -420,23 +420,7 @@ describe("Pickers source module (3 yards: Texarkana, Longview, Reno)", () => {
       { stock: "STK030002", year: 2018, vin: "2HKRW2H58JH000002" },
     ]);
 
-    pages.push(
-      // Opening
-      txkFord,
-      txkHonda,
-      lvEscape,
-      lvFusion,
-      lvAccord,
-      renoFocus,
-      renoCrv,
-      // Closing bookends (first & last pair per yard)
-      txkFord,
-      txkHonda,
-      lvEscape,
-      lvAccord,
-      renoFocus,
-      renoCrv,
-    );
+    pages.push(txkFord, txkHonda, lvEscape, lvFusion, lvAccord, renoFocus, renoCrv);
 
     const priorLongviewFusion: CensusVehicle = {
       source: "pickers",
@@ -602,8 +586,6 @@ describe("Pickers source module (3 yards: Texarkana, Longview, Reno)", () => {
           ),
           { method: "POST", requestBody: "VehicleMake=FORD&VehicleModel=" },
         ),
-        txkSearch,
-        renoSearch,
         txkSearch,
         renoSearch,
       ],

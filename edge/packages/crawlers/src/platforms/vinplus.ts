@@ -159,8 +159,6 @@ type VinplusYardState = {
   readonly pairs: readonly VinplusPair[];
   readonly completedQueries: number;
   readonly apiByStock: Readonly<Record<string, VinplusStoredApiRecord>>;
-  readonly lastBookendPriorStocks: readonly string[];
-  readonly pruned: boolean;
 };
 
 export type VinplusPlatformState = {
@@ -264,12 +262,7 @@ function buildSearchPayload(yard: ResolvedVinplusYard, pair: VinplusPair): strin
   });
 }
 
-function makeSearchPage(
-  yard: ResolvedVinplusYard,
-  pair: VinplusPair,
-  index: number,
-  total: number,
-): PageRequest {
+function makeSearchPage(yard: ResolvedVinplusYard, pair: VinplusPair, index: number): PageRequest {
   return {
     key: `search::${yard.yard.code}::${index}`,
     kind: "listing",
@@ -280,7 +273,6 @@ function makeSearchPage(
     extraHeaders: vinplusApiHeaders(yard.appUrl, yard.hiddenSearch),
     expectedMime: "application/json",
     yardCode: yard.yard.code,
-    secondRead: index === 0 || index === total - 1 ? "bookend" : "skip",
   };
 }
 
@@ -726,8 +718,6 @@ function emptyYardState(): VinplusYardState {
     pairs: [],
     completedQueries: 0,
     apiByStock: {},
-    lastBookendPriorStocks: [],
-    pruned: false,
   };
 }
 
@@ -761,21 +751,6 @@ function uniqueRosterByStock(roster: readonly VinplusNativeRow[]) {
   }
 
   return unique;
-}
-
-function pruneRosterForBookends(
-  roster: readonly VinplusNativeRow[],
-  pairs: readonly VinplusPair[],
-): readonly VinplusNativeRow[] {
-  const first = pairs[0];
-  const last = pairs[pairs.length - 1];
-  const bookendMakes = new Set<string>();
-
-  if (first !== undefined) bookendMakes.add(first.make.trim().toUpperCase());
-
-  if (last !== undefined) bookendMakes.add(last.make.trim().toUpperCase());
-
-  return roster.filter((r) => bookendMakes.has(r.make.trim().toUpperCase()));
 }
 
 function assertNativePhoneIdentity(html: string, yard: ResolvedVinplusYard): void {
@@ -840,7 +815,6 @@ export function createVinplusTwoListSource(
         ),
       },
     },
-    pagination: { kind: "paged-list", closingScope: "bookends" },
 
     start: () => {
       const pages: PageRequest[] = [];
@@ -879,12 +853,9 @@ export function createVinplusTwoListSource(
         throw new Error(`VinPlus page "${page.key}" is missing a valid yardCode.`);
       }
 
-      const raw = await PageBody.readText(body);
+      const raw = PageBody.readText(body);
       const currentYard = ctx.state.yards[yardCode] ?? emptyYardState();
-
-      const baseKey = page.key.startsWith("closing::")
-        ? page.key.slice("closing::".length)
-        : page.key;
+      const baseKey = page.key;
 
       if (baseKey === `config::${yardCode}`) {
         const verdict = checkVinplusYardConfig(raw, yardCfg);
@@ -901,7 +872,7 @@ export function createVinplusTwoListSource(
         if (parsed.kind === "rows") {
           const { valid, rejected } = partitionNativeRows(yardCode, parsed.rows);
           const pairs = buildSortedPairs(valid);
-          const next = pairs.map((pair, idx) => makeSearchPage(yardCfg, pair, idx, pairs.length));
+          const next = pairs.map((pair, idx) => makeSearchPage(yardCfg, pair, idx));
 
           return {
             next,
@@ -965,7 +936,7 @@ export function createVinplusTwoListSource(
         }
 
         const pairs = buildSortedPairs(nextRoster);
-        const next = pairs.map((pair, idx) => makeSearchPage(yardCfg, pair, idx, pairs.length));
+        const next = pairs.map((pair, idx) => makeSearchPage(yardCfg, pair, idx));
 
         return {
           next,
@@ -994,39 +965,11 @@ export function createVinplusTwoListSource(
 
       const { records: matches, demoRejected } = parseVinplusSearchMatches(raw, yardCfg);
       const uniqueRoster = uniqueRosterByStock(currentYard.roster);
-      const isLastPair = index === currentYard.pairs.length - 1;
-
-      if (ctx.isSecondRead) {
-        const priorSkipped = new Set(
-          isLastPair ? currentYard.lastBookendPriorStocks.map((s) => s.toUpperCase()) : [],
-        );
-
-        const cars: RawRowObservation<VinplusJoinedRow>[] = [];
-
-        for (const record of matches) {
-          const stockKey = record.stock.trim().toUpperCase();
-
-          if (priorSkipped.has(stockKey)) continue;
-
-          const nativeRow = uniqueRoster.get(stockKey);
-
-          if (nativeRow === undefined || record.hasConflict || record.vin === null) continue;
-
-          const agreed = tryAgreeRow(nativeRow, record);
-
-          if (agreed !== null) {
-            cars.push({ yardCode, identityKey: nativeRow.stock, row: agreed });
-          }
-        }
-
-        return cars.length === 0 ? { cars, empty: { kind: "confirmed-empty" } } : { cars };
-      }
 
       const nextApiMap = new Map<string, VinplusStoredApiRecord>(
         Object.entries(currentYard.apiByStock),
       );
 
-      const lastBookendPriorStocks = [...currentYard.lastBookendPriorStocks];
       const cars: RawRowObservation<VinplusJoinedRow>[] = [];
 
       for (const record of matches) {
@@ -1039,10 +982,6 @@ export function createVinplusTwoListSource(
               hasConflict: true,
               conflictDetail: `Conflicting VinPlus API records across queries for stock ${record.stock}.`,
             });
-          }
-
-          if (isLastPair && !lastBookendPriorStocks.includes(record.stock)) {
-            lastBookendPriorStocks.push(record.stock);
           }
 
           continue;
@@ -1063,27 +1002,18 @@ export function createVinplusTwoListSource(
 
       const nextApiByStock = Object.fromEntries(nextApiMap);
       const completedQueries = currentYard.completedQueries + 1;
-      const finishedOpening = completedQueries >= currentYard.pairs.length;
+      const finished = completedQueries >= currentYard.pairs.length;
 
-      const discrepancies = finishedOpening
+      const discrepancies = finished
         ? runYardTwoListJoin(yardCode, currentYard.roster, nextApiByStock)
         : undefined;
 
-      const nextYardState: VinplusYardState = finishedOpening
-        ? {
-            pendingRosterPages: 0,
-            roster: pruneRosterForBookends(currentYard.roster, currentYard.pairs),
-            pairs: currentYard.pairs,
-            completedQueries,
-            apiByStock: {},
-            lastBookendPriorStocks,
-            pruned: true,
-          }
+      const nextYardState: VinplusYardState = finished
+        ? emptyYardState()
         : {
             ...currentYard,
             completedQueries,
             apiByStock: nextApiByStock,
-            lastBookendPriorStocks,
           };
 
       return {

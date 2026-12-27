@@ -1,11 +1,18 @@
-import { normalizeCanonicalMake } from "@junkyard-index/inventory/canonical-make";
-import { IngestionSource } from "@junkyard-index/inventory/source";
-import { YardService } from "@junkyard-index/inventory/yard-service";
 import { Data, Schema } from "effect";
-import { normalizeCanonicalColor } from "../inventory-color.ts";
-import { inventoryVin } from "../inventory-vin.ts";
+import { IngestionSource } from "@junkyard-index/inventory/source";
 import type { AcceptedYard, KeptYard, YardOutcome } from "./brand.ts";
-import {
+
+export { normalizeCanonicalMake } from "@junkyard-index/inventory/canonical-make";
+
+export { YardService } from "@junkyard-index/inventory/yard-service";
+
+export { normalizeCanonicalColor } from "../inventory-color.ts";
+
+export { inventoryVin } from "../inventory-vin.ts";
+
+export { IngestionSource, Schema };
+
+export {
   readHtmlTable,
   readHtmlText,
   readSelectOptions,
@@ -17,32 +24,11 @@ import {
   type SelectOptionsResult,
 } from "./html-table.ts";
 
-export {
-  IngestionSource,
-  Schema,
-  YardService,
-  inventoryVin,
-  normalizeCanonicalColor,
-  normalizeCanonicalMake,
-  readHtmlTable,
-  readHtmlText,
-  readSelectOptions,
-  type AcceptedYard,
-  type HtmlTableCell,
-  type HtmlTableMalformedRow,
-  type HtmlTableResult,
-  type HtmlTableRow,
-  type KeptYard,
-  type ReadHtmlTableOptions,
-  type SelectOptionsResult,
-  type YardOutcome,
-};
+export type { AcceptedYard, KeptYard, YardOutcome };
 
 export type IngestionDay = `${number}-${number}-${number}`;
 
 export type TransportKind = "http" | "proxy" | "browser";
-
-export type BodyMode = "text" | "stream";
 
 export type JsonValue = Schema.Json;
 
@@ -66,8 +52,7 @@ export interface SourceLimitOverrides {
 const nonEmpty = Schema.NonEmptyString;
 const natural = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const nullStr = Schema.NullOr(Schema.String);
-const optStr = Schema.optionalKey(Schema.UndefinedOr(Schema.String));
-const optNat = Schema.optionalKey(Schema.UndefinedOr(natural));
+const opt = <S extends Schema.Top>(schema: S) => Schema.optionalKey(Schema.UndefinedOr(schema));
 
 export const CensusVehicle = Schema.Struct({
   source: IngestionSource,
@@ -75,8 +60,6 @@ export const CensusVehicle = Schema.Struct({
   year: Schema.Int,
   make: nonEmpty,
   model: nonEmpty,
-  sourceMake: Schema.optionalKey(nullStr),
-  sourceModel: Schema.optionalKey(nullStr),
   color: nullStr,
   stockNumber: nullStr,
   imageUrl: nullStr,
@@ -121,21 +104,12 @@ export type VehicleResult = Data.TaggedEnum<{
 const VehicleResultEnum = Data.taggedEnum<VehicleResult>();
 
 export const VehicleResult = {
-  Accepted: VehicleResultEnum.Accepted,
-  Rejected: VehicleResultEnum.Rejected,
-  $is: VehicleResultEnum.$is,
-  $match: VehicleResultEnum.$match,
   accepted: (vehicle: CensusVehicle) => VehicleResultEnum.Accepted({ vehicle }),
   rejected: (reason: string, vin?: string, context?: RejectedVehicleContext) =>
     VehicleResultEnum.Rejected({ reason, vin, context }),
+  $is: VehicleResultEnum.$is,
+  $match: VehicleResultEnum.$match,
 } as const;
-
-const YardServiceSchema = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("self_service") }),
-  Schema.Struct({ kind: Schema.Literal("full_service") }),
-  Schema.Struct({ kind: Schema.Literal("both") }),
-  Schema.Struct({ kind: Schema.Literal("unknown"), reason: Schema.String }),
-]);
 
 export const YardDefinition = Schema.Struct({
   code: nonEmpty,
@@ -151,7 +125,12 @@ export const YardDefinition = Schema.Struct({
   websiteUrl: nullStr,
   phone: nullStr,
   email: nullStr,
-  service: YardServiceSchema,
+  service: Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("self_service") }),
+    Schema.Struct({ kind: Schema.Literal("full_service") }),
+    Schema.Struct({ kind: Schema.Literal("both") }),
+    Schema.Struct({ kind: Schema.Literal("unknown"), reason: Schema.String }),
+  ]),
   initialMinimumCount: natural,
 });
 
@@ -166,17 +145,11 @@ export interface SiteConfig {
   readonly platform: string;
   readonly sharedOriginGroup?: string | undefined;
   readonly transport: TransportKind;
-  readonly yardTransports?: Readonly<Record<string, TransportKind>> | undefined;
   readonly sessionBootstrap?:
     | { readonly url: string; readonly acceptStatuses: readonly number[] }
     | undefined;
   readonly limits?: SourceLimitOverrides | undefined;
 }
-
-export type PaginationStructure =
-  | { readonly kind: "single-response"; readonly verifiesCompleteTotal: boolean }
-  | { readonly kind: "paged-list"; readonly closingScope: "full-yard" | "bookends" }
-  | { readonly kind: "none"; readonly reason: string };
 
 export const PageKind = Schema.Literals([
   "owner-guard",
@@ -191,9 +164,9 @@ export type PageKind = typeof PageKind.Type;
 
 export const PageSlice = Schema.Struct({
   key: nonEmpty,
-  make: optStr,
-  model: optStr,
-  advertisedCount: optNat,
+  make: opt(Schema.String),
+  model: opt(Schema.String),
+  advertisedCount: opt(natural),
 });
 
 export type PageSlice = typeof PageSlice.Type;
@@ -202,22 +175,16 @@ export const PageRequest = Schema.Struct({
   key: nonEmpty,
   kind: PageKind,
   url: nonEmpty,
-  method: Schema.optionalKey(Schema.UndefinedOr(Schema.Literals(["GET", "POST"]))),
-  contentType: Schema.optionalKey(
-    Schema.UndefinedOr(Schema.Literals(["application/json", "application/x-www-form-urlencoded"])),
-  ),
-  body: optStr,
-  extraHeaders: Schema.optionalKey(Schema.UndefinedOr(Schema.Record(Schema.String, Schema.String))),
+  method: opt(Schema.Literals(["GET", "POST"])),
+  contentType: opt(Schema.Literals(["application/json", "application/x-www-form-urlencoded"])),
+  body: opt(Schema.String),
+  extraHeaders: opt(Schema.Record(Schema.String, Schema.String)),
   expectedMime: Schema.Literals(["text/html", "application/json", "application/xml"]),
-  allowedStatuses: Schema.optionalKey(Schema.UndefinedOr(Schema.Array(Schema.Int))),
-  allowCrossHostRedirect: Schema.optionalKey(Schema.UndefinedOr(Schema.Boolean)),
-  allowedContentTypes: Schema.optionalKey(Schema.UndefinedOr(Schema.Array(Schema.String))),
-  bodyMode: Schema.optionalKey(Schema.UndefinedOr(Schema.Literals(["text", "stream"]))),
-  yardCode: optStr,
-  slice: Schema.optionalKey(Schema.UndefinedOr(PageSlice)),
-  secondRead: Schema.optionalKey(
-    Schema.UndefinedOr(Schema.Literals(["required", "bookend", "skip"])),
-  ),
+  allowedStatuses: opt(Schema.Array(Schema.Int)),
+  allowCrossHostRedirect: opt(Schema.Boolean),
+  allowedContentTypes: opt(Schema.Array(Schema.String)),
+  yardCode: opt(Schema.String),
+  slice: opt(PageSlice),
 });
 
 export type PageRequest = typeof PageRequest.Type;
@@ -234,11 +201,9 @@ export interface PageBody {
   readonly cache: PageCacheMetadata;
   readonly contentType: string | null;
   readonly bytes: number;
-  readonly sha256: string;
-  readonly body: string | ReadableStream<Uint8Array>;
+  readonly body: string;
 }
 
-const STALE_CACHE = new Set(["STALE", "UPDATING", "REVALIDATED"]);
 const CACHED_STATUS = new Set(["HIT", "STALE", "UPDATING", "REVALIDATED"]);
 
 export const PageBody = {
@@ -254,42 +219,23 @@ export const PageBody = {
     const cf = cache.cfCacheStatus?.trim().toUpperCase() ?? null;
 
     return (
-      (cf !== null && STALE_CACHE.has(cf)) ||
+      (cf !== null && cf !== "HIT" && CACHED_STATUS.has(cf)) ||
+      (cf === "HIT" && cache.ageSeconds === null) ||
       (cache.ageSeconds !== null && cache.ageSeconds > maxAgeSec)
     );
   },
 
-  isStream(page: PageBody): boolean {
-    return page.body instanceof ReadableStream;
-  },
-
-  async readText(page: PageBody): Promise<string> {
-    if (!(page.body instanceof ReadableStream)) return page.body;
-    const reader = page.body.getReader();
-    const decoder = new TextDecoder();
-    let out = "";
-
-    for (;;) {
-      const chunk = await reader.read();
-
-      if (chunk.done) break;
-      out += decoder.decode(chunk.value, { stream: true });
-    }
-
-    return out + decoder.decode();
-  },
+  readText: (page: PageBody): string => page.body,
 } as const;
 
-export const UnreadableSlice = Schema.Struct({
-  yardCode: nonEmpty,
-  sliceKey: nonEmpty,
-  make: optStr,
-  model: optStr,
-  reason: Schema.String,
-  advertisedCount: optNat,
-});
-
-export type UnreadableSlice = typeof UnreadableSlice.Type;
+export interface UnreadableSlice {
+  readonly yardCode: string;
+  readonly sliceKey: string;
+  readonly make?: string | undefined;
+  readonly model?: string | undefined;
+  readonly reason: string;
+  readonly advertisedCount?: number | undefined;
+}
 
 export const RosterEnrichmentDiscrepancy = Schema.Struct({
   yardCode: nonEmpty,
@@ -304,60 +250,59 @@ export const RosterEnrichmentDiscrepancy = Schema.Struct({
 
 export type RosterEnrichmentDiscrepancy = typeof RosterEnrichmentDiscrepancy.Type;
 
-export interface AuthoritativeRosterEntry<TRow> {
+interface StockRow {
   readonly stockNumber: string;
+  readonly vin?: string | null | undefined;
   readonly year: number | null;
+  readonly make: string | null;
+  readonly model: string | null;
+}
+
+export interface AuthoritativeRosterEntry<TRow> extends StockRow {
   readonly make: string;
   readonly model: string;
   readonly row: TRow;
 }
 
-export interface EnrichmentListEntry<TEnrichment> {
-  readonly stockNumber: string;
+export interface EnrichmentListEntry<TEnrichment> extends StockRow {
   readonly vin: string | null;
-  readonly year: number | null;
-  readonly make: string | null;
-  readonly model: string | null;
   readonly enrichment: TEnrichment;
 }
 
-export type RosterEnrichmentMergeResult<TJoined> = Data.TaggedEnum<{
-  readonly Agreed: { readonly row: TJoined };
-  readonly Conflict: { readonly detail: string; readonly vin?: string | null | undefined };
-}>;
+export type RosterEnrichmentMergeResult<TJoined> =
+  | { readonly kind: "agreed"; readonly row: TJoined }
+  | {
+      readonly kind: "conflict";
+      readonly detail: string;
+      readonly vin?: string | null | undefined;
+    };
 
 export const rosterEnrichmentAgreed = <TJoined>(
   row: TJoined,
-): RosterEnrichmentMergeResult<TJoined> =>
-  Data.taggedEnum<RosterEnrichmentMergeResult<TJoined>>().Agreed({ row });
+): RosterEnrichmentMergeResult<TJoined> => ({
+  kind: "agreed",
+  row,
+});
 
 export const rosterEnrichmentConflict = <TJoined = never>(input: {
   readonly detail: string;
   readonly vin?: string | null | undefined;
-}): RosterEnrichmentMergeResult<TJoined> =>
-  Data.taggedEnum<RosterEnrichmentMergeResult<TJoined>>().Conflict(input);
+}): RosterEnrichmentMergeResult<TJoined> => ({ kind: "conflict", ...input });
 
-const normToken = (v: string | null | undefined): string => (v ?? "").trim().toUpperCase();
-
-export interface AuthoritativeRosterJoinResult<TJoined> {
-  readonly agreed: readonly RawRowObservation<TJoined>[];
-  readonly discrepancies: readonly RosterEnrichmentDiscrepancy[];
-}
+const normTok = (v: string | null | undefined): string => (v ?? "").trim().toUpperCase();
+const normAlnum = (v: string | null | undefined): string => normTok(v).replace(/[^A-Z0-9]/gu, "");
 
 export const AuthoritativeRosterJoin = {
   ymmAgrees(
-    roster: {
-      readonly year: number | null;
-      readonly make: string | null;
-      readonly model: string | null;
-    },
+    roster: Pick<StockRow, "year" | "make" | "model">,
     prior: { readonly year: number; readonly make: string; readonly model: string },
   ): boolean {
+    const rModel = normAlnum(roster.model);
+    const pModel = normAlnum(prior.model);
+
     return (
-      roster.year !== null &&
-      roster.year === prior.year &&
-      normToken(roster.make) === normToken(prior.make) &&
-      normToken(roster.model) === normToken(prior.model)
+      (roster.year === null || roster.year === prior.year) &&
+      (rModel.length === 0 || pModel.length === 0 || rModel === pModel)
     );
   },
 
@@ -369,101 +314,76 @@ export const AuthoritativeRosterJoin = {
       roster: TRoster,
       enrichment: TEnrichment,
     ) => RosterEnrichmentMergeResult<TJoined>;
-  }): AuthoritativeRosterJoinResult<TJoined> {
-    const countMap = (items: readonly { readonly stockNumber: string }[]) => {
-      const m = new Map<string, number>();
+  }) {
+    const counts = new Map<string, number>();
 
-      for (const i of items) {
-        const k = normToken(i.stockNumber);
-        m.set(k, (m.get(k) ?? 0) + 1);
-      }
+    for (const i of input.authoritativeRoster) {
+      const k = `r:${normTok(i.stockNumber)}`;
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
 
-      return m;
-    };
+    for (const i of input.enrichmentList) {
+      const k = `e:${normTok(i.stockNumber)}`;
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
 
-    const rCounts = countMap(input.authoritativeRoster);
-    const eCounts = countMap(input.enrichmentList);
     const agreed: RawRowObservation<TJoined>[] = [];
     const discrepancies: RosterEnrichmentDiscrepancy[] = [];
 
-    const push = (
-      item: {
-        readonly stockNumber: string;
-        readonly vin?: string | null | undefined;
-        readonly year: number | null;
-        readonly make: string | null;
-        readonly model: string | null;
-      },
-      kind: RosterEnrichmentDiscrepancy["kind"],
-      detail: string,
-    ) =>
+    const badStock = (k: string) =>
+      k.length === 0 || (counts.get(`r:${k}`) ?? 0) > 1 || (counts.get(`e:${k}`) ?? 0) > 1;
+
+    const push = (row: StockRow, kind: RosterEnrichmentDiscrepancy["kind"], detail: string) =>
       discrepancies.push({
         yardCode: input.yardCode,
-        stockNumber: item.stockNumber,
-        vin: item.vin ?? null,
-        year: item.year,
-        make: item.make,
-        model: item.model,
+        stockNumber: row.stockNumber,
+        vin: row.vin ?? null,
+        year: row.year,
+        make: row.make,
+        model: row.model,
         kind,
         detail,
       });
 
-    const uniqueByStock = <
-      T extends {
-        readonly stockNumber: string;
-        readonly vin?: string | null | undefined;
-        readonly year: number | null;
-        readonly make: string | null;
-        readonly model: string | null;
-      },
-    >(
-      items: readonly T[],
-      label: string,
-    ) => {
+    const collect = <T extends StockRow>(items: readonly T[], label: string) => {
       const map = new Map<string, T>();
 
       for (const item of items) {
-        const k = normToken(item.stockNumber);
+        const k = normTok(item.stockNumber);
 
-        if (k.length === 0 || (rCounts.get(k) ?? 0) > 1 || (eCounts.get(k) ?? 0) > 1) {
+        if (badStock(k))
           push(
             item,
             "conflict",
             k.length === 0 ? `Blank stock on ${label}.` : `Duplicate stock "${item.stockNumber}".`,
           );
-        } else {
-          map.set(k, item);
-        }
+        else map.set(k, item);
       }
 
       return map;
     };
 
-    const rosterMap = uniqueByStock(input.authoritativeRoster, "roster");
-    const enrichMap = uniqueByStock(input.enrichmentList, "enrichment list");
+    const rosterMap = collect(input.authoritativeRoster, "roster");
+    const enrichMap = collect(input.enrichmentList, "enrichment");
 
     for (const [k, r] of rosterMap) {
       const e = enrichMap.get(k);
 
       if (e === undefined) {
-        push(r, "roster-only", `Stock ${r.stockNumber} on roster, missing from enrichment.`);
+        push(r, "roster-only", `Stock ${r.stockNumber} missing from enrichment.`);
         continue;
       }
 
-      Data.taggedEnum<RosterEnrichmentMergeResult<TJoined>>().$match(
-        input.merge(r.row, e.enrichment),
-        {
-          Agreed: ({ row }) =>
-            agreed.push({ yardCode: input.yardCode, identityKey: r.stockNumber, row }),
-          Conflict: ({ detail, vin }) => push({ ...r, vin: vin ?? e.vin }, "conflict", detail),
-        },
-      );
+      const merged = input.merge(r.row, e.enrichment);
+
+      if (merged.kind === "agreed")
+        agreed.push({ yardCode: input.yardCode, identityKey: r.stockNumber, row: merged.row });
+      else push({ ...r, vin: merged.vin ?? e.vin }, "conflict", merged.detail);
     }
 
-    for (const [k, e] of enrichMap) {
+    for (const [k, e] of enrichMap)
       if (!rosterMap.has(k))
         push(e, "enrichment-only", `Stock ${e.stockNumber} absent from roster.`);
-    }
 
     return { agreed, discrepancies };
   },
@@ -482,22 +402,16 @@ export interface RawRowObservation<TRow> {
 export interface RejectedRowObservation {
   readonly yardCode: string;
   readonly vin: string | null;
-  readonly reason:
-    | "missing-enrichment"
-    | "invalid-required-fields"
-    | "quarantined"
-    | "duplicate-stock";
+  readonly reason: string;
   readonly detail?: string | undefined;
   readonly context?: RejectedVehicleContext | undefined;
 }
 
-export const YardGuardFailure = Schema.Struct({
-  yardCode: nonEmpty,
-  reason: Schema.Literals(["owner-or-config-changed", "yard-disabled"]),
-  detail: Schema.String,
-});
-
-export type YardGuardFailure = typeof YardGuardFailure.Type;
+export interface YardGuardFailure {
+  readonly yardCode: string;
+  readonly reason: "owner-or-config-changed" | "yard-disabled";
+  readonly detail: string;
+}
 
 export interface ClaimedTotal {
   readonly scope: "page" | "yard" | "slice";
@@ -526,7 +440,6 @@ export interface ReadOutcome<TRow, TState extends JsonValue | undefined = undefi
 
 export interface ReadContext<TState extends JsonValue | undefined> {
   readonly state: TState;
-  readonly isSecondRead: boolean;
   readonly priorRun?: PriorRunSnapshot | undefined;
 }
 
@@ -534,7 +447,6 @@ export interface SourceDefinition<TRow, TState extends JsonValue | undefined = u
   readonly source: IngestionSource;
   readonly yards: YardRoster;
   readonly site: SiteConfig;
-  readonly pagination: PaginationStructure;
   readonly start: (priorRun?: PriorRunSnapshot) => {
     readonly pages: readonly PageRequest[];
     readonly initialState: TState;
@@ -547,14 +459,6 @@ export interface SourceDefinition<TRow, TState extends JsonValue | undefined = u
   readonly toVehicle: (row: TRow, yard: YardDefinition) => VehicleResult;
 }
 
-export interface PreservedSliceSummary {
-  readonly sliceKey: string;
-  readonly reason: string;
-  readonly keptVehicleCount: number;
-  readonly advertisedCount: number | null;
-  readonly unsettledRatioOfPrior: number;
-}
-
 export interface KeptVehicleRef {
   readonly vin: string;
   readonly reason: string;
@@ -562,7 +466,6 @@ export interface KeptVehicleRef {
 }
 
 export type KeptYardReason =
-  | "second-read-drift"
   | "claimed-total-mismatch"
   | "unreadable-opening"
   | "unreadable-slice-cap-exceeded"
@@ -571,18 +474,5 @@ export type KeptYardReason =
   | "cross-yard-vin-conflict"
   | "below-minimum-floor"
   | "no-pages-visited"
-  | "empty-closing-unconfirmed"
   | "owner-or-config-changed"
   | "transport-blocked";
-
-export type SecondReadPassedVerdict = Data.TaggedEnum<{
-  readonly Passed: {
-    readonly removed: number;
-    readonly added: number;
-    readonly changed: number;
-    readonly tolerance: number;
-  };
-  readonly NotApplicable: { readonly reason: string };
-}>;
-
-export const SecondReadPassedVerdict = Data.taggedEnum<SecondReadPassedVerdict>();
