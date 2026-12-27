@@ -1291,7 +1291,7 @@ export function readUrgiisCensusSeeds(bucket: HandoffBucket) {
 }
 
 const YardDropFlagEntrySchema = Schema.Struct({
-  flaggedDay: IngestionDay,
+  flaggedDays: Schema.NonEmptyArray(IngestionDay),
   priorAccepted: natural,
   observedCount: natural,
   flaggedAt: natural,

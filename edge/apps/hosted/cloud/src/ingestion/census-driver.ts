@@ -136,28 +136,42 @@ export interface YardDropPreservedAlert {
   readonly priorAccepted: number;
   readonly observedCount: number;
   readonly dropPercent: number;
+  readonly heldDays: number;
+  readonly confirmationDaysRequired: number;
+  readonly remainingDaysToConfirm: number;
   readonly reason: string;
 }
 
-/** Minimum prior accepted vehicle count before the per-yard drop/zero guard applies. */
+/** Minimum prior accepted vehicle count before the >60% non-zero drop rule applies.
+ * Returning 0 vehicles triggers for ANY yard with priorAccepted > 0 regardless of size. */
 export const YARD_DROP_GUARD_MIN_PRIOR = 50;
 
-/** Maximum tolerated fractional drop (0.6 = 60%) before a yard is preserved for
- * second-day confirmation; returning 0 vehicles always triggers when prior >= 50. */
+/** Maximum tolerated fractional drop (0.6 = 60%) before a yard with prior >= 50
+ * is preserved for multi-day confirmation. */
 export const YARD_DROP_GUARD_MAX_DROP_RATIO = 0.6;
 
-/** Window (in UTC days) during which a second clean, complete read on a later
- * UTC day confirms a real closure/shrinkage. */
+/** Separate clean UTC days required to confirm a drop/zero when prior >= 50
+ * (held on Day 1 and Day 2, confirmed and accepted on Day 3). */
+export const YARD_DROP_GUARD_LARGE_CONFIRM_DAYS = 3;
+
+/** Separate clean UTC days required to confirm a drop to 0 when 0 < prior < 50
+ * (held on Day 1, confirmed and accepted on Day 2). */
+export const YARD_DROP_GUARD_SMALL_CONFIRM_DAYS = 2;
+
+/** Window (in UTC days) within which distinct clean UTC day reads accumulate
+ * toward confirming a real closure or shrinkage. */
 export const YARD_DROP_GUARD_CONFIRM_WINDOW_DAYS = 7;
 
 function utcDayDiff(laterDay: string, earlierDay: string): number {
   return Math.round((Date.parse(laterDay) - Date.parse(earlierDay)) / 86_400_000);
 }
 
-function isYardDropTriggered(priorAccepted: number, observedCount: number): boolean {
-  if (priorAccepted < YARD_DROP_GUARD_MIN_PRIOR) return false;
+export function isYardDropTriggered(priorAccepted: number, observedCount: number): boolean {
+  if (priorAccepted <= 0) return false;
 
   if (observedCount === 0) return true;
+
+  if (priorAccepted < YARD_DROP_GUARD_MIN_PRIOR) return false;
 
   return (priorAccepted - observedCount) * 10 > priorAccepted * 6;
 }
@@ -206,9 +220,22 @@ function pruneExpiredDropFlags(flags: YardDropGuardState, today: string) {
   const kept = new Map<string, YardDropFlagEntry>();
 
   for (const [code, entry] of Object.entries(flags)) {
-    const diff = utcDayDiff(today, entry.flaggedDay);
+    const validDays = [...new Set(entry.flaggedDays)]
+      .filter((flaggedDay) => {
+        const diff = utcDayDiff(today, flaggedDay);
 
-    if (diff >= 0 && diff <= YARD_DROP_GUARD_CONFIRM_WINDOW_DAYS) kept.set(code, entry);
+        return diff >= 0 && diff <= YARD_DROP_GUARD_CONFIRM_WINDOW_DAYS;
+      })
+      .sort((a, b) => a.localeCompare(b));
+
+    const [firstDay, ...restDays] = validDays;
+
+    if (firstDay !== undefined) {
+      kept.set(code, {
+        ...entry,
+        flaggedDays: [firstDay, ...restDays],
+      });
+    }
   }
 
   return kept;
@@ -2197,7 +2224,14 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           : {};
 
         const nextFlags = pruneExpiredDropFlags(existingFlags, day);
-        let flagsDirty = nextFlags.size !== Object.keys(existingFlags).length;
+
+        let flagsDirty =
+          nextFlags.size !== Object.keys(existingFlags).length ||
+          [...nextFlags.entries()].some(
+            ([code, pruned]) =>
+              pruned.flaggedDays.length !== (existingFlags[code]?.flaggedDays.length ?? 0),
+          );
+
         const alertsToEmit: YardDropPreservedAlert[] = [];
         const guardCheckedAt = yield* Clock.currentTimeMillis;
 
@@ -2207,20 +2241,24 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
           if (!isYardDropTriggered(priorAcceptedCount, observedCount)) continue;
 
-          const existingFlag = existingFlags[code];
+          const confirmationDaysRequired =
+            priorAcceptedCount >= YARD_DROP_GUARD_MIN_PRIOR
+              ? YARD_DROP_GUARD_LARGE_CONFIRM_DAYS
+              : YARD_DROP_GUARD_SMALL_CONFIRM_DAYS;
 
-          const daysSinceFlag =
-            existingFlag !== undefined ? utcDayDiff(day, existingFlag.flaggedDay) : -1;
+          const existingFlag = nextFlags.get(code);
 
-          const isConfirmedSecondDay =
-            existingFlag !== undefined &&
-            daysSinceFlag >= 1 &&
-            daysSinceFlag <= YARD_DROP_GUARD_CONFIRM_WINDOW_DAYS;
+          const priorDistinctDays = existingFlag
+            ? existingFlag.flaggedDays.filter((flaggedDay) => utcDayDiff(day, flaggedDay) >= 1)
+            : [];
 
-          if (isConfirmedSecondDay) {
+          const alreadyFlaggedToday =
+            existingFlag !== undefined && existingFlag.flaggedDays.includes(day);
+
+          if (priorDistinctDays.length + 1 >= confirmationDaysRequired) {
             confirmedDropYards.push(code);
             yield* Effect.logWarning(
-              "Accepting per-yard inventory drop confirmed on a second UTC day",
+              "Accepting per-yard inventory drop confirmed across separate clean UTC days",
               {
                 source,
                 day,
@@ -2228,7 +2266,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
                 yard: code,
                 priorAccepted: priorAcceptedCount,
                 observedCount,
-                flaggedDay: existingFlag.flaggedDay,
+                priorFlaggedDays: priorDistinctDays,
+                confirmationDaysRequired,
               },
             );
             continue;
@@ -2237,10 +2276,27 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           dropGuardPreservedCodes.add(code);
           yardsByCode.delete(code);
 
+          const mergedDays = [...new Set([...priorDistinctDays, day])].sort((a, b) =>
+            a.localeCompare(b),
+          );
+
+          const [firstMergedDay, ...restMergedDays] = mergedDays;
+
+          const updatedDays: readonly [typeof IngestionDay.Type, ...(typeof IngestionDay.Type)[]] =
+            firstMergedDay !== undefined ? [firstMergedDay, ...restMergedDays] : [day];
+
+          const heldDays = updatedDays.length;
+          const holdDaysBeforeConfirm = confirmationDaysRequired - 1;
+          const remainingDaysToConfirm = confirmationDaysRequired - heldDays;
+          const remainingLabel = remainingDaysToConfirm === 1 ? "day" : "days";
+
           const dropPercent =
             Math.round(((priorAcceptedCount - observedCount) / priorAcceptedCount) * 1000) / 10;
 
-          const reason = `Yard ${code} dropped from ${priorAcceptedCount} to ${observedCount} vehicles (${dropPercent}% drop, threshold >${Math.round(YARD_DROP_GUARD_MAX_DROP_RATIO * 100)}% with prior >=${YARD_DROP_GUARD_MIN_PRIOR}); preserved prior inventory and will accept if confirmed on a later UTC day.`;
+          const reason =
+            observedCount === 0
+              ? `Yard ${code} dropped from ${priorAcceptedCount} to 0 vehicles (100% drop; held day ${heldDays} of ${holdDaysBeforeConfirm} before confirmation). Existing inventory stays preserved; will confirm and accept if 0 vehicles repeat on ${remainingDaysToConfirm} more separate clean UTC ${remainingLabel}, or clears automatically on recovery.`
+              : `Yard ${code} dropped from ${priorAcceptedCount} to ${observedCount} vehicles (${dropPercent}% drop, threshold >${Math.round(YARD_DROP_GUARD_MAX_DROP_RATIO * 100)}% with prior >=${YARD_DROP_GUARD_MIN_PRIOR}; held day ${heldDays} of ${holdDaysBeforeConfirm} before confirmation). Existing inventory stays preserved; will confirm and accept if the drop repeats on ${remainingDaysToConfirm} more separate clean UTC ${remainingLabel}, or clears automatically on recovery.`;
 
           collector.recordYardIssue({
             code,
@@ -2257,16 +2313,15 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             priorAccepted: priorAcceptedCount,
             observedCount,
             dropPercent,
-            sameDayRetry: existingFlag !== undefined && daysSinceFlag === 0,
+            heldDays,
+            confirmationDaysRequired,
+            remainingDaysToConfirm,
+            sameDayRetry: alreadyFlaggedToday,
           });
 
-          if (
-            existingFlag === undefined ||
-            daysSinceFlag < 0 ||
-            daysSinceFlag > YARD_DROP_GUARD_CONFIRM_WINDOW_DAYS
-          ) {
+          if (!alreadyFlaggedToday) {
             nextFlags.set(code, {
-              flaggedDay: day,
+              flaggedDays: updatedDays,
               priorAccepted: priorAcceptedCount,
               observedCount,
               flaggedAt: guardCheckedAt,
@@ -2279,6 +2334,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
               priorAccepted: priorAcceptedCount,
               observedCount,
               dropPercent,
+              heldDays,
+              confirmationDaysRequired,
+              remainingDaysToConfirm,
               reason,
             });
           } else if (
