@@ -18,28 +18,7 @@ export interface YardPaginationObservation {
   readonly truncated: boolean;
 }
 
-/** Buyer-shown fields only (excludes row order, internal IDs, `daysInYard`, signed photo URLs). */
-export interface ComparableVehicleView {
-  readonly identityKey: string;
-  readonly vin: string | null;
-  readonly year: number | null;
-  readonly make: string;
-  readonly model: string;
-  readonly color: string | null;
-  readonly stockNumber: string | null;
-  readonly row: string | null;
-  readonly section: string | null;
-  readonly space: string | null;
-  readonly availableDate: string | null;
-  readonly engine: string | null;
-  readonly trim: string | null;
-  readonly transmission: string | null;
-}
-
-export type ComparableVehicleField = Exclude<keyof ComparableVehicleView, "identityKey">;
-
-const COMPARABLE_FIELDS: readonly ComparableVehicleField[] = [
-  "vin",
+const COMPARABLE_FIELDS = [
   "year",
   "make",
   "model",
@@ -52,10 +31,17 @@ const COMPARABLE_FIELDS: readonly ComparableVehicleField[] = [
   "engine",
   "trim",
   "transmission",
-];
+] as const;
+
+export type ComparableVehicleField = (typeof COMPARABLE_FIELDS)[number];
+
+/** Buyer-shown fields only (excludes row order, internal IDs, `daysInYard`, signed photo URLs). */
+export type ComparableVehicleView = {
+  readonly vin: string;
+} & { readonly [K in ComparableVehicleField]: string | number | null };
 
 export interface SecondReadFieldMutation {
-  readonly identityKey: string;
+  readonly vin: string;
   readonly field: ComparableVehicleField;
   readonly openingValue: string | number | null;
   readonly closingValue: string | number | null;
@@ -74,9 +60,9 @@ export type SecondReadComparisonResult = Data.TaggedEnum<{
   readonly Drifted: {
     readonly openingCount: number;
     readonly closingCount: number;
-    readonly removedKeys: readonly string[];
-    readonly addedKeys: readonly string[];
-    readonly changedKeys: readonly string[];
+    readonly removedVins: readonly string[];
+    readonly addedVins: readonly string[];
+    readonly changedVins: readonly string[];
     readonly fieldMutations: readonly SecondReadFieldMutation[];
     readonly tolerance: number;
     readonly detail: string;
@@ -85,37 +71,29 @@ export type SecondReadComparisonResult = Data.TaggedEnum<{
 
 export const SecondReadComparisonResult = Data.taggedEnum<SecondReadComparisonResult>();
 
-export function toComparableVehicleView(
-  vehicle: CensusVehicle,
-  identityKey: string = vehicle.vin,
-): ComparableVehicleView {
+export function toComparableVehicleView(v: CensusVehicle): ComparableVehicleView {
   return {
-    identityKey,
-    vin: vehicle.vin,
-    year: vehicle.year,
-    make: vehicle.make,
-    model: vehicle.model,
-    color: vehicle.color,
-    stockNumber: vehicle.stockNumber,
-    row: vehicle.row,
-    section: vehicle.section,
-    space: vehicle.space,
-    availableDate: vehicle.availableDate,
-    engine: vehicle.engine,
-    trim: vehicle.trim,
-    transmission: vehicle.transmission,
+    vin: v.vin.trim().toUpperCase(),
+    year: v.year,
+    make: v.make,
+    model: v.model,
+    color: v.color,
+    stockNumber: v.stockNumber,
+    row: v.row,
+    section: v.section,
+    space: v.space,
+    availableDate: v.availableDate,
+    engine: v.engine,
+    trim: v.trim,
+    transmission: v.transmission,
   };
 }
 
-function normalizeComparable(value: string | number | null): string | number | null {
-  return value === null || Number.isInteger(value) ? value : String(value).trim();
-}
+const normVal = (v: string | number | null): string | number | null =>
+  v === null || Number.isInteger(v) ? v : String(v).trim();
 
 export const SecondRead = {
-  deriveMode(
-    pagination: PaginationStructure,
-    observation: YardPaginationObservation,
-  ): SecondReadMode {
+  deriveMode(pagination: PaginationStructure, obs: YardPaginationObservation): SecondReadMode {
     if (pagination.kind === "none") {
       const reason = pagination.reason.trim();
 
@@ -124,13 +102,12 @@ export const SecondRead = {
 
     if (pagination.kind === "single-response") {
       return pagination.verifiesCompleteTotal &&
-        !observation.truncated &&
-        observation.listingPageCount === 1 &&
-        observation.claimedTotal !== null &&
-        observation.claimedTotal === observation.observedCount
+        !obs.truncated &&
+        obs.listingPageCount === 1 &&
+        obs.claimedTotal !== null &&
+        obs.claimedTotal === obs.observedCount
         ? SecondReadMode.None({
-            reason:
-              "Yard arrived whole in one complete response with verified claimed total matching observed count.",
+            reason: "Yard arrived whole in one complete response matching claimed total.",
           })
         : SecondReadMode.FullYard();
     }
@@ -140,109 +117,106 @@ export const SecondRead = {
       : SecondReadMode.FullYard();
   },
 
-  toleranceFor(referenceCount: number): number {
-    return Math.max(
+  toleranceFor: (refCount: number): number =>
+    Math.max(
       ENGINE_LIMITS.secondReadMinTolerance,
-      Math.floor(referenceCount * ENGINE_LIMITS.secondReadToleranceRatio),
-    );
-  },
+      Math.floor(refCount * ENGINE_LIMITS.secondReadToleranceRatio),
+    ),
 
-  claimedTotalDisagreement(observedCount: number, claimedTotal: number | null): string | null {
-    if (claimedTotal === null) return null;
+  claimedTotalDisagreement(observed: number, claimed: number | null): string | null {
+    if (claimed === null) return null;
+    const delta = Math.abs(observed - claimed);
+    const tol = SecondRead.toleranceFor(claimed);
 
-    const delta = Math.abs(observedCount - claimedTotal);
-    const tolerance = SecondRead.toleranceFor(claimedTotal);
-
-    return delta <= tolerance
+    return delta <= tol
       ? null
-      : `Observed ${observedCount} vehicles against claimed total ${claimedTotal} (delta ${delta} exceeds tolerance ${tolerance}).`;
+      : `Observed ${observed} unique vehicles against claimed total ${claimed} (delta ${delta} > tolerance ${tol}).`;
   },
 
+  /** Compares opening and closing views keyed by canonical VIN (never repeatable `identityKey`). */
   compare(
     opening: readonly ComparableVehicleView[],
     closing: readonly ComparableVehicleView[],
   ): SecondReadComparisonResult {
-    const openingByKey = new Map(opening.map((v) => [v.identityKey, v]));
-    const closingByKey = new Map(closing.map((v) => [v.identityKey, v]));
-    const removedKeys: string[] = [];
-    const addedKeys: string[] = [];
-    const changedKeys: string[] = [];
+    const openMap = new Map(opening.map((v) => [v.vin.trim().toUpperCase(), v]));
+    const closeMap = new Map(closing.map((v) => [v.vin.trim().toUpperCase(), v]));
+    const removedVins: string[] = [];
+    const addedVins: string[] = [];
+    const changedVins: string[] = [];
     const fieldMutations: SecondReadFieldMutation[] = [];
 
-    for (const [identityKey, openView] of openingByKey) {
-      const closeView = closingByKey.get(identityKey);
+    for (const [vin, ov] of openMap) {
+      const cv = closeMap.get(vin);
 
-      if (closeView === undefined) {
-        removedKeys.push(identityKey);
+      if (cv === undefined) {
+        removedVins.push(vin);
         continue;
       }
 
-      let vehicleChanged = false;
+      let changed = false;
 
       for (const field of COMPARABLE_FIELDS) {
-        if (normalizeComparable(openView[field]) !== normalizeComparable(closeView[field])) {
-          vehicleChanged = true;
-          fieldMutations.push({
-            identityKey,
-            field,
-            openingValue: openView[field],
-            closingValue: closeView[field],
-          });
+        if (normVal(ov[field]) !== normVal(cv[field])) {
+          changed = true;
+          fieldMutations.push({ vin, field, openingValue: ov[field], closingValue: cv[field] });
         }
       }
 
-      if (vehicleChanged) changedKeys.push(identityKey);
+      if (changed) changedVins.push(vin);
     }
 
-    for (const identityKey of closingByKey.keys()) {
-      if (!openingByKey.has(identityKey)) addedKeys.push(identityKey);
+    for (const vin of closeMap.keys()) {
+      if (!openMap.has(vin)) addedVins.push(vin);
     }
 
-    const tolerance = SecondRead.toleranceFor(openingByKey.size);
-    const turnover = removedKeys.length + addedKeys.length + changedKeys.length;
+    const tolerance = SecondRead.toleranceFor(openMap.size);
+    const turnover = removedVins.length + addedVins.length + changedVins.length;
 
-    if (turnover <= tolerance) {
-      return SecondReadComparisonResult.Passed({
-        openingCount: openingByKey.size,
-        closingCount: closingByKey.size,
-        removed: removedKeys.length,
-        added: addedKeys.length,
-        changed: changedKeys.length,
-        tolerance,
-        fieldMutations,
-      });
-    }
-
-    return SecondReadComparisonResult.Drifted({
-      openingCount: openingByKey.size,
-      closingCount: closingByKey.size,
-      removedKeys,
-      addedKeys,
-      changedKeys,
-      fieldMutations,
-      tolerance,
-      detail: `Closing census turnover (${turnover} = ${removedKeys.length} removed + ${addedKeys.length} added + ${changedKeys.length} changed) exceeded tolerance ${tolerance}.`,
-    });
+    return turnover <= tolerance
+      ? SecondReadComparisonResult.Passed({
+          openingCount: openMap.size,
+          closingCount: closeMap.size,
+          removed: removedVins.length,
+          added: addedVins.length,
+          changed: changedVins.length,
+          tolerance,
+          fieldMutations,
+        })
+      : SecondReadComparisonResult.Drifted({
+          openingCount: openMap.size,
+          closingCount: closeMap.size,
+          removedVins,
+          addedVins,
+          changedVins,
+          fieldMutations,
+          tolerance,
+          detail: `Closing turnover (${turnover} = ${removedVins.length} removed + ${addedVins.length} added + ${changedVins.length} changed) > tolerance ${tolerance}.`,
+        });
   },
 
   publishBookendClosing(
-    openingEntries: readonly StagedVehicleEntry[],
-    closingEntries: readonly StagedVehicleEntry[],
-    bookendPageKeys: ReadonlySet<string>,
+    opening: readonly StagedVehicleEntry[],
+    closing: readonly StagedVehicleEntry[],
+    bookendKeys: ReadonlySet<string>,
+    hasUnreadMiddlePages = false,
   ): readonly StagedVehicleEntry[] {
     const merged: StagedVehicleEntry[] = [];
-    const seenVins = new Set<string>();
+    const seen = new Set<string>();
 
-    for (const entry of closingEntries) {
-      if (seenVins.has(entry.vehicle.vin)) continue;
-      seenVins.add(entry.vehicle.vin);
-      merged.push(entry);
+    for (const e of closing) {
+      const vin = e.vehicle.vin.toUpperCase();
+
+      if (seen.has(vin)) continue;
+      seen.add(vin);
+      merged.push(e);
     }
 
-    for (const entry of openingEntries) {
-      if (bookendPageKeys.has(entry.pageKey) || seenVins.has(entry.vehicle.vin)) continue;
-      seenVins.add(entry.vehicle.vin);
-      merged.push(entry);
+    for (const e of opening) {
+      const vin = e.vehicle.vin.toUpperCase();
+
+      if ((!hasUnreadMiddlePages && bookendKeys.has(e.pageKey)) || seen.has(vin)) continue;
+      seen.add(vin);
+      merged.push(e);
     }
 
     return merged;

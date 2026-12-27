@@ -201,6 +201,10 @@ describe("CI fence rules: crawler-rules oxlint plugin", () => {
         name: "17. process.* / re-exported non-allowlisted helper",
         code: "export const env = process.env;",
       },
+      {
+        name: "18. importing platforms/*.test-support.ts escape hatch",
+        code: 'import { helper } from "../platforms/helper.test-support.ts"; export const h = helper;',
+      },
     ];
 
     const root = mkdtempSync(join(tmpdir(), "crawler-oxlint-batch-"));

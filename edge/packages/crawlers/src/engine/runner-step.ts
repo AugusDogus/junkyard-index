@@ -2,17 +2,17 @@ import { createHash } from "node:crypto";
 import { Effect, Result, Schema } from "effect";
 import { inventoryVin } from "../inventory-vin.ts";
 import type { ResolvedEngineLimits } from "./limits.ts";
-import type {
-  CompletedPageReceipt,
-  EngineCounts,
-  ObservedVinEntry,
-  ObservedVinPartRef,
-  ReceiptPartRef,
-  SliceObservation,
-  StagedVehicleEntry,
-  TransportBlockedYard,
-  VehiclePartRef,
-  YardProgressStats,
+import {
+  YARD_PART_KEY,
+  type CompletedPageReceipt,
+  type EngineCounts,
+  type ObservedVinEntry,
+  type ObservedVinPartRef,
+  type PartCompletenessRecord,
+  type ReceiptPartRef,
+  type StagedVehicleEntry,
+  type TransportBlockedYard,
+  type VehiclePartRef,
 } from "./progress.ts";
 import {
   CensusVehicle,
@@ -20,16 +20,17 @@ import {
   VehicleResult,
   type JsonValue,
   type PageRequest,
-  type RawRowObservation,
+  type PriorRunSnapshot,
+  type ReadOutcome,
   type RosterEnrichmentDiscrepancy,
   type SourceDefinition,
-  type UnreadableSlice,
   type YardDefinition,
   type YardGuardFailure,
 } from "./public.ts";
 import { isClosingKey, originPageKey } from "./runner-closing.ts";
 import { SecondRead } from "./second-read.ts";
 import {
+  ChunkWallBudgetStreamError,
   EngineTransport,
   TransportFailure,
   computeDeferredCooldownMs,
@@ -43,15 +44,17 @@ export interface RejectedVehicleDiagnostic {
   readonly vin: string | null;
 }
 
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+
 export interface ChunkStepState<TState extends JsonValue | undefined> {
   readonly waiting: PageRequest[];
   readonly doneKeySet: Set<string>;
+  readonly pageAttempts: Record<string, number>;
   readonly closingCandidates: PageRequest[];
   readonly closingFailedPageKeys: Set<string>;
-  readonly yardStats: YardProgressStats[];
-  readonly sliceObservations: SliceObservation[];
-  readonly unreadableSlices: UnreadableSlice[];
+  readonly partRecords: Mutable<PartCompletenessRecord>[];
   readonly enrichmentDiscrepancies: RosterEnrichmentDiscrepancy[];
+  readonly closingEnrichmentDiscrepancies: RosterEnrichmentDiscrepancy[];
   readonly guardFailures: YardGuardFailure[];
   readonly transportBlockedYards: TransportBlockedYard[];
   readonly discoveredYards: YardDefinition[];
@@ -66,6 +69,7 @@ export interface ChunkStepState<TState extends JsonValue | undefined> {
   readonly seenOpeningVinsByYard: Map<string, Set<string>>;
   readonly rejectedDetails: RejectedVehicleDiagnostic[];
   counts: EngineCounts;
+  sourceClaimedTotal: number | null;
   sourceState: TState;
   cachedEmptyRetries: number;
   cachedEmptyPreserved: number;
@@ -79,6 +83,19 @@ export type PageStepDirective =
   | { readonly kind: "retry-later"; readonly retryAfterMs: number; readonly reason: string }
   | { readonly kind: "failed"; readonly reason: string };
 
+export interface PageStepContext<TRow, TState extends JsonValue | undefined> {
+  readonly definition: SourceDefinition<TRow, TState>;
+  readonly page: PageRequest;
+  readonly state: ChunkStepState<TState>;
+  readonly limits: ResolvedEngineLimits;
+  readonly transports: TransportRegistry;
+  readonly session: ChunkTransportSession;
+  readonly priorRun?: PriorRunSnapshot | undefined;
+  readonly now: () => number;
+  readonly sleep: (ms: number) => Effect.Effect<void>;
+  readonly emitWarning: (warning: string) => void;
+}
+
 const isValidCensusVehicle = Schema.is(CensusVehicle);
 
 export function validCanonicalVin(vin: string, year: number): string | null {
@@ -89,115 +106,81 @@ export function validCanonicalVin(vin: string, year: number): string | null {
 
 export function resolveAllYards<TRow, TState extends JsonValue | undefined>(
   definition: SourceDefinition<TRow, TState>,
-  discoveredYards: readonly YardDefinition[],
+  discovered: readonly YardDefinition[],
 ): readonly YardDefinition[] {
-  return definition.yards.kind === "static" ? definition.yards.yards : discoveredYards;
+  return definition.yards.kind === "static" ? definition.yards.yards : discovered;
 }
 
-function upsertBy<T>(
-  list: T[],
-  match: (item: T) => boolean,
-  create: () => T,
-  merge: (prev: T) => T,
-): void {
-  const idx = list.findIndex(match);
-
-  if (idx === -1) {
-    list.push(create());
-
-    return;
-  }
-
-  const prev = list[idx];
-
-  if (prev !== undefined) list[idx] = merge(prev);
-}
-
-function upsertYardStats(
-  stats: YardProgressStats[],
+function getPart(
+  records: Mutable<PartCompletenessRecord>[],
   yardCode: string,
-  delta: Partial<Omit<YardProgressStats, "yardCode" | "claimedTotal" | "claimedTotalError">> & {
-    readonly claimedTotal?: number | undefined;
-    readonly claimedTotalError?: string | undefined;
-  },
-): void {
-  const idx = stats.findIndex((e) => e.yardCode === yardCode);
+  partKey: string,
+): Mutable<PartCompletenessRecord> {
+  const lower = partKey.toLowerCase();
+  const found = records.find((r) => r.yardCode === yardCode && r.partKey.toLowerCase() === lower);
 
-  const base: YardProgressStats = stats[idx] ?? {
+  if (found !== undefined) return found;
+
+  const created: Mutable<PartCompletenessRecord> = {
     yardCode,
+    partKey,
+    make: null,
+    model: null,
     pagesCompleted: 0,
     listingPages: 0,
     observedRows: 0,
-    rejectedCount: 0,
-    duplicateCount: 0,
+    rejectedOrBadRows: 0,
     claimedTotal: null,
-    claimedTotalError: null,
-    truncated: false,
+    closingClaimedTotal: null,
+    failedOrIncomplete: false,
+    emptyUnconfirmed: false,
+    pageTotalFailed: false,
+    ambiguousJoin: false,
     confirmedEmpty: false,
     confirmedEmptyClosing: false,
+    truncated: false,
+    reason: null,
   };
 
-  const next: YardProgressStats = {
-    yardCode,
-    pagesCompleted: base.pagesCompleted + (delta.pagesCompleted ?? 0),
-    listingPages: base.listingPages + (delta.listingPages ?? 0),
-    observedRows: base.observedRows + (delta.observedRows ?? 0),
-    rejectedCount: base.rejectedCount + (delta.rejectedCount ?? 0),
-    duplicateCount: base.duplicateCount + (delta.duplicateCount ?? 0),
-    claimedTotal: delta.claimedTotal ?? base.claimedTotal,
-    claimedTotalError: base.claimedTotalError ?? delta.claimedTotalError ?? null,
-    truncated: base.truncated || delta.truncated === true,
-    confirmedEmpty: base.confirmedEmpty || delta.confirmedEmpty === true,
-    confirmedEmptyClosing: base.confirmedEmptyClosing || delta.confirmedEmptyClosing === true,
-  };
+  records.push(created);
 
-  if (idx === -1) stats.push(next);
-  else stats[idx] = next;
+  return created;
 }
 
-function addUnreadableSlice(slices: UnreadableSlice[], incoming: UnreadableSlice): void {
-  upsertBy(
-    slices,
-    (e) =>
-      e.yardCode.toLowerCase() === incoming.yardCode.toLowerCase() &&
-      e.sliceKey.toLowerCase() === incoming.sliceKey.toLowerCase(),
-    () => incoming,
-    (prev) => ({
-      yardCode: prev.yardCode,
-      sliceKey: prev.sliceKey,
-      make: prev.make ?? incoming.make,
-      model: prev.model ?? incoming.model,
-      reason: prev.reason,
-      advertisedCount:
-        prev.advertisedCount !== undefined && incoming.advertisedCount !== undefined
-          ? Math.max(prev.advertisedCount, incoming.advertisedCount)
-          : (incoming.advertisedCount ?? prev.advertisedCount),
-    }),
-  );
+function setMaxTotal(part: Mutable<PartCompletenessRecord>, count: number | undefined): void {
+  if (count === undefined) return;
+  part.claimedTotal = part.claimedTotal === null ? count : Math.max(part.claimedTotal, count);
 }
 
-function markYardBlocked(
-  blocked: TransportBlockedYard[],
-  yardCode: string,
-  reason: "transport-blocked" | "unreadable-opening",
-  detail: string,
-): void {
-  if (!blocked.some((entry) => entry.yardCode === yardCode)) {
-    blocked.push({ yardCode, reason, detail });
-  }
+function targetYards(
+  explicit: string | undefined,
+  pageYard: string | undefined,
+  known: ReadonlySet<string>,
+  all: readonly YardDefinition[],
+): readonly string[] {
+  if (explicit !== undefined && known.has(explicit)) return [explicit];
+
+  if (pageYard !== undefined && known.has(pageYard)) return [pageYard];
+
+  return all.map((y) => y.code);
 }
 
 function isolateFailedPage<TRow, TState extends JsonValue | undefined>(
-  definition: SourceDefinition<TRow, TState>,
-  state: ChunkStepState<TState>,
-  page: PageRequest,
+  ctx: PageStepContext<TRow, TState>,
   yardReason: "transport-blocked" | "unreadable-opening",
   detail: string,
   unscopedMode: "hold-all" | "retry-later" | "failed",
-  limits: ResolvedEngineLimits,
   markDone = true,
 ): PageStepDirective {
-  const finishPage = (): PageStepDirective => {
+  const { definition, state, page, limits } = ctx;
+
+  const blockYard = (code: string) => {
+    if (!state.transportBlockedYards.some((e) => e.yardCode === code)) {
+      state.transportBlockedYards.push({ yardCode: code, reason: yardReason, detail });
+    }
+  };
+
+  const finish = (): PageStepDirective => {
     if (markDone) {
       state.doneKeySet.add(page.key);
       state.pagesExecutedThisChunk += 1;
@@ -209,38 +192,34 @@ function isolateFailedPage<TRow, TState extends JsonValue | undefined>(
   if (isClosingKey(page.key)) {
     state.closingFailedPageKeys.add(originPageKey(page.key));
 
-    return finishPage();
+    return finish();
   }
 
   if (page.yardCode !== undefined && page.slice !== undefined) {
-    addUnreadableSlice(state.unreadableSlices, {
-      yardCode: page.yardCode,
-      sliceKey: page.slice.key,
-      make: page.slice.make,
-      model: page.slice.model,
-      reason: detail,
-      advertisedCount: page.slice.advertisedCount,
-    });
-    upsertYardStats(state.yardStats, page.yardCode, { pagesCompleted: 1 });
+    const sp = getPart(state.partRecords, page.yardCode, page.slice.key);
+    sp.make ??= page.slice.make ?? null;
+    sp.model ??= page.slice.model ?? null;
+    setMaxTotal(sp, page.slice.advertisedCount);
+    sp.failedOrIncomplete = true;
+    sp.reason ??= detail;
+    getPart(state.partRecords, page.yardCode, YARD_PART_KEY).pagesCompleted += 1;
 
-    return finishPage();
+    return finish();
   }
 
   if (page.yardCode !== undefined) {
-    markYardBlocked(state.transportBlockedYards, page.yardCode, yardReason, detail);
+    blockYard(page.yardCode);
 
-    return finishPage();
+    return finish();
   }
 
   if (unscopedMode === "hold-all") {
     const allYards = resolveAllYards(definition, state.discoveredYards);
 
     if (allYards.length > 0) {
-      for (const yard of allYards) {
-        markYardBlocked(state.transportBlockedYards, yard.code, yardReason, detail);
-      }
+      for (const y of allYards) blockYard(y.code);
 
-      return { kind: "next" };
+      return finish();
     }
   }
 
@@ -255,39 +234,49 @@ function isolateFailedPage<TRow, TState extends JsonValue | undefined>(
       };
 }
 
+function pauseOnWallBudget<TRow, TState extends JsonValue | undefined>(
+  ctx: PageStepContext<TRow, TState>,
+): PageStepDirective {
+  const { state, page, limits } = ctx;
+  const attempts = (state.pageAttempts[page.key] ?? 0) + 1;
+  state.pageAttempts[page.key] = attempts;
+
+  if (attempts >= limits.maxAttemptsPerPage) {
+    return isolateFailedPage(
+      ctx,
+      "transport-blocked",
+      `Page "${page.key}" exhausted ${limits.maxAttemptsPerPage} chunk-budget attempts.`,
+      "failed",
+    );
+  }
+
+  state.waiting.unshift(page);
+
+  return { kind: "continue-chunk" };
+}
+
 function recordRejection<TState extends JsonValue | undefined>(
   state: ChunkStepState<TState>,
   yardCode: string,
+  partKey: string,
   reason: string,
   vin: string | null,
+  targets: readonly string[],
   identityKey?: string,
 ): void {
   state.counts = { ...state.counts, rejected: state.counts.rejected + 1 };
   state.rejectedDetails.push({ yardCode, reason, vin });
-  upsertYardStats(state.yardStats, yardCode, { rejectedCount: 1 });
+
+  for (const t of targets) getPart(state.partRecords, t, partKey).rejectedOrBadRows += 1;
 
   if (vin !== null && vin.trim().length > 0) {
     state.stagedObservedVins.push({
       vin: vin.trim().toUpperCase(),
       yardCode,
-      identityKey: identityKey !== undefined && identityKey.trim().length > 0 ? identityKey : "",
+      identityKey: identityKey?.trim() ?? "",
       accepted: false,
       rejectionReason: reason,
     });
-  }
-}
-
-function safeToVehicle<TRow, TState extends JsonValue | undefined>(
-  definition: SourceDefinition<TRow, TState>,
-  row: TRow,
-  yard: YardDefinition,
-): VehicleResult {
-  try {
-    return definition.toVehicle(row, yard);
-  } catch (cause) {
-    return VehicleResult.rejected(
-      `toVehicle threw: ${cause instanceof Error ? cause.message : String(cause)}`,
-    );
   }
 }
 
@@ -299,15 +288,8 @@ function recordReceipt<TState extends JsonValue | undefined>(
   claimedTotal: number | null,
   completedAt: number,
 ): void {
-  const reqHash = createHash("sha256")
-    .update(
-      JSON.stringify({
-        key: page.key,
-        method: page.method ?? "GET",
-        url: page.url,
-        body: page.body ?? null,
-      }),
-    )
+  const requestSha256 = createHash("sha256")
+    .update(JSON.stringify([page.key, page.method ?? "GET", page.url, page.body ?? null]))
     .digest("hex");
 
   state.stagedReceipts.push({
@@ -315,7 +297,7 @@ function recordReceipt<TState extends JsonValue | undefined>(
     kind: page.kind,
     yardCode: page.yardCode ?? null,
     sliceKey: page.slice?.key ?? null,
-    requestSha256: reqHash,
+    requestSha256,
     bodySha256: body.sha256,
     bytes: body.bytes,
     rowCount,
@@ -334,33 +316,57 @@ function recordReceipt<TState extends JsonValue | undefined>(
   state.pagesExecutedThisChunk += 1;
 }
 
-function processCarObservations<TRow, TState extends JsonValue | undefined>(
-  definition: SourceDefinition<TRow, TState>,
-  state: ChunkStepState<TState>,
-  emittedCars: readonly RawRowObservation<TRow>[],
+function processCars<TRow, TState extends JsonValue | undefined>(
+  ctx: PageStepContext<TRow, TState>,
+  outcome: ReadOutcome<TRow, TState>,
   allYards: readonly YardDefinition[],
-  basePageKey: string,
+  knownYards: ReadonlySet<string>,
+  partKey: string,
   isSecondRead: boolean,
-): ReadonlySet<string> {
+) {
+  const { definition, state, page } = ctx;
+  const basePageKey = originPageKey(page.key);
   const emittedYardCodes = new Set<string>();
+  const pageVinsByYard = new Map<string, Set<string>>();
 
-  const reject = (yardCode: string, reason: string, vin: string | null, key?: string) => {
-    if (!isSecondRead) recordRejection(state, yardCode, reason, vin, key);
+  const reject = (code: string, reason: string, vin: string | null, key?: string) => {
+    if (isSecondRead) {
+      if (
+        outcome.claimedTotal?.scope === "yard" &&
+        page.yardCode !== undefined &&
+        knownYards.has(page.yardCode)
+      ) {
+        getPart(state.partRecords, page.yardCode, YARD_PART_KEY).closingClaimedTotal =
+          outcome.claimedTotal.count;
+      }
+    } else {
+      const targets = targetYards(code, page.yardCode, knownYards, allYards);
+      recordRejection(state, code, partKey, reason, vin, targets, key);
+    }
   };
 
-  for (const obs of emittedCars) {
+  for (const obs of outcome.cars ?? []) {
     if (!isSecondRead) state.counts = { ...state.counts, raw: state.counts.raw + 1 };
 
-    const yard = allYards.find((candidate) => candidate.code === obs.yardCode);
+    const yard = allYards.find((c) => c.code === obs.yardCode);
 
     if (yard === undefined) {
-      reject(obs.yardCode, `Unknown yard code "${obs.yardCode}".`, null);
+      reject(obs.yardCode, `Unknown yard code "${obs.yardCode}".`, null, obs.identityKey);
       continue;
     }
 
     const identityKey = obs.identityKey.trim();
+    let res: VehicleResult;
 
-    VehicleResult.$match(safeToVehicle(definition, obs.row, yard), {
+    try {
+      res = definition.toVehicle(obs.row, yard);
+    } catch (cause) {
+      res = VehicleResult.rejected(
+        `toVehicle threw: ${cause instanceof Error ? cause.message : String(cause)}`,
+      );
+    }
+
+    VehicleResult.$match(res, {
       Accepted: ({ vehicle }) => {
         if (!isValidCensusVehicle(vehicle)) {
           reject(yard.code, "Invalid CensusVehicle schema.", null);
@@ -370,7 +376,7 @@ function processCarObservations<TRow, TState extends JsonValue | undefined>(
 
         const canonicalVin = validCanonicalVin(vehicle.vin, vehicle.year);
 
-        const rejectionMsg =
+        const err =
           identityKey.length === 0
             ? "Blank identityKey."
             : canonicalVin === null
@@ -379,36 +385,44 @@ function processCarObservations<TRow, TState extends JsonValue | undefined>(
                 ? `Vehicle locationCode "${vehicle.locationCode}" != "${yard.code}".`
                 : null;
 
-        if (rejectionMsg !== null || canonicalVin === null) {
-          reject(yard.code, rejectionMsg ?? "Invalid VIN.", canonicalVin, identityKey);
+        if (err !== null || canonicalVin === null) {
+          reject(yard.code, err ?? "Invalid VIN.", canonicalVin, identityKey);
 
           return;
         }
+
+        const normalized =
+          vehicle.vin === canonicalVin ? vehicle : { ...vehicle, vin: canonicalVin };
 
         emittedYardCodes.add(yard.code);
+        const pv = pageVinsByYard.get(yard.code) ?? new Set<string>();
+        pv.add(canonicalVin);
+        pageVinsByYard.set(yard.code, pv);
+
+        const staged: StagedVehicleEntry = {
+          identityKey,
+          pageKey: basePageKey,
+          partKey,
+          vehicle: normalized,
+        };
 
         if (isSecondRead) {
-          state.stagedClosingVehicles.push({ identityKey, pageKey: basePageKey, vehicle });
+          state.stagedClosingVehicles.push(staged);
 
           return;
         }
 
-        let yardVins = state.seenOpeningVinsByYard.get(yard.code);
+        const seen = state.seenOpeningVinsByYard.get(yard.code) ?? new Set<string>();
+        state.seenOpeningVinsByYard.set(yard.code, seen);
 
-        if (yardVins === undefined) {
-          yardVins = new Set<string>();
-          state.seenOpeningVinsByYard.set(yard.code, yardVins);
-        }
-
-        if (yardVins.has(canonicalVin)) {
+        if (seen.has(canonicalVin)) {
           state.counts = { ...state.counts, duplicates: state.counts.duplicates + 1 };
-          upsertYardStats(state.yardStats, yard.code, { duplicateCount: 1 });
 
           return;
         }
 
-        yardVins.add(canonicalVin);
-        state.stagedOpeningVehicles.push({ identityKey, pageKey: basePageKey, vehicle });
+        seen.add(canonicalVin);
+        state.stagedOpeningVehicles.push(staged);
         state.stagedObservedVins.push({
           vin: canonicalVin,
           yardCode: yard.code,
@@ -418,218 +432,296 @@ function processCarObservations<TRow, TState extends JsonValue | undefined>(
         });
         state.counts = { ...state.counts, accepted: state.counts.accepted + 1 };
       },
-      Rejected: ({ reason, vin }) => {
-        reject(yard.code, reason, vin ?? null, identityKey);
-      },
+      Rejected: ({ reason, vin }) => reject(yard.code, reason, vin ?? null, identityKey),
     });
   }
 
-  return emittedYardCodes;
+  let totalUnique = 0;
+
+  for (const set of pageVinsByYard.values()) totalUnique += set.size;
+
+  return { emittedYardCodes, pageVinsByYard, totalUnique };
 }
 
-export function executeSinglePageStep<TRow, TState extends JsonValue | undefined>(input: {
-  readonly definition: SourceDefinition<TRow, TState>;
-  readonly page: PageRequest;
-  readonly state: ChunkStepState<TState>;
-  readonly limits: ResolvedEngineLimits;
-  readonly transports: TransportRegistry;
-  readonly session: ChunkTransportSession;
-  readonly now: () => number;
-  readonly sleep: (ms: number) => Effect.Effect<void>;
-  readonly emitWarning: (warning: string) => void;
-}): Effect.Effect<PageStepDirective> {
+type FetchReadOutcome<TRow, TState extends JsonValue | undefined> =
+  | { readonly ok: true; readonly body: PageBody; readonly outcome: ReadOutcome<TRow, TState> }
+  | { readonly ok: false; readonly kind: "wall-budget" }
+  | { readonly ok: false; readonly kind: "transport"; readonly failure: TransportFailure }
+  | { readonly ok: false; readonly kind: "read-error"; readonly message: string };
+
+function fetchAndReadOnce<TRow, TState extends JsonValue | undefined>(
+  ctx: PageStepContext<TRow, TState>,
+  isSecondRead: boolean,
+  bypassCache?: boolean,
+): Effect.Effect<FetchReadOutcome<TRow, TState>> {
   return Effect.gen(function* () {
-    const { definition, page, state, limits, transports, session, now, sleep, emitWarning } = input;
+    const fetched = yield* Effect.result(
+      EngineTransport.executePage({
+        site: ctx.definition.site,
+        page: ctx.page,
+        limits: ctx.limits,
+        transports: ctx.transports,
+        session: ctx.session,
+        now: ctx.now,
+        sleep: ctx.sleep,
+        bypassCache,
+      }),
+    );
+
+    if (Result.isFailure(fetched)) {
+      return TransportFailure.$is("ChunkWallBudgetExceeded")(fetched.failure)
+        ? { ok: false, kind: "wall-budget" }
+        : { ok: false, kind: "transport", failure: fetched.failure };
+    }
+
+    const body = fetched.success;
+
+    const read = yield* Effect.result(
+      Effect.tryPromise({
+        try: () =>
+          Promise.resolve(
+            ctx.definition.read(ctx.page, body, {
+              state: ctx.state.sourceState,
+              isSecondRead,
+              priorRun: ctx.priorRun,
+            }),
+          ),
+        catch: (cause) =>
+          cause instanceof ChunkWallBudgetStreamError
+            ? cause
+            : cause instanceof Error
+              ? cause.message
+              : `Source read threw: ${String(cause)}`,
+      }),
+    );
+
+    if (Result.isFailure(read)) {
+      return read.failure instanceof ChunkWallBudgetStreamError
+        ? { ok: false, kind: "wall-budget" }
+        : { ok: false, kind: "read-error", message: read.failure };
+    }
+
+    return { ok: true, body, outcome: read.success };
+  });
+}
+
+export function executeSinglePageStep<TRow, TState extends JsonValue | undefined>(
+  ctx: PageStepContext<TRow, TState>,
+): Effect.Effect<PageStepDirective> {
+  return Effect.gen(function* () {
+    const { definition, page, state, limits, now } = ctx;
     const isSecondRead = isClosingKey(page.key);
+    const partKey = page.slice?.key ?? YARD_PART_KEY;
+    const first = yield* fetchAndReadOnce(ctx, isSecondRead);
 
-    const fetchPage = (bypassCache?: boolean) =>
-      Effect.result(
-        EngineTransport.executePage({
-          site: definition.site,
-          page,
-          limits,
-          transports,
-          session,
-          now,
-          sleep,
-          bypassCache,
-        }),
-      );
+    if (!first.ok) {
+      if (first.kind === "wall-budget") return pauseOnWallBudget(ctx);
 
-    const fetchResult = yield* fetchPage();
-
-    if (Result.isFailure(fetchResult)) {
-      const failure = fetchResult.failure;
-
-      if (TransportFailure.$is("ChunkWallBudgetExceeded")(failure)) {
-        state.waiting.unshift(page);
-
-        return { kind: "continue-chunk" };
+      if (first.kind === "read-error") {
+        return isolateFailedPage(ctx, "unreadable-opening", first.message, "failed");
       }
 
-      if (TransportFailure.$is("RateLimited")(failure)) {
+      if (TransportFailure.$is("RateLimited")(first.failure)) {
         state.waiting.unshift(page);
 
         return {
           kind: "defer",
-          deferMs: computeDeferredCooldownMs(failure.retryAfterMs, limits),
-          reason: failure.detail,
+          deferMs: computeDeferredCooldownMs(first.failure.retryAfterMs, limits),
+          reason: first.failure.detail,
         };
       }
 
       if (
         !isSecondRead &&
-        TransportFailure.$is("TruncatedBody")(failure) &&
+        TransportFailure.$is("TruncatedBody")(first.failure) &&
         page.yardCode !== undefined
       ) {
-        upsertYardStats(state.yardStats, page.yardCode, { truncated: true });
+        getPart(state.partRecords, page.yardCode, YARD_PART_KEY).truncated = true;
       }
 
-      return isolateFailedPage(
-        definition,
-        state,
-        page,
-        "transport-blocked",
-        failure.detail,
-        "retry-later",
-        limits,
-      );
+      return isolateFailedPage(ctx, "transport-blocked", first.failure.detail, "retry-later");
     }
 
-    let pageBody = fetchResult.success;
-
-    const readPage = (body: PageBody) =>
-      Effect.tryPromise({
-        try: () =>
-          Promise.resolve(definition.read(page, body, { state: state.sourceState, isSecondRead })),
-        catch: (cause) =>
-          cause instanceof Error ? cause.message : `Source read threw: ${String(cause)}`,
-      });
-
-    const readResult = yield* Effect.result(readPage(pageBody));
-
-    if (Result.isFailure(readResult)) {
-      return isolateFailedPage(
-        definition,
-        state,
-        page,
-        "unreadable-opening",
-        readResult.failure,
-        "failed",
-        limits,
-      );
-    }
-
-    let outcome = readResult.success;
+    let pageBody = first.body;
+    let outcome = first.outcome;
 
     const isCarPage =
       page.kind === "listing" || page.kind === "enrichment" || page.kind === "detail";
 
-    const needsUncachedRetry = (body: PageBody, carCount: number) =>
+    const needsFresh = (body: PageBody, carCount: number) =>
       PageBody.isStaleOrOverAged(body.cache, limits.maxCacheAgeSeconds) ||
       (carCount === 0 && isCarPage && PageBody.isServedFromCache(body.cache));
 
-    if (needsUncachedRetry(pageBody, outcome.cars?.length ?? 0)) {
+    if (needsFresh(pageBody, outcome.cars?.length ?? 0)) {
       state.cachedEmptyRetries += 1;
-      emitWarning(
+      ctx.emitWarning(
         `Stale or cached-empty page for ${page.url} (cf=${String(pageBody.cache.cfCacheStatus)}, age=${String(pageBody.cache.ageSeconds)}); retrying uncached.`,
       );
 
-      const uncached = yield* fetchPage(true);
-      let resolvedFresh = false;
+      const retry = yield* fetchAndReadOnce(ctx, isSecondRead, true);
 
-      if (Result.isSuccess(uncached)) {
-        const freshRead = yield* Effect.result(readPage(uncached.success));
+      if (!retry.ok && retry.kind === "wall-budget") return pauseOnWallBudget(ctx);
 
-        if (
-          Result.isSuccess(freshRead) &&
-          !needsUncachedRetry(uncached.success, freshRead.success.cars?.length ?? 0)
-        ) {
-          pageBody = uncached.success;
-          outcome = freshRead.success;
-          resolvedFresh = true;
-        }
-      }
-
-      if (!resolvedFresh) {
+      if (retry.ok && !needsFresh(retry.body, retry.outcome.cars?.length ?? 0)) {
+        pageBody = retry.body;
+        outcome = retry.outcome;
+      } else {
         state.cachedEmptyPreserved += 1;
-        recordReceipt(state, page, pageBody, 0, outcome.claimedTotal?.count ?? null, now());
 
-        return isolateFailedPage(
-          definition,
-          state,
-          page,
+        const directive = isolateFailedPage(
+          ctx,
           "unreadable-opening",
           `Stale or cached-empty page (cf=${String(pageBody.cache.cfCacheStatus)}, age=${String(pageBody.cache.ageSeconds)}) cannot be stamped as today.`,
           "hold-all",
-          limits,
           false,
         );
+
+        if (directive.kind === "next") {
+          recordReceipt(state, page, pageBody, 0, outcome.claimedTotal?.count ?? null, now());
+        }
+
+        return directive;
       }
     }
 
     for (const yard of outcome.discoveredYards ?? []) {
-      if (!state.discoveredYards.some((existing) => existing.code === yard.code)) {
+      if (!state.discoveredYards.some((e) => e.code === yard.code))
         state.discoveredYards.push(yard);
-      }
     }
 
-    if (outcome.yardGuardFailure !== undefined) state.guardFailures.push(outcome.yardGuardFailure);
+    const allYards = resolveAllYards(definition, state.discoveredYards);
+    const knownYards = new Set(allYards.map((y) => y.code));
 
-    if (outcome.unreadable !== undefined) {
-      if (isSecondRead) state.closingFailedPageKeys.add(originPageKey(page.key));
-      else addUnreadableSlice(state.unreadableSlices, outcome.unreadable);
-    } else if (outcome.empty?.kind === "transient-empty") {
-      const directive = isolateFailedPage(
-        definition,
-        state,
-        page,
-        "unreadable-opening",
-        outcome.empty.reason,
-        "hold-all",
-        limits,
-        false,
-      );
+    if (outcome.yardGuardFailure !== undefined) {
+      const gf = outcome.yardGuardFailure;
 
-      if (directive.kind !== "next") return directive;
-    } else if (outcome.empty?.kind === "confirmed-empty" && page.yardCode !== undefined) {
-      upsertYardStats(
-        state.yardStats,
-        page.yardCode,
-        isSecondRead ? { confirmedEmptyClosing: true } : { confirmedEmpty: true },
-      );
+      for (const code of targetYards(gf.yardCode, undefined, knownYards, allYards)) {
+        state.guardFailures.push({ ...gf, yardCode: code });
+      }
     }
 
     const emittedCars = outcome.cars ?? [];
 
-    const emittedYardCodes = processCarObservations(
-      definition,
-      state,
-      emittedCars,
-      resolveAllYards(definition, state.discoveredYards),
-      originPageKey(page.key),
-      isSecondRead,
-    );
+    if (outcome.unreadable !== undefined) {
+      const u = outcome.unreadable;
 
-    if (!isSecondRead) {
-      for (const item of outcome.enrichmentDiscrepancies ?? []) {
-        state.enrichmentDiscrepancies.push(item);
+      if (knownYards.has(u.yardCode)) {
+        if (isSecondRead && emittedCars.length === 0) {
+          state.closingFailedPageKeys.add(originPageKey(page.key));
+        } else {
+          const sp = getPart(state.partRecords, u.yardCode, u.sliceKey);
+          sp.make ??= u.make ?? null;
+          sp.model ??= u.model ?? null;
+          setMaxTotal(sp, u.advertisedCount);
+          sp.failedOrIncomplete = true;
+          sp.reason ??= u.reason;
+        }
+      } else {
+        for (const code of targetYards(undefined, page.yardCode, knownYards, allYards)) {
+          const yp = getPart(state.partRecords, code, YARD_PART_KEY);
+          yp.failedOrIncomplete = true;
+          yp.reason ??= `Unreadable slice referenced unknown yardCode "${u.yardCode}".`;
+        }
       }
+    } else if (outcome.empty?.kind === "transient-empty") {
+      const d = isolateFailedPage(
+        ctx,
+        "unreadable-opening",
+        outcome.empty.reason,
+        "hold-all",
+        false,
+      );
 
+      if (d.kind !== "next") return d;
+    } else if (
+      outcome.empty?.kind === "confirmed-empty" &&
+      page.yardCode !== undefined &&
+      knownYards.has(page.yardCode)
+    ) {
+      const yp = getPart(state.partRecords, page.yardCode, YARD_PART_KEY);
+
+      if (isSecondRead) yp.confirmedEmptyClosing = true;
+      else yp.confirmedEmpty = true;
+
+      if (!isSecondRead && page.slice !== undefined) {
+        const sp = getPart(state.partRecords, page.yardCode, page.slice.key);
+        sp.make ??= page.slice.make ?? null;
+        sp.model ??= page.slice.model ?? null;
+        sp.confirmedEmpty = true;
+      }
+    }
+
+    const obs = processCars(ctx, outcome, allYards, knownYards, partKey, isSecondRead);
+
+    for (const item of outcome.enrichmentDiscrepancies ?? []) {
+      if (isSecondRead) state.closingEnrichmentDiscrepancies.push(item);
+      else state.enrichmentDiscrepancies.push(item);
+
+      const ambiguous =
+        item.kind === "conflict" &&
+        (item.stockNumber.trim().length === 0 ||
+          /duplicate stock/iu.test(item.detail) ||
+          !knownYards.has(item.yardCode));
+
+      if (ambiguous) {
+        for (const code of targetYards(item.yardCode, page.yardCode, knownYards, allYards)) {
+          getPart(state.partRecords, code, partKey).ambiguousJoin = true;
+        }
+      }
+    }
+
+    if (isSecondRead) {
+      if (
+        outcome.claimedTotal?.scope === "yard" &&
+        page.yardCode !== undefined &&
+        knownYards.has(page.yardCode)
+      ) {
+        getPart(state.partRecords, page.yardCode, YARD_PART_KEY).closingClaimedTotal =
+          outcome.claimedTotal.count;
+      }
+    } else {
       for (const rej of outcome.rejected ?? []) {
         state.counts = { ...state.counts, raw: state.counts.raw + 1 };
-        recordRejection(state, rej.yardCode, rej.detail ?? rej.reason, rej.vin);
+        recordRejection(
+          state,
+          rej.yardCode,
+          partKey,
+          rej.detail ?? rej.reason,
+          rej.vin,
+          targetYards(rej.yardCode, page.yardCode, knownYards, allYards),
+        );
       }
 
-      const touchedYards = new Set<string>(emittedYardCodes);
+      for (const [code, count] of Object.entries(outcome.yardClaimedTotals ?? {})) {
+        if (knownYards.has(code))
+          setMaxTotal(getPart(state.partRecords, code, YARD_PART_KEY), count);
+      }
 
-      if (page.yardCode !== undefined) touchedYards.add(page.yardCode);
+      if (outcome.claimedTotal?.scope === "yard" && page.yardCode === undefined) {
+        if (allYards.length === 1 && allYards[0] !== undefined) {
+          setMaxTotal(
+            getPart(state.partRecords, allYards[0].code, YARD_PART_KEY),
+            outcome.claimedTotal.count,
+          );
+        } else {
+          state.sourceClaimedTotal = outcome.claimedTotal.count;
+        }
+      }
+
+      const touched = new Set<string>(obs.emittedYardCodes);
+
+      if (page.yardCode !== undefined && knownYards.has(page.yardCode)) touched.add(page.yardCode);
 
       const isClosingEligible =
         page.kind === "listing" ||
-        ((page.kind === "enrichment" || page.kind === "detail") && emittedYardCodes.size > 0);
+        ((page.kind === "enrichment" || page.kind === "detail") && obs.emittedYardCodes.size > 0);
 
-      for (const yardCode of touchedYards) {
+      const wholePageMismatch =
+        outcome.claimedTotal?.scope === "page" &&
+        page.yardCode === undefined &&
+        SecondRead.claimedTotalDisagreement(obs.totalUnique, outcome.claimedTotal.count) !== null;
+
+      for (const yardCode of touched) {
         if (
           isClosingEligible &&
           !state.closingCandidates.some((e) => e.key === page.key && e.yardCode === yardCode)
@@ -637,45 +729,44 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
           state.closingCandidates.push({ ...page, yardCode });
         }
 
-        const yardObserved = emittedCars.filter((obs) => obs.yardCode === yardCode).length;
+        const yardUnique = obs.pageVinsByYard.get(yardCode)?.size ?? 0;
 
-        const yardRawCount =
-          yardObserved + (outcome.rejected?.filter((rej) => rej.yardCode === yardCode).length ?? 0);
+        const pageMismatch =
+          wholePageMismatch ||
+          (outcome.claimedTotal?.scope === "page" &&
+            page.yardCode !== undefined &&
+            SecondRead.claimedTotalDisagreement(yardUnique, outcome.claimedTotal.count) !== null);
 
-        const pageClaimErr =
-          outcome.claimedTotal?.scope === "page"
-            ? SecondRead.claimedTotalDisagreement(yardRawCount, outcome.claimedTotal.count)
-            : null;
+        const emptyUnconfirmed =
+          isCarPage &&
+          emittedCars.filter((car) => car.yardCode === yardCode).length === 0 &&
+          outcome.empty?.kind !== "confirmed-empty" &&
+          outcome.unreadable === undefined;
 
-        upsertYardStats(state.yardStats, yardCode, {
-          pagesCompleted: 1,
-          listingPages: isClosingEligible ? 1 : 0,
-          observedRows: yardObserved,
-          claimedTotal:
-            outcome.claimedTotal?.scope === "yard" ? outcome.claimedTotal.count : undefined,
-          claimedTotalError:
-            pageClaimErr !== null ? `page "${page.key}": ${pageClaimErr}` : undefined,
-        });
+        const yp = getPart(state.partRecords, yardCode, YARD_PART_KEY);
+        yp.pagesCompleted += 1;
+        yp.listingPages += isClosingEligible ? 1 : 0;
+        yp.observedRows += yardUnique;
 
-        if (outcome.claimedTotal?.scope === "slice" || page.slice !== undefined) {
-          const sliceKey = page.slice?.key ?? page.key;
+        if (outcome.claimedTotal?.scope === "yard") setMaxTotal(yp, outcome.claimedTotal.count);
+        yp.pageTotalFailed ||= pageMismatch;
 
-          const sliceClaimed =
-            outcome.claimedTotal?.scope === "slice" ? outcome.claimedTotal.count : null;
+        if (page.slice === undefined) yp.emptyUnconfirmed ||= emptyUnconfirmed;
 
-          upsertBy(
-            state.sliceObservations,
-            (e) =>
-              e.yardCode.toLowerCase() === yardCode.toLowerCase() &&
-              e.sliceKey.toLowerCase() === sliceKey.toLowerCase(),
-            () => ({ yardCode, sliceKey, rawRows: yardRawCount, claimedTotal: sliceClaimed }),
-            (prev) => ({
-              yardCode: prev.yardCode,
-              sliceKey: prev.sliceKey,
-              rawRows: prev.rawRows + yardRawCount,
-              claimedTotal: sliceClaimed ?? prev.claimedTotal,
-            }),
+        if (page.slice !== undefined || outcome.claimedTotal?.scope === "slice") {
+          const sp = getPart(state.partRecords, yardCode, page.slice?.key ?? page.key);
+          sp.make ??= page.slice?.make ?? null;
+          sp.model ??= page.slice?.model ?? null;
+          sp.pagesCompleted += 1;
+          sp.observedRows += yardUnique;
+          setMaxTotal(
+            sp,
+            outcome.claimedTotal?.scope === "slice"
+              ? outcome.claimedTotal.count
+              : page.slice?.advertisedCount,
           );
+          sp.pageTotalFailed ||= pageMismatch;
+          sp.emptyUnconfirmed ||= emptyUnconfirmed;
         }
       }
 

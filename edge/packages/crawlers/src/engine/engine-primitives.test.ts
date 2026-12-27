@@ -15,7 +15,7 @@ import {
   type SourceDefinition,
   type YardDefinition,
 } from "./public.ts";
-import { CRAWLER_REGISTRY, CrawlerRegistry } from "./registry.ts";
+import { CRAWLER_REGISTRY } from "./registry.ts";
 import { ChunkRunOutcome, runEngineChunk } from "./runner.ts";
 import type { TransportAdapter, TransportRegistry } from "./transport.ts";
 
@@ -157,8 +157,8 @@ describe("Engine limits, registry, and YardService reuse", () => {
 
     expect(YardService.resolve("pickers", "pickers-texarkana")).toEqual({ kind: "self_service" });
     expect(YardService.label({ kind: "both" })).toBe("Self & full service");
-    expect(CrawlerRegistry.engineSources(CRAWLER_REGISTRY)).toEqual([]);
-    expect(CrawlerRegistry.isEngineEnabled(CRAWLER_REGISTRY, "pickers")).toBe(false);
+    expect(Object.values(CRAWLER_REGISTRY).filter((mode) => mode === "engine")).toEqual([]);
+    expect(CRAWLER_REGISTRY.pickers).toBe("legacy");
   });
 });
 
@@ -478,6 +478,7 @@ describe("Engine primitives: sessionBootstrap, stream bodyMode, toVehicle reject
         baseUrl: "https://bigd.test",
         platform: "custom",
         transport: "http",
+        yardTransports: { [yard.code]: "proxy" },
         sessionBootstrap: { url: "https://bigd.test/", acceptStatuses: [200, 403] },
       },
       pagination: { kind: "single-response", verifiesCompleteTotal: true },
@@ -507,11 +508,21 @@ describe("Engine primitives: sessionBootstrap, stream bodyMode, toVehicle reject
             },
             {
               yardCode: yard.code,
+              identityKey: "1HGCM82633A111112",
+              row: { vin: "1HGCM82633A111112", valid: text.includes("STREAM-OK") },
+            },
+            {
+              yardCode: yard.code,
+              identityKey: "1HGCM82633A111113",
+              row: { vin: "1HGCM82633A111113", valid: text.includes("STREAM-OK") },
+            },
+            {
+              yardCode: yard.code,
               identityKey: "1HGCM82633A222222",
               row: { vin: "1HGCM82633A222222", valid: false },
             },
           ],
-          claimedTotal: { scope: "yard", count: 2 },
+          claimedTotal: { scope: "yard", count: 4 },
         };
       },
       toVehicle: (row, y) =>
@@ -538,7 +549,7 @@ describe("Engine primitives: sessionBootstrap, stream bodyMode, toVehicle reject
     };
 
     const yardStreamAdapter: TransportAdapter = {
-      kind: "http",
+      kind: "proxy",
       name: "custom-yard-stream",
       send: (req) =>
         Effect.sync(() => {
@@ -563,8 +574,10 @@ describe("Engine primitives: sessionBootstrap, stream bodyMode, toVehicle reject
     };
 
     const transports: TransportRegistry = {
-      adapters: new Map([["http", httpAdapter]]),
-      yardAdapters: new Map([[yard.code, yardStreamAdapter]]),
+      adapters: new Map([
+        ["http", httpAdapter],
+        ["proxy", yardStreamAdapter],
+      ]),
     };
 
     const result = await Effect.runPromise(
@@ -582,11 +595,11 @@ describe("Engine primitives: sessionBootstrap, stream bodyMode, toVehicle reject
 
     expect(ChunkRunOutcome.$is("Complete")(result)).toBe(true);
     expect(sawStream).toBe(true);
-    expect(customAdapterCalls).toBe(1);
+    expect(customAdapterCalls).toBe(2);
     expect(seenHeaders[1]?.cookie).toBe("session_token=abc123");
 
     if (ChunkRunOutcome.$is("Complete")(result)) {
-      expect(result.counts.accepted).toBe(1);
+      expect(result.counts.accepted).toBe(3);
       expect(result.counts.rejected).toBe(1);
       const firstObservedRef = result.observedVinParts[0];
       expect(firstObservedRef).toBeDefined();
