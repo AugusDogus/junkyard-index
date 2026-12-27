@@ -1,9 +1,42 @@
+import { normalizeCanonicalMake } from "@junkyard-index/inventory/canonical-make";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { YardService } from "@junkyard-index/inventory/yard-service";
 import { Data, Schema } from "effect";
+import { normalizeCanonicalColor } from "../inventory-color.ts";
+import { inventoryVin } from "../inventory-vin.ts";
 import type { AcceptedYard, KeptYard, YardOutcome } from "./brand.ts";
+import {
+  readHtmlTable,
+  readHtmlText,
+  readSelectOptions,
+  type HtmlTableCell,
+  type HtmlTableMalformedRow,
+  type HtmlTableResult,
+  type HtmlTableRow,
+  type ReadHtmlTableOptions,
+  type SelectOptionsResult,
+} from "./html-table.ts";
 
-export { IngestionSource, YardService, type AcceptedYard, type KeptYard, type YardOutcome };
+export {
+  IngestionSource,
+  Schema,
+  YardService,
+  inventoryVin,
+  normalizeCanonicalColor,
+  normalizeCanonicalMake,
+  readHtmlTable,
+  readHtmlText,
+  readSelectOptions,
+  type AcceptedYard,
+  type HtmlTableCell,
+  type HtmlTableMalformedRow,
+  type HtmlTableResult,
+  type HtmlTableRow,
+  type KeptYard,
+  type ReadHtmlTableOptions,
+  type SelectOptionsResult,
+  type YardOutcome,
+};
 
 export type IngestionDay = `${number}-${number}-${number}`;
 
@@ -68,9 +101,21 @@ export const CensusVehicle = Schema.Struct({
 
 export type CensusVehicle = typeof CensusVehicle.Type;
 
+export interface RejectedVehicleContext {
+  readonly stockNumber?: string | null | undefined;
+  readonly partialVin?: string | null | undefined;
+  readonly year?: number | null | undefined;
+  readonly make?: string | null | undefined;
+  readonly model?: string | null | undefined;
+}
+
 export type VehicleResult = Data.TaggedEnum<{
   readonly Accepted: { readonly vehicle: CensusVehicle };
-  readonly Rejected: { readonly reason: string; readonly vin?: string | undefined };
+  readonly Rejected: {
+    readonly reason: string;
+    readonly vin?: string | undefined;
+    readonly context?: RejectedVehicleContext | undefined;
+  };
 }>;
 
 const VehicleResultEnum = Data.taggedEnum<VehicleResult>();
@@ -81,7 +126,8 @@ export const VehicleResult = {
   $is: VehicleResultEnum.$is,
   $match: VehicleResultEnum.$match,
   accepted: (vehicle: CensusVehicle) => VehicleResultEnum.Accepted({ vehicle }),
-  rejected: (reason: string, vin?: string) => VehicleResultEnum.Rejected({ reason, vin }),
+  rejected: (reason: string, vin?: string, context?: RejectedVehicleContext) =>
+    VehicleResultEnum.Rejected({ reason, vin, context }),
 } as const;
 
 const YardServiceSchema = Schema.Union([
@@ -442,6 +488,7 @@ export interface RejectedRowObservation {
     | "quarantined"
     | "duplicate-stock";
   readonly detail?: string | undefined;
+  readonly context?: RejectedVehicleContext | undefined;
 }
 
 export const YardGuardFailure = Schema.Struct({
