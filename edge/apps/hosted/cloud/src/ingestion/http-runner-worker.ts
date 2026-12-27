@@ -3,6 +3,7 @@ import * as Cloudflare from "alchemy/Cloudflare";
 import { Config, Effect, Option } from "effect";
 import { HttpClientRequest, HttpServerResponse } from "effect/http";
 import { handoffSnapshots } from "./handoff-bucket.ts";
+import { resolveIngestionStage } from "./stage-isolation.ts";
 
 export const DEFAULT_HTTP_RUNNER_PLACEMENT_REGION = "aws:us-east-1";
 export const RECORDINGS_BUCKET_BINDING_NAME = "RECORDINGS_BUCKET";
@@ -25,26 +26,15 @@ export class IngestionHttpRunner extends Cloudflare.Worker<IngestionHttpRunner, 
 const bundleEntry = resolve(import.meta.dirname, "../../dist/ingestion-http-runner.js");
 
 export const ingestionHttpRunnerProps = Effect.gen(function* () {
-  const secret = yield* Config.Redacted("INGESTION_CONTAINER_SECRET").pipe(Effect.orDie);
-
-  const donorMirrorToken = yield* Config.option(Config.Redacted("PARALLEL_ORACLE_KEY")).pipe(
-    Effect.orDie,
-  );
-
-  const donorMirrorUrl = yield* Config.option(Config.NonEmptyString("DONOR_PHOTO_MIRROR_URL")).pipe(
-    Effect.orDie,
-  );
-
-  const appUrl = yield* Config.option(Config.NonEmptyString("NEXT_PUBLIC_APP_URL")).pipe(
-    Effect.orDie,
-  );
-
-  const placementRegion = yield* Config.option(
-    Config.NonEmptyString("CLOUD_PLACEMENT_REGION"),
-  ).pipe(Effect.orDie);
+  const stageConfig = yield* resolveIngestionStage;
+  const secret = yield* Config.Redacted("INGESTION_CONTAINER_SECRET");
+  const donorMirrorToken = yield* Config.option(Config.Redacted("PARALLEL_ORACLE_KEY"));
+  const donorMirrorUrl = yield* Config.option(Config.NonEmptyString("DONOR_PHOTO_MIRROR_URL"));
+  const appUrl = yield* Config.option(Config.NonEmptyString("NEXT_PUBLIC_APP_URL"));
+  const placementRegion = yield* Config.option(Config.NonEmptyString("CLOUD_PLACEMENT_REGION"));
 
   return {
-    name: "junkyard-index-ingestion-http-runner",
+    name: stageConfig.httpRunnerWorkerName,
     main: bundleEntry,
     bundle: false,
     workersDev: false,
@@ -63,7 +53,7 @@ export const ingestionHttpRunnerProps = Effect.gen(function* () {
       SKIP_ENV_VALIDATION: "1",
       NEXT_PUBLIC_APP_URL: Option.getOrElse(appUrl, () => "https://junkyardindex.com"),
       INGESTION_CONTAINER_SECRET: secret,
-      ...(Option.isSome(donorMirrorToken)
+      ...(stageConfig.kind !== "preview" && Option.isSome(donorMirrorToken)
         ? {
             DONOR_PHOTO_MIRROR_TOKEN: donorMirrorToken.value,
             // Workers cannot fetch same-account *.workers.dev URLs (Error 1042);
@@ -109,7 +99,7 @@ export const IngestionHttpRunnerLive = IngestionHttpRunner.make(
   Effect.gen(function* () {
     if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url };
 
-    return yield* ingestionHttpRunnerProps;
+    return yield* ingestionHttpRunnerProps.pipe(Effect.orDie);
   }),
   Effect.gen(function* () {
     yield* bindHttpRunnerRecordingsBucket(handoffSnapshots, Cloudflare.Worker);

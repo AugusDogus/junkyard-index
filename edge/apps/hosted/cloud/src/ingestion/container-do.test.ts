@@ -306,6 +306,7 @@ describe("IngestionContainer placement constraints", () => {
   it("pins IngestionContainer to US regions and jurisdiction while preserving basic sizing and config", async () => {
     const props = await Effect.runPromise(
       ingestionContainerProps.pipe(
+        Effect.provideService(Stage, "production"),
         Effect.provide(
           ConfigProvider.layer(
             ConfigProvider.fromUnknown({
@@ -345,6 +346,7 @@ describe("IngestionContainer placement constraints", () => {
     // cutover fallback for existing Vercel Blob checkpoint states.
     const propsWithLegacyEnv = await Effect.runPromise(
       ingestionContainerProps.pipe(
+        Effect.provideService(Stage, "production"),
         Effect.provide(
           ConfigProvider.layer(
             ConfigProvider.fromUnknown({
