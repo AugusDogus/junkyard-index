@@ -55,8 +55,10 @@ function makeBaseProgress(overrides?: Partial<EngineProgressV1>): EngineProgress
     waiting: [],
     doneKeys: ["page-1", "page-2"],
     closingCandidates: [],
+    closingFailedPageKeys: [],
     counts: EngineProgress.emptyCounts(),
     yardStats: [],
+    sliceObservations: [],
     unreadableSlices: [],
     enrichmentDiscrepancies: [],
     guardFailures: [],
@@ -70,8 +72,8 @@ function makeBaseProgress(overrides?: Partial<EngineProgressV1>): EngineProgress
   };
 }
 
-describe("EngineProgress & R2 spill", () => {
-  test("stores cars and page receipts in content-addressed engine-progress/v1 R2 parts, never inline in cursor", async () => {
+describe("EngineProgress & single R2 cursor format", () => {
+  test("stores cars, receipts, and cursor state in content-addressed engine-progress/v1 R2 objects", async () => {
     const store = createInMemoryPartStore();
     const scope = { source: "pickers" as const, day: "2026-12-27" as const, runId: "run-1" };
 
@@ -126,8 +128,9 @@ describe("EngineProgress & R2 spill", () => {
 
     const packed = await Effect.runPromise(EngineProgress.packCursor(progress, store));
 
-    expect(packed.envelope.encoding).toBe("json-v1");
-    expect(packed.spilledToR2).toBe(false);
+    expect(packed.envelope.version).toBe(1);
+    expect(packed.envelope.cursorKey).toContain(`${ENGINE_PROGRESS_R2_PREFIX}/`);
+    expect(packed.exceededSoftLimit).toBe(false);
     expect(packed.envelope.lifetime.restartsThisAttempt).toBe(0);
     expect(JSON.stringify(packed.envelope)).not.toContain("1HGCM82633A000001");
     expect(JSON.stringify(packed.envelope)).not.toContain("b".repeat(64));
@@ -144,9 +147,9 @@ describe("EngineProgress & R2 spill", () => {
     expect(roundTrippedReceipts).toEqual(receipts);
   });
 
-  test("warns at 50% of soft limit (512 KiB) and stays inline under 1 MiB", async () => {
+  test("warns at 50% of soft limit (512 KiB) and unpacks cleanly from R2", async () => {
     const store = createInMemoryPartStore();
-    const highEntropyPayload = randomBytes(420 * 1024).toString("base64");
+    const highEntropyPayload = randomBytes(560 * 1024).toString("base64");
     const warnings: string[] = [];
 
     const progress = makeBaseProgress({
@@ -161,19 +164,18 @@ describe("EngineProgress & R2 spill", () => {
       }),
     );
 
-    expect(packed.envelope.encoding).toBe("gzip-base64-v1");
-    expect(packed.spilledToR2).toBe(false);
+    expect(packed.exceededSoftLimit).toBe(false);
     expect(warnings.length).toBeGreaterThanOrEqual(1);
-    expect(warnings[0]).toContain("50% warning threshold");
+    expect(warnings[0]).toContain("warning threshold");
 
     const unpacked = await Effect.runPromise(EngineProgress.unpackCursor(packed.envelope, store));
     expect(unpacked.runId).toBe(progress.runId);
     expect(unpacked.sourceState).toEqual({ blob: highEntropyPayload });
   });
 
-  test("spills cleanly to R2 past 1 MiB soft limit without failing and resumes in fresh container", async () => {
+  test("never fails past 1 MiB soft limit: keeps tiny R2 pointer envelope and resumes in fresh container", async () => {
     const store = createInMemoryPartStore();
-    const hugeState = randomBytes(900 * 1024).toString("base64");
+    const hugeState = randomBytes(1_200 * 1024).toString("base64");
     const warnings: string[] = [];
 
     const progress = makeBaseProgress({
@@ -189,15 +191,11 @@ describe("EngineProgress & R2 spill", () => {
       }),
     );
 
-    expect(packed.spilledToR2).toBe(true);
-    expect(packed.envelope.encoding).toBe("r2-spill-v1");
-
-    if (packed.envelope.encoding === "r2-spill-v1") {
-      expect(packed.envelope.cursorSpillKey).toContain(`${ENGINE_PROGRESS_R2_PREFIX}/`);
-      expect(store.keys()).toContain(packed.envelope.cursorSpillKey);
-    }
-
-    expect(warnings.some((msg) => msg.includes("spilled cursor state cleanly to R2"))).toBe(true);
+    expect(packed.exceededSoftLimit).toBe(true);
+    expect(packed.envelope.cursorKey).toContain(`${ENGINE_PROGRESS_R2_PREFIX}/`);
+    expect(store.keys()).toContain(packed.envelope.cursorKey);
+    expect(JSON.stringify(packed.envelope).length).toBeLessThan(1_024);
+    expect(warnings.some((msg) => msg.includes("soft limit"))).toBe(true);
 
     const wireEnvelope = structuredClone(packed.envelope);
     const resumed = await Effect.runPromise(EngineProgress.unpackCursor(wireEnvelope, store));

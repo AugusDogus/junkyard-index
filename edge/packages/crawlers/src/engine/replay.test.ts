@@ -498,6 +498,7 @@ describe("Strict offline replay, failure replays, and list-based parity", () => 
           waiting: [],
           doneKeys: ["stale-page"],
           closingCandidates: [],
+          closingFailedPageKeys: [],
           counts: {
             raw: 99,
             accepted: 99,
@@ -507,6 +508,7 @@ describe("Strict offline replay, failure replays, and list-based parity", () => 
             totalBytes: 500,
           },
           yardStats: [],
+          sliceObservations: [],
           unreadableSlices: [],
           enrichmentDiscrepancies: [],
           guardFailures: [],
@@ -518,7 +520,7 @@ describe("Strict offline replay, failure replays, and list-based parity", () => 
           receiptParts: [],
         },
         store,
-        { gzipThresholdBytes: 16, warnBytes: 32, softLimitBytes: 64 },
+        { warnBytes: 32, softLimitBytes: 64 },
       ),
     );
 

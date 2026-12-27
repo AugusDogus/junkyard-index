@@ -19,14 +19,15 @@ export const ENGINE_LIMITS = {
   retryAfterSharedOriginDeferCapMs: 15 * 60 * 1_000,
   retryAfterHeaderCeilingMs: 24 * 60 * 60 * 1_000,
   spacingMs: 1_500,
-  concurrency: 1,
   maxPagesPerChunk: 50,
+
+  // Cache freshness ceiling (cached responses older than 5 min or STALE/UPDATING trigger uncached retry)
+  maxCacheAgeSeconds: 300,
 
   // Chunk wall budget (matching Cloudflare Worker / Container runner)
   chunkWorkBudgetMs: 180_000,
 
-  // Progress cursor bounds (auto-gzip > 64 KiB, warn >= 512 KiB, R2 spill > 1 MiB, never fail)
-  cursorGzipThresholdBytes: 64 * 1024,
+  // R2 cursor size warning bounds (cursor always stored in R2; warn at 512 KiB and 1 MiB, never fail)
   cursorWarnBytes: 512 * 1024,
   cursorSoftLimitBytes: 1_048_576,
 
@@ -38,7 +39,7 @@ export const ENGINE_LIMITS = {
   secondReadMinTolerance: 3,
   secondReadToleranceRatio: 0.01,
 
-  // Unsettled share cap (unreadable slices + conflicts + waitingForVin <= 30%)
+  // Unsettled share cap (unreadable slices + conflicts + waitingForVin + closing-failed pages <= 30%)
   unreadableSliceMaxRatio: 0.3,
 
   // R2 part sizing (matching CensusPart schema 1,000-vehicle cap)
@@ -52,7 +53,6 @@ export const ENGINE_OVERRIDE_BOUNDS = {
   spacingMs: { min: 0, max: 30_000 },
   censusLifetimeMs: { min: 60 * 60 * 1_000, max: 72 * 60 * 60 * 1_000 },
   maxPagesPerChunk: { min: 1, max: 500 },
-  concurrency: { min: 1, max: 10 },
 } as const;
 
 const MIN_OVERRIDE_REASON_LENGTH = 8;
@@ -74,10 +74,9 @@ export interface ResolvedEngineLimits {
   readonly retryAfterDeferCapMs: number;
   readonly retryAfterHeaderCeilingMs: number;
   readonly spacingMs: number;
-  readonly concurrency: number;
   readonly maxPagesPerChunk: number;
+  readonly maxCacheAgeSeconds: number;
   readonly chunkWorkBudgetMs: number;
-  readonly cursorGzipThresholdBytes: number;
   readonly cursorWarnBytes: number;
   readonly cursorSoftLimitBytes: number;
   readonly censusLifetimeMs: number;
@@ -126,61 +125,32 @@ export const EngineLimits = {
     sharedOriginGroup?: string,
   ): Effect.Effect<ResolvedEngineLimits, LimitOverrideError> {
     return Effect.gen(function* () {
-      const requestTimeoutMs = yield* validateNumericOverride(
-        "requestTimeoutMs",
-        overrides?.requestTimeoutMs,
-        ENGINE_LIMITS.requestTimeoutMs,
-      );
+      const num = (f: keyof typeof ENGINE_OVERRIDE_BOUNDS) =>
+        validateNumericOverride(f, overrides?.[f], ENGINE_LIMITS[f]);
 
-      const maxBodyBytes = yield* validateNumericOverride(
-        "maxBodyBytes",
-        overrides?.maxBodyBytes,
-        ENGINE_LIMITS.maxBodyBytes,
-      );
-
-      const spacingMs = yield* validateNumericOverride(
-        "spacingMs",
-        overrides?.spacingMs,
-        ENGINE_LIMITS.spacingMs,
-      );
-
-      const censusLifetimeMs = yield* validateNumericOverride(
-        "censusLifetimeMs",
-        overrides?.censusLifetimeMs,
-        ENGINE_LIMITS.censusLifetimeMs,
-      );
-
-      const maxPagesPerChunk = yield* validateNumericOverride(
-        "maxPagesPerChunk",
-        overrides?.maxPagesPerChunk,
-        ENGINE_LIMITS.maxPagesPerChunk,
-      );
-
-      const concurrency = yield* validateNumericOverride(
-        "concurrency",
-        overrides?.concurrency,
-        ENGINE_LIMITS.concurrency,
-      );
-
-      const isSharedOrigin = sharedOriginGroup !== undefined && sharedOriginGroup.trim().length > 0;
+      const requestTimeoutMs = yield* num("requestTimeoutMs");
+      const maxBodyBytes = yield* num("maxBodyBytes");
+      const spacingMs = yield* num("spacingMs");
+      const censusLifetimeMs = yield* num("censusLifetimeMs");
+      const maxPagesPerChunk = yield* num("maxPagesPerChunk");
+      const isShared = sharedOriginGroup !== undefined && sharedOriginGroup.trim().length > 0;
 
       return {
         requestTimeoutMs,
         maxBodyBytes,
-        maxRetries: isSharedOrigin
+        maxRetries: isShared
           ? ENGINE_LIMITS.sharedOriginMaxRetries
           : ENGINE_LIMITS.soloOriginMaxRetries,
         retryBaseBackoffMs: ENGINE_LIMITS.retryBaseBackoffMs,
         retryAfterInPlaceCapMs: ENGINE_LIMITS.retryAfterInPlaceCapMs,
-        retryAfterDeferCapMs: isSharedOrigin
+        retryAfterDeferCapMs: isShared
           ? ENGINE_LIMITS.retryAfterSharedOriginDeferCapMs
           : ENGINE_LIMITS.retryAfterDeferCapMs,
         retryAfterHeaderCeilingMs: ENGINE_LIMITS.retryAfterHeaderCeilingMs,
         spacingMs,
-        concurrency,
         maxPagesPerChunk,
+        maxCacheAgeSeconds: ENGINE_LIMITS.maxCacheAgeSeconds,
         chunkWorkBudgetMs: ENGINE_LIMITS.chunkWorkBudgetMs,
-        cursorGzipThresholdBytes: ENGINE_LIMITS.cursorGzipThresholdBytes,
         cursorWarnBytes: ENGINE_LIMITS.cursorWarnBytes,
         cursorSoftLimitBytes: ENGINE_LIMITS.cursorSoftLimitBytes,
         censusLifetimeMs,
@@ -190,21 +160,11 @@ export const EngineLimits = {
   },
 
   requiresContainer(site: SiteConfig): boolean {
-    if (site.transport !== "http") return true;
-
-    if (
-      site.limits?.maxBodyBytes !== undefined &&
-      site.limits.maxBodyBytes.value > ENGINE_LIMITS.maxBodyBytes
-    ) {
-      return true;
-    }
-
-    if (site.yardTransports !== undefined) {
-      for (const kind of Object.values(site.yardTransports)) {
-        if (kind !== "http") return true;
-      }
-    }
-
-    return false;
+    return (
+      site.transport !== "http" ||
+      (site.limits?.maxBodyBytes !== undefined &&
+        site.limits.maxBodyBytes.value > ENGINE_LIMITS.maxBodyBytes) ||
+      Object.values(site.yardTransports ?? {}).some((kind) => kind !== "http")
+    );
   },
 } as const;

@@ -5,18 +5,20 @@ import { ENGINE_LIMITS } from "./limits.ts";
 import {
   CensusVehicle,
   IngestionSource,
+  PageKind,
+  PageRequest,
+  RosterEnrichmentDiscrepancy,
+  UnreadableSlice,
+  YardDefinition,
+  YardGuardFailure,
   type IngestionDay,
   type JsonValue,
-  type PageRequest,
-  type UnreadableSlice,
 } from "./public.ts";
 
 /**
- * Ephemeral R2 prefix for unified crawler engine parts and spilled cursors.
- *
- * R2 lifecycle cleanup note: when wiring live sources to the cloud driver, add a
- * 7-day Age expiration rule for `engine-progress/v1/` alongside
- * `HANDOFF_SNAPSHOTS_LIFECYCLE_RULES` in `edge/apps/hosted/cloud/src/ingestion-worker.ts`.
+ * Ephemeral R2 prefix for unified crawler engine parts and cursors.
+ * Add a 7-day Age lifecycle rule alongside `HANDOFF_SNAPSHOTS_LIFECYCLE_RULES`
+ * in `edge/apps/hosted/cloud/src/ingestion-worker.ts` when wiring live sources.
  */
 export const ENGINE_PROGRESS_R2_PREFIX = "engine-progress/v1";
 
@@ -55,217 +57,131 @@ export function createInMemoryPartStore(): InMemoryPartStore {
   };
 }
 
-const nonEmptyText = Schema.NonEmptyString;
-const natural = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
-const sha256Schema = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
-
-const PageKindSchema = Schema.Literals([
-  "owner-guard",
-  "config-guard",
-  "directory",
-  "listing",
-  "detail",
-  "enrichment",
-  "closing-check",
-]);
+const nonEmpty = Schema.NonEmptyString;
+const nat = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const sha256 = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
+const nullStr = Schema.NullOr(Schema.String);
+const nullNat = Schema.NullOr(nat);
 
 const CompletedPageReceiptSchema = Schema.Struct({
-  key: nonEmptyText,
-  kind: PageKindSchema,
-  yardCode: Schema.NullOr(Schema.String),
-  sliceKey: Schema.NullOr(Schema.String),
-  requestSha256: sha256Schema,
-  bodySha256: sha256Schema,
-  bytes: natural,
-  rowCount: natural,
-  claimedTotal: Schema.NullOr(natural),
+  key: nonEmpty,
+  kind: PageKind,
+  yardCode: nullStr,
+  sliceKey: nullStr,
+  requestSha256: sha256,
+  bodySha256: sha256,
+  bytes: nat,
+  rowCount: nat,
+  claimedTotal: nullNat,
   status: Schema.Int,
-  cfCacheStatus: Schema.NullOr(Schema.String),
-  ageSeconds: Schema.NullOr(natural),
-  completedAt: natural,
+  cfCacheStatus: nullStr,
+  ageSeconds: nullNat,
+  completedAt: nat,
 });
 
 export type CompletedPageReceipt = typeof CompletedPageReceiptSchema.Type;
 
 const ObservedVinEntrySchema = Schema.Struct({
-  vin: nonEmptyText,
-  yardCode: nonEmptyText,
-  identityKey: nonEmptyText,
+  vin: nonEmpty,
+  yardCode: nonEmpty,
+  identityKey: Schema.String,
   accepted: Schema.Boolean,
-  rejectionReason: Schema.NullOr(Schema.String),
+  rejectionReason: nullStr,
 });
 
 export type ObservedVinEntry = typeof ObservedVinEntrySchema.Type;
 
 const StagedVehicleEntrySchema = Schema.Struct({
-  identityKey: nonEmptyText,
-  pageKey: nonEmptyText,
+  identityKey: nonEmpty,
+  pageKey: nonEmpty,
   vehicle: CensusVehicle,
 });
 
 export type StagedVehicleEntry = typeof StagedVehicleEntrySchema.Type;
 
-const VehiclePartPayloadSchema = Schema.Struct({
-  version: Schema.Literal(1),
-  ordinal: natural,
-  vehicles: Schema.Array(StagedVehicleEntrySchema),
-});
-
-const ObservedVinPartPayloadSchema = Schema.Struct({
-  version: Schema.Literal(1),
-  ordinal: natural,
-  observations: Schema.Array(ObservedVinEntrySchema),
-});
-
-const ReceiptPartPayloadSchema = Schema.Struct({
-  version: Schema.Literal(1),
-  ordinal: natural,
-  receipts: Schema.Array(CompletedPageReceiptSchema),
-});
+const partItemsSchema = <S extends Schema.Top & { readonly DecodingServices: never }>(item: S) =>
+  Schema.Struct({ version: Schema.Literal(1), ordinal: nat, items: Schema.Array(item) });
 
 const VehiclePartRefSchema = Schema.Struct({
-  key: nonEmptyText,
-  sha256: sha256Schema,
-  count: natural,
-  yardCodes: Schema.Array(nonEmptyText),
+  key: nonEmpty,
+  sha256,
+  count: nat,
+  yardCodes: Schema.Array(nonEmpty),
 });
 
 export type VehiclePartRef = typeof VehiclePartRefSchema.Type;
 
-const CountedPartRefSchema = Schema.Struct({
-  key: nonEmptyText,
-  sha256: sha256Schema,
-  count: natural,
-});
+const CountedPartRefSchema = Schema.Struct({ key: nonEmpty, sha256, count: nat });
 
 export type ObservedVinPartRef = typeof CountedPartRefSchema.Type;
 
 export type ReceiptPartRef = typeof CountedPartRefSchema.Type;
 
 const EngineCountsSchema = Schema.Struct({
-  raw: natural,
-  accepted: natural,
-  rejected: natural,
-  duplicates: natural,
-  pagesDone: natural,
-  totalBytes: natural,
+  raw: nat,
+  accepted: nat,
+  rejected: nat,
+  duplicates: nat,
+  pagesDone: nat,
+  totalBytes: nat,
 });
 
 export type EngineCounts = typeof EngineCountsSchema.Type;
 
 const YardProgressStatsSchema = Schema.Struct({
-  yardCode: nonEmptyText,
-  listingPages: natural,
-  observedRows: natural,
-  claimedTotal: Schema.NullOr(natural),
+  yardCode: nonEmpty,
+  pagesCompleted: nat,
+  listingPages: nat,
+  observedRows: nat,
+  rejectedCount: nat,
+  duplicateCount: nat,
+  claimedTotal: nullNat,
+  claimedTotalError: nullStr,
   truncated: Schema.Boolean,
+  confirmedEmpty: Schema.Boolean,
+  confirmedEmptyClosing: Schema.Boolean,
 });
 
 export type YardProgressStats = typeof YardProgressStatsSchema.Type;
 
+const SliceObservationSchema = Schema.Struct({
+  yardCode: nonEmpty,
+  sliceKey: nonEmpty,
+  rawRows: nat,
+  claimedTotal: nullNat,
+});
+
+export type SliceObservation = typeof SliceObservationSchema.Type;
+
 const TransportBlockedYardSchema = Schema.Struct({
-  yardCode: nonEmptyText,
+  yardCode: nonEmpty,
   reason: Schema.Literals(["transport-blocked", "unreadable-opening"]),
   detail: Schema.String,
 });
 
 export type TransportBlockedYard = typeof TransportBlockedYardSchema.Type;
 
-const PageRequestSchema = Schema.Struct({
-  key: nonEmptyText,
-  kind: PageKindSchema,
-  url: nonEmptyText,
-  method: Schema.optionalKey(Schema.Literals(["GET", "POST"])),
-  contentType: Schema.optionalKey(
-    Schema.Literals(["application/json", "application/x-www-form-urlencoded"]),
-  ),
-  body: Schema.optionalKey(Schema.String),
-  extraHeaders: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
-  expectedMime: Schema.Literals(["text/html", "application/json", "application/xml"]),
-  allowedStatuses: Schema.optionalKey(Schema.Array(Schema.Int)),
-  allowCrossHostRedirect: Schema.optionalKey(Schema.Boolean),
-  allowedContentTypes: Schema.optionalKey(Schema.Array(Schema.String)),
-  bodyMode: Schema.optionalKey(Schema.Literals(["text", "stream"])),
-  yardCode: Schema.optionalKey(Schema.String),
-  slice: Schema.optionalKey(
-    Schema.Struct({
-      key: nonEmptyText,
-      make: Schema.optionalKey(Schema.String),
-      model: Schema.optionalKey(Schema.String),
-      advertisedCount: Schema.optionalKey(natural),
-    }),
-  ),
-  secondRead: Schema.optionalKey(Schema.Literals(["required", "bookend", "skip"])),
-});
-
-const YardDefinitionSchema = Schema.Struct({
-  code: nonEmptyText,
-  name: nonEmptyText,
-  operator: Schema.NullOr(Schema.String),
-  address: Schema.NullOr(Schema.String),
-  city: Schema.String,
-  state: Schema.String,
-  stateName: Schema.String,
-  postalCode: Schema.NullOr(Schema.String),
-  lat: Schema.NullOr(Schema.Finite),
-  lng: Schema.NullOr(Schema.Finite),
-  websiteUrl: Schema.NullOr(Schema.String),
-  phone: Schema.NullOr(Schema.String),
-  email: Schema.NullOr(Schema.String),
-  service: Schema.Union([
-    Schema.Struct({ kind: Schema.Literal("self_service") }),
-    Schema.Struct({ kind: Schema.Literal("full_service") }),
-    Schema.Struct({ kind: Schema.Literal("both") }),
-    Schema.Struct({ kind: Schema.Literal("unknown"), reason: Schema.String }),
-  ]),
-  initialMinimumCount: natural,
-});
-
 const EngineProgressPayloadSchema = Schema.Struct({
   version: Schema.Literal(1),
   source: IngestionSource,
   day: Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/u)),
-  runId: nonEmptyText,
-  startedAt: natural,
-  lifetimeExpiresAt: natural,
-  restartsThisAttempt: natural,
+  runId: nonEmpty,
+  startedAt: nat,
+  lifetimeExpiresAt: nat,
+  restartsThisAttempt: nat,
   phase: Schema.Literals(["opening", "crawling", "closing", "complete"]),
-  waiting: Schema.Array(PageRequestSchema),
-  doneKeys: Schema.Array(nonEmptyText),
-  closingCandidates: Schema.Array(PageRequestSchema),
+  waiting: Schema.Array(PageRequest),
+  doneKeys: Schema.Array(nonEmpty),
+  closingCandidates: Schema.Array(PageRequest),
+  closingFailedPageKeys: Schema.Array(nonEmpty),
   counts: EngineCountsSchema,
   yardStats: Schema.Array(YardProgressStatsSchema),
-  unreadableSlices: Schema.Array(
-    Schema.Struct({
-      yardCode: nonEmptyText,
-      sliceKey: nonEmptyText,
-      make: Schema.optionalKey(Schema.String),
-      model: Schema.optionalKey(Schema.String),
-      reason: Schema.String,
-      advertisedCount: Schema.optionalKey(natural),
-    }),
-  ),
-  enrichmentDiscrepancies: Schema.Array(
-    Schema.Struct({
-      yardCode: nonEmptyText,
-      stockNumber: nonEmptyText,
-      vin: Schema.NullOr(Schema.String),
-      year: Schema.NullOr(Schema.Int),
-      make: Schema.NullOr(Schema.String),
-      model: Schema.NullOr(Schema.String),
-      kind: Schema.Literals(["roster-only", "enrichment-only", "conflict"]),
-      detail: Schema.String,
-    }),
-  ),
-  guardFailures: Schema.Array(
-    Schema.Struct({
-      yardCode: nonEmptyText,
-      reason: Schema.Literals(["owner-or-config-changed", "yard-disabled"]),
-      detail: Schema.String,
-    }),
-  ),
+  sliceObservations: Schema.Array(SliceObservationSchema),
+  unreadableSlices: Schema.Array(UnreadableSlice),
+  enrichmentDiscrepancies: Schema.Array(RosterEnrichmentDiscrepancy),
+  guardFailures: Schema.Array(YardGuardFailure),
   transportBlockedYards: Schema.Array(TransportBlockedYardSchema),
-  discoveredYards: Schema.Array(YardDefinitionSchema),
+  discoveredYards: Schema.Array(YardDefinition),
   vehicleParts: Schema.Array(VehiclePartRefSchema),
   closingVehicleParts: Schema.Array(VehiclePartRefSchema),
   observedVinParts: Schema.Array(CountedPartRefSchema),
@@ -275,12 +191,9 @@ const EngineProgressPayloadSchema = Schema.Struct({
 
 export type EngineProgressV1<TState extends JsonValue | undefined = JsonValue | undefined> = Omit<
   typeof EngineProgressPayloadSchema.Type,
-  "day" | "waiting" | "closingCandidates" | "unreadableSlices" | "sourceState"
+  "day" | "sourceState"
 > & {
   readonly day: IngestionDay;
-  readonly waiting: readonly PageRequest[];
-  readonly closingCandidates: readonly PageRequest[];
-  readonly unreadableSlices: readonly UnreadableSlice[];
   readonly sourceState?: TState | undefined;
 };
 
@@ -290,44 +203,27 @@ export interface CursorLifetimeMetadata {
   readonly restartsThisAttempt: number;
 }
 
-export type EngineCursorEnvelope =
-  | {
-      readonly encoding: "json-v1";
-      readonly rawBytes: number;
-      readonly lifetime: CursorLifetimeMetadata;
-      readonly payload: EngineProgressV1;
-    }
-  | {
-      readonly encoding: "gzip-base64-v1";
-      readonly rawBytes: number;
-      readonly compressedBytes: number;
-      readonly wireBytes: number;
-      readonly sha256: string;
-      readonly lifetime: CursorLifetimeMetadata;
-      readonly data: string;
-    }
-  | {
-      readonly encoding: "r2-spill-v1";
-      readonly rawBytes: number;
-      readonly compressedBytes: number;
-      readonly cursorSpillKey: string;
-      readonly sha256: string;
-      readonly source: IngestionSource;
-      readonly day: IngestionDay;
-      readonly runId: string;
-      readonly phase: EngineProgressV1["phase"];
-      readonly lifetime: CursorLifetimeMetadata;
-      readonly counts: EngineCounts;
-    };
+export interface EngineCursorEnvelope {
+  readonly version: 1;
+  readonly cursorKey: string;
+  readonly sha256: string;
+  readonly rawBytes: number;
+  readonly compressedBytes: number;
+  readonly source: IngestionSource;
+  readonly day: IngestionDay;
+  readonly runId: string;
+  readonly phase: EngineProgressV1["phase"];
+  readonly lifetime: CursorLifetimeMetadata;
+  readonly counts: EngineCounts;
+}
 
 export interface PackCursorResult {
   readonly envelope: EngineCursorEnvelope;
   readonly warnings: readonly string[];
-  readonly spilledToR2: boolean;
+  readonly exceededSoftLimit: boolean;
 }
 
 export interface PackCursorOptions {
-  readonly gzipThresholdBytes?: number | undefined;
   readonly warnBytes?: number | undefined;
   readonly softLimitBytes?: number | undefined;
   readonly onWarning?: ((warning: string) => void) | undefined;
@@ -343,109 +239,128 @@ function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function writePart(
+function putGzippedObject(
+  store: EnginePartStore,
+  scope: RunKeyScope,
+  namePrefix: string,
+  jsonText: string,
+): Effect.Effect<
+  {
+    readonly key: string;
+    readonly sha256: string;
+    readonly rawBytes: number;
+    readonly compressedBytes: number;
+  },
+  PartStoreError
+> {
+  return Effect.gen(function* () {
+    const raw = new TextEncoder().encode(jsonText);
+    const compressed = new Uint8Array(gzipSync(raw));
+    const digest = sha256Hex(compressed);
+    const key = `${ENGINE_PROGRESS_R2_PREFIX}/${scope.day}/${scope.source}/${scope.runId}/${namePrefix}-${digest.slice(0, 12)}.json.gz`;
+    yield* store.putBytes(key, compressed);
+
+    return {
+      key,
+      sha256: digest,
+      rawBytes: raw.byteLength,
+      compressedBytes: compressed.byteLength,
+    };
+  });
+}
+
+function writeItemsPart<T>(
   store: EnginePartStore,
   scope: RunKeyScope,
   prefix: string,
   ordinal: number,
-  jsonText: string,
-): Effect.Effect<{ readonly key: string; readonly sha256: string }, PartStoreError> {
-  return Effect.gen(function* () {
-    const compressed = new Uint8Array(gzipSync(new TextEncoder().encode(jsonText)));
-    const digest = sha256Hex(compressed);
-    const key = `${ENGINE_PROGRESS_R2_PREFIX}/${scope.day}/${scope.source}/${scope.runId}/${prefix}-${String(ordinal).padStart(5, "0")}-${digest.slice(0, 12)}.json.gz`;
-    yield* store.putBytes(key, compressed);
-
-    return { key, sha256: digest };
-  });
+  items: readonly T[],
+): Effect.Effect<
+  { readonly key: string; readonly sha256: string; readonly count: number },
+  PartStoreError
+> {
+  return putGzippedObject(
+    store,
+    scope,
+    `${prefix}-${String(ordinal).padStart(5, "0")}`,
+    JSON.stringify({ version: 1, ordinal, items }),
+  ).pipe(Effect.map(({ key, sha256: digest }) => ({ key, sha256: digest, count: items.length })));
 }
 
-function decodeGzipBytes<S extends Schema.Top & { readonly DecodingServices: never }>(
+function storeErr(
   key: string,
-  compressed: Uint8Array,
-  expectedSha256: string | null,
-  schema: S,
-): Effect.Effect<S["Type"], PartStoreError> {
-  return Effect.gen(function* () {
-    if (expectedSha256 !== null) {
-      const actualSha256 = sha256Hex(compressed);
-
-      if (actualSha256 !== expectedSha256) {
-        return yield* new PartStoreError({
-          key,
-          operation: "integrity",
-          message: `SHA-256 mismatch for ${key}: expected ${expectedSha256}, got ${actualSha256}.`,
-        });
-      }
-    }
-
-    const decodedText = yield* Effect.try({
-      try: () => new TextDecoder().decode(gunzipSync(compressed)),
-      catch: (cause) =>
-        new PartStoreError({
-          key,
-          operation: "decode",
-          message: `Failed to gunzip ${key}: ${cause instanceof Error ? cause.message : String(cause)}`,
-        }),
-    });
-
-    return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(decodedText).pipe(
-      Effect.mapError(
-        (cause) =>
-          new PartStoreError({
-            key,
-            operation: "decode",
-            message: `Failed to decode ${key}: ${String(cause)}`,
-          }),
-      ),
-    );
-  });
+  operation: PartStoreError["operation"],
+  message: string,
+): PartStoreError {
+  return new PartStoreError({ key, operation, message });
 }
 
 function readGzippedJson<S extends Schema.Top & { readonly DecodingServices: never }>(
   store: EnginePartStore,
   key: string,
-  expectedSha256: string | null,
+  expectedSha256: string,
   schema: S,
 ): Effect.Effect<S["Type"], PartStoreError> {
   return Effect.gen(function* () {
     const compressed = yield* store.getBytes(key);
 
     if (compressed === null) {
-      return yield* new PartStoreError({
-        key,
-        operation: "get",
-        message: `Missing R2 object at ${key}.`,
-      });
+      return yield* storeErr(key, "get", `Missing R2 object at ${key}.`);
     }
 
-    return yield* decodeGzipBytes(key, compressed, expectedSha256, schema);
+    const actualSha256 = sha256Hex(compressed);
+
+    if (actualSha256 !== expectedSha256) {
+      return yield* storeErr(
+        key,
+        "integrity",
+        `SHA-256 mismatch for ${key}: expected ${expectedSha256}, got ${actualSha256}.`,
+      );
+    }
+
+    const decodedText = yield* Effect.try({
+      try: () => new TextDecoder().decode(gunzipSync(compressed)),
+      catch: (cause) =>
+        storeErr(
+          key,
+          "decode",
+          `Failed to gunzip ${key}: ${cause instanceof Error ? cause.message : String(cause)}`,
+        ),
+    });
+
+    return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(decodedText).pipe(
+      Effect.mapError((cause) =>
+        storeErr(key, "decode", `Failed to decode ${key}: ${String(cause)}`),
+      ),
+    );
   });
 }
 
-function verifyOwnership(
-  progress: EngineProgressV1,
+function assertOwnership(
+  key: string,
+  actual: { readonly source: IngestionSource; readonly runId: string },
   expected?: { readonly source: IngestionSource; readonly runId: string },
-): Effect.Effect<EngineProgressV1, PartStoreError> {
-  if (
-    expected !== undefined &&
-    (progress.source !== expected.source || progress.runId !== expected.runId)
-  ) {
-    return Effect.fail(
-      new PartStoreError({
-        key: `cursor:${progress.source}:${progress.runId}`,
-        operation: "ownership",
-        message: `Cursor belongs to ${progress.source}/${progress.runId}, not active run ${expected.source}/${expected.runId}.`,
-      }),
-    );
-  }
-
-  return Effect.succeed(progress);
+): Effect.Effect<void, PartStoreError> {
+  return expected !== undefined &&
+    (actual.source !== expected.source || actual.runId !== expected.runId)
+    ? Effect.fail(
+        storeErr(
+          key,
+          "ownership",
+          `Cursor belongs to ${actual.source}/${actual.runId}, not ${expected.source}/${expected.runId}.`,
+        ),
+      )
+    : Effect.void;
 }
 
-function fromDecodedProgress(decoded: typeof EngineProgressPayloadSchema.Type): EngineProgressV1 {
-  // SAFETY: EngineProgressPayloadSchema validated exact YYYY-MM-DD day format without mangling zeros.
-  return { ...decoded, day: decoded.day as IngestionDay };
+function readItemsPart<S extends Schema.Top & { readonly DecodingServices: never }>(
+  store: EnginePartStore,
+  ref: { readonly key: string; readonly sha256: string },
+  schema: S,
+): Effect.Effect<readonly S["Type"][], PartStoreError> {
+  return readGzippedJson(store, ref.key, ref.sha256, partItemsSchema(schema)).pipe(
+    Effect.map((decoded) => decoded.items),
+  );
 }
 
 export const EngineProgress = {
@@ -460,17 +375,9 @@ export const EngineProgress = {
     entries: readonly StagedVehicleEntry[],
     phaseTag: "opening" | "closing" = "opening",
   ): Effect.Effect<VehiclePartRef, PartStoreError> {
-    return writePart(
-      store,
-      scope,
-      `vehicles-${phaseTag}`,
-      ordinal,
-      JSON.stringify({ version: 1, ordinal, vehicles: entries }),
-    ).pipe(
-      Effect.map((written) => ({
-        key: written.key,
-        sha256: written.sha256,
-        count: entries.length,
+    return writeItemsPart(store, scope, `vehicles-${phaseTag}`, ordinal, entries).pipe(
+      Effect.map((w) => ({
+        ...w,
         yardCodes: [...new Set(entries.map((entry) => entry.vehicle.locationCode))].sort(),
       })),
     );
@@ -480,9 +387,7 @@ export const EngineProgress = {
     store: EnginePartStore,
     ref: VehiclePartRef,
   ): Effect.Effect<readonly StagedVehicleEntry[], PartStoreError> {
-    return readGzippedJson(store, ref.key, ref.sha256, VehiclePartPayloadSchema).pipe(
-      Effect.map((decoded) => decoded.vehicles),
-    );
+    return readItemsPart(store, ref, StagedVehicleEntrySchema);
   },
 
   writeObservedVinPart(
@@ -491,22 +396,14 @@ export const EngineProgress = {
     ordinal: number,
     observations: readonly ObservedVinEntry[],
   ): Effect.Effect<ObservedVinPartRef, PartStoreError> {
-    return writePart(
-      store,
-      scope,
-      "observed-vins",
-      ordinal,
-      JSON.stringify({ version: 1, ordinal, observations }),
-    ).pipe(Effect.map((w) => ({ key: w.key, sha256: w.sha256, count: observations.length })));
+    return writeItemsPart(store, scope, "observed-vins", ordinal, observations);
   },
 
   readObservedVinPart(
     store: EnginePartStore,
     ref: ObservedVinPartRef,
   ): Effect.Effect<readonly ObservedVinEntry[], PartStoreError> {
-    return readGzippedJson(store, ref.key, ref.sha256, ObservedVinPartPayloadSchema).pipe(
-      Effect.map((decoded) => decoded.observations),
-    );
+    return readItemsPart(store, ref, ObservedVinEntrySchema);
   },
 
   writeReceiptPart(
@@ -515,22 +412,14 @@ export const EngineProgress = {
     ordinal: number,
     receipts: readonly CompletedPageReceipt[],
   ): Effect.Effect<ReceiptPartRef, PartStoreError> {
-    return writePart(
-      store,
-      scope,
-      "receipts",
-      ordinal,
-      JSON.stringify({ version: 1, ordinal, receipts }),
-    ).pipe(Effect.map((w) => ({ key: w.key, sha256: w.sha256, count: receipts.length })));
+    return writeItemsPart(store, scope, "receipts", ordinal, receipts);
   },
 
   readReceiptPart(
     store: EnginePartStore,
     ref: ReceiptPartRef,
   ): Effect.Effect<readonly CompletedPageReceipt[], PartStoreError> {
-    return readGzippedJson(store, ref.key, ref.sha256, ReceiptPartPayloadSchema).pipe(
-      Effect.map((decoded) => decoded.receipts),
-    );
+    return readItemsPart(store, ref, CompletedPageReceiptSchema);
   },
 
   packCursor<TState extends JsonValue | undefined>(
@@ -539,9 +428,6 @@ export const EngineProgress = {
     options?: PackCursorOptions,
   ): Effect.Effect<PackCursorResult, PartStoreError> {
     return Effect.gen(function* () {
-      const gzipThresholdBytes =
-        options?.gzipThresholdBytes ?? ENGINE_LIMITS.cursorGzipThresholdBytes;
-
       const warnBytes = options?.warnBytes ?? ENGINE_LIMITS.cursorWarnBytes;
       const softLimitBytes = options?.softLimitBytes ?? ENGINE_LIMITS.cursorSoftLimitBytes;
       const warnings: string[] = [];
@@ -551,76 +437,47 @@ export const EngineProgress = {
         options?.onWarning?.(msg);
       };
 
-      const lifetime: CursorLifetimeMetadata = {
-        startedAt: progress.startedAt,
-        lifetimeExpiresAt: progress.lifetimeExpiresAt,
-        restartsThisAttempt: progress.restartsThisAttempt,
-      };
+      const saved = yield* putGzippedObject(
+        store,
+        { source: progress.source, day: progress.day, runId: progress.runId },
+        "cursor",
+        JSON.stringify(progress),
+      );
 
-      const rawBuffer = new TextEncoder().encode(JSON.stringify(progress));
-      const rawBytes = rawBuffer.byteLength;
-
-      if (rawBytes <= gzipThresholdBytes) {
-        if (rawBytes >= warnBytes) {
-          warn(`Cursor for ${progress.source} (${progress.runId}) reached ${rawBytes} bytes.`);
-        }
-
-        return {
-          envelope: { encoding: "json-v1", rawBytes, lifetime, payload: progress },
-          warnings,
-          spilledToR2: false,
-        };
-      }
-
-      const compressed = new Uint8Array(gzipSync(rawBuffer));
-      const digest = sha256Hex(compressed);
-      const data = Buffer.from(compressed).toString("base64");
-      const wireBytes = Buffer.byteLength(data, "utf8");
-
-      if (wireBytes >= warnBytes) {
+      if (saved.compressedBytes >= warnBytes) {
         warn(
-          `Cursor for ${progress.source} (${progress.runId}) reached ${wireBytes} wire bytes, exceeding 50% warning threshold (${warnBytes} bytes).`,
+          `Cursor payload for ${progress.source} (${progress.runId}) reached ${saved.compressedBytes} compressed bytes (warning threshold ${warnBytes} bytes).`,
         );
       }
 
-      if (wireBytes > softLimitBytes) {
-        const cursorSpillKey = `${ENGINE_PROGRESS_R2_PREFIX}/${progress.day}/${progress.source}/${progress.runId}/cursor-spill-${digest.slice(0, 12)}.json.gz`;
-        yield* store.putBytes(cursorSpillKey, compressed);
-        warn(
-          `Cursor for ${progress.source} (${progress.runId}) exceeded ${softLimitBytes}-byte soft limit; spilled cursor state cleanly to R2 at ${cursorSpillKey}.`,
-        );
+      const exceededSoftLimit = saved.compressedBytes > softLimitBytes;
 
-        return {
-          envelope: {
-            encoding: "r2-spill-v1",
-            rawBytes,
-            compressedBytes: compressed.byteLength,
-            cursorSpillKey,
-            sha256: digest,
-            source: progress.source,
-            day: progress.day,
-            runId: progress.runId,
-            phase: progress.phase,
-            lifetime,
-            counts: progress.counts,
-          },
-          warnings,
-          spilledToR2: true,
-        };
+      if (exceededSoftLimit) {
+        warn(
+          `Cursor payload for ${progress.source} (${progress.runId}) exceeded ${softLimitBytes}-byte soft limit; stored safely in R2 at ${saved.key}.`,
+        );
       }
 
       return {
         envelope: {
-          encoding: "gzip-base64-v1",
-          rawBytes,
-          compressedBytes: compressed.byteLength,
-          wireBytes,
-          sha256: digest,
-          lifetime,
-          data,
+          version: 1,
+          cursorKey: saved.key,
+          sha256: saved.sha256,
+          rawBytes: saved.rawBytes,
+          compressedBytes: saved.compressedBytes,
+          source: progress.source,
+          day: progress.day,
+          runId: progress.runId,
+          phase: progress.phase,
+          lifetime: {
+            startedAt: progress.startedAt,
+            lifetimeExpiresAt: progress.lifetimeExpiresAt,
+            restartsThisAttempt: progress.restartsThisAttempt,
+          },
+          counts: progress.counts,
         },
         warnings,
-        spilledToR2: false,
+        exceededSoftLimit,
       };
     });
   },
@@ -630,26 +487,20 @@ export const EngineProgress = {
     store: EnginePartStore,
     expected?: { readonly source: IngestionSource; readonly runId: string },
   ): Effect.Effect<EngineProgressV1, PartStoreError> {
-    if (envelope.encoding === "json-v1") {
-      return verifyOwnership(envelope.payload, expected);
-    }
+    return Effect.gen(function* () {
+      yield* assertOwnership(envelope.cursorKey, envelope, expected);
 
-    if (envelope.encoding === "r2-spill-v1") {
-      return readGzippedJson(
+      const decoded = yield* readGzippedJson(
         store,
-        envelope.cursorSpillKey,
+        envelope.cursorKey,
         envelope.sha256,
         EngineProgressPayloadSchema,
-      ).pipe(Effect.flatMap((decoded) => verifyOwnership(fromDecodedProgress(decoded), expected)));
-    }
+      );
 
-    const compressed = new Uint8Array(Buffer.from(envelope.data, "base64"));
+      yield* assertOwnership(envelope.cursorKey, decoded, expected);
 
-    return decodeGzipBytes(
-      "cursor:gzip-base64-v1",
-      compressed,
-      envelope.sha256,
-      EngineProgressPayloadSchema,
-    ).pipe(Effect.flatMap((decoded) => verifyOwnership(fromDecodedProgress(decoded), expected)));
+      // SAFETY: EngineProgressPayloadSchema validated exact YYYY-MM-DD day format.
+      return { ...decoded, day: decoded.day as IngestionDay };
+    });
   },
 } as const;

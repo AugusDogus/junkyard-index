@@ -5,12 +5,19 @@ const PLATFORM_FILE_PATH = /(^|\/)packages\/crawlers\/src\/platforms\//u;
 const TEST_FILE_PATH = /\.test(?:-support)?\.ts$/u;
 
 const SOURCE_IMPORT_ALLOWLIST = /^\.\.\/(engine\/public\.ts|platforms\/)/u;
-
-const PLATFORM_IMPORT_BLOCKLIST =
-  /^(node:)?(crypto|zlib|http|https|net|child_process|fs)$|playwright-core|undici|@hyperbrowser|^\.\.\/engine\/(?!public\.ts$)/u;
+const PLATFORM_IMPORT_ALLOWLIST = /^(\.\.\/engine\/public\.ts|\.\.?\/platforms\/|\.\/)/u;
 
 const BANNED_GLOBALS = new Set([
   "fetch",
+  "globalThis",
+  "window",
+  "self",
+  "Bun",
+  "process",
+  "crypto",
+  "Reflect",
+  "Response",
+  "Request",
   "AbortSignal",
   "AbortController",
   "setTimeout",
@@ -31,23 +38,6 @@ const BANNED_GLOBALS = new Set([
   "eval",
   "Function",
   "require",
-]);
-
-const BANNED_MEMBER_ROOTS = new Set(["globalThis", "window", "self", "Bun", "crypto"]);
-
-const BANNED_MEMBER_PROPS = new Set([
-  "fetch",
-  "setTimeout",
-  "setInterval",
-  "AbortController",
-  "AbortSignal",
-  "CompressionStream",
-  "DecompressionStream",
-  "subtle",
-  "createHash",
-  "XMLHttpRequest",
-  "WebSocket",
-  "eval",
 ]);
 
 const FORBIDDEN_HEADER_LITERAL = /^(user-agent|retry-after)$/iu;
@@ -116,10 +106,11 @@ function isRateLimitNumber(node: ESTree.Node): boolean {
 }
 
 /**
- * Hardened crawler source/platform fence rule:
- * - Enforces source import allowlist & platform transport import blocklist (static + dynamic import/require)
- * - Blocks banned globals directly, via globalThis/window/self/Bun/crypto member access (dot & bracket), and via destructuring
- * - Blocks HTTP 429 handling (comparisons, switch cases, array `.includes`)
+ * Hardened crawler source & platform fence rule:
+ * - Enforces strict import allowlist on BOTH `sources/` and `platforms/` (static + re-exports + dynamic import/require)
+ * - Blocks banned globals (`fetch`, `globalThis`, `window`, `self`, `Bun`, `process`, `crypto`, `Reflect`,
+ *   `Response`, `Request`, `eval`, `Function`, `setTimeout`, `AbortController`, `XMLHttpRequest`, `WebSocket`, etc.)
+ * - Blocks HTTP 429 handling (comparisons, switch cases, array literals)
  * - Blocks per-source plumbing constants, User-Agent/Retry-After strings, cursor tokens
  * - Forbids oxlint-disable / eslint-disable / @ts-ignore / @ts-expect-error comments
  */
@@ -132,11 +123,9 @@ export const noCrawlerPlumbingRule = defineRule({
     },
     messages: {
       forbiddenIdentifier:
-        'Crawler sources and platforms may not use "{{name}}"; the unified engine owns transport, timers, hashing, compression, and cursors.',
-      forbiddenMemberAccess:
-        'Crawler sources and platforms may not access "{{expr}}"; the unified engine owns transport, timers, and crypto.',
+        'Crawler sources and platforms may not use "{{name}}"; the unified engine owns transport, timers, runtime globals, hashing, compression, and cursors.',
       forbiddenImport:
-        'Import "{{source}}" is forbidden here; crawler sources may only import "../engine/public.ts" or "../platforms/...".',
+        'Import "{{source}}" is forbidden here; only allowlisted engine/public and platform imports are permitted.',
       forbiddenDynamicImport:
         "Dynamic import() is forbidden in crawler sources and platforms; use static allowlisted imports only.",
       forbiddenHeader:
@@ -153,9 +142,9 @@ export const noCrawlerPlumbingRule = defineRule({
   },
   createOnce(context) {
     const checkSpecifier = (node: ESTree.Node, specifier: string, kind: "source" | "platform") => {
-      if (kind === "source" && !SOURCE_IMPORT_ALLOWLIST.test(specifier)) {
-        context.report({ node, messageId: "forbiddenImport", data: { source: specifier } });
-      } else if (kind === "platform" && PLATFORM_IMPORT_BLOCKLIST.test(specifier)) {
+      const allowlist = kind === "source" ? SOURCE_IMPORT_ALLOWLIST : PLATFORM_IMPORT_ALLOWLIST;
+
+      if (!allowlist.test(specifier)) {
         context.report({ node, messageId: "forbiddenImport", data: { source: specifier } });
       }
     };
@@ -202,29 +191,6 @@ export const noCrawlerPlumbingRule = defineRule({
         context.report({ node, messageId: "forbiddenDynamicImport" });
       },
 
-      MemberExpression(node) {
-        if (classifyFile(context.filename) === null) return;
-
-        if (node.object.type !== "Identifier" || !BANNED_MEMBER_ROOTS.has(node.object.name)) {
-          return;
-        }
-
-        const propName =
-          !node.computed && node.property.type === "Identifier"
-            ? node.property.name
-            : node.computed && isStringLiteralNode(node.property)
-              ? node.property.value
-              : null;
-
-        if (propName !== null && BANNED_MEMBER_PROPS.has(propName)) {
-          context.report({
-            node,
-            messageId: "forbiddenMemberAccess",
-            data: { expr: `${node.object.name}.${propName}` },
-          });
-        }
-      },
-
       VariableDeclarator(node) {
         if (classifyFile(context.filename) === null) return;
 
@@ -234,27 +200,6 @@ export const noCrawlerPlumbingRule = defineRule({
             messageId: "forbiddenConstant",
             data: { name: node.id.name },
           });
-        }
-
-        // Catch destructuring banned globals: `const { fetch } = globalThis`, `const { subtle } = crypto`
-        if (
-          node.id.type === "ObjectPattern" &&
-          node.init !== null &&
-          node.init.type === "Identifier" &&
-          BANNED_MEMBER_ROOTS.has(node.init.name)
-        ) {
-          for (const prop of node.id.properties) {
-            if (prop.type !== "Property") continue;
-            const key = propertyKeyName(prop);
-
-            if (key !== null && BANNED_MEMBER_PROPS.has(key)) {
-              context.report({
-                node: prop,
-                messageId: "forbiddenMemberAccess",
-                data: { expr: `${node.init.name}.${key}` },
-              });
-            }
-          }
         }
       },
 

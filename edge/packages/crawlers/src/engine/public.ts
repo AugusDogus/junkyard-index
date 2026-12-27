@@ -1,13 +1,9 @@
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { YardService } from "@junkyard-index/inventory/yard-service";
 import { Data, Schema } from "effect";
-import type { EngineVerifiedBrand } from "./brand.ts";
+import type { AcceptedYard, KeptYard, YardOutcome } from "./brand.ts";
 
-export { IngestionSource, YardService };
-
-// ============================================================================
-// 1. Core Domain Primitives & Documented Overrides
-// ============================================================================
+export { IngestionSource, YardService, type AcceptedYard, type KeptYard, type YardOutcome };
 
 export type IngestionDay = `${number}-${number}-${number}`;
 
@@ -17,7 +13,6 @@ export type BodyMode = "text" | "stream";
 
 export type JsonValue = Schema.Json;
 
-/** Every limit override requires an explicit written justification enforced by type and CI. */
 export interface DocumentedOverride<T> {
   readonly value: T;
   readonly reason: string;
@@ -33,35 +28,15 @@ export interface SourceLimitOverrides {
   readonly spacingMs?: DocumentedOverride<number> | undefined;
   readonly censusLifetimeMs?: DocumentedOverride<number> | undefined;
   readonly maxPagesPerChunk?: DocumentedOverride<number> | undefined;
-  readonly concurrency?: DocumentedOverride<number> | undefined;
 }
 
-// ============================================================================
-// 2. Census Yard & Vehicle Contracts
-// ============================================================================
-
 const nonEmptyText = Schema.NonEmptyString;
+const natural = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const nullableText = Schema.NullOr(Schema.String);
+const optText = Schema.optionalKey(Schema.UndefinedOr(Schema.String));
+const optNat = Schema.optionalKey(Schema.UndefinedOr(natural));
 const latSchema = Schema.Finite.check(Schema.isBetween({ minimum: -90, maximum: 90 }));
 const lngSchema = Schema.Finite.check(Schema.isBetween({ minimum: -180, maximum: 180 }));
-
-export const CensusYard = Schema.Struct({
-  source: IngestionSource,
-  code: nonEmptyText,
-  name: nonEmptyText,
-  operator: nullableText,
-  address: nullableText,
-  city: Schema.String,
-  state: Schema.String,
-  postalCode: nullableText,
-  lat: Schema.NullOr(latSchema),
-  lng: Schema.NullOr(lngSchema),
-  websiteUrl: nullableText,
-  phone: nullableText,
-  email: nullableText,
-});
-
-export type CensusYard = typeof CensusYard.Type;
 
 export const CensusVehicle = Schema.Struct({
   source: IngestionSource,
@@ -95,11 +70,6 @@ export const CensusVehicle = Schema.Struct({
 
 export type CensusVehicle = typeof CensusVehicle.Type;
 
-/**
- * Explicit vehicle mapping outcome returned by `toVehicle`. Returning `null` is
- * forbidden so a dropped car is never hidden from rejection accounting or VIN
- * preservation.
- */
 export type VehicleResult = Data.TaggedEnum<{
   readonly Accepted: { readonly vehicle: CensusVehicle };
   readonly Rejected: { readonly reason: string; readonly vin?: string | undefined };
@@ -120,42 +90,36 @@ export const VehicleResult = {
   },
 } as const;
 
-// ============================================================================
-// 3. Yard Roster, Site Config, and Pagination Structure
-// ============================================================================
+const YardServiceSchema = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("self_service") }),
+  Schema.Struct({ kind: Schema.Literal("full_service") }),
+  Schema.Struct({ kind: Schema.Literal("both") }),
+  Schema.Struct({ kind: Schema.Literal("unknown"), reason: Schema.String }),
+]);
 
-export interface YardDefinition {
-  readonly code: string;
-  readonly name: string;
-  readonly operator: string | null;
-  readonly address: string | null;
-  readonly city: string;
-  readonly state: string;
-  readonly stateName: string;
-  readonly postalCode: string | null;
-  readonly lat: number | null;
-  readonly lng: number | null;
-  readonly websiteUrl: string | null;
-  readonly phone: string | null;
-  readonly email: string | null;
-  /** Exact site service classification from `@junkyard-index/inventory/yard-service`. */
-  readonly service: YardService;
-  /** Parity floor retained during migration; retired once drop guard owns live yards. */
-  readonly initialMinimumCount: number;
-}
+export const YardDefinition = Schema.Struct({
+  code: nonEmptyText,
+  name: nonEmptyText,
+  operator: nullableText,
+  address: nullableText,
+  city: Schema.String,
+  state: Schema.String,
+  stateName: Schema.String,
+  postalCode: nullableText,
+  lat: Schema.NullOr(Schema.Finite),
+  lng: Schema.NullOr(Schema.Finite),
+  websiteUrl: nullableText,
+  phone: nullableText,
+  email: nullableText,
+  service: YardServiceSchema,
+  initialMinimumCount: natural,
+});
+
+export type YardDefinition = typeof YardDefinition.Type;
 
 export type YardRoster =
-  | {
-      readonly kind: "static";
-      readonly yards: readonly YardDefinition[];
-      readonly initialSourceMinimum?: number | undefined;
-    }
-  | {
-      readonly kind: "discovered";
-      readonly minimumYards: number;
-      readonly initialSourceMinimum: number;
-      readonly initialPerYardMinimum?: number | undefined;
-    };
+  | { readonly kind: "static"; readonly yards: readonly YardDefinition[] }
+  | { readonly kind: "discovered" };
 
 export interface SessionBootstrapConfig {
   readonly url: string;
@@ -177,46 +141,49 @@ export type PaginationStructure =
   | { readonly kind: "paged-list"; readonly closingScope: "full-yard" | "bookends" }
   | { readonly kind: "none"; readonly reason: string };
 
-// ============================================================================
-// 4. Page Requests, Cache-Aware PageBody, and Read Outcomes
-// ============================================================================
+export const PageKind = Schema.Literals([
+  "owner-guard",
+  "config-guard",
+  "directory",
+  "listing",
+  "detail",
+  "enrichment",
+]);
 
-export type PageKind =
-  | "owner-guard"
-  | "config-guard"
-  | "directory"
-  | "listing"
-  | "detail"
-  | "enrichment"
-  | "closing-check";
+export type PageKind = typeof PageKind.Type;
 
-export interface PageSlice {
-  readonly key: string;
-  readonly make?: string | undefined;
-  readonly model?: string | undefined;
-  readonly advertisedCount?: number | undefined;
-}
+export const PageSlice = Schema.Struct({
+  key: nonEmptyText,
+  make: optText,
+  model: optText,
+  advertisedCount: optNat,
+});
 
-export interface PageRequest {
-  readonly key: string;
-  readonly kind: PageKind;
-  readonly url: string;
-  readonly method?: "GET" | "POST" | undefined;
-  readonly contentType?: "application/json" | "application/x-www-form-urlencoded" | undefined;
-  readonly body?: string | undefined;
-  readonly extraHeaders?: Readonly<Record<string, string>> | undefined;
-  readonly expectedMime: "text/html" | "application/json" | "application/xml";
-  /** Explicit non-2xx statuses accepted for this request (default: only 2xx). */
-  readonly allowedStatuses?: readonly number[] | undefined;
-  /** Explicit opt-in for cross-host redirects (default: fail closed). */
-  readonly allowCrossHostRedirect?: boolean | undefined;
-  /** Explicit alternate MIME prefixes accepted alongside `expectedMime`. */
-  readonly allowedContentTypes?: readonly string[] | undefined;
-  readonly bodyMode?: BodyMode | undefined;
-  readonly yardCode?: string | undefined;
-  readonly slice?: PageSlice | undefined;
-  readonly secondRead?: "required" | "bookend" | "skip" | undefined;
-}
+export type PageSlice = typeof PageSlice.Type;
+
+export const PageRequest = Schema.Struct({
+  key: nonEmptyText,
+  kind: PageKind,
+  url: nonEmptyText,
+  method: Schema.optionalKey(Schema.UndefinedOr(Schema.Literals(["GET", "POST"]))),
+  contentType: Schema.optionalKey(
+    Schema.UndefinedOr(Schema.Literals(["application/json", "application/x-www-form-urlencoded"])),
+  ),
+  body: optText,
+  extraHeaders: Schema.optionalKey(Schema.UndefinedOr(Schema.Record(Schema.String, Schema.String))),
+  expectedMime: Schema.Literals(["text/html", "application/json", "application/xml"]),
+  allowedStatuses: Schema.optionalKey(Schema.UndefinedOr(Schema.Array(Schema.Int))),
+  allowCrossHostRedirect: Schema.optionalKey(Schema.UndefinedOr(Schema.Boolean)),
+  allowedContentTypes: Schema.optionalKey(Schema.UndefinedOr(Schema.Array(Schema.String))),
+  bodyMode: Schema.optionalKey(Schema.UndefinedOr(Schema.Literals(["text", "stream"]))),
+  yardCode: optText,
+  slice: Schema.optionalKey(Schema.UndefinedOr(PageSlice)),
+  secondRead: Schema.optionalKey(
+    Schema.UndefinedOr(Schema.Literals(["required", "bookend", "skip"])),
+  ),
+});
+
+export type PageRequest = typeof PageRequest.Type;
 
 export interface PageCacheMetadata {
   readonly cfCacheStatus: string | null;
@@ -234,18 +201,26 @@ export interface PageBody {
   readonly body: string | ReadableStream<Uint8Array>;
 }
 
+const STALE_CACHE_STATUSES = new Set(["STALE", "UPDATING", "REVALIDATED"]);
+const CACHED_STATUSES = new Set(["HIT", "STALE", "UPDATING", "REVALIDATED"]);
+
 export const PageBody = {
-  /**
-   * Returns true when response metadata indicates the page was served from a
-   * cache (`cf-cache-status: HIT` or `age > 0`). An empty page served from a
-   * cache is never proof that cars are gone.
-   */
   isServedFromCache(cache: PageCacheMetadata): boolean {
     const cfStatus = cache.cfCacheStatus?.trim().toUpperCase() ?? null;
 
-    if (cfStatus === "HIT") return true;
+    return (
+      (cfStatus !== null && CACHED_STATUSES.has(cfStatus)) ||
+      (cache.ageSeconds !== null && cache.ageSeconds > 0)
+    );
+  },
 
-    return cache.ageSeconds !== null && cache.ageSeconds > 0;
+  isStaleOrOverAged(cache: PageCacheMetadata, maxCacheAgeSeconds: number): boolean {
+    const cfStatus = cache.cfCacheStatus?.trim().toUpperCase() ?? null;
+
+    return (
+      (cfStatus !== null && STALE_CACHE_STATUSES.has(cfStatus)) ||
+      (cache.ageSeconds !== null && cache.ageSeconds > maxCacheAgeSeconds)
+    );
   },
 
   isStream(page: PageBody): boolean {
@@ -266,40 +241,35 @@ export const PageBody = {
       result += decoder.decode(chunk.value, { stream: true });
     }
 
-    result += decoder.decode();
-
-    return result;
+    return result + decoder.decode();
   },
 } as const;
 
-export interface UnreadableSlice {
-  readonly yardCode: string;
-  readonly sliceKey: string;
-  readonly make?: string | undefined;
-  readonly model?: string | undefined;
-  readonly reason: string;
-  readonly advertisedCount?: number | undefined;
-}
+export const UnreadableSlice = Schema.Struct({
+  yardCode: nonEmptyText,
+  sliceKey: nonEmptyText,
+  make: optText,
+  model: optText,
+  reason: Schema.String,
+  advertisedCount: optNat,
+});
+
+export type UnreadableSlice = typeof UnreadableSlice.Type;
 
 export type RosterEnrichmentDiscrepancyKind = "roster-only" | "enrichment-only" | "conflict";
 
-/**
- * Platform-declared asymmetric authoritative-roster vs enrichment-list discrepancy:
- * 1. `roster-only` + prior stock & YMM match: present, seen today (prior VIN, fresh last_seen_at).
- * 2. `roster-only` + new (no VIN): left out, reported in `waitingForVinCount`, counted in 30% cap.
- * 3. `enrichment-only`: yard no longer lists it; goes missing normally (NOT kept, NOT in 30% cap).
- * 4. `conflict`: emitted in `keptVehicles` (publisher keeps existing row without stamping today), counted in 30% cap.
- */
-export interface RosterEnrichmentDiscrepancy {
-  readonly yardCode: string;
-  readonly stockNumber: string;
-  readonly vin: string | null;
-  readonly year: number | null;
-  readonly make: string | null;
-  readonly model: string | null;
-  readonly kind: RosterEnrichmentDiscrepancyKind;
-  readonly detail: string;
-}
+export const RosterEnrichmentDiscrepancy = Schema.Struct({
+  yardCode: nonEmptyText,
+  stockNumber: Schema.String,
+  vin: nullableText,
+  year: Schema.NullOr(Schema.Int),
+  make: nullableText,
+  model: nullableText,
+  kind: Schema.Literals(["roster-only", "enrichment-only", "conflict"]),
+  detail: Schema.String,
+});
+
+export type RosterEnrichmentDiscrepancy = typeof RosterEnrichmentDiscrepancy.Type;
 
 export interface AuthoritativeRosterEntry<TRow> {
   readonly stockNumber: string;
@@ -341,8 +311,43 @@ export interface AuthoritativeRosterJoinResult<TJoined> {
   readonly discrepancies: readonly RosterEnrichmentDiscrepancy[];
 }
 
-function normalizeYmmToken(value: string | null | undefined): string {
+function normalizeToken(value: string | null | undefined): string {
   return (value ?? "").trim().toUpperCase();
+}
+
+function countStocks(items: readonly { readonly stockNumber: string }[]): Map<string, number> {
+  const counts = new Map<string, number>();
+
+  for (const item of items) {
+    const key = normalizeToken(item.stockNumber);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+
+  return counts;
+}
+
+function makeDiscrepancy(
+  yardCode: string,
+  item: {
+    readonly stockNumber: string;
+    readonly vin?: string | null | undefined;
+    readonly year: number | null;
+    readonly make: string | null;
+    readonly model: string | null;
+  },
+  kind: RosterEnrichmentDiscrepancyKind,
+  detail: string,
+): RosterEnrichmentDiscrepancy {
+  return {
+    yardCode,
+    stockNumber: item.stockNumber,
+    vin: item.vin ?? null,
+    year: item.year,
+    make: item.make,
+    model: item.model,
+    kind,
+    detail,
+  };
 }
 
 export const AuthoritativeRosterJoin = {
@@ -354,11 +359,11 @@ export const AuthoritativeRosterJoin = {
     },
     prior: { readonly year: number; readonly make: string; readonly model: string },
   ): boolean {
-    if (roster.year === null || roster.year !== prior.year) return false;
-
     return (
-      normalizeYmmToken(roster.make) === normalizeYmmToken(prior.make) &&
-      normalizeYmmToken(roster.model) === normalizeYmmToken(prior.model)
+      roster.year !== null &&
+      roster.year === prior.year &&
+      normalizeToken(roster.make) === normalizeToken(prior.make) &&
+      normalizeToken(roster.model) === normalizeToken(prior.model)
     );
   },
 
@@ -371,72 +376,101 @@ export const AuthoritativeRosterJoin = {
       enrichment: TEnrichment,
     ) => RosterEnrichmentMergeResult<TJoined>;
   }): AuthoritativeRosterJoinResult<TJoined> {
-    const rosterByStock = new Map<string, AuthoritativeRosterEntry<TRoster>>();
-
-    for (const item of input.authoritativeRoster) {
-      rosterByStock.set(item.stockNumber.trim().toUpperCase(), item);
-    }
-
-    const enrichmentByStock = new Map<string, EnrichmentListEntry<TEnrichment>>();
-
-    for (const item of input.enrichmentList) {
-      enrichmentByStock.set(item.stockNumber.trim().toUpperCase(), item);
-    }
-
+    const rosterCounts = countStocks(input.authoritativeRoster);
+    const enrichCounts = countStocks(input.enrichmentList);
     const agreed: RawRowObservation<TJoined>[] = [];
     const discrepancies: RosterEnrichmentDiscrepancy[] = [];
+
+    const indexUnique = <
+      T extends {
+        readonly stockNumber: string;
+        readonly vin?: string | null | undefined;
+        readonly year: number | null;
+        readonly make: string | null;
+        readonly model: string | null;
+      },
+    >(
+      items: readonly T[],
+      label: string,
+    ): Map<string, T> => {
+      const map = new Map<string, T>();
+
+      for (const item of items) {
+        const key = normalizeToken(item.stockNumber);
+
+        if (
+          key.length === 0 ||
+          (rosterCounts.get(key) ?? 0) > 1 ||
+          (enrichCounts.get(key) ?? 0) > 1
+        ) {
+          discrepancies.push(
+            makeDiscrepancy(
+              input.yardCode,
+              item,
+              "conflict",
+              key.length === 0
+                ? `Blank stock on ${label}.`
+                : `Duplicate stock "${item.stockNumber}".`,
+            ),
+          );
+          continue;
+        }
+
+        map.set(key, item);
+      }
+
+      return map;
+    };
+
+    const rosterByStock = indexUnique(input.authoritativeRoster, "roster");
+    const enrichmentByStock = indexUnique(input.enrichmentList, "enrichment list");
 
     for (const [stockKey, rosterItem] of rosterByStock) {
       const enrichItem = enrichmentByStock.get(stockKey);
 
       if (enrichItem === undefined) {
-        discrepancies.push({
-          yardCode: input.yardCode,
-          stockNumber: rosterItem.stockNumber,
-          vin: null,
-          year: rosterItem.year,
-          make: rosterItem.make,
-          model: rosterItem.model,
-          kind: "roster-only",
-          detail: `Stock ${rosterItem.stockNumber} is on the yard's authoritative roster but absent from enrichment API.`,
-        });
+        discrepancies.push(
+          makeDiscrepancy(
+            input.yardCode,
+            rosterItem,
+            "roster-only",
+            `Stock ${rosterItem.stockNumber} on roster, missing from enrichment.`,
+          ),
+        );
         continue;
       }
 
-      const merged = input.merge(rosterItem.row, enrichItem.enrichment);
-
-      Data.taggedEnum<RosterEnrichmentMergeResult<TJoined>>().$match(merged, {
-        Agreed: ({ row }) => {
-          agreed.push({ yardCode: input.yardCode, identityKey: rosterItem.stockNumber, row });
+      Data.taggedEnum<RosterEnrichmentMergeResult<TJoined>>().$match(
+        input.merge(rosterItem.row, enrichItem.enrichment),
+        {
+          Agreed: ({ row }) => {
+            agreed.push({ yardCode: input.yardCode, identityKey: rosterItem.stockNumber, row });
+          },
+          Conflict: ({ detail, vin }) => {
+            discrepancies.push(
+              makeDiscrepancy(
+                input.yardCode,
+                { ...rosterItem, vin: vin ?? enrichItem.vin },
+                "conflict",
+                detail,
+              ),
+            );
+          },
         },
-        Conflict: ({ detail, vin }) => {
-          discrepancies.push({
-            yardCode: input.yardCode,
-            stockNumber: rosterItem.stockNumber,
-            vin: vin ?? enrichItem.vin,
-            year: rosterItem.year,
-            make: rosterItem.make,
-            model: rosterItem.model,
-            kind: "conflict",
-            detail,
-          });
-        },
-      });
+      );
     }
 
     for (const [stockKey, enrichItem] of enrichmentByStock) {
       if (rosterByStock.has(stockKey)) continue;
 
-      discrepancies.push({
-        yardCode: input.yardCode,
-        stockNumber: enrichItem.stockNumber,
-        vin: enrichItem.vin,
-        year: enrichItem.year,
-        make: enrichItem.make,
-        model: enrichItem.model,
-        kind: "enrichment-only",
-        detail: `Stock ${enrichItem.stockNumber} appears only in enrichment API and is no longer on the yard's authoritative roster.`,
-      });
+      discrepancies.push(
+        makeDiscrepancy(
+          input.yardCode,
+          enrichItem,
+          "enrichment-only",
+          `Stock ${enrichItem.stockNumber} absent from authoritative roster.`,
+        ),
+      );
     }
 
     return { agreed, discrepancies };
@@ -464,11 +498,13 @@ export interface RejectedRowObservation {
   readonly detail?: string | undefined;
 }
 
-export interface YardGuardFailure {
-  readonly yardCode: string;
-  readonly reason: "owner-or-config-changed" | "yard-disabled";
-  readonly detail: string;
-}
+export const YardGuardFailure = Schema.Struct({
+  yardCode: nonEmptyText,
+  reason: Schema.Literals(["owner-or-config-changed", "yard-disabled"]),
+  detail: Schema.String,
+});
+
+export type YardGuardFailure = typeof YardGuardFailure.Type;
 
 export interface ClaimedTotal {
   readonly scope: "page" | "yard" | "slice";
@@ -492,10 +528,6 @@ export interface ReadContext<TState extends JsonValue | undefined> {
   readonly state: TState;
   readonly isSecondRead: boolean;
 }
-
-// ============================================================================
-// 5. SourceDefinition, PlatformModule, and Existential Registration
-// ============================================================================
 
 export interface SourceDefinition<TRow, TState extends JsonValue | undefined = undefined> {
   readonly source: IngestionSource;
@@ -546,10 +578,6 @@ export function registerSource<TRow, TState extends JsonValue | undefined>(
   };
 }
 
-// ============================================================================
-// 6. Yard Outcomes ADT (Only Engine Verifier Can Mint AcceptedYard)
-// ============================================================================
-
 export interface PreservedSliceSummary {
   readonly sliceKey: string;
   readonly reason: string;
@@ -559,12 +587,9 @@ export interface PreservedSliceSummary {
 }
 
 /**
- * Unified kept-vehicle contract between the engine and publisher:
- * emitted per accepted yard for unreadable slices and two-list conflicts.
- * Never counted as observed, never added to `vehicleParts`, never stamped with
- * today's `last_seen_at`, and never triggers new-arrival alerts; the publisher
- * keeps each live VIN while its existing `last_seen_at` stays inside the yard's
- * age limit (14d self-service / 30d full-service).
+ * Unified kept-vehicle contract between engine and publisher (per accepted yard).
+ * Kept vehicles are never in `vehicleParts`, never counted as observed, and never
+ * stamped with today's `last_seen_at`.
  */
 export interface KeptVehicleRef {
   readonly vin: string;
@@ -581,6 +606,8 @@ export type KeptYardReason =
   | "unsettled-share-cap-exceeded"
   | "cross-yard-vin-conflict"
   | "below-minimum-floor"
+  | "no-pages-visited"
+  | "empty-closing-unconfirmed"
   | "owner-or-config-changed"
   | "transport-blocked";
 
@@ -597,29 +624,3 @@ export type SecondReadPassedVerdict = Data.TaggedEnum<{
 }>;
 
 export const SecondReadPassedVerdict = Data.taggedEnum<SecondReadPassedVerdict>();
-
-export interface AcceptedYard {
-  readonly _tag: "AcceptedYard";
-  readonly [EngineVerifiedBrand]: "accepted";
-  readonly yard: YardDefinition;
-  readonly observedCount: number;
-  readonly keptVehicles: readonly KeptVehicleRef[];
-  readonly preservedSlices: readonly PreservedSliceSummary[];
-  readonly confirmedFromPriorRoster: number;
-  readonly waitingForVinCount: number;
-  readonly enrichmentOnlyDroppedCount: number;
-  readonly unsettledShareRatio: number;
-  readonly secondRead: SecondReadPassedVerdict;
-}
-
-export interface KeptYard {
-  readonly _tag: "KeptYard";
-  readonly [EngineVerifiedBrand]: "kept";
-  readonly code: string;
-  readonly reason: KeptYardReason;
-  readonly detail: string;
-  readonly priorCount: number;
-  readonly observedCount: number | null;
-}
-
-export type YardOutcome = AcceptedYard | KeptYard;

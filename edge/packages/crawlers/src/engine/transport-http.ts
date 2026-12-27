@@ -37,19 +37,13 @@ export function hostOf(url: string): string | null {
 }
 
 function stripSensitiveCrossHostHeaders(headers: HeaderRecord): HeaderRecord {
-  const kept: [string, string][] = [];
-
-  for (const [key, value] of Object.entries(headers)) {
-    if (!SENSITIVE_REDIRECT_HEADERS.has(key.toLowerCase())) kept.push([key, value]);
-  }
-
-  return Object.fromEntries(kept);
+  return Object.fromEntries(
+    Object.entries(headers).filter(([key]) => !SENSITIVE_REDIRECT_HEADERS.has(key.toLowerCase())),
+  );
 }
 
 export function parseRetryAfterMs(headerValue: string | null, nowMs: number): number | null {
-  if (headerValue === null) return null;
-
-  const trimmed = headerValue.trim();
+  const trimmed = headerValue?.trim() ?? "";
 
   if (trimmed.length === 0) return null;
 
@@ -106,18 +100,17 @@ export function createCookieJar(): CookieJar {
     if (eqIdx <= 0) return;
 
     const name = pair.slice(0, eqIdx).trim();
-    const val = pair.slice(eqIdx + 1).trim();
 
     if (name.length === 0) return;
 
     let jar = cookiesByOrigin.get(origin);
 
     if (jar === undefined) {
-      jar = new Map<string, string>();
+      jar = new Map();
       cookiesByOrigin.set(origin, jar);
     }
 
-    jar.set(name, val);
+    jar.set(name, pair.slice(eqIdx + 1).trim());
   };
 
   return {
@@ -140,9 +133,9 @@ export function createCookieJar(): CookieJar {
     headerFor(url) {
       const jar = cookiesByOrigin.get(originKey(url));
 
-      if (jar === undefined || jar.size === 0) return null;
-
-      return [...jar.entries()].map(([name, val]) => `${name}=${val}`).join("; ");
+      return jar === undefined || jar.size === 0
+        ? null
+        : [...jar.entries()].map(([name, val]) => `${name}=${val}`).join("; ");
     },
   };
 }
@@ -162,14 +155,10 @@ export function createRequestPacer(): RequestPacer {
   return {
     waitTurn(laneKey, spacingMs, now, sleep) {
       return Effect.gen(function* () {
-        if (spacingMs > 0) {
-          const last = lastRequestByLane.get(laneKey);
+        const last = spacingMs > 0 ? lastRequestByLane.get(laneKey) : undefined;
 
-          if (last !== undefined) {
-            const elapsed = now() - last;
-
-            if (elapsed < spacingMs) yield* sleep(spacingMs - elapsed);
-          }
+        if (last !== undefined && now() - last < spacingMs) {
+          yield* sleep(spacingMs - (now() - last));
         }
 
         lastRequestByLane.set(laneKey, now());
@@ -200,6 +189,40 @@ function readSetCookies(headers: Headers): readonly string[] {
   return single !== null ? single.split(/,(?=\s*[^;=,\s]+=)/) : [];
 }
 
+type StreamChunkResult = Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]>>;
+
+async function readChunkWithAbort<E>(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  signal: AbortSignal,
+  makeAbortError: () => E,
+): Promise<StreamChunkResult> {
+  if (signal.aborted) {
+    void reader.cancel();
+    throw makeAbortError();
+  }
+
+  let onAbort: (() => void) | null = null;
+
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    onAbort = () => {
+      reject(makeAbortError());
+      void reader.cancel();
+    };
+
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+
+  try {
+    const step = await Promise.race([reader.read(), abortPromise]);
+
+    if (signal.aborted) throw makeAbortError();
+
+    return step;
+  } finally {
+    if (onAbort !== null) signal.removeEventListener("abort", onAbort);
+  }
+}
+
 function readTextWithCap(
   response: Response,
   url: string,
@@ -207,6 +230,13 @@ function readTextWithCap(
   timeoutMs: number,
   signal: AbortSignal,
 ): Effect.Effect<{ readonly text: string; readonly bytes: number }, TransportFailure> {
+  const makeTimeout = () =>
+    TransportFailure.Timeout({
+      timeoutMs,
+      url,
+      detail: `Response body timed out after ${timeoutMs} ms.`,
+    });
+
   return Effect.tryPromise({
     try: async () => {
       if (response.body === null) return { text: "", bytes: 0 };
@@ -216,16 +246,7 @@ function readTextWithCap(
       let totalBytes = 0;
 
       for (;;) {
-        if (signal.aborted) {
-          await reader.cancel();
-          throw TransportFailure.Timeout({
-            timeoutMs,
-            url,
-            detail: `Response body timed out after ${timeoutMs} ms.`,
-          });
-        }
-
-        const step = await reader.read();
+        const step = await readChunkWithAbort(reader, signal, makeTimeout);
 
         if (step.done) break;
         totalBytes += step.value.byteLength;
@@ -236,40 +257,26 @@ function readTextWithCap(
             maxBodyBytes,
             receivedBytes: totalBytes,
             url,
-            detail: `Response body exceeded ${maxBodyBytes} byte limit (${totalBytes} bytes received).`,
+            detail: `Response body exceeded ${maxBodyBytes} byte limit (${totalBytes} bytes).`,
           });
         }
 
         chunks.push(step.value);
       }
 
-      const combined = new Uint8Array(totalBytes);
-      let offset = 0;
-
-      for (const chunk of chunks) {
-        combined.set(chunk, offset);
-        offset += chunk.byteLength;
-      }
-
-      return { text: new TextDecoder().decode(combined), bytes: totalBytes };
+      return { text: Buffer.concat(chunks).toString("utf8"), bytes: totalBytes };
     },
     catch: (cause) => {
       if (TransportFailure.$is("TruncatedBody")(cause) || TransportFailure.$is("Timeout")(cause)) {
         return cause;
       }
 
-      if (signal.aborted) {
-        return TransportFailure.Timeout({
-          timeoutMs,
-          url,
-          detail: `Response body timed out after ${timeoutMs} ms.`,
-        });
-      }
-
-      return TransportFailure.NetworkError({
-        url,
-        detail: cause instanceof Error ? cause.message : String(cause),
-      });
+      return signal.aborted
+        ? makeTimeout()
+        : TransportFailure.NetworkError({
+            url,
+            detail: cause instanceof Error ? cause.message : String(cause),
+          });
     },
   });
 }
@@ -288,30 +295,22 @@ export function wrapDeadlineCappedStream(
   const finish = () => {
     if (finished) return;
     finished = true;
-    signal.removeEventListener("abort", handleAbort);
     onDone?.();
   };
 
-  const handleAbort = () => {
-    void reader.cancel();
-  };
-
-  signal.addEventListener("abort", handleAbort, { once: true });
-
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
-      if (signal.aborted) {
+      let step: StreamChunkResult;
+
+      try {
+        step = await readChunkWithAbort(
+          reader,
+          signal,
+          () => new Error(`Stream body timed out for ${url}.`),
+        );
+      } catch (err) {
         finish();
-        controller.error(new Error(`Stream body timed out for ${url}.`));
-
-        return;
-      }
-
-      const step = await reader.read();
-
-      if (signal.aborted) {
-        finish();
-        controller.error(new Error(`Stream body timed out for ${url}.`));
+        controller.error(err);
 
         return;
       }
@@ -364,21 +363,14 @@ export function createHttpTransportAdapter(
         let response: Response | null = null;
 
         for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
-          const fetchInit: RequestInit =
-            currentBody !== undefined
-              ? {
-                  method: currentMethod,
-                  headers: currentHeaders,
-                  body: currentBody,
-                  signal: request.signal,
-                  redirect: "manual",
-                }
-              : {
-                  method: currentMethod,
-                  headers: currentHeaders,
-                  signal: request.signal,
-                  redirect: "manual",
-                };
+          const fetchInit: RequestInit = {
+            method: currentMethod,
+            headers: currentHeaders,
+            signal: request.signal,
+            redirect: "manual",
+          };
+
+          if (currentBody !== undefined) fetchInit.body = currentBody;
 
           const hopResponse = yield* Effect.tryPromise({
             try: () => fetchImpl(currentUrl, fetchInit),
@@ -402,13 +394,15 @@ export function createHttpTransportAdapter(
 
           const location = hopResponse.headers.get("location");
 
+          const failRedirect = (finalUrl: string, detail: string) =>
+            Effect.fail(
+              TransportFailure.UnexpectedRedirect({ fromUrl: request.url, finalUrl, detail }),
+            );
+
           if (location === null || hop === MAX_REDIRECT_HOPS) {
-            return yield* Effect.fail(
-              TransportFailure.UnexpectedRedirect({
-                fromUrl: request.url,
-                finalUrl: location ?? currentUrl,
-                detail: `Redirect limit or missing Location header from ${currentUrl}.`,
-              }),
+            return yield* failRedirect(
+              location ?? currentUrl,
+              `Redirect limit or missing Location header from ${currentUrl}.`,
             );
           }
 
@@ -416,12 +410,9 @@ export function createHttpTransportAdapter(
 
           if (hostOf(nextUrl) !== initialHost) {
             if (request.allowCrossHostRedirect !== true) {
-              return yield* Effect.fail(
-                TransportFailure.UnexpectedRedirect({
-                  fromUrl: request.url,
-                  finalUrl: nextUrl,
-                  detail: `Blocked cross-host redirect from ${request.url} to ${nextUrl}.`,
-                }),
+              return yield* failRedirect(
+                nextUrl,
+                `Blocked cross-host redirect from ${request.url} to ${nextUrl}.`,
               );
             }
 
@@ -450,12 +441,10 @@ export function createHttpTransportAdapter(
         const finalUrl = response.url.length > 0 ? response.url : currentUrl;
 
         if (request.bodyMode === "stream") {
-          const contentLengthHeader = getHeaderCaseInsensitive(headers, "content-length");
+          const contentLengthHeader =
+            getHeaderCaseInsensitive(headers, "content-length")?.trim() ?? "";
 
-          const declaredBytes =
-            contentLengthHeader !== null && /^\d+$/.test(contentLengthHeader.trim())
-              ? Number(contentLengthHeader.trim())
-              : 0;
+          const declaredBytes = /^\d+$/.test(contentLengthHeader) ? Number(contentLengthHeader) : 0;
 
           if (declaredBytes > request.maxBodyBytes) {
             return yield* Effect.fail(
@@ -468,26 +457,12 @@ export function createHttpTransportAdapter(
             );
           }
 
-          const stream =
-            response.body === null
-              ? new ReadableStream<Uint8Array>({
-                  start(controller) {
-                    controller.close();
-                  },
-                })
-              : wrapDeadlineCappedStream(
-                  response.body,
-                  finalUrl,
-                  request.maxBodyBytes,
-                  request.signal,
-                );
-
           const raw: TransportRawResponse = {
             status: response.status,
             finalUrl,
             headers,
             setCookies,
-            body: stream,
+            body: response.body ?? new ReadableStream<Uint8Array>({ start: (c) => c.close() }),
             bytes: declaredBytes,
           };
 
