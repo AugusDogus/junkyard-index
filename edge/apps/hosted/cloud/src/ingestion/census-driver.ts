@@ -44,6 +44,7 @@ import {
   type ProgressCheckpointV2,
   type StreamedPartReadResult,
   type StreamedVehiclePartRef,
+  type TerminalCursorReadResult,
   type TerminalCursorRecord,
   type VinYardGroup,
   type WeberbrothersDetailCacheReadResult,
@@ -544,8 +545,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly maxCrawlAgeMs?: number;
   readonly loadPreviousCursor?: () => Effect.Effect<unknown>;
   /** Full prior terminal cursor record including explicit `checkpointStatePath`
-   * so the Worker never has to gunzip packed terminal cursors. */
-  readonly loadPreviousCursorRecord?: () => Effect.Effect<TerminalCursorRecord | null>;
+   * and discriminated error states so the Worker never gunzips cursors and
+   * holds on R2 read/corrupt errors instead of cold-crawling. */
+  readonly loadPreviousCursorRecord?: () => Effect.Effect<TerminalCursorReadResult>;
   /** Live per-source crawl context hydrated from Postgres (`pullapart`,
    * `upullrparts`, `pullnsave`, `hollanderstores`). */
   readonly loadSourceContext?: () => Effect.Effect<unknown, unknown>;
@@ -1097,6 +1099,33 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       }
     });
 
+    const loadPreviousCursorRecordWithRetry = Effect.fnUntraced(function* () {
+      if (!params.loadPreviousCursorRecord) {
+        return { status: "missing" } satisfies TerminalCursorReadResult;
+      }
+
+      for (let attemptIndex = 0; ; attemptIndex += 1) {
+        const result = yield* params.loadPreviousCursorRecord();
+
+        if (result.status !== "read_error") return result;
+
+        const delayMs = partIoBackoffMs[attemptIndex];
+
+        if (delayMs === undefined) return result;
+
+        yield* Effect.logWarning("Retrying R2 terminal cursor read after transient error", {
+          source,
+          day,
+          runId,
+          attempt: attemptIndex + 1,
+          maxRetries: partIoBackoffMs.length,
+          delayMs,
+          error: result.message,
+        });
+        yield* sleep(delayMs);
+      }
+    });
+
     const saveCheckpointAndPruneObsolete = Effect.fnUntraced(function* (
       checkpoint: ProgressCheckpoint,
     ) {
@@ -1104,6 +1133,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
       const saved = yield* progressStore.save(checkpoint);
 
+      // Never delete checkpoint.checkpointStatePath when the manifest save fails:
+      // pre-staging and post-reopen saves continue on to publish and finalize the
+      // terminal cursor pointing at that state, while any orphaned ephemeral state
+      // under `checkpoint-state/v1/` is cleaned up by the 7-day lifecycle rule.
       if (saved) {
         hasIntactCheckpoint = true;
         consecutiveHardDeadlines = checkpoint.consecutiveHardDeadlines ?? 0;
@@ -1133,16 +1166,6 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           obsoleteCheckpointStatePaths.clear();
           yield* deleteCheckpointStatePaths(staleStates);
         }
-      } else if (
-        checkpoint.checkpointStatePath !== undefined &&
-        checkpoint.checkpointStatePath !== persistedManifestStatePath &&
-        checkpoint.checkpointStatePath !== initialTerminalStatePath &&
-        isR2CheckpointStatePath(checkpoint.checkpointStatePath)
-      ) {
-        // The manifest referencing the newly written checkpoint state failed to
-        // land, so delete the unreferenced new state while keeping the prior
-        // manifest's state intact.
-        yield* deleteCheckpointStatePaths([checkpoint.checkpointStatePath]);
       }
 
       return saved;
@@ -1713,17 +1736,35 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     if (!completed && cursor === undefined) {
       if (params.loadPreviousCursorRecord !== undefined) {
-        const record = yield* params.loadPreviousCursorRecord();
+        const loaded = yield* loadPreviousCursorRecordWithRetry();
 
-        if (record !== null) {
-          initialPreviousCursor = record.terminalCursor;
+        switch (loaded.status) {
+          case "found": {
+            initialPreviousCursor = loaded.record.terminalCursor;
 
-          const candidatePath =
-            record.checkpointStatePath ?? extractPlainR2StatePath(record.terminalCursor);
+            const candidatePath =
+              loaded.record.checkpointStatePath ??
+              extractPlainR2StatePath(loaded.record.terminalCursor);
 
-          if (candidatePath !== undefined && isR2CheckpointStatePath(candidatePath)) {
-            initialTerminalStatePath = candidatePath;
+            if (candidatePath !== undefined && isR2CheckpointStatePath(candidatePath)) {
+              initialTerminalStatePath = candidatePath;
+            }
+
+            break;
           }
+
+          case "missing":
+            break;
+          case "read_error":
+            return yield* holdStorageUnavailable(
+              "read",
+              `Failed to read terminal cursor for ${source} (${day}) from R2: ${loaded.message}`,
+            );
+          case "corrupt":
+            return yield* holdStorageUnavailable(
+              "read",
+              `Corrupt terminal cursor for ${source} (${day}) in R2: ${loaded.reason}`,
+            );
         }
       } else if (params.loadPreviousCursor !== undefined) {
         initialPreviousCursor = yield* params.loadPreviousCursor();

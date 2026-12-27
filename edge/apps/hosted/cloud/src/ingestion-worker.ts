@@ -84,6 +84,7 @@ import {
   storeTerminalCursor,
   storeYardDropGuardState,
   type HandoffBucket,
+  type TerminalCursorReadResult,
   type TerminalCursorRecord,
   type HandoffSnapshot,
 } from "./ingestion/handoff-store.ts";
@@ -686,7 +687,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
   saveHandoff: (snapshot: HandoffSnapshot) => Effect.Effect<void>,
   saveDiagnostics: (diagnostics: RunDiagnostics) => Effect.Effect<void>,
   saveTerminalCursor: (record: TerminalCursorRecord) => Effect.Effect<boolean>,
-  loadPreviousCursorRecord: (source: IngestionSource) => Effect.Effect<TerminalCursorRecord | null>,
+  loadPreviousCursorRecord: (source: IngestionSource) => Effect.Effect<TerminalCursorReadResult>,
   progressStoreForSource: (source: IngestionSource) => ProgressCheckpointStore,
   checkpointStateStore: CheckpointStateStore,
   kernelUsageStore: KernelUsageLedgerStore,
@@ -1113,7 +1114,7 @@ export default DailyIngestion.make(
       );
 
     const loadPreviousCursorRecord = (source: IngestionSource) =>
-      readTerminalCursor(handoffBucket, source).pipe(Effect.catchCause(() => Effect.succeed(null)));
+      readTerminalCursor(handoffBucket, source);
 
     const progressStoreForSource = (source: IngestionSource) =>
       createSourceProgressStore(handoffBucket, source);
