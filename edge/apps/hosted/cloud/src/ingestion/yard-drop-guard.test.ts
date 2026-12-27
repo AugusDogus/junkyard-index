@@ -32,14 +32,15 @@ import { createVehicleObservation } from "../migrations/vehicle-observation.ts";
 import { createYardPageContexts } from "../migrations/yard-page-context.ts";
 import { seedSourceCensusBaseline } from "../publication/baseline.ts";
 import type { CensusVehicle, CensusYard } from "../publication/contracts.ts";
+import { yardDropGuardThreshold as sharedYardDropGuardThreshold } from "../publication/yard-drop-guard.ts";
 import {
   isYardDropTriggered,
   runSourceDailyIngestion,
   YARD_DROP_GUARD_CONFIRM_WINDOW_DAYS,
   YARD_DROP_GUARD_LARGE_CONFIRM_DAYS,
-  YARD_DROP_GUARD_MAX_DROP_RATIO,
   YARD_DROP_GUARD_MIN_PRIOR,
   YARD_DROP_GUARD_SMALL_CONFIRM_DAYS,
+  yardDropGuardThreshold,
   type ProgressCheckpointStore,
   type YardDropGuardStore,
   type YardDropPreservedAlert,
@@ -436,7 +437,6 @@ test("per-yard drop guard preserves >60% non-zero drop on streamed R2 source wit
 
 test("per-yard drop guard enforces 3-day confirmation for prior >= 50, ignores non-zero drops for prior < 50, repeats ops alert each distinct held day, and rejects same-day or failed confirmations", async () => {
   expect(YARD_DROP_GUARD_MIN_PRIOR).toBe(50);
-  expect(YARD_DROP_GUARD_MAX_DROP_RATIO).toBe(0.6);
   expect(YARD_DROP_GUARD_LARGE_CONFIRM_DAYS).toBe(3);
   expect(YARD_DROP_GUARD_SMALL_CONFIRM_DAYS).toBe(2);
   expect(YARD_DROP_GUARD_CONFIRM_WINDOW_DAYS).toBe(7);
@@ -990,7 +990,7 @@ test("restoring a yard whose last accepted count is 0 (Stricker repair: prior 0 
   );
 }, 30_000);
 
-test("per-yard drop guard clears flag on recovery (exact 60% boundary) and compares against last accepted count across preservation gaps", async () => {
+test("per-yard drop guard clears flag on recovery (exact 3-day 30% boundary) and compares against last accepted count across preservation gaps", async () => {
   await Effect.runPromise(
     Effect.gen(function* () {
       yield* setupSchema;
@@ -1126,7 +1126,8 @@ test("per-yard drop guard clears flag on recovery (exact 60% boundary) and compa
       ]);
       yield* backdateCommittedAt("autorecycler", day3, day3Ms + 1_000);
 
-      // Day 4: yard-b recovers to exactly 40 vehicles (60.0% drop, NOT > 60%) -> accepted and flag cleared!
+      // Day 4 (3 days after Day 1's last publish -> 30% threshold): yard-b recovers to
+      // exactly 70 vehicles (30.0% drop, NOT > 30%) -> accepted and flag cleared!
       yield* TestClock.setTime(day4Ms).pipe(Effect.provideService(Clock.Clock, clock));
 
       const d4 = yield* runSourceDailyIngestion({
@@ -1142,11 +1143,11 @@ test("per-yard drop guard clears flag on recovery (exact 60% boundary) and compa
               terminal: true,
               cursor: { done: true },
               pagesProcessed: 1,
-              raw: 190,
-              processed: 190,
+              raw: 220,
+              processed: 220,
               rejected: 0,
               duplicateVehicles: 0,
-              vehicles: [...yardAVehicles, ...yardBVehicles.slice(0, 40)],
+              vehicles: [...yardAVehicles, ...yardBVehicles.slice(0, 70)],
               yards: [makeYard("autorecycler", "yard-a"), makeYard("autorecycler", "yard-b")],
               observedVins: [],
               errors: [],
@@ -1154,8 +1155,8 @@ test("per-yard drop guard clears flag on recovery (exact 60% boundary) and compa
         },
       }).pipe(Effect.provideService(Clock.Clock, clock));
 
-      expect(d4).toMatchObject({ status: "published", accepted: 190, yards: 2 });
-      expect(yield* liveCountForYard("autorecycler", "yard-b")).toBe(40);
+      expect(d4).toMatchObject({ status: "published", accepted: 220, yards: 2 });
+      expect(yield* liveCountForYard("autorecycler", "yard-b")).toBe(70);
       expect(yield* r2.yardDropGuardStore.load("autorecycler")).toEqual({});
     }).pipe(Effect.scoped, Effect.provide(PgliteClient.layer({}))),
   );
@@ -1344,9 +1345,10 @@ test("keptYards avoids false >60% drop-guard triggers without counting kept cars
       expect(day1SeenAt).toBeGreaterThan(0);
       yield* backdateCommittedAt("row52", day1, day1Ms + 1_000);
 
-      // Day 2: Y1 has 39 confirmed + 16 kept = 55 effective (45% drop <= 60%, 16/55 = 29.1% <= 30%).
-      // Confirmed alone (39) would look like a 61% drop > 60%, so drop guard must count confirmed + kept!
-      const y1KeptSlice = y1Vehicles.slice(39, 55);
+      // Day 2 (1 day after Day 1 -> 20% threshold): Y1 has 60 confirmed + 20 kept = 80 effective
+      // (20% drop <= 20%, 20/80 = 25% <= 30%). Confirmed alone (60) would look like a 40% drop > 20%,
+      // so drop guard must count confirmed + kept!
+      const y1KeptSlice = y1Vehicles.slice(60, 80);
       const [firstKept, ...restKept] = y1KeptSlice.map((v) => ({ vin: v.vin, reason: "partial" }));
 
       if (!firstKept) throw new Error("Expected kept vehicles");
@@ -1366,11 +1368,11 @@ test("keptYards avoids false >60% drop-guard triggers without counting kept cars
               terminal: true,
               cursor: { done: true },
               pagesProcessed: 1,
-              raw: 10_139,
-              processed: 10_139,
+              raw: 10_160,
+              processed: 10_160,
               rejected: 0,
               duplicateVehicles: 0,
-              vehicles: [...y1Vehicles.slice(0, 39), ...y2Vehicles],
+              vehicles: [...y1Vehicles.slice(0, 60), ...y2Vehicles],
               yards: [makeYard("row52", "Y1"), makeYard("row52", "Y2")],
               keptYards: [{ code: "Y1", vehicles: [firstKept, ...restKept] }],
               observedVins: [],
@@ -1382,11 +1384,11 @@ test("keptYards avoids false >60% drop-guard triggers without counting kept cars
       expect(d2.status).toBe("published");
 
       if (d2.status === "published") {
-        expect(d2.observed).toBe(10_139);
-        expect(d2.accepted).toBe(10_139);
+        expect(d2.observed).toBe(10_160);
+        expect(d2.accepted).toBe(10_160);
       }
 
-      expect(yield* liveCountForYard("row52", "Y1")).toBe(55);
+      expect(yield* liveCountForYard("row52", "Y1")).toBe(80);
 
       const keptDates = yield* sql<{ last_seen_at: number }>`
         SELECT last_seen_at::float8 AS last_seen_at FROM inventory.vehicle
@@ -1396,13 +1398,13 @@ test("keptYards avoids false >60% drop-guard triggers without counting kept cars
         SELECT last_seen_at::float8 AS last_seen_at FROM inventory.vehicle
         WHERE vin = ${y1Vehicles[0]?.vin ?? ""}`;
 
-      expect(keptDates).toHaveLength(16);
+      expect(keptDates).toHaveLength(20);
       expect(keptDates.every((row) => row.last_seen_at === day1SeenAt)).toBe(true);
       expect(confirmedRow?.last_seen_at ?? 0).toBeGreaterThan(day1SeenAt);
       yield* backdateCommittedAt("row52", day2, day2Ms + 1_000);
 
-      // Day 3: Y1 has 20 confirmed + 20 kept = 40 effective -> 50% kept > 30% cap -> holds ONLY Y1 while Y2 publishes!
-      const overSlice = y1Vehicles.slice(20, 40);
+      // Day 3: Y1 has 40 confirmed + 20 kept = 60 effective -> 33.3% kept > 30% cap -> holds ONLY Y1 while Y2 publishes!
+      const overSlice = y1Vehicles.slice(40, 60);
       const [firstOver, ...restOver] = overSlice.map((v) => ({ vin: v.vin, reason: "partial" }));
 
       if (!firstOver) throw new Error("Expected over-cap kept vehicles");
@@ -1422,11 +1424,11 @@ test("keptYards avoids false >60% drop-guard triggers without counting kept cars
               terminal: true,
               cursor: { done: true },
               pagesProcessed: 1,
-              raw: 10_120,
-              processed: 10_120,
+              raw: 10_140,
+              processed: 10_140,
               rejected: 0,
               duplicateVehicles: 0,
-              vehicles: [...y1Vehicles.slice(0, 20), ...y2Vehicles],
+              vehicles: [...y1Vehicles.slice(0, 40), ...y2Vehicles],
               yards: [makeYard("row52", "Y1"), makeYard("row52", "Y2")],
               keptYards: [{ code: "Y1", vehicles: [firstOver, ...restOver] }],
               observedVins: [],
@@ -1441,12 +1443,12 @@ test("keptYards avoids false >60% drop-guard triggers without counting kept cars
         expect(d3.accepted).toBe(10_100);
       }
 
-      // Y1 was preserved intact (55 live cars untouched), Y2 published cleanly.
-      expect(yield* liveCountForYard("row52", "Y1")).toBe(55);
+      // Y1 was preserved intact (80 live cars untouched), Y2 published cleanly.
+      expect(yield* liveCountForYard("row52", "Y1")).toBe(80);
       expect(yield* liveCountForYard("row52", "Y2")).toBe(10_100);
     }).pipe(Effect.scoped, Effect.provide(PgliteClient.layer({}))),
   );
-}, 30_000);
+}, 60_000);
 
 test("genuine >60% drop even after counting confirmed + kept is still held by drop guard", async () => {
   await Effect.runPromise(
@@ -1539,6 +1541,389 @@ test("genuine >60% drop even after counting confirmed + kept is still held by dr
 
       expect(d2.status).toBe("rejected");
       expect(yield* liveCountForYard("aero", "chicago")).toBe(100);
+    }).pipe(Effect.scoped, Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("yardDropGuardThreshold and isYardDropTriggered scale from 20% at 1 day by 5% per day up to 60% at 9+ days and fall back to 60% when timestamp is missing", () => {
+  expect(yardDropGuardThreshold).toBe(sharedYardDropGuardThreshold);
+  const dayMs = 86_400_000;
+  const publishedAt = Date.parse("2026-12-10T10:00:00Z");
+
+  // Same-day / sub-day elapsed clamps to 1 day (20%).
+  expect(yardDropGuardThreshold(publishedAt + 2 * 3_600_000, publishedAt)).toEqual({
+    daysSinceLastPublish: 1,
+    maxDropPercent: 20,
+    maxDropRatio: 0.2,
+  });
+  // 1 day -> 20%
+  expect(yardDropGuardThreshold(publishedAt + dayMs, publishedAt)).toEqual({
+    daysSinceLastPublish: 1,
+    maxDropPercent: 20,
+    maxDropRatio: 0.2,
+  });
+  // 2 days -> 25%
+  expect(yardDropGuardThreshold(publishedAt + 2 * dayMs, publishedAt)).toEqual({
+    daysSinceLastPublish: 2,
+    maxDropPercent: 25,
+    maxDropRatio: 0.25,
+  });
+  // 5 days -> 40%
+  expect(yardDropGuardThreshold(publishedAt + 5 * dayMs, publishedAt)).toEqual({
+    daysSinceLastPublish: 5,
+    maxDropPercent: 40,
+    maxDropRatio: 0.4,
+  });
+  // 9 days -> 60% cap
+  expect(yardDropGuardThreshold(publishedAt + 9 * dayMs, publishedAt)).toEqual({
+    daysSinceLastPublish: 9,
+    maxDropPercent: 60,
+    maxDropRatio: 0.6,
+  });
+  // 14 days -> still capped at 60%
+  expect(yardDropGuardThreshold(publishedAt + 14 * dayMs, publishedAt)).toEqual({
+    daysSinceLastPublish: 14,
+    maxDropPercent: 60,
+    maxDropRatio: 0.6,
+  });
+
+  // Missing/unavailable prior publish timestamp falls back to 60% cap.
+  for (const missing of [null, undefined, 0, Number.NaN]) {
+    expect(yardDropGuardThreshold(publishedAt + dayMs, missing)).toEqual({
+      daysSinceLastPublish: null,
+      maxDropPercent: 60,
+      maxDropRatio: 0.6,
+    });
+  }
+
+  // Exact boundary checks (strictly greater than threshold triggers).
+  expect(isYardDropTriggered(100, 80, 1)).toBe(false);
+  expect(isYardDropTriggered(100, 79, 1)).toBe(true);
+  expect(isYardDropTriggered(100, 75, 2)).toBe(false);
+  expect(isYardDropTriggered(100, 74, 2)).toBe(true);
+  expect(isYardDropTriggered(100, 60, 5)).toBe(false);
+  expect(isYardDropTriggered(100, 59, 5)).toBe(true);
+  expect(isYardDropTriggered(100, 40, 9)).toBe(false);
+  expect(isYardDropTriggered(100, 39, 9)).toBe(true);
+  expect(isYardDropTriggered(100, 40, 14)).toBe(false);
+  expect(isYardDropTriggered(100, 39, 14)).toBe(true);
+  expect(isYardDropTriggered(100, 40, null)).toBe(false);
+  expect(isYardDropTriggered(100, 39, null)).toBe(true);
+  expect(isYardDropTriggered(49, 10, 1)).toBe(false);
+  expect(isYardDropTriggered(6, 0, 1)).toBe(true);
+});
+
+test("per-yard drop guard scales threshold by days since last publish (1d 20%, 2d 25%, 5d 40%, 9+d 60% cap), confirms over separate days, and clears hold on recovery", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const clock = yield* TestClock.make();
+      const r2 = createMockR2();
+      const day1 = "2026-12-10";
+      const day2 = "2026-12-11";
+      const day3 = "2026-12-12";
+      const day6 = "2026-12-15";
+      const day10 = "2026-12-19";
+      const day11 = "2026-12-20";
+      const day12 = "2026-12-21";
+      const ms = (day: string) => Date.parse(`${day}T10:00:00Z`);
+      const arrivalIso = `${day1}T08:00:00.000Z`;
+
+      yield* seedSourceCensusBaseline({
+        source: "autorecycler",
+        runId: "scale-seed",
+        publishedAt: ms(day1) - 86_400_000,
+        accepted: 700,
+        sha256: "2".repeat(64),
+        yards: [
+          { code: "yard-a", accepted: 400 },
+          { code: "yard-b", accepted: 100 },
+          { code: "yard-c", accepted: 100 },
+          { code: "yard-d", accepted: 100 },
+        ],
+      });
+
+      const yA = Array.from({ length: 400 }, (_, i) =>
+        makeVehicle("autorecycler", "yard-a", "8ARAA", i + 1, arrivalIso),
+      );
+
+      const yB = Array.from({ length: 100 }, (_, i) =>
+        makeVehicle("autorecycler", "yard-b", "8ARBB", i + 1, arrivalIso),
+      );
+
+      const yC = Array.from({ length: 100 }, (_, i) =>
+        makeVehicle("autorecycler", "yard-c", "8ARCC", i + 1, arrivalIso),
+      );
+
+      const yD = Array.from({ length: 100 }, (_, i) =>
+        makeVehicle("autorecycler", "yard-d", "8ARDD", i + 1, arrivalIso),
+      );
+
+      const allYards = [
+        makeYard("autorecycler", "yard-a"),
+        makeYard("autorecycler", "yard-b"),
+        makeYard("autorecycler", "yard-c"),
+        makeYard("autorecycler", "yard-d"),
+      ];
+
+      const runDay = (
+        day: string,
+        runId: string,
+        counts: { b: number; c: number; d: number; preserved?: readonly string[] },
+        opts?: { republish?: boolean; alerts?: YardDropPreservedAlert[] },
+      ) =>
+        Effect.gen(function* () {
+          const vehicles = [
+            ...yA,
+            ...yB.slice(0, counts.b),
+            ...yC.slice(0, counts.c),
+            ...yD.slice(0, counts.d),
+          ];
+
+          const preserved = new Set(counts.preserved ?? []);
+          const yards = allYards.filter((y) => !preserved.has(y.code));
+
+          return yield* runSourceDailyIngestion({
+            source: "autorecycler",
+            day,
+            runId,
+            republish: opts?.republish ?? false,
+            yardDropGuardStore: r2.yardDropGuardStore,
+            onYardDropPreserved: (alert) =>
+              Effect.sync(() => {
+                opts?.alerts?.push(alert);
+              }),
+            runner: {
+              runChunk: () =>
+                Effect.succeed({
+                  source: "autorecycler",
+                  status: "complete",
+                  terminal: true,
+                  cursor: counts.preserved
+                    ? { done: true, preserved: counts.preserved }
+                    : { done: true },
+                  pagesProcessed: 1,
+                  raw: vehicles.length,
+                  processed: vehicles.length,
+                  rejected: 0,
+                  duplicateVehicles: 0,
+                  vehicles,
+                  yards,
+                  observedVins: [],
+                  errors: [],
+                }),
+            },
+          }).pipe(Effect.provideService(Clock.Clock, clock));
+        });
+
+      // Day 1: clean publish of all 4 yards.
+      yield* TestClock.setTime(ms(day1)).pipe(Effect.provideService(Clock.Clock, clock));
+      expect((yield* runDay(day1, "sc-d1", { b: 100, c: 100, d: 100 })).status).toBe("published");
+      yield* backdateCommittedAt("autorecycler", day1, ms(day1) + 1_000);
+
+      // Day 2 (+1 day -> 20%): yard-b at 79 (21% > 20%) is held; yard-c and yard-d stay preserved by connector.
+      yield* TestClock.setTime(ms(day2)).pipe(Effect.provideService(Clock.Clock, clock));
+      const alerts2: YardDropPreservedAlert[] = [];
+
+      const d2 = yield* runDay(
+        day2,
+        "sc-d2",
+        { b: 79, c: 0, d: 0, preserved: ["yard-c", "yard-d"] },
+        { alerts: alerts2 },
+      );
+
+      expect(d2).toMatchObject({ status: "published", accepted: 400, yards: 1 });
+      expect(yield* liveCountForYard("autorecycler", "yard-b")).toBe(100);
+      expect(alerts2).toHaveLength(1);
+      expect(alerts2[0]?.reason).toContain("threshold >20% after 1 day since last publish");
+      expect((yield* r2.yardDropGuardStore.load("autorecycler"))["yard-b"]?.flaggedDays).toEqual([
+        day2,
+      ]);
+      yield* backdateCommittedAt("autorecycler", day2, ms(day2) + 1_000);
+
+      // Day 3 (+2 days -> 25%): yard-b at 74 (26% > 25%) is STILL held (held day 2 of 2).
+      yield* TestClock.setTime(ms(day3)).pipe(Effect.provideService(Clock.Clock, clock));
+      const alerts3: YardDropPreservedAlert[] = [];
+
+      const d3 = yield* runDay(
+        day3,
+        "sc-d3",
+        { b: 74, c: 0, d: 0, preserved: ["yard-c", "yard-d"] },
+        { alerts: alerts3 },
+      );
+
+      expect(d3).toMatchObject({ status: "published", accepted: 400, yards: 1 });
+      expect(yield* liveCountForYard("autorecycler", "yard-b")).toBe(100);
+      expect(alerts3).toHaveLength(1);
+      expect(alerts3[0]?.reason).toContain("threshold >25% after 2 days since last publish");
+      expect((yield* r2.yardDropGuardStore.load("autorecycler"))["yard-b"]?.flaggedDays).toEqual([
+        day2,
+        day3,
+      ]);
+      yield* backdateCommittedAt("autorecycler", day3, ms(day3) + 1_000);
+
+      // Same-day republish on Day 3 (+2 days -> 25%): yard-b recovers to 75 (25% <= 25%) -> accepted & flag cleared!
+      yield* TestClock.setTime(ms(day3) + 3_600_000).pipe(
+        Effect.provideService(Clock.Clock, clock),
+      );
+
+      const d3Recover = yield* runDay(
+        day3,
+        "sc-d3-recover",
+        { b: 75, c: 0, d: 0, preserved: ["yard-c", "yard-d"] },
+        { republish: true },
+      );
+
+      expect(d3Recover).toMatchObject({ status: "published", accepted: 475, yards: 2 });
+      expect(yield* liveCountForYard("autorecycler", "yard-b")).toBe(75);
+      expect(yield* r2.yardDropGuardStore.load("autorecycler")).toEqual({});
+      yield* backdateCommittedAt("autorecycler", day3, ms(day3) + 3_601_000);
+
+      // Day 6 (+5 days since Day 1 -> 40%): yard-c at 60 (40% <= 40%) passes; yard-d at 59 (41% > 40%) is held!
+      yield* TestClock.setTime(ms(day6)).pipe(Effect.provideService(Clock.Clock, clock));
+      const alerts6: YardDropPreservedAlert[] = [];
+
+      const d6 = yield* runDay(day6, "sc-d6", { b: 75, c: 60, d: 59 }, { alerts: alerts6 });
+
+      expect(d6).toMatchObject({ status: "published", accepted: 535, yards: 3 });
+      expect(yield* liveCountForYard("autorecycler", "yard-c")).toBe(60);
+      expect(yield* liveCountForYard("autorecycler", "yard-d")).toBe(100);
+      expect(alerts6).toHaveLength(1);
+      expect(alerts6[0]?.yard).toBe("yard-d");
+      expect(alerts6[0]?.reason).toContain("threshold >40% after 5 days since last publish");
+      yield* backdateCommittedAt("autorecycler", day6, ms(day6) + 1_000);
+
+      // Day 10 (+9 days since Day 1 -> 60% cap): yard-d at 39 (61% > 60%) is held (day 2 of 2).
+      yield* TestClock.setTime(ms(day10)).pipe(Effect.provideService(Clock.Clock, clock));
+      const alerts10: YardDropPreservedAlert[] = [];
+
+      const d10 = yield* runDay(day10, "sc-d10", { b: 75, c: 60, d: 39 }, { alerts: alerts10 });
+
+      expect(d10).toMatchObject({ status: "published", accepted: 535, yards: 3 });
+      expect(yield* liveCountForYard("autorecycler", "yard-d")).toBe(100);
+      expect(alerts10).toHaveLength(1);
+      expect(alerts10[0]?.reason).toContain("threshold >60% after 9 days since last publish");
+      expect((yield* r2.yardDropGuardStore.load("autorecycler"))["yard-d"]?.flaggedDays).toEqual([
+        day6,
+        day10,
+      ]);
+      yield* backdateCommittedAt("autorecycler", day10, ms(day10) + 1_000);
+
+      // Day 11 (+10 days -> still 60% cap): yard-d at 40 (60% <= 60%) recovers and clears hold!
+      yield* TestClock.setTime(ms(day11)).pipe(Effect.provideService(Clock.Clock, clock));
+
+      const d11 = yield* runDay(day11, "sc-d11", { b: 75, c: 60, d: 40 });
+      expect(d11).toMatchObject({ status: "published", accepted: 575, yards: 4 });
+      expect(yield* liveCountForYard("autorecycler", "yard-d")).toBe(40);
+      expect(yield* r2.yardDropGuardStore.load("autorecycler")).toEqual({});
+      yield* backdateCommittedAt("autorecycler", day11, ms(day11) + 1_000);
+
+      // Confirm 3-day multi-day confirmation works on a 1-day-scaled drop (yard-b: 75 -> 50 = 33.3% > 20%).
+      // Day 12 (+1d), Day 13 (+2d), Day 14 (+3d): held on Day 12 and Day 13, confirmed on Day 14!
+      const day13 = "2026-12-22";
+      const day14 = "2026-12-23";
+      yield* TestClock.setTime(ms(day12)).pipe(Effect.provideService(Clock.Clock, clock));
+      const d12 = yield* runDay(day12, "sc-d12", { b: 50, c: 60, d: 40 });
+      expect(d12).toMatchObject({ status: "published", accepted: 500, yards: 3 });
+      expect(yield* liveCountForYard("autorecycler", "yard-b")).toBe(75);
+      yield* backdateCommittedAt("autorecycler", day12, ms(day12) + 1_000);
+
+      yield* TestClock.setTime(ms(day13)).pipe(Effect.provideService(Clock.Clock, clock));
+      const d13 = yield* runDay(day13, "sc-d13", { b: 50, c: 60, d: 40 });
+      expect(d13).toMatchObject({ status: "published", accepted: 500, yards: 3 });
+      expect(yield* liveCountForYard("autorecycler", "yard-b")).toBe(75);
+      yield* backdateCommittedAt("autorecycler", day13, ms(day13) + 1_000);
+
+      yield* TestClock.setTime(ms(day14)).pipe(Effect.provideService(Clock.Clock, clock));
+      const d14 = yield* runDay(day14, "sc-d14", { b: 50, c: 60, d: 40 });
+      expect(d14).toMatchObject({ status: "published", accepted: 550, yards: 4 });
+      expect(yield* liveCountForYard("autorecycler", "yard-b")).toBe(50);
+      expect(yield* r2.yardDropGuardStore.load("autorecycler")).toEqual({});
+    }).pipe(Effect.scoped, Effect.provide(PgliteClient.layer({}))),
+  );
+}, 60_000);
+
+test("bootstrapped yard with no prior committed publish timestamp falls back to 60% drop threshold", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const clock = yield* TestClock.make();
+      const r2 = createMockR2();
+      const day1 = "2026-12-24";
+      const day1Ms = Date.parse(`${day1}T10:00:00Z`);
+      const arrivalIso = `${day1}T08:00:00.000Z`;
+
+      yield* seedSourceCensusBaseline({
+        source: "autorecycler",
+        runId: "boot-fallback-seed",
+        publishedAt: day1Ms - 86_400_000,
+        accepted: 350,
+        sha256: "3".repeat(64),
+        yards: [
+          { code: "yard-a", accepted: 150 },
+          { code: "yard-boot-ok", accepted: 100 },
+          { code: "yard-boot-drop", accepted: 100 },
+        ],
+      });
+
+      const yA = Array.from({ length: 150 }, (_, i) =>
+        makeVehicle("autorecycler", "yard-a", "9ARAA", i + 1, arrivalIso),
+      );
+
+      const yOk = Array.from({ length: 40 }, (_, i) =>
+        makeVehicle("autorecycler", "yard-boot-ok", "9AROK", i + 1, arrivalIso),
+      );
+
+      const yDrop = Array.from({ length: 39 }, (_, i) =>
+        makeVehicle("autorecycler", "yard-boot-drop", "9ARDR", i + 1, arrivalIso),
+      );
+
+      yield* TestClock.setTime(day1Ms).pipe(Effect.provideService(Clock.Clock, clock));
+      const alerts: YardDropPreservedAlert[] = [];
+
+      const d1 = yield* runSourceDailyIngestion({
+        source: "autorecycler",
+        day: day1,
+        runId: "boot-d1",
+        yardDropGuardStore: r2.yardDropGuardStore,
+        onYardDropPreserved: (alert) =>
+          Effect.sync(() => {
+            alerts.push(alert);
+          }),
+        runner: {
+          runChunk: () =>
+            Effect.succeed({
+              source: "autorecycler",
+              status: "complete",
+              terminal: true,
+              cursor: { done: true },
+              pagesProcessed: 1,
+              raw: 229,
+              processed: 229,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: [...yA, ...yOk, ...yDrop],
+              yards: [
+                makeYard("autorecycler", "yard-a"),
+                makeYard("autorecycler", "yard-boot-ok"),
+                makeYard("autorecycler", "yard-boot-drop"),
+              ],
+              observedVins: [],
+              errors: [],
+            }),
+        },
+      }).pipe(Effect.provideService(Clock.Clock, clock));
+
+      expect(d1).toMatchObject({ status: "published", accepted: 190, yards: 2 });
+      expect(yield* liveCountForYard("autorecycler", "yard-boot-ok")).toBe(40);
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]).toMatchObject({
+        yard: "yard-boot-drop",
+        priorAccepted: 100,
+        observedCount: 39,
+      });
+      expect(alerts[0]?.reason).toContain("threshold >60% with prior >=50");
+      expect(alerts[0]?.reason).not.toContain("since last publish");
     }).pipe(Effect.scoped, Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
