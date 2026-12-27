@@ -54,10 +54,13 @@ import {
 } from "./day-store.ts";
 import type { ProgressCheckpoint, StreamedPartReadResult } from "./handoff-store.ts";
 import {
+  CHECKPOINT_RESUME_DELAY_MS,
   dueSources,
   IN_FLIGHT_CONFLICT_WINDOW_MS,
+  isCheckpointResumeError,
   isStaleInFlight,
   MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
+  RETRY_DELAY_MS,
   STALE_IN_FLIGHT_TAKEOVER_MS,
 } from "./schedule.ts";
 
@@ -870,6 +873,298 @@ describe("end-to-end takeover recovery and hard deadline abort in census-driver"
         expect(finalRow?.failedAttempts).toBe(0);
         expect(finalRow?.published).toBe(true);
         expect(finalRow?.lastCompletedAt).not.toBeNull();
+      }).pipe(Effect.provide(PgliteClient.layer())),
+    );
+  });
+
+  test("hardDeadlineMs with an intact checkpoint resumes after 15s for 1st and 2nd aborts without incrementing failed_attempts, then fails normally on 3rd consecutive abort", async () => {
+    const today = Schema.decodeUnknownSync(IngestionDay)(new Date().toISOString().slice(0, 10));
+    const now = Date.now();
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* setupDb;
+        yield* sql`INSERT INTO inventory.publication_bootstrap VALUES(true, repeat('a', 64), 12, 0, 0, 0)`;
+        yield* sql`INSERT INTO inventory.source_pause VALUES(true, ${now - 60_000}, '[]'::jsonb, '[]'::jsonb)`;
+        yield* sql`INSERT INTO alerts.transfer_generation VALUES(true, 'gen-1', 'auth-1', 'dep-1', 10, 10, 0, 0)`;
+
+        yield* seedSourceCensusBaseline({
+          source: "speedys",
+          runId: "baseline-0",
+          publishedAt: now - DAY_MS,
+          accepted: 2,
+          sha256: "b".repeat(64),
+          yards: [{ code: "main", accepted: 2 }],
+        });
+
+        const store = createMemoryCheckpointStore();
+        const v1 = makeVehicle("1HGCM82633A000001");
+
+        store.checkpoints.set(`${today}:speedys`, {
+          version: 2,
+          source: "speedys",
+          day: today,
+          crawlStartedAt: now - 60_000,
+          cursor: { page: 2 },
+          pagesProcessed: 1,
+          raw: 1,
+          processed: 1,
+          rejected: 0,
+          reportedDuplicates: 0,
+          yards: [makeYard("main")],
+          vehicles: [v1],
+          observed: [],
+          streamedParts: [],
+          vinYards: [],
+        });
+
+        const hangingRunner = {
+          runChunk: (_req: ChunkRequest): Effect.Effect<ChunkResponse> => Effect.never,
+        };
+
+        // 1st consecutive hard-deadline abort: resumes after 15s, failed_attempts stays 0.
+        const first = yield* runSourceDailyIngestion({
+          source: "speedys",
+          day: today,
+          runId: "hung-run-1",
+          runner: hangingRunner,
+          hardDeadlineMs: Date.now() + 50,
+          progressStore: store,
+        });
+
+        expect(first.status).toBe("held");
+        const [afterFirst] = yield* listSourceDays(today);
+        expect(afterFirst?.failedAttempts).toBe(0);
+        expect(afterFirst?.lastError).toContain("hard deadline");
+        expect(isCheckpointResumeError(afterFirst?.lastError ?? null)).toBe(true);
+        expect(
+          dueSources({
+            days: afterFirst ? [afterFirst] : [],
+            enabledSources: ["speedys"],
+            pausedSources: new Set(),
+            nowMs: (afterFirst?.lastCompletedAt ?? now) + CHECKPOINT_RESUME_DELAY_MS,
+          }),
+        ).toEqual(["speedys"]);
+
+        // Advance timestamps past 15s resume delay (far less than 2h RETRY_DELAY_MS) and run 2nd abort.
+        const resumeAt2 = Date.now() - CHECKPOINT_RESUME_DELAY_MS - 1_000;
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET last_started_at = ${resumeAt2}, last_completed_at = ${resumeAt2}
+          WHERE source = 'speedys' AND day = ${today}::date`;
+
+        const second = yield* runSourceDailyIngestion({
+          source: "speedys",
+          day: today,
+          runId: "hung-run-2",
+          runner: hangingRunner,
+          hardDeadlineMs: Date.now() + 50,
+          progressStore: store,
+        });
+
+        expect(second.status).toBe("held");
+        const [afterSecond] = yield* listSourceDays(today);
+        expect(afterSecond?.attempts).toBe(2);
+        expect(afterSecond?.failedAttempts).toBe(0);
+        expect(isCheckpointResumeError(afterSecond?.lastError ?? null)).toBe(true);
+        expect(
+          dueSources({
+            days: afterSecond ? [afterSecond] : [],
+            enabledSources: ["speedys"],
+            pausedSources: new Set(),
+            nowMs: (afterSecond?.lastCompletedAt ?? now) + CHECKPOINT_RESUME_DELAY_MS,
+          }),
+        ).toEqual(["speedys"]);
+
+        // 3rd consecutive hard-deadline abort hits the cap of 2: records a real failure with 2h backoff.
+        const resumeAt3 = Date.now() - CHECKPOINT_RESUME_DELAY_MS - 1_000;
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET last_started_at = ${resumeAt3}, last_completed_at = ${resumeAt3}
+          WHERE source = 'speedys' AND day = ${today}::date`;
+
+        const third = yield* runSourceDailyIngestion({
+          source: "speedys",
+          day: today,
+          runId: "hung-run-3",
+          runner: hangingRunner,
+          hardDeadlineMs: Date.now() + 50,
+          progressStore: store,
+        });
+
+        expect(third.status).toBe("held");
+        const [afterThird] = yield* listSourceDays(today);
+        expect(afterThird?.attempts).toBe(3);
+        expect(afterThird?.failedAttempts).toBe(1);
+        expect(isCheckpointResumeError(afterThird?.lastError ?? null)).toBe(false);
+        expect(
+          dueSources({
+            days: afterThird ? [afterThird] : [],
+            enabledSources: ["speedys"],
+            pausedSources: new Set(),
+            nowMs: (afterThird?.lastCompletedAt ?? now) + CHECKPOINT_RESUME_DELAY_MS,
+          }),
+        ).toEqual([]);
+        expect(
+          dueSources({
+            days: afterThird ? [afterThird] : [],
+            enabledSources: ["speedys"],
+            pausedSources: new Set(),
+            nowMs: (afterThird?.lastCompletedAt ?? now) + RETRY_DELAY_MS,
+          }),
+        ).toEqual(["speedys"]);
+      }).pipe(Effect.provide(PgliteClient.layer())),
+    );
+  });
+
+  test("hardDeadlineMs with NO intact checkpoint fails immediately on 1st abort with failed_attempts=1 and 2h backoff", async () => {
+    const today = Schema.decodeUnknownSync(IngestionDay)(new Date().toISOString().slice(0, 10));
+    const now = Date.now();
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* setupDb;
+        yield* sql`INSERT INTO inventory.publication_bootstrap VALUES(true, repeat('a', 64), 12, 0, 0, 0)`;
+        yield* sql`INSERT INTO inventory.source_pause VALUES(true, ${now - 60_000}, '[]'::jsonb, '[]'::jsonb)`;
+        yield* sql`INSERT INTO alerts.transfer_generation VALUES(true, 'gen-1', 'auth-1', 'dep-1', 10, 10, 0, 0)`;
+
+        yield* seedSourceCensusBaseline({
+          source: "speedys",
+          runId: "baseline-0",
+          publishedAt: now - DAY_MS,
+          accepted: 2,
+          sha256: "b".repeat(64),
+          yards: [{ code: "main", accepted: 2 }],
+        });
+
+        const store = createMemoryCheckpointStore();
+
+        const hangingRunner = {
+          runChunk: (_req: ChunkRequest): Effect.Effect<ChunkResponse> => Effect.never,
+        };
+
+        const outcome = yield* runSourceDailyIngestion({
+          source: "speedys",
+          day: today,
+          runId: "cold-hung-run-1",
+          runner: hangingRunner,
+          hardDeadlineMs: Date.now() + 50,
+          progressStore: store,
+        });
+
+        expect(outcome.status).toBe("held");
+        const [dayState] = yield* listSourceDays(today);
+        expect(dayState?.failedAttempts).toBe(1);
+        expect(isCheckpointResumeError(dayState?.lastError ?? null)).toBe(false);
+        expect(
+          dueSources({
+            days: dayState ? [dayState] : [],
+            enabledSources: ["speedys"],
+            pausedSources: new Set(),
+            nowMs: (dayState?.lastCompletedAt ?? now) + CHECKPOINT_RESUME_DELAY_MS,
+          }),
+        ).toEqual([]);
+      }).pipe(Effect.provide(PgliteClient.layer())),
+    );
+  });
+
+  test("making chunk progress resets consecutiveHardDeadlines so a later hard-deadline abort resumes cleanly again", async () => {
+    const today = Schema.decodeUnknownSync(IngestionDay)(new Date().toISOString().slice(0, 10));
+    const now = Date.now();
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* setupDb;
+        yield* sql`INSERT INTO inventory.publication_bootstrap VALUES(true, repeat('a', 64), 12, 0, 0, 0)`;
+        yield* sql`INSERT INTO inventory.source_pause VALUES(true, ${now - 60_000}, '[]'::jsonb, '[]'::jsonb)`;
+        yield* sql`INSERT INTO alerts.transfer_generation VALUES(true, 'gen-1', 'auth-1', 'dep-1', 10, 10, 0, 0)`;
+
+        yield* seedSourceCensusBaseline({
+          source: "speedys",
+          runId: "baseline-0",
+          publishedAt: now - DAY_MS,
+          accepted: 2,
+          sha256: "b".repeat(64),
+          yards: [{ code: "main", accepted: 2 }],
+        });
+
+        const store = createMemoryCheckpointStore();
+        const v1 = makeVehicle("1HGCM82633A000001");
+        const v2 = makeVehicle("1HGCM82633A000002");
+
+        // Pre-seed checkpoint already at consecutiveHardDeadlines = 2 (the cap).
+        store.checkpoints.set(`${today}:speedys`, {
+          version: 2,
+          source: "speedys",
+          day: today,
+          crawlStartedAt: now - 60_000,
+          cursor: { page: 2 },
+          pagesProcessed: 1,
+          raw: 1,
+          processed: 1,
+          rejected: 0,
+          reportedDuplicates: 0,
+          yards: [makeYard("main")],
+          vehicles: [v1],
+          observed: [],
+          streamedParts: [],
+          vinYards: [],
+          consecutiveHardDeadlines: 2,
+        });
+
+        // Pass makes progress (1 chunk) and hits soft deadline -> resets consecutiveHardDeadlines.
+        const progressRunner = {
+          runChunk: (_req: ChunkRequest): Effect.Effect<ChunkResponse> =>
+            Effect.succeed({
+              source: "speedys" as const,
+              status: "paused" as const,
+              terminal: false,
+              cursor: { page: 3 },
+              pagesProcessed: 1,
+              raw: 1,
+              processed: 1,
+              duplicateVehicles: 0,
+              rejected: 0,
+              yards: [makeYard("main")],
+              vehicles: [v2],
+              observedVins: [{ vin: v2.vin, locationCode: "main" }],
+              errors: [],
+            }),
+        };
+
+        const progressed = yield* runSourceDailyIngestion({
+          source: "speedys",
+          day: today,
+          runId: "progress-run-1",
+          runner: progressRunner,
+          deadlineMs: Date.now() - 1,
+          progressStore: store,
+        });
+
+        expect(progressed.status).toBe("held");
+        expect(store.checkpoints.get(`${today}:speedys`)?.consecutiveHardDeadlines).toBeUndefined();
+
+        // Now a subsequent hard-deadline abort starts fresh at 1/2 instead of failing!
+        const resumeAt = Date.now() - CHECKPOINT_RESUME_DELAY_MS - 1_000;
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET last_started_at = ${resumeAt}, last_completed_at = ${resumeAt}
+          WHERE source = 'speedys' AND day = ${today}::date`;
+
+        const hungAfterProgress = yield* runSourceDailyIngestion({
+          source: "speedys",
+          day: today,
+          runId: "hung-after-progress",
+          runner: { runChunk: (_req: ChunkRequest): Effect.Effect<ChunkResponse> => Effect.never },
+          hardDeadlineMs: Date.now() + 50,
+          progressStore: store,
+        });
+
+        expect(hungAfterProgress.status).toBe("held");
+        const [dayState] = yield* listSourceDays(today);
+        expect(dayState?.failedAttempts).toBe(0);
+        expect(dayState?.lastError).toContain("hard deadline 1/2");
+        expect(isCheckpointResumeError(dayState?.lastError ?? null)).toBe(true);
       }).pipe(Effect.provide(PgliteClient.layer())),
     );
   });

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
 import { Cause, Clock, Duration, Effect, Exit, Option, Result, Schema } from "effect";
-import { isSqlError, type SqlError } from "effect/sql/SqlError";
+import { isSqlError, LockTimeoutError, type SqlError } from "effect/sql/SqlError";
 import {
   censusPartDigest,
   openSourceCensus,
@@ -67,10 +67,12 @@ import {
   CONTAINER_UNAVAILABLE_COOLDOWN_MS,
   formatCheckpointCooldownError,
   formatContainerUnavailableCooldownError,
+  formatHardDeadlineResumeError,
   formatStorageUnavailableCooldownError,
   isCheckpointResumeError,
   MAX_ATTEMPTS_PER_DAY,
   MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
+  MAX_CONSECUTIVE_HARD_DEADLINE_RESUMES,
   MAX_CONTAINER_UNAVAILABLE_DEFERRALS,
   MAX_STORAGE_UNAVAILABLE_DEFERRALS,
   parseContainerUnavailableDeferrals,
@@ -254,6 +256,18 @@ const MAX_CONSECUTIVE_ZERO_PROGRESS_COOLDOWNS = 4;
 const DEFAULT_PART_IO_RETRY_DELAYS_MS: readonly number[] = [100, 250, 500];
 const HARD_DEADLINE_CLEANUP_TIMEOUT = Duration.seconds(15);
 const HARD_DEADLINE_ABORT_ERROR = "Pass hard deadline reached; attempt aborted to prevent overlap.";
+const DEFAULT_PUBLISH_LOCK_TIMEOUT_MS = 90_000;
+const PUBLISH_HARD_DEADLINE_BUFFER_MS = 60_000;
+
+const PgLockNotAvailableCause = Schema.Struct({
+  code: Schema.Literal("55P03"),
+});
+
+const isPgLockNotAvailableCause = Schema.is(PgLockNotAvailableCause);
+
+function isLockTimeoutError(error: SqlError): boolean {
+  return error.reason instanceof LockTimeoutError || isPgLockNotAvailableCause(error.reason.cause);
+}
 
 class StreamedPartIntegrityError extends Error {
   constructor(message: string) {
@@ -529,6 +543,12 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   /** Optional serializer (e.g. a 1-permit Semaphore) so concurrent lanes never
    * contend inside `publishSourceCensus` at the same time while crawling continues. */
   readonly withPublishLock?: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+  /** Maximum PostgreSQL lock wait (ms) inside `publishSourceCensus` before
+   * failing fast with `55P03` and saving a clean deferred publish checkpoint. */
+  readonly publishLockTimeoutMs?: number;
+  /** Minimum remaining time (ms) before `hardDeadlineMs` required to enter
+   * `publishSourceCensus`; below this buffer, publish defers cleanly instead. */
+  readonly publishHardDeadlineBufferMs?: number;
   /** Checked before starting each chunk so deploy drain saves progress cleanly
    * without cutting off staging or publishing once crawling completes. */
   readonly shouldDrain?: () => Effect.Effect<boolean>;
@@ -538,6 +558,28 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   const maxChunks = params.maxChunks ?? MAX_CHUNKS_PER_RUN;
   const resumeDays = params.resumeDays ?? 0;
   const partIoBackoffMs = params.partIoBackoffMs ?? DEFAULT_PART_IO_RETRY_DELAYS_MS;
+
+  const configuredPublishLockTimeoutMs =
+    params.publishLockTimeoutMs !== undefined
+      ? Math.max(1, Math.floor(params.publishLockTimeoutMs))
+      : DEFAULT_PUBLISH_LOCK_TIMEOUT_MS;
+
+  const configuredPublishDeadlineBufferMs =
+    params.publishHardDeadlineBufferMs !== undefined
+      ? Math.max(0, Math.floor(params.publishHardDeadlineBufferMs))
+      : PUBLISH_HARD_DEADLINE_BUFFER_MS;
+
+  // Returns the bounded lock_timeout (ms) for publishSourceCensus, or null when
+  // the remaining hard-deadline budget is already at or below the cleanup buffer.
+  const resolvePublishLockTimeoutMs = (nowMs: number): number | null => {
+    if (hardDeadlineMs === undefined) return configuredPublishLockTimeoutMs;
+
+    const availableMs = hardDeadlineMs - nowMs - configuredPublishDeadlineBufferMs;
+
+    if (availableMs <= 0) return null;
+
+    return Math.min(configuredPublishLockTimeoutMs, availableMs);
+  };
 
   const sleep =
     params.sleep ?? ((delayMs: number) => (delayMs > 0 ? Effect.sleep(delayMs) : Effect.void));
@@ -666,6 +708,12 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
   if (!attempt) return { source, day, runId, status: "not_due" } satisfies SourceRunOutcome;
 
+  // Lightweight checkpoint status tracked across executeAttempt so a hard-deadline
+  // abort can resume cleanly from an intact R2 checkpoint (up to the consecutive cap)
+  // without retaining full checkpoint arrays in Worker memory.
+  let hasIntactCheckpoint = false;
+  let consecutiveHardDeadlines = 0;
+
   const executeAttempt = Effect.gen(function* () {
     let collector = createRunDiagnosticCollector();
 
@@ -778,6 +826,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         yield* progressStore.clear(day, source, {
           extraPartKeys: collectTrackedPartKeys(),
         });
+        hasIntactCheckpoint = false;
+        consecutiveHardDeadlines = 0;
       }
 
       const completedAt = options?.holdOpen ? null : now;
@@ -837,6 +887,11 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       if (!progressStore) return false;
 
       const saved = yield* progressStore.save(checkpoint);
+
+      if (saved) {
+        hasIntactCheckpoint = true;
+        consecutiveHardDeadlines = checkpoint.consecutiveHardDeadlines ?? 0;
+      }
 
       if (saved && obsoletePartKeys.size > 0 && partStore?.deleteParts) {
         const stale = [...obsoletePartKeys];
@@ -1108,6 +1163,11 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       }
     }
 
+    if (resumed && resumed.source === source && resumed.day === day) {
+      hasIntactCheckpoint = true;
+      consecutiveHardDeadlines = resumed.consecutiveHardDeadlines ?? 0;
+    }
+
     const isDeferredPublishCheckpoint =
       resumed !== null &&
       resumed.source === source &&
@@ -1144,11 +1204,39 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         }
       }
 
+      const preDeferredPublishMs = yield* Clock.currentTimeMillis;
+
+      if (
+        resolvePublishLockTimeoutMs(preDeferredPublishMs) === null &&
+        progressStore !== undefined
+      ) {
+        yield* Effect.logWarning(
+          "Deferring staged publish because remaining time before hard deadline is below buffer",
+          {
+            source,
+            day,
+            runId,
+            pendingRunId: pendingPublish.runId,
+            nowMs: preDeferredPublishMs,
+            hardDeadlineMs,
+          },
+        );
+
+        return yield* stop("held", CHECKPOINT_RESUME_ERROR, { preserveCheckpoint: true });
+      }
+
       // Serialize the deferred priorAccepted check + publishSourceCensus commit so
       // concurrent lanes never contend inside `publishSourceCensus`, and a cross-source
       // VIN transfer by a sibling publish cleanly triggers a re-open from preserved R2 parts.
       const deferredStep = yield* runPublish(
         Effect.gen(function* () {
+          const publishNowMs = yield* Clock.currentTimeMillis;
+          const lockTimeoutMs = resolvePublishLockTimeoutMs(publishNowMs);
+
+          if (lockTimeoutMs === null && progressStore !== undefined) {
+            return { kind: "deferred_deadline" as const };
+          }
+
           const opened = yield* readSourceCensusPlan(pendingPublish);
 
           if (
@@ -1163,7 +1251,11 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             if (currentPrior !== opened.priorAccepted) return { kind: "reopen" as const };
           }
 
-          const receipt = yield* publishSourceCensus(pendingPublish);
+          const receipt = yield* publishSourceCensus(
+            pendingPublish,
+            lockTimeoutMs !== null ? { lockTimeoutMs } : undefined,
+          );
+
           const completedAt = yield* Clock.currentTimeMillis;
 
           const acceptedYardCodes = new Set(
@@ -1177,10 +1269,41 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       ).pipe(Effect.result);
 
       if (Result.isFailure(deferredStep)) {
-        if (isSqlError(deferredStep.failure))
+        if (isSqlError(deferredStep.failure)) {
+          if (isLockTimeoutError(deferredStep.failure) && progressStore !== undefined) {
+            yield* Effect.logWarning(
+              "Deferred publish timed out waiting for Postgres lock; keeping deferred checkpoint for next tick",
+              {
+                source,
+                day,
+                runId,
+                pendingRunId: pendingPublish.runId,
+                error: String(deferredStep.failure),
+              },
+            );
+
+            return yield* stop("held", CHECKPOINT_RESUME_ERROR, { preserveCheckpoint: true });
+          }
+
           return yield* holdPublish(deferredStep.failure, pending);
+        }
 
         return yield* stop("rejected", String(deferredStep.failure));
+      }
+
+      if (deferredStep.success.kind === "deferred_deadline") {
+        yield* Effect.logWarning(
+          "Deferring staged publish after lock wait because remaining time before hard deadline is below buffer",
+          {
+            source,
+            day,
+            runId,
+            pendingRunId: pendingPublish.runId,
+            hardDeadlineMs,
+          },
+        );
+
+        return yield* stop("held", CHECKPOINT_RESUME_ERROR, { preserveCheckpoint: true });
       }
 
       if (deferredStep.success.kind === "published") {
@@ -2558,17 +2681,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     if (resumedPublish !== null && publishedRunId === resumedPublish.runId) {
       const committedIdentity = resumedPublish;
 
-      const settled = yield* Effect.gen(function* () {
-        const receipt = yield* runPublish(publishSourceCensus(committedIdentity));
-        const completedAt = yield* Clock.currentTimeMillis;
-        yield* recordAttemptPublished({ source, day, runId, completedAt });
-
-        return { receipt, completedAt };
-      }).pipe(Effect.result);
-
-      if (Result.isFailure(settled)) {
-        if (!isSqlError(settled.failure)) return yield* stop("rejected", String(settled.failure));
-
+      const buildCommittedHoldCheckpoint = (): ProgressCheckpoint => {
         const holdCheckpoint: ProgressCheckpoint = partStore
           ? {
               version: 2,
@@ -2609,12 +2722,66 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
         const checkpointDiagnostics = collector.toCheckpoint();
 
-        return yield* holdPublish(
-          settled.failure,
-          checkpointDiagnostics !== undefined
-            ? { ...holdCheckpoint, diagnostics: checkpointDiagnostics }
-            : holdCheckpoint,
+        return checkpointDiagnostics !== undefined
+          ? { ...holdCheckpoint, diagnostics: checkpointDiagnostics }
+          : holdCheckpoint;
+      };
+
+      const settled = yield* Effect.gen(function* () {
+        const receiptStep = yield* runPublish(
+          Effect.gen(function* () {
+            const publishNowMs = yield* Clock.currentTimeMillis;
+            const lockTimeoutMs = resolvePublishLockTimeoutMs(publishNowMs);
+
+            if (lockTimeoutMs === null && progressStore !== undefined) {
+              return { kind: "deferred_deadline" as const };
+            }
+
+            const receipt = yield* publishSourceCensus(
+              committedIdentity,
+              lockTimeoutMs !== null ? { lockTimeoutMs } : undefined,
+            );
+
+            return { kind: "receipt" as const, receipt };
+          }),
         );
+
+        if (receiptStep.kind === "deferred_deadline") {
+          return { deferred: true as const };
+        }
+
+        const completedAt = yield* Clock.currentTimeMillis;
+        yield* recordAttemptPublished({ source, day, runId, completedAt });
+
+        return { deferred: false as const, receipt: receiptStep.receipt, completedAt };
+      }).pipe(Effect.result);
+
+      if (Result.isFailure(settled)) {
+        if (!isSqlError(settled.failure)) return yield* stop("rejected", String(settled.failure));
+
+        if (isLockTimeoutError(settled.failure) && progressStore !== undefined) {
+          yield* Effect.logWarning(
+            "Committed receipt lookup timed out waiting for Postgres lock; keeping deferred checkpoint for next tick",
+            {
+              source,
+              day,
+              runId,
+              pendingRunId: committedIdentity.runId,
+              error: String(settled.failure),
+            },
+          );
+          yield* saveCheckpointAndPruneObsolete(buildCommittedHoldCheckpoint());
+
+          return yield* stop("held", CHECKPOINT_RESUME_ERROR, { preserveCheckpoint: true });
+        }
+
+        return yield* holdPublish(settled.failure, buildCommittedHoldCheckpoint());
+      }
+
+      if (settled.success.deferred) {
+        yield* saveCheckpointAndPruneObsolete(buildCommittedHoldCheckpoint());
+
+        return yield* stop("held", CHECKPOINT_RESUME_ERROR, { preserveCheckpoint: true });
       }
 
       const { receipt, completedAt } = settled.success;
@@ -2994,16 +3161,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         yield* stageSourceCensusPart(identity, metadataPart);
       }
 
-      const beforePublishMs = yield* Clock.currentTimeMillis;
-
-      // Large censuses (>= 20k vehicles) always hand off publishSourceCensus to a
-      // fresh Worker invocation via pendingPublish so staging and publishing never
-      // compete for the same 128 MiB isolate heap or CPU slice.
-      const shouldDeferPublish =
-        progressStore !== undefined &&
-        (totalVehicles >= 20_000 || (deadlineMs !== undefined && beforePublishMs >= deadlineMs));
-
-      if (shouldDeferPublish) {
+      const saveDeferredPublishCheckpoint = Effect.fnUntraced(function* () {
         if (partStore) {
           // Keep streamedParts and summary metadata in the deferred v2 manifest so
           // all R2 parts stay referenced until publishSourceCensus commits, and can
@@ -3039,12 +3197,85 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
           yield* saveCheckpointAndPruneObsolete(deferredCheckpoint);
         }
+      });
+
+      const beforePublishMs = yield* Clock.currentTimeMillis;
+
+      // Large censuses (>= 20k vehicles) always hand off publishSourceCensus to a
+      // fresh Worker invocation via pendingPublish so staging and publishing never
+      // compete for the same 128 MiB isolate heap or CPU slice. Also defer cleanly
+      // when remaining time before hardDeadlineMs is below the publish cleanup buffer.
+      const shouldDeferPublish =
+        progressStore !== undefined &&
+        (totalVehicles >= 20_000 ||
+          (deadlineMs !== undefined && beforePublishMs >= deadlineMs) ||
+          resolvePublishLockTimeoutMs(beforePublishMs) === null);
+
+      if (shouldDeferPublish) {
+        yield* saveDeferredPublishCheckpoint();
 
         return { deferred: true as const };
       }
 
-      const receipt = yield* runPublish(publishSourceCensus(identity));
-      const completedAt = yield* Clock.currentTimeMillis;
+      const publishStep = yield* runPublish(
+        Effect.gen(function* () {
+          const publishNowMs = yield* Clock.currentTimeMillis;
+          const lockTimeoutMs = resolvePublishLockTimeoutMs(publishNowMs);
+
+          if (lockTimeoutMs === null && progressStore !== undefined) {
+            return { kind: "deferred_deadline" as const };
+          }
+
+          const receipt = yield* publishSourceCensus(
+            identity,
+            lockTimeoutMs !== null ? { lockTimeoutMs } : undefined,
+          );
+
+          const completedAt = yield* Clock.currentTimeMillis;
+
+          return { kind: "published" as const, receipt, completedAt };
+        }),
+      ).pipe(Effect.result);
+
+      if (Result.isFailure(publishStep)) {
+        if (
+          isSqlError(publishStep.failure) &&
+          isLockTimeoutError(publishStep.failure) &&
+          progressStore !== undefined
+        ) {
+          yield* Effect.logWarning(
+            "Inline publish timed out waiting for Postgres lock; saving clean deferred publish checkpoint",
+            {
+              source,
+              day,
+              runId,
+              error: String(publishStep.failure),
+            },
+          );
+          yield* saveDeferredPublishCheckpoint();
+
+          return { deferred: true as const };
+        }
+
+        return yield* Effect.fail(publishStep.failure);
+      }
+
+      if (publishStep.success.kind === "deferred_deadline") {
+        yield* Effect.logWarning(
+          "Deferring inline publish after lock wait because remaining time before hard deadline is below buffer",
+          {
+            source,
+            day,
+            runId,
+            hardDeadlineMs,
+          },
+        );
+        yield* saveDeferredPublishCheckpoint();
+
+        return { deferred: true as const };
+      }
+
+      const { receipt, completedAt } = publishStep.success;
       yield* recordAttemptPublished({ source, day, runId, completedAt });
 
       return { deferred: false as const, receipt, completedAt };
@@ -3164,6 +3395,47 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
           const abortedAt = yield* Clock.currentTimeMillis;
 
+          let abortError = HARD_DEADLINE_ABORT_ERROR;
+
+          // When a progress checkpoint is intact in R2, resume after the normal
+          // 15s delay instead of burning a 2-hour failed attempt, capped at
+          // MAX_CONSECUTIVE_HARD_DEADLINE_RESUMES so a genuine hang still stops.
+          if (
+            progressStore !== undefined &&
+            hasIntactCheckpoint &&
+            consecutiveHardDeadlines < MAX_CONSECUTIVE_HARD_DEADLINE_RESUMES
+          ) {
+            const loaded = yield* progressStore
+              .load(day, source)
+              .pipe(Effect.timeoutOption(HARD_DEADLINE_CLEANUP_TIMEOUT));
+
+            if (
+              Option.isSome(loaded) &&
+              loaded.value.status === "found" &&
+              loaded.value.checkpoint.source === source &&
+              loaded.value.checkpoint.day === day
+            ) {
+              const nextHardDeadlines =
+                Math.max(
+                  consecutiveHardDeadlines,
+                  loaded.value.checkpoint.consecutiveHardDeadlines ?? 0,
+                ) + 1;
+
+              if (nextHardDeadlines <= MAX_CONSECUTIVE_HARD_DEADLINE_RESUMES) {
+                const saved = yield* progressStore
+                  .save({
+                    ...loaded.value.checkpoint,
+                    consecutiveHardDeadlines: nextHardDeadlines,
+                  })
+                  .pipe(Effect.timeoutOption(HARD_DEADLINE_CLEANUP_TIMEOUT));
+
+                if (Option.isSome(saved) && saved.value) {
+                  abortError = formatHardDeadlineResumeError(nextHardDeadlines);
+                }
+              }
+            }
+          }
+
           yield* Effect.logWarning("Ingestion attempt aborted at hard pass deadline", {
             source,
             day,
@@ -3171,6 +3443,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             startedAt,
             hardDeadlineMs,
             abortedAt,
+            resumable: abortError !== HARD_DEADLINE_ABORT_ERROR,
           });
 
           yield* recordAttemptStop({
@@ -3179,7 +3452,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             runId,
             completedAt: abortedAt,
             validationRejected: false,
-            error: HARD_DEADLINE_ABORT_ERROR,
+            error: abortError,
           }).pipe(Effect.timeoutOption(HARD_DEADLINE_CLEANUP_TIMEOUT), Effect.ignore);
 
           return {
@@ -3187,7 +3460,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             day,
             runId,
             status: "held",
-            error: HARD_DEADLINE_ABORT_ERROR,
+            error: abortError,
           } satisfies SourceRunOutcome;
         });
 

@@ -27,20 +27,66 @@ const receipt = Schema.Struct({
   committedAt: natural,
 });
 
-export const publishSourceCensus = Effect.fnUntraced(function* (identity: CensusIdentity) {
+export interface PublishSourceCensusOptions {
+  /**
+   * Transaction-local PostgreSQL `lock_timeout` (ms) applied only while acquiring
+   * the publish advisory and table locks, then restored before the publish body
+   * runs so long commits (such as `hollanderstores`) are never cut short while
+   * waiting overlapping ticks fail fast with SQLSTATE `55P03` and defer cleanly.
+   */
+  readonly lockTimeoutMs?: number | undefined;
+}
+
+export const publishSourceCensus = Effect.fnUntraced(function* (
+  identity: CensusIdentity,
+  options?: PublishSourceCensusOptions,
+) {
   const sql = yield* SqlClient.SqlClient;
+
+  const lockTimeoutMs =
+    options?.lockTimeoutMs !== undefined
+      ? Math.max(1, Math.floor(options.lockTimeoutMs))
+      : undefined;
 
   return yield* sql.withTransaction(
     Effect.gen(function* () {
+      let previousLockTimeout: string | undefined;
+
+      if (lockTimeoutMs !== undefined) {
+        // Use transaction-local set_config(..., true) so the setting is safe under
+        // Cloudflare Hyperdrive transaction pooling and reverts automatically on
+        // COMMIT or ROLLBACK.
+        const [current] = yield* sql<{
+          readonly value: string;
+        }>`SELECT current_setting('lock_timeout') AS value`;
+
+        previousLockTimeout = current?.value;
+        yield* sql`SELECT set_config('lock_timeout', ${`${lockTimeoutMs}ms`}, true)`;
+      }
+
       yield* sql`SELECT pg_advisory_xact_lock(hashtext('inventory.source_census'),hashtext(${identity.source}))`;
       const { plan, receipt: existing } = yield* lockSourceCensus(identity);
 
-      if (existing !== null) return yield* Schema.decodeUnknownEffect(receipt)(existing);
+      if (existing !== null) {
+        if (lockTimeoutMs !== undefined) {
+          yield* sql`SELECT set_config('lock_timeout', ${previousLockTimeout ?? "0"}, true)`;
+        }
+
+        return yield* Schema.decodeUnknownEffect(receipt)(existing);
+      }
+
       const { source, day, runId } = identity;
       // Match the existing publisher's lock order before resolving owners or search facets.
       yield* sql`LOCK TABLE inventory.publication_bootstrap,inventory.crawl_publication,inventory.accepted_census_baseline,
       inventory.vehicle_departure,inventory.yard_arrival_baseline,inventory.vin_decode_cache,inventory.yard,
       inventory.vehicle,search.vehicle,search.facet_count IN SHARE ROW EXCLUSIVE MODE`;
+
+      // Restore lock_timeout immediately after acquiring the publish locks so the
+      // transaction body itself is never bounded by the lock-wait timeout.
+      if (lockTimeoutMs !== undefined) {
+        yield* sql`SELECT set_config('lock_timeout', ${previousLockTimeout ?? "0"}, true)`;
+      }
+
       const previous = yield* previousSourceCensus(source);
       const prior = yield* scopedSourcePrior(source, plan.yards);
       const key = sql`(source,day,run_id)=(${source},${day}::date,${runId})`;

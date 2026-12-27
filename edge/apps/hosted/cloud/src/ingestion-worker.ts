@@ -13,7 +13,6 @@ import {
   Redacted,
   Result,
   Schema,
-  Semaphore,
 } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { SqlClient } from "effect/sql";
@@ -86,6 +85,7 @@ import {
   type HandoffSnapshot,
 } from "./ingestion/handoff-store.ts";
 import { loadSourceCrawlContextData } from "./ingestion/source-context.ts";
+import { createPassPublishLock } from "./ingestion/publish-lock.ts";
 import type { RunDiagnostics } from "./ingestion/run-diagnostics.ts";
 import {
   createOperatorPassCoordinator,
@@ -651,7 +651,7 @@ interface PassInput {
   readonly republish?: boolean;
 }
 
-const runDuePass = Effect.fnUntraced(function* <DbErr>(
+export const runDuePass = Effect.fnUntraced(function* <DbErr>(
   params: PassInput,
   database: Layer.Layer<SqlClient.SqlClient, DbErr>,
   callHttpWorker: (body: string, authorization: string) => Effect.Effect<ChunkRunnerSendResult>,
@@ -675,8 +675,10 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
     source: IngestionSource,
     state: ProviderReportState,
   ) => Effect.Effect<void>,
-  publishSemaphore: Semaphore.Semaphore,
   checkDrain: () => Effect.Effect<boolean>,
+  options?: {
+    readonly runSource?: typeof runSourceDailyIngestion;
+  },
 ) {
   const baseUrl = yield* containerUrl;
   const secret = yield* containerSecret;
@@ -767,8 +769,8 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
     isHttpSource: (source) => !useExternalContainerUrl && isWorkerHttpSource(source),
   });
 
-  const withPublishLock = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-    publishSemaphore.withPermit(effect);
+  const withPublishLock = createPassPublishLock();
+  const runSource = options?.runSource ?? runSourceDailyIngestion;
 
   const emptyLaneResults: readonly (readonly SourceRunOutcome[])[] = [];
 
@@ -860,7 +862,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
                     }),
                 };
 
-                const outcome = yield* runSourceDailyIngestion(
+                const outcome = yield* runSource(
                   INCREMENTAL_CURSOR_SOURCES.has(source)
                     ? {
                         ...runParams,
@@ -1157,11 +1159,6 @@ export default DailyIngestion.make(
         Effect.catchCause(() => Effect.succeed({})),
       );
 
-    // Serialize publishSourceCensus commits across concurrent lanes and any
-    // overlapping cron ticks sharing this Worker isolate so at most one source
-    // executes a publish transaction at a time while other lanes keep crawling.
-    const publishSemaphore = Semaphore.makeUnsafe(1);
-
     const callContainer = (slotName: string, body: string, authorization: string) =>
       containerNamespace
         .getByName(slotName)
@@ -1247,7 +1244,6 @@ export default DailyIngestion.make(
         yardDropGuardStore,
         loadUrgiisCensusSeeds,
         reportProviderStatus,
-        publishSemaphore,
         checkDrain,
       );
 
