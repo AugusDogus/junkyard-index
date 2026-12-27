@@ -132,6 +132,7 @@ const TerminalCursorRecord = Schema.Struct({
   runId: Schema.NonEmptyString,
   publishedAt: natural,
   terminalCursor: Schema.Unknown,
+  checkpointStatePath: Schema.optionalKey(Schema.NonEmptyString),
 });
 
 export type TerminalCursorRecord = typeof TerminalCursorRecord.Type;
@@ -208,6 +209,7 @@ const ProgressCheckpointV1 = Schema.Struct({
   cursor: Schema.Unknown,
   checkpointState: Schema.optionalKey(Schema.Unknown),
   checkpointStatePath: Schema.optionalKey(Schema.NonEmptyString),
+  previousTerminalStatePath: Schema.optionalKey(Schema.NonEmptyString),
   pendingPublish: Schema.optionalKey(CensusIdentity),
   pagesProcessed: natural,
   raw: natural,
@@ -238,6 +240,7 @@ const ProgressCheckpointV2 = Schema.Struct({
   cursor: Schema.Unknown,
   checkpointState: Schema.optionalKey(Schema.Unknown),
   checkpointStatePath: Schema.optionalKey(Schema.NonEmptyString),
+  previousTerminalStatePath: Schema.optionalKey(Schema.NonEmptyString),
   pendingPublish: Schema.optionalKey(CensusIdentity),
   staged: Schema.optionalKey(Schema.Boolean),
   pagesProcessed: natural,
@@ -812,11 +815,25 @@ export function readRunDiagnostics(
   }).pipe(Effect.provide(RuntimeContext.phantom));
 }
 
-const R2_CHECKPOINT_STATE_RE =
+export const R2_EPHEMERAL_CHECKPOINT_STATE_PREFIX = "checkpoint-state/v1/";
+export const R2_TERMINAL_CHECKPOINT_STATE_PREFIX = "terminal-checkpoint-state/v1/";
+
+const R2_EPHEMERAL_CHECKPOINT_STATE_RE =
   /^checkpoint-state\/v1\/[a-z0-9-]+\/[A-Za-z0-9._-]+\/[a-f0-9-]+\.json\.gz$/u;
 
+const R2_TERMINAL_CHECKPOINT_STATE_RE =
+  /^terminal-checkpoint-state\/v1\/[a-z0-9-]+\/[A-Za-z0-9._-]+\/[a-f0-9-]+\.json\.gz$/u;
+
+export function isR2EphemeralCheckpointStatePath(path: string): boolean {
+  return R2_EPHEMERAL_CHECKPOINT_STATE_RE.test(path);
+}
+
+export function isR2TerminalCheckpointStatePath(path: string): boolean {
+  return R2_TERMINAL_CHECKPOINT_STATE_RE.test(path);
+}
+
 export function isR2CheckpointStatePath(path: string): boolean {
-  return R2_CHECKPOINT_STATE_RE.test(path);
+  return isR2EphemeralCheckpointStatePath(path) || isR2TerminalCheckpointStatePath(path);
 }
 
 export function storeCheckpointState(bucket: HandoffBucket, path: string, packed: string) {
@@ -827,16 +844,62 @@ export function storeCheckpointState(bucket: HandoffBucket, path: string, packed
     .pipe(Effect.asVoid, Effect.provide(RuntimeContext.phantom));
 }
 
-export function readCheckpointState(bucket: HandoffBucket, path: string) {
+export type CheckpointStateReadResult =
+  | { readonly status: "found"; readonly packed: string }
+  | { readonly status: "missing" }
+  | { readonly status: "corrupt"; readonly reason: string }
+  | { readonly status: "read_error"; readonly message: string };
+
+const PACKED_CHECKPOINT_STATE_PREFIX = "gzip:";
+
+function validatePackedCheckpointState(text: string): CheckpointStateReadResult {
+  if (text.length === 0) {
+    return { status: "corrupt", reason: "Empty checkpoint state payload" };
+  }
+
+  if (text.startsWith(PACKED_CHECKPOINT_STATE_PREFIX)) {
+    if (text.length <= PACKED_CHECKPOINT_STATE_PREFIX.length) {
+      return { status: "corrupt", reason: "Truncated gzip checkpoint state payload" };
+    }
+
+    return { status: "found", packed: text };
+  }
+
+  try {
+    JSON.parse(text);
+
+    return { status: "found", packed: text };
+  } catch {
+    return {
+      status: "corrupt",
+      reason: "Invalid checkpoint state payload (expected gzip: prefix or valid JSON)",
+    };
+  }
+}
+
+export function readCheckpointState(
+  bucket: HandoffBucket,
+  path: string,
+): Effect.Effect<CheckpointStateReadResult> {
   return Effect.gen(function* () {
     const object = yield* bucket.get(path);
 
-    if (!object) return null;
+    if (!object) return { status: "missing" } as const;
 
     const text = yield* object.text();
 
-    return text.length > 0 ? text : null;
-  }).pipe(Effect.provide(RuntimeContext.phantom));
+    return validatePackedCheckpointState(text);
+  }).pipe(
+    Effect.provide(RuntimeContext.phantom),
+    Effect.catchCause((cause): Effect.Effect<CheckpointStateReadResult> =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.interrupt
+        : Effect.succeed({
+            status: "read_error",
+            message: Cause.pretty(cause).slice(0, 500),
+          }),
+    ),
+  );
 }
 
 const MAX_CONDITIONAL_PUT_ATTEMPTS = 5;

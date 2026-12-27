@@ -1736,3 +1736,274 @@ test("autorecycler closing ario-read transition omits statePath on returned curs
     }
   }
 });
+
+test("legacy Vercel Blob checkpointState fallback is read-only, migrates to R2 immediately, and promotes terminal state outside the 7-day expiry prefix", async () => {
+  const { UrgiisRunCursor } = await import(
+    "../../src/server/ingestion/urgiis-run-cursor"
+  );
+  const { UrgiisCursor } = await import(
+    "../../src/server/ingestion/urgiis-cursor"
+  );
+  const { URGIIS_TENANTS } = await import(
+    "../../src/server/ingestion/urgiis-configuration"
+  );
+  const legacyPath =
+    "ingestion-runs/cf-urgiis-2026-12-26-1798310455248/urgiis/checkpoint-state/state.json-wDkfpXJELS3Zr2HHfrFL6CM44sdUzN.gz";
+  const legacyCensus = { version: 1, tenants: [{ code: "eagle", acceptedAt: 1 }] };
+  const legacyReads: string[] = [];
+
+  const previousCursor = UrgiisCursor.checkpoint(
+    {
+      source: "urgiis",
+      version: 2,
+      scope: UrgiisRunCursor.initial(URGIIS_TENANTS).scope,
+      startedAt: 1000,
+      runKind: "incremental",
+      asOf: 2000,
+      statePath: legacyPath,
+      stateHash: "abc12345",
+      requests: 1,
+      bytes: 100,
+      completed: URGIIS_TENANTS.map((t) => ({
+        code: t.code,
+        accepted: t.minimumInventory,
+      })),
+      phase: "complete",
+    },
+    URGIIS_TENANTS,
+  );
+
+  let step = 0;
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    loadLegacyBlobCheckpointState: async (path: string) => {
+      legacyReads.push(path);
+      if (path !== legacyPath) {
+        throw new Error(`Unexpected legacy blob read: ${path}`);
+      }
+      return legacyCensus;
+    },
+    fetcher: (async (
+      cursor: Record<string, unknown>,
+      _r?: unknown,
+      _d?: unknown,
+      _u?: unknown,
+      prev?: unknown,
+      _t?: unknown,
+      runtimeOptions?: {
+        loadCheckpointState?: (path: string) => Promise<unknown>;
+      },
+    ) => {
+      step += 1;
+      if (step === 1) {
+        // Chunk 1: loads legacy Vercel Blob terminal census read-only, returns paused
+        // cursor still carrying legacyPath with NO new checkpointState (changed === false).
+        // Container MUST migrate legacyPath -> R2 ephemeral checkpoint-state/v1/ immediately!
+        const prevStatePath = (prev as { statePath?: string } | null)?.statePath;
+        expect(prevStatePath).toBe(legacyPath);
+        const loaded = await runtimeOptions?.loadCheckpointState?.(legacyPath);
+        expect(loaded).toEqual(legacyCensus);
+        return {
+          source: "urgiis",
+          status: "paused",
+          cursor: UrgiisRunCursor.checkpoint(
+            {
+              startedAt: 3000,
+              runKind: "incremental",
+              asOf: 3000,
+              statePath: legacyPath,
+              stateHash: "abc12345",
+              requests: 1,
+              bytes: 100,
+              completed: [],
+              emitted: 0,
+              active: [],
+            },
+            URGIIS_TENANTS,
+          ),
+          pagesProcessed: 1,
+          vehiclesProcessed: 0,
+          uniqueVehicles: 0,
+          duplicateVehicles: 0,
+          rejectedVehicles: 0,
+          errors: [],
+          vehicles: [],
+          yards: [],
+          observedVins: [],
+        };
+      }
+      // Chunk 2: finishes terminal handover with NO new checkpointState while cursor.statePath
+      // still points to ephemeral checkpoint-state/v1/. Container MUST promote it to
+      // terminal-checkpoint-state/v1/ (outside the 7-day expiry rule) and NEVER hit Vercel Blob!
+      expect(typeof cursor.statePath).toBe("string");
+      expect((cursor.statePath as string).startsWith("checkpoint-state/v1/")).toBe(true);
+      const loaded = await runtimeOptions?.loadCheckpointState?.(
+        cursor.statePath as string,
+      );
+      expect(loaded).toEqual(legacyCensus);
+      return {
+        source: "urgiis",
+        status: "complete",
+        cursor: UrgiisRunCursor.checkpoint(
+          {
+            startedAt: 3000,
+            runKind: "incremental",
+            asOf: 4000,
+            statePath: cursor.statePath as string,
+            stateHash: "abc12345",
+            requests: 2,
+            bytes: 200,
+            completed: URGIIS_TENANTS.map((t) => ({
+              code: t.code,
+              accepted: t.minimumInventory,
+            })),
+            emitted: URGIIS_TENANTS.length,
+            active: [],
+          },
+          URGIIS_TENANTS,
+        ),
+        pagesProcessed: 1,
+        vehiclesProcessed: 0,
+        uniqueVehicles: 0,
+        duplicateVehicles: 0,
+        rejectedVehicles: 0,
+        errors: [],
+        vehicles: [],
+        yards: [],
+        observedVins: [],
+      };
+    }) as never,
+  });
+
+  const res1 = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "urgiis",
+        day: "2026-12-27",
+        runId: "cf-urgiis-2026-12-27-cutover",
+        previousCursor,
+      }),
+    }),
+  );
+  expect(res1.status).toBe(200);
+  const body1 = (await res1.json()) as {
+    cursor: { statePath: string };
+    checkpointStatePath?: string;
+    checkpointState?: unknown;
+  };
+  expect(legacyReads).toEqual([legacyPath]);
+  expect(body1.checkpointStatePath).toMatch(
+    /^checkpoint-state\/v1\/urgiis\/cf-urgiis-2026-12-27-cutover\/[a-f0-9-]+\.json\.gz$/,
+  );
+  expect(body1.checkpointStatePath).toBe(body1.cursor.statePath);
+  expect(typeof body1.checkpointState).toBe("string");
+
+  const res2 = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "urgiis",
+        day: "2026-12-27",
+        runId: "cf-urgiis-2026-12-27-cutover",
+        cursor: body1.cursor,
+        checkpointStatePath: body1.checkpointStatePath,
+        checkpointState: body1.checkpointState,
+      }),
+    }),
+  );
+  expect(res2.status).toBe(200);
+  const body2 = (await res2.json()) as {
+    terminal: boolean;
+    cursor: { statePath: string };
+    checkpointStatePath?: string;
+    checkpointState?: unknown;
+  };
+  expect(body2.terminal).toBe(true);
+  // Vercel Blob was NEVER called again after chunk 1.
+  expect(legacyReads).toEqual([legacyPath]);
+  // Terminal state was promoted to non-expiring terminal-checkpoint-state/v1/.
+  expect(body2.checkpointStatePath).toMatch(
+    /^terminal-checkpoint-state\/v1\/urgiis\/cf-urgiis-2026-12-27-cutover\/[a-f0-9-]+\.json\.gz$/,
+  );
+  expect(body2.checkpointStatePath).toBe(body2.cursor.statePath);
+  expect(typeof body2.checkpointState).toBe("string");
+});
+
+test("container always sends explicit checkpointStatePath alongside packed gzip cursors even when checkpointState is unchanged", async () => {
+  const existingPath =
+    "checkpoint-state/v1/autorecycler/cf-ar-packed/00000000-0001.json.gz";
+  const bigFreshness = {
+    asOf: Date.parse("2026-12-27T01:00:00Z"),
+    legacy: Object.fromEntries(
+      Array.from({ length: 12_000 }, (_, i) => [
+        `yard-${i}`,
+        { lastSeenAt: 1798310000000, pad: "x".repeat(80) },
+      ]),
+    ),
+    eligibleYards: ["AR-1"],
+    preservedYards: [],
+  };
+
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: (async (cursor: Record<string, unknown>) => ({
+      source: "autorecycler",
+      status: "paused",
+      cursor: {
+        ...cursor,
+        source: "autorecycler",
+        phase: "ario",
+        yardIndex: 1,
+        statePath: existingPath,
+        freshness: bigFreshness,
+      },
+      pagesProcessed: 1,
+      vehiclesProcessed: 0,
+      uniqueVehicles: 0,
+      duplicateVehicles: 0,
+      rejectedVehicles: 0,
+      errors: [],
+      vehicles: [],
+      yards: [],
+      observedVins: [],
+    })) as never,
+  });
+
+  const res = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "autorecycler",
+        day: "2026-12-27",
+        runId: "cf-ar-packed",
+        checkpointStatePath: existingPath,
+        checkpointState: "gzip:H4sIAAAAAAAA",
+      }),
+    }),
+  );
+  expect(res.status).toBe(200);
+  const body = (await res.json()) as {
+    cursor: unknown;
+    checkpointStatePath?: string;
+    checkpointState?: unknown;
+  };
+  // Cursor exceeded 1 MiB and was gzip-packed; container MUST still send
+  // checkpointStatePath explicitly so the Worker never gunzips the cursor.
+  expect(typeof body.cursor).toBe("string");
+  expect((body.cursor as string).startsWith("gzip:")).toBe(true);
+  expect(body.checkpointStatePath).toBe(existingPath);
+  expect(body.checkpointState).toBeUndefined();
+});
