@@ -41,7 +41,7 @@ export function AdvancedSearch({
           <h2 id="advanced-search-title">Upgrade to use advanced search</h2>
           <p>
             Build Boolean queries, unlock all power filters, save unlimited searches, and get daily
-            arrival alerts with Full ({FullTrial.FIRST_TIME_QUALIFIER}).
+            arrival alerts with {FullTrial.planLabel} ({FullTrial.FIRST_TIME_QUALIFIER}).
           </p>
           <div className="guest-dialog-actions">
             <button type="button" aria-label="Close advanced search" onClick={close}>

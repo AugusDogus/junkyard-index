@@ -1,4 +1,4 @@
-import { plans } from "@junkyard-index/marketing/pricing-plans";
+import { FullTrial, plans } from "@junkyard-index/marketing/pricing-plans";
 import {
   holdPendingDiscordSignIn,
   holdPendingDiscordSignup,
@@ -57,15 +57,14 @@ function NextCheckout({ intent }: { readonly intent: CheckoutIntent | null }) {
   if (intent.legacyLite) {
     return (
       <p className="bg-muted text-foreground rounded-lg px-3 py-2 text-sm">
-        Next: review Full plan options (Lite is closed to new sign-ups; Free includes 1 saved
-        search)
+        Next: review plan options (Lite is closed to new sign-ups; Free includes 1 saved search)
       </p>
     );
   }
 
   return (
     <p className="bg-muted text-foreground rounded-lg px-3 py-2 text-sm">
-      {`Next: Full plan checkout (${priceLabel}, 7\u2011day free trial for first\u2011time subscribers)`}
+      {`Next: ${FullTrial.planLabel} checkout (${priceLabel}, ${FullTrial.FIRST_TIME_QUALIFIER})`}
     </p>
   );
 }
@@ -202,7 +201,7 @@ export function Credentials({ page, destination, ready }: Props) {
     ? hasTrialIntent
       ? checkoutIntent?.legacyLite
         ? "Continue to plan options"
-        : "Continue to Full checkout"
+        : "Continue to checkout"
       : "Create Free Account"
     : "Sign in";
 
@@ -300,7 +299,7 @@ export function Credentials({ page, destination, ready }: Props) {
       </fieldset>
       <p className="text-muted-foreground text-center text-xs leading-relaxed text-pretty">
         {signup
-          ? "Search free with year and distance filters plus 1 saved search. Full adds every result, power filters, unlimited saved searches, and alerts."
+          ? `Search free with year and distance filters plus 1 saved search. ${FullTrial.planName} adds every result, power filters, unlimited saved searches, and alerts.`
           : "Your saved searches and inventory tracking pick up where you left off."}
       </p>
       <p className="text-muted-foreground text-center text-sm">

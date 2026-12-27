@@ -91,7 +91,7 @@ describe("decodeSavedSearchChangeResponse", () => {
     for (const [status, message] of [
       [400, "Add a car first, so we know what to alert you about."],
       [401, "Sign in to access your saved searches."],
-      [403, "Email and Discord alerts are included in the Full plan."],
+      [403, "Email and Discord alerts are included with full access."],
       [503, "Subscription status could not be verified. No changes were made. Please try again."],
     ] as const) {
       const result = await decode(

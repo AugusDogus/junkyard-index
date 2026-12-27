@@ -658,7 +658,7 @@ const CASES: readonly StateCase[] = [
       await dialog.locator("#upgrade-name").fill("Alex Driver");
       await dialog.locator("#upgrade-email").fill("alex@example.com");
       await dialog.locator("#upgrade-password").fill("TestPassword123!");
-      await dialog.getByRole("button", { name: "Continue to Full checkout" }).click();
+      await dialog.getByRole("button", { name: "Continue to checkout" }).click();
 
       const alertText = await dialog.locator('[role="alert"]').textContent();
 
@@ -1433,7 +1433,7 @@ const CASES: readonly StateCase[] = [
     theme: "dark",
     signedIn: true,
     billingOverview: "none",
-    expectText: "Subscribe to Full",
+    expectText: "Get full access",
   },
   {
     name: "subscribe-stripe-trial-dark",
@@ -1456,7 +1456,7 @@ const CASES: readonly StateCase[] = [
     signedIn: true,
     billingOverview: "stripe-checkout",
     trialEligible: false,
-    expectText: "Continue to Full checkout",
+    expectText: "Continue to checkout",
     forbidText: [
       "$0 due today",
       "Start 7\u2011day free trial",
@@ -1481,7 +1481,7 @@ const CASES: readonly StateCase[] = [
     theme: "light",
     signedIn: true,
     billingOverview: "active-full",
-    expectText: "Subscribe to Full",
+    expectText: "Get full access",
   },
   {
     name: "auth-sign-in-dark",

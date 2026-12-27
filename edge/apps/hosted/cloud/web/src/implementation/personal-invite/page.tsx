@@ -2,6 +2,7 @@ import {
   PersonalInvitePayload,
   type PersonalInviteReady,
 } from "@junkyard-index/hosted-cloud-web/personal-invite";
+import { FullTrial } from "@junkyard-index/marketing/pricing-plans";
 import { Badge } from "@junkyard-index/marketing/ui/badge";
 import { buttonVariants } from "@junkyard-index/marketing/ui/button";
 import { createIsomorphicFn, getGlobalStartContext } from "@tanstack/react-start";
@@ -62,14 +63,14 @@ function buildHeadline(data: PersonalInviteReady): string {
 
   if (data.segment === 2) {
     return name
-      ? `Hey ${name}, your 7\u2011day Full trial is ready.`
-      : "Your 7\u2011day Full trial is ready.";
+      ? `Hey ${name}, your 7\u2011day free trial is ready.`
+      : "Your 7\u2011day free trial is ready.";
   }
 
   if (data.segment === 3) {
     return name
-      ? `Hey ${name}, we added a 7\u2011day free trial on Full.`
-      : "We added a 7\u2011day free trial on Full.";
+      ? `Hey ${name}, we added a 7\u2011day free trial for ${FullTrial.planLabel}.`
+      : `We added a 7\u2011day free trial for ${FullTrial.planLabel}.`;
   }
 
   return name
@@ -89,18 +90,18 @@ function buildIntro(data: PersonalInviteReady): string {
   }
 
   if (data.mode === "local-zip" && data.focusLabel && data.radiusMiles) {
-    return `There are ${data.matchCount.toLocaleString()} live vehicles within ${data.radiusMiles} miles of ${data.focusLabel} right now. With a 7\u2011day free trial on Full, you can save searches and get emailed the same day a matching car hits a yard near you.`;
+    return `There are ${data.matchCount.toLocaleString()} live vehicles within ${data.radiusMiles} miles of ${data.focusLabel} right now. With a 7\u2011day free trial, you can save searches and get emailed the same day a matching car hits a yard near you.`;
   }
 
   if (data.segment === 2) {
-    return "Thanks for signing up this week. We were finishing a billing upgrade earlier this week, so paid plans were briefly unavailable. Everything is live again now, and we just added a 7\u2011day free trial on Full so you can try daily alerts and every filter risk-free.";
+    return "Thanks for signing up this week. We were finishing a billing upgrade earlier this week, so paid plans were briefly unavailable. Everything is live again now, and we just added a 7\u2011day free trial so you can try daily alerts and every filter risk-free.";
   }
 
   if (data.segment === 3) {
-    return `We're now indexing ${data.networkVehicles.toLocaleString()} vehicles across ${data.networkYards.toLocaleString()} salvage yards nationwide. Start a 7\u2011day free trial on Full to unlock same-day email and Discord alerts, unlimited saved searches, and every filter.`;
+    return `We're now indexing ${data.networkVehicles.toLocaleString()} vehicles across ${data.networkYards.toLocaleString()} salvage yards nationwide. Start a 7\u2011day free trial to unlock same-day email and Discord alerts, unlimited saved searches, and every filter.`;
   }
 
-  return `A lot has been added since you last stopped by: ${data.networkVehicles.toLocaleString()} live vehicles across ${data.networkYards.toLocaleString()} self-service and full-service yards, plus a new 7\u2011day free trial on our Full plan.`;
+  return `A lot has been added since you last stopped by: ${data.networkVehicles.toLocaleString()} live vehicles across ${data.networkYards.toLocaleString()} self-service and full-service yards, plus a new 7\u2011day free trial for ${FullTrial.planLabel}.`;
 }
 
 function buildSectionHeading(data: PersonalInviteReady): string {
@@ -142,9 +143,7 @@ export function PersonalInvitePage({ data }: { readonly data: PersonalInvitePayl
             This personal link isn&apos;t active
           </h1>
           <p className="text-muted-foreground mt-3 text-sm leading-relaxed text-pretty sm:text-base">
-            {
-              "You can still search live inventory across 400+ salvage yards nationwide or start a 7\u2011day free trial on the Full plan."
-            }
+            {`You can still search live inventory across 400+ salvage yards nationwide or start a 7\u2011day free trial for ${FullTrial.planLabel}.`}
           </p>
           <div className="mt-6 flex flex-wrap justify-end gap-3">
             <a href="/search" className={outlineButtonClass("lg")}>
@@ -220,7 +219,7 @@ export function PersonalInvitePage({ data }: { readonly data: PersonalInvitePayl
             </a>
             ). Cancel anytime.{" "}
             <a href="/pricing" className="text-foreground underline underline-offset-4">
-              Compare Free and Full
+              Compare Free and {FullTrial.planLabel}
             </a>
             .
           </p>

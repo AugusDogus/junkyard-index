@@ -886,7 +886,8 @@ export function GuestSearch({
         >
           <div className="flex flex-col gap-0.5">
             <p className="font-medium">
-              Subscription active. Full results, filters, and saved searches are unlocked.
+              Subscription active. Every result, all filters, and unlimited saved searches are
+              unlocked.
             </p>
             <p className="text-muted-foreground text-xs">
               {searchNeedsLocation
@@ -1092,8 +1093,8 @@ export function GuestSearch({
             </p>
             <p className="guest-locked-notice-body">
               {lockedFilters.canUnlockWith7d
-                ? "Showing all yards right now. View arrivals from the last 7 days for free, or unlock all dates, every result, and daily arrival alerts with a 7\u2011day free trial on Full."
-                : "Showing unfiltered results right now. Unlock power filters, every result, unlimited saved searches, and daily arrival alerts with a 7\u2011day free trial on Full."}
+                ? "Showing all yards right now. View arrivals from the last 7 days for free, or unlock all dates, every result, and daily arrival alerts with a 7\u2011day free trial."
+                : "Showing unfiltered results right now. Unlock power filters, every result, unlimited saved searches, and daily arrival alerts with a 7\u2011day free trial."}
             </p>
           </div>
           <div className="guest-locked-notice-actions">

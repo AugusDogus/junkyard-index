@@ -1,3 +1,4 @@
+import { FullTrial } from "@junkyard-index/marketing/pricing-plans";
 import {
   Select,
   SelectContent,
@@ -175,7 +176,7 @@ export function SearchFilters({
     <PaidFilters search={search} update={update} layout={layout} disabled={confirmingPlan} />
   ) : (
     <div className="guest-filters-locked">
-      <ul aria-label="Filters included with Full">
+      <ul aria-label={`Filters included with ${FullTrial.planLabel}`}>
         {lockedFacets.map((facet) => (
           <li key={facet}>
             <button

@@ -1,5 +1,6 @@
 import "./home-faq.css";
 import { ArrowUpRight } from "lucide-react";
+import { FullTrial } from "../pricing/plans.ts";
 import { HOME_FAQ_ENTRIES } from "./home-metadata.ts";
 
 const inlineLinkClassName =
@@ -61,8 +62,8 @@ const FAQ_ITEMS = [
     answer: (
       <p>
         Yes. Searches are free and unlimited, each shows its first 24 results, and free accounts
-        include 1 saved search. Full adds every result, advanced filters, unlimited saved searches,
-        and email and Discord arrival alerts. See the{" "}
+        include 1 saved search. {FullTrial.planName} adds every result, advanced filters, unlimited
+        saved searches, and email and Discord arrival alerts. See the{" "}
         <a href="/pricing" className={inlineLinkClassName}>
           plan comparison
         </a>{" "}
@@ -74,9 +75,9 @@ const FAQ_ITEMS = [
     question: HOME_FAQ_ENTRIES[5].question,
     answer: (
       <p>
-        Yes. With the Full plan, save a search and enable email or Discord alerts. We notify you
-        when newly indexed vehicles match it. You can choose which saved searches send alerts and
-        how you receive them.
+        Yes. With {FullTrial.planLabel}, save a search and enable email or Discord alerts. We notify
+        you when newly indexed vehicles match it. You can choose which saved searches send alerts
+        and how you receive them.
       </p>
     ),
   },

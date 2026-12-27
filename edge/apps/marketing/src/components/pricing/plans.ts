@@ -45,6 +45,9 @@ export const publicTiers = ["free", "full"] as const;
 
 export type Tier = (typeof tiers)[number];
 
+export const PAID_PLAN_NAME = "Full access";
+export const PAID_PLAN_LABEL = PAID_PLAN_NAME.toLowerCase();
+
 export const plans = {
   free: {
     name: "Free",
@@ -74,7 +77,7 @@ export const plans = {
     ],
   },
   full: {
-    name: "Full",
+    name: PAID_PLAN_NAME,
     monthly: 7,
     annual: 60,
     description: "Every result, all power filters, unlimited saved searches, and arrival alerts.",
@@ -129,7 +132,7 @@ export function pricingStructuredData(origin: string) {
 
       const base = {
         "@type": "Offer" as const,
-        name: "Junkyard Index " + plan.name,
+        name: "Junkyard Index " + (tier === "full" ? PAID_PLAN_LABEL : plan.name),
         description: plan.description,
         price: String(plan.monthly),
         priceCurrency: "USD" as const,
@@ -249,34 +252,34 @@ function pricingCardSubline(viewer: PricingViewer, eligibility: TrialEligibility
 
 function pricingProofLine(eligibility: TrialEligibility): string {
   if (eligibility === "confirmed") {
-    return `${SEVEN_DAY} free trial on Full. $0 due today, cancel anytime.`;
+    return `${SEVEN_DAY} free trial for ${PAID_PLAN_LABEL}. $0 due today, cancel anytime.`;
   }
 
   if (eligibility === "ineligible") {
-    return `Full is ${price("full", "annual").amount}/mo billed annually ($${plans.full.annual}/yr) or $${plans.full.monthly}/mo. Cancel anytime.`;
+    return `${PAID_PLAN_NAME} is ${price("full", "annual").amount}/mo billed annually ($${plans.full.annual}/yr) or $${plans.full.monthly}/mo. Cancel anytime.`;
   }
 
-  return `Full includes a ${FIRST_TIME_QUALIFIER}. Cancel anytime.`;
+  return `${PAID_PLAN_NAME} includes a ${FIRST_TIME_QUALIFIER}. Cancel anytime.`;
 }
 
 function modalSubline(interval: Interval, eligibility: TrialEligibility): string {
   const sentence = priceSentence(interval);
 
   if (eligibility === "confirmed") {
-    return `Start a ${SEVEN_DAY} free trial on Full. $0 due today, then ${sentence}. Cancel anytime.`;
+    return `Start a ${SEVEN_DAY} free trial. $0 due today, then ${sentence}. Cancel anytime.`;
   }
 
   if (eligibility === "ineligible") {
-    return `Full is ${sentence}. Cancel anytime from Manage Subscription.`;
+    return `${PAID_PLAN_NAME} is ${sentence}. Cancel anytime from Manage Subscription.`;
   }
 
-  return `Full is ${sentence} (${FIRST_TIME_QUALIFIER}). Cancel anytime.`;
+  return `${PAID_PLAN_NAME} is ${sentence} (${FIRST_TIME_QUALIFIER}). Cancel anytime.`;
 }
 
 function modalCtaLabel(eligibility: TrialEligibility, sessionCreated: boolean): string {
   if (sessionCreated) return "Retry Stripe checkout";
 
-  return eligibility === "confirmed" ? START_TRIAL_LABEL : "Continue to Full checkout";
+  return eligibility === "confirmed" ? START_TRIAL_LABEL : "Continue to checkout";
 }
 
 function subscribeLead(eligibility: TrialEligibility): string {
@@ -288,7 +291,7 @@ function subscribeLead(eligibility: TrialEligibility): string {
 function subscribeCtaLabel(eligibility: TrialEligibility, stripe: boolean): string {
   if (eligibility === "confirmed" && stripe) return START_TRIAL_LABEL;
 
-  return stripe ? "Continue to Full checkout" : "Continue to Polar checkout";
+  return stripe ? "Continue to checkout" : "Continue to Polar checkout";
 }
 
 function featuresFor(tier: Tier, _eligibility: TrialEligibility): readonly string[] {
@@ -296,6 +299,8 @@ function featuresFor(tier: Tier, _eligibility: TrialEligibility): readonly strin
 }
 
 export const FullTrial = {
+  planName: PAID_PLAN_NAME,
+  planLabel: PAID_PLAN_LABEL,
   SEVEN_DAY,
   FIRST_TIME,
   badgeLabel: BADGE_LABEL,
@@ -341,7 +346,7 @@ export function planAction(viewer: PricingViewer, tier: Tier, interval: Interval
               tier === "full"
                 ? viewer.trialEligible === true
                   ? START_TRIAL_LABEL
-                  : "Continue to Full checkout"
+                  : "Continue to checkout"
                 : "Get " + plans[tier].name,
             href: "/subscribe?" + selection,
           };
@@ -356,7 +361,7 @@ export function planAction(viewer: PricingViewer, tier: Tier, interval: Interval
             label:
               tier === "full"
                 ? viewer.trialEligible === false
-                  ? "Continue to Full checkout"
+                  ? "Continue to checkout"
                   : START_TRIAL_LABEL
                 : "Get " + plans[tier].name,
             href: "/subscribe?" + selection,
@@ -368,16 +373,18 @@ export function planAction(viewer: PricingViewer, tier: Tier, interval: Interval
 
           return {
             kind: "link",
-            label: tier === "lite" ? "Manage Lite" : "Change to Full",
+            label: tier === "lite" ? "Manage Lite" : "Change to " + PAID_PLAN_LABEL,
             href: "/settings/billing",
           };
 
         case "active-full":
-          if (tier === "free") return { kind: "disabled", label: "Included in Full" };
+          if (tier === "free") {
+            return { kind: "disabled", label: "Included in " + PAID_PLAN_LABEL };
+          }
 
           return {
             kind: "link",
-            label: tier === "full" ? "Manage Full" : "Change to Lite",
+            label: tier === "full" ? "Manage subscription" : "Change to Lite",
             href: "/settings/billing",
           };
 

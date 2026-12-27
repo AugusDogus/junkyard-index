@@ -1,3 +1,4 @@
+import { FullTrial } from "@junkyard-index/marketing/pricing-plans";
 import {
   ALERT_TARGET_REQUIRED_MESSAGE,
   hasSavedSearchAlertTarget,
@@ -23,8 +24,7 @@ type Tier = "free" | "lite" | "full" | "unconfirmed";
 
 const FREE_SAVED_SEARCH_LIMIT = 1;
 
-const FREE_LIMIT_MESSAGE =
-  "Free accounts include 1 saved search. Delete or edit your existing search, or upgrade to Full for unlimited saved searches and arrival alerts.";
+const FREE_LIMIT_MESSAGE = `Free accounts include 1 saved search. Delete or edit your existing search, or get ${FullTrial.planLabel} for unlimited saved searches and arrival alerts.`;
 
 type Publication = Effect.Effect<number, SavedSearchProblem, SqlClient.SqlClient>;
 
@@ -116,8 +116,7 @@ const planAccess = Effect.fnUntraced(function* (
   if ((enableEmail || enableDiscord) && tier !== "full")
     return yield* new SavedSearchProblem({
       status: 403,
-      message:
-        "Email and Discord alerts are included in the Full plan. Upgrade at /pricing to enable alerts.",
+      message: `Email and Discord alerts are included with ${FullTrial.planLabel}. Upgrade at /pricing to enable alerts.`,
     });
 
   if (enableDiscord && !(yield* savedSearchDiscordReady(userId)))
