@@ -46,6 +46,7 @@ import {
 } from "./public.ts";
 import {
   EngineTransport,
+  StreamTransportFailure,
   TransportFailure,
   computeDeferredCooldownMs,
   type ChunkTransportSession,
@@ -572,6 +573,8 @@ function fetchAndReadOnce<TRow, TState extends JsonValue | undefined>(
       bypassCache,
     });
 
+    const bodyStream = body.stream;
+
     const outcome = yield* Effect.tryPromise({
       try: () =>
         Promise.resolve(
@@ -580,13 +583,24 @@ function fetchAndReadOnce<TRow, TState extends JsonValue | undefined>(
             priorRun: ctx.priorRun,
           }),
         ),
-      catch: (cause) =>
-        new ReadError(
-          cause instanceof Error ? cause.message : `Source read threw: ${String(cause)}`,
-        ),
-    });
+      catch: (cause): TransportFailure | ReadError =>
+        cause instanceof StreamTransportFailure
+          ? cause.failure
+          : new ReadError(
+              cause instanceof Error ? cause.message : `Source read threw: ${String(cause)}`,
+            ),
+    }).pipe(
+      Effect.ensuring(
+        bodyStream !== undefined ? Effect.promise(() => bodyStream.cancel()) : Effect.void,
+      ),
+    );
 
-    return { body, outcome };
+    const resolvedBody =
+      bodyStream !== undefined && bodyStream.bytesRead() > body.bytes
+        ? { ...body, bytes: bodyStream.bytesRead() }
+        : body;
+
+    return { body: resolvedBody, outcome };
   });
 }
 

@@ -2,7 +2,12 @@ import { Data, Schema } from "effect";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import type { AcceptedYard, KeptYard, YardOutcome } from "./brand.ts";
 
-export { normalizeCanonicalMake } from "@junkyard-index/inventory/canonical-make";
+export {
+  matchCanonicalMakePrefix,
+  normalizeCanonicalMake,
+} from "@junkyard-index/inventory/canonical-make";
+
+export { Region } from "@junkyard-index/inventory/region";
 
 export { YardService } from "@junkyard-index/inventory/yard-service";
 
@@ -13,6 +18,13 @@ export { inventoryVin } from "../inventory-vin.ts";
 export { inventoryVinWithCheckDigit } from "../inventory-vin-check-digit.ts";
 
 export { IngestionSource, Schema };
+
+export {
+  detachHtmlString,
+  parseHtmlStream,
+  type HtmlStreamHandlers,
+  type ParseHtmlStreamOptions,
+} from "./html-stream.ts";
 
 export {
   readHtmlTable,
@@ -186,6 +198,7 @@ export const PageRequest = Schema.Struct({
   allowedStatuses: opt(Schema.Array(Schema.Int)),
   allowCrossHostRedirect: opt(Schema.Boolean),
   allowedContentTypes: opt(Schema.Array(Schema.String)),
+  streamBody: opt(Schema.Boolean),
   yardCode: opt(Schema.String),
   slice: opt(PageSlice),
 });
@@ -197,6 +210,12 @@ export interface PageCacheMetadata {
   readonly ageSeconds: number | null;
 }
 
+export interface PageBodyStream {
+  readonly forEachTextChunk: (onChunk: (chunk: string) => void) => Promise<number>;
+  readonly bytesRead: () => number;
+  readonly cancel: () => Promise<void>;
+}
+
 export interface PageBody {
   readonly finalUrl: string;
   readonly status: number;
@@ -205,6 +224,7 @@ export interface PageBody {
   readonly contentType: string | null;
   readonly bytes: number;
   readonly body: string;
+  readonly stream?: PageBodyStream | undefined;
 }
 
 const CACHED_STATUS = new Set(["HIT", "STALE", "UPDATING", "REVALIDATED"]);
