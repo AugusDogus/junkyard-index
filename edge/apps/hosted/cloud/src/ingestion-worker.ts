@@ -75,13 +75,17 @@ import type { RunDiagnostics } from "./ingestion/run-diagnostics.ts";
 import {
   createOperatorPassCoordinator,
   summarizePassResult,
+  type ClearDrainResult,
+  type DrainStateSnapshot,
   type EnqueueOperatorPassResult,
   type OperatorPassRequest,
   type OperatorPassStatusSnapshot,
   type OperatorPassStorage,
+  type SetDrainResult,
 } from "./ingestion/pass-runner.ts";
 import { readPausedSources } from "./source-pause.ts";
 import {
+  activeInFlightSources,
   activeLargeSlotNames,
   activeLargeSources,
   dueSources,
@@ -93,6 +97,7 @@ import {
   passComplete,
   selectPassBatch,
   selectPassSources,
+  STALE_IN_FLIGHT_TAKEOVER_MS,
 } from "./ingestion/schedule.ts";
 
 export class DailyIngestion extends Cloudflare.Worker<DailyIngestion, {}>()("DailyIngestion") {}
@@ -102,6 +107,9 @@ interface IngestionPassRunnerRpc extends Cloudflare.DurableObjectShape {
     request: OperatorPassRequest,
   ) => Effect.Effect<EnqueueOperatorPassResult, never, RuntimeContext>;
   readonly getStatus: () => Effect.Effect<OperatorPassStatusSnapshot, never, RuntimeContext>;
+  readonly getDrainState: () => Effect.Effect<DrainStateSnapshot, never, RuntimeContext>;
+  readonly setDrain: (ttlMs?: number) => Effect.Effect<SetDrainResult, never, RuntimeContext>;
+  readonly clearDrain: () => Effect.Effect<ClearDrainResult, never, RuntimeContext>;
 }
 
 class IngestionPassRunner extends Cloudflare.DurableObject<
@@ -227,6 +235,76 @@ const RunRequest = Schema.Struct({
   maxSources: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 94 }))),
   republish: Schema.optionalKey(Schema.Boolean),
 });
+
+const DrainRequest = Schema.Struct({
+  active: Schema.optionalKey(Schema.Boolean),
+  ttlMs: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER)),
+  ),
+});
+
+const DrainRequestFromJson = Schema.fromJsonString(DrainRequest);
+
+export interface DrainEndpointDispatch<E = never> {
+  readonly setDrain: (ttlMs?: number) => Effect.Effect<SetDrainResult>;
+  readonly clearDrain: () => Effect.Effect<ClearDrainResult>;
+  readonly getActiveSources: () => Effect.Effect<readonly IngestionSource[], E>;
+}
+
+export function handleDrainRequest<E = never>(
+  method: "POST" | "DELETE",
+  body: typeof DrainRequest.Type,
+  dispatch: DrainEndpointDispatch<E>,
+) {
+  return Effect.gen(function* () {
+    const activeSources = yield* dispatch.getActiveSources();
+
+    if (method === "DELETE" || body.active === false) {
+      const cleared = yield* dispatch.clearDrain();
+
+      return {
+        status: 200 as const,
+        body: {
+          ...cleared,
+          activeSources,
+        },
+      };
+    }
+
+    const drained = yield* dispatch.setDrain(body.ttlMs);
+
+    return {
+      status: 200 as const,
+      body: {
+        ...drained,
+        activeSources,
+      },
+    };
+  });
+}
+
+export function runCronTickWithDrain<A, E, R>(params: {
+  readonly day: typeof IngestionDay.Type;
+  readonly getDrainState: () => Effect.Effect<DrainStateSnapshot>;
+  readonly executePass: () => Effect.Effect<A, E, R>;
+}) {
+  return Effect.gen(function* () {
+    const drain = yield* params.getDrainState();
+
+    if (drain.active) {
+      return {
+        day: params.day,
+        status: "draining" as const,
+        drainUntil: drain.drainUntil,
+        dueCount: 0,
+        processedCount: 0,
+        outcomes: [],
+      };
+    }
+
+    return yield* params.executePass();
+  });
+}
 
 export function planRunRequest(body: typeof RunRequest.Type, currentDay: typeof IngestionDay.Type) {
   return Effect.gen(function* () {
@@ -401,6 +479,7 @@ export function buildIngestionStatusPayload(params: {
   readonly lastPublishedAt: ReadonlyMap<IngestionSource, number>;
   readonly resumableSources: ReadonlySet<IngestionSource>;
   readonly operatorPasses: OperatorPassStatusSnapshot | null;
+  readonly activeSources?: readonly IngestionSource[];
 }) {
   const due = dueSources({
     days: params.days,
@@ -429,6 +508,10 @@ export function buildIngestionStatusPayload(params: {
     maxConcurrentLargeSources: MAX_CONCURRENT_LARGE_SOURCES,
   });
 
+  const activeSources = params.activeSources ?? activeInFlightSources(params.days, params.nowMs);
+  const drainUntil = params.operatorPasses?.drainUntil ?? null;
+  const drainActive = drainUntil !== null && params.nowMs < drainUntil;
+
   return {
     day: params.day,
     enabledCount: params.enabled.length,
@@ -454,6 +537,12 @@ export function buildIngestionStatusPayload(params: {
     }),
     days: params.days,
     operatorPasses: params.operatorPasses,
+    drain: {
+      active: drainActive,
+      drainUntil: drainActive ? drainUntil : null,
+      activeSources,
+      activeOperatorPass: params.operatorPasses?.active?.passId ?? null,
+    },
   };
 }
 
@@ -566,6 +655,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
     state: ProviderReportState,
   ) => Effect.Effect<void>,
   publishSemaphore: Semaphore.Semaphore,
+  checkDrain: () => Effect.Effect<boolean>,
 ) {
   const baseUrl = yield* containerUrl;
   const secret = yield* containerSecret;
@@ -587,6 +677,30 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
   if (enabled === null) return { day: params.day, status: "not_enrolled" as const, outcomes: [] };
 
   if (!enabled.length) return { day: params.day, status: "disabled" as const, outcomes: [] };
+
+  if (yield* checkDrain()) {
+    return {
+      day: params.day,
+      status: "draining" as const,
+      dueCount: 0,
+      processedCount: 0,
+      drained: true,
+      outcomes: [],
+    };
+  }
+
+  let drainedDuringPass = false;
+
+  const shouldDrain = () =>
+    checkDrain().pipe(
+      Effect.tap((active) =>
+        active
+          ? Effect.sync(() => {
+              drainedDuringPass = true;
+            })
+          : Effect.void,
+      ),
+    );
 
   const nowMs = yield* Clock.currentTimeMillis;
   const passDeadlineMs = nowMs + SOFT_PASS_DEADLINE_MS;
@@ -649,6 +763,8 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
               const laneOutcomes: SourceRunOutcome[] = [];
 
               for (const source of lane.sources) {
+                if (yield* shouldDrain()) break;
+
                 const currentMs = yield* Clock.currentTimeMillis;
 
                 if (currentMs >= passDeadlineMs) break;
@@ -680,6 +796,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
                   progressStore: progressStoreForSource(source),
                   resumeDays: RESUME_DAYS[source] ?? 0,
                   withPublishLock,
+                  shouldDrain,
                   onPublished: saveHandoff,
                   onDiagnostics: saveDiagnostics,
                   onProviderStatus: (state) => reportProviderStatus(source, state),
@@ -765,6 +882,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
     dueCount: due.length,
     processedCount: executedOutcomes.length,
     ...(heldLargeSources.length > 0 ? { heldLargeSources } : undefined),
+    drained: drainedDuringPass,
     outcomes,
   };
 });
@@ -990,7 +1108,7 @@ export default DailyIngestion.make(
         Effect.ignore,
       );
 
-    const executeDuePass = (passInput: PassInput) =>
+    const executeDuePass = (passInput: PassInput, checkDrain: () => Effect.Effect<boolean>) =>
       runDuePass(
         passInput,
         database,
@@ -1004,6 +1122,7 @@ export default DailyIngestion.make(
         progressStoreForSource,
         reportProviderStatus,
         publishSemaphore,
+        checkDrain,
       );
 
     const passRunnerLive = IngestionPassRunner.make(
@@ -1031,13 +1150,16 @@ export default DailyIngestion.make(
           const coordinator = yield* createOperatorPassCoordinator({
             storage,
             now: () => Clock.currentTimeMillis,
-            runPass: (pass) =>
-              executeDuePass({
-                day: pass.day,
-                republish: pass.republish,
-                ...(pass.sources !== undefined ? { requestedSources: pass.sources } : undefined),
-                ...(pass.maxSources !== undefined ? { maxSources: pass.maxSources } : undefined),
-              }).pipe(
+            runPass: (pass, shouldDrain) =>
+              executeDuePass(
+                {
+                  day: pass.day,
+                  republish: pass.republish,
+                  ...(pass.sources !== undefined ? { requestedSources: pass.sources } : undefined),
+                  ...(pass.maxSources !== undefined ? { maxSources: pass.maxSources } : undefined),
+                },
+                shouldDrain,
+              ).pipe(
                 Effect.tap((result) =>
                   Effect.logInfo("Daily ingestion operator pass completed", {
                     passId: pass.passId,
@@ -1052,6 +1174,9 @@ export default DailyIngestion.make(
           return {
             enqueue: (request: OperatorPassRequest) => coordinator.enqueue(request),
             getStatus: () => coordinator.getStatus(),
+            getDrainState: () => coordinator.getDrainState(),
+            setDrain: (ttlMs?: number) => coordinator.setDrain(ttlMs),
+            clearDrain: () => coordinator.clearDrain(),
             alarm: () => coordinator.alarm(),
           };
         });
@@ -1060,14 +1185,50 @@ export default DailyIngestion.make(
 
     const passRunnerNamespace = yield* IngestionPassRunner.pipe(Effect.provide(passRunnerLive));
 
+    const readDrainState = () =>
+      passRunnerNamespace
+        .getByName(OPERATOR_PASS_DO_NAME)
+        .getDrainState()
+        .pipe(
+          Effect.provide(RuntimeContext.phantom),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to read drain state from IngestionPassRunner DO", {
+              cause: Cause.pretty(cause).slice(0, 300),
+            }).pipe(Effect.as({ active: false, drainUntil: null } satisfies DrainStateSnapshot)),
+          ),
+        );
+
+    const readActiveSources = (nowMs: number, primaryDays?: readonly IngestionSourceDay[]) =>
+      Effect.gen(function* () {
+        const today = utcDay(nowMs);
+
+        const daysToCheck =
+          primaryDays !== undefined ? [...primaryDays] : [...(yield* listSourceDays(today))];
+
+        if (nowMs - Date.parse(today) < STALE_IN_FLIGHT_TAKEOVER_MS) {
+          const yesterday = utcDay(nowMs - 86_400_000);
+          daysToCheck.push(...(yield* listSourceDays(yesterday)));
+        }
+
+        return [...new Set(activeInFlightSources(daysToCheck, nowMs))];
+      }).pipe(Effect.provide(database));
+
     yield* Cloudflare.Workers.cron(passCron, ({ scheduledTime }) =>
       Effect.gen(function* () {
         const day = utcDay(Number(scheduledTime));
 
-        const result = yield* executeDuePass({
+        const result = yield* runCronTickWithDrain({
           day,
-          maxSources: CRON_BATCH_LIMIT,
-          republish: false,
+          getDrainState: readDrainState,
+          executePass: () =>
+            executeDuePass(
+              {
+                day,
+                maxSources: CRON_BATCH_LIMIT,
+                republish: false,
+              },
+              () => readDrainState().pipe(Effect.map((drain) => drain.active)),
+            ),
         });
 
         yield* Effect.logInfo("Daily ingestion cron tick", result);
@@ -1133,6 +1294,11 @@ export default DailyIngestion.make(
               ),
             );
 
+          const activeSources = yield* readActiveSources(
+            nowMs,
+            day === utcDay(nowMs) ? days : undefined,
+          );
+
           return yield* HttpServerResponse.json(
             buildIngestionStatusPayload({
               day,
@@ -1143,8 +1309,47 @@ export default DailyIngestion.make(
               lastPublishedAt,
               resumableSources,
               operatorPasses,
+              activeSources,
             }),
           );
+        }
+
+        if ((req.method === "POST" || req.method === "DELETE") && url.pathname === "/drain") {
+          let requestBody: typeof DrainRequest.Type = {};
+
+          if (req.method === "POST") {
+            const rawText = yield* req.text;
+
+            if (rawText.trim().length > 0) {
+              const decoded = yield* Schema.decodeUnknownEffect(DrainRequestFromJson)(rawText).pipe(
+                Effect.result,
+              );
+
+              if (Result.isFailure(decoded)) {
+                return yield* HttpServerResponse.json(
+                  { error: "Invalid drain request payload." },
+                  { status: 400, headers: { "cache-control": "private, no-store" } },
+                );
+              }
+
+              requestBody = decoded.success;
+            }
+          }
+
+          const passRunnerStub = passRunnerNamespace.getByName(OPERATOR_PASS_DO_NAME);
+
+          const response = yield* handleDrainRequest(req.method, requestBody, {
+            setDrain: (ttlMs) =>
+              passRunnerStub.setDrain(ttlMs).pipe(Effect.provide(RuntimeContext.phantom)),
+            clearDrain: () =>
+              passRunnerStub.clearDrain().pipe(Effect.provide(RuntimeContext.phantom)),
+            getActiveSources: () => readActiveSources(nowMs),
+          });
+
+          return yield* HttpServerResponse.json(response.body, {
+            status: response.status,
+            headers: { "cache-control": "private, no-store" },
+          });
         }
 
         if (req.method === "GET" && url.pathname.startsWith("/handoff/")) {
