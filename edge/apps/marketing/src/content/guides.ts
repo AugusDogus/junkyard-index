@@ -85,7 +85,7 @@ export const GUIDE_ARTICLES: readonly GuideArticle[] = [
         },
         {
           criterion: "New arrival alerts",
-          left: "Automated email and Discord alerts per saved search (Full plan: $7/mo or $60/yr, 7-day free trial)",
+          left: "Automated email and Discord alerts per saved search (full access: $7/mo or $60/yr, 7-day free trial)",
           right: "Email vehicle alerts on supported Row52 yards",
         },
         {
@@ -95,7 +95,7 @@ export const GUIDE_ARTICLES: readonly GuideArticle[] = [
         },
         {
           criterion: "Pricing",
-          left: "Free (unlimited searches, first 24 results, 1 saved search), Full ($7/mo or $60/yr, 7-day free trial)",
+          left: "Free (unlimited searches, first 24 results, 1 saved search), Full access ($7/mo or $60/yr, 7-day free trial)",
           right: "Free vehicle search; fees apply when hiring a Parts Puller",
         },
       ],
@@ -146,7 +146,7 @@ export const GUIDE_ARTICLES: readonly GuideArticle[] = [
       {
         question: "Is Junkyard Index free to use like Row52?",
         answer:
-          "Yes. Searches on Junkyard Index are free and unlimited with year range and distance radius filters, showing the first 24 results per search and 1 saved search. The optional Full plan ($7/mo or $60/yr, with a 7-day free trial for first-time subscribers) adds every result, power filters, unlimited saved searches, and email or Discord alerts.",
+          "Yes. Searches on Junkyard Index are free and unlimited with year range and distance radius filters, showing the first 24 results per search and 1 saved search. Paid full access ($7/mo or $60/yr, with a 7-day free trial for first-time subscribers) adds every result, power filters, unlimited saved searches, and email or Discord alerts.",
       },
       {
         question: "Which tool is better for finding rare donor cars quickly?",
@@ -178,7 +178,7 @@ export const GUIDE_ARTICLES: readonly GuideArticle[] = [
     ],
     ctaHeading: "Search Row52, LKQ, and regional yards together",
     ctaBody:
-      "Run a free search across every tracked yard in your area, or start a 7-day free trial on Full for daily email and Discord arrival alerts.",
+      "Run a free search across every tracked yard in your area, or start a 7-day free trial for daily email and Discord arrival alerts.",
     ctaPrimary: { label: "Search live inventory", href: "/search" },
     ctaSecondary: { label: "Compare plans", href: "/pricing" },
   },
@@ -426,7 +426,7 @@ export const GUIDE_ARTICLES: readonly GuideArticle[] = [
       "Set up automated email and Discord alerts when a matching donor vehicle arrives at LKQ Pick Your Part, Pick-n-Pull, Pull-A-Part, or regional salvage yards.",
     updatedAt: "2026-12-21",
     updatedLabel: "Dec 21, 2026",
-    tldr: "To get notified as soon as a donor car hits a salvage yard near you, run a filtered search on Junkyard Index (year range, make, model, radius, and optional drivetrain, transmission, engine, or trim), save the search, and toggle email or Discord alerts on the Full plan ($7/mo or $60/yr, with a 7-day free trial). Alerts fire whenever newly indexed vehicles match your criteria across 400+ tracked yards.",
+    tldr: "To get notified as soon as a donor car hits a salvage yard near you, run a filtered search on Junkyard Index (year range, make, model, radius, and optional drivetrain, transmission, engine, or trim), save the search, and toggle email or Discord alerts with full access ($7/mo or $60/yr, with a 7-day free trial). Alerts fire whenever newly indexed vehicles match your criteria across 400+ tracked yards.",
     steps: [
       {
         name: "Check compatible donor years and trims",
@@ -446,7 +446,7 @@ export const GUIDE_ARTICLES: readonly GuideArticle[] = [
       {
         name: "Save the search and enable email or Discord alerts",
         detail:
-          "Save your search criteria and turn on email alerts, Discord alerts, or both on the Full plan ($7/mo or $60/yr, starting with a 7-day free trial for first-time subscribers).",
+          "Save your search criteria and turn on email alerts, Discord alerts, or both with full access ($7/mo or $60/yr, starting with a 7-day free trial for first-time subscribers).",
       },
       {
         name: "Verify arrival date and row before heading to the yard",
@@ -483,14 +483,14 @@ export const GUIDE_ARTICLES: readonly GuideArticle[] = [
       {
         question: "How much do salvage yard alerts cost?",
         answer:
-          "Email and Discord arrival alerts are included on the Full plan at $7/month or $60/year, with a 7-day free trial for first-time subscribers. Free accounts include 1 saved search without arrival alerts.",
+          "Email and Discord arrival alerts are included with full access at $7/month or $60/year, with a 7-day free trial for first-time subscribers. Free accounts include 1 saved search without arrival alerts.",
       },
     ],
     relatedLinks: [
       {
         label: "Start a 7-day free trial for alerts",
         href: "/pricing",
-        note: "Compare Free and Full plans",
+        note: "Compare Free and full access",
       },
       {
         label: "Search live salvage inventory",

@@ -278,7 +278,7 @@ function Subscribe() {
   return (
     <main className="mx-auto max-w-xl px-4 py-8 sm:px-6 sm:py-10 lg:px-8">
       <h1 className="mb-1.5 text-2xl font-semibold tracking-tight text-balance sm:text-3xl">
-        Subscribe to Full
+        {`Get ${FullTrial.planLabel}`}
       </h1>
       <p className="text-ink-2 mb-5 text-sm">{FullTrial.subscribeLead(eligibility)}</p>
       {legacyLite && (
@@ -289,9 +289,9 @@ function Subscribe() {
           <p className="font-medium">The Lite plan is no longer available for new sign-ups.</p>
           <p className="text-ink-2 mt-1 text-xs leading-relaxed sm:text-sm">
             Everything Lite included (every result, all power filters, and unlimited saved searches)
-            is now in Full (${plans.full.monthly}/mo or ${plans.full.annual}/yr, with a{" "}
-            {FullTrial.FIRST_TIME_QUALIFIER}), and Free accounts now include 1 saved search. Nothing
-            has been charged.{" "}
+            is now included with {FullTrial.planLabel} (${plans.full.monthly}/mo or $
+            {plans.full.annual}/yr, with a {FullTrial.FIRST_TIME_QUALIFIER}), and Free accounts now
+            include 1 saved search. Nothing has been charged.{" "}
             <a
               href={
                 effectiveReturnTo
@@ -300,7 +300,7 @@ function Subscribe() {
               }
               className="text-foreground font-medium underline underline-offset-4"
             >
-              Compare Free and Full
+              {`Compare Free and ${FullTrial.planLabel}`}
             </a>
           </p>
         </aside>
@@ -349,7 +349,7 @@ function Subscribe() {
         <section className={panel}>
           <div className="flex items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-lg font-semibold">{plan.name} Plan</h2>
+              <h2 className="text-lg font-semibold">{plan.name}</h2>
               {fullTrial && <Badge>{FullTrial.badgeLabel}</Badge>}
             </div>
             <a

@@ -1,3 +1,4 @@
+import { FullTrial } from "../pricing/plans.ts";
 import { siteOrigin } from "../../content/site-origin.ts";
 
 export const HOME_FAQ_ENTRIES = [
@@ -23,13 +24,11 @@ export const HOME_FAQ_ENTRIES = [
   },
   {
     question: "Is Junkyard Index free to use?",
-    answerText:
-      "Yes. Searches are free and unlimited, each shows its first 24 results, and free accounts include 1 saved search. Full adds every result, advanced filters, unlimited saved searches, and email and Discord arrival alerts. See the plan comparison for details.",
+    answerText: `Yes. Searches are free and unlimited, each shows its first 24 results, and free accounts include 1 saved search. ${FullTrial.planName} adds every result, advanced filters, unlimited saved searches, and email and Discord arrival alerts. See the plan comparison for details.`,
   },
   {
     question: "Can I get an alert when a vehicle arrives?",
-    answerText:
-      "Yes. With the Full plan, save a search and enable email or Discord alerts. We notify you when newly indexed vehicles match it. You can choose which saved searches send alerts and how you receive them.",
+    answerText: `Yes. With ${FullTrial.planLabel}, save a search and enable email or Discord alerts. We notify you when newly indexed vehicles match it. You can choose which saved searches send alerts and how you receive them.`,
   },
 ] as const;
 

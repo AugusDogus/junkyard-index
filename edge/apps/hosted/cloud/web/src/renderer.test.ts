@@ -129,7 +129,7 @@ test("serves canonical authentication documents while keeping the reset token ou
     expect(html).not.toContain("sensitive-token");
     expect(html).not.toContain("private-email");
 
-    if (page === "sign-up") expect(html).toContain("Next: review Full plan options");
+    if (page === "sign-up") expect(html).toContain("Next: review plan options");
   }
 });
 
@@ -560,9 +560,9 @@ test("sign-up preserves qualified Full trial and routes legacy Lite intent clean
   const fullHtml = await fullRes.text();
   expect(fullRes.status).toBe(200);
   expect(fullHtml).toContain(
-    "Next: Full plan checkout ($60/yr, 7\u2011day free trial for first\u2011time subscribers)",
+    "Next: full access checkout ($60/yr, 7\u2011day free trial for first\u2011time subscribers)",
   );
-  expect(fullHtml).toContain("Continue to Full checkout");
+  expect(fullHtml).toContain("Continue to checkout");
   expect(fullHtml).toContain('data-slot="checkbox"');
   expect(fullHtml).not.toContain("$0 today");
   expect(fullHtml).not.toContain("$0 due today");
@@ -580,7 +580,7 @@ test("sign-up preserves qualified Full trial and routes legacy Lite intent clean
 
   const liteHtml = await liteRes.text();
   expect(liteRes.status).toBe(200);
-  expect(liteHtml).toContain("Next: review Full plan options");
+  expect(liteHtml).toContain("Next: review plan options");
   expect(liteHtml).toContain("Continue to plan options");
 
   const freeRes = await server.fetch(
@@ -643,7 +643,7 @@ test("/subscribe renders trial copy only when server confirms trial eligibility"
 
   const eligibleHtml = await eligibleRes.text();
   expect(eligibleRes.status).toBe(200);
-  expect(eligibleHtml).toContain("Subscribe to Full");
+  expect(eligibleHtml).toContain("Get full access");
   expect(eligibleHtml).toContain("Start 7\u2011day free trial");
   expect(eligibleHtml).toContain("$0 due today");
   expect(eligibleHtml).toContain("Save 29%");
@@ -665,7 +665,7 @@ test("/subscribe renders trial copy only when server confirms trial eligibility"
 
   const returningHtml = await returningRes.text();
   expect(returningRes.status).toBe(200);
-  expect(returningHtml).toContain("Continue to Full checkout");
+  expect(returningHtml).toContain("Continue to checkout");
   expect(returningHtml).not.toContain("$0 due today");
   expect(returningHtml).not.toContain("Start 7\u2011day free trial");
   expect(returningHtml).not.toContain("7\u2011day free trial");
@@ -682,7 +682,7 @@ test("/subscribe renders trial copy only when server confirms trial eligibility"
 
   const unknownHtml = await unknownRes.text();
   expect(unknownRes.status).toBe(200);
-  expect(unknownHtml).toContain("Continue to Full checkout");
+  expect(unknownHtml).toContain("Continue to checkout");
   expect(unknownHtml).not.toContain("$0 due today");
   expect(unknownHtml).not.toContain("Start 7\u2011day free trial");
 
@@ -699,10 +699,10 @@ test("/subscribe renders trial copy only when server confirms trial eligibility"
 
   const liteHtml = await liteRes.text();
   expect(liteRes.status).toBe(200);
-  expect(liteHtml).toContain("Subscribe to Full");
+  expect(liteHtml).toContain("Get full access");
   expect(liteHtml).toContain("The Lite plan is no longer available for new sign-ups.");
   expect(liteHtml).toContain("Save 29%");
-  expect(liteHtml).toContain("Compare Free and Full");
+  expect(liteHtml).toContain("Compare Free and full access");
   expect(liteHtml).toContain("Unlimited saved searches");
 
   const planLiteRes = await server.fetch(

@@ -25,7 +25,7 @@ describe("resolveFirstSavePrompt", () => {
       tier: "free",
       heading: "Save this search for free",
       description:
-        "Your Free account includes 1 saved search to jump back to these filters in one click. Full adds unlimited searches and daily arrival alerts.",
+        "Your Free account includes 1 saved search to jump back to these filters in one click. Full access adds unlimited searches and daily arrival alerts.",
       ctaLabel: "Save this search",
     });
   });
@@ -126,7 +126,7 @@ describe("buildPostSaveNotice", () => {
       kind: "free_upgrade_alerts",
       heading: 'Saved "2006 Toyota Tundra"',
       description:
-        "Free accounts save 1 search without alerts. Start a 7\u2011day free trial on Full (for first\u2011time subscribers) for daily email or Discord arrival alerts.",
+        "Free accounts save 1 search without alerts. Start a 7\u2011day free trial (for first\u2011time subscribers) for daily email or Discord arrival alerts.",
       manageHref: "/settings/searches",
       alertsReturnTo: "/saved-searches/saved-42/edit?focus=alerts",
       upgradeLabel: "Turn on arrival alerts",
@@ -194,7 +194,7 @@ describe("buildPostSaveNotice", () => {
       kind: "saved_confirmed",
       heading: 'Saved "Volvo 240"',
       description:
-        "Revisit these filters anytime from Saved searches. Upgrade to Full for daily arrival alerts.",
+        "Revisit these filters anytime from Saved searches. Get full access for daily arrival alerts.",
       editHref: "/settings/searches",
       editLabel: "Manage saved searches",
     });
@@ -212,7 +212,7 @@ describe("buildSaveOutcomeNotice", () => {
 
     expect(free.heading).toBe('Saved "Civic"');
     expect(free.description).toContain("rename");
-    expect(free.description).toContain("alerts come with Full");
+    expect(free.description).toContain("alerts come with full access");
     expect(free.link).toEqual({ href: "/saved-searches/s1/edit", label: "Rename" });
 
     const full = buildSaveOutcomeNotice({

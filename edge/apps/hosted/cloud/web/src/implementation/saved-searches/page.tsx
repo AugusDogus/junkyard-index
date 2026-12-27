@@ -113,7 +113,8 @@ export function AccountSavedSearches({
         >
           <div className="flex flex-col gap-0.5">
             <p className="font-medium">
-              Subscription active. Full results, filters, and saved searches are unlocked.
+              Subscription active. Every result, all filters, and unlimited saved searches are
+              unlocked.
             </p>
             <p className="text-muted-foreground text-xs">
               {model.tier === "full"

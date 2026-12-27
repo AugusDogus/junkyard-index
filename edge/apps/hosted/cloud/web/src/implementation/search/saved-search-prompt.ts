@@ -1,3 +1,4 @@
+import { FullTrial } from "@junkyard-index/marketing/pricing-plans";
 import type { BuyerPage } from "./guest-page.ts";
 import type { SaveOutcome } from "./save-search.ts";
 
@@ -74,16 +75,14 @@ export function resolveFirstSavePrompt(input: {
       return {
         tier: "free",
         heading: "Save this search for free",
-        description:
-          "Your Free account includes 1 saved search to jump back to these filters in one click. Full adds unlimited searches and daily arrival alerts.",
+        description: `Your Free account includes 1 saved search to jump back to these filters in one click. ${FullTrial.planName} adds unlimited searches and daily arrival alerts.`,
         ctaLabel: "Save this search",
       };
     case "full":
       return {
         tier: "full",
         heading: "Save this search for daily arrival alerts",
-        description:
-          "Your Full plan includes unlimited saved searches and email or Discord alerts when new matches arrive.",
+        description: `You have ${FullTrial.planLabel}: unlimited saved searches and email or Discord alerts when new matches arrive.`,
         ctaLabel: "Save this search",
       };
     case "lite":
@@ -107,7 +106,7 @@ export function buildPostSaveNotice(receipt: SavedSearchReceipt): PostSaveNotice
       kind: "free_upgrade_alerts",
       heading,
       description:
-        "Free accounts save 1 search without alerts. Start a 7\u2011day free trial on Full (for first\u2011time subscribers) for daily email or Discord arrival alerts.",
+        "Free accounts save 1 search without alerts. Start a 7\u2011day free trial (for first\u2011time subscribers) for daily email or Discord arrival alerts.",
       manageHref: "/settings/searches",
       alertsReturnTo: `/saved-searches/${receipt.id}/edit?focus=alerts`,
       upgradeLabel: "Turn on arrival alerts",
@@ -138,8 +137,7 @@ export function buildPostSaveNotice(receipt: SavedSearchReceipt): PostSaveNotice
   return {
     kind: "saved_confirmed",
     heading,
-    description:
-      "Revisit these filters anytime from Saved searches. Upgrade to Full for daily arrival alerts.",
+    description: `Revisit these filters anytime from Saved searches. Get ${FullTrial.planLabel} for daily arrival alerts.`,
     editHref: "/settings/searches",
     editLabel: "Manage saved searches",
   };
@@ -167,7 +165,7 @@ export function buildSaveOutcomeNotice(outcome: SaveOutcome): SaveOutcomeNotice 
           }
         : {
             heading: `Saved "${outcome.name}"`,
-            description: `${where} Email and Discord alerts come with Full.`,
+            description: `${where} Email and Discord alerts come with ${FullTrial.planLabel}.`,
             link: { href: edit, label: "Rename" },
           };
     }

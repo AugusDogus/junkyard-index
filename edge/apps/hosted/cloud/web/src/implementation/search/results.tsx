@@ -112,7 +112,7 @@ export function InlineAlertBanner({
       <div className="guest-inline-alert-copy">
         <p className="guest-inline-alert-eyebrow">
           <Bell aria-hidden="true" />
-          {isFull ? "Daily arrival alerts" : "Daily arrival alerts on Full"}
+          {isFull ? "Daily arrival alerts" : `Daily arrival alerts with ${FullTrial.planLabel}`}
         </p>
         <h3>{heading}</h3>
         <p>
@@ -689,7 +689,7 @@ export function GuestResults({
           <h3>See every result and get daily arrival alerts.</h3>
           <p>
             Unlock all {count} matches, all power filters, unlimited saved searches, and email and
-            Discord arrival alerts with Full ({FullTrial.FIRST_TIME_QUALIFIER}).
+            Discord arrival alerts ({FullTrial.FIRST_TIME_QUALIFIER}).
           </p>
           <div className="guest-upgrade-actions">
             <a

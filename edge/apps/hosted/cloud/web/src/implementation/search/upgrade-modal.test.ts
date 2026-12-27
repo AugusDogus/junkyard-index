@@ -66,10 +66,10 @@ describe("UpgradeModal helpers", () => {
     expect(copy.subline).toContain("$7/mo");
     expect(copy.subline).not.toContain("$0");
     expect(copy.subline.toLowerCase()).not.toContain("trial");
-    expect(copy.ctaLabel).toBe("Continue to Full checkout");
+    expect(copy.ctaLabel).toBe("Continue to checkout");
   });
 
-  test("signed-out guest or unknown eligibility qualifies the trial and uses Continue to Full checkout", () => {
+  test("signed-out guest or unknown eligibility qualifies the trial and uses Continue to checkout", () => {
     for (const scenario of [
       { signedIn: false, overview: null, trialEligible: null },
       { signedIn: true, overview: "stripe-checkout" as const, trialEligible: null },
@@ -84,7 +84,7 @@ describe("UpgradeModal helpers", () => {
       expect(copy.confirmedTrial).toBe(false);
       expect(copy.subline).toContain("7\u2011day free trial for first\u2011time subscribers");
       expect(copy.subline).not.toContain("$0");
-      expect(copy.ctaLabel).toBe("Continue to Full checkout");
+      expect(copy.ctaLabel).toBe("Continue to checkout");
     }
   });
 

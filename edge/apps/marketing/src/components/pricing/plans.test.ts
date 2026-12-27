@@ -87,13 +87,13 @@ test("signed-in accounts get direct checkout links when free and billing portal 
   });
   expect(planAction({ kind: "account", billing: "active-lite" }, "full", "annual")).toEqual({
     kind: "link",
-    label: "Change to Full",
+    label: "Change to full access",
     href: "/settings/billing",
   });
 
   expect(planAction({ kind: "account", billing: "active-full" }, "full", "annual")).toEqual({
     kind: "link",
-    label: "Manage Full",
+    label: "Manage subscription",
     href: "/settings/billing",
   });
   expect(planAction({ kind: "account", billing: "active-full" }, "lite", "annual")).toEqual({
@@ -149,7 +149,7 @@ test("a verified free account reviews its selected plan without signing up again
   expect(planAction(returningStripe, "full", "annual")).toEqual({
     kind: "link",
     href: "/subscribe?tier=full&interval=annual",
-    label: "Continue to Full checkout",
+    label: "Continue to checkout",
   });
 
   const unconfirmedStripe = Schema.decodeUnknownSync(Viewer)({
@@ -160,7 +160,7 @@ test("a verified free account reviews its selected plan without signing up again
   expect(planAction(unconfirmedStripe, "full", "annual")).toEqual({
     kind: "link",
     href: "/subscribe?tier=full&interval=annual",
-    label: "Continue to Full checkout",
+    label: "Continue to checkout",
   });
 });
 
@@ -251,12 +251,12 @@ test("annual savings percentages match the difference between monthly and annual
   expect(maxAnnualSavingsPercent()).toBe(29);
 });
 
-test("pricing structured data lists SoftwareApplication offers for Free and Full only", () => {
+test("pricing structured data lists SoftwareApplication offers for Free and full access only", () => {
   const data = pricingStructuredData("https://junkyardindex.com");
   expect(data["@type"]).toBe("SoftwareApplication");
   expect(data.url).toBe("https://junkyardindex.com/pricing");
   expect(data.offers.map((offer) => [offer.name, offer.price])).toEqual([
     ["Junkyard Index Free", "0"],
-    ["Junkyard Index Full", "7"],
+    ["Junkyard Index full access", "7"],
   ]);
 });

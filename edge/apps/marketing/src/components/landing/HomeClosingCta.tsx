@@ -1,4 +1,5 @@
 import { ArrowRight } from "lucide-react";
+import { FullTrial } from "../pricing/plans.ts";
 import { buttonVariants } from "../ui/button.tsx";
 import { cn } from "cn";
 
@@ -13,7 +14,7 @@ const STEPS = [
   },
   {
     title: "Get word when one lands",
-    body: "Save the search on the Full plan and we'll email you or ping Discord when a match is set out.",
+    body: `Save the search with ${FullTrial.planLabel} and we'll email you or ping Discord when a match is set out.`,
   },
 ] as const;
 

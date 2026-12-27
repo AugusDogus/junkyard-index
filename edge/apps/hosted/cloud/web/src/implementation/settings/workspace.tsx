@@ -1,3 +1,4 @@
+import { FullTrial } from "@junkyard-index/marketing/pricing-plans";
 import { buttonVariants } from "@junkyard-index/marketing/ui/button";
 import { Link, useLocation, useRouter } from "@tanstack/react-router";
 import { createIsomorphicFn } from "@tanstack/react-start";
@@ -580,7 +581,7 @@ export function NotificationsSettingsPage({
           <p className="text-muted-foreground mt-1 text-sm">
             {load.state.discord.appInstalled
               ? "Discord alerts are verified and ready. Turn Discord alerts on or off per saved search."
-              : "Full plan subscribers can receive new-vehicle alerts via Discord DM."}
+              : `Discord DM alerts are included with ${FullTrial.planLabel}.`}
           </p>
 
           <div className="mt-5 flex flex-col gap-4">
@@ -671,17 +672,16 @@ export function NotificationsSettingsPage({
 const planCopy = {
   none: {
     name: "Free",
-    detail:
-      "Unlimited searches with the first 24 results per search and 1 saved search. Upgrade to Full for every result, power filters, unlimited saved searches, and arrival alerts.",
+    detail: `Unlimited searches with the first 24 results per search and 1 saved search. Get ${FullTrial.planLabel} for every result, power filters, unlimited saved searches, and arrival alerts.`,
   },
   "active-lite": {
     name: "Lite",
-    detail: "Full search results, all power filters, and unlimited saved searches.",
+    detail: "Every search result, all power filters, and unlimited saved searches.",
   },
   "active-full": {
-    name: "Full",
+    name: FullTrial.planName,
     detail:
-      "Full search results, all power filters, unlimited saved searches, and email + Discord alerts.",
+      "Every search result, all power filters, unlimited saved searches, and email and Discord arrival alerts.",
   },
   needs_attention: {
     name: "Needs attention",

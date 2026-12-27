@@ -1,3 +1,4 @@
+import { FullTrial } from "@junkyard-index/marketing/pricing-plans";
 import { Checkbox } from "@junkyard-index/marketing/ui/checkbox";
 import { Link } from "@tanstack/react-router";
 import {
@@ -27,7 +28,7 @@ function emptyCardCopy(tier: Candidate["tier"]): string {
     case "lite":
       return "Save a search when you want to revisit the same vehicle and filters later.";
     default:
-      return "Free accounts include 1 saved search (no alerts). Save a search to revisit your vehicle anytime, or start a 7\u2011day free trial on Full for unlimited saved searches and daily arrival alerts.";
+      return "Free accounts include 1 saved search (no alerts). Save a search to revisit your vehicle anytime, or start a 7\u2011day free trial for unlimited saved searches and daily arrival alerts.";
   }
 }
 
@@ -108,9 +109,7 @@ export function SavedRows({
           <div className="saved-empty-card">
             <h3>No saved searches yet</h3>
             <p>
-              {
-                "Full includes a 7\u2011day free trial for first\u2011time subscribers to save unlimited searches and get email or Discord alerts when new matches hit a yard."
-              }
+              {`${FullTrial.planName} includes a 7\u2011day free trial for first\u2011time subscribers to save unlimited searches and get email or Discord alerts when new matches hit a yard.`}
             </p>
             <div className="saved-empty-actions">
               <a
@@ -136,16 +135,16 @@ export function SavedRows({
         ))}
       {model.tier === "free" && model.searches.length === 1 && (
         <p>
-          Using 1 of 1 free saved search. Upgrade to Full for unlimited saved searches and daily
-          email or Discord arrival alerts.{" "}
+          Using 1 of 1 free saved search. Get {FullTrial.planLabel} for unlimited saved searches and
+          daily email or Discord arrival alerts.{" "}
           <a href="/subscribe?tier=full&interval=annual">Turn on alerts</a>
         </p>
       )}
       {model.tier === "free" && model.searches.length > 1 && (
         <p>
           Your existing saved searches are safe. Free accounts include 1 saved search, so delete
-          searches or upgrade to Full to add more and turn on arrival alerts.{" "}
-          <a href="/subscribe?tier=full&interval=annual">Upgrade to Full</a>
+          searches or get {FullTrial.planLabel} to add more and turn on arrival alerts.{" "}
+          <a href="/subscribe?tier=full&interval=annual">Get {FullTrial.planLabel}</a>
         </p>
       )}
       {model.tier === "unconfirmed" && model.searches.length > 0 && (

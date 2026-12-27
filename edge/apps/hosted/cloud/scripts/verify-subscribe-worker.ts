@@ -27,7 +27,7 @@ export async function verifySubscribeWorker(port: string, key: string, cookie: s
   assert.equal(subscribed.status, 200);
   assert.equal(subscribed.headers.get("cache-control"), "private, no-store");
   const body = await subscribed.text();
-  assert.ok(body.includes("Full Plan") || body.includes("Full<!-- --> Plan"));
+  assert.ok(body.includes("Full access"));
   assert.ok(body.includes("The Lite plan is no longer available for new sign-ups."));
   assert.ok(body.includes("Continue to Polar checkout"));
   assert.ok(body.includes("Terms of Service") && body.includes("Privacy Policy"));

@@ -415,8 +415,8 @@ export default function PricingPlans({
       {fromFilters && (
         <p className="text-ink text-sm font-medium text-pretty">
           {eligibility === "ineligible"
-            ? "Power filters (Make, State, Salvage yard, Color, Sources) unlock with Full."
-            : `Power filters (Make, State, Salvage yard, Color, Sources) unlock with Full (${FullTrial.FIRST_TIME_QUALIFIER}).`}
+            ? `Power filters (Make, State, Salvage yard, Color, Sources) unlock with ${FullTrial.planLabel}.`
+            : `Power filters (Make, State, Salvage yard, Color, Sources) unlock with ${FullTrial.planLabel} (${FullTrial.FIRST_TIME_QUALIFIER}).`}
         </p>
       )}
       <div className="flex flex-wrap items-center gap-3">
