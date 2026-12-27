@@ -68,9 +68,12 @@ function crawling(
     ordered.length !== done.length ||
     parsed.completed.some((c, i) => {
       const tenant = ordered[i];
+      const minFloor =
+        "accepted" in c && c.unreadableModels?.length
+          ? Math.max(1, Math.floor((tenant?.minimumInventory ?? 1) * 0.7))
+          : (tenant?.minimumInventory ?? 0);
       return (
-        c.code !== tenant?.code ||
-        ("accepted" in c && c.accepted < tenant.minimumInventory)
+        c.code !== tenant?.code || ("accepted" in c && c.accepted < minFloor)
       );
     })
   )

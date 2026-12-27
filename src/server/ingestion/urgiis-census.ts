@@ -238,6 +238,7 @@ export function urgiisCarry(
   if (
     before.model.count !== task.model.count ||
     before.entry.freshness.kind === "deferred" ||
+    before.entry.freshness.kind === "unreadable" ||
     unknownArrival ||
     urgiisSweepDue(index, now, before.entry.freshness.readAt, carry)
   )
@@ -439,6 +440,7 @@ export function urgiisDefer(
   const before = previousModel(task, previous);
   if (
     !before ||
+    before.entry.freshness.kind === "unreadable" ||
     urgiisArrivalsCoverage(entries, previous).kind === "overflow" ||
     task.kind !== "model" ||
     task.model.count >= 500 ||

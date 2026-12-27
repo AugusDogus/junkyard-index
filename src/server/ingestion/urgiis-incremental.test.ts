@@ -944,16 +944,33 @@ test("ordinary explicit empty cannot extend the six-day carry age bound", async 
   expect(result.vehicles).toEqual([]);
   expect(result.cursor.completed[0]).toHaveProperty("blocked");
 });
-test("cold ordinary empty blocks only that tenant and the following tenant publishes", async () => {
+test("cold ordinary empties over 30% block only that tenant and the following tenant publishes", async () => {
+  // Four models totaling 10/24 (41.7% > 30%) empty after retry block only that tenant;
+  // a single small empty model (12.5% <= 30%) marks that model unreadable instead.
+  const overCapPaths = models
+    .filter((m) => m.model.count >= 2)
+    .slice(0, 4)
+    .map((m) => m.model.path);
+  const blocked = await run({
+    tenantList: [tenant, { ...tenant, code: "healthy" }],
+    emptyTenant: tenant.code,
+    emptyReads: { path: overCapPaths, times: 2 },
+  });
+  expect(blocked.cursor.completed[0]).toHaveProperty("blocked");
+  expect(blocked.cursor.completed[1]).toHaveProperty("accepted");
+  expect(blocked.vehicles).toEqual(baseline.vehicles);
+
   const path = target().model.path;
-  const result = await run({
+  const preserved = await run({
     tenantList: [tenant, { ...tenant, code: "healthy" }],
     emptyTenant: tenant.code,
     emptyReads: { path, times: 2 },
   });
-  expect(result.cursor.completed[0]).toHaveProperty("blocked");
-  expect(result.cursor.completed[1]).toHaveProperty("accepted");
-  expect(result.vehicles).toEqual(baseline.vehicles);
+  expect(preserved.cursor.completed[0]).toMatchObject({
+    code: tenant.code,
+    unreadableModels: [path.split("/").filter(Boolean).slice(1, 3).join("/")],
+  });
+  expect(preserved.cursor.completed[1]).toHaveProperty("accepted");
 });
 test("an intermittent ordinary empty recovers on the later retry", async () => {
   const path = target().model.path;
@@ -1022,9 +1039,9 @@ test("an ordinary empty reaching two donors at closing retries before publicatio
   );
 });
 
-test("a cold ordinary closing empty blocks only its tenant after retry", async () => {
+test("a cold ordinary closing empty marks the model unreadable within 30% and blocks above 30%", async () => {
   const path = target().model.path;
-  const result = await run({
+  const preserved = await run({
     tenantList: [tenant, { ...tenant, code: "healthy" }],
     emptyTenant: tenant.code,
     badge: path,
@@ -1032,9 +1049,11 @@ test("a cold ordinary closing empty blocks only its tenant after retry", async (
     closingOrdinary: path,
     emptyReads: { path, times: 2 },
   });
-  expect(result.cursor.completed[0]).toHaveProperty("blocked");
-  expect(result.cursor.completed[1]).toHaveProperty("accepted");
-  expect(result.vehicles).toEqual(baseline.vehicles);
+  expect(preserved.cursor.completed[0]).toMatchObject({
+    code: tenant.code,
+    unreadableModels: [path.split("/").filter(Boolean).slice(1, 3).join("/")],
+  });
+  expect(preserved.cursor.completed[1]).toHaveProperty("accepted");
 });
 
 test("an ordinary closing empty retries then carries eligible accepted donors", async () => {

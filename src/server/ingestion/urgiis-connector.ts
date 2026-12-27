@@ -1,6 +1,7 @@
 import {
   urgiisBrokenModelRoute,
   urgiisModelCoverage,
+  urgiisUnreadableModelCoverage,
 } from "./urgiis-model-coverage";
 import { URGIIS_EMPTY_MODEL_MINIMUM } from "./urgiis-schema";
 import { ingestionValidation } from "./ingestion-validation";
@@ -305,32 +306,71 @@ export function crawlUrgiisTenants<E, R>(
         return yield* Effect.fail(
           urgiisError("next tenant", "Qualified tenant is missing"),
         );
+      // Collect every pending retry model URL collected during this run along
+      // with its ISO readAt timestamp and menu badge count for block diagnostics.
+      type BlockedRetryModel = {
+        readonly url: string;
+        readonly readAt: string;
+        readonly badge: number;
+      };
+      const collectRetryModels = (
+        extra?: BlockedRetryModel,
+      ): BlockedRetryModel[] => {
+        const byUrl = new Map<string, BlockedRetryModel>();
+        const currentEntries = cursor.phase === "complete" ? [] : cursor.entries;
+        const currentTasks = urgiisTasks(currentEntries, tenant);
+        currentEntries.forEach((entry, i) => {
+          if (entry.kind !== "model" || entry.freshness.kind !== "retry")
+            return;
+          const matching = currentTasks[i];
+          const badge =
+            matching?.kind === "model" ? matching.model.count : 0;
+          byUrl.set(entry.url, {
+            url: entry.url,
+            readAt: new Date(entry.freshness.readAt).toISOString(),
+            badge,
+          });
+        });
+        if (extra) byUrl.set(extra.url, extra);
+        return [...byUrl.values()];
+      };
       // A tenant's failure ends only that tenant: it emits nothing and its
       // previous inventory stays published, outside this run's floors and
       // baselines. `bytes` is the failed request's body, or null for none.
-      const blockTenant = (reason: string, bytes: number | null) =>
-        boundary("blocked tenant checkpoint", () =>
-          UrgiisCursor.nextTenant(
-            bytes === null
-              ? cursor
-              : {
-                  ...cursor,
-                  requests: cursor.requests + 1,
-                  bytes: cursor.bytes + bytes,
-                },
-            { code: tenant.code, blocked: reason },
-            tenants,
-            urgiisFingerprint(census),
-          ),
-        ).pipe(
-          Effect.map((next) => {
-            cursor = next;
-            unsealed = false;
-            result.checkpointState = census;
-            if (bytes !== null) result.pagesProcessed++;
-            result.warnings.push(`${tenant.code}: ${reason}`);
-          }),
-        );
+      const blockTenant = (
+        reason: string,
+        bytes: number | null,
+        options: {
+          readonly extraRetry?: BlockedRetryModel;
+        } = {},
+      ) =>
+        Effect.gen(function* () {
+          const retryModels = collectRetryModels(options.extraRetry);
+          const fullReason = retryModels.length
+            ? `${reason} Retry models (${retryModels.length}): ${retryModels
+                .map((r) => `${r.url} (badge=${r.badge}, readAt=${r.readAt})`)
+                .join("; ")}.`
+            : reason;
+          const next = yield* boundary("blocked tenant checkpoint", () =>
+            UrgiisCursor.nextTenant(
+              bytes === null
+                ? cursor
+                : {
+                    ...cursor,
+                    requests: cursor.requests + 1,
+                    bytes: cursor.bytes + bytes,
+                  },
+              { code: tenant.code, blocked: fullReason },
+              tenants,
+              urgiisFingerprint(census),
+            ),
+          );
+          cursor = next;
+          unsealed = false;
+          result.checkpointState = census;
+          if (bytes !== null) result.pagesProcessed++;
+          result.warnings.push(`${tenant.code}: ${fullReason}`);
+        });
       // Read the same page again in the next chunk, before giving up on it.
       // Nothing from the failed read is kept.
       const readAgain = (
@@ -418,16 +458,34 @@ export function crawlUrgiisTenants<E, R>(
           yield* blockTenant(coverage.message, null);
           break;
         }
+        const openingUnreadable = urgiisUnreadableModelCoverage(
+          cursor.entries,
+          tenant,
+        );
+        const unreadable = openingUnreadable.blocked
+          ? openingUnreadable
+          : urgiisUnreadableModelCoverage(
+              cursor.entries,
+              tenant,
+              cursor.closingModels,
+            );
+        if (unreadable.count)
+          result.warnings.push(`${tenant.code}: ${unreadable.message}.`);
+        if (unreadable.blocked) {
+          yield* blockTenant(unreadable.message, null);
+          break;
+        }
         const cursorEntries = cursor.entries;
         const acceptedAt = now;
         const assessed = yield* boundary("snapshot " + tenant.code, () => {
           const snapshot = urgiisTenantSnapshot(tenant, cursorEntries);
-          validateUrgiisSnapshot(snapshot, tenant);
+          validateUrgiisSnapshot(snapshot, tenant, unreadable.count);
           if (
             cursorEntries.some(
               (e) =>
                 e.kind === "model" &&
                 e.freshness.kind !== "read" &&
+                e.freshness.kind !== "unreadable" &&
                 acceptedAt - e.freshness.readAt >= URGIIS_SWEEP_MS,
             )
           )
@@ -473,6 +531,12 @@ export function crawlUrgiisTenants<E, R>(
               code: tenant.code,
               accepted: count,
               ...(deferred > 0 ? { deferred } : {}),
+              ...(unreadable.slugs.length > 0
+                ? {
+                    unreadableModels: unreadable.slugs,
+                    readModels: unreadable.readModels,
+                  }
+                : {}),
             },
             tenants,
             urgiisFingerprint(census),
@@ -621,6 +685,31 @@ export function crawlUrgiisTenants<E, R>(
           }
           const paused = yield* pauseFor(response.left);
           if (paused) return paused;
+          // A sold/removed car's detail page can answer HTTP 404/410 (`missing`)
+          // instead of the 200 "No Results.." template. Treat it as gone cleanly
+          // without retrying across chunks or failing revalidation.
+          if (response.left.kind === "missing") {
+            const { checked, listed } = revalidation;
+            cursor = yield* boundary("revalidation checkpoint", () =>
+              UrgiisCursor.checkpoint(
+                {
+                  ...cursor,
+                  asOf: now,
+                  requests: cursor.requests + 1,
+                  failedReads: undefined,
+                  revalidation: {
+                    ...revalidation,
+                    checked: checked + 1,
+                    listed,
+                  },
+                },
+                tenants,
+              ),
+            );
+            unsealed = false;
+            result.pagesProcessed++;
+            continue;
+          }
           yield* response.left.kind === "blocked"
             ? blockTenant(response.left.message, 0)
             : attempt < URGIIS_PAGE_ATTEMPTS
@@ -979,6 +1068,13 @@ export function crawlUrgiisTenants<E, R>(
         yield* blockTenant(
           `${streakMessage} ${task.url} returned an explicit empty result.`,
           Buffer.byteLength(raw),
+          {
+            extraRetry: {
+              url: task.url,
+              readAt: new Date(entry.freshness.readAt).toISOString(),
+              badge: task.kind === "model" ? task.model.count : 0,
+            },
+          },
         );
         break;
       }
@@ -1001,17 +1097,41 @@ export function crawlUrgiisTenants<E, R>(
           now,
           carry,
         );
-        if (!deferred) {
-          yield* blockTenant(
-            `${task.url} still returns an explicit empty result after a later retry; no eligible prior model evidence can be carried. Prior tenant inventory is preserved.`,
-            Buffer.byteLength(raw),
+        if (deferred) {
+          entry = deferred;
+          result.warnings.push(
+            `${tenant.code}: ${task.url} remains explicitly empty after a later retry; retaining donors read at ${new Date(deferred.freshness.readAt).toISOString()}. Retry next run; age bound unchanged.`,
           );
-          break;
+        } else {
+          const candidateUnreadable = urgiisUnreadableModelCoverage(
+            cursor.entries,
+            tenant,
+            undefined,
+            task.url,
+          );
+          if (candidateUnreadable.blocked) {
+            yield* blockTenant(
+              `${task.url} still returns an explicit empty result after a later retry; ${candidateUnreadable.message}. Prior tenant inventory is preserved.`,
+              Buffer.byteLength(raw),
+              {
+                extraRetry: {
+                  url: task.url,
+                  readAt: new Date(entry.freshness.readAt).toISOString(),
+                  badge: task.kind === "model" ? task.model.count : 0,
+                },
+              },
+            );
+            break;
+          }
+          entry = {
+            ...entry,
+            records: [],
+            freshness: { kind: "unreadable", readAt },
+          };
+          result.warnings.push(
+            `${tenant.code}: ${task.url} (badge ${task.kind === "model" ? task.model.count : 0}) remains explicitly empty after a later retry; marking model unreadable so existing cars for this model are preserved while the rest of the yard publishes.`,
+          );
         }
-        entry = deferred;
-        result.warnings.push(
-          `${tenant.code}: ${task.url} remains explicitly empty after a later retry; retaining donors read at ${new Date(deferred.freshness.readAt).toISOString()}. Retry next run; age bound unchanged.`,
-        );
       }
 
       const state = cursor;

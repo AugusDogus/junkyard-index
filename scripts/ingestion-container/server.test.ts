@@ -2451,3 +2451,257 @@ test("unpackPreviousCursor decodes canonical-wire packed previousCursor through 
   expect(res.status).toBe(200);
   expect(seenPrevious).toEqual([largePickers]);
 });
+
+test("urgiis preservedModels and yardIssues round-trip cleanly through R2 gzip checkpointState and terminal promotion", async () => {
+  const { UrgiisRunCursor } = await import(
+    "../../src/server/ingestion/urgiis-run-cursor"
+  );
+  const { URGIIS_TENANTS } = await import(
+    "../../src/server/ingestion/urgiis-configuration"
+  );
+  const blockedReason =
+    "IIS norbs blocked after opening pages; Retry models (1): https://norbsauto.com/parts/CHEVROLET/EQUINOX (badge=42, readAt=2026-12-27T01:00:00.000Z).";
+  const censusState = {
+    version: 1,
+    tenants: [],
+  };
+
+  let chunkCalls = 0;
+  let loadedStateOnNextRun: unknown = null;
+
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: (async (
+      rawCursor: unknown,
+      _a: unknown,
+      _b: unknown,
+      _c: unknown,
+      previousCursor: unknown,
+      _requestedAt: unknown,
+      runtimeOptions?: {
+        loadCheckpointState?: (path: string) => Promise<unknown>;
+      },
+    ) => {
+      chunkCalls += 1;
+      if (chunkCalls === 1) {
+        return {
+          source: "urgiis",
+          status: "paused",
+          cursor: UrgiisRunCursor.checkpoint(
+            {
+              startedAt: 1000,
+              runKind: "incremental",
+              asOf: 2000,
+              statePath: null,
+              stateHash: "hash-mid-1",
+              requests: 2,
+              bytes: 200,
+              completed: [{ code: "norbs", blocked: blockedReason }],
+              emitted: 0,
+              active: [],
+            },
+            URGIIS_TENANTS,
+          ),
+          checkpointState: censusState,
+          pagesProcessed: 2,
+          vehiclesProcessed: 0,
+          uniqueVehicles: 0,
+          duplicateVehicles: 0,
+          rejectedVehicles: 0,
+          errors: [],
+          vehicles: [],
+          yards: [],
+          observedVins: [],
+        };
+      }
+      if (chunkCalls === 2) {
+        const cursor = rawCursor as { statePath?: string };
+        expect(typeof cursor.statePath).toBe("string");
+        expect(cursor.statePath?.startsWith("checkpoint-state/v1/")).toBe(true);
+        const loaded = await runtimeOptions?.loadCheckpointState?.(
+          cursor.statePath as string,
+        );
+        expect(loaded).toEqual(censusState);
+        return {
+          source: "urgiis",
+          status: "complete",
+          cursor: UrgiisRunCursor.checkpoint(
+            {
+              startedAt: 1000,
+              runKind: "incremental",
+              asOf: 3000,
+              statePath: cursor.statePath as string,
+              stateHash: "hash-term-1",
+              requests: 4,
+              bytes: 400,
+              completed: URGIIS_TENANTS.map((t) =>
+                t.code === "norbs"
+                  ? { code: t.code, blocked: blockedReason }
+                  : t.code === "fitz"
+                    ? {
+                        code: t.code,
+                        accepted: t.minimumInventory,
+                        unreadableModels: ["CHEVROLET/EQUINOX"],
+                        readModels: [{ make: "Honda", model: "Civic" }],
+                      }
+                    : { code: t.code, accepted: t.minimumInventory },
+              ),
+              emitted: URGIIS_TENANTS.length,
+              active: [],
+            },
+            URGIIS_TENANTS,
+          ),
+          pagesProcessed: 2,
+          vehiclesProcessed: 0,
+          uniqueVehicles: 0,
+          duplicateVehicles: 0,
+          rejectedVehicles: 0,
+          errors: [],
+          vehicles: [],
+          yards: [],
+          observedVins: [],
+        };
+      }
+      // Next run: receives previousCursor + promoted terminal-checkpoint-state/v1/ packed gzip state.
+      const prev = previousCursor as { statePath?: string };
+      expect(typeof prev.statePath).toBe("string");
+      expect(
+        prev.statePath?.startsWith("terminal-checkpoint-state/v1/"),
+      ).toBe(true);
+      loadedStateOnNextRun =
+        await runtimeOptions?.loadCheckpointState?.(prev.statePath as string);
+      return {
+        source: "urgiis",
+        status: "paused",
+        cursor: UrgiisRunCursor.checkpoint(
+          {
+            startedAt: 4000,
+            runKind: "incremental",
+            asOf: 5000,
+            statePath: prev.statePath as string,
+            stateHash: "hash-term-1",
+            requests: 1,
+            bytes: 100,
+            completed: [],
+            emitted: 0,
+            active: [],
+          },
+          URGIIS_TENANTS,
+        ),
+        pagesProcessed: 1,
+        vehiclesProcessed: 0,
+        uniqueVehicles: 0,
+        duplicateVehicles: 0,
+        rejectedVehicles: 0,
+        errors: [],
+        vehicles: [],
+        yards: [],
+        observedVins: [],
+      };
+    }) as never,
+  });
+
+  const res1 = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "urgiis",
+        day: "2026-12-27",
+        runId: "cf-urgiis-r2-preserved-1",
+      }),
+    }),
+  );
+  expect(res1.status).toBe(200);
+  const body1 = (await res1.json()) as {
+    cursor: unknown;
+    checkpointStatePath?: string;
+    checkpointState?: string;
+    yardIssues?: Array<{ code: string; disposition: string; reason: string }>;
+  };
+  expect(body1.checkpointStatePath).toMatch(
+    /^checkpoint-state\/v1\/urgiis\/cf-urgiis-r2-preserved-1\/[a-f0-9-]+\.json\.gz$/,
+  );
+  expect(body1.checkpointState?.startsWith("gzip:")).toBe(true);
+  expect(body1.yardIssues).toEqual([
+    {
+      code: "norbs",
+      disposition: "blocked",
+      reason: blockedReason,
+    },
+  ]);
+
+  const res2 = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "urgiis",
+        day: "2026-12-27",
+        runId: "cf-urgiis-r2-preserved-1",
+        cursor: body1.cursor,
+        checkpointStatePath: body1.checkpointStatePath,
+        checkpointState: body1.checkpointState,
+      }),
+    }),
+  );
+  expect(res2.status).toBe(200);
+  const body2 = (await res2.json()) as {
+    terminal: boolean;
+    cursor: unknown;
+    checkpointStatePath?: string;
+    checkpointState?: string;
+    yardIssues?: Array<{ code: string; disposition: string; reason: string }>;
+    preservedModels?: Array<{
+      code: string;
+      unreadableModels: string[];
+      readModels: Array<{ make: string; model: string }>;
+    }>;
+  };
+  expect(body2.terminal).toBe(true);
+  expect(body2.checkpointStatePath).toMatch(
+    /^terminal-checkpoint-state\/v1\/urgiis\/cf-urgiis-r2-preserved-1\/[a-f0-9-]+\.json\.gz$/,
+  );
+  expect(body2.checkpointState?.startsWith("gzip:")).toBe(true);
+  expect(body2.yardIssues).toEqual([
+    {
+      code: "norbs",
+      disposition: "blocked",
+      reason: blockedReason,
+    },
+  ]);
+  expect(body2.preservedModels).toEqual([
+    {
+      code: "fitz",
+      unreadableModels: ["CHEVROLET/EQUINOX"],
+      readModels: [{ make: "Honda", model: "Civic" }],
+    },
+  ]);
+
+  // Simulate next day's run passing promoted terminal cursor + packed R2 checkpointState.
+  const res3 = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "urgiis",
+        day: "2026-12-28",
+        runId: "cf-urgiis-r2-preserved-2",
+        previousCursor: body2.cursor,
+        checkpointStatePath: body2.checkpointStatePath,
+        checkpointState: body2.checkpointState,
+      }),
+    }),
+  );
+  expect(res3.status).toBe(200);
+  expect(loadedStateOnNextRun).toEqual(censusState);
+});

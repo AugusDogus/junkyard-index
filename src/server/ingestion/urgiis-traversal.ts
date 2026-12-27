@@ -66,9 +66,18 @@ const entrySchema = z.discriminatedUnion("kind", [
       records: z.array(UrgiisRecordSchema).max(499),
       // "revalidated": the model page failed this run, so each prior card was
       // rechecked on its own detail page; readAt is this run's start.
+      // "unreadable": the badged model remained explicitly empty after retry;
+      // existing live cars for this model are preserved in Postgres up to 30%.
       freshness: z
         .object({
-          kind: z.enum(["read", "carried", "deferred", "retry", "revalidated"]),
+          kind: z.enum([
+            "read",
+            "carried",
+            "deferred",
+            "retry",
+            "revalidated",
+            "unreadable",
+          ]),
           readAt: z.number().int().nonnegative(),
         })
         .strict(),
@@ -259,12 +268,21 @@ export function validateUrgiisEntry(
     );
   if (
     entry.kind === "model" &&
+    entry.freshness.kind === "unreadable" &&
+    entry.records.length > 0
+  )
+    throw new Error(
+      "IIS checkpoint marks a populated model as unreadable: " + task.url,
+    );
+  if (
+    entry.kind === "model" &&
     task.kind === "model" &&
     entry.records.length === 0 &&
     task.model.count >= URGIIS_EMPTY_MODEL_MINIMUM &&
     !urgiisBrokenModelRoute(task.model) &&
     entry.freshness.kind !== "retry" &&
-    entry.freshness.kind !== "deferred"
+    entry.freshness.kind !== "deferred" &&
+    entry.freshness.kind !== "unreadable"
   )
     throw new Error(
       "IIS checkpoint contains an incomplete badged empty model: " + task.url,
