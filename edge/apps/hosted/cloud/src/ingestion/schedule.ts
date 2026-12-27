@@ -231,6 +231,32 @@ export function isStaleInFlight(day: IngestionSourceDay, nowMs: number): boolean
   );
 }
 
+/**
+ * Sources with an active, non-stale in-flight attempt (`last_completed_at IS NULL`,
+ * `last_error IS NULL`, and younger than `STALE_IN_FLIGHT_TAKEOVER_MS`).
+ * Excludes completed rows, explicit supplier holdOpen cooldowns (`last_error IS NOT NULL`),
+ * and dead/orphaned attempts past the takeover window.
+ */
+export function activeInFlightSources(
+  days: readonly IngestionSourceDay[],
+  nowMs: number,
+): readonly IngestionSource[] {
+  const active: IngestionSource[] = [];
+
+  for (const day of days) {
+    if (
+      day.lastStartedAt !== null &&
+      day.lastCompletedAt === null &&
+      day.lastError === null &&
+      nowMs - day.lastStartedAt < STALE_IN_FLIGHT_TAKEOVER_MS
+    ) {
+      active.push(day.source);
+    }
+  }
+
+  return active;
+}
+
 export function isCheckpointResumeError(error: string | null): boolean {
   return error === CHECKPOINT_RESUME_ERROR || parseCheckpointCooldownMs(error) !== null;
 }

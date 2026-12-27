@@ -354,6 +354,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   /** Optional serializer (e.g. a 1-permit Semaphore) so concurrent lanes never
    * contend inside `publishSourceCensus` at the same time while crawling continues. */
   readonly withPublishLock?: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+  /** Checked before starting each chunk so deploy drain saves progress cleanly
+   * without cutting off staging or publishing once crawling completes. */
+  readonly shouldDrain?: () => Effect.Effect<boolean>;
 }) {
   const { source, day, runId, runner, deadlineMs, hardDeadlineMs, progressStore } = params;
   const republish = params.republish ?? false;
@@ -1279,6 +1282,24 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     let completedChunks = 0;
 
     while (!completed && completedChunks < maxChunks) {
+      if (
+        batchContinuation === undefined &&
+        params.shouldDrain !== undefined &&
+        (yield* params.shouldDrain())
+      ) {
+        if (progressStore && cursor !== undefined) {
+          if (completedChunks > 0) {
+            yield* saveCheckpointAndPruneObsolete(takeCheckpoint());
+          }
+
+          return yield* stop("held", CHECKPOINT_RESUME_ERROR, {
+            preserveCheckpoint: true,
+          });
+        }
+
+        return yield* stop("held", CHECKPOINT_RESUME_ERROR);
+      }
+
       if (batchContinuation === undefined && completedChunks > 0) {
         const now = yield* Clock.currentTimeMillis;
 

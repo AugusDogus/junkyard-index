@@ -2,9 +2,12 @@ import { randomBytes } from "node:crypto";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Cause, Effect, Option, Schema, Semaphore } from "effect";
 import { IngestionDay, SourceRunOutcome } from "./contracts.ts";
+import { CHECKPOINT_RESUME_DELAY_MS } from "./schedule.ts";
 
 export const OPERATOR_PASS_STATE_KEY = "operator-pass-state:v1";
 export const MAX_QUEUED_OPERATOR_PASSES = 16;
+export const DEFAULT_DRAIN_TTL_MS = 15 * 60 * 1000;
+export const MAX_DRAIN_TTL_MS = 15 * 60 * 1000;
 const MAX_RECENT_OPERATOR_PASSES = 10;
 const MAX_OUTCOME_ERROR_LEN = 300;
 
@@ -13,6 +16,26 @@ export interface OperatorPassRequest {
   readonly sources?: readonly IngestionSource[];
   readonly maxSources?: number;
   readonly republish: boolean;
+}
+
+export interface DrainStateSnapshot {
+  readonly active: boolean;
+  readonly drainUntil: number | null;
+}
+
+export interface SetDrainResult {
+  readonly draining: true;
+  readonly drainUntil: number;
+  readonly activePasses: readonly string[];
+  readonly activeOperatorPass: string | null;
+}
+
+export interface ClearDrainResult {
+  readonly draining: false;
+  readonly drainUntil: null;
+  readonly resumedPasses: readonly string[];
+  readonly activePasses: readonly string[];
+  readonly activeOperatorPass: string | null;
 }
 
 const OperatorPassOutcomeSummarySchema = Schema.Struct({
@@ -28,10 +51,11 @@ const OperatorPassOutcomeSummarySchema = Schema.Struct({
 type OperatorPassOutcomeSummary = typeof OperatorPassOutcomeSummarySchema.Type;
 
 const OperatorPassResultSummarySchema = Schema.Struct({
-  status: Schema.Literals(["ok", "unconfigured", "not_enrolled", "disabled"]),
+  status: Schema.Literals(["ok", "draining", "unconfigured", "not_enrolled", "disabled"]),
   dueCount: Schema.optionalKey(Schema.Number),
   processedCount: Schema.optionalKey(Schema.Number),
   heldLargeSources: Schema.optionalKey(Schema.Array(IngestionSource)),
+  drained: Schema.optionalKey(Schema.Boolean),
   outcomes: Schema.Array(OperatorPassOutcomeSummarySchema),
 });
 
@@ -45,6 +69,8 @@ const QueuedOperatorPassSchema = Schema.Struct({
   maxSources: Schema.optionalKey(Schema.Number),
   republish: Schema.Boolean,
   enqueuedAt: Schema.Number,
+  notBefore: Schema.optionalKey(Schema.Number),
+  resumedFromPassId: Schema.optionalKey(Schema.NonEmptyString),
 });
 
 const RunningOperatorPassSchema = Schema.Struct({
@@ -93,6 +119,7 @@ const OperatorPassStateSchema = Schema.Struct({
   active: Schema.NullOr(RunningOperatorPassSchema),
   queued: Schema.Array(QueuedOperatorPassSchema),
   recent: Schema.Array(RecentOperatorPassSchema),
+  drainUntil: Schema.optionalKey(Schema.NullOr(Schema.Number)),
 });
 
 type QueuedOperatorPass = typeof QueuedOperatorPassSchema.Type;
@@ -128,17 +155,52 @@ const EMPTY_STATE: OperatorPassStatusSnapshot = {
   active: null,
   queued: [],
   recent: [],
+  drainUntil: null,
 };
+
+const SETTLED_OUTCOME_STATUSES = new Set<SourceRunOutcome["status"]>([
+  "published",
+  "already_published",
+  "rejected",
+  "paused_source",
+  "missing_baseline",
+]);
 
 function truncateError(error: string): string {
   return error.length > MAX_OUTCOME_ERROR_LEN ? error.slice(0, MAX_OUTCOME_ERROR_LEN) : error;
 }
 
+function effectiveDrainUntilOf(
+  drainUntil: number | null | undefined,
+  nowMs: number,
+): number | null {
+  return drainUntil !== undefined && drainUntil !== null && nowMs < drainUntil ? drainUntil : null;
+}
+
+function nextAlarmTime(
+  queued: readonly QueuedOperatorPass[],
+  effectiveDrainUntil: number | null,
+  nowMs: number,
+): number | null {
+  const head = queued[0];
+
+  if (!head) return null;
+
+  return Math.max(nowMs, effectiveDrainUntil ?? nowMs, head.notBefore ?? nowMs);
+}
+
+function clampDrainTtlMs(ttlMs: number | undefined): number {
+  if (ttlMs === undefined || !Number.isFinite(ttlMs)) return DEFAULT_DRAIN_TTL_MS;
+
+  return Math.max(1, Math.min(Math.floor(ttlMs), MAX_DRAIN_TTL_MS));
+}
+
 export function summarizePassResult(result: {
-  readonly status: "ok" | "unconfigured" | "not_enrolled" | "disabled";
+  readonly status: "ok" | "draining" | "unconfigured" | "not_enrolled" | "disabled";
   readonly dueCount?: number;
   readonly processedCount?: number;
   readonly heldLargeSources?: readonly IngestionSource[];
+  readonly drained?: boolean;
   readonly outcomes: readonly SourceRunOutcome[];
 }): OperatorPassResultSummary {
   const outcomes: OperatorPassOutcomeSummary[] = result.outcomes.map((outcome) => ({
@@ -160,6 +222,7 @@ export function summarizePassResult(result: {
     ...(result.heldLargeSources !== undefined && result.heldLargeSources.length > 0
       ? { heldLargeSources: [...result.heldLargeSources] }
       : undefined),
+    ...(result.drained !== undefined ? { drained: result.drained } : undefined),
     outcomes,
   };
 }
@@ -171,28 +234,32 @@ function defaultPassId(day: typeof IngestionDay.Type, nowMs: number): string {
 interface OperatorPassCoordinator {
   readonly enqueue: (request: OperatorPassRequest) => Effect.Effect<EnqueueOperatorPassResult>;
   readonly getStatus: () => Effect.Effect<OperatorPassStatusSnapshot>;
+  readonly getDrainState: () => Effect.Effect<DrainStateSnapshot>;
+  readonly setDrain: (ttlMs?: number) => Effect.Effect<SetDrainResult>;
+  readonly clearDrain: () => Effect.Effect<ClearDrainResult>;
   readonly alarm: () => Effect.Effect<void>;
 }
 
 /**
- * Coordinates detached operator `POST /run` passes inside a Durable Object.
+ * Coordinates detached operator `POST /run` passes and durable deploy-drain
+ * state inside a Durable Object.
  *
- * `enqueue()` persists the request to DO storage, arms a native DO alarm
- * (`setAlarm(nowMs)`), and returns immediately so HTTP callers never block on
- * multi-minute crawls or kill a pass by disconnecting. The DO `alarm()` runs
- * completely detached from any HTTP client (Cloudflare grants up to 15m wall
- * time and the Worker's configured `limits.cpuMs` = 300s CPU time per alarm).
+ * `enqueue()` persists the request to DO storage, arms a native DO alarm, and
+ * returns immediately so HTTP callers never block on multi-minute crawls or
+ * kill a pass by disconnecting. `setDrain()` persists a bounded `drainUntil`
+ * timestamp (max 15m auto-expiry) so deploys can drain active chunks cleanly
+ * and auto-resume any drained operator passes after `clearDrain()` or expiry.
  *
  * Storage mutations are serialized with a local semaphore that is never held
- * across `runPass()`, so `getStatus()` and `enqueue()` remain responsive while
- * a pass runs and newly queued passes are never clobbered when the active pass
- * finishes.
+ * across `runPass()`, so `getStatus()`, `getDrainState()`, `setDrain()`,
+ * `clearDrain()`, and `enqueue()` remain responsive while a pass runs.
  */
 export const createOperatorPassCoordinator = (params: {
   readonly storage: OperatorPassStorage;
   readonly now: () => Effect.Effect<number>;
   readonly runPass: (
     pass: RunningOperatorPass,
+    shouldDrain: () => Effect.Effect<boolean>,
   ) => Effect.Effect<OperatorPassResultSummary, unknown>;
   readonly nextId?: (day: typeof IngestionDay.Type, nowMs: number) => string;
 }): Effect.Effect<OperatorPassCoordinator> =>
@@ -233,6 +300,7 @@ export const createOperatorPassCoordinator = (params: {
           }
 
           const nowMs = yield* params.now();
+          const effectiveDrainUntil = effectiveDrainUntilOf(state.drainUntil, nowMs);
           const passId = makeId(request.day, nowMs);
 
           const pass: QueuedOperatorPass = {
@@ -246,18 +314,24 @@ export const createOperatorPassCoordinator = (params: {
           };
 
           const queuePosition = state.queued.length;
+          const nextQueued = [...state.queued, pass];
 
           yield* writeState({
             active: state.active,
-            queued: [...state.queued, pass],
+            queued: nextQueued,
             recent: state.recent,
+            drainUntil: effectiveDrainUntil,
           });
 
           if (!isExecutingLocally) {
-            const existingAlarm = yield* params.storage.getAlarm();
+            const targetAlarm = nextAlarmTime(nextQueued, effectiveDrainUntil, nowMs);
 
-            if (existingAlarm === null) {
-              yield* params.storage.setAlarm(nowMs);
+            if (targetAlarm !== null) {
+              const existingAlarm = yield* params.storage.getAlarm();
+
+              if (existingAlarm === null || targetAlarm < existingAlarm) {
+                yield* params.storage.setAlarm(targetAlarm);
+              }
             }
           }
 
@@ -269,7 +343,92 @@ export const createOperatorPassCoordinator = (params: {
         }),
       );
 
-    const getStatus = (): Effect.Effect<OperatorPassStatusSnapshot> => readState();
+    const getStatus = (): Effect.Effect<OperatorPassStatusSnapshot> =>
+      Effect.gen(function* () {
+        const [state, nowMs] = yield* Effect.all([readState(), params.now()]);
+
+        return {
+          active: state.active,
+          queued: state.queued,
+          recent: state.recent,
+          drainUntil: effectiveDrainUntilOf(state.drainUntil, nowMs),
+        };
+      });
+
+    const getDrainState = (): Effect.Effect<DrainStateSnapshot> =>
+      Effect.gen(function* () {
+        const [state, nowMs] = yield* Effect.all([readState(), params.now()]);
+        const drainUntil = effectiveDrainUntilOf(state.drainUntil, nowMs);
+
+        return {
+          active: drainUntil !== null,
+          drainUntil,
+        };
+      });
+
+    const setDrain = (ttlMs?: number): Effect.Effect<SetDrainResult> =>
+      mutex.withPermits(1)(
+        Effect.gen(function* () {
+          const [state, nowMs] = yield* Effect.all([readState(), params.now()]);
+          const drainUntil = nowMs + clampDrainTtlMs(ttlMs);
+
+          yield* writeState({
+            active: state.active,
+            queued: state.queued,
+            recent: state.recent,
+            drainUntil,
+          });
+
+          if (!isExecutingLocally) {
+            const targetAlarm = nextAlarmTime(state.queued, drainUntil, nowMs);
+
+            if (targetAlarm !== null) {
+              yield* params.storage.setAlarm(targetAlarm);
+            }
+          }
+
+          const activeOperatorPass = state.active?.passId ?? null;
+
+          return {
+            draining: true as const,
+            drainUntil,
+            activePasses: activeOperatorPass !== null ? [activeOperatorPass] : [],
+            activeOperatorPass,
+          };
+        }),
+      );
+
+    const clearDrain = (): Effect.Effect<ClearDrainResult> =>
+      mutex.withPermits(1)(
+        Effect.gen(function* () {
+          const [state, nowMs] = yield* Effect.all([readState(), params.now()]);
+
+          yield* writeState({
+            active: state.active,
+            queued: state.queued,
+            recent: state.recent,
+            drainUntil: null,
+          });
+
+          if (!isExecutingLocally) {
+            const targetAlarm = nextAlarmTime(state.queued, null, nowMs);
+
+            if (targetAlarm !== null) {
+              yield* params.storage.setAlarm(targetAlarm);
+            }
+          }
+
+          const activeOperatorPass = state.active?.passId ?? null;
+
+          return {
+            draining: false as const,
+            drainUntil: null,
+            resumedPasses: state.queued.map((pass) => pass.passId),
+            activePasses: activeOperatorPass !== null ? [activeOperatorPass] : [],
+            activeOperatorPass,
+          };
+        }),
+      );
 
     const alarm = (): Effect.Effect<void> =>
       Effect.gen(function* () {
@@ -281,8 +440,13 @@ export const createOperatorPassCoordinator = (params: {
 
             const state = yield* readState();
             const nowMs = yield* params.now();
+            const effectiveDrainUntil = effectiveDrainUntilOf(state.drainUntil, nowMs);
             let recent = state.recent;
-            let stateDirty = false;
+
+            let stateDirty =
+              state.drainUntil !== undefined &&
+              state.drainUntil !== null &&
+              effectiveDrainUntil === null;
 
             // If storage still holds an `active` pass while `isExecutingLocally`
             // is false, the previous DO isolate was evicted or crashed mid-pass.
@@ -309,12 +473,50 @@ export const createOperatorPassCoordinator = (params: {
               stateDirty = true;
             }
 
+            // Refuse to start new passes while drain is active; re-arm for
+            // drainUntil (or later notBefore) instead of dropping queued work.
+            if (effectiveDrainUntil !== null) {
+              if (stateDirty) {
+                yield* writeState({
+                  active: null,
+                  queued: state.queued,
+                  recent,
+                  drainUntil: effectiveDrainUntil,
+                });
+              }
+
+              const targetAlarm = nextAlarmTime(state.queued, effectiveDrainUntil, nowMs);
+
+              if (targetAlarm !== null) {
+                yield* params.storage.setAlarm(targetAlarm);
+              }
+
+              return null;
+            }
+
             const [next, ...remaining] = state.queued;
 
             if (!next) {
               if (stateDirty) {
-                yield* writeState({ active: null, queued: [], recent });
+                yield* writeState({ active: null, queued: [], recent, drainUntil: null });
               }
+
+              return null;
+            }
+
+            // Respect checkpoint resume delay so an auto-requeued pass never
+            // wakes early and no-ops against the 15s resume cooldown.
+            if (next.notBefore !== undefined && nowMs < next.notBefore) {
+              if (stateDirty) {
+                yield* writeState({
+                  active: null,
+                  queued: state.queued,
+                  recent,
+                  drainUntil: null,
+                });
+              }
+
+              yield* params.storage.setAlarm(next.notBefore);
 
               return null;
             }
@@ -330,7 +532,7 @@ export const createOperatorPassCoordinator = (params: {
               startedAt: nowMs,
             };
 
-            yield* writeState({ active: running, queued: remaining, recent });
+            yield* writeState({ active: running, queued: remaining, recent, drainUntil: null });
             isExecutingLocally = true;
 
             return running;
@@ -346,7 +548,9 @@ export const createOperatorPassCoordinator = (params: {
           error: "Operator pass terminated unexpectedly.",
         };
 
-        yield* params.runPass(startedPass).pipe(
+        const shouldDrain = () => getDrainState().pipe(Effect.map((drain) => drain.active));
+
+        yield* params.runPass(startedPass, shouldDrain).pipe(
           Effect.matchCauseEffect({
             onSuccess: (result) =>
               Effect.sync(() => {
@@ -363,6 +567,7 @@ export const createOperatorPassCoordinator = (params: {
                 isExecutingLocally = false;
                 const finishedAt = yield* params.now();
                 const fresh = yield* readState();
+                const effectiveDrainUntil = effectiveDrainUntilOf(fresh.drainUntil, finishedAt);
 
                 const baseFields = {
                   passId: startedPass.passId,
@@ -383,17 +588,53 @@ export const createOperatorPassCoordinator = (params: {
                   ? { ...baseFields, status: "completed", result: outcome.result }
                   : { ...baseFields, status: "failed", error: outcome.error };
 
+                let nextQueued = fresh.queued;
+
+                if (outcome.ok && outcome.result.drained === true) {
+                  const settledSources = new Set(
+                    outcome.result.outcomes
+                      .filter((item) => SETTLED_OUTCOME_STATUSES.has(item.status))
+                      .map((item) => item.source),
+                  );
+
+                  const resumeSources =
+                    startedPass.sources !== undefined
+                      ? startedPass.sources.filter((source) => !settledSources.has(source))
+                      : undefined;
+
+                  if (resumeSources === undefined || resumeSources.length > 0) {
+                    const requeuedPass: QueuedOperatorPass = {
+                      passId: makeId(startedPass.day, finishedAt),
+                      status: "queued",
+                      day: startedPass.day,
+                      ...(resumeSources !== undefined ? { sources: resumeSources } : undefined),
+                      ...(startedPass.maxSources !== undefined
+                        ? { maxSources: startedPass.maxSources }
+                        : undefined),
+                      republish: startedPass.republish,
+                      enqueuedAt: finishedAt,
+                      notBefore: finishedAt + CHECKPOINT_RESUME_DELAY_MS,
+                      resumedFromPassId: startedPass.passId,
+                    };
+
+                    nextQueued = [requeuedPass, ...fresh.queued];
+                  }
+                }
+
                 const nextActive =
                   fresh.active?.passId === startedPass.passId ? null : fresh.active;
 
                 yield* writeState({
                   active: nextActive,
-                  queued: fresh.queued,
+                  queued: nextQueued,
                   recent: prependRecent(fresh.recent, finishedRecord),
+                  drainUntil: effectiveDrainUntil,
                 });
 
-                if (fresh.queued.length > 0) {
-                  yield* params.storage.setAlarm(finishedAt);
+                const targetAlarm = nextAlarmTime(nextQueued, effectiveDrainUntil, finishedAt);
+
+                if (targetAlarm !== null) {
+                  yield* params.storage.setAlarm(targetAlarm);
                 }
               }),
             ),
@@ -401,5 +642,5 @@ export const createOperatorPassCoordinator = (params: {
         );
       });
 
-    return { enqueue, getStatus, alarm };
+    return { enqueue, getStatus, getDrainState, setDrain, clearDrain, alarm };
   });
