@@ -1,10 +1,10 @@
 import type { BodyType } from "@junkyard-index/inventory/search-card";
 import { bodyArt, modelArt, wheelArt } from "./car-art.ts";
-import type { MakeDrawings } from "./model-drawing.ts";
+import type { MakeSpecs } from "./model-spec.ts";
 import { sceneArt } from "./scene-art.ts";
 
 // Loaded only after a photo fails, so pages whose photos work never download a drawing for them.
-const makes = new Map<string, () => Promise<{ readonly default: MakeDrawings }>>([
+const makes = new Map<string, () => Promise<{ readonly default: MakeSpecs }>>([
   ["chevrolet", () => import("./models/chevrolet.ts")],
   ["chrysler", () => import("./models/chrysler.ts")],
   ["dodge", () => import("./models/dodge.ts")],
@@ -43,9 +43,9 @@ export async function fetchArt(id: string): Promise<string | null> {
   if (body) return bodyArt(body);
 
   const [make = "", name = ""] = id.split("_");
-  const drawing = (await makes.get(make)?.())?.default[name];
+  const spec = (await makes.get(make)?.())?.default[name];
 
-  return drawing ? modelArt(id, drawing.spec) : null;
+  return spec ? modelArt(id, spec) : null;
 }
 
 // What this file has put in the page. The page's own art is not counted: a search page takes its art

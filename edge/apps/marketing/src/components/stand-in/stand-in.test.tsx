@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { artFor, drawingFor, modelDrawings } from "./catalog.ts";
+import { drawingFiles } from "./drawing-files.ts";
+import { drawingFor, drawingIndex } from "./drawing-index.ts";
 import { fetchArt } from "./load-art.ts";
+import { type Art, filesFor, pageArt, writeNeeded } from "./page-art.ts";
 import { paintFor } from "./paint.ts";
 import { picture, type StandInCar } from "./picture.ts";
 import { seasonFor } from "./scene.ts";
@@ -35,37 +37,72 @@ test("a car gets its model and generation, then its body type, then the cover", 
 });
 
 test("no two drawings claim the same car", () => {
-  for (const { id, drawing } of modelDrawings) {
-    const [first, last] = drawing.years;
+  for (const rules of Object.values(drawingIndex)) {
+    const entries = Object.entries(rules);
 
-    expect(first).toBeLessThanOrEqual(last);
+    for (const [name, [model, first, last, body]] of entries) {
+      expect(first).toBeLessThanOrEqual(last);
 
-    for (const other of modelDrawings) {
-      if (other.id === id || other.id.split("_")[0] !== id.split("_")[0]) continue;
+      for (const [other, [otherModel, from, to, otherBody]] of entries) {
+        if (other === name || otherBody !== body || otherModel.source !== model.source) continue;
 
-      if (other.drawing.body !== drawing.body) continue;
-
-      if (other.drawing.model.source !== drawing.model.source) continue;
-      const [from, to] = other.drawing.years;
-
-      expect(from > last || to < first).toBe(true);
+        expect([name, other, from > last || to < first]).toEqual([name, other, true]);
+      }
     }
   }
 });
 
+const files = new Map<string, Art>(Object.entries(drawingFiles));
+
+test("every indexed drawing exists, and every drawing is indexed", () => {
+  for (const [make, rules] of Object.entries(drawingIndex))
+    expect(Object.keys(files.get(make) ?? {}).toSorted()).toEqual(
+      Object.keys(rules)
+        .map((name) => `${make}_${name}`)
+        .toSorted(),
+    );
+
+  expect([...files.keys()].toSorted()).toEqual(["base", ...Object.keys(drawingIndex)].toSorted());
+});
+
 test("every drawing is complete, wordless, and the same when loaded alone", async () => {
-  const ids = modelDrawings.map(({ id }) => id);
-  const page: Readonly<Record<string, string>> = artFor([...ids, "covered", "semi", "motorcycle"]);
+  for (const [file, art] of files)
+    for (const [name, markup] of Object.entries(art)) {
+      expect(markup).not.toMatch(/NaN|undefined|null|<text/u);
 
-  for (const [name, art] of Object.entries(page)) {
-    expect(art).not.toMatch(/NaN|undefined|null|<text/u);
-
-    if (name === "base") continue;
-    expect(art).toStartWith(`<g id="si-${name}">`);
-    expect(await fetchArt(name)).toBe(art);
-  }
+      if (file === "base" && name === "base") continue;
+      expect(markup).toStartWith(`<g id="si-${name}">`);
+      expect(await fetchArt(name)).toBe(markup);
+    }
 
   expect(await fetchArt("ford_model-t")).toBeNull();
+});
+
+test("a page takes each drawing it needs once", () => {
+  const needed = writeNeeded([
+    { drawing: "ford_f150-1997", body: "pickup" },
+    { drawing: "sedan", body: "sedan" },
+    { drawing: "sedan", body: "sedan" },
+    { drawing: "covered", body: null },
+  ]);
+
+  expect(needed).toBe("ford_f150-1997:pickup,sedan,covered");
+  expect(filesFor(needed)).toEqual(["base", "ford"]);
+  expect(Object.keys(pageArt(needed, files))).toEqual([
+    "base",
+    "ford_f150-1997",
+    "sedan",
+    "covered",
+  ]);
+  expect(filesFor("")).toEqual([]);
+  expect(pageArt("", files)).toEqual({});
+});
+
+test("a drawing the files do not have yet shows its body type", () => {
+  const art = pageArt("ford_new-2030:suv", files);
+
+  expect(art["ford_new-2030"]).toBe('<g id="si-ford_new-2030"><use href="#si-suv"/></g>');
+  expect(art["suv"]).toContain('<g id="si-suv">');
 });
 
 test("a picture depends only on its car", () => {

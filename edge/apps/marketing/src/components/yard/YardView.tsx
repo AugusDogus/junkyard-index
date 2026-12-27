@@ -2,9 +2,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { YardPage } from "@junkyard-index/inventory/yard-page";
 import { FullTrial } from "../pricing/plans.ts";
 import { FreshnessBadge } from "../FreshnessBadge.tsx";
+import type { StandInCar } from "../stand-in/picture.ts";
 import { VehicleRow } from "./VehicleRow.tsx";
-import { StandInArt } from "../stand-in/StandIn.tsx";
-import { artForList, type BodyTypes, standInFor } from "../stand-in/stand-in-for.ts";
+import { neededForList, type BodyTypes, standInFor } from "../stand-in/stand-in-for.ts";
 import { yardPhoneHref } from "./phone.ts";
 
 type Page = NonNullable<ReturnType<typeof YardPage.document>>;
@@ -395,22 +395,14 @@ function MakePill({
 function YardView({
   model: p,
   localBounties,
-  bodyTypes,
+  standIns,
 }: {
   model: Page;
   localBounties: readonly LocalYardBounty[];
-  bodyTypes: BodyTypes;
+  standIns: ReadonlyMap<string, StandInCar>;
 }) {
   const y = p.yard;
   const v = p.page;
-
-  const standIns = new Map(
-    v.vehicles.flatMap((row) => {
-      const standIn = standInFor(row, y, bodyTypes);
-
-      return standIn ? [[row.vin, standIn] as const] : [];
-    }),
-  );
 
   const bountyPullerHref = pullerSignupHref({
     yard: y.headline,
@@ -639,7 +631,6 @@ function YardView({
           </div>
         ) : (
           <>
-            <StandInArt art={artForList(v.vehicles, standIns)} />
             <ul
               data-yard-list-name={y.headline}
               data-yard-list-place={y.city && y.state ? `${y.city}, ${y.state}` : y.state}
@@ -782,13 +773,29 @@ function YardView({
   );
 }
 
-/** Rows get drawings for the VINs in `bodyTypes`. */
+/**
+ * The yard page's body, and the drawings it points at. Rows get drawings for the VINs in
+ * `bodyTypes`.
+ */
 export function renderYardView(
   model: Page,
   localBounties: readonly LocalYardBounty[] = [],
   bodyTypes: BodyTypes = new Map(),
 ) {
-  return renderToStaticMarkup(
-    <YardView model={model} localBounties={localBounties} bodyTypes={bodyTypes} />,
+  const { vehicles } = model.page;
+
+  const standIns = new Map(
+    vehicles.flatMap((row) => {
+      const standIn = standInFor(row, model.yard, bodyTypes);
+
+      return standIn ? [[row.vin, standIn] as const] : [];
+    }),
   );
+
+  return {
+    html: renderToStaticMarkup(
+      <YardView model={model} localBounties={localBounties} standIns={standIns} />,
+    ),
+    drawings: neededForList(vehicles, standIns),
+  };
 }

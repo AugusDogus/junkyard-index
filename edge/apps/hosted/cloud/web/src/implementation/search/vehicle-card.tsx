@@ -8,7 +8,7 @@ import { VehicleDestination } from "@junkyard-index/inventory/vehicle-destinatio
 import { VehicleName } from "@junkyard-index/inventory/vehicle-name";
 import { YardService } from "@junkyard-index/inventory/yard-service";
 import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
-import { StandIn } from "@junkyard-index/marketing/stand-in";
+import { domId, StandIn } from "@junkyard-index/marketing/stand-in";
 import { buttonVariants } from "@junkyard-index/marketing/ui/button";
 import {
   Dialog,
@@ -260,6 +260,8 @@ function PhotoLightbox({
   );
 }
 
+const hasArt = (drawing: string) => document.getElementById(domId(drawing)) !== null;
+
 /** Brings a car's drawing into the page. Repeated calls share one download. */
 const loadDrawing = (drawing: string) =>
   import("@junkyard-index/marketing/stand-in/load").then(({ loadArt }) => loadArt(drawing));
@@ -283,6 +285,11 @@ function NoPhoto({
   const [state, setState] = useState<"loading" | "drawn" | "plain">(
     drawing === undefined ? "plain" : failed ? "loading" : "drawn",
   );
+
+  // The page brings this drawing. When it could not, the card loads it like after a failed photo.
+  useEffect(() => {
+    if (state === "drawn" && drawing !== undefined && !hasArt(drawing)) setState("loading");
+  }, [state, drawing]);
 
   useEffect(() => {
     if (state !== "loading" || drawing === undefined) return;

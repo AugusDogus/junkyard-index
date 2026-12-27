@@ -1,5 +1,7 @@
 import { picture, type StandInCar, type StandInSize } from "./picture.ts";
 
+export { domId } from "./drawing-id.ts";
+
 export type { StandInCar } from "./picture.ts";
 
 /**

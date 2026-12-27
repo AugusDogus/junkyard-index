@@ -1,6 +1,7 @@
 import { PublishedVehicle } from "@junkyard-index/inventory/published-vehicle";
 import { BodyType, type BodyFacts } from "@junkyard-index/inventory/search-card";
-import { artFor, drawingFor } from "@junkyard-index/marketing/stand-in/catalog";
+import { drawingFor } from "@junkyard-index/marketing/stand-in/drawing-index";
+import { type NeededDrawing, writeNeeded } from "@junkyard-index/marketing/stand-in/page-art";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
@@ -56,14 +57,14 @@ const Hit = Schema.Struct({
 const isHit = Schema.is(Hit);
 
 /**
- * Names the drawing for every card on a search page and adds the art for those without a photo. A
- * card whose photo fails in the browser loads its own drawing then.
+ * Names the drawing for every card on a search page, and lists those the page needs: the ones of
+ * cars without a photo. A card whose photo fails in the browser loads its own drawing then.
  */
 export const withStandIns = Effect.fnUntraced(function* <
   Page extends { readonly hits: readonly Schema.JsonObject[] },
 >(page: Page) {
   const bodies = yield* readBodyTypes(page.hits.filter(isHit));
-  const photoless: ReturnType<typeof drawingFor>[] = [];
+  const needed: NeededDrawing[] = [];
   const hits: Schema.JsonObject[] = [];
 
   for (const hit of page.hits) {
@@ -75,9 +76,9 @@ export const withStandIns = Effect.fnUntraced(function* <
     const bodyType = bodies.get(hit.vin) ?? null;
     const drawing = drawingFor({ ...hit, body: bodyType });
 
-    if (!hit.imageUrl?.trim()) photoless.push(drawing);
+    if (!hit.imageUrl?.trim()) needed.push({ drawing, body: bodyType });
     hits.push({ ...hit, bodyType, drawing });
   }
 
-  return { ...page, hits, art: artFor(photoless) };
+  return { page: { ...page, hits }, needed: writeNeeded(needed) };
 });
