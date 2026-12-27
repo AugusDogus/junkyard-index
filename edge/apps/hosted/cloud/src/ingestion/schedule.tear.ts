@@ -21,6 +21,7 @@ import {
   IN_FLIGHT_CONFLICT_WINDOW_MS,
   isCheckpointResumeError,
   LARGE_IN_FLIGHT_WINDOW_MS,
+  MARATHON_CHECKPOINT_ATTEMPTS,
   MAX_ATTEMPTS_PER_DAY,
   MAX_CONCURRENT_LARGE_SOURCES,
   partitionPassLanes,
@@ -601,5 +602,419 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
     if (w.state.seenCooldown) w.collect("cooldown-429");
 
     if (w.state.seenTransientCooldown) w.collect("cooldown-transient");
+  },
+});
+
+const ALL_11_LARGE_SOURCES: readonly IngestionSource[] = [
+  "hollanderstores",
+  "pyp",
+  "row52",
+  "pullapart",
+  "urgiis",
+  "autorecycler",
+  "calton",
+  "pullnsave",
+  "wrenchapart",
+  "byot",
+  "weberbrothers",
+];
+
+const ALL_11_LARGE_SET: ReadonlySet<IngestionSource> = new Set(ALL_11_LARGE_SOURCES);
+
+const FRESH_LAST_PUBLISHED_AT: ReadonlyMap<IngestionSource, number> = new Map(
+  ALL_11_LARGE_SOURCES.map((source) => [source, T0 - 20 * 60 * 60_000]),
+);
+
+const ELEVEN_LARGE_REMAINING_PASSES = new Map<IngestionSource, number>([
+  ["urgiis", 2],
+  ["calton", 4],
+  ["pullapart", 5],
+  ["byot", 8],
+  ["hollanderstores", 8],
+  ["pyp", 6],
+  ["row52", 3],
+  ["autorecycler", 5],
+  ["pullnsave", 3],
+  ["wrenchapart", 2],
+  ["weberbrothers", 7],
+]);
+
+type FairnessAct =
+  | { readonly op: "tick_5m"; readonly passDurationMs: number }
+  | { readonly op: "run_to_completion"; readonly passDurationMs: number };
+
+const FairnessReplySchema = Schema.Union([
+  Schema.Struct({
+    op: Schema.Literal("tick_5m"),
+    nowMs: Schema.Number,
+    admitted: Schema.Array(IngestionSource),
+    admittedMarathons: Schema.Array(IngestionSource),
+    admittedNonMarathons: Schema.Array(IngestionSource),
+    activeCount: Schema.Number,
+    maxCheckpointWaitMs: Schema.Number,
+    untouchedStartedCount: Schema.Number,
+  }),
+  Schema.Struct({
+    op: Schema.Literal("run_to_completion"),
+    nowMs: Schema.Number,
+    allPublished: Schema.Boolean,
+    maxCheckpointWaitMs: Schema.Number,
+    untouchedStartedCount: Schema.Number,
+    urgiisFinishedMinutes: Schema.NullOr(Schema.Number),
+    caltonFinishedMinutes: Schema.NullOr(Schema.Number),
+  }),
+]);
+
+const decodeFairnessReply = Schema.decodeUnknownOption(FairnessReplySchema);
+
+interface FairnessHarness {
+  nowMs: number;
+  daysBySource: Map<IngestionSource, IngestionSourceDay>;
+  remainingPasses: Map<IngestionSource, number>;
+  runningEndsAt: Map<IngestionSource, number>;
+  finishedAt: Map<IngestionSource, number>;
+  firstStartAt: Map<IngestionSource, number>;
+  maxCheckpointWaitMs: number;
+  checkpointStarts: Map<IngestionSource, number[]>;
+}
+
+interface FairnessSnap {
+  readonly nowMs: number;
+  readonly activeCount: number;
+  readonly publishedCount: number;
+  readonly maxCheckpointWaitMs: number;
+  readonly untouchedStartedCount: number;
+  readonly urgiisRuns: number;
+  readonly caltonRuns: number;
+}
+
+interface FairnessState {
+  coScheduledMarathonAndUntouched: boolean;
+  allElevenFinished: boolean;
+}
+
+function createInitialFairnessHarness(): FairnessHarness {
+  const daysBySource = new Map<IngestionSource, IngestionSourceDay>([
+    [
+      "urgiis",
+      {
+        source: "urgiis",
+        day: DAY,
+        attempts: 27,
+        failedAttempts: 0,
+        published: false,
+        validationRejected: false,
+        lastStartedAt: T0 - 10 * 60_000,
+        lastCompletedAt: T0 - 3 * 60_000,
+        lastRunId: "fair-urgiis-27",
+        lastError: CHECKPOINT_RESUME_ERROR,
+      },
+    ],
+    [
+      "calton",
+      {
+        source: "calton",
+        day: DAY,
+        attempts: 11,
+        failedAttempts: 0,
+        published: false,
+        validationRejected: false,
+        lastStartedAt: T0 - 9 * 60_000,
+        lastCompletedAt: T0 - 2 * 60_000,
+        lastRunId: "fair-calton-11",
+        lastError: CHECKPOINT_RESUME_ERROR,
+      },
+    ],
+  ]);
+
+  return {
+    nowMs: T0,
+    daysBySource,
+    remainingPasses: new Map(
+      ALL_11_LARGE_SOURCES.map((source) => [
+        source,
+        ELEVEN_LARGE_REMAINING_PASSES.get(source) ?? 1,
+      ]),
+    ),
+    runningEndsAt: new Map(),
+    finishedAt: new Map(),
+    firstStartAt: new Map(),
+    maxCheckpointWaitMs: 0,
+    checkpointStarts: new Map(),
+  };
+}
+
+function stepFairnessTick(harness: FairnessHarness, passDurationMs: number) {
+  const nowMs = harness.nowMs;
+
+  for (const [source, endsAt] of [...harness.runningEndsAt.entries()]) {
+    if (endsAt > nowMs) continue;
+    harness.runningEndsAt.delete(source);
+    const row = harness.daysBySource.get(source);
+
+    if (!row) continue;
+
+    const left = (harness.remainingPasses.get(source) ?? 1) - 1;
+    harness.remainingPasses.set(source, left);
+
+    if (left <= 0) {
+      harness.daysBySource.set(source, {
+        ...row,
+        published: true,
+        lastCompletedAt: endsAt,
+        lastError: null,
+      });
+      harness.finishedAt.set(source, endsAt);
+    } else {
+      harness.daysBySource.set(source, {
+        ...row,
+        lastCompletedAt: endsAt,
+        lastError: CHECKPOINT_RESUME_ERROR,
+      });
+    }
+  }
+
+  const days = [...harness.daysBySource.values()];
+  const activeLarge = activeLargeSources({ days, largeSources: ALL_11_LARGE_SET, nowMs });
+
+  const due = dueSources({
+    days,
+    enabledSources: ALL_11_LARGE_SOURCES,
+    pausedSources: PAUSED,
+    nowMs,
+    lastPublishedAt: FRESH_LAST_PUBLISHED_AT,
+  });
+
+  const batch = selectPassBatch({
+    due,
+    maxSources: 24,
+    largeSources: ALL_11_LARGE_SET,
+    activeLargeCount: activeLarge.length,
+    days,
+    nowMs,
+  });
+
+  const admittedMarathons: IngestionSource[] = [];
+  const admittedNonMarathons: IngestionSource[] = [];
+
+  for (const source of batch) {
+    const existing = harness.daysBySource.get(source);
+
+    const wasMarathon =
+      existing !== undefined &&
+      existing.attempts >= MARATHON_CHECKPOINT_ATTEMPTS &&
+      existing.lastError === CHECKPOINT_RESUME_ERROR;
+
+    if (wasMarathon) admittedMarathons.push(source);
+    else admittedNonMarathons.push(source);
+
+    if (
+      existing &&
+      existing.lastError === CHECKPOINT_RESUME_ERROR &&
+      existing.lastCompletedAt !== null
+    ) {
+      const waitMs = nowMs - Math.max(T0, existing.lastCompletedAt);
+
+      if (waitMs > harness.maxCheckpointWaitMs) harness.maxCheckpointWaitMs = waitMs;
+
+      const starts = harness.checkpointStarts.get(source) ?? [];
+      starts.push(nowMs);
+      harness.checkpointStarts.set(source, starts);
+    }
+
+    if (!harness.firstStartAt.has(source)) harness.firstStartAt.set(source, nowMs);
+
+    const attempts = (existing?.attempts ?? 0) + 1;
+
+    harness.daysBySource.set(source, {
+      source,
+      day: DAY,
+      attempts,
+      failedAttempts: existing?.failedAttempts ?? 0,
+      published: false,
+      validationRejected: false,
+      lastStartedAt: nowMs,
+      lastCompletedAt: null,
+      lastRunId: `fair-${source}-${attempts}`,
+      lastError: null,
+    });
+    harness.runningEndsAt.set(source, nowMs + passDurationMs);
+  }
+
+  // Record wait for any checkpointed large source still waiting when a large slot was available.
+  if (activeLarge.length < MAX_CONCURRENT_LARGE_SOURCES) {
+    for (const source of due) {
+      if (batch.includes(source)) continue;
+      const row = harness.daysBySource.get(source);
+
+      if (row && row.lastError === CHECKPOINT_RESUME_ERROR && row.lastCompletedAt !== null) {
+        const waitMs = nowMs - Math.max(T0, row.lastCompletedAt);
+
+        if (waitMs > harness.maxCheckpointWaitMs) harness.maxCheckpointWaitMs = waitMs;
+      }
+    }
+  }
+
+  harness.nowMs += 5 * 60_000;
+
+  return {
+    nowMs,
+    admitted: batch,
+    admittedMarathons,
+    admittedNonMarathons,
+    activeCount: harness.runningEndsAt.size,
+  };
+}
+
+const fairnessHost = host<
+  FairnessHarness,
+  FairnessAct,
+  typeof FairnessReplySchema.Type,
+  FairnessSnap
+>({
+  open() {
+    return createInitialFairnessHarness();
+  },
+  act(app, action) {
+    if (action.op === "tick_5m") {
+      const tick = stepFairnessTick(app, action.passDurationMs);
+
+      const untouchedStartedCount = [...app.firstStartAt.keys()].filter(
+        (source) => source !== "urgiis" && source !== "calton",
+      ).length;
+
+      return {
+        op: "tick_5m",
+        nowMs: tick.nowMs,
+        admitted: [...tick.admitted],
+        admittedMarathons: tick.admittedMarathons,
+        admittedNonMarathons: tick.admittedNonMarathons,
+        activeCount: tick.activeCount,
+        maxCheckpointWaitMs: app.maxCheckpointWaitMs,
+        untouchedStartedCount,
+      };
+    }
+
+    for (let i = 0; i < 120 && app.finishedAt.size < ALL_11_LARGE_SOURCES.length; i += 1) {
+      stepFairnessTick(app, action.passDurationMs);
+    }
+
+    const untouchedStartedCount = [...app.firstStartAt.keys()].filter(
+      (source) => source !== "urgiis" && source !== "calton",
+    ).length;
+
+    const urgiisDone = app.finishedAt.get("urgiis");
+    const caltonDone = app.finishedAt.get("calton");
+
+    return {
+      op: "run_to_completion",
+      nowMs: app.nowMs,
+      allPublished: app.finishedAt.size === ALL_11_LARGE_SOURCES.length,
+      maxCheckpointWaitMs: app.maxCheckpointWaitMs,
+      untouchedStartedCount,
+      urgiisFinishedMinutes: urgiisDone !== undefined ? (urgiisDone - T0) / 60_000 : null,
+      caltonFinishedMinutes: caltonDone !== undefined ? (caltonDone - T0) / 60_000 : null,
+    };
+  },
+  observe(app): FairnessSnap {
+    const untouchedStartedCount = [...app.firstStartAt.keys()].filter(
+      (source) => source !== "urgiis" && source !== "calton",
+    ).length;
+
+    return {
+      nowMs: app.nowMs,
+      activeCount: app.runningEndsAt.size,
+      publishedCount: app.finishedAt.size,
+      maxCheckpointWaitMs: app.maxCheckpointWaitMs,
+      untouchedStartedCount,
+      urgiisRuns: app.checkpointStarts.get("urgiis")?.length ?? 0,
+      caltonRuns: app.checkpointStarts.get("calton")?.length ?? 0,
+    };
+  },
+});
+
+export const largeSlotMarathonFairness = test<
+  FairnessAct,
+  FairnessState,
+  { fairness: typeof fairnessHost }
+>({
+  id: "large-slot-marathon-fairness-11-sources",
+  maxSteps: 14,
+  hosts: { fairness: fairnessHost },
+  state: () => ({
+    coScheduledMarathonAndUntouched: false,
+    allElevenFinished: false,
+  }),
+  choices(w): Choice<FairnessAct>[] {
+    const snap = w.snapshots.fairness;
+
+    if (snap.publishedCount >= ALL_11_LARGE_SOURCES.length) {
+      return [choice<FairnessAct>({ op: "tick_5m", passDurationMs: 7 * 60_000 }, 1)];
+    }
+
+    const out: Choice<FairnessAct>[] = [
+      choice<FairnessAct>({ op: "tick_5m", passDurationMs: 6 * 60_000 }, 4),
+      choice<FairnessAct>({ op: "tick_5m", passDurationMs: 7 * 60_000 }, 4),
+    ];
+
+    if (w.step >= 6) {
+      out.push(choice<FairnessAct>({ op: "run_to_completion", passDurationMs: 7 * 60_000 }, 3));
+    }
+
+    return out;
+  },
+  act(w, a) {
+    w.hosts.fairness.send(a);
+  },
+  reply(w, _sent, rawReply) {
+    const decoded = decodeFairnessReply(rawReply);
+
+    if (Option.isNone(decoded)) return;
+    const r = decoded.value;
+
+    if (r.op === "tick_5m") {
+      if (r.admittedMarathons.length > 0 && r.admittedNonMarathons.length > 0) {
+        w.state.coScheduledMarathonAndUntouched = true;
+      }
+    } else if (r.op === "run_to_completion") {
+      assert(r.allPublished, "all-11-large-sources-finish", "not all 11 large sources published");
+      assert(
+        r.untouchedStartedCount === ALL_11_LARGE_SOURCES.length - 2,
+        "all-untouched-large-sources-advance",
+        `only ${r.untouchedStartedCount} untouched large sources started`,
+      );
+      w.state.allElevenFinished = true;
+    }
+  },
+  check(w) {
+    const snap = w.snapshots.fairness;
+
+    assert(
+      snap.activeCount <= MAX_CONCURRENT_LARGE_SOURCES,
+      "fairness-k2-large-cap",
+      `active large sources ${snap.activeCount} exceeded ${MAX_CONCURRENT_LARGE_SOURCES}`,
+    );
+
+    assert(
+      snap.maxCheckpointWaitMs <= 20 * 60_000,
+      "checkpoint-zero-starvation-20m",
+      `checkpointed large source waited ${snap.maxCheckpointWaitMs / 60_000}m (> 20m)`,
+    );
+
+    if (snap.nowMs > T0) {
+      assert(
+        snap.untouchedStartedCount >= 1,
+        "untouched-large-never-starved",
+        "zero untouched large sources started on the non-marathon slot",
+      );
+    }
+
+    if (snap.urgiisRuns > 0 && snap.caltonRuns > 0) {
+      w.collect("marathons-rotated-fairly");
+    }
+
+    if (w.state.coScheduledMarathonAndUntouched) w.collect("marathon-plus-untouched-co-scheduled");
+
+    if (w.state.allElevenFinished) w.collect("all-11-large-finished");
   },
 });

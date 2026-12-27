@@ -2323,3 +2323,462 @@ test("explicit POST /run for a 3rd large source holds instead of sharing a busy 
     { kind: "container", slotName: "pool-large-1", sources: ["row52"] },
   ]);
 });
+
+test("marathon checkpoint large sources reserve 1 of 2 large slots so untouched/early large sources never starve them, while rotating marathons fairly", () => {
+  const paused = new Set<string>();
+
+  const large = new Set<IngestionSource>([
+    "pullapart",
+    "byot",
+    "urgiis",
+    "calton",
+    "hollanderstores",
+  ]);
+
+  const nowMs = Date.parse("2026-12-26T12:00:00Z");
+  const hoursAgo = (hours: number) => nowMs - hours * 3_600_000;
+
+  // All sources fresh (<=36h), matching the live bug where urgiis (27 attempts) and
+  // calton (11 attempts) sit in tier 8 while pullapart and byot sit in tier 4/5.
+  const lastPublishedAt = new Map<IngestionSource, number>([
+    ["pullapart", hoursAgo(20)],
+    ["byot", hoursAgo(20)],
+    ["urgiis", hoursAgo(20)],
+    ["calton", hoursAgo(20)],
+    ["hollanderstores", hoursAgo(20)],
+    ["pratt", hoursAgo(20)],
+    ["aero", hoursAgo(20)],
+  ]);
+
+  const urgiisMarathon = dayRow({
+    source: "urgiis",
+    attempts: 27,
+    lastStartedAt: nowMs - 12 * 60_000,
+    lastCompletedAt: nowMs - 5 * 60_000,
+    lastError: CHECKPOINT_RESUME_ERROR,
+  });
+
+  const caltonMarathon = dayRow({
+    source: "calton",
+    attempts: 11,
+    lastStartedAt: nowMs - 12 * 60_000,
+    lastCompletedAt: nowMs - 5 * 60_000,
+    lastError: CHECKPOINT_RESUME_ERROR,
+  });
+
+  const due = dueSources({
+    days: [urgiisMarathon, caltonMarathon],
+    enabledSources: ["pullapart", "byot", "urgiis", "calton", "aero"],
+    pausedSources: paused,
+    nowMs,
+    lastPublishedAt,
+  });
+
+  // Tie-break at identical lastCompletedAt prefers deeper checkpoint (urgiis 27 > calton 11).
+  expect(due).toEqual(["pullapart", "byot", "aero", "urgiis", "calton"]);
+
+  // 1. Both slots free: 1 slot goes to untouched/early large (pullapart) and 1 reserved
+  //    slot goes to the waiting marathon checkpoint (urgiis), NOT pullapart + byot.
+  const batchBothFree = selectPassBatch({
+    due,
+    maxSources: 24,
+    largeSources: large,
+    days: [urgiisMarathon, caltonMarathon],
+    nowMs,
+  });
+
+  expect(batchBothFree.filter((s) => large.has(s))).toEqual(["pullapart", "urgiis"]);
+  expect(batchBothFree).toContain("aero");
+
+  // 2. Overlapping tick with 1 untouched/early large source (pullapart) ALREADY in flight:
+  //    the remaining slot MUST go to the waiting marathon (urgiis), NOT a 2nd untouched source (byot).
+  const pullapartInFlight = dayRow({
+    source: "pullapart",
+    attempts: 1,
+    lastStartedAt: nowMs - 3 * 60_000,
+    lastCompletedAt: null,
+    lastRunId: "cf-pullapart-2026-12-26-1-pool-large-1",
+    lastError: null,
+  });
+
+  const dueWhilePullapartActive = dueSources({
+    days: [pullapartInFlight, urgiisMarathon, caltonMarathon],
+    enabledSources: ["pullapart", "byot", "urgiis", "calton", "aero"],
+    pausedSources: paused,
+    nowMs,
+    lastPublishedAt,
+  });
+
+  const batchWhilePullapartActive = selectPassBatch({
+    due: dueWhilePullapartActive,
+    maxSources: 24,
+    largeSources: large,
+    days: [pullapartInFlight, urgiisMarathon, caltonMarathon],
+    nowMs,
+  });
+
+  expect(batchWhilePullapartActive.filter((s) => large.has(s))).toEqual(["urgiis"]);
+
+  // 3. Overlapping tick with 1 marathon large source (urgiis, attempt 28) ALREADY in flight:
+  //    the remaining slot goes to untouched large (pullapart) so untouched sources never starve.
+  const urgiisInFlight = dayRow({
+    source: "urgiis",
+    attempts: 28,
+    lastStartedAt: nowMs - 3 * 60_000,
+    lastCompletedAt: null,
+    lastRunId: "cf-urgiis-2026-12-26-1-pool-large-1",
+    lastError: null,
+  });
+
+  const dueWhileUrgiisActive = dueSources({
+    days: [urgiisInFlight, caltonMarathon],
+    enabledSources: ["pullapart", "byot", "urgiis", "calton", "aero"],
+    pausedSources: paused,
+    nowMs,
+    lastPublishedAt,
+  });
+
+  const batchWhileUrgiisActive = selectPassBatch({
+    due: dueWhileUrgiisActive,
+    maxSources: 24,
+    largeSources: large,
+    days: [urgiisInFlight, caltonMarathon],
+    nowMs,
+  });
+
+  expect(batchWhileUrgiisActive.filter((s) => large.has(s))).toEqual(["pullapart"]);
+
+  // 4. Round-robin fairness: after urgiis completes pass 28, calton (older lastCompletedAt)
+  //    takes the reserved marathon slot next while pullapart keeps advancing on the other slot.
+  const urgiisCompletedLater = dayRow({
+    source: "urgiis",
+    attempts: 28,
+    lastStartedAt: nowMs - 3 * 60_000,
+    lastCompletedAt: nowMs + 4 * 60_000,
+    lastError: CHECKPOINT_RESUME_ERROR,
+  });
+
+  const pullapartEarlyCheckpoint = dayRow({
+    source: "pullapart",
+    attempts: 2,
+    lastStartedAt: nowMs - 3 * 60_000,
+    lastCompletedAt: nowMs + 4 * 60_000,
+    lastError: CHECKPOINT_RESUME_ERROR,
+  });
+
+  const nextTickMs = nowMs + 5 * 60_000;
+
+  const dueNextTick = dueSources({
+    days: [pullapartEarlyCheckpoint, urgiisCompletedLater, caltonMarathon],
+    enabledSources: ["pullapart", "byot", "urgiis", "calton"],
+    pausedSources: paused,
+    nowMs: nextTickMs,
+    lastPublishedAt,
+  });
+
+  expect(dueNextTick).toEqual(["pullapart", "byot", "calton", "urgiis"]);
+
+  const batchNextTick = selectPassBatch({
+    due: dueNextTick,
+    maxSources: 24,
+    largeSources: large,
+    days: [pullapartEarlyCheckpoint, urgiisCompletedLater, caltonMarathon],
+    nowMs: nextTickMs,
+  });
+
+  expect(batchNextTick.filter((s) => large.has(s))).toEqual(["pullapart", "calton"]);
+
+  // 5. When no marathon checkpoint is due, untouched/early large sources still use both slots.
+  const batchNoMarathon = selectPassBatch({
+    due: ["pullapart", "byot", "hollanderstores"],
+    maxSources: 24,
+    largeSources: large,
+    days: [],
+    nowMs,
+  });
+
+  expect(batchNoMarathon).toEqual(["pullapart", "byot"]);
+
+  // 6. When no untouched/early large source is due, marathons use both slots.
+  const batchOnlyMarathons = selectPassBatch({
+    due: ["urgiis", "calton"],
+    maxSources: 24,
+    largeSources: large,
+    days: [urgiisMarathon, caltonMarathon],
+    nowMs,
+  });
+
+  expect(batchOnlyMarathons).toEqual(["urgiis", "calton"]);
+
+  // 7. Shared-origin fairness: small peer `pratt` (urg:66.42.115.19) due ahead of marathon
+  //    `urgiis` does not steal `urgiis`'s reserved marathon slot; when `pratt` is already
+  //    in flight, the unclaimable marathon does not waste the 2nd large slot.
+  const dueWithPratt = dueSources({
+    days: [urgiisMarathon],
+    enabledSources: ["pratt", "pullapart", "byot", "urgiis"],
+    pausedSources: paused,
+    nowMs,
+    lastPublishedAt,
+  });
+
+  const batchWithPrattDue = selectPassBatch({
+    due: dueWithPratt,
+    maxSources: 24,
+    largeSources: large,
+    days: [urgiisMarathon],
+    nowMs,
+  });
+
+  expect(batchWithPrattDue.filter((s) => large.has(s))).toEqual(["pullapart", "urgiis"]);
+  expect(batchWithPrattDue).not.toContain("pratt");
+
+  const prattInFlight = dayRow({
+    source: "pratt",
+    attempts: 1,
+    lastStartedAt: nowMs - 2 * 60_000,
+    lastCompletedAt: null,
+    lastError: null,
+  });
+
+  const dueWithPrattInFlight = dueSources({
+    days: [prattInFlight, urgiisMarathon],
+    enabledSources: ["pratt", "pullapart", "byot", "urgiis"],
+    pausedSources: paused,
+    nowMs,
+    lastPublishedAt,
+  });
+
+  const batchWithPrattInFlight = selectPassBatch({
+    due: dueWithPrattInFlight,
+    maxSources: 24,
+    largeSources: large,
+    days: [prattInFlight, urgiisMarathon],
+    nowMs,
+  });
+
+  expect(batchWithPrattInFlight.filter((s) => large.has(s))).toEqual(["pullapart", "byot"]);
+
+  // 8. Chronic 429 refusal loops (>= 10 attempts) must NOT reserve a large slot.
+  const chronicRefusal = dayRow({
+    source: "calton",
+    attempts: MARATHON_CHECKPOINT_ATTEMPTS + 5,
+    lastStartedAt: nowMs - 20 * 60_000,
+    lastCompletedAt: nowMs - 15 * 60_000,
+    lastError: formatCheckpointCooldownError(300_000, "refusal"),
+  });
+
+  const dueWithChronicRefusal = dueSources({
+    days: [chronicRefusal],
+    enabledSources: ["pullapart", "byot", "calton"],
+    pausedSources: paused,
+    nowMs,
+    lastPublishedAt,
+  });
+
+  const batchWithChronicRefusal = selectPassBatch({
+    due: dueWithChronicRefusal,
+    maxSources: 24,
+    largeSources: large,
+    days: [chronicRefusal],
+    nowMs,
+  });
+
+  expect(batchWithChronicRefusal.filter((s) => large.has(s))).toEqual(["pullapart", "byot"]);
+});
+
+test("all 11 large sources multi-pass simulation: zero checkpoint starvation (>20m) and untouched sources keep advancing", () => {
+  const ALL_11_LARGE_SOURCES: readonly IngestionSource[] = [
+    "hollanderstores",
+    "pyp",
+    "row52",
+    "pullapart",
+    "urgiis",
+    "autorecycler",
+    "calton",
+    "pullnsave",
+    "wrenchapart",
+    "byot",
+    "weberbrothers",
+  ];
+
+  const largeSet = new Set<IngestionSource>(ALL_11_LARGE_SOURCES);
+  const DAY = "2026-12-26" as const;
+  const startMs = Date.parse("2026-12-26T12:00:00Z");
+  const endMs = Date.parse("2026-12-26T23:55:00Z");
+  const tickMs = 5 * 60_000;
+  const passDurationMs = 7 * 60_000;
+  const hoursAgo = (hours: number) => startMs - hours * 3_600_000;
+
+  const lastPublishedAt = new Map<IngestionSource, number>(
+    ALL_11_LARGE_SOURCES.map((source) => [source, hoursAgo(20)]),
+  );
+
+  // Realistic mid-day snapshot matching tonight's failure:
+  // urgiis (27 attempts, 2 passes remaining) and calton (11 attempts, 4 passes remaining)
+  // are fresh marathon checkpoints while all 9 other large sources are untouched.
+  const remainingPasses = new Map<IngestionSource, number>([
+    ["urgiis", 2],
+    ["calton", 4],
+    ["pullapart", 5],
+    ["byot", 8],
+    ["hollanderstores", 8],
+    ["pyp", 6],
+    ["row52", 3],
+    ["autorecycler", 5],
+    ["pullnsave", 3],
+    ["wrenchapart", 2],
+    ["weberbrothers", 7],
+  ]);
+
+  const daysBySource = new Map<IngestionSource, IngestionSourceDay>([
+    [
+      "urgiis",
+      {
+        source: "urgiis",
+        day: DAY,
+        attempts: 27,
+        failedAttempts: 0,
+        published: false,
+        validationRejected: false,
+        lastStartedAt: startMs - 10 * 60_000,
+        lastCompletedAt: startMs - 3 * 60_000,
+        lastRunId: "init-urgiis-27",
+        lastError: CHECKPOINT_RESUME_ERROR,
+      },
+    ],
+    [
+      "calton",
+      {
+        source: "calton",
+        day: DAY,
+        attempts: 11,
+        failedAttempts: 0,
+        published: false,
+        validationRejected: false,
+        lastStartedAt: startMs - 9 * 60_000,
+        lastCompletedAt: startMs - 2 * 60_000,
+        lastRunId: "init-calton-11",
+        lastError: CHECKPOINT_RESUME_ERROR,
+      },
+    ],
+  ]);
+
+  const progressRemaining = new Map<IngestionSource, number>(
+    ALL_11_LARGE_SOURCES.map((source) => [source, remainingPasses.get(source) ?? 1]),
+  );
+
+  const runningEndsAt = new Map<IngestionSource, number>();
+  const finishedAt = new Map<IngestionSource, number>();
+  const firstStartAt = new Map<IngestionSource, number>();
+  const maxCheckpointWaitMs = new Map<IngestionSource, number>();
+
+  for (let nowMs = startMs; nowMs <= endMs; nowMs += tickMs) {
+    for (const [source, endsAt] of [...runningEndsAt.entries()]) {
+      if (endsAt > nowMs) continue;
+      runningEndsAt.delete(source);
+      const row = daysBySource.get(source);
+
+      if (!row) continue;
+
+      const left = (progressRemaining.get(source) ?? 1) - 1;
+      progressRemaining.set(source, left);
+
+      if (left <= 0) {
+        daysBySource.set(source, {
+          ...row,
+          published: true,
+          lastCompletedAt: endsAt,
+          lastError: null,
+        });
+        finishedAt.set(source, endsAt);
+      } else {
+        daysBySource.set(source, {
+          ...row,
+          lastCompletedAt: endsAt,
+          lastError: CHECKPOINT_RESUME_ERROR,
+        });
+      }
+    }
+
+    const days = [...daysBySource.values()];
+    const activeLarge = activeLargeSources({ days, largeSources: largeSet, nowMs });
+
+    const due = dueSources({
+      days,
+      enabledSources: ALL_11_LARGE_SOURCES,
+      pausedSources: new Set(),
+      nowMs,
+      lastPublishedAt,
+    });
+
+    const batch = selectPassBatch({
+      due,
+      maxSources: 24,
+      largeSources: largeSet,
+      activeLargeCount: activeLarge.length,
+      days,
+      nowMs,
+    });
+
+    for (const source of batch) {
+      const existing = daysBySource.get(source);
+
+      if (
+        existing &&
+        existing.lastError === CHECKPOINT_RESUME_ERROR &&
+        existing.lastCompletedAt !== null
+      ) {
+        const waitMs = nowMs - Math.max(startMs, existing.lastCompletedAt);
+        maxCheckpointWaitMs.set(source, Math.max(maxCheckpointWaitMs.get(source) ?? 0, waitMs));
+      }
+
+      if (!firstStartAt.has(source)) firstStartAt.set(source, nowMs);
+
+      const attempts = (existing?.attempts ?? 0) + 1;
+
+      daysBySource.set(source, {
+        source,
+        day: DAY,
+        attempts,
+        failedAttempts: existing?.failedAttempts ?? 0,
+        published: false,
+        validationRejected: false,
+        lastStartedAt: nowMs,
+        lastCompletedAt: null,
+        lastRunId: `sim-${source}-${attempts}`,
+        lastError: null,
+      });
+      runningEndsAt.set(source, nowMs + passDurationMs);
+    }
+
+    // Track wait time for any checkpointed large source that is still waiting while a large slot exists.
+    if (runningEndsAt.size < MAX_CONCURRENT_LARGE_SOURCES || batch.length > 0) {
+      for (const source of due) {
+        if (batch.includes(source)) continue;
+        const row = daysBySource.get(source);
+
+        if (row && row.lastError === CHECKPOINT_RESUME_ERROR && row.lastCompletedAt !== null) {
+          const waitMs = nowMs - Math.max(startMs, row.lastCompletedAt);
+          maxCheckpointWaitMs.set(source, Math.max(maxCheckpointWaitMs.get(source) ?? 0, waitMs));
+        }
+      }
+    }
+  }
+
+  // 1. All 11 large sources finish cleanly.
+  for (const source of ALL_11_LARGE_SOURCES) {
+    expect(finishedAt.get(source)).toBeDefined();
+  }
+
+  // 2. Every checkpointed large source (including urgiis at 27 attempts and calton at 11)
+  //    gets a pass within <= 20 minutes (zero starvation).
+  for (const [source, waitMs] of maxCheckpointWaitMs.entries()) {
+    expect(waitMs).toBeLessThanOrEqual(20 * 60_000);
+    expect(source.length).toBeGreaterThan(0);
+  }
+
+  // 3. Untouched large sources advance immediately on the other slot (first untouched starts at T0).
+  expect(firstStartAt.get("hollanderstores")).toBe(startMs);
+  expect(finishedAt.get("urgiis") ?? Infinity).toBeLessThanOrEqual(startMs + 30 * 60_000);
+  expect(finishedAt.get("calton") ?? Infinity).toBeLessThanOrEqual(startMs + 60 * 60_000);
+});
