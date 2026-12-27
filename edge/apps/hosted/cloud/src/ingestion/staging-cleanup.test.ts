@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { PgliteClient } from "@effect/sql-pglite";
 import { describe, expect, test } from "bun:test";
 import { Effect, Layer, Logger, Schema } from "effect";
@@ -8,6 +10,7 @@ import { createIngestionSourceDay } from "../migrations/ingestion-source-day.ts"
 import { createInventory } from "../migrations/inventory.ts";
 import { createSourceCensus } from "../migrations/source-census.ts";
 import { IngestionDay } from "./contracts.ts";
+import { HANDOFF_SNAPSHOTS_LIFECYCLE_RULES } from "./handoff-bucket.ts";
 import {
   inspectProgressCheckpoint,
   storeProgressCheckpoint,
@@ -15,6 +18,10 @@ import {
   type ProgressCheckpointV1,
   type ProgressCheckpointV2,
 } from "./handoff-store.ts";
+import {
+  STAGING_CLEANUP_ARCHIVE_PREFIX,
+  stagingCleanupArchiveManifestKey,
+} from "./staging-cleanup-archive.ts";
 import {
   ABANDONED_STAGING_MIN_AGE_DAYS,
   cleanupAbandonedStaging,
@@ -37,21 +44,67 @@ const runDb = <A, E>(eff: Effect.Effect<A, E, SqlClient.SqlClient | PgliteClient
     }).pipe(Effect.provide(PgliteClient.layer())),
   );
 
-function fakeBucket(initial?: Record<string, string>): HandoffBucket {
-  const objects = new Map<string, string>(Object.entries(initial ?? {}));
+interface FakeBucketState extends HandoffBucket {
+  readonly objects: Map<string, { readonly bytes: Uint8Array; readonly etag: string }>;
+  readonly putKeys: string[];
+  readonly getKeys: string[];
+}
+
+function toBytes(value: string | Uint8Array): Uint8Array {
+  return value instanceof Uint8Array ? new Uint8Array(value) : new TextEncoder().encode(value);
+}
+
+function fakeBucket(initial?: Record<string, string | Uint8Array>): FakeBucketState {
+  const objects = new Map<string, { readonly bytes: Uint8Array; readonly etag: string }>();
+  const putKeys: string[] = [];
+  const getKeys: string[] = [];
+  let version = 0;
+
+  for (const [key, value] of Object.entries(initial ?? {})) {
+    version += 1;
+    objects.set(key, { bytes: toBytes(value), etag: `etag-${version}` });
+  }
 
   return {
-    put: (key, value) => {
-      objects.set(key, value);
+    objects,
+    putKeys,
+    getKeys,
+    put: (key, value, options) => {
+      putKeys.push(key);
+      const current = objects.get(key);
+      const onlyIf = options?.onlyIf;
 
-      return Effect.succeed(null);
+      if (onlyIf?.etagDoesNotMatch === "*" && current !== undefined) {
+        return Effect.succeed(null);
+      }
+
+      if (
+        onlyIf?.etagMatches !== undefined &&
+        (current === undefined || current.etag !== onlyIf.etagMatches)
+      ) {
+        return Effect.succeed(null);
+      }
+
+      version += 1;
+      const etag = `etag-${version}`;
+      objects.set(key, { bytes: toBytes(value), etag });
+
+      return Effect.succeed({ key, etag });
     },
     get: (key) => {
-      const value = objects.get(key);
+      getKeys.push(key);
+      const entry = objects.get(key);
 
-      if (value === undefined) return Effect.succeed(null);
+      if (entry === undefined) return Effect.succeed(null);
 
-      return Effect.succeed({ text: () => Effect.succeed(value) });
+      const copy = new Uint8Array(entry.bytes);
+
+      return Effect.succeed({
+        etag: entry.etag,
+        text: () => Effect.succeed(new TextDecoder().decode(copy)),
+        arrayBuffer: () =>
+          Effect.succeed(copy.buffer.slice(copy.byteOffset, copy.byteOffset + copy.byteLength)),
+      });
     },
     delete: (keys) => {
       const list = Array.isArray(keys) ? keys : [keys];
@@ -218,6 +271,7 @@ describe("abandoned staging cleanup", () => {
           currentDay,
           resumeDaysBySource: RESUME_DAYS,
           inspectCheckpoint: (day, source) => inspectProgressCheckpoint(bucket, day, source),
+          archiveBucket: bucket,
           batchSize: 2,
           maxBatches: 4,
           maxRuns: 5,
@@ -234,6 +288,7 @@ describe("abandoned staging cleanup", () => {
           currentDay,
           resumeDaysBySource: RESUME_DAYS,
           inspectCheckpoint: (day, source) => inspectProgressCheckpoint(bucket, day, source),
+          archiveBucket: bucket,
           batchSize: 2,
           maxBatches: 20,
           maxRuns: 5,
@@ -250,6 +305,7 @@ describe("abandoned staging cleanup", () => {
           currentDay,
           resumeDaysBySource: RESUME_DAYS,
           inspectCheckpoint: (day, source) => inspectProgressCheckpoint(bucket, day, source),
+          archiveBucket: bucket,
           batchSize: 2,
           maxBatches: 20,
           maxRuns: 5,
@@ -322,6 +378,7 @@ describe("abandoned staging cleanup", () => {
           currentDay,
           resumeDaysBySource: RESUME_DAYS,
           inspectCheckpoint: (day, source) => inspectProgressCheckpoint(bucket, day, source),
+          archiveBucket: bucket,
         });
 
         const day2 = yield* countRunRows({
@@ -396,6 +453,7 @@ describe("abandoned staging cleanup", () => {
           currentDay,
           resumeDaysBySource: RESUME_DAYS,
           inspectCheckpoint: (day, source) => inspectProgressCheckpoint(bucket, day, source),
+          archiveBucket: bucket,
         });
 
         const byot = yield* countRunRows({
@@ -462,6 +520,7 @@ describe("abandoned staging cleanup", () => {
           currentDay: dayAtAge4,
           resumeDaysBySource: RESUME_DAYS,
           inspectCheckpoint: (day, source) => inspectProgressCheckpoint(bucket, day, source),
+          archiveBucket: bucket,
         });
 
         const countsAtAge4 = yield* countRunRows({
@@ -475,6 +534,7 @@ describe("abandoned staging cleanup", () => {
           currentDay: dayAtAge5,
           resumeDaysBySource: RESUME_DAYS,
           inspectCheckpoint: (day, source) => inspectProgressCheckpoint(bucket, day, source),
+          archiveBucket: bucket,
         });
 
         const countsAtAge5 = yield* countRunRows({
@@ -581,6 +641,7 @@ describe("abandoned staging cleanup", () => {
           currentDay,
           resumeDaysBySource: RESUME_DAYS,
           inspectCheckpoint: (day, source) => inspectProgressCheckpoint(flakyBucket, day, source),
+          archiveBucket: flakyBucket,
         });
 
         return {
@@ -651,6 +712,7 @@ describe("abandoned staging cleanup", () => {
           currentDay,
           resumeDaysBySource: RESUME_DAYS,
           inspectCheckpoint: (day, source) => inspectProgressCheckpoint(bucket, day, source),
+          archiveBucket: bucket,
         });
 
         const sealedCounts = yield* countRunRows({
@@ -703,6 +765,7 @@ describe("abandoned staging cleanup", () => {
           currentDay,
           resumeDaysBySource: RESUME_DAYS,
           inspectCheckpoint: (day, source) => inspectProgressCheckpoint(bucket, day, source),
+          archiveBucket: bucket,
           batchSize: 2,
           maxBatches: 20,
         });
@@ -778,6 +841,7 @@ describe("abandoned staging cleanup", () => {
           currentDay,
           resumeDaysBySource: RESUME_DAYS,
           inspectCheckpoint: (day, source) => inspectProgressCheckpoint(spyBucket, day, source),
+          archiveBucket: fakeBucket(),
         });
 
         return {
@@ -839,6 +903,7 @@ describe("abandoned staging cleanup", () => {
           hardPassTimeoutMs: HARD_PASS_TIMEOUT_MS,
           resumeDaysBySource: RESUME_DAYS,
           inspectCheckpoint: (day, source) => inspectProgressCheckpoint(bucket, day, source),
+          archiveBucket: bucket,
         });
 
         const queriesWhenSkipped = queryCount;
@@ -854,6 +919,7 @@ describe("abandoned staging cleanup", () => {
           hardPassTimeoutMs: HARD_PASS_TIMEOUT_MS,
           resumeDaysBySource: RESUME_DAYS,
           inspectCheckpoint: (day, source) => inspectProgressCheckpoint(bucket, day, source),
+          archiveBucket: bucket,
         });
 
         // Restore DB -> bounded cron sweep succeeds.
@@ -865,6 +931,7 @@ describe("abandoned staging cleanup", () => {
           hardPassTimeoutMs: HARD_PASS_TIMEOUT_MS,
           resumeDaysBySource: RESUME_DAYS,
           inspectCheckpoint: (day, source) => inspectProgressCheckpoint(bucket, day, source),
+          archiveBucket: bucket,
         });
 
         return { skipped, queriesWhenSkipped, failedSafely, cleaned };
@@ -875,5 +942,703 @@ describe("abandoned staging cleanup", () => {
     expect(result.queriesWhenSkipped).toBe(0);
     expect(result.failedSafely).toBeNull();
     expect(result.cleaned?.runsCleaned.map((run) => run.runId)).toEqual(["pyp-cron-test"]);
+  });
+
+  test("HandoffSnapshots lifecycle rules expire staging-cleanup-archive/v1/ after 30 days", () => {
+    const rule = HANDOFF_SNAPSHOTS_LIFECYCLE_RULES.find(
+      (entry) => entry.id === "expire-staging-cleanup-archives",
+    );
+
+    expect(rule).toEqual({
+      id: "expire-staging-cleanup-archives",
+      prefix: STAGING_CLEANUP_ARCHIVE_PREFIX,
+      deleteObjectsTransition: {
+        condition: { type: "Age", maxAge: 30 * 24 * 60 * 60 },
+      },
+    });
+    expect(STAGING_CLEANUP_ARCHIVE_PREFIX).toBe("staging-cleanup-archive/v1/");
+  });
+
+  test("exports every row compressed to R2 with exact counts and SHA-256 and reads back complete strictly before the first delete", async () => {
+    const currentDay = Schema.decodeUnknownSync(IngestionDay)("2026-12-27");
+    const runDay = Schema.decodeUnknownSync(IngestionDay)("2026-12-16");
+    const runId = "cf-hollanderstores-2026-12-16-export-check";
+    const baseBucket = fakeBucket();
+    const timeline: string[] = [];
+
+    const tracedBucket: HandoffBucket = {
+      ...baseBucket,
+      put: (key, value, options) => {
+        if (key.startsWith(STAGING_CLEANUP_ARCHIVE_PREFIX)) {
+          timeline.push(
+            `r2:put:${key.endsWith(".manifest.json") || key.endsWith("/manifest.json") ? "manifest" : "archive"}`,
+          );
+        }
+
+        return baseBucket.put(key, value, options);
+      },
+      get: (key) => {
+        if (key.startsWith(STAGING_CLEANUP_ARCHIVE_PREFIX)) {
+          timeline.push(`r2:get:${key.endsWith("/manifest.json") ? "manifest" : "archive"}`);
+        }
+
+        return baseBucket.get(key);
+      },
+    };
+
+    const outcome = await runDb(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+
+        yield* seedCensusRun({
+          source: "hollanderstores",
+          day: runDay,
+          runId,
+          vehicles: 6,
+          observations: 7,
+          yards: 2,
+          parts: 2,
+        });
+
+        // Set a concrete non-null arrival_ms on one vehicle to verify exact bigint preservation.
+        yield* sql`UPDATE inventory.source_census_vehicle
+          SET arrival_ms = 1797449892906
+          WHERE source = 'hollanderstores' AND day = ${runDay}::date AND run_id = ${runId} AND vin = 'VIN00000000000000'`;
+
+        const { pglite } = yield* PgliteClient.PgliteClient;
+        const rawQuery = pglite.query.bind(pglite);
+
+        pglite.query = async <T>(...args: Parameters<typeof rawQuery>) => {
+          const [stmt] = args;
+
+          if (/DELETE\s+FROM\s+inventory\.source_census_/iu.test(stmt)) {
+            timeline.push("sql:delete");
+          }
+
+          return rawQuery<T>(...args);
+        };
+
+        const summary = yield* cleanupAbandonedStaging({
+          currentDay,
+          resumeDaysBySource: RESUME_DAYS,
+          inspectCheckpoint: (day, source) => inspectProgressCheckpoint(tracedBucket, day, source),
+          archiveBucket: tracedBucket,
+          batchSize: 3,
+          maxBatches: 20,
+        });
+
+        const remaining = yield* countRunRows({
+          source: "hollanderstores",
+          day: runDay,
+          runId,
+        });
+
+        return { summary, remaining };
+      }),
+    );
+
+    expect(outcome.summary.runsCleaned).toHaveLength(1);
+    const cleaned = outcome.summary.runsCleaned[0];
+    expect(cleaned).toBeDefined();
+    expect(cleaned?.archiveStatus).toBe("exported");
+    expect(cleaned?.archiveKey.startsWith(STAGING_CLEANUP_ARCHIVE_PREFIX)).toBe(true);
+    expect(cleaned?.archiveManifestKey).toBe(
+      stagingCleanupArchiveManifestKey(runDay, "hollanderstores", runId),
+    );
+    expect(outcome.remaining).toEqual({
+      census: 1,
+      parts: 2,
+      vehicles: 0,
+      observations: 0,
+      yards: 0,
+    });
+
+    // Strict pre-delete ordering: archive put + read-back + manifest put + manifest read-back MUST happen before the first DELETE.
+    const firstDeleteIdx = timeline.indexOf("sql:delete");
+    expect(firstDeleteIdx).toBeGreaterThan(-1);
+    expect(timeline.slice(0, firstDeleteIdx)).toEqual([
+      "r2:get:manifest",
+      "r2:put:archive",
+      "r2:get:archive",
+      "r2:put:manifest",
+      "r2:get:manifest",
+    ]);
+
+    // Independently decompress and verify every archived row and digest from R2.
+    const manifestEntry = baseBucket.objects.get(cleaned?.archiveManifestKey ?? "");
+    expect(manifestEntry).toBeDefined();
+    const manifest = JSON.parse(new TextDecoder().decode(manifestEntry?.bytes));
+    expect(manifest).toMatchObject({
+      version: 1,
+      format: "ndjson+gzip",
+      source: "hollanderstores",
+      day: runDay,
+      runId,
+      archiveKey: cleaned?.archiveKey,
+      counts: { vehicles: 6, observations: 7, yards: 2, total: 15 },
+    });
+
+    const archiveEntry = baseBucket.objects.get(manifest.archiveKey);
+    expect(archiveEntry).toBeDefined();
+    const rawCompressed = archiveEntry?.bytes ?? new Uint8Array();
+    expect(rawCompressed.byteLength).toBe(manifest.compressedBytes);
+    expect(createHash("sha256").update(rawCompressed).digest("hex")).toBe(
+      manifest.compressedSha256,
+    );
+
+    const decompressed = gunzipSync(Buffer.from(rawCompressed));
+    expect(decompressed.byteLength).toBe(manifest.uncompressedBytes);
+    expect(createHash("sha256").update(decompressed).digest("hex")).toBe(
+      manifest.uncompressedSha256,
+    );
+
+    const lines = decompressed.toString("utf8").trimEnd().split("\n");
+    expect(lines).toHaveLength(15);
+
+    const records = lines.map((line) => JSON.parse(line));
+    const yards = records.filter((r) => r.table === "source_census_yard");
+    const vehicles = records.filter((r) => r.table === "source_census_vehicle");
+    const observations = records.filter((r) => r.table === "source_census_observation");
+
+    expect(yards).toHaveLength(2);
+    expect(vehicles).toHaveLength(6);
+    expect(observations).toHaveLength(7);
+
+    const vehicleWithArrival = vehicles.find((r) => r.row.vin === "VIN00000000000000");
+    expect(vehicleWithArrival?.row.arrivalMs).toBe("1797449892906");
+    expect(vehicleWithArrival?.row.data).toEqual({
+      source: "hollanderstores",
+      vin: "VIN00000000000000",
+      locationCode: "yard-0",
+    });
+  });
+
+  test("subsequent partial-batch ticks preserve the original complete pre-delete export without overwriting it", async () => {
+    const currentDay = Schema.decodeUnknownSync(IngestionDay)("2026-12-27");
+    const runDay = Schema.decodeUnknownSync(IngestionDay)("2026-12-14");
+    const runId = "cf-pyp-2026-12-14-multi-tick";
+    const bucket = fakeBucket();
+
+    const outcome = await runDb(
+      Effect.gen(function* () {
+        yield* seedCensusRun({
+          source: "pyp",
+          day: runDay,
+          runId,
+          vehicles: 7,
+          observations: 5,
+          yards: 3,
+        });
+
+        // Tick 1: exports all 15 rows, deletes only 4 batches (7 vehicles), leaving 5 observations + 3 yards.
+        const tick1 = yield* cleanupAbandonedStaging({
+          currentDay,
+          resumeDaysBySource: RESUME_DAYS,
+          inspectCheckpoint: (day, source) => inspectProgressCheckpoint(bucket, day, source),
+          archiveBucket: bucket,
+          batchSize: 2,
+          maxBatches: 4,
+        });
+
+        const putsAfterTick1 = [...bucket.putKeys];
+        const manifestKey = stagingCleanupArchiveManifestKey(runDay, "pyp", runId);
+
+        const manifestBytesAfterTick1 = new Uint8Array(
+          bucket.objects.get(manifestKey)?.bytes ?? [],
+        );
+
+        const archiveKey = tick1.runsCleaned[0]?.archiveKey ?? "";
+        const archiveBytesAfterTick1 = new Uint8Array(bucket.objects.get(archiveKey)?.bytes ?? []);
+
+        // Tick 2: drains remaining 5 observations + 3 yards; MUST reuse original archive with ZERO new puts.
+        const tick2 = yield* cleanupAbandonedStaging({
+          currentDay,
+          resumeDaysBySource: RESUME_DAYS,
+          inspectCheckpoint: (day, source) => inspectProgressCheckpoint(bucket, day, source),
+          archiveBucket: bucket,
+          batchSize: 2,
+          maxBatches: 20,
+        });
+
+        const putsAfterTick2 = [...bucket.putKeys];
+
+        const manifestBytesAfterTick2 = new Uint8Array(
+          bucket.objects.get(manifestKey)?.bytes ?? [],
+        );
+
+        const archiveBytesAfterTick2 = new Uint8Array(bucket.objects.get(archiveKey)?.bytes ?? []);
+        const finalCounts = yield* countRunRows({ source: "pyp", day: runDay, runId });
+
+        return {
+          tick1,
+          tick2,
+          putsAfterTick1,
+          putsAfterTick2,
+          manifestBytesAfterTick1,
+          manifestBytesAfterTick2,
+          archiveBytesAfterTick1,
+          archiveBytesAfterTick2,
+          finalCounts,
+        };
+      }),
+    );
+
+    expect(outcome.tick1.runsCleaned[0]).toMatchObject({
+      archiveStatus: "exported",
+      complete: false,
+      vehiclesDeleted: 7,
+      observationsDeleted: 0,
+      yardsDeleted: 0,
+    });
+    expect(outcome.tick2.runsCleaned[0]).toMatchObject({
+      archiveStatus: "reused",
+      complete: true,
+      vehiclesDeleted: 0,
+      observationsDeleted: 5,
+      yardsDeleted: 3,
+      archiveKey: outcome.tick1.runsCleaned[0]?.archiveKey,
+    });
+
+    // Zero new R2 writes on tick 2; archive and manifest remain byte-for-byte identical with all 15 original rows.
+    expect(outcome.putsAfterTick1).toHaveLength(2);
+    expect(outcome.putsAfterTick2).toEqual(outcome.putsAfterTick1);
+    expect(
+      Buffer.from(outcome.manifestBytesAfterTick2).equals(outcome.manifestBytesAfterTick1),
+    ).toBe(true);
+    expect(Buffer.from(outcome.archiveBytesAfterTick2).equals(outcome.archiveBytesAfterTick1)).toBe(
+      true,
+    );
+
+    const manifest = JSON.parse(new TextDecoder().decode(outcome.manifestBytesAfterTick2));
+    expect(manifest.counts).toEqual({ vehicles: 7, observations: 5, yards: 3, total: 15 });
+    expect(outcome.finalCounts).toEqual({
+      census: 1,
+      parts: 1,
+      vehicles: 0,
+      observations: 0,
+      yards: 0,
+    });
+  });
+
+  test("fails closed with zero rows deleted on R2 upload error, read-back missing, SHA-256 corruption, decompressed count mismatch, or manifest read-back failure", async () => {
+    const currentDay = Schema.decodeUnknownSync(IngestionDay)("2026-12-27");
+    const runDay = Schema.decodeUnknownSync(IngestionDay)("2026-12-18");
+
+    const results = await runDb(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+
+        const runScenario = (
+          runId: string,
+          buildBucket: (base: FakeBucketState) => HandoffBucket,
+        ) =>
+          Effect.gen(function* () {
+            yield* sql`DELETE FROM inventory.source_census`;
+
+            yield* seedCensusRun({
+              source: "urgiis",
+              day: runDay,
+              runId,
+              vehicles: 4,
+              observations: 4,
+              yards: 2,
+            });
+
+            const base = fakeBucket();
+            const faultyBucket = buildBucket(base);
+
+            const summary = yield* cleanupAbandonedStaging({
+              currentDay,
+              resumeDaysBySource: RESUME_DAYS,
+              inspectCheckpoint: (day, source) => inspectProgressCheckpoint(base, day, source),
+              archiveBucket: faultyBucket,
+            });
+
+            const remaining = yield* countRunRows({
+              source: "urgiis",
+              day: runDay,
+              runId,
+            });
+
+            return { summary, remaining, base };
+          });
+
+        // 1. R2 upload throws an error
+        const uploadFailure = yield* runScenario("urgiis-upload-fail", (base) => ({
+          ...base,
+          put: (key, value, options) =>
+            key.startsWith(STAGING_CLEANUP_ARCHIVE_PREFIX)
+              ? Effect.fail(new Error("R2 PUT 503"))
+              : base.put(key, value, options),
+        }));
+
+        // 2. Archive read-back returns null (missing immediately after PUT)
+        const readBackMissing = yield* runScenario("urgiis-readback-missing", (base) => ({
+          ...base,
+          get: (key) => (key.endsWith(".ndjson.gz") ? Effect.succeed(null) : base.get(key)),
+        }));
+
+        // 3. Archive read-back returns 1-bit corrupted bytes (SHA-256 mismatch)
+        const shaMismatch = yield* runScenario("urgiis-sha-corrupt", (base) => ({
+          ...base,
+          get: (key) => {
+            if (!key.endsWith(".ndjson.gz")) return base.get(key);
+
+            return base.get(key).pipe(
+              Effect.flatMap((obj) => {
+                if (!obj?.arrayBuffer) return Effect.succeed(null);
+
+                return obj.arrayBuffer().pipe(
+                  Effect.map((buf) => {
+                    const mutated = new Uint8Array(buf);
+                    mutated[mutated.byteLength - 1] = (mutated[mutated.byteLength - 1] ?? 0) ^ 0xff;
+
+                    return {
+                      text: () => Effect.succeed(new TextDecoder().decode(mutated)),
+                      arrayBuffer: () =>
+                        Effect.succeed(
+                          mutated.buffer.slice(
+                            mutated.byteOffset,
+                            mutated.byteOffset + mutated.byteLength,
+                          ),
+                        ),
+                    };
+                  }),
+                );
+              }),
+            );
+          },
+        }));
+
+        // 4. Existing manifest in R2 has tampered decompressed row counts (valid gzip + valid SHA-256, wrong counts)
+        const countMismatch = yield* runScenario("urgiis-count-mismatch", (base) => {
+          const singleLine = `${JSON.stringify({
+            table: "source_census_yard",
+            row: { source: "urgiis", day: runDay, runId: "urgiis-count-mismatch", code: "yard-0" },
+          })}\n`;
+
+          const rawUncompressed = Buffer.from(singleLine, "utf8");
+          const compressed = new Uint8Array(gzipSync(rawUncompressed));
+          const compressedSha256 = createHash("sha256").update(compressed).digest("hex");
+          const uncompressedSha256 = createHash("sha256").update(rawUncompressed).digest("hex");
+
+          const manifestKey = stagingCleanupArchiveManifestKey(
+            runDay,
+            "urgiis",
+            "urgiis-count-mismatch",
+          );
+
+          const archiveKey = manifestKey.replace(
+            /\/manifest\.json$/u,
+            `/${compressedSha256}.ndjson.gz`,
+          );
+
+          const tamperedManifest = {
+            version: 1,
+            format: "ndjson+gzip",
+            source: "urgiis",
+            day: runDay,
+            runId: "urgiis-count-mismatch",
+            exportedAt: 1_700_000_000_000,
+            archiveKey,
+            counts: { vehicles: 4, observations: 4, yards: 2, total: 10 },
+            compressedBytes: compressed.byteLength,
+            compressedSha256,
+            uncompressedBytes: rawUncompressed.byteLength,
+            uncompressedSha256,
+          };
+
+          base.objects.set(archiveKey, { bytes: compressed, etag: "pre-1" });
+          base.objects.set(manifestKey, {
+            bytes: new TextEncoder().encode(JSON.stringify(tamperedManifest)),
+            etag: "pre-2",
+          });
+
+          return base;
+        });
+
+        // 5. Existing valid archive in R2 covers fewer rows than remain in Postgres -> fail closed, never overwrite
+        const underCoveringArchive = yield* runScenario("urgiis-undercover-archive", (base) => {
+          const singleLine = `${JSON.stringify({
+            table: "source_census_yard",
+            row: {
+              source: "urgiis",
+              day: runDay,
+              runId: "urgiis-undercover-archive",
+              code: "yard-0",
+            },
+          })}\n`;
+
+          const rawUncompressed = Buffer.from(singleLine, "utf8");
+          const compressed = new Uint8Array(gzipSync(rawUncompressed));
+          const compressedSha256 = createHash("sha256").update(compressed).digest("hex");
+          const uncompressedSha256 = createHash("sha256").update(rawUncompressed).digest("hex");
+
+          const manifestKey = stagingCleanupArchiveManifestKey(
+            runDay,
+            "urgiis",
+            "urgiis-undercover-archive",
+          );
+
+          const archiveKey = manifestKey.replace(
+            /\/manifest\.json$/u,
+            `/${compressedSha256}.ndjson.gz`,
+          );
+
+          const smallerManifest = {
+            version: 1,
+            format: "ndjson+gzip",
+            source: "urgiis",
+            day: runDay,
+            runId: "urgiis-undercover-archive",
+            exportedAt: 1_700_000_000_000,
+            archiveKey,
+            counts: { vehicles: 0, observations: 0, yards: 1, total: 1 },
+            compressedBytes: compressed.byteLength,
+            compressedSha256,
+            uncompressedBytes: rawUncompressed.byteLength,
+            uncompressedSha256,
+          };
+
+          base.objects.set(archiveKey, { bytes: compressed, etag: "pre-1" });
+          base.objects.set(manifestKey, {
+            bytes: new TextEncoder().encode(JSON.stringify(smallerManifest)),
+            etag: "pre-2",
+          });
+
+          return base;
+        });
+
+        // 6. Manifest read-back fails immediately after manifest PUT
+        const manifestReadBackFail = yield* runScenario("urgiis-manifest-readback-fail", (base) => {
+          let manifestGets = 0;
+
+          return {
+            ...base,
+            get: (key) => {
+              if (key.endsWith("/manifest.json")) {
+                manifestGets += 1;
+
+                // First get sees absent; second get (immediately after PUT) fails closed.
+                if (manifestGets >= 2) {
+                  return Effect.fail(new Error("R2 GET manifest 503"));
+                }
+              }
+
+              return base.get(key);
+            },
+          };
+        });
+
+        return {
+          uploadFailure,
+          readBackMissing,
+          shaMismatch,
+          countMismatch,
+          underCoveringArchive,
+          manifestReadBackFail,
+        };
+      }),
+    );
+
+    expect(results.uploadFailure.summary.runsCleaned).toEqual([]);
+    expect(results.uploadFailure.summary.runsSkipped).toEqual([
+      expect.objectContaining({
+        runId: "urgiis-upload-fail",
+        reason: "archive_verification_failed",
+      }),
+    ]);
+    expect(results.uploadFailure.remaining).toEqual({
+      census: 1,
+      parts: 1,
+      vehicles: 4,
+      observations: 4,
+      yards: 2,
+    });
+
+    expect(results.readBackMissing.summary.runsCleaned).toEqual([]);
+    expect(results.readBackMissing.summary.runsSkipped[0]?.reason).toBe(
+      "archive_verification_failed",
+    );
+    expect(results.readBackMissing.remaining).toEqual({
+      census: 1,
+      parts: 1,
+      vehicles: 4,
+      observations: 4,
+      yards: 2,
+    });
+    expect(
+      results.readBackMissing.base.objects.has(
+        stagingCleanupArchiveManifestKey(runDay, "urgiis", "urgiis-readback-missing"),
+      ),
+    ).toBe(false);
+
+    expect(results.shaMismatch.summary.runsCleaned).toEqual([]);
+    expect(results.shaMismatch.summary.runsSkipped[0]?.detail).toContain("SHA-256 mismatch");
+    expect(results.shaMismatch.remaining).toEqual({
+      census: 1,
+      parts: 1,
+      vehicles: 4,
+      observations: 4,
+      yards: 2,
+    });
+    expect(
+      results.shaMismatch.base.objects.has(
+        stagingCleanupArchiveManifestKey(runDay, "urgiis", "urgiis-sha-corrupt"),
+      ),
+    ).toBe(false);
+
+    expect(results.countMismatch.summary.runsCleaned).toEqual([]);
+    expect(results.countMismatch.summary.runsSkipped[0]?.reason).toBe(
+      "archive_verification_failed",
+    );
+    expect(results.countMismatch.summary.runsSkipped[0]?.detail).toContain(
+      "Decompressed row count mismatch",
+    );
+    expect(results.countMismatch.remaining).toEqual({
+      census: 1,
+      parts: 1,
+      vehicles: 4,
+      observations: 4,
+      yards: 2,
+    });
+
+    expect(results.underCoveringArchive.summary.runsCleaned).toEqual([]);
+    expect(results.underCoveringArchive.summary.runsSkipped[0]?.reason).toBe(
+      "archive_verification_failed",
+    );
+    expect(results.underCoveringArchive.summary.runsSkipped[0]?.detail).toContain(
+      "below remaining DB counts",
+    );
+    expect(results.underCoveringArchive.base.putKeys).toEqual([]);
+    expect(results.underCoveringArchive.remaining).toEqual({
+      census: 1,
+      parts: 1,
+      vehicles: 4,
+      observations: 4,
+      yards: 2,
+    });
+
+    expect(results.manifestReadBackFail.summary.runsCleaned).toEqual([]);
+    expect(results.manifestReadBackFail.summary.runsSkipped[0]?.reason).toBe(
+      "archive_verification_failed",
+    );
+    expect(results.manifestReadBackFail.remaining).toEqual({
+      census: 1,
+      parts: 1,
+      vehicles: 4,
+      observations: 4,
+      yards: 2,
+    });
+  }, 15_000);
+
+  test("preserves an earlier concurrent worker's committed archive via conditional manifest PUT without overwriting it", async () => {
+    const currentDay = Schema.decodeUnknownSync(IngestionDay)("2026-12-27");
+    const runDay = Schema.decodeUnknownSync(IngestionDay)("2026-12-16");
+    const runId = "cf-hollanderstores-2026-12-16-race";
+    const manifestKey = stagingCleanupArchiveManifestKey(runDay, "hollanderstores", runId);
+
+    const outcome = await runDb(
+      Effect.gen(function* () {
+        yield* seedCensusRun({
+          source: "hollanderstores",
+          day: runDay,
+          runId,
+          vehicles: 3,
+          observations: 3,
+          yards: 1,
+        });
+
+        // First, create a genuine complete archive from worker A in a separate bucket.
+        const workerABucket = fakeBucket();
+
+        const winnerSummary = yield* cleanupAbandonedStaging({
+          currentDay,
+          resumeDaysBySource: RESUME_DAYS,
+          inspectCheckpoint: (day, source) => inspectProgressCheckpoint(workerABucket, day, source),
+          archiveBucket: workerABucket,
+          batchSize: 1,
+          maxBatches: 1,
+        });
+
+        // Re-seed the single deleted row so worker B observes the full pre-delete state,
+        // while its manifest PUT races against worker A's already-committed manifest.
+        yield* seedCensusRun({
+          source: "hollanderstores",
+          day: runDay,
+          runId: `${runId}-ignored-extra`,
+          vehicles: 0,
+          observations: 0,
+          yards: 0,
+        });
+
+        const winnerManifestEntry = workerABucket.objects.get(manifestKey);
+        const winnerArchiveKey = winnerSummary.runsCleaned[0]?.archiveKey ?? "";
+        const winnerArchiveEntry = workerABucket.objects.get(winnerArchiveKey);
+
+        if (!winnerManifestEntry || !winnerArchiveEntry) {
+          throw new Error("Expected worker A archive and manifest");
+        }
+
+        // Simulate worker B seeing manifest absent on initial read, then worker A committing
+        // before worker B issues its conditional manifest PUT.
+        const sharedBucket = fakeBucket();
+        let injectedWinner = false;
+
+        const racingBucket: HandoffBucket = {
+          ...sharedBucket,
+          put: (key, value, options) => {
+            if (key === manifestKey && !injectedWinner) {
+              injectedWinner = true;
+              sharedBucket.objects.set(winnerArchiveKey, winnerArchiveEntry);
+              sharedBucket.objects.set(manifestKey, winnerManifestEntry);
+            }
+
+            return sharedBucket.put(key, value, options);
+          },
+          get: (key) => sharedBucket.get(key),
+        };
+
+        const workerBSummary = yield* cleanupAbandonedStaging({
+          currentDay,
+          resumeDaysBySource: RESUME_DAYS,
+          inspectCheckpoint: (day, source) => inspectProgressCheckpoint(sharedBucket, day, source),
+          archiveBucket: racingBucket,
+          batchSize: 5,
+          maxBatches: 10,
+        });
+
+        const finalManifestBytes = sharedBucket.objects.get(manifestKey)?.bytes ?? new Uint8Array();
+
+        const remaining = yield* countRunRows({
+          source: "hollanderstores",
+          day: runDay,
+          runId,
+        });
+
+        return {
+          winnerManifestBytes: winnerManifestEntry.bytes,
+          winnerArchiveKey,
+          finalManifestBytes,
+          workerBSummary,
+          remaining,
+        };
+      }),
+    );
+
+    expect(Buffer.from(outcome.finalManifestBytes).equals(outcome.winnerManifestBytes)).toBe(true);
+    expect(outcome.workerBSummary.runsCleaned[0]).toMatchObject({
+      runId,
+      archiveStatus: "reused",
+      archiveKey: outcome.winnerArchiveKey,
+      complete: true,
+    });
+    expect(outcome.remaining).toEqual({
+      census: 1,
+      parts: 1,
+      vehicles: 0,
+      observations: 0,
+      yards: 0,
+    });
   });
 });

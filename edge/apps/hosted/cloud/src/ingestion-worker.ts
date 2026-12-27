@@ -1405,6 +1405,7 @@ export default DailyIngestion.make(
           resumeDaysBySource: RESUME_DAYS,
           inspectCheckpoint: (checkpointDay, source) =>
             inspectProgressCheckpoint(handoffBucket, checkpointDay, source),
+          archiveBucket: handoffBucket,
         }).pipe(Effect.provide(database));
       }).pipe(
         Effect.tapCause((cause) => {

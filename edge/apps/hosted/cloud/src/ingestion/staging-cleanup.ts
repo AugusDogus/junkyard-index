@@ -2,7 +2,8 @@ import type { IngestionSource } from "@junkyard-index/inventory/source";
 import { Cause, Clock, Duration, Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { IngestionDay } from "./contracts.ts";
-import type { ProgressCheckpointInspection } from "./handoff-store.ts";
+import type { HandoffBucket, ProgressCheckpointInspection } from "./handoff-store.ts";
+import { ensureStagingRunArchived } from "./staging-cleanup-archive.ts";
 
 /**
  * Minimum age in whole UTC days before an unsealed `inventory.source_census`
@@ -25,7 +26,7 @@ const DEFAULT_MAX_RUNS = 5;
 const CLEANUP_PASS_MARGIN_MS = 60_000;
 
 /** Soft deadline for a single bounded cron staging cleanup sweep. */
-const STAGING_CLEANUP_TIMEOUT_MS = 15_000;
+const STAGING_CLEANUP_TIMEOUT_MS = 30_000;
 
 /**
  * Returns the effective minimum age in whole UTC days, guaranteeing the cutoff
@@ -80,13 +81,17 @@ interface CleanedStagingRun {
   readonly yardsDeleted: number;
   readonly batches: number;
   readonly complete: boolean;
+  readonly archiveKey: string;
+  readonly archiveManifestKey: string;
+  readonly archiveSha256: string;
+  readonly archiveStatus: "exported" | "reused";
 }
 
 interface SkippedStagingRun {
   readonly source: string;
   readonly day: typeof IngestionDay.Type;
   readonly runId: string;
-  readonly reason: "live_checkpoint" | "checkpoint_unreadable";
+  readonly reason: "live_checkpoint" | "checkpoint_unreadable" | "archive_verification_failed";
   readonly detail?: string;
 }
 
@@ -295,6 +300,7 @@ export const cleanupAbandonedStaging = Effect.fnUntraced(function* (params: {
     day: typeof IngestionDay.Type,
     source: string,
   ) => Effect.Effect<ProgressCheckpointInspection>;
+  readonly archiveBucket: HandoffBucket;
   readonly minAgeDays?: number;
   readonly batchSize?: number;
   readonly maxBatches?: number;
@@ -383,6 +389,33 @@ export const cleanupAbandonedStaging = Effect.fnUntraced(function* (params: {
       continue;
     }
 
+    const archive = yield* ensureStagingRunArchived(
+      params.archiveBucket,
+      candidate,
+      params.deadlineMs,
+    );
+
+    if (archive.status === "deadline_exceeded") {
+      budgetExhausted = true;
+      break;
+    }
+
+    if (archive.status === "ineligible") continue;
+
+    if (archive.status === "failed") {
+      runsSkipped.push({
+        ...candidate,
+        reason: "archive_verification_failed",
+        detail: archive.reason,
+      });
+      yield* Effect.logWarning("Skipped staging cleanup: R2 archive verification failed", {
+        ...candidate,
+        reason: archive.reason,
+      });
+
+      continue;
+    }
+
     let vehiclesDeleted = 0;
     let observationsDeleted = 0;
     let yardsDeleted = 0;
@@ -442,14 +475,13 @@ export const cleanupAbandonedStaging = Effect.fnUntraced(function* (params: {
 
     if (vehiclesDeleted > 0 || observationsDeleted > 0 || yardsDeleted > 0) {
       const cleaned: CleanedStagingRun = {
-        source: candidate.source,
-        day: candidate.day,
-        runId: candidate.runId,
+        ...candidate,
         vehiclesDeleted,
         observationsDeleted,
         yardsDeleted,
         batches: runBatches,
         complete: runComplete,
+        ...archive.meta,
       };
 
       runsCleaned.push(cleaned);
@@ -502,6 +534,7 @@ export const runCronStagingCleanup = Effect.fnUntraced(function* (params: {
     day: typeof IngestionDay.Type,
     source: string,
   ) => Effect.Effect<ProgressCheckpointInspection>;
+  readonly archiveBucket: HandoffBucket;
   readonly timeoutMs?: number;
   readonly batchSize?: number;
   readonly maxBatches?: number;
@@ -524,6 +557,7 @@ export const runCronStagingCleanup = Effect.fnUntraced(function* (params: {
   return yield* cleanupAbandonedStaging({
     currentDay: params.currentDay,
     inspectCheckpoint: params.inspectCheckpoint,
+    archiveBucket: params.archiveBucket,
     deadlineMs: nowMs + timeoutMs,
     ...(params.resumeDaysBySource !== undefined
       ? { resumeDaysBySource: params.resumeDaysBySource }
