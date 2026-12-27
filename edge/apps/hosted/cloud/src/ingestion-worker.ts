@@ -28,9 +28,30 @@ import {
   type ProviderReportState,
 } from "./ingestion/better-stack-providers.ts";
 import {
+  activeAutonomousSources,
   filterLegacyEnabledSources,
   parseAutonomousSources,
+  sourceOfRunnerKey,
+  tenantOfRunnerKey,
+  type AutonomousRunnerKey,
+  type AutonomousRunnerState,
+  type CoordinatorSnapshot,
 } from "./ingestion/autonomous-coordinator.ts";
+import {
+  createAutonomousDoRuntime,
+  decodeAutonomousCallback,
+  DO_META_KEY,
+  DO_RUNNER_PREFIX,
+  handleAutonomousStorageProxy,
+  loadAutonomousStartContext,
+  parseAutonomousCallbackPath,
+  publishAutonomousManifest,
+  queryAutonomousCommittedRunIds,
+  triggerDueAutonomousRunners,
+  type AutonomousDoStorage,
+  type PersistedDoMeta,
+  type StreamingAutonomousBucket,
+} from "./ingestion/autonomous-do.ts";
 import {
   type AutorecyclerOrgGeoLedgerStore,
   type CheckpointStateStore,
@@ -49,7 +70,11 @@ import {
   type ChunkRunnerSendResult,
 } from "./ingestion/container-client.ts";
 import { resolveUrgiisKeptYards, wrapUrgiisChunkRunner } from "./ingestion/urgiis-kept-yards.ts";
-import { containerSecretHeader, IngestionContainerRunner } from "./ingestion/container-do.ts";
+import {
+  AutonomousContainerBasic,
+  containerSecretHeader,
+  IngestionContainerRunner,
+} from "./ingestion/container-do.ts";
 import {
   buildHttpRunnerChunkRequest,
   IngestionHttpRunner,
@@ -153,6 +178,22 @@ class IngestionPassRunner extends Cloudflare.DurableObject<
   IngestionPassRunnerRpc
 >()("IngestionPassRunner") {}
 
+type RpcOf<T> = {
+  readonly [K in keyof T]: T[K] extends (...args: infer P) => Effect.Effect<infer R>
+    ? (...args: P) => Effect.Effect<R, never, RuntimeContext>
+    : never;
+};
+
+interface AutonomousCoordinatorRpc
+  extends
+    Cloudflare.DurableObjectShape,
+    RpcOf<Omit<ReturnType<typeof createAutonomousDoRuntime>, "publishResult" | "alarm">> {}
+
+class AutonomousCoordinatorDO extends Cloudflare.DurableObject<
+  AutonomousCoordinatorDO,
+  AutonomousCoordinatorRpc
+>()("AutonomousCoordinatorDO") {}
+
 export { HANDOFF_SNAPSHOTS_LIFECYCLE_RULES };
 
 const passCron = "*/5 4-23 * * *";
@@ -225,6 +266,7 @@ export const RESUME_DAYS: Partial<Record<IngestionSource, number>> = {
 
 const operatorKey = Config.option(Config.Redacted("INGESTION_OPERATOR_KEY"));
 const containerUrl = Config.option(Config.NonEmptyString("INGESTION_CONTAINER_URL"));
+const workerUrlEnv = Config.option(Config.NonEmptyString("INGESTION_WORKER_URL"));
 const containerSecret = Config.option(Config.Redacted("INGESTION_CONTAINER_SECRET"));
 const enabledSourcesEnv = Config.option(Config.String("INGESTION_ENABLED_SOURCES"));
 const autonomousSourcesEnv = Config.option(Config.String("AUTONOMOUS_CONTAINER_SOURCES"));
@@ -305,6 +347,7 @@ export const reportBetterStackStatus = (
 const RunRequest = Schema.Struct({
   day: Schema.optionalKey(IngestionDay),
   sources: Schema.optionalKey(Schema.Array(IngestionSource)),
+  runners: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
   maxSources: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 94 }))),
   republish: Schema.optionalKey(Schema.Boolean),
 });
@@ -553,6 +596,7 @@ export function buildIngestionStatusPayload(params: {
   readonly resumableSources: ReadonlySet<IngestionSource>;
   readonly operatorPasses: OperatorPassStatusSnapshot | null;
   readonly activeSources?: readonly IngestionSource[];
+  readonly autonomous?: CoordinatorSnapshot | null;
 }) {
   const due = dueSources({
     days: params.days,
@@ -582,8 +626,16 @@ export function buildIngestionStatusPayload(params: {
     maxConcurrentLargeSources: MAX_CONCURRENT_LARGE_SOURCES,
   });
 
-  const activeSources = params.activeSources ?? activeInFlightSources(params.days, params.nowMs);
-  const drainUntil = params.operatorPasses?.drainUntil ?? null;
+  const activeSources = [
+    ...new Set([
+      ...(params.activeSources ?? activeInFlightSources(params.days, params.nowMs)),
+      ...activeAutonomousSources(params.autonomous ?? null),
+    ]),
+  ];
+
+  const drainUntil =
+    Math.max(params.operatorPasses?.drainUntil ?? 0, params.autonomous?.drainUntil ?? 0) || null;
+
   const drainActive = drainUntil !== null && params.nowMs < drainUntil;
 
   return {
@@ -611,6 +663,7 @@ export function buildIngestionStatusPayload(params: {
     }),
     days: params.days,
     operatorPasses: params.operatorPasses,
+    autonomous: params.autonomous ?? null,
     drain: {
       active: drainActive,
       drainUntil: drainActive ? drainUntil : null,
@@ -1065,6 +1118,7 @@ export const dailyIngestionProps = Effect.gen(function* () {
   const url = yield* containerUrl;
   const sec = yield* containerSecret;
   const enabled = yield* enabledSourcesEnv;
+  const autonomous = yield* autonomousSourcesEnv;
   const recordingSources = yield* recordingSourcesEnv;
 
   env.INGESTION_WORKER_URL = workerUrl;
@@ -1076,6 +1130,8 @@ export const dailyIngestionProps = Effect.gen(function* () {
   if (Option.isSome(sec)) env.INGESTION_CONTAINER_SECRET = Redacted.value(sec.value);
 
   if (Option.isSome(enabled)) env.INGESTION_ENABLED_SOURCES = enabled.value;
+
+  if (Option.isSome(autonomous)) env.AUTONOMOUS_CONTAINER_SOURCES = autonomous.value;
 
   if (Option.isSome(recordingSources)) env.INGESTION_RECORDING_SOURCES = recordingSources.value;
 
@@ -1111,6 +1167,148 @@ export const dailyIngestionProps = Effect.gen(function* () {
   };
 });
 
+export const createAutonomousCoordinatorDo = (
+  deps: {
+    readonly storage: AutonomousDoStorage;
+    readonly bucket: HandoffBucket & StreamingAutonomousBucket;
+    readonly database: Layer.Layer<SqlClient.SqlClient>;
+    readonly autoSlotFor: (key: AutonomousRunnerKey) => {
+      readonly startRun: (
+        body: string,
+        auth: string,
+      ) => Effect.Effect<unknown, unknown, RuntimeContext>;
+      readonly checkpointAndStop: (auth: string) => Effect.Effect<unknown, unknown, RuntimeContext>;
+      readonly destroy: () => Effect.Effect<unknown, unknown, RuntimeContext>;
+    };
+    readonly checkpointStateStore: CheckpointStateStore;
+    readonly kernelUsageStore: KernelUsageLedgerStore;
+    readonly autorecyclerOrgGeoStore: AutorecyclerOrgGeoLedgerStore;
+    readonly weberbrothersDetailCacheStore: WeberbrothersDetailCacheStore;
+    readonly yardDropGuardStore: YardDropGuardStore;
+    readonly onPublished: (snapshot: HandoffSnapshot) => Effect.Effect<void>;
+    readonly onDiagnostics: (diagnostics: RunDiagnostics) => Effect.Effect<void>;
+    readonly onTerminalCursor: (record: TerminalCursorRecord) => Effect.Effect<boolean>;
+    readonly now?: () => Effect.Effect<number>;
+    readonly leaseFactory?: Parameters<typeof createAutonomousDoRuntime>[0]["leaseFactory"];
+    readonly betterStackFetch?: BetterStackFetch;
+  },
+  runtimeConfigLayer: Layer.Layer<never>,
+) =>
+  Effect.gen(function* () {
+    const withConfig = <A, E, R>(e: Effect.Effect<A, E, R>) =>
+      e.pipe(Effect.provide(runtimeConfigLayer));
+
+    const noErr = Effect.catchCause(() => Effect.succeed(Option.none()));
+
+    const onPh = <A, E>(e: Effect.Effect<A, E, RuntimeContext>) =>
+      e.pipe(Effect.provide(RuntimeContext.phantom));
+
+    const now = deps.now ?? (() => Clock.currentTimeMillis);
+
+    const enabledAuto = parseAutonomousSources(
+      Option.getOrUndefined(yield* withConfig(autonomousSourcesEnv).pipe(noErr)),
+    );
+
+    let doRuntime: ReturnType<typeof createAutonomousDoRuntime> | null = null;
+
+    const runtime = createAutonomousDoRuntime({
+      storage: deps.storage,
+      bucket: deps.bucket,
+      leaseFactory: deps.leaseFactory,
+      now,
+      utcDay,
+      enabledRunners: () => enabledAuto,
+      listLegacyDays: (d) => listSourceDays(d).pipe(Effect.provide(deps.database)),
+      queryCommittedRunIds: () =>
+        queryAutonomousCommittedRunIds().pipe(Effect.provide(deps.database)),
+      dispatchEffect: (eff) =>
+        Effect.gen(function* () {
+          if (eff.tag === "StartPublish") {
+            const outcome = yield* publishAutonomousManifest({
+              permit: eff.permit,
+              bucket: deps.bucket,
+              checkpointStateStore: deps.checkpointStateStore,
+              kernelUsageStore: deps.kernelUsageStore,
+              autorecyclerOrgGeoStore: deps.autorecyclerOrgGeoStore,
+              weberbrothersDetailCacheStore: deps.weberbrothersDetailCacheStore,
+              yardDropGuardStore: deps.yardDropGuardStore,
+              onPublished: deps.onPublished,
+              onDiagnostics: deps.onDiagnostics,
+              onTerminalCursor: deps.onTerminalCursor,
+            }).pipe(Effect.provide(deps.database));
+
+            if (doRuntime) yield* doRuntime.publishResult(eff.permit, outcome);
+
+            return;
+          }
+
+          const sec = yield* containerSecret.pipe(noErr);
+
+          if (Option.isNone(sec)) return;
+
+          const auth = containerSecretHeader(sec.value);
+          const slot = deps.autoSlotFor(eff.tag === "StartContainer" ? eff.lease.runnerKey : eff.key);
+
+          if (eff.tag !== "StartContainer") {
+            yield* onPh(
+              eff.tag === "RequestCheckpointAndStop"
+                ? slot.checkpointAndStop(auth)
+                : slot.destroy(),
+            );
+
+            return;
+          }
+
+          const { runnerKey, day, runId } = eff.lease;
+          const tenant = tenantOfRunnerKey(runnerKey);
+
+          const startCtx = yield* loadAutonomousStartContext({
+            runnerKey,
+            day,
+            runId,
+            nowMs: yield* now(),
+            bucket: deps.bucket,
+            incrementalSources: INCREMENTAL_CURSOR_SOURCES,
+            recordingSources: parseRecordingSources(
+              Option.getOrUndefined(yield* recordingSourcesEnv.pipe(noErr)),
+            ),
+            loadSourceContext: (s) => loadSourceCrawlContextData(s).pipe(Effect.provide(deps.database)),
+          });
+
+          const body = JSON.stringify({
+            ...eff.lease,
+            source: sourceOfRunnerKey(runnerKey),
+            ...(tenant ? { urgiisTenantCode: tenant } : undefined),
+            workerUrl: Option.getOrElse(
+              yield* workerUrlEnv.pipe(noErr),
+              () => "https://junkyard-index-daily-ingestion.augusdogus.workers.dev",
+            ),
+            checkpointKey: eff.cp,
+            ...startCtx,
+          });
+
+          return yield* onPh(slot.startRun(body, auth));
+        }),
+      reportProvider: (source, status) =>
+        reportBetterStackStatus(source, status, deps.betterStackFetch),
+    });
+
+    doRuntime = runtime;
+
+    return {
+      trigger: (...a: Parameters<typeof runtime.trigger>) => withConfig(runtime.trigger(...a)),
+      callback: (...a: Parameters<typeof runtime.callback>) => withConfig(runtime.callback(...a)),
+      publishResult: (...a: Parameters<typeof runtime.publishResult>) =>
+        withConfig(runtime.publishResult(...a)),
+      setDrain: (...a: Parameters<typeof runtime.setDrain>) => withConfig(runtime.setDrain(...a)),
+      clearDrain: () => withConfig(runtime.clearDrain()),
+      authorizeR2: (...a: Parameters<typeof runtime.authorizeR2>) =>
+        withConfig(runtime.authorizeR2(...a)),
+      alarm: () => withConfig(runtime.alarm()),
+      status: () => withConfig(runtime.status()),
+    };
+  });
+
 export default DailyIngestion.make(
   Effect.gen(function* () {
     if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url };
@@ -1121,6 +1319,7 @@ export default DailyIngestion.make(
     const database = yield* requestDatabase;
     const callHttpWorker = yield* bindDailyIngestionHttpRunner(IngestionHttpRunner);
     const containerNamespace = yield* IngestionContainerRunner;
+    const autoBasicNamespace = yield* AutonomousContainerBasic;
 
     const handoffBucket = yield* Cloudflare.R2.ReadWriteBucket(handoffSnapshots).pipe(
       Effect.provide(Cloudflare.R2.ReadWriteBucketBinding),
@@ -1265,44 +1464,39 @@ export default DailyIngestion.make(
         Effect.catchCause(() => Effect.succeed({})),
       );
 
+    const onPhAuto = <A, E>(e: Effect.Effect<A, E, RuntimeContext>) =>
+      e.pipe(Effect.provide(RuntimeContext.phantom));
+
     const callContainer = (slotName: string, body: string, authorization: string) =>
-      containerNamespace
-        .getByName(slotName)
-        .runChunk(body, authorization)
-        .pipe(
-          Effect.provide(RuntimeContext.phantom),
-          Effect.timeout(CONTAINER_CHUNK_TIMEOUT),
-          Effect.catchCause((cause) =>
-            Effect.succeed({
-              status: 503,
-              text: `Ingestion container Durable Object failed: ${String(cause)}`,
-            }),
-          ),
-        );
+      onPhAuto(containerNamespace.getByName(slotName).runChunk(body, authorization)).pipe(
+        Effect.timeout(CONTAINER_CHUNK_TIMEOUT),
+        Effect.catchCause((cause) =>
+          Effect.succeed({
+            status: 503,
+            text: `Ingestion container Durable Object failed: ${String(cause)}`,
+          }),
+        ),
+      );
 
     const stopContainer = (slotName: string) =>
-      containerNamespace
-        .getByName(slotName)
-        .stop()
-        .pipe(
-          Effect.provide(RuntimeContext.phantom),
-          Effect.timeout(CONTAINER_STOP_TIMEOUT),
-          Effect.tap((result) =>
-            Effect.logInfo("Stopped ingestion container slot", {
-              slotName,
-              stopped: result.stopped,
-              reason: result.reason,
-            }),
-          ),
-          Effect.asVoid,
-          Effect.tapCause((cause) =>
-            Effect.logWarning("Failed to stop ingestion container slot after pass", {
-              slotName,
-              cause: Cause.pretty(cause),
-            }),
-          ),
-          Effect.ignore,
-        );
+      onPhAuto(containerNamespace.getByName(slotName).stop()).pipe(
+        Effect.timeout(CONTAINER_STOP_TIMEOUT),
+        Effect.tap((result) =>
+          Effect.logInfo("Stopped ingestion container slot", {
+            slotName,
+            stopped: result.stopped,
+            reason: result.reason,
+          }),
+        ),
+        Effect.asVoid,
+        Effect.tapCause((cause) =>
+          Effect.logWarning("Failed to stop ingestion container slot after pass", {
+            slotName,
+            cause: Cause.pretty(cause),
+          }),
+        ),
+        Effect.ignore,
+      );
 
     const executeDuePass = (passInput: PassInput, checkDrain: () => Effect.Effect<boolean>) =>
       runDuePass(
@@ -1334,19 +1528,14 @@ export default DailyIngestion.make(
         return Effect.gen(function* () {
           const runtimeContext = yield* RuntimeContext;
 
+          const withCtx = <A, E>(e: Effect.Effect<A, E, RuntimeContext>) =>
+            e.pipe(Effect.provideService(RuntimeContext, runtimeContext));
+
           const storage: OperatorPassStorage = {
-            get: (key) =>
-              state.storage.get(key).pipe(Effect.provideService(RuntimeContext, runtimeContext)),
-            put: (key, value) =>
-              state.storage
-                .put(key, value)
-                .pipe(Effect.provideService(RuntimeContext, runtimeContext)),
-            getAlarm: () =>
-              state.storage.getAlarm().pipe(Effect.provideService(RuntimeContext, runtimeContext)),
-            setAlarm: (scheduledTime) =>
-              state.storage
-                .setAlarm(scheduledTime)
-                .pipe(Effect.provideService(RuntimeContext, runtimeContext)),
+            get: (key) => withCtx(state.storage.get(key)),
+            put: (key, value) => withCtx(state.storage.put(key, value)),
+            getAlarm: () => withCtx(state.storage.getAlarm()),
+            setAlarm: (scheduledTime) => withCtx(state.storage.setAlarm(scheduledTime)),
           };
 
           const coordinator = yield* createOperatorPassCoordinator({
@@ -1388,32 +1577,96 @@ export default DailyIngestion.make(
 
     const passRunnerNamespace = yield* IngestionPassRunner.pipe(Effect.provide(passRunnerLive));
 
-    const readDrainState = () =>
-      passRunnerNamespace
-        .getByName(OPERATOR_PASS_DO_NAME)
-        .getDrainState()
-        .pipe(
-          Effect.provide(RuntimeContext.phantom),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Failed to read drain state from IngestionPassRunner DO", {
-              cause: Cause.pretty(cause).slice(0, 300),
-            }).pipe(Effect.as({ active: false, drainUntil: null } satisfies DrainStateSnapshot)),
-          ),
-        );
+    const autoSlotFor = (key: AutonomousRunnerKey) => autoBasicNamespace.getByName(key);
+    const noErr = Effect.catchCause(() => Effect.succeed(Option.none()));
 
-    const readActiveSources = (nowMs: number, primaryDays?: readonly IngestionSourceDay[]) =>
+    const parseAuto = (v: Option.Option<string>) =>
+      parseAutonomousSources(Option.getOrUndefined(v));
+
+    const autoCoordLive = AutonomousCoordinatorDO.make(
+      Effect.gen(function* () {
+        const state = yield* Cloudflare.DurableObjectState;
+        const runtimeConfigLayer = yield* workerEnvConfigLayer;
+
+        return Effect.gen(function* () {
+          const ctx = yield* RuntimeContext;
+
+          const withCtx = <A, E>(e: Effect.Effect<A, E, RuntimeContext>) =>
+            e.pipe(Effect.provideService(RuntimeContext, ctx));
+
+          return yield* createAutonomousCoordinatorDo(
+            {
+              storage: {
+                getMeta: () => withCtx(state.storage.get<PersistedDoMeta>(DO_META_KEY)),
+                listRunners: () =>
+                  withCtx(state.storage.list<AutonomousRunnerState>({ prefix: DO_RUNNER_PREFIX })),
+                putBatch: (entries) => withCtx(state.storage.put(entries)),
+                getAlarm: () => withCtx(state.storage.getAlarm()),
+                setAlarm: (t) => withCtx(state.storage.setAlarm(t)),
+              },
+              bucket: handoffBucket,
+              database,
+              autoSlotFor,
+              checkpointStateStore,
+              kernelUsageStore,
+              autorecyclerOrgGeoStore,
+              weberbrothersDetailCacheStore,
+              yardDropGuardStore,
+              onPublished: saveHandoff,
+              onDiagnostics: saveDiagnostics,
+              onTerminalCursor: saveTerminalCursor,
+            },
+            runtimeConfigLayer,
+          );
+        });
+      }),
+    );
+
+    const autoCoordNamespace = yield* AutonomousCoordinatorDO.pipe(Effect.provide(autoCoordLive));
+    const autoStub = () => autoCoordNamespace.getByName("autonomous");
+    const passStub = () => passRunnerNamespace.getByName(OPERATOR_PASS_DO_NAME);
+    const noStore = { "cache-control": "private, no-store" };
+
+    const jsonRes = <T>(body: T, status: number) =>
+      HttpServerResponse.json(body, { status, headers: noStore });
+
+    const emptyRes = (status: number) => HttpServerResponse.empty({ status, headers: noStore });
+
+    const textRes = (body: string) =>
+      HttpServerResponse.text(body, { contentType: "application/json", headers: noStore });
+
+    const readDrainState = () =>
+      onPhAuto(passStub().getDrainState()).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to read drain state from IngestionPassRunner DO", {
+            cause: Cause.pretty(cause).slice(0, 300),
+          }).pipe(Effect.as({ active: false, drainUntil: null } satisfies DrainStateSnapshot)),
+        ),
+      );
+
+    const readAutoStatus = () =>
+      onPhAuto(autoStub().status()).pipe(Effect.catchCause(() => Effect.succeed(null)));
+
+    const readActiveSources = (
+      nowMs: number,
+      primaryDays?: readonly IngestionSourceDay[],
+      autoStatus?: CoordinatorSnapshot | null,
+    ) =>
       Effect.gen(function* () {
         const today = utcDay(nowMs);
+        const daysToCheck = [...(primaryDays ?? (yield* listSourceDays(today)))];
 
-        const daysToCheck =
-          primaryDays !== undefined ? [...primaryDays] : [...(yield* listSourceDays(today))];
+        if (nowMs - Date.parse(today) < STALE_IN_FLIGHT_TAKEOVER_MS)
+          daysToCheck.push(...(yield* listSourceDays(utcDay(nowMs - 86_400_000))));
 
-        if (nowMs - Date.parse(today) < STALE_IN_FLIGHT_TAKEOVER_MS) {
-          const yesterday = utcDay(nowMs - 86_400_000);
-          daysToCheck.push(...(yield* listSourceDays(yesterday)));
-        }
+        const auto = autoStatus !== undefined ? autoStatus : yield* readAutoStatus();
 
-        return [...new Set(activeInFlightSources(daysToCheck, nowMs))];
+        return [
+          ...new Set([
+            ...activeInFlightSources(daysToCheck, nowMs),
+            ...activeAutonomousSources(auto),
+          ]),
+        ];
       }).pipe(Effect.provide(database));
 
     const cronEnabled = globalThis.__ALCHEMY_RUNTIME__
@@ -1439,6 +1692,13 @@ export default DailyIngestion.make(
                 () => readDrainState().pipe(Effect.map((drain) => drain.active)),
               ),
           });
+
+          yield* triggerDueAutonomousRunners(
+            parseAuto(yield* autonomousSourcesEnv.pipe(noErr)),
+            day,
+            (d) => listSourceDays(d).pipe(Effect.provide(database)),
+            (keys, d) => onPhAuto(autoStub().trigger(keys, d)),
+          );
 
           yield* Effect.logInfo("Daily ingestion cron tick", result);
 
@@ -1474,29 +1734,94 @@ export default DailyIngestion.make(
       fetch: Effect.gen(function* () {
         const req = yield* HttpServerRequest.HttpServerRequest;
         const url = new URL(req.originalUrl);
+        const cbKind = req.method === "POST" ? parseAutonomousCallbackPath(url.pathname) : null;
+        const isRec = req.method === "PUT" && url.pathname.startsWith("/internal/recordings/");
 
-        if (req.method === "PUT" && url.pathname.startsWith("/internal/recordings/")) {
-          const expectedSecret = yield* containerSecret;
+        const storageOp =
+          req.method === "GET" || req.method === "PUT" || req.method === "DELETE"
+            ? req.method
+            : null;
 
-          const uploadResponse = yield* handleRecordingUploadRequest({
-            authorized: authorized(req.headers.authorization, expectedSecret),
+        const storageMatch =
+          storageOp && /^\/internal\/run\/([^/]+)\/storage\/(.+)$/u.exec(url.pathname);
+
+        if (cbKind !== null || Boolean(storageMatch) || isRec) {
+          const secretOk = authorized(req.headers.authorization, yield* containerSecret);
+          const rk = parseAutonomousSources(req.headers["x-runner-key"])[0];
+          const leaseToken = req.headers["x-lease-token"] ?? "";
+
+          const authRun = (op: "GET" | "PUT" | "DELETE", runId: string, key: string) =>
+            rk
+              ? onPhAuto(
+                  autoStub().authorizeR2(secretOk, { runnerKey: rk, runId, leaseToken }, op, key),
+                )
+              : Effect.succeed({ ok: false as const, status: 403 as const, reason: "No runner." });
+
+          if (cbKind !== null) {
+            if (!secretOk) return emptyRes(401);
+
+            const decoded = decodeAutonomousCallback(
+              cbKind,
+              yield* req.text.pipe(Effect.catchCause(() => Effect.succeed(""))),
+            );
+
+            if (!decoded) return emptyRes(400);
+
+            const res = yield* onPhAuto(autoStub().callback(decoded.creds, decoded.cb));
+
+            if (cbKind === "heartbeat" && res.ok)
+              yield* onPhAuto(autoSlotFor(decoded.creds.runnerKey).keepAlive()).pipe(Effect.ignore);
+
+            return yield* jsonRes(res, res.status);
+          }
+
+          if (storageOp && storageMatch?.[1] && storageMatch[2]) {
+            const auth = yield* authRun(
+              storageOp,
+              decodeURIComponent(storageMatch[1]),
+              storageMatch[2],
+            );
+
+            if (!auth.ok) return yield* jsonRes({ error: auth.reason }, auth.status);
+
+            const out = yield* handleAutonomousStorageProxy({
+              grant: auth.grant,
+              contentLengthHeader: req.headers["content-length"],
+              contentTypeHeader: req.headers["content-type"],
+              stream: req.stream,
+              bucket: handoffBucket,
+            });
+
+            return "body" in out
+              ? HttpServerResponse.stream(out.body, {
+                  status: 200,
+                  contentType: out.contentType,
+                  headers: noStore,
+                })
+              : emptyRes(out.status);
+          }
+
+          if (leaseToken) {
+            const auth = yield* authRun(
+              "PUT",
+              req.headers["x-run-id"] ?? "",
+              url.pathname.slice("/internal/recordings/".length),
+            );
+
+            if (!auth.ok) return yield* jsonRes({ error: auth.reason }, auth.status);
+          }
+
+          const upload = yield* handleRecordingUploadRequest({
+            authorized: secretOk,
             pathname: url.pathname,
             contentLengthHeader: req.headers["content-length"],
             stream: req.stream,
             bucket: handoffBucket,
           });
 
-          if (uploadResponse.body !== undefined) {
-            return yield* HttpServerResponse.json(uploadResponse.body, {
-              status: uploadResponse.status,
-              headers: { "cache-control": "private, no-store" },
-            });
-          }
-
-          return HttpServerResponse.empty({
-            status: uploadResponse.status,
-            headers: { "cache-control": "private, no-store" },
-          });
+          return upload.body !== undefined
+            ? yield* jsonRes(upload.body, upload.status)
+            : emptyRes(upload.status);
         }
 
         const expected = yield* operatorKey;
@@ -1527,21 +1852,20 @@ export default DailyIngestion.make(
             },
           ).pipe(Effect.provide(database));
 
-          const operatorPasses = yield* passRunnerNamespace
-            .getByName(OPERATOR_PASS_DO_NAME)
-            .getStatus()
-            .pipe(
-              Effect.provide(RuntimeContext.phantom),
-              Effect.catchCause((cause) =>
-                Effect.logWarning("Failed to read operator pass status from Durable Object", {
-                  cause: Cause.pretty(cause).slice(0, 300),
-                }).pipe(Effect.as(null)),
-              ),
-            );
+          const operatorPasses = yield* onPhAuto(passStub().getStatus()).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Failed to read operator pass status from Durable Object", {
+                cause: Cause.pretty(cause).slice(0, 300),
+              }).pipe(Effect.as(null)),
+            ),
+          );
+
+          const autonomous = yield* readAutoStatus();
 
           const activeSources = yield* readActiveSources(
             nowMs,
             day === utcDay(nowMs) ? days : undefined,
+            autonomous,
           );
 
           return yield* HttpServerResponse.json(
@@ -1555,6 +1879,7 @@ export default DailyIngestion.make(
               resumableSources,
               operatorPasses,
               activeSources,
+              autonomous,
             }),
           );
         }
@@ -1571,30 +1896,26 @@ export default DailyIngestion.make(
               );
 
               if (Result.isFailure(decoded)) {
-                return yield* HttpServerResponse.json(
-                  { error: "Invalid drain request payload." },
-                  { status: 400, headers: { "cache-control": "private, no-store" } },
-                );
+                return yield* jsonRes({ error: "Invalid drain request payload." }, 400);
               }
 
               requestBody = decoded.success;
             }
           }
 
-          const passRunnerStub = passRunnerNamespace.getByName(OPERATOR_PASS_DO_NAME);
-
           const response = yield* handleDrainRequest(req.method, requestBody, {
             setDrain: (ttlMs) =>
-              passRunnerStub.setDrain(ttlMs).pipe(Effect.provide(RuntimeContext.phantom)),
+              onPhAuto(passStub().setDrain(ttlMs)).pipe(
+                Effect.tap(() => onPhAuto(autoStub().setDrain(ttlMs)).pipe(Effect.ignore)),
+              ),
             clearDrain: () =>
-              passRunnerStub.clearDrain().pipe(Effect.provide(RuntimeContext.phantom)),
+              onPhAuto(passStub().clearDrain()).pipe(
+                Effect.tap(() => onPhAuto(autoStub().clearDrain()).pipe(Effect.ignore)),
+              ),
             getActiveSources: () => readActiveSources(nowMs),
           });
 
-          return yield* HttpServerResponse.json(response.body, {
-            status: response.status,
-            headers: { "cache-control": "private, no-store" },
-          });
+          return yield* jsonRes(response.body, response.status);
         }
 
         if (req.method === "GET" && url.pathname.startsWith("/handoff/")) {
@@ -1606,10 +1927,7 @@ export default DailyIngestion.make(
 
           if (body === null) return HttpServerResponse.empty({ status: 404 });
 
-          return HttpServerResponse.text(body, {
-            contentType: "application/json",
-            headers: { "cache-control": "private, no-store" },
-          });
+          return textRes(body);
         }
 
         if (req.method === "GET" && url.pathname.startsWith("/diagnostics/")) {
@@ -1626,56 +1944,80 @@ export default DailyIngestion.make(
 
           if (body === null) return HttpServerResponse.empty({ status: 404 });
 
-          return HttpServerResponse.text(body, {
-            contentType: "application/json",
-            headers: { "cache-control": "private, no-store" },
-          });
+          return textRes(body);
+        }
+
+        if (req.method === "POST" && url.pathname === "/autonomous/destroy") {
+          const d = Schema.decodeUnknownOption(Schema.Struct({ runnerKey: Schema.NonEmptyString }))(
+            yield* req.json,
+          );
+
+          const rk = Option.isSome(d) ? parseAutonomousSources(d.value.runnerKey)[0] : undefined;
+
+          if (!rk) return emptyRes(400);
+
+          yield* onPhAuto(autoSlotFor(rk).destroy()).pipe(Effect.ignore);
+
+          return yield* jsonRes({ ok: true, destroyed: rk }, 200);
         }
 
         if (req.method === "POST" && url.pathname === "/run") {
-          const rawBody = yield* req.json;
-
-          const decoded = yield* Schema.decodeUnknownEffect(RunRequest)(rawBody).pipe(
+          const decoded = yield* Schema.decodeUnknownEffect(RunRequest)(yield* req.json).pipe(
             Effect.result,
           );
 
-          if (Result.isFailure(decoded)) {
-            return yield* HttpServerResponse.json(
-              { error: "Invalid run request payload." },
-              { status: 400, headers: { "cache-control": "private, no-store" } },
-            );
-          }
+          if (Result.isFailure(decoded))
+            return yield* jsonRes({ error: "Invalid run request payload." }, 400);
 
           const secret = yield* containerSecret;
-          const rawEnabled = yield* enabledSourcesEnv;
+          const today = utcDay(nowMs);
+          const body = decoded.success;
 
-          const response = yield* handleOperatorRunRequest(decoded.success, utcDay(nowMs), {
-            isConfigured: Option.isSome(secret),
-            enabledSources: parseEnabledSources(Option.getOrUndefined(rawEnabled)),
-            enqueue: (request) =>
-              passRunnerNamespace
-                .getByName(OPERATOR_PASS_DO_NAME)
-                .enqueue(request)
-                .pipe(Effect.provide(RuntimeContext.phantom)),
-          });
+          const autoEnrolled = parseAuto(yield* autonomousSourcesEnv.pipe(noErr));
 
-          return yield* HttpServerResponse.json(response.body, {
-            status: response.status,
-            headers: { "cache-control": "private, no-store" },
-          });
+          const autoKeys = body.runners?.length
+            ? parseAutonomousSources(body.runners.join(",")).filter((k) => autoEnrolled.includes(k))
+            : autoEnrolled.filter((k) => body.sources?.includes(sourceOfRunnerKey(k)));
+
+          if (body.runners?.length && autoKeys.length === 0)
+            return yield* jsonRes({ day: today, status: "not_enrolled", outcomes: [] }, 403);
+
+          const enabled = parseEnabledSources(Option.getOrUndefined(yield* enabledSourcesEnv));
+
+          const runLegacy = (reqBody: typeof RunRequest.Type) =>
+            handleOperatorRunRequest(reqBody, today, {
+              isConfigured: Option.isSome(secret),
+              enabledSources: enabled,
+              enqueue: (r) => onPhAuto(passStub().enqueue(r)),
+            });
+
+          if (autoKeys.length === 0)
+            return yield* runLegacy(body).pipe(Effect.flatMap((r) => jsonRes(r.body, r.status)));
+
+          if (body.day !== undefined && body.day !== today)
+            return yield* jsonRes({ error: "Requested day must match current UTC day." }, 400);
+
+          if (Option.isNone(secret))
+            return yield* jsonRes({ day: today, status: "unconfigured", outcomes: [] }, 200);
+
+          const republish = body.republish ?? false;
+          const triggered = yield* onPhAuto(autoStub().trigger(autoKeys, today, republish));
+          const autoSrcs = new Set(autoKeys.map(sourceOfRunnerKey));
+          const legacySources = (body.sources ?? []).filter((s) => !autoSrcs.has(s));
+
+          if (legacySources.length === 0)
+            return yield* jsonRes(
+              { status: "triggered", day: today, republish, autonomous: triggered },
+              202,
+            );
+
+          return yield* runLegacy({ ...body, sources: legacySources }).pipe(
+            Effect.flatMap((r) => jsonRes({ legacy: r.body, autonomous: triggered }, r.status)),
+          );
         }
 
         return HttpServerResponse.empty({ status: 404 });
-      }).pipe(
-        Effect.catch(() =>
-          Effect.succeed(
-            HttpServerResponse.empty({
-              status: 500,
-              headers: { "cache-control": "private, no-store" },
-            }),
-          ),
-        ),
-      ),
+      }).pipe(Effect.catch(() => Effect.succeed(emptyRes(500)))),
     };
   }).pipe(Effect.provide(Cloudflare.Workers.CronEventSourceLive)),
 );

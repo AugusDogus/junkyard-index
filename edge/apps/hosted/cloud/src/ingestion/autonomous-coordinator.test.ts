@@ -10,6 +10,7 @@ import {
   filterLegacyEnabledSources,
   MAX_COOLDOWNS_PER_DAY,
   MAX_FAILURE_ATTEMPTS,
+  MAX_LAUNCH_TIMEOUTS_PER_DAY,
   MAX_TOTAL_CRASH_RESTARTS_PER_DAY,
   MAX_ZERO_PROGRESS_CRASH_RESTARTS,
   mintRunLease,
@@ -263,7 +264,7 @@ describe("Watchdog crash cap, /drain zero-penalty resume, group queue, and URG r
       expect(paused.meta.cp).toBe(`progress/v2/${DAY}/aero/checkpoint.json`);
     }
 
-    const resumed = coord.setDrain(T0 + 10_000, null);
+    const resumed = coord.clearDrain(T0 + 10_000);
     expect(resumed.effects.some((e) => e.tag === "StartContainer")).toBe(true);
     expect(coord.runners.get("aero")?.tag).toBe("RUNNING");
   });
@@ -416,7 +417,7 @@ describe("Empty-env legacy equivalence and Phase 2 coordinator conditions", () =
     coord.setDrain(T0, 60_000);
     expect(coord.trigger("aero", T0 + 1_000).ok).toBe(true);
     expect(coord.runners.get("aero")?.tag).toBe("INTERRUPTED_DEPLOY");
-    coord.setDrain(T0 + 2_000, null);
+    coord.clearDrain(T0 + 2_000);
     expect(coord.runners.get("aero")?.tag).toBe("RUNNING");
 
     // 2. Failed callback keeps cp and retries with 2h cooldown up to MAX_FAILURE_ATTEMPTS.
@@ -498,5 +499,103 @@ describe("Empty-env legacy equivalence and Phase 2 coordinator conditions", () =
     // Previous-day terminal runner CAN start fresh on the new day.
     expect(coord.trigger("aero", now + 1_000, nextDay).ok).toBe(true);
     expect(coord.runners.get("aero")?.tag).toBe("RUNNING");
+  });
+
+  test("lost StartContainer (timeout before first heartbeat) does not burn crashes and caps at MAX_LAUNCH_TIMEOUTS_PER_DAY", () => {
+    let seq = 0;
+
+    const coord = createCoordinator(DAY, (k, d, ms) => {
+      seq += 1;
+
+      return mintRunLease(k, d, ms, `s${seq}`, `tok-${seq}`);
+    });
+
+    let now = T0;
+    coord.trigger("aero", now);
+
+    // 2 missed starts (no heartbeat ever received) do NOT consume crashes or totalCrashes.
+    for (let i = 1; i <= 2; i += 1) {
+      now += WATCHDOG_HEARTBEAT_TIMEOUT_MS + 1_000;
+      const tick = coord.watchdogTick(now);
+      expect(tick.effects.some((e) => e.tag === "DestroyContainer")).toBe(true);
+      expect(tick.effects.some((e) => e.tag === "StartContainer")).toBe(true);
+      const r = coord.runners.get("aero");
+      expect(r?.tag).toBe("RUNNING");
+
+      if (r?.tag === "RUNNING") {
+        expect(r.everBeat).toBe(false);
+        expect(r.meta.launchTimeouts).toBe(i);
+        expect(r.meta.crashes).toBe(0);
+        expect(r.meta.totalCrashes).toBe(0);
+      }
+    }
+
+    // Once a container heartbeats, it still has its full zero-progress crash budget.
+    const live = coord.runners.get("aero");
+
+    if (live?.tag !== "RUNNING") throw new Error("expected aero RUNNING");
+
+    coord.handleCallback(live.lease, { kind: "heartbeat", prog: 0, cp: null }, now + 5_000);
+    const beaten = coord.runners.get("aero");
+
+    if (beaten?.tag !== "RUNNING") throw new Error("expected aero RUNNING after beat");
+
+    expect(beaten.everBeat).toBe(true);
+
+    // Separate runner hitting MAX_LAUNCH_TIMEOUTS_PER_DAY + 1 without ever heartbeating settles to HELD_FAILED.
+    coord.trigger("joliet", now);
+
+    for (let i = 0; i <= MAX_LAUNCH_TIMEOUTS_PER_DAY; i += 1) {
+      now += WATCHDOG_HEARTBEAT_TIMEOUT_MS + 1_000;
+      coord.watchdogTick(now);
+    }
+
+    expect(coord.runners.get("joliet")?.tag).toBe("HELD_FAILED");
+  });
+
+  test("trigger arriving after UTC midnight while yesterday is active queues pendingTriggers and launches when yesterday finishes", () => {
+    let seq = 0;
+
+    const coord = createCoordinator(DAY, (k, d, ms) => {
+      seq += 1;
+
+      return mintRunLease(k, d, ms, `s${seq}`, `tok-${seq}`);
+    });
+
+    const nextDay = Schema.decodeUnknownSync(IngestionDay)("2026-12-28");
+    coord.trigger("brandywine", T0);
+    const day1 = coord.runners.get("brandywine");
+
+    if (day1?.tag !== "RUNNING") throw new Error("expected brandywine RUNNING on DAY1");
+
+    // Cross midnight and trigger DAY2 while DAY1 is still active -> queued in pendingTriggers.
+    const skipped = coord.trigger("brandywine", T0 + 10_000, nextDay);
+    expect(skipped.ok).toBe(false);
+    expect(coord.state().pendingTriggers).toEqual([["brandywine", nextDay]]);
+
+    // Finish DAY1 crawl and publish -> pump() automatically launches DAY2 immediately.
+    coord.handleCallback(
+      day1.lease,
+      { kind: "complete", manifest: `progress/v2/${DAY}/brandywine/complete.json` },
+      T0 + 20_000,
+    );
+    const permit = coord.state().activePublish;
+
+    if (!permit) throw new Error("expected DAY1 publish permit");
+
+    const done = coord.publishResult(permit, { kind: "published", accepted: 250 }, T0 + 25_000);
+    expect(done.ok).toBe(true);
+
+    if (!done.ok) throw new Error("expected publishResult ok");
+
+    expect(done.effects.some((e) => e.tag === "StartContainer" && e.lease.day === nextDay)).toBe(
+      true,
+    );
+    expect(coord.state().pendingTriggers).toEqual([]);
+
+    const day2 = coord.runners.get("brandywine");
+    expect(day2?.tag).toBe("RUNNING");
+
+    if (day2?.tag === "RUNNING") expect(day2.day).toBe(nextDay);
   });
 });

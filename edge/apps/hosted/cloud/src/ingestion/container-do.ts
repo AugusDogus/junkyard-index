@@ -111,6 +111,38 @@ export class IngestionContainer extends Cloudflare.Container<IngestionContainer>
   ingestionContainerProps.pipe(Effect.orDie),
 ) {}
 
+export class IngestionContainerBasic extends Cloudflare.Container<IngestionContainerBasic>()(
+  "IngestionContainerBasic",
+  ingestionContainerProps.pipe(
+    Effect.map((props) => ({ ...props, maxInstances: 120 })),
+    Effect.orDie,
+  ),
+) {}
+
+const postContainer = (
+  container: Pick<IngestionContainer, "getTcpPort">,
+  path: string,
+  body: string,
+  authorization: string,
+) =>
+  Effect.gen(function* () {
+    const { fetch: containerFetch } = yield* container.getTcpPort(8080);
+
+    const response = yield* containerFetch(
+      HttpClientRequest.post(`http://container${path}`).pipe(
+        HttpClientRequest.setHeader("content-type", "application/json"),
+        HttpClientRequest.setHeader("authorization", authorization),
+        HttpClientRequest.bodyText(body),
+      ),
+    );
+
+    return { status: response.status, text: yield* response.text };
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.succeed({ status: 503, text: `Ingestion container request failed: ${String(cause)}` }),
+    ),
+  );
+
 export class IngestionContainerRunner extends Cloudflare.DurableObject<IngestionContainerRunner>()(
   "IngestionContainerRunner",
   Effect.gen(function* () {
@@ -127,36 +159,35 @@ export class IngestionContainerRunner extends Cloudflare.DurableObject<Ingestion
 
     return Effect.succeed({
       runChunk: (body: string, authorization: string) =>
-        lifecycle
-          .trackChunk(
-            Effect.gen(function* () {
-              const { fetch: containerFetch } = yield* container.getTcpPort(8080);
-
-              const response = yield* containerFetch(
-                HttpClientRequest.post("http://container/crawl/chunk").pipe(
-                  HttpClientRequest.setHeader("content-type", "application/json"),
-                  HttpClientRequest.setHeader("authorization", authorization),
-                  HttpClientRequest.bodyText(body),
-                ),
-              );
-
-              const text = yield* response.text;
-
-              return { status: response.status, text };
-            }),
-          )
-          .pipe(
-            Effect.catchCause((cause) =>
-              Effect.succeed({
-                status: 503,
-                text: `Ingestion container request failed: ${String(cause)}`,
-              }),
-            ),
-          ),
+        lifecycle.trackChunk(postContainer(container, "/crawl/chunk", body, authorization)),
       stop: () => lifecycle.stop(),
     });
   }).pipe(
     Effect.provide(Cloudflare.Containers.layer(IngestionContainer, { enableInternet: true })),
+  ),
+) {}
+
+export const AUTONOMOUS_CONTAINER_INACTIVITY_TIMEOUT_MS = 10 * 60_000;
+
+export class AutonomousContainerBasic extends Cloudflare.DurableObject<AutonomousContainerBasic>()(
+  "AutonomousContainerBasic",
+  Effect.gen(function* () {
+    const container = yield* IngestionContainerBasic;
+
+    const armInactivity = container
+      .setInactivityTimeout(AUTONOMOUS_CONTAINER_INACTIVITY_TIMEOUT_MS)
+      .pipe(Effect.ignore);
+
+    return Effect.succeed({
+      startRun: (body: string, auth: string) =>
+        armInactivity.pipe(Effect.andThen(postContainer(container, "/run/start", body, auth))),
+      keepAlive: () => armInactivity,
+      checkpointAndStop: (auth: string) =>
+        postContainer(container, "/run/checkpoint-and-stop", "{}", auth),
+      destroy: () => container.destroy().pipe(Effect.ignore),
+    });
+  }).pipe(
+    Effect.provide(Cloudflare.Containers.layer(IngestionContainerBasic, { enableInternet: true })),
   ),
 ) {}
 
