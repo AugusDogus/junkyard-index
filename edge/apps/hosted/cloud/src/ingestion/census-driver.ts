@@ -2159,11 +2159,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       }
 
       for (const obs of chunk.observedVins) {
-        if (source !== "partsgalore") {
-          const existingLocation = vinYardIndex.get(obs.vin);
+        const existingLocation = vinYardIndex.get(obs.vin);
 
-          if (existingLocation === obs.locationCode) continue;
-        }
+        if (existingLocation === obs.locationCode) continue;
 
         observedByKey.set(`${obs.locationCode}\0${obs.vin}`, obs);
       }
@@ -3574,7 +3572,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         ),
       ].sort((a, b) => a.localeCompare(b));
 
-      const basePlan: CensusPlan = {
+      const plan: CensusPlan = {
         ...identity,
         startedAt,
         priorAccepted,
@@ -3583,14 +3581,6 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         expected,
         ...(confirmedList.length > 0 ? { confirmedDropYards: confirmedList } : undefined),
       };
-
-      const plan =
-        source === "partsgalore"
-          ? {
-              ...basePlan,
-              explicitlyObservedVins: [...new Set(extraObserved.map(({ vin }) => vin))].sort(),
-            }
-          : basePlan;
 
       yield* openSourceCensus(plan);
     });

@@ -317,11 +317,9 @@ const runLegacyInMemoryReference = Effect.fnUntraced(function* (params: {
     }
 
     for (const obs of chunk.observedVins) {
-      if (source !== "partsgalore") {
-        const existing = vehiclesByVin.get(obs.vin);
+      const existing = vehiclesByVin.get(obs.vin);
 
-        if (existing && existing.locationCode === obs.locationCode) continue;
-      }
+      if (existing && existing.locationCode === obs.locationCode) continue;
 
       observedByKey.set(`${obs.locationCode}\0${obs.vin}`, obs);
     }

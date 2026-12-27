@@ -392,7 +392,7 @@ test("a supplier cooldown holds the original attempt without requesting another 
   );
 }, 30_000);
 
-test("Parts Galore retains unchanged listing times while recording a new observation", async () => {
+test("Parts Galore updates last_seen_at via heartbeat for observed unchanged vehicles", async () => {
   await Effect.runPromise(
     Effect.gen(function* () {
       yield* setupSchema;
@@ -429,6 +429,7 @@ test("Parts Galore retains unchanged listing times while recording a new observa
           { source, code, keepsOwner: () => false },
         ),
       );
+      yield* sql`INSERT INTO inventory.vehicle_observation(vin, observed_at) VALUES (${unchanged.vin}, ${prior + 1_000})`;
 
       const result = yield* runSourceDailyIngestion({
         source,
@@ -462,11 +463,11 @@ test("Parts Galore retains unchanged listing times while recording a new observa
         WHERE vin IN (${unchanged.vin}, ${updated.vin}) ORDER BY vin`;
 
       expect(rows).toEqual([
-        { listed: prior, observed: expect.any(Number), color: "Silver" },
+        { listed: expect.any(Number), observed: null, color: "Silver" },
         { listed: expect.any(Number), observed: null, color: "Silver" },
       ]);
-      expect(rows[0]?.observed).toBeGreaterThan(prior);
-      expect(rows[1]?.listed).toEqual(rows[0]?.observed);
+      expect(rows[0]?.listed).toBeGreaterThan(prior + 1_000);
+      expect(rows[1]?.listed).toEqual(rows[0]?.listed);
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);

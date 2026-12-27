@@ -68,7 +68,7 @@ export const verifyCatalogPredecessor = Effect.fnUntraced(function* (
   const [difference] = yield* sql<{ clocks: number; missing: number; listings: number }>`SELECT
     count(*) FILTER(WHERE (to_jsonb(p) - ARRAY['first_seen_at','last_seen_at','missing_since_at','missing_run_count'])
       IS DISTINCT FROM (to_jsonb(v) - ARRAY['first_seen_at','last_seen_at','missing_since_at','missing_run_count']))::int AS listings,
-    count(*) FILTER(WHERE v.vin IS NULL OR (p.first_seen_at,p.last_seen_at) IS DISTINCT FROM (v.first_seen_at,v.last_seen_at))::int AS clocks,
+    count(*) FILTER(WHERE v.vin IS NULL OR (v.first_seen_at,v.last_seen_at) IS DISTINCT FROM (p.first_seen_at,CASE WHEN s.vin IS NULL THEN p.last_seen_at ELSE ${claim} END))::int AS clocks,
     count(*) FILTER(WHERE (v.missing_since_at,v.missing_run_count) IS DISTINCT FROM
       (CASE WHEN s.vin IS NULL THEN coalesce(p.missing_since_at,${claim}) END,
        CASE WHEN s.vin IS NULL THEN coalesce(p.missing_run_count,0)+1 ELSE 0 END))::int AS missing

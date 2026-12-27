@@ -20,9 +20,6 @@ export const openSourceCensus = Effect.fnUntraced(function* (input: CensusPlan) 
   );
 
   if (
-    (plan.explicitlyObservedVins !== undefined &&
-      (plan.source !== "partsgalore" ||
-        new Set(plan.explicitlyObservedVins).size !== plan.explicitlyObservedVins.length)) ||
     (plan.confirmedDropYards !== undefined &&
       (new Set(plan.confirmedDropYards).size !== plan.confirmedDropYards.length ||
         plan.confirmedDropYards.some((code) => !acceptedYards.has(code)))) ||
@@ -30,7 +27,7 @@ export const openSourceCensus = Effect.fnUntraced(function* (input: CensusPlan) 
     new Date(plan.startedAt).toISOString().slice(0, 10) !== plan.day
   )
     return yield* conflict(
-      "The source closure contains invalid explicit observations, duplicate yard dispositions or a mismatched UTC start day.",
+      "The source closure contains duplicate yard dispositions or a mismatched UTC start day.",
     );
   yield* sql.withTransaction(
     Effect.gen(function* () {
