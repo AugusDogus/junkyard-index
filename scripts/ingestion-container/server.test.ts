@@ -6,7 +6,22 @@ import { CALTON_MID_CRAWL_403_COOLDOWN } from "../../src/server/ingestion/calton
 import { CENTRAL_MID_CRAWL_403_COOLDOWN } from "../../src/server/ingestion/central-client";
 import { JIMSIMPORT_MID_CRAWL_403_COOLDOWN } from "../../src/server/ingestion/jimsimport-client";
 import { SCOTTS_MID_CRAWL_403_COOLDOWN } from "../../src/server/ingestion/scotts-client";
-import { getDurableSourceDefinition } from "../../src/server/ingestion/durable-source";
+import {
+  getDurableSourceDefinition,
+  parseDurableSourceCursor,
+} from "../../src/server/ingestion/durable-source";
+import {
+  PickersCoverageCursor,
+} from "../../src/server/ingestion/pickers-coverage-cursor";
+import {
+  PICKERS_MAX_CURSOR_BYTES,
+  PickersCursor,
+  pickersPayload,
+  pickersReceipt,
+  pickersScopeHash,
+  type PickersState,
+} from "../../src/server/ingestion/pickers-cursor";
+import { pickersHash, type PickersNativeRow } from "../../src/server/ingestion/pickers-parser";
 import { IngestionSnapshotStore } from "../../src/server/ingestion/ingestion-snapshot-store";
 import {
   ProviderChunkClock,
@@ -2199,4 +2214,240 @@ test("Hollander packed R2 checkpointState preserves detailed preserved-yard yard
       reason: detailedReason,
     },
   ]);
+});
+
+function buildLargePickersCoverageCursor(rowCount: number): PickersCoverageCursor {
+  const makes = ["FORD", "CHEVY"];
+  const ownerHash = "1".repeat(64);
+  const appHash = "2".repeat(64);
+  const configHash = "3".repeat(64);
+  const scopeHash = pickersScopeHash({
+    siteCode: "pickers-texarkana",
+    ownerHash,
+    appHash,
+    configHash,
+    makes,
+  });
+  const largeLiteral = Array.from({ length: 8 }, (_, idx) =>
+    `${idx}-${"a".repeat(2040)}`,
+  );
+  const native: PickersNativeRow[] = Array.from({ length: rowCount }, (_, i) => ({
+    stock: `STK${String(100_000 + i).padStart(6, "0")}`,
+    provenanceHash: pickersHash({ row: i }),
+    makeIndex: 0,
+    ordinal: i,
+    year: 2015,
+    make: "FORD",
+    model: `F150-${i}`,
+    color: ["literal", largeLiteral],
+    reference: ["literal", largeLiteral],
+    row: ["literal", largeLiteral],
+    date: ["literal", largeLiteral],
+    image: ["literal", largeLiteral],
+  }));
+  const baseState: PickersState = {
+    siteCode: "pickers-texarkana",
+    scopeHash,
+    ownerHash,
+    appHash,
+    configHash,
+    makes,
+    pairs: [],
+    native,
+    entries: [],
+    missing: [],
+    receipts: [],
+    guards: [
+      { kind: "owner", atControl: 0, bodyHash: ownerHash, bytes: 100, semanticHash: ownerHash },
+      { kind: "app", atControl: 0, bodyHash: appHash, bytes: 100, semanticHash: appHash },
+      { kind: "inventory", atControl: 0, bodyHash: "4".repeat(64), bytes: 100, semanticHash: pickersHash(makes) },
+      { kind: "config", atControl: 0, bodyHash: configHash, bytes: 100, semanticHash: configHash },
+    ],
+    requests: 5,
+    bytes: 500,
+    rawSelectorOccurrences: 0,
+    queryOverlapOccurrences: 0,
+  };
+  const openingReceipt = pickersReceipt(baseState, {
+    kind: "opening",
+    index: 0,
+    payloadHash: pickersHash(pickersPayload("opening", 0, baseState)),
+    bodyHash: "5".repeat(64),
+    bytes: 100,
+    members: native.map((row) => ({ stock: row.stock, hash: pickersHash(row) })),
+    own: [],
+    newStocks: native.length,
+    overlap: 0,
+  });
+  const inner = PickersCursor.checkpoint("native-opening", 1, {
+    ...baseState,
+    receipts: [openingReceipt],
+  });
+  return {
+    source: "pickers",
+    version: 2,
+    phase: "yard",
+    siteCode: "pickers-texarkana",
+    cursor: inner,
+  };
+}
+
+test("packCursor packs canonical serialized wire so pickers cursors over 1 MiB raw round-trip on cold containers", async () => {
+  const largePickers = buildLargePickersCoverageCursor(16);
+  const rawBytes = Buffer.byteLength(JSON.stringify(largePickers));
+  expect(rawBytes).toBeGreaterThan(PICKERS_MAX_CURSOR_BYTES);
+  const canonicalWire = PickersCoverageCursor.serialize(largePickers);
+  expect(Buffer.byteLength(canonicalWire)).toBeLessThanOrEqual(
+    PICKERS_MAX_CURSOR_BYTES,
+  );
+
+  const packed = packCursor("pickers", largePickers);
+  if (typeof packed !== "string") {
+    throw new Error("Expected packed gzip string for >1 MiB raw pickers cursor");
+  }
+  expect(packed.startsWith("gzip:")).toBe(true);
+  expect(parseDurableSourceCursor("pickers", unpackCursor(packed))).toEqual(
+    largePickers,
+  );
+  expect(unpackCursor(packed)).toBe(canonicalWire);
+
+  // Full container round-trip: Chunk 1 returns largePickers -> Chunk 2 resumes
+  // warm (lastPacked hit) -> Chunk 3 resumes cold (lastPacked cache miss).
+  const seenCursors: unknown[] = [];
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: (async (cursor: unknown) => {
+      seenCursors.push(cursor);
+      return {
+        cursor:
+          seenCursors.length === 1
+            ? largePickers
+            : PickersCoverageCursor.initial,
+        status: "paused",
+        pagesProcessed: 1,
+        vehiclesProcessed: 0,
+        uniqueVehicles: 0,
+        duplicateVehicles: 0,
+        rejectedVehicles: 0,
+        errors: [],
+        vehicles: [],
+        yards: [],
+        observedVins: [],
+      };
+    }) as never,
+  });
+
+  const post = (cursor?: unknown) =>
+    handler(
+      new Request("http://container/crawl/chunk", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer test-secret",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          source: "pickers",
+          day: "2026-12-27",
+          runId: "pk-cold-resume",
+          ...(cursor !== undefined ? { cursor } : {}),
+        }),
+      }),
+    );
+
+  const res1 = await post();
+  expect(res1.status).toBe(200);
+  const body1 = (await res1.json()) as { cursor: unknown };
+  expect(typeof body1.cursor).toBe("string");
+  expect((body1.cursor as string).startsWith("gzip:")).toBe(true);
+
+  // Warm container resume (lastPacked hit).
+  const resWarm = await post(body1.cursor);
+  expect(resWarm.status).toBe(200);
+  expect(seenCursors[1]).toBe(largePickers);
+
+  // Evict lastPacked to simulate a fresh cold container (Attempt 8).
+  const caltonInitial = getDurableSourceDefinition("calton").initialCursor;
+  packCursor("calton", {
+    ...caltonInitial,
+    padding: "x".repeat(PICKERS_MAX_CURSOR_BYTES + 1),
+  } as never);
+
+  const resCold = await post(body1.cursor);
+  expect(resCold.status).toBe(200);
+  expect(seenCursors[2]).not.toBe(largePickers);
+  expect(seenCursors[2]).toEqual(largePickers);
+  expect(seenCursors[2]).toEqual(seenCursors[1]);
+
+  // An invalid/oversized pickers cursor (>1 MiB raw that fails canonical
+  // serialization) must NEVER be cached in lastPacked for warm reuse.
+  if (largePickers.version !== 2 || largePickers.phase !== "yard") {
+    throw new Error("Expected v2 yard pickers cursor");
+  }
+  const invalidLargePickers: PickersCoverageCursor = {
+    ...largePickers,
+    cursor: {
+      ...largePickers.cursor,
+      progressHash: "0".repeat(64),
+    } as PickersCursor,
+  };
+  const packedInvalid = packCursor("pickers", invalidLargePickers);
+  if (typeof packedInvalid !== "string") {
+    throw new Error("Expected packed gzip string for invalid large cursor");
+  }
+  const resInvalid = await post(packedInvalid);
+  expect(resInvalid.status).toBe(500);
+  expect(seenCursors).toHaveLength(3);
+});
+
+test("unpackPreviousCursor decodes canonical-wire packed previousCursor through the source codec so stripped source fields are restored", async () => {
+  const largePickers = buildLargePickersCoverageCursor(16);
+  const packedPrevious = packCursor("pickers", largePickers);
+  if (typeof packedPrevious !== "string") {
+    throw new Error("Expected packed gzip string");
+  }
+
+  const seenPrevious: unknown[] = [];
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: (async (
+      cursor: unknown,
+      _r?: unknown,
+      _d?: unknown,
+      _u?: unknown,
+      prev?: unknown,
+    ) => {
+      seenPrevious.push(prev);
+      return {
+        cursor,
+        status: "paused",
+        pagesProcessed: 1,
+        vehiclesProcessed: 0,
+        uniqueVehicles: 0,
+        duplicateVehicles: 0,
+        rejectedVehicles: 0,
+        errors: [],
+        vehicles: [],
+        yards: [],
+        observedVins: [],
+      };
+    }) as never,
+  });
+
+  const res = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "pickers",
+        day: "2026-12-27",
+        runId: "pk-prev-packed",
+        previousCursor: packedPrevious,
+      }),
+    }),
+  );
+  expect(res.status).toBe(200);
+  expect(seenPrevious).toEqual([largePickers]);
 });
