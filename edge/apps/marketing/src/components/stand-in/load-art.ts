@@ -5,7 +5,9 @@ import { sceneArt } from "./scene-art.ts";
 
 // Loaded only after a photo fails, so pages whose photos work never download a drawing for them.
 const makes = new Map<string, () => Promise<{ readonly default: MakeSpecs }>>([
+  ["acura", () => import("./models/acura.ts")],
   ["buick", () => import("./models/buick.ts")],
+  ["cadillac", () => import("./models/cadillac.ts")],
   ["chevrolet", () => import("./models/chevrolet.ts")],
   ["chrysler", () => import("./models/chrysler.ts")],
   ["dodge", () => import("./models/dodge.ts")],
@@ -15,9 +17,13 @@ const makes = new Map<string, () => Promise<{ readonly default: MakeSpecs }>>([
   ["hyundai", () => import("./models/hyundai.ts")],
   ["jeep", () => import("./models/jeep.ts")],
   ["kia", () => import("./models/kia.ts")],
+  ["lincoln", () => import("./models/lincoln.ts")],
+  ["mazda", () => import("./models/mazda.ts")],
   ["mercury", () => import("./models/mercury.ts")],
   ["nissan", () => import("./models/nissan.ts")],
   ["pontiac", () => import("./models/pontiac.ts")],
+  ["saturn", () => import("./models/saturn.ts")],
+  ["subaru", () => import("./models/subaru.ts")],
   ["toyota", () => import("./models/toyota.ts")],
   ["volkswagen", () => import("./models/volkswagen.ts")],
 ]);

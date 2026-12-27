@@ -7,7 +7,7 @@ import { readBodyTypes, withStandIns } from "./stand-ins.ts";
 const db = ManagedRuntime.make(PgliteClient.layer());
 
 const crewCab = { vin: "1FTFW1EV0AKA23366", year: 2010, make: "Ford", model: "F-150" };
-const sedan = { vin: "1FAHP34N68W265946", year: 2008, make: "Ford", model: "Focus" };
+const sedan = { vin: "3FAHP07Z68R265946", year: 2008, make: "Ford", model: "Fusion" };
 const undecoded = { vin: "1C3CCBBB1DN580399", year: 2013, make: "Chrysler", model: "200" };
 const old = { vin: "3R67F100001", year: 1963, make: "Ford", model: "Fairlane" };
 
@@ -20,7 +20,7 @@ beforeAll(
         yield* sql`CREATE TABLE inventory.vin_decode_cache (pattern text PRIMARY KEY, data jsonb)`;
         yield* sql`INSERT INTO inventory.vin_decode_cache(pattern, data) VALUES
           ('v2:1FTFW1EVAK:2010', '{"bodyClass":"Pickup"}'),
-          ('v2:1FAHP34N8W:2008', '{"bodyClass":"Sedan/Saloon"}'),
+          ('v2:3FAHP07Z8R:2008', '{"bodyClass":"Sedan/Saloon"}'),
           ('v2:1C3CCBBBDN:2013', NULL)`;
       }),
     ),
@@ -61,11 +61,11 @@ test("every card names its drawing, and only cars without a photo bring theirs",
       bodyType: "crew",
       drawing: "ford_f150-2009",
     },
-    { ...sedan, imageUrl: null, color: "Green", bodyType: "sedan", drawing: "ford_focus-2008" },
+    { ...sedan, imageUrl: null, color: "Green", bodyType: "sedan", drawing: "ford_fusion-2006" },
     { ...undecoded, imageUrl: " ", bodyType: null, drawing: "covered" },
     { objectID: "partial" },
   ]);
-  expect(needed).toBe("ford_focus-2008:sedan,covered");
+  expect(needed).toBe("ford_fusion-2006:sedan,covered");
 });
 
 test("a page where every car has a photo needs no drawing", async () => {
