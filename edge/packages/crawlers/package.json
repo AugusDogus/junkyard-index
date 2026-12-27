@@ -42,7 +42,8 @@
     "./engine/runner": "./src/engine/runner.ts",
     "./testing/replay": "./src/testing/replay.ts",
     "./platforms/vinplus": "./src/platforms/vinplus.ts",
-    "./sources/pickers": "./src/sources/pickers.ts"
+    "./sources/pickers": "./src/sources/pickers.ts",
+    "./sources/bigd": "./src/sources/bigd.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
