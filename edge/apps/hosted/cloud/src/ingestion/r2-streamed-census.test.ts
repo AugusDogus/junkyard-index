@@ -4687,3 +4687,287 @@ test("loadPreviousCursorRecord retries transient R2 errors, holds on persistent 
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
+
+test("Hollander with packed R2 checkpointState strips preserved yard via yardIssues, rewrites streamed parts, and finalizes terminal checkpoint state cleanly", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupBaseSchema;
+
+      const today = IngestionDay.make(new Date().toISOString().slice(0, 10));
+      const arrivalIso = `${today}T12:00:00.000Z`;
+      const yesterday = Date.now() - 86_400_000;
+
+      const strickerRaw = HOLLANDER_YARDS.find((y) => y.code === "strickerauto");
+      const healthyRaw = HOLLANDER_YARDS.find((y) => y.code !== "strickerauto");
+
+      if (!strickerRaw || !healthyRaw) {
+        throw new Error("Expected strickerauto and another Hollander yard in HOLLANDER_YARDS");
+      }
+
+      const toCensusYard = (raw: (typeof HOLLANDER_YARDS)[number]): CensusYard => ({
+        source: "hollanderstores",
+        code: raw.code,
+        name: raw.name,
+        operator: raw.operator,
+        address: raw.address,
+        city: raw.city,
+        state: raw.state,
+        postalCode: raw.postalCode,
+        lat: raw.lat,
+        lng: raw.lng,
+        websiteUrl: raw.websiteUrl,
+        phone: raw.phone,
+        email: raw.email,
+      });
+
+      const strickerYard = toCensusYard(strickerRaw);
+      const healthyYard = toCensusYard(healthyRaw);
+      const healthyCount = Math.max(healthyRaw.minimum + 50, 1100);
+      const strickerPriorCount = Math.max(strickerRaw.minimum + 50, 500);
+
+      // Seed prior published inventory for BOTH yards so we can verify strickerauto's
+      // prior inventory stays preserved while healthyYard publishes its new cars.
+      const priorStrickerCars = Array.from({ length: strickerPriorCount }, (_, i) =>
+        makeVehicle("hollanderstores", strickerYard.code, "1STRICKPR", i + 1, arrivalIso),
+      );
+
+      const priorHealthyCars = Array.from({ length: healthyCount }, (_, i) =>
+        makeVehicle("hollanderstores", healthyYard.code, "1HLTHYPR0", i + 1, arrivalIso),
+      );
+
+      const baselineYards = HOLLANDER_YARDS.map((raw) => ({
+        code: raw.code,
+        accepted:
+          raw.code === strickerYard.code
+            ? strickerPriorCount
+            : raw.code === healthyYard.code
+              ? healthyCount
+              : raw.minimum,
+      }));
+
+      yield* seedSourceCensusBaseline({
+        source: "hollanderstores",
+        runId: "prev-hol",
+        publishedAt: yesterday,
+        accepted: baselineYards.reduce((sum, y) => sum + y.accepted, 0),
+        sha256: "a".repeat(64),
+        yards: baselineYards,
+      });
+
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* sql.withTransaction(
+        reconcileYardInventory(
+          {
+            yards: [strickerYard],
+            vehicles: priorStrickerCars,
+            observedVins: priorStrickerCars.map((v) => v.vin),
+          },
+          yesterday,
+          { source: "hollanderstores", code: strickerYard.code, keepsOwner: () => false },
+        ),
+      );
+
+      yield* sql.withTransaction(
+        reconcileYardInventory(
+          {
+            yards: [healthyYard],
+            vehicles: priorHealthyCars,
+            observedVins: priorHealthyCars.map((v) => v.vin),
+          },
+          yesterday,
+          { source: "hollanderstores", code: healthyYard.code, keepsOwner: () => false },
+        ),
+      );
+
+      const r2 = createMockR2();
+
+      const prevTerminalState =
+        "terminal-checkpoint-state/v1/hollanderstores/prev-hol/00000000-0000.json.gz";
+
+      const midStatePath =
+        "checkpoint-state/v1/hollanderstores/hol-packed-preserved/00000000-0001.json.gz";
+
+      const finalTerminalState =
+        "terminal-checkpoint-state/v1/hollanderstores/hol-packed-preserved/00000000-0002.json.gz";
+
+      r2.objects.set(prevTerminalState, "gzip:prev-hol-state");
+
+      const stateStore = {
+        load: (path: string) => readCheckpointState(r2.bucket, path),
+        save: (path: string, packed: string) => storeCheckpointState(r2.bucket, path, packed),
+        delete: (paths: readonly string[]) =>
+          deleteBucketKeys(r2.bucket, paths).pipe(Effect.ignore),
+      };
+
+      const packedMidState =
+        "gzip:" +
+        gzipSync(
+          JSON.stringify({
+            version: 1,
+            preserved: [
+              {
+                code: strickerYard.code,
+                reason: "strickerauto closing census drift exceeded bound",
+              },
+            ],
+          }),
+        ).toString("base64");
+
+      const packedFinalState =
+        "gzip:" +
+        gzipSync(
+          JSON.stringify({
+            version: 1,
+            preserved: [
+              {
+                code: strickerYard.code,
+                reason: "strickerauto closing census drift exceeded bound",
+              },
+            ],
+          }),
+        ).toString("base64");
+
+      // Chunk 1 emits >1000 vehicles mixing strickerauto + healthyYard so streamed parts
+      // flush to R2 before chunk 2 marks strickerauto preserved via yardIssues + packed R2 state!
+      const badStrickerCars = Array.from({ length: 150 }, (_, i) =>
+        makeVehicle("hollanderstores", strickerYard.code, "1STRICKBD", i + 1, arrivalIso),
+      );
+
+      const newHealthyCars = Array.from({ length: healthyCount }, (_, i) =>
+        makeVehicle("hollanderstores", healthyYard.code, "1HLTHYNW0", i + 1, arrivalIso),
+      );
+
+      const savedCursors: TerminalCursorRecord[] = [];
+      let step = 0;
+
+      const outcome = yield* runSourceDailyIngestion({
+        source: "hollanderstores",
+        day: today,
+        runId: "hol-packed-preserved",
+        loadPreviousCursorRecord: () =>
+          Effect.succeed({
+            status: "found" as const,
+            record: {
+              version: 1,
+              source: "hollanderstores",
+              day: "2026-12-26",
+              runId: "prev-hol",
+              publishedAt: yesterday,
+              terminalCursor: "gzip:NOT-UNZIPPED-PREV",
+              checkpointStatePath: prevTerminalState,
+            },
+          }),
+        onTerminalCursor: (record) =>
+          Effect.sync(() => {
+            savedCursors.push(record);
+
+            return true;
+          }),
+        runner: {
+          runChunk: (req) => {
+            step += 1;
+
+            if (step === 1) {
+              expect(req.checkpointStatePath).toBe(prevTerminalState);
+
+              return Effect.succeed({
+                source: "hollanderstores",
+                status: "paused",
+                terminal: false,
+                cursor: "gzip:NOT-UNZIPPED-MID",
+                checkpointStatePath: midStatePath,
+                checkpointState: packedMidState,
+                pagesProcessed: 2,
+                raw: badStrickerCars.length + 950,
+                processed: badStrickerCars.length + 950,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: [...badStrickerCars, ...newHealthyCars.slice(0, 950)],
+                yards: [strickerYard, healthyYard],
+                observedVins: [],
+                errors: [],
+                yardIssues: [
+                  {
+                    code: strickerYard.code,
+                    disposition: "preserved",
+                    reason: "strickerauto closing census drift exceeded bound",
+                  },
+                ],
+              });
+            }
+
+            expect(req.checkpointStatePath).toBe(midStatePath);
+            expect(req.checkpointState).toBe(packedMidState);
+
+            return Effect.succeed({
+              source: "hollanderstores",
+              status: "complete",
+              terminal: true,
+              cursor: "gzip:NOT-UNZIPPED-FINAL",
+              checkpointStatePath: finalTerminalState,
+              checkpointState: packedFinalState,
+              pagesProcessed: 2,
+              raw: newHealthyCars.length - 950,
+              processed: newHealthyCars.length - 950,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: newHealthyCars.slice(950),
+              yards: [healthyYard],
+              observedVins: [],
+              errors: [],
+            });
+          },
+        },
+        progressStore: r2.progressStore,
+        checkpointStateStore: stateStore,
+      });
+
+      expect(outcome).toMatchObject({
+        status: "published",
+        accepted: healthyCount,
+        yards: 1,
+      });
+
+      const publishedYards = yield* sql<{
+        code: string;
+        disposition: string;
+        accepted: number;
+      }>`SELECT code, disposition, accepted
+        FROM inventory.source_census_published_yard
+        WHERE source = 'hollanderstores'
+        ORDER BY code COLLATE "C"`;
+
+      const strickerPublished = publishedYards.find((y) => y.code === strickerYard.code);
+      const healthyPublished = publishedYards.find((y) => y.code === healthyYard.code);
+
+      expect(strickerPublished?.disposition).toBe("preserved");
+      expect(healthyPublished).toEqual({
+        code: healthyYard.code,
+        disposition: "accepted",
+        accepted: healthyCount,
+      });
+
+      // Prior strickerauto vehicles stay present; none of the 150 stripped badStrickerCars landed!
+      const [strickerLiveCount] = yield* sql<{ n: number }>`
+        SELECT count(*)::integer AS n FROM inventory.vehicle
+        WHERE source = 'hollanderstores' AND location_code = ${strickerYard.code} AND missing_since_at IS NULL`;
+
+      const [badStrickerCount] = yield* sql<{ n: number }>`
+        SELECT count(*)::integer AS n FROM inventory.vehicle
+        WHERE vin LIKE '1STRICKBD%'`;
+
+      expect(strickerLiveCount?.n).toBe(strickerPriorCount);
+      expect(badStrickerCount?.n).toBe(0);
+
+      // Terminal cursor points at intact finalTerminalState; ephemeral midStatePath,
+      // prevTerminalState, and all rewritten/obsolete streamed parts were pruned cleanly!
+      expect(savedCursors).toHaveLength(1);
+      expect(savedCursors[0]?.checkpointStatePath).toBe(finalTerminalState);
+      expect(r2.objects.get(finalTerminalState)).toBe(packedFinalState);
+      expect(r2.objects.has(midStatePath)).toBe(false);
+      expect(r2.objects.has(prevTerminalState)).toBe(false);
+      expect([...r2.objects.keys()]).toEqual([finalTerminalState]);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);

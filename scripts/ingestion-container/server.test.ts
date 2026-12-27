@@ -23,6 +23,7 @@ import {
   createIngestionContainerHandler,
   DEFAULT_IDLE_SHUTDOWN_MS,
   extractChunkYardIssues,
+  packCheckpointState,
   packCursor,
   parseIdleShutdownMs,
   unpackCursor,
@@ -2006,4 +2007,196 @@ test("container always sends explicit checkpointStatePath alongside packed gzip 
   expect((body.cursor as string).startsWith("gzip:")).toBe(true);
   expect(body.checkpointStatePath).toBe(existingPath);
   expect(body.checkpointState).toBeUndefined();
+});
+
+test("Hollander packed R2 checkpointState preserves detailed preserved-yard yardIssues on normal, unchanged, and deferred chunks", async () => {
+  const initialCursor = getDurableSourceDefinition("hollanderstores").initialCursor;
+  const detailedReason =
+    "strickerauto closing census drift exceeded bound (count 42 vs 1100)";
+  const hollanderState = {
+    version: 1,
+    yards: {},
+    preserved: [{ code: "strickerauto", reason: detailedReason }],
+  };
+  const packedState = packCheckpointState(hollanderState);
+  const statePath =
+    "checkpoint-state/v1/hollanderstores/cf-hol-packed/00000000-0001.json.gz";
+
+  // 1. Deferral while carrying a packed "gzip:..." checkpointState (NOT yet cached
+  //    in this process!) MUST still unpack and extract the detailed preserved reason.
+  const deferralHandler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: (async () => {
+      throw new ProviderTurnDeferred({
+        host: "strickerauto.hollanderstores.com",
+        stage: "allowance",
+        elapsedMs: 12_000,
+        queuedMs: 0,
+      });
+    }) as never,
+  });
+
+  const deferredRes = await deferralHandler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "hollanderstores",
+        day: "2026-12-27",
+        runId: "cf-hol-packed",
+        cursor: {
+          ...initialCursor,
+          phase: "opening",
+          requests: 5,
+          checksum: "a1b2c3d4",
+          statePath,
+          preserved: ["strickerauto"],
+        },
+        checkpointStatePath: statePath,
+        checkpointState: packedState,
+      }),
+    }),
+  );
+  expect(deferredRes.status).toBe(200);
+  const deferredBody = (await deferredRes.json()) as {
+    status: string;
+    checkpointStatePath?: string;
+    yardIssues?: Array<{ code: string; disposition: string; reason: string }>;
+  };
+  expect(deferredBody.status).toBe("paused");
+  expect(deferredBody.checkpointStatePath).toBe(statePath);
+  expect(deferredBody.yardIssues).toEqual([
+    {
+      code: "strickerauto",
+      disposition: "preserved",
+      reason: detailedReason,
+    },
+  ]);
+
+  // 2. Normal R2 offload chunk packs checkpointState into a "gzip:..." string while
+  //    extracting detailed yardIssues BEFORE packing, and a follow-up chunk carrying
+  //    the unchanged statePath still surfaces the detailed reason.
+  let step = 0;
+  const normalHandler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: (async (cursor: Record<string, unknown>) => {
+      step += 1;
+      if (step === 1) {
+        return {
+          source: "hollanderstores",
+          status: "paused",
+          cursor: {
+            ...cursor,
+            phase: "closing",
+            requests: 50,
+            checksum: "a1b2c3d4",
+            statePath: null,
+            preserved: ["strickerauto"],
+          },
+          checkpointState: hollanderState,
+          pagesProcessed: 1,
+          vehiclesProcessed: 0,
+          uniqueVehicles: 0,
+          duplicateVehicles: 0,
+          rejectedVehicles: 0,
+          errors: [],
+          vehicles: [],
+          yards: [],
+          observedVins: [],
+        };
+      }
+      return {
+        source: "hollanderstores",
+        status: "complete",
+        cursor: {
+          ...cursor,
+          phase: "complete",
+          requests: 100,
+          checksum: "a1b2c3d4",
+          preserved: ["strickerauto"],
+        },
+        pagesProcessed: 1,
+        vehiclesProcessed: 0,
+        uniqueVehicles: 0,
+        duplicateVehicles: 0,
+        rejectedVehicles: 0,
+        errors: [],
+        vehicles: [],
+        yards: [],
+        observedVins: [],
+      };
+    }) as never,
+  });
+
+  const res1 = await normalHandler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "hollanderstores",
+        day: "2026-12-27",
+        runId: "cf-hol-packed-2",
+      }),
+    }),
+  );
+  expect(res1.status).toBe(200);
+  const body1 = (await res1.json()) as {
+    cursor: { statePath?: string; preserved?: string[] };
+    checkpointStatePath?: string;
+    checkpointState?: unknown;
+    yardIssues?: Array<{ code: string; disposition: string; reason: string }>;
+  };
+  expect(typeof body1.checkpointState).toBe("string");
+  expect((body1.checkpointState as string).startsWith("gzip:")).toBe(true);
+  expect(body1.checkpointStatePath).toMatch(
+    /^checkpoint-state\/v1\/hollanderstores\/cf-hol-packed-2\/[a-f0-9-]+\.json\.gz$/,
+  );
+  expect(body1.yardIssues).toEqual([
+    {
+      code: "strickerauto",
+      disposition: "preserved",
+      reason: detailedReason,
+    },
+  ]);
+
+  const res2 = await normalHandler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "hollanderstores",
+        day: "2026-12-27",
+        runId: "cf-hol-packed-2",
+        cursor: body1.cursor,
+        checkpointStatePath: body1.checkpointStatePath,
+        checkpointState: body1.checkpointState,
+      }),
+    }),
+  );
+  expect(res2.status).toBe(200);
+  const body2 = (await res2.json()) as {
+    terminal: boolean;
+    checkpointStatePath?: string;
+    yardIssues?: Array<{ code: string; disposition: string; reason: string }>;
+  };
+  expect(body2.terminal).toBe(true);
+  expect(body2.checkpointStatePath).toMatch(
+    /^terminal-checkpoint-state\/v1\/hollanderstores\/cf-hol-packed-2\/[a-f0-9-]+\.json\.gz$/,
+  );
+  expect(body2.yardIssues).toEqual([
+    {
+      code: "strickerauto",
+      disposition: "preserved",
+      reason: detailedReason,
+    },
+  ]);
 });
