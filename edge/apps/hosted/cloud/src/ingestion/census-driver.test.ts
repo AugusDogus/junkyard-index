@@ -3279,7 +3279,9 @@ const setupPublishFailures = Effect.fnUntraced(function* (
           return Effect.fail(new Error("R2 put failed"));
         }
 
-        return Effect.sync(() => objects.set(key, value));
+        return Effect.sync(() =>
+          objects.set(key, value instanceof Uint8Array ? new TextDecoder().decode(value) : value),
+        );
       }),
     get: (key) =>
       Effect.sync(() => {

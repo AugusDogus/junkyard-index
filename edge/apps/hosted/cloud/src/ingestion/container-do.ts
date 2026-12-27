@@ -29,10 +29,6 @@ const PLACEMENT_CONSTRAINTS: Cloudflare.ContainerApplication.Constraints = {
 
 export const ingestionContainerProps = Effect.gen(function* () {
   const secret = yield* Config.Redacted("INGESTION_CONTAINER_SECRET");
-  const tursoUrl = yield* Config.option(Config.NonEmptyString("TURSO_DATABASE_URL"));
-  const tursoToken = yield* Config.option(Config.Redacted("TURSO_AUTH_TOKEN"));
-  const upstashUrl = yield* Config.option(Config.NonEmptyString("UPSTASH_REDIS_REST_URL"));
-  const upstashToken = yield* Config.option(Config.Redacted("UPSTASH_REDIS_REST_TOKEN"));
   const browserbaseKey = yield* Config.option(Config.Redacted("BROWSERBASE_API_KEY"));
 
   const browserbaseProject = yield* Config.option(Config.NonEmptyString("BROWSERBASE_PROJECT_ID"));
@@ -65,12 +61,6 @@ export const ingestionContainerProps = Effect.gen(function* () {
       CONTAINER_IDLE_SHUTDOWN_MS: String(IDLE_SHUTDOWN_MS),
       NEXT_PUBLIC_APP_URL: Option.getOrElse(appUrl, () => "https://junkyardindex.com"),
       INGESTION_CONTAINER_SECRET: secret,
-      ...(Option.isSome(tursoUrl) ? { TURSO_DATABASE_URL: tursoUrl.value } : undefined),
-      ...(Option.isSome(tursoToken) ? { TURSO_AUTH_TOKEN: tursoToken.value } : undefined),
-      ...(Option.isSome(upstashUrl) ? { UPSTASH_REDIS_REST_URL: upstashUrl.value } : undefined),
-      ...(Option.isSome(upstashToken)
-        ? { UPSTASH_REDIS_REST_TOKEN: upstashToken.value }
-        : undefined),
       ...(Option.isSome(browserbaseKey)
         ? { BROWSERBASE_API_KEY: browserbaseKey.value }
         : undefined),

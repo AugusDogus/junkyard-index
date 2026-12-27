@@ -204,7 +204,7 @@ function createMockR2(): MockR2State {
         if (key.includes("/parts/")) stats.partPuts += 1;
         else if (key.startsWith("progress/v2/")) stats.manifestPuts += 1;
 
-        objects.set(key, value);
+        objects.set(key, value instanceof Uint8Array ? new TextDecoder().decode(value) : value);
 
         return Effect.succeed(null);
       }),

@@ -7,7 +7,6 @@ import {
   type Scope,
 } from "effect";
 import type { ConnectorChunkResult } from "./connector-chunk";
-import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import { BROWSER_PROVIDERS } from "./browser-providers";
 import { Config, Database } from "./context";
 import {
@@ -16,7 +15,7 @@ import {
   type BrowserProviderKeys,
   type BrowserSessions,
 } from "./document-transport";
-import { KernelUsage } from "./kernel-usage";
+import { KernelUsage, type KernelUsageBacking } from "./kernel-usage";
 import { normalizeCanonicalMake } from "./normalization";
 import {
   ProviderCapacityDeferred,
@@ -711,7 +710,7 @@ const TOKEN_TABS = 2;
  */
 export function upullRPartsBrowsers(
   keys: BrowserProviderKeys,
-  database: LibSQLDatabase,
+  database: KernelUsageBacking,
 ): BrowserSessions {
   return DocumentTransport.meteredSourceSessions(
     "upullrparts",
@@ -726,7 +725,7 @@ export function upullRPartsBrowsers(
  * snapshot: a deferred chunk is retried every few minutes for hours. Its
  * browsers on another provider have no Kernel cap. */
 export function checkUpullRPartsKernelSpend(
-  database: LibSQLDatabase,
+  database: KernelUsageBacking,
 ): Effect.Effect<void, ProviderCapacityDeferred | UpullRPartsStreamError> {
   if (BROWSER_PROVIDERS.upullrparts !== "kernel") return Effect.void;
   return Effect.tryPromise({
@@ -791,7 +790,11 @@ export function streamUpullRPartsInventory<E, R>(
     const database = yield* Database;
     const browsers = sessions ?? upullRPartsBrowsers(yield* Config, database);
     const loadHistory =
-      options.loadHistory ?? (() => UpullRPartsHistory.load(database));
+      options.loadHistory ??
+      (() =>
+        database !== null
+          ? UpullRPartsHistory.load(database)
+          : Promise.resolve(UpullRPartsHistory.empty));
     const requestGate = yield* makeUpullRPartsRequestGate;
     return yield* streamUpullRPartsInventoryWithSearch(options, {
       requestGate,

@@ -26,9 +26,12 @@ import {
   type ProviderReportState,
 } from "./ingestion/better-stack-providers.ts";
 import {
+  type AutorecyclerOrgGeoLedgerStore,
+  type KernelUsageLedgerStore,
   runSourceDailyIngestion,
   type ProgressCheckpointStore,
   type TerminalSourceFailure,
+  type WeberbrothersDetailCacheStore,
 } from "./ingestion/census-driver.ts";
 import { emitOpsWebhook } from "./telemetry/ops-webhook.ts";
 import {
@@ -55,13 +58,20 @@ import {
 import {
   clearProgressCheckpoint,
   deleteBucketKeys,
+  mergeAutorecyclerOrgGeos,
+  mergeKernelUsageEntries,
+  mergeWeberbrothersDetailCache,
   parseDiagnosticsPath,
   parseHandoffPath,
+  readAutorecyclerOrgGeos,
   readHandoffSnapshot,
+  readKernelUsageEntries,
   readProgressCheckpoint,
   readRunDiagnostics,
   readStreamedVehiclePart,
   readTerminalCursor,
+  readUrgiisCensusSeeds,
+  readWeberbrothersDetailCache,
   storeHandoffSnapshot,
   storeProgressCheckpoint,
   storeRunDiagnostics,
@@ -71,6 +81,7 @@ import {
   type TerminalCursorRecord,
   type HandoffSnapshot,
 } from "./ingestion/handoff-store.ts";
+import { loadSourceCrawlContextData } from "./ingestion/source-context.ts";
 import type { RunDiagnostics } from "./ingestion/run-diagnostics.ts";
 import {
   createOperatorPassCoordinator,
@@ -651,6 +662,10 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
   saveTerminalCursor: (record: TerminalCursorRecord) => Effect.Effect<void>,
   loadPreviousCursor: (source: IngestionSource) => Effect.Effect<unknown>,
   progressStoreForSource: (source: IngestionSource) => ProgressCheckpointStore,
+  kernelUsageStore: KernelUsageLedgerStore,
+  autorecyclerOrgGeoStore: AutorecyclerOrgGeoLedgerStore,
+  weberbrothersDetailCacheStore: WeberbrothersDetailCacheStore,
+  loadUrgiisCensusSeeds: () => Effect.Effect<Readonly<Record<string, string>>>,
   reportProviderStatus: (
     source: IngestionSource,
     state: ProviderReportState,
@@ -796,6 +811,23 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
                   hardDeadlineMs: hardPassDeadlineMs,
                   republish,
                   progressStore: progressStoreForSource(source),
+                  kernelUsageStore,
+                  autorecyclerOrgGeoStore,
+                  weberbrothersDetailCacheStore,
+                  loadUrgiisCensusSeeds,
+                  loadSourceContext: () =>
+                    loadSourceCrawlContextData(source).pipe(
+                      Effect.provide(database),
+                      Effect.tapCause((cause) =>
+                        Effect.logWarning("Failed to load Postgres source crawl context", {
+                          source,
+                          day: params.day,
+                          runId,
+                          cause: Cause.pretty(cause).slice(0, 500),
+                        }),
+                      ),
+                      Effect.catchCause(() => Effect.succeed(undefined)),
+                    ),
                   resumeDays: RESUME_DAYS[source] ?? 0,
                   withPublishLock,
                   shouldDrain,
@@ -1038,6 +1070,78 @@ export default DailyIngestion.make(
     const progressStoreForSource = (source: IngestionSource) =>
       createSourceProgressStore(handoffBucket, source);
 
+    const kernelUsageStore: KernelUsageLedgerStore = {
+      load: (source, month) =>
+        readKernelUsageEntries(handoffBucket, source, month).pipe(
+          Effect.catchCause(() => Effect.succeed([])),
+        ),
+      merge: (source, month, events) =>
+        mergeKernelUsageEntries(handoffBucket, source, month, events).pipe(
+          Effect.tapCause((cause) =>
+            Effect.logWarning("Failed to update Kernel usage ledger in R2", {
+              source,
+              month,
+              cause: Cause.pretty(cause).slice(0, 500),
+            }),
+          ),
+          Effect.ignore,
+        ),
+    };
+
+    const autorecyclerOrgGeoStore: AutorecyclerOrgGeoLedgerStore = {
+      load: () =>
+        readAutorecyclerOrgGeos(handoffBucket).pipe(
+          Effect.tapCause((cause) =>
+            Effect.logWarning("Failed to read AutoRecycler org geo cache from R2", {
+              cause: Cause.pretty(cause).slice(0, 500),
+            }),
+          ),
+          Effect.catchCause(() => Effect.succeed([])),
+        ),
+      merge: (updates) =>
+        mergeAutorecyclerOrgGeos(handoffBucket, updates).pipe(
+          Effect.tapCause((cause) =>
+            Effect.logWarning("Failed to update AutoRecycler org geo cache in R2", {
+              count: updates.length,
+              cause: Cause.pretty(cause).slice(0, 500),
+            }),
+          ),
+          Effect.ignore,
+        ),
+    };
+
+    const weberbrothersDetailCacheStore: WeberbrothersDetailCacheStore = {
+      load: (nowMs) =>
+        readWeberbrothersDetailCache(handoffBucket, nowMs).pipe(
+          Effect.tapCause((cause) =>
+            Effect.logWarning("Failed to read Weber Brothers detail cache from R2", {
+              cause: Cause.pretty(cause).slice(0, 500),
+            }),
+          ),
+          Effect.catchCause(() => Effect.succeed({})),
+        ),
+      merge: (updates, nowMs) =>
+        mergeWeberbrothersDetailCache(handoffBucket, updates, nowMs).pipe(
+          Effect.tapCause((cause) =>
+            Effect.logWarning("Failed to update Weber Brothers detail cache in R2", {
+              count: Object.keys(updates).length,
+              cause: Cause.pretty(cause).slice(0, 500),
+            }),
+          ),
+          Effect.ignore,
+        ),
+    };
+
+    const loadUrgiisCensusSeeds = () =>
+      readUrgiisCensusSeeds(handoffBucket).pipe(
+        Effect.tapCause((cause) =>
+          Effect.logWarning("Failed to load URG IIS census seeds from R2", {
+            cause: Cause.pretty(cause).slice(0, 500),
+          }),
+        ),
+        Effect.catchCause(() => Effect.succeed({})),
+      );
+
     // Serialize publishSourceCensus commits across concurrent lanes and any
     // overlapping cron ticks sharing this Worker isolate so at most one source
     // executes a publish transaction at a time while other lanes keep crawling.
@@ -1122,6 +1226,10 @@ export default DailyIngestion.make(
         saveTerminalCursor,
         loadPreviousCursor,
         progressStoreForSource,
+        kernelUsageStore,
+        autorecyclerOrgGeoStore,
+        weberbrothersDetailCacheStore,
+        loadUrgiisCensusSeeds,
         reportProviderStatus,
         publishSemaphore,
         checkDrain,

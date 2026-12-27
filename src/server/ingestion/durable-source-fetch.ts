@@ -27,7 +27,6 @@ import {
   loadByotPublishedCursor,
 } from "./byot-history";
 import { loadPublishedSourceCursor } from "./published-source-cursor";
-import { db } from "~/lib/db";
 import type { Yard } from "~/lib/yard";
 import type { OnYards } from "./yard-metadata";
 import { Effect } from "effect";
@@ -132,8 +131,19 @@ import {
 import { Config, Database } from "./context";
 import { BrowserProfiles } from "./browser-profiles";
 import { IngestionProxy } from "./ingestion-proxy";
+import {
+  AutorecyclerOrgGeoStoreContext,
+  type AutorecyclerOrgGeoStore,
+} from "./autorecycler-geo";
+import {
+  KernelUsageStoreContext,
+  type KernelUsageStore,
+} from "./kernel-usage-store";
 import { PersistenceError } from "./errors";
-import { runIngestionEffect } from "./runtime";
+import { loadOptionalLegacyDb, runIngestionEffect } from "./runtime";
+import { type DurableSourceCrawlContext } from "./source-crawl-context";
+import { URGIIS_CENSUS_SEED_PREFIX } from "./urgiis-census-seeds";
+import type { WeberbrothersDetailCache } from "./weberbrothers-detail-cache";
 import { TEARAPART_SITE_CONFIG } from "./tap-sites";
 import {
   streamTapInventory,
@@ -146,12 +156,28 @@ type OnVehicleBatch = (
   vehicles: CanonicalVehicle[],
 ) => Effect.Effect<void, never, never>;
 
+export interface DurableSourceFetchRuntimeOptions {
+  /** Loads an R2-backed URG IIS census seed (under `urgiis-census-seeds/v1/`). */
+  readonly loadUrgiisCensusSeed?: (path: string) => Promise<unknown>;
+  /** Live per-source crawl context hydrated from Postgres / R2 by the Worker. */
+  readonly sourceContext?: DurableSourceCrawlContext;
+  /** Kernel spend store for metered browser sources (R2-backed on Cloudflare). */
+  readonly kernelUsageStore?: KernelUsageStore;
+  /** AutoRecycler org geo cache store (R2-backed on Cloudflare). */
+  readonly autorecyclerOrgGeoStore?: AutorecyclerOrgGeoStore;
+  /** Weber Brothers detail cache store (R2-backed on Cloudflare). */
+  readonly weberbrothersDetailCache?: WeberbrothersDetailCache;
+}
+
 interface FetchContext {
   deliveryStep?: BristolStep;
   row52Run?: Row52Run;
   urgiisRun?: UrgiisRun;
   previousCursor?: unknown;
   requestedAt?: number;
+  loadUrgiisCensusSeed?: (path: string) => Promise<unknown>;
+  sourceContext?: DurableSourceCrawlContext;
+  weberbrothersDetailCache?: WeberbrothersDetailCache;
   maxPages: number;
   onBatch: OnVehicleBatch;
   onYards: OnYards;
@@ -163,9 +189,10 @@ async function resolvePreviousCursor(
   source: DurableIngestionSource,
   context: FetchContext,
 ): Promise<unknown> {
-  return context.previousCursor !== undefined
-    ? context.previousCursor
-    : await loadPublishedSourceCursor(db, source);
+  if (context.previousCursor !== undefined) return context.previousCursor;
+  const legacyDb = await loadOptionalLegacyDb();
+  if (legacyDb === null) return null;
+  return await loadPublishedSourceCursor(legacyDb, source);
 }
 
 type DurableSourceFetcher<Source extends DurableIngestionSource> = (
@@ -230,6 +257,10 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       configured && chunkPages === 1 ? context.deliveryStep : undefined;
     let knownMakes: Readonly<Record<string, string>> | undefined;
     let observation: HollanderCardObservation | undefined;
+    const cachedMakes =
+      context.sourceContext?.kind === "hollanderstores"
+        ? context.sourceContext.vinMakes
+        : undefined;
     const next = toFetchedChunk<"hollanderstores", typeof cursor>(
       await runIngestionEffect(
         streamHollanderstoresDurableInventory(
@@ -263,7 +294,11 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
             onBatch: context.onBatch,
             onYards: context.onYards,
           },
-          streamHollanderstoresInventoryFromProvider,
+          (providerOptions) =>
+            streamHollanderstoresInventoryFromProvider({
+              ...providerOptions,
+              cachedMakes,
+            }),
         ),
       ),
       (next) => next,
@@ -509,6 +544,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
             SourceValidationPolicy.minimumUniqueInventory.weberbrothers,
           // Durable validation compares the prior published complete count.
           previousUniqueInventory: null,
+          detailCache: context.weberbrothersDetailCache,
           onBatch: context.onBatch,
           onYards: context.onYards,
         }),
@@ -995,8 +1031,14 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
         previousCursor =
           parsed.ok && parsed.value.phase === "complete" ? parsed.value : null;
       } else {
-        previousCursor = await loadByotPublishedCursor(db);
-        failedAttemptCursor = await loadByotFailedAttemptCursor(db, Date.now());
+        const legacyDb = await loadOptionalLegacyDb();
+        if (legacyDb !== null) {
+          previousCursor = await loadByotPublishedCursor(legacyDb);
+          failedAttemptCursor = await loadByotFailedAttemptCursor(
+            legacyDb,
+            Date.now(),
+          );
+        }
       }
     }
     return toFetchedChunk(
@@ -1054,7 +1096,12 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       cursor.startedAt === null
         ? context.previousCursor !== undefined
           ? context.previousCursor
-          : await loadUrgiisPublishedCursor(db)
+          : await (async () => {
+              const legacyDb = await loadOptionalLegacyDb();
+              return legacyDb !== null
+                ? loadUrgiisPublishedCursor(legacyDb)
+                : null;
+            })()
         : null;
     // Tenants whose `transport` is "proxy" route through the opt-in
     // residential proxy (zero browser sessions); "browser" tenants share one
@@ -1078,12 +1125,19 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
             readPage,
             startCursor: cursor,
             previousCursor,
-            loadCensus: async (path) =>
-              (
+            loadCensus: async (path) => {
+              if (
+                path.startsWith(URGIIS_CENSUS_SEED_PREFIX) &&
+                context.loadUrgiisCensusSeed
+              ) {
+                return await context.loadUrgiisCensusSeed(path);
+              }
+              return (
                 await IngestionSnapshotStore.vercelBlob(
                   env.BLOB_READ_WRITE_TOKEN,
                 ).load(path)
-              ).checkpointState,
+              ).checkpointState;
+            },
             maxPages: context.maxPages,
             onBatch: context.onBatch,
             onYards: context.onYards,
@@ -1882,7 +1936,12 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
             cursor.phase === "start"
               ? context.previousCursor !== undefined
                 ? context.previousCursor
-                : await loadVanderHaagsPublishedCursor(db)
+                : await (async () => {
+                    const legacyDb = await loadOptionalLegacyDb();
+                    return legacyDb !== null
+                      ? loadVanderHaagsPublishedCursor(legacyDb)
+                      : null;
+                  })()
               : null,
           maxPages: context.maxPages,
           onBatch: context.onBatch,
@@ -2025,9 +2084,40 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.yardsByCode,
     ),
   upullrparts: async (cursor, context) => {
-    const { streamUpullRPartsInventory } = await import(
-      "./upullrparts-connector"
-    );
+    const [{ streamUpullRPartsInventory }, { UpullRPartsHistory }] =
+      await Promise.all([
+        import("./upullrparts-connector"),
+        import("./upullrparts-history"),
+      ]);
+    const historyContext =
+      context.sourceContext?.kind === "upullrparts"
+        ? context.sourceContext
+        : undefined;
+    const loadHistory = historyContext
+      ? async () =>
+          UpullRPartsHistory.fromRows(
+            historyContext.rows.map(
+              ([
+                vin,
+                make,
+                stockNumber,
+                imageUrl,
+                locationCode,
+                availableDate,
+                missingSinceAt,
+              ]) => ({
+                vin,
+                make,
+                stockNumber,
+                imageUrl,
+                locationCode,
+                availableDate,
+                missingSinceAt,
+              }),
+            ),
+            historyContext.publishedDay,
+          )
+      : undefined;
     return toFetchedChunk(
       await runIngestionEffect(
         streamUpullRPartsInventory({
@@ -2040,6 +2130,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
                 env.BLOB_READ_WRITE_TOKEN,
               ).load(path)
             ).checkpointState,
+          ...(loadHistory ? { loadHistory } : {}),
         }),
       ),
       (next) => next,
@@ -2134,17 +2225,51 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
     );
   },
   pullapart: async (cursor, context) => {
-    const [{ streamPullapartInventory }, { loadPullapartCachedEnrichments }] =
-      await Promise.all([
-        import("./pullapart-connector"),
-        import("./pullapart-enrichment-cache"),
-      ]);
+    const [
+      { streamPullapartInventory },
+      { loadPullapartCachedEnrichments, resolvePullapartCachedEnrichments },
+    ] = await Promise.all([
+      import("./pullapart-connector"),
+      import("./pullapart-enrichment-cache"),
+    ]);
+    const pullapartContext =
+      context.sourceContext?.kind === "pullapart"
+        ? context.sourceContext
+        : undefined;
+    const storedRows = pullapartContext
+      ? pullapartContext.rows.map(
+          ([
+            vin,
+            stockNumber,
+            locationCode,
+            color,
+            imageUrl,
+            engine,
+            trim,
+            transmission,
+          ]) => ({
+            vin,
+            stockNumber,
+            locationCode,
+            color,
+            imageUrl,
+            engine,
+            trim,
+            transmission,
+          }),
+        )
+      : undefined;
     return toFetchedChunk(
       await runIngestionEffect(
         streamPullapartInventory({
           onBatch: context.onBatch,
           onYards: context.onYards,
-          loadCachedEnrichments: loadPullapartCachedEnrichments,
+          loadCachedEnrichments: storedRows
+            ? (rows) =>
+                Effect.succeed(
+                  resolvePullapartCachedEnrichments(storedRows, rows),
+                )
+            : loadPullapartCachedEnrichments,
           startAfter: cursor,
           maxPages: context.maxPages,
         }).pipe(Effect.scoped),
@@ -2208,18 +2333,30 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
         import("./pullnsave-connector"),
         import("./pullnsave-yard-directory"),
       ]);
+    const preloadedYards =
+      context.sourceContext?.kind === "pullnsave"
+        ? context.sourceContext.yards
+        : undefined;
     return toFetchedChunk(
       await runIngestionEffect(
         Effect.gen(function* () {
-          const database = yield* Database;
-          const cachedYards = yield* Effect.tryPromise({
-            try: () => loadCachedPullNSaveYards(database),
-            catch: (cause) =>
-              new PersistenceError({
-                operation: "pullnsave.yards.load",
-                cause,
-              }),
-          });
+          let cachedYards: readonly Yard[];
+          if (preloadedYards !== undefined) {
+            cachedYards = preloadedYards;
+          } else {
+            const database = yield* Database;
+            cachedYards =
+              database !== null
+                ? yield* Effect.tryPromise({
+                    try: () => loadCachedPullNSaveYards(database),
+                    catch: (cause) =>
+                      new PersistenceError({
+                        operation: "pullnsave.yards.load",
+                        cause,
+                      }),
+                  })
+                : [];
+          }
           return yield* streamPullNSaveInventory({
             cachedYards,
             onBatch: context.onBatch,
@@ -2267,6 +2404,7 @@ export async function fetchDurableSourceChunk<
   previousCursor?: unknown,
   /** When the chunk's request arrived, for a caller that times it out. */
   requestedAt?: number,
+  runtimeOptions?: DurableSourceFetchRuntimeOptions,
 ): Promise<FetchedDurableSourceChunk<Source>> {
   const vehiclesByVin = new Map<string, CanonicalVehicle>();
   const yardsByCode = new Map<string, Yard>();
@@ -2282,22 +2420,39 @@ export async function fetchDurableSourceChunk<
       }
     });
   const maxPages = getDurableSourceDefinition(cursor.source).maxPagesPerChunk;
-  const { result: fetched, wait } = await BrowserProfiles.withSession(() =>
-    PausedChunkWait.around(() =>
-      getDurableSourceFetcher(cursor.source)(cursor, {
-        row52Run,
-        deliveryStep,
-        urgiisRun,
-        previousCursor,
-        requestedAt,
-        maxPages,
-        onBatch,
-        onYards,
-        yardsByCode,
-        vehiclesByVin,
-      }),
-    ),
-  );
+  const runChunk = () =>
+    BrowserProfiles.withSession(() =>
+      PausedChunkWait.around(() =>
+        getDurableSourceFetcher(cursor.source)(cursor, {
+          row52Run,
+          deliveryStep,
+          urgiisRun,
+          previousCursor,
+          requestedAt,
+          loadUrgiisCensusSeed: runtimeOptions?.loadUrgiisCensusSeed,
+          sourceContext: runtimeOptions?.sourceContext,
+          weberbrothersDetailCache: runtimeOptions?.weberbrothersDetailCache,
+          maxPages,
+          onBatch,
+          onYards,
+          yardsByCode,
+          vehiclesByVin,
+        }),
+      ),
+    );
+  const runWithGeo = () =>
+    runtimeOptions?.autorecyclerOrgGeoStore
+      ? AutorecyclerOrgGeoStoreContext.withStore(
+          runtimeOptions.autorecyclerOrgGeoStore,
+          runChunk,
+        )
+      : runChunk();
+  const { result: fetched, wait } = runtimeOptions?.kernelUsageStore
+    ? await KernelUsageStoreContext.withStore(
+        runtimeOptions.kernelUsageStore,
+        runWithGeo,
+      )
+    : await runWithGeo();
   return {
     ...fetched,
     ...(wait && fetched.status === "paused" ? { pausedWait: wait } : {}),

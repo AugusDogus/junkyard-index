@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Effect } from "effect";
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -18,10 +19,65 @@ import type { AutorecyclerOrgGeo } from "./autorecycler-transform";
 type AutorecyclerGeoResolution =
   | { status: "resolved"; geo: AutorecyclerOrgGeo }
   | { status: "unresolved"; orgLookup: string };
-type DbClient = typeof import("~/lib/db").db;
+type DbClient = typeof import("~/lib/db").db | null;
 const GEO_RESOLVE_CONCURRENCY = 3;
 // Version 0 may contain inventory GPS or another branch's organization address.
 const GEO_RESOLUTION_VERSION = 1;
+const MAX_PROCESS_GEO_CACHE_ENTRIES = 1_000;
+const processGeoCache = new Map<string, AutorecyclerOrgGeo>();
+
+export interface AutorecyclerOrgGeoStore {
+  get(orgLookup: string): AutorecyclerOrgGeo | undefined;
+  set(geo: AutorecyclerOrgGeo): void;
+  recordedUpdates(): AutorecyclerOrgGeo[];
+}
+
+const activeOrgGeoStore = new AsyncLocalStorage<AutorecyclerOrgGeoStore>();
+
+function cacheProcessOrgGeo(geo: AutorecyclerOrgGeo): void {
+  processGeoCache.delete(geo.orgLookup);
+  processGeoCache.set(geo.orgLookup, geo);
+  while (processGeoCache.size > MAX_PROCESS_GEO_CACHE_ENTRIES) {
+    const oldest = processGeoCache.keys().next().value;
+    if (oldest === undefined) break;
+    processGeoCache.delete(oldest);
+  }
+}
+
+export const AutorecyclerOrgGeoStoreContext = {
+  current(): AutorecyclerOrgGeoStore | undefined {
+    return activeOrgGeoStore.getStore();
+  },
+  withStore<A>(
+    store: AutorecyclerOrgGeoStore,
+    run: () => Promise<A>,
+  ): Promise<A> {
+    return activeOrgGeoStore.run(store, run);
+  },
+  inMemory(
+    initialOrgs: readonly AutorecyclerOrgGeo[] = [],
+  ): AutorecyclerOrgGeoStore {
+    const byOrg = new Map<string, AutorecyclerOrgGeo>();
+    const updatedOrgs = new Map<string, AutorecyclerOrgGeo>();
+    for (const geo of initialOrgs) {
+      byOrg.set(geo.orgLookup, geo);
+      cacheProcessOrgGeo(geo);
+    }
+    return {
+      get(orgLookup) {
+        return byOrg.get(orgLookup);
+      },
+      set(geo) {
+        byOrg.set(geo.orgLookup, geo);
+        updatedOrgs.set(geo.orgLookup, geo);
+        cacheProcessOrgGeo(geo);
+      },
+      recordedUpdates() {
+        return [...updatedOrgs.values()];
+      },
+    };
+  },
+} as const;
 
 // Elasticsearch can return operation errors inside an HTTP-200 response.
 // Validate before treating a lookup as a miss or persisting any fallback.
@@ -283,6 +339,19 @@ function upsertAndCacheOrgGeo(params: {
   const { dbClient, memory, geo } = params;
   const now = new Date();
   const resolved: AutorecyclerGeoResolution = { status: "resolved", geo };
+  const store = AutorecyclerOrgGeoStoreContext.current();
+
+  if (dbClient === null) {
+    return Effect.sync(() => {
+      if (store) {
+        store.set(geo);
+      } else {
+        cacheProcessOrgGeo(geo);
+      }
+      memory.set(geo.orgLookup, resolved);
+      return resolved;
+    });
+  }
 
   return Effect.tryPromise({
     try: () =>
@@ -368,48 +437,62 @@ export function createAutorecyclerOrgGeoResolver() {
       }
 
       const dbClient = yield* Database;
-      const [existing] = yield* Effect.tryPromise({
-        try: () =>
-          dbClient
-            .select()
-            .from(autorecyclerOrgGeo)
-            .where(eq(autorecyclerOrgGeo.orgLookup, orgLookup))
-            .limit(1),
-        catch: (cause) =>
-          new PersistenceError({
-            operation: "autorecyclerOrgGeo.select",
-            cause,
-          }),
-      }).pipe(
-        Effect.tapError((e) =>
-          Effect.logError(
-            `[AutoRecycler geo] DB select failed for org=${orgLookup}: ${e.message}`,
+      const store = AutorecyclerOrgGeoStoreContext.current();
+      if (dbClient === null) {
+        const cached = store?.get(orgLookup) ?? processGeoCache.get(orgLookup);
+        if (cached && hasKnownCity(cached.locationCity)) {
+          geoHitDb++;
+          const resolved: AutorecyclerGeoResolution = {
+            status: "resolved",
+            geo: cached,
+          };
+          memory.set(orgLookup, resolved);
+          return resolved;
+        }
+      } else {
+        const [existing] = yield* Effect.tryPromise({
+          try: () =>
+            dbClient
+              .select()
+              .from(autorecyclerOrgGeo)
+              .where(eq(autorecyclerOrgGeo.orgLookup, orgLookup))
+              .limit(1),
+          catch: (cause) =>
+            new PersistenceError({
+              operation: "autorecyclerOrgGeo.select",
+              cause,
+            }),
+        }).pipe(
+          Effect.tapError((e) =>
+            Effect.logError(
+              `[AutoRecycler geo] DB select failed for org=${orgLookup}: ${e.message}`,
+            ),
           ),
-        ),
-      );
+        );
 
-      if (
-        existing &&
-        existing.resolutionVersion === GEO_RESOLUTION_VERSION &&
-        hasKnownCity(existing.locationCity)
-      ) {
-        geoHitDb++;
-        const mapped: AutorecyclerOrgGeo = {
-          orgLookup: existing.orgLookup,
-          lat: existing.lat,
-          lng: existing.lng,
-          locationName: existing.locationName,
-          locationCity: existing.locationCity,
-          state: existing.state,
-          stateAbbr: existing.stateAbbr,
-          address: existing.address ?? undefined,
-        };
-        const resolved: AutorecyclerGeoResolution = {
-          status: "resolved",
-          geo: mapped,
-        };
-        memory.set(orgLookup, resolved);
-        return resolved;
+        if (
+          existing &&
+          existing.resolutionVersion === GEO_RESOLUTION_VERSION &&
+          hasKnownCity(existing.locationCity)
+        ) {
+          geoHitDb++;
+          const mapped: AutorecyclerOrgGeo = {
+            orgLookup: existing.orgLookup,
+            lat: existing.lat,
+            lng: existing.lng,
+            locationName: existing.locationName,
+            locationCity: existing.locationCity,
+            state: existing.state,
+            stateAbbr: existing.stateAbbr,
+            address: existing.address ?? undefined,
+          };
+          const resolved: AutorecyclerGeoResolution = {
+            status: "resolved",
+            geo: mapped,
+          };
+          memory.set(orgLookup, resolved);
+          return resolved;
+        }
       }
 
       geoFetches++;
