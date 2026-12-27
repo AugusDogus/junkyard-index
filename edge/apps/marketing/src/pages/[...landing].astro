@@ -10,14 +10,25 @@ import { HomeFaq } from "../components/landing/HomeFaq.tsx";
 import HomePricing from "../components/landing/HomePricing.astro";
 import { homeMetadata, homeStructuredData } from "../components/landing/home-metadata.ts";
 import { readLandingCatalog } from "../content/landing-catalog.ts";
+import { readMakeCatalog, topIndexableModels } from "../content/make-catalog.ts";
 
 export async function getStaticPaths() {
-  const inventory = await readLandingCatalog();
+  const [inventory, makeCatalog] = await Promise.all([readLandingCatalog(), readMakeCatalog()]);
 
-  return inventory === null ? [] : [{ params: { landing: undefined }, props: { inventory } }];
+  return inventory === null
+    ? []
+    : [
+        {
+          params: { landing: undefined },
+          props: {
+            inventory,
+            topModels: makeCatalog ? topIndexableModels(makeCatalog.pages, 12) : [],
+          },
+        },
+      ];
 }
 
-const { inventory } = Astro.props;
+const { inventory, topModels } = Astro.props;
 const totalVehicles = inventory.yards.reduce((sum, yard) => sum + yard.vehicleCount, 0);
 
 const topYards = inventory.yards
@@ -61,7 +72,7 @@ const topYards = inventory.yards
   </section>
   <HomePricing />
   <HomeFaq />
-  <HomeStateIndex regions={inventory.regions} chains={inventory.chains} {topYards} />
+  <HomeStateIndex regions={inventory.regions} chains={inventory.chains} {topYards} {topModels} />
   <HomeClosingCta />
   <script>
     import "../components/landing/search-hero.ts";

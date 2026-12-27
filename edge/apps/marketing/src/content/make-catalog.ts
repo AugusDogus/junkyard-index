@@ -21,6 +21,34 @@ export async function readMakeCatalog() {
 
 export type MakePage = (typeof MakePages.Type)[number];
 
+export type CommonModelLink = {
+  readonly title: string;
+  readonly href: string;
+  readonly count: number;
+};
+
+export function topIndexableModels(pages: readonly MakePage[], limit: number): CommonModelLink[] {
+  const seen = new Set<string>();
+  const models: CommonModelLink[] = [];
+
+  for (const page of pages) {
+    if (!page.indexable) continue;
+
+    for (const model of page.models) {
+      if (!model.indexable || model.count <= 0) continue;
+      const href = `/cars/${page.slug}/${model.slug}`;
+
+      if (seen.has(href)) continue;
+      seen.add(href);
+      models.push({ title: model.title, href, count: model.count });
+    }
+  }
+
+  return models
+    .toSorted((a, b) => b.count - a.count || a.title.localeCompare(b.title))
+    .slice(0, limit);
+}
+
 function listPreview(items: readonly string[]) {
   if (items.length === 0) return "";
 

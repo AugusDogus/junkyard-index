@@ -131,19 +131,46 @@ export function carSitemapPaths(
   hiddenYardKeys?: ReadonlySet<string>,
 ) {
   const makes = groupCatalog(rows, hidden, hiddenYardKeys);
-  const paths: string[] = [];
+  const makeEntries: { path: string; count: number }[] = [];
+  const modelEntries: { path: string; count: number }[] = [];
+  const seen = new Set<string>();
 
   for (const [key, group] of makes) {
-    if (!indexable(key, total(group.spellings))) continue;
+    const makeCount = total(group.spellings);
+
+    if (!indexable(key, makeCount)) continue;
     const make = VehicleName.makeName(VehicleName.preferredSpelling(group.spellings));
-    const href = "/cars/" + Slug.from(make);
-    paths.push(href);
+    const makeSlug = Slug.from(make);
+
+    if (!makeSlug) continue;
+    const href = "/cars/" + makeSlug;
+
+    if (!seen.has(href)) {
+      seen.add(href);
+      makeEntries.push({ path: href, count: makeCount });
+    }
 
     for (const [modelKey, spellings] of group.models) {
-      if (indexable(modelKey, total(spellings)))
-        paths.push(href + "/" + Slug.from(VehicleName.preferredSpelling(spellings)));
+      const modelCount = total(spellings);
+
+      if (!indexable(modelKey, modelCount)) continue;
+      const modelSlug = Slug.from(VehicleName.preferredSpelling(spellings));
+
+      if (!modelSlug) continue;
+      const modelHref = href + "/" + modelSlug;
+
+      if (!seen.has(modelHref)) {
+        seen.add(modelHref);
+        modelEntries.push({ path: modelHref, count: modelCount });
+      }
     }
   }
 
-  return paths.sort();
+  const byInventory = (a: { path: string; count: number }, b: { path: string; count: number }) =>
+    b.count - a.count || a.path.localeCompare(b.path);
+
+  return [
+    ...makeEntries.toSorted(byInventory).map((entry) => entry.path),
+    ...modelEntries.toSorted(byInventory).map((entry) => entry.path),
+  ];
 }

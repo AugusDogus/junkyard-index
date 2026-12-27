@@ -2,24 +2,33 @@
 import { MakeBoard } from "@junkyard-index/inventory/car-catalog";
 import { Schema } from "effect";
 import { describeCarBoard } from "../../content/directory-metadata.ts";
+import {
+  readMakeCatalog,
+  topIndexableModels,
+  type CommonModelLink,
+} from "../../content/make-catalog.ts";
 import { siteOrigin } from "../../content/site-origin.ts";
 import InventoryLayout from "../../layouts/InventoryLayout.astro";
 
-export function getStaticPaths() {
+export async function getStaticPaths() {
   const input = process.env.CARS_MAKE_BOARD;
 
   if (input === undefined) return [];
   const board = Schema.decodeUnknownSync(Schema.fromJsonString(MakeBoard))(input);
+  const makeCatalog = await readMakeCatalog();
+  const topModels = makeCatalog ? topIndexableModels(makeCatalog.pages, 18) : [];
 
-  return [{ params: { publication: undefined }, props: { board } }];
+  return [{ params: { publication: undefined }, props: { board, topModels } }];
 }
 
 interface Props {
   board: typeof MakeBoard.Type;
+  topModels: readonly CommonModelLink[];
 }
 
 const common = Astro.props.board.filter((row) => row.common);
 const rare = Astro.props.board.filter((row) => !row.common);
+const { topModels } = Astro.props;
 const columnHeads = ["flex", "hidden sm:flex", "hidden lg:flex"];
 const { title, description } = describeCarBoard(Astro.props.board);
 
@@ -85,6 +94,47 @@ const nodes =
       ))}
     </ul>
   </div>
+  {topModels.length > 0 && (
+    <section aria-labelledby="common-models-title" class="mt-12 sm:mt-16">
+      <h2
+        id="common-models-title"
+        class="text-xl leading-tight font-semibold tracking-tight sm:text-2xl"
+      >
+        Most common cars
+      </h2>
+      <div class="border-border bg-card mt-5 rounded-xl border p-3 sm:p-5 lg:p-6">
+        <div
+          aria-hidden="true"
+          class="border-border text-muted-foreground grid gap-x-8 border-b pb-2.5 text-xs font-medium sm:grid-cols-2 lg:grid-cols-3"
+        >
+          {columnHeads.map((visibility) => (
+            <p class:list={["justify-between gap-4 px-3", visibility]}>
+              <span>Model</span>
+              <span>Vehicles</span>
+            </p>
+          ))}
+        </div>
+        <ul class="mt-1 gap-x-8 sm:columns-2 lg:columns-3">
+          {topModels.map((model) => (
+            <li class="break-inside-avoid">
+              <a
+                href={model.href}
+                class="hover:bg-muted active:bg-muted focus-visible:outline-ring flex items-baseline justify-between gap-4 rounded-lg px-3 py-2.5 transition-colors outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid"
+              >
+                <span class="text-foreground min-w-0 truncate text-sm font-medium">
+                  {model.title}
+                </span>
+                <span class="text-foreground shrink-0 font-mono text-sm leading-none font-medium tabular-nums">
+                  {model.count.toLocaleString("en-US")}
+                  <span class="sr-only">{" vehicles"}</span>
+                </span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </section>
+  )}
   {rare.length > 0 && (
     <section aria-labelledby="rare-title" class="mt-12 sm:mt-16">
       <h2 id="rare-title" class="text-xl leading-tight font-semibold tracking-tight sm:text-2xl">

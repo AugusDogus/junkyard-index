@@ -12,11 +12,33 @@ test("groups visible inventory before applying the national indexing threshold",
   ];
 
   expect(carSitemapPaths(rows, new Set(["pullapart"]))).toEqual([
-    "/cars/toyota",
     "/cars/volkswagen",
+    "/cars/toyota",
     "/cars/volkswagen/golf",
   ]);
   expect(carSitemapPaths(rows, new Set())).toContain("/cars/volkswagen/rabbit");
+});
+
+test("orders car sitemap makes and models by largest live inventory first", () => {
+  const rows = [
+    { source: "pyp", make: "Acura", model: "TL", count: 25 },
+    { source: "pyp", make: "Ford", model: "F-150", count: 500 },
+    { source: "pyp", make: "Ford", model: "Focus", count: 80 },
+    { source: "pyp", make: "Honda", model: "Civic", count: 320 },
+    { source: "pyp", make: "Toyota", model: "Camry", count: 320 },
+  ];
+
+  expect(carSitemapPaths(rows, new Set())).toEqual([
+    "/cars/ford",
+    "/cars/honda",
+    "/cars/toyota",
+    "/cars/acura",
+    "/cars/ford/f-150",
+    "/cars/honda/civic",
+    "/cars/toyota/camry",
+    "/cars/ford/focus",
+    "/cars/acura/tl",
+  ]);
 });
 
 test("lists common and rare makes after combining visible spellings", () => {
