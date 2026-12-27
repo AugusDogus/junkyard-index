@@ -244,6 +244,7 @@ const yardOverrides: Partial<Record<IngestionSource, ReadonlyMap<string, YardSer
     ["petrillosauto", fullService], // Petrillo's Used Auto Parts
     ["piperautoparts", fullService], // Piper Auto Parts
     ["rainbowauto", fullService], // Rainbow Auto Salvage
+    ["riteway", fullService], // Riteway Auto Salvage
     ["robertsons", fullService], // Robertson's Salvage
     ["rockitopauto", fullService], // Rocki Top Auto
     ["rogersauto", fullService], // Rogers Auto Parts

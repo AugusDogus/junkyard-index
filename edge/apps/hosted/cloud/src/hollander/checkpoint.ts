@@ -8,7 +8,7 @@ import { digestBytes } from "@junkyard-index/crawlers/hollander-archive";
 const terminal = Schema.Struct({
   source: Schema.Literal("hollanderstores"),
   version: Schema.Literal(2),
-  scope: Schema.Literal("f9f17bfc"),
+  scope: Schema.Literal("c26d1e7f"),
   phase: Schema.Literal("complete"),
   nativeReceipt: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
   requests: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5000 })),

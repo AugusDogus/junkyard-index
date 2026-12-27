@@ -1284,6 +1284,24 @@ export const HOLLANDERSTORES_YARDS = [
     websiteUrl: "https://vatchers.hollanderstores.com/",
     minimum: 1_248,
   },
+  {
+    source: "hollanderstores",
+    code: "riteway",
+    tenant: "2128",
+    name: "Riteway Auto Salvage",
+    logo: "Riteway Auto Salvage",
+    operator: "Riteway Auto Salvage",
+    address: "49855 Highway 21 South",
+    city: "Munford",
+    state: "AL",
+    postalCode: "36268",
+    phone: "(256) 831-6760",
+    email: null,
+    lat: 33.567641125391,
+    lng: -85.857931938449,
+    websiteUrl: "https://riteway.hollanderstores.com/",
+    minimum: 796,
+  },
 ] as const satisfies readonly HollanderstoresYard[];
 export type HollanderstoresYard = Yard & {
   source: "hollanderstores";

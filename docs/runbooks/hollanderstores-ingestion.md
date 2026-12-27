@@ -2,9 +2,21 @@
 
 See the current [source flags and census floors](provider-coverage-go-live.md).
 
-The `hollanderstores` source runs unless its pause flag serves false. It covers 71 physical yard locations belonging to 63 businesses in VT, IA, MA, NJ, CT, MN, MS, NY, OR, WI, AR, IN, MO, FL, LA, MI, AL, CA, CO, GA, KY, OK, WA, OH, NM, NE, UT, ID, MD, TX, BC, ON and NL. The November 15 expansion adds 30 locations from 22 businesses and leaves AAA Auto Parts and OK Auto Parts out of the configured tenant registry. It does not alter the existing `beavers` source, tenant 503, or its make policy.
+The `hollanderstores` source runs unless its pause flag serves false. It covers 72 physical yard locations belonging to 64 businesses in VT, IA, MA, NJ, CT, MN, MS, NY, OR, WI, AR, IN, MO, FL, LA, MI, AL, CA, CO, GA, KY, OK, WA, OH, NM, NE, UT, ID, MD, TX, BC, ON and NL. The November 15 expansion adds 30 locations from 22 businesses and leaves AAA Auto Parts and OK Auto Parts out of the configured tenant registry. It does not alter the existing `beavers` source, tenant 503, or its make policy.
 
-The December 26, 2026 Newfoundland and Labrador expansion adds Vatcher's Used Auto Parts (`vatchers / 4081`, 225 Thorburn Rd, St. John's, NL A1B 3M9, Canada): 3,746 accepted donors (3,806 published, 60 rejected = 1.58%, 0 duplicates), 2 daily direct-HTTP roster requests, and 1,248 added to the source floor (opening the first yard in NL). Current combined replay accepts 88,540 donors across 71 yards (89,798 published rows); the combined source floor is 29,492. Earlier batch counts below are historical.
+The December 27, 2026 Alabama expansion adds Riteway Auto Salvage (`riteway / 2128`, 49855 Highway 21 South, Munford, AL 36268): 2,388 accepted donors (2,418 published, 30 rejected = 1.24%, 0 duplicates), 2 daily direct-HTTP roster requests, and 796 added to the source floor. Current combined replay accepts 90,928 donors across 72 yards (92,216 published rows); the combined source floor is 30,288. Earlier batch counts below are historical.
+
+## December 27, 2026 Alabama addition
+
+Riteway Auto Salvage passed live direct-HTTP verification (HTTP 200 without proxy or browser), exact opening/closing stability (2,418 rows, 9,358,258 bytes / 8.92 MiB, zero drift), check-digit VIN admission (1.24% rejection rate, including exclusion of 2 conflicting 2006 RAV 4 rows sharing VIN `JTMZD31V765012164`), December 24, 2026 intake freshness on newest donor `73134181` (`3FAHP07179R216587`, stock `260845`, `Date Acquired 12/24/2026 6:00:00 AM` on part `/VehiclePartDetail/2128/2662759/1/682`, CloudFront photo `Last-Modified: Thu, 24 Dec 2026 19:45:39 GMT`), single-yard location attribution, US Census `Public_AR_Current` exact street geocode, and read-only production Postgres deduplication (0 yard collisions and 0.00% VIN overlap across all 2,389 valid VINs).
+
+| Yard                 | Tenant           | Physical address                       | Coordinates (lat, lng)   | Published | Accepted | Rejected (%) | Floor | Newest Date Acquired |
+| -------------------- | ---------------- | -------------------------------------- | ------------------------ | --------: | -------: | -----------: | ----: | -------------------- |
+| Riteway Auto Salvage | `riteway / 2128` | 49855 Highway 21 South, Munford AL 36268 | 33.5676411, -85.8579319 |     2,418 |    2,388 |   30 (1.24%) |   796 | 2026-12-24           |
+
+11 serial NHTSA vPIC batch POSTs decoded 535 of 535 unique missing-make VINs and extend `hollanderstores-vpic-seed.json`.
+
+The December 26, 2026 Newfoundland and Labrador expansion adds Vatcher's Used Auto Parts (`vatchers / 4081`, 225 Thorburn Rd, St. John's, NL A1B 3M9, Canada): 3,746 accepted donors (3,806 published, 60 rejected = 1.58%, 0 duplicates), 2 daily direct-HTTP roster requests, and 1,248 added to the source floor (opening the first yard in NL). Earlier batch counts below are historical.
 
 ## December 26, 2026 Newfoundland and Labrador addition
 

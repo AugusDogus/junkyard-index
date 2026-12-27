@@ -1,0 +1,64 @@
+{
+  "capturedAt": "2026-12-27T15:43:14Z",
+  "newestPhotoUrl": "https://d1vnbry5hm94g5.cloudfront.net/ZX/AZ/P5/4A/E.jpg",
+  "newestPhotoLastModified": "Thu, 24 Dec 2026 19:45:39 GMT",
+  "vpicBatches": 11,
+  "vpicDecoded": 535,
+  "vpicFailed": 0,
+  "requests": [
+    {
+      "key": "riteway-opening",
+      "file": "riteway.html.gz",
+      "url": "https://riteway.hollanderstores.com/VehicleDealerSearch",
+      "method": "POST",
+      "status": 200,
+      "bytes": 9358258,
+      "sha256": "8cbb35e7f8ee78330ff0578c28b89c79f80786c376fd3b7673830f8bc2282977"
+    },
+    {
+      "key": "riteway-about",
+      "file": "riteway-about.html.gz",
+      "url": "https://riteway.hollanderstores.com/AboutUs",
+      "method": "GET",
+      "status": 200,
+      "bytes": 23420,
+      "sha256": "ccb46d968b9111368b5ed77111a1edc0acf03242962a9ee6f0e377e5e8a1f3e5"
+    },
+    {
+      "key": "riteway-newest-vehicle",
+      "file": "riteway-newest-vehicle.html.gz",
+      "url": "https://riteway.hollanderstores.com/VehicleDealerShowParts/2128/73134181",
+      "method": "GET",
+      "status": 200,
+      "bytes": 229852,
+      "sha256": "745567d4db524f7bf8c8ebee26da4041eaab79af9fadbd7d480b3abb1a1a6c49"
+    },
+    {
+      "key": "riteway-newest-part",
+      "file": "riteway-newest-part.html.gz",
+      "url": "https://riteway.hollanderstores.com/VehiclePartDetail/2128/2662759/1/682",
+      "method": "GET",
+      "status": 200,
+      "bytes": 97978,
+      "sha256": "73b998d6bf1f0ad8640eae38416b72013eac140f55eb4b619cebab1f4db270b2"
+    },
+    {
+      "key": "riteway-geocode",
+      "file": "riteway-geocode.json.gz",
+      "url": "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?address=49855%20Highway%2021%20South%2C%20Munford%2C%20AL%2036268&benchmark=Public_AR_Current&format=json",
+      "method": "GET",
+      "status": 200,
+      "bytes": 660,
+      "sha256": "2ef99ffccf99c7597d0401d2dbd9a16482e286a1a925abbacfa1d5c45dbea2a8"
+    },
+    {
+      "key": "riteway-closing",
+      "file": "riteway-closing.html.gz",
+      "url": "https://riteway.hollanderstores.com/VehicleDealerSearch",
+      "method": "POST",
+      "status": 200,
+      "bytes": 9358258,
+      "sha256": "8cbb35e7f8ee78330ff0578c28b89c79f80786c376fd3b7673830f8bc2282977"
+    }
+  ]
+}
