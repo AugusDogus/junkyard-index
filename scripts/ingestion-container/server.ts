@@ -268,6 +268,26 @@ function rememberCheckpointState(
   }
 }
 
+function unpackCheckpointStateForDiagnostics(
+  path: string | undefined,
+  wire: unknown,
+): unknown {
+  if (path !== undefined) {
+    const cached = checkpointStateCache.get(path);
+    if (cached !== undefined) return cached.state;
+  }
+  if (typeof wire === "string" && wire.startsWith(PACKED_CURSOR)) {
+    try {
+      const unpacked = unpackCheckpointState(wire);
+      if (path !== undefined) rememberCheckpointState(path, unpacked, wire);
+      return unpacked;
+    } catch {
+      return undefined;
+    }
+  }
+  return wire;
+}
+
 function unpackSourceContextData(
   raw: unknown,
 ): DurableSourceCrawlContext | undefined {
@@ -803,7 +823,15 @@ export async function handleChunkRequest(
       : diagnostic !== null
         ? ProviderChunkClock.formatDiagnostic(diagnostic)
         : "";
-    const yardIssues = extractChunkYardIssues(cursor, payload.checkpointState);
+    const deferralStatePath =
+      payload.checkpointStatePath ?? extractCursorStatePath(cursor);
+    const yardIssues = extractChunkYardIssues(
+      cursor,
+      unpackCheckpointStateForDiagnostics(
+        deferralStatePath,
+        payload.checkpointState,
+      ),
+    );
     const kernelUsageEvents = kernelUsageStore.recordedEntries();
     const autorecyclerOrgGeoUpdates =
       autorecyclerOrgGeoStore?.recordedUpdates() ?? [];
@@ -811,8 +839,6 @@ export async function handleChunkRequest(
       weberbrothersDetailCache?.recordedWrites() ?? {};
     const hasWeberbrothersUpdates =
       Object.keys(weberbrothersDetailUpdates).length > 0;
-    const deferralStatePath =
-      payload.checkpointStatePath ?? extractCursorStatePath(cursor);
     return {
       source,
       status: "paused" as const,
@@ -995,7 +1021,16 @@ export async function handleChunkRequest(
       ? [...(chunk.warnings ?? []), pausedWaitWarning]
       : chunk.warnings,
   );
-  const yardIssues = extractChunkYardIssues(nextCursor, chunk.checkpointState);
+  const yardIssues = extractChunkYardIssues(
+    nextCursor,
+    chunk.checkpointState ??
+      (checkpointStatePath !== undefined
+        ? unpackCheckpointStateForDiagnostics(
+            checkpointStatePath,
+            payload.checkpointState,
+          )
+        : undefined),
+  );
   const kernelUsageEvents = kernelUsageStore.recordedEntries();
   const autorecyclerOrgGeoUpdates =
     autorecyclerOrgGeoStore?.recordedUpdates() ?? [];
