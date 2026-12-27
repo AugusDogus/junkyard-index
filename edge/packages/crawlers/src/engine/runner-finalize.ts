@@ -101,6 +101,7 @@ function evaluateYard<TState extends JsonValue | undefined>(
   }
 
   const publishedEntries = [...yardEntries];
+  const hold = (r: KeptYardReason, d: string) => kept(r, d, publishedEntries.length);
   const publishedVins = new Set(publishedEntries.map((e) => e.vehicle.vin.toUpperCase()));
   const activeDisc = stepState.enrichmentDiscrepancies.filter((d) => d.yardCode === yard.code);
   const stockMap = indexUniqueStocks([...priorVehicles, ...publishedEntries.map((e) => e.vehicle)]);
@@ -195,22 +196,15 @@ function evaluateYard<TState extends JsonValue | undefined>(
     const matched = matchSlicePrior(yard.code, slice, sliceIndex, priorVehicles);
 
     if (slice.failedOrIncomplete) {
-      if (slice.claimedTotal === null || matched.length < slice.claimedTotal) {
-        return kept(
+      if (slice.claimedTotal === null || matched.length < slice.claimedTotal)
+        return hold(
           "unreadable-slice-unmatched-prior",
           `Unreadable slice "${slice.partKey}" matched ${matched.length}/${String(slice.claimedTotal)} prior cars.`,
-          publishedEntries.length,
         );
-      }
 
       sliceUnsettled += Math.max(matched.length, slice.claimedTotal);
-    } else if (slice.emptyUnconfirmed && unique === 0 && matched.length === 0) {
-      return kept(
-        "unreadable-opening",
-        `Slice "${slice.partKey}" empty unconfirmed.`,
-        publishedEntries.length,
-      );
-    }
+    } else if (slice.emptyUnconfirmed && unique === 0 && matched.length === 0)
+      return hold("unreadable-opening", `Slice "${slice.partKey}" empty unconfirmed.`);
 
     for (const pv of matched)
       keepPrior(
@@ -251,13 +245,8 @@ function evaluateYard<TState extends JsonValue | undefined>(
   const totalAccounted =
     publishedEntries.length + waiting + totalRejected + sliceUnsettled + conflictItems.length;
 
-  if (yardPart.emptyUnconfirmed && priorVehicles.length === 0) {
-    return kept(
-      "unreadable-opening",
-      `Yard ${yard.code} had unconfirmed empty page.`,
-      publishedEntries.length,
-    );
-  }
+  if (yardPart.emptyUnconfirmed && priorVehicles.length === 0)
+    return hold("unreadable-opening", `Yard ${yard.code} had unconfirmed empty page.`);
 
   const yardNotRead =
     yardPart.failedOrIncomplete ||
@@ -293,32 +282,22 @@ function evaluateYard<TState extends JsonValue | undefined>(
     !yardPart.emptyUnconfirmed &&
     !yardPart.failedOrIncomplete;
 
-  if (unsettledShareRatio > ENGINE_LIMITS.notReadMaxRatio) {
-    return kept(
+  if (unsettledShareRatio > ENGINE_LIMITS.notReadMaxRatio)
+    return hold(
       activeDisc.length > 0 ? "unsettled-share-cap-exceeded" : "unreadable-slice-cap-exceeded",
       `Not-read share ${(unsettledShareRatio * 100).toFixed(1)}% > 30%.`,
-      publishedEntries.length,
     );
-  }
 
-  if (coverage === 0 && !confirmedEmpty) {
-    return kept(
-      "unreadable-opening",
-      `Yard ${yard.code} produced 0 cars without confirmed-empty.`,
-      publishedEntries.length,
-    );
-  }
+  if (coverage === 0 && !confirmedEmpty)
+    return hold("unreadable-opening", `Yard ${yard.code} produced 0 cars without confirmed-empty.`);
 
-  if (totalsError !== null)
-    return kept("claimed-total-mismatch", totalsError, publishedEntries.length);
+  if (totalsError !== null) return hold("claimed-total-mismatch", totalsError);
 
-  if (coverage < yard.initialMinimumCount) {
-    return kept(
+  if (coverage < yard.initialMinimumCount)
+    return hold(
       "below-minimum-floor",
       `Yard ${yard.code} coverage ${coverage} < floor ${yard.initialMinimumCount}.`,
-      publishedEntries.length,
     );
-  }
 
   return {
     yard,
@@ -340,6 +319,7 @@ export function finalizeRunYards<TState extends JsonValue | undefined>(input: {
   readonly priorState?: PriorRunSnapshot | undefined;
   readonly partStore: EnginePartStore;
   readonly scope: RunKeyScope;
+  readonly emitWarning?: ((warning: string) => void) | undefined;
 }): Effect.Effect<
   {
     readonly outcomes: readonly YardOutcome[];
@@ -360,10 +340,12 @@ export function finalizeRunYards<TState extends JsonValue | undefined>(input: {
     for (const [k, v] of input.priorState?.priorVehiclesByYardSlice ?? [])
       sliceIndex.set(k.toLowerCase(), v);
 
+    const priorByYard = input.priorState?.priorVehiclesByYard;
+
     const priorCountOf = (code: string) =>
       Math.max(
         input.priorState?.priorCountsByYard.get(code) ?? 0,
-        input.priorState?.priorVehiclesByYard?.get(code)?.length ?? 0,
+        priorByYard?.get(code)?.length ?? 0,
       );
 
     const evaluated = input.yards.map((yard) =>
@@ -371,7 +353,7 @@ export function finalizeRunYards<TState extends JsonValue | undefined>(input: {
         yard,
         entriesByYard.get(yard.code) ?? [],
         input.stepState,
-        input.priorState?.priorVehiclesByYard?.get(yard.code) ?? [],
+        priorByYard?.get(yard.code) ?? [],
         priorCountOf(yard.code),
         sliceIndex,
       ),
@@ -387,22 +369,37 @@ export function finalizeRunYards<TState extends JsonValue | undefined>(input: {
           )
         : null;
 
-    const owner = new Map<string, string>();
-    const conflicted = new Set<string>();
+    const seenByVin = new Map<string, string[]>();
+    const omittedSeen = new Set<string>();
+    const keptWinner = new Map<string, string>();
 
-    for (const c of candidates) {
-      for (const vin of [
-        ...c.publishedEntries.map((e) => e.vehicle.vin),
-        ...c.keptVehicles.map((k) => k.vin),
-      ]) {
-        const key = vin.toUpperCase();
-        const prev = owner.get(key);
+    if (sourceTotalError === null) {
+      for (const c of candidates)
+        for (const e of c.publishedEntries) {
+          const vin = e.vehicle.vin.toUpperCase();
+          const list = seenByVin.get(vin) ?? [];
 
-        if (prev === undefined) owner.set(key, c.yard.code);
-        else if (prev !== c.yard.code) {
-          conflicted.add(prev);
-          conflicted.add(c.yard.code);
+          if (!list.includes(c.yard.code)) list.push(c.yard.code);
+          seenByVin.set(vin, list);
         }
+
+      for (const [vin, yards] of seenByVin) {
+        const firstYard = yards[0];
+
+        if (yards.length < 2 || firstYard === undefined) continue;
+
+        const priorOwners = yards.filter((code) =>
+          (priorByYard?.get(code) ?? []).some((v) => v.vin.toUpperCase() === vin),
+        );
+
+        const singlePrior = priorOwners.length === 1 ? priorOwners[0] : undefined;
+        const winner = singlePrior ?? firstYard;
+        const omitted = yards.filter((code) => code !== winner);
+
+        for (const code of omitted) omittedSeen.add(`${code}::${vin}`);
+        input.emitWarning?.(
+          `Cross-yard VIN ${vin} seen in [${yards.join(", ")}]; published in ${winner} (${singlePrior ? "prior owner" : "first yard"}), omitted from [${omitted.join(", ")}].`,
+        );
       }
     }
 
@@ -411,30 +408,45 @@ export function finalizeRunYards<TState extends JsonValue | undefined>(input: {
     const outcomes: YardOutcome[] = evaluated.map((res) => {
       if ("_tag" in res) return res;
 
-      const hold = conflicted.has(res.yard.code)
-        ? {
-            reason: "cross-yard-vin-conflict" as const,
-            detail: `Yard ${res.yard.code} shares a VIN with another yard.`,
-          }
-        : sourceTotalError !== null
-          ? { reason: "claimed-total-mismatch" as const, detail: sourceTotalError }
-          : null;
-
-      if (hold !== null) {
+      if (sourceTotalError !== null) {
         return VerifiedYardOutcomes.kept({
           code: res.yard.code,
-          ...hold,
+          reason: "claimed-total-mismatch",
+          detail: sourceTotalError,
           priorCount: res.priorCount,
           observedCount: res.publishedEntries.length,
         });
       }
 
-      acceptedEntries.push(...res.publishedEntries);
+      const published = res.publishedEntries.filter(
+        (e) => !omittedSeen.has(`${res.yard.code}::${e.vehicle.vin.toUpperCase()}`),
+      );
+
+      const keptVehicles = res.keptVehicles.filter((k) => {
+        const vin = k.vin.toUpperCase();
+        const prev = keptWinner.get(vin);
+
+        if (seenByVin.has(vin)) return false;
+
+        if (prev !== undefined && prev !== res.yard.code) {
+          input.emitWarning?.(
+            `Cross-yard kept VIN ${vin} in [${prev}, ${res.yard.code}]; kept in ${prev} (first yard), omitted from [${res.yard.code}].`,
+          );
+
+          return false;
+        }
+
+        keptWinner.set(vin, res.yard.code);
+
+        return true;
+      });
+
+      acceptedEntries.push(...published);
 
       return VerifiedYardOutcomes.accepted({
         yard: res.yard,
-        observedCount: res.publishedEntries.length,
-        keptVehicles: res.keptVehicles,
+        observedCount: published.length,
+        keptVehicles,
         confirmedFromPriorRoster: res.confirmed,
         waitingForVinCount: res.waiting,
         enrichmentOnlyDroppedCount: res.dropped,

@@ -395,6 +395,7 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       priorState: input.priorState,
       partStore: input.partStore,
       scope,
+      emitWarning,
     });
 
     const accepted = finalized.outcomes.filter((o) => VerifiedYardOutcomes.$is("AcceptedYard")(o));

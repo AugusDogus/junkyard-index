@@ -653,3 +653,282 @@ describe("engine core mechanics", () => {
     }
   });
 });
+
+describe("cross-yard shared VIN resolution", () => {
+  const YARD_A: YardDefinition = { ...YARD, code: "yard-a", name: "Yard A" };
+  const YARD_B: YardDefinition = { ...YARD, code: "yard-b", name: "Yard B" };
+
+  const SHARED_VIN = "1HGCM82633A100001";
+  const VIN_A2 = "1HGCM82633A100002";
+  const VIN_B1 = "1HGCM82633A100003";
+  const VIN_B2 = "1HGCM82633A100004";
+  const VIN_B3 = "1HGCM82633A100005";
+
+  interface CrossRow {
+    readonly vin: string;
+    readonly stock: string;
+    readonly bad?: boolean | undefined;
+  }
+
+  const CrossPayloadSchema = Schema.fromJsonString(
+    Schema.Struct({
+      cars: Schema.Array(
+        Schema.Struct({
+          vin: Schema.String,
+          stock: Schema.String,
+          bad: Schema.optionalKey(Schema.Boolean),
+        }),
+      ),
+    }),
+  );
+
+  const decodeCrossPayload = Schema.decodeUnknownSync(CrossPayloadSchema);
+
+  const TWO_YARD_SOURCE: SourceDefinition<CrossRow, undefined> = {
+    source: "calton",
+    yards: { kind: "static", yards: [YARD_A, YARD_B] },
+    site: {
+      baseUrl: "https://yard.example",
+      platform: "test",
+      transport: "http",
+      limits: { spacingMs: documentedOverride(0, "Unit test runs without network spacing.") },
+    },
+    start: () => ({
+      pages: [
+        {
+          key: "p-a",
+          kind: "listing",
+          url: "https://yard.example/yard-a",
+          expectedMime: "application/json",
+          yardCode: YARD_A.code,
+        },
+        {
+          key: "p-b",
+          kind: "listing",
+          url: "https://yard.example/yard-b",
+          expectedMime: "application/json",
+          yardCode: YARD_B.code,
+        },
+      ],
+      initialState: undefined,
+    }),
+    read: (page, body) => {
+      const parsed = decodeCrossPayload(PageBody.readText(body));
+      const yardCode = page.yardCode ?? YARD_A.code;
+
+      return {
+        cars: parsed.cars.map((row) => ({ yardCode, identityKey: row.stock, row })),
+      };
+    },
+    toVehicle: (row, yard) =>
+      row.bad === true
+        ? VehicleResult.rejected("bad-row", row.vin, {
+            stockNumber: row.stock,
+            partialVin: row.vin,
+          })
+        : VehicleResult.accepted(
+            makeVehicle(row.vin, {
+              locationCode: yard.code,
+              locationName: yard.name,
+              stockNumber: row.stock,
+            }),
+          ),
+  };
+
+  async function runTwoYards(input: {
+    readonly rowsA: readonly CrossRow[];
+    readonly rowsB: readonly CrossRow[];
+    readonly priorA?: readonly string[] | undefined;
+    readonly priorB?: readonly string[] | undefined;
+  }) {
+    const partStore = createInMemoryPartStore();
+
+    const http = createHttpTransportAdapter(async (url) => {
+      const href = url instanceof URL ? url.href : url;
+      const cars = href.endsWith("/yard-a") ? input.rowsA : input.rowsB;
+
+      return new Response(JSON.stringify({ cars }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const priorA = (input.priorA ?? []).map((vin, i) =>
+      makeVehicle(vin, { locationCode: YARD_A.code, stockNumber: `PA-${i}` }),
+    );
+
+    const priorB = (input.priorB ?? []).map((vin, i) =>
+      makeVehicle(vin, { locationCode: YARD_B.code, stockNumber: `PB-${i}` }),
+    );
+
+    const out = await Effect.runPromise(
+      runEngineChunk({
+        definition: TWO_YARD_SOURCE,
+        day: DAY,
+        runId: "cross-yard-test",
+        cursor: null,
+        partStore,
+        transports: { adapters: new Map([["http", http]]) },
+        priorState:
+          priorA.length > 0 || priorB.length > 0
+            ? {
+                priorCountsByYard: new Map([
+                  [YARD_A.code, priorA.length],
+                  [YARD_B.code, priorB.length],
+                ]),
+                priorVehiclesByYard: new Map([
+                  [YARD_A.code, priorA],
+                  [YARD_B.code, priorB],
+                ]),
+              }
+            : undefined,
+        now: () => 10_000,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(out)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Complete")(out)) throw new Error(`Unexpected outcome: ${out._tag}`);
+
+    const entries = (
+      await Promise.all(
+        out.vehicleParts.map((ref) =>
+          Effect.runPromise(EngineProgress.readVehiclePart(partStore, ref)),
+        ),
+      )
+    ).flat();
+
+    const findAccepted = (code: string) => {
+      const found = out.outcomes.find(
+        (o) => VerifiedYardOutcomes.$is("AcceptedYard")(o) && o.yard.code === code,
+      );
+
+      expect(found !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(found)).toBe(true);
+
+      if (found === undefined || !VerifiedYardOutcomes.$is("AcceptedYard")(found))
+        throw new Error(`Expected AcceptedYard for ${code}`);
+
+      return found;
+    };
+
+    return {
+      outA: findAccepted(YARD_A.code),
+      outB: findAccepted(YARD_B.code),
+      vinsA: entries
+        .filter((e) => e.vehicle.locationCode === YARD_A.code)
+        .map((e) => e.vehicle.vin),
+      vinsB: entries
+        .filter((e) => e.vehicle.locationCode === YARD_B.code)
+        .map((e) => e.vehicle.vin),
+      warnings: out.diagnostics.warnings,
+    };
+  }
+
+  test("seen in yard A beats kept in yard B: publishes in A, drops from B kept, accepts both", async () => {
+    const res = await runTwoYards({
+      rowsA: [
+        { vin: SHARED_VIN, stock: "SA-1" },
+        { vin: VIN_A2, stock: "SA-2" },
+      ],
+      rowsB: [
+        { vin: VIN_B1, stock: "SB-1" },
+        { vin: VIN_B2, stock: "SB-2" },
+        { vin: VIN_B3, stock: "SB-3" },
+        { vin: SHARED_VIN, stock: "SB-BAD", bad: true },
+      ],
+      priorA: [VIN_A2],
+      priorB: [SHARED_VIN, VIN_B1, VIN_B2, VIN_B3],
+    });
+
+    expect(res.vinsA).toEqual([SHARED_VIN, VIN_A2]);
+    expect(res.vinsB).toEqual([VIN_B1, VIN_B2, VIN_B3]);
+    expect(res.outA.observedCount).toBe(2);
+    expect(res.outB.observedCount).toBe(3);
+    expect(res.outB.keptVehicles).toEqual([]);
+  });
+
+  test("seen in both yards with unique prior owner yard B: publishes once in B, records note, accepts both", async () => {
+    const res = await runTwoYards({
+      rowsA: [
+        { vin: SHARED_VIN, stock: "SA-1" },
+        { vin: VIN_A2, stock: "SA-2" },
+      ],
+      rowsB: [
+        { vin: SHARED_VIN, stock: "SB-1" },
+        { vin: VIN_B1, stock: "SB-2" },
+      ],
+      priorA: [VIN_A2],
+      priorB: [SHARED_VIN, VIN_B1],
+    });
+
+    expect(res.vinsA).toEqual([VIN_A2]);
+    expect(res.vinsB).toEqual([SHARED_VIN, VIN_B1]);
+    expect(res.outA.observedCount).toBe(1);
+    expect(res.outB.observedCount).toBe(2);
+    expect(
+      res.warnings.some(
+        (w) =>
+          w.includes(SHARED_VIN) &&
+          w.includes("published in yard-b (prior owner)") &&
+          w.includes("omitted from [yard-a]"),
+      ),
+    ).toBe(true);
+  });
+
+  test("seen in both yards with neither in prior: publishes once in first yard, records note, accepts both", async () => {
+    const res = await runTwoYards({
+      rowsA: [
+        { vin: SHARED_VIN, stock: "SA-1" },
+        { vin: VIN_A2, stock: "SA-2" },
+      ],
+      rowsB: [
+        { vin: SHARED_VIN, stock: "SB-1" },
+        { vin: VIN_B1, stock: "SB-2" },
+      ],
+      priorA: [VIN_A2],
+      priorB: [VIN_B1],
+    });
+
+    expect(res.vinsA).toEqual([SHARED_VIN, VIN_A2]);
+    expect(res.vinsB).toEqual([VIN_B1]);
+    expect(res.outA.observedCount).toBe(2);
+    expect(res.outB.observedCount).toBe(1);
+    expect(
+      res.warnings.some(
+        (w) =>
+          w.includes(SHARED_VIN) &&
+          w.includes("published in yard-a (first yard)") &&
+          w.includes("omitted from [yard-b]"),
+      ),
+    ).toBe(true);
+  });
+
+  test("seen in both yards with both in prior: publishes once in first yard, records note, accepts both", async () => {
+    const res = await runTwoYards({
+      rowsA: [
+        { vin: SHARED_VIN, stock: "SA-1" },
+        { vin: VIN_A2, stock: "SA-2" },
+      ],
+      rowsB: [
+        { vin: SHARED_VIN, stock: "SB-1" },
+        { vin: VIN_B1, stock: "SB-2" },
+      ],
+      priorA: [SHARED_VIN, VIN_A2],
+      priorB: [SHARED_VIN, VIN_B1],
+    });
+
+    expect(res.vinsA).toEqual([SHARED_VIN, VIN_A2]);
+    expect(res.vinsB).toEqual([VIN_B1]);
+    expect(res.outA.observedCount).toBe(2);
+    expect(res.outB.observedCount).toBe(1);
+    expect(
+      res.warnings.some(
+        (w) =>
+          w.includes(SHARED_VIN) &&
+          w.includes("published in yard-a (first yard)") &&
+          w.includes("omitted from [yard-b]"),
+      ),
+    ).toBe(true);
+  });
+});

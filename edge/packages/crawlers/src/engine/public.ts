@@ -471,7 +471,6 @@ export type KeptYardReason =
   | "unreadable-slice-cap-exceeded"
   | "unreadable-slice-unmatched-prior"
   | "unsettled-share-cap-exceeded"
-  | "cross-yard-vin-conflict"
   | "below-minimum-floor"
   | "no-pages-visited"
   | "owner-or-config-changed"
