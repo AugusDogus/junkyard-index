@@ -28,8 +28,9 @@ test("a car gets its model and generation, then its body type, then the cover", 
   const f150 = { make: "Ford", model: "F-150", year: 2010 };
 
   expect(drawingFor({ ...f150, body: "crew" })).toBe("ford_f150-2009");
-  // The drawing is a crew cab, so another cab gets the standard pickup.
-  expect(drawingFor({ ...f150, body: "pickup" })).toBe("pickup");
+  // Only a VIN that states a crew cab gets the crew cab drawing.
+  expect(drawingFor({ ...f150, body: "pickup" })).toBe("ford_f150-standard-2009");
+  expect(drawingFor({ ...f150, year: 2015, body: "pickup" })).toBe("pickup");
   expect(drawingFor({ ...f150, year: 2015, body: "crew" })).toBe("crew");
   expect(drawingFor({ ...f150, year: 1997, body: "pickup" })).toBe("ford_f150-1997");
   expect(drawingFor({ make: "Honda", model: "Accord", year: 2005, body: "coupe" })).toBe("coupe");
