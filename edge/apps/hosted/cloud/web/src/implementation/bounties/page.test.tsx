@@ -259,6 +259,32 @@ test("buildPostBountyReturnTo and resolveBountyInitialFields keep prefill and ha
   expect(restored.partName).toBe("Adaptive LED headlight");
   expect(restored.destinationZip).toBe("78701");
   expect(restored.bountyDollars).toBe("225");
+
+  const blank = resolveBountyInitialFields(EMPTY_PREFILL);
+  expect(blank.bountyDollars).toBe("");
+  expect(blank.shippingDollars).toBe("");
+  expect(blank.yearMin).toBe("");
+  expect(blank.yearMax).toBe("");
+
+  const fromVehicle = resolveBountyInitialFields(prefill);
+  expect(fromVehicle.yearMin).toBe("2016");
+  expect(fromVehicle.yearMax).toBe("2016");
+  expect(fromVehicle.make).toBe("BMW");
+  expect(fromVehicle.model).toBe("330i");
+  expect(fromVehicle.preferredYard).toBe("Pick-n-Pull Austin");
+  expect(fromVehicle.bountyDollars).toBe("");
+  expect(fromVehicle.shippingDollars).toBe("");
+
+  const pickupDraft = resolveBountyInitialFields(prefill, {
+    ...blank,
+    partName: "Tailgate",
+    deliveryPreference: "local_pickup",
+    bountyDollars: "",
+    shippingDollars: "45",
+  });
+
+  expect(pickupDraft.bountyDollars).toBe("");
+  expect(pickupDraft.shippingDollars).toBe("0");
 });
 
 const renderAs = (

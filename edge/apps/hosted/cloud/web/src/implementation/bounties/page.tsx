@@ -4,6 +4,8 @@ import {
   DEFAULT_PLATFORM_FEE_BPS,
   formatUsd,
   isUnpaid,
+  isWholeVehiclePartName,
+  WHOLE_VEHICLE_PART_ERROR,
   type BountyBoardState,
   type BountySummary,
   type DeliveryPreference,
@@ -184,8 +186,8 @@ export function resolveBountyInitialFields(
     return {
       partName: draft.partName,
       partNumber: draft.partNumber,
-      yearMin: draft.yearMin || prefill.year || "2015",
-      yearMax: draft.yearMax || prefill.year || "2018",
+      yearMin: draft.yearMin || prefill.year,
+      yearMax: draft.yearMax || prefill.year,
       make: draft.make || prefill.make,
       model: draft.model || prefill.model,
       trim: draft.trim || prefill.trim,
@@ -193,8 +195,8 @@ export function resolveBountyInitialFields(
       preferredYard: draft.preferredYard || prefill.yard,
       destinationZip: draft.destinationZip || prefill.initialZip,
       deliveryPreference: draft.deliveryPreference,
-      bountyDollars: draft.bountyDollars || "175",
-      shippingDollars: draft.shippingDollars || "35",
+      bountyDollars: draft.bountyDollars,
+      shippingDollars: draft.deliveryPreference === "local_pickup" ? "0" : draft.shippingDollars,
       notes: draft.notes,
     };
   }
@@ -202,8 +204,8 @@ export function resolveBountyInitialFields(
   return {
     partName: "",
     partNumber: "",
-    yearMin: prefill.year || "2015",
-    yearMax: prefill.year || "2018",
+    yearMin: prefill.year,
+    yearMax: prefill.year,
     make: prefill.make,
     model: prefill.model,
     trim: prefill.trim,
@@ -211,8 +213,8 @@ export function resolveBountyInitialFields(
     preferredYard: prefill.yard,
     destinationZip: prefill.initialZip,
     deliveryPreference: "ship_to_me",
-    bountyDollars: "175",
-    shippingDollars: "35",
+    bountyDollars: "",
+    shippingDollars: "",
     notes: "",
   };
 }
@@ -373,6 +375,11 @@ function PostBountyDialog({
   const [bountyDollars, setBountyDollars] = useState(initialFields.bountyDollars);
   const [shippingDollars, setShippingDollars] = useState(initialFields.shippingDollars);
   const [notes, setNotes] = useState(initialFields.notes);
+  const [partError, setPartError] = useState<string | null>(null);
+  const [yearError, setYearError] = useState<string | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const partInputRef = useRef<HTMLInputElement>(null);
+  const yearMaxRef = useRef<HTMLInputElement>(null);
   const hydratedRef = useRef(false);
 
   useEffect(() => {
@@ -397,8 +404,21 @@ function PostBountyDialog({
     setBountyDollars(restored.bountyDollars);
     setShippingDollars(restored.shippingDollars);
     setNotes(restored.notes);
+    setPartError(null);
+    setYearError(null);
+    setDetailsOpen(
+      Boolean(
+        restored.partNumber.trim() ||
+        restored.trim.trim() ||
+        restored.referenceVin.trim() ||
+        restored.preferredYard.trim() ||
+        restored.notes.trim(),
+      ),
+    );
     hydratedRef.current = true;
   }, [open, prefill]);
+
+  const effectiveShipping = deliveryPreference === "local_pickup" ? "0" : shippingDollars;
 
   const currentDraft: BountyDraft = {
     partName,
@@ -413,7 +433,7 @@ function PostBountyDialog({
     destinationZip,
     deliveryPreference,
     bountyDollars,
-    shippingDollars,
+    shippingDollars: effectiveShipping,
     notes,
   };
 
@@ -423,12 +443,16 @@ function PostBountyDialog({
     const hasUserInput = Boolean(
       partName.trim() ||
       partNumber.trim() ||
+      yearMin.trim() ||
+      yearMax.trim() ||
       make.trim() ||
       model.trim() ||
       trim.trim() ||
       referenceVin.trim() ||
       preferredYard.trim() ||
       destinationZip.trim() ||
+      bountyDollars.trim() ||
+      shippingDollars.trim() ||
       notes.trim(),
     );
 
@@ -451,261 +475,343 @@ function PostBountyDialog({
     yearMin,
   ]);
 
-  const fees = calculateBountyFees(
-    parseDollarsToCents(bountyDollars),
-    parseDollarsToCents(shippingDollars),
-    DEFAULT_PLATFORM_FEE_BPS,
-  );
+  const bountyCents = parseDollarsToCents(bountyDollars);
+  const shippingCents = parseDollarsToCents(effectiveShipping);
+  const fees = calculateBountyFees(bountyCents, shippingCents, DEFAULT_PLATFORM_FEE_BPS);
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+
+    if (isWholeVehiclePartName(partName)) {
+      setPartError(WHOLE_VEHICLE_PART_ERROR);
+      partInputRef.current?.focus();
+
+      return;
+    }
+
+    if (Number(yearMax) < Number(yearMin)) {
+      setYearError("End year must be on or after start year.");
+      yearMaxRef.current?.focus();
+
+      return;
+    }
+
+    setPartError(null);
+    setYearError(null);
     IntentDrafts.saveBounty(currentDraft);
     onSubmit(currentDraft);
   };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90svh] overflow-y-auto overscroll-contain sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>Post a part bounty</DialogTitle>
-          <DialogDescription>
-            We automatically link matching cars across 459 yards so local pullers can see exact
-            yards and rows near them.
+      <DialogContent className="max-h-[calc(100dvh-2rem)] gap-3.5 overflow-y-auto overscroll-contain p-5 sm:max-w-[460px] sm:p-6">
+        <DialogHeader className="items-center px-7 text-center">
+          <DialogTitle className="text-center text-lg leading-snug font-semibold text-balance">
+            Request a part
+          </DialogTitle>
+          <DialogDescription className="text-center text-xs leading-relaxed text-pretty sm:text-sm">
+            Ask for one part. Someone nearby pulls it at the yard and ships it to you.
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={submit} className="flex flex-col gap-4">
+        <form onSubmit={submit} className="flex flex-col gap-3">
           {error && (
-            <div role="alert" className="bounty-alert bounty-alert-error">
+            <div role="alert" className="bounty-alert bounty-alert-error text-center">
               {error}
             </div>
           )}
 
-          <div className="bounty-form-grid bounty-form-grid-2">
-            <div className="bounty-field">
-              <label htmlFor="b-part">Specific part needed</label>
-              <input
-                id="b-part"
-                className="bounties-input"
-                required
-                minLength={3}
-                maxLength={200}
-                placeholder="e.g. Driver side adaptive LED headlight assembly"
-                value={partName}
-                onChange={(e) => setPartName(e.target.value)}
-              />
-            </div>
-            <div className="bounty-field">
-              <label htmlFor="b-partnum">OEM part number (optional)</label>
-              <input
-                id="b-partnum"
-                className="bounties-input"
-                maxLength={80}
-                placeholder="e.g. 63117419633"
-                value={partNumber}
-                onChange={(e) => setPartNumber(e.target.value)}
-              />
-            </div>
+          <div className="bounty-field">
+            <label htmlFor="b-part">Which part?</label>
+            <input
+              ref={partInputRef}
+              id="b-part"
+              className="bounties-input"
+              required
+              minLength={3}
+              maxLength={200}
+              placeholder="Driver headlight, tailgate, alternator"
+              aria-describedby={partError ? "b-part-error b-part-help" : "b-part-help"}
+              aria-invalid={partError !== null || undefined}
+              value={partName}
+              onChange={(e) => {
+                setPartName(e.target.value);
+
+                if (partError) setPartError(null);
+              }}
+            />
+            {partError && (
+              <p id="b-part-error" role="alert" className="text-destructive text-xs font-medium">
+                {partError}
+              </p>
+            )}
+            <p id="b-part-help" className="text-muted-foreground text-xs">
+              One part per request. We can't get you a whole vehicle.
+            </p>
           </div>
 
-          <div className="bounty-form-grid bounty-form-grid-3">
-            <div className="bounty-field">
-              <label htmlFor="b-make">Make</label>
-              <input
-                id="b-make"
-                className="bounties-input"
-                required
-                placeholder="e.g. BMW"
-                value={make}
-                onChange={(e) => setMake(e.target.value)}
-              />
-            </div>
-            <div className="bounty-field">
-              <label htmlFor="b-model">Model</label>
-              <input
-                id="b-model"
-                className="bounties-input"
-                required
-                placeholder="e.g. 330i"
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-              />
-            </div>
-            <div className="bounty-field">
-              <label htmlFor="b-trim">Trim (optional)</label>
-              <input
-                id="b-trim"
-                className="bounties-input"
-                placeholder="e.g. M Sport, King Ranch"
-                value={trim}
-                onChange={(e) => setTrim(e.target.value)}
-              />
-            </div>
+          <div className="bounty-field">
+            <label htmlFor="b-make">Make</label>
+            <input
+              id="b-make"
+              className="bounties-input"
+              required
+              placeholder="Ford, Honda, Toyota"
+              value={make}
+              onChange={(e) => setMake(e.target.value)}
+            />
           </div>
 
-          <div className="bounty-form-grid bounty-form-grid-3">
+          <div className="bounty-field">
+            <label htmlFor="b-model">Model</label>
+            <input
+              id="b-model"
+              className="bounties-input"
+              required
+              placeholder="F-150, Civic, Tacoma"
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
             <div className="bounty-field">
               <label htmlFor="b-ymin">Start year</label>
               <input
                 id="b-ymin"
                 type="number"
+                inputMode="numeric"
                 min={1950}
                 max={2030}
                 required
+                placeholder="2015"
                 className="bounties-input"
                 value={yearMin}
-                onChange={(e) => setYearMin(e.target.value)}
+                onChange={(e) => {
+                  setYearMin(e.target.value);
+
+                  if (yearError) setYearError(null);
+                }}
               />
             </div>
             <div className="bounty-field">
               <label htmlFor="b-ymax">End year</label>
               <input
+                ref={yearMaxRef}
                 id="b-ymax"
                 type="number"
+                inputMode="numeric"
                 min={1950}
                 max={2030}
                 required
+                placeholder="2018"
+                aria-invalid={yearError !== null || undefined}
                 className="bounties-input"
                 value={yearMax}
-                onChange={(e) => setYearMax(e.target.value)}
-              />
-            </div>
-            <div className="bounty-field">
-              <label htmlFor="b-zip">Destination ZIP</label>
-              <input
-                id="b-zip"
-                className="bounties-input"
-                required
-                pattern="[0-9]{5}"
-                maxLength={5}
-                placeholder="78701"
-                value={destinationZip}
-                onChange={(e) => setDestinationZip(e.target.value)}
-              />
-            </div>
-          </div>
+                onChange={(e) => {
+                  setYearMax(e.target.value);
 
-          <div className="bounty-form-grid bounty-form-grid-3">
-            <div className="bounty-field">
-              <label htmlFor="b-offer">Part + pull bounty ($ USD)</label>
-              <input
-                id="b-offer"
-                type="number"
-                min={25}
-                max={5000}
-                step={5}
-                required
-                className="bounties-input"
-                value={bountyDollars}
-                onChange={(e) => setBountyDollars(e.target.value)}
-              />
-            </div>
-            <div className="bounty-field">
-              <label htmlFor="b-ship">Shipping budget ($ USD)</label>
-              <input
-                id="b-ship"
-                type="number"
-                min={0}
-                max={2000}
-                step={5}
-                required
-                className="bounties-input"
-                value={shippingDollars}
-                onChange={(e) => setShippingDollars(e.target.value)}
-              />
-            </div>
-            <div className="bounty-field">
-              <label htmlFor="b-deliv">Delivery</label>
-              <Select
-                items={DELIVERY_ITEMS}
-                value={deliveryPreference}
-                onValueChange={(value) => {
-                  if (value === "ship_to_me" || value === "local_pickup" || value === "either") {
-                    setDeliveryPreference(value);
-                  }
+                  if (yearError) setYearError(null);
                 }}
-              >
-                <SelectTrigger id="b-deliv" className="h-9 w-full bg-background">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent align="start">
-                  <SelectGroup>
-                    {DELIVERY_ITEMS.map((item) => (
-                      <SelectItem key={item.value} value={item.value}>
-                        {item.label}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
-          <div className="bounty-form-grid bounty-form-grid-2">
-            <div className="bounty-field">
-              <label htmlFor="b-vin">Reference VIN (optional)</label>
-              <input
-                id="b-vin"
-                className="bounties-input font-mono uppercase"
-                maxLength={17}
-                placeholder="17-character VIN if spotted in search"
-                value={referenceVin}
-                onChange={(e) => setReferenceVin(e.target.value)}
-              />
-            </div>
-            <div className="bounty-field">
-              <label htmlFor="b-yard">Preferred yard (optional)</label>
-              <input
-                id="b-yard"
-                className="bounties-input"
-                maxLength={160}
-                placeholder="e.g. Pick-n-Pull Austin"
-                value={preferredYard}
-                onChange={(e) => setPreferredYard(e.target.value)}
               />
             </div>
           </div>
+          {yearError && (
+            <p role="alert" className="text-destructive -mt-1.5 text-xs font-medium">
+              {yearError}
+            </p>
+          )}
 
           <div className="bounty-field">
-            <label htmlFor="b-notes">Condition, connector, or color notes (optional)</label>
-            <textarea
-              id="b-notes"
-              rows={3}
-              maxLength={1500}
-              className="bounties-textarea"
-              placeholder="No broken mounting tabs, include ballast/harness pigtail if intact"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
+            <label htmlFor="b-zip">Your ZIP</label>
+            <input
+              id="b-zip"
+              className="bounties-input"
+              inputMode="numeric"
+              required
+              pattern="[0-9]{5}"
+              maxLength={5}
+              placeholder="78701"
+              value={destinationZip}
+              onChange={(e) => setDestinationZip(e.target.value)}
             />
           </div>
 
-          <div className="rounded-lg border border-border bg-muted p-3 text-xs leading-relaxed">
-            <strong>Fee breakdown (15% platform fee):</strong> Total{" "}
-            <span className="font-mono font-semibold tabular-nums">
-              {formatUsd(fees.buyerTotalCents)}
-            </span>{" "}
-            ·{" "}
-            <span className="font-medium tabular-nums">
-              {formatPullerPayout(fees.bountyCents, fees.platformFeeCents, fees.shippingCents)}
-            </span>{" "}
-            (platform fee{" "}
-            <span className="font-mono tabular-nums">{formatUsd(fees.platformFeeCents)}</span>).
+          <div className="bounty-field">
+            <label htmlFor="b-deliv">Delivery</label>
+            <Select
+              items={DELIVERY_ITEMS}
+              value={deliveryPreference}
+              onValueChange={(value) => {
+                if (value === "ship_to_me" || value === "local_pickup" || value === "either") {
+                  setDeliveryPreference(value);
+
+                  if (value === "local_pickup") {
+                    setShippingDollars("0");
+                  } else if (shippingDollars === "0") {
+                    setShippingDollars("");
+                  }
+                }
+              }}
+            >
+              <SelectTrigger id="b-deliv" className="bg-background h-9 w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent align="start">
+                <SelectGroup>
+                  {DELIVERY_ITEMS.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
           </div>
 
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={pending}
-              onClick={() => onOpenChange(false)}
-            >
-              Cancel
-            </Button>
-            <Button type="submit" disabled={pending} aria-busy={pending}>
-              {pending && <Loader2 aria-hidden="true" className="animate-spin" />}
-              Publish bounty
-            </Button>
-          </DialogFooter>
+          <div className="bounty-field">
+            <label htmlFor="b-offer">Offer for part and pull ($)</label>
+            <input
+              id="b-offer"
+              type="number"
+              inputMode="numeric"
+              min={25}
+              max={5000}
+              step={1}
+              required
+              placeholder="150"
+              className="bounties-input"
+              value={bountyDollars}
+              onChange={(e) => setBountyDollars(e.target.value)}
+            />
+          </div>
+
+          <div className="bounty-field">
+            <label htmlFor="b-ship">Shipping ($)</label>
+            <input
+              id="b-ship"
+              type="number"
+              inputMode="numeric"
+              min={0}
+              max={2000}
+              step={1}
+              required
+              placeholder={deliveryPreference === "local_pickup" ? "0" : "35"}
+              readOnly={deliveryPreference === "local_pickup"}
+              aria-describedby="b-ship-help"
+              className={
+                "bounties-input" +
+                (deliveryPreference === "local_pickup" ? " bg-muted text-muted-foreground" : "")
+              }
+              value={effectiveShipping}
+              onChange={(e) => setShippingDollars(e.target.value)}
+            />
+            <p id="b-ship-help" className="text-muted-foreground text-xs">
+              Usually $15 to $75. Engines and transmissions cost more.
+            </p>
+          </div>
+
+          <details
+            open={detailsOpen}
+            onToggle={(e) => setDetailsOpen(e.currentTarget.open)}
+            className="text-sm"
+          >
+            <summary className="text-muted-foreground hover:text-foreground cursor-pointer list-none py-1 text-xs font-medium select-none">
+              <span className="inline-flex items-center gap-1.5">
+                <ChevronDown
+                  aria-hidden="true"
+                  className={
+                    "size-3.5 transition-transform duration-150 " +
+                    (detailsOpen ? "rotate-180" : "")
+                  }
+                />
+                More details (optional)
+              </span>
+            </summary>
+
+            <div className="mt-2.5 flex flex-col gap-3">
+              <div className="bounty-field">
+                <label htmlFor="b-partnum">OEM part number</label>
+                <input
+                  id="b-partnum"
+                  className="bounties-input"
+                  maxLength={80}
+                  placeholder="63117419633"
+                  value={partNumber}
+                  onChange={(e) => setPartNumber(e.target.value)}
+                />
+              </div>
+
+              <div className="bounty-field">
+                <label htmlFor="b-trim">Trim</label>
+                <input
+                  id="b-trim"
+                  className="bounties-input"
+                  placeholder="M Sport, King Ranch"
+                  value={trim}
+                  onChange={(e) => setTrim(e.target.value)}
+                />
+              </div>
+
+              <div className="bounty-field">
+                <label htmlFor="b-vin">Reference VIN</label>
+                <input
+                  id="b-vin"
+                  className="bounties-input font-mono uppercase"
+                  maxLength={17}
+                  placeholder="17-character VIN if spotted in search"
+                  value={referenceVin}
+                  onChange={(e) => setReferenceVin(e.target.value)}
+                />
+              </div>
+
+              <div className="bounty-field">
+                <label htmlFor="b-yard">Preferred yard</label>
+                <input
+                  id="b-yard"
+                  className="bounties-input"
+                  maxLength={160}
+                  placeholder="Pick-n-Pull Austin"
+                  value={preferredYard}
+                  onChange={(e) => setPreferredYard(e.target.value)}
+                />
+              </div>
+
+              <div className="bounty-field">
+                <label htmlFor="b-notes">Condition, connector, or color notes</label>
+                <textarea
+                  id="b-notes"
+                  rows={2}
+                  maxLength={1500}
+                  className="bounties-textarea"
+                  placeholder="No broken tabs, include pigtail if intact"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                />
+              </div>
+            </div>
+          </details>
+
+          {bountyCents >= 2500 && (
+            <p className="text-muted-foreground text-center text-xs leading-relaxed tabular-nums">
+              Total{" "}
+              <span className="text-foreground font-medium">{formatUsd(fees.buyerTotalCents)}</span>{" "}
+              · {formatPullerPayout(fees.bountyCents, fees.platformFeeCents, fees.shippingCents)}{" "}
+              (15% fee).
+            </p>
+          )}
+
+          <Button
+            type="submit"
+            size="lg"
+            className="w-full transition-transform duration-150 ease-out active:scale-[0.98]"
+            disabled={pending}
+            aria-busy={pending}
+          >
+            {pending && <Loader2 aria-hidden="true" className="size-4 animate-spin" />}
+            <span>Post request</span>
+            {pending && <span className="sr-only">Posting request</span>}
+          </Button>
         </form>
         {signIn}
       </DialogContent>

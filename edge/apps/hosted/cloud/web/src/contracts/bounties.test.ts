@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
-import { Result, Schema } from "effect";
-import { BountyCommand, calculateBountyFees, canTransitionBounty, formatUsd } from "./bounties.ts";
+import { Result, Schema, SchemaIssue } from "effect";
+import {
+  BountyCommand,
+  WHOLE_VEHICLE_PART_ERROR,
+  calculateBountyFees,
+  canTransitionBounty,
+  formatUsd,
+  isWholeVehiclePartName,
+} from "./bounties.ts";
 
 test("calculates 15% middleman platform fee and net puller payout accurately", () => {
   expect(calculateBountyFees(20_000, 3_500)).toEqual({
@@ -64,4 +71,77 @@ test("validates create_bounty and submit_proof commands strictly", () => {
   });
 
   expect(Result.isFailure(badProof)).toBe(true);
+});
+
+test("rejects whole-vehicle part names and allows specific parts", () => {
+  const rejected = [
+    "truck donor",
+    "Truck donor",
+    "whole car",
+    "parts car",
+    "rolling chassis",
+    "car",
+    "truck",
+    "donor",
+    "donor vehicle",
+    "whole ford truck",
+    "car for parts",
+    "complete truck",
+  ];
+
+  const allowed = [
+    "complete headlight assembly",
+    "truck bed",
+    "complete 5.3L engine",
+    "donor wiring harness",
+    "car seat",
+    "driver headlight",
+    "tailgate",
+    "alternator",
+  ];
+
+  for (const partName of rejected) {
+    expect(isWholeVehiclePartName(partName)).toBe(true);
+
+    const decoded = Schema.decodeUnknownResult(BountyCommand)({
+      action: "create_bounty",
+      partName,
+      yearMin: 2016,
+      yearMax: 2018,
+      make: "Ford",
+      model: "F-150",
+      destinationZip: "78701",
+      deliveryPreference: "ship_to_me",
+      bountyCents: 15_000,
+      shippingCents: 3_500,
+    });
+
+    expect(Result.isFailure(decoded)).toBe(true);
+
+    if (Result.isFailure(decoded)) {
+      const msg = SchemaIssue.makeFormatterStandardSchemaV1()(decoded.failure.issue).issues[0]
+        ?.message;
+
+      expect(msg).toBe(WHOLE_VEHICLE_PART_ERROR);
+    }
+  }
+
+  for (const partName of allowed) {
+    expect(isWholeVehiclePartName(partName)).toBe(false);
+
+    const decoded = Schema.decodeUnknownResult(BountyCommand)({
+      action: "create_bounty",
+      partName,
+      yearMin: 2016,
+      yearMax: 2018,
+      make: "Ford",
+      model: "F-150",
+      destinationZip: "78701",
+      deliveryPreference: "ship_to_me",
+      bountyCents: 15_000,
+      shippingCents: 3_500,
+    });
+
+    expect(Result.isSuccess(decoded)).toBe(true);
+  }
 });
