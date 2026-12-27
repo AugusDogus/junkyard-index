@@ -95,8 +95,12 @@ function makeYardDocument(options?: {
   return doc;
 }
 
+function bountiesStripHtml(html: string): string {
+  return html.match(/<aside aria-labelledby="yard-bounties-title"[\s\S]*?<\/aside>/u)?.[0] ?? "";
+}
+
 describe("YardView local bounties strip", () => {
-  test("renders net puller payout separately from shipping and uses neutral heading", () => {
+  test("with 1 request renders net puller payout, shipping, neutral heading, and no expand row", () => {
     const doc = makeYardDocument();
 
     const bounties: readonly LocalYardBounty[] = [
@@ -117,13 +121,162 @@ describe("YardView local bounties strip", () => {
       },
     ];
 
-    const html = renderYardView(doc, bounties);
+    const stripHtml = bountiesStripHtml(renderYardView(doc, bounties));
 
-    expect(html).toContain("Parts requests near this yard");
-    expect(html).toContain("Puller gets $85");
-    expect(html).toContain(" · +$35 shipping");
-    expect(html).toContain("2 matching cars on this lot");
-    expect(html).not.toContain("$100");
+    expect(stripHtml).toContain("Parts requests near this yard");
+    expect(stripHtml).toContain("Become a puller");
+    expect(stripHtml).toContain("Puller gets $85");
+    expect(stripHtml).toContain(" · +$35 shipping");
+    expect(stripHtml).toContain("2 matching cars on this lot");
+    expect(stripHtml).toContain("Claim this pull");
+    expect(stripHtml).not.toContain("$100");
+    expect(stripHtml).not.toContain("<details");
+    expect(stripHtml).not.toContain("more parts request");
+    expect(stripHtml).not.toContain("See all parts requests");
+  });
+
+  test("with 2 requests shows the first in full and tucks the second into a native details disclosure", () => {
+    const doc = makeYardDocument();
+
+    const bounties: readonly LocalYardBounty[] = [
+      {
+        id: "bounty-first",
+        partName: "Oil pump plate and gears",
+        yearMin: 2006,
+        yearMax: 2006,
+        make: "Subaru",
+        model: "B9 Tribeca",
+        bountyCents: 10000,
+        platformFeeCents: 1500,
+        pullerPayoutCents: 8500,
+        shippingCents: 3500,
+        matchKind: "on_lot",
+        matchingVehiclesCount: 2,
+        distanceMiles: 12,
+      },
+      {
+        id: "bounty-second",
+        partName: "Front bumper cover",
+        yearMin: 2012,
+        yearMax: 2015,
+        make: "Honda",
+        model: "Civic",
+        bountyCents: 8000,
+        platformFeeCents: 1200,
+        pullerPayoutCents: 6800,
+        shippingCents: 2500,
+        matchKind: "nearby",
+        matchingVehiclesCount: 0,
+        distanceMiles: 14,
+      },
+    ];
+
+    const stripHtml = bountiesStripHtml(renderYardView(doc, bounties));
+    const [beforeDetails = "", insideDetails = ""] = stripHtml.split("<details");
+
+    expect(beforeDetails).toContain("Oil pump plate and gears");
+    expect(beforeDetails).toContain("/bounties?bounty=bounty-first");
+    expect(beforeDetails).not.toContain("Front bumper cover");
+
+    expect(insideDetails).toContain("1 more parts request, $68");
+    expect(insideDetails).not.toContain("$80");
+    expect(insideDetails).toContain("Front bumper cover");
+    expect(insideDetails).toContain("/bounties?bounty=bounty-second");
+    expect(insideDetails).toContain('href="/bounties"');
+    expect(insideDetails).toContain("See all parts requests");
+  });
+
+  test("with 3 or more requests shows the first in full, summarizes remaining max net payout, and preserves order inside details", () => {
+    const doc = makeYardDocument();
+
+    const threeBounties: readonly LocalYardBounty[] = [
+      {
+        id: "bounty-1",
+        partName: "Oil pump plate and gears",
+        yearMin: 2006,
+        yearMax: 2006,
+        make: "Subaru",
+        model: "B9 Tribeca",
+        bountyCents: 12000,
+        platformFeeCents: 1800,
+        pullerPayoutCents: 10200,
+        shippingCents: 3500,
+        matchKind: "on_lot",
+        matchingVehiclesCount: 2,
+        distanceMiles: 12,
+      },
+      {
+        id: "bounty-2",
+        partName: "Alternator bracket",
+        yearMin: 2008,
+        yearMax: 2011,
+        make: "Ford",
+        model: "Focus",
+        bountyCents: 6000,
+        platformFeeCents: 900,
+        pullerPayoutCents: 5100,
+        shippingCents: 1500,
+        matchKind: "nearby",
+        matchingVehiclesCount: 0,
+        distanceMiles: 18,
+      },
+      {
+        id: "bounty-3",
+        partName: "Front bumper cover",
+        yearMin: 2012,
+        yearMax: 2015,
+        make: "Honda",
+        model: "Civic",
+        bountyCents: 10000,
+        platformFeeCents: 1500,
+        pullerPayoutCents: 8500,
+        shippingCents: 4000,
+        matchKind: "nearby",
+        matchingVehiclesCount: 0,
+        distanceMiles: 14,
+      },
+    ];
+
+    const strip3 = bountiesStripHtml(renderYardView(doc, threeBounties));
+    const [before3 = "", inside3 = ""] = strip3.split("<details");
+
+    expect(before3).toContain("Oil pump plate and gears");
+    expect(before3).toContain("Puller gets $102");
+    expect(before3).not.toContain("Alternator bracket");
+    expect(before3).not.toContain("Front bumper cover");
+
+    expect(inside3).toContain("2 more parts requests, up to $85");
+    expect(inside3).not.toContain("$100");
+    expect(inside3.indexOf("Alternator bracket")).toBeGreaterThan(-1);
+    expect(inside3.indexOf("Front bumper cover")).toBeGreaterThan(
+      inside3.indexOf("Alternator bracket"),
+    );
+    expect(inside3).toContain('href="/bounties"');
+    expect(inside3).toContain("See all parts requests");
+
+    const fourBounties: readonly LocalYardBounty[] = [
+      ...threeBounties,
+      {
+        id: "bounty-4",
+        partName: "Instrument cluster",
+        yearMin: 2010,
+        yearMax: 2014,
+        make: "Toyota",
+        model: "Camry",
+        bountyCents: 14118,
+        platformFeeCents: 2118,
+        pullerPayoutCents: 12000,
+        shippingCents: 2000,
+        matchKind: "nearby",
+        matchingVehiclesCount: 0,
+        distanceMiles: 9,
+      },
+    ];
+
+    const strip4 = bountiesStripHtml(renderYardView(doc, fourBounties));
+
+    expect(strip4).toContain("3 more parts requests, up to $120");
+    expect(strip4).toContain("Instrument cluster");
   });
 
   test("omits shipping when shippingCents is 0 and falls back to bountyCents during rollout", () => {

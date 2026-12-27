@@ -120,6 +120,57 @@ function ChevronDownIcon({ className }: { readonly className?: string }) {
   );
 }
 
+function LocalBountyRow({
+  bounty,
+  className,
+}: {
+  readonly bounty: LocalYardBounty;
+  readonly className?: string;
+}) {
+  const yearLabel =
+    bounty.yearMin === bounty.yearMax
+      ? String(bounty.yearMin)
+      : `${bounty.yearMin}-${bounty.yearMax}`;
+
+  const pullerPayout = bounty.pullerPayoutCents ?? bounty.bountyCents;
+
+  const matchNote =
+    bounty.matchKind === "on_lot"
+      ? `${bounty.matchingVehiclesCount} matching ${bounty.matchingVehiclesCount === 1 ? "car" : "cars"} on this lot`
+      : bounty.distanceMiles !== null
+        ? `About ${bounty.distanceMiles} mi from buyer`
+        : "Local buyer request";
+
+  return (
+    <div
+      className={
+        "flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3 " +
+        (className ?? "py-2.5 sm:py-3")
+      }
+    >
+      <div className="min-w-0">
+        <p className="text-foreground text-sm leading-snug font-medium">
+          {yearLabel} {bounty.make} {bounty.model} · {bounty.partName}
+        </p>
+        <p className="text-muted-foreground mt-0.5 text-xs tabular-nums sm:text-sm">
+          <span className="text-foreground font-medium">
+            Puller gets {formatBountyUsd(pullerPayout)}
+          </span>
+          {bounty.shippingCents > 0 ? ` · +${formatBountyUsd(bounty.shippingCents)} shipping` : ""}
+          {" · "}
+          {matchNote}
+        </p>
+      </div>
+      <a
+        href={`/bounties?bounty=${encodeURIComponent(bounty.id)}`}
+        className={btnPrimary + " h-9 w-full px-3.5 sm:w-auto sm:self-center"}
+      >
+        Claim this pull
+      </a>
+    </div>
+  );
+}
+
 function LocalBountiesStrip({
   bounties,
   pullerSignupHref,
@@ -127,73 +178,75 @@ function LocalBountiesStrip({
   readonly bounties: readonly LocalYardBounty[];
   readonly pullerSignupHref: string;
 }) {
-  if (bounties.length === 0) return null;
+  const [first, ...remaining] = bounties;
+
+  if (!first) return null;
+
+  const maxRemainingPayout = remaining.reduce(
+    (max, bounty) => Math.max(max, bounty.pullerPayoutCents ?? bounty.bountyCents),
+    0,
+  );
+
+  const expandLabel =
+    remaining.length === 1
+      ? maxRemainingPayout > 0
+        ? `1 more parts request, ${formatBountyUsd(maxRemainingPayout)}`
+        : "1 more parts request"
+      : maxRemainingPayout > 0
+        ? `${remaining.length} more parts requests, up to ${formatBountyUsd(maxRemainingPayout)}`
+        : `${remaining.length} more parts requests`;
 
   return (
     <aside
       aria-labelledby="yard-bounties-title"
-      className="border-border bg-card mt-6 rounded-xl border p-4 sm:p-5"
+      className={
+        "border-border bg-card mt-4 rounded-xl border px-3.5 pt-3 sm:mt-5 sm:px-5 sm:pt-3.5 " +
+        (remaining.length > 0 ? "pb-2 sm:pb-2.5" : "pb-3 sm:pb-3.5")
+      }
     >
-      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+      <div className="flex items-baseline justify-between gap-x-3">
         <h2
           id="yard-bounties-title"
-          className="text-foreground text-base leading-snug font-semibold sm:text-lg"
+          className="text-foreground min-w-0 text-sm leading-snug font-semibold sm:text-base"
         >
           Parts requests near this yard
         </h2>
         <a
           href={pullerSignupHref}
-          className="text-muted-foreground hover:text-foreground text-sm font-medium underline underline-offset-4 transition-colors"
+          className="text-muted-foreground hover:text-foreground shrink-0 text-xs font-medium whitespace-nowrap underline underline-offset-4 transition-colors sm:text-sm"
         >
           Become a puller
         </a>
       </div>
-      <ul className="divide-border border-border mt-3 divide-y border-t">
-        {bounties.map((bounty) => {
-          const yearLabel =
-            bounty.yearMin === bounty.yearMax
-              ? String(bounty.yearMin)
-              : `${bounty.yearMin}-${bounty.yearMax}`;
-
-          const pullerPayout = bounty.pullerPayoutCents ?? bounty.bountyCents;
-
-          const matchNote =
-            bounty.matchKind === "on_lot"
-              ? `${bounty.matchingVehiclesCount} matching ${bounty.matchingVehiclesCount === 1 ? "car" : "cars"} on this lot`
-              : bounty.distanceMiles !== null
-                ? `About ${bounty.distanceMiles} mi from buyer`
-                : "Local buyer request";
-
-          return (
-            <li
-              key={bounty.id}
-              className="flex flex-col gap-3 py-3 first:pt-3 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
+      <div className="border-border mt-2.5 border-t sm:mt-3">
+        <LocalBountyRow
+          bounty={first}
+          className={remaining.length === 0 ? "pt-2.5 pb-0 sm:pt-3" : "py-2.5 sm:py-3"}
+        />
+      </div>
+      {remaining.length > 0 && (
+        <details className="group border-border border-t pt-1 sm:pt-1.5">
+          <summary className="text-muted-foreground hover:bg-muted/50 hover:text-foreground -mx-2 flex cursor-pointer list-none items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs font-medium transition-colors outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50 sm:text-sm [&::-webkit-details-marker]:hidden">
+            <span className="tabular-nums">{expandLabel}</span>
+            <ChevronDownIcon className="size-4 transition-transform duration-150 group-open:rotate-180" />
+          </summary>
+          <ul className="divide-border border-border mt-1.5 divide-y border-t sm:mt-2">
+            {remaining.map((bounty) => (
+              <li key={bounty.id}>
+                <LocalBountyRow bounty={bounty} />
+              </li>
+            ))}
+          </ul>
+          <div className="border-border border-t pt-2.5 pb-1 sm:pt-3">
+            <a
+              href="/bounties"
+              className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 text-xs font-medium underline underline-offset-4 transition-colors sm:text-sm"
             >
-              <div className="min-w-0">
-                <p className="text-foreground text-sm leading-snug font-medium">
-                  {yearLabel} {bounty.make} {bounty.model} · {bounty.partName}
-                </p>
-                <p className="text-muted-foreground mt-0.5 text-xs tabular-nums sm:text-sm">
-                  <span className="text-foreground font-medium">
-                    Puller gets {formatBountyUsd(pullerPayout)}
-                  </span>
-                  {bounty.shippingCents > 0
-                    ? ` · +${formatBountyUsd(bounty.shippingCents)} shipping`
-                    : ""}
-                  {" · "}
-                  {matchNote}
-                </p>
-              </div>
-              <a
-                href={`/bounties?bounty=${encodeURIComponent(bounty.id)}`}
-                className={btnPrimary + " h-9 w-full px-3.5 sm:w-auto sm:self-center"}
-              >
-                Claim this pull
-              </a>
-            </li>
-          );
-        })}
-      </ul>
+              See all parts requests
+            </a>
+          </div>
+        </details>
+      )}
     </aside>
   );
 }
