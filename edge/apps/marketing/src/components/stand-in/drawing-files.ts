@@ -6,9 +6,12 @@ import chevrolet from "./models/chevrolet.ts";
 import chrysler from "./models/chrysler.ts";
 import dodge from "./models/dodge.ts";
 import ford from "./models/ford.ts";
+import gmc from "./models/gmc.ts";
 import honda from "./models/honda.ts";
+import hyundai from "./models/hyundai.ts";
 import jeep from "./models/jeep.ts";
 import nissan from "./models/nissan.ts";
+import pontiac from "./models/pontiac.ts";
 import toyota from "./models/toyota.ts";
 import volkswagen from "./models/volkswagen.ts";
 import { sceneArt } from "./scene-art.ts";
@@ -18,9 +21,12 @@ const makes: readonly (readonly [string, MakeSpecs])[] = Object.entries({
   chrysler,
   dodge,
   ford,
+  gmc,
   honda,
+  hyundai,
   jeep,
   nissan,
+  pontiac,
   toyota,
   volkswagen,
 });

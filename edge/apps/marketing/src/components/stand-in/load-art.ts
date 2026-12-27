@@ -9,9 +9,12 @@ const makes = new Map<string, () => Promise<{ readonly default: MakeSpecs }>>([
   ["chrysler", () => import("./models/chrysler.ts")],
   ["dodge", () => import("./models/dodge.ts")],
   ["ford", () => import("./models/ford.ts")],
+  ["gmc", () => import("./models/gmc.ts")],
   ["honda", () => import("./models/honda.ts")],
+  ["hyundai", () => import("./models/hyundai.ts")],
   ["jeep", () => import("./models/jeep.ts")],
   ["nissan", () => import("./models/nissan.ts")],
+  ["pontiac", () => import("./models/pontiac.ts")],
   ["toyota", () => import("./models/toyota.ts")],
   ["volkswagen", () => import("./models/volkswagen.ts")],
 ]);
