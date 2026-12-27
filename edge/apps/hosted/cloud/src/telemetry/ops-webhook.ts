@@ -32,6 +32,9 @@ export type OpsWebhookInput =
         readonly priorAccepted: number;
         readonly observedCount: number;
         readonly dropPercent: number;
+        readonly heldDays: number;
+        readonly confirmationDaysRequired: number;
+        readonly remainingDaysToConfirm: number;
         readonly reason: string;
       };
     }

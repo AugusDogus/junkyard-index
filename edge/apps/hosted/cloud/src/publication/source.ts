@@ -153,7 +153,7 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
 
       if (unconfirmedEmpty)
         return yield* conflict(
-          `Accepted yard ${unconfirmedEmpty.code} has 0 staged vehicles and 0 staged observations despite prior inventory (last accepted: ${unconfirmedEmpty.prior_accepted}, live: ${unconfirmedEmpty.live_vehicles}). Mark it preserved or confirm the drop on a second UTC day before publishing.`,
+          `Accepted yard ${unconfirmedEmpty.code} has 0 staged vehicles and 0 staged observations despite prior inventory (last accepted: ${unconfirmedEmpty.prior_accepted}, live: ${unconfirmedEmpty.live_vehicles}). Mark it preserved or confirm the drop on subsequent UTC days before publishing.`,
         );
 
       if (source === "urgiis") {
