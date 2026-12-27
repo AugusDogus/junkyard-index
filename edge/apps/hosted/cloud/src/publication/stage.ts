@@ -15,10 +15,17 @@ export const openSourceCensus = Effect.fnUntraced(function* (input: CensusPlan) 
   const sql = yield* SqlClient.SqlClient;
   const yards = new Set(plan.yards.map((y) => y.code));
 
+  const acceptedYards = new Set(
+    plan.yards.flatMap((y) => (y.disposition === "accepted" ? [y.code] : [])),
+  );
+
   if (
     (plan.explicitlyObservedVins !== undefined &&
       (plan.source !== "partsgalore" ||
         new Set(plan.explicitlyObservedVins).size !== plan.explicitlyObservedVins.length)) ||
+    (plan.confirmedDropYards !== undefined &&
+      (new Set(plan.confirmedDropYards).size !== plan.confirmedDropYards.length ||
+        plan.confirmedDropYards.some((code) => !acceptedYards.has(code)))) ||
     yards.size !== plan.yards.length ||
     new Date(plan.startedAt).toISOString().slice(0, 10) !== plan.day
   )

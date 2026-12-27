@@ -72,6 +72,7 @@ export const CensusPlan = Schema.Struct({
     Schema.Struct({ commitStartedAt: natural, publishedAt: natural }),
   ),
   explicitlyObservedVins: Schema.optionalKey(Schema.Array(key)),
+  confirmedDropYards: Schema.optionalKey(Schema.Array(key)),
   priorAccepted: natural,
   parts: Schema.NonEmptyArray(sha),
   yards: Schema.NonEmptyArray(

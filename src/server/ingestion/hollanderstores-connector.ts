@@ -568,7 +568,12 @@ export function streamHollanderstoresInventory<E, R>(
             .join(" | ")}`,
         );
     });
-    if (options.onYards) yield* options.onYards([...HOLLANDERSTORES_YARDS]);
+    if (options.onYards) {
+      const preservedCodes = new Set(preserved.map((yard) => yard.code));
+      yield* options.onYards(
+        HOLLANDERSTORES_YARDS.filter((yard) => !preservedCodes.has(yard.code)),
+      );
+    }
     yield* options.onBatch(snapshot.vehicles);
     const complete = yield* hollanderstoresAttempt(
       "terminal checkpoint",

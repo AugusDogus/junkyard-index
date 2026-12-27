@@ -22,6 +22,7 @@ import {
   createIdleShutdownTracker,
   createIngestionContainerHandler,
   DEFAULT_IDLE_SHUTDOWN_MS,
+  extractChunkYardIssues,
   packCursor,
   parseIdleShutdownMs,
   unpackCursor,
@@ -1467,4 +1468,120 @@ test("Weber Brothers single-page 25s timeout returns short 60s transient deferra
     elapsedMs: 25_000,
     kind: "transient",
   });
+});
+
+test("extractChunkYardIssues handles Hollander string[] cursor.preserved and prefers detailed checkpointState reasons", () => {
+  // Durable cursor only (e.g. deferred/offloaded chunk where checkpointState is absent):
+  expect(
+    extractChunkYardIssues(
+      { source: "hollanderstores", preserved: ["strickerauto", "bandmauto"] },
+      undefined,
+    ),
+  ).toEqual([
+    {
+      code: "strickerauto",
+      disposition: "preserved",
+      reason:
+        "Yard preserved by connector (detailed reason stored in checkpoint snapshot).",
+    },
+    {
+      code: "bandmauto",
+      disposition: "preserved",
+      reason:
+        "Yard preserved by connector (detailed reason stored in checkpoint snapshot).",
+    },
+  ]);
+
+  // Durable cursor string[] + in-memory checkpointState { code, reason } objects:
+  expect(
+    extractChunkYardIssues(
+      { source: "hollanderstores", preserved: ["strickerauto", "bandmauto"] },
+      {
+        preserved: [
+          {
+            code: "strickerauto",
+            reason:
+              "strickerauto closing census changed surviving vehicle fields or order",
+          },
+        ],
+      },
+    ),
+  ).toEqual([
+    {
+      code: "strickerauto",
+      disposition: "preserved",
+      reason:
+        "strickerauto closing census changed surviving vehicle fields or order",
+    },
+    {
+      code: "bandmauto",
+      disposition: "preserved",
+      reason:
+        "Yard preserved by connector (detailed reason stored in checkpoint snapshot).",
+    },
+  ]);
+});
+
+test("handleChunkRequest extracts Hollander preserved yardIssues from checkpointState before offloading to snapshotStore", async () => {
+  const store = IngestionSnapshotStore.memory();
+  const initialCursor = getDurableSourceDefinition("hollanderstores").initialCursor;
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    snapshotStore: store,
+    fetcher: (async () => ({
+      cursor: {
+        ...initialCursor,
+        phase: "complete",
+        requests: 142,
+        checksum: "a1b2c3d4",
+        preserved: ["strickerauto"],
+        statePath: null,
+      },
+      checkpointState: {
+        preserved: [
+          {
+            code: "strickerauto",
+            reason: "strickerauto closing census drift exceeded bound",
+          },
+        ],
+      },
+      status: "complete",
+      pagesProcessed: 1,
+      vehiclesProcessed: 100,
+      uniqueVehicles: 100,
+      duplicateVehicles: 0,
+      rejectedVehicles: 0,
+      errors: [],
+      vehicles: [],
+      yards: [],
+      observedVins: [],
+    })) as never,
+  });
+
+  const res = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: { authorization: "Bearer test-secret" },
+      body: JSON.stringify({
+        source: "hollanderstores",
+        day: "2026-12-27",
+        runId: "hs-preserved-diag",
+      }),
+    }),
+  );
+
+  expect(res.status).toBe(200);
+  const body = (await res.json()) as {
+    checkpointState?: unknown;
+    yardIssues?: Array<{ code: string; disposition: string; reason: string }>;
+  };
+  // checkpointState was offloaded to snapshotStore, yet yardIssues captured the detailed reason.
+  expect(body.checkpointState).toBeUndefined();
+  expect(body.yardIssues).toEqual([
+    {
+      code: "strickerauto",
+      disposition: "preserved",
+      reason: "strickerauto closing census drift exceeded bound",
+    },
+  ]);
 });
