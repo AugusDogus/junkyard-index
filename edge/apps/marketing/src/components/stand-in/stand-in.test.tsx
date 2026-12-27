@@ -54,15 +54,30 @@ test("no two drawings claim the same car", () => {
 
 const files = new Map<string, Art>(Object.entries(drawingFiles));
 
-test("every indexed drawing exists, and every drawing is indexed", () => {
-  for (const [make, rules] of Object.entries(drawingIndex))
-    expect(Object.keys(files.get(make) ?? {}).toSorted()).toEqual(
-      Object.keys(rules)
-        .map((name) => `${make}_${name}`)
-        .toSorted(),
-    );
+const twinOf = (rule: readonly unknown[]) => rule[4];
 
-  expect([...files.keys()].toSorted()).toEqual(["base", ...Object.keys(drawingIndex)].toSorted());
+test("every indexed drawing exists, and every drawing is indexed", () => {
+  const drawn = [...files].flatMap(([file, art]) => (file === "base" ? [] : Object.keys(art)));
+
+  const indexed = Object.entries(drawingIndex).flatMap(([make, rules]) =>
+    Object.entries(rules).map(([name, rule]) => twinOf(rule) ?? `${make}_${name}`),
+  );
+
+  expect([...new Set(indexed)].toSorted()).toEqual(drawn.toSorted());
+});
+
+test("the same car under a second badge shares the drawing", () => {
+  const van = { year: 2010, body: "minivan" } as const;
+
+  expect(drawingFor({ ...van, make: "Chrysler", model: "Town and Country" })).toBe(
+    "chrysler_town-country-2008",
+  );
+  expect(drawingFor({ ...van, make: "Dodge", model: "Grand Caravan" })).toBe(
+    "chrysler_town-country-2008",
+  );
+  expect(drawingFor({ make: "Mercury", model: "Mariner", year: 2009, body: "suv" })).toBe(
+    "ford_escape-2008",
+  );
 });
 
 test("every drawing is complete, wordless, and the same when loaded alone", async () => {

@@ -2,6 +2,7 @@ import type { BodyType } from "@junkyard-index/inventory/search-card";
 import { bodies } from "./bodies.ts";
 import { bodyArt, modelArt, wheelArt } from "./car-art.ts";
 import type { MakeSpecs } from "./model-spec.ts";
+import buick from "./models/buick.ts";
 import chevrolet from "./models/chevrolet.ts";
 import chrysler from "./models/chrysler.ts";
 import dodge from "./models/dodge.ts";
@@ -10,6 +11,8 @@ import gmc from "./models/gmc.ts";
 import honda from "./models/honda.ts";
 import hyundai from "./models/hyundai.ts";
 import jeep from "./models/jeep.ts";
+import kia from "./models/kia.ts";
+import mercury from "./models/mercury.ts";
 import nissan from "./models/nissan.ts";
 import pontiac from "./models/pontiac.ts";
 import toyota from "./models/toyota.ts";
@@ -17,6 +20,7 @@ import volkswagen from "./models/volkswagen.ts";
 import { sceneArt } from "./scene-art.ts";
 
 const makes: readonly (readonly [string, MakeSpecs])[] = Object.entries({
+  buick,
   chevrolet,
   chrysler,
   dodge,
@@ -25,6 +29,8 @@ const makes: readonly (readonly [string, MakeSpecs])[] = Object.entries({
   honda,
   hyundai,
   jeep,
+  kia,
+  mercury,
   nissan,
   pontiac,
   toyota,
