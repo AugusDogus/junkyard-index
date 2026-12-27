@@ -174,6 +174,8 @@ const PACKED_CURSOR = "gzip:";
 const PACKED_JSON_PREFIX = "gzip-json-v1:";
 const PACKED_SNAPSHOT_GZIP_PREFIX = "snapshot-gzip-v1:";
 export const R2_CHECKPOINT_STATE_PREFIX = "checkpoint-state/v1/";
+export const R2_TERMINAL_CHECKPOINT_STATE_PREFIX =
+  "terminal-checkpoint-state/v1/";
 export const PACK_CURSOR_BYTES = 1024 * 1024;
 const MAX_CURSOR_BYTES = 64 * 1024 * 1024;
 const MAX_CHECKPOINT_STATE_BYTES = 64 * 1024 * 1024;
@@ -196,11 +198,45 @@ function sanitizePathSegment(value: string): string {
   return value.replace(/[^A-Za-z0-9._-]/gu, "_").slice(0, 128) || "run";
 }
 
+export function isR2EphemeralCheckpointStatePath(path: string): boolean {
+  return path.startsWith(R2_CHECKPOINT_STATE_PREFIX);
+}
+
+export function isR2TerminalCheckpointStatePath(path: string): boolean {
+  return path.startsWith(R2_TERMINAL_CHECKPOINT_STATE_PREFIX);
+}
+
+export function isR2CheckpointStatePath(path: string): boolean {
+  return (
+    isR2EphemeralCheckpointStatePath(path) ||
+    isR2TerminalCheckpointStatePath(path)
+  );
+}
+
 export function buildR2CheckpointStatePath(
   runId: string,
   source: IngestionSource,
 ): string {
   return `${R2_CHECKPOINT_STATE_PREFIX}${source}/${sanitizePathSegment(runId)}/${randomUUID()}.json.gz`;
+}
+
+export function buildR2TerminalCheckpointStatePath(
+  runId: string,
+  source: IngestionSource,
+): string {
+  return `${R2_TERMINAL_CHECKPOINT_STATE_PREFIX}${source}/${sanitizePathSegment(runId)}/${randomUUID()}.json.gz`;
+}
+
+function extractCursorStatePath(cursor: unknown): string | undefined {
+  if (
+    typeof cursor !== "object" ||
+    cursor === null ||
+    !("statePath" in cursor)
+  ) {
+    return undefined;
+  }
+  const raw = (cursor as { statePath?: unknown }).statePath;
+  return typeof raw === "string" && raw.length > 0 ? raw : undefined;
 }
 
 export function packCheckpointState(state: unknown): string {
@@ -569,6 +605,7 @@ export async function handleChunkRequest(
   fetcher?: typeof fetchDurableSourceChunk,
   snapshotStore?: IngestionSnapshotStore,
   requestedAt = Date.now(),
+  loadLegacyBlobCheckpointState?: (path: string) => Promise<unknown>,
 ) {
   const { source } = payload;
   const definition = DURABLE_SOURCE_DEFINITIONS[source];
@@ -648,11 +685,24 @@ export async function handleChunkRequest(
     if (snapshotStore) {
       return (await snapshotStore.load(path)).checkpointState;
     }
-    const blobToken = process.env.BLOB_READ_WRITE_TOKEN?.trim();
-    if (!path.startsWith(R2_CHECKPOINT_STATE_PREFIX) && blobToken) {
-      return (
-        await IngestionSnapshotStore.vercelBlob(blobToken).load(path)
-      ).checkpointState;
+    if (!isR2CheckpointStatePath(path)) {
+      // One-run read-only cutover fallback for existing Vercel Blob checkpoint
+      // states (urgiis terminal cursor and any in-progress checkpoints at deploy
+      // time). Never writes or deletes in Vercel Blob; the returned chunk
+      // migrates the state onto R2 immediately.
+      if (loadLegacyBlobCheckpointState) {
+        const legacyState = await loadLegacyBlobCheckpointState(path);
+        rememberCheckpointState(path, legacyState);
+        return legacyState;
+      }
+      const blobToken = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+      if (blobToken) {
+        const legacyState = (
+          await IngestionSnapshotStore.vercelBlob(blobToken).load(path)
+        ).checkpointState;
+        rememberCheckpointState(path, legacyState);
+        return legacyState;
+      }
     }
     throw new Error(
       `Checkpoint state ${path} is unavailable in R2 handoff and BLOB_READ_WRITE_TOKEN is unset. Prior published inventory is preserved; restart the run to rebuild checkpoint state in R2.`,
@@ -761,6 +811,8 @@ export async function handleChunkRequest(
       weberbrothersDetailCache?.recordedWrites() ?? {};
     const hasWeberbrothersUpdates =
       Object.keys(weberbrothersDetailUpdates).length > 0;
+    const deferralStatePath =
+      payload.checkpointStatePath ?? extractCursorStatePath(cursor);
     return {
       source,
       status: "paused" as const,
@@ -777,8 +829,8 @@ export async function handleChunkRequest(
       errors: formattedError ? [formattedError] : [],
       ...(yardIssues.length > 0 ? { yardIssues } : {}),
       ...(deferralPayload !== undefined ? { deferral: deferralPayload } : {}),
-      ...(payload.checkpointStatePath !== undefined
-        ? { checkpointStatePath: payload.checkpointStatePath }
+      ...(deferralStatePath !== undefined
+        ? { checkpointStatePath: deferralStatePath }
         : payload.checkpointState !== undefined
           ? { checkpointState: payload.checkpointState }
           : {}),
@@ -790,6 +842,11 @@ export async function handleChunkRequest(
       retryAfterMs,
     };
   }
+
+  const terminal = isTerminalChunk(source, {
+    status: chunk.status,
+    cursor: chunk.cursor,
+  } as never);
 
   let nextCursor = chunk.cursor;
   let checkpointStatePersisted = false;
@@ -811,7 +868,9 @@ export async function handleChunkRequest(
       ) as typeof chunk.cursor;
       checkpointStatePersisted = true;
     } else if (typeof chunk.cursor === "object" && chunk.cursor !== null) {
-      const r2StatePath = buildR2CheckpointStatePath(payload.runId, source);
+      const r2StatePath = terminal
+        ? buildR2TerminalCheckpointStatePath(payload.runId, source)
+        : buildR2CheckpointStatePath(payload.runId, source);
       nextCursor = parseDurableSourceCursor(
         source,
         JSON.stringify({
@@ -824,12 +883,51 @@ export async function handleChunkRequest(
       checkpointStatePath = r2StatePath;
       packedCheckpointState = packed;
     }
+  } else if (
+    !snapshotStore &&
+    typeof nextCursor === "object" &&
+    nextCursor !== null
+  ) {
+    const existingStatePath = extractCursorStatePath(nextCursor);
+    if (existingStatePath !== undefined) {
+      const needsLegacyMigration = !isR2CheckpointStatePath(existingStatePath);
+      const needsTerminalPromotion =
+        terminal && isR2EphemeralCheckpointStatePath(existingStatePath);
+      if (needsLegacyMigration || needsTerminalPromotion) {
+        const r2StatePath = terminal
+          ? buildR2TerminalCheckpointStatePath(payload.runId, source)
+          : buildR2CheckpointStatePath(payload.runId, source);
+        let packed: string;
+        if (
+          payload.checkpointStatePath === existingStatePath &&
+          typeof payload.checkpointState === "string"
+        ) {
+          packed = payload.checkpointState;
+          const cached = checkpointStateCache.get(existingStatePath);
+          if (cached !== undefined) {
+            rememberCheckpointState(r2StatePath, cached.state, packed);
+          }
+        } else {
+          const state = await loadCheckpointState(existingStatePath);
+          packed = packCheckpointState(state);
+          rememberCheckpointState(r2StatePath, state, packed);
+        }
+        nextCursor = parseDurableSourceCursor(
+          source,
+          JSON.stringify({
+            ...(nextCursor as Record<string, unknown>),
+            statePath: r2StatePath,
+          }),
+        ) as typeof chunk.cursor;
+        checkpointStatePath = r2StatePath;
+        packedCheckpointState = packed;
+      } else {
+        // Forward the existing R2 state path explicitly alongside the cursor
+        // so the Worker isolate never has to gunzip packed cursors to inspect it.
+        checkpointStatePath = existingStatePath;
+      }
+    }
   }
-
-  const terminal = isTerminalChunk(source, {
-    status: chunk.status,
-    cursor: nextCursor,
-  } as never);
 
   const locationByVin = new Map(
     chunk.vehicles.map((v) => [v.vin, v.locationCode]),
@@ -929,10 +1027,12 @@ export async function handleChunkRequest(
       ? { deferral: pausedWaitDeferral }
       : {}),
     ...(checkpointStatePath !== undefined
-      ? {
-          checkpointStatePath,
-          checkpointState: packedCheckpointState,
-        }
+      ? packedCheckpointState !== undefined
+        ? {
+            checkpointStatePath,
+            checkpointState: packedCheckpointState,
+          }
+        : { checkpointStatePath }
       : chunk.checkpointState !== undefined && !checkpointStatePersisted
         ? { checkpointState: chunk.checkpointState }
         : {}),
@@ -983,6 +1083,7 @@ export function createIngestionContainerHandler(options?: {
   secret?: string;
   fetcher?: typeof fetchDurableSourceChunk;
   snapshotStore?: IngestionSnapshotStore;
+  loadLegacyBlobCheckpointState?: (path: string) => Promise<unknown>;
   maxVehiclesPerResponse?: number;
   idleTracker?: Pick<IdleShutdownTracker, "onRequestStart" | "onRequestEnd">;
   disallowedSources?: ReadonlySet<string>;
@@ -990,6 +1091,7 @@ export function createIngestionContainerHandler(options?: {
   const secret = options?.secret ?? process.env.INGESTION_CONTAINER_SECRET;
   const fetcher = options?.fetcher;
   const snapshotStore = options?.snapshotStore;
+  const loadLegacyBlobCheckpointState = options?.loadLegacyBlobCheckpointState;
   const idleTracker = options?.idleTracker;
   const disallowedSources = options?.disallowedSources;
   const maxVehiclesPerResponse = Math.max(
@@ -1177,6 +1279,7 @@ export function createIngestionContainerHandler(options?: {
             fetcher,
             snapshotStore,
             requestedAt,
+            loadLegacyBlobCheckpointState,
           );
 
           if (result.vehicles.length <= maxVehiclesPerResponse) {

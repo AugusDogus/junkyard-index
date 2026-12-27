@@ -137,23 +137,35 @@ class IngestionPassRunner extends Cloudflare.DurableObject<
 
 const PROGRESS_CHECKPOINT_RETENTION_SECONDS = 60 * 60 * 24 * 7;
 
+export const HANDOFF_SNAPSHOTS_LIFECYCLE_RULES = [
+  {
+    id: "expire-progress-checkpoints",
+    prefix: "progress/v2/",
+    deleteObjectsTransition: {
+      condition: { type: "Age" as const, maxAge: PROGRESS_CHECKPOINT_RETENTION_SECONDS },
+    },
+  },
+  {
+    id: "expire-checkpoint-states",
+    prefix: "checkpoint-state/v1/",
+    deleteObjectsTransition: {
+      condition: { type: "Age" as const, maxAge: PROGRESS_CHECKPOINT_RETENTION_SECONDS },
+    },
+  },
+  {
+    id: "expire-rehearsals",
+    prefix: "rehearsals/",
+    deleteObjectsTransition: {
+      condition: { type: "Age" as const, maxAge: PROGRESS_CHECKPOINT_RETENTION_SECONDS },
+    },
+  },
+];
+
+// Terminal checkpoint states (`terminal-checkpoint-state/v1/`) and terminal
+// cursors (`terminal-cursor/v1/`) stay outside every age-expiry prefix so
+// multi-day baselines never expire.
 const handoffSnapshots = Cloudflare.R2.Bucket("HandoffSnapshots", {
-  lifecycleRules: [
-    {
-      id: "expire-progress-checkpoints",
-      prefix: "progress/v2/",
-      deleteObjectsTransition: {
-        condition: { type: "Age", maxAge: PROGRESS_CHECKPOINT_RETENTION_SECONDS },
-      },
-    },
-    {
-      id: "expire-checkpoint-states",
-      prefix: "checkpoint-state/v1/",
-      deleteObjectsTransition: {
-        condition: { type: "Age", maxAge: PROGRESS_CHECKPOINT_RETENTION_SECONDS },
-      },
-    },
-  ],
+  lifecycleRules: HANDOFF_SNAPSHOTS_LIFECYCLE_RULES,
 });
 
 const passCron = "*/5 4-23 * * *";
@@ -673,8 +685,8 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
   stopContainer: (slotName: string) => Effect.Effect<void>,
   saveHandoff: (snapshot: HandoffSnapshot) => Effect.Effect<void>,
   saveDiagnostics: (diagnostics: RunDiagnostics) => Effect.Effect<void>,
-  saveTerminalCursor: (record: TerminalCursorRecord) => Effect.Effect<void>,
-  loadPreviousCursor: (source: IngestionSource) => Effect.Effect<unknown>,
+  saveTerminalCursor: (record: TerminalCursorRecord) => Effect.Effect<boolean>,
+  loadPreviousCursorRecord: (source: IngestionSource) => Effect.Effect<TerminalCursorRecord | null>,
   progressStoreForSource: (source: IngestionSource) => ProgressCheckpointStore,
   checkpointStateStore: CheckpointStateStore,
   kernelUsageStore: KernelUsageLedgerStore,
@@ -878,7 +890,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                   INCREMENTAL_CURSOR_SOURCES.has(source)
                     ? {
                         ...runParams,
-                        loadPreviousCursor: () => loadPreviousCursor(source),
+                        loadPreviousCursorRecord: () => loadPreviousCursorRecord(source),
                         onTerminalCursor: saveTerminalCursor,
                       }
                     : runParams,
@@ -1062,14 +1074,27 @@ export default DailyIngestion.make(
 
     const saveTerminalCursor = (record: TerminalCursorRecord) =>
       storeTerminalCursor(handoffBucket, record).pipe(
-        Effect.asVoid,
-        Effect.tapCause(() =>
+        Effect.tap((stored) =>
+          stored
+            ? Effect.void
+            : Effect.logWarning(
+                "Skipped ingestion terminal cursor write because payload exceeded size limit",
+                {
+                  source: record.source,
+                  day: record.day,
+                },
+              ),
+        ),
+        Effect.tapCause((cause) =>
           Effect.logWarning("Failed to write ingestion terminal cursor to R2", {
             source: record.source,
             day: record.day,
+            cause: Cause.pretty(cause).slice(0, 500),
           }),
         ),
-        Effect.ignore,
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(false),
+        ),
       );
 
     const saveDiagnostics = (diagnostics: RunDiagnostics) =>
@@ -1087,20 +1112,14 @@ export default DailyIngestion.make(
         Effect.ignore,
       );
 
-    const loadPreviousCursor = (source: IngestionSource) =>
-      readTerminalCursor(handoffBucket, source).pipe(
-        Effect.map((record) => record?.terminalCursor),
-        Effect.catchCause(() => Effect.succeed(undefined)),
-      );
+    const loadPreviousCursorRecord = (source: IngestionSource) =>
+      readTerminalCursor(handoffBucket, source).pipe(Effect.catchCause(() => Effect.succeed(null)));
 
     const progressStoreForSource = (source: IngestionSource) =>
       createSourceProgressStore(handoffBucket, source);
 
     const checkpointStateStore: CheckpointStateStore = {
-      load: (path) =>
-        readCheckpointState(handoffBucket, path).pipe(
-          Effect.catchCause(() => Effect.succeed(null)),
-        ),
+      load: (path) => readCheckpointState(handoffBucket, path),
       save: (path, packed) => storeCheckpointState(handoffBucket, path, packed),
       delete: (paths) => deleteBucketKeys(handoffBucket, paths).pipe(Effect.ignore),
     };
@@ -1257,7 +1276,7 @@ export default DailyIngestion.make(
         saveHandoff,
         saveDiagnostics,
         saveTerminalCursor,
-        loadPreviousCursor,
+        loadPreviousCursorRecord,
         progressStoreForSource,
         checkpointStateStore,
         kernelUsageStore,

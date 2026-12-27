@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { gunzipSync } from "node:zlib";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
 import { Cause, Clock, Duration, Effect, Exit, Option, Result, Schema } from "effect";
 import { isSqlError, LockTimeoutError, type SqlError } from "effect/sql/SqlError";
@@ -35,6 +34,7 @@ import {
   isR2CheckpointStatePath,
   kernelUsageMonth,
   progressStreamedPartKey,
+  type CheckpointStateReadResult,
   type ClearProgressCheckpointOptions,
   type HandoffSnapshot,
   type KernelUsageLedgerReadResult,
@@ -103,7 +103,7 @@ export interface ProgressCheckpointStore {
 }
 
 export interface CheckpointStateStore {
-  readonly load: (path: string) => Effect.Effect<string | null>;
+  readonly load: (path: string) => Effect.Effect<CheckpointStateReadResult>;
   readonly save: (path: string, packed: string) => Effect.Effect<void, unknown>;
   readonly delete?: (paths: readonly string[]) => Effect.Effect<void>;
 }
@@ -408,25 +408,13 @@ const CursorWithStatePath = Schema.Struct({
 
 const decodeCursorWithStatePath = Schema.decodeUnknownOption(CursorWithStatePath);
 const isString = Schema.is(Schema.String);
-const PACKED_CURSOR_PREFIX = "gzip:";
-const MAX_CURSOR_UNPACK_BYTES = 64 * 1024 * 1024;
 
-function extractR2StatePath(cursor: ProgressCheckpoint["cursor"]): string | undefined {
-  let candidate: ProgressCheckpoint["cursor"] = cursor;
-
-  if (isString(cursor) && cursor.startsWith(PACKED_CURSOR_PREFIX)) {
-    try {
-      const text = gunzipSync(Buffer.from(cursor.slice(PACKED_CURSOR_PREFIX.length), "base64"), {
-        maxOutputLength: MAX_CURSOR_UNPACK_BYTES,
-      }).toString("utf8");
-
-      candidate = JSON.parse(text);
-    } catch {
-      return undefined;
-    }
-  }
-
-  const decoded = decodeCursorWithStatePath(candidate);
+/** Inspects only plain uncompressed object cursors for an R2 statePath.
+ * Packed `"gzip:..."` cursors are never gunzipped in the Worker isolate; the
+ * container sends `checkpointStatePath` explicitly in ChunkResponse and
+ * `TerminalCursorRecord.checkpointStatePath` carries it across runs. */
+function extractPlainR2StatePath(cursor: ProgressCheckpoint["cursor"]): string | undefined {
+  const decoded = decodeCursorWithStatePath(cursor);
 
   if (Option.isNone(decoded)) return undefined;
 
@@ -555,6 +543,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
    * Defaults to 24 hours when `resumeDays === 1`. */
   readonly maxCrawlAgeMs?: number;
   readonly loadPreviousCursor?: () => Effect.Effect<unknown>;
+  /** Full prior terminal cursor record including explicit `checkpointStatePath`
+   * so the Worker never has to gunzip packed terminal cursors. */
+  readonly loadPreviousCursorRecord?: () => Effect.Effect<TerminalCursorRecord | null>;
   /** Live per-source crawl context hydrated from Postgres (`pullapart`,
    * `upullrparts`, `pullnsave`, `hollanderstores`). */
   readonly loadSourceContext?: () => Effect.Effect<unknown, unknown>;
@@ -569,8 +560,12 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   /** R2-backed URG IIS captured census seeds (`urgiis-census-seeds/v1/`). */
   readonly loadUrgiisCensusSeeds?: () => Effect.Effect<Readonly<Record<string, string>>>;
   readonly onPublished?: (snapshot: HandoffSnapshot) => Effect.Effect<void>;
-  /** Called after every accepted publish that has a cursor, deferred ones included. */
-  readonly onTerminalCursor?: (record: TerminalCursorRecord) => Effect.Effect<void>;
+  /** Called after every accepted publish that has a cursor, deferred ones included.
+   * Returns `false` or fails when persistence did not commit; superseded terminal
+   * state is deleted only after this succeeds with a non-false result. */
+  readonly onTerminalCursor?: (
+    record: TerminalCursorRecord,
+  ) => Effect.Effect<boolean | void, unknown>;
   readonly onDiagnostics?: (diagnostics: RunDiagnostics) => Effect.Effect<void, unknown>;
   readonly onProviderStatus?: (state: ProviderReportState) => Effect.Effect<void>;
   readonly onTerminalFailure?: (failure: TerminalSourceFailure) => Effect.Effect<void>;
@@ -950,17 +945,157 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       terminalRunId: string,
       publishedAt: number,
       terminalCursor: TerminalCursorRecord["terminalCursor"],
-    ) =>
+      terminalStatePath?: string,
+    ): Effect.Effect<boolean> =>
       params.onTerminalCursor && terminalCursor !== undefined
-        ? params.onTerminalCursor({
-            version: 1,
-            source,
-            day,
-            runId: terminalRunId,
-            publishedAt,
-            terminalCursor,
-          })
-        : Effect.void;
+        ? params
+            .onTerminalCursor({
+              version: 1,
+              source,
+              day,
+              runId: terminalRunId,
+              publishedAt,
+              terminalCursor,
+              ...(terminalStatePath !== undefined
+                ? { checkpointStatePath: terminalStatePath }
+                : undefined),
+            })
+            .pipe(
+              Effect.map((result) => result !== false),
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.interrupt
+                  : Effect.logWarning(
+                      "Failed to persist terminal cursor; preserving prior terminal checkpoint state",
+                      {
+                        source,
+                        day,
+                        runId: terminalRunId,
+                        cause: Cause.pretty(cause).slice(0, 500),
+                      },
+                    ).pipe(Effect.as(false)),
+              ),
+            )
+        : Effect.succeed(false);
+
+    /** Persists the new terminal cursor FIRST, and deletes any superseded prior
+     * terminal checkpoint state ONLY AFTER the new terminal cursor is durably
+     * confirmed. A failed or skipped cursor save always preserves the prior
+     * terminal state so the active cursor never points at deleted R2 state. */
+    const finalizePublishedCheckpointState = Effect.fnUntraced(function* (opts: {
+      readonly terminalRunId: string;
+      readonly completedAt: number;
+      readonly terminalCursor: unknown;
+      readonly activeStatePath: string | undefined;
+      readonly priorTerminalStatePath: string | undefined;
+      readonly extraPartKeys?: readonly string[];
+      readonly afterTerminalCursorSaved?: Effect.Effect<void> | undefined;
+    }) {
+      const candidateTerminalStatePath =
+        opts.activeStatePath ?? extractPlainR2StatePath(opts.terminalCursor);
+
+      const publishedTerminalStatePath =
+        params.onTerminalCursor !== undefined &&
+        opts.terminalCursor !== null &&
+        opts.terminalCursor !== undefined &&
+        candidateTerminalStatePath !== undefined &&
+        isR2CheckpointStatePath(candidateTerminalStatePath)
+          ? candidateTerminalStatePath
+          : undefined;
+
+      const cursorSaved =
+        opts.terminalCursor !== null && opts.terminalCursor !== undefined
+          ? yield* saveTerminalCursor(
+              opts.terminalRunId,
+              opts.completedAt,
+              opts.terminalCursor,
+              publishedTerminalStatePath,
+            )
+          : false;
+
+      if (opts.afterTerminalCursorSaved !== undefined) {
+        yield* opts.afterTerminalCursorSaved;
+      }
+
+      const preservePaths: string[] = [];
+
+      if (params.onTerminalCursor !== undefined) {
+        if (cursorSaved) {
+          if (publishedTerminalStatePath !== undefined) {
+            preservePaths.push(publishedTerminalStatePath);
+          }
+        } else if (
+          opts.priorTerminalStatePath !== undefined &&
+          isR2CheckpointStatePath(opts.priorTerminalStatePath)
+        ) {
+          preservePaths.push(opts.priorTerminalStatePath);
+          yield* Effect.logWarning(
+            "Preserving superseded terminal checkpoint state because saving the new terminal cursor did not succeed",
+            {
+              source,
+              day,
+              runId: opts.terminalRunId,
+              preservedPath: opts.priorTerminalStatePath,
+            },
+          );
+        }
+      }
+
+      const preserveSet = new Set(preservePaths);
+
+      const staleCheckpointStates = collectTrackedCheckpointStateKeys().filter(
+        (path) => !preserveSet.has(path),
+      );
+
+      if (
+        params.onTerminalCursor !== undefined &&
+        cursorSaved &&
+        opts.priorTerminalStatePath !== undefined &&
+        isR2CheckpointStatePath(opts.priorTerminalStatePath) &&
+        !preserveSet.has(opts.priorTerminalStatePath)
+      ) {
+        staleCheckpointStates.push(opts.priorTerminalStatePath);
+      }
+
+      if (progressStore) {
+        yield* progressStore.clear(day, source, {
+          ...(opts.extraPartKeys !== undefined ? { extraPartKeys: opts.extraPartKeys } : undefined),
+          ...(preservePaths.length > 0
+            ? { preserveCheckpointStatePaths: preservePaths }
+            : undefined),
+        });
+      }
+
+      yield* deleteCheckpointStatePaths(staleCheckpointStates);
+    });
+
+    const loadCheckpointStateWithRetry = Effect.fnUntraced(function* (path: string) {
+      if (!params.checkpointStateStore) {
+        return { status: "missing" } satisfies CheckpointStateReadResult;
+      }
+
+      for (let attemptIndex = 0; ; attemptIndex += 1) {
+        const result = yield* params.checkpointStateStore.load(path);
+
+        if (result.status !== "read_error") return result;
+
+        const delayMs = partIoBackoffMs[attemptIndex];
+
+        if (delayMs === undefined) return result;
+
+        yield* Effect.logWarning("Retrying R2 checkpoint state read after transient error", {
+          source,
+          day,
+          runId,
+          path,
+          attempt: attemptIndex + 1,
+          maxRetries: partIoBackoffMs.length,
+          delayMs,
+          error: result.message,
+        });
+        yield* sleep(delayMs);
+      }
+    });
 
     const saveCheckpointAndPruneObsolete = Effect.fnUntraced(function* (
       checkpoint: ProgressCheckpoint,
@@ -1460,21 +1595,13 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         }
 
         // Checkpoints from before the cursor was kept hold null.
-        if (terminalCursor !== null)
-          yield* saveTerminalCursor(pendingPublish.runId, completedAt, terminalCursor);
-
-        const publishedTerminalStatePath =
-          params.onTerminalCursor !== undefined && terminalCursor !== null
-            ? extractR2StatePath(terminalCursor)
-            : undefined;
-
-        if (progressStore) {
-          yield* progressStore.clear(day, source, {
-            ...(publishedTerminalStatePath !== undefined
-              ? { preserveCheckpointStatePaths: [publishedTerminalStatePath] }
-              : undefined),
-          });
-        }
+        yield* finalizePublishedCheckpointState({
+          terminalRunId: pendingPublish.runId,
+          completedAt,
+          terminalCursor,
+          activeStatePath: pending.checkpointStatePath,
+          priorTerminalStatePath: pending.previousTerminalStatePath,
+        });
 
         if (params.onProviderStatus) yield* params.onProviderStatus("published");
 
@@ -1548,8 +1675,13 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       reportedDuplicates = resumed.reportedDuplicates;
       cursor = resumed.cursor;
       checkpointState = resumed.checkpointState;
-      checkpointStatePath = resumed.checkpointStatePath ?? extractR2StatePath(resumed.cursor);
+      checkpointStatePath = resumed.checkpointStatePath ?? extractPlainR2StatePath(resumed.cursor);
       persistedManifestStatePath = checkpointStatePath;
+      initialTerminalStatePath =
+        resumed.previousTerminalStatePath !== undefined &&
+        isR2CheckpointStatePath(resumed.previousTerminalStatePath)
+          ? resumed.previousTerminalStatePath
+          : undefined;
       consecutiveCooldowns = resumed.consecutiveCooldowns ?? 0;
       crawlStartedAt = checkpointCrawlStartedAt(resumed) ?? startedAt;
       collector = createRunDiagnosticCollector(resumed.diagnostics);
@@ -1577,12 +1709,27 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     // Release checkpoint arrays before entering the chunk loop to keep Worker RSS low.
     resumed = null;
 
-    let initialPreviousCursor: unknown =
-      !completed && cursor === undefined && params.loadPreviousCursor !== undefined
-        ? yield* params.loadPreviousCursor()
-        : undefined;
+    let initialPreviousCursor: unknown = undefined;
 
-    initialTerminalStatePath = extractR2StatePath(initialPreviousCursor);
+    if (!completed && cursor === undefined) {
+      if (params.loadPreviousCursorRecord !== undefined) {
+        const record = yield* params.loadPreviousCursorRecord();
+
+        if (record !== null) {
+          initialPreviousCursor = record.terminalCursor;
+
+          const candidatePath =
+            record.checkpointStatePath ?? extractPlainR2StatePath(record.terminalCursor);
+
+          if (candidatePath !== undefined && isR2CheckpointStatePath(candidatePath)) {
+            initialTerminalStatePath = candidatePath;
+          }
+        }
+      } else if (params.loadPreviousCursor !== undefined) {
+        initialPreviousCursor = yield* params.loadPreviousCursor();
+        initialTerminalStatePath = extractPlainR2StatePath(initialPreviousCursor);
+      }
+    }
 
     let postgresSourceContext: unknown = undefined;
 
@@ -2004,14 +2151,39 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           ) {
             obsoleteCheckpointStatePaths.add(previousPath);
           }
-        }
 
-        checkpointStatePath = chunk.checkpointStatePath;
-        checkpointState = chunk.checkpointState;
+          checkpointStatePath = chunk.checkpointStatePath;
+          checkpointState = chunk.checkpointState;
+        } else if (chunk.checkpointState !== undefined) {
+          checkpointStatePath = chunk.checkpointStatePath;
+          checkpointState = chunk.checkpointState;
+        } else {
+          // Container explicitly carried forward an unchanged R2 checkpointStatePath
+          // without re-emitting the payload (and without forcing the Worker to
+          // gunzip the cursor).
+          if (previousPath !== chunk.checkpointStatePath) {
+            if (
+              previousPath !== undefined &&
+              isR2CheckpointStatePath(previousPath) &&
+              previousPath !== initialTerminalStatePath
+            ) {
+              obsoleteCheckpointStatePaths.add(previousPath);
+            }
+
+            checkpointStatePath = chunk.checkpointStatePath;
+
+            if (chunk.checkpointStatePath !== initialTerminalStatePath) {
+              checkpointState = undefined;
+            }
+          }
+        }
       } else if (chunk.checkpointState !== undefined) {
         checkpointState = chunk.checkpointState;
       } else {
-        const nextCursorStatePath = extractR2StatePath(chunk.cursor);
+        const nextCursorStatePath =
+          chunk.checkpointStatePath !== undefined
+            ? undefined
+            : extractPlainR2StatePath(chunk.cursor);
 
         if (nextCursorStatePath === undefined || nextCursorStatePath !== checkpointStatePath) {
           if (
@@ -2068,8 +2240,15 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
               ? { ...baseCheckpoint, checkpointState }
               : baseCheckpoint;
 
+        const withPriorTerminal =
+          initialTerminalStatePath !== undefined
+            ? { ...withState, previousTerminalStatePath: initialTerminalStatePath }
+            : withState;
+
         const withCooldowns =
-          consecutiveCooldowns > 0 ? { ...withState, consecutiveCooldowns } : withState;
+          consecutiveCooldowns > 0
+            ? { ...withPriorTerminal, consecutiveCooldowns }
+            : withPriorTerminal;
 
         return checkpointDiagnostics !== undefined
           ? { ...withCooldowns, diagnostics: checkpointDiagnostics }
@@ -2112,8 +2291,15 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             ? { ...baseCheckpoint, checkpointState }
             : baseCheckpoint;
 
+      const withPriorTerminal =
+        initialTerminalStatePath !== undefined
+          ? { ...withState, previousTerminalStatePath: initialTerminalStatePath }
+          : withState;
+
       const withCooldowns =
-        consecutiveCooldowns > 0 ? { ...withState, consecutiveCooldowns } : withState;
+        consecutiveCooldowns > 0
+          ? { ...withPriorTerminal, consecutiveCooldowns }
+          : withPriorTerminal;
 
       return checkpointDiagnostics !== undefined
         ? { ...withCooldowns, diagnostics: checkpointDiagnostics }
@@ -2195,12 +2381,30 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         const neededStatePath =
           checkpointStatePath ?? (cursor === undefined ? initialTerminalStatePath : undefined);
 
-        if (neededStatePath !== undefined && params.checkpointStateStore) {
+        if (
+          neededStatePath !== undefined &&
+          isR2CheckpointStatePath(neededStatePath) &&
+          params.checkpointStateStore
+        ) {
           if (checkpointState === undefined) {
-            const loaded = yield* params.checkpointStateStore.load(neededStatePath);
+            const loaded = yield* loadCheckpointStateWithRetry(neededStatePath);
 
-            if (loaded !== null) {
-              checkpointState = loaded;
+            switch (loaded.status) {
+              case "found":
+                checkpointState = loaded.packed;
+                break;
+              case "read_error":
+                return yield* holdStorageUnavailable(
+                  "read",
+                  `Failed to read checkpoint state ${neededStatePath} for ${source} (${day}) from R2: ${loaded.message}`,
+                );
+              case "corrupt":
+                return yield* holdStorageUnavailable(
+                  "read",
+                  `Corrupt checkpoint state ${neededStatePath} for ${source} (${day}) in R2: ${loaded.reason}`,
+                );
+              case "missing":
+                break;
             }
           }
 
@@ -2910,6 +3114,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
               crawlStartedAt,
               cursor: cursor ?? null,
               ...(checkpointStatePath !== undefined ? { checkpointStatePath } : undefined),
+              ...(initialTerminalStatePath !== undefined
+                ? { previousTerminalStatePath: initialTerminalStatePath }
+                : undefined),
               pendingPublish: committedIdentity,
               pagesProcessed,
               raw,
@@ -2930,6 +3137,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
               crawlStartedAt,
               cursor: cursor ?? null,
               ...(checkpointStatePath !== undefined ? { checkpointStatePath } : undefined),
+              ...(initialTerminalStatePath !== undefined
+                ? { previousTerminalStatePath: initialTerminalStatePath }
+                : undefined),
               pendingPublish: committedIdentity,
               pagesProcessed,
               raw,
@@ -3033,62 +3243,50 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         );
       }
 
-      yield* saveTerminalCursor(committedIdentity.runId, completedAt, cursor);
+      const saveHandoffAfterCursor = params.onPublished
+        ? Effect.gen(function* () {
+            const handoffVehicles = yield* loadAllVehiclesForHandoff();
 
-      if (params.onPublished) {
-        const handoffVehicles = yield* loadAllVehiclesForHandoff();
+            if (handoffVehicles !== null && params.onPublished) {
+              const observedVins = [
+                ...new Set([
+                  ...handoffVehicles.map((v) => v.vin),
+                  ...observations.flatMap((o) =>
+                    acceptedCodes.has(o.locationCode) ? [o.vin] : [],
+                  ),
+                ]),
+              ].sort();
 
-        if (handoffVehicles !== null) {
-          const observedVins = [
-            ...new Set([
-              ...handoffVehicles.map((v) => v.vin),
-              ...observations.flatMap((o) => (acceptedCodes.has(o.locationCode) ? [o.vin] : [])),
-            ]),
-          ].sort();
+              yield* params.onPublished({
+                version: 1,
+                source,
+                day,
+                runId: committedIdentity.runId,
+                publishedAt: completedAt,
+                terminalCursor: cursor,
+                pagesProcessed,
+                vehiclesProcessed: Math.max(processed, handoffVehicles.length + rejected),
+                uniqueVehicles: handoffVehicles.length,
+                duplicateVehicles: reportedDuplicates,
+                rejectedVehicles: rejected,
+                errors: [],
+                vehicles: handoffVehicles,
+                yards,
+                observedVins,
+              });
+            }
+          })
+        : undefined;
 
-          yield* params.onPublished({
-            version: 1,
-            source,
-            day,
-            runId: committedIdentity.runId,
-            publishedAt: completedAt,
-            terminalCursor: cursor,
-            pagesProcessed,
-            vehiclesProcessed: Math.max(processed, handoffVehicles.length + rejected),
-            uniqueVehicles: handoffVehicles.length,
-            duplicateVehicles: reportedDuplicates,
-            rejectedVehicles: rejected,
-            errors: [],
-            vehicles: handoffVehicles,
-            yards,
-            observedVins,
-          });
-        }
-      }
-
-      const publishedTerminalStatePath =
-        params.onTerminalCursor !== undefined ? extractR2StatePath(cursor) : undefined;
-
-      const staleCheckpointStates = collectTrackedCheckpointStateKeys(publishedTerminalStatePath);
-
-      if (
-        params.onTerminalCursor !== undefined &&
-        initialTerminalStatePath !== undefined &&
-        initialTerminalStatePath !== publishedTerminalStatePath
-      ) {
-        staleCheckpointStates.push(initialTerminalStatePath);
-      }
-
-      if (progressStore) {
-        yield* progressStore.clear(day, source, {
-          extraPartKeys: collectTrackedPartKeys(),
-          ...(publishedTerminalStatePath !== undefined
-            ? { preserveCheckpointStatePaths: [publishedTerminalStatePath] }
-            : undefined),
-        });
-      }
-
-      yield* deleteCheckpointStatePaths(staleCheckpointStates);
+      yield* finalizePublishedCheckpointState({
+        terminalRunId: committedIdentity.runId,
+        completedAt,
+        terminalCursor: cursor,
+        activeStatePath: checkpointStatePath,
+        priorTerminalStatePath: initialTerminalStatePath,
+        extraPartKeys: collectTrackedPartKeys(),
+        afterTerminalCursorSaved: saveHandoffAfterCursor,
+      });
 
       if (params.onProviderStatus) yield* params.onProviderStatus("published");
 
@@ -3180,6 +3378,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           crawlStartedAt,
           cursor: cursor ?? null,
           ...(checkpointStatePath !== undefined ? { checkpointStatePath } : undefined),
+          ...(initialTerminalStatePath !== undefined
+            ? { previousTerminalStatePath: initialTerminalStatePath }
+            : undefined),
           pendingPublish: checkpointIdentity,
           pagesProcessed,
           raw,
@@ -3206,6 +3407,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         crawlStartedAt,
         cursor: cursor ?? null,
         ...(checkpointStatePath !== undefined ? { checkpointStatePath } : undefined),
+        ...(initialTerminalStatePath !== undefined
+          ? { previousTerminalStatePath: initialTerminalStatePath }
+          : undefined),
         pendingPublish: checkpointIdentity,
         pagesProcessed,
         raw,
@@ -3422,6 +3626,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             // The next crawl continues from here once this census is published.
             cursor: cursor ?? null,
             ...(checkpointStatePath !== undefined ? { checkpointStatePath } : undefined),
+            ...(initialTerminalStatePath !== undefined
+              ? { previousTerminalStatePath: initialTerminalStatePath }
+              : undefined),
             pendingPublish: identity,
             pagesProcessed: 0,
             raw: 0,
@@ -3570,59 +3777,48 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       );
     }
 
-    yield* saveTerminalCursor(identity.runId, completedAt, cursor);
+    const saveHandoffAfterCursor = params.onPublished
+      ? Effect.gen(function* () {
+          const handoffVehicles = yield* loadAllVehiclesForHandoff();
 
-    if (params.onPublished) {
-      const handoffVehicles = yield* loadAllVehiclesForHandoff();
+          if (handoffVehicles !== null && params.onPublished) {
+            const observedVins = [
+              ...new Set([
+                ...handoffVehicles.map((v) => v.vin),
+                ...extraObserved.map((o) => o.vin),
+              ]),
+            ].sort();
 
-      if (handoffVehicles !== null) {
-        const observedVins = [
-          ...new Set([...handoffVehicles.map((v) => v.vin), ...extraObserved.map((o) => o.vin)]),
-        ].sort();
+            yield* params.onPublished({
+              version: 1,
+              source,
+              day,
+              runId: identity.runId,
+              publishedAt: completedAt,
+              terminalCursor: cursor,
+              pagesProcessed,
+              vehiclesProcessed: Math.max(processed, handoffVehicles.length + rejected),
+              uniqueVehicles: handoffVehicles.length,
+              duplicateVehicles: reportedDuplicates,
+              rejectedVehicles: rejected,
+              errors: [],
+              vehicles: handoffVehicles,
+              yards,
+              observedVins,
+            });
+          }
+        })
+      : undefined;
 
-        yield* params.onPublished({
-          version: 1,
-          source,
-          day,
-          runId: identity.runId,
-          publishedAt: completedAt,
-          terminalCursor: cursor,
-          pagesProcessed,
-          vehiclesProcessed: Math.max(processed, handoffVehicles.length + rejected),
-          uniqueVehicles: handoffVehicles.length,
-          duplicateVehicles: reportedDuplicates,
-          rejectedVehicles: rejected,
-          errors: [],
-          vehicles: handoffVehicles,
-          yards,
-          observedVins,
-        });
-      }
-    }
-
-    const publishedTerminalStatePath =
-      params.onTerminalCursor !== undefined ? extractR2StatePath(cursor) : undefined;
-
-    const staleCheckpointStates = collectTrackedCheckpointStateKeys(publishedTerminalStatePath);
-
-    if (
-      params.onTerminalCursor !== undefined &&
-      initialTerminalStatePath !== undefined &&
-      initialTerminalStatePath !== publishedTerminalStatePath
-    ) {
-      staleCheckpointStates.push(initialTerminalStatePath);
-    }
-
-    if (progressStore) {
-      yield* progressStore.clear(day, source, {
-        extraPartKeys: collectTrackedPartKeys(),
-        ...(publishedTerminalStatePath !== undefined
-          ? { preserveCheckpointStatePaths: [publishedTerminalStatePath] }
-          : undefined),
-      });
-    }
-
-    yield* deleteCheckpointStatePaths(staleCheckpointStates);
+    yield* finalizePublishedCheckpointState({
+      terminalRunId: identity.runId,
+      completedAt,
+      terminalCursor: cursor,
+      activeStatePath: checkpointStatePath,
+      priorTerminalStatePath: initialTerminalStatePath,
+      extraPartKeys: collectTrackedPartKeys(),
+      afterTerminalCursorSaved: saveHandoffAfterCursor,
+    });
 
     if (params.onProviderStatus) yield* params.onProviderStatus("published");
 

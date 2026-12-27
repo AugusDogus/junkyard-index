@@ -337,7 +337,9 @@ describe("IngestionContainer placement constraints", () => {
     expect(props.env.NEXT_PUBLIC_APP_URL).toBe("https://junkyardindex.com");
     expect(Redacted.value(props.env.INGESTION_CONTAINER_SECRET)).toBe("test-ingestion-secret");
 
-    // Stage 2b: container props never forward Turso, Upstash, or Vercel Blob credentials.
+    // Stage 2b: container props never forward Turso or Upstash credentials,
+    // and optionally forward BLOB_READ_WRITE_TOKEN only as a one-run read-only
+    // cutover fallback for existing Vercel Blob checkpoint states.
     const propsWithLegacyEnv = await Effect.runPromise(
       ingestionContainerProps.pipe(
         Effect.provide(
@@ -359,7 +361,12 @@ describe("IngestionContainer placement constraints", () => {
     expect("TURSO_AUTH_TOKEN" in propsWithLegacyEnv.env).toBe(false);
     expect("UPSTASH_REDIS_REST_URL" in propsWithLegacyEnv.env).toBe(false);
     expect("UPSTASH_REDIS_REST_TOKEN" in propsWithLegacyEnv.env).toBe(false);
-    expect("BLOB_READ_WRITE_TOKEN" in propsWithLegacyEnv.env).toBe(false);
+    expect("BLOB_READ_WRITE_TOKEN" in props.env).toBe(false);
+    expect(
+      propsWithLegacyEnv.env.BLOB_READ_WRITE_TOKEN !== undefined
+        ? Redacted.value(propsWithLegacyEnv.env.BLOB_READ_WRITE_TOKEN)
+        : undefined,
+    ).toBe("vercel_blob_rw_legacy");
   });
 
   it("serializes constraints.regions and constraints.jurisdiction verbatim on create and update", async () => {

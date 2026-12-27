@@ -12,6 +12,8 @@ import {
   diagnosticsRunKey,
   handoffKey,
   isR2CheckpointStatePath,
+  isR2EphemeralCheckpointStatePath,
+  isR2TerminalCheckpointStatePath,
   kernelUsageKey,
   kernelUsageMonth,
   mergeAutorecyclerOrgGeos,
@@ -20,6 +22,8 @@ import {
   parseDiagnosticsPath,
   parseHandoffPath,
   progressStreamedPartKey,
+  R2_EPHEMERAL_CHECKPOINT_STATE_PREFIX,
+  R2_TERMINAL_CHECKPOINT_STATE_PREFIX,
   readAutorecyclerOrgGeos,
   readCheckpointState,
   readHandoffSnapshot,
@@ -45,6 +49,7 @@ import {
   type ProgressCheckpointV2,
 } from "./handoff-store.ts";
 import { CheckpointDiagnostics, type RunDiagnostics } from "./run-diagnostics.ts";
+import { HANDOFF_SNAPSHOTS_LIFECYCLE_RULES } from "../ingestion-worker.ts";
 
 function toText(value: string | Uint8Array): string {
   return value instanceof Uint8Array ? new TextDecoder().decode(value) : value;
@@ -1501,9 +1506,10 @@ describe("handoff-store", () => {
     ).toBe(false);
 
     await Effect.runPromise(storeCheckpointState(r2.bucket, statePath, "gzip:H4sIAAAAAAAA"));
-    expect(await Effect.runPromise(readCheckpointState(r2.bucket, statePath))).toBe(
-      "gzip:H4sIAAAAAAAA",
-    );
+    expect(await Effect.runPromise(readCheckpointState(r2.bucket, statePath))).toEqual({
+      status: "found",
+      packed: "gzip:H4sIAAAAAAAA",
+    });
 
     const manifest: ProgressCheckpointV2 = {
       version: 2,
@@ -1552,5 +1558,114 @@ describe("handoff-store", () => {
     await Effect.runPromise(storeProgressCheckpoint(deletableBucket, manifest));
     await Effect.runPromise(clearProgressCheckpoint(deletableBucket, "2026-12-27", "autorecycler"));
     expect(r2.objects.has(statePath)).toBe(false);
+  });
+
+  it("readCheckpointState distinguishes found, missing, corrupt, and read_error results without returning null on R2 failures", async () => {
+    const objects = new Map<string, string>();
+    let failNextGet: Error | null = null;
+    let failNextText: Error | null = null;
+
+    const bucket: HandoffBucket = {
+      put: (key, value) => {
+        objects.set(key, toText(value));
+
+        return Effect.succeed(null);
+      },
+      get: (key) =>
+        Effect.suspend(() => {
+          if (failNextGet !== null) {
+            const err = failNextGet;
+            failNextGet = null;
+
+            return Effect.fail(err);
+          }
+
+          const value = objects.get(key);
+
+          if (value === undefined) return Effect.succeed(null);
+
+          return Effect.succeed({
+            text: () =>
+              Effect.suspend(() => {
+                if (failNextText !== null) {
+                  const err = failNextText;
+                  failNextText = null;
+
+                  return Effect.fail(err);
+                }
+
+                return Effect.succeed(value);
+              }),
+          });
+        }),
+    };
+
+    const key = "terminal-checkpoint-state/v1/urgiis/run-1/00000000-0001.json.gz";
+
+    expect(await Effect.runPromise(readCheckpointState(bucket, key))).toEqual({
+      status: "missing",
+    });
+
+    failNextGet = new Error("R2 GET 503 Service Unavailable");
+    expect(await Effect.runPromise(readCheckpointState(bucket, key))).toMatchObject({
+      status: "read_error",
+      message: expect.stringContaining("R2 GET 503 Service Unavailable"),
+    });
+
+    await Effect.runPromise(storeCheckpointState(bucket, key, "gzip:H4sIAAAAAAAA"));
+    expect(await Effect.runPromise(readCheckpointState(bucket, key))).toEqual({
+      status: "found",
+      packed: "gzip:H4sIAAAAAAAA",
+    });
+
+    failNextText = new Error("R2 stream reset mid-read");
+    expect(await Effect.runPromise(readCheckpointState(bucket, key))).toMatchObject({
+      status: "read_error",
+      message: expect.stringContaining("R2 stream reset mid-read"),
+    });
+
+    objects.set(key, "");
+    expect(await Effect.runPromise(readCheckpointState(bucket, key))).toMatchObject({
+      status: "corrupt",
+    });
+
+    objects.set(key, "gzip:");
+    expect(await Effect.runPromise(readCheckpointState(bucket, key))).toMatchObject({
+      status: "corrupt",
+    });
+
+    objects.set(key, "{not-valid-json");
+    expect(await Effect.runPromise(readCheckpointState(bucket, key))).toMatchObject({
+      status: "corrupt",
+    });
+  });
+
+  it("keeps terminal checkpoint states under a dedicated prefix outside every R2 lifecycle expiry rule", () => {
+    const ephemeralPath = `${R2_EPHEMERAL_CHECKPOINT_STATE_PREFIX}urgiis/run-1/00000000-0001.json.gz`;
+    const terminalPath = `${R2_TERMINAL_CHECKPOINT_STATE_PREFIX}urgiis/run-1/00000000-0002.json.gz`;
+    const legacyBlobPath = "ingestion-runs/run-1/urgiis/checkpoint-state/state.json.gz";
+
+    expect(isR2EphemeralCheckpointStatePath(ephemeralPath)).toBe(true);
+    expect(isR2TerminalCheckpointStatePath(ephemeralPath)).toBe(false);
+    expect(isR2CheckpointStatePath(ephemeralPath)).toBe(true);
+
+    expect(isR2EphemeralCheckpointStatePath(terminalPath)).toBe(false);
+    expect(isR2TerminalCheckpointStatePath(terminalPath)).toBe(true);
+    expect(isR2CheckpointStatePath(terminalPath)).toBe(true);
+
+    expect(isR2EphemeralCheckpointStatePath(legacyBlobPath)).toBe(false);
+    expect(isR2TerminalCheckpointStatePath(legacyBlobPath)).toBe(false);
+    expect(isR2CheckpointStatePath(legacyBlobPath)).toBe(false);
+
+    // Ephemeral pass checkpoint states ARE covered by the 7-day expiry lifecycle rule.
+    expect(
+      HANDOFF_SNAPSHOTS_LIFECYCLE_RULES.some((rule) => ephemeralPath.startsWith(rule.prefix)),
+    ).toBe(true);
+
+    // Terminal checkpoint states and terminal cursors MUST NOT match ANY R2 expiry rule.
+    for (const rule of HANDOFF_SNAPSHOTS_LIFECYCLE_RULES) {
+      expect(terminalPath.startsWith(rule.prefix)).toBe(false);
+      expect(terminalCursorKey("urgiis").startsWith(rule.prefix)).toBe(false);
+    }
   });
 });
