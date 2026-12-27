@@ -34,6 +34,7 @@ import {
   progressStreamedPartKey,
   type ClearProgressCheckpointOptions,
   type HandoffSnapshot,
+  type KernelUsageLedgerReadResult,
   type ProgressCheckpoint,
   type ProgressCheckpointReadResult,
   type ProgressCheckpointV1,
@@ -42,6 +43,7 @@ import {
   type StreamedVehiclePartRef,
   type TerminalCursorRecord,
   type VinYardGroup,
+  type WeberbrothersDetailCacheReadResult,
 } from "./handoff-store.ts";
 import { METERED_KERNEL_SOURCES, packContextData } from "./source-context.ts";
 import { createRunDiagnosticCollector, type RunDiagnostics } from "./run-diagnostics.ts";
@@ -97,7 +99,7 @@ export interface KernelUsageLedgerStore {
   readonly load: (
     source: IngestionSource,
     month: string,
-  ) => Effect.Effect<readonly KernelUsageEvent[]>;
+  ) => Effect.Effect<KernelUsageLedgerReadResult, unknown>;
   readonly merge: (
     source: IngestionSource,
     month: string,
@@ -111,9 +113,14 @@ export interface AutorecyclerOrgGeoLedgerStore {
 }
 
 export interface WeberbrothersDetailCacheStore {
-  readonly load: (nowMs: number) => Effect.Effect<WeberbrothersDetailCacheMap>;
+  readonly load: (nowMs: number) => Effect.Effect<WeberbrothersDetailCacheReadResult, unknown>;
   readonly merge: (updates: WeberbrothersDetailCacheMap, nowMs: number) => Effect.Effect<void>;
 }
+
+const REQUIRED_POSTGRES_CONTEXT_SOURCES: ReadonlySet<IngestionSource> = new Set<IngestionSource>([
+  "pullapart",
+  "hollanderstores",
+]);
 
 const MAX_VEHICLES_PER_PART = 1000;
 const MAX_CHUNKS_PER_RUN = 250;
@@ -373,7 +380,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly loadPreviousCursor?: () => Effect.Effect<unknown>;
   /** Live per-source crawl context hydrated from Postgres (`pullapart`,
    * `upullrparts`, `pullnsave`, `hollanderstores`). */
-  readonly loadSourceContext?: () => Effect.Effect<unknown>;
+  readonly loadSourceContext?: () => Effect.Effect<unknown, unknown>;
   /** R2-backed monthly Kernel browser spend ledger for metered sources. */
   readonly kernelUsageStore?: KernelUsageLedgerStore;
   /** R2-backed AutoRecycler organization geo cache (seeded from Turso). */
@@ -1177,10 +1184,66 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         ? yield* params.loadPreviousCursor()
         : undefined;
 
-    const postgresSourceContext: unknown =
-      !completed && params.loadSourceContext !== undefined
-        ? yield* params.loadSourceContext()
-        : undefined;
+    let postgresSourceContext: unknown = undefined;
+
+    if (!completed && params.loadSourceContext !== undefined) {
+      const loadContext = params.loadSourceContext;
+      let contextLoaded = false;
+      let lastContextError = "";
+
+      for (let attemptIndex = 0; ; attemptIndex += 1) {
+        const result = yield* loadContext().pipe(
+          Effect.matchCause({
+            onFailure: (cause) => ({
+              ok: false as const,
+              interrupted: Cause.hasInterruptsOnly(cause),
+              message: Cause.pretty(cause).slice(0, 500),
+            }),
+            onSuccess: (value) => ({ ok: true as const, value }),
+          }),
+        );
+
+        if (result.ok) {
+          postgresSourceContext = result.value;
+          contextLoaded = true;
+          break;
+        }
+
+        if (result.interrupted) return yield* Effect.interrupt;
+
+        lastContextError = result.message;
+        const delayMs = partIoBackoffMs[attemptIndex];
+
+        if (delayMs === undefined) break;
+
+        yield* Effect.logWarning("Retrying Postgres source crawl context load after error", {
+          source,
+          day,
+          runId,
+          attempt: attemptIndex + 1,
+          maxRetries: partIoBackoffMs.length,
+          delayMs,
+          error: result.message,
+        });
+        yield* sleep(delayMs);
+      }
+
+      if (!contextLoaded) {
+        if (REQUIRED_POSTGRES_CONTEXT_SOURCES.has(source)) {
+          return yield* holdStorageUnavailable(
+            "read",
+            `Failed to load required Postgres crawl context for ${source} after retries: ${lastContextError}`,
+          );
+        }
+
+        yield* Effect.logWarning("Proceeding without optional Postgres source crawl context", {
+          source,
+          day,
+          runId,
+          error: lastContextError,
+        });
+      }
+    }
 
     let autorecyclerOrgs: AutorecyclerOrgGeoRecord[] | undefined = undefined;
 
@@ -1202,8 +1265,58 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       postgresSourceContext === undefined &&
       params.weberbrothersDetailCacheStore !== undefined
     ) {
-      const loaded = yield* params.weberbrothersDetailCacheStore.load(startedAt);
-      weberbrothersEntries = { ...loaded };
+      const weberStore = params.weberbrothersDetailCacheStore;
+      let loadedEntries: WeberbrothersDetailCacheMap | null = null;
+      let lastWeberError = "";
+
+      for (let attemptIndex = 0; ; attemptIndex += 1) {
+        const result = yield* weberStore.load(startedAt).pipe(
+          Effect.catchCause((cause): Effect.Effect<WeberbrothersDetailCacheReadResult> =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.succeed({
+                  status: "read_error",
+                  message: Cause.pretty(cause).slice(0, 500),
+                }),
+          ),
+        );
+
+        if (result.status === "found") {
+          loadedEntries = result.entries;
+          break;
+        }
+
+        if (result.status === "missing") {
+          loadedEntries = {};
+          break;
+        }
+
+        lastWeberError = result.status === "corrupt" ? result.reason : result.message;
+        const delayMs = partIoBackoffMs[attemptIndex];
+
+        if (delayMs === undefined) break;
+
+        yield* Effect.logWarning("Retrying Weber Brothers R2 detail cache load after error", {
+          source,
+          day,
+          runId,
+          status: result.status,
+          attempt: attemptIndex + 1,
+          maxRetries: partIoBackoffMs.length,
+          delayMs,
+          error: lastWeberError,
+        });
+        yield* sleep(delayMs);
+      }
+
+      if (loadedEntries === null) {
+        return yield* holdStorageUnavailable(
+          "read",
+          `Failed to load Weber Brothers detail cache from R2 after retries: ${lastWeberError}`,
+        );
+      }
+
+      weberbrothersEntries = { ...loadedEntries };
       weberbrothersPackedContext = packContextData({
         kind: "weberbrothers",
         entries: weberbrothersEntries,
@@ -1233,14 +1346,71 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     let kernelUsageEntries: readonly KernelUsageEvent[] = [];
 
     const loadKernelUsageForPass = Effect.fnUntraced(function* (nowMs: number) {
-      if (!isMeteredKernel || !params.kernelUsageStore) return;
+      if (!isMeteredKernel || !params.kernelUsageStore) return { ok: true as const };
 
       const month = kernelUsageMonth(nowMs);
 
-      if (kernelUsageMonthLoaded === month) return;
+      if (kernelUsageMonthLoaded === month) return { ok: true as const };
 
-      kernelUsageEntries = yield* params.kernelUsageStore.load(source, month);
-      kernelUsageMonthLoaded = month;
+      const store = params.kernelUsageStore;
+
+      for (let attemptIndex = 0; ; attemptIndex += 1) {
+        const result = yield* store.load(source, month).pipe(
+          Effect.catchCause((cause): Effect.Effect<KernelUsageLedgerReadResult> =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.succeed({
+                  status: "read_error",
+                  message: Cause.pretty(cause).slice(0, 500),
+                }),
+          ),
+        );
+
+        if (result.status === "found") {
+          kernelUsageEntries = result.entries;
+          kernelUsageMonthLoaded = month;
+
+          return { ok: true as const };
+        }
+
+        if (result.status === "missing") {
+          kernelUsageEntries = [];
+          kernelUsageMonthLoaded = month;
+
+          return { ok: true as const };
+        }
+
+        if (result.status === "corrupt") {
+          return {
+            ok: false as const,
+            detail: `Kernel usage ledger (${source}/${month}) in R2 is corrupt: ${result.reason}. Refusing Kernel browser allocation and preserving stored ledger.`,
+          };
+        }
+
+        const delayMs = partIoBackoffMs[attemptIndex];
+
+        if (delayMs === undefined) {
+          return {
+            ok: false as const,
+            detail: `Failed to read Kernel usage ledger (${source}/${month}) from R2 after retries: ${result.message}. Refusing Kernel browser allocation and preserving stored ledger.`,
+          };
+        }
+
+        yield* Effect.logWarning(
+          "Retrying Kernel usage ledger read from R2 after transient error",
+          {
+            source,
+            day,
+            runId,
+            month,
+            attempt: attemptIndex + 1,
+            maxRetries: partIoBackoffMs.length,
+            delayMs,
+            error: result.message,
+          },
+        );
+        yield* sleep(delayMs);
+      }
     });
 
     const recordChunkR2StateUpdates = Effect.fnUntraced(function* (
@@ -1250,6 +1420,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       if (
         isMeteredKernel &&
         params.kernelUsageStore &&
+        kernelUsageMonthLoaded !== null &&
         chunk.kernelUsageEvents !== undefined &&
         chunk.kernelUsageEvents.length > 0
       ) {
@@ -1525,7 +1696,15 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       const chunkNowMs = yield* Clock.currentTimeMillis;
 
       if (batchContinuation === undefined && isMeteredKernel) {
-        yield* loadKernelUsageForPass(chunkNowMs);
+        const ledgerLoad = yield* loadKernelUsageForPass(chunkNowMs);
+
+        if (!ledgerLoad.ok) {
+          if (completedChunks > 0 && progressStore && cursor !== undefined) {
+            yield* saveCheckpointAndPruneObsolete(takeCheckpoint());
+          }
+
+          return yield* holdStorageUnavailable("read", ledgerLoad.detail);
+        }
       }
 
       let chunkRequest: ChunkRequest = { source, day, runId };

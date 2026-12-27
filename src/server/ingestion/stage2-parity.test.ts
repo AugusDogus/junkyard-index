@@ -518,6 +518,84 @@ describe("Stage 2a Turso and Upstash -> Postgres/R2 parity", () => {
     ).rejects.toBeInstanceOf(KernelBudgetSpent);
   });
 
+  test("handleChunkRequest fails closed when Kernel ledger is unreadable, malformed, or omitted for a metered source", async () => {
+    const cases: readonly { readonly name: string; readonly sourceContext: unknown }[] = [
+      {
+        name: "explicit kernelUsageError",
+        sourceContext: { kernelUsageError: "R2 GET 503" },
+      },
+      {
+        name: "corrupt kernelUsage entry",
+        sourceContext: {
+          kernelUsage: [{ id: "bad", source: "six03", mode: "bogus" }],
+        },
+      },
+      {
+        name: "omitted kernelUsage on metered source",
+        sourceContext: undefined,
+      },
+    ];
+
+    for (const testCase of cases) {
+      let browserCreateCalls = 0;
+      let refusedTag: string | undefined;
+
+      const response = await handleChunkRequest(
+        {
+          source: "six03",
+          day: "2026-12-27",
+          runId: `cf-six03-fail-closed-${testCase.name}`,
+          sourceContext: testCase.sourceContext,
+        },
+        async (cursor, _r, _d, _u, _p, _t, runtimeOptions) => {
+          const store = runtimeOptions?.kernelUsageStore ?? null;
+          const sessions = KernelUsage.metered(
+            {
+              provider: "kernel",
+              lease: Effect.void,
+              create: async () => {
+                browserCreateCalls += 1;
+                return { id: "should-never-open", wsEndpoint: "ws://invalid" };
+              },
+              stop: async () => {},
+              connect: async () => {
+                throw new Error("unused");
+              },
+            },
+            {
+              database: store,
+              source: "six03",
+              now: () => new Date("2026-12-27T01:00:00Z"),
+            },
+          );
+          try {
+            await sessions.create();
+          } catch (error) {
+            refusedTag = (error as { _tag?: string })._tag;
+          }
+          return {
+            source: "six03",
+            status: "paused",
+            cursor,
+            pagesProcessed: 0,
+            vehiclesProcessed: 0,
+            uniqueVehicles: 0,
+            duplicateVehicles: 0,
+            rejectedVehicles: 0,
+            vehicles: [],
+            yards: [],
+            observedVins: [],
+            errors: [],
+          } as never;
+        },
+      );
+
+      expect(browserCreateCalls).toBe(0);
+      expect(refusedTag).toBe("KernelLedgerUnreadable");
+      expect(response.kernelUsageEvents).toBeUndefined();
+    }
+  });
+
   test("URGIIS_CENSUS_SEEDS: all 8 seeds (including fitz) point to R2 prefix and hydrate via snapshot-gzip-v1 without Vercel Blob", async () => {
     expect(URGIIS_CENSUS_SEEDS.size).toBe(8);
     expect(URGIIS_CENSUS_SEEDS.has("fitz")).toBe(true);

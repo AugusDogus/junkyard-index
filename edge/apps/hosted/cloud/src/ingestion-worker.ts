@@ -816,18 +816,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
                   weberbrothersDetailCacheStore,
                   loadUrgiisCensusSeeds,
                   loadSourceContext: () =>
-                    loadSourceCrawlContextData(source).pipe(
-                      Effect.provide(database),
-                      Effect.tapCause((cause) =>
-                        Effect.logWarning("Failed to load Postgres source crawl context", {
-                          source,
-                          day: params.day,
-                          runId,
-                          cause: Cause.pretty(cause).slice(0, 500),
-                        }),
-                      ),
-                      Effect.catchCause(() => Effect.succeed(undefined)),
-                    ),
+                    loadSourceCrawlContextData(source).pipe(Effect.provide(database)),
                   resumeDays: RESUME_DAYS[source] ?? 0,
                   withPublishLock,
                   shouldDrain,
@@ -1071,10 +1060,7 @@ export default DailyIngestion.make(
       createSourceProgressStore(handoffBucket, source);
 
     const kernelUsageStore: KernelUsageLedgerStore = {
-      load: (source, month) =>
-        readKernelUsageEntries(handoffBucket, source, month).pipe(
-          Effect.catchCause(() => Effect.succeed([])),
-        ),
+      load: (source, month) => readKernelUsageEntries(handoffBucket, source, month),
       merge: (source, month, events) =>
         mergeKernelUsageEntries(handoffBucket, source, month, events).pipe(
           Effect.tapCause((cause) =>
@@ -1111,15 +1097,7 @@ export default DailyIngestion.make(
     };
 
     const weberbrothersDetailCacheStore: WeberbrothersDetailCacheStore = {
-      load: (nowMs) =>
-        readWeberbrothersDetailCache(handoffBucket, nowMs).pipe(
-          Effect.tapCause((cause) =>
-            Effect.logWarning("Failed to read Weber Brothers detail cache from R2", {
-              cause: Cause.pretty(cause).slice(0, 500),
-            }),
-          ),
-          Effect.catchCause(() => Effect.succeed({})),
-        ),
+      load: (nowMs) => readWeberbrothersDetailCache(handoffBucket, nowMs),
       merge: (updates, nowMs) =>
         mergeWeberbrothersDetailCache(handoffBucket, updates, nowMs).pipe(
           Effect.tapCause((cause) =>

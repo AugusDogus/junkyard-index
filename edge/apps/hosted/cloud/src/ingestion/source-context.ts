@@ -1,10 +1,12 @@
-import { gzipSync } from "node:zlib";
+import { createGzip, gzipSync } from "node:zlib";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import type { WeberbrothersDetailCacheMap } from "./contracts.ts";
 
 const PACKED_PREFIX = "gzip:";
+const SOURCE_CONTEXT_PAGE_SIZE = 5_000;
+const GZIP_WRITE_BUFFER_CHARS = 32_768;
 
 type PackedSourceContextPayload =
   | {
@@ -50,6 +52,77 @@ export function packContextData(payload: PackedSourceContextPayload): string {
   return PACKED_PREFIX + gzipSync(JSON.stringify(payload)).toString("base64");
 }
 
+interface StreamingGzipPacker {
+  readonly write: (chunk: string) => void;
+  readonly finish: () => Effect.Effect<string, Error>;
+}
+
+/** Incrementally gzips JSON fragments into a `gzip:<base64>` wire string so
+ * large Postgres crawl contexts (`hollanderstores` ~84k rows, `pullapart`
+ * ~43k rows) never materialize full row arrays, decoded clones, and multi-MiB
+ * JSON strings concurrently inside the 128 MiB Cloudflare Worker isolate. */
+function createStreamingGzipPacker(): StreamingGzipPacker {
+  const gzip = createGzip();
+  const compressedChunks: Buffer[] = [];
+  let streamError: Error | null = null;
+  let pending = "";
+
+  gzip.on("data", (chunk: Buffer) => {
+    compressedChunks.push(chunk);
+  });
+
+  gzip.on("error", (cause: unknown) => {
+    streamError = cause instanceof Error ? cause : new Error(String(cause));
+  });
+
+  const flushPending = () => {
+    if (pending.length === 0) return;
+
+    gzip.write(pending, "utf8");
+    pending = "";
+  };
+
+  return {
+    write(chunk: string) {
+      pending += chunk;
+
+      if (pending.length >= GZIP_WRITE_BUFFER_CHARS) {
+        flushPending();
+      }
+    },
+    finish() {
+      return Effect.callback<string, Error>((resume) => {
+        if (streamError !== null) {
+          resume(Effect.fail(streamError));
+
+          return;
+        }
+
+        const onEnd = () => {
+          if (streamError !== null) {
+            resume(Effect.fail(streamError));
+
+            return;
+          }
+
+          resume(
+            Effect.succeed(PACKED_PREFIX + Buffer.concat(compressedChunks).toString("base64")),
+          );
+        };
+
+        const onError = (cause: unknown) => {
+          resume(Effect.fail(cause instanceof Error ? cause : new Error(String(cause))));
+        };
+
+        gzip.once("end", onEnd);
+        gzip.once("error", onError);
+        flushPending();
+        gzip.end();
+      });
+    },
+  };
+}
+
 const PullapartRow = Schema.Struct({
   vin: Schema.NonEmptyString,
   stockNumber: Schema.NullOr(Schema.String),
@@ -60,6 +133,8 @@ const PullapartRow = Schema.Struct({
   trim: Schema.NullOr(Schema.String),
   transmission: Schema.NullOr(Schema.String),
 });
+
+const isPullapartRow = Schema.is(PullapartRow);
 
 const UpullRPartsRow = Schema.Struct({
   vin: Schema.NonEmptyString,
@@ -94,7 +169,10 @@ const PullNSaveYardRow = Schema.Struct({
 const HollanderVinMakeRow = Schema.Struct({
   vin: Schema.NonEmptyString,
   make: Schema.NonEmptyString,
+  locationCode: Schema.String,
 });
+
+const isHollanderVinMakeRow = Schema.is(HollanderVinMakeRow);
 
 export const METERED_KERNEL_SOURCES: ReadonlySet<IngestionSource> = new Set<IngestionSource>([
   "upullrparts",
@@ -106,38 +184,88 @@ export const METERED_KERNEL_SOURCES: ReadonlySet<IngestionSource> = new Set<Inge
 
 /** Loads live Postgres crawl context for sources that previously read frozen
  * Turso or Upstash caches (`pullapart`, `upullrparts`, `pullnsave`,
- * `hollanderstores`). Returns undefined for sources that need no DB context. */
-export const loadSourceCrawlContextData = Effect.fnUntraced(function* (source: IngestionSource) {
+ * `hollanderstores`). Large sources (`pullapart`, `hollanderstores`) stream
+ * keyset-paginated pages over `vehicle_yard_vin (source, location_code, vin)`
+ * straight into a gzip packer so concurrent loads stay well below Cloudflare
+ * Workers' 128 MiB isolate ceiling. Returns undefined for sources that need no
+ * DB context. */
+export const loadSourceCrawlContextData = Effect.fnUntraced(function* (
+  source: IngestionSource,
+  pageSize = SOURCE_CONTEXT_PAGE_SIZE,
+) {
   const sql = yield* SqlClient.SqlClient;
+  const boundedPageSize = Math.max(1, Math.floor(pageSize));
 
   if (source === "pullapart") {
-    const raw = yield* sql`SELECT
-      vin,
-      stock_number AS "stockNumber",
-      location_code AS "locationCode",
-      color,
-      image_url AS "imageUrl",
-      engine,
-      trim,
-      transmission
-      FROM inventory.vehicle
-      WHERE source = 'pullapart'`;
+    const packer = createStreamingGzipPacker();
+    packer.write('{"kind":"pullapart","rows":[');
+    let first = true;
+    let cursorLocationCode: string | null = null;
+    let cursorVin: string | null = null;
 
-    const rows = yield* Schema.decodeUnknownEffect(Schema.Array(PullapartRow))(raw);
+    while (true) {
+      const raw: readonly unknown[] =
+        cursorLocationCode === null || cursorVin === null
+          ? yield* sql`SELECT
+              vin,
+              stock_number AS "stockNumber",
+              location_code AS "locationCode",
+              color,
+              image_url AS "imageUrl",
+              engine,
+              trim,
+              transmission
+              FROM inventory.vehicle
+              WHERE source = 'pullapart'
+              ORDER BY location_code, vin
+              LIMIT ${boundedPageSize}`
+          : yield* sql`SELECT
+              vin,
+              stock_number AS "stockNumber",
+              location_code AS "locationCode",
+              color,
+              image_url AS "imageUrl",
+              engine,
+              trim,
+              transmission
+              FROM inventory.vehicle
+              WHERE source = 'pullapart'
+                AND (location_code, vin) > (${cursorLocationCode}, ${cursorVin})
+              ORDER BY location_code, vin
+              LIMIT ${boundedPageSize}`;
 
-    return packContextData({
-      kind: "pullapart",
-      rows: rows.map((row) => [
-        row.vin,
-        row.stockNumber,
-        row.locationCode,
-        row.color,
-        row.imageUrl,
-        row.engine,
-        row.trim,
-        row.transmission,
-      ]),
-    });
+      for (const item of raw) {
+        if (!isPullapartRow(item)) {
+          return yield* Effect.fail(
+            new Error("Invalid pullapart row returned from inventory.vehicle."),
+          );
+        }
+
+        if (!first) packer.write(",");
+
+        first = false;
+        packer.write(
+          JSON.stringify([
+            item.vin,
+            item.stockNumber,
+            item.locationCode,
+            item.color,
+            item.imageUrl,
+            item.engine,
+            item.trim,
+            item.transmission,
+          ]),
+        );
+        cursorLocationCode = item.locationCode;
+        cursorVin = item.vin;
+      }
+
+      if (raw.length < boundedPageSize) break;
+    }
+
+    packer.write("]}");
+
+    return yield* packer.finish();
   }
 
   if (source === "upullrparts") {
@@ -210,23 +338,54 @@ export const loadSourceCrawlContextData = Effect.fnUntraced(function* (source: I
   }
 
   if (source === "hollanderstores") {
-    const rawMakes = yield* sql`SELECT
-      vin,
-      make
-      FROM inventory.vehicle
-      WHERE source = 'hollanderstores'`;
+    const packer = createStreamingGzipPacker();
+    packer.write('{"kind":"hollanderstores","vinMakes":{');
+    let first = true;
+    let cursorLocationCode: string | null = null;
+    let cursorVin: string | null = null;
 
-    const rows = yield* Schema.decodeUnknownEffect(Schema.Array(HollanderVinMakeRow))(rawMakes);
-    const vinMakes: Record<string, string> = {};
+    while (true) {
+      const raw: readonly unknown[] =
+        cursorLocationCode === null || cursorVin === null
+          ? yield* sql`SELECT
+              vin,
+              make,
+              location_code AS "locationCode"
+              FROM inventory.vehicle
+              WHERE source = 'hollanderstores'
+              ORDER BY location_code, vin
+              LIMIT ${boundedPageSize}`
+          : yield* sql`SELECT
+              vin,
+              make,
+              location_code AS "locationCode"
+              FROM inventory.vehicle
+              WHERE source = 'hollanderstores'
+                AND (location_code, vin) > (${cursorLocationCode}, ${cursorVin})
+              ORDER BY location_code, vin
+              LIMIT ${boundedPageSize}`;
 
-    for (const row of rows) {
-      vinMakes[row.vin] = row.make;
+      for (const item of raw) {
+        if (!isHollanderVinMakeRow(item)) {
+          return yield* Effect.fail(
+            new Error("Invalid hollanderstores row returned from inventory.vehicle."),
+          );
+        }
+
+        if (!first) packer.write(",");
+
+        first = false;
+        packer.write(`${JSON.stringify(item.vin)}:${JSON.stringify(item.make)}`);
+        cursorLocationCode = item.locationCode;
+        cursorVin = item.vin;
+      }
+
+      if (raw.length < boundedPageSize) break;
     }
 
-    return packContextData({
-      kind: "hollanderstores",
-      vinMakes,
-    });
+    packer.write("}}");
+
+    return yield* packer.finish();
   }
 
   return undefined;

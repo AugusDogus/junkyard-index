@@ -1141,22 +1141,176 @@ describe("handoff-store", () => {
     );
 
     expect(r2.stats()).toEqual({ putCalls: 2, preconditionFailures: 1 });
-    expect(await Effect.runPromise(readKernelUsageEntries(r2.bucket, "urgiis", month))).toEqual([
-      {
-        id: "concurrent-writer",
-        source: "urgiis",
-        mode: "headless",
-        startedAt: 500,
-        endedAt: 1500,
+    expect(await Effect.runPromise(readKernelUsageEntries(r2.bucket, "urgiis", month))).toEqual({
+      status: "found",
+      entries: [
+        {
+          id: "concurrent-writer",
+          source: "urgiis",
+          mode: "headless",
+          startedAt: 500,
+          endedAt: 1500,
+        },
+        {
+          id: "local-writer",
+          source: "urgiis",
+          mode: "headless",
+          startedAt: 2000,
+          endedAt: 3000,
+        },
+      ],
+    });
+  });
+
+  it("readKernelUsageEntries fails closed on read errors or corrupt payloads and mergeKernelUsageEntries never overwrites unreadable ledgers", async () => {
+    const month = "2026-12";
+    const key = kernelUsageKey("six03", month);
+    const objects = new Map<string, string>();
+    let putCalls = 0;
+    let failNextGet: Error | null = null;
+    let failNextText: Error | null = null;
+
+    const bucket: HandoffBucket = {
+      put: (k, value) => {
+        putCalls += 1;
+        objects.set(k, toText(value));
+
+        return Effect.succeed({ etag: `etag-${putCalls}` });
       },
-      {
-        id: "local-writer",
-        source: "urgiis",
-        mode: "headless",
-        startedAt: 2000,
-        endedAt: 3000,
-      },
-    ]);
+      get: (k) =>
+        Effect.suspend(() => {
+          if (failNextGet !== null) {
+            const err = failNextGet;
+            failNextGet = null;
+
+            return Effect.fail(err);
+          }
+
+          const value = objects.get(k);
+
+          if (value === undefined) return Effect.succeed(null);
+
+          return Effect.succeed({
+            etag: "etag-existing",
+            text: () =>
+              Effect.suspend(() => {
+                if (failNextText !== null) {
+                  const err = failNextText;
+                  failNextText = null;
+
+                  return Effect.fail(err);
+                }
+
+                return Effect.succeed(value);
+              }),
+          });
+        }),
+    };
+
+    // Missing object -> { status: "missing" } (genuinely new UTC month).
+    expect(await Effect.runPromise(readKernelUsageEntries(bucket, "six03", month))).toEqual({
+      status: "missing",
+    });
+
+    // R2 GET transport error -> { status: "read_error" }, never $0.
+    failNextGet = new Error("R2 GET 503 Service Unavailable");
+    expect(await Effect.runPromise(readKernelUsageEntries(bucket, "six03", month))).toMatchObject({
+      status: "read_error",
+      message: expect.stringContaining("R2 GET 503 Service Unavailable"),
+    });
+
+    // Corrupt JSON stored in R2 -> { status: "corrupt" }, never $0, and merge MUST NOT overwrite it.
+    const corruptJson = "{truncated-ledger";
+    objects.set(key, corruptJson);
+    expect(await Effect.runPromise(readKernelUsageEntries(bucket, "six03", month))).toMatchObject({
+      status: "corrupt",
+    });
+
+    const mergeCorruptExit = await Effect.runPromiseExit(
+      mergeKernelUsageEntries(bucket, "six03", month, [
+        {
+          id: "new-entry",
+          source: "six03",
+          mode: "headless",
+          startedAt: 1_000,
+          endedAt: 2_000,
+        },
+      ]),
+    );
+
+    expect(mergeCorruptExit._tag).toBe("Failure");
+    expect(putCalls).toBe(0);
+    expect(objects.get(key)).toBe(corruptJson);
+
+    // Empty body or schema mismatch -> { status: "corrupt" } and merge refuses overwrite.
+    for (const badPayload of [
+      "",
+      JSON.stringify({ version: 1, source: "allied", month, entries: [] }),
+      JSON.stringify({ version: 1, source: "six03", month: "2026-11", entries: [] }),
+      JSON.stringify({ version: 1, source: "six03", month, entries: [{ bogus: true }] }),
+    ]) {
+      objects.set(key, badPayload);
+      expect(await Effect.runPromise(readKernelUsageEntries(bucket, "six03", month))).toMatchObject(
+        { status: "corrupt" },
+      );
+
+      const exit = await Effect.runPromiseExit(
+        mergeKernelUsageEntries(bucket, "six03", month, [
+          {
+            id: "new-entry",
+            source: "six03",
+            mode: "headless",
+            startedAt: 1_000,
+            endedAt: 2_000,
+          },
+        ]),
+      );
+
+      expect(exit._tag).toBe("Failure");
+      expect(putCalls).toBe(0);
+      expect(objects.get(key)).toBe(badPayload);
+    }
+
+    // Stream error on object.text() -> { status: "read_error" } and merge refuses overwrite.
+    const validPayload = JSON.stringify({
+      version: 1,
+      source: "six03",
+      month,
+      entries: [
+        {
+          id: "existing-1",
+          source: "six03",
+          mode: "headless",
+          startedAt: 100,
+          endedAt: 200,
+        },
+      ],
+    });
+
+    objects.set(key, validPayload);
+    failNextText = new Error("R2 stream reset mid-read");
+    expect(await Effect.runPromise(readKernelUsageEntries(bucket, "six03", month))).toMatchObject({
+      status: "read_error",
+      message: expect.stringContaining("R2 stream reset mid-read"),
+    });
+
+    failNextText = new Error("R2 stream reset mid-merge");
+
+    const mergeReadErrExit = await Effect.runPromiseExit(
+      mergeKernelUsageEntries(bucket, "six03", month, [
+        {
+          id: "new-entry",
+          source: "six03",
+          mode: "headless",
+          startedAt: 1_000,
+          endedAt: 2_000,
+        },
+      ]),
+    );
+
+    expect(mergeReadErrExit._tag).toBe("Failure");
+    expect(putCalls).toBe(0);
+    expect(objects.get(key)).toBe(validPayload);
   });
 
   it("reads and merges AutoRecycler org geo cache in R2 with conditional PUT retry", async () => {
@@ -1237,9 +1391,75 @@ describe("handoff-store", () => {
 
     expect(r2.stats()).toEqual({ putCalls: 2, preconditionFailures: 1 });
     expect(await Effect.runPromise(readWeberbrothersDetailCache(r2.bucket, nowMs))).toEqual({
-      "1001": { expiresAt: nowMs + 60_000, record: { id: "1001" } },
-      "1002": { expiresAt: nowMs + 120_000, record: { id: "1002" } },
+      status: "found",
+      entries: {
+        "1001": { expiresAt: nowMs + 60_000, record: { id: "1001" } },
+        "1002": { expiresAt: nowMs + 120_000, record: { id: "1002" } },
+      },
     });
+  });
+
+  it("readWeberbrothersDetailCache distinguishes missing, corrupt, and read_error and merge never overwrites corrupt cache", async () => {
+    const nowMs = Date.parse("2026-12-27T00:00:00Z");
+    const objects = new Map<string, Uint8Array>();
+    let putCalls = 0;
+    let failNextGet: Error | null = null;
+
+    const bucket: HandoffBucket = {
+      put: (key, value) => {
+        putCalls += 1;
+        objects.set(key, value instanceof Uint8Array ? value : new TextEncoder().encode(value));
+
+        return Effect.succeed({ etag: `etag-${putCalls}` });
+      },
+      get: (key) =>
+        Effect.suspend(() => {
+          if (failNextGet !== null) {
+            const err = failNextGet;
+            failNextGet = null;
+
+            return Effect.fail(err);
+          }
+
+          const value = objects.get(key);
+
+          if (value === undefined) return Effect.succeed(null);
+
+          return Effect.succeed({
+            etag: "etag-existing",
+            text: () => Effect.succeed(new TextDecoder().decode(value)),
+            arrayBuffer: () => Effect.succeed(new Uint8Array(value).buffer),
+          });
+        }),
+    };
+
+    expect(await Effect.runPromise(readWeberbrothersDetailCache(bucket, nowMs))).toEqual({
+      status: "missing",
+    });
+
+    failNextGet = new Error("R2 GET 503");
+    expect(await Effect.runPromise(readWeberbrothersDetailCache(bucket, nowMs))).toMatchObject({
+      status: "read_error",
+      message: expect.stringContaining("R2 GET 503"),
+    });
+
+    const corruptBytes = new TextEncoder().encode("not-gzip-bytes");
+    objects.set(WEBERBROTHERS_DETAIL_CACHE_KEY, corruptBytes);
+    expect(await Effect.runPromise(readWeberbrothersDetailCache(bucket, nowMs))).toMatchObject({
+      status: "corrupt",
+    });
+
+    const mergeExit = await Effect.runPromiseExit(
+      mergeWeberbrothersDetailCache(
+        bucket,
+        { "1002": { expiresAt: nowMs + 120_000, record: { id: "1002" } } },
+        nowMs,
+      ),
+    );
+
+    expect(mergeExit._tag).toBe("Failure");
+    expect(putCalls).toBe(0);
+    expect(objects.get(WEBERBROTHERS_DETAIL_CACHE_KEY)).toEqual(corruptBytes);
   });
 
   it("loads URG IIS census seed blobs from R2 prefix without altering gzipped bytes", async () => {
