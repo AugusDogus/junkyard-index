@@ -309,14 +309,15 @@ test("closing census tie-breaker accepts swapped rows with identical stock, VIN,
     model: "PRIUS",
     vin: "JTDKARFP4J3093605",
     stock: "B08105",
-    imageUrl: "https://d1vnbry5hm94g5.cloudfront.net/example-prius.jpg",
   };
   const rowA = {
     ...sharedFields,
+    imageUrl: null,
     url: `https://strickerauto.hollanderstores.com/VehicleDealerShowParts/${stricker.tenant}/72421697`,
   };
   const rowB = {
     ...sharedFields,
+    imageUrl: "https://d1vnbry5hm94g5.cloudfront.net/VK/N5/XU/T4/S-T.jpg",
     url: `https://strickerauto.hollanderstores.com/VehicleDealerShowParts/${stricker.tenant}/72595109`,
   };
   const other = {
@@ -342,7 +343,7 @@ test("closing census tie-breaker accepts swapped rows with identical stock, VIN,
 
   expect(hollanderstoresCensusError(opening, swappedClosing)).toBeNull();
 
-  // A genuine shown-field change on one of the tied rows must still trigger drift.
+  // A genuine shown-field change (including imageUrl) on one of the tied rows must still trigger drift.
   const fieldChangedClosing: HollanderstoresPage = {
     yard: stricker.code,
     total: 3,
@@ -350,6 +351,18 @@ test("closing census tie-breaker accepts swapped rows with identical stock, VIN,
   };
   expect(hollanderstoresCensusError(opening, fieldChangedClosing)).toContain(
     "changed fields",
+  );
+  const imageChangedClosing: HollanderstoresPage = {
+    yard: stricker.code,
+    total: 3,
+    rows: [
+      { ...rowB, imageUrl: "https://example.com/different.jpg" },
+      rowA,
+      other,
+    ],
+  };
+  expect(hollanderstoresCensusError(opening, imageChangedClosing)).toContain(
+    "changed imageUrl",
   );
 
   // Swapping rows that differ in shown fields must still trigger drift.
