@@ -77,5 +77,22 @@ test("issues a credential session only after the current terms and records a sin
   expect((await post("reset-password", { token, newPassword: password })).status).toBe(200);
   expect((await post("reset-password", { token, newPassword: password })).status).toBe(400);
   expect((await post("sign-in/email", { email, password: details.password })).status).toBe(401);
-  expect((await post("sign-in/email", { email, password })).status).toBe(200);
+  const signedIn = await post("sign-in/email", { email, password });
+  expect(signedIn.status).toBe(200);
+
+  const sessionCookie = signedIn.headers.get("set-cookie")?.split(";")[0] ?? "";
+  expect(sessionCookie).toContain("__Secure-better-auth.session_token=");
+
+  const renamed = await auth.handler(
+    new Request(origin + "/api/auth/update-user", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin, cookie: sessionCookie },
+      body: JSON.stringify({ name: "Alex Driver" }),
+    }),
+  );
+
+  expect(renamed.status).toBe(200);
+  expect(
+    Schema.decodeUnknownSync(Schema.Struct({ name: Schema.String }))(memory.user[0]).name,
+  ).toBe("Alex Driver");
 });

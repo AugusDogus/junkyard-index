@@ -583,11 +583,20 @@ const CASES: readonly StateCase[] = [
       hits: SAMPLE_CARDS,
     },
     expectText: "Unlock Advanced search & all filters",
-    forbidText: ["Searching inventory", "$0 due today"],
+    forbidText: [
+      "Searching inventory",
+      "$0 due today",
+      "Compare plans",
+      "Create account to continue",
+    ],
     interact: async (page) => {
       await page.getByRole("button", { name: /^Filters/u }).click();
       await page.getByRole("button", { name: "Advanced search, upgrade required" }).click();
-      await page.getByRole("link", { name: "Compare plans" }).waitFor({ state: "visible" });
+      const dialog = page.locator('[data-slot="dialog-content"]');
+      await dialog.waitFor({ state: "visible" });
+      await dialog
+        .getByRole("button", { name: "Start 7\u2011day free trial" })
+        .waitFor({ state: "visible" });
     },
   },
   {
@@ -602,7 +611,7 @@ const CASES: readonly StateCase[] = [
       extraFullServiceCount: 0,
       hits: SAMPLE_CARDS,
     },
-    expectText: "Unlock Salvage yard & all filters",
+    expectText: "Unlock all filters",
     forbidText: ["Searching inventory", "Create Free Account", "$0 due today"],
     interact: async (page) => {
       await page.getByRole("button", { name: /^Filters/u }).click();
@@ -655,14 +664,17 @@ const CASES: readonly StateCase[] = [
 
       // Submitting the email form without checking terms shows inline consent alert & focuses checkbox
       // instead of being blocked by native validation on a visually hidden checkbox input.
-      await dialog.locator("#upgrade-name").fill("Alex Driver");
+      if ((await dialog.locator("#upgrade-name").count()) !== 0) {
+        throw new Error("UpgradeModal should not render a Name input");
+      }
+
       await dialog.locator("#upgrade-email").fill("alex@example.com");
       await dialog.locator("#upgrade-password").fill("TestPassword123!");
       await dialog.getByRole("button", { name: "Start 7\u2011day free trial" }).click();
 
       const alertText = await dialog.locator('[role="alert"]').textContent();
 
-      if (!alertText?.includes("Confirm the Terms of Service")) {
+      if (!alertText?.includes("Confirm the Terms")) {
         throw new Error(`Expected inline consent alert on form submit, got: ${alertText}`);
       }
 
@@ -687,7 +699,7 @@ const CASES: readonly StateCase[] = [
       extraFullServiceCount: 0,
       hits: SAMPLE_CARDS,
     },
-    expectText: "Unlock Make & all filters",
+    expectText: "Unlock all filters",
     forbidText: ["Searching inventory", "Create Free Account", "$0 due today"],
     interact: async (page) => {
       await page.getByRole("button", { name: /^Filters/u }).click();
@@ -755,6 +767,28 @@ const CASES: readonly StateCase[] = [
       await assertTabsFit("Full-Monthly");
       await dialog.getByRole("tab", { name: /Annual/u }).click();
       await assertTabsFit("Full-Annual");
+
+      const fitError = await page.evaluate(() => {
+        const el = document.querySelector<HTMLElement>('[data-slot="dialog-content"]');
+
+        if (!el) return "missing dialog";
+
+        if (el.scrollHeight > el.clientHeight + 1) {
+          return `UpgradeModal scrolled vertically at 360x800 (${el.scrollHeight} > ${el.clientHeight})`;
+        }
+
+        const items = [...el.querySelectorAll<HTMLElement>("ul li")];
+
+        for (const item of items) {
+          if (item.getBoundingClientRect().height > 26) {
+            return `Benefit wrapped to multiple lines at 360px: "${item.textContent?.trim()}" (${item.getBoundingClientRect().height.toFixed(1)}px)`;
+          }
+        }
+
+        return null;
+      });
+
+      if (fitError) throw new Error(fitError);
     },
   },
   {
@@ -772,7 +806,7 @@ const CASES: readonly StateCase[] = [
       extraFullServiceCount: 0,
       hits: SAMPLE_CARDS,
     },
-    expectText: "Unlock Make & all filters",
+    expectText: "Unlock all filters",
     forbidText: ["Searching inventory", "Create Free Account"],
     interact: async (page) => {
       const checkoutBodies: string[] = [];
@@ -799,7 +833,7 @@ const CASES: readonly StateCase[] = [
       await dialog.getByRole("button", { name: "Start 7\u2011day free trial" }).click();
       const consentAlert = await dialog.locator('[role="alert"]').textContent();
 
-      if (!consentAlert?.includes("Confirm the Terms of Service")) {
+      if (!consentAlert?.includes("Confirm the Terms")) {
         throw new Error(
           `Expected inline consent alert before accepting terms, got: ${consentAlert}`,
         );
@@ -993,11 +1027,11 @@ const CASES: readonly StateCase[] = [
       hits: SAMPLE_CARDS,
     },
     expectText: "Save unlimited searches & get alerts",
-    forbidText: ["Searching inventory"],
+    forbidText: ["Searching inventory", "Compare plans"],
     interact: async (page) => {
       const dialog = page.locator('[data-slot="dialog-content"]');
       await dialog.waitFor({ state: "visible" });
-      await dialog.getByRole("link", { name: "Compare plans" }).waitFor();
+      await dialog.getByRole("link", { name: "Manage your saved search" }).waitFor();
       await dialog.getByRole("button", { name: "Start 7\u2011day free trial" }).waitFor();
     },
   },
@@ -1113,7 +1147,7 @@ const CASES: readonly StateCase[] = [
         );
       }
 
-      await upgradeDialog.getByRole("button", { name: "Cancel" }).click();
+      await upgradeDialog.getByRole("button", { name: "Close" }).click();
       await upgradeDialog.waitFor({ state: "hidden" });
       await confirmation.waitFor({ state: "visible" });
     },

@@ -4,9 +4,10 @@ import { Link, useLocation, useRouter } from "@tanstack/react-router";
 import { createIsomorphicFn } from "@tanstack/react-start";
 import { getRequestHeader } from "@tanstack/react-start/server";
 import { Option, Schema } from "effect";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { DiscordLink } from "../../contracts/discord-link.ts";
+import { credentialClient } from "../auth/client.ts";
 
 const SettingsState = Schema.Struct({
   user: Schema.Struct({
@@ -830,9 +831,52 @@ export function BillingSettingsPage({ initialLoad }: { readonly initialLoad?: Se
 export function AccountSettingsPage({ initialLoad }: { readonly initialLoad?: SettingsLoadState }) {
   const router = useRouter();
   const { load, refresh, mutate } = useAccountSettings(initialLoad);
+  const [nameInput, setNameInput] = useState("");
+  const [nameDirty, setNameDirty] = useState(false);
+  const [savingName, setSavingName] = useState(false);
+
+  const [nameNotice, setNameNotice] = useState<{
+    readonly kind: "ok" | "error";
+    readonly text: string;
+  } | null>(null);
+
   const [confirmText, setConfirmText] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const currentName = load.kind === "ready" ? load.state.user.name : "";
+  const displayedName = nameDirty ? nameInput : currentName;
+  const trimmedName = displayedName.trim();
+
+  const canSaveName =
+    load.kind === "ready" && !savingName && trimmedName.length > 0 && trimmedName !== currentName;
+
+  async function handleSaveName(event: React.FormEvent) {
+    event.preventDefault();
+
+    if (!canSaveName) return;
+    setSavingName(true);
+    setNameNotice(null);
+
+    try {
+      const result = await credentialClient().updateUser({ name: trimmedName });
+
+      if (result.error) {
+        setNameNotice({
+          kind: "error",
+          text: result.error.message || "Could not update your name. Try again.",
+        });
+      } else {
+        setNameDirty(false);
+        setNameNotice({ kind: "ok", text: "Name saved." });
+        await refresh();
+      }
+    } catch {
+      setNameNotice({ kind: "error", text: "Could not reach the account service. Try again." });
+    } finally {
+      setSavingName(false);
+    }
+  }
 
   async function handleDelete(event: React.FormEvent) {
     event.preventDefault();
@@ -885,16 +929,63 @@ export function AccountSettingsPage({ initialLoad }: { readonly initialLoad?: Se
         <>
           <section className={cardClass}>
             <h2 className="text-base font-semibold">Account details</h2>
-            <dl className="mt-4 flex flex-col gap-3 text-sm">
+            <form
+              onSubmit={(event) => void handleSaveName(event)}
+              className="mt-4 flex flex-col gap-3 text-sm"
+            >
               <div>
-                <dt className="text-muted-foreground text-xs">Name</dt>
-                <dd className="mt-0.5 font-medium">{load.state.user.name || "—"}</dd>
+                <label
+                  htmlFor="account-display-name"
+                  className="text-muted-foreground block text-xs"
+                >
+                  Name
+                </label>
+                <div className="mt-1 flex max-w-sm items-center gap-2">
+                  <input
+                    id="account-display-name"
+                    name="name"
+                    type="text"
+                    autoComplete="name"
+                    value={displayedName}
+                    onChange={(event) => {
+                      setNameInput(event.target.value);
+                      setNameDirty(true);
+
+                      if (nameNotice) setNameNotice(null);
+                    }}
+                    className={inputClass + " flex-1"}
+                  />
+                  <button
+                    type="submit"
+                    disabled={!canSaveName}
+                    aria-busy={savingName}
+                    className={secondaryBtnClass}
+                  >
+                    {savingName && (
+                      <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
+                    )}
+                    <span>Save</span>
+                    {savingName && <span className="sr-only">Saving name</span>}
+                  </button>
+                </div>
+                {nameNotice && (
+                  <p
+                    role={nameNotice.kind === "error" ? "alert" : "status"}
+                    className={
+                      nameNotice.kind === "error"
+                        ? "text-destructive mt-1.5 text-xs font-medium"
+                        : "text-muted-foreground mt-1.5 text-xs"
+                    }
+                  >
+                    {nameNotice.text}
+                  </p>
+                )}
               </div>
               <div>
-                <dt className="text-muted-foreground text-xs">Email</dt>
-                <dd className="mt-0.5 font-medium">{load.state.user.email}</dd>
+                <p className="text-muted-foreground text-xs">Email</p>
+                <p className="mt-0.5 font-medium">{load.state.user.email}</p>
               </div>
-            </dl>
+            </form>
             <div className="mt-5">
               <button
                 type="button"

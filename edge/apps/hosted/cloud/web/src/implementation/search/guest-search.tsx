@@ -1050,10 +1050,6 @@ export function GuestSearch({
             ? activeUpgrade.returnTo
             : liveSearchHref
         }
-        onSaveFree={() => {
-          closeUpgrade();
-          guestSave.start();
-        }}
         onClose={closeUpgrade}
       />
       {locationOpen && (

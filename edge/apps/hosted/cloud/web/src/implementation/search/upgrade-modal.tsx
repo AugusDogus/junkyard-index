@@ -1,10 +1,10 @@
 import { Badge } from "@junkyard-index/marketing/ui/badge";
 import { Button } from "@junkyard-index/marketing/ui/button";
+import { Checkbox } from "@junkyard-index/marketing/ui/checkbox";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@junkyard-index/marketing/ui/dialog";
@@ -13,7 +13,6 @@ import {
   BillingOverview,
   FullTrial,
   annualSavingsPercent,
-  price,
   type Interval,
   type PricingViewer,
 } from "@junkyard-index/marketing/pricing-plans";
@@ -24,15 +23,13 @@ import { Check, LoaderCircle } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AuthPage } from "../../contracts/auth-page.ts";
 import {
-  AuthFields,
-  ConsentBox,
+  CenteredAuthFields,
   continueWithDiscord,
   emptyAuthValues,
   signInWithEmail,
   type AuthMode,
 } from "../auth/auth-step.tsx";
 import type { BuyerPage } from "./guest-page.ts";
-import { isPlainClick } from "./plain-click.ts";
 
 export type UpgradeTrigger =
   | { readonly kind: "locked_filter"; readonly facet: string }
@@ -58,8 +55,7 @@ type ModalBillingState =
 const decodeOverview = Schema.decodeUnknownResult(BillingOverview);
 const decodeCheckoutUrl = Schema.decodeUnknownResult(Schema.Struct({ url: Schema.NonEmptyString }));
 
-const consentRequiredError =
-  "Confirm the Terms of Service, Privacy Policy, and renewal terms to continue.";
+const consentRequiredError = "Confirm the Terms, Privacy Policy, and renewal terms to continue.";
 
 const checkoutFailureError =
   "Could not start Stripe checkout. Retry below, or check your plan status.";
@@ -104,7 +100,7 @@ export function resolveActiveUpgradeTrigger(input: {
 export function upgradeModalHeading(trigger: UpgradeTrigger): string {
   switch (trigger.kind) {
     case "locked_filter":
-      return `Unlock ${trigger.facet} & all filters`;
+      return "Unlock all filters";
     case "filters_unlock":
       return "Unlock power filters & all results";
     case "advanced_search":
@@ -145,6 +141,7 @@ export function upgradeModalCopy(input: {
   const offersTrial = FullTrial.pricingCardOffersTrial(pricingViewer, eligibility);
   const confirmedTrial = eligibility === "confirmed";
   const ineligibleReturning = eligibility === "ineligible";
+  const { main: priceMain, detail: priceDetail } = FullTrial.modalPrice(input.interval);
   const subline = FullTrial.modalSubline(input.interval);
   const ctaLabel = FullTrial.modalCtaLabel(offersTrial, input.sessionCreated);
   const ctaSubline = FullTrial.pricingCardSubline(pricingViewer, eligibility);
@@ -155,15 +152,17 @@ export function upgradeModalCopy(input: {
   });
 
   const features = [
-    "All power filters (Make, State, Yard, Color, Sources)",
-    "Every search result & unlimited saved searches",
-    "Daily email & Discord arrival alerts",
+    "Every search result",
+    "All filters and unlimited saved searches",
+    "Daily email and Discord alerts",
   ];
 
   return {
     offersTrial,
     confirmedTrial,
     ineligibleReturning,
+    priceMain,
+    priceDetail,
     subline,
     ctaLabel,
     ctaSubline,
@@ -176,14 +175,11 @@ export function UpgradeModal({
   trigger,
   viewer,
   returnTo,
-  onSaveFree,
   onClose,
 }: {
   readonly trigger: UpgradeTrigger | null;
   readonly viewer: BuyerPage["viewer"] | undefined;
   readonly returnTo?: string | null | undefined;
-  /** Saves the search with a free account instead of upgrading. */
-  readonly onSaveFree: () => void;
   readonly onClose: () => void;
 }) {
   const open = trigger !== null;
@@ -306,6 +302,7 @@ export function UpgradeModal({
   if (!trigger) return null;
 
   const activeTrigger = trigger;
+  const checkingBilling = initiallySignedIn && !sessionCreated && billingState.kind === "loading";
   const overview = billingState.kind === "ready" ? billingState.overview : null;
   const trialEligible = billingState.kind === "ready" ? billingState.trialEligible : null;
   const provider: "stripe" | "polar" = overview === "none" ? "polar" : "stripe";
@@ -394,7 +391,7 @@ export function UpgradeModal({
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (pending !== null || !requireConsent()) return;
+    if (pending !== null || checkingBilling || !requireConsent()) return;
 
     setPending("checkout");
     setError(null);
@@ -471,60 +468,50 @@ export function UpgradeModal({
         if (!nextOpen) onClose();
       }}
     >
-      <DialogContent className="max-h-[90svh] overflow-y-auto overscroll-contain sm:max-w-md">
-        <DialogHeader>
-          <div className="flex flex-wrap items-center gap-2">
-            <DialogTitle>{upgradeModalHeading(trigger)}</DialogTitle>
-            {copy.offersTrial && <Badge>{FullTrial.badgeLabel}</Badge>}
-          </div>
-          <DialogDescription>{copy.subline}</DialogDescription>
+      <DialogContent className="max-h-[calc(100dvh-2rem)] gap-3 overflow-y-auto overscroll-contain p-5 sm:max-w-[420px] sm:gap-3.5 sm:p-6">
+        <DialogHeader className="items-center px-7 text-center">
+          <DialogTitle className="text-center text-lg leading-snug font-semibold text-balance">
+            {upgradeModalHeading(trigger)}
+          </DialogTitle>
+          <DialogDescription className="sr-only">{copy.subline}</DialogDescription>
         </DialogHeader>
 
         {manageExisting ? (
-          <div className="flex flex-col gap-3">
-            <p className="text-muted-foreground text-sm">
+          <div className="flex flex-col items-center gap-4 text-center">
+            <p className="text-muted-foreground text-sm text-pretty">
               {overview === "needs_attention"
                 ? "Your subscription needs attention before features unlock."
                 : "Your account already has an active subscription. Refresh to load your unlocked filters."}
             </p>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={onClose}>
-                Cancel
+            {overview === "needs_attention" ? (
+              <a
+                href="/settings/billing"
+                className="bg-primary text-primary-foreground hover:bg-primary/85 inline-flex h-10 w-full items-center justify-center rounded-lg px-4 text-sm font-medium"
+              >
+                Manage Subscription
+              </a>
+            ) : (
+              <Button
+                type="button"
+                size="lg"
+                className="w-full"
+                onClick={() => window.location.reload()}
+              >
+                Refresh search
               </Button>
-              {overview === "needs_attention" ? (
-                <a
-                  href="/settings/billing"
-                  className="bg-primary text-primary-foreground hover:bg-primary/85 inline-flex h-9 items-center justify-center rounded-lg px-4 text-sm font-medium"
-                >
-                  Manage Subscription
-                </a>
-              ) : (
-                <Button type="button" onClick={() => window.location.reload()}>
-                  Refresh search
-                </Button>
-              )}
-            </DialogFooter>
+            )}
           </div>
         ) : checkoutPaused ? (
-          <div className="flex flex-col gap-3">
-            <p className="text-muted-foreground text-sm">
+          <div className="flex flex-col items-center gap-4 text-center">
+            <p className="text-muted-foreground text-sm text-pretty">
               Checkout is temporarily paused. Your account and searches are unchanged.
             </p>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={onClose}>
-                Close
-              </Button>
-            </DialogFooter>
+            <Button type="button" variant="outline" size="lg" className="w-full" onClick={onClose}>
+              Close
+            </Button>
           </div>
         ) : (
           <form onSubmit={(event) => void handleSubmit(event)} className="flex flex-col gap-3">
-            {trigger.kind === "save_search" && trigger.criteriaSummary && (
-              <div className="bg-muted/50 rounded-lg border px-3 py-2 text-xs">
-                <p className="text-muted-foreground font-medium">Current search</p>
-                <p className="text-foreground mt-0.5 truncate">{trigger.criteriaSummary}</p>
-              </div>
-            )}
-
             <Tabs
               value={interval}
               onValueChange={(value) => {
@@ -543,15 +530,15 @@ export function UpgradeModal({
               >
                 <TabsTrigger
                   value="monthly"
-                  className="h-full min-h-8 flex-wrap px-2 py-1 text-center text-xs leading-tight whitespace-normal"
+                  className="h-full min-h-8 px-2 py-1 text-center text-xs leading-tight"
                 >
-                  {`Monthly (${price(tier, "monthly").amount}/mo)`}
+                  Monthly
                 </TabsTrigger>
                 <TabsTrigger
                   value="annual"
-                  className="h-full min-h-8 flex-wrap gap-x-1.5 gap-y-0.5 px-2 py-1 text-center text-xs leading-tight whitespace-normal"
+                  className="h-full min-h-8 gap-1.5 px-2 py-1 text-center text-xs leading-tight"
                 >
-                  <span>{`Annual (${price(tier, "annual").amount}/mo)`}</span>
+                  <span>Annual</span>
                   {savings > 0 && (
                     <Badge variant="secondary" className="px-1.5 py-0 text-[0.6875rem]">
                       {`Save ${savings}%`}
@@ -561,7 +548,14 @@ export function UpgradeModal({
               </TabsList>
             </Tabs>
 
-            <ul className="flex flex-col gap-1.5 text-xs sm:text-sm">
+            <div className="py-0.5 text-center">
+              <p className="text-foreground text-2xl leading-tight font-semibold tabular-nums">
+                {copy.priceMain}
+              </p>
+              <p className="text-muted-foreground mt-0.5 text-xs">{copy.priceDetail}</p>
+            </div>
+
+            <ul className="mx-auto flex w-fit flex-col gap-1 text-left text-xs sm:text-[0.8125rem]">
               {copy.features.map((feature) => (
                 <li key={feature} className="flex items-start gap-2">
                   <Check className="text-foreground mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
@@ -571,129 +565,107 @@ export function UpgradeModal({
             </ul>
 
             {!effectiveSignedIn && (
-              <AuthFields
+              <CenteredAuthFields
                 idPrefix="upgrade"
                 mode={authMode}
                 values={credentials}
                 disabled={pending !== null}
                 connecting={pending === "discord"}
-                onModeChange={(mode) => {
-                  setAuthMode(mode);
-                  setError(null);
-                }}
                 onChange={setCredentials}
                 onDiscord={() => void handleDiscord()}
               />
             )}
 
-            <ConsentBox
-              id="upgrade-modal-terms"
-              ref={checkboxRef}
-              accepted={accepted}
-              missing={consentError}
-              onChange={(next) => {
-                setAccepted(next);
-
-                if (next) {
-                  setConsentError(false);
-
-                  if (error === consentRequiredError) setError(null);
-                }
-              }}
+            <div
+              className={
+                "-mx-1.5 flex items-start gap-2.5 rounded-lg p-1.5 text-left text-xs transition-colors " +
+                (consentError ? "border-destructive ring-destructive/20 border ring-2" : "")
+              }
             >
-              I agree to the{" "}
-              <a href="/terms" className="text-foreground underline underline-offset-4">
-                Terms of Service
-              </a>{" "}
-              and{" "}
-              <a href="/privacy" className="text-foreground underline underline-offset-4">
-                Privacy Policy
-              </a>
-              , {copy.consentRenewal}
-            </ConsentBox>
+              <Checkbox
+                ref={checkboxRef}
+                id="upgrade-modal-terms"
+                checked={accepted}
+                aria-required="true"
+                aria-invalid={consentError || undefined}
+                className="mt-0.5 shrink-0"
+                onCheckedChange={(checked) => {
+                  const next = checked === true;
+                  setAccepted(next);
+
+                  if (next) {
+                    setConsentError(false);
+
+                    if (error === consentRequiredError) setError(null);
+                  }
+                }}
+              />
+              <label
+                htmlFor="upgrade-modal-terms"
+                className="text-muted-foreground cursor-pointer leading-snug text-pretty"
+              >
+                I agree to the{" "}
+                <a href="/terms" className="text-foreground underline underline-offset-4">
+                  Terms
+                </a>{" "}
+                and{" "}
+                <a href="/privacy" className="text-foreground underline underline-offset-4">
+                  Privacy Policy
+                </a>
+                , {copy.consentRenewal}
+              </label>
+            </div>
 
             {error && (
-              <p role="alert" className="text-destructive text-xs font-medium">
+              <p role="alert" className="text-destructive text-center text-xs font-medium">
                 {error}
               </p>
             )}
 
             <div className="flex flex-col gap-1.5">
-              <DialogFooter>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="hidden sm:inline-flex"
-                  disabled={pending !== null}
-                  onClick={onClose}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="submit"
-                  disabled={pending !== null}
-                  aria-busy={pending === "checkout"}
-                >
-                  {pending === "checkout" && (
-                    <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
-                  )}
-                  <span>{copy.ctaLabel}</span>
-                  {pending === "checkout" && <span className="sr-only">Starting checkout</span>}
-                </Button>
-              </DialogFooter>
-              {copy.ctaSubline && (
-                <p className="text-muted-foreground text-center text-xs sm:text-right">
-                  {copy.ctaSubline}
-                </p>
-              )}
-            </div>
-
-            <div className="text-muted-foreground flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs">
-              {trigger.kind === "save_search" ? (
-                effectiveSignedIn ? (
-                  <a
-                    href="/settings/searches"
-                    className="hover:text-foreground underline underline-offset-4"
-                  >
-                    Manage your 1 free saved search
-                  </a>
-                ) : (
-                  <a
-                    href={
-                      "/auth/sign-up?returnTo=" +
-                      encodeURIComponent(
-                        checkoutReturnTo && checkoutReturnTo.startsWith("/search")
-                          ? checkoutReturnTo +
-                              (checkoutReturnTo.includes("?") ? "&" : "?") +
-                              "saveSearch=1"
-                          : "/search?saveSearch=1",
-                      )
-                    }
-                    onClick={(event) => {
-                      if (!isPlainClick(event)) return;
-
-                      event.preventDefault();
-                      onSaveFree();
-                    }}
-                    className="hover:text-foreground underline underline-offset-4"
-                  >
-                    Or save 1 search free (no alerts)
-                  </a>
-                )
-              ) : (
-                <span>Free accounts include unlimited search and 1 saved search.</span>
-              )}
-              <a
-                href={
-                  checkoutReturnTo
-                    ? "/pricing?returnTo=" + encodeURIComponent(checkoutReturnTo)
-                    : "/pricing"
-                }
-                className="hover:text-foreground underline underline-offset-4"
+              <Button
+                type="submit"
+                size="lg"
+                className="w-full transition-transform duration-150 ease-out active:scale-[0.98]"
+                disabled={pending !== null || checkingBilling}
+                aria-busy={pending === "checkout" || checkingBilling}
               >
-                Compare plans
-              </a>
+                {(pending === "checkout" || checkingBilling) && (
+                  <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+                )}
+                <span>{copy.ctaLabel}</span>
+                {pending === "checkout" && <span className="sr-only">Starting checkout</span>}
+                {checkingBilling && <span className="sr-only">Checking trial eligibility</span>}
+              </Button>
+              {copy.ctaSubline && (
+                <p className="text-muted-foreground text-center text-xs">{copy.ctaSubline}</p>
+              )}
             </div>
+
+            {!effectiveSignedIn ? (
+              <p className="text-muted-foreground text-center text-xs">
+                {authMode === "sign-up" ? "Already have an account? " : "Don't have an account? "}
+                <button
+                  type="button"
+                  className="text-foreground hover:text-foreground/80 font-medium underline underline-offset-4"
+                  onClick={() => {
+                    setAuthMode(authMode === "sign-up" ? "sign-in" : "sign-up");
+                    setError(null);
+                  }}
+                >
+                  {authMode === "sign-up" ? "Sign in" : "Sign up"}
+                </button>
+              </p>
+            ) : trigger.kind === "save_search" ? (
+              <p className="text-center text-xs">
+                <a
+                  href="/settings/searches"
+                  className="text-muted-foreground hover:text-foreground underline underline-offset-4"
+                >
+                  Manage your saved search
+                </a>
+              </p>
+            ) : null}
           </form>
         )}
       </DialogContent>

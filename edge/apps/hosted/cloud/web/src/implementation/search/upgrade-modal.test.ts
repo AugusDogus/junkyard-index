@@ -23,7 +23,7 @@ describe("UpgradeModal helpers", () => {
     ];
 
     expect(headings).toEqual([
-      "Unlock Salvage yard & all filters",
+      "Unlock all filters",
       "Unlock power filters & all results",
       "Unlock Advanced search & all filters",
       "See all 476 remaining results",
@@ -46,11 +46,13 @@ describe("UpgradeModal helpers", () => {
     expect(annual.offersTrial).toBe(true);
     expect(annual.confirmedTrial).toBe(true);
     expect(annual.ineligibleReturning).toBe(false);
+    expect(annual.priceMain).toBe("$5 a month");
+    expect(annual.priceDetail).toBe("billed $60 a year");
     expect(annual.subline).toBe("$5 a month, billed $60 a year.");
     expect(annual.ctaLabel).toBe("Start 7\u2011day free trial");
     expect(annual.ctaSubline).toBe("$0 due today. Cancel anytime.");
     expect(annual.consentRenewal).toBe(
-      "and to renew at $60 a year until I cancel in billing settings, with the first charge after the 7\u2011day free trial.",
+      "and to $60 a year after the 7\u2011day free trial until I cancel.",
     );
 
     const monthly = upgradeModalCopy({
@@ -62,9 +64,11 @@ describe("UpgradeModal helpers", () => {
       sessionCreated: false,
     });
 
+    expect(monthly.priceMain).toBe("$7 a month");
+    expect(monthly.priceDetail).toBe("billed monthly");
     expect(monthly.subline).toBe("$7 a month, billed monthly.");
     expect(monthly.consentRenewal).toBe(
-      "and to renew at $7 a month until I cancel in billing settings, with the first charge after the 7\u2011day free trial.",
+      "and to $7 a month after the 7\u2011day free trial until I cancel.",
     );
   });
 
@@ -81,12 +85,12 @@ describe("UpgradeModal helpers", () => {
     expect(copy.offersTrial).toBe(false);
     expect(copy.confirmedTrial).toBe(false);
     expect(copy.ineligibleReturning).toBe(true);
+    expect(copy.priceMain).toBe("$7 a month");
+    expect(copy.priceDetail).toBe("billed monthly");
     expect(copy.subline).toBe("$7 a month, billed monthly.");
     expect(copy.ctaLabel).toBe("Continue to checkout");
     expect(copy.ctaSubline).toBe("Cancel anytime.");
-    expect(copy.consentRenewal).toBe(
-      "and to renew at $7 a month until I cancel in billing settings.",
-    );
+    expect(copy.consentRenewal).toBe("and to $7 a month until I cancel.");
     expect(copy.consentRenewal.toLowerCase()).not.toContain("trial");
   });
 
@@ -102,12 +106,14 @@ describe("UpgradeModal helpers", () => {
 
     expect(guest.offersTrial).toBe(true);
     expect(guest.confirmedTrial).toBe(false);
+    expect(guest.priceMain).toBe("$5 a month");
+    expect(guest.priceDetail).toBe("billed $60 a year");
     expect(guest.subline).toBe("$5 a month, billed $60 a year.");
     expect(guest.ctaLabel).toBe("Start 7\u2011day free trial");
     expect(guest.ctaSubline).toBe("For first\u2011time subscribers. Cancel anytime.");
     expect(guest.ctaSubline).not.toContain("$0");
     expect(guest.consentRenewal).toBe(
-      "and to renew at $60 a year until I cancel in billing settings, with the first charge after the 7\u2011day free trial for first\u2011time subscribers.",
+      "and to $60 a year after the 7\u2011day free trial until I cancel.",
     );
 
     const unknownSignedIn = upgradeModalCopy({

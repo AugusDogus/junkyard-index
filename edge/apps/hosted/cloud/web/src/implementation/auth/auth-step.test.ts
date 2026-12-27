@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { signInWithEmail } from "./auth-step.tsx";
+import { deriveNameFromEmail, signInWithEmail } from "./auth-step.tsx";
 
 const original = {
   fetch: globalThis.fetch,
@@ -63,4 +63,35 @@ test("signing in reports sign_in_completed once, and refused auth reports nothin
   const refusedSignIn = page(401);
   expect(await signInWithEmail("sign-in", values, false)).toBe("No");
   expect(refusedSignIn).toEqual([]);
+});
+
+test("derives display name from email local-part when signup omits name", async () => {
+  expect(deriveNameFromEmail("alex.driver@example.com")).toBe("alex.driver");
+  expect(deriveNameFromEmail("  @example.com")).toBe("Member");
+
+  const bodies: string[] = [];
+  const target = new EventTarget();
+
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: Object.assign(target, { location: new URL("https://junkyardindex.com/search") }),
+  });
+
+  globalThis.fetch = Object.assign(
+    async (_input: RequestInfo | URL, init?: RequestInit) => {
+      bodies.push(String(init?.body ?? ""));
+
+      return Response.json({ user: {} }, { status: 200 });
+    },
+    { preconnect: original.fetch.preconnect },
+  );
+
+  expect(
+    await signInWithEmail(
+      "sign-up",
+      { name: "", email: "driver42@example.com", password: "Sandbox-Test-9182" },
+      true,
+    ),
+  ).toBeNull();
+  expect(bodies[0]).toContain('"name":"driver42"');
 });

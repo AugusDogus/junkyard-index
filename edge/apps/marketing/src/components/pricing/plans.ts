@@ -262,30 +262,36 @@ function pricingProofLine(eligibility: TrialEligibility): string {
   return `${PAID_PLAN_NAME} includes a ${FIRST_TIME_QUALIFIER}. Cancel anytime.`;
 }
 
-function modalSubline(interval: Interval): string {
+function modalPrice(interval: Interval) {
   return interval === "annual"
-    ? `${price("full", "annual").amount} a month, billed $${plans.full.annual} a year.`
-    : `$${plans.full.monthly} a month, billed monthly.`;
+    ? {
+        main: `${price("full", "annual").amount} a month`,
+        detail: `billed $${plans.full.annual} a year`,
+      }
+    : {
+        main: `$${plans.full.monthly} a month`,
+        detail: "billed monthly",
+      };
+}
+
+function modalSubline(interval: Interval): string {
+  const { main, detail } = modalPrice(interval);
+
+  return `${main}, ${detail}.`;
 }
 
 function modalConsentRenewal(
   interval: Interval,
   options: { readonly offersTrial: boolean; readonly confirmedTrial: boolean },
 ): string {
-  const renewal =
-    interval === "annual"
-      ? `and to renew at $${plans.full.annual} a year until I cancel in billing settings`
-      : `and to renew at $${plans.full.monthly} a month until I cancel in billing settings`;
+  const rate =
+    interval === "annual" ? `$${plans.full.annual} a year` : `$${plans.full.monthly} a month`;
 
-  if (options.confirmedTrial) {
-    return `${renewal}, with the first charge after the ${SEVEN_DAY} free trial.`;
+  if (options.offersTrial || options.confirmedTrial) {
+    return `and to ${rate} after the ${SEVEN_DAY} free trial until I cancel.`;
   }
 
-  if (options.offersTrial) {
-    return `${renewal}, with the first charge after the ${SEVEN_DAY} free trial for ${FIRST_TIME} subscribers.`;
-  }
-
-  return `${renewal}.`;
+  return `and to ${rate} until I cancel.`;
 }
 
 function modalCtaLabel(offersTrial: boolean, sessionCreated: boolean): string {
@@ -329,6 +335,7 @@ export const FullTrial = {
   indefiniteArticle,
   signupHref,
   pricingProofLine,
+  modalPrice,
   modalSubline,
   modalConsentRenewal,
   modalCtaLabel,
