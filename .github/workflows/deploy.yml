@@ -22,7 +22,7 @@ jobs:
   deploy:
     name: Deploy Cloudflare Production
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4.4.0
         with:
@@ -59,21 +59,13 @@ jobs:
         if: steps.changes.outputs.ingestion == 'true'
         run: bun install --frozen-lockfile && bun run scripts/ingestion-http-worker/build.ts
 
-      - name: Deploy production stack via Alchemy
+      - name: Deploy site stack via Alchemy
         working-directory: edge/apps/hosted/cloud
         env:
           JUNKYARD_DEPLOY_ENV_JSON: ${{ secrets.JUNKYARD_DEPLOY_ENV_JSON }}
           POLAR_WEBHOOK_SECRET: ${{ secrets.POLAR_WEBHOOK_SECRET }}
-          KERNEL_API_KEY: ${{ secrets.KERNEL_API_KEY }}
-          INGESTION_PROXY_URL: ${{ secrets.INGESTION_PROXY_URL }}
-          BOAT_API_KEY: ${{ secrets.BOAT_API_KEY }}
-          BOAT_READER_SANDBOX_ID: ${{ secrets.BOAT_READER_SANDBOX_ID }}
-          BOAT_READER_TOKEN: ${{ secrets.BOAT_READER_TOKEN }}
           JUNKYARD_STRIPE_BILLING: ${{ secrets.JUNKYARD_STRIPE_BILLING }}
           JUNKYARD_BOUNTY_STRIPE_CONNECT: ${{ secrets.JUNKYARD_BOUNTY_STRIPE_CONNECT }}
-          BETTERSTACK_PROVIDERS: ${{ secrets.BETTERSTACK_PROVIDERS }}
-          BETTERSTACK_API_TOKEN: ${{ secrets.BETTERSTACK_API_TOKEN }}
-          BETTERSTACK_STATUS_PAGE_ID: ${{ secrets.BETTERSTACK_STATUS_PAGE_ID }}
           JUNKYARD_OPS_WEBHOOK_URL: ${{ secrets.JUNKYARD_OPS_WEBHOOK_URL }}
           JUNKYARD_OPS_WEBHOOK_SECRET: ${{ secrets.JUNKYARD_OPS_WEBHOOK_SECRET }}
           NIGHTMAIL_API_KEY: ${{ secrets.NIGHTMAIL_API_KEY }}
@@ -81,8 +73,39 @@ jobs:
           NIGHTMAIL_WEBHOOK_SECRET: ${{ secrets.NIGHTMAIL_WEBHOOK_SECRET }}
           JUNKYARD_EBAY_CAMPAIGN_ID: ${{ secrets.JUNKYARD_EBAY_CAMPAIGN_ID }}
           JUNKYARD_OPENAI_APPS_CHALLENGE: ${{ secrets.JUNKYARD_OPENAI_APPS_CHALLENGE }}
-          DEPLOY_INGESTION: ${{ steps.changes.outputs.ingestion }}
-        run: bun run deploy:ci deploy-production
+        run: bun run deploy:ci deploy-site
+
+      - name: Drain active ingestion passes before deploy
+        id: drain
+        if: steps.changes.outputs.ingestion == 'true'
+        working-directory: edge/apps/hosted/cloud
+        env:
+          JUNKYARD_DEPLOY_ENV_JSON: ${{ secrets.JUNKYARD_DEPLOY_ENV_JSON }}
+        run: bun run ingestion:drain drain
+
+      - name: Deploy ingestion stack via Alchemy
+        if: steps.changes.outputs.ingestion == 'true'
+        working-directory: edge/apps/hosted/cloud
+        env:
+          JUNKYARD_DEPLOY_ENV_JSON: ${{ secrets.JUNKYARD_DEPLOY_ENV_JSON }}
+          KERNEL_API_KEY: ${{ secrets.KERNEL_API_KEY }}
+          INGESTION_PROXY_URL: ${{ secrets.INGESTION_PROXY_URL }}
+          BOAT_API_KEY: ${{ secrets.BOAT_API_KEY }}
+          BOAT_READER_SANDBOX_ID: ${{ secrets.BOAT_READER_SANDBOX_ID }}
+          BOAT_READER_TOKEN: ${{ secrets.BOAT_READER_TOKEN }}
+          BETTERSTACK_PROVIDERS: ${{ secrets.BETTERSTACK_PROVIDERS }}
+          BETTERSTACK_API_TOKEN: ${{ secrets.BETTERSTACK_API_TOKEN }}
+          BETTERSTACK_STATUS_PAGE_ID: ${{ secrets.BETTERSTACK_STATUS_PAGE_ID }}
+          JUNKYARD_OPS_WEBHOOK_URL: ${{ secrets.JUNKYARD_OPS_WEBHOOK_URL }}
+          JUNKYARD_OPS_WEBHOOK_SECRET: ${{ secrets.JUNKYARD_OPS_WEBHOOK_SECRET }}
+        run: bun run deploy:ci deploy-ingestion
+
+      - name: Clear ingestion drain after deploy
+        if: always() && steps.changes.outputs.ingestion == 'true' && steps.drain.outcome != 'skipped'
+        working-directory: edge/apps/hosted/cloud
+        env:
+          JUNKYARD_DEPLOY_ENV_JSON: ${{ secrets.JUNKYARD_DEPLOY_ENV_JSON }}
+        run: bun run ingestion:drain clear
 
       - name: Smoke check live production routes
         run: |

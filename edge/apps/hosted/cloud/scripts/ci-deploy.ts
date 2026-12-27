@@ -240,12 +240,12 @@ async function cleanupPreviewBuckets(env: NodeJS.ProcessEnv, stage: string) {
 const [command, stageArg] = process.argv.slice(2);
 const deployEnv = loadDeployEnv();
 
-if (command === "deploy-production") {
+function buildProductionEnv(base: EnvMap): NodeJS.ProcessEnv {
   const releaseSha = process.env.GITHUB_SHA?.slice(0, 9);
 
   const env: NodeJS.ProcessEnv = {
     ...process.env,
-    ...deployEnv,
+    ...base,
     ...(releaseSha ? { JUNKYARD_TELEMETRY_RELEASE: releaseSha } : undefined),
   };
 
@@ -254,9 +254,15 @@ if (command === "deploy-production") {
   }
 
   delete env.JUNKYARD_DEPLOY_ENV_JSON;
+
+  return env;
+}
+
+if (command === "deploy-production" || command === "deploy-site") {
+  const env = buildProductionEnv(deployEnv);
   runAlchemy(["deploy", "alchemy.run.ts", "--stage", "production", "--yes", "--no-input"], env);
 
-  if (process.env.DEPLOY_INGESTION === "true") {
+  if (command === "deploy-production" && process.env.DEPLOY_INGESTION === "true") {
     delete env.JUNKYARD_STRIPE_BILLING;
     delete env.JUNKYARD_BOUNTY_STRIPE_CONNECT;
     runAlchemy(
@@ -264,6 +270,14 @@ if (command === "deploy-production") {
       env,
     );
   }
+} else if (command === "deploy-ingestion") {
+  const env = buildProductionEnv(deployEnv);
+  delete env.JUNKYARD_STRIPE_BILLING;
+  delete env.JUNKYARD_BOUNTY_STRIPE_CONNECT;
+  runAlchemy(
+    ["deploy", "alchemy.ingestion.ts", "--stage", "production", "--yes", "--no-input"],
+    env,
+  );
 } else if (command === "deploy-preview") {
   if (!stageArg || !/^pr-\d+$/u.test(stageArg)) {
     throw new Error(`Expected preview stage like pr-123, got: ${String(stageArg)}`);
@@ -353,6 +367,6 @@ if (command === "deploy-production") {
   if (destroyError) throw destroyError;
 } else {
   throw new Error(
-    "Usage: bun scripts/ci-deploy.ts <deploy-production|deploy-preview|destroy-preview> [pr-N]",
+    "Usage: bun scripts/ci-deploy.ts <deploy-production|deploy-site|deploy-ingestion|deploy-preview|destroy-preview> [pr-N]",
   );
 }
