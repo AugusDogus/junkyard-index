@@ -24,20 +24,29 @@ import {
   type SourceDefinition,
   type YardDefinition,
 } from "../engine/public.ts";
+import {
+  VINPLUS_MAX_YEAR,
+  VINPLUS_MIN_YEAR,
+  VINPLUS_SILENT_CAP,
+  formatVinplusQuery,
+  planVinplusTwoListQueries,
+  planVinplusYearBinsFromPrior,
+  sortVinplusStrings,
+  splitCappedVinplusQuery,
+  vinplusQuerySignature,
+  type VinplusSearchQuery,
+} from "./vinplus-planner.ts";
 
 export const VINPLUS_API = "https://inventory-search-api-581547763015.us-central1.run.app";
 export const VINPLUS_SEARCH_URL = `${VINPLUS_API}/searchVehicleHttp`;
 export const VINPLUS_APP_ORIGIN = "https://vinplus.texnrewards.com";
 
-const YEAR_SCHEMA = Schema.Int.check(Schema.isBetween({ minimum: 1886, maximum: 2100 }));
+const YEAR_SCHEMA = Schema.Int.check(
+  Schema.isBetween({ minimum: VINPLUS_MIN_YEAR, maximum: VINPLUS_MAX_YEAR }),
+);
+
 const OPTIONAL_JSON = Schema.optionalKey(Schema.Json);
 const MAX_SEARCH_MATCHES = 10_000;
-const LITERAL_MAX_LEN = 200;
-
-export type VinplusPair = {
-  readonly make: string;
-  readonly model: string;
-};
 
 export type VinplusNativeRow = {
   readonly stock: string;
@@ -102,16 +111,19 @@ export type VinplusInventoryEntryResult =
   | { readonly kind: "rows"; readonly rows: readonly VinplusNativeRowInput[] }
   | { readonly kind: "pages"; readonly pages: readonly VinplusRosterPageRequest[] };
 
-export interface VinplusTwoListYardConfig {
+interface VinplusYardCommonConfig {
   readonly yard: YardDefinition;
-  readonly operatorId?: string | undefined;
-  readonly locationId: string | null;
   readonly vendorName: string;
-  readonly stockPattern?: RegExp | undefined;
   readonly appUrl?: string | undefined;
   readonly configUrl?: string | undefined;
-  readonly inventoryUrl: string;
   readonly hiddenSearch?: boolean | undefined;
+}
+
+export interface VinplusTwoListYardConfig extends VinplusYardCommonConfig {
+  readonly operatorId?: string | undefined;
+  readonly locationId: string | null;
+  readonly stockPattern?: RegExp | undefined;
+  readonly inventoryUrl: string;
   readonly verifyNativePhone?: boolean | undefined;
   readonly parseInventoryEntry: (html: string) => VinplusInventoryEntryResult;
   readonly parseRosterPage?:
@@ -129,12 +141,37 @@ export interface VinplusTwoListSourceConfig {
   readonly toVehicle?: ((row: VinplusJoinedRow, yard: YardDefinition) => VehicleResult) | undefined;
 }
 
-interface ResolvedVinplusYard extends VinplusTwoListYardConfig {
+export interface VinplusApiOnlyYardConfig extends VinplusYardCommonConfig {
   readonly operatorId: string;
+  readonly locationId?: string | null | undefined;
+  readonly stockPattern: RegExp;
+}
+
+export interface VinplusApiOnlySourceConfig {
+  readonly source: IngestionSource;
+  readonly baseUrl: string;
+  readonly yards: readonly VinplusApiOnlyYardConfig[];
+  readonly toVehicle?: ((row: VinplusApiMatch, yard: YardDefinition) => VehicleResult) | undefined;
+}
+
+interface ResolvedVinplusBaseYard {
+  readonly yard: YardDefinition;
+  readonly operatorId: string;
+  readonly locationId: string | null;
+  readonly vendorName: string;
   readonly stockPattern: RegExp;
   readonly appUrl: string;
   readonly configUrl: string;
+  readonly hiddenSearch?: boolean | undefined;
+}
+
+interface ResolvedVinplusYard extends ResolvedVinplusBaseYard {
+  readonly inventoryUrl: string;
   readonly verifyNativePhone: boolean;
+  readonly parseInventoryEntry: (html: string) => VinplusInventoryEntryResult;
+  readonly parseRosterPage?:
+    | ((html: string, keySuffix: string) => readonly VinplusNativeRowInput[])
+    | undefined;
 }
 
 export type VinplusStoredApiRecord = {
@@ -148,6 +185,16 @@ export type VinplusStoredApiRecord = {
   readonly conflictDetail: string | null;
 };
 
+export interface VinplusApiMatch {
+  readonly record: VinplusStoredApiRecord;
+  readonly color: string | null;
+  readonly row: string | null;
+  readonly availableDate: string | null;
+  readonly imageUrl: string | null;
+  readonly engine: string | null;
+  readonly transmission: string | null;
+}
+
 export interface VinplusJoinedRow {
   readonly native: VinplusNativeRow;
   readonly api: VinplusStoredApiRecord;
@@ -156,8 +203,10 @@ export interface VinplusJoinedRow {
 type VinplusYardState = {
   readonly pendingRosterPages: number;
   readonly roster: readonly VinplusNativeRow[];
-  readonly pairs: readonly VinplusPair[];
-  readonly completedQueries: number;
+  readonly queries: Readonly<Record<string, VinplusSearchQuery>>;
+  readonly pendingQueries: number;
+  readonly nextQueryId: number;
+  readonly seenQueryKeys: readonly string[];
   readonly apiByStock: Readonly<Record<string, VinplusStoredApiRecord>>;
 };
 
@@ -185,8 +234,8 @@ export function vinplusOptionalText(value: JsonValue | undefined): string | null
 export function vinplusCalendarDate(year: number, month: number, day: number): string | null {
   const date = new Date(Date.UTC(year, month - 1, day));
 
-  return year >= 1886 &&
-    year <= 2100 &&
+  return year >= VINPLUS_MIN_YEAR &&
+    year <= VINPLUS_MAX_YEAR &&
     date.getUTCFullYear() === year &&
     date.getUTCMonth() === month - 1 &&
     date.getUTCDate() === day
@@ -207,12 +256,7 @@ export function vinplusApiHeaders(
   appUrl: string,
   hiddenSearch?: boolean,
 ): Readonly<Record<string, string>> | undefined {
-  if (hiddenSearch === true) return undefined;
-
-  return {
-    Origin: VINPLUS_APP_ORIGIN,
-    Referer: appUrl,
-  };
+  return hiddenSearch === true ? undefined : { Origin: VINPLUS_APP_ORIGIN, Referer: appUrl };
 }
 
 function stablePhotoUrl(value: JsonValue | undefined, sourceSystem: string | null) {
@@ -224,55 +268,66 @@ function stablePhotoUrl(value: JsonValue | undefined, sourceSystem: string | nul
   );
 }
 
-function pairKey(pair: VinplusPair): string {
-  return JSON.stringify([pair.make, pair.model]);
-}
+function enqueueSearchQueries(
+  yard: ResolvedVinplusBaseYard,
+  current: VinplusYardState,
+  incoming: readonly VinplusSearchQuery[],
+) {
+  const seen = new Set(current.seenQueryKeys);
+  const queries = new Map<string, VinplusSearchQuery>(Object.entries(current.queries));
+  const pages: PageRequest[] = [];
+  let nextQueryId = current.nextQueryId;
 
-function buildSortedPairs(rows: readonly VinplusNativeRow[]): readonly VinplusPair[] {
-  const pairs = new Map<string, VinplusPair>();
-
-  for (const row of rows) {
-    if (row.make.length === 0 || row.model.length === 0) continue;
-
-    if (row.make.length > LITERAL_MAX_LEN || row.model.length > LITERAL_MAX_LEN) {
-      throw new Error(`VinPlus make/model exceeds ${LITERAL_MAX_LEN} characters.`);
+  for (const query of incoming) {
+    if (
+      query.yearMin === null &&
+      query.yearMax === null &&
+      query.make === null &&
+      query.model === null
+    ) {
+      throw new Error(
+        `VinPlus search query for ${yard.yard.code} requires at least one criterion.`,
+      );
     }
 
-    const pair: VinplusPair = { make: row.make, model: row.model };
-    pairs.set(pairKey(pair), pair);
+    const sig = vinplusQuerySignature(query);
+
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+
+    const id = nextQueryId;
+    nextQueryId += 1;
+    queries.set(String(id), query);
+    pages.push({
+      key: `search::${yard.yard.code}::${id}`,
+      kind: "listing",
+      url: VINPLUS_SEARCH_URL,
+      method: "POST",
+      contentType: "application/json",
+      body: JSON.stringify({
+        yard_id: yard.operatorId,
+        year_min: query.yearMin,
+        year_max: query.yearMax,
+        make: query.make,
+        model: query.model,
+        language: "en",
+        location_id: yard.locationId,
+      }),
+      extraHeaders: vinplusApiHeaders(yard.appUrl, yard.hiddenSearch),
+      expectedMime: "application/json",
+      yardCode: yard.yard.code,
+    });
   }
 
-  return [...pairs.values()].sort((left, right) => {
-    const lk = pairKey(left);
-    const rk = pairKey(right);
-
-    return lk < rk ? -1 : lk > rk ? 1 : 0;
-  });
-}
-
-function buildSearchPayload(yard: ResolvedVinplusYard, pair: VinplusPair): string {
-  return JSON.stringify({
-    yard_id: yard.operatorId,
-    year_min: null,
-    year_max: null,
-    make: pair.make,
-    model: pair.model,
-    language: "en",
-    location_id: yard.locationId,
-  });
-}
-
-function makeSearchPage(yard: ResolvedVinplusYard, pair: VinplusPair, index: number): PageRequest {
   return {
-    key: `search::${yard.yard.code}::${index}`,
-    kind: "listing",
-    url: VINPLUS_SEARCH_URL,
-    method: "POST",
-    contentType: "application/json",
-    body: buildSearchPayload(yard, pair),
-    extraHeaders: vinplusApiHeaders(yard.appUrl, yard.hiddenSearch),
-    expectedMime: "application/json",
-    yardCode: yard.yard.code,
+    pages,
+    state: {
+      ...current,
+      queries: Object.fromEntries(queries),
+      pendingQueries: current.pendingQueries + pages.length,
+      nextQueryId,
+      seenQueryKeys: [...seen],
+    },
   };
 }
 
@@ -303,7 +358,7 @@ const decodeYardConfig = Schema.decodeUnknownSync(Schema.fromJsonString(YardConf
 
 function checkVinplusYardConfig(
   raw: string,
-  yard: ResolvedVinplusYard,
+  yard: ResolvedVinplusBaseYard,
 ):
   | { readonly ok: true }
   | {
@@ -380,12 +435,36 @@ function checkVinplusYardConfig(
   return { ok: true };
 }
 
-interface ParsedVinplusSearch {
-  readonly records: readonly VinplusStoredApiRecord[];
-  readonly demoRejected: readonly RejectedRowObservation[];
+type ParsedVinplusSearch =
+  | {
+      readonly kind: "capped";
+      readonly matchCount: number;
+      readonly literalMakes: readonly string[];
+      readonly literalModels: readonly string[];
+    }
+  | {
+      readonly kind: "complete";
+      readonly matchCount: number;
+      readonly records: readonly VinplusApiMatch[];
+      readonly demoRejected: readonly RejectedRowObservation[];
+    };
+
+function parseVinplusDate(value: JsonValue | undefined): string | null {
+  const text = vinplusOptionalText(value);
+
+  if (text === null) return null;
+  const iso = /^(\d{4})-(\d{2})-(\d{2})(?:$|T|\s)/u.exec(text);
+
+  return iso !== null
+    ? vinplusCalendarDate(Number(iso[1]), Number(iso[2]), Number(iso[3]))
+    : vinplusUsSlashDate(text);
 }
 
-function parseVinplusSearchMatches(raw: string, yard: ResolvedVinplusYard): ParsedVinplusSearch {
+function parseVinplusSearchMatches(
+  raw: string,
+  yard: ResolvedVinplusBaseYard,
+  query: VinplusSearchQuery,
+): ParsedVinplusSearch {
   const recordSchema = Schema.Struct({
     stock: Schema.String.check(Schema.isPattern(yard.stockPattern)),
     year: YEAR_SCHEMA,
@@ -417,6 +496,10 @@ function parseVinplusSearchMatches(raw: string, yard: ResolvedVinplusYard): Pars
     matches: Schema.Array(recordSchema).check(Schema.isMaxLength(MAX_SEARCH_MATCHES)),
     search_criteria: Schema.Struct({
       yard_id: Schema.Literal(yard.operatorId),
+      year_min: query.yearMin === null ? Schema.Null : Schema.Literal(query.yearMin),
+      year_max: query.yearMax === null ? Schema.Null : Schema.Literal(query.yearMax),
+      make: query.make === null ? Schema.Null : Schema.Literal(query.make),
+      model: query.model === null ? Schema.Null : Schema.Literal(query.model),
     }),
   });
 
@@ -426,6 +509,37 @@ function parseVinplusSearchMatches(raw: string, yard: ResolvedVinplusYard): Pars
     throw new Error(
       `VinPlus search reported match_count ${response.match_count} but returned ${response.matches.length} matches.`,
     );
+  }
+
+  if (query.yearMin !== null && query.yearMax !== null) {
+    for (const record of response.matches) {
+      if (record.year < query.yearMin || record.year > query.yearMax) {
+        throw new Error(
+          `VinPlus search returned year ${record.year} outside requested range [${query.yearMin}..${query.yearMax}].`,
+        );
+      }
+    }
+  }
+
+  if (response.match_count >= VINPLUS_SILENT_CAP) {
+    const literalMakes = new Set<string>();
+    const literalModels = new Set<string>();
+
+    for (const record of response.matches) {
+      const make = vinplusOptionalText(record.make);
+
+      if (make !== null) literalMakes.add(make);
+      const model = vinplusOptionalText(record.model);
+
+      if (model !== null) literalModels.add(model);
+    }
+
+    return {
+      kind: "capped",
+      matchCount: response.match_count,
+      literalMakes: sortVinplusStrings(literalMakes),
+      literalModels: sortVinplusStrings(literalModels),
+    };
   }
 
   const grouped = new Map<string, (typeof recordSchema.Type)[]>();
@@ -459,7 +573,7 @@ function parseVinplusSearchMatches(raw: string, yard: ResolvedVinplusYard): Pars
     else list.push(record);
   }
 
-  const out: VinplusStoredApiRecord[] = [];
+  const out: VinplusApiMatch[] = [];
 
   for (const [stock, records] of grouped) {
     const first = records[0];
@@ -500,21 +614,32 @@ function parseVinplusSearchMatches(raw: string, yard: ResolvedVinplusYard): Pars
 
     const firstSig = [...signatures][0] ?? "";
     const rawVin = Schema.is(Schema.String)(first.vin) ? first.vin.trim() : "";
+    const rawImg = Schema.is(Schema.String)(first.imageUrl) ? first.imageUrl.trim() : "";
 
     out.push({
-      stock,
-      year: first.year,
-      vin: rawVin.length > 0 ? rawVin : null,
-      make: vinplusOptionalText(first.make),
-      model: vinplusOptionalText(first.model),
-      stableSignature: firstSig,
-      hasConflict: signatures.size > 1,
-      conflictDetail:
-        signatures.size > 1 ? `VinPlus returned conflicting duplicate records for ${stock}.` : null,
+      record: {
+        stock,
+        year: first.year,
+        vin: rawVin.length > 0 ? rawVin : null,
+        make: vinplusOptionalText(first.make),
+        model: vinplusOptionalText(first.model),
+        stableSignature: firstSig,
+        hasConflict: signatures.size > 1,
+        conflictDetail:
+          signatures.size > 1
+            ? `VinPlus returned conflicting duplicate records for ${stock}.`
+            : null,
+      },
+      color: vinplusOptionalText(first.color),
+      row: vinplusOptionalText(first.vehicleRow),
+      availableDate: parseVinplusDate(first.dateAdded),
+      imageUrl: rawImg.length > 0 ? rawImg : null,
+      engine: vinplusOptionalText(first.engine),
+      transmission: vinplusOptionalText(first.transmission),
     });
   }
 
-  return { records: out, demoRejected };
+  return { kind: "complete", matchCount: response.match_count, records: out, demoRejected };
 }
 
 function mergeRosterAndEnrichment(roster: VinplusNativeRow, enrichment: VinplusStoredApiRecord) {
@@ -540,11 +665,9 @@ function tryAgreeRow(
   roster: VinplusNativeRow,
   enrichment: VinplusStoredApiRecord,
 ): VinplusJoinedRow | null {
-  if (enrichment.hasConflict) return null;
-
-  if (roster.year !== null && roster.year !== enrichment.year) return null;
-
-  return { native: roster, api: enrichment };
+  return enrichment.hasConflict || (roster.year !== null && roster.year !== enrichment.year)
+    ? null
+    : { native: roster, api: enrichment };
 }
 
 function toAuthoritativeEntry(row: VinplusNativeRow): AuthoritativeRosterEntry<VinplusNativeRow> {
@@ -582,14 +705,12 @@ function runYardTwoListJoin(
     });
   }
 
-  const joined = AuthoritativeRosterJoin.join({
+  return AuthoritativeRosterJoin.join({
     yardCode,
     authoritativeRoster: roster.map(toAuthoritativeEntry),
     enrichmentList,
     merge: mergeRosterAndEnrichment,
-  });
-
-  return joined.discrepancies;
+  }).discrepancies;
 }
 
 export function defaultVinplusToVehicle(
@@ -623,7 +744,7 @@ export function defaultVinplusToVehicle(
     });
   }
 
-  const vehicle: CensusVehicle = {
+  return VehicleResult.accepted({
     source,
     vin,
     year,
@@ -649,20 +770,42 @@ export function defaultVinplusToVehicle(
     engine: vinplusOptionalText(native.engine ?? null),
     trim: native.trim ?? null,
     transmission: native.transmission ?? null,
-  };
-
-  return VehicleResult.accepted(vehicle);
+  });
 }
 
-interface PartitionedNativeRows {
-  readonly valid: readonly VinplusNativeRow[];
-  readonly rejected: readonly RejectedRowObservation[];
+export function defaultVinplusApiOnlyToVehicle(
+  source: IngestionSource,
+  row: VinplusApiMatch,
+  yard: YardDefinition,
+): VehicleResult {
+  return defaultVinplusToVehicle(
+    source,
+    {
+      native: {
+        stock: row.record.stock,
+        year: row.record.year,
+        make: row.record.make ?? "",
+        model: row.record.model ?? "",
+        color: row.color,
+        row: row.row,
+        section: null,
+        space: null,
+        availableDate: row.availableDate,
+        imageUrl: row.imageUrl,
+        detailsUrl: null,
+        partsUrl: null,
+        pricesUrl: null,
+        engine: row.engine,
+        trim: null,
+        transmission: row.transmission,
+      },
+      api: row.record,
+    },
+    yard,
+  );
 }
 
-function partitionNativeRows(
-  yardCode: string,
-  inputs: readonly VinplusNativeRowInput[],
-): PartitionedNativeRows {
+function partitionNativeRows(yardCode: string, inputs: readonly VinplusNativeRowInput[]) {
   const valid: VinplusNativeRow[] = [];
   const rejected: RejectedRowObservation[] = [];
 
@@ -715,8 +858,10 @@ function emptyYardState(): VinplusYardState {
   return {
     pendingRosterPages: 0,
     roster: [],
-    pairs: [],
-    completedQueries: 0,
+    queries: {},
+    pendingQueries: 0,
+    nextQueryId: 0,
+    seenQueryKeys: [],
     apiByStock: {},
   };
 }
@@ -726,12 +871,7 @@ function updateYardState(
   yardCode: string,
   nextYard: VinplusYardState,
 ): VinplusPlatformState {
-  return {
-    yards: {
-      ...state.yards,
-      [yardCode]: nextYard,
-    },
-  };
+  return { yards: { ...state.yards, [yardCode]: nextYard } };
 }
 
 function uniqueRosterByStock(roster: readonly VinplusNativeRow[]) {
@@ -757,19 +897,180 @@ function assertNativePhoneIdentity(html: string, yard: ResolvedVinplusYard): voi
   if (!yard.verifyNativePhone) return;
   const digits = (yard.yard.phone ?? "").replace(/\D/gu, "");
 
-  if (digits.length === 0) return;
-
-  if (!readHtmlText(html).replace(/\D/gu, "").includes(digits)) {
+  if (digits.length > 0 && !readHtmlText(html).replace(/\D/gu, "").includes(digits)) {
     throw new Error(`Native yard phone identity missing for ${yard.yard.code}.`);
   }
+}
+
+/** Shared search-page handler used by both two-list and API-only VinPlus sources. */
+function handleVinplusSearchPage<TRow>(input: {
+  readonly yard: ResolvedVinplusBaseYard;
+  readonly pageKey: string;
+  readonly raw: string;
+  readonly currentYard: VinplusYardState;
+  readonly state: VinplusPlatformState;
+  readonly priorVehicles: readonly CensusVehicle[] | undefined;
+  readonly onFreshMatch: (
+    match: VinplusApiMatch,
+    cars: RawRowObservation<TRow>[],
+    rejected: RejectedRowObservation[],
+  ) => void;
+  readonly onFinished?: (
+    apiByStock: Readonly<Record<string, VinplusStoredApiRecord>>,
+  ) => readonly RosterEnrichmentDiscrepancy[];
+}): ReadOutcome<TRow, VinplusPlatformState> {
+  const yardCode = input.yard.yard.code;
+  const searchPrefix = `search::${yardCode}::`;
+
+  if (!input.pageKey.startsWith(searchPrefix)) {
+    throw new Error(`Unexpected VinPlus page key "${input.pageKey}".`);
+  }
+
+  const queryId = input.pageKey.slice(searchPrefix.length);
+  const query = input.currentYard.queries[queryId];
+
+  if (query === undefined) {
+    throw new Error(`VinPlus search page "${input.pageKey}" has unknown query id "${queryId}".`);
+  }
+
+  const parsedSearch = parseVinplusSearchMatches(input.raw, input.yard, query);
+
+  const nextQueries = new Map<string, VinplusSearchQuery>(
+    Object.entries(input.currentYard.queries),
+  );
+
+  nextQueries.delete(queryId);
+
+  const baseAfterPop: VinplusYardState = {
+    ...input.currentYard,
+    queries: Object.fromEntries(nextQueries),
+    pendingQueries: Math.max(0, input.currentYard.pendingQueries - 1),
+  };
+
+  if (parsedSearch.kind === "capped") {
+    const children = splitCappedVinplusQuery(
+      query,
+      input.currentYard.roster,
+      parsedSearch,
+      input.priorVehicles,
+    );
+
+    const enqueued =
+      children !== null ? enqueueSearchQueries(input.yard, baseAfterPop, children) : null;
+
+    if (enqueued === null || enqueued.pages.length === 0) {
+      return {
+        yardGuardFailure: {
+          yardCode,
+          reason: "owner-or-config-changed",
+          detail:
+            children === null
+              ? `VinPlus leaf query (${formatVinplusQuery(query)}) for ${yardCode} returned match_count=${parsedSearch.matchCount} (>= ${VINPLUS_SILENT_CAP} silent cap) and cannot be split further.`
+              : `VinPlus capped query (${formatVinplusQuery(query)}) for ${yardCode} produced no new split queries.`,
+        },
+        state: updateYardState(input.state, yardCode, emptyYardState()),
+      };
+    }
+
+    return {
+      next: enqueued.pages,
+      empty: { kind: "confirmed-empty" },
+      state: updateYardState(input.state, yardCode, enqueued.state),
+    };
+  }
+
+  const nextApiMap = new Map<string, VinplusStoredApiRecord>(
+    Object.entries(input.currentYard.apiByStock),
+  );
+
+  const cars: RawRowObservation<TRow>[] = [];
+  const rejected: RejectedRowObservation[] = [...parsedSearch.demoRejected];
+
+  for (const match of parsedSearch.records) {
+    const { record } = match;
+    const prev = nextApiMap.get(record.stock);
+
+    if (prev !== undefined) {
+      if (prev.stableSignature !== record.stableSignature && !prev.hasConflict) {
+        nextApiMap.set(record.stock, {
+          ...prev,
+          hasConflict: true,
+          conflictDetail: `Conflicting VinPlus API records across queries for stock ${record.stock}.`,
+        });
+      }
+
+      continue;
+    }
+
+    nextApiMap.set(record.stock, record);
+    input.onFreshMatch(match, cars, rejected);
+  }
+
+  const nextApiByStock = Object.fromEntries(nextApiMap);
+  const finished = baseAfterPop.pendingQueries === 0;
+  const discrepancies = finished && input.onFinished ? input.onFinished(nextApiByStock) : undefined;
+
+  const nextYardState: VinplusYardState = finished
+    ? emptyYardState()
+    : { ...baseAfterPop, apiByStock: nextApiByStock };
+
+  return {
+    cars,
+    rejected: rejected.length > 0 ? rejected : undefined,
+    empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
+    enrichmentDiscrepancies: discrepancies,
+    state: updateYardState(input.state, yardCode, nextYardState),
+  };
+}
+
+function resolveBaseYard(
+  entry: VinplusYardCommonConfig,
+  operatorId: string,
+  locationId: string | null,
+  stockPattern: RegExp,
+): ResolvedVinplusBaseYard {
+  return {
+    yard: entry.yard,
+    operatorId,
+    locationId,
+    vendorName: entry.vendorName,
+    stockPattern,
+    appUrl: entry.appUrl ?? `${VINPLUS_APP_ORIGIN}/parts/${entry.yard.code}`,
+    configUrl: entry.configUrl ?? `${VINPLUS_API}/api/yard-info/${locationId ?? operatorId}`,
+    hiddenSearch: entry.hiddenSearch,
+  };
+}
+
+function vinplusSiteConfig(baseUrl: string) {
+  return {
+    baseUrl,
+    platform: "vinplus",
+    sharedOriginGroup: "vinplus",
+    transport: "proxy" as const,
+    limits: {
+      spacingMs: documentedOverride(
+        1_600,
+        "VinPlus shared API host slot requires 1.6s spacing between requests.",
+      ),
+    },
+  };
+}
+
+function makeConfigGuardPage(yard: ResolvedVinplusBaseYard): PageRequest {
+  return {
+    key: `config::${yard.yard.code}`,
+    kind: "config-guard",
+    url: yard.configUrl,
+    extraHeaders: vinplusApiHeaders(yard.appUrl, yard.hiddenSearch),
+    expectedMime: "application/json",
+    yardCode: yard.yard.code,
+  };
 }
 
 /**
  * Shared VinPlus two-list platform module: the yard's native roster is ALWAYS
  * authoritative and VinPlus `POST /searchVehicleHttp` is ALWAYS enrichment.
- * Never enforces a per-source 5% threshold; discrepancies flow through the
- * engine's asymmetric two-list join rule (`AuthoritativeRosterJoin` + 30%
- * unsettled hold).
+ * Discrepancies flow through the engine's asymmetric two-list join rule.
  */
 export function createVinplusTwoListSource(
   config: VinplusTwoListSourceConfig,
@@ -783,63 +1084,34 @@ export function createVinplusTwoListSource(
     }
 
     return {
-      ...entry,
-      operatorId,
-      stockPattern,
-      appUrl: entry.appUrl ?? `${VINPLUS_APP_ORIGIN}/parts/${entry.yard.code}`,
-      configUrl:
-        entry.configUrl ?? `${VINPLUS_API}/api/yard-info/${entry.locationId ?? operatorId}`,
+      ...resolveBaseYard(entry, operatorId, entry.locationId, stockPattern),
+      inventoryUrl: entry.inventoryUrl,
       verifyNativePhone: entry.verifyNativePhone ?? config.verifyNativePhone ?? false,
+      parseInventoryEntry: entry.parseInventoryEntry,
+      parseRosterPage: entry.parseRosterPage,
     };
   });
 
-  const yardByCode = new Map<string, ResolvedVinplusYard>(
-    resolvedYards.map((entry) => [entry.yard.code, entry] as const),
-  );
+  const yardByCode = new Map(resolvedYards.map((entry) => [entry.yard.code, entry] as const));
 
   return {
     source: config.source,
-    yards: {
-      kind: "static",
-      yards: resolvedYards.map((entry) => entry.yard),
-    },
-    site: {
-      baseUrl: config.baseUrl,
-      platform: "vinplus",
-      sharedOriginGroup: "vinplus",
-      transport: "proxy",
-      limits: {
-        spacingMs: documentedOverride(
-          1_600,
-          "VinPlus shared API host slot requires 1.6s spacing between requests.",
-        ),
-      },
-    },
+    yards: { kind: "static", yards: resolvedYards.map((entry) => entry.yard) },
+    site: vinplusSiteConfig(config.baseUrl),
 
     start: () => {
       const pages: PageRequest[] = [];
       const yards: Record<string, VinplusYardState> = {};
 
       for (const y of resolvedYards) {
-        const code = y.yard.code;
-        yards[code] = emptyYardState();
-        pages.push(
-          {
-            key: `config::${code}`,
-            kind: "config-guard",
-            url: y.configUrl,
-            extraHeaders: vinplusApiHeaders(y.appUrl, y.hiddenSearch),
-            expectedMime: "application/json",
-            yardCode: code,
-          },
-          {
-            key: `inventory::${code}`,
-            kind: "directory",
-            url: y.inventoryUrl,
-            expectedMime: "text/html",
-            yardCode: code,
-          },
-        );
+        yards[y.yard.code] = emptyYardState();
+        pages.push(makeConfigGuardPage(y), {
+          key: `inventory::${y.yard.code}`,
+          kind: "directory",
+          url: y.inventoryUrl,
+          expectedMime: "text/html",
+          yardCode: y.yard.code,
+        });
       }
 
       return { pages, initialState: { yards } };
@@ -847,43 +1119,48 @@ export function createVinplusTwoListSource(
 
     read: async (page, body, ctx): Promise<ReadOutcome<VinplusJoinedRow, VinplusPlatformState>> => {
       const yardCode = page.yardCode;
-      const yardCfg = yardCode !== undefined ? yardByCode.get(yardCode) : undefined;
+      const yard = yardCode !== undefined ? yardByCode.get(yardCode) : undefined;
 
-      if (yardCode === undefined || yardCfg === undefined) {
+      if (yardCode === undefined || yard === undefined) {
         throw new Error(`VinPlus page "${page.key}" is missing a valid yardCode.`);
       }
 
       const raw = PageBody.readText(body);
       const currentYard = ctx.state.yards[yardCode] ?? emptyYardState();
-      const baseKey = page.key;
 
-      if (baseKey === `config::${yardCode}`) {
-        const verdict = checkVinplusYardConfig(raw, yardCfg);
+      if (page.key === `config::${yardCode}`) {
+        const verdict = checkVinplusYardConfig(raw, yard);
 
         return verdict.ok
           ? {}
           : { yardGuardFailure: { yardCode, reason: verdict.reason, detail: verdict.detail } };
       }
 
-      if (baseKey === `inventory::${yardCode}`) {
-        assertNativePhoneIdentity(raw, yardCfg);
-        const parsed = yardCfg.parseInventoryEntry(raw);
+      const startRosterSearch = (
+        roster: readonly VinplusNativeRow[],
+        rejected: readonly RejectedRowObservation[],
+      ): ReadOutcome<VinplusJoinedRow, VinplusPlatformState> => {
+        const enqueued = enqueueSearchQueries(
+          yard,
+          { ...currentYard, pendingRosterPages: 0, roster },
+          planVinplusTwoListQueries(roster),
+        );
+
+        return {
+          next: enqueued.pages,
+          rejected: rejected.length > 0 ? rejected : undefined,
+          state: updateYardState(ctx.state, yardCode, enqueued.state),
+        };
+      };
+
+      if (page.key === `inventory::${yardCode}`) {
+        assertNativePhoneIdentity(raw, yard);
+        const parsed = yard.parseInventoryEntry(raw);
 
         if (parsed.kind === "rows") {
           const { valid, rejected } = partitionNativeRows(yardCode, parsed.rows);
-          const pairs = buildSortedPairs(valid);
-          const next = pairs.map((pair, idx) => makeSearchPage(yardCfg, pair, idx));
 
-          return {
-            next,
-            rejected: rejected.length > 0 ? rejected : undefined,
-            state: updateYardState(ctx.state, yardCode, {
-              ...currentYard,
-              pendingRosterPages: 0,
-              roster: valid,
-              pairs,
-            }),
-          };
+          return startRosterSearch(valid, rejected);
         }
 
         const nextPages: PageRequest[] = parsed.pages.map((req) => ({
@@ -908,17 +1185,16 @@ export function createVinplusTwoListSource(
 
       const rosterPrefix = `roster::${yardCode}::`;
 
-      if (baseKey.startsWith(rosterPrefix)) {
-        if (yardCfg.parseRosterPage === undefined) {
+      if (page.key.startsWith(rosterPrefix)) {
+        if (yard.parseRosterPage === undefined) {
           throw new Error(`Yard ${yardCode} enqueued roster page without parseRosterPage.`);
         }
 
-        assertNativePhoneIdentity(raw, yardCfg);
-        const keySuffix = baseKey.slice(rosterPrefix.length);
+        assertNativePhoneIdentity(raw, yard);
 
         const { valid, rejected } = partitionNativeRows(
           yardCode,
-          yardCfg.parseRosterPage(raw, keySuffix),
+          yard.parseRosterPage(raw, page.key.slice(rosterPrefix.length)),
         );
 
         const nextRoster = [...currentYard.roster, ...valid];
@@ -935,99 +1211,129 @@ export function createVinplusTwoListSource(
           };
         }
 
-        const pairs = buildSortedPairs(nextRoster);
-        const next = pairs.map((pair, idx) => makeSearchPage(yardCfg, pair, idx));
-
-        return {
-          next,
-          rejected: rejected.length > 0 ? rejected : undefined,
-          state: updateYardState(ctx.state, yardCode, {
-            ...currentYard,
-            pendingRosterPages: 0,
-            roster: nextRoster,
-            pairs,
-          }),
-        };
+        return startRosterSearch(nextRoster, rejected);
       }
 
-      const searchPrefix = `search::${yardCode}::`;
-
-      if (!baseKey.startsWith(searchPrefix)) {
-        throw new Error(`Unexpected VinPlus page key "${page.key}".`);
-      }
-
-      const index = Number(baseKey.slice(searchPrefix.length));
-      const pair = currentYard.pairs[index];
-
-      if (!Number.isInteger(index) || pair === undefined) {
-        throw new Error(`VinPlus search page "${page.key}" has out-of-range pair index.`);
-      }
-
-      const { records: matches, demoRejected } = parseVinplusSearchMatches(raw, yardCfg);
       const uniqueRoster = uniqueRosterByStock(currentYard.roster);
 
-      const nextApiMap = new Map<string, VinplusStoredApiRecord>(
-        Object.entries(currentYard.apiByStock),
-      );
+      return handleVinplusSearchPage<VinplusJoinedRow>({
+        yard,
+        pageKey: page.key,
+        raw,
+        currentYard,
+        state: ctx.state,
+        priorVehicles: ctx.priorRun?.priorVehiclesByYard?.get(yardCode),
+        onFreshMatch: ({ record }, cars) => {
+          const nativeRow = uniqueRoster.get(record.stock.trim().toUpperCase());
 
-      const cars: RawRowObservation<VinplusJoinedRow>[] = [];
+          if (nativeRow === undefined || record.hasConflict || record.vin === null) return;
+          const agreed = tryAgreeRow(nativeRow, record);
 
-      for (const record of matches) {
-        const prev = nextApiMap.get(record.stock);
-
-        if (prev !== undefined) {
-          if (prev.stableSignature !== record.stableSignature && !prev.hasConflict) {
-            nextApiMap.set(record.stock, {
-              ...prev,
-              hasConflict: true,
-              conflictDetail: `Conflicting VinPlus API records across queries for stock ${record.stock}.`,
-            });
-          }
-
-          continue;
-        }
-
-        nextApiMap.set(record.stock, record);
-
-        const nativeRow = uniqueRoster.get(record.stock.trim().toUpperCase());
-
-        if (nativeRow === undefined || record.hasConflict || record.vin === null) continue;
-
-        const agreed = tryAgreeRow(nativeRow, record);
-
-        if (agreed !== null) {
-          cars.push({ yardCode, identityKey: nativeRow.stock, row: agreed });
-        }
-      }
-
-      const nextApiByStock = Object.fromEntries(nextApiMap);
-      const completedQueries = currentYard.completedQueries + 1;
-      const finished = completedQueries >= currentYard.pairs.length;
-
-      const discrepancies = finished
-        ? runYardTwoListJoin(yardCode, currentYard.roster, nextApiByStock)
-        : undefined;
-
-      const nextYardState: VinplusYardState = finished
-        ? emptyYardState()
-        : {
-            ...currentYard,
-            completedQueries,
-            apiByStock: nextApiByStock,
-          };
-
-      return {
-        cars,
-        rejected: demoRejected.length > 0 ? demoRejected : undefined,
-        empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
-        enrichmentDiscrepancies: discrepancies,
-        state: updateYardState(ctx.state, yardCode, nextYardState),
-      };
+          if (agreed !== null) cars.push({ yardCode, identityKey: nativeRow.stock, row: agreed });
+        },
+        onFinished: (apiByStock) => runYardTwoListJoin(yardCode, currentYard.roster, apiByStock),
+      });
     },
 
     toVehicle: (row, yard) =>
       config.toVehicle !== undefined
         ? config.toVehicle(row, yard)
         : defaultVinplusToVehicle(config.source, row, yard),
+  };
+}
+
+/**
+ * Shared VinPlus API-only platform module: plans contiguous [1886..2100] year-range bins
+ * from priorRun's per-year counts (or starts wide [1886..2100] on cold start) and
+ * enforces the same fail-closed >= 100 adaptive split ladder.
+ */
+export function createVinplusApiOnlySource(
+  config: VinplusApiOnlySourceConfig,
+): SourceDefinition<VinplusApiMatch, VinplusPlatformState> {
+  const resolvedYards = config.yards.map((entry) =>
+    resolveBaseYard(entry, entry.operatorId, entry.locationId ?? null, entry.stockPattern),
+  );
+
+  const yardByCode = new Map(resolvedYards.map((entry) => [entry.yard.code, entry] as const));
+
+  return {
+    source: config.source,
+    yards: { kind: "static", yards: resolvedYards.map((entry) => entry.yard) },
+    site: vinplusSiteConfig(config.baseUrl),
+
+    start: () => ({
+      pages: resolvedYards.map(makeConfigGuardPage),
+      initialState: {
+        yards: Object.fromEntries(resolvedYards.map((y) => [y.yard.code, emptyYardState()])),
+      },
+    }),
+
+    read: async (page, body, ctx): Promise<ReadOutcome<VinplusApiMatch, VinplusPlatformState>> => {
+      const yardCode = page.yardCode;
+      const yard = yardCode !== undefined ? yardByCode.get(yardCode) : undefined;
+
+      if (yardCode === undefined || yard === undefined) {
+        throw new Error(`VinPlus page "${page.key}" is missing a valid yardCode.`);
+      }
+
+      const raw = PageBody.readText(body);
+      const currentYard = ctx.state.yards[yardCode] ?? emptyYardState();
+
+      if (page.key === `config::${yardCode}`) {
+        const verdict = checkVinplusYardConfig(raw, yard);
+
+        if (!verdict.ok) {
+          return { yardGuardFailure: { yardCode, reason: verdict.reason, detail: verdict.detail } };
+        }
+
+        const enqueued = enqueueSearchQueries(
+          yard,
+          currentYard,
+          planVinplusYearBinsFromPrior(yardCode, ctx.priorRun),
+        );
+
+        return {
+          next: enqueued.pages,
+          state: updateYardState(ctx.state, yardCode, enqueued.state),
+        };
+      }
+
+      return handleVinplusSearchPage<VinplusApiMatch>({
+        yard,
+        pageKey: page.key,
+        raw,
+        currentYard,
+        state: ctx.state,
+        priorVehicles: ctx.priorRun?.priorVehiclesByYard?.get(yardCode),
+        onFreshMatch: (match, cars, rejected) => {
+          const { record } = match;
+
+          if (record.hasConflict) {
+            rejected.push({
+              yardCode,
+              vin: record.vin,
+              reason: "conflict",
+              detail: record.conflictDetail ?? `Conflicting VinPlus records for ${record.stock}.`,
+              context: {
+                stockNumber: record.stock,
+                partialVin: record.vin,
+                year: record.year,
+                make: record.make,
+                model: record.model,
+              },
+            });
+
+            return;
+          }
+
+          cars.push({ yardCode, identityKey: record.stock, row: match });
+        },
+      });
+    },
+
+    toVehicle: (row, yard) =>
+      config.toVehicle !== undefined
+        ? config.toVehicle(row, yard)
+        : defaultVinplusApiOnlyToVehicle(config.source, row, yard),
   };
 }

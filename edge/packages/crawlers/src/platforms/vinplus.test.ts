@@ -2,21 +2,31 @@ import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { VerifiedYardOutcomes } from "../engine/brand.ts";
 import {
+  Schema,
   YardService,
   type CensusVehicle,
   type IngestionDay,
   type YardDefinition,
 } from "../engine/public.ts";
+import type { FetchLike } from "../engine/transport.ts";
 import { replayRecordedRun, type RecordedPageEntry, type RecordedRun } from "../testing/replay.ts";
 import { ChunkRunOutcome } from "../engine/runner.ts";
 import {
   VINPLUS_API,
   VINPLUS_APP_ORIGIN,
   VINPLUS_SEARCH_URL,
+  createVinplusApiOnlySource,
   createVinplusTwoListSource,
   vinplusApiHeaders,
   type VinplusNativeRow,
 } from "./vinplus.ts";
+import {
+  VINPLUS_SILENT_CAP,
+  planVinplusTwoListQueries,
+  planVinplusYearBins,
+  planVinplusYearBinsFromPrior,
+  type VinplusSearchQuery,
+} from "./vinplus-planner.ts";
 
 const DAY: IngestionDay = "2026-12-27";
 
@@ -81,15 +91,6 @@ function makePriorVehicle(
   };
 }
 
-function makeAppHtml(): string {
-  return [
-    "<!doctype html><html><body><script>",
-    `var CLOUD_RUN_URL = '${VINPLUS_API}';`,
-    "fetch(CLOUD_RUN_URL + '/api/yard-info/' + yardSlug.replace(/-/g, '_'));",
-    "</script></body></html>",
-  ].join("");
-}
-
 function makeYardInfoJson(opts: {
   readonly yardId: string;
   readonly status?: string;
@@ -146,59 +147,112 @@ function pageEntry(
   };
 }
 
-function makeSearchEntry(input: {
-  readonly yardId: string;
-  readonly vendorName: string;
+interface FakeApiMatch {
+  readonly stock: string;
+  readonly year: number;
+  readonly vin: string | null;
   readonly make: string;
   readonly model: string;
-  readonly matches: readonly {
-    readonly stock: string;
-    readonly year: number;
-    readonly vin: string | null;
-    readonly make?: string;
-    readonly model?: string;
-    readonly daysInYard?: number;
-    readonly demoOffsetSeconds?: number | null;
-  }[];
-}): RecordedPageEntry {
-  const requestBody = JSON.stringify({
-    yard_id: input.yardId,
-    year_min: null,
-    year_max: null,
-    make: input.make,
-    model: input.model,
-    language: "en",
-    location_id: null,
-  });
+  readonly color?: string | null;
+  readonly vehicleRow?: string | null;
+  readonly dateAdded?: string | null;
+  readonly daysInYard?: number;
+  readonly demoOffsetSeconds?: number | null;
+  readonly locationId?: string | null;
+}
 
-  const bodyText = JSON.stringify({
-    success: true,
-    match_count: input.matches.length,
-    matches: input.matches.map((m) => ({
-      stock: m.stock,
-      year: m.year,
-      yardLocation: input.vendorName,
-      sourceSystem: "crush",
-      vin: m.vin,
-      make: m.make ?? input.make,
-      model: m.model ?? input.model,
-      daysInYard: m.daysInYard ?? 5,
-      demo_offset_seconds: m.demoOffsetSeconds ?? null,
-    })),
-    search_criteria: {
-      yard_id: input.yardId,
-      year_min: null,
-      year_max: null,
-      make: input.make,
-      model: input.model,
-    },
-  });
+const FakeSearchRequestSchema = Schema.fromJsonString(
+  Schema.Struct({
+    yard_id: Schema.optionalKey(Schema.String),
+    year_min: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+    year_max: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+    make: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    model: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    location_id: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  }),
+);
 
-  return pageEntry(VINPLUS_SEARCH_URL, bodyText, {
-    method: "POST",
-    requestBody,
-    contentType: "application/json",
-  });
+const decodeFakeSearchRequest = Schema.decodeUnknownSync(FakeSearchRequestSchema);
+
+function createFakeVinplusSearchWrapper(input: {
+  readonly yardId: string;
+  readonly vendorName: string;
+  readonly rows: readonly FakeApiMatch[];
+  readonly cap?: number;
+  readonly recordedQueries?: VinplusSearchQuery[];
+}): (baseFetch: FetchLike) => FetchLike {
+  const cap = input.cap ?? VINPLUS_SILENT_CAP;
+
+  return (baseFetch) => async (reqUrl, init) => {
+    const url = reqUrl instanceof URL ? reqUrl.href : reqUrl;
+
+    if (url !== VINPLUS_SEARCH_URL) return baseFetch(reqUrl, init);
+
+    const parsed = decodeFakeSearchRequest(String(init?.body ?? "{}"));
+
+    const yearMin = parsed.year_min ?? null;
+    const yearMax = parsed.year_max ?? null;
+    const make = parsed.make ?? null;
+    const model = parsed.model ?? null;
+
+    if (yearMin === null && yearMax === null && make === null && model === null) {
+      return new Response(
+        JSON.stringify({ error: "At least one search criterion required", success: false }),
+        { status: 400, headers: { "content-type": "application/json" } },
+      );
+    }
+
+    input.recordedQueries?.push({ yearMin, yearMax, make, model });
+
+    const matched = input.rows.filter((row) => {
+      if (parsed.location_id !== undefined && parsed.location_id !== null) {
+        if ((row.locationId ?? null) !== parsed.location_id) return false;
+      }
+
+      if (yearMin !== null && row.year < yearMin) return false;
+
+      if (yearMax !== null && row.year > yearMax) return false;
+
+      if (make !== null && row.make.trim().toUpperCase() !== make.trim().toUpperCase())
+        return false;
+
+      if (model !== null && row.model.trim().toUpperCase() !== model.trim().toUpperCase())
+        return false;
+
+      return true;
+    });
+
+    const sliced = matched.slice(0, cap);
+
+    return new Response(
+      JSON.stringify({
+        success: true,
+        match_count: sliced.length,
+        matches: sliced.map((m) => ({
+          stock: m.stock,
+          year: m.year,
+          yardLocation: input.vendorName,
+          sourceSystem: "crush",
+          vin: m.vin,
+          make: m.make,
+          model: m.model,
+          color: m.color ?? "BLUE",
+          vehicleRow: m.vehicleRow ?? "10",
+          dateAdded: m.dateAdded ?? "2026-12-20",
+          daysInYard: m.daysInYard ?? 5,
+          demo_offset_seconds: m.demoOffsetSeconds ?? null,
+        })),
+        search_criteria: {
+          yard_id: input.yardId,
+          year_min: yearMin,
+          year_max: yearMax,
+          make,
+          model,
+        },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  };
 }
 
 function makeSinglePageJolietSource(nativeRows: readonly VinplusNativeRow[]) {
@@ -243,6 +297,94 @@ function makeNativeRow(index: number, overrides?: Partial<VinplusNativeRow>): Vi
   };
 }
 
+function baseJolietRecording(runId: string): RecordedRun {
+  return {
+    source: "joliet",
+    day: DAY,
+    runId,
+    pages: [
+      pageEntry(
+        `${VINPLUS_API}/api/yard-info/joliet_upullit`,
+        makeYardInfoJson({ yardId: "joliet_upullit" }),
+      ),
+      pageEntry("https://joliet.example/inventory", "<html><body>ok</body></html>", {
+        contentType: "text/html",
+      }),
+    ],
+  };
+}
+
+describe("VinPlus year-range planner", () => {
+  test("packs contiguous [1886..2100] bins <= 80 cars without gaps or overlaps and isolates > 80 single years", () => {
+    const counts = new Map<number, number>([
+      [1995, 30],
+      [2000, 45],
+      [2005, 67],
+      [2006, 113],
+      [2007, 108],
+      [2008, 40],
+      [2015, 35],
+    ]);
+
+    const bins = planVinplusYearBins(counts);
+
+    expect(bins).toEqual([
+      { yearMin: 1886, yearMax: 2004, make: null, model: null },
+      { yearMin: 2005, yearMax: 2005, make: null, model: null },
+      { yearMin: 2006, yearMax: 2006, make: null, model: null },
+      { yearMin: 2007, yearMax: 2007, make: null, model: null },
+      { yearMin: 2008, yearMax: 2100, make: null, model: null },
+    ]);
+
+    expect(planVinplusYearBins(new Map())).toEqual([
+      { yearMin: 1886, yearMax: 2100, make: null, model: null },
+    ]);
+  });
+
+  test("adds explicit (make, model) fallback queries for null-year and out-of-range (< 1886 or > 2100) native rows", () => {
+    const rows: VinplusNativeRow[] = [
+      makeNativeRow(1, { year: 2014, make: "FORD", model: "F150" }),
+      makeNativeRow(2, { year: null, make: "FORD", model: "F150" }),
+      makeNativeRow(3, { year: 1850, make: "CHEVROLET", model: "IMPALA" }),
+      makeNativeRow(4, { year: 2150, make: "TOYOTA", model: "CAMRY" }),
+      makeNativeRow(5, { year: null, make: "FORD", model: "F150" }),
+    ];
+
+    expect(planVinplusTwoListQueries(rows)).toEqual([
+      { yearMin: 1886, yearMax: 2100, make: null, model: null },
+      { yearMin: null, yearMax: null, make: "CHEVROLET", model: "IMPALA" },
+      { yearMin: null, yearMax: null, make: "FORD", model: "F150" },
+      { yearMin: null, yearMax: null, make: "TOYOTA", model: "CAMRY" },
+    ]);
+  });
+
+  test("plans API-only bins from priorRun or falls back to wide [1886..2100] when absent", () => {
+    expect(planVinplusYearBinsFromPrior(JOLIET_YARD.code, undefined)).toEqual([
+      { yearMin: 1886, yearMax: 2100, make: null, model: null },
+    ]);
+
+    const priorVehicles: CensusVehicle[] = [];
+
+    for (let i = 1; i <= 60; i += 1) {
+      priorVehicles.push(makePriorVehicle(JOLIET_YARD, i, { year: 2005 }));
+    }
+
+    for (let i = 61; i <= 120; i += 1) {
+      priorVehicles.push(makePriorVehicle(JOLIET_YARD, i, { year: 2012 }));
+    }
+
+    const bins = planVinplusYearBinsFromPrior(JOLIET_YARD.code, {
+      priorCountsByYard: new Map([[JOLIET_YARD.code, priorVehicles.length]]),
+      priorVehiclesByYard: new Map([[JOLIET_YARD.code, priorVehicles]]),
+    });
+
+    expect(bins).toEqual([
+      { yearMin: 1886, yearMax: 2011, make: null, model: null },
+      { yearMin: 2012, yearMax: 2100, make: null, model: null },
+    ]);
+  });
+});
+
 describe("VinPlus shared platform module", () => {
   test("Joliet Dec 27 lag case (~1,360 confirmed, 45 HTML-only waiting for VIN, 43 API-only marked missing) publishes instead of holding at 5%", async () => {
     const confirmedCount = 1360;
@@ -250,83 +392,42 @@ describe("VinPlus shared platform module", () => {
     const apiOnlyCount = 43;
 
     const nativeRows: VinplusNativeRow[] = [];
+    const apiRows: FakeApiMatch[] = [];
+    const priorVehicles: CensusVehicle[] = [];
 
-    // 1..1360: present on both native roster and VinPlus API (split across 2 models for bookends).
+    // Spread 1..1360 across 25 realistic years (1995..2019, ~55 cars/year).
     for (let i = 1; i <= confirmedCount; i += 1) {
-      nativeRows.push(makeNativeRow(i, { model: i <= 680 ? "Accord" : "Civic" }));
+      const year = 1995 + ((i - 1) % 25);
+      const model = i % 2 === 0 ? "Accord" : "Civic";
+      nativeRows.push(makeNativeRow(i, { year, model }));
+      apiRows.push({ stock: makeStock(i), year, vin: makeVin(i), make: "HONDA", model });
+      priorVehicles.push(makePriorVehicle(JOLIET_YARD, i, { year, model }));
     }
 
     // 1361..1405: 45 new arrivals on native HTML roster, not yet in VinPlus API (no VIN yet).
     for (let i = confirmedCount + 1; i <= confirmedCount + waitingCount; i += 1) {
-      nativeRows.push(makeNativeRow(i, { model: "Civic" }));
-    }
-
-    const accordMatches = [];
-
-    for (let i = 1; i <= 680; i += 1) {
-      accordMatches.push({ stock: makeStock(i), year: 2015, vin: makeVin(i) });
-    }
-
-    const civicMatches = [];
-
-    for (let i = 681; i <= confirmedCount; i += 1) {
-      civicMatches.push({ stock: makeStock(i), year: 2015, vin: makeVin(i) });
+      nativeRows.push(makeNativeRow(i, { year: 2019, model: "Civic" }));
     }
 
     // 2001..2043: 43 vehicles still returned by VinPlus API, but removed from native yard roster.
-    const priorVehicles: CensusVehicle[] = [];
-
-    for (let i = 1; i <= confirmedCount; i += 1) {
-      priorVehicles.push(
-        makePriorVehicle(JOLIET_YARD, i, { model: i <= 680 ? "Accord" : "Civic" }),
-      );
-    }
-
     for (let i = 2001; i < 2001 + apiOnlyCount; i += 1) {
-      civicMatches.push({ stock: makeStock(i), year: 2015, vin: makeVin(i) });
-      priorVehicles.push(makePriorVehicle(JOLIET_YARD, i, { model: "Civic" }));
+      const year = 2000 + ((i - 2001) % 15);
+      apiRows.push({ stock: makeStock(i), year, vin: makeVin(i), make: "HONDA", model: "Civic" });
+      priorVehicles.push(makePriorVehicle(JOLIET_YARD, i, { year, model: "Civic" }));
     }
 
-    const accordOpening = makeSearchEntry({
-      yardId: "joliet_upullit",
-      vendorName: "Joliet U-Pull-It",
-      make: "HONDA",
-      model: "Accord",
-      matches: accordMatches,
-    });
-
-    const civicOpening = makeSearchEntry({
-      yardId: "joliet_upullit",
-      vendorName: "Joliet U-Pull-It",
-      make: "HONDA",
-      model: "Civic",
-      matches: civicMatches,
-    });
-
-    const recording: RecordedRun = {
-      source: "joliet",
-      day: DAY,
-      runId: "joliet-lag-case",
-      pages: [
-        pageEntry(`${VINPLUS_APP_ORIGIN}/parts/joliet`, makeAppHtml(), {
-          contentType: "text/html",
-        }),
-        pageEntry(
-          `${VINPLUS_API}/api/yard-info/joliet_upullit`,
-          makeYardInfoJson({ yardId: "joliet_upullit" }),
-        ),
-        pageEntry("https://joliet.example/inventory", "<html><body>ok</body></html>", {
-          contentType: "text/html",
-        }),
-        accordOpening,
-        civicOpening,
-      ],
-    };
+    const queries: VinplusSearchQuery[] = [];
 
     const result = await Effect.runPromise(
       replayRecordedRun({
         definition: makeSinglePageJolietSource(nativeRows),
-        recording,
+        recording: baseJolietRecording("joliet-lag-case"),
+        wrapFetch: createFakeVinplusSearchWrapper({
+          yardId: "joliet_upullit",
+          vendorName: "Joliet U-Pull-It",
+          rows: apiRows,
+          recordedQueries: queries,
+        }),
         priorState: {
           priorCountsByYard: new Map([[JOLIET_YARD.code, priorVehicles.length]]),
           priorVehiclesByYard: new Map([[JOLIET_YARD.code, priorVehicles]]),
@@ -339,28 +440,20 @@ describe("VinPlus shared platform module", () => {
     if (!ChunkRunOutcome.$is("Complete")(result.finalOutcome)) return;
 
     const outcome = result.finalOutcome.outcomes[0];
-    expect(outcome).toBeDefined();
     expect(outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)).toBe(true);
 
     if (outcome === undefined || !VerifiedYardOutcomes.$is("AcceptedYard")(outcome)) return;
 
-    // 88 total disagreements (~6.3%) would have tripped a 5% per-source threshold,
-    // but unsettled share is only 45 / 1405 (~3.2%), well under the 30% hold.
     expect(outcome.observedCount).toBe(confirmedCount);
     expect(outcome.waitingForVinCount).toBe(waitingCount);
     expect(outcome.enrichmentOnlyDroppedCount).toBe(apiOnlyCount);
     expect(outcome.confirmedFromPriorRoster).toBe(0);
     expect(outcome.keptVehicles).toHaveLength(0);
     expect(result.vehicles).toHaveLength(confirmedCount);
+    expect(queries.length).toBeLessThan(35);
   });
 
   test("asymmetric two-list join confirms prior roster cars when YMM agrees, rejects YMM mismatch, and keeps conflicts", async () => {
-    // 1..8: agreed on both lists.
-    // 9: roster-only, already in priorRun with agreeing YMM -> confirmed present today with prior VIN.
-    // 10: roster-only, stock in priorRun but different model -> NOT stamped with old VIN, waitingForVin=1.
-    // 11: roster-only, brand new (no prior) -> waitingForVin=1.
-    // 12: year conflict between native (2016) and API (2015), exists in priorRun -> kept in keptVehicles.
-    // 13: API-only (removed from yard roster), exists in priorRun -> provedGoneVins (72h missing).
     const nativeRows: VinplusNativeRow[] = [];
 
     for (let i = 1; i <= 8; i += 1) nativeRows.push(makeNativeRow(i));
@@ -377,57 +470,42 @@ describe("VinPlus shared platform module", () => {
     priorVehicles.push(makePriorVehicle(JOLIET_YARD, 12, { year: 2015 }));
     priorVehicles.push(makePriorVehicle(JOLIET_YARD, 13));
 
-    const civicMatches = [];
+    const apiRows: FakeApiMatch[] = [];
 
     for (let i = 1; i <= 8; i += 1) {
-      civicMatches.push({ stock: makeStock(i), year: 2015, vin: makeVin(i) });
+      apiRows.push({
+        stock: makeStock(i),
+        year: 2015,
+        vin: makeVin(i),
+        make: "HONDA",
+        model: "Civic",
+      });
     }
 
-    // Stock 12: API says 2015 while native says 2016 (conflict).
-    civicMatches.push({ stock: makeStock(12), year: 2015, vin: makeVin(12) });
-    // Stock 13: only in API (gone from yard's own roster).
-    civicMatches.push({ stock: makeStock(13), year: 2015, vin: makeVin(13) });
-
-    const crvOpening = makeSearchEntry({
-      yardId: "joliet_upullit",
-      vendorName: "Joliet U-Pull-It",
-      make: "HONDA",
-      model: "CR-V",
-      matches: [],
-    });
-
-    const civicOpening = makeSearchEntry({
-      yardId: "joliet_upullit",
-      vendorName: "Joliet U-Pull-It",
+    apiRows.push({
+      stock: makeStock(12),
+      year: 2015,
+      vin: makeVin(12),
       make: "HONDA",
       model: "Civic",
-      matches: civicMatches,
     });
-
-    const recording: RecordedRun = {
-      source: "joliet",
-      day: DAY,
-      runId: "vinplus-join-rules",
-      pages: [
-        pageEntry(`${VINPLUS_APP_ORIGIN}/parts/joliet`, makeAppHtml(), {
-          contentType: "text/html",
-        }),
-        pageEntry(
-          `${VINPLUS_API}/api/yard-info/joliet_upullit`,
-          makeYardInfoJson({ yardId: "joliet_upullit" }),
-        ),
-        pageEntry("https://joliet.example/inventory", "<html><body>ok</body></html>", {
-          contentType: "text/html",
-        }),
-        crvOpening,
-        civicOpening,
-      ],
-    };
+    apiRows.push({
+      stock: makeStock(13),
+      year: 2015,
+      vin: makeVin(13),
+      make: "HONDA",
+      model: "Civic",
+    });
 
     const result = await Effect.runPromise(
       replayRecordedRun({
         definition: makeSinglePageJolietSource(nativeRows),
-        recording,
+        recording: baseJolietRecording("vinplus-join-rules"),
+        wrapFetch: createFakeVinplusSearchWrapper({
+          yardId: "joliet_upullit",
+          vendorName: "Joliet U-Pull-It",
+          rows: apiRows,
+        }),
         priorState: {
           priorCountsByYard: new Map([[JOLIET_YARD.code, priorVehicles.length]]),
           priorVehiclesByYard: new Map([[JOLIET_YARD.code, priorVehicles]]),
@@ -444,17 +522,12 @@ describe("VinPlus shared platform module", () => {
 
     if (outcome === undefined || !VerifiedYardOutcomes.$is("AcceptedYard")(outcome)) return;
 
-    // 8 agreed + 1 confirmed from prior roster (stock 9) = 9 published.
     expect(outcome.observedCount).toBe(9);
     expect(outcome.confirmedFromPriorRoster).toBe(1);
-    // Stock 10 (YMM mismatch vs prior) + stock 11 (new without VIN) = 2 waiting.
     expect(outcome.waitingForVinCount).toBe(2);
-    // Stock 13 (API-only) = 1 dropped, left unseen for the publisher's 72h missing clock.
     expect(outcome.enrichmentOnlyDroppedCount).toBe(1);
-    // Stock 12 (year conflict) = kept with its prior last-checked date.
     expect(outcome.keptVehicles.map((k) => k.vin)).toEqual([makeVin(12)]);
     expect(outcome.keptVehicles[0]?.source).toBe("two-list-conflict");
-    // Published VINs contain stock 9's prior VIN and do NOT contain stock 10 or stock 13.
     const publishedVins = new Set(result.vehicles.map((v) => v.vehicle.vin));
     expect(publishedVins.has(makeVin(9))).toBe(true);
     expect(publishedVins.has(makeVin(10))).toBe(false);
@@ -462,48 +535,31 @@ describe("VinPlus shared platform module", () => {
   });
 
   test("holds yard when conflicts + waiting-for-VIN exceed 30% unsettled cap", async () => {
-    // 6 agreed + 4 waiting for VIN = 40% unsettled (> 30% hold).
     const nativeRows: VinplusNativeRow[] = [];
 
     for (let i = 1; i <= 10; i += 1) nativeRows.push(makeNativeRow(i));
 
-    const matches = [];
+    const apiRows: FakeApiMatch[] = [];
 
     for (let i = 1; i <= 6; i += 1) {
-      matches.push({ stock: makeStock(i), year: 2015, vin: makeVin(i) });
+      apiRows.push({
+        stock: makeStock(i),
+        year: 2015,
+        vin: makeVin(i),
+        make: "HONDA",
+        model: "Civic",
+      });
     }
-
-    const search = makeSearchEntry({
-      yardId: "joliet_upullit",
-      vendorName: "Joliet U-Pull-It",
-      make: "HONDA",
-      model: "Civic",
-      matches,
-    });
-
-    const recording: RecordedRun = {
-      source: "joliet",
-      day: DAY,
-      runId: "vinplus-over-30-hold",
-      pages: [
-        pageEntry(`${VINPLUS_APP_ORIGIN}/parts/joliet`, makeAppHtml(), {
-          contentType: "text/html",
-        }),
-        pageEntry(
-          `${VINPLUS_API}/api/yard-info/joliet_upullit`,
-          makeYardInfoJson({ yardId: "joliet_upullit" }),
-        ),
-        pageEntry("https://joliet.example/inventory", "<html><body>ok</body></html>", {
-          contentType: "text/html",
-        }),
-        search,
-      ],
-    };
 
     const result = await Effect.runPromise(
       replayRecordedRun({
         definition: makeSinglePageJolietSource(nativeRows),
-        recording,
+        recording: baseJolietRecording("vinplus-over-30-hold"),
+        wrapFetch: createFakeVinplusSearchWrapper({
+          yardId: "joliet_upullit",
+          vendorName: "Joliet U-Pull-It",
+          rows: apiRows,
+        }),
       }),
     );
 
@@ -533,43 +589,26 @@ describe("VinPlus shared platform module", () => {
       makeNativeRow(2, { year: 2007, make: "CHEVROLET", model: "MALIBU" }),
     ];
 
-    const civicSearch = makeSearchEntry({
-      yardId: "joliet_upullit",
-      vendorName: "Joliet U-Pull-It",
-      make: "HONDA",
-      model: "Civic",
-      matches: [{ stock: makeStock(1), year: 2015, vin: makeVin(1) }],
-    });
-
-    const malibuSearch = makeSearchEntry({
-      yardId: "joliet_upullit",
-      vendorName: "Joliet U-Pull-It",
-      make: "CHEVROLET",
-      model: "MALIBU",
-      matches: [{ stock: makeStock(2), year: 2007, vin: "1G1ZS58FX7F15381" }],
-    });
-
-    const recording: RecordedRun = {
-      source: "joliet",
-      day: DAY,
-      runId: "vinplus-bad-row-context",
-      pages: [
-        pageEntry(
-          `${VINPLUS_API}/api/yard-info/joliet_upullit`,
-          makeYardInfoJson({ yardId: "joliet_upullit" }),
-        ),
-        pageEntry("https://joliet.example/inventory", "<html><body>ok</body></html>", {
-          contentType: "text/html",
-        }),
-        malibuSearch,
-        civicSearch,
-      ],
-    };
+    const apiRows: FakeApiMatch[] = [
+      { stock: makeStock(1), year: 2015, vin: makeVin(1), make: "HONDA", model: "Civic" },
+      {
+        stock: makeStock(2),
+        year: 2007,
+        vin: "1G1ZS58FX7F15381",
+        make: "CHEVROLET",
+        model: "MALIBU",
+      },
+    ];
 
     const result = await Effect.runPromise(
       replayRecordedRun({
         definition: makeSinglePageJolietSource(nativeRows),
-        recording,
+        recording: baseJolietRecording("vinplus-bad-row-context"),
+        wrapFetch: createFakeVinplusSearchWrapper({
+          yardId: "joliet_upullit",
+          vendorName: "Joliet U-Pull-It",
+          rows: apiRows,
+        }),
       }),
     );
 
@@ -617,44 +656,39 @@ describe("VinPlus shared platform module", () => {
 
   test("rejects any VinPlus search match with non-null demo_offset_seconds", async () => {
     const nativeRows: VinplusNativeRow[] = [];
-    const matches = [];
+    const apiRows: FakeApiMatch[] = [];
 
     for (let i = 1; i <= 8; i += 1) {
       nativeRows.push(makeNativeRow(i));
-      matches.push({ stock: makeStock(i), year: 2015, vin: makeVin(i), demoOffsetSeconds: null });
+      apiRows.push({
+        stock: makeStock(i),
+        year: 2015,
+        vin: makeVin(i),
+        make: "HONDA",
+        model: "Civic",
+        demoOffsetSeconds: null,
+      });
     }
 
     nativeRows.push(makeNativeRow(9));
-    matches.push({ stock: makeStock(9), year: 2015, vin: makeVin(9), demoOffsetSeconds: 120 });
-
-    const search = makeSearchEntry({
-      yardId: "joliet_upullit",
-      vendorName: "Joliet U-Pull-It",
+    apiRows.push({
+      stock: makeStock(9),
+      year: 2015,
+      vin: makeVin(9),
       make: "HONDA",
       model: "Civic",
-      matches,
+      demoOffsetSeconds: 120,
     });
-
-    const recording: RecordedRun = {
-      source: "joliet",
-      day: DAY,
-      runId: "vinplus-demo-offset",
-      pages: [
-        pageEntry(
-          `${VINPLUS_API}/api/yard-info/joliet_upullit`,
-          makeYardInfoJson({ yardId: "joliet_upullit" }),
-        ),
-        pageEntry("https://joliet.example/inventory", "<html><body>ok</body></html>", {
-          contentType: "text/html",
-        }),
-        search,
-      ],
-    };
 
     const result = await Effect.runPromise(
       replayRecordedRun({
         definition: makeSinglePageJolietSource(nativeRows),
-        recording,
+        recording: baseJolietRecording("vinplus-demo-offset"),
+        wrapFetch: createFakeVinplusSearchWrapper({
+          yardId: "joliet_upullit",
+          vendorName: "Joliet U-Pull-It",
+          rows: apiRows,
+        }),
       }),
     );
 
@@ -663,5 +697,399 @@ describe("VinPlus shared platform module", () => {
     expect(vins.has(makeVin(1))).toBe(true);
     expect(vins.has(makeVin(9))).toBe(false);
     expect(result.rejectedDetails.some((d) => d.context?.stockNumber === makeStock(9))).toBe(true);
+  });
+
+  test("splits on exact match_count === 100 across year bisect -> make split -> model split", async () => {
+    // Build a single year (2010) with exactly 100 FORD cars across 2 models (60 F150, 40 FOCUS)
+    // plus 10 TOYOTA CAMRY in 2010, plus 15 HONDA CIVIC in 2005.
+    // - Initial plan: [1886..2009] (15 cars), [2010..2010] (110 cars > 80 -> single-year bin), [2011..2100] (0 cars)
+    // - [2010..2010] hits >= 100 -> splits by make: FORD, TOYOTA
+    // - (2010, FORD) returns EXACTLY 100 -> MUST split by model: F150 (60), FOCUS (40)!
+    // Also add 85 extra API-only cars to [1886..2009] (in 2004) so [1886..2009] hits EXACTLY 100 and MUST bisect!
+    const nativeRows: VinplusNativeRow[] = [];
+    const apiRows: FakeApiMatch[] = [];
+    let idx = 1;
+
+    for (let i = 0; i < 15; i += 1) {
+      nativeRows.push(makeNativeRow(idx, { year: 2005, make: "HONDA", model: "Civic" }));
+      apiRows.push({
+        stock: makeStock(idx),
+        year: 2005,
+        vin: makeVin(idx),
+        make: "HONDA",
+        model: "Civic",
+      });
+      idx += 1;
+    }
+
+    for (let i = 0; i < 60; i += 1) {
+      nativeRows.push(makeNativeRow(idx, { year: 2010, make: "FORD", model: "F150" }));
+      apiRows.push({
+        stock: makeStock(idx),
+        year: 2010,
+        vin: makeVin(idx),
+        make: "FORD",
+        model: "F150",
+      });
+      idx += 1;
+    }
+
+    for (let i = 0; i < 40; i += 1) {
+      nativeRows.push(makeNativeRow(idx, { year: 2010, make: "FORD", model: "FOCUS" }));
+      apiRows.push({
+        stock: makeStock(idx),
+        year: 2010,
+        vin: makeVin(idx),
+        make: "FORD",
+        model: "FOCUS",
+      });
+      idx += 1;
+    }
+
+    for (let i = 0; i < 10; i += 1) {
+      nativeRows.push(makeNativeRow(idx, { year: 2010, make: "TOYOTA", model: "CAMRY" }));
+      apiRows.push({
+        stock: makeStock(idx),
+        year: 2010,
+        vin: makeVin(idx),
+        make: "TOYOTA",
+        model: "CAMRY",
+      });
+      idx += 1;
+    }
+
+    // 85 API-only cars in 2004 push [1886..2009] to exact 100 (15 + 85 = 100).
+    for (let i = 0; i < 85; i += 1) {
+      apiRows.push({
+        stock: makeStock(5000 + i),
+        year: 2004,
+        vin: makeVin(5000 + i),
+        make: "NISSAN",
+        model: "ALTIMA",
+      });
+    }
+
+    const queries: VinplusSearchQuery[] = [];
+
+    const result = await Effect.runPromise(
+      replayRecordedRun({
+        definition: makeSinglePageJolietSource(nativeRows),
+        recording: baseJolietRecording("vinplus-exact-100-split"),
+        wrapFetch: createFakeVinplusSearchWrapper({
+          yardId: "joliet_upullit",
+          vendorName: "Joliet U-Pull-It",
+          rows: apiRows,
+          recordedQueries: queries,
+        }),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
+    expect(result.vehicles).toHaveLength(125);
+
+    // Confirm multi-year exact-100 bisected [1886..2009] -> [1886..1947] & [1948..2009] -> ...
+    expect(queries.some((q) => q.yearMin === 1886 && q.yearMax === 1947)).toBe(true);
+    // Confirm single-year 2010 split by make
+    expect(
+      queries.some(
+        (q) => q.yearMin === 2010 && q.yearMax === 2010 && q.make === "FORD" && q.model === null,
+      ),
+    ).toBe(true);
+    expect(
+      queries.some(
+        (q) => q.yearMin === 2010 && q.yearMax === 2010 && q.make === "TOYOTA" && q.model === null,
+      ),
+    ).toBe(true);
+    // Confirm exact-100 (2010, FORD) split by model
+    expect(
+      queries.some(
+        (q) => q.yearMin === 2010 && q.yearMax === 2010 && q.make === "FORD" && q.model === "F150",
+      ),
+    ).toBe(true);
+    expect(
+      queries.some(
+        (q) => q.yearMin === 2010 && q.yearMax === 2010 && q.make === "FORD" && q.model === "FOCUS",
+      ),
+    ).toBe(true);
+  });
+
+  test("fails yard closed when a leaf (year, make, model) returns >= 100 (never admits partial data)", async () => {
+    const nativeRows: VinplusNativeRow[] = [];
+    const apiRows: FakeApiMatch[] = [];
+
+    // 5 normal cars in 2012 (would succeed in an earlier uncapped bin).
+    for (let i = 1; i <= 5; i += 1) {
+      nativeRows.push(makeNativeRow(i, { year: 2012, make: "TOYOTA", model: "CAMRY" }));
+      apiRows.push({
+        stock: makeStock(i),
+        year: 2012,
+        vin: makeVin(i),
+        make: "TOYOTA",
+        model: "CAMRY",
+      });
+    }
+
+    // Exactly 100 cars in a single (2015, HONDA, Civic) leaf.
+    for (let i = 101; i <= 200; i += 1) {
+      nativeRows.push(makeNativeRow(i, { year: 2015, make: "HONDA", model: "Civic" }));
+      apiRows.push({
+        stock: makeStock(i),
+        year: 2015,
+        vin: makeVin(i),
+        make: "HONDA",
+        model: "Civic",
+      });
+    }
+
+    const result = await Effect.runPromise(
+      replayRecordedRun({
+        definition: makeSinglePageJolietSource(nativeRows),
+        recording: baseJolietRecording("vinplus-leaf-100-fail"),
+        wrapFetch: createFakeVinplusSearchWrapper({
+          yardId: "joliet_upullit",
+          vendorName: "Joliet U-Pull-It",
+          rows: apiRows,
+        }),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(result.finalOutcome)).toBe(true);
+    expect(result.vehicles).toHaveLength(0);
+
+    if (!ChunkRunOutcome.$is("Failed")(result.finalOutcome)) return;
+
+    const outcome = result.finalOutcome.outcomes[0];
+    expect(outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)).toBe(true);
+
+    if (outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)) {
+      expect(outcome.reason).toBe("owner-or-config-changed");
+      expect(outcome.detail).toContain("leaf query");
+      expect(outcome.detail).toContain("match_count=100");
+    }
+  });
+
+  test("executes explicit (make, model) fallback queries for null-year and out-of-range native rows", async () => {
+    const nativeRows: VinplusNativeRow[] = [
+      makeNativeRow(1, { year: 2015, make: "HONDA", model: "Civic" }),
+      makeNativeRow(2, { year: 2016, make: "HONDA", model: "Civic" }),
+      makeNativeRow(3, { year: 2017, make: "HONDA", model: "Civic" }),
+      makeNativeRow(4, { year: 2018, make: "HONDA", model: "Civic" }),
+      makeNativeRow(5, { year: 2019, make: "HONDA", model: "Civic" }),
+      makeNativeRow(6, { year: 2020, make: "HONDA", model: "Civic" }),
+      makeNativeRow(7, { year: 2021, make: "HONDA", model: "Civic" }),
+      makeNativeRow(8, { year: 2022, make: "HONDA", model: "Civic" }),
+      makeNativeRow(9, { year: null, make: "FORD", model: "F150" }),
+      makeNativeRow(10, { year: 1850, make: "CHEVROLET", model: "IMPALA" }),
+    ];
+
+    const apiRows: FakeApiMatch[] = [];
+
+    for (let i = 1; i <= 8; i += 1) {
+      apiRows.push({
+        stock: makeStock(i),
+        year: 2014 + i,
+        vin: makeVin(i),
+        make: "HONDA",
+        model: "Civic",
+      });
+    }
+
+    apiRows.push(
+      { stock: makeStock(9), year: 2014, vin: makeVin(9), make: "FORD", model: "F150" },
+      { stock: makeStock(10), year: 1999, vin: makeVin(10), make: "CHEVROLET", model: "IMPALA" },
+    );
+
+    const priorImpala = makePriorVehicle(JOLIET_YARD, 10, {
+      year: 1999,
+      make: "Chevrolet",
+      model: "IMPALA",
+    });
+
+    const queries: VinplusSearchQuery[] = [];
+
+    const result = await Effect.runPromise(
+      replayRecordedRun({
+        definition: makeSinglePageJolietSource(nativeRows),
+        recording: baseJolietRecording("vinplus-null-oor-fallback"),
+        wrapFetch: createFakeVinplusSearchWrapper({
+          yardId: "joliet_upullit",
+          vendorName: "Joliet U-Pull-It",
+          rows: apiRows,
+          recordedQueries: queries,
+        }),
+        priorState: {
+          priorCountsByYard: new Map([[JOLIET_YARD.code, 1]]),
+          priorVehiclesByYard: new Map([[JOLIET_YARD.code, [priorImpala]]]),
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
+    // Verify fallback queries ran in addition to [1886..2100].
+    expect(queries).toContainEqual({ yearMin: 1886, yearMax: 2100, make: null, model: null });
+    expect(queries).toContainEqual({ yearMin: null, yearMax: null, make: "FORD", model: "F150" });
+    expect(queries).toContainEqual({
+      yearMin: null,
+      yearMax: null,
+      make: "CHEVROLET",
+      model: "IMPALA",
+    });
+
+    // Null-year row fetched API VIN and rejected with partialVin context; out-of-range year conflict kept prior Impala.
+    expect(
+      result.rejectedDetails.some(
+        (r) => r.context?.stockNumber === makeStock(9) && r.context?.partialVin === makeVin(9),
+      ),
+    ).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Complete")(result.finalOutcome)) return;
+
+    const outcome = result.finalOutcome.outcomes[0];
+    expect(outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)).toBe(true);
+
+    if (outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)) {
+      expect(outcome.keptVehicles.map((k) => k.vin)).toEqual([makeVin(10)]);
+    }
+  });
+
+  test("API-only source plans bins from priorRun (with adaptive split on growth) vs cold-start wide [1886..2100] split", async () => {
+    const apiOnlyYard: YardDefinition = {
+      ...JOLIET_YARD,
+      code: "ryans",
+      name: "Ryans Pick-a-Part",
+      service: YardService.resolve("vinplus", "ryans"),
+    };
+
+    const apiOnlySource = createVinplusApiOnlySource({
+      source: "vinplus",
+      baseUrl: VINPLUS_APP_ORIGIN,
+      yards: [
+        {
+          yard: apiOnlyYard,
+          operatorId: "ryans_pick_a_part",
+          vendorName: "Ryans Pick-a-Part",
+          stockPattern: /^J\d{5}$/u,
+        },
+      ],
+    });
+
+    const apiRows: FakeApiMatch[] = [];
+    const priorVehicles: CensusVehicle[] = [];
+    let idx = 1;
+
+    // 2000..2004: 20 cars/year (100 total; prior had 15/year = 75 -> fits 1 bin, but growth to 100 triggers bisect!).
+    for (let y = 2000; y <= 2004; y += 1) {
+      for (let k = 0; k < 20; k += 1) {
+        apiRows.push({
+          stock: makeStock(idx),
+          year: y,
+          vin: makeVin(idx),
+          make: "HONDA",
+          model: "Civic",
+        });
+
+        if (k < 15) {
+          priorVehicles.push(
+            makePriorVehicle(apiOnlyYard, idx, { source: "vinplus", year: y, make: "Honda" }),
+          );
+        }
+
+        idx += 1;
+      }
+    }
+
+    // 2013: 105 cars across 3 makes (35 each) -> single-year >= 100 triggers make split!
+    for (const make of ["CHEVROLET", "FORD", "TOYOTA"] as const) {
+      for (let k = 0; k < 35; k += 1) {
+        apiRows.push({
+          stock: makeStock(idx),
+          year: 2013,
+          vin: makeVin(idx),
+          make,
+          model: "Sedan",
+        });
+        priorVehicles.push(
+          makePriorVehicle(apiOnlyYard, idx, { source: "vinplus", year: 2013, make }),
+        );
+        idx += 1;
+      }
+    }
+
+    // 2015..2018: 15 cars/year (60 total) -> 1 clean bin.
+    for (let y = 2015; y <= 2018; y += 1) {
+      for (let k = 0; k < 15; k += 1) {
+        apiRows.push({
+          stock: makeStock(idx),
+          year: y,
+          vin: makeVin(idx),
+          make: "NISSAN",
+          model: "Altima",
+        });
+        priorVehicles.push(
+          makePriorVehicle(apiOnlyYard, idx, { source: "vinplus", year: y, make: "Nissan" }),
+        );
+        idx += 1;
+      }
+    }
+
+    const baseRecording = (runId: string): RecordedRun => ({
+      source: "vinplus",
+      day: DAY,
+      runId,
+      pages: [
+        pageEntry(
+          `${VINPLUS_API}/api/yard-info/ryans_pick_a_part`,
+          makeYardInfoJson({ yardId: "ryans_pick_a_part" }),
+        ),
+      ],
+    });
+
+    const withPriorQueries: VinplusSearchQuery[] = [];
+
+    const withPriorRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: apiOnlySource,
+        recording: baseRecording("api-only-with-prior"),
+        wrapFetch: createFakeVinplusSearchWrapper({
+          yardId: "ryans_pick_a_part",
+          vendorName: "Ryans Pick-a-Part",
+          rows: apiRows,
+          recordedQueries: withPriorQueries,
+        }),
+        priorState: {
+          priorCountsByYard: new Map([[apiOnlyYard.code, priorVehicles.length]]),
+          priorVehiclesByYard: new Map([[apiOnlyYard.code, priorVehicles]]),
+        },
+      }),
+    );
+
+    const coldQueries: VinplusSearchQuery[] = [];
+
+    const coldRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: apiOnlySource,
+        recording: baseRecording("api-only-cold-start"),
+        wrapFetch: createFakeVinplusSearchWrapper({
+          yardId: "ryans_pick_a_part",
+          vendorName: "Ryans Pick-a-Part",
+          rows: apiRows,
+          recordedQueries: coldQueries,
+        }),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(withPriorRes.finalOutcome)).toBe(true);
+    expect(ChunkRunOutcome.$is("Complete")(coldRes.finalOutcome)).toBe(true);
+
+    const priorVins = [...new Set(withPriorRes.vehicles.map((e) => e.vehicle.vin))].sort();
+    const coldVins = [...new Set(coldRes.vehicles.map((e) => e.vehicle.vin))].sort();
+
+    expect(priorVins).toHaveLength(265);
+    expect(coldVins).toEqual(priorVins);
+
+    // Cold start begins wide at [1886..2100] and bisects; with prior starts packed and uses fewer requests.
+    expect(coldQueries[0]).toEqual({ yearMin: 1886, yearMax: 2100, make: null, model: null });
+    expect(withPriorQueries[0]).toEqual({ yearMin: 1886, yearMax: 2012, make: null, model: null });
+    expect(withPriorQueries.length).toBeLessThan(coldQueries.length);
   });
 });
