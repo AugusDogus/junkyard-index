@@ -2,6 +2,7 @@ import { gzipSync } from "node:zlib";
 import { createClient } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
 import { Effect, Layer } from "effect";
+import sharp from "sharp";
 import { describe, expect, test } from "bun:test";
 import { vehicle, yard } from "~/schema";
 import {
@@ -10,6 +11,7 @@ import {
 } from "./autorecycler-geo";
 import type { AutorecyclerOrgGeo } from "./autorecycler-transform";
 import { Database } from "./context";
+import { DonorPhotoStore } from "./donor-photo-store";
 import { KernelBudgetSpent, KernelUsage } from "./kernel-usage";
 import { KernelUsageStoreContext } from "./kernel-usage-store";
 import {
@@ -41,7 +43,13 @@ import {
   weberbrothersFixtureDetail,
   weberbrothersFixturePost,
 } from "./weberbrothers-test-fixtures";
-import { handleChunkRequest } from "../../../scripts/ingestion-container/server";
+import {
+  buildR2CheckpointStatePath,
+  handleChunkRequest,
+  packCheckpointState,
+  R2_CHECKPOINT_STATE_PREFIX,
+  unpackCheckpointState,
+} from "../../../scripts/ingestion-container/server";
 
 async function createMemorySqliteDb() {
   const client = createClient({ url: ":memory:" });
@@ -656,5 +664,91 @@ describe("Stage 2a Turso and Upstash -> Postgres/R2 parity", () => {
     );
 
     expect(loadedSeed).toEqual(fakeState);
+  });
+
+  test("packCheckpointState and unpackCheckpointState round-trip structured checkpoint data", () => {
+    const sample = {
+      version: 1,
+      yards: { "yard-a": { count: 123, vins: ["1HGCM82633A004352"] } },
+      nested: [{ ok: true, empty: null }],
+    };
+    const packed = packCheckpointState(sample);
+    expect(packed.startsWith("gzip:")).toBe(true);
+    expect(unpackCheckpointState(packed)).toEqual(sample);
+    expect(
+      buildR2CheckpointStatePath("cf-autorecycler-2026-12-27-1", "autorecycler").startsWith(
+        R2_CHECKPOINT_STATE_PREFIX,
+      ),
+    ).toBe(true);
+  });
+
+  test("DonorPhotoStore.remoteR2 saves, verifies readback, and caches URL references without Vercel Blob", async () => {
+    const photos = new Map<string, { body: Uint8Array; contentType: string }>();
+    const refs = new Map<string, string>();
+    const fetchCalls: string[] = [];
+
+    const store = DonorPhotoStore.remoteR2({
+      url: "https://donor-photos.internal",
+      token: "oracle-secret",
+      fetchFn: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        const method = init?.method ?? "GET";
+        fetchCalls.push(`${method} ${url.pathname}`);
+
+        if (url.pathname.startsWith("/internal/donor-photos/")) {
+          const hash = url.pathname.slice("/internal/donor-photos/".length);
+          if (method === "PUT") {
+            const bytes = new Uint8Array(
+              await new Response(init?.body).arrayBuffer(),
+            );
+            photos.set(hash, {
+              body: bytes,
+              contentType:
+                new Headers(init?.headers).get("content-type") ?? "image/jpeg",
+            });
+            return new Response(null, { status: 204 });
+          }
+          const existing = photos.get(hash);
+          if (!existing) return new Response(null, { status: 404 });
+          return new Response(Buffer.from(existing.body), {
+            status: 200,
+            headers: { "content-type": existing.contentType },
+          });
+        }
+
+        if (url.pathname.startsWith("/internal/donor-photo-references/")) {
+          const key = url.pathname.slice(
+            "/internal/donor-photo-references/".length,
+          );
+          if (method === "PUT") {
+            refs.set(key, await new Response(init?.body).text());
+            return new Response(null, { status: 204 });
+          }
+          const ref = refs.get(key);
+          if (!ref) return new Response(null, { status: 404 });
+          return new Response(ref, {
+            status: 200,
+            headers: { "content-type": "text/plain" },
+          });
+        }
+
+        return new Response(null, { status: 404 });
+      }) as typeof fetch,
+    });
+
+    const jpg = await sharp({
+      create: { width: 4, height: 4, channels: 3, background: { r: 10, g: 20, b: 30 } },
+    })
+      .jpeg()
+      .toBuffer();
+
+    const sourceUrl = "https://utpap.example/photos/car-1.jpg";
+    expect(await store.findByUrl(sourceUrl)).toBeNull();
+    const hash = await store.save(jpg);
+    await store.rememberUrl(sourceUrl, hash);
+    expect(await store.findByUrl(sourceUrl)).toBe(hash);
+    const loaded = await store.load(hash);
+    expect(loaded?.bytes.equals(jpg)).toBe(true);
+    expect(fetchCalls.every((call) => !call.includes("vercel"))).toBe(true);
   });
 });

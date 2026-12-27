@@ -39,7 +39,6 @@ export const ingestionContainerProps = Effect.gen(function* () {
   const boatApiKey = yield* Config.option(Config.Redacted("BOAT_API_KEY"));
   const boatSandbox = yield* Config.option(Config.NonEmptyString("BOAT_READER_SANDBOX_ID"));
   const boatToken = yield* Config.option(Config.Redacted("BOAT_READER_TOKEN"));
-  const blobToken = yield* Config.option(Config.Redacted("BLOB_READ_WRITE_TOKEN"));
   const donorMirrorToken = yield* Config.option(Config.Redacted("PARALLEL_ORACLE_KEY"));
   const donorMirrorUrl = yield* Config.option(Config.NonEmptyString("DONOR_PHOTO_MIRROR_URL"));
   const appUrl = yield* Config.option(Config.NonEmptyString("NEXT_PUBLIC_APP_URL"));
@@ -77,7 +76,6 @@ export const ingestionContainerProps = Effect.gen(function* () {
       ...(Option.isSome(boatApiKey) ? { BOAT_API_KEY: boatApiKey.value } : undefined),
       ...(Option.isSome(boatSandbox) ? { BOAT_READER_SANDBOX_ID: boatSandbox.value } : undefined),
       ...(Option.isSome(boatToken) ? { BOAT_READER_TOKEN: boatToken.value } : undefined),
-      ...(Option.isSome(blobToken) ? { BLOB_READ_WRITE_TOKEN: blobToken.value } : undefined),
       ...(Option.isSome(donorMirrorToken)
         ? {
             DONOR_PHOTO_MIRROR_TOKEN: donorMirrorToken.value,

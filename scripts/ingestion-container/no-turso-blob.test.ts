@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 
-test("durable-source-fetch, container handler, and HTTP worker boot and run chunks with TURSO_* and UPSTASH_* completely unset", () => {
+test("durable-source-fetch, container handler, and HTTP worker boot and run chunks with TURSO_*, BLOB_READ_WRITE_TOKEN, and UPSTASH_* completely unset", () => {
   const probe = `
     import { createIngestionContainerHandler } from "./scripts/ingestion-container/server";
     import { loadOptionalLegacyDb } from "./src/server/ingestion/runtime";
@@ -15,6 +15,7 @@ test("durable-source-fetch, container handler, and HTTP worker boot and run chun
     for (const key of [
       "TURSO_DATABASE_URL",
       "TURSO_AUTH_TOKEN",
+      "BLOB_READ_WRITE_TOKEN",
       "UPSTASH_REDIS_REST_URL",
       "UPSTASH_REDIS_REST_TOKEN",
     ]) {
@@ -77,6 +78,7 @@ test("durable-source-fetch, container handler, and HTTP worker boot and run chun
   };
   delete env.TURSO_DATABASE_URL;
   delete env.TURSO_AUTH_TOKEN;
+  delete env.BLOB_READ_WRITE_TOKEN;
   delete env.UPSTASH_REDIS_REST_URL;
   delete env.UPSTASH_REDIS_REST_TOKEN;
 

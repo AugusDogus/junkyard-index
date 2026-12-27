@@ -61,8 +61,10 @@ import { listKnownSourceYards, listSourceDays } from "./day-store.ts";
 import {
   clearProgressCheckpoint,
   deleteBucketKeys,
+  readCheckpointState,
   readProgressCheckpoint,
   readStreamedVehiclePart,
+  storeCheckpointState,
   storeProgressCheckpoint,
   storeStreamedVehiclePart,
   type HandoffBucket,
@@ -3457,6 +3459,343 @@ test("progressStore.load read_error during cross-midnight adoptEarlierProgress h
       expect(resumed).toMatchObject({ status: "published", accepted: 2000, yards: 1 });
       expect(seenCursors).toEqual([{ page: 5 }]);
       expect(r2.objects.size).toBe(0);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("checkpoint-state/v1/ pruning stays <= 2 objects at all times, gates deletion on manifest save, leaves 0 for autorecycler, and keeps only terminal state when onTerminalCursor is set", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupBaseSchema;
+
+      const today = IngestionDay.make(new Date().toISOString().slice(0, 10));
+      const arrivalIso = `${today}T12:00:00.000Z`;
+      const autoYard = makeYard("autorecycler", "AR-1", "AutoRecycler Yard", "Indianapolis", "IN");
+
+      yield* seedSourceCensusBaseline({
+        source: "autorecycler",
+        runId: "prev-auto",
+        publishedAt: Date.now() - 86_400_000,
+        accepted: 120,
+        sha256: "a".repeat(64),
+        yards: [{ code: "AR-1", accepted: 120 }],
+      });
+
+      const r2 = createMockR2();
+
+      const autoVehicles = Array.from({ length: 120 }, (_, i) =>
+        makeVehicle("autorecycler", "AR-1", "1ARPRUNE0", i + 1, arrivalIso),
+      );
+
+      let maxCheckpointStates = 0;
+
+      const recordPeak = () => {
+        const count = [...r2.objects.keys()].filter((k) =>
+          k.startsWith("checkpoint-state/v1/"),
+        ).length;
+
+        if (count > maxCheckpointStates) maxCheckpointStates = count;
+      };
+
+      const checkpointStateStore = {
+        load: (path: string) =>
+          readCheckpointState(r2.bucket, path).pipe(Effect.catchCause(() => Effect.succeed(null))),
+        save: (path: string, packed: string) =>
+          storeCheckpointState(r2.bucket, path, packed).pipe(
+            Effect.tap(() => Effect.sync(recordPeak)),
+          ),
+        delete: (paths: readonly string[]) =>
+          deleteBucketKeys(r2.bucket, paths).pipe(
+            Effect.tap(() => Effect.sync(recordPeak)),
+            Effect.ignore,
+          ),
+      };
+
+      const state1 = "checkpoint-state/v1/autorecycler/run-1/00000000-0001.json.gz";
+      const state2 = "checkpoint-state/v1/autorecycler/run-1/00000000-0002.json.gz";
+      const state3 = "checkpoint-state/v1/autorecycler/run-1/00000000-0003.json.gz";
+      const state4 = "checkpoint-state/v1/autorecycler/run-1/00000000-0004.json.gz";
+
+      let chunkIdx = 0;
+
+      // Pass 1: 2 chunks then pause on cooldown -> saves manifest referencing state2.
+      const pass1 = yield* runSourceDailyIngestion({
+        source: "autorecycler",
+        day: today,
+        runId: "run-1",
+        runner: {
+          runChunk: () => {
+            chunkIdx += 1;
+
+            if (chunkIdx === 1) {
+              return Effect.succeed({
+                source: "autorecycler",
+                status: "paused",
+                terminal: false,
+                cursor: { source: "autorecycler", phase: "ario-read", statePath: state1 },
+                checkpointStatePath: state1,
+                checkpointState: "gzip:state-1",
+                pagesProcessed: 1,
+                raw: 0,
+                processed: 0,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: [],
+                yards: [],
+                observedVins: [],
+                errors: [],
+              });
+            }
+
+            return Effect.succeed({
+              source: "autorecycler",
+              status: "paused",
+              terminal: false,
+              cursor: { source: "autorecycler", phase: "ario-read", statePath: state2 },
+              checkpointStatePath: state2,
+              checkpointState: "gzip:state-2",
+              retryAfterMs: 60_000,
+              pagesProcessed: 1,
+              raw: 0,
+              processed: 0,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: [],
+              yards: [],
+              observedVins: [],
+              errors: [],
+            });
+          },
+        },
+        progressStore: r2.progressStore,
+        checkpointStateStore,
+      });
+
+      expect(pass1.status).toBe("held");
+      // state1 was pruned immediately on chunk 2; only state2 remains with the manifest.
+      expect(r2.objects.has(state1)).toBe(false);
+      expect(r2.objects.has(state2)).toBe(true);
+      expect(maxCheckpointStates).toBeLessThanOrEqual(2);
+
+      // Pass 2: chunk 3 writes state3, then manifest save FAILS -> state2 MUST stay intact!
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 120000,
+            last_completed_at = last_completed_at - 120000
+        WHERE source = 'autorecycler' AND day = ${today}::date`;
+
+      r2.failNextPut((key) => key === `progress/v2/${today}/autorecycler.json`, 1);
+
+      const pass2FailedManifest = yield* runSourceDailyIngestion({
+        source: "autorecycler",
+        day: today,
+        runId: "run-2",
+        runner: {
+          runChunk: (req) => {
+            expect(req.checkpointStatePath).toBe(state2);
+            expect(req.checkpointState).toBe("gzip:state-2");
+
+            return Effect.succeed({
+              source: "autorecycler",
+              status: "paused",
+              terminal: false,
+              cursor: { source: "autorecycler", phase: "ario-read", statePath: state3 },
+              checkpointStatePath: state3,
+              checkpointState: "gzip:state-3",
+              retryAfterMs: 60_000,
+              pagesProcessed: 1,
+              raw: 0,
+              processed: 0,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: [],
+              yards: [],
+              observedVins: [],
+              errors: [],
+            });
+          },
+        },
+        progressStore: r2.progressStore,
+        checkpointStateStore,
+      });
+
+      expect(pass2FailedManifest.status).toBe("held");
+      // Manifest save failed so state2 (still referenced by on-disk manifest) was NOT deleted!
+      expect(r2.objects.has(state2)).toBe(true);
+      expect(maxCheckpointStates).toBeLessThanOrEqual(2);
+
+      // Pass 3: resumes from state2, advances to state4 (ario phase without new state on final yard),
+      // and publishes cleanly -> 0 checkpoint-state/v1/ objects left!
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 120000,
+            last_completed_at = last_completed_at - 120000
+        WHERE source = 'autorecycler' AND day = ${today}::date`;
+
+      let pass3Chunk = 0;
+
+      const pass3 = yield* runSourceDailyIngestion({
+        source: "autorecycler",
+        day: today,
+        runId: "run-3",
+        runner: {
+          runChunk: (req) => {
+            pass3Chunk += 1;
+
+            if (pass3Chunk === 1) {
+              expect(req.checkpointStatePath).toBe(state2);
+
+              return Effect.succeed({
+                source: "autorecycler",
+                status: "paused",
+                terminal: false,
+                cursor: { source: "autorecycler", phase: "ario", yardIndex: 0, statePath: state4 },
+                checkpointStatePath: state4,
+                checkpointState: "gzip:state-4",
+                pagesProcessed: 1,
+                raw: 0,
+                processed: 0,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: [],
+                yards: [],
+                observedVins: [],
+                errors: [],
+              });
+            }
+
+            // Ario replay chunk keeps state4 loaded without returning a new checkpointState.
+            expect(req.checkpointStatePath).toBe(state4);
+            expect(req.checkpointState).toBe("gzip:state-4");
+
+            return Effect.succeed({
+              source: "autorecycler",
+              status: "complete",
+              terminal: true,
+              cursor: { source: "autorecycler", phase: "complete" },
+              pagesProcessed: 1,
+              raw: autoVehicles.length,
+              processed: autoVehicles.length,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: autoVehicles,
+              yards: [autoYard],
+              observedVins: [],
+              errors: [],
+            });
+          },
+        },
+        progressStore: r2.progressStore,
+        checkpointStateStore,
+      });
+
+      expect(pass3).toMatchObject({ status: "published", accepted: 120, yards: 1 });
+      expect(maxCheckpointStates).toBeLessThanOrEqual(2);
+      // Zero checkpoint-state/v1/ objects remain in R2 after publish (state3 was
+      // cleaned up when its manifest save failed; state2 and state4 on publish).
+      expect([...r2.objects.keys()].filter((k) => k.startsWith("checkpoint-state/v1/"))).toEqual(
+        [],
+      );
+
+      // Now verify an incremental-cursor source (with onTerminalCursor) keeps ONLY its new terminal
+      // statePath and deletes superseded intra-run objects plus prior day's state after publish.
+      const incYard = makeYard("citymotors", "CM-1", "City Motors", "Detroit", "MI");
+
+      yield* seedSourceCensusBaseline({
+        source: "citymotors",
+        runId: "prev-cm",
+        publishedAt: Date.now() - 86_400_000,
+        accepted: 70,
+        sha256: "b".repeat(64),
+        yards: [{ code: "CM-1", accepted: 70 }],
+      });
+
+      const urgR2 = createMockR2();
+      const prevUrgState = "checkpoint-state/v1/citymotors/prev-cm/00000000-0000.json.gz";
+      const midUrgState = "checkpoint-state/v1/citymotors/cm-1/00000000-0001.json.gz";
+      const finalUrgState = "checkpoint-state/v1/citymotors/cm-1/00000000-0002.json.gz";
+      urgR2.objects.set(prevUrgState, "gzip:prev-cm");
+
+      const urgStateStore = {
+        load: (path: string) =>
+          readCheckpointState(urgR2.bucket, path).pipe(
+            Effect.catchCause(() => Effect.succeed(null)),
+          ),
+        save: (path: string, packed: string) => storeCheckpointState(urgR2.bucket, path, packed),
+        delete: (paths: readonly string[]) =>
+          deleteBucketKeys(urgR2.bucket, paths).pipe(Effect.ignore),
+      };
+
+      const savedTerminalCursors: TerminalCursorRecord[] = [];
+      let urgChunk = 0;
+
+      const urgVehicles = Array.from({ length: 70 }, (_, i) =>
+        makeVehicle("citymotors", "CM-1", "1CMTERM00", i + 1, arrivalIso),
+      );
+
+      const urgOutcome = yield* runSourceDailyIngestion({
+        source: "citymotors",
+        day: today,
+        runId: "cm-1",
+        loadPreviousCursor: () =>
+          Effect.succeed({ source: "citymotors", phase: "complete", statePath: prevUrgState }),
+        onTerminalCursor: (record) =>
+          Effect.sync(() => {
+            savedTerminalCursors.push(record);
+          }),
+        runner: {
+          runChunk: (req) => {
+            urgChunk += 1;
+
+            if (urgChunk === 1) {
+              expect(req.checkpointStatePath).toBe(prevUrgState);
+              expect(req.checkpointState).toBe("gzip:prev-cm");
+
+              return Effect.succeed({
+                source: "citymotors",
+                status: "paused",
+                terminal: false,
+                cursor: { source: "citymotors", phase: "opening", statePath: midUrgState },
+                checkpointStatePath: midUrgState,
+                checkpointState: "gzip:mid-cm",
+                pagesProcessed: 1,
+                raw: 0,
+                processed: 0,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: [],
+                yards: [],
+                observedVins: [],
+                errors: [],
+              });
+            }
+
+            return Effect.succeed({
+              source: "citymotors",
+              status: "complete",
+              terminal: true,
+              cursor: { source: "citymotors", phase: "complete", statePath: finalUrgState },
+              checkpointStatePath: finalUrgState,
+              checkpointState: "gzip:final-cm",
+              pagesProcessed: 1,
+              raw: urgVehicles.length,
+              processed: urgVehicles.length,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: urgVehicles,
+              yards: [incYard],
+              observedVins: [],
+              errors: [],
+            });
+          },
+        },
+        progressStore: urgR2.progressStore,
+        checkpointStateStore: urgStateStore,
+      });
+
+      expect(urgOutcome).toMatchObject({ status: "published", accepted: 70, yards: 1 });
+      expect(savedTerminalCursors).toHaveLength(1);
+      // Only finalUrgState survives; midUrgState and prevUrgState were pruned cleanly.
+      expect([...urgR2.objects.keys()]).toEqual([finalUrgState]);
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);

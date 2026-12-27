@@ -1585,3 +1585,154 @@ test("handleChunkRequest extracts Hollander preserved yardIssues from checkpoint
     },
   ]);
 });
+
+test("autorecycler closing ario-read transition omits statePath on returned cursor and still persists R2 checkpointState", async () => {
+  const previousBlobToken = process.env.BLOB_READ_WRITE_TOKEN;
+  delete process.env.BLOB_READ_WRITE_TOKEN;
+  try {
+    const arioState = {
+      version: 1,
+      yards: { "test-yard": { count: 42 } },
+      changedYards: {},
+    };
+    const freshness = {
+      asOf: Date.parse("2026-12-27T01:00:00Z"),
+      legacy: {},
+      eligibleYards: ["AR-1"],
+      preservedYards: [],
+    };
+    const handler = createIngestionContainerHandler({
+      secret: "test-secret",
+      fetcher: (async (
+        cursor: Record<string, unknown>,
+        _r?: unknown,
+        _d?: unknown,
+        _u?: unknown,
+        _p?: unknown,
+        _t?: unknown,
+        runtimeOptions?: {
+          loadCheckpointState?: (path: string) => Promise<unknown>;
+        },
+      ) => {
+        if (cursor.phase === "ario-read") {
+          // Exact real AutoRecycler closing ario-read transition: phase "ario"
+          // omits optional `statePath` until the container persists checkpointState.
+          return {
+            source: "autorecycler",
+            status: "paused",
+            cursor: {
+              source: "autorecycler",
+              phase: "ario",
+              yardIndex: 0,
+              freshness,
+            },
+            checkpointState: arioState,
+            pagesProcessed: 1,
+            vehiclesProcessed: 0,
+            uniqueVehicles: 0,
+            duplicateVehicles: 0,
+            rejectedVehicles: 0,
+            errors: [],
+            vehicles: [],
+            yards: [],
+            observedVins: [],
+          };
+        }
+        // Next chunk (phase "ario") MUST receive cursor.statePath and load
+        // the exact checkpointState through runtimeOptions.loadCheckpointState.
+        if (typeof cursor.statePath !== "string" || !cursor.statePath) {
+          throw new Error(
+            "Ario checkpoint predates grouped enumeration; start a new ingestion run",
+          );
+        }
+        const loaded = await runtimeOptions?.loadCheckpointState?.(
+          cursor.statePath,
+        );
+        expect(loaded).toEqual(arioState);
+        return {
+          source: "autorecycler",
+          status: "complete",
+          cursor: {
+            source: "autorecycler",
+            phase: "complete",
+            freshness,
+          },
+          pagesProcessed: 1,
+          vehiclesProcessed: 0,
+          uniqueVehicles: 0,
+          duplicateVehicles: 0,
+          rejectedVehicles: 0,
+          errors: [],
+          vehicles: [],
+          yards: [],
+          observedVins: [],
+        };
+      }) as never,
+    });
+
+    const firstRes = await handler(
+      new Request("http://container/crawl/chunk", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer test-secret",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          source: "autorecycler",
+          day: "2026-12-27",
+          runId: "cf-autorecycler-2026-12-27-repro",
+          cursor: {
+            source: "autorecycler",
+            phase: "ario-read",
+            offset: 100,
+            closing: true,
+            statePath:
+              "checkpoint-state/v1/autorecycler/cf-autorecycler-2026-12-27-repro/prev.json.gz",
+            freshness,
+          },
+        }),
+      }),
+    );
+    expect(firstRes.status).toBe(200);
+    const firstBody = (await firstRes.json()) as {
+      cursor: { phase: string; statePath?: string };
+      checkpointStatePath?: string;
+      checkpointState?: unknown;
+    };
+    expect(firstBody.cursor.phase).toBe("ario");
+    expect(firstBody.checkpointStatePath).toMatch(
+      /^checkpoint-state\/v1\/autorecycler\/cf-autorecycler-2026-12-27-repro\/[a-f0-9-]+\.json\.gz$/,
+    );
+    expect(firstBody.cursor.statePath).toBe(firstBody.checkpointStatePath);
+    expect(typeof firstBody.checkpointState).toBe("string");
+
+    const secondRes = await handler(
+      new Request("http://container/crawl/chunk", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer test-secret",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          source: "autorecycler",
+          day: "2026-12-27",
+          runId: "cf-autorecycler-2026-12-27-repro",
+          cursor: firstBody.cursor,
+          checkpointStatePath: firstBody.checkpointStatePath,
+          checkpointState: firstBody.checkpointState,
+        }),
+      }),
+    );
+    expect(secondRes.status).toBe(200);
+    const secondBody = (await secondRes.json()) as {
+      status: string;
+      terminal: boolean;
+    };
+    expect(secondBody.status).toBe("complete");
+    expect(secondBody.terminal).toBe(true);
+  } finally {
+    if (previousBlobToken !== undefined) {
+      process.env.BLOB_READ_WRITE_TOKEN = previousBlobToken;
+    }
+  }
+});

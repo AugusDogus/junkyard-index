@@ -11,6 +11,7 @@ import {
   diagnosticsLatestKey,
   diagnosticsRunKey,
   handoffKey,
+  isR2CheckpointStatePath,
   kernelUsageKey,
   kernelUsageMonth,
   mergeAutorecyclerOrgGeos,
@@ -20,6 +21,7 @@ import {
   parseHandoffPath,
   progressStreamedPartKey,
   readAutorecyclerOrgGeos,
+  readCheckpointState,
   readHandoffSnapshot,
   readKernelUsageEntries,
   readProgressCheckpoint,
@@ -28,6 +30,7 @@ import {
   readTerminalCursor,
   readUrgiisCensusSeeds,
   readWeberbrothersDetailCache,
+  storeCheckpointState,
   storeHandoffSnapshot,
   storeProgressCheckpoint,
   storeRunDiagnostics,
@@ -1484,5 +1487,70 @@ describe("handoff-store", () => {
     ).toString("utf8");
 
     expect(decoded).toBe(rawPayload);
+  });
+
+  it("round-trips R2 checkpointState payloads, persists checkpointStatePath on v2 manifests, and honors preserveCheckpointStatePaths on clear", async () => {
+    const r2 = makeEtagBucket();
+
+    const statePath =
+      "checkpoint-state/v1/autorecycler/cf-autorecycler-2026-12-27-1/a1b2c3d4-1234.json.gz";
+
+    expect(isR2CheckpointStatePath(statePath)).toBe(true);
+    expect(
+      isR2CheckpointStatePath("ingestion-runs/run-1/urgiis/checkpoint-state/state.json.gz"),
+    ).toBe(false);
+
+    await Effect.runPromise(storeCheckpointState(r2.bucket, statePath, "gzip:H4sIAAAAAAAA"));
+    expect(await Effect.runPromise(readCheckpointState(r2.bucket, statePath))).toBe(
+      "gzip:H4sIAAAAAAAA",
+    );
+
+    const manifest: ProgressCheckpointV2 = {
+      version: 2,
+      source: "autorecycler",
+      day: "2026-12-27",
+      cursor: { source: "autorecycler", phase: "ario", yardIndex: 0, statePath },
+      checkpointStatePath: statePath,
+      pagesProcessed: 4,
+      raw: 0,
+      processed: 0,
+      rejected: 0,
+      reportedDuplicates: 0,
+      yards: [],
+      vehicles: [],
+      observed: [],
+      streamedParts: [],
+      vinYards: [],
+    };
+
+    await Effect.runPromise(storeProgressCheckpoint(r2.bucket, manifest));
+    expect(
+      await Effect.runPromise(readProgressCheckpoint(r2.bucket, "2026-12-27", "autorecycler")),
+    ).toEqual({
+      status: "found",
+      checkpoint: manifest,
+    });
+
+    // Preserve specified terminal statePath when clearing (urgiis path).
+    const deletableBucket: HandoffBucket = {
+      ...r2.bucket,
+      delete: (keys) => {
+        for (const key of Array.isArray(keys) ? keys : [keys]) r2.objects.delete(key);
+
+        return Effect.void;
+      },
+    };
+
+    await Effect.runPromise(
+      clearProgressCheckpoint(deletableBucket, "2026-12-27", "autorecycler", {
+        preserveCheckpointStatePaths: [statePath],
+      }),
+    );
+    expect(r2.objects.has(statePath)).toBe(true);
+
+    // Without preservation (autorecycler publish), clearProgressCheckpoint deletes statePath.
+    await Effect.runPromise(storeProgressCheckpoint(deletableBucket, manifest));
+    await Effect.runPromise(clearProgressCheckpoint(deletableBucket, "2026-12-27", "autorecycler"));
+    expect(r2.objects.has(statePath)).toBe(false);
   });
 });

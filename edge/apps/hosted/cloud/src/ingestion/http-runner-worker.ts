@@ -25,10 +25,6 @@ const bundleEntry = resolve(import.meta.dirname, "../../dist/ingestion-http-runn
 export const ingestionHttpRunnerProps = Effect.gen(function* () {
   const secret = yield* Config.Redacted("INGESTION_CONTAINER_SECRET").pipe(Effect.orDie);
 
-  const blobToken = yield* Config.option(Config.Redacted("BLOB_READ_WRITE_TOKEN")).pipe(
-    Effect.orDie,
-  );
-
   const donorMirrorToken = yield* Config.option(Config.Redacted("PARALLEL_ORACLE_KEY")).pipe(
     Effect.orDie,
   );
@@ -65,7 +61,6 @@ export const ingestionHttpRunnerProps = Effect.gen(function* () {
       SKIP_ENV_VALIDATION: "1",
       NEXT_PUBLIC_APP_URL: Option.getOrElse(appUrl, () => "https://junkyardindex.com"),
       INGESTION_CONTAINER_SECRET: secret,
-      ...(Option.isSome(blobToken) ? { BLOB_READ_WRITE_TOKEN: blobToken.value } : undefined),
       ...(Option.isSome(donorMirrorToken)
         ? {
             DONOR_PHOTO_MIRROR_TOKEN: donorMirrorToken.value,
