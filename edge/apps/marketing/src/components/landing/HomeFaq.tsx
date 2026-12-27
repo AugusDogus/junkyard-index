@@ -31,7 +31,8 @@ const FAQ_ITEMS = [
     question: HOME_FAQ_ENTRIES[2].question,
     answer: (
       <p>
-        We index inventory from sources including LKQ, Row52, and Pull-A-Part. Browse the{" "}
+        We index inventory from chains including LKQ Pick Your Part, Pick-n-Pull, and Pull-A-Part,
+        plus regional yards. Browse the{" "}
         <a href="#yards" className={inlineLinkClassName}>
           map and yard directory
         </a>{" "}

@@ -1,13 +1,13 @@
 ---
 import PublicLayout from "../../layouts/PublicLayout.astro";
 import SiteHead from "../../components/SiteHead.astro";
-import { COMPARE_ARTICLES, GUIDE_ARTICLES, HOWTO_ARTICLES } from "../../content/guides.ts";
+import { GUIDE_ARTICLES } from "../../content/guides.ts";
 import { siteOrigin } from "../../content/site-origin.ts";
 
-const title = "Salvage Yard Search Guides & Tool Comparisons";
+const title = "Salvage Yard Search Guides";
 
 const description =
-  "Compare Row52, Car-Part.com, Pick-n-Pull, LKQ Pick Your Part, and Junkyard Index, and learn how to search salvage inventory and set arrival alerts.";
+  "Step-by-step guides to searching live salvage yard inventory across major chains and regional yards, reading VINs and arrival dates, and setting arrival alerts.";
 
 const structuredData = {
   "@context": "https://schema.org",
@@ -26,7 +26,7 @@ const structuredData = {
     },
     {
       "@type": "ItemList",
-      name: "Salvage yard guides and comparisons",
+      name: "Salvage yard search guides",
       numberOfItems: GUIDE_ARTICLES.length,
       itemListElement: GUIDE_ARTICLES.map((article, index) => ({
         "@type": "ListItem",
@@ -53,43 +53,20 @@ const structuredData = {
   />
   <header class="max-w-3xl">
     <h1 class="text-display-s leading-[1.06] font-semibold tracking-tight text-balance">
-      Salvage yard guides &amp; comparisons
+      Salvage yard guides
     </h1>
     <p class="text-lead text-muted-foreground mt-4 leading-relaxed text-pretty">
-      Straight answers on comparing salvage yard search tools, reading yard arrival dates and VINs,
-      and getting alerts when fresh vehicles hit a lot near you.
+      Practical guides to reading yard arrival dates and VINs and getting alerts when fresh donor
+      vehicles arrive.
     </p>
   </header>
-
-  <section aria-labelledby="compare-heading" class="mt-10 max-w-4xl sm:mt-12">
-    <h2 id="compare-heading" class="text-xl leading-tight font-semibold tracking-tight sm:text-2xl">
-      Tool and chain comparisons
-    </h2>
-    <ul class="border-border bg-card divide-border mt-5 divide-y rounded-xl border p-2 sm:p-3">
-      {COMPARE_ARTICLES.map((article) => (
-        <li>
-          <a
-            href={article.path}
-            class="hover:bg-muted block rounded-lg px-3 py-4 transition-colors"
-          >
-            <span class="text-foreground block text-base font-semibold sm:text-lg">
-              {article.title}
-            </span>
-            <p class="text-muted-foreground mt-1.5 text-sm leading-relaxed text-pretty sm:text-[0.9375rem]">
-              {article.description}
-            </p>
-          </a>
-        </li>
-      ))}
-    </ul>
-  </section>
 
   <section aria-labelledby="howto-heading" class="mt-10 max-w-4xl sm:mt-12">
     <h2 id="howto-heading" class="text-xl leading-tight font-semibold tracking-tight sm:text-2xl">
       How-to guides
     </h2>
     <ul class="border-border bg-card divide-border mt-5 divide-y rounded-xl border p-2 sm:p-3">
-      {HOWTO_ARTICLES.map((article) => (
+      {GUIDE_ARTICLES.map((article) => (
         <li>
           <a
             href={article.path}

@@ -21,7 +21,7 @@ test("robots.txt explicitly permits major AI search crawlers on public inventory
   expect(txt).toContain("Sitemap: https://junkyardindex.com/junkyards/sitemap.xml");
 });
 
-test("llms.txt advertises /mcp, WebMCP, and AEO comparison/guide pages", () => {
+test("llms.txt advertises /mcp, WebMCP, and guide pages without naming competitors", () => {
   const txt = buildLlmsTxt();
 
   expect(txt).toContain("https://junkyardindex.com/mcp");
@@ -30,6 +30,8 @@ test("llms.txt advertises /mcp, WebMCP, and AEO comparison/guide pages", () => {
   expect(txt).toContain("get_yard_inventory");
   expect(txt).toContain("decode_salvage_vin");
   expect(txt).toContain("https://junkyardindex.com/bounties");
-  expect(txt).toContain("https://junkyardindex.com/compare/row52-vs-junkyard-index");
   expect(txt).toContain("https://junkyardindex.com/guides/salvage-yard-arrival-alerts");
+  expect(txt).toContain("https://junkyardindex.com/guides/how-to-search-junkyard-inventory");
+  expect(txt).not.toContain("/compare/");
+  expect(txt).not.toMatch(/\b(?:row52|car-part(?:\.com)?)\b/iu);
 });

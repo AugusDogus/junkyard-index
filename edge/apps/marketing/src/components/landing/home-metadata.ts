@@ -15,7 +15,7 @@ export const HOME_FAQ_ENTRIES = [
   {
     question: "Which junkyards are included?",
     answerText:
-      "We index inventory from sources including LKQ, Row52, and Pull-A-Part. Browse the map and yard directory above, or see every yard by state with its full inventory. If a yard is missing, you can request it.",
+      "We index inventory from chains including LKQ Pick Your Part, Pick-n-Pull, and Pull-A-Part, plus regional yards. Browse the map and yard directory above, or see every yard by state with its full inventory. If a yard is missing, you can request it.",
   },
   {
     question: "How often is the inventory updated?",
