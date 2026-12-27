@@ -265,3 +265,223 @@ test("Pull & Save never retries a denied native response", async () => {
   ).rejects.toThrow("403");
   expect(requests).toBe(1);
 });
+
+test("Pull & Save rejects 404 photos to null, keeps 200 photos, caches verified URLs, and retries misses after backoff", async () => {
+  const okPhoto =
+    "https://newautopart.net/includes/pullandsave/mead_photos/307879_01.jpg";
+  const missingPhoto =
+    "https://newautopart.net/includes/pullandsave/mead_photos/312619_01.jpg";
+  const spokanePhoto =
+    "https://newautopart.net/includes/pullandsave/spokane_photos/401111_01.jpg";
+  const mead = rows(1);
+  mead[0] = pullsavewaTestRow(1, { photo: okPhoto });
+  mead[1] = pullsavewaTestRow(2, { photo: missingPhoto });
+  const spokane = rows(101);
+  spokane[0] = pullsavewaTestRow(101, { photo: spokanePhoto });
+
+  const bodies = new Map<string, string>();
+  for (const yard of PULLSAVEWA_YARDS) {
+    const records = yard.code === "mead" ? mead : spokane;
+    bodies.set(yard.websiteUrl, pullsavewaTestHome(yard));
+    bodies.set(yard.inventoryUrl, pullsavewaTestPage("first", records));
+    bodies.set(
+      yard.inventoryUrl + "?recperpage=ALL",
+      pullsavewaTestPage("all", records),
+    );
+    bodies.set(
+      yard.inventoryUrl + "?start=21",
+      pullsavewaTestPage("last", records),
+    );
+  }
+
+  let missingUploaded = false;
+  const photoProbes: string[] = [];
+  globalThis.fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const html = bodies.get(url);
+      if (html !== undefined) {
+        return new Response(html, { headers: { "Content-Type": "text/html" } });
+      }
+      expect(init?.method).toBe("HEAD");
+      expect(init?.redirect).toBe("manual");
+      photoProbes.push(url);
+      if (url === missingPhoto && !missingUploaded) {
+        return new Response("Not Found", {
+          status: 404,
+          headers: { "Content-Type": "text/html" },
+        });
+      }
+      return new Response(null, {
+        status: 200,
+        headers: { "Content-Type": "image/jpeg" },
+      });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+
+  const day0 = Date.UTC(2026, 11, 27, 12, 0, 0);
+  const run1Vehicles: PullsavewaCanonicalVehicle[] = [];
+  const run1 = await Effect.runPromise(
+    streamPullsavewaInventoryWithRequestGate(
+      {
+        maxPages: 2,
+        now: () => day0,
+        onBatch: (batch) =>
+          Effect.sync(() => {
+            run1Vehicles.push(...batch);
+          }),
+      },
+      gate,
+    ),
+  );
+  expect(run1.status).toBe("complete");
+  expect(photoProbes.sort()).toEqual(
+    [missingPhoto, okPhoto, spokanePhoto].sort(),
+  );
+  expect(
+    run1Vehicles.find((v) => v.vin === "2CNALBEW8A0000001")?.imageUrl,
+  ).toBe(okPhoto);
+  expect(
+    run1Vehicles.find((v) => v.vin === "2CNALBEW8A0000002")?.imageUrl,
+  ).toBeNull();
+  expect(
+    run1Vehicles.find((v) => v.vin === "2CNALBEW8A0000101")?.imageUrl,
+  ).toBe(spokanePhoto);
+
+  // Night 2 (12h later): verified OK and backoff-scheduled 404 both skip probing.
+  photoProbes.length = 0;
+  const run2Vehicles: PullsavewaCanonicalVehicle[] = [];
+  const run2 = await Effect.runPromise(
+    streamPullsavewaInventoryWithRequestGate(
+      {
+        maxPages: 2,
+        previousCursor: JSON.parse(JSON.stringify(run1.cursor)),
+        now: () => day0 + 12 * 60 * 60 * 1000,
+        onBatch: (batch) =>
+          Effect.sync(() => {
+            run2Vehicles.push(...batch);
+          }),
+      },
+      gate,
+    ),
+  );
+  expect(run2.status).toBe("complete");
+  expect(photoProbes).toEqual([]);
+  expect(
+    run2Vehicles.find((v) => v.vin === "2CNALBEW8A0000001")?.imageUrl,
+  ).toBe(okPhoto);
+  expect(
+    run2Vehicles.find((v) => v.vin === "2CNALBEW8A0000002")?.imageUrl,
+  ).toBeNull();
+
+  // Day +1 (24h later): only the previously-404 photo is re-probed; once uploaded, it flips to ok.
+  missingUploaded = true;
+  photoProbes.length = 0;
+  const run3Vehicles: PullsavewaCanonicalVehicle[] = [];
+  const run3 = await Effect.runPromise(
+    streamPullsavewaInventoryWithRequestGate(
+      {
+        maxPages: 2,
+        previousCursor: JSON.parse(JSON.stringify(run2.cursor)),
+        now: () => day0 + 24 * 60 * 60 * 1000,
+        onBatch: (batch) =>
+          Effect.sync(() => {
+            run3Vehicles.push(...batch);
+          }),
+      },
+      gate,
+    ),
+  );
+  expect(run3.status).toBe("complete");
+  expect(photoProbes).toEqual([missingPhoto]);
+  expect(
+    run3Vehicles.find((v) => v.vin === "2CNALBEW8A0000002")?.imageUrl,
+  ).toBe(missingPhoto);
+});
+
+test("Pull & Save chunks photo verification across cursors and aborts cleanly on 429", async () => {
+  const mead = rows(1).map((_, index) =>
+    pullsavewaTestRow(index + 1, {
+      photo: `https://newautopart.net/includes/pullandsave/mead_photos/${300001 + index}_01.jpg`,
+    }),
+  );
+  const spokane = rows(101);
+  const bodies = new Map<string, string>();
+  for (const yard of PULLSAVEWA_YARDS) {
+    const records = yard.code === "mead" ? mead : spokane;
+    bodies.set(yard.websiteUrl, pullsavewaTestHome(yard));
+    bodies.set(yard.inventoryUrl, pullsavewaTestPage("first", records));
+    bodies.set(
+      yard.inventoryUrl + "?recperpage=ALL",
+      pullsavewaTestPage("all", records),
+    );
+    bodies.set(
+      yard.inventoryUrl + "?start=21",
+      pullsavewaTestPage("last", records),
+    );
+  }
+  globalThis.fetch = Object.assign(
+    async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const html = bodies.get(url);
+      if (html !== undefined) {
+        return new Response(html, { headers: { "Content-Type": "text/html" } });
+      }
+      return new Response(null, {
+        status: url.endsWith("300002_01.jpg") ? 404 : 200,
+        headers: { "Content-Type": "image/jpeg" },
+      });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+
+  const emitted: PullsavewaCanonicalVehicle[] = [];
+  let cursor = undefined;
+  let chunks = 0;
+  while (true) {
+    const result = await Effect.runPromise(
+      streamPullsavewaInventoryWithRequestGate(
+        {
+          startCursor: cursor,
+          maxPhotoChecksPerChunk: 8,
+          onBatch: (batch) =>
+            Effect.sync(() => {
+              emitted.push(...batch);
+            }),
+        },
+        gate,
+      ),
+    );
+    chunks++;
+    cursor = PullsavewaCursorSchema.parse(
+      JSON.parse(JSON.stringify(result.cursor)),
+    );
+    if (result.status === "complete") break;
+  }
+  expect(chunks).toBe(4);
+  expect(emitted).toHaveLength(42);
+  expect(
+    emitted.find((v) => v.vin === "2CNALBEW8A0000002")?.imageUrl,
+  ).toBeNull();
+  expect(emitted.find((v) => v.vin === "2CNALBEW8A0000001")?.imageUrl).toBe(
+    "https://newautopart.net/includes/pullandsave/mead_photos/300001_01.jpg",
+  );
+
+  let batchesOnBlocked = 0;
+  await expect(
+    Effect.runPromise(
+      streamPullsavewaInventoryWithRequestGate(
+        {
+          checkPhoto: () => Effect.succeed({ kind: "blocked", status: 429 }),
+          onBatch: () =>
+            Effect.sync(() => {
+              batchesOnBlocked++;
+            }),
+        },
+        gate,
+      ),
+    ),
+  ).rejects.toThrow("429");
+  expect(batchesOnBlocked).toBe(0);
+});

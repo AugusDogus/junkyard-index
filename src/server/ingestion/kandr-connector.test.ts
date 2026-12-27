@@ -185,4 +185,52 @@ describe("K&R closed native graph connector", () => {
       ).rejects.toThrow("1 to 8");
     expect(h.requests()).toBe(0);
   });
+  test("drops placeholder photos to null while preserving verified real photos", async () => {
+    const h = harness();
+    const emitted: Array<{ vin: string; imageUrl: string | null }> = [];
+    const checked: string[] = [];
+    let placeholderUrl: string | null = null;
+    const result = await finish({
+      ...h.options,
+      checkPhoto(url) {
+        return Effect.sync(() => {
+          checked.push(url);
+          if (placeholderUrl === null) {
+            placeholderUrl = url;
+            return { kind: "missing" as const, reason: "placeholder-redirect" };
+          }
+          return { kind: "ok" as const };
+        });
+      },
+      onBatch(vehicles) {
+        return Effect.sync(() => {
+          for (const vehicle of vehicles) {
+            emitted.push({ vin: vehicle.vin, imageUrl: vehicle.imageUrl });
+          }
+        });
+      },
+    });
+    expect(result.status).toBe("complete");
+    expect(emitted).toHaveLength(48);
+    expect(checked.length).toBeGreaterThan(1);
+    expect(placeholderUrl).not.toBeNull();
+    expect(emitted.some((v) => v.imageUrl === placeholderUrl)).toBe(false);
+    expect(emitted.some((v) => v.imageUrl === null)).toBe(true);
+    expect(emitted.some((v) => v.imageUrl !== null)).toBe(true);
+  });
+  test("stops without emitting when the image host returns 429 or 403", async () => {
+    const h = harness();
+    let batchCalls = 0;
+    await expect(
+      finish({
+        ...h.options,
+        checkPhoto: () => Effect.succeed({ kind: "blocked", status: 429 }),
+        onBatch: () =>
+          Effect.sync(() => {
+            batchCalls++;
+          }),
+      }),
+    ).rejects.toThrow("429");
+    expect(batchCalls).toBe(0);
+  });
 });

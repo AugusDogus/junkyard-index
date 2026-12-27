@@ -4,8 +4,22 @@ import {
   fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
+import { pullsavewaPhotoKey } from "./pullsavewa-cursor";
 import type { PullsavewaYard } from "./pullsavewa-yard-metadata";
 import { ProviderChunkClock } from "./provider-chunk-clock";
+
+const PULLSAVEWA_PHOTO_TIMEOUT_MS = 10_000;
+const PULLSAVEWA_ACCEPTED_IMAGE_MIMES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+]);
+
+export type PullsavewaPhotoCheckResult =
+  | { readonly kind: "ok" }
+  | { readonly kind: "missing"; readonly reason: string }
+  | { readonly kind: "blocked"; readonly status: number }
+  | { readonly kind: "transient"; readonly detail: string };
 
 export class PullsavewaProviderError extends Data.TaggedError(
   "PullsavewaProviderError",
@@ -13,6 +27,76 @@ export class PullsavewaProviderError extends Data.TaggedError(
   override get message() {
     return `Pull & Save ${this.operation}: ${this.cause instanceof Error ? this.cause.message : String(this.cause)}. Reconciliation is blocked and previous inventory is preserved. Inspect the native yard catalog before retrying the last validated checkpoint.`;
   }
+}
+
+async function probePullsavewaPhoto(
+  url: string,
+  signal: AbortSignal,
+): Promise<PullsavewaPhotoCheckResult> {
+  if (pullsavewaPhotoKey(url) === null) {
+    return { kind: "missing", reason: "unverified-photo-url" };
+  }
+  let response = await fetch(url, {
+    method: "HEAD",
+    redirect: "manual",
+    signal,
+    headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "image/*" },
+  });
+  if (response.status === 405) {
+    await response.body?.cancel().catch(() => {});
+    response = await fetch(url, {
+      method: "GET",
+      redirect: "manual",
+      signal,
+      headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "image/*" },
+    });
+  }
+  const status = response.status;
+  const mime =
+    response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ??
+    "";
+  await response.body?.cancel().catch(() => {});
+  if (status === 403 || status === 429) {
+    return { kind: "blocked", status };
+  }
+  if (
+    status === 404 ||
+    status === 410 ||
+    [301, 302, 303, 307, 308].includes(status)
+  ) {
+    return { kind: "missing", reason: `http-${status}` };
+  }
+  if (status === 200) {
+    return PULLSAVEWA_ACCEPTED_IMAGE_MIMES.has(mime)
+      ? { kind: "ok" }
+      : {
+          kind: "missing",
+          reason: `unexpected-content-type:${mime || "missing"}`,
+        };
+  }
+  return { kind: "transient", detail: `HTTP ${status}` };
+}
+
+/** Verify a pinned Pull & Save WA photo URL with HEAD (falling back to GET on 405). */
+export function checkPullsavewaPhoto(
+  url: string,
+  gate?: ProviderRequestGate,
+): Effect.Effect<PullsavewaPhotoCheckResult> {
+  const run = Effect.tryPromise({
+    try: (interrupted) =>
+      probePullsavewaPhoto(
+        url,
+        AbortSignal.any([
+          interrupted,
+          AbortSignal.timeout(PULLSAVEWA_PHOTO_TIMEOUT_MS),
+        ]),
+      ),
+    catch: (cause): PullsavewaPhotoCheckResult => ({
+      kind: "transient",
+      detail: cause instanceof Error ? cause.message : String(cause),
+    }),
+  }).pipe(Effect.catchAll((result) => Effect.succeed(result)));
+  return gate ? gate(run) : run;
 }
 
 export function fetchPullsavewaPage(

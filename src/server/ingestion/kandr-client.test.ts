@@ -1,6 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { Clock, Effect, Fiber, TestClock, TestContext } from "effect";
-import { kandrRequestGate, readKandrPage } from "./kandr-client";
+import {
+  checkKandrPhoto,
+  kandrRequestGate,
+  readKandrPage,
+} from "./kandr-client";
 import { streamKandrInventory } from "./kandr-connector";
 import { KandrCursor } from "./kandr-cursor";
 import { KANDR_CONTROLS, KANDR_MAX_BODY_BYTES } from "./kandr-native";
@@ -206,4 +210,125 @@ test("K&R replays 56 actual HTTP bodies through client, durable cursor and compl
   }
   expect(calls).toBe(56);
   expect(emitted).toBe(48);
+});
+
+test("K&R photo check rejects noimagesmall.gif redirects and keeps verified real images", async () => {
+  const realUrl =
+    "https://imagehost.heavytruckparts.net/image/FREIGHTLINER_Cascadia_Dismantled+Vehicles_6483483_1_85460_1.jpg";
+  const placeholderUrl =
+    "https://imagehost.heavytruckparts.net/image/Autocar+_XSPOTTER_Dismantled+Vehicles_6483483_1_2431953_1.jpg";
+  const methods: string[] = [];
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : String(input);
+      methods.push(init?.method ?? "GET");
+      expect(init?.redirect).toBe("manual");
+      if (url === placeholderUrl) {
+        return new Response(null, {
+          status: 302,
+          headers: {
+            location:
+              "https://imagehost.heavytruckparts.net/images/noimagesmall.gif",
+          },
+        });
+      }
+      if (url === realUrl) {
+        return new Response(null, {
+          status: 200,
+          headers: { "content-type": "image/jpeg" },
+        });
+      }
+      if (url.endsWith("_redir_1.jpg")) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "/images/no-image-placeholder.png" },
+        });
+      }
+      if (url.endsWith("_405_1.jpg")) {
+        return init?.method === "HEAD"
+          ? new Response(null, { status: 405 })
+          : new Response(null, {
+              status: 200,
+              headers: { "content-type": "image/jpeg" },
+            });
+      }
+      if (url.endsWith("_gif_1.jpg")) {
+        return new Response(null, {
+          status: 200,
+          headers: { "content-type": "image/gif" },
+        });
+      }
+      if (url.endsWith("_429_1.jpg")) {
+        return new Response(null, { status: 429 });
+      }
+      return new Response(null, { status: 404 });
+    },
+    { preconnect: original.preconnect },
+  );
+
+  expect(await Effect.runPromise(checkKandrPhoto(realUrl, gate))).toEqual({
+    kind: "ok",
+  });
+  expect(
+    await Effect.runPromise(checkKandrPhoto(placeholderUrl, gate)),
+  ).toEqual({
+    kind: "missing",
+    reason: "placeholder-redirect",
+  });
+  expect(
+    await Effect.runPromise(
+      checkKandrPhoto(
+        "https://imagehost.heavytruckparts.net/image/TEST_redir_1.jpg",
+        gate,
+      ),
+    ),
+  ).toEqual({
+    kind: "missing",
+    reason: "placeholder-redirect",
+  });
+  expect(
+    await Effect.runPromise(
+      checkKandrPhoto(
+        "https://imagehost.heavytruckparts.net/image/TEST_noimage_1.jpg",
+        gate,
+      ),
+    ),
+  ).toEqual({
+    kind: "missing",
+    reason: "unverified-photo-url",
+  });
+  expect(
+    await Effect.runPromise(
+      checkKandrPhoto(
+        "https://imagehost.heavytruckparts.net/image/TEST_405_1.jpg",
+        gate,
+      ),
+    ),
+  ).toEqual({ kind: "ok" });
+  expect(
+    await Effect.runPromise(
+      checkKandrPhoto(
+        "https://imagehost.heavytruckparts.net/image/TEST_gif_1.jpg",
+        gate,
+      ),
+    ),
+  ).toEqual({
+    kind: "missing",
+    reason: "unexpected-content-type:image/gif",
+  });
+  expect(
+    await Effect.runPromise(
+      checkKandrPhoto(
+        "https://imagehost.heavytruckparts.net/image/TEST_429_1.jpg",
+        gate,
+      ),
+    ),
+  ).toEqual({ kind: "blocked", status: 429 });
+  expect(
+    await Effect.runPromise(
+      checkKandrPhoto("https://example.com/photo.jpg", gate),
+    ),
+  ).toEqual({ kind: "missing", reason: "unverified-photo-url" });
+  expect(methods).toContain("HEAD");
+  expect(methods).toContain("GET");
 });

@@ -197,6 +197,7 @@ const INCREMENTAL_CURSOR_SOURCES = new Set<IngestionSource>([
   "urgiis",
   "byot",
   "vanderhaags",
+  "pullsavewa",
 ]);
 
 /** Sources whose own census deadline can span UTC midnight, with how many earlier

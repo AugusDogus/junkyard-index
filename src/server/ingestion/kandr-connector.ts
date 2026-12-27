@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, RateLimiter } from "effect";
 import type { ConnectorChunkAccounting } from "./connector-chunk";
 import {
   KandrContract,
@@ -13,7 +13,14 @@ import {
 } from "./kandr-cursor";
 import { KANDR_MAX_BODY_BYTES } from "./kandr-native";
 import { KandrSnapshot, type KandrVehicle } from "./kandr-snapshot";
-import { readKandrPage } from "./kandr-client";
+import {
+  checkKandrPhoto,
+  readKandrPage,
+  type KandrPhotoCheckResult,
+} from "./kandr-client";
+
+const KANDR_PHOTO_CONCURRENCY = 4;
+const KANDR_MAX_CONSECUTIVE_TRANSIENT_PHOTO_ERRORS = 5;
 
 export interface KandrOptions<E, R> {
   contract: KandrContract;
@@ -21,6 +28,7 @@ export interface KandrOptions<E, R> {
   startCursor?: unknown;
   maxPages?: number;
   readPage: (url: string) => Effect.Effect<string, KandrError>;
+  checkPhoto?: (url: string) => Effect.Effect<KandrPhotoCheckResult>;
   onBatch: (vehicles: KandrVehicle[]) => Effect.Effect<void, E, R>;
 }
 export interface KandrStreamResult {
@@ -36,6 +44,63 @@ export interface KandrStreamResult {
 }
 const unwrap = <T>(result: KandrResult<T>): Effect.Effect<T, KandrError> =>
   result.ok ? Effect.succeed(result.value) : Effect.fail(result.error);
+
+function filterKandrPhotos(
+  vehicles: readonly KandrVehicle[],
+  checkPhoto: (url: string) => Effect.Effect<KandrPhotoCheckResult>,
+): Effect.Effect<KandrVehicle[], KandrError> {
+  return Effect.gen(function* () {
+    const urls = [
+      ...new Set(
+        vehicles.flatMap((vehicle) =>
+          vehicle.imageUrl !== null ? [vehicle.imageUrl] : [],
+        ),
+      ),
+    ];
+    if (urls.length === 0) return [...vehicles];
+    const keep = new Map<string, boolean>();
+    let consecutiveTransient = 0;
+    yield* Effect.forEach(
+      urls,
+      (url) =>
+        Effect.gen(function* () {
+          const result = yield* checkPhoto(url);
+          if (result.kind === "blocked") {
+            return yield* Effect.fail(
+              KandrError.create(
+                "photo check",
+                `Image host refused verification with HTTP ${result.status}`,
+              ),
+            );
+          }
+          if (result.kind === "transient") {
+            consecutiveTransient += 1;
+            if (
+              consecutiveTransient >=
+              KANDR_MAX_CONSECUTIVE_TRANSIENT_PHOTO_ERRORS
+            ) {
+              return yield* Effect.fail(
+                KandrError.create(
+                  "photo check",
+                  `Image host failed ${consecutiveTransient} consecutive checks (${result.detail})`,
+                ),
+              );
+            }
+            keep.set(url, false);
+            return;
+          }
+          consecutiveTransient = 0;
+          keep.set(url, result.kind === "ok");
+        }),
+      { concurrency: KANDR_PHOTO_CONCURRENCY },
+    );
+    return vehicles.map((vehicle) =>
+      vehicle.imageUrl !== null && keep.get(vehicle.imageUrl) === false
+        ? { ...vehicle, imageUrl: null }
+        : vehicle,
+    );
+  });
+}
 
 export function streamKandrInventory<E, R>(options: KandrOptions<E, R>) {
   return Effect.gen(function* () {
@@ -93,11 +158,14 @@ export function streamKandrInventory<E, R>(options: KandrOptions<E, R>) {
             return snapshot;
           }),
         );
+        const vehicles = options.checkPhoto
+          ? yield* filterKandrPhotos(snapshot.vehicles, options.checkPhoto)
+          : snapshot.vehicles;
         const complete = yield* unwrap(KandrCursor.complete(cursor, contract));
         // Publish terminal evidence only after the one closed, validated batch succeeds.
-        yield* options.onBatch(snapshot.vehicles);
+        yield* options.onBatch(vehicles);
         cursor = complete;
-        summary.count = snapshot.vehicles.length;
+        summary.count = vehicles.length;
         summary.accounting = snapshot.accounting;
         summary.observedVins = snapshot.observedVins;
         summary.warnings = snapshot.rejects.length
@@ -141,7 +209,17 @@ export function streamKandrInventory<E, R>(options: KandrOptions<E, R>) {
 
 /** Explicit live entry point only. This leaf does not register or enable K&R. */
 export function streamKandrInventoryFromProvider<E, R>(
-  options: Omit<KandrOptions<E, R>, "readPage">,
+  options: Omit<KandrOptions<E, R>, "readPage" | "checkPhoto">,
 ) {
-  return streamKandrInventory({ ...options, readPage: readKandrPage });
+  return Effect.scoped(
+    RateLimiter.make({ limit: 1, interval: "150 millis" }).pipe(
+      Effect.flatMap((photoGate) =>
+        streamKandrInventory({
+          ...options,
+          readPage: readKandrPage,
+          checkPhoto: (url) => checkKandrPhoto(url, photoGate),
+        }),
+      ),
+    ),
+  );
 }

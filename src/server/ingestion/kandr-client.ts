@@ -9,11 +9,123 @@ import {
 import { KandrError, kandrBoundary } from "./kandr-contract";
 
 export const KANDR_REQUEST_TIMEOUT_MS = 20_000;
+const KANDR_IMAGE_ORIGIN = "https://imagehost.heavytruckparts.net";
+const KANDR_PHOTO_TIMEOUT_MS = 10_000;
+const KANDR_PHOTO_MAX_HOPS = 3;
+const KANDR_PLACEHOLDER_PATH =
+  /(?:noimagesmall|placeholder|no[-_ ]?(?:image|photo)|coming[-_ ]?soon)/i;
+const KANDR_ACCEPTED_IMAGE_MIMES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+]);
+
+export type KandrPhotoCheckResult =
+  | { readonly kind: "ok" }
+  | { readonly kind: "missing"; readonly reason: string }
+  | { readonly kind: "blocked"; readonly status: number }
+  | { readonly kind: "transient"; readonly detail: string };
+
 const serial = Effect.runSync(Effect.makeSemaphore(1));
 export const kandrRequestGate: ProviderRequestGate = (request) =>
   serial.withPermits(1)(
     request.pipe(Effect.ensuring(Effect.sleep("2500 millis"))),
   );
+
+async function probePhoto(
+  url: string,
+  signal: AbortSignal,
+): Promise<KandrPhotoCheckResult> {
+  const initial = URL.parse(url);
+  if (
+    !initial ||
+    initial.origin !== KANDR_IMAGE_ORIGIN ||
+    initial.username ||
+    initial.password ||
+    initial.search ||
+    initial.hash ||
+    KANDR_PLACEHOLDER_PATH.test(initial.pathname)
+  ) {
+    return { kind: "missing", reason: "unverified-photo-url" };
+  }
+  let current = initial;
+  for (let hop = 0; hop < KANDR_PHOTO_MAX_HOPS; hop++) {
+    let response = await fetch(current.href, {
+      method: "HEAD",
+      redirect: "manual",
+      signal,
+      headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "image/*" },
+    });
+    if (response.status === 405) {
+      await response.body?.cancel().catch(() => {});
+      response = await fetch(current.href, {
+        method: "GET",
+        redirect: "manual",
+        signal,
+        headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "image/*" },
+      });
+    }
+    const status = response.status;
+    const location = response.headers.get("location");
+    const mime =
+      response.headers
+        .get("content-type")
+        ?.split(";")[0]
+        ?.trim()
+        .toLowerCase() ?? "";
+    await response.body?.cancel().catch(() => {});
+    if (status === 403 || status === 429) {
+      return { kind: "blocked", status };
+    }
+    if (status === 404 || status === 410) {
+      return { kind: "missing", reason: `http-${status}` };
+    }
+    if ([301, 302, 303, 307, 308].includes(status)) {
+      const next = location ? URL.parse(location, current) : null;
+      if (!next) return { kind: "missing", reason: "empty-redirect" };
+      if (KANDR_PLACEHOLDER_PATH.test(next.pathname)) {
+        return { kind: "missing", reason: "placeholder-redirect" };
+      }
+      if (next.origin !== KANDR_IMAGE_ORIGIN) {
+        return { kind: "missing", reason: "foreign-redirect" };
+      }
+      current = next;
+      continue;
+    }
+    if (status === 200) {
+      return KANDR_ACCEPTED_IMAGE_MIMES.has(mime)
+        ? { kind: "ok" }
+        : {
+            kind: "missing",
+            reason: `unexpected-content-type:${mime || "missing"}`,
+          };
+    }
+    return { kind: "transient", detail: `HTTP ${status}` };
+  }
+  return { kind: "missing", reason: "too-many-redirects" };
+}
+
+/** Verify a published K&R photo URL without following placeholder redirects. */
+export function checkKandrPhoto(
+  url: string,
+  gate?: ProviderRequestGate,
+): Effect.Effect<KandrPhotoCheckResult> {
+  const run = Effect.tryPromise({
+    try: (interrupted) =>
+      probePhoto(
+        url,
+        AbortSignal.any([
+          interrupted,
+          AbortSignal.timeout(KANDR_PHOTO_TIMEOUT_MS),
+        ]),
+      ),
+    catch: (cause): KandrPhotoCheckResult => ({
+      kind: "transient",
+      detail: cause instanceof Error ? cause.message : String(cause),
+    }),
+  }).pipe(Effect.catchAll((result) => Effect.succeed(result)));
+  return gate ? gate(run) : run;
+}
 
 async function document(url: string, signal: AbortSignal): Promise<string> {
   const response = await fetch(url, {

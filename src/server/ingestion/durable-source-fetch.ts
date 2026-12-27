@@ -1723,6 +1723,10 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       await runIngestionEffect(
         streamPullsavewaInventory({
           startCursor: cursor,
+          previousCursor:
+            cursor.phase === "start"
+              ? await resolvePreviousCursor("pullsavewa", context)
+              : null,
           maxPages: context.maxPages,
           onBatch: context.onBatch,
           onYards: context.onYards,
