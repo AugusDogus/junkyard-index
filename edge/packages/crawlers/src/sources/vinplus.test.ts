@@ -1,0 +1,480 @@
+import { createHash } from "node:crypto";
+import { describe, expect, test } from "bun:test";
+import { Effect } from "effect";
+import { VerifiedYardOutcomes } from "../engine/brand.ts";
+import { createInMemoryPhotoMirror } from "../engine/photo-mirror.ts";
+import { Schema, type CensusVehicle, type IngestionDay } from "../engine/public.ts";
+import { ChunkRunOutcome } from "../engine/runner.ts";
+import { replayRecordedRun, type RecordedPageEntry } from "../testing/replay.ts";
+import { VINPLUS_API, VINPLUS_SEARCH_URL } from "../platforms/vinplus.ts";
+import { VINPLUS_SOURCE } from "./vinplus.ts";
+
+const DAY: IngestionDay = "2026-12-27";
+const SAMPLE_JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+const SAMPLE_HASH = createHash("sha256").update(SAMPLE_JPEG).digest("hex");
+
+const VALID_VIN_WEIGHTS = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2] as const;
+const VALID_VIN_LETTERS = "ABCDEFGHJKLMNPRSTUVWXYZ";
+const VALID_VIN_VALUES = "12345678123457923456789";
+
+const SearchReqSchema = Schema.fromJsonString(
+  Schema.Struct({
+    yard_id: Schema.String,
+    year_min: Schema.NullOr(Schema.Int),
+    year_max: Schema.NullOr(Schema.Int),
+    make: Schema.NullOr(Schema.String),
+    model: Schema.NullOr(Schema.String),
+  }),
+);
+
+const decodeSearchReq = Schema.decodeUnknownSync(SearchReqSchema);
+
+function validVin(prefix8: string, suffix8: string): string {
+  const draft = `${prefix8}0${suffix8}`;
+  let sum = 0;
+
+  for (let i = 0; i < 17; i += 1) {
+    const ch = draft[i] ?? "0";
+
+    const val = /^\d$/u.test(ch)
+      ? Number(ch)
+      : Number(VALID_VIN_VALUES[VALID_VIN_LETTERS.indexOf(ch)]);
+
+    sum += val * (VALID_VIN_WEIGHTS[i] ?? 0);
+  }
+
+  const rem = sum % 11;
+  const check = rem === 10 ? "X" : String(rem);
+
+  return `${prefix8}${check}${suffix8}`;
+}
+
+function makeConfigPage(yardId: string): RecordedPageEntry {
+  return {
+    envelope: {
+      version: 1,
+      source: "vinplus",
+      day: DAY,
+      runId: "vinplus-7yards-unit",
+      request: {
+        method: "GET",
+        url: `${VINPLUS_API}/api/yard-info/${yardId}`,
+        requestBody: null,
+      },
+      response: {
+        status: 200,
+        finalUrl: `${VINPLUS_API}/api/yard-info/${yardId}`,
+        headers: { "content-type": "application/json" },
+      },
+    },
+    bodyText: JSON.stringify({
+      success: true,
+      yard_info: { yard_id: yardId, status: "active" },
+    }),
+  };
+}
+
+describe("VinPlus 7-yard API-only source module", () => {
+  test("configures all 7 yards with exact operator IDs, stock patterns, hiddenSearch, US Auto Supply HEAD check, and Lubbock photo mirror", async () => {
+    expect(VINPLUS_SOURCE.yards.kind).toBe("static");
+
+    if (VINPLUS_SOURCE.yards.kind !== "static") return;
+
+    expect(VINPLUS_SOURCE.yards.yards.map((y) => y.code)).toEqual([
+      "pocatello",
+      "ryans",
+      "sterling-heights",
+      "hinesville",
+      "killeen",
+      "lubbock",
+      "indianapolis",
+    ]);
+
+    const headRequests: string[] = [];
+    let pocatelloHadOrigin = false;
+
+    const usAutoPriorCar: CensusVehicle = {
+      source: "vinplus",
+      vin: validVin("1FAHP3FN", "AW000001"),
+      year: 2010,
+      make: "Ford",
+      model: "FOCUS",
+      color: "Gray",
+      stockNumber: "STK190001",
+      imageUrl: "https://usautosupplymi.com/inventory-photos/STK190001.jpg",
+      availableDate: "2026-12-10",
+      locationCode: "sterling-heights",
+      locationName: "US Auto Supply of Sterling Heights",
+      locationCity: "Sterling Heights",
+      state: "Michigan",
+      stateAbbr: "MI",
+      lat: 42.601893504252,
+      lng: -83.036124488316,
+      section: null,
+      row: "10",
+      space: null,
+      detailsUrl: "https://vinplus.texnrewards.com/parts/us-auto-supply",
+      partsUrl: null,
+      pricesUrl: null,
+      engine: null,
+      trim: null,
+      transmission: null,
+    };
+
+    const mirror = createInMemoryPhotoMirror({
+      appOrigin: "https://junkyardindex.com",
+      fetchImpl: async (input) => {
+        const url = input instanceof URL ? input.href : input;
+
+        if (url.startsWith("https://api.yardsmartapp.com/")) {
+          return new Response(null, {
+            status: 302,
+            headers: { location: "https://s3.yardsmart.test/photo-1.jpg?sig=5min" },
+          });
+        }
+
+        return new Response(SAMPLE_JPEG, {
+          status: 200,
+          headers: { "content-type": "image/jpeg" },
+        });
+      },
+    });
+
+    const pages: RecordedPageEntry[] = [
+      "u_pull_auto_parts_pocatello",
+      "ryan_s_pick_a_part",
+      "us_auto_supply",
+      "yourpart",
+      "195_used_auto_parts",
+      "pick_ur_part",
+      "indy_u_pull_it",
+    ].map(makeConfigPage);
+
+    // Override initialMinimumCount via a small wrapper? No: feed enough cars per yard OR test real
+    // per-yard behavior on US Auto Supply + Lubbock while holding the other 5 via realistic counts.
+    // Build a fast fake search backend returning exact per-yard floors (360 for sterling-heights, 361 for lubbock, etc.).
+    const YARD_SPECS = [
+      {
+        yardId: "u_pull_auto_parts_pocatello",
+        vendor: "U Pull Auto Parts Pocatello",
+        count: 240,
+        prefix: "STK",
+        digits: 6,
+        sys: "crush",
+      },
+      {
+        yardId: "ryan_s_pick_a_part",
+        vendor: "Ryan's Pick-A-Part",
+        count: 470,
+        prefix: "STK",
+        digits: 6,
+        sys: "crush",
+      },
+      {
+        yardId: "us_auto_supply",
+        vendor: "US Auto Supply",
+        count: 365,
+        prefix: "STK",
+        digits: 6,
+        sys: "crush",
+      },
+      {
+        yardId: "yourpart",
+        vendor: "YourPart",
+        count: 160,
+        prefix: "STK",
+        digits: 6,
+        sys: "crush",
+      },
+      {
+        yardId: "195_used_auto_parts",
+        vendor: "195 Used Auto Parts",
+        count: 525,
+        prefix: "STK",
+        digits: 5,
+        sys: "crush",
+      },
+      {
+        yardId: "pick_ur_part",
+        vendor: "Lubbock",
+        count: 365,
+        prefix: "",
+        digits: 12,
+        sys: "yardsmart",
+      },
+      {
+        yardId: "indy_u_pull_it",
+        vendor: "Indy U-Pull-It",
+        count: 405,
+        prefix: "STK",
+        digits: 6,
+        sys: "crush",
+      },
+    ] as const;
+
+    interface Row {
+      readonly stock: string;
+      readonly year: number;
+      readonly vin: string;
+      readonly make: string;
+      readonly model: string;
+      readonly dateAdded: string;
+      readonly imageUrl: string | null;
+      readonly yardLocation: string;
+      readonly sourceSystem: string;
+    }
+
+    const rowsByYardId = new Map<string, Row[]>();
+
+    for (let yIdx = 0; yIdx < YARD_SPECS.length; yIdx += 1) {
+      const spec = YARD_SPECS[yIdx];
+
+      if (spec === undefined) continue;
+      const list: Row[] = [];
+
+      for (let i = 1; i <= spec.count; i += 1) {
+        // Spread across 10 years so each single year is <= 55 cars (never triggers 100 cap).
+        const year = 2005 + (i % 10);
+
+        const stock = `${spec.prefix}${String(190000 + i)
+          .slice(-spec.digits)
+          .padStart(spec.digits, "0")}`;
+
+        const vin = validVin(
+          "1FAHP3FN",
+          `${String.fromCharCode(65 + yIdx)}W${String(i).padStart(6, "0")}`,
+        );
+
+        let imageUrl: string | null = null;
+        let dateAdded = "2026-12-26T09:00:00.000";
+
+        if (spec.yardId === "us_auto_supply") {
+          // Stock 190001 matches priorCar (must skip HEAD).
+          // Stock 190002 is brand new (1 day old!) with 200 HEAD -> published immediately!
+          // Stock 190003 is brand new with 404 HEAD -> published with imageUrl: null!
+          if (i === 1) {
+            list.push({
+              stock: "STK190001",
+              year: 2010,
+              vin: usAutoPriorCar.vin,
+              make: "FORD",
+              model: "FOCUS",
+              dateAdded: "2026-12-10T09:00:00.000",
+              imageUrl: "https://usautosupplymi.com/inventory-photos/STK190001.jpg",
+              yardLocation: spec.vendor,
+              sourceSystem: spec.sys,
+            });
+            continue;
+          }
+
+          if (i === 2 || i === 3) {
+            imageUrl = `https://usautosupplymi.com/inventory-photos/${stock}.jpg`;
+          }
+        }
+
+        if (spec.yardId === "pick_ur_part") {
+          dateAdded = "2026-06-17T08:26:28.877022-05:00";
+
+          if (i === 1 || i === 2) {
+            imageUrl = `https://api.yardsmartapp.com/rails/active_storage/blobs/redirect/signed-token-${i}/lubbock-photo-${i}.jpg`;
+          }
+        }
+
+        list.push({
+          stock,
+          year,
+          vin,
+          make: "FORD",
+          model: "FOCUS",
+          dateAdded,
+          imageUrl,
+          yardLocation: spec.vendor,
+          sourceSystem: spec.sys,
+        });
+      }
+
+      // Add 1 bad check-digit VIN on ryans to verify check-digit enforcement.
+      if (spec.yardId === "ryan_s_pick_a_part") {
+        const good = validVin("1FAHP3FN", "BW999999");
+        const badCheck = good[8] === "0" ? "1" : "0";
+
+        list.push({
+          stock: "STK999999",
+          year: 2012,
+          vin: `${good.slice(0, 8)}${badCheck}${good.slice(9)}`,
+          make: "FORD",
+          model: "FOCUS",
+          dateAdded: "2026-12-26T09:00:00.000",
+          imageUrl: null,
+          yardLocation: spec.vendor,
+          sourceSystem: spec.sys,
+        });
+      }
+
+      rowsByYardId.set(spec.yardId, list);
+    }
+
+    const wrapFetch =
+      (baseFetch: (input: string | URL, init?: RequestInit) => Promise<Response>) =>
+      async (input: string | URL, init?: RequestInit): Promise<Response> => {
+        const url = input instanceof URL ? input.href : input;
+        const method = (init?.method ?? "GET").toUpperCase();
+
+        if (url.startsWith("https://usautosupplymi.com/inventory-photos/")) {
+          headRequests.push(`${method} ${url}`);
+
+          if (url.endsWith("/STK190002.jpg")) {
+            return new Response(null, {
+              status: 200,
+              headers: {
+                "content-type": "image/jpeg",
+                "cf-cache-status": "HIT",
+                age: "86400",
+              },
+            });
+          }
+
+          return new Response("<html>404</html>", {
+            status: 404,
+            headers: { "content-type": "text/html" },
+          });
+        }
+
+        if (url === `${VINPLUS_API}/api/yard-info/u_pull_auto_parts_pocatello`) {
+          const hdrs = new Headers(init?.headers);
+
+          if (hdrs.has("origin") || hdrs.has("referer")) pocatelloHadOrigin = true;
+        }
+
+        if (url !== VINPLUS_SEARCH_URL) return baseFetch(input, init);
+
+        const body = decodeSearchReq(String(init?.body ?? "{}"));
+
+        if (body.yard_id === "u_pull_auto_parts_pocatello") {
+          const hdrs = new Headers(init?.headers);
+
+          if (hdrs.has("origin") || hdrs.has("referer")) pocatelloHadOrigin = true;
+        }
+
+        const all = rowsByYardId.get(body.yard_id) ?? [];
+
+        const matched = all.filter((r) => {
+          if (body.year_min !== null && r.year < body.year_min) return false;
+
+          if (body.year_max !== null && r.year > body.year_max) return false;
+
+          if (body.make !== null && r.make !== body.make) return false;
+
+          if (body.model !== null && r.model !== body.model) return false;
+
+          return true;
+        });
+
+        const sliced = matched.slice(0, 100);
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            match_count: sliced.length,
+            matches: sliced.map((r) => ({
+              stock: r.stock,
+              year: r.year,
+              yardLocation: r.yardLocation,
+              sourceSystem: r.sourceSystem,
+              vin: r.vin,
+              make: r.make,
+              model: r.model,
+              dateAdded: r.dateAdded,
+              imageUrl: r.imageUrl,
+            })),
+            search_criteria: {
+              yard_id: body.yard_id,
+              year_min: body.year_min,
+              year_max: body.year_max,
+              make: body.make,
+              model: body.model,
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      };
+
+    const result = await Effect.runPromise(
+      replayRecordedRun({
+        definition: VINPLUS_SOURCE,
+        recording: { source: "vinplus", day: DAY, runId: "vinplus-7yards-unit", pages },
+        wrapFetch,
+        photoMirror: mirror,
+        priorState: {
+          priorCountsByYard: new Map([["sterling-heights", 1]]),
+          priorVehiclesByYard: new Map([["sterling-heights", [usAutoPriorCar]]]),
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Complete")(result.finalOutcome)) return;
+
+    expect(result.finalOutcome.outcomes).toHaveLength(7);
+
+    for (const o of result.finalOutcome.outcomes) {
+      expect(VerifiedYardOutcomes.$is("AcceptedYard")(o)).toBe(true);
+    }
+
+    // Pocatello hiddenSearch MUST omit Origin and Referer headers.
+    expect(pocatelloHadOrigin).toBe(false);
+
+    // US Auto Supply HEAD checks: STK190001 skipped (already verified in priorRun),
+    // STK190002 (200 even with CDN age=86400) got its photo immediately, STK190003 (404) got null.
+    expect(headRequests.sort()).toEqual([
+      "HEAD https://usautosupplymi.com/inventory-photos/STK190002.jpg",
+      "HEAD https://usautosupplymi.com/inventory-photos/STK190003.jpg",
+    ]);
+
+    const usCars = new Map(
+      result.vehicles
+        .filter((e) => e.vehicle.locationCode === "sterling-heights")
+        .map((e) => [e.vehicle.stockNumber, e.vehicle]),
+    );
+
+    expect(usCars.get("STK190001")?.imageUrl).toBe(
+      "https://usautosupplymi.com/inventory-photos/STK190001.jpg",
+    );
+    expect(usCars.get("STK190002")?.imageUrl).toBe(
+      "https://usautosupplymi.com/inventory-photos/STK190002.jpg",
+    );
+    expect(usCars.get("STK190003")?.imageUrl).toBeNull();
+
+    // Lubbock mirrored both expiring YardSmart photos into month-bucketed
+    // /api/inventory-photos/m/2026-12/<sha256> URLs and preserved its offset availableDate.
+    const lubCars = new Map(
+      result.vehicles
+        .filter((e) => e.vehicle.locationCode === "lubbock")
+        .map((e) => [e.vehicle.stockNumber, e.vehicle]),
+    );
+
+    expect(lubCars.get("000000190001")?.imageUrl).toBe(
+      `https://junkyardindex.com/api/inventory-photos/m/2026-12/${SAMPLE_HASH}`,
+    );
+    expect(lubCars.get("000000190001")?.availableDate).toBe("2026-06-17T08:26:28.877022-05:00");
+    expect(mirror.downloadCount()).toBe(2);
+
+    // Bad check-digit VIN on ryans was rejected.
+    expect(result.rejectedDetails.some((d) => d.context?.stockNumber === "STK999999")).toBe(true);
+
+    // Re-running without photoMirror NEVER leaks an expiring api.yardsmartapp.com URL.
+    const noMirrorRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: VINPLUS_SOURCE,
+        recording: { source: "vinplus", day: DAY, runId: "vinplus-7yards-no-mirror", pages },
+        wrapFetch,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(noMirrorRes.finalOutcome)).toBe(true);
+    expect(
+      noMirrorRes.vehicles.some((e) => e.vehicle.imageUrl?.includes("yardsmartapp.com") === true),
+    ).toBe(false);
+  }, 30_000);
+});

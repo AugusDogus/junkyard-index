@@ -37,13 +37,22 @@
     "./engine/public": "./src/engine/public.ts",
     "./engine/html-table": "./src/engine/html-table.ts",
     "./engine/limits": "./src/engine/limits.ts",
+    "./engine/photo-mirror": "./src/engine/photo-mirror.ts",
     "./engine/progress": "./src/engine/progress.ts",
     "./engine/transport": "./src/engine/transport.ts",
     "./engine/runner": "./src/engine/runner.ts",
     "./testing/replay": "./src/testing/replay.ts",
     "./platforms/vinplus": "./src/platforms/vinplus.ts",
+    "./platforms/vinplus-api": "./src/platforms/vinplus-api.ts",
+    "./platforms/vinplus-planner": "./src/platforms/vinplus-planner.ts",
+    "./platforms/vinplus-protocol": "./src/platforms/vinplus-protocol.ts",
     "./sources/pickers": "./src/sources/pickers.ts",
-    "./sources/bigd": "./src/sources/bigd.ts"
+    "./sources/bigd": "./src/sources/bigd.ts",
+    "./sources/pipes": "./src/sources/pipes.ts",
+    "./sources/joliet": "./src/sources/joliet.ts",
+    "./sources/littleton": "./src/sources/littleton.ts",
+    "./sources/uwrench": "./src/sources/uwrench.ts",
+    "./sources/vinplus": "./src/sources/vinplus.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",

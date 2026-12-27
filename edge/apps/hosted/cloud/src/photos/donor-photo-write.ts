@@ -3,9 +3,10 @@ import { createHash } from "node:crypto";
 import { RuntimeContext } from "alchemy";
 import { ByteSize, Effect, Option, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
-import { photoHash, photoSize, photoType } from "./donor-photo.ts";
+import { parseMirroredPhotoSegments, photoHash, photoSize, photoType } from "./donor-photo.ts";
 
 export const storeDonorPhotoPath = "/internal/donor-photos/";
+export const storeMirroredPhotoPath = "/internal/mirrored-photos/";
 export const storeDonorPhotoReferencePath = "/internal/donor-photo-references/";
 
 export interface DonorPhotoWriter {
@@ -41,14 +42,11 @@ function detectPhotoType(bytes: Uint8Array): "image/jpeg" | "image/png" | null {
   return null;
 }
 
-export const storeDonorPhoto = Effect.fnUntraced(function* (
-  pathname: string,
+const writeVerifiedPhoto = Effect.fnUntraced(function* (
+  r2Key: string,
+  hash: string,
   bucket: DonorPhotoWriter,
 ) {
-  const hash = pathname.slice(storeDonorPhotoPath.length);
-
-  if (!Schema.is(photoHash)(hash)) return HttpServerResponse.empty({ status: 400 });
-
   const request = yield* HttpServerRequest.HttpServerRequest;
 
   const body = yield* request.arrayBuffer.pipe(
@@ -70,7 +68,7 @@ export const storeDonorPhoto = Effect.fnUntraced(function* (
     return HttpServerResponse.empty({ status: 400 });
 
   const stored = yield* bucket
-    .put("donor-photos/" + hash, bytes, { httpMetadata: { contentType } })
+    .put(r2Key, bytes, { httpMetadata: { contentType } })
     .pipe(Effect.provide(RuntimeContext.phantom), Effect.option);
 
   if (Option.isNone(stored)) return HttpServerResponse.empty({ status: 503 });
@@ -81,18 +79,11 @@ export const storeDonorPhoto = Effect.fnUntraced(function* (
   });
 });
 
-export const readDonorPhoto = Effect.fnUntraced(function* (
-  pathname: string,
-  bucket: DonorPhotoWriter,
-) {
-  const hash = pathname.slice(storeDonorPhotoPath.length);
-
-  if (!Schema.is(photoHash)(hash)) return HttpServerResponse.empty({ status: 400 });
-
+const readStoredPhotoKey = Effect.fnUntraced(function* (r2Key: string, bucket: DonorPhotoWriter) {
   if (!bucket.get) return HttpServerResponse.empty({ status: 503 });
 
   const object = yield* bucket
-    .get("donor-photos/" + hash)
+    .get(r2Key)
     .pipe(Effect.provide(RuntimeContext.phantom), Effect.option);
 
   if (Option.isNone(object)) return HttpServerResponse.empty({ status: 503 });
@@ -122,6 +113,54 @@ export const readDonorPhoto = Effect.fnUntraced(function* (
       "cache-control": "private, no-store",
     },
   });
+});
+
+export const storeDonorPhoto = Effect.fnUntraced(function* (
+  pathname: string,
+  bucket: DonorPhotoWriter,
+) {
+  const hash = pathname.slice(storeDonorPhotoPath.length);
+
+  if (!Schema.is(photoHash)(hash)) return HttpServerResponse.empty({ status: 400 });
+
+  return yield* writeVerifiedPhoto("donor-photos/" + hash, hash, bucket);
+});
+
+export const readDonorPhoto = Effect.fnUntraced(function* (
+  pathname: string,
+  bucket: DonorPhotoWriter,
+) {
+  const hash = pathname.slice(storeDonorPhotoPath.length);
+
+  if (!Schema.is(photoHash)(hash)) return HttpServerResponse.empty({ status: 400 });
+
+  return yield* readStoredPhotoKey("donor-photos/" + hash, bucket);
+});
+
+export const storeMirroredPhoto = Effect.fnUntraced(function* (
+  pathname: string,
+  bucket: DonorPhotoWriter,
+) {
+  const parsed = parseMirroredPhotoSegments(pathname.slice(storeMirroredPhotoPath.length));
+
+  if (parsed === null) return HttpServerResponse.empty({ status: 400 });
+
+  return yield* writeVerifiedPhoto(
+    `mirrored-photos/${parsed.month}/${parsed.hash}`,
+    parsed.hash,
+    bucket,
+  );
+});
+
+export const readMirroredPhoto = Effect.fnUntraced(function* (
+  pathname: string,
+  bucket: DonorPhotoWriter,
+) {
+  const parsed = parseMirroredPhotoSegments(pathname.slice(storeMirroredPhotoPath.length));
+
+  if (parsed === null) return HttpServerResponse.empty({ status: 400 });
+
+  return yield* readStoredPhotoKey(`mirrored-photos/${parsed.month}/${parsed.hash}`, bucket);
 });
 
 export const storeDonorPhotoReference = Effect.fnUntraced(function* (

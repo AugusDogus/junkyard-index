@@ -4,7 +4,14 @@ import { RuntimeContext } from "alchemy";
 import type { ReadBucketClient } from "alchemy/Cloudflare/R2";
 import { Effect, Option, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
-import { photoHash, photoPrefix, photoSize, photoType } from "./donor-photo.ts";
+import {
+  mirroredPhotoPrefix,
+  parseMirroredPhotoSegments,
+  photoHash,
+  photoPrefix,
+  photoSize,
+  photoType,
+} from "./donor-photo.ts";
 
 const missing = () =>
   HttpServerResponse.empty({
@@ -30,28 +37,55 @@ function rangeOf(value: string | undefined, size: number) {
   return start <= end ? { start, end } : "invalid";
 }
 
+export interface DonorPhotoReader {
+  readonly get: (key: string) => Effect.Effect<
+    {
+      readonly size: number;
+      readonly httpMetadata?: { readonly contentType?: string };
+      readonly bytes: () => Effect.Effect<Uint8Array, unknown, RuntimeContext>;
+    } | null,
+    unknown,
+    RuntimeContext
+  >;
+}
+
 export const preservedPhotoResponse = Effect.fnUntraced(
-  function* (pathname: string, bucket: ReadBucketClient) {
+  function* (pathname: string, bucket: DonorPhotoReader | ReadBucketClient) {
     const request = yield* HttpServerRequest.HttpServerRequest;
 
     if (request.method !== "GET" && request.method !== "HEAD")
       return HttpServerResponse.empty({ status: 405, headers: { allow: "GET, HEAD" } });
 
-    const decoded = Option.liftThrowable(decodeURIComponent)(pathname.slice(photoPrefix.length));
-    const hash = Option.getOrNull(decoded);
+    let r2Key: string;
+    let hash: string;
 
-    if (!Schema.is(photoHash)(hash)) return missing();
+    if (pathname.startsWith(mirroredPhotoPrefix)) {
+      const decoded = Option.liftThrowable(decodeURIComponent)(
+        pathname.slice(mirroredPhotoPrefix.length),
+      );
 
-    const object = yield* bucket
-      .get("donor-photos/" + hash)
-      .pipe(Effect.provide(RuntimeContext.phantom));
+      const parsed = Option.isSome(decoded) ? parseMirroredPhotoSegments(decoded.value) : null;
+
+      if (parsed === null) return missing();
+      r2Key = `mirrored-photos/${parsed.month}/${parsed.hash}`;
+      hash = parsed.hash;
+    } else {
+      const decoded = Option.liftThrowable(decodeURIComponent)(pathname.slice(photoPrefix.length));
+      const candidate = Option.getOrNull(decoded);
+
+      if (!Schema.is(photoHash)(candidate)) return missing();
+      r2Key = "donor-photos/" + candidate;
+      hash = candidate;
+    }
+
+    const object = yield* bucket.get(r2Key).pipe(Effect.provide(RuntimeContext.phantom));
 
     if (!object) return missing();
     const type = object.httpMetadata?.contentType;
 
     if (!Schema.is(photoSize)(object.size) || !Schema.is(photoType)(type)) return unavailable();
 
-    const bytes = yield* object.bytes();
+    const bytes = yield* object.bytes().pipe(Effect.provide(RuntimeContext.phantom));
 
     if (
       bytes.byteLength !== object.size ||

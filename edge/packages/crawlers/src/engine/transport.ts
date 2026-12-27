@@ -23,7 +23,7 @@ export const TransportFailure = Data.taggedEnum<TransportFailure>();
 
 export interface TransportFetchRequest {
   readonly url: string;
-  readonly method: "GET" | "POST";
+  readonly method: "GET" | "POST" | "HEAD";
   readonly headers: HeaderRecord;
   readonly body?: string | undefined;
   readonly timeoutMs: number;
@@ -70,6 +70,13 @@ const DEFAULT_UA =
 
 const SENSITIVE_HEADERS = new Set(["authorization", "proxy-authorization", "x-api-key", "cookie"]);
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+
+const ACCEPT_BY_MIME: Record<PageRequest["expectedMime"], string> = {
+  "application/json": "application/json, text/plain, */*",
+  "image/*": "image/*,*/*;q=0.8",
+  "text/html": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+  "application/xml": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+};
 
 const httpErr = (status: number, url: string, detail: string) =>
   TransportFailure.HttpError({ status, url, detail });
@@ -312,6 +319,8 @@ function classifyResponse(
     return httpErr(raw.status, url, `Cross-host redirect ${reqHost} -> ${finalHost}.`);
   }
 
+  if (raw.status < 200 || raw.status >= 300) return null;
+
   const ct = getHeader(raw.headers, "content-type")?.trim() ?? "";
 
   if (ct.length === 0) return null;
@@ -320,6 +329,7 @@ function classifyResponse(
 
   const okMime =
     media === page.expectedMime ||
+    (page.expectedMime === "image/*" && media.startsWith("image/")) ||
     (page.expectedMime === "application/xml" && media === "text/xml") ||
     page.allowedContentTypes?.some((a) => media === a.trim().toLowerCase()) === true;
 
@@ -458,12 +468,7 @@ export const EngineTransport = {
       for (;;) {
         const hdrs = new Map<string, string>([
           ["user-agent", DEFAULT_UA],
-          [
-            "accept",
-            page.expectedMime === "application/json"
-              ? "application/json, text/plain, */*"
-              : "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-          ],
+          ["accept", ACCEPT_BY_MIME[page.expectedMime]],
         ]);
 
         if (page.contentType !== undefined) hdrs.set("content-type", page.contentType);

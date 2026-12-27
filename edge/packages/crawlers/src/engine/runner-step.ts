@@ -5,6 +5,11 @@ import { Effect, Result, Schema } from "effect";
 import { inventoryVin } from "../inventory-vin.ts";
 import { EngineLimits, type ResolvedEngineLimits } from "./limits.ts";
 import {
+  classifyMirroredPhotoReuse,
+  formatUtcMonth,
+  type EnginePhotoMirror,
+} from "./photo-mirror.ts";
+import {
   YARD_PART_KEY,
   type BadRowRecord,
   type EngineCounts,
@@ -82,6 +87,7 @@ export interface PageStepContext<TRow, TState extends JsonValue | undefined> {
   readonly transports: TransportRegistry;
   readonly session: ChunkTransportSession;
   readonly priorRun?: PriorRunSnapshot | undefined;
+  readonly photoMirror?: EnginePhotoMirror | undefined;
   readonly now: () => number;
   readonly sleep: (ms: number) => Effect.Effect<void>;
   readonly emitWarning: (warning: string) => void;
@@ -302,183 +308,233 @@ function processCars<TRow, TState extends JsonValue | undefined>(
   yardByCode: ReadonlyMap<string, YardDefinition>,
   partKey: string,
 ) {
-  const { definition, state, page } = ctx;
-  const pageVinsByYard = new Map<string, Set<string>>();
+  return Effect.gen(function* () {
+    const { definition, state, page } = ctx;
+    const pageVinsByYard = new Map<string, Set<string>>();
+    const priorImageByYardVin = new Map<string, string | null>();
 
-  const reject = (
-    code: string,
-    reason: string,
-    vin: string | null,
-    context?: RejectedVehicleContext,
-  ) =>
-    recordRejection(
-      state,
-      code,
-      partKey,
-      reason,
-      vin,
-      targetYards(code, page.yardCode, yardByCode),
-      context,
-    );
-
-  for (const obs of outcome.cars ?? []) {
-    state.counts.raw += 1;
-    const yard = yardByCode.get(obs.yardCode);
-
-    if (yard === undefined) {
-      reject(obs.yardCode, `Unknown yard code "${obs.yardCode}".`, null);
-      continue;
+    for (const [code, list] of ctx.priorRun?.priorVehiclesByYard ?? []) {
+      for (const pv of list) {
+        const vin = VehicleKey.isSynthetic(pv.vin) ? pv.vin : pv.vin.toUpperCase();
+        priorImageByYardVin.set(`${code}::${vin}`, pv.imageUrl);
+      }
     }
 
-    const identityKey = obs.identityKey.trim();
-    let res;
+    const currentMonth = formatUtcMonth(ctx.now());
 
-    try {
-      res = definition.toVehicle(obs.row, yard);
-    } catch (cause) {
-      reject(
-        yard.code,
-        `toVehicle threw: ${cause instanceof Error ? cause.message : String(cause)}`,
-        null,
+    const reject = (
+      code: string,
+      reason: string,
+      vin: string | null,
+      context?: RejectedVehicleContext,
+    ) =>
+      recordRejection(
+        state,
+        code,
+        partKey,
+        reason,
+        vin,
+        targetYards(code, page.yardCode, yardByCode),
+        context,
       );
-      continue;
-    }
 
-    if (VehicleResult.$is("Rejected")(res)) {
-      reject(yard.code, res.reason, res.vin ?? null, res.context);
-      continue;
-    }
+    for (const obs of outcome.cars ?? []) {
+      state.counts.raw += 1;
+      const yard = yardByCode.get(obs.yardCode);
 
-    const { vehicle } = res;
-    const allowYardId = definition.identityMode === "vin-or-yard-id";
-
-    const canonicalVin =
-      allowYardId || isValidCensusVehicle(vehicle)
-        ? validCanonicalVin(vehicle.vin, vehicle.year)
-        : null;
-
-    const syntheticVin =
-      allowYardId && canonicalVin === null && vehicle.stockNumber !== null
-        ? VehicleKey.format({
-            source: definition.source,
-            yard: yard.code,
-            yardId: vehicle.stockNumber,
-          })
-        : null;
-
-    const resolvedVin = canonicalVin ?? syntheticVin;
-
-    const stagedVehicle =
-      resolvedVin !== null
-        ? vehicle.vin === resolvedVin
-          ? vehicle
-          : { ...vehicle, vin: resolvedVin }
-        : allowYardId
-          ? { ...vehicle, vin: vehicle.vin || "MISSING" }
-          : vehicle;
-
-    if (!isValidCensusVehicle(allowYardId ? stagedVehicle : vehicle)) {
-      reject(yard.code, "Invalid CensusVehicle schema.", null);
-      continue;
-    }
-
-    const err =
-      identityKey.length === 0
-        ? "Blank identityKey."
-        : resolvedVin === null
-          ? allowYardId
-            ? "Missing valid VIN and non-empty yard ID."
-            : `Invalid or placeholder VIN "${vehicle.vin}".`
-          : vehicle.locationCode !== yard.code
-            ? `Vehicle locationCode "${vehicle.locationCode}" != "${yard.code}".`
-            : null;
-
-    if (err !== null || resolvedVin === null) {
-      const { stockNumber, vin: partialVin, year, make, model } = vehicle;
-      reject(yard.code, err ?? "Invalid VIN.", canonicalVin, {
-        stockNumber,
-        partialVin,
-        year,
-        make,
-        model,
-      });
-      continue;
-    }
-
-    const pv = pageVinsByYard.get(yard.code) ?? new Set<string>();
-    pv.add(resolvedVin);
-    pageVinsByYard.set(yard.code, pv);
-
-    const yardVinKey = `${yard.code}::${resolvedVin}`;
-    const partVinKey = `${yard.code}::${partKey.toLowerCase()}::${resolvedVin}`;
-
-    if (state.seenYardVins.has(yardVinKey)) {
-      if (syntheticVin !== null) {
-        const curr = syntheticFacts(stagedVehicle);
-        const priorConflict = state.duplicateYardIds[yardVinKey];
-
-        if (priorConflict !== undefined) {
-          const idx = priorConflict.findIndex((f) => mergeSyntheticFacts(f, curr) !== null);
-
-          if (idx >= 0) {
-            const existing = priorConflict[idx];
-            const merged = existing !== undefined ? mergeSyntheticFacts(existing, curr) : null;
-
-            if (merged !== null) priorConflict[idx] = merged;
-          } else {
-            priorConflict.push(curr);
-          }
-
-          state.counts.duplicates += 1;
-          continue;
-        }
-
-        const prev = state.seenSyntheticByKey.get(yardVinKey);
-        const merged = prev === undefined ? null : mergeSyntheticFacts(prev, curr);
-
-        if (merged === null) {
-          state.duplicateYardIds[yardVinKey] = prev !== undefined ? [prev, curr] : [curr];
-          state.counts.accepted = Math.max(0, state.counts.accepted - 1);
-          state.counts.duplicates += 2;
-          continue;
-        }
-
-        state.seenSyntheticByKey.set(yardVinKey, merged);
-        state.stagedVehicles.push({
-          identityKey,
-          pageKey: page.key,
-          partKey,
-          vehicle: stagedVehicle,
-        });
+      if (yard === undefined) {
+        reject(obs.yardCode, `Unknown yard code "${obs.yardCode}".`, null);
+        continue;
       }
 
-      if (partKey !== YARD_PART_KEY && !state.seenPartVins.has(partVinKey)) {
-        state.seenPartVins.add(partVinKey);
-        getPart(state.partRecords, yard.code, partKey, page.slice).crossSliceObserved += 1;
-      } else state.counts.duplicates += 1;
-      continue;
+      const identityKey = obs.identityKey.trim();
+      let res;
+
+      try {
+        res = definition.toVehicle(obs.row, yard);
+      } catch (cause) {
+        reject(
+          yard.code,
+          `toVehicle threw: ${cause instanceof Error ? cause.message : String(cause)}`,
+          null,
+        );
+        continue;
+      }
+
+      if (VehicleResult.$is("Rejected")(res)) {
+        reject(yard.code, res.reason, res.vin ?? null, res.context);
+        continue;
+      }
+
+      const { vehicle } = res;
+      const allowYardId = definition.identityMode === "vin-or-yard-id";
+
+      const canonicalVin =
+        allowYardId || isValidCensusVehicle(vehicle)
+          ? validCanonicalVin(vehicle.vin, vehicle.year)
+          : null;
+
+      const syntheticVin =
+        allowYardId && canonicalVin === null && vehicle.stockNumber !== null
+          ? VehicleKey.format({
+              source: definition.source,
+              yard: yard.code,
+              yardId: vehicle.stockNumber,
+            })
+          : null;
+
+      const resolvedVin = canonicalVin ?? syntheticVin;
+
+      let stagedVehicle =
+        resolvedVin !== null
+          ? vehicle.vin === resolvedVin
+            ? vehicle
+            : { ...vehicle, vin: resolvedVin }
+          : allowYardId
+            ? { ...vehicle, vin: vehicle.vin || "MISSING" }
+            : vehicle;
+
+      if (!isValidCensusVehicle(allowYardId ? stagedVehicle : vehicle)) {
+        reject(yard.code, "Invalid CensusVehicle schema.", null);
+        continue;
+      }
+
+      const err =
+        identityKey.length === 0
+          ? "Blank identityKey."
+          : resolvedVin === null
+            ? allowYardId
+              ? "Missing valid VIN and non-empty yard ID."
+              : `Invalid or placeholder VIN "${vehicle.vin}".`
+            : vehicle.locationCode !== yard.code
+              ? `Vehicle locationCode "${vehicle.locationCode}" != "${yard.code}".`
+              : null;
+
+      if (err !== null || resolvedVin === null) {
+        const { stockNumber, vin: partialVin, year, make, model } = vehicle;
+        reject(yard.code, err ?? "Invalid VIN.", canonicalVin, {
+          stockNumber,
+          partialVin,
+          year,
+          make,
+          model,
+        });
+        continue;
+      }
+
+      const pv = pageVinsByYard.get(yard.code) ?? new Set<string>();
+      pv.add(resolvedVin);
+      pageVinsByYard.set(yard.code, pv);
+
+      const yardVinKey = `${yard.code}::${resolvedVin}`;
+      const partVinKey = `${yard.code}::${partKey.toLowerCase()}::${resolvedVin}`;
+
+      if (state.seenYardVins.has(yardVinKey)) {
+        if (syntheticVin !== null) {
+          const curr = syntheticFacts(stagedVehicle);
+          const priorConflict = state.duplicateYardIds[yardVinKey];
+
+          if (priorConflict !== undefined) {
+            const idx = priorConflict.findIndex((f) => mergeSyntheticFacts(f, curr) !== null);
+
+            if (idx >= 0) {
+              const existing = priorConflict[idx];
+              const merged = existing !== undefined ? mergeSyntheticFacts(existing, curr) : null;
+
+              if (merged !== null) priorConflict[idx] = merged;
+            } else {
+              priorConflict.push(curr);
+            }
+
+            state.counts.duplicates += 1;
+            continue;
+          }
+
+          const prev = state.seenSyntheticByKey.get(yardVinKey);
+          const merged = prev === undefined ? null : mergeSyntheticFacts(prev, curr);
+
+          if (merged === null) {
+            state.duplicateYardIds[yardVinKey] = prev !== undefined ? [prev, curr] : [curr];
+            state.counts.accepted = Math.max(0, state.counts.accepted - 1);
+            state.counts.duplicates += 2;
+            continue;
+          }
+
+          state.seenSyntheticByKey.set(yardVinKey, merged);
+          state.stagedVehicles.push({
+            identityKey,
+            pageKey: page.key,
+            partKey,
+            vehicle: stagedVehicle,
+          });
+        }
+
+        if (partKey !== YARD_PART_KEY && !state.seenPartVins.has(partVinKey)) {
+          state.seenPartVins.add(partVinKey);
+          getPart(state.partRecords, yard.code, partKey, page.slice).crossSliceObserved += 1;
+        } else state.counts.duplicates += 1;
+
+        continue;
+      }
+
+      if (obs.photoMirror !== undefined) {
+        const priorImageUrl = priorImageByYardVin.get(yardVinKey) ?? null;
+        const decision = classifyMirroredPhotoReuse(priorImageUrl, currentMonth);
+
+        if (decision.kind === "reuse") {
+          stagedVehicle = { ...stagedVehicle, imageUrl: decision.imageUrl };
+        } else if (ctx.photoMirror === undefined) {
+          stagedVehicle = {
+            ...stagedVehicle,
+            imageUrl: decision.kind === "recopy" ? decision.priorImageUrl : null,
+          };
+        } else {
+          const mirrored = yield* Effect.result(
+            ctx.photoMirror.preserve(obs.photoMirror, currentMonth),
+          );
+
+          const fallbackUrl = decision.kind === "recopy" ? decision.priorImageUrl : null;
+
+          if (Result.isFailure(mirrored)) {
+            ctx.emitWarning(
+              `Photo mirror failed for ${yard.code}/${identityKey}: ${mirrored.failure.message}`,
+            );
+            stagedVehicle = { ...stagedVehicle, imageUrl: fallbackUrl };
+          } else if (mirrored.success.kind === "preserved") {
+            stagedVehicle = { ...stagedVehicle, imageUrl: mirrored.success.imageUrl };
+          } else if (mirrored.success.kind === "oversized") {
+            ctx.emitWarning(
+              `Photo oversized for ${yard.code}/${identityKey}: ${mirrored.success.detail}`,
+            );
+            stagedVehicle = { ...stagedVehicle, imageUrl: fallbackUrl };
+          } else {
+            ctx.emitWarning(`Photo missing during mirror for ${yard.code}/${identityKey}.`);
+            stagedVehicle = { ...stagedVehicle, imageUrl: fallbackUrl };
+          }
+        }
+      }
+
+      state.seenYardVins.add(yardVinKey);
+      state.seenPartVins.add(partVinKey);
+
+      if (syntheticVin !== null)
+        state.seenSyntheticByKey.set(yardVinKey, syntheticFacts(stagedVehicle));
+
+      state.stagedVehicles.push({
+        identityKey,
+        pageKey: page.key,
+        partKey,
+        vehicle: stagedVehicle,
+      });
+      state.counts.accepted += 1;
     }
 
-    state.seenYardVins.add(yardVinKey);
-    state.seenPartVins.add(partVinKey);
+    let totalUnique = 0;
 
-    if (syntheticVin !== null)
-      state.seenSyntheticByKey.set(yardVinKey, syntheticFacts(stagedVehicle));
+    for (const set of pageVinsByYard.values()) totalUnique += set.size;
 
-    state.stagedVehicles.push({
-      identityKey,
-      pageKey: page.key,
-      partKey,
-      vehicle: stagedVehicle,
-    });
-    state.counts.accepted += 1;
-  }
-
-  let totalUnique = 0;
-
-  for (const set of pageVinsByYard.values()) totalUnique += set.size;
-
-  return { pageVinsByYard, totalUnique };
+    return { pageVinsByYard, totalUnique };
+  });
 }
 
 class ReadError {
@@ -558,6 +614,7 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
 
     const needsFresh = (body: PageBody, carCount: number) =>
       isCarPage &&
+      !(page.method === "HEAD" && body.status >= 200 && body.status < 300) &&
       (PageBody.isStaleOrOverAged(body.cache, limits.maxCacheAgeSeconds) ||
         (carCount === 0 && PageBody.isServedFromCache(body.cache)));
 
@@ -650,7 +707,7 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
       }
     }
 
-    const obs = processCars(ctx, outcome, yardByCode, partKey);
+    const obs = yield* processCars(ctx, outcome, yardByCode, partKey);
 
     for (const item of outcome.enrichmentDiscrepancies ?? [])
       state.enrichmentDiscrepancies.push(item);

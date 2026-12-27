@@ -2,6 +2,7 @@ import { gunzipSync } from "node:zlib";
 import { Effect, Schema } from "effect";
 import { VerifiedYardOutcomes } from "../engine/brand.ts";
 import type { LimitOverrideError } from "../engine/limits.ts";
+import type { EnginePhotoMirror } from "../engine/photo-mirror.ts";
 import {
   EngineProgress,
   type EngineCounts,
@@ -263,6 +264,7 @@ export function replayRecordedRun<TRow, TState extends JsonValue | undefined>(in
   readonly definition: SourceDefinition<TRow, TState>;
   readonly recording: RecordedRun;
   readonly priorState?: PriorRunSnapshot | undefined;
+  readonly photoMirror?: EnginePhotoMirror | undefined;
   readonly baseTimeMs?: number | undefined;
   readonly maxChunks?: number | undefined;
   readonly maxTransientAdvances?: number | undefined;
@@ -316,6 +318,7 @@ export function replayRecordedRun<TRow, TState extends JsonValue | undefined>(in
         partStore,
         transports,
         priorState: input.priorState,
+        photoMirror: input.photoMirror,
         now: () => clockMs,
         sleep: (ms) => Effect.sync(() => void (clockMs += ms)),
         onWarning: (w) => void warnings.push(w),
