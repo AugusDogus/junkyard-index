@@ -1,6 +1,10 @@
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { eligibleKeptVinsByYard, previousSourceCensus, scopedSourcePrior } from "./baseline.ts";
+import {
+  eligibleKeptVinsByYard,
+  scopedSourcePreviousPublishedAt,
+  scopedSourcePrior,
+} from "./baseline.ts";
 import { CensusIdentity } from "./contracts.ts";
 import {
   conflict,
@@ -92,7 +96,7 @@ export const publishSourceCensus = Effect.fnUntraced(function* (
         yield* sql`SELECT set_config('lock_timeout', ${previousLockTimeout ?? "0"}, true)`;
       }
 
-      const previous = yield* previousSourceCensus(source);
+      const previousPublishedAt = yield* scopedSourcePreviousPublishedAt(source, plan.yards);
       const prior = yield* scopedSourcePrior(source, plan.yards);
       const key = sql`(source,day,run_id)=(${source},${day}::date,${runId})`;
 
@@ -109,7 +113,7 @@ export const publishSourceCensus = Effect.fnUntraced(function* (
           (clock.commitStartedAt < plan.startedAt ||
             clock.publishedAt < clock.commitStartedAt ||
             clock.publishedAt > time.ms)) ||
-        previous.publishedAt >= plan.startedAt ||
+        previousPublishedAt >= plan.startedAt ||
         prior !== plan.priorAccepted ||
         new Date(plan.startedAt).toISOString().slice(0, 10) !== day
       )

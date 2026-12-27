@@ -1,0 +1,741 @@
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { URGIIS_TENANTS } from "@junkyard-index/crawlers/urgiis-tenant";
+import { activeIngestionSources, type IngestionSource } from "@junkyard-index/inventory/source";
+import type { IngestionDay, IngestionSourceDay } from "./contracts.ts";
+import { sharedOriginConcurrencyLimit, sharedOriginGroup } from "./schedule.ts";
+
+export const WATCHDOG_INTERVAL_MS = 60_000;
+export const WATCHDOG_HEARTBEAT_TIMEOUT_MS = 180_000;
+export const PUBLISH_TIMEOUT_MS = 10 * 60_000;
+export const MAX_ZERO_PROGRESS_CRASH_RESTARTS = 3;
+export const MAX_TOTAL_CRASH_RESTARTS_PER_DAY = 6;
+export const MAX_FAILURE_ATTEMPTS = 3;
+export const FAILURE_RETRY_DELAY_MS = 2 * 60 * 60_000;
+export const MAX_COOLDOWNS_PER_DAY = 8;
+export const MAX_PUBLISH_ATTEMPTS = 3;
+export const MAX_AUTONOMOUS_DRAIN_TTL_MS = 15 * 60_000;
+export const AUTONOMOUS_RUN_ID_PREFIX = "auto-";
+
+export type UrgiisTenantCode = keyof typeof URGIIS_TENANTS;
+
+export type AutonomousRunnerKey = Exclude<IngestionSource, "urgiis"> | `urgiis:${UrgiisTenantCode}`;
+
+export const URGIIS_TENANT_CODES: readonly UrgiisTenantCode[] = Object.values(URGIIS_TENANTS).map(
+  (t) => t.code,
+);
+
+const BOAT = new Set("stroud,united,ace-iowa,lentini,dings,premier,junior-sinn,az".split(","));
+
+declare const LIVE_LEASE: unique symbol;
+declare const STORAGE_GRANT: unique symbol;
+declare const PUBLISH_PERMIT: unique symbol;
+
+type Day = typeof IngestionDay.Type;
+
+export interface ActiveRunLease {
+  readonly runId: string;
+  readonly leaseToken: string;
+  readonly runnerKey: AutonomousRunnerKey;
+  readonly day: Day;
+}
+
+export type LiveLease = ActiveRunLease & { readonly [LIVE_LEASE]: true };
+
+export interface ScopedStorageGrant {
+  readonly lease: LiveLease;
+  readonly op: "GET" | "PUT" | "DELETE";
+  readonly key: string;
+  readonly [STORAGE_GRANT]: true;
+}
+
+export interface PublishPermit {
+  readonly runnerKey: AutonomousRunnerKey;
+  readonly runId: string;
+  readonly manifest: string;
+  readonly [PUBLISH_PERMIT]: true;
+}
+
+interface Meta {
+  readonly cp: string | null;
+  readonly crashes: number;
+  readonly totalCrashes: number;
+  readonly fails: number;
+  readonly cooldowns: number;
+}
+
+type Creds = Pick<ActiveRunLease, "runnerKey" | "runId" | "leaseToken">;
+
+export type AutonomousRunnerState =
+  | { readonly tag: "IDLE" }
+  | { readonly tag: "QUEUED_GROUP" | "INTERRUPTED_DEPLOY"; readonly day: Day; readonly meta: Meta }
+  | {
+      readonly tag: "RUNNING";
+      readonly day: Day;
+      readonly lease: ActiveRunLease;
+      readonly beatAt: number;
+      readonly prog: number;
+      readonly startCp: string | null;
+      readonly meta: Meta;
+    }
+  | {
+      readonly tag: "COOLDOWN";
+      readonly day: Day;
+      readonly retryAt: number;
+      readonly kind: "refusal" | "transient";
+      readonly meta: Meta;
+    }
+  | {
+      readonly tag: "PUBLISH_QUEUED" | "PUBLISHING";
+      readonly day: Day;
+      readonly runId: string;
+      readonly manifest: string;
+      readonly fails: number;
+      readonly tries: number;
+      readonly startedAt: number;
+    }
+  | {
+      readonly tag: "PUBLISHED";
+      readonly day: Day;
+      readonly runId: string;
+      readonly accepted: number;
+    }
+  | {
+      readonly tag: "HELD_FAILED";
+      readonly day: Day;
+      readonly error: string;
+      readonly fails: number;
+    }
+  | { readonly tag: "REJECTED"; readonly day: Day; readonly error: string };
+
+export interface CoordinatorSnapshot {
+  readonly day: Day;
+  readonly drainUntil: number | null;
+  readonly activePublish: Omit<PublishPermit, typeof PUBLISH_PERMIT> | null;
+  readonly publishQueue: readonly AutonomousRunnerKey[];
+  readonly runners: ReadonlyArray<readonly [AutonomousRunnerKey, AutonomousRunnerState]>;
+}
+
+export type ContainerCallback =
+  | { readonly kind: "heartbeat"; readonly prog: number; readonly cp: string | null }
+  | { readonly kind: "complete"; readonly manifest: string }
+  | { readonly kind: "failed"; readonly error: string; readonly cp: string | null }
+  | {
+      readonly kind: "cooldown";
+      readonly retryMs: number;
+      readonly mode: "refusal" | "transient";
+      readonly cp: string | null;
+    }
+  | { readonly kind: "interrupted_deploy"; readonly cp: string | null };
+
+export type CoordinatorEffect =
+  | { readonly tag: "StartContainer"; readonly lease: ActiveRunLease; readonly cp: string | null }
+  | {
+      readonly tag: "DestroyContainer" | "RequestCheckpointAndStop";
+      readonly key: AutonomousRunnerKey;
+      readonly runId: string;
+    }
+  | { readonly tag: "StartPublish"; readonly permit: PublishPermit };
+
+export type PublishOutcome =
+  | { readonly kind: "published"; readonly accepted: number }
+  | { readonly kind: "held_failed" | "rejected"; readonly error: string };
+
+const EMPTY_META: Meta = { cp: null, crashes: 0, totalCrashes: 0, fails: 0, cooldowns: 0 };
+const BAD_KEY_RE = /%(?:2e|2f|5c|00)|\\/iu;
+const RECORDING_RE = /^chunk-\d+\.rec$/u;
+const COMPLETE_RE = /^complete-([A-Za-z0-9._-]+)\.json$/u;
+
+const hash256 = (s: string) => createHash("sha256").update(s).digest();
+
+function deny<S extends 401 | 403 | 409>(status: S, reason: string) {
+  return { ok: false as const, status, reason };
+}
+
+export const sanitizeAutonomousSegment = (s: string) =>
+  s.replace(/[^A-Za-z0-9._-]/gu, "_").slice(0, 128) || "run";
+
+const isUrgiisRunner = (k: AutonomousRunnerKey): k is `urgiis:${UrgiisTenantCode}` =>
+  k.startsWith("urgiis:");
+
+export const sourceOfRunnerKey = (k: AutonomousRunnerKey): IngestionSource =>
+  isUrgiisRunner(k) ? "urgiis" : k;
+
+export const tenantOfRunnerKey = (k: AutonomousRunnerKey): UrgiisTenantCode | null =>
+  isUrgiisRunner(k) ? (URGIIS_TENANT_CODES.find((c) => c === k.slice(7)) ?? null) : null;
+
+export function parseAutonomousSources(raw: string | undefined): readonly AutonomousRunnerKey[] {
+  const s = raw?.trim();
+
+  if (!s) return [];
+
+  const nonUrg: readonly AutonomousRunnerKey[] = activeIngestionSources.flatMap((x) =>
+    x === "urgiis" ? [] : [x],
+  );
+
+  const allUrg: readonly AutonomousRunnerKey[] = URGIIS_TENANT_CODES.map(
+    (c): AutonomousRunnerKey => `urgiis:${c}`,
+  );
+
+  if (s === "*" || s.toLowerCase() === "all") return [...nonUrg, ...allUrg];
+
+  const byKey = new Map<string, AutonomousRunnerKey>([...nonUrg, ...allUrg].map((k) => [k, k]));
+  const out = new Set<AutonomousRunnerKey>();
+
+  for (const t of s.split(",").map((p) => p.trim())) {
+    if (t === "urgiis") allUrg.forEach((k) => out.add(k));
+    else {
+      const m = byKey.get(t);
+
+      if (m) out.add(m);
+    }
+  }
+
+  return [...out];
+}
+
+export function filterLegacyEnabledSources(
+  enabled: readonly IngestionSource[],
+  autonomous: readonly AutonomousRunnerKey[],
+  activeToday: readonly AutonomousRunnerKey[] = [],
+  dayRows: readonly IngestionSourceDay[] = [],
+): readonly IngestionSource[] {
+  const claimed = new Set<IngestionSource>([...autonomous, ...activeToday].map(sourceOfRunnerKey));
+
+  for (const r of dayRows) {
+    if (r.lastRunId?.startsWith(AUTONOMOUS_RUN_ID_PREFIX)) claimed.add(r.source);
+  }
+
+  return enabled.filter((s) => !claimed.has(s));
+}
+
+export function canStartAutonomousRunner(
+  key: AutonomousRunnerKey,
+  day: Day,
+  autonomous: readonly AutonomousRunnerKey[],
+  legacyDays: readonly IngestionSourceDay[],
+) {
+  if (!autonomous.includes(key)) return { allowed: false as const, reason: `${key} not enabled.` };
+
+  const src = sourceOfRunnerKey(key);
+
+  const owned = legacyDays.some(
+    (d) =>
+      d.day === day &&
+      d.source === src &&
+      (d.attempts > 0 || d.published || d.validationRejected) &&
+      !d.lastRunId?.startsWith(AUTONOMOUS_RUN_ID_PREFIX),
+  );
+
+  return owned
+    ? { allowed: false as const, reason: `Legacy owns ${src} on ${day}.` }
+    : { allowed: true as const };
+}
+
+export function runnerSharedGroup(key: AutonomousRunnerKey, boatLimit = 2) {
+  const t = tenantOfRunnerKey(key);
+
+  if (t === "lambert") return { group: "urg:66.42.115.19", limit: 1 };
+
+  if (t === "tilghmans")
+    return { group: "urg:aws", limit: sharedOriginConcurrencyLimit("urg:aws") };
+
+  if (t !== null) {
+    return BOAT.has(t) ? { group: "boat", limit: Math.max(1, Math.floor(boatLimit)) } : null;
+  }
+
+  const g = sharedOriginGroup(sourceOfRunnerKey(key));
+
+  return g === null ? null : { group: g, limit: sharedOriginConcurrencyLimit(g) };
+}
+
+export function mintRunLease(
+  runnerKey: AutonomousRunnerKey,
+  day: Day,
+  nowMs: number,
+  suffix = randomBytes(4).toString("hex"),
+  leaseToken = randomBytes(32).toString("hex"),
+): ActiveRunLease {
+  const runId = `${AUTONOMOUS_RUN_ID_PREFIX}${sanitizeAutonomousSegment(runnerKey)}-${day}-${nowMs}-${suffix}`;
+
+  return { runId, leaseToken, runnerKey, day };
+}
+
+export function verifyActiveLease(
+  runners: ReadonlyMap<AutonomousRunnerKey, AutonomousRunnerState>,
+  creds: Creds,
+) {
+  const runner = runners.get(creds.runnerKey);
+
+  if (
+    runner?.tag !== "RUNNING" ||
+    runner.lease.runId !== creds.runId ||
+    !timingSafeEqual(hash256(runner.lease.leaseToken), hash256(creds.leaseToken))
+  ) {
+    return deny(409, `Invalid or stale lease for ${creds.runnerKey}.`);
+  }
+
+  // SAFETY: single LiveLease gatekeeper after runId and constant-time leaseToken verification.
+  return { ok: true as const, runner, liveLease: runner.lease as LiveLease };
+}
+
+export function authorizeScopedR2Key(
+  secretOk: boolean,
+  runners: ReadonlyMap<AutonomousRunnerKey, AutonomousRunnerState>,
+  creds: Creds,
+  op: "GET" | "PUT" | "DELETE",
+  key: string,
+) {
+  if (!secretOk) return deny(401, "Invalid container secret.");
+
+  const v = verifyActiveLease(runners, creds);
+
+  if (!v.ok) return v;
+
+  const bad =
+    !key ||
+    key.startsWith("/") ||
+    key.endsWith("/") ||
+    BAD_KEY_RE.test(key) ||
+    [...key].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f) ||
+    !key.split("/").every((s) => s.length > 0 && s !== "." && s !== "..");
+
+  if (bad) return deny(403, "Rejected traversal or malformed R2 key.");
+
+  const lease = v.liveLease;
+  const run = sanitizeAutonomousSegment(lease.runId);
+  const prog = `progress/v2/${lease.day}/${lease.runnerKey}/`;
+  const term = `terminal-checkpoint-state/v1/${lease.runnerKey}/`;
+  const rec = `recordings/v1/${lease.day}/${sourceOfRunnerKey(lease.runnerKey)}/${run}/`;
+
+  const ok =
+    (key.startsWith(prog) && (COMPLETE_RE.exec(key.slice(prog.length))?.[1] ?? run) === run) ||
+    key.startsWith(`checkpoint-state/v1/${lease.day}/${lease.runnerKey}/`) ||
+    (key.startsWith(term) &&
+      op !== "DELETE" &&
+      (op !== "PUT" || key.startsWith(`${term}${run}/`))) ||
+    (key.startsWith(rec) && op === "PUT" && RECORDING_RE.test(key.slice(rec.length)));
+
+  if (!ok) return deny(403, `Key "${key}" outside lease scope.`);
+
+  // SAFETY: single ScopedStorageGrant gatekeeper after secret, LiveLease, and key-prefix checks.
+  return { ok: true as const, grant: { lease, op, key } as ScopedStorageGrant };
+}
+
+const isTerminal = (r: AutonomousRunnerState) =>
+  r.tag === "PUBLISHED" || r.tag === "HELD_FAILED" || r.tag === "REJECTED";
+
+export function createCoordinator(
+  day: Day,
+  leaseFactory: (k: AutonomousRunnerKey, d: Day, ms: number) => ActiveRunLease = mintRunLease,
+  initial?: CoordinatorSnapshot,
+) {
+  let currentDay: Day = initial?.day ?? day;
+  const runners = new Map<AutonomousRunnerKey, AutonomousRunnerState>(initial?.runners ?? []);
+  const publishQueue: AutonomousRunnerKey[] = [...(initial?.publishQueue ?? [])];
+  let drainUntil: number | null = initial?.drainUntil ?? null;
+
+  // SAFETY: PublishPermit rehydrated from persisted CoordinatorSnapshot owned by this DO.
+  let activePublish: PublishPermit | null = (initial?.activePublish ??
+    null) as PublishPermit | null;
+
+  const isDraining = (ms: number) => drainUntil !== null && ms < drainUntil;
+
+  const hasCap = (group: string, base: number, ms: number) => {
+    let active = 0;
+    let limit = base;
+
+    for (const [k, r] of runners) {
+      if (runnerSharedGroup(k)?.group !== group) continue;
+
+      if (r.tag === "RUNNING") active += 1;
+      else if (r.tag === "COOLDOWN" && r.kind === "refusal") {
+        if (ms < r.retryAt) return false;
+
+        limit = 1;
+      }
+    }
+
+    return active < limit;
+  };
+
+  const launch = (
+    key: AutonomousRunnerKey,
+    runDay: Day,
+    meta: Meta,
+    ms: number,
+    fx: CoordinatorEffect[],
+  ) => {
+    const g = runnerSharedGroup(key);
+
+    if (g && !hasCap(g.group, g.limit, ms)) {
+      runners.delete(key);
+      runners.set(key, { tag: "QUEUED_GROUP", day: runDay, meta });
+
+      return;
+    }
+
+    const lease = leaseFactory(key, runDay, ms);
+    fx.push({ tag: "StartContainer", lease, cp: meta.cp });
+    runners.set(key, {
+      tag: "RUNNING",
+      day: runDay,
+      lease,
+      beatAt: ms,
+      prog: 0,
+      startCp: meta.cp,
+      meta,
+    });
+  };
+
+  const enqueuePub = (
+    key: AutonomousRunnerKey,
+    runDay: Day,
+    runId: string,
+    manifest: string,
+    fails: number,
+    tries = 0,
+  ) => {
+    publishQueue.push(key);
+    runners.set(key, {
+      tag: "PUBLISH_QUEUED",
+      day: runDay,
+      runId,
+      manifest,
+      fails,
+      tries,
+      startedAt: 0,
+    });
+  };
+
+  const pump = (ms: number, fx: CoordinatorEffect[]) => {
+    if (!isDraining(ms)) {
+      drainUntil = null;
+
+      for (const [k, r] of [...runners]) {
+        if (r.tag === "INTERRUPTED_DEPLOY") launch(k, r.day, r.meta, ms, fx);
+        else if (r.tag === "QUEUED_GROUP") {
+          const g = runnerSharedGroup(k);
+
+          if (!g || hasCap(g.group, g.limit, ms)) launch(k, r.day, r.meta, ms, fx);
+        }
+      }
+    }
+
+    while (activePublish === null && publishQueue.length > 0) {
+      const key = publishQueue.shift();
+      const prev = key ? runners.get(key) : undefined;
+
+      if (!key || prev?.tag !== "PUBLISH_QUEUED") continue;
+
+      // SAFETY: single PublishPermit gatekeeper when activePublish is null.
+      activePublish = {
+        runnerKey: key,
+        runId: prev.runId,
+        manifest: prev.manifest,
+      } as PublishPermit;
+      fx.push({ tag: "StartPublish", permit: activePublish });
+      runners.set(key, { ...prev, tag: "PUBLISHING", tries: prev.tries + 1, startedAt: ms });
+    }
+  };
+
+  const parkOrLaunch = (
+    key: AutonomousRunnerKey,
+    runDay: Day,
+    meta: Meta,
+    ms: number,
+    fx: CoordinatorEffect[],
+  ) => {
+    if (isDraining(ms)) runners.set(key, { tag: "INTERRUPTED_DEPLOY", day: runDay, meta });
+    else launch(key, runDay, meta, ms, fx);
+  };
+
+  const finishPublish = (
+    cur: Extract<AutonomousRunnerState, { readonly tag: "PUBLISH_QUEUED" | "PUBLISHING" }>,
+    key: AutonomousRunnerKey,
+    outcome: PublishOutcome,
+    ms: number,
+    fx: CoordinatorEffect[],
+  ) => {
+    activePublish = null;
+
+    if (outcome.kind === "published") {
+      runners.set(key, {
+        tag: "PUBLISHED",
+        day: cur.day,
+        runId: cur.runId,
+        accepted: outcome.accepted,
+      });
+    } else if (outcome.kind === "rejected") {
+      runners.set(key, { tag: "REJECTED", day: cur.day, error: outcome.error });
+    } else if (cur.tries < MAX_PUBLISH_ATTEMPTS) {
+      enqueuePub(key, cur.day, cur.runId, cur.manifest, cur.fails + 1, cur.tries);
+    } else {
+      runners.set(key, {
+        tag: "HELD_FAILED",
+        day: cur.day,
+        error: outcome.error,
+        fails: cur.fails + 1,
+      });
+    }
+
+    pump(ms, fx);
+  };
+
+  const reconcilePublish = (
+    ms: number,
+    committed: ReadonlySet<string> | undefined,
+    force: boolean,
+    fx: CoordinatorEffect[],
+  ) => {
+    if (activePublish === null) return;
+
+    const key = activePublish.runnerKey;
+    const cur = runners.get(key);
+
+    if (cur?.tag !== "PUBLISHING" || cur.runId !== activePublish.runId) {
+      activePublish = null;
+
+      return;
+    }
+
+    if (!force && ms - cur.startedAt <= PUBLISH_TIMEOUT_MS) return;
+
+    const outcome: PublishOutcome = committed?.has(cur.runId)
+      ? { kind: "published", accepted: 0 }
+      : { kind: "held_failed", error: "Publish timed out after max attempts." };
+
+    finishPublish(cur, key, outcome, ms, fx);
+  };
+
+  const advanceDay = (nextDay: Day) => {
+    if (nextDay > currentDay) currentDay = nextDay;
+  };
+
+  return {
+    get day(): Day {
+      return currentDay;
+    },
+    get runners(): ReadonlyMap<AutonomousRunnerKey, AutonomousRunnerState> {
+      return runners;
+    },
+    state: () => ({ day: currentDay, drainUntil, activePublish, publishQueue: [...publishQueue] }),
+    snapshot: (): CoordinatorSnapshot => ({
+      day: currentDay,
+      drainUntil,
+      activePublish: activePublish
+        ? {
+            runnerKey: activePublish.runnerKey,
+            runId: activePublish.runId,
+            manifest: activePublish.manifest,
+          }
+        : null,
+      publishQueue: [...publishQueue],
+      runners: [...runners.entries()],
+    }),
+    advanceDay,
+    authorizeR2: (secretOk: boolean, creds: Creds, op: "GET" | "PUT" | "DELETE", key: string) =>
+      authorizeScopedR2Key(secretOk, runners, creds, op, key),
+    trigger(key: AutonomousRunnerKey, ms: number, triggerDay: Day = currentDay) {
+      if (triggerDay > currentDay) advanceDay(triggerDay);
+
+      const cur = runners.get(key);
+
+      if (cur && cur.tag !== "IDLE" && !(isTerminal(cur) && cur.day < triggerDay)) {
+        return { ok: false as const, skipped: "already_active" as const, effects: [] as const };
+      }
+
+      const fx: CoordinatorEffect[] = [];
+      parkOrLaunch(key, triggerDay, EMPTY_META, ms, fx);
+
+      return { ok: true as const, effects: fx };
+    },
+    handleCallback(creds: Creds, cb: ContainerCallback, ms: number) {
+      const v = verifyActiveLease(runners, creds);
+
+      if (!v.ok) return v;
+
+      const r = v.runner;
+      const fx: CoordinatorEffect[] = [];
+
+      if (cb.kind === "heartbeat") {
+        const meta = { ...r.meta, cp: cb.cp ?? r.meta.cp };
+        runners.set(creds.runnerKey, { ...r, beatAt: ms, prog: Math.max(r.prog, cb.prog), meta });
+
+        return { ok: true as const, effects: fx };
+      }
+
+      fx.push({ tag: "DestroyContainer", key: creds.runnerKey, runId: creds.runId });
+
+      if (cb.kind === "complete") {
+        enqueuePub(creds.runnerKey, r.day, creds.runId, cb.manifest, r.meta.fails);
+      } else if (cb.kind === "failed") {
+        const fails = r.meta.fails + 1;
+        const meta: Meta = { ...r.meta, cp: cb.cp ?? r.meta.cp, fails };
+
+        runners.set(
+          creds.runnerKey,
+          fails >= MAX_FAILURE_ATTEMPTS
+            ? { tag: "HELD_FAILED", day: r.day, error: cb.error, fails }
+            : {
+                tag: "COOLDOWN",
+                day: r.day,
+                retryAt: ms + FAILURE_RETRY_DELAY_MS,
+                kind: "transient",
+                meta,
+              },
+        );
+      } else if (cb.kind === "cooldown") {
+        const cooldowns = r.meta.cooldowns + 1;
+        const meta: Meta = { ...r.meta, cp: cb.cp ?? r.meta.cp, cooldowns };
+
+        runners.set(
+          creds.runnerKey,
+          cooldowns > MAX_COOLDOWNS_PER_DAY
+            ? {
+                tag: "HELD_FAILED",
+                day: r.day,
+                error: `Exceeded daily cooldown cap (${MAX_COOLDOWNS_PER_DAY}).`,
+                fails: r.meta.fails + 1,
+              }
+            : {
+                tag: "COOLDOWN",
+                day: r.day,
+                retryAt: ms + Math.max(1_000, Math.ceil(cb.retryMs)),
+                kind: cb.mode,
+                meta,
+              },
+        );
+      } else {
+        parkOrLaunch(creds.runnerKey, r.day, { ...r.meta, cp: cb.cp ?? r.meta.cp }, ms, fx);
+      }
+
+      pump(ms, fx);
+
+      return { ok: true as const, effects: fx };
+    },
+    publishResult(permit: PublishPermit, outcome: PublishOutcome, ms: number) {
+      const cur = runners.get(permit.runnerKey);
+
+      if (
+        activePublish?.runnerKey !== permit.runnerKey ||
+        activePublish.runId !== permit.runId ||
+        cur?.tag !== "PUBLISHING"
+      ) {
+        return deny(409, `${permit.runnerKey} is not active publisher.`);
+      }
+
+      const fx: CoordinatorEffect[] = [];
+      finishPublish(cur, permit.runnerKey, outcome, ms, fx);
+
+      return { ok: true as const, effects: fx };
+    },
+    recoverAfterRestart(ms: number, committedRunIds?: ReadonlySet<string>) {
+      const fx: CoordinatorEffect[] = [];
+      reconcilePublish(ms, committedRunIds, true, fx);
+      pump(ms, fx);
+
+      return { effects: fx };
+    },
+    setDrain(ms: number, ttlMs: number | null = MAX_AUTONOMOUS_DRAIN_TTL_MS) {
+      const fx: CoordinatorEffect[] = [];
+
+      if (ttlMs === null) {
+        drainUntil = null;
+        pump(ms, fx);
+      } else {
+        const raw = Number.isFinite(ttlMs) ? Math.floor(ttlMs) : MAX_AUTONOMOUS_DRAIN_TTL_MS;
+        drainUntil = ms + Math.max(1_000, Math.min(raw, MAX_AUTONOMOUS_DRAIN_TTL_MS));
+
+        for (const [k, r] of runners) {
+          if (r.tag === "RUNNING")
+            fx.push({ tag: "RequestCheckpointAndStop", key: k, runId: r.lease.runId });
+        }
+      }
+
+      return { drainUntil, effects: fx };
+    },
+    watchdogTick(
+      ms: number,
+      manifests?: ReadonlyMap<AutonomousRunnerKey, Readonly<{ runId: string; manifest: string }>>,
+      committedRunIds?: ReadonlySet<string>,
+    ) {
+      const fx: CoordinatorEffect[] = [];
+      reconcilePublish(ms, committedRunIds, false, fx);
+
+      for (const [k, r] of [...runners]) {
+        if (r.tag === "RUNNING") {
+          const found = manifests?.get(k);
+
+          if (found?.runId === r.lease.runId) {
+            fx.push({ tag: "DestroyContainer", key: k, runId: r.lease.runId });
+            enqueuePub(k, r.day, r.lease.runId, found.manifest, r.meta.fails);
+          } else if (ms - r.beatAt > WATCHDOG_HEARTBEAT_TIMEOUT_MS) {
+            fx.push({ tag: "DestroyContainer", key: k, runId: r.lease.runId });
+            const advanced = r.meta.cp !== null && r.meta.cp !== r.startCp;
+            const crashes = advanced ? 0 : r.meta.crashes + 1;
+            const totalCrashes = r.meta.totalCrashes + 1;
+
+            if (
+              crashes > MAX_ZERO_PROGRESS_CRASH_RESTARTS ||
+              totalCrashes > MAX_TOTAL_CRASH_RESTARTS_PER_DAY
+            ) {
+              const error = `Missed heartbeat >${WATCHDOG_HEARTBEAT_TIMEOUT_MS}ms (crashes=${crashes}, total=${totalCrashes}).`;
+              runners.set(k, { tag: "HELD_FAILED", day: r.day, error, fails: r.meta.fails + 1 });
+            } else parkOrLaunch(k, r.day, { ...r.meta, crashes, totalCrashes }, ms, fx);
+          }
+        } else if (r.tag === "COOLDOWN" && !isDraining(ms) && ms >= r.retryAt) {
+          launch(k, r.day, r.meta, ms, fx);
+        }
+      }
+
+      pump(ms, fx);
+
+      return { effects: fx };
+    },
+  };
+}
+
+export function projectSourceDayRollup(
+  source: IngestionSource,
+  expectedRunners: readonly AutonomousRunnerKey[],
+  runners: ReadonlyMap<AutonomousRunnerKey, AutonomousRunnerState>,
+  day?: Day,
+) {
+  const scoped = expectedRunners.filter((k) => sourceOfRunnerKey(k) === source);
+  let publishedRunners = 0;
+  const failed: { readonly runnerKey: AutonomousRunnerKey; readonly error: string }[] = [];
+  const rejected: { readonly runnerKey: AutonomousRunnerKey; readonly error: string }[] = [];
+
+  for (const runnerKey of scoped) {
+    const r = runners.get(runnerKey);
+
+    if (r === undefined || r.tag === "IDLE" || (day !== undefined && r.day !== day)) continue;
+
+    if (r.tag === "PUBLISHED") publishedRunners += 1;
+    else if (r.tag === "HELD_FAILED") failed.push({ runnerKey, error: r.error });
+    else if (r.tag === "REJECTED") rejected.push({ runnerKey, error: r.error });
+  }
+
+  const published = scoped.length > 0 && publishedRunners === scoped.length;
+  const problems = [...rejected, ...failed];
+  const detail = problems.map((p) => `${p.runnerKey} (${p.error})`).join("; ");
+
+  return {
+    source,
+    expectedRunners: scoped.length,
+    publishedRunners,
+    failedRunners: failed,
+    rejectedRunners: rejected,
+    published,
+    validationRejected: !published && rejected.length > 0,
+    lastError:
+      problems.length === 0
+        ? null
+        : `${source} failed (${problems.length}/${scoped.length}): ${detail}`.slice(0, 1000),
+    betterStackState: published
+      ? ("published" as const)
+      : problems.length > 0
+        ? ("retrying" as const)
+        : ("pending" as const),
+  };
+}

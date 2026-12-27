@@ -22,14 +22,17 @@ export const readSourceHealth = (now: number) =>
     const since = now - historyWindowMs;
 
     const rows = yield* Schema.decodeUnknownEffect(Schema.Array(Publication))(
-      yield* sql`SELECT source,max(published_at)::float8 AS "publishedAt"
+      yield* sql`SELECT source,
+        CASE WHEN source IN ('urgiis', 'hollanderstores') THEN min(yard_at) ELSE max(yard_at) END::float8 AS "publishedAt"
         FROM (
-          SELECT source,published_at FROM inventory.accepted_census_baseline
-          WHERE published_at BETWEEN ${since} AND ${now}
-          UNION ALL
-          SELECT source,committed_at FROM inventory.crawl_publication
-          WHERE committed_at BETWEEN ${since} AND ${now}
-        ) accepted GROUP BY source`,
+          SELECT source,yard,max(published_at) AS yard_at FROM (
+            SELECT source,yard,published_at FROM inventory.accepted_census_baseline
+            WHERE published_at BETWEEN ${since} AND ${now}
+            UNION ALL
+            SELECT source,yard,committed_at AS published_at FROM inventory.crawl_publication
+            WHERE committed_at BETWEEN ${since} AND ${now}
+          ) accepted GROUP BY source,yard
+        ) per_yard GROUP BY source`,
     );
 
     const publications = new Map(rows.map(({ source, publishedAt }) => [source, publishedAt]));

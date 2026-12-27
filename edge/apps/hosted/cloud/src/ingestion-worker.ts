@@ -25,6 +25,10 @@ import {
   type ProviderReportState,
 } from "./ingestion/better-stack-providers.ts";
 import {
+  filterLegacyEnabledSources,
+  parseAutonomousSources,
+} from "./ingestion/autonomous-coordinator.ts";
+import {
   type AutorecyclerOrgGeoLedgerStore,
   type CheckpointStateStore,
   type KernelUsageLedgerStore,
@@ -213,6 +217,7 @@ const operatorKey = Config.option(Config.Redacted("INGESTION_OPERATOR_KEY"));
 const containerUrl = Config.option(Config.NonEmptyString("INGESTION_CONTAINER_URL"));
 const containerSecret = Config.option(Config.Redacted("INGESTION_CONTAINER_SECRET"));
 const enabledSourcesEnv = Config.option(Config.String("INGESTION_ENABLED_SOURCES"));
+const autonomousSourcesEnv = Config.option(Config.String("AUTONOMOUS_CONTAINER_SOURCES"));
 const recordingSourcesEnv = Config.option(Config.String("INGESTION_RECORDING_SOURCES"));
 const betterStackProvidersEnv = Config.option(Config.Redacted("BETTERSTACK_PROVIDERS"));
 const betterStackApiTokenEnv = Config.option(Config.Redacted("BETTERSTACK_API_TOKEN"));
@@ -688,10 +693,18 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
     };
 
   const rawEnabled = yield* enabledSourcesEnv;
+
+  const autonomousRunners = parseAutonomousSources(
+    Option.getOrUndefined(yield* autonomousSourcesEnv),
+  );
+
   const recordingSources = parseRecordingSources(Option.getOrUndefined(yield* recordingSourcesEnv));
 
   const enabled = selectPassSources(
-    parseEnabledSources(Option.getOrUndefined(rawEnabled)),
+    filterLegacyEnabledSources(
+      parseEnabledSources(Option.getOrUndefined(rawEnabled)),
+      autonomousRunners,
+    ),
     params.requestedSources,
   );
 
@@ -740,7 +753,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
 
   const due = dueSources({
     days,
-    enabledSources: enabled,
+    enabledSources: filterLegacyEnabledSources(enabled, autonomousRunners, [], days),
     pausedSources: paused,
     nowMs,
     lastPublishedAt,

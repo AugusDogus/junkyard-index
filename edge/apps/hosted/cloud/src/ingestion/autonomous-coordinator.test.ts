@@ -1,0 +1,502 @@
+import { activeIngestionSources } from "@junkyard-index/inventory/source";
+import { describe, expect, test } from "bun:test";
+import { Schema } from "effect";
+import {
+  AUTONOMOUS_RUN_ID_PREFIX,
+  authorizeScopedR2Key,
+  canStartAutonomousRunner,
+  createCoordinator,
+  FAILURE_RETRY_DELAY_MS,
+  filterLegacyEnabledSources,
+  MAX_COOLDOWNS_PER_DAY,
+  MAX_FAILURE_ATTEMPTS,
+  MAX_TOTAL_CRASH_RESTARTS_PER_DAY,
+  MAX_ZERO_PROGRESS_CRASH_RESTARTS,
+  mintRunLease,
+  parseAutonomousSources,
+  projectSourceDayRollup,
+  PUBLISH_TIMEOUT_MS,
+  runnerSharedGroup,
+  sanitizeAutonomousSegment,
+  URGIIS_TENANT_CODES,
+  WATCHDOG_HEARTBEAT_TIMEOUT_MS,
+  type AutonomousRunnerKey,
+} from "./autonomous-coordinator.ts";
+import { IngestionDay, type IngestionSourceDay } from "./contracts.ts";
+import { dueSources } from "./schedule.ts";
+
+const DAY = Schema.decodeUnknownSync(IngestionDay)("2026-12-27");
+const T0 = Date.parse("2026-12-27T04:00:00Z");
+
+function makeDayRow(
+  source: IngestionSourceDay["source"],
+  overrides: Partial<IngestionSourceDay> = {},
+): IngestionSourceDay {
+  return {
+    source,
+    day: DAY,
+    attempts: 1,
+    failedAttempts: 0,
+    published: false,
+    validationRejected: false,
+    lastStartedAt: T0,
+    lastCompletedAt: null,
+    lastRunId: `cf-${source}-${DAY}-1`,
+    lastError: null,
+    ...overrides,
+  };
+}
+
+describe("AUTONOMOUS_CONTAINER_SOURCES parsing and shared-server group limits", () => {
+  test("parses wildcard, monolithic urgiis expansion, specific tenants, and ignores unknown", () => {
+    expect(parseAutonomousSources(undefined)).toEqual([]);
+    expect(parseAutonomousSources("  ")).toEqual([]);
+    expect(parseAutonomousSources("aero, urgiis:eagle, bogus, aero")).toEqual([
+      "aero",
+      "urgiis:eagle",
+    ]);
+
+    const expanded = parseAutonomousSources("urgiis");
+    expect(expanded.length).toBe(URGIIS_TENANT_CODES.length);
+    expect(expanded).toContain("urgiis:eagle");
+    expect(expanded).toContain("urgiis:lambert");
+
+    const all = parseAutonomousSources("*");
+    expect(all).toContain("aero");
+    expect(all).toContain("urgiis:fitz");
+  });
+
+  test("preserves vinplus=1 and urg:aws=2 group limits and URG tenant host groups", () => {
+    expect(runnerSharedGroup("joliet")).toEqual({ group: "vinplus", limit: 1 });
+    expect(runnerSharedGroup("littleton")).toEqual({ group: "vinplus", limit: 1 });
+    expect(runnerSharedGroup("aviation")).toEqual({ group: "urg:aws", limit: 2 });
+    expect(runnerSharedGroup("calton")).toEqual({ group: "urg:aws", limit: 2 });
+    expect(runnerSharedGroup("urgiis:tilghmans")).toEqual({ group: "urg:aws", limit: 2 });
+    expect(runnerSharedGroup("urgiis:lambert")).toEqual({ group: "urg:66.42.115.19", limit: 1 });
+    expect(runnerSharedGroup("urgiis:stroud")).toEqual({ group: "boat", limit: 2 });
+    expect(runnerSharedGroup("aero")).toBeNull();
+  });
+});
+
+describe("Condition 4: dual-switch mutual exclusion", () => {
+  test("blocks legacy urgiis when any single urgiis:<tenant> is autonomous or already ran autonomously today", () => {
+    expect(filterLegacyEnabledSources(["aero", "urgiis", "joliet"], ["urgiis:eagle"])).toEqual([
+      "aero",
+      "joliet",
+    ]);
+
+    // Mid-day removal from AUTONOMOUS_CONTAINER_SOURCES still blocks legacy via active runners or auto- day row.
+    expect(filterLegacyEnabledSources(["aero", "urgiis"], [], ["urgiis:eagle"])).toEqual(["aero"]);
+
+    const autoRow = makeDayRow("urgiis", {
+      lastRunId: `${AUTONOMOUS_RUN_ID_PREFIX}urgiis_eagle-${DAY}-1`,
+    });
+
+    expect(filterLegacyEnabledSources(["aero", "urgiis"], [], [], [autoRow])).toEqual(["aero"]);
+  });
+
+  test("blocks autonomous runner when legacy already ran or published that source on the same UTC day", () => {
+    const legacyUrg = makeDayRow("urgiis", { attempts: 1, lastRunId: `cf-urgiis-${DAY}-1` });
+
+    const blocked = canStartAutonomousRunner("urgiis:eagle", DAY, ["urgiis:eagle"], [legacyUrg]);
+    expect(blocked.allowed).toBe(false);
+
+    // An earlier autonomous run on the same day does NOT block sibling URG tenants.
+    const autoUrg = makeDayRow("urgiis", {
+      attempts: 1,
+      lastRunId: `${AUTONOMOUS_RUN_ID_PREFIX}urgiis_fitz-${DAY}-1`,
+    });
+
+    expect(canStartAutonomousRunner("urgiis:eagle", DAY, ["urgiis:eagle"], [autoUrg]).allowed).toBe(
+      true,
+    );
+  });
+});
+
+describe("Condition 5: per-run lease fencing and R2 key-prefix scoping", () => {
+  test("enforces secret (401), live lease (409), traversal/cross-runner/cross-runId/DELETE scoping (403)", () => {
+    const coord = createCoordinator(DAY, (k, d, ms) => mintRunLease(k, d, ms, "s1", "tok-live"));
+    const started = coord.trigger("urgiis:eagle", T0);
+    expect(started.ok).toBe(true);
+
+    const runner = coord.runners.get("urgiis:eagle");
+    expect(runner?.tag).toBe("RUNNING");
+
+    if (runner?.tag !== "RUNNING") return;
+
+    const lease = runner.lease;
+    const safeRun = sanitizeAutonomousSegment(lease.runId);
+    const validProg = `progress/v2/${DAY}/urgiis:eagle/parts/part-0.json`;
+    const validManifest = `progress/v2/${DAY}/urgiis:eagle/complete-${safeRun}.json`;
+    const validCp = `checkpoint-state/v1/${DAY}/urgiis:eagle/state.json.gz`;
+    const validTermPut = `terminal-checkpoint-state/v1/urgiis:eagle/${safeRun}/s.json.gz`;
+    const validTermGet = `terminal-checkpoint-state/v1/urgiis:eagle/older-run/s.json.gz`;
+    const validRec = `recordings/v1/${DAY}/urgiis/${safeRun}/chunk-0.rec`;
+
+    // Valid scoped grants succeed.
+    expect(coord.authorizeR2(true, lease, "PUT", validProg).ok).toBe(true);
+    expect(coord.authorizeR2(true, lease, "PUT", validManifest).ok).toBe(true);
+    expect(coord.authorizeR2(true, lease, "PUT", validCp).ok).toBe(true);
+    expect(coord.authorizeR2(true, lease, "PUT", validTermPut).ok).toBe(true);
+    expect(coord.authorizeR2(true, lease, "GET", validTermGet).ok).toBe(true);
+    expect(coord.authorizeR2(true, lease, "PUT", validRec).ok).toBe(true);
+
+    // Bad secret -> 401.
+    const badSecret = coord.authorizeR2(false, lease, "PUT", validProg);
+    expect(badSecret.ok).toBe(false);
+
+    if (!badSecret.ok) expect(badSecret.status).toBe(401);
+
+    // Wrong lease token or wrong runId -> 409.
+    const badTok = coord.authorizeR2(true, { ...lease, leaseToken: "tok-wrong" }, "PUT", validProg);
+    expect(badTok.ok).toBe(false);
+
+    if (!badTok.ok) expect(badTok.status).toBe(409);
+
+    const badRun = coord.authorizeR2(true, { ...lease, runId: "auto-other" }, "PUT", validProg);
+    expect(badRun.ok).toBe(false);
+
+    if (!badRun.ok) expect(badRun.status).toBe(409);
+
+    // Traversal, encoded traversal, cross-runner, cross-run manifest/terminal/recording, forbidden DELETE -> 403.
+    const forbiddenCases: Array<readonly ["GET" | "PUT" | "DELETE", string]> = [
+      ["PUT", `progress/v2/${DAY}/urgiis:eagle/../urgiis:fitz/parts/p.json`],
+      ["PUT", `progress/v2/${DAY}/urgiis:eagle/%2e%2e/urgiis:fitz/parts/p.json`],
+      ["PUT", `progress/v2/${DAY}/urgiis:eagle/parts\\evil.json`],
+      ["PUT", `/progress/v2/${DAY}/urgiis:eagle/parts/p.json`],
+      ["PUT", `progress/v2/${DAY}/urgiis:fitz/parts/p.json`],
+      ["PUT", `progress/v2/2026-12-26/urgiis:eagle/parts/p.json`],
+      ["PUT", `progress/v2/${DAY}/urgiis:eagle/complete-other-run.json`],
+      ["PUT", `terminal-checkpoint-state/v1/urgiis:eagle/other-run/s.json.gz`],
+      ["DELETE", validTermPut],
+      ["GET", validRec],
+      ["DELETE", validRec],
+      ["PUT", `recordings/v1/${DAY}/urgiis/other-run/chunk-0.rec`],
+      ["PUT", `recordings/v1/${DAY}/urgiis/${safeRun}/not-a-chunk.json`],
+      ["PUT", `terminal-cursor/v1/urgiis.json`],
+    ];
+
+    for (const [op, key] of forbiddenCases) {
+      const res = authorizeScopedR2Key(true, coord.runners, lease, op, key);
+      expect(res.ok).toBe(false);
+
+      if (!res.ok) expect(res.status).toBe(403);
+    }
+  });
+});
+
+describe("Watchdog crash cap, /drain zero-penalty resume, group queue, and URG rollup", () => {
+  test("enforces vinplus=1 semaphore, frees it immediately on complete, and respects 3 zero-progress crash cap", () => {
+    let seq = 0;
+
+    const coord = createCoordinator(DAY, (k, d, ms) => {
+      seq += 1;
+
+      return mintRunLease(k, d, ms, `s${seq}`, `tok-${seq}`);
+    });
+
+    // vinplus limit is 1: joliet runs, littleton queues.
+    expect(coord.trigger("joliet", T0).ok).toBe(true);
+    expect(coord.trigger("littleton", T0 + 1).ok).toBe(true);
+    expect(coord.runners.get("joliet")?.tag).toBe("RUNNING");
+    expect(coord.runners.get("littleton")?.tag).toBe("QUEUED_GROUP");
+
+    // Completing joliet immediately destroys joliet and promotes littleton BEFORE joliet publishes.
+    const jolietRunner = coord.runners.get("joliet");
+
+    if (jolietRunner?.tag !== "RUNNING") throw new Error("expected joliet RUNNING");
+
+    const comp = coord.handleCallback(
+      jolietRunner.lease,
+      { kind: "complete", manifest: `progress/v2/${DAY}/joliet/complete.json` },
+      T0 + 10_000,
+    );
+
+    expect(comp.ok).toBe(true);
+    expect(coord.runners.get("joliet")?.tag).toBe("PUBLISHING");
+    expect(coord.runners.get("littleton")?.tag).toBe("RUNNING");
+
+    // 4 consecutive missed heartbeats with 0 progress -> 3 restarts then HELD_FAILED.
+    let now = T0 + 10_000;
+
+    for (let i = 0; i <= MAX_ZERO_PROGRESS_CRASH_RESTARTS; i += 1) {
+      now += WATCHDOG_HEARTBEAT_TIMEOUT_MS + 1_000;
+      coord.watchdogTick(now);
+    }
+
+    const failed = coord.runners.get("littleton");
+    expect(failed?.tag).toBe("HELD_FAILED");
+  });
+
+  test("graceful /drain pauses with 0 failedAttempts and resumes cleanly on clearDrain", () => {
+    let seq = 0;
+
+    const coord = createCoordinator(DAY, (k, d, ms) => {
+      seq += 1;
+
+      return mintRunLease(k, d, ms, `s${seq}`, `tok-${seq}`);
+    });
+
+    coord.trigger("aero", T0);
+    const drain = coord.setDrain(T0 + 5_000, 60_000);
+    expect(drain.effects).toHaveLength(1);
+    expect(drain.effects[0]?.tag).toBe("RequestCheckpointAndStop");
+
+    const running = coord.runners.get("aero");
+
+    if (running?.tag !== "RUNNING") throw new Error("expected aero RUNNING");
+
+    const ack = coord.handleCallback(
+      running.lease,
+      { kind: "interrupted_deploy", cp: `progress/v2/${DAY}/aero/checkpoint.json` },
+      T0 + 6_000,
+    );
+
+    expect(ack.ok).toBe(true);
+
+    const paused = coord.runners.get("aero");
+    expect(paused?.tag).toBe("INTERRUPTED_DEPLOY");
+
+    if (paused?.tag === "INTERRUPTED_DEPLOY") {
+      expect(paused.meta.fails).toBe(0);
+      expect(paused.meta.crashes).toBe(0);
+      expect(paused.meta.cp).toBe(`progress/v2/${DAY}/aero/checkpoint.json`);
+    }
+
+    const resumed = coord.setDrain(T0 + 10_000, null);
+    expect(resumed.effects.some((e) => e.tag === "StartContainer")).toBe(true);
+    expect(coord.runners.get("aero")?.tag).toBe("RUNNING");
+  });
+
+  test("URG source-day rollup never hides a failed tenant behind sibling tenants that published", () => {
+    const coord = createCoordinator(DAY, (k, d, ms) => mintRunLease(k, d, ms, "s", `tok-${k}`));
+    const expected: readonly AutonomousRunnerKey[] = ["urgiis:eagle", "urgiis:fitz"];
+
+    // Publish eagle completely.
+    coord.trigger("urgiis:eagle", T0);
+    const eagle = coord.runners.get("urgiis:eagle");
+
+    if (eagle?.tag !== "RUNNING") throw new Error("expected eagle RUNNING");
+
+    coord.handleCallback(
+      eagle.lease,
+      { kind: "complete", manifest: `progress/v2/${DAY}/urgiis:eagle/complete.json` },
+      T0 + 1_000,
+    );
+    const permit = coord.state().activePublish;
+
+    if (!permit) throw new Error("expected eagle publish permit");
+
+    coord.publishResult(permit, { kind: "published", accepted: 500 }, T0 + 2_000);
+
+    // Reject fitz during publish.
+    coord.trigger("urgiis:fitz", T0 + 3_000);
+    const fitz = coord.runners.get("urgiis:fitz");
+
+    if (fitz?.tag !== "RUNNING") throw new Error("expected fitz RUNNING");
+
+    coord.handleCallback(
+      fitz.lease,
+      { kind: "complete", manifest: `progress/v2/${DAY}/urgiis:fitz/complete.json` },
+      T0 + 4_000,
+    );
+    const fitzPermit = coord.state().activePublish;
+
+    if (!fitzPermit) throw new Error("expected fitz publish permit");
+
+    coord.publishResult(
+      fitzPermit,
+      { kind: "rejected", error: "yard drop guard rejected fitz" },
+      T0 + 5_000,
+    );
+
+    const rollup = projectSourceDayRollup("urgiis", expected, coord.runners);
+    expect(rollup.published).toBe(false);
+    expect(rollup.publishedRunners).toBe(1);
+    expect(rollup.expectedRunners).toBe(2);
+    expect(rollup.validationRejected).toBe(true);
+    expect(rollup.betterStackState).toBe("retrying");
+    expect(rollup.lastError).toContain("urgiis:fitz");
+    expect(rollup.lastError).toContain("yard drop guard rejected fitz");
+  });
+});
+
+describe("Empty-env legacy equivalence and Phase 2 coordinator conditions", () => {
+  test("when AUTONOMOUS_CONTAINER_SOURCES is empty, legacy dueSources is identical to main", () => {
+    const legacyDays: readonly IngestionSourceDay[] = [
+      makeDayRow("aero", { published: true, lastCompletedAt: T0 + 60_000 }),
+      makeDayRow("urgiis", { attempts: 0, lastRunId: null }),
+    ];
+
+    const baselineDue = dueSources({
+      days: legacyDays,
+      enabledSources: activeIngestionSources,
+      pausedSources: new Set(),
+      nowMs: T0 + 120_000,
+    });
+
+    const autonomous = parseAutonomousSources(undefined);
+    const filtered = filterLegacyEnabledSources(activeIngestionSources, autonomous, [], legacyDays);
+    expect(filtered).toEqual(activeIngestionSources);
+
+    const actualDue = dueSources({
+      days: legacyDays,
+      enabledSources: filtered,
+      pausedSources: new Set(),
+      nowMs: T0 + 120_000,
+    });
+
+    expect(actualDue).toEqual(baselineDue);
+  });
+
+  test("snapshot rehydration matches activePublish by runId and recovers timed-out or committed publishes", () => {
+    let seq = 0;
+
+    const makeLease = (k: AutonomousRunnerKey, d: typeof DAY, ms: number) => {
+      seq += 1;
+
+      return mintRunLease(k, d, ms, `s${seq}`, `tok-${seq}`);
+    };
+
+    const coord1 = createCoordinator(DAY, makeLease);
+    coord1.trigger("aero", T0);
+    const aero = coord1.runners.get("aero");
+
+    if (aero?.tag !== "RUNNING") throw new Error("expected aero RUNNING");
+
+    coord1.handleCallback(
+      aero.lease,
+      { kind: "complete", manifest: `progress/v2/${DAY}/aero/complete.json` },
+      T0 + 1_000,
+    );
+    const permitBeforeRestart = coord1.state().activePublish;
+
+    if (!permitBeforeRestart) throw new Error("expected active publish permit");
+
+    // Rehydrate into a fresh coordinator instance (simulating DO eviction/restart).
+    const coord2 = createCoordinator(DAY, makeLease, coord1.snapshot());
+
+    // Old permit object reference from before restart still matches by runId.
+    const committed = coord2.publishResult(
+      permitBeforeRestart,
+      { kind: "published", accepted: 42 },
+      T0 + 2_000,
+    );
+
+    expect(committed.ok).toBe(true);
+    expect(coord2.runners.get("aero")?.tag).toBe("PUBLISHED");
+
+    // Verify PUBLISHING timeout recovery: if already committed in Postgres, marks PUBLISHED without retry.
+    coord2.trigger("joliet", T0 + 3_000);
+    const joliet = coord2.runners.get("joliet");
+
+    if (joliet?.tag !== "RUNNING") throw new Error("expected joliet RUNNING");
+
+    coord2.handleCallback(
+      joliet.lease,
+      { kind: "complete", manifest: `progress/v2/${DAY}/joliet/complete.json` },
+      T0 + 4_000,
+    );
+    const jolietRunId = joliet.lease.runId;
+    coord2.watchdogTick(T0 + 4_000 + PUBLISH_TIMEOUT_MS + 1_000, undefined, new Set([jolietRunId]));
+    expect(coord2.runners.get("joliet")?.tag).toBe("PUBLISHED");
+    expect(coord2.state().activePublish).toBeNull();
+  });
+
+  test("enforces failed 3-try/2h cooldown preserving cp, checkpoint-advance crash cap, cooldown cap, drain-queued trigger, and UTC midnight", () => {
+    let seq = 0;
+
+    const coord = createCoordinator(DAY, (k, d, ms) => {
+      seq += 1;
+
+      return mintRunLease(k, d, ms, `s${seq}`, `tok-${seq}`);
+    });
+
+    // 1. Trigger during drain queues as INTERRUPTED_DEPLOY and launches when drain clears.
+    coord.setDrain(T0, 60_000);
+    expect(coord.trigger("aero", T0 + 1_000).ok).toBe(true);
+    expect(coord.runners.get("aero")?.tag).toBe("INTERRUPTED_DEPLOY");
+    coord.setDrain(T0 + 2_000, null);
+    expect(coord.runners.get("aero")?.tag).toBe("RUNNING");
+
+    // 2. Failed callback keeps cp and retries with 2h cooldown up to MAX_FAILURE_ATTEMPTS.
+    let now = T0 + 3_000;
+
+    for (let attempt = 1; attempt <= MAX_FAILURE_ATTEMPTS; attempt += 1) {
+      const cur = coord.runners.get("aero");
+
+      if (cur?.tag !== "RUNNING") throw new Error(`expected aero RUNNING on attempt ${attempt}`);
+
+      coord.handleCallback(
+        cur.lease,
+        { kind: "failed", error: `parse error ${attempt}`, cp: `cp-${attempt}` },
+        now,
+      );
+
+      if (attempt < MAX_FAILURE_ATTEMPTS) {
+        const cd = coord.runners.get("aero");
+        expect(cd?.tag).toBe("COOLDOWN");
+
+        if (cd?.tag === "COOLDOWN") {
+          expect(cd.meta.cp).toBe(`cp-${attempt}`);
+          expect(cd.retryAt).toBe(now + FAILURE_RETRY_DELAY_MS);
+        }
+
+        now += FAILURE_RETRY_DELAY_MS + 1_000;
+        coord.watchdogTick(now);
+      }
+    }
+
+    expect(coord.runners.get("aero")?.tag).toBe("HELD_FAILED");
+
+    // 3. Crash counter requires a NEW checkpoint (prog > 0 alone does not reset) and caps daily total crashes.
+    coord.trigger("joliet", now);
+
+    for (let i = 0; i <= MAX_TOTAL_CRASH_RESTARTS_PER_DAY; i += 1) {
+      const cur = coord.runners.get("joliet");
+
+      if (cur?.tag !== "RUNNING") break;
+
+      coord.handleCallback(cur.lease, { kind: "heartbeat", prog: i + 1, cp: `cp-adv-${i}` }, now);
+      now += WATCHDOG_HEARTBEAT_TIMEOUT_MS + 1_000;
+      coord.watchdogTick(now);
+    }
+
+    expect(coord.runners.get("joliet")?.tag).toBe("HELD_FAILED");
+
+    // 4. Daily cooldown cap settles into HELD_FAILED.
+    coord.trigger("byot", now);
+
+    for (let i = 0; i <= MAX_COOLDOWNS_PER_DAY; i += 1) {
+      const cur = coord.runners.get("byot");
+
+      if (cur?.tag !== "RUNNING") break;
+
+      coord.handleCallback(
+        cur.lease,
+        { kind: "cooldown", retryMs: 60_000, mode: "refusal", cp: null },
+        now,
+      );
+
+      if (i < MAX_COOLDOWNS_PER_DAY) {
+        now += 61_000;
+        coord.watchdogTick(now);
+      }
+    }
+
+    expect(coord.runners.get("byot")?.tag).toBe("HELD_FAILED");
+
+    // 5. Crossing UTC midnight preserves previous-day terminal state AND active overnight runs without double-start.
+    coord.trigger("brandywine", now);
+    const nextDay = Schema.decodeUnknownSync(IngestionDay)("2026-12-28");
+    coord.advanceDay(nextDay);
+    expect(coord.day).toBe(nextDay);
+    expect(coord.runners.get("aero")?.tag).toBe("HELD_FAILED");
+    expect(coord.runners.get("brandywine")?.tag).toBe("RUNNING");
+    // Overnight active run blocks double-start on the new day.
+    expect(coord.trigger("brandywine", now + 1_000, nextDay).ok).toBe(false);
+    // Previous-day terminal runner CAN start fresh on the new day.
+    expect(coord.trigger("aero", now + 1_000, nextDay).ok).toBe(true);
+    expect(coord.runners.get("aero")?.tag).toBe("RUNNING");
+  });
+});
