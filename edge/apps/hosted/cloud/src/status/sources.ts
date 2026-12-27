@@ -5,9 +5,11 @@ import {
 } from "@junkyard-index/inventory/source";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
+import { hasIndependentYards } from "../publication/source-policy.ts";
 
 const sourceStaleAfterHours = 36;
 const historyWindowMs = 14 * 24 * 3_600_000;
+const independentSourcesJson = JSON.stringify(activeIngestionSources.filter(hasIndependentYards));
 
 const Publication = Schema.Struct({
   source: Schema.String,
@@ -23,7 +25,7 @@ export const readSourceHealth = (now: number) =>
 
     const rows = yield* Schema.decodeUnknownEffect(Schema.Array(Publication))(
       yield* sql`SELECT source,
-        CASE WHEN source IN ('urgiis', 'hollanderstores') THEN min(yard_at) ELSE max(yard_at) END::float8 AS "publishedAt"
+        CASE WHEN source IN (SELECT jsonb_array_elements_text(${independentSourcesJson}::jsonb)) THEN min(yard_at) ELSE max(yard_at) END::float8 AS "publishedAt"
         FROM (
           SELECT source,yard,max(published_at) AS yard_at FROM (
             SELECT source,yard,published_at FROM inventory.accepted_census_baseline

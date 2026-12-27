@@ -170,12 +170,15 @@ export interface DurableSourceFetchRuntimeOptions {
   readonly autorecyclerOrgGeoStore?: AutorecyclerOrgGeoStore;
   /** Weber Brothers detail cache store (R2-backed on Cloudflare). */
   readonly weberbrothersDetailCache?: WeberbrothersDetailCache;
+  /** Optional single-tenant filter for autonomous per-tenant `urgiis:<tenant>` runs. */
+  readonly urgiisTenantCode?: string;
 }
 
 interface FetchContext {
   deliveryStep?: BristolStep;
   row52Run?: Row52Run;
   urgiisRun?: UrgiisRun;
+  urgiisTenantCode?: string;
   previousCursor?: unknown;
   requestedAt?: number;
   loadCheckpointState?: (path: string) => Promise<unknown>;
@@ -1118,12 +1121,17 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       { urgiisBoatReader, urgiisPageReader, urgiisSessions },
       { streamUrgiisRun },
       { loadUrgiisPublishedCursor },
+      { URGIIS_TENANTS },
     ] = await Promise.all([
       import("./urgiis-ordinary"),
       import("./urgiis-client"),
       import("./urgiis-run"),
       import("./urgiis-history"),
+      import("./urgiis-configuration"),
     ]);
+    const filteredTenants = context.urgiisTenantCode
+      ? URGIIS_TENANTS.filter((t) => t.code === context.urgiisTenantCode)
+      : undefined;
     const run = context.urgiisRun;
     const capture = run ? captureUrgiisChunk(run, cursor.checksum) : undefined;
     const previousCursor =
@@ -1157,6 +1165,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
           return yield* streamUrgiisRun({
             requestedAt: context.requestedAt,
             readPage,
+            ...(filteredTenants?.length ? { tenants: filteredTenants } : {}),
             startCursor: cursor,
             previousCursor,
             loadCensus: async (path) => {
@@ -1425,9 +1434,8 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.yardsByCode,
     ),
   citymotors: async (cursor, context) => {
-    const { streamCitymotorsInventory } = await import(
-      "./citymotors-connector"
-    );
+    const { streamCitymotorsInventory } =
+      await import("./citymotors-connector");
     return toFetchedChunk(
       await runIngestionEffect(
         streamCitymotorsInventory({
@@ -1657,9 +1665,8 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.yardsByCode,
     ),
   michigantruck: async (cursor, context) => {
-    const { streamMichigantruckInventory } = await import(
-      "./michigantruck-connector"
-    );
+    const { streamMichigantruckInventory } =
+      await import("./michigantruck-connector");
     return toFetchedChunk(
       await runIngestionEffect(
         streamMichigantruckInventory({
@@ -1929,13 +1936,11 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
     );
   },
   vanderhaags: async (cursor, context) => {
-    const [
-      { streamVanderHaagsInventory },
-      { loadVanderHaagsPublishedCursor },
-    ] = await Promise.all([
-      import("./vanderhaags-connector"),
-      import("./vanderhaags-history"),
-    ]);
+    const [{ streamVanderHaagsInventory }, { loadVanderHaagsPublishedCursor }] =
+      await Promise.all([
+        import("./vanderhaags-connector"),
+        import("./vanderhaags-history"),
+      ]);
     return toFetchedChunk(
       await runIngestionEffect(
         streamVanderHaagsInventory({
@@ -2204,9 +2209,8 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       : fetched;
   },
   autorecycler: async (cursor, context) => {
-    const { streamAutorecyclerInventory } = await import(
-      "./autorecycler-connector"
-    );
+    const { streamAutorecyclerInventory } =
+      await import("./autorecycler-connector");
     return toFetchedChunk(
       await runIngestionEffect(
         streamAutorecyclerInventory({
@@ -2292,9 +2296,8 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.yardsByCode,
     ),
   upullitdavie: async (cursor, context) => {
-    const { streamUpullitDavieInventory } = await import(
-      "./upullit-davie-connector"
-    );
+    const { streamUpullitDavieInventory } =
+      await import("./upullit-davie-connector");
     return toFetchedChunk(
       await runIngestionEffect(
         streamUpullitDavieInventory({
@@ -2425,6 +2428,7 @@ export async function fetchDurableSourceChunk<
           row52Run,
           deliveryStep,
           urgiisRun,
+          urgiisTenantCode: runtimeOptions?.urgiisTenantCode,
           previousCursor,
           requestedAt,
           loadCheckpointState: runtimeOptions?.loadCheckpointState,

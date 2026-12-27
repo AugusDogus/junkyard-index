@@ -36,6 +36,8 @@ export const RunDiagnostics = Schema.Struct({
   recordedAt: natural,
   outcome: Schema.Literals(["published", "rejected", "held"]),
   error: Schema.optionalKey(Schema.String),
+  peakRssBytes: Schema.optionalKey(natural),
+  peakRssMiB: Schema.optionalKey(Schema.Finite),
   acceptedYards: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
   preservedYards: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
   yardIssues: Schema.Array(ChunkYardIssue),

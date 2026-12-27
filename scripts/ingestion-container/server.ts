@@ -35,6 +35,11 @@ import {
 } from "../../src/server/ingestion/source-crawl-context";
 import { URGIIS_MAX_CURSOR_BYTES } from "../../src/server/ingestion/urgiis-cursor";
 import { URGIIS_TENANTS } from "../../src/server/ingestion/urgiis-configuration";
+import { UrgiisRunCursor } from "../../src/server/ingestion/urgiis-run-cursor";
+import {
+  createAutonomousRunner,
+  parseAutonomousRunStartPayload,
+} from "./autonomous-runner";
 import { UrgiisTenant } from "../../src/server/ingestion/urgiis-tenant";
 import { createWeberbrothersMemoryDetailCache } from "../../src/server/ingestion/weberbrothers-detail-cache";
 import {
@@ -348,9 +353,7 @@ function unpackSnapshotGzipSeed(path: string, wire: string): unknown {
   ).toString("utf8");
   const parsed: unknown = JSON.parse(json);
   const state =
-    typeof parsed === "object" &&
-    parsed !== null &&
-    "checkpointState" in parsed
+    typeof parsed === "object" && parsed !== null && "checkpointState" in parsed
       ? (parsed as { checkpointState: unknown }).checkpointState
       : parsed;
   parsedUrgiisSeedCache.set(path, { wire, state });
@@ -695,6 +698,8 @@ function boundChunkWarnings(warnings: readonly string[] | undefined): string[] {
 
 export interface ChunkRequestPayload {
   source: IngestionSource;
+  urgiisTenantCode?: string;
+  checkpointStateScope?: { readonly day: string; readonly runnerKey: string };
   day: string;
   runId: string;
   cursor?: unknown;
@@ -713,19 +718,29 @@ export async function handleChunkRequest(
 ) {
   const { source } = payload;
   const definition = DURABLE_SOURCE_DEFINITIONS[source];
+  const singleUrg =
+    source === "urgiis" && payload.urgiisTenantCode
+      ? URGIIS_TENANTS.filter((t) => t.code === payload.urgiisTenantCode)
+      : [];
   const cursor =
     payload.cursor === undefined
-      ? definition.initialCursor
-      : typeof payload.cursor === "string"
-        ? lastPacked !== null &&
-          lastPacked.source === source &&
-          payload.cursor === lastPacked.wire
-          ? lastPacked.cursor
-          : parseDurableSourceCursor(source, unpackCursor(payload.cursor))
-        : parseDurableSourceCursor(
-            source,
-            serializeDurableSourceCursor(payload.cursor as DurableSourceCursor),
-          );
+      ? singleUrg.length > 0
+        ? UrgiisRunCursor.initial(singleUrg)
+        : definition.initialCursor
+      : singleUrg.length > 0
+        ? ((typeof payload.cursor === "string"
+            ? UrgiisRunCursor.fromWire(unpackCursor(payload.cursor), singleUrg)
+            : UrgiisRunCursor.parse(payload.cursor, singleUrg)) as DurableSourceCursor)
+        : typeof payload.cursor === "string"
+          ? lastPacked !== null &&
+            lastPacked.source === source &&
+            payload.cursor === lastPacked.wire
+            ? lastPacked.cursor
+            : parseDurableSourceCursor(source, unpackCursor(payload.cursor))
+          : parseDurableSourceCursor(
+              source,
+              serializeDurableSourceCursor(payload.cursor as DurableSourceCursor),
+            );
 
   const envelope = parseSourceContextEnvelope(source, payload.sourceContext);
   const sourceContext = envelope.data;
@@ -815,6 +830,7 @@ export async function handleChunkRequest(
 
   const runtimeOptions: DurableSourceFetchRuntimeOptions = {
     loadCheckpointState,
+    ...(payload.urgiisTenantCode ? { urgiisTenantCode: payload.urgiisTenantCode } : {}),
     ...(sourceContext !== undefined ? { sourceContext } : {}),
     ...(loadUrgiisCensusSeed !== undefined ? { loadUrgiisCensusSeed } : {}),
     ...(autorecyclerOrgGeoStore !== undefined
@@ -962,6 +978,26 @@ export async function handleChunkRequest(
   let checkpointStatePersisted = false;
   let checkpointStatePath: string | undefined;
   let packedCheckpointState: string | undefined;
+  const makeStatePath = (isTerminal: boolean) => {
+    const scope = payload.checkpointStateScope;
+    if (!scope)
+      return isTerminal
+        ? buildR2TerminalCheckpointStatePath(payload.runId, source)
+        : buildR2CheckpointStatePath(payload.runId, source);
+    const safeRun = sanitizePathSegment(payload.runId);
+    return isTerminal
+      ? `${R2_TERMINAL_CHECKPOINT_STATE_PREFIX}${scope.runnerKey}/${safeRun}/${randomUUID()}.json.gz`
+      : `${R2_CHECKPOINT_STATE_PREFIX}${scope.day}/${scope.runnerKey}/${safeRun}-${randomUUID()}.json.gz`;
+  };
+  const withStatePath = (base: unknown, statePath: string) => {
+    const next = { ...(base as Record<string, unknown>), statePath };
+    return (
+      singleUrg.length > 0
+        ? UrgiisRunCursor.parse(next, singleUrg)
+        : parseDurableSourceCursor(source, JSON.stringify(next))
+    ) as typeof chunk.cursor;
+  };
+
   if (chunk.checkpointState !== undefined) {
     if (snapshotStore) {
       const statePathname = await snapshotStore.putCheckpointState({
@@ -969,25 +1005,11 @@ export async function handleChunkRequest(
         source,
         state: chunk.checkpointState,
       });
-      nextCursor = parseDurableSourceCursor(
-        source,
-        JSON.stringify({
-          ...(chunk.cursor as Record<string, unknown>),
-          statePath: statePathname,
-        }),
-      ) as typeof chunk.cursor;
+      nextCursor = withStatePath(chunk.cursor, statePathname);
       checkpointStatePersisted = true;
     } else if (typeof chunk.cursor === "object" && chunk.cursor !== null) {
-      const r2StatePath = terminal
-        ? buildR2TerminalCheckpointStatePath(payload.runId, source)
-        : buildR2CheckpointStatePath(payload.runId, source);
-      nextCursor = parseDurableSourceCursor(
-        source,
-        JSON.stringify({
-          ...(chunk.cursor as Record<string, unknown>),
-          statePath: r2StatePath,
-        }),
-      ) as typeof chunk.cursor;
+      const r2StatePath = makeStatePath(terminal);
+      nextCursor = withStatePath(chunk.cursor, r2StatePath);
       const packed = packCheckpointState(chunk.checkpointState);
       rememberCheckpointState(r2StatePath, chunk.checkpointState, packed);
       checkpointStatePath = r2StatePath;
@@ -1004,9 +1026,7 @@ export async function handleChunkRequest(
       const needsTerminalPromotion =
         terminal && isR2EphemeralCheckpointStatePath(existingStatePath);
       if (needsLegacyMigration || needsTerminalPromotion) {
-        const r2StatePath = terminal
-          ? buildR2TerminalCheckpointStatePath(payload.runId, source)
-          : buildR2CheckpointStatePath(payload.runId, source);
+        const r2StatePath = makeStatePath(terminal);
         let packed: string;
         if (
           payload.checkpointStatePath === existingStatePath &&
@@ -1022,13 +1042,7 @@ export async function handleChunkRequest(
           packed = packCheckpointState(state);
           rememberCheckpointState(r2StatePath, state, packed);
         }
-        nextCursor = parseDurableSourceCursor(
-          source,
-          JSON.stringify({
-            ...(nextCursor as Record<string, unknown>),
-            statePath: r2StatePath,
-          }),
-        ) as typeof chunk.cursor;
+        nextCursor = withStatePath(nextCursor, r2StatePath);
         checkpointStatePath = r2StatePath;
         packedCheckpointState = packed;
       } else {
@@ -1236,6 +1250,23 @@ export function createIngestionContainerHandler(options?: {
     }
   }
 
+  const autonomous = createAutonomousRunner({
+    secret,
+    overrideRecordingSink,
+    onRunStart: () => idleTracker?.onRequestStart(),
+    onRunEnd: () => idleTracker?.onRequestEnd(),
+    onLeaseRevoked: () => {
+      if (import.meta.main) process.exit(0);
+    },
+    runChunk: (p) =>
+      handleChunkRequest(p, fetcher, snapshotStore, Date.now(), loadLegacyBlobCheckpointState),
+  });
+
+  if (import.meta.main)
+    process.on("SIGTERM", () => {
+      void autonomous.checkpointAndStop().finally(() => process.exit(0));
+    });
+
   return async function fetch(request: Request): Promise<Response> {
     // Before the body is read: the Worker is already counting.
     const requestedAt = Date.now();
@@ -1251,6 +1282,20 @@ export function createIngestionContainerHandler(options?: {
           ready: true,
           sources: INGESTION_SOURCES.length,
         });
+      }
+
+      if (
+        request.method === "POST" &&
+        (url.pathname === "/run/start" || url.pathname === "/run/checkpoint-and-stop")
+      ) {
+        if (!isAuthorized(request.headers.get("authorization"), secret))
+          return new Response(null, { status: 401 });
+        if (url.pathname === "/run/checkpoint-and-stop")
+          return Response.json(await autonomous.checkpointAndStop());
+        const body = parseAutonomousRunStartPayload(await request.json().catch(() => null));
+        if (!body) return Response.json({ error: "Invalid start payload." }, { status: 400 });
+        const started = autonomous.start(body);
+        return Response.json(started, { status: started.status });
       }
 
       if (request.method === "POST" && url.pathname === "/crawl/chunk") {
