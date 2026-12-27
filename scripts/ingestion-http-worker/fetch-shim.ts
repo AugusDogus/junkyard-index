@@ -1,4 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  interceptRecordedResponse,
+  markPageRecorderFetchShimInstalled,
+  prepareRecordedFetch,
+} from "../../src/server/ingestion/page-recorder";
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const BLOCKED_DIAGNOSTIC_STATUSES = new Set([302, 307, 403, 429]);
@@ -46,17 +51,20 @@ export type FetchLike = (
 
 export function wrapWorkerFetch(baseFetch: FetchLike): FetchLike {
   return async (input, init): Promise<Response> => {
+    const prep = prepareRecordedFetch(input, init);
+    const activeInit = prep.init;
     const requestedRedirect =
-      init?.redirect ?? (input instanceof Request ? input.redirect : undefined);
+      activeInit?.redirect ??
+      (input instanceof Request ? input.redirect : undefined);
     if (requestedRedirect !== "error") {
-      const response = await baseFetch(input, init);
+      const response = await baseFetch(input, activeInit);
       recordResponseCfRay(response);
-      return response;
+      return interceptRecordedResponse(input, activeInit, response, Date.now(), prep.capture);
     }
 
-    const nextInit: RequestInit = { ...init, redirect: "manual" };
+    const nextInit: RequestInit = { ...activeInit, redirect: "manual" };
     const nextInput =
-      input instanceof Request && init?.redirect === undefined
+      input instanceof Request && activeInit?.redirect === undefined
         ? new Request(input, { redirect: "manual" })
         : input;
 
@@ -66,13 +74,14 @@ export function wrapWorkerFetch(baseFetch: FetchLike): FetchLike {
       REDIRECT_STATUSES.has(response.status) ||
       response.type === "opaqueredirect"
     ) {
+      interceptRecordedResponse(input, activeInit, new Response(null, { status: response.status, headers: response.headers }), Date.now(), prep.capture);
       const cfRay = response.headers.get("cf-ray")?.trim();
       await response.body?.cancel().catch(() => {});
       throw new TypeError(
         `Unexpected redirect (HTTP ${response.status}${cfRay ? `, cf-ray=${cfRay}` : ""}) while redirect mode is set to error.`,
       );
     }
-    return response;
+    return interceptRecordedResponse(input, activeInit, response, Date.now(), prep.capture);
   };
 }
 
@@ -82,5 +91,6 @@ export function installWorkerFetchShim(): void {
   if (installed) return;
   installed = true;
   const original = globalThis.fetch;
+  markPageRecorderFetchShimInstalled(original);
   globalThis.fetch = Object.assign(wrapWorkerFetch(original), original);
 }

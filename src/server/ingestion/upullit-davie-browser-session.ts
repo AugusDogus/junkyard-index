@@ -20,6 +20,7 @@ import {
   type UpullitDaviePage,
   UpullitDaviePageSchema,
 } from "./upullit-davie-client";
+import { recordCapturedPage } from "./page-recorder";
 
 const CDP_CONNECT_TIMEOUT_MS = 45_000;
 const BROWSER_REQUEST_TIMEOUT_MS = 30_000;
@@ -42,13 +43,8 @@ export interface UpullitDavieBrowserSession {
 }
 
 export type UpullitDavieInPageFetchResult =
-  | { readonly ok: true; readonly body: unknown }
-  | {
-      readonly ok: false;
-      readonly status: number;
-      readonly retryAfter: string | null;
-      readonly errorMessage?: string;
-    };
+  | { readonly ok: true; readonly body: unknown; readonly status?: number; readonly finalUrl?: string; readonly headers?: ReadonlyArray<readonly [string, string]> }
+  | { readonly ok: false; readonly status: number; readonly retryAfter: string | null; readonly errorMessage?: string; readonly finalUrl?: string; readonly headers?: ReadonlyArray<readonly [string, string]> };
 
 function toError(cause: unknown): Error {
   return cause instanceof Error ? cause : new Error(String(cause));
@@ -123,9 +119,11 @@ export function acquireUpullitDavieSession(
                       signal: controller.signal,
                     },
                   );
+                  const headers: [string, string][] = [];
+                  response.headers.forEach((v, k) => headers.push([k, v]));
                   if (response.ok) {
                     const body: unknown = await response.json();
-                    return { ok: true as const, body };
+                    return { ok: true as const, body, status: response.status, finalUrl: response.url, headers };
                   }
                   lastStatus = response.status;
                   lastRetryAfter = response.headers.get("retry-after");
@@ -243,7 +241,9 @@ export function fetchUpullitDaviePageFromEvaluator(
       }),
     );
 
+    const pageUrl = `${UPULLIT_DAVIE_ORIGIN}/api/inventory/search?page=${encodeURIComponent(String(pageNumber))}`;
     if (!result.ok) {
+      if (result.status > 0) recordCapturedPage({ transport: "browser", url: pageUrl, finalUrl: result.finalUrl, status: result.status, headers: result.headers, body: null });
       if (result.status === 429 || result.status >= 500) {
         const parsedRetryAfter = parseRetryAfterMs(
           result.retryAfter,
@@ -274,6 +274,8 @@ export function fetchUpullitDaviePageFromEvaluator(
         ),
       );
     }
+
+    recordCapturedPage({ transport: "browser", url: pageUrl, finalUrl: result.finalUrl, status: result.status ?? 200, headers: result.headers ?? [["content-type", "application/json"]], body: JSON.stringify(result.body) });
 
     return yield* Schema.decodeUnknown(UpullitDaviePageSchema)(
       result.body,

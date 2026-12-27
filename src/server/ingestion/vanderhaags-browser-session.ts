@@ -9,6 +9,7 @@ import {
   VANDERHAAGS_CATALOG_PATH,
   VANDERHAAGS_ORIGIN,
 } from "./vanderhaags-catalog";
+import { recordCapturedPage } from "./page-recorder";
 
 /** Since December 8, 2026 the site's AWS WAF answers HTTP 403 to every
  * Linux Chrome user agent, including Kernel's default, and serves Windows and
@@ -62,8 +63,8 @@ const blockedError = () =>
 const TRANSIENT_STATUS_RETRY_DELAYS = ["2 seconds", "4 seconds"] as const;
 
 export type VanderHaagsFetchOutcome =
-  | { readonly ok: true; readonly html: string }
-  | { readonly ok: false; readonly status: number; readonly reason: string };
+  | { readonly ok: true; readonly html: string; readonly status?: number; readonly finalUrl?: string; readonly headers?: ReadonlyArray<readonly [string, string]> }
+  | { readonly ok: false; readonly status: number; readonly reason: string; readonly finalUrl?: string; readonly headers?: ReadonlyArray<readonly [string, string]> };
 
 function isTransientServerStatus(status: number): boolean {
   return status === 500 || status === 502 || status === 503 || status === 504;
@@ -86,6 +87,7 @@ export function readVanderHaagsDocument(
         if (isBlocked()) return yield* Effect.fail(blockedError());
       }
       const outcome = yield* step("read " + path, readOnce);
+      recordCapturedPage({ transport: "browser", url: new URL(path, VANDERHAAGS_ORIGIN).toString(), finalUrl: outcome.finalUrl, status: outcome.status ?? 200, headers: outcome.headers, body: outcome.ok ? outcome.html : null });
       if (outcome.ok) return outcome.html;
       if (outcome.status === 403 || outcome.status === 429) {
         return yield* Effect.fail(blockedError());
@@ -163,7 +165,9 @@ export function acquireVanderHaagsSession(sessions: BrowserSessionLifecycle) {
         if (blocked || [403, 429].includes(response?.status() ?? 0))
           throw blockedError();
         await page.waitForSelector("#results .item-card", { timeout: 45_000 });
-        return page.content();
+        const html = await page.content();
+        recordCapturedPage({ transport: "browser", url: VANDERHAAGS_ORIGIN + VANDERHAAGS_CATALOG_PATH, finalUrl: response?.url(), status: response?.status() ?? 200, headers: (await response?.headersArray())?.map((e) => [e.name, e.value] as const), body: html });
+        return html;
       },
       catch: (cause) =>
         cause instanceof VanderHaagsSessionError
@@ -209,6 +213,8 @@ export function acquireVanderHaagsSession(sessions: BrowserSessionLifecycle) {
                     signal: AbortSignal.timeout(30_000),
                     headers: { Accept: "text/html" },
                   });
+                  const headers: [string, string][] = [];
+                  r.headers.forEach((v, k) => headers.push([k, v]));
                   const contentType = r.headers
                     .get("content-type")
                     ?.split(";")[0]
@@ -222,6 +228,8 @@ export function acquireVanderHaagsSession(sessions: BrowserSessionLifecycle) {
                     return {
                       ok: false,
                       status: r.status,
+                      finalUrl: r.url,
+                      headers,
                       reason:
                         "Vander Haags inventory returned HTTP " +
                         r.status +
@@ -233,11 +241,13 @@ export function acquireVanderHaagsSession(sessions: BrowserSessionLifecycle) {
                     return {
                       ok: false,
                       status: r.status,
+                      finalUrl: r.url,
+                      headers,
                       reason:
                         "Vander Haags response exceeded the document budget",
                     };
                   }
-                  return { ok: true, html };
+                  return { ok: true, html, status: r.status, finalUrl: r.url, headers };
                 },
                 url.pathname + url.search,
               ),

@@ -41,6 +41,7 @@ export const ingestionContainerProps = Effect.gen(function* () {
   const boatToken = yield* Config.option(Config.Redacted("BOAT_READER_TOKEN"));
   const donorMirrorToken = yield* Config.option(Config.Redacted("PARALLEL_ORACLE_KEY"));
   const donorMirrorUrl = yield* Config.option(Config.NonEmptyString("DONOR_PHOTO_MIRROR_URL"));
+  const recordingsUrl = yield* Config.option(Config.NonEmptyString("INGESTION_RECORDINGS_URL"));
   const appUrl = yield* Config.option(Config.NonEmptyString("NEXT_PUBLIC_APP_URL"));
   const hollanderYards = yield* Config.option(Config.NonEmptyString("HOLLANDER_NATIVE_YARDS"));
   // Temporary one-run read-only cutover fallback so existing Vercel Blob
@@ -64,6 +65,10 @@ export const ingestionContainerProps = Effect.gen(function* () {
       CONTAINER_IDLE_SHUTDOWN_MS: String(IDLE_SHUTDOWN_MS),
       NEXT_PUBLIC_APP_URL: Option.getOrElse(appUrl, () => "https://junkyardindex.com"),
       INGESTION_CONTAINER_SECRET: secret,
+      INGESTION_RECORDINGS_URL: Option.getOrElse(
+        recordingsUrl,
+        () => "https://junkyard-index-daily-ingestion.augusdogus.workers.dev",
+      ),
       ...(Option.isSome(browserbaseKey)
         ? { BROWSERBASE_API_KEY: browserbaseKey.value }
         : undefined),

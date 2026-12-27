@@ -10,9 +10,11 @@ import * as Cloudflare from "alchemy/Cloudflare";
 import { ConfigProvider, Context, Effect, Layer, Match, Redacted, Schema } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import {
+  bindHttpRunnerRecordingsBucket,
   buildHttpRunnerChunkRequest,
   DEFAULT_HTTP_RUNNER_PLACEMENT_REGION,
   ingestionHttpRunnerProps,
+  RECORDINGS_BUCKET_BINDING_NAME,
 } from "./http-runner-worker.ts";
 import { bindDailyIngestionHttpRunner } from "../ingestion-worker.ts";
 
@@ -640,6 +642,52 @@ describe("IngestionHttpRunner US placement and HTTP Service Binding", () => {
         cfRay: undefined,
         upstreamCfRay: "a6f705c2f806a6be-IAD",
       });
+    } finally {
+      globalThis.__ALCHEMY_RUNTIME__ = previousRuntimeFlag;
+    }
+  });
+
+  it("binds HandoffSnapshots to IngestionHttpRunner as RECORDINGS_BUCKET", async () => {
+    interface R2BindingEntry {
+      readonly type: string;
+      readonly name: string;
+      readonly bucketName: Cloudflare.R2.Bucket["bucketName"];
+    }
+
+    const recordedBindings: Array<{ readonly bindings: ReadonlyArray<R2BindingEntry> }> = [];
+
+    const hostWorker = {
+      bind: (_sid: string, binding: { readonly bindings: ReadonlyArray<R2BindingEntry> }) =>
+        Effect.sync(() => {
+          recordedBindings.push(binding);
+        }),
+    };
+
+    const testStack = {
+      name: "junkyard-index",
+      stage: "test",
+      resources: {},
+      bindings: {},
+      actions: {},
+    };
+
+    const previousRuntimeFlag = globalThis.__ALCHEMY_RUNTIME__;
+
+    try {
+      globalThis.__ALCHEMY_RUNTIME__ = false;
+
+      await Effect.runPromise(
+        bindHttpRunnerRecordingsBucket(
+          Cloudflare.R2.Bucket.ref("HandoffSnapshots"),
+          Effect.succeed(hostWorker),
+        ).pipe(Effect.provideService(Stack, testStack), Effect.provideService(Stage, "test")),
+      );
+
+      expect(recordedBindings).toHaveLength(1);
+      expect(recordedBindings[0]?.bindings).toHaveLength(1);
+      expect(recordedBindings[0]?.bindings[0]?.type).toBe("r2_bucket");
+      expect(recordedBindings[0]?.bindings[0]?.name).toBe(RECORDINGS_BUCKET_BINDING_NAME);
+      expect(recordedBindings[0]?.bindings[0]?.bucketName).toBeDefined();
     } finally {
       globalThis.__ALCHEMY_RUNTIME__ = previousRuntimeFlag;
     }

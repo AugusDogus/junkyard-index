@@ -1,4 +1,5 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
+import { runWithWorkerRecordingsBucket } from "../../src/server/ingestion/page-recorder";
 import {
   installWorkerFetchShim,
   observedUpstreamCfRay,
@@ -19,18 +20,20 @@ async function handleWithDiagnostics(
   request: Request,
 ): Promise<Response> {
   const handler = getWorkerHandler(env);
-  return runWithWorkerFetchDiagnostics(async (diagnostics) => {
-    const response = await handler(request);
-    const upstreamCfRay = observedUpstreamCfRay(diagnostics);
-    if (!upstreamCfRay) return response;
-    const headers = new Headers(response.headers);
-    headers.set(UPSTREAM_CF_RAY_HEADER, upstreamCfRay);
-    return new Response(response.body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
-  });
+  return runWithWorkerRecordingsBucket(env.RECORDINGS_BUCKET, () =>
+    runWithWorkerFetchDiagnostics(async (diagnostics) => {
+      const response = await handler(request);
+      const upstreamCfRay = observedUpstreamCfRay(diagnostics);
+      if (!upstreamCfRay) return response;
+      const headers = new Headers(response.headers);
+      headers.set(UPSTREAM_CF_RAY_HEADER, upstreamCfRay);
+      return new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      });
+    }),
+  );
 }
 
 export default class IngestionHttpRunnerEntrypoint extends WorkerEntrypoint<WorkerEnvBindings> {

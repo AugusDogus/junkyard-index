@@ -46,6 +46,8 @@ import {
   buildHttpRunnerChunkRequest,
   IngestionHttpRunner,
 } from "./ingestion/http-runner-worker.ts";
+import { HANDOFF_SNAPSHOTS_LIFECYCLE_RULES, handoffSnapshots } from "./ingestion/handoff-bucket.ts";
+import { handleRecordingUploadRequest, parseRecordingSources } from "./ingestion/recordings.ts";
 import { isWorkerHttpSource } from "./ingestion/worker-http-sources.ts";
 import {
   IngestionDay,
@@ -136,38 +138,7 @@ class IngestionPassRunner extends Cloudflare.DurableObject<
   IngestionPassRunnerRpc
 >()("IngestionPassRunner") {}
 
-const PROGRESS_CHECKPOINT_RETENTION_SECONDS = 60 * 60 * 24 * 7;
-
-export const HANDOFF_SNAPSHOTS_LIFECYCLE_RULES = [
-  {
-    id: "expire-progress-checkpoints",
-    prefix: "progress/v2/",
-    deleteObjectsTransition: {
-      condition: { type: "Age" as const, maxAge: PROGRESS_CHECKPOINT_RETENTION_SECONDS },
-    },
-  },
-  {
-    id: "expire-checkpoint-states",
-    prefix: "checkpoint-state/v1/",
-    deleteObjectsTransition: {
-      condition: { type: "Age" as const, maxAge: PROGRESS_CHECKPOINT_RETENTION_SECONDS },
-    },
-  },
-  {
-    id: "expire-rehearsals",
-    prefix: "rehearsals/",
-    deleteObjectsTransition: {
-      condition: { type: "Age" as const, maxAge: PROGRESS_CHECKPOINT_RETENTION_SECONDS },
-    },
-  },
-];
-
-// Terminal checkpoint states (`terminal-checkpoint-state/v1/`) and terminal
-// cursors (`terminal-cursor/v1/`) stay outside every age-expiry prefix so
-// multi-day baselines never expire.
-const handoffSnapshots = Cloudflare.R2.Bucket("HandoffSnapshots", {
-  lifecycleRules: HANDOFF_SNAPSHOTS_LIFECYCLE_RULES,
-});
+export { HANDOFF_SNAPSHOTS_LIFECYCLE_RULES };
 
 const passCron = "*/5 4-23 * * *";
 const CRON_BATCH_LIMIT = 24;
@@ -241,6 +212,7 @@ const operatorKey = Config.option(Config.Redacted("INGESTION_OPERATOR_KEY"));
 const containerUrl = Config.option(Config.NonEmptyString("INGESTION_CONTAINER_URL"));
 const containerSecret = Config.option(Config.Redacted("INGESTION_CONTAINER_SECRET"));
 const enabledSourcesEnv = Config.option(Config.String("INGESTION_ENABLED_SOURCES"));
+const recordingSourcesEnv = Config.option(Config.String("INGESTION_RECORDING_SOURCES"));
 const betterStackProvidersEnv = Config.option(Config.Redacted("BETTERSTACK_PROVIDERS"));
 const betterStackApiTokenEnv = Config.option(Config.Redacted("BETTERSTACK_API_TOKEN"));
 const betterStackStatusPageIdEnv = Config.option(Config.String("BETTERSTACK_STATUS_PAGE_ID"));
@@ -715,6 +687,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
     };
 
   const rawEnabled = yield* enabledSourcesEnv;
+  const recordingSources = parseRecordingSources(Option.getOrUndefined(yield* recordingSourcesEnv));
 
   const enabled = selectPassSources(
     parseEnabledSources(Option.getOrUndefined(rawEnabled)),
@@ -853,6 +826,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                   resumeDays: RESUME_DAYS[source] ?? 0,
                   withPublishLock,
                   shouldDrain,
+                  ...(recordingSources.has(source) ? { recordingEnabled: true } : undefined),
                   onPublished: saveHandoff,
                   onDiagnostics: saveDiagnostics,
                   onProviderStatus: (state) => reportProviderStatus(source, state),
@@ -1014,6 +988,7 @@ export default DailyIngestion.make(
     const url = yield* containerUrl.pipe(Effect.orDie);
     const sec = yield* containerSecret.pipe(Effect.orDie);
     const enabled = yield* enabledSourcesEnv.pipe(Effect.orDie);
+    const recordingSources = yield* recordingSourcesEnv.pipe(Effect.orDie);
     const bsProviders = optionalNonEmptyRedacted(yield* betterStackProvidersEnv.pipe(Effect.orDie));
     const bsApiToken = optionalNonEmptyRedacted(yield* betterStackApiTokenEnv.pipe(Effect.orDie));
     const opsUrl = optionalNonEmptyRedacted(yield* opsWebhookUrlEnv.pipe(Effect.orDie));
@@ -1030,6 +1005,8 @@ export default DailyIngestion.make(
     if (Option.isSome(sec)) env.INGESTION_CONTAINER_SECRET = Redacted.value(sec.value);
 
     if (Option.isSome(enabled)) env.INGESTION_ENABLED_SOURCES = enabled.value;
+
+    if (Option.isSome(recordingSources)) env.INGESTION_RECORDING_SOURCES = recordingSources.value;
 
     if (bsProviders !== undefined) env.BETTERSTACK_PROVIDERS = bsProviders;
 
@@ -1417,12 +1394,37 @@ export default DailyIngestion.make(
     return {
       fetch: Effect.gen(function* () {
         const req = yield* HttpServerRequest.HttpServerRequest;
+        const url = new URL(req.originalUrl);
+
+        if (req.method === "PUT" && url.pathname.startsWith("/internal/recordings/")) {
+          const expectedSecret = yield* containerSecret;
+
+          const uploadResponse = yield* handleRecordingUploadRequest({
+            authorized: authorized(req.headers.authorization, expectedSecret),
+            pathname: url.pathname,
+            contentLengthHeader: req.headers["content-length"],
+            stream: req.stream,
+            bucket: handoffBucket,
+          });
+
+          if (uploadResponse.body !== undefined) {
+            return yield* HttpServerResponse.json(uploadResponse.body, {
+              status: uploadResponse.status,
+              headers: { "cache-control": "private, no-store" },
+            });
+          }
+
+          return HttpServerResponse.empty({
+            status: uploadResponse.status,
+            headers: { "cache-control": "private, no-store" },
+          });
+        }
+
         const expected = yield* operatorKey;
 
         if (!authorized(req.headers.authorization, expected))
           return HttpServerResponse.empty({ status: 401 });
 
-        const url = new URL(req.originalUrl);
         const nowMs = yield* Clock.currentTimeMillis;
 
         if (req.method === "GET" && url.pathname === "/status") {

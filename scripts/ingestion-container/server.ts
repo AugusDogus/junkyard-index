@@ -35,6 +35,11 @@ import {
 } from "../../src/server/ingestion/source-crawl-context";
 import { URGIIS_MAX_CURSOR_BYTES } from "../../src/server/ingestion/urgiis-cursor";
 import { createWeberbrothersMemoryDetailCache } from "../../src/server/ingestion/weberbrothers-detail-cache";
+import {
+  installPageRecorderFetchShim,
+  withRequestChunkRecorder,
+  type ChunkRecordingSink,
+} from "../../src/server/ingestion/page-recorder";
 
 const DEFAULT_DEFERRAL_DELAY_MS = 5 * 60_000;
 const MIN_DEFERRAL_DELAY_MS = 60_000;
@@ -1145,6 +1150,7 @@ export function createIngestionContainerHandler(options?: {
   maxVehiclesPerResponse?: number;
   idleTracker?: Pick<IdleShutdownTracker, "onRequestStart" | "onRequestEnd">;
   disallowedSources?: ReadonlySet<string>;
+  recordingSink?: ChunkRecordingSink;
 }) {
   const secret = options?.secret ?? process.env.INGESTION_CONTAINER_SECRET;
   const fetcher = options?.fetcher;
@@ -1152,6 +1158,7 @@ export function createIngestionContainerHandler(options?: {
   const loadLegacyBlobCheckpointState = options?.loadLegacyBlobCheckpointState;
   const idleTracker = options?.idleTracker;
   const disallowedSources = options?.disallowedSources;
+  const overrideRecordingSink = options?.recordingSink;
   const maxVehiclesPerResponse = Math.max(
     1,
     options?.maxVehiclesPerResponse ?? DEFAULT_MAX_VEHICLES_PER_RESPONSE,
@@ -1255,6 +1262,8 @@ export function createIngestionContainerHandler(options?: {
         }
 
         const source = candidate.source as IngestionSource;
+        const day = candidate.day;
+        const runId = candidate.runId;
         const now = Date.now();
 
         if (batchContinuation !== null) {
@@ -1321,23 +1330,26 @@ export function createIngestionContainerHandler(options?: {
           candidate.checkpointStatePath.length > 0
             ? candidate.checkpointStatePath
             : undefined;
-
         try {
-          const result = await handleChunkRequest(
-            {
-              source,
-              day: candidate.day,
-              runId: candidate.runId,
-              cursor: candidate.cursor,
-              checkpointState: candidate.checkpointState,
-              checkpointStatePath,
-              previousCursor: candidate.previousCursor,
-              sourceContext: candidate.sourceContext,
-            },
-            fetcher,
-            snapshotStore,
-            requestedAt,
-            loadLegacyBlobCheckpointState,
+          const result = await withRequestChunkRecorder(
+            { source, day, runId, rawRecording: candidate.recording, secret, overrideSink: overrideRecordingSink },
+            () =>
+              handleChunkRequest(
+                {
+                  source,
+                  day,
+                  runId,
+                  cursor: candidate.cursor,
+                  checkpointState: candidate.checkpointState,
+                  checkpointStatePath,
+                  previousCursor: candidate.previousCursor,
+                  sourceContext: candidate.sourceContext,
+                },
+                fetcher,
+                snapshotStore,
+                requestedAt,
+                loadLegacyBlobCheckpointState,
+              ),
           );
 
           if (result.vehicles.length <= maxVehiclesPerResponse) {
@@ -1408,6 +1420,7 @@ export function createIngestionContainerHandler(options?: {
 }
 
 if (import.meta.main) {
+  installPageRecorderFetchShim();
   const port = Number(process.env.PORT ?? "8080");
   const idleMs = parseIdleShutdownMs(process.env.CONTAINER_IDLE_SHUTDOWN_MS);
   let stopIdleTimer = () => {};

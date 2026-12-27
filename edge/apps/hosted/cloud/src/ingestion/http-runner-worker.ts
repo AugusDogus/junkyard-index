@@ -2,8 +2,10 @@ import { resolve } from "node:path";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { Config, Effect, Option } from "effect";
 import { HttpClientRequest, HttpServerResponse } from "effect/http";
+import { handoffSnapshots } from "./handoff-bucket.ts";
 
 export const DEFAULT_HTTP_RUNNER_PLACEMENT_REGION = "aws:us-east-1";
+export const RECORDINGS_BUCKET_BINDING_NAME = "RECORDINGS_BUCKET";
 
 const INGESTION_HTTP_RUNNER_CHUNK_URL = "http://ingestion-http-runner/crawl/chunk";
 
@@ -75,13 +77,45 @@ export const ingestionHttpRunnerProps = Effect.gen(function* () {
   };
 });
 
+type R2BucketBindTarget = {
+  readonly bind: (
+    sid: string,
+    binding: {
+      readonly bindings: Array<{
+        readonly type: "r2_bucket";
+        readonly name: string;
+        readonly bucketName: Cloudflare.R2.Bucket["bucketName"];
+      }>;
+    },
+  ) => Effect.Effect<void>;
+};
+
+export const bindHttpRunnerRecordingsBucket = <R, S>(
+  bucketEffect: Effect.Effect<Cloudflare.R2.Bucket, never, R>,
+  hostEffect: Effect.Effect<R2BucketBindTarget, never, S>,
+) =>
+  Effect.gen(function* () {
+    if (globalThis.__ALCHEMY_RUNTIME__) return;
+    const self = yield* hostEffect;
+    const bucket = yield* bucketEffect;
+    yield* self.bind(RECORDINGS_BUCKET_BINDING_NAME, {
+      bindings: [
+        { type: "r2_bucket", name: RECORDINGS_BUCKET_BINDING_NAME, bucketName: bucket.bucketName },
+      ],
+    });
+  });
+
 export const IngestionHttpRunnerLive = IngestionHttpRunner.make(
   Effect.gen(function* () {
     if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url };
 
     return yield* ingestionHttpRunnerProps;
   }),
-  Effect.succeed({
-    fetch: Effect.succeed(HttpServerResponse.empty({ status: 404 })),
+  Effect.gen(function* () {
+    yield* bindHttpRunnerRecordingsBucket(handoffSnapshots, Cloudflare.Worker);
+
+    return {
+      fetch: Effect.succeed(HttpServerResponse.empty({ status: 404 })),
+    };
   }),
 );
