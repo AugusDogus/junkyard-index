@@ -1167,11 +1167,16 @@ export const dailyIngestionProps = Effect.gen(function* () {
   };
 });
 
+const noErr = Effect.catchCause(() => Effect.succeed(Option.none()));
+
+const onPh = <A, E>(e: Effect.Effect<A, E, RuntimeContext>) =>
+  e.pipe(Effect.provide(RuntimeContext.phantom));
+
 export const createAutonomousCoordinatorDo = (
   deps: {
     readonly storage: AutonomousDoStorage;
     readonly bucket: HandoffBucket & StreamingAutonomousBucket;
-    readonly database: Layer.Layer<SqlClient.SqlClient>;
+    readonly database: Layer.Layer<SqlClient.SqlClient, unknown>;
     readonly autoSlotFor: (key: AutonomousRunnerKey) => {
       readonly startRun: (
         body: string,
@@ -1180,14 +1185,10 @@ export const createAutonomousCoordinatorDo = (
       readonly checkpointAndStop: (auth: string) => Effect.Effect<unknown, unknown, RuntimeContext>;
       readonly destroy: () => Effect.Effect<unknown, unknown, RuntimeContext>;
     };
-    readonly checkpointStateStore: CheckpointStateStore;
-    readonly kernelUsageStore: KernelUsageLedgerStore;
-    readonly autorecyclerOrgGeoStore: AutorecyclerOrgGeoLedgerStore;
-    readonly weberbrothersDetailCacheStore: WeberbrothersDetailCacheStore;
-    readonly yardDropGuardStore: YardDropGuardStore;
-    readonly onPublished: (snapshot: HandoffSnapshot) => Effect.Effect<void>;
-    readonly onDiagnostics: (diagnostics: RunDiagnostics) => Effect.Effect<void>;
-    readonly onTerminalCursor: (record: TerminalCursorRecord) => Effect.Effect<boolean>;
+    readonly publishHooks: Omit<
+      Parameters<typeof publishAutonomousManifest>[0],
+      "permit" | "bucket"
+    >;
     readonly now?: () => Effect.Effect<number>;
     readonly leaseFactory?: Parameters<typeof createAutonomousDoRuntime>[0]["leaseFactory"];
     readonly betterStackFetch?: BetterStackFetch;
@@ -1197,11 +1198,6 @@ export const createAutonomousCoordinatorDo = (
   Effect.gen(function* () {
     const withConfig = <A, E, R>(e: Effect.Effect<A, E, R>) =>
       e.pipe(Effect.provide(runtimeConfigLayer));
-
-    const noErr = Effect.catchCause(() => Effect.succeed(Option.none()));
-
-    const onPh = <A, E>(e: Effect.Effect<A, E, RuntimeContext>) =>
-      e.pipe(Effect.provide(RuntimeContext.phantom));
 
     const now = deps.now ?? (() => Clock.currentTimeMillis);
 
@@ -1225,16 +1221,9 @@ export const createAutonomousCoordinatorDo = (
         Effect.gen(function* () {
           if (eff.tag === "StartPublish") {
             const outcome = yield* publishAutonomousManifest({
+              ...deps.publishHooks,
               permit: eff.permit,
               bucket: deps.bucket,
-              checkpointStateStore: deps.checkpointStateStore,
-              kernelUsageStore: deps.kernelUsageStore,
-              autorecyclerOrgGeoStore: deps.autorecyclerOrgGeoStore,
-              weberbrothersDetailCacheStore: deps.weberbrothersDetailCacheStore,
-              yardDropGuardStore: deps.yardDropGuardStore,
-              onPublished: deps.onPublished,
-              onDiagnostics: deps.onDiagnostics,
-              onTerminalCursor: deps.onTerminalCursor,
             }).pipe(Effect.provide(deps.database));
 
             if (doRuntime) yield* doRuntime.publishResult(eff.permit, outcome);
@@ -1247,7 +1236,10 @@ export const createAutonomousCoordinatorDo = (
           if (Option.isNone(sec)) return;
 
           const auth = containerSecretHeader(sec.value);
-          const slot = deps.autoSlotFor(eff.tag === "StartContainer" ? eff.lease.runnerKey : eff.key);
+
+          const slot = deps.autoSlotFor(
+            eff.tag === "StartContainer" ? eff.lease.runnerKey : eff.key,
+          );
 
           if (eff.tag !== "StartContainer") {
             yield* onPh(
@@ -1272,7 +1264,8 @@ export const createAutonomousCoordinatorDo = (
             recordingSources: parseRecordingSources(
               Option.getOrUndefined(yield* recordingSourcesEnv.pipe(noErr)),
             ),
-            loadSourceContext: (s) => loadSourceCrawlContextData(s).pipe(Effect.provide(deps.database)),
+            loadSourceContext: (s) =>
+              loadSourceCrawlContextData(s).pipe(Effect.provide(deps.database)),
           });
 
           const body = JSON.stringify({
@@ -1578,7 +1571,6 @@ export default DailyIngestion.make(
     const passRunnerNamespace = yield* IngestionPassRunner.pipe(Effect.provide(passRunnerLive));
 
     const autoSlotFor = (key: AutonomousRunnerKey) => autoBasicNamespace.getByName(key);
-    const noErr = Effect.catchCause(() => Effect.succeed(Option.none()));
 
     const parseAuto = (v: Option.Option<string>) =>
       parseAutonomousSources(Option.getOrUndefined(v));
@@ -1607,14 +1599,16 @@ export default DailyIngestion.make(
               bucket: handoffBucket,
               database,
               autoSlotFor,
-              checkpointStateStore,
-              kernelUsageStore,
-              autorecyclerOrgGeoStore,
-              weberbrothersDetailCacheStore,
-              yardDropGuardStore,
-              onPublished: saveHandoff,
-              onDiagnostics: saveDiagnostics,
-              onTerminalCursor: saveTerminalCursor,
+              publishHooks: {
+                checkpointStateStore,
+                kernelUsageStore,
+                autorecyclerOrgGeoStore,
+                weberbrothersDetailCacheStore,
+                yardDropGuardStore,
+                onPublished: saveHandoff,
+                onDiagnostics: saveDiagnostics,
+                onTerminalCursor: saveTerminalCursor,
+              },
             },
             runtimeConfigLayer,
           );
