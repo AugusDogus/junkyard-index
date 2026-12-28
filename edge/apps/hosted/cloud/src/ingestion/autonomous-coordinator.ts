@@ -1,8 +1,9 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { URGIIS_TENANTS } from "@junkyard-index/crawlers/urgiis-tenant";
 import { activeIngestionSources, type IngestionSource } from "@junkyard-index/inventory/source";
-import type { IngestionDay, IngestionSourceDay } from "./contracts.ts";
+import type { IngestionDay, IngestionSourceDay, KernelUsageEvent } from "./contracts.ts";
 import { sharedOriginConcurrencyLimit, sharedOriginGroup } from "./schedule.ts";
+import { METERED_KERNEL_SOURCES } from "./source-context.ts";
 
 export const WATCHDOG_INTERVAL_MS = 60_000;
 export const WATCHDOG_HEARTBEAT_TIMEOUT_MS = 180_000;
@@ -13,7 +14,10 @@ export const MAX_LAUNCH_TIMEOUTS_PER_DAY = 3;
 export const MAX_FAILURE_ATTEMPTS = 3;
 export const FAILURE_RETRY_DELAY_MS = 2 * 60 * 60_000;
 export const MAX_COOLDOWNS_PER_DAY = 8;
-export const MAX_PUBLISH_ATTEMPTS = 3;
+export const MAX_PUBLISH_ATTEMPTS = 4;
+export const PUBLISH_RETRY_BASE_DELAY_MS = 15_000;
+export const PUBLISH_RETRY_MAX_DELAY_MS = 60_000;
+export const PUBLISH_PAUSED_RETRY_DELAY_MS = 60_000;
 export const MAX_AUTONOMOUS_DRAIN_TTL_MS = 15 * 60_000;
 export const AUTONOMOUS_RUN_ID_PREFIX = "auto-";
 
@@ -101,6 +105,8 @@ export type AutonomousRunnerState =
       readonly fails: number;
       readonly tries: number;
       readonly startedAt: number;
+      readonly retryAt?: number;
+      readonly paused?: boolean;
       readonly planStartedAt?: number;
       readonly republish?: boolean;
     }
@@ -130,14 +136,24 @@ export interface CoordinatorSnapshot {
 export type ContainerCallback =
   | { readonly kind: "heartbeat"; readonly prog: number; readonly cp: string | null }
   | { readonly kind: "complete"; readonly manifest: string }
-  | { readonly kind: "failed"; readonly error: string; readonly cp: string | null }
+  | {
+      readonly kind: "failed";
+      readonly error: string;
+      readonly cp: string | null;
+      readonly kernelUsageEvents?: readonly KernelUsageEvent[];
+    }
   | {
       readonly kind: "cooldown";
       readonly retryMs: number;
       readonly mode: "refusal" | "transient";
       readonly cp: string | null;
+      readonly kernelUsageEvents?: readonly KernelUsageEvent[];
     }
-  | { readonly kind: "interrupted_deploy"; readonly cp: string | null };
+  | {
+      readonly kind: "interrupted_deploy";
+      readonly cp: string | null;
+      readonly kernelUsageEvents?: readonly KernelUsageEvent[];
+    };
 
 export type CoordinatorEffect =
   | { readonly tag: "StartContainer"; readonly lease: ActiveRunLease; readonly cp: string | null }
@@ -146,10 +162,18 @@ export type CoordinatorEffect =
       readonly key: AutonomousRunnerKey;
       readonly runId: string;
     }
-  | { readonly tag: "StartPublish"; readonly permit: PublishPermit };
+  | { readonly tag: "StartPublish"; readonly permit: PublishPermit }
+  | {
+      readonly tag: "MergeKernelUsage";
+      readonly key: AutonomousRunnerKey;
+      readonly runId: string;
+      readonly day: Day;
+      readonly events?: readonly KernelUsageEvent[];
+    };
 
 export type PublishOutcome =
   | { readonly kind: "published"; readonly accepted: number }
+  | { readonly kind: "paused"; readonly error: string }
   | { readonly kind: "held_failed" | "rejected"; readonly error: string };
 
 const EMPTY_META: Meta = {
@@ -465,6 +489,27 @@ export function createCoordinator(
     });
   };
 
+  const publishRetryDelayMs = (tries: number) =>
+    Math.min(PUBLISH_RETRY_MAX_DELAY_MS, PUBLISH_RETRY_BASE_DELAY_MS * 2 ** Math.max(0, tries - 1));
+
+  const enqueueKernelUsageMerge = (
+    fx: CoordinatorEffect[],
+    key: AutonomousRunnerKey,
+    runId: string,
+    runDay: Day,
+    events?: readonly KernelUsageEvent[],
+  ) => {
+    if (!METERED_KERNEL_SOURCES.has(sourceOfRunnerKey(key))) return;
+
+    fx.push({
+      tag: "MergeKernelUsage",
+      key,
+      runId,
+      day: runDay,
+      ...(events && events.length > 0 ? { events } : undefined),
+    });
+  };
+
   const enqueuePub = (
     key: AutonomousRunnerKey,
     runDay: Day,
@@ -475,12 +520,16 @@ export function createCoordinator(
     republish?: boolean,
     tries = 0,
     planStartedAt?: number,
+    retryAt?: number,
+    paused?: boolean,
   ) => {
     const dayStart = Date.parse(`${runDay}T00:00:00.000Z`);
     const dayEnd = Date.parse(`${runDay}T23:59:59.999Z`);
 
     const anchored =
       planStartedAt ?? (ms >= dayStart ? Math.min(Math.trunc(ms), dayEnd) : undefined);
+
+    const isPaused = Boolean(paused) || isRunnerPaused(key);
 
     publishQueue.push(key);
     runners.set(key, {
@@ -491,6 +540,8 @@ export function createCoordinator(
       fails,
       tries,
       startedAt: 0,
+      ...(retryAt !== undefined ? { retryAt } : undefined),
+      ...(isPaused ? { paused: true } : undefined),
       ...(anchored !== undefined ? { planStartedAt: anchored } : undefined),
       ...(republish ? { republish: true } : undefined),
     });
@@ -525,26 +576,57 @@ export function createCoordinator(
       }
     }
 
-    while (activePublish === null && publishQueue.length > 0) {
-      const key = publishQueue.shift();
-      const prev = key ? runners.get(key) : undefined;
+    if (activePublish === null && publishQueue.length > 0 && !isPauseCheckUnavailable()) {
+      let readyIdx = -1;
 
-      if (!key || prev?.tag !== "PUBLISH_QUEUED") continue;
+      for (let i = 0; i < publishQueue.length;) {
+        const key = publishQueue[i];
+        const prev = key ? runners.get(key) : undefined;
 
-      const nextTries = prev.tries + 1;
+        if (!key || prev?.tag !== "PUBLISH_QUEUED") {
+          publishQueue.splice(i, 1);
+          continue;
+        }
 
-      // SAFETY: single PublishPermit gatekeeper when activePublish is null.
-      activePublish = {
-        runnerKey: key,
-        runId: prev.runId,
-        manifest: prev.manifest,
-        day: prev.day,
-        attempt: nextTries,
-        ...(prev.planStartedAt !== undefined ? { planStartedAt: prev.planStartedAt } : undefined),
-        ...(prev.republish ? { republish: true } : undefined),
-      } as PublishPermit;
-      fx.push({ tag: "StartPublish", permit: activePublish });
-      runners.set(key, { ...prev, tag: "PUBLISHING", tries: nextTries, startedAt: ms });
+        if (isRunnerPaused(key)) {
+          if (!prev.paused) runners.set(key, { ...prev, paused: true });
+
+          i += 1;
+          continue;
+        }
+
+        if (prev.retryAt === undefined || ms >= prev.retryAt) {
+          readyIdx = i;
+          break;
+        }
+
+        i += 1;
+      }
+
+      if (readyIdx >= 0) {
+        const [key] = publishQueue.splice(readyIdx, 1);
+        const prev = key ? runners.get(key) : undefined;
+
+        if (key && prev?.tag === "PUBLISH_QUEUED") {
+          const nextTries = prev.tries + 1;
+
+          // SAFETY: single PublishPermit gatekeeper when activePublish is null.
+          activePublish = {
+            runnerKey: key,
+            runId: prev.runId,
+            manifest: prev.manifest,
+            day: prev.day,
+            attempt: nextTries,
+            ...(prev.planStartedAt !== undefined
+              ? { planStartedAt: prev.planStartedAt }
+              : undefined),
+            ...(prev.republish ? { republish: true } : undefined),
+          } as PublishPermit;
+          fx.push({ tag: "StartPublish", permit: activePublish });
+          const { retryAt: _clearedRetryAt, paused: _clearedPaused, ...restPrev } = prev;
+          runners.set(key, { ...restPrev, tag: "PUBLISHING", tries: nextTries, startedAt: ms });
+        }
+      }
     }
   };
 
@@ -589,8 +671,23 @@ export function createCoordinator(
     activePublish = null;
 
     if (outcome.kind === "published") markPublished(key, cur.day, cur.runId, outcome.accepted);
-    else if (outcome.kind === "rejected")
+    else if (outcome.kind === "rejected") {
       runners.set(key, { tag: "REJECTED", day: cur.day, error: outcome.error });
+      enqueueKernelUsageMerge(fx, key, cur.runId, cur.day);
+    } else if (outcome.kind === "paused")
+      enqueuePub(
+        key,
+        cur.day,
+        cur.runId,
+        cur.manifest,
+        cur.fails,
+        ms,
+        cur.republish,
+        Math.max(0, cur.tries - 1),
+        cur.planStartedAt,
+        ms + PUBLISH_PAUSED_RETRY_DELAY_MS,
+        true,
+      );
     else if (cur.tries < MAX_PUBLISH_ATTEMPTS)
       enqueuePub(
         key,
@@ -602,14 +699,17 @@ export function createCoordinator(
         cur.republish,
         cur.tries,
         cur.planStartedAt,
+        ms + publishRetryDelayMs(cur.tries),
       );
-    else
+    else {
       runners.set(key, {
         tag: "HELD_FAILED",
         day: cur.day,
         error: outcome.error,
         fails: cur.fails + 1,
       });
+      enqueueKernelUsageMerge(fx, key, cur.runId, cur.day);
+    }
 
     pump(ms, fx);
   };
@@ -768,6 +868,8 @@ export function createCoordinator(
           r.meta.republish,
         );
       } else if (cb.kind === "failed") {
+        enqueueKernelUsageMerge(fx, creds.runnerKey, creds.runId, r.day, cb.kernelUsageEvents);
+
         if (!isRunnerEnabled(creds.runnerKey)) {
           runners.set(creds.runnerKey, { tag: "IDLE" });
         } else {
@@ -789,6 +891,8 @@ export function createCoordinator(
           );
         }
       } else if (cb.kind === "cooldown") {
+        enqueueKernelUsageMerge(fx, creds.runnerKey, creds.runId, r.day, cb.kernelUsageEvents);
+
         if (!isRunnerEnabled(creds.runnerKey)) {
           runners.set(creds.runnerKey, { tag: "IDLE" });
         } else {
@@ -814,6 +918,7 @@ export function createCoordinator(
           );
         }
       } else {
+        enqueueKernelUsageMerge(fx, creds.runnerKey, creds.runId, r.day, cb.kernelUsageEvents);
         parkOrLaunch(creds.runnerKey, r.day, { ...r.meta, cp: cb.cp ?? r.meta.cp }, ms, fx);
       }
 
@@ -891,6 +996,7 @@ export function createCoordinator(
             enqueuePub(k, r.day, r.lease.runId, found.manifest, r.meta.fails, ms, r.meta.republish);
           } else if (ms - r.beatAt > WATCHDOG_HEARTBEAT_TIMEOUT_MS) {
             fx.push({ tag: "DestroyContainer", key: k, runId: r.lease.runId });
+            enqueueKernelUsageMerge(fx, k, r.lease.runId, r.day);
 
             if (!r.everBeat) {
               const launchTimeouts = r.meta.launchTimeouts + 1;
@@ -979,7 +1085,9 @@ export const activeAutonomousSources = (snap: CoordinatorSnapshot | null): Inges
     ? [
         ...new Set(
           snap.runners.flatMap(([k, r]) =>
-            r.tag === "RUNNING" || r.tag === "PUBLISH_QUEUED" || r.tag === "PUBLISHING"
+            r.tag === "RUNNING" ||
+            r.tag === "PUBLISHING" ||
+            (r.tag === "PUBLISH_QUEUED" && !r.paused)
               ? [sourceOfRunnerKey(k)]
               : [],
           ),

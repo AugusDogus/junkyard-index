@@ -5,7 +5,7 @@ export { censusPartDigest } from "./digest.ts";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { CensusIdentity, CensusPart, CensusPlan } from "./contracts.ts";
-import { previousSourceCensus } from "./baseline.ts";
+import { previousSourceCensus, scopedSourcePrior } from "./baseline.ts";
 import { conflict } from "./source-policy.ts";
 
 const strict = { onExcessProperty: "error" } as const;
@@ -72,6 +72,35 @@ export const lockSourceCensus = Effect.fnUntraced(function* (input: CensusIdenti
     plan: yield* Schema.decodeUnknownEffect(CensusPlan)(run.plan, strict),
     receipt: run.receipt,
   };
+});
+
+export const refreshOpenSourceCensusPriorAccepted = Effect.fnUntraced(function* (
+  input: CensusIdentity,
+) {
+  const id = yield* Schema.decodeUnknownEffect(CensusIdentity)(input, strict);
+  const sql = yield* SqlClient.SqlClient;
+
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      yield* sql`SELECT pg_advisory_xact_lock(hashtext('inventory.source_census'),hashtext(${id.source}))`;
+      const { plan, receipt } = yield* lockSourceCensus(id);
+
+      if (receipt !== null) return plan;
+
+      const currentPrior = yield* scopedSourcePrior(id.source, plan.yards);
+
+      if (currentPrior === plan.priorAccepted) return plan;
+
+      const refreshed: CensusPlan = { ...plan, priorAccepted: currentPrior };
+
+      yield* sql`UPDATE inventory.source_census
+        SET plan=${JSON.stringify(refreshed)}::jsonb
+        WHERE source=${id.source} AND day=${id.day}::date AND run_id=${id.runId}
+          AND closure_sha256=${id.closureSha256} AND receipt IS NULL`;
+
+      return refreshed;
+    }),
+  );
 });
 
 export const stageSourceCensusPart = Effect.fnUntraced(function* (

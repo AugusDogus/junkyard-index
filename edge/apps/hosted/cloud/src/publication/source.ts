@@ -17,7 +17,12 @@ import { lockSourceCensus } from "./stage.ts";
 import { publishYardDirectory } from "./directory.ts";
 import { reconcileCensusYards } from "./yard-pages.ts";
 
-export { censusPartDigest, openSourceCensus, stageSourceCensusPart } from "./stage.ts";
+export {
+  censusPartDigest,
+  openSourceCensus,
+  refreshOpenSourceCensusPriorAccepted,
+  stageSourceCensusPart,
+} from "./stage.ts";
 
 export {
   previousSourceCensus,

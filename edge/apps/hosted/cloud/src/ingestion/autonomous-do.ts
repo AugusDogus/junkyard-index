@@ -26,9 +26,15 @@ import {
 import type { ProviderReportState } from "./better-stack-providers.ts";
 import { runSourceDailyIngestion, type ProgressCheckpointStore } from "./census-driver.ts";
 import { ChunkRunnerError, type ChunkRunner } from "./container-client.ts";
-import { ChunkResponse, IngestionDay, type IngestionSourceDay } from "./contracts.ts";
+import {
+  ChunkResponse,
+  IngestionDay,
+  KernelUsageEvent,
+  type IngestionSourceDay,
+} from "./contracts.ts";
 import { CensusVehicle } from "../publication/contracts.ts";
 import {
+  kernelUsageMonth,
   readAutorecyclerOrgGeos,
   readCheckpointState,
   readKernelUsageEntries,
@@ -118,6 +124,13 @@ const decodeCallbackJson = jsonOpt(
     error: opt(Schema.String),
     retryMs: opt(Schema.Number),
     mode: opt(Schema.Literals(["refusal", "transient"])),
+    kernelUsageEvents: opt(Schema.Array(KernelUsageEvent)),
+  }),
+);
+
+const decodeCheckpointKernelJson = jsonOpt(
+  Schema.Struct({
+    kernelUsageEvents: opt(Schema.Array(KernelUsageEvent)),
   }),
 );
 
@@ -153,17 +166,25 @@ export function decodeAutonomousCallback(
   const creds: AutonomousCreds = { runnerKey: rk, runId: b.runId, leaseToken: b.leaseToken };
   const cp = b.cp ?? null;
 
+  const usage =
+    b.kernelUsageEvents && b.kernelUsageEvents.length > 0
+      ? { kernelUsageEvents: b.kernelUsageEvents }
+      : {};
+
   switch (kind) {
     case "heartbeat":
       return { creds, cb: { kind, prog: b.prog ?? 0, cp } };
     case "complete":
       return b.manifest ? { creds, cb: { kind, manifest: b.manifest } } : null;
     case "failed":
-      return { creds, cb: { kind, error: b.error ?? "failed", cp } };
+      return { creds, cb: { kind, error: b.error ?? "failed", cp, ...usage } };
     case "cooldown":
-      return { creds, cb: { kind, retryMs: b.retryMs ?? 60_000, mode: b.mode ?? "refusal", cp } };
+      return {
+        creds,
+        cb: { kind, retryMs: b.retryMs ?? 60_000, mode: b.mode ?? "refusal", cp, ...usage },
+      };
     case "interrupted_deploy":
-      return { creds, cb: { kind, cp } };
+      return { creds, cb: { kind, cp, ...usage } };
   }
 }
 
@@ -238,6 +259,8 @@ function nextAutonomousAlarmAt(
           ? nowMs + WATCHDOG_INTERVAL_MS
           : Math.max(drainUntil ?? nowMs, r.retryAt),
       );
+    else if (r.tag === "PUBLISH_QUEUED" && r.retryAt !== undefined)
+      due.push(r.retryAt > nowMs ? r.retryAt : nowMs + WATCHDOG_INTERVAL_MS);
     else if (!TERMINAL.has(r.tag)) due.push(nowMs + WATCHDOG_INTERVAL_MS);
   }
 
@@ -304,6 +327,13 @@ const toAck = (r: ReturnType<Coord["publishResult"]>) =>
 export function createAutonomousDoRuntime(deps: {
   readonly storage: AutonomousDoStorage;
   readonly bucket?: StreamingAutonomousBucket;
+  readonly kernelUsageStore?: {
+    readonly merge: (
+      source: IngestionSource,
+      month: string,
+      events: readonly KernelUsageEvent[],
+    ) => Effect.Effect<void, unknown>;
+  };
   readonly leaseFactory?: Parameters<typeof createCoordinator>[1];
   readonly now: () => Effect.Effect<number>;
   readonly utcDay: (ms: number) => Day;
@@ -511,7 +541,12 @@ export function createAutonomousDoRuntime(deps: {
     const pool =
       mode === "alarm"
         ? combined
-        : [...pendingFx.filter((e) => e.tag === "DestroyContainer"), ...fx];
+        : [
+            ...pendingFx.filter(
+              (e) => e.tag === "DestroyContainer" || e.tag === "MergeKernelUsage",
+            ),
+            ...fx,
+          ];
 
     return dedupEffects(pool).filter(
       (e) =>
@@ -597,19 +632,85 @@ export function createAutonomousDoRuntime(deps: {
       }
     });
 
-  const dispatchLive = (eff: CoordinatorEffect) =>
-    eff.tag === "StartContainer"
-      ? dispatchStart(eff)
-      : deps.dispatchEffect(eff).pipe(
+  const dispatchMergeKernelUsage = (
+    eff: Extract<CoordinatorEffect, { readonly tag: "MergeKernelUsage" }>,
+  ) =>
+    Effect.gen(function* () {
+      const store = deps.kernelUsageStore;
+      const source = sourceOfRunnerKey(eff.key);
+
+      if (!store || !METERED_KERNEL_SOURCES.has(source)) return;
+
+      const byId = new Map<string, KernelUsageEvent>();
+
+      const addEvents = (events: readonly KernelUsageEvent[] | undefined) => {
+        for (const event of events ?? []) {
+          if (event.source !== source) continue;
+
+          const prior = byId.get(event.id);
+          byId.set(
+            event.id,
+            prior ? { ...prior, ...event, endedAt: event.endedAt ?? prior.endedAt } : event,
+          );
+        }
+      };
+
+      if (deps.bucket) {
+        const rawCp = yield* readBucketText(
+          deps.bucket,
+          `progress/v2/${eff.day}/${eff.key}/checkpoint.json`,
+        );
+
+        const parsedCp = rawCp ? decodeCheckpointKernelJson(rawCp) : Option.none();
+
+        if (Option.isSome(parsedCp)) addEvents(parsedCp.value.kernelUsageEvents);
+      }
+
+      addEvents(eff.events);
+
+      if (byId.size === 0) return;
+
+      const byMonth = new Map<string, KernelUsageEvent[]>();
+
+      for (const event of byId.values()) {
+        const month = kernelUsageMonth(event.startedAt);
+        const list = byMonth.get(month) ?? [];
+        list.push(event);
+        byMonth.set(month, list);
+      }
+
+      for (const [month, events] of byMonth) {
+        yield* store.merge(source, month, events).pipe(
           Effect.tapCause((c) =>
-            Effect.logWarning("Autonomous coordinator effect failed", {
-              tag: eff.tag,
-              key: effectKey(eff),
+            Effect.logWarning("Failed to merge autonomous Kernel usage ledger", {
+              runnerKey: eff.key,
+              runId: eff.runId,
+              source,
+              month,
               cause: Cause.pretty(c).slice(0, 300),
             }),
           ),
           Effect.ignore,
         );
+      }
+    });
+
+  const dispatchLive = (eff: CoordinatorEffect) => {
+    if (eff.tag === "StartContainer") return dispatchStart(eff);
+
+    if (eff.tag === "MergeKernelUsage") return dispatchMergeKernelUsage(eff);
+
+    return deps.dispatchEffect(eff).pipe(
+      Effect.tapCause((c) =>
+        Effect.logWarning("Autonomous coordinator effect failed", {
+          tag: eff.tag,
+          key: effectKey(eff),
+          cause: Cause.pretty(c).slice(0, 300),
+        }),
+      ),
+      Effect.ignore,
+    );
+  };
 
   const execute = <A>(
     mode: "read" | "defer" | "inline" | "alarm",
@@ -671,9 +772,12 @@ export function createAutonomousDoRuntime(deps: {
 
       yield* Effect.ensuring(
         Effect.gen(function* () {
-          for (const wantDestroy of [true, false])
+          for (const beforeStart of [true, false])
             yield* Effect.forEach(
-              out.nonPub.filter((e) => (e.tag === "DestroyContainer") === wantDestroy),
+              out.nonPub.filter(
+                (e) =>
+                  (e.tag === "DestroyContainer" || e.tag === "MergeKernelUsage") === beforeStart,
+              ),
               dispatchLive,
               { concurrency: MAX_EFFECT_CONCURRENCY },
             );
@@ -1034,7 +1138,7 @@ export const publishAutonomousManifest = (
     if (out.status === "already_published") return { kind: "published" as const, accepted: 0 };
 
     if (out.status === "paused_source")
-      return { kind: "rejected" as const, error: `Source ${source} is paused.` };
+      return { kind: "paused" as const, error: `Source ${source} is paused.` };
 
     return out.status === "rejected"
       ? { kind: "rejected" as const, error: out.error }
