@@ -1,5 +1,7 @@
 import {
   PageBody,
+  VehicleResult,
+  inventoryVin,
   type CensusVehicle,
   type IngestionSource,
   type PageRequest,
@@ -9,7 +11,6 @@ import {
   type RejectedRowObservation,
   type RosterEnrichmentDiscrepancy,
   type SourceDefinition,
-  type VehicleResult,
   type YardDefinition,
 } from "../engine/public.ts";
 import {
@@ -257,6 +258,13 @@ export function createVinplusApiOnlySource(
 
   const yardByCode = new Map(resolvedYards.map((entry) => [entry.yard.code, entry] as const));
 
+  const convertToVehicle = (row: VinplusApiMatch, targetYard: YardDefinition): VehicleResult =>
+    config.toVehicle !== undefined
+      ? config.toVehicle(row, targetYard)
+      : defaultVinplusApiOnlyToVehicle(config.source, row, targetYard, {
+          requireVinCheckDigit: yardByCode.get(targetYard.code)?.requireVinCheckDigit,
+        });
+
   return {
     source: config.source,
     yards: { kind: "static", yards: resolvedYards.map((entry) => entry.yard) },
@@ -322,7 +330,10 @@ export function createVinplusApiOnlySource(
           };
         }
 
-        const exists = body.status >= 200 && body.status < 300;
+        const ct = body.contentType?.split(";")[0]?.trim().toLowerCase() ?? "";
+
+        const exists =
+          body.status >= 200 && body.status < 300 && (ct.length === 0 || ct.startsWith("image/"));
 
         return {
           cars: [
@@ -396,6 +407,22 @@ export function createVinplusApiOnlySource(
               return;
             }
 
+            const probe = convertToVehicle({ ...match, imageUrl: null }, yard.yard);
+
+            if (VehicleResult.$is("Rejected")(probe)) {
+              cars.push({ yardCode, identityKey: record.stock, row: { ...match, imageUrl: null } });
+
+              return;
+            }
+
+            const canonicalVin = inventoryVin(probe.vehicle.vin, String(probe.vehicle.year));
+
+            if (canonicalVin === null || /^(.)\1+$/u.test(canonicalVin)) {
+              cars.push({ yardCode, identityKey: record.stock, row: { ...match, imageUrl: null } });
+
+              return;
+            }
+
             pendingPhotoChecks.set(record.stock, { ...match, imageUrl: candidate });
             nextPages.push({
               key: `photo-check::${yardCode}::${record.stock}`,
@@ -425,11 +452,6 @@ export function createVinplusApiOnlySource(
       });
     },
 
-    toVehicle: (row, yard) =>
-      config.toVehicle !== undefined
-        ? config.toVehicle(row, yard)
-        : defaultVinplusApiOnlyToVehicle(config.source, row, yard, {
-            requireVinCheckDigit: yardByCode.get(yard.code)?.requireVinCheckDigit,
-          }),
+    toVehicle: convertToVehicle,
   };
 }

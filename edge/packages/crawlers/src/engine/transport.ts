@@ -58,6 +58,7 @@ export interface ChunkTransportSession {
   readonly cookiesByOrigin: Map<string, Map<string, string>>;
   readonly lastByLane: Map<string, number>;
   readonly chunkStartedAt: number;
+  lastPhotoMirrorAt: number | null;
   bootstrapped: boolean;
 }
 
@@ -125,6 +126,7 @@ export function createChunkTransportSession(startedAt: number): ChunkTransportSe
     cookiesByOrigin: new Map(),
     lastByLane: new Map(),
     chunkStartedAt: startedAt,
+    lastPhotoMirrorAt: null,
     bootstrapped: false,
   };
 }
@@ -434,6 +436,7 @@ export const EngineTransport = {
       }
 
       let attempt = 0;
+      const isPhotoHeadCheck = page.method === "HEAD" && page.expectedMime === "image/*";
 
       const retryOrFail = (f: TransportFailure) =>
         Effect.gen(function* () {
@@ -446,7 +449,8 @@ export const EngineTransport = {
                   TransportFailure.$is("NetworkError")(f) ||
                   (TransportFailure.$is("HttpError")(f) && [502, 503, 504].includes(f.status))
                 ? backoff
-                : TransportFailure.$is("RateLimited")(f) &&
+                : !isPhotoHeadCheck &&
+                    TransportFailure.$is("RateLimited")(f) &&
                     (f.retryAfterMs ?? backoff) <= limits.retryAfterInPlaceCapMs
                   ? (f.retryAfterMs ?? backoff)
                   : null;

@@ -23,7 +23,9 @@ import type {
 } from "./public.ts";
 import { finalizeRunYards } from "./runner-finalize.ts";
 import {
+  drainPendingPhotoMirrors,
   executeSinglePageStep,
+  flushPhotoDiagnosticWarnings,
   mergeSyntheticFacts,
   resolveAllYards,
   syntheticFacts,
@@ -119,16 +121,20 @@ function toStepState<TState extends JsonValue | undefined>(
     ),
     discoveredYards: [...b.discoveredYards],
     stagedVehicles: [],
+    pendingPhotoMirrors: [...(b.pendingPhotoMirrors ?? [])],
     vehicleParts: [...b.vehicleParts],
     seenYardVins: new Set(),
     seenPartVins: new Set(),
     seenSyntheticByKey: new Map(),
     rejectedDetails: [],
+    photoCheckFailures: new Map(),
+    photoMirrorWarnings: new Map(),
     counts: { ...b.counts },
     sourceClaimedTotal: b.sourceClaimedTotal,
     // SAFETY: b.sourceState was initialized from TState.
     sourceState: b.sourceState as TState,
     pagesExecutedThisChunk: 0,
+    photoMirrorsExecutedThisChunk: 0,
   };
 }
 
@@ -245,12 +251,16 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
     const initialExpiry = checkLifetime();
     let state = toStepState(progress);
 
-    const diag = (): EngineDiagnostics => ({
-      warnings,
-      restartedFromExpiry,
-      rejectedDetails: state.rejectedDetails,
-      cursorExceededSoftLimit,
-    });
+    const diag = (): EngineDiagnostics => {
+      flushPhotoDiagnosticWarnings(state, emitWarning);
+
+      return {
+        warnings,
+        restartedFromExpiry,
+        rejectedDetails: state.rejectedDetails,
+        cursorExceededSoftLimit,
+      };
+    };
 
     const fail = (
       cursor: EngineCursorEnvelope | null,
@@ -262,6 +272,25 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       return fail(yield* pack(progress), `Census lifetime expired twice for ${progress.source}.`);
 
     for (const entry of yield* readAllVehicles(input.partStore, state.vehicleParts)) {
+      const synthetic = VehicleKey.isSynthetic(entry.vehicle.vin);
+      const vin = synthetic ? entry.vehicle.vin : entry.vehicle.vin.toUpperCase();
+      const yardVinKey = `${entry.vehicle.locationCode}::${vin}`;
+
+      state.seenYardVins.add(yardVinKey);
+      state.seenPartVins.add(
+        `${entry.vehicle.locationCode}::${entry.partKey.toLowerCase()}::${vin}`,
+      );
+
+      if (synthetic && state.duplicateYardIds[yardVinKey] === undefined) {
+        const next = syntheticFacts(entry.vehicle);
+        const prev = state.seenSyntheticByKey.get(yardVinKey);
+        const merged = prev === undefined ? next : mergeSyntheticFacts(prev, next);
+
+        if (merged !== null) state.seenSyntheticByKey.set(yardVinKey, merged);
+      }
+    }
+
+    for (const entry of state.pendingPhotoMirrors) {
       const synthetic = VehicleKey.isSynthetic(entry.vehicle.vin);
       const vin = synthetic ? entry.vehicle.vin : entry.vehicle.vin.toUpperCase();
       const yardVinKey = `${entry.vehicle.locationCode}::${vin}`;
@@ -299,23 +328,31 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
     const snapshot = (
       vehicleParts: readonly VehiclePartRef[] = state.vehicleParts,
       retryLaterCount = progress.retryLaterCount,
-    ): EngineProgressV1<TState> => ({
-      ...progress,
-      retryLaterCount,
-      waiting: state.waiting,
-      doneKeys: [...state.doneKeySet],
-      pageAttempts: state.pageAttempts,
-      counts: { ...state.counts },
-      sourceClaimedTotal: state.sourceClaimedTotal,
-      partRecords: state.partRecords,
-      badRows: state.badRows,
-      enrichmentDiscrepancies: state.enrichmentDiscrepancies,
-      heldYards: state.heldYards,
-      duplicateYardIds: state.duplicateYardIds,
-      discoveredYards: state.discoveredYards,
-      vehicleParts,
-      sourceState: state.sourceState,
-    });
+    ): EngineProgressV1<TState> => {
+      const { pendingPhotoMirrors: _prevPending, ...baseProgress } = progress;
+
+      const next: EngineProgressV1<TState> = {
+        ...baseProgress,
+        retryLaterCount,
+        waiting: state.waiting,
+        doneKeys: [...state.doneKeySet],
+        pageAttempts: state.pageAttempts,
+        counts: { ...state.counts },
+        sourceClaimedTotal: state.sourceClaimedTotal,
+        partRecords: state.partRecords,
+        badRows: state.badRows,
+        enrichmentDiscrepancies: state.enrichmentDiscrepancies,
+        heldYards: state.heldYards,
+        duplicateYardIds: state.duplicateYardIds,
+        discoveredYards: state.discoveredYards,
+        vehicleParts,
+        sourceState: state.sourceState,
+      };
+
+      return state.pendingPhotoMirrors.length > 0
+        ? { ...next, pendingPhotoMirrors: state.pendingPhotoMirrors }
+        : next;
+    };
 
     const flushAndPack = (retryLaterCount?: number) =>
       flushStaged().pipe(
@@ -323,6 +360,24 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       );
 
     const session = createChunkTransportSession(now());
+
+    const drainPhotos = () =>
+      drainPendingPhotoMirrors({
+        state,
+        limits,
+        session,
+        photoMirror: input.photoMirror,
+        now,
+        sleep,
+      });
+
+    if (state.pendingPhotoMirrors.length > 0) {
+      const photoDirective = yield* drainPhotos();
+
+      if (photoDirective === "continue-chunk") {
+        return ChunkRunOutcome.Continue({ cursor: yield* flushAndPack(), diagnostics: diag() });
+      }
+    }
 
     while (state.pagesExecutedThisChunk < limits.maxPagesPerChunk) {
       const midExpiry = checkLifetime();
@@ -394,12 +449,20 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
             );
       }
 
+      if (state.pendingPhotoMirrors.length > 0) {
+        const photoDirective = yield* drainPhotos();
+
+        if (photoDirective === "continue-chunk") {
+          return ChunkRunOutcome.Continue({ cursor: yield* flushAndPack(), diagnostics: diag() });
+        }
+      }
+
       if (state.stagedVehicles.length >= ENGINE_LIMITS.maxVehiclesPerPart) yield* flushStaged();
     }
 
     yield* flushStaged();
 
-    if (state.waiting.length > 0)
+    if (state.waiting.length > 0 || state.pendingPhotoMirrors.length > 0)
       return ChunkRunOutcome.Continue({ cursor: yield* pack(snapshot()), diagnostics: diag() });
 
     const allYards = resolveAllYards(input.definition, state.discoveredYards);

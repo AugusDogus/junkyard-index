@@ -15,6 +15,7 @@ import {
   type EngineCounts,
   type HeldYardRecord,
   type PartRecord,
+  type PendingPhotoMirrorEntry,
   type StagedVehicleEntry,
   type SyntheticFacts,
   type VehiclePartRef,
@@ -50,6 +51,12 @@ export interface RejectedVehicleDiagnostic {
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
+interface PhotoDiagnosticSummary {
+  total: number;
+  readonly byReason: Map<string, number>;
+  readonly samples: string[];
+}
+
 export interface ChunkStepState<TState extends JsonValue | undefined> {
   readonly waiting: PageRequest[];
   readonly doneKeySet: Set<string>;
@@ -61,15 +68,19 @@ export interface ChunkStepState<TState extends JsonValue | undefined> {
   readonly duplicateYardIds: Record<string, SyntheticFacts[]>;
   readonly discoveredYards: YardDefinition[];
   readonly stagedVehicles: StagedVehicleEntry[];
+  readonly pendingPhotoMirrors: PendingPhotoMirrorEntry[];
   readonly vehicleParts: VehiclePartRef[];
   readonly seenYardVins: Set<string>;
   readonly seenPartVins: Set<string>;
   readonly seenSyntheticByKey: Map<string, SyntheticFacts>;
   readonly rejectedDetails: RejectedVehicleDiagnostic[];
+  readonly photoCheckFailures: Map<string, PhotoDiagnosticSummary>;
+  readonly photoMirrorWarnings: Map<string, PhotoDiagnosticSummary>;
   readonly counts: Mutable<EngineCounts>;
   sourceClaimedTotal: number | null;
   sourceState: TState;
   pagesExecutedThisChunk: number;
+  photoMirrorsExecutedThisChunk: number;
 }
 
 export type PageStepDirective =
@@ -120,6 +131,58 @@ export function mergeSyntheticFacts(a: SyntheticFacts, b: SyntheticFacts): Synth
     (a.availableDate !== null && b.availableDate !== null && a.availableDate !== b.availableDate)
     ? null
     : { ymm: a.ymm, row: a.row ?? b.row, availableDate: a.availableDate ?? b.availableDate };
+}
+
+const MAX_DIAGNOSTIC_SAMPLES = 3;
+
+function recordDiagnosticSummary(
+  bucket: Map<string, PhotoDiagnosticSummary>,
+  yardCode: string,
+  reasonKey: string,
+  sample: string,
+): void {
+  let summary = bucket.get(yardCode);
+
+  if (summary === undefined) {
+    summary = { total: 0, byReason: new Map(), samples: [] };
+    bucket.set(yardCode, summary);
+  }
+
+  summary.total += 1;
+  summary.byReason.set(reasonKey, (summary.byReason.get(reasonKey) ?? 0) + 1);
+
+  if (summary.samples.length < MAX_DIAGNOSTIC_SAMPLES) {
+    summary.samples.push(sample);
+  }
+}
+
+function flushSummaryBucket(
+  bucket: Map<string, PhotoDiagnosticSummary>,
+  prefix: string,
+  emitWarning: (warning: string) => void,
+): void {
+  if (bucket.size === 0) return;
+
+  for (const [yardCode, summary] of [...bucket.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    const breakdown = [...summary.byReason.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([kind, count]) => `${kind}=${count}`)
+      .join(", ");
+
+    emitWarning(
+      `${prefix} for ${yardCode}: ${summary.total} failed (${breakdown}); published with fallback photo (samples: ${summary.samples.join("; ")}).`,
+    );
+  }
+
+  bucket.clear();
+}
+
+export function flushPhotoDiagnosticWarnings<TState extends JsonValue | undefined>(
+  state: ChunkStepState<TState>,
+  emitWarning: (warning: string) => void,
+): void {
+  flushSummaryBucket(state.photoCheckFailures, "Non-fatal HEAD photo-check misses", emitWarning);
+  flushSummaryBucket(state.photoMirrorWarnings, "Non-fatal photo-mirror failures", emitWarning);
 }
 
 export function validCanonicalVin(vin: string, year: number): string | null {
@@ -308,232 +371,362 @@ function processCars<TRow, TState extends JsonValue | undefined>(
   yardByCode: ReadonlyMap<string, YardDefinition>,
   partKey: string,
 ) {
-  return Effect.gen(function* () {
-    const { definition, state, page } = ctx;
-    const pageVinsByYard = new Map<string, Set<string>>();
-    const priorImageByYardVin = new Map<string, string | null>();
+  const { definition, state, page } = ctx;
+  const pageVinsByYard = new Map<string, Set<string>>();
+  const priorImageByYardVin = new Map<string, string | null>();
 
-    for (const [code, list] of ctx.priorRun?.priorVehiclesByYard ?? []) {
-      for (const pv of list) {
-        const vin = VehicleKey.isSynthetic(pv.vin) ? pv.vin : pv.vin.toUpperCase();
-        priorImageByYardVin.set(`${code}::${vin}`, pv.imageUrl);
-      }
+  for (const [code, list] of ctx.priorRun?.priorVehiclesByYard ?? []) {
+    for (const pv of list) {
+      const vin = VehicleKey.isSynthetic(pv.vin) ? pv.vin : pv.vin.toUpperCase();
+      priorImageByYardVin.set(`${code}::${vin}`, pv.imageUrl);
+    }
+  }
+
+  const currentMonth = formatUtcMonth(ctx.now());
+
+  const reject = (
+    code: string,
+    reason: string,
+    vin: string | null,
+    context?: RejectedVehicleContext,
+  ) =>
+    recordRejection(
+      state,
+      code,
+      partKey,
+      reason,
+      vin,
+      targetYards(code, page.yardCode, yardByCode),
+      context,
+    );
+
+  for (const obs of outcome.cars ?? []) {
+    state.counts.raw += 1;
+    const yard = yardByCode.get(obs.yardCode);
+
+    if (yard === undefined) {
+      reject(obs.yardCode, `Unknown yard code "${obs.yardCode}".`, null);
+      continue;
     }
 
-    const currentMonth = formatUtcMonth(ctx.now());
+    const identityKey = obs.identityKey.trim();
+    let res;
 
-    const reject = (
-      code: string,
-      reason: string,
-      vin: string | null,
-      context?: RejectedVehicleContext,
-    ) =>
-      recordRejection(
-        state,
-        code,
-        partKey,
-        reason,
-        vin,
-        targetYards(code, page.yardCode, yardByCode),
-        context,
+    try {
+      res = definition.toVehicle(obs.row, yard);
+    } catch (cause) {
+      reject(
+        yard.code,
+        `toVehicle threw: ${cause instanceof Error ? cause.message : String(cause)}`,
+        null,
       );
+      continue;
+    }
 
-    for (const obs of outcome.cars ?? []) {
-      state.counts.raw += 1;
-      const yard = yardByCode.get(obs.yardCode);
+    if (VehicleResult.$is("Rejected")(res)) {
+      reject(yard.code, res.reason, res.vin ?? null, res.context);
+      continue;
+    }
 
-      if (yard === undefined) {
-        reject(obs.yardCode, `Unknown yard code "${obs.yardCode}".`, null);
-        continue;
+    const { vehicle } = res;
+    const allowYardId = definition.identityMode === "vin-or-yard-id";
+
+    const canonicalVin =
+      allowYardId || isValidCensusVehicle(vehicle)
+        ? validCanonicalVin(vehicle.vin, vehicle.year)
+        : null;
+
+    const syntheticVin =
+      allowYardId && canonicalVin === null && vehicle.stockNumber !== null
+        ? VehicleKey.format({
+            source: definition.source,
+            yard: yard.code,
+            yardId: vehicle.stockNumber,
+          })
+        : null;
+
+    const resolvedVin = canonicalVin ?? syntheticVin;
+
+    let stagedVehicle =
+      resolvedVin !== null
+        ? vehicle.vin === resolvedVin
+          ? vehicle
+          : { ...vehicle, vin: resolvedVin }
+        : allowYardId
+          ? { ...vehicle, vin: vehicle.vin || "MISSING" }
+          : vehicle;
+
+    if (!isValidCensusVehicle(allowYardId ? stagedVehicle : vehicle)) {
+      reject(yard.code, "Invalid CensusVehicle schema.", null);
+      continue;
+    }
+
+    const err =
+      identityKey.length === 0
+        ? "Blank identityKey."
+        : resolvedVin === null
+          ? allowYardId
+            ? "Missing valid VIN and non-empty yard ID."
+            : `Invalid or placeholder VIN "${vehicle.vin}".`
+          : vehicle.locationCode !== yard.code
+            ? `Vehicle locationCode "${vehicle.locationCode}" != "${yard.code}".`
+            : null;
+
+    if (err !== null || resolvedVin === null) {
+      const { stockNumber, vin: partialVin, year, make, model } = vehicle;
+      reject(yard.code, err ?? "Invalid VIN.", canonicalVin, {
+        stockNumber,
+        partialVin,
+        year,
+        make,
+        model,
+      });
+      continue;
+    }
+
+    const pv = pageVinsByYard.get(yard.code) ?? new Set<string>();
+    pv.add(resolvedVin);
+    pageVinsByYard.set(yard.code, pv);
+
+    const yardVinKey = `${yard.code}::${resolvedVin}`;
+    const partVinKey = `${yard.code}::${partKey.toLowerCase()}::${resolvedVin}`;
+
+    if (state.seenYardVins.has(yardVinKey)) {
+      if (syntheticVin !== null) {
+        const curr = syntheticFacts(stagedVehicle);
+        const priorConflict = state.duplicateYardIds[yardVinKey];
+
+        if (priorConflict !== undefined) {
+          const idx = priorConflict.findIndex((f) => mergeSyntheticFacts(f, curr) !== null);
+
+          if (idx >= 0) {
+            const existing = priorConflict[idx];
+            const merged = existing !== undefined ? mergeSyntheticFacts(existing, curr) : null;
+
+            if (merged !== null) priorConflict[idx] = merged;
+          } else {
+            priorConflict.push(curr);
+          }
+
+          state.counts.duplicates += 1;
+          continue;
+        }
+
+        const prev = state.seenSyntheticByKey.get(yardVinKey);
+        const merged = prev === undefined ? null : mergeSyntheticFacts(prev, curr);
+
+        if (merged === null) {
+          state.duplicateYardIds[yardVinKey] = prev !== undefined ? [prev, curr] : [curr];
+          state.counts.accepted = Math.max(0, state.counts.accepted - 1);
+          state.counts.duplicates += 2;
+          continue;
+        }
+
+        state.seenSyntheticByKey.set(yardVinKey, merged);
+        state.stagedVehicles.push({
+          identityKey,
+          pageKey: page.key,
+          partKey,
+          vehicle: stagedVehicle,
+        });
       }
 
-      const identityKey = obs.identityKey.trim();
-      let res;
+      if (partKey !== YARD_PART_KEY && !state.seenPartVins.has(partVinKey)) {
+        state.seenPartVins.add(partVinKey);
+        getPart(state.partRecords, yard.code, partKey, page.slice).crossSliceObserved += 1;
+      } else state.counts.duplicates += 1;
 
-      try {
-        res = definition.toVehicle(obs.row, yard);
-      } catch (cause) {
-        reject(
-          yard.code,
-          `toVehicle threw: ${cause instanceof Error ? cause.message : String(cause)}`,
-          null,
-        );
-        continue;
-      }
+      continue;
+    }
 
-      if (VehicleResult.$is("Rejected")(res)) {
-        reject(yard.code, res.reason, res.vin ?? null, res.context);
-        continue;
-      }
+    if (obs.photoMirror !== undefined) {
+      const priorImageUrl = priorImageByYardVin.get(yardVinKey) ?? null;
+      const decision = classifyMirroredPhotoReuse(priorImageUrl, currentMonth);
 
-      const { vehicle } = res;
-      const allowYardId = definition.identityMode === "vin-or-yard-id";
+      if (decision.kind === "reuse") {
+        stagedVehicle = { ...stagedVehicle, imageUrl: decision.imageUrl };
+      } else if (ctx.photoMirror === undefined) {
+        stagedVehicle = {
+          ...stagedVehicle,
+          imageUrl: decision.kind === "recopy" ? decision.priorImageUrl : null,
+        };
+      } else {
+        const fallbackUrl = decision.kind === "recopy" ? decision.priorImageUrl : null;
+        const pendingVehicle = { ...stagedVehicle, imageUrl: fallbackUrl };
 
-      const canonicalVin =
-        allowYardId || isValidCensusVehicle(vehicle)
-          ? validCanonicalVin(vehicle.vin, vehicle.year)
-          : null;
+        state.seenYardVins.add(yardVinKey);
+        state.seenPartVins.add(partVinKey);
 
-      const syntheticVin =
-        allowYardId && canonicalVin === null && vehicle.stockNumber !== null
-          ? VehicleKey.format({
-              source: definition.source,
-              yard: yard.code,
-              yardId: vehicle.stockNumber,
-            })
-          : null;
+        if (syntheticVin !== null)
+          state.seenSyntheticByKey.set(yardVinKey, syntheticFacts(pendingVehicle));
 
-      const resolvedVin = canonicalVin ?? syntheticVin;
-
-      let stagedVehicle =
-        resolvedVin !== null
-          ? vehicle.vin === resolvedVin
-            ? vehicle
-            : { ...vehicle, vin: resolvedVin }
-          : allowYardId
-            ? { ...vehicle, vin: vehicle.vin || "MISSING" }
-            : vehicle;
-
-      if (!isValidCensusVehicle(allowYardId ? stagedVehicle : vehicle)) {
-        reject(yard.code, "Invalid CensusVehicle schema.", null);
-        continue;
-      }
-
-      const err =
-        identityKey.length === 0
-          ? "Blank identityKey."
-          : resolvedVin === null
-            ? allowYardId
-              ? "Missing valid VIN and non-empty yard ID."
-              : `Invalid or placeholder VIN "${vehicle.vin}".`
-            : vehicle.locationCode !== yard.code
-              ? `Vehicle locationCode "${vehicle.locationCode}" != "${yard.code}".`
-              : null;
-
-      if (err !== null || resolvedVin === null) {
-        const { stockNumber, vin: partialVin, year, make, model } = vehicle;
-        reject(yard.code, err ?? "Invalid VIN.", canonicalVin, {
-          stockNumber,
-          partialVin,
-          year,
-          make,
-          model,
+        state.pendingPhotoMirrors.push({
+          identityKey,
+          pageKey: page.key,
+          partKey,
+          vehicle: pendingVehicle,
+          photoMirror: obs.photoMirror,
         });
         continue;
       }
+    }
 
-      const pv = pageVinsByYard.get(yard.code) ?? new Set<string>();
-      pv.add(resolvedVin);
-      pageVinsByYard.set(yard.code, pv);
+    state.seenYardVins.add(yardVinKey);
+    state.seenPartVins.add(partVinKey);
 
-      const yardVinKey = `${yard.code}::${resolvedVin}`;
-      const partVinKey = `${yard.code}::${partKey.toLowerCase()}::${resolvedVin}`;
+    if (syntheticVin !== null)
+      state.seenSyntheticByKey.set(yardVinKey, syntheticFacts(stagedVehicle));
 
-      if (state.seenYardVins.has(yardVinKey)) {
-        if (syntheticVin !== null) {
-          const curr = syntheticFacts(stagedVehicle);
-          const priorConflict = state.duplicateYardIds[yardVinKey];
+    state.stagedVehicles.push({
+      identityKey,
+      pageKey: page.key,
+      partKey,
+      vehicle: stagedVehicle,
+    });
+    state.counts.accepted += 1;
+  }
 
-          if (priorConflict !== undefined) {
-            const idx = priorConflict.findIndex((f) => mergeSyntheticFacts(f, curr) !== null);
+  let totalUnique = 0;
 
-            if (idx >= 0) {
-              const existing = priorConflict[idx];
-              const merged = existing !== undefined ? mergeSyntheticFacts(existing, curr) : null;
+  for (const set of pageVinsByYard.values()) totalUnique += set.size;
 
-              if (merged !== null) priorConflict[idx] = merged;
-            } else {
-              priorConflict.push(curr);
-            }
+  return { pageVinsByYard, totalUnique };
+}
 
-            state.counts.duplicates += 1;
-            continue;
-          }
+export interface PhotoMirrorDrainContext<TState extends JsonValue | undefined> {
+  readonly state: ChunkStepState<TState>;
+  readonly limits: ResolvedEngineLimits;
+  readonly session: ChunkTransportSession;
+  readonly photoMirror?: EnginePhotoMirror | undefined;
+  readonly now: () => number;
+  readonly sleep: (ms: number) => Effect.Effect<void>;
+}
 
-          const prev = state.seenSyntheticByKey.get(yardVinKey);
-          const merged = prev === undefined ? null : mergeSyntheticFacts(prev, curr);
+/**
+ * Mirrors queued photos in bounded, spaced, timeout-guarded batches within the
+ * active chunk wall budget so large first copies checkpoint cleanly across chunks.
+ */
+export function drainPendingPhotoMirrors<TState extends JsonValue | undefined>(
+  ctx: PhotoMirrorDrainContext<TState>,
+): Effect.Effect<"drained" | "continue-chunk"> {
+  return Effect.gen(function* () {
+    const { state, limits, session } = ctx;
+    const currentMonth = formatUtcMonth(ctx.now());
 
-          if (merged === null) {
-            state.duplicateYardIds[yardVinKey] = prev !== undefined ? [prev, curr] : [curr];
-            state.counts.accepted = Math.max(0, state.counts.accepted - 1);
-            state.counts.duplicates += 2;
-            continue;
-          }
+    const remainingBudgetMs = () => limits.chunkWorkBudgetMs - (ctx.now() - session.chunkStartedAt);
 
-          state.seenSyntheticByKey.set(yardVinKey, merged);
-          state.stagedVehicles.push({
-            identityKey,
-            pageKey: page.key,
-            partKey,
-            vehicle: stagedVehicle,
-          });
-        }
+    while (state.pendingPhotoMirrors.length > 0) {
+      const next = state.pendingPhotoMirrors[0];
 
-        if (partKey !== YARD_PART_KEY && !state.seenPartVins.has(partVinKey)) {
-          state.seenPartVins.add(partVinKey);
-          getPart(state.partRecords, yard.code, partKey, page.slice).crossSliceObserved += 1;
-        } else state.counts.duplicates += 1;
+      if (next === undefined) break;
 
+      if (state.heldYards.some((h) => h.yardCode === next.vehicle.locationCode)) {
+        state.pendingPhotoMirrors.shift();
         continue;
       }
 
-      if (obs.photoMirror !== undefined) {
-        const priorImageUrl = priorImageByYardVin.get(yardVinKey) ?? null;
-        const decision = classifyMirroredPhotoReuse(priorImageUrl, currentMonth);
+      if (ctx.photoMirror === undefined) {
+        state.pendingPhotoMirrors.shift();
+        state.stagedVehicles.push({
+          identityKey: next.identityKey,
+          pageKey: next.pageKey,
+          partKey: next.partKey,
+          vehicle: next.vehicle,
+        });
+        state.counts.accepted += 1;
+        continue;
+      }
 
-        if (decision.kind === "reuse") {
-          stagedVehicle = { ...stagedVehicle, imageUrl: decision.imageUrl };
-        } else if (ctx.photoMirror === undefined) {
-          stagedVehicle = {
-            ...stagedVehicle,
-            imageUrl: decision.kind === "recopy" ? decision.priorImageUrl : null,
-          };
-        } else {
-          const mirrored = yield* Effect.result(
-            ctx.photoMirror.preserve(obs.photoMirror, currentMonth),
-          );
+      if (state.photoMirrorsExecutedThisChunk >= limits.maxPhotoMirrorsPerChunk) {
+        return "continue-chunk" as const;
+      }
 
-          const fallbackUrl = decision.kind === "recopy" ? decision.priorImageUrl : null;
+      const remBeforeSpacing = remainingBudgetMs();
 
-          if (Result.isFailure(mirrored)) {
-            ctx.emitWarning(
-              `Photo mirror failed for ${yard.code}/${identityKey}: ${mirrored.failure.message}`,
-            );
-            stagedVehicle = { ...stagedVehicle, imageUrl: fallbackUrl };
-          } else if (mirrored.success.kind === "preserved") {
-            stagedVehicle = { ...stagedVehicle, imageUrl: mirrored.success.imageUrl };
-          } else if (mirrored.success.kind === "oversized") {
-            ctx.emitWarning(
-              `Photo oversized for ${yard.code}/${identityKey}: ${mirrored.success.detail}`,
-            );
-            stagedVehicle = { ...stagedVehicle, imageUrl: fallbackUrl };
-          } else {
-            ctx.emitWarning(`Photo missing during mirror for ${yard.code}/${identityKey}.`);
-            stagedVehicle = { ...stagedVehicle, imageUrl: fallbackUrl };
+      const hasDoneWork =
+        state.pagesExecutedThisChunk > 0 || state.photoMirrorsExecutedThisChunk > 0;
+
+      if (
+        remBeforeSpacing <= 0 ||
+        (hasDoneWork && remBeforeSpacing <= limits.photoMirrorTimeoutMs)
+      ) {
+        return "continue-chunk" as const;
+      }
+
+      if (limits.photoMirrorSpacingMs > 0 && session.lastPhotoMirrorAt !== null) {
+        const elapsedSinceLast = ctx.now() - session.lastPhotoMirrorAt;
+        const waitMs = limits.photoMirrorSpacingMs - elapsedSinceLast;
+
+        if (waitMs > 0) {
+          if (
+            waitMs >= remBeforeSpacing ||
+            (hasDoneWork && remBeforeSpacing - waitMs <= limits.photoMirrorTimeoutMs)
+          ) {
+            return "continue-chunk" as const;
           }
+
+          yield* ctx.sleep(waitMs);
         }
       }
 
-      state.seenYardVins.add(yardVinKey);
-      state.seenPartVins.add(partVinKey);
+      const rem = remainingBudgetMs();
 
-      if (syntheticVin !== null)
-        state.seenSyntheticByKey.set(yardVinKey, syntheticFacts(stagedVehicle));
+      if (rem <= 0 || (hasDoneWork && rem <= limits.photoMirrorTimeoutMs)) {
+        return "continue-chunk" as const;
+      }
+
+      const item = state.pendingPhotoMirrors.shift();
+
+      if (item === undefined) break;
+
+      session.lastPhotoMirrorAt = ctx.now();
+      const perPhotoTimeoutMs = Math.min(limits.photoMirrorTimeoutMs, rem);
+
+      const mirrored = yield* Effect.result(
+        ctx.photoMirror.preserve(item.photoMirror, currentMonth, {
+          timeoutMs: perPhotoTimeoutMs,
+        }),
+      );
+
+      state.photoMirrorsExecutedThisChunk += 1;
+      let finalVehicle = item.vehicle;
+      const yardCode = item.vehicle.locationCode;
+
+      if (Result.isFailure(mirrored)) {
+        recordDiagnosticSummary(
+          state.photoMirrorWarnings,
+          yardCode,
+          "error",
+          `${item.identityKey}: ${mirrored.failure.message}`,
+        );
+      } else if (mirrored.success.kind === "preserved") {
+        finalVehicle = { ...item.vehicle, imageUrl: mirrored.success.imageUrl };
+      } else if (mirrored.success.kind === "oversized") {
+        recordDiagnosticSummary(
+          state.photoMirrorWarnings,
+          yardCode,
+          "oversized",
+          `${item.identityKey}: ${mirrored.success.detail}`,
+        );
+      } else {
+        recordDiagnosticSummary(
+          state.photoMirrorWarnings,
+          yardCode,
+          "missing",
+          `${item.identityKey}: missing`,
+        );
+      }
 
       state.stagedVehicles.push({
-        identityKey,
-        pageKey: page.key,
-        partKey,
-        vehicle: stagedVehicle,
+        identityKey: item.identityKey,
+        pageKey: item.pageKey,
+        partKey: item.partKey,
+        vehicle: finalVehicle,
       });
       state.counts.accepted += 1;
     }
 
-    let totalUnique = 0;
-
-    for (const set of pageVinsByYard.values()) totalUnique += set.size;
-
-    return { pageVinsByYard, totalUnique };
+    return "drained" as const;
   });
 }
 
@@ -578,13 +771,73 @@ function fetchAndReadOnce<TRow, TState extends JsonValue | undefined>(
   });
 }
 
+function classifyPhotoHeadFailure(err: TransportFailure) {
+  if (TransportFailure.$is("HttpError")(err)) {
+    return err.status >= 200 && err.status < 300
+      ? { reasonKey: "bad-content-type", status: 0, detail: err.detail }
+      : { reasonKey: `http-${err.status}`, status: err.status, detail: err.detail };
+  }
+
+  if (TransportFailure.$is("RateLimited")(err)) {
+    return { reasonKey: "rate-limited-429", status: 429, detail: err.detail };
+  }
+
+  if (TransportFailure.$is("Timeout")(err)) {
+    return { reasonKey: "timeout", status: 0, detail: err.detail };
+  }
+
+  if (TransportFailure.$is("TruncatedBody")(err)) {
+    return { reasonKey: "truncated-body", status: 0, detail: err.detail };
+  }
+
+  if (TransportFailure.$is("ChunkWallBudgetExceeded")(err)) {
+    return { reasonKey: "wall-budget-exhausted", status: 0, detail: err.detail };
+  }
+
+  return { reasonKey: "network-error", status: 0, detail: err.detail };
+}
+
+function readSyntheticPhotoMiss<TRow, TState extends JsonValue | undefined>(
+  ctx: PageStepContext<TRow, TState>,
+  status: number,
+): Effect.Effect<
+  { readonly body: PageBody; readonly outcome: ReadOutcome<TRow, TState> },
+  ReadError
+> {
+  const body: PageBody = {
+    finalUrl: ctx.page.url,
+    status,
+    fetchedAt: ctx.now(),
+    cache: { cfCacheStatus: null, ageSeconds: null },
+    contentType: null,
+    bytes: 0,
+    body: "",
+  };
+
+  return Effect.tryPromise({
+    try: () =>
+      Promise.resolve(
+        ctx.definition.read(ctx.page, body, {
+          state: ctx.state.sourceState,
+          priorRun: ctx.priorRun,
+        }),
+      ),
+    catch: (cause) =>
+      new ReadError(cause instanceof Error ? cause.message : `Source read threw: ${String(cause)}`),
+  }).pipe(Effect.map((outcome) => ({ body, outcome })));
+}
+
 export function executeSinglePageStep<TRow, TState extends JsonValue | undefined>(
   ctx: PageStepContext<TRow, TState>,
 ): Effect.Effect<PageStepDirective> {
   return Effect.gen(function* () {
     const { definition, page, state, limits } = ctx;
     const partKey = page.slice?.key ?? YARD_PART_KEY;
+    const isPhotoHeadCheck = page.method === "HEAD" && page.expectedMime === "image/*";
     const first = yield* Effect.result(fetchAndReadOnce(ctx));
+
+    let pageBody: PageBody;
+    let outcome: ReadOutcome<TRow, TState>;
 
     if (Result.isFailure(first)) {
       const err = first.failure;
@@ -592,22 +845,54 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
       if (err instanceof ReadError)
         return isolateFailedPage(ctx, "unreadable-opening", err.message, "failed");
 
-      if (TransportFailure.$is("ChunkWallBudgetExceeded")(err)) return pauseOnWallBudget(ctx);
+      if (TransportFailure.$is("ChunkWallBudgetExceeded")(err)) {
+        if (!isPhotoHeadCheck) return pauseOnWallBudget(ctx);
 
-      if (TransportFailure.$is("RateLimited")(err)) {
-        state.waiting.unshift(page);
+        const attempts = (state.pageAttempts[page.key] ?? 0) + 1;
+        state.pageAttempts[page.key] = attempts;
 
-        return {
-          kind: "defer",
-          deferMs: computeDeferredCooldownMs(err.retryAfterMs, limits),
-          reason: err.detail,
-        };
+        if (attempts < limits.maxAttemptsPerPage) {
+          state.waiting.unshift(page);
+
+          return { kind: "continue-chunk" };
+        }
       }
 
-      return isolateFailedPage(ctx, "transport-blocked", err.detail, "retry-later");
-    }
+      if (isPhotoHeadCheck) {
+        const info = classifyPhotoHeadFailure(err);
 
-    let { body: pageBody, outcome } = first.success;
+        recordDiagnosticSummary(
+          state.photoCheckFailures,
+          page.yardCode ?? "unknown",
+          info.reasonKey,
+          `${page.key}: ${info.detail}`,
+        );
+
+        const fallback = yield* Effect.result(readSyntheticPhotoMiss(ctx, info.status));
+
+        if (Result.isFailure(fallback)) {
+          return isolateFailedPage(ctx, "unreadable-opening", fallback.failure.message, "failed");
+        }
+
+        pageBody = fallback.success.body;
+        outcome = fallback.success.outcome;
+      } else {
+        if (TransportFailure.$is("RateLimited")(err)) {
+          state.waiting.unshift(page);
+
+          return {
+            kind: "defer",
+            deferMs: computeDeferredCooldownMs(err.retryAfterMs, limits),
+            reason: err.detail,
+          };
+        }
+
+        return isolateFailedPage(ctx, "transport-blocked", err.detail, "retry-later");
+      }
+    } else {
+      pageBody = first.success.body;
+      outcome = first.success.outcome;
+    }
 
     const isCarPage =
       page.kind === "listing" || page.kind === "enrichment" || page.kind === "detail";
@@ -619,38 +904,47 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
         (carCount === 0 && PageBody.isServedFromCache(body.cache)));
 
     if (needsFresh(pageBody, outcome.cars?.length ?? 0)) {
-      ctx.emitWarning(`Stale or cached-empty page for ${page.url}; retrying uncached.`);
-      const retry = yield* Effect.result(fetchAndReadOnce(ctx, true));
-
-      if (
-        Result.isFailure(retry) &&
-        !(retry.failure instanceof ReadError) &&
-        TransportFailure.$is("ChunkWallBudgetExceeded")(retry.failure)
-      ) {
-        return pauseOnWallBudget(ctx);
-      }
-
-      if (
-        Result.isSuccess(retry) &&
-        !needsFresh(retry.success.body, retry.success.outcome.cars?.length ?? 0)
-      ) {
-        pageBody = retry.success.body;
-        outcome = retry.success.outcome;
-      } else {
-        const finalCache = Result.isSuccess(retry) ? retry.success.body.cache : pageBody.cache;
-
-        return isolateFailedPage(
-          ctx,
-          "unreadable-opening",
-          `Stale or cached-empty page (cf=${String(finalCache.cfCacheStatus)}, age=${String(finalCache.ageSeconds)}).`,
-          "hold-all",
-          true,
-          pageBody.bytes,
+      if (isPhotoHeadCheck) {
+        recordDiagnosticSummary(
+          state.photoCheckFailures,
+          page.yardCode ?? "unknown",
+          `stale-cache-${pageBody.status}`,
+          `${page.key}: HTTP ${pageBody.status} (cf=${String(pageBody.cache.cfCacheStatus)}, age=${String(pageBody.cache.ageSeconds)})`,
         );
+      } else {
+        ctx.emitWarning(`Stale or cached-empty page for ${page.url}; retrying uncached.`);
+        const retry = yield* Effect.result(fetchAndReadOnce(ctx, true));
+
+        if (
+          Result.isFailure(retry) &&
+          !(retry.failure instanceof ReadError) &&
+          TransportFailure.$is("ChunkWallBudgetExceeded")(retry.failure)
+        ) {
+          return pauseOnWallBudget(ctx);
+        }
+
+        if (
+          Result.isSuccess(retry) &&
+          !needsFresh(retry.success.body, retry.success.outcome.cars?.length ?? 0)
+        ) {
+          pageBody = retry.success.body;
+          outcome = retry.success.outcome;
+        } else {
+          const finalCache = Result.isSuccess(retry) ? retry.success.body.cache : pageBody.cache;
+
+          return isolateFailedPage(
+            ctx,
+            "unreadable-opening",
+            `Stale or cached-empty page (cf=${String(finalCache.cfCacheStatus)}, age=${String(finalCache.ageSeconds)}).`,
+            "hold-all",
+            true,
+            pageBody.bytes,
+          );
+        }
       }
     }
 
-    if (PageBody.isCacheHitWithoutAge(pageBody.cache)) {
+    if (!isPhotoHeadCheck && PageBody.isCacheHitWithoutAge(pageBody.cache)) {
       ctx.emitWarning(`Cache HIT without Age header for ${page.url} (${page.kind}); accepted.`);
     }
 
@@ -707,7 +1001,7 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
       }
     }
 
-    const obs = yield* processCars(ctx, outcome, yardByCode, partKey);
+    const obs = processCars(ctx, outcome, yardByCode, partKey);
 
     for (const item of outcome.enrichmentDiscrepancies ?? [])
       state.enrichmentDiscrepancies.push(item);
