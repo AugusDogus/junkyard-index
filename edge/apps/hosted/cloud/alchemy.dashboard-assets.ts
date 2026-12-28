@@ -1,12 +1,12 @@
 import * as Command from "alchemy/Command";
 import * as Cloudflare from "alchemy/Cloudflare";
 import * as Output from "alchemy/Output";
-import { retain } from "alchemy/RemovalPolicy";
 import { Config, Effect } from "effect";
 
 import { marketingSite } from "./alchemy.site.ts";
+import { dashboardAssets } from "./src/infrastructure/dashboard-assets-bucket.ts";
 
-export const dashboardAssets = Cloudflare.R2.Bucket("DashboardAssets", {}).pipe(retain());
+export { dashboardAssets };
 
 export const dashboardSite = Effect.gen(function* () {
   const site = yield* marketingSite;

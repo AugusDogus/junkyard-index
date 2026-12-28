@@ -52,6 +52,7 @@ import { statusResponse } from "./status/response.ts";
 import { statusUnavailable } from "./status/unavailable.ts";
 import { serveYardPhoto } from "./infrastructure/yard-photo-route.ts";
 import { donorPhotos } from "./photos/bucket.ts";
+import { dashboardAssets } from "./infrastructure/dashboard-assets-bucket.ts";
 import {
   readDonorPhoto,
   readDonorPhotoReference,
@@ -227,6 +228,10 @@ export default Api.make(
     const account = yield* Cloudflare.Workers.bindWorker(Account);
 
     const donorPhotoBucket = yield* Cloudflare.R2.ReadWriteBucket(donorPhotos).pipe(
+      Effect.provide(Cloudflare.R2.ReadWriteBucketBinding),
+    );
+
+    const pageCacheBucket = yield* Cloudflare.R2.ReadWriteBucket(dashboardAssets).pipe(
       Effect.provide(Cloudflare.R2.ReadWriteBucketBinding),
     );
 
@@ -533,6 +538,7 @@ export default Api.make(
                       req.headers.accept === "application/vnd.junkyard.yard-head+json"
                     ? "redirect-metadata"
                     : "canonical",
+                { snapshotBucket: pageCacheBucket },
               )
             : slug
               ? readLegacyInventory(slug)
