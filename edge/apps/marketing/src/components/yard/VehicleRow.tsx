@@ -112,7 +112,12 @@ export function VehicleRow({
     timeZone: resolvedTimeZone,
   });
 
-  const url = listingLink({ source, detailsUrl: v.detailsUrl });
+  const listing = listingLink({
+    source,
+    detailsUrl: v.detailsUrl,
+    stockNumber: v.stockNumber,
+  });
+
   const rawPhoto = v.imageUrl?.trim() || null;
   const thumb = rawPhoto ? photo(rawPhoto, standIn ?? null) : null;
   const vin = v.vin.trim();
@@ -176,13 +181,18 @@ export function VehicleRow({
       <div className="grid min-w-0 flex-1 grid-cols-1 content-start sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-x-6">
         <div className="col-start-1 row-start-1 flex flex-wrap items-center gap-x-2 gap-y-1">
           <h3 className="text-foreground text-[0.975rem] leading-snug font-semibold tracking-tight text-balance sm:text-base">
-            {url ? (
+            {listing ? (
               <a
-                href={url}
+                href={listing.href}
                 target="_blank"
                 rel="noopener noreferrer nofollow"
                 data-yard-listing
-                aria-label={`${titleParts.full} (opens yard listing in a new tab)`}
+                title={listing.explanation}
+                aria-label={
+                  listing.explanation
+                    ? `${titleParts.full} (${listing.label}, opens in a new tab). ${listing.explanation}`
+                    : `${titleParts.full} (opens yard listing in a new tab)`
+                }
                 className="underline-offset-4 transition-colors hover:underline focus-visible:rounded-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
               >
                 {titleContent}

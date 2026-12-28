@@ -419,3 +419,65 @@ test("a car without a photo shows its drawing, or the plain label when the page 
   expect(plain).toContain("<span>No photo</span>");
   expect(plain).not.toContain("si-tile");
 });
+
+test("URG model-page fallback cards link to the model page, show stock, and render the stock-lookup info tip", () => {
+  const fallbackHtml = renderToStaticMarkup(
+    <VehicleCard
+      card={makeCard({
+        objectID: "card-tilghmans",
+        source: "urgiis",
+        locationCode: "tilghmans",
+        locationName: "Tilghman's Auto Parts II",
+        locationCity: "Williamstown",
+        stateAbbr: "NJ",
+        year: 2017,
+        make: "Acura",
+        model: "ILX",
+        trim: null,
+        stockNumber: "UI0212",
+        detailsUrl: "https://tilghmansautoparts.com/used-parts/ACURA/ILX/UI0212/2017",
+      })}
+      priority={false}
+      origin={null}
+    />,
+  );
+
+  expect(fallbackHtml).toContain(
+    'href="https://tilghmansautoparts.com/used-parts/ACURA/ILX/#UI0212"',
+  );
+  expect(fallbackHtml).not.toContain("/UI0212/2017");
+  expect(fallbackHtml).toContain('<span class="guest-sr">Stock number </span>UI0212');
+  expect(fallbackHtml).toContain(">View model list</a>");
+  expect(fallbackHtml).toContain('class="guest-destination-info-btn"');
+  expect(fallbackHtml).toContain('aria-label="How to find this vehicle"');
+  expect(fallbackHtml).toContain(
+    "Opens this yard&#x27;s model list. Look for stock #UI0212 on the page.",
+  );
+
+  const directHtml = renderToStaticMarkup(
+    <VehicleCard
+      card={makeCard({
+        objectID: "card-eagle",
+        source: "urgiis",
+        locationCode: "eagle-martinsburg",
+        locationName: "Eagle Auto Parts",
+        locationCity: "Martinsburg",
+        stateAbbr: "WV",
+        year: 2018,
+        make: "Ford",
+        model: "F-150",
+        trim: null,
+        stockNumber: "GI7681",
+        detailsUrl: "https://eagleautopart.com/parts/FORD/FORD_F150_PICKUP/GI7681/2018",
+      })}
+      priority={false}
+      origin={null}
+    />,
+  );
+
+  expect(directHtml).toContain(
+    'href="https://eagleautopart.com/parts/FORD/FORD_F150_PICKUP/GI7681/2018"',
+  );
+  expect(directHtml).toContain(">View yard listing</a>");
+  expect(directHtml).not.toContain("guest-destination-info-btn");
+});

@@ -1,9 +1,8 @@
 import { parseProviderUrl } from "./provider-url.ts";
 import type { IngestionSource } from "./source.ts";
-import { UrgVehicleLink } from "./urg-vehicle-link.ts";
 
 export type VehicleDestination =
-  | { kind: "inventory"; href: string; label: string }
+  | { kind: "inventory"; href: string; label: string; explanation?: string }
   | {
       kind: "manual-search";
       href: string;
@@ -11,6 +10,90 @@ export type VehicleDestination =
       explanation: string;
     }
   | { kind: "unavailable"; explanation: string };
+
+/**
+ * URG WordPress `aps-pro-plugin` hosts whose individual vehicle permalinks
+ * (`/{parts|used-parts}/MAKE/MODEL/STOCK/YEAR`) return HTTP 410 or 404 even
+ * for in-stock cars, while the model page (`/{parts|used-parts}/MAKE/MODEL/`)
+ * returns HTTP 200 with a card whose `id` is the vehicle's stock number.
+ */
+const BROKEN_URG_HOSTS: ReadonlySet<string> = new Set([
+  // calton (2026-12-08 / 2026-12-28): car pages return HTTP 410 "sold", model page 200
+  "caltonautoparts.com",
+  // central (2026-12-08 / 2026-12-28): car pages return HTTP 410 "sold", model page 200
+  "centralautoliq.com",
+  // aviation (2026-12-08 / 2026-12-28): car pages return HTTP 410 "sold", model page 200
+  "aviationauto.com",
+  // scotts (2026-12-08 / 2026-12-28): car pages return HTTP 410 "sold", model page 200
+  "hondapartsused.com",
+  // jimsimport (2026-12-08 / 2026-12-28): car pages return HTTP 410 "sold", model page 200
+  "jimsimport.com",
+  // urgiis:tilghmans (2026-12-28): car pages return HTTP 410 "sold", model page 200
+  "tilghmansautoparts.com",
+  // denton (2026-12-28): car pages return HTTP 404, model page 200
+  "dentonauto.com",
+]);
+
+const URG_VEHICLE_PATH = /^\/(parts|used-parts)\/([^/]+)\/([^/]+)\/([^/]+)\/\d{4}\/?$/u;
+
+function decodePathSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    // Malformed percent encoding: keep what the server sent.
+    return segment;
+  }
+}
+
+interface UrgModelFallback {
+  readonly modelPageHref: string;
+  readonly anchoredHref: string;
+  readonly stock: string;
+}
+
+function parseUrgModelFallback(stored: string): UrgModelFallback | null {
+  const url = parseProviderUrl(stored);
+
+  if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) return null;
+
+  const host = url.hostname.replace(/^www\./u, "").toLowerCase();
+
+  if (!BROKEN_URG_HOSTS.has(host)) return null;
+
+  const match = URG_VEHICLE_PATH.exec(url.pathname);
+
+  if (!match) return null;
+  const [, prefix, make, model, rawStock] = match;
+
+  if (!prefix || !make || !model || !rawStock) return null;
+
+  // Vehicle links spell "&" as "_and__"; model pages spell it "_-and_".
+  const modelPage = model.replaceAll("_and__", "_-and_");
+  const stock = decodePathSegment(rawStock);
+  const modelPageHref = `${url.origin}/${prefix}/${make}/${modelPage}/`;
+
+  return {
+    modelPageHref,
+    anchoredHref: `${modelPageHref}#${encodeURIComponent(stock)}`,
+    stock,
+  };
+}
+
+/**
+ * Rewrites a broken URG/WP-plugin vehicle permalink to its working model
+ * inventory page (`/{parts|used-parts}/MAKE/MODEL/`, optionally anchored at
+ * `#STOCK`). Returns `null` for unaffected hosts or non-vehicle URLs.
+ */
+function urgModelPageUrl(
+  detailsUrl: string,
+  options?: { readonly includeStockAnchor?: boolean | undefined },
+): string | null {
+  const fallback = parseUrgModelFallback(detailsUrl);
+
+  if (!fallback) return null;
+
+  return options?.includeStockAnchor ? fallback.anchoredHref : fallback.modelPageHref;
+}
 
 // Verified public entry points, not vehicle permalinks. See docs/runbooks/provider-media-links.md.
 const manualSearchUrls: Partial<Record<IngestionSource, string>> = {
@@ -114,6 +197,7 @@ const scopedInventory: Partial<Record<IngestionSource, readonly string[]>> = {
 function resolve(vehicle: {
   source: IngestionSource;
   detailsUrl: string | null;
+  stockNumber?: string | null | undefined;
 }): VehicleDestination {
   const yardUrl = vehicle.detailsUrl?.trim();
 
@@ -195,8 +279,24 @@ function resolve(vehicle: {
     };
   }
 
-  // Also corrects URG vehicle pages in the index and queued alerts.
-  const href = yardUrl && (UrgVehicleLink.fromVehiclePage(yardUrl) ?? yardUrl);
+  // Also corrects broken URG vehicle pages in the index and queued alerts.
+  const urgFallback = yardUrl ? parseUrgModelFallback(yardUrl) : null;
+
+  if (urgFallback) {
+    const rawStock = vehicle.stockNumber?.trim();
+
+    const stock =
+      rawStock && !/^(unknown|n\/?a|-)$/iu.test(rawStock) ? rawStock : urgFallback.stock;
+
+    return {
+      kind: "inventory",
+      href: urgFallback.anchoredHref,
+      label: "View model list",
+      explanation: `Opens this yard's model list. Look for stock #${stock} on the page.`,
+    };
+  }
+
+  const href = yardUrl;
 
   if (!href || !parseProviderUrl(href) || !/^https?:\/\//i.test(href)) {
     return {
@@ -219,4 +319,4 @@ function resolve(vehicle: {
   };
 }
 
-export const VehicleDestination = { resolve } as const;
+export const VehicleDestination = { resolve, urgModelPageUrl } as const;

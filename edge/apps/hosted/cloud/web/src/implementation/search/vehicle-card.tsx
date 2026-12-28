@@ -247,6 +247,7 @@ function PhotoLightbox({
                 target="_blank"
                 rel="noopener noreferrer"
                 className={buttonVariants({ variant: "outline", size: "sm" })}
+                title={destination.explanation}
                 onClick={() => recordListingClick("button", destination.kind)}
               >
                 {destinationText}
@@ -619,7 +620,7 @@ function Destination({
 }) {
   return (
     <div className="guest-card-actions">
-      {destination.kind === "inventory" ? (
+      {destination.kind === "inventory" && !destination.explanation ? (
         <a
           href={destination.href}
           target="_blank"
@@ -632,14 +633,19 @@ function Destination({
         </a>
       ) : (
         <div className="guest-card-primary-row">
-          {destination.kind === "manual-search" ? (
+          {destination.kind !== "unavailable" ? (
             <a
               href={destination.href}
               target="_blank"
               rel="noopener noreferrer"
               className="guest-card-primary-link"
-              aria-label={`${label} for the ${title} (opens in a new tab). ${destination.explanation}`}
-              onClick={() => recordListingClick("button", "manual-search")}
+              title={destination.explanation}
+              aria-label={
+                destination.explanation
+                  ? `${label} for the ${title} (opens in a new tab). ${destination.explanation}`
+                  : `${label} for the ${title} (opens in a new tab)`
+              }
+              onClick={() => recordListingClick("button", destination.kind)}
             >
               {label}
             </a>
@@ -743,8 +749,9 @@ export const VehicleCard = memo(function VehicleCard({
               target="_blank"
               rel="noopener noreferrer"
               className="guest-card-title-link"
+              title={destination.explanation}
               aria-label={
-                destination.kind === "manual-search" && destination.explanation
+                destination.explanation
                   ? `${titleParts.full} (${destinationLabel}, opens in a new tab). ${destination.explanation}`
                   : `${titleParts.full} (${destinationLabel}, opens in a new tab)`
               }
