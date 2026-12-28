@@ -137,34 +137,41 @@ export const findMatchingShippingYards = Effect.fnUntraced(function* (
   const sql = yield* SqlClient.SqlClient;
   const base = yield* bountyVehicleSelection(target);
 
-  const verifiedFilter = sql`(source, location_code) IN (
-    SELECT v_source, v_code
-    FROM unnest(${VERIFIED_PAIR_SOURCES}::text[], ${VERIFIED_PAIR_CODES}::text[]) AS t(v_source, v_code)
-  ) AND (card->>'isMissing')::boolean IS NOT TRUE`;
+  const candidateWhere = base.filtered
+    ? sql`${base.where} AND (card->>'isMissing')::boolean IS NOT TRUE`
+    : sql`WHERE (card->>'isMissing')::boolean IS NOT TRUE`;
 
-  const where = base.filtered
-    ? sql`${base.where} AND ${verifiedFilter}`
-    : sql`WHERE ${verifiedFilter}`;
-
-  const rows = yield* sql`WITH matched AS (
-      SELECT
-        source,
-        location_code,
-        count(*)::int AS vehicle_count,
-        (array_agg(card->>'locationName' ORDER BY known DESC, arrival_ts DESC, vin))[1] AS card_location_name,
-        (array_agg(card->>'locationCity' ORDER BY known DESC, arrival_ts DESC, vin))[1] AS card_location_city,
-        (array_agg(card->>'stateAbbr' ORDER BY known DESC, arrival_ts DESC, vin))[1] AS card_state_abbr,
-        (array_agg((card #>> '{_geoloc,lat}')::float8 ORDER BY known DESC, arrival_ts DESC, vin)
-          FILTER (WHERE card #>> '{_geoloc,lat}' IS NOT NULL))[1] AS card_lat,
-        (array_agg((card #>> '{_geoloc,lng}')::float8 ORDER BY known DESC, arrival_ts DESC, vin)
-          FILTER (WHERE card #>> '{_geoloc,lng}' IS NOT NULL))[1] AS card_lng,
-        (array_agg(card->>'partsUrl' ORDER BY known DESC, arrival_ts DESC, vin)
-          FILTER (WHERE nullif(trim(card->>'partsUrl'), '') IS NOT NULL))[1] AS parts_url,
-        (array_agg(card->>'detailsUrl' ORDER BY known DESC, arrival_ts DESC, vin)
-          FILTER (WHERE nullif(trim(card->>'detailsUrl'), '') IS NOT NULL))[1] AS details_url
+  // Materialize the text-index vehicle match before filtering to the 39 verified
+  // yards so Postgres always uses the GIN words/search_tokens indexes instead of
+  // nested-looping every car in newest_yard across all 39 yards.
+  const rows = yield* sql`WITH candidates AS MATERIALIZED (
+      SELECT source, location_code, known, arrival_ts, vin, card
       FROM search.vehicle
-      ${where}
-      GROUP BY source, location_code
+      ${candidateWhere}
+    ),
+    verified AS (
+      SELECT v_source, v_code
+      FROM unnest(${VERIFIED_PAIR_SOURCES}::text[], ${VERIFIED_PAIR_CODES}::text[]) AS t(v_source, v_code)
+    ),
+    matched AS (
+      SELECT
+        c.source,
+        c.location_code,
+        count(*)::int AS vehicle_count,
+        (array_agg(c.card->>'locationName' ORDER BY c.known DESC, c.arrival_ts DESC, c.vin))[1] AS card_location_name,
+        (array_agg(c.card->>'locationCity' ORDER BY c.known DESC, c.arrival_ts DESC, c.vin))[1] AS card_location_city,
+        (array_agg(c.card->>'stateAbbr' ORDER BY c.known DESC, c.arrival_ts DESC, c.vin))[1] AS card_state_abbr,
+        (array_agg((c.card #>> '{_geoloc,lat}')::float8 ORDER BY c.known DESC, c.arrival_ts DESC, c.vin)
+          FILTER (WHERE c.card #>> '{_geoloc,lat}' IS NOT NULL))[1] AS card_lat,
+        (array_agg((c.card #>> '{_geoloc,lng}')::float8 ORDER BY c.known DESC, c.arrival_ts DESC, c.vin)
+          FILTER (WHERE c.card #>> '{_geoloc,lng}' IS NOT NULL))[1] AS card_lng,
+        (array_agg(c.card->>'partsUrl' ORDER BY c.known DESC, c.arrival_ts DESC, c.vin)
+          FILTER (WHERE nullif(trim(c.card->>'partsUrl'), '') IS NOT NULL))[1] AS parts_url,
+        (array_agg(c.card->>'detailsUrl' ORDER BY c.known DESC, c.arrival_ts DESC, c.vin)
+          FILTER (WHERE nullif(trim(c.card->>'detailsUrl'), '') IS NOT NULL))[1] AS details_url
+      FROM candidates c
+      JOIN verified v ON v.v_source = c.source AND v.v_code = c.location_code
+      GROUP BY c.source, c.location_code
     )
     SELECT
       m.source,

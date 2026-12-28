@@ -381,6 +381,7 @@ describe("findMatchingShippingYards and shippingYardsResponse", () => {
           model: string,
           arrivalIso: string,
           detailsUrl: string | null = null,
+          sourceModel: string | null = model,
         ) =>
           Effect.gen(function* () {
             const rec = indexRecord(
@@ -391,7 +392,7 @@ describe("findMatchingShippingYards and shippingYardsResponse", () => {
                 make,
                 model,
                 source_make: make,
-                source_model: model,
+                source_model: sourceModel,
                 color: "Black",
                 stock_number: null,
                 image_url: null,
@@ -432,7 +433,7 @@ describe("findMatchingShippingYards and shippingYardsResponse", () => {
               location_code, location_name, location_city, state, state_abbr,
               lat, lng, details_url, first_seen_at, last_seen_at
             ) VALUES (
-              ${vin}, ${yard.source}, ${year}, ${make}, ${model}, ${make}, ${model},
+              ${vin}, ${yard.source}, ${year}, ${make}, ${model}, ${make}, ${sourceModel},
               ${yard.code}, ${yard.name}, ${yard.city}, ${yard.state}, ${yard.stateAbbr},
               ${yard.lat}, ${yard.lng}, ${detailsUrl}, 1790000000000, 1790000000000
             )`;
@@ -520,6 +521,17 @@ describe("findMatchingShippingYards and shippingYardsResponse", () => {
           "Sierra 2500",
           "2026-12-20T00:00:00.000Z",
         );
+        // Mislabeled canonical model ("Sierra 1500") whose source_model says "SIERRA 2500 PICKUP"
+        yield* insertCar(
+          "1GTHC23K28F169562",
+          yards[0],
+          2008,
+          "GMC",
+          "Sierra 1500",
+          "2026-12-20T00:00:00.000Z",
+          "https://stroudauto.com/used-parts/GMC/SIERRA_2500_PICKUP/HI0287/2008",
+          "SIERRA 2500 PICKUP",
+        );
 
         expect(
           yield* findMatchingShippingYards(
@@ -545,6 +557,27 @@ describe("findMatchingShippingYards and shippingYardsResponse", () => {
             { lat: 39.95, lng: -75.16 },
           ),
         ).toEqual([]);
+
+        // Real Sierra 1500 whose source_model omits the number ("SIERRA") still matches
+        yield* insertCar(
+          "1GTEC19X08Z000001",
+          yards[0],
+          2008,
+          "GMC",
+          "Sierra 1500",
+          "2026-12-20T00:00:00.000Z",
+          null,
+          "SIERRA",
+        );
+
+        const sierra1500 = yield* findMatchingShippingYards(
+          { make: "GMC", model: "Sierra 1500", yearMin: 2008, yearMax: 2008 },
+          { lat: 39.95, lng: -75.16 },
+        );
+
+        expect(sierra1500.map((y) => [y.yardName, y.vehicleCount])).toEqual([
+          ["Tilghman's Auto Parts II", 1],
+        ]);
 
         // Real Mazda 2 and Chrysler 200 still match cleanly
         yield* insertCar(
