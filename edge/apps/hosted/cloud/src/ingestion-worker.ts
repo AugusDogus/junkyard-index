@@ -29,8 +29,10 @@ import {
 } from "./ingestion/better-stack-providers.ts";
 import {
   activeAutonomousSources,
+  canStartAutonomousRunner,
   filterLegacyEnabledSources,
   parseAutonomousSources,
+  sanitizeAutonomousStatusSnapshot,
   sourceOfRunnerKey,
   tenantOfRunnerKey,
   type AutonomousRunnerKey,
@@ -38,12 +40,14 @@ import {
   type CoordinatorSnapshot,
 } from "./ingestion/autonomous-coordinator.ts";
 import {
+  AutonomousConfigurationError,
   createAutonomousDoRuntime,
   decodeAutonomousCallback,
   DO_META_KEY,
   DO_RUNNER_PREFIX,
   handleAutonomousStorageProxy,
   loadAutonomousStartContext,
+  onPh,
   parseAutonomousCallbackPath,
   publishAutonomousManifest,
   queryAutonomousCommittedRunIds,
@@ -663,7 +667,7 @@ export function buildIngestionStatusPayload(params: {
     }),
     days: params.days,
     operatorPasses: params.operatorPasses,
-    autonomous: params.autonomous ?? null,
+    autonomous: sanitizeAutonomousStatusSnapshot(params.autonomous ?? null),
     drain: {
       active: drainActive,
       drainUntil: drainActive ? drainUntil : null,
@@ -762,6 +766,37 @@ interface PassInput {
   readonly republish?: boolean;
 }
 
+const emitYardDropPreservedWebhook = (alert: YardDropPreservedAlert) =>
+  emitOpsWebhook({
+    event: "ingestion.yard_drop_preserved",
+    key: `${alert.source}:${alert.yard}:${alert.day}`,
+    data: {
+      source: alert.source,
+      yard: alert.yard,
+      day: alert.day,
+      priorAccepted: alert.priorAccepted,
+      observedCount: alert.observedCount,
+      dropPercent: alert.dropPercent,
+      heldDays: alert.heldDays,
+      confirmationDaysRequired: alert.confirmationDaysRequired,
+      remainingDaysToConfirm: alert.remainingDaysToConfirm,
+      reason: alert.reason,
+    },
+  });
+
+const emitTerminalSourceFailureWebhook = (failure: TerminalSourceFailure) =>
+  emitOpsWebhook({
+    event: "ingestion.source_exhausted",
+    key: `${failure.source}:${failure.day}`,
+    data: {
+      source: failure.source,
+      day: failure.day,
+      status: failure.status,
+      failedAttempts: failure.failedAttempts,
+      error: failure.error,
+    },
+  });
+
 export const runDuePass = Effect.fnUntraced(function* <DbErr>(
   params: PassInput,
   database: Layer.Layer<SqlClient.SqlClient, DbErr>,
@@ -790,6 +825,9 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
   checkDrain: () => Effect.Effect<boolean>,
   options?: {
     readonly runSource?: typeof runSourceDailyIngestion;
+    readonly readAutonomousActiveToday?: (
+      day: typeof IngestionDay.Type,
+    ) => Effect.Effect<readonly AutonomousRunnerKey[]>;
   },
 ) {
   const baseUrl = yield* containerUrl;
@@ -861,9 +899,22 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
 
   const republish = params.republish ?? false;
 
+  const emptyAutoActive: readonly AutonomousRunnerKey[] = [];
+
+  const activeAutonomousToday = options?.readAutonomousActiveToday
+    ? yield* options
+        .readAutonomousActiveToday(params.day)
+        .pipe(Effect.catchCause(() => Effect.succeed(emptyAutoActive)))
+    : emptyAutoActive;
+
   const due = dueSources({
     days,
-    enabledSources: filterLegacyEnabledSources(enabled, autonomousRunners, [], days),
+    enabledSources: filterLegacyEnabledSources(
+      enabled,
+      autonomousRunners,
+      activeAutonomousToday,
+      days,
+    ),
     pausedSources: paused,
     nowMs,
     lastPublishedAt,
@@ -961,35 +1012,8 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                   onPublished: saveHandoff,
                   onDiagnostics: saveDiagnostics,
                   onProviderStatus: (state) => reportProviderStatus(source, state),
-                  onYardDropPreserved: (alert: YardDropPreservedAlert) =>
-                    emitOpsWebhook({
-                      event: "ingestion.yard_drop_preserved",
-                      key: `${alert.source}:${alert.yard}:${alert.day}`,
-                      data: {
-                        source: alert.source,
-                        yard: alert.yard,
-                        day: alert.day,
-                        priorAccepted: alert.priorAccepted,
-                        observedCount: alert.observedCount,
-                        dropPercent: alert.dropPercent,
-                        heldDays: alert.heldDays,
-                        confirmationDaysRequired: alert.confirmationDaysRequired,
-                        remainingDaysToConfirm: alert.remainingDaysToConfirm,
-                        reason: alert.reason,
-                      },
-                    }),
-                  onTerminalFailure: (failure: TerminalSourceFailure) =>
-                    emitOpsWebhook({
-                      event: "ingestion.source_exhausted",
-                      key: `${failure.source}:${failure.day}`,
-                      data: {
-                        source: failure.source,
-                        day: failure.day,
-                        status: failure.status,
-                        failedAttempts: failure.failedAttempts,
-                        error: failure.error,
-                      },
-                    }),
+                  onYardDropPreserved: emitYardDropPreservedWebhook,
+                  onTerminalFailure: emitTerminalSourceFailureWebhook,
                 };
 
                 const outcome = yield* runSource(
@@ -1168,9 +1192,9 @@ export const dailyIngestionProps = Effect.gen(function* () {
 });
 
 const noErr = Effect.catchCause(() => Effect.succeed(Option.none()));
-
-const onPh = <A, E>(e: Effect.Effect<A, E, RuntimeContext>) =>
-  e.pipe(Effect.provide(RuntimeContext.phantom));
+const AUTO_START_TIMEOUT = "30 seconds" as const;
+const AUTO_STOP_TIMEOUT = "35 seconds" as const;
+const AUTO_DESTROY_TIMEOUT = "15 seconds" as const;
 
 export const createAutonomousCoordinatorDo = (
   deps: {
@@ -1215,6 +1239,7 @@ export const createAutonomousCoordinatorDo = (
       utcDay,
       enabledRunners: () => enabledAuto,
       listLegacyDays: (d) => listSourceDays(d).pipe(Effect.provide(deps.database)),
+      readPausedSources: (ms) => readPausedSources(ms).pipe(Effect.provide(deps.database)),
       queryCommittedRunIds: () =>
         queryAutonomousCommittedRunIds().pipe(Effect.provide(deps.database)),
       dispatchEffect: (eff) =>
@@ -1233,7 +1258,11 @@ export const createAutonomousCoordinatorDo = (
 
           const sec = yield* containerSecret.pipe(noErr);
 
-          if (Option.isNone(sec)) return;
+          if (Option.isNone(sec)) {
+            return yield* Effect.fail(
+              new AutonomousConfigurationError("INGESTION_CONTAINER_SECRET is not configured."),
+            );
+          }
 
           const auth = containerSecretHeader(sec.value);
 
@@ -1246,9 +1275,21 @@ export const createAutonomousCoordinatorDo = (
               eff.tag === "RequestCheckpointAndStop"
                 ? slot.checkpointAndStop(auth)
                 : slot.destroy(),
+            ).pipe(
+              Effect.timeout(
+                eff.tag === "RequestCheckpointAndStop" ? AUTO_STOP_TIMEOUT : AUTO_DESTROY_TIMEOUT,
+              ),
             );
 
             return;
+          }
+
+          const resolvedWorkerUrl = yield* workerUrlEnv.pipe(noErr);
+
+          if (Option.isNone(resolvedWorkerUrl)) {
+            return yield* Effect.fail(
+              new AutonomousConfigurationError("INGESTION_WORKER_URL is not configured."),
+            );
           }
 
           const { runnerKey, day, runId } = eff.lease;
@@ -1272,15 +1313,12 @@ export const createAutonomousCoordinatorDo = (
             ...eff.lease,
             source: sourceOfRunnerKey(runnerKey),
             ...(tenant ? { urgiisTenantCode: tenant } : undefined),
-            workerUrl: Option.getOrElse(
-              yield* workerUrlEnv.pipe(noErr),
-              () => "https://junkyard-index-daily-ingestion.augusdogus.workers.dev",
-            ),
+            workerUrl: resolvedWorkerUrl.value,
             checkpointKey: eff.cp,
             ...startCtx,
           });
 
-          return yield* onPh(slot.startRun(body, auth));
+          return yield* onPh(slot.startRun(body, auth)).pipe(Effect.timeout(AUTO_START_TIMEOUT));
         }),
       reportProvider: (source, status) =>
         reportBetterStackStatus(source, status, deps.betterStackFetch),
@@ -1457,11 +1495,8 @@ export default DailyIngestion.make(
         Effect.catchCause(() => Effect.succeed({})),
       );
 
-    const onPhAuto = <A, E>(e: Effect.Effect<A, E, RuntimeContext>) =>
-      e.pipe(Effect.provide(RuntimeContext.phantom));
-
     const callContainer = (slotName: string, body: string, authorization: string) =>
-      onPhAuto(containerNamespace.getByName(slotName).runChunk(body, authorization)).pipe(
+      onPh(containerNamespace.getByName(slotName).runChunk(body, authorization)).pipe(
         Effect.timeout(CONTAINER_CHUNK_TIMEOUT),
         Effect.catchCause((cause) =>
           Effect.succeed({
@@ -1472,7 +1507,7 @@ export default DailyIngestion.make(
       );
 
     const stopContainer = (slotName: string) =>
-      onPhAuto(containerNamespace.getByName(slotName).stop()).pipe(
+      onPh(containerNamespace.getByName(slotName).stop()).pipe(
         Effect.timeout(CONTAINER_STOP_TIMEOUT),
         Effect.tap((result) =>
           Effect.logInfo("Stopped ingestion container slot", {
@@ -1489,6 +1524,69 @@ export default DailyIngestion.make(
           }),
         ),
         Effect.ignore,
+      );
+
+    const autoSlotFor = (key: AutonomousRunnerKey) => autoBasicNamespace.getByName(key);
+
+    const parseAuto = (v: Option.Option<string>) =>
+      parseAutonomousSources(Option.getOrUndefined(v));
+
+    const autoCoordLive = AutonomousCoordinatorDO.make(
+      Effect.gen(function* () {
+        const state = yield* Cloudflare.DurableObjectState;
+        const runtimeConfigLayer = yield* workerEnvConfigLayer;
+
+        return Effect.gen(function* () {
+          const ctx = yield* RuntimeContext;
+
+          const withCtx = <A, E>(e: Effect.Effect<A, E, RuntimeContext>) =>
+            e.pipe(Effect.provideService(RuntimeContext, ctx));
+
+          return yield* createAutonomousCoordinatorDo(
+            {
+              storage: {
+                getMeta: () => withCtx(state.storage.get<PersistedDoMeta>(DO_META_KEY)),
+                listRunners: () =>
+                  withCtx(state.storage.list<AutonomousRunnerState>({ prefix: DO_RUNNER_PREFIX })),
+                putBatch: (entries) => withCtx(state.storage.put(entries)),
+                getAlarm: () => withCtx(state.storage.getAlarm()),
+                setAlarm: (t) => withCtx(state.storage.setAlarm(t)),
+              },
+              bucket: handoffBucket,
+              database,
+              autoSlotFor,
+              publishHooks: {
+                checkpointStateStore,
+                kernelUsageStore,
+                autorecyclerOrgGeoStore,
+                weberbrothersDetailCacheStore,
+                yardDropGuardStore,
+                onPublished: saveHandoff,
+                onDiagnostics: saveDiagnostics,
+                onTerminalCursor: saveTerminalCursor,
+                onYardDropPreserved: emitYardDropPreservedWebhook,
+                onTerminalFailure: emitTerminalSourceFailureWebhook,
+              },
+            },
+            runtimeConfigLayer,
+          );
+        });
+      }),
+    );
+
+    const autoCoordNamespace = yield* AutonomousCoordinatorDO.pipe(Effect.provide(autoCoordLive));
+    const autoStub = () => autoCoordNamespace.getByName("autonomous");
+
+    const readAutoStatus = () =>
+      onPh(autoStub().status()).pipe(Effect.catchCause(() => Effect.succeed(null)));
+
+    const readAutonomousActiveToday = (day: typeof IngestionDay.Type) =>
+      readAutoStatus().pipe(
+        Effect.map((snap) =>
+          snap
+            ? snap.runners.flatMap(([k, r]) => (r.tag !== "IDLE" && r.day === day ? [k] : []))
+            : [],
+        ),
       );
 
     const executeDuePass = (passInput: PassInput, checkDrain: () => Effect.Effect<boolean>) =>
@@ -1511,6 +1609,7 @@ export default DailyIngestion.make(
         loadUrgiisCensusSeeds,
         (source, state) => reportBetterStackStatus(source, state),
         checkDrain,
+        { readAutonomousActiveToday },
       );
 
     const passRunnerLive = IngestionPassRunner.make(
@@ -1569,55 +1668,6 @@ export default DailyIngestion.make(
     );
 
     const passRunnerNamespace = yield* IngestionPassRunner.pipe(Effect.provide(passRunnerLive));
-
-    const autoSlotFor = (key: AutonomousRunnerKey) => autoBasicNamespace.getByName(key);
-
-    const parseAuto = (v: Option.Option<string>) =>
-      parseAutonomousSources(Option.getOrUndefined(v));
-
-    const autoCoordLive = AutonomousCoordinatorDO.make(
-      Effect.gen(function* () {
-        const state = yield* Cloudflare.DurableObjectState;
-        const runtimeConfigLayer = yield* workerEnvConfigLayer;
-
-        return Effect.gen(function* () {
-          const ctx = yield* RuntimeContext;
-
-          const withCtx = <A, E>(e: Effect.Effect<A, E, RuntimeContext>) =>
-            e.pipe(Effect.provideService(RuntimeContext, ctx));
-
-          return yield* createAutonomousCoordinatorDo(
-            {
-              storage: {
-                getMeta: () => withCtx(state.storage.get<PersistedDoMeta>(DO_META_KEY)),
-                listRunners: () =>
-                  withCtx(state.storage.list<AutonomousRunnerState>({ prefix: DO_RUNNER_PREFIX })),
-                putBatch: (entries) => withCtx(state.storage.put(entries)),
-                getAlarm: () => withCtx(state.storage.getAlarm()),
-                setAlarm: (t) => withCtx(state.storage.setAlarm(t)),
-              },
-              bucket: handoffBucket,
-              database,
-              autoSlotFor,
-              publishHooks: {
-                checkpointStateStore,
-                kernelUsageStore,
-                autorecyclerOrgGeoStore,
-                weberbrothersDetailCacheStore,
-                yardDropGuardStore,
-                onPublished: saveHandoff,
-                onDiagnostics: saveDiagnostics,
-                onTerminalCursor: saveTerminalCursor,
-              },
-            },
-            runtimeConfigLayer,
-          );
-        });
-      }),
-    );
-
-    const autoCoordNamespace = yield* AutonomousCoordinatorDO.pipe(Effect.provide(autoCoordLive));
-    const autoStub = () => autoCoordNamespace.getByName("autonomous");
     const passStub = () => passRunnerNamespace.getByName(OPERATOR_PASS_DO_NAME);
     const noStore = { "cache-control": "private, no-store" };
 
@@ -1630,16 +1680,13 @@ export default DailyIngestion.make(
       HttpServerResponse.text(body, { contentType: "application/json", headers: noStore });
 
     const readDrainState = () =>
-      onPhAuto(passStub().getDrainState()).pipe(
+      onPh(passStub().getDrainState()).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Failed to read drain state from IngestionPassRunner DO", {
             cause: Cause.pretty(cause).slice(0, 300),
           }).pipe(Effect.as({ active: false, drainUntil: null } satisfies DrainStateSnapshot)),
         ),
       );
-
-    const readAutoStatus = () =>
-      onPhAuto(autoStub().status()).pipe(Effect.catchCause(() => Effect.succeed(null)));
 
     const readActiveSources = (
       nowMs: number,
@@ -1691,7 +1738,8 @@ export default DailyIngestion.make(
             parseAuto(yield* autonomousSourcesEnv.pipe(noErr)),
             day,
             (d) => listSourceDays(d).pipe(Effect.provide(database)),
-            (keys, d) => onPhAuto(autoStub().trigger(keys, d)),
+            (keys, d) => onPh(autoStub().trigger(keys, d)),
+            (ms) => readPausedSources(ms).pipe(Effect.provide(database)),
           );
 
           yield* Effect.logInfo("Daily ingestion cron tick", result);
@@ -1746,7 +1794,7 @@ export default DailyIngestion.make(
 
           const authRun = (op: "GET" | "PUT" | "DELETE", runId: string, key: string) =>
             rk
-              ? onPhAuto(
+              ? onPh(
                   autoStub().authorizeR2(secretOk, { runnerKey: rk, runId, leaseToken }, op, key),
                 )
               : Effect.succeed({ ok: false as const, status: 403 as const, reason: "No runner." });
@@ -1761,10 +1809,10 @@ export default DailyIngestion.make(
 
             if (!decoded) return emptyRes(400);
 
-            const res = yield* onPhAuto(autoStub().callback(decoded.creds, decoded.cb));
+            const res = yield* onPh(autoStub().callback(decoded.creds, decoded.cb));
 
             if (cbKind === "heartbeat" && res.ok)
-              yield* onPhAuto(autoSlotFor(decoded.creds.runnerKey).keepAlive()).pipe(Effect.ignore);
+              yield* onPh(autoSlotFor(decoded.creds.runnerKey).keepAlive()).pipe(Effect.ignore);
 
             return yield* jsonRes(res, res.status);
           }
@@ -1846,7 +1894,7 @@ export default DailyIngestion.make(
             },
           ).pipe(Effect.provide(database));
 
-          const operatorPasses = yield* onPhAuto(passStub().getStatus()).pipe(
+          const operatorPasses = yield* onPh(passStub().getStatus()).pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("Failed to read operator pass status from Durable Object", {
                 cause: Cause.pretty(cause).slice(0, 300),
@@ -1899,12 +1947,12 @@ export default DailyIngestion.make(
 
           const response = yield* handleDrainRequest(req.method, requestBody, {
             setDrain: (ttlMs) =>
-              onPhAuto(passStub().setDrain(ttlMs)).pipe(
-                Effect.tap(() => onPhAuto(autoStub().setDrain(ttlMs)).pipe(Effect.ignore)),
+              onPh(passStub().setDrain(ttlMs)).pipe(
+                Effect.tap(() => onPh(autoStub().setDrain(ttlMs)).pipe(Effect.ignore)),
               ),
             clearDrain: () =>
-              onPhAuto(passStub().clearDrain()).pipe(
-                Effect.tap(() => onPhAuto(autoStub().clearDrain()).pipe(Effect.ignore)),
+              onPh(passStub().clearDrain()).pipe(
+                Effect.tap(() => onPh(autoStub().clearDrain()).pipe(Effect.ignore)),
               ),
             getActiveSources: () => readActiveSources(nowMs),
           });
@@ -1950,7 +1998,10 @@ export default DailyIngestion.make(
 
           if (!rk) return emptyRes(400);
 
-          yield* onPhAuto(autoSlotFor(rk).destroy()).pipe(Effect.ignore);
+          yield* onPh(autoSlotFor(rk).destroy()).pipe(
+            Effect.timeout(AUTO_DESTROY_TIMEOUT),
+            Effect.ignore,
+          );
 
           return yield* jsonRes({ ok: true, destroyed: rk }, 200);
         }
@@ -1982,7 +2033,7 @@ export default DailyIngestion.make(
             handleOperatorRunRequest(reqBody, today, {
               isConfigured: Option.isSome(secret),
               enabledSources: enabled,
-              enqueue: (r) => onPhAuto(passStub().enqueue(r)),
+              enqueue: (r) => onPh(passStub().enqueue(r)),
             });
 
           if (autoKeys.length === 0)
@@ -1994,19 +2045,75 @@ export default DailyIngestion.make(
           if (Option.isNone(secret))
             return yield* jsonRes({ day: today, status: "unconfigured", outcomes: [] }, 200);
 
+          const { days: todayRows, paused: pausedToday } = yield* Effect.gen(function* () {
+            const days = yield* listSourceDays(today);
+            const paused = yield* readPausedSources(nowMs);
+
+            return { days, paused };
+          }).pipe(Effect.provide(database));
+
+          const allowedAutoKeys: AutonomousRunnerKey[] = [];
+
+          const blockedAuto: Array<{
+            readonly runnerKey: AutonomousRunnerKey;
+            readonly reason: string;
+          }> = [];
+
+          for (const k of autoKeys) {
+            const src = sourceOfRunnerKey(k);
+
+            if (pausedToday.has(src)) {
+              blockedAuto.push({ runnerKey: k, reason: `Source ${src} is paused.` });
+              continue;
+            }
+
+            const gate = canStartAutonomousRunner(k, today, autoEnrolled, todayRows);
+
+            if (!gate.allowed) {
+              blockedAuto.push({ runnerKey: k, reason: gate.reason });
+              continue;
+            }
+
+            allowedAutoKeys.push(k);
+          }
+
           const republish = body.republish ?? false;
-          const triggered = yield* onPhAuto(autoStub().trigger(autoKeys, today, republish));
           const autoSrcs = new Set(autoKeys.map(sourceOfRunnerKey));
           const legacySources = (body.sources ?? []).filter((s) => !autoSrcs.has(s));
 
+          if (allowedAutoKeys.length === 0 && legacySources.length === 0)
+            return yield* jsonRes({ status: "blocked", day: today, blocked: blockedAuto }, 409);
+
+          const emptyStarted: AutonomousRunnerKey[] = [];
+
+          const triggered =
+            allowedAutoKeys.length > 0
+              ? yield* onPh(autoStub().trigger(allowedAutoKeys, today, republish))
+              : { day: today, started: emptyStarted };
+
           if (legacySources.length === 0)
             return yield* jsonRes(
-              { status: "triggered", day: today, republish, autonomous: triggered },
+              {
+                status: "triggered",
+                day: today,
+                republish,
+                autonomous: triggered,
+                ...(blockedAuto.length > 0 ? { blocked: blockedAuto } : undefined),
+              },
               202,
             );
 
           return yield* runLegacy({ ...body, sources: legacySources }).pipe(
-            Effect.flatMap((r) => jsonRes({ legacy: r.body, autonomous: triggered }, r.status)),
+            Effect.flatMap((r) =>
+              jsonRes(
+                {
+                  legacy: r.body,
+                  autonomous: triggered,
+                  ...(blockedAuto.length > 0 ? { blocked: blockedAuto } : undefined),
+                },
+                r.status,
+              ),
+            ),
           );
         }
 

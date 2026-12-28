@@ -75,6 +75,7 @@ import {
   recordAttemptPublished,
   recordAttemptStart,
   syncDayPublished,
+  type AutonomousPublishClaim,
 } from "./day-store.ts";
 import {
   CHECKPOINT_RESUME_DELAY_MS,
@@ -583,6 +584,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly shouldDrain?: () => Effect.Effect<boolean>;
   /** Enables chunk-bundled raw-page recording for this pass when true. */
   readonly recordingEnabled?: boolean;
+  /** Maximum UTC calendar days after `day` during which a finished crawl may still publish (0 = exact same UTC day). */
+  readonly publishDayGraceDays?: number;
+  /** Autonomous R2-to-Postgres publish claim mode (enables same-run retries and per-tenant URG isolation). */
+  readonly autonomousClaim?: AutonomousPublishClaim;
 }) {
   const { source, day, runId, runner, deadlineMs, hardDeadlineMs, progressStore } = params;
   const republish = params.republish ?? false;
@@ -660,8 +665,17 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
   const startedAt = yield* Clock.currentTimeMillis;
 
-  if (new Date(startedAt).toISOString().slice(0, 10) !== day)
+  const currentUtcDay = new Date(startedAt).toISOString().slice(0, 10);
+  const dayLagDays = Math.round((Date.parse(currentUtcDay) - Date.parse(day)) / 86_400_000);
+  const maxDayLagDays = Math.max(0, Math.floor(params.publishDayGraceDays ?? 0));
+
+  if (dayLagDays < 0 || dayLagDays > maxDayLagDays)
     return { source, day, runId, status: "not_due" } satisfies SourceRunOutcome;
+
+  // Publication requires `plan.startedAt` to fall on `day`. When an autonomous crawl
+  // started before UTC midnight and publishes within the grace window, anchor the plan
+  // start timestamp to the end of `day` while keeping `startedAt` as the live clock.
+  const planStartedAt = dayLagDays > 0 ? Date.parse(`${day}T23:59:59.999Z`) : startedAt;
 
   const paused = yield* readPausedSources(startedAt);
 
@@ -726,7 +740,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
   if (!prior) return { source, day, runId, status: "missing_baseline" } satisfies SourceRunOutcome;
 
-  if (prior.publishedAt >= startedAt)
+  if (prior.publishedAt >= planStartedAt)
     return { source, day, runId, status: "not_due" } satisfies SourceRunOutcome;
 
   const attempt = yield* recordAttemptStart({
@@ -735,6 +749,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     runId,
     startedAt,
     allowRepublish: republish,
+    ...(params.autonomousClaim !== undefined
+      ? { autonomousClaim: params.autonomousClaim }
+      : undefined),
   });
 
   if (!attempt) return { source, day, runId, status: "not_due" } satisfies SourceRunOutcome;
@@ -3655,7 +3672,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
       const plan: CensusPlan = {
         ...identity,
-        startedAt,
+        startedAt: planStartedAt,
         priorAccepted,
         parts: [firstDigest, ...restDigests],
         yards: planYards,

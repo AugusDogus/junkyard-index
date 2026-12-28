@@ -2705,3 +2705,92 @@ test("urgiis preservedModels and yardIssues round-trip cleanly through R2 gzip c
   expect(res3.status).toBe(200);
   expect(loadedStateOnNextRun).toEqual(censusState);
 });
+
+test("SIGTERM waits for an in-flight legacy /crawl/chunk request to finish before exiting", async () => {
+  let releaseChunk!: () => void;
+  let chunkEntered!: () => void;
+  const entered = new Promise<void>((r) => {
+    chunkEntered = r;
+  });
+  const gate = new Promise<void>((r) => {
+    releaseChunk = r;
+  });
+  let sigtermHandler: ((timeoutMs?: number) => Promise<void>) | null = null;
+  const exitCodes: number[] = [];
+
+  const fetch = createIngestionContainerHandler({
+    secret: "test-secret",
+    registerSigterm: (h) => {
+      sigtermHandler = h;
+    },
+    exit: (code) => {
+      exitCodes.push(code);
+    },
+    fetcher: (async (cursor: Record<string, unknown>) => {
+      chunkEntered();
+      await gate;
+      return {
+        status: "complete",
+        cursor,
+        pagesProcessed: 1,
+        vehiclesProcessed: 1,
+        uniqueVehicles: 1,
+        rejectedVehicles: 0,
+        duplicateVehicles: 0,
+        vehicles: [
+          {
+            source: "aero",
+            vin: "1HGCM82633A004352",
+            locationCode: "aero-main",
+            year: 2010,
+            make: "Honda",
+            model: "Accord",
+            raw: {},
+          },
+        ],
+        yards: [{ source: "aero", code: "aero-main", name: "Aero" }],
+        observedVins: ["1HGCM82633A004352"],
+        errors: [],
+      };
+    }) as never,
+  });
+
+  const chunkPromise = fetch(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "aero",
+        day: "2026-12-28",
+        runId: "cf-aero-sigterm-legacy",
+      }),
+    }),
+  );
+
+  await entered;
+  const onSigterm = sigtermHandler as
+    | ((timeoutMs?: number) => Promise<void>)
+    | null;
+  if (!onSigterm) throw new Error("expected sigterm handler");
+  const sigtermPromise = onSigterm(5_000);
+
+  // Give microtasks a chance to settle: exit MUST NOT fire while legacy chunk is still in flight.
+  await new Promise((r) => setTimeout(r, 25));
+  expect(exitCodes).toEqual([]);
+
+  releaseChunk();
+  const res = await chunkPromise;
+  await sigtermPromise;
+
+  expect(res.status).toBe(200);
+  const body = (await res.json()) as {
+    status: string;
+    vehicles: Array<{ vin: string }>;
+  };
+  expect(body.status).toBe("complete");
+  expect(body.vehicles).toHaveLength(1);
+  expect(exitCodes).toEqual([0]);
+});

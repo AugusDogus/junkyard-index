@@ -1497,11 +1497,14 @@ export default test<
       }
     }
 
-    // Invariant 5: Everything ends (after settle_to_end, every runner is terminal and caps hold).
+    // Invariant 5: Everything ends (after settle_to_end, every runner is terminal or cleanly idle and caps hold).
     if (w.state.settled) {
       for (const [runnerKey, info] of snap.runnerTags) {
         assert(
-          info.tag === "PUBLISHED" || info.tag === "HELD_FAILED" || info.tag === "REJECTED",
+          info.tag === "IDLE" ||
+            info.tag === "PUBLISHED" ||
+            info.tag === "HELD_FAILED" ||
+            info.tag === "REJECTED",
           "everything-ends",
           `runner ${runnerKey} stuck in non-terminal state ${info.tag}`,
         );

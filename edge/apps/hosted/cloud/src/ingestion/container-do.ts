@@ -169,6 +169,11 @@ export class IngestionContainerRunner extends Cloudflare.DurableObject<Ingestion
 
 export const AUTONOMOUS_CONTAINER_INACTIVITY_TIMEOUT_MS = 10 * 60_000;
 
+const START_RUN_TIMEOUT = "30 seconds" as const;
+const CHECKPOINT_AND_STOP_TIMEOUT = "35 seconds" as const;
+const DESTROY_TIMEOUT = "15 seconds" as const;
+const KEEP_ALIVE_TIMEOUT = "10 seconds" as const;
+
 export class AutonomousContainerBasic extends Cloudflare.DurableObject<AutonomousContainerBasic>()(
   "AutonomousContainerBasic",
   Effect.gen(function* () {
@@ -176,15 +181,35 @@ export class AutonomousContainerBasic extends Cloudflare.DurableObject<Autonomou
 
     const armInactivity = container
       .setInactivityTimeout(AUTONOMOUS_CONTAINER_INACTIVITY_TIMEOUT_MS)
-      .pipe(Effect.ignore);
+      .pipe(Effect.timeout(KEEP_ALIVE_TIMEOUT), Effect.ignore);
 
     return Effect.succeed({
       startRun: (body: string, auth: string) =>
-        armInactivity.pipe(Effect.andThen(postContainer(container, "/run/start", body, auth))),
+        armInactivity.pipe(
+          Effect.andThen(
+            postContainer(container, "/run/start", body, auth).pipe(
+              Effect.timeout(START_RUN_TIMEOUT),
+              Effect.catchCause((cause) =>
+                Effect.succeed({
+                  status: 503,
+                  text: `Autonomous container startRun timed out or failed: ${String(cause)}`,
+                }),
+              ),
+            ),
+          ),
+        ),
       keepAlive: () => armInactivity,
       checkpointAndStop: (auth: string) =>
-        postContainer(container, "/run/checkpoint-and-stop", "{}", auth),
-      destroy: () => container.destroy().pipe(Effect.ignore),
+        postContainer(container, "/run/checkpoint-and-stop", "{}", auth).pipe(
+          Effect.timeout(CHECKPOINT_AND_STOP_TIMEOUT),
+          Effect.catchCause((cause) =>
+            Effect.succeed({
+              status: 503,
+              text: `Autonomous container checkpointAndStop timed out or failed: ${String(cause)}`,
+            }),
+          ),
+        ),
+      destroy: () => container.destroy().pipe(Effect.timeout(DESTROY_TIMEOUT), Effect.ignore),
     });
   }).pipe(
     Effect.provide(Cloudflare.Containers.layer(IngestionContainerBasic, { enableInternet: true })),

@@ -161,6 +161,10 @@ const ClaimAttemptRowSchema = Schema.Array(
   }),
 );
 
+export type AutonomousPublishClaim =
+  | { readonly kind: "single"; readonly isRetry: boolean }
+  | { readonly kind: "tenant"; readonly isRetry: boolean };
+
 const claimAttemptRow = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
   params: {
@@ -170,7 +174,12 @@ const claimAttemptRow = Effect.fnUntraced(function* (
     readonly startedAt: number;
   },
   allowRepublish: boolean,
+  autonomousClaim?: AutonomousPublishClaim,
 ) {
+  const allowSameRunRetry = autonomousClaim?.isRetry === true;
+  const allowSiblingTenant = autonomousClaim?.kind === "tenant";
+  const allowAutonomousRepublish = autonomousClaim !== undefined && allowRepublish;
+
   // The pass list is a snapshot. Only the winning claim may dispatch a chunk.
   const rows = yield* sql`WITH prior AS (
       SELECT last_error FROM inventory.ingestion_source_day
@@ -185,6 +194,22 @@ const claimAttemptRow = Effect.fnUntraced(function* (
         last_started_at = ${params.startedAt},
         last_run_id = ${params.runId}
       WHERE (
+          ${allowSameRunRetry}
+          AND d.last_run_id = ${params.runId}
+          AND NOT d.validation_rejected
+          AND (${allowRepublish} OR NOT d.published)
+        )
+        OR (
+          ${allowSiblingTenant}
+          AND d.last_run_id LIKE 'auto-%'
+          AND d.last_run_id <> ${params.runId}
+        )
+        OR (
+          ${allowAutonomousRepublish}
+          AND d.last_completed_at IS NOT NULL
+          AND d.last_run_id LIKE 'auto-%'
+        )
+        OR (
           d.last_completed_at IS NOT NULL
           AND (
             (${allowRepublish} AND d.published)
@@ -239,9 +264,17 @@ export const recordAttemptStart = Effect.fnUntraced(function* (params: {
   readonly runId: string;
   readonly startedAt: number;
   readonly allowRepublish?: boolean;
+  readonly autonomousClaim?: AutonomousPublishClaim;
 }) {
   const sql = yield* SqlClient.SqlClient;
   const allowRepublish = params.allowRepublish ?? false;
+
+  // Autonomous publishes read already-crawled R2 parts into Postgres without
+  // hitting shared upstream origins, so bypass shared-origin crawl throttling.
+  if (params.autonomousClaim !== undefined) {
+    return yield* claimAttemptRow(sql, params, allowRepublish, params.autonomousClaim);
+  }
+
   const group = sharedOriginGroup(params.source);
 
   if (group === null) {
