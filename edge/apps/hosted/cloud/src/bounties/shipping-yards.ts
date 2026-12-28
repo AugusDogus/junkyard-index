@@ -82,6 +82,43 @@ function safeExternalUrl(raw: string | null | undefined): string | null {
   }
 }
 
+const URG_VEHICLE_PATH = /^\/(parts|used-parts)\/([^/]+)\/([^/]+)\/([^/]+)\/\d{4}\/?$/u;
+
+/**
+ * URG/Aviation WordPress `aps-pro-plugin` vehicle permalinks return HTTP 410 on
+ * several sites (including Tilghman's and Aviation), while the model inventory page
+ * (`/{parts|used-parts}/MAKE/MODEL/`) returns 200 and lists every matching car at the yard.
+ */
+function resolvePartsHref(
+  source: string,
+  partsUrl: string | null | undefined,
+  detailsUrl: string | null | undefined,
+  websiteUrl: string | null | undefined,
+): string | null {
+  const directParts = safeExternalUrl(partsUrl);
+
+  if (directParts) return directParts;
+
+  const details = safeExternalUrl(detailsUrl);
+
+  if (details) {
+    if (source === "urgiis" || source === "aviation") {
+      const parsed = new URL(details);
+      const match = URG_VEHICLE_PATH.exec(parsed.pathname);
+
+      if (match?.[1] && match[2] && match[3]) {
+        const modelPage = match[3].replaceAll("_and__", "_-and_");
+
+        return `${parsed.origin}/${match[1]}/${match[2]}/${modelPage}/`;
+      }
+    }
+
+    return details;
+  }
+
+  return safeExternalUrl(websiteUrl);
+}
+
 function cleanPhone(raw: string | null | undefined): string | null {
   const trimmed = raw?.trim();
 
@@ -154,10 +191,12 @@ export const findMatchingShippingYards = Effect.fnUntraced(function* (
 
     const key = `${row.source}:${row.location_code}`;
 
-    const candidateHref =
-      safeExternalUrl(row.parts_url) ??
-      safeExternalUrl(row.details_url) ??
-      safeExternalUrl(row.website_url);
+    const candidateHref = resolvePartsHref(
+      row.source,
+      row.parts_url,
+      row.details_url,
+      row.website_url,
+    );
 
     const candidatePhone = cleanPhone(row.phone);
     const existing = byYard.get(key);

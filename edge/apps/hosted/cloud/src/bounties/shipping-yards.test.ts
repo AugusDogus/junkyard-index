@@ -233,9 +233,7 @@ describe("findMatchingShippingYards and shippingYardsResponse", () => {
           "Terryville Auto",
         ]);
         expect(nearest[0]?.vehicleCount).toBe(2);
-        expect(nearest[0]?.partsHref).toBe(
-          "https://tilghmansautoparts.com/parts/MERCEDES/C230/101/2007",
-        );
+        expect(nearest[0]?.partsHref).toBe("https://tilghmansautoparts.com/parts/MERCEDES/C230/");
         expect(nearest[0]?.phone).toBe("(856) 629-6100");
         expect(nearest[0]?.distanceMiles).toBeLessThan(30);
         expect(nearest[1]?.partsHref).toBe(
