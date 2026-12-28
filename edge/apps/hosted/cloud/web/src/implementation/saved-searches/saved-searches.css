@@ -300,12 +300,43 @@
   font-size: 0.875rem;
   line-height: 1.5;
 }
+.saved-page .saved-empty-form {
+  gap: 0.75rem;
+}
+.saved-empty-input-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.5rem;
+  align-items: center;
+}
+@media (max-width: 639px) {
+  .saved-empty-input-row {
+    grid-template-columns: 1fr;
+  }
+}
+.saved-empty-alerts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.25rem;
+}
+.saved-empty-alerts label {
+  font-size: 0.8125rem;
+}
+.saved-empty-card p.saved-empty-scope {
+  font-size: 0.75rem;
+}
 .saved-empty-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
   margin-top: 0.25rem;
+}
+.saved-empty-form + .saved-empty-actions {
+  margin-top: 0;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
 }
 .saved-rows article {
   display: grid;

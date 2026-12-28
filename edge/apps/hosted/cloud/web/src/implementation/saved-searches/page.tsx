@@ -117,21 +117,24 @@ export function AccountSavedSearches({
               unlocked.
             </p>
             <p className="text-muted-foreground text-xs">
-              {model.tier === "full"
-                ? "Create your first saved search below to turn on daily email or Discord arrival alerts."
-                : "Create your first saved search below to keep your filters between visits."}
+              {model.searches.length === 0
+                ? model.tier === "unconfirmed"
+                  ? "Refresh this page if your updated plan does not appear yet."
+                  : model.tier === "full"
+                    ? "Enter the vehicle you are watching below to turn on daily email or Discord arrival alerts."
+                    : "Enter the vehicle you are watching below to save your first search."
+                : "Manage your saved searches below or jump back into inventory search."}
             </p>
           </div>
-          <a
-            href="/search?focus=search&subscription=success"
-            className={buttonVariants({ size: "sm" })}
-          >
-            Create first search
-          </a>
+          {model.searches.length > 0 && (
+            <a href="/search" className={buttonVariants({ size: "sm" })}>
+              Browse inventory
+            </a>
+          )}
         </div>
       )}
       <div className="saved-page !m-0 !max-w-none !p-0">
-        <SavedRows model={model} client={client} />
+        <SavedRows model={model} client={client} checkoutSuccess={checkoutSuccess} />
       </div>
       <NearbyBounties />
       <LocationSettingsCard {...(initialSettings ? { initialLoad: initialSettings } : undefined)} />

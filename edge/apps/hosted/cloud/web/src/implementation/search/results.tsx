@@ -210,7 +210,14 @@ export function InlineAlertBanner({
       </div>
       <div className="guest-inline-alert-actions">
         {isFull ? (
-          <a className="guest-btn-primary" href={save} onClick={() => onAction("save_search")}>
+          <a
+            className="guest-btn-primary"
+            href={save}
+            onClick={(event) => {
+              onAction("save_search");
+              onSave?.(event);
+            }}
+          >
             Save search for alerts
           </a>
         ) : (
@@ -626,7 +633,10 @@ export function GuestResults({
               <a
                 className="guest-btn-primary"
                 href={save}
-                onClick={() => trackAlertClick("search_zero", "save_search")}
+                onClick={(event) => {
+                  trackAlertClick("search_zero", "save_search");
+                  onSave?.(event);
+                }}
               >
                 Save search for alerts
               </a>
