@@ -4,7 +4,7 @@ import { gunzipSync } from "node:zlib";
 import { describe, expect, test } from "bun:test";
 import { Effect, Schema } from "effect";
 import { VerifiedYardOutcomes } from "../engine/brand.ts";
-import type { IngestionDay } from "../engine/public.ts";
+import type { CensusVehicle, IngestionDay } from "../engine/public.ts";
 import { ChunkRunOutcome } from "../engine/runner.ts";
 import { replayRecordedRun, type RecordedPageEntry, type RecordedRun } from "../testing/replay.ts";
 import { BIGD_SOURCE } from "./bigd.ts";
@@ -288,11 +288,68 @@ describe("Big D unified-engine source", () => {
       "owner-or-config-changed",
     ],
     [
+      "quoted serverSide pagination added",
+      { inventoryHtml: bigdNative.opening.replace("bLengthChange: true", '"serverSide": true') },
+      "owner-or-config-changed",
+    ],
+    [
+      "legacy bServerSide pagination added",
+      { inventoryHtml: bigdNative.opening.replace("bLengthChange: true", "bServerSide: true") },
+      "owner-or-config-changed",
+    ],
+    [
+      "unquoted ajax DataTables option added",
+      { inventoryHtml: bigdNative.opening.replace("bLengthChange: true", 'ajax: "/x.json"') },
+      "owner-or-config-changed",
+    ],
+    [
+      "quoted ajax DataTables option added",
+      { inventoryHtml: bigdNative.opening.replace("bLengthChange: true", '"ajax": "/x.json"') },
+      "owner-or-config-changed",
+    ],
+    [
+      "unquoted sAjaxSource DataTables option added",
+      {
+        inventoryHtml: bigdNative.opening.replace("bLengthChange: true", 'sAjaxSource: "/x.json"'),
+      },
+      "owner-or-config-changed",
+    ],
+    [
+      "quoted sAjaxSource DataTables option added",
+      {
+        inventoryHtml: bigdNative.opening.replace(
+          "bLengthChange: true",
+          '"sAjaxSource": "/x.json"',
+        ),
+      },
+      "owner-or-config-changed",
+    ],
+    [
       "rel=next pagination link added",
       {
         inventoryHtml: bigdNative.opening.replace(
           "</tbody>",
           '</tbody><tfoot><a rel="next" href="?page=2">Next</a></tfoot>',
+        ),
+      },
+      "owner-or-config-changed",
+    ],
+    [
+      "query-only pagination link added",
+      {
+        inventoryHtml: bigdNative.opening.replace(
+          "</tbody>",
+          '</tbody><tfoot><a href="?page=2">2</a></tfoot>',
+        ),
+      },
+      "owner-or-config-changed",
+    ],
+    [
+      "inventory query pagination link added",
+      {
+        inventoryHtml: bigdNative.opening.replace(
+          "</tbody>",
+          '</tbody><tfoot><a href="/inventory?page=2">2</a></tfoot>',
         ),
       },
       "owner-or-config-changed",
@@ -328,5 +385,80 @@ describe("Big D unified-engine source", () => {
     if (outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)) {
       expect(outcome.reason).toBe(expectedReason);
     }
+  });
+
+  test("drops departed prior cars while keeping prior cars whose VIN is rejected today", async () => {
+    const basePrior: CensusVehicle = {
+      source: "bigd",
+      vin: "5TBBT54178S460872",
+      year: 2008,
+      make: "Toyota",
+      model: "TUNDRA",
+      color: "White",
+      stockNumber: null,
+      imageUrl: null,
+      availableDate: null,
+      locationCode: "idaho-falls",
+      locationName: "Big D Pick & Pull",
+      locationCity: "Idaho Falls",
+      state: "Idaho",
+      stateAbbr: "ID",
+      lat: 43.525879698073,
+      lng: -112.007922057112,
+      section: null,
+      row: "22",
+      space: null,
+      detailsUrl: null,
+      partsUrl: null,
+      pricesUrl: null,
+      engine: null,
+      trim: null,
+      transmission: null,
+    };
+
+    const departedPrior: CensusVehicle = {
+      ...basePrior,
+      vin: "1HGCM82633A004352",
+      year: 2003,
+      make: "Honda",
+      model: "ACCORD",
+    };
+
+    const rejectedVinPrior: CensusVehicle = {
+      ...basePrior,
+      vin: "1G3AM47A5ER396936",
+      year: 1984,
+      make: "Oldsmobile",
+      model: "CUTLASS",
+    };
+
+    const priorVehicles = [basePrior, departedPrior, rejectedVinPrior];
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: BIGD_SOURCE,
+        recording: makeRecording(),
+        priorState: {
+          priorCountsByYard: new Map([["idaho-falls", priorVehicles.length]]),
+          priorVehiclesByYard: new Map([["idaho-falls", priorVehicles]]),
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Complete")(res.finalOutcome)) return;
+
+    const outcome = res.finalOutcome.outcomes[0];
+    expect(outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)).toBe(true);
+
+    if (outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)) {
+      expect(outcome.keptVehicles.map((k) => k.vin)).toEqual([rejectedVinPrior.vin]);
+    }
+
+    const publishedVins = new Set(res.vehicles.map((e) => e.vehicle.vin));
+    expect(publishedVins.has(basePrior.vin)).toBe(true);
+    expect(publishedVins.has(departedPrior.vin)).toBe(false);
+    expect(publishedVins.has(rejectedVinPrior.vin)).toBe(false);
   });
 });

@@ -7,8 +7,54 @@ const UNKNOWN_RE = /^(?:unknown|other|n\/?a|none|null|undefined|[-?]+)$/iu;
 const COLOR_RE = /^[a-z]+(?:[ /-][a-z]+)*$/iu;
 const okText = (v: string) => v.length > 0 && !UNKNOWN_RE.test(v);
 
-const PAGINATION_RE =
-  /\bserverSide\s*:\s*true\b|<form\b|\bclass\s*=\s*["'][^"']*\b(?:pagination|page-numbers)\b|\brel\s*=\s*["'][^"']*\bnext\b|href\s*=\s*["'][^"']*\/inventory\/(?:page\/|\?)/iu;
+const EXPECTED_DATATABLES =
+  '$(document).ready(function(){$("#vehicles").dataTable({bLengthChange:true,"iDisplayLength":10,bInfo:false,responsive:true,"bAutoWidth":false,"pagingType":"full_numbers","order":[[6,"desc"]]});});';
+
+const DATATABLES_SCRIPT_RE =
+  /#vehicles|\b(?:dataTable|DataTable|serverSide|bServerSide|sAjaxSource)\b|(?:^|[^-\w])["']?ajax["']?\s*:/u;
+
+const FORM_OR_PAGINATION_RE = /<form\b|\bclass\s*=\s*["'][^"']*\b(?:pagination|page-numbers)\b/iu;
+
+function paginationChanged(html: string): boolean {
+  const noComments = html.replace(/<!--[\s\S]*?-->/gu, "");
+  const scripts: string[] = [];
+
+  for (const m of noComments.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/giu)) {
+    const body = m[1] ?? "";
+
+    if (DATATABLES_SCRIPT_RE.test(body)) scripts.push(body);
+  }
+
+  if (scripts.length !== 1 || scripts[0]?.replace(/\s+/gu, "") !== EXPECTED_DATATABLES) return true;
+
+  const markup = noComments.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/giu, "");
+
+  if (/<!--|<(?:script|style)\b/iu.test(markup) || FORM_OR_PAGINATION_RE.test(markup)) return true;
+
+  for (const [tag] of markup.matchAll(/<a\b[^>]*>/giu)) {
+    for (const m of tag
+      .slice(2)
+      .matchAll(/([^\s=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/gu)) {
+      const k = m[1]?.toLowerCase();
+      const v = m[2] ?? m[3] ?? m[4] ?? "";
+
+      if (k === "rel" && v.toLowerCase().split(/\s+/u).includes("next")) return true;
+
+      if (k === "href") {
+        const url = URL.parse(v.trim(), YARD.websiteUrl);
+
+        if (
+          url?.origin === ORIGIN &&
+          /^\/inventory(?:\/|$)/u.test(url.pathname) &&
+          (url.searchParams.size > 0 || /\/page\//u.test(url.pathname))
+        )
+          return true;
+      }
+    }
+  }
+
+  return false;
+}
 
 const YARD = {
   code: CODE,
@@ -66,7 +112,7 @@ export const BIGD_SOURCE: Engine.SourceDefinition<readonly string[]> = {
         ? { next: [pageReq("listing", "/inventory/")] }
         : guard("Big D contact ownership or inventory link changed.");
 
-    if (!owned || PAGINATION_RE.test(html)) return guard("Big D inventory guard failed.");
+    if (!owned || paginationChanged(html)) return guard("Big D inventory guard failed.");
 
     const table = Engine.readHtmlTable(html, { requiredHeaders: HEADERS });
 
