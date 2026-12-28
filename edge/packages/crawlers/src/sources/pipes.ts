@@ -60,6 +60,11 @@ export const PIPES_SOURCE = createVinplusTwoListSource({
       vendorName: "Pipes Shreveport",
       appUrl: `${VINPLUS_APP_ORIGIN}/parts/pipes-shreveport`,
       inventoryUrl: INVENTORY_URL,
+      inventoryRequest: {
+        method: "POST",
+        contentType: "application/x-www-form-urlencoded",
+        body: new URLSearchParams({ VehicleMake: "", VehicleModel: "" }).toString(),
+      },
       yard: {
         code: "shreveport",
         name: "Pipes U-Pull-It",
