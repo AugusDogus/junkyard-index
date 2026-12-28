@@ -6,11 +6,23 @@ import {
   YardService,
   type CensusVehicle,
   type IngestionDay,
+  type TransportKind,
   type YardDefinition,
 } from "../engine/public.ts";
-import type { FetchLike } from "../engine/transport.ts";
-import { replayRecordedRun, type RecordedPageEntry, type RecordedRun } from "../testing/replay.ts";
-import { ChunkRunOutcome } from "../engine/runner.ts";
+import { EngineProgress, type EngineCursorEnvelope } from "../engine/progress.ts";
+import {
+  createHttpTransportAdapter,
+  type FetchLike,
+  type TransportAdapter,
+  type TransportRegistry,
+} from "../engine/transport.ts";
+import {
+  createInMemoryPartStore,
+  replayRecordedRun,
+  type RecordedPageEntry,
+  type RecordedRun,
+} from "../testing/replay.ts";
+import { ChunkRunOutcome, runEngineChunk } from "../engine/runner.ts";
 import {
   VINPLUS_API,
   VINPLUS_APP_ORIGIN,
@@ -1320,4 +1332,417 @@ describe("VinPlus shared platform module", () => {
     expect(vins.size).toBe(101);
     expect(vins.has(makeVin(101))).toBe(true);
   });
+
+  test("defers and resumes cleanly on a transient HTTP 500 from /searchVehicleHttp without losing the yard", async () => {
+    const apiOnlyYard: YardDefinition = {
+      ...JOLIET_YARD,
+      code: "ryans",
+      name: "Ryans Pick-a-Part",
+      service: YardService.resolve("vinplus", "ryans"),
+    };
+
+    const apiOnlySource = createVinplusApiOnlySource({
+      source: "vinplus",
+      baseUrl: VINPLUS_APP_ORIGIN,
+      yards: [
+        {
+          yard: apiOnlyYard,
+          operatorId: "ryans_pick_a_part",
+          vendorName: "Ryans Pick-a-Part",
+          stockPattern: /^J\d{5}$/u,
+        },
+      ],
+    });
+
+    const apiRows: FakeApiMatch[] = [
+      { stock: makeStock(1), year: 2014, vin: makeVin(1), make: "FORD", model: "FOCUS" },
+      { stock: makeStock(2), year: 2015, vin: makeVin(2), make: "HONDA", model: "CIVIC" },
+    ];
+
+    const fakeSearch = createFakeVinplusSearchWrapper({
+      yardId: "ryans_pick_a_part",
+      vendorName: "Ryans Pick-a-Part",
+      rows: apiRows,
+    });
+
+    let searchAttempts = 0;
+
+    const result = await Effect.runPromise(
+      replayRecordedRun({
+        definition: apiOnlySource,
+        recording: {
+          source: "vinplus",
+          day: DAY,
+          runId: "vinplus-search-500-defer",
+          pages: [
+            pageEntry(
+              `${VINPLUS_API}/api/yard-info/ryans_pick_a_part`,
+              makeYardInfoJson({ yardId: "ryans_pick_a_part" }),
+            ),
+          ],
+        },
+        wrapFetch: (baseFetch) => {
+          const withSearch = fakeSearch(baseFetch);
+
+          return async (reqUrl, init) => {
+            const url = reqUrl instanceof URL ? reqUrl.href : reqUrl;
+
+            if (url === VINPLUS_SEARCH_URL) {
+              searchAttempts += 1;
+
+              if (searchAttempts === 1) {
+                return new Response("Internal Server Error", {
+                  status: 500,
+                  headers: { "content-type": "text/plain" },
+                });
+              }
+            }
+
+            return withSearch(reqUrl, init);
+          };
+        },
+      }),
+    );
+
+    expect(searchAttempts).toBe(2);
+    expect(result.deferCount).toBe(1);
+    expect(result.retryLaterCount).toBe(0);
+    expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(result.finalOutcome)) {
+      const outcome = result.finalOutcome.outcomes[0];
+      expect(outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)).toBe(true);
+    }
+
+    expect(result.vehicles.map((e) => e.vehicle.vin).sort()).toEqual([makeVin(1), makeVin(2)]);
+
+    // Persistent HTTP 500 on one yard caps deferrals at maxAttemptsPerPage and still accepts healthy yards.
+    const secondYard: YardDefinition = {
+      ...JOLIET_YARD,
+      code: "killeen",
+      name: "195 Used Auto Parts",
+      service: YardService.resolve("vinplus", "killeen"),
+    };
+
+    const twoYardSource = createVinplusApiOnlySource({
+      source: "vinplus",
+      baseUrl: VINPLUS_APP_ORIGIN,
+      yards: [
+        {
+          yard: apiOnlyYard,
+          operatorId: "ryans_pick_a_part",
+          vendorName: "Ryans Pick-a-Part",
+          stockPattern: /^J\d{5}$/u,
+        },
+        {
+          yard: secondYard,
+          operatorId: "killeen_195",
+          vendorName: "195 Used Auto Parts",
+          stockPattern: /^J\d{5}$/u,
+        },
+      ],
+    });
+
+    const killeenSearch = createFakeVinplusSearchWrapper({
+      yardId: "killeen_195",
+      vendorName: "195 Used Auto Parts",
+      rows: [{ stock: makeStock(3), year: 2016, vin: makeVin(3), make: "TOYOTA", model: "CAMRY" }],
+    });
+
+    let ryans500Attempts = 0;
+
+    const persistentRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: twoYardSource,
+        recording: {
+          source: "vinplus",
+          day: DAY,
+          runId: "vinplus-search-500-persistent",
+          pages: [
+            pageEntry(
+              `${VINPLUS_API}/api/yard-info/ryans_pick_a_part`,
+              makeYardInfoJson({ yardId: "ryans_pick_a_part" }),
+            ),
+            pageEntry(
+              `${VINPLUS_API}/api/yard-info/killeen_195`,
+              makeYardInfoJson({ yardId: "killeen_195" }),
+            ),
+          ],
+        },
+        wrapFetch: (baseFetch) => {
+          const withKilleen = killeenSearch(baseFetch);
+
+          return async (reqUrl, init) => {
+            const url = reqUrl instanceof URL ? reqUrl.href : reqUrl;
+
+            if (url === VINPLUS_SEARCH_URL) {
+              const reqBody = decodeFakeSearchRequest(String(init?.body ?? "{}"));
+
+              if (reqBody.yard_id === "ryans_pick_a_part") {
+                ryans500Attempts += 1;
+
+                return new Response("Internal Server Error", {
+                  status: 500,
+                  headers: { "content-type": "text/plain" },
+                });
+              }
+            }
+
+            return withKilleen(reqUrl, init);
+          };
+        },
+      }),
+    );
+
+    expect(ryans500Attempts).toBe(3);
+    expect(persistentRes.deferCount).toBe(2);
+    expect(ChunkRunOutcome.$is("Complete")(persistentRes.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(persistentRes.finalOutcome)) {
+      const byCode = new Map(
+        persistentRes.finalOutcome.outcomes.map((o) => [
+          VerifiedYardOutcomes.$is("AcceptedYard")(o) ? o.yard.code : o.code,
+          o,
+        ]),
+      );
+
+      const rOut = byCode.get("ryans");
+      const kOut = byCode.get("killeen");
+      expect(rOut !== undefined && VerifiedYardOutcomes.$is("KeptYard")(rOut)).toBe(true);
+
+      if (rOut !== undefined && VerifiedYardOutcomes.$is("KeptYard")(rOut)) {
+        expect(rOut.reason).toBe("transport-blocked");
+      }
+
+      expect(kOut !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(kOut)).toBe(true);
+    }
+
+    expect(persistentRes.vehicles.map((e) => e.vehicle.vin)).toEqual([makeVin(3)]);
+  });
+
+  test.each([
+    ["5-minute 429 window without Retry-After", 5 * 60_000, null, 5],
+    ["55-minute 429 window with Retry-After: 3600", 55 * 60_000, "3600", 4],
+  ] as const)(
+    "recovers all 3 VinPlus yards across a sustained %s starting mid-run",
+    async (_label, windowMs, retryAfterHeader, minDefers) => {
+      const yard1: YardDefinition = {
+        ...JOLIET_YARD,
+        code: "ryans",
+        name: "Ryans Pick-a-Part",
+        service: YardService.resolve("vinplus", "ryans"),
+      };
+
+      const yard2: YardDefinition = {
+        ...JOLIET_YARD,
+        code: "killeen",
+        name: "195 Used Auto Parts",
+        service: YardService.resolve("vinplus", "killeen"),
+      };
+
+      const yard3: YardDefinition = {
+        ...JOLIET_YARD,
+        code: "lubbock",
+        name: "Lubbock Pick-A-Part",
+        service: YardService.resolve("vinplus", "lubbock"),
+      };
+
+      const threeYardSource = createVinplusApiOnlySource({
+        source: "vinplus",
+        baseUrl: VINPLUS_APP_ORIGIN,
+        yards: [
+          {
+            yard: yard1,
+            operatorId: "ryans_pick_a_part",
+            vendorName: "Ryans Pick-a-Part",
+            stockPattern: /^J\d{5}$/u,
+          },
+          {
+            yard: yard2,
+            operatorId: "killeen_195",
+            vendorName: "195 Used Auto Parts",
+            stockPattern: /^J\d{5}$/u,
+          },
+          {
+            yard: yard3,
+            operatorId: "lubbock_pap",
+            vendorName: "Lubbock Pick-A-Part",
+            stockPattern: /^J\d{5}$/u,
+          },
+        ],
+      });
+
+      const yardInfoByOperator = new Map<string, string>([
+        ["ryans_pick_a_part", makeYardInfoJson({ yardId: "ryans_pick_a_part" })],
+        ["killeen_195", makeYardInfoJson({ yardId: "killeen_195" })],
+        ["lubbock_pap", makeYardInfoJson({ yardId: "lubbock_pap" })],
+      ]);
+
+      const matchesByOperator = new Map<string, readonly FakeApiMatch[]>([
+        [
+          "ryans_pick_a_part",
+          [{ stock: makeStock(1), year: 2014, vin: makeVin(1), make: "FORD", model: "FOCUS" }],
+        ],
+        [
+          "killeen_195",
+          [{ stock: makeStock(2), year: 2015, vin: makeVin(2), make: "HONDA", model: "CIVIC" }],
+        ],
+        [
+          "lubbock_pap",
+          [{ stock: makeStock(3), year: 2016, vin: makeVin(3), make: "TOYOTA", model: "CAMRY" }],
+        ],
+      ]);
+
+      const vendorByOperator = new Map<string, string>([
+        ["ryans_pick_a_part", "Ryans Pick-a-Part"],
+        ["killeen_195", "195 Used Auto Parts"],
+        ["lubbock_pap", "Lubbock Pick-A-Part"],
+      ]);
+
+      let clockMs = Date.parse(`${DAY}T06:00:00.000Z`);
+      let successfulSearches = 0;
+      let rateLimitUntilMs: number | null = null;
+      let rateLimitedCount = 0;
+
+      const http = createHttpTransportAdapter(async (reqUrl, init) => {
+        const url = reqUrl instanceof URL ? reqUrl.href : reqUrl;
+
+        if (url.startsWith(`${VINPLUS_API}/api/yard-info/`)) {
+          const operatorId = url.slice(`${VINPLUS_API}/api/yard-info/`.length);
+          const body = yardInfoByOperator.get(operatorId);
+
+          if (body === undefined) {
+            return new Response("Not Found", { status: 404 });
+          }
+
+          return new Response(body, {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+
+        if (url === VINPLUS_SEARCH_URL) {
+          if (rateLimitUntilMs !== null && clockMs < rateLimitUntilMs) {
+            rateLimitedCount += 1;
+
+            return new Response("Too Many Requests", {
+              status: 429,
+              headers:
+                retryAfterHeader !== null
+                  ? { "retry-after": retryAfterHeader, "content-type": "text/plain" }
+                  : { "content-type": "text/plain" },
+            });
+          }
+
+          const reqBody = decodeFakeSearchRequest(String(init?.body ?? "{}"));
+          const yardId = reqBody.yard_id ?? "";
+          const rows = matchesByOperator.get(yardId) ?? [];
+          const vendorName = vendorByOperator.get(yardId) ?? "Unknown";
+
+          successfulSearches += 1;
+
+          if (successfulSearches === 1) {
+            rateLimitUntilMs = clockMs + windowMs;
+          }
+
+          return new Response(
+            JSON.stringify({
+              success: true,
+              match_count: rows.length,
+              matches: rows.map((r) => ({
+                stock: r.stock,
+                year: r.year,
+                yardLocation: vendorName,
+                sourceSystem: "crush",
+                vin: r.vin,
+                make: r.make,
+                model: r.model,
+                dateAdded: "2026-12-26T09:00:00.000",
+                imageUrl: null,
+              })),
+              search_criteria: {
+                yard_id: reqBody.yard_id,
+                year_min: reqBody.year_min,
+                year_max: reqBody.year_max,
+                make: reqBody.make,
+                model: reqBody.model,
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+
+        return new Response("Unexpected URL", { status: 404 });
+      });
+
+      const partStore = createInMemoryPartStore();
+
+      const transports: TransportRegistry = {
+        adapters: new Map<TransportKind, TransportAdapter>([
+          ["proxy", { ...http, kind: "proxy", name: "test-proxy" }],
+          ["http", http],
+        ]),
+      };
+
+      let cursor: EngineCursorEnvelope | null = null;
+      let deferCount = 0;
+      let finalOutcome: ChunkRunOutcome | null = null;
+
+      for (let step = 0; step < 20; step += 1) {
+        const out: ChunkRunOutcome = await Effect.runPromise(
+          runEngineChunk({
+            definition: threeYardSource,
+            day: DAY,
+            runId: `vinplus-sustained-429-${windowMs}`,
+            cursor,
+            partStore,
+            transports,
+            now: () => clockMs,
+            sleep: (ms) => Effect.sync(() => void (clockMs += ms)),
+          }),
+        );
+
+        if (ChunkRunOutcome.$is("Defer")(out)) {
+          deferCount += 1;
+          clockMs += out.deferMs;
+          cursor = out.cursor;
+          continue;
+        }
+
+        if (ChunkRunOutcome.$is("Continue")(out)) {
+          cursor = out.cursor;
+          continue;
+        }
+
+        finalOutcome = out;
+        break;
+      }
+
+      expect(rateLimitedCount).toBeGreaterThanOrEqual(minDefers);
+      expect(deferCount).toBeGreaterThanOrEqual(minDefers);
+      expect(finalOutcome !== null && ChunkRunOutcome.$is("Complete")(finalOutcome)).toBe(true);
+
+      if (finalOutcome === null || !ChunkRunOutcome.$is("Complete")(finalOutcome)) return;
+
+      expect(finalOutcome.outcomes).toHaveLength(3);
+
+      for (const outcome of finalOutcome.outcomes) {
+        expect(VerifiedYardOutcomes.$is("AcceptedYard")(outcome)).toBe(true);
+      }
+
+      const published = (
+        await Effect.runPromise(
+          Effect.forEach(finalOutcome.vehicleParts, (ref) =>
+            EngineProgress.readVehiclePart(partStore, ref),
+          ),
+        )
+      ).flat();
+
+      expect(published.map((e) => e.vehicle.vin).sort()).toEqual([
+        makeVin(1),
+        makeVin(2),
+        makeVin(3),
+      ]);
+    },
+  );
 });

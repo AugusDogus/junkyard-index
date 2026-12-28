@@ -522,4 +522,123 @@ describe("Big D unified-engine source", () => {
       "Cache HIT without Age header for https://bigdsalvage.com/inventory/ (listing); accepted.",
     );
   });
+
+  test("ignores a shorter matching-header table placed above #vehicles and holds missing or duplicate #vehicles tables", async () => {
+    const recentArrivalsTable = [
+      '<table id="recent-arrivals">',
+      "<thead><tr><th>Year</th><th>Make</th><th>Model</th><th>VIN</th><th>Color</th><th>Vehicle Row</th><th>Arrival Date</th></tr></thead>",
+      "<tbody><tr><td>2008</td><td>TOYOTA</td><td>TUNDRA</td><td>5TBBT54178S460872</td><td>WHITE</td><td>22</td><td>12/30/25</td></tr></tbody>",
+      "</table>",
+    ].join("");
+
+    const withSecondaryAbove = bigdNative.opening.replace(
+      '<table id="vehicles"',
+      `${recentArrivalsTable}<table id="vehicles"`,
+    );
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: BIGD_SOURCE,
+        recording: makeRecording({ inventoryHtml: withSecondaryAbove }),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles).toHaveLength(288);
+
+    const duplicateVehiclesTable = bigdNative.opening.replace(
+      '<table id="vehicles"',
+      `${recentArrivalsTable.replace('id="recent-arrivals"', 'id="vehicles"')}<table id="vehicles"`,
+    );
+
+    const missingIdTable = bigdNative.opening.replace('<table id="vehicles"', "<table");
+
+    for (const [label, inventoryHtml] of [
+      ["duplicate #vehicles table", duplicateVehiclesTable],
+      ["missing id=vehicles", missingIdTable],
+    ] as const) {
+      const held = await Effect.runPromise(
+        replayRecordedRun({
+          definition: BIGD_SOURCE,
+          recording: makeRecording({ inventoryHtml }),
+          maxTransientAdvances: 0,
+        }),
+      );
+
+      expect(ChunkRunOutcome.$is("Failed")(held.finalOutcome), label).toBe(true);
+
+      if (ChunkRunOutcome.$is("Failed")(held.finalOutcome)) {
+        const outcome = held.finalOutcome.outcomes[0];
+        expect(outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome), label).toBe(
+          true,
+        );
+
+        if (outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)) {
+          expect(outcome.reason, label).toBe("unreadable-opening");
+        }
+      }
+    }
+  });
+
+  test("excludes WordPress admin-ajax.php scripts while still catching external ajax DataTables configs", async () => {
+    const wpAjaxScripts = [
+      '<script>var wpPlugin = { ajax: "/wp-admin/admin-ajax.php" };</script>',
+      '<script>var wpBlock = { "ajax": "/wp-admin/admin-ajax.php?action=ping" };</script>',
+      '<script>var wpLocalized = {"ajax":"https:\\/\\/bigdsalvage.com\\/wp-admin\\/admin-ajax.php"};</script>',
+    ].join("");
+
+    const withWpAjax = bigdNative.opening.replace("</body>", `${wpAjaxScripts}</body>`);
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: BIGD_SOURCE,
+        recording: makeRecording({ inventoryHtml: withWpAjax }),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles).toHaveLength(288);
+
+    for (const [label, script] of [
+      [
+        "unquoted external ajax config",
+        '<script>window.tableOpts={ajax:"/inventory-rows"};</script>',
+      ],
+      [
+        "quoted external ajax config",
+        '<script>window.tableOpts={"ajax":"/inventory-rows"};</script>',
+      ],
+      [
+        "object ajax config",
+        '<script>window.tableOpts={ajax:{url:"/wp-admin/admin-ajax.php",data:{action:"vehicles"}}};</script>',
+      ],
+      [
+        "wp admin-ajax plus real ajax config in same script",
+        '<script>var wp={ajax:"/wp-admin/admin-ajax.php"};window.tableOpts={ajax:"/inventory-rows"};</script>',
+      ],
+    ] as const) {
+      const held = await Effect.runPromise(
+        replayRecordedRun({
+          definition: BIGD_SOURCE,
+          recording: makeRecording({
+            inventoryHtml: bigdNative.opening.replace("</body>", `${script}</body>`),
+          }),
+          maxTransientAdvances: 0,
+        }),
+      );
+
+      expect(ChunkRunOutcome.$is("Failed")(held.finalOutcome), label).toBe(true);
+
+      if (ChunkRunOutcome.$is("Failed")(held.finalOutcome)) {
+        const outcome = held.finalOutcome.outcomes[0];
+        expect(outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome), label).toBe(
+          true,
+        );
+
+        if (outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)) {
+          expect(outcome.reason, label).toBe("owner-or-config-changed");
+        }
+      }
+    }
+  });
 });

@@ -343,6 +343,7 @@ export function vinplusConfigGuardPage(yard: ResolvedVinplusBaseYard): PageReque
     url: yard.configUrl,
     extraHeaders: vinplusApiHeaders(yard.appUrl, yard.hiddenSearch),
     expectedMime: "application/json",
+    deferrableStatuses: [500, 502, 503, 504],
     yardCode: yard.yard.code,
   };
 }
@@ -394,6 +395,7 @@ export function enqueueSearchQueries(
       }),
       extraHeaders: vinplusApiHeaders(yard.appUrl, yard.hiddenSearch),
       expectedMime: "application/json",
+      deferrableStatuses: [500, 502, 503, 504],
       yardCode: yard.yard.code,
     });
   }

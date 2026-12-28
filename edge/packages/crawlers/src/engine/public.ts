@@ -197,6 +197,8 @@ export const PageRequest = Schema.Struct({
   expectedMime: Schema.Literals(["text/html", "application/json", "application/xml", "image/*"]),
   allowedStatuses: opt(Schema.Array(Schema.Int)),
   retryableStatuses: opt(Schema.Array(Schema.Int)),
+  deferrableStatuses: opt(Schema.Array(Schema.Int)),
+  timeoutMs: opt(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1_000))),
   followRedirects: opt(Schema.Boolean),
   allowCrossHostRedirect: opt(Schema.Boolean),
   allowedContentTypes: opt(Schema.Array(Schema.String)),
@@ -495,6 +497,7 @@ export interface PageTransportErrorInfo {
   readonly kind: "transport";
   readonly detail: string;
   readonly status?: number | undefined;
+  readonly rateLimited?: boolean | undefined;
 }
 
 export interface SourceDefinition<TRow, TState extends JsonValue | undefined = undefined> {

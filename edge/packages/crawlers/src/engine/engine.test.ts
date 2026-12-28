@@ -1308,4 +1308,327 @@ describe("request-kind cache policy and content-refusal retry limits", () => {
       }
     }
   });
+
+  test("retries cached yardGuardFailure uncached once: recovers on healthy origin and preserves real guard reason on bad origin", async () => {
+    const guardSource = makeSimpleSource({
+      read: (_page, body) => {
+        const text = PageBody.readText(body);
+
+        if (text.includes("BAD_GUARD")) {
+          return {
+            yardGuardFailure: {
+              yardCode: YARD.code,
+              reason: "owner-or-config-changed",
+              detail: text.includes("FRESH_GUARD")
+                ? "Ownership guard tripped on fresh listing."
+                : "Ownership guard tripped on cached listing.",
+            },
+          };
+        }
+
+        const parsed = decodeSimplePayload(text);
+
+        return {
+          cars: (parsed.cars ?? []).map((row, idx) => ({
+            yardCode: YARD.code,
+            identityKey: row.stock ?? `id-${idx}`,
+            row,
+          })),
+        };
+      },
+    });
+
+    // 1. Cached bad page (HIT) + healthy uncached origin recovers and accepts.
+    let recoverCalls = 0;
+    const recoverHeaders: string[] = [];
+
+    const recoverHttp = createHttpTransportAdapter(async (_input, init) => {
+      recoverCalls += 1;
+      const headers = new Headers(init?.headers);
+      recoverHeaders.push(headers.get("cache-control") ?? "");
+
+      if (recoverCalls === 1) {
+        return new Response("BAD_GUARD", {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "cf-cache-status": "HIT",
+            age: "300",
+          },
+        });
+      }
+
+      return new Response(JSON.stringify({ cars: [{ vin: "1HGCM82633A100001" }] }), {
+        status: 200,
+        headers: {
+          "content-type": "application/json",
+          "cf-cache-status": "BYPASS",
+        },
+      });
+    });
+
+    const recoveredOut = await Effect.runPromise(
+      runEngineChunk({
+        definition: guardSource,
+        day: DAY,
+        runId: "cached-guard-recovers",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: { adapters: new Map([["http", recoverHttp]]) },
+        now: () => 10_000,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(recoverCalls).toBe(2);
+    expect(recoverHeaders).toEqual(["", "no-cache"]);
+    expect(ChunkRunOutcome.$is("Complete")(recoveredOut)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(recoveredOut)) {
+      const accepted = recoveredOut.outcomes[0];
+      expect(accepted !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(accepted)).toBe(
+        true,
+      );
+    }
+
+    // 2. Cached bad page + bad origin (guard failure on fresh fetch OR empty fresh fetch) preserves owner-or-config-changed.
+    for (const [label, retryBody, retryCf, expectedDetail] of [
+      [
+        "uncached guard failure",
+        "BAD_GUARD FRESH_GUARD",
+        "BYPASS",
+        "Ownership guard tripped on fresh listing.",
+      ],
+      [
+        "still-cached guard failure",
+        "BAD_GUARD FRESH_GUARD",
+        "HIT",
+        "Ownership guard tripped on fresh listing.",
+      ],
+      [
+        "empty fresh response",
+        JSON.stringify({ cars: [] }),
+        "HIT",
+        "Ownership guard tripped on cached listing.",
+      ],
+    ] as const) {
+      let badCalls = 0;
+
+      const badOriginHttp = createHttpTransportAdapter(async () => {
+        badCalls += 1;
+
+        if (badCalls === 1) {
+          return new Response("BAD_GUARD", {
+            status: 200,
+            headers: {
+              "content-type": "application/json",
+              "cf-cache-status": "HIT",
+              age: "300",
+            },
+          });
+        }
+
+        return new Response(retryBody, {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "cf-cache-status": retryCf,
+            age: "300",
+          },
+        });
+      });
+
+      const failedOut = await Effect.runPromise(
+        runEngineChunk({
+          definition: guardSource,
+          day: DAY,
+          runId: `cached-guard-persists-${label}`,
+          cursor: null,
+          partStore: createInMemoryPartStore(),
+          transports: { adapters: new Map([["http", badOriginHttp]]) },
+          now: () => 10_000,
+          sleep: () => Effect.void,
+        }),
+      );
+
+      expect(badCalls, label).toBe(2);
+      expect(ChunkRunOutcome.$is("Failed")(failedOut), label).toBe(true);
+
+      if (ChunkRunOutcome.$is("Failed")(failedOut)) {
+        const kept = failedOut.outcomes[0];
+        expect(kept !== undefined && VerifiedYardOutcomes.$is("KeptYard")(kept), label).toBe(true);
+
+        if (kept !== undefined && VerifiedYardOutcomes.$is("KeptYard")(kept)) {
+          expect(kept.reason, label).toBe("owner-or-config-changed");
+          expect(kept.detail, label).toBe(expectedDetail);
+        }
+      }
+    }
+  });
+
+  test("does not retry mid-stream invalid UTF-8 bytes while retrying truncated multibyte UTF-8 at EOF and transient stream drops", async () => {
+    const streamedSource = makeSimpleSource({
+      start: () => ({
+        pages: [
+          {
+            key: "p1",
+            kind: "listing",
+            url: "https://yard.example/stream",
+            expectedMime: "application/json",
+            streamBody: true,
+            yardCode: YARD.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+      read: async (_page, body) => {
+        let text = "";
+
+        if (body.stream !== undefined) {
+          await body.stream.forEachTextChunk((chunk) => {
+            text += chunk;
+          });
+        } else {
+          text = PageBody.readText(body);
+        }
+
+        const parsed = decodeSimplePayload(text);
+
+        return {
+          cars: (parsed.cars ?? []).map((row, idx) => ({
+            yardCode: YARD.code,
+            identityKey: row.stock ?? `id-${idx}`,
+            row,
+          })),
+        };
+      },
+    });
+
+    // 1. Mid-stream invalid UTF-8 bytes must fail on attempt 1 without retry.
+    let midInvalidCalls = 0;
+
+    const midInvalidUtf8Http = createHttpTransportAdapter(async () => {
+      midInvalidCalls += 1;
+
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array([0x7b, 0xff, 0xfe, 0x7d]));
+          controller.close();
+        },
+      });
+
+      return new Response(stream, {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const midInvalidOut = await Effect.runPromise(
+      runEngineChunk({
+        definition: streamedSource,
+        day: DAY,
+        runId: "invalid-utf8-mid-stream",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: { adapters: new Map([["http", midInvalidUtf8Http]]) },
+        now: () => 10_000,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(midInvalidCalls).toBe(1);
+    expect(ChunkRunOutcome.$is("Failed")(midInvalidOut)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(midInvalidOut)) {
+      const kept = midInvalidOut.outcomes[0];
+      expect(kept !== undefined && VerifiedYardOutcomes.$is("KeptYard")(kept)).toBe(true);
+
+      if (kept !== undefined && VerifiedYardOutcomes.$is("KeptYard")(kept)) {
+        expect(kept.reason).toBe("unreadable-opening");
+      }
+    }
+
+    // 2. Truncated multibyte UTF-8 sequence at EOF (mid-character network cut) retries and recovers.
+    let eofTruncatedCalls = 0;
+
+    const eofTruncatedUtf8Http = createHttpTransportAdapter(async () => {
+      eofTruncatedCalls += 1;
+
+      if (eofTruncatedCalls === 1) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array([0x7b, 0xe2, 0x82]));
+            controller.close();
+          },
+        });
+
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify({ cars: [{ vin: "1HGCM82633A100001" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const eofRecovered = await Effect.runPromise(
+      runEngineChunk({
+        definition: streamedSource,
+        day: DAY,
+        runId: "eof-truncated-utf8-retry",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: { adapters: new Map([["http", eofTruncatedUtf8Http]]) },
+        now: () => 10_000,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(eofTruncatedCalls).toBe(2);
+    expect(ChunkRunOutcome.$is("Complete")(eofRecovered)).toBe(true);
+
+    // 3. Genuine transient stream read failure still retries and succeeds on the second attempt.
+    let transientCalls = 0;
+
+    const transientStreamHttp = createHttpTransportAdapter(async () => {
+      transientCalls += 1;
+
+      if (transientCalls === 1) {
+        const droppingStream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.error(new Error("ECONNRESET mid-stream"));
+          },
+        });
+
+        return new Response(droppingStream, {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify({ cars: [{ vin: "1HGCM82633A100001" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const recovered = await Effect.runPromise(
+      runEngineChunk({
+        definition: streamedSource,
+        day: DAY,
+        runId: "transient-stream-retry",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: { adapters: new Map([["http", transientStreamHttp]]) },
+        now: () => 10_000,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(transientCalls).toBe(2);
+    expect(ChunkRunOutcome.$is("Complete")(recovered)).toBe(true);
+  });
 });

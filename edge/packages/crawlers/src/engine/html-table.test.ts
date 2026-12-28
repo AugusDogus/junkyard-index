@@ -190,4 +190,32 @@ describe("Engine tolerant HTML table reader (htmlparser2)", () => {
     expect(result?.malformedRows[1]?.cells[0]?.colspan).toBe(2);
     expect(result?.malformedRows[1]?.isFullWidthNotice).toBe(false);
   });
+
+  test("enforces optional id and requireUnique matching", () => {
+    const html = [
+      '<table id="recent"><tr><th>YEAR</th><th>MAKE</th></tr><tr><td>2020</td><td>FORD</td></tr></table>',
+      '<table id="vehicles"><tr><th>YEAR</th><th>MAKE</th></tr><tr><td>2015</td><td>HONDA</td></tr></table>',
+    ].join("");
+
+    const targeted = readHtmlTable(html, {
+      requiredHeaders: ["year", "make"],
+      id: "vehicles",
+      requireUnique: true,
+    });
+
+    expect(targeted?.rows[0]?.make?.text).toBe("HONDA");
+    expect(
+      readHtmlTable(html, {
+        requiredHeaders: ["year", "make"],
+        requireUnique: true,
+      }),
+    ).toBeNull();
+    expect(
+      readHtmlTable(`${html}<table id="vehicles"><tr><th>Other</th></tr></table>`, {
+        requiredHeaders: ["year", "make"],
+        id: "vehicles",
+        requireUnique: true,
+      }),
+    ).toBeNull();
+  });
 });

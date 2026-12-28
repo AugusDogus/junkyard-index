@@ -259,17 +259,14 @@ function createStreamedBodyReader(
       try {
         for (;;) {
           if (abortError !== null) throw abortError;
-          let done = false;
-          let piece = "";
+          let value: Uint8Array | null = null;
 
           try {
             const step = await active.read();
 
             if (abortError !== null) throw abortError;
 
-            if (step.done) {
-              done = true;
-            } else {
+            if (!step.done) {
               total += step.value.byteLength;
 
               if (total > req.maxBodyBytes) {
@@ -282,7 +279,7 @@ function createStreamedBodyReader(
                 );
               }
 
-              piece = decoder.decode(step.value, { stream: true });
+              value = step.value;
             }
           } catch (cause) {
             if (cause instanceof AdapterError) throw cause;
@@ -298,7 +295,9 @@ function createStreamedBodyReader(
             );
           }
 
-          if (done) break;
+          if (value === null) break;
+
+          const piece = decoder.decode(value, { stream: true });
 
           if (piece.length > 0) onChunk(piece);
         }
@@ -538,7 +537,9 @@ function executePageLoop<TOut, TReadError>(
       TransportFailure.ChunkWallBudgetExceeded({ url, detail });
 
     const sendBudgeted = (
-      req: Omit<TransportFetchRequest, "timeoutMs" | "maxBodyBytes" | "signal">,
+      req: Omit<TransportFetchRequest, "timeoutMs" | "maxBodyBytes" | "signal"> & {
+        readonly timeoutMs?: number | undefined;
+      },
     ) =>
       Effect.gen(function* () {
         if (rem() <= 0)
@@ -560,8 +561,13 @@ function executePageLoop<TOut, TReadError>(
         if (remainingMs <= 0)
           return yield* Effect.fail(wallExceeded(req.url, "Chunk wall budget exceeded."));
 
-        const budgetCapped = remainingMs < limits.requestTimeoutMs;
-        const timeoutMs = Math.min(limits.requestTimeoutMs, remainingMs);
+        const effectiveTimeoutMs = Math.min(
+          req.timeoutMs ?? limits.requestTimeoutMs,
+          limits.requestTimeoutMs,
+        );
+
+        const budgetCapped = remainingMs < effectiveTimeoutMs;
+        const timeoutMs = Math.min(effectiveTimeoutMs, remainingMs);
         const controller = new AbortController();
         const handle = setTimeout(() => controller.abort(), timeoutMs);
         let keepTimerForStream = false;
@@ -729,6 +735,7 @@ function executePageLoop<TOut, TReadError>(
           method: page.method ?? "GET",
           headers: Object.fromEntries(hdrs),
           body: page.body,
+          timeoutMs: page.timeoutMs,
           followRedirects: page.followRedirects,
           allowCrossHostRedirect: page.allowCrossHostRedirect,
           streamBody: page.streamBody,

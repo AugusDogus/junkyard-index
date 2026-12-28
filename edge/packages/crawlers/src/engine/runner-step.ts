@@ -708,14 +708,34 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
           pageBody = fallback.success.body;
           outcome = fallback.success.outcome;
         } else {
-          if (TransportFailure.$is("RateLimited")(err)) {
+          const isRateLimited = TransportFailure.$is("RateLimited")(err);
+
+          const isDeferrableHttp =
+            TransportFailure.$is("HttpError")(err) &&
+            page.deferrableStatuses?.includes(err.status) === true;
+
+          const deferPage = (): PageStepDirective => {
             state.waiting.unshift(page);
 
             return {
               kind: "defer",
-              deferMs: computeDeferredCooldownMs(err.retryAfterMs, limits),
+              deferMs: computeDeferredCooldownMs(isRateLimited ? err.retryAfterMs : null, limits),
               reason: err.detail,
             };
+          };
+
+          if (isRateLimited) {
+            if (definition.onPageFailure === undefined) return deferPage();
+
+            const attempts = (state.pageAttempts[page.key] ?? 0) + 1;
+            state.pageAttempts[page.key] = attempts;
+
+            if (attempts < limits.maxAttemptsPerPage) return deferPage();
+          } else if (isDeferrableHttp) {
+            const attempts = (state.pageAttempts[page.key] ?? 0) + 1;
+            state.pageAttempts[page.key] = attempts;
+
+            if (attempts < limits.maxAttemptsPerPage) return deferPage();
           }
 
           const recovered = definition.onPageFailure?.(
@@ -723,12 +743,19 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
             {
               kind: "transport",
               detail: err.detail,
-              status: TransportFailure.$is("HttpError")(err) ? err.status : undefined,
+              status: TransportFailure.$is("HttpError")(err)
+                ? err.status
+                : isRateLimited
+                  ? 429
+                  : undefined,
+              rateLimited: isRateLimited ? true : undefined,
             },
             { state: state.sourceState, priorRun: ctx.priorRun },
           );
 
           if (recovered === undefined || recovered === null) {
+            if (isRateLimited) return deferPage();
+
             return isolateFailedPage(ctx, "transport-blocked", err.detail, "retry-later");
           }
 
@@ -748,13 +775,19 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
     const isCarPage =
       page.kind === "listing" || page.kind === "enrichment" || page.kind === "detail";
 
-    const needsFresh = (body: PageBody, carCount: number) =>
-      isCarPage &&
-      !(page.method === "HEAD" && body.status >= 200 && body.status < 300) &&
-      (PageBody.isStaleOrOverAged(body.cache, limits.maxCacheAgeSeconds) ||
-        (carCount === 0 && PageBody.isServedFromCache(body.cache)));
+    const isCachedGuardFailure = (body: PageBody, current: ReadOutcome<TRow, TState>) =>
+      !isPhotoHeadCheck &&
+      current.yardGuardFailure !== undefined &&
+      PageBody.isServedFromCache(body.cache);
 
-    if (pageBody !== null && needsFresh(pageBody, outcome.cars?.length ?? 0)) {
+    const needsFresh = (body: PageBody, current: ReadOutcome<TRow, TState>) =>
+      isCachedGuardFailure(body, current) ||
+      (isCarPage &&
+        !(page.method === "HEAD" && body.status >= 200 && body.status < 300) &&
+        (PageBody.isStaleOrOverAged(body.cache, limits.maxCacheAgeSeconds) ||
+          ((current.cars?.length ?? 0) === 0 && PageBody.isServedFromCache(body.cache))));
+
+    if (pageBody !== null && needsFresh(pageBody, outcome)) {
       if (isPhotoHeadCheck) {
         recordPhotoDiagnosticSummary(
           state.photoCheckFailures,
@@ -763,7 +796,14 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
           `${page.key}: HTTP ${pageBody.status} (cf=${String(pageBody.cache.cfCacheStatus)}, age=${String(pageBody.cache.ageSeconds)})`,
         );
       } else {
-        ctx.emitWarning(`Stale or cached-empty page for ${page.url}; retrying uncached.`);
+        const cachedGuardFailure = isCachedGuardFailure(pageBody, outcome);
+
+        ctx.emitWarning(
+          cachedGuardFailure
+            ? `Cached page failed yard guard for ${page.url}; retrying uncached.`
+            : `Stale or cached-empty page for ${page.url}; retrying uncached.`,
+        );
+
         const retry = yield* Effect.result(fetchAndReadOnce(ctx, true));
 
         if (
@@ -774,13 +814,22 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
           return pauseOnWallBudget(ctx);
         }
 
-        if (
+        if (Result.isSuccess(retry) && retry.success.outcome.yardGuardFailure !== undefined) {
+          pageBody = retry.success.body;
+          outcome = retry.success.outcome;
+        } else if (
           Result.isSuccess(retry) &&
-          !needsFresh(retry.success.body, retry.success.outcome.cars?.length ?? 0)
+          !needsFresh(retry.success.body, retry.success.outcome) &&
+          (!cachedGuardFailure ||
+            ((!isCarPage ||
+              (retry.success.outcome.cars?.length ?? 0) > 0 ||
+              retry.success.outcome.empty?.kind === "confirmed-empty") &&
+              retry.success.outcome.empty?.kind !== "transient-empty" &&
+              retry.success.outcome.unreadable === undefined))
         ) {
           pageBody = retry.success.body;
           outcome = retry.success.outcome;
-        } else {
+        } else if (!cachedGuardFailure) {
           const finalCache = Result.isSuccess(retry) ? retry.success.body.cache : pageBody.cache;
 
           return isolateFailedPage(

@@ -11,9 +11,27 @@ const EXPECTED_DATATABLES =
   '$(document).ready(function(){$("#vehicles").dataTable({bLengthChange:true,"iDisplayLength":10,bInfo:false,responsive:true,"bAutoWidth":false,"pagingType":"full_numbers","order":[[6,"desc"]]});});';
 
 const DATATABLES_SCRIPT_RE =
-  /#vehicles|\b(?:dataTable|DataTable|serverSide|bServerSide|sAjaxSource)\b|(?:^|[^-\w])["']?ajax["']?\s*:/u;
+  /#vehicles|\b(?:dataTable|DataTable|serverSide|bServerSide|sAjaxSource)\b/u;
+
+const AJAX_KEY_RE = /(?:^|[^-\w])["']?ajax["']?\s*:/gu;
+
+const WP_ADMIN_AJAX_VALUE_RE =
+  /^\s*(?:"(?:[^"?]*?\\?\/)?admin-ajax\.php(?:\?[^"]*)?"|'(?:[^'?]*?\\?\/)?admin-ajax\.php(?:\?[^']*)?')/iu;
 
 const FORM_OR_PAGINATION_RE = /<form\b|\bclass\s*=\s*["'][^"']*\b(?:pagination|page-numbers)\b/iu;
+
+function isDataTablesScript(body: string): boolean {
+  if (DATATABLES_SCRIPT_RE.test(body)) return true;
+
+  for (const match of body.matchAll(AJAX_KEY_RE)) {
+    if (match.index === undefined) continue;
+    const afterColon = body.slice(match.index + match[0].length);
+
+    if (!WP_ADMIN_AJAX_VALUE_RE.test(afterColon)) return true;
+  }
+
+  return false;
+}
 
 function paginationChanged(html: string): boolean {
   const noComments = html.replace(/<!--[\s\S]*?-->/gu, "");
@@ -22,7 +40,7 @@ function paginationChanged(html: string): boolean {
   for (const m of noComments.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/giu)) {
     const body = m[1] ?? "";
 
-    if (DATATABLES_SCRIPT_RE.test(body)) scripts.push(body);
+    if (isDataTablesScript(body)) scripts.push(body);
   }
 
   if (scripts.length !== 1 || scripts[0]?.replace(/\s+/gu, "") !== EXPECTED_DATATABLES) return true;
@@ -114,7 +132,11 @@ export const BIGD_SOURCE: Engine.SourceDefinition<readonly string[]> = {
 
     if (!owned || paginationChanged(html)) return guard("Big D inventory guard failed.");
 
-    const table = Engine.readHtmlTable(html, { requiredHeaders: HEADERS });
+    const table = Engine.readHtmlTable(html, {
+      requiredHeaders: HEADERS,
+      id: "vehicles",
+      requireUnique: true,
+    });
 
     if (!table?.complete) throw new Error("Big D inventory table missing or incomplete.");
 
