@@ -6,6 +6,7 @@ export const BEAVERS_SOURCE = createHollanderStoresSource({
   photoVariant: "full",
   detailsUrlMode: "part-search",
   requireVinCheckDigit: false,
+  preservePriorPhoto: true,
   minYear: 1985,
   yards: [
     {

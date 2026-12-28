@@ -3,11 +3,13 @@ import { Effect } from "effect";
 import { VerifiedYardOutcomes } from "../engine/brand.ts";
 import {
   documentedOverride,
+  inventoryVinWithCheckDigit,
   type CensusVehicle,
   type IngestionDay,
   type PriorRunSnapshot,
   type TransportKind,
 } from "../engine/public.ts";
+import { EngineProgress, type EngineCursorEnvelope } from "../engine/progress.ts";
 import { ChunkRunOutcome, runEngineChunk } from "../engine/runner.ts";
 import {
   createHttpTransportAdapter,
@@ -914,5 +916,808 @@ describe("Hollander Stores shared platform module", () => {
       "https://vatchers.hollanderstores.com/VehicleDealerSearch",
       "vpic:format=json&data=JM3KFBCM3J0000004",
     ]);
+  });
+
+  test("retries mid-body ECONNRESET in streamBody mode, discards partial chunks, and accepts the yard on attempt 2", async () => {
+    const source = createHollanderStoresSource({
+      source: "hollanderstores",
+      baseUrl: "https://leblancsauto.hollanderstores.com",
+      yards: [YARD_A],
+    });
+
+    const partialAttempt1Html = [
+      "<!doctype html><html><body>",
+      `<a href="/" class="hpdcLogo">${YARD_A.logo}</a>`,
+      "<p>Showing 2 Vehicles in Inventory</p>",
+      '<div class="individualPartHolder">',
+      '  <div class="partImageHolder">',
+      "    <div><span> &#39;15 TOYOTA CAMRY </span></div>",
+      "    <ul><li>VIN 4T1BF1FK7FU000001</li></ul>",
+      "    <ul><li>Stock# PARTIAL1</li></ul>",
+      '    <div class="linkHolder"><a href="/VehicleDealerShowParts/4573/9001">View Parts</a></div>',
+      "  </div>",
+      "</div>",
+    ].join("\n");
+
+    const fullAttempt2Html = makeCardHtml(YARD_A.logo, 1, [
+      {
+        headingHtml: " &#39;14 HONDA ACCORD ",
+        vin: "1HGCR2F54EA012026",
+        stock: "FINAL1",
+        href: "/VehicleDealerShowParts/4573/9002",
+      },
+    ]);
+
+    let postCount = 0;
+
+    const http = createHttpTransportAdapter(async () => {
+      postCount += 1;
+
+      if (postCount === 1) {
+        const encoder = new TextEncoder();
+        let sentChunk = false;
+
+        const flakyStream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (!sentChunk) {
+              sentChunk = true;
+              controller.enqueue(encoder.encode(partialAttempt1Html));
+
+              return;
+            }
+
+            controller.error(new Error("read ECONNRESET"));
+          },
+        });
+
+        return new Response(flakyStream, {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
+
+      return new Response(fullAttempt2Html, {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    });
+
+    const partStore = createInMemoryPartStore();
+
+    const outcome = await Effect.runPromise(
+      runEngineChunk({
+        definition: source,
+        day: DAY,
+        runId: "hollander-stream-econnreset-retry",
+        cursor: null,
+        partStore,
+        transports: { adapters: new Map<TransportKind, TransportAdapter>([["http", http]]) },
+        now: () => Date.parse(`${DAY}T06:00:00.000Z`),
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(postCount).toBe(2);
+    expect(ChunkRunOutcome.$is("Complete")(outcome)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Complete")(outcome)) return;
+
+    const yardOutcome = outcome.outcomes[0];
+    expect(yardOutcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(yardOutcome)).toBe(
+      true,
+    );
+
+    const published = (
+      await Effect.runPromise(
+        Effect.forEach(outcome.vehicleParts, (ref) =>
+          EngineProgress.readVehiclePart(partStore, ref),
+        ),
+      )
+    ).flat();
+
+    expect(published.map((e) => e.vehicle.vin)).toEqual(["1HGCR2F54EA012026"]);
+  });
+
+  test("retries a single vPIC HTTP 500 and publishes all native and vPIC-decoded cars", async () => {
+    const source = createHollanderStoresSource({
+      source: "hollanderstores",
+      baseUrl: "https://leblancsauto.hollanderstores.com",
+      yards: [YARD_A],
+    });
+
+    const html = makeCardHtml(YARD_A.logo, 2, [
+      {
+        headingHtml: " &#39;14 HONDA ACCORD ",
+        vin: "1HGCR2F54EA012026",
+        stock: "S1",
+        href: "/VehicleDealerShowParts/4573/5001",
+      },
+      {
+        headingHtml: " &#39;19  CIVIC ",
+        vin: "19XFC2F69KE019875",
+        stock: "S2",
+        href: "/VehicleDealerShowParts/4573/5002",
+      },
+    ]);
+
+    let vpicAttempts = 0;
+
+    const http = createHttpTransportAdapter(async (input) => {
+      const url = input instanceof URL ? input.href : input;
+
+      if (url === VPIC_DECODE_BATCH_URL) {
+        vpicAttempts += 1;
+
+        if (vpicAttempts === 1) {
+          return new Response("Internal Server Error", {
+            status: 500,
+            headers: { "content-type": "text/plain" },
+          });
+        }
+
+        return new Response(
+          JSON.stringify({
+            Count: 1,
+            Results: [{ VIN: "19XFC2F69KE019875", Make: "HONDA", ErrorCode: "0" }],
+          }),
+          { status: 200, headers: { "content-type": "application/json; charset=utf-8" } },
+        );
+      }
+
+      return new Response(html, {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    });
+
+    const partStore = createInMemoryPartStore();
+
+    const outcome = await Effect.runPromise(
+      runEngineChunk({
+        definition: source,
+        day: DAY,
+        runId: "hollander-vpic-single-500",
+        cursor: null,
+        partStore,
+        transports: { adapters: new Map<TransportKind, TransportAdapter>([["http", http]]) },
+        now: () => Date.parse(`${DAY}T06:00:00.000Z`),
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(vpicAttempts).toBe(2);
+    expect(ChunkRunOutcome.$is("Complete")(outcome)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Complete")(outcome)) return;
+
+    const yardOutcome = outcome.outcomes[0];
+    expect(yardOutcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(yardOutcome)).toBe(
+      true,
+    );
+
+    const published = (
+      await Effect.runPromise(
+        Effect.forEach(outcome.vehicleParts, (ref) =>
+          EngineProgress.readVehiclePart(partStore, ref),
+        ),
+      )
+    ).flat();
+
+    expect(published.map((e) => `${e.vehicle.vin}:${e.vehicle.make}`).sort()).toEqual([
+      "19XFC2F69KE019875:Honda",
+      "1HGCR2F54EA012026:Honda",
+    ]);
+  });
+
+  test("degrades cleanly on exhausted vPIC 500/503 retries: rejects only undecoded blank-make cards while still holding large outages", async () => {
+    const source = createHollanderStoresSource({
+      source: "hollanderstores",
+      baseUrl: "https://leblancsauto.hollanderstores.com",
+      yards: [YARD_A],
+    });
+
+    const smallBlankMakeHtml = makeCardHtml(YARD_A.logo, 4, [
+      {
+        headingHtml: " &#39;14 HONDA ACCORD ",
+        vin: "1HGCR2F54EA012026",
+        stock: "N1",
+        href: "/VehicleDealerShowParts/4573/5101",
+      },
+      {
+        headingHtml: " &#39;15 TOYOTA CAMRY ",
+        vin: "4T1BF1FK7FU000001",
+        stock: "N2",
+        href: "/VehicleDealerShowParts/4573/5102",
+      },
+      {
+        headingHtml: " &#39;16 NISSAN ALTIMA ",
+        vin: "1N4AL3AP3GC000002",
+        stock: "N3",
+        href: "/VehicleDealerShowParts/4573/5103",
+      },
+      {
+        headingHtml: " &#39;19  CIVIC ",
+        vin: "19XFC2F69KE019875",
+        stock: "B1",
+        href: "/VehicleDealerShowParts/4573/5104",
+      },
+    ]);
+
+    for (const status of [500, 503] as const) {
+      let vpicAttempts = 0;
+
+      const http = createHttpTransportAdapter(async (input) => {
+        const url = input instanceof URL ? input.href : input;
+
+        if (url === VPIC_DECODE_BATCH_URL) {
+          vpicAttempts += 1;
+
+          return new Response("upstream failure", {
+            status,
+            headers: { "content-type": "text/plain" },
+          });
+        }
+
+        return new Response(smallBlankMakeHtml, {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      });
+
+      const partStore = createInMemoryPartStore();
+
+      const outcome = await Effect.runPromise(
+        runEngineChunk({
+          definition: source,
+          day: DAY,
+          runId: `hollander-vpic-exhausted-${status}`,
+          cursor: null,
+          partStore,
+          transports: { adapters: new Map<TransportKind, TransportAdapter>([["http", http]]) },
+          now: () => Date.parse(`${DAY}T06:00:00.000Z`),
+          sleep: () => Effect.void,
+        }),
+      );
+
+      // 1 initial POST + 2 retries = 3 total attempts before degrading
+      expect(vpicAttempts, `status ${status}`).toBe(3);
+      expect(ChunkRunOutcome.$is("Complete")(outcome), `status ${status}`).toBe(true);
+
+      if (!ChunkRunOutcome.$is("Complete")(outcome)) continue;
+
+      const yardOutcome = outcome.outcomes[0];
+      expect(
+        yardOutcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(yardOutcome),
+        `status ${status}`,
+      ).toBe(true);
+
+      const published = (
+        await Effect.runPromise(
+          Effect.forEach(outcome.vehicleParts, (ref) =>
+            EngineProgress.readVehiclePart(partStore, ref),
+          ),
+        )
+      ).flat();
+
+      expect(published.map((e) => e.vehicle.vin).sort(), `status ${status}`).toEqual([
+        "1HGCR2F54EA012026",
+        "1N4AL3AP3GC000002",
+        "4T1BF1FK7FU000001",
+      ]);
+      expect(outcome.diagnostics.rejectedDetails).toHaveLength(1);
+      expect(outcome.diagnostics.rejectedDetails[0]?.reason).toBe("missing-make");
+      expect(outcome.diagnostics.rejectedDetails[0]?.vin).toBe("19XFC2F69KE019875");
+    }
+
+    // Large vPIC outage (>30% of yard undecoded) still holds the yard safely.
+    const largeBlankMakeHtml = makeCardHtml(YARD_A.logo, 2, [
+      {
+        headingHtml: " &#39;14 HONDA ACCORD ",
+        vin: "1HGCR2F54EA012026",
+        stock: "N1",
+        href: "/VehicleDealerShowParts/4573/5201",
+      },
+      {
+        headingHtml: " &#39;19  CIVIC ",
+        vin: "19XFC2F69KE019875",
+        stock: "B1",
+        href: "/VehicleDealerShowParts/4573/5202",
+      },
+    ]);
+
+    const largeOutageHttp = createHttpTransportAdapter(async (input) => {
+      const url = input instanceof URL ? input.href : input;
+
+      if (url === VPIC_DECODE_BATCH_URL) {
+        return new Response("Service Unavailable", {
+          status: 503,
+          headers: { "content-type": "text/plain" },
+        });
+      }
+
+      return new Response(largeBlankMakeHtml, {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    });
+
+    const largeOutcome = await Effect.runPromise(
+      runEngineChunk({
+        definition: source,
+        day: DAY,
+        runId: "hollander-vpic-large-outage",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: {
+          adapters: new Map<TransportKind, TransportAdapter>([["http", largeOutageHttp]]),
+        },
+        now: () => Date.parse(`${DAY}T06:00:00.000Z`),
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(largeOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(largeOutcome)) {
+      const yardOutcome = largeOutcome.outcomes[0];
+      expect(yardOutcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(yardOutcome)).toBe(
+        true,
+      );
+
+      if (yardOutcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(yardOutcome)) {
+        expect(yardOutcome.reason).toBe("unreadable-slice-cap-exceeded");
+      }
+    }
+  });
+
+  test("defers chunk on vPIC HTTP 429 with long Retry-After without dropping blank-make cards and completes on resume", async () => {
+    const source = createHollanderStoresSource({
+      source: "hollanderstores",
+      baseUrl: "https://leblancsauto.hollanderstores.com",
+      yards: [YARD_A],
+    });
+
+    const html = makeCardHtml(YARD_A.logo, 2, [
+      {
+        headingHtml: " &#39;14 HONDA ACCORD ",
+        vin: "1HGCR2F54EA012026",
+        stock: "R1",
+        href: "/VehicleDealerShowParts/4573/5301",
+      },
+      {
+        headingHtml: " &#39;19  CIVIC ",
+        vin: "19XFC2F69KE019875",
+        stock: "R2",
+        href: "/VehicleDealerShowParts/4573/5302",
+      },
+    ]);
+
+    let vpicAttempts = 0;
+
+    const http = createHttpTransportAdapter(async (input) => {
+      const url = input instanceof URL ? input.href : input;
+
+      if (url === VPIC_DECODE_BATCH_URL) {
+        vpicAttempts += 1;
+
+        if (vpicAttempts === 1) {
+          return new Response("Too Many Requests", {
+            status: 429,
+            headers: { "retry-after": "120", "content-type": "text/plain" },
+          });
+        }
+
+        return new Response(
+          JSON.stringify({
+            Count: 1,
+            Results: [{ VIN: "19XFC2F69KE019875", Make: "HONDA", ErrorCode: "0" }],
+          }),
+          { status: 200, headers: { "content-type": "application/json; charset=utf-8" } },
+        );
+      }
+
+      return new Response(html, {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    });
+
+    const partStore = createInMemoryPartStore();
+
+    const transports: TransportRegistry = {
+      adapters: new Map<TransportKind, TransportAdapter>([["http", http]]),
+    };
+
+    const chunk1 = await Effect.runPromise(
+      runEngineChunk({
+        definition: source,
+        day: DAY,
+        runId: "hollander-vpic-429-defer",
+        cursor: null,
+        partStore,
+        transports,
+        now: () => Date.parse(`${DAY}T06:00:00.000Z`),
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Defer")(chunk1)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Defer")(chunk1)) return;
+
+    expect(chunk1.deferMs).toBe(120_000);
+
+    const chunk2 = await Effect.runPromise(
+      runEngineChunk({
+        definition: source,
+        day: DAY,
+        runId: "hollander-vpic-429-defer",
+        cursor: chunk1.cursor,
+        partStore,
+        transports,
+        now: () => Date.parse(`${DAY}T06:03:00.000Z`),
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(vpicAttempts).toBe(2);
+    expect(ChunkRunOutcome.$is("Complete")(chunk2)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Complete")(chunk2)) return;
+
+    const published = (
+      await Effect.runPromise(
+        Effect.forEach(chunk2.vehicleParts, (ref) =>
+          EngineProgress.readVehiclePart(partStore, ref),
+        ),
+      )
+    ).flat();
+
+    expect(published.map((e) => `${e.vehicle.vin}:${e.vehicle.make}`).sort()).toEqual([
+      "19XFC2F69KE019875:Honda",
+      "1HGCR2F54EA012026:Honda",
+    ]);
+  });
+
+  test("degrades cleanly on malformed vPIC HTTP 200 payloads by rejecting only undecoded blank-make cards", async () => {
+    const source = createHollanderStoresSource({
+      source: "hollanderstores",
+      baseUrl: "https://leblancsauto.hollanderstores.com",
+      yards: [YARD_A],
+    });
+
+    const html = makeCardHtml(YARD_A.logo, 4, [
+      {
+        headingHtml: " &#39;14 HONDA ACCORD ",
+        vin: "1HGCR2F54EA012026",
+        stock: "M1",
+        href: "/VehicleDealerShowParts/4573/5401",
+      },
+      {
+        headingHtml: " &#39;15 TOYOTA CAMRY ",
+        vin: "4T1BF1FK7FU000001",
+        stock: "M2",
+        href: "/VehicleDealerShowParts/4573/5402",
+      },
+      {
+        headingHtml: " &#39;16 NISSAN ALTIMA ",
+        vin: "1N4AL3AP3GC000002",
+        stock: "M3",
+        href: "/VehicleDealerShowParts/4573/5403",
+      },
+      {
+        headingHtml: " &#39;19  CIVIC ",
+        vin: "19XFC2F69KE019875",
+        stock: "M4",
+        href: "/VehicleDealerShowParts/4573/5404",
+      },
+    ]);
+
+    const malformedPayloads = [
+      { label: "invalid JSON", body: "<html>maintenance</html>" },
+      {
+        label: "foreign VIN mismatch",
+        body: JSON.stringify({
+          Count: 1,
+          Results: [{ VIN: "JM3KFBCM3J0000004", Make: "MAZDA", ErrorCode: "0" }],
+        }),
+      },
+    ] as const;
+
+    for (const payload of malformedPayloads) {
+      const res = await Effect.runPromise(
+        replayRecordedRun({
+          definition: source,
+          recording: {
+            source: "hollanderstores",
+            day: DAY,
+            runId: `hollander-vpic-malformed-${payload.label}`,
+            pages: [
+              htmlPage("https://leblancsauto.hollanderstores.com/VehicleDealerSearch", html),
+              {
+                envelope: {
+                  version: 1,
+                  source: "hollanderstores",
+                  day: DAY,
+                  runId: `hollander-vpic-malformed-${payload.label}`,
+                  request: {
+                    method: "POST",
+                    url: VPIC_DECODE_BATCH_URL,
+                    requestBody: "format=json&data=19XFC2F69KE019875",
+                  },
+                  response: {
+                    status: 200,
+                    finalUrl: VPIC_DECODE_BATCH_URL,
+                    headers: { "content-type": "application/json; charset=utf-8" },
+                  },
+                },
+                bodyText: payload.body,
+              },
+            ],
+          },
+        }),
+      );
+
+      expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome), payload.label).toBe(true);
+
+      if (!ChunkRunOutcome.$is("Complete")(res.finalOutcome)) continue;
+
+      const yardOutcome = res.finalOutcome.outcomes[0];
+      expect(
+        yardOutcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(yardOutcome),
+        payload.label,
+      ).toBe(true);
+      expect(res.vehicles.map((e) => e.vehicle.vin).sort(), payload.label).toEqual([
+        "1HGCR2F54EA012026",
+        "1N4AL3AP3GC000002",
+        "4T1BF1FK7FU000001",
+      ]);
+      expect(res.rejectedDetails, payload.label).toHaveLength(1);
+      expect(res.rejectedDetails[0]?.reason, payload.label).toBe("missing-make");
+      expect(res.rejectedDetails[0]?.vin, payload.label).toBe("19XFC2F69KE019875");
+    }
+  });
+
+  test("skips remaining queued vPIC batches and cleans stale state when a yard is held between two vPIC batches", async () => {
+    const source = createHollanderStoresSource({
+      source: "hollanderstores",
+      baseUrl: "https://leblancsauto.hollanderstores.com",
+      yards: [YARD_A, YARD_B],
+    });
+
+    const validVin = (prefix8: string, suffix8: string): string => {
+      for (const check of "0123456789X") {
+        const candidate = `${prefix8}${check}${suffix8}`;
+
+        if (inventoryVinWithCheckDigit(candidate, "") === candidate) return candidate;
+      }
+
+      throw new Error(`No valid ISO 3779 check digit for ${prefix8}_${suffix8}.`);
+    };
+
+    // 52 blank-make VINs -> 2 vPIC batches (batch 0: 50 VINs, batch 1: 2 VINs).
+    const yardACards: SyntheticCard[] = [
+      {
+        headingHtml: " &#39;14 HONDA ACCORD ",
+        vin: "1HGCR2F54EA012026",
+        stock: "NATIVE1",
+        href: "/VehicleDealerShowParts/4573/6000",
+      },
+    ];
+
+    for (let i = 0; i < 52; i += 1) {
+      const seq = String(i + 1).padStart(3, "0");
+
+      yardACards.push({
+        headingHtml: " &#39;19  CIVIC ",
+        vin: validVin("19XFC2F6", `KE600${seq}`),
+        stock: `BLANK-${seq}`,
+        href: `/VehicleDealerShowParts/4573/${6100 + i}`,
+      });
+    }
+
+    const yardAHtml = makeCardHtml(YARD_A.logo, yardACards.length, yardACards);
+
+    const yardBHtml = makeCardHtml(YARD_B.logo, 1, [
+      {
+        headingHtml: " &#39;18 ACURA MDX ",
+        vin: "5J8YD3H36JL001078",
+        stock: "VB1",
+        href: "/VehicleDealerShowParts/4081/7001",
+      },
+    ]);
+
+    let clockMs = Date.parse(`${DAY}T06:00:00.000Z`);
+    const vpicRequestBodies: string[] = [];
+
+    const http = createHttpTransportAdapter(async (input, init) => {
+      const url = input instanceof URL ? input.href : input;
+
+      if (url === VPIC_DECODE_BATCH_URL) {
+        vpicRequestBodies.push(String(init?.body ?? ""));
+        // Advance clock past the 180s chunk work budget so batch 0 pauses on wall budget
+        // across maxAttemptsPerPage (3) chunks and holds Yard A before batch 1 ever runs.
+        clockMs += 200_000;
+
+        return new Response("Service Unavailable", {
+          status: 503,
+          headers: { "content-type": "text/plain" },
+        });
+      }
+
+      if (url.includes("leblancsauto")) {
+        return new Response(yardAHtml, {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
+
+      return new Response(yardBHtml, {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    });
+
+    const partStore = createInMemoryPartStore();
+
+    const transports: TransportRegistry = {
+      adapters: new Map<TransportKind, TransportAdapter>([["http", http]]),
+    };
+
+    let cursor: EngineCursorEnvelope | null = null;
+    let finalOutcome: ChunkRunOutcome | null = null;
+
+    for (let step = 0; step < 6; step += 1) {
+      const out: ChunkRunOutcome = await Effect.runPromise(
+        runEngineChunk({
+          definition: source,
+          day: DAY,
+          runId: "hollander-held-between-vpic-batches",
+          cursor,
+          partStore,
+          transports,
+          now: () => clockMs,
+          sleep: () => Effect.void,
+        }),
+      );
+
+      if (ChunkRunOutcome.$is("Continue")(out)) {
+        cursor = out.cursor;
+        continue;
+      }
+
+      finalOutcome = out;
+      break;
+    }
+
+    // Batch 0 attempted 3 times (maxAttemptsPerPage), then held Yard A; batch 1 was skipped (0 requests).
+    expect(vpicRequestBodies).toHaveLength(3);
+    expect(new Set(vpicRequestBodies).size).toBe(1);
+    expect(finalOutcome !== null && ChunkRunOutcome.$is("Complete")(finalOutcome)).toBe(true);
+
+    if (finalOutcome === null || !ChunkRunOutcome.$is("Complete")(finalOutcome)) return;
+
+    const byCode = new Map(
+      finalOutcome.outcomes.map((o) => [
+        VerifiedYardOutcomes.$is("AcceptedYard")(o) ? o.yard.code : o.code,
+        o,
+      ]),
+    );
+
+    const aOut = byCode.get(YARD_A.code);
+    const bOut = byCode.get(YARD_B.code);
+
+    expect(aOut !== undefined && VerifiedYardOutcomes.$is("KeptYard")(aOut)).toBe(true);
+
+    if (aOut !== undefined && VerifiedYardOutcomes.$is("KeptYard")(aOut)) {
+      expect(aOut.reason).toBe("transport-blocked");
+    }
+
+    expect(bOut !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(bOut)).toBe(true);
+
+    const published = (
+      await Effect.runPromise(
+        Effect.forEach(finalOutcome.vehicleParts, (ref) =>
+          EngineProgress.readVehiclePart(partStore, ref),
+        ),
+      )
+    ).flat();
+
+    // Yard A's native-make cars are NOT published when Yard A is held; Yard B publishes cleanly.
+    expect(published.map((e) => `${e.vehicle.locationCode}:${e.vehicle.vin}`)).toEqual([
+      "vatchers:5J8YD3H36JL001078",
+    ]);
+
+    const unpackedCursor = await Effect.runPromise(
+      EngineProgress.unpackCursor(finalOutcome.cursor, partStore, {
+        source: "hollanderstores",
+        runId: "hollander-held-between-vpic-batches",
+      }),
+    );
+
+    expect(unpackedCursor.sourceState).toEqual({ vpicBatches: {} });
+  });
+
+  test("publishes null when a Hollander card loses its photo while preserving prior photo only when preservePriorPhoto is enabled", async () => {
+    const htmlWithoutPhoto = makeCardHtml(YARD_A.logo, 1, [
+      {
+        headingHtml: " &#39;14 HONDA ACCORD ",
+        vin: "1HGCR2F54EA012026",
+        stock: "P1",
+        href: "/VehicleDealerShowParts/4573/8001",
+        imgSrc: "/Images/ImageNotAvailable_lessOld.png",
+      },
+    ]);
+
+    const priorPhoto = "https://d1vnbry5hm94g5.cloudfront.net/QV/CK/HK/QK/R-T.jpg";
+
+    const priorVehicle: CensusVehicle = {
+      source: "hollanderstores",
+      vin: "1HGCR2F54EA012026",
+      year: 2014,
+      make: "Honda",
+      model: "ACCORD",
+      color: null,
+      stockNumber: "P1",
+      imageUrl: priorPhoto,
+      availableDate: "2026-12-20",
+      locationCode: YARD_A.code,
+      locationName: YARD_A.name,
+      locationCity: YARD_A.city,
+      state: "Vermont",
+      stateAbbr: "VT",
+      lat: YARD_A.lat,
+      lng: YARD_A.lng,
+      section: null,
+      row: null,
+      space: null,
+      detailsUrl: "https://leblancsauto.hollanderstores.com/VehicleDealerShowParts/4573/8001",
+      partsUrl: "https://leblancsauto.hollanderstores.com/VehicleDealerShowParts/4573/8001",
+      pricesUrl: null,
+      engine: null,
+      trim: null,
+      transmission: null,
+    };
+
+    const priorState: PriorRunSnapshot = {
+      priorCountsByYard: new Map([[YARD_A.code, 1]]),
+      priorVehiclesByYard: new Map([[YARD_A.code, [priorVehicle]]]),
+    };
+
+    const recording: RecordedRun = {
+      source: "hollanderstores",
+      day: DAY,
+      runId: "hollander-photo-removal",
+      pages: [
+        htmlPage("https://leblancsauto.hollanderstores.com/VehicleDealerSearch", htmlWithoutPhoto),
+      ],
+    };
+
+    const hollanderDefault = createHollanderStoresSource({
+      source: "hollanderstores",
+      baseUrl: "https://leblancsauto.hollanderstores.com",
+      yards: [YARD_A],
+    });
+
+    const hollanderRes = await Effect.runPromise(
+      replayRecordedRun({ definition: hollanderDefault, recording, priorState }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(hollanderRes.finalOutcome)).toBe(true);
+    expect(hollanderRes.vehicles[0]?.vehicle.imageUrl).toBeNull();
+
+    const optInPreserve = createHollanderStoresSource({
+      source: "hollanderstores",
+      baseUrl: "https://leblancsauto.hollanderstores.com",
+      preservePriorPhoto: true,
+      yards: [YARD_A],
+    });
+
+    const preserveRes = await Effect.runPromise(
+      replayRecordedRun({ definition: optInPreserve, recording, priorState }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(preserveRes.finalOutcome)).toBe(true);
+    expect(preserveRes.vehicles[0]?.vehicle.imageUrl).toBe(priorPhoto);
   });
 });

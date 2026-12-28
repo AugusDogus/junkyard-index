@@ -50,7 +50,7 @@ export interface TransportRawResponse {
   readonly bodyStream?: TransportRawBodyStream | undefined;
 }
 
-export class StreamTransportFailure extends Error {
+class StreamTransportFailure extends Error {
   constructor(readonly failure: TransportFailure) {
     super(failure.detail);
   }
@@ -504,274 +504,338 @@ function classifyResponse(
   return okMime ? null : httpErr(raw.status, url, `Expected ${page.expectedMime}, got ${ct}.`);
 }
 
-export const EngineTransport = {
-  executePage(params: {
-    readonly site: SiteConfig;
-    readonly page: PageRequest;
-    readonly limits: ResolvedEngineLimits;
-    readonly transports: TransportRegistry;
-    readonly session: ChunkTransportSession;
-    readonly now: () => number;
-    readonly sleep: (ms: number) => Effect.Effect<void>;
-    readonly bypassCache?: boolean | undefined;
-  }): Effect.Effect<PageBody, TransportFailure> {
-    return Effect.gen(function* () {
-      const { site, page, limits, transports, session, now, sleep } = params;
-      const adapter = transports.adapters.get(site.transport);
+interface ExecutePageParams {
+  readonly site: SiteConfig;
+  readonly page: PageRequest;
+  readonly limits: ResolvedEngineLimits;
+  readonly transports: TransportRegistry;
+  readonly session: ChunkTransportSession;
+  readonly now: () => number;
+  readonly sleep: (ms: number) => Effect.Effect<void>;
+  readonly bypassCache?: boolean | undefined;
+}
 
-      if (adapter === undefined)
-        return yield* Effect.fail(netErr(page.url, `No adapter for "${site.transport}".`));
+const RETRYABLE_HTTP_STATUSES = new Set([502, 503, 504]);
 
-      const rem = () => limits.chunkWorkBudgetMs - (now() - session.chunkStartedAt);
+type BodyConsumeError<TReadError> =
+  | { readonly kind: "transport"; readonly failure: TransportFailure }
+  | { readonly kind: "read"; readonly error: TReadError };
 
-      const wallExceeded = (url: string, detail: string) =>
-        TransportFailure.ChunkWallBudgetExceeded({ url, detail });
+function executePageLoop<TOut, TReadError>(
+  params: ExecutePageParams,
+  onBody: (body: PageBody) => Effect.Effect<TOut, BodyConsumeError<TReadError>>,
+): Effect.Effect<TOut, TransportFailure | TReadError> {
+  return Effect.gen(function* () {
+    const { site, page, limits, transports, session, now, sleep } = params;
+    const adapter = transports.adapters.get(site.transport);
 
-      const sendBudgeted = (
-        req: Omit<TransportFetchRequest, "timeoutMs" | "maxBodyBytes" | "signal">,
-      ) =>
-        Effect.gen(function* () {
-          if (rem() <= 0)
-            return yield* Effect.fail(wallExceeded(req.url, "Chunk wall budget exceeded."));
+    if (adapter === undefined)
+      return yield* Effect.fail(netErr(page.url, `No adapter for "${site.transport}".`));
 
-          const lane =
-            (site.sharedOriginGroup?.trim().length ?? 0) > 0
-              ? `shared:${site.sharedOriginGroup?.trim()}`
-              : `origin:${parseUrl(req.url)?.origin ?? site.baseUrl}`;
+    const rem = () => limits.chunkWorkBudgetMs - (now() - session.chunkStartedAt);
 
-          const last = limits.spacingMs > 0 ? session.lastByLane.get(lane) : undefined;
+    const wallExceeded = (url: string, detail: string) =>
+      TransportFailure.ChunkWallBudgetExceeded({ url, detail });
 
-          if (last !== undefined && now() - last < limits.spacingMs)
-            yield* sleep(limits.spacingMs - (now() - last));
+    const sendBudgeted = (
+      req: Omit<TransportFetchRequest, "timeoutMs" | "maxBodyBytes" | "signal">,
+    ) =>
+      Effect.gen(function* () {
+        if (rem() <= 0)
+          return yield* Effect.fail(wallExceeded(req.url, "Chunk wall budget exceeded."));
 
-          session.lastByLane.set(lane, now());
-          const remainingMs = rem();
+        const lane =
+          (site.sharedOriginGroup?.trim().length ?? 0) > 0
+            ? `shared:${site.sharedOriginGroup?.trim()}`
+            : `origin:${parseUrl(req.url)?.origin ?? site.baseUrl}`;
 
-          if (remainingMs <= 0)
-            return yield* Effect.fail(wallExceeded(req.url, "Chunk wall budget exceeded."));
+        const last = limits.spacingMs > 0 ? session.lastByLane.get(lane) : undefined;
 
-          const budgetCapped = remainingMs < limits.requestTimeoutMs;
-          const timeoutMs = Math.min(limits.requestTimeoutMs, remainingMs);
-          const controller = new AbortController();
-          const handle = setTimeout(() => controller.abort(), timeoutMs);
-          let keepTimerForStream = false;
+        if (last !== undefined && now() - last < limits.spacingMs)
+          yield* sleep(limits.spacingMs - (now() - last));
 
-          const res = yield* adapter
-            .send({
-              ...req,
-              timeoutMs,
-              maxBodyBytes: limits.maxBodyBytes,
-              signal: controller.signal,
-            })
-            .pipe(
-              Effect.timeoutOption(timeoutMs),
-              Effect.tap((opt) =>
-                Effect.sync(() => {
-                  if (Option.isSome(opt) && opt.value.bodyStream !== undefined) {
-                    keepTimerForStream = true;
-                  }
-                }),
-              ),
-              Effect.ensuring(
-                Effect.sync(() => {
-                  if (!keepTimerForStream) clearTimeout(handle);
-                }),
-              ),
-              Effect.mapError((f) =>
-                TransportFailure.$is("Timeout")(f) && (budgetCapped || rem() <= 0)
-                  ? wallExceeded(req.url, "Chunk wall budget exceeded.")
-                  : f,
-              ),
-            );
+        session.lastByLane.set(lane, now());
+        const remainingMs = rem();
 
-          if (Option.isNone(res)) {
-            return yield* Effect.fail(
-              budgetCapped || rem() <= 0
-                ? wallExceeded(req.url, "Chunk wall budget exceeded.")
-                : timeoutErr(req.url, `Exceeded ${timeoutMs} ms deadline.`),
-            );
-          }
+        if (remainingMs <= 0)
+          return yield* Effect.fail(wallExceeded(req.url, "Chunk wall budget exceeded."));
 
-          const rawValue = res.value;
+        const budgetCapped = remainingMs < limits.requestTimeoutMs;
+        const timeoutMs = Math.min(limits.requestTimeoutMs, remainingMs);
+        const controller = new AbortController();
+        const handle = setTimeout(() => controller.abort(), timeoutMs);
+        let keepTimerForStream = false;
 
-          if (rawValue.bodyStream === undefined) return rawValue;
-
-          const innerStream = rawValue.bodyStream;
-          let streamCleaned = false;
-
-          const finishTimer = () => {
-            if (streamCleaned) return;
-            streamCleaned = true;
-            clearTimeout(handle);
-          };
-
-          const wrappedStream: TransportRawBodyStream = {
-            cancel: async () => {
-              finishTimer();
-              await innerStream.cancel();
-            },
-            readTextChunks: async (onChunk) => {
-              try {
-                return await innerStream.readTextChunks(onChunk);
-              } catch (cause) {
-                if (cause instanceof AdapterError) {
-                  const mapped =
-                    TransportFailure.$is("Timeout")(cause.failure) && (budgetCapped || rem() <= 0)
-                      ? wallExceeded(req.url, "Chunk wall budget exceeded.")
-                      : cause.failure;
-
-                  throw new StreamTransportFailure(mapped);
+        const res = yield* adapter
+          .send({
+            ...req,
+            timeoutMs,
+            maxBodyBytes: limits.maxBodyBytes,
+            signal: controller.signal,
+          })
+          .pipe(
+            Effect.timeoutOption(timeoutMs),
+            Effect.tap((opt) =>
+              Effect.sync(() => {
+                if (Option.isSome(opt) && opt.value.bodyStream !== undefined) {
+                  keepTimerForStream = true;
                 }
+              }),
+            ),
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (!keepTimerForStream) clearTimeout(handle);
+              }),
+            ),
+            Effect.mapError((f) =>
+              TransportFailure.$is("Timeout")(f) && (budgetCapped || rem() <= 0)
+                ? wallExceeded(req.url, "Chunk wall budget exceeded.")
+                : f,
+            ),
+          );
 
-                throw cause;
-              } finally {
-                finishTimer();
-              }
-            },
-          };
-
-          return { ...rawValue, bodyStream: wrappedStream };
-        });
-
-      if (site.sessionBootstrap !== undefined && !session.bootstrapped) {
-        const boot = site.sessionBootstrap;
-
-        const bootRaw = yield* sendBudgeted({
-          url: boot.url,
-          method: "GET",
-          headers: { "user-agent": DEFAULT_UA, accept: "text/html,*/*;q=0.8" },
-        });
-
-        captureCookies(session, bootRaw.finalUrl, bootRaw.headers, bootRaw.setCookies);
-
-        if (!boot.acceptStatuses.includes(bootRaw.status)) {
+        if (Option.isNone(res)) {
           return yield* Effect.fail(
-            httpErr(bootRaw.status, bootRaw.finalUrl, `Bootstrap HTTP ${bootRaw.status}.`),
+            budgetCapped || rem() <= 0
+              ? wallExceeded(req.url, "Chunk wall budget exceeded.")
+              : timeoutErr(req.url, `Exceeded ${timeoutMs} ms deadline.`),
           );
         }
 
-        session.bootstrapped = true;
-      }
+        const rawValue = res.value;
 
-      let attempt = 0;
-      const isPhotoHeadCheck = page.method === "HEAD" && page.expectedMime === "image/*";
+        if (rawValue.bodyStream === undefined) return rawValue;
 
-      const retryOrFail = (f: TransportFailure) =>
-        Effect.gen(function* () {
-          const backoff = limits.retryBaseBackoffMs * 2 ** attempt;
+        const innerStream = rawValue.bodyStream;
+        let streamCleaned = false;
 
-          const delay =
-            attempt >= limits.maxRetries
-              ? null
-              : TransportFailure.$is("Timeout")(f) ||
-                  TransportFailure.$is("NetworkError")(f) ||
-                  (TransportFailure.$is("HttpError")(f) && [502, 503, 504].includes(f.status))
-                ? backoff
-                : !isPhotoHeadCheck &&
-                    TransportFailure.$is("RateLimited")(f) &&
-                    (f.retryAfterMs ?? backoff) <= limits.retryAfterInPlaceCapMs
-                  ? (f.retryAfterMs ?? backoff)
-                  : null;
-
-          if (delay === null) return yield* Effect.fail(f);
-
-          if (delay >= rem()) {
-            return yield* Effect.fail(
-              TransportFailure.$is("RateLimited")(f)
-                ? f
-                : wallExceeded(page.url, "Wall budget exceeded during retry."),
-            );
-          }
-
-          yield* sleep(delay);
-          attempt += 1;
-        });
-
-      for (;;) {
-        const hdrs = new Map<string, string>([
-          ["user-agent", DEFAULT_UA],
-          ["accept", ACCEPT_BY_MIME[page.expectedMime]],
-        ]);
-
-        if (page.contentType !== undefined) hdrs.set("content-type", page.contentType);
-
-        for (const [k, v] of Object.entries(page.extraHeaders ?? {}))
-          if (k.toLowerCase() !== "user-agent") hdrs.set(k, v);
-
-        const jar = session.cookiesByOrigin.get(parseUrl(page.url)?.origin ?? page.url);
-
-        if (jar && jar.size > 0)
-          hdrs.set("cookie", [...jar.entries()].map(([k, v]) => `${k}=${v}`).join("; "));
-
-        if (params.bypassCache === true) {
-          hdrs.set("cache-control", "no-cache");
-          hdrs.set("pragma", "no-cache");
-        }
-
-        const res = yield* Effect.result(
-          sendBudgeted({
-            url: page.url,
-            method: page.method ?? "GET",
-            headers: Object.fromEntries(hdrs),
-            body: page.body,
-            followRedirects: page.followRedirects,
-            allowCrossHostRedirect: page.allowCrossHostRedirect,
-            streamBody: page.streamBody,
-          }),
-        );
-
-        if (Result.isFailure(res)) {
-          yield* retryOrFail(res.failure);
-          continue;
-        }
-
-        const raw = res.success;
-        const rawStream = raw.bodyStream;
-        captureCookies(session, raw.finalUrl, raw.headers, raw.setCookies);
-        const failure = classifyResponse(raw, page, limits, now());
-
-        if (failure !== null) {
-          if (rawStream !== undefined) {
-            yield* Effect.promise(() => rawStream.cancel());
-          }
-
-          yield* retryOrFail(failure);
-          continue;
-        }
-
-        const rawCf = getHeader(raw.headers, "cf-cache-status")?.trim() ?? "";
-        const rawAge = getHeader(raw.headers, "age")?.trim() ?? "";
-
-        let streamedBytes = 0;
-
-        const stream =
-          rawStream === undefined
-            ? undefined
-            : {
-                forEachTextChunk: async (onChunk: (chunk: string) => void) => {
-                  streamedBytes = await rawStream.readTextChunks(onChunk);
-
-                  return streamedBytes;
-                },
-                bytesRead: () => streamedBytes,
-                cancel: () => rawStream.cancel(),
-              };
-
-        return {
-          finalUrl: raw.finalUrl,
-          status: raw.status,
-          fetchedAt: now(),
-          cache: {
-            cfCacheStatus: rawCf.length > 0 ? rawCf : null,
-            ageSeconds:
-              /^\d+$/.test(rawAge) && Number.isSafeInteger(Number(rawAge)) ? Number(rawAge) : null,
-          },
-          contentType: getHeader(raw.headers, "content-type"),
-          bytes: raw.bytes,
-          body: raw.body,
-          stream,
+        const finishTimer = () => {
+          if (streamCleaned) return;
+          streamCleaned = true;
+          clearTimeout(handle);
         };
+
+        const wrappedStream: TransportRawBodyStream = {
+          cancel: async () => {
+            finishTimer();
+            await innerStream.cancel();
+          },
+          readTextChunks: async (onChunk) => {
+            try {
+              return await innerStream.readTextChunks(onChunk);
+            } catch (cause) {
+              if (cause instanceof AdapterError) {
+                const mapped =
+                  TransportFailure.$is("Timeout")(cause.failure) && (budgetCapped || rem() <= 0)
+                    ? wallExceeded(req.url, "Chunk wall budget exceeded.")
+                    : cause.failure;
+
+                throw new StreamTransportFailure(mapped);
+              }
+
+              throw cause;
+            } finally {
+              finishTimer();
+            }
+          },
+        };
+
+        return { ...rawValue, bodyStream: wrappedStream };
+      });
+
+    if (site.sessionBootstrap !== undefined && !session.bootstrapped) {
+      const boot = site.sessionBootstrap;
+
+      const bootRaw = yield* sendBudgeted({
+        url: boot.url,
+        method: "GET",
+        headers: { "user-agent": DEFAULT_UA, accept: "text/html,*/*;q=0.8" },
+      });
+
+      captureCookies(session, bootRaw.finalUrl, bootRaw.headers, bootRaw.setCookies);
+
+      if (!boot.acceptStatuses.includes(bootRaw.status)) {
+        return yield* Effect.fail(
+          httpErr(bootRaw.status, bootRaw.finalUrl, `Bootstrap HTTP ${bootRaw.status}.`),
+        );
       }
+
+      session.bootstrapped = true;
+    }
+
+    let attempt = 0;
+    const isPhotoHeadCheck = page.method === "HEAD" && page.expectedMime === "image/*";
+
+    const retryOrFail = (f: TransportFailure) =>
+      Effect.gen(function* () {
+        const backoff = limits.retryBaseBackoffMs * 2 ** attempt;
+
+        const isRetryableHttp =
+          TransportFailure.$is("HttpError")(f) &&
+          (RETRYABLE_HTTP_STATUSES.has(f.status) ||
+            page.retryableStatuses?.includes(f.status) === true);
+
+        const delay =
+          attempt >= limits.maxRetries
+            ? null
+            : TransportFailure.$is("Timeout")(f) ||
+                TransportFailure.$is("NetworkError")(f) ||
+                isRetryableHttp
+              ? backoff
+              : !isPhotoHeadCheck &&
+                  TransportFailure.$is("RateLimited")(f) &&
+                  (f.retryAfterMs ?? backoff) <= limits.retryAfterInPlaceCapMs
+                ? (f.retryAfterMs ?? backoff)
+                : null;
+
+        if (delay === null) return yield* Effect.fail(f);
+
+        if (delay >= rem()) {
+          return yield* Effect.fail(
+            TransportFailure.$is("RateLimited")(f)
+              ? f
+              : wallExceeded(page.url, "Wall budget exceeded during retry."),
+          );
+        }
+
+        yield* sleep(delay);
+        attempt += 1;
+      });
+
+    for (;;) {
+      const hdrs = new Map<string, string>([
+        ["user-agent", DEFAULT_UA],
+        ["accept", ACCEPT_BY_MIME[page.expectedMime]],
+      ]);
+
+      if (page.contentType !== undefined) hdrs.set("content-type", page.contentType);
+
+      for (const [k, v] of Object.entries(page.extraHeaders ?? {}))
+        if (k.toLowerCase() !== "user-agent") hdrs.set(k, v);
+
+      const jar = session.cookiesByOrigin.get(parseUrl(page.url)?.origin ?? page.url);
+
+      if (jar && jar.size > 0)
+        hdrs.set("cookie", [...jar.entries()].map(([k, v]) => `${k}=${v}`).join("; "));
+
+      if (params.bypassCache === true) {
+        hdrs.set("cache-control", "no-cache");
+        hdrs.set("pragma", "no-cache");
+      }
+
+      const res = yield* Effect.result(
+        sendBudgeted({
+          url: page.url,
+          method: page.method ?? "GET",
+          headers: Object.fromEntries(hdrs),
+          body: page.body,
+          followRedirects: page.followRedirects,
+          allowCrossHostRedirect: page.allowCrossHostRedirect,
+          streamBody: page.streamBody,
+        }),
+      );
+
+      if (Result.isFailure(res)) {
+        yield* retryOrFail(res.failure);
+        continue;
+      }
+
+      const raw = res.success;
+      const rawStream = raw.bodyStream;
+      captureCookies(session, raw.finalUrl, raw.headers, raw.setCookies);
+      const failure = classifyResponse(raw, page, limits, now());
+
+      if (failure !== null) {
+        if (rawStream !== undefined) {
+          yield* Effect.promise(() => rawStream.cancel());
+        }
+
+        yield* retryOrFail(failure);
+        continue;
+      }
+
+      const rawCf = getHeader(raw.headers, "cf-cache-status")?.trim() ?? "";
+      const rawAge = getHeader(raw.headers, "age")?.trim() ?? "";
+
+      let streamedBytes = 0;
+
+      const stream =
+        rawStream === undefined
+          ? undefined
+          : {
+              forEachTextChunk: async (onChunk: (chunk: string) => void) => {
+                streamedBytes = await rawStream.readTextChunks(onChunk);
+
+                return streamedBytes;
+              },
+              bytesRead: () => streamedBytes,
+              cancel: () => rawStream.cancel(),
+            };
+
+      const pageBody: PageBody = {
+        finalUrl: raw.finalUrl,
+        status: raw.status,
+        fetchedAt: now(),
+        cache: {
+          cfCacheStatus: rawCf.length > 0 ? rawCf : null,
+          ageSeconds:
+            /^\d+$/.test(rawAge) && Number.isSafeInteger(Number(rawAge)) ? Number(rawAge) : null,
+        },
+        contentType: getHeader(raw.headers, "content-type"),
+        bytes: raw.bytes,
+        body: raw.body,
+        stream,
+      };
+
+      const consumed = yield* Effect.result(onBody(pageBody));
+
+      if (Result.isFailure(consumed)) {
+        if (consumed.failure.kind === "transport") {
+          yield* retryOrFail(consumed.failure.failure);
+          continue;
+        }
+
+        return yield* Effect.fail(consumed.failure.error);
+      }
+
+      return consumed.success;
+    }
+  });
+}
+
+export const EngineTransport = {
+  executePage(params: ExecutePageParams): Effect.Effect<PageBody, TransportFailure> {
+    return executePageLoop<PageBody, never>(params, (body) => Effect.succeed(body));
+  },
+
+  executePageWithRead<TResult, TReadError>(
+    params: ExecutePageParams & {
+      readonly read: (body: PageBody) => Promise<TResult>;
+      readonly mapReadError: (cause: unknown) => TReadError;
+    },
+  ): Effect.Effect<
+    { readonly body: PageBody; readonly result: TResult },
+    TransportFailure | TReadError
+  > {
+    return executePageLoop(params, (pageBody) => {
+      const stream = pageBody.stream;
+
+      return Effect.tryPromise({
+        try: () => params.read(pageBody),
+        catch: (cause): BodyConsumeError<TReadError> =>
+          cause instanceof StreamTransportFailure
+            ? { kind: "transport", failure: cause.failure }
+            : { kind: "read", error: params.mapReadError(cause) },
+      }).pipe(
+        Effect.ensuring(stream !== undefined ? Effect.promise(() => stream.cancel()) : Effect.void),
+        Effect.map((result) => ({
+          body:
+            stream !== undefined && stream.bytesRead() > pageBody.bytes
+              ? { ...pageBody, bytes: stream.bytesRead() }
+              : pageBody,
+          result,
+        })),
+      );
     });
   },
 } as const;
