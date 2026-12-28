@@ -166,7 +166,9 @@ export function isPhotoHeadTransportFailure(err: TransportFailure): boolean {
   return (
     TransportFailure.$is("Timeout")(err) ||
     TransportFailure.$is("NetworkError")(err) ||
-    TransportFailure.$is("ChunkWallBudgetExceeded")(err)
+    TransportFailure.$is("ChunkWallBudgetExceeded")(err) ||
+    TransportFailure.$is("RateLimited")(err) ||
+    (TransportFailure.$is("HttpError")(err) && err.status >= 500 && err.status < 600)
   );
 }
 

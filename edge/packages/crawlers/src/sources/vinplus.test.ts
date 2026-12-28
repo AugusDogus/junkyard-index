@@ -1291,4 +1291,123 @@ describe("VinPlus 7-yard API-only source module", () => {
     expect(circuitWarnings).toHaveLength(1);
     expect(circuitWarnings[0]).toContain("5 consecutive timeouts/transport errors");
   });
+
+  test.each([
+    ["HTTP 429", 429],
+    ["HTTP 503", 503],
+  ] as const)(
+    "HEAD photo-check circuit breaker trips after 5 consecutive %s responses",
+    async (_label, status) => {
+      const usAutoYard = {
+        code: "sterling-heights",
+        name: "US Auto Supply of Sterling Heights",
+        operator: "US Auto Supply of Sterling Heights",
+        address: "7575 18 1/2 Mile Rd",
+        city: "Sterling Heights",
+        state: "MI",
+        stateName: "Michigan",
+        postalCode: "48314",
+        phone: null,
+        email: null,
+        lat: 42.601893504252,
+        lng: -83.036124488316,
+        websiteUrl: `${VINPLUS_APP_ORIGIN}/parts/us-auto-supply`,
+        service: YardService.resolve("vinplus", "sterling-heights"),
+        initialMinimumCount: 1,
+      };
+
+      const source = createVinplusApiOnlySource({
+        source: "vinplus",
+        baseUrl: VINPLUS_APP_ORIGIN,
+        yards: [
+          {
+            operatorId: "us_auto_supply",
+            vendorName: "US Auto Supply",
+            stockPattern: /^STK\d{6}$/u,
+            appUrl: `${VINPLUS_APP_ORIGIN}/parts/us-auto-supply`,
+            configUrl: `${VINPLUS_API}/api/yard-info/us_auto_supply`,
+            requireVinCheckDigit: true,
+            photoPolicy: {
+              kind: "head-check",
+              validateUrl: (raw, stock) =>
+                raw?.trim() === `https://usautosupplymi.com/inventory-photos/${stock}.jpg`
+                  ? raw.trim()
+                  : null,
+            },
+            yard: usAutoYard,
+          },
+        ],
+      });
+
+      const TOTAL_CARS = 12;
+
+      const rows = Array.from({ length: TOTAL_CARS }, (_, idx) => ({
+        stock: `STK4000${String(idx + 1).padStart(2, "0")}`,
+        vin: validVin("1FAHP3FN", `AW4000${String(idx + 1).padStart(2, "0")}`),
+      }));
+
+      const headAttemptedUrls: string[] = [];
+
+      const result = await Effect.runPromise(
+        replayRecordedRun({
+          definition: source,
+          recording: {
+            source: "vinplus",
+            day: DAY,
+            runId: `vinplus-head-circuit-${status}`,
+            pages: [makeConfigPage("us_auto_supply")],
+          },
+          wrapFetch: (baseFetch) => async (input, init) => {
+            const url = input instanceof URL ? input.href : input;
+
+            if (url.startsWith("https://usautosupplymi.com/inventory-photos/")) {
+              headAttemptedUrls.push(url);
+
+              return new Response("upstream photo host unavailable", { status });
+            }
+
+            if (url !== VINPLUS_SEARCH_URL) return baseFetch(input, init);
+            const body = decodeSearchReq(String(init?.body ?? "{}"));
+
+            return new Response(
+              JSON.stringify({
+                success: true,
+                match_count: rows.length,
+                matches: rows.map((r) => ({
+                  stock: r.stock,
+                  year: 2015,
+                  yardLocation: "US Auto Supply",
+                  sourceSystem: "crush",
+                  vin: r.vin,
+                  make: "FORD",
+                  model: "FOCUS",
+                  dateAdded: "2026-12-26T09:00:00.000",
+                  imageUrl: `https://usautosupplymi.com/inventory-photos/${r.stock}.jpg`,
+                })),
+                search_criteria: {
+                  yard_id: body.yard_id,
+                  year_min: body.year_min,
+                  year_max: body.year_max,
+                  make: body.make,
+                  model: body.model,
+                },
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          },
+        }),
+      );
+
+      expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
+      expect(result.deferCount).toBe(0);
+      expect(headAttemptedUrls).toHaveLength(ENGINE_LIMITS.photoCircuitBreakerThreshold);
+      expect(result.vehicles).toHaveLength(TOTAL_CARS);
+      expect(result.vehicles.every((e) => e.vehicle.imageUrl === null)).toBe(true);
+      expect(
+        result.warnings.some((w) =>
+          w.includes("Photo HEAD circuit breaker tripped for sterling-heights"),
+        ),
+      ).toBe(true);
+    },
+  );
 });

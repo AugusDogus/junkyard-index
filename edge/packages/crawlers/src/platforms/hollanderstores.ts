@@ -90,7 +90,47 @@ type PendingVpicBatch = {
 
 export type HollanderPlatformState = {
   readonly vpicBatches: Readonly<Record<string, PendingVpicBatch>>;
+  readonly vpicDegraded?: boolean;
 };
+
+function makePlatformState(
+  vpicBatches: Readonly<Record<string, PendingVpicBatch>>,
+  vpicDegraded: boolean,
+): HollanderPlatformState {
+  return vpicDegraded ? { vpicBatches, vpicDegraded: true } : { vpicBatches };
+}
+
+function parseVpicBatchIndex(yardCode: string, key: string): number | null {
+  const prefix = `vpic::${yardCode}::`;
+
+  if (!key.startsWith(prefix)) return null;
+  const idx = Number(key.slice(prefix.length));
+
+  return Number.isSafeInteger(idx) && idx >= 0 ? idx : null;
+}
+
+function nextVpicPageRequest(
+  yardCode: string,
+  batches: Readonly<Record<string, PendingVpicBatch>>,
+): PageRequest | null {
+  let lowestIdx: number | null = null;
+  let lowestBatch: PendingVpicBatch | null = null;
+
+  for (const [key, batch] of Object.entries(batches)) {
+    const idx = parseVpicBatchIndex(yardCode, key);
+
+    if (idx === null) continue;
+
+    if (lowestIdx === null || idx < lowestIdx) {
+      lowestIdx = idx;
+      lowestBatch = batch;
+    }
+  }
+
+  return lowestIdx !== null && lowestBatch !== null
+    ? makeVpicPageRequest(yardCode, lowestIdx, lowestBatch.vins)
+    : null;
+}
 
 interface ResolvedHollanderYard {
   readonly yard: YardDefinition;
@@ -292,6 +332,7 @@ function makeVpicPageRequest(
     body: new URLSearchParams({ format: "json", data: vins.join(";") }).toString(),
     expectedMime: "application/json",
     retryableStatuses: [500],
+    timeoutMs: 20_000,
     yardCode,
   };
 }
@@ -300,39 +341,57 @@ function buildVpicOutcome(
   yardCode: string,
   pageKey: string,
   batch: PendingVpicBatch,
-  allBatches: Readonly<Record<string, PendingVpicBatch>>,
+  state: HollanderPlatformState,
   decodedMakes: ReadonlyMap<string, string | null> | null,
+  degradeRun = false,
 ): ReadOutcome<HollanderEmittedRow, HollanderPlatformState> {
   const cars: RawRowObservation<HollanderEmittedRow>[] = [];
 
-  for (const card of batch.cards) {
-    const vin = inventoryVinWithCheckDigit(card.vin, "");
+  const emitBatch = (
+    target: PendingVpicBatch,
+    makes: ReadonlyMap<string, string | null> | null,
+  ) => {
+    for (const card of target.cards) {
+      const vin = inventoryVinWithCheckDigit(card.vin, "");
+      const resolvedMake = makes !== null && vin !== null ? (makes.get(vin) ?? null) : null;
 
-    const resolvedMake =
-      decodedMakes !== null && vin !== null ? (decodedMakes.get(vin) ?? null) : null;
+      cars.push({
+        yardCode,
+        identityKey: cardIdentityKey(card),
+        row: {
+          card,
+          resolvedMake,
+          currentYear: target.currentYear,
+          conflicted: false,
+        },
+      });
+    }
+  };
 
-    cars.push({
-      yardCode,
-      identityKey: cardIdentityKey(card),
-      row: {
-        card,
-        resolvedMake,
-        currentYear: batch.currentYear,
-        conflicted: false,
-      },
-    });
-  }
+  emitBatch(batch, decodedMakes);
 
   const remainingBatches: Record<string, PendingVpicBatch> = {};
 
-  for (const [k, v] of Object.entries(allBatches)) {
-    if (k !== pageKey) remainingBatches[k] = v;
+  for (const [k, v] of Object.entries(state.vpicBatches)) {
+    if (k === pageKey) continue;
+
+    if (degradeRun && k.startsWith(`vpic::${yardCode}::`)) {
+      emitBatch(v, null);
+      continue;
+    }
+
+    remainingBatches[k] = v;
   }
+
+  const vpicDegraded = degradeRun || state.vpicDegraded === true;
+  const nextReq = vpicDegraded ? null : nextVpicPageRequest(yardCode, remainingBatches);
 
   return {
     cars,
+    next: nextReq !== null ? [nextReq] : undefined,
+    nextPlacement: nextReq !== null ? "front" : undefined,
     empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
-    state: { vpicBatches: remainingBatches },
+    state: makePlatformState(remainingBatches, vpicDegraded),
   };
 }
 
@@ -471,6 +530,7 @@ export function createHollanderStoresSource(
       if (page.key === `card::${yardCode}`) {
         const parsed = await parseHollanderCardStream(body, resolved.target);
         const hasStaleBatches = Object.keys(ctx.state.vpicBatches).length > 0;
+        const vpicDegraded = ctx.state.vpicDegraded === true;
 
         if (parsed.kind === "logo-mismatch") {
           return {
@@ -479,7 +539,7 @@ export function createHollanderStoresSource(
               reason: "owner-or-config-changed",
               detail: parsed.detail,
             },
-            state: hasStaleBatches ? { vpicBatches: {} } : undefined,
+            state: hasStaleBatches ? makePlatformState({}, vpicDegraded) : undefined,
           };
         }
 
@@ -487,7 +547,7 @@ export function createHollanderStoresSource(
           return {
             claimedTotal: { scope: "yard", count: 0 },
             empty: { kind: "confirmed-empty" },
-            state: hasStaleBatches ? { vpicBatches: {} } : undefined,
+            state: hasStaleBatches ? makePlatformState({}, vpicDegraded) : undefined,
           };
         }
 
@@ -531,7 +591,7 @@ export function createHollanderStoresSource(
 
             if (knownMake !== null) {
               resolvedMake = knownMake;
-            } else {
+            } else if (!vpicDegraded) {
               const list = pendingByVin.get(checkDigitVin);
 
               if (list === undefined) pendingByVin.set(checkDigitVin, [card]);
@@ -558,12 +618,12 @@ export function createHollanderStoresSource(
             cars: immediateCars,
             claimedTotal: { scope: "yard", count: parsed.total },
             empty: immediateCars.length === 0 ? { kind: "confirmed-empty" } : undefined,
-            state: hasStaleBatches ? { vpicBatches: {} } : undefined,
+            state: hasStaleBatches ? makePlatformState({}, vpicDegraded) : undefined,
           };
         }
 
         const missingVins = [...pendingByVin.keys()].sort();
-        const nextPages: PageRequest[] = [];
+        let firstBatchReq: PageRequest | null = null;
         const nextBatches: Record<string, PendingVpicBatch> = {};
 
         for (let offset = 0; offset < missingVins.length; offset += VPIC_BATCH_SIZE) {
@@ -578,7 +638,8 @@ export function createHollanderStoresSource(
           }
 
           const req = makeVpicPageRequest(yardCode, batchIndex, batchVins);
-          nextPages.push(req);
+
+          if (firstBatchReq === null) firstBatchReq = req;
           nextBatches[req.key] = {
             vins: batchVins,
             currentYear,
@@ -588,11 +649,11 @@ export function createHollanderStoresSource(
 
         return {
           cars: immediateCars,
-          next: nextPages,
-          nextPlacement: "front",
+          next: firstBatchReq !== null ? [firstBatchReq] : undefined,
+          nextPlacement: firstBatchReq !== null ? "front" : undefined,
           claimedTotal: { scope: "yard", count: parsed.total },
           empty: immediateCars.length === 0 ? { kind: "confirmed-empty" } : undefined,
-          state: { vpicBatches: nextBatches },
+          state: makePlatformState(nextBatches, vpicDegraded),
         };
       }
 
@@ -608,10 +669,10 @@ export function createHollanderStoresSource(
 
       const decodedMakes = parseVpicBatch(PageBody.readText(body), batch.vins);
 
-      return buildVpicOutcome(yardCode, page.key, batch, ctx.state.vpicBatches, decodedMakes);
+      return buildVpicOutcome(yardCode, page.key, batch, ctx.state, decodedMakes);
     },
 
-    onPageFailure: (page, _error, ctx) => {
+    onPageFailure: (page, error, ctx) => {
       const yardCode = page.yardCode;
 
       if (yardCode === undefined || !page.key.startsWith(`vpic::${yardCode}::`)) {
@@ -622,7 +683,14 @@ export function createHollanderStoresSource(
 
       if (batch === undefined) return null;
 
-      return buildVpicOutcome(yardCode, page.key, batch, ctx.state.vpicBatches, null);
+      return buildVpicOutcome(
+        yardCode,
+        page.key,
+        batch,
+        ctx.state,
+        null,
+        error.rateLimited === true,
+      );
     },
 
     toVehicle: (row, yard) => {

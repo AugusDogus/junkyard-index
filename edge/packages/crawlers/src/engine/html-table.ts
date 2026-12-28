@@ -35,6 +35,10 @@ export interface ReadHtmlTableOptions {
    * first entry is the canonical key placed on every returned row.
    */
   readonly requiredHeaders: readonly (string | readonly string[])[];
+  /** Optional exact `id` attribute a candidate `<table>` must carry. */
+  readonly id?: string | undefined;
+  /** When true, return null unless exactly one table matches. */
+  readonly requireUnique?: boolean | undefined;
 }
 
 interface MutableCell {
@@ -50,6 +54,7 @@ interface MutableRow {
 }
 
 interface ParsedTable {
+  readonly id: string;
   readonly rows: MutableRow[];
   complete: boolean;
 }
@@ -173,7 +178,7 @@ export function readHtmlTable(html: string, options: ReadHtmlTableOptions): Html
       if (ignoredDepth > 0) return;
 
       if (tag === "table") {
-        tableStack.push({ rows: [], complete: false });
+        tableStack.push({ id: (attribs.id ?? "").trim(), rows: [], complete: false });
         rowStack.push(null);
         cellStack.push(null);
 
@@ -289,7 +294,18 @@ export function readHtmlTable(html: string, options: ReadHtmlTableOptions): Html
   parser.write(html);
   parser.end();
 
-  for (const table of completedTables) {
+  const candidates =
+    options.id !== undefined
+      ? completedTables.filter((table) => table.id === options.id)
+      : completedTables;
+
+  if (options.id !== undefined && options.requireUnique === true && candidates.length !== 1) {
+    return null;
+  }
+
+  let matched: HtmlTableResult | null = null;
+
+  for (const table of candidates) {
     const headerRowIndex = extractHeaderRowIndex(table.rows);
 
     if (headerRowIndex < 0) continue;
@@ -348,16 +364,22 @@ export function readHtmlTable(html: string, options: ReadHtmlTableOptions): Html
         ? (rawMalformed[0].cells[0]?.text ?? "")
         : null;
 
-    return {
+    const result: HtmlTableResult = {
       complete: table.complete,
       headers: rawHeaders,
       rows,
       malformedRows: loneNotice !== null ? [] : rawMalformed,
       emptyNotice: loneNotice,
     };
+
+    if (options.requireUnique !== true) return result;
+
+    if (matched !== null) return null;
+
+    matched = result;
   }
 
-  return null;
+  return matched;
 }
 
 /**
