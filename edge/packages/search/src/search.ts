@@ -3,6 +3,12 @@ import { SqlClient, type Statement } from "effect/sql";
 
 import { distanceMeters, radiusBoundingBox, SearchRadius } from "./search-distance.ts";
 import { defaultCountRows } from "./default-count.ts";
+import {
+  buildSearchTokenGroups,
+  isSingleWordMakeTerm,
+  splitAlphanumericCode,
+  translateQueryAlias,
+} from "./query-aliases.ts";
 import { SearchPageRows, unpackSearchPage } from "./search-page.ts";
 import { wordQuery } from "./word-query.ts";
 import { BuyerAccess, buyerPagination, type HiddenYard } from "./buyer-access.ts";
@@ -90,8 +96,11 @@ export function vehicleSelection(
     if (spec.maximumYear !== null) clauses.push(sql`year <= ${spec.maximumYear}`);
 
     const yearClauses = clauses.length - beforeYears;
-    const words = [];
-    const exactWords = [];
+    const words: string[] = [];
+    const exactWords: string[] = [];
+    const strictWords: string[] = [];
+    const phraseWords: string[] = [];
+    const nonVinTerms: string[] = [];
     const penalties = [];
 
     // The projection indexes the canonical make as the first word. If every
@@ -120,44 +129,126 @@ export function vehicleSelection(
             : sql`search_vin >= ${normalized} AND search_vin < ${normalized + "\u{10ffff}"}`,
         );
       } else {
-        const word = wordQuery(term, i === searchTerms.length - 1);
+        const isLast = i === searchTerms.length - 1;
+        const word = wordQuery(term, isLast);
+        const isNumeric = /^[0-9]+$/u.test(term);
         // PostgreSQL's simple parser turns hyphenated letter-digit model codes
         // ("F-150", "CX-5", "S-10") into signed integer lexemes ("-150", "-5",
         // "-10"). Match both unsigned and hyphen-prefixed digit tokens so
         // hyphenated queries and space-separated queries both match indexed models.
-        const numericLexeme = /^[0-9]+$/u.test(term) ? `(${word.exact} | -${word.exact})` : null;
-        words.push(numericLexeme ?? word.all);
-        exactWords.push(numericLexeme ?? word.exact);
+        const baseExact = isNumeric ? `(${word.exact} | -${word.exact})` : word.exact;
+        const baseStrict = isNumeric ? `(${term} | -${term})` : term;
+        const baseAll = isNumeric ? `(${word.exact} | -${word.exact})` : word.all;
+
+        const alias = isNumeric ? null : translateQueryAlias(term);
+        const split = isNumeric || alias ? null : splitAlphanumericCode(term);
+
+        let termAll = baseAll;
+        let termExact = baseExact;
+        let termStrict = baseStrict;
+        let termPhrase = baseExact;
+
+        if (alias) {
+          const aliasExact =
+            alias.tokens.length === 1
+              ? `${alias.tokens[0]}${isLast ? ":*" : ""}`
+              : `(${alias.tokens.join(" & ")})`;
+
+          const aliasStrict =
+            alias.tokens.length === 1 ? alias.tokens[0] : `(${alias.tokens.join(" & ")})`;
+
+          const aliasPhrase =
+            alias.tokens.length === 1
+              ? `${alias.tokens[0]}${isLast ? ":*" : ""}`
+              : `(${alias.tokens
+                  .map((token, idx) =>
+                    idx === alias.tokens.length - 1 && isLast ? `${token}:*` : token,
+                  )
+                  .join(" <-> ")})`;
+
+          termAll = `(${baseAll} | ${aliasExact})`;
+          termExact = `(${baseExact} | ${aliasExact})`;
+          termStrict = `(${baseStrict} | ${aliasStrict})`;
+          termPhrase = `(${baseExact} | ${aliasPhrase})`;
+        } else if (split) {
+          const [prefix, digits] = split;
+          const splitClause = `(${prefix} <-> (${digits} | -${digits}))`;
+          termAll = `(${baseAll} | ${splitClause})`;
+          termExact = `(${baseExact} | ${splitClause})`;
+          termStrict = `(${baseStrict} | ${splitClause})`;
+          termPhrase = `(${baseExact} | ${splitClause})`;
+        }
+
+        nonVinTerms.push(term);
+        words.push(termAll);
+        exactWords.push(termExact);
+        strictWords.push(termStrict);
+        phraseWords.push(termPhrase);
 
         if (!makeMatchesTerm && word.interior !== null)
           penalties.push(sql`CASE
-          WHEN words @@ to_tsquery('simple', ${word.exact}) THEN 0
+          WHEN words @@ to_tsquery('simple', ${termExact}) THEN 0
           WHEN words @@ to_tsquery('simple', ${word.interior}) THEN 1 ELSE 2 END`);
       }
     }
 
-    if (words.length) clauses.push(sql`words @@ to_tsquery('simple', ${words.join(" & ")})`);
+    // Single-word make queries ("ford", "chevy") always live in `words` and stay on
+    // `search.vehicle_match`. Other queries also check `search_tokens` so trim words
+    // ("camry le", "honda civic lx", "f-150 lariat") match at query time.
+    const allowTrimTokens =
+      nonVinTerms.length > 0 &&
+      !(nonVinTerms.length === 1 && isSingleWordMakeTerm(nonVinTerms[0] ?? ""));
+
+    const tokenGroups = allowTrimTokens ? buildSearchTokenGroups(nonVinTerms) : [];
+
+    const tokenClause =
+      tokenGroups.length > 0
+        ? sql.or(
+            tokenGroups.map(
+              (group) =>
+                sql`search_tokens @> ARRAY[${sql.join(",", false)(group.map((t) => sql`${t}`))}]::text[]`,
+            ),
+          )
+        : null;
+
+    if (words.length && tokenClause) {
+      clauses.push(sql`(words @@ to_tsquery('simple', ${words.join(" & ")}) OR (${tokenClause}))`);
+    } else if (words.length) {
+      clauses.push(sql`words @@ to_tsquery('simple', ${words.join(" & ")})`);
+    }
+
     const where = clauses.length ? sql`WHERE ${sql.and(clauses)}` : sql``;
+
+    // Exact make/model matches in `words` rank first, then exact trim matches in
+    // `search_tokens`, then prefix-only `words` matches, then typo matches.
+    const matchTierOrder = tokenClause
+      ? sql`CASE
+          WHEN words @@ to_tsquery('simple', ${strictWords.join(" & ")}) THEN 0
+          WHEN (${tokenClause}) THEN 1
+          WHEN words @@ to_tsquery('simple', ${exactWords.join(" & ")}) THEN 2
+          ELSE 3 END ASC,`
+      : sql``;
 
     const typoOrder = penalties.length ? sql`${sql.join(" + ")(penalties)} ASC,` : sql``;
 
     // Keep attribute boundaries. Flattening make and model would score them
     // as adjacent even when the phrase never appears in a single field.
     const phraseOrder =
-      exactWords.length > 1 && exactWords.length === searchTerms.length
+      phraseWords.length > 1 && phraseWords.length === searchTerms.length
         ? sql`EXISTS (SELECT FROM unnest(
             ARRAY[make, card->>'model', card->>'sourceModel', color, year::text] || make_aliases
-          ) field WHERE to_tsvector('simple', field) @@ to_tsquery('simple', ${exactWords.join(" <-> ")})) DESC,`
+          ) field WHERE to_tsvector('simple', field) @@ to_tsquery('simple', ${phraseWords.join(" <-> ")})) DESC,`
         : sql``;
 
     return {
       where,
       filtered: clauses.length > 0,
+      usesSearchTokens: tokenClause !== null,
       receiptEligible: clauses.length === visibilityClauses + yearClauses,
       order:
         spec.sort === "newest"
           ? sql`known DESC, arrival_ts DESC, vin DESC`
-          : sql`${typoOrder} ${geoOrder} ${phraseOrder} known DESC, arrival_ts DESC, vin`,
+          : sql`${matchTierOrder} ${typoOrder} ${geoOrder} ${phraseOrder} known DESC, arrival_ts DESC, vin`,
     };
   });
 }

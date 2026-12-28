@@ -164,6 +164,7 @@ export function searchDashboard(
     // search.vehicle_match lacks the card, token and VIN columns that these need,
     // and phrase ranking reads the model from the card.
     const canNarrow =
+      !base.usesSearchTokens &&
       !spec.yardNames.length &&
       !query.vinGroups &&
       !query.keywords.fields.length &&
@@ -376,7 +377,7 @@ export function searchDashboard(
       const candidateColumns = narrow
         ? sql`*`
         : yearSort
-          ? sql`year,words,make,make_aliases,color,vin,known,arrival_ts,card`
+          ? sql`year,words,search_tokens,make,make_aliases,color,vin,known,arrival_ts,card`
           : sql`vin,known,arrival_ts,card`;
 
       result = sql`WITH totals AS MATERIALIZED (${exactCounts})
