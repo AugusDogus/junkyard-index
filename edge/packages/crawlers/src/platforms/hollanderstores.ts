@@ -11,6 +11,7 @@ import {
   type CensusVehicle,
   type IngestionSource,
   type PageRequest,
+  type PriorRunSnapshot,
   type RawRowObservation,
   type ReadOutcome,
   type SourceDefinition,
@@ -291,6 +292,48 @@ function cardIdentityKey(card: HollanderParsedCard): string {
   return card.url;
 }
 
+function priorPhotosByVin(
+  priorRun: PriorRunSnapshot | undefined,
+  yardCode: string,
+): ReadonlyMap<string, string> {
+  const photos = new Map<string, string>();
+  const prior = priorRun?.priorVehiclesByYard?.get(yardCode);
+
+  if (prior === undefined) return photos;
+
+  for (const vehicle of prior) {
+    const url = vehicle.imageUrl?.trim();
+
+    if (url !== undefined && url.length > 0) {
+      photos.set(vehicle.vin.trim().toUpperCase(), url);
+    }
+  }
+
+  return photos;
+}
+
+function preservePriorPhoto(
+  card: HollanderParsedCard,
+  priorPhotos: ReadonlyMap<string, string>,
+  currentYear: number,
+  minYear: number,
+  requireVinCheckDigit: boolean,
+): HollanderParsedCard {
+  if (card.imageUrl !== null || priorPhotos.size === 0) return card;
+
+  const year = hollanderYear(card.displayYear, currentYear, minYear);
+
+  const vin = requireVinCheckDigit
+    ? inventoryVinWithCheckDigit(card.vin, "")
+    : inventoryVin(card.vin, year === null ? "" : String(year));
+
+  if (vin === null) return card;
+
+  const priorPhoto = priorPhotos.get(vin);
+
+  return priorPhoto !== undefined ? { ...card, imageUrl: priorPhoto } : card;
+}
+
 /**
  * Shared Hollander Stores single-read card-view platform module.
  * Reads each tenant's full vehicle inventory in one streamed POST
@@ -367,15 +410,24 @@ export function createHollanderStoresSource(
 
         const currentYear = new Date(body.fetchedAt).getUTCFullYear();
         const conflicts = findIntraYardConflictingVins(parsed.rows);
+        const priorPhotos = priorPhotosByVin(ctx.priorRun, yardCode);
         const immediateCars: RawRowObservation<HollanderEmittedRow>[] = [];
         const pendingByVin = new Map<string, HollanderParsedCard[]>();
 
-        for (const card of parsed.rows) {
-          const identityVinValue = inventoryVin(card.vin, "");
+        for (const rawCard of parsed.rows) {
+          const identityVinValue = inventoryVin(rawCard.vin, "");
           const conflicted = identityVinValue !== null && conflicts.has(identityVinValue);
-          const hasNativeMake = isRequiredValue(card.make);
-          const checkDigitVin = inventoryVinWithCheckDigit(card.vin, "");
-          const validYear = hollanderYear(card.displayYear, currentYear, minYear) !== null;
+          const hasNativeMake = isRequiredValue(rawCard.make);
+          const checkDigitVin = inventoryVinWithCheckDigit(rawCard.vin, "");
+          const validYear = hollanderYear(rawCard.displayYear, currentYear, minYear) !== null;
+
+          const card = preservePriorPhoto(
+            rawCard,
+            priorPhotos,
+            currentYear,
+            minYear,
+            requireVinCheckDigit,
+          );
 
           if (
             decodeMissingMakes &&

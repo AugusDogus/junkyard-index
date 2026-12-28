@@ -322,4 +322,88 @@ describe("Beaver's Car Salvage source module (Hollander card view)", () => {
       }
     }
   });
+
+  test("preserves prior photo when card shows ImageNotAvailable without extra HTTP requests", async () => {
+    const baseRecording = makeBeaversRecording(96);
+    const firstPage = baseRecording.pages[0];
+
+    if (firstPage === undefined) throw new Error("Expected card page in recording.");
+
+    const extraNoPhotoCard = [
+      '<div class="individualPartHolder">',
+      '  <div class="partImageHolder">',
+      "    <div><span> &#39;08 TOYOTA CAMRY </span></div>",
+      '    <div class="imageHolder"><img src="/Images/ImageNotAvailable_lessOld.png" /></div>',
+      "    <ul><li>VIN 4T1BE46K58U123456</li></ul>",
+      "    <ul><li>Stock# 260699</li></ul>",
+      '    <div class="linkHolder"><a href="/VehicleDealerShowParts/503/73199999">Parts</a></div>',
+      "  </div>",
+      "</div>",
+    ].join("\n");
+
+    const htmlWithTwoMissingPhotos = firstPage.bodyText
+      .replace("Showing 96 Vehicles in Inventory", "Showing 97 Vehicles in Inventory")
+      .replace("</body>", `${extraNoPhotoCard}\n</body>`);
+
+    const recording: RecordedRun = {
+      ...baseRecording,
+      pages: [
+        { ...firstPage, bodyText: htmlWithTwoMissingPhotos },
+        ...baseRecording.pages.slice(1),
+      ],
+    };
+
+    const coldRes = await Effect.runPromise(
+      replayRecordedRun({ definition: BEAVERS_SOURCE, recording }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(coldRes.finalOutcome)).toBe(true);
+
+    const priorVehicles = coldRes.vehicles.map((e) => {
+      if (e.vehicle.vin === "5FNRL3H71AB058373") {
+        return {
+          ...e.vehicle,
+          imageUrl: "https://d1vnbry5hm94g5.cloudfront.net/PR/IO/RP/HO/T.jpg",
+        };
+      }
+
+      if (e.vehicle.vin === "1HGCR2F54EA012026") {
+        return {
+          ...e.vehicle,
+          imageUrl: "https://d1vnbry5hm94g5.cloudfront.net/OL/DP/HO/TO/X.jpg",
+        };
+      }
+
+      return e.vehicle;
+    });
+
+    const warmRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: BEAVERS_SOURCE,
+        recording,
+        priorState: {
+          priorCountsByYard: new Map([["kannapolis", priorVehicles.length]]),
+          priorVehiclesByYard: new Map([["kannapolis", priorVehicles]]),
+        },
+      }),
+    );
+
+    expect(warmRes.requestsServed).toBe(2);
+    expect(ChunkRunOutcome.$is("Complete")(warmRes.finalOutcome)).toBe(true);
+
+    const byVin = new Map(warmRes.vehicles.map((e) => [e.vehicle.vin, e.vehicle]));
+
+    // (a) missing card photo + prior photo -> keeps prior photo
+    expect(byVin.get("5FNRL3H71AB058373")?.imageUrl).toBe(
+      "https://d1vnbry5hm94g5.cloudfront.net/PR/IO/RP/HO/T.jpg",
+    );
+
+    // (b) missing card photo + no prior photo -> null
+    expect(byVin.get("4T1BE46K58U123456")?.imageUrl).toBeNull();
+
+    // (c) real card photo -> uses new card photo instead of stale prior photo
+    expect(byVin.get("1HGCR2F54EA012026")?.imageUrl).toBe(
+      "https://d1vnbry5hm94g5.cloudfront.net/QV/CK/HK/QK/R.jpg",
+    );
+  });
 });
