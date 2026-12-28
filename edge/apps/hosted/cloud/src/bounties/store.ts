@@ -21,6 +21,7 @@ import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { publicName } from "./public-name.ts";
 import { ROUGH_ERROR_MILES, roughDegrees, roughZip } from "./destination.ts";
+import { findMatchingShippingYards } from "./shipping-yards.ts";
 
 export class BountyProblem extends Schema.TaggedError<BountyProblem>()("BountyProblem", {
   status: Schema.Literals([400, 401, 403, 404, 409, 503]),
@@ -479,7 +480,23 @@ export const listBountyBoard = Effect.fnUntraced(function* (
     const lng = isParty ? row.destination_lng : roughDegrees(row.destination_lng);
     const destination = lat !== null && lng !== null ? { lat, lng } : null;
     // Sorting cars by distance to the destination would give it away.
-    const match = yield* findMatchingDonors(row, origin ?? (isParty ? destination : null));
+    const refPoint = origin ?? (isParty ? destination : null);
+    const match = yield* findMatchingDonors(row, refPoint);
+
+    const shippingYards =
+      row.status === "open"
+        ? yield* findMatchingShippingYards(
+            {
+              yearMin: row.year_min,
+              yearMax: row.year_max,
+              make: row.make,
+              model: row.model,
+            },
+            refPoint,
+            3,
+          )
+        : [];
+
     const fees = calculateBountyFees(row.bounty_cents, row.shipping_cents, row.platform_fee_bps);
 
     const destMiles = origin && destination ? Math.round(milesBetween(origin, destination)) : null;
@@ -544,6 +561,7 @@ export const listBountyBoard = Effect.fnUntraced(function* (
       completedAt: row.completed_at,
       matchingDonorCount: match.count,
       matchingDonors: match.donors,
+      shippingYards,
       offerCount: offers.length,
       offers: isBuyer ? offers : offers.filter((offer) => offer.isMine),
     });

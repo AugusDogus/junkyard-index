@@ -102,6 +102,33 @@ describe("bounty and sign-in telemetry schemas", () => {
         }),
       ),
     ).toBe(true);
+
+    expect(
+      Option.isSome(
+        decodeStrict({
+          event: "shipping_yards_shown",
+          properties: {
+            surface: "post_dialog",
+            yard_count: 3,
+            has_zip: true,
+          },
+        }),
+      ),
+    ).toBe(true);
+
+    expect(
+      Option.isSome(
+        decodeStrict({
+          event: "shipping_yard_clicked",
+          properties: {
+            surface: "open_bounty",
+            action: "parts_link",
+            source: "hollanderstores",
+            rank: 1,
+          },
+        }),
+      ),
+    ).toBe(true);
   });
 
   test("rejects excess PII fields such as VINs, ZIPs, names, emails, or free text", () => {
@@ -197,6 +224,35 @@ describe("bounty and sign-in telemetry schemas", () => {
             method: "email",
             source: "auth_page",
             email: "buyer@example.com",
+          },
+        }),
+      ),
+    ).toBe(true);
+
+    expect(
+      Option.isNone(
+        decodeStrict({
+          event: "shipping_yards_shown",
+          properties: {
+            surface: "post_dialog",
+            yard_count: 2,
+            has_zip: true,
+            zip: "78701",
+          },
+        }),
+      ),
+    ).toBe(true);
+
+    expect(
+      Option.isNone(
+        decodeStrict({
+          event: "shipping_yard_clicked",
+          properties: {
+            surface: "open_bounty",
+            action: "phone",
+            source: "urgiis",
+            rank: 1,
+            yard_name: "Tilghman's Auto Parts II",
           },
         }),
       ),

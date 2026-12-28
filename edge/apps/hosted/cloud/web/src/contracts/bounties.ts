@@ -247,6 +247,19 @@ export const BountyDonorMatch = Schema.Struct({
 
 export type BountyDonorMatch = typeof BountyDonorMatch.Type;
 
+export const BountyShippingYard = Schema.Struct({
+  yardName: Schema.String,
+  city: Schema.String,
+  stateAbbr: Schema.String,
+  source: Schema.String,
+  vehicleCount: Schema.Int,
+  distanceMiles: Schema.NullOr(Schema.Int),
+  partsHref: Schema.NullOr(Schema.String),
+  phone: Schema.NullOr(Schema.String),
+});
+
+export type BountyShippingYard = typeof BountyShippingYard.Type;
+
 export const BountyOfferSummary = Schema.Struct({
   id: Schema.String,
   pullerDisplayName: Schema.String,
@@ -306,6 +319,8 @@ export const BountySummary = Schema.Struct({
   completedAt: Schema.NullOr(Schema.String),
   matchingDonorCount: Schema.Int,
   matchingDonors: Schema.Array(BountyDonorMatch),
+  /** Verified yards with matching vehicles that ship parts. Absent from older workers. */
+  shippingYards: Schema.optionalKey(Schema.Array(BountyShippingYard)),
   /** Every live offer. Absent from Account Workers released before it. */
   offerCount: Schema.optionalKey(Schema.Int),
   /** All offers for the buyer, and only the viewer's own for anyone else. */

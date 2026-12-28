@@ -598,3 +598,64 @@
   border: 1px solid var(--border);
   object-fit: cover;
 }
+
+.bounty-shipping-panel {
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: color-mix(in oklch, var(--muted) 55%, var(--background));
+  padding: 0.75rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.bounty-shipping-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.bounty-shipping-row {
+  border: 1px solid var(--border);
+  border-radius: 0.55rem;
+  background: var(--background);
+  padding: 0.6rem 0.7rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.bounty-shipping-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.bounty-shipping-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  border: 1px solid var(--input);
+  border-radius: 0.45rem;
+  background: var(--background);
+  color: var(--foreground);
+  padding: 0.3rem 0.6rem;
+  font-size: 0.78rem;
+  font-weight: 500;
+  line-height: 1.2;
+  text-decoration: none;
+  transition: transform 150ms ease-out;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .bounty-shipping-link:hover {
+    background: var(--muted);
+  }
+}
+
+.bounty-shipping-link:active {
+  transform: scale(0.98);
+}

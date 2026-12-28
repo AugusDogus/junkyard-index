@@ -1,5 +1,6 @@
 import {
   BountyBoardState,
+  BountyShippingYard,
   PayoutStatus,
   type BountyCommand,
 } from "@junkyard-index/hosted-cloud-web/bounties";
@@ -24,6 +25,10 @@ const ZipPlace = Schema.Struct({
   lat: Schema.Finite,
   lng: Schema.Finite,
   label: Schema.String,
+});
+
+const ShippingYardsPayload = Schema.Struct({
+  yards: Schema.Array(BountyShippingYard),
 });
 
 export const loadBountyBoard = createIsomorphicFn()
@@ -158,6 +163,42 @@ export async function uploadProofPhoto(
     };
   } catch {
     return { ok: false, error: "Network error uploading proof photo." };
+  }
+}
+
+export async function fetchMatchingShippingYards(
+  params: {
+    readonly make: string;
+    readonly model: string;
+    readonly yearMin: number;
+    readonly yearMax: number;
+    readonly zip?: string | undefined;
+  },
+  signal?: AbortSignal,
+): Promise<readonly BountyShippingYard[]> {
+  const search = new URLSearchParams({
+    make: params.make.trim(),
+    model: params.model.trim(),
+    yearMin: String(params.yearMin),
+    yearMax: String(params.yearMax),
+  });
+
+  const cleanZip = params.zip?.trim() ?? "";
+
+  if (/^\d{5}$/u.test(cleanZip)) search.set("zip", cleanZip);
+
+  try {
+    const response = await fetch(`/api/bounties/shipping-yards?${search.toString()}`, {
+      credentials: "same-origin",
+      ...(signal ? { signal } : undefined),
+    });
+
+    if (!response.ok) return [];
+    const parsed = Schema.decodeUnknownOption(ShippingYardsPayload)(await response.json());
+
+    return Option.isSome(parsed) ? parsed.value.yards : [];
+  } catch {
+    return [];
   }
 }
 

@@ -224,6 +224,33 @@ export const BuyerEvent = Schema.Union([
     }),
   }),
   Schema.Struct({
+    event: Schema.Literal("shipping_yards_shown"),
+    properties: Schema.Struct({
+      surface: Schema.Literals(["post_dialog", "open_bounty"]),
+      yard_count: count,
+      has_zip: Schema.Boolean,
+    }),
+  }),
+  Schema.Struct({
+    event: Schema.Literal("shipping_yard_clicked"),
+    properties: Schema.Struct({
+      surface: Schema.Literals(["post_dialog", "open_bounty"]),
+      action: Schema.Literals(["parts_link", "phone"]),
+      source: Schema.Literals([
+        "hollanderstores",
+        "urgiis",
+        "aviation",
+        "beavers",
+        "cars4parts",
+        "hawaiiparts",
+        "northwest",
+        "jandj",
+        "autorecycler",
+      ]),
+      rank: count,
+    }),
+  }),
+  Schema.Struct({
     event: Schema.Literal("saved_search_dialog_opened"),
     properties: Schema.Struct({
       tier: Schema.Literals(["free", "lite", "full", "unconfirmed"]),

@@ -26,6 +26,7 @@ import { resolveSearchViewer } from "./dashboard-viewer.ts";
 import { dashboardSearchResponse } from "./dashboard-search.ts";
 import { readYardPage } from "./yard-response.ts";
 import { nearbyBountiesResponse } from "./bounties/nearby.ts";
+import { shippingYardsResponse } from "./bounties/shipping-yards.ts";
 import { parseYardBountiesSlug, readYardLocalBountiesResponse } from "./bounties/yard-match.ts";
 import { parseInternalYardFeedSlug, readPublicYardFeed } from "./public-yard-feed/response.ts";
 import { ByteSize, Config, Effect, Option, Schema } from "effect";
@@ -301,6 +302,7 @@ export default Api.make(
         const publicYardFeedSlug = read ? parseInternalYardFeedSlug(path) : null;
         const yardBountiesSlug = read ? parseYardBountiesSlug(path) : null;
         const nearbyBounties = read && path === "/api/bounties/nearby";
+        const bountyShippingYards = read && path === "/api/bounties/shipping-yards";
 
         if (
           !browse &&
@@ -309,6 +311,7 @@ export default Api.make(
           !publicYardFeedSlug &&
           !yardBountiesSlug &&
           !nearbyBounties &&
+          !bountyShippingYards &&
           !yardPhoto &&
           !yardOsVinDecode &&
           !yardOsApi &&
@@ -336,6 +339,7 @@ export default Api.make(
             publicYardFeedSlug ||
             yardBountiesSlug ||
             nearbyBounties ||
+            bountyShippingYards ||
             yardPhoto ||
             donorPhotoInternal ||
             yardOsVinDecode ||
@@ -355,6 +359,20 @@ export default Api.make(
 
         if (nearbyBounties)
           return yield* nearbyBountiesResponse(url).pipe(
+            Effect.provide(database),
+            Effect.tapCause(reportFailure("api.read")),
+            Effect.catch(() =>
+              Effect.succeed(
+                HttpServerResponse.empty({
+                  status: 503,
+                  headers: { "cache-control": "private, no-store" },
+                }),
+              ),
+            ),
+          );
+
+        if (bountyShippingYards)
+          return yield* shippingYardsResponse(url).pipe(
             Effect.provide(database),
             Effect.tapCause(reportFailure("api.read")),
             Effect.catch(() =>

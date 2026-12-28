@@ -2,6 +2,7 @@ import type { BountyBoardState } from "@junkyard-index/hosted-cloud-web/bounties
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { suggestOfferYard } from "./offer-form.tsx";
+import { ShippingYardsPanel } from "./shipping-yards-panel.tsx";
 import {
   BountyBoardPage,
   buildPostBountyReturnTo,
@@ -444,4 +445,93 @@ test("the offer form suggests a matching yard the puller visits", () => {
   expect(suggestOfferYard({ preferredYard: null, matchingDonors: [] }, "Somewhere, Else")).toBe(
     "Somewhere",
   );
+});
+
+test("ShippingYardsPanel shows honest puller copy, yard distance/count/links, and skeleton while loading", () => {
+  const withYards = renderToStaticMarkup(
+    <ShippingYardsPanel
+      surface="post_dialog"
+      yards={[
+        {
+          yardName: "Tilghman's Auto Parts II",
+          city: "Williamstown",
+          stateAbbr: "NJ",
+          source: "urgiis",
+          vehicleCount: 2,
+          distanceMiles: 24,
+          partsHref: "https://tilghmansautoparts.com/parts/MERCEDES/C230/101/2007",
+          phone: "(856) 629-6100",
+        },
+      ]}
+      loading={false}
+      hasZip={true}
+      shownKey="mercedes|c230|2007|2007|08094"
+    />,
+  );
+
+  expect(withYards).toContain(
+    "We don&#x27;t have many pullers yet, so you may not get an offer. These yards may be able to help now.",
+  );
+  expect(withYards).toContain("Tilghman&#x27;s Auto Parts II");
+  expect(withYards).toContain("Williamstown, NJ");
+  expect(withYards).toContain("24 mi");
+  expect(withYards).toContain("2 matching cars");
+  expect(withYards).toContain("Ships parts");
+  expect(withYards).toContain("Parts page");
+  expect(withYards).toContain("tel:+18566296100");
+
+  const empty = renderToStaticMarkup(
+    <ShippingYardsPanel
+      surface="post_dialog"
+      yards={[]}
+      loading={false}
+      hasZip={false}
+      shownKey="rare|car|1965|1965|"
+    />,
+  );
+
+  expect(empty).toContain("We don&#x27;t have many pullers yet, so you may not get an offer.");
+  expect(empty).not.toContain("These yards may be able to help now.");
+
+  const loading = renderToStaticMarkup(
+    <ShippingYardsPanel
+      surface="post_dialog"
+      yards={[]}
+      loading={true}
+      hasZip={false}
+      shownKey="mercedes|c230|2007|2007|"
+    />,
+  );
+
+  expect(loading).toContain('aria-busy="true"');
+  expect(loading).not.toContain("Loading...");
+});
+
+test("buyer's open request card replaces false puller promise with honest copy and shipping yards", () => {
+  const html = renderAs({
+    isBuyer: true,
+    offers: [],
+    shippingYards: [
+      {
+        yardName: "Ace Auto Wreckers",
+        city: "Deer Park",
+        stateAbbr: "NY",
+        source: "hollanderstores",
+        vehicleCount: 1,
+        distanceMiles: 42,
+        partsHref: "https://aceautoparts.hollanderstores.com/VehicleDealerShowParts/3144/103",
+        phone: "(631) 586-4500",
+      },
+    ],
+  });
+
+  expect(html).not.toContain("Local pullers browsing matching yards will appear here");
+  expect(html).toContain(
+    "No offers yet. We don&#x27;t have many pullers yet, so you may not get an offer. These yards may be able to help now.",
+  );
+  expect(html).toContain("Ace Auto Wreckers");
+  expect(html).toContain("1 matching car");
+  expect(html).toContain("42 mi");
+  expect(html).toContain("Parts page");
+  expect(html).toContain("tel:+16315864500");
 });
