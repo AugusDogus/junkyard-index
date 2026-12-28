@@ -32,7 +32,7 @@ test("alerts match the cars that /search shows for the same saved search", async
     { query: "", filters: { expression: "make:Audi (S5 OR Q5)" }, cars: [3, 4] },
     { query: "", filters: { expression: "make:Audi year:<2017" }, cars: [] },
     { query: "", filters: { near: { lat: 41.9, lng: -93, radiusMiles: 50 } }, cars: [2] },
-    { query: "sq5", filters: { near: { lat: 41, lng: -93, radiusMiles: 25 } }, cars: [1, 2, 3, 4] },
+    { query: "sq5", filters: { near: { lat: 41, lng: -93, radiusMiles: 25 } }, cars: [1, 2] },
   ] as const;
 
   await Effect.runPromise(

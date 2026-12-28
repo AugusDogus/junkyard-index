@@ -524,6 +524,68 @@ test("zero-result /search SSR renders contextual inline alert CTA directly witho
   expect(filteredEmptyRes.status).toBe(200);
   expect(filteredEmptyHtml).toContain("Clear filters");
 
+  const recoveryApiFetch = async (input: string | URL | Request) => {
+    const url = new URL(input instanceof Request ? input.url : String(input), "https://api.test");
+
+    if (url.pathname === "/api/dashboard/search") {
+      const kind = url.searchParams.has("radius")
+        ? "radius"
+        : url.searchParams.has("colors[]")
+          ? "all"
+          : "year";
+
+      return Response.json({
+        viewer: "guest",
+        nbHits: 0,
+        extraFullServiceCount: 0,
+        filterRecovery: {
+          kind,
+          count: 142,
+          ...(kind === "year" ? { clearedQuery: "honda civic" } : undefined),
+        },
+        hits: [],
+      });
+    }
+
+    return new Response(null, { status: 404 });
+  };
+
+  const radiusRecoveryRes = await server.fetch(
+    new Request("https://example.test/search?q=Honda%20Civic&radius=50&lat=30.26&lng=-97.74", {
+      headers: { "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" },
+    }),
+    { context: { apiFetch: recoveryApiFetch } },
+  );
+
+  const radiusRecoveryHtml = await radiusRecoveryRes.text();
+  expect(radiusRecoveryRes.status).toBe(200);
+  expect(radiusRecoveryHtml).toContain("142 vehicles match nationwide");
+  expect(radiusRecoveryHtml).toContain("Search nationwide");
+
+  const yearRecoveryRes = await server.fetch(
+    new Request("https://example.test/search?q=2024%20Honda%20Civic", {
+      headers: { "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" },
+    }),
+    { context: { apiFetch: recoveryApiFetch } },
+  );
+
+  const yearRecoveryHtml = await yearRecoveryRes.text();
+  expect(yearRecoveryRes.status).toBe(200);
+  expect(yearRecoveryHtml).toContain("142 vehicles match in other years");
+  expect(yearRecoveryHtml).toContain("Show all years");
+
+  const allRecoveryRes = await server.fetch(
+    new Request("https://example.test/search?q=Honda%20Civic&minYear=2024&colors[]=Red", {
+      headers: { "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" },
+    }),
+    { context: { apiFetch: recoveryApiFetch } },
+  );
+
+  const allRecoveryHtml = await allRecoveryRes.text();
+  expect(allRecoveryRes.status).toBe(200);
+  expect(allRecoveryHtml).toContain("142 vehicles match without these filters");
+  expect(allRecoveryHtml).toContain("Clear filters");
+
   const affiliateRes = await server.fetch(
     new Request("https://example.test/search?q=2012%20Honda%20Civic", {
       headers: {

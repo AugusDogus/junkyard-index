@@ -34,31 +34,46 @@ const all = {
   checkedThroughMs: checkedSecond * 1000 + 999,
 };
 
-test("ranks exact source-model phrases before split words and broader typo matches", async () => {
-  const result = await db.runPromise(search({ ...browse, terms: ["audi", "sq5"] }));
-  expect(result.nbHits).toBe(4);
-  expect(result.hits.map((hit) => hit.vin)).toEqual(records.slice(0, 4).map((card) => card.vin));
+test("excludes typo matches when exact matches exist and falls back to typos only when exact is empty", async () => {
+  const exact = await db.runPromise(search({ ...browse, terms: ["audi", "sq5"] }));
+  expect(exact.nbHits).toBe(2);
+  expect(exact.hits.map((hit) => hit.vin)).toEqual(records.slice(0, 2).map((card) => card.vin));
+
+  // With no exact match ("sq5x" has 0 exact hits), typo fallback rescues exact SQ5 via single-char deletion.
+  const typo = await db.runPromise(search({ ...browse, terms: ["audi", "sq5x"] }));
+  expect(typo.nbHits).toBe(2);
+  expect(typo.hits.map((hit) => hit.vin).sort()).toEqual(
+    records
+      .slice(0, 2)
+      .map((card) => card.vin)
+      .sort(),
+  );
+
+  // "s5x" has no exact match and deletes to "s5" (interior), finding S5 via typo fallback.
+  const interiorTypo = await db.runPromise(search({ ...browse, terms: ["audi", "s5x"] }));
+  expect(interiorTypo.nbHits).toBe(1);
+  expect(interiorTypo.hits.map((hit) => hit.vin)).toEqual([records[2]?.vin]);
 });
 
 test("multi-term pages retain the visible count after the last ranked vehicle", async () => {
   const access = { tier: "full", hiddenSources: ["allied"] } as const;
-  const visible = records.slice(0, 4).filter((card) => card.source !== "allied");
+  const visible = records.slice(0, 2).filter((card) => card.source !== "allied");
   const terms = ["audi", "sq5"];
 
   for (const page of [0, 1, 2]) {
     const result = await db.runPromise(
-      searchForBuyer(access, { ...browse, terms, page, hitsPerPage: 2 }),
+      searchForBuyer(access, { ...browse, terms, page, hitsPerPage: 1 }),
     );
 
     expect(result.nbHits).toBe(visible.length);
     expect(result.hits.map((card) => card.vin)).toEqual(
-      visible.slice(2 * page, 2 * page + 2).map((card) => card.vin),
+      visible.slice(page, page + 1).map((card) => card.vin),
     );
   }
 });
 
 test("multi-model pages retain phrase rank, card fields and counts beyond the last hit", async () => {
-  const terms = ["audi", "sq5"];
+  const terms = ["audi", "2017"];
   const ranked = await db.runPromise(search({ ...browse, terms }));
   const models = ["SQ5", "S5", "Q5", "sq5"];
   const expected = ranked.hits.filter((card) => models.includes(String(card.model)));
@@ -842,7 +857,7 @@ test("dashboard radius search counts self-service and full-service hits in a sin
 
           const nearest = yield* searchGuest(
             new URLSearchParams({
-              q: "Audi SQ5",
+              q: "Audi",
               lat: "41.3",
               lng: "-93",
               radius: "50",
@@ -852,13 +867,9 @@ test("dashboard radius search counts self-service and full-service hits in a sin
             [],
           );
 
-          expect(nearest.nbHits).toBe(3);
+          expect(nearest.nbHits).toBe(7);
           expect(nearest.extraFullServiceCount).toBe(1);
-          expect(nearest.hits.map((h) => h.vin)).toEqual([
-            "1TEST000000000002",
-            "1TEST000000000001",
-            "1TEST000000000004",
-          ]);
+          expect(nearest.hits[0]?.vin).toBe("1TEST000000000002");
 
           const RankedGeoHit = Schema.Struct({
             _rankingInfo: Schema.Struct({ geoDistance: Schema.Int }),
@@ -900,10 +911,11 @@ test("dashboard radius search counts self-service and full-service hits in a sin
           expect(emptyRegion.nbHits).toBe(0);
           expect(emptyRegion.extraFullServiceCount).toBe(0);
           expect(emptyRegion.hits).toEqual([]);
+          expect(emptyRegion.filterRecovery).toEqual({ kind: "radius", count: 41 });
 
           const pastEnd = yield* searchDashboard(
             new URLSearchParams({
-              q: "Audi SQ5",
+              q: "Audi",
               lat: "41.3",
               lng: "-93",
               radius: "50",
@@ -913,13 +925,13 @@ test("dashboard radius search counts self-service and full-service hits in a sin
             { tier: "full", hiddenSources: [] },
           );
 
-          expect(pastEnd.nbHits).toBe(3);
+          expect(pastEnd.nbHits).toBe(7);
           expect(pastEnd.extraFullServiceCount).toBe(1);
           expect(pastEnd.hits).toEqual([]);
 
           const allServices = yield* searchDashboard(
             new URLSearchParams({
-              q: "Audi SQ5",
+              q: "Audi",
               lat: "41.3",
               lng: "-93",
               radius: "50",
@@ -929,9 +941,9 @@ test("dashboard radius search counts self-service and full-service hits in a sin
             { tier: "full", hiddenSources: [] },
           );
 
-          expect(allServices.nbHits).toBe(4);
+          expect(allServices.nbHits).toBe(8);
           expect(allServices.extraFullServiceCount).toBe(0);
-          expect(allServices.hits).toHaveLength(4);
+          expect(allServices.hits).toHaveLength(8);
 
           yield* sql`ROLLBACK TO SAVEPOINT geo_point_index`;
         }),

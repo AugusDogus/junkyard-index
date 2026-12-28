@@ -13,7 +13,7 @@ const Result = Schema.Tuple([Membership]);
 export function scanMembership(spec: SearchSpec) {
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const indexed = yield* vehicleSelection(spec);
+    const indexed = yield* vehicleSelection(spec, [], [], { allowTypo: true });
 
     const rows = yield* sql`
       WITH options AS (SELECT ${JSON.stringify(spec)}::jsonb AS s),

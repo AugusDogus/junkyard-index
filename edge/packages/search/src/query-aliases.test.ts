@@ -358,6 +358,84 @@ test("nicknames, trims, split codes, typos, and 50-query regression list match a
       // Negative false-positive check: "mercedes c230" must not match C300
       const c230 = yield* run("mercedes c230", "relevance");
       expect(c230.hits.map((h) => String(h.vin))).toEqual([vin(23)]);
+
+      // Typo exclusion under default newest sort: "chevy k1500" must NOT include Silverado 1500 in hits or nbHits
+      const k1500Newest = yield* run("chevy k1500", "newest");
+      expect(k1500Newest.nbHits).toBe(1);
+      expect(k1500Newest.hits.map((h) => String(h.vin))).toEqual([vin(3)]);
+
+      // Exact query blocked by year filter must NOT fall back to Silverado 1500 typos; it recovers via year filter
+      const k1500WrongYear = yield* run("2006 chevy k1500", "newest");
+      expect(k1500WrongYear.nbHits).toBe(0);
+      expect(k1500WrongYear.filterRecovery).toEqual({
+        kind: "year",
+        count: 1,
+        clearedQuery: "chevy k1500",
+      });
+
+      // Exact query blocked by radius filter must NOT fall back to Silverado 1500 typos; it recovers nationwide
+      const k1500WrongRadius = yield* searchDashboard(
+        new URLSearchParams({ q: "chevy k1500", lat: "25.76", lng: "-80.19", radius: "25" }),
+        checkedSecond * 1000,
+        { tier: "full", hiddenSources: [] },
+      );
+
+      expect(k1500WrongRadius.nbHits).toBe(0);
+      expect(k1500WrongRadius.filterRecovery).toEqual({ kind: "radius", count: 1 });
+
+      // Real typo WITH a matching radius still falls back to typo matches inside the radius
+      const typoInRadius = yield* searchDashboard(
+        new URLSearchParams({ q: "honda ciivic", lat: "41", lng: "-93", radius: "50" }),
+        checkedSecond * 1000,
+        { tier: "full", hiddenSources: [] },
+      );
+
+      expect(typoInRadius.nbHits).toBe(1);
+      expect(typoInRadius.hits.map((h) => String(h.vin))).toEqual([vin(15)]);
+
+      // Real typo blocked by radius falls back to typo filter recovery
+      const typoOutsideRadius = yield* searchDashboard(
+        new URLSearchParams({ q: "honda ciivic", lat: "25.76", lng: "-80.19", radius: "25" }),
+        checkedSecond * 1000,
+        { tier: "full", hiddenSources: [] },
+      );
+
+      expect(typoOutsideRadius.nbHits).toBe(0);
+      expect(typoOutsideRadius.filterRecovery).toEqual({ kind: "radius", count: 1 });
+
+      // URL year filter recovery omits clearedQuery
+      const urlYearRecovery = yield* searchDashboard(
+        new URLSearchParams({ q: "camry le", minYear: "2020", maxYear: "2024" }),
+        checkedSecond * 1000,
+        { tier: "full", hiddenSources: [] },
+      );
+
+      expect(urlYearRecovery.nbHits).toBe(0);
+      expect(urlYearRecovery.filterRecovery).toEqual({ kind: "year", count: 1 });
+
+      // Multi-filter recovery prefers removing a single filter when possible, otherwise falls back to "all"
+      const multiFilterAll = yield* searchDashboard(
+        new URLSearchParams({
+          q: "camry le",
+          minYear: "2020",
+          "colors[]": "Black",
+        }),
+        checkedSecond * 1000,
+        { tier: "full", hiddenSources: [] },
+      );
+
+      expect(multiFilterAll.nbHits).toBe(0);
+      expect(multiFilterAll.filterRecovery).toEqual({ kind: "all", count: 1 });
+
+      // Truly nonexistent vehicle gets no filterRecovery
+      const nonexistent = yield* searchDashboard(
+        new URLSearchParams({ q: "mclaren f1", minYear: "2020" }),
+        checkedSecond * 1000,
+        { tier: "full", hiddenSources: [] },
+      );
+
+      expect(nonexistent.nbHits).toBe(0);
+      expect(nonexistent.filterRecovery).toBeUndefined();
     }).pipe(Effect.provide(PgliteClient.layer())),
   );
 }, 30_000);

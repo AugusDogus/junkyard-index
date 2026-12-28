@@ -7,7 +7,7 @@ import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { Cause, Option } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { usePartsAffiliate } from "../experiments.tsx";
-import { guestPageAtom, type BuyerPage } from "./guest-page.ts";
+import { guestPageAtom, type BuyerPage, type FilterRecovery } from "./guest-page.ts";
 import { NearbyBountyPill } from "./nearby-bounty-pill.tsx";
 import { PaidCards } from "./paid-cards.tsx";
 import { StandInArt } from "@junkyard-index/marketing/stand-in";
@@ -68,6 +68,92 @@ function alertLocationSuffix(zipCode: string | null, hasLocation: boolean): stri
   if (hasLocation) return " nearby";
 
   return "";
+}
+
+function describeFilterRecovery(recovery: FilterRecovery) {
+  const n = recovery.count.toLocaleString("en-US");
+  const verb = recovery.count === 1 ? "vehicle matches" : "vehicles match";
+
+  switch (recovery.kind) {
+    case "radius":
+      return {
+        heading: `${n} ${verb} nationwide`,
+        body: "None matched inside your distance filter.",
+        buttonLabel: "Search nationwide",
+      };
+    case "arrivalWindow":
+      return {
+        heading: `${n} ${verb} across all dates`,
+        body: "None arrived inside your date window.",
+        buttonLabel: "Show all dates",
+      };
+    case "year":
+      return {
+        heading: `${n} ${verb} in other years`,
+        body: "None matched the selected model years.",
+        buttonLabel: "Show all years",
+      };
+    case "yards":
+      return {
+        heading: `${n} ${verb} at other yards`,
+        body: "None matched the selected yard filter.",
+        buttonLabel: "Show all yards",
+      };
+    case "states":
+      return {
+        heading: `${n} ${verb} nationwide`,
+        body: "None matched in the selected state.",
+        buttonLabel: "Search all states",
+      };
+    case "sources":
+      return {
+        heading: `${n} ${verb} at other yard chains`,
+        body: "None matched the selected yard chain.",
+        buttonLabel: "Show all yard chains",
+      };
+    case "colors":
+      return {
+        heading: `${n} ${verb} in other colors`,
+        body: "None matched the selected color.",
+        buttonLabel: "Show all colors",
+      };
+    case "trims":
+      return {
+        heading: `${n} ${verb} in other trims`,
+        body: "None matched the selected trim.",
+        buttonLabel: "Clear trim filter",
+      };
+    case "engines":
+      return {
+        heading: `${n} ${verb} with other engines`,
+        body: "None matched the selected engine.",
+        buttonLabel: "Clear engine filter",
+      };
+    case "transmissions":
+      return {
+        heading: `${n} ${verb} with other transmissions`,
+        body: "None matched the selected transmission.",
+        buttonLabel: "Clear transmission filter",
+      };
+    case "drivetrains":
+      return {
+        heading: `${n} ${verb} with other drivetrains`,
+        body: "None matched the selected drivetrain.",
+        buttonLabel: "Clear drivetrain filter",
+      };
+    case "makes":
+      return {
+        heading: `${n} ${verb} in other makes`,
+        body: "None matched the selected make filter.",
+        buttonLabel: "Clear make filter",
+      };
+    case "all":
+      return {
+        heading: `${n} ${verb} without these filters`,
+        body: "Your active filters narrowed the results to zero.",
+        buttonLabel: "Clear filters",
+      };
+  }
 }
 
 export function InlineAlertBanner({
@@ -253,6 +339,7 @@ export function GuestResults({
   includeAll,
   includeFullService,
   clear,
+  onRemoveFilter,
   save,
   onSave,
   onUpgrade,
@@ -269,6 +356,7 @@ export function GuestResults({
   includeAll(): void;
   includeFullService(): void;
   clear(): void;
+  onRemoveFilter?: (recovery: FilterRecovery) => void;
   save: string;
   /** Saves in place for a guest. Without it the link opens the save window. */
   onSave?: SaveClick | undefined;
@@ -500,9 +588,26 @@ export function GuestResults({
   if (!page.nbHits) {
     const locationSuffix = alertLocationSuffix(zipCode, hasLocation);
     const trialHref = FullTrial.signupHref(signedIn);
+    const recovery = page.filterRecovery;
+    const recoveryCopy = recovery ? describeFilterRecovery(recovery) : null;
 
     return (
       <>
+        {recovery && recoveryCopy && onRemoveFilter && (
+          <section className="guest-filter-recovery" aria-label="Expand search">
+            <div className="guest-filter-recovery-copy">
+              <h2>{recoveryCopy.heading}</h2>
+              <p>{recoveryCopy.body}</p>
+            </div>
+            <button
+              type="button"
+              className="guest-btn-primary"
+              onClick={() => onRemoveFilter(recovery)}
+            >
+              {recoveryCopy.buttonLabel}
+            </button>
+          </section>
+        )}
         <section className="guest-results-empty guest-results-empty-alert">
           <span className="guest-empty-icon" aria-hidden="true">
             <Bell />
@@ -560,7 +665,7 @@ export function GuestResults({
             )}
           </div>
           <p className="guest-empty-links">
-            {showClearFilters && (
+            {showClearFilters && recovery?.kind !== "all" && (
               <button type="button" className="guest-empty-inline-btn" onClick={clear}>
                 Clear filters
               </button>
