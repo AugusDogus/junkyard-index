@@ -319,4 +319,6 @@ function resolve(vehicle: {
   };
 }
 
+export { urgModelPageUrl };
+
 export const VehicleDestination = { resolve, urgModelPageUrl } as const;

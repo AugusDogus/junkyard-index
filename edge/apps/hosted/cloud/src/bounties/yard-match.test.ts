@@ -127,6 +127,70 @@ describe("matchOpenBountiesForYard", () => {
     expect(matches[0]?.pullerPayoutCents).toBe(8500);
   });
 
+  test("matches make nicknames, trims, and split model codes via shared search tokens without false positives", () => {
+    const matches = matchOpenBountiesForYard(
+      { lat: 39.686, lng: -74.995 },
+      [
+        { year: 2007, make: "Mercedes-Benz", model: "C-Class", trim: "C230" },
+        { year: 2007, make: "Mercedes-Benz", model: "C-Class", trim: "C300" },
+        { year: 2007, make: "Mercedes-Benz", model: "GLC-Class", trim: null },
+        { year: 1995, make: "Chevrolet", model: "C/K 1500", trim: null },
+        { year: 2015, make: "Ford", model: "F-150", trim: "XLT" },
+      ],
+      [
+        {
+          id: "b-c230",
+          partName: "Tail light",
+          yearMin: 2007,
+          yearMax: 2007,
+          make: "Mercedes",
+          model: "C230",
+          destinationLat: 40.0,
+          destinationLng: -75.0,
+          bountyCents: 8000,
+          platformFeeCents: 1200,
+          pullerPayoutCents: 6800,
+          shippingCents: 2000,
+        },
+        {
+          id: "b-k1500",
+          partName: "Hose",
+          yearMin: 1995,
+          yearMax: 1995,
+          make: "Chevy",
+          model: "K1500",
+          destinationLat: 30.0,
+          destinationLng: -97.0,
+          bountyCents: 4000,
+          platformFeeCents: 600,
+          pullerPayoutCents: 3400,
+          shippingCents: 2000,
+        },
+        {
+          id: "b-f150",
+          partName: "Mirror",
+          yearMin: 2015,
+          yearMax: 2015,
+          make: "Ford",
+          model: "F150",
+          destinationLat: 34.0,
+          destinationLng: -118.0,
+          bountyCents: 6000,
+          platformFeeCents: 900,
+          pullerPayoutCents: 5100,
+          shippingCents: 2000,
+        },
+      ],
+      5,
+    );
+
+    expect(matches.map((m) => [m.id, m.matchingVehiclesCount])).toEqual([
+      ["b-c230", 1],
+      ["b-f150", 1],
+      ["b-k1500", 1],
+    ]);
+  });
+
   test("returns empty array when neither on-lot vehicles nor 50-mile radius match", () => {
     // Phoenix, AZ yard with unrelated inventory
     const matches = matchOpenBountiesForYard(

@@ -234,7 +234,7 @@ test("full bounty lifecycle matches live donor vehicles and enforces role state 
   );
 }, 30_000);
 
-test("the board matches hyphenated, run-together and mid-word model names", async () => {
+test("the board matches hyphenated codes, make nicknames, and trims through shared search", async () => {
   const counts = await Effect.runPromise(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -246,28 +246,37 @@ test("the board matches hyphenated, run-together and mid-word model names", asyn
       yield* sql`INSERT INTO inventory.yard(source, code, name, city, state, lat, lng, updated_at)
         VALUES ('wrenchapart', 'yard', 'Yard', 'Austin', 'Texas', 30, -97, 1)`;
 
-      for (const [vin, make, model] of [
-        ["1", "Ford", "F-150"],
-        ["2", "Ford", "F-250"],
-        ["3", "GMC", "SIERRA350"],
-        ["4", "Toyota", "4Runner"],
+      for (const [vin, make, model, trim, tokens] of [
+        ["1", "Ford", "F-150", "XLT", ["ford", "f-150", "f", "150", "xlt"]],
+        ["2", "Ford", "F-250", null, ["ford", "f-250", "f", "250"]],
+        ["3", "GMC", "Sierra 1500", "SLE", ["gmc", "sierra 1500", "sierra", "1500", "sle"]],
+        ["4", "GMC", "SIERRA350", null, ["gmc", "sierra350"]],
+        [
+          "5",
+          "Mercedes-Benz",
+          "C-Class",
+          "C230",
+          ["mercedes-benz", "mercedes", "benz", "c-class", "c", "class", "c230"],
+        ],
+        ["6", "Chevrolet", "Malibu", "LT", ["chevrolet", "malibu", "lt"]],
       ] as const) {
         yield* sql`INSERT INTO inventory.vehicle(
-            vin, source, year, make, model, location_code, location_name, state, state_abbr,
+            vin, source, year, make, model, trim, location_code, location_name, state, state_abbr,
             lat, lng, first_seen_at, last_seen_at
-          ) VALUES (${vin}, 'wrenchapart', 2005, ${make}, ${model}, 'yard', 'Yard', 'Texas', 'TX', 30, -97, 1, 1)`;
+          ) VALUES (${vin}, 'wrenchapart', 2005, ${make}, ${model}, ${trim}, 'yard', 'Yard', 'Texas', 'TX', 30, -97, 1, 1)`;
         yield* sql`INSERT INTO search.vehicle(
             vin, search_vin, source, location_code, service, make, make_aliases, year,
             known, arrival_ts, first_seen, alert_eligible, vin_tokens, search_tokens, words, card
           ) VALUES (${vin}, ${vin}, 'wrenchapart', 'yard', 'self_service', ${make}, ARRAY[${make.toLowerCase()}], 2005,
-            1, 1, 1, true, ARRAY[]::text[], ARRAY[]::text[], to_tsvector('simple', ${`${make} ${model}`}),
-            ${JSON.stringify({ objectID: vin, model, isMissing: false })}::jsonb)`;
+            1, 1, 1, true, ARRAY[]::text[], ${tokens}, to_tsvector('simple', ${`${make} ${model}`}),
+            ${JSON.stringify({ objectID: vin, model, trim, isMissing: false })}::jsonb)`;
       }
 
       for (const [make, model] of [
-        ["Ford", "F-150"],
+        ["Ford", "F150"],
         ["GMC", "Sierra 1500"],
-        ["Toyota", "Runner"],
+        ["Mercedes", "C230"],
+        ["Chevy", "Malibu LT"],
         ["Ford", "Mustang"],
       ] as const)
         yield* sql`INSERT INTO bounties.bounty(
@@ -281,7 +290,13 @@ test("the board matches hyphenated, run-together and mid-word model names", asyn
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 
-  expect(counts).toEqual({ "F-150": 1, "Sierra 1500": 1, Runner: 1, Mustang: 0 });
+  expect(counts).toEqual({
+    F150: 1,
+    "Sierra 1500": 1,
+    C230: 1,
+    "Malibu LT": 1,
+    Mustang: 0,
+  });
 });
 
 test("a bounty posted twice with one request id is created once, for its own buyer", async () => {

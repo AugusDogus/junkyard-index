@@ -232,6 +232,7 @@ describe("findMatchingShippingYards and shippingYardsResponse", () => {
           "Ace Auto Wreckers",
           "Terryville Auto",
         ]);
+
         expect(nearest[0]?.vehicleCount).toBe(2);
         expect(nearest[0]?.partsHref).toBe("https://tilghmansautoparts.com/parts/MERCEDES/C230/");
         expect(nearest[0]?.phone).toBe("(856) 629-6100");
@@ -265,6 +266,7 @@ describe("findMatchingShippingYards and shippingYardsResponse", () => {
         const bad = HttpServerResponse.toWeb(
           yield* shippingYardsResponse(
             new URL("https://junkyardindex.com/api/bounties/shipping-yards?make=Ford"),
+            () => Effect.succeed({ kind: "unavailable" as const }),
           ),
         );
 

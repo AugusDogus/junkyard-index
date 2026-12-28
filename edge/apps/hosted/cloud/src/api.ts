@@ -26,6 +26,7 @@ import { resolveSearchViewer } from "./dashboard-viewer.ts";
 import { dashboardSearchResponse } from "./dashboard-search.ts";
 import { readYardPage } from "./yard-response.ts";
 import { nearbyBountiesResponse } from "./bounties/nearby.ts";
+import { resolveZipCoordinates } from "./dashboard-location.ts";
 import { shippingYardsResponse } from "./bounties/shipping-yards.ts";
 import { parseYardBountiesSlug, readYardLocalBountiesResponse } from "./bounties/yard-match.ts";
 import { parseInternalYardFeedSlug, readPublicYardFeed } from "./public-yard-feed/response.ts";
@@ -372,7 +373,7 @@ export default Api.make(
           );
 
         if (bountyShippingYards)
-          return yield* shippingYardsResponse(url).pipe(
+          return yield* shippingYardsResponse(url, resolveZipCoordinates).pipe(
             Effect.provide(database),
             Effect.tapCause(reportFailure("api.read")),
             Effect.catch(() =>
