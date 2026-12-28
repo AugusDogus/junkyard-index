@@ -628,9 +628,19 @@
   gap: 0.45rem;
 }
 
+@media (min-width: 768px) {
+  .bounty-card .bounty-shipping-row {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+}
+
 .bounty-shipping-actions {
   display: flex;
   flex-wrap: wrap;
+  flex-shrink: 0;
   gap: 0.4rem;
 }
 

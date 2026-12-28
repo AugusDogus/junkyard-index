@@ -1,7 +1,7 @@
 import { formatUsd, type BountyShippingYard } from "@junkyard-index/hosted-cloud-web/bounties";
 
 /**
- * Draft buyer lifecycle emails for parts requests.
+ * Draft buyer confirmation email for part requests.
  *
  * Intentionally NOT wired into `service.ts`, `route.ts`, or any cron yet:
  * new customer emails require owner approval before being switched on.
@@ -40,7 +40,7 @@ function formatYardLines(yards: readonly BountyShippingYard[]): readonly string[
   return yards.slice(0, 3).map((yard) => {
     const place = [yard.city, yard.stateAbbr].filter(Boolean).join(", ");
     const dist = yard.distanceMiles !== null ? `, ${yard.distanceMiles} mi` : "";
-    const cars = `${yard.vehicleCount} matching car${yard.vehicleCount === 1 ? "" : "s"}`;
+    const cars = `${yard.vehicleCount} car${yard.vehicleCount === 1 ? "" : "s"}`;
     const contact = [yard.partsHref, yard.phone].filter(Boolean).join(" | ");
 
     return `- ${yard.yardName} (${place}${dist}, ${cars}): ${contact}`;
@@ -81,36 +81,6 @@ export function formatBuyerConfirmationEmail(ctx: BuyerRequestEmailContext): Dra
         ]),
     "",
     `View or cancel your request anytime: ${requestUrl}`,
-  ];
-
-  return {
-    subject,
-    text: lines.join("\n"),
-    html: toSimpleHtml(lines),
-  };
-}
-
-/** 72-hour check-in email when a buyer's open request still has zero offers. */
-export function formatBuyer72HourNoOfferEmail(ctx: BuyerRequestEmailContext): DraftBuyerEmail {
-  const vehicle = vehicleLabel(ctx);
-  const requestUrl = `https://junkyardindex.com/bounties?bounty=${ctx.bountyId}`;
-  const searchUrl = `https://junkyardindex.com/search?q=${encodeURIComponent(`${ctx.make} ${ctx.model}`)}&minYear=${ctx.yearMin}&maxYear=${ctx.yearMax}`;
-  const yardLines = formatYardLines(ctx.shippingYards);
-  const subject = `Update on your ${vehicle} ${ctx.partName} request (no offers yet)`;
-
-  const lines = [
-    `Hi ${ctx.buyerName},`,
-    "",
-    `No puller has sent an offer on your ${vehicle} ${ctx.partName} request in the past 3 days. We still have a small puller network, and nothing has been charged.`,
-    ...(yardLines.length > 0
-      ? [
-          "",
-          "These yards currently list matching cars and ship parts. Calling or checking their parts page is the fastest way to see if the part is still available:",
-          ...yardLines,
-        ]
-      : ["", `You can check current yard inventory directly here: ${searchUrl}`]),
-    "",
-    `Leave your request open or cancel it in one click: ${requestUrl}`,
   ];
 
   return {

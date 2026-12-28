@@ -124,7 +124,7 @@ export function ShippingYardsPanel({
         <ul className="bounty-shipping-list">
           {yards.map((yard, index) => {
             const place = [yard.city, yard.stateAbbr].filter(Boolean).join(", ");
-            const carLabel = `${yard.vehicleCount} matching car${yard.vehicleCount === 1 ? "" : "s"}`;
+            const carLabel = `${yard.vehicleCount} car${yard.vehicleCount === 1 ? "" : "s"}`;
             const telHref = yard.phone ? toTelHref(yard.phone) : null;
             const rank = index + 1;
 
@@ -137,7 +137,7 @@ export function ShippingYardsPanel({
                   <div className="text-muted-foreground text-xs leading-snug tabular-nums">
                     {place}
                     {yard.distanceMiles !== null ? ` · ${yard.distanceMiles} mi` : ""} · {carLabel}{" "}
-                    · Ships parts
+                    · <span className="whitespace-nowrap">Ships parts</span>
                   </div>
                 </div>
 
