@@ -2706,56 +2706,353 @@ test("urgiis preservedModels and yardIssues round-trip cleanly through R2 gzip c
   expect(loadedStateOnNextRun).toEqual(censusState);
 });
 
-test("SIGTERM waits for an in-flight legacy /crawl/chunk request to finish before exiting", async () => {
-  let releaseChunk!: () => void;
-  let chunkEntered!: () => void;
-  const entered = new Promise<void>((r) => {
-    chunkEntered = r;
-  });
-  const gate = new Promise<void>((r) => {
-    releaseChunk = r;
-  });
-  let sigtermHandler: ((timeoutMs?: number) => Promise<void>) | null = null;
-  const exitCodes: number[] = [];
+test("SIGTERM preserves legacy behavior (does not exit without autonomous run) and drains autonomous + legacy + pendingBatches + stopServer before exiting", async () => {
+  // 1. Pure legacy container: SIGTERM must NOT exit while or after handling legacy requests.
+  {
+    let releaseChunk!: () => void;
+    let chunkEntered!: () => void;
+    const entered = new Promise<void>((r) => {
+      chunkEntered = r;
+    });
+    const gate = new Promise<void>((r) => {
+      releaseChunk = r;
+    });
+    let sigtermHandler:
+      | ((timeoutMs?: number, legacyTimeoutMs?: number) => Promise<void>)
+      | null = null;
+    const exitCodes: number[] = [];
 
-  const fetch = createIngestionContainerHandler({
-    secret: "test-secret",
-    registerSigterm: (h) => {
-      sigtermHandler = h;
-    },
-    exit: (code) => {
-      exitCodes.push(code);
-    },
-    fetcher: (async (cursor: Record<string, unknown>) => {
-      chunkEntered();
-      await gate;
-      return {
+    const fetch = createIngestionContainerHandler({
+      secret: "test-secret",
+      registerSigterm: (h) => {
+        sigtermHandler = h;
+      },
+      exit: (code) => {
+        exitCodes.push(code);
+      },
+      fetcher: (async (cursor: Record<string, unknown>) => {
+        chunkEntered();
+        await gate;
+        return {
+          status: "complete",
+          cursor,
+          pagesProcessed: 1,
+          vehiclesProcessed: 1,
+          uniqueVehicles: 1,
+          rejectedVehicles: 0,
+          duplicateVehicles: 0,
+          vehicles: [
+            {
+              source: "aero",
+              vin: "1HGCM82633A004352",
+              locationCode: "aero-main",
+              year: 2010,
+              make: "Honda",
+              model: "Accord",
+              raw: {},
+            },
+          ],
+          yards: [{ source: "aero", code: "aero-main", name: "Aero" }],
+          observedVins: ["1HGCM82633A004352"],
+          errors: [],
+        };
+      }) as never,
+    });
+
+    const chunkPromise = fetch(
+      new Request("http://container/crawl/chunk", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer test-secret",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          source: "aero",
+          day: "2026-12-28",
+          runId: "cf-aero-sigterm-legacy",
+        }),
+      }),
+    );
+
+    await entered;
+    const onSigterm = sigtermHandler as
+      | ((timeoutMs?: number, legacyTimeoutMs?: number) => Promise<void>)
+      | null;
+    if (!onSigterm) throw new Error("expected sigterm handler");
+    await onSigterm(5_000, 5_000);
+    expect(exitCodes).toEqual([]);
+
+    releaseChunk();
+    const res = await chunkPromise;
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      status: string;
+      vehicles: Array<{ vin: string }>;
+    };
+    expect(body.status).toBe("complete");
+    expect(body.vehicles).toHaveLength(1);
+    expect(exitCodes).toEqual([]);
+  }
+
+  // 2. Active autonomous run + pendingBatches: SIGTERM waits until pendingBatches drains, then awaits stopServer before exit(0).
+  {
+    let sigtermHandler:
+      | ((timeoutMs?: number, legacyTimeoutMs?: number) => Promise<void>)
+      | null = null;
+    const events: string[] = [];
+    const fetch = createIngestionContainerHandler({
+      secret: "test-secret",
+      maxVehiclesPerResponse: 1,
+      registerSigterm: (h) => {
+        sigtermHandler = h;
+      },
+      stopServer: async () => {
+        events.push("stopServer");
+      },
+      exit: (code) => {
+        events.push(`exit:${code}`);
+      },
+      fetcher: (async (cursor: Record<string, unknown>) => ({
         status: "complete",
         cursor,
         pagesProcessed: 1,
-        vehiclesProcessed: 1,
-        uniqueVehicles: 1,
+        vehiclesProcessed: 2,
+        uniqueVehicles: 2,
         rejectedVehicles: 0,
         duplicateVehicles: 0,
         vehicles: [
           {
             source: "aero",
-            vin: "1HGCM82633A004352",
+            vin: "1HGCM82633A000001",
             locationCode: "aero-main",
             year: 2010,
             make: "Honda",
             model: "Accord",
             raw: {},
           },
+          {
+            source: "aero",
+            vin: "1HGCM82633A000002",
+            locationCode: "aero-main",
+            year: 2011,
+            make: "Honda",
+            model: "Civic",
+            raw: {},
+          },
         ],
         yards: [{ source: "aero", code: "aero-main", name: "Aero" }],
-        observedVins: ["1HGCM82633A004352"],
+        observedVins: ["1HGCM82633A000001", "1HGCM82633A000002"],
         errors: [],
-      };
+      })) as never,
+    });
+
+    // Trigger a legacy request that leaves 1 slice in pendingBatches.
+    const r1 = await fetch(
+      new Request("http://container/crawl/chunk", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer test-secret",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          source: "aero",
+          day: "2026-12-28",
+          runId: "cf-aero-pending-batch",
+        }),
+      }),
+    );
+    expect(r1.status).toBe(200);
+    const b1 = (await r1.json()) as {
+      batchContinuation?: { id: string; offset: number };
+    };
+    expect(b1.batchContinuation).toBeDefined();
+
+    // Mark an autonomous run as started (will quickly fail connecting to unreachable worker, leaving autonomousEverStarted = true).
+    const startRes = await fetch(
+      new Request("http://container/run/start", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer test-secret",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          runnerKey: "byot",
+          source: "byot",
+          day: "2026-12-28",
+          runId: "auto-byot-sigterm-1",
+          leaseToken: "tok",
+          workerUrl: "http://127.0.0.1:1",
+        }),
+      }),
+    );
+    expect(startRes.status).toBe(202);
+
+    const onSigterm = sigtermHandler as
+      | ((timeoutMs?: number, legacyTimeoutMs?: number) => Promise<void>)
+      | null;
+    if (!onSigterm) throw new Error("expected sigterm handler");
+
+    const sigtermPromise = onSigterm(50, 5_000);
+    await new Promise((r) => setTimeout(r, 80));
+    // Must NOT exit while pendingBatches still holds an undrained slice!
+    expect(events).toEqual([]);
+
+    // Drain the final slice -> SIGTERM now calls stopServer and then exit(0).
+    const r2 = await fetch(
+      new Request("http://container/crawl/chunk", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer test-secret",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          source: "aero",
+          day: "2026-12-28",
+          runId: "cf-aero-pending-batch",
+          batchContinuation: b1.batchContinuation,
+        }),
+      }),
+    );
+    expect(r2.status).toBe(200);
+    await sigtermPromise;
+    expect(events).toEqual(["stopServer", "exit:0"]);
+  }
+});
+
+test("real spawned Bun.serve process delivers a multi-MB legacy /crawl/chunk JSON response across real SIGTERM", async () => {
+  const script = `
+    import { startIngestionContainerServer } from ${JSON.stringify(new URL("./server.ts", import.meta.url).pathname)};
+    const padding = "x".repeat(1_200);
+    const vehicles = Array.from({ length: 3_800 }, (_, i) => ({
+      source: "row52",
+      vin: "1HGCM82633A" + String(i).padStart(6, "0"),
+      locationCode: "row52-main",
+      year: 2015,
+      make: "Honda",
+      model: "Accord",
+      raw: { pad: padding },
+    }));
+    const server = startIngestionContainerServer({
+      hostname: "127.0.0.1",
+      port: 0,
+      idleMs: 60_000,
+      secret: "spawn-secret",
+      maxVehiclesPerResponse: 10_000,
+      fetcher: (async (cursor) => {
+        console.log("CHUNK_ENTERED");
+        await new Promise((r) => setTimeout(r, 250));
+        return {
+          status: "complete",
+          cursor: { ...cursor, done: true },
+          pagesProcessed: 1,
+          vehiclesProcessed: vehicles.length,
+          uniqueVehicles: vehicles.length,
+          rejectedVehicles: 0,
+          duplicateVehicles: 0,
+          vehicles,
+          yards: [{ source: "row52", code: "row52-main", name: "Row52" }],
+          observedVins: vehicles.map((v) => v.vin),
+          errors: [],
+        };
+      }),
+    });
+    console.log("PORT=" + server.port);
+  `;
+
+  const proc = Bun.spawn(["bun", "-e", script], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+
+  try {
+    const reader = proc.stdout.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    const waitForLine = async (prefix: string): Promise<string> => {
+      while (true) {
+        const idx = buf.indexOf("\n");
+        if (idx >= 0) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (line.startsWith(prefix)) return line;
+          continue;
+        }
+        const chunk = await reader.read();
+        if (chunk.done) throw new Error(`Process stdout ended before ${prefix}`);
+        buf += decoder.decode(chunk.value, { stream: true });
+      }
+    };
+
+    const portLine = await waitForLine("PORT=");
+    const port = Number(portLine.slice("PORT=".length));
+    expect(port).toBeGreaterThan(0);
+
+    const reqPromise = fetch(`http://127.0.0.1:${port}/crawl/chunk`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer spawn-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "row52",
+        day: "2026-12-28",
+        runId: "cf-row52-spawn-sigterm",
+      }),
+    });
+
+    await waitForLine("CHUNK_ENTERED");
+    // Send a real OS SIGTERM while the legacy chunk is in flight!
+    proc.kill("SIGTERM");
+
+    const res = await reqPromise;
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(Buffer.byteLength(text)).toBeGreaterThan(4_500_000);
+    const parsed = JSON.parse(text) as {
+      status: string;
+      terminal: boolean;
+      vehicles: unknown[];
+    };
+    expect(parsed.status).toBe("complete");
+    expect(parsed.terminal).toBe(true);
+    expect(parsed.vehicles).toHaveLength(3_800);
+  } finally {
+    proc.kill("SIGKILL");
+    await proc.exited;
+  }
+}, 20_000);
+
+test("unknown urgiisTenantCode is rejected with HTTP 400 on /run/start and /crawl/chunk instead of crawling all 19 tenants", async () => {
+  let fetcherCalled = false;
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: (async () => {
+      fetcherCalled = true;
+      throw new Error("should not reach fetcher");
     }) as never,
   });
 
-  const chunkPromise = fetch(
+  const startRes = await handler(
+    new Request("http://container/run/start", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        runnerKey: "urgiis:bogus",
+        source: "urgiis",
+        urgiisTenantCode: "bogus",
+        day: "2026-12-28",
+        runId: "auto-urgiis-bogus",
+        leaseToken: "tok",
+        workerUrl: "http://worker.internal",
+      }),
+    }),
+  );
+  expect(startRes.status).toBe(400);
+
+  const chunkRes = await handler(
     new Request("http://container/crawl/chunk", {
       method: "POST",
       headers: {
@@ -2763,34 +3060,13 @@ test("SIGTERM waits for an in-flight legacy /crawl/chunk request to finish befor
         "content-type": "application/json",
       },
       body: JSON.stringify({
-        source: "aero",
+        source: "urgiis",
+        urgiisTenantCode: "bogus",
         day: "2026-12-28",
-        runId: "cf-aero-sigterm-legacy",
+        runId: "cf-urgiis-bogus",
       }),
     }),
   );
-
-  await entered;
-  const onSigterm = sigtermHandler as
-    | ((timeoutMs?: number) => Promise<void>)
-    | null;
-  if (!onSigterm) throw new Error("expected sigterm handler");
-  const sigtermPromise = onSigterm(5_000);
-
-  // Give microtasks a chance to settle: exit MUST NOT fire while legacy chunk is still in flight.
-  await new Promise((r) => setTimeout(r, 25));
-  expect(exitCodes).toEqual([]);
-
-  releaseChunk();
-  const res = await chunkPromise;
-  await sigtermPromise;
-
-  expect(res.status).toBe(200);
-  const body = (await res.json()) as {
-    status: string;
-    vehicles: Array<{ vin: string }>;
-  };
-  expect(body.status).toBe("complete");
-  expect(body.vehicles).toHaveLength(1);
-  expect(exitCodes).toEqual([0]);
+  expect(chunkRes.status).toBe(400);
+  expect(fetcherCalled).toBe(false);
 });

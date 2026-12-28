@@ -8,6 +8,7 @@ import {
 import { CensusIdentity } from "./contracts.ts";
 import {
   conflict,
+  hasIndependentYards,
   KEPT_VEHICLE_LIMIT_PERCENT,
   sourceQuality,
   urgiisYardQuality,
@@ -21,6 +22,7 @@ export { censusPartDigest, openSourceCensus, stageSourceCensusPart } from "./sta
 export {
   previousSourceCensus,
   previousSourceYardCounts,
+  scopedSourcePreviousPublishedAt,
   scopedSourcePrior,
   readSourceCensusPlan,
   seedSourceCensusBaseline,
@@ -44,6 +46,12 @@ export interface PublishSourceCensusOptions {
    * waiting overlapping ticks fail fast with SQLSTATE `55P03` and defer cleanly.
    */
   readonly lockTimeoutMs?: number | undefined;
+  /**
+   * When true for an independent-yard source (e.g. tenant-scoped autonomous URG
+   * runs), check whether a later day already owns any of this run's accepted
+   * yards rather than rejecting because a sibling tenant published a later day.
+   */
+  readonly scopeLaterDayToAcceptedYards?: boolean | undefined;
 }
 
 export const publishSourceCensus = Effect.fnUntraced(function* (
@@ -121,8 +129,22 @@ export const publishSourceCensus = Effect.fnUntraced(function* (
           "The source run dates or its publication baseline changed. Reconcile the sealed run.",
         );
 
+      const acceptedLaterCodes = plan.yards
+        .filter((y) => y.disposition === "accepted")
+        .map((y) => y.code);
+
       const later =
-        yield* sql`SELECT 1 FROM inventory.source_census WHERE source=${source} AND day>${day}::date AND receipt IS NOT NULL LIMIT 1`;
+        options?.scopeLaterDayToAcceptedYards && hasIndependentYards(source)
+          ? yield* sql`SELECT 1 FROM inventory.source_census_published_yard py
+              JOIN inventory.source_census c
+                ON (c.source, c.day, c.run_id) = (py.source, py.day, py.run_id)
+              WHERE py.source=${source}
+                AND py.day>${day}::date
+                AND py.disposition='accepted'
+                AND c.receipt IS NOT NULL
+                AND py.code IN (SELECT jsonb_array_elements_text(${JSON.stringify(acceptedLaterCodes)}::jsonb))
+              LIMIT 1`
+          : yield* sql`SELECT 1 FROM inventory.source_census WHERE source=${source} AND day>${day}::date AND receipt IS NOT NULL LIMIT 1`;
 
       if (later.length)
         return yield* conflict("Another accepted source publication already owns a later day.");

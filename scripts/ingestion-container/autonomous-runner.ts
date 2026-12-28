@@ -321,17 +321,41 @@ async function runAutonomousLoop(
       samplePeakRss();
       if (ctrl.revoked) return;
 
-      if (c.status === "failed")
+      if (c.kernelUsageEvents?.length)
+        accumulatedKernelUsage.push(...c.kernelUsageEvents);
+
+      if (c.status === "failed") {
+        if (c.kernelUsageEvents?.length) {
+          const part = `${pfx}/parts/${run}-p${parts.length}.json`;
+          await put(part, {
+            source,
+            status: "paused",
+            terminal: false,
+            cursor: null,
+            pagesProcessed: 0,
+            raw: 0,
+            processed: 0,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles: [],
+            yards: [],
+            observedVins: [],
+            errors: [],
+            kernelUsageEvents: c.kernelUsageEvents,
+          });
+          parts.push(part);
+          await saveCp();
+        }
         return await cb("failed", {
           error: c.errors.join("; ") || "Chunk failed",
           cp: lastCp,
         });
-
-      if (c.kernelUsageEvents?.length)
-        accumulatedKernelUsage.push(...c.kernelUsageEvents);
+      }
 
       cursor = c.cursor;
-      cpPath = c.checkpointStatePath ?? cpPath;
+      cpPath = c.restart
+        ? c.checkpointStatePath
+        : (c.checkpointStatePath ?? cpPath);
       const hasState = typeof c.checkpointState === "string";
       if (hasState) {
         cpPath =

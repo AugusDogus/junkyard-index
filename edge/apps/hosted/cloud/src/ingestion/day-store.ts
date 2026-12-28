@@ -190,6 +190,11 @@ const claimAttemptRow = Effect.fnUntraced(function* (
       VALUES(${params.source}, ${params.day}::date, 1, false, false, ${params.startedAt}, ${params.runId})
       ON CONFLICT(source, day) DO UPDATE SET
         attempts = d.attempts + 1,
+        validation_rejected = CASE
+          WHEN ${allowSiblingTenant} AND d.last_run_id LIKE 'auto-%' AND d.last_run_id <> ${params.runId}
+            THEN false
+          ELSE d.validation_rejected
+        END,
         last_completed_at = NULL, last_error = NULL,
         last_started_at = ${params.startedAt},
         last_run_id = ${params.runId}

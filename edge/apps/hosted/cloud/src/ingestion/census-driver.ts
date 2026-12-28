@@ -19,6 +19,7 @@ import {
   previousSourceCensus,
   previousSourceYardCounts,
   readSourceCensusPlan,
+  scopedSourcePreviousPublishedAt,
   scopedSourcePrior,
   stageSourceCensusPart,
 } from "../publication/source.ts";
@@ -586,11 +587,18 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly recordingEnabled?: boolean;
   /** Maximum UTC calendar days after `day` during which a finished crawl may still publish (0 = exact same UTC day). */
   readonly publishDayGraceDays?: number;
+  /** Stable plan start timestamp anchored across same-run publish retries (clamped to `day`). */
+  readonly planStartedAt?: number;
+  /** Whether >= 20,000-vehicle publishes defer via progressStore (true for legacy Workers, false for autonomous). */
+  readonly deferLargePublish?: boolean;
+  /** Yard codes owned by a tenant-scoped autonomous run (scopes prior-publish checks to that tenant). */
+  readonly scopedYardCodes?: readonly [string, ...string[]];
   /** Autonomous R2-to-Postgres publish claim mode (enables same-run retries and per-tenant URG isolation). */
   readonly autonomousClaim?: AutonomousPublishClaim;
 }) {
   const { source, day, runId, runner, deadlineMs, hardDeadlineMs, progressStore } = params;
   const republish = params.republish ?? false;
+  const deferLargePublish = params.deferLargePublish ?? true;
   const maxChunks = params.maxChunks ?? MAX_CHUNKS_PER_RUN;
   const resumeDays = params.resumeDays ?? 0;
   const partIoBackoffMs = params.partIoBackoffMs ?? DEFAULT_PART_IO_RETRY_DELAYS_MS;
@@ -665,17 +673,42 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
   const startedAt = yield* Clock.currentTimeMillis;
 
-  const currentUtcDay = new Date(startedAt).toISOString().slice(0, 10);
-  const dayLagDays = Math.round((Date.parse(currentUtcDay) - Date.parse(day)) / 86_400_000);
   const maxDayLagDays = Math.max(0, Math.floor(params.publishDayGraceDays ?? 0));
+  const dayStartMs = Date.parse(`${day}T00:00:00.000Z`);
+  const dayEndMs = Date.parse(`${day}T23:59:59.999Z`);
+
+  const dayLagFor = (ms: number) => {
+    const utcDay = new Date(ms).toISOString().slice(0, 10);
+
+    return Math.round((Date.parse(utcDay) - Date.parse(day)) / 86_400_000);
+  };
+
+  const isWithinDayGrace = (ms: number) => {
+    const lag = dayLagFor(ms);
+
+    return lag >= 0 && lag <= maxDayLagDays;
+  };
+
+  const dayLagDays = dayLagFor(startedAt);
 
   if (dayLagDays < 0 || dayLagDays > maxDayLagDays)
     return { source, day, runId, status: "not_due" } satisfies SourceRunOutcome;
 
   // Publication requires `plan.startedAt` to fall on `day`. When an autonomous crawl
   // started before UTC midnight and publishes within the grace window, anchor the plan
-  // start timestamp to the end of `day` while keeping `startedAt` as the live clock.
-  const planStartedAt = dayLagDays > 0 ? Date.parse(`${day}T23:59:59.999Z`) : startedAt;
+  // start timestamp to the end of `day` (or the stable per-run timestamp) while keeping
+  // `startedAt` as the live clock.
+  const anchoredCandidate =
+    params.planStartedAt !== undefined && Number.isFinite(params.planStartedAt)
+      ? Math.min(Math.trunc(params.planStartedAt), dayEndMs, startedAt)
+      : undefined;
+
+  const planStartedAt =
+    anchoredCandidate !== undefined && anchoredCandidate >= dayStartMs
+      ? anchoredCandidate
+      : dayLagDays > 0
+        ? dayEndMs
+        : startedAt;
 
   const paused = yield* readPausedSources(startedAt);
 
@@ -740,7 +773,17 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
   if (!prior) return { source, day, runId, status: "missing_baseline" } satisfies SourceRunOutcome;
 
-  if (prior.publishedAt >= planStartedAt)
+  const priorPublishedAt =
+    params.autonomousClaim?.kind === "tenant" && params.scopedYardCodes !== undefined
+      ? yield* scopedSourcePreviousPublishedAt(source, [
+          { code: params.scopedYardCodes[0], disposition: "accepted" },
+          ...params.scopedYardCodes
+            .slice(1)
+            .map((code) => ({ code, disposition: "accepted" as const })),
+        ])
+      : prior.publishedAt;
+
+  if (priorPublishedAt >= planStartedAt)
     return { source, day, runId, status: "not_due" } satisfies SourceRunOutcome;
 
   const attempt = yield* recordAttemptStart({
@@ -2434,7 +2477,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       if (batchContinuation === undefined && completedChunks > 0) {
         const now = yield* Clock.currentTimeMillis;
 
-        if (new Date(now).toISOString().slice(0, 10) !== day) {
+        if (!isWithinDayGrace(now)) {
           if (resumeDays > 0 && progressStore && cursor !== undefined) {
             yield* saveCheckpointAndPruneObsolete(takeCheckpoint());
 
@@ -3694,7 +3737,11 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     const publishEffect = Effect.gen(function* () {
       // A retried publish keeps the plan its first pass opened: a census run has one plan.
-      let opened = resumedPublish ? yield* readSourceCensusPlan(identity) : null;
+      let opened =
+        resumedPublish || params.autonomousClaim?.isRetry
+          ? yield* readSourceCensusPlan(identity)
+          : null;
+
       let reopenedConfirmed: readonly string[] | undefined = undefined;
       let reopenedKept: CensusPlan["keptYards"] = undefined;
 
@@ -3703,6 +3750,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       if (
         opened &&
         publishedRunId !== identity.runId &&
+        identity.runId !== runId &&
         (yield* scopedSourcePrior(source, opened.yards)) !== opened.priorAccepted
       ) {
         reopenedConfirmed = opened.confirmedDropYards;
@@ -3840,7 +3888,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       // when remaining time before hardDeadlineMs is below the publish cleanup buffer.
       const shouldDeferPublish =
         progressStore !== undefined &&
-        (totalVehicles >= 20_000 ||
+        ((deferLargePublish && totalVehicles >= 20_000) ||
           (deadlineMs !== undefined && beforePublishMs >= deadlineMs) ||
           resolvePublishLockTimeoutMs(beforePublishMs) === null);
 
@@ -3859,9 +3907,16 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             return { kind: "deferred_deadline" as const };
           }
 
+          const scopeLaterDay = params.autonomousClaim?.kind === "tenant";
+
           const receipt = yield* publishSourceCensus(
             identity,
-            lockTimeoutMs !== null ? { lockTimeoutMs } : undefined,
+            lockTimeoutMs !== null || scopeLaterDay
+              ? {
+                  ...(lockTimeoutMs !== null ? { lockTimeoutMs } : undefined),
+                  ...(scopeLaterDay ? { scopeLaterDayToAcceptedYards: true } : undefined),
+                }
+              : undefined,
           );
 
           const completedAt = yield* Clock.currentTimeMillis;

@@ -55,6 +55,7 @@ export interface PublishPermit {
   readonly manifest: string;
   readonly day?: Day;
   readonly attempt?: number;
+  readonly planStartedAt?: number;
   readonly republish?: boolean;
   readonly [PUBLISH_PERMIT]: true;
 }
@@ -100,6 +101,7 @@ export type AutonomousRunnerState =
       readonly fails: number;
       readonly tries: number;
       readonly startedAt: number;
+      readonly planStartedAt?: number;
       readonly republish?: boolean;
     }
   | {
@@ -180,6 +182,19 @@ export const sourceOfRunnerKey = (k: AutonomousRunnerKey): IngestionSource =>
 
 export const tenantOfRunnerKey = (k: AutonomousRunnerKey): UrgiisTenantCode | null =>
   isUrgiisRunner(k) ? (URGIIS_TENANT_CODES.find((c) => c === k.slice(7)) ?? null) : null;
+
+export function tenantYardCodes(tenantCode: UrgiisTenantCode): readonly [string, ...string[]] {
+  const tenant = URGIIS_TENANTS[tenantCode];
+
+  if ("minimumByYard" in tenant) {
+    const codes = Object.keys(tenant.minimumByYard);
+    const [first, ...rest] = codes;
+
+    if (first !== undefined) return [first, ...rest];
+  }
+
+  return [tenant.yard.code];
+}
 
 export function parseAutonomousSources(raw: string | undefined): readonly AutonomousRunnerKey[] {
   const s = raw?.trim();
@@ -352,6 +367,7 @@ export function createCoordinator(
   canLaunchPending: (k: AutonomousRunnerKey, d: Day) => boolean = () => true,
   isRunnerEnabled: (k: AutonomousRunnerKey) => boolean = () => true,
   isRunnerPaused: (k: AutonomousRunnerKey) => boolean = () => false,
+  isPauseCheckUnavailable: () => boolean = () => false,
 ) {
   let currentDay: Day = initial?.day ?? day;
   const runners = new Map<AutonomousRunnerKey, AutonomousRunnerState>(initial?.runners ?? []);
@@ -411,6 +427,21 @@ export function createCoordinator(
       return;
     }
 
+    if (isPauseCheckUnavailable()) {
+      const existing = runners.get(key);
+
+      if (
+        !existing ||
+        existing.tag === "RUNNING" ||
+        existing.tag === "IDLE" ||
+        isTerminal(existing)
+      ) {
+        runners.set(key, { tag: "INTERRUPTED_DEPLOY", day: runDay, meta });
+      }
+
+      return;
+    }
+
     const g = runnerSharedGroup(key);
 
     if (g && !hasCap(g.group, g.limit, ms)) {
@@ -440,9 +471,17 @@ export function createCoordinator(
     runId: string,
     manifest: string,
     fails: number,
+    ms: number,
     republish?: boolean,
     tries = 0,
+    planStartedAt?: number,
   ) => {
+    const dayStart = Date.parse(`${runDay}T00:00:00.000Z`);
+    const dayEnd = Date.parse(`${runDay}T23:59:59.999Z`);
+
+    const anchored =
+      planStartedAt ?? (ms >= dayStart ? Math.min(Math.trunc(ms), dayEnd) : undefined);
+
     publishQueue.push(key);
     runners.set(key, {
       tag: "PUBLISH_QUEUED",
@@ -452,6 +491,7 @@ export function createCoordinator(
       fails,
       tries,
       startedAt: 0,
+      ...(anchored !== undefined ? { planStartedAt: anchored } : undefined),
       ...(republish ? { republish: true } : undefined),
     });
   };
@@ -472,14 +512,16 @@ export function createCoordinator(
       }
     }
 
-    for (const [k, pendingDay] of [...pendingTriggers]) {
-      const r = runners.get(k);
+    if (!isPauseCheckUnavailable()) {
+      for (const [k, pendingDay] of [...pendingTriggers]) {
+        const r = runners.get(k);
 
-      if (!r || r.tag === "IDLE" || (isTerminal(r) && r.day < pendingDay)) {
-        pendingTriggers.delete(k);
+        if (!r || r.tag === "IDLE" || (isTerminal(r) && r.day < pendingDay)) {
+          pendingTriggers.delete(k);
 
-        if (isRunnerEnabled(k) && !isRunnerPaused(k) && canLaunchPending(k, pendingDay))
-          parkOrLaunch(k, pendingDay, EMPTY_META, ms, fx);
+          if (isRunnerEnabled(k) && !isRunnerPaused(k) && canLaunchPending(k, pendingDay))
+            parkOrLaunch(k, pendingDay, EMPTY_META, ms, fx);
+        }
       }
     }
 
@@ -498,6 +540,7 @@ export function createCoordinator(
         manifest: prev.manifest,
         day: prev.day,
         attempt: nextTries,
+        ...(prev.planStartedAt !== undefined ? { planStartedAt: prev.planStartedAt } : undefined),
         ...(prev.republish ? { republish: true } : undefined),
       } as PublishPermit;
       fx.push({ tag: "StartPublish", permit: activePublish });
@@ -518,7 +561,8 @@ export function createCoordinator(
       return;
     }
 
-    if (isDraining(ms)) runners.set(key, { tag: "INTERRUPTED_DEPLOY", day: runDay, meta });
+    if (isDraining(ms) || isPauseCheckUnavailable())
+      runners.set(key, { tag: "INTERRUPTED_DEPLOY", day: runDay, meta });
     else launch(key, runDay, meta, ms, fx);
   };
 
@@ -548,7 +592,17 @@ export function createCoordinator(
     else if (outcome.kind === "rejected")
       runners.set(key, { tag: "REJECTED", day: cur.day, error: outcome.error });
     else if (cur.tries < MAX_PUBLISH_ATTEMPTS)
-      enqueuePub(key, cur.day, cur.runId, cur.manifest, cur.fails + 1, cur.republish, cur.tries);
+      enqueuePub(
+        key,
+        cur.day,
+        cur.runId,
+        cur.manifest,
+        cur.fails + 1,
+        ms,
+        cur.republish,
+        cur.tries,
+        cur.planStartedAt,
+      );
     else
       runners.set(key, {
         tag: "HELD_FAILED",
@@ -626,6 +680,9 @@ export function createCoordinator(
             ...(activePublish.attempt !== undefined
               ? { attempt: activePublish.attempt }
               : undefined),
+            ...(activePublish.planStartedAt !== undefined
+              ? { planStartedAt: activePublish.planStartedAt }
+              : undefined),
             ...(activePublish.republish ? { republish: true } : undefined),
           }
         : null,
@@ -637,7 +694,7 @@ export function createCoordinator(
     trigger(key: AutonomousRunnerKey, ms: number, triggerDay: Day = currentDay, republish = false) {
       if (triggerDay > currentDay) advanceDay(triggerDay);
 
-      if (!isRunnerEnabled(key) || isRunnerPaused(key)) {
+      if (!isRunnerEnabled(key) || isRunnerPaused(key) || isPauseCheckUnavailable()) {
         return {
           ok: false as const,
           skipped: !isRunnerEnabled(key) ? ("not_enabled" as const) : ("paused" as const),
@@ -707,6 +764,7 @@ export function createCoordinator(
           creds.runId,
           cb.manifest,
           r.meta.fails,
+          ms,
           r.meta.republish,
         );
       } else if (cb.kind === "failed") {
@@ -830,7 +888,7 @@ export function createCoordinator(
 
           if (found?.runId === r.lease.runId) {
             fx.push({ tag: "DestroyContainer", key: k, runId: r.lease.runId });
-            enqueuePub(k, r.day, r.lease.runId, found.manifest, r.meta.fails, r.meta.republish);
+            enqueuePub(k, r.day, r.lease.runId, found.manifest, r.meta.fails, ms, r.meta.republish);
           } else if (ms - r.beatAt > WATCHDOG_HEARTBEAT_TIMEOUT_MS) {
             fx.push({ tag: "DestroyContainer", key: k, runId: r.lease.runId });
 

@@ -1129,9 +1129,15 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       import("./urgiis-history"),
       import("./urgiis-configuration"),
     ]);
-    const filteredTenants = context.urgiisTenantCode
-      ? URGIIS_TENANTS.filter((t) => t.code === context.urgiisTenantCode)
-      : undefined;
+    const filteredTenants =
+      context.urgiisTenantCode !== undefined
+        ? URGIIS_TENANTS.filter((t) => t.code === context.urgiisTenantCode)
+        : undefined;
+    if (filteredTenants !== undefined && filteredTenants.length === 0) {
+      throw new Error(
+        `Unknown URG IIS tenant code: "${context.urgiisTenantCode}". Refusing to fall back to all ${URGIIS_TENANTS.length} URG tenants.`,
+      );
+    }
     const run = context.urgiisRun;
     const capture = run ? captureUrgiisChunk(run, cursor.checksum) : undefined;
     const previousCursor =

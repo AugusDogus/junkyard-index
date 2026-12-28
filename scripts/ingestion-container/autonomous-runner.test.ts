@@ -1274,5 +1274,159 @@ describe("Autonomous container runner loop, manifest/cursor offload, drain flush
       releaseHungChunk();
       while (hungRunner.isRunning) await new Promise((r) => setTimeout(r, 10));
     }
+
+    // 6. R2-B P2 #1: Failed chunks still save kernelUsageEvents so monthly spend caps never undercount.
+    {
+      const r2k = new Map<string, string>();
+      const failedCbs: Array<{ cp?: string | null; error?: string }> = [];
+      const seenContexts: unknown[] = [];
+      const ckKey = "progress/v2/2026-12-27/aero/checkpoint.json";
+      const failEvent = {
+        id: "k-fail-1",
+        source: "aero",
+        mode: "headless",
+        startedAt: 1_000,
+        endedAt: 2_500,
+      };
+      const fetchK = (async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
+        const url = new URL(
+          typeof input === "string" ? input : input.toString(),
+        );
+        const body = typeof init?.body === "string" ? init.body : "";
+        if (url.pathname.includes("/storage/")) {
+          const key = url.pathname.split("/storage/")[1] ?? "";
+          if (init?.method === "PUT") {
+            r2k.set(key, body);
+            return new Response(null, { status: 204 });
+          }
+          const hit = r2k.get(key);
+          return hit !== undefined
+            ? new Response(hit, { status: 200 })
+            : new Response(null, { status: 404 });
+        }
+        if (url.pathname === "/internal/run/failed") {
+          failedCbs.push(JSON.parse(body));
+        }
+        return Response.json({ ok: true }, { status: 200 });
+      }) as typeof fetch;
+
+      const runner1 = createAutonomousRunner({
+        secret: "sec",
+        heartbeatMs: 60_000,
+        fetchImpl: fetchK,
+        runChunk: async () => ({
+          status: "failed",
+          terminal: false,
+          cursor: { step: "bad" },
+          vehicles: [],
+          yards: [],
+          observedVins: [],
+          errors: ["kernel session crashed"],
+          kernelUsageEvents: [failEvent],
+        }),
+      });
+      runner1.start(makeStartPayload({ runId: "auto-aero-kernel-fail-1" }));
+      while (runner1.isRunning) await new Promise((r) => setTimeout(r, 10));
+
+      expect(failedCbs).toHaveLength(1);
+      expect(failedCbs[0]?.cp).toBe(`${ckKey}#1`);
+      const savedCp = JSON.parse(r2k.get(ckKey) ?? "{}") as {
+        parts: string[];
+        kernelUsageEvents?: unknown[];
+      };
+      expect(savedCp.kernelUsageEvents).toEqual([failEvent]);
+      expect(savedCp.parts).toHaveLength(1);
+      const savedPart = JSON.parse(r2k.get(savedCp.parts[0] ?? "") ?? "{}") as {
+        kernelUsageEvents?: unknown[];
+      };
+      expect(savedPart.kernelUsageEvents).toEqual([failEvent]);
+
+      // Resume from checkpoint -> next chunk receives accumulated kernelUsageEvents in sourceContext!
+      const runner2 = createAutonomousRunner({
+        secret: "sec",
+        heartbeatMs: 60_000,
+        fetchImpl: fetchK,
+        runChunk: async (payload) => {
+          seenContexts.push(payload.sourceContext);
+          return {
+            status: "complete",
+            terminal: true,
+            cursor: { done: true },
+            vehicles: [],
+            yards: [],
+            observedVins: [],
+            errors: [],
+          };
+        },
+      });
+      runner2.start(
+        makeStartPayload({
+          runId: "auto-aero-kernel-fail-2",
+          checkpointKey: failedCbs[0]?.cp ?? null,
+        }),
+      );
+      while (runner2.isRunning) await new Promise((r) => setTimeout(r, 10));
+      expect(seenContexts).toEqual([{ kernelUsage: [failEvent] }]);
+    }
+
+    // 7. R2-B P2 #3: c.restart clears stale cpPath so old checkpoint state path never leaks into manifest.
+    {
+      const r2r = new Map<string, string>();
+      let completedManifestKey: string | null = null;
+      const runnerRestart = createAutonomousRunner({
+        secret: "sec",
+        heartbeatMs: 60_000,
+        fetchImpl: (async (
+          input: string | URL | Request,
+          init?: RequestInit,
+        ) => {
+          const url = new URL(
+            typeof input === "string" ? input : input.toString(),
+          );
+          const body = typeof init?.body === "string" ? init.body : "";
+          if (url.pathname.includes("/storage/")) {
+            const key = url.pathname.split("/storage/")[1] ?? "";
+            if (init?.method === "PUT") {
+              r2r.set(key, body);
+              return new Response(null, { status: 204 });
+            }
+            return new Response(null, { status: 404 });
+          }
+          if (url.pathname === "/internal/run/complete") {
+            completedManifestKey = (JSON.parse(body) as { manifest?: string })
+              .manifest ?? null;
+          }
+          return Response.json({ ok: true }, { status: 200 });
+        }) as typeof fetch,
+        runChunk: async () => ({
+          status: "complete",
+          terminal: true,
+          restart: true,
+          cursor: { restarted: true },
+          vehicles: [{ vin: "1HGCM82633A009999" }],
+          yards: [{ code: "aero-main" }],
+          observedVins: [],
+          errors: [],
+        }),
+      });
+      runnerRestart.start(
+        makeStartPayload({
+          runId: "auto-aero-restart-clear-cp",
+          previousCheckpointStatePath:
+            "terminal-checkpoint-state/v1/aero/old-run/stale.json.gz",
+          previousCheckpointState: "stale-bytes",
+        }),
+      );
+      while (runnerRestart.isRunning)
+        await new Promise((r) => setTimeout(r, 10));
+      expect(completedManifestKey).not.toBeNull();
+      const manifest = JSON.parse(
+        r2r.get(completedManifestKey ?? "") ?? "{}",
+      ) as { checkpointStatePath?: string };
+      expect(manifest.checkpointStatePath).toBeUndefined();
+    }
   });
 });
