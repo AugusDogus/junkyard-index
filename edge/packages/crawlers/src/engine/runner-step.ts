@@ -11,6 +11,7 @@ import {
   type HeldYardRecord,
   type PartRecord,
   type StagedVehicleEntry,
+  type SyntheticFacts,
   type VehiclePartRef,
 } from "./progress.ts";
 import {
@@ -52,13 +53,13 @@ export interface ChunkStepState<TState extends JsonValue | undefined> {
   readonly badRows: BadRowRecord[];
   readonly enrichmentDiscrepancies: RosterEnrichmentDiscrepancy[];
   readonly heldYards: HeldYardRecord[];
-  readonly duplicateYardIds: Record<string, number>;
+  readonly duplicateYardIds: Record<string, SyntheticFacts[]>;
   readonly discoveredYards: YardDefinition[];
   readonly stagedVehicles: StagedVehicleEntry[];
   readonly vehicleParts: VehiclePartRef[];
   readonly seenYardVins: Set<string>;
   readonly seenPartVins: Set<string>;
-  readonly seenSyntheticByKey: Map<string, ReturnType<typeof syntheticFacts>>;
+  readonly seenSyntheticByKey: Map<string, SyntheticFacts>;
   readonly rejectedDetails: RejectedVehicleDiagnostic[];
   readonly counts: Mutable<EngineCounts>;
   sourceClaimedTotal: number | null;
@@ -90,7 +91,7 @@ const isValidCensusVehicle = Schema.is(CensusVehicle);
 
 export function syntheticFacts(
   v: Pick<CensusVehicle, "year" | "make" | "model" | "row" | "availableDate">,
-) {
+): SyntheticFacts {
   const make = normalizeCanonicalMake(v.make);
 
   const model =
@@ -107,10 +108,7 @@ export function syntheticFacts(
   };
 }
 
-export function mergeSyntheticFacts(
-  a: ReturnType<typeof syntheticFacts>,
-  b: ReturnType<typeof syntheticFacts>,
-) {
+export function mergeSyntheticFacts(a: SyntheticFacts, b: SyntheticFacts): SyntheticFacts | null {
   return a.ymm !== b.ymm ||
     (a.row !== null && b.row !== null && a.row !== b.row) ||
     (a.availableDate !== null && b.availableDate !== null && a.availableDate !== b.availableDate)
@@ -416,20 +414,32 @@ function processCars<TRow, TState extends JsonValue | undefined>(
 
     if (state.seenYardVins.has(yardVinKey)) {
       if (syntheticVin !== null) {
+        const curr = syntheticFacts(stagedVehicle);
         const priorConflict = state.duplicateYardIds[yardVinKey];
-        const prev = state.seenSyntheticByKey.get(yardVinKey);
 
-        const merged =
-          priorConflict !== undefined || prev === undefined
-            ? null
-            : mergeSyntheticFacts(prev, syntheticFacts(stagedVehicle));
+        if (priorConflict !== undefined) {
+          const idx = priorConflict.findIndex((f) => mergeSyntheticFacts(f, curr) !== null);
+
+          if (idx >= 0) {
+            const existing = priorConflict[idx];
+            const merged = existing !== undefined ? mergeSyntheticFacts(existing, curr) : null;
+
+            if (merged !== null) priorConflict[idx] = merged;
+          } else {
+            priorConflict.push(curr);
+          }
+
+          state.counts.duplicates += 1;
+          continue;
+        }
+
+        const prev = state.seenSyntheticByKey.get(yardVinKey);
+        const merged = prev === undefined ? null : mergeSyntheticFacts(prev, curr);
 
         if (merged === null) {
-          state.duplicateYardIds[yardVinKey] = (priorConflict ?? 1) + 1;
-
-          if (priorConflict === undefined)
-            state.counts.accepted = Math.max(0, state.counts.accepted - 1);
-          state.counts.duplicates += priorConflict === undefined ? 2 : 1;
+          state.duplicateYardIds[yardVinKey] = prev !== undefined ? [prev, curr] : [curr];
+          state.counts.accepted = Math.max(0, state.counts.accepted - 1);
+          state.counts.duplicates += 2;
           continue;
         }
 

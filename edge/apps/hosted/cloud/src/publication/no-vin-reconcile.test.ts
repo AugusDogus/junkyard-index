@@ -463,12 +463,12 @@ describe("no-VIN reconcile lifecycle", () => {
 
         expect(obsRows).toEqual([{ vin: realVin, observed_at: obsAt }]);
 
-        // Zero departures written.
-        const [deps] = yield* sql<{
-          n: number;
-        }>`SELECT count(*)::int AS n FROM inventory.vehicle_departure`;
+        // Promotion records the retired synthetic key in vehicle_departure to preserve generation history,
+        // with 0 departures for the promoted real VIN.
+        const deps = yield* sql<{ vin: string; departed_at: number }>`
+          SELECT vin, departed_at::float8 AS departed_at FROM inventory.vehicle_departure`;
 
-        expect(deps?.n).toBe(0);
+        expect(deps).toEqual([{ vin: synthKey, departed_at: day2 }]);
 
         // search.vehicle and search.vehicle_match contain ONLY the real VIN, no ~nv1: row, 0 false alerts.
         const searchRows = yield* sql<{ vin: string; first_seen: number }>`
@@ -1287,6 +1287,261 @@ describe("no-VIN reconcile lifecycle", () => {
             (SELECT coalesce(sum(vehicles),0)::int FROM search.facet_count WHERE source=${YARD.source} AND location_code=${YARD.code}) AS facets`;
 
         expect(counts?.inv).toBe(counts?.facets);
+      }),
+    );
+  });
+
+  test("promotion preserves generation history across 2,001-row page breaks (identical on 1 page and 2 pages) and 60-day later reuse", async () => {
+    await runDb(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        const sql = yield* SqlClient.SqlClient;
+
+        const runPromoReuseScenario = (yard: CensusYard, fillerCount: number, runPrefix: string) =>
+          Effect.gen(function* () {
+            yield* sql`INSERT INTO inventory.yard_arrival_baseline(source, location_code, established_at)
+              VALUES(${yard.source}, ${yard.code}, ${DAY_1 - DAY_MS}) ON CONFLICT DO NOTHING`;
+
+            const keyOf = (gen: number) => {
+              const k = VehicleKey.format({
+                source: yard.source,
+                yard: yard.code,
+                yardId: "X1",
+                gen,
+              });
+
+              if (!k) throw new Error("Invalid synthetic key");
+
+              return k;
+            };
+
+            const x1G1 = keyOf(1);
+            const x1G2 = keyOf(2);
+            const x1G3 = keyOf(3);
+            const realHondaVin = `${runPrefix === "p2" ? "0AA" : "0BB"}00000000000001`;
+            const vinPrefix = runPrefix === "p2" ? "3AA" : "4AA";
+
+            const fillers = Array.from({ length: fillerCount }, (_, i) =>
+              makeVehicle({
+                vin: `${vinPrefix}00000000${String(i + 1).padStart(6, "0")}`,
+                locationCode: yard.code,
+                locationName: yard.name,
+                stockNumber: `FIL-${i + 1}`,
+                year: 2015,
+                make: "Ford",
+                model: "Focus",
+              }),
+            );
+
+            const stage = (
+              runId: string,
+              day: string,
+              claimMs: number,
+              vehicles: readonly CensusVehicle[],
+            ) =>
+              sql.withTransaction(
+                Effect.gen(function* () {
+                  const plan: CensusPlan = {
+                    source: yard.source,
+                    day,
+                    runId,
+                    closureSha256: "d".repeat(64),
+                    startedAt: claimMs - 1_000,
+                    priorAccepted: vehicles.length,
+                    yards: [{ code: yard.code, disposition: "accepted" }],
+                    parts: ["d".repeat(64)],
+                    expected: {
+                      raw: vehicles.length,
+                      processed: vehicles.length,
+                      rejected: 0,
+                      unique: vehicles.length,
+                    },
+                  };
+
+                  yield* sql`INSERT INTO inventory.source_census(source,day,run_id,closure_sha256,plan)
+                    VALUES(${plan.source},${plan.day}::date,${plan.runId},${"d".repeat(64)},${JSON.stringify(plan)}::jsonb)`;
+                  yield* sql`INSERT INTO inventory.source_census_yard(source,day,run_id,code,ordinal,data)
+                    VALUES(${plan.source},${plan.day}::date,${plan.runId},${yard.code},0,${JSON.stringify(yard)}::jsonb)`;
+
+                  const rows = vehicles.map((v, idx) => ({ vin: v.vin, position: idx, data: v }));
+
+                  yield* sql`INSERT INTO inventory.source_census_vehicle(source,day,run_id,vin,code,ordinal,position,data)
+                    SELECT ${plan.source},${plan.day}::date,${plan.runId},r.vin,${yard.code},0,r.position,r.data
+                    FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS r(vin text,position integer,data jsonb)`;
+                  yield* sql`INSERT INTO inventory.source_census_observation(source,day,run_id,vin,code)
+                    SELECT ${plan.source},${plan.day}::date,${plan.runId},r.vin,${yard.code}
+                    FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS r(vin text,position integer,data jsonb)`;
+
+                  return yield* reconcileCensusYards(plan, claimMs);
+                }),
+              );
+
+            const day2 = DAY_1 + DAY_MS;
+            const day3 = DAY_1 + 2 * DAY_MS;
+
+            const toyota = makeVehicle({
+              vin: x1G1,
+              locationCode: yard.code,
+              locationName: yard.name,
+              stockNumber: "X1",
+              year: 2018,
+              make: "Toyota",
+              model: "Camry",
+              availableDate: "2026-12-01",
+            });
+
+            const honda = makeVehicle({
+              vin: x1G1,
+              locationCode: yard.code,
+              locationName: yard.name,
+              stockNumber: "X1",
+              year: 2011,
+              make: "Honda",
+              model: "Civic",
+              availableDate: "2026-12-02",
+            });
+
+            // Day 1: X1 = 2018 Toyota (g1).
+            yield* stage(`${runPrefix}-1`, "2026-12-01", DAY_1, [...fillers, toyota]);
+            // Day 2: X1 = 2011 Honda (g2); g1 marked missing.
+            yield* stage(`${runPrefix}-2`, "2026-12-02", day2, [...fillers, honda]);
+            // Day 3: Honda promoted to real VIN + VIN-less 2018 Toyota listed as X1 -> must mint g3!
+            yield* stage(`${runPrefix}-3`, "2026-12-03", day3, [
+              { ...honda, vin: realHondaVin },
+              ...fillers,
+              toyota,
+            ]);
+
+            const inv = yield* sql<{
+              vin: string;
+              year: number;
+              make: string;
+              first_seen_at: number;
+              missing_since_at: number | null;
+            }>`SELECT vin, year, make, first_seen_at::float8 AS first_seen_at,
+              missing_since_at::float8 AS missing_since_at
+              FROM inventory.vehicle
+              WHERE source=${yard.source} AND location_code=${yard.code}
+                AND vin IN (${realHondaVin}, ${x1G1}, ${x1G2}, ${x1G3})
+              ORDER BY vin`;
+
+            const [g3Search] = yield* sql<{ first_seen: number; alert_eligible: boolean }>`
+              SELECT first_seen::float8 AS first_seen, alert_eligible
+              FROM search.vehicle WHERE vin = ${x1G3}`;
+
+            return { inv, g3Search, realHondaVin, x1G1, x1G3, day2, day3 };
+          });
+
+        // (a) Compare 1-page (5 fillers) vs 2-page (2,000 fillers -> 2,001+ rows across page break).
+        const single = yield* runPromoReuseScenario(
+          { ...YARD, code: "yard-1p", name: "Yard 1P" },
+          5,
+          "p1",
+        );
+
+        const multi = yield* runPromoReuseScenario(
+          { ...YARD, code: "yard-2p", name: "Yard 2P" },
+          2_000,
+          "p2",
+        );
+
+        for (const r of [single, multi]) {
+          expect(r.inv).toEqual([
+            {
+              vin: r.realHondaVin,
+              year: 2011,
+              make: "Honda",
+              first_seen_at: r.day2,
+              missing_since_at: null,
+            },
+            {
+              vin: r.x1G1,
+              year: 2018,
+              make: "Toyota",
+              first_seen_at: DAY_1,
+              missing_since_at: r.day2,
+            },
+            {
+              vin: r.x1G3,
+              year: 2018,
+              make: "Toyota",
+              first_seen_at: r.day3,
+              missing_since_at: null,
+            },
+          ]);
+          expect(r.g3Search).toEqual({ first_seen: sec(r.day3), alert_eligible: true });
+        }
+
+        // (b) Single-page 60-day later reuse: promote X1:g1 to real VIN, then 60 days later list a different car as X1 -> mints g2, NEVER reuses g1!
+        const r60G1 = syntheticKey("REUSE60", 1);
+        const r60G2 = syntheticKey("REUSE60", 2);
+        const realVin60 = "1HGCM82633A099999";
+
+        const anchor = makeVehicle({
+          vin: syntheticKey("ANCHOR60", 1),
+          stockNumber: "ANCHOR60",
+          year: 2019,
+          make: "Subaru",
+          model: "Outback",
+        });
+
+        yield* publishYard(
+          [
+            anchor,
+            makeVehicle({
+              vin: r60G1,
+              stockNumber: "REUSE60",
+              year: 2016,
+              make: "Honda",
+              model: "Civic",
+              availableDate: "2026-12-01",
+            }),
+          ],
+          DAY_1,
+        );
+
+        const day2 = DAY_1 + DAY_MS;
+
+        const promo = yield* publishYard(
+          [
+            anchor,
+            makeVehicle({
+              vin: realVin60,
+              stockNumber: "REUSE60",
+              year: 2016,
+              make: "Honda",
+              model: "Civic",
+              availableDate: "2026-12-01",
+            }),
+          ],
+          day2,
+        );
+
+        expect(promo.promoted).toBe(1);
+
+        // 60 days later, a different car is listed under REUSE60 without a VIN.
+        const day62 = day2 + 60 * DAY_MS;
+
+        yield* publishYard(
+          [
+            anchor,
+            makeVehicle({
+              vin: r60G1,
+              stockNumber: "REUSE60",
+              year: 2020,
+              make: "Ford",
+              model: "Escape",
+              availableDate: "2027-02-01",
+            }),
+          ],
+          day62,
+        );
+
+        const reusedRows = yield* sql<{ vin: string; first_seen_at: number }>`
+          SELECT vin, first_seen_at::float8 AS first_seen_at FROM inventory.vehicle
+          WHERE vin IN (${r60G1}, ${r60G2}) ORDER BY vin`;
+
+        expect(reusedRows).toEqual([{ vin: r60G2, first_seen_at: day62 }]);
       }),
     );
   });

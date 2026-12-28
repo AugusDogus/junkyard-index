@@ -112,7 +112,9 @@ function toStepState<TState extends JsonValue | undefined>(
     badRows: [...b.badRows],
     enrichmentDiscrepancies: [...b.enrichmentDiscrepancies],
     heldYards: [...b.heldYards],
-    duplicateYardIds: { ...b.duplicateYardIds },
+    duplicateYardIds: Object.fromEntries(
+      Object.entries(b.duplicateYardIds ?? {}).map(([k, v]) => [k, [...v]]),
+    ),
     discoveredYards: [...b.discoveredYards],
     stagedVehicles: [],
     vehicleParts: [...b.vehicleParts],
