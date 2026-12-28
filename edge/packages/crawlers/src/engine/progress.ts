@@ -40,6 +40,21 @@ const StagedVehicleEntrySchema = Schema.Struct({
 
 export type StagedVehicleEntry = typeof StagedVehicleEntrySchema.Type;
 
+const PhotoMirrorRequestSchema = Schema.Struct({
+  sourceUrl: nonEmpty,
+  stableKey: nonEmpty,
+});
+
+const PendingPhotoMirrorEntrySchema = Schema.Struct({
+  identityKey: nonEmpty,
+  pageKey: nonEmpty,
+  partKey: nonEmpty,
+  vehicle: CensusVehicle,
+  photoMirror: PhotoMirrorRequestSchema,
+});
+
+export type PendingPhotoMirrorEntry = typeof PendingPhotoMirrorEntrySchema.Type;
+
 const VehiclePartRefSchema = Schema.Struct({
   key: nonEmpty,
   sha256,
@@ -127,6 +142,7 @@ const EngineProgressPayloadSchema = Schema.Struct({
   ),
   discoveredYards: Schema.Array(YardDefinition),
   vehicleParts: Schema.Array(VehiclePartRefSchema),
+  pendingPhotoMirrors: Schema.optionalKey(Schema.Array(PendingPhotoMirrorEntrySchema)),
   sourceState: Schema.optionalKey(Schema.Json),
 });
 

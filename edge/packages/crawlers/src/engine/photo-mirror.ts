@@ -1,12 +1,18 @@
 import { createHash } from "node:crypto";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
+import { ENGINE_LIMITS } from "./limits.ts";
 import type { PhotoMirrorRequest, PhotoMirrorResult } from "./public.ts";
 import type { FetchLike } from "./transport.ts";
+
+export interface PhotoMirrorPreserveOptions {
+  readonly timeoutMs?: number | undefined;
+}
 
 export interface EnginePhotoMirror {
   readonly preserve: (
     request: PhotoMirrorRequest,
     month: string,
+    options?: PhotoMirrorPreserveOptions,
   ) => Effect.Effect<PhotoMirrorResult, Error>;
 }
 
@@ -23,6 +29,7 @@ const DEFAULT_RETENTION_DAYS = 150;
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
 export const MIRRORED_PHOTO_REUSE_MAX_MONTH_DELTA = 2;
+export const MIRRORED_PHOTO_FALLBACK_MAX_MONTH_DELTA = 3;
 
 export function formatUtcMonth(timestampMs: number): string {
   const iso = new Date(timestampMs).toISOString().slice(0, 7);
@@ -66,8 +73,10 @@ export type MirroredPhotoReuseDecision =
 /**
  * Decides whether a vehicle's prior mirrored photo can be reused (current UTC
  * month or either of the 2 preceding UTC months: delta 0, 1, or 2), needs a
- * safe re-copy under the current UTC month (delta >= 3, keeping the old URL on
- * failure), or is a first copy (fail closed to null on failure).
+ * safe re-copy under the current UTC month (delta 3, keeping the old URL on
+ * failure because its worst-case age is <= 123 days < 150-day R2 expiry), or
+ * must fail closed to null on failure (first copy or delta >= 4 where the old
+ * R2 object may already have expired).
  */
 export function classifyMirroredPhotoReuse(
   priorImageUrl: string | null | undefined,
@@ -85,7 +94,14 @@ export function classifyMirroredPhotoReuse(
     return { kind: "reuse", imageUrl: priorImageUrl };
   }
 
-  return { kind: "recopy", priorImageUrl };
+  if (
+    delta > MIRRORED_PHOTO_REUSE_MAX_MONTH_DELTA &&
+    delta <= MIRRORED_PHOTO_FALLBACK_MAX_MONTH_DELTA
+  ) {
+    return { kind: "recopy", priorImageUrl };
+  }
+
+  return { kind: "first-copy" };
 }
 
 function sha256Hex(input: Uint8Array): string {
@@ -138,9 +154,77 @@ function assertValidMonth(month: string): void {
   }
 }
 
+function resolveTimeoutMs(
+  configuredMs: number | undefined,
+  options: PhotoMirrorPreserveOptions | undefined,
+): number {
+  return Math.max(
+    1,
+    Math.min(
+      configuredMs ?? ENGINE_LIMITS.photoMirrorTimeoutMs,
+      options?.timeoutMs ?? ENGINE_LIMITS.photoMirrorTimeoutMs,
+    ),
+  );
+}
+
+async function readPhotoBytesBounded(
+  response: Response,
+  signal: AbortSignal,
+  sourceUrl: string,
+): Promise<
+  | { readonly kind: "ok"; readonly bytes: Uint8Array }
+  | { readonly kind: "oversized"; readonly detail: string }
+> {
+  if (response.body === null) {
+    if (signal.aborted) throw new Error(`Photo download timed out for ${sourceUrl}.`);
+    const buf = new Uint8Array(await response.arrayBuffer());
+
+    return buf.byteLength > MAX_PHOTO_BYTES
+      ? { kind: "oversized", detail: `Body size ${buf.byteLength} B > ${MAX_PHOTO_BYTES} B.` }
+      : { kind: "ok", bytes: buf };
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let onAbort: (() => void) | null = null;
+
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => {
+      reject(new Error(`Photo download timed out for ${sourceUrl}.`));
+      void reader.cancel().catch(() => {});
+    };
+
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  });
+
+  try {
+    for (;;) {
+      const step = await Promise.race([reader.read(), aborted]);
+
+      if (step.done) break;
+      total += step.value.byteLength;
+
+      if (total > MAX_PHOTO_BYTES) {
+        await reader.cancel().catch(() => {});
+
+        return { kind: "oversized", detail: `Body size ${total} B > ${MAX_PHOTO_BYTES} B.` };
+      }
+
+      chunks.push(step.value);
+    }
+
+    return { kind: "ok", bytes: new Uint8Array(Buffer.concat(chunks)) };
+  } finally {
+    if (onAbort !== null) signal.removeEventListener("abort", onAbort);
+  }
+}
+
 async function downloadPhotoBytes(
   sourceUrl: string,
   fetchImpl: FetchLike,
+  signal: AbortSignal,
 ): Promise<
   | {
       readonly kind: "ok";
@@ -157,6 +241,7 @@ async function downloadPhotoBytes(
     const res = await fetchImpl(url, {
       method: "GET",
       redirect: "manual",
+      signal,
       headers: { accept: "image/jpeg,image/png,image/*;q=0.8" },
     });
 
@@ -200,13 +285,13 @@ async function downloadPhotoBytes(
     }
   }
 
-  const buf = new Uint8Array(await response.arrayBuffer());
+  const read = await readPhotoBytesBounded(response, signal, sourceUrl);
+
+  if (read.kind === "oversized") return read;
+
+  const buf = read.bytes;
 
   if (buf.byteLength === 0) return { kind: "missing" };
-
-  if (buf.byteLength > MAX_PHOTO_BYTES) {
-    return { kind: "oversized", detail: `Body size ${buf.byteLength} B > ${MAX_PHOTO_BYTES} B.` };
-  }
 
   const contentType = detectImageType(buf);
 
@@ -215,6 +300,41 @@ async function downloadPhotoBytes(
   }
 
   return { kind: "ok", bytes: buf, contentType };
+}
+
+function runTimedPhotoTask(
+  sourceUrl: string,
+  timeoutMs: number,
+  task: (signal: AbortSignal) => Promise<PhotoMirrorResult>,
+): Effect.Effect<PhotoMirrorResult, Error> {
+  return Effect.gen(function* () {
+    const controller = new AbortController();
+    const handle = setTimeout(() => controller.abort(), timeoutMs);
+
+    const res = yield* Effect.tryPromise({
+      try: () => task(controller.signal),
+      catch: (cause) =>
+        controller.signal.aborted
+          ? new Error(`Photo mirror timed out after ${timeoutMs} ms for ${sourceUrl}.`)
+          : cause instanceof Error
+            ? cause
+            : new Error(String(cause)),
+    }).pipe(
+      Effect.timeoutOption(timeoutMs),
+      Effect.ensuring(
+        Effect.sync(() => {
+          clearTimeout(handle);
+          controller.abort();
+        }),
+      ),
+    );
+
+    return Option.isSome(res)
+      ? res.value
+      : yield* Effect.fail(
+          new Error(`Photo mirror timed out after ${timeoutMs} ms for ${sourceUrl}.`),
+        );
+  });
 }
 
 /**
@@ -228,16 +348,24 @@ export function createRemoteR2PhotoMirror(input: {
   readonly appOrigin: string;
   readonly fetchImpl?: FetchLike | undefined;
   readonly delayFn?: ((ms: number) => Promise<void>) | undefined;
+  readonly timeoutMs?: number | undefined;
 }): EnginePhotoMirror {
   const apiBase = input.apiOrigin.replace(/\/+$/u, "");
   const appOrigin = normalizeAppOrigin(input.appOrigin);
   const send = input.fetchImpl ?? globalThis.fetch;
   const delay = input.delayFn ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
 
-  const putWithRetry = async (target: string, init: RequestInit, label: string): Promise<void> => {
+  const putWithRetry = async (
+    target: string,
+    init: RequestInit,
+    signal: AbortSignal,
+    label: string,
+  ): Promise<void> => {
     for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
+      if (signal.aborted) throw new Error(`${label} timed out.`);
+
       try {
-        const res = await send(target, init);
+        const res = await send(target, { ...init, signal });
 
         if (res.ok) {
           await res.body?.cancel().catch(() => {});
@@ -249,7 +377,7 @@ export function createRemoteR2PhotoMirror(input: {
 
         const wait = RETRY_DELAYS_MS[attempt];
 
-        if (wait !== undefined && TRANSIENT_STATUS.has(res.status)) {
+        if (wait !== undefined && !signal.aborted && TRANSIENT_STATUS.has(res.status)) {
           await delay(wait);
           continue;
         }
@@ -258,7 +386,7 @@ export function createRemoteR2PhotoMirror(input: {
       } catch (cause) {
         const wait = RETRY_DELAYS_MS[attempt];
 
-        if (wait !== undefined) {
+        if (wait !== undefined && !signal.aborted) {
           await delay(wait);
           continue;
         }
@@ -271,11 +399,13 @@ export function createRemoteR2PhotoMirror(input: {
   };
 
   return {
-    preserve: (req, month) =>
-      Effect.tryPromise({
-        try: async () => {
+    preserve: (req, month, options) =>
+      runTimedPhotoTask(
+        req.sourceUrl,
+        resolveTimeoutMs(input.timeoutMs, options),
+        async (signal) => {
           assertValidMonth(month);
-          const downloaded = await downloadPhotoBytes(req.sourceUrl, send);
+          const downloaded = await downloadPhotoBytes(req.sourceUrl, send, signal);
 
           if (downloaded.kind !== "ok") return downloaded;
 
@@ -291,6 +421,7 @@ export function createRemoteR2PhotoMirror(input: {
               },
               body: new Uint8Array(downloaded.bytes),
             },
+            signal,
             `Mirrored photo write ${month}/${hash}`,
           );
 
@@ -299,8 +430,7 @@ export function createRemoteR2PhotoMirror(input: {
             imageUrl: `${appOrigin}/api/inventory-photos/m/${month}/${hash}`,
           };
         },
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-      }),
+      ),
   };
 }
 
@@ -310,6 +440,7 @@ export function createInMemoryPhotoMirror(input: {
   readonly fetchImpl: FetchLike;
   readonly now?: (() => number) | undefined;
   readonly retentionDays?: number | undefined;
+  readonly timeoutMs?: number | undefined;
 }): EnginePhotoMirror & {
   readonly downloadCount: () => number;
   readonly savedKeys: () => readonly string[];
@@ -334,12 +465,14 @@ export function createInMemoryPhotoMirror(input: {
 
       return atMs >= entry.createdAtMs && atMs - entry.createdAtMs < retentionMs;
     },
-    preserve: (req, month) =>
-      Effect.tryPromise({
-        try: async () => {
+    preserve: (req, month, options) =>
+      runTimedPhotoTask(
+        req.sourceUrl,
+        resolveTimeoutMs(input.timeoutMs, options),
+        async (signal) => {
           assertValidMonth(month);
           downloads += 1;
-          const downloaded = await downloadPhotoBytes(req.sourceUrl, input.fetchImpl);
+          const downloaded = await downloadPhotoBytes(req.sourceUrl, input.fetchImpl, signal);
 
           if (downloaded.kind !== "ok") return downloaded;
 
@@ -355,7 +488,6 @@ export function createInMemoryPhotoMirror(input: {
             imageUrl: `${appOrigin}/api/inventory-photos/m/${month}/${hash}`,
           };
         },
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-      }),
+      ),
   };
 }

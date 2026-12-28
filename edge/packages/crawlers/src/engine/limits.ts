@@ -26,6 +26,9 @@ export const ENGINE_LIMITS = {
   statedTotalToleranceRatio: 0.05,
   notReadMaxRatio: 0.3,
   maxVehiclesPerPart: 1_000,
+  photoMirrorTimeoutMs: 12_000,
+  photoMirrorSpacingMs: 200,
+  maxPhotoMirrorsPerChunk: 50,
 } as const;
 
 const BOUNDS = {

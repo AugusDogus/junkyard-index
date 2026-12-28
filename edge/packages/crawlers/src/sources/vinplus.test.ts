@@ -714,4 +714,216 @@ describe("VinPlus 7-yard API-only source module", () => {
       ),
     ).toBe(true);
   });
+
+  test("treats HEAD photo-check failures (500, 403, 429, socket error, 200 text/html, stale cached 404) as non-fatal misses and skips HEAD on invalid-VIN stocks", async () => {
+    const usAutoYard = {
+      code: "sterling-heights",
+      name: "US Auto Supply of Sterling Heights",
+      operator: "US Auto Supply of Sterling Heights",
+      address: "7575 18 1/2 Mile Rd",
+      city: "Sterling Heights",
+      state: "MI",
+      stateName: "Michigan",
+      postalCode: "48314",
+      phone: null,
+      email: null,
+      lat: 42.601893504252,
+      lng: -83.036124488316,
+      websiteUrl: `${VINPLUS_APP_ORIGIN}/parts/us-auto-supply`,
+      service: YardService.resolve("vinplus", "sterling-heights"),
+      initialMinimumCount: 1,
+    };
+
+    const source = createVinplusApiOnlySource({
+      source: "vinplus",
+      baseUrl: VINPLUS_APP_ORIGIN,
+      yards: [
+        {
+          operatorId: "us_auto_supply",
+          vendorName: "US Auto Supply",
+          stockPattern: /^STK\d{6}$/u,
+          appUrl: `${VINPLUS_APP_ORIGIN}/parts/us-auto-supply`,
+          configUrl: `${VINPLUS_API}/api/yard-info/us_auto_supply`,
+          requireVinCheckDigit: true,
+          photoPolicy: {
+            kind: "head-check",
+            validateUrl: (raw, stock) =>
+              raw?.trim() === `https://usautosupplymi.com/inventory-photos/${stock}.jpg`
+                ? raw.trim()
+                : null,
+          },
+          yard: usAutoYard,
+        },
+      ],
+    });
+
+    const okVin = validVin("1FAHP3FN", "AW200001");
+    const err500Vin = validVin("1FAHP3FN", "AW200002");
+    const err403Vin = validVin("1FAHP3FN", "AW200003");
+    const err429Vin = validVin("1FAHP3FN", "AW200004");
+    const errSockVin = validVin("1FAHP3FN", "AW200005");
+    const errHtmlVin = validVin("1FAHP3FN", "AW200006");
+    const errStale404Vin = validVin("1FAHP3FN", "AW200007");
+    const fresh404Vin = validVin("1FAHP3FN", "AW200008");
+    const badCheckGood = validVin("1FAHP3FN", "AW200009");
+    const badCheckVin = `${badCheckGood.slice(0, 8)}${badCheckGood[8] === "0" ? "1" : "0"}${badCheckGood.slice(9)}`;
+
+    const rows = [
+      { stock: "STK200001", vin: okVin },
+      { stock: "STK200002", vin: err500Vin },
+      { stock: "STK200003", vin: err403Vin },
+      { stock: "STK200004", vin: err429Vin },
+      { stock: "STK200005", vin: errSockVin },
+      { stock: "STK200006", vin: errHtmlVin },
+      { stock: "STK200007", vin: errStale404Vin },
+      { stock: "STK200008", vin: fresh404Vin },
+      { stock: "STK200009", vin: badCheckVin },
+      { stock: "STK200010", vin: "SHORT123" },
+    ] as const;
+
+    const headUrls: string[] = [];
+
+    const result = await Effect.runPromise(
+      replayRecordedRun({
+        definition: source,
+        recording: {
+          source: "vinplus",
+          day: DAY,
+          runId: "vinplus-head-non-fatal",
+          pages: [makeConfigPage("us_auto_supply")],
+        },
+        wrapFetch: (baseFetch) => async (input, init) => {
+          const url = input instanceof URL ? input.href : input;
+
+          if (url.startsWith("https://usautosupplymi.com/inventory-photos/")) {
+            headUrls.push(url);
+
+            if (url.endsWith("/STK200001.jpg")) {
+              return new Response(null, {
+                status: 200,
+                headers: { "content-type": "image/jpeg", "cf-cache-status": "HIT", age: "86400" },
+              });
+            }
+
+            if (url.endsWith("/STK200002.jpg")) {
+              return new Response("internal error", { status: 500 });
+            }
+
+            if (url.endsWith("/STK200003.jpg")) {
+              return new Response("forbidden", { status: 403 });
+            }
+
+            if (url.endsWith("/STK200004.jpg")) {
+              return new Response("too many requests", {
+                status: 429,
+                headers: { "retry-after": "120" },
+              });
+            }
+
+            if (url.endsWith("/STK200005.jpg")) {
+              throw new Error("ECONNRESET socket hang up");
+            }
+
+            if (url.endsWith("/STK200006.jpg")) {
+              return new Response("<html>soft 404</html>", {
+                status: 200,
+                headers: { "content-type": "text/html; charset=utf-8" },
+              });
+            }
+
+            if (url.endsWith("/STK200007.jpg")) {
+              return new Response("not found", {
+                status: 404,
+                headers: { "content-type": "text/html", "cf-cache-status": "HIT", age: "86400" },
+              });
+            }
+
+            return new Response("not found", {
+              status: 404,
+              headers: { "content-type": "text/html", "cf-cache-status": "BYPASS" },
+            });
+          }
+
+          if (url !== VINPLUS_SEARCH_URL) return baseFetch(input, init);
+          const body = decodeSearchReq(String(init?.body ?? "{}"));
+
+          return new Response(
+            JSON.stringify({
+              success: true,
+              match_count: rows.length,
+              matches: rows.map((r) => ({
+                stock: r.stock,
+                year: 2012,
+                yardLocation: "US Auto Supply",
+                sourceSystem: "crush",
+                vin: r.vin,
+                make: "FORD",
+                model: "FOCUS",
+                dateAdded: "2026-12-26T09:00:00.000",
+                imageUrl: `https://usautosupplymi.com/inventory-photos/${r.stock}.jpg`,
+              })),
+              search_criteria: {
+                yard_id: body.yard_id,
+                year_min: body.year_min,
+                year_max: body.year_max,
+                make: body.make,
+                model: body.model,
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
+    expect(result.deferCount).toBe(0);
+    expect(result.retryLaterCount).toBe(0);
+
+    if (!ChunkRunOutcome.$is("Complete")(result.finalOutcome)) return;
+
+    expect(result.finalOutcome.outcomes).toHaveLength(1);
+    const outcome = result.finalOutcome.outcomes[0];
+    expect(outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)).toBe(true);
+
+    // Invalid-VIN stocks (STK200009 bad check digit, STK200010 short VIN) MUST NOT waste HEAD checks,
+    // and must still be recorded as rejected.
+    expect(headUrls).not.toContain("https://usautosupplymi.com/inventory-photos/STK200009.jpg");
+    expect(headUrls).not.toContain("https://usautosupplymi.com/inventory-photos/STK200010.jpg");
+    expect(headUrls).toHaveLength(8);
+    expect(result.rejectedDetails.some((d) => d.context?.stockNumber === "STK200009")).toBe(true);
+    expect(result.rejectedDetails.some((d) => d.context?.stockNumber === "STK200010")).toBe(true);
+
+    // All 8 valid vehicles publish: STK200001 keeps its verified photo; the 6 failed HEAD checks
+    // and 1 fresh 404 publish with imageUrl: null.
+    const byStock = new Map(result.vehicles.map((e) => [e.vehicle.stockNumber, e.vehicle]));
+    expect(byStock.size).toBe(8);
+    expect(byStock.get("STK200001")?.imageUrl).toBe(
+      "https://usautosupplymi.com/inventory-photos/STK200001.jpg",
+    );
+
+    for (const stock of [
+      "STK200002",
+      "STK200003",
+      "STK200004",
+      "STK200005",
+      "STK200006",
+      "STK200007",
+      "STK200008",
+    ]) {
+      expect(byStock.get(stock)?.imageUrl).toBeNull();
+    }
+
+    // One summarized structured diagnostic warning covers all 6 failure classes (fresh 404 is not an error).
+    const headWarnings = result.warnings.filter((w) => w.includes("HEAD photo-check misses"));
+    expect(headWarnings).toHaveLength(1);
+    const summary = headWarnings[0] ?? "";
+    expect(summary).toContain("sterling-heights: 6 failed");
+    expect(summary).toContain("http-500=1");
+    expect(summary).toContain("http-403=1");
+    expect(summary).toContain("rate-limited-429=1");
+    expect(summary).toContain("network-error=1");
+    expect(summary).toContain("bad-content-type=1");
+    expect(summary).toContain("stale-cache-404=1");
+  });
 });
