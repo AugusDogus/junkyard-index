@@ -196,6 +196,7 @@ export const PageRequest = Schema.Struct({
   extraHeaders: opt(Schema.Record(Schema.String, Schema.String)),
   expectedMime: Schema.Literals(["text/html", "application/json", "application/xml", "image/*"]),
   allowedStatuses: opt(Schema.Array(Schema.Int)),
+  followRedirects: opt(Schema.Boolean),
   allowCrossHostRedirect: opt(Schema.Boolean),
   allowedContentTypes: opt(Schema.Array(Schema.String)),
   streamBody: opt(Schema.Boolean),

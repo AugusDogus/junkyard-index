@@ -262,6 +262,7 @@ function makeCardPageRequest(resolved: ResolvedHollanderYard): PageRequest {
     contentType: "application/x-www-form-urlencoded",
     body: "hdnChangeDisplay=card",
     expectedMime: "text/html",
+    followRedirects: false,
     streamBody: true,
     yardCode: resolved.yard.code,
   };
