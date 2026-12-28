@@ -1090,16 +1090,21 @@ test("broad searches count and page the same vehicles with and without the narro
     "q=ford&sort=oldest&page=1",
     "q=ford&sort=year-desc",
     "q=ford&sort=relevance&yardTypes=all",
-    "q=ford+focus",
     "q=toyota&makes[]=Toyota&colors[]=Blue",
     "arrivalWindow=7d",
     "arrivalWindow=7d&sort=year-asc&yardTypes=full_service",
     "drivetrains[]=AWD&engines[]=V8&trims[]=xl&transmissions[]=Manual",
-    // Postgres splits this model code into words that must stay next to each other.
-    "q=3e5ca",
     "q=ford&lat=41.2&lng=-93&radius=250",
     "colors[]=Blue&lat=41.2&lng=-93&radius=500&sort=distance&yardTypes=all",
     "q=ford&states[]=Iowa&sort=oldest",
+  ];
+
+  // Multi-word and non-make queries read search.vehicle directly so trim words
+  // match via search_tokens (not copied into search.vehicle_match).
+  const trimAwareQueries = [
+    "q=ford+focus",
+    // Postgres splits this model code into words that must stay next to each other.
+    "q=3e5ca",
   ];
 
   // Countable non-distance radius queries read totals from search.yard_point and
@@ -1141,8 +1146,12 @@ test("broad searches count and page the same vehicles with and without the narro
             WHERE right(vin,1)='7'`;
 
           const copied = yield* read(queries);
+          const copiedTrimAware = yield* read(trimAwareQueries);
           const copiedNearby = yield* read(countedNearbyQueries);
           expect(copied.map((page) => page.nbHits > 0)).toEqual(queries.map(() => true));
+          expect(copiedTrimAware.map((page) => page.nbHits > 0)).toEqual(
+            trimAwareQueries.map(() => true),
+          );
           expect(copiedNearby.map((page) => page.nbHits > 0 && page.hits.length > 0)).toEqual(
             countedNearbyQueries.map(() => true),
           );
@@ -1150,6 +1159,7 @@ test("broad searches count and page the same vehicles with and without the narro
           yield* sql`SAVEPOINT counted_from_copy`;
           yield* sql`DELETE FROM search.vehicle_match`;
           expect((yield* read(queries)).map((page) => page.nbHits)).toEqual(queries.map(() => 0));
+          expect(yield* read(trimAwareQueries)).toEqual(copiedTrimAware);
 
           const emptiedNearby = yield* read(countedNearbyQueries);
           expect(emptiedNearby.map((page) => [page.nbHits, page.extraFullServiceCount])).toEqual(
