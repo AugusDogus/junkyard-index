@@ -4,7 +4,7 @@ import { Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import { resolveZipCoordinates, type ZipCoordinatesResult } from "../dashboard-location.ts";
-import { bountyVehicleWhere, type BountyVehicleTarget } from "./vehicle-match.ts";
+import { queryWithVehicleIndex, type BountyVehicleTarget } from "./vehicle-match.ts";
 
 /**
  * Yards with reviewed primary storefront or homepage evidence of shipping parts
@@ -149,9 +149,9 @@ export const findMatchingShippingYards = Effect.fnUntraced(function* (
   limit = 3,
 ): Effect.fn.Return<readonly BountyShippingYard[], never, SqlClient.SqlClient> {
   const sql = yield* SqlClient.SqlClient;
-  const vehicleWhere = bountyVehicleWhere(sql, target);
 
-  const rows = yield* sql`SELECT
+  const rows = yield* queryWithVehicleIndex(sql, target, (vehicleWhere) =>
+    sql`SELECT
       v.source,
       v.location_code,
       coalesce(nullif(trim(y.name), ''), v.card->>'locationName') AS location_name,
@@ -169,8 +169,9 @@ export const findMatchingShippingYards = Effect.fnUntraced(function* (
       AND ${vehicleWhere}
     ORDER BY v.known DESC, v.arrival_ts DESC, v.vin
     LIMIT 400`.pipe(
-    Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(ShippingCandidateRow))),
-    Effect.orElseSucceed(() => []),
+      Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(ShippingCandidateRow))),
+      Effect.orElseSucceed(() => []),
+    ),
   );
 
   interface Bucket {

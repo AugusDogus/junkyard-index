@@ -473,103 +473,117 @@ export const listBountyBoard = Effect.fnUntraced(function* (
     offersByBounty.set(offer.bounty_id, list);
   }
 
-  const bounties: BountySummary[] = [];
+  const enriched = yield* Effect.forEach(
+    rawRows,
+    (row) =>
+      Effect.gen(function* () {
+        const offers = offersByBounty.get(row.id) ?? [];
+        const isBuyer = viewer?.id === row.buyer_user_id;
+        const isClaimedPuller = viewer !== null && viewer.id === row.claimed_by_user_id;
+        const isParty = isBuyer || isClaimedPuller;
+        const lat = isParty ? row.destination_lat : roughDegrees(row.destination_lat);
+        const lng = isParty ? row.destination_lng : roughDegrees(row.destination_lng);
+        const destination = lat !== null && lng !== null ? { lat, lng } : null;
+        // Sorting cars by distance to the destination would give it away.
+        const refPoint = origin ?? (isParty ? destination : null);
+        const match = yield* findMatchingDonors(row, refPoint);
 
-  for (const row of rawRows) {
-    const offers = offersByBounty.get(row.id) ?? [];
-    const isBuyer = viewer?.id === row.buyer_user_id;
-    const isClaimedPuller = viewer !== null && viewer.id === row.claimed_by_user_id;
-    const isParty = isBuyer || isClaimedPuller;
-    const lat = isParty ? row.destination_lat : roughDegrees(row.destination_lat);
-    const lng = isParty ? row.destination_lng : roughDegrees(row.destination_lng);
-    const destination = lat !== null && lng !== null ? { lat, lng } : null;
-    // Sorting cars by distance to the destination would give it away.
-    const refPoint = origin ?? (isParty ? destination : null);
-    const match = yield* findMatchingDonors(row, refPoint);
+        const shippingYards =
+          row.status === "open" && match.count > 0
+            ? yield* findMatchingShippingYards(
+                {
+                  yearMin: row.year_min,
+                  yearMax: row.year_max,
+                  make: row.make,
+                  model: row.model,
+                },
+                refPoint,
+                3,
+              )
+            : [];
 
-    const shippingYards =
-      row.status === "open"
-        ? yield* findMatchingShippingYards(
-            {
-              yearMin: row.year_min,
-              yearMax: row.year_max,
-              make: row.make,
-              model: row.model,
-            },
-            refPoint,
-            3,
-          )
-        : [];
+        const fees = calculateBountyFees(
+          row.bounty_cents,
+          row.shipping_cents,
+          row.platform_fee_bps,
+        );
 
-    const fees = calculateBountyFees(row.bounty_cents, row.shipping_cents, row.platform_fee_bps);
+        const destMiles =
+          origin && destination ? Math.round(milesBetween(origin, destination)) : null;
 
-    const destMiles = origin && destination ? Math.round(milesBetween(origin, destination)) : null;
+        const closestDonorMiles = match.donors[0]?.distanceMiles ?? null;
 
-    const closestDonorMiles = match.donors[0]?.distanceMiles ?? null;
+        if (origin && filter.radiusMiles !== undefined && row.id !== linked) {
+          const reach = filter.radiusMiles + (isParty ? 0 : ROUGH_ERROR_MILES);
+          const destInRange = destMiles !== null && destMiles <= reach;
 
-    if (origin && filter.radiusMiles !== undefined && row.id !== linked) {
-      const reach = filter.radiusMiles + (isParty ? 0 : ROUGH_ERROR_MILES);
-      const destInRange = destMiles !== null && destMiles <= reach;
-      const donorInRange = closestDonorMiles !== null && closestDonorMiles <= filter.radiusMiles;
+          const donorInRange =
+            closestDonorMiles !== null && closestDonorMiles <= filter.radiusMiles;
 
-      if (!destInRange && !donorInRange) continue;
-    }
+          if (!destInRange && !donorInRange) return null;
+        }
 
-    const miles =
-      destMiles !== null && closestDonorMiles !== null
-        ? Math.min(destMiles, closestDonorMiles)
-        : (closestDonorMiles ?? destMiles);
+        const miles =
+          destMiles !== null && closestDonorMiles !== null
+            ? Math.min(destMiles, closestDonorMiles)
+            : (closestDonorMiles ?? destMiles);
 
-    bounties.push({
-      id: row.id,
-      status: row.status satisfies BountyStatus,
-      escrowStatus: row.escrow_status satisfies EscrowStatus,
-      isBuyer,
-      isClaimedPuller,
-      buyerDisplayName: publicName(row.buyer_name, "Buyer"),
-      partName: row.part_name,
-      partNumber: row.part_number,
-      yearMin: row.year_min,
-      yearMax: row.year_max,
-      make: row.make,
-      model: row.model,
-      trim: row.trim,
-      color: row.color,
-      referenceVin: row.reference_vin,
-      preferredYard: row.preferred_yard,
-      notes: row.notes,
-      destinationZip: isParty
-        ? row.destination_zip
-        : row.destination_city === null && row.destination_state === null
-          ? roughZip(row.destination_zip)
-          : "",
-      destinationCity: row.destination_city,
-      destinationState: row.destination_state,
-      distanceMiles: miles,
-      deliveryPreference: row.delivery_preference satisfies DeliveryPreference,
-      bountyCents: row.bounty_cents,
-      shippingCents: row.shipping_cents,
-      platformFeeBps: row.platform_fee_bps,
-      platformFeeCents: row.platform_fee_cents,
-      pullerPayoutCents: fees.pullerPayoutCents,
-      claimedByName:
-        row.claimed_by_user_id === null ? null : publicName(row.claimed_by_name, "Puller"),
-      proofPhotoUrl: isParty ? row.proof_photo_url : null,
-      proofNotes: isParty ? row.proof_notes : null,
-      shippingCarrier: isParty ? row.shipping_carrier : null,
-      trackingNumber: isParty ? row.tracking_number : null,
-      createdAt: row.created_at,
-      claimedAt: row.claimed_at,
-      pulledAt: row.pulled_at,
-      shippedAt: row.shipped_at,
-      completedAt: row.completed_at,
-      matchingDonorCount: match.count,
-      matchingDonors: match.donors,
-      shippingYards,
-      offerCount: offers.length,
-      offers: isBuyer ? offers : offers.filter((offer) => offer.isMine),
-    });
-  }
+        const summary: BountySummary = {
+          id: row.id,
+          status: row.status satisfies BountyStatus,
+          escrowStatus: row.escrow_status satisfies EscrowStatus,
+          isBuyer,
+          isClaimedPuller,
+          buyerDisplayName: publicName(row.buyer_name, "Buyer"),
+          partName: row.part_name,
+          partNumber: row.part_number,
+          yearMin: row.year_min,
+          yearMax: row.year_max,
+          make: row.make,
+          model: row.model,
+          trim: row.trim,
+          color: row.color,
+          referenceVin: row.reference_vin,
+          preferredYard: row.preferred_yard,
+          notes: row.notes,
+          destinationZip: isParty
+            ? row.destination_zip
+            : row.destination_city === null && row.destination_state === null
+              ? roughZip(row.destination_zip)
+              : "",
+          destinationCity: row.destination_city,
+          destinationState: row.destination_state,
+          distanceMiles: miles,
+          deliveryPreference: row.delivery_preference satisfies DeliveryPreference,
+          bountyCents: row.bounty_cents,
+          shippingCents: row.shipping_cents,
+          platformFeeBps: row.platform_fee_bps,
+          platformFeeCents: row.platform_fee_cents,
+          pullerPayoutCents: fees.pullerPayoutCents,
+          claimedByName:
+            row.claimed_by_user_id === null ? null : publicName(row.claimed_by_name, "Puller"),
+          proofPhotoUrl: isParty ? row.proof_photo_url : null,
+          proofNotes: isParty ? row.proof_notes : null,
+          shippingCarrier: isParty ? row.shipping_carrier : null,
+          trackingNumber: isParty ? row.tracking_number : null,
+          createdAt: row.created_at,
+          claimedAt: row.claimed_at,
+          pulledAt: row.pulled_at,
+          shippedAt: row.shipped_at,
+          completedAt: row.completed_at,
+          matchingDonorCount: match.count,
+          matchingDonors: match.donors,
+          shippingYards,
+          offerCount: offers.length,
+          offers: isBuyer ? offers : offers.filter((offer) => offer.isMine),
+        };
+
+        return summary;
+      }),
+    { concurrency: 4 },
+  );
+
+  const bounties = enriched.filter((item): item is BountySummary => item !== null);
 
   const pullerProfile = viewer ? yield* readPullerProfile(viewer.id) : null;
 
