@@ -31,7 +31,12 @@ const bigdNative = decodeFixture(
   ).toString("utf8"),
 );
 
-function makePage(url: string, bodyText: string, status = 200): RecordedPageEntry {
+function makePage(
+  url: string,
+  bodyText: string,
+  status = 200,
+  headers?: Readonly<Record<string, string>>,
+): RecordedPageEntry {
   return {
     envelope: {
       version: 1,
@@ -42,7 +47,7 @@ function makePage(url: string, bodyText: string, status = 200): RecordedPageEntr
       response: {
         status,
         finalUrl: url,
-        headers: { "content-type": "text/html; charset=utf-8" },
+        headers: { "content-type": "text/html; charset=utf-8", ...headers },
       },
     },
     bodyText,
@@ -51,8 +56,11 @@ function makePage(url: string, bodyText: string, status = 200): RecordedPageEntr
 
 function makeRecording(opts?: {
   readonly bootstrapStatus?: number;
+  readonly bootstrapHeaders?: Readonly<Record<string, string>>;
   readonly contactHtml?: string;
+  readonly contactHeaders?: Readonly<Record<string, string>>;
   readonly inventoryHtml?: string;
+  readonly inventoryHeaders?: Readonly<Record<string, string>>;
 }): RecordedRun {
   return {
     source: "bigd",
@@ -63,9 +71,20 @@ function makeRecording(opts?: {
         "https://bigdsalvage.com/",
         "<html><body>Public session</body></html>",
         opts?.bootstrapStatus ?? 200,
+        opts?.bootstrapHeaders,
       ),
-      makePage("https://bigdsalvage.com/contact/", opts?.contactHtml ?? bigdNative.contact),
-      makePage("https://bigdsalvage.com/inventory/", opts?.inventoryHtml ?? bigdNative.opening),
+      makePage(
+        "https://bigdsalvage.com/contact/",
+        opts?.contactHtml ?? bigdNative.contact,
+        200,
+        opts?.contactHeaders,
+      ),
+      makePage(
+        "https://bigdsalvage.com/inventory/",
+        opts?.inventoryHtml ?? bigdNative.opening,
+        200,
+        opts?.inventoryHeaders,
+      ),
     ],
   };
 }
@@ -460,5 +479,47 @@ describe("Big D unified-engine source", () => {
     expect(publishedVins.has(basePrior.vin)).toBe(true);
     expect(publishedVins.has(departedPrior.vin)).toBe(false);
     expect(publishedVins.has(rejectedVinPrior.vin)).toBe(false);
+  });
+
+  test("accepts Cloudflare cache HIT inventory without Age header and logs warning", async () => {
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: BIGD_SOURCE,
+        recording: makeRecording({
+          bootstrapHeaders: {
+            "cf-cache-status": "HIT",
+            age: "2154",
+            "cache-control": "max-age=7200",
+          },
+          contactHeaders: {
+            "cf-cache-status": "EXPIRED",
+            "cache-control": "max-age=7200",
+          },
+          inventoryHeaders: {
+            "cf-cache-status": "HIT",
+            "cache-control": "max-age=7200",
+            server: "cloudflare",
+          },
+        }),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.requestsServed).toBe(3);
+
+    if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
+      const outcome = res.finalOutcome.outcomes[0];
+      expect(outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)).toBe(true);
+
+      if (outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)) {
+        expect(outcome.observedCount).toBe(288);
+      }
+    }
+
+    expect(res.vehicles).toHaveLength(288);
+    expect(res.rejectedDetails).toHaveLength(7);
+    expect(res.warnings).toContain(
+      "Cache HIT without Age header for https://bigdsalvage.com/inventory/ (listing); accepted.",
+    );
   });
 });
