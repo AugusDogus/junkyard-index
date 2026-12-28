@@ -34,7 +34,7 @@ export const verifyCatalogOwnerClocks = Effect.fnUntraced(function* (
   ].map((vin) => ({ ...template, vin }));
 
   const vins = fixture.map((v) => v.vin);
-  const page = { vins, baselined: true, reprojectYard: false };
+  const page = { vins, baselined: true, reprojectYard: false, yardHasSynthetic: false };
 
   const reconcile = (vehicles: typeof fixture, observedVins: string[], at: number) =>
     sql.withTransaction(

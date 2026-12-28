@@ -1,3 +1,6 @@
+import { normalizeCanonicalMake } from "@junkyard-index/inventory/canonical-make";
+import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
+import { VehicleName } from "@junkyard-index/inventory/vehicle-name";
 import { Effect, Result, Schema } from "effect";
 import { inventoryVin } from "../inventory-vin.ts";
 import { EngineLimits, type ResolvedEngineLimits } from "./limits.ts";
@@ -49,11 +52,13 @@ export interface ChunkStepState<TState extends JsonValue | undefined> {
   readonly badRows: BadRowRecord[];
   readonly enrichmentDiscrepancies: RosterEnrichmentDiscrepancy[];
   readonly heldYards: HeldYardRecord[];
+  readonly duplicateYardIds: Record<string, number>;
   readonly discoveredYards: YardDefinition[];
   readonly stagedVehicles: StagedVehicleEntry[];
   readonly vehicleParts: VehiclePartRef[];
   readonly seenYardVins: Set<string>;
   readonly seenPartVins: Set<string>;
+  readonly seenSyntheticByKey: Map<string, ReturnType<typeof syntheticFacts>>;
   readonly rejectedDetails: RejectedVehicleDiagnostic[];
   readonly counts: Mutable<EngineCounts>;
   sourceClaimedTotal: number | null;
@@ -82,6 +87,36 @@ export interface PageStepContext<TRow, TState extends JsonValue | undefined> {
 }
 
 const isValidCensusVehicle = Schema.is(CensusVehicle);
+
+export function syntheticFacts(
+  v: Pick<CensusVehicle, "year" | "make" | "model" | "row" | "availableDate">,
+) {
+  const make = normalizeCanonicalMake(v.make);
+
+  const model =
+    VehicleName.modelKey(make, v.model) ??
+    VehicleName.modelName(make, v.model)
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/gu, "");
+
+  return {
+    ymm: `${v.year}|${make.toUpperCase()}|${model}`,
+    row: v.row?.trim().toUpperCase() || null,
+    availableDate: v.availableDate?.trim() || null,
+  };
+}
+
+export function mergeSyntheticFacts(
+  a: ReturnType<typeof syntheticFacts>,
+  b: ReturnType<typeof syntheticFacts>,
+) {
+  return a.ymm !== b.ymm ||
+    (a.row !== null && b.row !== null && a.row !== b.row) ||
+    (a.availableDate !== null && b.availableDate !== null && a.availableDate !== b.availableDate)
+    ? null
+    : { ymm: a.ymm, row: a.row ?? b.row, availableDate: a.availableDate ?? b.availableDate };
+}
 
 export function validCanonicalVin(vin: string, year: number): string | null {
   const canonical = inventoryVin(vin, String(year));
@@ -317,24 +352,50 @@ function processCars<TRow, TState extends JsonValue | undefined>(
     }
 
     const { vehicle } = res;
+    const allowYardId = definition.identityMode === "vin-or-yard-id";
 
-    if (!isValidCensusVehicle(vehicle)) {
+    const canonicalVin =
+      allowYardId || isValidCensusVehicle(vehicle)
+        ? validCanonicalVin(vehicle.vin, vehicle.year)
+        : null;
+
+    const syntheticVin =
+      allowYardId && canonicalVin === null && vehicle.stockNumber !== null
+        ? VehicleKey.format({
+            source: definition.source,
+            yard: yard.code,
+            yardId: vehicle.stockNumber,
+          })
+        : null;
+
+    const resolvedVin = canonicalVin ?? syntheticVin;
+
+    const stagedVehicle =
+      resolvedVin !== null
+        ? vehicle.vin === resolvedVin
+          ? vehicle
+          : { ...vehicle, vin: resolvedVin }
+        : allowYardId
+          ? { ...vehicle, vin: vehicle.vin || "MISSING" }
+          : vehicle;
+
+    if (!isValidCensusVehicle(allowYardId ? stagedVehicle : vehicle)) {
       reject(yard.code, "Invalid CensusVehicle schema.", null);
       continue;
     }
 
-    const canonicalVin = validCanonicalVin(vehicle.vin, vehicle.year);
-
     const err =
       identityKey.length === 0
         ? "Blank identityKey."
-        : canonicalVin === null
-          ? `Invalid or placeholder VIN "${vehicle.vin}".`
+        : resolvedVin === null
+          ? allowYardId
+            ? "Missing valid VIN and non-empty yard ID."
+            : `Invalid or placeholder VIN "${vehicle.vin}".`
           : vehicle.locationCode !== yard.code
             ? `Vehicle locationCode "${vehicle.locationCode}" != "${yard.code}".`
             : null;
 
-    if (err !== null || canonicalVin === null) {
+    if (err !== null || resolvedVin === null) {
       const { stockNumber, vin: partialVin, year, make, model } = vehicle;
       reject(yard.code, err ?? "Invalid VIN.", canonicalVin, {
         stockNumber,
@@ -347,28 +408,58 @@ function processCars<TRow, TState extends JsonValue | undefined>(
     }
 
     const pv = pageVinsByYard.get(yard.code) ?? new Set<string>();
-    pv.add(canonicalVin);
+    pv.add(resolvedVin);
     pageVinsByYard.set(yard.code, pv);
 
-    const yardVinKey = `${yard.code}::${canonicalVin}`;
-    const partVinKey = `${yard.code}::${partKey.toLowerCase()}::${canonicalVin}`;
+    const yardVinKey = `${yard.code}::${resolvedVin}`;
+    const partVinKey = `${yard.code}::${partKey.toLowerCase()}::${resolvedVin}`;
 
     if (state.seenYardVins.has(yardVinKey)) {
+      if (syntheticVin !== null) {
+        const priorConflict = state.duplicateYardIds[yardVinKey];
+        const prev = state.seenSyntheticByKey.get(yardVinKey);
+
+        const merged =
+          priorConflict !== undefined || prev === undefined
+            ? null
+            : mergeSyntheticFacts(prev, syntheticFacts(stagedVehicle));
+
+        if (merged === null) {
+          state.duplicateYardIds[yardVinKey] = (priorConflict ?? 1) + 1;
+
+          if (priorConflict === undefined)
+            state.counts.accepted = Math.max(0, state.counts.accepted - 1);
+          state.counts.duplicates += priorConflict === undefined ? 2 : 1;
+          continue;
+        }
+
+        state.seenSyntheticByKey.set(yardVinKey, merged);
+        state.stagedVehicles.push({
+          identityKey,
+          pageKey: page.key,
+          partKey,
+          vehicle: stagedVehicle,
+        });
+      }
+
       if (partKey !== YARD_PART_KEY && !state.seenPartVins.has(partVinKey)) {
         state.seenPartVins.add(partVinKey);
         getPart(state.partRecords, yard.code, partKey, page.slice).crossSliceObserved += 1;
       } else state.counts.duplicates += 1;
-
       continue;
     }
 
     state.seenYardVins.add(yardVinKey);
     state.seenPartVins.add(partVinKey);
+
+    if (syntheticVin !== null)
+      state.seenSyntheticByKey.set(yardVinKey, syntheticFacts(stagedVehicle));
+
     state.stagedVehicles.push({
       identityKey,
       pageKey: page.key,
       partKey,
-      vehicle: vehicle.vin === canonicalVin ? vehicle : { ...vehicle, vin: canonicalVin },
+      vehicle: stagedVehicle,
     });
     state.counts.accepted += 1;
   }

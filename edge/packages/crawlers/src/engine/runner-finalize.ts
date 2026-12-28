@@ -1,3 +1,5 @@
+import { normalizeCanonicalMake } from "@junkyard-index/inventory/canonical-make";
+import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import { Effect } from "effect";
 import { VerifiedYardOutcomes } from "./brand.ts";
 import { ENGINE_LIMITS, EngineLimits } from "./limits.ts";
@@ -21,7 +23,7 @@ import {
   type YardDefinition,
   type YardOutcome,
 } from "./public.ts";
-import { validCanonicalVin, type ChunkStepState } from "./runner-step.ts";
+import { syntheticFacts, validCanonicalVin, type ChunkStepState } from "./runner-step.ts";
 
 interface YardCandidate {
   readonly yard: YardDefinition;
@@ -37,6 +39,81 @@ interface YardCandidate {
 
 const norm = (v: string | null | undefined): string => (v ?? "").trim().toUpperCase();
 
+const vinKey = (vin: string): string =>
+  VehicleKey.isSynthetic(vin) ? (VehicleKey.withGeneration(vin, 1) ?? vin) : vin.toUpperCase();
+
+const OPTIONAL_FIELDS = [
+  "row",
+  "availableDate",
+  "imageUrl",
+  "color",
+  "engine",
+  "trim",
+  "transmission",
+  "section",
+  "space",
+  "detailsUrl",
+  "partsUrl",
+  "pricesUrl",
+] as const;
+
+function collapseSyntheticSighting(prev: CensusVehicle, next: CensusVehicle): CensusVehicle {
+  const count = (v: CensusVehicle) => OPTIONAL_FIELDS.filter((k) => Boolean(v[k]?.trim())).length;
+  const [w, f] = count(next) > count(prev) ? [next, prev] : [prev, next];
+  const merged = { ...w };
+
+  for (const k of OPTIONAL_FIELDS) if (!merged[k]?.trim() && f[k]?.trim()) merged[k] = f[k];
+
+  return merged;
+}
+
+function detectIdSchemeChurn(
+  yardCode: string,
+  priorVehicles: readonly CensusVehicle[],
+  publishedEntries: readonly StagedVehicleEntry[],
+): string | null {
+  const priorIds = new Set<string>();
+  const priorYmm = new Map<string, number>();
+  let priorCount = 0;
+
+  for (const v of priorVehicles) {
+    const p = VehicleKey.parse(v.vin);
+
+    if (!p) continue;
+    priorCount += 1;
+    priorIds.add(p.idNorm);
+    const k = syntheticFacts(v).ymm;
+    priorYmm.set(k, (priorYmm.get(k) ?? 0) + 1);
+  }
+
+  if (priorCount < 20) return null;
+
+  let idShared = 0;
+  let ymmShared = 0;
+
+  for (const { vehicle } of publishedEntries) {
+    const p = VehicleKey.parse(vehicle.vin);
+
+    if (!p) continue;
+
+    if (priorIds.has(p.idNorm)) idShared += 1;
+    const k = syntheticFacts(vehicle).ymm;
+    const rem = priorYmm.get(k) ?? 0;
+
+    if (rem > 0) {
+      priorYmm.set(k, rem - 1);
+      ymmShared += 1;
+    }
+  }
+
+  const idOverlap = idShared / priorCount;
+  const ymmOverlap = ymmShared / priorCount;
+
+  return idOverlap < 0.15 && ymmOverlap >= 0.6
+    ? `Yard ${yardCode} non-VIN ID overlap ${(idOverlap * 100).toFixed(1)}% (<15%) with ${(ymmOverlap * 100).toFixed(1)}% YMM overlap (>=60%) across ${priorCount} prior cars.`
+    : null;
+}
+
 function indexUniqueStocks(vehicles: readonly CensusVehicle[]) {
   const map = new Map<string, CensusVehicle>();
   const dupes = new Set<string>();
@@ -47,7 +124,7 @@ function indexUniqueStocks(vehicles: readonly CensusVehicle[]) {
     if (key.length === 0 || dupes.has(key)) continue;
     const prev = map.get(key);
 
-    if (prev !== undefined && prev.vin.toUpperCase() !== v.vin.toUpperCase()) {
+    if (prev !== undefined && vinKey(prev.vin) !== vinKey(v.vin)) {
       map.delete(key);
       dupes.add(key);
     } else map.set(key, v);
@@ -84,6 +161,7 @@ function evaluateYard<TState extends JsonValue | undefined>(
   priorVehicles: readonly CensusVehicle[],
   priorCount: number,
   sliceIndex: ReadonlyMap<string, readonly CensusVehicle[]>,
+  emitWarning?: ((warning: string) => void) | undefined,
 ): YardCandidate | YardOutcome {
   const kept = (reason: KeptYardReason, detail: string, observedCount: number | null) =>
     VerifiedYardOutcomes.kept({ code: yard.code, reason, detail, priorCount, observedCount });
@@ -100,9 +178,68 @@ function evaluateYard<TState extends JsonValue | undefined>(
     return kept("no-pages-visited", `No page completed for ${yard.code}.`, null);
   }
 
-  const publishedEntries = [...yardEntries];
+  const dupPrefix = `${yard.code}::`;
+
+  const heldDuplicates = Object.entries(stepState.duplicateYardIds).flatMap(([k, count]) =>
+    k.startsWith(dupPrefix) ? [[k.slice(dupPrefix.length), count] as const] : [],
+  );
+
+  let heldDuplicateRows = 0;
+
+  for (const [rawVin, count] of heldDuplicates) {
+    heldDuplicateRows += count;
+    emitWarning?.(
+      `Duplicate yard ID "${VehicleKey.parse(rawVin)?.idNorm ?? rawVin}" in yard "${yard.code}" (${count} conflicting rows); holding all matching rows out.`,
+    );
+  }
+
+  const byKey = new Map<string, StagedVehicleEntry>();
+  const realByStock = new Map<string, CensusVehicle[]>();
+
+  for (const e of yardEntries) {
+    const key = `${yard.code}::${e.vehicle.vin}`;
+
+    if (stepState.duplicateYardIds[key] !== undefined) continue;
+
+    if (VehicleKey.isSynthetic(e.vehicle.vin)) {
+      const prev = byKey.get(key);
+      byKey.set(
+        key,
+        prev ? { ...prev, vehicle: collapseSyntheticSighting(prev.vehicle, e.vehicle) } : e,
+      );
+    } else {
+      byKey.set(`${key}::${byKey.size}`, e);
+
+      const idNorm =
+        e.vehicle.stockNumber !== null ? VehicleKey.normalizeYardId(e.vehicle.stockNumber) : null;
+
+      if (idNorm !== null) realByStock.set(idNorm, [...(realByStock.get(idNorm) ?? []), e.vehicle]);
+    }
+  }
+
+  const publishedVins = new Set<string>();
+  const publishedEntries: StagedVehicleEntry[] = [];
+
+  for (const e of byKey.values()) {
+    const p = realByStock.size > 0 ? VehicleKey.parse(e.vehicle.vin) : null;
+
+    const dupOfReal =
+      p !== null &&
+      realByStock
+        .get(p.idNorm)
+        ?.some(
+          (r) =>
+            r.year === e.vehicle.year &&
+            normalizeCanonicalMake(r.make) === normalizeCanonicalMake(e.vehicle.make),
+        );
+
+    publishedVins.add(vinKey(e.vehicle.vin));
+
+    if (!dupOfReal) publishedEntries.push(e);
+  }
+
   const hold = (r: KeptYardReason, d: string) => kept(r, d, publishedEntries.length);
-  const publishedVins = new Set(publishedEntries.map((e) => e.vehicle.vin.toUpperCase()));
+
   const activeDisc = stepState.enrichmentDiscrepancies.filter((d) => d.yardCode === yard.code);
   const stockMap = indexUniqueStocks([...priorVehicles, ...publishedEntries.map((e) => e.vehicle)]);
   const conflictItems: typeof activeDisc = [];
@@ -155,17 +292,36 @@ function evaluateYard<TState extends JsonValue | undefined>(
     reason: string,
     source: "unreadable-slice" | "two-list-conflict",
   ) => {
-    const c = validCanonicalVin(vin, year);
+    const c = VehicleKey.isSynthetic(vin)
+      ? VehicleKey.parse(vin) !== null
+        ? vin
+        : null
+      : validCanonicalVin(vin, year);
 
-    if (c === null || publishedVins.has(c) || keptVins.has(c)) return;
-    keptVins.add(c);
+    if (c === null) return;
+    const k = vinKey(c);
+
+    if (publishedVins.has(k) || keptVins.has(k)) return;
+    keptVins.add(k);
     keptVehicles.push({ vin: c, reason, source });
   };
 
+  for (const [rawVin, count] of heldDuplicates)
+    for (const pv of priorVehicles)
+      if (vinKey(pv.vin) === vinKey(rawVin))
+        keepPrior(
+          pv.vin,
+          pv.year,
+          `Duplicate yard ID conflict (${count} conflicting rows); preserving prior car.`,
+          "two-list-conflict",
+        );
+
   for (const item of conflictItems) {
+    const itemVinKey = item.vin !== null ? vinKey(item.vin) : null;
+
     const matched =
       (item.stockNumber.trim().length > 0 ? stockMap.get(norm(item.stockNumber)) : undefined) ??
-      (item.vin !== null ? priorVehicles.find((pv) => norm(pv.vin) === norm(item.vin)) : undefined);
+      (itemVinKey !== null ? priorVehicles.find((pv) => vinKey(pv.vin) === itemVinKey) : undefined);
 
     if (matched !== undefined)
       keepPrior(matched.vin, matched.year, item.detail, "two-list-conflict");
@@ -218,14 +374,14 @@ function evaluateYard<TState extends JsonValue | undefined>(
   // Exact VIN or exact stock match on a bad row keeps that prior car; nothing else.
   for (const bad of stepState.badRows) {
     if (bad.yardCode !== yard.code) continue;
-    const vinTok = norm(bad.vin);
+    const vinTok = bad.vin !== null && bad.vin.trim().length > 0 ? vinKey(bad.vin.trim()) : "";
     const stockTok = norm(bad.stockNumber);
 
     if (vinTok.length === 0 && stockTok.length === 0) continue;
 
     for (const pv of priorVehicles) {
       if (
-        (vinTok.length > 0 && norm(pv.vin) === vinTok) ||
+        (vinTok.length > 0 && vinKey(pv.vin) === vinTok) ||
         (stockTok.length > 0 && norm(pv.stockNumber) === stockTok)
       ) {
         keepPrior(pv.vin, pv.year, `Bad row matched VIN/stock: ${bad.reason}`, "unreadable-slice");
@@ -243,7 +399,12 @@ function evaluateYard<TState extends JsonValue | undefined>(
   }
 
   const totalAccounted =
-    publishedEntries.length + waiting + totalRejected + sliceUnsettled + conflictItems.length;
+    publishedEntries.length +
+    heldDuplicateRows +
+    waiting +
+    totalRejected +
+    sliceUnsettled +
+    conflictItems.length;
 
   if (yardPart.emptyUnconfirmed && priorVehicles.length === 0)
     return hold("unreadable-opening", `Yard ${yard.code} had unconfirmed empty page.`);
@@ -298,6 +459,10 @@ function evaluateYard<TState extends JsonValue | undefined>(
       "below-minimum-floor",
       `Yard ${yard.code} coverage ${coverage} < floor ${yard.initialMinimumCount}.`,
     );
+
+  const churnDetail = detectIdSchemeChurn(yard.code, priorVehicles, publishedEntries);
+
+  if (churnDetail !== null) return hold("id-scheme-churn", churnDetail);
 
   return {
     yard,
@@ -356,6 +521,7 @@ export function finalizeRunYards<TState extends JsonValue | undefined>(input: {
         priorByYard?.get(yard.code) ?? [],
         priorCountOf(yard.code),
         sliceIndex,
+        input.emitWarning,
       ),
     );
 
@@ -376,6 +542,7 @@ export function finalizeRunYards<TState extends JsonValue | undefined>(input: {
     if (sourceTotalError === null) {
       for (const c of candidates)
         for (const e of c.publishedEntries) {
+          if (VehicleKey.isSynthetic(e.vehicle.vin)) continue;
           const vin = e.vehicle.vin.toUpperCase();
           const list = seenByVin.get(vin) ?? [];
 
@@ -419,10 +586,13 @@ export function finalizeRunYards<TState extends JsonValue | undefined>(input: {
       }
 
       const published = res.publishedEntries.filter(
-        (e) => !omittedSeen.has(`${res.yard.code}::${e.vehicle.vin.toUpperCase()}`),
+        (e) =>
+          VehicleKey.isSynthetic(e.vehicle.vin) ||
+          !omittedSeen.has(`${res.yard.code}::${e.vehicle.vin.toUpperCase()}`),
       );
 
       const keptVehicles = res.keptVehicles.filter((k) => {
+        if (VehicleKey.isSynthetic(k.vin)) return true;
         const vin = k.vin.toUpperCase();
         const prev = keptWinner.get(vin);
 

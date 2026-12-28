@@ -1,3 +1,4 @@
+import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import { Data, Effect } from "effect";
 import { VerifiedYardOutcomes } from "./brand.ts";
 import { ENGINE_LIMITS, EngineLimits, type LimitOverrideError } from "./limits.ts";
@@ -22,7 +23,9 @@ import type {
 import { finalizeRunYards } from "./runner-finalize.ts";
 import {
   executeSinglePageStep,
+  mergeSyntheticFacts,
   resolveAllYards,
+  syntheticFacts,
   type ChunkStepState,
   type RejectedVehicleDiagnostic,
 } from "./runner-step.ts";
@@ -109,11 +112,13 @@ function toStepState<TState extends JsonValue | undefined>(
     badRows: [...b.badRows],
     enrichmentDiscrepancies: [...b.enrichmentDiscrepancies],
     heldYards: [...b.heldYards],
+    duplicateYardIds: { ...b.duplicateYardIds },
     discoveredYards: [...b.discoveredYards],
     stagedVehicles: [],
     vehicleParts: [...b.vehicleParts],
     seenYardVins: new Set(),
     seenPartVins: new Set(),
+    seenSyntheticByKey: new Map(),
     rejectedDetails: [],
     counts: { ...b.counts },
     sourceClaimedTotal: b.sourceClaimedTotal,
@@ -177,6 +182,7 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         badRows: [],
         enrichmentDiscrepancies: [],
         heldYards: [],
+        duplicateYardIds: {},
         discoveredYards: [],
         vehicleParts: [],
         sourceState: started.initialState,
@@ -252,11 +258,22 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       return fail(yield* pack(progress), `Census lifetime expired twice for ${progress.source}.`);
 
     for (const entry of yield* readAllVehicles(input.partStore, state.vehicleParts)) {
-      const vin = entry.vehicle.vin.toUpperCase();
-      state.seenYardVins.add(`${entry.vehicle.locationCode}::${vin}`);
+      const synthetic = VehicleKey.isSynthetic(entry.vehicle.vin);
+      const vin = synthetic ? entry.vehicle.vin : entry.vehicle.vin.toUpperCase();
+      const yardVinKey = `${entry.vehicle.locationCode}::${vin}`;
+
+      state.seenYardVins.add(yardVinKey);
       state.seenPartVins.add(
         `${entry.vehicle.locationCode}::${entry.partKey.toLowerCase()}::${vin}`,
       );
+
+      if (synthetic && state.duplicateYardIds[yardVinKey] === undefined) {
+        const next = syntheticFacts(entry.vehicle);
+        const prev = state.seenSyntheticByKey.get(yardVinKey);
+        const merged = prev === undefined ? next : mergeSyntheticFacts(prev, next);
+
+        if (merged !== null) state.seenSyntheticByKey.set(yardVinKey, merged);
+      }
     }
 
     const flushStaged = () =>
@@ -290,6 +307,7 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       badRows: state.badRows,
       enrichmentDiscrepancies: state.enrichmentDiscrepancies,
       heldYards: state.heldYards,
+      duplicateYardIds: state.duplicateYardIds,
       discoveredYards: state.discoveredYards,
       vehicleParts,
       sourceState: state.sourceState,

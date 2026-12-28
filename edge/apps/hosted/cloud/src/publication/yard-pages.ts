@@ -1,3 +1,4 @@
+import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import { YardPath } from "@junkyard-index/inventory/yard-path";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
@@ -11,9 +12,10 @@ import {
   keepsPartsGaloreVin,
   keepsWrenchApartVin,
 } from "../bristol/owners.ts";
+import { selectPromotions, StoredVehicle } from "./changes.ts";
 import { CensusVehicle, CensusYard, type CensusPlan } from "./contracts.ts";
 import { conflict } from "./source-policy.ts";
-import { reconcileYardInventory, refreshYardFacets } from "./reconcile-yard.ts";
+import { loadVinDecodes, reconcileYardInventory, refreshYardFacets } from "./reconcile-yard.ts";
 
 // The pinned legacy priority list puts these six immediately after Bristol and before VinPlus.
 const higherPriorityThanVinplus = new Set([
@@ -181,6 +183,61 @@ function protectsLiveOwner(source: CensusPlan["source"], old: string, missing: n
   }
 }
 
+const planYardPromotions = Effect.fnUntraced(function* (
+  plan: CensusPlan,
+  code: string,
+  nvRange: { readonly start: string; readonly end: string },
+  indexVersion: number,
+  now: number,
+) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const yardSynth = yield* Schema.decodeUnknownEffect(
+    Schema.Array(Schema.Struct({ vehicle: StoredVehicle, newer: Schema.Boolean })),
+  )(
+    yield* sql`SELECT row_to_json(v) AS vehicle,
+      greatest(v.last_seen_at,coalesce(v.missing_since_at,0),coalesce(o.observed_at,0))>${now} AS newer
+      FROM inventory.vehicle v LEFT JOIN inventory.vehicle_observation o USING(vin)
+      WHERE v.source=${plan.source} AND v.location_code=${code}
+        AND v.vin >= ${nvRange.start} AND v.vin < ${nvRange.end}`,
+  );
+
+  if (!yardSynth.some((r) => r.vehicle.missing_since_at === null))
+    return new Map<string, typeof StoredVehicle.Type>();
+
+  const staged = yield* Schema.decodeUnknownEffect(Schema.Array(CensusVehicle))(
+    (yield* sql<{ data: unknown }>`
+      SELECT v.data FROM inventory.source_census_vehicle v
+      WHERE (v.source,v.day,v.run_id,v.code)=(${plan.source},${plan.day}::date,${plan.runId},${code})
+        AND ((v.vin >= ${nvRange.start} AND v.vin < ${nvRange.end})
+          OR (v.data->>'stockNumber' IS NOT NULL AND btrim(v.data->>'stockNumber') <> ''
+            AND NOT EXISTS (SELECT 1 FROM inventory.vehicle iv WHERE iv.vin = v.vin)))`).map(
+      (r) => r.data,
+    ),
+  );
+
+  const realCandidates = staged.filter((v) => VehicleKey.isRealVin(v.vin));
+
+  if (!realCandidates.length) return new Map<string, typeof StoredVehicle.Type>();
+
+  const approved = selectPromotions(
+    staged,
+    yardSynth.map((r) => r.vehicle),
+    { source: plan.source, code },
+    indexVersion,
+    yield* loadVinDecodes(realCandidates),
+  );
+
+  const promotedVins = new Set([...approved.values()].map((v) => v.vin));
+
+  if (yardSynth.some((r) => r.newer && promotedVins.has(r.vehicle.vin)))
+    return yield* conflict(
+      "A newer observation already owns part of this census. Reconcile the commit claim before publishing.",
+    );
+
+  return approved;
+});
+
 export const reconcileCensusYards = Effect.fnUntraced(function* (
   plan: CensusPlan,
   now: number,
@@ -212,12 +269,32 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (
       yield* sql`SELECT data FROM inventory.source_census_yard WHERE ${key} AND code=${entry.code}`,
     );
 
-    const [status] = yield* sql<{ baselined: boolean; renamed: boolean }>`SELECT
+    const nvRange = VehicleKey.yardPrefix(plan.source, entry.code);
+
+    const [status] = yield* sql<{
+      baselined: boolean;
+      renamed: boolean;
+      has_synthetic: boolean;
+      index_version: number;
+    }>`SELECT
       EXISTS(SELECT 1 FROM inventory.yard_arrival_baseline WHERE source=${plan.source} AND location_code=${entry.code}) AS baselined,
       EXISTS(SELECT 1 FROM inventory.yard WHERE source=${plan.source} AND code=${entry.code} AND
-        (name,city,operator) IS DISTINCT FROM (${yard.data.name},${yard.data.city},${yard.data.operator})) AS renamed`;
+        (name,city,operator) IS DISTINCT FROM (${yard.data.name},${yard.data.city},${yard.data.operator})) AS renamed,
+      ${
+        nvRange !== null
+          ? sql`EXISTS(SELECT 1 FROM inventory.vehicle WHERE source=${plan.source} AND location_code=${entry.code} AND vin >= ${nvRange.start} AND vin < ${nvRange.end})`
+          : sql`false`
+      } AS has_synthetic,
+      (SELECT index_version FROM inventory.publication_bootstrap) AS index_version`;
 
     if (!status) return yield* conflict("Unable to read the publishing yard's prior state.");
+    const plannedFamilies = new Set<string>();
+
+    const approvedPromotions =
+      status.has_synthetic && nvRange !== null
+        ? yield* planYardPromotions(plan, entry.code, nvRange, status.index_version, now)
+        : new Map<string, typeof StoredVehicle.Type>();
+
     let after = "";
     const batchLimit = 2_000;
 
@@ -250,6 +327,9 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (
           vins: members.map((m) => m.vin),
           baselined: status.baselined,
           reprojectYard: status.renamed,
+          yardHasSynthetic: status.has_synthetic,
+          plannedFamilies,
+          approvedPromotions,
         },
       );
 

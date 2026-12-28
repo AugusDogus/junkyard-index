@@ -74,6 +74,19 @@ test("format and parse roundtrip synthetic keys and reject malformed inputs", ()
   expect(VehicleKey.format({ source: "s", yard: "y", yardId: "   " })).toBeNull();
   expect(VehicleKey.format({ source: "s", yard: "y", yardId: "1", gen: 0 })).toBeNull();
   expect(VehicleKey.format({ source: "s", yard: "y", yardId: "1", gen: 1.5 })).toBeNull();
+
+  // withGeneration preserves encoded segments without double-encoding.
+  expect(VehicleKey.withGeneration("~nv1:autorecycler:ario%3Aabc-1:A%3AB%20C:g1", 2)).toBe(
+    "~nv1:autorecycler:ario%3Aabc-1:A%3AB%20C:g2",
+  );
+  expect(VehicleKey.withGeneration("1HGCM82633A004352", 2)).toBeNull();
+  expect(VehicleKey.withGeneration("~nv1:s:y:ID:g1", 0)).toBeNull();
+
+  expect(VehicleKey.yardPrefix("autorecycler", "ario:1")).toEqual({
+    start: "~nv1:autorecycler:ario%3A1:",
+    end: "~nv1:autorecycler:ario%3A1;",
+  });
+  expect(VehicleKey.yardPrefix("", "yard")).toBeNull();
 });
 
 test("isSynthetic, isRealVin, and displayVin isolate ~nv1: while passing real and odd VINs untouched", () => {
