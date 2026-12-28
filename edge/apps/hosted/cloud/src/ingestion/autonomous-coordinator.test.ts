@@ -2,6 +2,7 @@ import { activeIngestionSources } from "@junkyard-index/inventory/source";
 import { describe, expect, test } from "bun:test";
 import { Schema } from "effect";
 import {
+  activeAutonomousSources,
   AUTONOMOUS_RUN_ID_PREFIX,
   authorizeScopedR2Key,
   canStartAutonomousRunner,
@@ -11,11 +12,15 @@ import {
   MAX_COOLDOWNS_PER_DAY,
   MAX_FAILURE_ATTEMPTS,
   MAX_LAUNCH_TIMEOUTS_PER_DAY,
+  MAX_PUBLISH_ATTEMPTS,
   MAX_TOTAL_CRASH_RESTARTS_PER_DAY,
   MAX_ZERO_PROGRESS_CRASH_RESTARTS,
   mintRunLease,
   parseAutonomousSources,
   projectSourceDayRollup,
+  PUBLISH_PAUSED_RETRY_DELAY_MS,
+  PUBLISH_RETRY_BASE_DELAY_MS,
+  PUBLISH_RETRY_MAX_DELAY_MS,
   PUBLISH_TIMEOUT_MS,
   runnerSharedGroup,
   sanitizeAutonomousSegment,
@@ -641,5 +646,290 @@ describe("Empty-env legacy equivalence and Phase 2 coordinator conditions", () =
     const tick = coord.watchdogTick(T0 + 120_000);
     expect(tick.effects.filter((e) => e.tag === "StartContainer")).toEqual([]);
     expect(coord.runners.get("aero")).toEqual({ tag: "IDLE" });
+  });
+
+  test("R3-A P2 #3 & #4: finishPublish applies bounded retry backoff without head-of-line blocking, and transient paused publish resumes on unpause without day rejection", () => {
+    let paused: ReadonlySet<string> = new Set();
+    let seq = 0;
+
+    const coord = createCoordinator(
+      DAY,
+      (k, d, ms) => {
+        seq += 1;
+
+        return mintRunLease(k, d, ms, `s${seq}`, `tok-${seq}`);
+      },
+      undefined,
+      () => true,
+      () => true,
+      (k) => paused.has(k),
+    );
+
+    coord.trigger("aero", T0);
+    coord.trigger("byot", T0);
+    const aeroRun = coord.runners.get("aero");
+    const byotRun = coord.runners.get("byot");
+
+    if (aeroRun?.tag !== "RUNNING" || byotRun?.tag !== "RUNNING")
+      throw new Error("expected aero and byot RUNNING");
+
+    coord.handleCallback(
+      aeroRun.lease,
+      {
+        kind: "complete",
+        manifest: `progress/v2/${DAY}/aero/complete-${aeroRun.lease.runId}.json`,
+      },
+      T0 + 1_000,
+    );
+    coord.handleCallback(
+      byotRun.lease,
+      {
+        kind: "complete",
+        manifest: `progress/v2/${DAY}/byot/complete-${byotRun.lease.runId}.json`,
+      },
+      T0 + 1_500,
+    );
+
+    const aeroPermit1 = coord.state().activePublish;
+
+    if (!aeroPermit1 || aeroPermit1.runnerKey !== "aero")
+      throw new Error("expected aero activePublish attempt 1");
+
+    // Attempt 1 fails transiently -> backs off by PUBLISH_RETRY_BASE_DELAY_MS (15s),
+    // does NOT tight-loop, and immediately lets ready sibling `byot` publish without HOL blocking!
+    const fail1At = T0 + 2_000;
+
+    const fail1 = coord.publishResult(
+      aeroPermit1,
+      { kind: "held_failed", error: "transient lock timeout" },
+      fail1At,
+    );
+
+    expect(fail1.ok).toBe(true);
+
+    const aeroAfterFail1 = coord.runners.get("aero");
+    expect(aeroAfterFail1?.tag).toBe("PUBLISH_QUEUED");
+
+    if (aeroAfterFail1?.tag === "PUBLISH_QUEUED") {
+      expect(aeroAfterFail1.tries).toBe(1);
+      expect(aeroAfterFail1.retryAt).toBe(fail1At + PUBLISH_RETRY_BASE_DELAY_MS);
+    }
+
+    // Sibling `byot` became activePublish immediately!
+    const byotPermit = coord.state().activePublish;
+    expect(byotPermit?.runnerKey).toBe("byot");
+
+    if (!byotPermit) throw new Error("expected byot activePublish");
+
+    coord.publishResult(byotPermit, { kind: "published", accepted: 50 }, fail1At + 500);
+    expect(coord.runners.get("byot")?.tag).toBe("PUBLISHED");
+    expect(coord.state().activePublish).toBeNull();
+
+    // Tick BEFORE retryAt must NOT dispatch StartPublish for aero.
+    const earlyTick = coord.watchdogTick(fail1At + PUBLISH_RETRY_BASE_DELAY_MS - 1);
+    expect(earlyTick.effects.filter((e) => e.tag === "StartPublish")).toEqual([]);
+    expect(coord.state().activePublish).toBeNull();
+
+    // Tick AT retryAt dispatches attempt 2!
+    const retry2At = fail1At + PUBLISH_RETRY_BASE_DELAY_MS;
+    const retry2Tick = coord.watchdogTick(retry2At);
+    expect(retry2Tick.effects.filter((e) => e.tag === "StartPublish")).toHaveLength(1);
+    const aeroPermit2 = coord.state().activePublish;
+    expect(aeroPermit2?.attempt).toBe(2);
+
+    if (!aeroPermit2) throw new Error("expected aero activePublish attempt 2");
+
+    // Transient paused outcome during attempt 2 must NOT reject the day or burn attempt 2!
+    paused = new Set(["aero"]);
+    const pausedAt = retry2At + 1_000;
+
+    const pausedRes = coord.publishResult(
+      aeroPermit2,
+      { kind: "paused", error: "Source aero is paused." },
+      pausedAt,
+    );
+
+    expect(pausedRes.ok).toBe(true);
+    expect(coord.state().activePublish).toBeNull();
+
+    const aeroPaused = coord.runners.get("aero");
+    expect(aeroPaused?.tag).toBe("PUBLISH_QUEUED");
+
+    if (aeroPaused?.tag === "PUBLISH_QUEUED") {
+      expect(aeroPaused.tries).toBe(1);
+      expect(aeroPaused.retryAt).toBe(pausedAt + PUBLISH_PAUSED_RETRY_DELAY_MS);
+    }
+
+    // Even past retryAt, staying paused keeps aero queued without burning attempts or rejecting.
+    const stillPausedTick = coord.watchdogTick(pausedAt + PUBLISH_PAUSED_RETRY_DELAY_MS + 5_000);
+    expect(stillPausedTick.effects.filter((e) => e.tag === "StartPublish")).toEqual([]);
+    expect(coord.runners.get("aero")?.tag).toBe("PUBLISH_QUEUED");
+
+    // Operator unpauses aero -> next watchdog tick dispatches attempt 2 again!
+    paused = new Set();
+    const unpausedAt = pausedAt + PUBLISH_PAUSED_RETRY_DELAY_MS + 10_000;
+    const unpausedTick = coord.watchdogTick(unpausedAt);
+    expect(unpausedTick.effects.filter((e) => e.tag === "StartPublish")).toHaveLength(1);
+    const aeroPermit2Again = coord.state().activePublish;
+    expect(aeroPermit2Again?.attempt).toBe(2);
+
+    if (!aeroPermit2Again) throw new Error("expected aero activePublish attempt 2 after unpause");
+
+    // Second held_failed applies doubled backoff (30s, bounded by PUBLISH_RETRY_MAX_DELAY_MS).
+    const fail2At = unpausedAt + 1_000;
+    coord.publishResult(
+      aeroPermit2Again,
+      { kind: "held_failed", error: "second transient failure" },
+      fail2At,
+    );
+
+    const aeroAfterFail2 = coord.runners.get("aero");
+    expect(aeroAfterFail2?.tag).toBe("PUBLISH_QUEUED");
+
+    if (aeroAfterFail2?.tag === "PUBLISH_QUEUED") {
+      expect(aeroAfterFail2.tries).toBe(2);
+      expect(aeroAfterFail2.retryAt).toBe(
+        fail2At + Math.min(PUBLISH_RETRY_MAX_DELAY_MS, PUBLISH_RETRY_BASE_DELAY_MS * 2),
+      );
+    }
+
+    // Attempt 3 fails transiently -> reaches PUBLISH_RETRY_MAX_DELAY_MS (60s cap) before attempt 4!
+    const retry3At =
+      fail2At + Math.min(PUBLISH_RETRY_MAX_DELAY_MS, PUBLISH_RETRY_BASE_DELAY_MS * 2);
+
+    coord.watchdogTick(retry3At);
+    const aeroPermit3 = coord.state().activePublish;
+    expect(aeroPermit3?.attempt).toBe(3);
+
+    if (!aeroPermit3) throw new Error("expected aero activePublish attempt 3");
+
+    const fail3At = retry3At + 1_000;
+    coord.publishResult(
+      aeroPermit3,
+      { kind: "held_failed", error: "third transient failure" },
+      fail3At,
+    );
+
+    const aeroAfterFail3 = coord.runners.get("aero");
+    expect(aeroAfterFail3?.tag).toBe("PUBLISH_QUEUED");
+
+    if (aeroAfterFail3?.tag === "PUBLISH_QUEUED") {
+      expect(aeroAfterFail3.tries).toBe(3);
+      expect(aeroAfterFail3.retryAt).toBe(fail3At + PUBLISH_RETRY_MAX_DELAY_MS);
+    }
+
+    // Attempt 4 succeeds after hitting the 60s retry cap -> PUBLISHED on the same day!
+    expect(MAX_PUBLISH_ATTEMPTS).toBe(4);
+    const retry4At = fail3At + PUBLISH_RETRY_MAX_DELAY_MS;
+    coord.watchdogTick(retry4At);
+    const aeroPermit4 = coord.state().activePublish;
+    expect(aeroPermit4?.attempt).toBe(4);
+
+    if (!aeroPermit4) throw new Error("expected aero activePublish attempt 4");
+
+    coord.publishResult(aeroPermit4, { kind: "published", accepted: 120 }, retry4At + 500);
+    expect(coord.runners.get("aero")).toEqual({
+      tag: "PUBLISHED",
+      day: DAY,
+      runId: aeroRun.lease.runId,
+      accepted: 120,
+    });
+  });
+
+  test("activeAutonomousSources excludes paused queued publishes while keeping non-paused active and queued publishes", () => {
+    let paused: ReadonlySet<string> = new Set();
+    let seq = 0;
+
+    const coord = createCoordinator(
+      DAY,
+      (k, d, ms) => {
+        seq += 1;
+
+        return mintRunLease(k, d, ms, `s${seq}`, `tok-${seq}`);
+      },
+      undefined,
+      () => true,
+      () => true,
+      (k) => paused.has(k),
+    );
+
+    coord.trigger("aero", T0);
+    const aeroRun = coord.runners.get("aero");
+
+    if (aeroRun?.tag !== "RUNNING") throw new Error("expected aero RUNNING");
+
+    coord.handleCallback(
+      aeroRun.lease,
+      {
+        kind: "complete",
+        manifest: `progress/v2/${DAY}/aero/complete-${aeroRun.lease.runId}.json`,
+      },
+      T0 + 1_000,
+    );
+
+    // Active PUBLISHING source appears in activeAutonomousSources.
+    expect(activeAutonomousSources(coord.snapshot())).toEqual(["aero"]);
+
+    const aeroPermit = coord.state().activePublish;
+
+    if (!aeroPermit) throw new Error("expected aero activePublish");
+
+    // Source paused at publish start -> PUBLISH_QUEUED with paused=true -> excluded from deploy drain!
+    paused = new Set(["aero"]);
+    coord.publishResult(
+      aeroPermit,
+      { kind: "paused", error: "Source aero is paused." },
+      T0 + 2_000,
+    );
+    expect(coord.runners.get("aero")?.tag).toBe("PUBLISH_QUEUED");
+    expect(activeAutonomousSources(coord.snapshot())).toEqual([]);
+
+    // Non-paused queued + publishing siblings still appear while paused aero stays excluded.
+    coord.trigger("byot", T0 + 3_000);
+    coord.trigger("harrys", T0 + 3_000);
+    const byotRun = coord.runners.get("byot");
+    const harrysRun = coord.runners.get("harrys");
+
+    if (byotRun?.tag !== "RUNNING" || harrysRun?.tag !== "RUNNING")
+      throw new Error("expected byot and harrys RUNNING");
+
+    coord.handleCallback(
+      byotRun.lease,
+      {
+        kind: "complete",
+        manifest: `progress/v2/${DAY}/byot/complete-${byotRun.lease.runId}.json`,
+      },
+      T0 + 4_000,
+    );
+    coord.handleCallback(
+      harrysRun.lease,
+      {
+        kind: "complete",
+        manifest: `progress/v2/${DAY}/harrys/complete-${harrysRun.lease.runId}.json`,
+      },
+      T0 + 4_500,
+    );
+
+    expect(coord.runners.get("byot")?.tag).toBe("PUBLISHING");
+    expect(coord.runners.get("harrys")?.tag).toBe("PUBLISH_QUEUED");
+    expect(activeAutonomousSources(coord.snapshot()).sort()).toEqual(["byot", "harrys"]);
+
+    // Unpausing aero after publish finishes makes aero active again on the next watchdog tick.
+    const byotPermit = coord.state().activePublish;
+
+    if (!byotPermit) throw new Error("expected byot activePublish");
+
+    coord.publishResult(byotPermit, { kind: "published", accepted: 10 }, T0 + 5_000);
+    const harrysPermit = coord.state().activePublish;
+
+    if (!harrysPermit) throw new Error("expected harrys activePublish");
+
+    coord.publishResult(harrysPermit, { kind: "published", accepted: 20 }, T0 + 5_500);
+    expect(activeAutonomousSources(coord.snapshot())).toEqual([]);
+
+    paused = new Set();
+    coord.watchdogTick(T0 + 2_000 + PUBLISH_PAUSED_RETRY_DELAY_MS);
+    expect(coord.runners.get("aero")?.tag).toBe("PUBLISHING");
+    expect(activeAutonomousSources(coord.snapshot())).toEqual(["aero"]);
   });
 });

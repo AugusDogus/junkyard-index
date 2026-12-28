@@ -1234,6 +1234,10 @@ export const createAutonomousCoordinatorDo = (
     const runtime = createAutonomousDoRuntime({
       storage: deps.storage,
       bucket: deps.bucket,
+      kernelUsageStore: deps.publishHooks.kernelUsageStore ?? {
+        merge: (source, month, events) =>
+          mergeKernelUsageEntries(deps.bucket, source, month, events).pipe(Effect.asVoid),
+      },
       leaseFactory: deps.leaseFactory,
       now,
       utcDay,

@@ -118,7 +118,24 @@ async function runAutonomousLoop(
   let cpState: unknown = p.previousCheckpointState;
   let cpPath: string | undefined = p.previousCheckpointStatePath;
   const parts: string[] = [];
-  const accumulatedKernelUsage: unknown[] = [];
+  const isRecord = (v: unknown): v is Record<string, unknown> =>
+    typeof v === "object" && v !== null && !Array.isArray(v);
+  const kernelUsageById = new Map<string, Record<string, unknown>>();
+  const mergeKernelUsageInto = (
+    target: Map<string, Record<string, unknown>>,
+    events: Iterable<unknown> | undefined,
+  ) => {
+    if (!events) return;
+    for (const ev of events) {
+      if (!isRecord(ev) || typeof ev.id !== "string" || ev.id.length === 0)
+        continue;
+      const prev = target.get(ev.id);
+      target.set(
+        ev.id,
+        prev ? { ...prev, ...ev, endedAt: ev.endedAt ?? prev.endedAt } : ev,
+      );
+    }
+  };
   let lastCp: string | null = p.checkpointKey ?? null;
   let timer: ReturnType<typeof setInterval> | null = null;
   let chunkSeq = 0;
@@ -147,15 +164,21 @@ async function runAutonomousLoop(
   };
 
   const buildChunkSourceContext = (): unknown => {
-    if (accumulatedKernelUsage.length === 0) return p.sourceContext;
-    if (typeof p.sourceContext === "object" && p.sourceContext !== null) {
-      const sc = p.sourceContext as Record<string, unknown>;
-      if ("kernelUsageError" in sc && sc.kernelUsageError !== undefined)
+    if (kernelUsageById.size === 0) return p.sourceContext;
+    if (isRecord(p.sourceContext)) {
+      if (p.sourceContext.kernelUsageError !== undefined)
         return p.sourceContext;
-      const existing = Array.isArray(sc.kernelUsage) ? sc.kernelUsage : [];
-      return { ...sc, kernelUsage: [...existing, ...accumulatedKernelUsage] };
+      const merged = new Map<string, Record<string, unknown>>();
+      mergeKernelUsageInto(
+        merged,
+        Array.isArray(p.sourceContext.kernelUsage)
+          ? p.sourceContext.kernelUsage
+          : undefined,
+      );
+      mergeKernelUsageInto(merged, kernelUsageById.values());
+      return { ...p.sourceContext, kernelUsage: [...merged.values()] };
     }
-    return { kernelUsage: [...accumulatedKernelUsage] };
+    return { kernelUsage: [...kernelUsageById.values()] };
   };
 
   const isTransientStatus = (status: number) =>
@@ -235,6 +258,10 @@ async function runAutonomousLoop(
     }).catch((err) => {
       if (err instanceof LeaseRevokedError) throw err;
     });
+  const kernelUsageExtra = (): Record<string, unknown> =>
+    kernelUsageById.size > 0
+      ? { kernelUsageEvents: [...kernelUsageById.values()] }
+      : {};
   const saveCp = async () => {
     if (ctrl.revoked) return;
     const ck = `${pfx}/checkpoint.json`;
@@ -242,15 +269,13 @@ async function runAutonomousLoop(
       cursor,
       checkpointStatePath: cpPath,
       parts,
-      ...(accumulatedKernelUsage.length > 0
-        ? { kernelUsageEvents: accumulatedKernelUsage }
-        : {}),
+      ...kernelUsageExtra(),
     });
     lastCp = `${ck}#${parts.length}`;
   };
   const stop = async (route: string, extra: Record<string, unknown>) => {
     await saveCp();
-    await cb(route, { ...extra, cp: lastCp });
+    await cb(route, { ...extra, ...kernelUsageExtra(), cp: lastCp });
   };
   timer = setInterval(() => {
     if (nowFn() - lastChunkActivityAt > maxChunkSilenceMs) {
@@ -283,7 +308,7 @@ async function runAutonomousLoop(
       cpState = undefined;
       if (Array.isArray(s.parts)) parts.push(...(s.parts as string[]));
       if (Array.isArray(s.kernelUsageEvents))
-        accumulatedKernelUsage.push(...s.kernelUsageEvents);
+        mergeKernelUsageInto(kernelUsageById, s.kernelUsageEvents);
       if (cpPath) {
         const stRes = await fetchWithRetry("GET", `${r2}${cpPath}`, {
           headers: hdrs,
@@ -322,7 +347,7 @@ async function runAutonomousLoop(
       if (ctrl.revoked) return;
 
       if (c.kernelUsageEvents?.length)
-        accumulatedKernelUsage.push(...c.kernelUsageEvents);
+        mergeKernelUsageInto(kernelUsageById, c.kernelUsageEvents);
 
       if (c.status === "failed") {
         if (c.kernelUsageEvents?.length) {
@@ -348,6 +373,7 @@ async function runAutonomousLoop(
         }
         return await cb("failed", {
           error: c.errors.join("; ") || "Chunk failed",
+          ...kernelUsageExtra(),
           cp: lastCp,
         });
       }
@@ -430,6 +456,7 @@ async function runAutonomousLoop(
     if (err instanceof LeaseRevokedError || ctrl.revoked) return;
     await cb("failed", {
       error: (err instanceof Error ? err.message : String(err)).slice(0, 500),
+      ...kernelUsageExtra(),
       cp: lastCp,
     }).catch(() => {});
   } finally {

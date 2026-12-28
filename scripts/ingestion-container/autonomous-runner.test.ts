@@ -1396,8 +1396,8 @@ describe("Autonomous container runner loop, manifest/cursor offload, drain flush
             return new Response(null, { status: 404 });
           }
           if (url.pathname === "/internal/run/complete") {
-            completedManifestKey = (JSON.parse(body) as { manifest?: string })
-              .manifest ?? null;
+            completedManifestKey =
+              (JSON.parse(body) as { manifest?: string }).manifest ?? null;
           }
           return Response.json({ ok: true }, { status: 200 });
         }) as typeof fetch,
@@ -1427,6 +1427,126 @@ describe("Autonomous container runner loop, manifest/cursor offload, drain flush
         r2r.get(completedManifestKey ?? "") ?? "{}",
       ) as { checkpointStatePath?: string };
       expect(manifest.checkpointStatePath).toBeUndefined();
+    }
+
+    // 8. R3-B P2 #1: failed and cooldown callbacks carry kernelUsageEvents, and resuming when
+    //    sourceContext.kernelUsage already has the merged event deduplicates by id without double-counting.
+    {
+      const r2m = new Map<string, string>();
+      const callbackBodies: Array<{
+        route: string;
+        body: Record<string, unknown>;
+      }> = [];
+      const seenContexts: unknown[] = [];
+      const ev1 = {
+        id: "kern-r3-1",
+        source: "upullrparts",
+        mode: "headless",
+        startedAt: 1_766_880_000_000,
+        endedAt: 1_766_880_010_000,
+      };
+      const ev2 = {
+        id: "kern-r3-2",
+        source: "upullrparts",
+        mode: "headless",
+        startedAt: 1_766_880_020_000,
+        endedAt: 1_766_880_030_000,
+      };
+
+      const fetchM = (async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
+        const url = new URL(
+          typeof input === "string" ? input : input.toString(),
+        );
+        const body = typeof init?.body === "string" ? init.body : "";
+        if (url.pathname.includes("/storage/")) {
+          const key = url.pathname.split("/storage/")[1] ?? "";
+          if (init?.method === "PUT") {
+            r2m.set(key, body);
+            return new Response(null, { status: 204 });
+          }
+          const found = r2m.get(key);
+          return found !== undefined
+            ? new Response(found, { status: 200 })
+            : new Response(null, { status: 404 });
+        }
+        if (url.pathname.startsWith("/internal/run/")) {
+          callbackBodies.push({
+            route: url.pathname.slice("/internal/run/".length),
+            body: JSON.parse(body) as Record<string, unknown>,
+          });
+        }
+        return Response.json({ ok: true }, { status: 200 });
+      }) as typeof fetch;
+
+      const r1 = createAutonomousRunner({
+        secret: "sec",
+        heartbeatMs: 60_000,
+        fetchImpl: fetchM,
+        runChunk: async () => ({
+          status: "paused",
+          terminal: false,
+          cursor: { page: 1 },
+          vehicles: [],
+          yards: [],
+          observedVins: [],
+          kernelUsageEvents: [ev1],
+          retryAfterMs: 60_000,
+          deferral: { kind: "refusal" },
+          errors: ["429"],
+        }),
+      });
+      r1.start(
+        makeStartPayload({
+          runnerKey: "upullrparts",
+          source: "upullrparts",
+          runId: "auto-upullrparts-r3-1",
+          sourceContext: { kernelUsage: [] },
+        }),
+      );
+      while (r1.isRunning) await new Promise((r) => setTimeout(r, 10));
+
+      const cooldownCb = callbackBodies.find((c) => c.route === "cooldown");
+      expect(cooldownCb?.body.kernelUsageEvents).toEqual([ev1]);
+
+      // Attempt 2 resumes with BOTH sourceContext.kernelUsage=[ev1] (already merged into monthly ledger)
+      // AND checkpointKey containing ev1 -> sourceContext must deduplicate ev1 by id, and failed callback
+      // must carry [ev1, ev2]!
+      const r2Runner = createAutonomousRunner({
+        secret: "sec",
+        heartbeatMs: 60_000,
+        fetchImpl: fetchM,
+        runChunk: async (payload) => {
+          seenContexts.push(payload.sourceContext);
+          return {
+            status: "failed",
+            terminal: false,
+            cursor: { page: 2 },
+            vehicles: [],
+            yards: [],
+            observedVins: [],
+            kernelUsageEvents: [ev2],
+            errors: ["browser disconnected"],
+          };
+        },
+      });
+      r2Runner.start(
+        makeStartPayload({
+          runnerKey: "upullrparts",
+          source: "upullrparts",
+          runId: "auto-upullrparts-r3-2",
+          checkpointKey:
+            typeof cooldownCb?.body.cp === "string" ? cooldownCb.body.cp : null,
+          sourceContext: { kernelUsage: [ev1] },
+        }),
+      );
+      while (r2Runner.isRunning) await new Promise((r) => setTimeout(r, 10));
+
+      expect(seenContexts).toEqual([{ kernelUsage: [ev1] }]);
+      const failedCb = callbackBodies.find((c) => c.route === "failed");
+      expect(failedCb?.body.kernelUsageEvents).toEqual([ev1, ev2]);
     }
   });
 });

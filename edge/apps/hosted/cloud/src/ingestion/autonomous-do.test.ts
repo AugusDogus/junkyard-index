@@ -14,6 +14,7 @@ import {
   Logger,
   Option,
   Redacted,
+  Result,
   Schema,
   Stream,
 } from "effect";
@@ -44,12 +45,18 @@ import { createSourcePause } from "../migrations/source-pause.ts";
 import { createVehicleObservation } from "../migrations/vehicle-observation.ts";
 import { createYardPageContexts } from "../migrations/yard-page-context.ts";
 import { seedSourceCensusBaseline } from "../publication/baseline.ts";
+import { openSourceCensus, refreshOpenSourceCensusPriorAccepted } from "../publication/stage.ts";
 import type { CensusVehicle, CensusYard } from "../publication/contracts.ts";
 import {
   activeAutonomousSources,
   createCoordinator,
   MAX_AUTONOMOUS_DRAIN_TTL_MS,
+  MAX_PUBLISH_ATTEMPTS,
   parseAutonomousSources,
+  PUBLISH_PAUSED_RETRY_DELAY_MS,
+  PUBLISH_RETRY_BASE_DELAY_MS,
+  PUBLISH_RETRY_MAX_DELAY_MS,
+  WATCHDOG_HEARTBEAT_TIMEOUT_MS,
   type AutonomousRunnerKey,
   type AutonomousRunnerState,
   type CoordinatorEffect,
@@ -82,7 +89,12 @@ import {
 } from "../ingestion-worker.ts";
 import { AUTONOMOUS_CONTAINER_INACTIVITY_TIMEOUT_MS } from "./container-do.ts";
 import { recordAttemptStart } from "./day-store.ts";
-import type { HandoffBucket } from "./handoff-store.ts";
+import {
+  mergeKernelUsageEntries,
+  readKernelUsageEntries,
+  type HandoffBucket,
+} from "./handoff-store.ts";
+import { runSourceDailyIngestion } from "./census-driver.ts";
 import type { BetterStackFetch, ProviderReportState } from "./better-stack-providers.ts";
 import { IngestionDay, type ChunkResponse, type IngestionSourceDay } from "./contracts.ts";
 import type { RunDiagnostics } from "./run-diagnostics.ts";
@@ -3675,5 +3687,1213 @@ describe("PR #1282 Opus A/B P1 and P2 regression suite", () => {
     await Effect.runPromise(rt.status());
     // MUST NOT re-send a duplicate ("joliet", "published") heartbeat!
     expect(bsReports).toEqual([["joliet", "published"]]);
+  });
+
+  test("Opus R3 P2s PGlite E2E: URG checkpointStatePath retained on held stop (legacy still deletes), same-run retry reopens plan after live car count change while preserving closure integrity, and paused_source publish stays resumable", async () => {
+    const clientLayer = PgliteClient.layer();
+    const nowMs = Date.now();
+
+    const today = Schema.decodeUnknownSync(IngestionDay)(
+      new Date(nowMs).toISOString().slice(0, 10),
+    );
+
+    const yesterday = Schema.decodeUnknownSync(IngestionDay)(
+      new Date(nowMs - 86_400_000).toISOString().slice(0, 10),
+    );
+
+    const yesterdayStart = Date.parse(`${yesterday}T00:00:00.000Z`);
+
+    const store = new Map<string, string>();
+    const deletedKeys: string[] = [];
+
+    const putText = (k: string, v: string) => {
+      store.set(k, v);
+    };
+
+    const bucket: StreamingAutonomousBucket = {
+      put: (k, s) =>
+        Stream.runCollect(s).pipe(
+          Effect.map((chunks) => {
+            store.set(k, new TextDecoder().decode(Buffer.concat([...chunks])));
+          }),
+        ),
+      get: (k) =>
+        Effect.sync(() => {
+          const text = store.get(k);
+
+          return text === undefined
+            ? null
+            : {
+                body: Stream.make(new TextEncoder().encode(text)),
+                text: () => Effect.succeed(text),
+                httpMetadata: { contentType: "application/json" },
+              };
+        }),
+      delete: (k) =>
+        Effect.sync(() => {
+          deletedKeys.push(k);
+          store.delete(k);
+        }),
+    };
+
+    const makeVehicle = (
+      source: "urgiis" | "aero",
+      vin: string,
+      locationCode: string,
+      dayStr: string,
+    ) => ({
+      source,
+      vin,
+      year: 2018,
+      make: "Honda",
+      model: "Civic",
+      color: "Gray",
+      stockNumber: vin.slice(-6),
+      imageUrl: null,
+      availableDate: `${dayStr}T00:00:00.000Z`,
+      locationCode,
+      locationName: locationCode,
+      locationCity: "Martinsburg",
+      state: "West Virginia",
+      stateAbbr: "WV",
+      lat: 39.4562,
+      lng: -77.9639,
+      section: null,
+      row: null,
+      space: null,
+      detailsUrl: null,
+      partsUrl: null,
+      pricesUrl: null,
+      engine: null,
+      trim: null,
+      transmission: null,
+    });
+
+    const makeYard = (source: "urgiis" | "aero", code: string) => ({
+      source,
+      code,
+      name: code,
+      operator: null,
+      address: null,
+      city: "Martinsburg",
+      state: "West Virginia",
+      postalCode: null,
+      lat: 39.4562,
+      lng: -77.9639,
+      websiteUrl: null,
+      phone: null,
+      email: null,
+    });
+
+    const makeUrgVehicles = (prefix: string, locationCode: string, count: number, dayStr: string) =>
+      Array.from({ length: count }, (_, i) =>
+        makeVehicle("urgiis", `${prefix}${String(i).padStart(9, "0")}`, locationCode, dayStr),
+      );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* setupSchema;
+
+        yield* seedSourceCensusBaseline({
+          source: "urgiis",
+          runId: "seed-urgiis-r3",
+          publishedAt: yesterdayStart - 86_400_000,
+          accepted: 500,
+          sha256: "e".repeat(64),
+          yards: [{ code: "eagle-martinsburg", accepted: 500 }],
+        });
+
+        yield* seedSourceCensusBaseline({
+          source: "aero",
+          runId: "seed-aero-r3",
+          publishedAt: yesterdayStart - 86_400_000,
+          accepted: 50,
+          sha256: "a".repeat(64),
+          yards: [{ code: "aero-main", accepted: 50 }],
+        });
+
+        // Publish yesterday's 500-vehicle urgiis:eagle census so inventory.vehicle + search facets
+        // hold 500 live vehicles in eagle-martinsburg (scopedSourcePrior === 500).
+        const initialVehicles = makeUrgVehicles("1HGCM500", "eagle-martinsburg", 500, yesterday);
+        const yRunId = `auto-urgiis_eagle-${yesterday}-seed`;
+        const yPart0 = `progress/v2/${yesterday}/urgiis:eagle/parts/${yRunId}-p0.json`;
+        const yManifest = `progress/v2/${yesterday}/urgiis:eagle/complete-${yRunId}.json`;
+
+        putText(
+          yPart0,
+          JSON.stringify({
+            source: "urgiis",
+            status: "paused",
+            terminal: false,
+            cursor: null,
+            pagesProcessed: 1,
+            raw: 500,
+            processed: 500,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles: initialVehicles,
+            yards: [makeYard("urgiis", "eagle-martinsburg")],
+            observedVins: initialVehicles.map((v) => ({
+              vin: v.vin,
+              locationCode: "eagle-martinsburg",
+            })),
+            errors: [],
+          }),
+        );
+        putText(
+          yManifest,
+          JSON.stringify({
+            version: 1,
+            runnerKey: "urgiis:eagle",
+            source: "urgiis",
+            day: yesterday,
+            runId: yRunId,
+            parts: [yPart0],
+            cursor: { done: true },
+          }),
+        );
+
+        const seedPub = yield* publishAutonomousManifest({
+          permit: makeTestPermit({
+            runnerKey: "urgiis:eagle",
+            runId: yRunId,
+            manifest: yManifest,
+            day: yesterday,
+            attempt: 1,
+            planStartedAt: yesterdayStart + 3_600_000,
+          }),
+          bucket,
+        });
+
+        expect(seedPub).toEqual({ kind: "published", accepted: 500 });
+
+        // Ensure today's planStartedAt is strictly after yesterday's seed commit timestamp.
+        yield* Effect.sleep(10);
+        const anchoredStart = Date.now();
+
+        // --- 1. R3-A P2 #1: Keep URG manifest checkpointStatePath on held stop (autonomousClaim set) ---
+        const todayVehicles = makeUrgVehicles("1HGCM500", "eagle-martinsburg", 500, today);
+        const eagleRunId = `auto-urgiis_eagle-${today}-r3-1`;
+        const eagleStatePath = `terminal-checkpoint-state/v1/urgiis:eagle/${eagleRunId}/final.json.gz`;
+        const eaglePart0 = `progress/v2/${today}/urgiis:eagle/parts/${eagleRunId}-p0.json`;
+        const eaglePart1 = `progress/v2/${today}/urgiis:eagle/parts/${eagleRunId}-p1.json`;
+        const eagleManifest = `progress/v2/${today}/urgiis:eagle/complete-${eagleRunId}.json`;
+
+        putText(eagleStatePath, "gzip:eagle-terminal-state");
+        putText(
+          eaglePart0,
+          JSON.stringify({
+            source: "urgiis",
+            status: "paused",
+            terminal: false,
+            cursor: null,
+            pagesProcessed: 1,
+            raw: 250,
+            processed: 250,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles: todayVehicles.slice(0, 250),
+            yards: [makeYard("urgiis", "eagle-martinsburg")],
+            observedVins: todayVehicles
+              .slice(0, 250)
+              .map((v) => ({ vin: v.vin, locationCode: "eagle-martinsburg" })),
+            errors: [],
+          }),
+        );
+        putText(
+          eaglePart1,
+          JSON.stringify({
+            source: "urgiis",
+            status: "paused",
+            terminal: false,
+            cursor: null,
+            pagesProcessed: 1,
+            raw: 250,
+            processed: 250,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles: todayVehicles.slice(250, 500),
+            yards: [],
+            observedVins: todayVehicles
+              .slice(250, 500)
+              .map((v) => ({ vin: v.vin, locationCode: "eagle-martinsburg" })),
+            errors: [],
+          }),
+        );
+        putText(
+          eagleManifest,
+          JSON.stringify({
+            version: 1,
+            runnerKey: "urgiis:eagle",
+            source: "urgiis",
+            day: today,
+            runId: eagleRunId,
+            parts: [eaglePart0, eaglePart1],
+            cursor: { done: true, statePath: eagleStatePath },
+            checkpointStatePath: eagleStatePath,
+          }),
+        );
+
+        const deletedCheckpointStates: string[] = [];
+
+        const checkpointStateStore = {
+          load: (path: string) =>
+            Effect.succeed(
+              store.has(path)
+                ? { status: "found" as const, packed: store.get(path) ?? "" }
+                : { status: "missing" as const },
+            ),
+          save: (path: string, packed: string) =>
+            Effect.sync(() => {
+              store.set(path, packed);
+            }),
+          delete: (paths: readonly string[]) =>
+            Effect.sync(() => {
+              for (const p of paths) {
+                deletedCheckpointStates.push(p);
+                store.delete(p);
+              }
+            }),
+        };
+
+        // Trigger a transient SQL error during guardInputs (census-driver.ts held stop without preserveCheckpoint).
+        yield* sql`ALTER TABLE inventory.source_census_published_yard RENAME TO source_census_published_yard_tmp`;
+
+        const heldGuard = yield* publishAutonomousManifest({
+          permit: makeTestPermit({
+            runnerKey: "urgiis:eagle",
+            runId: eagleRunId,
+            manifest: eagleManifest,
+            day: today,
+            attempt: 1,
+            planStartedAt: anchoredStart,
+          }),
+          bucket,
+          checkpointStateStore,
+        });
+
+        yield* sql`ALTER TABLE inventory.source_census_published_yard_tmp RENAME TO source_census_published_yard`;
+
+        expect(heldGuard.kind).toBe("held_failed");
+        // Manifest's terminal checkpoint state MUST NOT have been deleted on held stop!
+        expect(deletedCheckpointStates).not.toContain(eagleStatePath);
+        expect(store.get(eagleStatePath)).toBe("gzip:eagle-terminal-state");
+
+        // 1b. Legacy held stop (autonomousClaim absent) STILL deletes ephemeral checkpointStatePath!
+        const legacyStatePath = `checkpoint-state/v1/${today}/urgiis/legacy-held-state.json.gz`;
+        putText(legacyStatePath, "gzip:legacy-state");
+        yield* sql`DELETE FROM inventory.ingestion_source_day WHERE source = 'urgiis' AND day = ${today}::date`;
+        yield* sql`ALTER TABLE inventory.source_census_published_yard RENAME TO source_census_published_yard_tmp`;
+
+        const legacyHeld = yield* runSourceDailyIngestion({
+          source: "urgiis",
+          day: today,
+          runId: `cf-urgiis-${today}-legacy-held`,
+          runner: {
+            runChunk: () =>
+              Effect.succeed({
+                source: "urgiis" as const,
+                status: "complete" as const,
+                terminal: true,
+                cursor: { done: true },
+                checkpointStatePath: legacyStatePath,
+                pagesProcessed: 1,
+                raw: 500,
+                processed: 500,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: todayVehicles,
+                yards: [makeYard("urgiis", "eagle-martinsburg")],
+                observedVins: todayVehicles.map((v) => ({
+                  vin: v.vin,
+                  locationCode: "eagle-martinsburg",
+                })),
+                errors: [],
+              }),
+          },
+          maxChunks: 2,
+          progressStore: {
+            load: () => Effect.succeed({ status: "missing" }),
+            save: () => Effect.succeed(true),
+            clear: () => Effect.void,
+          },
+          checkpointStateStore,
+        });
+
+        yield* sql`ALTER TABLE inventory.source_census_published_yard_tmp RENAME TO source_census_published_yard`;
+
+        expect(legacyHeld.status).toBe("held");
+        expect(deletedCheckpointStates).toContain(legacyStatePath);
+        expect(store.has(legacyStatePath)).toBe(false);
+
+        // Reset day row so autonomous retry test starts cleanly.
+        yield* sql`DELETE FROM inventory.ingestion_source_day WHERE source = 'urgiis' AND day = ${today}::date`;
+
+        // --- 2. R3-A P2 #2: Same-run retry reopens plan when live car count changes between attempts ---
+        // Attempt 1 opens the census plan with priorAccepted = 500, stages parts, and fails transiently
+        // before commit via a temporary constraint on search.facet_count.
+        yield* sql`ALTER TABLE search.facet_count ADD CONSTRAINT r3_fail_commit CHECK (source <> 'urgiis') NOT VALID`;
+
+        const failBeforeCommit = yield* publishAutonomousManifest({
+          permit: makeTestPermit({
+            runnerKey: "urgiis:eagle",
+            runId: eagleRunId,
+            manifest: eagleManifest,
+            day: today,
+            attempt: 1,
+            planStartedAt: anchoredStart,
+          }),
+          bucket,
+          checkpointStateStore,
+        });
+
+        yield* sql`ALTER TABLE search.facet_count DROP CONSTRAINT r3_fail_commit`;
+
+        expect(failBeforeCommit.kind).toBe("held_failed");
+
+        // Verify the plan was opened with priorAccepted = 500 and is still uncommitted (receipt IS NULL).
+        const openedBefore = yield* sql<{ plan: { priorAccepted: number }; receipt: unknown }>`
+          SELECT plan, receipt FROM inventory.source_census
+          WHERE source = 'urgiis' AND day = ${today}::date AND run_id = ${eagleRunId}
+        `;
+
+        expect(openedBefore).toHaveLength(1);
+        expect(openedBefore[0]?.plan.priorAccepted).toBe(500);
+        expect(openedBefore[0]?.receipt).toBeNull();
+
+        // Simulate another source (`aero`) publishing and claiming 2 of eagle's VINs between
+        // publish attempt 1 and attempt 2 -> live car count for eagle-martinsburg drops from 500 to 498!
+        const aeroVehicles = [
+          makeVehicle("aero", initialVehicles[0]?.vin ?? "1HGCM500000000000", "aero-main", today),
+          makeVehicle("aero", initialVehicles[1]?.vin ?? "1HGCM500000000001", "aero-main", today),
+          ...Array.from({ length: 48 }, (_, i) =>
+            makeVehicle("aero", `2HGCM500${String(i).padStart(9, "0")}`, "aero-main", today),
+          ),
+        ];
+
+        const aeroRunId = `auto-aero-${today}-claim-vins`;
+        const aeroPart0 = `progress/v2/${today}/aero/parts/${aeroRunId}-p0.json`;
+        const aeroManifest = `progress/v2/${today}/aero/complete-${aeroRunId}.json`;
+
+        putText(
+          aeroPart0,
+          JSON.stringify({
+            source: "aero",
+            status: "paused",
+            terminal: false,
+            cursor: null,
+            pagesProcessed: 1,
+            raw: aeroVehicles.length,
+            processed: aeroVehicles.length,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles: aeroVehicles,
+            yards: [makeYard("aero", "aero-main")],
+            observedVins: aeroVehicles.map((v) => ({ vin: v.vin, locationCode: "aero-main" })),
+            errors: [],
+          }),
+        );
+        putText(
+          aeroManifest,
+          JSON.stringify({
+            version: 1,
+            runnerKey: "aero",
+            source: "aero",
+            day: today,
+            runId: aeroRunId,
+            parts: [aeroPart0],
+            cursor: { done: true },
+          }),
+        );
+
+        const aeroPub = yield* publishAutonomousManifest({
+          permit: makeTestPermit({
+            runnerKey: "aero",
+            runId: aeroRunId,
+            manifest: aeroManifest,
+            day: today,
+            attempt: 1,
+            planStartedAt: anchoredStart,
+          }),
+          bucket,
+        });
+
+        expect(aeroPub).toEqual({ kind: "published", accepted: 50 });
+
+        // Verify openSourceCensus invariants before retrying:
+        const [rawPlanRow] = yield* sql<{ plan: Parameters<typeof openSourceCensus>[0] }>`
+          SELECT plan FROM inventory.source_census
+          WHERE source = 'urgiis' AND day = ${today}::date AND run_id = ${eagleRunId}
+        `;
+
+        if (!rawPlanRow) throw new Error("expected opened plan row");
+
+        // 2a. openSourceCensus STILL rejects priorAccepted mismatch!
+        expect(
+          Result.isFailure(
+            yield* Effect.result(openSourceCensus({ ...rawPlanRow.plan, priorAccepted: 498 })),
+          ),
+        ).toBe(true);
+
+        // 2b. openSourceCensus STILL rejects immutable field mutation (expected.unique)!
+        expect(
+          Result.isFailure(
+            yield* Effect.result(
+              openSourceCensus({
+                ...rawPlanRow.plan,
+                expected: { ...rawPlanRow.plan.expected, unique: 499 },
+              }),
+            ),
+          ),
+        ).toBe(true);
+
+        // --- 3. R3-A P2 #4: Transient paused_source during publish returns kind:"paused" (NOT rejected!) ---
+        yield* sql`
+          UPDATE inventory.source_pause
+          SET owner_paused = '["urgiis"]'::jsonb, captured_at = ${anchoredStart}
+          WHERE singleton = true
+        `;
+
+        const pausedAttempt = yield* publishAutonomousManifest({
+          permit: makeTestPermit({
+            runnerKey: "urgiis:eagle",
+            runId: eagleRunId,
+            manifest: eagleManifest,
+            day: today,
+            attempt: 2,
+            planStartedAt: anchoredStart,
+          }),
+          bucket,
+          checkpointStateStore,
+        });
+
+        expect(pausedAttempt).toEqual({ kind: "paused", error: "Source urgiis is paused." });
+
+        // Unpause -> same-run retry refreshes priorAccepted from 500 -> 498 and PUBLISHES cleanly!
+        yield* sql`
+          UPDATE inventory.source_pause
+          SET owner_paused = '[]'::jsonb, captured_at = ${anchoredStart + 1_000}
+          WHERE singleton = true
+        `;
+
+        const retriedPublish = yield* publishAutonomousManifest({
+          permit: makeTestPermit({
+            runnerKey: "urgiis:eagle",
+            runId: eagleRunId,
+            manifest: eagleManifest,
+            day: today,
+            attempt: 2,
+            planStartedAt: anchoredStart,
+          }),
+          bucket,
+          checkpointStateStore,
+        });
+
+        expect(retriedPublish).toEqual({ kind: "published", accepted: 500 });
+
+        // Terminal cursor saved with intact eagleStatePath, AND R2 state object still exists!
+        const savedTenantCursor = Schema.decodeUnknownSync(
+          Schema.fromJsonString(
+            Schema.Struct({ checkpointStatePath: Schema.optionalKey(Schema.String) }),
+          ),
+        )(store.get("terminal-cursor/v1/urgiis:eagle.json") ?? "{}");
+
+        expect(savedTenantCursor.checkpointStatePath).toBe(eagleStatePath);
+        expect(store.get(eagleStatePath)).toBe("gzip:eagle-terminal-state");
+
+        // Committed plan MUST remain immutable even if refreshOpenSourceCensusPriorAccepted runs after commit!
+        const [committedBefore] = yield* sql<{ plan: Parameters<typeof openSourceCensus>[0] }>`
+          SELECT plan FROM inventory.source_census
+          WHERE source = 'urgiis' AND day = ${today}::date AND run_id = ${eagleRunId}
+        `;
+
+        expect(committedBefore?.plan.priorAccepted).toBe(498);
+
+        if (committedBefore) {
+          const noopPlan = yield* refreshOpenSourceCensusPriorAccepted({
+            source: committedBefore.plan.source,
+            day: committedBefore.plan.day,
+            runId: committedBefore.plan.runId,
+            closureSha256: committedBefore.plan.closureSha256,
+          });
+
+          expect(noopPlan.priorAccepted).toBe(498);
+        }
+
+        const [committedAfter] = yield* sql<{ plan: { priorAccepted: number } }>`
+          SELECT plan FROM inventory.source_census
+          WHERE source = 'urgiis' AND day = ${today}::date AND run_id = ${eagleRunId}
+        `;
+
+        expect(committedAfter?.plan.priorAccepted).toBe(498);
+
+        // --- 4. Overlapping-retry PGlite regressions (Reviewer A P2-1) ---
+        // (a) Attempt 1 commits (changing live count from 50 to 48) while Attempt 2 retries -> both return published!
+        const seedSourceLive50 = (src: "aero" | "byot", yardCode: string, vinPrefix: string) =>
+          Effect.gen(function* () {
+            yield* sql`DELETE FROM inventory.vehicle WHERE source = ${src}`;
+            yield* sql`DELETE FROM search.vehicle WHERE source = ${src}`;
+            yield* sql`DELETE FROM search.facet_count WHERE source = ${src}`;
+            yield* sql`DELETE FROM inventory.source_census_vehicle WHERE source = ${src}`;
+            yield* sql`DELETE FROM inventory.source_census_observation WHERE source = ${src}`;
+            yield* sql`DELETE FROM inventory.source_census_yard WHERE source = ${src}`;
+            yield* sql`DELETE FROM inventory.source_census_part WHERE source = ${src}`;
+            yield* sql`DELETE FROM inventory.source_census_published_yard WHERE source = ${src}`;
+            yield* sql`DELETE FROM inventory.source_census WHERE source = ${src}`;
+            yield* sql`DELETE FROM inventory.source_census_baseline WHERE source = ${src}`;
+            yield* sql`DELETE FROM inventory.ingestion_source_day WHERE source = ${src}`;
+
+            yield* seedSourceCensusBaseline({
+              source: src,
+              runId: `seed-${src}-overlap`,
+              publishedAt: yesterdayStart - 86_400_000,
+              accepted: 50,
+              sha256: "b".repeat(64),
+              yards: [{ code: yardCode, accepted: 50 }],
+            });
+
+            const yVehicles = Array.from({ length: 50 }, (_, i) => ({
+              ...makeVehicle(
+                "aero",
+                `${vinPrefix}${String(i).padStart(9, "0")}`,
+                yardCode,
+                yesterday,
+              ),
+              source: src,
+            }));
+
+            const yRun = `auto-${src}-${yesterday}-seed50`;
+            const yPart = `progress/v2/${yesterday}/${src}/parts/${yRun}-p0.json`;
+            const yMan = `progress/v2/${yesterday}/${src}/complete-${yRun}.json`;
+
+            putText(
+              yPart,
+              JSON.stringify({
+                source: src,
+                status: "paused",
+                terminal: false,
+                cursor: null,
+                pagesProcessed: 1,
+                raw: 50,
+                processed: 50,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: yVehicles,
+                yards: [{ ...makeYard("aero", yardCode), source: src }],
+                observedVins: yVehicles.map((v) => ({ vin: v.vin, locationCode: yardCode })),
+                errors: [],
+              }),
+            );
+            putText(
+              yMan,
+              JSON.stringify({
+                version: 1,
+                runnerKey: src,
+                source: src,
+                day: yesterday,
+                runId: yRun,
+                parts: [yPart],
+                cursor: { done: true },
+              }),
+            );
+
+            const pub50 = yield* publishAutonomousManifest({
+              permit: makeTestPermit({
+                runnerKey: src,
+                runId: yRun,
+                manifest: yMan,
+                day: yesterday,
+                attempt: 1,
+                planStartedAt: yesterdayStart + 3_600_000,
+              }),
+              bucket,
+            });
+
+            expect(pub50).toEqual({ kind: "published", accepted: 50 });
+
+            const tVehicles = yVehicles.slice(0, 48).map((v) => ({
+              ...v,
+              availableDate: `${today}T00:00:00.000Z`,
+            }));
+
+            const tRun = `auto-${src}-${today}-overlap-48`;
+            const tPart = `progress/v2/${today}/${src}/parts/${tRun}-p0.json`;
+            const tMan = `progress/v2/${today}/${src}/complete-${tRun}.json`;
+
+            putText(
+              tPart,
+              JSON.stringify({
+                source: src,
+                status: "paused",
+                terminal: false,
+                cursor: null,
+                pagesProcessed: 1,
+                raw: 48,
+                processed: 48,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: tVehicles,
+                yards: [{ ...makeYard("aero", yardCode), source: src }],
+                observedVins: tVehicles.map((v) => ({ vin: v.vin, locationCode: yardCode })),
+                errors: [],
+              }),
+            );
+            putText(
+              tMan,
+              JSON.stringify({
+                version: 1,
+                runnerKey: src,
+                source: src,
+                day: today,
+                runId: tRun,
+                parts: [tPart],
+                cursor: { done: true },
+              }),
+            );
+
+            return { tRun, tPart, tMan };
+          });
+
+        const makeGate = () => {
+          let resolve = () => {};
+
+          const promise = new Promise<void>((r) => {
+            resolve = r;
+          });
+
+          return { promise, resolve };
+        };
+
+        const overlapA = yield* seedSourceLive50("aero", "aero-main", "3HGCM500");
+        yield* Effect.sleep(10);
+        const overlapStartA = Date.now();
+
+        const a1Entered = makeGate();
+        const a2AtChunk = makeGate();
+        const a1Done = makeGate();
+
+        const bucketA2: StreamingAutonomousBucket = {
+          ...bucket,
+          get: (k) =>
+            k === overlapA.tPart
+              ? Effect.gen(function* () {
+                  a2AtChunk.resolve();
+                  yield* Effect.promise(() => a1Done.promise);
+
+                  return yield* bucket.get(k);
+                })
+              : bucket.get(k),
+        };
+
+        const [resA1, resA2] = yield* Effect.all(
+          [
+            publishAutonomousManifest({
+              permit: makeTestPermit({
+                runnerKey: "aero",
+                runId: overlapA.tRun,
+                manifest: overlapA.tMan,
+                day: today,
+                attempt: 1,
+                planStartedAt: overlapStartA,
+              }),
+              bucket,
+              withPublishLock: (fn) =>
+                Effect.gen(function* () {
+                  a1Entered.resolve();
+                  yield* Effect.promise(() => a2AtChunk.promise);
+
+                  return yield* fn;
+                }),
+            }).pipe(Effect.ensuring(Effect.sync(a1Done.resolve))),
+            Effect.promise(() => a1Entered.promise).pipe(
+              Effect.andThen(
+                publishAutonomousManifest({
+                  permit: makeTestPermit({
+                    runnerKey: "aero",
+                    runId: overlapA.tRun,
+                    manifest: overlapA.tMan,
+                    day: today,
+                    attempt: 2,
+                    planStartedAt: overlapStartA,
+                  }),
+                  bucket: bucketA2,
+                }),
+              ),
+            ),
+          ],
+          { concurrency: 2 },
+        );
+
+        expect(resA1).toEqual({ kind: "published", accepted: 48 });
+        expect(resA2).toEqual({ kind: "published", accepted: 48 });
+
+        // (b) Attempt 1 commits (changing live count from 50 to 48) and dies BEFORE recording completion ->
+        // Attempt 2 returns published (NOT rejected) with published=true and validation_rejected=false!
+        const overlapB = yield* seedSourceLive50("aero", "aero-main", "4HGCM500");
+        yield* Effect.sleep(10);
+        const overlapStartB = Date.now();
+
+        const b1Entered = makeGate();
+        const b2AtChunk = makeGate();
+        const b1Died = makeGate();
+
+        const bucketB2: StreamingAutonomousBucket = {
+          ...bucket,
+          get: (k) =>
+            k === overlapB.tPart
+              ? Effect.gen(function* () {
+                  b2AtChunk.resolve();
+                  yield* Effect.promise(() => b1Died.promise);
+
+                  return yield* bucket.get(k);
+                })
+              : bucket.get(k),
+        };
+
+        const [exitB1, resB2] = yield* Effect.all(
+          [
+            publishAutonomousManifest({
+              permit: makeTestPermit({
+                runnerKey: "aero",
+                runId: overlapB.tRun,
+                manifest: overlapB.tMan,
+                day: today,
+                attempt: 1,
+                planStartedAt: overlapStartB,
+              }),
+              bucket,
+              withPublishLock: (fn) =>
+                Effect.gen(function* () {
+                  b1Entered.resolve();
+                  yield* Effect.promise(() => b2AtChunk.promise);
+                  yield* fn;
+
+                  // Simulate worker dying right after Postgres COMMIT before recordAttemptPublished!
+                  return yield* Effect.interrupt;
+                }),
+            }).pipe(
+              Effect.exit,
+              Effect.tap(() =>
+                Effect.gen(function* () {
+                  // Model hard Worker death right after COMMIT (no onExit finalizer ran):
+                  // source_census has receipt IS NOT NULL while ingestion_source_day stays uncommitted.
+                  yield* sql`UPDATE inventory.ingestion_source_day
+                    SET last_completed_at = NULL, last_error = NULL
+                    WHERE source = 'aero' AND day = ${today}::date`;
+
+                  const [dayMid] = yield* sql<{
+                    published: boolean;
+                    last_completed_at: number | null;
+                  }>`SELECT published, last_completed_at FROM inventory.ingestion_source_day
+                    WHERE source = 'aero' AND day = ${today}::date`;
+
+                  const [censusMid] = yield* sql<{ receipt: unknown }>`
+                    SELECT receipt FROM inventory.source_census
+                    WHERE source = 'aero' AND day = ${today}::date AND run_id = ${overlapB.tRun}`;
+
+                  expect(dayMid?.published).toBe(false);
+                  expect(dayMid?.last_completed_at).toBeNull();
+                  expect(censusMid?.receipt).not.toBeNull();
+                  b1Died.resolve();
+                }),
+              ),
+            ),
+            Effect.promise(() => b1Entered.promise).pipe(
+              Effect.andThen(
+                publishAutonomousManifest({
+                  permit: makeTestPermit({
+                    runnerKey: "aero",
+                    runId: overlapB.tRun,
+                    manifest: overlapB.tMan,
+                    day: today,
+                    attempt: 2,
+                    planStartedAt: overlapStartB,
+                  }),
+                  bucket: bucketB2,
+                }),
+              ),
+            ),
+          ],
+          { concurrency: 2 },
+        );
+
+        expect(exitB1._tag).toBe("Failure");
+        expect(resB2).toEqual({ kind: "published", accepted: 48 });
+
+        const [aeroDayAfter] = yield* sql<{
+          published: boolean;
+          validation_rejected: boolean;
+        }>`SELECT published, validation_rejected FROM inventory.ingestion_source_day
+          WHERE source = 'aero' AND day = ${today}::date`;
+
+        expect(aeroDayAfter).toEqual({ published: true, validation_rejected: false });
+      }).pipe(Effect.provide(clientLayer)),
+    );
+  }, 120_000);
+
+  test("Opus R3-B P2 #1: DO runtime merges Kernel spend idempotently on cooldown, failed, and HELD_FAILED callbacks and non-published manifests", async () => {
+    const { storage, getAlarmAt, clearAlarm } = createMemoryDoStorage();
+    let nowMs = T0;
+    let seq = 0;
+
+    const r2 = new Map<string, string>();
+
+    const getBucketObj = (k: string) =>
+      Effect.sync(() => {
+        const text = r2.get(k);
+
+        return text === undefined
+          ? null
+          : {
+              body: Stream.make(new TextEncoder().encode(text)),
+              text: () => Effect.succeed(text),
+              etag: `etag-${text.length}`,
+              httpMetadata: { contentType: "application/json" },
+            };
+      });
+
+    const handoffBucket: HandoffBucket = {
+      get: getBucketObj,
+      put: (k, value) =>
+        Effect.sync(() => {
+          const text = value instanceof Uint8Array ? new TextDecoder().decode(value) : value;
+          r2.set(k, text);
+
+          return { etag: `etag-${text.length}` };
+        }),
+      delete: (k) =>
+        Effect.sync(() => {
+          for (const key of Array.isArray(k) ? k : [k]) r2.delete(key);
+        }),
+      list: () => Effect.succeed({ objects: [], truncated: false }),
+    };
+
+    const streamingBucket: StreamingAutonomousBucket = {
+      get: getBucketObj,
+      put: (k, stream) =>
+        Stream.runCollect(stream).pipe(
+          Effect.map((chunks) => {
+            const text = new TextDecoder().decode(Buffer.concat([...chunks]));
+            r2.set(k, text);
+
+            return { etag: `etag-${text.length}` };
+          }),
+        ),
+      delete: (k) =>
+        Effect.sync(() => {
+          r2.delete(k);
+        }),
+    };
+
+    const rt = createAutonomousDoRuntime({
+      storage,
+      bucket: streamingBucket,
+      kernelUsageStore: {
+        merge: (source, month, events) =>
+          mergeKernelUsageEntries(handoffBucket, source, month, events).pipe(Effect.asVoid),
+      },
+      now: () => Effect.sync(() => nowMs),
+      utcDay: () => DAY,
+      enabledRunners: () => ["upullrparts", "six03", "citymotors"],
+      queryCommittedRunIds: () => Effect.succeed(new Set()),
+      leaseFactory: (k, d) => {
+        seq += 1;
+
+        return {
+          runnerKey: k,
+          day: d,
+          runId: `auto-${k}-${d}-${seq}`,
+          leaseToken: `tok-${seq}`,
+        };
+      },
+      dispatchEffect: () => Effect.void,
+      reportProvider: () => Effect.void,
+    });
+
+    const month = "2026-12";
+
+    const ev1 = {
+      id: "kern-sess-1",
+      source: "upullrparts",
+      mode: "headless" as const,
+      startedAt: T0 + 1_000,
+      endedAt: null,
+    };
+
+    const ev1Ended = { ...ev1, endedAt: T0 + 30_000 };
+
+    const ev2 = {
+      id: "kern-sess-2",
+      source: "upullrparts",
+      mode: "headful" as const,
+      startedAt: T0 + 100_000,
+      endedAt: T0 + 140_000,
+    };
+
+    const ev3 = {
+      id: "kern-sess-3",
+      source: "upullrparts",
+      mode: "headless" as const,
+      startedAt: T0 + 9_000_000,
+      endedAt: T0 + 9_050_000,
+    };
+
+    // 1. decodeAutonomousCallback preserves kernelUsageEvents on cooldown & failed callbacks.
+    const decodedCooldown = decodeAutonomousCallback(
+      "cooldown",
+      JSON.stringify({
+        runnerKey: "upullrparts",
+        runId: "r-dec",
+        leaseToken: "t-dec",
+        retryMs: 60_000,
+        mode: "refusal",
+        cp: null,
+        kernelUsageEvents: [ev1],
+      }),
+    );
+
+    expect(decodedCooldown?.cb).toEqual({
+      kind: "cooldown",
+      retryMs: 60_000,
+      mode: "refusal",
+      cp: null,
+      kernelUsageEvents: [ev1],
+    });
+
+    // 2. Cooldown callback merges ev1 into monthly ledger immediately on alarm.
+    await Effect.runPromise(rt.trigger(["upullrparts"], DAY));
+
+    const run1 = (await Effect.runPromise(rt.status())).runners.find(
+      ([k]) => k === "upullrparts",
+    )?.[1];
+
+    if (run1?.tag !== "RUNNING") throw new Error("expected upullrparts RUNNING");
+
+    const cb1 = await Effect.runPromise(
+      rt.callback(run1.lease, {
+        kind: "cooldown",
+        retryMs: 60_000,
+        mode: "refusal",
+        cp: `progress/v2/${DAY}/upullrparts/checkpoint.json#1`,
+        kernelUsageEvents: [ev1],
+      }),
+    );
+
+    expect(cb1.status).toBe(200);
+
+    // Duplicate callback with stale lease is rejected 409 and cannot double-count.
+    const dupCb1 = await Effect.runPromise(
+      rt.callback(run1.lease, {
+        kind: "cooldown",
+        retryMs: 60_000,
+        mode: "refusal",
+        cp: `progress/v2/${DAY}/upullrparts/checkpoint.json#1`,
+        kernelUsageEvents: [ev1],
+      }),
+    );
+
+    expect(dupCb1.status).toBe(409);
+
+    clearAlarm();
+    await Effect.runPromise(rt.alarm());
+
+    const afterCooldown = await Effect.runPromise(
+      readKernelUsageEntries(handoffBucket, "upullrparts", month),
+    );
+
+    expect(afterCooldown).toEqual({ status: "found", entries: [ev1] });
+
+    // 3. Resume after cooldown -> fail 3 times to HELD_FAILED, carrying [ev1Ended, ev2] then [ev1Ended, ev2, ev3].
+    nowMs += 65_000;
+    clearAlarm();
+    await Effect.runPromise(rt.alarm());
+
+    const run2 = (await Effect.runPromise(rt.status())).runners.find(
+      ([k]) => k === "upullrparts",
+    )?.[1];
+
+    if (run2?.tag !== "RUNNING") throw new Error("expected upullrparts RUNNING attempt 2");
+
+    await Effect.runPromise(
+      rt.callback(run2.lease, {
+        kind: "failed",
+        error: "session crash 1",
+        cp: `progress/v2/${DAY}/upullrparts/checkpoint.json#2`,
+        kernelUsageEvents: [ev1Ended, ev2],
+      }),
+    );
+    clearAlarm();
+    await Effect.runPromise(rt.alarm());
+
+    const afterFail1 = await Effect.runPromise(
+      readKernelUsageEntries(handoffBucket, "upullrparts", month),
+    );
+
+    // Idempotent merge: ev1 updated with endedAt (NOT duplicated), ev2 added.
+    expect(afterFail1).toEqual({ status: "found", entries: [ev1Ended, ev2] });
+
+    // Advance through 2 more failed attempts until HELD_FAILED!
+    for (const [idx, events] of [
+      [2, [ev1Ended, ev2]],
+      [3, [ev1Ended, ev2, ev3]],
+    ] as const) {
+      nowMs = (getAlarmAt() ?? nowMs + 7_200_000) + 1_000;
+      clearAlarm();
+      await Effect.runPromise(rt.alarm());
+
+      const r = (await Effect.runPromise(rt.status())).runners.find(
+        ([k]) => k === "upullrparts",
+      )?.[1];
+
+      if (r?.tag !== "RUNNING") throw new Error(`expected upullrparts RUNNING attempt ${idx}`);
+
+      await Effect.runPromise(
+        rt.callback(r.lease, {
+          kind: "failed",
+          error: `session crash ${idx}`,
+          cp: `progress/v2/${DAY}/upullrparts/checkpoint.json#${idx + 1}`,
+          kernelUsageEvents: events,
+        }),
+      );
+      clearAlarm();
+      await Effect.runPromise(rt.alarm());
+    }
+
+    const finalUpull = (await Effect.runPromise(rt.status())).runners.find(
+      ([k]) => k === "upullrparts",
+    )?.[1];
+
+    expect(finalUpull?.tag).toBe("HELD_FAILED");
+
+    const afterHeldFailed = await Effect.runPromise(
+      readKernelUsageEntries(handoffBucket, "upullrparts", month),
+    );
+
+    expect(afterHeldFailed).toEqual({ status: "found", entries: [ev1Ended, ev2, ev3] });
+
+    // 4. Metered run that reaches complete but fails publish MAX_PUBLISH_ATTEMPTS (4) times ->
+    //    hits 15s, 30s, 60s backoff alarms, settles to HELD_FAILED, and merges checkpoint Kernel usage!
+    await Effect.runPromise(rt.trigger(["six03"], DAY));
+    const sixRun = (await Effect.runPromise(rt.status())).runners.find(([k]) => k === "six03")?.[1];
+
+    if (sixRun?.tag !== "RUNNING") throw new Error("expected six03 RUNNING");
+
+    const sixEv = {
+      id: "kern-six03-pub-fail",
+      source: "six03",
+      mode: "headless" as const,
+      startedAt: nowMs + 1_000,
+      endedAt: nowMs + 45_000,
+    };
+
+    const sixPartKey = `progress/v2/${DAY}/six03/parts/${sixRun.lease.runId}-p0.json`;
+    const sixManifestKey = `progress/v2/${DAY}/six03/complete-${sixRun.lease.runId}.json`;
+
+    r2.set(
+      `progress/v2/${DAY}/six03/checkpoint.json`,
+      JSON.stringify({
+        parts: [sixPartKey],
+        kernelUsageEvents: [sixEv],
+      }),
+    );
+    r2.set(
+      sixManifestKey,
+      JSON.stringify({
+        version: 1,
+        runnerKey: "six03",
+        source: "six03",
+        day: DAY,
+        runId: sixRun.lease.runId,
+        parts: [sixPartKey],
+      }),
+    );
+
+    await Effect.runPromise(
+      rt.callback(sixRun.lease, { kind: "complete", manifest: sixManifestKey }),
+    );
+
+    // Exhaust all MAX_PUBLISH_ATTEMPTS (4) publish attempts (delays 15s, 30s, 60s cap) -> HELD_FAILED.
+    expect(MAX_PUBLISH_ATTEMPTS).toBe(4);
+
+    for (let attempt = 1; attempt <= MAX_PUBLISH_ATTEMPTS; attempt += 1) {
+      nowMs = Math.max(nowMs, getAlarmAt() ?? nowMs);
+      clearAlarm();
+      await Effect.runPromise(rt.alarm());
+      const pub = (await Effect.runPromise(rt.status())).activePublish;
+
+      if (!pub) throw new Error(`expected six03 activePublish attempt ${attempt}`);
+
+      await Effect.runPromise(
+        rt.publishResult(makeTestPermit(pub), {
+          kind: "held_failed",
+          error: `publish err ${attempt}`,
+        }),
+      );
+
+      if (attempt < MAX_PUBLISH_ATTEMPTS) {
+        const expectedDelay = Math.min(
+          PUBLISH_RETRY_MAX_DELAY_MS,
+          PUBLISH_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1),
+        );
+
+        const nextAlarm = getAlarmAt();
+        expect(nextAlarm).toBe(nowMs + expectedDelay);
+        nowMs = nextAlarm ?? nowMs + PUBLISH_PAUSED_RETRY_DELAY_MS;
+      }
+    }
+
+    clearAlarm();
+    await Effect.runPromise(rt.alarm());
+
+    const finalSix = (await Effect.runPromise(rt.status())).runners.find(
+      ([k]) => k === "six03",
+    )?.[1];
+
+    expect(finalSix?.tag).toBe("HELD_FAILED");
+
+    const sixLedger = await Effect.runPromise(
+      readKernelUsageEntries(handoffBucket, "six03", month),
+    );
+
+    expect(sixLedger).toEqual({ status: "found", entries: [sixEv] });
+
+    // 5. Reviewer B P2 #2: Crash before first checkpoint heartbeat (last heartbeat had cp: null)
+    //    while checkpoint.json holds a paid session -> watchdog recovery still merges spend into ledger!
+    await Effect.runPromise(rt.trigger(["citymotors"], DAY));
+
+    const cityRun = (await Effect.runPromise(rt.status())).runners.find(
+      ([k]) => k === "citymotors",
+    )?.[1];
+
+    if (cityRun?.tag !== "RUNNING") throw new Error("expected citymotors RUNNING");
+
+    await Effect.runPromise(rt.callback(cityRun.lease, { kind: "heartbeat", prog: 0, cp: null }));
+
+    const cityEv = {
+      id: "kern-city-pre-beat-crash",
+      source: "citymotors",
+      mode: "headless" as const,
+      startedAt: nowMs + 2_000,
+      endedAt: nowMs + 25_000,
+    };
+
+    r2.set(
+      `progress/v2/${DAY}/citymotors/checkpoint.json`,
+      JSON.stringify({
+        parts: [`progress/v2/${DAY}/citymotors/parts/${cityRun.lease.runId}-p0.json`],
+        kernelUsageEvents: [cityEv],
+      }),
+    );
+
+    nowMs += WATCHDOG_HEARTBEAT_TIMEOUT_MS + 1_000;
+    clearAlarm();
+    await Effect.runPromise(rt.alarm());
+
+    const cityLedger = await Effect.runPromise(
+      readKernelUsageEntries(handoffBucket, "citymotors", month),
+    );
+
+    expect(cityLedger).toEqual({ status: "found", entries: [cityEv] });
   });
 });

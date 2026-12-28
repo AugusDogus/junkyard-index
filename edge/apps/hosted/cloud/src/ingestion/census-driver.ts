@@ -16,6 +16,7 @@ import {
   censusPartDigest,
   openSourceCensus,
   publishSourceCensus,
+  refreshOpenSourceCensusPriorAccepted,
   previousSourceCensus,
   previousSourceYardCounts,
   readSourceCensusPlan,
@@ -970,7 +971,15 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       }
 
       if (progressStore && !options?.preserveCheckpoint) {
-        const staleStates = collectTrackedCheckpointStateKeys();
+        const keepAutonomousStatePath =
+          params.autonomousClaim !== undefined &&
+          status === "held" &&
+          checkpointStatePath !== undefined &&
+          isR2CheckpointStatePath(checkpointStatePath)
+            ? checkpointStatePath
+            : undefined;
+
+        const staleStates = collectTrackedCheckpointStateKeys(keepAutonomousStatePath);
         obsoleteCheckpointStatePaths.clear();
 
         yield* progressStore.clear(day, source, {
@@ -3746,22 +3755,25 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       let reopenedKept: CensusPlan["keptYards"] = undefined;
 
       // Another source can take a car from this one between passes. The opened plan
-      // counted it and cannot change, so an unpublished one gives way to a new plan.
-      if (
-        opened &&
-        publishedRunId !== identity.runId &&
-        identity.runId !== runId &&
-        (yield* scopedSourcePrior(source, opened.yards)) !== opened.priorAccepted
-      ) {
-        reopenedConfirmed = opened.confirmedDropYards;
-        reopenedKept = opened.keptYards;
-        identity = identityFor(runId);
-        opened = null;
+      // counted it and cannot change, so an unpublished one gives way to a new plan
+      // (or refreshes only priorAccepted in place on a same-run autonomous retry).
+      if (opened && publishedRunId !== identity.runId) {
+        if (
+          identity.runId !== runId &&
+          (yield* scopedSourcePrior(source, opened.yards)) !== opened.priorAccepted
+        ) {
+          reopenedConfirmed = opened.confirmedDropYards;
+          reopenedKept = opened.keptYards;
+          identity = identityFor(runId);
+          opened = null;
 
-        if (partStore && progressStore && streamedParts.length > 0) {
-          yield* saveCheckpointAndPruneObsolete(
-            buildFinishedCheckpoint(identity, extraObserved, { staged: false }),
-          );
+          if (partStore && progressStore && streamedParts.length > 0) {
+            yield* saveCheckpointAndPruneObsolete(
+              buildFinishedCheckpoint(identity, extraObserved, { staged: false }),
+            );
+          }
+        } else if (identity.runId === runId && params.autonomousClaim?.isRetry) {
+          opened = yield* refreshOpenSourceCensusPriorAccepted(identity);
         }
       }
 
