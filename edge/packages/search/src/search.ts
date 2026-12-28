@@ -42,9 +42,11 @@ export function vehicleSelection(
   spec: SearchSpec,
   hiddenSources: BuyerAccess["hiddenSources"] = [],
   hiddenYards: readonly HiddenYard[] = [],
+  options?: { readonly allowTypo?: boolean },
 ) {
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const allowTypo = options?.allowTypo ?? false;
     const clauses = [];
 
     if (hiddenSources.length) clauses.push(sql`source NOT IN ${sql.in(hiddenSources)}`);
@@ -125,13 +127,19 @@ export function vehicleSelection(
     const compiled = compileQueryWords(nonVinTerms);
     const { words, exactWords, strictWords, phraseWords, tokenGroups } = compiled;
 
-    const penalties = makeMatchesTerm
-      ? []
-      : compiled.interiors.map(
-          ({ exact, interior }) => sql`CASE
+    const hasTypoFallback =
+      !makeMatchesTerm && words.some((word, index) => word !== exactWords[index]);
+
+    const activeWords = allowTypo ? words : exactWords;
+
+    const penalties =
+      makeMatchesTerm || !allowTypo
+        ? []
+        : compiled.interiors.map(
+            ({ exact, interior }) => sql`CASE
           WHEN words @@ to_tsquery('simple', ${exact}) THEN 0
           WHEN words @@ to_tsquery('simple', ${interior}) THEN 1 ELSE 2 END`,
-        );
+          );
 
     const tokenClause =
       tokenGroups.length > 0
@@ -143,10 +151,12 @@ export function vehicleSelection(
           )
         : null;
 
-    if (words.length && tokenClause) {
-      clauses.push(sql`(words @@ to_tsquery('simple', ${words.join(" & ")}) OR (${tokenClause}))`);
-    } else if (words.length) {
-      clauses.push(sql`words @@ to_tsquery('simple', ${words.join(" & ")})`);
+    if (activeWords.length && tokenClause) {
+      clauses.push(
+        sql`(words @@ to_tsquery('simple', ${activeWords.join(" & ")}) OR (${tokenClause}))`,
+      );
+    } else if (activeWords.length) {
+      clauses.push(sql`words @@ to_tsquery('simple', ${activeWords.join(" & ")})`);
     }
 
     const where = clauses.length ? sql`WHERE ${sql.and(clauses)}` : sql``;
@@ -154,11 +164,16 @@ export function vehicleSelection(
     // Exact make/model matches in `words` rank first, then exact trim matches in
     // `search_tokens`, then prefix-only `words` matches, then typo matches.
     const matchTierOrder = tokenClause
-      ? sql`CASE
+      ? allowTypo
+        ? sql`CASE
           WHEN words @@ to_tsquery('simple', ${strictWords.join(" & ")}) THEN 0
           WHEN (${tokenClause}) THEN 1
           WHEN words @@ to_tsquery('simple', ${exactWords.join(" & ")}) THEN 2
           ELSE 3 END ASC,`
+        : sql`CASE
+          WHEN words @@ to_tsquery('simple', ${strictWords.join(" & ")}) THEN 0
+          WHEN (${tokenClause}) THEN 1
+          ELSE 2 END ASC,`
       : sql``;
 
     const typoOrder = penalties.length ? sql`${sql.join(" + ")(penalties)} ASC,` : sql``;
@@ -176,6 +191,7 @@ export function vehicleSelection(
       where,
       filtered: clauses.length > 0,
       usesSearchTokens: tokenClause !== null,
+      hasTypoFallback,
       receiptEligible: clauses.length === visibilityClauses + yearClauses,
       order:
         spec.sort === "newest"
@@ -207,18 +223,22 @@ function rankedPage(
   )) AS hits`;
 }
 
-function readSearch(
+const FoundRow = Schema.Tuple([Schema.Struct({ found: Schema.Boolean })]);
+
+function executeReadSearch(
   spec: SearchSpec,
   hiddenSources: BuyerAccess["hiddenSources"],
-  hiddenYards: readonly HiddenYard[] = [],
+  hiddenYards: readonly HiddenYard[],
+  allowTypo: boolean,
 ) {
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
 
-    const { where, order, receiptEligible } = yield* vehicleSelection(
+    const { where, order, receiptEligible, hasTypoFallback } = yield* vehicleSelection(
       spec,
       hiddenSources,
       hiddenYards,
+      { allowTypo },
     );
 
     const exact = sql`SELECT count(*)::integer FROM search.vehicle ${where}`;
@@ -240,10 +260,13 @@ function readSearch(
     if (
       (spec.models.length > 1 || spec.terms.length > 1 || spec.radius !== undefined) &&
       spec.hitsPerPage > 0
-    )
-      return yield* unpackSearchPage(
+    ) {
+      const page = yield* unpackSearchPage(
         yield* rankedPage(sql, where, order, offset, spec.hitsPerPage),
       );
+
+      return { page, hasTypoFallback };
+    }
 
     const rows = yield* sql`SELECT (${count}) AS "nbHits", array_to_json(ARRAY(
       SELECT card FROM search.vehicle ${where}
@@ -252,7 +275,66 @@ function readSearch(
 
     const [page] = yield* Schema.decodeUnknownEffect(SearchPageRows)(rows);
 
-    return page;
+    return { page, hasTypoFallback };
+  });
+}
+
+function readSearch(
+  spec: SearchSpec,
+  hiddenSources: BuyerAccess["hiddenSources"],
+  hiddenYards: readonly HiddenYard[] = [],
+) {
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    const { page, hasTypoFallback } = yield* executeReadSearch(
+      spec,
+      hiddenSources,
+      hiddenYards,
+      false,
+    );
+
+    if (page.nbHits > 0 || !hasTypoFallback) return page;
+
+    const hasRestrictingFilters =
+      spec.radius !== undefined ||
+      spec.makes.length > 0 ||
+      spec.models.length > 0 ||
+      spec.yardNames.length > 0 ||
+      spec.earliestArrival !== null ||
+      spec.minimumYear !== null ||
+      spec.maximumYear !== null ||
+      spec.service !== null;
+
+    if (hasRestrictingFilters) {
+      const { radius: _droppedRadius, ...withoutRadius } = spec;
+
+      const unfiltered = yield* vehicleSelection(
+        {
+          ...withoutRadius,
+          makes: [],
+          models: [],
+          yardNames: [],
+          earliestArrival: null,
+          minimumYear: null,
+          maximumYear: null,
+          service: null,
+        },
+        hiddenSources,
+        hiddenYards,
+        { allowTypo: false },
+      );
+
+      const [check] = yield* Schema.decodeUnknownEffect(FoundRow)(
+        yield* sql`SELECT EXISTS (SELECT 1 FROM search.vehicle ${unfiltered.where}) AS found`,
+      );
+
+      if (check.found) return page;
+    }
+
+    const fallback = yield* executeReadSearch(spec, hiddenSources, hiddenYards, true);
+
+    return fallback.page;
   });
 }
 

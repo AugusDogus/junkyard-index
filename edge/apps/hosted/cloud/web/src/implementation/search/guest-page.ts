@@ -7,10 +7,35 @@ const BadQuery = Schema.Struct({ message: Schema.NonEmptyString.check(Schema.isM
 
 const Viewer = Schema.Literals(["guest", "unconfirmed", "free", "lite", "full"]);
 
+const FilterRecoveryKind = Schema.Literals([
+  "radius",
+  "arrivalWindow",
+  "year",
+  "yards",
+  "states",
+  "sources",
+  "colors",
+  "trims",
+  "engines",
+  "transmissions",
+  "drivetrains",
+  "makes",
+  "all",
+]);
+
+export const FilterRecovery = Schema.Struct({
+  kind: FilterRecoveryKind,
+  count: Schema.Int.check(Schema.isGreaterThan(0)),
+  clearedQuery: Schema.optionalKey(Schema.String),
+});
+
+export type FilterRecovery = typeof FilterRecovery.Type;
+
 const BuyerPage = Schema.Struct({
   viewer: Schema.optionalKey(Viewer),
   nbHits: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   extraFullServiceCount: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  filterRecovery: Schema.optionalKey(FilterRecovery),
   hits: Schema.Array(SearchCard).check(Schema.isMaxLength(24)),
   /** The drawings this page needs, by name. */
   art: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),

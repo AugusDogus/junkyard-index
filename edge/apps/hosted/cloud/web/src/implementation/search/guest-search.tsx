@@ -8,6 +8,7 @@ import {
   forgetGuestPages,
   guestPageAtom,
   seedGuestPage,
+  type FilterRecovery,
   type InitialSearchPayload,
 } from "./guest-page.ts";
 import { IntentDrafts } from "@junkyard-index/marketing/intent-drafts";
@@ -660,6 +661,66 @@ export function GuestSearch({
   const lockedFilters =
     !showPaidFilters && !confirmingPlan ? describeLockedUrlFilters(search, false) : null;
 
+  function removeRecoveryFilter(recovery: FilterRecovery) {
+    const hadPendingTyping = timer.current !== null;
+    const next = applyPendingInput({ ...search }, hadPendingTyping);
+    stopTyping();
+    draft.current = null;
+
+    switch (recovery.kind) {
+      case "radius":
+        delete next.radius;
+        delete next.area;
+        break;
+      case "arrivalWindow":
+        delete next.arrivalWindow;
+        break;
+      case "year":
+        delete next.minYear;
+        delete next.maxYear;
+
+        if (recovery.clearedQuery !== undefined) {
+          if (recovery.clearedQuery) next.query = recovery.clearedQuery;
+          else delete next.query;
+        }
+
+        break;
+      case "all":
+        delete next.arrivalWindow;
+        delete next.radius;
+        delete next.area;
+        delete next.minYear;
+        delete next.maxYear;
+        delete next.facets;
+
+        if (recovery.clearedQuery !== undefined) {
+          if (recovery.clearedQuery) next.query = recovery.clearedQuery;
+          else delete next.query;
+        }
+
+        break;
+      default: {
+        const currentFacets = next.facets;
+
+        if (currentFacets) {
+          const rest = { ...currentFacets };
+          delete rest[recovery.kind];
+
+          if (Object.keys(rest).length > 0) next.facets = rest;
+          else delete next.facets;
+        }
+
+        break;
+      }
+    }
+
+    const nextQuery = next.query ?? "";
+    knownQuery.current = nextQuery;
+    setInput(nextQuery);
+    void router.navigate({ href: hrefFor(next), resetScroll: false });
+    setFilters(false);
+  }
+
   function clearFilters() {
     const hadPendingTyping = timer.current !== null;
     const next = applyPendingInput({ ...search }, hadPendingTyping);
@@ -1166,6 +1227,7 @@ export function GuestSearch({
             change({ ...search, yardTypes: ["self_service", "full_service"] })
           }
           includeAll={() => change({ ...search, yardTypes: [] })}
+          onRemoveFilter={removeRecoveryFilter}
           clear={() => {
             const hadPendingTyping = timer.current !== null;
             stopTyping();

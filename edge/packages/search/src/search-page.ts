@@ -11,6 +11,32 @@ const Cards = Schema.Json.pipe(
   ),
 );
 
+export const FilterRecoveryKind = Schema.Literals([
+  "radius",
+  "arrivalWindow",
+  "year",
+  "yards",
+  "states",
+  "sources",
+  "colors",
+  "trims",
+  "engines",
+  "transmissions",
+  "drivetrains",
+  "makes",
+  "all",
+]);
+
+export type FilterRecoveryKind = typeof FilterRecoveryKind.Type;
+
+export const FilterRecovery = Schema.Struct({
+  kind: FilterRecoveryKind,
+  count: Schema.Int.check(Schema.isGreaterThan(0)),
+  clearedQuery: Schema.optionalKey(Schema.String),
+});
+
+export type FilterRecovery = typeof FilterRecovery.Type;
+
 const SearchPage = Schema.Struct({ nbHits: Schema.Int, hits: Cards });
 export const SearchPageRows = Schema.Tuple([SearchPage]);
 

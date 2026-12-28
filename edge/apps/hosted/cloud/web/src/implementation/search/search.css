@@ -485,6 +485,48 @@
 .guest-results-fallback {
   margin-bottom: 1.5rem;
 }
+.guest-filter-recovery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.25rem;
+  max-width: 38rem;
+  margin: 1.5rem auto 0;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background: var(--card);
+  color: var(--card-foreground);
+}
+.guest-filter-recovery + .guest-results-empty {
+  margin-top: 1rem;
+}
+.guest-filter-recovery-copy {
+  display: grid;
+  gap: 0.125rem;
+  min-width: 0;
+}
+.guest-filter-recovery h2 {
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.guest-filter-recovery p {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--muted-foreground);
+}
+@media (max-width: 639px) {
+  .guest-filter-recovery {
+    padding: 0.875rem 1rem;
+  }
+  .guest-filter-recovery button {
+    width: 100%;
+    justify-content: center;
+  }
+}
 .guest-empty-icon {
   display: grid;
   place-items: center;

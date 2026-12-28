@@ -144,6 +144,8 @@ export function dashboardQuery(
       vinGroups,
       origin: point,
       radius: url.radius ?? null,
+      typedYearQuery: text.range !== null ? text.query : null,
+      hasUrlYearFilter: url.minYear !== undefined || url.maxYear !== undefined,
     };
   });
 }
