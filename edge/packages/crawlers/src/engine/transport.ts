@@ -29,6 +29,7 @@ export interface TransportFetchRequest {
   readonly timeoutMs: number;
   readonly maxBodyBytes: number;
   readonly signal: AbortSignal;
+  readonly followRedirects?: boolean | undefined;
   readonly allowCrossHostRedirect?: boolean | undefined;
   readonly streamBody?: boolean | undefined;
 }
@@ -351,6 +352,19 @@ export function createHttpTransportAdapter(
 
             const loc = res.headers.get("location");
 
+            if (req.followRedirects === false) {
+              await res.body?.cancel().catch(() => undefined);
+              const target = loc !== null ? (URL.parse(loc, url)?.href ?? loc) : url;
+
+              throw new AdapterError(
+                httpErr(
+                  res.status,
+                  target,
+                  `Blocked HTTP ${res.status} redirect from ${url}${loc !== null ? ` to ${target}` : ""}.`,
+                ),
+              );
+            }
+
             if (loc === null || hop === 5)
               throw new AdapterError(
                 httpErr(res.status, loc ?? url, `Redirect error from ${url}.`),
@@ -452,6 +466,13 @@ function classifyResponse(
     page.allowedStatuses?.includes(raw.status) !== true
   ) {
     return httpErr(raw.status, url, `HTTP ${raw.status} for ${url}.`);
+  }
+
+  const reqUrl = parseUrl(page.url)?.href ?? page.url;
+  const finalUrl = parseUrl(url)?.href ?? url;
+
+  if (page.followRedirects === false && finalUrl !== reqUrl) {
+    return httpErr(raw.status, url, `Unexpected redirect ${reqUrl} -> ${finalUrl}.`);
   }
 
   const reqHost = parseUrl(page.url)?.host.toLowerCase() ?? null;
@@ -693,6 +714,7 @@ export const EngineTransport = {
             method: page.method ?? "GET",
             headers: Object.fromEntries(hdrs),
             body: page.body,
+            followRedirects: page.followRedirects,
             allowCrossHostRedirect: page.allowCrossHostRedirect,
             streamBody: page.streamBody,
           }),
