@@ -28,6 +28,7 @@ export interface YardVehicleCandidate {
   readonly make: string;
   readonly model: string;
   readonly trim?: string | null | undefined;
+  readonly source_model?: string | null | undefined;
 }
 
 export function matchOpenBountiesForYard(
@@ -176,6 +177,7 @@ const YardVehicleRow = Schema.Struct({
   make: Schema.String,
   model: Schema.String,
   trim: Schema.NullOr(Schema.String),
+  source_model: Schema.NullOr(Schema.String),
 });
 
 export const readYardLocalBountiesResponse = Effect.fnUntraced(function* (slug: string) {
@@ -206,7 +208,7 @@ export const readYardLocalBountiesResponse = Effect.fnUntraced(function* (slug: 
   const vehicles =
     openBounties.length > 0
       ? yield* Schema.decodeUnknownEffect(Schema.Array(YardVehicleRow))(
-          yield* sql`SELECT year, make, model, trim
+          yield* sql`SELECT year, make, model, trim, source_model
             FROM inventory.vehicle
             WHERE source = ${yard.source}
               AND location_code = ${yard.code}
