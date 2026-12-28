@@ -41,6 +41,8 @@ export const VPIC_DECODE_BATCH_URL =
 
 const VPIC_BATCH_SIZE = 50;
 const PLACEHOLDER_VALUE_RE = /^(?:unknown|none|other|null|n\/?a|0+)$/iu;
+const EMPTY_STRING_MAP: ReadonlyMap<string, string> = new Map();
+const priorMakeCache = new WeakMap<PriorRunSnapshot, ReadonlyMap<string, string>>();
 
 export interface HollanderYardConfig {
   readonly code: string;
@@ -293,6 +295,33 @@ function cardIdentityKey(card: HollanderParsedCard): string {
   return card.url;
 }
 
+function priorMakesByVin(priorRun: PriorRunSnapshot | undefined): ReadonlyMap<string, string> {
+  const byYard = priorRun?.priorVehiclesByYard;
+
+  if (priorRun === undefined || byYard === undefined) return EMPTY_STRING_MAP;
+
+  const cached = priorMakeCache.get(priorRun);
+
+  if (cached !== undefined) return cached;
+
+  const makes = new Map<string, string>();
+
+  for (const vehicles of byYard.values()) {
+    for (const vehicle of vehicles) {
+      if (!isRequiredValue(vehicle.make)) continue;
+      const vin = vehicle.vin.trim().toUpperCase();
+
+      if (vin.length > 0 && !makes.has(vin)) {
+        makes.set(vin, vehicle.make.trim());
+      }
+    }
+  }
+
+  priorMakeCache.set(priorRun, makes);
+
+  return makes;
+}
+
 function priorPhotosByVin(
   priorRun: PriorRunSnapshot | undefined,
   yardCode: string,
@@ -412,6 +441,7 @@ export function createHollanderStoresSource(
         const currentYear = new Date(body.fetchedAt).getUTCFullYear();
         const conflicts = findIntraYardConflictingVins(parsed.rows);
         const priorPhotos = priorPhotosByVin(ctx.priorRun, yardCode);
+        const priorMakes = decodeMissingMakes ? priorMakesByVin(ctx.priorRun) : EMPTY_STRING_MAP;
         const immediateCars: RawRowObservation<HollanderEmittedRow>[] = [];
         const pendingByVin = new Map<string, HollanderParsedCard[]>();
 
@@ -430,6 +460,8 @@ export function createHollanderStoresSource(
             requireVinCheckDigit,
           );
 
+          let resolvedMake: string | null = hasNativeMake ? card.make : null;
+
           if (
             decodeMissingMakes &&
             !hasNativeMake &&
@@ -438,12 +470,18 @@ export function createHollanderStoresSource(
             validYear &&
             isRequiredValue(card.model)
           ) {
-            const list = pendingByVin.get(checkDigitVin);
+            const knownMake = resolveVpicMake(priorMakes.get(checkDigitVin), checkDigitVin);
 
-            if (list === undefined) pendingByVin.set(checkDigitVin, [card]);
-            else list.push(card);
+            if (knownMake !== null) {
+              resolvedMake = knownMake;
+            } else {
+              const list = pendingByVin.get(checkDigitVin);
 
-            continue;
+              if (list === undefined) pendingByVin.set(checkDigitVin, [card]);
+              else list.push(card);
+
+              continue;
+            }
           }
 
           immediateCars.push({
@@ -451,7 +489,7 @@ export function createHollanderStoresSource(
             identityKey: cardIdentityKey(card),
             row: {
               card,
-              resolvedMake: hasNativeMake ? card.make : null,
+              resolvedMake,
               currentYear,
               conflicted,
             },
@@ -459,19 +497,19 @@ export function createHollanderStoresSource(
         }
 
         if (pendingByVin.size === 0) {
+          const hasStaleBatches = Object.keys(ctx.state.vpicBatches).length > 0;
+
           return {
             cars: immediateCars,
             claimedTotal: { scope: "yard", count: parsed.total },
             empty: immediateCars.length === 0 ? { kind: "confirmed-empty" } : undefined,
+            state: hasStaleBatches ? { vpicBatches: {} } : undefined,
           };
         }
 
         const missingVins = [...pendingByVin.keys()].sort();
         const nextPages: PageRequest[] = [];
-
-        const nextBatches = new Map<string, PendingVpicBatch>(
-          Object.entries(ctx.state.vpicBatches),
-        );
+        const nextBatches: Record<string, PendingVpicBatch> = {};
 
         for (let offset = 0; offset < missingVins.length; offset += VPIC_BATCH_SIZE) {
           const batchIndex = offset / VPIC_BATCH_SIZE;
@@ -486,19 +524,20 @@ export function createHollanderStoresSource(
 
           const req = makeVpicPageRequest(yardCode, batchIndex, batchVins);
           nextPages.push(req);
-          nextBatches.set(req.key, {
+          nextBatches[req.key] = {
             vins: batchVins,
             currentYear,
             cards: batchCards,
-          });
+          };
         }
 
         return {
           cars: immediateCars,
           next: nextPages,
+          nextPlacement: "front",
           claimedTotal: { scope: "yard", count: parsed.total },
           empty: immediateCars.length === 0 ? { kind: "confirmed-empty" } : undefined,
-          state: { vpicBatches: Object.fromEntries(nextBatches) },
+          state: { vpicBatches: nextBatches },
         };
       }
 
