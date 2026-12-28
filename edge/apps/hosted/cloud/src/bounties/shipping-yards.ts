@@ -1,10 +1,11 @@
 import type { BountyShippingYard } from "@junkyard-index/hosted-cloud-web/bounties";
 import { milesBetween } from "@junkyard-index/inventory/distance";
+import { urgModelPageUrl } from "@junkyard-index/inventory/vehicle-destination";
 import { Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
-import { resolveZipCoordinates, type ZipCoordinatesResult } from "../dashboard-location.ts";
-import { queryWithVehicleIndex, type BountyVehicleTarget } from "./vehicle-match.ts";
+import type { ZipCoordinatesResult } from "../dashboard-location.ts";
+import { bountyVehicleSelection, type BountyVehicleTarget } from "./bounty-search.ts";
 
 /**
  * Yards with reviewed primary storefront or homepage evidence of shipping parts
@@ -82,15 +83,7 @@ function safeExternalUrl(raw: string | null | undefined): string | null {
   }
 }
 
-const URG_VEHICLE_PATH = /^\/(parts|used-parts)\/([^/]+)\/([^/]+)\/([^/]+)\/\d{4}\/?$/u;
-
-/**
- * URG/Aviation WordPress `aps-pro-plugin` vehicle permalinks return HTTP 410 on
- * several sites (including Tilghman's and Aviation), while the model inventory page
- * (`/{parts|used-parts}/MAKE/MODEL/`) returns 200 and lists every matching car at the yard.
- */
 function resolvePartsHref(
-  source: string,
   partsUrl: string | null | undefined,
   detailsUrl: string | null | undefined,
   websiteUrl: string | null | undefined,
@@ -101,20 +94,7 @@ function resolvePartsHref(
 
   const details = safeExternalUrl(detailsUrl);
 
-  if (details) {
-    if (source === "urgiis" || source === "aviation") {
-      const parsed = new URL(details);
-      const match = URG_VEHICLE_PATH.exec(parsed.pathname);
-
-      if (match?.[1] && match[2] && match[3]) {
-        const modelPage = match[3].replaceAll("_and__", "_-and_");
-
-        return `${parsed.origin}/${match[1]}/${match[2]}/${modelPage}/`;
-      }
-    }
-
-    return details;
-  }
+  if (details) return urgModelPageUrl(details) ?? details;
 
   return safeExternalUrl(websiteUrl);
 }
@@ -149,29 +129,35 @@ export const findMatchingShippingYards = Effect.fnUntraced(function* (
   limit = 3,
 ): Effect.fn.Return<readonly BountyShippingYard[], never, SqlClient.SqlClient> {
   const sql = yield* SqlClient.SqlClient;
+  const base = yield* bountyVehicleSelection(target);
 
-  const rows = yield* queryWithVehicleIndex(sql, target, (vehicleWhere) =>
-    sql`SELECT
-      v.source,
-      v.location_code,
-      coalesce(nullif(trim(y.name), ''), v.card->>'locationName') AS location_name,
-      coalesce(nullif(trim(y.city), ''), v.card->>'locationCity') AS location_city,
-      coalesce(v.card->>'stateAbbr', '') AS state_abbr,
-      coalesce((v.card #>> '{_geoloc,lat}')::float8, y.lat) AS lat,
-      coalesce((v.card #>> '{_geoloc,lng}')::float8, y.lng) AS lng,
-      v.card->>'partsUrl' AS parts_url,
-      v.card->>'detailsUrl' AS details_url,
+  const where = base.filtered
+    ? sql`${base.where} AND source IN ${sql.in(VERIFIED_SOURCES)} AND (card->>'isMissing')::boolean IS NOT TRUE`
+    : sql`WHERE source IN ${sql.in(VERIFIED_SOURCES)} AND (card->>'isMissing')::boolean IS NOT TRUE`;
+
+  const rows = yield* sql`WITH matched AS (
+      SELECT source, location_code, card, known, arrival_ts, vin
+      FROM search.vehicle
+      ${where}
+      ORDER BY known DESC, arrival_ts DESC, vin
+      LIMIT 400
+    )
+    SELECT
+      m.source,
+      m.location_code,
+      coalesce(nullif(trim(y.name), ''), m.card->>'locationName') AS location_name,
+      coalesce(nullif(trim(y.city), ''), m.card->>'locationCity') AS location_city,
+      coalesce(m.card->>'stateAbbr', '') AS state_abbr,
+      coalesce((m.card #>> '{_geoloc,lat}')::float8, y.lat) AS lat,
+      coalesce((m.card #>> '{_geoloc,lng}')::float8, y.lng) AS lng,
+      m.card->>'partsUrl' AS parts_url,
+      m.card->>'detailsUrl' AS details_url,
       y.website_url,
       y.phone
-    FROM search.vehicle v
-    JOIN inventory.yard y ON y.source = v.source AND y.code = v.location_code
-    WHERE v.source IN ${sql.in(VERIFIED_SOURCES)}
-      AND ${vehicleWhere}
-    ORDER BY v.known DESC, v.arrival_ts DESC, v.vin
-    LIMIT 400`.pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(ShippingCandidateRow))),
-      Effect.orElseSucceed(() => []),
-    ),
+    FROM matched m
+    JOIN inventory.yard y ON y.source = m.source AND y.code = m.location_code`.pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(ShippingCandidateRow))),
+    Effect.orElseSucceed(() => []),
   );
 
   interface Bucket {
@@ -192,12 +178,7 @@ export const findMatchingShippingYards = Effect.fnUntraced(function* (
 
     const key = `${row.source}:${row.location_code}`;
 
-    const candidateHref = resolvePartsHref(
-      row.source,
-      row.parts_url,
-      row.details_url,
-      row.website_url,
-    );
+    const candidateHref = resolvePartsHref(row.parts_url, row.details_url, row.website_url);
 
     const candidatePhone = cleanPhone(row.phone);
     const existing = byYard.get(key);
@@ -263,7 +244,7 @@ export type ShippingZipResolver = (zip: string) => Effect.Effect<ZipCoordinatesR
 
 export const shippingYardsResponse = Effect.fnUntraced(function* (
   url: URL,
-  zipResolver: ShippingZipResolver = resolveZipCoordinates,
+  zipResolver: ShippingZipResolver,
 ) {
   const make = url.searchParams.get("make")?.trim() ?? "";
   const model = url.searchParams.get("model")?.trim() ?? "";

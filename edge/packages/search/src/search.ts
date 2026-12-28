@@ -3,14 +3,8 @@ import { SqlClient, type Statement } from "effect/sql";
 
 import { distanceMeters, radiusBoundingBox, SearchRadius } from "./search-distance.ts";
 import { defaultCountRows } from "./default-count.ts";
-import {
-  buildSearchTokenGroups,
-  isSingleWordMakeTerm,
-  splitAlphanumericCode,
-  translateQueryAlias,
-} from "./query-aliases.ts";
+import { compileQueryWords } from "./query-aliases.ts";
 import { SearchPageRows, unpackSearchPage } from "./search-page.ts";
-import { wordQuery } from "./word-query.ts";
 import { BuyerAccess, buyerPagination, type HiddenYard } from "./buyer-access.ts";
 
 export { BuyerAccess, HiddenYard } from "./buyer-access.ts";
@@ -96,12 +90,7 @@ export function vehicleSelection(
     if (spec.maximumYear !== null) clauses.push(sql`year <= ${spec.maximumYear}`);
 
     const yearClauses = clauses.length - beforeYears;
-    const words: string[] = [];
-    const exactWords: string[] = [];
-    const strictWords: string[] = [];
-    const phraseWords: string[] = [];
     const nonVinTerms: string[] = [];
-    const penalties = [];
 
     // The projection indexes the canonical make as the first word. If every
     // allowed make already matches a single ASCII word exactly, its text
@@ -120,7 +109,7 @@ export function vehicleSelection(
     const searchTerms =
       makeMatchesTerm && (hiddenSources.length > 0 || hiddenYards.length > 0) ? [] : spec.terms;
 
-    for (const [i, term] of searchTerms.entries()) {
+    for (const term of searchTerms) {
       if (isVinTerm(term)) {
         const normalized = term.toUpperCase();
         clauses.push(
@@ -129,77 +118,20 @@ export function vehicleSelection(
             : sql`search_vin >= ${normalized} AND search_vin < ${normalized + "\u{10ffff}"}`,
         );
       } else {
-        const isLast = i === searchTerms.length - 1;
-        const word = wordQuery(term, isLast);
-        const isNumeric = /^[0-9]+$/u.test(term);
-        // PostgreSQL's simple parser turns hyphenated letter-digit model codes
-        // ("F-150", "CX-5", "S-10") into signed integer lexemes ("-150", "-5",
-        // "-10"). Match both unsigned and hyphen-prefixed digit tokens so
-        // hyphenated queries and space-separated queries both match indexed models.
-        const baseExact = isNumeric ? `(${word.exact} | -${word.exact})` : word.exact;
-        const baseStrict = isNumeric ? `(${term} | -${term})` : term;
-        const baseAll = isNumeric ? `(${word.exact} | -${word.exact})` : word.all;
-
-        const alias = isNumeric ? null : translateQueryAlias(term);
-        const split = isNumeric || alias ? null : splitAlphanumericCode(term);
-
-        let termAll = baseAll;
-        let termExact = baseExact;
-        let termStrict = baseStrict;
-        let termPhrase = baseExact;
-
-        if (alias) {
-          const aliasExact =
-            alias.tokens.length === 1
-              ? `${alias.tokens[0]}${isLast ? ":*" : ""}`
-              : `(${alias.tokens.join(" & ")})`;
-
-          const aliasStrict =
-            alias.tokens.length === 1 ? alias.tokens[0] : `(${alias.tokens.join(" & ")})`;
-
-          const aliasPhrase =
-            alias.tokens.length === 1
-              ? `${alias.tokens[0]}${isLast ? ":*" : ""}`
-              : `(${alias.tokens
-                  .map((token, idx) =>
-                    idx === alias.tokens.length - 1 && isLast ? `${token}:*` : token,
-                  )
-                  .join(" <-> ")})`;
-
-          termAll = `(${baseAll} | ${aliasExact})`;
-          termExact = `(${baseExact} | ${aliasExact})`;
-          termStrict = `(${baseStrict} | ${aliasStrict})`;
-          termPhrase = `(${baseExact} | ${aliasPhrase})`;
-        } else if (split) {
-          const [prefix, digits] = split;
-          const splitClause = `(${prefix} <-> (${digits} | -${digits}))`;
-          termAll = `(${baseAll} | ${splitClause})`;
-          termExact = `(${baseExact} | ${splitClause})`;
-          termStrict = `(${baseStrict} | ${splitClause})`;
-          termPhrase = `(${baseExact} | ${splitClause})`;
-        }
-
         nonVinTerms.push(term);
-        words.push(termAll);
-        exactWords.push(termExact);
-        strictWords.push(termStrict);
-        phraseWords.push(termPhrase);
-
-        if (!makeMatchesTerm && word.interior !== null)
-          penalties.push(sql`CASE
-          WHEN words @@ to_tsquery('simple', ${termExact}) THEN 0
-          WHEN words @@ to_tsquery('simple', ${word.interior}) THEN 1 ELSE 2 END`);
       }
     }
 
-    // Single-word make queries ("ford", "chevy") always live in `words` and stay on
-    // `search.vehicle_match`. Other queries also check `search_tokens` so trim words
-    // ("camry le", "honda civic lx", "f-150 lariat") match at query time.
-    const allowTrimTokens =
-      nonVinTerms.length > 0 &&
-      !(nonVinTerms.length === 1 && isSingleWordMakeTerm(nonVinTerms[0] ?? ""));
+    const compiled = compileQueryWords(nonVinTerms);
+    const { words, exactWords, strictWords, phraseWords, tokenGroups } = compiled;
 
-    const tokenGroups = allowTrimTokens ? buildSearchTokenGroups(nonVinTerms) : [];
+    const penalties = makeMatchesTerm
+      ? []
+      : compiled.interiors.map(
+          ({ exact, interior }) => sql`CASE
+          WHEN words @@ to_tsquery('simple', ${exact}) THEN 0
+          WHEN words @@ to_tsquery('simple', ${interior}) THEN 1 ELSE 2 END`,
+        );
 
     const tokenClause =
       tokenGroups.length > 0

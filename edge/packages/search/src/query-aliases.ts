@@ -1,4 +1,5 @@
 import { VehicleName } from "@junkyard-index/inventory/vehicle-name";
+import { wordQuery } from "./word-query.ts";
 
 /**
  * Extra buyer-typed make nicknames and high-frequency misspellings handled at query time
@@ -208,4 +209,95 @@ export function buildSearchTokenGroups(terms: readonly string[]): readonly (read
   }
 
   return unique;
+}
+
+export interface CompiledQueryWords {
+  readonly words: readonly string[];
+  readonly exactWords: readonly string[];
+  readonly strictWords: readonly string[];
+  readonly phraseWords: readonly string[];
+  readonly tokenGroups: readonly (readonly string[])[];
+  readonly interiors: ReadonlyArray<{ readonly exact: string; readonly interior: string }>;
+}
+
+/**
+ * Compiles non-VIN lowercase search terms into tsquery fragments (with make nickname
+ * translation, glued letter+digit splitting, and single-char typo expansion) plus
+ * bounded `search_tokens` containment groups for trim matching.
+ */
+export function compileQueryWords(terms: readonly string[]): CompiledQueryWords {
+  const words: string[] = [];
+  const exactWords: string[] = [];
+  const strictWords: string[] = [];
+  const phraseWords: string[] = [];
+  const interiors: Array<{ readonly exact: string; readonly interior: string }> = [];
+
+  for (const [i, term] of terms.entries()) {
+    const isLast = i === terms.length - 1;
+    const word = wordQuery(term, isLast);
+    const isNumeric = /^[0-9]+$/u.test(term);
+    // PostgreSQL's simple parser turns hyphenated letter-digit model codes
+    // ("F-150", "CX-5", "S-10") into signed integer lexemes ("-150", "-5",
+    // "-10"). Match both unsigned and hyphen-prefixed digit tokens so
+    // hyphenated queries and space-separated queries both match indexed models.
+    const baseExact = isNumeric ? `(${word.exact} | -${word.exact})` : word.exact;
+    const baseStrict = isNumeric ? `(${term} | -${term})` : term;
+    const baseAll = isNumeric ? `(${word.exact} | -${word.exact})` : word.all;
+
+    const alias = isNumeric ? null : translateQueryAlias(term);
+    const split = isNumeric || alias ? null : splitAlphanumericCode(term);
+
+    let termAll = baseAll;
+    let termExact = baseExact;
+    let termStrict = baseStrict;
+    let termPhrase = baseExact;
+
+    if (alias) {
+      const aliasExact =
+        alias.tokens.length === 1
+          ? `${alias.tokens[0]}${isLast ? ":*" : ""}`
+          : `(${alias.tokens.join(" & ")})`;
+
+      const aliasStrict =
+        alias.tokens.length === 1 ? alias.tokens[0] : `(${alias.tokens.join(" & ")})`;
+
+      const aliasPhrase =
+        alias.tokens.length === 1
+          ? `${alias.tokens[0]}${isLast ? ":*" : ""}`
+          : `(${alias.tokens
+              .map((token, idx) =>
+                idx === alias.tokens.length - 1 && isLast ? `${token}:*` : token,
+              )
+              .join(" <-> ")})`;
+
+      termAll = `(${baseAll} | ${aliasExact})`;
+      termExact = `(${baseExact} | ${aliasExact})`;
+      termStrict = `(${baseStrict} | ${aliasStrict})`;
+      termPhrase = `(${baseExact} | ${aliasPhrase})`;
+    } else if (split) {
+      const [prefix, digits] = split;
+      const splitClause = `(${prefix} <-> (${digits} | -${digits}))`;
+      termAll = `(${baseAll} | ${splitClause})`;
+      termExact = `(${baseExact} | ${splitClause})`;
+      termStrict = `(${baseStrict} | ${splitClause})`;
+      termPhrase = `(${baseExact} | ${splitClause})`;
+    }
+
+    words.push(termAll);
+    exactWords.push(termExact);
+    strictWords.push(termStrict);
+    phraseWords.push(termPhrase);
+
+    if (word.interior !== null) interiors.push({ exact: termExact, interior: word.interior });
+  }
+
+  // Single-word make queries ("ford", "chevy") always live in `words` and stay on
+  // `search.vehicle_match`. Other queries also check `search_tokens` so trim words
+  // ("camry le", "honda civic lx", "f-150 lariat") match at query time.
+  const allowTrimTokens =
+    terms.length > 0 && !(terms.length === 1 && isSingleWordMakeTerm(terms[0] ?? ""));
+
+  const tokenGroups = allowTrimTokens ? buildSearchTokenGroups(terms) : [];
+
+  return { words, exactWords, strictWords, phraseWords, tokenGroups, interiors };
 }
