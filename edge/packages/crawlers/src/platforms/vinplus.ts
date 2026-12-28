@@ -154,12 +154,12 @@ function toAuthoritativeEntry(row: VinplusNativeRow): AuthoritativeRosterEntry<V
 function runYardTwoListJoin(
   yardCode: string,
   roster: readonly VinplusNativeRow[],
-  apiByStock: Readonly<Record<string, VinplusStoredApiRecord>>,
+  apiByStock: Readonly<Record<string, VinplusApiMatch>>,
 ): readonly RosterEnrichmentDiscrepancy[] {
   const rosterStocks = new Set(roster.map((r) => r.stock.trim().toUpperCase()));
   const enrichmentList: EnrichmentListEntry<VinplusStoredApiRecord>[] = [];
 
-  for (const record of Object.values(apiByStock)) {
+  for (const { record } of Object.values(apiByStock)) {
     const onRoster = rosterStocks.has(record.stock.trim().toUpperCase());
 
     // A roster car whose API row lacks a VIN is treated as roster-only so the
@@ -424,7 +424,7 @@ export function createVinplusTwoListSource(
         currentYard,
         state: ctx.state,
         priorVehicles: ctx.priorRun?.priorVehiclesByYard?.get(yardCode),
-        onFreshMatch: (match, cars) => {
+        onMatch: (match, cars) => {
           const { record } = match;
           const nativeRow = uniqueRoster.get(record.stock.trim().toUpperCase());
 
