@@ -96,6 +96,14 @@ const HeldYardSchema = Schema.Struct({
 
 export type HeldYardRecord = typeof HeldYardSchema.Type;
 
+const SyntheticFactsSchema = Schema.Struct({
+  ymm: Schema.String,
+  row: nullStr,
+  availableDate: nullStr,
+});
+
+export type SyntheticFacts = typeof SyntheticFactsSchema.Type;
+
 const EngineProgressPayloadSchema = Schema.Struct({
   version: Schema.Literal(1),
   source: IngestionSource,
@@ -114,7 +122,9 @@ const EngineProgressPayloadSchema = Schema.Struct({
   badRows: Schema.Array(BadRowRecordSchema),
   enrichmentDiscrepancies: Schema.Array(RosterEnrichmentDiscrepancy),
   heldYards: Schema.Array(HeldYardSchema),
-  duplicateYardIds: Schema.optionalKey(Schema.Record(Schema.String, nat)),
+  duplicateYardIds: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.Array(SyntheticFactsSchema)),
+  ),
   discoveredYards: Schema.Array(YardDefinition),
   vehicleParts: Schema.Array(VehiclePartRefSchema),
   sourceState: Schema.optionalKey(Schema.Json),

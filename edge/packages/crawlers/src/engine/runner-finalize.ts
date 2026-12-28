@@ -39,8 +39,22 @@ interface YardCandidate {
 
 const norm = (v: string | null | undefined): string => (v ?? "").trim().toUpperCase();
 
-const vinKey = (vin: string): string =>
-  VehicleKey.isSynthetic(vin) ? (VehicleKey.withGeneration(vin, 1) ?? vin) : vin.toUpperCase();
+const vinKey = (vin: string): string => {
+  const trimmed = vin.trim();
+
+  return VehicleKey.isSynthetic(trimmed)
+    ? (VehicleKey.withGeneration(trimmed, 1) ?? trimmed)
+    : trimmed.toUpperCase();
+};
+
+function sameMake(a: CensusVehicle, b: CensusVehicle): boolean {
+  const am = normalizeCanonicalMake(a.make);
+  const as = a.sourceMake ? normalizeCanonicalMake(a.sourceMake) : null;
+  const bm = normalizeCanonicalMake(b.make);
+  const bs = b.sourceMake ? normalizeCanonicalMake(b.sourceMake) : null;
+
+  return am === bm || (bs !== null && am === bs) || (as !== null && (as === bm || as === bs));
+}
 
 const OPTIONAL_FIELDS = [
   "row",
@@ -180,8 +194,8 @@ function evaluateYard<TState extends JsonValue | undefined>(
 
   const dupPrefix = `${yard.code}::`;
 
-  const heldDuplicates = Object.entries(stepState.duplicateYardIds).flatMap(([k, count]) =>
-    k.startsWith(dupPrefix) ? [[k.slice(dupPrefix.length), count] as const] : [],
+  const heldDuplicates = Object.entries(stepState.duplicateYardIds).flatMap(([k, facts]) =>
+    k.startsWith(dupPrefix) ? [[k.slice(dupPrefix.length), facts.length] as const] : [],
   );
 
   let heldDuplicateRows = 0;
@@ -195,6 +209,7 @@ function evaluateYard<TState extends JsonValue | undefined>(
 
   const byKey = new Map<string, StagedVehicleEntry>();
   const realByStock = new Map<string, CensusVehicle[]>();
+  const realVinsInRun = new Set<string>();
 
   for (const e of yardEntries) {
     const key = `${yard.code}::${e.vehicle.vin}`;
@@ -209,6 +224,7 @@ function evaluateYard<TState extends JsonValue | undefined>(
       );
     } else {
       byKey.set(`${key}::${byKey.size}`, e);
+      realVinsInRun.add(vinKey(e.vehicle.vin));
 
       const idNorm =
         e.vehicle.stockNumber !== null ? VehicleKey.normalizeYardId(e.vehicle.stockNumber) : null;
@@ -217,25 +233,55 @@ function evaluateYard<TState extends JsonValue | undefined>(
     }
   }
 
+  const priorRealByStock = new Map<string, CensusVehicle[]>();
+  const seenPriorReal = new Set<string>();
+
+  for (const pv of priorVehicles) {
+    if (!VehicleKey.isRealVin(pv.vin) || validCanonicalVin(pv.vin, pv.year) === null) continue;
+    const k = vinKey(pv.vin);
+
+    if (seenPriorReal.has(k)) continue;
+    seenPriorReal.add(k);
+    const idNorm = pv.stockNumber !== null ? VehicleKey.normalizeYardId(pv.stockNumber) : null;
+
+    if (idNorm !== null)
+      priorRealByStock.set(idNorm, [...(priorRealByStock.get(idNorm) ?? []), pv]);
+  }
+
+  const priorRealCount = seenPriorReal.size;
   const publishedVins = new Set<string>();
   const publishedEntries: StagedVehicleEntry[] = [];
+  const lostVinPriors: { readonly prior: CensusVehicle; readonly partKey: string }[] = [];
 
   for (const e of byKey.values()) {
-    const p = realByStock.size > 0 ? VehicleKey.parse(e.vehicle.vin) : null;
+    const p = VehicleKey.parse(e.vehicle.vin);
 
-    const dupOfReal =
-      p !== null &&
-      realByStock
-        .get(p.idNorm)
-        ?.some(
-          (r) =>
-            r.year === e.vehicle.year &&
-            normalizeCanonicalMake(r.make) === normalizeCanonicalMake(e.vehicle.make),
-        );
+    if (p !== null) {
+      const dupOfReal =
+        realByStock
+          .get(p.idNorm)
+          ?.some((r) => r.year === e.vehicle.year && sameMake(r, e.vehicle)) ?? false;
+
+      if (dupOfReal) {
+        publishedVins.add(vinKey(e.vehicle.vin));
+        continue;
+      }
+
+      const priorMatches = (priorRealByStock.get(p.idNorm) ?? []).filter(
+        (pv) =>
+          !realVinsInRun.has(vinKey(pv.vin)) &&
+          pv.year === e.vehicle.year &&
+          sameMake(e.vehicle, pv),
+      );
+
+      if (priorMatches.length === 1 && priorMatches[0] !== undefined) {
+        lostVinPriors.push({ prior: priorMatches[0], partKey: e.partKey });
+        continue;
+      }
+    }
 
     publishedVins.add(vinKey(e.vehicle.vin));
-
-    if (!dupOfReal) publishedEntries.push(e);
+    publishedEntries.push(e);
   }
 
   const hold = (r: KeptYardReason, d: string) => kept(r, d, publishedEntries.length);
@@ -291,30 +337,68 @@ function evaluateYard<TState extends JsonValue | undefined>(
     year: number,
     reason: string,
     source: "unreadable-slice" | "two-list-conflict",
-  ) => {
+  ): boolean => {
     const c = VehicleKey.isSynthetic(vin)
       ? VehicleKey.parse(vin) !== null
         ? vin
         : null
       : validCanonicalVin(vin, year);
 
-    if (c === null) return;
+    if (c === null) return false;
     const k = vinKey(c);
 
-    if (publishedVins.has(k) || keptVins.has(k)) return;
+    if (publishedVins.has(k) || keptVins.has(k)) return false;
     keptVins.add(k);
     keptVehicles.push({ vin: c, reason, source });
+
+    return true;
   };
 
-  for (const [rawVin, count] of heldDuplicates)
+  let keptLostVin = 0;
+  const lostVinByPart = new Map<string, number>();
+
+  for (const { prior: pv, partKey } of lostVinPriors) {
+    if (
+      keepPrior(
+        pv.vin,
+        pv.year,
+        `Synthetic row matched live real-VIN prior "${pv.vin}"; preserving prior real VIN.`,
+        "two-list-conflict",
+      )
+    ) {
+      keptLostVin += 1;
+      const pk = partKey.toLowerCase();
+      lostVinByPart.set(pk, (lostVinByPart.get(pk) ?? 0) + 1);
+    }
+  }
+
+  if (keptLostVin > 0) {
+    emitWarning?.(
+      `Yard "${yard.code}": ${keptLostVin} VIN-less row(s) matched live real-VIN prior car(s); keeping prior real VIN(s) instead of emitting synthetic replacements.`,
+    );
+  }
+
+  let keptDupPriors = 0;
+  let uncoveredDuplicateRows = 0;
+
+  for (const [rawVin, count] of heldDuplicates) {
+    let keptForDup = 0;
+
     for (const pv of priorVehicles)
-      if (vinKey(pv.vin) === vinKey(rawVin))
+      if (
+        vinKey(pv.vin) === vinKey(rawVin) &&
         keepPrior(
           pv.vin,
           pv.year,
           `Duplicate yard ID conflict (${count} conflicting rows); preserving prior car.`,
           "two-list-conflict",
-        );
+        )
+      )
+        keptForDup += 1;
+
+    keptDupPriors += keptForDup;
+    uncoveredDuplicateRows += Math.max(0, count - keptForDup);
+  }
 
   for (const item of conflictItems) {
     const itemVinKey = item.vin !== null ? vinKey(item.vin) : null;
@@ -332,8 +416,9 @@ function evaluateYard<TState extends JsonValue | undefined>(
     : null;
 
   for (const slice of sliceParts) {
-    const unique = (pubByPart.get(slice.partKey.toLowerCase()) ?? 0) + slice.crossSliceObserved;
-    const counted = unique + slice.rejectedOrBadRows;
+    const sliceKey = slice.partKey.toLowerCase();
+    const unique = (pubByPart.get(sliceKey) ?? 0) + slice.crossSliceObserved;
+    const counted = unique + slice.rejectedOrBadRows + (lostVinByPart.get(sliceKey) ?? 0);
 
     const notRead =
       slice.failedOrIncomplete ||
@@ -401,6 +486,7 @@ function evaluateYard<TState extends JsonValue | undefined>(
   const totalAccounted =
     publishedEntries.length +
     heldDuplicateRows +
+    keptLostVin +
     waiting +
     totalRejected +
     sliceUnsettled +
@@ -427,10 +513,14 @@ function evaluateYard<TState extends JsonValue | undefined>(
   }
 
   const keptSlices = keptVehicles.filter((k) => k.source === "unreadable-slice").length;
+  const nonDupConflicts = keptVehicles.length - keptSlices - keptDupPriors - keptLostVin;
 
   const unsettled =
     Math.max(keptSlices, sliceUnsettled + nonFailedRejected) +
-    Math.max(keptVehicles.length - keptSlices, conflictItems.length) +
+    Math.max(nonDupConflicts, conflictItems.length) +
+    keptDupPriors +
+    uncoveredDuplicateRows +
+    keptLostVin +
     waiting;
 
   const denom = Math.max(priorCount, totalAccounted);
@@ -447,6 +537,12 @@ function evaluateYard<TState extends JsonValue | undefined>(
     return hold(
       activeDisc.length > 0 ? "unsettled-share-cap-exceeded" : "unreadable-slice-cap-exceeded",
       `Not-read share ${(unsettledShareRatio * 100).toFixed(1)}% > 30%.`,
+    );
+
+  if (priorRealCount >= 5 && keptLostVin / priorRealCount > ENGINE_LIMITS.notReadMaxRatio)
+    return hold(
+      "unreadable-slice-cap-exceeded",
+      `Real-VIN loss share ${((keptLostVin / priorRealCount) * 100).toFixed(1)}% (${keptLostVin}/${priorRealCount}) > 30%.`,
     );
 
   if (coverage === 0 && !confirmedEmpty)

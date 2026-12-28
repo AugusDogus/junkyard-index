@@ -214,6 +214,9 @@ export function reconcileYardInventory(
 
     if (change.promoted.length) {
       const removed = vins(promotedFrom);
+      yield* sql`INSERT INTO inventory.vehicle_departure(vin,source,location_code,year,make,model,available_date,first_seen_at,first_sighting,departed_at,recorded_at)
+        SELECT vin,source,location_code,year,make,model,available_date,first_seen_at,first_sighting,${commitClaimMs},${commitClaimMs}
+        FROM inventory.vehicle WHERE vin IN (${removed}) ON CONFLICT(vin,departed_at) DO NOTHING`;
       yield* sql`INSERT INTO inventory.vehicle_observation(vin,observed_at)
         SELECT p.to_vin,o.observed_at
         FROM jsonb_to_recordset(${JSON.stringify(change.promoted)}::jsonb) AS p(from_vin text,to_vin text)
