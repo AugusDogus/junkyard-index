@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import { VehicleName } from "@junkyard-index/inventory/vehicle-name";
 import { YardContext } from "@junkyard-index/inventory/yard-context";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
@@ -473,7 +474,7 @@ test("rows without a photo are drawn, and rows with one say what to draw if it f
   const [first] = doc.page.vehicles;
 
   if (!first) throw new Error("Expected a vehicle");
-  const second = { ...first, vin: "1FMCU93138KD92008" };
+  const second = { ...first, id: "1FMCU93138KD92008", vin: "1FMCU93138KD92008" };
 
   const vehicles = [
     { ...first, imageUrl: null },
@@ -486,8 +487,8 @@ test("rows without a photo are drawn, and rows with one say what to draw if it f
     model,
     [],
     new Map([
-      [first.vin, "sedan"],
-      [second.vin, "van"],
+      [first.id, "sedan"],
+      [second.id, "van"],
     ]),
   );
 
@@ -530,4 +531,204 @@ test("URG model-page fallback rows show stock number, rewrite the href, and incl
     'title="Opens this yard&#x27;s model list. Look for stock #UI0212 on the page."',
   );
   expect(html).toContain("View model list, opens in a new tab");
+});
+
+test("yard page keeps distinct ids, stand-ins, seeds, colors, and sort order across 3 no-VIN cars and 1 real VIN without leaking ~nv1:", () => {
+  const realVin = "1FTFW1EV0AKA23366";
+  const keyFord = "~nv1:picknpullsa:san-antonio:000000026776:g1";
+  const keyHonda = "~nv1:picknpullsa:san-antonio:STK00007:g1";
+  const keyToyota = "~nv1:picknpullsa:san-antonio:F31456:g1";
+
+  const rows: (typeof YardListingRow.Type)[] = [
+    {
+      vin: keyFord,
+      year: 2012,
+      make: "Ford",
+      model: "Escape",
+      source_model: "ESCAPE",
+      trim: "XLT",
+      engine: "2.5L I4",
+      color: "Blue",
+      stock_number: "000000026776",
+      section: null,
+      row: "10",
+      space: null,
+      image_url: null,
+      details_url: null,
+      available_date: "2026-12-19",
+      observed_arrival_at: null,
+      first_seen_at: lastMonth,
+      missing_since_at: null,
+    },
+    {
+      vin: keyHonda,
+      year: 2011,
+      make: "Honda",
+      model: "Civic",
+      source_model: "CIVIC",
+      trim: "LX",
+      engine: "1.8L I4",
+      color: "Red",
+      stock_number: "STK00007",
+      section: null,
+      row: "22",
+      space: null,
+      image_url: null,
+      details_url: null,
+      available_date: "2026-12-19",
+      observed_arrival_at: null,
+      first_seen_at: lastMonth,
+      missing_since_at: null,
+    },
+    {
+      vin: keyToyota,
+      year: 2010,
+      make: "Toyota",
+      model: "Camry",
+      source_model: "CAMRY",
+      trim: "LE",
+      engine: "2.5L I4",
+      color: "Green",
+      stock_number: "F31456",
+      section: null,
+      row: "35",
+      space: null,
+      image_url: "https://cdn.example.test/toyota.jpg",
+      details_url: null,
+      available_date: "2026-12-19",
+      observed_arrival_at: null,
+      first_seen_at: lastMonth,
+      missing_since_at: null,
+    },
+    {
+      vin: realVin,
+      year: 2010,
+      make: "Chevrolet",
+      model: "Malibu",
+      source_model: "MALIBU",
+      trim: "LT",
+      engine: "2.4L I4",
+      color: "Yellow",
+      stock_number: "REAL-1",
+      section: null,
+      row: "41",
+      space: null,
+      image_url: null,
+      details_url: null,
+      available_date: "2026-12-19",
+      observed_arrival_at: null,
+      first_seen_at: lastMonth,
+      missing_since_at: null,
+    },
+  ];
+
+  const contexts = YardContext.contexts(
+    [
+      {
+        source: "picknpullsa",
+        code: "san-antonio",
+        name: "PICK-n-PULL San Antonio",
+        city: "San Antonio",
+        state: "TX",
+        lat: 29.31,
+        lng: -98.58,
+        count: rows.length,
+        metadata: null,
+        inventoryUrl: null,
+        publishedAt: yesterday,
+        departedAt: null,
+        check: { at: yesterday, lastArrivalAt: yesterday },
+      },
+    ],
+    {
+      capturedAt: now,
+      publications: [{ source: "picknpullsa", publishedAt: yesterday }],
+      ownerHidden: [],
+    },
+  );
+
+  const context = contexts[0];
+
+  if (!context) throw new Error("Expected yard context");
+
+  const route = YardDetailRoute.parse(context.yard.path.href);
+
+  if (!route) throw new Error("Expected yard route");
+
+  const catalog = ["Ford", "Honda", "Toyota", "Chevrolet"].map((name) => {
+    const key = VehicleName.makeKey(VehicleName.makeName(name));
+
+    if (key === null) throw new Error("Expected make key for " + name);
+
+    return {
+      key,
+      slug: name.toLowerCase(),
+      name,
+      models: [],
+    };
+  });
+
+  const doc = YardPage.document(context, route, catalog, rows, now, "https://junkyardindex.com");
+
+  if (!doc) throw new Error("Expected yard page document");
+
+  const docReversed = YardPage.document(
+    context,
+    route,
+    catalog,
+    [...rows].reverse(),
+    now,
+    "https://junkyardindex.com",
+  );
+
+  if (!docReversed) throw new Error("Expected reversed yard page document");
+
+  const ids = doc.page.vehicles.map((v) => v.id);
+
+  // Deterministic tiebreaker sort by id regardless of input row order.
+  expect(ids).toEqual(docReversed.page.vehicles.map((v) => v.id));
+  expect(new Set(ids).size).toBe(4);
+  expect(ids).toEqual([...ids].sort());
+
+  const expectedIds = [realVin, keyFord, keyHonda, keyToyota].map(VehicleKey.publicId).sort();
+  expect(ids).toEqual(expectedIds);
+
+  const byId = new Map(doc.page.vehicles.map((v) => [v.id, v]));
+  expect(byId.get(realVin)?.vin).toBe(realVin);
+  expect(byId.get(VehicleKey.publicId(keyFord))?.vin).toBe("");
+  expect(byId.get(VehicleKey.publicId(keyHonda))?.vin).toBe("");
+  expect(byId.get(VehicleKey.publicId(keyToyota))?.vin).toBe("");
+
+  const bodyTypes = new Map(
+    doc.page.vehicles.map((v) => [v.id, v.id === realVin ? ("sedan" as const) : null]),
+  );
+
+  const { html, drawings } = renderYardView(doc, [], bodyTypes);
+
+  expect(html.match(/data-yard-vehicle-row/gu)).toHaveLength(4);
+  expect(html).toContain(realVin);
+  expect(html).toContain("000000026776");
+  expect(html).toContain("STK00007");
+  expect(html).toContain("F31456");
+
+  // Photo-bearing no-VIN car carries its opaque hashed public id in data-car, never ~nv1:.
+  expect(html).toContain(
+    `data-car="${VehicleKey.publicId(keyToyota)}" data-drawing="covered" data-color="Green"`,
+  );
+
+  // Three no-photo cars (Ford Blue, Honda Red, Chevrolet Yellow) render distinct stand-in SVGs.
+  const svgs = [...html.matchAll(/<svg aria-hidden="true" class="si"[\s\S]*?<\/svg>/gu)].map(
+    (m) => m[0],
+  );
+
+  expect(svgs).toHaveLength(3);
+  expect(new Set(svgs).size).toBe(3);
+
+  const colors = [...html.matchAll(/--si-color:[^"]+/gu)].map((m) => m[0]);
+  expect(new Set(colors).size).toBe(3);
+
+  expect(drawings).toContain("covered");
+  expect(drawings).toContain("sedan");
+  expect(html).not.toContain("~nv1:");
+  expect(drawings).not.toContain("~nv1:");
 });

@@ -402,14 +402,14 @@ export function searchDashboard(
     for (const hit of page.hits) {
       const source = hit["source"];
       const code = hit["locationCode"];
-      const vin = hit["vin"];
+      const key = isString(hit["objectID"]) ? hit["objectID"] : hit["vin"];
 
-      if (isString(vin)) vins.push(vin);
+      if (isString(key)) vins.push(key);
 
       if (isString(source) && isString(code)) {
-        const key = `${source}:${code}`;
+        const pairKey = `${source}:${code}`;
 
-        if (!distinctPairs.has(key)) distinctPairs.set(key, { source, code });
+        if (!distinctPairs.has(pairKey)) distinctPairs.set(pairKey, { source, code });
       }
     }
 
@@ -425,7 +425,7 @@ export function searchDashboard(
     const annotatedHits = page.hits.map((hit) => {
       const source = hit["source"];
       const code = hit["locationCode"];
-      const vin = hit["vin"];
+      const key = isString(hit["objectID"]) ? hit["objectID"] : hit["vin"];
 
       if (!isString(source) || !isString(code)) return hit;
 
@@ -434,7 +434,7 @@ export function searchDashboard(
         source,
         code,
         now,
-        isString(vin) ? vehicleLastSeen.get(vin) : undefined,
+        isString(key) ? vehicleLastSeen.get(key) : undefined,
       );
 
       return confirmedAt === undefined ? hit : { ...hit, yardConfirmedAt: confirmedAt };

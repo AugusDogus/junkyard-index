@@ -1,5 +1,6 @@
 import { YardPhotoRelay } from "@junkyard-index/inventory/photo-relay";
 import { VehicleDestination } from "@junkyard-index/inventory/vehicle-destination";
+import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import { Clock, Effect, Match, Option, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
@@ -242,7 +243,8 @@ export const readPublicYardFeed = Effect.fnUntraced(function* (
           sql`(
             cast(year AS text) || ' ' || make || ' ' || model || ' ' ||
             coalesce(trim, '') || ' ' || coalesce(color, '') || ' ' ||
-            coalesce(engine, '') || ' ' || coalesce(stock_number, '') || ' ' || vin
+            coalesce(engine, '') || ' ' || coalesce(stock_number, '') || ' ' ||
+            CASE WHEN vin LIKE ${VehicleKey.PREFIX + "%"} THEN '' ELSE vin END
           ) ILIKE ${qPattern}`,
         ]
       : []),
@@ -304,7 +306,7 @@ export const readPublicYardFeed = Effect.fnUntraced(function* (
     const photos = resolvePublicPhotoUrls(v.image_url);
 
     return {
-      vin: v.vin,
+      vin: VehicleKey.displayVin(v.vin),
       year: v.year,
       make: v.make,
       model: v.model,

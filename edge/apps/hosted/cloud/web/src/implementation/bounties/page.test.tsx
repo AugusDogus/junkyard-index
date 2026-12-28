@@ -445,3 +445,62 @@ test("the offer form suggests a matching yard the puller visits", () => {
     "Somewhere",
   );
 });
+
+test("bounty donor list renders VIN-less matching donors keyed by opaque id without leaking ~nv1:", () => {
+  const baseBounty = SAMPLE_STATE.bounties[0];
+
+  if (!baseBounty) throw new Error("Expected sample bounty");
+
+  const html = renderToStaticMarkup(
+    <BountyBoardPage
+      initialState={{
+        ...SAMPLE_STATE,
+        bounties: [
+          {
+            ...baseBounty,
+            matchingDonorCount: 2,
+            matchingDonors: [
+              {
+                id: "donor-0123456789abcdef",
+                vin: null,
+                year: 2003,
+                make: "Ford",
+                model: "Explorer",
+                trim: "XLT",
+                locationName: "U-Pull-It Omaha",
+                locationCity: "Omaha",
+                stateAbbr: "NE",
+                row: "14",
+                section: "SUV",
+                distanceMiles: 12,
+                arrivalDate: null,
+                imageUrl: null,
+              },
+              {
+                id: "donor-fedcba9876543210",
+                vin: null,
+                year: 2004,
+                make: "Ford",
+                model: "Explorer",
+                trim: null,
+                locationName: "U-Pull-It Omaha",
+                locationCity: "Omaha",
+                stateAbbr: "NE",
+                row: "18",
+                section: "SUV",
+                distanceMiles: 12,
+                arrivalDate: null,
+                imageUrl: null,
+              },
+            ],
+          },
+        ],
+      }}
+      prefill={EMPTY_PREFILL}
+    />,
+  );
+
+  expect(html).toContain("2003 Ford Explorer XLT");
+  expect(html).toContain("2004 Ford Explorer");
+  expect(html).not.toContain("~nv1:");
+});

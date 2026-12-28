@@ -84,7 +84,7 @@ const standIns = new Map(
       bodyTypes,
     );
 
-    return standIn ? [[vehicle.vin, standIn] as const] : [];
+    return standIn ? [[vehicle.id, standIn] as const] : [];
   }),
 );
 
@@ -205,7 +205,7 @@ const inlineLink =
           return (
             <VehicleRow
               {vehicle}
-              standIn={standIns.get(vehicle.vin)}
+              standIn={standIns.get(vehicle.id)}
               source={row.source}
               layout="stacked"
               {stale}

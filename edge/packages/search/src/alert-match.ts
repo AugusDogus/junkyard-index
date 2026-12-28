@@ -167,7 +167,7 @@ export function matchAlertInSnapshot(
 
     const { yards: confirmations, vehicles: vehicleLastSeen } = yield* readPageFreshness(
       [...distinctPairs.values()],
-      cards.map(({ card }) => card.vin),
+      cards.map(({ card }) => card.objectID),
       request.checkedThroughMs,
       yardConfirmedAt,
     );
@@ -183,7 +183,7 @@ export function matchAlertInSnapshot(
             card.source,
             card.locationCode,
             request.checkedThroughMs,
-            vehicleLastSeen.get(card.vin),
+            vehicleLastSeen.get(card.objectID),
           ),
         ),
       ),

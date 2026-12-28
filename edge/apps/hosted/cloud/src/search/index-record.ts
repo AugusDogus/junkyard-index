@@ -23,7 +23,7 @@ export function indexRecord(vehicle: typeof Vehicle.Type, yard: typeof Yard.Type
     .join(" ");
 
   return {
-    vin: card.vin,
+    vin: card.objectID,
     search_vin: card.vin.trim().toUpperCase(),
     source: card.source,
     location_code: card.locationCode,

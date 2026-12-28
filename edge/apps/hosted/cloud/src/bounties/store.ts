@@ -17,6 +17,7 @@ import {
   type PullerProfileSummary,
 } from "@junkyard-index/hosted-cloud-web/bounties";
 import { milesBetween } from "@junkyard-index/inventory/distance";
+import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { publicName } from "./public-name.ts";
@@ -166,7 +167,8 @@ const PullerProfileRow = Schema.Struct({
 
 const DonorRow = Schema.Struct({
   matches: Schema.Int,
-  vin: Schema.String,
+  id: Schema.String,
+  vin: Schema.NullOr(Schema.String),
   year: Schema.Int,
   make: Schema.String,
   model: Schema.String,
@@ -237,7 +239,8 @@ const findMatchingDonors = Effect.fnUntraced(function* (
   const read = (words: string | null) =>
     sql`SELECT
         count(*) OVER ()::int AS matches,
-        vin,
+        coalesce(card->>'objectID', vin) AS id,
+        nullif(card->>'vin', '') AS vin,
         year,
         make,
         coalesce(card->>'model', '') AS model,
@@ -267,7 +270,8 @@ const findMatchingDonors = Effect.fnUntraced(function* (
   const count = rows[0]?.matches ?? 0;
 
   const donors: BountyDonorMatch[] = rows.map((row) => ({
-    vin: row.vin,
+    id: VehicleKey.publicId(row.id),
+    vin: row.vin === null ? null : VehicleKey.displayVin(row.vin),
     year: row.year,
     make: row.make,
     model: row.model,

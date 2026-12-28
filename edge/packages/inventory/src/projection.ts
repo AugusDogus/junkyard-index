@@ -4,6 +4,7 @@ import { MakeAliases } from "./make-aliases.ts";
 import { buildAdvancedSearchTokens } from "./search-tokens.ts";
 import { IngestionSource } from "./source.ts";
 import { VehicleEngine } from "./vehicle-engine.ts";
+import { VehicleKey } from "./vehicle-key.ts";
 import { VehicleName } from "./vehicle-name.ts";
 import { VehicleSpecs } from "./vehicle-specs.ts";
 import { VinTokens } from "./vin-tokens.ts";
@@ -85,12 +86,13 @@ export function projectVehicle(row: typeof Vehicle.Type, yard: typeof Yard.Type 
   const transmissionKind = VehicleSpecs.normalizeTransmissionKind(row.transmission);
   const engineSpecs = VehicleSpecs.normalizeEngineSpecs({ engine });
   const trimLower = VehicleSpecs.normalizeTrim(row.trim);
+  const displayVin = VehicleKey.displayVin(row.vin);
 
   return {
     objectID: row.vin,
-    vin: row.vin,
-    vinPrefixes: VinTokens.toSearchPrefixes(row.vin),
-    vinPositionTokens: VinTokens.toIndexTokens(row.vin),
+    vin: displayVin ?? "",
+    vinPrefixes: displayVin === null ? [] : VinTokens.toSearchPrefixes(displayVin),
+    vinPositionTokens: displayVin === null ? [] : VinTokens.toIndexTokens(displayVin),
     drivetrain,
     transmissionKind,
     engineSpecs,
@@ -104,7 +106,7 @@ export function projectVehicle(row: typeof Vehicle.Type, yard: typeof Yard.Type 
         row.trim,
         row.year,
         row.color,
-        row.vin,
+        displayVin,
       ]),
       ...new Set(aliases.map(MakeAliases.token)),
     ],
