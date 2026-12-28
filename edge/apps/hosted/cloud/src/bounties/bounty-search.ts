@@ -28,6 +28,33 @@ function splitTargetTerms(target: Pick<BountyVehicleTarget, "make" | "model">) {
   };
 }
 
+const MODEL_SERIES_FAMILIES: readonly (readonly string[])[] = [
+  ["1500", "2500", "3500", "4500", "5500"],
+  ["150", "250", "350", "450", "550"],
+  ["100", "200", "300"],
+];
+
+function conflictingSeriesNumbers(modelTerms: readonly string[]): readonly {
+  readonly wanted: string;
+  readonly others: readonly string[];
+}[] {
+  const present = new Set(modelTerms);
+  const checks: Array<{ readonly wanted: string; readonly others: readonly string[] }> = [];
+
+  for (const family of MODEL_SERIES_FAMILIES) {
+    const wanted = family.filter((num) => present.has(num));
+
+    if (wanted.length !== 1 || !wanted[0]) continue;
+
+    checks.push({
+      wanted: wanted[0],
+      others: family.filter((num) => num !== wanted[0]),
+    });
+  }
+
+  return checks;
+}
+
 /**
  * Reuses `@junkyard-index/search`'s `compileQueryWords` with strict (non-typo, non-prefix)
  * matching so part requests match makes, nicknames, trims, and split model codes without
@@ -73,6 +100,22 @@ export function bountyVehicleSelection(target: BountyVehicleTarget) {
           sql`to_tsvector('simple', concat_ws(' ', card->>'model', card->>'sourceModel', card->>'trim')) @@ to_tsquery('simple', ${modelCompiled.strictWords.join(" & ")})`,
         );
       }
+    }
+
+    // Reject cars whose yard-provided sourceModel explicitly names a conflicting series
+    // number (e.g. canonical model "Sierra 1500" with sourceModel "SIERRA 2500 PICKUP"),
+    // while keeping cars whose sourceModel omits the number (e.g. "SIERRA").
+    for (const { wanted, others } of conflictingSeriesNumbers(modelTerms)) {
+      const wantedQuery = `${wanted} | -${wanted}`;
+      const othersQuery = others.map((num) => `${num} | -${num}`).join(" | ");
+
+      clauses.push(
+        sql`NOT (
+          nullif(trim(card->>'sourceModel'), '') IS NOT NULL
+          AND NOT (to_tsvector('simple', card->>'sourceModel') @@ to_tsquery('simple', ${wantedQuery}))
+          AND to_tsvector('simple', card->>'sourceModel') @@ to_tsquery('simple', ${othersQuery})
+        )`,
+      );
     }
 
     return {
