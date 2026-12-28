@@ -7,6 +7,7 @@ import {
   isWholeVehiclePartName,
   WHOLE_VEHICLE_PART_ERROR,
   type BountyBoardState,
+  type BountyShippingYard,
   type BountySummary,
   type DeliveryPreference,
   type PayoutStatus,
@@ -53,6 +54,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
+  fetchMatchingShippingYards,
   loadBountyBoard,
   releaseEscrowPayout,
   resolvePullerZip,
@@ -66,6 +68,7 @@ import { AuthDialog } from "../auth/auth-dialog.tsx";
 import "./bounties.css";
 import { OfferForm } from "./offer-form.tsx";
 import { formatPullerPayout } from "./puller-payout.ts";
+import { ShippingYardsPanel } from "./shipping-yards-panel.tsx";
 import { parseDollarsToCents, BountySubmission } from "./submission.ts";
 
 interface Prefill {
@@ -378,6 +381,9 @@ function PostBountyDialog({
   const [partError, setPartError] = useState<string | null>(null);
   const [yearError, setYearError] = useState<string | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [shippingYards, setShippingYards] = useState<readonly BountyShippingYard[]>([]);
+  const [shippingLoading, setShippingLoading] = useState(false);
+  const [shippingReadyKey, setShippingReadyKey] = useState<string | null>(null);
   const partInputRef = useRef<HTMLInputElement>(null);
   const yearMaxRef = useRef<HTMLInputElement>(null);
   const hydratedRef = useRef(false);
@@ -478,6 +484,64 @@ function PostBountyDialog({
   const bountyCents = parseDollarsToCents(bountyDollars);
   const shippingCents = parseDollarsToCents(effectiveShipping);
   const fees = calculateBountyFees(bountyCents, shippingCents, DEFAULT_PLATFORM_FEE_BPS);
+
+  const trimmedMake = make.trim();
+  const trimmedModel = model.trim();
+  const parsedMin = Number(yearMin);
+  const parsedMax = Number(yearMax);
+  const cleanZip = /^\d{5}$/u.test(destinationZip.trim()) ? destinationZip.trim() : "";
+
+  const vehicleReady =
+    open &&
+    trimmedMake.length > 0 &&
+    trimmedModel.length > 0 &&
+    Number.isInteger(parsedMin) &&
+    Number.isInteger(parsedMax) &&
+    parsedMin >= 1950 &&
+    parsedMax <= 2030 &&
+    parsedMax >= parsedMin;
+
+  const lookupKey = vehicleReady
+    ? `${trimmedMake.toLowerCase()}|${trimmedModel.toLowerCase()}|${parsedMin}|${parsedMax}|${cleanZip}`
+    : null;
+
+  useEffect(() => {
+    if (!vehicleReady || !lookupKey) {
+      setShippingYards([]);
+      setShippingLoading(false);
+      setShippingReadyKey(null);
+
+      return;
+    }
+
+    const controller = new AbortController();
+    setShippingLoading(true);
+
+    const delayMs = shippingReadyKey === null ? 0 : 300;
+
+    const timer = window.setTimeout(() => {
+      void fetchMatchingShippingYards(
+        {
+          make: trimmedMake,
+          model: trimmedModel,
+          yearMin: parsedMin,
+          yearMax: parsedMax,
+          zip: cleanZip || undefined,
+        },
+        controller.signal,
+      ).then((yards) => {
+        if (controller.signal.aborted) return;
+        setShippingYards(yards);
+        setShippingReadyKey(lookupKey);
+        setShippingLoading(false);
+      });
+    }, delayMs);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [cleanZip, lookupKey, parsedMax, parsedMin, trimmedMake, trimmedModel, vehicleReady]);
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -620,6 +684,16 @@ function PostBountyDialog({
             <p role="alert" className="text-destructive -mt-1.5 text-xs font-medium">
               {yearError}
             </p>
+          )}
+
+          {lookupKey && (
+            <ShippingYardsPanel
+              surface="post_dialog"
+              yards={shippingYards}
+              loading={shippingLoading}
+              hasZip={cleanZip.length === 5}
+              shownKey={lookupKey}
+            />
           )}
 
           <div className="bounty-field">
@@ -1604,9 +1678,14 @@ function BountyCard({
               </button>
             </div>
             {bounty.offers.length === 0 ? (
-              <p className="text-muted-foreground text-sm">
-                No offers yet. Local pullers browsing matching yards will appear here.
-              </p>
+              <ShippingYardsPanel
+                surface="open_bounty"
+                yards={bounty.shippingYards ?? []}
+                loading={false}
+                hasZip={/^\d{5}$/u.test(bounty.destinationZip)}
+                shownKey={bounty.id}
+                prefix="No offers yet."
+              />
             ) : (
               bounty.offers.map((offer) => (
                 <div key={offer.id} className="bounty-offer-row">
@@ -2268,7 +2347,10 @@ export function BountyBoardPage({
       });
       setShowPost(false);
       setStatus("open");
-      setNotice({ bountyId: res.id, text: "Your bounty is live. Offers will show up here." });
+      setNotice({
+        bountyId: res.id,
+        text: "Request posted. We don't have many pullers yet, so you may not get an offer.",
+      });
       await reload({ status: "open", bounty: res.id });
     } else {
       IntentDrafts.clearPullerProfile();
