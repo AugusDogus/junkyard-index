@@ -113,6 +113,7 @@ const sourceDefaults: Record<IngestionSource, YardService> = {
   luckyselfserve: selfService, // Evidence: yard-service-classification.md#luckyselfserve
   lomoca: fullService, // Evidence: yard-service-classification.md#lomoca
   jacksused: selfService, // Evidence: yard-service-classification.md#jacksused
+  acepickapart: selfService, // Evidence: yard-service-classification.md#acepickapart
   row52: {
     kind: "unknown",
     reason:

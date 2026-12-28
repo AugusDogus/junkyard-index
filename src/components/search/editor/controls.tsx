@@ -102,6 +102,7 @@ const SOURCES = [
   ["luckyselfserve", "Lucky's Self Serve"],
   ["lomoca", "Lomoca Heavy Truck Parts"],
   ["jacksused", "Jack's Used Auto Parts"],
+  ["acepickapart", "Ace Pick-A-Part"],
   ["pyp", "Pick Your Part"],
   ["pullapart", "Pull-A-Part"],
   ["upullitne", "U Pull-It (NE/IA)"],

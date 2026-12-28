@@ -289,6 +289,11 @@ export const TERMINAL_CURSOR_FIXTURES: {
     terminal:
       '{"source":"jacksused","version":1,"scope":"c13a387d","phase":"complete","checksum":"deb1ef1e"}',
   },
+  acepickapart: {
+    kind: "wire",
+    terminal:
+      '{"source":"acepickapart","version":1,"scope":"9e50d629","phase":"complete","checksum":"87abebb9"}',
+  },
 };
 
 /** Mid-crawl cursors for sources whose initial cursor is not representative. */

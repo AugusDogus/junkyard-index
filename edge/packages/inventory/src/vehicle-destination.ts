@@ -128,6 +128,7 @@ const manualSearchUrls: Partial<Record<IngestionSource, string>> = {
   picknpullsa: "https://picknpullsa.com/inventory",
   route34: "https://route34upullm.com/inventory/",
   cfpickandpay: "https://centralfloridapickandpay.com/vehicle-inventory/",
+  acepickapart: "https://acepickapart.com/search-inventory/",
 };
 
 function manualSearchExplanation(source: IngestionSource): string {
@@ -152,6 +153,8 @@ function manualSearchExplanation(source: IngestionSource): string {
       return "Search the Route 34 U-PULL-M inventory table by VIN, year, make, or model, then match the yard row and arrival date.";
     case "cfpickandpay":
       return "Search the Central Florida Pick & Pay inventory table by VIN, year, make, or model, then match the yard row and arrival date.";
+    case "acepickapart":
+      return "Select the vehicle make and model on Ace Pick-A-Part's inventory page, then match the year, stock number, and yard row.";
     case "indianriver":
       return "Search the inventory by VIN or serial number and match the year, make and model. This provider's Row column contains vehicle identities.";
     case "sandw":

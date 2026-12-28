@@ -137,6 +137,7 @@ export const YARD_CHECK_POLICIES: Readonly<
   luckyselfserve: live,
   lomoca: live,
   jacksused: live,
+  acepickapart: live,
 };
 
 export const YardCheckPolicy = {

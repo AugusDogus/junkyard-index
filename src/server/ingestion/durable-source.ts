@@ -11,6 +11,7 @@ import { EwepulletCursor } from "./ewepullet-cursor";
 import { LuckyselfserveCursor } from "./luckyselfserve-cursor";
 import { LomocaCursor } from "./lomoca-cursor";
 import { JacksusedCursor } from "./jacksused-cursor";
+import { AcepickapartCursor } from "./acepickapart-cursor";
 import { HeavytruckpartsCursor } from "./heavytruckparts-cursor";
 import { VinplusCursor } from "./vinplus-cursor";
 import { UrgiisRunCursor, URGIIS_CHUNK_PAGES } from "./urgiis-run-cursor";
@@ -745,6 +746,11 @@ export const DURABLE_SOURCE_DEFINITIONS: DurableSourceRegistry = {
   jacksused: {
     initialCursor: JacksusedCursor.initial(),
     maxPagesPerChunk: 15,
+    terminal: COMPLETE_PHASE,
+  },
+  acepickapart: {
+    initialCursor: AcepickapartCursor.initial(),
+    maxPagesPerChunk: 25,
     terminal: COMPLETE_PHASE,
   },
 };
