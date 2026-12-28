@@ -11,6 +11,7 @@ import {
   type PartStoreError,
   type RunKeyScope,
   type StagedVehicleEntry,
+  type SyntheticFacts,
   type VehiclePartRef,
 } from "./progress.ts";
 import {
@@ -54,6 +55,17 @@ function sameMake(a: CensusVehicle, b: CensusVehicle): boolean {
   const bs = b.sourceMake ? normalizeCanonicalMake(b.sourceMake) : null;
 
   return am === bm || (bs !== null && am === bs) || (as !== null && (as === bm || as === bs));
+}
+
+function factMatchesPrior(fact: SyntheticFacts, pv: CensusVehicle): boolean {
+  const [yearStr, makeUpper] = fact.ymm.split("|");
+
+  if (yearStr !== String(pv.year) || !makeUpper) return false;
+
+  const pm = normalizeCanonicalMake(pv.make).toUpperCase();
+  const ps = pv.sourceMake ? normalizeCanonicalMake(pv.sourceMake).toUpperCase() : null;
+
+  return makeUpper === pm || (ps !== null && makeUpper === ps);
 }
 
 const OPTIONAL_FIELDS = [
@@ -195,15 +207,15 @@ function evaluateYard<TState extends JsonValue | undefined>(
   const dupPrefix = `${yard.code}::`;
 
   const heldDuplicates = Object.entries(stepState.duplicateYardIds).flatMap(([k, facts]) =>
-    k.startsWith(dupPrefix) ? [[k.slice(dupPrefix.length), facts.length] as const] : [],
+    k.startsWith(dupPrefix) ? [[k.slice(dupPrefix.length), facts] as const] : [],
   );
 
   let heldDuplicateRows = 0;
 
-  for (const [rawVin, count] of heldDuplicates) {
-    heldDuplicateRows += count;
+  for (const [rawVin, facts] of heldDuplicates) {
+    heldDuplicateRows += facts.length;
     emitWarning?.(
-      `Duplicate yard ID "${VehicleKey.parse(rawVin)?.idNorm ?? rawVin}" in yard "${yard.code}" (${count} conflicting rows); holding all matching rows out.`,
+      `Duplicate yard ID "${VehicleKey.parse(rawVin)?.idNorm ?? rawVin}" in yard "${yard.code}" (${facts.length} conflicting rows); holding all matching rows out.`,
     );
   }
 
@@ -372,16 +384,12 @@ function evaluateYard<TState extends JsonValue | undefined>(
     }
   }
 
-  if (keptLostVin > 0) {
-    emitWarning?.(
-      `Yard "${yard.code}": ${keptLostVin} VIN-less row(s) matched live real-VIN prior car(s); keeping prior real VIN(s) instead of emitting synthetic replacements.`,
-    );
-  }
-
   let keptDupPriors = 0;
+  let keptDupLostVin = 0;
   let uncoveredDuplicateRows = 0;
 
-  for (const [rawVin, count] of heldDuplicates) {
+  for (const [rawVin, facts] of heldDuplicates) {
+    const count = facts.length;
     let keptForDup = 0;
 
     for (const pv of priorVehicles)
@@ -396,8 +404,36 @@ function evaluateYard<TState extends JsonValue | undefined>(
       )
         keptForDup += 1;
 
+    const parsed = VehicleKey.parse(rawVin);
+
+    if (parsed !== null) {
+      for (const pv of priorRealByStock.get(parsed.idNorm) ?? []) {
+        if (
+          !realVinsInRun.has(vinKey(pv.vin)) &&
+          facts.some((f) => factMatchesPrior(f, pv)) &&
+          keepPrior(
+            pv.vin,
+            pv.year,
+            `Duplicate yard ID conflict (${count} conflicting rows) matched live real-VIN prior "${pv.vin}"; preserving prior real VIN.`,
+            "two-list-conflict",
+          )
+        ) {
+          keptForDup += 1;
+          keptDupLostVin += 1;
+        }
+      }
+    }
+
     keptDupPriors += keptForDup;
     uncoveredDuplicateRows += Math.max(0, count - keptForDup);
+  }
+
+  const totalLostVin = keptLostVin + keptDupLostVin;
+
+  if (totalLostVin > 0) {
+    emitWarning?.(
+      `Yard "${yard.code}": ${totalLostVin} VIN-less row(s) matched live real-VIN prior car(s); keeping prior real VIN(s) instead of emitting synthetic replacements.`,
+    );
   }
 
   for (const item of conflictItems) {
@@ -539,10 +575,10 @@ function evaluateYard<TState extends JsonValue | undefined>(
       `Not-read share ${(unsettledShareRatio * 100).toFixed(1)}% > 30%.`,
     );
 
-  if (priorRealCount >= 5 && keptLostVin / priorRealCount > ENGINE_LIMITS.notReadMaxRatio)
+  if (priorRealCount >= 5 && totalLostVin / priorRealCount > ENGINE_LIMITS.notReadMaxRatio)
     return hold(
       "unreadable-slice-cap-exceeded",
-      `Real-VIN loss share ${((keptLostVin / priorRealCount) * 100).toFixed(1)}% (${keptLostVin}/${priorRealCount}) > 30%.`,
+      `Real-VIN loss share ${((totalLostVin / priorRealCount) * 100).toFixed(1)}% (${totalLostVin}/${priorRealCount}) > 30%.`,
     );
 
   if (coverage === 0 && !confirmedEmpty)
