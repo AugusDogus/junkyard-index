@@ -33,7 +33,6 @@ import {
   type VinplusApiMatch,
   type VinplusApiPhotoPolicy,
   type VinplusPlatformState,
-  type VinplusStoredApiRecord,
   type VinplusYardCommonConfig,
   type VinplusYardState,
 } from "./vinplus-protocol.ts";
@@ -70,7 +69,7 @@ export function handleVinplusSearchPage<TRow>(input: {
   readonly state: VinplusPlatformState;
   readonly priorVehicles: readonly CensusVehicle[] | undefined;
   readonly allSourcePriorVehicles?: readonly CensusVehicle[] | undefined;
-  readonly onFreshMatch: (
+  readonly onMatch: (
     match: VinplusApiMatch,
     cars: RawRowObservation<TRow>[],
     rejected: RejectedRowObservation[],
@@ -78,7 +77,7 @@ export function handleVinplusSearchPage<TRow>(input: {
     pendingPhotoChecks: Map<string, VinplusApiMatch>,
   ) => void;
   readonly onFinished?: (
-    apiByStock: Readonly<Record<string, VinplusStoredApiRecord>>,
+    apiByStock: Readonly<Record<string, VinplusApiMatch>>,
   ) => readonly RosterEnrichmentDiscrepancy[];
 }): ReadOutcome<TRow, VinplusPlatformState> {
   const yardCode = input.yard.yard.code;
@@ -142,9 +141,7 @@ export function handleVinplusSearchPage<TRow>(input: {
     };
   }
 
-  const nextApiMap = new Map<string, VinplusStoredApiRecord>(
-    Object.entries(input.currentYard.apiByStock),
-  );
+  const nextApiMap = new Map<string, VinplusApiMatch>(Object.entries(input.currentYard.apiByStock));
 
   const pendingPhotoChecks = new Map<string, VinplusApiMatch>(
     Object.entries(input.currentYard.pendingPhotoChecks),
@@ -159,23 +156,37 @@ export function handleVinplusSearchPage<TRow>(input: {
     const prev = nextApiMap.get(record.stock);
 
     if (prev !== undefined) {
-      if (prev.stableSignature !== record.stableSignature && !prev.hasConflict) {
+      if (
+        (prev.record.stableSignature !== record.stableSignature || record.hasConflict) &&
+        !prev.record.hasConflict
+      ) {
         nextApiMap.set(record.stock, {
           ...prev,
-          hasConflict: true,
-          conflictDetail: `Conflicting VinPlus API records across queries for stock ${record.stock}.`,
+          record: {
+            ...prev.record,
+            hasConflict: true,
+            conflictDetail:
+              record.conflictDetail ??
+              `Conflicting VinPlus API records across queries for stock ${record.stock}.`,
+          },
         });
       }
 
       continue;
     }
 
-    nextApiMap.set(record.stock, record);
-    input.onFreshMatch(match, cars, rejected, nextPages, pendingPhotoChecks);
+    nextApiMap.set(record.stock, match);
   }
 
   const nextApiByStock = Object.fromEntries(nextApiMap);
   const searchFinished = baseAfterPop.pendingQueries === 0;
+
+  if (searchFinished) {
+    for (const match of nextApiMap.values()) {
+      input.onMatch(match, cars, rejected, nextPages, pendingPhotoChecks);
+    }
+  }
+
   const hasPhotoChecks = pendingPhotoChecks.size > 0;
 
   const discrepancies =
@@ -336,21 +347,21 @@ export function createVinplusApiOnlySource(
         state: ctx.state,
         priorVehicles: priorYardVehicles,
         allSourcePriorVehicles: flattenPriorVehicles(ctx.priorRun),
-        onFreshMatch: (match, cars, rejected, nextPages, pendingPhotoChecks) => {
+        onMatch: (match, cars, rejected, nextPages, pendingPhotoChecks) => {
           const { record } = match;
 
           if (record.hasConflict) {
             rejected.push({
               yardCode,
-              vin: record.vin,
+              vin: null,
               reason: "conflict",
               detail: record.conflictDetail ?? `Conflicting VinPlus records for ${record.stock}.`,
               context: {
                 stockNumber: record.stock,
-                partialVin: record.vin,
-                year: record.year,
-                make: record.make,
-                model: record.model,
+                partialVin: null,
+                year: null,
+                make: null,
+                model: null,
               },
             });
 

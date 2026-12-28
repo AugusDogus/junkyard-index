@@ -161,7 +161,7 @@ export type VinplusYardState = {
   readonly pendingQueries: number;
   readonly nextQueryId: number;
   readonly seenQueryKeys: readonly string[];
-  readonly apiByStock: Readonly<Record<string, VinplusStoredApiRecord>>;
+  readonly apiByStock: Readonly<Record<string, VinplusApiMatch>>;
   readonly pendingPhotoChecks: Readonly<Record<string, VinplusApiMatch>>;
 };
 

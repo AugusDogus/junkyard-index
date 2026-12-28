@@ -3,10 +3,15 @@ import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { VerifiedYardOutcomes } from "../engine/brand.ts";
 import { createInMemoryPhotoMirror } from "../engine/photo-mirror.ts";
-import { Schema, type CensusVehicle, type IngestionDay } from "../engine/public.ts";
+import { Schema, YardService, type CensusVehicle, type IngestionDay } from "../engine/public.ts";
 import { ChunkRunOutcome } from "../engine/runner.ts";
 import { replayRecordedRun, type RecordedPageEntry } from "../testing/replay.ts";
-import { VINPLUS_API, VINPLUS_SEARCH_URL } from "../platforms/vinplus.ts";
+import {
+  VINPLUS_API,
+  VINPLUS_APP_ORIGIN,
+  VINPLUS_SEARCH_URL,
+  createVinplusApiOnlySource,
+} from "../platforms/vinplus.ts";
 import { VINPLUS_SOURCE } from "./vinplus.ts";
 
 const DAY: IngestionDay = "2026-12-27";
@@ -477,4 +482,236 @@ describe("VinPlus 7-yard API-only source module", () => {
       noMirrorRes.vehicles.some((e) => e.vehicle.imageUrl?.includes("yardsmartapp.com") === true),
     ).toBe(false);
   }, 30_000);
+
+  test("rejects both records when the same stock conflicts across separate search queries", async () => {
+    const ryansYard = {
+      code: "ryans",
+      name: "Ryan's Pick-A-Part",
+      operator: "Ryan's Pick-A-Part",
+      address: "9309 Hubbell Street",
+      city: "Detroit",
+      state: "MI",
+      stateName: "Michigan",
+      postalCode: "48228",
+      phone: null,
+      email: null,
+      lat: 42.363251568324,
+      lng: -83.187495433027,
+      websiteUrl: `${VINPLUS_APP_ORIGIN}/parts/ryans`,
+      service: YardService.resolve("vinplus", "ryans"),
+      initialMinimumCount: 1,
+    };
+
+    const headRequests: string[] = [];
+
+    const source = createVinplusApiOnlySource({
+      source: "vinplus",
+      baseUrl: VINPLUS_APP_ORIGIN,
+      yards: [
+        {
+          operatorId: "ryan_s_pick_a_part",
+          vendorName: "Ryan's Pick-A-Part",
+          stockPattern: /^STK\d{6}$/u,
+          appUrl: `${VINPLUS_APP_ORIGIN}/parts/ryans`,
+          configUrl: `${VINPLUS_API}/api/yard-info/ryan_s_pick_a_part`,
+          requireVinCheckDigit: true,
+          photoPolicy: {
+            kind: "head-check",
+            validateUrl: (raw, stock) =>
+              raw?.trim() === `https://usautosupplymi.com/inventory-photos/${stock}.jpg`
+                ? raw.trim()
+                : null,
+          },
+          yard: ryansYard,
+        },
+      ],
+    });
+
+    const conflictVin1995 = validVin("1GCEC14Z", "SZ207449");
+    const conflictVin2005 = validVin("1GCEC14Z", "57207449");
+    const cleanVin1995 = validVin("1FAHP3FN", "AW100001");
+    const cleanVin2005 = validVin("1FAHP3FN", "AW200002");
+
+    // Populate 60 prior cars in 1995 and 60 in 2005 so planner emits two separate year bins
+    // ([1886..2004] and [2005..2100]), forcing STK231485 into two distinct search queries.
+    const priorVehicles: CensusVehicle[] = [];
+
+    for (let i = 1; i <= 60; i += 1) {
+      priorVehicles.push({
+        source: "vinplus",
+        vin: validVin("1FAHP3FN", `BW${String(i).padStart(6, "0")}`),
+        year: 1995,
+        make: "Ford",
+        model: "FOCUS",
+        color: null,
+        stockNumber: `STK10${String(i).padStart(4, "0")}`,
+        imageUrl: null,
+        availableDate: "2026-12-20",
+        locationCode: "ryans",
+        locationName: ryansYard.name,
+        locationCity: ryansYard.city,
+        state: ryansYard.stateName,
+        stateAbbr: ryansYard.state,
+        lat: ryansYard.lat,
+        lng: ryansYard.lng,
+        section: null,
+        row: null,
+        space: null,
+        detailsUrl: ryansYard.websiteUrl,
+        partsUrl: null,
+        pricesUrl: null,
+        engine: null,
+        trim: null,
+        transmission: null,
+      });
+    }
+
+    for (let i = 61; i <= 120; i += 1) {
+      priorVehicles.push({
+        source: "vinplus",
+        vin: validVin("1FAHP3FN", `BW${String(i).padStart(6, "0")}`),
+        year: 2005,
+        make: "Ford",
+        model: "FOCUS",
+        color: null,
+        stockNumber: `STK20${String(i).padStart(4, "0")}`,
+        imageUrl: null,
+        availableDate: "2026-12-20",
+        locationCode: "ryans",
+        locationName: ryansYard.name,
+        locationCity: ryansYard.city,
+        state: ryansYard.stateName,
+        stateAbbr: ryansYard.state,
+        lat: ryansYard.lat,
+        lng: ryansYard.lng,
+        section: null,
+        row: null,
+        space: null,
+        detailsUrl: ryansYard.websiteUrl,
+        partsUrl: null,
+        pricesUrl: null,
+        engine: null,
+        trim: null,
+        transmission: null,
+      });
+    }
+
+    const rows = [
+      {
+        stock: "STK231485",
+        year: 1995,
+        vin: conflictVin1995,
+        make: "CHEVROLET",
+        model: "GMT-400",
+        imageUrl: "https://usautosupplymi.com/inventory-photos/STK231485.jpg",
+      },
+      {
+        stock: "STK231485",
+        year: 2005,
+        vin: conflictVin2005,
+        make: "CHEVROLET",
+        model: "SILVERADO",
+        imageUrl: "https://usautosupplymi.com/inventory-photos/STK231485.jpg",
+      },
+      {
+        stock: "STK231001",
+        year: 1995,
+        vin: cleanVin1995,
+        make: "FORD",
+        model: "FOCUS",
+        imageUrl: null,
+      },
+      {
+        stock: "STK231002",
+        year: 2005,
+        vin: cleanVin2005,
+        make: "FORD",
+        model: "FOCUS",
+        imageUrl: null,
+      },
+    ] as const;
+
+    let searchQueries = 0;
+
+    const result = await Effect.runPromise(
+      replayRecordedRun({
+        definition: source,
+        recording: {
+          source: "vinplus",
+          day: DAY,
+          runId: "vinplus-cross-query-conflict",
+          pages: [makeConfigPage("ryan_s_pick_a_part")],
+        },
+        priorState: {
+          priorCountsByYard: new Map([["ryans", priorVehicles.length]]),
+          priorVehiclesByYard: new Map([["ryans", priorVehicles]]),
+        },
+        wrapFetch: (baseFetch) => async (input, init) => {
+          const url = input instanceof URL ? input.href : input;
+
+          if (url.startsWith("https://usautosupplymi.com/inventory-photos/")) {
+            headRequests.push(url);
+
+            return new Response(null, { status: 200, headers: { "content-type": "image/jpeg" } });
+          }
+
+          if (url !== VINPLUS_SEARCH_URL) return baseFetch(input, init);
+          searchQueries += 1;
+
+          const body = decodeSearchReq(String(init?.body ?? "{}"));
+
+          const matched = rows.filter(
+            (r) =>
+              (body.year_min === null || r.year >= body.year_min) &&
+              (body.year_max === null || r.year <= body.year_max),
+          );
+
+          return new Response(
+            JSON.stringify({
+              success: true,
+              match_count: matched.length,
+              matches: matched.map((r) => ({
+                stock: r.stock,
+                year: r.year,
+                yardLocation: ryansYard.name,
+                sourceSystem: "crush",
+                vin: r.vin,
+                make: r.make,
+                model: r.model,
+                dateAdded: "2026-12-26T09:00:00.000",
+                imageUrl: r.imageUrl,
+              })),
+              search_criteria: {
+                yard_id: body.yard_id,
+                year_min: body.year_min,
+                year_max: body.year_max,
+                make: body.make,
+                model: body.model,
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        },
+      }),
+    );
+
+    expect(searchQueries).toBeGreaterThanOrEqual(2);
+    expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
+
+    const emittedVins = result.vehicles.map((e) => e.vehicle.vin);
+    expect(emittedVins).toContain(cleanVin1995);
+    expect(emittedVins).toContain(cleanVin2005);
+    expect(emittedVins).not.toContain(conflictVin1995);
+    expect(emittedVins).not.toContain(conflictVin2005);
+    expect(result.vehicles.some((e) => e.vehicle.stockNumber === "STK231485")).toBe(false);
+    expect(headRequests).toEqual([]);
+    expect(
+      result.rejectedDetails.some(
+        (d) =>
+          d.context?.stockNumber === "STK231485" &&
+          d.vin === null &&
+          d.reason.includes("across queries"),
+      ),
+    ).toBe(true);
+  });
 });
