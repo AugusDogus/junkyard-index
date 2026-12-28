@@ -326,6 +326,8 @@ function processCars<TRow, TState extends JsonValue | undefined>(
 ) {
   const { definition, state, page } = ctx;
   const pageVinsByYard = new Map<string, Set<string>>();
+  const pageSyntheticSeen = new Set<string>();
+  const pageConflictUsedIdx = new Map<string, Set<number>>();
   const priorImageByYardVin = new Map<string, string | null>();
 
   for (const [code, list] of ctx.priorRun?.priorVehiclesByYard ?? []) {
@@ -450,31 +452,47 @@ function processCars<TRow, TState extends JsonValue | undefined>(
         const priorConflict = state.duplicateYardIds[yardVinKey];
 
         if (priorConflict !== undefined) {
-          const idx = priorConflict.findIndex((f) => mergeSyntheticFacts(f, curr) !== null);
+          const used = pageConflictUsedIdx.get(yardVinKey) ?? new Set<number>();
+
+          const idx = priorConflict.findIndex(
+            (f, i) => !used.has(i) && mergeSyntheticFacts(f, curr) !== null,
+          );
 
           if (idx >= 0) {
             const existing = priorConflict[idx];
             const merged = existing !== undefined ? mergeSyntheticFacts(existing, curr) : null;
 
             if (merged !== null) priorConflict[idx] = merged;
+            used.add(idx);
           } else {
+            used.add(priorConflict.length);
             priorConflict.push(curr);
           }
 
+          pageConflictUsedIdx.set(yardVinKey, used);
           state.counts.duplicates += 1;
           continue;
         }
 
         const prev = state.seenSyntheticByKey.get(yardVinKey);
-        const merged = prev === undefined ? null : mergeSyntheticFacts(prev, curr);
+        const samePageRepeat = pageSyntheticSeen.has(yardVinKey);
+
+        const merged =
+          samePageRepeat || prev === undefined ? null : mergeSyntheticFacts(prev, curr);
 
         if (merged === null) {
-          state.duplicateYardIds[yardVinKey] = prev !== undefined ? [prev, curr] : [curr];
+          const list = prev !== undefined ? [prev, curr] : [curr];
+          state.duplicateYardIds[yardVinKey] = list;
+          pageConflictUsedIdx.set(
+            yardVinKey,
+            new Set(samePageRepeat && prev !== undefined ? [0, 1] : [list.length - 1]),
+          );
           state.counts.accepted = Math.max(0, state.counts.accepted - 1);
           state.counts.duplicates += 2;
           continue;
         }
 
+        pageSyntheticSeen.add(yardVinKey);
         state.seenSyntheticByKey.set(yardVinKey, merged);
         state.stagedVehicles.push({
           identityKey,
@@ -513,8 +531,10 @@ function processCars<TRow, TState extends JsonValue | undefined>(
         state.seenYardVins.add(yardVinKey);
         state.seenPartVins.add(partVinKey);
 
-        if (syntheticVin !== null)
+        if (syntheticVin !== null) {
+          pageSyntheticSeen.add(yardVinKey);
           state.seenSyntheticByKey.set(yardVinKey, syntheticFacts(pendingVehicle));
+        }
 
         state.pendingPhotoMirrors.push({
           identityKey,
@@ -530,8 +550,10 @@ function processCars<TRow, TState extends JsonValue | undefined>(
     state.seenYardVins.add(yardVinKey);
     state.seenPartVins.add(partVinKey);
 
-    if (syntheticVin !== null)
+    if (syntheticVin !== null) {
+      pageSyntheticSeen.add(yardVinKey);
       state.seenSyntheticByKey.set(yardVinKey, syntheticFacts(stagedVehicle));
+    }
 
     state.stagedVehicles.push({
       identityKey,

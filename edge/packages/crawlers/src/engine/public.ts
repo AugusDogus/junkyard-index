@@ -459,6 +459,12 @@ export interface ClaimedTotal {
   readonly count: number;
 }
 
+/**
+ * Prior live inventory passed into a crawl run. Production DB loaders MUST
+ * select `inventory.vehicle.source_make` and populate `CensusVehicle.sourceMake`
+ * on prior vehicles so real-VIN loss checks match when decoded `make` differs
+ * from raw yard make (for example `RAM` vs `Dodge`).
+ */
 export interface PriorRunSnapshot {
   readonly priorCountsByYard: ReadonlyMap<string, number>;
   readonly priorVehiclesByYardSlice?: ReadonlyMap<string, readonly CensusVehicle[]> | undefined;

@@ -1367,4 +1367,412 @@ describe("no-VIN unified engine support", () => {
       expect(out.keptVehicles.map((k) => k.vin)).toEqual([targetVin]);
     }
   });
+
+  test("conflicting duplicate synthetic rows with a matching live real-VIN prior keep the real VIN and feed the real-VIN loss guard", async () => {
+    const yard = makeYard("yard-1");
+    const singleRealVin = "1C6RR7LT0JS000001";
+
+    const prior10 = Array.from({ length: 10 }, (_, i) =>
+      makeVehicle(yard, {
+        vin: `1HGCM82633A00${String(6000 + i)}`,
+        stockNumber: `R-${i}`,
+        year: 2010,
+        make: "Honda",
+        model: "Civic",
+      }),
+    );
+
+    // (a) Single real-VIN prior (decoded make RAM vs raw sourceMake Dodge) loses its VIN
+    // and collides as 2 conflicting rows on the same stock: keeps the real-VIN prior with no double count.
+    const prior7 = [
+      ...prior10.slice(0, 6),
+      makeVehicle(yard, {
+        vin: singleRealVin,
+        stockNumber: "R9",
+        year: 2018,
+        make: "RAM",
+        sourceMake: "Dodge",
+        model: "1500",
+      }),
+    ];
+
+    const singleStore = createInMemoryPartStore();
+
+    const singleRes = await Effect.runPromise(
+      runEngineChunk({
+        definition: makeSource({ yards: [yard], identityMode: "vin-or-yard-id" }),
+        day: DAY,
+        runId: "r-dup-real-vin-single",
+        cursor: null,
+        partStore: singleStore,
+        transports: jsonTransport({
+          "https://yard.example/yard-1": {
+            cars: [
+              ...prior10.slice(0, 6).map((pv) => ({
+                vin: pv.vin,
+                stock: pv.stockNumber,
+                year: pv.year,
+                make: pv.make,
+                model: pv.model,
+              })),
+              { vin: "N/A", stock: "r9", year: 2018, make: "Dodge", model: "Ram 1500", row: "1" },
+              { vin: "N/A", stock: "R9", year: 2018, make: "Dodge", model: "Ram 1500", row: "2" },
+            ],
+            claimedTotal: 8,
+          },
+        }),
+        priorState: {
+          priorCountsByYard: new Map([[yard.code, prior7.length]]),
+          priorVehiclesByYard: new Map([[yard.code, prior7]]),
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(singleRes)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Complete")(singleRes)) return;
+
+    const published = (
+      await Effect.runPromise(
+        Effect.forEach(singleRes.vehicleParts, (ref) =>
+          EngineProgress.readVehiclePart(singleStore, ref),
+        ),
+      )
+    ).flat();
+
+    expect(published).toHaveLength(6);
+    expect(published.some((e) => VehicleKey.isSynthetic(e.vehicle.vin))).toBe(false);
+
+    const singleOut = singleRes.outcomes[0];
+    expect(singleOut && VerifiedYardOutcomes.$is("AcceptedYard")(singleOut)).toBe(true);
+
+    if (singleOut && VerifiedYardOutcomes.$is("AcceptedYard")(singleOut)) {
+      expect(singleOut.observedCount).toBe(6);
+      expect(singleOut.keptVehicles.map((k) => k.vin)).toEqual([singleRealVin]);
+      expect(singleOut.unsettledShareRatio).toBeCloseTo(2 / 8, 5);
+    }
+
+    expect(
+      singleRes.diagnostics.warnings.some((w) => w.includes("1 VIN-less row(s) matched live")),
+    ).toBe(true);
+
+    // (b) Yard-wide / mixed-yard real-VIN loss with conflicting duplicates:
+    // 30 synthetic + 10 real priors; 4 real priors lose VINs as 2 conflicting rows each (8/44 = 18.2% overall <= 30%),
+    // so only the real-VIN loss guard (4/10 = 40% > 30%) catches it and holds the yard.
+    const mixedPriors = [
+      ...Array.from({ length: 30 }, (_, i) =>
+        makeVehicle(yard, {
+          vin: `~nv1:calton:yard-1:SYN-${i}:g1`,
+          stockNumber: `SYN-${i}`,
+          year: 2012,
+          make: "Toyota",
+          model: "Camry",
+        }),
+      ),
+      ...prior10,
+    ];
+
+    const mixedRows: Row[] = [
+      ...Array.from({ length: 30 }, (_, i) => ({
+        vin: "",
+        stock: `SYN-${i}`,
+        year: 2012,
+        make: "Toyota",
+        model: "Camry",
+      })),
+      ...prior10.slice(0, 4).flatMap((pv) => [
+        {
+          vin: "N/A",
+          stock: pv.stockNumber,
+          year: pv.year,
+          make: pv.make,
+          model: pv.model,
+          row: "1",
+        },
+        {
+          vin: "N/A",
+          stock: pv.stockNumber,
+          year: pv.year,
+          make: pv.make,
+          model: pv.model,
+          row: "2",
+        },
+      ]),
+      ...prior10.slice(4).map((pv) => ({
+        vin: pv.vin,
+        stock: pv.stockNumber,
+        year: pv.year,
+        make: pv.make,
+        model: pv.model,
+      })),
+    ];
+
+    const mixedRes = await Effect.runPromise(
+      runEngineChunk({
+        definition: makeSource({ yards: [yard], identityMode: "vin-or-yard-id" }),
+        day: DAY,
+        runId: "r-dup-real-vin-yard-wide",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: jsonTransport({
+          "https://yard.example/yard-1": { cars: mixedRows, claimedTotal: 44 },
+        }),
+        priorState: {
+          priorCountsByYard: new Map([[yard.code, mixedPriors.length]]),
+          priorVehiclesByYard: new Map([[yard.code, mixedPriors]]),
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(mixedRes)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Failed")(mixedRes)) return;
+
+    const held = mixedRes.outcomes[0];
+    expect(held && VerifiedYardOutcomes.$is("KeptYard")(held)).toBe(true);
+
+    if (held && VerifiedYardOutcomes.$is("KeptYard")(held)) {
+      expect(held.reason).toBe("unreadable-slice-cap-exceeded");
+      expect(held.detail).toContain("Real-VIN loss share 40.0% (4/10) > 30%");
+    }
+
+    // (c) Two live real-VIN priors sharing one stock number both lose VINs and collide under that stock:
+    // both match `facts` and increment `keptLostVin` (2/5 = 40% > 30%), holding the yard cleanly
+    // even when synthetic cars keep the overall unsettled share below 30% (2/15 = 13.3%).
+    const sharedSynth10 = Array.from({ length: 10 }, (_, i) =>
+      makeVehicle(yard, {
+        vin: `~nv1:calton:yard-1:SSYN-${i}:g1`,
+        stockNumber: `SSYN-${i}`,
+        year: 2012,
+        make: "Toyota",
+        model: "Camry",
+      }),
+    );
+
+    const sharedStockPriors = [
+      ...sharedSynth10,
+      ...prior10.slice(0, 3),
+      makeVehicle(yard, {
+        vin: "1HGCM82633A007001",
+        stockNumber: "SHARED-1",
+        year: 2010,
+        make: "Honda",
+        model: "Civic",
+      }),
+      makeVehicle(yard, {
+        vin: "1FAHP3FN8AW007002",
+        stockNumber: "SHARED-1",
+        year: 2015,
+        make: "Ford",
+        model: "Focus",
+      }),
+    ];
+
+    const sharedRes = await Effect.runPromise(
+      runEngineChunk({
+        definition: makeSource({ yards: [yard], identityMode: "vin-or-yard-id" }),
+        day: DAY,
+        runId: "r-dup-real-vin-shared-stock",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: jsonTransport({
+          "https://yard.example/yard-1": {
+            cars: [
+              ...sharedSynth10.map((pv) => ({
+                vin: "",
+                stock: pv.stockNumber,
+                year: pv.year,
+                make: pv.make,
+                model: pv.model,
+              })),
+              ...prior10.slice(0, 3).map((pv) => ({
+                vin: pv.vin,
+                stock: pv.stockNumber,
+                year: pv.year,
+                make: pv.make,
+                model: pv.model,
+              })),
+              { vin: "N/A", stock: "SHARED-1", year: 2010, make: "Honda", model: "Civic" },
+              { vin: "N/A", stock: "SHARED-1", year: 2015, make: "Ford", model: "Focus" },
+            ],
+            claimedTotal: 15,
+          },
+        }),
+        priorState: {
+          priorCountsByYard: new Map([[yard.code, sharedStockPriors.length]]),
+          priorVehiclesByYard: new Map([[yard.code, sharedStockPriors]]),
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(sharedRes)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(sharedRes)) {
+      const heldShared = sharedRes.outcomes[0];
+      expect(heldShared && VerifiedYardOutcomes.$is("KeptYard")(heldShared)).toBe(true);
+
+      if (heldShared && VerifiedYardOutcomes.$is("KeptYard")(heldShared)) {
+        expect(heldShared.reason).toBe("unreadable-slice-cap-exceeded");
+        expect(heldShared.detail).toContain("Real-VIN loss share 40.0% (2/5) > 30%");
+      }
+    }
+  });
+
+  test("same-page repeated placeholder IDs count separately while overlapping cross-page duplicates still dedupe", async () => {
+    const yard = makeYard("yard-1");
+
+    const good20: Row[] = Array.from({ length: 20 }, (_, i) => ({
+      vin: "",
+      stock: `G-${i}`,
+      year: 2010,
+      make: "Honda",
+      model: "Civic",
+    }));
+
+    // (a) 20 identical placeholder rows on one page must count as 20 unsettled rows (50% > 30%), not collapse to 1.
+    const identicalTbd20: Row[] = Array.from({ length: 20 }, () => ({
+      vin: "",
+      stock: "TBD",
+      year: 2010,
+      make: "Honda",
+      model: "Civic",
+      row: null,
+      availableDate: null,
+    }));
+
+    const identicalRes = await Effect.runPromise(
+      runEngineChunk({
+        definition: makeSource({ yards: [yard], identityMode: "vin-or-yard-id" }),
+        day: DAY,
+        runId: "r-same-page-identical-tbd",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: jsonTransport({
+          "https://yard.example/yard-1": { cars: [...good20, ...identicalTbd20], claimedTotal: 40 },
+        }),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(identicalRes)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(identicalRes)) {
+      const held = identicalRes.outcomes[0];
+      expect(held && VerifiedYardOutcomes.$is("KeptYard")(held)).toBe(true);
+
+      if (held && VerifiedYardOutcomes.$is("KeptYard")(held)) {
+        expect(held.reason).toBe("unreadable-slice-cap-exceeded");
+        expect(held.detail).toContain("50.0%");
+      }
+    }
+
+    // (b) 10 identical Civics + 10 identical Focuses sharing placeholder ID on one page count as 20 unsettled (50%), not 2.
+    const twoGroupsTbd20: Row[] = [
+      ...Array.from({ length: 10 }, () => ({
+        vin: "",
+        stock: "TBD",
+        year: 2010,
+        make: "Honda",
+        model: "Civic",
+        row: null,
+      })),
+      ...Array.from({ length: 10 }, () => ({
+        vin: "",
+        stock: "TBD",
+        year: 2011,
+        make: "Ford",
+        model: "Focus",
+        row: null,
+      })),
+    ];
+
+    const groupedRes = await Effect.runPromise(
+      runEngineChunk({
+        definition: makeSource({ yards: [yard], identityMode: "vin-or-yard-id" }),
+        day: DAY,
+        runId: "r-same-page-grouped-tbd",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: jsonTransport({
+          "https://yard.example/yard-1": { cars: [...good20, ...twoGroupsTbd20], claimedTotal: 40 },
+        }),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(groupedRes)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(groupedRes)) {
+      const held = groupedRes.outcomes[0];
+      expect(held && VerifiedYardOutcomes.$is("KeptYard")(held)).toBe(true);
+
+      if (held && VerifiedYardOutcomes.$is("KeptYard")(held)) {
+        expect(held.reason).toBe("unreadable-slice-cap-exceeded");
+        expect(held.detail).toContain("50.0%");
+      }
+    }
+
+    // (c) Cross-page overlap of 2 identical same-page placeholder rows dedupes back to 2 (not 4).
+    const pairTbd: Row[] = [
+      { vin: "", stock: "TBD", year: 2010, make: "Honda", model: "Civic", row: null },
+      { vin: "", stock: "TBD", year: 2010, make: "Honda", model: "Civic", row: null },
+    ];
+
+    const overlapDef = makeSource({
+      yards: [yard],
+      identityMode: "vin-or-yard-id",
+      maxPagesPerChunk: 1,
+      pages: [
+        { key: "p1", url: "https://yard.example/p1", yardCode: yard.code },
+        { key: "p2", url: "https://yard.example/p2", yardCode: yard.code },
+      ],
+    });
+
+    const overlapTransports = jsonTransport({
+      "https://yard.example/p1": { cars: [...good20.slice(0, 12), ...pairTbd], claimedTotal: 14 },
+      "https://yard.example/p2": { cars: [...pairTbd], claimedTotal: 14 },
+    });
+
+    const overlapStore = createInMemoryPartStore();
+
+    const c1 = await Effect.runPromise(
+      runEngineChunk({
+        definition: overlapDef,
+        day: DAY,
+        runId: "r-cross-page-tbd-dedupe",
+        cursor: null,
+        partStore: overlapStore,
+        transports: overlapTransports,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Continue")(c1)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Continue")(c1)) return;
+
+    const c2 = await Effect.runPromise(
+      runEngineChunk({
+        definition: overlapDef,
+        day: DAY,
+        runId: "r-cross-page-tbd-dedupe",
+        cursor: c1.cursor,
+        partStore: overlapStore,
+        transports: overlapTransports,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(c2)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Complete")(c2)) return;
+
+    const out = c2.outcomes[0];
+    expect(out && VerifiedYardOutcomes.$is("AcceptedYard")(out)).toBe(true);
+
+    if (out && VerifiedYardOutcomes.$is("AcceptedYard")(out)) {
+      expect(out.observedCount).toBe(12);
+      expect(out.unsettledShareRatio).toBeCloseTo(2 / 14, 5);
+    }
+
+    expect(
+      c2.diagnostics.warnings.some((w) => w.includes('"TBD"') && w.includes("2 conflicting rows")),
+    ).toBe(true);
+  });
 });
