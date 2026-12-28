@@ -114,6 +114,7 @@ const EngineProgressPayloadSchema = Schema.Struct({
   badRows: Schema.Array(BadRowRecordSchema),
   enrichmentDiscrepancies: Schema.Array(RosterEnrichmentDiscrepancy),
   heldYards: Schema.Array(HeldYardSchema),
+  duplicateYardIds: Schema.optionalKey(Schema.Record(Schema.String, nat)),
   discoveredYards: Schema.Array(YardDefinition),
   vehicleParts: Schema.Array(VehiclePartRefSchema),
   sourceState: Schema.optionalKey(Schema.Json),

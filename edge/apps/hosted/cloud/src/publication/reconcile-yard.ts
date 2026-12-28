@@ -1,4 +1,5 @@
 import { PublishedVehicle, VinDecode } from "@junkyard-index/inventory/published-vehicle";
+import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { projectSearchRows } from "../search/publish.ts";
@@ -6,6 +7,7 @@ import {
   Departure,
   planYardChanges,
   StoredVehicle,
+  SyntheticDeparture,
   type YardSlice,
   type YardPublication,
 } from "./changes.ts";
@@ -16,6 +18,26 @@ class RejectedPublication extends Schema.TaggedError<RejectedPublication>()("Rej
 
 const bad = (message: string) => new RejectedPublication({ message });
 
+export const loadVinDecodes = Effect.fnUntraced(function* (
+  vehicles: readonly { readonly vin: string; readonly year: number }[],
+) {
+  const patterns = [
+    ...new Set(vehicles.flatMap((v) => PublishedVehicle.pattern(v.vin, v.year) ?? [])),
+  ];
+
+  if (!patterns.length) return new Map<string, typeof VinDecode.Type | null>();
+  const sql = yield* SqlClient.SqlClient;
+
+  return new Map(
+    (yield* Schema.decodeUnknownEffect(
+      Schema.Array(Schema.Struct({ pattern: Schema.String, data: Schema.NullOr(VinDecode) })),
+    )(
+      yield* sql`SELECT pattern,data FROM inventory.vin_decode_cache
+        WHERE pattern IN (SELECT jsonb_array_elements_text(${JSON.stringify(patterns)}::jsonb))`,
+    )).map((row) => [row.pattern, row.data] as const),
+  );
+});
+
 export function reconcileYardInventory(
   closed: YardSlice,
   commitClaimMs: number,
@@ -24,6 +46,9 @@ export function reconcileYardInventory(
     readonly vins: readonly string[];
     readonly baselined: boolean;
     readonly reprojectYard: boolean;
+    readonly yardHasSynthetic: boolean;
+    readonly plannedFamilies?: Set<string> | undefined;
+    readonly approvedPromotions?: ReadonlyMap<string, typeof StoredVehicle.Type> | undefined;
   },
 ) {
   return Effect.gen(function* () {
@@ -35,6 +60,7 @@ export function reconcileYardInventory(
       );
     const [yard] = closed.yards;
     const observed = new Set(closed.observedVins);
+    const listed = new Set(closed.vehicles.map((v) => v.vin));
 
     if (
       !Number.isSafeInteger(commitClaimMs) ||
@@ -45,10 +71,11 @@ export function reconcileYardInventory(
       yard.source !== scope.source ||
       yard.code !== scope.code ||
       observed.size !== closed.observedVins.length ||
-      new Set(closed.vehicles.map((v) => v.vin)).size !== closed.vehicles.length ||
+      listed.size !== closed.vehicles.length ||
       closed.vehicles.some(
         (v) => v.source !== yard.source || v.locationCode !== yard.code || !observed.has(v.vin),
-      )
+      ) ||
+      closed.observedVins.some((vin) => VehicleKey.isSynthetic(vin) && !listed.has(vin))
     )
       return yield* bad(
         "Yard publication has invalid yard, commit time or VIN membership. Recheck the closed census.",
@@ -63,8 +90,36 @@ export function reconcileYardInventory(
       yield* sql`SELECT index_version, EXISTS(SELECT FROM inventory.yard_arrival_baseline WHERE source=${scope.source} AND location_code=${scope.code}) AS baselined FROM inventory.publication_bootstrap`,
     );
 
+    const nvRange = VehicleKey.yardPrefix(scope.source, scope.code);
+
+    const idOf = (vin: string) => {
+      const p = VehicleKey.parse(vin);
+
+      return p?.source === scope.source && p.yard === scope.code ? p.idNorm : null;
+    };
+
+    const planned = page?.plannedFamilies;
+    const keep = (vin: string) => !planned?.has(idOf(vin) ?? "");
+
+    const unplannedFamilies = [
+      ...new Set(
+        [...(page?.vins ?? []), ...closed.vehicles.map((v) => v.vin)].flatMap((vin) => {
+          const id = idOf(vin);
+
+          return id !== null && !planned?.has(id) ? [id] : [];
+        }),
+      ),
+    ];
+
+    const hasFamilies = nvRange !== null && unplannedFamilies.length > 0;
+
     const candidates = page
-      ? vins(page.vins)
+      ? hasFamilies
+        ? sql`${vins(page.vins)} UNION SELECT v.vin FROM inventory.vehicle v
+            JOIN (${vins(unplannedFamilies)}) AS f(id_norm) ON split_part(v.vin, ':', 4) = f.id_norm
+            WHERE v.source=${scope.source} AND v.location_code=${scope.code}
+              AND v.vin >= ${nvRange.start} AND v.vin < ${nvRange.end}`
+        : vins(page.vins)
       : sql`SELECT vin FROM inventory.vehicle WHERE source=${scope.source} AND location_code=${scope.code} UNION ${vins(observed)}`;
 
     const prior = yield* Schema.decodeUnknownEffect(
@@ -77,10 +132,11 @@ export function reconcileYardInventory(
       ) candidates(vin) JOIN inventory.vehicle v USING(vin) LEFT JOIN inventory.vehicle_observation o USING(vin)`,
     );
 
-    const existing = prior.map((row) => row.vehicle);
+    const activePrior = planned?.size ? prior.filter((row) => keep(row.vehicle.vin)) : prior;
+    const existing = activePrior.map((row) => row.vehicle);
 
     if (
-      prior.some(
+      activePrior.some(
         ({ vehicle, observed_at }) =>
           Math.max(vehicle.last_seen_at, vehicle.missing_since_at ?? 0, observed_at ?? 0) >
           commitClaimMs,
@@ -90,19 +146,7 @@ export function reconcileYardInventory(
         "A newer observation already owns part of this census. Reconcile the commit claim before publishing.",
       );
 
-    const patterns = new Set(
-      closed.vehicles.flatMap((v) => {
-        const key = PublishedVehicle.pattern(v.vin, v.year);
-
-        return key ? [key] : [];
-      }),
-    );
-
-    const cache = yield* Schema.decodeUnknownEffect(
-      Schema.Array(Schema.Struct({ pattern: Schema.String, data: Schema.NullOr(VinDecode) })),
-    )(
-      yield* sql`SELECT pattern,data FROM inventory.vin_decode_cache WHERE pattern IN (${vins(patterns)})`,
-    );
+    const decodes = yield* loadVinDecodes(closed.vehicles);
 
     const recentDepartures = yield* Schema.decodeUnknownEffect(Schema.Array(Departure))(
       yield* sql`SELECT DISTINCT ON(vin) vin, first_seen_at::double precision AS first_seen_at, first_sighting FROM inventory.vehicle_departure
@@ -110,15 +154,40 @@ export function reconcileYardInventory(
         ORDER BY vin,departed_at DESC`,
     );
 
+    const syntheticDepartures = hasFamilies
+      ? yield* Schema.decodeUnknownEffect(Schema.Array(SyntheticDeparture))(
+          yield* sql`SELECT DISTINCT ON(d.vin) d.vin, d.year, d.make, d.available_date,
+            d.first_seen_at::double precision AS first_seen_at, d.first_sighting,
+            d.departed_at::double precision AS departed_at
+            FROM inventory.vehicle_departure d
+            JOIN (${vins(unplannedFamilies)}) AS f(id_norm) ON split_part(d.vin, ':', 4) = f.id_norm
+            WHERE d.source=${scope.source} AND d.location_code=${scope.code}
+              AND d.vin >= ${nvRange.start} AND d.vin < ${nvRange.end}
+            ORDER BY d.vin, d.departed_at DESC`,
+        )
+      : [];
+
+    const effectiveClosed = planned?.size
+      ? {
+          ...closed,
+          vehicles: closed.vehicles.filter((v) => keep(v.vin)),
+          observedVins: closed.observedVins.filter(keep),
+        }
+      : closed;
+
     const change = planYardChanges(
-      closed,
+      effectiveClosed,
       commitClaimMs,
       {
         existing,
         recentDepartures,
+        syntheticDepartures,
+        approvedPromotions:
+          page?.approvedPromotions ??
+          (page !== undefined && !page.yardHasSynthetic ? new Map() : undefined),
         indexVersion: bootstrap.index_version,
         baselined: page?.baselined ?? bootstrap.baselined,
-        decodes: new Map(cache.map((row) => [row.pattern, row.data])),
+        decodes,
       },
       scope,
     );
@@ -139,6 +208,19 @@ export function reconcileYardInventory(
 
       yield* sql`INSERT INTO inventory.vehicle SELECT * FROM jsonb_populate_recordset(NULL::inventory.vehicle,${JSON.stringify(change.upserts)}::jsonb)
         ON CONFLICT(vin) DO UPDATE SET ${sql.csv(fields)}`;
+    }
+
+    const promotedFrom = new Set(change.promoted.map((p) => p.from_vin));
+
+    if (change.promoted.length) {
+      const removed = vins(promotedFrom);
+      yield* sql`INSERT INTO inventory.vehicle_observation(vin,observed_at)
+        SELECT p.to_vin,o.observed_at
+        FROM jsonb_to_recordset(${JSON.stringify(change.promoted)}::jsonb) AS p(from_vin text,to_vin text)
+        JOIN inventory.vehicle_observation o ON o.vin=p.from_vin
+        ON CONFLICT(vin) DO UPDATE SET observed_at=greatest(inventory.vehicle_observation.observed_at,excluded.observed_at)`;
+      yield* sql`DELETE FROM inventory.vehicle_observation WHERE vin IN (${removed})`;
+      yield* sql`DELETE FROM inventory.vehicle WHERE vin IN (${removed})`;
     }
 
     if (change.heartbeat.length)
@@ -170,9 +252,15 @@ export function reconcileYardInventory(
     yield* sql`INSERT INTO inventory.yard_arrival_baseline(source,location_code,established_at) SELECT ${scope.source},${scope.code},${commitClaimMs}
       WHERE EXISTS(SELECT FROM inventory.vehicle WHERE source=${scope.source} AND location_code=${scope.code}) ON CONFLICT DO NOTHING`;
 
+    for (const idNorm of unplannedFamilies) planned?.add(idNorm);
+
     if (previousYard.length || page?.reprojectYard)
       for (const row of existing)
-        if (row.source === scope.source && row.location_code === scope.code)
+        if (
+          row.source === scope.source &&
+          row.location_code === scope.code &&
+          !promotedFrom.has(row.vin)
+        )
           change.changed.add(row.vin);
 
     let projected = 0;
@@ -224,6 +312,7 @@ export function reconcileYardInventory(
       newestArrival,
       changedYards,
       upserted: change.upserts.length,
+      promoted: change.promoted.length,
       restored: change.restored.length,
       markedMissing: change.missing.length,
       deleted: change.deleted.length,

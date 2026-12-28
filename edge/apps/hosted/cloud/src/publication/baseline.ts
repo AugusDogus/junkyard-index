@@ -1,3 +1,4 @@
+import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import { DAY_MS, YardFreshness } from "@junkyard-index/inventory/yard-freshness";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
@@ -202,12 +203,17 @@ export const eligibleKeptVinsByYard = Effect.fnUntraced(function* (
   nowMs: number,
   excludeVins: ReadonlySet<string>,
 ) {
+  const keyOf = (vin: string) =>
+    VehicleKey.isSynthetic(vin) ? (VehicleKey.withGeneration(vin, 1) ?? vin) : vin;
+
+  const excluded = new Set([...excludeVins].map(keyOf));
+
   const requests = keptYards.flatMap((yard) => {
     const cutoff =
       Math.trunc(nowMs) - YardFreshness.hideAfterDaysForYard(source, yard.code) * DAY_MS;
 
     return yard.vehicles
-      .filter((v) => !excludeVins.has(v.vin))
+      .filter((v) => !excluded.has(keyOf(v.vin)))
       .map((v) => ({ code: yard.code, vin: v.vin, cutoff }));
   });
 

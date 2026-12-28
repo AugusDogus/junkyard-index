@@ -75,6 +75,27 @@ function parse(key: string) {
   };
 }
 
+function withGeneration(key: string, gen: number): string | null {
+  const parsed = parse(key);
+
+  if (parsed === null || !Number.isSafeInteger(gen) || gen < 1) return null;
+
+  return `${PREFIX}${encodeSegment(parsed.source)}:${encodeSegment(parsed.yard)}:${parsed.idNorm}:g${gen}`;
+}
+
+function yardPrefix(
+  source: string,
+  yard: string,
+): { readonly start: string; readonly end: string } | null {
+  const s = source.trim();
+  const y = yard.trim();
+
+  if (!s || !y) return null;
+  const base = `${PREFIX}${encodeSegment(s)}:${encodeSegment(y)}`;
+
+  return { start: `${base}:`, end: `${base};` };
+}
+
 function isSynthetic(key: string): boolean {
   return key.startsWith(PREFIX);
 }
@@ -111,6 +132,8 @@ export const VehicleKey = {
   normalizeYardId,
   format,
   parse,
+  withGeneration,
+  yardPrefix,
   isSynthetic,
   isRealVin,
   displayVin,

@@ -453,6 +453,7 @@ export interface ReadContext<TState extends JsonValue | undefined> {
 
 export interface SourceDefinition<TRow, TState extends JsonValue | undefined = undefined> {
   readonly source: IngestionSource;
+  readonly identityMode?: "vin-only" | "vin-or-yard-id" | undefined;
   readonly yards: YardRoster;
   readonly site: SiteConfig;
   readonly start: (priorRun?: PriorRunSnapshot) => {
@@ -480,6 +481,7 @@ export type KeptYardReason =
   | "unreadable-slice-unmatched-prior"
   | "unsettled-share-cap-exceeded"
   | "below-minimum-floor"
+  | "id-scheme-churn"
   | "no-pages-visited"
   | "owner-or-config-changed"
   | "transport-blocked";
