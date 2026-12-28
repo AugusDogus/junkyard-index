@@ -80,6 +80,7 @@ import { seedEwepulletCensusBaseline } from "./migrations/ewepullet-census-basel
 import { seedLuckyselfserveCensusBaseline } from "./migrations/luckyselfserve-census-baseline.ts";
 import { seedLomocaCensusBaseline } from "./migrations/lomoca-census-baseline.ts";
 import { seedJacksusedCensusBaseline } from "./migrations/jacksused-census-baseline.ts";
+import { seedAcepickapartCensusBaseline } from "./migrations/acepickapart-census-baseline.ts";
 import { createDemandIntake } from "./migrations/demand-intake.ts";
 import { addVehicleSpecFilters } from "./migrations/search-vehicle-specs.ts";
 import { createBountyBoard } from "./migrations/bounty-board.ts";
@@ -165,6 +166,7 @@ const migrate = PgMigrator.run({
     "71_retire_turso_rollback_journals": retireTursoRollbackJournals,
     "72_same_day_operator_republish": allowSameDayOperatorRepublish,
     "73_yard_path_redirect": createYardPathRedirect,
+    "74_acepickapart_census_baseline": seedAcepickapartCensusBaseline,
   }),
 });
 

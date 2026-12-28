@@ -35,6 +35,9 @@
       "~/schema": ["./schema.ts"],
       "@junkyard-index/inventory/shared-upstream-servers": [
         "./edge/packages/inventory/src/shared-upstream-servers.ts"
+      ],
+      "@junkyard-index/inventory/vehicle-key": [
+        "./edge/packages/inventory/src/vehicle-key.ts"
       ]
     }
   },

@@ -16,6 +16,7 @@ import { streamEwepulletInventory } from "./ewepullet-connector";
 import { streamLuckyselfserveInventory } from "./luckyselfserve-connector";
 import { streamLomocaInventory } from "./lomoca-connector";
 import { streamJacksusedInventory } from "./jacksused-connector";
+import { streamAcepickapartInventory } from "./acepickapart-connector";
 import { streamHeavytruckpartsInventory } from "./heavytruckparts-connector";
 import { streamVinplusInventory } from "./vinplus-connector";
 import type { UrgiisRun } from "./urgiis-ordinary";
@@ -857,6 +858,20 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
     toFetchedChunk(
       await runIngestionEffect(
         streamJacksusedInventory({
+          startCursor: cursor,
+          maxPages: context.maxPages,
+          onBatch: context.onBatch,
+          onYards: context.onYards,
+        }),
+      ),
+      (next) => next,
+      context.vehiclesByVin,
+      context.yardsByCode,
+    ),
+  acepickapart: async (cursor, context) =>
+    toFetchedChunk(
+      await runIngestionEffect(
+        streamAcepickapartInventory({
           startCursor: cursor,
           maxPages: context.maxPages,
           onBatch: context.onBatch,

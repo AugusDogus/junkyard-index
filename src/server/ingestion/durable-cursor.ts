@@ -11,6 +11,7 @@ import { EwepulletCursor } from "./ewepullet-cursor";
 import { LuckyselfserveCursor } from "./luckyselfserve-cursor";
 import { LomocaCursor } from "./lomoca-cursor";
 import { JacksusedCursor } from "./jacksused-cursor";
+import { AcepickapartCursor } from "./acepickapart-cursor";
 import { HeavytruckpartsCursor } from "./heavytruckparts-cursor";
 import { VinplusCursor } from "./vinplus-cursor";
 import { UrgiisRunCursor } from "./urgiis-run-cursor";
@@ -511,6 +512,10 @@ const DURABLE_CURSOR_DEFINITIONS = {
   jacksused: {
     parse: JacksusedCursor.fromWire,
     serialize: JacksusedCursor.serialize,
+  },
+  acepickapart: {
+    parse: AcepickapartCursor.fromWire,
+    serialize: AcepickapartCursor.serialize,
   },
   indianriver: {
     parse: (value: string) => {

@@ -167,6 +167,7 @@ const sourceFloors = {
   luckyselfserve: 615,
   lomoca: 164,
   jacksused: 298,
+  acepickapart: 724,
   yard_os: 1,
 } satisfies Record<typeof CensusSource.Type, number>;
 

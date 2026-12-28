@@ -598,6 +598,12 @@ The tests compare this census with exported configured yards, including every Ho
 | ----------- | ---------------------------------------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
 | `jacksused` | `cincinnati` Jack's Used Auto Parts (Cincinnati, OH) | `self_service` | Self-service U-Pull auto parts yard at 4500 Kellogg Ave, Cincinnati, OH 45226 ("Used Auto Parts You Pull Yourself — Find a vehicle on the lot, pull the part, and pay at the counter.") ([yard](https://www.jacksusedautoparts.com/)) | high       |
 
+### acepickapart
+
+| Source         | Yard (canonical location code)                  | Type           | Evidence                                                                                                                                                                                                   | Confidence |
+| -------------- | ----------------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `acepickapart` | `jacksonville` Ace Pick-A-Part (Jacksonville, FL) | `self_service` | Self-service U-Pull-It salvage yard at 9152 N. Main Street, Jacksonville, FL 32218 ("Jacksonville's Largest Self-Service 'U Pull It' Used Auto and Truck Part Facility") ([yard](https://acepickapart.com/)) | high       |
+
 ### pontiac
 
 | Source    | Yard (canonical location code)              | Type           | Evidence                                                                                           | Confidence |

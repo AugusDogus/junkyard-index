@@ -145,4 +145,20 @@ describe("URG model-page fallback links", () => {
   ])("leaves spoofed hosts and other path shapes unchanged (%s)", (stored) => {
     expect(VehicleDestination.urgModelPageUrl(stored)).toBeNull();
   });
+
+  test("resolves acepickapart to its manual inventory search without referencing VIN", () => {
+    const dest = VehicleDestination.resolve({
+      source: "acepickapart",
+      detailsUrl: null,
+      stockNumber: "F31456",
+    });
+
+    expect(dest.kind).toBe("manual-search");
+
+    if (dest.kind === "manual-search") {
+      expect(dest.href).toBe("https://acepickapart.com/search-inventory/");
+      expect(dest.explanation.toLowerCase()).not.toContain("vin");
+      expect(dest.explanation).toContain("stock number");
+    }
+  });
 });
