@@ -921,10 +921,18 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
       (sp ?? yp).emptyUnconfirmed ||= emptyUnconfirmed;
     }
 
+    const freshNext: PageRequest[] = [];
+    const seenKeys = new Set(state.waiting.map((e) => e.key));
+
     for (const nextReq of outcome.next ?? []) {
-      if (!state.doneKeySet.has(nextReq.key) && !state.waiting.some((e) => e.key === nextReq.key))
-        state.waiting.push(nextReq);
+      if (!state.doneKeySet.has(nextReq.key) && !seenKeys.has(nextReq.key)) {
+        seenKeys.add(nextReq.key);
+        freshNext.push(nextReq);
+      }
     }
+
+    if (outcome.nextPlacement === "front") state.waiting.unshift(...freshNext);
+    else state.waiting.push(...freshNext);
 
     if (outcome.state !== undefined) state.sourceState = outcome.state;
 

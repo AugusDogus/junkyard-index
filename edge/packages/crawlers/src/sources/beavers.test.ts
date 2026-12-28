@@ -388,10 +388,12 @@ describe("Beaver's Car Salvage source module (Hollander card view)", () => {
       }),
     );
 
-    expect(warmRes.requestsServed).toBe(2);
+    // Warm run reuses known blank-make VIN from priorRun -> only 1 card POST, 0 vPIC POSTs.
+    expect(warmRes.requestsServed).toBe(1);
     expect(ChunkRunOutcome.$is("Complete")(warmRes.finalOutcome)).toBe(true);
 
     const byVin = new Map(warmRes.vehicles.map((e) => [e.vehicle.vin, e.vehicle]));
+    expect(byVin.get("19XFC2F69KE019875")?.make).toBe("Honda");
 
     // (a) missing card photo + prior photo -> keeps prior photo
     expect(byVin.get("5FNRL3H71AB058373")?.imageUrl).toBe(

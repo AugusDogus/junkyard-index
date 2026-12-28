@@ -469,6 +469,7 @@ export interface ReadOutcome<TRow, TState extends JsonValue | undefined = undefi
   readonly rejected?: readonly RejectedRowObservation[] | undefined;
   readonly discoveredYards?: readonly YardDefinition[] | undefined;
   readonly next?: readonly PageRequest[] | undefined;
+  readonly nextPlacement?: "front" | "back" | undefined;
   readonly claimedTotal?: ClaimedTotal | undefined;
   readonly yardClaimedTotals?: Readonly<Record<string, number>> | undefined;
   readonly unreadable?: UnreadableSlice | undefined;

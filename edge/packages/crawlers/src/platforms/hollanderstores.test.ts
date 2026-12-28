@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { VerifiedYardOutcomes } from "../engine/brand.ts";
-import { documentedOverride, type IngestionDay, type TransportKind } from "../engine/public.ts";
+import {
+  documentedOverride,
+  type CensusVehicle,
+  type IngestionDay,
+  type PriorRunSnapshot,
+  type TransportKind,
+} from "../engine/public.ts";
 import { ChunkRunOutcome, runEngineChunk } from "../engine/runner.ts";
 import {
   createHttpTransportAdapter,
@@ -661,5 +667,252 @@ describe("Hollander Stores shared platform module", () => {
     if (aOut !== undefined && VerifiedYardOutcomes.$is("KeptYard")(aOut)) {
       expect(aOut.reason).toBe("transport-blocked");
     }
+  });
+
+  test("reuses known blank-make VINs from priorRun with zero vPIC POSTs and decodes only genuinely new unknown VINs", async () => {
+    const source = createHollanderStoresSource({
+      source: "hollanderstores",
+      baseUrl: "https://leblancsauto.hollanderstores.com",
+      yards: [YARD_A, YARD_B],
+    });
+
+    const makePriorCar = (yardCode: string, vin: string, make: string): CensusVehicle => ({
+      source: "hollanderstores",
+      vin,
+      year: 2019,
+      make,
+      model: "CIVIC",
+      color: null,
+      stockNumber: "OLD1",
+      imageUrl: null,
+      availableDate: "2026-12-20",
+      locationCode: yardCode,
+      locationName: yardCode === YARD_A.code ? YARD_A.name : YARD_B.name,
+      locationCity: yardCode === YARD_A.code ? YARD_A.city : YARD_B.city,
+      state: yardCode === YARD_A.code ? "Vermont" : "Newfoundland and Labrador",
+      stateAbbr: yardCode === YARD_A.code ? "VT" : "NL",
+      lat: yardCode === YARD_A.code ? YARD_A.lat : YARD_B.lat,
+      lng: yardCode === YARD_A.code ? YARD_A.lng : YARD_B.lng,
+      section: null,
+      row: null,
+      space: null,
+      detailsUrl: null,
+      partsUrl: null,
+      pricesUrl: null,
+      engine: null,
+      trim: null,
+      transmission: null,
+    });
+
+    // Case 1: All blank-make VINs exist in priorRun (including cross-yard & legacy WD2 Sprinter string) -> ZERO vPIC POSTs.
+    const yardAHtmlAllKnown = makeCardHtml(YARD_A.logo, 3, [
+      {
+        headingHtml: " &#39;19  CIVIC ",
+        vin: "19XFC2F69KE019875",
+        stock: "K1",
+        href: "/VehicleDealerShowParts/4573/2001",
+      },
+      {
+        headingHtml: " &#39;06  SPRINTER 2500 ",
+        vin: "WD2PD644065934818",
+        stock: "K2",
+        href: "/VehicleDealerShowParts/4573/2002",
+      },
+      {
+        headingHtml: " &#39;14 HONDA ACCORD ",
+        vin: "1HGCR2F54EA012026",
+        stock: "K3",
+        href: "/VehicleDealerShowParts/4573/2003",
+      },
+    ]);
+
+    const yardBHtml = makeCardHtml(YARD_B.logo, 1, [
+      {
+        headingHtml: " &#39;15 TOYOTA CAMRY ",
+        vin: "4T1BF1FK7FU000001",
+        stock: "B1",
+        href: "/VehicleDealerShowParts/4081/3001",
+      },
+    ]);
+
+    const priorAllKnown: PriorRunSnapshot = {
+      priorCountsByYard: new Map([
+        [YARD_A.code, 2],
+        [YARD_B.code, 1],
+      ]),
+      priorVehiclesByYard: new Map([
+        [
+          YARD_A.code,
+          [
+            makePriorCar(YARD_A.code, "19XFC2F69KE019875", "Honda"),
+            // Synthetic departed car must never be emitted
+            makePriorCar(YARD_A.code, "1G1ZB5ST3LF199999", "Chevrolet"),
+          ],
+        ],
+        [
+          YARD_B.code,
+          [makePriorCar(YARD_B.code, "WD2PD644065934818", "Sprinter (Dodge Or Freightliner)")],
+        ],
+      ]),
+    };
+
+    const seenUrlsAllKnown: string[] = [];
+
+    const allKnownRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: source,
+        priorState: priorAllKnown,
+        recording: {
+          source: "hollanderstores",
+          day: DAY,
+          runId: "hollander-prior-zero-vpic",
+          pages: [
+            htmlPage(
+              "https://leblancsauto.hollanderstores.com/VehicleDealerSearch",
+              yardAHtmlAllKnown,
+            ),
+            htmlPage("https://vatchers.hollanderstores.com/VehicleDealerSearch", yardBHtml),
+          ],
+        },
+        wrapFetch: (base) => async (u, init) => {
+          seenUrlsAllKnown.push(u instanceof URL ? u.href : u);
+
+          return base(u, init);
+        },
+      }),
+    );
+
+    expect(allKnownRes.requestsServed).toBe(2);
+    expect(seenUrlsAllKnown.filter((u) => u === VPIC_DECODE_BATCH_URL)).toHaveLength(0);
+    expect(allKnownRes.cursorExceededSoftLimit).toBe(false);
+    expect(ChunkRunOutcome.$is("Complete")(allKnownRes.finalOutcome)).toBe(true);
+
+    const allKnownByVin = new Map(allKnownRes.vehicles.map((e) => [e.vehicle.vin, e.vehicle]));
+    expect(allKnownByVin.get("19XFC2F69KE019875")?.make).toBe("Honda");
+    expect(allKnownByVin.get("WD2PD644065934818")?.make).toBe("Freightliner");
+    expect(allKnownByVin.has("1G1ZB5ST3LF199999")).toBe(false);
+
+    // Case 2: Mix of known blank-make VIN + genuinely new unknown blank-make VIN -> only the unknown VIN hits vPIC.
+    const yardAHtmlMixed = makeCardHtml(YARD_A.logo, 3, [
+      {
+        headingHtml: " &#39;19  CIVIC ",
+        vin: "19XFC2F69KE019875",
+        stock: "M1",
+        href: "/VehicleDealerShowParts/4573/2101",
+      },
+      {
+        headingHtml: " &#39;18  CX-5 ",
+        vin: "JM3KFBCM3J0000004",
+        stock: "M2",
+        href: "/VehicleDealerShowParts/4573/2102",
+      },
+      {
+        headingHtml: " &#39;14 HONDA ACCORD ",
+        vin: "1HGCR2F54EA012026",
+        stock: "M3",
+        href: "/VehicleDealerShowParts/4573/2103",
+      },
+    ]);
+
+    const vpicBodies: string[] = [];
+
+    const mixedRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: source,
+        priorState: priorAllKnown,
+        recording: {
+          source: "hollanderstores",
+          day: DAY,
+          runId: "hollander-prior-mixed-vpic",
+          pages: [
+            htmlPage(
+              "https://leblancsauto.hollanderstores.com/VehicleDealerSearch",
+              yardAHtmlMixed,
+            ),
+            vpicPage(["JM3KFBCM3J0000004"], [{ VIN: "JM3KFBCM3J0000004", Make: "MAZDA" }]),
+            htmlPage("https://vatchers.hollanderstores.com/VehicleDealerSearch", yardBHtml),
+          ],
+        },
+        wrapFetch: (base) => async (u, init) => {
+          const url = u instanceof URL ? u.href : u;
+
+          if (url === VPIC_DECODE_BATCH_URL) {
+            vpicBodies.push(String(init?.body ?? ""));
+          }
+
+          return base(u, init);
+        },
+      }),
+    );
+
+    expect(mixedRes.requestsServed).toBe(3);
+    expect(vpicBodies).toEqual(["format=json&data=JM3KFBCM3J0000004"]);
+    expect(ChunkRunOutcome.$is("Complete")(mixedRes.finalOutcome)).toBe(true);
+
+    const mixedByVin = new Map(mixedRes.vehicles.map((e) => [e.vehicle.vin, e.vehicle]));
+    expect(mixedByVin.get("19XFC2F69KE019875")?.make).toBe("Honda");
+    expect(mixedByVin.get("JM3KFBCM3J0000004")?.make).toBe("Mazda");
+  });
+
+  test("drains each yard's vPIC batches before fetching the next yard's card page so cursor state never accumulates across yards", async () => {
+    const source = createHollanderStoresSource({
+      source: "hollanderstores",
+      baseUrl: "https://leblancsauto.hollanderstores.com",
+      yards: [YARD_A, YARD_B],
+    });
+
+    const yardAHtml = makeCardHtml(YARD_A.logo, 1, [
+      {
+        headingHtml: " &#39;19  CIVIC ",
+        vin: "19XFC2F69KE019875",
+        stock: "A1",
+        href: "/VehicleDealerShowParts/4573/4001",
+      },
+    ]);
+
+    const yardBHtml = makeCardHtml(YARD_B.logo, 1, [
+      {
+        headingHtml: " &#39;18  CX-5 ",
+        vin: "JM3KFBCM3J0000004",
+        stock: "B1",
+        href: "/VehicleDealerShowParts/4081/4002",
+      },
+    ]);
+
+    const requestOrder: string[] = [];
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: source,
+        recording: {
+          source: "hollanderstores",
+          day: DAY,
+          runId: "hollander-drain-per-yard",
+          pages: [
+            htmlPage("https://leblancsauto.hollanderstores.com/VehicleDealerSearch", yardAHtml),
+            vpicPage(["19XFC2F69KE019875"], [{ VIN: "19XFC2F69KE019875", Make: "HONDA" }]),
+            htmlPage("https://vatchers.hollanderstores.com/VehicleDealerSearch", yardBHtml),
+            vpicPage(["JM3KFBCM3J0000004"], [{ VIN: "JM3KFBCM3J0000004", Make: "MAZDA" }]),
+          ],
+        },
+        wrapFetch: (base) => async (u, init) => {
+          const url = u instanceof URL ? u.href : u;
+          requestOrder.push(
+            url === VPIC_DECODE_BATCH_URL ? `vpic:${String(init?.body ?? "")}` : url,
+          );
+
+          return base(u, init);
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.cursorExceededSoftLimit).toBe(false);
+    expect(requestOrder).toEqual([
+      "https://leblancsauto.hollanderstores.com/VehicleDealerSearch",
+      "vpic:format=json&data=19XFC2F69KE019875",
+      "https://vatchers.hollanderstores.com/VehicleDealerSearch",
+      "vpic:format=json&data=JM3KFBCM3J0000004",
+    ]);
   });
 });
