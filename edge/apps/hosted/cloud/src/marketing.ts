@@ -828,7 +828,11 @@ const serve = Effect.fnUntraced(function* (
 
   if (path === "/api/bounties") return yield* bountyApiResponse(account, interactiveWrites);
 
-  if (path === "/api/bounties/nearby" || parseYardBountiesSlug(path)) {
+  if (
+    path === "/api/bounties/nearby" ||
+    path === "/api/bounties/shipping-yards" ||
+    parseYardBountiesSlug(path)
+  ) {
     if (request.method !== "GET" && request.method !== "HEAD")
       return HttpServerResponse.empty({ status: 405, headers: { allow: "GET, HEAD" } });
 
