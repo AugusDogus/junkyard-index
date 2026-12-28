@@ -5,13 +5,27 @@ import { retain } from "alchemy/RemovalPolicy";
 import { Config, Effect } from "effect";
 
 import { marketingSite } from "./alchemy.site.ts";
+import {
+  SITE_CATALOG_CACHE_PREFIX,
+  SITE_CATALOG_CACHE_RETENTION_SECONDS,
+} from "./src/site-catalog-cache.ts";
 
-export const dashboardAssets = Cloudflare.R2.Bucket("DashboardAssets", {}).pipe(retain());
+export const dashboardAssets = Cloudflare.R2.Bucket("DashboardAssets", {
+  lifecycleRules: [
+    {
+      id: "expire-site-catalog-cache",
+      prefix: SITE_CATALOG_CACHE_PREFIX,
+      deleteObjectsTransition: {
+        condition: { type: "Age" as const, maxAge: SITE_CATALOG_CACHE_RETENTION_SECONDS },
+      },
+    },
+  ],
+}).pipe(retain());
 
 export const dashboardSite = Effect.gen(function* () {
-  const site = yield* marketingSite;
   const bucket = yield* dashboardAssets;
   const { accountId } = yield* yield* Cloudflare.CloudflareEnvironment;
+  const site = yield* marketingSite(accountId, bucket.bucketName);
 
   const publication = yield* Command.Exec("DashboardAssetPublication", {
     command: "bun run publish:dashboard-assets",

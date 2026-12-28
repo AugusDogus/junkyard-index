@@ -148,13 +148,19 @@ test("memoizeSiteEnvironment isolates cache entries across DB target, stage, and
     }),
   );
 
-  expect(reads).toBe(6);
-  expect(new Set([prod, previewStage, otherHost, otherDb, otherUser, withTelemetry]).size).toBe(6);
+  const bypassCache = await Effect.runPromise(
+    runWithConfig(memoized, "production", { SITE_CATALOG_CACHE: "bypass" }),
+  );
+
+  expect(reads).toBe(7);
+  expect(
+    new Set([prod, previewStage, otherHost, otherDb, otherUser, withTelemetry, bypassCache]).size,
+  ).toBe(7);
 
   // Re-reading an existing key hits its isolated entry without incrementing reads.
   const previewAgain = await Effect.runPromise(runWithConfig(memoized, "pr-123"));
 
-  expect(reads).toBe(6);
+  expect(reads).toBe(7);
   expect(previewAgain).toBe(previewStage);
 });
 

@@ -109,3 +109,45 @@ test("stops on a denied R2 session without issuing another grant", async () => {
     await server.stop(true);
   }
 });
+
+test("scopes site-catalog-cache sessions to the site-catalog-cache/v1/ prefix", async () => {
+  let grant = "";
+
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      if (new URL(request.url).pathname.endsWith("/verify"))
+        return Response.json({ success: true, result: { id: "fixture-parent", status: "active" } });
+      grant = await request.text();
+
+      return Response.json({
+        success: true,
+        result: {
+          accessKeyId: "fixture-key",
+          secretAccessKey: "fixture-secret",
+          sessionToken: "fixture-session",
+        },
+      });
+    },
+  });
+
+  try {
+    await Effect.runPromise(
+      assetPublisherSession(account, bucket, "site-catalog-cache").pipe(
+        Effect.provide(fromApiToken({ apiToken: "fixture-token", apiBaseUrl: server.url.origin })),
+        Effect.provide(FetchHttpClient.layer),
+      ),
+    );
+
+    expect(JSON.parse(grant)).toEqual({
+      bucket,
+      parentAccessKeyId: "fixture-parent",
+      permission: "object-read-write",
+      prefixes: ["site-catalog-cache/v1/"],
+      ttlSeconds: 900,
+    });
+  } finally {
+    await server.stop(true);
+  }
+});
