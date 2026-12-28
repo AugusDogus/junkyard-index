@@ -24,7 +24,7 @@ function measure(spec: SearchSpec, firstVin: string, timestamp: string) {
     if (!Number.isSafeInteger(nextSecond))
       return yield* fail("Malformed request timestamp in search log.");
     const sql = yield* SqlClient.SqlClient;
-    const { where, order } = yield* vehicleSelection(spec);
+    const { where, order } = yield* vehicleSelection(spec, [], [], { allowTypo: true });
 
     const [row] = yield* Schema.decodeUnknownEffect(Schema.Tuple([lead]))(
       yield* sql`

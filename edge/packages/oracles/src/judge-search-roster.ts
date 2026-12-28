@@ -52,7 +52,7 @@ const read = (filename: string) =>
 function compareInventory(roster: typeof Roster.Type, spec: SearchSpec) {
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const indexed = yield* vehicleSelection(spec);
+    const indexed = yield* vehicleSelection(spec, [], [], { allowTypo: true });
     const nextSecond = (Math.floor(Date.parse(roster.timestamp) / 1000) + 1) * 1000;
 
     return yield* sql.withTransaction(

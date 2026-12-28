@@ -1,35 +1,14 @@
 import { SearchCard } from "@junkyard-index/inventory/search-card";
+import { FilterRecovery } from "@junkyard-index/search/url";
 import { createIsomorphicFn, getGlobalStartContext } from "@tanstack/react-start";
 import { Atom } from "effect/reactivity";
 import { Effect, Option, Schema } from "effect";
 
+export type { FilterRecovery };
+
 const BadQuery = Schema.Struct({ message: Schema.NonEmptyString.check(Schema.isMaxLength(512)) });
 
 const Viewer = Schema.Literals(["guest", "unconfirmed", "free", "lite", "full"]);
-
-const FilterRecoveryKind = Schema.Literals([
-  "radius",
-  "arrivalWindow",
-  "year",
-  "yards",
-  "states",
-  "sources",
-  "colors",
-  "trims",
-  "engines",
-  "transmissions",
-  "drivetrains",
-  "makes",
-  "all",
-]);
-
-export const FilterRecovery = Schema.Struct({
-  kind: FilterRecoveryKind,
-  count: Schema.Int.check(Schema.isGreaterThan(0)),
-  clearedQuery: Schema.optionalKey(Schema.String),
-});
-
-export type FilterRecovery = typeof FilterRecovery.Type;
 
 const BuyerPage = Schema.Struct({
   viewer: Schema.optionalKey(Viewer),

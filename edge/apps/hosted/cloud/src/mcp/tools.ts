@@ -665,6 +665,7 @@ const runSearchSalvageVehicles = Effect.fnUntraced(function* (
       ...(visibility.hiddenYards.length ? { hiddenYards: visibility.hiddenYards } : undefined),
     },
     visibility.yardConfirmedAt,
+    { includeFilterRecovery: false },
   ).pipe(
     Effect.map((page) => ({ ok: true as const, page })),
     Effect.catchTag("InvalidDashboardSearch", (error) =>
@@ -1272,6 +1273,7 @@ const runDecodeSalvageVin = Effect.fnUntraced(function* (
       ...(visibility.hiddenYards.length ? { hiddenYards: visibility.hiddenYards } : undefined),
     },
     visibility.yardConfirmedAt,
+    { includeFilterRecovery: false },
   ).pipe(Effect.orElseSucceed(() => ({ nbHits: 0, extraFullServiceCount: 0, hits: [] })));
 
   const sampleCards: SearchCard[] = [];

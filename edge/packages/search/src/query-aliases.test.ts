@@ -436,6 +436,78 @@ test("nicknames, trims, split codes, typos, and 50-query regression list match a
 
       expect(nonexistent.nbHits).toBe(0);
       expect(nonexistent.filterRecovery).toBeUndefined();
+
+      // Free tier with arrivalWindow + scoped state + radius: "all" (Clear filters) drops
+      // arrivalWindow along with facets so the promised count matches `?q=camry` exactly.
+      const freeAllCamry = yield* searchDashboard(
+        new URLSearchParams({ q: "camry" }),
+        (checkedSecond + 30 * 86400) * 1000,
+        { tier: "free", hiddenSources: [] },
+      );
+
+      const freeFilteredCamry = yield* searchDashboard(
+        new URLSearchParams({
+          q: "camry",
+          arrivalWindow: "7d",
+          "states[]": "Alaska",
+          lat: "25.76",
+          lng: "-80.19",
+          radius: "25",
+        }),
+        (checkedSecond + 30 * 86400) * 1000,
+        { tier: "free", hiddenSources: [] },
+      );
+
+      expect(freeFilteredCamry.nbHits).toBe(0);
+      expect(freeFilteredCamry.filterRecovery).toEqual({
+        kind: "all",
+        count: freeAllCamry.nbHits,
+      });
+
+      // Browse-mode multi-filter empty search falls back to "all" via default count receipt.
+      const browseTotal = yield* searchDashboard(new URLSearchParams(), checkedSecond * 1000, {
+        tier: "free",
+        hiddenSources: [],
+      });
+
+      const browseMultiEmpty = yield* searchDashboard(
+        new URLSearchParams({
+          minYear: "2027",
+          lat: "25.76",
+          lng: "-80.19",
+          radius: "25",
+        }),
+        checkedSecond * 1000,
+        { tier: "free", hiddenSources: [] },
+      );
+
+      expect(browseMultiEmpty.nbHits).toBe(0);
+      expect(browseMultiEmpty.filterRecovery).toEqual({
+        kind: "all",
+        count: browseTotal.nbHits,
+      });
+
+      // Opting out of filterRecovery (e.g. MCP callers) skips recovery while preserving typo rules.
+      const optedOutExact = yield* searchDashboard(
+        new URLSearchParams({ q: "2006 chevy k1500" }),
+        checkedSecond * 1000,
+        { tier: "full", hiddenSources: [] },
+        undefined,
+        { includeFilterRecovery: false },
+      );
+
+      expect(optedOutExact.nbHits).toBe(0);
+      expect(optedOutExact.filterRecovery).toBeUndefined();
+
+      const optedOutTypo = yield* searchDashboard(
+        new URLSearchParams({ q: "honda ciivic" }),
+        checkedSecond * 1000,
+        { tier: "full", hiddenSources: [] },
+        undefined,
+        { includeFilterRecovery: false },
+      );
+
+      expect(optedOutTypo.nbHits).toBe(1);
     }).pipe(Effect.provide(PgliteClient.layer())),
   );
 }, 30_000);
