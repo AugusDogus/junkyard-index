@@ -132,6 +132,7 @@ describe("matchOpenBountiesForYard", () => {
       { lat: 39.686, lng: -74.995 },
       [
         { year: 2007, make: "Mercedes-Benz", model: "C-Class", trim: "C230" },
+        { year: 2007, make: "Mercedes-Benz", model: "C-Class", trim: null, source_model: "C230" },
         { year: 2007, make: "Mercedes-Benz", model: "C-Class", trim: "C300" },
         { year: 2007, make: "Mercedes-Benz", model: "GLC-Class", trim: null },
         { year: 1995, make: "Chevrolet", model: "C/K 1500", trim: null },
@@ -185,7 +186,7 @@ describe("matchOpenBountiesForYard", () => {
     );
 
     expect(matches.map((m) => [m.id, m.matchingVehiclesCount])).toEqual([
-      ["b-c230", 1],
+      ["b-c230", 2],
       ["b-f150", 1],
       ["b-k1500", 1],
     ]);

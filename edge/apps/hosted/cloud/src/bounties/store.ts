@@ -471,7 +471,7 @@ export const listBountyBoard = Effect.fnUntraced(function* (
         const match = yield* findMatchingDonors(row, refPoint);
 
         const shippingYards =
-          row.status === "open" && match.count > 0
+          row.status === "open" && isBuyer && offers.length === 0 && match.count > 0
             ? yield* findMatchingShippingYards(
                 {
                   yearMin: row.year_min,
@@ -481,7 +481,7 @@ export const listBountyBoard = Effect.fnUntraced(function* (
                 },
                 refPoint,
                 3,
-              )
+              ).pipe(Effect.orElseSucceed(() => []))
             : [];
 
         const fees = calculateBountyFees(

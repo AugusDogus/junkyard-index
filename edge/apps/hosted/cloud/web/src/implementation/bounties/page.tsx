@@ -689,8 +689,8 @@ function PostBountyDialog({
           {lookupKey && (
             <ShippingYardsPanel
               surface="post_dialog"
-              yards={shippingYards}
-              loading={shippingLoading}
+              yards={shippingReadyKey === lookupKey ? shippingYards : []}
+              loading={shippingLoading || shippingReadyKey !== lookupKey}
               hasZip={cleanZip.length === 5}
               shownKey={lookupKey}
             />

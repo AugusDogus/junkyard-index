@@ -5,7 +5,11 @@ import { Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import type { ZipCoordinatesResult } from "../dashboard-location.ts";
-import { bountyVehicleSelection, type BountyVehicleTarget } from "./bounty-search.ts";
+import {
+  bountyVehicleSelection,
+  hasSearchableTerms,
+  type BountyVehicleTarget,
+} from "./bounty-search.ts";
 
 /**
  * Yards with reviewed primary storefront or homepage evidence of shipping parts
@@ -61,7 +65,8 @@ const VERIFIED_SHIPPING_KEYS = new Set(
   VERIFIED_SHIPPING_YARDS.map(([source, code]) => `${source}:${code}`),
 );
 
-const VERIFIED_SOURCES = [...new Set(VERIFIED_SHIPPING_YARDS.map(([source]) => source))];
+const VERIFIED_PAIR_SOURCES = VERIFIED_SHIPPING_YARDS.map(([source]) => source);
+const VERIFIED_PAIR_CODES = VERIFIED_SHIPPING_YARDS.map(([, code]) => code);
 
 export function isVerifiedShippingYard(source: string, code: string): boolean {
   return VERIFIED_SHIPPING_KEYS.has(`${source}:${code}`);
@@ -109,9 +114,10 @@ function cleanPhone(raw: string | null | undefined): string | null {
   return digits.length >= 7 ? trimmed : null;
 }
 
-const ShippingCandidateRow = Schema.Struct({
+const ShippingYardAggRow = Schema.Struct({
   source: Schema.String,
   location_code: Schema.String,
+  vehicle_count: Schema.Int,
   location_name: Schema.String,
   location_city: Schema.String,
   state_abbr: Schema.String,
@@ -127,91 +133,85 @@ export const findMatchingShippingYards = Effect.fnUntraced(function* (
   target: BountyVehicleTarget,
   origin: { readonly lat: number; readonly lng: number } | null,
   limit = 3,
-): Effect.fn.Return<readonly BountyShippingYard[], never, SqlClient.SqlClient> {
+) {
   const sql = yield* SqlClient.SqlClient;
   const base = yield* bountyVehicleSelection(target);
 
+  const verifiedFilter = sql`(source, location_code) IN (
+    SELECT v_source, v_code
+    FROM unnest(${VERIFIED_PAIR_SOURCES}::text[], ${VERIFIED_PAIR_CODES}::text[]) AS t(v_source, v_code)
+  ) AND (card->>'isMissing')::boolean IS NOT TRUE`;
+
   const where = base.filtered
-    ? sql`${base.where} AND source IN ${sql.in(VERIFIED_SOURCES)} AND (card->>'isMissing')::boolean IS NOT TRUE`
-    : sql`WHERE source IN ${sql.in(VERIFIED_SOURCES)} AND (card->>'isMissing')::boolean IS NOT TRUE`;
+    ? sql`${base.where} AND ${verifiedFilter}`
+    : sql`WHERE ${verifiedFilter}`;
 
   const rows = yield* sql`WITH matched AS (
-      SELECT source, location_code, card, known, arrival_ts, vin
+      SELECT
+        source,
+        location_code,
+        count(*)::int AS vehicle_count,
+        (array_agg(card->>'locationName' ORDER BY known DESC, arrival_ts DESC, vin))[1] AS card_location_name,
+        (array_agg(card->>'locationCity' ORDER BY known DESC, arrival_ts DESC, vin))[1] AS card_location_city,
+        (array_agg(card->>'stateAbbr' ORDER BY known DESC, arrival_ts DESC, vin))[1] AS card_state_abbr,
+        (array_agg((card #>> '{_geoloc,lat}')::float8 ORDER BY known DESC, arrival_ts DESC, vin)
+          FILTER (WHERE card #>> '{_geoloc,lat}' IS NOT NULL))[1] AS card_lat,
+        (array_agg((card #>> '{_geoloc,lng}')::float8 ORDER BY known DESC, arrival_ts DESC, vin)
+          FILTER (WHERE card #>> '{_geoloc,lng}' IS NOT NULL))[1] AS card_lng,
+        (array_agg(card->>'partsUrl' ORDER BY known DESC, arrival_ts DESC, vin)
+          FILTER (WHERE nullif(trim(card->>'partsUrl'), '') IS NOT NULL))[1] AS parts_url,
+        (array_agg(card->>'detailsUrl' ORDER BY known DESC, arrival_ts DESC, vin)
+          FILTER (WHERE nullif(trim(card->>'detailsUrl'), '') IS NOT NULL))[1] AS details_url
       FROM search.vehicle
       ${where}
-      ORDER BY known DESC, arrival_ts DESC, vin
-      LIMIT 400
+      GROUP BY source, location_code
     )
     SELECT
       m.source,
       m.location_code,
-      coalesce(nullif(trim(y.name), ''), m.card->>'locationName') AS location_name,
-      coalesce(nullif(trim(y.city), ''), m.card->>'locationCity') AS location_city,
-      coalesce(m.card->>'stateAbbr', '') AS state_abbr,
-      coalesce((m.card #>> '{_geoloc,lat}')::float8, y.lat) AS lat,
-      coalesce((m.card #>> '{_geoloc,lng}')::float8, y.lng) AS lng,
-      m.card->>'partsUrl' AS parts_url,
-      m.card->>'detailsUrl' AS details_url,
+      m.vehicle_count,
+      coalesce(nullif(trim(y.name), ''), m.card_location_name, '') AS location_name,
+      coalesce(nullif(trim(y.city), ''), m.card_location_city, '') AS location_city,
+      coalesce(m.card_state_abbr, '') AS state_abbr,
+      coalesce(m.card_lat, y.lat) AS lat,
+      coalesce(m.card_lng, y.lng) AS lng,
+      m.parts_url,
+      m.details_url,
       y.website_url,
       y.phone
     FROM matched m
     JOIN inventory.yard y ON y.source = m.source AND y.code = m.location_code`.pipe(
-    Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(ShippingCandidateRow))),
-    Effect.orElseSucceed(() => []),
+    Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(ShippingYardAggRow))),
   );
 
-  interface Bucket {
-    readonly yardName: string;
-    readonly city: string;
-    readonly stateAbbr: string;
-    readonly source: string;
-    vehicleCount: number;
-    readonly distanceMiles: number | null;
-    partsHref: string | null;
-    phone: string | null;
-  }
-
-  const byYard = new Map<string, Bucket>();
+  const yards: BountyShippingYard[] = [];
 
   for (const row of rows) {
     if (!isVerifiedShippingYard(row.source, row.location_code)) continue;
 
-    const key = `${row.source}:${row.location_code}`;
+    const partsHref = resolvePartsHref(row.parts_url, row.details_url, row.website_url);
+    const phone = cleanPhone(row.phone);
 
-    const candidateHref = resolvePartsHref(row.parts_url, row.details_url, row.website_url);
-
-    const candidatePhone = cleanPhone(row.phone);
-    const existing = byYard.get(key);
-
-    if (existing) {
-      existing.vehicleCount += 1;
-
-      if (!existing.partsHref && candidateHref) existing.partsHref = candidateHref;
-
-      if (!existing.phone && candidatePhone) existing.phone = candidatePhone;
-
-      continue;
-    }
+    if (partsHref === null && phone === null) continue;
 
     const distanceMiles =
       origin && row.lat !== null && row.lng !== null
         ? Math.round(milesBetween(origin, { lat: row.lat, lng: row.lng }))
         : null;
 
-    byYard.set(key, {
+    yards.push({
       yardName: row.location_name,
       city: row.location_city,
       stateAbbr: row.state_abbr,
       source: row.source,
-      vehicleCount: 1,
+      vehicleCount: row.vehicle_count,
       distanceMiles,
-      partsHref: candidateHref,
-      phone: candidatePhone,
+      partsHref,
+      phone,
     });
   }
 
-  const yards = [...byYard.values()]
-    .filter((yard) => yard.partsHref !== null || yard.phone !== null)
+  return yards
     .sort((a, b) => {
       if (a.distanceMiles !== null && b.distanceMiles !== null) {
         if (a.distanceMiles !== b.distanceMiles) return a.distanceMiles - b.distanceMiles;
@@ -225,19 +225,7 @@ export const findMatchingShippingYards = Effect.fnUntraced(function* (
 
       return a.yardName.localeCompare(b.yardName);
     })
-    .slice(0, limit)
-    .map((yard): BountyShippingYard => ({
-      yardName: yard.yardName,
-      city: yard.city,
-      stateAbbr: yard.stateAbbr,
-      source: yard.source,
-      vehicleCount: yard.vehicleCount,
-      distanceMiles: yard.distanceMiles,
-      partsHref: yard.partsHref,
-      phone: yard.phone,
-    }));
-
-  return yards;
+    .slice(0, limit);
 });
 
 export type ShippingZipResolver = (zip: string) => Effect.Effect<ZipCoordinatesResult>;
@@ -255,8 +243,10 @@ export const shippingYardsResponse = Effect.fnUntraced(function* (
   if (
     !make ||
     make.length > 80 ||
+    !hasSearchableTerms(make) ||
     !model ||
     model.length > 120 ||
+    !hasSearchableTerms(model) ||
     !Number.isInteger(yearMin) ||
     !Number.isInteger(yearMax) ||
     yearMin < 1950 ||
