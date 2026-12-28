@@ -2339,6 +2339,7 @@ describe("PR #1282 Opus A/B P1 and P2 regression suite", () => {
     readonly manifest: string;
     readonly day?: typeof IngestionDay.Type;
     readonly attempt?: number;
+    readonly planStartedAt?: number;
     readonly republish?: boolean;
   }): PublishPermit => {
     // SAFETY: unit-test helper constructing a PublishPermit for a staged test manifest.
@@ -2566,7 +2567,7 @@ describe("PR #1282 Opus A/B P1 and P2 regression suite", () => {
 
         expect(retryAfterRestart).toEqual({ kind: "published", accepted: 25 });
 
-        // --- P1 #3: UTC midnight crossing (crawl started yesterday publishes cleanly after midnight today!) ---
+        // --- P1 #3 + R2-B P1 #2: Multi-part UTC midnight crossing (2 parts from yesterday publish cleanly after midnight today!) ---
         yield* seedSourceCensusBaseline({
           source: "kodak",
           runId: "seed-kodak-prev",
@@ -2577,14 +2578,19 @@ describe("PR #1282 Opus A/B P1 and P2 regression suite", () => {
         });
 
         const kdRunId = `auto-kodak-${yesterday}-mid`;
-        const kdPart = `progress/v2/${yesterday}/kodak/parts/${kdRunId}-p0.json`;
+        const kdPart0 = `progress/v2/${yesterday}/kodak/parts/${kdRunId}-p0.json`;
+        const kdPart1 = `progress/v2/${yesterday}/kodak/parts/${kdRunId}-p1.json`;
         const kdManifest = `progress/v2/${yesterday}/kodak/complete-${kdRunId}.json`;
 
         const kdV = Array.from({ length: 25 }, (_, i) =>
           makeVehicle("kodak", "kodak-1", "3HGCM100", i + 1),
         );
 
-        putText(kdPart, JSON.stringify(makeChunk("kodak", kdV, [makeYard("kodak", "kodak-1")])));
+        putText(
+          kdPart0,
+          JSON.stringify(makeChunk("kodak", kdV.slice(0, 12), [makeYard("kodak", "kodak-1")])),
+        );
+        putText(kdPart1, JSON.stringify(makeChunk("kodak", kdV.slice(12), [])));
         putText(
           kdManifest,
           JSON.stringify({
@@ -2593,7 +2599,7 @@ describe("PR #1282 Opus A/B P1 and P2 regression suite", () => {
             source: "kodak",
             day: yesterday,
             runId: kdRunId,
-            parts: [kdPart],
+            parts: [kdPart0, kdPart1],
             cursor: null,
           }),
         );
@@ -3168,4 +3174,506 @@ describe("PR #1282 Opus A/B P1 and P2 regression suite", () => {
       }).pipe(Effect.provide(clientLayer)),
     );
   }, 60_000);
+
+  test("Opus R2 P1s + P2s PGlite E2E: mid-staging retry after plan opens, 20k+ autonomous publish, multi-URG midnight + later-day publish, and sibling validation_rejected reset", async () => {
+    const clientLayer = PgliteClient.layer();
+    const nowMs = Date.now();
+
+    const today = Schema.decodeUnknownSync(IngestionDay)(
+      new Date(nowMs).toISOString().slice(0, 10),
+    );
+
+    const yesterday = Schema.decodeUnknownSync(IngestionDay)(
+      new Date(nowMs - 86_400_000).toISOString().slice(0, 10),
+    );
+
+    const baselineAt = nowMs - 2 * 86_400_000;
+
+    const makeChunk = (
+      source: IngestionSource,
+      vehicles: CensusVehicle[],
+      yards: CensusYard[],
+    ): ChunkResponse => ({
+      source,
+      status: "paused",
+      terminal: false,
+      cursor: null,
+      pagesProcessed: 1,
+      raw: vehicles.length,
+      processed: vehicles.length,
+      rejected: 0,
+      duplicateVehicles: 0,
+      vehicles,
+      yards,
+      observedVins: vehicles.map((v) => ({ vin: v.vin, locationCode: v.locationCode })),
+      errors: [],
+    });
+
+    const { bucket, putText } = createCombinedMemoryBucket();
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        const sql = yield* SqlClient.SqlClient;
+
+        // --- 1. R2-A P1 #1: Attempt 1 opens census plan and fails mid-staging with SQL error -> Attempt 2 retries cleanly and publishes! ---
+        yield* seedSourceCensusBaseline({
+          source: "aero",
+          runId: "seed-aero-r2-p1-1",
+          publishedAt: baselineAt,
+          accepted: 50,
+          sha256: "a".repeat(64),
+          yards: [{ code: "aero-main", accepted: 50 }],
+        });
+
+        const aeroRunId = `auto-aero-${today}-midstage`;
+        const aeroPart0 = `progress/v2/${today}/aero/parts/${aeroRunId}-p0.json`;
+        const aeroPart1 = `progress/v2/${today}/aero/parts/${aeroRunId}-p1.json`;
+        const aeroManifest = `progress/v2/${today}/aero/complete-${aeroRunId}.json`;
+
+        const aeroV = Array.from({ length: 50 }, (_, i) =>
+          makeVehicle("aero", "aero-main", "1HGCM200", i + 1),
+        );
+
+        putText(
+          aeroPart0,
+          JSON.stringify(makeChunk("aero", aeroV.slice(0, 25), [makeYard("aero", "aero-main")])),
+        );
+        putText(aeroPart1, JSON.stringify(makeChunk("aero", aeroV.slice(25), [])));
+        putText(
+          aeroManifest,
+          JSON.stringify({
+            version: 1,
+            runnerKey: "aero",
+            source: "aero",
+            day: today,
+            runId: aeroRunId,
+            parts: [aeroPart0, aeroPart1],
+            cursor: { done: true },
+          }),
+        );
+
+        // Inject a transient SQL failure when staging metadata part (ordinal 1) on attempt 1 AFTER plan opens & part 0 stages!
+        yield* sql.unsafe(`
+          CREATE OR REPLACE FUNCTION inventory.fail_stage_part_once() RETURNS trigger AS $$
+          BEGIN
+            IF NEW.run_id = '${aeroRunId}' AND NEW.ordinal = 1 THEN
+              RAISE EXCEPTION 'simulated transient staging sql error' USING ERRCODE = '40001';
+            END IF;
+            RETURN NEW;
+          END;
+          $$ LANGUAGE plpgsql
+        `);
+        yield* sql.unsafe(`
+          CREATE TRIGGER trg_fail_stage_part_once
+            BEFORE INSERT ON inventory.source_census_part
+            FOR EACH ROW EXECUTE FUNCTION inventory.fail_stage_part_once()
+        `);
+
+        const anchoredStart = nowMs - 2_000;
+
+        const attempt1 = yield* publishAutonomousManifest({
+          permit: makeTestPermit({
+            runnerKey: "aero",
+            runId: aeroRunId,
+            manifest: aeroManifest,
+            day: today,
+            attempt: 1,
+            planStartedAt: anchoredStart,
+          }),
+          bucket,
+        });
+
+        expect(attempt1.kind).toBe("held_failed");
+
+        // Confirm census plan WAS opened and part 0 WAS staged on attempt 1!
+        const openedPlans = yield* sql<{ run_id: string }>`
+          SELECT run_id FROM inventory.source_census WHERE run_id = ${aeroRunId}
+        `;
+
+        const stagedPartsAfter1 = yield* sql<{ ordinal: number }>`
+          SELECT ordinal::integer AS ordinal FROM inventory.source_census_part WHERE run_id = ${aeroRunId}
+        `;
+
+        expect(openedPlans).toHaveLength(1);
+        expect(stagedPartsAfter1.map((r) => r.ordinal)).toEqual([0]);
+
+        // Clear transient SQL fault -> attempt 2 retries cleanly and publishes (even if planStartedAt weren't passed, and with it passed)!
+        yield* sql.unsafe(`DROP TRIGGER trg_fail_stage_part_once ON inventory.source_census_part`);
+        yield* sql.unsafe(`DROP FUNCTION inventory.fail_stage_part_once()`);
+
+        const attempt2 = yield* publishAutonomousManifest({
+          permit: makeTestPermit({
+            runnerKey: "aero",
+            runId: aeroRunId,
+            manifest: aeroManifest,
+            day: today,
+            attempt: 2,
+            planStartedAt: anchoredStart,
+          }),
+          bucket,
+        });
+
+        expect(attempt2).toEqual({ kind: "published", accepted: 50 });
+
+        // --- 2. R2-A P1 #2: 20,000+ car autonomous manifest publishes cleanly on attempt 1 (never deferred by stub progressStore)! ---
+        const largeCount = 20_005;
+
+        yield* seedSourceCensusBaseline({
+          source: "row52",
+          runId: "seed-row52-20k",
+          publishedAt: baselineAt,
+          accepted: largeCount,
+          sha256: "b".repeat(64),
+          yards: [{ code: "row52-1", accepted: largeCount }],
+        });
+
+        const r52RunId = `auto-row52-${today}-20k`;
+        const r52Parts: string[] = [];
+        const perPart = 4_001;
+
+        for (let p = 0; p < 5; p += 1) {
+          const partKey = `progress/v2/${today}/row52/parts/${r52RunId}-p${p}.json`;
+          const start = p * perPart;
+
+          const partVehicles = Array.from({ length: perPart }, (_, i) =>
+            makeVehicle("row52", "row52-1", "2HGCM300", start + i + 1),
+          );
+
+          putText(
+            partKey,
+            JSON.stringify(
+              makeChunk("row52", partVehicles, p === 0 ? [makeYard("row52", "row52-1")] : []),
+            ),
+          );
+          r52Parts.push(partKey);
+        }
+
+        const r52Manifest = `progress/v2/${today}/row52/complete-${r52RunId}.json`;
+        putText(
+          r52Manifest,
+          JSON.stringify({
+            version: 1,
+            runnerKey: "row52",
+            source: "row52",
+            day: today,
+            runId: r52RunId,
+            parts: r52Parts,
+            cursor: null,
+          }),
+        );
+
+        const largeRes = yield* publishAutonomousManifest({
+          permit: makeTestPermit({
+            runnerKey: "row52",
+            runId: r52RunId,
+            manifest: r52Manifest,
+            day: today,
+            attempt: 1,
+          }),
+          bucket,
+        });
+
+        expect(largeRes).toEqual({ kind: "published", accepted: largeCount });
+
+        // --- 3. R2-A P1 #3 + R2-A P2 #4: Multiple URG tenants publish yesterday's crawl after UTC midnight cleanly,
+        //        even after another tenant publishes today, AND sibling claim clears validation_rejected for retries! ---
+        yield* seedSourceCensusBaseline({
+          source: "urgiis",
+          runId: "seed-urgiis-r2-mid",
+          publishedAt: baselineAt,
+          accepted: 1_800,
+          sha256: "c".repeat(64),
+          yards: [
+            { code: "eagle-martinsburg", accepted: 500 },
+            { code: "linders", accepted: 1_100 },
+            { code: "fitz", accepted: 200 },
+          ],
+        });
+
+        const publishUrgTenant = (opts: {
+          readonly runnerKey: `urgiis:${"eagle" | "linders" | "fitz"}`;
+          readonly yardCode: string;
+          readonly day: typeof IngestionDay.Type;
+          readonly runId: string;
+          readonly vinPrefix: string;
+          readonly count: number;
+          readonly attempt?: number;
+        }) =>
+          Effect.gen(function* () {
+            const p0 = `progress/v2/${opts.day}/${opts.runnerKey}/parts/${opts.runId}-p0.json`;
+            const p1 = `progress/v2/${opts.day}/${opts.runnerKey}/parts/${opts.runId}-p1.json`;
+            const mKey = `progress/v2/${opts.day}/${opts.runnerKey}/complete-${opts.runId}.json`;
+
+            const vehicles = Array.from({ length: opts.count }, (_, i) =>
+              makeVehicle("urgiis", opts.yardCode, opts.vinPrefix, i + 1),
+            );
+
+            const half = Math.floor(opts.count / 2);
+
+            putText(
+              p0,
+              JSON.stringify(
+                makeChunk("urgiis", vehicles.slice(0, half), [makeYard("urgiis", opts.yardCode)]),
+              ),
+            );
+            putText(p1, JSON.stringify(makeChunk("urgiis", vehicles.slice(half), [])));
+            putText(
+              mKey,
+              JSON.stringify({
+                version: 1,
+                runnerKey: opts.runnerKey,
+                source: "urgiis",
+                day: opts.day,
+                runId: opts.runId,
+                parts: [p0, p1],
+                cursor: null,
+              }),
+            );
+
+            return yield* publishAutonomousManifest({
+              permit: makeTestPermit({
+                runnerKey: opts.runnerKey,
+                runId: opts.runId,
+                manifest: mKey,
+                day: opts.day,
+                attempt: opts.attempt ?? 1,
+              }),
+              bucket,
+            });
+          });
+
+        // 3a. urgiis:eagle publishes yesterday's 2-part crawl after UTC midnight!
+        const eagleMid = yield* publishUrgTenant({
+          runnerKey: "urgiis:eagle",
+          yardCode: "eagle-martinsburg",
+          day: yesterday,
+          runId: `auto-urgiis_eagle-${yesterday}-mid`,
+          vinPrefix: "3HGCM400",
+          count: 500,
+        });
+
+        expect(eagleMid).toEqual({ kind: "published", accepted: 500 });
+
+        // 3b. urgiis:linders publishes yesterday's 2-part crawl right after eagle (previously failed with not_due!).
+        const lindersMid = yield* publishUrgTenant({
+          runnerKey: "urgiis:linders",
+          yardCode: "linders",
+          day: yesterday,
+          runId: `auto-urgiis_linders-${yesterday}-mid`,
+          vinPrefix: "4HGCM400",
+          count: 1_100,
+        });
+
+        expect(lindersMid).toEqual({ kind: "published", accepted: 1_100 });
+
+        // 3c. urgiis:eagle now publishes TODAY's crawl (a later day in inventory.source_census)...
+        const eagleToday = yield* publishUrgTenant({
+          runnerKey: "urgiis:eagle",
+          yardCode: "eagle-martinsburg",
+          day: today,
+          runId: `auto-urgiis_eagle-${today}-cur`,
+          vinPrefix: "3HGCM400",
+          count: 500,
+        });
+
+        expect(eagleToday).toEqual({ kind: "published", accepted: 500 });
+
+        // 3d. ...and urgiis:fitz STILL publishes yesterday's crawl cleanly (publication/source.ts scoped to tenant yards!).
+        const fitzMid = yield* publishUrgTenant({
+          runnerKey: "urgiis:fitz",
+          yardCode: "fitz",
+          day: yesterday,
+          runId: `auto-urgiis_fitz-${yesterday}-mid`,
+          vinPrefix: "5HGCM400",
+          count: 200,
+        });
+
+        expect(fitzMid).toEqual({ kind: "published", accepted: 200 });
+
+        // 3e. R2-A P2 #4: Simulate eagle rejected on today (validation_rejected = true, published = false),
+        //     then linders claims today -> validation_rejected MUST clear to false so linders can retry on attempt 2!
+        yield* sql`
+          UPDATE inventory.ingestion_source_day
+          SET published = false, validation_rejected = true, last_completed_at = ${nowMs - 5_000},
+              last_run_id = ${`auto-urgiis_eagle-${today}-rej`}
+          WHERE source = 'urgiis' AND day = ${today}::date
+        `;
+
+        const lindersRetryRunId = `auto-urgiis_linders-${today}-retry`;
+
+        const freshSiblingClaim = yield* recordAttemptStart({
+          source: "urgiis",
+          day: today,
+          runId: lindersRetryRunId,
+          startedAt: nowMs - 1_000,
+          allowRepublish: true,
+          autonomousClaim: { kind: "tenant", isRetry: false },
+        });
+
+        expect(freshSiblingClaim).not.toBeNull();
+
+        const dayRowAfterSiblingClaim = yield* sql<{ validation_rejected: boolean }>`
+          SELECT validation_rejected FROM inventory.ingestion_source_day
+          WHERE source = 'urgiis' AND day = ${today}::date
+        `;
+
+        expect(dayRowAfterSiblingClaim[0]?.validation_rejected).toBe(false);
+
+        // Simulate linders attempt 1 crashing before recordAttemptStop -> attempt 2 retry succeeds!
+        const lindersRetryOk = yield* publishUrgTenant({
+          runnerKey: "urgiis:linders",
+          yardCode: "linders",
+          day: today,
+          runId: lindersRetryRunId,
+          vinPrefix: "4HGCM400",
+          count: 1_100,
+          attempt: 2,
+        });
+
+        expect(lindersRetryOk).toEqual({ kind: "published", accepted: 1_100 });
+      }).pipe(Effect.provide(clientLayer)),
+    );
+  }, 120_000);
+
+  test("Opus R2 P2s DO runtime: pause read failure preserves checkpoint/counters, callback refreshes paused sources across DO restart, and Better Stack reports persist across DO restart", async () => {
+    const DAY3 = Schema.decodeUnknownSync(IngestionDay)("2026-12-29");
+    const { storage } = createMemoryDoStorage();
+    let nowMs = T0;
+    let paused: ReadonlySet<string> = new Set();
+    let failPauseRead = false;
+
+    const startedContainers: Array<{
+      readonly runnerKey: AutonomousRunnerKey;
+      readonly cp: string | null;
+    }> = [];
+
+    const bsReports: Array<readonly [IngestionSource, ProviderReportState]> = [];
+    let seq = 0;
+
+    const makeRuntime = () =>
+      createAutonomousDoRuntime({
+        storage,
+        now: () => Effect.succeed(nowMs),
+        utcDay: (ms) => (ms >= Date.parse("2026-12-29T00:00:00Z") ? DAY3 : DAY),
+        enabledRunners: () => ["aero", "joliet", "littleton"],
+        readPausedSources: () =>
+          failPauseRead ? Effect.fail(new Error("transient db blip")) : Effect.succeed(paused),
+        listLegacyDays: () => Effect.succeed([]),
+        queryCommittedRunIds: () => Effect.succeed(new Set()),
+        leaseFactory: (k, d) => {
+          seq += 1;
+
+          return {
+            runnerKey: k,
+            day: d,
+            runId: `auto-${k}-${d}-${seq}`,
+            leaseToken: `tok-${seq}`,
+          };
+        },
+        dispatchEffect: (eff) =>
+          Effect.sync(() => {
+            if (eff.tag === "StartContainer") {
+              startedContainers.push({ runnerKey: eff.lease.runnerKey, cp: eff.cp });
+            }
+          }),
+        reportProvider: (src, st) =>
+          Effect.sync(() => {
+            bsReports.push([src, st]);
+          }),
+      });
+
+    // 1. R2-A P2 #5: Transient readPausedSources failure skips launch WITHOUT resetting runner to IDLE (checkpoint & counters preserved!).
+    let rt = makeRuntime();
+    await Effect.runPromise(rt.trigger(["aero"], DAY));
+    const aeroRun = (await Effect.runPromise(rt.status())).runners.find(([k]) => k === "aero")?.[1];
+
+    if (aeroRun?.tag !== "RUNNING") throw new Error("expected aero RUNNING");
+
+    await Effect.runPromise(
+      rt.callback(aeroRun.lease, {
+        kind: "cooldown",
+        mode: "refusal",
+        retryMs: 60_000,
+        cp: "progress/v2/2026-12-27/aero/checkpoint.json#4",
+      }),
+    );
+
+    const startsBeforeOutage = startedContainers.length;
+    failPauseRead = true;
+    nowMs += 120_000;
+    await Effect.runPromise(rt.alarm());
+    // Must NOT launch AND must NOT wipe runner to IDLE!
+    expect(startedContainers.length).toBe(startsBeforeOutage);
+
+    const aeroDuringOutage = (await Effect.runPromise(rt.status())).runners.find(
+      ([k]) => k === "aero",
+    )?.[1];
+
+    expect(aeroDuringOutage?.tag).toBe("COOLDOWN");
+
+    if (aeroDuringOutage?.tag === "COOLDOWN") {
+      expect(aeroDuringOutage.meta.cp).toBe("progress/v2/2026-12-27/aero/checkpoint.json#4");
+      expect(aeroDuringOutage.meta.cooldowns).toBe(1);
+    }
+
+    // Alarm must back off (not hot-loop at nowMs)!
+    expect(await Effect.runPromise(storage.getAlarm())).toBeGreaterThan(nowMs);
+
+    // Once readPausedSources recovers, alarm launches aero WITH its preserved checkpoint!
+    failPauseRead = false;
+    nowMs += 60_000;
+    await Effect.runPromise(rt.alarm());
+    expect(startedContainers.at(-1)).toEqual({
+      runnerKey: "aero",
+      cp: "progress/v2/2026-12-27/aero/checkpoint.json#4",
+    });
+
+    // 2. R2-A P2 #6: DO restart + callback launching queued sibling refreshes paused sources so paused sibling NEVER launches!
+    //    joliet and littleton share the `vinplus` group (limit = 1).
+    await Effect.runPromise(rt.trigger(["joliet", "littleton"], DAY));
+    const snapQueued = await Effect.runPromise(rt.status());
+    const jolietRun = snapQueued.runners.find(([k]) => k === "joliet")?.[1];
+    const littletonQueued = snapQueued.runners.find(([k]) => k === "littleton")?.[1];
+
+    if (jolietRun?.tag !== "RUNNING") throw new Error("expected joliet RUNNING");
+    expect(littletonQueued?.tag).toBe("QUEUED_GROUP");
+
+    // Simulate DO restart + operator pauses `littleton` in Postgres before joliet sends complete callback!
+    paused = new Set(["littleton"]);
+    rt = makeRuntime();
+    const startsBeforeCb = startedContainers.length;
+    await Effect.runPromise(
+      rt.callback(jolietRun.lease, {
+        kind: "complete",
+        manifest: `progress/v2/${DAY}/joliet/complete-${jolietRun.lease.runId}.json`,
+      }),
+    );
+    await Effect.runPromise(rt.alarm());
+    // `littleton` MUST NOT have been launched!
+    expect(startedContainers.slice(startsBeforeCb).some((s) => s.runnerKey === "littleton")).toBe(
+      false,
+    );
+    expect(
+      (await Effect.runPromise(rt.status())).runners.find(([k]) => k === "littleton")?.[1],
+    ).toEqual({ tag: "IDLE" });
+
+    // 3. R2-A P2 #8: Better Stack reported keys persist in DO storage so DO restart 40h later never re-sends false "published"!
+    const jolietPub = (await Effect.runPromise(rt.status())).activePublish;
+
+    if (!jolietPub) throw new Error("expected joliet activePublish");
+
+    await Effect.runPromise(
+      rt.publishResult(makeTestPermit(jolietPub), { kind: "published", accepted: 500 }),
+    );
+    expect(bsReports).toEqual([["joliet", "published"]]);
+
+    // Simulate DO restart 40 hours later on DAY3!
+    nowMs = Date.parse("2026-12-29T16:00:00Z");
+    rt = makeRuntime();
+    await Effect.runPromise(rt.alarm());
+    await Effect.runPromise(rt.status());
+    // MUST NOT re-send a duplicate ("joliet", "published") heartbeat!
+    expect(bsReports).toEqual([["joliet", "published"]]);
+  });
 });

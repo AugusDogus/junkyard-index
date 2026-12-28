@@ -719,9 +719,18 @@ export async function handleChunkRequest(
   const { source } = payload;
   const definition = DURABLE_SOURCE_DEFINITIONS[source];
   const singleUrg =
-    source === "urgiis" && payload.urgiisTenantCode
+    source === "urgiis" && payload.urgiisTenantCode !== undefined
       ? URGIIS_TENANTS.filter((t) => t.code === payload.urgiisTenantCode)
       : [];
+  if (
+    source === "urgiis" &&
+    payload.urgiisTenantCode !== undefined &&
+    singleUrg.length === 0
+  ) {
+    throw new Error(
+      `Unknown URG IIS tenant code: "${payload.urgiisTenantCode}".`,
+    );
+  }
   const cursor =
     payload.cursor === undefined
       ? singleUrg.length > 0
@@ -1223,7 +1232,11 @@ export function createIngestionContainerHandler(options?: {
   idleTracker?: Pick<IdleShutdownTracker, "onRequestStart" | "onRequestEnd">;
   disallowedSources?: ReadonlySet<string>;
   recordingSink?: ChunkRecordingSink;
-  registerSigterm?: (handler: (timeoutMs?: number) => Promise<void>) => void;
+  registerSigterm?: (
+    handler: (timeoutMs?: number, legacyTimeoutMs?: number) => Promise<void>,
+  ) => void;
+  installSigterm?: boolean;
+  stopServer?: () => Promise<void> | void;
   exit?: (code: number) => void;
 }) {
   const secret = options?.secret ?? process.env.INGESTION_CONTAINER_SECRET;
@@ -1233,6 +1246,7 @@ export function createIngestionContainerHandler(options?: {
   const idleTracker = options?.idleTracker;
   const disallowedSources = options?.disallowedSources;
   const overrideRecordingSink = options?.recordingSink;
+  const stopServer = options?.stopServer;
   const exitFn = options?.exit ?? ((code: number) => process.exit(code));
   const maxVehiclesPerResponse = Math.max(
     1,
@@ -1240,20 +1254,38 @@ export function createIngestionContainerHandler(options?: {
   );
   const pendingBatches = new Map<string, PendingVehicleBatch>();
   let inFlightLegacy = 0;
+  let autonomousEverStarted = false;
+  let sigtermInProgress = false;
   const legacyDrainWaiters: Array<() => void> = [];
 
-  const waitForLegacyDrain = (timeoutMs = 25_000): Promise<void> => {
-    if (inFlightLegacy === 0) return Promise.resolve();
+  const notifyLegacyDrainWaiters = () => {
+    for (const check of [...legacyDrainWaiters]) check();
+  };
+
+  const waitForLegacyDrain = (timeoutMs = 240_000): Promise<void> => {
+    const isDrained = () => {
+      prunePendingBatches(Date.now());
+      return inFlightLegacy === 0 && pendingBatches.size === 0;
+    };
+    if (isDrained()) return Promise.resolve();
     return new Promise<void>((resolve) => {
       let settled = false;
       const finish = () => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        clearInterval(poll);
+        const idx = legacyDrainWaiters.indexOf(check);
+        if (idx >= 0) legacyDrainWaiters.splice(idx, 1);
         resolve();
       };
+      const check = () => {
+        if (isDrained()) finish();
+      };
       const timer = setTimeout(finish, timeoutMs);
-      legacyDrainWaiters.push(finish);
+      const poll = setInterval(check, 1_000);
+      poll.unref?.();
+      legacyDrainWaiters.push(check);
     });
   };
 
@@ -1273,27 +1305,57 @@ export function createIngestionContainerHandler(options?: {
   const autonomous = createAutonomousRunner({
     secret,
     overrideRecordingSink,
-    onRunStart: () => idleTracker?.onRequestStart(),
+    onRunStart: () => {
+      autonomousEverStarted = true;
+      idleTracker?.onRequestStart();
+    },
     onRunEnd: () => idleTracker?.onRequestEnd(),
     onLeaseRevoked: () => {
-      if (import.meta.main && inFlightLegacy === 0) exitFn(0);
+      if (
+        (import.meta.main || options?.installSigterm) &&
+        inFlightLegacy === 0 &&
+        pendingBatches.size === 0
+      ) {
+        void (async () => {
+          await stopServer?.();
+          exitFn(0);
+        })();
+      }
     },
     runChunk: (p) =>
       handleChunkRequest(p, fetcher, snapshotStore, Date.now(), loadLegacyBlobCheckpointState),
   });
 
-  const handleSigterm = async (timeoutMs = 25_000) => {
-    await Promise.all([
-      autonomous.checkpointAndStop(timeoutMs),
-      waitForLegacyDrain(timeoutMs),
-    ]);
-    exitFn(0);
+  const handleSigterm = async (
+    timeoutMs = 25_000,
+    legacyTimeoutMs = Math.max(timeoutMs, 240_000),
+  ) => {
+    // Preserve legacy PID 1 behavior: ignore SIGTERM when no autonomous run was
+    // started so long legacy chunks, multi-MB flushes, and pendingBatches are
+    // never cut short.
+    if ((!autonomousEverStarted && !autonomous.isRunning) || sigtermInProgress) {
+      return;
+    }
+    sigtermInProgress = true;
+    try {
+      await Promise.all([
+        autonomous.checkpointAndStop(timeoutMs),
+        waitForLegacyDrain(legacyTimeoutMs),
+      ]);
+      prunePendingBatches(Date.now());
+      if (inFlightLegacy === 0 && pendingBatches.size === 0) {
+        await stopServer?.();
+        exitFn(0);
+      }
+    } finally {
+      sigtermInProgress = false;
+    }
   };
 
   if (options?.registerSigterm) {
     options.registerSigterm(handleSigterm);
-  } else if (import.meta.main) {
-    process.once("SIGTERM", () => {
+  } else if (options?.installSigterm || import.meta.main) {
+    process.on("SIGTERM", () => {
       void handleSigterm();
     });
   }
@@ -1325,6 +1387,16 @@ export function createIngestionContainerHandler(options?: {
           return Response.json(await autonomous.checkpointAndStop());
         const body = parseAutonomousRunStartPayload(await request.json().catch(() => null));
         if (!body) return Response.json({ error: "Invalid start payload." }, { status: 400 });
+        if (
+          body.urgiisTenantCode !== undefined &&
+          (body.source !== "urgiis" ||
+            !URGIIS_TENANTS.some((t) => t.code === body.urgiisTenantCode))
+        ) {
+          return Response.json(
+            { error: `Unknown URG IIS tenant code: ${body.urgiisTenantCode}` },
+            { status: 400 },
+          );
+        }
         const started = autonomous.start(body);
         return Response.json(started, { status: started.status });
       }
@@ -1400,6 +1472,20 @@ export function createIngestionContainerHandler(options?: {
         const source = candidate.source as IngestionSource;
         const day = candidate.day;
         const runId = candidate.runId;
+        let urgiisTenantCode: string | undefined;
+        if (candidate.urgiisTenantCode !== undefined) {
+          if (
+            typeof candidate.urgiisTenantCode !== "string" ||
+            source !== "urgiis" ||
+            !URGIIS_TENANTS.some((t) => t.code === candidate.urgiisTenantCode)
+          ) {
+            return Response.json(
+              { error: "Unknown URG IIS tenant code." },
+              { status: 400 },
+            );
+          }
+          urgiisTenantCode = candidate.urgiisTenantCode;
+        }
         const now = Date.now();
 
         if (batchContinuation !== null) {
@@ -1455,6 +1541,7 @@ export function createIngestionContainerHandler(options?: {
           }
 
           pendingBatches.delete(batchContinuation.id);
+          notifyLegacyDrainWaiters();
           return Response.json({
             ...batch.finalResponse,
             vehicles: slice,
@@ -1473,6 +1560,9 @@ export function createIngestionContainerHandler(options?: {
               handleChunkRequest(
                 {
                   source,
+                  ...(urgiisTenantCode !== undefined
+                    ? { urgiisTenantCode }
+                    : {}),
                   day,
                   runId,
                   cursor: candidate.cursor,
@@ -1549,7 +1639,7 @@ export function createIngestionContainerHandler(options?: {
         } finally {
           inFlightLegacy -= 1;
           if (inFlightLegacy === 0) {
-            for (const resolve of legacyDrainWaiters.splice(0)) resolve();
+            notifyLegacyDrainWaiters();
           }
         }
       }
@@ -1561,10 +1651,19 @@ export function createIngestionContainerHandler(options?: {
   };
 }
 
-if (import.meta.main) {
-  installPageRecorderFetchShim();
-  const port = Number(process.env.PORT ?? "8080");
-  const idleMs = parseIdleShutdownMs(process.env.CONTAINER_IDLE_SHUTDOWN_MS);
+export function startIngestionContainerServer(options?: {
+  hostname?: string;
+  port?: number;
+  idleMs?: number;
+  secret?: string;
+  fetcher?: typeof fetchDurableSourceChunk;
+  maxVehiclesPerResponse?: number;
+  exit?: (code: number) => void;
+}) {
+  const port = options?.port ?? Number(process.env.PORT ?? "8080");
+  const idleMs =
+    options?.idleMs ?? parseIdleShutdownMs(process.env.CONTAINER_IDLE_SHUTDOWN_MS);
+  const exitFn = options?.exit ?? ((code: number) => process.exit(code));
   let stopIdleTimer = () => {};
   let server: ReturnType<typeof Bun.serve> | null = null;
   const idleTracker = createIdleShutdownTracker({
@@ -1572,18 +1671,38 @@ if (import.meta.main) {
     onIdle: () => {
       console.log(`Ingestion container idle for ${idleMs}ms; exiting cleanly.`);
       stopIdleTimer();
-      server?.stop();
-      process.exit(0);
+      void (async () => {
+        await server?.stop();
+        exitFn(0);
+      })();
     },
   });
   server = Bun.serve({
-    hostname: "0.0.0.0",
+    hostname: options?.hostname ?? "0.0.0.0",
     port,
     idleTimeout: 255,
-    fetch: createIngestionContainerHandler({ idleTracker }),
+    fetch: createIngestionContainerHandler({
+      secret: options?.secret,
+      fetcher: options?.fetcher,
+      maxVehiclesPerResponse: options?.maxVehiclesPerResponse,
+      idleTracker,
+      installSigterm: true,
+      stopServer: async () => {
+        stopIdleTimer();
+        await server?.stop();
+      },
+      exit: exitFn,
+    }),
   });
   stopIdleTimer = idleTracker.start();
+  return server;
+}
+
+if (import.meta.main) {
+  installPageRecorderFetchShim();
+  const server = startIngestionContainerServer();
+  const idleMs = parseIdleShutdownMs(process.env.CONTAINER_IDLE_SHUTDOWN_MS);
   console.log(
-    `Ingestion container listening on :${port} (${INGESTION_SOURCES.length} sources, idleShutdownMs=${idleMs})`,
+    `Ingestion container listening on :${server.port} (${INGESTION_SOURCES.length} sources, idleShutdownMs=${idleMs})`,
   );
 }

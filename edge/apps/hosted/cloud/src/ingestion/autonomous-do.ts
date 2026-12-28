@@ -11,6 +11,7 @@ import {
   sanitizeAutonomousSegment,
   sourceOfRunnerKey,
   tenantOfRunnerKey,
+  tenantYardCodes,
   WATCHDOG_INTERVAL_MS,
   type ActiveRunLease,
   type AutonomousRunnerKey,
@@ -68,6 +69,7 @@ const decodeVehiclePart = jsonOpt(Schema.Array(CensusVehicle));
 
 export interface PersistedDoMeta extends Omit<CoordinatorSnapshot, "runners"> {
   readonly pendingEffects: readonly CoordinatorEffect[];
+  readonly reportedProviders?: ReadonlyArray<readonly [string, ProviderReportState]>;
 }
 
 export type PersistedDoValue = PersistedDoMeta | AutonomousRunnerState;
@@ -169,9 +171,18 @@ export function buildPerRunnerDoEntries(
   { runners, ...rest }: CoordinatorSnapshot,
   pendingEffects: readonly CoordinatorEffect[],
   previous?: ReadonlyMap<AutonomousRunnerKey, AutonomousRunnerState>,
+  reportedProviders?: ReadonlyArray<readonly [string, ProviderReportState]>,
 ): Readonly<Record<string, PersistedDoValue>> {
   const pairs: Array<readonly [string, PersistedDoValue]> = [
-    [DO_META_KEY, { ...rest, pendingTriggers: rest.pendingTriggers ?? [], pendingEffects }],
+    [
+      DO_META_KEY,
+      {
+        ...rest,
+        pendingTriggers: rest.pendingTriggers ?? [],
+        pendingEffects,
+        ...(reportedProviders && reportedProviders.length > 0 ? { reportedProviders } : undefined),
+      },
+    ],
   ];
 
   for (const [k, st] of runners)
@@ -213,14 +224,20 @@ function nextAutonomousAlarmAt(
   snap: CoordinatorSnapshot,
   pendingEffects: readonly CoordinatorEffect[],
   nowMs: number,
+  deferImmediate = false,
 ): number | null {
-  if (pendingEffects.length > 0) return nowMs;
+  if (pendingEffects.length > 0) return deferImmediate ? nowMs + WATCHDOG_INTERVAL_MS : nowMs;
 
   const drainUntil = snap.drainUntil !== null && nowMs < snap.drainUntil ? snap.drainUntil : null;
   const due = drainUntil !== null ? [drainUntil] : [];
 
   for (const [, r] of snap.runners) {
-    if (r.tag === "COOLDOWN") due.push(Math.max(drainUntil ?? nowMs, r.retryAt));
+    if (r.tag === "COOLDOWN")
+      due.push(
+        r.retryAt <= nowMs
+          ? nowMs + WATCHDOG_INTERVAL_MS
+          : Math.max(drainUntil ?? nowMs, r.retryAt),
+      );
     else if (!TERMINAL.has(r.tag)) due.push(nowMs + WATCHDOG_INTERVAL_MS);
   }
 
@@ -375,10 +392,14 @@ export function createAutonomousDoRuntime(deps: {
           return Boolean(ds && canStartAutonomousRunner(k, d, deps.enabledRunners(), ds).allowed);
         },
         (k) => deps.enabledRunners().includes(k),
-        (k) => pauseReadFailed || pausedSources.has(sourceOfRunnerKey(k)),
+        (k) => pausedSources.has(sourceOfRunnerKey(k)),
+        () => pauseReadFailed,
       ));
 
       lastSaved = new Map(runners);
+      reported.clear();
+
+      for (const [k, st] of meta?.reportedProviders ?? []) reported.set(k, st);
 
       if (meta?.activePublish) yield* refreshPending(meta.pendingTriggers);
 
@@ -398,6 +419,7 @@ export function createAutonomousDoRuntime(deps: {
 
         return (
           deps.enabledRunners().includes(p.lease.runnerKey) &&
+          !pausedSources.has(sourceOfRunnerKey(p.lease.runnerKey)) &&
           r?.tag === "RUNNING" &&
           r.lease.runId === p.lease.runId
         );
@@ -411,6 +433,11 @@ export function createAutonomousDoRuntime(deps: {
   const collectReports = (c: Coord) => {
     const expected = deps.enabledRunners();
     const out: Array<readonly [IngestionSource, ProviderReportState]> = [];
+    const activeDays = new Set<string>([c.day]);
+
+    for (const [, r] of c.runners) {
+      if (r.tag !== "IDLE") activeDays.add(r.day);
+    }
 
     for (const src of new Set(expected.map(sourceOfRunnerKey))) {
       const days = new Set<Day>([c.day]);
@@ -436,7 +463,9 @@ export function createAutonomousDoRuntime(deps: {
 
     if (reported.size > 200) {
       for (const key of reported.keys()) {
-        if (!key.endsWith(`:${c.day}`)) reported.delete(key);
+        const dayPart = key.slice(key.lastIndexOf(":") + 1);
+
+        if (!activeDays.has(dayPart)) reported.delete(key);
       }
     }
 
@@ -451,7 +480,10 @@ export function createAutonomousDoRuntime(deps: {
   ) =>
     Effect.gen(function* () {
       const snap = c.snapshot();
-      const pairs = Object.entries(buildPerRunnerDoEntries(snap, pendingFx, lastSaved));
+
+      const pairs = Object.entries(
+        buildPerRunnerDoEntries(snap, pendingFx, lastSaved, [...reported.entries()]),
+      );
 
       for (let i = 0; i < pairs.length; i += 128)
         yield* deps.storage.putBatch(Object.fromEntries(pairs.slice(i, i + 128)));
@@ -460,7 +492,7 @@ export function createAutonomousDoRuntime(deps: {
 
       if (alarmMode === "skip") return;
 
-      const target = nextAutonomousAlarmAt(snap, alarmFx, ms);
+      const target = nextAutonomousAlarmAt(snap, alarmFx, ms, pauseReadFailed);
 
       if (target === null) return;
 
@@ -486,12 +518,14 @@ export function createAutonomousDoRuntime(deps: {
         e.tag !== "StartPublish" &&
         !inFlightFx.has(effectKey(e)) &&
         (e.tag !== "StartContainer" ||
-          !pendingFx.some(
-            (p) =>
-              p.tag === "DestroyContainer" &&
-              p.key === e.lease.runnerKey &&
-              inFlightFx.has(effectKey(p)),
-          )),
+          (!pauseReadFailed &&
+            !pausedSources.has(sourceOfRunnerKey(e.lease.runnerKey)) &&
+            !pendingFx.some(
+              (p) =>
+                p.tag === "DestroyContainer" &&
+                p.key === e.lease.runnerKey &&
+                inFlightFx.has(effectKey(p)),
+            ))),
     );
   };
 
@@ -503,7 +537,13 @@ export function createAutonomousDoRuntime(deps: {
       for (let attempt = 1; ; attempt += 1) {
         const cur = coord?.runners.get(eff.lease.runnerKey);
 
-        if (cur?.tag !== "RUNNING" || cur.lease.runId !== eff.lease.runId) return;
+        if (
+          cur?.tag !== "RUNNING" ||
+          cur.lease.runId !== eff.lease.runId ||
+          pauseReadFailed ||
+          pausedSources.has(sourceOfRunnerKey(eff.lease.runnerKey))
+        )
+          return;
 
         const err = yield* deps.dispatchEffect(eff).pipe(
           Effect.matchCause({
@@ -574,13 +614,14 @@ export function createAutonomousDoRuntime(deps: {
   const execute = <A>(
     mode: "read" | "defer" | "inline" | "alarm",
     fn: (c: Coord, ms: number) => Effect.Effect<readonly [A, readonly CoordinatorEffect[]]>,
+    needPauseRefresh = mode === "inline" || mode === "alarm",
   ) =>
     Effect.gen(function* () {
       const out = yield* lock.withPermits(1)(
         Effect.gen(function* () {
           const ms = yield* deps.now();
 
-          if (mode === "inline" || mode === "alarm") yield* refreshPaused(ms);
+          if (needPauseRefresh) yield* refreshPaused(ms);
 
           const c = yield* hydrate(ms);
           yield* refreshPending(c.state().pendingTriggers);
@@ -588,7 +629,12 @@ export function createAutonomousDoRuntime(deps: {
 
           if (mode === "read" && pendingFx.length === 0) return { skip: true as const, value };
 
-          const combined = dedupEffects([...pendingFx, ...fx]);
+          const combined = dedupEffects([...pendingFx, ...fx]).filter(
+            (e) =>
+              e.tag !== "StartContainer" ||
+              !pausedSources.has(sourceOfRunnerKey(e.lease.runnerKey)),
+          );
+
           const nonPub = pickNonPub(mode, combined, fx);
 
           for (const e of nonPub) inFlightFx.add(effectKey(e));
@@ -602,6 +648,8 @@ export function createAutonomousDoRuntime(deps: {
 
           pendingFx = combined.filter((e) => e !== onePub);
 
+          const reports = nonPub.length > 0 || mode === "alarm" ? [] : collectReports(c);
+
           yield* commitState(
             c,
             ms,
@@ -614,7 +662,7 @@ export function createAutonomousDoRuntime(deps: {
             value,
             nonPub,
             onePub,
-            reports: nonPub.length > 0 || mode === "alarm" ? [] : collectReports(c),
+            reports,
           };
         }),
       );
@@ -647,13 +695,14 @@ export function createAutonomousDoRuntime(deps: {
 
                 const done = new Set(out.nonPub.map(effectKey));
                 pendingFx = pendingFx.filter((e) => !done.has(effectKey(e)));
+                const collected = collectReports(coord);
                 yield* commitState(
                   coord,
                   yield* deps.now(),
                   mode === "alarm" ? "replace" : "guard",
                 );
 
-                return collectReports(coord);
+                return collected;
               }),
             )
           : out.reports;
@@ -666,7 +715,8 @@ export function createAutonomousDoRuntime(deps: {
   const run = <A>(
     mode: "read" | "defer" | "inline",
     fn: (c: Coord, ms: number) => readonly [A, readonly CoordinatorEffect[]],
-  ) => execute(mode, (c, ms) => Effect.succeed(fn(c, ms)));
+    needPauseRefresh?: boolean,
+  ) => execute(mode, (c, ms) => Effect.succeed(fn(c, ms)), needPauseRefresh);
 
   const drainRes = <T>(r: { drainUntil: T; effects: readonly CoordinatorEffect[] }) =>
     [{ drainUntil: r.drainUntil }, r.effects] as const;
@@ -712,9 +762,9 @@ export function createAutonomousDoRuntime(deps: {
         }),
       ),
     callback: (creds: AutonomousCreds, cb: ContainerCallback) =>
-      run("defer", (c, ms) => toAck(c.handleCallback(creds, cb, ms))),
+      run("defer", (c, ms) => toAck(c.handleCallback(creds, cb, ms)), cb.kind !== "heartbeat"),
     publishResult: (permit: PublishPermit, outcome: PublishOutcome) =>
-      run("defer", (c, ms) => toAck(c.publishResult(permit, outcome, ms))),
+      run("defer", (c, ms) => toAck(c.publishResult(permit, outcome, ms)), true),
     setDrain: (ttlMs?: number) => run("inline", (c, ms) => drainRes(c.setDrain(ms, ttlMs))),
     clearDrain: () => run("inline", (c, ms) => drainRes(c.clearDrain(ms))),
     authorizeR2: (...args: Parameters<Coord["authorizeR2"]>) =>
@@ -807,6 +857,9 @@ export const publishAutonomousManifest = (
     | "republish"
     | "progressStore"
     | "publishDayGraceDays"
+    | "planStartedAt"
+    | "deferLargePublish"
+    | "scopedYardCodes"
     | "autonomousClaim"
   > & { readonly permit: PublishPermit; readonly bucket: StreamingAutonomousBucket },
 ): Effect.Effect<PublishOutcome, never, SqlClient.SqlClient> =>
@@ -954,6 +1007,9 @@ export const publishAutonomousManifest = (
       maxChunks: manifest.parts.length + 1,
       republish: Boolean(permit.republish) || tenant !== null,
       progressStore: createAutonomousPublishPartStore(bucket),
+      deferLargePublish: false,
+      ...(permit.planStartedAt !== undefined ? { planStartedAt: permit.planStartedAt } : undefined),
+      ...(tenant !== null ? { scopedYardCodes: tenantYardCodes(tenant) } : undefined),
       publishDayGraceDays: Math.max(1, driverHooks.resumeDays ?? (source === "urgiis" ? 2 : 1)),
       autonomousClaim: {
         kind: tenant !== null ? "tenant" : "single",
