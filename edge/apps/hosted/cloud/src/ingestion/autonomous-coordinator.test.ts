@@ -19,6 +19,7 @@ import {
   PUBLISH_TIMEOUT_MS,
   runnerSharedGroup,
   sanitizeAutonomousSegment,
+  sanitizeAutonomousStatusSnapshot,
   URGIIS_TENANT_CODES,
   WATCHDOG_HEARTBEAT_TIMEOUT_MS,
   type AutonomousRunnerKey,
@@ -597,5 +598,48 @@ describe("Empty-env legacy equivalence and Phase 2 coordinator conditions", () =
     expect(day2?.tag).toBe("RUNNING");
 
     if (day2?.tag === "RUNNING") expect(day2.day).toBe(nextDay);
+  });
+
+  test("removing a runner from AUTONOMOUS_CONTAINER_SOURCES stops cooldown relaunches, drains to IDLE, and sanitizeAutonomousStatusSnapshot strips leaseToken", () => {
+    let enabled: readonly AutonomousRunnerKey[] = ["aero"];
+    let seq = 0;
+
+    const coord = createCoordinator(
+      DAY,
+      (k, d, ms) => {
+        seq += 1;
+
+        return mintRunLease(k, d, ms, `s${seq}`, `secret-lease-token-${seq}`);
+      },
+      undefined,
+      () => true,
+      (k) => enabled.includes(k),
+    );
+
+    coord.trigger("aero", T0);
+    const sanitized = sanitizeAutonomousStatusSnapshot(coord.snapshot());
+    expect(JSON.stringify(sanitized)).not.toContain("secret-lease-token-1");
+    expect(sanitized?.runners[0]?.[1]).toMatchObject({
+      tag: "RUNNING",
+      lease: { runnerKey: "aero", day: DAY },
+    });
+
+    const cur = coord.runners.get("aero");
+
+    if (cur?.tag !== "RUNNING") throw new Error("expected aero RUNNING");
+
+    coord.handleCallback(
+      cur.lease,
+      { kind: "cooldown", mode: "refusal", retryMs: 60_000, cp: "cp-1" },
+      T0 + 5_000,
+    );
+    expect(coord.runners.get("aero")?.tag).toBe("COOLDOWN");
+
+    // Operator removes aero from AUTONOMOUS_CONTAINER_SOURCES before cooldown expires.
+    enabled = [];
+
+    const tick = coord.watchdogTick(T0 + 120_000);
+    expect(tick.effects.filter((e) => e.tag === "StartContainer")).toEqual([]);
+    expect(coord.runners.get("aero")).toEqual({ tag: "IDLE" });
   });
 });

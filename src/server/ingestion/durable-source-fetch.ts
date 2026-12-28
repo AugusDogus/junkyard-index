@@ -1434,8 +1434,9 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.yardsByCode,
     ),
   citymotors: async (cursor, context) => {
-    const { streamCitymotorsInventory } =
-      await import("./citymotors-connector");
+    const { streamCitymotorsInventory } = await import(
+      "./citymotors-connector"
+    );
     return toFetchedChunk(
       await runIngestionEffect(
         streamCitymotorsInventory({
@@ -1665,8 +1666,9 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.yardsByCode,
     ),
   michigantruck: async (cursor, context) => {
-    const { streamMichigantruckInventory } =
-      await import("./michigantruck-connector");
+    const { streamMichigantruckInventory } = await import(
+      "./michigantruck-connector"
+    );
     return toFetchedChunk(
       await runIngestionEffect(
         streamMichigantruckInventory({
@@ -1936,11 +1938,13 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
     );
   },
   vanderhaags: async (cursor, context) => {
-    const [{ streamVanderHaagsInventory }, { loadVanderHaagsPublishedCursor }] =
-      await Promise.all([
-        import("./vanderhaags-connector"),
-        import("./vanderhaags-history"),
-      ]);
+    const [
+      { streamVanderHaagsInventory },
+      { loadVanderHaagsPublishedCursor },
+    ] = await Promise.all([
+      import("./vanderhaags-connector"),
+      import("./vanderhaags-history"),
+    ]);
     return toFetchedChunk(
       await runIngestionEffect(
         streamVanderHaagsInventory({
@@ -2209,8 +2213,9 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       : fetched;
   },
   autorecycler: async (cursor, context) => {
-    const { streamAutorecyclerInventory } =
-      await import("./autorecycler-connector");
+    const { streamAutorecyclerInventory } = await import(
+      "./autorecycler-connector"
+    );
     return toFetchedChunk(
       await runIngestionEffect(
         streamAutorecyclerInventory({
@@ -2296,8 +2301,9 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.yardsByCode,
     ),
   upullitdavie: async (cursor, context) => {
-    const { streamUpullitDavieInventory } =
-      await import("./upullit-davie-connector");
+    const { streamUpullitDavieInventory } = await import(
+      "./upullit-davie-connector"
+    );
     return toFetchedChunk(
       await runIngestionEffect(
         streamUpullitDavieInventory({

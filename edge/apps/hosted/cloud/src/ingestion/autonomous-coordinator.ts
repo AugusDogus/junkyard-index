@@ -53,6 +53,8 @@ export interface PublishPermit {
   readonly runnerKey: AutonomousRunnerKey;
   readonly runId: string;
   readonly manifest: string;
+  readonly day?: Day;
+  readonly attempt?: number;
   readonly republish?: boolean;
   readonly [PUBLISH_PERMIT]: true;
 }
@@ -294,6 +296,17 @@ function verifyActiveLease(
   return { ok: true as const, runner, liveLease: runner.lease as LiveLease };
 }
 
+export function isSafeR2Key(key: string): boolean {
+  return !(
+    !key ||
+    key.startsWith("/") ||
+    key.endsWith("/") ||
+    BAD_KEY_RE.test(key) ||
+    [...key].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f) ||
+    !key.split("/").every((s) => s.length > 0 && s !== "." && s !== "..")
+  );
+}
+
 export function authorizeScopedR2Key(
   secretOk: boolean,
   runners: ReadonlyMap<AutonomousRunnerKey, AutonomousRunnerState>,
@@ -307,15 +320,7 @@ export function authorizeScopedR2Key(
 
   if (!v.ok) return v;
 
-  const bad =
-    !key ||
-    key.startsWith("/") ||
-    key.endsWith("/") ||
-    BAD_KEY_RE.test(key) ||
-    [...key].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f) ||
-    !key.split("/").every((s) => s.length > 0 && s !== "." && s !== "..");
-
-  if (bad) return deny(403, "Rejected traversal or malformed R2 key.");
+  if (!isSafeR2Key(key)) return deny(403, "Rejected traversal or malformed R2 key.");
 
   const lease = v.liveLease;
   const run = sanitizeAutonomousSegment(lease.runId);
@@ -345,6 +350,8 @@ export function createCoordinator(
   leaseFactory: (k: AutonomousRunnerKey, d: Day, ms: number) => ActiveRunLease = mintRunLease,
   initial?: CoordinatorSnapshot,
   canLaunchPending: (k: AutonomousRunnerKey, d: Day) => boolean = () => true,
+  isRunnerEnabled: (k: AutonomousRunnerKey) => boolean = () => true,
+  isRunnerPaused: (k: AutonomousRunnerKey) => boolean = () => false,
 ) {
   let currentDay: Day = initial?.day ?? day;
   const runners = new Map<AutonomousRunnerKey, AutonomousRunnerState>(initial?.runners ?? []);
@@ -357,6 +364,21 @@ export function createCoordinator(
     null) as PublishPermit | null;
 
   const isDraining = (ms: number) => drainUntil !== null && ms < drainUntil;
+
+  const pruneDisabled = () => {
+    for (const [k, r] of [...runners]) {
+      if (
+        !isRunnerEnabled(k) &&
+        (r.tag === "COOLDOWN" || r.tag === "QUEUED_GROUP" || r.tag === "INTERRUPTED_DEPLOY")
+      ) {
+        runners.set(k, { tag: "IDLE" });
+      }
+    }
+
+    for (const [k] of [...pendingTriggers]) {
+      if (!isRunnerEnabled(k)) pendingTriggers.delete(k);
+    }
+  };
 
   const hasCap = (group: string, base: number, ms: number) => {
     let active = 0;
@@ -383,6 +405,12 @@ export function createCoordinator(
     ms: number,
     fx: CoordinatorEffect[],
   ) => {
+    if (!isRunnerEnabled(key) || isRunnerPaused(key)) {
+      runners.set(key, { tag: "IDLE" });
+
+      return;
+    }
+
     const g = runnerSharedGroup(key);
 
     if (g && !hasCap(g.group, g.limit, ms)) {
@@ -429,6 +457,8 @@ export function createCoordinator(
   };
 
   const pump = (ms: number, fx: CoordinatorEffect[]) => {
+    pruneDisabled();
+
     if (!isDraining(ms)) {
       drainUntil = null;
 
@@ -448,7 +478,8 @@ export function createCoordinator(
       if (!r || r.tag === "IDLE" || (isTerminal(r) && r.day < pendingDay)) {
         pendingTriggers.delete(k);
 
-        if (canLaunchPending(k, pendingDay)) parkOrLaunch(k, pendingDay, EMPTY_META, ms, fx);
+        if (isRunnerEnabled(k) && !isRunnerPaused(k) && canLaunchPending(k, pendingDay))
+          parkOrLaunch(k, pendingDay, EMPTY_META, ms, fx);
       }
     }
 
@@ -458,15 +489,19 @@ export function createCoordinator(
 
       if (!key || prev?.tag !== "PUBLISH_QUEUED") continue;
 
+      const nextTries = prev.tries + 1;
+
       // SAFETY: single PublishPermit gatekeeper when activePublish is null.
       activePublish = {
         runnerKey: key,
         runId: prev.runId,
         manifest: prev.manifest,
+        day: prev.day,
+        attempt: nextTries,
         ...(prev.republish ? { republish: true } : undefined),
       } as PublishPermit;
       fx.push({ tag: "StartPublish", permit: activePublish });
-      runners.set(key, { ...prev, tag: "PUBLISHING", tries: prev.tries + 1, startedAt: ms });
+      runners.set(key, { ...prev, tag: "PUBLISHING", tries: nextTries, startedAt: ms });
     }
   };
 
@@ -477,6 +512,12 @@ export function createCoordinator(
     ms: number,
     fx: CoordinatorEffect[],
   ) => {
+    if (!isRunnerEnabled(key) || isRunnerPaused(key)) {
+      runners.set(key, { tag: "IDLE" });
+
+      return;
+    }
+
     if (isDraining(ms)) runners.set(key, { tag: "INTERRUPTED_DEPLOY", day: runDay, meta });
     else launch(key, runDay, meta, ms, fx);
   };
@@ -581,6 +622,10 @@ export function createCoordinator(
             runnerKey: activePublish.runnerKey,
             runId: activePublish.runId,
             manifest: activePublish.manifest,
+            ...(activePublish.day !== undefined ? { day: activePublish.day } : undefined),
+            ...(activePublish.attempt !== undefined
+              ? { attempt: activePublish.attempt }
+              : undefined),
             ...(activePublish.republish ? { republish: true } : undefined),
           }
         : null,
@@ -591,6 +636,14 @@ export function createCoordinator(
       authorizeScopedR2Key(secretOk, runners, creds, op, key),
     trigger(key: AutonomousRunnerKey, ms: number, triggerDay: Day = currentDay, republish = false) {
       if (triggerDay > currentDay) advanceDay(triggerDay);
+
+      if (!isRunnerEnabled(key) || isRunnerPaused(key)) {
+        return {
+          ok: false as const,
+          skipped: !isRunnerEnabled(key) ? ("not_enabled" as const) : ("paused" as const),
+          effects: [] as const,
+        };
+      }
 
       const cur = runners.get(key);
 
@@ -657,43 +710,51 @@ export function createCoordinator(
           r.meta.republish,
         );
       } else if (cb.kind === "failed") {
-        const fails = r.meta.fails + 1;
-        const meta: Meta = { ...r.meta, cp: cb.cp ?? r.meta.cp, fails };
+        if (!isRunnerEnabled(creds.runnerKey)) {
+          runners.set(creds.runnerKey, { tag: "IDLE" });
+        } else {
+          const fails = r.meta.fails + 1;
+          const meta: Meta = { ...r.meta, cp: cb.cp ?? r.meta.cp, fails };
 
-        runners.set(
-          creds.runnerKey,
-          fails >= MAX_FAILURE_ATTEMPTS
-            ? { tag: "HELD_FAILED", day: r.day, error: cb.error, fails }
-            : {
-                tag: "COOLDOWN",
-                day: r.day,
-                retryAt: ms + FAILURE_RETRY_DELAY_MS,
-                kind: "transient",
-                meta,
-                lastError: cb.error,
-              },
-        );
+          runners.set(
+            creds.runnerKey,
+            fails >= MAX_FAILURE_ATTEMPTS
+              ? { tag: "HELD_FAILED", day: r.day, error: cb.error, fails }
+              : {
+                  tag: "COOLDOWN",
+                  day: r.day,
+                  retryAt: ms + FAILURE_RETRY_DELAY_MS,
+                  kind: "transient",
+                  meta,
+                  lastError: cb.error,
+                },
+          );
+        }
       } else if (cb.kind === "cooldown") {
-        const cooldowns = r.meta.cooldowns + 1;
-        const meta: Meta = { ...r.meta, cp: cb.cp ?? r.meta.cp, cooldowns };
+        if (!isRunnerEnabled(creds.runnerKey)) {
+          runners.set(creds.runnerKey, { tag: "IDLE" });
+        } else {
+          const cooldowns = r.meta.cooldowns + 1;
+          const meta: Meta = { ...r.meta, cp: cb.cp ?? r.meta.cp, cooldowns };
 
-        runners.set(
-          creds.runnerKey,
-          cooldowns > MAX_COOLDOWNS_PER_DAY
-            ? {
-                tag: "HELD_FAILED",
-                day: r.day,
-                error: `Exceeded daily cooldown cap (${MAX_COOLDOWNS_PER_DAY}).`,
-                fails: r.meta.fails + 1,
-              }
-            : {
-                tag: "COOLDOWN",
-                day: r.day,
-                retryAt: ms + Math.max(1_000, Math.ceil(cb.retryMs)),
-                kind: cb.mode,
-                meta,
-              },
-        );
+          runners.set(
+            creds.runnerKey,
+            cooldowns > MAX_COOLDOWNS_PER_DAY
+              ? {
+                  tag: "HELD_FAILED",
+                  day: r.day,
+                  error: `Exceeded daily cooldown cap (${MAX_COOLDOWNS_PER_DAY}).`,
+                  fails: r.meta.fails + 1,
+                }
+              : {
+                  tag: "COOLDOWN",
+                  day: r.day,
+                  retryAt: ms + Math.max(1_000, Math.ceil(cb.retryMs)),
+                  kind: cb.mode,
+                  meta,
+                },
+          );
+        }
       } else {
         parkOrLaunch(creds.runnerKey, r.day, { ...r.meta, cp: cb.cp ?? r.meta.cp }, ms, fx);
       }
@@ -760,6 +821,7 @@ export function createCoordinator(
       committedRunIds?: ReadonlySet<string>,
     ) {
       const fx: CoordinatorEffect[] = [];
+      pruneDisabled();
       reconcilePublish(ms, committedRunIds, false, fx);
 
       for (const [k, r] of [...runners]) {
@@ -866,3 +928,30 @@ export const activeAutonomousSources = (snap: CoordinatorSnapshot | null): Inges
         ),
       ]
     : [];
+
+type SanitizedAutonomousRunnerState =
+  | Exclude<AutonomousRunnerState, { readonly tag: "RUNNING" }>
+  | (Omit<Extract<AutonomousRunnerState, { readonly tag: "RUNNING" }>, "lease"> & {
+      readonly lease: Omit<ActiveRunLease, "leaseToken">;
+    });
+
+type SanitizedCoordinatorSnapshot = Omit<CoordinatorSnapshot, "runners"> & {
+  readonly runners: ReadonlyArray<readonly [AutonomousRunnerKey, SanitizedAutonomousRunnerState]>;
+};
+
+export function sanitizeAutonomousStatusSnapshot(
+  snap: CoordinatorSnapshot | null,
+): SanitizedCoordinatorSnapshot | null {
+  if (!snap) return null;
+
+  return {
+    ...snap,
+    runners: snap.runners.map(([k, r]) => {
+      if (r.tag !== "RUNNING") return [k, r] as const;
+
+      const { leaseToken: _redacted, ...safeLease } = r.lease;
+
+      return [k, { ...r, lease: safeLease }] as const;
+    }),
+  };
+}

@@ -11,6 +11,9 @@ import type { ChunkRequestPayload } from "./server";
 const HEARTBEAT_MS = 60_000;
 const DRAIN_FLUSH_MS = 25_000;
 const MAX_INLINE_CURSOR = 4_096;
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [500, 1_500, 3_000];
+const DEFAULT_MAX_CHUNK_SILENCE_MS = 4 * 60_000;
 const SOURCES = new Set<string>(INGESTION_SOURCES);
 
 export interface AutonomousRunStartPayload {
@@ -55,6 +58,11 @@ export interface AutonomousChunkResult {
   readonly keptYards?: readonly unknown[];
   readonly preservedModels?: readonly unknown[];
   readonly yardIssues?: readonly unknown[];
+  readonly warnings?: readonly string[];
+  readonly kernelUsageEvents?: readonly unknown[];
+  readonly autorecyclerOrgGeoUpdates?: readonly unknown[];
+  readonly weberbrothersDetailUpdates?: Readonly<Record<string, unknown>>;
+  readonly restart?: boolean;
   readonly errors: readonly string[];
   readonly retryAfterMs?: number;
   readonly deferral?: { readonly kind?: "refusal" | "transient" };
@@ -66,6 +74,11 @@ interface RunnerDeps {
   readonly fetchImpl?: typeof fetch;
   readonly overrideRecordingSink?: ChunkRecordingSink;
   readonly heartbeatMs?: number;
+  readonly requestTimeoutMs?: number;
+  readonly retryDelaysMs?: readonly number[];
+  readonly maxChunkSilenceMs?: number;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly now?: () => number;
   readonly sampleRss?: () => number;
   readonly onRunStart?: () => void;
   readonly onRunEnd?: () => void;
@@ -81,6 +94,13 @@ async function runAutonomousLoop(
 ) {
   const { runnerKey, source, day, runId, leaseToken } = p;
   const fetchFn = deps.fetchImpl ?? fetch;
+  const requestTimeoutMs = deps.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const retryDelaysMs = deps.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+  const maxChunkSilenceMs =
+    deps.maxChunkSilenceMs ?? DEFAULT_MAX_CHUNK_SILENCE_MS;
+  const nowFn = deps.now ?? Date.now;
+  const sleepFn =
+    deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const base = p.workerUrl.replace(/\/+$/u, "");
   const run = runId.replace(/[^A-Za-z0-9._-]/gu, "_").slice(0, 128) || "run";
   const reqId = { source, day, runId };
@@ -98,10 +118,12 @@ async function runAutonomousLoop(
   let cpState: unknown = p.previousCheckpointState;
   let cpPath: string | undefined = p.previousCheckpointStatePath;
   const parts: string[] = [];
+  const accumulatedKernelUsage: unknown[] = [];
   let lastCp: string | null = p.checkpointKey ?? null;
   let timer: ReturnType<typeof setInterval> | null = null;
   let chunkSeq = 0;
   let peakRssBytes = 0;
+  let lastChunkActivityAt = nowFn();
 
   const samplePeakRss = () => {
     const rss = deps.sampleRss ? deps.sampleRss() : process.memoryUsage().rss;
@@ -117,8 +139,68 @@ async function runAutonomousLoop(
     if (ctrl.revoked) return;
     ctrl.revoked = true;
     ctrl.stop = true;
-    if (timer !== null) clearInterval(timer);
+    if (timer !== null) {
+      clearInterval(timer);
+      timer = null;
+    }
     deps.onLeaseRevoked?.();
+  };
+
+  const buildChunkSourceContext = (): unknown => {
+    if (accumulatedKernelUsage.length === 0) return p.sourceContext;
+    if (typeof p.sourceContext === "object" && p.sourceContext !== null) {
+      const sc = p.sourceContext as Record<string, unknown>;
+      if ("kernelUsageError" in sc && sc.kernelUsageError !== undefined)
+        return p.sourceContext;
+      const existing = Array.isArray(sc.kernelUsage) ? sc.kernelUsage : [];
+      return { ...sc, kernelUsage: [...existing, ...accumulatedKernelUsage] };
+    }
+    return { kernelUsage: [...accumulatedKernelUsage] };
+  };
+
+  const isTransientStatus = (status: number) =>
+    status >= 500 || status === 429 || status === 408;
+
+  const fetchWithRetry = async (
+    method: "GET" | "PUT" | "POST",
+    url: string,
+    init: { headers: Record<string, string>; body?: string },
+  ): Promise<Response> => {
+    for (let attempt = 0; ; attempt += 1) {
+      if (ctrl.revoked) throw new LeaseRevokedError();
+      const ac = new AbortController();
+      const timeoutId = setTimeout(() => ac.abort(), requestTimeoutMs);
+      let res: Response;
+      try {
+        res = await fetchFn(url, {
+          method,
+          headers: init.headers,
+          ...(init.body !== undefined ? { body: init.body } : {}),
+          signal: ac.signal,
+        });
+      } catch (err) {
+        if (ctrl.revoked) throw new LeaseRevokedError();
+        const delay = retryDelaysMs[attempt];
+        if (delay === undefined) throw err;
+        await sleepFn(delay);
+        continue;
+      } finally {
+        clearTimeout(timeoutId);
+      }
+      if (res.status === 409) {
+        selfExit();
+        throw new LeaseRevokedError();
+      }
+      if (res.ok) return res;
+      const delay = isTransientStatus(res.status)
+        ? retryDelaysMs[attempt]
+        : undefined;
+      if (delay !== undefined) {
+        await sleepFn(delay);
+        continue;
+      }
+      throw new Error(`${method} ${url} (${res.status})`);
+    }
   };
 
   const send = async (
@@ -127,8 +209,7 @@ async function runAutonomousLoop(
     body: string,
     ct = "application/json",
   ) => {
-    const res = await fetchFn(url, {
-      method,
+    await fetchWithRetry(method, url, {
       headers: {
         ...hdrs,
         "content-type": ct,
@@ -136,12 +217,6 @@ async function runAutonomousLoop(
       },
       body,
     });
-    if (res.status === 409) {
-      selfExit();
-      throw new LeaseRevokedError();
-    }
-    if (method === "PUT" && !res.ok)
-      throw new Error(`PUT ${url} (${res.status})`);
   };
 
   const put = (k: string, v: unknown, ct?: string) =>
@@ -163,7 +238,14 @@ async function runAutonomousLoop(
   const saveCp = async () => {
     if (ctrl.revoked) return;
     const ck = `${pfx}/checkpoint.json`;
-    await put(ck, { cursor, checkpointStatePath: cpPath, parts });
+    await put(ck, {
+      cursor,
+      checkpointStatePath: cpPath,
+      parts,
+      ...(accumulatedKernelUsage.length > 0
+        ? { kernelUsageEvents: accumulatedKernelUsage }
+        : {}),
+    });
     lastCp = `${ck}#${parts.length}`;
   };
   const stop = async (route: string, extra: Record<string, unknown>) => {
@@ -171,6 +253,14 @@ async function runAutonomousLoop(
     await cb(route, { ...extra, cp: lastCp });
   };
   timer = setInterval(() => {
+    if (nowFn() - lastChunkActivityAt > maxChunkSilenceMs) {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+      ctrl.stop = true;
+      return;
+    }
     void beat().catch(() => {});
   }, deps.heartbeatMs ?? HEARTBEAT_MS);
   try {
@@ -178,22 +268,27 @@ async function runAutonomousLoop(
     if (ctrl.revoked) return;
 
     if (p.checkpointKey) {
-      const res = await fetchFn(`${r2}${p.checkpointKey.split("#")[0]}`, {
+      const ckPath = p.checkpointKey.split("#")[0];
+      const res = await fetchWithRetry("GET", `${r2}${ckPath}`, {
         headers: hdrs,
       });
-      if (res.status === 409) return selfExit();
-      if (res.ok) {
-        const s = (await res.json()) as Record<string, unknown>;
-        const sp = s.checkpointStatePath;
-        cursor = s.cursor;
-        cpPath = typeof sp === "string" ? sp : undefined;
-        cpState = undefined;
-        if (Array.isArray(s.parts)) parts.push(...(s.parts as string[]));
-        const stRes = cpPath
-          ? await fetchFn(`${r2}${cpPath}`, { headers: hdrs })
-          : null;
-        if (stRes?.status === 409) return selfExit();
-        if (stRes?.ok) cpState = await stRes.text();
+      const parsed: unknown = await res.json();
+      if (typeof parsed !== "object" || parsed === null) {
+        throw new Error(`Invalid autonomous checkpoint payload at ${ckPath}`);
+      }
+      const s = parsed as Record<string, unknown>;
+      const sp = s.checkpointStatePath;
+      cursor = s.cursor;
+      cpPath = typeof sp === "string" ? sp : undefined;
+      cpState = undefined;
+      if (Array.isArray(s.parts)) parts.push(...(s.parts as string[]));
+      if (Array.isArray(s.kernelUsageEvents))
+        accumulatedKernelUsage.push(...s.kernelUsageEvents);
+      if (cpPath) {
+        const stRes = await fetchWithRetry("GET", `${r2}${cpPath}`, {
+          headers: hdrs,
+        });
+        cpState = await stRes.text();
       }
     }
 
@@ -219,11 +314,21 @@ async function runAutonomousLoop(
             checkpointStatePath: cpPath,
             previousCursor:
               cursor === undefined ? (p.previousCursor ?? null) : null,
-            sourceContext: p.sourceContext,
+            sourceContext: buildChunkSourceContext(),
           }),
       );
+      lastChunkActivityAt = nowFn();
       samplePeakRss();
       if (ctrl.revoked) return;
+
+      if (c.status === "failed")
+        return await cb("failed", {
+          error: c.errors.join("; ") || "Chunk failed",
+          cp: lastCp,
+        });
+
+      if (c.kernelUsageEvents?.length)
+        accumulatedKernelUsage.push(...c.kernelUsageEvents);
 
       cursor = c.cursor;
       cpPath = c.checkpointStatePath ?? cpPath;
@@ -241,9 +346,15 @@ async function runAutonomousLoop(
         c.yards.length > 0 ||
         c.observedVins.length > 0 ||
         Boolean(
+          c.restart ||
           c.keptYards?.length ||
           c.preservedModels?.length ||
-          c.yardIssues?.length,
+          c.yardIssues?.length ||
+          c.warnings?.length ||
+          c.kernelUsageEvents?.length ||
+          c.autorecyclerOrgGeoUpdates?.length ||
+          (c.weberbrothersDetailUpdates &&
+            Object.keys(c.weberbrothersDetailUpdates).length > 0),
         );
       if (hasData) {
         const part = `${pfx}/parts/${run}-p${parts.length}.json`;
@@ -262,10 +373,6 @@ async function runAutonomousLoop(
       }
       if (hasData || hasState) await saveCp();
 
-      if (c.status === "failed")
-        return await stop("failed", {
-          error: c.errors.join("; ") || "Chunk failed",
-        });
       if (c.terminal) {
         const cursorKey =
           cursor !== undefined &&

@@ -740,4 +740,539 @@ describe("Autonomous container runner loop, manifest/cursor offload, drain flush
     expect(manifest.peakRssMiB).toBe(220);
     expect(r2.has(manifest.checkpointStatePath ?? "")).toBe(true);
   });
+
+  test("preserves restart:true empty chunks, accumulates Kernel usage across refused chunks and resumes, retries transient 5xx R2 PUT and cooldown callbacks, enforces request timeouts and chunk-progress heartbeats, fails closed on unreadable checkpoints, and discards failed-chunk state", async () => {
+    // 1. restart:true with 0 vehicles is written to R2 and preserved in manifest so superseded cars are cleared.
+    {
+      const r2 = new Map<string, string>();
+      const completes: Array<Record<string, unknown>> = [];
+      let seq = 0;
+
+      const fetchImpl = (async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
+        const url = new URL(
+          typeof input === "string" ? input : input.toString(),
+        );
+        const method = init?.method ?? "GET";
+        if (url.pathname.includes("/storage/")) {
+          const key = url.pathname.split("/storage/")[1] ?? "";
+          if (method === "PUT") {
+            r2.set(key, String(init?.body ?? ""));
+            return new Response(null, { status: 204 });
+          }
+          const hit = r2.get(key);
+          return hit !== undefined
+            ? new Response(hit, { status: 200 })
+            : new Response(null, { status: 404 });
+        }
+        if (url.pathname === "/internal/run/complete") {
+          completes.push(
+            JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+          );
+        }
+        return Response.json({ ok: true }, { status: 200 });
+      }) as typeof fetch;
+
+      const runner = createAutonomousRunner({
+        secret: "sec",
+        heartbeatMs: 60_000,
+        fetchImpl,
+        runChunk: async () => {
+          seq += 1;
+          if (seq === 1) {
+            return {
+              status: "paused",
+              terminal: false,
+              cursor: { step: 1 },
+              vehicles: [{ vin: "OLDVIN1" }],
+              yards: [{ code: "joliet-1" }],
+              observedVins: [],
+              errors: [],
+            };
+          }
+          if (seq === 2) {
+            return {
+              status: "paused",
+              terminal: false,
+              restart: true,
+              cursor: { step: 2 },
+              vehicles: [],
+              yards: [],
+              observedVins: [],
+              errors: [],
+            };
+          }
+          return {
+            status: "complete",
+            terminal: true,
+            cursor: { step: 3 },
+            vehicles: [{ vin: "NEWVIN1" }],
+            yards: [{ code: "joliet-1" }],
+            observedVins: [],
+            errors: [],
+          };
+        },
+      });
+
+      runner.start(
+        makeStartPayload({
+          runnerKey: "joliet",
+          source: "joliet",
+          runId: "auto-joliet-restart",
+        }),
+      );
+      while (runner.isRunning) await new Promise((r) => setTimeout(r, 10));
+
+      expect(completes).toHaveLength(1);
+      const manifest = JSON.parse(
+        r2.get(String(completes[0]?.manifest)) ?? "{}",
+      ) as {
+        parts: string[];
+      };
+      expect(manifest.parts).toHaveLength(3);
+      const restartPart = JSON.parse(
+        r2.get(manifest.parts[1] ?? "") ?? "{}",
+      ) as {
+        restart?: boolean;
+        vehicles: unknown[];
+      };
+      expect(restartPart.restart).toBe(true);
+      expect(restartPart.vehicles).toEqual([]);
+    }
+
+    // 2. Refused chunk records kernelUsageEvents in part + checkpoint, retries 503 on R2 PUT and cooldown callback, and carries cumulative usage to resumed container.
+    {
+      const r2 = new Map<string, string>();
+      const cooldowns: Array<Record<string, unknown>> = [];
+      const seenContexts: unknown[] = [];
+      let putFailsLeft = 1;
+      let cooldownFailsLeft = 2;
+
+      const fetchImpl = (async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
+        const url = new URL(
+          typeof input === "string" ? input : input.toString(),
+        );
+        const method = init?.method ?? "GET";
+        if (url.pathname.includes("/storage/")) {
+          const key = url.pathname.split("/storage/")[1] ?? "";
+          if (method === "PUT") {
+            if (key.includes("/parts/") && putFailsLeft > 0) {
+              putFailsLeft -= 1;
+              return new Response("transient", { status: 503 });
+            }
+            r2.set(key, String(init?.body ?? ""));
+            return new Response(null, { status: 204 });
+          }
+          const hit = r2.get(key);
+          return hit !== undefined
+            ? new Response(hit, { status: 200 })
+            : new Response(null, { status: 404 });
+        }
+        if (url.pathname === "/internal/run/cooldown") {
+          if (cooldownFailsLeft > 0) {
+            cooldownFailsLeft -= 1;
+            return new Response("worker unavailable", { status: 503 });
+          }
+          cooldowns.push(
+            JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+          );
+        }
+        return Response.json({ ok: true }, { status: 200 });
+      }) as typeof fetch;
+
+      const ev1 = {
+        id: "k1",
+        source: "upullrparts",
+        mode: "headless",
+        startedAt: 1,
+        endedAt: 2,
+      };
+      const ev2 = {
+        id: "k2",
+        source: "upullrparts",
+        mode: "headless",
+        startedAt: 3,
+        endedAt: 4,
+      };
+
+      const run1 = createAutonomousRunner({
+        secret: "sec",
+        heartbeatMs: 60_000,
+        retryDelaysMs: [1, 1, 1],
+        sleep: async () => {},
+        fetchImpl,
+        runChunk: async (req) => {
+          seenContexts.push(req.sourceContext);
+          return {
+            status: "paused",
+            terminal: false,
+            cursor: { page: 1 },
+            vehicles: [],
+            yards: [],
+            observedVins: [],
+            kernelUsageEvents: [ev1],
+            retryAfterMs: 3_600_000,
+            deferral: { kind: "refusal" },
+            errors: ["429"],
+          };
+        },
+      });
+
+      run1.start(
+        makeStartPayload({
+          runnerKey: "upullrparts",
+          source: "upullrparts",
+          runId: "auto-upullrparts-k1",
+          sourceContext: { kernelUsage: [] },
+        }),
+      );
+      while (run1.isRunning) await new Promise((r) => setTimeout(r, 10));
+
+      expect(putFailsLeft).toBe(0);
+      expect(cooldownFailsLeft).toBe(0);
+      expect(cooldowns).toHaveLength(1);
+      expect(cooldowns[0]?.retryMs).toBe(3_600_000);
+      const savedCp = JSON.parse(
+        r2.get("progress/v2/2026-12-27/upullrparts/checkpoint.json") ?? "{}",
+      ) as { parts: string[]; kernelUsageEvents?: unknown[] };
+      expect(savedCp.parts).toHaveLength(1);
+      expect(savedCp.kernelUsageEvents).toEqual([ev1]);
+
+      // Container #2 resumes from checkpoint and runs 2 chunks: sees ev1 on chunk 1, then ev1+ev2 on chunk 2!
+      let r2Seq = 0;
+      const run2 = createAutonomousRunner({
+        secret: "sec",
+        heartbeatMs: 60_000,
+        retryDelaysMs: [1, 1],
+        sleep: async () => {},
+        fetchImpl,
+        runChunk: async (req) => {
+          seenContexts.push(req.sourceContext);
+          r2Seq += 1;
+          if (r2Seq === 1) {
+            return {
+              status: "paused",
+              terminal: false,
+              cursor: { page: 2 },
+              vehicles: [{ vin: "V1" }],
+              yards: [{ code: "upull" }],
+              observedVins: [],
+              kernelUsageEvents: [ev2],
+              errors: [],
+            };
+          }
+          return {
+            status: "complete",
+            terminal: true,
+            cursor: { page: 3 },
+            vehicles: [{ vin: "V2" }],
+            yards: [{ code: "upull" }],
+            observedVins: [],
+            errors: [],
+          };
+        },
+      });
+
+      run2.start(
+        makeStartPayload({
+          runnerKey: "upullrparts",
+          source: "upullrparts",
+          runId: "auto-upullrparts-k2",
+          checkpointKey: String(cooldowns[0]?.cp),
+          sourceContext: { kernelUsage: [] },
+        }),
+      );
+      while (run2.isRunning) await new Promise((r) => setTimeout(r, 10));
+
+      expect(seenContexts).toEqual([
+        { kernelUsage: [] },
+        { kernelUsage: [ev1] },
+        { kernelUsage: [ev1, ev2] },
+      ]);
+    }
+
+    // 3. Persistent 503 on cooldown callback is NOT silently ignored (falls through to failed callback).
+    {
+      const failedCallbacks: Array<Record<string, unknown>> = [];
+      let cooldownAttempts = 0;
+      const fetchImpl = (async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
+        const url = new URL(
+          typeof input === "string" ? input : input.toString(),
+        );
+        if (url.pathname === "/internal/run/cooldown") {
+          cooldownAttempts += 1;
+          return new Response("down", { status: 503 });
+        }
+        if (url.pathname === "/internal/run/failed") {
+          failedCallbacks.push(
+            JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+          );
+        }
+        return Response.json({ ok: true }, { status: 200 });
+      }) as typeof fetch;
+
+      const runner = createAutonomousRunner({
+        secret: "sec",
+        heartbeatMs: 60_000,
+        retryDelaysMs: [1, 1],
+        sleep: async () => {},
+        fetchImpl,
+        runChunk: async () => ({
+          status: "paused",
+          terminal: false,
+          cursor: { step: 1 },
+          vehicles: [],
+          yards: [],
+          observedVins: [],
+          retryAfterMs: 3_600_000,
+          deferral: { kind: "refusal" },
+          errors: [],
+        }),
+      });
+
+      runner.start(makeStartPayload({ runId: "auto-aero-cd-503" }));
+      while (runner.isRunning) await new Promise((r) => setTimeout(r, 10));
+      expect(cooldownAttempts).toBe(3);
+      expect(failedCallbacks).toHaveLength(1);
+      expect(String(failedCallbacks[0]?.error)).toContain("503");
+    }
+
+    // 4. Failed checkpoint read fails closed (never starts from zero, never overwrites checkpoint.json)
+    //    AND failed chunk discards corrupt cursor/vehicles without overwriting good checkpoint.
+    {
+      const r2 = new Map<string, string>();
+      const goodCheckpoint = JSON.stringify({
+        cursor: { step: 5 },
+        parts: ["progress/v2/2026-12-27/aero/parts/good-p0.json"],
+      });
+      const ckKey = "progress/v2/2026-12-27/aero/checkpoint.json";
+      r2.set(ckKey, goodCheckpoint);
+      let chunksCalled = 0;
+      const failedCallbacks: Array<Record<string, unknown>> = [];
+
+      const failingReadFetch = (async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
+        const url = new URL(
+          typeof input === "string" ? input : input.toString(),
+        );
+        if (
+          url.pathname.includes("/storage/") &&
+          (init?.method ?? "GET") === "GET"
+        ) {
+          return new Response("r2 error", { status: 503 });
+        }
+        if (url.pathname === "/internal/run/failed") {
+          failedCallbacks.push(
+            JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+          );
+        }
+        return Response.json({ ok: true }, { status: 200 });
+      }) as typeof fetch;
+
+      const failClosedRunner = createAutonomousRunner({
+        secret: "sec",
+        heartbeatMs: 60_000,
+        retryDelaysMs: [1],
+        sleep: async () => {},
+        fetchImpl: failingReadFetch,
+        runChunk: async () => {
+          chunksCalled += 1;
+          return {
+            status: "complete",
+            terminal: true,
+            cursor: null,
+            vehicles: [],
+            yards: [],
+            observedVins: [],
+            errors: [],
+          };
+        },
+      });
+
+      failClosedRunner.start(
+        makeStartPayload({
+          runId: "auto-aero-cp-read-err",
+          checkpointKey: `${ckKey}#1`,
+        }),
+      );
+      while (failClosedRunner.isRunning)
+        await new Promise((r) => setTimeout(r, 10));
+      expect(chunksCalled).toBe(0);
+      expect(r2.get(ckKey)).toBe(goodCheckpoint);
+      expect(failedCallbacks).toHaveLength(1);
+      expect(failedCallbacks[0]?.cp).toBe(`${ckKey}#1`);
+
+      // Now test failed chunk: Chunk 1 succeeds, Chunk 2 returns status="failed" with corrupt cursor & cars.
+      let seq = 0;
+      const failChunkCallbacks: Array<Record<string, unknown>> = [];
+      const r2b = new Map<string, string>();
+      const normalFetch = (async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
+        const url = new URL(
+          typeof input === "string" ? input : input.toString(),
+        );
+        if (url.pathname.includes("/storage/")) {
+          const key = url.pathname.split("/storage/")[1] ?? "";
+          if (init?.method === "PUT") {
+            r2b.set(key, String(init.body ?? ""));
+            return new Response(null, { status: 204 });
+          }
+          const hit = r2b.get(key);
+          return hit !== undefined
+            ? new Response(hit, { status: 200 })
+            : new Response(null, { status: 404 });
+        }
+        if (url.pathname === "/internal/run/failed") {
+          failChunkCallbacks.push(
+            JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+          );
+        }
+        return Response.json({ ok: true }, { status: 200 });
+      }) as typeof fetch;
+
+      const discardRunner = createAutonomousRunner({
+        secret: "sec",
+        heartbeatMs: 60_000,
+        fetchImpl: normalFetch,
+        runChunk: async () => {
+          seq += 1;
+          if (seq === 1) {
+            return {
+              status: "paused",
+              terminal: false,
+              cursor: { step: "good-1" },
+              vehicles: [{ vin: "GOOD1" }],
+              yards: [{ code: "aero-main" }],
+              observedVins: [],
+              errors: [],
+            };
+          }
+          return {
+            status: "failed",
+            terminal: false,
+            cursor: { step: "CORRUPT-2" },
+            vehicles: [{ vin: "BAD_PARTIAL" }],
+            yards: [{ code: "aero-main" }],
+            observedVins: [],
+            errors: ["upstream parse failed"],
+          };
+        },
+      });
+
+      discardRunner.start(
+        makeStartPayload({ runId: "auto-aero-discard-fail" }),
+      );
+      while (discardRunner.isRunning)
+        await new Promise((r) => setTimeout(r, 10));
+
+      const savedAfterFail = JSON.parse(r2b.get(ckKey) ?? "{}") as {
+        cursor: { step: string };
+        parts: string[];
+      };
+      expect(savedAfterFail.cursor).toEqual({ step: "good-1" });
+      expect(savedAfterFail.parts).toHaveLength(1);
+      expect(failChunkCallbacks).toHaveLength(1);
+      expect(failChunkCallbacks[0]?.cp).toBe(`${ckKey}#1`);
+    }
+
+    // 5. Explicit per-request timeout aborts hung HTTP calls AND heartbeats stop during a hung chunk.
+    {
+      let abortedSeen = false;
+      const timeoutFetch = (async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
+        const url = new URL(
+          typeof input === "string" ? input : input.toString(),
+        );
+        if (url.pathname.includes("/storage/")) {
+          return await new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              abortedSeen = true;
+              reject(new DOMException("aborted", "AbortError"));
+            });
+          });
+        }
+        return Response.json({ ok: true }, { status: 200 });
+      }) as typeof fetch;
+
+      const timeoutRunner = createAutonomousRunner({
+        secret: "sec",
+        heartbeatMs: 60_000,
+        requestTimeoutMs: 15,
+        retryDelaysMs: [],
+        fetchImpl: timeoutFetch,
+        runChunk: async () => ({
+          status: "paused",
+          terminal: false,
+          cursor: { step: 1 },
+          vehicles: [{ vin: "V1" }],
+          yards: [{ code: "aero-main" }],
+          observedVins: [],
+          errors: [],
+        }),
+      });
+      timeoutRunner.start(
+        makeStartPayload({ runId: "auto-aero-http-timeout" }),
+      );
+      while (timeoutRunner.isRunning)
+        await new Promise((r) => setTimeout(r, 10));
+      expect(abortedSeen).toBe(true);
+
+      // Hung chunk stops heartbeating once maxChunkSilenceMs is exceeded.
+      let nowVal = 1_000;
+      let hbCount = 0;
+      let releaseHungChunk!: () => void;
+      const hungRunner = createAutonomousRunner({
+        secret: "sec",
+        heartbeatMs: 15,
+        maxChunkSilenceMs: 100,
+        now: () => nowVal,
+        fetchImpl: (async (input: string | URL | Request) => {
+          const url = new URL(
+            typeof input === "string" ? input : input.toString(),
+          );
+          if (url.pathname === "/internal/run/heartbeat") hbCount += 1;
+          return Response.json({ ok: true }, { status: 200 });
+        }) as typeof fetch,
+        runChunk: async () => {
+          await new Promise<void>((r) => {
+            releaseHungChunk = r;
+          });
+          return {
+            status: "complete",
+            terminal: true,
+            cursor: null,
+            vehicles: [],
+            yards: [],
+            observedVins: [],
+            errors: [],
+          };
+        },
+      });
+      hungRunner.start(makeStartPayload({ runId: "auto-aero-hung-chunk" }));
+      await new Promise((r) => setTimeout(r, 40));
+      const beforeSilence = hbCount;
+      expect(beforeSilence).toBeGreaterThanOrEqual(2);
+      nowVal += 500; // exceed maxChunkSilenceMs (100ms)
+      await new Promise((r) => setTimeout(r, 50));
+      const afterSilence = hbCount;
+      await new Promise((r) => setTimeout(r, 50));
+      expect(hbCount).toBe(afterSilence);
+      releaseHungChunk();
+      while (hungRunner.isRunning) await new Promise((r) => setTimeout(r, 10));
+    }
+  });
 });

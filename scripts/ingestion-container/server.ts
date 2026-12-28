@@ -1223,6 +1223,8 @@ export function createIngestionContainerHandler(options?: {
   idleTracker?: Pick<IdleShutdownTracker, "onRequestStart" | "onRequestEnd">;
   disallowedSources?: ReadonlySet<string>;
   recordingSink?: ChunkRecordingSink;
+  registerSigterm?: (handler: (timeoutMs?: number) => Promise<void>) => void;
+  exit?: (code: number) => void;
 }) {
   const secret = options?.secret ?? process.env.INGESTION_CONTAINER_SECRET;
   const fetcher = options?.fetcher;
@@ -1231,11 +1233,29 @@ export function createIngestionContainerHandler(options?: {
   const idleTracker = options?.idleTracker;
   const disallowedSources = options?.disallowedSources;
   const overrideRecordingSink = options?.recordingSink;
+  const exitFn = options?.exit ?? ((code: number) => process.exit(code));
   const maxVehiclesPerResponse = Math.max(
     1,
     options?.maxVehiclesPerResponse ?? DEFAULT_MAX_VEHICLES_PER_RESPONSE,
   );
   const pendingBatches = new Map<string, PendingVehicleBatch>();
+  let inFlightLegacy = 0;
+  const legacyDrainWaiters: Array<() => void> = [];
+
+  const waitForLegacyDrain = (timeoutMs = 25_000): Promise<void> => {
+    if (inFlightLegacy === 0) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      legacyDrainWaiters.push(finish);
+    });
+  };
 
   function prunePendingBatches(now: number): void {
     for (const [id, batch] of pendingBatches) {
@@ -1256,16 +1276,27 @@ export function createIngestionContainerHandler(options?: {
     onRunStart: () => idleTracker?.onRequestStart(),
     onRunEnd: () => idleTracker?.onRequestEnd(),
     onLeaseRevoked: () => {
-      if (import.meta.main) process.exit(0);
+      if (import.meta.main && inFlightLegacy === 0) exitFn(0);
     },
     runChunk: (p) =>
       handleChunkRequest(p, fetcher, snapshotStore, Date.now(), loadLegacyBlobCheckpointState),
   });
 
-  if (import.meta.main)
-    process.on("SIGTERM", () => {
-      void autonomous.checkpointAndStop().finally(() => process.exit(0));
+  const handleSigterm = async (timeoutMs = 25_000) => {
+    await Promise.all([
+      autonomous.checkpointAndStop(timeoutMs),
+      waitForLegacyDrain(timeoutMs),
+    ]);
+    exitFn(0);
+  };
+
+  if (options?.registerSigterm) {
+    options.registerSigterm(handleSigterm);
+  } else if (import.meta.main) {
+    process.once("SIGTERM", () => {
+      void handleSigterm();
     });
+  }
 
   return async function fetch(request: Request): Promise<Response> {
     // Before the body is read: the Worker is already counting.
@@ -1299,9 +1330,11 @@ export function createIngestionContainerHandler(options?: {
       }
 
       if (request.method === "POST" && url.pathname === "/crawl/chunk") {
-        if (!isAuthorized(request.headers.get("authorization"), secret)) {
-          return new Response(null, { status: 401 });
-        }
+        inFlightLegacy += 1;
+        try {
+          if (!isAuthorized(request.headers.get("authorization"), secret)) {
+            return new Response(null, { status: 401 });
+          }
 
         let raw: unknown;
         try {
@@ -1512,6 +1545,12 @@ export function createIngestionContainerHandler(options?: {
             },
             { status: 500 },
           );
+        }
+        } finally {
+          inFlightLegacy -= 1;
+          if (inFlightLegacy === 0) {
+            for (const resolve of legacyDrainWaiters.splice(0)) resolve();
+          }
         }
       }
 

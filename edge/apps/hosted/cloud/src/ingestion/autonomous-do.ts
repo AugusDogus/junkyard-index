@@ -5,6 +5,7 @@ import { SqlClient } from "effect/sql";
 import {
   canStartAutonomousRunner,
   createCoordinator,
+  isSafeR2Key,
   parseAutonomousSources,
   projectSourceDayRollup,
   sanitizeAutonomousSegment,
@@ -22,9 +23,10 @@ import {
   type ScopedStorageGrant,
 } from "./autonomous-coordinator.ts";
 import type { ProviderReportState } from "./better-stack-providers.ts";
-import { runSourceDailyIngestion } from "./census-driver.ts";
+import { runSourceDailyIngestion, type ProgressCheckpointStore } from "./census-driver.ts";
 import { ChunkRunnerError, type ChunkRunner } from "./container-client.ts";
 import { ChunkResponse, IngestionDay, type IngestionSourceDay } from "./contracts.ts";
+import { CensusVehicle } from "../publication/contracts.ts";
 import {
   readAutorecyclerOrgGeos,
   readCheckpointState,
@@ -33,6 +35,7 @@ import {
   readUrgiisCensusSeeds,
   readWeberbrothersDetailCache,
   type HandoffBucket,
+  type StreamedPartReadResult,
   type TerminalCursorRecord,
 } from "./handoff-store.ts";
 import { createRunDiagnosticCollector, type RunDiagnostics } from "./run-diagnostics.ts";
@@ -49,13 +52,19 @@ const MAX_STORAGE_PUT_BYTES = 32 * 1024 * 1024;
 const OCTET = "application/octet-stream";
 const TERMINAL = new Set(["IDLE", "PUBLISHED", "HELD_FAILED", "REJECTED"]);
 
-const onPh = <A, E>(e: Effect.Effect<A, E, RuntimeContext>) =>
+export const onPh = <A, E>(e: Effect.Effect<A, E, RuntimeContext>) =>
   e.pipe(Effect.provide(RuntimeContext.phantom));
+
+export class AutonomousConfigurationError extends Error {
+  readonly _tag = "AutonomousConfigurationError";
+}
 
 const fallback = <A>(v: A) => Effect.catchCause(() => Effect.succeed(v));
 
 const jsonOpt = <S extends Schema.Top & { readonly DecodingServices: never }>(s: S) =>
   Schema.decodeUnknownOption(Schema.fromJsonString(s));
+
+const decodeVehiclePart = jsonOpt(Schema.Array(CensusVehicle));
 
 export interface PersistedDoMeta extends Omit<CoordinatorSnapshot, "runners"> {
   readonly pendingEffects: readonly CoordinatorEffect[];
@@ -223,6 +232,7 @@ export const triggerDueAutonomousRunners = Effect.fnUntraced(function* (
   day: Day,
   listSourceDays: (d: Day) => Effect.Effect<readonly IngestionSourceDay[], unknown>,
   trigger: (keys: readonly AutonomousRunnerKey[], d: Day) => Effect.Effect<unknown, unknown>,
+  readPausedSources?: (nowMs: number) => Effect.Effect<ReadonlySet<string>, unknown>,
 ) {
   if (autoRunners.length === 0) return { skipped: false as const, due: 0 };
 
@@ -237,8 +247,28 @@ export const triggerDueAutonomousRunners = Effect.fnUntraced(function* (
     return { skipped: true as const, due: 0 };
   }
 
+  let paused: ReadonlySet<string> = new Set();
+
+  if (readPausedSources) {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const pausedRes = yield* readPausedSources(nowMs).pipe(Effect.result);
+
+    if (Result.isFailure(pausedRes)) {
+      yield* Effect.logError("Skipping autonomous trigger tick: readPausedSources failed", {
+        day,
+        error: String(pausedRes.failure),
+      });
+
+      return { skipped: true as const, due: 0 };
+    }
+
+    paused = pausedRes.success;
+  }
+
   const due = autoRunners.filter(
-    (k) => canStartAutonomousRunner(k, day, autoRunners, days.success).allowed,
+    (k) =>
+      !paused.has(sourceOfRunnerKey(k)) &&
+      canStartAutonomousRunner(k, day, autoRunners, days.success).allowed,
   );
 
   if (due.length > 0) yield* trigger(due, day).pipe(Effect.ignore);
@@ -262,6 +292,7 @@ export function createAutonomousDoRuntime(deps: {
   readonly utcDay: (ms: number) => Day;
   readonly enabledRunners: () => readonly AutonomousRunnerKey[];
   readonly listLegacyDays?: (day: Day) => Effect.Effect<readonly IngestionSourceDay[], unknown>;
+  readonly readPausedSources?: (nowMs: number) => Effect.Effect<ReadonlySet<string>, unknown>;
   readonly queryCommittedRunIds: () => Effect.Effect<ReadonlySet<string>, unknown>;
   readonly dispatchEffect: (effect: CoordinatorEffect) => Effect.Effect<unknown, unknown>;
   readonly reportProvider: (
@@ -278,8 +309,38 @@ export function createAutonomousDoRuntime(deps: {
   let pendingFx: CoordinatorEffect[] = [];
   const inFlightFx = new Set<string>();
   let localPublishing = false;
-  const reported = new Map<IngestionSource, ProviderReportState>();
+  const reported = new Map<string, ProviderReportState>();
   const pendingDays = new Map<Day, readonly IngestionSourceDay[]>();
+  let pausedSources: ReadonlySet<string> = new Set();
+  let pauseReadFailed = false;
+
+  const refreshPaused = (ms: number) => {
+    if (!deps.readPausedSources) {
+      pausedSources = new Set();
+      pauseReadFailed = false;
+
+      return Effect.void;
+    }
+
+    return deps.readPausedSources(ms).pipe(
+      Effect.result,
+      Effect.tap((res) => {
+        if (Result.isSuccess(res)) {
+          pausedSources = res.success;
+          pauseReadFailed = false;
+
+          return Effect.void;
+        }
+
+        pauseReadFailed = true;
+
+        return Effect.logError("Failing closed on autonomous launches: readPausedSources failed", {
+          error: String(res.failure),
+        });
+      }),
+      Effect.asVoid,
+    );
+  };
 
   const refreshPending = (entries?: ReadonlyArray<readonly [AutonomousRunnerKey, Day]>) => {
     pendingDays.clear();
@@ -313,6 +374,8 @@ export function createAutonomousDoRuntime(deps: {
 
           return Boolean(ds && canStartAutonomousRunner(k, d, deps.enabledRunners(), ds).allowed);
         },
+        (k) => deps.enabledRunners().includes(k),
+        (k) => pauseReadFailed || pausedSources.has(sourceOfRunnerKey(k)),
       ));
 
       lastSaved = new Map(runners);
@@ -333,7 +396,11 @@ export function createAutonomousDoRuntime(deps: {
 
         const r = c.runners.get(p.lease.runnerKey);
 
-        return r?.tag === "RUNNING" && r.lease.runId === p.lease.runId;
+        return (
+          deps.enabledRunners().includes(p.lease.runnerKey) &&
+          r?.tag === "RUNNING" &&
+          r.lease.runId === p.lease.runId
+        );
       });
 
       pendingFx = dedupEffects([...rec, ...live]);
@@ -343,16 +410,37 @@ export function createAutonomousDoRuntime(deps: {
 
   const collectReports = (c: Coord) => {
     const expected = deps.enabledRunners();
+    const out: Array<readonly [IngestionSource, ProviderReportState]> = [];
 
-    return [...new Set(expected.map(sourceOfRunnerKey))].flatMap((src) => {
-      const { betterStackState: bs } = projectSourceDayRollup(src, expected, c.runners, c.day);
+    for (const src of new Set(expected.map(sourceOfRunnerKey))) {
+      const days = new Set<Day>([c.day]);
 
-      if (bs === "pending" || reported.get(src) === bs) return [];
+      for (const rk of expected) {
+        if (sourceOfRunnerKey(rk) !== src) continue;
 
-      reported.set(src, bs);
+        const r = c.runners.get(rk);
 
-      return [[src, bs] as const];
-    });
+        if (r && r.tag !== "IDLE") days.add(r.day);
+      }
+
+      for (const d of days) {
+        const { betterStackState: bs } = projectSourceDayRollup(src, expected, c.runners, d);
+        const key = `${src}:${d}`;
+
+        if (bs === "pending" || reported.get(key) === bs) continue;
+
+        reported.set(key, bs);
+        out.push([src, bs] as const);
+      }
+    }
+
+    if (reported.size > 200) {
+      for (const key of reported.keys()) {
+        if (!key.endsWith(`:${c.day}`)) reported.delete(key);
+      }
+    }
+
+    return out;
   };
 
   const commitState = (
@@ -419,12 +507,24 @@ export function createAutonomousDoRuntime(deps: {
 
         const err = yield* deps.dispatchEffect(eff).pipe(
           Effect.matchCause({
-            onFailure: (c) => ({ status: undefined, reason: Cause.pretty(c).slice(0, 300) }),
+            onFailure: (c) => {
+              const sq = Cause.squash(c);
+
+              return {
+                status: undefined,
+                reason: Cause.pretty(c).slice(0, 300),
+                permanent: sq instanceof AutonomousConfigurationError,
+              };
+            },
             onSuccess: (v) => {
               const h = decodeHttpStatus(v);
 
               return Option.isSome(h) && (h.value.status < 200 || h.value.status >= 300)
-                ? { status: h.value.status, reason: (h.value.text ?? "").slice(0, 300) }
+                ? {
+                    status: h.value.status,
+                    reason: (h.value.text ?? "").slice(0, 300),
+                    permanent: false,
+                  }
                 : null;
             },
           }),
@@ -434,17 +534,19 @@ export function createAutonomousDoRuntime(deps: {
 
         const elapsedMs = Math.max(0, (yield* deps.now()) - startedAt);
         const remainingMs = (deps.launchRetryWindowMs ?? LAUNCH_RETRY_WINDOW_MS) - elapsedMs;
+        const retrying = !err.permanent && remainingMs > 0 && attempt < 20;
 
         yield* Effect.logWarning("Autonomous container startRun failed", {
           runnerKey: eff.lease.runnerKey,
           runId: eff.lease.runId,
           attempt,
-          ...err,
+          status: err.status,
+          reason: err.reason,
           elapsedMs,
-          retrying: remainingMs > 0,
+          retrying,
         });
 
-        if (remainingMs <= 0) return;
+        if (!retrying) return;
 
         const waitMs = Math.min(
           Math.max(1, delays[Math.min(attempt - 1, delays.length - 1)] ?? 5_000),
@@ -477,6 +579,9 @@ export function createAutonomousDoRuntime(deps: {
       const out = yield* lock.withPermits(1)(
         Effect.gen(function* () {
           const ms = yield* deps.now();
+
+          if (mode === "inline" || mode === "alarm") yield* refreshPaused(ms);
+
           const c = yield* hydrate(ms);
           yield* refreshPending(c.state().pendingTriggers);
           const [value, fx] = yield* fn(c, ms);
@@ -568,20 +673,44 @@ export function createAutonomousDoRuntime(deps: {
 
   return {
     trigger: (keys: readonly AutonomousRunnerKey[], day?: Day, republish = false) =>
-      run("inline", (c, ms) => {
-        const d = day ?? deps.utcDay(ms);
-        const fx: CoordinatorEffect[] = [];
+      execute("inline", (c, ms) =>
+        Effect.gen(function* () {
+          const d = day ?? deps.utcDay(ms);
+          const enabled = deps.enabledRunners();
+          let allowedKeys = keys;
 
-        const started = keys.filter((k) => {
-          const r = c.trigger(k, ms, d, republish);
+          if (deps.listLegacyDays) {
+            const legacyDays = yield* deps.listLegacyDays(d).pipe(Effect.result);
 
-          if (r.ok) fx.push(...r.effects);
+            if (Result.isFailure(legacyDays)) {
+              yield* Effect.logError(
+                "Failing closed on autonomous trigger: listLegacyDays failed",
+                { day: d, error: String(legacyDays.failure) },
+              );
 
-          return r.ok;
-        });
+              const noneStarted: AutonomousRunnerKey[] = [];
 
-        return [{ day: c.day, started }, fx];
-      }),
+              return [{ day: c.day, started: noneStarted }, []] as const;
+            }
+
+            allowedKeys = keys.filter(
+              (k) => canStartAutonomousRunner(k, d, enabled, legacyDays.success).allowed,
+            );
+          }
+
+          const fx: CoordinatorEffect[] = [];
+
+          const started = allowedKeys.filter((k) => {
+            const r = c.trigger(k, ms, d, republish);
+
+            if (r.ok) fx.push(...r.effects);
+
+            return r.ok;
+          });
+
+          return [{ day: c.day, started }, fx] as const;
+        }),
+      ),
     callback: (creds: AutonomousCreds, cb: ContainerCallback) =>
       run("defer", (c, ms) => toAck(c.handleCallback(creds, cb, ms))),
     publishResult: (permit: PublishPermit, outcome: PublishOutcome) =>
@@ -622,10 +751,63 @@ const catchNonInterrupt = <A>(onCause: (c: Cause.Cause<unknown>) => A) =>
     Cause.hasInterruptsOnly(c) ? Effect.interrupt : Effect.succeed(onCause(c)),
   );
 
+function createAutonomousPublishPartStore(
+  bucket: StreamingAutonomousBucket,
+): ProgressCheckpointStore {
+  return {
+    load: () => Effect.succeed({ status: "missing" }),
+    save: () => Effect.succeed(true),
+    clear: (_day, _source, options) =>
+      Effect.forEach(options?.extraPartKeys ?? [], (k) =>
+        onPh(bucket.delete(k)).pipe(Effect.ignore),
+      ).pipe(Effect.asVoid),
+    writePart: (key, vehicles) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(vehicles));
+
+      return onPh(
+        bucket.put(key, Stream.make(bytes), {
+          contentLength: bytes.byteLength,
+          httpMetadata: { contentType: "application/json" },
+        }),
+      ).pipe(Effect.asVoid);
+    },
+    readPart: (key) =>
+      onPh(bucket.get(key).pipe(Effect.flatMap((o) => (o ? o.text() : Effect.succeed(null))))).pipe(
+        Effect.map((text): StreamedPartReadResult => {
+          if (text === null) return { status: "missing" };
+
+          const decoded = decodeVehiclePart(text);
+
+          return Option.isSome(decoded)
+            ? { status: "found", vehicles: decoded.value }
+            : { status: "corrupt", reason: `Invalid streamed vehicle part ${key}.` };
+        }),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.succeed<StreamedPartReadResult>({
+                status: "read_error",
+                message: Cause.pretty(cause).slice(0, 500),
+              }),
+        ),
+      ),
+    deleteParts: (keys) =>
+      Effect.forEach(keys, (k) => onPh(bucket.delete(k)).pipe(Effect.ignore)).pipe(Effect.asVoid),
+  };
+}
+
 export const publishAutonomousManifest = (
   params: Omit<
     Parameters<typeof runSourceDailyIngestion>[0],
-    "source" | "day" | "runId" | "runner" | "maxChunks" | "republish" | "progressStore"
+    | "source"
+    | "day"
+    | "runId"
+    | "runner"
+    | "maxChunks"
+    | "republish"
+    | "progressStore"
+    | "publishDayGraceDays"
+    | "autonomousClaim"
   > & { readonly permit: PublishPermit; readonly bucket: StreamingAutonomousBucket },
 ): Effect.Effect<PublishOutcome, never, SqlClient.SqlClient> =>
   Effect.gen(function* () {
@@ -642,13 +824,36 @@ export const publishAutonomousManifest = (
 
     const parsed = decodeManifestJson(raw);
     const source = sourceOfRunnerKey(runnerKey);
+    const safeRun = sanitizeAutonomousSegment(runId);
 
-    if (
-      Option.isNone(parsed) ||
-      parsed.value.runId !== runId ||
-      parsed.value.source !== source ||
-      parsed.value.parts.length === 0
-    )
+    const manifestValid =
+      Option.isSome(parsed) &&
+      parsed.value.runnerKey === runnerKey &&
+      parsed.value.runId === runId &&
+      parsed.value.source === source &&
+      (permit.day === undefined || parsed.value.day === permit.day) &&
+      parsed.value.parts.length > 0 &&
+      isSafeR2Key(manifestKey) &&
+      manifestKey === `progress/v2/${parsed.value.day}/${runnerKey}/complete-${safeRun}.json` &&
+      parsed.value.parts.every(
+        (pk) =>
+          isSafeR2Key(pk) && pk.startsWith(`progress/v2/${parsed.value.day}/${runnerKey}/parts/`),
+      ) &&
+      (parsed.value.cursorKey === undefined ||
+        (isSafeR2Key(parsed.value.cursorKey) &&
+          parsed.value.cursorKey.startsWith(
+            `progress/v2/${parsed.value.day}/${runnerKey}/parts/${safeRun}-`,
+          ))) &&
+      (parsed.value.checkpointStatePath === undefined ||
+        (isSafeR2Key(parsed.value.checkpointStatePath) &&
+          (parsed.value.checkpointStatePath.startsWith(
+            `terminal-checkpoint-state/v1/${runnerKey}/`,
+          ) ||
+            parsed.value.checkpointStatePath.startsWith(
+              `checkpoint-state/v1/${parsed.value.day}/${runnerKey}/`,
+            ))));
+
+    if (!manifestValid)
       return { kind: "rejected" as const, error: `Invalid manifest ${manifestKey}.` };
 
     const manifest = parsed.value;
@@ -748,6 +953,12 @@ export const publishAutonomousManifest = (
       runner,
       maxChunks: manifest.parts.length + 1,
       republish: Boolean(permit.republish) || tenant !== null,
+      progressStore: createAutonomousPublishPartStore(bucket),
+      publishDayGraceDays: Math.max(1, driverHooks.resumeDays ?? (source === "urgiis" ? 2 : 1)),
+      autonomousClaim: {
+        kind: tenant !== null ? "tenant" : "single",
+        isRetry: (permit.attempt ?? 1) > 1,
+      },
     });
 
     if (!wroteDiag && emitDiag && rss)
@@ -765,6 +976,9 @@ export const publishAutonomousManifest = (
     if (out.status === "published") return { kind: "published" as const, accepted: out.accepted };
 
     if (out.status === "already_published") return { kind: "published" as const, accepted: 0 };
+
+    if (out.status === "paused_source")
+      return { kind: "rejected" as const, error: `Source ${source} is paused.` };
 
     return out.status === "rejected"
       ? { kind: "rejected" as const, error: out.error }
@@ -881,7 +1095,7 @@ export const loadAutonomousStartContext = Effect.fnUntraced(function* (p: {
 
   const data = yield* Effect.gen(function* () {
     if (source === "urgiis") {
-      const s = yield* readUrgiisCensusSeeds(bucket).pipe(fallback(undefined));
+      const s = yield* readUrgiisCensusSeeds(bucket, tenant ?? undefined).pipe(fallback(undefined));
 
       return s && Object.keys(s).length > 0 ? { kind: "urgiis", censusSeeds: s } : undefined;
     }

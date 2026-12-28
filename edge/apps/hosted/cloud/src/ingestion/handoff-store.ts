@@ -937,10 +937,10 @@ export const R2_EPHEMERAL_CHECKPOINT_STATE_PREFIX = "checkpoint-state/v1/";
 export const R2_TERMINAL_CHECKPOINT_STATE_PREFIX = "terminal-checkpoint-state/v1/";
 
 const R2_EPHEMERAL_CHECKPOINT_STATE_RE =
-  /^checkpoint-state\/v1\/[a-z0-9-]+\/[A-Za-z0-9._-]+\/[a-f0-9-]+\.json\.gz$/u;
+  /^checkpoint-state\/v1\/[a-z0-9-]+\/(?!\.\.?\/)[A-Za-z0-9._-]+(?::[a-z0-9-]+)?\/[A-Za-z0-9._-]+\.json\.gz$/u;
 
 const R2_TERMINAL_CHECKPOINT_STATE_RE =
-  /^terminal-checkpoint-state\/v1\/[a-z0-9-]+\/[A-Za-z0-9._-]+\/[a-f0-9-]+\.json\.gz$/u;
+  /^terminal-checkpoint-state\/v1\/[a-z0-9-]+(?::[a-z0-9-]+)?\/(?!\.\.?\/)[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\.json\.gz$/u;
 
 export function isR2EphemeralCheckpointStatePath(path: string): boolean {
   return R2_EPHEMERAL_CHECKPOINT_STATE_RE.test(path);
@@ -1471,11 +1471,21 @@ export function mergeWeberbrothersDetailCache(
 export const URGIIS_CENSUS_SEEDS_PREFIX = "urgiis-census-seeds/v1/";
 const PACKED_SNAPSHOT_GZIP_PREFIX = "snapshot-gzip-v1:";
 
-export function readUrgiisCensusSeeds(bucket: HandoffBucket) {
+export function readUrgiisCensusSeeds(bucket: HandoffBucket, tenantCode?: string) {
   return Effect.gen(function* () {
     const seeds: Record<string, string> = {};
 
     if (!bucket.list) return seeds;
+
+    const listPrefix = tenantCode
+      ? `${URGIIS_CENSUS_SEEDS_PREFIX}${tenantCode}`
+      : URGIIS_CENSUS_SEEDS_PREFIX;
+
+    const matchesTenant = (key: string) =>
+      tenantCode === undefined
+        ? key.startsWith(URGIIS_CENSUS_SEEDS_PREFIX)
+        : key.startsWith(`${URGIIS_CENSUS_SEEDS_PREFIX}${tenantCode}/`) ||
+          key.startsWith(`${URGIIS_CENSUS_SEEDS_PREFIX}${tenantCode}.`);
 
     let listCursor: string | undefined = undefined;
     const keys: string[] = [];
@@ -1483,12 +1493,12 @@ export function readUrgiisCensusSeeds(bucket: HandoffBucket) {
     while (true) {
       const listing: HandoffBucketListResult = yield* bucket.list(
         listCursor !== undefined
-          ? { prefix: URGIIS_CENSUS_SEEDS_PREFIX, cursor: listCursor }
-          : { prefix: URGIIS_CENSUS_SEEDS_PREFIX },
+          ? { prefix: listPrefix, cursor: listCursor }
+          : { prefix: listPrefix },
       );
 
       for (const obj of listing.objects) {
-        if (obj.key.startsWith(URGIIS_CENSUS_SEEDS_PREFIX)) {
+        if (matchesTenant(obj.key)) {
           keys.push(obj.key);
         }
       }
