@@ -75,6 +75,22 @@ function makeInventoryHtml(
 }
 
 describe("Pipes source module (Shreveport)", () => {
+  test("opens inventory directory with POST /Home/Inventory and empty make/model form body", () => {
+    const start = PIPES_SOURCE.start();
+    const entry = start.pages.find((p) => p.key === "inventory::shreveport");
+
+    expect(entry).toMatchObject({
+      key: "inventory::shreveport",
+      kind: "directory",
+      url: INVENTORY_URL,
+      method: "POST",
+      contentType: "application/x-www-form-urlencoded",
+      body: "VehicleMake=&VehicleModel=",
+      expectedMime: "text/html",
+      yardCode: "shreveport",
+    });
+  });
+
   test("parses native roster, validates strict engine grammar, uses API availableDate, and rejects missing-photo row", async () => {
     const configJson = JSON.stringify({
       success: true,
@@ -128,7 +144,10 @@ describe("Pipes source module (Shreveport)", () => {
         page(`${VINPLUS_API}/api/yard-info/pipes_shreveport`, configJson, {
           contentType: "application/json",
         }),
-        page(INVENTORY_URL, makeInventoryHtml(["FORD"], [])),
+        page(INVENTORY_URL, makeInventoryHtml(["FORD"], []), {
+          method: "POST",
+          requestBody: "VehicleMake=&VehicleModel=",
+        }),
         page(
           INVENTORY_URL,
           makeInventoryHtml(

@@ -74,6 +74,13 @@ export interface VinplusTwoListYardConfig extends VinplusYardCommonConfig {
   readonly locationId: string | null;
   readonly stockPattern?: RegExp | undefined;
   readonly inventoryUrl: string;
+  readonly inventoryRequest?:
+    | {
+        readonly method: "POST";
+        readonly contentType: "application/json" | "application/x-www-form-urlencoded";
+        readonly body: string;
+      }
+    | undefined;
   readonly verifyNativePhone?: boolean | undefined;
   readonly parseInventoryEntry: (html: string) => VinplusInventoryEntryResult;
   readonly parseRosterPage?:
@@ -93,6 +100,13 @@ export interface VinplusTwoListSourceConfig {
 
 interface ResolvedVinplusYard extends ResolvedVinplusBaseYard {
   readonly inventoryUrl: string;
+  readonly inventoryRequest?:
+    | {
+        readonly method: "POST";
+        readonly contentType: "application/json" | "application/x-www-form-urlencoded";
+        readonly body: string;
+      }
+    | undefined;
   readonly verifyNativePhone: boolean;
   readonly parseInventoryEntry: (html: string) => VinplusInventoryEntryResult;
   readonly parseRosterPage?:
@@ -266,6 +280,7 @@ export function createVinplusTwoListSource(
     return {
       ...resolveBaseYard(entry, operatorId, entry.locationId, stockPattern),
       inventoryUrl: entry.inventoryUrl,
+      inventoryRequest: entry.inventoryRequest,
       verifyNativePhone: entry.verifyNativePhone ?? config.verifyNativePhone ?? false,
       parseInventoryEntry: entry.parseInventoryEntry,
       parseRosterPage: entry.parseRosterPage,
@@ -285,13 +300,19 @@ export function createVinplusTwoListSource(
 
       for (const y of resolvedYards) {
         yards[y.yard.code] = emptyYardState();
-        pages.push(vinplusConfigGuardPage(y), {
+
+        const entryBase: PageRequest = {
           key: `inventory::${y.yard.code}`,
           kind: "directory",
           url: y.inventoryUrl,
           expectedMime: "text/html",
           yardCode: y.yard.code,
-        });
+        };
+
+        const entryPage: PageRequest =
+          y.inventoryRequest !== undefined ? { ...entryBase, ...y.inventoryRequest } : entryBase;
+
+        pages.push(vinplusConfigGuardPage(y), entryPage);
       }
 
       return { pages, initialState: { yards } };
