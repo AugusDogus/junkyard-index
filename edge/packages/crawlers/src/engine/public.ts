@@ -196,6 +196,7 @@ export const PageRequest = Schema.Struct({
   extraHeaders: opt(Schema.Record(Schema.String, Schema.String)),
   expectedMime: Schema.Literals(["text/html", "application/json", "application/xml", "image/*"]),
   allowedStatuses: opt(Schema.Array(Schema.Int)),
+  retryableStatuses: opt(Schema.Array(Schema.Int)),
   followRedirects: opt(Schema.Boolean),
   allowCrossHostRedirect: opt(Schema.Boolean),
   allowedContentTypes: opt(Schema.Array(Schema.String)),
@@ -484,6 +485,12 @@ export interface ReadContext<TState extends JsonValue | undefined> {
   readonly priorRun?: PriorRunSnapshot | undefined;
 }
 
+export interface PageTransportErrorInfo {
+  readonly kind: "transport";
+  readonly detail: string;
+  readonly status?: number | undefined;
+}
+
 export interface SourceDefinition<TRow, TState extends JsonValue | undefined = undefined> {
   readonly source: IngestionSource;
   readonly identityMode?: "vin-only" | "vin-or-yard-id" | undefined;
@@ -498,6 +505,13 @@ export interface SourceDefinition<TRow, TState extends JsonValue | undefined = u
     body: PageBody,
     ctx: ReadContext<TState>,
   ) => ReadOutcome<TRow, TState> | Promise<ReadOutcome<TRow, TState>>;
+  readonly onPageFailure?:
+    | ((
+        page: PageRequest,
+        error: PageTransportErrorInfo,
+        ctx: ReadContext<TState>,
+      ) => ReadOutcome<TRow, TState> | null)
+    | undefined;
   readonly toVehicle: (row: TRow, yard: YardDefinition) => VehicleResult;
 }
 

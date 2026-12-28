@@ -46,7 +46,6 @@ import {
 } from "./public.ts";
 import {
   EngineTransport,
-  StreamTransportFailure,
   TransportFailure,
   computeDeferredCooldownMs,
   type ChunkTransportSession,
@@ -561,47 +560,25 @@ function fetchAndReadOnce<TRow, TState extends JsonValue | undefined>(
   { readonly body: PageBody; readonly outcome: ReadOutcome<TRow, TState> },
   TransportFailure | ReadError
 > {
-  return Effect.gen(function* () {
-    const body = yield* EngineTransport.executePage({
-      site: ctx.definition.site,
-      page: ctx.page,
-      limits: ctx.limits,
-      transports: ctx.transports,
-      session: ctx.session,
-      now: ctx.now,
-      sleep: ctx.sleep,
-      bypassCache,
-    });
-
-    const bodyStream = body.stream;
-
-    const outcome = yield* Effect.tryPromise({
-      try: () =>
-        Promise.resolve(
-          ctx.definition.read(ctx.page, body, {
-            state: ctx.state.sourceState,
-            priorRun: ctx.priorRun,
-          }),
-        ),
-      catch: (cause): TransportFailure | ReadError =>
-        cause instanceof StreamTransportFailure
-          ? cause.failure
-          : new ReadError(
-              cause instanceof Error ? cause.message : `Source read threw: ${String(cause)}`,
-            ),
-    }).pipe(
-      Effect.ensuring(
-        bodyStream !== undefined ? Effect.promise(() => bodyStream.cancel()) : Effect.void,
+  return EngineTransport.executePageWithRead({
+    site: ctx.definition.site,
+    page: ctx.page,
+    limits: ctx.limits,
+    transports: ctx.transports,
+    session: ctx.session,
+    now: ctx.now,
+    sleep: ctx.sleep,
+    bypassCache,
+    read: (body) =>
+      Promise.resolve(
+        ctx.definition.read(ctx.page, body, {
+          state: ctx.state.sourceState,
+          priorRun: ctx.priorRun,
+        }),
       ),
-    );
-
-    const resolvedBody =
-      bodyStream !== undefined && bodyStream.bytesRead() > body.bytes
-        ? { ...body, bytes: bodyStream.bytesRead() }
-        : body;
-
-    return { body: resolvedBody, outcome };
-  });
+    mapReadError: (cause) =>
+      new ReadError(cause instanceof Error ? cause.message : `Source read threw: ${String(cause)}`),
+  }).pipe(Effect.map(({ body, result }) => ({ body, outcome: result })));
 }
 
 function readSyntheticPhotoMiss<TRow, TState extends JsonValue | undefined>(
@@ -643,7 +620,7 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
     const isPhotoHeadCheck = page.method === "HEAD" && page.expectedMime === "image/*";
     const headYard = page.yardCode ?? "unknown";
     let shortCircuitedPhotoHead = false;
-    let pageBody: PageBody;
+    let pageBody: PageBody | null = null;
     let outcome: ReadOutcome<TRow, TState>;
 
     if (isPhotoHeadCheck && isPhotoCircuitTripped(state.photoCircuitByKey, "head", headYard)) {
@@ -719,7 +696,22 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
             };
           }
 
-          return isolateFailedPage(ctx, "transport-blocked", err.detail, "retry-later");
+          const recovered = definition.onPageFailure?.(
+            page,
+            {
+              kind: "transport",
+              detail: err.detail,
+              status: TransportFailure.$is("HttpError")(err) ? err.status : undefined,
+            },
+            { state: state.sourceState, priorRun: ctx.priorRun },
+          );
+
+          if (recovered === undefined || recovered === null) {
+            return isolateFailedPage(ctx, "transport-blocked", err.detail, "retry-later");
+          }
+
+          ctx.emitWarning(`Recovered failed page ${page.key}: ${err.detail}`);
+          outcome = recovered;
         }
       } else {
         if (isPhotoHeadCheck) {
@@ -740,7 +732,7 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
       (PageBody.isStaleOrOverAged(body.cache, limits.maxCacheAgeSeconds) ||
         (carCount === 0 && PageBody.isServedFromCache(body.cache)));
 
-    if (needsFresh(pageBody, outcome.cars?.length ?? 0)) {
+    if (pageBody !== null && needsFresh(pageBody, outcome.cars?.length ?? 0)) {
       if (isPhotoHeadCheck) {
         recordPhotoDiagnosticSummary(
           state.photoCheckFailures,
@@ -781,7 +773,7 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
       }
     }
 
-    if (!isPhotoHeadCheck && PageBody.isCacheHitWithoutAge(pageBody.cache)) {
+    if (pageBody !== null && !isPhotoHeadCheck && PageBody.isCacheHitWithoutAge(pageBody.cache)) {
       ctx.emitWarning(`Cache HIT without Age header for ${page.url} (${page.kind}); accepted.`);
     }
 
@@ -938,7 +930,7 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
 
     state.doneKeySet.add(page.key);
     state.counts.pagesDone += 1;
-    state.counts.totalBytes += pageBody.bytes;
+    state.counts.totalBytes += pageBody?.bytes ?? 0;
 
     if (!shortCircuitedPhotoHead) state.pagesExecutedThisChunk += 1;
 

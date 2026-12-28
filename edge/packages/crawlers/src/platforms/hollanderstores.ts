@@ -71,6 +71,7 @@ export interface HollanderSourceConfig {
   readonly detailsUrlMode?: HollanderDetailsUrlMode | undefined;
   readonly requireVinCheckDigit?: boolean | undefined;
   readonly decodeMissingMakes?: boolean | undefined;
+  readonly preservePriorPhoto?: boolean | undefined;
   readonly minYear?: number | undefined;
 }
 
@@ -149,8 +150,15 @@ function resolveVpicMake(rawMake: string | null | undefined, vin: string): strin
 function parseVpicBatch(
   rawBody: string,
   expectedVins: readonly string[],
-): ReadonlyMap<string, string | null> {
-  const decoded = decodeVpicResponse(rawBody);
+): ReadonlyMap<string, string | null> | null {
+  let decoded: typeof VpicResponseSchema.Type;
+
+  try {
+    decoded = decodeVpicResponse(rawBody);
+  } catch {
+    return null;
+  }
+
   const byVin = new Map<string, string | null>();
 
   for (const row of decoded.Results) {
@@ -163,7 +171,7 @@ function parseVpicBatch(
     byVin.size !== expectedVins.length ||
     expectedVins.some((vin) => !byVin.has(vin))
   ) {
-    throw new Error("NHTSA vPIC batch response contains missing, duplicate, or foreign VINs.");
+    return null;
   }
 
   return byVin;
@@ -283,7 +291,48 @@ function makeVpicPageRequest(
     contentType: "application/x-www-form-urlencoded",
     body: new URLSearchParams({ format: "json", data: vins.join(";") }).toString(),
     expectedMime: "application/json",
+    retryableStatuses: [500],
     yardCode,
+  };
+}
+
+function buildVpicOutcome(
+  yardCode: string,
+  pageKey: string,
+  batch: PendingVpicBatch,
+  allBatches: Readonly<Record<string, PendingVpicBatch>>,
+  decodedMakes: ReadonlyMap<string, string | null> | null,
+): ReadOutcome<HollanderEmittedRow, HollanderPlatformState> {
+  const cars: RawRowObservation<HollanderEmittedRow>[] = [];
+
+  for (const card of batch.cards) {
+    const vin = inventoryVinWithCheckDigit(card.vin, "");
+
+    const resolvedMake =
+      decodedMakes !== null && vin !== null ? (decodedMakes.get(vin) ?? null) : null;
+
+    cars.push({
+      yardCode,
+      identityKey: cardIdentityKey(card),
+      row: {
+        card,
+        resolvedMake,
+        currentYear: batch.currentYear,
+        conflicted: false,
+      },
+    });
+  }
+
+  const remainingBatches: Record<string, PendingVpicBatch> = {};
+
+  for (const [k, v] of Object.entries(allBatches)) {
+    if (k !== pageKey) remainingBatches[k] = v;
+  }
+
+  return {
+    cars,
+    empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
+    state: { vpicBatches: remainingBatches },
   };
 }
 
@@ -377,6 +426,7 @@ export function createHollanderStoresSource(
   const byCode = new Map(resolvedYards.map((r) => [r.yard.code, r] as const));
   const requireVinCheckDigit = config.requireVinCheckDigit ?? true;
   const decodeMissingMakes = config.decodeMissingMakes ?? true;
+  const preservePriorPhotos = config.preservePriorPhoto === true;
   const minYear = config.minYear ?? 1886;
 
   return {
@@ -420,6 +470,7 @@ export function createHollanderStoresSource(
 
       if (page.key === `card::${yardCode}`) {
         const parsed = await parseHollanderCardStream(body, resolved.target);
+        const hasStaleBatches = Object.keys(ctx.state.vpicBatches).length > 0;
 
         if (parsed.kind === "logo-mismatch") {
           return {
@@ -428,6 +479,7 @@ export function createHollanderStoresSource(
               reason: "owner-or-config-changed",
               detail: parsed.detail,
             },
+            state: hasStaleBatches ? { vpicBatches: {} } : undefined,
           };
         }
 
@@ -435,12 +487,17 @@ export function createHollanderStoresSource(
           return {
             claimedTotal: { scope: "yard", count: 0 },
             empty: { kind: "confirmed-empty" },
+            state: hasStaleBatches ? { vpicBatches: {} } : undefined,
           };
         }
 
         const currentYear = new Date(body.fetchedAt).getUTCFullYear();
         const conflicts = findIntraYardConflictingVins(parsed.rows);
-        const priorPhotos = priorPhotosByVin(ctx.priorRun, yardCode);
+
+        const priorPhotos = preservePriorPhotos
+          ? priorPhotosByVin(ctx.priorRun, yardCode)
+          : EMPTY_STRING_MAP;
+
         const priorMakes = decodeMissingMakes ? priorMakesByVin(ctx.priorRun) : EMPTY_STRING_MAP;
         const immediateCars: RawRowObservation<HollanderEmittedRow>[] = [];
         const pendingByVin = new Map<string, HollanderParsedCard[]>();
@@ -497,8 +554,6 @@ export function createHollanderStoresSource(
         }
 
         if (pendingByVin.size === 0) {
-          const hasStaleBatches = Object.keys(ctx.state.vpicBatches).length > 0;
-
           return {
             cars: immediateCars,
             claimedTotal: { scope: "yard", count: parsed.total },
@@ -552,35 +607,22 @@ export function createHollanderStoresSource(
       }
 
       const decodedMakes = parseVpicBatch(PageBody.readText(body), batch.vins);
-      const cars: RawRowObservation<HollanderEmittedRow>[] = [];
 
-      for (const card of batch.cards) {
-        const vin = inventoryVinWithCheckDigit(card.vin, "");
-        const resolvedMake = vin !== null ? (decodedMakes.get(vin) ?? null) : null;
+      return buildVpicOutcome(yardCode, page.key, batch, ctx.state.vpicBatches, decodedMakes);
+    },
 
-        cars.push({
-          yardCode,
-          identityKey: cardIdentityKey(card),
-          row: {
-            card,
-            resolvedMake,
-            currentYear: batch.currentYear,
-            conflicted: false,
-          },
-        });
+    onPageFailure: (page, _error, ctx) => {
+      const yardCode = page.yardCode;
+
+      if (yardCode === undefined || !page.key.startsWith(`vpic::${yardCode}::`)) {
+        return null;
       }
 
-      const remainingBatches: Record<string, PendingVpicBatch> = {};
+      const batch = ctx.state.vpicBatches[page.key];
 
-      for (const [k, v] of Object.entries(ctx.state.vpicBatches)) {
-        if (k !== page.key) remainingBatches[k] = v;
-      }
+      if (batch === undefined) return null;
 
-      return {
-        cars,
-        empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
-        state: { vpicBatches: remainingBatches },
-      };
+      return buildVpicOutcome(yardCode, page.key, batch, ctx.state.vpicBatches, null);
     },
 
     toVehicle: (row, yard) => {
