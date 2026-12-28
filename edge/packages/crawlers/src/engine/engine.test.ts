@@ -376,8 +376,8 @@ describe("engine core mechanics", () => {
     expect(resumed.diagnostics.warnings.some((w) => w.includes("discarded"))).toBe(true);
   });
 
-  test("cached HIT without Age triggers uncached retry, 24h expiry restarts once then fails on second expiry, and maxAttemptsPerPage + RetryLater cap prevent infinite loops", async () => {
-    // 1. Cached HIT without Age retries uncached; fresh response succeeds.
+  test("cached-empty HIT triggers uncached retry, 24h expiry restarts once then fails on second expiry, and maxAttemptsPerPage + RetryLater cap prevent infinite loops", async () => {
+    // 1. Cached-empty HIT on a car page retries uncached; fresh response succeeds.
     let calls = 0;
 
     const hitNoAgeAdapter = createHttpTransportAdapter(async (_u, init) => {
@@ -930,5 +930,382 @@ describe("cross-yard shared VIN resolution", () => {
           w.includes("omitted from [yard-b]"),
       ),
     ).toBe(true);
+  });
+});
+
+describe("request-kind cache policy and content-refusal retry limits", () => {
+  test("accepts uwrench-style 3-day-old opening/config/directory shells without retrying", async () => {
+    let calls = 0;
+
+    const shellSource = makeSimpleSource({
+      start: () => ({
+        pages: [
+          {
+            key: "config",
+            kind: "config-guard",
+            url: "https://yard.example/config.json",
+            expectedMime: "application/json",
+            yardCode: YARD.code,
+          },
+          {
+            key: "owner",
+            kind: "owner-guard",
+            url: "https://yard.example/contact",
+            expectedMime: "text/html",
+            yardCode: YARD.code,
+          },
+          {
+            key: "shell",
+            kind: "directory",
+            url: "https://yard.example/inventory/",
+            expectedMime: "text/html",
+            yardCode: YARD.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+      read: (page, body) => {
+        if (page.kind === "config-guard" || page.kind === "owner-guard") return {};
+
+        if (page.kind === "directory") {
+          return {
+            next: [
+              {
+                key: "cars",
+                kind: "listing",
+                url: "https://yard.example/list",
+                expectedMime: "application/json",
+                yardCode: YARD.code,
+              },
+            ],
+          };
+        }
+
+        const parsed = decodeSimplePayload(PageBody.readText(body));
+
+        return {
+          cars: (parsed.cars ?? []).map((row, idx) => ({
+            yardCode: YARD.code,
+            identityKey: row.stock ?? `id-${idx}`,
+            row,
+          })),
+        };
+      },
+    });
+
+    const http = createHttpTransportAdapter(async (input) => {
+      calls += 1;
+      const url = input instanceof URL ? input.href : input;
+
+      if (url.endsWith("/list")) {
+        return new Response(JSON.stringify({ cars: [{ vin: "1HGCM82633A100001" }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      if (url.endsWith("/config.json")) {
+        return new Response("{}", {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "cf-cache-status": "HIT",
+            age: "274872",
+            "cache-control": "public, max-age=2678400",
+          },
+        });
+      }
+
+      return new Response("<html><body>ok</body></html>", {
+        status: 200,
+        headers: {
+          "content-type": "text/html",
+          "cf-cache-status": "HIT",
+          age: "274872",
+          "cache-control": "public, max-age=2678400",
+        },
+      });
+    });
+
+    const out = await Effect.runPromise(
+      runEngineChunk({
+        definition: shellSource,
+        day: DAY,
+        runId: "uwrench-shell-age",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: { adapters: new Map([["http", http]]) },
+        now: () => 10_000,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(calls).toBe(4);
+    expect(ChunkRunOutcome.$is("Complete")(out)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(out)) {
+      const yardOut = out.outcomes[0];
+      expect(yardOut !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(yardOut)).toBe(true);
+    }
+  });
+
+  test("accepts bigd-style cache HIT without Age header and notes it in run diagnostics", async () => {
+    let calls = 0;
+
+    const http = createHttpTransportAdapter(async () => {
+      calls += 1;
+
+      return new Response(JSON.stringify({ cars: [{ vin: "1HGCM82633A100001" }] }), {
+        status: 200,
+        headers: {
+          "content-type": "application/json",
+          "cf-cache-status": "HIT",
+          "cache-control": "max-age=7200",
+        },
+      });
+    });
+
+    const out = await Effect.runPromise(
+      runEngineChunk({
+        definition: makeSimpleSource(),
+        day: DAY,
+        runId: "bigd-hit-no-age",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: { adapters: new Map([["http", http]]) },
+        now: () => 10_000,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(calls).toBe(1);
+    expect(ChunkRunOutcome.$is("Complete")(out)).toBe(true);
+    expect(
+      out.diagnostics.warnings.some(
+        (w) =>
+          w.includes("Cache HIT without Age header") && w.includes("https://yard.example/list"),
+      ),
+    ).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(out)) {
+      const yardOut = out.outcomes[0];
+      expect(yardOut !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(yardOut)).toBe(true);
+    }
+  });
+
+  test("rejects a 13-hour-old car-list page as not read without network-error retry loops, while accepting 12-hour-old car lists", async () => {
+    const priorCar = makeVehicle("1HGCM82633A100009", {
+      availableDate: "2027-01-01",
+      model: "Accord",
+      stockNumber: "STK-OLD",
+    });
+
+    // 1. Yard-level 13h-old listing page (age=46800): at most 1 cache-bypass retry (2 requests total),
+    // yard kept with old data, and immediate Failed (never RetryLater).
+    let yardCalls = 0;
+
+    const staleYardHttp = createHttpTransportAdapter(async () => {
+      yardCalls += 1;
+
+      return new Response(JSON.stringify({ cars: [{ vin: "1HGCM82633A100001" }] }), {
+        status: 200,
+        headers: {
+          "content-type": "application/json",
+          "cf-cache-status": "HIT",
+          age: "46800",
+        },
+      });
+    });
+
+    const yardOut = await Effect.runPromise(
+      runEngineChunk({
+        definition: makeSimpleSource(),
+        day: DAY,
+        runId: "stale-13h-yard",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: { adapters: new Map([["http", staleYardHttp]]) },
+        priorState: {
+          priorCountsByYard: new Map([[YARD.code, 1]]),
+          priorVehiclesByYard: new Map([[YARD.code, [priorCar]]]),
+        },
+        now: () => 10_000,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(yardCalls).toBe(2);
+    expect(ChunkRunOutcome.$is("Failed")(yardOut)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(yardOut)) {
+      const kept = yardOut.outcomes[0];
+      expect(kept !== undefined && VerifiedYardOutcomes.$is("KeptYard")(kept)).toBe(true);
+
+      if (kept !== undefined && VerifiedYardOutcomes.$is("KeptYard")(kept)) {
+        expect(kept.reason).toBe("unreadable-opening");
+        expect(kept.priorCount).toBe(1);
+        expect(kept.observedCount).toBeNull();
+      }
+    }
+
+    // 2. Sliced car-list pages: 12h-old slice (age=43200) accepted in 1 request; 13h-old slice (age=46800)
+    // rejected as not read in 2 requests, preserving its prior car with its old date.
+    const freshCars = Array.from({ length: 4 }, (_, i) => ({
+      vin: `1HGCM82633A20000${i + 1}`,
+      stock: `STK-F${i + 1}`,
+    }));
+
+    const slicedSource = makeSimpleSource({
+      start: () => ({
+        pages: [
+          {
+            key: "slice-civic",
+            kind: "listing",
+            url: "https://yard.example/civic",
+            expectedMime: "application/json",
+            yardCode: YARD.code,
+            slice: { key: "civic", make: "Honda", model: "Civic", advertisedCount: 4 },
+          },
+          {
+            key: "slice-accord",
+            kind: "listing",
+            url: "https://yard.example/accord",
+            expectedMime: "application/json",
+            yardCode: YARD.code,
+            slice: { key: "accord", make: "Honda", model: "Accord", advertisedCount: 1 },
+          },
+        ],
+        initialState: undefined,
+      }),
+    });
+
+    const sliceCalls = new Map<string, number>();
+
+    const sliceHttp = createHttpTransportAdapter(async (input) => {
+      const url = input instanceof URL ? input.href : input;
+      sliceCalls.set(url, (sliceCalls.get(url) ?? 0) + 1);
+
+      if (url.endsWith("/civic")) {
+        return new Response(JSON.stringify({ cars: freshCars }), {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "cf-cache-status": "HIT",
+            age: String(ENGINE_LIMITS.maxCacheAgeSeconds),
+          },
+        });
+      }
+
+      return new Response(JSON.stringify({ cars: [{ vin: "1HGCM82633A200099" }] }), {
+        status: 200,
+        headers: {
+          "content-type": "application/json",
+          "cf-cache-status": "HIT",
+          age: "46800",
+        },
+      });
+    });
+
+    const sliceOut = await Effect.runPromise(
+      runEngineChunk({
+        definition: slicedSource,
+        day: DAY,
+        runId: "stale-13h-slice",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: { adapters: new Map([["http", sliceHttp]]) },
+        priorState: {
+          priorCountsByYard: new Map([[YARD.code, 5]]),
+          priorVehiclesByYard: new Map([[YARD.code, [priorCar]]]),
+          priorVehiclesByYardSlice: new Map([[`${YARD.code}::accord`, [priorCar]]]),
+        },
+        now: () => 10_000,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(sliceCalls.get("https://yard.example/civic")).toBe(1);
+    expect(sliceCalls.get("https://yard.example/accord")).toBe(2);
+    expect(ChunkRunOutcome.$is("Complete")(sliceOut)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(sliceOut)) {
+      const accepted = sliceOut.outcomes[0];
+      expect(accepted !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(accepted)).toBe(
+        true,
+      );
+
+      if (accepted !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(accepted)) {
+        expect(accepted.observedCount).toBe(4);
+        expect(accepted.keptVehicles.map((k) => k.vin)).toEqual([priorCar.vin]);
+      }
+    }
+  });
+
+  test("accepts REVALIDATED car lists and never retries content parse errors like network errors", async () => {
+    let revalidatedCalls = 0;
+
+    const revalidatedHttp = createHttpTransportAdapter(async () => {
+      revalidatedCalls += 1;
+
+      return new Response(JSON.stringify({ cars: [{ vin: "1HGCM82633A100001" }] }), {
+        status: 200,
+        headers: {
+          "content-type": "application/json",
+          "cf-cache-status": "REVALIDATED",
+        },
+      });
+    });
+
+    const revalidatedOut = await Effect.runPromise(
+      runEngineChunk({
+        definition: makeSimpleSource(),
+        day: DAY,
+        runId: "revalidated-car-list",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: { adapters: new Map([["http", revalidatedHttp]]) },
+        now: () => 10_000,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(revalidatedCalls).toBe(1);
+    expect(ChunkRunOutcome.$is("Complete")(revalidatedOut)).toBe(true);
+
+    let badParseCalls = 0;
+
+    const badParseHttp = createHttpTransportAdapter(async () => {
+      badParseCalls += 1;
+
+      return new Response("not-valid-json", {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const badParseOut = await Effect.runPromise(
+      runEngineChunk({
+        definition: makeSimpleSource(),
+        day: DAY,
+        runId: "content-parse-no-retry",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: { adapters: new Map([["http", badParseHttp]]) },
+        now: () => 10_000,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(badParseCalls).toBe(1);
+    expect(ChunkRunOutcome.$is("Failed")(badParseOut)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(badParseOut)) {
+      const kept = badParseOut.outcomes[0];
+      expect(kept !== undefined && VerifiedYardOutcomes.$is("KeptYard")(kept)).toBe(true);
+
+      if (kept !== undefined && VerifiedYardOutcomes.$is("KeptYard")(kept)) {
+        expect(kept.reason).toBe("unreadable-opening");
+      }
+    }
   });
 });
