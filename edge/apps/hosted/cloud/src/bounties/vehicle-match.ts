@@ -1,6 +1,7 @@
 import { normalizeCanonicalMake } from "@junkyard-index/inventory/canonical-make";
 import { ConsumerModel } from "@junkyard-index/inventory/consumer-model";
 import { VehicleName } from "@junkyard-index/inventory/vehicle-name";
+import { Effect } from "effect";
 import type { SqlClient, Statement } from "effect/sql";
 
 export interface BountyVehicleTarget {
@@ -24,6 +25,7 @@ interface CompiledBountyVehicleQuery {
   readonly compactPatterns: readonly string[];
   readonly regexPatterns: readonly string[];
   readonly tokenGroups: readonly (readonly string[])[];
+  readonly tsQueryBranches: readonly string[];
 }
 
 const TRAILING_CAB_OR_BED =
@@ -98,12 +100,34 @@ function stripBuyerSuffixes(model: string): string {
   return cleaned;
 }
 
+/**
+ * Builds a PostgreSQL `simple` tsquery expression for a phrase so `search.vehicle.words`
+ * GIN index narrows candidates before inspecting JSONB `card` fields.
+ */
+function phraseToTsQuery(phrase: string): string | null {
+  const tokens = phrase.match(/[a-z0-9]+/gu);
+
+  if (!tokens || tokens.length === 0) return null;
+
+  const parts = tokens.map((part, index) => {
+    const isLast = index === tokens.length - 1;
+    const prefixable = isLast && part.length >= 2;
+    const term = prefixable ? `${part}:*` : part;
+
+    // Postgres's `simple` parser tokenizes hyphenated numbers ("F-150") as "-150".
+    return index > 0 && /^\d+$/u.test(part) ? `(${term} | -${term})` : term;
+  });
+
+  return parts.length === 1 ? (parts[0] ?? null) : `(${parts.join(" & ")})`;
+}
+
 function addPhrase(
   phrase: string,
   patterns: Set<string>,
   compactPatterns: Set<string>,
   regexPatterns: Set<string>,
   tokenGroups: (readonly string[])[],
+  tsQueryBranches: Set<string>,
 ) {
   const normalized = normalizeWords(phrase);
 
@@ -115,6 +139,10 @@ function addPhrase(
   if (words.length > 0) tokenGroups.push(words);
 
   if (normalized.includes("-")) tokenGroups.push([normalized]);
+
+  const ts = phraseToTsQuery(normalized);
+
+  if (ts) tsQueryBranches.add(ts);
 
   if (normalized.length <= 2) {
     regexPatterns.add(`(?:^|[^a-z0-9])${escapeRegex(normalized)}(?:$|[^a-z0-9])`);
@@ -129,7 +157,8 @@ function addPhrase(
 
 /**
  * Compiles a buyer's free-text make/model into make aliases, model substring patterns,
- * hyphen-folded compact patterns, anchored badge regexes, and `search_tokens` match groups.
+ * hyphen-folded compact patterns, anchored badge regexes, `search_tokens` match groups,
+ * and GIN-indexable `words` tsquery branches.
  */
 function compileBountyVehicleQuery(rawMake: string, rawModel: string): CompiledBountyVehicleQuery {
   const makeCandidates = bountyMakeCandidates(rawMake);
@@ -147,11 +176,12 @@ function compileBountyVehicleQuery(rawMake: string, rawModel: string): CompiledB
   const compactPatterns = new Set<string>();
   const regexPatterns = new Set<string>();
   const tokenGroups: (readonly string[])[] = [];
+  const tsQueryBranches = new Set<string>();
 
   const roots = [...new Set([primary, secondary].filter(Boolean))];
 
   for (const root of roots) {
-    addPhrase(root, patterns, compactPatterns, regexPatterns, tokenGroups);
+    addPhrase(root, patterns, compactPatterns, regexPatterns, tokenGroups, tsQueryBranches);
 
     const compact = compactText(root);
 
@@ -166,11 +196,25 @@ function compileBountyVehicleQuery(rawMake: string, rawModel: string): CompiledB
       if (prefix && digits) tokenGroups.push([prefix, digits]);
 
       if (makeKey === "MERCEDESBENZ" && prefix && /^\d{3}$/u.test(digits)) {
-        addPhrase(`${prefix}-class`, patterns, compactPatterns, regexPatterns, tokenGroups);
+        addPhrase(
+          `${prefix}-class`,
+          patterns,
+          compactPatterns,
+          regexPatterns,
+          tokenGroups,
+          tsQueryBranches,
+        );
 
         // vPIC stores ML320/ML350/ML500 under "M-Class" while many yards list "ML-Class".
         if (prefix === "ml") {
-          addPhrase("m-class", patterns, compactPatterns, regexPatterns, tokenGroups);
+          addPhrase(
+            "m-class",
+            patterns,
+            compactPatterns,
+            regexPatterns,
+            tokenGroups,
+            tsQueryBranches,
+          );
         }
       }
     }
@@ -183,6 +227,9 @@ function compileBountyVehicleQuery(rawMake: string, rawModel: string): CompiledB
         const cls = mbClass[1];
         const prefixPattern = cls === "m" ? "ml?" : escapeRegex(cls);
         regexPatterns.add(`(?:^|[^a-z0-9])${prefixPattern}[0-9]{2,3}[a-z]?(?:$|[^a-z0-9])`);
+        tsQueryBranches.add(`${cls}:*`);
+
+        if (cls === "m") tsQueryBranches.add("ml:*");
       }
     }
 
@@ -191,13 +238,21 @@ function compileBountyVehicleQuery(rawMake: string, rawModel: string): CompiledB
       const bmwBadge = /^([1-8])\d{2}[a-z]{0,2}$/u.exec(compact);
 
       if (bmwBadge?.[1]) {
-        addPhrase(`${bmwBadge[1]} series`, patterns, compactPatterns, regexPatterns, tokenGroups);
+        addPhrase(
+          `${bmwBadge[1]} series`,
+          patterns,
+          compactPatterns,
+          regexPatterns,
+          tokenGroups,
+          tsQueryBranches,
+        );
       }
 
       const bmwSeries = /^([1-8])\s*series$/u.exec(root);
 
       if (bmwSeries?.[1]) {
         regexPatterns.add(`(?:^|[^a-z0-9])${bmwSeries[1]}[0-9]{2}[a-z]{0,2}(?:$|[^a-z0-9])`);
+        tsQueryBranches.add(`${bmwSeries[1]}:*`);
       }
     }
   }
@@ -208,13 +263,37 @@ function compileBountyVehicleQuery(rawMake: string, rawModel: string): CompiledB
     compactPatterns: [...compactPatterns],
     regexPatterns: [...regexPatterns],
     tokenGroups,
+    tsQueryBranches: [...tsQueryBranches],
   };
+}
+
+function ginPreFilter(
+  sql: SqlClient.SqlClient,
+  compiled: CompiledBountyVehicleQuery,
+): Statement.Fragment | null {
+  const branches: Statement.Fragment[] = [];
+
+  if (compiled.tsQueryBranches.length > 0) {
+    const combined = compiled.tsQueryBranches.join(" | ");
+    branches.push(sql`words @@ to_tsquery('simple', ${combined})`);
+  }
+
+  for (const group of compiled.tokenGroups) {
+    if (group.length === 0) continue;
+
+    branches.push(
+      sql`search_tokens @> ARRAY[${sql.join(",", false)(group.map((t) => sql`${t}`))}]::text[]`,
+    );
+  }
+
+  return branches.length > 0 ? sql`(${sql.or(branches)})` : null;
 }
 
 /** Shared SQL predicate for `search.vehicle` across store, nearby, and puller-alerts. */
 export function bountyVehicleWhere(
   sql: SqlClient.SqlClient,
   target: BountyVehicleTarget,
+  options?: { readonly useIndex?: boolean },
 ): Statement.Fragment {
   const compiled = compileBountyVehicleQuery(target.make, target.model);
 
@@ -257,11 +336,32 @@ export function bountyVehicleWhere(
   }
 
   const modelClause = modelBranches.length > 0 ? sql`(${sql.or(modelBranches)})` : sql`true`;
+  const indexClause = options?.useIndex ? ginPreFilter(sql, compiled) : null;
 
   return sql`year BETWEEN ${target.yearMin} AND ${target.yearMax}
     AND ${makeClause}
+    ${indexClause ? sql`AND ${indexClause}` : sql``}
     AND ${modelClause}
     AND (card->>'isMissing')::boolean IS NOT TRUE`;
+}
+
+/**
+ * Runs a `search.vehicle` query through the GIN `words`/`search_tokens` indexes first so
+ * Postgres avoids scanning thousands of JSONB rows per make, falling back to the full scan
+ * only when the indexed pass returns no rows (e.g. mid-word "Runner" -> "4Runner" or "CRV" -> "CR-V").
+ */
+export function queryWithVehicleIndex<A, E, R>(
+  sql: SqlClient.SqlClient,
+  target: BountyVehicleTarget,
+  read: (where: Statement.Fragment) => Effect.Effect<readonly A[], E, R>,
+): Effect.Effect<readonly A[], E, R> {
+  return Effect.gen(function* () {
+    const narrowed = yield* read(bountyVehicleWhere(sql, target, { useIndex: true }));
+
+    if (narrowed.length > 0) return narrowed;
+
+    return yield* read(bountyVehicleWhere(sql, target, { useIndex: false }));
+  });
 }
 
 function makesMatch(bountyMake: string, vehicleMake: string): boolean {

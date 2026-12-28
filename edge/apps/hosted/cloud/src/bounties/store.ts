@@ -21,7 +21,7 @@ import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { publicName } from "./public-name.ts";
 import { ROUGH_ERROR_MILES, roughDegrees, roughZip } from "./destination.ts";
-import { bountyVehicleWhere } from "./vehicle-match.ts";
+import { queryWithVehicleIndex } from "./vehicle-match.ts";
 
 export class BountyProblem extends Schema.TaggedError<BountyProblem>()("BountyProblem", {
   status: Schema.Literals([400, 401, 403, 404, 409, 503]),
@@ -214,14 +214,16 @@ const findMatchingDonors = Effect.fnUntraced(function* (
         arrival_ts DESC`
     : sql`known DESC, arrival_ts DESC, vin`;
 
-  const vehicleWhere = bountyVehicleWhere(sql, {
-    yearMin: bounty.year_min,
-    yearMax: bounty.year_max,
-    make: bounty.make,
-    model: bounty.model,
-  });
-
-  const rows = yield* sql`SELECT
+  const rows = yield* queryWithVehicleIndex(
+    sql,
+    {
+      yearMin: bounty.year_min,
+      yearMax: bounty.year_max,
+      make: bounty.make,
+      model: bounty.model,
+    },
+    (vehicleWhere) =>
+      sql`SELECT
         count(*) OVER ()::int AS matches,
         vin,
         year,
@@ -240,7 +242,8 @@ const findMatchingDonors = Effect.fnUntraced(function* (
       FROM search.vehicle
       WHERE ${vehicleWhere}
       ORDER BY ${order}
-      LIMIT 3`.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(DonorRow))));
+      LIMIT 3`.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(DonorRow)))),
+  );
 
   const count = rows[0]?.matches ?? 0;
 

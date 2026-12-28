@@ -14,6 +14,7 @@ import {
   bountyMakeCandidates,
   bountyMatchesVehicle,
   bountyVehicleWhere,
+  queryWithVehicleIndex,
   type BountyVehicleTarget,
   type YardVehicleLike,
 } from "./vehicle-match.ts";
@@ -277,25 +278,36 @@ describe("bountyVehicleWhere and end-to-end bounty wiring", () => {
         }
 
         const queryVins = (q: BountyVehicleTarget) =>
+          queryWithVehicleIndex(
+            sql,
+            q,
+            (where) =>
+              sql<{ vin: string }>`SELECT vin FROM search.vehicle
+              WHERE ${where}
+              ORDER BY vin`,
+          ).pipe(Effect.map((rows) => rows.map((r) => r.vin)));
+
+        // Also assert the indexed fast path directly hits Mercedes C-Class, BMW 328i, Silverado, K1500, F-150 without needing fallback
+        const indexedVins = (q: BountyVehicleTarget) =>
           sql<{ vin: string }>`SELECT vin FROM search.vehicle
-            WHERE ${bountyVehicleWhere(sql, q)}
+            WHERE ${bountyVehicleWhere(sql, q, { useIndex: true })}
             ORDER BY vin`.pipe(Effect.map((rows) => rows.map((r) => r.vin)));
 
-        expect(yield* queryVins(target("Mercedes", "C230", 2007, 2007))).toEqual([
+        expect(yield* indexedVins(target("Mercedes", "C230", 2007, 2007))).toEqual([
           "WDBRF52H17A000001",
           "WDBRF52H17A000002",
         ]);
-        expect(yield* queryVins(target("MB", "E350", 2007, 2007))).toEqual(["WDBUF56X27A000003"]);
-        expect(yield* queryVins(target("BMW", "3 Series", 2007, 2007))).toEqual([
+        expect(yield* indexedVins(target("MB", "E350", 2007, 2007))).toEqual(["WDBUF56X27A000003"]);
+        expect(yield* indexedVins(target("BMW", "3 Series", 2007, 2007))).toEqual([
           "WBAVA33597A000004",
         ]);
-        expect(yield* queryVins(target("Chevy", "Silverado1500", 2007, 2007))).toEqual([
+        expect(yield* indexedVins(target("Chevy", "Silverado1500", 2007, 2007))).toEqual([
           "1GCEK19V07E000005",
         ]);
-        expect(yield* queryVins(target("Chevy", "K1500", 1995, 1995))).toEqual([
+        expect(yield* indexedVins(target("Chevy", "K1500", 1995, 1995))).toEqual([
           "1GCEK14K1SZ000006",
         ]);
-        expect(yield* queryVins(target("Ford", "F150 XLT", 2007, 2007))).toEqual([
+        expect(yield* indexedVins(target("Ford", "F150 XLT", 2007, 2007))).toEqual([
           "1FTPW14557F000007",
         ]);
         expect(yield* queryVins(target("Honda", "CRV", 2007, 2007))).toEqual(["JHLRE48507C000008"]);

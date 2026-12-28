@@ -2,9 +2,9 @@ import { milesBetween } from "@junkyard-index/inventory/distance";
 import type { NearbySavedSearchBounty, SavedSearchRow } from "@junkyard-index/search/saved-search";
 import { Effect, Option, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
-import { SqlClient } from "effect/sql";
+import { SqlClient, type Statement } from "effect/sql";
 import { ROUGH_ERROR_MILES } from "./destination.ts";
-import { bountyVehicleWhere } from "./vehicle-match.ts";
+import { queryWithVehicleIndex } from "./vehicle-match.ts";
 import { readOpenBountyCandidates, type OpenBountyCandidate } from "./yard-match.ts";
 
 export interface NearbyBountyMatch {
@@ -55,18 +55,20 @@ const closestDonorWithinRadius = Effect.fnUntraced(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const box = boundingBox(origin, radiusMiles);
-  const vehicleWhere = bountyVehicleWhere(sql, bounty);
 
-  const rows = yield* Schema.decodeUnknownEffect(Schema.Array(CoordRow))(
-    yield* sql`SELECT
+  const rows = yield* queryWithVehicleIndex(sql, bounty, (vehicleWhere) =>
+    sql`SELECT
         (card #>> '{_geoloc,lat}')::float8 AS lat,
         (card #>> '{_geoloc,lng}')::float8 AS lng
       FROM search.vehicle
       WHERE ${vehicleWhere}
         AND (card #>> '{_geoloc,lat}')::float8 BETWEEN ${box.minLat} AND ${box.maxLat}
         AND (card #>> '{_geoloc,lng}')::float8 BETWEEN ${box.minLng} AND ${box.maxLng}
-      LIMIT 25`,
-  ).pipe(Effect.orElseSucceed(() => []));
+      LIMIT 25`.pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(CoordRow))),
+      Effect.orElseSucceed(() => []),
+    ),
+  );
 
   let best: number | null = null;
 
@@ -252,9 +254,8 @@ const hasDonorInWatchedYardsOrStates = Effect.fnUntraced(function* (
   if (yardsLower.length === 0 && statesUpper.length === 0) return false;
 
   const sql = yield* SqlClient.SqlClient;
-  const vehicleWhere = bountyVehicleWhere(sql, bounty);
 
-  const scopeClauses = [];
+  const scopeClauses: Statement.Fragment[] = [];
 
   if (yardsLower.length > 0) {
     scopeClauses.push(sql`lower(coalesce(card->>'locationName', '')) IN ${sql.in(yardsLower)}`);
@@ -264,11 +265,13 @@ const hasDonorInWatchedYardsOrStates = Effect.fnUntraced(function* (
     scopeClauses.push(sql`upper(coalesce(card->>'stateAbbr', '')) IN ${sql.in(statesUpper)}`);
   }
 
-  const rows = yield* sql`SELECT 1 AS hit
+  const rows = yield* queryWithVehicleIndex(sql, bounty, (vehicleWhere) =>
+    sql`SELECT 1 AS hit
     FROM search.vehicle
     WHERE ${vehicleWhere}
       AND (${sql.or(scopeClauses)})
-    LIMIT 1`.pipe(Effect.orElseSucceed(() => []));
+    LIMIT 1`.pipe(Effect.orElseSucceed(() => [])),
+  );
 
   return rows.length > 0;
 });

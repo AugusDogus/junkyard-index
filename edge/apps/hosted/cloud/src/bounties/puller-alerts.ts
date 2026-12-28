@@ -5,7 +5,7 @@ import { SqlClient } from "effect/sql";
 import { liveFormMailConfig } from "../forms/inbox.ts";
 import { sendNightmailEmail } from "../infrastructure/nightmail.ts";
 import { roughZip } from "./destination.ts";
-import { bountyVehicleWhere } from "./vehicle-match.ts";
+import { queryWithVehicleIndex } from "./vehicle-match.ts";
 
 const PULLER_ALERT_RADIUS_MILES = 75;
 const MAX_PULLER_ALERT_RECIPIENTS = 50;
@@ -409,12 +409,10 @@ const findMatchingPullersForBounty = Effect.fnUntraced(function* (bountyId: stri
     shippingCents: bountyRow.shipping_cents,
   };
 
-  const vehicleWhere = bountyVehicleWhere(sql, bounty);
-
   const [yardRows, pullerRows] = yield* Effect.all(
     [
-      Schema.decodeUnknownEffect(Schema.Array(LiveDonorYardRow))(
-        yield* sql`SELECT
+      queryWithVehicleIndex(sql, bounty, (vehicleWhere) =>
+        sql`SELECT
           coalesce(card->>'locationName', '') AS location_name,
           coalesce(card->>'locationCity', '') AS location_city,
           coalesce(card->>'stateAbbr', '') AS state_abbr,
@@ -424,8 +422,11 @@ const findMatchingPullersForBounty = Effect.fnUntraced(function* (bountyId: stri
         FROM search.vehicle
         WHERE ${vehicleWhere}
         GROUP BY 1, 2, 3, 4, 5
-        LIMIT 250`,
-      ).pipe(Effect.orElseSucceed(() => [])),
+        LIMIT 250`.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(LiveDonorYardRow))),
+          Effect.orElseSucceed(() => []),
+        ),
+      ),
       Schema.decodeUnknownEffect(Schema.Array(PullerCandidateRow))(
         yield* sql`SELECT
           p.user_id,
