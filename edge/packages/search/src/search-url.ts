@@ -283,6 +283,8 @@ function update(original: URLSearchParams, url: SearchUrl, locked: readonly Sear
   return SearchUrlOrder.apply(new URLSearchParams(serialize(original, writeValues(url, locked))));
 }
 
+export { FilterRecovery } from "./filter-recovery.ts";
+
 export { RouterSearch } from "./router-search.ts";
 
 export { SearchUrlOrder } from "./search-url-order.ts";

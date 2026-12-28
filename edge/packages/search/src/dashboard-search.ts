@@ -8,7 +8,8 @@ import { expressionFilter } from "./expression-filter.ts";
 import { fullServiceOldestPage } from "./full-service-oldest.ts";
 import { dashboardQuery } from "./dashboard-query.ts";
 import { phraseFields } from "./phrase-index.ts";
-import { GuestPageRows, type FilterRecovery, type FilterRecoveryKind } from "./search-page.ts";
+import { GuestPageRows } from "./search-page.ts";
+import type { FilterRecovery, FilterRecoveryKind } from "./filter-recovery.ts";
 import { isVinTerm, vehicleSelection } from "./search.ts";
 import { atMatchPoint, vehicleMatchReady } from "./vehicle-match.ts";
 import { readPageFreshness, staleConfirmedAt } from "./yard-confirmation.ts";
@@ -388,7 +389,12 @@ function executeDashboardSearch(
   });
 }
 
-function findFilterRecovery(query: ParsedDashboardQuery, access: BuyerAccess, allowTypo: boolean) {
+function findFilterRecovery(
+  query: ParsedDashboardQuery,
+  access: BuyerAccess,
+  allowTypo: boolean,
+  includeFilterRecovery: boolean,
+) {
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const hiddenYards = access.hiddenYards ?? [];
@@ -407,13 +413,74 @@ function findFilterRecovery(query: ParsedDashboardQuery, access: BuyerAccess, al
       query.engines.length > 0 ||
       query.trims.length > 0;
 
+    const hasTextQuery =
+      spec.terms.length > 0 ||
+      query.keywords.fields.length > 0 ||
+      query.keywords.exact.length > 0 ||
+      query.keywords.alternatives.length > 0 ||
+      query.vinGroups !== null;
+
+    if (!includeFilterRecovery && !hasTextQuery) {
+      return { anyExact: 0, recovery: undefined };
+    }
+
+    const textBase = hasTextQuery
+      ? yield* vehicleSelection(
+          {
+            ...spec,
+            service: null,
+            yardNames: [],
+            earliestArrival: null,
+            minimumYear: null,
+            maximumYear: null,
+          },
+          access.hiddenSources,
+          hiddenYards,
+          { allowTypo },
+        )
+      : yield* vehicleSelection(
+          {
+            ...spec,
+            terms: [],
+            service: null,
+            yardNames: [],
+            earliestArrival: null,
+            minimumYear: null,
+            maximumYear: null,
+          },
+          access.hiddenSources,
+          hiddenYards,
+          { allowTypo: false },
+        );
+
+    // Count on the narrow projection whenever the query does not need card JSON,
+    // search_tokens, vin_tokens, or phrase expressions.
+    const canNarrow =
+      !textBase.usesSearchTokens &&
+      !spec.yardNames.length &&
+      !query.vinGroups &&
+      !query.keywords.fields.length &&
+      !query.keywords.exact.length &&
+      !query.keywords.alternatives.length &&
+      !spec.terms.some(isVinTerm);
+
+    const narrow = canNarrow && (yield* vehicleMatchReady);
+    const recoveryTable = narrow ? sql`search.vehicle_match` : sql`search.vehicle`;
+    const joinNear = narrow ? atMatchPoint(sql) : atNearbyYard(sql);
+
     type RelaxableFilter = {
       readonly kind: Exclude<FilterRecoveryKind, "all">;
       readonly predicate: Statement.Fragment;
     };
 
     const activeFilters: RelaxableFilter[] = [];
-    const fixedClauses: Statement.Fragment[] = [];
+    // Filters kept fixed even when clearing all URL filters (for example, a
+    // standalone typed year like "2027" where stripping the year leaves no query).
+    const fixedYearClauses: Statement.Fragment[] = [];
+    // Free accounts unlock states/sources/yards only while an arrival window is active.
+    // Single-filter removals keep this arrival window; "all" (Clear filters) drops both
+    // the facets and this arrival window together.
+    let freeArrivalUnlockerPred: Statement.Fragment | null = null;
 
     if (hasRadius) {
       activeFilters.push({ kind: "radius", predicate: sql`near.near_source IS NOT NULL` });
@@ -424,11 +491,10 @@ function findFilterRecovery(query: ParsedDashboardQuery, access: BuyerAccess, al
     if (hasArrival) {
       const arrivalPred = sql`arrival_ts >= ${spec.earliestArrival} AND arrival_ts <= ${query.upperArrival}`;
 
-      // Free accounts unlock states/sources/yards only while an arrival window is active.
       if (access.tier !== "free" || !hasScopedFacets) {
         activeFilters.push({ kind: "arrivalWindow", predicate: arrivalPred });
       } else {
-        fixedClauses.push(arrivalPred);
+        freeArrivalUnlockerPred = arrivalPred;
       }
     }
 
@@ -442,10 +508,12 @@ function findFilterRecovery(query: ParsedDashboardQuery, access: BuyerAccess, al
       if (spec.maximumYear !== null) yearParts.push(sql`year <= ${spec.maximumYear}`);
       const yearPred = sql.and(yearParts);
 
+      // A typed year alone (e.g. q="2027") has an empty typedYearQuery; keep it fixed
+      // rather than offering a button that would clear the entire search text.
       if (query.hasUrlYearFilter || Boolean(query.typedYearQuery?.trim())) {
         activeFilters.push({ kind: "year", predicate: yearPred });
       } else {
-        fixedClauses.push(yearPred);
+        fixedYearClauses.push(yearPred);
       }
     }
 
@@ -461,7 +529,9 @@ function findFilterRecovery(query: ParsedDashboardQuery, access: BuyerAccess, al
     if (query.states.length) {
       activeFilters.push({
         kind: "states",
-        predicate: sql`lower(card->>'state') IN ${sql.in(query.states)}`,
+        predicate: narrow
+          ? sql`state IN ${sql.in(query.states)}`
+          : sql`lower(card->>'state') IN ${sql.in(query.states)}`,
       });
     }
 
@@ -514,13 +584,6 @@ function findFilterRecovery(query: ParsedDashboardQuery, access: BuyerAccess, al
       });
     }
 
-    const hasTextQuery =
-      spec.terms.length > 0 ||
-      query.keywords.fields.length > 0 ||
-      query.keywords.exact.length > 0 ||
-      query.keywords.alternatives.length > 0 ||
-      query.vinGroups !== null;
-
     const combinedServices = sql`service IN ('self_service','full_service','both')`;
 
     const shownServiceCond =
@@ -541,20 +604,6 @@ function findFilterRecovery(query: ParsedDashboardQuery, access: BuyerAccess, al
     });
 
     if (hasTextQuery) {
-      const textBase = yield* vehicleSelection(
-        {
-          ...spec,
-          service: null,
-          yardNames: [],
-          earliestArrival: null,
-          minimumYear: null,
-          maximumYear: null,
-        },
-        access.hiddenSources,
-        hiddenYards,
-        { allowTypo },
-      );
-
       const extraTextClauses = keywordClauses(sql, query.keywords);
 
       for (const group of query.vinGroups ?? [])
@@ -566,13 +615,18 @@ function findFilterRecovery(query: ParsedDashboardQuery, access: BuyerAccess, al
         ? sql`${textBase.where} ${textBase.filtered ? sql`AND` : sql`WHERE`} ${sql.and(extraTextClauses)}`
         : textBase.where;
 
-      if (activeFilters.length === 0) {
-        if (spec.service !== "full_service" && fixedClauses.length === 0) {
+      if (!includeFilterRecovery || (activeFilters.length === 0 && !freeArrivalUnlockerPred)) {
+        if (
+          activeFilters.length === 0 &&
+          !freeArrivalUnlockerPred &&
+          spec.service !== "full_service" &&
+          fixedYearClauses.length === 0
+        ) {
           return { anyExact: 0, recovery: undefined };
         }
 
         const [check] = yield* Schema.decodeUnknownEffect(FoundRow)(
-          yield* sql`SELECT EXISTS (SELECT 1 FROM search.vehicle ${textWhere}) AS found`,
+          yield* sql`SELECT EXISTS (SELECT 1 FROM ${recoveryTable} ${textWhere}) AS found`,
         );
 
         return { anyExact: check.found ? 1 : 0, recovery: undefined };
@@ -580,10 +634,15 @@ function findFilterRecovery(query: ParsedDashboardQuery, access: BuyerAccess, al
 
       const columns: Statement.Fragment[] = [sql`count(*)::int AS "anyExact"`];
 
+      const singleExtras = [
+        ...fixedYearClauses,
+        ...(freeArrivalUnlockerPred ? [freeArrivalUnlockerPred] : []),
+      ];
+
       for (const [index] of activeFilters.entries()) {
         const remaining = [
           shownServiceCond,
-          ...fixedClauses,
+          ...singleExtras,
           ...activeFilters.flatMap((item, other) => (other === index ? [] : [item.predicate])),
         ];
 
@@ -591,26 +650,31 @@ function findFilterRecovery(query: ParsedDashboardQuery, access: BuyerAccess, al
         columns.push(sql`count(*) FILTER (WHERE ${sql.and(remaining)})::int AS ${alias}`);
       }
 
-      if (activeFilters.length >= 2) {
-        const allCond = fixedClauses.length
-          ? sql.and([shownServiceCond, ...fixedClauses])
+      const includeAll = activeFilters.length >= 2 || freeArrivalUnlockerPred !== null;
+
+      if (includeAll) {
+        const allCond = fixedYearClauses.length
+          ? sql.and([shownServiceCond, ...fixedYearClauses])
           : shownServiceCond;
 
         columns.push(sql`count(*) FILTER (WHERE ${allCond})::int AS "all"`);
       }
 
-      const nearCte = hasRadius
+      // Only join near when at least one single-filter count keeps the radius filter.
+      const needsNearJoin = hasRadius && activeFilters.length >= 2;
+
+      const nearCte = needsNearJoin
         ? nearbyYards(sql, origin, meters, access.hiddenSources, hiddenYards)
         : null;
 
       const recoveryQuery = nearCte
         ? sql`WITH near AS MATERIALIZED (${nearCte})
             SELECT ${sql.join(", ", false)(columns)}
-            FROM search.vehicle AS vehicle
-            LEFT JOIN near ON ${atNearbyYard(sql)}
+            FROM ${recoveryTable} AS vehicle
+            LEFT JOIN near ON ${joinNear}
             ${textWhere}`
         : sql`SELECT ${sql.join(", ", false)(columns)}
-            FROM search.vehicle AS vehicle
+            FROM ${recoveryTable} AS vehicle
             ${textWhere}`;
 
       const [counts] = yield* Schema.decodeUnknownEffect(RecoveryRow)(yield* recoveryQuery);
@@ -624,38 +688,21 @@ function findFilterRecovery(query: ParsedDashboardQuery, access: BuyerAccess, al
 
       const allCount = counts["all"] ?? 0;
 
-      if (activeFilters.length >= 2 && allCount > 0) {
+      if (includeAll && allCount > 0) {
         return { anyExact, recovery: makeRecovery("all", allCount) };
       }
 
       return { anyExact, recovery: undefined };
     }
 
-    if (activeFilters.length === 0) return { anyExact: 0, recovery: undefined };
+    if (activeFilters.length === 0 && !freeArrivalUnlockerPred) {
+      return { anyExact: 0, recovery: undefined };
+    }
 
-    const visBase = yield* vehicleSelection(
-      {
-        ...spec,
-        terms: [],
-        service: null,
-        yardNames: [],
-        earliestArrival: null,
-        minimumYear: null,
-        maximumYear: null,
-      },
-      access.hiddenSources,
-      hiddenYards,
-      { allowTypo: false },
-    );
-
-    if (activeFilters.length === 1 && fixedClauses.length === 0) {
-      const [only] = activeFilters;
-
-      if (!only) return { anyExact: 0, recovery: undefined };
-
+    const readDefaultBrowseCount = Effect.gen(function* () {
       const summed = sql`coalesce(sum(vehicles) FILTER (WHERE ${shownServiceCond}),0)::int AS n`;
 
-      const exactCount = sql`SELECT count(*)::int AS n FROM search.vehicle ${visBase.where} ${visBase.filtered ? sql`AND` : sql`WHERE`} ${shownServiceCond}`;
+      const exactCount = sql`SELECT count(*)::int AS n FROM ${recoveryTable} ${textBase.where} ${textBase.filtered ? sql`AND` : sql`WHERE`} ${shownServiceCond}`;
 
       const [row] = yield* Schema.decodeUnknownEffect(CountRow)(
         yield* defaultCountRows(
@@ -668,47 +715,88 @@ function findFilterRecovery(query: ParsedDashboardQuery, access: BuyerAccess, al
         ),
       );
 
-      if (row.n > 0) return { anyExact: row.n, recovery: makeRecovery(only.kind, row.n) };
+      return row.n;
+    });
+
+    if (
+      activeFilters.length === 1 &&
+      fixedYearClauses.length === 0 &&
+      freeArrivalUnlockerPred === null
+    ) {
+      const [only] = activeFilters;
+
+      if (!only) return { anyExact: 0, recovery: undefined };
+
+      const count = yield* readDefaultBrowseCount;
+
+      if (count > 0) return { anyExact: count, recovery: makeRecovery(only.kind, count) };
 
       return { anyExact: 0, recovery: undefined };
     }
 
-    const nearCte = hasRadius
+    // Combine every single-filter browse count into one statement so each subquery
+    // uses its own best index on the narrow projection with a single round trip.
+    const needsNearJoin = hasRadius && activeFilters.length >= 2;
+
+    const nearCte = needsNearJoin
       ? nearbyYards(sql, origin, meters, access.hiddenSources, hiddenYards)
       : null;
 
-    for (const [index, candidate] of activeFilters.entries()) {
+    const singleExtras = [
+      ...fixedYearClauses,
+      ...(freeArrivalUnlockerPred ? [freeArrivalUnlockerPred] : []),
+    ];
+
+    const subqueries: Statement.Fragment[] = [];
+
+    for (const [index] of activeFilters.entries()) {
       const remaining = activeFilters.filter((_, other) => other !== index);
       const keepsRadius = remaining.some((item) => item.kind === "radius");
 
       const parts = [
         shownServiceCond,
-        ...fixedClauses,
+        ...singleExtras,
         ...remaining.flatMap((item) => (item.kind === "radius" ? [] : [item.predicate])),
       ];
 
-      if (keepsRadius && origin && meters !== null) {
+      if (keepsRadius && origin && meters !== null && !narrow) {
         parts.push(radiusBoundingBox(sql, { ...origin, meters }));
       }
 
-      const where = visBase.filtered
-        ? sql`${visBase.where} AND ${sql.and(parts)}`
+      const where = textBase.filtered
+        ? sql`${textBase.where} AND ${sql.and(parts)}`
         : sql`WHERE ${sql.and(parts)}`;
 
-      const countQuery =
+      const alias = sql.literal(`"f${index}"`);
+
+      subqueries.push(
         keepsRadius && nearCte
-          ? sql`WITH near AS MATERIALIZED (${nearCte})
-              SELECT count(*)::int AS n
-              FROM search.vehicle AS vehicle
-              JOIN near ON ${atNearbyYard(sql)}
-              ${where}`
-          : sql`SELECT count(*)::int AS n
-              FROM search.vehicle AS vehicle
-              ${where}`;
+          ? sql`(SELECT count(*)::int FROM ${recoveryTable} AS vehicle JOIN near ON ${joinNear} ${where}) AS ${alias}`
+          : sql`(SELECT count(*)::int FROM ${recoveryTable} AS vehicle ${where}) AS ${alias}`,
+      );
+    }
 
-      const [row] = yield* Schema.decodeUnknownEffect(CountRow)(yield* countQuery);
+    if (subqueries.length > 0) {
+      const combined = nearCte
+        ? sql`WITH near AS MATERIALIZED (${nearCte}) SELECT ${sql.join(", ", false)(subqueries)}`
+        : sql`SELECT ${sql.join(", ", false)(subqueries)}`;
 
-      if (row.n > 0) return { anyExact: row.n, recovery: makeRecovery(candidate.kind, row.n) };
+      const [counts] = yield* Schema.decodeUnknownEffect(RecoveryRow)(yield* combined);
+
+      for (const [index, candidate] of activeFilters.entries()) {
+        const count = counts[`f${index}`] ?? 0;
+
+        if (count > 0) return { anyExact: count, recovery: makeRecovery(candidate.kind, count) };
+      }
+    }
+
+    if (
+      fixedYearClauses.length === 0 &&
+      (activeFilters.length >= 2 || freeArrivalUnlockerPred !== null)
+    ) {
+      const allCount = yield* readDefaultBrowseCount;
+
+      if (allCount > 0) return { anyExact: allCount, recovery: makeRecovery("all", allCount) };
     }
 
     return { anyExact: 0, recovery: undefined };
@@ -720,9 +808,11 @@ export function searchDashboard(
   now: number,
   access: BuyerAccess,
   yardConfirmedAt?: ReadonlyMap<string, number | null>,
+  options?: { readonly includeFilterRecovery?: boolean },
 ) {
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const includeFilterRecovery = options?.includeFilterRecovery ?? true;
 
     // Legacy comma lists can contain a comma inside a registered yard name.
     const names =
@@ -751,14 +841,14 @@ export function searchDashboard(
     let filterRecovery: FilterRecovery | undefined;
 
     if (page.nbHits === 0 && page.extraFullServiceCount === 0) {
-      const check = yield* findFilterRecovery(query, access, false);
+      const check = yield* findFilterRecovery(query, access, false, includeFilterRecovery);
 
       if (check.anyExact === 0 && exact.hasTypoFallback) {
         const fallback = yield* executeDashboardSearch(query, access, true);
         page = fallback.page;
 
-        if (page.nbHits === 0 && page.extraFullServiceCount === 0) {
-          filterRecovery = (yield* findFilterRecovery(query, access, true)).recovery;
+        if (page.nbHits === 0 && page.extraFullServiceCount === 0 && includeFilterRecovery) {
+          filterRecovery = (yield* findFilterRecovery(query, access, true, true)).recovery;
         }
       } else {
         filterRecovery = check.recovery;
