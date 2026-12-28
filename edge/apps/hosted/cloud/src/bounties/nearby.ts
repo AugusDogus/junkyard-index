@@ -3,6 +3,7 @@ import type { NearbySavedSearchBounty, SavedSearchRow } from "@junkyard-index/se
 import { Effect, Option, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
+import { bountyVehicleSelection } from "./bounty-search.ts";
 import { ROUGH_ERROR_MILES } from "./destination.ts";
 import { readOpenBountyCandidates, type OpenBountyCandidate } from "./yard-match.ts";
 
@@ -53,22 +54,27 @@ const closestDonorWithinRadius = Effect.fnUntraced(function* (
   radiusMiles: number,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const makeLower = bounty.make.trim().toLocaleLowerCase("en-US");
-  const modelToken = bounty.model.trim().toLocaleLowerCase("en-US").split(/\s+/u)[0] ?? "";
-  const modelPattern = modelToken ? `%${modelToken}%` : "%";
   const box = boundingBox(origin, radiusMiles);
+
+  const base = yield* bountyVehicleSelection({
+    yearMin: bounty.yearMin,
+    yearMax: bounty.yearMax,
+    make: bounty.make,
+    model: bounty.model,
+  });
+
+  const extra = sql`(card->>'isMissing')::boolean IS NOT TRUE
+    AND (card #>> '{_geoloc,lat}')::float8 BETWEEN ${box.minLat} AND ${box.maxLat}
+    AND (card #>> '{_geoloc,lng}')::float8 BETWEEN ${box.minLng} AND ${box.maxLng}`;
+
+  const where = base.filtered ? sql`${base.where} AND ${extra}` : sql`WHERE ${extra}`;
 
   const rows = yield* Schema.decodeUnknownEffect(Schema.Array(CoordRow))(
     yield* sql`SELECT
         (card #>> '{_geoloc,lat}')::float8 AS lat,
         (card #>> '{_geoloc,lng}')::float8 AS lng
       FROM search.vehicle
-      WHERE year BETWEEN ${bounty.yearMin} AND ${bounty.yearMax}
-        AND make_aliases @> ARRAY[${makeLower}]::text[]
-        AND lower(card->>'model') LIKE ${modelPattern}
-        AND (card->>'isMissing')::boolean IS NOT TRUE
-        AND (card #>> '{_geoloc,lat}')::float8 BETWEEN ${box.minLat} AND ${box.maxLat}
-        AND (card #>> '{_geoloc,lng}')::float8 BETWEEN ${box.minLng} AND ${box.maxLng}
+      ${where}
       LIMIT 25`,
   ).pipe(Effect.orElseSucceed(() => []));
 

@@ -8,6 +8,8 @@ import { searchSort } from "./search-sort.ts";
 import type { SearchUrl } from "./search-url.ts";
 import { YardType } from "./search-yard-type.ts";
 
+export { buildSearchTokenGroups, compileQueryWords } from "./query-aliases.ts";
+
 const latestYear = () => new Date().getUTCFullYear() + 1;
 const optional = Schema.optionalKey;
 const names = optional(Schema.Array(Schema.String));

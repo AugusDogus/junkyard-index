@@ -1,3 +1,4 @@
+import { VehicleDestination } from "@junkyard-index/inventory/vehicle-destination";
 import { BountyShippingYard } from "@junkyard-index/hosted-cloud-web/bounties";
 import { PgliteClient } from "@effect/sql-pglite";
 import { describe, expect, test } from "bun:test";
@@ -232,8 +233,16 @@ describe("findMatchingShippingYards and shippingYardsResponse", () => {
           "Ace Auto Wreckers",
           "Terryville Auto",
         ]);
+
+        const expectedTilghmansDest = VehicleDestination.resolve({
+          source: "urgiis",
+          detailsUrl: "https://tilghmansautoparts.com/parts/MERCEDES/C230/101/2007",
+        });
+
         expect(nearest[0]?.vehicleCount).toBe(2);
-        expect(nearest[0]?.partsHref).toBe("https://tilghmansautoparts.com/parts/MERCEDES/C230/");
+        expect(nearest[0]?.partsHref).toBe(
+          expectedTilghmansDest.kind === "unavailable" ? null : expectedTilghmansDest.href,
+        );
         expect(nearest[0]?.phone).toBe("(856) 629-6100");
         expect(nearest[0]?.distanceMiles).toBeLessThan(30);
         expect(nearest[1]?.partsHref).toBe(
@@ -265,6 +274,7 @@ describe("findMatchingShippingYards and shippingYardsResponse", () => {
         const bad = HttpServerResponse.toWeb(
           yield* shippingYardsResponse(
             new URL("https://junkyardindex.com/api/bounties/shipping-yards?make=Ford"),
+            () => Effect.succeed({ kind: "unavailable" as const }),
           ),
         );
 

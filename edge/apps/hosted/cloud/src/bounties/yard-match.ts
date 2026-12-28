@@ -3,6 +3,7 @@ import type { LocalYardBounty } from "@junkyard-index/marketing/yard-view";
 import { Effect, Option, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
+import { bountyMatchesVehicle } from "./bounty-search.ts";
 import { ROUGH_ERROR_MILES, roughDegrees } from "./destination.ts";
 
 export interface OpenBountyCandidate {
@@ -26,45 +27,7 @@ export interface YardVehicleCandidate {
   readonly year: number;
   readonly make: string;
   readonly model: string;
-}
-
-const MAKE_CANONICAL = new Map([
-  ["chevy", "chevrolet"],
-  ["vw", "volkswagen"],
-  ["mercedes", "mercedes-benz"],
-  ["mercedes benz", "mercedes-benz"],
-  ["mb", "mercedes-benz"],
-  ["landrover", "land rover"],
-]);
-
-function normalizeMake(raw: string): string {
-  const cleaned = raw.trim().toLocaleLowerCase("en-US").replace(/\s+/gu, " ");
-
-  return MAKE_CANONICAL.get(cleaned) ?? cleaned;
-}
-
-function normalizeModel(raw: string): string {
-  return raw
-    .trim()
-    .toLocaleLowerCase("en-US")
-    .replace(/[^a-z0-9]+/gu, " ")
-    .trim();
-}
-
-function modelsMatch(bountyModel: string, vehicleModel: string): boolean {
-  const target = normalizeModel(bountyModel);
-  const candidate = normalizeModel(vehicleModel);
-
-  if (!target || !candidate) return false;
-
-  if (candidate === target || candidate.includes(target) || target.includes(candidate)) return true;
-
-  const targetTokens = target.split(" ").filter((token) => token.length >= 2);
-  const candidateTokens = new Set(candidate.split(" ").filter((token) => token.length >= 2));
-
-  if (targetTokens.length === 0 || candidateTokens.size === 0) return false;
-
-  return targetTokens.every((token) => candidateTokens.has(token));
+  readonly trim?: string | null | undefined;
 }
 
 export function matchOpenBountiesForYard(
@@ -76,15 +39,10 @@ export function matchOpenBountiesForYard(
   const matched: LocalYardBounty[] = [];
 
   for (const bounty of openBounties) {
-    const bountyMake = normalizeMake(bounty.make);
     let matchingVehiclesCount = 0;
 
     for (const vehicle of vehicles) {
-      if (vehicle.year < bounty.yearMin || vehicle.year > bounty.yearMax) continue;
-
-      if (normalizeMake(vehicle.make) !== bountyMake) continue;
-
-      if (modelsMatch(bounty.model, vehicle.model)) matchingVehiclesCount += 1;
+      if (bountyMatchesVehicle(bounty, vehicle)) matchingVehiclesCount += 1;
     }
 
     const distanceMiles =
@@ -217,6 +175,7 @@ const YardVehicleRow = Schema.Struct({
   year: Schema.Int,
   make: Schema.String,
   model: Schema.String,
+  trim: Schema.NullOr(Schema.String),
 });
 
 export const readYardLocalBountiesResponse = Effect.fnUntraced(function* (slug: string) {
@@ -247,7 +206,7 @@ export const readYardLocalBountiesResponse = Effect.fnUntraced(function* (slug: 
   const vehicles =
     openBounties.length > 0
       ? yield* Schema.decodeUnknownEffect(Schema.Array(YardVehicleRow))(
-          yield* sql`SELECT year, make, model
+          yield* sql`SELECT year, make, model, trim
             FROM inventory.vehicle
             WHERE source = ${yard.source}
               AND location_code = ${yard.code}
