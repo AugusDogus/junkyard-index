@@ -3,11 +3,49 @@ import { join } from "node:path";
 import { buyerTelemetry } from "./alchemy.telemetry.ts";
 import * as Command from "alchemy/Command";
 import { fromEffect } from "alchemy/Output";
+import { Stage } from "alchemy/Stage";
 import { PgClient } from "@effect/sql-pg";
 import { storeMakeBuildInput } from "./src/make-build-input.ts";
-import { Config, Duration, Effect, Option } from "effect";
+import { Config, Deferred, Duration, Effect, Exit, Option } from "effect";
 
-const siteEnvironment = Effect.gen(function* () {
+export const memoizeSiteEnvironment = <A, E, R>(
+  build: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E | Config.ConfigError, R | Stage> => {
+  const cache = new Map<string, Deferred.Deferred<A, E>>();
+
+  return Effect.gen(function* () {
+    const telemetry = yield* buyerTelemetry;
+
+    const key = JSON.stringify([
+      yield* Stage,
+      yield* Config.NonEmptyString("PG_ORIGIN_HOST"),
+      6432,
+      yield* Config.NonEmptyString("PG_ORIGIN_DATABASE"),
+      yield* Config.NonEmptyString("PG_ORIGIN_USER"),
+      telemetry?.token ?? "",
+      telemetry?.host ?? "",
+    ]);
+
+    return yield* Effect.uninterruptibleMask((restore) => {
+      const cached = cache.get(key);
+
+      if (cached !== undefined) return restore(Deferred.await(cached));
+
+      const pending = Deferred.makeUnsafe<A, E>();
+      cache.set(key, pending);
+
+      return restore(build).pipe(
+        Effect.onExit((exit) => {
+          if (Exit.isFailure(exit) && cache.get(key) === pending) cache.delete(key);
+
+          return Deferred.done(pending, exit);
+        }),
+      );
+    });
+  });
+};
+
+const buildSiteEnvironment = Effect.gen(function* () {
   const origin = PgClient.layer({
     host: yield* Config.NonEmptyString("PG_ORIGIN_HOST"),
     port: 6432,
@@ -38,7 +76,9 @@ const siteEnvironment = Effect.gen(function* () {
     CHAIN_PAGES: JSON.stringify(catalog.chains),
     REGION_PAGES: JSON.stringify(catalog.regions),
   };
-}).pipe(Effect.orDie);
+});
+
+const siteEnvironment = memoizeSiteEnvironment(buildSiteEnvironment).pipe(Effect.orDie);
 
 export const marketingSite = Effect.gen(function* () {
   const artifact = yield* Config.option(Config.NonEmptyString("JUNKYARD_SITE_ARTIFACT_DIR"));
