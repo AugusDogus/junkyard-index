@@ -499,3 +499,35 @@ test("rows without a photo are drawn, and rows with one say what to draw if it f
   // Without body types the rows stay as they were.
   expect(yardHtml(model, [])).not.toContain("si-");
 });
+
+test("URG model-page fallback rows show stock number, rewrite the href, and include stock-lookup guidance", () => {
+  const doc = makeYardDocument({ makes: ["Acura"] });
+  const [first] = doc.page.vehicles;
+
+  if (!first) throw new Error("Expected a vehicle");
+
+  const urgModel = {
+    ...doc,
+    yard: { ...doc.yard, source: "urgiis" as const },
+    page: {
+      ...doc.page,
+      vehicles: [
+        {
+          ...first,
+          stockNumber: "UI0212",
+          detailsUrl: "https://tilghmansautoparts.com/used-parts/ACURA/ILX/UI0212/2017",
+        },
+      ],
+    },
+  };
+
+  const html = yardHtml(urgModel, []);
+
+  expect(html).toContain('href="https://tilghmansautoparts.com/used-parts/ACURA/ILX/#UI0212"');
+  expect(html).not.toContain("/UI0212/2017");
+  expect(html).toContain('Stock <span class="sr-only">number </span>UI0212');
+  expect(html).toContain(
+    'title="Opens this yard&#x27;s model list. Look for stock #UI0212 on the page."',
+  );
+  expect(html).toContain("View model list, opens in a new tab");
+});

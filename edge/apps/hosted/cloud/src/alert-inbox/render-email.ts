@@ -191,10 +191,16 @@ function vehicleLines(
 
   if (v.row) out.push(paragraph(words("Row " + v.row + (v.space ? ", Space " + v.space : ""))));
 
+  const stock = v.stockNumber.trim();
+
+  if (stock) out.push(paragraph(words("Stock: " + stock)));
+
   if (dest.kind !== "inventory") {
     out.push(paragraph(words(dest.explanation)));
 
     if (v.vin.trim()) out.push(paragraph(words("VIN: " + v.vin)));
+  } else if (dest.explanation) {
+    out.push(paragraph(words(dest.explanation)));
   }
 
   if (dest.kind !== "unavailable") out.push(paragraph(link(dest.label, dest.href)));

@@ -24,6 +24,10 @@ function vehicleEmbed(
 
   if (vehicle.color) fields.push({ name: "Color", value: vehicle.color, inline: true });
 
+  const stock = vehicle.stockNumber.trim();
+
+  if (stock) fields.push({ name: "Stock", value: stock, inline: true });
+
   if (vehicle.yardConfirmedAt !== undefined)
     fields.push({
       name: "Freshness",
@@ -53,7 +57,7 @@ function vehicleEmbed(
           "](" +
           target +
           ")" +
-          (dest.kind === "manual-search" ? "\n" + dest.explanation : ""),
+          (dest.explanation ? "\n" + dest.explanation : ""),
     color: 0x5865f2,
     fields,
     thumbnail: vehicle.imageUrl ? { url: vehicle.imageUrl } : undefined,

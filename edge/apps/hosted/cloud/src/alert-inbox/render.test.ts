@@ -76,9 +76,9 @@ test("only inbox controls receive unsubscribe URLs and hidden yard links are sup
   expect(email.message.text).not.toContain("Headed to the yard?");
 });
 
-test("a queued alert with a URG sold page links to the vehicle's model page", () => {
-  const stored = "https://caltonautoparts.com/parts/AMERICAN_MOTORS/CONCORD/J04254/1981";
-  const working = "https://caltonautoparts.com/parts/AMERICAN_MOTORS/CONCORD/#J04254";
+test("a queued alert with a URG sold page links to the vehicle's model page with stock guidance", () => {
+  const stored = "https://tilghmansautoparts.com/used-parts/ACURA/ILX/UI0212/2017";
+  const working = "https://tilghmansautoparts.com/used-parts/ACURA/ILX/#UI0212";
 
   const payload = decodeRenderAlert(
     JSON.stringify({
@@ -86,7 +86,14 @@ test("a queued alert with a URG sold page links to the vehicle's model page", ()
       match: {
         count: 1,
         previewVehicles: [
-          { ...old, source: "calton", detailsUrl: stored, availableDate: "2026-11-30" },
+          {
+            ...old,
+            source: "urgiis",
+            locationCode: "tilghmans",
+            stockNumber: "UI0212",
+            detailsUrl: stored,
+            availableDate: "2026-11-30",
+          },
         ],
       },
     }),
@@ -101,7 +108,46 @@ test("a queued alert with a URG sold page links to the vehicle's model page", ()
   for (const text of [email.message.html, email.message.text, JSON.stringify(discord)]) {
     expect(text).toContain(working);
     expect(text).not.toContain(stored);
+    expect(text).toContain("View model list");
+    expect(text).toContain("UI0212");
+    expect(text).toContain("Look for stock #UI0212 on the page.");
   }
+
+  expect(email.message.text).toContain("Stock: UI0212");
+  expect(discord.message.embeds[1]?.fields).toContainEqual({
+    name: "Stock",
+    value: "UI0212",
+    inline: true,
+  });
+
+  // Verified-200 URG host keeps its direct car URL without the fallback note.
+  const direct = "https://eagleautopart.com/parts/FORD/FORD_F150_PICKUP/GI7681/2018";
+
+  const directPayload = decodeRenderAlert(
+    JSON.stringify({
+      ...search,
+      match: {
+        count: 1,
+        previewVehicles: [
+          {
+            ...old,
+            source: "urgiis",
+            locationCode: "eagle-martinsburg",
+            stockNumber: "GI7681",
+            detailsUrl: direct,
+            availableDate: "2026-11-30",
+          },
+        ],
+      },
+    }),
+  );
+
+  const [directEmail] = renderInbox("email", [{ id: "2", payload: directPayload }], [], "group");
+
+  if (!directEmail || directEmail.channel !== "email") throw Error("Expected email.");
+  expect(directEmail.message.html).toContain(direct);
+  expect(directEmail.message.text).toContain("Stock: GI7681");
+  expect(directEmail.message.text).not.toContain("View model list");
 });
 
 test("email digest renders a quiet 1-line nearby bounty footer using net puller payout", () => {

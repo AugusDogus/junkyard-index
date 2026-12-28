@@ -1,4 +1,5 @@
 import { YardPhotoRelay } from "@junkyard-index/inventory/photo-relay";
+import { VehicleDestination } from "@junkyard-index/inventory/vehicle-destination";
 import { Clock, Effect, Match, Option, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
@@ -149,6 +150,14 @@ export function resolvePublicPhotoUrls(rawImageUrl: string | null): ResolvedPubl
     photoUrl: webpUrl,
     photoFallbackUrl: trimmed,
   };
+}
+
+export function resolvePublicDetailsUrl(rawDetailsUrl: string | null): string | null {
+  const trimmed = rawDetailsUrl?.trim();
+
+  if (!trimmed) return null;
+
+  return VehicleDestination.urgModelPageUrl(trimmed, { includeStockAnchor: true }) ?? trimmed;
 }
 
 export const readPublicYardFeed = Effect.fnUntraced(function* (
@@ -310,7 +319,7 @@ export const readPublicYardFeed = Effect.fnUntraced(function* (
       row: v.row,
       space: v.space,
       addedAt: v.added_at,
-      detailsUrl: v.details_url,
+      detailsUrl: resolvePublicDetailsUrl(v.details_url),
     };
   });
 

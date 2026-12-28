@@ -9,6 +9,7 @@ import {
   parseFeedYear,
   parseInternalYardFeedSlug,
   parsePublicYardFeedSlug,
+  resolvePublicDetailsUrl,
   resolvePublicPhotoUrls,
 } from "./response.ts";
 
@@ -68,6 +69,27 @@ test("resolvePublicPhotoUrls builds WebP proxy and absolute R2 URLs safely", () 
   expect(external.photoFallbackUrl).toBe(
     "https://d1vnbry5hm94g5.cloudfront.net/ZY/WD/DF/FG/I-T.jpg",
   );
+});
+
+test("resolvePublicDetailsUrl rewrites broken URG links and keeps unaffected links", () => {
+  expect(
+    resolvePublicDetailsUrl("https://tilghmansautoparts.com/used-parts/ACURA/ILX/UI0212/2017"),
+  ).toBe("https://tilghmansautoparts.com/used-parts/ACURA/ILX/#UI0212");
+
+  expect(
+    resolvePublicDetailsUrl("https://dentonauto.com/used-parts/FORD/FORD_F150_PICKUP/AD6756/2018"),
+  ).toBe("https://dentonauto.com/used-parts/FORD/FORD_F150_PICKUP/#AD6756");
+
+  expect(
+    resolvePublicDetailsUrl(
+      "https://alliedautowrecking.com/parts/FORD/FORD_F350SD_PICKUP/26G091/2002",
+    ),
+  ).toBe("https://alliedautowrecking.com/parts/FORD/FORD_F350SD_PICKUP/26G091/2002");
+
+  expect(resolvePublicDetailsUrl("https://leblancsauto.hollanderstores.com/")).toBe(
+    "https://leblancsauto.hollanderstores.com/",
+  );
+  expect(resolvePublicDetailsUrl(null)).toBeNull();
 });
 
 test("rate limiter enforces 60 requests per minute per client IP", () => {
