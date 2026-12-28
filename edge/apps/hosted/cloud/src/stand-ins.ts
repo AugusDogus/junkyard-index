@@ -9,11 +9,13 @@ const BodyClassRows = Schema.Array(
   Schema.Struct({ pattern: Schema.String, bodyClass: Schema.NullOr(Schema.String) }),
 );
 
-type Car = Omit<BodyFacts, "bodyClass">;
+type Car = Omit<BodyFacts, "bodyClass"> & { readonly id?: string; readonly objectID?: string };
+
+const carKey = (car: Car) => car.objectID ?? car.id ?? car.vin;
 
 /**
- * The shape of each car, by VIN. Reads one primary-key row per VIN pattern, so call it with the
- * cars being shown, not with a whole yard.
+ * The shape of each car, by vehicle key (`objectID` when present, else `vin`). Reads one
+ * primary-key row per VIN pattern, so call it with the cars being shown, not with a whole yard.
  */
 export const readBodyTypes = Effect.fnUntraced(function* (cars: readonly Car[]) {
   const patterns = new Map<string, string>();
@@ -21,7 +23,7 @@ export const readBodyTypes = Effect.fnUntraced(function* (cars: readonly Car[]) 
   for (const car of cars) {
     const pattern = PublishedVehicle.pattern(car.vin, car.year);
 
-    if (pattern !== null) patterns.set(car.vin, pattern);
+    if (pattern !== null) patterns.set(carKey(car), pattern);
   }
 
   const classes = new Map<string, string | null>();
@@ -39,14 +41,16 @@ export const readBodyTypes = Effect.fnUntraced(function* (cars: readonly Car[]) 
   }
 
   return new Map(
-    cars.map((car) => [
-      car.vin,
-      BodyType.resolve({ ...car, bodyClass: classes.get(patterns.get(car.vin) ?? "") }),
-    ]),
+    cars.map((car) => {
+      const key = carKey(car);
+
+      return [key, BodyType.resolve({ ...car, bodyClass: classes.get(patterns.get(key) ?? "") })];
+    }),
   );
 });
 
 const Hit = Schema.Struct({
+  objectID: Schema.optionalKey(Schema.String),
   vin: Schema.String,
   year: Schema.Int,
   make: Schema.String,
@@ -73,7 +77,7 @@ export const withStandIns = Effect.fnUntraced(function* <
       continue;
     }
 
-    const bodyType = bodies.get(hit.vin) ?? null;
+    const bodyType = bodies.get(carKey(hit)) ?? null;
     const drawing = drawingFor({ ...hit, body: bodyType });
 
     if (!hit.imageUrl?.trim()) needed.push({ drawing, body: bodyType });

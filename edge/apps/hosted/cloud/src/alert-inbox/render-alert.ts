@@ -1,5 +1,6 @@
 import type { IngestionSource } from "@junkyard-index/inventory/source";
 import { VehicleDestination } from "@junkyard-index/inventory/vehicle-destination";
+import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import type { HiddenYardRef } from "@junkyard-index/inventory/yard-freshness";
 import { AlertPreview, previewLimit } from "@junkyard-index/search/alert-preview";
 import { Option, Schema } from "effect";
@@ -72,6 +73,25 @@ export function destination(
     } as const;
 
   return VehicleDestination.resolve(vehicle);
+}
+
+export function vehicleIdentifier(
+  vehicle: Pick<RenderVehicle, "vin" | "stockNumber" | "row" | "space">,
+): { readonly label: "VIN" | "Stock # / Row"; readonly value: string } | null {
+  const vin = VehicleKey.displayVin(vehicle.vin)?.trim() ?? "";
+
+  if (vin) return { label: "VIN", value: vin };
+
+  const stock = vehicle.stockNumber.trim();
+  const row = vehicle.row.trim();
+  const space = vehicle.space.trim();
+
+  const parts = [
+    stock ? `Stock #${stock}` : "",
+    row ? `Row ${row}${space ? `, Space ${space}` : ""}` : "",
+  ].filter(Boolean);
+
+  return parts.length > 0 ? { label: "Stock # / Row", value: parts.join(" / ") } : null;
 }
 
 export function combineAlerts(intents: readonly { id: string; payload: RenderAlert }[]) {

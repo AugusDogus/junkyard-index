@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
 import { YardFreshness, type HiddenYardRef } from "@junkyard-index/inventory/yard-freshness";
-import { destination, type RenderAlert, type RenderVehicle } from "./render-alert.ts";
+import {
+  destination,
+  vehicleIdentifier,
+  type RenderAlert,
+  type RenderVehicle,
+} from "./render-alert.ts";
 
 function vehicleEmbed(
   vehicle: RenderVehicle,
@@ -35,8 +40,11 @@ function vehicleEmbed(
       inline: true,
     });
 
-  if (dest.kind !== "inventory" && vehicle.vin.trim())
-    fields.push({ name: "VIN", value: vehicle.vin, inline: false });
+  if (dest.kind !== "inventory") {
+    const id = vehicleIdentifier(vehicle);
+
+    if (id) fields.push({ name: id.label, value: id.value, inline: false });
+  }
 
   const target =
     dest.kind === "unavailable"

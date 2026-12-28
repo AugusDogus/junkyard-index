@@ -2,7 +2,12 @@ import { createHmac } from "node:crypto";
 import { arrivalLabel } from "@junkyard-index/inventory/search-card";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
 import { YardFreshness, type HiddenYardRef } from "@junkyard-index/inventory/yard-freshness";
-import { destination, type RenderAlert, type RenderVehicle } from "./render-alert.ts";
+import {
+  destination,
+  vehicleIdentifier,
+  type RenderAlert,
+  type RenderVehicle,
+} from "./render-alert.ts";
 
 interface NearbyBountyEmailHint {
   readonly count: number;
@@ -197,8 +202,9 @@ function vehicleLines(
 
   if (dest.kind !== "inventory") {
     out.push(paragraph(words(dest.explanation)));
+    const id = vehicleIdentifier(v);
 
-    if (v.vin.trim()) out.push(paragraph(words("VIN: " + v.vin)));
+    if (id) out.push(paragraph(words(id.label === "VIN" ? "VIN: " + id.value : id.value)));
   } else if (dest.explanation) {
     out.push(paragraph(words(dest.explanation)));
   }

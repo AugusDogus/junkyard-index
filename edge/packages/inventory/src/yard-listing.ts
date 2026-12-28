@@ -3,6 +3,7 @@ import { Vehicle } from "./projection.ts";
 import { VehicleName } from "./vehicle-name.ts";
 import { VehicleCardDetails } from "./vehicle-card-details.ts";
 import { VehicleEngine } from "./vehicle-engine.ts";
+import { VehicleKey } from "./vehicle-key.ts";
 
 export const YardListingRow = Vehicle.mapFields(
   Struct.pick([
@@ -49,7 +50,8 @@ function arrival(row: typeof YardListingRow.Type) {
 
 function vehicle(row: typeof YardListingRow.Type) {
   return {
-    vin: row.vin,
+    id: VehicleKey.publicId(row.vin),
+    vin: VehicleKey.displayVin(row.vin) ?? "",
     year: row.year,
     title: [
       row.year,
@@ -76,10 +78,10 @@ function vehicle(row: typeof YardListingRow.Type) {
   };
 }
 
-type Arrival = { readonly vin: string; readonly addedAt: number };
+type Arrival = { readonly id: string; readonly addedAt: number };
 
 function newestFirst(a: Arrival, b: Arrival) {
-  return b.addedAt - a.addedAt || (a.vin < b.vin ? -1 : a.vin > b.vin ? 1 : 0);
+  return b.addedAt - a.addedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
 // A yard repeats a few dozen makes across thousands of cars. Name each spelling once.
@@ -125,7 +127,7 @@ function page(
   const listed = rows
     .flatMap((row) =>
       row.missing_since_at === null && matches(row, makeOf(row.make), scope)
-        ? [{ row, vin: row.vin, addedAt: arrival(row).addedAt }]
+        ? [{ row, id: VehicleKey.publicId(row.vin), addedAt: arrival(row).addedAt }]
         : [],
     )
     .sort(newestFirst);

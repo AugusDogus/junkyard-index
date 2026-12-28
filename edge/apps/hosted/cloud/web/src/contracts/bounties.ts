@@ -230,7 +230,8 @@ export const BountyCommand = Schema.Union([
 export type BountyCommand = typeof BountyCommand.Type;
 
 export const BountyDonorMatch = Schema.Struct({
-  vin: Schema.String,
+  id: Schema.optionalKey(Schema.String),
+  vin: Schema.NullOr(Schema.String),
   year: Schema.Int,
   make: Schema.String,
   model: Schema.String,

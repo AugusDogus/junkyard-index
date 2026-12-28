@@ -638,8 +638,8 @@ function YardView({
             >
               {v.vehicles.map((row) => (
                 <VehicleRow
-                  key={row.vin}
-                  standIn={standIns.get(row.vin)}
+                  key={row.id}
+                  standIn={standIns.get(row.id)}
                   source={y.source}
                   vehicle={row}
                   stale={row.staleLabel}
@@ -788,7 +788,7 @@ export function renderYardView(
     vehicles.flatMap((row) => {
       const standIn = standInFor(row, model.yard, bodyTypes);
 
-      return standIn ? [[row.vin, standIn] as const] : [];
+      return standIn ? [[row.id, standIn] as const] : [];
     }),
   );
 

@@ -481,3 +481,40 @@ test("URG model-page fallback cards link to the model page, show stock, and rend
   expect(directHtml).toContain(">View yard listing</a>");
   expect(directHtml).not.toContain("guest-destination-info-btn");
 });
+
+test("VIN-less card keys StandIn on objectID, shows stock number, and never leaks ~nv1:", () => {
+  const first = renderToStaticMarkup(
+    <VehicleCard
+      card={makeCard({
+        objectID: "~nv1:upullitne:omaha:000000026776:g1",
+        vin: "",
+        stockNumber: "000000026776",
+        bodyType: null,
+        drawing: "covered",
+      })}
+      priority={false}
+      origin={null}
+    />,
+  );
+
+  const second = renderToStaticMarkup(
+    <VehicleCard
+      card={makeCard({
+        objectID: "~nv1:upullitne:omaha:000000026777:g1",
+        vin: "",
+        stockNumber: "000000026777",
+        bodyType: null,
+        drawing: "covered",
+      })}
+      priority={false}
+      origin={null}
+    />,
+  );
+
+  expect(first).toContain("000000026776");
+  expect(first).toContain('href="#si-covered"');
+  expect(first).not.toContain("~nv1:");
+  expect(first).not.toContain("guest-vin");
+  expect(first).not.toContain("vin=");
+  expect(first).not.toBe(second);
+});

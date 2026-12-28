@@ -314,7 +314,7 @@ function NoPhoto({
       <StandIn
         size={size}
         car={{
-          id: card.vin,
+          id: card.objectID,
           drawing,
           body: bodyType ?? null,
           color: card.color,

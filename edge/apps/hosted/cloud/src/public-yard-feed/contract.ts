@@ -25,7 +25,7 @@ const PublicYardInfo = Schema.Struct({
 });
 
 export const PublicYardVehicle = Schema.Struct({
-  vin: Schema.NonEmptyString,
+  vin: Schema.NullOr(Schema.NonEmptyString),
   year: Schema.Number,
   make: Schema.NonEmptyString,
   model: Schema.NonEmptyString,

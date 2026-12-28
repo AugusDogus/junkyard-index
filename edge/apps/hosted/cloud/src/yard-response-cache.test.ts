@@ -1,4 +1,5 @@
 import { PgliteClient } from "@effect/sql-pglite";
+import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import { YardContext } from "@junkyard-index/inventory/yard-context";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
 import { YardListingRow } from "@junkyard-index/inventory/yard-listing";
@@ -644,4 +645,100 @@ test("handles a 12,605-car yard snapshot round-trip, make/model filtering, and S
     const rendered = renderYardView(doc, [], new Map());
     expect(rendered.html.length).toBeGreaterThan(1000);
   }
+}, 30_000);
+
+test("cached ~nv1: yard snapshots round-trip through 19-tuple R2/edge/LRU cache with distinct public ids, blank vin, and zero ~nv1: in HTML", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const t0 = 1_797_000_000_000;
+      const sha = "c".repeat(64);
+      const realVin = "1FTFW1EV0AKA23366";
+      const keyPhoto = "~nv1:pyp:1247:000000026776:g1";
+      const keyNoPhoto = "~nv1:pyp:1247:STK00007:g1";
+
+      yield* sql`INSERT INTO inventory.vin_decode_cache(pattern, data, updated_at)
+        VALUES ('v2:1FTFW1EVAK:2010', '{"bodyClass":"Pickup"}'::jsonb, ${t0})`;
+
+      yield* sql`INSERT INTO inventory.search_visibility VALUES (true, ${t0}, '[]', ${JSON.stringify([{ source: "pyp", publishedAt: t0 }])})`;
+
+      yield* sql`INSERT INTO inventory.yard_page_publication
+        (singleton, context_sha256, facts_sha256, captured_at, pages, taxonomy)
+        VALUES (true, ${sha}, ${sha}, ${t0}, 1, ${JSON.stringify(taxonomySeed)}::jsonb)`;
+
+      yield* sql`INSERT INTO inventory.yard(source, code, name, city, state, lat, lng, updated_at)
+        VALUES ('pyp', '1247', 'Pick Your Part - Elkridge', 'Elkridge', 'MD', 39.2, -76.7, ${t0})`;
+
+      yield* sql`INSERT INTO inventory.crawl_publication(source, yard, day, started_at, digest, accepted, observed, committed_at)
+        VALUES ('pyp', '1247', '2026-12-27', ${t0}, ${sha}, 3, 3, ${t0})`;
+
+      yield* sql`INSERT INTO inventory.vehicle(
+          vin, source, location_code, location_name, location_city, state, state_abbr,
+          year, make, model, color, stock_number, image_url, lat, lng, first_seen_at, last_seen_at
+        ) VALUES
+          (${keyPhoto}, 'pyp', '1247', 'Pick Your Part - Elkridge', 'Elkridge', 'Maryland', 'MD',
+           2012, 'Ford', 'F-150', 'Blue', '000000026776', 'https://cdn.example.test/donor.jpg', 39.2, -76.7, ${t0}, ${t0}),
+          (${keyNoPhoto}, 'pyp', '1247', 'Pick Your Part - Elkridge', 'Elkridge', 'Maryland', 'MD',
+           2011, 'Honda', 'Civic', 'Red', 'STK00007', NULL, 39.2, -76.7, ${t0}, ${t0}),
+          (${realVin}, 'pyp', '1247', 'Pick Your Part - Elkridge', 'Elkridge', 'Maryland', 'MD',
+           2010, 'Ford', 'F-150', 'Silver', 'REAL-1', NULL, 39.2, -76.7, ${t0}, ${t0})`;
+
+      const context = makeSeededContext(3, t0);
+
+      yield* sql`INSERT INTO inventory.native_yard_directory (singleton, inputs, committed_at, taxonomy, catalog)
+        VALUES (true, '[]'::jsonb, ${t0}, ${JSON.stringify(taxonomySeed)}::jsonb,
+          '{"hubs":[],"makes":[],"chains":[],"legacyPypPaths":{}}'::jsonb)`;
+
+      yield* sql`INSERT INTO inventory.native_yard_context (path, source, code, context)
+        VALUES (${context.yard.path.href}, 'pyp', '1247', ${JSON.stringify(context)}::jsonb)`;
+
+      const r2 = memoryBucket();
+      const edge = memoryEdgeCache();
+      const emptyEdge = memoryEdgeCache();
+      const storeA = PublishedSnapshotCache.createStore<readonly (typeof YardListingRow.Type)[]>(2);
+      const storeB = PublishedSnapshotCache.createStore<readonly (typeof YardListingRow.Type)[]>(2);
+      const storeC = PublishedSnapshotCache.createStore<readonly (typeof YardListingRow.Type)[]>(2);
+      const route = parseRoute(context.yard.path.href);
+
+      const readDoc = (store: typeof storeA, edgeCache: EdgeCache) =>
+        readYardPage(context.yard.path.href, route, "canonical", {
+          snapshotBucket: r2.bucket,
+          edgeCache,
+          store,
+        }).pipe(
+          Effect.flatMap((response) =>
+            Effect.promise(async () => {
+              const text = await HttpServerResponse.toWeb(response).text();
+
+              return {
+                text,
+                doc: Schema.decodeUnknownSync(YardResponseDocument)(JSON.parse(text)),
+              };
+            }),
+          ),
+        );
+
+      // 1. Cold DB read populates R2 + edge + storeA LRU.
+      const cold = yield* readDoc(storeA, edge.cache);
+      expect(r2.stats().puts).toBe(1);
+
+      // 2. Cold isolate storeB reads from edge cache (decodes 19-column tuples).
+      const fromEdge = yield* readDoc(storeB, edge.cache);
+
+      // 3. Cold isolate storeC with empty edge cache reads gzipped 19-column tuples from R2.
+      const fromR2 = yield* readDoc(storeC, emptyEdge.cache);
+      expect(r2.stats().gets).toBeGreaterThanOrEqual(2);
+
+      for (const result of [cold, fromEdge, fromR2]) {
+        expect(result.doc.html).toBe(cold.doc.html);
+        expect(result.text).not.toContain("~nv1:");
+        expect(result.doc.html).toContain(realVin);
+        expect(result.doc.html).toContain("000000026776");
+        expect(result.doc.html).toContain("STK00007");
+        expect(result.doc.html).toContain(`data-car="${VehicleKey.publicId(keyPhoto)}"`);
+        expect(result.doc.html.match(/data-yard-vehicle-row/gu)).toHaveLength(3);
+      }
+    }).pipe(Effect.provide(PgliteClient.layer())),
+  );
 }, 30_000);

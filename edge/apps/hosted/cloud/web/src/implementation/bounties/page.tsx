@@ -1474,8 +1474,8 @@ function BountyCard({
               </span>
             </summary>
             <ul className="bounty-donor-rows">
-              {bounty.matchingDonors.map((donor) => (
-                <li key={donor.vin} className="bounty-donor-row">
+              {bounty.matchingDonors.map((donor, index) => (
+                <li key={donor.id ?? donor.vin ?? `donor-${index}`} className="bounty-donor-row">
                   <div className="min-w-0">
                     <div className="text-foreground truncate text-sm font-medium">
                       {donor.year} {donor.make} {donor.model}

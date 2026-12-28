@@ -8,6 +8,7 @@ import {
 import { MakeRoutes, makeRoutes } from "@junkyard-index/inventory/make-route";
 import type { ModelYardContext } from "@junkyard-index/inventory/model-detail";
 import { ModelRoutes, modelRoutesFromRetired } from "@junkyard-index/inventory/model-route";
+import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import { YardDirectoryCapture, yardDirectory } from "@junkyard-index/inventory/yard-directory";
 import { STALE_LABEL_AFTER_MS, YardFreshness } from "@junkyard-index/inventory/yard-freshness";
 import { Effect, Schema } from "effect";
@@ -124,7 +125,7 @@ export const readSiteCarPages = Effect.fnUntraced(function* (
       pages: models.map((page) => ({
         ...page,
         bodyTypes: Object.fromEntries(
-          page.arrivals.map(({ vin }) => [vin, bodyTypes.get(vin) ?? null]),
+          page.arrivals.map(({ vin }) => [VehicleKey.publicId(vin), bodyTypes.get(vin) ?? null]),
         ),
       })),
       routes: modelRoutesFromRetired(pages, history.models),

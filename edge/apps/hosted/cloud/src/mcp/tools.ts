@@ -1,5 +1,6 @@
 import { milesBetween } from "@junkyard-index/inventory/distance";
 import { SearchCard, arrivalLabel } from "@junkyard-index/inventory/search-card";
+import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import { VehicleSpecs } from "@junkyard-index/inventory/vehicle-specs";
 import { YardListing } from "@junkyard-index/inventory/yard-listing";
 import { searchDashboard } from "@junkyard-index/search/dashboard";
@@ -503,7 +504,7 @@ function formatSearchCardForMcp(
   const photoUrl = resolvePublicPhotoUrl(card.imageUrl);
 
   return {
-    vin: card.vin,
+    vin: VehicleKey.displayVin(card.vin) || null,
     title,
     year: card.year,
     make: card.make,
@@ -1113,7 +1114,7 @@ const runGetYardInventory = Effect.fnUntraced(function* (rawArgs: Schema.Json | 
     });
 
     return {
-      vin: normalized.vin,
+      vin: VehicleKey.displayVin(row.vin),
       title: normalized.title,
       year: normalized.year,
       make: normalized.make,

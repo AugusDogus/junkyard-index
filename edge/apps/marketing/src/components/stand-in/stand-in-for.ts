@@ -7,11 +7,11 @@ import type { StandInCar } from "./picture.ts";
 /** A picture whose drawing the catalog named. */
 type ListedStandIn = StandInCar & { readonly drawing: DrawingId };
 
-/** Shapes by VIN. A VIN missing from the map was not looked up, so its row gets no drawing. */
+/** Shapes by listing ID. An ID missing from the map was not looked up, so its row gets no drawing. */
 export type BodyTypes = ReadonlyMap<string, BodyType | null>;
 
 interface Listed {
-  readonly vin: string;
+  readonly id: string;
   readonly make: string;
   readonly model: string;
   readonly year: number;
@@ -22,12 +22,12 @@ interface Listed {
 
 /** The drawings a list needs in its page: only those of cars without a photo. */
 export const neededForList = (
-  cars: readonly { readonly vin: string; readonly imageUrl: string | null }[],
+  cars: readonly { readonly id: string; readonly imageUrl: string | null }[],
   standIns: ReadonlyMap<string, ListedStandIn>,
 ) =>
   writeNeeded(
     cars.flatMap((car) => {
-      const standIn = car.imageUrl?.trim() ? undefined : standIns.get(car.vin);
+      const standIn = car.imageUrl?.trim() ? undefined : standIns.get(car.id);
 
       return standIn ? [standIn] : [];
     }),
@@ -39,12 +39,12 @@ export function standInFor(
   yard: { readonly source: string; readonly code: string; readonly state: string },
   bodies: BodyTypes,
 ): ListedStandIn | undefined {
-  const body = bodies.get(car.vin);
+  const body = bodies.get(car.id);
 
   if (body === undefined) return undefined;
 
   return {
-    id: car.vin,
+    id: car.id,
     drawing: drawingFor({ ...car, body }),
     body,
     color: car.color,
