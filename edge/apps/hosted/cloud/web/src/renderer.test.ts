@@ -824,7 +824,8 @@ test("free-tier /settings/searches empty state lets users create 1 free saved se
   const html = await res.text();
   expect(res.status).toBe(200);
   expect(html).toContain("No saved searches yet");
-  expect(html).toContain("Create a search");
+  expect(html).toContain("Vehicle, make, model, or VIN");
+  expect(html).toContain("Save search");
   expect(html).toContain('href="/search?focus=search"');
   expect(html).toContain("Start 7\u2011day free trial");
   expect(html).toContain('href="/subscribe?tier=full&amp;interval=annual"');
@@ -852,7 +853,9 @@ test("free-tier /settings/searches empty state lets users create 1 free saved se
   const checkoutHtml = await checkoutRes.text();
   expect(checkoutRes.status).toBe(200);
   expect(checkoutHtml).toContain("Subscription active.");
-  expect(checkoutHtml).toContain("Create first search");
+  expect(checkoutHtml).toContain("Set up your first arrival alert");
+  expect(checkoutHtml).toContain("Save &amp; turn on alerts");
+  expect(checkoutHtml).not.toContain("Create first search");
   expect(checkoutHtml).not.toContain("Open parts requests near your yards");
 });
 

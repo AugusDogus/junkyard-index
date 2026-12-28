@@ -267,6 +267,7 @@ export const BuyerEvent = Schema.Union([
       has_filters: Schema.Boolean,
       email_alerts_enabled: Schema.Boolean,
       discord_alerts_enabled: Schema.Boolean,
+      source: Schema.optionalKey(Schema.Literal("settings_starter")),
     }),
   }),
   Schema.Struct({

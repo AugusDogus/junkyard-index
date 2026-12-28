@@ -228,6 +228,7 @@ export function useSavedSearches(enabled: boolean, initialLoad?: SavedSearchLoad
 
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const lastFailureRef = useRef<SavedSearchFailure | null>(null);
   const inFlight = useRef(false);
@@ -258,6 +259,7 @@ export function useSavedSearches(enabled: boolean, initialLoad?: SavedSearchLoad
 
     const controller = new AbortController();
     const generation = cacheGeneration;
+    setRefreshing(true);
 
     const read = request({ signal: controller.signal }).pipe(
       Effect.flatMap((body) =>
@@ -273,6 +275,7 @@ export function useSavedSearches(enabled: boolean, initialLoad?: SavedSearchLoad
 
     void Effect.runPromise(Effect.result(read)).then((result) => {
       if (controller.signal.aborted) return;
+      setRefreshing(false);
 
       if (Result.isSuccess(result)) {
         setCachedSaved(result.success, generation);
@@ -290,6 +293,8 @@ export function useSavedSearches(enabled: boolean, initialLoad?: SavedSearchLoad
   }, [enabled, version, initialLoad]);
 
   function refresh() {
+    setError("");
+    setRefreshing(true);
     invalidateSavedSearchesCache();
     setLoad((current) => (current.kind === "ready" ? current : { kind: "loading" }));
     setVersion((v) => v + 1);
@@ -343,6 +348,7 @@ export function useSavedSearches(enabled: boolean, initialLoad?: SavedSearchLoad
   return {
     load,
     busy,
+    refreshing,
     error,
     lastErrorStatus: () => lastFailureRef.current?.status ?? null,
     lastFailure: () => lastFailureRef.current,

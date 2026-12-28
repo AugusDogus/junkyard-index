@@ -1219,7 +1219,9 @@ export function GuestSearch({
                   event.preventDefault();
                   guestSave.start();
                 }
-              : undefined
+              : accountSave
+                ? (event) => openSaveDialog(event, "inline_prompt")
+                : undefined
           }
           onUpgrade={openUpgrade}
           allYards={yardTypes.length === 0}

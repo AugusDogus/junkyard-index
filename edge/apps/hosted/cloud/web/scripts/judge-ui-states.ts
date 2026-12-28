@@ -1255,6 +1255,24 @@ const CASES: readonly StateCase[] = [
     },
     expectText: "Notify me when a nonexistent arrives",
     forbidText: ["Searching inventory"],
+    interact: async (page) => {
+      await page.evaluate(() => {
+        document.documentElement.dataset.jyiSpaMarker = "alive";
+      });
+      await page.getByRole("link", { name: "Save search for alerts" }).click();
+      const saveDialog = page.locator("dialog.saved-dialog[open]");
+      await saveDialog.waitFor({ state: "visible" });
+      const marker = await page.evaluate(() => document.documentElement.dataset.jyiSpaMarker);
+
+      if (marker !== "alive") {
+        throw new Error(
+          "Clicking Save search for alerts on zero results triggered a full document reload",
+        );
+      }
+
+      await saveDialog.getByRole("button", { name: "Cancel" }).click();
+      await saveDialog.waitFor({ state: "hidden" });
+    },
   },
   {
     name: "search-error-desktop",
@@ -1282,8 +1300,101 @@ const CASES: readonly StateCase[] = [
     theme: "light",
     signedIn: true,
     savedPayload: SAVED_EMPTY,
-    expectText: "No saved searches yet",
+    expectText: "Save & turn on alerts",
     forbidText: ["Loading saved searches"],
+  },
+  {
+    name: "settings-searches-checkout-return-desktop",
+    path: "/settings/searches?checkout=success",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: true,
+    savedPayload: SAVED_EMPTY,
+    expectText: "2006 Honda Civic",
+    forbidText: ["Loading saved searches", "Create first search", "unreadable response"],
+    interact: async (page) => {
+      const createdBodies: string[] = [];
+
+      await page.route("**/api/dashboard/saved-searches", async (route) => {
+        if (route.request().method() === "POST") {
+          createdBodies.push(route.request().postData() ?? "");
+          // Simulate an unconfirmed response (truncated JSON) after the server already committed the save.
+          await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: "{truncated",
+          });
+
+          return;
+        }
+
+        if (createdBodies.length > 0) {
+          // Hold the follow-up GET briefly so we can verify the submit button stays locked.
+          await new Promise((resolve) => setTimeout(resolve, 300));
+        }
+
+        await route.fulfill({
+          status: 200,
+          json:
+            createdBodies.length > 0
+              ? {
+                  owner: "candidate",
+                  tier: "full",
+                  discordReady: true,
+                  searches: [
+                    {
+                      id: "s-inline-1",
+                      name: "2006 Honda Civic",
+                      query: "2006 Honda Civic",
+                      filters: {},
+                      emailAlertsEnabled: true,
+                      discordAlertsEnabled: true,
+                    },
+                  ],
+                }
+              : SAVED_EMPTY,
+        });
+      });
+
+      const input = page.getByLabel("Vehicle, make, model, or VIN");
+      const submit = page.getByRole("button", { name: "Save & turn on alerts" });
+      await input.waitFor({ state: "visible" });
+      await input.fill("2006 Honda Civic");
+      await submit.click();
+      await page.getByText("Checking your saved searches now.").waitFor({ state: "visible" });
+
+      if (!(await submit.isDisabled())) {
+        throw new Error(
+          "Expected submit button to remain disabled while verifying an unconfirmed save",
+        );
+      }
+
+      await page.getByRole("link", { name: "Open saved search 2006 Honda Civic" }).waitFor();
+
+      const parsedBody = createdBodies[0] ? JSON.parse(createdBodies[0]) : null;
+
+      if (
+        createdBodies.length !== 1 ||
+        parsedBody?.action !== "create" ||
+        parsedBody?.query !== "2006 Honda Civic" ||
+        parsedBody?.emailAlertsEnabled !== true ||
+        parsedBody?.discordAlertsEnabled !== true
+      ) {
+        throw new Error(
+          `Expected 1 inline saved-search create payload with alerts enabled, got ${JSON.stringify(createdBodies)}`,
+        );
+      }
+    },
+  },
+  {
+    name: "settings-searches-checkout-return-mobile",
+    path: "/settings/searches?checkout=success",
+    viewport: MOBILE,
+    theme: "light",
+    signedIn: true,
+    savedPayload: SAVED_EMPTY,
+    expectText: "Set up your first arrival alert",
+    forbidText: ["Loading saved searches", "Create first search"],
   },
   {
     name: "settings-searches-free-light",
@@ -1294,16 +1405,18 @@ const CASES: readonly StateCase[] = [
     billingOverview: "none",
     savedPayload: SAVED_FREE_EMPTY,
     settingsPayload: { ...SETTINGS_READY, billing: "none" },
-    expectText: "Create a search",
+    expectText: "Save search",
     forbidText: ["Loading saved searches"],
     interact: async (page) => {
+      await page.getByLabel("Vehicle, make, model, or VIN").waitFor({ state: "visible" });
+      await page.locator('.saved-empty-card button[type="submit"]').waitFor({ state: "visible" });
       await page
         .locator(
           ".saved-empty-card a.saved-btn-secondary[href='/subscribe?tier=full&interval=annual']",
         )
         .waitFor();
       await page
-        .locator(".saved-empty-card a.saved-btn-primary[href='/search?focus=search']")
+        .locator(".saved-empty-card a.saved-btn-secondary[href='/search?focus=search']")
         .waitFor();
     },
   },
