@@ -740,9 +740,9 @@ function YardView({
           >
             Other yards near {y.city}
           </h2>
-          <ul className="mt-4 grid gap-1 sm:grid-cols-2">
+          <ul className="mt-4 grid grid-cols-1 gap-1 sm:grid-cols-2">
             {p.context.nearby.map((n) => (
-              <li key={n.href}>
+              <li key={n.href} className="min-w-0">
                 <a
                   href={n.href}
                   className="hover:bg-muted flex items-center justify-between gap-4 rounded-lg px-3 py-3 transition-colors"

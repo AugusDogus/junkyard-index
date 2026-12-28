@@ -732,3 +732,32 @@ test("yard page keeps distinct ids, stand-ins, seeds, colors, and sort order acr
   expect(html).not.toContain("~nv1:");
   expect(drawings).not.toContain("~nv1:");
 });
+
+test("nearby yards list constrains mobile grid tracks so long names truncate without horizontal overflow", () => {
+  const doc = makeYardDocument();
+
+  const withNearby = {
+    ...doc,
+    context: {
+      ...doc.context,
+      nearby: [
+        {
+          name: "Pick-n-Pull Dallas West - Self-Service Auto Parts",
+          href: "/junkyards/texas/pick-n-pull-dallas-west",
+          city: "Dallas",
+          state: "TX",
+          miles: 9,
+          count: 1185,
+        },
+      ],
+    },
+  };
+
+  const html = yardHtml(withNearby, []);
+
+  const nearbySection =
+    html.match(/<section aria-labelledby="nearby-title"[\s\S]*?<\/section>/u)?.[0] ?? "";
+
+  expect(nearbySection).toContain('<ul class="mt-4 grid grid-cols-1 gap-1 sm:grid-cols-2">');
+  expect(nearbySection).toContain('<li class="min-w-0">');
+});

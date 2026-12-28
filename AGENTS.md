@@ -48,6 +48,7 @@ bun test src         # bun test runner — all unit/integration tests
 
 ### Key gotchas
 
+- **Cloudflare Workers concurrency (PR #1310):** NEVER wait on another request's in-flight `Promise` or Effect `Deferred` (such as the removed `createSingleflight`) inside a Cloudflare Worker. In `workerd`, I/O belongs to the request context that started it; cross-request waits interact with Alchemy `AsyncLocalStorage` and client aborts to trigger 20s hangs and 503s. Share only finished immutable values in a small per-isolate LRU `Map` (each request owns 100% of its I/O), and verify concurrency bursts in real `workerd` or on a Cloudflare preview rather than Bun/Node tests alone.
 - The `next.config.js` imports `./src/env.js` at the top level, so env validation runs on every `next build`/`next dev` unless `SKIP_ENV_VALIDATION=1` is set.
 - Port 3000 can get stuck if a previous dev server wasn't cleanly shut down; delete `.next/dev/lock` and kill stale node processes if you see "is another instance of next dev running?".
 - The Algolia search on `/search` requires valid `NEXT_PUBLIC_ALGOLIA_APP_ID` and `ALGOLIA_SEARCH_API_KEY` values to return results. `ALGOLIA_SEARCH_API_KEY` is server-only and search-only. Browsers get secured keys from `/api/search-key`. Those keys are minted from `ALGOLIA_SEARCH_PARENT_API_KEY`, a search-only key with per-visitor limits (`docs/runbooks/algolia-search-keys.md`). Until that key is set, browsers receive `ALGOLIA_SEARCH_API_KEY` unrestricted. Dummy values will render an empty search.
