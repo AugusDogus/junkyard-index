@@ -2,15 +2,34 @@ import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { VerifiedYardOutcomes } from "../engine/brand.ts";
+import { ENGINE_LIMITS } from "../engine/limits.ts";
 import { createInMemoryPhotoMirror } from "../engine/photo-mirror.ts";
-import { Schema, YardService, type CensusVehicle, type IngestionDay } from "../engine/public.ts";
-import { ChunkRunOutcome } from "../engine/runner.ts";
-import { replayRecordedRun, type RecordedPageEntry } from "../testing/replay.ts";
+import { EngineProgress, type EngineCursorEnvelope } from "../engine/progress.ts";
+import {
+  Schema,
+  YardService,
+  type CensusVehicle,
+  type IngestionDay,
+  type TransportKind,
+} from "../engine/public.ts";
+import { ChunkRunOutcome, runEngineChunk } from "../engine/runner.ts";
+import {
+  TransportFailure,
+  createHttpTransportAdapter,
+  type TransportAdapter,
+  type TransportRegistry,
+} from "../engine/transport.ts";
+import {
+  createInMemoryPartStore,
+  replayRecordedRun,
+  type RecordedPageEntry,
+} from "../testing/replay.ts";
 import {
   VINPLUS_API,
   VINPLUS_APP_ORIGIN,
   VINPLUS_SEARCH_URL,
   createVinplusApiOnlySource,
+  stableYardSmartPhotoUrl,
 } from "../platforms/vinplus.ts";
 import { VINPLUS_SOURCE } from "./vinplus.ts";
 
@@ -925,5 +944,351 @@ describe("VinPlus 7-yard API-only source module", () => {
     expect(summary).toContain("network-error=1");
     expect(summary).toContain("bad-content-type=1");
     expect(summary).toContain("stale-cache-404=1");
+  });
+
+  test("never publishes an expired or cross-VIN mirrored photo when a Lubbock listing has no photo", async () => {
+    const lubbockYard = {
+      code: "lubbock",
+      name: "Pick Ur Part",
+      operator: "Pick Ur Part",
+      address: "4125 E Slaton Rd",
+      city: "Lubbock",
+      state: "TX",
+      stateName: "Texas",
+      postalCode: "79404",
+      phone: null,
+      email: null,
+      lat: 33.520132845259,
+      lng: -101.780012462231,
+      websiteUrl: `${VINPLUS_APP_ORIGIN}/parts/pick-ur-part`,
+      service: YardService.resolve("vinplus", "lubbock"),
+      initialMinimumCount: 1,
+    };
+
+    const source = createVinplusApiOnlySource({
+      source: "vinplus",
+      baseUrl: VINPLUS_APP_ORIGIN,
+      yards: [
+        {
+          operatorId: "pick_ur_part",
+          vendorName: "Lubbock",
+          stockPattern: /^(?:X?PUP\d{1,12}|\d{12})$/u,
+          appUrl: `${VINPLUS_APP_ORIGIN}/parts/pick-ur-part`,
+          configUrl: `${VINPLUS_API}/api/yard-info/pick_ur_part`,
+          requireVinCheckDigit: true,
+          photoPolicy: {
+            kind: "mirror",
+            resolveMirror: (raw) => {
+              if (raw === null) return null;
+              const trimmed = raw.trim();
+
+              return stableYardSmartPhotoUrl(trimmed) !== null ? { sourceUrl: trimmed } : null;
+            },
+          },
+          yard: lubbockYard,
+        },
+      ],
+    });
+
+    const expiredSameVin = validVin("1FAHP3FN", "AW800001");
+    const reusedStockOldVin = validVin("1FAHP3FN", "AW800002");
+    const reusedStockNewVin = validVin("1FAHP3FN", "AW800003");
+    const activeReuseVin = validVin("1FAHP3FN", "AW800004");
+
+    const expiredPriorUrl = `https://junkyardindex.com/api/inventory-photos/m/2026-01/${SAMPLE_HASH}`;
+    const freshPriorUrl = `https://junkyardindex.com/api/inventory-photos/m/2026-12/${SAMPLE_HASH}`;
+
+    const makePrior = (vin: string, stockNumber: string, imageUrl: string): CensusVehicle => ({
+      source: "vinplus",
+      vin,
+      year: 2015,
+      make: "Ford",
+      model: "FOCUS",
+      color: null,
+      stockNumber,
+      imageUrl,
+      availableDate: "2026-01-15",
+      locationCode: "lubbock",
+      locationName: lubbockYard.name,
+      locationCity: lubbockYard.city,
+      state: lubbockYard.stateName,
+      stateAbbr: lubbockYard.state,
+      lat: lubbockYard.lat,
+      lng: lubbockYard.lng,
+      section: null,
+      row: "1",
+      space: null,
+      detailsUrl: lubbockYard.websiteUrl,
+      partsUrl: null,
+      pricesUrl: null,
+      engine: null,
+      trim: null,
+      transmission: null,
+    });
+
+    const mirror = createInMemoryPhotoMirror({
+      appOrigin: "https://junkyardindex.com",
+      fetchImpl: async () =>
+        new Response(SAMPLE_JPEG, { status: 200, headers: { "content-type": "image/jpeg" } }),
+    });
+
+    const rows = [
+      // (a) Same VIN with an 11-month-old mirrored URL, listing now has no photo -> MUST be null.
+      { stock: "000000800001", vin: expiredSameVin, imageUrl: null },
+      // (b) Reused stock number on a DIFFERENT VIN, listing has no photo -> MUST be null.
+      { stock: "000000800002", vin: reusedStockNewVin, imageUrl: null },
+      // Control: Same VIN with active YardSmart photo and recent mirrored URL -> still reuses without download.
+      {
+        stock: "000000800004",
+        vin: activeReuseVin,
+        imageUrl: "https://api.yardsmartapp.com/rails/active_storage/blobs/redirect/tok/active.jpg",
+      },
+    ] as const;
+
+    const result = await Effect.runPromise(
+      replayRecordedRun({
+        definition: source,
+        recording: {
+          source: "vinplus",
+          day: DAY,
+          runId: "vinplus-lubbock-no-stale-or-cross-vin-photo",
+          pages: [makeConfigPage("pick_ur_part")],
+        },
+        baseTimeMs: Date.parse("2026-12-27T06:00:00.000Z"),
+        photoMirror: mirror,
+        priorState: {
+          priorCountsByYard: new Map([["lubbock", 3]]),
+          priorVehiclesByYard: new Map([
+            [
+              "lubbock",
+              [
+                makePrior(expiredSameVin, "000000800001", expiredPriorUrl),
+                makePrior(reusedStockOldVin, "000000800002", freshPriorUrl),
+                makePrior(activeReuseVin, "000000800004", freshPriorUrl),
+              ],
+            ],
+          ]),
+        },
+        wrapFetch: (baseFetch) => async (input, init) => {
+          const url = input instanceof URL ? input.href : input;
+
+          if (url !== VINPLUS_SEARCH_URL) return baseFetch(input, init);
+          const body = decodeSearchReq(String(init?.body ?? "{}"));
+
+          return new Response(
+            JSON.stringify({
+              success: true,
+              match_count: rows.length,
+              matches: rows.map((r) => ({
+                stock: r.stock,
+                year: 2015,
+                yardLocation: "Lubbock",
+                sourceSystem: "yardsmart",
+                vin: r.vin,
+                make: "FORD",
+                model: "FOCUS",
+                dateAdded: "2026-12-26T09:00:00.000-05:00",
+                imageUrl: r.imageUrl,
+              })),
+              search_criteria: {
+                yard_id: body.yard_id,
+                year_min: body.year_min,
+                year_max: body.year_max,
+                make: body.make,
+                model: body.model,
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
+
+    const byVin = new Map(result.vehicles.map((e) => [e.vehicle.vin, e.vehicle]));
+    expect(byVin.get(expiredSameVin)?.imageUrl).toBeNull();
+    expect(byVin.get(reusedStockNewVin)?.imageUrl).toBeNull();
+    expect(byVin.get(activeReuseVin)?.imageUrl).toBe(freshPriorUrl);
+    expect(mirror.downloadCount()).toBe(0);
+  });
+
+  test("HEAD photo-check circuit breaker short-circuits remaining checks for a yard after 5 consecutive timeouts", async () => {
+    const usAutoYard = {
+      code: "sterling-heights",
+      name: "US Auto Supply of Sterling Heights",
+      operator: "US Auto Supply of Sterling Heights",
+      address: "7575 18 1/2 Mile Rd",
+      city: "Sterling Heights",
+      state: "MI",
+      stateName: "Michigan",
+      postalCode: "48314",
+      phone: null,
+      email: null,
+      lat: 42.601893504252,
+      lng: -83.036124488316,
+      websiteUrl: `${VINPLUS_APP_ORIGIN}/parts/us-auto-supply`,
+      service: YardService.resolve("vinplus", "sterling-heights"),
+      initialMinimumCount: 1,
+    };
+
+    const source = createVinplusApiOnlySource({
+      source: "vinplus",
+      baseUrl: VINPLUS_APP_ORIGIN,
+      yards: [
+        {
+          operatorId: "us_auto_supply",
+          vendorName: "US Auto Supply",
+          stockPattern: /^STK\d{6}$/u,
+          appUrl: `${VINPLUS_APP_ORIGIN}/parts/us-auto-supply`,
+          configUrl: `${VINPLUS_API}/api/yard-info/us_auto_supply`,
+          requireVinCheckDigit: true,
+          photoPolicy: {
+            kind: "head-check",
+            validateUrl: (raw, stock) =>
+              raw?.trim() === `https://usautosupplymi.com/inventory-photos/${stock}.jpg`
+                ? raw.trim()
+                : null,
+          },
+          yard: usAutoYard,
+        },
+      ],
+    });
+
+    const TOTAL_CARS = 12;
+
+    const rows = Array.from({ length: TOTAL_CARS }, (_, idx) => ({
+      stock: `STK3000${String(idx + 1).padStart(2, "0")}`,
+      vin: validVin("1FAHP3FN", `AW3000${String(idx + 1).padStart(2, "0")}`),
+    }));
+
+    const configPage = makeConfigPage("us_auto_supply");
+    const headAttemptedUrls: string[] = [];
+
+    const baseHttp = createHttpTransportAdapter(async (input, init) => {
+      const url = input instanceof URL ? input.href : input;
+
+      if (url === configPage.envelope.request.url) {
+        return new Response(configPage.bodyText, {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      if (url === VINPLUS_SEARCH_URL) {
+        const body = decodeSearchReq(String(init?.body ?? "{}"));
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            match_count: rows.length,
+            matches: rows.map((r) => ({
+              stock: r.stock,
+              year: 2015,
+              yardLocation: "US Auto Supply",
+              sourceSystem: "crush",
+              vin: r.vin,
+              make: "FORD",
+              model: "FOCUS",
+              dateAdded: "2026-12-26T09:00:00.000",
+              imageUrl: `https://usautosupplymi.com/inventory-photos/${r.stock}.jpg`,
+            })),
+            search_criteria: {
+              yard_id: body.yard_id,
+              year_min: body.year_min,
+              year_max: body.year_max,
+              make: body.make,
+              model: body.model,
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      throw new Error(`Unexpected URL ${url}`);
+    });
+
+    const timeoutHeadAdapter: TransportAdapter = {
+      kind: "proxy",
+      name: "timeout-head-proxy",
+      send: (req) => {
+        if (req.method === "HEAD") {
+          headAttemptedUrls.push(req.url);
+
+          return Effect.fail(
+            TransportFailure.Timeout({
+              url: req.url,
+              detail: `Timed out after ${req.timeoutMs} ms.`,
+            }),
+          );
+        }
+
+        return baseHttp.send(req);
+      },
+    };
+
+    const transports: TransportRegistry = {
+      adapters: new Map<TransportKind, TransportAdapter>([["proxy", timeoutHeadAdapter]]),
+    };
+
+    const partStore = createInMemoryPartStore();
+    let clockMs = Date.parse("2026-12-27T06:00:00.000Z");
+    let cursor: EngineCursorEnvelope | null = null;
+    let finalOutcome: ChunkRunOutcome | null = null;
+    const warnings: string[] = [];
+
+    for (let chunk = 0; chunk < 10; chunk += 1) {
+      const outcome: ChunkRunOutcome = await Effect.runPromise(
+        runEngineChunk({
+          definition: source,
+          day: DAY,
+          runId: "vinplus-head-circuit-breaker",
+          cursor: cursor === null ? null : structuredClone(cursor),
+          partStore,
+          transports,
+          now: () => clockMs,
+          sleep: (ms) => Effect.sync(() => void (clockMs += ms)),
+          onWarning: (w) => void warnings.push(w),
+        }),
+      );
+
+      if (ChunkRunOutcome.$is("Continue")(outcome)) {
+        cursor = outcome.cursor;
+        continue;
+      }
+
+      finalOutcome = outcome;
+      break;
+    }
+
+    expect(finalOutcome !== null && ChunkRunOutcome.$is("Complete")(finalOutcome)).toBe(true);
+
+    if (finalOutcome === null || !ChunkRunOutcome.$is("Complete")(finalOutcome)) return;
+
+    const yardOutcome = finalOutcome.outcomes[0];
+    expect(yardOutcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(yardOutcome)).toBe(
+      true,
+    );
+
+    // Only 5 HEAD requests were sent; remaining 7 were short-circuited without HTTP I/O.
+    expect(headAttemptedUrls).toHaveLength(ENGINE_LIMITS.photoCircuitBreakerThreshold);
+
+    const vehicles = (
+      await Promise.all(
+        finalOutcome.vehicleParts.map((ref) =>
+          Effect.runPromise(EngineProgress.readVehiclePart(partStore, ref)),
+        ),
+      )
+    ).flat();
+
+    expect(vehicles).toHaveLength(TOTAL_CARS);
+    expect(vehicles.every((e) => e.vehicle.imageUrl === null)).toBe(true);
+
+    const circuitWarnings = warnings.filter((w) =>
+      w.includes("Photo HEAD circuit breaker tripped for sterling-heights"),
+    );
+
+    expect(circuitWarnings).toHaveLength(1);
+    expect(circuitWarnings[0]).toContain("5 consecutive timeouts/transport errors");
   });
 });

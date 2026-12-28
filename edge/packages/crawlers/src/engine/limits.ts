@@ -29,6 +29,7 @@ export const ENGINE_LIMITS = {
   photoMirrorTimeoutMs: 12_000,
   photoMirrorSpacingMs: 200,
   maxPhotoMirrorsPerChunk: 50,
+  photoCircuitBreakerThreshold: 5,
 } as const;
 
 const BOUNDS = {

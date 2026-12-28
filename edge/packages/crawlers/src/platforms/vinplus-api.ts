@@ -38,9 +38,6 @@ import {
   type VinplusYardState,
 } from "./vinplus-protocol.ts";
 
-const PRESERVED_PHOTO_RE =
-  /^https:\/\/[^/]+\/api\/inventory-photos\/(?:m\/\d{4}-(?:0[1-9]|1[0-2])\/)?[a-f0-9]{64}$/u;
-
 export interface VinplusApiOnlyYardConfig extends VinplusYardCommonConfig {
   readonly operatorId: string;
   readonly locationId?: string | null | undefined;
@@ -379,9 +376,6 @@ export function createVinplusApiOnlySource(
             return;
           }
 
-          const stockKey = record.stock.trim().toUpperCase();
-          const priorPhoto = priorPhotos.get(stockKey) ?? null;
-
           if (yard.photoPolicy.kind === "none") {
             cars.push({ yardCode, identityKey: record.stock, row: { ...match, imageUrl: null } });
 
@@ -396,6 +390,8 @@ export function createVinplusApiOnlySource(
 
               return;
             }
+
+            const priorPhoto = priorPhotos.get(record.stock.trim().toUpperCase()) ?? null;
 
             if (priorPhoto === candidate) {
               cars.push({
@@ -439,13 +435,10 @@ export function createVinplusApiOnlySource(
 
           const mirrorReq = yard.photoPolicy.resolveMirror(match.imageUrl, record.stock);
 
-          const fallbackPreserved =
-            priorPhoto !== null && PRESERVED_PHOTO_RE.test(priorPhoto) ? priorPhoto : null;
-
           cars.push({
             yardCode,
             identityKey: record.stock,
-            row: { ...match, imageUrl: fallbackPreserved },
+            row: { ...match, imageUrl: null },
             photoMirror: mirrorReq ?? undefined,
           });
         },

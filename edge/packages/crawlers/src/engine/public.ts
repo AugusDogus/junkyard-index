@@ -404,7 +404,6 @@ export type EmptyPageSignal =
 
 export interface PhotoMirrorRequest {
   readonly sourceUrl: string;
-  readonly stableKey: string;
 }
 
 export type PhotoMirrorResult =

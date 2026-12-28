@@ -22,10 +22,9 @@ import type {
   YardOutcome,
 } from "./public.ts";
 import { finalizeRunYards } from "./runner-finalize.ts";
+import { drainPendingPhotoMirrors, flushPhotoDiagnosticWarnings } from "./runner-photos.ts";
 import {
-  drainPendingPhotoMirrors,
   executeSinglePageStep,
-  flushPhotoDiagnosticWarnings,
   mergeSyntheticFacts,
   resolveAllYards,
   syntheticFacts,
@@ -129,6 +128,9 @@ function toStepState<TState extends JsonValue | undefined>(
     rejectedDetails: [],
     photoCheckFailures: new Map(),
     photoMirrorWarnings: new Map(),
+    photoCircuitByKey: Object.fromEntries(
+      Object.entries(b.photoCircuitByKey ?? {}).map(([k, v]) => [k, { ...v }]),
+    ),
     counts: { ...b.counts },
     sourceClaimedTotal: b.sourceClaimedTotal,
     // SAFETY: b.sourceState was initialized from TState.
@@ -329,9 +331,15 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       vehicleParts: readonly VehiclePartRef[] = state.vehicleParts,
       retryLaterCount = progress.retryLaterCount,
     ): EngineProgressV1<TState> => {
-      const { pendingPhotoMirrors: _prevPending, ...baseProgress } = progress;
+      const {
+        pendingPhotoMirrors: _prevPending,
+        photoCircuitByKey: _prevCircuit,
+        ...baseProgress
+      } = progress;
 
-      const next: EngineProgressV1<TState> = {
+      const hasCircuitState = Object.keys(state.photoCircuitByKey).length > 0;
+
+      let next: EngineProgressV1<TState> = {
         ...baseProgress,
         retryLaterCount,
         waiting: state.waiting,
@@ -349,9 +357,15 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         sourceState: state.sourceState,
       };
 
-      return state.pendingPhotoMirrors.length > 0
-        ? { ...next, pendingPhotoMirrors: state.pendingPhotoMirrors }
-        : next;
+      if (state.pendingPhotoMirrors.length > 0) {
+        next = { ...next, pendingPhotoMirrors: state.pendingPhotoMirrors };
+      }
+
+      if (hasCircuitState) {
+        next = { ...next, photoCircuitByKey: state.photoCircuitByKey };
+      }
+
+      return next;
     };
 
     const flushAndPack = (retryLaterCount?: number) =>
@@ -369,6 +383,7 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         photoMirror: input.photoMirror,
         now,
         sleep,
+        emitWarning,
       });
 
     if (state.pendingPhotoMirrors.length > 0) {
