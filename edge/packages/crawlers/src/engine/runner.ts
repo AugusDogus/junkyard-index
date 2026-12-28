@@ -91,7 +91,7 @@ export interface RunEngineChunkInput<TRow, TState extends JsonValue | undefined>
   readonly cursorSoftLimitBytes?: number | undefined;
 }
 
-const TRANSIENT_KEPT = new Set<KeptYardReason>(["transport-blocked", "unreadable-opening"]);
+const TRANSIENT_KEPT = new Set<KeptYardReason>(["transport-blocked"]);
 
 const readAllVehicles = (store: EnginePartStore, parts: readonly VehiclePartRef[]) =>
   Effect.forEach(parts, (ref) => EngineProgress.readVehiclePart(store, ref)).pipe(
@@ -413,7 +413,7 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         ? ChunkRunOutcome.RetryLater({
             cursor,
             retryAfterMs: computeDeferredCooldownMs(null, limits),
-            reason: `All ${kept.length} yard(s) kept due to transient block or unreadable opening; retrying later today.`,
+            reason: `All ${kept.length} yard(s) kept due to transient transport block; retrying later today.`,
             outcomes: finalized.outcomes,
             diagnostics: diag(),
           })

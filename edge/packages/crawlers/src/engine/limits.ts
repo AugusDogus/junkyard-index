@@ -16,7 +16,7 @@ export const ENGINE_LIMITS = {
   maxPagesPerChunk: 50,
   maxAttemptsPerPage: 3,
   maxRetryLaterAttempts: 4,
-  maxCacheAgeSeconds: 300,
+  maxCacheAgeSeconds: 43_200,
   chunkWorkBudgetMs: 180_000,
   cursorWarnBytes: 512 * 1024,
   cursorSoftLimitBytes: 1_048_576,

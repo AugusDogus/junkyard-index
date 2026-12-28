@@ -205,6 +205,7 @@ export interface PageBody {
 }
 
 const CACHED_STATUS = new Set(["HIT", "STALE", "UPDATING", "REVALIDATED"]);
+const STALE_STATUS = new Set(["STALE", "UPDATING"]);
 
 export const PageBody = {
   isServedFromCache(cache: PageCacheMetadata): boolean {
@@ -215,12 +216,17 @@ export const PageBody = {
     );
   },
 
+  isCacheHitWithoutAge(cache: PageCacheMetadata): boolean {
+    const cf = cache.cfCacheStatus?.trim().toUpperCase() ?? null;
+
+    return cf === "HIT" && cache.ageSeconds === null;
+  },
+
   isStaleOrOverAged(cache: PageCacheMetadata, maxAgeSec: number): boolean {
     const cf = cache.cfCacheStatus?.trim().toUpperCase() ?? null;
 
     return (
-      (cf !== null && cf !== "HIT" && CACHED_STATUS.has(cf)) ||
-      (cf === "HIT" && cache.ageSeconds === null) ||
+      (cf !== null && STALE_STATUS.has(cf)) ||
       (cache.ageSeconds !== null && cache.ageSeconds > maxAgeSec)
     );
   },

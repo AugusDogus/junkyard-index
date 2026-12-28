@@ -206,13 +206,13 @@ function isolateFailedPage<TRow, TState extends JsonValue | undefined>(
 
   state.waiting.unshift(page);
 
-  return unscopedMode === "failed"
-    ? { kind: "failed", reason: detail }
-    : {
+  return unscopedMode === "retry-later"
+    ? {
         kind: "retry-later",
         retryAfterMs: computeDeferredCooldownMs(null, limits),
         reason: detail,
-      };
+      }
+    : { kind: "failed", reason: detail };
 }
 
 function pauseOnWallBudget<TRow, TState extends JsonValue | undefined>(
@@ -456,8 +456,9 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
       page.kind === "listing" || page.kind === "enrichment" || page.kind === "detail";
 
     const needsFresh = (body: PageBody, carCount: number) =>
-      PageBody.isStaleOrOverAged(body.cache, limits.maxCacheAgeSeconds) ||
-      (carCount === 0 && isCarPage && PageBody.isServedFromCache(body.cache));
+      isCarPage &&
+      (PageBody.isStaleOrOverAged(body.cache, limits.maxCacheAgeSeconds) ||
+        (carCount === 0 && PageBody.isServedFromCache(body.cache)));
 
     if (needsFresh(pageBody, outcome.cars?.length ?? 0)) {
       ctx.emitWarning(`Stale or cached-empty page for ${page.url}; retrying uncached.`);
@@ -478,15 +479,21 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
         pageBody = retry.success.body;
         outcome = retry.success.outcome;
       } else {
+        const finalCache = Result.isSuccess(retry) ? retry.success.body.cache : pageBody.cache;
+
         return isolateFailedPage(
           ctx,
           "unreadable-opening",
-          `Stale or cached-empty page (cf=${String(pageBody.cache.cfCacheStatus)}, age=${String(pageBody.cache.ageSeconds)}).`,
+          `Stale or cached-empty page (cf=${String(finalCache.cfCacheStatus)}, age=${String(finalCache.ageSeconds)}).`,
           "hold-all",
           true,
           pageBody.bytes,
         );
       }
+    }
+
+    if (PageBody.isCacheHitWithoutAge(pageBody.cache)) {
+      ctx.emitWarning(`Cache HIT without Age header for ${page.url} (${page.kind}); accepted.`);
     }
 
     for (const yard of outcome.discoveredYards ?? []) {
