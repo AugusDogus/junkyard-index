@@ -534,7 +534,7 @@ test("ShippingYardsPanel shows honest puller copy, yard distance/count/links, an
   expect(withYards).toContain("Tilghman&#x27;s Auto Parts II");
   expect(withYards).toContain("Williamstown, NJ");
   expect(withYards).toContain("24 mi");
-  expect(withYards).toContain("2 matching cars");
+  expect(withYards).toContain("2 cars");
   expect(withYards).toContain("Ships parts");
   expect(withYards).toContain("Parts page");
   expect(withYards).toContain("tel:+18566296100");
@@ -589,7 +589,7 @@ test("buyer's open request card replaces false puller promise with honest copy a
     "No offers yet. We don&#x27;t have many pullers yet, so you may not get an offer. These yards may be able to help now.",
   );
   expect(html).toContain("Ace Auto Wreckers");
-  expect(html).toContain("1 matching car");
+  expect(html).toContain("1 car");
   expect(html).toContain("42 mi");
   expect(html).toContain("Parts page");
   expect(html).toContain("tel:+16315864500");
