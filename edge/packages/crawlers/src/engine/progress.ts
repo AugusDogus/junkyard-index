@@ -42,8 +42,14 @@ export type StagedVehicleEntry = typeof StagedVehicleEntrySchema.Type;
 
 const PhotoMirrorRequestSchema = Schema.Struct({
   sourceUrl: nonEmpty,
-  stableKey: nonEmpty,
 });
+
+const PhotoCircuitStateSchema = Schema.Struct({
+  consecutiveFailures: nat,
+  tripped: Schema.Boolean,
+});
+
+export type PhotoCircuitState = typeof PhotoCircuitStateSchema.Type;
 
 const PendingPhotoMirrorEntrySchema = Schema.Struct({
   identityKey: nonEmpty,
@@ -143,6 +149,7 @@ const EngineProgressPayloadSchema = Schema.Struct({
   discoveredYards: Schema.Array(YardDefinition),
   vehicleParts: Schema.Array(VehiclePartRefSchema),
   pendingPhotoMirrors: Schema.optionalKey(Schema.Array(PendingPhotoMirrorEntrySchema)),
+  photoCircuitByKey: Schema.optionalKey(Schema.Record(Schema.String, PhotoCircuitStateSchema)),
   sourceState: Schema.optionalKey(Schema.Json),
 });
 

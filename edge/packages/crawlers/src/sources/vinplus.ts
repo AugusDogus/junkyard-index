@@ -29,9 +29,8 @@ function validateUsAutoSupplyPhoto(raw: string | null, stock: string): string | 
 function resolveLubbockPhotoMirror(raw: string | null): PhotoMirrorRequest | null {
   if (raw === null) return null;
   const trimmed = raw.trim();
-  const stableKey = stableYardSmartPhotoUrl(trimmed);
 
-  return stableKey !== null ? { sourceUrl: trimmed, stableKey } : null;
+  return stableYardSmartPhotoUrl(trimmed) !== null ? { sourceUrl: trimmed } : null;
 }
 
 const US_AUTO_PHOTO_POLICY: VinplusApiPhotoPolicy = {

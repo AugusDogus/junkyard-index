@@ -101,8 +101,6 @@ function makeMirrorSource(opts?: {
             },
             photoMirror: {
               sourceUrl,
-              stableKey:
-                "https://api.yardsmartapp.com/rails/active_storage/blobs/redirect/car-1.jpg",
             },
           },
         ],
@@ -396,7 +394,6 @@ describe("engine photo mirror lifecycle", () => {
       mirror.preserve(
         {
           sourceUrl: "https://api.yardsmartapp.com/rails/active_storage/blobs/redirect/tok/lub.jpg",
-          stableKey: "https://api.yardsmartapp.com/rails/active_storage/blobs/redirect/lub.jpg",
         },
         "2026-12",
       ),
@@ -519,7 +516,6 @@ describe("engine photo mirror lifecycle", () => {
             row: { vin: validVinFor(idx), stock, rawImageUrl: sourceUrl },
             photoMirror: {
               sourceUrl,
-              stableKey: `https://api.yardsmartapp.com/rails/active_storage/blobs/redirect/car-${idx}.jpg`,
             },
           };
         }),
@@ -783,5 +779,218 @@ describe("engine photo mirror lifecycle", () => {
     expect((fastChunkClocks[1] ?? fastBaseMs) - fastBaseMs).toBe(
       (ENGINE_LIMITS.maxPhotoMirrorsPerChunk - 1) * ENGINE_LIMITS.photoMirrorSpacingMs,
     );
+  });
+
+  test("createRemoteR2PhotoMirror fails fast on permanent 4xx upload errors (1 attempt) and retries only transient 5xx/network errors", async () => {
+    for (const status of [400, 401, 403, 413] as const) {
+      let putAttempts = 0;
+      const delays: number[] = [];
+
+      const mirror = createRemoteR2PhotoMirror({
+        apiOrigin: "https://api.junkyardindex.internal",
+        internalToken: "test-token",
+        appOrigin: "https://junkyardindex.com",
+        delayFn: async (ms) => {
+          delays.push(ms);
+        },
+        fetchImpl: async (input) => {
+          const url = input instanceof URL ? input.href : input;
+
+          if (url.startsWith("https://api.junkyardindex.internal/internal/mirrored-photos/")) {
+            putAttempts += 1;
+
+            return new Response("client error", { status });
+          }
+
+          return new Response(SAMPLE_JPEG, {
+            status: 200,
+            headers: { "content-type": "image/jpeg" },
+          });
+        },
+      });
+
+      const exit = await Effect.runPromiseExit(
+        mirror.preserve(
+          {
+            sourceUrl:
+              "https://api.yardsmartapp.com/rails/active_storage/blobs/redirect/tok/lub.jpg",
+          },
+          "2026-12",
+        ),
+      );
+
+      expect(exit._tag).toBe("Failure");
+      expect(putAttempts).toBe(1);
+      expect(delays).toEqual([]);
+    }
+
+    // Transient 503 still retries and succeeds on the 3rd attempt.
+    let transientPutAttempts = 0;
+    const transientDelays: number[] = [];
+
+    const retryMirror = createRemoteR2PhotoMirror({
+      apiOrigin: "https://api.junkyardindex.internal",
+      internalToken: "test-token",
+      appOrigin: "https://junkyardindex.com",
+      delayFn: async (ms) => {
+        transientDelays.push(ms);
+      },
+      fetchImpl: async (input) => {
+        const url = input instanceof URL ? input.href : input;
+
+        if (url.startsWith("https://api.junkyardindex.internal/internal/mirrored-photos/")) {
+          transientPutAttempts += 1;
+
+          return transientPutAttempts < 3
+            ? new Response("service unavailable", { status: 503 })
+            : new Response(null, { status: 204 });
+        }
+
+        return new Response(SAMPLE_JPEG, {
+          status: 200,
+          headers: { "content-type": "image/jpeg" },
+        });
+      },
+    });
+
+    const ok = await Effect.runPromise(
+      retryMirror.preserve(
+        {
+          sourceUrl: "https://api.yardsmartapp.com/rails/active_storage/blobs/redirect/tok/lub.jpg",
+        },
+        "2026-12",
+      ),
+    );
+
+    expect(ok).toEqual({
+      kind: "preserved",
+      imageUrl: `https://junkyardindex.com/api/inventory-photos/m/2026-12/${SAMPLE_HASH}`,
+    });
+    expect(transientPutAttempts).toBe(3);
+    expect(transientDelays).toEqual([250, 750]);
+  });
+
+  test("photo-mirror circuit breaker short-circuits remaining mirrors for a yard after 5 consecutive timeouts", async () => {
+    const TOTAL_CARS = 12;
+
+    const validVinFor = (idx: number): string => {
+      const weights = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2] as const;
+      const letters = "ABCDEFGHJKLMNPRSTUVWXYZ";
+      const values = "12345678123457923456789";
+      const prefix8 = "1FAHP3FN";
+      const suffix8 = `BW${String(300000 + idx).slice(-6)}`;
+      const draft = `${prefix8}0${suffix8}`;
+      let sum = 0;
+
+      for (let i = 0; i < 17; i += 1) {
+        const ch = draft[i] ?? "0";
+        const val = /^\d$/u.test(ch) ? Number(ch) : Number(values[letters.indexOf(ch)]);
+        sum += val * (weights[i] ?? 0);
+      }
+
+      const rem = sum % 11;
+
+      return `${prefix8}${rem === 10 ? "X" : String(rem)}${suffix8}`;
+    };
+
+    const hangingSource: SourceDefinition<DemoRow, undefined> = {
+      source: "vinplus",
+      yards: { kind: "static", yards: [LUBBOCK_YARD] },
+      site: {
+        baseUrl: "https://lubbock.example",
+        platform: "vinplus",
+        transport: "http",
+      },
+      start: () => ({
+        pages: [
+          {
+            key: "listing::lubbock",
+            kind: "listing",
+            url: "https://lubbock.example/list.json",
+            expectedMime: "application/json",
+            yardCode: LUBBOCK_YARD.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+      read: () => ({
+        cars: Array.from({ length: TOTAL_CARS }, (_, idx) => {
+          const stock = String(200000000000 + idx);
+          const sourceUrl = `https://api.yardsmartapp.com/rails/active_storage/blobs/redirect/tok-${idx}/car-${idx}.jpg`;
+
+          return {
+            yardCode: LUBBOCK_YARD.code,
+            identityKey: stock,
+            row: { vin: validVinFor(idx), stock, rawImageUrl: sourceUrl },
+            photoMirror: { sourceUrl },
+          };
+        }),
+      }),
+      toVehicle: (row, yard) =>
+        VehicleResult.accepted({
+          source: "vinplus",
+          vin: row.vin,
+          year: 2016,
+          make: "Ford",
+          model: "FOCUS",
+          color: null,
+          stockNumber: row.stock,
+          imageUrl: null,
+          availableDate: "2026-12-27",
+          locationCode: yard.code,
+          locationName: yard.name,
+          locationCity: yard.city,
+          state: yard.stateName,
+          stateAbbr: yard.state,
+          lat: yard.lat ?? 0,
+          lng: yard.lng ?? 0,
+          section: null,
+          row: "1",
+          space: null,
+          detailsUrl: yard.websiteUrl,
+          partsUrl: null,
+          pricesUrl: null,
+          engine: null,
+          trim: null,
+          transmission: null,
+        }),
+    };
+
+    const mirror = createInMemoryPhotoMirror({
+      appOrigin: "https://junkyardindex.com",
+      timeoutMs: 15,
+      fetchImpl: async (_input, init) =>
+        await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+    });
+
+    const res: ReplayResult = await Effect.runPromise(
+      replayRecordedRun({
+        definition: hangingSource,
+        recording: makeRecording("2026-12-27", "hang"),
+        baseTimeMs: Date.parse("2026-12-27T06:00:00.000Z"),
+        photoMirror: mirror,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
+      const outcome = res.finalOutcome.outcomes[0];
+      expect(outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)).toBe(true);
+    }
+
+    // Circuit breaker tripped after 5 consecutive timeouts; remaining 7 photos were not fetched.
+    expect(mirror.downloadCount()).toBe(ENGINE_LIMITS.photoCircuitBreakerThreshold);
+    expect(res.vehicles).toHaveLength(TOTAL_CARS);
+    expect(res.vehicles.every((e) => e.vehicle.imageUrl === null)).toBe(true);
+
+    const circuitWarnings = res.warnings.filter((w) =>
+      w.includes("Photo mirror circuit breaker tripped for lubbock"),
+    );
+
+    expect(circuitWarnings).toHaveLength(1);
+    expect(circuitWarnings[0]).toContain("5 consecutive timeouts/transport errors");
   });
 });

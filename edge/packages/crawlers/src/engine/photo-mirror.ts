@@ -31,6 +31,38 @@ const DAY_MS = 24 * 60 * 60 * 1_000;
 export const MIRRORED_PHOTO_REUSE_MAX_MONTH_DELTA = 2;
 export const MIRRORED_PHOTO_FALLBACK_MAX_MONTH_DELTA = 3;
 
+class PhotoMirrorHttpError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "PhotoMirrorHttpError";
+    this.status = status;
+  }
+}
+
+class PhotoMirrorContentError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PhotoMirrorContentError";
+  }
+}
+
+/**
+ * Returns true when a photo-mirror error indicates a timeout, network/transport
+ * failure, or transient server error (rather than a single bad image payload or
+ * non-retryable 4xx response) and should count toward the per-yard circuit breaker.
+ */
+export function isPhotoMirrorTransportError(cause: Error): boolean {
+  if (cause instanceof PhotoMirrorContentError) return false;
+
+  if (cause instanceof PhotoMirrorHttpError) {
+    return cause.status >= 500 || cause.status === 429;
+  }
+
+  return true;
+}
+
 export function formatUtcMonth(timestampMs: number): string {
   const iso = new Date(timestampMs).toISOString().slice(0, 7);
 
@@ -270,7 +302,10 @@ async function downloadPhotoBytes(
 
   if (response.status < 200 || response.status >= 300) {
     await response.body?.cancel().catch(() => {});
-    throw new Error(`Photo download returned HTTP ${response.status} for ${sourceUrl}.`);
+    throw new PhotoMirrorHttpError(
+      `Photo download returned HTTP ${response.status} for ${sourceUrl}.`,
+      response.status,
+    );
   }
 
   const contentLength = response.headers.get("content-length");
@@ -296,7 +331,9 @@ async function downloadPhotoBytes(
   const contentType = detectImageType(buf);
 
   if (contentType === null) {
-    throw new Error(`Unsupported photo format for ${sourceUrl} (expected JPEG or PNG).`);
+    throw new PhotoMirrorContentError(
+      `Unsupported photo format for ${sourceUrl} (expected JPEG or PNG).`,
+    );
   }
 
   return { kind: "ok", bytes: buf, contentType };
@@ -364,25 +401,10 @@ export function createRemoteR2PhotoMirror(input: {
     for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
       if (signal.aborted) throw new Error(`${label} timed out.`);
 
+      let res: Response;
+
       try {
-        const res = await send(target, { ...init, signal });
-
-        if (res.ok) {
-          await res.body?.cancel().catch(() => {});
-
-          return;
-        }
-
-        await res.body?.cancel().catch(() => {});
-
-        const wait = RETRY_DELAYS_MS[attempt];
-
-        if (wait !== undefined && !signal.aborted && TRANSIENT_STATUS.has(res.status)) {
-          await delay(wait);
-          continue;
-        }
-
-        throw new Error(`${label} failed with HTTP ${res.status}.`);
+        res = await send(target, { ...init, signal });
       } catch (cause) {
         const wait = RETRY_DELAYS_MS[attempt];
 
@@ -393,6 +415,23 @@ export function createRemoteR2PhotoMirror(input: {
 
         throw cause;
       }
+
+      if (res.ok) {
+        await res.body?.cancel().catch(() => {});
+
+        return;
+      }
+
+      await res.body?.cancel().catch(() => {});
+
+      const wait = RETRY_DELAYS_MS[attempt];
+
+      if (wait !== undefined && !signal.aborted && TRANSIENT_STATUS.has(res.status)) {
+        await delay(wait);
+        continue;
+      }
+
+      throw new PhotoMirrorHttpError(`${label} failed with HTTP ${res.status}.`, res.status);
     }
 
     throw new Error(`${label} exhausted retries.`);
