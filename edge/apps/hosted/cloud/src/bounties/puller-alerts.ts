@@ -5,6 +5,7 @@ import { SqlClient } from "effect/sql";
 import { liveFormMailConfig } from "../forms/inbox.ts";
 import { sendNightmailEmail } from "../infrastructure/nightmail.ts";
 import { roughZip } from "./destination.ts";
+import { bountyVehicleWhere } from "./vehicle-match.ts";
 
 const PULLER_ALERT_RADIUS_MILES = 75;
 const MAX_PULLER_ALERT_RECIPIENTS = 50;
@@ -408,9 +409,7 @@ const findMatchingPullersForBounty = Effect.fnUntraced(function* (bountyId: stri
     shippingCents: bountyRow.shipping_cents,
   };
 
-  const makeLower = bounty.make.trim().toLocaleLowerCase("en-US");
-  const modelToken = bounty.model.trim().toLocaleLowerCase("en-US").split(/\s+/u)[0] ?? "";
-  const modelPattern = modelToken ? `%${modelToken}%` : "%";
+  const vehicleWhere = bountyVehicleWhere(sql, bounty);
 
   const [yardRows, pullerRows] = yield* Effect.all(
     [
@@ -423,10 +422,7 @@ const findMatchingPullersForBounty = Effect.fnUntraced(function* (bountyId: stri
           (card #>> '{_geoloc,lng}')::float8 AS lng,
           count(*)::int AS vehicle_count
         FROM search.vehicle
-        WHERE year BETWEEN ${bounty.yearMin} AND ${bounty.yearMax}
-          AND make_aliases @> ARRAY[${makeLower}]::text[]
-          AND lower(card->>'model') LIKE ${modelPattern}
-          AND (card->>'isMissing')::boolean IS NOT TRUE
+        WHERE ${vehicleWhere}
         GROUP BY 1, 2, 3, 4, 5
         LIMIT 250`,
       ).pipe(Effect.orElseSucceed(() => [])),

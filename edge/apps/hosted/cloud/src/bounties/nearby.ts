@@ -4,6 +4,7 @@ import { Effect, Option, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import { ROUGH_ERROR_MILES } from "./destination.ts";
+import { bountyVehicleWhere } from "./vehicle-match.ts";
 import { readOpenBountyCandidates, type OpenBountyCandidate } from "./yard-match.ts";
 
 export interface NearbyBountyMatch {
@@ -53,20 +54,15 @@ const closestDonorWithinRadius = Effect.fnUntraced(function* (
   radiusMiles: number,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const makeLower = bounty.make.trim().toLocaleLowerCase("en-US");
-  const modelToken = bounty.model.trim().toLocaleLowerCase("en-US").split(/\s+/u)[0] ?? "";
-  const modelPattern = modelToken ? `%${modelToken}%` : "%";
   const box = boundingBox(origin, radiusMiles);
+  const vehicleWhere = bountyVehicleWhere(sql, bounty);
 
   const rows = yield* Schema.decodeUnknownEffect(Schema.Array(CoordRow))(
     yield* sql`SELECT
         (card #>> '{_geoloc,lat}')::float8 AS lat,
         (card #>> '{_geoloc,lng}')::float8 AS lng
       FROM search.vehicle
-      WHERE year BETWEEN ${bounty.yearMin} AND ${bounty.yearMax}
-        AND make_aliases @> ARRAY[${makeLower}]::text[]
-        AND lower(card->>'model') LIKE ${modelPattern}
-        AND (card->>'isMissing')::boolean IS NOT TRUE
+      WHERE ${vehicleWhere}
         AND (card #>> '{_geoloc,lat}')::float8 BETWEEN ${box.minLat} AND ${box.maxLat}
         AND (card #>> '{_geoloc,lng}')::float8 BETWEEN ${box.minLng} AND ${box.maxLng}
       LIMIT 25`,
@@ -256,9 +252,7 @@ const hasDonorInWatchedYardsOrStates = Effect.fnUntraced(function* (
   if (yardsLower.length === 0 && statesUpper.length === 0) return false;
 
   const sql = yield* SqlClient.SqlClient;
-  const makeLower = bounty.make.trim().toLocaleLowerCase("en-US");
-  const modelToken = bounty.model.trim().toLocaleLowerCase("en-US").split(/\s+/u)[0] ?? "";
-  const modelPattern = modelToken ? `%${modelToken}%` : "%";
+  const vehicleWhere = bountyVehicleWhere(sql, bounty);
 
   const scopeClauses = [];
 
@@ -272,10 +266,7 @@ const hasDonorInWatchedYardsOrStates = Effect.fnUntraced(function* (
 
   const rows = yield* sql`SELECT 1 AS hit
     FROM search.vehicle
-    WHERE year BETWEEN ${bounty.yearMin} AND ${bounty.yearMax}
-      AND make_aliases @> ARRAY[${makeLower}]::text[]
-      AND lower(card->>'model') LIKE ${modelPattern}
-      AND (card->>'isMissing')::boolean IS NOT TRUE
+    WHERE ${vehicleWhere}
       AND (${sql.or(scopeClauses)})
     LIMIT 1`.pipe(Effect.orElseSucceed(() => []));
 

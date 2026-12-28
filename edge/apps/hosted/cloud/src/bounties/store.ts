@@ -21,6 +21,7 @@ import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { publicName } from "./public-name.ts";
 import { ROUGH_ERROR_MILES, roughDegrees, roughZip } from "./destination.ts";
+import { bountyVehicleWhere } from "./vehicle-match.ts";
 
 export class BountyProblem extends Schema.TaggedError<BountyProblem>()("BountyProblem", {
   status: Schema.Literals([400, 401, 403, 404, 409, 503]),
@@ -201,32 +202,11 @@ const normalizeVin = (value: string | undefined): string | null => {
   return trimmed ? trimmed : null;
 };
 
-/**
- * Narrows a model match through the word index, so Postgres opens only cars that can match instead
- * of every car of the make. "f-150" is indexed as "f" and "-150". Null when a term is too short or
- * has characters the index splits differently.
- */
-function modelWords(token: string): string | null {
-  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(token) || token.length < 2) return null;
-  const parts = token.split("-");
-
-  return parts
-    .map((part, index) => {
-      const word = index === parts.length - 1 ? `${part}:*` : part;
-
-      return index > 0 && /^\d+$/u.test(part) ? `(${word} | -${word})` : word;
-    })
-    .join(" & ");
-}
-
 const findMatchingDonors = Effect.fnUntraced(function* (
   bounty: typeof BountyRow.Type,
   ref: { readonly lat: number; readonly lng: number } | null,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const makeLower = bounty.make.trim().toLocaleLowerCase("en-US");
-  const modelToken = bounty.model.trim().toLocaleLowerCase("en-US").split(/\s+/u)[0] ?? "";
-  const modelPattern = modelToken ? `%${modelToken}%` : "%";
 
   const order = ref
     ? sql`((card #>> '{_geoloc,lat}')::float8 - ${ref.lat}) * ((card #>> '{_geoloc,lat}')::float8 - ${ref.lat})
@@ -234,8 +214,14 @@ const findMatchingDonors = Effect.fnUntraced(function* (
         arrival_ts DESC`
     : sql`known DESC, arrival_ts DESC, vin`;
 
-  const read = (words: string | null) =>
-    sql`SELECT
+  const vehicleWhere = bountyVehicleWhere(sql, {
+    yearMin: bounty.year_min,
+    yearMax: bounty.year_max,
+    make: bounty.make,
+    model: bounty.model,
+  });
+
+  const rows = yield* sql`SELECT
         count(*) OVER ()::int AS matches,
         vin,
         year,
@@ -252,18 +238,10 @@ const findMatchingDonors = Effect.fnUntraced(function* (
         card #>> '{arrivalDate,date}' AS arrival_date,
         card->>'imageUrl' AS image_url
       FROM search.vehicle
-      WHERE year BETWEEN ${bounty.year_min} AND ${bounty.year_max}
-        AND make_aliases @> ARRAY[${makeLower}]::text[]
-        ${words === null ? sql`` : sql`AND words @@ to_tsquery('simple', ${words})`}
-        AND lower(card->>'model') LIKE ${modelPattern}
-        AND (card->>'isMissing')::boolean IS NOT TRUE
+      WHERE ${vehicleWhere}
       ORDER BY ${order}
       LIMIT 3`.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(DonorRow))));
 
-  const words = modelWords(modelToken);
-  const narrowed = yield* read(words);
-  // The index finds words by their start, so "runner" needs the full read to find a 4Runner.
-  const rows = words !== null && narrowed.length === 0 ? yield* read(null) : narrowed;
   const count = rows[0]?.matches ?? 0;
 
   const donors: BountyDonorMatch[] = rows.map((row) => ({
