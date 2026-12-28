@@ -1,6 +1,32 @@
+import { createHmac } from "node:crypto";
+import { PgliteClient } from "@effect/sql-pglite";
+import * as Cloudflare from "alchemy/Cloudflare";
+import { reifyBoundConfigProvider } from "alchemy/Runtime";
+import { packEnvValue, sanitizeKey, unpackEnvValue } from "alchemy/RuntimeContext";
 import { describe, expect, test } from "bun:test";
-import { Deferred, Effect, Fiber, Schema } from "effect";
-import { IngestionDay, type IngestionSourceDay } from "./contracts.ts";
+import {
+  Config,
+  ConfigProvider,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Option,
+  Redacted,
+  Schema,
+} from "effect";
+import { SqlClient } from "effect/sql";
+import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
+import { addIngestionSourceDayFailedAttempts } from "../migrations/ingestion-source-day-failed-attempts.ts";
+import { createIngestionSourceDay } from "../migrations/ingestion-source-day.ts";
+import { createInventory } from "../migrations/inventory.ts";
+import { addPublicationClock } from "../migrations/publication-clock.ts";
+import { createSourceCensus } from "../migrations/source-census.ts";
+import { createSourcePause } from "../migrations/source-pause.ts";
+import { emitOpsWebhook, OPS_WEBHOOK_SIGNATURE_HEADER } from "../telemetry/ops-webhook.ts";
+import type { BetterStackFetch } from "./better-stack-providers.ts";
+import { IngestionDay, type IngestionSourceDay, type SourceRunOutcome } from "./contracts.ts";
 import {
   createOperatorPassCoordinator,
   HELD_LARGE_SLOT_RETRY_DELAY_MS,
@@ -15,6 +41,9 @@ import {
   buildIngestionStatusPayload,
   handleOperatorRunRequest,
   planPassExecution,
+  reportBetterStackStatus,
+  runDuePass,
+  workerEnvConfigLayer,
   type OperatorRunDispatch,
 } from "../ingestion-worker.ts";
 import { dueSources } from "./schedule.ts";
@@ -796,6 +825,400 @@ describe("POST /run async HTTP dispatch validation", () => {
     if (afterTimeout.recent[0]?.status === "failed") {
       expect(afterTimeout.recent[0].error).toContain("Timed out waiting");
       expect(afterTimeout.recent[0].error).toContain("calton");
+    }
+  });
+});
+
+/**
+ * Mirrors Alchemy's `Platform.ts` init-phase `ConfigProvider` interceptor that
+ * `DurableObject.ts` captures into `services` and `DurableObjectBridge.ts`
+ * layers over `WorkerBridge`'s `built.context` for every DO method/alarm.
+ */
+function createAlchemyDoInterceptingConfigLayer(
+  env: Cloudflare.Workers.WorkerEnvironment["Service"],
+): Layer.Layer<never> {
+  const workerBridgeProvider = ConfigProvider.orElse(
+    ConfigProvider.fromUnknown({ ALCHEMY_PHASE: "runtime" }),
+    reifyBoundConfigProvider(ConfigProvider.fromUnknown(env), env),
+  );
+
+  const doInterceptingProvider = ConfigProvider.make((path) =>
+    Effect.gen(function* () {
+      const key = sanitizeKey(path.map((segment) => String(segment)).join("_"));
+      const node = yield* workerBridgeProvider.load(path);
+      const raw = env[key];
+
+      const unpacked = Schema.is(Schema.String)(raw)
+        ? unpackEnvValue<string | Redacted.Redacted<string>>(raw)
+        : undefined;
+
+      if (unpacked) {
+        return ConfigProvider.makeValue(
+          Redacted.isRedacted(unpacked) ? Redacted.value(unpacked) : unpacked,
+        );
+      }
+
+      return node;
+    }),
+  );
+
+  return ConfigProvider.layer(doInterceptingProvider);
+}
+
+describe("scheduled worker vs IngestionPassRunner DO config binding parity", () => {
+  test("every config read by the pass runner resolves identically in scheduled context and DO context (including JSON, numeric, and Redacted-marker env vars)", async () => {
+    const today = Schema.decodeUnknownSync(IngestionDay)(new Date().toISOString().slice(0, 10));
+    const nowMs = Date.now();
+    const containerAuthHits: string[] = [];
+
+    const containerServer = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(req) {
+        containerAuthHits.push(req.headers.get("authorization") ?? "");
+
+        return Response.json({ ok: true });
+      },
+    });
+
+    try {
+      const containerUrl = `http://127.0.0.1:${String(containerServer.port)}`;
+      const containerSecret = "123456789012";
+      const betterStackApiToken = "998877665544";
+      const opsWebhookSecret = "554433221100";
+      const telemetryRelease = "123456789";
+
+      const providersJson = JSON.stringify({
+        row52: {
+          resourceId: 9042660,
+          heartbeatUrl: "https://uptime.betterstack.com/api/v1/heartbeat/row52-hb-secret",
+        },
+      });
+
+      const workerEnv: Cloudflare.Workers.WorkerEnvironment["Service"] = {
+        INGESTION_CONTAINER_URL: containerUrl,
+        INGESTION_CONTAINER_SECRET: containerSecret,
+        INGESTION_ENABLED_SOURCES: "row52,pyp,speedys",
+        AUTONOMOUS_CONTAINER_SOURCES: "pyp",
+        INGESTION_RECORDING_SOURCES: "row52",
+        BETTERSTACK_PROVIDERS: providersJson,
+        BETTERSTACK_API_TOKEN: betterStackApiToken,
+        BETTERSTACK_STATUS_PAGE_ID: "239393",
+        JUNKYARD_OPS_WEBHOOK_URL: "https://ops.example.invalid/hooks/ingestion",
+        JUNKYARD_OPS_WEBHOOK_SECRET: opsWebhookSecret,
+        JUNKYARD_TELEMETRY_RELEASE: telemetryRelease,
+        HANDOFF_SNAPSHOTS: { kind: "non-string-r2-binding" },
+      };
+
+      const brokenDoConfigLayer = createAlchemyDoInterceptingConfigLayer(workerEnv);
+
+      const betterStackProvidersConfig = Config.option(Config.Redacted("BETTERSTACK_PROVIDERS"));
+      const betterStackPageIdConfig = Config.option(Config.String("BETTERSTACK_STATUS_PAGE_ID"));
+
+      const telemetryReleaseConfig = Config.option(
+        Config.NonEmptyString("JUNKYARD_TELEMETRY_RELEASE"),
+      );
+
+      // 1. Reproduce the production Alchemy DO bug: without `workerEnvConfigLayer`,
+      //    both BETTERSTACK_PROVIDERS (JSON object) and BETTERSTACK_STATUS_PAGE_ID
+      //    (numeric string) fail with SchemaError(Expected string ...).
+      const rawDoProvidersExit = await Effect.runPromiseExit(
+        betterStackProvidersConfig.pipe(Effect.provide(brokenDoConfigLayer)),
+      );
+
+      expect(Exit.isFailure(rawDoProvidersExit)).toBe(true);
+
+      if (Exit.isFailure(rawDoProvidersExit)) {
+        expect(String(rawDoProvidersExit.cause)).toMatch(
+          /Expected string\s+at \["BETTERSTACK_PROVIDERS"\]/u,
+        );
+      }
+
+      const rawDoPageIdExit = await Effect.runPromiseExit(
+        betterStackPageIdConfig.pipe(Effect.provide(brokenDoConfigLayer)),
+      );
+
+      expect(Exit.isFailure(rawDoPageIdExit)).toBe(true);
+
+      if (Exit.isFailure(rawDoPageIdExit)) {
+        expect(String(rawDoPageIdExit.cause)).toMatch(
+          /Expected string\s+at \["BETTERSTACK_STATUS_PAGE_ID"\]/u,
+        );
+      }
+
+      const rawDoReleaseExit = await Effect.runPromiseExit(
+        telemetryReleaseConfig.pipe(Effect.provide(brokenDoConfigLayer)),
+      );
+
+      expect(Exit.isFailure(rawDoReleaseExit)).toBe(true);
+
+      if (Exit.isFailure(rawDoReleaseExit)) {
+        expect(String(rawDoReleaseExit.cause)).toMatch(
+          /Expected string\s+at \["JUNKYARD_TELEMETRY_RELEASE"\]/u,
+        );
+      }
+
+      const scheduledConfigLayer = ConfigProvider.layer(
+        ConfigProvider.orElse(
+          ConfigProvider.fromUnknown({ ALCHEMY_PHASE: "runtime" }),
+          reifyBoundConfigProvider(ConfigProvider.fromUnknown(workerEnv), workerEnv),
+        ),
+      );
+
+      const { scheduledResult, doResult } = await Effect.runPromise(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* createInventory;
+          yield* createCrawlerPublication;
+          yield* addPublicationClock;
+          yield* createSourceCensus;
+          yield* createSourcePause;
+          yield* createIngestionSourceDay;
+          yield* addIngestionSourceDayFailedAttempts;
+          yield* sql`INSERT INTO inventory.source_pause VALUES(true, ${nowMs - 60_000}, '[]'::jsonb, '[]'::jsonb)`;
+
+          const sharedDb = Layer.succeed(SqlClient.SqlClient, sql);
+
+          const executePassInContext = (mode: "scheduled" | "do") =>
+            Effect.gen(function* () {
+              containerAuthHits.length = 0;
+
+              const betterStackRequests: Array<{
+                readonly url: string;
+                readonly method: string;
+                readonly authorization: string | null;
+              }> = [];
+
+              const webhookDeliveries: Array<{
+                readonly url: string;
+                readonly signature: string | null;
+                readonly body: string;
+              }> = [];
+
+              const recordedSources: Array<{
+                readonly source: string;
+                readonly recording: boolean;
+              }> = [];
+
+              const bsFetch: BetterStackFetch = async (url, init) => {
+                const headers = new Headers(init?.headers);
+
+                betterStackRequests.push({
+                  url,
+                  method: init?.method ?? "GET",
+                  authorization: headers.get("Authorization"),
+                });
+
+                if ((init?.method ?? "GET") === "HEAD") return new Response(null, { status: 200 });
+
+                return Response.json({ data: [] });
+              };
+
+              const webhookTransport: typeof fetch = Object.assign(
+                async (input: RequestInfo | URL, init?: RequestInit) => {
+                  const headers = new Headers(init?.headers);
+
+                  webhookDeliveries.push({
+                    url: String(input),
+                    signature: headers.get(OPS_WEBHOOK_SIGNATURE_HEADER),
+                    body: Schema.is(Schema.String)(init?.body) ? init.body : "",
+                  });
+
+                  return new Response("ok", { status: 202 });
+                },
+                { preconnect: fetch.preconnect },
+              );
+
+              const passEffect = runDuePass(
+                { day: today, republish: false },
+                sharedDb,
+                () => Effect.succeed({ status: 200, text: "{}" }),
+                () => Effect.succeed({ status: 200, text: "{}" }),
+                () => Effect.void,
+                () => Effect.void,
+                () => Effect.void,
+                () => Effect.succeed(true),
+                () => Effect.succeed({ status: "missing" }),
+                () => ({
+                  load: () => Effect.succeed({ status: "missing" }),
+                  save: () => Effect.succeed(true),
+                  clear: () => Effect.void,
+                }),
+                {
+                  load: () => Effect.succeed({ status: "missing" }),
+                  save: () => Effect.void,
+                },
+                {
+                  load: () => Effect.succeed({ status: "found", entries: [] }),
+                  merge: () => Effect.void,
+                },
+                {
+                  load: () => Effect.succeed([]),
+                  merge: () => Effect.void,
+                },
+                {
+                  load: () => Effect.succeed({ status: "found", entries: {} }),
+                  merge: () => Effect.void,
+                },
+                {
+                  load: () => Effect.succeed({}),
+                  save: () => Effect.void,
+                },
+                () => Effect.succeed({}),
+                (source, state) => reportBetterStackStatus(source, state, bsFetch),
+                () => Effect.succeed(false),
+                {
+                  runSource: (runParams) =>
+                    Effect.gen(function* () {
+                      recordedSources.push({
+                        source: runParams.source,
+                        recording: runParams.recordingEnabled === true,
+                      });
+
+                      // Exercise INGESTION_CONTAINER_URL + INGESTION_CONTAINER_SECRET via httpChunkRunner.
+                      yield* runParams.runner
+                        .runChunk({
+                          source: runParams.source,
+                          day: runParams.day,
+                          runId: runParams.runId,
+                        })
+                        .pipe(Effect.ignore);
+
+                      // Exercise BETTERSTACK_PROVIDERS, BETTERSTACK_API_TOKEN, BETTERSTACK_STATUS_PAGE_ID.
+                      if (runParams.onProviderStatus) {
+                        yield* runParams.onProviderStatus("published");
+                      }
+
+                      return {
+                        source: runParams.source,
+                        day: runParams.day,
+                        runId: runParams.runId,
+                        status: "published",
+                        accepted: 10,
+                        observed: 10,
+                        yards: 1,
+                      } satisfies SourceRunOutcome;
+                    }),
+                },
+              ).pipe(
+                Effect.tap(() =>
+                  // Exercise JUNKYARD_OPS_WEBHOOK_URL, JUNKYARD_OPS_WEBHOOK_SECRET, JUNKYARD_TELEMETRY_RELEASE.
+                  Effect.gen(function* () {
+                    const resolvedRelease = Option.getOrElse(
+                      yield* telemetryReleaseConfig,
+                      () => "missing",
+                    );
+
+                    yield* emitOpsWebhook(
+                      {
+                        event: "worker.error",
+                        key: "ingestion.betterstack:row52:BetterStackReportError",
+                        data: {
+                          operation: "ingestion.betterstack.row52",
+                          kind: "BetterStackReportError",
+                          release: resolvedRelease,
+                        },
+                      },
+                      webhookTransport,
+                    );
+                  }),
+                ),
+              );
+
+              const result =
+                mode === "do"
+                  ? yield* passEffect.pipe(Effect.provide(yield* workerEnvConfigLayer))
+                  : yield* passEffect;
+
+              return {
+                status: result.status,
+                sources: recordedSources.sort((a, b) => a.source.localeCompare(b.source)),
+                containerAuthHits: [...containerAuthHits],
+                betterStackRequests,
+                webhookDeliveries,
+              };
+            }).pipe(
+              Effect.provideService(Cloudflare.WorkerEnvironment, workerEnv),
+              Effect.provide(mode === "do" ? brokenDoConfigLayer : scheduledConfigLayer),
+            );
+
+          const scheduledResult = yield* executePassInContext("scheduled");
+          const doResult = yield* executePassInContext("do");
+
+          return { scheduledResult, doResult };
+        }).pipe(Effect.provide(PgliteClient.layer())),
+      );
+
+      // Exact parity across scheduled worker and IngestionPassRunner DO for every config:
+      expect(doResult.status).toBe("ok");
+      expect(doResult.sources).toEqual([
+        { source: "row52", recording: true },
+        { source: "speedys", recording: false },
+      ]);
+      expect(doResult.sources).toEqual(scheduledResult.sources);
+      expect(doResult.containerAuthHits).toEqual([
+        `Bearer ${containerSecret}`,
+        `Bearer ${containerSecret}`,
+      ]);
+      expect(doResult.containerAuthHits).toEqual(scheduledResult.containerAuthHits);
+      expect(doResult.betterStackRequests).toEqual([
+        {
+          url: "https://uptime.betterstack.com/api/v1/heartbeat/row52-hb-secret",
+          method: "HEAD",
+          authorization: null,
+        },
+        {
+          url: "https://uptime.betterstack.com/api/v2/status-pages/239393/status-reports?per_page=50",
+          method: "GET",
+          authorization: `Bearer ${betterStackApiToken}`,
+        },
+      ]);
+      expect(doResult.betterStackRequests).toEqual(scheduledResult.betterStackRequests);
+      expect(doResult.webhookDeliveries).toHaveLength(1);
+      expect(doResult.webhookDeliveries[0]?.url).toBe(
+        "https://ops.example.invalid/hooks/ingestion",
+      );
+      expect(doResult.webhookDeliveries[0]?.body).toContain(`"release":"${telemetryRelease}"`);
+      expect(doResult.webhookDeliveries[0]?.signature).toBe(
+        "sha256=" +
+          createHmac("sha256", opsWebhookSecret)
+            .update(doResult.webhookDeliveries[0]?.body ?? "")
+            .digest("hex"),
+      );
+      expect(scheduledResult.webhookDeliveries).toHaveLength(1);
+      expect(scheduledResult.webhookDeliveries[0]?.url).toBe(doResult.webhookDeliveries[0]?.url);
+      expect(scheduledResult.webhookDeliveries[0]?.body).toContain(
+        `"release":"${telemetryRelease}"`,
+      );
+
+      // Also verify Alchemy auto-bound Redacted marker unwrapping works through workerEnvConfigLayer.
+      const markerEnv: Cloudflare.Workers.WorkerEnvironment["Service"] = {
+        BETTERSTACK_PROVIDERS: packEnvValue(Redacted.make(providersJson)),
+        BETTERSTACK_STATUS_PAGE_ID: packEnvValue(Redacted.make("239393")),
+      };
+
+      const markerDecoded = await Effect.runPromise(
+        Effect.gen(function* () {
+          const restoredLayer = yield* workerEnvConfigLayer;
+
+          return yield* Effect.all([betterStackProvidersConfig, betterStackPageIdConfig]).pipe(
+            Effect.provide(restoredLayer),
+          );
+        }).pipe(
+          Effect.provideService(Cloudflare.WorkerEnvironment, markerEnv),
+          Effect.provide(createAlchemyDoInterceptingConfigLayer(markerEnv)),
+        ),
+      );
+
+      expect(Option.isSome(markerDecoded[0])).toBe(true);
+
+      if (Option.isSome(markerDecoded[0])) {
+        expect(Redacted.value(markerDecoded[0].value)).toBe(providersJson);
+      }
+
+      expect(Option.getOrUndefined(markerDecoded[1])).toBe("239393");
+    } finally {
+      await containerServer.stop(true);
     }
   });
 });

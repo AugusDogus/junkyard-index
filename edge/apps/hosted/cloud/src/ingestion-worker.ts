@@ -1,11 +1,13 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { RuntimeContext } from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
+import { reifyBoundConfigProvider } from "alchemy/Runtime";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import {
   Cause,
   Clock,
   Config,
+  ConfigProvider,
   Duration,
   Effect,
   Layer,
@@ -22,6 +24,7 @@ import {
   DEFAULT_BETTER_STACK_STATUS_PAGE_ID,
   parseBetterStackProviders,
   reportBetterStackProvider,
+  type BetterStackFetch,
   type ProviderReportState,
 } from "./ingestion/better-stack-providers.ts";
 import {
@@ -246,6 +249,53 @@ function parseOptionalStatusPageId(value: Option.Option<string>): number | undef
 
   return Number(trimmed);
 }
+
+// Durable Object exports capture `Platform.make`'s init-phase `ConfigProvider`
+// interceptor, whose `ctx.get(key)` runs `JSON.parse` on raw env strings and
+// turns JSON/numeric configs (`BETTERSTACK_PROVIDERS`, `BETTERSTACK_STATUS_PAGE_ID`)
+// into non-strings. Restore the exact `WorkerBridge` runtime `ConfigProvider`
+// from `WorkerEnvironment` so DO passes read every config identically to cron runs.
+export const workerEnvConfigLayer = Effect.map(Cloudflare.WorkerEnvironment, (env) =>
+  ConfigProvider.layer(
+    ConfigProvider.orElse(
+      ConfigProvider.fromUnknown({ ALCHEMY_PHASE: "runtime" }),
+      reifyBoundConfigProvider(ConfigProvider.fromUnknown(env), env),
+    ),
+  ),
+);
+
+export const reportBetterStackStatus = (
+  source: IngestionSource,
+  state: ProviderReportState,
+  fetchImpl?: BetterStackFetch,
+) =>
+  Effect.gen(function* () {
+    const rawProviders = optionalNonEmptyRedacted(yield* betterStackProvidersEnv);
+
+    if (rawProviders === undefined) return;
+
+    const providers = yield* parseBetterStackProviders(rawProviders);
+    const apiToken = optionalNonEmptyRedacted(yield* betterStackApiTokenEnv);
+    const pageId = parseOptionalStatusPageId(yield* betterStackStatusPageIdEnv);
+
+    yield* reportBetterStackProvider({
+      providers,
+      apiToken,
+      statusPageId: pageId ?? DEFAULT_BETTER_STACK_STATUS_PAGE_ID,
+      source,
+      state,
+      fetchImpl,
+    });
+  }).pipe(
+    Effect.tapCause((cause) =>
+      Effect.logWarning("Better Stack provider status report failed", {
+        source,
+        state,
+        cause: Cause.pretty(cause),
+      }),
+    ),
+    Effect.ignore,
+  );
 
 const RunRequest = Schema.Struct({
   day: Schema.optionalKey(IngestionDay),
@@ -1239,34 +1289,6 @@ export default DailyIngestion.make(
           Effect.ignore,
         );
 
-    const reportProviderStatus = (source: IngestionSource, state: ProviderReportState) =>
-      Effect.gen(function* () {
-        const rawProviders = optionalNonEmptyRedacted(yield* betterStackProvidersEnv);
-
-        if (rawProviders === undefined) return;
-
-        const providers = yield* parseBetterStackProviders(rawProviders);
-        const apiToken = optionalNonEmptyRedacted(yield* betterStackApiTokenEnv);
-        const pageId = parseOptionalStatusPageId(yield* betterStackStatusPageIdEnv);
-
-        yield* reportBetterStackProvider({
-          providers,
-          apiToken,
-          statusPageId: pageId ?? DEFAULT_BETTER_STACK_STATUS_PAGE_ID,
-          source,
-          state,
-        });
-      }).pipe(
-        Effect.tapCause((cause) =>
-          Effect.logWarning("Better Stack provider status report failed", {
-            source,
-            state,
-            cause: Cause.pretty(cause),
-          }),
-        ),
-        Effect.ignore,
-      );
-
     const executeDuePass = (passInput: PassInput, checkDrain: () => Effect.Effect<boolean>) =>
       runDuePass(
         passInput,
@@ -1285,13 +1307,14 @@ export default DailyIngestion.make(
         weberbrothersDetailCacheStore,
         yardDropGuardStore,
         loadUrgiisCensusSeeds,
-        reportProviderStatus,
+        (source, state) => reportBetterStackStatus(source, state),
         checkDrain,
       );
 
     const passRunnerLive = IngestionPassRunner.make(
       Effect.gen(function* () {
         const state = yield* Cloudflare.DurableObjectState;
+        const runtimeConfigLayer = yield* workerEnvConfigLayer;
 
         return Effect.gen(function* () {
           const runtimeContext = yield* RuntimeContext;
@@ -1324,6 +1347,7 @@ export default DailyIngestion.make(
                 },
                 shouldDrain,
               ).pipe(
+                Effect.provide(runtimeConfigLayer),
                 Effect.tap((result) =>
                   Effect.logInfo("Daily ingestion operator pass completed", {
                     passId: pass.passId,
