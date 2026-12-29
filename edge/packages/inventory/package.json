@@ -34,6 +34,7 @@
     "./vehicle-specs": "./src/vehicle-specs.ts",
     "./vehicle-name": "./src/vehicle-name.ts",
     "./yard-website": "./src/yard-website.ts",
+    "./yard-name": "./src/yard-name.ts",
     "./region": "./src/region.ts",
     "./yard-service": "./src/yard-service.ts",
     "./yard-freshness": "./src/yard-freshness.ts",
