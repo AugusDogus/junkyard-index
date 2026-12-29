@@ -1,7 +1,7 @@
 import * as Engine from "../engine/public.ts";
 import {
   isUsableFieldText,
-  parseCsvObjects,
+  parseCsvRows,
   parseUsSlashDateIsoDay,
   parseValidVehicleYear,
 } from "../platforms/csv-inventory.ts";
@@ -25,8 +25,6 @@ const REQUIRED_HEADERS = [
   "Date Created",
   "VIN / Part Type",
 ] as const;
-
-const OPTIONAL_HEADERS = ["Color", "Status", "Last Update"] as const;
 
 const YARD: Engine.YardDefinition = {
   code: CODE,
@@ -158,9 +156,10 @@ export const STANDARDUPIC_SOURCE: Engine.SourceDefinition<StandardupicRow> = {
   onPageFailure(page, error) {
     if (
       page.key === "standardupic:page" &&
-      (error.status === 403 ||
+      (error.status === undefined ||
+        error.status === 403 ||
         error.rateLimited === true ||
-        (error.status !== undefined && error.status >= 500))
+        error.status >= 500)
     ) {
       return { next: [csvRequest(PUBLISHED_CSV_URL)] };
     }
@@ -184,25 +183,66 @@ export const STANDARDUPIC_SOURCE: Engine.SourceDefinition<StandardupicRow> = {
       throw new Error(`Standard Auto Wreckers CSV redirected to disallowed host ${body.finalUrl}.`);
     }
 
-    const records = parseCsvObjects(body.body.replace(/^\uFEFF/u, "").trim(), {
-      requiredHeaders: REQUIRED_HEADERS,
-      optionalHeaders: OPTIONAL_HEADERS,
-      trimHeaders: true,
+    const csvText = body.body;
+
+    if (csvText.endsWith("\r")) {
+      throw new Error("Standard Auto Wreckers CSV ended with an incomplete CR line break.");
+    }
+
+    const table = parseCsvRows(csvText, {
       trimCells: true,
       skipEmptyLines: true,
-      requireUniqueHeaders: false,
-      minRows: 1,
+      maxRecordChars: 64 * 1024,
     });
 
-    const rows: StandardupicRow[] = records.map((r) => ({
-      stock: r["Stock #"] ?? "",
-      year: r.Year ?? "",
-      make: r.Make ?? "",
-      model: r.Model ?? "",
-      color: r.Color ?? "",
-      row: r.Row ?? "",
-      dateCreated: r["Date Created"] ?? "",
-      vin: r["VIN / Part Type"] ?? "",
+    const headerRow = table[0];
+
+    if (headerRow === undefined || table.length < 2) {
+      throw new Error("Standard Auto Wreckers CSV lacks header or donor rows.");
+    }
+
+    const headers = headerRow.map((h) => h.trim());
+    const colIndex = new Map<string, number>();
+
+    for (const [idx, header] of headers.entries()) {
+      if (!colIndex.has(header)) colIndex.set(header, idx);
+    }
+
+    for (const key of REQUIRED_HEADERS) {
+      if (!colIndex.has(key)) {
+        throw new Error(
+          `Standard Auto Wreckers CSV is missing required column ${JSON.stringify(key)}.`,
+        );
+      }
+    }
+
+    const vinColIdx = colIndex.get("VIN / Part Type") ?? headers.length - 1;
+
+    // Google Sheets published CSV omits a trailing newline on its 12-column sheet where
+    // trailing columns ("Location", "Batch Number") follow "VIN / Part Type", so every
+    // required cell is comma-terminated before EOF. If no trailing column follows VIN,
+    // require a trailing newline so a mid-VIN cut fails closed.
+    if (!csvText.endsWith("\n") && vinColIdx >= headers.length - 1) {
+      throw new Error(
+        "Standard Auto Wreckers CSV is missing its terminating newline with no trailing delimiter column.",
+      );
+    }
+
+    const cell = (row: readonly string[], name: string): string => {
+      const idx = colIndex.get(name);
+
+      return idx !== undefined ? (row[idx] ?? "") : "";
+    };
+
+    const rows: StandardupicRow[] = table.slice(1).map((r) => ({
+      stock: cell(r, "Stock #"),
+      year: cell(r, "Year"),
+      make: cell(r, "Make"),
+      model: cell(r, "Model"),
+      color: cell(r, "Color"),
+      row: cell(r, "Row"),
+      dateCreated: cell(r, "Date Created"),
+      vin: cell(r, "VIN / Part Type"),
     }));
 
     const vinClaims = new Map<string, Set<string>>();

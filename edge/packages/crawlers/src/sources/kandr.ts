@@ -80,6 +80,7 @@ export interface KandrRow {
 
 type KandrState = {
   readonly cardsByUrl: Readonly<Record<string, KandrCardSummary>>;
+  readonly totalsByCategory: Readonly<Record<string, number>>;
 };
 
 const strictText = (raw: string) => plainHtmlText(raw, { strict: true });
@@ -462,7 +463,7 @@ function parseListing(raw: string, sourceUrl: string) {
     nextUrl = currNext;
   }
 
-  return { category: source.category, page: source.page, nextUrl, cards };
+  return { category: source.category, page: source.page, total, nextUrl, cards };
 }
 
 function parseDetail(
@@ -586,7 +587,7 @@ export const KANDR_SOURCE: Engine.SourceDefinition<KandrRow, KandrState> = {
         yardCode: CODE,
       },
     ],
-    initialState: { cardsByUrl: {} },
+    initialState: { cardsByUrl: {}, totalsByCategory: {} },
   }),
   read(page, body, { state }) {
     if (page.key === "kandr:controls") {
@@ -606,7 +607,16 @@ export const KANDR_SOURCE: Engine.SourceDefinition<KandrRow, KandrState> = {
 
     if (page.key.startsWith("kandr:list:")) {
       const parsed = parseListing(body.body, page.url);
+      const prevTotal = state.totalsByCategory[parsed.category];
+
+      if (prevTotal !== undefined && prevTotal !== parsed.total) {
+        throw new Error(
+          `K&R category ${parsed.category} stated total changed mid-crawl (${prevTotal} -> ${parsed.total}).`,
+        );
+      }
+
       const cardsByUrl = { ...state.cardsByUrl };
+      const totalsByCategory = { ...state.totalsByCategory, [parsed.category]: parsed.total };
       const next: Engine.PageRequest[] = [];
 
       if (parsed.nextUrl !== null) {
@@ -632,7 +642,7 @@ export const KANDR_SOURCE: Engine.SourceDefinition<KandrRow, KandrState> = {
         });
       }
 
-      return { next, state: { cardsByUrl } };
+      return { next, state: { cardsByUrl, totalsByCategory } };
     }
 
     const card = state.cardsByUrl[page.url];

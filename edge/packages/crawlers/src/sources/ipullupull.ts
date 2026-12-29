@@ -491,6 +491,12 @@ export const IPULLUPULL_SOURCE: Engine.SourceDefinition<IPullUPullRow, IPullUPul
       minRows: 1,
     });
 
+    if (state.mediaTotal !== null && records.length !== state.mediaTotal) {
+      throw new Error(
+        `iPull-uPull CSV row count (${records.length}) disagreed with media catalog total (${state.mediaTotal}).`,
+      );
+    }
+
     const maxYear = new Date(body.fetchedAt).getUTCFullYear() + 1;
     const directorySet = new Set(state.directoryCities);
     const reportedCities = new Set<string>();

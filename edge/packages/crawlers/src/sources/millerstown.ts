@@ -881,6 +881,7 @@ export const MILLERSTOWN_SOURCE: Engine.SourceDefinition<MillerstownRow> = {
       return Engine.VehicleResult.rejected(
         vin === null ? "Invalid native VIN." : "Invalid year, make, or model.",
         vin ?? undefined,
+        { stockNumber: optionalField(row.stock) },
       );
     }
 
