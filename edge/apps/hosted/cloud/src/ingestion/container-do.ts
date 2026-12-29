@@ -108,15 +108,26 @@ export const ingestionContainerProps = Effect.gen(function* () {
 
 export class IngestionContainer extends Cloudflare.Container<IngestionContainer>()(
   "IngestionContainer",
-  ingestionContainerProps.pipe(Effect.orDie),
+  Effect.gen(function* () {
+    // At Cloudflare Durable Object runtime inside workerd, Alchemy's WorkerBridge
+    // provides Stack (not Stage), and ContainerPlatform.bind evaluates this props
+    // effect only to register the logical ID in the in-memory runtime stack.
+    if (globalThis.__ALCHEMY_RUNTIME__) return {};
+
+    return yield* ingestionContainerProps.pipe(Effect.orDie);
+  }),
 ) {}
 
 export class IngestionContainerBasic extends Cloudflare.Container<IngestionContainerBasic>()(
   "IngestionContainerBasic",
-  ingestionContainerProps.pipe(
-    Effect.map((props) => ({ ...props, maxInstances: 120 })),
-    Effect.orDie,
-  ),
+  Effect.gen(function* () {
+    if (globalThis.__ALCHEMY_RUNTIME__) return {};
+
+    return yield* ingestionContainerProps.pipe(
+      Effect.map((props) => ({ ...props, maxInstances: 120 })),
+      Effect.orDie,
+    );
+  }),
 ) {}
 
 const postContainer = (

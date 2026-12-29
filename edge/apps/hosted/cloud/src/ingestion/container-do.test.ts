@@ -2,12 +2,20 @@ import { describe, expect, it } from "bun:test";
 import { resolve } from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as CloudflareCredentials from "@distilled.cloud/cloudflare/Credentials";
-import { AlchemyContext, InstanceId, Stack, Stage } from "alchemy";
+import { AlchemyContext, InstanceId, RuntimeContext, Stack, Stage } from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { DockerLive } from "alchemy/Docker";
-import { ConfigProvider, Effect, Layer, Match, Redacted, Schema } from "effect";
+import * as Provider from "alchemy/Provider";
+import { ConfigProvider, Context, Effect, Layer, Match, Predicate, Redacted, Schema } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
-import { ingestionContainerProps } from "./container-do.ts";
+import {
+  AUTONOMOUS_CONTAINER_INACTIVITY_TIMEOUT_MS,
+  AutonomousContainerBasic,
+  IngestionContainer,
+  IngestionContainerBasic,
+  IngestionContainerRunner,
+  ingestionContainerProps,
+} from "./container-do.ts";
 
 const TEST_ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
 
@@ -514,5 +522,314 @@ describe("IngestionContainer placement constraints", () => {
     // Updating constraints alone updates the application definition via PATCH;
     // existing configuration is unchanged, so Alchemy does not create a rollout.
     expect(rolloutCall).toBeUndefined();
+  });
+});
+
+interface RecordedContainerCall {
+  readonly url: string;
+  readonly method: string | undefined;
+  readonly authorization: string | null;
+  readonly body: string;
+}
+
+interface FakeContainerPort {
+  readonly fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+}
+
+interface FakeRuntimeContainer {
+  readonly running: boolean;
+  readonly start: () => void;
+  readonly monitor: () => Promise<void>;
+  readonly destroy: () => Promise<void>;
+  readonly signal: () => void;
+  readonly getTcpPort: () => FakeContainerPort;
+  readonly setInactivityTimeout: (durationMs: number | bigint) => Promise<void>;
+}
+
+const emptyCloudflareProviders = Layer.effect(Cloudflare.Providers, Provider.collection([]));
+
+function makeFakeRuntimeContainer(calls: RecordedContainerCall[]) {
+  let running = true;
+  let destroyCount = 0;
+  const inactivityTimeouts: Array<number | bigint> = [];
+
+  const container: FakeRuntimeContainer = {
+    get running() {
+      return running;
+    },
+    start() {
+      running = true;
+    },
+    monitor() {
+      return new Promise<void>(() => {});
+    },
+    async destroy() {
+      destroyCount += 1;
+      running = false;
+    },
+    signal() {},
+    getTcpPort() {
+      return {
+        fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = new Request(input, init);
+          const parsedUrl = new URL(request.url);
+
+          if (request.method === "GET" && parsedUrl.pathname === "/") {
+            return new Response("ok", { status: 200 });
+          }
+
+          const body = await request.text();
+
+          calls.push({
+            url: parsedUrl.pathname,
+            method: request.method,
+            authorization: request.headers.get("authorization"),
+            body,
+          });
+
+          return new Response(JSON.stringify({ ok: true, path: parsedUrl.pathname }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        },
+      };
+    },
+    async setInactivityTimeout(durationMs: number | bigint) {
+      inactivityTimeouts.push(durationMs);
+    },
+  };
+
+  return {
+    container,
+    get destroyCount() {
+      return destroyCount;
+    },
+    inactivityTimeouts,
+  };
+}
+
+class RuntimeContainerTestWorker extends Cloudflare.Worker<RuntimeContainerTestWorker, {}>()(
+  "RuntimeContainerTestWorker",
+) {}
+
+const RuntimeContainerTestWorkerLive = RuntimeContainerTestWorker.make(
+  { main: import.meta.url },
+  Effect.gen(function* () {
+    yield* IngestionContainerRunner;
+    yield* AutonomousContainerBasic;
+
+    return {};
+  }),
+);
+
+async function instantiateDoWithoutStage(
+  className: "IngestionContainerRunner" | "AutonomousContainerBasic",
+  container: FakeRuntimeContainer,
+) {
+  const previousRuntimeFlag = globalThis.__ALCHEMY_RUNTIME__;
+  globalThis.__ALCHEMY_RUNTIME__ = true;
+
+  try {
+    // Mirrors Alchemy WorkerBridge + DurableObjectBridge in workerd:
+    // Stack is provided with the deployed stage, ALCHEMY_PHASE is "runtime",
+    // and Stage is intentionally ABSENT from the Effect context.
+    const runtimeIsolateLayer = Layer.mergeAll(
+      emptyCloudflareProviders,
+      Layer.succeed(Stack, {
+        name: "junkyard-index-ingestion",
+        stage: "production",
+        resources: {},
+        bindings: {},
+        actions: {},
+      }),
+      ConfigProvider.layer(ConfigProvider.fromUnknown({ ALCHEMY_PHASE: "runtime" })),
+      Layer.succeed(Cloudflare.WorkerEnvironment, {
+        IngestionContainerRunner: { getByName: () => ({}) },
+        AutonomousContainerBasic: { getByName: () => ({}) },
+      }),
+    );
+
+    return await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const builtContext = yield* Layer.build(
+            RuntimeContainerTestWorkerLive.pipe(Layer.provideMerge(runtimeIsolateLayer)),
+          );
+
+          const worker = yield* RuntimeContainerTestWorker.pipe(
+            Effect.provideContext(builtContext),
+          );
+
+          const exported = worker.Props.exports?.[className];
+
+          if (exported === undefined || exported.kind !== "durableObject") {
+            throw new Error(`Expected DurableObject export for ${className}`);
+          }
+
+          const doContext = Layer.succeedContext(
+            Context.makeUnsafe<Cloudflare.DurableObjectState>(
+              new Map([[Cloudflare.DurableObjectState.key, { container }]]),
+            ),
+          ).pipe(
+            Layer.provideMerge(Layer.succeedContext(exported.services)),
+            Layer.provideMerge(Layer.succeedContext(builtContext)),
+          );
+
+          const instanceEffect = yield* exported.constructor.pipe(Effect.provide(doContext));
+
+          const instance = yield* instanceEffect.pipe(
+            Effect.provide(RuntimeContext.phantom.pipe(Layer.provideMerge(doContext))),
+          );
+
+          return new Map(Object.entries(instance));
+        }),
+      ),
+    );
+  } finally {
+    globalThis.__ALCHEMY_RUNTIME__ = previousRuntimeFlag;
+  }
+}
+
+function invokeMethod<T>(
+  methods: ReadonlyMap<string, unknown>,
+  name: string,
+  ...args: readonly unknown[]
+): Effect.Effect<T, never, RuntimeContext> {
+  const method = methods.get(name);
+
+  if (!Predicate.isFunction(method)) {
+    throw new Error(`Expected method "${name}" on Durable Object instance`);
+  }
+
+  return method(...args);
+}
+
+describe("Container Durable Object runtime without Stage service", () => {
+  it("IngestionContainerRunner.runChunk and stop succeed at DO runtime without Stage", async () => {
+    const calls: RecordedContainerCall[] = [];
+    const fake = makeFakeRuntimeContainer(calls);
+
+    const runner = await instantiateDoWithoutStage("IngestionContainerRunner", fake.container);
+    const chunkBody = JSON.stringify({ source: "row52", day: "2026-12-29" });
+
+    const chunkResult = await Effect.runPromise(
+      invokeMethod<{ readonly status: number; readonly text: string }>(
+        runner,
+        "runChunk",
+        chunkBody,
+        "Bearer test-secret",
+      ).pipe(Effect.provide(RuntimeContext.phantom)),
+    );
+
+    expect(chunkResult.status).toBe(200);
+    expect(calls).toEqual([
+      {
+        url: "/crawl/chunk",
+        method: "POST",
+        authorization: "Bearer test-secret",
+        body: chunkBody,
+      },
+    ]);
+
+    const stopResult = await Effect.runPromise(
+      invokeMethod<{ readonly stopped: boolean; readonly reason: string }>(runner, "stop").pipe(
+        Effect.provide(RuntimeContext.phantom),
+      ),
+    );
+
+    expect(stopResult.stopped).toBe(true);
+    expect(fake.destroyCount).toBe(1);
+  });
+
+  it("AutonomousContainerBasic.startRun and checkpointAndStop succeed at DO runtime without Stage", async () => {
+    const calls: RecordedContainerCall[] = [];
+    const fake = makeFakeRuntimeContainer(calls);
+
+    const runner = await instantiateDoWithoutStage("AutonomousContainerBasic", fake.container);
+    const startBody = JSON.stringify({ source: "urgiis", day: "2026-12-29" });
+
+    const startResult = await Effect.runPromise(
+      invokeMethod<{ readonly status: number; readonly text: string }>(
+        runner,
+        "startRun",
+        startBody,
+        "Bearer auto-secret",
+      ).pipe(Effect.provide(RuntimeContext.phantom)),
+    );
+
+    expect(startResult.status).toBe(200);
+    expect(fake.inactivityTimeouts).toContain(AUTONOMOUS_CONTAINER_INACTIVITY_TIMEOUT_MS);
+
+    const stopResult = await Effect.runPromise(
+      invokeMethod<{ readonly status: number; readonly text: string }>(
+        runner,
+        "checkpointAndStop",
+        "Bearer auto-secret",
+      ).pipe(Effect.provide(RuntimeContext.phantom)),
+    );
+
+    expect(stopResult.status).toBe(200);
+    expect(calls).toEqual([
+      {
+        url: "/run/start",
+        method: "POST",
+        authorization: "Bearer auto-secret",
+        body: startBody,
+      },
+      {
+        url: "/run/checkpoint-and-stop",
+        method: "POST",
+        authorization: "Bearer auto-secret",
+        body: "{}",
+      },
+    ]);
+  });
+
+  it("preserves deploy-time stage-isolated props for IngestionContainer and IngestionContainerBasic", async () => {
+    const previousRuntimeFlag = globalThis.__ALCHEMY_RUNTIME__;
+    globalThis.__ALCHEMY_RUNTIME__ = false;
+
+    try {
+      for (const [stage, expectedRepo] of [
+        ["production", "junkyard-index-ingestion"],
+        ["pr-1282", "junkyard-index-ingestion-pr-1282"],
+      ] as const) {
+        const result = await Effect.runPromise(
+          Effect.gen(function* () {
+            const legacy = yield* IngestionContainer.Application;
+            const basic = yield* IngestionContainerBasic.Application;
+
+            return {
+              legacyProps: legacy.Props,
+              basicProps: basic.Props,
+            };
+          }).pipe(
+            Effect.provide(emptyCloudflareProviders),
+            Effect.provideService(Stack, {
+              name: "junkyard-index-ingestion",
+              stage,
+              resources: {},
+              bindings: {},
+              actions: {},
+            }),
+            Effect.provideService(Stage, stage),
+            Effect.provide(
+              ConfigProvider.layer(
+                ConfigProvider.fromUnknown({
+                  INGESTION_CONTAINER_SECRET: "deploy-secret",
+                }),
+              ),
+            ),
+          ),
+        );
+
+        expect(result.legacyProps.maxInstances).toBe(6);
+        expect(result.legacyProps.publish).toEqual({ repository: expectedRepo });
+        expect(result.basicProps.maxInstances).toBe(120);
+        expect(result.basicProps.publish).toEqual({ repository: expectedRepo });
+      }
+    } finally {
+      globalThis.__ALCHEMY_RUNTIME__ = previousRuntimeFlag;
+    }
   });
 });
