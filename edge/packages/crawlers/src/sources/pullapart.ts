@@ -187,6 +187,7 @@ type VehicleBaseFields = {
 
 type PendingEnrichment = VehicleBaseFields & {
   readonly locationID: number;
+  readonly searchMakeCode: string;
   readonly lineID: number;
   readonly fallback: FallbackFields;
   readonly detail: StoredExtendedInfo | null;
@@ -512,13 +513,18 @@ const searchRequest = (locationID: number, makeID: number): Engine.PageRequest =
   yardCode: String(locationID),
 });
 
-const pendingKeyOf = (makeID: number, locID: number, ticketID: number, lineID: number): string =>
-  `${makeID}:${locID}:${ticketID}:${lineID}`;
+const pendingKeyOf = (
+  locationID: number,
+  searchMakeCode: string,
+  locID: number,
+  ticketID: number,
+  lineID: number,
+): string => `${locationID}:${searchMakeCode}:${locID}:${ticketID}:${lineID}`;
 
 const detailRequest = (
-  entry: Pick<PendingEnrichment, "locationID" | "makeID" | "locID" | "ticketID" | "lineID">,
+  entry: Pick<PendingEnrichment, "locationID" | "searchMakeCode" | "locID" | "ticketID" | "lineID">,
 ): Engine.PageRequest => ({
-  key: `d:${pendingKeyOf(entry.makeID, entry.locID, entry.ticketID, entry.lineID)}`,
+  key: `d:${pendingKeyOf(entry.locationID, entry.searchMakeCode, entry.locID, entry.ticketID, entry.lineID)}`,
   kind: "detail",
   url: `${PULLAPART_INVENTORY_BASE}/VehicleExtendedInfo/${entry.locID}/${entry.ticketID}/${entry.lineID}`,
   expectedMime: "application/json",
@@ -529,9 +535,9 @@ const detailRequest = (
 });
 
 const imageRequest = (
-  entry: Pick<PendingEnrichment, "locationID" | "makeID" | "locID" | "ticketID" | "lineID">,
+  entry: Pick<PendingEnrichment, "locationID" | "searchMakeCode" | "locID" | "ticketID" | "lineID">,
 ): Engine.PageRequest => ({
-  key: `i:${pendingKeyOf(entry.makeID, entry.locID, entry.ticketID, entry.lineID)}`,
+  key: `i:${pendingKeyOf(entry.locationID, entry.searchMakeCode, entry.locID, entry.ticketID, entry.lineID)}`,
   kind: "enrichment",
   url: `${PULLAPART_IMAGE_BASE}/img/retrieveimage/?locID=${entry.locID}&ticketID=${entry.ticketID}&lineID=${entry.lineID}&programID=35&imageIndex=1`,
   expectedMime: "application/json",
@@ -811,7 +817,13 @@ function readActiveEntry(state: PullapartState, pKey: string): PendingEnrichment
 
   if (entry === null) return null;
 
-  return pendingKeyOf(entry.makeID, entry.locID, entry.ticketID, entry.lineID) === pKey
+  return pendingKeyOf(
+    entry.locationID,
+    entry.searchMakeCode,
+    entry.locID,
+    entry.ticketID,
+    entry.lineID,
+  ) === pKey
     ? entry
     : null;
 }
@@ -1041,13 +1053,20 @@ export const PULLAPART_SOURCE: Engine.SourceDefinition<PullapartRow, PullapartSt
           continue;
         }
 
-        const pKey = pendingKeyOf(row.makeID, row.locID, row.ticketID, row.lineID);
+        const pKey = pendingKeyOf(
+          location.locationID,
+          makeCode,
+          row.locID,
+          row.ticketID,
+          row.lineID,
+        );
 
         if (seenPendingKeys.has(pKey)) continue;
         seenPendingKeys.add(pKey);
 
         toEnrich.push({
           locationID: location.locationID,
+          searchMakeCode: makeCode,
           locID: row.locID,
           ticketID: row.ticketID,
           lineID: row.lineID,
@@ -1067,23 +1086,18 @@ export const PULLAPART_SOURCE: Engine.SourceDefinition<PullapartRow, PullapartSt
       }
 
       if (toEnrich.length === 0) {
-        return {
-          cars: immediateCars,
-          empty: immediateCars.length === 0 ? { kind: "confirmed-empty" } : undefined,
-        };
-      }
+        const hasStalePending = ctx.state.active !== null || ctx.state.queue.length > 0;
 
-      if (ctx.state.active !== null) {
         return {
           cars: immediateCars,
           empty: immediateCars.length === 0 ? { kind: "confirmed-empty" } : undefined,
-          state: { ...ctx.state, queue: [...ctx.state.queue, ...toEnrich] },
+          state: hasStalePending ? { ...ctx.state, active: null, queue: [] } : undefined,
         };
       }
 
       const step = advanceEnrichmentQueue(
         ctx.state,
-        [...ctx.state.queue, ...toEnrich],
+        toEnrich,
         ctx.state.detailFailures,
         ctx.state.imageFailures,
         ctx.priorRun,
