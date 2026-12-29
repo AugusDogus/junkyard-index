@@ -1,6 +1,7 @@
 import { YardListingRow } from "@junkyard-index/inventory/yard-listing";
 import { Effect, Schema, Struct } from "effect";
 import { StoredYardContext, YardTaxon } from "../yard/stored-context.ts";
+import { FilterLists } from "./filter-lists.ts";
 import { DirectorySitemaps, SiteDirectory } from "./site-directory.ts";
 
 /** Change the version with any change to what an object holds. The deploy fills the new prefix. */
@@ -29,6 +30,10 @@ export const SnapshotIndex = Schema.Struct({
   directory: Schema.optionalKey(objectKey),
   /** Each yard's cars by make and model, which name the makes and models of the whole site. */
   counts: Schema.optionalKey(objectKey),
+  /** The makes, colors and states of each yard, and the sources hidden when the lists were made. */
+  filters: Schema.optionalKey(
+    Schema.Struct({ values: objectKey, hiddenSources: Schema.Array(Schema.String) }),
+  ),
   /**
    * The etag of the `sitemaps.json` this version replaces, or null when it already was right. The
    * file is written after the index, so while it still has that etag, the write never happened.
@@ -142,6 +147,8 @@ export const YardSnapshotFormat = {
    * does not know them rewrites the index while a deploy is replacing it.
    */
   sitemapsKey: PREFIX + "sitemaps.json",
+  /** What the paid filters offer, replaced in place for the same reason. */
+  filtersKey: PREFIX + "filters.json",
   folder: (name: string) => PREFIX + name,
   carsFolder: (source: string, code: string) =>
     `cars/${encodeURIComponent(source)}/${encodeURIComponent(code)}`,
@@ -154,5 +161,6 @@ export const YardSnapshotFormat = {
   decodeContext: Schema.decodeUnknownEffect(Schema.fromJsonString(StoredYardContext)),
   decodeTaxonomy: Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(YardTaxon))),
   decodeDirectory: Schema.decodeUnknownEffect(Schema.fromJsonString(SiteDirectory)),
+  decodeFilters: Schema.decodeUnknownEffect(Schema.fromJsonString(FilterLists)),
   decodeSitemaps: Schema.decodeUnknownEffect(Schema.fromJsonString(DirectorySitemaps)),
 } as const;

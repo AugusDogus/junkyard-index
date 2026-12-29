@@ -7,6 +7,7 @@ import { HttpServerResponse } from "effect/http";
 import { readSearchVisibility } from "./search-visibility.ts";
 import { drawingsHeader } from "./infrastructure/drawing-art.ts";
 import { withStandIns } from "./stand-ins.ts";
+import type { SnapshotReader } from "./yard-snapshots/reader.ts";
 
 const headers = { "cache-control": "private, no-store" };
 
@@ -14,10 +15,18 @@ export function dashboardSearchResponse(
   params: URLSearchParams,
   viewer: SearchViewer,
   route: "search" | "filters",
+  snapshots: SnapshotReader,
   saveData = false,
 ) {
   if (route === "filters" && (params.size || (viewer !== "lite" && viewer !== "full")))
     return Effect.succeed(HttpServerResponse.empty({ status: params.size ? 400 : 403, headers }));
+
+  if (route === "filters")
+    return dashboardFilterOptions(snapshots).pipe(
+      Effect.flatMap((options) => HttpServerResponse.json(options, { headers })),
+      Effect.tapCause(reportFailure("api.search")),
+      Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503, headers }))),
+    );
 
   return Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
@@ -25,14 +34,6 @@ export function dashboardSearchResponse(
     // Facets, counts and cards come from one statement, so they share a snapshot.
     // A transaction would only add two round trips to the database.
     const visibility = yield* readSearchVisibility(now);
-
-    if (route === "filters")
-      return yield* HttpServerResponse.json(
-        yield* dashboardFilterOptions(visibility.hiddenSources, visibility.hiddenYards),
-        {
-          headers,
-        },
-      );
 
     const result =
       viewer === "guest" || viewer === "unconfirmed"

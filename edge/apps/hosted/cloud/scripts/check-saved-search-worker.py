@@ -278,7 +278,8 @@ with compiled_workers(nonce, public_reads=True) as (port, api_port):
     assert request(port, "/api/dashboard/search-browse", headers=public)[0] == 503
     status, _, body = request(port, "/search", headers=public)
     assert status == 200 and b"Fixture Region" not in body, (status, body[:160])
-    for name, expected in ((None, 403), ("free", 403), ("full", 200)):
+    # Buyers with access get past the check, and find no stored lists.
+    for name, expected in ((None, 403), ("free", 403), ("full", 503)):
         headers = {**public, **({"cookie": cookies[name]} if name else {})}
         status, _, body = request(port, "/api/dashboard/search-filters", headers=headers)
         assert status == expected, (name, status, body[:160])

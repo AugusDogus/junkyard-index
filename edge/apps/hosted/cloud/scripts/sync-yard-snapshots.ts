@@ -124,6 +124,12 @@ const sync = Effect.gen(function* () {
         "The directory sitemaps would answer 503, because they could not be stored. The errors above say why. Nothing was released.",
     });
 
+  if ((yield* store.head(YardSnapshotFormat.filtersKey)) === null)
+    return yield* new SnapshotRequestFailed({
+      message:
+        "The paid filter lists would answer 503, because they could not be stored. The errors above say why. Nothing was released.",
+    });
+
   // The last version stays live, and the SitePages Worker tries again every minute.
   yield* readSiteIndex(store).pipe(
     Effect.mapError(
