@@ -1,19 +1,25 @@
 import { PgliteClient } from "@effect/sql-pglite";
+import { PublishedVehicle } from "@junkyard-index/inventory/published-vehicle";
+import { IngestionSource } from "@junkyard-index/inventory/source";
 import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import { YardContext } from "@junkyard-index/inventory/yard-context";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
 import { YardListingRow } from "@junkyard-index/inventory/yard-listing";
 import { YardPage } from "@junkyard-index/inventory/yard-page";
 import { renderYardView } from "@junkyard-index/marketing/yard-view";
+import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { expect, test } from "bun:test";
-import { Effect, Schema } from "effect";
+import { Effect, Fiber, Predicate, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
+import { readOpenBountyCandidatesOption } from "./bounties/yard-match.ts";
 import {
   PublishedSnapshotCache,
   type EdgeCache,
   type SnapshotBucket,
 } from "./infrastructure/published-snapshot-cache.ts";
+import { createAuth } from "./migrations/auth.ts";
+import { createBountyBoard } from "./migrations/bounty-board.ts";
 import { createCrawlerPublication } from "./migrations/crawler-publication.ts";
 import {
   addLegacyInventoryPaths,
@@ -23,10 +29,14 @@ import { createInventory } from "./migrations/inventory.ts";
 import { createNativeYardDirectory } from "./migrations/native-yard-directory.ts";
 import { addPublicationClock } from "./migrations/publication-clock.ts";
 import { createSearchVisibility } from "./migrations/search-visibility.ts";
+import { createSearch } from "./migrations/search.ts";
 import { createSourceCensus } from "./migrations/source-census.ts";
 import { createYardPageContexts } from "./migrations/yard-page-context.ts";
 import { createYardPathRedirect } from "./migrations/yard-path-redirect.ts";
+import { readSearchVisibility } from "./search-visibility.ts";
+import { readBodyTypes } from "./stand-ins.ts";
 import { readYardPage, yardSnapshotVersion } from "./yard-response.ts";
+import { YardReadCache } from "./yard/read-cache.ts";
 import { StoredYardContext, YardTaxon } from "./yard/stored-context.ts";
 
 const setupSchema = Effect.gen(function* () {
@@ -738,6 +748,702 @@ test("cached ~nv1: yard snapshots round-trip through 19-tuple R2/edge/LRU cache 
         expect(result.doc.html).toContain("STK00007");
         expect(result.doc.html).toContain(`data-car="${VehicleKey.publicId(keyPhoto)}"`);
         expect(result.doc.html.match(/data-yard-vehicle-row/gu)).toHaveLength(3);
+      }
+    }).pipe(Effect.provide(PgliteClient.layer())),
+  );
+}, 30_000);
+
+interface RecordedQuery {
+  readonly sql: string;
+  readonly rowCount: number;
+  readonly bytes: number;
+}
+
+function recordPgliteQueries(pg: PgliteClient.PgliteClient) {
+  const originalQuery = pg.pglite.query;
+  const queries: RecordedQuery[] = [];
+
+  pg.pglite.query = new Proxy(originalQuery, {
+    apply: async (target, thisArg, argArray) => {
+      const query = Predicate.isString(argArray[0]) ? argArray[0] : "";
+      const result = await target.call(thisArg, query, argArray[1], argArray[2]);
+
+      queries.push({
+        sql: query,
+        rowCount: result.rows.length,
+        bytes: Buffer.byteLength(JSON.stringify(result.rows), "utf8"),
+      });
+
+      return result;
+    },
+  });
+
+  return {
+    queries,
+    totalBytes: () => queries.reduce((sum, entry) => sum + entry.bytes, 0),
+    clear: () => {
+      queries.length = 0;
+    },
+    restore: () => {
+      pg.pglite.query = originalQuery;
+    },
+  };
+}
+
+function makeLargeTaxonomy() {
+  const makes: (typeof YardTaxon.Type)[] = [...taxonomySeed];
+
+  for (let makeIndex = 0; makeIndex < 84; makeIndex += 1) {
+    const models: { readonly name: string; readonly slug: string }[] = [];
+
+    for (let modelIndex = 0; modelIndex < 46; modelIndex += 1) {
+      models.push({
+        name: `Model Series ${makeIndex}-${modelIndex}`,
+        slug: `model-series-${makeIndex}-${modelIndex}`,
+      });
+    }
+
+    makes.push({
+      name: `Catalog Make ${makeIndex}`,
+      slug: `catalog-make-${makeIndex}`,
+      key: `CATALOG MAKE ${makeIndex}`,
+      models,
+    });
+  }
+
+  return makes;
+}
+
+test("warm isolate hit skips taxonomy, visibility, bounties, and bodyTypes queries and cuts Postgres egress by >98%", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      yield* createAuth;
+      yield* createBountyBoard;
+      yield* createSearch;
+      yield* createYardPoints;
+
+      const sql = yield* SqlClient.SqlClient;
+      const pg = yield* PgliteClient.PgliteClient;
+      const t0 = Date.now() - 60_000;
+      const sha = "f".repeat(64);
+      const totalCars = 60;
+      const largeTaxonomy = makeLargeTaxonomy();
+      const taxonomyBytes = Buffer.byteLength(JSON.stringify(largeTaxonomy), "utf8");
+
+      expect(taxonomyBytes).toBeGreaterThanOrEqual(175_000);
+
+      yield* sql`INSERT INTO inventory.search_visibility VALUES (true, ${t0}, '[]', ${JSON.stringify([{ source: "pyp", publishedAt: t0 }])})`;
+
+      yield* sql`INSERT INTO inventory.yard_page_publication
+        (singleton, context_sha256, facts_sha256, captured_at, pages, taxonomy)
+        VALUES (true, ${sha}, ${sha}, ${t0}, 1, ${JSON.stringify(largeTaxonomy)}::jsonb)`;
+
+      yield* sql`INSERT INTO inventory.yard(source, code, name, city, state, lat, lng, updated_at)
+        VALUES ('pyp', '1247', 'Pick Your Part - Elkridge', 'Elkridge', 'MD', 39.2, -76.7, ${t0})`;
+
+      yield* sql`INSERT INTO search.yard_point(source, location_code, service, lat, lng, vehicles)
+        VALUES ('pyp', '1247', 'self_service', 39.2, -76.7, ${totalCars})`;
+
+      yield* sql`INSERT INTO inventory.crawl_publication(source, yard, day, started_at, digest, accepted, observed, committed_at)
+        VALUES ('pyp', '1247', '2026-12-28', ${t0}, ${sha}, ${totalCars}, ${totalCars}, ${t0})`;
+
+      yield* sql`INSERT INTO auth."user"(id, name, email, email_verified, created_at, updated_at)
+        VALUES ('buyer-1', 'Buyer', 'buyer@example.invalid', true, now(), now())`;
+
+      for (let b = 0; b < 10; b += 1) {
+        yield* sql`INSERT INTO bounties.bounty(
+          id, buyer_user_id, buyer_display_name, status, part_name, year_min, year_max, make, model,
+          destination_zip, destination_city, destination_state, destination_lat, destination_lng,
+          delivery_preference, bounty_cents, shipping_cents, platform_fee_bps, platform_fee_cents
+        ) VALUES (
+          ${`a527b213-5fd6-4e98-85c5-ccc5e72081c${b}`}, 'buyer-1', 'Buyer', 'open', ${`Tailgate assembly ${b}`},
+          2005, 2020, 'Ford', 'F-150', '21075', 'Elkridge', 'MD', 39.2, -76.7,
+          'ship_to_me', 10000, 2500, 1500, 1500
+        )`;
+      }
+
+      const pageCars: {
+        readonly vin: string;
+        readonly year: number;
+        readonly make: string;
+        readonly model: string;
+      }[] = [];
+
+      const vinChars = "ABCDEFGHJKLMNPRSTUVWXYZ0123456789";
+
+      for (let i = 0; i < totalCars; i += 1) {
+        const make = i < 40 ? "Ford" : "Honda";
+        const model = i < 25 ? "F-150" : i < 40 ? "Mustang" : "Civic";
+        const year = 2010;
+        const c1 = vinChars[i % vinChars.length] ?? "A";
+        const c2 = vinChars[Math.floor(i / vinChars.length) % vinChars.length] ?? "B";
+        const vin = `1FTFW1${c1}${c2}0AKA${String(i).padStart(5, "0")}`;
+        const pattern = PublishedVehicle.pattern(vin, year);
+
+        if (pattern === null) throw new Error(`Expected valid VIN pattern for ${vin}`);
+
+        if (i < 30) pageCars.push({ vin, year, make, model });
+
+        yield* sql`INSERT INTO inventory.vin_decode_cache(pattern, data, updated_at)
+          VALUES (${pattern},
+            ${JSON.stringify({ bodyClass: make === "Ford" ? "Pickup" : "Sedan/Saloon" })}::jsonb, ${t0})
+          ON CONFLICT (pattern) DO NOTHING`;
+
+        yield* sql`INSERT INTO inventory.vehicle(
+            vin, source, location_code, location_name, location_city, state, state_abbr,
+            year, make, model, lat, lng, first_seen_at, last_seen_at
+          ) VALUES (
+            ${vin}, 'pyp', '1247', 'Pick Your Part - Elkridge', 'Elkridge', 'Maryland', 'MD',
+            ${year}, ${make}, ${model}, 39.2, -76.7, ${t0 - i * 1_000}, ${t0}
+          )`;
+      }
+
+      const context0 = makeSeededContext(totalCars, t0);
+      const basePath = context0.yard.path.href;
+
+      yield* sql`INSERT INTO inventory.native_yard_directory (singleton, inputs, committed_at, taxonomy, catalog)
+        VALUES (true, '[]'::jsonb, ${t0}, ${JSON.stringify(largeTaxonomy)}::jsonb,
+          '{"hubs":[],"makes":[],"chains":[],"legacyPypPaths":{}}'::jsonb)`;
+
+      yield* sql`INSERT INTO inventory.native_yard_context (path, source, code, context)
+        VALUES (${basePath}, 'pyp', '1247', ${JSON.stringify(context0)}::jsonb)`;
+
+      const recorder = recordPgliteQueries(pg);
+
+      try {
+        // Measure legacy warm-hit baseline: loadYardMeta (selecting p.taxonomy) + visibility + bounties + bodyTypes.
+        recorder.clear();
+
+        yield* sql`SELECT p.taxonomy, c.context, NULL::jsonb AS publication,
+          (SELECT max(cp.committed_at)::float8 FROM inventory.crawl_publication cp
+            WHERE cp.source=c.source AND cp.yard=c.code AND cp.committed_at IS NOT NULL) AS "lastPublishedAt",
+          (SELECT NULLIF(y.updated_at, 0)::float8 FROM inventory.yard y
+            WHERE y.source=c.source AND y.code=c.code) AS "yardUpdatedAt",
+          (SELECT max(d.departed_at)::float8 FROM inventory.vehicle_departure d
+            WHERE d.source=c.source AND d.location_code=c.code) AS "lastDepartedAt",
+          NULL::text AS "rowsJson"
+          FROM inventory.current_yard_taxonomy p LEFT JOIN inventory.current_yard_context c ON c.path=${basePath}`;
+        yield* readSearchVisibility(Date.now());
+        yield* readOpenBountyCandidatesOption;
+        yield* readBodyTypes(pageCars);
+
+        const beforeQueries = recorder.queries.length;
+        const beforeBytes = recorder.totalBytes();
+
+        expect(beforeQueries).toBe(4);
+        expect(beforeBytes).toBeGreaterThan(180_000);
+
+        const r2 = memoryBucket();
+        const edge = memoryEdgeCache();
+
+        const store =
+          PublishedSnapshotCache.createStore<readonly (typeof YardListingRow.Type)[]>(2);
+
+        const readCache = YardReadCache.create();
+
+        // 1. Cold miss on fresh isolate fetches taxonomy + vehicles + visibility + bounties + bodyTypes once.
+        recorder.clear();
+
+        const coldRes = HttpServerResponse.toWeb(
+          yield* readYardPage(basePath, parseRoute(basePath), "canonical", {
+            snapshotBucket: r2.bucket,
+            edgeCache: edge.cache,
+            store,
+            readCache,
+          }),
+        );
+
+        expect(coldRes.status).toBe(200);
+        expect(
+          recorder.queries.some((entry) => entry.sql.includes("coalesce(n.taxonomy, p.taxonomy)")),
+        ).toBe(true);
+        const coldBytes = recorder.totalBytes();
+        expect(coldBytes).toBeGreaterThan(180_000);
+
+        // 2. Warm isolate hit on filtered route executes ONLY 1 tiny loadYardMeta query (no taxonomy, visibility, bounties, bodyTypes, or vehicles).
+        recorder.clear();
+
+        const makePath = `${basePath}/make/ford`;
+
+        const warmRes = HttpServerResponse.toWeb(
+          yield* readYardPage(makePath, parseRoute(makePath), "canonical", {
+            snapshotBucket: r2.bucket,
+            edgeCache: edge.cache,
+            store,
+            readCache,
+          }),
+        );
+
+        expect(warmRes.status).toBe(200);
+
+        const warmDoc = yield* Schema.decodeUnknownEffect(YardResponseDocument)(
+          yield* Effect.promise(() => warmRes.json()),
+        );
+
+        expect(warmDoc.title).toContain("Ford");
+        expect(warmDoc.title).toContain("40 in Stock");
+
+        const afterQueries = recorder.queries.length;
+        const afterBytes = recorder.totalBytes();
+
+        expect(afterQueries).toBe(1);
+        expect(recorder.queries[0]?.sql).toContain('AS "taxonomyVersion"');
+        expect(recorder.queries[0]?.sql).not.toContain("p.taxonomy");
+        expect(recorder.queries[0]?.sql).not.toContain("n.taxonomy");
+        expect(recorder.queries.some((entry) => entry.sql.includes("search_visibility"))).toBe(
+          false,
+        );
+        expect(recorder.queries.some((entry) => entry.sql.includes("bounties.bounty"))).toBe(false);
+        expect(recorder.queries.some((entry) => entry.sql.includes("vin_decode_cache"))).toBe(
+          false,
+        );
+        expect(recorder.queries.some((entry) => entry.sql.includes("inventory.vehicle "))).toBe(
+          false,
+        );
+        expect(afterBytes).toBeLessThan(4_000);
+        expect(afterBytes / beforeBytes).toBeLessThan(0.02);
+      } finally {
+        recorder.restore();
+      }
+    }).pipe(Effect.provide(PgliteClient.layer())),
+  );
+}, 30_000);
+
+test("taxonomy version change immediately invalidates isolate cache on publish, in-place update, and fallback", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const pg = yield* PgliteClient.PgliteClient;
+      const t0 = Date.now() - 60_000;
+      const t1 = t0 + 10_000;
+      const sha = "a".repeat(64);
+
+      yield* sql`INSERT INTO inventory.search_visibility VALUES (true, ${t0}, '[]', ${JSON.stringify([{ source: "pyp", publishedAt: t0 }])})`;
+
+      yield* sql`INSERT INTO inventory.yard_page_publication
+        (singleton, context_sha256, facts_sha256, captured_at, pages, taxonomy)
+        VALUES (true, ${sha}, ${sha}, ${t0}, 1, ${JSON.stringify([
+          ...taxonomySeed,
+          { name: "Mazda", slug: "mazda", key: "MAZDA", models: [{ name: "3", slug: "3" }] },
+        ])}::jsonb)`;
+
+      yield* sql`INSERT INTO inventory.yard(source, code, name, city, state, lat, lng, updated_at)
+        VALUES ('pyp', '1247', 'Pick Your Part - Elkridge', 'Elkridge', 'MD', 39.2, -76.7, ${t0})`;
+
+      yield* sql`INSERT INTO inventory.crawl_publication(source, yard, day, started_at, digest, accepted, observed, committed_at)
+        VALUES ('pyp', '1247', '2026-12-28', ${t0}, ${sha}, 3, 3, ${t0})`;
+
+      yield* sql`INSERT INTO inventory.vehicle(
+          vin, source, location_code, location_name, location_city, state, state_abbr,
+          year, make, model, lat, lng, first_seen_at, last_seen_at
+        ) VALUES
+          ('1FTFW1ET000000001', 'pyp', '1247', 'Pick Your Part - Elkridge', 'Elkridge', 'Maryland', 'MD',
+           2015, 'Toyota', 'Camry', 39.2, -76.7, ${t0}, ${t0}),
+          ('1FTFW1ET000000002', 'pyp', '1247', 'Pick Your Part - Elkridge', 'Elkridge', 'Maryland', 'MD',
+           2016, 'Subaru', 'Outback', 39.2, -76.7, ${t0}, ${t0}),
+          ('1FTFW1ET000000003', 'pyp', '1247', 'Pick Your Part - Elkridge', 'Elkridge', 'Maryland', 'MD',
+           2017, 'Mazda', '3', 39.2, -76.7, ${t0}, ${t0})`;
+
+      const context0 = makeSeededContext(3, t0);
+      const basePath = context0.yard.path.href;
+
+      yield* sql`INSERT INTO inventory.native_yard_directory (singleton, inputs, committed_at, taxonomy, catalog)
+        VALUES (true, '[]'::jsonb, ${t0}, ${JSON.stringify(taxonomySeed)}::jsonb,
+          '{"hubs":[],"makes":[],"chains":[],"legacyPypPaths":{}}'::jsonb)`;
+
+      yield* sql`INSERT INTO inventory.native_yard_context (path, source, code, context)
+        VALUES (${basePath}, 'pyp', '1247', ${JSON.stringify(context0)}::jsonb)`;
+
+      yield* sql`INSERT INTO inventory.yard_page_context (path, source, code, context)
+        VALUES (${basePath}, 'pyp', '1247', ${JSON.stringify(context0)}::jsonb)`;
+
+      const r2 = memoryBucket();
+      const edge = memoryEdgeCache();
+      const store = PublishedSnapshotCache.createStore<readonly (typeof YardListingRow.Type)[]>(2);
+      const readCache = YardReadCache.create();
+      const recorder = recordPgliteQueries(pg);
+
+      const countTaxonomyQueries = () =>
+        recorder.queries.filter((entry) => entry.sql.includes("coalesce(n.taxonomy, p.taxonomy)"))
+          .length;
+
+      try {
+        // Warm cache on taxonomy v1 (Ford + Honda only).
+        const warmBase = HttpServerResponse.toWeb(
+          yield* readYardPage(basePath, parseRoute(basePath), "canonical", {
+            snapshotBucket: r2.bucket,
+            edgeCache: edge.cache,
+            store,
+            readCache,
+          }),
+        );
+
+        expect(warmBase.status).toBe(200);
+        expect(countTaxonomyQueries()).toBe(1);
+
+        // Toyota is not in v1 -> 404 with 0 taxonomy queries.
+        recorder.clear();
+
+        const beforePublish = HttpServerResponse.toWeb(
+          yield* readYardPage(
+            `${basePath}/make/toyota`,
+            parseRoute(`${basePath}/make/toyota`),
+            "canonical",
+            {
+              snapshotBucket: r2.bucket,
+              edgeCache: edge.cache,
+              store,
+              readCache,
+            },
+          ),
+        );
+
+        expect(beforePublish.status).toBe(404);
+        expect(countTaxonomyQueries()).toBe(0);
+
+        // 1. Directory publish advances committed_at and adds Toyota -> immediate invalidation.
+        const taxonomyV2 = [
+          ...taxonomySeed,
+          {
+            name: "Toyota",
+            slug: "toyota",
+            key: "TOYOTA",
+            models: [{ name: "Camry", slug: "camry" }],
+          },
+        ];
+
+        yield* sql`UPDATE inventory.native_yard_directory
+          SET committed_at = ${t1}, taxonomy = ${JSON.stringify(taxonomyV2)}::jsonb
+          WHERE singleton`;
+
+        recorder.clear();
+
+        const afterPublish = HttpServerResponse.toWeb(
+          yield* readYardPage(
+            `${basePath}/make/toyota`,
+            parseRoute(`${basePath}/make/toyota`),
+            "canonical",
+            {
+              snapshotBucket: r2.bucket,
+              edgeCache: edge.cache,
+              store,
+              readCache,
+            },
+          ),
+        );
+
+        expect(afterPublish.status).toBe(200);
+        expect(countTaxonomyQueries()).toBe(1);
+
+        // Subsequent request hits v2 in isolate cache with 0 taxonomy queries.
+        recorder.clear();
+
+        const afterPublishWarm = HttpServerResponse.toWeb(
+          yield* readYardPage(
+            `${basePath}/make/toyota/model/camry`,
+            parseRoute(`${basePath}/make/toyota/model/camry`),
+            "canonical",
+            { snapshotBucket: r2.bucket, edgeCache: edge.cache, store, readCache },
+          ),
+        );
+
+        expect(afterPublishWarm.status).toBe(200);
+        expect(countTaxonomyQueries()).toBe(0);
+
+        // 2. In-place UPDATE without changing committed_at STILL invalidates immediately via xmin/ctid.
+        const taxonomyV3 = [
+          ...taxonomyV2,
+          {
+            name: "Subaru",
+            slug: "subaru",
+            key: "SUBARU",
+            models: [{ name: "Outback", slug: "outback" }],
+          },
+        ];
+
+        yield* sql`UPDATE inventory.native_yard_directory
+          SET taxonomy = ${JSON.stringify(taxonomyV3)}::jsonb
+          WHERE singleton`;
+
+        recorder.clear();
+
+        const afterInPlaceUpdate = HttpServerResponse.toWeb(
+          yield* readYardPage(
+            `${basePath}/make/subaru`,
+            parseRoute(`${basePath}/make/subaru`),
+            "canonical",
+            {
+              snapshotBucket: r2.bucket,
+              edgeCache: edge.cache,
+              store,
+              readCache,
+            },
+          ),
+        );
+
+        expect(afterInPlaceUpdate.status).toBe(200);
+        expect(countTaxonomyQueries()).toBe(1);
+
+        // 3. Removing native_yard_directory falls back to yard_page_publication taxonomy (which has Mazda).
+        yield* sql`DELETE FROM inventory.native_yard_context`;
+        yield* sql`DELETE FROM inventory.native_yard_directory`;
+
+        recorder.clear();
+
+        const afterFallback = HttpServerResponse.toWeb(
+          yield* readYardPage(
+            `${basePath}/make/mazda`,
+            parseRoute(`${basePath}/make/mazda`),
+            "canonical",
+            {
+              snapshotBucket: r2.bucket,
+              edgeCache: edge.cache,
+              store,
+              readCache,
+            },
+          ),
+        );
+
+        expect(afterFallback.status).toBe(200);
+        expect(countTaxonomyQueries()).toBe(1);
+      } finally {
+        recorder.restore();
+      }
+    }).pipe(Effect.provide(PgliteClient.layer())),
+  );
+}, 30_000);
+
+test("cached hidden visibility immediately bypasses and refreshes when a yard publishes within the TTL", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      yield* createSearch;
+      yield* createYardPoints;
+
+      const sql = yield* SqlClient.SqlClient;
+      const pg = yield* PgliteClient.PgliteClient;
+      const now = Date.now();
+      const staleAt = now - 20 * 86_400_000;
+      const sha0 = "1".repeat(64);
+      const sha1 = "2".repeat(64);
+
+      const baselinePublications = IngestionSource.literals.map((source) => ({
+        source,
+        publishedAt: now - 1_000,
+      }));
+
+      yield* sql`INSERT INTO inventory.search_visibility VALUES (true, ${now - 1_000}, '[]', ${JSON.stringify(baselinePublications)}::jsonb)`;
+
+      yield* sql`INSERT INTO inventory.yard_page_publication
+        (singleton, context_sha256, facts_sha256, captured_at, pages, taxonomy)
+        VALUES (true, ${sha0}, ${sha0}, ${staleAt}, 1, ${JSON.stringify(taxonomySeed)}::jsonb)`;
+
+      yield* sql`INSERT INTO inventory.yard(source, code, name, city, state, lat, lng, updated_at) VALUES
+        ('pyp', '1247', 'Pick Your Part - Elkridge', 'Elkridge', 'MD', 39.2, -76.7, ${staleAt}),
+        ('pyp', '9999', 'Pick Your Part - Fresh', 'Baltimore', 'MD', 39.3, -76.6, ${now - 1_000})`;
+
+      yield* sql`INSERT INTO search.yard_point(source, location_code, service, lat, lng, vehicles) VALUES
+        ('pyp', '1247', 'self_service', 39.2, -76.7, 1),
+        ('pyp', '9999', 'self_service', 39.3, -76.6, 1)`;
+
+      yield* sql`INSERT INTO inventory.vehicle(
+          vin, source, location_code, location_name, location_city, state, state_abbr,
+          year, make, model, lat, lng, first_seen_at, last_seen_at
+        ) VALUES (
+          '1FTFW1ET000000001', 'pyp', '1247', 'Pick Your Part - Elkridge', 'Elkridge', 'Maryland', 'MD',
+          2015, 'Ford', 'F-150', 39.2, -76.7, ${staleAt}, ${staleAt}
+        )`;
+
+      const staleContext = makeSeededContext(1, staleAt);
+      const basePath = staleContext.yard.path.href;
+
+      yield* sql`INSERT INTO inventory.native_yard_directory (singleton, inputs, committed_at, taxonomy, catalog)
+        VALUES (true, '[]'::jsonb, ${staleAt}, ${JSON.stringify(taxonomySeed)}::jsonb,
+          '{"hubs":[],"makes":[],"chains":[],"legacyPypPaths":{}}'::jsonb)`;
+
+      yield* sql`INSERT INTO inventory.native_yard_context (path, source, code, context)
+        VALUES (${basePath}, 'pyp', '1247', ${JSON.stringify(staleContext)}::jsonb)`;
+
+      const r2 = memoryBucket();
+      const edge = memoryEdgeCache();
+      const store = PublishedSnapshotCache.createStore<readonly (typeof YardListingRow.Type)[]>(2);
+      const readCache = YardReadCache.create({ visibilityTtlMs: 60_000 });
+      const recorder = recordPgliteQueries(pg);
+
+      try {
+        // 1. Yard is hidden (>14d stale self-service) -> renders dormant, caches visibility.
+        const hiddenRes = HttpServerResponse.toWeb(
+          yield* readYardPage(basePath, parseRoute(basePath), "canonical", {
+            snapshotBucket: r2.bucket,
+            edgeCache: edge.cache,
+            store,
+            readCache,
+          }),
+        );
+
+        expect(hiddenRes.status).toBe(200);
+
+        const hiddenDoc = yield* Schema.decodeUnknownEffect(YardResponseDocument)(
+          yield* Effect.promise(() => hiddenRes.json()),
+        );
+
+        expect(hiddenDoc.title).not.toContain("1 Vehicle");
+
+        // 2. Publish fresh inventory for this yard within the 60s visibility TTL.
+        const freshAt = Date.now() + 5_000;
+
+        yield* sql`INSERT INTO inventory.crawl_publication(source, yard, day, started_at, digest, accepted, observed, committed_at)
+          VALUES ('pyp', '1247', '2026-12-28', ${freshAt}, ${sha1}, 1, 1, ${freshAt})`;
+
+        yield* sql`UPDATE inventory.yard SET updated_at = ${freshAt} WHERE source = 'pyp' AND code = '1247'`;
+
+        const freshContext = makeSeededContext(1, freshAt);
+
+        yield* sql`UPDATE inventory.native_yard_context SET context = ${JSON.stringify(freshContext)}::jsonb
+          WHERE path = ${basePath}`;
+
+        recorder.clear();
+
+        const revivedRes = HttpServerResponse.toWeb(
+          yield* readYardPage(basePath, parseRoute(basePath), "canonical", {
+            snapshotBucket: r2.bucket,
+            edgeCache: edge.cache,
+            store,
+            readCache,
+          }),
+        );
+
+        expect(revivedRes.status).toBe(200);
+        expect(recorder.queries.some((entry) => entry.sql.includes("search_visibility"))).toBe(
+          true,
+        );
+
+        const revivedDoc = yield* Schema.decodeUnknownEffect(YardResponseDocument)(
+          yield* Effect.promise(() => revivedRes.json()),
+        );
+
+        expect(revivedDoc.title).toContain("1 Vehicle");
+        expect(revivedDoc.html).toContain("2015 Ford F-150");
+      } finally {
+        recorder.restore();
+      }
+    }).pipe(Effect.provide(PgliteClient.layer())),
+  );
+}, 30_000);
+
+test("handles a concurrency burst on the same isolate without cross-request promise sharing", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const pg = yield* PgliteClient.PgliteClient;
+      const t0 = Date.now() - 60_000;
+      const sha = "b".repeat(64);
+      const totalCars = 20;
+
+      yield* sql`INSERT INTO inventory.search_visibility VALUES (true, ${t0}, '[]', ${JSON.stringify([{ source: "pyp", publishedAt: t0 }])})`;
+
+      yield* sql`INSERT INTO inventory.yard_page_publication
+        (singleton, context_sha256, facts_sha256, captured_at, pages, taxonomy)
+        VALUES (true, ${sha}, ${sha}, ${t0}, 1, ${JSON.stringify(taxonomySeed)}::jsonb)`;
+
+      yield* sql`INSERT INTO inventory.yard(source, code, name, city, state, lat, lng, updated_at)
+        VALUES ('pyp', '1247', 'Pick Your Part - Elkridge', 'Elkridge', 'MD', 39.2, -76.7, ${t0})`;
+
+      yield* sql`INSERT INTO inventory.crawl_publication(source, yard, day, started_at, digest, accepted, observed, committed_at)
+        VALUES ('pyp', '1247', '2026-12-28', ${t0}, ${sha}, ${totalCars}, ${totalCars}, ${t0})`;
+
+      for (let i = 0; i < totalCars; i += 1) {
+        const make = i < 12 ? "Ford" : "Honda";
+        const model = i < 8 ? "F-150" : i < 12 ? "Mustang" : "Civic";
+        const vin = `1FTFW1ET${String(i).padStart(9, "0")}`;
+
+        yield* sql`INSERT INTO inventory.vehicle(
+            vin, source, location_code, location_name, location_city, state, state_abbr,
+            year, make, model, lat, lng, first_seen_at, last_seen_at
+          ) VALUES (
+            ${vin}, 'pyp', '1247', 'Pick Your Part - Elkridge', 'Elkridge', 'Maryland', 'MD',
+            ${2010 + (i % 10)}, ${make}, ${model}, 39.2, -76.7, ${t0}, ${t0}
+          )`;
+      }
+
+      const context0 = makeSeededContext(totalCars, t0);
+      const basePath = context0.yard.path.href;
+
+      yield* sql`INSERT INTO inventory.native_yard_directory (singleton, inputs, committed_at, taxonomy, catalog)
+        VALUES (true, '[]'::jsonb, ${t0}, ${JSON.stringify(taxonomySeed)}::jsonb,
+          '{"hubs":[],"makes":[],"chains":[],"legacyPypPaths":{}}'::jsonb)`;
+
+      yield* sql`INSERT INTO inventory.native_yard_context (path, source, code, context)
+        VALUES (${basePath}, 'pyp', '1247', ${JSON.stringify(context0)}::jsonb)`;
+
+      const r2 = memoryBucket();
+      const edge = memoryEdgeCache();
+      const store = PublishedSnapshotCache.createStore<readonly (typeof YardListingRow.Type)[]>(2);
+      const readCache = YardReadCache.create();
+
+      const routes = [
+        basePath,
+        `${basePath}/make/ford`,
+        `${basePath}/make/ford/model/f-150`,
+        `${basePath}/make/honda`,
+      ];
+
+      // Start one fiber and interrupt it mid-flight alongside 24 concurrent requests on the same isolate.
+      const interruptedFiber = yield* Effect.forkChild(
+        readYardPage(basePath, parseRoute(basePath), "canonical", {
+          snapshotBucket: r2.bucket,
+          edgeCache: edge.cache,
+          store,
+          readCache,
+        }),
+      );
+
+      const burstFibers = yield* Effect.forEach(
+        Array.from({ length: 24 }, (_, idx) => routes[idx % routes.length] ?? basePath),
+        (reqPath) =>
+          Effect.forkChild(
+            readYardPage(reqPath, parseRoute(reqPath), "canonical", {
+              snapshotBucket: r2.bucket,
+              edgeCache: edge.cache,
+              store,
+              readCache,
+            }),
+          ),
+      );
+
+      yield* Fiber.interrupt(interruptedFiber);
+
+      const responses = yield* Effect.forEach(burstFibers, (fiber) => Fiber.join(fiber));
+
+      for (const response of responses) {
+        expect(HttpServerResponse.toWeb(response).status).toBe(200);
+      }
+
+      // After the burst, the isolate cache is warm and serves subsequent reads in 1 query.
+      const recorder = recordPgliteQueries(pg);
+
+      try {
+        const followUp = HttpServerResponse.toWeb(
+          yield* readYardPage(
+            `${basePath}/make/ford`,
+            parseRoute(`${basePath}/make/ford`),
+            "canonical",
+            {
+              snapshotBucket: r2.bucket,
+              edgeCache: edge.cache,
+              store,
+              readCache,
+            },
+          ),
+        );
+
+        expect(followUp.status).toBe(200);
+        expect(recorder.queries).toHaveLength(1);
+      } finally {
+        recorder.restore();
       }
     }).pipe(Effect.provide(PgliteClient.layer())),
   );
