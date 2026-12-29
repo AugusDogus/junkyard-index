@@ -1,0 +1,102 @@
+import { NodeServices } from "@effect/platform-node";
+import { CredentialsFromEnv } from "@distilled.cloud/cloudflare/Credentials";
+import { PgClient } from "@effect/sql-pg";
+import { Config, Duration, Effect, Schema } from "effect";
+import { FetchHttpClient } from "effect/http";
+import { syncYardSnapshots, type SnapshotStore } from "../src/yard-snapshots/sync.ts";
+import { assetPublisherSession } from "./asset-publisher-session.ts";
+
+class SnapshotRequestFailed extends Schema.TaggedError<SnapshotRequestFailed>()(
+  "SnapshotRequestFailed",
+  { message: Schema.String },
+) {}
+
+const objectStore = (
+  client: Effect.Success<ReturnType<typeof assetPublisherSession>>,
+): SnapshotStore => {
+  const request = (
+    method: "GET" | "HEAD" | "PUT" | "DELETE",
+    key: string,
+    allowed: readonly number[] = [],
+    init: RequestInit = {},
+  ) =>
+    Effect.tryPromise({
+      try: () =>
+        fetch(client.presign(key, { method, expiresIn: 60 }), {
+          ...init,
+          method,
+          redirect: "error",
+        }),
+      catch: () =>
+        new SnapshotRequestFailed({ message: `Could not reach R2 to ${method} ${key}. Retry.` }),
+    }).pipe(
+      Effect.filterOrFail(
+        (response) => response.ok || allowed.includes(response.status),
+        (response) =>
+          new SnapshotRequestFailed({
+            message: `R2 answered ${method} ${key} with HTTP ${response.status}. No index was replaced; retry.`,
+          }),
+      ),
+    );
+
+  const put = (key: string, bytes: Uint8Array, headers = {}, allowed: readonly number[] = []) =>
+    request("PUT", key, allowed, { body: Uint8Array.from(bytes), headers });
+
+  return {
+    read: (key) =>
+      request("GET", key, [404]).pipe(
+        Effect.flatMap((response) =>
+          response.ok
+            ? Effect.promise(async () => new Uint8Array(await response.arrayBuffer()))
+            : Effect.succeed(null),
+        ),
+      ),
+    head: (key) =>
+      request("HEAD", key, [404]).pipe(
+        Effect.map((response) => (response.ok ? response.headers.get("etag") : null)),
+      ),
+    write: (key, bytes) => put(key, bytes).pipe(Effect.asVoid),
+    swap: (key, bytes, etag) =>
+      put(key, bytes, etag === null ? { "if-none-match": "*" } : { "if-match": etag }, [412]).pipe(
+        Effect.map((response) => response.ok),
+      ),
+    remove: (keys) => Effect.forEach(keys, (key) => request("DELETE", key), { discard: true }),
+  };
+};
+
+/** Fills the snapshots before a release that reads them. `--all` reads every yard again. */
+const sync = Effect.gen(function* () {
+  const client = yield* assetPublisherSession(
+    yield* Config.NonEmptyString("YARD_SNAPSHOT_ACCOUNT"),
+    yield* Config.NonEmptyString("YARD_SNAPSHOT_BUCKET"),
+    "yard-snapshots",
+  ).pipe(Effect.provide(CredentialsFromEnv), Effect.provide(FetchHttpClient.layer));
+
+  const database = PgClient.layer({
+    host: yield* Config.NonEmptyString("PG_ORIGIN_HOST"),
+    port: 6432,
+    database: yield* Config.NonEmptyString("PG_ORIGIN_DATABASE"),
+    username: yield* Config.NonEmptyString("PG_ORIGIN_USER"),
+    password: yield* Config.Redacted("PG_ORIGIN_PASSWORD"),
+    ssl: { rejectUnauthorized: true },
+    maxConnections: 1,
+    prepare: false,
+    connectTimeout: Duration.seconds(30),
+    connectRetries: 3,
+  });
+
+  const result = yield* syncYardSnapshots(
+    objectStore(client),
+    process.argv.includes("--all") ? "all" : "changed",
+  ).pipe(Effect.provide(database));
+
+  // Another run holds the lock, so the snapshots may not exist yet.
+  if (result.status === "busy" || result.status === "superseded")
+    return yield* new SnapshotRequestFailed({
+      message: `Another snapshot sync is running (${result.status}). The live snapshots are intact; retry in a few minutes.`,
+    });
+
+  yield* Effect.logInfo("Yard snapshots are current", result);
+});
+
+await Effect.runPromise(sync.pipe(Effect.provide(NodeServices.layer)));

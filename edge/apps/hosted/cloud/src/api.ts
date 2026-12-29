@@ -1,4 +1,3 @@
-import { killeenDocumentPath } from "./infrastructure/killeen-document.ts";
 import { runInboxTick } from "./alert-inbox/route.ts";
 import { scheduleInbox } from "./alert-inbox/schedule.ts";
 import {
@@ -25,6 +24,7 @@ import { Account } from "./infrastructure/account-worker.ts";
 import { resolveSearchViewer } from "./dashboard-viewer.ts";
 import { dashboardSearchResponse } from "./dashboard-search.ts";
 import { readYardPage } from "./yard-response.ts";
+import { snapshotReader } from "./yard-snapshots/reader.ts";
 import { nearbyBountiesResponse } from "./bounties/nearby.ts";
 import { resolveZipCoordinates } from "./dashboard-location.ts";
 import { shippingYardsResponse } from "./bounties/shipping-yards.ts";
@@ -54,6 +54,7 @@ import { statusResponse } from "./status/response.ts";
 import { statusUnavailable } from "./status/unavailable.ts";
 import { serveYardPhoto } from "./infrastructure/yard-photo-route.ts";
 import { donorPhotos } from "./photos/bucket.ts";
+import { yardSnapshotFill } from "../alchemy.yard-snapshots.ts";
 import { dashboardAssets } from "./infrastructure/dashboard-assets-bucket.ts";
 import {
   readDonorPhoto,
@@ -224,6 +225,8 @@ export default Api.make(
 
     return {
       ...props,
+      // Uploads only after the snapshots this version reads exist.
+      env: { ...env, YARD_SNAPSHOT_FORMAT: yield* yardSnapshotFill },
       ...(yield* workerArtifact("API", "api.js")),
       placement: { region: yield* Config.NonEmptyString("CLOUD_PLACEMENT_REGION") },
     };
@@ -236,8 +239,9 @@ export default Api.make(
       Effect.provide(Cloudflare.R2.ReadWriteBucketBinding),
     );
 
-    const pageCacheBucket = yield* Cloudflare.R2.ReadWriteBucket(dashboardAssets).pipe(
-      Effect.provide(Cloudflare.R2.ReadWriteBucketBinding),
+    const yardSnapshots = yield* Cloudflare.R2.ReadBucket(dashboardAssets).pipe(
+      Effect.provide(Cloudflare.R2.ReadBucketBinding),
+      Effect.map(snapshotReader),
     );
 
     yield* scheduleInbox(database);
@@ -304,12 +308,7 @@ export default Api.make(
         const catalog = read ? sitemapKind(path) : null;
         const slug = read ? legacyInventorySlug(path) : undefined;
 
-        const proofPath = killeenDocumentPath(path);
-
-        if (proofPath && (caller !== "marketing" || url.search || req.headers.cookie !== undefined))
-          return HttpServerResponse.empty({ status: 404 });
-
-        const yard = read ? YardDetailRoute.parse(proofPath ?? path) : null;
+        const yard = read ? YardDetailRoute.parse(path) : null;
         const publicYardFeedSlug = read ? parseInternalYardFeedSlug(path) : null;
         const yardBountiesSlug = read ? parseYardBountiesSlug(path) : null;
         const nearbyBounties = read && path === "/api/bounties/nearby";
@@ -563,15 +562,13 @@ export default Api.make(
           ? readPublicYardFeed(publicYardFeedSlug, url.searchParams)
           : yard
             ? readYardPage(
-                proofPath ?? path,
+                yardSnapshots,
+                path,
                 yard,
-                proofPath
-                  ? "proof"
-                  : caller === "marketing" &&
-                      req.headers.accept === "application/vnd.junkyard.yard-head+json"
-                    ? "redirect-metadata"
-                    : "canonical",
-                { snapshotBucket: pageCacheBucket },
+                caller === "marketing" &&
+                  req.headers.accept === "application/vnd.junkyard.yard-head+json"
+                  ? "redirect-metadata"
+                  : "canonical",
               )
             : slug
               ? readLegacyInventory(slug)

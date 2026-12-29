@@ -13,6 +13,7 @@ import {
   marketingBuild,
   marketingCompatibility,
   marketingUploadBudget,
+  workerBuild,
 } from "../src/infrastructure/worker-build.ts";
 
 class InvalidUpload extends Schema.TaggedError<InvalidUpload>()("InvalidUpload", {
@@ -24,6 +25,7 @@ for (const [id, main, build, budget] of [
   ["AccountBudget", "../src/account.ts", accountBuild, accountUploadBudget],
   ["ApiBudget", "../src/api.ts", apiBuild, apiUploadBudget],
   ["DashboardBudget", "../src/dashboard.ts", dashboardBuild, dashboardUploadBudget],
+  ["SnapshotsBudget", "../src/snapshot-worker.ts", workerBuild, 1_000_000],
 ] as const) {
   await Effect.runPromise(
     Effect.gen(function* () {

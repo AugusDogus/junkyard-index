@@ -17,10 +17,8 @@ import { photoPrefix } from "./photos/donor-photo.ts";
 import { storeDonorPhotoPath, storeDonorPhotoReferencePath } from "./photos/donor-photo-write.ts";
 import { preservedPhotoResponse } from "./photos/photo-response.ts";
 import {
-  permitsKilleenRead,
   permitsPricingRead,
   permitsRolloutRead,
-  readKilleenGrant,
   readPricingGrant,
   readRolloutGrant,
 } from "./infrastructure/rollout-read-grant.ts";
@@ -66,7 +64,6 @@ import { getSessionCookie } from "better-auth/cookies";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
 import { Slug } from "@junkyard-index/inventory/slug";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
-import { killeenDocumentPath, serveKilleenDocument } from "./infrastructure/killeen-document.ts";
 import { serveYardRedirect } from "./infrastructure/yard-redirect.ts";
 import { YardDocument, yardDocument } from "./infrastructure/yard-page-route.ts";
 import {
@@ -537,23 +534,7 @@ const serve = Effect.fnUntraced(function* (
     return serializedResponseToHttp(stored);
   }
 
-  const proofPath = killeenDocumentPath(path);
-
-  if (proofPath) {
-    if (stage !== "private") return HttpServerResponse.empty({ status: 404 });
-
-    if (
-      !permitsKilleenRead(
-        readKilleenGrant(env.JUNKYARD_KILLEEN_READ_GRANT),
-        url,
-        request.method,
-        request.headers.cookie,
-        request.headers.authorization,
-        yield* Clock.currentTimeMillis,
-      )
-    )
-      return HttpServerResponse.empty({ status: 401 });
-  } else if (stage === "private") {
+  if (stage === "private") {
     if (
       !(yield* hasOracleAccess(request.headers.authorization)) &&
       !permitsRolloutRead(
@@ -1540,12 +1521,9 @@ const serve = Effect.fnUntraced(function* (
 
   const yard = YardDetailRoute.parse(path);
 
-  if (proofPath || yard) {
+  if (yard) {
     const canUseYardCache =
-      stage === "production" &&
-      yard !== null &&
-      !proofPath &&
-      (request.method === "GET" || request.method === "HEAD");
+      stage === "production" && (request.method === "GET" || request.method === "HEAD");
 
     let cachedModel: typeof YardDocument.Type | null = null;
 
@@ -1570,7 +1548,7 @@ const serve = Effect.fnUntraced(function* (
     if (model === null) {
       const lookupUrl = new URL(url);
 
-      if (yard) lookupUrl.pathname = yard.path;
+      lookupUrl.pathname = yard.path;
 
       const result = yield* readYardWithFallback(
         api.readInventoryBuffered(
@@ -1591,7 +1569,7 @@ const serve = Effect.fnUntraced(function* (
       } else {
         const { lookup } = result;
 
-        if (yard && !proofPath && lookup.status === 308)
+        if (lookup.status === 308)
           return yield* serveYardRedirect(
             serializedResponseToWeb(lookup),
             assets,
@@ -1610,7 +1588,7 @@ const serve = Effect.fnUntraced(function* (
           model = yield* Schema.decodeUnknownEffect(YardDocument)(wire);
 
           if (canUseYardCache) yield* writeCachedYardDocument(yard.path, lookupText);
-        } else if (proofPath || lookup.status !== 404) {
+        } else if (lookup.status !== 404) {
           return serializedResponseToHttp(lookup);
         }
       }
@@ -1638,9 +1616,7 @@ const serve = Effect.fnUntraced(function* (
 
       if (page === null) return HttpServerResponse.empty({ status: 503 });
 
-      return proofPath
-        ? yield* serveKilleenDocument(request.method, proofPath, shell, page, model)
-        : HttpServerResponse.html(request.method === "HEAD" ? "" : page);
+      return HttpServerResponse.html(request.method === "HEAD" ? "" : page);
     }
   }
 
@@ -1843,7 +1819,7 @@ export default Marketing.make(
           buyerCacheControl(stage, url.pathname, response.status),
         );
 
-        if (stage === "verification" || killeenDocumentPath(url.pathname)) {
+        if (stage === "verification") {
           result = HttpServerResponse.setHeader(result, "x-robots-tag", "noindex, nofollow");
         }
 

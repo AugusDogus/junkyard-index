@@ -36,7 +36,8 @@ import { readMakeRollups } from "../src/make-rollups.ts";
 import { readSiteCarSitemap } from "../src/site-car-sitemap.ts";
 import { readSiteYards } from "../src/site-yards.ts";
 import { readYardPage } from "../src/yard-response.ts";
-import { acceptedKilleenPublication } from "../src/yard/killeen-publication.ts";
+import { memorySnapshotStore } from "../src/yard-snapshots/memory-store.ts";
+import { syncYardSnapshots } from "../src/yard-snapshots/sync.ts";
 
 const socket = Schema.decodeUnknownSync(
   Schema.String.check(Schema.isPattern(/^\/tmp\/jyi-postgres\.[a-zA-Z0-9]+$/u)),
@@ -433,7 +434,9 @@ const verify = Effect.gen(function* () {
 
   const parsedRoute = YardDetailRoute.parse(yardPath);
   assert(parsedRoute);
-  const yardHttp = HttpServerResponse.toWeb(yield* readYardPage(yardPath, parsedRoute));
+  const { store } = memorySnapshotStore();
+  yield* syncYardSnapshots(store);
+  const yardHttp = HttpServerResponse.toWeb(yield* readYardPage(store, yardPath, parsedRoute));
   assert.equal(yardHttp.status, 200);
 
   const yardDoc = yield* Schema.decodeUnknownEffect(YardDocument)(
@@ -469,73 +472,6 @@ const verify = Effect.gen(function* () {
     runPsql(["-c", "SELECT to_regclass('inventory.one_source_publication_per_day') IS NULL"]),
     "t",
   );
-
-  // Verify killeen-publication deterministic same-day selection when two vinplus runs exist.
-  yield* sql`INSERT INTO inventory.yard(source,code,name,city,state,updated_at)
-    VALUES('vinplus','killeen','Killeen','Killeen','TX',${baselineAt})`;
-
-  const vp1Plan = JSON.stringify({
-    source: "vinplus",
-    day: DAY,
-    runId: "vp-1",
-    closureSha256: "a".repeat(64),
-    startedAt: T0,
-    ordinaryClock: { commitStartedAt: T0 + 100, publishedAt: T0 + 200 },
-  });
-
-  const vp1Receipt = JSON.stringify({
-    source: "vinplus",
-    day: DAY,
-    runId: "vp-1",
-    closureSha256: "a".repeat(64),
-    accepted: 10,
-    observed: 10,
-    yards: 1,
-    committedAt: T0 + 300,
-  });
-
-  const vp2Plan = JSON.stringify({
-    source: "vinplus",
-    day: DAY,
-    runId: "vp-2",
-    closureSha256: "b".repeat(64),
-    startedAt: T0 + 1000,
-    ordinaryClock: { commitStartedAt: T0 + 1100, publishedAt: T0 + 1200 },
-  });
-
-  const vp2Receipt = JSON.stringify({
-    source: "vinplus",
-    day: DAY,
-    runId: "vp-2",
-    closureSha256: "b".repeat(64),
-    accepted: 12,
-    observed: 12,
-    yards: 1,
-    committedAt: T0 + 1300,
-  });
-
-  yield* sql`INSERT INTO inventory.source_census(source,day,run_id,closure_sha256,plan,receipt) VALUES
-    ('vinplus',${DAY}::date,'vp-1',repeat('a',64),${vp1Plan}::jsonb,${vp1Receipt}::jsonb),
-    ('vinplus',${DAY}::date,'vp-2',repeat('b',64),${vp2Plan}::jsonb,${vp2Receipt}::jsonb)`;
-  yield* sql`INSERT INTO inventory.source_census_published_yard(source,day,run_id,code,disposition,accepted,observed) VALUES
-    ('vinplus',${DAY}::date,'vp-1','killeen','accepted',10,10),
-    ('vinplus',${DAY}::date,'vp-2','killeen','accepted',12,12)`;
-  yield* sql`INSERT INTO inventory.crawl_publication(source,yard,day,started_at,digest,accepted,observed,committed_at)
-    VALUES('vinplus','killeen',${DAY}::date,${T0 + 1000},repeat('b',64),12,12,${T0 + 1300})`;
-
-  const [killeen] = yield* sql<{ pub: { runId: string; yardCount: number } | null }>`
-    SELECT ${acceptedKilleenPublication(sql)} AS pub
-    FROM (VALUES ('vinplus', 'killeen')) AS c(source, code)`;
-
-  assert.equal(killeen?.pub?.runId, "vp-2");
-  assert.equal(killeen?.pub?.yardCount, 12);
-
-  // Clean up synthetic vinplus rows so alerts test checks speedys cleanly.
-  yield* sql`DELETE FROM alerts.search_publication WHERE source = 'vinplus'`;
-  yield* sql`DELETE FROM inventory.crawl_publication WHERE source = 'vinplus'`;
-  yield* sql`DELETE FROM inventory.source_census_published_yard WHERE source = 'vinplus'`;
-  yield* sql`DELETE FROM inventory.source_census WHERE source = 'vinplus'`;
-  yield* sql`UPDATE alerts.transfer_generation SET current_sequence = (SELECT max(sequence) FROM alerts.search_publication) WHERE singleton`;
 
   // Test 5: Alerts no duplicate emails (pre-18:00Z + post-18:40Z complete).
   yield* sql`UPDATE alerts.search_publication SET committed_at = ${T0 + 2_000} WHERE digest = ${"1".repeat(64)}`;
@@ -760,7 +696,7 @@ const verify = Effect.gen(function* () {
   runMigrate();
 
   yield* Effect.logInfo(
-    "Verified Migration 72 up/undo (before and after same-day runs), 72h departure pin, count floor, idempotency, concurrency locks, alerts, Killeen reader, and full cache/projection refresh against PostgreSQL 17.8.",
+    "Verified Migration 72 up/undo (before and after same-day runs), 72h departure pin, count floor, idempotency, concurrency locks, alerts, and full cache/projection refresh against PostgreSQL 17.8.",
   );
 });
 

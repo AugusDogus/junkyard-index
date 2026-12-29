@@ -1,6 +1,7 @@
 import { PgliteClient } from "@effect/sql-pglite";
 import { YardContext } from "@junkyard-index/inventory/yard-context";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
+import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
@@ -13,12 +14,15 @@ import {
 import { createInventory } from "./migrations/inventory.ts";
 import { createNativeYardDirectory } from "./migrations/native-yard-directory.ts";
 import { addPublicationClock } from "./migrations/publication-clock.ts";
+import { createSearch } from "./migrations/search.ts";
 import { createSearchVisibility } from "./migrations/search-visibility.ts";
 import { createSourceCensus } from "./migrations/source-census.ts";
 import { createYardPageContexts } from "./migrations/yard-page-context.ts";
 import { createYardPathRedirect } from "./migrations/yard-path-redirect.ts";
 import { publishYardDirectory } from "./publication/directory.ts";
 import { readYardPage } from "./yard-response.ts";
+import { memorySnapshotStore } from "./yard-snapshots/memory-store.ts";
+import { syncYardSnapshots } from "./yard-snapshots/sync.ts";
 
 const setupSchema = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -35,6 +39,8 @@ const setupSchema = Effect.gen(function* () {
   yield* createYardPageContexts;
   yield* createNativeYardDirectory;
   yield* createYardPathRedirect;
+  yield* createSearch;
+  yield* createYardPoints;
 });
 
 function parseRoute(path: string) {
@@ -49,6 +55,7 @@ test("renaming a yard during publishYardDirectory preserves 308 redirects across
   await Effect.runPromise(
     Effect.gen(function* () {
       yield* setupSchema;
+      const { store } = memorySnapshotStore();
       const sql = yield* SqlClient.SqlClient;
       const t0 = 1_797_000_000_000;
       const t1 = t0 + 60_000;
@@ -122,12 +129,13 @@ test("renaming a yard during publishYardDirectory preserves 308 redirects across
           committedAt: t1,
         }),
       );
+      yield* syncYardSnapshots(store);
 
       const oldPath = "/junkyards/maryland/pick-your-part-original-lot-baltimore";
       const midPath = "/junkyards/maryland/pick-your-part-middle-lot-baltimore";
 
       const rootRedirect = HttpServerResponse.toWeb(
-        yield* readYardPage(oldPath, parseRoute(oldPath), "canonical"),
+        yield* readYardPage(store, oldPath, parseRoute(oldPath), "canonical"),
       );
 
       expect(rootRedirect.status).toBe(308);
@@ -136,7 +144,7 @@ test("renaming a yard during publishYardDirectory preserves 308 redirects across
       const makePath = oldPath + "/make/chrysler";
 
       const makeRedirect = HttpServerResponse.toWeb(
-        yield* readYardPage(makePath, parseRoute(makePath), "redirect-metadata"),
+        yield* readYardPage(store, makePath, parseRoute(makePath), "redirect-metadata"),
       );
 
       expect(makeRedirect.status).toBe(308);
@@ -157,11 +165,12 @@ test("renaming a yard during publishYardDirectory preserves 308 redirects across
           committedAt: t2,
         }),
       );
+      yield* syncYardSnapshots(store);
 
       const finalPath = "/junkyards/maryland/pick-your-part-final-lot-baltimore";
 
       const singleHop = HttpServerResponse.toWeb(
-        yield* readYardPage(oldPath, parseRoute(oldPath), "canonical"),
+        yield* readYardPage(store, oldPath, parseRoute(oldPath), "canonical"),
       );
 
       expect(singleHop.status).toBe(308);
@@ -180,9 +189,10 @@ test("renaming a yard during publishYardDirectory preserves 308 redirects across
           committedAt: t3,
         }),
       );
+      yield* syncYardSnapshots(store);
 
       const restored = HttpServerResponse.toWeb(
-        yield* readYardPage(oldPath, parseRoute(oldPath), "canonical"),
+        yield* readYardPage(store, oldPath, parseRoute(oldPath), "canonical"),
       );
 
       expect(restored.status).toBe(200);
@@ -194,6 +204,7 @@ test("historical PYP renamed paths redirect 308 to their live canonical yard and
   await Effect.runPromise(
     Effect.gen(function* () {
       yield* setupSchema;
+      const { store } = memorySnapshotStore();
       const sql = yield* SqlClient.SqlClient;
       const now = 1_797_000_000_000;
       const sha = "b".repeat(64);
@@ -252,19 +263,21 @@ test("historical PYP renamed paths redirect 308 to their live canonical yard and
       yield* sql`INSERT INTO inventory.native_yard_context (path, source, code, context)
         VALUES (${liveContext.yard.path.href}, 'pyp', '1247', ${JSON.stringify(liveContext)}::jsonb)`;
 
+      yield* syncYardSnapshots(store);
+
       const oldRoot = "/junkyards/maryland/pick-your-part-erdman-baltimore";
       const oldMake = oldRoot + "/make/chrysler";
       const newRoot = "/junkyards/maryland/pick-your-part-baltimore-erdman-ave";
 
       const rootRes = HttpServerResponse.toWeb(
-        yield* readYardPage(oldRoot, parseRoute(oldRoot), "canonical"),
+        yield* readYardPage(store, oldRoot, parseRoute(oldRoot), "canonical"),
       );
 
       expect(rootRes.status).toBe(308);
       expect(rootRes.headers.get("location")).toBe(newRoot);
 
       const makeRes = HttpServerResponse.toWeb(
-        yield* readYardPage(oldMake, parseRoute(oldMake), "canonical"),
+        yield* readYardPage(store, oldMake, parseRoute(oldMake), "canonical"),
       );
 
       expect(makeRes.status).toBe(308);

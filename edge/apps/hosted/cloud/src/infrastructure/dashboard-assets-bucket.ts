@@ -1,10 +1,12 @@
 import * as Cloudflare from "alchemy/Cloudflare";
 import { retain } from "alchemy/RemovalPolicy";
-import { PAGE_CACHE_PREFIX } from "./published-snapshot-cache.ts";
+
+/** Objects that can always be computed again. */
+export const PAGE_CACHE_PREFIX = "page-cache/v1/";
 
 const PAGE_CACHE_RETENTION_SECONDS = 60 * 60 * 24 * 7;
 
-export const DASHBOARD_ASSETS_LIFECYCLE_RULES = [
+const DASHBOARD_ASSETS_LIFECYCLE_RULES = [
   {
     id: "expire-page-cache",
     prefix: PAGE_CACHE_PREFIX,
@@ -14,7 +16,8 @@ export const DASHBOARD_ASSETS_LIFECYCLE_RULES = [
   },
 ];
 
-// Retained site assets live under `v1/_astro/` and `v1/assets/`, outside `page-cache/v1/`.
+// Site assets live under `v1/_astro/` and `v1/assets/`, and yard pages read `yard-snapshots/`.
+// Neither may expire by age: a yard that stops publishing keeps its last snapshot.
 export const dashboardAssets = Cloudflare.R2.Bucket("DashboardAssets", {
   lifecycleRules: DASHBOARD_ASSETS_LIFECYCLE_RULES,
 }).pipe(retain());
