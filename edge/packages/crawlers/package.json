@@ -44,6 +44,8 @@
     "./platforms/html-table": "./src/platforms/html-table.ts",
     "./platforms/urg-self-service": "./src/platforms/urg-self-service.ts",
     "./platforms/json-rest": "./src/platforms/json-rest.ts",
+    "./platforms/autorecycler-yards": "./src/platforms/autorecycler-yards.ts",
+    "./platforms/autorecycler-protocol": "./src/platforms/autorecycler-protocol.ts",
     "./sources/pickers": "./src/sources/pickers.ts",
     "./sources/bigd": "./src/sources/bigd.ts",
     "./sources/pipes": "./src/sources/pipes.ts",
@@ -140,7 +142,8 @@
     "./sources/sandw": "./src/sources/sandw.ts",
     "./sources/lonestarimports": "./src/sources/lonestarimports.ts",
     "./sources/jacksused": "./src/sources/jacksused.ts",
-    "./sources/tearapart": "./src/sources/tearapart.ts"
+    "./sources/tearapart": "./src/sources/tearapart.ts",
+    "./sources/autorecycler": "./src/sources/autorecycler.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
