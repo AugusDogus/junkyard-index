@@ -42,15 +42,19 @@ const SENSITIVE_HEADERS = new Set([
 ]);
 const MAX_ACCEPTED_BODY_BYTES = 55 * 1024 * 1024;
 /**
- * Cap the response body returned over Durable Object RPC cleanly below
- * Cloudflare Durable Object's 32 MiB RPC frame limit (leaving room for JSON
- * and base64 encoding overhead).
+ * Cap UTF-8 text response bodies returned over Durable Object RPC cleanly below
+ * Cloudflare Durable Object's 32 MiB RPC frame limit.
  */
 export const MAX_ENGINE_FETCH_RESPONSE_BYTES = 24 * 1024 * 1024;
+/**
+ * Cap binary response bodies transported as base64 at 20 MiB raw
+ * (~26.7 MiB base64), safely below Cloudflare Durable Object's 32 MiB RPC limit.
+ */
+export const MAX_ENGINE_FETCH_BINARY_RESPONSE_BYTES = 20 * 1024 * 1024;
 const MAX_ALLOWED_TIMEOUT_MS = 120_000;
 const CHARSET_RE = /;\s*charset\s*=\s*"?([^";\s]+)"?/iu;
 const TEXT_MIME_RE =
-  /^(?:text\/|application\/(?:json|xml|javascript|ecmascript|xhtml\+xml|x-www-form-urlencoded)|[^/]+\+(?:json|xml))/iu;
+  /^(?:text\/|application\/(?:json|x-json|xml|javascript|ecmascript|xhtml\+xml|x-www-form-urlencoded)|[^/]+\+(?:json|xml))/iu;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -88,7 +92,7 @@ function parseIpv4Octets(
 function isBlockedIpv4(ip: string): boolean {
   const octets = parseIpv4Octets(ip);
   if (octets === null) return false;
-  const [a, b] = octets;
+  const [a, b, c] = octets;
   return (
     a === 0 || // 0.0.0.0/8
     a === 10 || // 10.0.0.0/8
@@ -96,45 +100,120 @@ function isBlockedIpv4(ip: string): boolean {
     (a === 100 && b >= 64 && b <= 127) || // 100.64.0.0/10 CGNAT
     (a === 169 && b === 254) || // 169.254.0.0/16 link-local / cloud metadata
     (a === 172 && b >= 16 && b <= 31) || // 172.16.0.0/12 private
+    (a === 192 && b === 0 && c === 0) || // 192.0.0.0/24 IETF protocol assignments
     (a === 192 && b === 168) || // 192.168.0.0/16 private
+    (a === 198 && (b === 18 || b === 19)) || // 198.18.0.0/15 benchmarking
     a >= 224 // multicast & reserved
   );
 }
 
+function parseIpv6Groups(rawIp: string): readonly number[] | null {
+  const stripped = rawIp.toLowerCase().split("%")[0] ?? "";
+  if (stripped.length === 0) return null;
+
+  let working = stripped;
+  let embeddedIpv4Groups: readonly [number, number] | null = null;
+  const lastColon = working.lastIndexOf(":");
+  if (lastColon >= 0 && working.slice(lastColon + 1).includes(".")) {
+    const ipv4 = parseIpv4Octets(working.slice(lastColon + 1));
+    if (ipv4 === null) return null;
+    embeddedIpv4Groups = [(ipv4[0] << 8) | ipv4[1], (ipv4[2] << 8) | ipv4[3]];
+    working = working.slice(0, lastColon);
+    if (working === ":") working = "::";
+  }
+
+  const expectedHexGroups = embeddedIpv4Groups !== null ? 6 : 8;
+  const halves = working.split("::");
+  if (halves.length > 2) return null;
+
+  const parseSide = (part: string): number[] | null => {
+    if (part.length === 0) return [];
+    const tokens = part.split(":");
+    const nums: number[] = [];
+    for (const tok of tokens) {
+      if (!/^[0-9a-f]{1,4}$/u.test(tok)) return null;
+      nums.push(parseInt(tok, 16));
+    }
+    return nums;
+  };
+
+  let groups: number[];
+  if (halves.length === 1) {
+    const parsed = parseSide(halves[0] ?? "");
+    if (parsed === null || parsed.length !== expectedHexGroups) return null;
+    groups = parsed;
+  } else {
+    const left = parseSide(halves[0] ?? "");
+    const right = parseSide(halves[1] ?? "");
+    if (left === null || right === null) return null;
+    const missing = expectedHexGroups - (left.length + right.length);
+    if (missing < 1) return null;
+    groups = [...left, ...new Array<number>(missing).fill(0), ...right];
+  }
+
+  if (embeddedIpv4Groups !== null) {
+    groups.push(embeddedIpv4Groups[0], embeddedIpv4Groups[1]);
+  }
+  return groups.length === 8 ? groups : null;
+}
+
 function isBlockedIpv6(rawIp: string): boolean {
-  const ip = rawIp.toLowerCase();
+  const groups = parseIpv6Groups(rawIp);
+  if (groups === null) return true;
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = groups;
   if (
-    ip === "::" ||
-    ip === "::1" ||
-    ip === "0:0:0:0:0:0:0:1" ||
-    ip === "0:0:0:0:0:0:0:0"
+    g0 === undefined ||
+    g1 === undefined ||
+    g2 === undefined ||
+    g3 === undefined ||
+    g4 === undefined ||
+    g5 === undefined ||
+    g6 === undefined ||
+    g7 === undefined
   ) {
     return true;
   }
-  // IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1 or ::ffff:7f00:1)
-  if (ip.startsWith("::ffff:")) {
-    const suffix = ip.slice("::ffff:".length);
-    if (isBlockedIpv4(suffix)) return true;
-    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/u.exec(suffix);
-    if (hexMatch?.[1] && hexMatch[2]) {
-      const hi = parseInt(hexMatch[1], 16);
-      const lo = parseInt(hexMatch[2], 16);
-      const mapped = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-      if (isBlockedIpv4(mapped)) return true;
-    }
+
+  // ::/96 covers ::, ::1, and deprecated IPv4-compatible addresses like [::127.0.0.1] / [::7f00:1].
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+    return true;
   }
-  const firstGroup = ip.split(":")[0] ?? "";
-  if (/^[0-9a-f]{1,4}$/u.test(firstGroup)) {
-    const first = parseInt(firstGroup, 16);
-    // fc00::/7 unique local, fe80::/10 link-local, ff00::/8 multicast
-    if (
-      (first & 0xfe00) === 0xfc00 ||
-      (first & 0xffc0) === 0xfe80 ||
-      (first & 0xff00) === 0xff00
-    ) {
-      return true;
-    }
+
+  // ::ffff:0:0/96 IPv4-mapped IPv6: enforce full IPv4 blocklist on the embedded address.
+  if (
+    g0 === 0 &&
+    g1 === 0 &&
+    g2 === 0 &&
+    g3 === 0 &&
+    g4 === 0 &&
+    g5 === 0xffff
+  ) {
+    const mapped = `${(g6 >> 8) & 0xff}.${g6 & 0xff}.${(g7 >> 8) & 0xff}.${g7 & 0xff}`;
+    return isBlockedIpv4(mapped);
   }
+
+  // 64:ff9b::/96 (NAT64 well-known prefix) and 64:ff9b:1::/48 (NAT64 local-use)
+  if (
+    g0 === 0x0064 &&
+    g1 === 0xff9b &&
+    ((g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) || g2 === 0x0001)
+  ) {
+    return true;
+  }
+
+  // 2002::/16 (6to4 tunneling)
+  if (g0 === 0x2002) return true;
+
+  // fc00::/7 unique local, fe80::/10 link-local, fec0::/10 deprecated site-local, ff00::/8 multicast
+  if (
+    (g0 & 0xfe00) === 0xfc00 ||
+    (g0 & 0xffc0) === 0xfe80 ||
+    (g0 & 0xffc0) === 0xfec0 ||
+    (g0 & 0xff00) === 0xff00
+  ) {
+    return true;
+  }
+
   return false;
 }
 
@@ -322,6 +401,12 @@ async function readBodyBytesCapped(
   }
 }
 
+function isBinaryContentType(contentType: string | null): boolean {
+  const ct = contentType?.trim() ?? "";
+  const media = (ct.split(";")[0] ?? "").trim().toLowerCase();
+  return media.length > 0 && !TEXT_MIME_RE.test(media);
+}
+
 function encodeResponseBody(
   buffer: Buffer,
   contentType: string | null,
@@ -329,7 +414,6 @@ function encodeResponseBody(
   if (buffer.byteLength === 0) return { body: "" };
 
   const ct = contentType?.trim() ?? "";
-  const media = (ct.split(";")[0] ?? "").trim().toLowerCase();
   const charset = CHARSET_RE.exec(ct)?.[1]?.trim().toLowerCase();
 
   // Explicit non-UTF-8 text charset (e.g. windows-1252 / iso-8859-1): decode into UTF-8 text.
@@ -338,22 +422,23 @@ function encodeResponseBody(
       const decoded = new TextDecoder(charset, { fatal: false }).decode(buffer);
       return { body: decoded, bodyEncoding: "utf8" };
     } catch {
-      // Fall through to binary-safe handling for unsupported charsets.
+      // Fall through to binary or non-fatal UTF-8 decoding below.
     }
   }
 
-  // Binary content types (e.g. image/*, pdf, octet-stream): transport losslessly in base64.
-  if (media.length > 0 && !TEXT_MIME_RE.test(media)) {
+  // True binary content types (e.g. image/*, application/pdf, application/octet-stream):
+  // transport losslessly in base64.
+  if (isBinaryContentType(contentType)) {
     return { body: buffer.toString("base64"), bodyEncoding: "base64" };
   }
 
-  // Verify valid UTF-8 for text/unspecified responses; preserve invalid UTF-8 bytes via base64.
-  try {
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
-    return { body: text, bodyEncoding: "utf8" };
-  } catch {
-    return { body: buffer.toString("base64"), bodyEncoding: "base64" };
-  }
+  // Text/HTML/JSON/XML (or missing content-type): decode with non-fatal UTF-8
+  // so a single bad byte becomes U+FFFD instead of falling back to base64 -> latin1
+  // and garbling valid multi-byte UTF-8 characters on the page.
+  return {
+    body: new TextDecoder("utf-8", { fatal: false }).decode(buffer),
+    bodyEncoding: "utf8",
+  };
 }
 
 export async function executeEngineFetch(
@@ -393,10 +478,6 @@ export async function executeEngineFetch(
     };
   }
 
-  const effectiveMaxBodyBytes = Math.min(
-    req.maxBodyBytes,
-    MAX_ENGINE_FETCH_RESPONSE_BYTES,
-  );
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), req.timeoutMs);
 
@@ -514,16 +595,18 @@ export async function executeEngineFetch(
     const headersOut = Object.fromEntries(
       [...response.headers.entries()].map(([k, v]) => [k.toLowerCase(), v]),
     );
+    const contentType = response.headers.get("content-type");
+    const maxRpcBytes = isBinaryContentType(contentType)
+      ? MAX_ENGINE_FETCH_BINARY_RESPONSE_BYTES
+      : MAX_ENGINE_FETCH_RESPONSE_BYTES;
+    const effectiveMaxBodyBytes = Math.min(req.maxBodyBytes, maxRpcBytes);
     const read = await readBodyBytesCapped(
       response,
       finalUrl,
       effectiveMaxBodyBytes,
       controller.signal,
     );
-    const encoded = encodeResponseBody(
-      read.buffer,
-      response.headers.get("content-type"),
-    );
+    const encoded = encodeResponseBody(read.buffer, contentType);
 
     return {
       ok: true,

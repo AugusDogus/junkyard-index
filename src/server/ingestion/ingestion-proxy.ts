@@ -98,11 +98,36 @@ function stickyFromEnv(
   return withStickySession(fromEnv(source), sessionId);
 }
 
+function escapeRegexLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+function hexCharPattern(ch: string): string {
+  return /[a-fA-F]/u.test(ch) ? `[${ch.toLowerCase()}${ch.toUpperCase()}]` : ch;
+}
+
+function replaceMaybePercentEncoded(
+  text: string,
+  secret: string,
+  replacement: string,
+): string {
+  if (secret.length < 4) return text;
+  if (!/%[0-9a-fA-F]{2}/u.test(secret)) {
+    return text.replaceAll(secret, replacement);
+  }
+  const pattern = escapeRegexLiteral(secret).replace(
+    /%([0-9a-fA-F])([0-9a-fA-F])/gu,
+    (_m, h1: string, h2: string) =>
+      `%${hexCharPattern(h1)}${hexCharPattern(h2)}`,
+  );
+  return text.replace(new RegExp(pattern, "gu"), replacement);
+}
+
 function redact(text: string, proxyUrl?: string): string {
   let out = text;
   const trimmed = proxyUrl?.trim();
   if (trimmed) {
-    out = out.replaceAll(trimmed, "[REDACTED_PROXY]");
+    out = replaceMaybePercentEncoded(out, trimmed, "[REDACTED_PROXY]");
     try {
       const parsed = new URL(trimmed);
       if (parsed.username || parsed.password) {
@@ -117,13 +142,9 @@ function redact(text: string, proxyUrl?: string): string {
           "",
         );
         const userinfo = `${parsed.username}:${parsed.password}@`;
-        out = out.replaceAll(userinfo, "***:***@");
-        if (rawPassword.length >= 4) {
-          out = out.replaceAll(rawPassword, "***");
-        }
-        if (rawBasePassword.length >= 4) {
-          out = out.replaceAll(rawBasePassword, "***");
-        }
+        out = replaceMaybePercentEncoded(out, userinfo, "***:***@");
+        out = replaceMaybePercentEncoded(out, rawPassword, "***");
+        out = replaceMaybePercentEncoded(out, rawBasePassword, "***");
         if (decodedPassword.length >= 4) {
           out = out.replaceAll(decodedPassword, "***");
         }

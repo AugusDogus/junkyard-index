@@ -13,6 +13,8 @@ export type YardOutcome = Data.TaggedEnum<{
     readonly waitingForVinCount: number;
     readonly enrichmentOnlyDroppedCount: number;
     readonly unsettledShareRatio: number;
+    readonly duplicateCount: number;
+    readonly rejectedCount: number;
   };
   readonly KeptYard: {
     readonly [EngineVerifiedBrand]: "kept";

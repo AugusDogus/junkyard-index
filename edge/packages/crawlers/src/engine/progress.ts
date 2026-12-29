@@ -17,7 +17,7 @@ export const YARD_PART_KEY = "__yard__";
 
 export class PartStoreError extends Schema.TaggedError<PartStoreError>()("PartStoreError", {
   key: Schema.String,
-  operation: Schema.Literals(["get", "put", "decode", "integrity", "ownership"]),
+  operation: Schema.Literals(["get", "put", "missing", "decode", "integrity", "ownership"]),
   message: Schema.String,
 }) {}
 
@@ -154,6 +154,7 @@ const EngineProgressPayloadSchema = Schema.Struct({
   duplicateYardIds: Schema.optionalKey(
     Schema.Record(Schema.String, Schema.Array(SyntheticFactsSchema)),
   ),
+  duplicatesByYard: Schema.optionalKey(Schema.Record(Schema.String, nat)),
   discoveredYards: Schema.Array(YardDefinition),
   vehicleParts: Schema.Array(VehiclePartRefSchema),
   pendingPhotoMirrors: Schema.optionalKey(Schema.Array(PendingPhotoMirrorEntrySchema)),
@@ -211,7 +212,7 @@ function readGzipped<S extends Schema.Top & { readonly DecodingServices: never }
   return Effect.gen(function* () {
     const compressed = yield* store.getBytes(key);
 
-    if (compressed === null) return yield* storeErr(key, "get", `Missing R2 object at ${key}.`);
+    if (compressed === null) return yield* storeErr(key, "missing", `Missing R2 object at ${key}.`);
 
     if (sha256Hex(compressed) !== expectedSha256)
       return yield* storeErr(key, "integrity", `SHA-256 mismatch for ${key}.`);
