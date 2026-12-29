@@ -3,6 +3,7 @@ import { appendFileSync } from "node:fs";
 import { SQL } from "bun";
 import { Schema } from "effect";
 import { assertProductionBountyConnectWebhookSecret } from "./bounty-connect-deploy-guard.ts";
+import { cleanupPreviewSiteBuckets } from "./cleanup-preview-buckets.ts";
 import { deletePreviewBranch, ensurePreviewBranch } from "./preview-branch.ts";
 
 const DeployEnv = Schema.Record(Schema.String, Schema.String);
@@ -168,79 +169,6 @@ async function readStackMarketingUrl(databaseUrl: string, stage: string): Promis
   }
 }
 
-const R2ListResponse = Schema.Struct({
-  result: Schema.optionalKey(
-    Schema.Struct({
-      buckets: Schema.optionalKey(Schema.Array(Schema.Struct({ name: Schema.String }))),
-    }),
-  ),
-});
-
-const R2ObjectsResponse = Schema.Struct({
-  result: Schema.optionalKey(Schema.Array(Schema.Struct({ key: Schema.String }))),
-});
-
-async function cleanupPreviewBuckets(env: NodeJS.ProcessEnv, stage: string) {
-  const accountId = env.CLOUDFLARE_ACCOUNT_ID;
-  const token = env.CLOUDFLARE_API_TOKEN;
-
-  if (!accountId || !token) return;
-
-  const headers = { authorization: `Bearer ${token}` };
-  const base = `https://api.cloudflare.com/client/v4/accounts/${accountId}/r2/buckets`;
-  const listRes = await fetch(base, { headers });
-
-  if (!listRes.ok) return;
-
-  const decoded = Schema.decodeUnknownSync(R2ListResponse)(await listRes.json());
-  const needle = `-${stage}-`;
-
-  const targets = (decoded.result?.buckets ?? [])
-    .map((bucket) => bucket.name)
-    .filter((name) => name.startsWith("junkyard-index-rewrite-") && name.includes(needle));
-
-  for (const bucketName of targets) {
-    // Empty any uploaded dashboard assets from the preview bucket before deleting it.
-    let cursor: string | undefined;
-
-    for (let page = 0; page < 20; page += 1) {
-      const objectsUrl = new URL(`${base}/${encodeURIComponent(bucketName)}/objects`);
-      objectsUrl.searchParams.set("per_page", "100");
-
-      if (cursor) objectsUrl.searchParams.set("cursor", cursor);
-
-      const objRes = await fetch(objectsUrl, { headers });
-
-      if (!objRes.ok) break;
-
-      const objData = Schema.decodeUnknownSync(R2ObjectsResponse)(await objRes.json());
-      const keys = (objData.result ?? []).map((item) => item.key);
-
-      if (keys.length === 0) break;
-
-      for (const key of keys) {
-        await fetch(
-          `${base}/${encodeURIComponent(bucketName)}/objects/${encodeURIComponent(key)}`,
-          {
-            method: "DELETE",
-            headers,
-          },
-        );
-      }
-
-      if (keys.length < 100) break;
-      cursor = keys[keys.length - 1];
-    }
-
-    const delRes = await fetch(`${base}/${encodeURIComponent(bucketName)}`, {
-      method: "DELETE",
-      headers,
-    });
-
-    process.stdout.write(`Preview R2 cleanup ${bucketName}: HTTP ${delRes.status}\n`);
-  }
-}
-
 const [command, stageArg] = process.argv.slice(2);
 
 /** Read by `src/site-snapshots/release.ts`. */
@@ -363,7 +291,12 @@ if (command === "deploy-production" || command === "deploy-site") {
   }
 
   try {
-    await cleanupPreviewBuckets(env, stageArg);
+    const accountId = env.CLOUDFLARE_ACCOUNT_ID?.trim();
+    const apiToken = env.CLOUDFLARE_API_TOKEN?.trim();
+
+    if (accountId && apiToken) {
+      await cleanupPreviewSiteBuckets(stageArg, { accountId, apiToken });
+    }
   } catch (error) {
     if (!destroyError) destroyError = error;
   }
