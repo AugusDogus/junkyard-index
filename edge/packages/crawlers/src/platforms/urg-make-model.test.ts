@@ -1134,4 +1134,41 @@ describe("urg-make-model-parser and platform runner", () => {
     expect(defers).toBe(2);
     expect(finalOutcome !== null && ChunkRunOutcome.$is("RetryLater")(finalOutcome)).toBe(true);
   });
+
+  test("verifies expectedIisHomeUrls and exempts Elementor slides when configured", () => {
+    const valid = verifyCompleteHtml(
+      `<!doctype html><html><head><script>var urgid='AK01'; var iisHomeUrl='northwestautoparts.com';</script></head><body>OK</body></html>`,
+      {
+        origin: TEST_ORIGIN,
+        requestUrl: `${TEST_ORIGIN}/`,
+        expectedUrgId: "AK01",
+        expectedIisHomeUrls: ["northwestautoparts.com", TEST_ORIGIN],
+        strictRootTags: true,
+      },
+    );
+
+    expect(valid.ok).toBe(true);
+
+    const wrongHome = verifyCompleteHtml(
+      `<!doctype html><html><head><script>var urgid='AK01'; var iisHomeUrl='other.example';</script></head><body>OK</body></html>`,
+      {
+        origin: TEST_ORIGIN,
+        requestUrl: `${TEST_ORIGIN}/`,
+        expectedUrgId: "AK01",
+        expectedIisHomeUrls: ["northwestautoparts.com", TEST_ORIGIN],
+        strictRootTags: true,
+      },
+    );
+
+    expect(wrongHome.ok).toBe(false);
+
+    const slidesHtml = `<div class="elementor-pagination-position-inside elementor-widget-slides" data-widget_type="slides.default"></div>`;
+
+    expect(() =>
+      assertNoContinuation(slidesHtml, { origin: TEST_ORIGIN, exemptElementorSlides: false }),
+    ).toThrow();
+    expect(() =>
+      assertNoContinuation(slidesHtml, { origin: TEST_ORIGIN, exemptElementorSlides: true }),
+    ).not.toThrow();
+  });
 });

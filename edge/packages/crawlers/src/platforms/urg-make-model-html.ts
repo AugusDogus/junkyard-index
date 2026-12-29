@@ -20,6 +20,7 @@ const RAW_TEXT_RE = /<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi
 const UNCLOSED_RAW_TEXT_RE = /<!--|<(?:script|style)\b/iu;
 const ATTR_RE = /([^\s=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/gu;
 const URGID_RE = /\bvar\s+urgid\s*=\s*(['"])(.*?)\1\s*;/gu;
+const IIS_HOME_URL_RE = /\b(?:var|let|const)\s+iisHomeUrl\s*=\s*(['"])(.*?)\1\s*;/gu;
 const URG_HC_INTERSTITIAL_RE = /document\.cookie\s*=\s*["']urg_hc=/u;
 const PAGINATION_CLASS_RE = /paginat|page-numbers|page-link|load.?more/iu;
 const PAGINATION_REL_RE = /\b(?:next|prev|last)\b/iu;
@@ -49,6 +50,7 @@ export interface DocumentGuardOptions {
   readonly origin: string;
   readonly requestUrl: string;
   readonly expectedUrgId: string;
+  readonly expectedIisHomeUrls?: readonly string[] | undefined;
   readonly strictRootTags?: boolean | undefined;
   readonly rejectUrgHcInterstitial?: boolean | undefined;
   readonly requireMatchingCanonical?: boolean | undefined;
@@ -62,6 +64,7 @@ export interface DocumentGuardOptions {
 export interface ContinuationGuardOptions {
   readonly origin: string;
   readonly exemptGalleryCarousel?: boolean | undefined;
+  readonly exemptElementorSlides?: boolean | undefined;
   readonly checkNumericAnchorsUnderPrefix?: string | undefined;
   readonly checkPartialRangeText?: boolean | undefined;
 }
@@ -279,6 +282,18 @@ export function verifyCompleteHtml(
     };
   }
 
+  if (options.expectedIisHomeUrls !== undefined && options.expectedIisHomeUrls.length > 0) {
+    const homes = [...raw.matchAll(IIS_HOME_URL_RE)].map((m) => m[2] ?? "");
+
+    if (homes.length === 0 || homes.some((h) => !options.expectedIisHomeUrls?.includes(h))) {
+      return {
+        ok: false,
+        reason: `Expected iisHomeUrl in [${options.expectedIisHomeUrls.join(", ")}], found [${homes.join(", ") || "none"}].`,
+        isOwnerFailure: true,
+      };
+    }
+  }
+
   let html: string;
 
   try {
@@ -409,6 +424,13 @@ function isExemptGalleryCarouselControl(tag: string): boolean {
   );
 }
 
+function isExemptElementorSlides(tag: string): boolean {
+  return (
+    hasHtmlClass(tag, "elementor-widget-slides") &&
+    readHtmlAttribute(tag, "data-widget_type") === "slides.default"
+  );
+}
+
 export function assertNoContinuation(html: string, options: ContinuationGuardOptions): void {
   for (const match of html.matchAll(/<(?:a|button|div|nav|ul|li|input)\b[^>]*>/giu)) {
     const tag = match[0];
@@ -420,8 +442,12 @@ export function assertNoContinuation(html: string, options: ContinuationGuardOpt
     const cls = readHtmlAttribute(tag, "class") ?? "";
     const rel = readHtmlAttribute(tag, "rel") ?? "";
 
+    const paginationClassMatched =
+      PAGINATION_CLASS_RE.test(cls) &&
+      !(options.exemptElementorSlides === true && isExemptElementorSlides(tag));
+
     if (
-      PAGINATION_CLASS_RE.test(cls) ||
+      paginationClassMatched ||
       PAGINATION_REL_RE.test(rel) ||
       PAGINATION_DATA_ATTRS.some((attr) => readRawAttribute(tag, attr) !== null)
     ) {

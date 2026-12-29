@@ -33,6 +33,7 @@ export interface UrgDirectoryConfig {
   readonly style: UrgDirectoryStyle;
   readonly routePrefix: "/parts" | "/used-parts";
   readonly requireIisCont?: boolean | undefined;
+  readonly requireIisContOnModels?: boolean | undefined;
   readonly requireApsPartsMain?: boolean | undefined;
   readonly requireMakesMenuContainer?: boolean | undefined;
   readonly requireModelMenuId?: boolean | undefined;
@@ -68,6 +69,7 @@ export interface UrgCardParseConfig {
     | "premium-img-lazy-or-src"
     | "premium-img-src-only"
     | "premium-img-wrap-src"
+    | "premium-all-imgs-src"
     | "classic-card-img-primary"
     | "classic-data-src-all"
     | "classic-all-imgs";
@@ -77,6 +79,7 @@ export interface UrgCardParseConfig {
   readonly emptyMarker:
     | "none"
     | "aps-no-results-block-error"
+    | "aps-no-results-message"
     | "sorry-not-found"
     | "h3-no-results"
     | "text-no-results"
@@ -184,7 +187,10 @@ export function parseUrgDirectory(
 ): UrgParsedDirectory {
   let regionHtml = html;
 
-  if (config.requireIisCont === true) {
+  const needsIisCont =
+    config.requireIisCont === true || (kind === "models" && config.requireIisContOnModels === true);
+
+  if (needsIisCont) {
     regionHtml = extractSingleDiv(
       html,
       (tag) => readHtmlAttribute(tag, "id") === "iiscont",
@@ -197,7 +203,7 @@ export function parseUrgDirectory(
   if (config.requireApsPartsMain === true) {
     regionHtml = selectApsMain(regionHtml, kind);
     assertNoContinuation(regionHtml, continuation);
-  } else if (config.requireIisCont !== true) {
+  } else if (!needsIisCont) {
     assertNoContinuation(html, continuation);
   }
 
@@ -217,8 +223,23 @@ export function parseUrgDirectory(
 
   if (config.style === "premium-links") {
     const expectedClass = kind === "makes" ? "aps-make-link" : "aps-model-link";
+    let menuHtml = regionHtml;
 
-    for (const match of regionHtml.matchAll(/(<a\b[^>]*>)([\s\S]*?)<\/a\s*>/giu)) {
+    if (kind === "makes" && config.requireMakesMenuContainer === true) {
+      menuHtml = extractSingleDiv(
+        regionHtml,
+        (tag) => hasHtmlClass(tag, "iisMakesMenu"),
+        ".iisMakesMenu",
+      ).body;
+    } else if (kind === "models" && config.requireModelMenuId === true) {
+      menuHtml = extractSingleDiv(
+        regionHtml,
+        (tag) => readHtmlAttribute(tag, "id") === "menumodellist",
+        "#menumodellist",
+      ).body;
+    }
+
+    for (const match of menuHtml.matchAll(/(<a\b[^>]*>)([\s\S]*?)<\/a\s*>/giu)) {
       const tag = match[1] ?? "";
       const body = match[2] ?? "";
 
@@ -441,10 +462,26 @@ function checkModelBinding(
 
   if (breadcrumbOk) return;
 
+  const routeSlug = model.path.replace(/\/$/u, "").split("/").at(-1) ?? "";
+
+  const normCandidates = [normModel, normalizeComparisonToken(routeSlug)].filter(
+    (c) => c.length > 0,
+  );
+
   const headingOk = [...html.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1\s*>/giu)].some((m) => {
     const normHeading = normalizeComparisonToken(decodeHtmlText(m[1] ?? ""));
 
-    return normHeading.includes(normMake) && normHeading.includes(normModel);
+    if (!normHeading.includes(normMake)) return false;
+
+    const headingWithoutMake = normHeading.replaceAll(normMake, "");
+
+    return normCandidates.some((cand) => {
+      if (normHeading.includes(cand)) return true;
+
+      const candWithoutMake = cand.replaceAll(normMake, "");
+
+      return candWithoutMake.length > 0 && headingWithoutMake.includes(candWithoutMake);
+    });
   });
 
   if (!headingOk) {
@@ -557,6 +594,22 @@ function parsePremiumCards(
       config.emptyMarker === "sorry-not-found" &&
       decodeHtmlText(regionHtml).includes("Sorry Not Found On The Website, But We Can Get It!");
 
+    const noResultsMsgEmpty =
+      config.emptyMarker === "aps-no-results-message" &&
+      (() => {
+        const msgs = extractBalancedElements(regionHtml, "div", (t) =>
+          hasHtmlClass(t, "aps-no-results__message"),
+        );
+
+        return (
+          msgs.length === 1 &&
+          decodeHtmlText(msgs[0]?.body ?? "") ===
+            "No Results.. Try Browsing Our Parts Or Search Again"
+        );
+      })();
+
+    const explicitEmpty = sorryEmpty || noResultsMsgEmpty;
+
     const initialBlocks = extractBalancedElements(
       regionHtml,
       "div",
@@ -564,11 +617,11 @@ function parsePremiumCards(
       { rejectNestedMatch: true },
     );
 
-    if (sorryEmpty && initialBlocks.length === 0) {
+    if (explicitEmpty && initialBlocks.length === 0) {
       return { cards: [], nativeEmpty: true };
     }
 
-    if (sorryEmpty && initialBlocks.length > 0) {
+    if (explicitEmpty && initialBlocks.length > 0) {
       throw new Error("Model page contradicts empty marker with donor cards.");
     }
 
@@ -727,11 +780,46 @@ function parsePremiumCards(
       availableDate = rawDate.length > 0 ? rawDate : null;
     } else if (arriveRegions.length > 1) {
       throw new Error("Repeated arrive date stat region.");
+    } else {
+      const enterDates: string[] = [];
+
+      for (const stat of extractBalancedElements(identityScope, "div", (t) =>
+        hasHtmlClass(t, "aps-la-stat-premium"),
+      )) {
+        const label = decodeHtmlText(
+          extractBalancedElements(stat.body, "div", (t) => hasHtmlClass(t, "aps-la-stat-label"))[0]
+            ?.body ?? "",
+        ).toLowerCase();
+
+        if (label !== "enter date") continue;
+
+        for (const val of extractBalancedElements(stat.body, "div", (t) =>
+          hasHtmlClass(t, "aps-la-stat-value"),
+        )) {
+          const text = decodeHtmlText(val.body);
+
+          if (text.length > 0) enterDates.push(text);
+        }
+      }
+
+      const uniqueDates = [...new Set(enterDates)];
+
+      if (uniqueDates.length === 1) availableDate = uniqueDates[0] ?? null;
     }
 
     const images: string[] = [];
 
-    if (config.imageMode === "premium-img-wrap-src") {
+    if (config.imageMode === "premium-all-imgs-src") {
+      for (const [imgTag] of body.matchAll(/<img\b[^>]*>/giu)) {
+        try {
+          const src = readHtmlAttribute(imgTag, "src");
+
+          if (src !== null && src.length > 0) images.push(src);
+        } catch {
+          // Optional malformed image attributes cannot invalidate required identity.
+        }
+      }
+    } else if (config.imageMode === "premium-img-wrap-src") {
       try {
         const wraps = extractBalancedElements(body, "div", (t) =>
           hasHtmlClass(t, "aps-la-img-wrap-premium"),
@@ -860,6 +948,10 @@ function parseClassicCards(
 
     isExplicitEmpty =
       alerts.length === 1 && NO_RESULTS_H3_RE.test(decodeHtmlText(alerts[0]?.body ?? ""));
+  }
+
+  if (context.kind === "model" && config.modelBindingMode !== undefined) {
+    checkModelBinding(html, config.origin, context.make, context.model, config.modelBindingMode);
   }
 
   if (blocks.length === 0) {
