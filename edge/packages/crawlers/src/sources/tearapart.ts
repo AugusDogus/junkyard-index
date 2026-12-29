@@ -300,10 +300,37 @@ export const TEARAPART_SOURCE: SourceDefinition<typeof TapProductSchema.Type, Ta
 
     const statedCount = parseStatedCount(response.message);
 
+    if (statedCount === null) {
+      throw new Error(
+        `Tear-A-Part store "${yardCode}" response missing "result(s) found" count in message "${response.message}".`,
+      );
+    }
+
+    const seenRealVins = new Set<string>();
+    let repeatedVinCount = 0;
+
     const cars: RawRowObservation<typeof TapProductSchema.Type>[] = response.products.map(
       (product, index) => {
         const rawVin = product.vin.trim();
-        const canonical = inventoryVin(rawVin, product.iyear.trim());
+        const year = Number.parseInt(product.iyear.trim(), 10);
+        const make = normalizeCanonicalMake(product.make);
+        const model = product.model.trim();
+
+        const canonical =
+          rawVin.length > 0 && Number.isFinite(year) && year > 0
+            ? inventoryVin(rawVin, String(year))
+            : null;
+
+        const validRealVin =
+          canonical !== null && !/^([A-Z0-9])\1+$/u.test(canonical) ? canonical : null;
+
+        if (validRealVin !== null && make.length > 0 && model.length > 0) {
+          if (seenRealVins.has(validRealVin)) {
+            repeatedVinCount += 1;
+          } else {
+            seenRealVins.add(validRealVin);
+          }
+        }
 
         return {
           yardCode,
@@ -315,7 +342,7 @@ export const TEARAPART_SOURCE: SourceDefinition<typeof TapProductSchema.Type, Ta
 
     return {
       cars,
-      claimedTotal: statedCount !== null ? { scope: "yard", count: statedCount } : undefined,
+      claimedTotal: { scope: "yard", count: Math.max(0, statedCount - repeatedVinCount) },
       state: ctx.state,
     };
   },

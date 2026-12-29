@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { VerifiedYardOutcomes } from "../engine/brand.ts";
-import type { IngestionDay } from "../engine/public.ts";
+import type { CensusVehicle, IngestionDay } from "../engine/public.ts";
 import { ChunkRunOutcome } from "../engine/runner.ts";
 import { replayRecordedRun, type RecordedPageEntry, type RecordedRun } from "../testing/replay.ts";
 import { TEARAPART_SOURCE } from "./tearapart.ts";
@@ -407,5 +407,196 @@ describe("Tear-A-Part unified-engine source", () => {
     expect(ChunkRunOutcome.$is("Complete")(retryRes.finalOutcome)).toBe(true);
     const eurovan = retryRes.vehicles.find((v) => v.vehicle.stockNumber === "STK241625")?.vehicle;
     expect(eurovan?.vin).toBe("~nv1:tearapart:SALT%20LAKE%20CITY:STK241625:g1");
+  });
+
+  test("subtracts repeated VINs from claimedTotal without keeping 5 departed cars live and throws when result(s) found wording is missing", async () => {
+    const makeTapVin = (index: number): string => {
+      const weights = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2] as const;
+      const letters = "ABCDEFGHJKLMNPRSTUVWXYZ";
+      const values = "12345678123457923456789";
+      const prefix8 = "1GNDT13S";
+      const suffix8 = `22${String(200000 + index).slice(-6)}`;
+      const draft = `${prefix8}0${suffix8}`;
+      let sum = 0;
+
+      for (let i = 0; i < 17; i += 1) {
+        const ch = draft[i] ?? "0";
+        const val = /^\d$/u.test(ch) ? Number(ch) : Number(values[letters.indexOf(ch)]);
+        sum += val * (weights[i] ?? 0);
+      }
+
+      const rem = sum % 11;
+      const check = rem === 10 ? "X" : String(rem);
+
+      return `${prefix8}${check}${suffix8}`;
+    };
+
+    const makeProduct = (index: number, vinOverride?: string) => ({
+      yard_city: "SALT LAKE CITY",
+      stocknumber: `STK${10000 + index}`,
+      iyear: "2012",
+      make: "CHEVROLET",
+      model: "TRAILBLAZER",
+      color: "BLUE",
+      vin: vinOverride ?? makeTapVin(index),
+      image_url: "",
+    });
+
+    // 40 unique live cars + 1 repeated VIN row (41 total rows stated by banner)
+    const slcProducts = [
+      ...Array.from({ length: 40 }, (_, i) => makeProduct(i)),
+      makeProduct(999, makeTapVin(0)),
+    ];
+
+    const slcWithDup = JSON.stringify({
+      success: true,
+      message: `<b>${slcProducts.length}</b> - result(s) found`,
+      products: slcProducts,
+    });
+
+    const slcPriorVehicles: CensusVehicle[] = Array.from({ length: 45 }, (_, i) => ({
+      source: "tearapart",
+      vin: makeTapVin(i),
+      year: 2012,
+      make: "Chevrolet",
+      model: "TRAILBLAZER",
+      color: "Blue",
+      stockNumber: `STK${10000 + i}`,
+      imageUrl: null,
+      availableDate: null,
+      locationCode: "SALT LAKE CITY",
+      locationName: "Tear-A-Part - Salt Lake City",
+      locationCity: "Salt Lake City",
+      state: "Utah",
+      stateAbbr: "UT",
+      lat: 40.7535,
+      lng: -111.94,
+      section: null,
+      row: null,
+      space: null,
+      detailsUrl: null,
+      partsUrl: "https://tearapart.com/price-list/",
+      pricesUrl: "https://tearapart.com/price-list/",
+      engine: null,
+      trim: null,
+      transmission: null,
+    }));
+
+    const dupRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: TEARAPART_SOURCE,
+        recording: {
+          source: "tearapart",
+          day: DAY,
+          runId: "tap-dup-prior",
+          pages: [
+            makePage({
+              method: "GET",
+              url: "https://tearapart.com/inventory/",
+              requestBody: null,
+              bodyText: inventoryHtml,
+            }),
+            makePage({
+              method: "POST",
+              url: AJAX_URL,
+              requestBody: new URLSearchParams({
+                action: "sif_get_stores",
+                sif_verify_request: NONCE,
+              }).toString(),
+              bodyText: storesHtml,
+            }),
+            makePage({
+              method: "POST",
+              url: AJAX_URL,
+              requestBody: searchBody("SALT LAKE CITY"),
+              bodyText: slcWithDup,
+            }),
+            makePage({
+              method: "POST",
+              url: AJAX_URL,
+              requestBody: searchBody("OGDEN"),
+              bodyText: ogdenJson,
+            }),
+          ],
+        },
+        priorState: {
+          priorCountsByYard: new Map([["SALT LAKE CITY", slcPriorVehicles.length]]),
+          priorVehiclesByYard: new Map([["SALT LAKE CITY", slcPriorVehicles]]),
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(dupRes.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(dupRes.finalOutcome)) {
+      const slcOutcome = dupRes.finalOutcome.outcomes.find(
+        (o) => VerifiedYardOutcomes.$is("AcceptedYard")(o) && o.yard.code === "SALT LAKE CITY",
+      );
+
+      expect(slcOutcome).toBeDefined();
+
+      if (slcOutcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(slcOutcome)) {
+        expect(slcOutcome.observedCount).toBe(40);
+        expect(slcOutcome.keptVehicles).toHaveLength(0);
+      }
+    }
+
+    // Missing "result(s) found" wording in response.message must fail closed (hold SLC)
+    const missingCountSlc = JSON.stringify({
+      success: true,
+      message: "Search completed",
+      products: [makeProduct(0)],
+    });
+
+    const missingCountRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: TEARAPART_SOURCE,
+        recording: {
+          source: "tearapart",
+          day: DAY,
+          runId: "tap-missing-count",
+          pages: [
+            makePage({
+              method: "GET",
+              url: "https://tearapart.com/inventory/",
+              requestBody: null,
+              bodyText: inventoryHtml,
+            }),
+            makePage({
+              method: "POST",
+              url: AJAX_URL,
+              requestBody: new URLSearchParams({
+                action: "sif_get_stores",
+                sif_verify_request: NONCE,
+              }).toString(),
+              bodyText: storesHtml,
+            }),
+            makePage({
+              method: "POST",
+              url: AJAX_URL,
+              requestBody: searchBody("SALT LAKE CITY"),
+              bodyText: missingCountSlc,
+            }),
+            makePage({
+              method: "POST",
+              url: AJAX_URL,
+              requestBody: searchBody("OGDEN"),
+              bodyText: ogdenJson,
+            }),
+          ],
+        },
+        maxTransientAdvances: 0,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(missingCountRes.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(missingCountRes.finalOutcome)) {
+      const slcHeld = missingCountRes.finalOutcome.outcomes.find(
+        (o) => VerifiedYardOutcomes.$is("KeptYard")(o) && o.code === "SALT LAKE CITY",
+      );
+
+      expect(slcHeld).toBeDefined();
+    }
   });
 });

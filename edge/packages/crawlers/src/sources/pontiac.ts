@@ -308,6 +308,7 @@ function assertDistinctBounded<T>(
 
 export const PONTIAC_SOURCE: SourceDefinition<PontiacCombinedRow, PontiacState> = {
   source: "pontiac",
+  realVinConflictPolicy: "quarantine-on-identity-mismatch",
   yards: { kind: "static", yards: [PONTIAC_YARD] },
   site: {
     baseUrl: ORIGIN,

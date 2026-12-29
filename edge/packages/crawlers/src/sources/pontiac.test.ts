@@ -259,4 +259,93 @@ describe("Pontiac U-Pull and Save unified-engine source", () => {
     const elapsedMs = (chunkClocks.at(-1) ?? 0) - (chunkClocks[0] ?? 0);
     expect(elapsedMs).toBeGreaterThanOrEqual((15 + 30 + 60) * 60_000);
   });
+
+  test("quarantines conflicting real VINs across distinct Pontiac donor IDs", async () => {
+    const makeValidVin = (index: number): string => {
+      const weights = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2] as const;
+      const letters = "ABCDEFGHJKLMNPRSTUVWXYZ";
+      const values = "12345678123457923456789";
+      const prefix8 = "1FADP3F2";
+      const suffix8 = `FL${String(100000 + index).slice(-6)}`;
+      const draft = `${prefix8}0${suffix8}`;
+      let sum = 0;
+
+      for (let i = 0; i < 17; i += 1) {
+        const ch = draft[i] ?? "0";
+        const val = /^\d$/u.test(ch) ? Number(ch) : Number(values[letters.indexOf(ch)]);
+        sum += val * (weights[i] ?? 0);
+      }
+
+      const rem = sum % 11;
+      const check = rem === 10 ? "X" : String(rem);
+
+      return `${prefix8}${check}${suffix8}`;
+    };
+
+    const sharedVin = makeValidVin(0);
+
+    // 16 donors: donors 1001 and 1002 share the same real VIN with distinct detailsUrl/stockID
+    const donorIds = Array.from({ length: 16 }, (_, i) => 1001 + i);
+
+    const searchRows = donorIds.map((id, i) => ({
+      vehicleID: id,
+      stockID: `P${100001 + i}`,
+      modelYear: 2015,
+      modelMake: "FORD",
+      modelName: "FOCUS",
+      colorOfVehicle: "BLU",
+      yardRow: 10 + i,
+    }));
+
+    const detailPages = donorIds.map((id, i) =>
+      page(`/api/vehicles/${id}`, {
+        vehicleID: id,
+        storeNumber: 105,
+        stockID: `P${100001 + i}`,
+        VIN: i <= 1 ? sharedVin : makeValidVin(i),
+        modelYear: 2015,
+        vehicleMake: "FORD",
+        modelName: "FOCUS",
+        colorOfVehicle: "BLUE",
+        YardLocation: "YARD",
+        YardLocationDT: "2026-12-20T15:30:00Z",
+        YardRow: 10 + i,
+        images: [],
+      }),
+    );
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: PONTIAC_SOURCE,
+        recording: {
+          source: "pontiac",
+          day: DAY,
+          runId: "pontiac-conflict",
+          pages: [
+            page("/used-car-parts-pontiac", CONTACT_HTML, { mime: "text/html" }),
+            page("/api/vehicles/recent/105", [
+              {
+                vehicleID: 1001,
+                storeNumber: 105,
+                modelYear: 2015,
+                vehicleMake: "FORD",
+                modelName: "FOCUS",
+              },
+            ]),
+            page("/api/vehicles/years", [{ modelYear: 2015 }]),
+            page("/api/vehicles/make/2015", [{ vehicleMake: "FORD" }]),
+            page("/api/vehicles/model/2015/FORD", [
+              { hollanderModel: "FOCUS", trueModel: "FOCUS", mmdCD: "1", mmdCategory: "CAR" },
+            ]),
+            page("/api/vehicles/search/?store=105&year=2015&make=FORD&model=FOCUS", searchRows),
+            ...detailPages,
+          ],
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles).toHaveLength(14);
+    expect(res.vehicles.some((v) => v.vehicle.vin === sharedVin)).toBe(false);
+  });
 });

@@ -92,7 +92,11 @@ interface JacksusedRow {
 type JacksusedState = {
   readonly expectedTotal: number | null;
   readonly seenIds: readonly string[];
+  readonly seenVins: readonly string[];
+  readonly repeatedVinCount: number;
 };
+
+const JACKSUSED_DEFER_SCHEDULE_MS = [300_000, 900_000, 2_100_000, 3_600_000] as const;
 
 const JACKSUSED_YARD: YardDefinition = {
   code: CODE,
@@ -120,6 +124,7 @@ function pageRequest(page: number): PageRequest {
     expectedMime: "application/json",
     followRedirects: false,
     deferrableStatuses: [403, 500, 502, 503, 504],
+    deferBackoffMs: [...JACKSUSED_DEFER_SCHEDULE_MS],
     extraHeaders: {
       "Accept-Language": "en-US,en;q=0.9",
       "Cache-Control": "no-cache",
@@ -169,6 +174,28 @@ function formatColor(raw: string | null): string | null {
   return value !== null ? value.replace(/\b[a-z]/gu, (ch) => ch.toUpperCase()) : null;
 }
 
+function resolveAcceptedVin(row: JacksusedRow): string | null {
+  if (
+    row.vin === null ||
+    row.year === null ||
+    !Number.isInteger(row.year) ||
+    row.year < 1886 ||
+    row.year > row.maxYear
+  ) {
+    return null;
+  }
+
+  const vin = inventoryVinWithCheckDigit(row.vin, String(row.year));
+
+  if (vin === null || /^([A-Z0-9])\1+$/u.test(vin)) return null;
+
+  const rawMake = usable(row.make);
+  const make = rawMake !== null ? normalizeCanonicalMake(rawMake) : "";
+  const model = usable(row.model);
+
+  return make.length > 0 && model !== null ? vin : null;
+}
+
 function extractPhotoMirror(item: typeof RawVehicleSchema.Type): PhotoMirrorRequest | undefined {
   const candidate =
     item.listing_thumbnail?.image_url?.trim() ??
@@ -215,7 +242,7 @@ export const JACKSUSED_SOURCE: SourceDefinition<JacksusedRow, JacksusedState> = 
   },
   start: () => ({
     pages: [pageRequest(1)],
-    initialState: { expectedTotal: null, seenIds: [] },
+    initialState: { expectedTotal: null, seenIds: [], seenVins: [], repeatedVinCount: 0 },
   }),
   read(page, body, ctx) {
     const pageNum = Number(page.key.slice("ju:p:".length));
@@ -242,6 +269,8 @@ export const JACKSUSED_SOURCE: SourceDefinition<JacksusedRow, JacksusedState> = 
     });
 
     const seenIds = new Set(ctx.state.seenIds);
+    const seenVins = new Set(ctx.state.seenVins);
+    let repeatedVinCount = ctx.state.repeatedVinCount;
     const maxYear = new Date(body.fetchedAt).getUTCFullYear() + 1;
     const cars: RawRowObservation<JacksusedRow>[] = [];
 
@@ -277,37 +306,54 @@ export const JACKSUSED_SOURCE: SourceDefinition<JacksusedRow, JacksusedState> = 
       const year = parseYear(item.year);
       const photoMirror = extractPhotoMirror(item);
 
+      const row: JacksusedRow = {
+        id,
+        detailsUrl: `${ORIGIN}/inventory/?vehicle=${id}`,
+        stockNumber,
+        vin: rawVin,
+        year,
+        make: trimBounded(item.make, 120),
+        model: trimBounded(item.model, 160),
+        color: trimBounded(item.color, 80),
+        engine: trimBounded(item.engine_size, 120),
+        transmission: trimBounded(item.transmission, 120),
+        row: rowText,
+        availableDate: parseAvailableDate(item.date_received),
+        maxYear,
+      };
+
+      const acceptedVin = resolveAcceptedVin(row);
+
+      if (acceptedVin !== null) {
+        if (seenVins.has(acceptedVin)) {
+          repeatedVinCount += 1;
+        } else {
+          seenVins.add(acceptedVin);
+        }
+      }
+
       cars.push({
         yardCode: CODE,
         identityKey: id,
-        row: {
-          id,
-          detailsUrl: `${ORIGIN}/inventory/?vehicle=${id}`,
-          stockNumber,
-          vin: rawVin,
-          year,
-          make: trimBounded(item.make, 120),
-          model: trimBounded(item.model, 160),
-          color: trimBounded(item.color, 80),
-          engine: trimBounded(item.engine_size, 120),
-          transmission: trimBounded(item.transmission, 120),
-          row: rowText,
-          availableDate: parseAvailableDate(item.date_received),
-          maxYear,
-        },
+        row,
         photoMirror,
       });
     }
 
-    const next = pageNum < totalPages ? [pageRequest(pageNum + 1)] : [];
+    const isFinal = pageNum >= totalPages;
+    const next = isFinal ? [] : [pageRequest(pageNum + 1)];
 
     return {
       cars,
       next,
-      claimedTotal: pageNum === 1 ? { scope: "yard", count: total } : undefined,
+      claimedTotal: isFinal
+        ? { scope: "yard", count: Math.max(0, total - repeatedVinCount) }
+        : undefined,
       state: {
         expectedTotal: total,
-        seenIds: [...seenIds],
+        seenIds: isFinal ? [] : [...seenIds],
+        seenVins: isFinal ? [] : [...seenVins],
+        repeatedVinCount,
       },
     };
   },

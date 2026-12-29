@@ -4,7 +4,7 @@ import { gunzipSync } from "node:zlib";
 import { describe, expect, test } from "bun:test";
 import { Effect, Schema } from "effect";
 import { VerifiedYardOutcomes } from "../engine/brand.ts";
-import type { IngestionDay } from "../engine/public.ts";
+import type { CensusVehicle, IngestionDay } from "../engine/public.ts";
 import { ChunkRunOutcome } from "../engine/runner.ts";
 import { replayRecordedRun, type RecordedPageEntry, type RecordedRun } from "../testing/replay.ts";
 import { LONESTARIMPORTS_SOURCE } from "./lonestarimports.ts";
@@ -225,5 +225,126 @@ describe("Lonestar Imports unified-engine source", () => {
     // Total clock advance across 4 deferrals covers 5m + 15m + 35m + 60m = 115m
     const elapsedMs = (chunkClocks.at(-1) ?? 0) - (chunkClocks[0] ?? 0);
     expect(elapsedMs).toBeGreaterThanOrEqual((5 + 15 + 35 + 60) * 60_000);
+  });
+
+  test("subtracts repeated VINs from claimedTotal without keeping 5 departed cars live and quarantines conflicting real VINs", async () => {
+    const LsPageObjSchema = Schema.Struct({
+      data: Schema.Array(Schema.Record(Schema.String, Schema.Json)),
+      pagination: Schema.Record(Schema.String, Schema.Json),
+    });
+
+    const decodeLsPage = Schema.decodeUnknownSync(Schema.fromJsonString(LsPageObjSchema));
+    const baseRec = makeRecording();
+    const firstApiIdx = DOC_PATHS.length;
+    const p1 = decodeLsPage(baseRec.pages[firstApiIdx]?.bodyText ?? "{}");
+
+    const isStr = Schema.is(Schema.String);
+
+    // Pick two active rows on page 1 so we can inject (a) an identical repeat and (b) a conflicting identity
+    const activeRows = p1.data.filter(
+      (r) =>
+        isStr(r.VIN) &&
+        r.VIN.length === 17 &&
+        isStr(r.Stock) &&
+        isStr(r.Description) &&
+        !/\b(?:CRUSH|SOLD)\b/iu.test(r.Description),
+    );
+
+    const rowA = activeRows[0];
+    const rowB = activeRows[1];
+    expect(rowA).toBeDefined();
+    expect(rowB).toBeDefined();
+
+    if (rowA === undefined || rowB === undefined) return;
+
+    const p1WithDup = p1.data.map((r) => (r === rowB ? { ...rowA } : r));
+
+    const dupPages = baseRec.pages.map((p, idx) =>
+      idx === firstApiIdx
+        ? makePage(
+            p.envelope.request.url,
+            JSON.stringify({ ...p1, data: p1WithDup }),
+            "application/json; charset=utf-8",
+          )
+        : p,
+    );
+
+    const dupBaseline = await Effect.runPromise(
+      replayRecordedRun({
+        definition: LONESTARIMPORTS_SOURCE,
+        recording: { ...baseRec, runId: "ls-dup-base", pages: dupPages },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(dupBaseline.finalOutcome)).toBe(true);
+    expect(dupBaseline.cursorExceededSoftLimit).toBe(false);
+
+    const sampleVehicle = dupBaseline.vehicles[0]?.vehicle;
+    expect(sampleVehicle).toBeDefined();
+
+    if (sampleVehicle === undefined) return;
+
+    const departedVins = [
+      "1HGCM82633A004352",
+      "1FAFP404X1F192837",
+      "1G1ZT51806F100001",
+      "2T1BR32E54C200002",
+      "3N1AB61E98L300003",
+    ];
+
+    const departedVehicles: CensusVehicle[] = departedVins.map((vin, i) => ({
+      ...sampleVehicle,
+      vin,
+      stockNumber: `LS9990${i}`,
+      detailsUrl: `${ORIGIN}/new-arrivals?stock=LS9990${i}`,
+    }));
+
+    const priorVehicles = [...dupBaseline.vehicles.map((e) => e.vehicle), ...departedVehicles];
+
+    const dupWithPrior = await Effect.runPromise(
+      replayRecordedRun({
+        definition: LONESTARIMPORTS_SOURCE,
+        recording: { ...baseRec, runId: "ls-dup-prior", pages: dupPages },
+        priorState: {
+          priorCountsByYard: new Map([["houston", priorVehicles.length]]),
+          priorVehiclesByYard: new Map([["houston", priorVehicles]]),
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(dupWithPrior.finalOutcome)).toBe(true);
+    expect(dupWithPrior.vehicles).toHaveLength(dupBaseline.vehicles.length);
+
+    if (ChunkRunOutcome.$is("Complete")(dupWithPrior.finalOutcome)) {
+      const outcome = dupWithPrior.finalOutcome.outcomes[0];
+      expect(outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)).toBe(true);
+
+      if (outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)) {
+        expect(outcome.keptVehicles).toHaveLength(0);
+      }
+    }
+
+    // Conflicting real VIN (same VIN as rowA, distinct Stock/detailsUrl from rowB) must be quarantined
+    const p1WithConflict = p1.data.map((r) => (r === rowB ? { ...rowB, VIN: rowA.VIN } : r));
+
+    const conflictPages = baseRec.pages.map((p, idx) =>
+      idx === firstApiIdx
+        ? makePage(
+            p.envelope.request.url,
+            JSON.stringify({ ...p1, data: p1WithConflict }),
+            "application/json; charset=utf-8",
+          )
+        : p,
+    );
+
+    const conflictRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: LONESTARIMPORTS_SOURCE,
+        recording: { ...baseRec, runId: "ls-conflict", pages: conflictPages },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(conflictRes.finalOutcome)).toBe(true);
+    expect(conflictRes.vehicles.some((v) => v.vehicle.vin === rowA.VIN)).toBe(false);
   });
 });

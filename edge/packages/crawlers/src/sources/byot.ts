@@ -191,6 +191,8 @@ function yardHeaders(cfg: ByotYardConfig) {
   };
 }
 
+const BYOT_DEFER_SCHEDULE_MS = [300_000, 900_000, 2_100_000, 3_600_000] as const;
+
 function arrivalsRequest(yardIdx: number): PageRequest {
   const cfg = BYOT_YARD_CONFIGS[yardIdx];
 
@@ -204,6 +206,7 @@ function arrivalsRequest(yardIdx: number): PageRequest {
     followRedirects: false,
     retryableStatuses: [500],
     deferrableStatuses: [500, 502, 503, 504],
+    deferBackoffMs: [...BYOT_DEFER_SCHEDULE_MS],
     extraHeaders: yardHeaders(cfg),
     yardCode: cfg.yard.code,
   };
@@ -232,6 +235,7 @@ function searchRequest(yardIdx: number, queryIdx: number): PageRequest {
     followRedirects: false,
     retryableStatuses: [500],
     deferrableStatuses: [500, 502, 503, 504],
+    deferBackoffMs: [...BYOT_DEFER_SCHEDULE_MS],
     extraHeaders: yardHeaders(cfg),
     yardCode: cfg.yard.code,
   };
