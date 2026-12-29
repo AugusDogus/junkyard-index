@@ -536,6 +536,7 @@ const pageReq = (
   allowedContentTypes:
     expectedMime === "application/xml" ? ["text/xml", "application/xml"] : undefined,
   retryableStatuses: kind === "listing" ? [500] : undefined,
+  deferrableStatuses: [500, 502, 503, 504],
   followRedirects: false,
   yardCode,
 });
@@ -563,6 +564,10 @@ export const UTPAP_SOURCE: SourceDefinition<UtpapJoinedRow, UtpapState> = {
       maxBodyBytes: documentedOverride(
         5_000_000,
         "Utah Pic-A-Part inventory XML feeds are bounded to 5 MiB.",
+      ),
+      notReadMaxRatio: documentedOverride(
+        0.1,
+        "Match legacy Utah Pic-A-Part 10% maximum rejection/unsettled ratio.",
       ),
     },
   },

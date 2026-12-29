@@ -841,6 +841,15 @@ function executePageLoop<TOut, TReadError>(
       (page.method ?? "GET") === "POST" &&
       page.contentType === "application/x-www-form-urlencoded";
 
+    const bootstrapStatusFailure = (bootRaw: TransportRawResponse): TransportFailure =>
+      bootRaw.status === 429
+        ? TransportFailure.RateLimited({
+            url: bootRaw.finalUrl,
+            retryAfterMs: parseRetryAfterMs(getHeader(bootRaw.headers, "retry-after"), now()),
+            detail: `Bootstrap HTTP 429 for ${bootRaw.finalUrl}.`,
+          })
+        : httpErr(bootRaw.status, bootRaw.finalUrl, `Bootstrap HTTP ${bootRaw.status}.`);
+
     if (boot !== undefined && tokenField === undefined && !session.bootstrapped) {
       const bootRaw = yield* sendBudgeted({
         url: boot.url,
@@ -851,9 +860,7 @@ function executePageLoop<TOut, TReadError>(
       captureCookies(session, bootRaw.finalUrl, bootRaw.headers, bootRaw.setCookies);
 
       if (!boot.acceptStatuses.includes(bootRaw.status)) {
-        return yield* Effect.fail(
-          httpErr(bootRaw.status, bootRaw.finalUrl, `Bootstrap HTTP ${bootRaw.status}.`),
-        );
+        return yield* Effect.fail(bootstrapStatusFailure(bootRaw));
       }
 
       session.bootstrapped = true;
@@ -869,9 +876,7 @@ function executePageLoop<TOut, TReadError>(
       captureCookies(session, bootRaw.finalUrl, bootRaw.headers, bootRaw.setCookies);
 
       if (!boot.acceptStatuses.includes(bootRaw.status)) {
-        return yield* Effect.fail(
-          httpErr(bootRaw.status, bootRaw.finalUrl, `Bootstrap HTTP ${bootRaw.status}.`),
-        );
+        return yield* Effect.fail(bootstrapStatusFailure(bootRaw));
       }
 
       captureFormToken(session, bootRaw.finalUrl, bootRaw.body, tokenField);

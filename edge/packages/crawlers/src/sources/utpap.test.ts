@@ -565,4 +565,15 @@ describe("UTPAP_SOURCE", () => {
     expect(result.vehicles).toHaveLength(1);
     expect(result.vehicles[0]?.vehicle.imageUrl).toBe(legacyOremUrl);
   });
+
+  test("configures 10% notReadMaxRatio and deferrableStatuses [500, 502, 503, 504]", () => {
+    expect(UTPAP_SOURCE.site.limits?.notReadMaxRatio?.value).toBe(0.1);
+    const started = UTPAP_SOURCE.start({ priorCountsByYard: new Map() });
+
+    expect(started.pages.length).toBeGreaterThan(0);
+
+    for (const page of started.pages) {
+      expect(page.deferrableStatuses).toEqual([500, 502, 503, 504]);
+    }
+  });
 });

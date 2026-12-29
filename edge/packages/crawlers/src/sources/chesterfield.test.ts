@@ -247,6 +247,7 @@ describe("CHESTERFIELD_SOURCE", () => {
     expect(chesterfieldPhotoIdentity(PHOTO_OK_A)).toBe("blob-ok-a");
     expect(chesterfieldPhotoIdentity("https://example.com/photo.jpg")).toBeNull();
     expect(chesterfieldPhotoIdentity(`${PHOTO_OK_A}?extra=1`)).toBeNull();
+    expect(CHESTERFIELD_SOURCE.site.limits?.notReadMaxRatio?.value).toBe(0.1);
   });
 
   test("mirrors photos, handles expired 404 & oversized photoless fallback, keeps latest cross-yard VIN, and enforces exact headers", async () => {
@@ -547,10 +548,25 @@ describe("CHESTERFIELD_SOURCE", () => {
     });
 
     const recording: RecordedRun = { source: "chesterfield", day: DAY, runId: "cf-unit", pages };
+    const lowFloorSource = testSourceWithLowFloors();
+
+    const fixtureSource = {
+      ...lowFloorSource,
+      site: {
+        ...lowFloorSource.site,
+        limits: {
+          ...lowFloorSource.site.limits,
+          notReadMaxRatio: documentedOverride(
+            0.3,
+            "Allow 1/4 rejected hold-row ratio in tiny synthetic unit fixture.",
+          ),
+        },
+      },
+    };
 
     const result = await Effect.runPromise(
       replayRecordedRun({
-        definition: testSourceWithLowFloors(),
+        definition: fixtureSource,
         recording,
         photoMirror: mirror,
         wrapFetch: (base) => async (input, init) => {
@@ -612,7 +628,7 @@ describe("CHESTERFIELD_SOURCE", () => {
 
     // Never leaks an api.yardsmartapp.com URL even when photoMirror is omitted.
     const noMirrorRes = await Effect.runPromise(
-      replayRecordedRun({ definition: testSourceWithLowFloors(), recording }),
+      replayRecordedRun({ definition: fixtureSource, recording }),
     );
 
     expect(ChunkRunOutcome.$is("Complete")(noMirrorRes.finalOutcome)).toBe(true);
