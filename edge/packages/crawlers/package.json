@@ -42,6 +42,7 @@
     "./platforms/heavytruckparts": "./src/platforms/heavytruckparts.ts",
     "./platforms/truckpartsinventory": "./src/platforms/truckpartsinventory.ts",
     "./platforms/html-table": "./src/platforms/html-table.ts",
+    "./platforms/urg-self-service": "./src/platforms/urg-self-service.ts",
     "./sources/pickers": "./src/sources/pickers.ts",
     "./sources/bigd": "./src/sources/bigd.ts",
     "./sources/pipes": "./src/sources/pipes.ts",
@@ -125,7 +126,13 @@
     "./sources/harrys": "./src/sources/harrys.ts",
     "./sources/picknpullsa": "./src/sources/picknpullsa.ts",
     "./sources/pullsavewa": "./src/sources/pullsavewa.ts",
-    "./sources/partsgalore": "./src/sources/partsgalore.ts"
+    "./sources/partsgalore": "./src/sources/partsgalore.ts",
+    "./sources/alln1": "./src/sources/alln1.ts",
+    "./sources/grandpajohns": "./src/sources/grandpajohns.ts",
+    "./sources/midway": "./src/sources/midway.ts",
+    "./sources/pickapartva": "./src/sources/pickapartva.ts",
+    "./sources/upullitwa": "./src/sources/upullitwa.ts",
+    "./sources/ewepullet": "./src/sources/ewepullet.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
