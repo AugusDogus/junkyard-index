@@ -8,6 +8,7 @@ const ZIP_GEO_BASE_URL = "https://api.zippopotam.us/us/";
 const PAGE_SIZE = 100;
 const MAX_CATALOG_PAGES = 1_000;
 const CHALLENGE_ATTEMPTS_PER_CHUNK = 3;
+const SITEGROUND_DEFER_MS = 15 * 60_000;
 
 // Reviewed physical locations; eligibility still comes from #pns_yard, never an API row alone.
 const REVIEWED_YARDS = [
@@ -256,6 +257,11 @@ type CentroidCoords = {
   readonly lng: number;
 };
 
+type ShortPageMark = {
+  readonly pageNumber: number;
+  readonly count: number;
+};
+
 type PullNSaveState = {
   readonly challengeAttempts: number;
   readonly directorySeq: number;
@@ -264,6 +270,7 @@ type PullNSaveState = {
   readonly pendingGeoByKey: Readonly<Record<string, PendingYardGeo>>;
   readonly discoveredCentroidByCode: Readonly<Record<string, CentroidCoords>>;
   readonly skippedByStore: Readonly<Record<string, number>>;
+  readonly shortPageSeen: ShortPageMark | null;
 };
 
 function optionalText(value: string | null | undefined): string | null {
@@ -464,6 +471,7 @@ function readDirectory(
     return {
       softBlocked: {
         reason: `Pull-N-Save public inventory page returned a SiteGround bot challenge instead of the yard selector on all ${CHALLENGE_ATTEMPTS_PER_CHUNK} attempts; deferring chunk and preserving prior inventory.`,
+        retryAfterMs: SITEGROUND_DEFER_MS,
       },
       state: {
         ...state,
@@ -508,6 +516,7 @@ function readDirectory(
       pendingGeoByKey: {},
       discoveredCentroidByCode: {},
       skippedByStore: {},
+      shortPageSeen: null,
     },
   };
 }
@@ -717,17 +726,20 @@ function readSearchPage(
       : { empty: { kind: "confirmed-empty" } };
   }
 
-  let next: readonly Engine.PageRequest[] | undefined;
-
-  if (records.length === PAGE_SIZE) {
-    if (pageNumber >= MAX_CATALOG_PAGES) {
-      throw new Error(
-        `Pull-N-Save exceeded the maximum catalog size of ${MAX_CATALOG_PAGES} pages.`,
-      );
-    }
-
-    next = [searchPage(pageNumber + 1)];
+  if (state.shortPageSeen !== null) {
+    throw new Error(
+      `Pull-N-Save page ${pageNumber} returned ${records.length} records after short page ${state.shortPageSeen.pageNumber} (${state.shortPageSeen.count}/${PAGE_SIZE} records); refusing potentially truncated catalog.`,
+    );
   }
+
+  if (pageNumber >= MAX_CATALOG_PAGES) {
+    throw new Error(`Pull-N-Save exceeded the maximum catalog size of ${MAX_CATALOG_PAGES} pages.`);
+  }
+
+  // Always request one confirmation page after a short (<100) page so a mid-catalog
+  // short response on the final yard cannot silently truncate inventory.
+  const next = [searchPage(pageNumber + 1)];
+  const shortPageSeen = records.length < PAGE_SIZE ? { pageNumber, count: records.length } : null;
 
   const cars: Engine.RawRowObservation<PullNSaveRow>[] = [];
   let skippedUpdated = false;
@@ -759,13 +771,14 @@ function readSearchPage(
     });
   }
 
-  const nextState = skippedUpdated ? { ...state, skippedByStore } : undefined;
-  const rawWarnings = next === undefined ? buildSkippedStoreWarnings(nextState ?? state) : [];
-  const warnings = rawWarnings.length > 0 ? rawWarnings : undefined;
+  const nextState =
+    skippedUpdated || shortPageSeen !== null
+      ? { ...state, skippedByStore, shortPageSeen }
+      : undefined;
 
   return cars.length === 0
-    ? { empty: { kind: "confirmed-empty" }, next, warnings, state: nextState }
-    : { cars, next, warnings, state: nextState };
+    ? { empty: { kind: "confirmed-empty" }, next, state: nextState }
+    : { cars, next, state: nextState };
 }
 
 export const PULLNSAVE_SOURCE: Engine.SourceDefinition<PullNSaveRow, PullNSaveState> = {
@@ -787,6 +800,7 @@ export const PULLNSAVE_SOURCE: Engine.SourceDefinition<PullNSaveRow, PullNSaveSt
       pendingGeoByKey: {},
       discoveredCentroidByCode: {},
       skippedByStore: {},
+      shortPageSeen: null,
     },
   }),
   read(page, body, ctx) {

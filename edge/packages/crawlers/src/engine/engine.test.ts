@@ -2108,3 +2108,231 @@ describe("request-kind cache policy and content-refusal retry limits", () => {
     expect(wellerHeaders.accept).toBe("application/json, text/html, */*;q=0.8");
   });
 });
+
+describe("ReadOutcome.softBlocked and ReadOutcome.warnings", () => {
+  type SimpleTestRow = { readonly vin: string; readonly stock?: string | undefined };
+
+  type SoftBlockState = { readonly deferralsSeen: number };
+
+  test("defers unscoped softBlocked with explicit retryAfterMs (clamped to cap), preserves state, emits warnings, and recovers on resume", async () => {
+    let calls = 0;
+    const { onPageFailure: _ignored, ...baseSource } = makeSimpleSource();
+
+    const source: SourceDefinition<SimpleTestRow, SoftBlockState> = {
+      ...baseSource,
+      start: () => ({
+        pages: [
+          {
+            key: "dir",
+            kind: "directory",
+            url: "https://yard.example/directory",
+            expectedMime: "application/json",
+          },
+        ],
+        initialState: { deferralsSeen: 0 },
+      }),
+      read: (page, body, ctx) => {
+        if (page.key === "dir") {
+          const parsed = decodeSimplePayload(PageBody.readText(body));
+
+          if ((parsed.cars?.length ?? 0) === 0) {
+            const nextCount = ctx.state.deferralsSeen + 1;
+
+            return {
+              warnings: [`Challenge wave ${nextCount}`],
+              softBlocked: {
+                reason: `Bot challenge wave ${nextCount}`,
+                // Second wave requests 2 hours to prove clamping to 1h retryAfterDeferCapMs.
+                retryAfterMs: nextCount === 1 ? 15 * 60_000 : 2 * 60 * 60_000,
+              },
+              state: { deferralsSeen: nextCount },
+            };
+          }
+
+          return {
+            warnings: [`Recovered after ${ctx.state.deferralsSeen} deferral(s)`],
+            next: [
+              {
+                key: "list",
+                kind: "listing",
+                url: "https://yard.example/list",
+                expectedMime: "application/json",
+                yardCode: YARD.code,
+              },
+            ],
+          };
+        }
+
+        const parsed = decodeSimplePayload(PageBody.readText(body));
+
+        return {
+          warnings: ["Listing warning"],
+          cars: (parsed.cars ?? []).map((row, idx) => ({
+            yardCode: YARD.code,
+            identityKey: row.stock ?? `id-${idx}`,
+            row,
+          })),
+        };
+      },
+    };
+
+    const http = createHttpTransportAdapter(async (input) => {
+      calls += 1;
+      const url = input instanceof URL ? input.href : input;
+
+      if (url.endsWith("/directory")) {
+        const body =
+          calls <= 2 ? { cars: [] } : { cars: [{ vin: "1HGCM82633A100001", stock: "READY" }] };
+
+        return new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify({ cars: [{ vin: "1HGCM82633A100001" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const partStore = createInMemoryPartStore();
+    const collectedWarnings: string[] = [];
+
+    const runChunk = (cursor: EngineCursorEnvelope | null) =>
+      Effect.runPromise(
+        runEngineChunk({
+          definition: source,
+          day: DAY,
+          runId: "soft-block-test",
+          cursor,
+          partStore,
+          transports: { adapters: new Map([["http", http]]) },
+          now: () => 10_000,
+          sleep: () => Effect.void,
+          onWarning: (w) => void collectedWarnings.push(w),
+        }),
+      );
+
+    // Chunk 1: softBlocked with 15-minute explicit retryAfterMs.
+    const chunk1 = await runChunk(null);
+    expect(ChunkRunOutcome.$is("RetryLater")(chunk1)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("RetryLater")(chunk1)) return;
+
+    expect(chunk1.retryAfterMs).toBe(15 * 60_000);
+    expect(chunk1.reason).toBe("Bot challenge wave 1");
+    expect(chunk1.diagnostics.warnings).toContain("Challenge wave 1");
+
+    // Chunk 2: resumes with preserved state (deferralsSeen = 1), clamps 2h to 1h cap.
+    const chunk2 = await runChunk(chunk1.cursor);
+    expect(ChunkRunOutcome.$is("RetryLater")(chunk2)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("RetryLater")(chunk2)) return;
+
+    expect(chunk2.retryAfterMs).toBe(60 * 60_000);
+    expect(chunk2.reason).toBe("Bot challenge wave 2");
+    expect(chunk2.diagnostics.warnings).toContain("Challenge wave 2");
+
+    // Chunk 3: directory succeeds with state intact, proceeds to listing, emits both warnings.
+    const chunk3 = await runChunk(chunk2.cursor);
+    expect(ChunkRunOutcome.$is("Complete")(chunk3)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Complete")(chunk3)) return;
+
+    expect(calls).toBe(4);
+    expect(chunk3.diagnostics.warnings).toEqual([
+      "Recovered after 2 deferral(s)",
+      "Listing warning",
+    ]);
+    expect(collectedWarnings).toEqual([
+      "Challenge wave 1",
+      "Challenge wave 2",
+      "Recovered after 2 deferral(s)",
+      "Listing warning",
+    ]);
+  });
+
+  test("isolates yard-scoped softBlocked to the affected yard while accepting healthy sibling yards", async () => {
+    const yardA = { ...YARD, code: "yard-a" };
+    const yardB = { ...YARD, code: "yard-b" };
+
+    const multiYardSource: SourceDefinition<SimpleTestRow, undefined> = {
+      ...makeSimpleSource(),
+      yards: { kind: "static", yards: [yardA, yardB] },
+      start: () => ({
+        pages: [
+          {
+            key: "list-a",
+            kind: "listing",
+            url: "https://yard.example/a",
+            expectedMime: "application/json",
+            yardCode: yardA.code,
+          },
+          {
+            key: "list-b",
+            kind: "listing",
+            url: "https://yard.example/b",
+            expectedMime: "application/json",
+            yardCode: yardB.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+      read: (page, body) => {
+        if (page.yardCode === yardA.code) {
+          return {
+            warnings: ["Yard A hit bot wall"],
+            softBlocked: { reason: "Yard A challenged", retryAfterMs: 15 * 60_000 },
+          };
+        }
+
+        const parsed = decodeSimplePayload(PageBody.readText(body));
+
+        return {
+          cars: (parsed.cars ?? []).map((row, idx) => ({
+            yardCode: yardB.code,
+            identityKey: row.stock ?? `id-${idx}`,
+            row,
+          })),
+        };
+      },
+    };
+
+    const http = createHttpTransportAdapter(
+      async () =>
+        new Response(JSON.stringify({ cars: [{ vin: "1HGCM82633A100001" }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+
+    const out = await Effect.runPromise(
+      runEngineChunk({
+        definition: multiYardSource,
+        day: DAY,
+        runId: "yard-soft-block",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: { adapters: new Map([["http", http]]) },
+        now: () => 10_000,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(out)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Complete")(out)) return;
+
+    expect(out.diagnostics.warnings).toContain("Yard A hit bot wall");
+    const outA = out.outcomes.find((o) => VerifiedYardOutcomes.$is("KeptYard")(o));
+    const outB = out.outcomes.find((o) => VerifiedYardOutcomes.$is("AcceptedYard")(o));
+    expect(outA !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outA)).toBe(true);
+    expect(outB !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outB)).toBe(true);
+
+    if (outA !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outA)) {
+      expect(outA.code).toBe("yard-a");
+      expect(outA.reason).toBe("transport-blocked");
+    }
+  });
+});

@@ -311,12 +311,13 @@ describe("Pull-N-Save unified-engine source", () => {
           htmlPage(INVENTORY_URL, htmlWithOtherSelect),
           searchPageEntry(1, page1Rows),
           searchPageEntry(2, page2Rows),
+          searchPageEntry(3, []),
         ]),
       }),
     );
 
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
-    expect(res.requestsServed).toBe(3);
+    expect(res.requestsServed).toBe(4);
 
     if (!ChunkRunOutcome.$is("Complete")(res.finalOutcome)) return;
 
@@ -441,6 +442,7 @@ describe("Pull-N-Save unified-engine source", () => {
               model: "FUSION",
             }),
           ]),
+          searchPageEntry(2, []),
         ]),
       }),
     );
@@ -491,6 +493,7 @@ describe("Pull-N-Save unified-engine source", () => {
             makeRawRow({ astStoreNumber: 5, stockId: "STK1-5", vin: makeValidVin(1) }),
             makeRawRow({ astStoreNumber: 10, stockId: "STK2-10", vin: makeValidVin(2) }),
           ]),
+          searchPageEntry(2, []),
         ]),
         wrapFetch: (baseFetch) => async (input, init) => {
           const url = input instanceof URL ? input.href : input;
@@ -568,6 +571,32 @@ describe("Pull-N-Save unified-engine source", () => {
     }
   });
 
+  test("fails closed when confirmation page after a short (<100) page returns more records", async () => {
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: PULLNSAVE_SOURCE,
+        recording: makeRecording([
+          htmlPage(INVENTORY_URL, SINGLE_YARD_HTML),
+          searchPageEntry(1, [
+            makeRawRow({ astStoreNumber: 5, stockId: "STK1-5", vin: makeValidVin(1) }),
+            makeRawRow({ astStoreNumber: 5, stockId: "STK2-5", vin: makeValidVin(2) }),
+          ]),
+          searchPageEntry(2, [
+            makeRawRow({ astStoreNumber: 5, stockId: "STK3-5", vin: makeValidVin(3) }),
+          ]),
+        ]),
+        maxTransientAdvances: 0,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles).toHaveLength(0);
+
+    if (ChunkRunOutcome.$is("Failed")(res.finalOutcome)) {
+      expect(res.finalOutcome.reason).toContain("after short page 1 (2/100 records)");
+    }
+  });
+
   test("discovers a newly listed yard via text/html admin-ajax + zippopotam while keeping yard entrance lat/lng null", async () => {
     const htmlWithStore10 = SINGLE_YARD_HTML.replace(
       "</select>",
@@ -609,12 +638,13 @@ describe("Pull-N-Save unified-engine source", () => {
             makeRawRow({ astStoreNumber: 5, stockId: "STK1-5", vin: makeValidVin(1) }),
             makeRawRow({ astStoreNumber: 10, stockId: "STK2-10", vin: makeValidVin(2) }),
           ]),
+          searchPageEntry(2, []),
         ]),
       }),
     );
 
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
-    expect(res.requestsServed).toBe(4);
+    expect(res.requestsServed).toBe(5);
     expect(res.vehicles).toHaveLength(2);
 
     if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
@@ -672,6 +702,7 @@ describe("Pull-N-Save unified-engine source", () => {
               makeRawRow({ astStoreNumber: 5, stockId: "STK1-5", vin: makeValidVin(1) }),
               makeRawRow({ astStoreNumber: 10, stockId: "STK2-10", vin: makeValidVin(2) }),
             ]),
+            searchPageEntry(2, []),
           ]),
         }),
       );
@@ -713,6 +744,7 @@ describe("Pull-N-Save unified-engine source", () => {
             makeRawRow({ astStoreNumber: 1, stockId: "STK1-1", vin: makeValidVin(1) }),
             makeRawRow({ astStoreNumber: 5, stockId: "STK2-5", vin: makeValidVin(2) }),
           ]),
+          searchPageEntry(2, []),
         ]),
         priorState: {
           priorCountsByYard: new Map([
@@ -761,16 +793,17 @@ describe("Pull-N-Save unified-engine source", () => {
           searchPageEntry(1, [
             makeRawRow({ astStoreNumber: 5, stockId: "STK1-5", vin: makeValidVin(1) }),
           ]),
+          searchPageEntry(2, []),
         ]),
       }),
     );
 
     expect(ChunkRunOutcome.$is("Complete")(transient.finalOutcome)).toBe(true);
     expect(transient.retryLaterCount).toBe(0);
-    expect(transient.requestsServed).toBe(3);
+    expect(transient.requestsServed).toBe(4);
     expect(transient.vehicles).toHaveLength(1);
 
-    // 2. Three consecutive challenges without advancing -> RetryLater (NOT Failed), cursor preserved.
+    // 2. Three consecutive challenges without advancing -> RetryLater with 15-minute cooldown (NOT Failed), cursor preserved.
     const deferred = await Effect.runPromise(
       replayRecordedRun({
         definition: PULLNSAVE_SOURCE,
@@ -788,6 +821,7 @@ describe("Pull-N-Save unified-engine source", () => {
     expect(deferred.vehicles).toHaveLength(0);
 
     if (ChunkRunOutcome.$is("RetryLater")(deferred.finalOutcome)) {
+      expect(deferred.finalOutcome.retryAfterMs).toBe(15 * 60_000);
       expect(deferred.finalOutcome.reason).toContain("SiteGround bot challenge");
     }
 
@@ -804,13 +838,14 @@ describe("Pull-N-Save unified-engine source", () => {
           searchPageEntry(1, [
             makeRawRow({ astStoreNumber: 5, stockId: "STK1-5", vin: makeValidVin(1) }),
           ]),
+          searchPageEntry(2, []),
         ]),
       }),
     );
 
     expect(ChunkRunOutcome.$is("Complete")(recoveredAfterDefer.finalOutcome)).toBe(true);
     expect(recoveredAfterDefer.retryLaterCount).toBe(1);
-    expect(recoveredAfterDefer.requestsServed).toBe(6);
+    expect(recoveredAfterDefer.requestsServed).toBe(7);
     expect(recoveredAfterDefer.vehicles).toHaveLength(1);
   });
 
@@ -879,6 +914,7 @@ describe("Pull-N-Save unified-engine source", () => {
         recording: makeRecording([
           htmlPage(INVENTORY_URL, SINGLE_YARD_HTML),
           searchPageEntry(1, pageRows),
+          searchPageEntry(2, []),
         ]),
         priorState: {
           priorCountsByYard: new Map([["PNS-GILBERT", priorVehicles.length]]),
