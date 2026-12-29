@@ -16,7 +16,13 @@ export const yardSnapshotFill = Effect.gen(function* () {
   const fill = yield* Command.Exec("YardSnapshotFill", {
     command: "bun scripts/sync-yard-snapshots.ts",
     env: { YARD_SNAPSHOT_ACCOUNT: accountId, YARD_SNAPSHOT_BUCKET: bucket.bucketName },
-    memo: { include: ["src/yard-snapshots/format.ts"] },
+    memo: {
+      include: [
+        "src/yard-snapshots/format.ts",
+        "src/yard-snapshots/site-directory.ts",
+        "src/site-snapshots/format.ts",
+      ],
+    },
   });
 
   return fill.hash.input.pipe(Output.map((format) => format ?? "unknown"));

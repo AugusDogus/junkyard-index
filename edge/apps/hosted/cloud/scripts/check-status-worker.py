@@ -9,7 +9,7 @@ import socket
 import subprocess
 import tempfile
 
-from workerd_fixture import request, wait_until_ready, worker, workerd
+from workerd_fixture import bucket, request, wait_until_ready, worker, workerd
 
 pg_socket = Path(os.environ["TEST_PG_SOCKET"])
 pg_bin = Path(os.environ["TEST_PG_BIN"])
@@ -47,6 +47,9 @@ sql("""
       SELECT source,'fixture',source,'Fixture','IL',fixture_clock(0) FROM jsonb_array_elements_text(:'active'::jsonb) source;
     INSERT INTO inventory.accepted_census_baseline
       SELECT source,code,'fixture-run','fixture-source-run',fixture_clock(35),1,repeat('1',64) FROM inventory.yard;
+    INSERT INTO inventory.source_pause(singleton,captured_at,owner_paused,flag_paused,authority)
+      VALUES (true,fixture_clock(0),'[]','[]','native')
+      ON CONFLICT (singleton) DO UPDATE SET captured_at=excluded.captured_at,owner_paused='[]',flag_paused='[]',authority='native';
     INSERT INTO inventory.vehicle(vin,source,year,make,model,location_code,location_name,state,
       state_abbr,lat,lng,first_seen_at,last_seen_at)
       VALUES ('fixture-vin','northwest',2000,'Ford','Focus','fixture','Fixture','Illinois','IL',0,0,fixture_clock(2),fixture_clock(1));
@@ -73,11 +76,15 @@ with tempfile.TemporaryDirectory(prefix="jyi-cutover-status-worker-") as directo
     fixture = Path(directory)
     assets = fixture / "assets"
     assets.mkdir()
+    snapshots = fixture / "snapshots"
+    subprocess.run(["bun", "run", "write:status-snapshots", str(snapshots)], check=True)
+    snapshot_binding, snapshot_service, snapshot_extension = bucket(fixture, "DashboardAssets", snapshots)
     public = worker(fixture, "Marketing", f'''
       (name="Account",service="assets"),(name="Dashboard",service="assets"),
       (name="ASSETS",service="assets"),(name="Api",service="Api"),
       (name="JUNKYARD_READ_INGRESS",text="http://localhost"),(name="PARALLEL_ORACLE_KEY",text="{key}")''')
     api = worker(fixture, "Api", f'''
+      {snapshot_binding},
       (name="Account",service="assets"),(name="PARALLEL_ORACLE_KEY",text="{key}"),
       (name="JUNKYARD_CUSTOMER_ALERTS_ENABLED",text="true"),
       (name="DatabaseConnection",hyperdrive=(designator="db",database="postgres",
@@ -86,7 +93,7 @@ with tempfile.TemporaryDirectory(prefix="jyi-cutover-status-worker-") as directo
     api_port = local_port()
     config = fixture / "workers.capnp"
     config.write_text(f'''using Workerd = import "/workerd/workerd.capnp";
-      const config :Workerd.Config = (services = [{public},{api},
+      const config :Workerd.Config = (extensions = [{snapshot_extension}], services = [{public},{api},{snapshot_service},
         (name="assets",disk=(path={json.dumps(str(assets))})),(name="deny",network=(allow=[])),
         (name="db",external=(address="unix:{pg_socket}/.s.PGSQL.5432",tcp=()))],
         sockets=[(name="market",address="127.0.0.1:{market_port}",http=(),service="Marketing"),
@@ -168,6 +175,12 @@ with tempfile.TemporaryDirectory(prefix="jyi-cutover-status-worker-") as directo
             assert status("/api/status/alerts", 200)["recentIntents"]["delivered"] == 2
             assert status("/api/status/search", 200)["status"] == "healthy"
             assert status("/api/status", 200)["status"] == "healthy"
+            index = snapshots / "yard-snapshots/v1/index.json"
+            index.rename(index.with_suffix(".gone"))
+            unread = status("/api/status", 503)
+            assert unread["yardPages"]["status"] == "stale" and unread["stale"] == [], unread
+            index.with_suffix(".gone").rename(index)
+            assert status("/api/status", 200)["yardPages"]["status"] == "healthy"
             sql("ALTER TABLE inventory.accepted_census_baseline RENAME TO missing_fixture_table;")
             unavailable = status("/api/status", 503)
             assert unavailable["status"] == "unavailable" and "missing_fixture_table" not in str(unavailable)
@@ -176,4 +189,4 @@ with tempfile.TemporaryDirectory(prefix="jyi-cutover-status-worker-") as directo
             server.wait(timeout=10)
 
 print(f"Source freshness checked {sources['checked']} active providers, outage threshold {sources['outageAfterStale']}.")
-print("Compiled public/private status passed: source degradation/outage/recovery, atomic search receipt invalidation/recovery, overdue matching, aged/failed/recovered alert delivery and redaction.")
+print("Compiled public/private status passed: source degradation/outage/recovery, unreadable yard pages, atomic search receipt invalidation/recovery, overdue matching, aged/failed/recovered alert delivery and redaction.")

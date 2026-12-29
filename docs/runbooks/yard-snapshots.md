@@ -2,14 +2,15 @@
 
 Yard pages (`/junkyards/<state>/<yard>` and its make, model and page URLs) render from the `DashboardAssets` bucket, under `yard-snapshots/v1/`. They read no inventory from Postgres.
 
-- `index.json` names the current objects for every yard, which yards are hidden, and where former yard URLs lead. It is the only object that is ever replaced.
+- `index.json` names the current objects for every yard, which yards are hidden, and where former yard URLs lead.
+- `sitemaps.json` holds the directory sitemaps and where old inventory links lead. It and `index.json` are the only objects that are replaced in place.
 - `cars/`, `context/` and `taxonomy/` objects never change. `retired.json` lists the ones the index stopped naming, and they are deleted a day later.
 
 The `Snapshots` Worker compares the index with the last committed publication every minute, and writes the yards that differ. It repairs a missed run, a deleted object's index, or an index it cannot read. Previews have no cron: their deploy fills the snapshots once.
 
 ## Read every yard again
 
-Do this after changing `inventory.vin_decode_cache` or `inventory.vehicle` outside a publish. The Worker cannot see those changes.
+Do this after changing `inventory.vin_decode_cache` or `inventory.vehicle` outside a publish, or when a stored object cannot be read. The Worker cannot see either.
 
 ```sh
 cd edge/apps/hosted/cloud
@@ -35,3 +36,24 @@ Pages still answer from their last whole version in the first two cases. Check t
 1. Look for `Yard snapshot sync` in the `Snapshots` Worker's logs. `stuck` lists yards that could not be stored, and an error before it says why. They keep their last whole version, do not hold up other yards, and are tried again every 10 minutes.
 2. `busy` on every run means one run is still holding the lock.
 3. Pages also have a five-minute edge copy.
+
+## State, city and chain pages
+
+The `SitePages` Worker builds their data from the stored yards, under `site-snapshots/v1/`. It reads no database.
+
+`SITE_REFRESH` decides when they change, and is the only place that does:
+
+- `release` (the default): once after each deployment. Deploying the same commit again counts.
+- A number of minutes: also at most that often, when a yard has published or the UTC day has changed.
+
+A run holds `claim.json` while it works. One that died is replaced after 16 minutes.
+
+One bad yard does not hold up the others:
+
+- A yard the sync could not store is shown at its last version, which the index still names. `/api/status` lists it under `yardsStuck`.
+- A yard that was never stored is left out of every list and total, and its own page answers 503. The log lists it under `leftOut`.
+- A yard whose object cannot be read, after three more tries, is shown at the newest earlier version still in storage (they are kept for a day). The log lists it under `fellBack`.
+
+Sentry's `site.refresh` report names the yards in the last two cases. The pages change again at the next refresh, so with `release` a yard stays that way until the next deploy.
+
+All of these pages keep their last version when 20% of yards are failing, or when a stored yard has no version that can be read. Sentry gets `SitePagesHeld` with the yards, and the next minute tries again. A deploy whose format has no stored version yet stops instead. To repair a lost or damaged object, store everything again with `--all`, as under "Read every yard again": it writes new objects even when nothing changed.

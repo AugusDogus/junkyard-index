@@ -18,6 +18,17 @@ export const ArrivalGroup = Schema.Struct({
   count: positiveCount,
 });
 
+/** Whether a car reached its yard in the week before `now`, by the yard's date or else ours. */
+export function arrivedThisWeek(
+  { available, observed }: { available: string | null; observed: number | null },
+  now: number,
+) {
+  const yardDate = available === null ? NaN : Date.parse(available);
+  const at = Number.isFinite(yardDate) ? yardDate : observed;
+
+  return at !== null && at >= now - 7 * 86_400_000 && at <= now;
+}
+
 export const RegionCapture = Schema.Struct({
   ...YardDirectoryCapture.fields,
   arrivals: Schema.Array(ArrivalGroup),
@@ -40,7 +51,6 @@ export function regionPages(
   hiddenYardKeys?: ReadonlySet<string>,
 ) {
   const directory = yardDirectory(capture);
-  const cutoff = capture.capturedAt - 7 * 86_400_000;
   const counts = new Map<string, number>();
 
   for (const row of capture.arrivals) {
@@ -51,10 +61,8 @@ export function regionPages(
         : directory.hidden.has(row.source);
 
     if (yardHidden || row.source === "brandywine" || row.source === "upullitne") continue;
-    const yardDate = row.available === null ? NaN : Date.parse(row.available);
-    const at = Number.isFinite(yardDate) ? yardDate : row.observed;
 
-    if (at !== null && at >= cutoff && at <= capture.capturedAt)
+    if (arrivedThisWeek(row, capture.capturedAt))
       counts.set(row.state, (counts.get(row.state) ?? 0) + row.count);
   }
 

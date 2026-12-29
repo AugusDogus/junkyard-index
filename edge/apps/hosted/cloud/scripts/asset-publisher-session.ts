@@ -13,7 +13,7 @@ const prefixes = {
   dashboard: ["v1/assets/", "v1/_astro/"],
   "donor-photos": ["donor-photos/"],
   "site-catalog-cache": ["page-cache/v1/site-catalog/"],
-  "yard-snapshots": ["yard-snapshots/"],
+  snapshots: ["yard-snapshots/", "site-snapshots/"],
 };
 
 const session = Schema.Struct({

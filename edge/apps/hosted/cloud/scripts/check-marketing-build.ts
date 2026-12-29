@@ -26,6 +26,7 @@ for (const [id, main, build, budget] of [
   ["ApiBudget", "../src/api.ts", apiBuild, apiUploadBudget],
   ["DashboardBudget", "../src/dashboard.ts", dashboardBuild, dashboardUploadBudget],
   ["SnapshotsBudget", "../src/snapshot-worker.ts", workerBuild, 1_000_000],
+  ["SitePagesBudget", "../src/site-worker.ts", workerBuild, 1_000_000],
 ] as const) {
   await Effect.runPromise(
     Effect.gen(function* () {

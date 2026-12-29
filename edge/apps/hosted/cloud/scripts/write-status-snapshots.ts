@@ -1,0 +1,36 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { type SnapshotIndex, YardSnapshotFormat } from "../src/yard-snapshots/format.ts";
+import { pack } from "../src/yard-snapshots/objects.ts";
+
+/** Writes the indexes `/api/status` reads, as a run that finished now would leave them. */
+const [folder] = process.argv.slice(2);
+
+if (!folder) throw new Error("Usage: bun run write:status-snapshots <folder>");
+
+const write = (key: string, value: SnapshotIndex) => {
+  const file = join(folder, key);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, pack(JSON.stringify(value)));
+};
+
+const now = Date.now();
+
+write(YardSnapshotFormat.indexKey, {
+  revision: "fixture",
+  committedAt: now,
+  taxonomy: "fixture",
+  directory: "fixture",
+  yards: {
+    "/junkyards/illinois/fixture": {
+      source: "northwest",
+      code: "fixture",
+      marker: "fixture",
+      hidden: false,
+      content: { context: "fixture", cars: "fixture" },
+    },
+  },
+  redirects: {},
+  stuck: [],
+  syncedAt: now,
+});

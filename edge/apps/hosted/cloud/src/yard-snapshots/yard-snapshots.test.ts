@@ -1,32 +1,15 @@
-import { PgliteClient } from "@effect/sql-pglite";
 import { activeIngestionSources } from "@junkyard-index/inventory/source";
 import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
-import { YardContext } from "@junkyard-index/inventory/yard-context";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
-import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { afterAll, expect, test } from "bun:test";
-import { Clock, Effect, ManagedRuntime, Schema } from "effect";
+import { Clock, Effect, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
-import { createAcceptedCensusBaseline } from "../migrations/accepted-census-baseline.ts";
-import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
-import {
-  addLegacyInventoryPaths,
-  createDirectorySitemaps,
-} from "../migrations/directory-sitemap.ts";
-import { createInventory } from "../migrations/inventory.ts";
-import { createNativeYardDirectory } from "../migrations/native-yard-directory.ts";
-import { addPublicationClock } from "../migrations/publication-clock.ts";
-import { createSearch } from "../migrations/search.ts";
-import { createSearchVisibility } from "../migrations/search-visibility.ts";
-import { createSourceCensus } from "../migrations/source-census.ts";
-import { createSourcePause } from "../migrations/source-pause.ts";
-import { createYardPageContexts } from "../migrations/yard-page-context.ts";
-import { createYardPathRedirect } from "../migrations/yard-path-redirect.ts";
 import { statusResponse } from "../status/response.ts";
 import { readSnapshotHealth } from "../status/snapshots.ts";
 import { createYardPageMemory, readYardPage } from "../yard-response.ts";
+import { DAY, publish, snapshotDatabase, t0 } from "./fixtures.ts";
 import { edgeReader } from "./edge-reader.ts";
 import { YardSnapshotFormat } from "./format.ts";
 import { memorySnapshotStore } from "./memory-store.ts";
@@ -34,124 +17,9 @@ import { pack, SnapshotUnavailable } from "./objects.ts";
 import { createYardSnapshots, type SnapshotReader } from "./reader.ts";
 import { syncYardSnapshots } from "./sync.ts";
 
-const DAY = 86_400_000;
-const t0 = 1_798_000_000_000;
+const { run, dispose } = snapshotDatabase();
 
-const taxonomy = [
-  { name: "Ford", slug: "ford", key: "FORD", models: [{ name: "F-150", slug: "f-150" }] },
-  { name: "Honda", slug: "honda", key: "HONDA", models: [{ name: "Civic", slug: "civic" }] },
-];
-
-const createSchema = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  yield* sql`CREATE TABLE effect_sql_migrations (migration_id integer PRIMARY KEY)`;
-  yield* sql`INSERT INTO effect_sql_migrations(migration_id) SELECT generate_series(1, 37)`;
-  yield* createInventory;
-  yield* createDirectorySitemaps;
-  yield* addLegacyInventoryPaths;
-  yield* createCrawlerPublication;
-  yield* addPublicationClock;
-  yield* createSearchVisibility;
-  yield* createSourceCensus;
-  yield* createYardPageContexts;
-  yield* createNativeYardDirectory;
-  yield* createYardPathRedirect;
-  yield* createSearch;
-  yield* createYardPoints;
-  yield* createAcceptedCensusBaseline;
-  yield* createSourcePause;
-});
-
-/** An empty, bootstrapped directory at `t0`. */
-const reset = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  yield* TestClock.setTime(t0);
-  yield* sql`TRUNCATE inventory.vehicle, inventory.yard, inventory.crawl_publication,
-    inventory.vin_decode_cache, inventory.search_visibility, inventory.yard_page_publication,
-    search.vehicle, search.yard_point CASCADE`;
-  const sha = "a".repeat(64);
-  yield* sql`INSERT INTO inventory.search_visibility VALUES (true, ${t0}, '[]', '[{"source":"pyp","publishedAt":null}]')`;
-  yield* sql`INSERT INTO inventory.yard_page_publication
-    VALUES (true, ${sha}, ${sha}, ${t0}, 1, ${JSON.stringify(taxonomy)}::jsonb)`;
-  yield* sql`INSERT INTO inventory.native_yard_directory (singleton, inputs, committed_at, taxonomy, catalog)
-    VALUES (true, '[]', ${t0}, ${JSON.stringify(taxonomy)}::jsonb,
-      '{"hubs":[],"makes":[],"chains":[],"legacyPypPaths":{}}')`;
-});
-
-// One database for the file: starting one takes longer than every test here.
-const database = ManagedRuntime.make(PgliteClient.layer());
-const schema = database.runPromise(createSchema);
-
-afterAll(() => database.dispose());
-
-type Car = {
-  readonly vin: string;
-  readonly make?: string;
-  readonly model?: string;
-  readonly photo?: string;
-};
-
-/** What one committed publication of a yard leaves in the database. */
-const publish = Effect.fnUntraced(function* (
-  code: string,
-  city: string,
-  cars: readonly Car[],
-  options: { readonly count?: number } = {},
-) {
-  const sql = yield* SqlClient.SqlClient;
-  const at = yield* Clock.currentTimeMillis;
-
-  const [context] = YardContext.contexts(
-    [
-      {
-        source: "pyp",
-        code,
-        name: `Pick Your Part - ${city}`,
-        city,
-        state: "MD",
-        lat: 39.2,
-        lng: -76.7,
-        count: options.count ?? cars.length,
-        inventoryUrl: null,
-        publishedAt: at,
-        departedAt: null,
-        metadata: null,
-        check: { at, lastArrivalAt: at },
-      },
-    ],
-    { capturedAt: at, publications: [{ source: "pyp", publishedAt: at }], ownerHidden: [] },
-  );
-
-  if (!context) throw new Error("Expected a yard context");
-  const path = context.yard.path.href;
-
-  yield* sql.withTransaction(
-    Effect.gen(function* () {
-      yield* sql`INSERT INTO inventory.yard(source, code, name, city, state, lat, lng, updated_at)
-        VALUES ('pyp', ${code}, ${context.yard.name}, ${city}, 'MD', 39.2, -76.7, ${at})
-        ON CONFLICT (source, code) DO UPDATE SET updated_at = excluded.updated_at`;
-      yield* sql`INSERT INTO inventory.crawl_publication(source, yard, day, started_at, digest, accepted, observed, committed_at)
-        VALUES ('pyp', ${code}, ${new Date(at).toISOString().slice(0, 10)}::date, ${at}, ${"b".repeat(64)}, 1, 1, ${at})
-        ON CONFLICT (source, yard, day) DO UPDATE SET committed_at = excluded.committed_at`;
-      yield* sql`DELETE FROM inventory.vehicle WHERE source = 'pyp' AND location_code = ${code}`;
-
-      for (const { vin, make = "Ford", model = "F-150", photo = null } of cars)
-        yield* sql`INSERT INTO inventory.vehicle(vin, source, location_code, location_name, state, state_abbr,
-            year, make, model, image_url, lat, lng, first_seen_at, last_seen_at)
-          VALUES (${vin}, 'pyp', ${code}, ${context.yard.name}, 'Maryland', 'MD', 2010, ${make}, ${model}, ${photo},
-            39.2, -76.7, ${at}, ${at})`;
-      yield* sql`INSERT INTO search.yard_point(source, location_code, service, lat, lng, vehicles)
-        VALUES ('pyp', ${code}, 'self_service', 39.2, -76.7, ${cars.length})
-        ON CONFLICT (source, location_code, service, lat, lng) DO UPDATE SET vehicles = excluded.vehicles`;
-      yield* sql`DELETE FROM inventory.native_yard_context WHERE source = 'pyp' AND code = ${code}`;
-      yield* sql`INSERT INTO inventory.native_yard_context(path, source, code, context)
-        VALUES (${path}, 'pyp', ${code}, ${JSON.stringify(context)}::jsonb)`;
-      yield* sql`UPDATE inventory.native_yard_directory SET committed_at = ${at}`;
-    }),
-  );
-
-  return path;
-});
+afterAll(dispose);
 
 const Page = Schema.Struct({ title: Schema.String, html: Schema.String });
 
@@ -180,11 +48,6 @@ const read = Effect.fnUntraced(function* (
         : { title: "", html: "" },
   };
 });
-
-const run = async <E>(body: Effect.Effect<void, E, SqlClient.SqlClient>) => {
-  await schema;
-  await database.runPromise(reset.pipe(Effect.andThen(body), Effect.provide(TestClock.layer())));
-};
 
 const carsKeys = (keys: Iterable<string>) => [...keys].filter((key) => key.includes("/cars/"));
 
@@ -504,6 +367,15 @@ test(
         yield* sql`UPDATE inventory.vehicle SET color = 'Teal'`;
         expect(yield* syncYardSnapshots(store)).toEqual({ status: "current" });
         expect(yield* syncYardSnapshots(store, "all")).toMatchObject({ yards: 1 });
+        expect((yield* read(store, path)).page.html).toContain("Teal");
+
+        // It also repairs an object that was lost or damaged, though nothing changed.
+        const { cars = "", context = "" } = (yield* openIndex(store)).yards[path]?.content ?? {};
+        yield* TestClock.adjust("1 minute");
+        yield* store.write(cars, new Uint8Array([1]));
+        yield* store.remove([context]);
+        expect(yield* read(store, path).pipe(Effect.isFailure)).toBe(true);
+        yield* syncYardSnapshots(store, "all");
         expect((yield* read(store, path)).page.html).toContain("Teal");
       }),
     ),
@@ -883,6 +755,69 @@ test(
 );
 
 test(
+  "the directory sitemaps outlive a sync by the version before them, and are rewritten if lost",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const { store, objects } = memorySnapshotStore();
+        yield* publish("1", "Elkridge", [{ vin: "1FTFW1ET000000001" }]);
+        yield* syncYardSnapshots(store);
+        // What the Worker being replaced writes when a yard publishes during the deploy.
+        const { directory: _unknown, ...older } = yield* openIndex(store);
+        yield* store.write(YardSnapshotFormat.indexKey, pack(JSON.stringify(older)));
+        const sitemaps = objects.get(YardSnapshotFormat.sitemapsKey);
+        expect(sitemaps).toBeDefined();
+
+        // The new Worker's first run adds what the older index left out.
+        expect(yield* syncYardSnapshots(store)).toMatchObject({ status: "published", yards: 0 });
+        expect((yield* openIndex(store)).directory).toBeDefined();
+
+        expect(yield* syncYardSnapshots(store)).toEqual({ status: "current" });
+        yield* store.remove([YardSnapshotFormat.sitemapsKey]);
+        expect(yield* syncYardSnapshots(store)).toMatchObject({ status: "published", yards: 0 });
+        expect(objects.has(YardSnapshotFormat.sitemapsKey)).toBe(true);
+      }),
+    ),
+  30_000,
+);
+
+test(
+  "a renamed yard that could not be stored answers 503, and its former address still redirects",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const { store } = memorySnapshotStore();
+        const former = yield* publish("1", "Elkridge", [{ vin: "1FTFW1ET000000001" }]);
+        yield* syncYardSnapshots(store);
+        yield* TestClock.adjust("1 minute");
+        const path = yield* publish("1", "Laurel", [{ vin: "1FTFW1ET000000002" }]);
+        yield* sql`INSERT INTO inventory.yard_path_redirect(old_path, source, code, recorded_at)
+          VALUES (${former}, 'pyp', '1', ${t0})`;
+
+        yield* syncYardSnapshots({
+          ...store,
+          write: (key: string, bytes: Uint8Array) =>
+            key.includes("/cars/") ? Effect.fail(new Error("reset")) : store.write(key, bytes),
+        });
+
+        const statuses = Effect.forEach([path, `${path}/make/ford`, `${path}/make/nope`], (at) =>
+          read(store, at).pipe(Effect.map(({ status }) => status)),
+        );
+
+        const moved = { status: 308, location: path };
+        expect(yield* statuses).toEqual([503, 503, 404]);
+        expect(yield* read(store, former)).toMatchObject(moved);
+
+        yield* syncYardSnapshots(store, "stuck");
+        expect(yield* statuses).toEqual([200, 200, 404]);
+        expect(yield* read(store, former)).toMatchObject(moved);
+      }),
+    ),
+  30_000,
+);
+
+test(
   "a deploy that reruns after a dropped upload tries that yard again at once",
   () =>
     run(
@@ -908,7 +843,7 @@ test(
 );
 
 test(
-  "a damaged edge copy is read again from the bucket and replaced",
+  "an edge copy that is damaged, or has a shape from another version, is read again and replaced",
   () =>
     run(
       Effect.gen(function* () {
@@ -926,16 +861,21 @@ test(
 
         const page = yield* read(cached, path);
 
-        for (const [url, copy] of copies) {
-          const whole = new Uint8Array(yield* Effect.promise(() => copy.clone().arrayBuffer()));
-          copies.set(url, new Response(whole.slice(0, whole.length / 2)));
-        }
+        const damaged = Effect.fnUntraced(function* (spoil: (whole: Uint8Array) => Uint8Array) {
+          for (const [url, copy] of copies) {
+            const whole = new Uint8Array(yield* Effect.promise(() => copy.clone().arrayBuffer()));
+            copies.set(url, new Response(Uint8Array.from(spoil(whole))));
+          }
 
-        reads.length = 0;
-        expect(yield* read(cached, path)).toEqual(page);
-        expect(reads).toHaveLength(4);
-        expect(yield* read(cached, path)).toEqual(page);
-        expect(reads).toHaveLength(4);
+          reads.length = 0;
+          expect(yield* read(cached, path)).toEqual(page);
+          expect(reads).toHaveLength(4);
+          expect(yield* read(cached, path)).toEqual(page);
+          expect(reads).toHaveLength(4);
+        });
+
+        yield* damaged((whole) => whole.slice(0, whole.length / 2));
+        yield* damaged(() => pack('{"shape":"another"}'));
       }),
     ),
   30_000,

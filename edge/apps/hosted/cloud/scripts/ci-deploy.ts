@@ -242,6 +242,9 @@ async function cleanupPreviewBuckets(env: NodeJS.ProcessEnv, stage: string) {
 }
 
 const [command, stageArg] = process.argv.slice(2);
+
+/** Read by `src/site-snapshots/release.ts`. */
+const SITE_RELEASE = String(Date.now());
 const deployEnv = loadDeployEnv();
 
 function buildProductionEnv(base: EnvMap): NodeJS.ProcessEnv {
@@ -250,6 +253,7 @@ function buildProductionEnv(base: EnvMap): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     ...base,
+    SITE_RELEASE,
     ...(releaseSha ? { JUNKYARD_TELEMETRY_RELEASE: releaseSha } : undefined),
   };
 
@@ -324,6 +328,7 @@ if (command === "deploy-production" || command === "deploy-site") {
 
   const env: NodeJS.ProcessEnv = {
     ...previewEnv(deployEnv),
+    SITE_RELEASE,
     PG_ORIGIN_HOST: branchCreds.host,
     PG_ORIGIN_DATABASE: branchCreds.database,
     PG_ORIGIN_USER: branchCreds.user,

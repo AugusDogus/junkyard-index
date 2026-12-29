@@ -9,6 +9,7 @@ import { databaseConnection } from "./alchemy.database.ts";
 import { crawlReceipts, crawlReports } from "./src/infrastructure/retired-buckets.ts";
 
 import SnapshotsLive, { Snapshots } from "./src/snapshot-worker.ts";
+import SitePagesLive, { SitePages } from "./src/site-worker.ts";
 import DashboardLive from "./src/dashboard.ts";
 import MarketingLive from "./src/marketing.ts";
 import { Marketing } from "./src/infrastructure/marketing-worker.ts";
@@ -36,10 +37,11 @@ export const parallelSite = Effect.gen(function* () {
     yield* crawlReceipts;
     yield* crawlReports;
     yield* Snapshots;
+    yield* SitePages;
 
     return {
       apiUrl: (yield* Api).url,
       marketingUrl: (yield* Marketing).url,
     };
-  }).pipe(Effect.provide(Layer.mergeAll(siteLayers, SnapshotsLive)));
+  }).pipe(Effect.provide(Layer.mergeAll(siteLayers, SnapshotsLive, SitePagesLive)));
 });
