@@ -1,4 +1,5 @@
 import * as Engine from "../engine/public.ts";
+import { documentedOverride } from "../engine/public.ts";
 import {
   acceptYardVehicle,
   decodeLenientHtmlText,
@@ -7,7 +8,6 @@ import {
   htmlPageRequest,
   yardDefinition,
   parseUsSlashDate,
-  resolveTableRows,
 } from "../platforms/html-table.ts";
 
 const ORIGIN = "https://picknpullsa.com";
@@ -58,9 +58,57 @@ interface PicknpullsaRow {
   readonly arrival: string;
 }
 
+type PicknpullsaRowTuple = readonly [
+  year: string,
+  make: string,
+  model: string,
+  color: string,
+  stock: string,
+  vin: string,
+  engine: string,
+  row: string,
+  arrival: string,
+];
+
+type PicknpullsaVinClaim =
+  | {
+      readonly status: "ok";
+      readonly claim: string;
+      readonly row: PicknpullsaRowTuple;
+      readonly stock: string | null;
+    }
+  | {
+      readonly status: "conflict";
+      readonly stock: string | null;
+      readonly reason: string;
+    };
+
 type PicknpullsaState = {
   readonly expectedTotalPages: number | null;
+  readonly vinClaims: Readonly<Record<string, PicknpullsaVinClaim>>;
+  readonly stockClaims: Readonly<Record<string, string | null>>;
 };
+
+function comparePicknpullsaTuples(a: PicknpullsaRowTuple, b: PicknpullsaRowTuple): number {
+  const dateA = parseUsSlashDate(a[8], { allowSingleDigit: true, twoDigitCutoff: 70 }) ?? "";
+  const dateB = parseUsSlashDate(b[8], { allowSingleDigit: true, twoDigitCutoff: 70 }) ?? "";
+
+  return dateB.localeCompare(dateA) || b[4].localeCompare(a[4]);
+}
+
+function rowFromTuple(t: PicknpullsaRowTuple): PicknpullsaRow {
+  return {
+    year: t[0],
+    make: t[1],
+    model: t[2],
+    color: t[3],
+    stock: t[4],
+    vin: t[5],
+    engine: t[6],
+    row: t[7],
+    arrival: t[8],
+  };
+}
 
 function pageRequest(page: number): Engine.PageRequest {
   return htmlPageRequest({
@@ -235,11 +283,15 @@ export const PICKNPULLSA_SOURCE: Engine.SourceDefinition<PicknpullsaRow, Picknpu
         value: 2 * 1024 * 1024,
         reason: "Pick-N-Pull San Antonio HTML pages stay within a 2 MiB bound.",
       },
+      notReadMaxRatio: documentedOverride(
+        0.1,
+        "Match legacy 10% maximum rejection ratio for Pick-N-Pull San Antonio.",
+      ),
     },
   },
   start: () => ({
     pages: [pageRequest(1)],
-    initialState: { expectedTotalPages: null },
+    initialState: { expectedTotalPages: null, vinClaims: {}, stockClaims: {} },
   }),
   read(page, body, ctx) {
     const match = /^picknpullsa:page:(\d+)$/u.exec(page.key);
@@ -261,40 +313,136 @@ export const PICKNPULLSA_SOURCE: Engine.SourceDefinition<PicknpullsaRow, Picknpu
     }
 
     const expectedTotalPages = ctx.state.expectedTotalPages ?? parsed.totalPages;
+    const vinClaims = { ...ctx.state.vinClaims };
+    const stockClaims = { ...ctx.state.stockClaims };
+    const immediateRejected: Engine.RejectedRowObservation[] = [];
 
-    const resolved = resolveTableRows({
-      yardCode: CODE,
-      rows: parsed.records,
-      extractVin: (r) => Engine.inventoryVinWithCheckDigit(r.vin, r.year),
-      claimKey: (r) =>
-        JSON.stringify([
-          r.year.trim(),
-          Engine.normalizeCanonicalMake(r.make),
-          r.model.trim().toUpperCase(),
-        ]),
-      extractStock: (r) => (isUsableText(r.stock) ? r.stock.trim() : null),
-      stockClaimKey: (r) =>
-        JSON.stringify([
-          r.vin.trim().toUpperCase(),
-          r.year.trim(),
-          Engine.normalizeCanonicalMake(r.make),
-          r.model.trim().toUpperCase(),
-        ]),
-      sort: (a, b) => {
-        const dateA =
-          parseUsSlashDate(a.arrival, { allowSingleDigit: true, twoDigitCutoff: 70 }) ?? "";
+    for (const r of parsed.records) {
+      const yearStr = r.year.trim();
+      const make = r.make.trim();
+      const model = r.model.trim();
+      const stockRaw = r.stock.trim();
+      const stock = isUsableText(stockRaw) ? stockRaw : null;
+      const canonicalMake = Engine.normalizeCanonicalMake(make);
 
-        const dateB =
-          parseUsSlashDate(b.arrival, { allowSingleDigit: true, twoDigitCutoff: 70 }) ?? "";
+      if (stock !== null) {
+        const sKey = `${r.vin.trim().toUpperCase()}\0${yearStr}\0${canonicalMake}\0${model.toUpperCase()}`;
+        const prevStock = stockClaims[stock];
 
-        return dateB.localeCompare(dateA) || b.stock.localeCompare(a.stock);
-      },
-    });
+        if (prevStock === undefined) stockClaims[stock] = sKey;
+        else if (prevStock !== null && prevStock !== sKey) stockClaims[stock] = null;
+      }
+
+      const vin = Engine.inventoryVinWithCheckDigit(r.vin, r.year);
+      const year = /^\d{4}$/u.test(yearStr) ? Number(yearStr) : Number.NaN;
+
+      if (vin === null) {
+        immediateRejected.push({
+          yardCode: CODE,
+          vin: null,
+          reason: "Invalid VIN.",
+          context: {
+            stockNumber: stock,
+            partialVin: r.vin || null,
+            year: Number.isInteger(year) ? year : null,
+            make: make || null,
+            model: model || null,
+          },
+        });
+        continue;
+      }
+
+      const isValidRow =
+        !isRepeatedCharVin(vin) &&
+        Number.isInteger(year) &&
+        year >= 1886 &&
+        year <= 2100 &&
+        isUsableText(make) &&
+        isUsableText(model);
+
+      const vKey = `${yearStr}\0${canonicalMake}\0${model.toUpperCase()}`;
+      const existing = vinClaims[vin];
+
+      if (!isValidRow) {
+        vinClaims[vin] = {
+          status: "conflict",
+          stock: existing?.stock ?? stock,
+          reason: existing !== undefined ? "Conflicting duplicate VIN." : "Invalid YMM.",
+        };
+        continue;
+      }
+
+      const tuple: PicknpullsaRowTuple = [
+        r.year,
+        r.make,
+        r.model,
+        r.color,
+        r.stock,
+        r.vin,
+        r.engine,
+        r.row,
+        r.arrival,
+      ];
+
+      if (existing === undefined) {
+        vinClaims[vin] = { status: "ok", claim: vKey, row: tuple, stock };
+      } else if (existing.status === "conflict" || existing.claim !== vKey) {
+        vinClaims[vin] = {
+          status: "conflict",
+          stock: existing.stock ?? stock,
+          reason: "Conflicting duplicate VIN.",
+        };
+      } else if (comparePicknpullsaTuples(tuple, existing.row) < 0) {
+        vinClaims[vin] = { status: "ok", claim: vKey, row: tuple, stock };
+      }
+    }
+
+    if (pageNumber < expectedTotalPages) {
+      return {
+        rejected: immediateRejected.length > 0 ? immediateRejected : undefined,
+        empty: { kind: "confirmed-empty" },
+        state: { expectedTotalPages, vinClaims, stockClaims },
+        next: [pageRequest(pageNumber + 1)],
+      };
+    }
+
+    const cars: Engine.RawRowObservation<PicknpullsaRow>[] = [];
+    const rejected: Engine.RejectedRowObservation[] = [...immediateRejected];
+
+    for (const [vin, claim] of Object.entries(vinClaims)) {
+      if (claim.status === "conflict") {
+        rejected.push({
+          yardCode: CODE,
+          vin,
+          reason: claim.reason,
+          context: claim.stock !== null ? { stockNumber: claim.stock } : undefined,
+        });
+        continue;
+      }
+
+      if (claim.stock !== null && stockClaims[claim.stock] === null) {
+        rejected.push({
+          yardCode: CODE,
+          vin,
+          reason: "Conflicting duplicate stock number.",
+          context: { stockNumber: claim.stock },
+        });
+        continue;
+      }
+
+      cars.push({
+        yardCode: CODE,
+        identityKey: vin,
+        row: rowFromTuple(claim.row),
+      });
+    }
 
     return {
-      ...resolved,
-      state: { expectedTotalPages },
-      next: pageNumber < expectedTotalPages ? [pageRequest(pageNumber + 1)] : [],
+      cars,
+      rejected: rejected.length > 0 ? rejected : undefined,
+      empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
+      state: { expectedTotalPages, vinClaims: {}, stockClaims: {} },
+      next: [],
     };
   },
   toVehicle(r, yard) {

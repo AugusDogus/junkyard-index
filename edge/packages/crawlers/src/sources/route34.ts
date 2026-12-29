@@ -1,4 +1,5 @@
 import * as Engine from "../engine/public.ts";
+import { documentedOverride } from "../engine/public.ts";
 import {
   acceptYardVehicle,
   decodeLenientHtmlText,
@@ -114,6 +115,12 @@ export const ROUTE34_SOURCE: Engine.SourceDefinition<Route34Row> = {
     platform: "html-table",
     transport: "http",
     userAgentProfile: "mozilla-minimal",
+    limits: {
+      notReadMaxRatio: documentedOverride(
+        0.1,
+        "Match legacy 10% maximum rejection ratio for Route 34.",
+      ),
+    },
   },
   start: () => ({
     pages: [

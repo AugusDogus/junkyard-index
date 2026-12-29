@@ -137,7 +137,7 @@ describe("IDIPULL_SOURCE", () => {
 
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
     expect([...seenUa]).toEqual([
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
     ]);
     expect(res.requestsServed).toBe(2);
     expect(res.vehicles).toHaveLength(180);

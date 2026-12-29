@@ -708,4 +708,105 @@ describe("HARRYS_SOURCE", () => {
       expect(sameChunk307.out.reason).toContain("remained challenged");
     }
   });
+
+  test("triggers Sucuri 307 challenge solver when PHPSESSID is sent without sucuri_cloudproxy_uuid_, and fails closed if 307 persists after sucuri cookie", async () => {
+    const allRows = makeFullThreeYardRows();
+    const total = allRows.length;
+
+    const runAllChunks = async (
+      runId: string,
+      fetchImpl: (input: string | URL, init?: RequestInit) => Promise<Response>,
+    ) => {
+      const partStore = createInMemoryPartStore();
+      const http = createHttpTransportAdapter(fetchImpl);
+      let clockMs = Date.parse("2026-12-29T06:00:00.000Z");
+      let cursor: EngineCursorEnvelope | null = null;
+
+      for (;;) {
+        const out: ChunkRunOutcome = await Effect.runPromise(
+          runEngineChunk({
+            definition: HARRYS_SOURCE,
+            day: "2026-12-29",
+            runId,
+            cursor,
+            partStore,
+            transports: { adapters: new Map([["http", http]]) },
+            now: () => clockMs,
+            sleep: (ms) => Effect.sync(() => void (clockMs += ms)),
+          }),
+        );
+
+        if (ChunkRunOutcome.$is("Continue")(out)) {
+          cursor = out.cursor;
+          continue;
+        }
+
+        return out;
+      }
+    };
+
+    const page0SeenCookies: (string | null)[] = [];
+
+    const recovered = await runAllChunks("harrys-phpsessid-307", async (input, init) => {
+      const url = input instanceof URL ? input.href : input;
+      const cookie = new Headers(init?.headers).get("cookie");
+
+      if (url === "https://wegotused.com/contact/") {
+        const headers = new Headers({ "content-type": "text/html" });
+        headers.append("set-cookie", "PHPSESSID=sess999; Path=/");
+
+        return new Response(contactHtml, { status: 200, headers });
+      }
+
+      const pageIdx = Number(new URL(url).searchParams.get("inv[page]"));
+
+      if (pageIdx === 0) {
+        page0SeenCookies.push(cookie);
+
+        if (cookie === null || !cookie.includes("sucuri_cloudproxy_uuid_")) {
+          return new Response(sucuriChallengeHtml, {
+            status: 307,
+            headers: { "content-type": "text/html" },
+          });
+        }
+      }
+
+      return new Response(
+        makeListingPage(pageIdx, total, allRows.slice(pageIdx * 15, (pageIdx + 1) * 15)),
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+    });
+
+    expect(ChunkRunOutcome.$is("Complete")(recovered)).toBe(true);
+    expect(page0SeenCookies).toEqual([
+      "PHPSESSID=sess999",
+      "PHPSESSID=sess999; sucuri_cloudproxy_uuid_123456789=0123456789abcdef0123456789abcdef",
+    ]);
+
+    if (ChunkRunOutcome.$is("Complete")(recovered)) {
+      expect(recovered.counts.accepted).toBe(1375);
+    }
+
+    const persistentFail = await runAllChunks("harrys-phpsessid-307-persist", async (input) => {
+      const url = input instanceof URL ? input.href : input;
+
+      if (url === "https://wegotused.com/contact/") {
+        const headers = new Headers({ "content-type": "text/html" });
+        headers.append("set-cookie", "PHPSESSID=sess999; Path=/");
+
+        return new Response(contactHtml, { status: 200, headers });
+      }
+
+      return new Response(sucuriChallengeHtml, {
+        status: 307,
+        headers: { "content-type": "text/html" },
+      });
+    });
+
+    expect(ChunkRunOutcome.$is("Failed")(persistentFail)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(persistentFail)) {
+      expect(persistentFail.reason).toContain("remained challenged");
+    }
+  });
 });

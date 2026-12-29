@@ -1,4 +1,5 @@
 import * as Engine from "../engine/public.ts";
+import { documentedOverride } from "../engine/public.ts";
 import {
   acceptYardVehicle,
   decodeLenientHtmlText,
@@ -123,6 +124,12 @@ export const CFPICKANDPAY_SOURCE: Engine.SourceDefinition<CfpickandpayRow> = {
     platform: "html-table",
     transport: "http",
     userAgentProfile: "mozilla-minimal",
+    limits: {
+      notReadMaxRatio: documentedOverride(
+        0.1,
+        "Match legacy 10% maximum rejection ratio for Central Florida Pick & Pay.",
+      ),
+    },
   },
   start: () => ({
     pages: [

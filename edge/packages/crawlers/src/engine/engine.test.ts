@@ -2255,7 +2255,7 @@ describe("request-kind cache policy and content-refusal retry limits", () => {
     );
 
     expect(calls).toBe(2);
-    expect(seenCookies).toEqual([null, "session=jar1; sucuri=abc123"]);
+    expect(seenCookies).toEqual([null, "sucuri=abc123; session=jar1"]);
     expect(ChunkRunOutcome.$is("Complete")(out)).toBe(true);
   });
 
@@ -2314,7 +2314,7 @@ describe("request-kind cache policy and content-refusal retry limits", () => {
       }),
     );
 
-    expect(seenCookies[1]).toBe("session=jar1; sucuri=new; extra=2");
+    expect(seenCookies[1]).toBe("sucuri=new; extra=2; session=jar1");
   });
 
   test("rejects HTTP 206 and Content-Range partial responses fail-closed", async () => {
@@ -2359,7 +2359,7 @@ describe("request-kind cache policy and content-refusal retry limits", () => {
       ),
     );
 
-    expect(Result.isFailure(res206) && TransportFailure.$is("TruncatedBody")(res206.failure)).toBe(
+    expect(Result.isFailure(res206) && TransportFailure.$is("HttpError")(res206.failure)).toBe(
       true,
     );
 
@@ -2388,9 +2388,9 @@ describe("request-kind cache policy and content-refusal retry limits", () => {
       ),
     );
 
-    expect(
-      Result.isFailure(resRange) && TransportFailure.$is("TruncatedBody")(resRange.failure),
-    ).toBe(true);
+    expect(Result.isFailure(resRange) && TransportFailure.$is("HttpError")(resRange.failure)).toBe(
+      true,
+    );
   });
 
   test("emits exact User-Agent for each typed userAgentProfile and preserves Cache-Control extraHeaders", async () => {
@@ -2404,13 +2404,13 @@ describe("request-kind cache policy and content-refusal retry limits", () => {
       {
         profile: undefined,
         expectedUa:
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
         cacheControl: undefined,
       },
       {
         profile: "browser" as const,
         expectedUa:
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
         cacheControl: undefined,
       },
       {

@@ -184,13 +184,8 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       keepLifetime = false,
       lastRequestFinishedAtByLane?: Readonly<Record<string, number>> | undefined,
     ): EngineProgressV1<TState> => {
+      const started = input.definition.start(input.priorState);
       const startedAt = keepLifetime ? progress.startedAt : now();
-
-      const started = input.definition.start(input.priorState, {
-        runId: scope.runId,
-        day: scope.day,
-        startedAt,
-      });
 
       const base: EngineProgressV1<TState> = {
         version: 1,
@@ -506,8 +501,6 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         limits,
         transports: input.transports,
         session,
-        runId: progress.runId,
-        startedAt: progress.startedAt,
         retryLaterCount: progress.retryLaterCount,
         priorRun: input.priorState,
         photoMirror: input.photoMirror,

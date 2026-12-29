@@ -1,4 +1,5 @@
 import * as Engine from "../engine/public.ts";
+import { documentedOverride } from "../engine/public.ts";
 import {
   acceptYardVehicle,
   assertCompleteHtml,
@@ -94,9 +95,50 @@ interface HarrysRow {
   readonly vin: string;
 }
 
+type HarrysRowTuple = readonly [
+  id: string,
+  yard: string,
+  year: string,
+  make: string,
+  model: string,
+  color: string,
+  date: string,
+  row: string,
+  vin: string,
+];
+
+type HarrysVinClaim =
+  | {
+      readonly status: "ok";
+      readonly claim: string;
+      readonly yardCode: string;
+      readonly row: HarrysRowTuple;
+      readonly count: number;
+    }
+  | {
+      readonly status: "conflict";
+      readonly yardCodes: readonly string[];
+      readonly reason: string;
+    };
+
 type HarrysState = {
   readonly total: number | null;
+  readonly vinClaims: Readonly<Record<string, HarrysVinClaim>>;
 };
+
+function harrysRowFromTuple(t: HarrysRowTuple): HarrysRow {
+  return {
+    id: t[0],
+    yard: t[1],
+    year: t[2],
+    make: t[3],
+    model: t[4],
+    color: t[5],
+    date: t[6],
+    row: t[7],
+    vin: t[8],
+  };
+}
 
 type HarrysPageTarget =
   | { readonly kind: "owner" }
@@ -392,11 +434,15 @@ export const HARRYS_SOURCE: Engine.SourceDefinition<HarrysRow, HarrysState> = {
         value: 2 * 1024 * 1024,
         reason: "Harry's HTML pages stay within a 2 MiB bound.",
       },
+      notReadMaxRatio: documentedOverride(
+        0.1,
+        "Match legacy 10% maximum rejection ratio for Harry's.",
+      ),
     },
   },
   start: () => ({
     pages: [buildHarrysRequest({ kind: "owner" })],
-    initialState: { total: null },
+    initialState: { total: null, vinClaims: {} },
   }),
   read(page, body, ctx) {
     const parsedKey = parseHarrysKey(page.key);
@@ -416,7 +462,10 @@ export const HARRYS_SOURCE: Engine.SourceDefinition<HarrysRow, HarrysState> = {
     }
 
     if (body.status === 307) {
-      if (body.sentCookie === true) {
+      const sentSucuriCookie =
+        body.sentCookieNames?.some((name) => name.startsWith("sucuri_cloudproxy_uuid_")) === true;
+
+      if (sentSucuriCookie) {
         throw new Error("Harry's Sucuri cookie retry remained challenged with HTTP 307.");
       }
 
@@ -458,31 +507,18 @@ export const HARRYS_SOURCE: Engine.SourceDefinition<HarrysRow, HarrysState> = {
           "*",
           `Harry's total records changed mid-crawl from ${ctx.state.total} to ${parsed.total} on page ${index}.`,
         ),
-        state: { total: null },
+        state: { total: null, vinClaims: {} },
       };
     }
 
-    const claims = new Map<string, Set<string>>();
-
-    for (const r of parsed.records) {
-      const vin = Engine.inventoryVinWithCheckDigit(r.vin, r.year);
-
-      if (vin !== null) {
-        const set = claims.get(vin) ?? new Set<string>();
-        set.add(JSON.stringify([r.year, r.make, r.model, r.yard]));
-        claims.set(vin, set);
-      }
-    }
-
-    const cars: Engine.RawRowObservation<HarrysRow>[] = [];
-    const rejected: Engine.RejectedRowObservation[] = [];
+    const vinClaims = { ...ctx.state.vinClaims };
+    const immediateRejected: Engine.RejectedRowObservation[] = [];
 
     for (const r of parsed.records) {
       const yard = YARD_BY_CITY_UPPER.get(r.yard.trim().toUpperCase());
-      const vin = Engine.inventoryVinWithCheckDigit(r.vin, r.year);
 
       if (yard === undefined) {
-        rejected.push({
+        immediateRejected.push({
           yardCode: YARDS[0].code,
           vin: null,
           reason: `Unknown Harry's yard "${r.yard}".`,
@@ -490,16 +526,84 @@ export const HARRYS_SOURCE: Engine.SourceDefinition<HarrysRow, HarrysState> = {
         continue;
       }
 
-      if (vin !== null && (claims.get(vin)?.size ?? 0) > 1) {
-        rejected.push({
+      const vin = Engine.inventoryVinWithCheckDigit(r.vin, r.year);
+      const year = /^\d{4}$/u.test(r.year) ? Number(r.year) : Number.NaN;
+
+      if (vin === null) {
+        immediateRejected.push({
           yardCode: yard.code,
-          vin,
-          reason: "Conflicting duplicate Harry's VIN on page.",
+          vin: null,
+          reason: "Invalid VIN.",
+          context: {
+            partialVin: r.vin || null,
+            year: Number.isInteger(year) ? year : null,
+            make: r.make || null,
+            model: r.model || null,
+          },
         });
         continue;
       }
 
-      cars.push({ yardCode: yard.code, identityKey: r.id, row: r });
+      const isValidRow =
+        !isRepeatedCharVin(vin) &&
+        !PLACEHOLDER_VIN_RE.test(vin) &&
+        Number.isInteger(year) &&
+        year !== 1901 &&
+        year >= 1886 &&
+        year <= 2100 &&
+        isUsableHarrysText(r.make) &&
+        isUsableHarrysText(r.model);
+
+      const vKey = `${r.year}\0${r.make}\0${r.model}\0${r.yard}`;
+      const existing = vinClaims[vin];
+
+      if (!isValidRow) {
+        const prevYards =
+          existing === undefined
+            ? []
+            : existing.status === "conflict"
+              ? existing.yardCodes
+              : Array.from({ length: existing.count }, () => existing.yardCode);
+
+        vinClaims[vin] = {
+          status: "conflict",
+          yardCodes: [...prevYards, yard.code],
+          reason:
+            existing !== undefined
+              ? "Conflicting duplicate Harry's VIN across pages."
+              : year === 1901
+                ? "Placeholder 1901 year."
+                : "Invalid YMM.",
+        };
+        continue;
+      }
+
+      if (existing === undefined) {
+        vinClaims[vin] = {
+          status: "ok",
+          claim: vKey,
+          yardCode: yard.code,
+          row: [r.id, r.yard, r.year, r.make, r.model, r.color, r.date, r.row, r.vin],
+          count: 1,
+        };
+      } else if (existing.status === "conflict") {
+        vinClaims[vin] = {
+          status: "conflict",
+          yardCodes: [...existing.yardCodes, yard.code],
+          reason: "Conflicting duplicate Harry's VIN across pages.",
+        };
+      } else if (existing.claim !== vKey) {
+        vinClaims[vin] = {
+          status: "conflict",
+          yardCodes: [
+            ...Array.from({ length: existing.count }, () => existing.yardCode),
+            yard.code,
+          ],
+          reason: "Conflicting duplicate Harry's VIN across pages.",
+        };
+      } else {
+        vinClaims[vin] = { ...existing, count: existing.count + 1 };
+      }
     }
 
     const nextIndex = index + 1;
@@ -509,12 +613,43 @@ export const HARRYS_SOURCE: Engine.SourceDefinition<HarrysRow, HarrysState> = {
         ? [buildHarrysRequest({ kind: "listing", index: nextIndex })]
         : [];
 
+    if (next.length > 0) {
+      return {
+        rejected: immediateRejected.length > 0 ? immediateRejected : undefined,
+        empty: { kind: "confirmed-empty" },
+        claimedTotal: { scope: "yard", count: parsed.total },
+        next,
+        state: { total: parsed.total, vinClaims },
+      };
+    }
+
+    const cars: Engine.RawRowObservation<HarrysRow>[] = [];
+    const rejected: Engine.RejectedRowObservation[] = [...immediateRejected];
+
+    for (const [vin, claim] of Object.entries(vinClaims)) {
+      if (claim.status === "conflict") {
+        for (const yardCode of claim.yardCodes) {
+          rejected.push({
+            yardCode,
+            vin,
+            reason: claim.reason,
+          });
+        }
+
+        continue;
+      }
+
+      const row = harrysRowFromTuple(claim.row);
+      cars.push({ yardCode: claim.yardCode, identityKey: row.id, row });
+    }
+
     return {
       cars,
-      rejected,
+      rejected: rejected.length > 0 ? rejected : undefined,
+      empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
       claimedTotal: { scope: "yard", count: parsed.total },
-      next,
-      state: { total: parsed.total },
+      next: [],
+      state: { total: parsed.total, vinClaims: {} },
     };
   },
   toVehicle(r, yard) {

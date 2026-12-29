@@ -118,8 +118,6 @@ export interface PageStepContext<TRow, TState extends JsonValue | undefined> {
   readonly limits: ResolvedEngineLimits;
   readonly transports: TransportRegistry;
   readonly session: ChunkTransportSession;
-  readonly runId: string;
-  readonly startedAt: number;
   readonly retryLaterCount: number;
   readonly priorRun?: PriorRunSnapshot | undefined;
   readonly photoMirror?: EnginePhotoMirror | undefined;
@@ -710,8 +708,6 @@ function fetchAndReadOnce<TRow, TState extends JsonValue | undefined>(
         ctx.definition.read(ctx.page, body, {
           state: ctx.state.sourceState,
           priorRun: ctx.priorRun,
-          runId: ctx.runId,
-          startedAt: ctx.startedAt,
         }),
       ),
     mapReadError: (cause) =>
@@ -742,8 +738,6 @@ function readSyntheticPhotoMiss<TRow, TState extends JsonValue | undefined>(
         ctx.definition.read(ctx.page, body, {
           state: ctx.state.sourceState,
           priorRun: ctx.priorRun,
-          runId: ctx.runId,
-          startedAt: ctx.startedAt,
         }),
       ),
     catch: (cause) =>
@@ -926,12 +920,7 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
                     : undefined,
               rateLimited: isRateLimited ? true : undefined,
             },
-            {
-              state: state.sourceState,
-              priorRun: ctx.priorRun,
-              runId: ctx.runId,
-              startedAt: ctx.startedAt,
-            },
+            { state: state.sourceState, priorRun: ctx.priorRun },
           );
 
           if (recovered === undefined || recovered === null) {

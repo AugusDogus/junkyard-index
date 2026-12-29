@@ -279,7 +279,7 @@ export interface PageBody {
   readonly body: string;
   readonly rawBytes?: Uint8Array | undefined;
   readonly stream?: PageBodyStream | undefined;
-  readonly sentCookie?: boolean | undefined;
+  readonly sentCookieNames?: readonly string[] | undefined;
 }
 
 const CACHED_STATUS = new Set(["HIT", "STALE", "UPDATING", "REVALIDATED"]);
@@ -564,17 +564,9 @@ export interface ReadOutcome<TRow, TState extends JsonValue | undefined = undefi
   readonly clearSessionCookies?: boolean | undefined;
 }
 
-export interface StartContext {
-  readonly runId: string;
-  readonly day: IngestionDay;
-  readonly startedAt: number;
-}
-
 export interface ReadContext<TState extends JsonValue | undefined> {
   readonly state: TState;
   readonly priorRun?: PriorRunSnapshot | undefined;
-  readonly runId?: string | undefined;
-  readonly startedAt?: number | undefined;
 }
 
 export interface PageTransportErrorInfo {
@@ -590,10 +582,7 @@ export interface SourceDefinition<TRow, TState extends JsonValue | undefined = u
   readonly realVinConflictPolicy?: RealVinConflictPolicy | undefined;
   readonly yards: YardRoster;
   readonly site: SiteConfig;
-  readonly start: (
-    priorRun?: PriorRunSnapshot,
-    run?: StartContext,
-  ) => {
+  readonly start: (priorRun?: PriorRunSnapshot) => {
     readonly pages: readonly PageRequest[];
     readonly initialState: TState;
   };

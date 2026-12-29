@@ -1,4 +1,5 @@
 import * as Engine from "../engine/public.ts";
+import { documentedOverride } from "../engine/public.ts";
 import {
   STANDARD_VEHICLES_DATATABLE_INIT,
   acceptYardVehicle,
@@ -191,6 +192,10 @@ export const AERO_SOURCE: Engine.SourceDefinition<AeroRow, AeroState | null> = {
     limits: {
       spacingMs: { value: 1_600, reason: "Aero 1.6s polite request spacing." },
       maxBodyBytes: { value: 2_000_000, reason: "Aero HTML pages stay within a 2 MB bound." },
+      notReadMaxRatio: documentedOverride(
+        0.1,
+        "Match legacy 10% maximum rejection ratio for Aero.",
+      ),
     },
   },
   start: () => ({
