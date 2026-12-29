@@ -6,7 +6,6 @@
     ".": "./src/projection.ts",
     "./car-catalog": "./src/car-catalog.ts",
     "./directory-catalog": "./src/directory-catalog.ts",
-    "./car-catalog-capture": "./src/car-catalog-capture.ts",
     "./source-visibility": "./src/source-visibility.ts",
     "./source": "./src/source.ts",
     "./shared-upstream-servers": "./src/shared-upstream-servers.ts",

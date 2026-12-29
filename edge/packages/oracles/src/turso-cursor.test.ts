@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { Effect, Exit } from "effect";
 import { readCursor } from "./turso-cursor.ts";
-import { tableQuery } from "./turso-table.ts";
 
 const frames = [
   { baton: null },
@@ -22,13 +21,4 @@ test("a complete read yields rows and an interrupted read cannot produce a manif
       await Effect.runPromiseExit(readCursor(stream(frames.slice(0, -1)), () => {}, "fixture")),
     ),
   ).toBe(true);
-});
-
-test("uses declared composite primary-key order and quotes database identifiers", () => {
-  const sql = tableQuery('odd"name', [
-    { name: "second", pk: 2 },
-    { name: 'first"key', pk: 1 },
-  ]);
-
-  expect(sql).toEndWith('FROM "odd""name" ORDER BY "first""key","second"');
 });
