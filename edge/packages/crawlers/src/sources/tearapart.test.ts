@@ -257,4 +257,155 @@ describe("Tear-A-Part unified-engine source", () => {
 
     expect(ChunkRunOutcome.$is("Failed")(mismatchRes.finalOutcome)).toBe(true);
   });
+
+  test("holds a yard on yard_city mismatch, preserves non-canonical VINs via ~nv1:, retries HTTP 500, and sends JunkyardIndex/1.0 UA", async () => {
+    const observedUas: string[] = [];
+
+    const wrongCityRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: TEARAPART_SOURCE,
+        recording: {
+          source: "tearapart",
+          day: DAY,
+          runId: "tap-wrong-city",
+          pages: [
+            makePage({
+              method: "GET",
+              url: "https://tearapart.com/inventory/",
+              requestBody: null,
+              bodyText: inventoryHtml,
+            }),
+            makePage({
+              method: "POST",
+              url: AJAX_URL,
+              requestBody: new URLSearchParams({
+                action: "sif_get_stores",
+                sif_verify_request: NONCE,
+              }).toString(),
+              bodyText: storesHtml,
+            }),
+            makePage({
+              method: "POST",
+              url: AJAX_URL,
+              requestBody: searchBody("SALT LAKE CITY"),
+              bodyText: slcJson,
+            }),
+            // Serve Salt Lake City's body when Ogden is requested
+            makePage({
+              method: "POST",
+              url: AJAX_URL,
+              requestBody: searchBody("OGDEN"),
+              bodyText: slcJson,
+            }),
+          ],
+        },
+        maxTransientAdvances: 0,
+        wrapFetch: (baseFetch) => async (input, init) => {
+          const ua = new Headers(init?.headers).get("user-agent");
+
+          if (ua !== null) observedUas.push(ua);
+
+          return baseFetch(input, init);
+        },
+      }),
+    );
+
+    expect(observedUas.length).toBeGreaterThan(0);
+    expect(observedUas.every((ua) => ua === "JunkyardIndex/1.0")).toBe(true);
+    expect(ChunkRunOutcome.$is("Complete")(wrongCityRes.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(wrongCityRes.finalOutcome)) {
+      const ogdenHeld = wrongCityRes.finalOutcome.outcomes.find(
+        (o) => VerifiedYardOutcomes.$is("KeptYard")(o) && o.code === "OGDEN",
+      );
+
+      const slcAccepted = wrongCityRes.finalOutcome.outcomes.find(
+        (o) => VerifiedYardOutcomes.$is("AcceptedYard")(o) && o.yard.code === "SALT LAKE CITY",
+      );
+
+      expect(ogdenHeld).toBeDefined();
+      expect(slcAccepted).toBeDefined();
+    }
+
+    // Transient HTTP 500 recovers in place + non-canonical 16-char VIN preserved under ~nv1:
+    const nonCanonicalSlc = JSON.stringify({
+      success: true,
+      message: "<b>1</b> - result(s) found",
+      products: [
+        {
+          yard_city: "SALT LAKE CITY",
+          stocknumber: "STK241625",
+          iyear: "2002",
+          make: "VOLKSWAGEN",
+          model: "EUROVAN",
+          color: "WHITE",
+          vin: "WV2MB47052H02378",
+          image_url: "",
+        },
+      ],
+    });
+
+    const retryRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: TEARAPART_SOURCE,
+        recording: {
+          source: "tearapart",
+          day: DAY,
+          runId: "tap-500-and-nv1",
+          pages: [
+            makePage({
+              method: "GET",
+              url: "https://tearapart.com/inventory/",
+              requestBody: null,
+              bodyText: inventoryHtml,
+            }),
+            makePage({
+              method: "POST",
+              url: AJAX_URL,
+              requestBody: new URLSearchParams({
+                action: "sif_get_stores",
+                sif_verify_request: NONCE,
+              }).toString(),
+              bodyText: storesHtml,
+            }),
+            {
+              envelope: {
+                version: 1,
+                source: "tearapart",
+                day: DAY,
+                runId: "tap-500-and-nv1",
+                request: {
+                  method: "POST",
+                  url: AJAX_URL,
+                  requestBody: searchBody("SALT LAKE CITY"),
+                },
+                response: {
+                  status: 500,
+                  finalUrl: AJAX_URL,
+                  headers: { "content-type": "text/html; charset=UTF-8" },
+                },
+              },
+              bodyText: "Internal Server Error",
+            },
+            makePage({
+              method: "POST",
+              url: AJAX_URL,
+              requestBody: searchBody("SALT LAKE CITY"),
+              bodyText: nonCanonicalSlc,
+            }),
+            makePage({
+              method: "POST",
+              url: AJAX_URL,
+              requestBody: searchBody("OGDEN"),
+              bodyText: ogdenJson,
+            }),
+          ],
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(retryRes.finalOutcome)).toBe(true);
+    const eurovan = retryRes.vehicles.find((v) => v.vehicle.stockNumber === "STK241625")?.vehicle;
+    expect(eurovan?.vin).toBe("~nv1:tearapart:SALT%20LAKE%20CITY:STK241625:g1");
+  });
 });

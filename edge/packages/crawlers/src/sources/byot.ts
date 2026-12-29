@@ -138,7 +138,6 @@ const BYOT_YARD_CONFIGS: readonly ByotYardConfig[] = [
 ];
 
 const YARD_CONFIG_BY_CODE = new Map(BYOT_YARD_CONFIGS.map((cfg) => [cfg.yard.code, cfg]));
-const TOTAL_SEARCH_PAGES = BYOT_QUERIES.length * BYOT_YARD_CONFIGS.length;
 
 const optNullStr = Schema.optionalKey(Schema.UndefinedOr(Schema.NullOr(Schema.String)));
 
@@ -179,7 +178,8 @@ interface ByotRawRow {
 }
 
 type ByotState = {
-  readonly phase: "arrivals" | "search";
+  readonly arrivalStocksByYard: Readonly<Record<string, readonly string[]>>;
+  readonly missingPhotographedByYard: Readonly<Record<string, readonly string[]>>;
 };
 
 function yardHeaders(cfg: ByotYardConfig) {
@@ -202,20 +202,19 @@ function arrivalsRequest(yardIdx: number): PageRequest {
     url: ARRIVALS_URL,
     expectedMime: "application/json",
     followRedirects: false,
-    deferrableStatuses: [503],
+    retryableStatuses: [500],
+    deferrableStatuses: [500, 502, 503, 504],
     extraHeaders: yardHeaders(cfg),
     yardCode: cfg.yard.code,
   };
 }
 
-function searchRequest(searchIdx: number): PageRequest {
-  const yardIdx = searchIdx % BYOT_YARD_CONFIGS.length;
-  const queryIdx = Math.floor(searchIdx / BYOT_YARD_CONFIGS.length);
+function searchRequest(yardIdx: number, queryIdx: number): PageRequest {
   const cfg = BYOT_YARD_CONFIGS[yardIdx];
   const query = BYOT_QUERIES[queryIdx];
 
   if (cfg === undefined || query === undefined) {
-    throw new Error(`BYOT search index ${searchIdx} out of range.`);
+    throw new Error(`BYOT search index (${yardIdx}, ${queryIdx}) out of range.`);
   }
 
   const params = new URLSearchParams({
@@ -226,15 +225,23 @@ function searchRequest(searchIdx: number): PageRequest {
   });
 
   return {
-    key: `b:s:${searchIdx}`,
+    key: `b:s:${yardIdx}:${queryIdx}`,
     kind: "listing",
     url: `${API_ORIGIN}/search/vehicles?${params}`,
     expectedMime: "application/json",
     followRedirects: false,
-    deferrableStatuses: [503],
+    retryableStatuses: [500],
+    deferrableStatuses: [500, 502, 503, 504],
     extraHeaders: yardHeaders(cfg),
     yardCode: cfg.yard.code,
   };
+}
+
+function extractNormalizedStock(raw: Schema.Json): string | null {
+  const hints = decodeJsonOrNull(RawByotHintsSchema, raw);
+  const stock = hints?.StockId?.trim().toUpperCase();
+
+  return stock !== undefined && stock.length > 0 ? stock : null;
 }
 
 function hasImages(raw: Schema.Json): boolean {
@@ -280,10 +287,10 @@ export const BYOT_SOURCE: SourceDefinition<ByotRawRow, ByotState> = {
     },
   },
   start: () => ({
-    pages: [arrivalsRequest(0)],
-    initialState: { phase: "arrivals" },
+    pages: BYOT_YARD_CONFIGS.map((_, yardIdx) => arrivalsRequest(yardIdx)),
+    initialState: { arrivalStocksByYard: {}, missingPhotographedByYard: {} },
   }),
-  read(page, body) {
+  read(page, body, ctx) {
     const yardCode = page.yardCode;
 
     if (yardCode === undefined) {
@@ -303,67 +310,109 @@ export const BYOT_SOURCE: SourceDefinition<ByotRawRow, ByotState> = {
         );
       }
 
+      const arrivalStockSet = new Set<string>();
+
+      for (const raw of records) {
+        const stock = extractNormalizedStock(raw);
+
+        if (stock !== null) arrivalStockSet.add(stock);
+      }
+
       const cars: RawRowObservation<ByotRawRow>[] = records.map((raw, i) => ({
         yardCode,
         identityKey: extractRawIdentity(raw, `a-${yardIdx}-${i}`),
         row: { raw, maxYear },
       }));
 
-      const next =
-        yardIdx + 1 < BYOT_YARD_CONFIGS.length
-          ? [arrivalsRequest(yardIdx + 1)]
-          : [searchRequest(0)];
+      const arrivalStocksByYard = new Map(Object.entries(ctx.state.arrivalStocksByYard));
+      arrivalStocksByYard.set(yardCode, [...arrivalStockSet]);
+
+      const missingPhotographedByYard = new Map(
+        Object.entries(ctx.state.missingPhotographedByYard),
+      );
+
+      missingPhotographedByYard.set(yardCode, []);
 
       return {
         cars,
-        next,
-        state: { phase: yardIdx + 1 < BYOT_YARD_CONFIGS.length ? "arrivals" : "search" },
+        next: [searchRequest(yardIdx, 0)],
+        state: {
+          arrivalStocksByYard: Object.fromEntries(arrivalStocksByYard),
+          missingPhotographedByYard: Object.fromEntries(missingPhotographedByYard),
+        },
       };
     }
 
-    const searchIdx = Number(page.key.slice("b:s:".length));
-    const rawObj = decodeJsonBody(body, Schema.Json, `BYOT ${yardCode} search ${searchIdx}`);
-    const top = assertAllowedKeys(rawObj, SEARCH_TOP_KEYS, `BYOT ${yardCode} search ${searchIdx}`);
-    assertAllowedKeys(
-      top.data ?? null,
-      SEARCH_DATA_KEYS,
-      `BYOT ${yardCode} search ${searchIdx} data`,
-    );
+    const keyParts = page.key.split(":");
+    const yardIdx = Number(keyParts[2]);
+    const queryIdx = Number(keyParts[3]);
+    const searchLabel = `BYOT ${yardCode} search ${queryIdx}`;
+    const rawObj = decodeJsonBody(body, Schema.Json, searchLabel);
+    const top = assertAllowedKeys(rawObj, SEARCH_TOP_KEYS, searchLabel);
+    assertAllowedKeys(top.data ?? null, SEARCH_DATA_KEYS, `${searchLabel} data`);
 
-    const envelope = decodeJsonBody(
-      body,
-      SearchEnvelopeSchema,
-      `BYOT ${yardCode} search ${searchIdx}`,
-    );
+    const envelope = decodeJsonBody(body, SearchEnvelopeSchema, searchLabel);
 
     if (
       envelope.data.availableVehicles.length >= SILENT_CAP ||
       envelope.data.compatibleVehicles.length >= SILENT_CAP
     ) {
-      throw new Error(`BYOT ${yardCode} search ${searchIdx} reached silent limit (${SILENT_CAP}).`);
+      throw new Error(`${searchLabel} reached silent limit (${SILENT_CAP}).`);
     }
 
+    const arrivalList = ctx.state.arrivalStocksByYard[yardCode] ?? [];
+    const arrivalSet = new Set(arrivalList);
+    const missingSet = new Set(ctx.state.missingPhotographedByYard[yardCode] ?? []);
     const cars: RawRowObservation<ByotRawRow>[] = [];
 
     for (const [i, raw] of envelope.data.availableVehicles.entries()) {
-      // The complete arrivals feed owns all photographed vehicles; skip photographed
-      // rows in search to avoid re-emitting stale or already-staged entries.
-      if (hasImages(raw)) continue;
+      // The complete arrivals feed owns all photographed vehicles; track any
+      // photographed search row absent from arrivals so truncated feeds fail closed.
+      if (hasImages(raw)) {
+        const stock = extractNormalizedStock(raw);
+
+        if (stock !== null && !arrivalSet.has(stock)) {
+          missingSet.add(stock);
+        }
+
+        continue;
+      }
 
       cars.push({
         yardCode,
-        identityKey: extractRawIdentity(raw, `s-${searchIdx}-${i}`),
+        identityKey: extractRawIdentity(raw, `s-${yardIdx}-${queryIdx}-${i}`),
         row: { raw, maxYear },
       });
     }
 
-    const next = searchIdx + 1 < TOTAL_SEARCH_PAGES ? [searchRequest(searchIdx + 1)] : [];
+    const missingAllowed = Math.max(5, Math.floor(arrivalList.length * 0.05));
+
+    if (missingSet.size > missingAllowed) {
+      throw new Error(
+        `BYOT ${yardCode} arrivals feed omitted ${missingSet.size} photographed vehicle(s) found in search (arrivals=${arrivalList.length}, tolerance=${missingAllowed}); holding yard.`,
+      );
+    }
+
+    const hasNextQuery = queryIdx + 1 < BYOT_QUERIES.length;
+    const next = hasNextQuery ? [searchRequest(yardIdx, queryIdx + 1)] : [];
+    const arrivalStocksByYard = new Map(Object.entries(ctx.state.arrivalStocksByYard));
+    const missingPhotographedByYard = new Map(Object.entries(ctx.state.missingPhotographedByYard));
+
+    if (hasNextQuery) {
+      missingPhotographedByYard.set(yardCode, [...missingSet]);
+    } else {
+      arrivalStocksByYard.delete(yardCode);
+      missingPhotographedByYard.delete(yardCode);
+    }
 
     return {
       cars,
       empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
       next,
-      state: { phase: "search" },
+      state: {
+        arrivalStocksByYard: Object.fromEntries(arrivalStocksByYard),
+        missingPhotographedByYard: Object.fromEntries(missingPhotographedByYard),
+      },
     };
   },
   toVehicle(entry, yard) {

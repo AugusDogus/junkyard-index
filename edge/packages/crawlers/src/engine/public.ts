@@ -246,6 +246,7 @@ export const PageRequest = Schema.Struct({
   allowedStatuses: opt(Schema.Array(Schema.Int)),
   retryableStatuses: opt(Schema.Array(Schema.Int)),
   deferrableStatuses: opt(Schema.Array(Schema.Int)),
+  deferBackoffMs: opt(Schema.Array(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1_000)))),
   timeoutMs: opt(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1_000))),
   followRedirects: opt(Schema.Boolean),
   allowCrossHostRedirect: opt(Schema.Boolean),

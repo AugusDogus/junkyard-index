@@ -200,6 +200,7 @@ export const JACKSUSED_SOURCE: SourceDefinition<JacksusedRow, JacksusedState> = 
     baseUrl: ORIGIN,
     platform: "jacksused",
     transport: "http",
+    userAgentProfile: "bot",
     limits: {
       requestTimeoutMs: documentedOverride(
         25_000,

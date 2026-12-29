@@ -219,6 +219,8 @@ function searchPath(year: number, make: string, model: string): string {
   })}`;
 }
 
+const PONTIAC_DEFER_SCHEDULE_MS = [900_000, 1_800_000, 3_600_000] as const;
+
 function apiPage(
   key: string,
   kind: PageRequest["kind"],
@@ -231,7 +233,9 @@ function apiPage(
     url: `${ORIGIN}${path}`,
     expectedMime: "application/json",
     followRedirects: false,
-    deferrableStatuses: [403, 503],
+    retryableStatuses: [500],
+    deferrableStatuses: [403, 500, 502, 503, 504],
+    deferBackoffMs: [...PONTIAC_DEFER_SCHEDULE_MS],
     allowedStatuses: allowMissing ? [404] : undefined,
     yardCode: CODE,
   };
@@ -309,6 +313,7 @@ export const PONTIAC_SOURCE: SourceDefinition<PontiacCombinedRow, PontiacState> 
     baseUrl: ORIGIN,
     platform: "pontiac",
     transport: "http",
+    userAgentProfile: "bot",
     limits: {
       requestTimeoutMs: documentedOverride(20_000, "Pontiac legacy 20s request deadline."),
       spacingMs: documentedOverride(250, "Pontiac legacy 4 req/s pacing (250 ms gap)."),
@@ -326,6 +331,9 @@ export const PONTIAC_SOURCE: SourceDefinition<PontiacCombinedRow, PontiacState> 
         url: `${ORIGIN}/used-car-parts-pontiac`,
         expectedMime: "text/html",
         followRedirects: false,
+        retryableStatuses: [500],
+        deferrableStatuses: [500, 502, 503, 504],
+        deferBackoffMs: [...PONTIAC_DEFER_SCHEDULE_MS],
         yardCode: CODE,
       },
     ],

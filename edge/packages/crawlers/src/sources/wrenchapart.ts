@@ -132,12 +132,15 @@ function yardPageRequest(locationId: number): PageRequest {
     kind: "listing",
     url: `${API_ORIGIN}/v1/vehicles?locationId=${code}`,
     expectedMime: "application/json",
+    retryableStatuses: [500],
+    deferrableStatuses: [500, 502, 503, 504],
     yardCode: code,
   };
 }
 
 export const WRENCHAPART_SOURCE: SourceDefinition<WrenchApartRow, WrenchApartState> = {
   source: "wrenchapart",
+  identityMode: "vin-or-yard-id",
   yards: { kind: "discovered" },
   site: {
     baseUrl: API_ORIGIN,
@@ -158,6 +161,8 @@ export const WRENCHAPART_SOURCE: SourceDefinition<WrenchApartRow, WrenchApartSta
         kind: "directory",
         url: `${API_ORIGIN}/locations`,
         expectedMime: "application/json",
+        retryableStatuses: [500],
+        deferrableStatuses: [500, 502, 503, 504],
       },
     ],
     initialState: { pricesUrlByCode: {} },
@@ -266,30 +271,42 @@ export const WRENCHAPART_SOURCE: SourceDefinition<WrenchApartRow, WrenchApartSta
     return { cars };
   },
   toVehicle(row, yard) {
-    const rawVin = row.vin;
+    const rawVin = row.vin && row.vin.length > 0 ? row.vin : null;
     const year = row.year;
     const make = row.make ? normalizeCanonicalMake(row.make) : "";
     const model = row.model ?? "";
-    const vin = rawVin !== null && year !== null ? inventoryVin(rawVin, String(year)) : null;
+
+    const canonicalVin =
+      rawVin !== null && year !== null ? inventoryVin(rawVin, String(year)) : null;
+
+    const stockNumber = row.stockNumber;
 
     const ctx = {
-      stockNumber: row.stockNumber,
+      stockNumber,
       partialVin: rawVin,
       year,
       make: make || null,
       model: model || null,
     };
 
-    if (vin === null || year === null || year <= 0 || make.length === 0 || model.length === 0) {
+    if (
+      (canonicalVin === null && stockNumber === null) ||
+      year === null ||
+      year <= 0 ||
+      make.length === 0 ||
+      model.length === 0
+    ) {
       return VehicleResult.rejected(
-        vin === null ? "Invalid or missing VIN." : "Invalid YMM.",
-        vin ?? undefined,
+        canonicalVin === null && stockNumber === null
+          ? "Invalid or missing VIN and stock number."
+          : "Invalid YMM.",
+        canonicalVin ?? undefined,
         ctx,
       );
     }
 
     if (yard.lat === null || yard.lng === null) {
-      return VehicleResult.rejected("Missing yard coordinates.", vin, ctx);
+      return VehicleResult.rejected("Missing yard coordinates.", canonicalVin ?? undefined, ctx);
     }
 
     const parsedDate = row.dateAdded ? new Date(row.dateAdded) : null;
@@ -299,14 +316,16 @@ export const WRENCHAPART_SOURCE: SourceDefinition<WrenchApartRow, WrenchApartSta
         ? parsedDate.toISOString()
         : null;
 
+    const displayVin = canonicalVin ?? rawVin ?? stockNumber ?? "";
+
     return VehicleResult.accepted({
       source: "wrenchapart",
-      vin,
+      vin: displayVin,
       year,
       make,
       model,
       color: normalizeCanonicalColor(row.color),
-      stockNumber: row.stockNumber,
+      stockNumber,
       imageUrl: normalizePublicHttpUrl(row.photo),
       availableDate,
       locationCode: yard.code,
@@ -319,7 +338,8 @@ export const WRENCHAPART_SOURCE: SourceDefinition<WrenchApartRow, WrenchApartSta
       section: null,
       row: row.rowId === null ? null : String(row.rowId),
       space: null,
-      detailsUrl: `${WEB_ORIGIN}/vehicle-info/${encodeURIComponent(vin)}`,
+      detailsUrl:
+        rawVin !== null ? `${WEB_ORIGIN}/vehicle-info/${encodeURIComponent(rawVin)}` : null,
       partsUrl: null,
       pricesUrl: row.pricesUrl,
       engine: null,

@@ -159,5 +159,60 @@ describe("S&W U-Pull unified-engine source", () => {
     );
 
     expect(ChunkRunOutcome.$is("Failed")(conflictingVin.finalOutcome)).toBe(true);
+
+    // Unknown property injected on an individual vehicle record must fail closed before schema stripping
+    const unknownRecordField = await Effect.runPromise(
+      replayRecordedRun({
+        definition: SANDW_SOURCE,
+        recording: makeRecording({
+          api: JSON.stringify({
+            ...parsedApi,
+            vehicles:
+              sample !== undefined
+                ? [{ ...sample, status: "sold" }, ...parsedApi.vehicles.slice(1)]
+                : [],
+          }),
+        }),
+        maxTransientAdvances: 0,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(unknownRecordField.finalOutcome)).toBe(true);
+  });
+
+  test("emits legacy stale warning and sends JunkyardIndex/1.0 User-Agent", async () => {
+    const SandwApiSchema = Schema.Struct({
+      status: Schema.String,
+      lastSyncedAt: Schema.String,
+      vehicles: Schema.Array(Schema.Record(Schema.String, Schema.Json)),
+    });
+
+    const parsedApi = Schema.decodeUnknownSync(Schema.fromJsonString(SandwApiSchema))(
+      sandwNative.opening,
+    );
+
+    const observedUas: string[] = [];
+
+    const staleRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: SANDW_SOURCE,
+        recording: makeRecording({
+          api: JSON.stringify({ ...parsedApi, status: "stale" }),
+        }),
+        wrapFetch: (baseFetch) => async (input, init) => {
+          const ua = new Headers(init?.headers).get("user-agent");
+
+          if (ua !== null) observedUas.push(ua);
+
+          return baseFetch(input, init);
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(staleRes.finalOutcome)).toBe(true);
+    expect(observedUas).toEqual(["JunkyardIndex/1.0", "JunkyardIndex/1.0", "JunkyardIndex/1.0"]);
+    expect(
+      staleRes.warnings.some((w) => w.includes("S&W serves cached inventory marked stale")),
+    ).toBe(true);
   });
 });
