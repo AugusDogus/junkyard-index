@@ -88,9 +88,10 @@ const sync = Effect.gen(function* () {
 
   const store = objectStore(client);
 
+  // A release waits for this run, so a yard whose upload dropped is not left for ten minutes.
   const result = yield* syncYardSnapshots(
     store,
-    process.argv.includes("--all") ? "all" : "changed",
+    process.argv.includes("--all") ? "all" : "stuck",
   ).pipe(Effect.provide(database));
 
   // Another run holds the lock, so the snapshots may not exist yet.

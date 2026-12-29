@@ -51,6 +51,9 @@ export const readSourceHealth = (now: number) =>
     });
   });
 
+/** How many of `checked` have to fail before it is an outage and not a few bad ones. */
+export const outageAfter = (checked: number) => Math.max(1, Math.ceil(checked * 0.2));
+
 type SourceReading = Effect.Success<ReturnType<typeof readSourceHealth>>[number];
 
 export function aggregateSourceHealth(
@@ -59,7 +62,7 @@ export function aggregateSourceHealth(
 ) {
   const runnable = readings.filter(({ source }) => !pausedSources.has(source));
   const checked = runnable.length;
-  const outageAfterStale = Math.max(1, Math.ceil(checked * 0.2));
+  const outageAfterStale = outageAfter(checked);
 
   const stale = runnable.flatMap(({ source, name, lastPublishedAt, fresh }) =>
     fresh ? [] : [{ source, name, lastPublishedAt }],

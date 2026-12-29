@@ -6,6 +6,8 @@ import { SnapshotUnavailable, unpack } from "./objects.ts";
 
 export interface SnapshotReader {
   readonly read: (key: string) => Effect.Effect<Uint8Array | null, unknown>;
+  /** Reads past any copy, and replaces it. Present on a reader that keeps copies. */
+  readonly readAgain?: (key: string) => Effect.Effect<Uint8Array | null, unknown>;
 }
 
 export const snapshotReader = (bucket: Pick<R2.ReadBucketClient, "get">): SnapshotReader => ({
@@ -16,15 +18,27 @@ export const snapshotReader = (bucket: Pick<R2.ReadBucketClient, "get">): Snapsh
     ),
 });
 
+const missing = (key: string) =>
+  new SnapshotUnavailable({
+    message: `Yard snapshot object ${key} is missing. The next sync rebuilds a missing index; check the snapshot Worker if this persists.`,
+  });
+
 const readText = Effect.fnUntraced(function* (reader: SnapshotReader, key: string) {
   const bytes = yield* reader.read(key);
 
-  if (!bytes)
-    return yield* new SnapshotUnavailable({
-      message: `Yard snapshot object ${key} is missing. The next sync rebuilds a missing index; check the snapshot Worker if this persists.`,
-    });
+  if (!bytes) return yield* missing(key);
+  const { readAgain } = reader;
 
-  return yield* unpack(bytes);
+  // A damaged copy would otherwise fail every page that needs it for as long as it is kept.
+  return yield* readAgain
+    ? unpack(bytes).pipe(
+        Effect.catch(() =>
+          readAgain(key).pipe(
+            Effect.flatMap((fresh) => (fresh ? unpack(fresh) : Effect.fail(missing(key)))),
+          ),
+        ),
+      )
+    : unpack(bytes);
 });
 
 /**

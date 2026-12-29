@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { createYardSnapshots, type SnapshotReader } from "../yard-snapshots/reader.ts";
+import { outageAfter } from "./sources.ts";
 
 const minute = 60_000;
 
@@ -8,36 +9,52 @@ const minute = 60_000;
  * The sync runs every minute. One run is cut off after 15 minutes, and a release that changes the
  * snapshot format takes about as long, so an hour means several runs in a row have failed.
  */
-const snapshotsStaleAfterMinutes = 60;
+const lateAfterMinutes = 60;
 
 const Waiting = Schema.Tuple([Schema.Struct({ since: Schema.NullOr(Schema.Finite) })]);
 const { readIndex } = createYardSnapshots();
+const minutesSince = (at: number, now: number) => Math.max(0, Math.floor((now - at) / minute));
 
 /**
- * How long the oldest accepted publication has waited to reach the public pages. The index's own
- * age says nothing: it does not change on a quiet day.
+ * Whether accepted publications reach the public yard pages. The index's own age says nothing: it
+ * does not change on a quiet day.
  */
 export const readSnapshotHealth = Effect.fnUntraced(function* (
   reader: SnapshotReader,
   now: number,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const { committedAt, stuck } = yield* readIndex(reader);
+  const { committedAt, stuck, yards } = yield* readIndex(reader);
 
   const [{ since }] = yield* Schema.decodeUnknownEffect(Waiting)(
     yield* sql`SELECT min(committed_at)::float8 AS since FROM inventory.crawl_publication
       WHERE committed_at > ${committedAt}`,
   );
 
-  // A yard that could not be stored counts from the first publication it missed.
-  const oldest = Math.min(since ?? now, now, ...stuck.map((yard) => yard.since));
-  const minutesBehind = Math.floor((now - oldest) / minute);
+  const minutesBehind = since === null ? 0 : minutesSince(since, now);
+  const syncStopped = minutesBehind >= lateAfterMinutes;
+
+  // Each counts from the first publication it missed.
+  const yardsStuck = stuck.flatMap(({ path, since: at }) =>
+    minutesSince(at, now) >= lateAfterMinutes ? [{ path, since: new Date(at).toISOString() }] : [],
+  );
+
+  const checked = Object.keys(yards).length;
+  const outageAfterStuck = outageAfter(checked);
 
   return {
-    fresh: minutesBehind < snapshotsStaleAfterMinutes,
-    staleAfterMinutes: snapshotsStaleAfterMinutes,
-    minutesBehind,
-    stuckYards: stuck.length,
+    status:
+      syncStopped || yardsStuck.length >= outageAfterStuck
+        ? "stale"
+        : yardsStuck.length > 0
+          ? "degraded"
+          : "healthy",
+    lateAfterMinutes,
     currentAsOf: new Date(committedAt).toISOString(),
-  };
+    minutesBehind,
+    syncStopped,
+    checked,
+    outageAfterStuck,
+    yardsStuck,
+  } as const;
 });

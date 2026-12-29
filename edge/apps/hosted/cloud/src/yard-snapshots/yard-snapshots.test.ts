@@ -9,6 +9,7 @@ import { Clock, Effect, ManagedRuntime, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
+import { createAcceptedCensusBaseline } from "../migrations/accepted-census-baseline.ts";
 import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
 import {
   addLegacyInventoryPaths,
@@ -20,8 +21,10 @@ import { addPublicationClock } from "../migrations/publication-clock.ts";
 import { createSearch } from "../migrations/search.ts";
 import { createSearchVisibility } from "../migrations/search-visibility.ts";
 import { createSourceCensus } from "../migrations/source-census.ts";
+import { createSourcePause } from "../migrations/source-pause.ts";
 import { createYardPageContexts } from "../migrations/yard-page-context.ts";
 import { createYardPathRedirect } from "../migrations/yard-path-redirect.ts";
+import { statusResponse } from "../status/response.ts";
 import { readSnapshotHealth } from "../status/snapshots.ts";
 import { createYardPageMemory, readYardPage } from "../yard-response.ts";
 import { edgeReader } from "./edge-reader.ts";
@@ -55,6 +58,8 @@ const createSchema = Effect.gen(function* () {
   yield* createYardPathRedirect;
   yield* createSearch;
   yield* createYardPoints;
+  yield* createAcceptedCensusBaseline;
+  yield* createSourcePause;
 });
 
 /** An empty, bootstrapped directory at `t0`. */
@@ -521,18 +526,22 @@ test(
 
         // A quiet week is not a stopped sync.
         yield* TestClock.adjust("7 days");
-        expect(yield* health).toMatchObject({ fresh: true, minutesBehind: 0 });
+        expect(yield* health).toMatchObject({ status: "healthy", minutesBehind: 0 });
 
         // The sync stops, and other yards keep publishing.
         yield* publish("1", "Elkridge", [{ vin: "1FTFW1ET000000002" }]);
         yield* TestClock.adjust("40 minutes");
         yield* publish("2", "Laurel", [{ vin: "1FTFW1ET000000003" }]);
-        expect(yield* health).toMatchObject({ fresh: true, minutesBehind: 40 });
+        expect(yield* health).toMatchObject({ status: "healthy", minutesBehind: 40 });
         yield* TestClock.adjust("20 minutes");
-        expect(yield* health).toMatchObject({ fresh: false, minutesBehind: 60 });
+        expect(yield* health).toMatchObject({
+          status: "stale",
+          syncStopped: true,
+          minutesBehind: 60,
+        });
 
         yield* syncYardSnapshots(store);
-        expect(yield* health).toMatchObject({ fresh: true, minutesBehind: 0 });
+        expect(yield* health).toMatchObject({ status: "healthy", minutesBehind: 0 });
       }),
     ),
   30_000,
@@ -684,9 +693,12 @@ test(
         yield* syncYardSnapshots(store);
         const at = yield* Clock.currentTimeMillis;
         expect(yield* readSnapshotHealth(store, at)).toMatchObject({
-          fresh: false,
-          minutesBehind: 61,
-          stuckYards: 2,
+          status: "stale",
+          syncStopped: false,
+          minutesBehind: 0,
+          yardsStuck: [{ path: fresh }, { path: broken }].sort((a, b) =>
+            a.path < b.path ? -1 : 1,
+          ),
         });
 
         // Repaired without a publish: tried again within ten minutes, not every minute.
@@ -771,6 +783,159 @@ test(
         expect((yield* read(store, path)).page.html.match(/Last checked/gu)).toHaveLength(1);
         yield* sql`ALTER TABLE inventory.yard DROP COLUMN last_seen_at`;
         yield* sql`ALTER TABLE inventory.vehicle DROP COLUMN kept_last_seen_at`;
+      }),
+    ),
+  30_000,
+);
+
+/** Every source fresh and none paused, so only the yard pages decide the status. */
+const healthySources = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const at = yield* Clock.currentTimeMillis;
+  const sources = JSON.stringify(activeIngestionSources);
+  yield* sql`TRUNCATE inventory.source_pause`;
+  yield* sql`INSERT INTO inventory.source_pause(singleton, captured_at, owner_paused, flag_paused, authority)
+    VALUES (true, ${at}, '[]', '[]', 'native')`;
+  yield* sql`INSERT INTO inventory.yard(source, code, name, city, state, updated_at)
+    SELECT s, 'status', 'Yard', 'Dayton', 'OH', ${at} FROM jsonb_array_elements_text(${sources}::jsonb) s`;
+  yield* sql`INSERT INTO inventory.accepted_census_baseline
+    SELECT s, 'status', 'run', 'run', ${at}, 1, repeat('a', 64) FROM jsonb_array_elements_text(${sources}::jsonb) s`;
+});
+
+const readStatus = Effect.fnUntraced(function* (reader: SnapshotReader) {
+  const response = HttpServerResponse.toWeb(yield* statusResponse({ kind: "sources" }, reader));
+  const body: unknown = yield* Effect.promise(() => response.json());
+
+  return { http: response.status, body };
+});
+
+test(
+  "/api/status: one stuck yard is degraded, a fifth of them or a stopped sync is an outage",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const { store } = memorySnapshotStore();
+        yield* healthySources;
+        const paths: string[] = [];
+
+        for (const code of ["1", "2", "3", "4", "5", "6"])
+          paths.push(yield* publish(code, `Town ${code}`, [{ vin: `1FTFW1ET00000000${code}` }]));
+        const [one = "", two = ""] = paths;
+
+        const failing = (codes: readonly string[]) => ({
+          ...store,
+          write: (key: string, bytes: Uint8Array) =>
+            codes.some((code) => key.includes(`/cars/pyp/${code}/`))
+              ? Effect.fail(new Error("reset"))
+              : store.write(key, bytes),
+        });
+
+        yield* syncYardSnapshots(failing(["1"]));
+        const missed = new Date(t0).toISOString();
+        yield* TestClock.adjust("59 minutes");
+        expect(yield* readStatus(store)).toMatchObject({ http: 200, body: { status: "healthy" } });
+        yield* TestClock.adjust("1 minute");
+        expect(yield* readStatus(store)).toMatchObject({
+          http: 200,
+          body: {
+            status: "degraded",
+            stale: [],
+            yardPages: {
+              status: "degraded",
+              syncStopped: false,
+              checked: 6,
+              outageAfterStuck: 2,
+              yardsStuck: [{ path: one, since: missed }],
+            },
+          },
+        });
+
+        yield* publish("2", "Town 2", [{ vin: "1FTFW1ET000000012" }]);
+        yield* syncYardSnapshots(failing(["1", "2"]));
+        yield* TestClock.adjust("60 minutes");
+        expect(yield* readStatus(store)).toMatchObject({
+          http: 503,
+          body: {
+            status: "stale",
+            stale: [],
+            yardPages: { syncStopped: false, yardsStuck: [{ path: one }, { path: two }] },
+          },
+        });
+
+        yield* syncYardSnapshots(store);
+        expect(yield* readStatus(store)).toMatchObject({ http: 200, body: { status: "healthy" } });
+        yield* publish("3", "Town 3", [{ vin: "1FTFW1ET000000013" }]);
+        yield* TestClock.adjust("60 minutes");
+        expect(yield* readStatus(store)).toMatchObject({
+          http: 503,
+          body: { status: "stale", yardPages: { syncStopped: true, yardsStuck: [] } },
+        });
+
+        // At once, not after an hour: every yard page is failing.
+        const unreadable: SnapshotReader = { read: () => Effect.succeed(null) };
+        expect(yield* readStatus(unreadable)).toMatchObject({
+          http: 503,
+          body: { status: "stale", stale: [], yardPages: { status: "stale" } },
+        });
+      }),
+    ),
+  30_000,
+);
+
+test(
+  "a deploy that reruns after a dropped upload tries that yard again at once",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const { store } = memorySnapshotStore();
+        const path = yield* publish("1", "Elkridge", [{ vin: "1FTFW1ET000000001" }]);
+
+        const dropped = {
+          ...store,
+          write: (key: string, bytes: Uint8Array) =>
+            key.includes("/cars/") ? Effect.fail(new Error("reset")) : store.write(key, bytes),
+        };
+
+        expect(yield* syncYardSnapshots(dropped, "stuck")).toMatchObject({ stuck: [path] });
+        yield* TestClock.adjust("15 seconds");
+        expect(yield* syncYardSnapshots(store)).toEqual({ status: "current" });
+        expect(yield* syncYardSnapshots(store, "stuck")).toMatchObject({ yards: 1, stuck: [] });
+        expect((yield* openIndex(store)).yards[path]?.content).not.toBeNull();
+        expect(yield* syncYardSnapshots(store, "stuck")).toEqual({ status: "current" });
+      }),
+    ),
+  30_000,
+);
+
+test(
+  "a damaged edge copy is read again from the bucket and replaced",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const { store, reads } = memorySnapshotStore();
+        const path = yield* publish("1", "Elkridge", [{ vin: "1FTFW1ET000000001" }]);
+        yield* syncYardSnapshots(store);
+        const copies = new Map<string, Response>();
+
+        const cached = edgeReader(store, () => ({
+          match: async (request: Request) => copies.get(request.url)?.clone(),
+          put: async (request: Request, response: Response) => {
+            copies.set(request.url, response);
+          },
+        }));
+
+        const page = yield* read(cached, path);
+
+        for (const [url, copy] of copies) {
+          const whole = new Uint8Array(yield* Effect.promise(() => copy.clone().arrayBuffer()));
+          copies.set(url, new Response(whole.slice(0, whole.length / 2)));
+        }
+
+        reads.length = 0;
+        expect(yield* read(cached, path)).toEqual(page);
+        expect(reads).toHaveLength(4);
+        expect(yield* read(cached, path)).toEqual(page);
+        expect(reads).toHaveLength(4);
       }),
     ),
   30_000,
