@@ -148,9 +148,7 @@ bun test src/server/ingestion/aviation-*.test.ts
 bun run typecheck
 ```
 
-`scripts/soak-aviation.ts` counts and discards caller-owned chunk results. It
-serializes every cursor through the production schema and rejects paused
-emission or inconsistent terminal status. A saved-response replay uses only
+  A saved-response replay uses only
 already captured bodies. Additional runtime closing controls without a distinct
 live closing body reuse their saved opening body and are explicitly labeled as
 replay evidence. Such replay is not a new live crawl or fresh admission.

@@ -53,11 +53,11 @@ The reject ratio is 27/567, or 4.7619048%, below the unchanged 10% limit. Query 
 
 Eligible vehicles use native color, reference text as engine, row, calendar arrival date and actual published stock-bound image. Unusable optionals become null. Section, space, trim, transmission and parts destination are null in this snapshot. Inventory details use the native inventory page as a fallback, not a donor permalink. Every API optional remains in evidence even when it has no canonical authority. No API date or days-in-yard value overrides the native calendar date.
 
-## Local verification and soak
+## Local verification
 
 `bun test src/server/ingestion/pickers-parser.test.ts src/server/ingestion/pickers-connector.test.ts` replays frozen public bodies through mocked fetch. It performs no live HTTP. `pickers-test-fixtures/saved-census.json.gz` retains the original qualification bodies, including the historical saved Focus sample. A fresh production run requests Focus again.
 
-`scripts/soak-pickers.ts` exports a read-only chunk driver. Its caller owns staging and the request gate. It roundtrips every source-local checkpoint and rejects premature accounting or stalled progress. It does not enable the source or write inventory by itself.
+ 
 
 Registration, source enablement and production acceptance are separate decisions. Saved-fixture success does not authorize production writes or source activation.
 

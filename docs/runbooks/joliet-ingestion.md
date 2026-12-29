@@ -162,9 +162,7 @@ receipt/new-stock accounting are validated before advancing.
 
 Chunks process 1 through 32 queries, default 16. Validation and terminal closing
 reads finish before callbacks; callback failure returns no advanced checkpoint.
-Completed cursors make no requests or callbacks. The count-and-discard driver,
-`scripts/soak-joliet.ts`, accepts a total query budget from 1 through 2,000 and
-performs no inventory writes.
+Completed cursors make no requests or callbacks.
 
 Requests use the shared provider gate at 1.6 seconds, zero automatic retries,
 20-second request/body limits and a three-minute chunk deadline. Only complete

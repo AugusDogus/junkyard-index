@@ -14,11 +14,7 @@ Inventory and yard staging occur only after full opening and closing validation.
 
 Native GETs have no retries, manual redirects, a 25-second response deadline and a separate 25-second body deadline. The request gate covers the full body and a 4-second completed gap. Durable chunks admit at most eight GETs within the connector's two-minute chunk and one-hour run bounds. Bodies are limited to 2 MiB and serialized checkpoints to 8 MiB. A source failure preserves the previous inventory and checkpoint.
 
-Actual response bytes and closing proof are in `.scratchpad/provider-coverage/nov14-provider-goal/root-dutchers-htp/`. The read-only soak counts and discards inventory and preserves incomplete status at a request cap:
-
-```sh
-bun run soak:sources -- --sources=dutchers --cycles=1
-```
+Actual response bytes and closing proof are in `.scratchpad/provider-coverage/nov14-provider-goal/root-dutchers-htp/`.
 
 On November 15, a three-GET check of HTP robots.txt, the store and a
 `year_start=2015&year_end=2015` Complete Vehicle search confirmed that year

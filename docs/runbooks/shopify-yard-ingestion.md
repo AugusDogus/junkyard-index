@@ -25,22 +25,13 @@ No inventory or observed identities are emitted before both censuses and physica
 
 Modern VINs must pass the shared ISO 3779 check-digit validator. VIN validation also supports valid native pre-1981 serials. Rejected active rows retain alphabet-valid native VIN claims for presence protection, including check-digit failures; excluded inactive rows remain absent from observed VINs unless their identity conflicts with another donor. Rejections may not exceed 10% of active rows, duplicates may not exceed 25%, and inventory may not fall below 50% of the previous accepted run. Each source also has the floor above. Conflicting active/inactive identity claims are rejected rather than silently retained as active. Any failed guard preserves prior published inventory. Inspect the native evidence, wait for rate limits, then resume the last validated checkpoint or start a fresh census if its opening inventory is stale. Do not lower guards to force a run through.
 
-## Read-only soak
-
-Run one source at a time. These commands write only local temporary soak state, not production inventory:
+## Offline checks
 
 ```sh
-bun run soak:sources -- --sources=hawaiiparts --max-pages=4 --cycles=1
-bun run soak:sources -- --sources=modernmuscle --max-pages=4 --cycles=1
+bun test src/server/ingestion/shopify-yard.test.ts src/server/ingestion/shopify-yard-client.test.ts
 ```
 
-A smaller request cap returns a paused checkpoint with zero emitted inventory. Offline regression checks:
-
-```sh
-bun test src/server/ingestion/shopify-yard.test.ts src/server/ingestion/shopify-yard-client.test.ts scripts/soak-shopify-yard.test.ts
-```
-
-Provider parsers and HTTP clients are imported only by fetching/soak code. Workflow-facing registries import the cursor and static yard metadata only.
+Provider parsers and HTTP clients are imported only by fetching code. Workflow-facing registries import the cursor and static yard metadata only.
 
 ## Yards deferred
 

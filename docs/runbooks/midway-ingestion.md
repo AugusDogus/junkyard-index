@@ -85,9 +85,7 @@ request per 1.6 seconds and a two-minute chunk budget. It makes no donor-photo,
 inquiry, cart, login or production request. Verified native `main-vehicle-img` URLs are preserved from the inline table; logos and unverified hosts remain null. The shared `mo06` storage prefix does not determine yard attribution. No photo network
 request is required to admit a donor.
 
-Run semantic tests with `bun test src/server/ingestion/midway`. The count-only
-`soakMidwayInventory` harness accepts an injected chunk runner and never imports
-database or search-index writers. The complete two-yard saved replay uses the
+Run semantic tests with `bun test src/server/ingestion/midway`. The complete two-yard saved replay uses the
 native body files under
 `.scratchpad/coverage/parallel-il-mo-ks/next-pass/evidence/requal-midway-*`.
 Its qualification audit is under that lane's

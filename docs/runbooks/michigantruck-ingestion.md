@@ -37,5 +37,3 @@ Since the first production run on 2026-11-18, Cloudflare has refused most native
 ```sh
 bun test src/server/ingestion/michigantruck-parser.test.ts src/server/ingestion/michigantruck-record.test.ts src/server/ingestion/michigantruck-connector.test.ts src/server/ingestion/document-transport.test.ts
 ```
-
-`scripts/soak-michigantruck.ts` accepts a count/discard chunk callback and has no database or Blob access.

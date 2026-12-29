@@ -17,8 +17,4 @@ Model pages follow the shared [model census](model-census.md) (contract `increme
 - Menus list only badged models, so a model page that returns the native "No Results" page fails the run and names its make, model and badge. On Nov 23, 2026 SATURN/VUE (badge 3) returned a complete page without the scope banner, which the parser then reported only as a changed scope assertion; hours later it listed the same three donors. The page body was not kept, so whether it was this explicit empty is unknown. Re-request the model page before changing the parser.
 - The badge floor is 95%. The Nov 15 census covered 1,058 of 1,058 badges and the four pages re-read on Nov 19 matched their new badges, so the 5% margin (about 53 cards) far exceeds the observed 0.8 card changes a day. A set of pages holding 9.8% of badges (35 models, 104 badges), broken on a daily read, leaves at most 90.2% covered, or 93.5% if each of its pages still lists one card. Against the 1,064 Nov 15 cards that cut leaves 93.4%, below the replay floor too.
 
-Actual receipts and complete offline replay are under `.scratchpad/provider-coverage/nov14-provider-goal/research/mt_wy_id_ut_co/refill-02/`. The read-only soak discards inventory callbacks and retains incomplete status at a request cap:
-
-```sh
-bun run soak:sources -- --sources=scotts --cycles=1
-```
+Actual receipts and complete offline replay are under `.scratchpad/provider-coverage/nov14-provider-goal/research/mt_wy_id_ut_co/refill-02/`.

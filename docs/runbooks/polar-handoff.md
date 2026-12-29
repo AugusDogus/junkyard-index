@@ -65,7 +65,7 @@ Events before or within the production census interval require independent legac
 
 ## Rollback
 
-Freeze both writers and the external effect dispatchers. Preserve Postgres, its event and effect ledgers, the original source backup and every reconciliation receipt. Reconcile current Polar membership against the final candidate account roster and compare the complete recovered SQLite image. Use the combined billing, alert and auth replay described in the billing-operation transfer runbook. [Billing operation transfer](billing-operation-transfer.md) Verify the remote Turso readback before transferring writes.
+Freeze both writers and the external effect dispatchers. Preserve Postgres, its event and effect ledgers, the original source backup and every reconciliation receipt. Reconcile current Polar membership against the final candidate account roster and compare the complete recovered SQLite image.  Verify the remote Turso readback before transferring writes.
 
 Run the rollback redelivery admission judge on signed deliveries. Keep the single ingress owner until the legacy handler consults the same receipts atomically with its own replay claims. Verify unfinished conversions, PostHog events and pending notifications with their respective providers. An ambiguous external send holds redelivery. Keep the seven-day rollback database and receipts available. [Rollback redelivery](polar-redelivery.md)
 

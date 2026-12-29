@@ -15,9 +15,3 @@ The yard point, 26.001033748906, -80.203596588844, is an independent exact-addre
 On December 1, 2026 the native footer changed from 5808 Dawson Street to 5818/20 Dawson Street, with the same email, phone and Dov Auto Sales Inc operator. FLHSMV lists both premises for Dov Auto Sales Inc: independent dealer license VI 1055918-1 at 5808 Dawson St Unit A and salvage dealer license SD 1132731-1 at 5818-20-22-24 Dawson St. The owner guard accepts either licensed premises; any other address still fails closed.
 
 Evidence is in `.scratchpad/provider-coverage/nov14-provider-goal/research/ga_fl_al/refill04/`. Root verification replays all 520 dated responses through shared durable cursor codecs and source validation, with no live fallback. The result is `oemgarage-root-verification.json` in the goal directory.
-
-The read-only soak counts and discards inventory:
-
-```sh
-bun run soak:sources -- --sources=oemgarage --cycles=1
-```

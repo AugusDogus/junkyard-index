@@ -20,7 +20,7 @@ The receipt includes the count and digest of each of seven relations. The import
 ## Reverse transfer
 
 1. Fence the candidate writer in the durable coordinator and stop producers on both stacks. Retain its current revision, original grant and Polar generation. Reconcile all candidate effects by the independent settlement process. Keep both writers fenced throughout the restore.
-2. Capture the current candidate account roster and run a new fenced Polar census on its exact physical file. Configure the current rollback UTC fence time, environment, organization, product IDs, `BILLING_ROLLBACK_ROSTER` and `BILLING_FENCED_POLAR_RECEIPT`. [Checkout handoff](billing-operation-transfer.md)
+2. Capture the current candidate account roster and run a new fenced Polar census on its exact physical file. Configure the current rollback UTC fence time, environment, organization, product IDs, `BILLING_ROLLBACK_ROSTER` and `BILLING_FENCED_POLAR_RECEIPT`. 
 3. Start with a writable recovery copy of the original backup. Apply all four domains together.
 
 ```sh

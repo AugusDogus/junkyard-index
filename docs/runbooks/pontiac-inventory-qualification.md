@@ -175,15 +175,7 @@ mapping variants, positive controls, native search boundaries, identity conflict
 deduplication across resumes, missing details, rejection counts, malformed
 responses, body limits and pause flags.
 
-Run the public read-only soak with:
-
-```sh
-bun run soak:sources -- --sources=pontiac
-```
-
-The default 10,000-request budget covers the observed native traversal. A
-smaller `--max-pages` budget returns `paused`; it does not qualify the source.
-Inventory batches are counted and discarded. For interruption recovery, retain
+The default 10,000-request budget covers the observed native traversal.  For interruption recovery, retain
 the last serialized durable cursor and metrics, and resume that checkpoint.
 Do not skip requests, erase quality counters or substitute an arrival feed for
 the full mapping traversal. Failed requests return no advanced checkpoint.

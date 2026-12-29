@@ -147,5 +147,3 @@ resumption, closing changes, HTTP envelopes, wire bounds and callback failures.
 Census tests cover daily reads of every model page (including a donor replaced
 under an unchanged badge), short page confirmation, the badge and replay floors,
 and the gap and outage paths.
-`scripts/soak-aplus.ts` counts and discards results while round-tripping cursors.
-It owns neither transport nor source admission.

@@ -118,12 +118,9 @@ cookies and challenge tokens are not committed.
 
 ```sh
 bun test src/server/ingestion/bigd-*.test.ts
-bun run soak:sources -- --sources=bigd --cycles=1 --max-pages=4
 ```
 
-The soak counts and discards inventory and writes no canonical data, database,
-Blob, search or alert state. A smaller page cap returns a partial cursor without
-admission. Tests run offline and cover saved replay, durable serialization,
+  Tests run offline and cover saved replay, durable serialization,
 resume and terminal idempotence, owner/table drift, strict enumeration, source
 floor, rejection, duplicates, conflicting identities, previous-count retention,
 optional-null fields, old serials and bounded transport.

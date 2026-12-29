@@ -53,8 +53,6 @@ last API page. These discovery requests are additional to the runtime budget.
 
 ```sh
 bun test src/server/ingestion/spartan.test.ts
-bun run soak:sources -- --sources=spartan --max-pages=166 --cycles=1
 ```
 
-The soak writes local state only. Retain failed captures and the last valid
-checkpoint. Do not publish partial inventory or lower quality guards to accept it.
+Do not publish partial inventory or lower quality guards to accept it.

@@ -253,7 +253,7 @@ Paused chunks emit zero count/accounting, no rejected presence and no callbacks.
 Callback failure returns no advanced checkpoint. Complete evidence for every
 configured yard is required before durable source acceptance.
 
-## Offline checks and read-only soak
+## Offline checks
 
 `vinplus-test-fixtures/census.json.gz` replays 923 response bodies. The original
 five yards contain 586 captured opening/closing responses. Killeen adds 170
@@ -281,11 +281,7 @@ and never touch the network.
 
 ```sh
 bun test --timeout 15000 src/server/ingestion/vinplus-*.test.ts
-bun run soak:sources -- --sources=vinplus --max-pages=2048
 ```
-
-The soak is read-only. Its driver roundtrips checkpoints, verifies progress and
-rejects premature donor accounting. It writes no database, index or feature flag.
 
 ## Indy qualification, November 16, 2026
 

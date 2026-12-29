@@ -92,8 +92,3 @@ Run the source regression tests:
 ```sh
 bun test src/server/ingestion/mccauley-*.test.ts
 ```
-
-`soakMccauleyInventory` in `scripts/soak-mccauley.ts` is a count/discard driver.
-The caller owns transport and staging. Its total budget is at most 104 GETs
-(100 detail routes plus four opening/closing controls), with default eight-unit
-chunks. It neither writes the database, Algolia or Blob nor enables the source.

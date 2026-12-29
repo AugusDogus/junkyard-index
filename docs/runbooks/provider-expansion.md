@@ -7,21 +7,7 @@ wrapper applies it automatically. No new provider credentials are required.
 
 ## Local verification
 
-Run a bounded provider check first:
-
-```sh
-bun run soak:sources -- --sources=pullnsave,tearapart --max-pages=2
-```
-
-Run the full catalogs:
-
-```sh
-bun run soak:sources -- --sources=pullnsave,tearapart --cycles=1
-```
-
-The soak counts and discards inventory without writing production data, Algolia
-records, or alerts. `paused` is expected when a page cap cuts a catalog short.
-It verifies live transport and transforms, not the complete publication workflow.
+ 
 Unit/integration tests separately exercise local SQLite checkpoint persistence,
 replay handling, yard attribution, cursors, and source validation.
 

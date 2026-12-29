@@ -107,8 +107,6 @@ four final closing controls, at most 24 actual requests. Use the shared provider
 gate with a jittered 1,200 to 2,800 ms pause, no retries, redirect `error`, 20-second HTTP/body limits, complete
 HTTP 200 with exact MIME/no range, a 4 MiB body cap and three-minute chunk cap.
 The four contexts are root, native inventory, public yard info and API analytics.
-`scripts/soak-uwrench.ts` drives at most 4,000 scan/verification selectors without
-performing inventory writes itself.
 
 The source runs unless its pause flag serves false; missing or failed evaluations
 keep it enabled.

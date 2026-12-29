@@ -14,8 +14,4 @@ Weber intermittently answers single detail pages with HTTP 500 or a dropped conn
 
 Four original HTTP500 database-error bodies and three original read-timeout receipts remain unchanged. The timeout outcomes remain unknown. Each of the seven gaps has a separate later successful public GET, selected after 560 untouched details succeeded and more than 28 minutes after the last failure. These successful captures do not establish completion or cancellation of the original calls and do not release historical holds. The historical REST401 remains untouched. No further Weber HTTP is planned.
 
-Evidence is in `.scratchpad/provider-coverage/nov14-provider-goal/research/pa_md_wv/findings.md`, `weber-failure-receipts.json` and its referenced native bodies. Shared verification is saved as `weberbrothers-root-verification.json` under the goal directory. The read-only soak counts and discards inventory:
-
-```sh
-bun run soak:sources -- --sources=weberbrothers --cycles=1
-```
+Evidence is in `.scratchpad/provider-coverage/nov14-provider-goal/research/pa_md_wv/findings.md`, `weber-failure-receipts.json` and its referenced native bodies. Shared verification is saved as `weberbrothers-root-verification.json` under the goal directory.

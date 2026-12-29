@@ -75,7 +75,5 @@ chunk timeout. The production request gate permits one request per 1.6
 seconds. Native traversal is bounded to 400 pages and 10,000 donors. Callback
 failures return no advanced checkpoint.
 
-The count/discard soak driver is `scripts/soak-rivervalley.ts`. A bounded run
-that returns `paused` is incomplete and cannot qualify the source. Preserve its
-last validated cursor and counters for recovery.
+ 
 The source runs unless its pause flag serves false.

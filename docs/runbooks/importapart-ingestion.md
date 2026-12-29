@@ -28,4 +28,4 @@ The native BMW Z4 post ending `2004-bmw-z4-3-0l-convertible-139k-miles-part-out`
 
 The saved census contains seven listing pages with counts `12, 12, 12, 12, 12, 12, 4`, 76 distinct donor posts, 75 accepted unique donors, one required rejection (1.32%) and no duplicate VINs. Fresh saved first/last bookends match the original ordered URL/title pairs. The actual connector replay completes 85 saved requests across six resumable chunks with 85 verified body hashes. It performs zero live HTTP requests and zero production writes.
 
-Run `bun test src/server/ingestion/importapart` for focused checks. The count-only `scripts/soak-importapart.ts` harness accepts a caller-provided chunk runner, aggregates accounting and presence, and does not persist inventory. A live soak requires the normal authorized read scope and never implies production publication.
+Run `bun test src/server/ingestion/importapart` for focused checks. A live soak requires the normal authorized read scope and never implies production publication.

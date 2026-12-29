@@ -348,21 +348,5 @@ The shared contact page is not published as a yard-specific website.
 ## Local verification
 
 ```sh
-KERNEL_API_KEY=... UPULLRPARTS_HISTORY_DATABASE_URL=... UPULLRPARTS_HISTORY_AUTH_TOKEN=... \
-  SKIP_ENV_VALIDATION=1 bun run soak:sources -- --sources=upullrparts --cycles=1
 bun test src/server/ingestion/upullrparts
 ```
-
-Use the test Kernel key, never production's. The two history variables point
-at a database whose published snapshot plans the windows, such as
-production's; it is only read. Without them the soak plans with no snapshot
-and finds its windows by splitting, which costs more searches. The soak runs
-every chunk, round-trips each cursor, keeps the directory chunk's state in
-memory, prints the Kernel browser-seconds and cost it metered, and counts and
-discards inventory. It does not publish database changes, Algolia records, or
-notifications. It opens one billed headful Kernel browser per chunk and takes
-no lease. Run it from an IP that has not just tripped the per-IP block: when a
-canary comes back empty the soak stops and prints the cursor to resume from,
-instead of opening more browsers. It still waits and retries when Kernel
-refuses a browser at the plan's concurrent limit. Delete any browser a stopped
-soak leaves ([browser providers](browser-providers.md)).

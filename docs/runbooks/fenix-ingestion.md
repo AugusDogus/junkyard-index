@@ -57,6 +57,6 @@ All rejected source identities were invalid; no eligible rejected identities app
 bun test src/server/ingestion/fenix-*.test.ts
 ```
 
-For an authorized fresh read-only soak, use `bun run soak:sources -- --sources=fenix --max-pages=1000`. It counts and discards vehicles without database, index or blob writes. Do not rerun a saved qualification crawl merely to reproduce the offline proof.
+  Do not rerun a saved qualification crawl merely to reproduce the offline proof.
 
 Preserve the source disclaimer: placement dates may reflect photo or inventory updates, and customers remove or purchase parts daily. A listed donor or photo does not establish individual part availability.

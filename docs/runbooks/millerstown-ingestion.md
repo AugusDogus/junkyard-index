@@ -118,10 +118,7 @@ unproven checkpoint. Callback failures also return no complete cursor; supplied
 start cursors remain unchanged. Callback consumption cannot alter validated
 terminal counters.
 
-`scripts/soak-millerstown.ts` is a read-only count/discard driver. The caller
-provides the actual connector, callbacks and request gate. It does not write
-inventory, enable the source or start live requests on import. Coordinate a
-separate bounded live soak before using it against native HTTP.
+ 
 
 ## Saved and live verification
 
@@ -149,6 +146,5 @@ Run the focused checks without native HTTP:
 ```sh
 bun test src/server/ingestion/millerstown-*.test.ts
 bun run typecheck
-bunx oxlint --deny-warnings src/server/ingestion/millerstown-*.ts scripts/soak-millerstown.ts
-bunx oxfmt --check src/server/ingestion/millerstown-*.ts scripts/soak-millerstown.ts docs/runbooks/millerstown-ingestion.md
+bunx oxlint --deny-warnings src/server/ingestion/millerstown-*.ts
 ```

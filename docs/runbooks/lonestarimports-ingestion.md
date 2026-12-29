@@ -14,10 +14,4 @@ Chunks allow eight serial GETs with a four-minute deadline. The shared module-wi
 
 Evidence lives under `.scratchpad/provider-coverage/nov14-provider-goal/research/ks_ok_nm_tx/`. The independent offline replay validates receipts and fixture bodies, then exercises the production client, shared gate, durable dispatcher, cursor round trips and terminal validation. See `lonestarimports-root-verification.json` and `lonestarimports-local-admission.json` in the goal directory. Only completed gap sleeps are virtualized; no live HTTP is used.
 
-The count-only soak discards inventory and preserves a paused checkpoint at its GET cap:
-
-```sh
-bun run soak:sources -- --sources=lonestarimports --cycles=1
-```
-
-This command makes live requests. It is an operator diagnostic, not part of offline admission. Qualification does not enable `ingestion-source-lonestarimports`.
+Qualification does not enable `ingestion-source-lonestarimports`.
