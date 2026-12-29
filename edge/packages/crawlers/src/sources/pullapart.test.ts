@@ -1788,4 +1788,238 @@ describe("PULLAPART_SOURCE", () => {
     expect(res.vehicles[0]?.vehicle.vin).toBe("1G1AD5F52A7149231");
     expect(res.vehicles[0]?.vehicle.color).toBe("Red");
   });
+
+  test("does not stall later healthy yards when an earlier yard is held mid-enrichment without onPageFailure", async () => {
+    const yard3 = makeLocation({ locationID: 3, zipCode: "30288" });
+    const yard4 = makeLocation({ locationID: 4, locationName: "Atlanta East", zipCode: "30058" });
+
+    const y3Car1 = makeRawVehicle({
+      locID: 3,
+      ticketID: 7001,
+      lineID: 1,
+      vin: "2HNYD18866H537719",
+    });
+
+    const y3Car2 = makeRawVehicle({
+      locID: 3,
+      ticketID: 7002,
+      lineID: 2,
+      vin: "1HGCM82633A004352",
+    });
+
+    const y4Car1 = makeRawVehicle({
+      locID: 4,
+      locName: "Atlanta East",
+      ticketID: 8001,
+      lineID: 1,
+      vin: "1G1ZB5ST0LF900001",
+    });
+
+    const y4Car2 = makeRawVehicle({
+      locID: 4,
+      locName: "Atlanta East",
+      ticketID: 8002,
+      lineID: 2,
+      vin: "JH4KA7650NC003110",
+    });
+
+    const recording = makeRecording([
+      jsonEntry({
+        url: "https://externalinterchangeservice.pullapart.com/interchange/GetLocations",
+        body: [yard3, yard4],
+      }),
+      jsonEntry({
+        url: "https://inventoryservice.pullapart.com/Make/OnYard?locations=3",
+        body: [makeMake()],
+      }),
+      jsonEntry({
+        url: "https://api.zippopotam.us/us/30288",
+        body: makeZipGeo(),
+      }),
+      jsonEntry({
+        method: "POST",
+        url: "https://inventoryservice.pullapart.com/Vehicle/Search",
+        requestBody: searchBody(3, 6),
+        body: [{ locationID: 3, exact: [y3Car1, y3Car2], other: [], inventory: null }],
+      }),
+      // Yard 3 car 1 detail returns stale cached HIT twice (Age > 43200s): engine holds yard 3
+      // directly via isolateFailedPage without calling onPageFailure, leaving active/queue set.
+      jsonEntry({
+        url: "https://inventoryservice.pullapart.com/VehicleExtendedInfo/3/7001/1",
+        headers: { "cf-cache-status": "HIT", age: "50000" },
+        body: { color: "BLACK" },
+      }),
+      jsonEntry({
+        url: "https://inventoryservice.pullapart.com/VehicleExtendedInfo/3/7001/1",
+        headers: { "cf-cache-status": "HIT", age: "50000" },
+        body: { color: "BLACK" },
+      }),
+      // Healthy Yard 4 must reset active/queue and enrich + publish both of its cars.
+      jsonEntry({
+        url: "https://inventoryservice.pullapart.com/Make/OnYard?locations=4",
+        body: [makeMake()],
+      }),
+      jsonEntry({
+        url: "https://api.zippopotam.us/us/30058",
+        body: makeZipGeo("33.7100", "-84.1000"),
+      }),
+      jsonEntry({
+        method: "POST",
+        url: "https://inventoryservice.pullapart.com/Vehicle/Search",
+        requestBody: searchBody(4, 6),
+        body: [{ locationID: 4, exact: [y4Car1, y4Car2], other: [], inventory: null }],
+      }),
+      jsonEntry({
+        url: "https://inventoryservice.pullapart.com/VehicleExtendedInfo/4/8001/1",
+        body: { color: "BLUE", trim: "LT" },
+      }),
+      jsonEntry({
+        url: "https://imageservice.pullapart.com/img/retrieveimage/?locID=4&ticketID=8001&lineID=1&programID=35&imageIndex=1",
+        body: {
+          webPath: "https://papimages.blob.core.windows.net/carinventory/4/8001.png",
+          filePath: "",
+        },
+      }),
+      jsonEntry({
+        url: "https://inventoryservice.pullapart.com/VehicleExtendedInfo/4/8002/2",
+        body: { color: "WHITE", trim: "EX" },
+      }),
+      jsonEntry({
+        url: "https://imageservice.pullapart.com/img/retrieveimage/?locID=4&ticketID=8002&lineID=2&programID=35&imageIndex=1",
+        body: {
+          webPath: "https://papimages.blob.core.windows.net/carinventory/4/8002.png",
+          filePath: "",
+        },
+      }),
+    ]);
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: PULLAPART_SOURCE,
+        recording,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles.map((v) => v.vehicle.vin).sort()).toEqual([y4Car1.vin, y4Car2.vin].sort());
+
+    if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
+      const y3 = res.finalOutcome.outcomes.find((o) =>
+        VerifiedYardOutcomes.$is("KeptYard")(o) ? o.code === "3" : false,
+      );
+
+      const y4 = res.finalOutcome.outcomes.find((o) =>
+        VerifiedYardOutcomes.$is("AcceptedYard")(o) ? o.yard.code === "4" : false,
+      );
+
+      expect(y3 !== undefined && VerifiedYardOutcomes.$is("KeptYard")(y3)).toBe(true);
+      expect(y4 !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(y4)).toBe(true);
+
+      if (y4 !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(y4)) {
+        expect(y4.observedCount).toBe(2);
+      }
+    }
+  });
+
+  test("does not collide or drop cars when the same row appears in two make searches", async () => {
+    const sharedRow = makeRawVehicle({
+      locID: 3,
+      makeID: 6,
+      makeName: "ACURA",
+      modelID: 10,
+      modelName: "MDX",
+      ticketID: 6001,
+      lineID: 1,
+      vin: "2HNYD18866H537719",
+    });
+
+    const secondCar = makeRawVehicle({
+      locID: 3,
+      makeID: 12,
+      makeName: "SUBARU",
+      modelID: 99,
+      modelName: "OUTBACK",
+      ticketID: 6002,
+      lineID: 2,
+      vin: "4S4BSBNC2G3215403",
+    });
+
+    const recording = makeRecording([
+      jsonEntry({
+        url: "https://externalinterchangeservice.pullapart.com/interchange/GetLocations",
+        body: [makeLocation()],
+      }),
+      jsonEntry({
+        url: "https://inventoryservice.pullapart.com/Make/OnYard?locations=3",
+        body: [makeMake(), makeMake({ makeID: 12, makeName: "SUBARU" })],
+      }),
+      jsonEntry({
+        url: "https://api.zippopotam.us/us/30288",
+        body: makeZipGeo(),
+      }),
+      jsonEntry({
+        method: "POST",
+        url: "https://inventoryservice.pullapart.com/Vehicle/Search",
+        requestBody: searchBody(3, 6),
+        body: [{ locationID: 3, exact: [sharedRow], other: [], inventory: null }],
+      }),
+      jsonEntry({
+        url: "https://inventoryservice.pullapart.com/VehicleExtendedInfo/3/6001/1",
+        body: { color: "BLACK", trim: "Touring" },
+      }),
+      jsonEntry({
+        url: "https://imageservice.pullapart.com/img/retrieveimage/?locID=3&ticketID=6001&lineID=1&programID=35&imageIndex=1",
+        body: {
+          webPath: "https://papimages.blob.core.windows.net/carinventory/3/6001.png",
+          filePath: "",
+        },
+      }),
+      // Make 12 search returns the exact same sharedRow (makeID=6) ahead of secondCar.
+      jsonEntry({
+        method: "POST",
+        url: "https://inventoryservice.pullapart.com/Vehicle/Search",
+        requestBody: searchBody(3, 12),
+        body: [{ locationID: 3, exact: [sharedRow, secondCar], other: [], inventory: null }],
+      }),
+      jsonEntry({
+        url: "https://inventoryservice.pullapart.com/VehicleExtendedInfo/3/6001/1",
+        body: { color: "BLACK", trim: "Touring" },
+      }),
+      jsonEntry({
+        url: "https://imageservice.pullapart.com/img/retrieveimage/?locID=3&ticketID=6001&lineID=1&programID=35&imageIndex=1",
+        body: {
+          webPath: "https://papimages.blob.core.windows.net/carinventory/3/6001.png",
+          filePath: "",
+        },
+      }),
+      jsonEntry({
+        url: "https://inventoryservice.pullapart.com/VehicleExtendedInfo/3/6002/2",
+        body: { color: "SILVER", trim: "Limited" },
+      }),
+      jsonEntry({
+        url: "https://imageservice.pullapart.com/img/retrieveimage/?locID=3&ticketID=6002&lineID=2&programID=35&imageIndex=1",
+        body: {
+          webPath: "https://papimages.blob.core.windows.net/carinventory/3/6002.png",
+          filePath: "",
+        },
+      }),
+    ]);
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: PULLAPART_SOURCE,
+        recording,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles.map((v) => v.vehicle.vin).sort()).toEqual(
+      [sharedRow.vin, secondCar.vin].sort(),
+    );
+    expect(res.vehicles.find((v) => v.vehicle.vin === secondCar.vin)?.vehicle).toMatchObject({
+      color: "Silver",
+      trim: "Limited",
+      imageUrl: "https://papimages.blob.core.windows.net/carinventory/3/6002.png",
+    });
+  });
 });
