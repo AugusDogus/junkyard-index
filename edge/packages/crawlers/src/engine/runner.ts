@@ -26,6 +26,7 @@ import { drainPendingPhotoMirrors, flushPhotoDiagnosticWarnings } from "./runner
 import {
   executeSinglePageStep,
   mergeSyntheticFacts,
+  pageYardCodes,
   realVinIdentity,
   resolveAllYards,
   syntheticFacts,
@@ -424,9 +425,11 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
 
       if (state.doneKeySet.has(nextPage.key)) continue;
 
+      const nextYards = pageYardCodes(nextPage);
+
       if (
-        nextPage.yardCode !== undefined &&
-        state.heldYards.some((e) => e.yardCode === nextPage.yardCode)
+        nextYards.length > 0 &&
+        nextYards.some((code) => state.heldYards.some((e) => e.yardCode === code))
       ) {
         state.doneKeySet.add(nextPage.key);
         continue;

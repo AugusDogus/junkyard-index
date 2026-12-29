@@ -95,6 +95,7 @@ const PartRecordSchema = Schema.Struct({
   pageTotalFailed: Schema.Boolean,
   confirmedEmpty: Schema.Boolean,
   reason: nullStr,
+  excludeVins: Schema.optionalKey(Schema.Array(nonEmpty)),
 });
 
 export type PartRecord = typeof PartRecordSchema.Type;

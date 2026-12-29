@@ -29,6 +29,7 @@ export interface UrgiisTenantConfig {
   readonly transport: TransportKind;
   readonly originLane?: string | undefined;
   readonly modelEncoding?: "literal-ampersand" | undefined;
+  readonly modelPageCap?: number | undefined;
   readonly pageTimeoutMs: number;
   readonly ownerClaims: readonly string[];
   readonly minimumInventory: number;
@@ -116,6 +117,7 @@ export const URGIIS_TENANTS: readonly UrgiisTenantConfig[] = [
     transport: "http",
     origin: "https://eagleautopart.com",
     urgid: "EE52",
+    modelPageCap: 30,
     arrivalsPath: "/recent-arrivals/",
     pageTimeoutMs: 40_000,
     ownerClaims: ["Eagle Auto Parts", "2744 Eagle School Road", "Martinsburg, WV 25404"],
@@ -576,6 +578,7 @@ export const URGIIS_TENANTS: readonly UrgiisTenantConfig[] = [
     transport: "browser",
     origin: "https://dingsautoparts.com",
     urgid: "CT05",
+    modelPageCap: 30,
     arrivalsPath: "/latest-arrivals/",
     pageTimeoutMs: 120_000,
     ownerClaims: ["Ding's Auto Parts", "99 Little Pitch Road", "Litchfield, CT 06759"],

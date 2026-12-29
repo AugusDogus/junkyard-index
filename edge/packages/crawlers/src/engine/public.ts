@@ -7,6 +7,8 @@ export {
   normalizeCanonicalMake,
 } from "@junkyard-index/inventory/canonical-make";
 
+export { VehicleName } from "@junkyard-index/inventory/vehicle-name";
+
 export { Region } from "@junkyard-index/inventory/region";
 
 export { YardService } from "@junkyard-index/inventory/yard-service";
@@ -213,6 +215,7 @@ export const PageRequest = Schema.Struct({
   allowedContentTypes: opt(Schema.Array(Schema.String)),
   streamBody: opt(Schema.Boolean),
   yardCode: opt(Schema.String),
+  yardCodes: opt(Schema.Array(nonEmpty)),
   transport: opt(Schema.Literals(["http", "proxy", "browser"])),
   originLane: opt(Schema.String),
   slice: opt(PageSlice),
@@ -279,6 +282,7 @@ export interface UnreadableSlice {
   readonly model?: string | undefined;
   readonly reason: string;
   readonly advertisedCount?: number | undefined;
+  readonly excludeVins?: readonly string[] | undefined;
 }
 
 export const RosterEnrichmentDiscrepancy = Schema.Struct({
@@ -498,6 +502,7 @@ export interface ReadOutcome<TRow, TState extends JsonValue | undefined = undefi
   readonly claimedTotal?: ClaimedTotal | undefined;
   readonly yardClaimedTotals?: Readonly<Record<string, number>> | undefined;
   readonly unreadable?: UnreadableSlice | undefined;
+  readonly unreadableSlices?: readonly UnreadableSlice[] | undefined;
   readonly enrichmentDiscrepancies?: readonly RosterEnrichmentDiscrepancy[] | undefined;
   readonly empty?: EmptyPageSignal | undefined;
   readonly yardGuardFailure?: YardGuardFailure | undefined;

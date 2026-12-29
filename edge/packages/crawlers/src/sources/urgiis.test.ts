@@ -570,9 +570,23 @@ describe("urgiis unified-engine multi-tenant source", () => {
       "https://norbs.test/parts/FORD/FORD_F150_PICKUP/U1/2016",
     );
 
+    const priorFocusCars = readableVins
+      .slice(0, 8)
+      .map((vin, idx) =>
+        makePriorVehicle(
+          "norbs",
+          vin,
+          2017,
+          "Ford",
+          "Focus",
+          `F${idx}`,
+          `https://norbs.test/parts/FORD/FOCUS/F${idx}/2017`,
+        ),
+      );
+
     const priorState: PriorRunSnapshot = {
       priorCountsByYard: new Map([["norbs", 9]]),
-      priorVehiclesByYard: new Map([["norbs", [priorF150]]]),
+      priorVehiclesByYard: new Map([["norbs", [...priorFocusCars, priorF150]]]),
     };
 
     // Case 1: 2/10 (20% <= 30%) -> Accepted, 8 published + 1 prior F-150 preserved in keptVehicles
@@ -1249,5 +1263,913 @@ describe("urgiis unified-engine multi-tenant source", () => {
     expect(multiChunk.vehicles.map((v) => v.vehicle.vin).sort()).toEqual(
       oneChunk.vehicles.map((v) => v.vehicle.vin).sort(),
     );
+  });
+
+  test("P1 #1: Lentini malformed seller HTML and 25h stale cached model page each hold BOTH Ringoes and Port Murray", async () => {
+    const lentini = makeTenant("lentini", "https://lentini.test", "NJ29", "browser", {
+      arrivalsPath: "/recent-arrivals/",
+      sellerYards: {
+        NJ29: "lentini-ringoes",
+        NJ12: "lentini-ringoes",
+        II08: "lentini-port-murray",
+      },
+      yards: [
+        {
+          code: "lentini-ringoes",
+          name: "Lentini Ringoes",
+          operator: "Lentini Auto Salvage",
+          address: "130 US-202",
+          city: "Ringoes",
+          state: "NJ",
+          postalCode: "08551",
+          lat: 40.44,
+          lng: -74.84,
+          phone: "908-782-2285",
+          email: null,
+          websiteUrl: "https://lentini.test/",
+          initialMinimumCount: 1,
+        },
+        {
+          code: "lentini-port-murray",
+          name: "Lentini Port Murray",
+          operator: "Lentini Auto Salvage",
+          address: "89 Brickyard Rd.",
+          city: "Port Murray",
+          state: "NJ",
+          postalCode: "07865",
+          lat: 40.79,
+          lng: -74.91,
+          phone: "908-689-0233",
+          email: null,
+          websiteUrl: "https://lentini.test/",
+          initialMinimumCount: 1,
+        },
+      ],
+    });
+
+    const sibling = makeTenant("sibling", "https://sibling.test", "SB01", "http");
+    const def = createUrgiisSource({ tenants: [lentini, sibling] });
+
+    const vinPort = makeVin(801);
+    const vinRingoes = makeVin(802);
+    const vinSibling = makeVin(803);
+
+    // (a) Missing </li> on a Lentini seller detail page holds BOTH Ringoes and Port Murray (0 partial publish)
+    // while the unrelated sibling tenant still publishes cleanly.
+    const malformedDetailHtml = `<!doctype html><html><head><script>var urgid = 'NJ29';</script></head><body><div id="iiscont"><input name="stockno" value="S2"><input name="yearin" value="2020"><input name="sellingurgid" value="NJ29"><ul><li class="iispartpagevin">VIN: ${vinRingoes}</ul></div></body></html>`;
+
+    const pagesA = new Map<string, string>([
+      ["https://lentini.test/", ownerHtml("NJ29", lentini.ownerClaims)],
+      [
+        "https://lentini.test/parts/makes/",
+        makesHtml("NJ29", [{ path: "/parts/FORD", label: "FORD", count: 2 }]),
+      ],
+      ["https://lentini.test/recent-arrivals/", classicCardsHtml("NJ29", [], "arrivals")],
+      [
+        "https://lentini.test/parts/FORD",
+        menuHtml("NJ29", [
+          { path: "/parts/FORD/ESCAPE/", label: "ESCAPE", count: 1 },
+          { path: "/parts/FORD/FOCUS/", label: "FOCUS", count: 1 },
+        ]),
+      ],
+      [
+        "https://lentini.test/parts/FORD/ESCAPE/",
+        classicCardsHtml("NJ29", [
+          {
+            vin: vinPort,
+            year: 2021,
+            title: "FORD ESCAPE",
+            stock: "S1",
+            dest: "https://lentini.test/parts/FORD/ESCAPE/S1/2021",
+          },
+        ]),
+      ],
+      [
+        "https://lentini.test/parts/FORD/ESCAPE/S1/2021",
+        detailSellerHtml("NJ29", "S1", 2021, vinPort, "II08"),
+      ],
+      [
+        "https://lentini.test/parts/FORD/FOCUS/",
+        classicCardsHtml("NJ29", [
+          {
+            vin: vinRingoes,
+            year: 2020,
+            title: "FORD FOCUS",
+            stock: "S2",
+            dest: "https://lentini.test/parts/FORD/FOCUS/S2/2020",
+          },
+        ]),
+      ],
+      ["https://lentini.test/parts/FORD/FOCUS/S2/2020", malformedDetailHtml],
+      ["https://sibling.test/", ownerHtml("SB01", sibling.ownerClaims)],
+      [
+        "https://sibling.test/parts/makes/",
+        makesHtml("SB01", [{ path: "/parts/HONDA", label: "HONDA", count: 1 }]),
+      ],
+      ["https://sibling.test/latest-arrivals/", classicCardsHtml("SB01", [], "arrivals")],
+      [
+        "https://sibling.test/parts/HONDA",
+        menuHtml("SB01", [{ path: "/parts/HONDA/CIVIC/", label: "CIVIC", count: 1 }]),
+      ],
+      [
+        "https://sibling.test/parts/HONDA/CIVIC/",
+        classicCardsHtml("SB01", [
+          {
+            vin: vinSibling,
+            year: 2019,
+            title: "HONDA CIVIC",
+            stock: "H1",
+            dest: "https://sibling.test/parts/HONDA/CIVIC/H1/2019",
+          },
+        ]),
+      ],
+    ]);
+
+    const resA = await runFullSource(
+      def,
+      (url) => new Response(pagesA.get(url) ?? "", { status: 200 }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(resA.out)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(resA.out)) {
+      const ringoes = resA.out.outcomes.find(
+        (o) => VerifiedYardOutcomes.$is("KeptYard")(o) && o.code === "lentini-ringoes",
+      );
+
+      const portMurray = resA.out.outcomes.find(
+        (o) => VerifiedYardOutcomes.$is("KeptYard")(o) && o.code === "lentini-port-murray",
+      );
+
+      const sib = resA.out.outcomes.find(
+        (o) => VerifiedYardOutcomes.$is("AcceptedYard")(o) && o.yard.code === "sibling",
+      );
+
+      expect(ringoes !== undefined).toBe(true);
+      expect(portMurray !== undefined).toBe(true);
+      expect(sib !== undefined).toBe(true);
+      expect(resA.vehicles.map((v) => v.vehicle.vin)).toEqual([vinSibling]);
+    }
+
+    // (b) 25-hour stale cached Lentini model page holds BOTH Ringoes and Port Murray (0 partial publish)
+    const resB = await runFullSource(def, (url) => {
+      if (url === "https://lentini.test/parts/FORD/FOCUS/") {
+        return new Response(pagesA.get(url) ?? "", {
+          status: 200,
+          headers: {
+            "content-type": "text/html; charset=utf-8",
+            "cf-cache-status": "HIT",
+            age: String(25 * 3_600),
+          },
+        });
+      }
+
+      return new Response(pagesA.get(url) ?? "", { status: 200 });
+    });
+
+    expect(ChunkRunOutcome.$is("Complete")(resB.out)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(resB.out)) {
+      const ringoes = resB.out.outcomes.find(
+        (o) => VerifiedYardOutcomes.$is("KeptYard")(o) && o.code === "lentini-ringoes",
+      );
+
+      const portMurray = resB.out.outcomes.find(
+        (o) => VerifiedYardOutcomes.$is("KeptYard")(o) && o.code === "lentini-port-murray",
+      );
+
+      expect(ringoes !== undefined).toBe(true);
+      expect(portMurray !== undefined).toBe(true);
+      expect(resB.vehicles.map((v) => v.vehicle.vin)).toEqual([vinSibling]);
+    }
+  });
+
+  test("P1 #2: Lentini unreadable FORD/ESCAPE emits per-yard unreadable slices preserving both Ringoes and Port Murray prior cars", async () => {
+    const lentini = makeTenant("lentini", "https://lentini2.test", "NJ29", "browser", {
+      arrivalsPath: "/recent-arrivals/",
+      sellerYards: {
+        NJ29: "lentini-ringoes",
+        NJ12: "lentini-ringoes",
+        II08: "lentini-port-murray",
+      },
+      yards: [
+        {
+          code: "lentini-ringoes",
+          name: "Lentini Ringoes",
+          operator: "Lentini Auto Salvage",
+          address: "130 US-202",
+          city: "Ringoes",
+          state: "NJ",
+          postalCode: "08551",
+          lat: 40.44,
+          lng: -74.84,
+          phone: "908-782-2285",
+          email: null,
+          websiteUrl: "https://lentini2.test/",
+          initialMinimumCount: 1,
+        },
+        {
+          code: "lentini-port-murray",
+          name: "Lentini Port Murray",
+          operator: "Lentini Auto Salvage",
+          address: "89 Brickyard Rd.",
+          city: "Port Murray",
+          state: "NJ",
+          postalCode: "07865",
+          lat: 40.79,
+          lng: -74.91,
+          phone: "908-689-0233",
+          email: null,
+          websiteUrl: "https://lentini2.test/",
+          initialMinimumCount: 1,
+        },
+      ],
+    });
+
+    const def = createUrgiisSource({ tenants: [lentini] });
+
+    // 10 live Focus cars per yard (80% readable) + 2 prior Escape cars per yard (20% <= 30% unreadable)
+    const ringoesFocus = Array.from({ length: 10 }, (_, i) => ({
+      vin: makeVin(820 + i),
+      stock: `RF${i}`,
+    }));
+
+    const pmFocus = Array.from({ length: 10 }, (_, i) => ({
+      vin: makeVin(840 + i),
+      stock: `PF${i}`,
+    }));
+
+    const ringoesEscape = [makeVin(860), makeVin(861), makeVin(862)];
+    const pmEscape = [makeVin(870), makeVin(871)];
+
+    const priorRingoes: CensusVehicle[] = [
+      ...ringoesFocus.map((c) =>
+        makePriorVehicle(
+          "lentini-ringoes",
+          c.vin,
+          2019,
+          "Ford",
+          "Focus",
+          c.stock,
+          `https://lentini2.test/parts/FORD/FOCUS/${c.stock}/2019`,
+        ),
+      ),
+      ...ringoesEscape.map((vin, i) =>
+        makePriorVehicle(
+          "lentini-ringoes",
+          vin,
+          2018,
+          "Ford",
+          "Escape",
+          `RE${i}`,
+          `https://lentini2.test/parts/FORD/ESCAPE/RE${i}/2018`,
+        ),
+      ),
+    ];
+
+    const priorPm: CensusVehicle[] = [
+      ...pmFocus.map((c) =>
+        makePriorVehicle(
+          "lentini-port-murray",
+          c.vin,
+          2019,
+          "Ford",
+          "Focus",
+          c.stock,
+          `https://lentini2.test/parts/FORD/FOCUS/${c.stock}/2019`,
+        ),
+      ),
+      ...pmEscape.map((vin, i) =>
+        makePriorVehicle(
+          "lentini-port-murray",
+          vin,
+          2018,
+          "Ford",
+          "Escape",
+          `PE${i}`,
+          `https://lentini2.test/parts/FORD/ESCAPE/PE${i}/2018`,
+        ),
+      ),
+    ];
+
+    const priorState: PriorRunSnapshot = {
+      priorCountsByYard: new Map([
+        ["lentini-ringoes", priorRingoes.length],
+        ["lentini-port-murray", priorPm.length],
+      ]),
+      priorVehiclesByYard: new Map([
+        ["lentini-ringoes", priorRingoes],
+        ["lentini-port-murray", priorPm],
+      ]),
+    };
+
+    const htmlMap = new Map<string, string>([
+      ["https://lentini2.test/", ownerHtml("NJ29", lentini.ownerClaims)],
+      [
+        "https://lentini2.test/parts/makes/",
+        makesHtml("NJ29", [{ path: "/parts/FORD", label: "FORD", count: 26 }]),
+      ],
+      ["https://lentini2.test/recent-arrivals/", classicCardsHtml("NJ29", [], "arrivals")],
+      [
+        "https://lentini2.test/parts/FORD",
+        menuHtml("NJ29", [
+          { path: "/parts/FORD/FOCUS/", label: "FOCUS", count: 20 },
+          { path: "/parts/FORD/ESCAPE/", label: "ESCAPE", count: 6 },
+        ]),
+      ],
+      [
+        "https://lentini2.test/parts/FORD/FOCUS/",
+        classicCardsHtml("NJ29", [
+          ...ringoesFocus.map((c) => ({
+            vin: c.vin,
+            year: 2019,
+            title: "FORD FOCUS",
+            stock: c.stock,
+            dest: `https://lentini2.test/parts/FORD/FOCUS/${c.stock}/2019`,
+          })),
+          ...pmFocus.map((c) => ({
+            vin: c.vin,
+            year: 2019,
+            title: "FORD FOCUS",
+            stock: c.stock,
+            dest: `https://lentini2.test/parts/FORD/FOCUS/${c.stock}/2019`,
+          })),
+        ]),
+      ],
+      ["https://lentini2.test/parts/FORD/ESCAPE/", classicCardsHtml("NJ29", [], "model")],
+    ]);
+
+    const res = await runFullSource(
+      def,
+      (url) => {
+        const html = htmlMap.get(url);
+
+        if (html !== undefined) return new Response(html, { status: 200 });
+
+        // Detail rechecks for ESCAPE return 503 so unreadable-slice retention is exercised for BOTH yards.
+        return new Response("unavailable", { status: 503 });
+      },
+      { priorState },
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.out)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(res.out)) {
+      const ringoesAcc = res.out.outcomes.find(
+        (o) => VerifiedYardOutcomes.$is("AcceptedYard")(o) && o.yard.code === "lentini-ringoes",
+      );
+
+      const pmAcc = res.out.outcomes.find(
+        (o) => VerifiedYardOutcomes.$is("AcceptedYard")(o) && o.yard.code === "lentini-port-murray",
+      );
+
+      expect(ringoesAcc !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(ringoesAcc)).toBe(
+        true,
+      );
+      expect(pmAcc !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(pmAcc)).toBe(true);
+
+      if (
+        ringoesAcc !== undefined &&
+        VerifiedYardOutcomes.$is("AcceptedYard")(ringoesAcc) &&
+        pmAcc !== undefined &&
+        VerifiedYardOutcomes.$is("AcceptedYard")(pmAcc)
+      ) {
+        expect(ringoesAcc.keptVehicles.map((k) => k.vin).sort()).toEqual([...ringoesEscape].sort());
+        expect(pmAcc.keptVehicles.map((k) => k.vin).sort()).toEqual([...pmEscape].sort());
+      }
+    }
+  });
+
+  test("P1 #3: unreadable-model retention preserves arrivals-URL prior cars, drops departed cars via detail recheck, and fails closed on counts-without-vehicles", async () => {
+    const norbs = makeTenant("norbs", "https://norbs3.test", "EE91", "proxy");
+    const def = createUrgiisSource({ tenants: [norbs] });
+
+    const focusVins = Array.from({ length: 10 }, (_, i) => makeVin(900 + i));
+    const vinArrivalsUnreadable = makeVin(920);
+    const vinArrivalsReadableDeparted = makeVin(921);
+    const vinUnreadableLive = makeVin(922);
+    const vinUnreadableDeparted = makeVin(923);
+    const vinUnreadableInconclusive = makeVin(924);
+
+    const priorFocus = focusVins.map((vin, i) =>
+      makePriorVehicle(
+        "norbs",
+        vin,
+        2019,
+        "Ford",
+        "Focus",
+        `F${i}`,
+        `https://norbs3.test/parts/FORD/FOCUS/F${i}/2019`,
+      ),
+    );
+
+    const priorArrUnreadable: CensusVehicle = {
+      ...makePriorVehicle(
+        "norbs",
+        vinArrivalsUnreadable,
+        2018,
+        "Ford",
+        "Escape",
+        "A1",
+        "https://norbs3.test/latest-arrivals/",
+      ),
+      stockNumber: null,
+    };
+
+    const priorArrReadableDeparted: CensusVehicle = {
+      ...makePriorVehicle(
+        "norbs",
+        vinArrivalsReadableDeparted,
+        2019,
+        "Ford",
+        "Focus",
+        "A2",
+        "https://norbs3.test/latest-arrivals/",
+      ),
+      stockNumber: null,
+    };
+
+    const priorLive = makePriorVehicle(
+      "norbs",
+      vinUnreadableLive,
+      2017,
+      "Ford",
+      "Escape",
+      "EL1",
+      "https://norbs3.test/parts/FORD/ESCAPE/EL1/2017",
+    );
+
+    const priorDeparted = makePriorVehicle(
+      "norbs",
+      vinUnreadableDeparted,
+      2017,
+      "Ford",
+      "Escape",
+      "ED2",
+      "https://norbs3.test/parts/FORD/ESCAPE/ED2/2017",
+    );
+
+    const priorInconclusive = makePriorVehicle(
+      "norbs",
+      vinUnreadableInconclusive,
+      2017,
+      "Ford",
+      "Escape",
+      "EI3",
+      "https://norbs3.test/parts/FORD/ESCAPE/EI3/2017",
+    );
+
+    const allPrior = [
+      ...priorFocus,
+      priorArrUnreadable,
+      priorArrReadableDeparted,
+      priorLive,
+      priorDeparted,
+      priorInconclusive,
+    ];
+
+    const detailLiveHtml = `<!doctype html><html><head><script>var urgid = 'EE91';</script></head><body><div id="iiscont"><input name="stockno" value="EL1"><input name="yearin" value="2017"><ul><li class="iispartpagevin">VIN: ${vinUnreadableLive}</li></ul></div></body></html>`;
+    const detailGoneHtml = `<!doctype html><html><head><script>var urgid = 'EE91';</script></head><body><div id="iiscont"><h3>No Results.. Try Browsing Our Parts Or Search Again</h3></div></body></html>`;
+
+    const htmlMap = new Map<string, string>([
+      ["https://norbs3.test/", ownerHtml("EE91", norbs.ownerClaims)],
+      [
+        "https://norbs3.test/parts/makes/",
+        makesHtml("EE91", [{ path: "/parts/FORD", label: "FORD", count: 14 }]),
+      ],
+      ["https://norbs3.test/latest-arrivals/", classicCardsHtml("EE91", [], "arrivals")],
+      [
+        "https://norbs3.test/parts/FORD",
+        menuHtml("EE91", [
+          { path: "/parts/FORD/FOCUS/", label: "FOCUS", count: 10 },
+          { path: "/parts/FORD/ESCAPE/", label: "ESCAPE", count: 4 },
+        ]),
+      ],
+      [
+        "https://norbs3.test/parts/FORD/FOCUS/",
+        classicCardsHtml(
+          "EE91",
+          focusVins.map((vin, i) => ({
+            vin,
+            year: 2019,
+            title: "FORD FOCUS",
+            stock: `F${i}`,
+            dest: `https://norbs3.test/parts/FORD/FOCUS/F${i}/2019`,
+          })),
+        ),
+      ],
+      ["https://norbs3.test/parts/FORD/ESCAPE/", classicCardsHtml("EE91", [], "model")],
+      ["https://norbs3.test/parts/FORD/ESCAPE/EL1/2017", detailLiveHtml],
+      ["https://norbs3.test/parts/FORD/ESCAPE/ED2/2017", detailGoneHtml],
+    ]);
+
+    // (a) + (b): Arrivals-URL prior car for unreadable ESCAPE is preserved,
+    // arrivals-URL departed car for readable FOCUS is NOT kept,
+    // confirmed-live ESCAPE detail car is published fresh,
+    // confirmed-departed ESCAPE detail car ("No Results..") is NEITHER published NOR kept,
+    // and 503-inconclusive ESCAPE detail car is preserved in keptVehicles.
+    const res = await runFullSource(
+      def,
+      (url) => {
+        if (url === "https://norbs3.test/parts/FORD/ESCAPE/EI3/2017") {
+          return new Response("unavailable", { status: 503 });
+        }
+
+        return new Response(htmlMap.get(url) ?? "", { status: 200 });
+      },
+      {
+        priorState: {
+          priorCountsByYard: new Map([["norbs", allPrior.length]]),
+          priorVehiclesByYard: new Map([["norbs", allPrior]]),
+        },
+      },
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.out)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(res.out)) {
+      const acc = res.out.outcomes[0];
+      expect(acc !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(acc)).toBe(true);
+
+      if (acc !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(acc)) {
+        const pubVins = new Set(res.vehicles.map((v) => v.vehicle.vin));
+        const keptVins = new Set(acc.keptVehicles.map((k) => k.vin));
+
+        expect(pubVins.has(vinUnreadableLive)).toBe(true);
+        expect(pubVins.has(vinUnreadableDeparted)).toBe(false);
+        expect(keptVins.has(vinUnreadableDeparted)).toBe(false);
+        expect(keptVins.has(vinArrivalsUnreadable)).toBe(true);
+        expect(keptVins.has(vinUnreadableInconclusive)).toBe(true);
+        expect(keptVins.has(vinArrivalsReadableDeparted)).toBe(false);
+      }
+    }
+
+    // (c): Counts-without-vehicles MUST fail closed (hold yard) instead of silently dropping with advertisedCount=0.
+    const countsOnlyRes = await runFullSource(
+      def,
+      (url) => new Response(htmlMap.get(url) ?? "", { status: 200 }),
+      {
+        priorState: {
+          priorCountsByYard: new Map([["norbs", 15]]),
+        },
+      },
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(countsOnlyRes.out)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(countsOnlyRes.out)) {
+      const held = countsOnlyRes.out.outcomes[0];
+      expect(held !== undefined && VerifiedYardOutcomes.$is("KeptYard")(held)).toBe(true);
+
+      if (held !== undefined && VerifiedYardOutcomes.$is("KeptYard")(held)) {
+        expect(held.reason).toBe("unreadable-slice-unmatched-prior");
+      }
+    }
+  });
+
+  test("P1 #4: deterministic FNV-1a 6-day sweep refreshes every model across 6 consecutive UTC days despite daily menu insertions", async () => {
+    const tenant = makeTenant("sweep", "https://sweep.test", "SW01", "http");
+    const def = createUrgiisSource({ tenants: [tenant], sweepDays: 6 });
+
+    const baseModels = Array.from({ length: 12 }, (_, i) => ({
+      path: `/parts/FORD/MODEL_${String(i).padStart(2, "0")}/`,
+      label: `MODEL ${String(i).padStart(2, "0")}`,
+      vin: makeVin(950 + i),
+      stock: `M${i}`,
+    }));
+
+    const refreshed = new Set<string>();
+    const startUtcDayMs = Date.parse("2026-12-20T06:00:00.000Z");
+
+    for (let dayOffset = 0; dayOffset < 6; dayOffset += 1) {
+      // Insert a brand-new earlier model at the front of the menu every day so menu indices shift!
+      const inserted = Array.from({ length: dayOffset + 1 }, (_, j) => ({
+        path: `/parts/FORD/AAA_NEW_${j}/`,
+        label: `AAA NEW ${j}`,
+        vin: makeVin(970 + j),
+        stock: `N${j}`,
+      }));
+
+      const todayModels = [...inserted, ...baseModels];
+
+      const priorVehicles = baseModels.map((m) =>
+        makePriorVehicle(
+          "sweep",
+          m.vin,
+          2020,
+          "Ford",
+          m.label,
+          m.stock,
+          `https://sweep.test${m.path}${m.stock}/2020`,
+        ),
+      );
+
+      const htmlMap = new Map<string, string>([
+        ["https://sweep.test/", ownerHtml("SW01", tenant.ownerClaims)],
+        [
+          "https://sweep.test/parts/makes/",
+          makesHtml("SW01", [{ path: "/parts/FORD", label: "FORD", count: todayModels.length }]),
+        ],
+        ["https://sweep.test/latest-arrivals/", classicCardsHtml("SW01", [], "arrivals")],
+        [
+          "https://sweep.test/parts/FORD",
+          menuHtml(
+            "SW01",
+            todayModels.map((m) => ({ path: m.path, label: m.label, count: 1 })),
+          ),
+        ],
+        ...todayModels.map(
+          (m) =>
+            [
+              `https://sweep.test${m.path}`,
+              classicCardsHtml("SW01", [
+                {
+                  vin: m.vin,
+                  year: 2020,
+                  title: `FORD ${m.label}`,
+                  stock: m.stock,
+                  dest: `https://sweep.test${m.path}${m.stock}/2020`,
+                },
+              ]),
+            ] as const,
+        ),
+      ]);
+
+      const res = await runFullSource(
+        def,
+        (url) => new Response(htmlMap.get(url) ?? "", { status: 200 }),
+        {
+          baseTimeMs: startUtcDayMs + dayOffset * 86_400_000,
+          priorState: {
+            priorCountsByYard: new Map([["sweep", priorVehicles.length]]),
+            priorVehiclesByYard: new Map([["sweep", priorVehicles]]),
+          },
+        },
+      );
+
+      expect(ChunkRunOutcome.$is("Complete")(res.out)).toBe(true);
+
+      for (const m of baseModels) {
+        if (res.callsByTransport.http.includes(`https://sweep.test${m.path}`)) {
+          refreshed.add(m.path);
+        }
+      }
+    }
+
+    expect(refreshed.size).toBe(baseModels.length);
+  });
+
+  test("P1 #5: short model page (United F-150 410 -> 12) is held/unreadable, Eagle 30-card cap passes cleanly, and dropped well-stocked makes hold tenant", async () => {
+    // (a) United F-150 410 badge -> 12 rendered cards MUST NOT be accepted as complete (retries + holds).
+    const united = makeTenant("united", "https://united5.test", "OH09", "browser");
+    const unitedDef = createUrgiisSource({ tenants: [united] });
+
+    const f150Cards = Array.from({ length: 12 }, (_, i) => ({
+      vin: makeVin(1000 + i),
+      year: 2019,
+      title: "FORD F150 PICKUP",
+      stock: `U${i}`,
+      dest: `https://united5.test/parts/FORD/FORD_F150_PICKUP/U${i}/2019`,
+    }));
+
+    const focusCards = Array.from({ length: 10 }, (_, i) => ({
+      vin: makeVin(1020 + i),
+      year: 2018,
+      title: "FORD FOCUS",
+      stock: `UF${i}`,
+      dest: `https://united5.test/parts/FORD/FOCUS/UF${i}/2018`,
+    }));
+
+    const shortPages = new Map<string, string>([
+      ["https://united5.test/", ownerHtml("OH09", united.ownerClaims)],
+      [
+        "https://united5.test/parts/makes/",
+        makesHtml("OH09", [{ path: "/parts/FORD", label: "FORD", count: 420 }]),
+      ],
+      ["https://united5.test/latest-arrivals/", classicCardsHtml("OH09", [], "arrivals")],
+      [
+        "https://united5.test/parts/FORD",
+        menuHtml("OH09", [
+          { path: "/parts/FORD/FORD_F150_PICKUP/", label: "FORD F150 PICKUP", count: 410 },
+          { path: "/parts/FORD/FOCUS/", label: "FOCUS", count: 10 },
+        ]),
+      ],
+      ["https://united5.test/parts/FORD/FORD_F150_PICKUP/", classicCardsHtml("OH09", f150Cards)],
+      ["https://united5.test/parts/FORD/FOCUS/", classicCardsHtml("OH09", focusCards)],
+    ]);
+
+    const shortRes = await runFullSource(
+      unitedDef,
+      (url) => new Response(shortPages.get(url) ?? "", { status: 200 }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(shortRes.out)).toBe(true);
+    // Retried the truncated F-150 page before failing closed.
+    expect(
+      shortRes.callsByTransport.browser.filter(
+        (u) => u === "https://united5.test/parts/FORD/FORD_F150_PICKUP/",
+      ).length,
+    ).toBe(2);
+
+    // (b) Eagle modelPageCap=30: 30 cards vs badge 62 passes cleanly while 12 cards vs 30 cap fails.
+    const eagle = makeTenant("eagle", "https://eagle5.test", "EE52", "http", { modelPageCap: 30 });
+    const eagleDef = createUrgiisSource({ tenants: [eagle] });
+
+    const eagle30Cards = Array.from({ length: 30 }, (_, i) => ({
+      vin: makeVin(1100 + i),
+      year: 2018,
+      title: "FORD ESCAPE",
+      stock: `E${i}`,
+      dest: `https://eagle5.test/parts/FORD/ESCAPE/E${i}/2018`,
+    }));
+
+    const eagleOtherModels = Array.from({ length: 12 }, (_, m) => {
+      const cards = Array.from({ length: 25 }, (_, i) => ({
+        vin: makeVin(2000 + m * 30 + i),
+        year: 2017,
+        title: `FORD M${m}`,
+        stock: `EM${m}_${i}`,
+        dest: `https://eagle5.test/parts/FORD/M${m}/EM${m}_${i}/2017`,
+      }));
+
+      return { path: `/parts/FORD/M${m}/`, label: `M${m}`, cards };
+    });
+
+    const eaglePages = new Map<string, string>([
+      ["https://eagle5.test/", ownerHtml("EE52", eagle.ownerClaims)],
+      [
+        "https://eagle5.test/parts/makes/",
+        makesHtml("EE52", [{ path: "/parts/FORD", label: "FORD", count: 62 + 12 * 25 }]),
+      ],
+      ["https://eagle5.test/latest-arrivals/", classicCardsHtml("EE52", [], "arrivals")],
+      [
+        "https://eagle5.test/parts/FORD",
+        menuHtml("EE52", [
+          { path: "/parts/FORD/ESCAPE/", label: "ESCAPE", count: 62 },
+          ...eagleOtherModels.map((m) => ({ path: m.path, label: m.label, count: 25 })),
+        ]),
+      ],
+      ["https://eagle5.test/parts/FORD/ESCAPE/", classicCardsHtml("EE52", eagle30Cards)],
+      ...eagleOtherModels.map(
+        (m) => [`https://eagle5.test${m.path}`, classicCardsHtml("EE52", m.cards)] as const,
+      ),
+    ]);
+
+    const eagleOk = await runFullSource(
+      eagleDef,
+      (url) => new Response(eaglePages.get(url) ?? "", { status: 200 }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(eagleOk.out)).toBe(true);
+    expect(eagleOk.vehicles).toHaveLength(30 + 12 * 25);
+
+    // Eagle truncating to 12 of 30 capped cards triggers retry + short-page unreadable guard.
+    const eagleShortRes = await runFullSource(eagleDef, (url) => {
+      if (url === "https://eagle5.test/parts/FORD/ESCAPE/") {
+        return new Response(classicCardsHtml("EE52", eagle30Cards.slice(0, 12)), { status: 200 });
+      }
+
+      return new Response(eaglePages.get(url) ?? "", { status: 200 });
+    });
+
+    expect(
+      eagleShortRes.callsByTransport.http.filter(
+        (u) => u === "https://eagle5.test/parts/FORD/ESCAPE/",
+      ).length,
+    ).toBe(2);
+
+    // (c) United dropping Chevrolet + Mercedes (well-stocked makes) holds tenant even when aggregate coverage > 85%.
+    const priorUnited: CensusVehicle[] = [
+      ...Array.from({ length: 90 }, (_, i) =>
+        makePriorVehicle(
+          "united",
+          makeVin(1200 + i),
+          2018,
+          "Ford",
+          "Focus",
+          `FD${i}`,
+          `https://united5.test/parts/FORD/FOCUS/FD${i}/2018`,
+        ),
+      ),
+      ...Array.from({ length: 90 }, (_, i) =>
+        makePriorVehicle(
+          "united",
+          makeVin(1300 + i),
+          2018,
+          "Toyota",
+          "Camry",
+          `TY${i}`,
+          `https://united5.test/parts/TOYOTA/CAMRY/TY${i}/2018`,
+        ),
+      ),
+      ...Array.from({ length: 90 }, (_, i) =>
+        makePriorVehicle(
+          "united",
+          makeVin(1400 + i),
+          2018,
+          "Honda",
+          "Civic",
+          `HN${i}`,
+          `https://united5.test/parts/HONDA/CIVIC/HN${i}/2018`,
+        ),
+      ),
+      ...Array.from({ length: 90 }, (_, i) =>
+        makePriorVehicle(
+          "united",
+          makeVin(1500 + i),
+          2018,
+          "Nissan",
+          "Altima",
+          `NS${i}`,
+          `https://united5.test/parts/NISSAN/ALTIMA/NS${i}/2018`,
+        ),
+      ),
+      ...Array.from({ length: 20 }, (_, i) =>
+        makePriorVehicle(
+          "united",
+          makeVin(1600 + i),
+          2018,
+          "Chevrolet",
+          "Malibu",
+          `CH${i}`,
+          `https://united5.test/parts/CHEVROLET/MALIBU/CH${i}/2018`,
+        ),
+      ),
+      ...Array.from({ length: 12 }, (_, i) =>
+        makePriorVehicle(
+          "united",
+          makeVin(1650 + i),
+          2018,
+          "Mercedes-Benz",
+          "C300",
+          `MB${i}`,
+          `https://united5.test/parts/MERCEDES/C300/MB${i}/2018`,
+        ),
+      ),
+    ];
+
+    // 360 / 392 = 91.8% aggregate vehicle coverage (>= 85%) and 4 / 6 = 66.7%... add 4 more small makes so make count >= 80% too!
+    const extraMakes = ["Subaru", "Mazda", "Kia", "Hyundai", "Jeep", "Dodge"] as const;
+
+    for (let m = 0; m < extraMakes.length; m += 1) {
+      const mk = extraMakes[m] ?? "Subaru";
+
+      for (let i = 0; i < 2; i += 1) {
+        priorUnited.push(
+          makePriorVehicle(
+            "united",
+            makeVin(1700 + m * 10 + i),
+            2018,
+            mk,
+            "Base",
+            `EX${m}_${i}`,
+            `https://united5.test/parts/${mk.toUpperCase()}/BASE/EX${m}_${i}/2018`,
+          ),
+        );
+      }
+    }
+
+    // 10 of 12 makes present (83.3% >= 80%) and 372 / 404 = 92.1% vehicles (>= 85%),
+    // yet Chevrolet (20) + Mercedes-Benz (12) vanished -> MUST hold!
+    const droppedMakesPages = new Map<string, string>([
+      ["https://united5.test/", ownerHtml("OH09", united.ownerClaims)],
+      [
+        "https://united5.test/parts/makes/",
+        makesHtml("OH09", [
+          { path: "/parts/FORD", label: "FORD", count: 90 },
+          { path: "/parts/TOYOTA", label: "TOYOTA", count: 90 },
+          { path: "/parts/HONDA", label: "HONDA", count: 90 },
+          { path: "/parts/NISSAN", label: "NISSAN", count: 90 },
+          ...extraMakes.map((mk) => ({
+            path: `/parts/${mk.toUpperCase()}`,
+            label: mk.toUpperCase(),
+            count: 2,
+          })),
+        ]),
+      ],
+    ]);
+
+    const droppedRes = await runFullSource(
+      unitedDef,
+      (url) => new Response(droppedMakesPages.get(url) ?? "", { status: 200 }),
+      {
+        priorState: {
+          priorCountsByYard: new Map([["united", priorUnited.length]]),
+          priorVehiclesByYard: new Map([["united", priorUnited]]),
+        },
+      },
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(droppedRes.out)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(droppedRes.out)) {
+      const held = droppedRes.out.outcomes[0];
+      expect(held !== undefined && VerifiedYardOutcomes.$is("KeptYard")(held)).toBe(true);
+
+      if (held !== undefined && VerifiedYardOutcomes.$is("KeptYard")(held)) {
+        expect(held.reason).toBe("below-minimum-floor");
+        expect(held.detail).toContain("disappeared makes");
+      }
+    }
   });
 });

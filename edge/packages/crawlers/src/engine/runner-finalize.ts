@@ -1,5 +1,6 @@
 import { normalizeCanonicalMake } from "@junkyard-index/inventory/canonical-make";
 import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
+import { VehicleName } from "@junkyard-index/inventory/vehicle-name";
 import { Effect } from "effect";
 import { VerifiedYardOutcomes } from "./brand.ts";
 import { ENGINE_LIMITS, EngineLimits } from "./limits.ts";
@@ -165,20 +166,90 @@ function indexUniqueStocks(vehicles: readonly CensusVehicle[]) {
   return map;
 }
 
+function sliceModelKey(make: string, model: string): string | null {
+  const mk = VehicleName.makeKey(make);
+
+  if (!mk) return null;
+
+  const trimmedMake = make.trim();
+  const trimmedModel = model.trim();
+
+  const stripped =
+    trimmedMake.length > 0 && trimmedModel.toUpperCase().startsWith(`${trimmedMake.toUpperCase()} `)
+      ? trimmedModel.slice(trimmedMake.length).trim()
+      : trimmedModel;
+
+  const md = VehicleName.modelKey(make, stripped) ?? VehicleName.modelKey(make, trimmedModel);
+
+  return md ? `${mk}\0${md}` : null;
+}
+
+function isNonModelPriorUrl(
+  detailsUrl: string | null,
+  sharedDetailsUrls: ReadonlySet<string> | undefined,
+): boolean {
+  if (detailsUrl === null || detailsUrl.trim().length === 0) return true;
+
+  return sharedDetailsUrls?.has(detailsUrl.trim()) === true;
+}
+
 function matchSlicePrior(
   yardCode: string,
   part: PartRecord,
   sliceIndex: ReadonlyMap<string, readonly CensusVehicle[]>,
   priorVehicles: readonly CensusVehicle[],
+  sharedDetailsUrls: ReadonlySet<string> | undefined,
+  readModelKeys: ReadonlySet<string>,
 ): readonly CensusVehicle[] {
   const byKey = sliceIndex.get(`${yardCode}::${part.partKey}`.toLowerCase());
 
   if (byKey && byKey.length > 0) return byKey;
 
+  const sliceMakeKey = part.make !== null ? VehicleName.makeKey(part.make) : null;
+
+  const targetModelKey =
+    part.make !== null && part.model !== null ? sliceModelKey(part.make, part.model) : null;
+
+  const matchesNonModelPrior = (v: CensusVehicle): boolean => {
+    if (!isNonModelPriorUrl(v.detailsUrl, sharedDetailsUrls)) return false;
+
+    if (sliceMakeKey === null) return false;
+
+    const vMakeKey = VehicleName.makeKey(v.make);
+
+    const vSourceMakeKey =
+      v.sourceMake !== null && v.sourceMake !== undefined && v.sourceMake.trim().length > 0
+        ? VehicleName.makeKey(v.sourceMake)
+        : null;
+
+    if (vMakeKey !== sliceMakeKey && vSourceMakeKey !== sliceMakeKey) return false;
+
+    const primaryKey = sliceModelKey(v.make, v.model);
+    const sourceKey = vSourceMakeKey !== null ? sliceModelKey(v.sourceMake ?? "", v.model) : null;
+
+    if (
+      targetModelKey !== null &&
+      (primaryKey === targetModelKey || sourceKey === targetModelKey)
+    ) {
+      return true;
+    }
+
+    // Fallback matching legacy urgiis-kept-yards.ts: an arrivals-URL prior car
+    // whose make matches the unreadable slice and whose VPIC-normalized model
+    // (e.g. Dodge Ram <-> DODGE 1500 PICKUP) was not read in full during this run.
+    const matchedReadModel =
+      (primaryKey !== null && readModelKeys.has(primaryKey)) ||
+      (sourceKey !== null && readModelKeys.has(sourceKey));
+
+    return !matchedReadModel;
+  };
+
   if (part.partKey.startsWith("https://") || part.partKey.startsWith("http://")) {
     const prefix = part.partKey.endsWith("/") ? part.partKey : `${part.partKey}/`;
 
-    return priorVehicles.filter((v) => v.detailsUrl?.startsWith(prefix) === true);
+    return priorVehicles.filter(
+      (v) => v.detailsUrl?.startsWith(prefix) === true || matchesNonModelPrior(v),
+    );
   }
 
   if (part.partKey.startsWith("/")) {
@@ -187,7 +258,7 @@ function matchSlicePrior(
     return priorVehicles.filter((v) => {
       const parsed = v.detailsUrl !== null ? URL.parse(v.detailsUrl) : null;
 
-      return parsed !== null && parsed.pathname.startsWith(prefix);
+      return (parsed !== null && parsed.pathname.startsWith(prefix)) || matchesNonModelPrior(v);
     });
   }
 
@@ -687,6 +758,24 @@ function evaluateYard<TState extends JsonValue | undefined>(
     ? `${yard.code}: page stated total disagreed with unique vehicles read.`
     : null;
 
+  const readModelKeys = new Set<string>();
+
+  for (const s of sliceParts) {
+    if (s.failedOrIncomplete || s.emptyUnconfirmed || s.pageTotalFailed) continue;
+
+    if (s.make !== null && s.model !== null) {
+      const k = sliceModelKey(s.make, s.model);
+
+      if (k !== null) readModelKeys.add(k);
+    }
+  }
+
+  for (const e of publishedEntries) {
+    const k = sliceModelKey(e.vehicle.make, e.vehicle.model);
+
+    if (k !== null) readModelKeys.add(k);
+  }
+
   for (const slice of sliceParts) {
     const sliceKey = slice.partKey.toLowerCase();
     const unique = (pubByPart.get(sliceKey) ?? 0) + slice.crossSliceObserved;
@@ -706,7 +795,24 @@ function evaluateYard<TState extends JsonValue | undefined>(
 
     if (!notRead) continue;
 
-    const matched = matchSlicePrior(yard.code, slice, sliceIndex, priorVehicles);
+    const excludedSet =
+      slice.excludeVins !== undefined && slice.excludeVins.length > 0
+        ? new Set(slice.excludeVins.map(vinKey))
+        : null;
+
+    const rawMatched = matchSlicePrior(
+      yard.code,
+      slice,
+      sliceIndex,
+      priorVehicles,
+      sharedDetailsUrls,
+      readModelKeys,
+    );
+
+    const matched =
+      excludedSet !== null
+        ? rawMatched.filter((pv) => !excludedSet.has(vinKey(pv.vin)))
+        : rawMatched;
 
     if (slice.failedOrIncomplete) {
       if (slice.claimedTotal === null || matched.length < slice.claimedTotal)

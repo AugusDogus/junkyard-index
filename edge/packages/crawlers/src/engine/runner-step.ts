@@ -230,6 +230,12 @@ function targetYards(
   return [...yardByCode.keys()];
 }
 
+export function pageYardCodes(page: PageRequest): readonly string[] {
+  if (page.yardCodes !== undefined && page.yardCodes.length > 0) return page.yardCodes;
+
+  return page.yardCode !== undefined ? [page.yardCode] : [];
+}
+
 function isolateFailedPage<TRow, TState extends JsonValue | undefined>(
   ctx: PageStepContext<TRow, TState>,
   yardReason: "transport-blocked" | "unreadable-opening",
@@ -254,21 +260,25 @@ function isolateFailedPage<TRow, TState extends JsonValue | undefined>(
     return { kind: "next" };
   };
 
-  if (page.yardCode !== undefined && page.slice !== undefined) {
-    const sp = getPart(state.partRecords, page.yardCode, page.slice.key, page.slice);
-    sp.failedOrIncomplete = true;
-    sp.reason ??= detail;
-    getPart(state.partRecords, page.yardCode, YARD_PART_KEY).pagesCompleted += 1;
+  const pageYards = pageYardCodes(page);
 
-    if (sp.claimedTotal === null) {
-      holdYard(state.heldYards, page.yardCode, yardReason, detail);
+  if (pageYards.length > 0 && page.slice !== undefined) {
+    for (const code of pageYards) {
+      const sp = getPart(state.partRecords, code, page.slice.key, page.slice);
+      sp.failedOrIncomplete = true;
+      sp.reason ??= detail;
+      getPart(state.partRecords, code, YARD_PART_KEY).pagesCompleted += 1;
+
+      if (sp.claimedTotal === null) {
+        holdYard(state.heldYards, code, yardReason, detail);
+      }
     }
 
     return done();
   }
 
-  if (page.yardCode !== undefined) {
-    holdYard(state.heldYards, page.yardCode, yardReason, detail);
+  if (pageYards.length > 0) {
+    for (const code of pageYards) holdYard(state.heldYards, code, yardReason, detail);
 
     return done();
   }
@@ -867,13 +877,7 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
       !isPhotoHeadCheck && hasGuardFailure(current) && PageBody.isServedFromCache(body.cache);
 
     const isUnvalidatedCachedEmpty = (body: PageBody, current: ReadOutcome<TRow, TState>) => {
-      if (
-        (current.cars?.length ?? 0) > 0 ||
-        (current.rejected?.length ?? 0) > 0 ||
-        current.unreadable !== undefined
-      ) {
-        return false;
-      }
+      if ((current.cars?.length ?? 0) > 0) return false;
 
       const cf = body.cache.cfCacheStatus?.trim().toUpperCase() ?? null;
 
@@ -929,7 +933,8 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
               (retry.success.outcome.cars?.length ?? 0) > 0 ||
               retry.success.outcome.empty?.kind === "confirmed-empty") &&
               retry.success.outcome.empty?.kind !== "transient-empty" &&
-              retry.success.outcome.unreadable === undefined))
+              retry.success.outcome.unreadable === undefined &&
+              (retry.success.outcome.unreadableSlices?.length ?? 0) === 0))
         ) {
           pageBody = retry.success.body;
           outcome = retry.success.outcome;
@@ -976,23 +981,35 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
 
     const emittedCars = outcome.cars ?? [];
 
-    if (outcome.unreadable !== undefined) {
-      const u = outcome.unreadable;
+    const unreadableSlices = [
+      ...(outcome.unreadable !== undefined ? [outcome.unreadable] : []),
+      ...(outcome.unreadableSlices ?? []),
+    ];
 
-      if (yardByCode.has(u.yardCode)) {
-        const sp = getPart(state.partRecords, u.yardCode, u.sliceKey, u);
-        sp.failedOrIncomplete = true;
-        sp.reason ??= u.reason;
-      } else {
-        const d = isolateFailedPage(
-          ctx,
-          "unreadable-opening",
-          `Unreadable slice referenced unknown yard "${u.yardCode}".`,
-          "hold-all",
-          false,
-        );
+    if (unreadableSlices.length > 0) {
+      for (const u of unreadableSlices) {
+        if (yardByCode.has(u.yardCode)) {
+          const sp = getPart(state.partRecords, u.yardCode, u.sliceKey, u);
+          sp.failedOrIncomplete = true;
+          sp.reason ??= u.reason;
 
-        if (d.kind !== "next") return d;
+          if (u.excludeVins !== undefined && u.excludeVins.length > 0) {
+            const merged = new Set(sp.excludeVins ?? []);
+
+            for (const vin of u.excludeVins) merged.add(vin);
+            sp.excludeVins = [...merged];
+          }
+        } else {
+          const d = isolateFailedPage(
+            ctx,
+            "unreadable-opening",
+            `Unreadable slice referenced unknown yard "${u.yardCode}".`,
+            "hold-all",
+            false,
+          );
+
+          if (d.kind !== "next") return d;
+        }
       }
     } else if (outcome.empty?.kind === "transient-empty") {
       const d = isolateFailedPage(
@@ -1051,6 +1068,10 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
 
     const touched = new Set<string>(obs.pageVinsByYard.keys());
 
+    for (const u of unreadableSlices) {
+      if (yardByCode.has(u.yardCode)) touched.add(u.yardCode);
+    }
+
     if (page.yardCode !== undefined && yardByCode.has(page.yardCode)) touched.add(page.yardCode);
     else if (page.yardCode === undefined && isCarPage)
       for (const y of allYards) touched.add(y.code);
@@ -1071,7 +1092,7 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
           ? emittedCars.length === 0
           : emittedCars.every((c) => c.yardCode !== yardCode)) &&
         outcome.empty?.kind !== "confirmed-empty" &&
-        outcome.unreadable === undefined;
+        unreadableSlices.length === 0;
 
       const yp = getPart(state.partRecords, yardCode, YARD_PART_KEY);
 
