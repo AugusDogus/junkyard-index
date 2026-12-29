@@ -13,6 +13,8 @@ import {
   type ProviderHostStore,
 } from "./provider-host-slot";
 import { URGIIS_TENANTS } from "./urgiis-configuration";
+import { INGESTION_SOURCES } from "~/lib/ingestion-source";
+import { URG_SHARED_SERVERS } from "@junkyard-index/inventory/shared-upstream-servers";
 import { readUrgiisPage } from "./urgiis-client";
 import { fetchJolietSearch } from "./joliet-client";
 import { fetchLittletonSearch } from "./littleton-client";
@@ -88,6 +90,22 @@ test("URG hosts share a lane only with hosts on the same origin server, while Vi
     sharedProviderHostPolicy("https://vinplus.texnrewards.com/parts/joliet"),
   ).toBeNull();
   expect(sharedProviderHostPolicy("https://example.com/")).toBeNull();
+});
+
+test("every registered URG host resolves to its server's lane and is its yard's real address", () => {
+  for (const { server, hosts } of URG_SHARED_SERVERS)
+    for (const entry of hosts) {
+      expect(INGESTION_SOURCES.map(String)).toContain(entry.source);
+      expect(sharedProviderHostPolicy("https://" + entry.host)?.key).toBe(
+        `urg:${server}`,
+      );
+      if (!("tenant" in entry)) continue;
+      const tenant = URGIIS_TENANTS.find(({ code }) => code === entry.tenant);
+      if (!tenant) throw new Error(`Unknown URG IIS tenant ${entry.tenant}`);
+      expect(new URL(tenant.origin).hostname.replace(/^www\./, "")).toBe(
+        entry.host,
+      );
+    }
 });
 
 test("deployed URG and every VinPlus API client fail closed when the lease store fails", async () => {
