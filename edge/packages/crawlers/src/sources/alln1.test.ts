@@ -106,7 +106,7 @@ describe("ALLN1_SOURCE", () => {
     }
   });
 
-  test("holds yard on owner-guard change and rejects cached or cb-mismatched inventory response", async () => {
+  test("holds yard on owner-guard change, rejects x-cache HIT without Age, and rotates cb nonce on retry", async () => {
     const badOwnerRec: RecordedRun = {
       source: "alln1",
       day: DAY,
@@ -129,36 +129,99 @@ describe("ALLN1_SOURCE", () => {
       }
     }
 
-    const cachedRec: RecordedRun = {
+    // Retry after HTTP 503 must generate a fresh cb token (never reused), and x-cache: HIT without Age fails closed!
+    const seenCbTokens: string[] = [];
+
+    const xCacheHitRec: RecordedRun = {
       source: "alln1",
       day: DAY,
-      runId: "alln1-cached",
+      runId: "alln1-xcache-hit",
       pages: [makePage(`${ORIGIN}/`, VALID_OWNER)],
     };
 
-    const cachedRes = await Effect.runPromise(
+    const xCacheRes = await Effect.runPromise(
       replayRecordedRun({
         definition: ALLN1_SOURCE,
-        recording: cachedRec,
+        recording: xCacheHitRec,
         wrapFetch: (base) => async (u, init) => {
           const url = u instanceof URL ? u.href : u;
 
           if (url === `${ORIGIN}/`) return base(u, init);
-          const html = `<html><head><script>var iisupullurgid = 'MO42';</script></head><body><p>${URG_INVENTORY_STATEMENT}</p><form class="iis-upull-search-form" method="get" action="/inventory/ANY/ANY/"><input name="k" value="1"><input name="view" value="table"><input name="search" value=""><input name="cb" value="wrongnonce"></form></body></html>`;
+          const cb = new URL(url).searchParams.get("cb") ?? "";
+          seenCbTokens.push(cb);
 
-          return new Response(html, {
+          if (seenCbTokens.length === 1) {
+            return new Response("Service Unavailable", { status: 503 });
+          }
+
+          const html = `<html><head><script>var iisupullurgid = 'MO42';</script></head><body><p>${URG_INVENTORY_STATEMENT}</p><form class="iis-upull-search-form" method="get" action="/inventory/ANY/ANY/"><input name="k" value="1"><input name="view" value="table"><input name="search" value=""><input name="cb" value="${cb}"></form></body></html>`;
+
+          // x-cache: HIT with NO Age header must fail closed!
+          const res = new Response(html, {
             status: 200,
-            headers: { "content-type": "text/html", age: "0" },
+            headers: { "content-type": "text/html", "x-cache": "HIT" },
           });
+
+          Object.defineProperty(res, "url", { value: url });
+
+          return res;
         },
       }),
     );
 
-    expect(ChunkRunOutcome.$is("Failed")(cachedRes.finalOutcome)).toBe(true);
+    expect(seenCbTokens.length).toBe(2);
+    expect(seenCbTokens[0]?.length).toBeGreaterThan(0);
+    expect(seenCbTokens[1]).not.toBe(seenCbTokens[0]);
+    expect(ChunkRunOutcome.$is("Failed")(xCacheRes.finalOutcome)).toBe(true);
+  });
 
-    if (ChunkRunOutcome.$is("Failed")(cachedRes.finalOutcome)) {
-      const outcome = cachedRes.finalOutcome.outcomes[0];
-      expect(outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)).toBe(true);
-    }
+  test("rejects page 2 repeating page 1 rows", async () => {
+    const makeAlln1Rows = (count: number) =>
+      Array.from({ length: count }, (_, i) => {
+        const stock = `26${String(1000 + i).padStart(4, "0")}`;
+
+        return `<tr><th></th><td>2012</td><td>HONDA</td><td>CIVIC</td><td>10</td><td>2026-12-20</td><td>1HGCM82633A${String(i).padStart(6, "0")}</td><td>${stock}</td><td></td></tr>`;
+      }).join("");
+
+    const page1Rows = makeAlln1Rows(500);
+
+    const makeAlln1PageHtml = (page: number, cb: string) => {
+      const nav = `<nav class="iis-upull-pagination-wrapper"><ul>${page === 2 ? `<li><a href="${ORIGIN}/inventory/ANY/ANY/?k=1&view=table&cb=${cb}">&laquo; Previous</a></li>` : ""}<li class="${page === 1 ? "active" : ""}"><a href="${ORIGIN}/inventory/ANY/ANY/?k=1&view=table&cb=${cb}">1</a></li><li class="${page === 2 ? "active" : ""}"><a href="${ORIGIN}/inventory/ANY/ANY/?k=1&view=table&cb=${cb}&pagenum=2">2</a></li>${page === 1 ? `<li><a href="${ORIGIN}/inventory/ANY/ANY/?k=1&view=table&cb=${cb}&pagenum=2">Next &raquo;</a></li>` : ""}</ul></nav>`;
+
+      return `<html><head><script>var iisupullurgid = 'MO42';</script></head><body><p>${URG_INVENTORY_STATEMENT}</p><form class="iis-upull-search-form" method="get" action="/inventory/ANY/ANY/"><input name="k" value="1"><input name="view" value="table"><input name="search" value=""><input name="cb" value="${cb}"></form>${nav}${nav}<table class="IISUpullTable" data-toggle="table" data-pagination="true" data-side-pagination="client"><thead><tr><th>Image</th><th>Year</th><th>Make</th><th>Model</th><th>Row</th><th>Date</th><th>Vin</th><th>Stock #</th><th>Fresh Set</th></tr></thead><tbody>${page1Rows}</tbody></table></body></html>`;
+    };
+
+    const recording: RecordedRun = {
+      source: "alln1",
+      day: DAY,
+      runId: "alln1-repeat-page",
+      pages: [makePage(`${ORIGIN}/`, VALID_OWNER)],
+    };
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ALLN1_SOURCE,
+        recording,
+        wrapFetch: (base) => async (u, init) => {
+          const url = u instanceof URL ? u.href : u;
+
+          if (url === `${ORIGIN}/`) return base(u, init);
+          const parsed = new URL(url);
+          const cb = parsed.searchParams.get("cb") ?? "";
+          const page = Number(parsed.searchParams.get("pagenum") ?? "1");
+
+          const response = new Response(makeAlln1PageHtml(page, cb), {
+            status: 200,
+            headers: { "content-type": "text/html", age: "0", "x-cache": "MISS" },
+          });
+
+          Object.defineProperty(response, "url", { value: url });
+
+          return response;
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(res.finalOutcome)).toBe(true);
   });
 });

@@ -251,6 +251,7 @@ export const PageRequest = Schema.Struct({
   allowCrossHostRedirect: opt(Schema.Boolean),
   allowedContentTypes: opt(Schema.Array(Schema.String)),
   streamBody: opt(Schema.Boolean),
+  cacheBustParam: opt(nonEmpty),
   yardCode: opt(Schema.String),
   slice: opt(PageSlice),
 });
@@ -261,6 +262,7 @@ export interface PageCacheMetadata {
   readonly cfCacheStatus: string | null;
   readonly ageSeconds: number | null;
   readonly proxyCacheStatus?: string | null | undefined;
+  readonly xCache?: string | null | undefined;
 }
 
 export interface PageBodyStream {

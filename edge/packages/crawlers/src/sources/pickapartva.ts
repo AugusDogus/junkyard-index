@@ -221,13 +221,11 @@ export const PICKAPARTVA_SOURCE = createUrgPaginatedCardsSource({
   source: "pickapartva",
   origin: ORIGIN,
   yards: YARDS,
-  combinedUrgId: COMBINED_URG_ID,
   limitsPreset: "urg-3500ms",
   pageSize: 500,
   maxPages: MAX_PAGES,
   catalogPageUrl: (page) => `${ORIGIN}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=${page}`,
   parseCatalogPageUrl,
-  encodeMakePath,
   makePattern: MAKE_PATTERN,
   makeGroup: (make) => MAKE_GROUPS.get(make) ?? [make],
   searchUrl: (date, id, make) =>
