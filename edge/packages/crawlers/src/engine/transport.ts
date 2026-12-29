@@ -43,6 +43,7 @@ export interface TransportFetchRequest {
   readonly signal: AbortSignal;
   readonly followRedirects?: boolean | undefined;
   readonly allowCrossHostRedirect?: boolean | undefined;
+  readonly allowedStatuses?: readonly number[] | undefined;
   readonly streamBody?: boolean | undefined;
   readonly binaryBody?: boolean | undefined;
 }
@@ -482,6 +483,11 @@ export function createHttpTransportAdapter(
             }
 
             const loc = res.headers.get("location");
+
+            if (loc === null && req.allowedStatuses?.includes(res.status) === true) {
+              response = res;
+              break;
+            }
 
             if (req.followRedirects === false) {
               await res.body?.cancel().catch(() => undefined);
@@ -988,6 +994,7 @@ function executePageLoop<TOut, TReadError>(
           timeoutMs: page.timeoutMs,
           followRedirects: page.followRedirects,
           allowCrossHostRedirect: page.allowCrossHostRedirect,
+          allowedStatuses: page.allowedStatuses,
           streamBody: page.streamBody,
           binaryBody: page.expectedMime === "application/pdf",
         }),

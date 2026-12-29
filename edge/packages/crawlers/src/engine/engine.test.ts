@@ -2168,6 +2168,96 @@ describe("request-kind cache policy and content-refusal retry limits", () => {
       expect(outcome.reason).toContain("429");
     }
   });
+
+  test("delivers non-redirect HTTP 307 challenge body when in allowedStatuses and merges extraHeaders cookie with jar", async () => {
+    const seenCookies: (string | null)[] = [];
+    let calls = 0;
+
+    const challengeHttp = createHttpTransportAdapter(async (_input, init) => {
+      calls += 1;
+      seenCookies.push(new Headers(init?.headers).get("cookie"));
+
+      if (calls === 1) {
+        return new Response("<html><script>S='challenge'</script></html>", {
+          status: 307,
+          headers: {
+            "content-type": "text/html",
+            "set-cookie": "session=jar1; Path=/",
+          },
+        });
+      }
+
+      return new Response(JSON.stringify({ cars: [{ vin: "1HGCM82633A100001" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const challengeSource = makeSimpleSource({
+      start: () => ({
+        pages: [
+          {
+            key: "page-0",
+            kind: "listing",
+            url: "https://example.test/inventory",
+            expectedMime: "application/json",
+            followRedirects: false,
+            allowedStatuses: [307],
+            yardCode: YARD.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+      read: (_page, body) => {
+        if (body.status === 307) {
+          expect(body.body).toContain("challenge");
+
+          return {
+            empty: { kind: "confirmed-empty" },
+            next: [
+              {
+                key: "page-0:retry",
+                kind: "listing",
+                url: "https://example.test/inventory",
+                expectedMime: "application/json",
+                followRedirects: false,
+                extraHeaders: { cookie: "sucuri=abc123" },
+                yardCode: YARD.code,
+              },
+            ],
+            nextPlacement: "front",
+          };
+        }
+
+        const parsed = decodeSimplePayload(PageBody.readText(body));
+
+        return {
+          cars: (parsed.cars ?? []).map((row, idx) => ({
+            yardCode: YARD.code,
+            identityKey: row.stock ?? `id-${idx}`,
+            row,
+          })),
+        };
+      },
+    });
+
+    const out = await Effect.runPromise(
+      runEngineChunk({
+        definition: challengeSource,
+        day: DAY,
+        runId: "sucuri-307-challenge",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: { adapters: new Map([["http", challengeHttp]]) },
+        now: () => 10_000,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(calls).toBe(2);
+    expect(seenCookies).toEqual([null, "session=jar1; sucuri=abc123"]);
+    expect(ChunkRunOutcome.$is("Complete")(out)).toBe(true);
+  });
 });
 
 describe("ReadOutcome.softBlocked and ReadOutcome.warnings", () => {
