@@ -607,6 +607,7 @@ export const PYP_SOURCE: SourceDefinition<PypVehicleCard, PypSourceState> = {
     baseUrl: PYP_BASE,
     platform: "pyp",
     transport: "curl",
+    challengePolicy: "defer",
     limits: {
       requestTimeoutMs: documentedOverride(
         45_000,

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { gzipSync } from "node:zlib";
 import { Effect, Result, Schema } from "effect";
+import { JOLIET_SOURCE } from "../sources/joliet.ts";
 import {
   createInMemoryPartStore,
   recordedRunFromBundles,
@@ -1643,6 +1644,7 @@ describe("request-kind cache policy and content-refusal retry limits", () => {
         baseUrl: "https://challenged.test",
         platform: "multi-host-test",
         transport: "http",
+        challengePolicy: "defer",
         limits: { spacingMs: { value: 0, reason: "Zero spacing for multi-host challenge test." } },
       },
       start: () => ({
@@ -1777,6 +1779,254 @@ describe("request-kind cache policy and content-refusal retry limits", () => {
       if (goodOutcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(goodOutcome)) {
         expect(goodOutcome.observedCount).toBe(1);
       }
+    }
+  });
+
+  test("default sources without challengePolicy return HttpError 403 unchanged on cf-mitigated challenge", async () => {
+    expect(JOLIET_SOURCE.site.challengePolicy).toBeUndefined();
+
+    const challengeHttp = createHttpTransportAdapter(
+      async () =>
+        new Response("Just a moment...", {
+          status: 403,
+          headers: { "cf-mitigated": "challenge", "retry-after": "600" },
+        }),
+    );
+
+    const jolietLimits = await Effect.runPromise(EngineLimits.resolve(JOLIET_SOURCE.site.limits));
+    const jolietSession = createChunkTransportSession(Date.parse(`${DAY}T06:00:00.000Z`));
+
+    const jolietRes = await Effect.runPromise(
+      Effect.result(
+        EngineTransport.executePage({
+          site: JOLIET_SOURCE.site,
+          page: {
+            key: "joliet:inventory",
+            kind: "listing",
+            url: `${JOLIET_SOURCE.site.baseUrl}/inventory`,
+            expectedMime: "text/html",
+          },
+          limits: jolietLimits,
+          transports: { adapters: new Map([[JOLIET_SOURCE.site.transport, challengeHttp]]) },
+          session: jolietSession,
+          now: () => Date.parse(`${DAY}T06:00:00.000Z`),
+          sleep: () => Effect.void,
+        }),
+      ),
+    );
+
+    expect(Result.isFailure(jolietRes)).toBe(true);
+
+    if (Result.isFailure(jolietRes)) {
+      expect(TransportFailure.$is("HttpError")(jolietRes.failure)).toBe(true);
+
+      if (TransportFailure.$is("HttpError")(jolietRes.failure)) {
+        expect(jolietRes.failure.status).toBe(403);
+      }
+    }
+
+    // Runner also preserves default HttpError 403 behavior (no 5m challenge Defer).
+    const defaultSource: SourceDefinition<{ readonly vin: string }> = {
+      source: "joliet",
+      yards: { kind: "static", yards: [YARD] },
+      site: {
+        baseUrl: "https://default.test",
+        platform: "default-403-test",
+        transport: "http",
+        limits: { spacingMs: { value: 0, reason: "Zero spacing for default 403 test." } },
+      },
+      start: () => ({
+        pages: [
+          {
+            key: "default:1",
+            kind: "listing",
+            url: "https://default.test/inventory",
+            expectedMime: "text/html",
+            yardCode: YARD.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+      read: () => ({}),
+      toVehicle: (row, yard) =>
+        VehicleResult.accepted(
+          makeVehicle(row.vin, {
+            source: "joliet",
+            locationCode: yard.code,
+            locationName: yard.name,
+          }),
+        ),
+    };
+
+    const chunkOutcome = await Effect.runPromise(
+      runEngineChunk({
+        definition: defaultSource,
+        day: DAY,
+        runId: "default-403-cf-mitigated",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: { adapters: new Map([["http", challengeHttp]]) },
+        now: () => Date.parse(`${DAY}T06:00:00.000Z`),
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("RetryLater")(chunkOutcome)).toBe(true);
+  });
+
+  test("single-origin many-yard challenge budget stops after origin limit, holds remaining queued yards, and finalizes completed yards", async () => {
+    const yards: YardDefinition[] = Array.from({ length: 20 }, (_, i) => {
+      const num = String(i + 1).padStart(2, "0");
+
+      return { ...YARD, code: `yard-${num}`, name: `Yard ${num}` };
+    });
+
+    const singleOriginSource: SourceDefinition<{ readonly vin: string }> = {
+      source: "pyp",
+      yards: { kind: "static", yards },
+      site: {
+        baseUrl: "https://single-origin.test",
+        platform: "single-origin-challenge-test",
+        transport: "http",
+        challengePolicy: "defer",
+        limits: {
+          spacingMs: { value: 0, reason: "Zero spacing for single-origin challenge budget test." },
+        },
+      },
+      start: () => ({
+        pages: yards.map((y) => ({
+          key: `${y.code}:p1`,
+          kind: "listing" as const,
+          url: `https://single-origin.test/yard/${y.code}?page=1`,
+          expectedMime: "application/json" as const,
+          yardCode: y.code,
+        })),
+        initialState: undefined,
+      }),
+      read(page, body) {
+        if (page.yardCode === undefined) return {};
+
+        const parsed = Schema.decodeUnknownSync(
+          Schema.fromJsonString(
+            Schema.Struct({ cars: Schema.Array(Schema.Struct({ vin: Schema.String })) }),
+          ),
+        )(body.body);
+
+        return {
+          cars: parsed.cars.map((car) => ({
+            yardCode: page.yardCode ?? "yard-01",
+            identityKey: car.vin,
+            row: car,
+          })),
+        };
+      },
+      toVehicle: (row, yard) =>
+        VehicleResult.accepted(
+          makeVehicle(row.vin, {
+            source: "pyp",
+            locationCode: yard.code,
+            locationName: yard.name,
+          }),
+        ),
+    };
+
+    const requestLog: string[] = [];
+
+    const http = createHttpTransportAdapter(async (input) => {
+      const url = input instanceof URL ? input.href : String(input);
+      requestLog.push(url);
+
+      const match = /\/yard\/yard-(\d+)/u.exec(url);
+      const yardIdx = match?.[1] ? Number(match[1]) : 99;
+
+      if (yardIdx <= 5) {
+        const vin = `1HGCM82633A3000${String(yardIdx).padStart(2, "0")}`;
+
+        return new Response(JSON.stringify({ cars: [{ vin }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      return new Response("Just a moment...", {
+        status: 403,
+        headers: { "cf-mitigated": "challenge" },
+      });
+    });
+
+    const partStore = createInMemoryPartStore();
+    let clockMs = Date.parse(`${DAY}T06:00:00.000Z`);
+    let cursor = null;
+    const deferDelays: number[] = [];
+    let finalOutcome: ChunkRunOutcome | null = null;
+
+    for (let step = 0; step < 15; step += 1) {
+      const outcome: ChunkRunOutcome = await Effect.runPromise(
+        runEngineChunk({
+          definition: singleOriginSource,
+          day: DAY,
+          runId: "single-origin-many-yard-challenge",
+          cursor,
+          partStore,
+          transports: { adapters: new Map([["http", http]]) },
+          now: () => clockMs,
+          sleep: (ms) => Effect.sync(() => void (clockMs += ms)),
+        }),
+      );
+
+      if (ChunkRunOutcome.$is("Defer")(outcome)) {
+        deferDelays.push(outcome.deferMs);
+        clockMs += outcome.deferMs;
+        cursor = outcome.cursor;
+        continue;
+      }
+
+      if (ChunkRunOutcome.$is("Continue")(outcome)) {
+        cursor = outcome.cursor;
+        continue;
+      }
+
+      finalOutcome = outcome;
+      break;
+    }
+
+    // Origin challenge budget spent after 4 defers (5m -> 10m -> 20m -> 40m = 75m),
+    // never looping across the remaining 14 queued yards on the same origin.
+    expect(deferDelays).toEqual([5 * 60_000, 10 * 60_000, 20 * 60_000, 40 * 60_000]);
+    expect(requestLog).toHaveLength(10); // 5 good yards + 5 attempts on yard-06; yards 07..20 never fetched
+    expect(finalOutcome !== null && ChunkRunOutcome.$is("Complete")(finalOutcome)).toBe(true);
+
+    if (finalOutcome !== null && ChunkRunOutcome.$is("Complete")(finalOutcome)) {
+      const accepted = finalOutcome.outcomes.filter(VerifiedYardOutcomes.$is("AcceptedYard"));
+      const kept = finalOutcome.outcomes.filter(VerifiedYardOutcomes.$is("KeptYard"));
+
+      expect(accepted.map((o) => o.yard.code)).toEqual([
+        "yard-01",
+        "yard-02",
+        "yard-03",
+        "yard-04",
+        "yard-05",
+      ]);
+
+      for (const a of accepted) {
+        expect(a.observedCount).toBe(1);
+      }
+
+      expect(kept).toHaveLength(15);
+
+      for (const k of kept) {
+        expect(k.reason).toBe("transport-blocked");
+      }
+
+      const publishedVehicles = (
+        await Effect.runPromise(
+          Effect.forEach(finalOutcome.vehicleParts, (ref) =>
+            EngineProgress.readVehiclePart(partStore, ref),
+          ),
+        )
+      ).flat();
+
+      expect(publishedVehicles).toHaveLength(5);
     }
   });
 });

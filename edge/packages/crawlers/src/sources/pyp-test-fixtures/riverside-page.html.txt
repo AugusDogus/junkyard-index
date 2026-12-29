@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<body>
+  <main class="yard-layout__content yard-vehicle-inventory">
+    <div id="yard-vehicle-results" class="yard-vehicle-inventory__results">
+      <div class="yard-vehicle-inventory__grid" data-vehicle-grid>
+        <article
+          class="vehicle-card"
+          data-vehicle="{&quot;title&quot;:&quot;2004 HONDA CIVIC&quot;,&quot;images&quot;:[&quot;https:\/\/cdn.pypapps.com\/carbuy\/CAR-FRONT-LEFT_27013067_front_left_corner.jpg?w=500&amp;h=500&quot;],&quot;color&quot;:&quot;Silver&quot;,&quot;stockNumber&quot;:&quot;1290-41201&quot;,&quot;section&quot;:&quot;LEVEL 1&quot;,&quot;row&quot;:&quot;23&quot;,&quot;space&quot;:&quot;5&quot;,&quot;vin&quot;:&quot;JHMES96644S020762&quot;,&quot;availableDate&quot;:&quot;12\/21\/2026&quot;,&quot;url&quot;:&quot;https:\/\/www.pyp.com\/yard-inventory\/3760-pyrite-street\/2004-honda-civic\/JHMES96644S020762&quot;}"
+        >
+          <a href="/yard-inventory/find-parts/3760-pyrite-street?year=2004&amp;make=HONDA&amp;model=CIVIC">Find Parts</a>
+        </article>
+        <article
+          class="vehicle-card"
+          data-vehicle="{&quot;title&quot;:&quot;2003 ACURA TL&quot;,&quot;images&quot;:[],&quot;color&quot;:&quot;White&quot;,&quot;stockNumber&quot;:&quot;1290-41202&quot;,&quot;section&quot;:&quot;&quot;,&quot;row&quot;:&quot;&quot;,&quot;space&quot;:&quot;&quot;,&quot;vin&quot;:&quot;19UUA56823A028973&quot;,&quot;availableDate&quot;:&quot;12\/20\/2026&quot;,&quot;url&quot;:&quot;https:\/\/www.pyp.com\/yard-inventory\/3760-pyrite-street\/2003-acura-tl\/19UUA56823A028973&quot;}"
+        >
+          <a href="/yard-inventory/find-parts/3760-pyrite-street?year=2003&amp;make=ACURA&amp;model=TL">Find Parts</a>
+        </article>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

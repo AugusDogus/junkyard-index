@@ -183,6 +183,8 @@ async function execCurlSingleHop(input: {
       });
     });
 
+    child.stdin.on("error", () => undefined);
+
     if (input.body !== undefined) {
       child.stdin.end(input.body);
     } else {

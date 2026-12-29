@@ -17,18 +17,12 @@ import { PYP_SOURCE, parsePypVehicleTitle } from "./pyp.ts";
 const DAY: IngestionDay = "2026-12-28";
 
 const RIVERSIDE_LOCATION_JSON = readFileSync(
-  resolve(
-    import.meta.dir,
-    "../../../../../src/server/ingestion/pyp-test-fixtures/riverside-location.json",
-  ),
+  resolve(import.meta.dir, "./pyp-test-fixtures/riverside-location.json"),
   "utf8",
 );
 
 const RIVERSIDE_PAGE_HTML = readFileSync(
-  resolve(
-    import.meta.dir,
-    "../../../../../src/server/ingestion/pyp-test-fixtures/riverside-page.html",
-  ),
+  resolve(import.meta.dir, "./pyp-test-fixtures/riverside-page.html.txt"),
   "utf8",
 );
 
@@ -914,9 +908,10 @@ describe("PYP unified-engine source", () => {
       }),
     );
 
-    expect(ChunkRunOutcome.$is("RetryLater")(outcome)).toBe(true);
+    expect(ChunkRunOutcome.$is("Defer")(outcome)).toBe(true);
 
-    if (ChunkRunOutcome.$is("RetryLater")(outcome)) {
+    if (ChunkRunOutcome.$is("Defer")(outcome)) {
+      expect(outcome.deferMs).toBe(60_000);
       expect(outcome.reason).toContain('No adapter for "curl"');
     }
   });

@@ -64,6 +64,8 @@ export function documentedOverride<T>(value: T, reason: string): DocumentedOverr
 
 export type UserAgentProfile = "browser" | "bot" | "mozilla-minimal";
 
+export type ChallengePolicy = "defer";
+
 export type RealVinConflictPolicy = "first-wins" | "quarantine-on-identity-mismatch";
 
 export interface SourceLimitOverrides {
@@ -176,6 +178,7 @@ export interface SiteConfig {
   readonly platform: string;
   readonly sharedOriginGroup?: string | undefined;
   readonly transport: TransportKind;
+  readonly challengePolicy?: ChallengePolicy | undefined;
   readonly userAgentProfile?: UserAgentProfile | undefined;
   readonly sessionBootstrap?:
     | { readonly url: string; readonly acceptStatuses: readonly number[] }
