@@ -124,7 +124,12 @@ export const readYardPage = Effect.fnUntraced(function* (
     });
   }
 
-  if (!model) return HttpServerResponse.empty({ status: 404 });
+  // A yard whose URL just changed and could not be stored yet still has its last version, written
+  // for the former address. The page exists, so a 404 would drop it from Google.
+  if (!model)
+    return HttpServerResponse.empty({
+      status: listed.yard.path.href === activeRoute.yard ? 404 : 503,
+    });
 
   let localBounties: readonly LocalYardBounty[] = [];
 

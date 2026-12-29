@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { createYardSnapshots, type SnapshotReader } from "../yard-snapshots/reader.ts";
-import { outageAfter } from "./sources.ts";
+import { outageAfter } from "./outage.ts";
 
 const minute = 60_000;
 

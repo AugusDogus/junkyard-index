@@ -1,4 +1,5 @@
-import { Effect } from "effect";
+import { Clock, Effect } from "effect";
+import type { EdgeCache } from "../infrastructure/yard-document-cache.ts";
 import type { SnapshotStore } from "./sync.ts";
 
 /** A snapshot bucket in memory, for tests and local checks. */
@@ -39,3 +40,25 @@ export function memorySnapshotStore() {
 
   return { store, objects, reads };
 }
+
+/** An edge cache in memory that honours `max-age` by the running clock. */
+export const memoryEdgeCache = Effect.map(Clock.Clock, (clock): EdgeCache => {
+  const copies = new Map<string, { readonly response: Response; readonly until: number }>();
+
+  return {
+    match: async (request) => {
+      const copy = copies.get(request.url);
+
+      return copy && clock.currentTimeMillisUnsafe() < copy.until
+        ? copy.response.clone()
+        : undefined;
+    },
+    put: async (request, response) => {
+      const age = /max-age=(\d+)/u.exec(response.headers.get("cache-control") ?? "")?.[1];
+      copies.set(request.url, {
+        response,
+        until: clock.currentTimeMillisUnsafe() + Number(age ?? 0) * 1_000,
+      });
+    },
+  };
+});

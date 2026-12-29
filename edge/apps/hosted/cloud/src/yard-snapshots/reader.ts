@@ -20,25 +20,30 @@ export const snapshotReader = (bucket: Pick<R2.ReadBucketClient, "get">): Snapsh
 
 const missing = (key: string) =>
   new SnapshotUnavailable({
-    message: `Yard snapshot object ${key} is missing. The next sync rebuilds a missing index; check the snapshot Worker if this persists.`,
+    message: `Snapshot object ${key} is missing. The next run rebuilds a missing index; check the snapshot Workers if this persists.`,
   });
 
-const readText = Effect.fnUntraced(function* (reader: SnapshotReader, key: string) {
-  const bytes = yield* reader.read(key);
+export const readBytes = Effect.fnUntraced(function* (reader: SnapshotReader, key: string) {
+  return (yield* reader.read(key)) ?? (yield* missing(key));
+});
 
-  if (!bytes) return yield* missing(key);
+/** Reads an object and decodes it. */
+export const readDecoded = Effect.fnUntraced(function* <A, E>(
+  reader: SnapshotReader,
+  key: string,
+  decode: (text: string) => Effect.Effect<A, E>,
+) {
+  const open = (bytes: Uint8Array | null) =>
+    bytes ? unpack(bytes).pipe(Effect.flatMap(decode)) : Effect.fail(missing(key));
+
+  const found = open(yield* reader.read(key));
   const { readAgain } = reader;
 
-  // A damaged copy would otherwise fail every page that needs it for as long as it is kept.
+  // A copy that is damaged, or stored by a version that wrote another shape, would otherwise fail
+  // every page that needs it for as long as it is kept.
   return yield* readAgain
-    ? unpack(bytes).pipe(
-        Effect.catch(() =>
-          readAgain(key).pipe(
-            Effect.flatMap((fresh) => (fresh ? unpack(fresh) : Effect.fail(missing(key)))),
-          ),
-        ),
-      )
-    : unpack(bytes);
+    ? found.pipe(Effect.catch(() => readAgain(key).pipe(Effect.flatMap(open))))
+    : found;
 });
 
 /**
@@ -50,7 +55,7 @@ function kept<A, E>(limit: number, decode: (text: string) => Effect.Effect<A, E>
 
   return Effect.fnUntraced(function* (reader: SnapshotReader, key: string) {
     const known = values.get(key);
-    const value = known ?? (yield* decode(yield* readText(reader, key)));
+    const value = known ?? (yield* readDecoded(reader, key, decode));
 
     values.delete(key);
     values.set(key, value);
@@ -66,13 +71,12 @@ function kept<A, E>(limit: number, decode: (text: string) => Effect.Effect<A, E>
 
 /** Never kept between requests. The index is what decides which version is current. */
 const readIndex = (reader: SnapshotReader) =>
-  readText(reader, YardSnapshotFormat.indexKey).pipe(
-    Effect.flatMap(YardSnapshotFormat.decodeIndex),
-  );
+  readDecoded(reader, YardSnapshotFormat.indexKey, YardSnapshotFormat.decodeIndex);
 
 export const createYardSnapshots = () => ({
   readIndex,
   readTaxonomy: kept(1, YardSnapshotFormat.decodeTaxonomy),
+  readDirectory: kept(1, YardSnapshotFormat.decodeDirectory),
   readContext: kept(64, YardSnapshotFormat.decodeContext),
   // Up to 12,000 cars each, in an isolate with 128 MB.
   readCars: kept(2, YardSnapshotFormat.decodeCars),

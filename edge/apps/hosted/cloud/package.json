@@ -7,7 +7,7 @@
   "scripts": {
     "publish:donor-photos": "bun scripts/publish-donor-photos.ts",
     "publish:dashboard-assets": "bun scripts/publish-dashboard-assets.ts",
-    "check:postgres": "bash ../../../tools/run-parallel.sh 4 'bun run check:yard-context' 'bun run check:default-count' 'bun run check:alert-handoff' 'bun run check:alert-inbox-worker' 'bun run check:alert-schedule-worker' 'bun run check:retire-transfer-journals' 'bun run check:auth-schema' 'bun run check:account-worker' 'bun run check:saved-search-worker' 'bun run check:model-catalog'",
+    "check:postgres": "bash ../../../tools/run-parallel.sh 4 'bun run check:yard-context' 'bun run check:default-count' 'bun run check:alert-handoff' 'bun run check:alert-inbox-worker' 'bun run check:alert-schedule-worker' 'bun run check:retire-transfer-journals' 'bun run check:auth-schema' 'bun run check:account-worker' 'bun run check:status-worker' 'bun run check:saved-search-worker' 'bun run check:model-catalog'",
     "verify:search-visibility": "bun scripts/verify-search-visibility.ts",
     "verify:default-guest-page": "bun scripts/check-default-guest-page.ts",
     "check:source-census": "bash scripts/with-test-postgres.sh bash scripts/check-source-census.sh",
@@ -48,6 +48,7 @@
     "check:auth-schema": "bash scripts/with-test-postgres.sh bash scripts/check-auth-schema.sh",
     "check:account-session": "bash scripts/with-test-postgres.sh bash scripts/check-account-session.sh",
     "check:saved-search-worker": "bash scripts/with-test-postgres.sh python3 -B scripts/check-saved-search-worker.py",
+    "write:status-snapshots": "bun --no-env-file scripts/write-status-snapshots.ts",
     "check:status-worker": "bash scripts/with-test-postgres.sh bash scripts/check-status-worker.sh",
     "check:account-worker": "bash scripts/with-test-postgres.sh bash scripts/check-account-worker.sh",
     "verify:account-session": "bun scripts/verify-account-session.ts",

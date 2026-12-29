@@ -1,8 +1,12 @@
 import { NodeServices } from "@effect/platform-node";
 import { CredentialsFromEnv } from "@distilled.cloud/cloudflare/Credentials";
 import { PgClient } from "@effect/sql-pg";
-import { Config, Duration, Effect, Schema } from "effect";
+import { Config, Duration, Effect, Option, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { readSiteIndex } from "../src/site-snapshots/reader.ts";
+import { refreshSite } from "../src/site-snapshots/refresh.ts";
+import { siteRelease } from "../src/site-snapshots/release.ts";
+import { YardSnapshotFormat } from "../src/yard-snapshots/format.ts";
 import { createYardSnapshots } from "../src/yard-snapshots/reader.ts";
 import { syncYardSnapshots, type SnapshotStore } from "../src/yard-snapshots/sync.ts";
 import { assetPublisherSession } from "./asset-publisher-session.ts";
@@ -70,7 +74,7 @@ const sync = Effect.gen(function* () {
   const client = yield* assetPublisherSession(
     yield* Config.NonEmptyString("YARD_SNAPSHOT_ACCOUNT"),
     yield* Config.NonEmptyString("YARD_SNAPSHOT_BUCKET"),
-    "yard-snapshots",
+    "snapshots",
   ).pipe(Effect.provide(CredentialsFromEnv), Effect.provide(FetchHttpClient.layer));
 
   const database = PgClient.layer({
@@ -108,7 +112,29 @@ const sync = Effect.gen(function* () {
       message: `${blank.length} yard pages would answer 503, because no version of them could be stored: ${blank.slice(0, 10).join(", ")}. The errors above say why. Nothing was released.`,
     });
 
-  yield* Effect.logInfo("Yard snapshots are current", result);
+  const site = yield* refreshSite(store, { refresh: "release", release: yield* siteRelease }).pipe(
+    Effect.tapCause((cause) => Effect.logError("The site-wide pages' data was not built", cause)),
+    Effect.option,
+    Effect.map(Option.getOrNull),
+  );
+
+  if ((yield* store.head(YardSnapshotFormat.sitemapsKey)) === null)
+    return yield* new SnapshotRequestFailed({
+      message:
+        "The directory sitemaps would answer 503, because they could not be stored. The errors above say why. Nothing was released.",
+    });
+
+  // The last version stays live, and the SitePages Worker tries again every minute.
+  yield* readSiteIndex(store).pipe(
+    Effect.mapError(
+      () =>
+        new SnapshotRequestFailed({
+          message: `State pages would answer 503, because no version of their data is stored (${site?.status ?? "the error above says why"}). Nothing was released.`,
+        }),
+    ),
+  );
+
+  yield* Effect.logInfo("Snapshots are current", { yards: result, site });
 });
 
 await Effect.runPromise(sync.pipe(Effect.provide(NodeServices.layer)));

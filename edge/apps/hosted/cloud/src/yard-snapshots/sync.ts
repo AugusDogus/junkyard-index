@@ -9,6 +9,7 @@ import { StoredYardContext } from "../yard/stored-context.ts";
 import { listingFields, YardSnapshotFormat, type SnapshotIndex } from "./format.ts";
 import { cleanUp, pack, unpack, versionedKey } from "./objects.ts";
 import type { SnapshotReader } from "./reader.ts";
+import { readDirectorySitemaps, readSiteDirectory } from "./site-directory.ts";
 
 /** How often a yard that could not be stored is tried again while nothing else changes. */
 const RETRY_STUCK_MS = 10 * 60_000;
@@ -46,6 +47,9 @@ const YardRow = Schema.Struct({
 const decodeContext = Schema.decodeUnknownEffect(StoredYardContext);
 const CarRows = Schema.Array(Schema.Struct({ car: Schema.Array(Schema.Json) }));
 const PathRows = Schema.Array(Schema.Struct({ from: Schema.String, to: Schema.String }));
+
+const yardId = ({ source, code }: { readonly source: string; readonly code: string }) =>
+  JSON.stringify([source, code]);
 
 /** A yard confirmed after its context was written shows the later time. */
 function confirmed(
@@ -182,6 +186,7 @@ const readPrior = Effect.fnUntraced(function* (store: SnapshotStore) {
 const keysOf = (index: SnapshotIndex) =>
   new Set([
     index.taxonomy,
+    ...(index.directory === undefined ? [] : [index.directory]),
     ...Object.values(index.yards).flatMap(({ content }) =>
       content ? [content.context, content.cars] : [],
     ),
@@ -207,8 +212,8 @@ type SnapshotSync =
 export const syncYardSnapshots = Effect.fnUntraced(function* (
   store: SnapshotStore,
   /**
-   * `stuck` also tries again, at once, the yards that could not be stored. `all` reads every yard
-   * again, for a change to stored cars that no publication recorded.
+   * `stuck` also tries again, at once, the yards that could not be stored. `all` reads and writes
+   * every yard again, for a change no publication recorded or an object that cannot be read.
    */
   scope: "changed" | "stuck" | "all" = "changed",
 ) {
@@ -252,9 +257,13 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
           onSome: ({ isYardHidden }) => isYardHidden(yard.source, yard.code),
         });
 
+      const hasSitemaps = (yield* store.head(YardSnapshotFormat.sitemapsKey)) !== null;
+
       if (
         scope !== "all" &&
         prior?.revision === revision &&
+        // Site-wide data that is missing is due now; what could not be stored waits its turn.
+        ((prior.directory !== undefined && hasSitemaps) || prior.stuck.length > 0) &&
         (prior.stuck.length === 0 ||
           (scope === "changed" && now - prior.syncedAt < RETRY_STUCK_MS)) &&
         Object.values(prior.yards).every((yard) => yard.hidden === isHidden(yard, yard.hidden))
@@ -262,9 +271,10 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
         return { status: "current" } satisfies SnapshotSync;
 
       const put = Effect.fnUntraced(function* (folder: string, text: string, known: string | null) {
-        const key = versionedKey(YardSnapshotFormat.folder(folder), text, known, now);
+        const reused = scope === "all" ? null : known;
+        const key = versionedKey(YardSnapshotFormat.folder(folder), text, reused, now);
 
-        if (key !== known) yield* store.write(key, pack(text));
+        if (key !== reused) yield* store.write(key, pack(text));
 
         return key;
       });
@@ -274,6 +284,8 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
       )(yield* sql`SELECT taxonomy::text AS taxonomy FROM inventory.current_yard_taxonomy`);
 
       const rows = yield* readYards;
+      // By source and code, so a yard whose URL changed is still the same yard.
+      const before = new Map(Object.values(prior?.yards ?? {}).map((yard) => [yardId(yard), yard]));
       const since = new Map(prior?.stuck.map((yard) => [yard.path, yard.since]));
       const stuck: SnapshotIndex["stuck"][number][] = [];
       const oneRead = yield* Semaphore.make(1);
@@ -323,8 +335,7 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
         rows,
         Effect.fnUntraced(function* (row) {
           const { path, source, code, marker } = row;
-          const before = prior?.yards[path];
-          const known = before?.source === source && before.code === code ? before : null;
+          const known = before.get(yardId(row)) ?? null;
           const hidden = isHidden(row, known?.hidden ?? false);
 
           const content = yield* storeYard(row, known).pipe(
@@ -356,7 +367,49 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
         { concurrency: 2 },
       );
 
-      const index: SnapshotIndex = {
+      // Like a yard: what cannot be stored keeps its last version and shows in the status.
+      const storeSiteWide = <A, E>(
+        name: "directory" | "sitemaps",
+        work: Effect.Effect<A, E, SqlClient.SqlClient>,
+      ) =>
+        sql.withTransaction(work).pipe(
+          Effect.asSome,
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+            stuck.push({ path: name, since: since.get(name) ?? committedAt });
+
+            return Effect.logError(
+              "Site-wide data could not be stored and keeps its last version",
+              {
+                name,
+                cause: Cause.pretty(cause).slice(0, 1_000),
+              },
+            ).pipe(Effect.as(Option.none<A>()));
+          }),
+        );
+
+      const directory = Option.getOrElse(
+        yield* storeSiteWide(
+          "directory",
+          readSiteDirectory(now).pipe(
+            Effect.flatMap((value) =>
+              put("directory", JSON.stringify(value), prior?.directory ?? null),
+            ),
+          ),
+        ),
+        () => prior?.directory,
+      );
+
+      yield* storeSiteWide(
+        "sitemaps",
+        readDirectorySitemaps.pipe(
+          Effect.flatMap((value) =>
+            store.write(YardSnapshotFormat.sitemapsKey, pack(JSON.stringify(value))),
+          ),
+        ),
+      );
+
+      const next = {
         revision,
         committedAt,
         taxonomy: yield* put("taxonomy", taxonomy, prior?.taxonomy ?? null),
@@ -365,6 +418,8 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
         stuck,
         syncedAt: now,
       };
+
+      const index: SnapshotIndex = directory === undefined ? next : { ...next, directory };
 
       const swapped = yield* store.swap(
         YardSnapshotFormat.indexKey,

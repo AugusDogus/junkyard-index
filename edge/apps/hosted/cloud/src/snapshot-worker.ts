@@ -1,6 +1,4 @@
-import { RuntimeContext } from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
-import type { R2 } from "alchemy/Cloudflare";
 import { Cause, Config, Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { telemetryBindings } from "../alchemy.telemetry.ts";
@@ -9,29 +7,8 @@ import { requestDatabase } from "./infrastructure/database.ts";
 import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { workerBuild } from "./infrastructure/worker-build.ts";
 import { reportFailure, YardsStuck } from "./telemetry/sentry.ts";
-import { snapshotReader } from "./yard-snapshots/reader.ts";
-import { syncYardSnapshots, type SnapshotStore } from "./yard-snapshots/sync.ts";
-
-const snapshotStore = (bucket: R2.ReadWriteBucketClient): SnapshotStore => ({
-  ...snapshotReader(bucket),
-  head: (key) =>
-    bucket.head(key).pipe(
-      Effect.map((object) => object?.etag ?? null),
-      Effect.provide(RuntimeContext.phantom),
-    ),
-  write: (key, bytes) =>
-    bucket.put(key, bytes).pipe(Effect.provide(RuntimeContext.phantom), Effect.asVoid),
-  swap: (key, bytes, etag) =>
-    bucket
-      .put(key, bytes, {
-        onlyIf: etag === null ? { etagDoesNotMatch: "*" } : { etagMatches: etag },
-      })
-      .pipe(
-        Effect.map((stored) => stored !== null),
-        Effect.provide(RuntimeContext.phantom),
-      ),
-  remove: (keys) => bucket.delete([...keys]).pipe(Effect.provide(RuntimeContext.phantom)),
-});
+import { snapshotStore } from "./yard-snapshots/r2-store.ts";
+import { syncYardSnapshots } from "./yard-snapshots/sync.ts";
 
 /**
  * Writes what the public pages read. It has its own Worker because one large source is minutes

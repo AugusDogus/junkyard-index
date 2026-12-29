@@ -1,13 +1,13 @@
 import { Effect } from "effect";
 import { defaultEdgeCache, type EdgeCache } from "../infrastructure/yard-document-cache.ts";
-import { YardSnapshotFormat } from "./format.ts";
+import { isVersionedKey } from "./objects.ts";
 import type { SnapshotReader } from "./reader.ts";
 
 const ORIGIN = "https://yard-snapshots.internal/";
 
-/** A page can lag a sync by this much. Every other object is immutable and never goes stale. */
-const INDEX_SECONDS = 10;
-const OBJECT_SECONDS = 86_400;
+/** A page can lag a new index by this much. */
+const REPLACEABLE_SECONDS = 10;
+const VERSIONED_SECONDS = 86_400;
 
 /** Reads through the edge cache beside the Worker, which is several times closer than the bucket. */
 export const edgeReader = (
@@ -17,7 +17,7 @@ export const edgeReader = (
   const readAgain = Effect.fnUntraced(function* (key: string) {
     const cache = cacheOf();
     const bytes = yield* reader.read(key);
-    const seconds = key === YardSnapshotFormat.indexKey ? INDEX_SECONDS : OBJECT_SECONDS;
+    const seconds = isVersionedKey(key) ? VERSIONED_SECONDS : REPLACEABLE_SECONDS;
 
     if (bytes && cache)
       yield* Effect.tryPromise(() =>

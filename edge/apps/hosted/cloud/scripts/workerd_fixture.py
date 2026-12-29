@@ -1,6 +1,7 @@
 """Run compiled Alchemy Worker bundles through a loopback-only test listener."""
 
 import http.client
+import json
 import shutil
 import subprocess
 import time
@@ -34,6 +35,24 @@ def worker(fixture, name, bindings, outbound="deny"):
     return f'''(name = "{name}", worker = (compatibilityDate = "2026-09-08",
         compatibilityFlags = ["nodejs_compat", "no_brotli_content_encoding"],
         globalOutbound = "{outbound}", modules = [{",".join(modules)}], bindings = [{bindings}]))'''
+
+
+def bucket(fixture, binding, folder):
+    """A read-only R2 bucket whose objects are the files in `folder`: its binding, service and extension."""
+    (fixture / "bucket.js").write_text("""export default ({ files }) => ({
+      async get(key) {
+        const response = await files.fetch("http://bucket/" + key);
+        if (response.status === 404) return null;
+        if (!response.ok) throw new Error("The fixture bucket answered " + response.status);
+        return { key, body: response.body, bytes: async () => new Uint8Array(await response.arrayBuffer()) };
+      },
+    });""")
+    return (
+        f'''(name = "{binding}", wrapped = (moduleName = "fixture:bucket",
+            innerBindings = [(name = "files", service = "bucket")]))''',
+        f'''(name = "bucket", disk = (path = {json.dumps(str(folder))}))''',
+        '''(modules = [(name = "fixture:bucket", internal = true, esModule = embed "bucket.js")])''',
+    )
 
 
 def request(port, path, method="GET", headers=None, body=None):

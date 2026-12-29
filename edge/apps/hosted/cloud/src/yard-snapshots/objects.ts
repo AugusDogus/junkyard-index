@@ -26,9 +26,31 @@ export function versionedKey(folder: string, text: string, prior: string | null,
     : `${folder}/${now}-${hash}`;
 }
 
+/**
+ * Whether a key names content that can never change. Only `versionedKey` makes such keys, so
+ * anything else, such as a new index, counts as replaceable.
+ */
+export const isVersionedKey = (key: string) => /\/\d+-[0-9a-f]{24}$/u.test(key);
+
 const RetiredObjects = Schema.fromJsonString(
   Schema.Array(Schema.Struct({ key: Schema.NonEmptyString, at: Schema.Finite })),
 );
+
+/** Every object an index stopped naming that is still in storage. */
+export const readRetired = Effect.fnUntraced(function* (
+  reader: Pick<SnapshotStore, "read">,
+  listKey: string,
+) {
+  const stored = yield* reader.read(listKey);
+
+  return stored
+    ? yield* unpack(stored).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(RetiredObjects)),
+        Effect.option,
+        Effect.map(Option.getOrElse(() => [])),
+      )
+    : [];
+});
 
 /** Longer than any page render that could still be holding the index that named an object. */
 const RETIRED_FOR_MS = DAY_MS;
@@ -49,15 +71,7 @@ export const cleanUp = Effect.fnUntraced(
     after: ReadonlySet<string>,
     now: number,
   ) {
-    const stored = yield* store.read(listKey);
-
-    const listed = stored
-      ? yield* unpack(stored).pipe(
-          Effect.flatMap(Schema.decodeUnknownEffect(RetiredObjects)),
-          Effect.option,
-          Effect.map(Option.getOrElse(() => [])),
-        )
-      : [];
+    const listed = yield* readRetired(store, listKey);
 
     const retired = [
       ...listed.filter(({ key }) => !after.has(key)),

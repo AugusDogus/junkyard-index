@@ -9,6 +9,7 @@ export type Operation =
   | "api.read"
   | "api.search"
   | "snapshots.sync"
+  | "site.refresh"
   | "dashboard.render"
   | "account.viewer"
   | "account.mapPreference"
@@ -42,6 +43,7 @@ const knownFailure = Schema.decodeUnknownOption(
       "TimeoutError",
       "TransferUnconfirmed",
       "BountyProblem",
+      "SitePagesHeld",
     ]),
   }),
 );
@@ -96,7 +98,16 @@ export class YardsStuck extends Schema.TaggedError<YardsStuck>()("YardsStuck", {
   paths: Schema.Array(Schema.String),
 }) {}
 
-const publicYardPath = /^\/junkyards\/[a-z0-9-]+\/[a-z0-9-]+$/u;
+/** The site-wide pages kept their last version because of these yards. Their paths are public. */
+export class SitePagesHeld extends Schema.TaggedError<SitePagesHeld>()("SitePagesHeld", {
+  message: Schema.String,
+  paths: Schema.Array(Schema.String),
+}) {}
+
+const isAboutYards = Schema.is(Schema.Union([YardsStuck, SitePagesHeld]));
+
+/** `directory` and `sitemaps` are the site-wide rows stored beside the yards. */
+const publicYardPath = /^(?:directory|sitemaps|\/junkyards\/[a-z0-9-]+\/[a-z0-9-]+)$/u;
 
 class ExportFailed extends Schema.TaggedError<ExportFailed>()("SentryExportFailed", {}) {}
 
@@ -121,7 +132,7 @@ export const reportFailure = (operation: Operation) => (cause: Cause.Cause<unkno
     const stripeType = stripeFailureType(error);
     const stripeCode = stripeFailureCode(error);
 
-    const yards = Schema.is(YardsStuck)(error)
+    const yards = isAboutYards(error)
       ? error.paths.filter((path) => publicYardPath.test(path))
       : [];
 
