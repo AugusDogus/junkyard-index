@@ -122,6 +122,7 @@ function toStepState<TState extends JsonValue | undefined>(
     duplicateYardIds: Object.fromEntries(
       Object.entries(b.duplicateYardIds ?? {}).map(([k, v]) => [k, [...v]]),
     ),
+    duplicatesByYard: { ...(b.duplicatesByYard ?? {}) },
     discoveredYards: [...b.discoveredYards],
     stagedVehicles: [],
     pendingPhotoMirrors: [...(b.pendingPhotoMirrors ?? [])],
@@ -338,10 +339,12 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       const {
         pendingPhotoMirrors: _prevPending,
         photoCircuitByKey: _prevCircuit,
+        duplicatesByYard: _prevDuplicatesByYard,
         ...baseProgress
       } = progress;
 
       const hasCircuitState = Object.keys(state.photoCircuitByKey).length > 0;
+      const hasDuplicatesByYard = Object.keys(state.duplicatesByYard).length > 0;
 
       let next: EngineProgressV1<TState> = {
         ...baseProgress,
@@ -367,6 +370,10 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
 
       if (hasCircuitState) {
         next = { ...next, photoCircuitByKey: state.photoCircuitByKey };
+      }
+
+      if (hasDuplicatesByYard) {
+        next = { ...next, duplicatesByYard: state.duplicatesByYard };
       }
 
       return next;

@@ -33,6 +33,7 @@ import type {
   CensusVehicle,
   CensusYard,
 } from "../publication/contracts.ts";
+import { isUnifiedEngineHostCursor } from "./engine-runner.ts";
 import {
   type AutorecyclerOrgGeoRecord,
   type ChunkRequest,
@@ -606,8 +607,6 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly scopedYardCodes?: readonly [string, ...string[]];
   /** Autonomous R2-to-Postgres publish claim mode (enables same-run retries and per-tenant URG isolation). */
   readonly autonomousClaim?: AutonomousPublishClaim;
-  /** Marks the sealed CensusPlan as validated by the unified crawler engine. */
-  readonly engineValidated?: boolean;
 }) {
   const { source, day, runId, runner, deadlineMs, hardDeadlineMs, progressStore } = params;
   const republish = params.republish ?? false;
@@ -3762,7 +3761,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       const isEngineValidated =
         reopenedEngineValidated !== undefined
           ? reopenedEngineValidated
-          : resumedPublish === null && params.engineValidated === true;
+          : isUnifiedEngineHostCursor(cursor);
 
       const plan: CensusPlan = {
         ...identity,

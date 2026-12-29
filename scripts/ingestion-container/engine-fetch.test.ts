@@ -1,16 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import type { BunProxyRequestInit } from "../../src/server/ingestion/ingestion-proxy";
 import {
   executeEngineFetch,
   isBlockedEngineFetchUrl,
+  MAX_ENGINE_FETCH_BINARY_RESPONSE_BYTES,
   MAX_ENGINE_FETCH_RESPONSE_BYTES,
   parseEngineFetchRequest,
 } from "./engine-fetch";
 import { createIngestionContainerHandler } from "./server";
 
 function proxyOfInit(init: RequestInit | undefined): string | undefined {
-  if (init === undefined || !("proxy" in init)) return undefined;
-  const candidate = (init as BunProxyRequestInit).proxy;
+  if (init === undefined) return undefined;
+  const candidate: unknown = Reflect.get(init, "proxy");
   return typeof candidate === "string" ? candidate : undefined;
 }
 
@@ -80,10 +80,17 @@ describe("scripts/ingestion-container/engine-fetch", () => {
       "http://169.254.169.254/latest/meta-data/",
       "http://10.0.0.5/internal",
       "http://172.16.1.2/internal",
+      "http://192.0.0.1/ietf",
       "http://192.168.1.1/admin",
+      "http://198.18.0.1/bench",
+      "http://198.19.255.254/bench",
       "http://100.64.0.1/cgnat",
       "http://[::1]/secret",
+      "http://[::127.0.0.1]/secret",
       "http://[::ffff:127.0.0.1]/secret",
+      "http://[64:ff9b::127.0.0.1]/nat64",
+      "http://[2002:7f00:1::]/6to4",
+      "http://[fec0::1]/site-local",
       "http://[fe80::1]/link-local",
       "http://[fc00::1]/ula",
       "http://metadata.google.internal/computeMetadata/v1/",
@@ -93,6 +100,10 @@ describe("scripts/ingestion-container/engine-fetch", () => {
 
     expect(
       isBlockedEngineFetchUrl("https://www.jolietupullit.com/inventory"),
+    ).toBe(false);
+    expect(isBlockedEngineFetchUrl("http://198.20.0.1/public")).toBe(false);
+    expect(
+      isBlockedEngineFetchUrl("http://[2606:4700:4700::1111]/public"),
     ).toBe(false);
 
     const initialBlocked = await executeEngineFetch({
@@ -187,10 +198,10 @@ describe("scripts/ingestion-container/engine-fetch", () => {
         sessionId: "sticky42",
       },
       {
-        proxyUrl: "http://proxyuser:p%40ss%21word@rp.evomi.com:1000",
+        proxyUrl: "http://proxyuser:p%40ss%3Dword@rp.evomi.com:1000",
         fetchImpl: async () => {
           throw new Error(
-            "Tunnel failed: encoded=p%40ss!word_session-sticky42 raw=p@ss!word_session-sticky42",
+            "Tunnel failed: upper=p%40ss%3Dword_session-sticky42 lower=p%40ss%3dword_session-sticky42 raw=p@ss=word_session-sticky42",
           );
         },
       },
@@ -201,12 +212,51 @@ describe("scripts/ingestion-container/engine-fetch", () => {
       expect(errRes.failureKind).toBe("network");
       expect(errRes.detail).not.toContain("p%40ss");
       expect(errRes.detail).not.toContain("p@ss");
+      expect(errRes.detail).not.toContain("%3d");
+      expect(errRes.detail).not.toContain("%3D");
       expect(errRes.detail).not.toContain("sticky42");
     }
   });
 
-  test("preserves non-UTF-8 charset text and binary payloads losslessly and enforces the 24 MiB DO RPC cap", async () => {
+  test("decodes text/HTML/x-json with non-fatal UTF-8 on single bad byte, keeps base64 for binary, and enforces 20 MiB binary / 24 MiB text RPC caps", async () => {
     expect(MAX_ENGINE_FETCH_RESPONSE_BYTES).toBe(24 * 1024 * 1024);
+    expect(MAX_ENGINE_FETCH_BINARY_RESPONSE_BYTES).toBe(20 * 1024 * 1024);
+
+    // Text/HTML/application/x-json with valid UTF-8 ("café — ®") plus one bad byte (0xff):
+    // must decode with non-fatal UTF-8 so multi-byte characters stay intact and only 0xff becomes U+FFFD.
+    const utf8Good = Buffer.from("café — ® ", "utf8");
+    const withSingleBadByte = Buffer.concat([
+      utf8Good,
+      Buffer.from([0xff]),
+      Buffer.from(" ok", "utf8"),
+    ]);
+
+    for (const ct of ["text/html; charset=utf-8", "application/x-json", ""]) {
+      const textRes = await executeEngineFetch(
+        {
+          transport: "http",
+          url: "https://yard.test/mixed-utf8",
+          method: "GET",
+          headers: {},
+          timeoutMs: 5_000,
+          maxBodyBytes: 1024,
+        },
+        {
+          fetchImpl: async () =>
+            new Response(
+              withSingleBadByte,
+              ct.length > 0
+                ? { status: 200, headers: { "content-type": ct } }
+                : { status: 200 },
+            ),
+        },
+      );
+      expect(textRes.ok).toBe(true);
+      if (textRes.ok) {
+        expect(textRes.bodyEncoding).toBe("utf8");
+        expect(textRes.body).toBe("café — ® \uFFFD ok");
+      }
+    }
 
     // windows-1252 / iso-8859-1 byte 0xe9 ("é") decodes to proper Unicode text.
     const latinRes = await executeEngineFetch(
@@ -259,6 +309,32 @@ describe("scripts/ingestion-container/engine-fetch", () => {
       expect(new Uint8Array(Buffer.from(binRes.body, "base64"))).toEqual(
         rawPng,
       );
+    }
+
+    // Binary payload exceeding 20 MiB is rejected with truncated even when req.maxBodyBytes is 25 MiB.
+    const over20MiB = new Uint8Array(
+      MAX_ENGINE_FETCH_BINARY_RESPONSE_BYTES + 1024,
+    );
+    const oversizedBin = await executeEngineFetch(
+      {
+        transport: "http",
+        url: "https://yard.test/huge.pdf",
+        method: "GET",
+        headers: {},
+        timeoutMs: 5_000,
+        maxBodyBytes: 25 * 1024 * 1024,
+      },
+      {
+        fetchImpl: async () =>
+          new Response(over20MiB, {
+            status: 200,
+            headers: { "content-type": "application/pdf" },
+          }),
+      },
+    );
+    expect(oversizedBin.ok).toBe(false);
+    if (!oversizedBin.ok) {
+      expect(oversizedBin.failureKind).toBe("truncated");
     }
   });
 

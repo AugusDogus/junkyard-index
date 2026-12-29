@@ -36,6 +36,8 @@ interface YardCandidate {
   readonly confirmed: number;
   readonly waiting: number;
   readonly dropped: number;
+  readonly duplicateCount: number;
+  readonly rejectedCount: number;
 }
 
 const norm = (v: string | null | undefined): string => (v ?? "").trim().toUpperCase();
@@ -606,6 +608,8 @@ function evaluateYard<TState extends JsonValue | undefined>(
     confirmed,
     waiting,
     dropped,
+    duplicateCount: stepState.duplicatesByYard[yard.code] ?? 0,
+    rejectedCount: totalRejected,
   };
 }
 
@@ -756,6 +760,8 @@ export function finalizeRunYards<TState extends JsonValue | undefined>(input: {
         waitingForVinCount: res.waiting,
         enrichmentOnlyDroppedCount: res.dropped,
         unsettledShareRatio: res.unsettledShareRatio,
+        duplicateCount: res.duplicateCount,
+        rejectedCount: res.rejectedCount,
       });
     });
 

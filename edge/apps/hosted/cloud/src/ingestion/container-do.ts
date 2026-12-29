@@ -147,6 +147,21 @@ const postContainer = (
     ),
   );
 
+const getContainerHealth = (container: Pick<IngestionContainer, "getTcpPort">) =>
+  Effect.gen(function* () {
+    const { fetch: containerFetch } = yield* container.getTcpPort(8080);
+    const response = yield* containerFetch(HttpClientRequest.get("http://container/health"));
+
+    return { status: response.status, text: yield* response.text };
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.succeed({
+        status: 503,
+        text: `Ingestion container health check failed: ${String(cause)}`,
+      }),
+    ),
+  );
+
 export class IngestionContainerRunner extends Cloudflare.DurableObject<IngestionContainerRunner>()(
   "IngestionContainerRunner",
   Effect.gen(function* () {
@@ -166,6 +181,7 @@ export class IngestionContainerRunner extends Cloudflare.DurableObject<Ingestion
         lifecycle.trackChunk(postContainer(container, "/crawl/chunk", body, authorization)),
       engineFetch: (body: string, authorization: string) =>
         lifecycle.trackChunk(postContainer(container, "/engine/fetch", body, authorization)),
+      health: () => lifecycle.trackChunk(getContainerHealth(container)),
       stop: () => lifecycle.stop(),
     });
   }).pipe(

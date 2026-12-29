@@ -92,6 +92,7 @@ import {
   PriorRunSnapshotLoadError,
 } from "./ingestion/engine-prior-run.ts";
 import {
+  CONTAINER_WARMUP_TIMEOUT_MS,
   createEngineTransportRegistry,
   createRemoteEngineFetchAdapter,
   createUnifiedEngineChunkRunner,
@@ -232,6 +233,7 @@ export const CONTAINER_CHUNK_TIMEOUT_MS = 4 * 60 * 1000;
 export const HARD_PASS_TIMEOUT_MS = 13 * 60 * 1000;
 const PASS_OUTER_TIMEOUT_MS = HARD_PASS_TIMEOUT_MS + 30 * 1000;
 const CONTAINER_CHUNK_TIMEOUT = Duration.millis(CONTAINER_CHUNK_TIMEOUT_MS);
+const CONTAINER_WARMUP_TIMEOUT = Duration.millis(CONTAINER_WARMUP_TIMEOUT_MS);
 const CONTAINER_STOP_TIMEOUT = "15 seconds" as const;
 const OPERATOR_PASS_DO_NAME = "operator";
 
@@ -850,6 +852,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
       body: string,
       authorization: string,
     ) => Effect.Effect<RemoteEngineFetchSendResult>;
+    readonly callContainerHealth?: (slotName: string) => Effect.Effect<RemoteEngineFetchSendResult>;
     readonly callHttpWorkerEngineFetch?: (
       body: string,
       authorization: string,
@@ -1000,7 +1003,29 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                 const engineBucket = options?.engineBucket;
                 const callHttpEngineFetch = options?.callHttpWorkerEngineFetch;
                 const callContainerFetch = options?.callContainerEngineFetch;
+                const callContainerWarmHealth = options?.callContainerHealth;
                 const useUnifiedEngine = engineSource !== null && engineBucket !== undefined;
+
+                const sendExternalHealth = (
+                  externalBaseUrl: string,
+                ): Effect.Effect<RemoteEngineFetchSendResult> =>
+                  Effect.tryPromise({
+                    try: async () => {
+                      const res = await fetch(`${externalBaseUrl.replace(/\/+$/u, "")}/health`, {
+                        method: "GET",
+                      });
+
+                      return { status: res.status, text: await res.text() };
+                    },
+                    catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+                  }).pipe(
+                    Effect.catch((message) =>
+                      Effect.succeed({
+                        status: 503,
+                        text: `External engine health check failed: ${message}`,
+                      }),
+                    ),
+                  );
 
                 const sendExternalEngineFetch = (
                   externalBaseUrl: string,
@@ -1065,10 +1090,24 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                         ...(proxyAdapter !== undefined ? { proxyAdapter } : undefined),
                       });
 
+                      const warmContainer =
+                        engineSource.transport === "proxy"
+                          ? Option.isSome(baseUrl)
+                            ? () => sendExternalHealth(baseUrl.value)
+                            : callContainerWarmHealth !== undefined
+                              ? () => {
+                                  usedContainer = true;
+
+                                  return callContainerWarmHealth(slotName);
+                                }
+                              : undefined
+                          : undefined;
+
                       return createUnifiedEngineChunkRunner({
                         registered: engineSource,
                         bucket: engineBucket,
                         transports,
+                        ...(warmContainer !== undefined ? { warmContainer } : undefined),
                         loadPriorRun: () =>
                           loadEnginePriorRunSnapshot(source).pipe(
                             Effect.provide(database),
@@ -1123,7 +1162,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                   yardDropGuardStore,
                   loadUrgiisCensusSeeds,
                   ...(useUnifiedEngine
-                    ? { engineValidated: true }
+                    ? undefined
                     : {
                         loadSourceContext: () =>
                           loadSourceCrawlContextData(source).pipe(Effect.provide(database)),
@@ -1686,6 +1725,17 @@ export default DailyIngestion.make(
         ),
       );
 
+    const callContainerHealth = (slotName: string): Effect.Effect<RemoteEngineFetchSendResult> =>
+      onPh(containerNamespace.getByName(slotName).health()).pipe(
+        Effect.timeout(CONTAINER_WARMUP_TIMEOUT),
+        Effect.catchCause((cause) =>
+          Effect.succeed({
+            status: 503,
+            text: `Ingestion container health warmup failed: ${String(cause)}`,
+          }),
+        ),
+      );
+
     const stopContainer = (slotName: string) =>
       onPh(containerNamespace.getByName(slotName).stop()).pipe(
         Effect.timeout(CONTAINER_STOP_TIMEOUT),
@@ -1807,6 +1857,7 @@ export default DailyIngestion.make(
           onAttemptFailure: reportAttemptFailure,
           engineBucket: handoffBucket,
           callContainerEngineFetch,
+          callContainerHealth,
           callHttpWorkerEngineFetch,
         },
       );

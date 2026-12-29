@@ -52,8 +52,19 @@ import { deleteBucketKeys, type HandoffBucket } from "./handoff-store.ts";
 const ENGINE_PARTS_R2_PREFIX = "engine-parts";
 const MIN_REMOTE_TIMEOUT_MS = 1_000;
 const CONTAINER_COLD_START_SLACK_MS = 2_000;
+const CONTAINER_RPC_STALL_MARGIN_MS = 500;
 const CONTAINER_UNAVAILABLE_DEFER_MS = 65_000;
+export const CONTAINER_WARMUP_TIMEOUT_MS = 35_000;
 const CONTAINER_DEFER_HTTP_STATUSES = new Set([404, 502, 503, 504]);
+
+function isCorruptOrMissingPartStoreError(err: PartStoreError): boolean {
+  return (
+    err.operation === "missing" ||
+    err.operation === "integrity" ||
+    err.operation === "decode" ||
+    err.operation === "ownership"
+  );
+}
 
 /**
  * Explicit, auditable allowlist of sources routed through the unified crawler
@@ -376,7 +387,26 @@ export function createRemoteEngineFetchAdapter(
           ...(sessionId !== undefined ? { sessionId } : undefined),
         });
 
-        const response = yield* send(wireRequest);
+        const responseOpt =
+          kind === "proxy" && req.timeoutMs >= 5_000
+            ? yield* send(wireRequest).pipe(
+                Effect.timeoutOption(
+                  Math.max(MIN_REMOTE_TIMEOUT_MS, req.timeoutMs - CONTAINER_RPC_STALL_MARGIN_MS),
+                ),
+              )
+            : Option.some(yield* send(wireRequest));
+
+        if (Option.isNone(responseOpt)) {
+          return yield* Effect.fail(
+            TransportFailure.RateLimited({
+              url: req.url,
+              retryAfterMs: CONTAINER_UNAVAILABLE_DEFER_MS,
+              detail: `Remote ${kind} engine fetch stalled before container answered /engine/fetch (startup/RPC timeout after ${req.timeoutMs - CONTAINER_RPC_STALL_MARGIN_MS} ms).`,
+            }),
+          );
+        }
+
+        const response = responseOpt.value;
 
         if (CONTAINER_DEFER_HTTP_STATUSES.has(response.status)) {
           return yield* Effect.fail(
@@ -518,6 +548,8 @@ type EngineHostCursor = typeof EngineHostCursorSchema.Type;
 
 const decodeEngineHostCursor = Schema.decodeUnknownOption(EngineHostCursorSchema);
 
+export const isUnifiedEngineHostCursor = Schema.is(EngineHostCursorSchema);
+
 function encodeEngineHostCursor(envelope: EngineCursorEnvelope): EngineHostCursor {
   return {
     __unifiedEngine: 1,
@@ -620,6 +652,8 @@ export interface UnifiedEngineChunkRunnerOptions {
     PriorRunSnapshot,
     { readonly message: string; readonly transient?: boolean | undefined }
   >;
+  readonly warmContainer?: (() => Effect.Effect<RemoteEngineFetchSendResult>) | undefined;
+  readonly containerWarmupTimeoutMs?: number | undefined;
   readonly now?: (() => number) | undefined;
   readonly sleep?: ((ms: number) => Effect.Effect<void>) | undefined;
 }
@@ -662,7 +696,57 @@ export function createUnifiedEngineChunkRunner(
           );
         }
 
+        const priorRun = cachedPriorRun;
+
         const startedAtMs = yield* Clock.currentTimeMillis;
+
+        // Warm the container BEFORE starting runEngineChunk's chunk/page clock so
+        // a 20-30s Cloudflare Container cold start never eats the 30s per-page
+        // fetch timeout and never holds the yard.
+        if (options.warmContainer !== undefined) {
+          const warmupTimeoutMs = options.containerWarmupTimeoutMs ?? CONTAINER_WARMUP_TIMEOUT_MS;
+
+          const warmResult = yield* options
+            .warmContainer()
+            .pipe(Effect.timeoutOption(warmupTimeoutMs));
+
+          const warmupError = Option.isNone(warmResult)
+            ? `Ingestion container warmup (/health) timed out after ${warmupTimeoutMs} ms; deferring chunk cleanly.`
+            : warmResult.value.status < 200 || warmResult.value.status >= 300
+              ? `Ingestion container warmup (/health) returned HTTP ${warmResult.value.status}: ${warmResult.value.text.slice(0, 300)}`
+              : null;
+
+          if (warmupError !== null) {
+            const warmFinishedAtMs = yield* Clock.currentTimeMillis;
+            const warmElapsedMs = Math.max(0, warmFinishedAtMs - startedAtMs);
+
+            return {
+              source: request.source,
+              status: "paused" as const,
+              terminal: false,
+              cursor: request.cursor ?? null,
+              pagesProcessed: 0,
+              raw: 0,
+              processed: 0,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: [],
+              yards: [],
+              observedVins: [],
+              errors: [],
+              warnings: [warmupError],
+              deferral: {
+                status: 503,
+                retryAfter: String(Math.ceil(CONTAINER_UNAVAILABLE_DEFER_MS / 1_000)),
+                elapsedMs: warmElapsedMs,
+                kind: "transient" as const,
+                message: warmupError,
+              },
+              retryAfterMs: CONTAINER_UNAVAILABLE_DEFER_MS,
+            } satisfies ChunkResponse;
+          }
+        }
+
         const hasExistingCursor = request.cursor !== undefined && request.cursor !== null;
         const decodedCursor = decodeEngineHostCursor(request.cursor);
 
@@ -676,46 +760,77 @@ export function createUnifiedEngineChunkRunner(
         // If a same-day legacy checkpoint was resumed after cutting over to the
         // unified engine, tell census-driver.ts to discard legacy staged cars,
         // counters, and diagnostics before absorbing the fresh engine run.
-        const restartFlag = hasExistingCursor && priorEnvelope === null;
+        let restartFlag = hasExistingCursor && priorEnvelope === null;
 
-        const engineRunId = priorEnvelope?.runId ?? request.runId;
-        const prevPagesDone = priorEnvelope?.counts.pagesDone ?? 0;
+        let engineRunId = priorEnvelope?.runId ?? request.runId;
+        let prevPagesDone = priorEnvelope?.counts.pagesDone ?? 0;
 
         // SAFETY: ChunkRequest.day is schema-validated as YYYY-MM-DD.
         const engineDay = request.day as EngineIngestionDay;
 
-        const scope: RunKeyScope = {
+        let scope: RunKeyScope = {
           source: request.source,
           day: engineDay,
           runId: engineRunId,
         };
 
-        const partStore = createR2EnginePartStore(options.bucket, scope);
+        let partStore = createR2EnginePartStore(options.bucket, scope);
 
-        const outcome = yield* options.registered
-          .runChunk({
+        const mapEngineError = (err: LimitOverrideError | PartStoreError) => {
+          const isTransientPartStore =
+            err instanceof PartStoreError && (err.operation === "get" || err.operation === "put");
+
+          return new ChunkRunnerError({
+            message: `Unified engine chunk error for ${request.source}: ${err.message}`,
+            transient: isTransientPartStore,
+            ...(isTransientPartStore ? { status: 503 } : undefined),
+          });
+        };
+
+        const runAttempt = (
+          cursorToResume: EngineCursorEnvelope | null,
+          runIdToUse: string,
+          storeToUse: R2EnginePartStore,
+        ) =>
+          options.registered.runChunk({
             day: engineDay,
-            runId: engineRunId,
-            cursor: priorEnvelope,
-            partStore,
+            runId: runIdToUse,
+            cursor: cursorToResume,
+            partStore: storeToUse,
             transports: options.transports,
-            priorState: cachedPriorRun,
+            priorState: priorRun,
             now: options.now,
             sleep: options.sleep,
-          })
-          .pipe(
-            Effect.mapError((err) => {
-              const isTransientPartStore =
-                err instanceof PartStoreError &&
-                (err.operation === "get" || err.operation === "put");
+          });
 
-              return new ChunkRunnerError({
-                message: `Unified engine chunk error for ${request.source}: ${err.message}`,
-                transient: isTransientPartStore,
-                ...(isTransientPartStore ? { status: 503 } : undefined),
-              });
-            }),
-          );
+        const outcome = yield* runAttempt(priorEnvelope, engineRunId, partStore).pipe(
+          Effect.catchIf(
+            (err): err is PartStoreError =>
+              priorEnvelope !== null &&
+              err instanceof PartStoreError &&
+              isCorruptOrMissingPartStoreError(err),
+            () =>
+              Effect.gen(function* () {
+                // Saved engine cursor or R2 vehicle part is missing or corrupt
+                // (not a transient R2 outage). Clean up the broken run and
+                // restart fresh with restart: true instead of looping 503 or
+                // losing the day.
+                yield* partStore.cleanup();
+                restartFlag = true;
+                engineRunId = request.runId;
+                prevPagesDone = 0;
+                scope = {
+                  source: request.source,
+                  day: engineDay,
+                  runId: engineRunId,
+                };
+                partStore = createR2EnginePartStore(options.bucket, scope);
+
+                return yield* runAttempt(null, engineRunId, partStore);
+              }),
+          ),
+          Effect.mapError(mapEngineError),
+        );
 
         const finishedAtMs = yield* Clock.currentTimeMillis;
         const elapsedMs = Math.max(0, finishedAtMs - startedAtMs);
@@ -891,11 +1006,20 @@ export function createUnifiedEngineChunkRunner(
 
               const acceptedYardCodes = new Set(acceptedOutcomes.map((o) => o.yard.code));
 
-              const vehicles = yield* readAcceptedVehicles(
+              const readResult = yield* readAcceptedVehicles(
                 partStore,
                 vehicleParts,
                 acceptedYardCodes,
               ).pipe(
+                Effect.map((vehicles) => ({ kind: "ok" as const, vehicles })),
+                Effect.catchIf(isCorruptOrMissingPartStoreError, (err) =>
+                  partStore.cleanup().pipe(
+                    Effect.as({
+                      kind: "restart" as const,
+                      reason: `Finalized engine vehicle part was missing or corrupt for ${request.source} (${err.message}); restarting cleanly.`,
+                    }),
+                  ),
+                ),
                 Effect.mapError((err) => {
                   const isTransientRead = err.operation === "get";
 
@@ -907,6 +1031,35 @@ export function createUnifiedEngineChunkRunner(
                 }),
               );
 
+              if (readResult.kind === "restart") {
+                return {
+                  source: request.source,
+                  status: "paused" as const,
+                  terminal: false,
+                  cursor: null,
+                  restart: true,
+                  pagesProcessed: 0,
+                  raw: 0,
+                  processed: 0,
+                  rejected: 0,
+                  duplicateVehicles: 0,
+                  vehicles: [],
+                  yards: [],
+                  observedVins: [],
+                  errors: [],
+                  warnings: [readResult.reason],
+                  deferral: {
+                    status: 503,
+                    retryAfter: "1",
+                    elapsedMs,
+                    kind: "transient" as const,
+                    message: readResult.reason,
+                  },
+                  retryAfterMs: 1_000,
+                } satisfies ChunkResponse;
+              }
+
+              const vehicles = readResult.vehicles;
               const yards = acceptedOutcomes.map((o) => toCensusYard(request.source, o.yard));
               const keptYards = toCensusKeptYards(acceptedOutcomes);
 
@@ -915,15 +1068,18 @@ export function createUnifiedEngineChunkRunner(
                 locationCode: v.locationCode,
               }));
 
-              const rejected = counts.rejected;
-              const duplicateVehicles = counts.duplicates;
+              // Scope duplicate and rejection counters to AcceptedYard outcomes
+              // only so a held (KeptYard) yard's duplicates or rows never trip
+              // the source-wide 25% duplicate cap for healthy yards.
+              const rejected = acceptedOutcomes.reduce((sum, o) => sum + o.rejectedCount, 0);
 
-              const processed = Math.max(
-                counts.accepted + rejected + duplicateVehicles,
-                vehicles.length + rejected,
+              const duplicateVehicles = acceptedOutcomes.reduce(
+                (sum, o) => sum + o.duplicateCount,
+                0,
               );
 
-              const raw = Math.max(counts.raw, processed);
+              const processed = vehicles.length + rejected + duplicateVehicles;
+              const raw = keptOutcomes.length === 0 ? Math.max(counts.raw, processed) : processed;
 
               return {
                 source: request.source,

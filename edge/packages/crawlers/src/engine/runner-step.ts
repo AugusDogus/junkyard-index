@@ -70,6 +70,7 @@ export interface ChunkStepState<TState extends JsonValue | undefined> {
   readonly enrichmentDiscrepancies: RosterEnrichmentDiscrepancy[];
   readonly heldYards: HeldYardRecord[];
   readonly duplicateYardIds: Record<string, SyntheticFacts[]>;
+  readonly duplicatesByYard: Record<string, number>;
   readonly discoveredYards: YardDefinition[];
   readonly stagedVehicles: StagedVehicleEntry[];
   readonly pendingPhotoMirrors: PendingPhotoMirrorEntry[];
@@ -471,6 +472,7 @@ function processCars<TRow, TState extends JsonValue | undefined>(
 
           pageConflictUsedIdx.set(yardVinKey, used);
           state.counts.duplicates += 1;
+          state.duplicatesByYard[yard.code] = (state.duplicatesByYard[yard.code] ?? 0) + 1;
           continue;
         }
 
@@ -489,6 +491,7 @@ function processCars<TRow, TState extends JsonValue | undefined>(
           );
           state.counts.accepted = Math.max(0, state.counts.accepted - 1);
           state.counts.duplicates += 2;
+          state.duplicatesByYard[yard.code] = (state.duplicatesByYard[yard.code] ?? 0) + 2;
           continue;
         }
 
@@ -505,7 +508,10 @@ function processCars<TRow, TState extends JsonValue | undefined>(
       if (partKey !== YARD_PART_KEY && !state.seenPartVins.has(partVinKey)) {
         state.seenPartVins.add(partVinKey);
         getPart(state.partRecords, yard.code, partKey, page.slice).crossSliceObserved += 1;
-      } else state.counts.duplicates += 1;
+      } else {
+        state.counts.duplicates += 1;
+        state.duplicatesByYard[yard.code] = (state.duplicatesByYard[yard.code] ?? 0) + 1;
+      }
 
       continue;
     }
