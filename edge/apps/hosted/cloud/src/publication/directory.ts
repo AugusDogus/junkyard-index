@@ -1,3 +1,4 @@
+import type { IngestionSource } from "@junkyard-index/inventory/source";
 import { YardContext, YardContextInput } from "@junkyard-index/inventory/yard-context";
 import { YardDirectoryCapture } from "@junkyard-index/inventory/yard-directory";
 import { YardPath } from "@junkyard-index/inventory/yard-path";
@@ -16,6 +17,9 @@ const YardCounts = Schema.Array(
   }),
 );
 
+/** Yards that publish their own cars with Yard OS have no directory entry or page yet. */
+export const unlistedSource = "yard_os" satisfies IngestionSource;
+
 /**
  * How many live cars each yard has. A save knows every yard it touched, and the rest keep the
  * count the directory already has for them.
@@ -29,7 +33,8 @@ const readCounts = Effect.fnUntraced(function* (
   const counted = yield* Schema.decodeUnknownEffect(YardCounts)(
     recount === "every-yard"
       ? yield* sql`SELECT source, location_code AS code, count(*)::int AS count
-          FROM inventory.vehicle WHERE missing_since_at IS NULL GROUP BY 1, 2`
+          FROM inventory.vehicle WHERE missing_since_at IS NULL AND source <> ${unlistedSource}
+          GROUP BY 1, 2`
       : yield* sql`SELECT k.source, k.code, (SELECT count(*)::int FROM inventory.vehicle v
             WHERE (v.source, v.location_code) = (k.source, k.code) AND v.missing_since_at IS NULL
           ) AS count FROM jsonb_to_recordset(${JSON.stringify(affected)}::jsonb) k(source text, code text)`,
@@ -44,8 +49,14 @@ const readCounts = Effect.fnUntraced(function* (
   return new Map([...counts].filter(([, count]) => count > 0));
 });
 
-export const publishYardDirectory = Effect.fnUntraced(function* (change: DirectoryChange) {
+export const publishYardDirectory = Effect.fnUntraced(function* (saved: DirectoryChange) {
   const sql = yield* SqlClient.SqlClient;
+
+  // A crawl that lists a car taken over by a Yard OS yard touches that yard too.
+  const change = {
+    ...saved,
+    affected: saved.affected.filter((yard) => yard.source !== unlistedSource),
+  };
 
   if (Option.isNone(yield* Effect.serviceOption(sql.transactionService)))
     return yield* new DirectoryPublicationFailed({

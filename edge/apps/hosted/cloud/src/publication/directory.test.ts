@@ -5,6 +5,7 @@ import { TestClock } from "effect/testing";
 import { SqlClient } from "effect/sql";
 import { publish, snapshotDatabase } from "../yard-snapshots/fixtures.ts";
 import type { DirectoryChange } from "./directory-inputs.ts";
+import { readDirectoryDifferences } from "./directory-check.ts";
 import { publishYardDirectory } from "./directory.ts";
 
 const { run, dispose } = snapshotDatabase();
@@ -14,16 +15,17 @@ afterAll(dispose);
 const car = (n: number) => ({ vin: `1FTFW1ET0000000${10 + n}` });
 
 const save = Effect.fnUntraced(function* (
-  affected: readonly string[],
+  crawled: readonly string[],
   recount?: DirectoryChange["recount"],
+  alsoTouched: DirectoryChange["affected"] = [],
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const yards = affected.map((code) => ({ source: "pyp" as const, code }));
+  const yards = crawled.map((code) => ({ source: "pyp" as const, code }));
   yield* TestClock.adjust("1 minute");
 
   const change = {
     source: "pyp" as const,
-    affected: yards,
+    affected: [...yards, ...alsoTouched],
     accepted: new Set(yards.map(YardPath.key)),
     arrivals: new Map<string, number>(),
     committedAt: yield* Clock.currentTimeMillis,
@@ -114,6 +116,92 @@ test(
           { code: "1", count: 1 },
           { code: "2", count: 1 },
         ]);
+      }),
+    ),
+  30_000,
+);
+
+const Path = Schema.Struct({ path: Schema.String });
+
+const ownerYard = { source: "yard_os", code: "owner" };
+
+/** Yard OS moves a crawled car to its owner's yard. */
+const takeOver = Effect.fnUntraced(function* (vin: string) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`INSERT INTO inventory.yard(source, code, name, city, state, updated_at)
+    VALUES (${ownerYard.source}, ${ownerYard.code}, 'Owner yard', 'Laurel', 'MD', 1)
+    ON CONFLICT DO NOTHING`;
+  yield* sql`UPDATE inventory.vehicle SET (source, location_code) = (${ownerYard.source}, ${ownerYard.code})
+    WHERE vin = ${vin}`;
+});
+
+test(
+  "a crawl that takes a car back from an owner's yard gives that yard no directory entry or page",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* publish("1", "Elkridge", [car(1), car(2), car(3)]);
+        yield* takeOver(car(2).vin);
+        yield* takeOver(car(3).vin);
+        yield* sql`UPDATE inventory.vehicle SET (source, location_code) = ('pyp', '1')
+          WHERE vin = ${car(2).vin}`;
+        yield* save(["1"], undefined, [ownerYard]);
+        expect(yield* counts).toEqual([{ code: "1", count: 2 }]);
+        expect(yield* sql`SELECT source, code FROM inventory.native_yard_context`).toEqual([
+          { source: "pyp", code: "1" },
+        ]);
+      }),
+    ),
+  30_000,
+);
+
+test(
+  "a repair leaves an owner's yard out",
+  () =>
+    run(
+      Effect.gen(function* () {
+        yield* publish("1", "Elkridge", [car(1), car(2)]);
+        yield* takeOver(car(2).vin);
+        yield* save(["1"], "every-yard");
+        expect(yield* counts).toEqual([{ code: "1", count: 1 }]);
+      }),
+    ),
+  30_000,
+);
+
+test(
+  "the daily check names the yards whose directory count is wrong",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* publish("1", "Elkridge", [car(1)]);
+        yield* publish("2", "Laurel", [car(2), car(3)]);
+        yield* publish("3", "Bowie", [car(4)]);
+        expect(yield* readDirectoryDifferences).toEqual([]);
+
+        // An owner's yard is not in the directory, but the yard it took the car from is.
+        yield* takeOver(car(3).vin);
+        // Another yard loses its only car.
+        yield* sql`UPDATE inventory.vehicle SET missing_since_at = 1 WHERE vin = ${car(4).vin}`;
+
+        const [laurel, bowie] = yield* Schema.decodeUnknownEffect(Schema.Tuple([Path, Path]))(
+          yield* sql`SELECT path FROM inventory.native_yard_context WHERE code IN ('2', '3') ORDER BY code`,
+        );
+
+        expect(yield* readDirectoryDifferences).toEqual([bowie.path, laurel.path]);
+
+        // The save of another yard still goes through, and their own saves put them right.
+        yield* save(["1"]);
+        yield* save(["2", "3"]);
+        expect(yield* readDirectoryDifferences).toEqual([]);
+
+        // A yard the directory never listed has no path.
+        yield* sql`UPDATE inventory.native_yard_directory SET inputs = (
+          SELECT jsonb_agg(i) FROM jsonb_array_elements(inputs) i WHERE i->>'code' <> '1')`;
+        yield* sql`DELETE FROM inventory.native_yard_context WHERE code = '1'`;
+        expect(yield* readDirectoryDifferences).toEqual(["directory"]);
       }),
     ),
   30_000,

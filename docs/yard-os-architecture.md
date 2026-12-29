@@ -188,6 +188,11 @@ CREATE TABLE yard_os.intake_event (
 6. **Complete Demo Isolation:**
    - `/yard-os/demo` is strictly sandboxed in browser storage (`localStorage`) plus the read-only `GET /api/yard-os/vin-decode` endpoint. It never writes to `inventory.*`, `search.*`, `alerts.*`, or R2.
 
+### Decide before launch
+
+- **A crawl lists a car the owner has taken over.** Today the crawl takes the car back at its next save, because `yard_os` has no rank in `sourcePriorityRank`. Decide whether the owner's yard should keep it.
+- **An owner's yard has no page.** Its cars are in search and alerts at once, but the yard directory leaves `yard_os` out: no yard page, and no place in yard counts or sitemaps. Decide what its page shows before listing it (`unlistedSource` in `publication/directory.ts`).
+
 ---
 
 ## VIN Decode Pipeline (`GET /api/yard-os/vin-decode`)
