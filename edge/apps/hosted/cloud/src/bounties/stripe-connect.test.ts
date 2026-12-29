@@ -21,6 +21,7 @@ import {
 } from "./escrow-store.ts";
 import { mutateBounty } from "./store.ts";
 import {
+  BountyStripeError,
   bountyStripeConnectKey,
   bountyStripeConnectSettings,
   createEscrowCheckoutSession,
@@ -291,6 +292,46 @@ test("stripe Connect API helpers construct valid Express, Checkout, Transfer, Re
   );
 
   expect(Result.isFailure(rejected)).toBe(true);
+
+  const failingConnect: BountyStripeConnect = {
+    ...connect,
+    transport: async () =>
+      Response.json(
+        {
+          error: {
+            type: "invalid_request_error",
+            code: "account_invalid",
+            message: "Connect onboarding is not enabled on this platform account",
+          },
+        },
+        { status: 403 },
+      ),
+  };
+
+  const failedAccount = await Effect.runPromise(
+    createExpressAccount(failingConnect, {
+      userId: "puller-2",
+      email: "puller2@example.com",
+      displayName: "Pat P.",
+    }).pipe(Effect.result),
+  );
+
+  expect(Result.isFailure(failedAccount)).toBe(true);
+
+  if (Result.isFailure(failedAccount)) {
+    expect(failedAccount.failure).toBeInstanceOf(BountyStripeError);
+
+    if (failedAccount.failure instanceof BountyStripeError) {
+      expect(failedAccount.failure.operation).toBe("accounts");
+      expect(failedAccount.failure.status).toBe(403);
+      expect(failedAccount.failure.type).toBe("invalid_request_error");
+      expect(failedAccount.failure.code).toBe("account_invalid");
+      expect(failedAccount.failure.detail).toBe(
+        "HTTP 403: Connect onboarding is not enabled on this platform account",
+      );
+      expect(failedAccount.failure.detail).not.toContain("sk_test_mock_key");
+    }
+  }
 });
 
 test("escrow store enforces full Stripe Connect lifecycle and funded cancellation refunds", async () => {

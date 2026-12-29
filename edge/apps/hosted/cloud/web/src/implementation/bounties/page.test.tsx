@@ -8,7 +8,9 @@ import {
   buildPostBountyReturnTo,
   buildPullerReturnTo,
   resolveBountyInitialFields,
+  resolvePayoutsUnavailableNotice,
   resolvePullerInitialFields,
+  shouldAutoSyncConnectStatus,
 } from "./page.tsx";
 
 const EMPTY_PREFILL = {
@@ -116,6 +118,97 @@ test("renders flat bounty card pricing, clear payout math, and reactive toolbar 
   expect(html).toContain("View cars");
   expect(html).toContain("Show 1 closest yard");
   expect(html).not.toContain('type="submit"');
+});
+
+test("auto-syncs Stripe Connect status once on page visit when signed-in puller is pending or restricted", () => {
+  expect(
+    shouldAutoSyncConnectStatus({
+      signedIn: true,
+      stripeConnectLive: true,
+      pullerPayoutStatus: "pending",
+      alreadySynced: false,
+    }),
+  ).toBe(true);
+
+  expect(
+    shouldAutoSyncConnectStatus({
+      signedIn: true,
+      stripeConnectLive: true,
+      pullerPayoutStatus: "restricted",
+      alreadySynced: false,
+    }),
+  ).toBe(true);
+
+  expect(
+    shouldAutoSyncConnectStatus({
+      signedIn: true,
+      stripeConnectLive: true,
+      pullerPayoutStatus: "pending",
+      alreadySynced: true,
+    }),
+  ).toBe(false);
+
+  expect(
+    shouldAutoSyncConnectStatus({
+      signedIn: true,
+      stripeConnectLive: true,
+      pullerPayoutStatus: "enabled",
+      alreadySynced: false,
+    }),
+  ).toBe(false);
+
+  expect(
+    shouldAutoSyncConnectStatus({
+      signedIn: true,
+      stripeConnectLive: true,
+      pullerPayoutStatus: "not_started",
+      alreadySynced: false,
+    }),
+  ).toBe(false);
+
+  expect(
+    shouldAutoSyncConnectStatus({
+      signedIn: false,
+      stripeConnectLive: true,
+      pullerPayoutStatus: "pending",
+      alreadySynced: false,
+    }),
+  ).toBe(false);
+
+  expect(
+    shouldAutoSyncConnectStatus({
+      signedIn: true,
+      stripeConnectLive: false,
+      pullerPayoutStatus: "pending",
+      alreadySynced: false,
+    }),
+  ).toBe(false);
+});
+
+test("shows plain non-503 unavailable notice when platform verification is pending or onboarding returns unavailable", () => {
+  expect(
+    resolvePayoutsUnavailableNotice({
+      stripeConnectOnboardingReady: false,
+      payoutStatus: "not_started",
+      unavailableNote: null,
+    }),
+  ).toContain("Your puller profile is saved");
+
+  expect(
+    resolvePayoutsUnavailableNotice({
+      stripeConnectOnboardingReady: true,
+      payoutStatus: "not_started",
+      unavailableNote: "Stripe bank payouts are being finalized on our side.",
+    }),
+  ).toBe("Stripe bank payouts are being finalized on our side.");
+
+  expect(
+    resolvePayoutsUnavailableNotice({
+      stripeConnectOnboardingReady: true,
+      payoutStatus: "not_started",
+      unavailableNote: null,
+    }),
+  ).toBeNull();
 });
 
 test("buildPullerReturnTo preserves yard, city, and state query parameters across auth round-trip", () => {

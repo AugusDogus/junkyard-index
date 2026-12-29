@@ -258,9 +258,21 @@ export const bountyConnectOnboardResponse = Effect.fnUntraced(function* (
   const cookie = sessionCookie(request.headers.cookie) ?? "";
   const result = yield* account.startPullerConnectOnboarding(cookie, url.origin);
 
-  return result.ok
-    ? yield* HttpServerResponse.json({ url: result.url }, { headers })
-    : yield* HttpServerResponse.json({ error: result.message }, { status: result.status, headers });
+  if (!result.ok) {
+    return yield* HttpServerResponse.json(
+      { error: result.message },
+      { status: result.status, headers },
+    );
+  }
+
+  if ("unavailable" in result) {
+    return yield* HttpServerResponse.json(
+      { unavailable: true, message: result.message },
+      { status: 200, headers },
+    );
+  }
+
+  return yield* HttpServerResponse.json({ url: result.url }, { headers });
 });
 
 export const bountyConnectSyncResponse = Effect.fnUntraced(function* (

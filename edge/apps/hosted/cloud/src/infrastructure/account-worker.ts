@@ -24,6 +24,7 @@ import type { Effect } from "effect";
 
 import type { BountyCommand } from "@junkyard-index/hosted-cloud-web/bounties";
 import type {
+  BountyConnectOnboardingResult,
   BountyConnectStatusResult,
   BountyMutateResult,
   BountyPayoutReleaseResult,
@@ -139,7 +140,7 @@ export type ViewerService = {
   readonly startPullerConnectOnboarding: (
     cookie: string,
     origin: string,
-  ) => Effect.Effect<BountyUrlResult, RpcCallError>;
+  ) => Effect.Effect<BountyConnectOnboardingResult, RpcCallError>;
   readonly syncPullerConnectStatus: (
     cookie: string,
   ) => Effect.Effect<BountyConnectStatusResult, RpcCallError>;

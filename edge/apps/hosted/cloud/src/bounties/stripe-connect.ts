@@ -1,6 +1,7 @@
 import type { PayoutStatus } from "@junkyard-index/hosted-cloud-web/bounties";
-import { Clock, Config, Effect, Option, Predicate, Redacted, Schema } from "effect";
+import { Clock, Config, Effect, Option, Predicate, Redacted, Result, Schema } from "effect";
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { emitOpsWebhook } from "../telemetry/ops-webhook.ts";
 
 export const bountyStripeConnectKey = "JUNKYARD_BOUNTY_STRIPE_CONNECT";
 export const bountyStripeConnectSecret = Config.option(Config.Redacted(bountyStripeConnectKey));
@@ -8,20 +9,50 @@ export const bountyStripeConnectSecret = Config.option(Config.Redacted(bountyStr
 const ConnectSettings = Schema.Struct({
   secretKey: Schema.String.check(Schema.isPattern(/^(?:[sr]k_(?:test|live)|rkcs_test)_.+$/u)),
   webhookSecret: Schema.String.check(Schema.isPattern(/^whsec_.+$/u)),
+  connectWebhookSecret: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^whsec_.+$/u))),
   enabled: Schema.Boolean,
+  onboardingReady: Schema.optionalKey(Schema.Boolean),
 });
 
-class BountyStripeError extends Schema.TaggedError<BountyStripeError>()("BountyStripeError", {
-  operation: Schema.String,
-  detail: Schema.optionalKey(Schema.String),
-  code: Schema.optionalKey(Schema.String),
-  status: Schema.optionalKey(Schema.Int),
-  /** Stripe repeated the answer it stored for this idempotency key. */
-  replayed: Schema.optionalKey(Schema.Boolean),
-}) {
+export class BountyStripeError extends Schema.TaggedError<BountyStripeError>()(
+  "BountyStripeError",
+  {
+    operation: Schema.String,
+    detail: Schema.optionalKey(Schema.String),
+    type: Schema.optionalKey(Schema.String),
+    code: Schema.optionalKey(Schema.String),
+    status: Schema.optionalKey(Schema.Int),
+    /** Stripe repeated the answer it stored for this idempotency key. */
+    replayed: Schema.optionalKey(Schema.Boolean),
+  },
+) {
   override get message() {
     return this.detail ? `${this.operation}: ${this.detail}` : this.operation;
   }
+
+  get httpStatus() {
+    return this.status;
+  }
+
+  get idempotentReplayed() {
+    return this.replayed === true;
+  }
+}
+
+const PLATFORM_NOT_READY_PATTERNS = [
+  /approved connect platform setup/iu,
+  /signed up for connect/iu,
+  /complete your platform profile/iu,
+  /connect platform profile/iu,
+  /cannot create connected accounts/iu,
+  /must be enabled for connect/iu,
+];
+
+export function isConnectPlatformNotReadyError(error: BountyStripeError): boolean {
+  if (error.status !== 400 && error.status !== 403) return false;
+  const text = error.detail ?? "";
+
+  return PLATFORM_NOT_READY_PATTERNS.some((pattern) => pattern.test(text));
 }
 
 // Stripe may have made the transfer. Nothing may be sent again until Stripe has been asked.
@@ -60,8 +91,10 @@ class RefundReturned extends Schema.TaggedError<RefundReturned>()("RefundReturne
 export interface BountyStripeConnect {
   readonly token: Redacted.Redacted<string>;
   readonly webhookSecret: Redacted.Redacted<string>;
+  readonly connectWebhookSecret?: Redacted.Redacted<string>;
   readonly live: boolean;
   readonly enabled: boolean;
+  readonly onboardingReady?: boolean;
   readonly transport: (url: URL, init: RequestInit) => Promise<Response>;
 }
 
@@ -91,8 +124,12 @@ export const bountyStripeConnectSettings = Effect.gen(function* () {
   const config: BountyStripeConnect = {
     token: Redacted.make(settings.secretKey),
     webhookSecret: Redacted.make(settings.webhookSecret),
+    ...(settings.connectWebhookSecret
+      ? { connectWebhookSecret: Redacted.make(settings.connectWebhookSecret) }
+      : undefined),
     live,
     enabled: settings.enabled,
+    onboardingReady: settings.onboardingReady ?? true,
     transport: (url: URL, init: RequestInit) => fetch(url, init),
   };
 
@@ -101,8 +138,9 @@ export const bountyStripeConnectSettings = Effect.gen(function* () {
 
 const StripeErrorBody = Schema.Struct({
   error: Schema.Struct({
-    code: Schema.optionalKey(Schema.String),
-    message: Schema.optionalKey(Schema.String),
+    type: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    code: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    message: Schema.optionalKey(Schema.NullOr(Schema.String)),
   }),
 });
 
@@ -133,14 +171,18 @@ const connectStripeRequest = (
       if (!response.ok) {
         const parsed = Schema.decodeUnknownOption(Schema.fromJsonString(StripeErrorBody))(text);
         const error = Option.isSome(parsed) ? parsed.value.error : undefined;
+        const stripeType = error?.type ?? undefined;
+        const stripeCode = error?.code ?? undefined;
+        const stripeMessage = error?.message ?? undefined;
 
         throw new BountyStripeError({
           operation,
           status: response.status,
-          detail: error?.message
-            ? `HTTP ${response.status}: ${error.message}`
+          detail: stripeMessage
+            ? `HTTP ${response.status}: ${stripeMessage}`
             : `HTTP ${response.status}`,
-          ...(error?.code ? { code: error.code } : undefined),
+          ...(stripeType ? { type: stripeType } : undefined),
+          ...(stripeCode ? { code: stripeCode } : undefined),
           replayed: response.headers.get("idempotent-replayed") === "true",
         });
       }
@@ -188,12 +230,73 @@ export function derivePayoutStatus(account: typeof ExpressAccountResponse.Type):
   return "pending";
 }
 
+const ExpressAccountWithMetadata = Schema.Struct({
+  ...ExpressAccountResponse.fields,
+  metadata: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        jyi_user_id: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  ),
+});
+
+const AccountListPage = Schema.Struct({
+  data: Schema.Array(ExpressAccountWithMetadata),
+  has_more: Schema.Boolean,
+});
+
+const MAX_ACCOUNT_PAGES = 50;
+
+/**
+ * Searches Stripe for an existing Express account tagged with `metadata.jyi_user_id === userId`.
+ * Fails closed if the list exceeds `MAX_ACCOUNT_PAGES` so a truncated scan cannot trigger a duplicate create.
+ */
+export const findExpressAccountByUserId = Effect.fnUntraced(function* (
+  connect: BountyStripeConnect,
+  userId: string,
+) {
+  let after: string | undefined;
+
+  for (let page = 0; page < MAX_ACCOUNT_PAGES; page += 1) {
+    const query = new URLSearchParams({
+      limit: "100",
+      ...(after === undefined ? undefined : { starting_after: after }),
+    });
+
+    const wire = yield* connectStripeRequest(connect, `accounts?${query}`);
+
+    const { data, has_more } = yield* Schema.decodeUnknownEffect(AccountListPage)(wire).pipe(
+      Effect.mapError(() => new BountyStripeError({ operation: "decode express account list" })),
+    );
+
+    const matched = data.find((account) => account.metadata?.jyi_user_id === userId);
+
+    if (matched) {
+      return {
+        accountId: matched.id,
+        payoutStatus: derivePayoutStatus(matched),
+      };
+    }
+
+    after = data.at(-1)?.id;
+
+    if (!has_more || after === undefined) return null;
+  }
+
+  return yield* new BountyStripeError({
+    operation: "list express accounts",
+    detail: `more than ${MAX_ACCOUNT_PAGES} pages while looking up existing connected account`,
+  });
+});
+
 export const createExpressAccount = Effect.fnUntraced(function* (
   connect: BountyStripeConnect,
   input: {
     readonly userId: string;
     readonly email: string;
     readonly displayName: string;
+    readonly idempotencyKey?: string;
   },
 ) {
   const fields = new URLSearchParams({
@@ -211,7 +314,7 @@ export const createExpressAccount = Effect.fnUntraced(function* (
     connect,
     "accounts",
     fields,
-    `jyi-bounty-acct:${input.userId}`,
+    input.idempotencyKey ?? `jyi-bounty-acct:${input.userId}`,
   );
 
   const account = yield* Schema.decodeUnknownEffect(ExpressAccountResponse)(wire).pipe(
@@ -743,6 +846,7 @@ export const refundEscrowPayment = Effect.fnUntraced(function* (
 const WebhookEnvelope = Schema.Struct({
   type: Schema.NonEmptyString,
   livemode: Schema.Boolean,
+  account: Schema.optionalKey(Schema.String),
   data: Schema.Struct({ object: Schema.Unknown }),
 });
 
@@ -811,17 +915,25 @@ export const verifyBountyConnectWebhook = Effect.fnUntraced(function* (
   if (!timestamp || Math.abs(now / 1000 - Number(timestamp)) > 300)
     return yield* new BountyStripeError({ operation: "verify webhook timestamp" });
 
-  const expected = createHmac("sha256", Redacted.value(connect.webhookSecret))
-    .update(timestamp + ".")
-    .update(body)
-    .digest();
+  const webhookSecrets = [
+    connect.webhookSecret,
+    ...(connect.connectWebhookSecret ? [connect.connectWebhookSecret] : []),
+  ];
+
+  const expectedDigests = webhookSecrets.map((secret) =>
+    createHmac("sha256", Redacted.value(secret))
+      .update(timestamp + ".")
+      .update(body)
+      .digest(),
+  );
 
   if (
-    !fields.some(
-      (field) =>
-        /^v1=[a-f0-9]{64}$/u.test(field) &&
-        timingSafeEqual(expected, Buffer.from(field.slice(3), "hex")),
-    )
+    !fields.some((field) => {
+      if (!/^v1=[a-f0-9]{64}$/u.test(field)) return false;
+      const provided = Buffer.from(field.slice(3), "hex");
+
+      return expectedDigests.some((expected) => timingSafeEqual(expected, provided));
+    })
   )
     return yield* new BountyStripeError({ operation: "verify webhook signature" });
 
@@ -831,6 +943,26 @@ export const verifyBountyConnectWebhook = Effect.fnUntraced(function* (
 
   if (envelope.livemode !== connect.live)
     return yield* new BountyStripeError({ operation: "verify webhook livemode" });
+
+  if (envelope.type === "account.updated") {
+    const parsed = Schema.decodeUnknownOption(ExpressAccountResponse)(envelope.data.object);
+
+    if (
+      Option.isSome(parsed) &&
+      (envelope.account === undefined || envelope.account === parsed.value.id)
+    ) {
+      return {
+        kind: "account_updated",
+        accountId: parsed.value.id,
+        payoutStatus: derivePayoutStatus(parsed.value),
+      } satisfies BountyStripeWebhookEvent;
+    }
+
+    return { kind: "ignored" } satisfies BountyStripeWebhookEvent;
+  }
+
+  // Platform escrow events must never originate from a connected account.
+  if (envelope.account !== undefined) return { kind: "ignored" } satisfies BountyStripeWebhookEvent;
 
   if (envelope.type === "checkout.session.completed") {
     const parsed = Schema.decodeUnknownOption(CheckoutCompletedObject)(envelope.data.object);
@@ -866,20 +998,6 @@ export const verifyBountyConnectWebhook = Effect.fnUntraced(function* (
       return {
         kind: "checkout_expired",
         bountyId: parsed.value.metadata.jyi_bounty_id,
-      } satisfies BountyStripeWebhookEvent;
-    }
-
-    return { kind: "ignored" } satisfies BountyStripeWebhookEvent;
-  }
-
-  if (envelope.type === "account.updated") {
-    const parsed = Schema.decodeUnknownOption(ExpressAccountResponse)(envelope.data.object);
-
-    if (Option.isSome(parsed)) {
-      return {
-        kind: "account_updated",
-        accountId: parsed.value.id,
-        payoutStatus: derivePayoutStatus(parsed.value),
       } satisfies BountyStripeWebhookEvent;
     }
 
@@ -925,4 +1043,153 @@ export const verifyBountyConnectWebhook = Effect.fnUntraced(function* (
   }
 
   return { kind: "ignored" } satisfies BountyStripeWebhookEvent;
+});
+
+const PlatformAccountResponse = Schema.Struct({
+  id: Schema.String,
+  payouts_enabled: Schema.optionalKey(Schema.Boolean),
+  capabilities: Schema.optionalKey(
+    Schema.Struct({
+      transfers: Schema.optionalKey(Schema.String),
+    }),
+  ),
+});
+
+const WebhookEndpointList = Schema.Struct({
+  data: Schema.Array(
+    Schema.Struct({
+      status: Schema.optionalKey(Schema.String),
+      connect: Schema.optionalKey(Schema.Boolean),
+      application: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      enabled_events: Schema.Array(Schema.String),
+    }),
+  ),
+});
+
+interface ConnectReadinessResult {
+  readonly enabled: boolean;
+  readonly ready: boolean;
+  readonly reasons: readonly string[];
+}
+
+/**
+ * Verifies that Stripe Connect is configured and ready for puller onboarding when enabled.
+ * Emits a UTC-day deduplicated `bounty.connect_unready` ops webhook whenever a check fails.
+ */
+export const checkBountyStripeConnectReadiness = Effect.gen(function* () {
+  const secret = yield* bountyStripeConnectSecret;
+
+  if (Option.isNone(secret))
+    return { enabled: false, ready: true, reasons: [] } satisfies ConnectReadinessResult;
+
+  const utcDay = new Date(yield* Clock.currentTimeMillis).toISOString().slice(0, 10);
+
+  const reportUnready = (reasons: readonly string[]) =>
+    Effect.logError("Bounty Stripe Connect readiness check failed", { utcDay, reasons }).pipe(
+      Effect.andThen(
+        emitOpsWebhook({
+          event: "bounty.connect_unready",
+          key: `connect_unready:${utcDay}`,
+          data: { source: "readiness_check", reasons },
+        }),
+      ),
+      Effect.as({ enabled: true, ready: false, reasons } satisfies ConnectReadinessResult),
+    );
+
+  const loaded = yield* bountyStripeConnectSettings.pipe(Effect.result);
+
+  if (Result.isFailure(loaded)) {
+    const failure = loaded.failure;
+
+    const reason =
+      failure instanceof BountyStripeError
+        ? `Stripe Connect config check failed (${failure.operation})`
+        : "Stripe Connect config could not be read";
+
+    return yield* reportUnready([reason]);
+  }
+
+  const connect = loaded.success;
+
+  if (!connect)
+    return { enabled: false, ready: true, reasons: [] } satisfies ConnectReadinessResult;
+
+  const reasons: string[] = [];
+
+  if (connect.onboardingReady === false) {
+    reasons.push("onboardingReady is false in JUNKYARD_BOUNTY_STRIPE_CONNECT");
+  }
+
+  if (!connect.connectWebhookSecret) {
+    reasons.push("connectWebhookSecret is missing from JUNKYARD_BOUNTY_STRIPE_CONNECT");
+  }
+
+  const accountWire = yield* connectStripeRequest(connect, "account").pipe(Effect.result);
+
+  if (Result.isFailure(accountWire)) {
+    const failure = accountWire.failure;
+
+    reasons.push(
+      failure instanceof BountyStripeError
+        ? `GET /v1/account failed (${failure.status ?? failure.operation})`
+        : "GET /v1/account timed out",
+    );
+  } else {
+    const account = Schema.decodeUnknownOption(PlatformAccountResponse)(accountWire.success);
+
+    if (Option.isNone(account)) {
+      reasons.push("GET /v1/account returned an unexpected payload");
+    } else {
+      if (account.value.payouts_enabled !== true) {
+        reasons.push("Stripe platform account payouts_enabled is not true");
+      }
+
+      if (account.value.capabilities?.transfers !== "active") {
+        reasons.push(
+          `Stripe platform account transfers capability is ${account.value.capabilities?.transfers ?? "missing"}`,
+        );
+      }
+    }
+  }
+
+  const endpointsWire = yield* connectStripeRequest(connect, "webhook_endpoints?limit=100").pipe(
+    Effect.result,
+  );
+
+  if (Result.isFailure(endpointsWire)) {
+    const failure = endpointsWire.failure;
+
+    // Restricted keys may omit webhook_endpoints read scope; still require connectWebhookSecret above.
+    if (!(failure instanceof BountyStripeError && failure.status === 403)) {
+      reasons.push(
+        failure instanceof BountyStripeError
+          ? `GET /v1/webhook_endpoints failed (${failure.status ?? failure.operation})`
+          : "GET /v1/webhook_endpoints timed out",
+      );
+    }
+  } else {
+    const endpoints = Schema.decodeUnknownOption(WebhookEndpointList)(endpointsWire.success);
+
+    if (Option.isNone(endpoints)) {
+      reasons.push("GET /v1/webhook_endpoints returned an unexpected payload");
+    } else {
+      const hasConnectEndpoint = endpoints.value.data.some(
+        (endpoint) =>
+          (endpoint.connect === true || Boolean(endpoint.application)) &&
+          endpoint.status === "enabled" &&
+          (endpoint.enabled_events.includes("account.updated") ||
+            endpoint.enabled_events.includes("*")),
+      );
+
+      if (!hasConnectEndpoint) {
+        reasons.push(
+          "No enabled Stripe Connect webhook endpoint subscribing to account.updated was found",
+        );
+      }
+    }
+  }
+
+  if (reasons.length > 0) return yield* reportUnready(reasons);
+
+  return { enabled: true, ready: true, reasons: [] } satisfies ConnectReadinessResult;
 });

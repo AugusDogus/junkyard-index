@@ -4,15 +4,18 @@ import {
   type BountyCommand,
   type PayoutStatus,
 } from "@junkyard-index/hosted-cloud-web/bounties";
-import { Cause, Config, Effect, Option, Predicate, Redacted, Schema } from "effect";
+import { Cause, Clock, Config, Effect, Option, Predicate, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { sessionIdentity } from "../account/session.ts";
 import { liveFormMailConfig } from "../forms/inbox.ts";
 import { sendNightmailEmail } from "../infrastructure/nightmail.ts";
 import { emitOpsWebhook } from "../telemetry/ops-webhook.ts";
+import { reportFailure, type Operation as SentryOperation } from "../telemetry/sentry.ts";
 import {
   abandonCheckout,
   claimPayoutRelease,
+  claimPullerStripeOnboarding,
+  finalizePullerStripeAccount,
   keepCheckoutPending,
   listOwedRefunds,
   listStaleCheckouts,
@@ -26,11 +29,12 @@ import {
   readRefundCandidate,
   recordPayoutReleased,
   releasePayoutClaim,
+  releasePullerStripeOnboardingClaim,
   reopenReturnedRefund,
-  savePullerStripeAccount,
   updatePullerPayoutStatusByAccount,
 } from "./escrow-store.ts";
 import {
+  BountyStripeError,
   bountyStripeConnectSettings,
   createEscrowCheckoutSession,
   createExpressAccount,
@@ -38,7 +42,9 @@ import {
   expireCheckoutSession,
   fetchExpressAccountStatus,
   findEscrowCheckout,
+  findExpressAccountByUserId,
   findPullerTransfer,
+  isConnectPlatformNotReadyError,
   PayoutAccountNotReady,
   PayoutBlocked,
   readPaymentRefund,
@@ -78,8 +84,20 @@ export type BountyMutateResult =
       readonly message: string;
     };
 
+export const CONNECT_ONBOARDING_UNAVAILABLE_MESSAGE =
+  "Stripe bank payouts are being finalized on our side. Your puller profile is saved, and payouts will open as soon as Stripe finishes platform verification.";
+
 export type BountyUrlResult =
   | { readonly ok: true; readonly url: string }
+  | {
+      readonly ok: false;
+      readonly status: 400 | 401 | 403 | 404 | 409 | 503;
+      readonly message: string;
+    };
+
+export type BountyConnectOnboardingResult =
+  | { readonly ok: true; readonly url: string }
+  | { readonly ok: true; readonly unavailable: true; readonly message: string }
   | {
       readonly ok: false;
       readonly status: 400 | 401 | 403 | 404 | 409 | 503;
@@ -187,7 +205,148 @@ const readAccountName = Effect.fnUntraced(function* (userId: string) {
   return row?.name ?? null;
 });
 
-const resolveConnectConfig = bountyStripeConnectSettings.pipe(Effect.orElseSucceed(() => null));
+interface TaggedFailure {
+  readonly _tag: string;
+  readonly message?: string;
+}
+
+const sqlFailureReason = Schema.decodeUnknownOption(
+  Schema.Struct({
+    _tag: Schema.Literal("SqlError"),
+    reason: Schema.Struct({
+      _tag: Schema.String.check(Schema.isPattern(/^[A-Za-z]{1,40}$/u)),
+    }),
+  }),
+);
+
+const sqlFailureCode = Schema.decodeUnknownOption(
+  Schema.Struct({
+    _tag: Schema.Literal("SqlError"),
+    reason: Schema.Struct({
+      cause: Schema.Struct({
+        code: Schema.String.check(Schema.isPattern(/^[A-Z0-9_]{5,40}$/u)),
+      }),
+    }),
+  }),
+);
+
+function sanitizeLogDetail(raw: string): string {
+  return raw
+    .replace(
+      /\b(?:[sr]k_(?:test|live)|rkcs_test|whsec)_[A-Za-z0-9_*]+/gu,
+      "[redacted-stripe-secret]",
+    )
+    .replace(/\b(?:Bearer|Bot)\s+[A-Za-z0-9._~+/-]+=*/giu, "[redacted-token]")
+    .replace(
+      /\b(?:cookie|set-cookie|better-auth\.[a-z0-9_.-]+)\s*[:=]\s*[^\s;,]+/giu,
+      "[redacted-cookie]",
+    )
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/gu, "[redacted-email]")
+    .slice(0, 300);
+}
+
+function safeFailureFields(operation: SentryOperation, error: TaggedFailure) {
+  if (error instanceof BountyStripeError) {
+    return {
+      operation,
+      tag: error._tag,
+      stripeOperation: error.operation,
+      ...(error.status !== undefined ? { stripeStatus: error.status } : undefined),
+      ...(error.type ? { stripeType: error.type } : undefined),
+      ...(error.code ? { stripeCode: error.code } : undefined),
+      ...(error.detail ? { detail: sanitizeLogDetail(error.detail) } : undefined),
+    };
+  }
+
+  const sqlReason = sqlFailureReason(error);
+  const sqlCode = sqlFailureCode(error);
+
+  if (Option.isSome(sqlReason)) {
+    return {
+      operation,
+      tag: error._tag,
+      sqlReason: sqlReason.value.reason._tag,
+      ...(Option.isSome(sqlCode) ? { sqlCode: sqlCode.value.reason.cause.code } : undefined),
+      detail: Option.isSome(sqlCode)
+        ? `${sqlReason.value.reason._tag} (${sqlCode.value.reason.cause.code})`
+        : sqlReason.value.reason._tag,
+    };
+  }
+
+  const rawMessage = error.message;
+
+  if (
+    Predicate.isTagged(error, "BountyProblem") ||
+    Predicate.isTagged(error, "TimeoutError") ||
+    Predicate.isTagged(error, "TransferUnconfirmed") ||
+    Predicate.isTagged(error, "RefundReturned") ||
+    Predicate.isTagged(error, "SessionUnavailable")
+  ) {
+    return {
+      operation,
+      tag: error._tag,
+      ...(rawMessage ? { detail: sanitizeLogDetail(rawMessage) } : undefined),
+    };
+  }
+
+  return {
+    operation,
+    tag: error._tag,
+  };
+}
+
+const logAndReportConnectFailure = (operation: SentryOperation, error: TaggedFailure) =>
+  Effect.logError(
+    "Bounty Stripe Connect operation failed",
+    safeFailureFields(operation, error),
+  ).pipe(Effect.andThen(reportFailure(operation)(Cause.fail(error))));
+
+const handleBountyProblem = (operation: SentryOperation, problem: BountyProblem) =>
+  (problem.status >= 500 ? logAndReportConnectFailure(operation, problem) : Effect.void).pipe(
+    Effect.as({
+      ok: false as const,
+      status: problem.status,
+      message: problem.message,
+    }),
+  );
+
+const resolveConnectConfig = bountyStripeConnectSettings.pipe(
+  Effect.tapError((error) =>
+    Effect.logError("Stripe Connect configuration failed", {
+      tag: error._tag,
+      ...(error instanceof BountyStripeError ? { stripeOperation: error.operation } : undefined),
+    }),
+  ),
+  Effect.orElseSucceed(() => null),
+);
+
+const resolveConnectConfigFor = (operation: SentryOperation) =>
+  bountyStripeConnectSettings.pipe(
+    Effect.tapError((error) => logAndReportConnectFailure(operation, error)),
+    Effect.orElseSucceed(() => null),
+  );
+
+const reportConnectPlatformUnready = (error: BountyStripeError) =>
+  Effect.gen(function* () {
+    const utcDay = new Date(yield* Clock.currentTimeMillis).toISOString().slice(0, 10);
+
+    yield* logAndReportConnectFailure("account.startPullerConnectOnboarding", error);
+
+    yield* emitOpsWebhook({
+      event: "bounty.connect_unready",
+      key: `connect_unready:${utcDay}`,
+      data: {
+        source: "onboarding",
+        reasons: [sanitizeLogDetail(error.detail ?? error.operation)],
+      },
+    }).pipe(Effect.ignore);
+
+    return {
+      ok: true as const,
+      unavailable: true as const,
+      message: CONNECT_ONBOARDING_UNAVAILABLE_MESSAGE,
+    };
+  });
 
 const payoutBlockedMessage: Readonly<Record<PayoutBlocked["reason"], string>> = {
   disputed:
@@ -282,7 +441,10 @@ export const executePayoutTransfer = Effect.fnUntraced(function* (
         : Effect.succeed(sent),
     ),
     Effect.tapError((error) =>
-      Effect.logError("Bounty payout was not released", { bountyId, error: String(error) }),
+      Effect.logError("Bounty payout was not released", {
+        bountyId,
+        ...safeFailureFields("account.releaseBountyPayout", error),
+      }),
     ),
     // A revoked key, or a restricted one without the permission, fails every payout until it changes.
     Effect.tapErrorTag("BountyStripeError", ({ status }) =>
@@ -502,7 +664,13 @@ export const readBountyBoard = Effect.fnUntraced(function* (
       : null;
 
     const connect = yield* resolveConnectConfig;
-    const state = yield* listBountyBoard(filter, viewer, connect !== null);
+
+    const state = yield* listBountyBoard(
+      filter,
+      viewer,
+      connect !== null,
+      connect !== null && connect.onboardingReady !== false,
+    );
 
     return { ok: true as const, state };
   }).pipe(
@@ -659,7 +827,7 @@ export const startPullerConnectOnboarding = Effect.fnUntraced(function* (
         message: "Sign in to connect Stripe Express payouts.",
       };
 
-    const connect = yield* resolveConnectConfig;
+    const connect = yield* resolveConnectConfigFor("account.startPullerConnectOnboarding");
 
     if (!connect)
       return {
@@ -668,37 +836,105 @@ export const startPullerConnectOnboarding = Effect.fnUntraced(function* (
         message: "Stripe Connect Express payouts are not enabled on this environment yet.",
       };
 
-    const profile = yield* readPullerStripeAccount(identity.id);
-    let accountId = profile.stripeAccountId;
+    if (connect.onboardingReady === false) {
+      return yield* reportConnectPlatformUnready(
+        new BountyStripeError({
+          operation: "accounts",
+          detail: "onboardingReady is false in JUNKYARD_BOUNTY_STRIPE_CONNECT",
+        }),
+      );
+    }
 
-    if (!accountId) {
-      const created = yield* createExpressAccount(connect, {
-        userId: identity.id,
-        email: identity.email,
-        displayName: profile.displayName,
-      });
+    const claimToken = crypto.randomUUID();
+    const claim = yield* claimPullerStripeOnboarding(identity.id, claimToken);
 
-      accountId = created.accountId;
-      yield* savePullerStripeAccount(identity.id, accountId, created.payoutStatus);
+    if (claim.kind === "no_profile")
+      return {
+        ok: false as const,
+        status: 400 as const,
+        message: "Save your Local Puller Profile first before connecting Stripe Express payouts.",
+      };
+
+    if (claim.kind === "in_progress")
+      return {
+        ok: false as const,
+        status: 409 as const,
+        message: "Stripe payout setup is already starting. Wait a few seconds and try again.",
+      };
+
+    let accountId: string;
+
+    if (claim.kind === "existing") {
+      accountId = claim.accountId;
+    } else {
+      accountId = yield* Effect.gen(function* () {
+        const existing = yield* findExpressAccountByUserId(connect, identity.id);
+
+        if (existing) {
+          return yield* finalizePullerStripeAccount(
+            identity.id,
+            claimToken,
+            existing.accountId,
+            existing.payoutStatus,
+          );
+        }
+
+        const created = yield* createExpressAccount(connect, {
+          userId: identity.id,
+          email: identity.email,
+          displayName: claim.displayName,
+        }).pipe(
+          Effect.catchIf(
+            (error) => error instanceof BountyStripeError && error.idempotentReplayed,
+            () =>
+              Effect.gen(function* () {
+                const discovered = yield* findExpressAccountByUserId(connect, identity.id);
+
+                if (discovered) return discovered;
+
+                return yield* createExpressAccount(connect, {
+                  userId: identity.id,
+                  email: identity.email,
+                  displayName: claim.displayName,
+                  idempotencyKey: `jyi-bounty-acct:${identity.id}:${claimToken}`,
+                });
+              }),
+          ),
+        );
+
+        return yield* finalizePullerStripeAccount(
+          identity.id,
+          claimToken,
+          created.accountId,
+          created.payoutStatus,
+        );
+      }).pipe(
+        Effect.ensuring(
+          releasePullerStripeOnboardingClaim(identity.id, claimToken).pipe(Effect.ignore),
+        ),
+      );
     }
 
     const url = yield* createOnboardingLink(connect, { accountId, origin });
 
     return { ok: true as const, url };
   }).pipe(
-    Effect.catchTag("BountyProblem", (problem: BountyProblem) =>
-      Effect.succeed({
-        ok: false as const,
-        status: problem.status,
-        message: problem.message,
-      }),
+    Effect.catchIf(
+      (error): error is BountyStripeError =>
+        error instanceof BountyStripeError && isConnectPlatformNotReadyError(error),
+      (error) => reportConnectPlatformUnready(error),
     ),
-    Effect.catch(() =>
-      Effect.succeed({
-        ok: false as const,
-        status: 503 as const,
-        message: "Could not start Stripe Connect Express onboarding right now.",
-      }),
+    Effect.catchTag("BountyProblem", (problem: BountyProblem) =>
+      handleBountyProblem("account.startPullerConnectOnboarding", problem),
+    ),
+    Effect.catch((error) =>
+      logAndReportConnectFailure("account.startPullerConnectOnboarding", error).pipe(
+        Effect.as({
+          ok: false as const,
+          status: 503 as const,
+          message: "Could not start Stripe Connect Express onboarding right now.",
+        }),
+      ),
     ),
   );
 });
@@ -717,7 +953,7 @@ export const syncPullerConnectStatus = Effect.fnUntraced(function* (
         message: "Sign in to check Stripe Connect payout status.",
       };
 
-    const connect = yield* resolveConnectConfig;
+    const connect = yield* resolveConnectConfigFor("account.syncPullerConnectStatus");
 
     if (!connect)
       return {
@@ -737,18 +973,16 @@ export const syncPullerConnectStatus = Effect.fnUntraced(function* (
     return { ok: true as const, payoutStatus };
   }).pipe(
     Effect.catchTag("BountyProblem", (problem: BountyProblem) =>
-      Effect.succeed({
-        ok: false as const,
-        status: problem.status,
-        message: problem.message,
-      }),
+      handleBountyProblem("account.syncPullerConnectStatus", problem),
     ),
-    Effect.catch(() =>
-      Effect.succeed({
-        ok: false as const,
-        status: 503 as const,
-        message: "Could not refresh Stripe Connect status right now.",
-      }),
+    Effect.catch((error) =>
+      logAndReportConnectFailure("account.syncPullerConnectStatus", error).pipe(
+        Effect.as({
+          ok: false as const,
+          status: 503 as const,
+          message: "Could not refresh Stripe Connect status right now.",
+        }),
+      ),
     ),
   );
 });
@@ -771,7 +1005,7 @@ export const openEscrowCheckout = Effect.fnUntraced(function* (
     const unconfirmed = (error: { readonly message: string }) =>
       Effect.logWarning("Bounty checkout may not have been created", {
         bountyId,
-        error: error.message,
+        error: sanitizeLogDetail(error.message),
       });
 
     yield* createEscrowCheckoutSession(connect, {
@@ -841,7 +1075,7 @@ export const startBountyEscrowCheckout = Effect.fnUntraced(function* (
         message: "Sign in to pay for this bounty.",
       };
 
-    const connect = yield* resolveConnectConfig;
+    const connect = yield* resolveConnectConfigFor("account.startBountyEscrowCheckout");
 
     if (!connect)
       return {
@@ -853,18 +1087,16 @@ export const startBountyEscrowCheckout = Effect.fnUntraced(function* (
     return yield* openEscrowCheckout(connect, identity, bountyId, origin);
   }).pipe(
     Effect.catchTag("BountyProblem", (problem: BountyProblem) =>
-      Effect.succeed({
-        ok: false as const,
-        status: problem.status,
-        message: problem.message,
-      }),
+      handleBountyProblem("account.startBountyEscrowCheckout", problem),
     ),
-    Effect.catch(() =>
-      Effect.succeed({
-        ok: false as const,
-        status: 503 as const,
-        message: "Could not open the payment page right now.",
-      }),
+    Effect.catch((error) =>
+      logAndReportConnectFailure("account.startBountyEscrowCheckout", error).pipe(
+        Effect.as({
+          ok: false as const,
+          status: 503 as const,
+          message: "Could not open the payment page right now.",
+        }),
+      ),
     ),
   );
 });
@@ -884,7 +1116,7 @@ export const releaseBountyPayout = Effect.fnUntraced(function* (
         message: "Sign in to release bounty payout.",
       };
 
-    const connect = yield* resolveConnectConfig;
+    const connect = yield* resolveConnectConfigFor("account.releaseBountyPayout");
 
     if (!connect)
       return {
@@ -895,12 +1127,14 @@ export const releaseBountyPayout = Effect.fnUntraced(function* (
 
     return yield* executePayoutTransfer(connect, bountyId, identity.id);
   }).pipe(
-    Effect.catch(() =>
-      Effect.succeed({
-        ok: false as const,
-        status: 503 as const,
-        message: "Could not release bounty payout right now.",
-      }),
+    Effect.catch((error) =>
+      logAndReportConnectFailure("account.releaseBountyPayout", error).pipe(
+        Effect.as({
+          ok: false as const,
+          status: 503 as const,
+          message: "Could not release bounty payout right now.",
+        }),
+      ),
     ),
   );
 });
@@ -947,7 +1181,7 @@ export const receiveBountyStripeWebhook = Effect.fnUntraced(function* (
   signature: string,
 ) {
   return yield* Effect.gen(function* () {
-    const connect = yield* resolveConnectConfig;
+    const connect = yield* resolveConnectConfigFor("account.bountyStripeWebhook");
 
     if (!connect) return 503;
 
@@ -997,9 +1231,13 @@ export const receiveBountyStripeWebhook = Effect.fnUntraced(function* (
     return 200;
   }).pipe(
     Effect.catch((error) =>
-      Effect.logError("Bounty Stripe webhook failed; Stripe will send it again", {
-        error: String(error),
-      }).pipe(Effect.as(500)),
+      Effect.logError(
+        "Bounty Stripe webhook failed; Stripe will send it again",
+        safeFailureFields("account.bountyStripeWebhook", error),
+      ).pipe(
+        Effect.andThen(reportFailure("account.bountyStripeWebhook")(Cause.fail(error))),
+        Effect.as(500),
+      ),
     ),
   );
 });

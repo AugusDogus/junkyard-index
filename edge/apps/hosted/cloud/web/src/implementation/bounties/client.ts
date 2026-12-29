@@ -18,6 +18,12 @@ const MutateOk = Schema.Struct({
 
 const ApiError = Schema.Struct({ error: Schema.NonEmptyString });
 const UploadOk = Schema.Struct({ url: Schema.NonEmptyString });
+
+const ConnectUnavailable = Schema.Struct({
+  unavailable: Schema.Literal(true),
+  message: Schema.NonEmptyString,
+});
+
 const SyncOk = Schema.Struct({ payoutStatus: PayoutStatus });
 const ReleaseOk = Schema.Struct({ transferId: Schema.NonEmptyString });
 
@@ -223,7 +229,9 @@ export async function resolvePullerZip(
 }
 
 export async function startConnectOnboarding(): Promise<
-  { readonly ok: true; readonly url: string } | { readonly ok: false; readonly error: string }
+  | { readonly ok: true; readonly url: string }
+  | { readonly ok: true; readonly unavailable: true; readonly message: string }
+  | { readonly ok: false; readonly error: string }
 > {
   try {
     const response = await fetch("/api/bounties/connect/onboard", {
@@ -235,6 +243,11 @@ export async function startConnectOnboarding(): Promise<
     const wire: unknown = await response.json();
 
     if (response.ok) {
+      const unavailable = Schema.decodeUnknownResult(ConnectUnavailable)(wire);
+
+      if (Result.isSuccess(unavailable))
+        return { ok: true, unavailable: true, message: unavailable.success.message };
+
       const ok = Schema.decodeUnknownResult(UploadOk)(wire);
 
       if (Result.isSuccess(ok)) return { ok: true, url: ok.success.url };
