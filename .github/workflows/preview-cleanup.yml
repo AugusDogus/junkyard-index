@@ -1,7 +1,7 @@
 name: Preview Cleanup
 
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
 
 permissions:
@@ -18,8 +18,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      # Strictly check out the trusted default branch; never check out PR head code
-      # under pull_request_target.
+      # The branch may already be deleted, so clean up with main's code. GitHub skips this event for a
+      # PR that closes with merge conflicts; the daily orphan cleanup removes what that leaves.
       - uses: actions/checkout@v4.4.0
         with:
           ref: main
