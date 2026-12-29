@@ -6,7 +6,7 @@ import { SqlClient } from "effect/sql";
 import { publish, snapshotDatabase, t0 } from "../yard-snapshots/fixtures.ts";
 import { edgeReader } from "../yard-snapshots/edge-reader.ts";
 import { memoryEdgeCache, memorySnapshotStore } from "../yard-snapshots/memory-store.ts";
-import { pack } from "../yard-snapshots/objects.ts";
+import { isVersionedKey, pack } from "../yard-snapshots/objects.ts";
 import { createYardSnapshots, readDecoded, type SnapshotReader } from "../yard-snapshots/reader.ts";
 import { syncYardSnapshots, type SnapshotStore } from "../yard-snapshots/sync.ts";
 import { SiteSnapshotFormat } from "./format.ts";
@@ -349,6 +349,72 @@ test(
         expect(
           yield* readDecoded(store, SiteSnapshotFormat.retiredKey, Effect.succeed),
         ).not.toContain("old-");
+      }),
+    ),
+  30_000,
+);
+
+test(
+  "a run that fails late leaves its files for the next one, and the leftovers are deleted a day after it works",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const { store, objects } = memorySnapshotStore();
+        yield* publish("1", "Elkridge", [{ vin: "1FTFW1ET000000001" }]);
+        yield* syncYardSnapshots(store);
+        let written: string[] = [];
+
+        const failing: SnapshotStore = {
+          ...store,
+          write: (key, bytes) =>
+            store.write(key, bytes).pipe(Effect.tap(() => Effect.sync(() => written.push(key)))),
+          swap: (key, bytes, etag) =>
+            key === SiteSnapshotFormat.indexKey
+              ? Effect.fail(new Error("down"))
+              : store.swap(key, bytes, etag),
+        };
+
+        const pageFiles = () => written.filter(isVersionedKey);
+
+        expect(yield* refreshSite(failing, atRelease(1)).pipe(Effect.isFailure)).toBe(true);
+        const first = pageFiles();
+        expect(first.length).toBeGreaterThan(SiteSnapshotFormat.shards);
+
+        // Nothing changed, so nothing is written again.
+        written = [];
+        yield* TestClock.adjust("1 minute");
+        expect(yield* refreshSite(failing, atRelease(1)).pipe(Effect.isFailure)).toBe(true);
+        expect(pageFiles()).toEqual([]);
+
+        // Only what changed is.
+        yield* publish("1", "Elkridge", [
+          { vin: "1FTFW1ET000000002", make: "Honda", model: "Civic" },
+        ]);
+        yield* syncYardSnapshots(store);
+        written = [];
+        expect(yield* refreshSite(failing, atRelease(1)).pipe(Effect.isFailure)).toBe(true);
+        expect(pageFiles().length).toBeGreaterThan(0);
+        expect(pageFiles().length).toBeLessThan(20);
+
+        // A listed file that is gone is written again, never named.
+        const gone = first.find((key) => key.includes("/cars/")) ?? "";
+        objects.delete(gone);
+
+        expect(yield* refreshSite(store, atRelease(1))).toMatchObject({ status: "published" });
+        const index = yield* readSiteIndex(store);
+        const named = new Set([...Object.values(index.objects), ...index.cars]);
+
+        for (const key of named) expect(objects.has(key)).toBe(true);
+        expect(first.filter((key) => named.has(key)).length).toBeGreaterThan(200);
+        const leftovers = () => first.filter((key) => objects.has(key) && !named.has(key));
+        expect(leftovers().length).toBeGreaterThan(0);
+
+        yield* TestClock.adjust("25 hours");
+        expect(yield* refreshSite(store, atRelease(2))).toMatchObject({ status: "published" });
+        expect(leftovers()).toEqual([]);
+
+        for (const key of Object.values((yield* readSiteIndex(store)).objects))
+          expect(objects.has(key)).toBe(true);
       }),
     ),
   30_000,

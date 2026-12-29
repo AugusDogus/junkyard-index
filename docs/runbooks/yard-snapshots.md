@@ -51,7 +51,7 @@ The yard, chain and yard-make sitemaps come from the one-minute yard sync, so th
 - A number of minutes (the default is `60`): after each deployment, and at most that often when a yard has published or the UTC day has changed.
 - `release`: only once after each deployment. Deploying the same commit again counts.
 
-Make and model pages share 256 objects, so a run writes at most about 260.
+Make and model pages share 256 objects, so a run writes at most about 260. A run that fails is tried again every minute. It lists what it had written in `unpublished.json`, so the next one writes only what changed since. The first that succeeds has the leftovers deleted a day later.
 
 A run holds `claim.json` while it works. One that died is replaced after 16 minutes.
 
@@ -61,6 +61,6 @@ One bad yard does not hold up the others:
 - A yard that was never stored is left out of every list and total, and its own page answers 503. The log lists it under `leftOut`.
 - A yard whose object cannot be read, after three more tries, is shown at the newest earlier version still in storage (they are kept for a day). The log lists it under `fellBack`.
 
-Sentry's `site.refresh` report names the yards in the last two cases. The pages change again at the next refresh. `/api/status` shows `sitePages` as degraded when they miss a deployment by an hour, or have not been rebuilt for 25 hours.
+Sentry's `site.refresh` report names the yards in the last two cases. The pages change again at the next refresh. `/api/status` shows `sitePages` as degraded when they miss a deployment by an hour, or have not been rebuilt for 25 hours. With `SITE_REFRESH` at `release`, or far above 1,440 minutes, they are rebuilt less often than that, so `degraded` after 25 hours is expected.
 
 All of these pages keep their last version when 20% of yards are failing, or when a stored yard has no version that can be read. Sentry gets `SitePagesHeld` with the yards, and the next minute tries again. A deploy whose format has no stored version yet stops instead. To repair a lost or damaged object, store everything again with `--all`, as under "Read every yard again": it writes new objects even when nothing changed.
