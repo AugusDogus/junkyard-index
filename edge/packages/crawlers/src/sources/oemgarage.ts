@@ -1,6 +1,5 @@
 import { normalizeCanonicalMake } from "../engine/public.ts";
 import {
-  createShopifyCatalogDetailSource,
   shopifyBalancedElements,
   shopifyCanonicalUrl,
   shopifyHasClass,
@@ -10,14 +9,18 @@ import {
   shopifyOwnedUrl,
   shopifyUniqueRegion,
   validateShopifyDocument,
+  type ShopifyDonorRow,
+} from "../platforms/shopify-helpers.ts";
+import {
+  createShopifyCatalogDetailSource,
   type ShopifyCatalogCard,
   type ShopifyCatalogDirectoryPage,
-  type ShopifyDonorRow,
 } from "../platforms/shopify.ts";
 
 const ORIGIN = "https://oe-mgarage.com";
 const OWNER_URL = `${ORIGIN}/`;
 const CATALOG_URL = `${ORIGIN}/collections/vehicles-dismantled`;
+const OEMGARAGE_PLACEHOLDER_RE = /^(?:unknown|none|null|n\/?a|[-?]+)$/iu;
 
 const LICENSED_PREMISES = [
   "5818/20 Dawson Street, Hollywood FL 33023",
@@ -293,9 +296,12 @@ export function parseOemgarageDetail(raw: string, card: ShopifyCatalogCard): Sho
   const withoutSeries = (value: string) =>
     suffix.length > 0 && value.endsWith(suffix) ? value.slice(0, -suffix.length) : value;
 
+  const optional = (value: string | undefined) =>
+    shopifyOptionalText(value, { placeholders: OEMGARAGE_PLACEHOLDER_RE, maxLength: 200 });
+
   const reasons: string[] = [];
 
-  if (headerMatch === null || make.length === 0 || shopifyOptionalText(model) === null) {
+  if (headerMatch === null || make.length === 0 || optional(model) === null) {
     reasons.push("missing-or-invalid-explicit-native-year-make-model");
   }
 
@@ -319,11 +325,11 @@ export function parseOemgarageDetail(raw: string, card: ShopifyCatalogCard): Sho
     reasons,
     detailsUrl: card.url,
     imageUrl: parseOemgarageImage(rawImage, card.id),
-    color: shopifyOptionalText(fields.get("Exterior color")),
+    color: optional(fields.get("Exterior color")),
     stockNumber: stock,
     availableDate: parseOemgarageDate(fields.get("Arrived")),
-    engine: shopifyOptionalText(fields.get("Engine")),
-    transmission: shopifyOptionalText(fields.get("Transmission")),
+    engine: optional(fields.get("Engine")),
+    transmission: optional(fields.get("Transmission")),
     trim: null,
     conflictSignature: JSON.stringify([yearNum, make, model]),
   };
@@ -333,6 +339,7 @@ export const OEMGARAGE_SOURCE = createShopifyCatalogDetailSource({
   source: "oemgarage",
   baseUrl: ORIGIN,
   limitsPreset: "shopify-2.5s",
+  requestProfile: "bot",
   ownerUrl: OWNER_URL,
   catalogUrl: CATALOG_URL,
   validation: {

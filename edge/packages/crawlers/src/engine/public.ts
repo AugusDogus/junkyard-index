@@ -205,6 +205,7 @@ export const PageRequest = Schema.Struct({
   body: opt(Schema.String),
   extraHeaders: opt(Schema.Record(Schema.String, Schema.String)),
   expectedMime: Schema.Literals(["text/html", "application/json", "application/xml", "image/*"]),
+  userAgentProfile: opt(Schema.Literals(["browser", "bot"])),
   allowedStatuses: opt(Schema.Array(Schema.Int)),
   retryableStatuses: opt(Schema.Array(Schema.Int)),
   deferrableStatuses: opt(Schema.Array(Schema.Int)),

@@ -38,6 +38,7 @@ function makePartProduct(
     readonly year?: string;
     readonly make?: string;
     readonly model?: string;
+    readonly trim?: string;
     readonly litres?: string;
   },
 ) {
@@ -49,7 +50,7 @@ function makePartProduct(
       `donor_vehicle.veh_production_year_${overrides?.year ?? "2020"}`,
       `donor_vehicle.veh_make_${overrides?.make ?? "Ford"}`,
       `donor_vehicle.veh_model_${overrides?.model ?? "Mustang"}`,
-      "donor_vehicle.veh_submodel_GT",
+      `donor_vehicle.veh_submodel_${overrides?.trim ?? "GT"}`,
       `stock_id_${overrides?.stock ?? `JJ${id}`}`,
       "donor_vehicle.veh_exterior_color_Blue",
       `donor_vehicle.veh_engine_size_litres_${overrides?.litres ?? "5"}`,
@@ -75,7 +76,7 @@ function pageEntry(page: number, products: readonly unknown[]): RecordedPageEntr
 }
 
 describe("jandj unified-engine source", () => {
-  test("aggregates parts across pages by VIN, merges earliest/latest dates and smallest stock, and flags YMM conflicts", () => {
+  test("aggregates parts across pages by VIN, preserves literal '0' values, and counts missing VINs", () => {
     const vinA = makeValidVin(1);
     const vinConflict = makeValidVin(2);
 
@@ -86,6 +87,7 @@ describe("jandj unified-engine source", () => {
           makePartProduct(1, vinA, {
             createdAt: "2026-12-22T00:00:00Z",
             stock: "JJ200",
+            trim: "0",
             litres: "5",
           }),
           makePartProduct(2, vinConflict, { year: "2019", model: "Mustang" }),
@@ -94,6 +96,8 @@ describe("jandj unified-engine source", () => {
       }),
       1,
     );
+
+    expect(p1.productsWithoutVin).toBe(1);
 
     const p2 = foldJandjProductsPage(
       p1.acc,
@@ -113,19 +117,24 @@ describe("jandj unified-engine source", () => {
     expect(a?.stockNumber).toBe("JJ100");
     expect(a?.availableDate).toBe("2026-12-18");
     expect(a?.engine).toBe("5.0L");
+    expect(a?.trim).toBe("0");
     expect(a?.reasons).toHaveLength(0);
 
     const c = donors.find((d) => d.vin === vinConflict);
     expect(c?.reasons).toContain("conflicting-donor-claim");
   });
 
-  test("replays paginated storefront JSON to empty terminal page above 300-donor floor", async () => {
-    const page1Products = Array.from({ length: 200 }, (_, i) =>
+  test("sends browser UA profile with Accept-Language and passes normal full-page -> short-page -> empty EOF", async () => {
+    const firstReq = JANDJ_SOURCE.start().pages[0];
+    expect(firstReq?.userAgentProfile).toBe("browser");
+    expect(firstReq?.extraHeaders?.["Accept-Language"]).toBe("en-US,en;q=0.9");
+
+    const page1Products = Array.from({ length: 250 }, (_, i) =>
       makePartProduct(i + 1, makeValidVin(i + 1), { stock: `ST${1000 + i}` }),
     );
 
-    const page2Products = Array.from({ length: 110 }, (_, i) =>
-      makePartProduct(201 + i, makeValidVin(201 + i), { stock: `ST${2000 + i}` }),
+    const page2Products = Array.from({ length: 141 }, (_, i) =>
+      makePartProduct(251 + i, makeValidVin(251 + i), { stock: `ST${2000 + i}` }),
     );
 
     const recording: RecordedRun = {
@@ -137,7 +146,7 @@ describe("jandj unified-engine source", () => {
 
     const res = await Effect.runPromise(replayRecordedRun({ definition: JANDJ_SOURCE, recording }));
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
-    expect(res.vehicles).toHaveLength(310);
+    expect(res.vehicles).toHaveLength(391);
     expect(res.requestsServed).toBe(3);
 
     if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
@@ -155,5 +164,98 @@ describe("jandj unified-engine source", () => {
       engine: "5.0L",
       transmission: "Manual",
     });
+  });
+
+  test("fails closed on empty page after full 250-product page (transient empty or early truncation), short page before non-empty page, and stripped tags", async () => {
+    const fullPage = (pageOffset: number) =>
+      Array.from({ length: 250 }, (_, i) =>
+        makePartProduct(pageOffset * 250 + i + 1, makeValidVin(pageOffset * 250 + i + 1), {
+          stock: `ST${10000 + pageOffset * 250 + i}`,
+        }),
+      );
+
+    // (a) Single-shot empty page 3 after full 250-product page 2 triggers confirmation re-check
+    // and fails closed when page 3 returns products on confirmation.
+    const transientEmptyRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: JANDJ_SOURCE,
+        recording: {
+          source: "jandj",
+          day: DAY,
+          runId: "jandj-transient-empty",
+          pages: [
+            pageEntry(1, fullPage(0)),
+            pageEntry(2, fullPage(1)),
+            pageEntry(3, []),
+            pageEntry(3, fullPage(2)),
+          ],
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(transientEmptyRes.finalOutcome)).toBe(true);
+    expect(transientEmptyRes.requestsServed).toBe(4);
+
+    // (a2) Persistent empty page 3 after full 250-product page 2 with prior live count 1494 fails closed.
+    const earlyTruncRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: JANDJ_SOURCE,
+        priorState: { priorCountsByYard: new Map([["marshallville", 1494]]) },
+        recording: {
+          source: "jandj",
+          day: DAY,
+          runId: "jandj-early-empty",
+          pages: [
+            pageEntry(1, fullPage(0)),
+            pageEntry(2, fullPage(1)),
+            pageEntry(3, []),
+            pageEntry(3, []),
+          ],
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(earlyTruncRes.finalOutcome)).toBe(true);
+    expect(earlyTruncRes.requestsServed).toBe(4);
+
+    // (b) Short page 1 (200 < 250) followed by non-empty page 2 fails closed.
+    const shortMidRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: JANDJ_SOURCE,
+        recording: {
+          source: "jandj",
+          day: DAY,
+          runId: "jandj-short-mid",
+          pages: [
+            pageEntry(1, fullPage(0).slice(0, 200)),
+            pageEntry(2, fullPage(1).slice(0, 110)),
+            pageEntry(3, []),
+          ],
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(shortMidRes.finalOutcome)).toBe(true);
+
+    // (c) Stripped tags (>5% products missing parseable VIN across >= 100 products) fails closed.
+    const strippedPage2 = Array.from({ length: 141 }, (_, i) =>
+      i < 25
+        ? { id: 5000 + i, created_at: "2026-12-20T12:00:00-05:00", tags: [] }
+        : makePartProduct(5000 + i, makeValidVin(5000 + i), { stock: `ST${5000 + i}` }),
+    );
+
+    const strippedTagsRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: JANDJ_SOURCE,
+        recording: {
+          source: "jandj",
+          day: DAY,
+          runId: "jandj-stripped-tags",
+          pages: [pageEntry(1, fullPage(0)), pageEntry(2, strippedPage2), pageEntry(3, [])],
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(strippedTagsRes.finalOutcome)).toBe(true);
   });
 });

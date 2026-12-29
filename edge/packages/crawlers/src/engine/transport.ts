@@ -87,8 +87,8 @@ const MIN_CHUNK_REQUEST_BUDGET_MS = 1_000;
 
 const BOT_UA = "JunkyardIndex/1.0";
 
-const resolveUserAgent = (site: SiteConfig): string =>
-  site.userAgentProfile === "bot" ? BOT_UA : DEFAULT_UA;
+const resolveUserAgent = (site: SiteConfig, page?: PageRequest): string =>
+  (page?.userAgentProfile ?? site.userAgentProfile) === "bot" ? BOT_UA : DEFAULT_UA;
 
 const SENSITIVE_HEADERS = new Set(["authorization", "proxy-authorization", "x-api-key", "cookie"]);
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
@@ -717,7 +717,7 @@ function executePageLoop<TOut, TReadError>(
 
     for (;;) {
       const hdrs = new Map<string, string>([
-        ["user-agent", resolveUserAgent(site)],
+        ["user-agent", resolveUserAgent(site, page)],
         ["accept", ACCEPT_BY_MIME[page.expectedMime]],
       ]);
 

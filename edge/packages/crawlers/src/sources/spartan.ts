@@ -1,11 +1,18 @@
-import { Schema } from "../engine/public.ts";
+import { PageBody, Schema, type PageRequest, type SourceDefinition } from "../engine/public.ts";
 import {
-  createShopifyPaginatedCatalogSource,
+  defaultShopifyToVehicle,
+  resolveShopifyDonors,
   shopifyDonorConflictSignature,
   shopifyHtmlText,
   validateShopifyDocument,
   type ShopifyDonorRow,
-  type ShopifyPaginatedCatalogPage,
+  type ShopifyEmittedRow,
+  type ShopifyValidationPolicy,
+} from "../platforms/shopify-helpers.ts";
+import {
+  buildShopifyPageRequest,
+  buildShopifySiteConfig,
+  resolveShopifyYardDefinition,
 } from "../platforms/shopify.ts";
 
 const ORIGIN = "https://www.spartanauto.parts";
@@ -47,6 +54,58 @@ const SpartanPageSchema = Schema.Struct({
 
 const decodePage = Schema.decodeUnknownSync(Schema.fromJsonString(SpartanPageSchema));
 
+export interface SpartanParsedPage {
+  readonly donors: readonly ShopifyDonorRow[];
+  readonly partitionTotal: number;
+  readonly lastPage: number;
+  readonly next: { readonly partition: "auto" | "truck"; readonly page: number } | null;
+}
+
+type SpartanPaginationState = {
+  readonly partitionTotals: Readonly<
+    Record<string, { readonly total: number; readonly lastPage: number }>
+  >;
+  readonly seenIds: readonly string[];
+  readonly donors: readonly ShopifyDonorRow[];
+};
+
+const SPARTAN_VALIDATION: ShopifyValidationPolicy = {
+  requireVinCheckDigit: true,
+};
+
+const SPARTAN_YARD = resolveShopifyYardDefinition("spartan", {
+  code: "inman",
+  name: "Spartan Auto & Heavy Truck Parts",
+  operator: "Spartan Auto & Heavy Truck Parts",
+  address: "1555 Bishop Road",
+  city: "Inman",
+  state: "SC",
+  stateName: "South Carolina",
+  postalCode: "29349",
+  phone: "864-529-9400",
+  email: "spartanautoparts@gmail.com",
+  websiteUrl: `${ORIGIN}/`,
+  lat: 35.0532148,
+  lng: -82.0641628,
+  initialMinimumCount: 323,
+});
+
+function parsePartitionPageKey(
+  key: string,
+): { readonly partition: string; readonly page: number } | null {
+  const prefix = "spartan:page:";
+
+  if (!key.startsWith(prefix)) return null;
+  const rest = key.slice(prefix.length);
+  const sep = rest.lastIndexOf(":");
+
+  if (sep <= 0) return null;
+  const partition = rest.slice(0, sep);
+  const page = Number(rest.slice(sep + 1));
+
+  return Number.isSafeInteger(page) && page >= 1 ? { partition, page } : null;
+}
+
 export function parseSpartanOwner(raw: string) {
   const text = shopifyHtmlText(validateShopifyDocument(raw));
 
@@ -64,11 +123,7 @@ export function parseSpartanOwner(raw: string) {
   return { ok: true as const };
 }
 
-export function parseSpartanPage(
-  raw: string,
-  partition: string,
-  page: number,
-): ShopifyPaginatedCatalogPage {
+export function parseSpartanPage(raw: string, partition: string, page: number): SpartanParsedPage {
   if (partition !== "auto" && partition !== "truck") {
     throw new Error(`Invalid Spartan partition "${partition}".`);
   }
@@ -120,7 +175,7 @@ export function parseSpartanPage(
     };
   });
 
-  const next =
+  const next: SpartanParsedPage["next"] =
     page < m.last_page
       ? { partition, page: page + 1 }
       : partition === "auto"
@@ -135,31 +190,116 @@ export function parseSpartanPage(
   };
 }
 
-export const SPARTAN_SOURCE = createShopifyPaginatedCatalogSource({
-  source: "spartan",
-  baseUrl: ORIGIN,
-  limitsPreset: "shopify-12s",
-  ownerUrl: OWNER_URL,
-  firstPartition: "auto",
-  pageMime: "application/json",
-  pageDeferrableStatuses: [403, 503],
-  pageUrl: (partition, page) => `${API_URL}?type=${partition}&page=${page}`,
-  yard: {
-    code: "inman",
-    name: "Spartan Auto & Heavy Truck Parts",
-    operator: "Spartan Auto & Heavy Truck Parts",
-    address: "1555 Bishop Road",
-    city: "Inman",
-    state: "SC",
-    stateName: "South Carolina",
-    postalCode: "29349",
-    phone: "864-529-9400",
-    email: "spartanautoparts@gmail.com",
-    websiteUrl: `${ORIGIN}/`,
-    lat: 35.0532148,
-    lng: -82.0641628,
-    initialMinimumCount: 323,
-  },
-  parseOwner: parseSpartanOwner,
-  parsePage: parseSpartanPage,
+const ownerReq: PageRequest = buildShopifyPageRequest({
+  key: "spartan:owner",
+  kind: "owner-guard",
+  url: OWNER_URL,
+  expectedMime: "text/html",
+  yardCode: SPARTAN_YARD.code,
+  requestProfile: "browser",
 });
+
+const pageReq = (partition: "auto" | "truck", page: number): PageRequest =>
+  buildShopifyPageRequest({
+    key: `spartan:page:${partition}:${page}`,
+    kind: "listing",
+    url: `${API_URL}?type=${partition}&page=${page}`,
+    expectedMime: "application/json",
+    yardCode: SPARTAN_YARD.code,
+    requestProfile: "browser",
+    deferrableStatuses: [403, 503],
+  });
+
+export const SPARTAN_SOURCE: SourceDefinition<ShopifyEmittedRow, SpartanPaginationState> = {
+  source: "spartan",
+  yards: { kind: "static", yards: [SPARTAN_YARD] },
+  site: buildShopifySiteConfig(ORIGIN, "shopify-12s"),
+  start: () => ({
+    pages: [ownerReq],
+    initialState: { partitionTotals: {}, seenIds: [], donors: [] },
+  }),
+  read(page, body, ctx) {
+    const raw = PageBody.readText(body);
+
+    if (page.kind === "owner-guard") {
+      const check = parseSpartanOwner(raw);
+
+      return check.ok
+        ? { next: [pageReq("auto", 1)] }
+        : {
+            yardGuardFailure: {
+              yardCode: SPARTAN_YARD.code,
+              reason: "owner-or-config-changed",
+              detail: check.detail,
+            },
+          };
+    }
+
+    const coords = parsePartitionPageKey(page.key);
+
+    if (coords === null) {
+      throw new Error(`Unexpected spartan page key "${page.key}".`);
+    }
+
+    const parsed = parseSpartanPage(raw, coords.partition, coords.page);
+    const prevPartition = ctx.state.partitionTotals[coords.partition];
+
+    if (
+      prevPartition !== undefined &&
+      (prevPartition.total !== parsed.partitionTotal || prevPartition.lastPage !== parsed.lastPage)
+    ) {
+      throw new Error(
+        `spartan ${coords.partition} partition totals drifted mid-crawl (${prevPartition.total} -> ${parsed.partitionTotal}).`,
+      );
+    }
+
+    const seenSet = new Set(ctx.state.seenIds);
+    const nextSeenIds = [...ctx.state.seenIds];
+
+    for (const donor of parsed.donors) {
+      if (seenSet.has(donor.id)) {
+        throw new Error(`spartan repeated donor destination "${donor.id}" across pages.`);
+      }
+
+      seenSet.add(donor.id);
+      nextSeenIds.push(donor.id);
+    }
+
+    const nextTotals = {
+      ...ctx.state.partitionTotals,
+      [coords.partition]: { total: parsed.partitionTotal, lastPage: parsed.lastPage },
+    };
+
+    const allDonors = [...ctx.state.donors, ...parsed.donors];
+
+    if (parsed.next !== null) {
+      return {
+        next: [pageReq(parsed.next.partition, parsed.next.page)],
+        empty: { kind: "confirmed-empty" },
+        state: { partitionTotals: nextTotals, seenIds: nextSeenIds, donors: allDonors },
+      };
+    }
+
+    const totalClaimed = Object.values(nextTotals).reduce((sum, p) => sum + p.total, 0);
+    const fetchedYear = new Date(body.fetchedAt).getUTCFullYear();
+    const resolved = resolveShopifyDonors(SPARTAN_YARD.code, allDonors, fetchedYear);
+
+    if (resolved.cars.length === 0 && resolved.rejected.length === 0) {
+      return {
+        empty: {
+          kind: "transient-empty",
+          reason: "spartan paginated catalog produced 0 active donor rows.",
+        },
+        state: { partitionTotals: nextTotals, seenIds: [], donors: [] },
+      };
+    }
+
+    return {
+      cars: resolved.cars,
+      rejected: resolved.rejected,
+      claimedTotal: { scope: "yard", count: totalClaimed },
+      state: { partitionTotals: nextTotals, seenIds: [], donors: [] },
+    };
+  },
+  toVehicle: (row, y) => defaultShopifyToVehicle("spartan", row, y, SPARTAN_VALIDATION),
+};

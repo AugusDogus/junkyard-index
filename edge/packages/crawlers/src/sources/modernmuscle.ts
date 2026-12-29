@@ -1,13 +1,13 @@
 import { Schema } from "../engine/public.ts";
 import {
-  createShopifySingleCatalogSource,
   shopifyDonorConflictSignature,
   shopifyHtmlText,
   shopifyImageUrl,
   validateShopifyDocument,
   type ShopifyDonorRow,
   type ShopifyInventoryParseResult,
-} from "../platforms/shopify.ts";
+} from "../platforms/shopify-helpers.ts";
+import { createShopifySingleCatalogSource } from "../platforms/shopify.ts";
 
 const ORIGIN = "https://modernmusclesalvage.com";
 const CONTACT_URL = `${ORIGIN}/policies/contact-information`;
@@ -124,9 +124,13 @@ export const MODERNMUSCLE_SOURCE = createShopifySingleCatalogSource({
   source: "modernmuscle",
   baseUrl: ORIGIN,
   limitsPreset: "shopify-12s-8mb",
+  requestProfile: "browser",
   ownerUrl: CONTACT_URL,
   catalogUrl: FEED_URL,
   catalogMime: "application/json",
+  validation: {
+    requireVinCheckDigit: true,
+  },
   yard: {
     code: "ray",
     name: "Modern Muscle Salvage",

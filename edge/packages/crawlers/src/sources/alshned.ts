@@ -1,6 +1,5 @@
-import { Schema, inventoryVin } from "../engine/public.ts";
+import { Schema, documentedOverride, inventoryVin } from "../engine/public.ts";
 import {
-  createShopifyCatalogDetailSource,
   shopifyBalancedElements,
   shopifyCanonicalUrl,
   shopifyHasClass,
@@ -10,14 +9,18 @@ import {
   shopifyOwnedUrl,
   shopifyUniqueRegion,
   validateShopifyDocument,
+  type ShopifyDonorRow,
+} from "../platforms/shopify-helpers.ts";
+import {
+  createShopifyCatalogDetailSource,
   type ShopifyCatalogCard,
   type ShopifyCatalogDirectoryPage,
-  type ShopifyDonorRow,
 } from "../platforms/shopify.ts";
 
 const ORIGIN = "https://alshnedauto.com";
 const CATALOG_URL = `${ORIGIN}/collections/new-arrivals-1`;
 const CONTACT_URL = `${ORIGIN}/pages/contact`;
+const ALSHNED_PLACEHOLDER_RE = /^(?:other|unknown|none|null|n\/?a|0+)$/iu;
 
 const ProductJsonLdSchema = Schema.Struct({
   "@type": Schema.Literal("Product"),
@@ -375,7 +378,11 @@ export function parseAlshnedDetail(raw: string, card: ShopifyCatalogCard): Shopi
   const titleMatch = /^Donor vehicle (\d{4}) (.+)$/u.exec(product.name);
   const year = titleMatch?.[1] ?? "";
   const rest = titleMatch?.[2] ?? "";
-  const brand = shopifyOptionalText(product.brand.name, { requireAlnum: true });
+
+  const brand = shopifyOptionalText(product.brand.name, {
+    placeholders: ALSHNED_PLACEHOLDER_RE,
+    requireAlnum: true,
+  });
 
   const model =
     brand !== null && rest.toLowerCase().startsWith(`${brand.toLowerCase()} `)
@@ -400,7 +407,8 @@ export function parseAlshnedDetail(raw: string, card: ShopifyCatalogCard): Shopi
     Number(year) > 2100 ||
     brand === null ||
     !/[a-z]/iu.test(brand) ||
-    shopifyOptionalText(model, { requireAlnum: true }) === null
+    shopifyOptionalText(model, { placeholders: ALSHNED_PLACEHOLDER_RE, requireAlnum: true }) ===
+      null
   ) {
     reasons.push("conflicting-native-make");
   }
@@ -432,11 +440,23 @@ export function parseAlshnedDetail(raw: string, card: ShopifyCatalogCard): Shopi
     reasons,
     detailsUrl: card.url,
     imageUrl: alshnedImage(product.image?.[0] ?? null),
-    color: shopifyOptionalText(fields.get("Exterior Color"), { requireAlnum: true }),
-    stockNumber: shopifyOptionalText(rawStock, { requireAlnum: true }),
+    color: shopifyOptionalText(fields.get("Exterior Color"), {
+      placeholders: ALSHNED_PLACEHOLDER_RE,
+      requireAlnum: true,
+    }),
+    stockNumber: shopifyOptionalText(rawStock, {
+      placeholders: ALSHNED_PLACEHOLDER_RE,
+      requireAlnum: true,
+    }),
     availableDate: null,
-    engine: shopifyOptionalText(fields.get("Engine"), { requireAlnum: true }),
-    transmission: shopifyOptionalText(fields.get("Transmission"), { requireAlnum: true }),
+    engine: shopifyOptionalText(fields.get("Engine"), {
+      placeholders: ALSHNED_PLACEHOLDER_RE,
+      requireAlnum: true,
+    }),
+    transmission: shopifyOptionalText(fields.get("Transmission"), {
+      placeholders: ALSHNED_PLACEHOLDER_RE,
+      requireAlnum: true,
+    }),
     trim: null,
     conflictSignature: JSON.stringify([
       product.name,
@@ -450,8 +470,31 @@ export function parseAlshnedDetail(raw: string, card: ShopifyCatalogCard): Shopi
 
 export const ALSHNED_SOURCE = createShopifyCatalogDetailSource({
   source: "alshned",
-  baseUrl: ORIGIN,
-  limitsPreset: "shopify-2.5s",
+  requestProfile: "bot",
+  site: {
+    baseUrl: ORIGIN,
+    platform: "shopify",
+    transport: "http",
+    limits: {
+      spacingMs: documentedOverride(
+        2_500,
+        "Storefront HTML donor catalog uses a 2.5s request gap below Shopify throttling.",
+      ),
+      maxPagesPerChunk: documentedOverride(
+        32,
+        "32 pages at 2.5s spacing fit comfortably inside the 180s chunk wall budget.",
+      ),
+      // Temporary ceiling: 3 live Dec 29 donors carry a raw `&nbsp;` entity before
+      // the VIN in JSON-LD `Product.description`, pushing rejections to 6/53 (11.32%).
+      // Keep legacy JSON-LD parsing identical until owner approval to decode HTML
+      // entities in JSON-LD `description`, while holding immediately if 3+ good donors
+      // break (9/53 = 17.0% > 15%).
+      notReadMaxRatio: documentedOverride(
+        0.15,
+        "Temporary 15% cap for 3 known Alshned &nbsp; JSON-LD donors (6/53 = 11.32%) pending owner approval to decode HTML entities.",
+      ),
+    },
+  },
   ownerUrl: CONTACT_URL,
   catalogUrl: CATALOG_URL,
   validation: {

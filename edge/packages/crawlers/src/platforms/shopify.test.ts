@@ -4,16 +4,15 @@ import { VerifiedYardOutcomes } from "../engine/brand.ts";
 import {
   Schema,
   VehicleResult,
+  documentedOverride,
   type IngestionDay,
   type PriorRunSnapshot,
 } from "../engine/public.ts";
-import { ChunkRunOutcome } from "../engine/runner.ts";
+import { ChunkRunOutcome, runEngineChunk } from "../engine/runner.ts";
+import type { EnginePartStore } from "../engine/progress.ts";
+import type { TransportFetchRequest, TransportRegistry } from "../engine/transport.ts";
 import { replayRecordedRun, type RecordedPageEntry, type RecordedRun } from "../testing/replay.ts";
 import {
-  createShopifyCatalogDetailSource,
-  createShopifyPaginatedCatalogSource,
-  createShopifyProductsAggregateSource,
-  createShopifySingleCatalogSource,
   defaultShopifyToVehicle,
   resolveShopifyDonors,
   shopifyBalancedElements,
@@ -30,6 +29,11 @@ import {
   stripShopifyRawText,
   validateShopifyDocument,
   type ShopifyDonorRow,
+} from "./shopify-helpers.ts";
+import { createShopifyProductsAggregateSource } from "./shopify-products-aggregate.ts";
+import {
+  createShopifyCatalogDetailSource,
+  createShopifySingleCatalogSource,
   type ShopifyYardConfig,
 } from "./shopify.ts";
 
@@ -154,6 +158,18 @@ function makeRecording(pages: readonly RecordedPageEntry[]): RecordedRun {
   return { source: "carsandparts", day: DAY, runId: "test-run-1", pages };
 }
 
+function memoryPartStore(): EnginePartStore {
+  const objects = new Map<string, Uint8Array>();
+
+  return {
+    putBytes: (key, bytes) =>
+      Effect.sync(() => {
+        objects.set(key, bytes);
+      }),
+    getBytes: (key) => Effect.sync(() => objects.get(key) ?? null),
+  };
+}
+
 describe("Shopify HTML & URL helpers", () => {
   test("strips raw script/style/comment blocks and rejects unclosed raw elements", () => {
     const clean = stripShopifyRawText(
@@ -226,17 +242,27 @@ describe("Shopify HTML & URL helpers", () => {
     expect(shopifyImageUrl("https://other.test/pic.jpg", ["cdn.shopify.com"])).toBeNull();
   });
 
-  test("detects continuation controls and normalizes optional text", () => {
+  test("detects continuation controls and applies per-source placeholder rules", () => {
     expect(
       shopifyContinuationControls('<a rel="next" href="?page=2">Next</a>').length,
     ).toBeGreaterThan(0);
     expect(shopifyContinuationControls("<p>Showing 1-24 of 50</p>").length).toBeGreaterThan(0);
     expect(shopifyContinuationControls("<p>Showing 1-24 of 24</p>")).toHaveLength(0);
 
-    expect(shopifyOptionalText("  V6 3.5L  ", { requireAlnum: true })).toBe("V6 3.5L");
-    expect(shopifyOptionalText("Unknown")).toBeNull();
-    expect(shopifyOptionalText("N/A")).toBeNull();
-    expect(shopifyOptionalText("---", { requireAlnum: true })).toBeNull();
+    const jandjPlaceholders = /^(?:unknown|other|n\/?a|null|none|undefined|[-?]+)$/iu;
+    const oemPlaceholders = /^(?:unknown|none|null|n\/?a|[-?]+)$/iu;
+
+    expect(
+      shopifyOptionalText("  V6 3.5L  ", { placeholders: jandjPlaceholders, requireAlnum: true }),
+    ).toBe("V6 3.5L");
+    expect(shopifyOptionalText("Unknown", { placeholders: jandjPlaceholders })).toBeNull();
+    expect(shopifyOptionalText("0", { placeholders: jandjPlaceholders, requireAlnum: true })).toBe(
+      "0",
+    );
+    expect(shopifyOptionalText("Other", { placeholders: oemPlaceholders })).toBe("Other");
+    expect(
+      shopifyOptionalText("---", { placeholders: jandjPlaceholders, requireAlnum: true }),
+    ).toBeNull();
   });
 });
 
@@ -295,6 +321,45 @@ describe("Shopify donor conflict resolution & VIN normalization", () => {
     }
   });
 
+  test("emits valid extraObservedVins on rejected rows when primary VIN and SKU are missing", () => {
+    const yard = {
+      code: "test-yard",
+      name: TEST_YARD.name,
+      operator: TEST_YARD.operator,
+      address: TEST_YARD.address,
+      city: TEST_YARD.city,
+      state: "TX",
+      stateName: "Texas",
+      postalCode: TEST_YARD.postalCode,
+      lat: TEST_YARD.lat,
+      lng: TEST_YARD.lng,
+      websiteUrl: TEST_YARD.websiteUrl,
+      phone: TEST_YARD.phone,
+      email: TEST_YARD.email,
+      service: { kind: "full_service" as const },
+      initialMinimumCount: 1,
+    };
+
+    const jsonVin = makeValidVin(99);
+
+    const donor = makeDonor({
+      vin: "BROKEN-VISIBLE-VIN",
+      extraObservedVins: ["BROKEN-VISIBLE-VIN", jsonVin],
+      stockNumber: null,
+      reasons: ["missing-or-invalid-native-identity", "conflicting-native-vin"],
+    });
+
+    const result = defaultShopifyToVehicle("alshned", { donor, fetchedYear: 2026 }, yard, {
+      requireVinCheckDigit: false,
+    });
+
+    expect(VehicleResult.$is("Rejected")(result)).toBe(true);
+
+    if (VehicleResult.$is("Rejected")(result)) {
+      expect(result.vin).toBe(jsonVin);
+    }
+  });
+
   test("enforces ISO 3779 check digits when required while accepting pre-1981 serials", () => {
     const yard = {
       code: "test-yard",
@@ -343,7 +408,176 @@ describe("Shopify donor conflict resolution & VIN normalization", () => {
   });
 });
 
-describe("Shopify platform factories: deferral, fail-closed guards, and chunk resume", () => {
+describe("Shopify platform factories: headers, rejection caps, deferral, and fail-closed guards", () => {
+  test("sends JunkyardIndex/1.0 on bot profile and browser UA + Accept-Language on browser profile", async () => {
+    const captured: TransportFetchRequest[] = [];
+    const vin = makeValidVin(15);
+
+    const makeAdapter = (): TransportRegistry => ({
+      adapters: new Map([
+        [
+          "http",
+          {
+            kind: "http",
+            name: "capture",
+            send: (req) => {
+              captured.push(req);
+
+              const isOwner = req.url.endsWith("/owner");
+
+              return Effect.succeed({
+                status: 200,
+                finalUrl: req.url,
+                headers: {
+                  "content-type": isOwner ? "text/html" : "application/json",
+                },
+                body: isOwner ? "<html><body>Austin Yard</body></html>" : JSON.stringify([vin]),
+                bytes: 64,
+              });
+            },
+          },
+        ],
+      ]),
+    });
+
+    const decodeVins = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+
+    const buildSource = (requestProfile: "bot" | "browser") =>
+      createShopifySingleCatalogSource({
+        source: "carsandparts",
+        baseUrl: ORIGIN,
+        limitsPreset: "shopify-12s",
+        requestProfile,
+        yard: TEST_YARD,
+        ownerUrl: `${ORIGIN}/owner`,
+        catalogUrl: `${ORIGIN}/catalog.json`,
+        catalogMime: "application/json",
+        validation: { requireVinCheckDigit: true },
+        parseOwner: (raw) =>
+          raw.includes("Austin Yard") ? { ok: true } : { ok: false, detail: "bad" },
+        parseInventory: (raw) => ({
+          donors: decodeVins(raw).map((v, i) => makeDonor({ id: String(i + 1), vin: v })),
+        }),
+      });
+
+    await Effect.runPromise(
+      runEngineChunk({
+        definition: buildSource("bot"),
+        day: DAY,
+        runId: "bot-hdr",
+        cursor: null,
+        partStore: memoryPartStore(),
+        transports: makeAdapter(),
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(captured).toHaveLength(2);
+    expect(captured[0]?.headers["user-agent"]).toBe("JunkyardIndex/1.0");
+    expect(captured[0]?.headers["accept-language"]).toBeUndefined();
+
+    captured.length = 0;
+
+    await Effect.runPromise(
+      runEngineChunk({
+        definition: buildSource("browser"),
+        day: DAY,
+        runId: "browser-hdr",
+        cursor: null,
+        partStore: memoryPartStore(),
+        transports: makeAdapter(),
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(captured).toHaveLength(2);
+    expect(captured[0]?.headers["user-agent"]).toContain("Chrome/");
+    expect(captured[0]?.headers["accept-language"]).toBe("en-US,en;q=0.9");
+  });
+
+  test("enforces 10% default rejection cap and supports explicit documented 15% override", async () => {
+    const decodeRows = Schema.decodeUnknownSync(
+      Schema.fromJsonString(Schema.Array(Schema.Struct({ vin: Schema.String }))),
+    );
+
+    const rows13PctBad = [
+      ...Array.from({ length: 13 }, (_, i) => ({ vin: makeValidVin(200 + i) })),
+      { vin: "INVALID-1" },
+      { vin: "INVALID-2" },
+    ];
+
+    const defaultSource = createShopifySingleCatalogSource({
+      source: "carsandparts",
+      baseUrl: ORIGIN,
+      limitsPreset: "shopify-12s",
+      requestProfile: "browser",
+      yard: TEST_YARD,
+      ownerUrl: `${ORIGIN}/owner`,
+      catalogUrl: `${ORIGIN}/catalog.json`,
+      catalogMime: "application/json",
+      validation: { requireVinCheckDigit: true },
+      parseOwner: () => ({ ok: true }),
+      parseInventory: (raw) => ({
+        donors: decodeRows(raw).map((r, i) => makeDonor({ id: String(i + 1), vin: r.vin })),
+      }),
+    });
+
+    const rec13 = makeRecording([
+      entry(`${ORIGIN}/owner`, "<html><body>ok</body></html>"),
+      entry(`${ORIGIN}/catalog.json`, JSON.stringify(rows13PctBad), {
+        contentType: "application/json",
+      }),
+    ]);
+
+    const heldAtDefault = await Effect.runPromise(
+      replayRecordedRun({ definition: defaultSource, recording: rec13 }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(heldAtDefault.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(heldAtDefault.finalOutcome)) {
+      const outcome = heldAtDefault.finalOutcome.outcomes[0];
+      expect(outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)).toBe(true);
+
+      if (outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)) {
+        expect(outcome.reason).toBe("unreadable-slice-cap-exceeded");
+        expect(outcome.detail).toContain("> 10%");
+      }
+    }
+
+    const temp15Source = createShopifySingleCatalogSource({
+      source: "carsandparts",
+      requestProfile: "browser",
+      site: {
+        baseUrl: ORIGIN,
+        platform: "shopify",
+        transport: "http",
+        limits: {
+          notReadMaxRatio: documentedOverride(
+            0.15,
+            "Temporary documented 15% cap for unit test verification.",
+          ),
+        },
+      },
+      yard: TEST_YARD,
+      ownerUrl: `${ORIGIN}/owner`,
+      catalogUrl: `${ORIGIN}/catalog.json`,
+      catalogMime: "application/json",
+      validation: { requireVinCheckDigit: true },
+      parseOwner: () => ({ ok: true }),
+      parseInventory: (raw) => ({
+        donors: decodeRows(raw).map((r, i) => makeDonor({ id: String(i + 1), vin: r.vin })),
+      }),
+    });
+
+    const acceptedAt15 = await Effect.runPromise(
+      replayRecordedRun({ definition: temp15Source, recording: rec13 }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(acceptedAt15.finalOutcome)).toBe(true);
+    expect(acceptedAt15.vehicles).toHaveLength(13);
+  });
+
   test("single-catalog handles 429 & 503 deferral, owner guard failure, and empty fail-closed", async () => {
     const vin = makeValidVin(20);
 
@@ -355,10 +589,12 @@ describe("Shopify platform factories: deferral, fail-closed guards, and chunk re
       source: "carsandparts",
       baseUrl: ORIGIN,
       limitsPreset: "shopify-12s",
+      requestProfile: "browser",
       yard: TEST_YARD,
       ownerUrl: `${ORIGIN}/owner`,
       catalogUrl: `${ORIGIN}/catalog.json`,
       catalogMime: "application/json",
+      validation: { requireVinCheckDigit: true },
       parseOwner: (raw) =>
         raw.includes("Austin Yard")
           ? { ok: true }
@@ -370,7 +606,6 @@ describe("Shopify platform factories: deferral, fail-closed guards, and chunk re
       },
     });
 
-    // 429 on owner + 503 on catalog -> defers and resumes cleanly!
     const deferredRun = await Effect.runPromise(
       replayRecordedRun({
         definition: source,
@@ -403,7 +638,6 @@ describe("Shopify platform factories: deferral, fail-closed guards, and chunk re
     expect(deferredRun.deferCount).toBeGreaterThanOrEqual(2);
     expect(deferredRun.vehicles).toHaveLength(1);
 
-    // Owner mismatch holds yard as owner-or-config-changed.
     const badOwner = await Effect.runPromise(
       replayRecordedRun({
         definition: source,
@@ -424,7 +658,6 @@ describe("Shopify platform factories: deferral, fail-closed guards, and chunk re
       }
     }
 
-    // Empty catalog fails closed (unreadable-opening).
     const emptyCatalog = await Effect.runPromise(
       replayRecordedRun({
         definition: source,
@@ -447,109 +680,6 @@ describe("Shopify platform factories: deferral, fail-closed guards, and chunk re
     }
   });
 
-  test("paginated-catalog detects mid-crawl partition drift, duplicate IDs, and resumes across chunks", async () => {
-    const vins = [makeValidVin(31), makeValidVin(32), makeValidVin(33)];
-
-    const decodePartitionPage = Schema.decodeUnknownSync(
-      Schema.fromJsonString(
-        Schema.Struct({
-          id: Schema.String,
-          vin: Schema.String,
-          total: Schema.Int,
-          lastPage: Schema.Int,
-        }),
-      ),
-    );
-
-    const source = createShopifyPaginatedCatalogSource({
-      source: "spartan",
-      baseUrl: ORIGIN,
-      limitsPreset: "shopify-12s",
-      yard: TEST_YARD,
-      ownerUrl: `${ORIGIN}/owner`,
-      firstPartition: "auto",
-      pageMime: "application/json",
-      pageDeferrableStatuses: [403, 503],
-      pageUrl: (p, n) => `${ORIGIN}/api?type=${p}&page=${n}`,
-      parseOwner: (raw) =>
-        raw.includes("Austin Yard") ? { ok: true } : { ok: false, detail: "bad owner" },
-      parsePage: (raw, partition, page) => {
-        const data = decodePartitionPage(raw);
-
-        return {
-          donors: [makeDonor({ id: data.id, vin: data.vin })],
-          partitionTotal: data.total,
-          lastPage: data.lastPage,
-          next:
-            page < data.lastPage
-              ? { partition, page: page + 1 }
-              : partition === "auto"
-                ? { partition: "truck", page: 1 }
-                : null,
-        };
-      },
-    });
-
-    const okRun = await Effect.runPromise(
-      replayRecordedRun({
-        definition: source,
-        recording: makeRecording([
-          entry(`${ORIGIN}/owner`, "<html><body>Austin Yard</body></html>"),
-          entry(
-            `${ORIGIN}/api?type=auto&page=1`,
-            JSON.stringify({ id: "a1", vin: vins[0], total: 2, lastPage: 2 }),
-            { contentType: "application/json" },
-          ),
-          entry(`${ORIGIN}/api?type=auto&page=2`, "waf", {
-            status: 403,
-            contentType: "application/json",
-          }),
-          entry(
-            `${ORIGIN}/api?type=auto&page=2`,
-            JSON.stringify({ id: "a2", vin: vins[1], total: 2, lastPage: 2 }),
-            { contentType: "application/json" },
-          ),
-          entry(
-            `${ORIGIN}/api?type=truck&page=1`,
-            JSON.stringify({ id: "t1", vin: vins[2], total: 1, lastPage: 1 }),
-            { contentType: "application/json" },
-          ),
-        ]),
-      }),
-    );
-
-    expect(ChunkRunOutcome.$is("Complete")(okRun.finalOutcome)).toBe(true);
-    expect(okRun.deferCount).toBe(1);
-    expect(okRun.vehicles).toHaveLength(3);
-
-    // Partition total drift fails closed.
-    const drifted = await Effect.runPromise(
-      replayRecordedRun({
-        definition: source,
-        recording: makeRecording([
-          entry(`${ORIGIN}/owner`, "<html><body>Austin Yard</body></html>"),
-          entry(
-            `${ORIGIN}/api?type=auto&page=1`,
-            JSON.stringify({ id: "a1", vin: vins[0], total: 2, lastPage: 2 }),
-            { contentType: "application/json" },
-          ),
-          entry(
-            `${ORIGIN}/api?type=auto&page=2`,
-            JSON.stringify({ id: "a2", vin: vins[1], total: 3, lastPage: 2 }),
-            { contentType: "application/json" },
-          ),
-        ]),
-      }),
-    );
-
-    expect(ChunkRunOutcome.$is("Failed")(drifted.finalOutcome)).toBe(true);
-
-    if (ChunkRunOutcome.$is("Failed")(drifted.finalOutcome)) {
-      const outcome = drifted.finalOutcome.outcomes[0];
-      expect(outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)).toBe(true);
-    }
-  });
-
   test("catalog-detail handles cross-page VIN conflict and chunk boundaries cleanly", async () => {
     const vinGood = makeValidVin(40);
     const vinDup = makeValidVin(41);
@@ -566,9 +696,11 @@ describe("Shopify platform factories: deferral, fail-closed guards, and chunk re
       source: "alshned",
       baseUrl: ORIGIN,
       limitsPreset: "shopify-2.5s",
+      requestProfile: "bot",
       yard: TEST_YARD,
       ownerUrl: `${ORIGIN}/owner`,
       catalogUrl: `${ORIGIN}/catalog?page=1`,
+      validation: { requireVinCheckDigit: false },
       parseOwner: (raw) =>
         raw.includes("Austin Yard") ? { ok: true } : { ok: false, detail: "bad owner" },
       parseCatalogPage: (raw, url) => {
@@ -615,7 +747,6 @@ describe("Shopify platform factories: deferral, fail-closed guards, and chunk re
 
     expect(ChunkRunOutcome.$is("Failed")(run.finalOutcome)).toBe(true);
 
-    // 2 of 3 rows conflicted (66.7% > 30% unsettled share cap) -> yard held safely!
     if (ChunkRunOutcome.$is("Failed")(run.finalOutcome)) {
       const outcome = run.finalOutcome.outcomes[0];
       expect(outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)).toBe(true);
@@ -626,80 +757,152 @@ describe("Shopify platform factories: deferral, fail-closed guards, and chunk re
     }
   });
 
-  test("products-aggregate stops on empty terminal page and rejects empty page 1 or unbounded pagination", async () => {
-    const vin = makeValidVin(50);
-
+  test("products-aggregate enforces short-page, empty-after-full confirmation, and missing-VIN guards", async () => {
     const decodeItems = Schema.decodeUnknownSync(
-      Schema.fromJsonString(Schema.Array(Schema.String)),
+      Schema.fromJsonString(Schema.Array(Schema.NullOr(Schema.String))),
     );
 
-    const source = createShopifyProductsAggregateSource<readonly string[]>({
-      source: "jandj",
-      baseUrl: ORIGIN,
-      limitsPreset: "shopify-12s",
-      yard: TEST_YARD,
-      maxPages: 2,
-      pageUrl: (p) => `${ORIGIN}/products.json?page=${p}`,
-      validation: { requireVinCheckDigit: true },
-      initialAcc: () => [],
-      foldPage: (acc, raw) => {
-        const items = decodeItems(raw);
+    const makeSource = (pageLimit: number, maxPages = 5) =>
+      createShopifyProductsAggregateSource<readonly string[]>({
+        source: "jandj",
+        baseUrl: ORIGIN,
+        limitsPreset: "shopify-12s",
+        requestProfile: "browser",
+        yard: TEST_YARD,
+        pageLimit,
+        maxPages,
+        pageUrl: (p) => `${ORIGIN}/products.json?page=${p}`,
+        maxMissingVinRatio: { minProducts: 10, maxRatio: 0.05 },
+        validation: { requireVinCheckDigit: true },
+        initialAcc: () => [],
+        foldPage: (acc, raw) => {
+          const items = decodeItems(raw);
+          const valid = items.filter((v): v is string => v !== null);
 
-        return { productCount: items.length, acc: [...acc, ...items] };
-      },
-      finalizeAcc: (acc) => acc.map((v, i) => makeDonor({ id: String(i + 1), vin: v })),
-    });
+          return {
+            productCount: items.length,
+            productsWithoutVin: items.length - valid.length,
+            acc: [...acc, ...valid],
+          };
+        },
+        finalizeAcc: (acc) => acc.map((v, i) => makeDonor({ id: String(i + 1), vin: v })),
+      });
 
-    const okRun = await Effect.runPromise(
+    // Normal EOF: full page 1 (4) -> short page 2 (2 < 4) -> empty page 3 (0) passes with 0 extra requests.
+    const normalRun = await Effect.runPromise(
       replayRecordedRun({
-        definition: source,
+        definition: makeSource(4),
         recording: makeRecording([
-          entry(`${ORIGIN}/products.json?page=1`, JSON.stringify([vin]), {
+          entry(
+            `${ORIGIN}/products.json?page=1`,
+            JSON.stringify([
+              makeValidVin(50),
+              makeValidVin(51),
+              makeValidVin(52),
+              makeValidVin(53),
+            ]),
+            { contentType: "application/json" },
+          ),
+          entry(
+            `${ORIGIN}/products.json?page=2`,
+            JSON.stringify([makeValidVin(54), makeValidVin(55)]),
+            { contentType: "application/json" },
+          ),
+          entry(`${ORIGIN}/products.json?page=3`, "[]", { contentType: "application/json" }),
+        ]),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(normalRun.finalOutcome)).toBe(true);
+    expect(normalRun.vehicles).toHaveLength(6);
+    expect(normalRun.requestsServed).toBe(3);
+
+    // Short page 1 (2 < 4) followed by non-empty page 2 fails closed.
+    const shortThenNonEmpty = await Effect.runPromise(
+      replayRecordedRun({
+        definition: makeSource(4),
+        recording: makeRecording([
+          entry(
+            `${ORIGIN}/products.json?page=1`,
+            JSON.stringify([makeValidVin(60), makeValidVin(61)]),
+            { contentType: "application/json" },
+          ),
+          entry(`${ORIGIN}/products.json?page=2`, JSON.stringify([makeValidVin(62)]), {
             contentType: "application/json",
           }),
+        ]),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(shortThenNonEmpty.finalOutcome)).toBe(true);
+
+    // Empty page 2 immediately after full page 1 (4) triggers confirmation re-check;
+    // transient empty (confirmation returns non-empty) fails closed!
+    const transientEmptyAfterFull = await Effect.runPromise(
+      replayRecordedRun({
+        definition: makeSource(4),
+        recording: makeRecording([
+          entry(
+            `${ORIGIN}/products.json?page=1`,
+            JSON.stringify([
+              makeValidVin(70),
+              makeValidVin(71),
+              makeValidVin(72),
+              makeValidVin(73),
+            ]),
+            { contentType: "application/json" },
+          ),
+          entry(`${ORIGIN}/products.json?page=2`, "[]", { contentType: "application/json" }),
+          entry(`${ORIGIN}/products.json?page=2`, JSON.stringify([makeValidVin(74)]), {
+            contentType: "application/json",
+          }),
+        ]),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(transientEmptyAfterFull.finalOutcome)).toBe(true);
+    expect(transientEmptyAfterFull.requestsServed).toBe(3);
+
+    // Persistent empty page 2 after full page 1 with large drop vs prior live count fails closed.
+    const persistentEarlyEmpty = await Effect.runPromise(
+      replayRecordedRun({
+        definition: makeSource(4),
+        priorState: { priorCountsByYard: new Map([["test-yard", 10]]) },
+        recording: makeRecording([
+          entry(
+            `${ORIGIN}/products.json?page=1`,
+            JSON.stringify([
+              makeValidVin(80),
+              makeValidVin(81),
+              makeValidVin(82),
+              makeValidVin(83),
+            ]),
+            { contentType: "application/json" },
+          ),
+          entry(`${ORIGIN}/products.json?page=2`, "[]", { contentType: "application/json" }),
           entry(`${ORIGIN}/products.json?page=2`, "[]", { contentType: "application/json" }),
         ]),
       }),
     );
 
-    expect(ChunkRunOutcome.$is("Complete")(okRun.finalOutcome)).toBe(true);
-    expect(okRun.vehicles).toHaveLength(1);
+    expect(ChunkRunOutcome.$is("Failed")(persistentEarlyEmpty.finalOutcome)).toBe(true);
+    expect(persistentEarlyEmpty.requestsServed).toBe(3);
 
-    const emptyFirst = await Effect.runPromise(
+    // Stripped tags (>5% missing VIN across >= 10 products) fails closed.
+    const strippedTags = await Effect.runPromise(
       replayRecordedRun({
-        definition: source,
+        definition: makeSource(12),
         recording: makeRecording([
-          entry(`${ORIGIN}/products.json?page=1`, "[]", { contentType: "application/json" }),
+          entry(
+            `${ORIGIN}/products.json?page=1`,
+            JSON.stringify([...Array.from({ length: 10 }, (_, i) => makeValidVin(90 + i)), null]),
+            { contentType: "application/json" },
+          ),
+          entry(`${ORIGIN}/products.json?page=2`, "[]", { contentType: "application/json" }),
         ]),
       }),
     );
 
-    expect(ChunkRunOutcome.$is("Failed")(emptyFirst.finalOutcome)).toBe(true);
-
-    if (ChunkRunOutcome.$is("Failed")(emptyFirst.finalOutcome)) {
-      const outcome = emptyFirst.finalOutcome.outcomes[0];
-      expect(outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)).toBe(true);
-    }
-
-    const overflow = await Effect.runPromise(
-      replayRecordedRun({
-        definition: source,
-        recording: makeRecording([
-          entry(`${ORIGIN}/products.json?page=1`, JSON.stringify([vin]), {
-            contentType: "application/json",
-          }),
-          entry(`${ORIGIN}/products.json?page=2`, JSON.stringify([makeValidVin(51)]), {
-            contentType: "application/json",
-          }),
-        ]),
-      }),
-    );
-
-    expect(ChunkRunOutcome.$is("Failed")(overflow.finalOutcome)).toBe(true);
-
-    if (ChunkRunOutcome.$is("Failed")(overflow.finalOutcome)) {
-      const outcome = overflow.finalOutcome.outcomes[0];
-      expect(outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)).toBe(true);
-    }
+    expect(ChunkRunOutcome.$is("Failed")(strippedTags.finalOutcome)).toBe(true);
   });
 });

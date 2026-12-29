@@ -1,13 +1,13 @@
 import { Schema } from "../engine/public.ts";
 import {
-  createShopifySingleCatalogSource,
   shopifyDonorConflictSignature,
   shopifyHtmlText,
   shopifyImageUrl,
   validateShopifyDocument,
   type ShopifyDonorRow,
   type ShopifyInventoryParseResult,
-} from "../platforms/shopify.ts";
+} from "../platforms/shopify-helpers.ts";
+import { createShopifySingleCatalogSource } from "../platforms/shopify.ts";
 
 const ORIGIN = "https://www.carsandpartshub.com";
 const COLLECTION_URL = `${ORIGIN}/collections/donor-cars`;
@@ -147,9 +147,13 @@ export const CARSANDPARTS_SOURCE = createShopifySingleCatalogSource({
   source: "carsandparts",
   baseUrl: ORIGIN,
   limitsPreset: "shopify-12s",
+  requestProfile: "browser",
   ownerUrl: COLLECTION_URL,
   catalogUrl: CATALOG_URL,
   catalogMime: "application/json",
+  validation: {
+    requireVinCheckDigit: true,
+  },
   yard: {
     code: "lumberton",
     name: "CarsAndPartsHub",
