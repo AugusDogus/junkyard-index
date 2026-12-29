@@ -13,7 +13,6 @@
     "check:source-census": "bash scripts/with-test-postgres.sh bash scripts/check-source-census.sh",
     "verify:source-census": "bun scripts/verify-source-census.ts",
     "check:default-count": "bash scripts/with-test-postgres.sh bash scripts/check-default-count.sh",
-    "verify:directory-sitemap": "bun scripts/verify-directory-sitemap.ts",
     "check:yard-context": "bash scripts/with-test-postgres.sh bash scripts/verify-yard-context.sh",
     "check:marketing-build": "bun scripts/check-marketing-build.ts",
     "plan": "alchemy plan --profile junkyard-index-rewrite",

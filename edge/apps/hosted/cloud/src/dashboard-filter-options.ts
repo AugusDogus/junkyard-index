@@ -35,7 +35,7 @@ export const dashboardFilterOptions = Effect.fnUntraced(function* (
       ARRAY(SELECT DISTINCT make COLLATE "C" FROM facets WHERE make <> '' ORDER BY 1) AS makes,
       ARRAY(SELECT DISTINCT color COLLATE "C" FROM facets WHERE color <> '' ORDER BY 1) AS colors,
       ARRAY(SELECT DISTINCT state COLLATE "C" FROM inventory.vehicle WHERE missing_since_at IS NULL AND ${visibleByLocation} AND state <> '' ORDER BY 1) AS states,
-      ARRAY(SELECT DISTINCT (context #>> '{yard,name}') COLLATE "C" FROM inventory.current_yard_context WHERE ${visibleByCode} AND context #>> '{yard,name}' <> '' ORDER BY 1) AS yards`,
+      ARRAY(SELECT DISTINCT (context #>> '{yard,name}') COLLATE "C" FROM inventory.native_yard_context WHERE ${visibleByCode} AND context #>> '{yard,name}' <> '' ORDER BY 1) AS yards`,
   );
 
   return {

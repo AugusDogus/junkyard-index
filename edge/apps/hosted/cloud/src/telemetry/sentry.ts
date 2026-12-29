@@ -106,8 +106,8 @@ export class SitePagesHeld extends Schema.TaggedError<SitePagesHeld>()("SitePage
 
 const isAboutYards = Schema.is(Schema.Union([YardsStuck, SitePagesHeld]));
 
-/** `directory` and `sitemaps` are the site-wide rows stored beside the yards. */
-const publicYardPath = /^(?:directory|sitemaps|\/junkyards\/[a-z0-9-]+\/[a-z0-9-]+)$/u;
+/** `directory` and `names` are the site-wide data stored beside the yards. */
+const publicYardPath = /^(?:directory|names|\/junkyards\/[a-z0-9-]+\/[a-z0-9-]+)$/u;
 
 class ExportFailed extends Schema.TaggedError<ExportFailed>()("SentryExportFailed", {}) {}
 

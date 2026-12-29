@@ -4,7 +4,8 @@ Yard pages (`/junkyards/<state>/<yard>` and its make, model and page URLs) rende
 
 - `index.json` names the current objects for every yard, which yards are hidden, and where former yard URLs lead.
 - `sitemaps.json` holds the directory sitemaps and where old inventory links lead. It and `index.json` are the only objects that are replaced in place.
-- `cars/`, `context/` and `taxonomy/` objects never change. `retired.json` lists the ones the index stopped naming, and they are deleted a day later.
+- `taxonomy/` holds the make and model names and URL slugs of the whole site. `counts/` holds how many cars of each make and model every yard has, which is what names them and fills the sitemaps. The sync counts only yards that changed. If `counts/` cannot be read, it counts every yard in the database again.
+- `cars/`, `context/`, `taxonomy/` and `counts/` objects never change. `retired.json` lists the ones the index stopped naming, and they are deleted a day later.
 
 The `Snapshots` Worker compares the index with the last committed publication every minute, and writes the yards that differ. It repairs a missed run, a deleted object's index, or an index it cannot read. Previews have no cron: their deploy fills the snapshots once.
 
@@ -26,7 +27,7 @@ Change the version in `src/yard-snapshots/format.ts`. The deploy fills the new p
 ## `/api/status` reports `yardPages`
 
 - `syncStopped`: an accepted publication has waited an hour to reach the pages. The sync normally takes a minute, so several runs in a row have failed. `stale`, 503.
-- `yardsStuck`: yards that could not be stored for an hour, and the first publication each one missed. `degraded`, 200. From 20% of yards it is an outage: `stale`, 503.
+- `yardsStuck`: yards that could not be stored for an hour (`directory` and `names` stand for the site-wide data stored beside them), and the first publication each one missed. `degraded`, 200. From 20% of yards it is an outage: `stale`, 503.
 - `error`: the index could not be read, so yard pages are failing now. `stale`, 503.
 
 `sitePages` covers the home, map, pricing, state, city, chain, make and model pages. `degraded` means they have not picked up the live release an hour after its deploy began: check the `SitePages` Worker and its `site.refresh` reports in Sentry. `stale` means their index could not be read.

@@ -230,42 +230,53 @@ test("historical PYP renamed paths redirect 308 to their live canonical yard and
           2013, 'Chrysler', '200', 39.3, -76.5, ${now}, ${now}
         )`;
 
-      const [liveContext] = YardContext.contexts(
-        [
-          {
-            source: "pyp",
-            code: "1247",
-            name: "Pick Your Part - Baltimore - Erdman Ave",
-            city: "Baltimore",
-            state: "MD",
-            lat: 39.3,
-            lng: -76.5,
-            count: 1,
-            inventoryUrl: null,
-            publishedAt: now,
-            departedAt: null,
-            metadata: null,
-            check: { at: now, lastArrivalAt: now },
-          },
-        ],
-        {
-          capturedAt: now,
-          publications: [{ source: "pyp", publishedAt: now }],
-          ownerHidden: [],
-        },
-      );
+      const input = {
+        source: "pyp" as const,
+        code: "1247",
+        name: "Pick Your Part - Baltimore - Erdman Ave",
+        city: "Baltimore",
+        state: "MD",
+        lat: 39.3,
+        lng: -76.5,
+        count: 1,
+        inventoryUrl: null,
+        publishedAt: now,
+        departedAt: null,
+        metadata: null,
+        check: { at: now, lastArrivalAt: now },
+      };
+
+      const [liveContext] = YardContext.contexts([input], {
+        capturedAt: now,
+        publications: [{ source: "pyp", publishedAt: now }],
+        ownerHidden: [],
+      });
 
       if (!liveContext) throw new Error("Expected live Erdman context");
 
       yield* sql`INSERT INTO inventory.native_yard_directory (singleton, inputs, committed_at, taxonomy, catalog)
-        VALUES (true, '[]'::jsonb, ${now}, ${JSON.stringify([
-          { name: "Chrysler", slug: "chrysler", key: "CHRYSLER", count: 1, models: [] },
-        ])}::jsonb, '{"hubs":[],"makes":[],"chains":[],"legacyPypPaths":{}}'::jsonb)`;
+        VALUES (true, ${JSON.stringify([input])}::jsonb, ${now}, '[]'::jsonb, '{"hubs":[],"makes":[],"chains":[],"legacyPypPaths":{}}'::jsonb)`;
 
       yield* sql`INSERT INTO inventory.native_yard_context (path, source, code, context)
         VALUES (${liveContext.yard.path.href}, 'pyp', '1247', ${JSON.stringify(liveContext)}::jsonb)`;
 
+      // The first directory's address for a yard that left for months and came back renamed.
+      const firstPath = "/junkyards/maryland/first-name-baltimore";
+      yield* sql`INSERT INTO inventory.yard_page_context (path, source, code, context)
+        VALUES (${firstPath}, 'pyp', '1247', ${JSON.stringify({
+          yard: { path: { href: firstPath }, source: "pyp", code: "1247" },
+        })}::jsonb)`;
+
       yield* syncYardSnapshots(store);
+
+      const returned = HttpServerResponse.toWeb(
+        yield* readYardPage(store, firstPath, parseRoute(firstPath), "canonical"),
+      );
+
+      expect([returned.status, returned.headers.get("location")]).toEqual([
+        308,
+        liveContext.yard.path.href,
+      ]);
 
       const oldRoot = "/junkyards/maryland/pick-your-part-erdman-baltimore";
       const oldMake = oldRoot + "/make/chrysler";

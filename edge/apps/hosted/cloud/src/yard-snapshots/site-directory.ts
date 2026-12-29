@@ -99,7 +99,7 @@ export const readSiteDirectory = Effect.fnUntraced(function* (now: number) {
         b.established_at::float8 AS "arrivalsSince"
       FROM live
       LEFT JOIN inventory.yard y ON (y.source, y.code) = (live.source, live.code)
-      LEFT JOIN inventory.current_yard_context c ON (c.source, c.code) = (live.source, live.code)
+      LEFT JOIN inventory.native_yard_context c ON (c.source, c.code) = (live.source, live.code)
       LEFT JOIN yard_pub yp ON (yp.source, yp.yard) = (live.source, live.code)
       LEFT JOIN source_pub sp ON sp.source = live.source
       LEFT JOIN inventory.yard_arrival_baseline b ON (b.source, b.location_code) = (live.source, live.code)
@@ -134,18 +134,4 @@ export const readSiteDirectory = Effect.fnUntraced(function* (now: number) {
   };
 
   return directory;
-});
-
-export const readDirectorySitemaps = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
-
-  const [sitemaps] = yield* Schema.decodeUnknownEffect(Schema.Tuple([DirectorySitemaps]))(
-    yield* sql`SELECT
-      (SELECT entries FROM inventory.current_directory_sitemap WHERE kind = 'hubs') AS hubs,
-      (SELECT entries FROM inventory.current_directory_sitemap WHERE kind = 'makes') AS makes,
-      (SELECT entries FROM inventory.current_directory_sitemap WHERE kind = 'chains') AS chains,
-      (SELECT legacy_pyp_paths FROM inventory.current_directory_sitemap WHERE kind = 'hubs') AS "legacyPypPaths"`,
-  );
-
-  return sitemaps;
 });

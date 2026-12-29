@@ -6,10 +6,12 @@ import { SqlClient } from "effect/sql";
 import { readSearchVisibility } from "../search-visibility.ts";
 import { readBodyClasses } from "../stand-ins.ts";
 import { StoredYardContext } from "../yard/stored-context.ts";
+import { CarCounts } from "./car-counts.ts";
+import { directoryNames, readDirectoryYards } from "./directory-names.ts";
 import { listingFields, YardSnapshotFormat, type SnapshotIndex } from "./format.ts";
 import { cleanUp, pack, unpack, versionedKey } from "./objects.ts";
-import type { SnapshotReader } from "./reader.ts";
-import { readDirectorySitemaps, readSiteDirectory } from "./site-directory.ts";
+import { readDecoded, type SnapshotReader } from "./reader.ts";
+import { readSiteDirectory } from "./site-directory.ts";
 
 /** How often a yard that could not be stored is tried again while nothing else changes. */
 const RETRY_STUCK_MS = 10 * 60_000;
@@ -93,7 +95,7 @@ const readYards = Effect.gen(function* () {
             WHERE y.source=c.source AND y.code=c.code) AS "yardUpdatedAt",
           (SELECT max(d.departed_at)::float8 FROM inventory.vehicle_departure d
             WHERE d.source=c.source AND d.location_code=c.code) AS "lastDepartedAt"
-        FROM inventory.current_yard_context c
+        FROM inventory.native_yard_context c
       ) yards ORDER BY path COLLATE "C"`,
   );
 });
@@ -151,9 +153,9 @@ const readRedirects = Effect.fnUntraced(function* (live: ReadonlySet<string>) {
 
   const moved = yield* Schema.decodeUnknownEffect(PathRows)(
     yield* sql`SELECT o.path AS "from", c.path AS "to" FROM inventory.yard_page_context o
-        JOIN inventory.current_yard_context c USING (source, code) WHERE c.path <> o.path
+        JOIN inventory.native_yard_context c USING (source, code) WHERE c.path <> o.path
       UNION ALL SELECT r.old_path, c.path FROM inventory.yard_path_redirect r
-        JOIN inventory.current_yard_context c USING (source, code) WHERE c.path <> r.old_path`,
+        JOIN inventory.native_yard_context c USING (source, code) WHERE c.path <> r.old_path`,
   );
 
   const redirects = new Map([...YardPathRedirect.historical].filter(([, to]) => live.has(to)));
@@ -186,7 +188,7 @@ const readPrior = Effect.fnUntraced(function* (store: SnapshotStore) {
 const keysOf = (index: SnapshotIndex) =>
   new Set([
     index.taxonomy,
-    ...(index.directory === undefined ? [] : [index.directory]),
+    ...[index.directory, index.counts].filter((key) => key !== undefined),
     ...Object.values(index.yards).flatMap(({ content }) =>
       content ? [content.context, content.cars] : [],
     ),
@@ -237,12 +239,12 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
 
       // The row version also changes when a repair rewrites the directory at the same commit time.
       const [{ revision, committedAt, lastSeenPerYard }] = yield* Schema.decodeUnknownEffect(Head)(
-        yield* sql`SELECT concat_ws(':', p.captured_at, n.committed_at, n.xmin) AS revision,
-            coalesce(n.committed_at, p.captured_at)::float8 AS "committedAt",
+        yield* sql`SELECT concat_ws(':', n.committed_at, n.xmin) AS revision,
+            n.committed_at::float8 AS "committedAt",
             (SELECT count(*) = 2 FROM pg_attribute WHERE NOT attisdropped AND (attrelid, attname) IN (
               ('inventory.yard'::regclass, 'last_seen_at'),
               ('inventory.vehicle'::regclass, 'kept_last_seen_at'))) AS "lastSeenPerYard"
-          FROM inventory.yard_page_publication p LEFT JOIN inventory.native_yard_directory n USING(singleton)`,
+          FROM inventory.native_yard_directory n`,
       );
 
       // Without an answer every yard keeps the one it had, as the page itself used to do.
@@ -257,13 +259,19 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
           onSome: ({ isYardHidden }) => isYardHidden(yard.source, yard.code),
         });
 
-      const hasSitemaps = (yield* store.head(YardSnapshotFormat.sitemapsKey)) !== null;
+      const sitemapsEtag = yield* store.head(YardSnapshotFormat.sitemapsKey);
+
+      const sitemapsWritten =
+        prior?.sitemapsReplaced !== undefined &&
+        sitemapsEtag !== null &&
+        sitemapsEtag !== prior.sitemapsReplaced;
 
       if (
         scope !== "all" &&
         prior?.revision === revision &&
         // Site-wide data that is missing is due now; what could not be stored waits its turn.
-        ((prior.directory !== undefined && hasSitemaps) || prior.stuck.length > 0) &&
+        ((prior.directory !== undefined && prior.counts !== undefined && sitemapsWritten) ||
+          prior.stuck.length > 0) &&
         (prior.stuck.length === 0 ||
           (scope === "changed" && now - prior.syncedAt < RETRY_STUCK_MS)) &&
         Object.values(prior.yards).every((yard) => yard.hidden === isHidden(yard, yard.hidden))
@@ -279,16 +287,13 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
         return key;
       });
 
-      const [{ taxonomy }] = yield* Schema.decodeUnknownEffect(
-        Schema.Tuple([Schema.Struct({ taxonomy: Schema.String })]),
-      )(yield* sql`SELECT taxonomy::text AS taxonomy FROM inventory.current_yard_taxonomy`);
-
       const rows = yield* readYards;
       // By source and code, so a yard whose URL changed is still the same yard.
       const before = new Map(Object.values(prior?.yards ?? {}).map((yard) => [yardId(yard), yard]));
       const since = new Map(prior?.stuck.map((yard) => [yard.path, yard.since]));
       const stuck: SnapshotIndex["stuck"][number][] = [];
       const oneRead = yield* Semaphore.make(1);
+      const counted = new Map<string, ReturnType<typeof CarCounts.count>>();
       let changed = 0;
 
       // A savepoint per yard: a query that fails would otherwise end the whole transaction.
@@ -311,6 +316,7 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
               message: `The yard lists ${read.rows.length} cars and its publication counted ${context.yard.count}.`,
             });
 
+          counted.set(yardId(row), CarCounts.count(read.rows));
           cars = yield* put(
             YardSnapshotFormat.carsFolder(row.source, row.code),
             YardSnapshotFormat.encodeCars(read),
@@ -369,7 +375,7 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
 
       // Like a yard: what cannot be stored keeps its last version and shows in the status.
       const storeSiteWide = <A, E>(
-        name: "directory" | "sitemaps",
+        name: "directory" | "names",
         work: Effect.Effect<A, E, SqlClient.SqlClient>,
       ) =>
         sql.withTransaction(work).pipe(
@@ -400,26 +406,94 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
         () => prior?.directory,
       );
 
-      yield* storeSiteWide(
-        "sitemaps",
-        readDirectorySitemaps.pipe(
-          Effect.flatMap((value) =>
-            store.write(YardSnapshotFormat.sitemapsKey, pack(JSON.stringify(value))),
-          ),
-        ),
-      );
+      // A yard whose cars did not change since it was counted keeps its stored counts. The rest were
+      // counted as they were stored, or are counted in the database: a stuck yard, or one that has
+      // no page.
+      const nameYards = Effect.gen(function* () {
+        const directory = yield* readDirectoryYards;
+        const markers = new Map(rows.map((row) => [yardId(row), row.marker]));
+
+        if (prior?.counts !== undefined && scope !== "all") {
+          const kept = yield* readDecoded(store, prior.counts, CarCounts.decode).pipe(
+            Effect.orElseSucceed(() => []),
+          );
+
+          for (const yard of kept) {
+            const id = yardId(yard);
+
+            if (yard.marker !== null && markers.get(id) === yard.marker && !counted.has(id))
+              counted.set(id, yard.cars);
+          }
+        }
+
+        const live = directory.filter((yard) => yard.count > 0);
+        const fresh = yield* CarCounts.read(live.filter((yard) => !counted.has(yardId(yard))));
+
+        const yards = [
+          ...live.flatMap(({ source, code }) => {
+            const cars = counted.get(yardId({ source, code }));
+
+            return cars ? [{ source, code, cars }] : [];
+          }),
+          ...fresh,
+        ];
+
+        const names = yield* directoryNames(directory, CarCounts.of(yards), committedAt);
+
+        const stored = yards
+          .map((yard) => ({ ...yard, marker: markers.get(yardId(yard)) ?? null }))
+          .sort((a, b) => (yardId(a) < yardId(b) ? -1 : 1));
+
+        return {
+          taxonomy: yield* put("taxonomy", JSON.stringify(names.taxonomy), prior?.taxonomy ?? null),
+          counts: yield* put("counts", JSON.stringify(stored), prior?.counts ?? null),
+          sitemaps: JSON.stringify(names.sitemaps),
+        };
+      });
+
+      const names = Option.getOrNull(yield* storeSiteWide("names", nameYards));
+      const taxonomyKey = names?.taxonomy ?? prior?.taxonomy;
+
+      if (taxonomyKey === undefined)
+        return yield* new YardNotStored({
+          message:
+            "The make and model names could not be stored, and there is no earlier version to keep. The error above says why.",
+        });
 
       const next = {
         revision,
         committedAt,
-        taxonomy: yield* put("taxonomy", taxonomy, prior?.taxonomy ?? null),
+        taxonomy: taxonomyKey,
         yards: Object.fromEntries(yards),
         redirects: yield* readRedirects(new Set(rows.map((row) => row.path))),
         stuck,
         syncedAt: now,
       };
 
-      const index: SnapshotIndex = directory === undefined ? next : { ...next, directory };
+      // An etag comes from the content, so writing the same sitemaps again would look like no write.
+      const storedSitemaps =
+        sitemapsEtag === null
+          ? null
+          : yield* readDecoded(store, YardSnapshotFormat.sitemapsKey, Effect.succeed).pipe(
+              Effect.orElseSucceed(() => null),
+            );
+
+      const newSitemaps =
+        names === null || names.sitemaps === storedSitemaps ? null : names.sitemaps;
+
+      // What could not be worked out keeps its last version, and shows as stuck.
+      const counts = names?.counts ?? prior?.counts;
+
+      const sitemapsReplaced =
+        names === null ? prior?.sitemapsReplaced : newSitemaps === null ? null : sitemapsEtag;
+
+      let index: SnapshotIndex = next;
+
+      if (directory !== undefined) index = { ...index, directory };
+
+      if (counts !== undefined) index = { ...index, counts };
+
+      if (sitemapsReplaced !== undefined) index = { ...index, sitemapsReplaced };
 
       const swapped = yield* store.swap(
         YardSnapshotFormat.indexKey,
@@ -436,6 +510,11 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
         keysOf(index),
         now,
       );
+
+      // Last, so that they never list a page whose names the index does not have yet. When this
+      // fails, the next run sees the file it should have replaced and tries again.
+      if (newSitemaps !== null)
+        yield* store.write(YardSnapshotFormat.sitemapsKey, pack(newSitemaps));
 
       return {
         status: "published",

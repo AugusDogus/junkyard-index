@@ -7,7 +7,7 @@ import { readDirectorySitemap } from "../directory-sitemap.ts";
 import { readLegacyInventory } from "../legacy-inventory.ts";
 import { SiteSnapshotFormat } from "../site-snapshots/format.ts";
 import { refreshSite } from "../site-snapshots/refresh.ts";
-import { publish, snapshotDatabase } from "../yard-snapshots/fixtures.ts";
+import { publish, snapshotDatabase, t0 } from "../yard-snapshots/fixtures.ts";
 import { edgeReader } from "../yard-snapshots/edge-reader.ts";
 import { YardSnapshotFormat } from "../yard-snapshots/format.ts";
 import { memoryEdgeCache, memorySnapshotStore } from "../yard-snapshots/memory-store.ts";
@@ -149,12 +149,6 @@ test(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const path = "/junkyards/maryland/pick-your-part-elkridge";
-        yield* sql`UPDATE inventory.native_yard_directory SET catalog = ${JSON.stringify({
-          hubs: [{ path, modified: 2_000 }],
-          makes: [],
-          chains: [],
-          legacyPypPaths: { "17": path },
-        })}::jsonb`;
         const { store } = yield* filled;
         yield* sql`TRUNCATE inventory.yard_page_publication CASCADE`;
         // A yard published mid-deploy, and the Worker being replaced rewrote the index without them.
@@ -162,9 +156,9 @@ test(
         yield* store.write(YardSnapshotFormat.indexKey, pack(JSON.stringify(older)));
         const xml = yield* readDirectorySitemap(store, "hubs");
         expect(yield* Effect.promise(() => HttpServerResponse.toWeb(xml).text())).toContain(
-          `<loc>https://junkyardindex.com${path}</loc>\n<lastmod>1970-01-01T00:00:02.000Z</lastmod>`,
+          `<loc>https://junkyardindex.com${path}</loc>\n<lastmod>${new Date(t0).toISOString()}</lastmod>`,
         );
-        const moved = yield* readLegacyInventory(store, "elkridge-17");
+        const moved = yield* readLegacyInventory(store, "elkridge-1");
         expect([moved.status, moved.headers.location]).toEqual([308, path]);
         expect((yield* readLegacyInventory(store, "elkridge-18")).status).toBe(404);
       }),
