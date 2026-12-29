@@ -66,12 +66,12 @@ import { CHECKPOINT_RESUME_ERROR, isCheckpointResumeError } from "./schedule.ts"
 import { createSourceProgressStore, runDuePass } from "../ingestion-worker.ts";
 import { ConfigProvider } from "effect";
 
-const DAY = Schema.decodeUnknownSync(IngestionDay)(new Date().toISOString().slice(0, 10));
+const NOW_MS = Date.now();
+const DAY = Schema.decodeUnknownSync(IngestionDay)(new Date(NOW_MS).toISOString().slice(0, 10));
 
 // SAFETY: DAY is schema-validated against /^\d{4}-\d{2}-\d{2}$/u.
 const ENGINE_DAY = DAY as EngineIngestionDay;
 
-const NOW_MS = Date.now();
 const PRIOR_PUBLISHED_AT = NOW_MS - 36 * 60 * 60 * 1000;
 
 interface MemoryBucketHandle {
@@ -1528,7 +1528,7 @@ describe("Unified engine host wiring PGlite integration", () => {
 
     const db = PgliteClient.layer({});
     const r2 = createMemoryR2Bucket();
-    const recentPriorAt = NOW_MS - 20 * 60 * 60 * 1000;
+    const recentPriorAt = NOW_MS - 24 * 60 * 60 * 1000;
 
     const guarded = await Effect.runPromise(
       Effect.gen(function* () {
@@ -1548,8 +1548,12 @@ describe("Unified engine host wiring PGlite integration", () => {
         });
 
         const sql = yield* SqlClient.SqlClient;
+
         // Record a recent committed publication (1 day ago) so the 20% 1-day drop guard applies.
-        const prevDay = new Date(recentPriorAt).toISOString().slice(0, 10);
+        const prevDay = new Date(Date.parse(`${DAY}T00:00:00Z`) - 86_400_000)
+          .toISOString()
+          .slice(0, 10);
+
         yield* sql`INSERT INTO inventory.source_census(source, day, run_id, closure_sha256, plan, receipt)
           VALUES('rustyhook', ${prevDay}::date, 'prev-60', ${"f".repeat(64)},
             ${JSON.stringify({ ordinaryClock: { commitStartedAt: recentPriorAt, publishedAt: recentPriorAt } })}::jsonb,
