@@ -14,6 +14,9 @@ const ORIGIN = "https://gopullit.com";
 const PAGE_SIZE = 10;
 const MAX_CATALOG_PAGES = 5_000;
 const MAX_INCOMPLETE_RATIO = 0.1;
+const REQUIRED_TRAILING_EMPTY_PAGES = 3;
+const MIN_PRIOR_TOTAL_FOR_EOF_GUARD = 100;
+const MIN_PRIOR_RETENTION_RATIO = 0.85;
 
 const YARDS = [
   buildWpYard({
@@ -107,8 +110,8 @@ const decodeInventoryPage = Schema.decodeUnknownSync(
 );
 
 type PendingEof =
-  | { readonly kind: "after-short"; readonly page: number }
-  | { readonly kind: "after-empty"; readonly page: number };
+  | { readonly kind: "after-short"; readonly page: number; readonly emptySeen: number }
+  | { readonly kind: "after-empty"; readonly page: number; readonly emptySeen: number };
 
 type GopullitState = {
   readonly recordsProcessed: number;
@@ -217,6 +220,20 @@ export const GOPULLIT_SOURCE: SourceDefinition<GopullitRow, GopullitState> = {
         );
       }
 
+      const emptySeen = ctx.state.pendingEof.emptySeen + 1;
+
+      if (emptySeen < REQUIRED_TRAILING_EMPTY_PAGES) {
+        return {
+          cars: [],
+          empty: { kind: "confirmed-empty" },
+          next: [pageRequest(pageNum + 1)],
+          state: {
+            ...ctx.state,
+            pendingEof: { ...ctx.state.pendingEof, emptySeen },
+          },
+        };
+      }
+
       if (ctx.state.recordsProcessed === 0) {
         throw new Error("GO Pull-It returned an empty inventory catalog.");
       }
@@ -227,10 +244,29 @@ export const GOPULLIT_SOURCE: SourceDefinition<GopullitRow, GopullitState> = {
         );
       }
 
+      const priorTotal = [...(ctx.priorRun?.priorCountsByYard.values() ?? [])].reduce(
+        (sum, count) => sum + count,
+        0,
+      );
+
+      const validRecords = ctx.state.recordsProcessed - ctx.state.recordsSkipped;
+
+      if (
+        priorTotal >= MIN_PRIOR_TOTAL_FOR_EOF_GUARD &&
+        validRecords < priorTotal * MIN_PRIOR_RETENTION_RATIO
+      ) {
+        throw new Error(
+          `GO Pull-It terminated early after page ${ctx.state.pendingEof.page} with ${validRecords} records against ${priorTotal} prior live vehicles (>15% drop).`,
+        );
+      }
+
       return {
         cars: [],
         empty: { kind: "confirmed-empty" },
-        state: ctx.state,
+        state: {
+          ...ctx.state,
+          pendingEof: { ...ctx.state.pendingEof, emptySeen },
+        },
       };
     }
 
@@ -246,7 +282,7 @@ export const GOPULLIT_SOURCE: SourceDefinition<GopullitRow, GopullitState> = {
         state: {
           recordsProcessed: ctx.state.recordsProcessed,
           recordsSkipped: ctx.state.recordsSkipped,
-          pendingEof: { kind: "after-empty", page: pageNum },
+          pendingEof: { kind: "after-empty", page: pageNum, emptySeen: 1 },
         },
       };
     }
@@ -316,7 +352,7 @@ export const GOPULLIT_SOURCE: SourceDefinition<GopullitRow, GopullitState> = {
         state: {
           recordsProcessed,
           recordsSkipped,
-          pendingEof: { kind: "after-short", page: pageNum },
+          pendingEof: { kind: "after-short", page: pageNum, emptySeen: 0 },
         },
       };
     }

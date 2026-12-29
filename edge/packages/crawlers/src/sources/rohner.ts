@@ -587,6 +587,10 @@ export const ROHNER_SOURCE: SourceDefinition<RohnerDetailRow, RohnerState> = {
       const cardsByUrl = Object.fromEntries(Object.entries(ctx.state.cardsByUrl));
 
       for (const post of parsed.posts) {
+        if (cardsByUrl[post.url] !== undefined) {
+          throw new Error(`Rohner catalog page ${pageNum} repeated product URL ${post.url}.`);
+        }
+
         cardsByUrl[post.url] = post;
       }
 
@@ -602,7 +606,15 @@ export const ROHNER_SOURCE: SourceDefinition<RohnerDetailRow, RohnerState> = {
           yardCode: YARD.code,
         });
       } else {
-        for (const url of Object.keys(cardsByUrl)) {
+        const collectedUrls = Object.keys(cardsByUrl);
+
+        if (collectedUrls.length !== parsed.total) {
+          throw new Error(
+            `Rohner catalog collected ${collectedUrls.length} unique product URLs; expected ${parsed.total}.`,
+          );
+        }
+
+        for (const url of collectedUrls) {
           next.push({
             key: `rohner:detail:${url}`,
             kind: "detail",

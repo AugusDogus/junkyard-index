@@ -960,7 +960,9 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
       (isCarPage &&
         !(page.method === "HEAD" && body.status >= 200 && body.status < 300) &&
         (PageBody.isStaleOrOverAged(body.cache, limits.maxCacheAgeSeconds) ||
-          ((current.cars?.length ?? 0) === 0 && PageBody.isServedFromCache(body.cache))));
+          ((current.cars?.length ?? 0) === 0 &&
+            (current.bufferedCount ?? 0) === 0 &&
+            PageBody.isServedFromCache(body.cache))));
 
     if (pageBody !== null && needsFresh(pageBody, outcome)) {
       if (isPhotoHeadCheck) {
@@ -998,6 +1000,7 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
           (!cachedGuardFailure ||
             ((!isCarPage ||
               (retry.success.outcome.cars?.length ?? 0) > 0 ||
+              (retry.success.outcome.bufferedCount ?? 0) > 0 ||
               retry.success.outcome.empty?.kind === "confirmed-empty") &&
               retry.success.outcome.empty?.kind !== "transient-empty" &&
               retry.success.outcome.unreadable === undefined))
@@ -1138,6 +1141,7 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
         (page.yardCode === undefined
           ? emittedCars.length === 0
           : emittedCars.every((c) => c.yardCode !== yardCode)) &&
+        (outcome.bufferedCount ?? 0) === 0 &&
         outcome.empty?.kind !== "confirmed-empty" &&
         outcome.unreadable === undefined;
 
