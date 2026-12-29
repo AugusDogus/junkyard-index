@@ -26,6 +26,9 @@ export function versionedKey(folder: string, text: string, prior: string | null,
     : `${folder}/${now}-${hash}`;
 }
 
+/** The same for two keys of one folder with the same content, whenever they were made. */
+export const contentOf = (key: string) => key.replace(/\/\d+-(?=[0-9a-f]{24}$)/u, "/");
+
 /**
  * Whether a key names content that can never change. Only `versionedKey` makes such keys, so
  * anything else, such as a new index, counts as replaceable.

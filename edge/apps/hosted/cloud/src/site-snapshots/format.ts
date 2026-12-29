@@ -82,6 +82,8 @@ export const SiteSnapshotFormat = {
   indexKey: PREFIX + "index.json",
   /** Held by the run that is building, so a slow run is not started twice. */
   claimKey: PREFIX + "claim.json",
+  /** What runs that failed had already written. No index names these objects yet. */
+  unpublishedKey: PREFIX + "unpublished.json",
   /** Objects waiting to be deleted. No page reads it. */
   retiredKey: PREFIX + "retired.json",
   folder: (name: string) => PREFIX + name,

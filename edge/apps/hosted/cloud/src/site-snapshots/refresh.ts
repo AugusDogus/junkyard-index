@@ -1,6 +1,6 @@
 import { yardsFile } from "@junkyard-index/marketing/yards-file";
-import { Clock, Effect, Option, Schema } from "effect";
-import { cleanUp, pack, unpack, versionedKey } from "../yard-snapshots/objects.ts";
+import { Clock, Effect, Exit, Option, Schema } from "effect";
+import { cleanUp, contentOf, pack, unpack, versionedKey } from "../yard-snapshots/objects.ts";
 import { createYardSnapshots } from "../yard-snapshots/reader.ts";
 import type { SnapshotStore } from "../yard-snapshots/sync.ts";
 import { buildSite } from "./build.ts";
@@ -48,6 +48,8 @@ function due(
 
 const Claim = Schema.fromJsonString(Schema.Struct({ at: Schema.Finite }));
 
+const Unpublished = Schema.fromJsonString(Schema.Array(Schema.NonEmptyString));
+
 const readStored = Effect.fnUntraced(function* <A, E>(
   store: SnapshotStore,
   key: string,
@@ -68,7 +70,8 @@ const keysOf = (index: SiteIndex) => new Set([...Object.values(index.objects), .
 
 /**
  * Rebuilds the site-wide pages when they are due. It reads only stored snapshots. A run that fails
- * leaves the last version live and is due again at once.
+ * leaves the last version live and is due again at once. It also leaves a list of what it wrote,
+ * so the next run writes only what changed since, and the one that succeeds retires the rest.
  */
 export const refreshSite = Effect.fnUntraced(function* (
   store: SnapshotStore,
@@ -99,20 +102,32 @@ export const refreshSite = Effect.fnUntraced(function* (
 
   if (claim.value && now - claim.value.at < CLAIM_MS) return { status: "busy" as const };
 
+  const { value: listed } = yield* readStored(
+    store,
+    SiteSnapshotFormat.unpublishedKey,
+    Schema.decodeUnknownEffect(Unpublished),
+  );
+
   if (
     !(yield* store.swap(SiteSnapshotFormat.claimKey, pack(JSON.stringify({ at: now })), claim.etag))
   )
     return { status: "busy" as const };
 
-  let written = 0;
+  const unpublished = listed ?? [];
+  const reusable = new Map(unpublished.map((key) => [contentOf(key), key]));
+  const written: string[] = [];
 
   const put = Effect.fnUntraced(function* (folder: string, text: string, known: string | null) {
     const key = versionedKey(SiteSnapshotFormat.folder(folder), text, known, now);
 
-    if (key !== known) {
-      yield* store.write(key, pack(text));
-      written += 1;
-    }
+    if (key === known) return key;
+
+    const earlier = reusable.get(contentOf(key));
+
+    if (earlier !== undefined && (yield* store.head(earlier)) !== null) return earlier;
+
+    yield* store.write(key, pack(text));
+    written.push(key);
 
     return key;
   });
@@ -166,16 +181,36 @@ export const refreshSite = Effect.fnUntraced(function* (
     yield* cleanUp(
       store,
       SiteSnapshotFormat.retiredKey,
-      prior ? keysOf(prior) : new Set(),
+      new Set([...(prior ? keysOf(prior) : []), ...unpublished]),
       keysOf(next),
       now,
     );
 
     return {
       status: "published" as const,
-      written,
+      written: written.length,
       fellBack: site.fellBack,
       leftOut: site.leftOut,
     };
-  }).pipe(Effect.ensuring(store.remove([SiteSnapshotFormat.claimKey]).pipe(Effect.ignore)));
+  }).pipe(
+    Effect.onExit((exit) => {
+      const published = Exit.isSuccess(exit) && exit.value.status === "published";
+
+      if (published ? listed === null : written.length === 0) return Effect.void;
+
+      return (
+        published
+          ? store.remove([SiteSnapshotFormat.unpublishedKey])
+          : store.write(
+              SiteSnapshotFormat.unpublishedKey,
+              pack(JSON.stringify([...unpublished, ...written])),
+            )
+      ).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not update the list of unpublished site files", cause),
+        ),
+      );
+    }),
+    Effect.ensuring(store.remove([SiteSnapshotFormat.claimKey]).pipe(Effect.ignore)),
+  );
 });
