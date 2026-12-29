@@ -333,7 +333,7 @@ describe("IngestionContainer placement constraints", () => {
     });
 
     expect(props.instanceType).toBe("basic");
-    expect(props.maxInstances).toBe(6);
+    expect(props.maxInstances).toBe(7);
     expect(props.ports).toEqual([{ name: "http", port: 8080 }]);
     expect(props.publish).toEqual({ repository: "junkyard-index-ingestion" });
     expect(props.context).toBe(expectedRepoRoot);
@@ -816,7 +816,7 @@ describe("Container Durable Object runtime without Stage service", () => {
           ),
         );
 
-        expect(result.legacyProps.maxInstances).toBe(6);
+        expect(result.legacyProps.maxInstances).toBe(7);
         expect(result.legacyProps.publish).toEqual({ repository: expectedRepo });
         expect(result.basicProps.maxInstances).toBe(120);
         expect(result.basicProps.publish).toEqual({ repository: expectedRepo });

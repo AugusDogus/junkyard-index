@@ -13,11 +13,12 @@ import { resolveIngestionStage, stageWorkerUrl } from "./stage-isolation.ts";
 const INSTANCE_TYPE = "basic" as const;
 
 // Keep headroom above the 4 active Durable Object container slots
-// (`pool-0`, `pool-1`, `pool-large-1`, `pool-large-2`) plus rollout overlap so
-// Cloudflare Containers never rejects slot allocation with
-// NoContainerInstanceError. Inactive slots bill $0, and stop() shuts down each
-// slot as soon as its lane finishes.
-const MAX_INSTANCES = 6;
+// (`pool-0`, `pool-1`, `pool-large-1`, `pool-large-2`), the dedicated
+// post-deploy `"smoke"` slot, plus rollout overlap so Cloudflare Containers
+// never rejects slot allocation with NoContainerInstanceError. Inactive slots
+// bill $0, and stop() shuts down each slot as soon as its lane or smoke check
+// finishes.
+const MAX_INSTANCES = 7;
 
 const IDLE_SHUTDOWN_MS = 60_000;
 

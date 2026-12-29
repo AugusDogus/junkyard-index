@@ -41,6 +41,13 @@ export const HANDOFF_SNAPSHOTS_LIFECYCLE_RULES = [
       condition: { type: "Age" as const, maxAge: STAGING_CLEANUP_ARCHIVE_RETENTION_SECONDS },
     },
   },
+  {
+    id: "expire-systemic-outage-alerts",
+    prefix: "alerts/systemic-outage/v1/",
+    deleteObjectsTransition: {
+      condition: { type: "Age" as const, maxAge: PROGRESS_CHECKPOINT_RETENTION_SECONDS },
+    },
+  },
 ];
 
 export function handoffSnapshotsBucketProps(

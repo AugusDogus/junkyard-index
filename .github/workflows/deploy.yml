@@ -105,6 +105,13 @@ jobs:
           JUNKYARD_OPS_WEBHOOK_SECRET: ${{ secrets.JUNKYARD_OPS_WEBHOOK_SECRET }}
         run: bun run deploy:ci deploy-ingestion
 
+      - name: Smoke check ingestion Container DO and HTTP Worker
+        if: steps.changes.outputs.ingestion == 'true'
+        working-directory: edge/apps/hosted/cloud
+        env:
+          JUNKYARD_DEPLOY_ENV_JSON: ${{ secrets.JUNKYARD_DEPLOY_ENV_JSON }}
+        run: bun run ingestion:smoke
+
       - name: Clear ingestion drain after deploy
         if: always() && steps.changes.outputs.ingestion == 'true' && steps.drain.outcome != 'skipped'
         continue-on-error: true
