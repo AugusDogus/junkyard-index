@@ -8,6 +8,7 @@ export const APLUS_SOURCE = createUrgMakeModelSource({
   source: "aplus",
   expectedUrgId: "QQ91",
   makesPath: "/parts/makes/",
+  minimumBadgeCoverage: 0.95,
   yard: {
     code: "nicholasville",
     name: "A Plus Auto LLC",
@@ -35,8 +36,12 @@ export const APLUS_SOURCE = createUrgMakeModelSource({
         "URG model pages generate per request on slow backend; legacy deadline is 40s.",
       ),
       spacingMs: documentedOverride(
-        1_600,
-        "Preserve A Plus 1.6s per-request pacing across chunks.",
+        3_700,
+        "Preserve A Plus conservative 3.7s per-request pacing on slow per-request URG backend.",
+      ),
+      notReadMaxRatio: documentedOverride(
+        0.1,
+        "Match legacy 10% maximum rejection ratio for A Plus.",
       ),
     },
   },

@@ -38,6 +38,8 @@ const BOUNDS = {
   spacingMs: [0, 30_000],
   censusLifetimeMs: [60 * 60 * 1_000, 72 * 60 * 60 * 1_000],
   maxPagesPerChunk: [1, 500],
+  maxAttemptsPerPage: [1, 10],
+  notReadMaxRatio: [0.01, 0.3],
 } as const;
 
 export class LimitOverrideError extends Schema.TaggedError<LimitOverrideError>()(
@@ -84,6 +86,8 @@ export const EngineLimits = {
         spacingMs: yield* check("spacingMs", overrides?.spacingMs),
         censusLifetimeMs: yield* check("censusLifetimeMs", overrides?.censusLifetimeMs),
         maxPagesPerChunk: yield* check("maxPagesPerChunk", overrides?.maxPagesPerChunk),
+        maxAttemptsPerPage: yield* check("maxAttemptsPerPage", overrides?.maxAttemptsPerPage),
+        notReadMaxRatio: yield* check("notReadMaxRatio", overrides?.notReadMaxRatio),
         maxRetries: shared
           ? ENGINE_LIMITS.sharedOriginMaxRetries
           : ENGINE_LIMITS.soloOriginMaxRetries,

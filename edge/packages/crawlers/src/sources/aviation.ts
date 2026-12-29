@@ -9,6 +9,7 @@ export const AVIATION_SOURCE = createUrgMakeModelSource({
   source: "aviation",
   expectedUrgId: "AZ30",
   makesPath: "/used-parts/makes/",
+  minimumBadgeCoverage: 0.95,
   yard: {
     code: "tucson",
     name: "Aviation Auto Salvage",
@@ -35,6 +36,14 @@ export const AVIATION_SOURCE = createUrgMakeModelSource({
       spacingMs: documentedOverride(
         3_500,
         "Match URG 3.5s per-request pacing on the shared urg:aws ALB lane.",
+      ),
+      maxAttemptsPerPage: documentedOverride(
+        7,
+        "Cover transient 5-minute 403/5xx/socket deferrals on shared urg:aws lane.",
+      ),
+      notReadMaxRatio: documentedOverride(
+        0.1,
+        "Match legacy 10% maximum rejection ratio for Aviation.",
       ),
     },
   },

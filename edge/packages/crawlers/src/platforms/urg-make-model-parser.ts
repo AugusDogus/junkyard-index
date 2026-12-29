@@ -58,7 +58,6 @@ export interface UrgCardParseConfig {
   readonly requireWrapperParity?: boolean | undefined;
   readonly requireCarDetailsParity?: boolean | undefined;
   readonly requireCardLinkParity?: boolean | undefined;
-  readonly requireCardId?: boolean | undefined;
   readonly includePartsButtonDestination?: boolean | undefined;
   readonly includePartsPathLinks?: boolean | undefined;
   readonly requireExactSeePartsText?: boolean | undefined;
@@ -117,7 +116,6 @@ export interface UrgParsedCard {
 export interface UrgParsedDonorPage {
   readonly cards: readonly UrgParsedCard[];
   readonly nativeEmpty: boolean;
-  readonly claimedCount: number | null;
 }
 
 export type UrgDonorPageContext =
@@ -517,7 +515,7 @@ function parsePremiumCards(
         extractBalancedElements(regionHtml, "div", (t) => hasHtmlClass(t, "aps-la-card-premium"))
           .length === 0
       ) {
-        return { cards: [], nativeEmpty: true, claimedCount: null };
+        return { cards: [], nativeEmpty: true };
       }
 
       if (emptyParagraphs.length > 0) {
@@ -567,7 +565,7 @@ function parsePremiumCards(
     );
 
     if (sorryEmpty && initialBlocks.length === 0) {
-      return { cards: [], nativeEmpty: true, claimedCount: null };
+      return { cards: [], nativeEmpty: true };
     }
 
     if (sorryEmpty && initialBlocks.length > 0) {
@@ -805,7 +803,7 @@ function parsePremiumCards(
     };
   });
 
-  return { cards, nativeEmpty: false, claimedCount: null };
+  return { cards, nativeEmpty: false };
 }
 
 function parseClassicCards(
@@ -877,7 +875,7 @@ function parseClassicCards(
         );
       }
 
-      return { cards: [], nativeEmpty: true, claimedCount: null };
+      return { cards: [], nativeEmpty: true };
     }
 
     throw new Error("Donor cards missing without an explicit native empty marker.");
@@ -1075,8 +1073,6 @@ function parseClassicCards(
     };
   });
 
-  let claimedCount: number | null = null;
-
   if (context.kind === "arrivals" && config.arrivalsCountSpanId !== undefined) {
     const counts = [
       ...html.matchAll(/<span\b([^>]*)>\s*(\d+)\s*(?:<\/span\s*>\s*)?<\/div\s*>/giu),
@@ -1087,11 +1083,9 @@ function parseClassicCards(
         `Arrivals #${config.arrivalsCountSpanId} (${counts[0]?.[2] ?? "missing"}) disagreed with parsed card count (${cards.length}).`,
       );
     }
-
-    claimedCount = cards.length;
   }
 
-  return { cards, nativeEmpty: false, claimedCount };
+  return { cards, nativeEmpty: false };
 }
 
 export function parseUrgDonorPage(

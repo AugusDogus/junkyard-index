@@ -8,6 +8,7 @@ export const PRATT_SOURCE = createUrgMakeModelSource({
   source: "pratt",
   expectedUrgId: "AR18",
   makesPath: "/parts/makes/",
+  minimumBadgeCoverage: 0.95,
   yard: {
     code: "hoxie",
     name: "Pratt's Auto Salvage",
@@ -30,10 +31,19 @@ export const PRATT_SOURCE = createUrgMakeModelSource({
     platform: "urg-make-model",
     sharedOriginGroup: "urg:66.42.115.19",
     transport: "http",
+    userAgentProfile: "bot",
     limits: {
       spacingMs: documentedOverride(
         3_500,
         "Match Lambert 3.5s pacing on shared Vultr/Cloudways server 66.42.115.19.",
+      ),
+      maxAttemptsPerPage: documentedOverride(
+        7,
+        "Cover transient 5-minute 403/5xx/socket deferrals on shared 66.42.115.19 origin.",
+      ),
+      notReadMaxRatio: documentedOverride(
+        0.1,
+        "Match legacy 10% maximum rejection ratio for Pratt.",
       ),
     },
   },

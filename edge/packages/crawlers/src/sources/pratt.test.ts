@@ -14,10 +14,11 @@ function prattDoc(body: string, title = "Pratt's Auto Salvage", urgid = "AR18"):
 }
 
 describe("pratt source", () => {
-  test("declares AR18 metadata, urg:66.42.115.19 shared group, urg_hc cookie, and 3.5s spacing", async () => {
+  test("declares AR18 metadata, urg:66.42.115.19 shared group, bot UA profile, urg_hc cookie, and 3.5s spacing", async () => {
     expect(PRATT_SOURCE.source).toBe("pratt");
     expect(PRATT_SOURCE.site.sharedOriginGroup).toBe("urg:66.42.115.19");
     expect(PRATT_SOURCE.site.transport).toBe("http");
+    expect(PRATT_SOURCE.site.userAgentProfile).toBe("bot");
 
     const started = PRATT_SOURCE.start();
 
@@ -130,5 +131,68 @@ describe("pratt source", () => {
         expect(heldYard.reason).toBe("owner-or-config-changed");
       }
     }
+  });
+
+  test("sends JunkyardIndex/1.0 UA and merges Cookie without duplicate case-variant headers", async () => {
+    const seenHeaders: Record<string, string>[] = [];
+
+    const captureFetch: FetchLike = async (input, init) => {
+      const url = String(input);
+      const rawHeaders = init?.headers;
+
+      if (
+        rawHeaders !== undefined &&
+        !(rawHeaders instanceof Headers) &&
+        !Array.isArray(rawHeaders)
+      ) {
+        seenHeaders.push({ ...rawHeaders });
+      }
+
+      if (url === `${ORIGIN}/`) {
+        return new Response(
+          prattDoc("<div>Pratt's Auto Salvage 170 Industrial Dr Hoxie AR 72433</div>"),
+          {
+            status: 200,
+            headers: {
+              "content-type": "text/html",
+              "set-cookie": "sid=abc123; Path=/",
+            },
+          },
+        );
+      }
+
+      return new Response(
+        prattDoc(
+          `<div id="iiscont"><div class="iisMakesMenu"><a href="${ORIGIN}/parts/DAEWOO">DAEWOO <span class="badge">0</span></a></div></div>`,
+        ),
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+    };
+
+    await Effect.runPromise(
+      runEngineChunk({
+        definition: PRATT_SOURCE,
+        day: "2026-12-29",
+        runId: "pratt-headers",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: {
+          adapters: new Map([["http", createHttpTransportAdapter(captureFetch)]]),
+        },
+        now: () => 1_700_000_000_000,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(seenHeaders.length).toBeGreaterThanOrEqual(2);
+    expect(seenHeaders[0]?.["user-agent"]).toBe("JunkyardIndex/1.0");
+    expect(seenHeaders[0]?.cookie).toBe("urg_hc=1");
+    expect(Object.keys(seenHeaders[0] ?? {}).filter((k) => k.toLowerCase() === "cookie")).toEqual([
+      "cookie",
+    ]);
+    expect(seenHeaders[1]?.cookie).toBe("urg_hc=1; sid=abc123");
+    expect(Object.keys(seenHeaders[1] ?? {}).filter((k) => k.toLowerCase() === "cookie")).toEqual([
+      "cookie",
+    ]);
   });
 });

@@ -44,6 +44,7 @@ function makeClassicSource() {
     source: "chaz",
     expectedUrgId: "DM01",
     makesPath: "/parts/makes/",
+    minimumBadgeCoverage: 0.95,
     yard: TEST_YARD,
     site: {
       baseUrl: TEST_ORIGIN,
@@ -95,6 +96,51 @@ function makeClassicSource() {
       allowNativeEmptyModel: "confirmed-empty",
     },
   });
+}
+
+function makeValidVin(index: number, prefix = "1HGCM826", yearCode = "A"): string {
+  const serial = String(100000 + index).slice(-6);
+  const draft = `${prefix}0${yearCode}A${serial}`;
+
+  const translit = new Map<string, number>([
+    ["A", 1],
+    ["B", 2],
+    ["C", 3],
+    ["D", 4],
+    ["E", 5],
+    ["F", 6],
+    ["G", 7],
+    ["H", 8],
+    ["J", 1],
+    ["K", 2],
+    ["L", 3],
+    ["M", 4],
+    ["N", 5],
+    ["P", 7],
+    ["R", 9],
+    ["S", 2],
+    ["T", 3],
+    ["U", 4],
+    ["V", 5],
+    ["W", 6],
+    ["X", 7],
+    ["Y", 8],
+    ["Z", 9],
+  ]);
+
+  const weights = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2];
+  let sum = 0;
+
+  for (let i = 0; i < 17; i += 1) {
+    const ch = draft[i] ?? "0";
+    const val = /\d/u.test(ch) ? Number(ch) : (translit.get(ch) ?? 0);
+    sum += val * (weights[i] ?? 0);
+  }
+
+  const rem = sum % 11;
+  const check = rem === 10 ? "X" : String(rem);
+
+  return `${prefix}${check}${yearCode}A${serial}`;
 }
 
 function wrapDoc(body: string, urgid = "DM01", title = "Demo"): string {
@@ -296,20 +342,18 @@ describe("urg-make-model-parser and platform runner", () => {
 
   test("runs cold and warm priorRun replays, preserves rejected prior VIN, never leaks departed cars, and recovers mid-crawl 503 deferral", async () => {
     const source = makeClassicSource();
-    const validVin = "1HGCM82633A004352";
-    const validVin2 = "1FAFP404X1F192837";
-    const validVin3 = "1G1JC524427234567";
-    const validVin4 = "JM1BK32F781123456";
+    const validVins = Array.from({ length: 10 }, (_, i) => makeValidVin(i + 1, "1HGCM826", "3"));
+    const validVin = validVins[0] ?? "1HGCM82633A004352";
     const rejectedPriorVin = "2HGFA16588H500123";
     const departedVin = "3VW2B7AJ9HM123456";
 
     const pages = {
       [`${TEST_ORIGIN}/contact/`]: wrapDoc("<div>100 Salvage Way</div>"),
       [`${TEST_ORIGIN}/parts/makes/`]: wrapDoc(
-        '<div id="iiscont"><div class="iisMakesMenu"><a href="/parts/HONDA">HONDA <span class="badge">5</span></a><a href="/parts/CHRYSLER">CHRYSLER <span class="badge">0</span></a></div></div>',
+        '<div id="iiscont"><div class="iisMakesMenu"><a href="/parts/HONDA">HONDA <span class="badge">11</span></a><a href="/parts/CHRYSLER">CHRYSLER <span class="badge">0</span></a></div></div>',
       ),
       [`${TEST_ORIGIN}/parts/HONDA`]: wrapDoc(
-        '<div id="iiscont"><div id="menumodellist"><a href="/parts/HONDA/ACCORD/">ACCORD <span class="badge">4</span></a><a href="/parts/HONDA/CIVIC/">CIVIC <span class="badge">1</span></a><a href="/parts/HONDA/CR-V/">CR-V <span class="badge">0</span></a></div></div>',
+        '<div id="iiscont"><div id="menumodellist"><a href="/parts/HONDA/ACCORD/">ACCORD <span class="badge">10</span></a><a href="/parts/HONDA/CIVIC/">CIVIC <span class="badge">1</span></a><a href="/parts/HONDA/CR-V/">CR-V <span class="badge">0</span></a></div></div>',
       ),
       [`${TEST_ORIGIN}/parts/CHRYSLER`]: wrapDoc(
         '<div id="iiscont"><h3>No Results Found. Try Browsing Our Parts Or Search Again</h3></div>',
@@ -328,37 +372,21 @@ describe("urg-make-model-parser and platform runner", () => {
         "Latest Arrivals - Demo",
       ),
       [`${TEST_ORIGIN}/parts/HONDA/ACCORD/`]: wrapDoc(
-        `<div id="iiscont"><div class="card-deck">${[
-          classicCard({
-            vin: validVin,
-            year: "2003",
-            title: "HONDA ACCORD",
-            stock: "S100",
-            dest: `${TEST_ORIGIN}/parts/HONDA/ACCORD/S100/2003`,
-            image: "https://da8h1v3w8q6n5.cloudfront.net/dm01/images/S100/S100_1.jpg",
-          }),
-          classicCard({
-            vin: validVin2,
-            year: "2001",
-            title: "HONDA ACCORD",
-            stock: "S101",
-            dest: `${TEST_ORIGIN}/parts/HONDA/ACCORD/S101/2001`,
-          }),
-          classicCard({
-            vin: validVin3,
-            year: "2002",
-            title: "HONDA ACCORD",
-            stock: "S102",
-            dest: `${TEST_ORIGIN}/parts/HONDA/ACCORD/S102/2002`,
-          }),
-          classicCard({
-            vin: validVin4,
-            year: "2008",
-            title: "HONDA ACCORD",
-            stock: "S103",
-            dest: `${TEST_ORIGIN}/parts/HONDA/ACCORD/S103/2008`,
-          }),
-        ].join("")}</div></div>`,
+        `<div id="iiscont"><div class="card-deck">${validVins
+          .map((v, idx) =>
+            classicCard({
+              vin: v,
+              year: "2003",
+              title: "HONDA ACCORD",
+              stock: `S${100 + idx}`,
+              dest: `${TEST_ORIGIN}/parts/HONDA/ACCORD/S${100 + idx}/2003`,
+              image:
+                idx === 0
+                  ? "https://da8h1v3w8q6n5.cloudfront.net/dm01/images/S100/S100_1.jpg"
+                  : undefined,
+            }),
+          )
+          .join("")}</div></div>`,
       ),
       // All-rejected page (valid VIN with bad year "BAD" still preserves prior VIN via badRows, without emptyUnconfirmed).
       [`${TEST_ORIGIN}/parts/HONDA/CIVIC/`]: wrapDoc(
@@ -424,7 +452,7 @@ describe("urg-make-model-parser and platform runner", () => {
 
     expect(ChunkRunOutcome.$is("Complete")(cold.finalOutcome)).toBe(true);
     expect(cold.cursorExceededSoftLimit).toBe(false);
-    expect(cold.vehicles).toHaveLength(4);
+    expect(cold.vehicles).toHaveLength(10);
     expect(cold.vehicles[0]?.vehicle.vin).toBe(validVin);
     expect(cold.vehicles[0]?.vehicle.availableDate).toBe("2026-12-28");
 
@@ -508,5 +536,279 @@ describe("urg-make-model-parser and platform runner", () => {
         expect(heldYard.reason).toBe("owner-or-config-changed");
       }
     }
+  });
+
+  test("holds yard on 12-card model truncation, half missing makes, and half-badges No Results", async () => {
+    const source = makeClassicSource();
+
+    const makeRecording = (pages: Record<string, string>, runId: string): RecordedRun => ({
+      source: "chaz",
+      day: "2026-12-29",
+      runId,
+      pages: Object.entries(pages).map(([url, bodyText]) => ({
+        envelope: {
+          version: 1,
+          source: "chaz",
+          day: "2026-12-29",
+          runId,
+          request: { method: "GET", url },
+          response: { status: 200, finalUrl: url, headers: { "content-type": "text/html" } },
+        },
+        bodyText,
+      })),
+    });
+
+    // Probe 1: 12-card cap on a 20-badge model (12/20 = 60% < 95% coverage floor).
+    const twelveCards = Array.from({ length: 12 }, (_, i) =>
+      classicCard({
+        vin: makeValidVin(i + 1, "1HGCM826", "3"),
+        year: "2003",
+        title: "HONDA ACCORD",
+        stock: `C${100 + i}`,
+        dest: `${TEST_ORIGIN}/parts/HONDA/ACCORD/C${100 + i}/2003`,
+      }),
+    ).join("");
+
+    const capped = await Effect.runPromise(
+      replayRecordedRun({
+        definition: source,
+        recording: makeRecording(
+          {
+            [`${TEST_ORIGIN}/contact/`]: wrapDoc("<div>100 Salvage Way</div>"),
+            [`${TEST_ORIGIN}/parts/makes/`]: wrapDoc(
+              '<div id="iiscont"><div class="iisMakesMenu"><a href="/parts/HONDA">HONDA <span class="badge">20</span></a></div></div>',
+            ),
+            [`${TEST_ORIGIN}/parts/HONDA`]: wrapDoc(
+              '<div id="iiscont"><div id="menumodellist"><a href="/parts/HONDA/ACCORD/">ACCORD <span class="badge">20</span></a></div></div>',
+            ),
+            [`${TEST_ORIGIN}/latest-arrivals/`]: wrapDoc(
+              `<div class="card-deck">${classicCard({
+                vin: makeValidVin(1, "1HGCM826", "3"),
+                year: "2003",
+                title: "HONDA ACCORD",
+                stock: "C100",
+                dest: `${TEST_ORIGIN}/parts/HONDA/ACCORD/C100/2003`,
+              })}</div>`,
+              "DM01",
+              "Latest Arrivals - Demo",
+            ),
+            [`${TEST_ORIGIN}/parts/HONDA/ACCORD/`]: wrapDoc(
+              `<div id="iiscont"><div class="card-deck">${twelveCards}</div></div>`,
+            ),
+          },
+          "probe-12-card-cap",
+        ),
+        priorState: { priorCountsByYard: new Map() },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(capped.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(capped.finalOutcome)) {
+      const held = capped.finalOutcome.outcomes[0];
+
+      expect(held !== undefined && VerifiedYardOutcomes.$is("KeptYard")(held)).toBe(true);
+
+      if (held !== undefined && VerifiedYardOutcomes.$is("KeptYard")(held)) {
+        expect(held.reason).toBe("claimed-total-mismatch");
+      }
+    }
+
+    // Probe 2: Dropping half the makes relative to priorRun holds immediately on /parts/makes/.
+    const priorMakes = ["Honda", "Ford", "Toyota", "Nissan", "Subaru", "Mazda"];
+
+    const priorVehicles: CensusVehicle[] = priorMakes.flatMap((make, mIdx) =>
+      Array.from({ length: 4 }, (_, i) =>
+        makePriorVehicle(
+          makeValidVin(mIdx * 10 + i + 1, "1HGCM826", "5"),
+          `P${mIdx}${i}`,
+          make,
+          "MODEL",
+        ),
+      ),
+    );
+
+    const halfMakes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: source,
+        recording: makeRecording(
+          {
+            [`${TEST_ORIGIN}/contact/`]: wrapDoc("<div>100 Salvage Way</div>"),
+            [`${TEST_ORIGIN}/parts/makes/`]: wrapDoc(
+              '<div id="iiscont"><div class="iisMakesMenu"><a href="/parts/HONDA">HONDA <span class="badge">4</span></a><a href="/parts/FORD">FORD <span class="badge">4</span></a><a href="/parts/TOYOTA">TOYOTA <span class="badge">4</span></a></div></div>',
+            ),
+          },
+          "probe-half-makes",
+        ),
+        priorState: {
+          priorCountsByYard: new Map([[TEST_YARD.code, priorVehicles.length]]),
+          priorVehiclesByYard: new Map([[TEST_YARD.code, priorVehicles]]),
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(halfMakes.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(halfMakes.finalOutcome)) {
+      const held = halfMakes.finalOutcome.outcomes[0];
+
+      expect(held !== undefined && VerifiedYardOutcomes.$is("KeptYard")(held)).toBe(true);
+
+      if (held !== undefined && VerifiedYardOutcomes.$is("KeptYard")(held)) {
+        expect(held.reason).toBe("below-minimum-floor");
+      }
+    }
+
+    // Probe 3: Returning "No Results Found" on models holding half the badges holds at finalization.
+    const tenAccordCards = Array.from({ length: 10 }, (_, i) =>
+      classicCard({
+        vin: makeValidVin(i + 50, "1HGCM826", "4"),
+        year: "2004",
+        title: "HONDA ACCORD",
+        stock: `A${200 + i}`,
+        dest: `${TEST_ORIGIN}/parts/HONDA/ACCORD/A${200 + i}/2004`,
+      }),
+    ).join("");
+
+    const halfEmpty = await Effect.runPromise(
+      replayRecordedRun({
+        definition: source,
+        recording: makeRecording(
+          {
+            [`${TEST_ORIGIN}/contact/`]: wrapDoc("<div>100 Salvage Way</div>"),
+            [`${TEST_ORIGIN}/parts/makes/`]: wrapDoc(
+              '<div id="iiscont"><div class="iisMakesMenu"><a href="/parts/HONDA">HONDA <span class="badge">20</span></a></div></div>',
+            ),
+            [`${TEST_ORIGIN}/parts/HONDA`]: wrapDoc(
+              '<div id="iiscont"><div id="menumodellist"><a href="/parts/HONDA/ACCORD/">ACCORD <span class="badge">10</span></a><a href="/parts/HONDA/CIVIC/">CIVIC <span class="badge">10</span></a></div></div>',
+            ),
+            [`${TEST_ORIGIN}/latest-arrivals/`]: wrapDoc(
+              `<div class="card-deck">${classicCard({
+                vin: makeValidVin(50, "1HGCM826", "4"),
+                year: "2004",
+                title: "HONDA ACCORD",
+                stock: "A200",
+                dest: `${TEST_ORIGIN}/parts/HONDA/ACCORD/A200/2004`,
+              })}</div>`,
+              "DM01",
+              "Latest Arrivals - Demo",
+            ),
+            [`${TEST_ORIGIN}/parts/HONDA/ACCORD/`]: wrapDoc(
+              `<div id="iiscont"><div class="card-deck">${tenAccordCards}</div></div>`,
+            ),
+            [`${TEST_ORIGIN}/parts/HONDA/CIVIC/`]: wrapDoc(
+              '<div id="iiscont"><h3>No Results Found. Try Browsing Our Parts Or Search Again</h3></div>',
+            ),
+          },
+          "probe-half-no-results",
+        ),
+        priorState: { priorCountsByYard: new Map() },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(halfEmpty.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(halfEmpty.finalOutcome)) {
+      const held = halfEmpty.finalOutcome.outcomes[0];
+
+      expect(held !== undefined && VerifiedYardOutcomes.$is("KeptYard")(held)).toBe(true);
+
+      if (held !== undefined && VerifiedYardOutcomes.$is("KeptYard")(held)) {
+        expect(held.reason).toBe("claimed-total-mismatch");
+      }
+    }
+  });
+
+  test("quarantines cross-model conflicting real VIN so wrong identity is never published", async () => {
+    const source = makeClassicSource();
+    const conflictVin = "19XFB2F56EE252725";
+
+    const cleanCivicVins = Array.from({ length: 20 }, (_, i) =>
+      makeValidVin(i + 200, "2HGFA165", "8"),
+    );
+
+    const pages = {
+      [`${TEST_ORIGIN}/contact/`]: wrapDoc("<div>100 Salvage Way</div>"),
+      [`${TEST_ORIGIN}/parts/makes/`]: wrapDoc(
+        '<div id="iiscont"><div class="iisMakesMenu"><a href="/parts/ACURA">ACURA <span class="badge">1</span></a><a href="/parts/HONDA">HONDA <span class="badge">21</span></a></div></div>',
+      ),
+      [`${TEST_ORIGIN}/parts/ACURA`]: wrapDoc(
+        '<div id="iiscont"><div id="menumodellist"><a href="/parts/ACURA/RSX/">RSX <span class="badge">1</span></a></div></div>',
+      ),
+      [`${TEST_ORIGIN}/parts/HONDA`]: wrapDoc(
+        '<div id="iiscont"><div id="menumodellist"><a href="/parts/HONDA/CIVIC/">CIVIC <span class="badge">21</span></a></div></div>',
+      ),
+      [`${TEST_ORIGIN}/latest-arrivals/`]: wrapDoc(
+        `<div class="card-deck">${classicCard({
+          vin: cleanCivicVins[0] ?? "2HGFA16588H500123",
+          year: "2008",
+          title: "HONDA CIVIC",
+          stock: "HC0",
+          dest: `${TEST_ORIGIN}/parts/HONDA/CIVIC/HC0/2008`,
+          enterDate: "2026-12-28",
+        })}</div>`,
+        "DM01",
+        "Latest Arrivals - Demo",
+      ),
+      [`${TEST_ORIGIN}/parts/ACURA/RSX/`]: wrapDoc(
+        `<div id="iiscont"><div class="card-deck">${classicCard({
+          vin: conflictVin,
+          year: "2006",
+          title: "ACURA RSX",
+          stock: "CON1",
+          dest: `${TEST_ORIGIN}/parts/ACURA/RSX/CON1/2006`,
+        })}</div></div>`,
+      ),
+      [`${TEST_ORIGIN}/parts/HONDA/CIVIC/`]: wrapDoc(
+        `<div id="iiscont"><div class="card-deck">${[
+          classicCard({
+            vin: conflictVin,
+            year: "2014",
+            title: "HONDA CIVIC",
+            stock: "CON1",
+            dest: `${TEST_ORIGIN}/parts/HONDA/CIVIC/CON1/2014`,
+          }),
+          ...cleanCivicVins.map((v, i) =>
+            classicCard({
+              vin: v,
+              year: "2008",
+              title: "HONDA CIVIC",
+              stock: `HC${i}`,
+              dest: `${TEST_ORIGIN}/parts/HONDA/CIVIC/HC${i}/2008`,
+            }),
+          ),
+        ].join("")}</div></div>`,
+      ),
+    };
+
+    const recording: RecordedRun = {
+      source: "chaz",
+      day: "2026-12-29",
+      runId: "cross-model-conflict",
+      pages: Object.entries(pages).map(([url, bodyText]) => ({
+        envelope: {
+          version: 1,
+          source: "chaz",
+          day: "2026-12-29",
+          runId: "cross-model-conflict",
+          request: { method: "GET", url },
+          response: { status: 200, finalUrl: url, headers: { "content-type": "text/html" } },
+        },
+        bodyText,
+      })),
+    };
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: source,
+        recording,
+        priorState: { priorCountsByYard: new Map() },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles).toHaveLength(20);
+    expect(res.vehicles.some((v) => v.vehicle.vin === conflictVin)).toBe(false);
+    expect(res.vehicles[0]?.vehicle.availableDate).toBe("2026-12-28");
   });
 });
