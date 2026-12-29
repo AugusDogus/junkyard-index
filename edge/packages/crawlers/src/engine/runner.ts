@@ -39,6 +39,10 @@ import {
 
 export type { PriorRunSnapshot, RejectedVehicleDiagnostic };
 
+export const isAcceptedYard = VerifiedYardOutcomes.$is("AcceptedYard");
+
+export const isKeptYard = VerifiedYardOutcomes.$is("KeptYard");
+
 export interface EngineDiagnostics {
   readonly warnings: readonly string[];
   readonly restartedFromExpiry: boolean;

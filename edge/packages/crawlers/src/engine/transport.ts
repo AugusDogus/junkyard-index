@@ -81,7 +81,9 @@ class AdapterError {
 }
 
 const DEFAULT_UA =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36";
+
+const MIN_CHUNK_REQUEST_BUDGET_MS = 1_000;
 
 const SENSITIVE_HEADERS = new Set(["authorization", "proxy-authorization", "x-api-key", "cookie"]);
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
@@ -542,7 +544,7 @@ function executePageLoop<TOut, TReadError>(
       },
     ) =>
       Effect.gen(function* () {
-        if (rem() <= 0)
+        if (rem() < MIN_CHUNK_REQUEST_BUDGET_MS)
           return yield* Effect.fail(wallExceeded(req.url, "Chunk wall budget exceeded."));
 
         const lane =
@@ -558,7 +560,7 @@ function executePageLoop<TOut, TReadError>(
         session.lastByLane.set(lane, now());
         const remainingMs = rem();
 
-        if (remainingMs <= 0)
+        if (remainingMs < MIN_CHUNK_REQUEST_BUDGET_MS)
           return yield* Effect.fail(wallExceeded(req.url, "Chunk wall budget exceeded."));
 
         const effectiveTimeoutMs = Math.min(

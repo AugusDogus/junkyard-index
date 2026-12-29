@@ -606,6 +606,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly scopedYardCodes?: readonly [string, ...string[]];
   /** Autonomous R2-to-Postgres publish claim mode (enables same-run retries and per-tenant URG isolation). */
   readonly autonomousClaim?: AutonomousPublishClaim;
+  /** Marks the sealed CensusPlan as validated by the unified crawler engine. */
+  readonly engineValidated?: boolean;
 }) {
   const { source, day, runId, runner, deadlineMs, hardDeadlineMs, progressStore } = params;
   const republish = params.republish ?? false;
@@ -3711,6 +3713,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     const openCensus = Effect.fnUntraced(function* (
       reopenedConfirmedDropYards?: readonly string[],
       reopenedKeptYards?: CensusPlan["keptYards"],
+      reopenedEngineValidated?: boolean,
     ) {
       const knownYards = yield* listKnownSourceYards(source);
 
@@ -3756,6 +3759,11 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           ? reopenedKeptYards.filter((y) => acceptedCodes.has(y.code))
           : serializeKeptYards(acceptedCodes);
 
+      const isEngineValidated =
+        reopenedEngineValidated !== undefined
+          ? reopenedEngineValidated
+          : resumedPublish === null && params.engineValidated === true;
+
       const plan: CensusPlan = {
         ...identity,
         startedAt: planStartedAt,
@@ -3765,6 +3773,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         expected,
         ...(confirmedList.length > 0 ? { confirmedDropYards: confirmedList } : undefined),
         ...(activePlanKept.length > 0 ? { keptYards: activePlanKept } : undefined),
+        ...(isEngineValidated ? { engineValidated: true as const } : undefined),
       };
 
       yield* openSourceCensus(plan);
@@ -3787,6 +3796,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
       let reopenedConfirmed: readonly string[] | undefined = undefined;
       let reopenedKept: CensusPlan["keptYards"] = undefined;
+      let reopenedEngineValidated: boolean | undefined = undefined;
 
       // Another source can take a car from this one between passes. The opened plan
       // counted it and cannot change, so an unpublished one gives way to a new plan
@@ -3798,6 +3808,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         ) {
           reopenedConfirmed = opened.confirmedDropYards;
           reopenedKept = opened.keptYards;
+          reopenedEngineValidated = opened.engineValidated === true;
           identity = identityFor(runId);
           opened = null;
 
@@ -3812,7 +3823,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       }
 
       if (opened) collector.recordPlanYards(opened.yards);
-      else yield* openCensus(reopenedConfirmed, reopenedKept);
+      else yield* openCensus(reopenedConfirmed, reopenedKept, reopenedEngineValidated);
 
       const stagedOrdinals =
         opened !== null ? yield* listStagedPartOrdinals(identity) : new Set<number>();

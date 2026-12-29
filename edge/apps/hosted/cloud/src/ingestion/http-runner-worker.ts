@@ -9,9 +9,16 @@ export const DEFAULT_HTTP_RUNNER_PLACEMENT_REGION = "aws:us-east-1";
 export const RECORDINGS_BUCKET_BINDING_NAME = "RECORDINGS_BUCKET";
 
 const INGESTION_HTTP_RUNNER_CHUNK_URL = "http://ingestion-http-runner/crawl/chunk";
+const INGESTION_HTTP_RUNNER_ENGINE_FETCH_URL = "http://ingestion-http-runner/engine/fetch";
 
 export const buildHttpRunnerChunkRequest = (body: string, authorization: string) =>
   HttpClientRequest.post(INGESTION_HTTP_RUNNER_CHUNK_URL).pipe(
+    HttpClientRequest.setHeader("authorization", authorization),
+    HttpClientRequest.bodyText(body, "application/json"),
+  );
+
+export const buildHttpRunnerEngineFetchRequest = (body: string, authorization: string) =>
+  HttpClientRequest.post(INGESTION_HTTP_RUNNER_ENGINE_FETCH_URL).pipe(
     HttpClientRequest.setHeader("authorization", authorization),
     HttpClientRequest.bodyText(body, "application/json"),
   );

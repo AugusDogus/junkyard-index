@@ -181,3 +181,55 @@ test("sourceQuality counts kept vehicles toward the inventory floor without rela
   expect(sourceQuality(lowStaged, null, 0)).not.toBeNull();
   expect(sourceQuality(lowStaged, null, 2_000)).toBeNull();
 });
+
+test("sourceQuality honors engineValidated plans for small-yard drops and elevated rejection ratios while keeping legacy sourceQuality strict", () => {
+  const smallYardDropLegacy = Schema.decodeUnknownSync(CensusPlan)({
+    ...plan,
+    source: "rustyhook",
+    priorAccepted: 21,
+    yards: [{ code: "rustyhook", disposition: "accepted" }],
+    expected: { raw: 4, processed: 4, rejected: 0, unique: 4 },
+  });
+
+  const smallYardDropEngine = Schema.decodeUnknownSync(CensusPlan)({
+    ...smallYardDropLegacy,
+    engineValidated: true,
+  });
+
+  expect(sourceQuality(smallYardDropLegacy, null)).not.toBeNull();
+  expect(sourceQuality(smallYardDropEngine, null)).toBeNull();
+
+  const elevatedRejectLegacy = Schema.decodeUnknownSync(CensusPlan)({
+    ...plan,
+    source: "alshned",
+    priorAccepted: 86,
+    yards: [{ code: "bristol", disposition: "accepted" }],
+    expected: { raw: 97, processed: 97, rejected: 11, unique: 86 },
+  });
+
+  const elevatedRejectEngine = Schema.decodeUnknownSync(CensusPlan)({
+    ...elevatedRejectLegacy,
+    engineValidated: true,
+  });
+
+  expect(sourceQuality(elevatedRejectLegacy, null)).not.toBeNull();
+  expect(sourceQuality(elevatedRejectEngine, null)).toBeNull();
+
+  // Engine-validated plans still enforce at least one accepted yard, processed >= unique,
+  // the 25% duplicate cap, and the 30/60-day feed freshness limit.
+  const badProcessedEngine = {
+    ...elevatedRejectEngine,
+    expected: { raw: 97, processed: 80, rejected: 11, unique: 86 },
+  };
+
+  expect(sourceQuality(badProcessedEngine, null)).not.toBeNull();
+
+  const excessiveDuplicatesEngine = {
+    ...elevatedRejectEngine,
+    expected: { raw: 200, processed: 200, rejected: 0, unique: 100, reportedDuplicates: 100 },
+  };
+
+  expect(sourceQuality(excessiveDuplicatesEngine, null)).not.toBeNull();
+  expect(sourceQuality(elevatedRejectEngine, startedAt - 30 * day)).toBeNull();
+  expect(sourceQuality(elevatedRejectEngine, startedAt - 30 * day - 1)).not.toBeNull();
+});

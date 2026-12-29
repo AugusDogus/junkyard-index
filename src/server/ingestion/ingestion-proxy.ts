@@ -106,13 +106,24 @@ function redact(text: string, proxyUrl?: string): string {
     try {
       const parsed = new URL(trimmed);
       if (parsed.username || parsed.password) {
-        const decodedPassword = decodeURIComponent(parsed.password);
+        const rawPassword = parsed.password;
+        const rawBasePassword = rawPassword.replace(
+          EXISTING_EVOMI_SESSION_RE,
+          "",
+        );
+        const decodedPassword = decodeURIComponent(rawPassword);
         const basePassword = decodedPassword.replace(
           EXISTING_EVOMI_SESSION_RE,
           "",
         );
         const userinfo = `${parsed.username}:${parsed.password}@`;
         out = out.replaceAll(userinfo, "***:***@");
+        if (rawPassword.length >= 4) {
+          out = out.replaceAll(rawPassword, "***");
+        }
+        if (rawBasePassword.length >= 4) {
+          out = out.replaceAll(rawBasePassword, "***");
+        }
         if (decodedPassword.length >= 4) {
           out = out.replaceAll(decodedPassword, "***");
         }

@@ -21,6 +21,13 @@ export const HANDOFF_SNAPSHOTS_LIFECYCLE_RULES = [
     },
   },
   {
+    id: "expire-engine-parts",
+    prefix: "engine-parts/",
+    deleteObjectsTransition: {
+      condition: { type: "Age" as const, maxAge: PROGRESS_CHECKPOINT_RETENTION_SECONDS },
+    },
+  },
+  {
     id: "expire-rehearsals",
     prefix: "rehearsals/",
     deleteObjectsTransition: {
