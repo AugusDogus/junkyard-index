@@ -531,10 +531,11 @@ function executePageLoop<TOut, TReadError>(
 ): Effect.Effect<TOut, TransportFailure | TReadError> {
   return Effect.gen(function* () {
     const { site, page, limits, transports, session, now, sleep } = params;
-    const adapter = transports.adapters.get(site.transport);
+    const effectiveTransport = page.transport ?? site.transport;
+    const adapter = transports.adapters.get(effectiveTransport);
 
     if (adapter === undefined)
-      return yield* Effect.fail(netErr(page.url, `No adapter for "${site.transport}".`));
+      return yield* Effect.fail(netErr(page.url, `No adapter for "${effectiveTransport}".`));
 
     const rem = () => limits.chunkWorkBudgetMs - (now() - session.chunkStartedAt);
 
@@ -550,10 +551,14 @@ function executePageLoop<TOut, TReadError>(
         if (rem() <= 0)
           return yield* Effect.fail(wallExceeded(req.url, "Chunk wall budget exceeded."));
 
+        const pageOriginLane = page.originLane?.trim() ?? "";
+
         const lane =
-          (site.sharedOriginGroup?.trim().length ?? 0) > 0
-            ? `shared:${site.sharedOriginGroup?.trim()}`
-            : `origin:${parseUrl(req.url)?.origin ?? site.baseUrl}`;
+          pageOriginLane.length > 0
+            ? pageOriginLane
+            : (site.sharedOriginGroup?.trim().length ?? 0) > 0
+              ? `shared:${site.sharedOriginGroup?.trim()}`
+              : `origin:${parseUrl(req.url)?.origin ?? site.baseUrl}`;
 
         const last = limits.spacingMs > 0 ? session.lastByLane.get(lane) : undefined;
 

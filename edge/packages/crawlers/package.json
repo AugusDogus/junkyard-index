@@ -46,7 +46,8 @@
     "./sources/aplus": "./src/sources/aplus.ts",
     "./sources/denton": "./src/sources/denton.ts",
     "./sources/oem": "./src/sources/oem.ts",
-    "./sources/pratt": "./src/sources/pratt.ts"
+    "./sources/pratt": "./src/sources/pratt.ts",
+    "./sources/urgiis": "./src/sources/urgiis.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",

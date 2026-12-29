@@ -213,6 +213,8 @@ export const PageRequest = Schema.Struct({
   allowedContentTypes: opt(Schema.Array(Schema.String)),
   streamBody: opt(Schema.Boolean),
   yardCode: opt(Schema.String),
+  transport: opt(Schema.Literals(["http", "proxy", "browser"])),
+  originLane: opt(Schema.String),
   slice: opt(PageSlice),
 });
 
@@ -465,7 +467,8 @@ export interface YardGuardFailure {
     | "owner-or-config-changed"
     | "yard-disabled"
     | "below-minimum-floor"
-    | "claimed-total-mismatch";
+    | "claimed-total-mismatch"
+    | "transport-blocked";
   readonly detail: string;
 }
 
@@ -498,6 +501,7 @@ export interface ReadOutcome<TRow, TState extends JsonValue | undefined = undefi
   readonly enrichmentDiscrepancies?: readonly RosterEnrichmentDiscrepancy[] | undefined;
   readonly empty?: EmptyPageSignal | undefined;
   readonly yardGuardFailure?: YardGuardFailure | undefined;
+  readonly yardGuardFailures?: readonly YardGuardFailure[] | undefined;
   readonly state?: TState | undefined;
 }
 
@@ -517,6 +521,7 @@ export interface SourceDefinition<TRow, TState extends JsonValue | undefined = u
   readonly source: IngestionSource;
   readonly identityMode?: "vin-only" | "vin-or-yard-id" | undefined;
   readonly realVinConflictPolicy?: RealVinConflictPolicy | undefined;
+  readonly sharedDetailsUrls?: readonly string[] | undefined;
   readonly yards: YardRoster;
   readonly site: SiteConfig;
   readonly start: (priorRun?: PriorRunSnapshot) => {

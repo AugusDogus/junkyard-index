@@ -175,6 +175,22 @@ function matchSlicePrior(
 
   if (byKey && byKey.length > 0) return byKey;
 
+  if (part.partKey.startsWith("https://") || part.partKey.startsWith("http://")) {
+    const prefix = part.partKey.endsWith("/") ? part.partKey : `${part.partKey}/`;
+
+    return priorVehicles.filter((v) => v.detailsUrl?.startsWith(prefix) === true);
+  }
+
+  if (part.partKey.startsWith("/")) {
+    const prefix = part.partKey.endsWith("/") ? part.partKey : `${part.partKey}/`;
+
+    return priorVehicles.filter((v) => {
+      const parsed = v.detailsUrl !== null ? URL.parse(v.detailsUrl) : null;
+
+      return parsed !== null && parsed.pathname.startsWith(prefix);
+    });
+  }
+
   const mk = norm(part.make);
   const md = norm(part.model);
 
@@ -198,6 +214,7 @@ function collectQuarantinedRealVins<TState extends JsonValue | undefined>(
   yardCode: string,
   yardEntries: readonly StagedVehicleEntry[],
   stepState: ChunkStepState<TState>,
+  sharedDetailsUrls?: ReadonlySet<string> | undefined,
 ): Map<string, number> {
   const nodes: ConflictGraphNode[] = [];
   const byVin = new Map<string, number[]>();
@@ -228,7 +245,8 @@ function collectQuarantinedRealVins<TState extends JsonValue | undefined>(
     if (entry === undefined || VehicleKey.isSynthetic(entry.vehicle.vin)) continue;
 
     const vin = vinKey(entry.vehicle.vin);
-    const dest = entry.vehicle.detailsUrl?.trim() || null;
+    const rawDest = entry.vehicle.detailsUrl?.trim() || null;
+    const dest = rawDest !== null && sharedDetailsUrls?.has(rawDest) !== true ? rawDest : null;
 
     addNode({
       vins: [vin],
@@ -254,7 +272,8 @@ function collectQuarantinedRealVins<TState extends JsonValue | undefined>(
       if (!VehicleKey.isSynthetic(extra) && !vins.includes(k)) vins.push(k);
     }
 
-    const dest = bad.detailsUrl?.trim() || null;
+    const rawDest = bad.detailsUrl?.trim() || null;
+    const dest = rawDest !== null && sharedDetailsUrls?.has(rawDest) !== true ? rawDest : null;
 
     if (vins.length === 0 && dest === null) continue;
 
@@ -362,6 +381,7 @@ function evaluateYard<TState extends JsonValue | undefined>(
   sliceIndex: ReadonlyMap<string, readonly CensusVehicle[]>,
   notReadMaxRatio: number,
   realVinConflictPolicy: RealVinConflictPolicy | undefined,
+  sharedDetailsUrls: ReadonlySet<string> | undefined,
   emitWarning?: ((warning: string) => void) | undefined,
 ): YardCandidate | YardOutcome {
   const kept = (reason: KeptYardReason, detail: string, observedCount: number | null) =>
@@ -387,7 +407,7 @@ function evaluateYard<TState extends JsonValue | undefined>(
 
   const quarantinedRealVins =
     realVinConflictPolicy === "quarantine-on-identity-mismatch"
-      ? collectQuarantinedRealVins(yard.code, yardEntries, stepState)
+      ? collectQuarantinedRealVins(yard.code, yardEntries, stepState, sharedDetailsUrls)
       : new Map<string, number>();
 
   let heldDuplicateRows = 0;
@@ -836,6 +856,7 @@ export function finalizeRunYards<TState extends JsonValue | undefined>(input: {
   readonly scope: RunKeyScope;
   readonly notReadMaxRatio?: number | undefined;
   readonly realVinConflictPolicy?: RealVinConflictPolicy | undefined;
+  readonly sharedDetailsUrls?: readonly string[] | undefined;
   readonly emitWarning?: ((warning: string) => void) | undefined;
 }): Effect.Effect<
   {
@@ -870,6 +891,11 @@ export function finalizeRunYards<TState extends JsonValue | undefined>(input: {
 
     const notReadMaxRatio = input.notReadMaxRatio ?? ENGINE_LIMITS.notReadMaxRatio;
 
+    const sharedDetailsUrlSet =
+      input.sharedDetailsUrls !== undefined && input.sharedDetailsUrls.length > 0
+        ? new Set(input.sharedDetailsUrls.map((u) => u.trim()).filter((u) => u.length > 0))
+        : undefined;
+
     const evaluated = input.yards.map((yard) =>
       evaluateYard(
         yard,
@@ -880,6 +906,7 @@ export function finalizeRunYards<TState extends JsonValue | undefined>(input: {
         sliceIndex,
         notReadMaxRatio,
         input.realVinConflictPolicy,
+        sharedDetailsUrlSet,
         input.emitWarning,
       ),
     );

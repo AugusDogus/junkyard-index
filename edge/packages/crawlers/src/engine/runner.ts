@@ -523,6 +523,7 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       scope,
       notReadMaxRatio: limits.notReadMaxRatio,
       realVinConflictPolicy: input.definition.realVinConflictPolicy,
+      sharedDetailsUrls: input.definition.sharedDetailsUrls,
       emitWarning,
     });
 

@@ -859,17 +859,37 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
     const isCarPage =
       page.kind === "listing" || page.kind === "enrichment" || page.kind === "detail";
 
+    const hasGuardFailure = (current: ReadOutcome<TRow, TState>) =>
+      current.yardGuardFailure !== undefined ||
+      (current.yardGuardFailures !== undefined && current.yardGuardFailures.length > 0);
+
     const isCachedGuardFailure = (body: PageBody, current: ReadOutcome<TRow, TState>) =>
-      !isPhotoHeadCheck &&
-      current.yardGuardFailure !== undefined &&
-      PageBody.isServedFromCache(body.cache);
+      !isPhotoHeadCheck && hasGuardFailure(current) && PageBody.isServedFromCache(body.cache);
+
+    const isUnvalidatedCachedEmpty = (body: PageBody, current: ReadOutcome<TRow, TState>) => {
+      if (
+        (current.cars?.length ?? 0) > 0 ||
+        (current.rejected?.length ?? 0) > 0 ||
+        current.unreadable !== undefined
+      ) {
+        return false;
+      }
+
+      const cf = body.cache.cfCacheStatus?.trim().toUpperCase() ?? null;
+
+      if (cf === "REVALIDATED" && (body.cache.ageSeconds === null || body.cache.ageSeconds === 0)) {
+        return false;
+      }
+
+      return PageBody.isServedFromCache(body.cache);
+    };
 
     const needsFresh = (body: PageBody, current: ReadOutcome<TRow, TState>) =>
       isCachedGuardFailure(body, current) ||
       (isCarPage &&
         !(page.method === "HEAD" && body.status >= 200 && body.status < 300) &&
         (PageBody.isStaleOrOverAged(body.cache, limits.maxCacheAgeSeconds) ||
-          ((current.cars?.length ?? 0) === 0 && PageBody.isServedFromCache(body.cache))));
+          isUnvalidatedCachedEmpty(body, current)));
 
     if (pageBody !== null && needsFresh(pageBody, outcome)) {
       if (isPhotoHeadCheck) {
@@ -898,7 +918,7 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
           return pauseOnWallBudget(ctx);
         }
 
-        if (Result.isSuccess(retry) && retry.success.outcome.yardGuardFailure !== undefined) {
+        if (Result.isSuccess(retry) && hasGuardFailure(retry.success.outcome)) {
           pageBody = retry.success.body;
           outcome = retry.success.outcome;
         } else if (
@@ -940,14 +960,17 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
     const allYards = resolveAllYards(definition, state.discoveredYards);
     const yardByCode = new Map(allYards.map((y) => [y.code, y] as const));
 
-    if (outcome.yardGuardFailure !== undefined) {
-      const holdReason =
-        outcome.yardGuardFailure.reason === "yard-disabled"
-          ? "owner-or-config-changed"
-          : outcome.yardGuardFailure.reason;
+    const guardFailures = [
+      ...(outcome.yardGuardFailure !== undefined ? [outcome.yardGuardFailure] : []),
+      ...(outcome.yardGuardFailures ?? []),
+    ];
 
-      for (const code of targetYards(outcome.yardGuardFailure.yardCode, undefined, yardByCode)) {
-        holdYard(state.heldYards, code, holdReason, outcome.yardGuardFailure.detail);
+    for (const guardFailure of guardFailures) {
+      const holdReason =
+        guardFailure.reason === "yard-disabled" ? "owner-or-config-changed" : guardFailure.reason;
+
+      for (const code of targetYards(guardFailure.yardCode, undefined, yardByCode)) {
+        holdYard(state.heldYards, code, holdReason, guardFailure.detail);
       }
     }
 
