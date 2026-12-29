@@ -22,7 +22,7 @@ jobs:
         with:
           bun-version: "1.4.1"
       - run: bun install --frozen-lockfile
-      - run: bash edge/tools/run-parallel.sh 3 'bun run lint' 'bun run typecheck' 'bun test scripts/verify-test-shards.test.ts scripts/block-external-test-network.test.ts'
+      - run: bash edge/tools/run-parallel.sh 4 'bun run lint' 'bun run typecheck' 'bun test scripts/verify-test-shards.test.ts scripts/block-external-test-network.test.ts' 'bun test scripts/ingestion-container scripts/ingestion-http-worker --timeout=30000'
       # actions.lock pins every action to a commit; rerun gh actions-lock
       # after changing any uses: line.
       - name: Verify the actions lockfile
