@@ -93,9 +93,18 @@ type StoredPendingDetail = {
   readonly emittedDetailsUrl: string;
 };
 
+type StoredUnreadableModel = {
+  readonly modelPath: string;
+  readonly donorPrefix: string;
+  readonly makeLabel: string;
+  readonly modelLabel: string;
+  readonly count: number;
+  readonly reason: string;
+};
+
 type StoredPendingRecheck = {
   readonly yardCode: string;
-  readonly sliceKey: string;
+  readonly sliceKeys: readonly string[];
   readonly vin: string;
   readonly year: number;
   readonly make: string;
@@ -126,7 +135,10 @@ type TenantCrawlState = {
   readonly pendingRetries: number;
   readonly pendingDetails: number;
   readonly pendingRechecks: number;
-  readonly recheckCount: number;
+  readonly rechecksPlanned: boolean;
+  readonly recheckFailureStreak: number;
+  readonly recheckBreakerTripped: boolean;
+  readonly finalized: boolean;
   readonly makeBadgeTotal: number;
   readonly modelBadgeTotal: number;
   readonly coveredBadgeTotal: number;
@@ -143,6 +155,7 @@ type TenantCrawlState = {
   }[];
   readonly modelIndex: { readonly [key: string]: StoredModelMeta };
   readonly retryModels: readonly string[];
+  readonly unreadableModels: readonly StoredUnreadableModel[];
   readonly pendingDetailCards: { readonly [key: string]: StoredPendingDetail };
   readonly pendingRecheckCards: { readonly [key: string]: StoredPendingRecheck };
   readonly unreadableSlicesPending: readonly StoredUnreadableSlice[];
@@ -167,6 +180,7 @@ const PRIOR_DISAPPEARED_MAKES_SHARE_FLOOR = 0.05;
 const SHORT_PAGE_MIN_RATIO = 0.5;
 const SHORT_PAGE_MIN_DEFICIT = 10;
 const MAX_UNREADABLE_DETAIL_RECHECKS = 100;
+const RECHECK_FAILURE_BREAKER_THRESHOLD = 3;
 const DEFAULT_SWEEP_DAYS = 6;
 const DAY_MS = 24 * 60 * 60 * 1_000;
 const DEFERRABLE_STATUSES = [403, 500, 502, 503, 504] as const;
@@ -213,7 +227,10 @@ function emptyTenantState(): TenantCrawlState {
     pendingRetries: 0,
     pendingDetails: 0,
     pendingRechecks: 0,
-    recheckCount: 0,
+    rechecksPlanned: false,
+    recheckFailureStreak: 0,
+    recheckBreakerTripped: false,
+    finalized: false,
     makeBadgeTotal: 0,
     modelBadgeTotal: 0,
     coveredBadgeTotal: 0,
@@ -226,6 +243,7 @@ function emptyTenantState(): TenantCrawlState {
     publishedModels: [],
     modelIndex: {},
     retryModels: [],
+    unreadableModels: [],
     pendingDetailCards: {},
     pendingRecheckCards: {},
     unreadableSlicesPending: [],
@@ -233,15 +251,17 @@ function emptyTenantState(): TenantCrawlState {
   };
 }
 
-function clearTenantHeavyState(st: TenantCrawlState): TenantCrawlState {
+function clearTenantHeavyState(st: TenantCrawlState, finalized = true): TenantCrawlState {
   return {
     ...st,
+    finalized,
     makes: [],
     arrivals: [],
     consumedArrivals: [],
     publishedModels: [],
     modelIndex: {},
     retryModels: [],
+    unreadableModels: [],
     pendingDetailCards: {},
     pendingRecheckCards: {},
     unreadableSlicesPending: [],
@@ -273,6 +293,7 @@ function buildTenantRequest(
     readonly slice?: PageRequest["slice"];
     readonly allowedStatuses?: readonly number[] | undefined;
     readonly deferrable?: boolean | undefined;
+    readonly maxAttempts?: number | undefined;
   },
 ): PageRequest {
   const extraHeaders =
@@ -297,6 +318,7 @@ function buildTenantRequest(
         ? [...params.allowedStatuses]
         : undefined,
     deferrableStatuses: params.deferrable === false ? undefined : [...DEFERRABLE_STATUSES],
+    maxAttempts: params.maxAttempts,
     slice: params.slice,
   };
 }
@@ -686,7 +708,7 @@ function parseUrgiisDetailPresence(
       years.some((y) => y !== expected.year) ||
       observedVins.some((v) => v !== expectedVin)
     ) {
-      return "gone";
+      return "inconclusive";
     }
 
     return "listed";
@@ -1349,6 +1371,8 @@ function buildRecheckDetailUrl(
   pv: CensusVehicle,
   tenant: UrgiisTenantConfig,
   donorPrefix: string,
+  makeLabel: string,
+  modelLabel: string,
 ): string | null {
   if (pv.detailsUrl !== null) {
     const parsed = parseOwnedUrl(pv.detailsUrl, tenant.origin);
@@ -1363,7 +1387,20 @@ function buildRecheckDetailUrl(
   }
 
   if (pv.stockNumber !== null && pv.stockNumber.trim().length > 0) {
-    return `${tenant.origin}${donorPrefix}/${encodeURIComponent(pv.stockNumber.trim())}/${pv.year}`;
+    const targetModelKey = sliceModelIdentityKey(makeLabel, modelLabel);
+    const primaryKey = sliceModelIdentityKey(pv.make, pv.model);
+
+    const sourceKey =
+      pv.sourceMake !== null && pv.sourceMake !== undefined && pv.sourceMake.trim().length > 0
+        ? sliceModelIdentityKey(pv.sourceMake, pv.model)
+        : null;
+
+    const exactModelMatch =
+      targetModelKey !== null && (primaryKey === targetModelKey || sourceKey === targetModelKey);
+
+    if (exactModelMatch) {
+      return `${tenant.origin}${donorPrefix}/${encodeURIComponent(pv.stockNumber.trim())}/${pv.year}`;
+    }
   }
 
   return null;
@@ -1645,6 +1682,7 @@ function isTenantWorkFinished(st: TenantCrawlState): boolean {
     st.pendingModels === 0 &&
     st.pendingRetries === 0 &&
     st.retryModels.length === 0 &&
+    st.unreadableModels.length === 0 &&
     st.pendingDetails === 0 &&
     st.pendingRechecks === 0
   );
@@ -1672,14 +1710,16 @@ function buildFinalUnreadableSlices(st: TenantCrawlState): readonly UnreadableSl
   return slices.length > 0 ? slices : undefined;
 }
 
-function updatePendingUnreadableSlice(
+function updatePendingUnreadableSlices(
   list: readonly StoredUnreadableSlice[],
   yardCode: string,
-  sliceKey: string,
+  sliceKeys: readonly string[],
   updater: (entry: StoredUnreadableSlice) => StoredUnreadableSlice,
 ): readonly StoredUnreadableSlice[] {
+  const targetSet = new Set(sliceKeys);
+
   return list.map((entry) =>
-    entry.yardCode === yardCode && entry.sliceKey === sliceKey ? updater(entry) : entry,
+    entry.yardCode === yardCode && targetSet.has(entry.sliceKey) ? updater(entry) : entry,
   );
 }
 
@@ -1735,6 +1775,9 @@ export function createUrgiisSource(options?: {
       platform: "urgiis-multi-tenant",
       sharedOriginGroup: "urg:66.42.115.19",
       transport: "http",
+      // Cloudflare-fronted URG IIS origins (norbsauto.com, chucksautosalvageinc.com)
+      // return cf-cache-status: REVALIDATED (Age omitted) on origin-validated empty model pages.
+      allowRevalidatedEmpty: true,
       limits: {
         requestTimeoutMs: documentedOverride(
           120_000,
@@ -2035,17 +2078,50 @@ export function createUrgiisSource(options?: {
           }
         }
 
+        // Capture active arrivals VINs before clearing cur.arrivals so recheck planning
+        // skips cars already emitted fresh from today's live arrivals feed.
+        const activeArrivalVins = new Set<string>();
+
+        for (const arrCard of cur.arrivals) {
+          for (const rawVin of arrCard.vins) {
+            const canonical = inventoryVinWithCheckDigit(rawVin, arrCard.years[0] ?? "");
+
+            if (canonical !== null) activeArrivalVins.add(canonical);
+          }
+        }
+
+        let nextRecheckRequests: PageRequest[] = [];
+        let nextPendingRecheckCards = cur.pendingRecheckCards;
+        let nextUnreadableSlices = cur.unreadableSlicesPending;
+        let nextRechecksPlanned = cur.rechecksPlanned;
+
+        if (!cur.rechecksPlanned && cur.unreadableModels.length > 0) {
+          const planned = planTenantRechecks(tenant, cur, ctx.priorRun, activeArrivalVins);
+
+          nextRecheckRequests = [...planned.requests];
+          nextPendingRecheckCards = planned.pendingRecheckCards;
+          nextUnreadableSlices = planned.slices;
+          nextRechecksPlanned = true;
+        }
+
         const updated: TenantCrawlState = {
           ...cur,
           arrivals: [],
           consumedArrivals: [],
+          unreadableModels: [],
+          rechecksPlanned: nextRechecksPlanned,
           pendingDetails: cur.pendingDetails + nextDetails.length,
+          pendingRechecks: cur.pendingRechecks + nextRecheckRequests.length,
           pendingDetailCards: nextPendingDetailCards,
+          pendingRecheckCards: nextPendingRecheckCards,
+          unreadableSlicesPending: nextUnreadableSlices,
           acceptedByYard,
         };
 
+        const queuedNext = [...nextDetails, ...nextRecheckRequests];
+
         if (updated.pendingDetails > 0 || updated.pendingRechecks > 0) {
-          return { next: nextDetails, state: updated };
+          return { next: queuedNext, state: updated };
         }
 
         const finalGuard = checkTenantFinalization(tenant, updated);
@@ -2200,10 +2276,10 @@ export function createUrgiisSource(options?: {
         const pending = st.pendingRecheckCards[recheckId];
 
         if (pending === undefined) {
-          return failTenant(
-            "owner-or-config-changed",
-            `missing pending recheck metadata for "${recheckId}".`,
-          );
+          return {
+            empty: { kind: "confirmed-empty" },
+            state: setTenantState(st),
+          };
         }
 
         const { [recheckId]: _done, ...restRechecks } = st.pendingRecheckCards;
@@ -2212,12 +2288,13 @@ export function createUrgiisSource(options?: {
         const acceptedByYard = { ...st.acceptedByYard };
         let coveredBadgeTotal = st.coveredBadgeTotal;
         let nextSlices = st.unreadableSlicesPending;
+        let nextRecheckFailureStreak = 0;
 
         const markGone = () => {
-          nextSlices = updatePendingUnreadableSlice(
+          nextSlices = updatePendingUnreadableSlices(
             nextSlices,
             pending.yardCode,
-            pending.sliceKey,
+            pending.sliceKeys,
             (entry) => ({
               ...entry,
               confirmedDepartedVins: entry.confirmedDepartedVins.includes(pending.vin)
@@ -2228,10 +2305,10 @@ export function createUrgiisSource(options?: {
         };
 
         const markUnresolved = () => {
-          nextSlices = updatePendingUnreadableSlice(
+          nextSlices = updatePendingUnreadableSlices(
             nextSlices,
             pending.yardCode,
-            pending.sliceKey,
+            pending.sliceKeys,
             (entry) => ({
               ...entry,
               unresolvedCount: entry.unresolvedCount + 1,
@@ -2253,6 +2330,7 @@ export function createUrgiisSource(options?: {
               return failTenant("owner-or-config-changed", `${page.key}: ${docCheck.reason}`);
             }
 
+            nextRecheckFailureStreak = st.recheckFailureStreak + 1;
             markUnresolved();
           } else {
             const presence = parseUrgiisDetailPresence(docCheck.html, {
@@ -2307,17 +2385,41 @@ export function createUrgiisSource(options?: {
           }
         }
 
+        const breakerTripped = nextRecheckFailureStreak >= RECHECK_FAILURE_BREAKER_THRESHOLD;
+        let finalPendingRechecks = remainingRechecks;
+        let finalPendingRecheckCards = restRechecks;
+
+        if (breakerTripped) {
+          for (const rem of Object.values(restRechecks)) {
+            nextSlices = updatePendingUnreadableSlices(
+              nextSlices,
+              rem.yardCode,
+              rem.sliceKeys,
+              (entry) => ({
+                ...entry,
+                unresolvedCount: entry.unresolvedCount + 1,
+              }),
+            );
+          }
+
+          finalPendingRechecks = 0;
+          finalPendingRecheckCards = {};
+        }
+
         const updated: TenantCrawlState = {
           ...st,
-          pendingRechecks: remainingRechecks,
+          pendingRechecks: finalPendingRechecks,
+          recheckFailureStreak: nextRecheckFailureStreak,
+          recheckBreakerTripped: st.recheckBreakerTripped || breakerTripped,
           coveredBadgeTotal,
-          pendingRecheckCards: restRechecks,
+          pendingRecheckCards: finalPendingRecheckCards,
           unreadableSlicesPending: nextSlices,
           acceptedByYard,
         };
 
         const tenantFinished = isTenantWorkFinished(updated);
         const noPrimaryYardCars = cars.every((c) => c.yardCode !== tenantPrimaryYardCode(tenant));
+        const cancelKeyPrefixes = breakerTripped ? [`recheck:${tenant.code}:`] : undefined;
 
         if (tenantFinished) {
           const finalGuard = checkTenantFinalization(tenant, updated);
@@ -2325,6 +2427,7 @@ export function createUrgiisSource(options?: {
 
           return {
             cars,
+            cancelKeyPrefixes,
             empty:
               noPrimaryYardCars && finalUnreadable === undefined
                 ? { kind: "confirmed-empty" }
@@ -2337,6 +2440,7 @@ export function createUrgiisSource(options?: {
 
         return {
           cars,
+          cancelKeyPrefixes,
           empty: noPrimaryYardCars ? { kind: "confirmed-empty" } : undefined,
           state: setTenantState(updated),
         };
@@ -3220,32 +3324,63 @@ export function createUrgiisSource(options?: {
         const recheckId = parsedKey.rest;
         const pending = st.pendingRecheckCards[recheckId];
 
-        if (pending === undefined) return null;
-        const { [recheckId]: _done, ...restRechecks } = st.pendingRecheckCards;
-        const remainingRechecks = Math.max(0, st.pendingRechecks - 1);
+        if (pending === undefined) {
+          return {
+            empty: { kind: "confirmed-empty" },
+            state: setTenantState(st),
+          };
+        }
 
-        const nextSlices = updatePendingUnreadableSlice(
+        const { [recheckId]: _done, ...restRechecks } = st.pendingRecheckCards;
+        const nextFailureStreak = st.recheckFailureStreak + 1;
+        const breakerTripped = nextFailureStreak >= RECHECK_FAILURE_BREAKER_THRESHOLD;
+
+        let nextSlices = updatePendingUnreadableSlices(
           st.unreadableSlicesPending,
           pending.yardCode,
-          pending.sliceKey,
+          pending.sliceKeys,
           (entry) => ({
             ...entry,
             unresolvedCount: entry.unresolvedCount + 1,
           }),
         );
 
+        let remainingRechecks = Math.max(0, st.pendingRechecks - 1);
+        let remainingRecheckCards = restRechecks;
+
+        if (breakerTripped) {
+          for (const rem of Object.values(restRechecks)) {
+            nextSlices = updatePendingUnreadableSlices(
+              nextSlices,
+              rem.yardCode,
+              rem.sliceKeys,
+              (entry) => ({
+                ...entry,
+                unresolvedCount: entry.unresolvedCount + 1,
+              }),
+            );
+          }
+
+          remainingRechecks = 0;
+          remainingRecheckCards = {};
+        }
+
         const updated: TenantCrawlState = {
           ...st,
           pendingRechecks: remainingRechecks,
-          pendingRecheckCards: restRechecks,
+          recheckFailureStreak: nextFailureStreak,
+          recheckBreakerTripped: st.recheckBreakerTripped || breakerTripped,
+          pendingRecheckCards: remainingRecheckCards,
           unreadableSlicesPending: nextSlices,
         };
 
         const tenantFinished = isTenantWorkFinished(updated);
         const finalGuard = tenantFinished ? checkTenantFinalization(tenant, updated) : null;
         const finalUnreadable = tenantFinished ? buildFinalUnreadableSlices(updated) : undefined;
+        const cancelKeyPrefixes = breakerTripped ? [`recheck:${tenant.code}:`] : undefined;
 
         return {
+          cancelKeyPrefixes,
           empty: finalUnreadable === undefined ? { kind: "confirmed-empty" } : undefined,
           unreadableSlices: finalUnreadable,
           yardGuardFailures: finalGuard ?? undefined,
@@ -3309,6 +3444,39 @@ export function createUrgiisSource(options?: {
       };
     },
 
+    finalize({ state }): readonly YardGuardFailure[] | undefined {
+      const failures: YardGuardFailure[] = [];
+
+      for (const tenant of tenants) {
+        const st = state.tenants[tenant.code];
+
+        if (st === undefined) continue;
+
+        const hasPending =
+          st.pendingMenus > 0 ||
+          st.pendingModels > 0 ||
+          st.pendingRetries > 0 ||
+          st.retryModels.length > 0 ||
+          st.unreadableModels.length > 0 ||
+          st.pendingDetails > 0 ||
+          st.pendingRechecks > 0 ||
+          Object.keys(st.pendingDetailCards).length > 0 ||
+          Object.keys(st.pendingRecheckCards).length > 0;
+
+        if (hasPending || !st.finalized) {
+          failures.push(
+            ...holdTenantFailures(
+              tenant,
+              "claimed-total-mismatch",
+              `tenant finished unfinalized (finalized=${String(st.finalized)}, pendingMenus=${st.pendingMenus}, pendingModels=${st.pendingModels}, pendingRetries=${st.pendingRetries}, pendingDetails=${st.pendingDetails}, pendingRechecks=${st.pendingRechecks}).`,
+            ),
+          );
+        }
+      }
+
+      return failures.length > 0 ? failures : undefined;
+    },
+
     toVehicle(row, yard) {
       return VehicleResult.accepted({
         source: "urgiis",
@@ -3341,13 +3509,217 @@ export function createUrgiisSource(options?: {
   };
 }
 
+interface PlannedRechecks {
+  readonly requests: readonly PageRequest[];
+  readonly pendingRecheckCards: { readonly [key: string]: StoredPendingRecheck };
+  readonly slices: readonly StoredUnreadableSlice[];
+}
+
+function planTenantRechecks(
+  tenant: UrgiisTenantConfig,
+  st: TenantCrawlState,
+  priorRun: PriorRunSnapshot | undefined,
+  activeArrivalVins: ReadonlySet<string>,
+): PlannedRechecks {
+  const unreadableDonorPrefixes = new Set(st.unreadableModels.map((m) => m.donorPrefix));
+  const readModelKeys = new Set<string>();
+
+  for (const m of st.publishedModels) {
+    const pref = m.donorPath.replace(/\/$/u, "");
+
+    if (unreadableDonorPrefixes.has(pref)) continue;
+    const key = sliceModelIdentityKey(m.makeLabel, m.modelLabel);
+
+    if (key !== null) readModelKeys.add(key);
+  }
+
+  interface MutableSlice {
+    readonly yardCode: string;
+    readonly sliceKey: string;
+    readonly make: string;
+    readonly model: string;
+    readonly reason: string;
+    readonly badgeCount: number;
+    readonly priorVehiclesIncomplete: boolean;
+    unresolvedCount: number;
+    readonly confirmedDepartedVins: string[];
+  }
+
+  interface CandidateRecheck {
+    readonly recheckId: string;
+    readonly yardCode: string;
+    readonly vin: string;
+    readonly year: number;
+    make: string;
+    model: string;
+    readonly stockNumber: string | null;
+    readonly imageUrl: string | null;
+    readonly availableDate: string | null;
+    detailUrl: string | null;
+    readonly sliceKeys: string[];
+  }
+
+  const slices: MutableSlice[] = [];
+  const sliceByYardKey = new Map<string, MutableSlice>();
+  const candidatesById = new Map<string, CandidateRecheck>();
+
+  for (const um of st.unreadableModels) {
+    const sliceKey = `${tenant.origin}${um.donorPrefix}/`;
+    const derivedMake = normalizeCanonicalMake(um.makeLabel);
+
+    const derivedModel = um.modelLabel.startsWith(`${um.makeLabel} `)
+      ? um.modelLabel.slice(um.makeLabel.length).trim()
+      : um.modelLabel;
+
+    for (const yard of tenant.yards) {
+      const yardPriorCount = priorRun?.priorCountsByYard.get(yard.code) ?? 0;
+      const yardPriorVehicles = priorRun?.priorVehiclesByYard?.get(yard.code) ?? [];
+
+      const priorVehiclesIncomplete =
+        yardPriorCount > 0 && yardPriorVehicles.length < yardPriorCount;
+
+      const slice: MutableSlice = {
+        yardCode: yard.code,
+        sliceKey,
+        make: um.makeLabel,
+        model: um.modelLabel,
+        reason: um.reason,
+        badgeCount: um.count,
+        priorVehiclesIncomplete,
+        unresolvedCount: 0,
+        confirmedDepartedVins: [],
+      };
+
+      slices.push(slice);
+      sliceByYardKey.set(`${yard.code}::${sliceKey}`, slice);
+
+      const matchedAll = matchPriorVehiclesForSlice(
+        yardPriorVehicles,
+        tenant,
+        um.donorPrefix,
+        um.makeLabel,
+        um.modelLabel,
+        readModelKeys,
+      );
+
+      for (const pv of matchedAll) {
+        if (activeArrivalVins.has(pv.vin)) continue;
+
+        const recheckId = `${yard.code}::${pv.vin}`;
+
+        const candidateUrl = buildRecheckDetailUrl(
+          pv,
+          tenant,
+          um.donorPrefix,
+          um.makeLabel,
+          um.modelLabel,
+        );
+
+        const existing = candidatesById.get(recheckId);
+
+        if (existing !== undefined) {
+          if (!existing.sliceKeys.includes(sliceKey)) existing.sliceKeys.push(sliceKey);
+
+          if (existing.detailUrl === null && candidateUrl !== null) {
+            existing.detailUrl = candidateUrl;
+            existing.make = derivedMake;
+            existing.model = derivedModel;
+          }
+        } else {
+          candidatesById.set(recheckId, {
+            recheckId,
+            yardCode: yard.code,
+            vin: pv.vin,
+            year: pv.year,
+            make: derivedMake,
+            model: derivedModel,
+            stockNumber: pv.stockNumber,
+            imageUrl: pv.imageUrl,
+            availableDate: pv.availableDate,
+            detailUrl: candidateUrl,
+            sliceKeys: [sliceKey],
+          });
+        }
+      }
+    }
+  }
+
+  const probeable: CandidateRecheck[] = [];
+
+  const markCandidateUnresolved = (cand: CandidateRecheck) => {
+    for (const sk of cand.sliceKeys) {
+      const sl = sliceByYardKey.get(`${cand.yardCode}::${sk}`);
+
+      if (sl !== undefined) sl.unresolvedCount += 1;
+    }
+  };
+
+  for (const cand of candidatesById.values()) {
+    if (cand.detailUrl !== null && cand.stockNumber !== null) probeable.push(cand);
+    else markCandidateUnresolved(cand);
+  }
+
+  // Rank across ALL unreadable models of this tenant by deterministic daily hash
+  // so a large unreadable model never starves smaller unreadable models.
+  const rotationDay = st.startedAtDay ?? 0;
+
+  probeable.sort((a, b) => {
+    const ha = fnv1a32(`${rotationDay}:${a.vin}`);
+    const hb = fnv1a32(`${rotationDay}:${b.vin}`);
+
+    return ha !== hb ? ha - hb : a.recheckId.localeCompare(b.recheckId);
+  });
+
+  const requests: PageRequest[] = [];
+  const pendingRecheckCards: Record<string, StoredPendingRecheck> = {};
+
+  for (let i = 0; i < probeable.length; i += 1) {
+    const cand = probeable[i];
+
+    if (cand === undefined) continue;
+
+    if (
+      i < MAX_UNREADABLE_DETAIL_RECHECKS &&
+      cand.detailUrl !== null &&
+      cand.stockNumber !== null
+    ) {
+      pendingRecheckCards[cand.recheckId] = {
+        yardCode: cand.yardCode,
+        sliceKeys: cand.sliceKeys,
+        vin: cand.vin,
+        year: cand.year,
+        make: cand.make,
+        model: cand.model,
+        stockNumber: cand.stockNumber,
+        imageUrl: cand.imageUrl,
+        availableDate: cand.availableDate,
+        detailUrl: cand.detailUrl,
+      };
+      requests.push(
+        buildTenantRequest(tenant, {
+          key: `recheck:${tenant.code}:${cand.recheckId}`,
+          kind: "detail",
+          url: cand.detailUrl,
+          allowedStatuses: [404, 410],
+          deferrable: false,
+          maxAttempts: 1,
+        }),
+      );
+    } else {
+      markCandidateUnresolved(cand);
+    }
+  }
+
+  return { requests, pendingRecheckCards, slices };
+}
+
 function handleUnreadableModel(
   tenant: UrgiisTenantConfig,
   st: TenantCrawlState,
   modelMeta: StoredModelMeta,
   isRetry: boolean,
   reason: string,
-  priorRun: PriorRunSnapshot | undefined,
+  _priorRun: PriorRunSnapshot | undefined,
   setTenantState: (next: TenantCrawlState) => UrgiisState,
   flushPendingArrivalsAndFinalize: (
     cur: TenantCrawlState,
@@ -3421,150 +3793,29 @@ function handleUnreadableModel(
     "",
   );
 
-  const slicePrefix = `${tenant.origin}${donorPrefix}/`;
   const { [modelMeta.modelPath]: _done, ...restModels } = st.modelIndex;
-
-  // Build read model keys (models already read cleanly, excluding currently pending/failed models).
-  const remainingDonorPrefixes = new Set(
-    Object.values(restModels).map((m) =>
-      urgiisTenantModelRoute(m.modelPath, tenant).donorPath.replace(/\/$/u, ""),
-    ),
-  );
-
-  remainingDonorPrefixes.add(donorPrefix);
-
-  for (const prev of st.unreadableSlicesPending) {
-    const parsed = URL.parse(prev.sliceKey);
-
-    if (parsed !== null) remainingDonorPrefixes.add(parsed.pathname.replace(/\/$/u, ""));
-  }
-
-  const readModelKeys = new Set<string>();
-
-  for (const m of st.publishedModels) {
-    const pref = m.donorPath.replace(/\/$/u, "");
-
-    if (remainingDonorPrefixes.has(pref)) continue;
-    const key = sliceModelIdentityKey(m.makeLabel, m.modelLabel);
-
-    if (key !== null) readModelKeys.add(key);
-  }
-
-  // Skip detail rechecks for VINs already observed on today's live arrivals feed.
-  const activeArrivalVins = new Set<string>();
-
-  for (const arrCard of st.arrivals) {
-    for (const rawVin of arrCard.vins) {
-      const canonical = inventoryVinWithCheckDigit(rawVin, arrCard.years[0] ?? "");
-
-      if (canonical !== null) activeArrivalVins.add(canonical);
-    }
-  }
-
-  const derivedMake = normalizeCanonicalMake(modelMeta.makeLabel);
-
-  const derivedModel = modelMeta.modelLabel.startsWith(`${modelMeta.makeLabel} `)
-    ? modelMeta.modelLabel.slice(modelMeta.makeLabel.length).trim()
-    : modelMeta.modelLabel;
-
-  const nextRecheckRequests: PageRequest[] = [];
-  const nextPendingRecheckCards = { ...st.pendingRecheckCards };
-  const nextUnreadableSlices = [...st.unreadableSlicesPending];
-  let recheckCount = st.recheckCount;
-  const rotationDay = st.startedAtDay ?? 0;
-
-  for (const yard of tenant.yards) {
-    const yardPriorCount = priorRun?.priorCountsByYard.get(yard.code) ?? 0;
-    const yardPriorVehicles = priorRun?.priorVehiclesByYard?.get(yard.code) ?? [];
-    const priorVehiclesIncomplete = yardPriorCount > 0 && yardPriorVehicles.length < yardPriorCount;
-
-    const matchedAll = matchPriorVehiclesForSlice(
-      yardPriorVehicles,
-      tenant,
-      donorPrefix,
-      modelMeta.makeLabel,
-      modelMeta.modelLabel,
-      readModelKeys,
-    );
-
-    const candidates = matchedAll.filter((pv) => !activeArrivalVins.has(pv.vin));
-
-    // Order candidates deterministically with daily FNV-1a rotation so even
-    // a large unreadable backlog cycles across days within the bounded cap.
-    const ordered = [...candidates].sort((a, b) => {
-      const ha = fnv1a32(`${rotationDay}:${yard.code}:${a.vin}`);
-      const hb = fnv1a32(`${rotationDay}:${yard.code}:${b.vin}`);
-
-      return ha - hb;
-    });
-
-    let unresolvedCount = 0;
-
-    for (const pv of ordered) {
-      const detailUrl = buildRecheckDetailUrl(pv, tenant, donorPrefix);
-      const recheckId = `${yard.code}::${pv.vin}`;
-
-      if (
-        detailUrl !== null &&
-        pv.stockNumber !== null &&
-        recheckCount < MAX_UNREADABLE_DETAIL_RECHECKS &&
-        nextPendingRecheckCards[recheckId] === undefined
-      ) {
-        recheckCount += 1;
-        nextPendingRecheckCards[recheckId] = {
-          yardCode: yard.code,
-          sliceKey: slicePrefix,
-          vin: pv.vin,
-          year: pv.year,
-          make: derivedMake,
-          model: derivedModel,
-          stockNumber: pv.stockNumber,
-          imageUrl: pv.imageUrl,
-          availableDate: pv.availableDate,
-          detailUrl,
-        };
-        nextRecheckRequests.push(
-          buildTenantRequest(tenant, {
-            key: `recheck:${tenant.code}:${recheckId}`,
-            kind: "detail",
-            url: detailUrl,
-            allowedStatuses: [404, 410],
-            deferrable: false,
-          }),
-        );
-      } else {
-        unresolvedCount += 1;
-      }
-    }
-
-    nextUnreadableSlices.push({
-      yardCode: yard.code,
-      sliceKey: slicePrefix,
-      make: modelMeta.makeLabel,
-      model: modelMeta.modelLabel,
-      reason,
-      badgeCount: modelMeta.count,
-      priorVehiclesIncomplete,
-      unresolvedCount,
-      confirmedDepartedVins: [],
-    });
-  }
 
   const nextSt: TenantCrawlState = {
     ...st,
     pendingRetries: Math.max(0, st.pendingRetries - 1),
-    pendingRechecks: st.pendingRechecks + nextRecheckRequests.length,
-    recheckCount,
     unreadableBadges: nextUnreadableBadges,
     modelIndex: restModels,
-    pendingRecheckCards: nextPendingRecheckCards,
-    unreadableSlicesPending: nextUnreadableSlices,
+    unreadableModels: [
+      ...st.unreadableModels,
+      {
+        modelPath: modelMeta.modelPath,
+        donorPrefix,
+        makeLabel: modelMeta.makeLabel,
+        modelLabel: modelMeta.modelLabel,
+        count: modelMeta.count,
+        reason,
+      },
+    ],
   };
 
   const cars: RawRowObservation<UrgiisRow>[] = [];
   const rejected: RejectedRowObservation[] = [];
   const flushed = flushPendingArrivalsAndFinalize(nextSt, cars, rejected);
-  const nextPages = [...nextRecheckRequests, ...flushed.next];
 
   return {
     cars,
@@ -3574,7 +3825,7 @@ function handleUnreadableModel(
         ? { kind: "confirmed-empty" }
         : undefined,
     unreadableSlices: flushed.unreadableSlices,
-    next: nextPages.length > 0 ? nextPages : undefined,
+    next: flushed.next.length > 0 ? flushed.next : undefined,
     nextPlacement: "front",
     yardGuardFailures: flushed.guardFailures,
     state: setTenantState(flushed.state),

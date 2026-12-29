@@ -307,14 +307,19 @@ function isolateFailedPage<TRow, TState extends JsonValue | undefined>(
 function pauseOnWallBudget<TRow, TState extends JsonValue | undefined>(
   ctx: PageStepContext<TRow, TState>,
 ): PageStepDirective {
+  const pageMaxAttempts = Math.min(
+    ctx.page.maxAttempts ?? ctx.limits.maxAttemptsPerPage,
+    ctx.limits.maxAttemptsPerPage,
+  );
+
   const attempts = (ctx.state.pageAttempts[ctx.page.key] ?? 0) + 1;
   ctx.state.pageAttempts[ctx.page.key] = attempts;
 
-  if (attempts >= ctx.limits.maxAttemptsPerPage) {
+  if (attempts >= pageMaxAttempts) {
     return isolateFailedPage(
       ctx,
       "transport-blocked",
-      `Page "${ctx.page.key}" exhausted ${ctx.limits.maxAttemptsPerPage} attempts.`,
+      `Page "${ctx.page.key}" exhausted ${pageMaxAttempts} attempts.`,
       "failed",
     );
   }
@@ -818,18 +823,23 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
             };
           };
 
+          const pageMaxAttempts = Math.min(
+            page.maxAttempts ?? limits.maxAttemptsPerPage,
+            limits.maxAttemptsPerPage,
+          );
+
           if (isRateLimited) {
             if (definition.onPageFailure === undefined) return deferPage();
 
             const attempts = (state.pageAttempts[page.key] ?? 0) + 1;
             state.pageAttempts[page.key] = attempts;
 
-            if (attempts < limits.maxAttemptsPerPage) return deferPage();
+            if (attempts < pageMaxAttempts) return deferPage();
           } else if (isDeferrableHttp || isTransientTransport) {
             const attempts = (state.pageAttempts[page.key] ?? 0) + 1;
             state.pageAttempts[page.key] = attempts;
 
-            if (attempts < limits.maxAttemptsPerPage) return deferPage();
+            if (attempts < pageMaxAttempts) return deferPage();
           }
 
           const recovered = definition.onPageFailure?.(
@@ -876,24 +886,19 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
     const isCachedGuardFailure = (body: PageBody, current: ReadOutcome<TRow, TState>) =>
       !isPhotoHeadCheck && hasGuardFailure(current) && PageBody.isServedFromCache(body.cache);
 
-    const isUnvalidatedCachedEmpty = (body: PageBody, current: ReadOutcome<TRow, TState>) => {
-      if ((current.cars?.length ?? 0) > 0) return false;
-
-      const cf = body.cache.cfCacheStatus?.trim().toUpperCase() ?? null;
-
-      if (cf === "REVALIDATED" && (body.cache.ageSeconds === null || body.cache.ageSeconds === 0)) {
-        return false;
-      }
-
-      return PageBody.isServedFromCache(body.cache);
-    };
+    const isAllowedRevalidatedEmpty = (body: PageBody) =>
+      definition.site.allowRevalidatedEmpty === true &&
+      body.cache.cfCacheStatus?.trim().toUpperCase() === "REVALIDATED" &&
+      (body.cache.ageSeconds === null || body.cache.ageSeconds === 0);
 
     const needsFresh = (body: PageBody, current: ReadOutcome<TRow, TState>) =>
       isCachedGuardFailure(body, current) ||
       (isCarPage &&
         !(page.method === "HEAD" && body.status >= 200 && body.status < 300) &&
         (PageBody.isStaleOrOverAged(body.cache, limits.maxCacheAgeSeconds) ||
-          isUnvalidatedCachedEmpty(body, current)));
+          ((current.cars?.length ?? 0) === 0 &&
+            PageBody.isServedFromCache(body.cache) &&
+            !isAllowedRevalidatedEmpty(body))));
 
     if (pageBody !== null && needsFresh(pageBody, outcome)) {
       if (isPhotoHeadCheck) {
@@ -1115,6 +1120,19 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
       }
 
       (sp ?? yp).emptyUnconfirmed ||= emptyUnconfirmed;
+    }
+
+    if (outcome.cancelKeyPrefixes !== undefined && outcome.cancelKeyPrefixes.length > 0) {
+      const prefixes = outcome.cancelKeyPrefixes;
+
+      for (let i = state.waiting.length - 1; i >= 0; i -= 1) {
+        const queued = state.waiting[i];
+
+        if (queued !== undefined && prefixes.some((prefix) => queued.key.startsWith(prefix))) {
+          state.doneKeySet.add(queued.key);
+          state.waiting.splice(i, 1);
+        }
+      }
     }
 
     const freshNext: PageRequest[] = [];

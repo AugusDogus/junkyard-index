@@ -171,6 +171,7 @@ export interface SiteConfig {
   readonly sharedOriginGroup?: string | undefined;
   readonly transport: TransportKind;
   readonly userAgentProfile?: UserAgentProfile | undefined;
+  readonly allowRevalidatedEmpty?: boolean | undefined;
   readonly sessionBootstrap?:
     | { readonly url: string; readonly acceptStatuses: readonly number[] }
     | undefined;
@@ -209,6 +210,7 @@ export const PageRequest = Schema.Struct({
   allowedStatuses: opt(Schema.Array(Schema.Int)),
   retryableStatuses: opt(Schema.Array(Schema.Int)),
   deferrableStatuses: opt(Schema.Array(Schema.Int)),
+  maxAttempts: opt(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   timeoutMs: opt(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1_000))),
   followRedirects: opt(Schema.Boolean),
   allowCrossHostRedirect: opt(Schema.Boolean),
@@ -499,6 +501,7 @@ export interface ReadOutcome<TRow, TState extends JsonValue | undefined = undefi
   readonly discoveredYards?: readonly YardDefinition[] | undefined;
   readonly next?: readonly PageRequest[] | undefined;
   readonly nextPlacement?: "front" | "back" | undefined;
+  readonly cancelKeyPrefixes?: readonly string[] | undefined;
   readonly claimedTotal?: ClaimedTotal | undefined;
   readonly yardClaimedTotals?: Readonly<Record<string, number>> | undefined;
   readonly unreadable?: UnreadableSlice | undefined;
@@ -544,6 +547,9 @@ export interface SourceDefinition<TRow, TState extends JsonValue | undefined = u
         error: PageTransportErrorInfo,
         ctx: ReadContext<TState>,
       ) => ReadOutcome<TRow, TState> | null)
+    | undefined;
+  readonly finalize?:
+    | ((ctx: ReadContext<TState>) => readonly YardGuardFailure[] | undefined)
     | undefined;
   readonly toVehicle: (row: TRow, yard: YardDefinition) => VehicleResult;
 }

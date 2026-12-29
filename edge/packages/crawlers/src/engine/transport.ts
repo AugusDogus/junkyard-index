@@ -681,6 +681,7 @@ function executePageLoop<TOut, TReadError>(
 
     let attempt = 0;
     const isPhotoHeadCheck = page.method === "HEAD" && page.expectedMime === "image/*";
+    const maxRetries = page.maxAttempts === 1 ? 0 : limits.maxRetries;
 
     const retryOrFail = (f: TransportFailure) =>
       Effect.gen(function* () {
@@ -692,7 +693,7 @@ function executePageLoop<TOut, TReadError>(
             page.retryableStatuses?.includes(f.status) === true);
 
         const delay =
-          attempt >= limits.maxRetries
+          attempt >= maxRetries
             ? null
             : TransportFailure.$is("Timeout")(f) ||
                 TransportFailure.$is("NetworkError")(f) ||

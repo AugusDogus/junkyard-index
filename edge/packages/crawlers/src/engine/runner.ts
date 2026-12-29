@@ -497,8 +497,8 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       const queued = state.waiting[i];
 
       if (
-        queued?.yardCode !== undefined &&
-        state.heldYards.some((e) => e.yardCode === queued.yardCode)
+        queued !== undefined &&
+        pageYardCodes(queued).some((code) => state.heldYards.some((e) => e.yardCode === code))
       ) {
         state.doneKeySet.add(queued.key);
         state.waiting.splice(i, 1);
@@ -515,6 +515,27 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         yield* pack(fresh(progress.restartsThisAttempt, progress.retryLaterCount + 1, true)),
         `Source ${input.definition.source} discovered zero yards.`,
       );
+    }
+
+    const yardCodeSet = new Set(allYards.map((y) => y.code));
+
+    for (const guardFailure of input.definition.finalize?.({
+      state: state.sourceState,
+      priorRun: input.priorState,
+    }) ?? []) {
+      const holdReason =
+        guardFailure.reason === "yard-disabled" ? "owner-or-config-changed" : guardFailure.reason;
+
+      if (
+        yardCodeSet.has(guardFailure.yardCode) &&
+        !state.heldYards.some((e) => e.yardCode === guardFailure.yardCode)
+      ) {
+        state.heldYards.push({
+          yardCode: guardFailure.yardCode,
+          reason: holdReason,
+          detail: guardFailure.detail,
+        });
+      }
     }
 
     const finalized = yield* finalizeRunYards({

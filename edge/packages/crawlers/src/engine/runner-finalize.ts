@@ -626,7 +626,8 @@ function evaluateYard<TState extends JsonValue | undefined>(
 
   const keptVehicles: KeptVehicleRef[] = [];
   const keptVins = new Set<string>();
-  let sliceUnsettled = 0;
+  const unsettledSliceVins = new Set<string>();
+  let sliceClaimedExcess = 0;
 
   const keepPrior = (
     vin: string,
@@ -821,7 +822,11 @@ function evaluateYard<TState extends JsonValue | undefined>(
           `Unreadable slice "${slice.partKey}" matched ${matched.length}/${String(slice.claimedTotal)} prior cars.`,
         );
 
-      sliceUnsettled += Math.max(matched.length, slice.claimedTotal);
+      for (const pv of matched) unsettledSliceVins.add(vinKey(pv.vin));
+
+      if (slice.claimedTotal > matched.length) {
+        sliceClaimedExcess += slice.claimedTotal - matched.length;
+      }
     } else if (slice.emptyUnconfirmed && unique === 0 && matched.length === 0)
       return hold("unreadable-opening", `Slice "${slice.partKey}" empty unconfirmed.`);
 
@@ -833,6 +838,8 @@ function evaluateYard<TState extends JsonValue | undefined>(
         "unreadable-slice",
       );
   }
+
+  const sliceUnsettled = unsettledSliceVins.size + sliceClaimedExcess;
 
   // Exact VIN or exact stock match on a bad row keeps that prior car; nothing else.
   for (const bad of stepState.badRows) {
