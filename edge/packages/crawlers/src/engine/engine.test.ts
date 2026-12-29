@@ -1631,4 +1631,152 @@ describe("request-kind cache policy and content-refusal retry limits", () => {
     expect(transientCalls).toBe(2);
     expect(ChunkRunOutcome.$is("Complete")(recovered)).toBe(true);
   });
+
+  test("multi-host permanent 403 challenge holds only the challenged yard after bounded defers while healthy hosts publish", async () => {
+    const badYard: YardDefinition = { ...YARD, code: "yard-bad", name: "Challenged Yard" };
+    const goodYard: YardDefinition = { ...YARD, code: "yard-good", name: "Healthy Yard" };
+
+    const multiHostSource: SourceDefinition<{ readonly vin: string }> = {
+      source: "hollanderstores",
+      yards: { kind: "static", yards: [badYard, goodYard] },
+      site: {
+        baseUrl: "https://challenged.test",
+        platform: "multi-host-test",
+        transport: "http",
+        limits: { spacingMs: { value: 0, reason: "Zero spacing for multi-host challenge test." } },
+      },
+      start: () => ({
+        pages: [
+          {
+            key: "bad:1",
+            kind: "listing",
+            url: "https://challenged.test/list",
+            expectedMime: "application/json",
+            yardCode: badYard.code,
+          },
+          {
+            key: "good:1",
+            kind: "listing",
+            url: "https://healthy.test/list",
+            expectedMime: "application/json",
+            yardCode: goodYard.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+      read(page, body) {
+        if (page.yardCode === undefined) return {};
+
+        const parsed = Schema.decodeUnknownSync(
+          Schema.fromJsonString(
+            Schema.Struct({ cars: Schema.Array(Schema.Struct({ vin: Schema.String })) }),
+          ),
+        )(body.body);
+
+        return {
+          cars: parsed.cars.map((car) => ({
+            yardCode: page.yardCode ?? badYard.code,
+            identityKey: car.vin,
+            row: car,
+          })),
+        };
+      },
+      toVehicle: (row, yard) =>
+        VehicleResult.accepted(
+          makeVehicle(row.vin, {
+            source: "hollanderstores",
+            locationCode: yard.code,
+            locationName: yard.name,
+          }),
+        ),
+    };
+
+    const requestLog: string[] = [];
+
+    const http = createHttpTransportAdapter(async (input) => {
+      const url = input instanceof URL ? input.href : String(input);
+      requestLog.push(url);
+
+      if (url.startsWith("https://challenged.test")) {
+        return new Response("Just a moment...", {
+          status: 403,
+          headers: { "cf-mitigated": "challenge" },
+        });
+      }
+
+      return new Response(JSON.stringify({ cars: [{ vin: "1HGCM82633A200001" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const partStore = createInMemoryPartStore();
+    let clockMs = Date.parse(`${DAY}T06:00:00.000Z`);
+    let cursor = null;
+    const deferDelays: number[] = [];
+    let finalOutcome: ChunkRunOutcome | null = null;
+
+    for (let step = 0; step < 10; step += 1) {
+      const outcome: ChunkRunOutcome = await Effect.runPromise(
+        runEngineChunk({
+          definition: multiHostSource,
+          day: DAY,
+          runId: "multi-host-permanent-challenge",
+          cursor,
+          partStore,
+          transports: { adapters: new Map([["http", http]]) },
+          now: () => clockMs,
+          sleep: (ms) => Effect.sync(() => void (clockMs += ms)),
+        }),
+      );
+
+      if (ChunkRunOutcome.$is("Defer")(outcome)) {
+        deferDelays.push(outcome.deferMs);
+        clockMs += outcome.deferMs;
+        cursor = outcome.cursor;
+        continue;
+      }
+
+      if (ChunkRunOutcome.$is("Continue")(outcome)) {
+        cursor = outcome.cursor;
+        continue;
+      }
+
+      finalOutcome = outcome;
+      break;
+    }
+
+    // Healthy host ran on the very next request after the first challenge defer (never starved)
+    expect(requestLog[0]).toBe("https://challenged.test/list");
+    expect(requestLog[1]).toBe("https://healthy.test/list");
+    // Bounded 4 challenge defers (5m -> 10m -> 20m -> 40m), then yard-bad isolated on attempt 5
+    expect(deferDelays).toEqual([5 * 60_000, 10 * 60_000, 20 * 60_000, 40 * 60_000]);
+    expect(finalOutcome !== null && ChunkRunOutcome.$is("Complete")(finalOutcome)).toBe(true);
+
+    if (finalOutcome !== null && ChunkRunOutcome.$is("Complete")(finalOutcome)) {
+      const badOutcome = finalOutcome.outcomes.find(
+        (o) => VerifiedYardOutcomes.$is("KeptYard")(o) && o.code === badYard.code,
+      );
+
+      const goodOutcome = finalOutcome.outcomes.find(
+        (o) => VerifiedYardOutcomes.$is("AcceptedYard")(o) && o.yard.code === goodYard.code,
+      );
+
+      expect(badOutcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(badOutcome)).toBe(
+        true,
+      );
+
+      if (badOutcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(badOutcome)) {
+        expect(badOutcome.reason).toBe("transport-blocked");
+      }
+
+      expect(
+        goodOutcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(goodOutcome),
+      ).toBe(true);
+
+      if (goodOutcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(goodOutcome)) {
+        expect(goodOutcome.observedCount).toBe(1);
+      }
+    }
+  });
 });

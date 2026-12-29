@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
-import { Effect, Result } from "effect";
+import { Effect, Fiber, Result } from "effect";
 import { EngineLimits } from "./limits.ts";
 import type { PageRequest, SiteConfig } from "./public.ts";
 import {
@@ -194,6 +194,99 @@ describe("createCurlTransportAdapter", () => {
       }
 
       // Temp directories cleaned up after every request
+      expect(readdirSync(tempRoot)).toEqual([]);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("disables curl URL globbing for literal [1-3] and kills child curl process on Effect fiber interruption", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "curl-harden-test-"));
+    tempDirs.push(tempRoot);
+
+    const seenPaths: string[] = [];
+    let stalledAborted = false;
+
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url);
+        seenPaths.push(`${url.pathname}${url.search}`);
+
+        if (url.pathname === "/stall") {
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                req.signal.addEventListener("abort", () => {
+                  stalledAborted = true;
+
+                  try {
+                    controller.close();
+                  } catch {
+                    // Stream already closed.
+                  }
+                });
+              },
+            }),
+            { status: 200, headers: { "content-type": "text/plain" } },
+          );
+        }
+
+        return new Response("literal-ok", {
+          status: 200,
+          headers: { "content-type": "text/plain" },
+        });
+      },
+    });
+
+    try {
+      const origin = server.url.origin;
+      const adapter = createCurlTransportAdapter({ temporaryRoot: tempRoot });
+
+      // 1. Literal [1-3] and {a,b} arrive intact as a single request (no curl glob expansion)
+      const literalUrl = `${origin}/items?range=[1-3]&set={a,b}`;
+
+      const literalRes = await Effect.runPromise(
+        adapter.send({
+          url: literalUrl,
+          method: "GET",
+          headers: {},
+          timeoutMs: 5_000,
+          maxBodyBytes: 65_536,
+          signal: new AbortController().signal,
+          followRedirects: false,
+        }),
+      );
+
+      expect(literalRes.status).toBe(200);
+      expect(literalRes.body).toBe("literal-ok");
+      expect(seenPaths).toEqual(["/items?range=[1-3]&set={a,b}"]);
+
+      // 2. Interrupting the Effect fiber kills the in-flight curl child immediately
+      const startedAt = Date.now();
+
+      const fiber = Effect.runFork(
+        adapter.send({
+          url: `${origin}/stall`,
+          method: "GET",
+          headers: {},
+          timeoutMs: 30_000,
+          maxBodyBytes: 65_536,
+          signal: new AbortController().signal,
+          followRedirects: false,
+        }),
+      );
+
+      // Give curl a brief moment to connect to /stall before interrupting the fiber
+      await new Promise((r) => setTimeout(r, 150));
+      await Effect.runPromise(Fiber.interrupt(fiber));
+      const elapsedMs = Date.now() - startedAt;
+
+      expect(elapsedMs).toBeLessThan(3_000);
+      // Wait briefly for server socket close notification and temp-dir cleanup
+      await new Promise((r) => setTimeout(r, 100));
+      expect(stalledAborted).toBe(true);
       expect(readdirSync(tempRoot)).toEqual([]);
     } finally {
       server.stop(true);

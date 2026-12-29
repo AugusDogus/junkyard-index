@@ -826,10 +826,15 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
             };
           };
 
-          const deferChallenge = (): PageStepDirective => {
-            const attempts = (state.pageAttempts[page.key] ?? 0) + 1;
-            state.pageAttempts[page.key] = attempts;
-            state.waiting.unshift(page);
+          const deferChallenge = (attempts: number): PageStepDirective => {
+            const pageOrigin = URL.parse(page.url)?.origin ?? null;
+
+            const hasOtherOriginWaiting =
+              pageOrigin !== null &&
+              state.waiting.some((w) => (URL.parse(w.url)?.origin ?? null) !== pageOrigin);
+
+            if (hasOtherOriginWaiting) state.waiting.push(page);
+            else state.waiting.unshift(page);
 
             return {
               kind: "defer",
@@ -843,19 +848,11 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
           };
 
           if (isChallenge) {
-            if (definition.onPageFailure === undefined) return deferChallenge();
-
             const attempts = (state.pageAttempts[page.key] ?? 0) + 1;
             state.pageAttempts[page.key] = attempts;
 
-            if (attempts < limits.maxAttemptsPerPage) {
-              state.waiting.unshift(page);
-
-              return {
-                kind: "defer",
-                deferMs: computeChallengeCooldownMs(err.retryAfterMs, attempts, limits),
-                reason: err.detail,
-              };
+            if (attempts <= limits.maxChallengeDeferrals) {
+              return deferChallenge(attempts);
             }
           } else if (isRateLimited) {
             if (definition.onPageFailure === undefined) return deferPage();
@@ -889,8 +886,6 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
           );
 
           if (recovered === undefined || recovered === null) {
-            if (isChallenge) return deferChallenge();
-
             if (isRateLimited) return deferPage();
 
             return isolateFailedPage(ctx, "transport-blocked", err.detail, "retry-later");

@@ -86,6 +86,9 @@ async function execCurlSingleHop(input: {
 
   const args: string[] = [
     "--disable",
+    "--globoff",
+    "--proto",
+    "=http,https",
     "--silent",
     "--show-error",
     "--max-time",
@@ -112,7 +115,7 @@ async function execCurlSingleHop(input: {
     args.push("--data-binary", "@-");
   }
 
-  args.push(input.url);
+  args.push("--url", input.url);
 
   const { exitCode, stdoutChunks, totalBytes, truncated, stderrText } = await new Promise<{
     readonly exitCode: number | null;
@@ -256,7 +259,8 @@ export function createCurlTransportAdapter(options: CurlTransportOptions = {}): 
     name: "curl",
     send: (req: TransportFetchRequest): Effect.Effect<TransportRawResponse, TransportFailure> =>
       Effect.tryPromise({
-        try: async () => {
+        try: async (fiberSignal) => {
+          const signal = AbortSignal.any([req.signal, fiberSignal]);
           const tempDir = await mkdtemp(join(temporaryRoot, "engine-curl-"));
 
           try {
@@ -273,7 +277,7 @@ export function createCurlTransportAdapter(options: CurlTransportOptions = {}): 
                 body,
                 timeoutMs: req.timeoutMs,
                 maxBodyBytes: req.maxBodyBytes,
-                signal: req.signal,
+                signal,
                 headerPath,
                 curlBinary,
               });
