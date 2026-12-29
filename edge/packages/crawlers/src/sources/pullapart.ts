@@ -8,6 +8,7 @@ const PULLAPART_IMAGE_BASE = "https://imageservice.pullapart.com";
 const ZIPPOPOTAM_BASE = "https://api.zippopotam.us";
 
 const ENRICHMENT_REFRESH_DAYS = 7;
+const ENRICHMENT_HOST_FAILURE_LIMIT = 5;
 const MS_PER_DAY = 86_400_000;
 const ERROR_RETRIEVING_IMAGE = "Error retrieving image";
 
@@ -46,16 +47,6 @@ const PullapartMakeSchema = Engine.Schema.Struct({
   dateCreated: Engine.Schema.String,
 });
 
-const PullapartExtendedInfoFallbackSchema = Engine.Schema.Struct({
-  color: Engine.Schema.optionalKey(Engine.Schema.NullOr(Engine.Schema.String)),
-  exteriorColor: Engine.Schema.optionalKey(Engine.Schema.NullOr(Engine.Schema.String)),
-  trim: Engine.Schema.optionalKey(Engine.Schema.NullOr(Engine.Schema.String)),
-  engine: Engine.Schema.optionalKey(Engine.Schema.NullOr(Engine.Schema.String)),
-  engineDescription: Engine.Schema.optionalKey(Engine.Schema.NullOr(Engine.Schema.String)),
-  transmission: Engine.Schema.optionalKey(Engine.Schema.NullOr(Engine.Schema.String)),
-  transmissionDescription: Engine.Schema.optionalKey(Engine.Schema.NullOr(Engine.Schema.String)),
-});
-
 const PullapartVehicleSchema = Engine.Schema.Struct({
   vinID: Engine.Schema.Number,
   ticketID: Engine.Schema.Number,
@@ -71,7 +62,7 @@ const PullapartVehicleSchema = Engine.Schema.Struct({
   vin: Engine.Schema.String,
   dateYardOn: Engine.Schema.NullOr(Engine.Schema.String),
   vinDecodedId: Engine.Schema.NullOr(Engine.Schema.Number),
-  extendedInfo: Engine.Schema.NullOr(PullapartExtendedInfoFallbackSchema),
+  extendedInfo: Engine.Schema.optionalKey(Engine.Schema.Unknown),
 });
 
 const PullapartVehicleSearchGroupSchema = Engine.Schema.Struct({
@@ -117,8 +108,6 @@ const PullapartZipGeoSchema = Engine.Schema.Struct({
     }),
   ),
 });
-
-type PullapartExtendedInfoFallback = typeof PullapartExtendedInfoFallbackSchema.Type;
 
 type PullapartLocation = typeof PullapartLocationSchema.Type;
 
@@ -182,11 +171,9 @@ type FallbackFields = {
   readonly transmission: string | null;
 };
 
-type PendingEnrichment = {
-  readonly locationID: number;
+type VehicleBaseFields = {
   readonly locID: number;
   readonly ticketID: number;
-  readonly lineID: number;
   readonly locName: string;
   readonly makeID: number;
   readonly makeName: string;
@@ -196,15 +183,24 @@ type PendingEnrichment = {
   readonly row: number | string;
   readonly vin: string;
   readonly dateYardOn: string | null;
+};
+
+type PendingEnrichment = VehicleBaseFields & {
+  readonly locationID: number;
+  readonly lineID: number;
   readonly fallback: FallbackFields;
   readonly detail: StoredExtendedInfo | null;
+  readonly detailFailed: boolean;
 };
 
 type PullapartState = {
   readonly refreshEpochDay: number | null;
   readonly locations: Readonly<Record<string, StoredLocation>>;
   readonly geoByZip: Readonly<Record<string, StoredGeo>>;
-  readonly pending: Readonly<Record<string, PendingEnrichment>>;
+  readonly active: PendingEnrichment | null;
+  readonly queue: readonly PendingEnrichment[];
+  readonly detailFailures: number;
+  readonly imageFailures: number;
 };
 
 type CachedEnrichment = {
@@ -339,19 +335,43 @@ function readDetailNumber(value: number | string | null | undefined): number | n
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function extractFallbackFields(extendedInfo: PullapartExtendedInfoFallback | null): FallbackFields {
-  if (extendedInfo === null) {
+const ExtendedInfoRecordSchema = Engine.Schema.Record(Engine.Schema.String, Engine.Schema.Unknown);
+
+type ExtendedInfoRecord = typeof ExtendedInfoRecordSchema.Type;
+
+const isExtendedInfoRecord = Engine.Schema.is(ExtendedInfoRecordSchema);
+
+const isStringValue = Engine.Schema.is(Engine.Schema.String);
+
+function readExtendedInfoString(
+  record: ExtendedInfoRecord,
+  keys: readonly string[],
+): string | null {
+  for (const key of keys) {
+    const value = record[key];
+
+    if (isStringValue(value)) {
+      const trimmed = value.trim();
+
+      if (trimmed.length > 0) return trimmed;
+    }
+  }
+
+  return null;
+}
+
+function extractFallbackFields(vehicle: PullapartVehicle): FallbackFields {
+  const raw = vehicle.extendedInfo;
+
+  if (!isExtendedInfoRecord(raw)) {
     return { color: null, engine: null, trim: null, transmission: null };
   }
 
   return {
-    color: readDetailString(extendedInfo.color) ?? readDetailString(extendedInfo.exteriorColor),
-    engine:
-      readDetailString(extendedInfo.engine) ?? readDetailString(extendedInfo.engineDescription),
-    trim: readDetailString(extendedInfo.trim),
-    transmission:
-      readDetailString(extendedInfo.transmission) ??
-      readDetailString(extendedInfo.transmissionDescription),
+    color: readExtendedInfoString(raw, ["color", "exteriorColor"]),
+    engine: readExtendedInfoString(raw, ["engine", "engineDescription"]),
+    trim: readExtendedInfoString(raw, ["trim"]),
+    transmission: readExtendedInfoString(raw, ["transmission", "transmissionDescription"]),
   };
 }
 
@@ -492,36 +512,33 @@ const searchRequest = (locationID: number, makeID: number): Engine.PageRequest =
   yardCode: String(locationID),
 });
 
+const pendingKeyOf = (makeID: number, locID: number, ticketID: number, lineID: number): string =>
+  `${makeID}:${locID}:${ticketID}:${lineID}`;
+
 const detailRequest = (
-  locationID: number,
-  locID: number,
-  ticketID: number,
-  lineID: number,
+  entry: Pick<PendingEnrichment, "locationID" | "makeID" | "locID" | "ticketID" | "lineID">,
 ): Engine.PageRequest => ({
-  key: `d:${locID}:${ticketID}:${lineID}`,
+  key: `d:${pendingKeyOf(entry.makeID, entry.locID, entry.ticketID, entry.lineID)}`,
   kind: "detail",
-  url: `${PULLAPART_INVENTORY_BASE}/VehicleExtendedInfo/${locID}/${ticketID}/${lineID}`,
+  url: `${PULLAPART_INVENTORY_BASE}/VehicleExtendedInfo/${entry.locID}/${entry.ticketID}/${entry.lineID}`,
   expectedMime: "application/json",
   allowedStatuses: [404],
   followRedirects: false,
   retryableStatuses: [500],
-  yardCode: String(locationID),
+  yardCode: String(entry.locationID),
 });
 
 const imageRequest = (
-  locationID: number,
-  locID: number,
-  ticketID: number,
-  lineID: number,
+  entry: Pick<PendingEnrichment, "locationID" | "makeID" | "locID" | "ticketID" | "lineID">,
 ): Engine.PageRequest => ({
-  key: `i:${locID}:${ticketID}:${lineID}`,
+  key: `i:${pendingKeyOf(entry.makeID, entry.locID, entry.ticketID, entry.lineID)}`,
   kind: "enrichment",
-  url: `${PULLAPART_IMAGE_BASE}/img/retrieveimage/?locID=${locID}&ticketID=${ticketID}&lineID=${lineID}&programID=35&imageIndex=1`,
+  url: `${PULLAPART_IMAGE_BASE}/img/retrieveimage/?locID=${entry.locID}&ticketID=${entry.ticketID}&lineID=${entry.lineID}&programID=35&imageIndex=1`,
   expectedMime: "application/json",
   allowedStatuses: [404],
   followRedirects: false,
   retryableStatuses: [500],
-  yardCode: String(locationID),
+  yardCode: String(entry.locationID),
 });
 
 function indexPriorByYardVin(
@@ -542,12 +559,13 @@ function indexPriorByYardVin(
   return map;
 }
 
-function resolveCachedEnrichment(
-  row: PullapartVehicle,
+function findPriorEnrichment(
+  vin: string,
+  locID: number,
+  ticketID: number,
   priorByVin: ReadonlyMap<string, Engine.CensusVehicle>,
-  epochDay: number,
 ): CachedEnrichment | null {
-  const rawVin = row.vin.trim();
+  const rawVin = vin.trim();
 
   if (rawVin.length === 0) return null;
 
@@ -555,9 +573,8 @@ function resolveCachedEnrichment(
 
   if (
     existing === undefined ||
-    existing.stockNumber !== String(row.ticketID) ||
-    existing.locationCode !== String(row.locID) ||
-    shouldRefreshPullapartEnrichment(rawVin, epochDay)
+    existing.stockNumber !== String(ticketID) ||
+    existing.locationCode !== String(locID)
   ) {
     return null;
   }
@@ -571,18 +588,232 @@ function resolveCachedEnrichment(
   };
 }
 
-function pendingKeyOf(locID: number, ticketID: number, lineID: number): string {
-  return `${locID}:${ticketID}:${lineID}`;
+function resolveCachedEnrichment(
+  row: PullapartVehicle,
+  priorByVin: ReadonlyMap<string, Engine.CensusVehicle>,
+  epochDay: number,
+): CachedEnrichment | null {
+  const rawVin = row.vin.trim();
+
+  if (rawVin.length === 0 || shouldRefreshPullapartEnrichment(rawVin, epochDay)) return null;
+
+  return findPriorEnrichment(rawVin, row.locID, row.ticketID, priorByVin);
 }
 
-function deletePendingKey(pending: Readonly<Record<string, PendingEnrichment>>, targetKey: string) {
-  const next: Record<string, PendingEnrichment> = {};
+function toRow(
+  source: VehicleBaseFields,
+  location: StoredLocation,
+  geo: StoredGeo,
+  enrichment: {
+    readonly fallback: FallbackFields;
+    readonly detail: StoredExtendedInfo | null;
+    readonly imageUrl: string | null;
+    readonly cached: CachedEnrichment | null;
+  },
+): PullapartRow {
+  return {
+    location,
+    geo,
+    locID: source.locID,
+    ticketID: source.ticketID,
+    locName: source.locName,
+    makeID: source.makeID,
+    makeName: source.makeName,
+    modelID: source.modelID,
+    modelName: source.modelName,
+    modelYear: source.modelYear,
+    row: source.row,
+    vin: source.vin.trim(),
+    dateYardOn: source.dateYardOn,
+    fallback: enrichment.fallback,
+    detail: enrichment.detail,
+    imageUrl: enrichment.imageUrl,
+    cached: enrichment.cached,
+  };
+}
 
-  for (const [k, v] of Object.entries(pending)) {
-    if (k !== targetKey) next[k] = v;
+const isDetailCircuitOpen = (detailFailures: number): boolean =>
+  detailFailures >= ENRICHMENT_HOST_FAILURE_LIMIT;
+
+const isImageCircuitOpen = (imageFailures: number): boolean =>
+  imageFailures >= ENRICHMENT_HOST_FAILURE_LIMIT;
+
+function resolveEntryLocationGeo(
+  state: PullapartState,
+  entry: PendingEnrichment,
+): {
+  readonly locationCode: string;
+  readonly location: StoredLocation;
+  readonly geo: StoredGeo;
+} | null {
+  const locationCode = String(entry.locationID);
+  const location = state.locations[locationCode];
+  const geo = location !== undefined ? state.geoByZip[location.zip5] : undefined;
+
+  if (location === undefined || geo === undefined) return null;
+
+  return { locationCode, location, geo };
+}
+
+function buildEntryObservation(
+  entry: PendingEnrichment,
+  location: StoredLocation,
+  geo: StoredGeo,
+  enrichment: {
+    readonly detail: StoredExtendedInfo | null;
+    readonly imageUrl: string | null;
+    readonly cached: CachedEnrichment | null;
+  },
+): Engine.RawRowObservation<PullapartRow> {
+  const canonicalVin = Engine.inventoryVin(entry.vin, String(entry.modelYear));
+
+  return {
+    yardCode: String(entry.locationID),
+    identityKey: canonicalVin ?? entry.vin,
+    row: toRow(entry, location, geo, {
+      fallback: entry.fallback,
+      detail: enrichment.detail,
+      imageUrl: enrichment.imageUrl,
+      cached: enrichment.cached,
+    }),
+  };
+}
+
+type EnrichmentQueueStep = {
+  readonly cars: readonly Engine.RawRowObservation<PullapartRow>[];
+  readonly next: readonly Engine.PageRequest[] | undefined;
+  readonly active: PendingEnrichment | null;
+  readonly queue: readonly PendingEnrichment[];
+};
+
+function advanceEnrichmentQueue(
+  state: PullapartState,
+  queue: readonly PendingEnrichment[],
+  detailFailures: number,
+  imageFailures: number,
+  priorRun: Engine.PriorRunSnapshot | undefined,
+): EnrichmentQueueStep {
+  if (isDetailCircuitOpen(detailFailures) && isImageCircuitOpen(imageFailures)) {
+    const cars: Engine.RawRowObservation<PullapartRow>[] = [];
+    const priorByYard = new Map<string, ReadonlyMap<string, Engine.CensusVehicle>>();
+
+    for (const entry of queue) {
+      const resolved = resolveEntryLocationGeo(state, entry);
+
+      if (resolved === null) {
+        throw new Error(`Missing location or ZIP geocode for Pull-A-Part vehicle "${entry.vin}".`);
+      }
+
+      let priorByVin = priorByYard.get(resolved.locationCode);
+
+      if (priorByVin === undefined) {
+        priorByVin = indexPriorByYardVin(priorRun, resolved.locationCode);
+        priorByYard.set(resolved.locationCode, priorByVin);
+      }
+
+      const prior = findPriorEnrichment(entry.vin, entry.locID, entry.ticketID, priorByVin);
+
+      cars.push(
+        buildEntryObservation(entry, resolved.location, resolved.geo, {
+          detail: null,
+          imageUrl: prior?.imageUrl ?? null,
+          cached: prior,
+        }),
+      );
+    }
+
+    return { cars, next: undefined, active: null, queue: [] };
   }
 
-  return next;
+  const head = queue[0];
+
+  if (head === undefined) {
+    return { cars: [], next: undefined, active: null, queue: [] };
+  }
+
+  const rest = queue.slice(1);
+
+  if (!isDetailCircuitOpen(detailFailures)) {
+    return { cars: [], next: [detailRequest(head)], active: head, queue: rest };
+  }
+
+  const nextActive: PendingEnrichment = { ...head, detailFailed: true };
+
+  return { cars: [], next: [imageRequest(nextActive)], active: nextActive, queue: rest };
+}
+
+function completeActiveEntry(
+  state: PullapartState,
+  entry: PendingEnrichment,
+  enrichment: {
+    readonly detail: StoredExtendedInfo | null;
+    readonly imageUrl: string | null;
+    readonly cached: CachedEnrichment | null;
+  },
+  counts: { readonly detailFailures: number; readonly imageFailures: number },
+  priorRun: Engine.PriorRunSnapshot | undefined,
+): Engine.ReadOutcome<PullapartRow, PullapartState> | null {
+  const resolved = resolveEntryLocationGeo(state, entry);
+
+  if (resolved === null) return null;
+
+  const car = buildEntryObservation(entry, resolved.location, resolved.geo, enrichment);
+
+  const step = advanceEnrichmentQueue(
+    state,
+    state.queue,
+    counts.detailFailures,
+    counts.imageFailures,
+    priorRun,
+  );
+
+  return {
+    cars: [car, ...step.cars],
+    next: step.next,
+    nextPlacement: step.next !== undefined ? "front" : undefined,
+    state: {
+      ...state,
+      active: step.active,
+      queue: step.queue,
+      detailFailures: counts.detailFailures,
+      imageFailures: counts.imageFailures,
+    },
+  };
+}
+
+function publishFailedEnrichment(
+  state: PullapartState,
+  entry: PendingEnrichment,
+  failedHost: "detail" | "image",
+  priorRun: Engine.PriorRunSnapshot | undefined,
+): Engine.ReadOutcome<PullapartRow, PullapartState> | null {
+  const detailFailures = failedHost === "detail" ? state.detailFailures + 1 : state.detailFailures;
+  const imageFailures = failedHost === "image" ? state.imageFailures + 1 : state.imageFailures;
+  const priorByVin = indexPriorByYardVin(priorRun, String(entry.locationID));
+  const prior = findPriorEnrichment(entry.vin, entry.locID, entry.ticketID, priorByVin);
+  const detailMissing = failedHost === "detail" || entry.detailFailed;
+
+  return completeActiveEntry(
+    state,
+    entry,
+    {
+      detail: detailMissing ? null : entry.detail,
+      imageUrl: prior?.imageUrl ?? null,
+      cached: detailMissing ? prior : null,
+    },
+    { detailFailures, imageFailures },
+    priorRun,
+  );
+}
+
+function readActiveEntry(state: PullapartState, pKey: string): PendingEnrichment | null {
+  const entry = state.active;
+
+  if (entry === null) return null;
+
+  return pendingKeyOf(entry.makeID, entry.locID, entry.ticketID, entry.lineID) === pKey
+    ? entry
+    : null;
 }
 
 export const PULLAPART_SOURCE: Engine.SourceDefinition<PullapartRow, PullapartState> = {
@@ -610,7 +841,10 @@ export const PULLAPART_SOURCE: Engine.SourceDefinition<PullapartRow, PullapartSt
       refreshEpochDay: null,
       locations: {},
       geoByZip: {},
-      pending: {},
+      active: null,
+      queue: [],
+      detailFailures: 0,
+      imageFailures: 0,
     },
   }),
   read(page, body, ctx) {
@@ -721,6 +955,7 @@ export const PULLAPART_SOURCE: Engine.SourceDefinition<PullapartRow, PullapartSt
     if (page.key.startsWith("s:")) {
       const parts = page.key.split(":");
       const locationCode = parts[1] ?? "";
+      const makeCode = parts[2] ?? "";
       const location = ctx.state.locations[locationCode];
 
       if (location === undefined) {
@@ -737,7 +972,23 @@ export const PULLAPART_SOURCE: Engine.SourceDefinition<PullapartRow, PullapartSt
 
       const groups = decodeSearchGroups(body.body);
       const grouped = groups.find((entry) => entry.locationID === location.locationID);
-      const rows = [...(grouped?.exact ?? []), ...(grouped?.other ?? [])];
+
+      if (grouped === undefined) {
+        throw new Error(
+          `Pull-A-Part Vehicle/Search for yard ${locationCode} make ${makeCode} omitted location group ${location.locationID}.`,
+        );
+      }
+
+      const rows = [...grouped.exact, ...grouped.other];
+
+      if (rows.length === 0) {
+        return {
+          empty: {
+            kind: "transient-empty",
+            reason: `Vehicle/Search for yard ${locationCode} make ${makeCode} returned zero rows for a listed make.`,
+          },
+        };
+      }
 
       const uniqueByVin = new Map<string, PullapartVehicle>();
 
@@ -751,37 +1002,25 @@ export const PULLAPART_SOURCE: Engine.SourceDefinition<PullapartRow, PullapartSt
       const epochDay = ctx.state.refreshEpochDay ?? Math.floor(body.fetchedAt / MS_PER_DAY);
       const priorByVin = indexPriorByYardVin(ctx.priorRun, locationCode);
       const immediateCars: Engine.RawRowObservation<PullapartRow>[] = [];
-      const next: Engine.PageRequest[] = [];
-      let nextPending: Record<string, PendingEnrichment> | null = null;
+      const toEnrich: PendingEnrichment[] = [];
+      const seenPendingKeys = new Set<string>();
 
       for (const row of uniqueByVin.values()) {
         const rawVin = row.vin.trim();
         const canonicalVin = Engine.inventoryVin(rawVin, String(row.modelYear));
         const hasMakeAndModel = row.makeName.trim().length > 0 && row.modelName.trim().length > 0;
+        const fallback = extractFallbackFields(row);
 
         if (canonicalVin === null || !hasMakeAndModel) {
           immediateCars.push({
             yardCode: locationCode,
             identityKey: rawVin || `ticket-${row.ticketID}-${row.lineID}`,
-            row: {
-              location,
-              geo,
-              locID: row.locID,
-              ticketID: row.ticketID,
-              locName: row.locName,
-              makeID: row.makeID,
-              makeName: row.makeName,
-              modelID: row.modelID,
-              modelName: row.modelName,
-              modelYear: row.modelYear,
-              row: row.row,
-              vin: rawVin,
-              dateYardOn: row.dateYardOn,
-              fallback: extractFallbackFields(row.extendedInfo),
+            row: toRow(row, location, geo, {
+              fallback,
               detail: null,
               imageUrl: null,
               cached: null,
-            },
+            }),
           });
           continue;
         }
@@ -792,36 +1031,22 @@ export const PULLAPART_SOURCE: Engine.SourceDefinition<PullapartRow, PullapartSt
           immediateCars.push({
             yardCode: locationCode,
             identityKey: canonicalVin,
-            row: {
-              location,
-              geo,
-              locID: row.locID,
-              ticketID: row.ticketID,
-              locName: row.locName,
-              makeID: row.makeID,
-              makeName: row.makeName,
-              modelID: row.modelID,
-              modelName: row.modelName,
-              modelYear: row.modelYear,
-              row: row.row,
-              vin: rawVin,
-              dateYardOn: row.dateYardOn,
-              fallback: extractFallbackFields(row.extendedInfo),
+            row: toRow(row, location, geo, {
+              fallback,
               detail: null,
               imageUrl: cached.imageUrl,
               cached,
-            },
+            }),
           });
           continue;
         }
 
-        const pKey = pendingKeyOf(row.locID, row.ticketID, row.lineID);
-        const currentPending = nextPending ?? ctx.state.pending;
+        const pKey = pendingKeyOf(row.makeID, row.locID, row.ticketID, row.lineID);
 
-        if (currentPending[pKey] !== undefined) continue;
+        if (seenPendingKeys.has(pKey)) continue;
+        seenPendingKeys.add(pKey);
 
-        nextPending ??= { ...ctx.state.pending };
-        nextPending[pKey] = {
+        toEnrich.push({
           locationID: location.locationID,
           locID: row.locID,
           ticketID: row.ticketID,
@@ -835,103 +1060,165 @@ export const PULLAPART_SOURCE: Engine.SourceDefinition<PullapartRow, PullapartSt
           row: row.row,
           vin: rawVin,
           dateYardOn: row.dateYardOn,
-          fallback: extractFallbackFields(row.extendedInfo),
+          fallback,
           detail: null,
-        };
-        next.push(detailRequest(location.locationID, row.locID, row.ticketID, row.lineID));
+          detailFailed: false,
+        });
       }
 
+      if (toEnrich.length === 0) {
+        return {
+          cars: immediateCars,
+          empty: immediateCars.length === 0 ? { kind: "confirmed-empty" } : undefined,
+        };
+      }
+
+      if (ctx.state.active !== null) {
+        return {
+          cars: immediateCars,
+          empty: immediateCars.length === 0 ? { kind: "confirmed-empty" } : undefined,
+          state: { ...ctx.state, queue: [...ctx.state.queue, ...toEnrich] },
+        };
+      }
+
+      const step = advanceEnrichmentQueue(
+        ctx.state,
+        [...ctx.state.queue, ...toEnrich],
+        ctx.state.detailFailures,
+        ctx.state.imageFailures,
+        ctx.priorRun,
+      );
+
+      const allCars = [...immediateCars, ...step.cars];
+
       return {
-        cars: immediateCars,
-        next: next.length > 0 ? next : undefined,
-        nextPlacement: next.length > 0 ? "front" : undefined,
-        empty: immediateCars.length === 0 ? { kind: "confirmed-empty" } : undefined,
-        state: nextPending !== null ? { ...ctx.state, pending: nextPending } : undefined,
+        cars: allCars,
+        next: step.next,
+        nextPlacement: step.next !== undefined ? "front" : undefined,
+        empty: allCars.length === 0 ? { kind: "confirmed-empty" } : undefined,
+        state: {
+          ...ctx.state,
+          active: step.active,
+          queue: step.queue,
+        },
       };
     }
 
     if (page.key.startsWith("d:")) {
       const pKey = page.key.slice(2);
-      const entry = ctx.state.pending[pKey];
+      const entry = readActiveEntry(ctx.state, pKey);
 
-      if (entry === undefined) {
+      if (entry === null) {
         throw new Error(`Missing pending Pull-A-Part vehicle for detail key "${pKey}".`);
       }
 
-      const detail =
-        body.status === 404 ? null : toStoredExtendedInfo(decodeExtendedInfo(body.body));
+      let detail: StoredExtendedInfo | null = null;
+
+      if (body.status !== 404) {
+        try {
+          detail = toStoredExtendedInfo(decodeExtendedInfo(body.body));
+        } catch {
+          const fallbackOutcome = publishFailedEnrichment(ctx.state, entry, "detail", ctx.priorRun);
+
+          if (fallbackOutcome === null) {
+            throw new Error(`Missing location or ZIP geocode for Pull-A-Part detail "${pKey}".`);
+          }
+
+          return fallbackOutcome;
+        }
+      }
+
+      const detailFailures = isDetailCircuitOpen(ctx.state.detailFailures)
+        ? ctx.state.detailFailures
+        : 0;
+
+      if (isImageCircuitOpen(ctx.state.imageFailures)) {
+        const priorByVin = indexPriorByYardVin(ctx.priorRun, String(entry.locationID));
+        const prior = findPriorEnrichment(entry.vin, entry.locID, entry.ticketID, priorByVin);
+
+        const completed = completeActiveEntry(
+          ctx.state,
+          entry,
+          { detail, imageUrl: prior?.imageUrl ?? null, cached: null },
+          { detailFailures, imageFailures: ctx.state.imageFailures },
+          ctx.priorRun,
+        );
+
+        if (completed === null) {
+          throw new Error(`Missing location or ZIP geocode for Pull-A-Part detail "${pKey}".`);
+        }
+
+        return completed;
+      }
 
       return {
-        next: [imageRequest(entry.locationID, entry.locID, entry.ticketID, entry.lineID)],
+        next: [imageRequest(entry)],
         nextPlacement: "front",
         empty: { kind: "confirmed-empty" },
         state: {
           ...ctx.state,
-          pending: {
-            ...ctx.state.pending,
-            [pKey]: { ...entry, detail },
-          },
+          active: { ...entry, detail, detailFailed: false },
+          detailFailures,
         },
       };
     }
 
     if (page.key.startsWith("i:")) {
       const pKey = page.key.slice(2);
-      const entry = ctx.state.pending[pKey];
+      const entry = readActiveEntry(ctx.state, pKey);
 
-      if (entry === undefined) {
+      if (entry === null) {
         throw new Error(`Missing pending Pull-A-Part vehicle for image key "${pKey}".`);
-      }
-
-      const locationCode = String(entry.locationID);
-      const location = ctx.state.locations[locationCode];
-      const geo = location !== undefined ? ctx.state.geoByZip[location.zip5] : undefined;
-
-      if (location === undefined || geo === undefined) {
-        throw new Error(`Missing location or ZIP geocode for Pull-A-Part image "${pKey}".`);
       }
 
       let imageUrl: string | null = null;
 
       if (body.status !== 404) {
-        const imageResponse = decodeImageResponse(body.body);
-        const webPath = imageResponse.webPath.trim();
-        imageUrl = webPath.length > 0 && webPath !== ERROR_RETRIEVING_IMAGE ? webPath : null;
+        try {
+          const imageResponse = decodeImageResponse(body.body);
+          const webPath = imageResponse.webPath.trim();
+          imageUrl = webPath.length > 0 && webPath !== ERROR_RETRIEVING_IMAGE ? webPath : null;
+        } catch {
+          const fallbackOutcome = publishFailedEnrichment(ctx.state, entry, "image", ctx.priorRun);
+
+          if (fallbackOutcome === null) {
+            throw new Error(`Missing location or ZIP geocode for Pull-A-Part image "${pKey}".`);
+          }
+
+          return fallbackOutcome;
+        }
       }
 
-      const canonicalVin = Engine.inventoryVin(entry.vin, String(entry.modelYear));
+      const imageFailures = isImageCircuitOpen(ctx.state.imageFailures)
+        ? ctx.state.imageFailures
+        : 0;
 
-      return {
-        cars: [
-          {
-            yardCode: locationCode,
-            identityKey: canonicalVin ?? entry.vin,
-            row: {
-              location,
-              geo,
-              locID: entry.locID,
-              ticketID: entry.ticketID,
-              locName: entry.locName,
-              makeID: entry.makeID,
-              makeName: entry.makeName,
-              modelID: entry.modelID,
-              modelName: entry.modelName,
-              modelYear: entry.modelYear,
-              row: entry.row,
-              vin: entry.vin,
-              dateYardOn: entry.dateYardOn,
-              fallback: entry.fallback,
-              detail: entry.detail,
-              imageUrl,
-              cached: null,
-            },
-          },
-        ],
-        state: {
-          ...ctx.state,
-          pending: deletePendingKey(ctx.state.pending, pKey),
+      const prior = entry.detailFailed
+        ? findPriorEnrichment(
+            entry.vin,
+            entry.locID,
+            entry.ticketID,
+            indexPriorByYardVin(ctx.priorRun, String(entry.locationID)),
+          )
+        : null;
+
+      const completed = completeActiveEntry(
+        ctx.state,
+        entry,
+        {
+          detail: entry.detailFailed ? null : entry.detail,
+          imageUrl,
+          cached: entry.detailFailed ? prior : null,
         },
-      };
+        { detailFailures: ctx.state.detailFailures, imageFailures },
+        ctx.priorRun,
+      );
+
+      if (completed === null) {
+        throw new Error(`Missing location or ZIP geocode for Pull-A-Part image "${pKey}".`);
+      }
+
+      return completed;
     }
 
     throw new Error(`Unexpected Pull-A-Part page key "${page.key}".`);
@@ -939,37 +1226,20 @@ export const PULLAPART_SOURCE: Engine.SourceDefinition<PullapartRow, PullapartSt
   onPageFailure(page, error, ctx) {
     if (error.rateLimited === true) return null;
 
-    if (!page.key.startsWith("d:") && !page.key.startsWith("i:")) return null;
+    const failedHost = page.key.startsWith("d:")
+      ? "detail"
+      : page.key.startsWith("i:")
+        ? "image"
+        : null;
+
+    if (failedHost === null) return null;
 
     const pKey = page.key.slice(2);
-    const entry = ctx.state.pending[pKey];
+    const entry = readActiveEntry(ctx.state, pKey);
 
-    if (entry === undefined) return null;
+    if (entry === null) return null;
 
-    const yardCode = page.yardCode ?? String(entry.locationID);
-    const canonicalVin = Engine.inventoryVin(entry.vin, String(entry.modelYear));
-
-    return {
-      rejected: [
-        {
-          yardCode,
-          vin: canonicalVin,
-          reason: `Vehicle enrichment failed (${page.kind}) loc=${entry.locID} ticket=${entry.ticketID} line=${entry.lineID}: ${error.detail}`,
-          context: {
-            stockNumber: String(entry.ticketID),
-            partialVin: entry.vin,
-            year: entry.modelYear,
-            make: Engine.normalizeCanonicalMake(entry.makeName),
-            model: entry.modelName.trim(),
-          },
-        },
-      ],
-      empty: { kind: "confirmed-empty" },
-      state: {
-        ...ctx.state,
-        pending: deletePendingKey(ctx.state.pending, pKey),
-      },
-    };
+    return publishFailedEnrichment(ctx.state, entry, failedHost, ctx.priorRun);
   },
   toVehicle(row, yard) {
     const rawVin = row.vin.trim();
@@ -1023,7 +1293,7 @@ export const PULLAPART_SOURCE: Engine.SourceDefinition<PullapartRow, PullapartSt
       model,
       color: row.cached ? (row.cached.color ?? baseColor) : baseColor,
       stockNumber: String(row.ticketID),
-      imageUrl: row.cached ? row.cached.imageUrl : row.imageUrl,
+      imageUrl: row.imageUrl,
       availableDate: normalizePullapartAvailableDate(row.dateYardOn),
       locationCode: yard.code,
       locationName: Engine.YardName.resolve({
