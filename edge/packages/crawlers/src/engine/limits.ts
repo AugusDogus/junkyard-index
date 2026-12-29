@@ -15,6 +15,7 @@ export const ENGINE_LIMITS = {
   spacingMs: 1_500,
   maxPagesPerChunk: 50,
   maxAttemptsPerPage: 3,
+  maxChallengeDeferrals: 4,
   maxRetryLaterAttempts: 4,
   maxCacheAgeSeconds: 43_200,
   chunkWorkBudgetMs: 180_000,
