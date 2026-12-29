@@ -2,10 +2,11 @@ import { activeIngestionSources } from "@junkyard-index/inventory/source";
 import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
 import { afterAll, expect, test } from "bun:test";
-import { Clock, Effect, Schema } from "effect";
+import { Clock, ConfigProvider, Effect, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
+import { refreshSite } from "../site-snapshots/refresh.ts";
 import { statusResponse } from "../status/response.ts";
 import { readSnapshotHealth } from "../status/snapshots.ts";
 import { createYardPageMemory, readYardPage } from "../yard-response.ts";
@@ -674,8 +675,15 @@ const healthySources = Effect.gen(function* () {
     SELECT s, 'status', 'run', 'run', ${at}, 1, repeat('a', 64) FROM jsonb_array_elements_text(${sources}::jsonb) s`;
 });
 
-const readStatus = Effect.fnUntraced(function* (reader: SnapshotReader) {
-  const response = HttpServerResponse.toWeb(yield* statusResponse({ kind: "sources" }, reader));
+const readStatus = Effect.fnUntraced(function* (reader: SnapshotReader, release = 0) {
+  const response = HttpServerResponse.toWeb(
+    yield* statusResponse({ kind: "sources" }, reader).pipe(
+      Effect.provide(
+        ConfigProvider.layer(ConfigProvider.fromUnknown({ SITE_RELEASE: String(release) })),
+      ),
+    ),
+  );
+
   const body: unknown = yield* Effect.promise(() => response.json());
 
   return { http: response.status, body };
@@ -702,8 +710,12 @@ test(
               : store.write(key, bytes),
         });
 
+        yield* syncYardSnapshots(store);
+        yield* refreshSite(store, { refresh: "release", release: 1 });
+        yield* TestClock.adjust("1 minute");
+        yield* publish("1", "Town 1", [{ vin: "1FTFW1ET000000021" }]);
         yield* syncYardSnapshots(failing(["1"]));
-        const missed = new Date(t0).toISOString();
+        const missed = new Date(t0 + 60_000).toISOString();
         yield* TestClock.adjust("59 minutes");
         expect(yield* readStatus(store)).toMatchObject({ http: 200, body: { status: "healthy" } });
         yield* TestClock.adjust("1 minute");
@@ -747,7 +759,12 @@ test(
         const unreadable: SnapshotReader = { read: () => Effect.succeed(null) };
         expect(yield* readStatus(unreadable)).toMatchObject({
           http: 503,
-          body: { status: "stale", stale: [], yardPages: { status: "stale" } },
+          body: {
+            status: "stale",
+            stale: [],
+            yardPages: { status: "stale" },
+            sitePages: { status: "stale" },
+          },
         });
       }),
     ),
@@ -812,6 +829,34 @@ test(
         yield* syncYardSnapshots(store, "stuck");
         expect(yield* statuses).toEqual([200, 200, 404]);
         expect(yield* read(store, former)).toMatchObject(moved);
+      }),
+    ),
+  30_000,
+);
+
+test(
+  "/api/status is degraded once the site pages miss a release for an hour",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const { store } = memorySnapshotStore();
+        yield* healthySources;
+        yield* publish("1", "Elkridge", [{ vin: "1FTFW1ET000000001" }]);
+        yield* syncYardSnapshots(store);
+        yield* refreshSite(store, { refresh: "release", release: t0 });
+        yield* TestClock.adjust("1 day");
+        const deployed = yield* Clock.currentTimeMillis;
+        const status = readStatus(store, deployed);
+        expect(yield* status).toMatchObject({ http: 200, body: { status: "healthy" } });
+        yield* TestClock.adjust("59 minutes");
+        expect(yield* status).toMatchObject({ http: 200, body: { status: "healthy" } });
+        yield* TestClock.adjust("1 minute");
+        expect(yield* status).toMatchObject({
+          http: 200,
+          body: { status: "degraded", sitePages: { status: "degraded", minutesBehind: 60 } },
+        });
+        yield* refreshSite(store, { refresh: "release", release: deployed });
+        expect(yield* status).toMatchObject({ http: 200, body: { status: "healthy" } });
       }),
     ),
   30_000,

@@ -15,7 +15,7 @@ import { chromium, type Browser, type Page } from "playwright-core";
 
 const ORIGIN = "http://marketing-ui.test";
 const MARKETING_DIR = resolve(import.meta.dirname, "../../../../marketing");
-const MARKETING_DIST = join(MARKETING_DIR, "dist");
+const MARKETING_DIST = join(MARKETING_DIR, "dist/client");
 
 const MIME_TYPES = new Map<string, string>([
   [".html", "text/html; charset=utf-8"],

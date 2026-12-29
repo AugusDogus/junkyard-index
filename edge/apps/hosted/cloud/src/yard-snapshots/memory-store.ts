@@ -1,5 +1,5 @@
 import { Clock, Effect } from "effect";
-import type { EdgeCache } from "../infrastructure/yard-document-cache.ts";
+import type { EdgeCache } from "../infrastructure/document-cache.ts";
 import type { SnapshotStore } from "./sync.ts";
 
 /** A snapshot bucket in memory, for tests and local checks. */

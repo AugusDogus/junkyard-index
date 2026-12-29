@@ -50,7 +50,7 @@ export const readDecoded = Effect.fnUntraced(function* <A, E>(
  * Decoded objects this isolate has already read, by key. An object never changes, so a kept copy
  * is always right. It holds finished values only: requests never wait on each other's reads.
  */
-function kept<A, E>(limit: number, decode: (text: string) => Effect.Effect<A, E>) {
+export function kept<A, E>(limit: number, decode: (text: string) => Effect.Effect<A, E>) {
   const values = new Map<string, A>();
 
   return Effect.fnUntraced(function* (reader: SnapshotReader, key: string) {
@@ -80,4 +80,19 @@ export const createYardSnapshots = () => ({
   readContext: kept(64, YardSnapshotFormat.decodeContext),
   // Up to 12,000 cars each, in an isolate with 128 MB.
   readCars: kept(2, YardSnapshotFormat.decodeCars),
+});
+
+/** One of the yard, chain and yard-make lists, current to the last sync. */
+export const readSitemap = Effect.fnUntraced(function* <
+  Name extends "hubs" | "makes" | "chains" | "legacyPypPaths",
+>(reader: SnapshotReader, name: Name) {
+  const { sitemapsKey, decodeSitemaps } = YardSnapshotFormat;
+  const { [name]: list } = yield* readDecoded(reader, sitemapsKey, decodeSitemaps);
+
+  if (list === null)
+    return yield* new SnapshotUnavailable({
+      message: `No ${name} list has been stored yet. The next sync adds it once it is published.`,
+    });
+
+  return list;
 });

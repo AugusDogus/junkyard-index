@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
+import { readSiteIndex } from "../site-snapshots/reader.ts";
 import { createYardSnapshots, type SnapshotReader } from "../yard-snapshots/reader.ts";
 import { outageAfter } from "./outage.ts";
 
@@ -56,5 +57,25 @@ export const readSnapshotHealth = Effect.fnUntraced(function* (
     checked,
     outageAfterStuck,
     yardsStuck,
+  } as const;
+});
+
+/**
+ * Whether the state, city and chain pages show the live release's data. The SitePages Worker
+ * rebuilds them within minutes of a deploy, and until it does they serve the release before.
+ */
+export const readSiteHealth = Effect.fnUntraced(function* (
+  reader: SnapshotReader,
+  release: number,
+  now: number,
+) {
+  const { builtAt, release: built } = yield* readSiteIndex(reader);
+  const minutesBehind = built < release ? minutesSince(release, now) : 0;
+
+  return {
+    status: minutesBehind >= lateAfterMinutes ? "degraded" : "healthy",
+    lateAfterMinutes,
+    builtAt: new Date(builtAt).toISOString(),
+    minutesBehind,
   } as const;
 });

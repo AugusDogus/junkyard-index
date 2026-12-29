@@ -92,7 +92,7 @@ export const publish = Effect.fnUntraced(function* (
   code: string,
   city: string,
   cars: readonly Car[],
-  options: { readonly count?: number } = {},
+  options: { readonly count?: number; readonly name?: string } = {},
 ) {
   const sql = yield* SqlClient.SqlClient;
   const at = yield* Clock.currentTimeMillis;
@@ -100,7 +100,7 @@ export const publish = Effect.fnUntraced(function* (
   const input = {
     source: "pyp" as const,
     code,
-    name: `Pick Your Part - ${city}`,
+    name: `Pick Your Part - ${options.name ?? city}`,
     city,
     state: "MD",
     lat: 39.2,

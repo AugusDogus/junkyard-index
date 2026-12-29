@@ -39,14 +39,20 @@ export const SiteDirectory = Schema.Struct({
 
 export type SiteDirectory = typeof SiteDirectory.Type;
 
-const entries = Schema.Array(DirectoryEntry);
+/** Null when this list was never published. Only a request for it fails. */
+const entries = Schema.NullOr(Schema.Array(DirectoryEntry));
 
 /** The yard, chain and yard-make sitemaps, and where old Pick Your Part links lead. */
 export const DirectorySitemaps = Schema.Struct({
   hubs: entries,
   makes: entries,
   chains: entries,
-  legacyPypPaths: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
+  legacyPypPaths: Schema.NullOr(
+    Schema.Record(
+      Schema.String,
+      Schema.String.check(Schema.isPattern(/^\/junkyards\/[a-z0-9-]+\/[a-z0-9-]+$/u)),
+    ),
+  ),
 });
 
 export const readSiteDirectory = Effect.fnUntraced(function* (now: number) {

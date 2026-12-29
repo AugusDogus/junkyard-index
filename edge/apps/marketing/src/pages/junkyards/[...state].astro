@@ -1,28 +1,12 @@
 ---
-import { ChainPages } from "@junkyard-index/inventory/chain-directory";
-import { RegionPages } from "@junkyard-index/inventory/region-directory";
-import { Schema } from "effect";
 import RegionDirectory from "../../components/RegionDirectory.astro";
 import RegionPage from "../../components/RegionPage.astro";
 
-export function getStaticPaths() {
-  if (process.env.REGION_PAGES === undefined) return [];
-  const pages = Schema.decodeUnknownSync(Schema.fromJsonString(RegionPages))(process.env.REGION_PAGES);
-  const chains = Schema.decodeUnknownSync(Schema.fromJsonString(ChainPages))(process.env.CHAIN_PAGES);
+export const prerender = false;
 
-  return [
-    { params: { state: undefined }, props: { kind: "directory", pages, chains } },
-    ...pages.regions.map((region) => ({
-      params: { state: region.slug },
-      props: { kind: "region", region },
-    })),
-  ];
-}
+const { page } = Astro.locals;
 
-type Props =
-  | { kind: "directory"; pages: typeof RegionPages.Type; chains: typeof ChainPages.Type }
-  | { kind: "region"; region: (typeof RegionPages.Type)["regions"][number] };
-
-const page = Astro.props;
+if (page.kind !== "directory" && page.kind !== "region")
+  throw new Error(`The junkyards route cannot render a ${page.kind} page.`);
 ---
 {page.kind === "directory" ? <RegionDirectory pages={page.pages} chains={page.chains} /> : <RegionPage region={page.region} />}

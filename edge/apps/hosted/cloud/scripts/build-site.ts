@@ -7,7 +7,7 @@ import { assembleCarSitemap, readCarSitemapInput } from "./assemble-car-sitemap.
 
 NodeRuntime.runMain(
   Effect.gen(function* () {
-    const marketing = fileURLToPath(new URL("../../../marketing/dist/", import.meta.url));
+    const marketing = fileURLToPath(new URL("../../../marketing/dist/client/", import.meta.url));
     const digest = yield* Config.option(Config.NonEmptyString("CAR_SITEMAP_SHA256"));
 
     if (Option.isSome(digest)) {

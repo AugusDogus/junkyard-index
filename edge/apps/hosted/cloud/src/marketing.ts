@@ -62,8 +62,10 @@ import { ByteSize, Clock, Config, Effect, Option, Predicate, Schema } from "effe
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { getSessionCookie } from "better-auth/cookies";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
-import { Slug } from "@junkyard-index/inventory/slug";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
+import { serveSitePage } from "./infrastructure/site-page-route.ts";
+import { edgeReader } from "./yard-snapshots/edge-reader.ts";
+import { snapshotReader } from "./yard-snapshots/reader.ts";
 import { serveYardRedirect } from "./infrastructure/yard-redirect.ts";
 import { YardDocument, yardDocument } from "./infrastructure/yard-page-route.ts";
 import {
@@ -71,9 +73,10 @@ import {
   readLastGoodYardDocument,
   readYardWithFallback,
   writeCachedYardDocument,
-} from "./infrastructure/yard-document-cache.ts";
+} from "./infrastructure/document-cache.ts";
 import { applyAutomaticOrigin, lookupZip, readEdgeLocation } from "./dashboard-location.ts";
 import { dashboardAssets, dashboardSite } from "../alchemy.dashboard-assets.ts";
+import { yardSnapshotFill } from "../alchemy.yard-snapshots.ts";
 import { recoverDashboardAsset } from "./infrastructure/read-dashboard-asset.ts";
 import type { ReadBucketClient } from "alchemy/Cloudflare/R2";
 import { Dashboard, type DashboardRenderer } from "./infrastructure/dashboard-worker.ts";
@@ -1636,30 +1639,16 @@ const serve = Effect.fnUntraced(function* (
     if (page) return page;
   }
 
-  const cityDirectory = /^\/junkyards\/([^/]+)\/city\/([^/]+)$/u.exec(path);
-  const cityStateSlug = cityDirectory?.[1] && Slug.decodeUnreserved(cityDirectory[1]);
-  const citySlug = cityDirectory?.[2] && Slug.decodeUnreserved(cityDirectory[2]);
+  if (!destination) {
+    const page = yield* serveSitePage(
+      edgeReader(snapshotReader(archive)),
+      path,
+      request.method,
+      Schema.is(Schema.String)(env.SITE_BUILD) ? env.SITE_BUILD : "",
+      stage === "production" ? undefined : null,
+    ).pipe(Effect.tapCause(reportFailure("marketing.fetch")));
 
-  if (
-    cityStateSlug &&
-    citySlug &&
-    /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(cityStateSlug) &&
-    /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(citySlug)
-  ) {
-    url.pathname = `/junkyards/${cityStateSlug}/city/${citySlug}/index.html`;
-    const page = yield* fetchBinding(assets, url, request.method);
-
-    if (page.status !== 404) return page;
-  }
-
-  const directory = /^(\/(?:chains|junkyards)\/)([^/]+)$/u.exec(path);
-  const directorySlug = directory?.[2] && Slug.decodeUnreserved(directory[2]);
-
-  if (directory?.[1] && directorySlug && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(directorySlug)) {
-    url.pathname = directory[1] + directorySlug + "/index.html";
-    const page = yield* fetchBinding(assets, url, request.method);
-
-    if (page.status !== 404) return page;
+    if (page) return page;
   }
 
   if (destination) url.pathname = "/home/index.html";
@@ -1718,7 +1707,13 @@ export default Marketing.make(
       ...(yield* workerArtifact("MARKETING", "marketing.js")),
       compatibility: marketingCompatibility,
       workersDev: true,
-      env: posthog ? { ...env, JUNKYARD_BUYER_POSTHOG: JSON.stringify(posthog) } : env,
+      env: {
+        ...env,
+        SITE_BUILD: site.hash,
+        // Uploads only after the snapshots this version reads exist.
+        SNAPSHOT_FORMAT: yield* yardSnapshotFill,
+        ...(posthog ? { JUNKYARD_BUYER_POSTHOG: JSON.stringify(posthog) } : undefined),
+      },
       assets: {
         directory: site.outdir,
         hash: site.hash,

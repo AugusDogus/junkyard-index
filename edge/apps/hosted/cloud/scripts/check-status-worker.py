@@ -175,12 +175,13 @@ with tempfile.TemporaryDirectory(prefix="jyi-cutover-status-worker-") as directo
             assert status("/api/status/alerts", 200)["recentIntents"]["delivered"] == 2
             assert status("/api/status/search", 200)["status"] == "healthy"
             assert status("/api/status", 200)["status"] == "healthy"
-            index = snapshots / "yard-snapshots/v1/index.json"
-            index.rename(index.with_suffix(".gone"))
-            unread = status("/api/status", 503)
-            assert unread["yardPages"]["status"] == "stale" and unread["stale"] == [], unread
-            index.with_suffix(".gone").rename(index)
-            assert status("/api/status", 200)["yardPages"]["status"] == "healthy"
+            for pages, prefix in (("yardPages", "yard-snapshots"), ("sitePages", "site-snapshots")):
+                index = next(snapshots.glob(f"{prefix}/*/index.json"))
+                index.rename(index.with_suffix(".gone"))
+                unread = status("/api/status", 503)
+                assert unread[pages]["status"] == "stale" and unread["stale"] == [], unread
+                index.with_suffix(".gone").rename(index)
+                assert status("/api/status", 200)[pages]["status"] == "healthy"
             sql("ALTER TABLE inventory.accepted_census_baseline RENAME TO missing_fixture_table;")
             unavailable = status("/api/status", 503)
             assert unavailable["status"] == "unavailable" and "missing_fixture_table" not in str(unavailable)
@@ -189,4 +190,4 @@ with tempfile.TemporaryDirectory(prefix="jyi-cutover-status-worker-") as directo
             server.wait(timeout=10)
 
 print(f"Source freshness checked {sources['checked']} active providers, outage threshold {sources['outageAfterStale']}.")
-print("Compiled public/private status passed: source degradation/outage/recovery, unreadable yard pages, atomic search receipt invalidation/recovery, overdue matching, aged/failed/recovered alert delivery and redaction.")
+print("Compiled public/private status passed: source degradation/outage/recovery, unreadable yard and site pages, atomic search receipt invalidation/recovery, overdue matching, aged/failed/recovered alert delivery and redaction.")

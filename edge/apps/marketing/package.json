@@ -3,6 +3,11 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./server": {
+      "types": "./server.d.ts",
+      "default": "./dist/server/entry.mjs"
+    },
+    "./site-page": "./src/content/site-page.ts",
     "./font-preloads": "./src/fonts/preloads.ts",
     "./buyer-events": "./src/telemetry/buyer-events.ts",
     "./parts-affiliate": "./src/telemetry/parts-affiliate.ts",
