@@ -244,6 +244,7 @@ export const RIGHTWAY_SOURCE: SourceDefinition<RightwayRow, RightwayState> = {
     transport: "http",
     limits: {
       spacingMs: documentedOverride(1_600, "Rightway legacy 1.6s serial request gap."),
+      notReadMaxRatio: documentedOverride(0.1, "Preserve legacy 10% maximum rejection ratio."),
     },
   },
   start: () => ({

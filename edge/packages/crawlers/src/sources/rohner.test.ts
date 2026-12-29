@@ -205,17 +205,19 @@ describe("rohner unified-engine source", () => {
       transmission: null,
     };
 
-    // Include 4 good vehicles + 1 bad-VIN rejection (20% < 30% unsettled cap).
-    const urls = [1, 2, 3, 4].map((n) => `${ORIGIN}/shop/aa000${n}/`);
+    // Include 9 good vehicles + 1 bad-VIN rejection (10% <= 10% unsettled cap).
+    const goodIds = [1, 2, 3, 4, 5, 6, 7, 8, 10] as const;
+    const urls = goodIds.map((n) => `${ORIGIN}/shop/aa${String(n).padStart(4, "0")}/`);
 
     const multiCatalog = [
       "<!doctype html><html><body>",
-      '<p class="woocommerce-result-count">Showing 1–5 of 5 results</p>',
+      '<p class="woocommerce-result-count">Showing 1–10 of 10 results</p>',
       '<ul class="products">',
-      ...urls.map(
-        (u, i) =>
-          `<li class="product product_cat-vehicles"><a href="${u}"><h2 class="woocommerce-loop-product__title">2015 Ford Focus (AA000${i + 1})</h2></a></li>`,
-      ),
+      ...urls.map((u, i) => {
+        const sku = `AA${String(goodIds[i] ?? 0).padStart(4, "0")}`;
+
+        return `<li class="product product_cat-vehicles"><a href="${u}"><h2 class="woocommerce-loop-product__title">2015 Ford Focus (${sku})</h2></a></li>`;
+      }),
       `<li class="product product_cat-vehicles"><a href="${badVinUrl}"><h2 class="woocommerce-loop-product__title">2015 Ford Focus (AA0009)</h2></a></li>`,
       "</ul>",
       '<nav class="woocommerce-pagination"><span aria-current="page" class="page-numbers current">1</span></nav>',
@@ -227,13 +229,18 @@ describe("rohner unified-engine source", () => {
       "4T1BF1FK5EU100004",
       "1N4AL3AP8DC100005",
       "1G1ZB5ST8LF900001",
+      "1G1ZB5STXLF900002",
+      "1G1ZB5ST1LF900003",
+      "1G1ZB5ST3LF900004",
+      "1G1ZB5ST5LF900005",
+      "1G1ZB5ST7LF900006",
     ] as const;
 
     const res = await Effect.runPromise(
       replayRecordedRun({
         definition: ROHNER_LOW_FLOOR,
         priorState: {
-          priorCountsByYard: new Map([["willmar", 5]]),
+          priorCountsByYard: new Map([["willmar", 10]]),
           priorVehiclesByYard: new Map([["willmar", [priorBadVinCar]]]),
         },
         recording: {
@@ -242,32 +249,84 @@ describe("rohner unified-engine source", () => {
           runId: "rohner-reject-stock",
           pages: [
             htmlPage(`${ORIGIN}/shop/?product-categories=vehicles`, multiCatalog),
-            ...urls.map((u, i) =>
-              htmlPage(
-                u,
-                makeDetail(
-                  u,
-                  `2015 Ford Focus (AA000${i + 1})`,
-                  `AA000${i + 1}`,
-                  goodVins[i] ?? "",
-                ),
-              ),
-            ),
+            ...urls.map((u, i) => {
+              const sku = `AA${String(goodIds[i] ?? 0).padStart(4, "0")}`;
+
+              return htmlPage(u, makeDetail(u, `2015 Ford Focus (${sku})`, sku, goodVins[i] ?? ""));
+            }),
             htmlPage(badVinUrl, makeDetail(badVinUrl, "2015 Ford Focus (AA0009)", "AA0009", "BAD")),
           ],
         },
       }),
     );
 
+    expect(ROHNER_SOURCE.realVinConflictPolicy).toBe("quarantine-on-identity-mismatch");
+    expect(ROHNER_SOURCE.site.limits?.notReadMaxRatio?.value).toBe(0.1);
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
     expect(res.rejectedDetails.length).toBe(1);
     expect(res.rejectedDetails[0]?.context?.stockNumber).toBe("AA0009");
+    expect(res.rejectedDetails[0]?.context?.detailsUrl).toBe(badVinUrl);
 
     if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
       const accepted = res.finalOutcome.outcomes.find(VerifiedYardOutcomes.$is("AcceptedYard"));
 
       expect(accepted?.keptVehicles.map((k) => k.vin)).toEqual(["1FA6P8CF5H5100003"]);
     }
+  });
+
+  test("passes detailsUrl and extraVins on multi-VIN rejected details so matching live VINs quarantine", async () => {
+    const conflictUrl = `${ORIGIN}/shop/aa0099/`;
+
+    const multiVinDetail = [
+      "<!doctype html><html><head>",
+      "<title>2015 Ford Focus (AA0099)</title>",
+      `<link rel="canonical" href="${conflictUrl}" />`,
+      `<meta property="og:url" content="${conflictUrl}" />`,
+      "</head><body>",
+      '<div class="summary entry-summary">',
+      '<h1 class="product_title">2015 Ford Focus (AA0099)</h1>',
+      '<div class="woocommerce-product-details__short-description">Year: 2015<br/>Make: Ford<br/>Model: Focus<br/>VIN: 1HGCM82633A100001<br/>VIN: 1FA6P8CF5H5100003</div>',
+      '<span class="sku">AA0099</span>',
+      `<span class="posted_in"><a href="${ORIGIN}/product-category/vehicles/">Vehicles</a></span>`,
+      "</div></body></html>",
+    ].join("");
+
+    const outcome = await ROHNER_SOURCE.read(
+      {
+        key: `rohner:detail:${conflictUrl}`,
+        kind: "detail",
+        url: conflictUrl,
+        expectedMime: "text/html",
+        yardCode: "willmar",
+      },
+      {
+        finalUrl: conflictUrl,
+        status: 200,
+        fetchedAt: Date.now(),
+        cache: { cfCacheStatus: null, ageSeconds: null },
+        contentType: "text/html",
+        bytes: multiVinDetail.length,
+        body: multiVinDetail,
+      },
+      {
+        state: {
+          expectedTotal: 1,
+          cardsByUrl: {
+            [conflictUrl]: {
+              id: "aa0099",
+              url: conflictUrl,
+              titles: ["2015 Ford Focus (AA0099)"],
+              imageClaims: [],
+            },
+          },
+        },
+      },
+    );
+
+    expect(outcome.rejected?.length).toBe(1);
+    expect(outcome.rejected?.[0]?.vin).toBe("1HGCM82633A100001");
+    expect(outcome.rejected?.[0]?.context?.detailsUrl).toBe(conflictUrl);
+    expect(outcome.rejected?.[0]?.context?.extraVins).toEqual(["1FA6P8CF5H5100003"]);
   });
 
   test("holds the yard when catalog page 4 repeats catalog page 3 product URLs", async () => {

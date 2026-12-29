@@ -149,6 +149,7 @@ export const INDIANRIVER_SOURCE: SourceDefinition<IndianriverRow, IndianriverSta
     userAgentProfile: "bot",
     limits: {
       spacingMs: documentedOverride(2_500, "Indian River legacy 2.5s serial request gap."),
+      notReadMaxRatio: documentedOverride(0.1, "Preserve legacy 10% maximum rejection ratio."),
     },
   },
   start: () => ({

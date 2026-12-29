@@ -536,6 +536,7 @@ function parseDetailAndAssess(raw: string, requestUrl: string, card: WooCardSumm
 
 export const ROHNER_SOURCE: SourceDefinition<RohnerDetailRow, RohnerState> = {
   source: "rohner",
+  realVinConflictPolicy: "quarantine-on-identity-mismatch",
   yards: { kind: "static", yards: [YARD] },
   site: {
     baseUrl: ORIGIN,
@@ -543,6 +544,7 @@ export const ROHNER_SOURCE: SourceDefinition<RohnerDetailRow, RohnerState> = {
     transport: "http",
     limits: {
       spacingMs: documentedOverride(1_600, "Rohner legacy 1.6s serial request gap."),
+      notReadMaxRatio: documentedOverride(0.1, "Preserve legacy 10% maximum rejection ratio."),
     },
   },
   start: () => ({
@@ -645,14 +647,21 @@ export const ROHNER_SOURCE: SourceDefinition<RohnerDetailRow, RohnerState> = {
     }
 
     if (assessed.kind === "rejected") {
+      const vinForReject = assessed.validVinClaims[0] ?? null;
+      const extraVins = assessed.validVinClaims.filter((v) => v !== vinForReject);
+
       return {
         empty: { kind: "confirmed-empty" },
         rejected: [
           {
             yardCode: YARD.code,
-            vin: assessed.validVinClaims.length === 1 ? (assessed.validVinClaims[0] ?? null) : null,
+            vin: vinForReject,
             reason: assessed.reason,
-            context: assessed.context,
+            context: {
+              ...assessed.context,
+              detailsUrl: page.url,
+              extraVins: extraVins.length > 0 ? extraVins : undefined,
+            },
           },
         ],
       };

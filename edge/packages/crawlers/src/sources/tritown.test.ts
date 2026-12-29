@@ -55,9 +55,12 @@ describe("tritown unified-engine source", () => {
       expect(TRITOWN_SOURCE.yards.yards[0]?.initialMinimumCount).toBe(156);
     }
 
-    const ajaxUrl = `${ORIGIN}/?wpcm-ajax=get_vehicle_results&nonce=a1b2c3d4e5&page=1&sort=power_kw-asc`;
+    expect(TRITOWN_SOURCE.site.limits?.notReadMaxRatio?.value).toBe(0.1);
 
-    const listings = [
+    const ajaxUrl1 = `${ORIGIN}/?wpcm-ajax=get_vehicle_results&nonce=a1b2c3d4e5&page=1&sort=power_kw-asc`;
+    const ajaxUrl2 = `${ORIGIN}/?wpcm-ajax=get_vehicle_results&nonce=a1b2c3d4e5&page=2&sort=power_kw-asc`;
+
+    const page1Listings = [
       `<li class="wpcm-listings-item"><a href="${ORIGIN}/vehicle/2014-chevy-cruze/">`,
       `<img class="wpcm-listings-item-image" data-src="${ORIGIN}/wp-content/uploads/2026/12/cruze.jpg" />`,
       "<h3>2014 Chevy Cruze</h3>",
@@ -71,6 +74,24 @@ describe("tritown unified-engine source", () => {
       `<li class="wpcm-listings-item"><a href="${ORIGIN}/vehicle/2017-chevy-malibu/">`,
       "<h3>2017 Chevy Malibu</h3>",
       "<p>Row 5 Vin# 1G1ZB5ST8LF900001</p></a></li>",
+      `<li class="wpcm-listings-item"><a href="${ORIGIN}/vehicle/2018-chevy-impala/">`,
+      "<h3>2018 Chevy Impala</h3>",
+      "<p>Row 6 Vin# 1G1ZB5STXLF900002</p></a></li>",
+    ].join("");
+
+    const page2Listings = [
+      `<li class="wpcm-listings-item"><a href="${ORIGIN}/vehicle/2018-chevy-spark/">`,
+      "<h3>2018 Chevy Spark</h3>",
+      "<p>Row 7 Vin# 1G1ZB5ST1LF900003</p></a></li>",
+      `<li class="wpcm-listings-item"><a href="${ORIGIN}/vehicle/2018-honda-fit/">`,
+      "<h3>2018 Honda Fit</h3>",
+      "<p>Row 8 Vin# 1G1ZB5ST3LF900004</p></a></li>",
+      `<li class="wpcm-listings-item"><a href="${ORIGIN}/vehicle/2018-honda-crv/">`,
+      "<h3>2018 Honda CRV</h3>",
+      "<p>Row 9 Vin# 1G1ZB5ST5LF900005</p></a></li>",
+      `<li class="wpcm-listings-item"><a href="${ORIGIN}/vehicle/2018-honda-odyssey/">`,
+      "<h3>2018 Honda Odyssey</h3>",
+      "<p>Row 10 Vin# 1G1ZB5ST7LF900006</p></a></li>",
       `<li class="wpcm-listings-item"><a href="${ORIGIN}/vehicle/2015-honda-civic__trashed/">`,
       "<h3>2015 Honda Civic</h3>",
       "<p>Row 4 Vin# 1FA6P8CFXH5100003</p></a></li>",
@@ -83,11 +104,21 @@ describe("tritown unified-engine source", () => {
       pages: [
         page(`${ORIGIN}/cars/`, "text/html; charset=UTF-8", CONTEXT_HTML),
         page(
-          ajaxUrl,
+          ajaxUrl1,
           "application/json; charset=UTF-8",
           JSON.stringify({
-            listings,
-            pagination: '<span class="page-numbers current">1</span>',
+            listings: page1Listings,
+            pagination:
+              '<span class="page-numbers current">1</span><a data-page="2">2</a><a class="next" data-page="next">Next</a>',
+          }),
+        ),
+        page(
+          ajaxUrl2,
+          "application/json; charset=UTF-8",
+          JSON.stringify({
+            listings: page2Listings,
+            pagination:
+              '<a class="prev" data-page="prev">Prev</a><a data-page="1">1</a><span class="page-numbers current">2</span>',
           }),
         ),
       ],
@@ -98,8 +129,8 @@ describe("tritown unified-engine source", () => {
     );
 
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
-    expect(res.requestsServed).toBe(2);
-    expect(res.vehicles.length).toBe(4);
+    expect(res.requestsServed).toBe(3);
+    expect(res.vehicles.length).toBe(9);
     expect(res.rejectedDetails.length).toBe(1);
     expect(res.vehicles[0]?.vehicle.make).toBe("Chevrolet");
     expect(res.vehicles[0]?.vehicle.row).toBe("12");

@@ -138,6 +138,8 @@ describe("cars4parts unified-engine source", () => {
     expect(res.vehicles[0]?.vehicle.color).toBe("Silver");
 
     expect(CARS4PARTS_SOURCE.site.userAgentProfile).toBe("bot");
+    expect(CARS4PARTS_SOURCE.realVinConflictPolicy).toBe("quarantine-on-identity-mismatch");
+    expect(CARS4PARTS_SOURCE.site.limits?.notReadMaxRatio?.value).toBe(0.1);
 
     if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
       const armington = res.finalOutcome.outcomes.find(
@@ -197,5 +199,60 @@ describe("cars4parts unified-engine source", () => {
 
     expect(outcome.rejected?.length).toBe(1);
     expect(outcome.rejected?.[0]?.context?.stockNumber).toBe("A100");
+    expect(outcome.rejected?.[0]?.context?.detailsUrl).toBe(donorUrl);
+  });
+
+  test("passes detailsUrl and extraVins when a detail page reports conflicting VINs", async () => {
+    const donorUrl = `${ORIGIN}/inventory/2014-honda-accord-conflict/`;
+
+    const conflictHtml = [
+      "<!doctype html><html><head>",
+      `<link rel="canonical" href="${donorUrl}" />`,
+      `<meta property="og:url" content="${donorUrl}" />`,
+      "</head><body>",
+      '<div id="overview"><h1>2014 Honda Accord</h1><h1>Parting out 2014 Honda Accord</h1><p>Any parts you need. VIN: 1FA6P8CF5H5100003</p></div>',
+      '<div class="below_make"><ul><li><strong>VIN:</strong> 1HGCM82633A100001</li><li><strong>Stock #:</strong> A101</li></ul></div>',
+      '<ul class="quick-list"><li>Armington IL, Ph: 309-392-2000</li></ul>',
+      "</body></html>",
+    ].join("");
+
+    const outcome = await CARS4PARTS_SOURCE.read(
+      {
+        key: `cars4parts:detail:${donorUrl}`,
+        kind: "detail",
+        url: donorUrl,
+        expectedMime: "text/html",
+        yardCode: "armington",
+      },
+      {
+        finalUrl: donorUrl,
+        status: 200,
+        fetchedAt: Date.now(),
+        cache: { cfCacheStatus: null, ageSeconds: null },
+        contentType: "text/html",
+        bytes: conflictHtml.length,
+        body: conflictHtml,
+      },
+      {
+        state: {
+          makes: ["Honda"],
+          totalPages: 1,
+          rowsByUrl: {
+            [donorUrl]: {
+              ymm: "2014 Honda Accord",
+              branchLabel: "Armington IL, Ph: 309-392-2000",
+              branch: "armington",
+              stock: "A101",
+              image: null,
+            },
+          },
+        },
+      },
+    );
+
+    expect(outcome.rejected?.length).toBe(1);
+    expect(outcome.rejected?.[0]?.vin).toBe("1FA6P8CF5H5100003");
+    expect(outcome.rejected?.[0]?.context?.detailsUrl).toBe(donorUrl);
+    expect(outcome.rejected?.[0]?.context?.extraVins).toEqual(["1HGCM82633A100001"]);
   });
 });

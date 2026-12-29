@@ -1,10 +1,12 @@
 import {
   Schema,
   VehicleResult,
+  documentedOverride,
   inventoryVinWithCheckDigit,
   normalizeCanonicalMake,
   type PageRequest,
   type RawRowObservation,
+  type RejectedRowObservation,
   type SourceDefinition,
 } from "../engine/public.ts";
 import { buildWpYard, wpText } from "../platforms/wp-html.ts";
@@ -100,10 +102,20 @@ const SearchEnvelopeSchema = Schema.Struct({
 
 const decodeSearchEnvelope = Schema.decodeUnknownSync(Schema.fromJsonString(SearchEnvelopeSchema));
 
+type LomocaBufferedRow = readonly [
+  id: string,
+  url: string,
+  imageUrl: string | null,
+  title: string,
+  stockNumber: string | null,
+  vin: string | null,
+];
+
 type LomocaState = {
   readonly nonce: string;
   readonly expectedTotal: number | null;
   readonly seenIds: readonly string[];
+  readonly bufferedRows: readonly LomocaBufferedRow[];
 };
 
 export interface LomocaRow {
@@ -281,6 +293,9 @@ export const LOMOCA_SOURCE: SourceDefinition<LomocaRow, LomocaState> = {
     platform: "wp-hny-rest",
     transport: "http",
     userAgentProfile: "bot",
+    limits: {
+      notReadMaxRatio: documentedOverride(0.1, "Preserve legacy 10% maximum rejection ratio."),
+    },
   },
   start: () => ({
     pages: [
@@ -298,7 +313,7 @@ export const LOMOCA_SOURCE: SourceDefinition<LomocaRow, LomocaState> = {
         yardCode: YARD.code,
       },
     ],
-    initialState: { nonce: "", expectedTotal: null, seenIds: [] },
+    initialState: { nonce: "", expectedTotal: null, seenIds: [], bufferedRows: [] },
   }),
   read(page, body, ctx) {
     if (page.kind === "config-guard") {
@@ -310,7 +325,7 @@ export const LOMOCA_SOURCE: SourceDefinition<LomocaRow, LomocaState> = {
 
       return {
         next: [searchPageRequest(1, nonce)],
-        state: { nonce, expectedTotal: null, seenIds: [] },
+        state: { nonce, expectedTotal: null, seenIds: [], bufferedRows: [] },
       };
     }
 
@@ -349,7 +364,7 @@ export const LOMOCA_SOURCE: SourceDefinition<LomocaRow, LomocaState> = {
     }
 
     const seenIds = new Set<string>(ctx.state.seenIds);
-    const cars: RawRowObservation<LomocaRow>[] = [];
+    const bufferedRows: LomocaBufferedRow[] = [...ctx.state.bufferedRows];
 
     for (const item of envelope.items) {
       const id = String(item.id);
@@ -390,18 +405,112 @@ export const LOMOCA_SOURCE: SourceDefinition<LomocaRow, LomocaState> = {
 
       if (isExcludedNonVehicle(row)) continue;
 
+      bufferedRows.push([row.id, row.url, row.imageUrl, row.title, row.stockNumber, row.vin]);
+    }
+
+    if (pageNum < totalPages) {
+      return {
+        bufferedCount: envelope.items.length,
+        next: [searchPageRequest(pageNum + 1, ctx.state.nonce)],
+        state: {
+          nonce: ctx.state.nonce,
+          expectedTotal: total,
+          seenIds: [...seenIds],
+          bufferedRows,
+        },
+      };
+    }
+
+    if (seenIds.size !== total) {
+      throw new Error(
+        `Lomoca collected ${seenIds.size} records across ${totalPages} pages; expected ${total}.`,
+      );
+    }
+
+    const allRows: LomocaRow[] = bufferedRows.map(
+      ([id, url, imageUrl, title, stockNumber, vin]) => ({
+        id,
+        url,
+        imageUrl,
+        title,
+        stockNumber,
+        vin,
+      }),
+    );
+
+    const claims = new Map<string, Set<string>>();
+
+    for (const row of allRows) {
+      const parsed = parseTitle(row.title);
+
+      const vin =
+        row.vin !== null && parsed !== null
+          ? inventoryVinWithCheckDigit(row.vin, parsed.rawYear)
+          : null;
+
+      if (vin !== null && parsed !== null) {
+        const claimSet = claims.get(vin) ?? new Set<string>();
+        claimSet.add(
+          JSON.stringify([
+            parsed.rawYear,
+            normalizeCanonicalMake(parsed.rawMake),
+            parsed.model.toUpperCase(),
+          ]),
+        );
+        claims.set(vin, claimSet);
+      }
+    }
+
+    // Deterministic ordering across identical VINs: highest WP listing id (newest entry) first.
+    const ordered = [...allRows].sort((a, b) => Number(b.id) - Number(a.id));
+
+    const cars: RawRowObservation<LomocaRow>[] = [];
+    const rejected: RejectedRowObservation[] = [];
+
+    for (const row of ordered) {
+      const parsed = parseTitle(row.title);
+
+      const vin =
+        row.vin !== null && parsed !== null
+          ? inventoryVinWithCheckDigit(row.vin, parsed.rawYear)
+          : null;
+
+      if (vin !== null && (claims.get(vin)?.size ?? 0) > 1) {
+        const rawMake = parsed !== null ? cleanUsable(parsed.rawMake) : null;
+
+        rejected.push({
+          yardCode: YARD.code,
+          vin,
+          reason: "Conflicting year/make/model claims for identical VIN.",
+          context: {
+            stockNumber: cleanUsable(row.stockNumber),
+            partialVin: row.vin,
+            year: parsed?.year ?? null,
+            make: rawMake !== null ? normalizeCanonicalMake(rawMake) : null,
+            model: parsed !== null ? cleanUsable(parsed.model) : null,
+            detailsUrl: row.url,
+          },
+        });
+        continue;
+      }
+
       cars.push({
         yardCode: YARD.code,
-        identityKey: row.vin ?? `listing-${id}`,
+        identityKey: row.vin ?? `listing-${row.id}`,
         row,
       });
     }
 
     return {
       cars,
+      rejected,
       empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
-      next: pageNum < totalPages ? [searchPageRequest(pageNum + 1, ctx.state.nonce)] : undefined,
-      state: { nonce: ctx.state.nonce, expectedTotal: total, seenIds: [...seenIds] },
+      state: {
+        nonce: ctx.state.nonce,
+        expectedTotal: total,
+        seenIds: [...seenIds],
+        bufferedRows: [],
+      },
     };
   },
   toVehicle(row, yard) {
@@ -436,6 +545,7 @@ export const LOMOCA_SOURCE: SourceDefinition<LomocaRow, LomocaState> = {
           year: parsed?.year ?? null,
           make: make || null,
           model,
+          detailsUrl: row.url,
         },
       );
     }
@@ -447,6 +557,7 @@ export const LOMOCA_SOURCE: SourceDefinition<LomocaRow, LomocaState> = {
       make,
       model,
       sourceMake: rawMake,
+      sourceModel: model,
       color: null,
       stockNumber: cleanUsable(row.stockNumber),
       imageUrl: row.imageUrl,

@@ -408,6 +408,7 @@ export const ARMY_SOURCE: SourceDefinition<ArmyRow> = {
     userAgentProfile: "bot",
     limits: {
       spacingMs: documentedOverride(1_600, "Army legacy 1.6s serial request gap."),
+      notReadMaxRatio: documentedOverride(0.1, "Preserve legacy 10% maximum rejection ratio."),
     },
   },
   start: () => ({

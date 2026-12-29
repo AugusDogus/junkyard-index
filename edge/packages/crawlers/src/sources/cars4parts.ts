@@ -593,6 +593,7 @@ function parseDetailAndAssess(
 
 export const CARS4PARTS_SOURCE: SourceDefinition<Cars4PartsDetailRow, Cars4PartsState> = {
   source: "cars4parts",
+  realVinConflictPolicy: "quarantine-on-identity-mismatch",
   yards: { kind: "static", yards: YARDS },
   site: {
     baseUrl: ORIGIN,
@@ -601,6 +602,7 @@ export const CARS4PARTS_SOURCE: SourceDefinition<Cars4PartsDetailRow, Cars4Parts
     userAgentProfile: "bot",
     limits: {
       spacingMs: documentedOverride(1_600, "Cars4Parts legacy 1.6s serial request gap."),
+      notReadMaxRatio: documentedOverride(0.1, "Preserve legacy 10% maximum rejection ratio."),
     },
   },
   start: () => ({
@@ -690,15 +692,21 @@ export const CARS4PARTS_SOURCE: SourceDefinition<Cars4PartsDetailRow, Cars4Parts
 
     if (assessed.kind === "rejected") {
       const reason = assessed.reasons.join("; ");
+      const vinForReject = assessed.validVinClaims[0] ?? null;
+      const extraVins = assessed.validVinClaims.filter((v) => v !== vinForReject);
 
       return {
         empty: { kind: "confirmed-empty" },
         rejected: [
           {
             yardCode: meta.branch,
-            vin: assessed.validVinClaims.length === 1 ? (assessed.validVinClaims[0] ?? null) : null,
+            vin: vinForReject,
             reason,
-            context: assessed.context,
+            context: {
+              ...assessed.context,
+              detailsUrl: page.url,
+              extraVins: extraVins.length > 0 ? extraVins : undefined,
+            },
           },
         ],
       };

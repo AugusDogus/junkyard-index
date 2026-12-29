@@ -195,6 +195,7 @@ export const GOPULLIT_SOURCE: SourceDefinition<GopullitRow, GopullitState> = {
         1_250,
         "GO Pull-It rate-limits past 64 req/min; preserve 1.25s spacing.",
       ),
+      notReadMaxRatio: documentedOverride(0.1, "Preserve legacy 10% maximum rejection ratio."),
     },
   },
   start: () => ({
