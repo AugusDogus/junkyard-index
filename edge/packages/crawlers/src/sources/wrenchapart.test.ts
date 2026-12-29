@@ -221,7 +221,16 @@ describe("Wrench-A-Part unified-engine source", () => {
       }),
     );
 
-    expect(ChunkRunOutcome.$is("Failed")(partialRes.finalOutcome)).toBe(true);
+    expect(ChunkRunOutcome.$is("RetryLater")(partialRes.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("RetryLater")(partialRes.finalOutcome)) {
+      const outcome = partialRes.finalOutcome.outcomes[0];
+      expect(outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)).toBe(true);
+
+      if (outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)) {
+        expect(outcome.reason).toBe("transport-blocked");
+      }
+    }
   });
 
   test("retries a transient HTTP 500 in place and recovers the yard cleanly", async () => {

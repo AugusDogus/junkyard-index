@@ -111,6 +111,8 @@ const NextDataSchema = Schema.Struct({
 type LonestarState = {
   readonly expectedTotal: number | null;
   readonly excludedCount: number;
+  readonly seenVinSigs: readonly string[];
+  readonly duplicateCount: number;
 };
 
 const LONESTAR_YARD: YardDefinition = {
@@ -309,8 +311,40 @@ function parseDateEntered(raw: string | null): string | null {
     : null;
 }
 
+function acceptedIdentitySig(row: typeof RecordSchema.Type): string | null {
+  if (
+    row.VIN === null ||
+    row.Yr === null ||
+    row.Yr < 1886 ||
+    row.Yr > 2100 ||
+    row.Stock === null ||
+    !STOCK_RE.test(row.Stock) ||
+    row.GUID === null ||
+    !GUID_RE.test(row.GUID) ||
+    row.Model === null ||
+    row.Manufacturer === null ||
+    cleanOptionalText(row.Make) === null ||
+    cleanOptionalText(row.Model) === null ||
+    cleanOptionalText(row.Manufacturer) === null
+  ) {
+    return null;
+  }
+
+  const vin = inventoryVin(row.VIN, String(row.Yr));
+
+  if (vin === null || /^(.)\1+$/u.test(vin)) return null;
+
+  const manufacturer = resolveMake(row);
+  const model = cleanOptionalText(row.ModelLong) ?? cleanOptionalText(row.Model);
+
+  if (manufacturer === null || model === null) return null;
+
+  return `${vin}|${row.Yr}|${normalizeCanonicalMake(manufacturer).toUpperCase()}|${model.trim().toUpperCase()}|${row.Stock}`;
+}
+
 export const LONESTARIMPORTS_SOURCE: SourceDefinition<typeof RecordSchema.Type, LonestarState> = {
   source: "lonestarimports",
+  realVinConflictPolicy: "quarantine-on-identity-mismatch",
   yards: { kind: "static", yards: [LONESTAR_YARD] },
   site: {
     baseUrl: ORIGIN,
@@ -332,7 +366,7 @@ export const LONESTARIMPORTS_SOURCE: SourceDefinition<typeof RecordSchema.Type, 
   },
   start: () => ({
     pages: [docRequest(0)],
-    initialState: { expectedTotal: null, excludedCount: 0 },
+    initialState: { expectedTotal: null, excludedCount: 0, seenVinSigs: [], duplicateCount: 0 },
   }),
   read(page, body, ctx) {
     if (page.key.startsWith("ls:doc:")) {
@@ -394,7 +428,9 @@ export const LONESTARIMPORTS_SOURCE: SourceDefinition<typeof RecordSchema.Type, 
     }
 
     const cars: RawRowObservation<typeof RecordSchema.Type>[] = [];
+    const seenVinSigs = new Set(ctx.state.seenVinSigs);
     let excludedOnPage = 0;
+    let duplicatesOnPage = 0;
 
     for (const [index, row] of decoded.data.entries()) {
       if (row.Stock !== null && !STOCK_RE.test(row.Stock)) {
@@ -416,6 +452,16 @@ export const LONESTARIMPORTS_SOURCE: SourceDefinition<typeof RecordSchema.Type, 
         continue;
       }
 
+      const identitySig = acceptedIdentitySig(row);
+
+      if (identitySig !== null) {
+        if (seenVinSigs.has(identitySig)) {
+          duplicatesOnPage += 1;
+        } else {
+          seenVinSigs.add(identitySig);
+        }
+      }
+
       const canonicalVin =
         row.VIN !== null && row.Yr !== null ? inventoryVin(row.VIN, String(row.Yr)) : null;
 
@@ -427,6 +473,7 @@ export const LONESTARIMPORTS_SOURCE: SourceDefinition<typeof RecordSchema.Type, 
     }
 
     const excludedCount = ctx.state.excludedCount + excludedOnPage;
+    const duplicateCount = ctx.state.duplicateCount + duplicatesOnPage;
     const isFinal = !pag.hasMore;
 
     return {
@@ -434,11 +481,13 @@ export const LONESTARIMPORTS_SOURCE: SourceDefinition<typeof RecordSchema.Type, 
       empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
       next: isFinal ? [] : [apiRequest(expectedPage + 1)],
       claimedTotal: isFinal
-        ? { scope: "yard", count: Math.max(0, total - excludedCount) }
+        ? { scope: "yard", count: Math.max(0, total - excludedCount - duplicateCount) }
         : undefined,
       state: {
         expectedTotal: total,
         excludedCount,
+        seenVinSigs: isFinal ? [] : [...seenVinSigs],
+        duplicateCount,
       },
     };
   },

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Effect, Schema } from "effect";
 import { VerifiedYardOutcomes } from "../engine/brand.ts";
 import { createInMemoryPhotoMirror } from "../engine/photo-mirror.ts";
-import type { IngestionDay, JsonValue } from "../engine/public.ts";
+import type { CensusVehicle, IngestionDay, JsonValue } from "../engine/public.ts";
 import { ChunkRunOutcome } from "../engine/runner.ts";
 import { replayRecordedRun, type RecordedPageEntry, type RecordedRun } from "../testing/replay.ts";
 import { JACKSUSED_SOURCE } from "./jacksused.ts";
@@ -212,5 +212,127 @@ describe("Jack's Used Auto Parts unified-engine source", () => {
       const o = yardRes.finalOutcome.outcomes[0];
       expect(o !== undefined && VerifiedYardOutcomes.$is("KeptYard")(o)).toBe(true);
     }
+  });
+
+  test("subtracts repeated VINs from last-page claimedTotal so 1 duplicate row does not keep 5 departed cars live, and backs off HTTP 500s across 5m..60m", async () => {
+    const base = makeMultiPageRecording(305);
+
+    const PageObjSchema = Schema.Struct({
+      count: Schema.Int,
+      next: Schema.NullOr(Schema.String),
+      previous: Schema.NullOr(Schema.String),
+      results: Schema.Array(Schema.Record(Schema.String, Schema.Json)),
+    });
+
+    const decodePage = Schema.decodeUnknownSync(Schema.fromJsonString(PageObjSchema));
+
+    // Repeat page 1's first VIN under a distinct UUID on page 3 (305 rows, 304 unique VINs)
+    const dupPages = [...base.pages];
+    const p3 = decodePage(dupPages[2]?.bodyText ?? "{}");
+    const p3Results = [...p3.results];
+
+    if (p3Results[0] !== undefined) {
+      p3Results[0] = { ...p3Results[0], vin: makeValidVin(0) };
+    }
+
+    dupPages[2] = jsonPage(3, { ...p3, results: p3Results });
+
+    const baseline = await Effect.runPromise(
+      replayRecordedRun({
+        definition: JACKSUSED_SOURCE,
+        recording: { ...base, pages: dupPages },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(baseline.finalOutcome)).toBe(true);
+    expect(baseline.vehicles).toHaveLength(304);
+
+    const sampleVehicle = baseline.vehicles[0]?.vehicle;
+    expect(sampleVehicle).toBeDefined();
+
+    if (sampleVehicle === undefined) return;
+
+    const departedVehicles: CensusVehicle[] = Array.from({ length: 5 }, (_, i) => ({
+      ...sampleVehicle,
+      vin: makeValidVin(9_000 + i),
+      stockNumber: `DEP${i}`,
+    }));
+
+    const priorVehicles = [...baseline.vehicles.map((e) => e.vehicle), ...departedVehicles];
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: JACKSUSED_SOURCE,
+        recording: { ...base, pages: dupPages },
+        priorState: {
+          priorCountsByYard: new Map([["cincinnati", priorVehicles.length]]),
+          priorVehiclesByYard: new Map([["cincinnati", priorVehicles]]),
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles).toHaveLength(304);
+
+    if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
+      const outcome = res.finalOutcome.outcomes[0];
+      expect(outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)).toBe(true);
+
+      if (outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)) {
+        expect(outcome.keptVehicles).toHaveLength(0);
+      }
+    }
+
+    // Verify 4 consecutive HTTP 500s defer with 5m -> 15m -> 35m -> 60m schedule and then recover
+    const chunkClocks: number[] = [];
+
+    const errorPage = (pageNum: number): RecordedPageEntry => {
+      const url = `${API_BASE}?page=${pageNum}&page_size=100`;
+
+      return {
+        envelope: {
+          version: 1,
+          source: "jacksused",
+          day: DAY,
+          runId: "ju-backoff",
+          request: { method: "GET", url, requestBody: null },
+          response: {
+            status: 500,
+            finalUrl: url,
+            headers: { "content-type": "text/plain" },
+          },
+        },
+        bodyText: "Internal Server Error",
+      };
+    };
+
+    const backoffRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: JACKSUSED_SOURCE,
+        recording: {
+          ...base,
+          runId: "ju-backoff",
+          pages: [
+            ...base.pages.slice(0, 1),
+            errorPage(2),
+            errorPage(2),
+            errorPage(2),
+            errorPage(2),
+            ...base.pages.slice(1),
+          ],
+        },
+        maxTransientAdvances: 4,
+        onBeforeChunk: (_idx, clockMs) => {
+          chunkClocks.push(clockMs);
+
+          return clockMs;
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(backoffRes.finalOutcome)).toBe(true);
+    expect(backoffRes.deferCount).toBe(4);
+    const elapsedMs = (chunkClocks.at(-1) ?? 0) - (chunkClocks[0] ?? 0);
+    expect(elapsedMs).toBeGreaterThanOrEqual((5 + 15 + 35 + 60) * 60_000);
   });
 });

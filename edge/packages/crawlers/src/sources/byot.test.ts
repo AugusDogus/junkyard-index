@@ -161,32 +161,32 @@ describe("BYOT Auto Parts unified-engine source", () => {
       Model: "ACCORD",
     }));
 
+    const cappedBody = JSON.stringify(cappedArrivals);
+
     const recording: RecordedRun = {
       source: "byot",
       day: DAY,
       runId: "byot-cap",
-      pages: [
-        {
-          envelope: {
-            version: 1,
-            source: "byot",
-            day: DAY,
-            runId: "byot-cap",
-            request: {
-              method: "GET",
-              url: "https://api.byotautoparts.com/inventory/yard/vehicles/recent-arrivals?limit=5000",
-              requestBody: null,
-            },
-            response: {
-              status: 200,
-              finalUrl:
-                "https://api.byotautoparts.com/inventory/yard/vehicles/recent-arrivals?limit=5000",
-              headers: { "content-type": "application/json" },
-            },
+      pages: BYOT_YARD_SPECS.map(() => ({
+        envelope: {
+          version: 1,
+          source: "byot",
+          day: DAY,
+          runId: "byot-cap",
+          request: {
+            method: "GET",
+            url: "https://api.byotautoparts.com/inventory/yard/vehicles/recent-arrivals?limit=5000",
+            requestBody: null,
           },
-          bodyText: JSON.stringify(cappedArrivals),
+          response: {
+            status: 200,
+            finalUrl:
+              "https://api.byotautoparts.com/inventory/yard/vehicles/recent-arrivals?limit=5000",
+            headers: { "content-type": "application/json" },
+          },
         },
-      ],
+        bodyText: cappedBody,
+      })),
     };
 
     const res = await Effect.runPromise(
@@ -200,11 +200,15 @@ describe("BYOT Auto Parts unified-engine source", () => {
     expect(ChunkRunOutcome.$is("Failed")(res.finalOutcome)).toBe(true);
 
     if (ChunkRunOutcome.$is("Failed")(res.finalOutcome)) {
-      const waco = res.finalOutcome.outcomes.find(
-        (o) => VerifiedYardOutcomes.$is("KeptYard")(o) && o.code === "1123",
-      );
+      expect(res.finalOutcome.outcomes).toHaveLength(BYOT_YARD_SPECS.length);
 
-      expect(waco).toBeDefined();
+      for (const spec of BYOT_YARD_SPECS) {
+        const held = res.finalOutcome.outcomes.find(
+          (o) => VerifiedYardOutcomes.$is("KeptYard")(o) && o.code === spec.code,
+        );
+
+        expect(held).toBeDefined();
+      }
     }
   });
 
