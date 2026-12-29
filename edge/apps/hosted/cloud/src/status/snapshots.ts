@@ -60,9 +60,11 @@ export const readSnapshotHealth = Effect.fnUntraced(function* (
   } as const;
 });
 
+const dayMs = 24 * 60 * minute;
+
 /**
- * Whether the home, state, chain, make and model pages show the live release's data. The SitePages Worker
- * rebuilds them within minutes of a deploy, and until it does they serve the release before.
+ * Whether the home, state, chain, make and model pages keep up. The SitePages Worker rebuilds them
+ * within minutes of a deploy, and at least once a day even when no yard publishes.
  */
 export const readSiteHealth = Effect.fnUntraced(function* (
   reader: SnapshotReader,
@@ -70,7 +72,7 @@ export const readSiteHealth = Effect.fnUntraced(function* (
   now: number,
 ) {
   const { builtAt, release: built } = yield* readSiteIndex(reader);
-  const minutesBehind = built < release ? minutesSince(release, now) : 0;
+  const minutesBehind = minutesSince(built < release ? release : builtAt + dayMs, now);
 
   return {
     status: minutesBehind >= lateAfterMinutes ? "degraded" : "healthy",

@@ -15,8 +15,9 @@ class InvalidSiteRefresh extends Schema.TaggedError<InvalidSiteRefresh>()("Inval
 }) {}
 
 /** The one setting for how often site-wide pages change: "release", or a number of minutes. */
-const siteRefresh = Config.String("SITE_REFRESH").pipe(
-  Config.withDefault("release"),
+const siteRefreshSetting = Config.String("SITE_REFRESH").pipe(Config.withDefault("60"));
+
+const siteRefresh = siteRefreshSetting.pipe(
   Effect.flatMap((value) =>
     Option.match(SiteRefresh.parse(value), {
       onNone: () =>
@@ -51,7 +52,7 @@ export default SitePages.make(
       limits: { cpuMs: 300_000 },
       env: {
         ...(yield* telemetryBindings),
-        SITE_REFRESH: yield* Config.String("SITE_REFRESH").pipe(Config.withDefault("release")),
+        SITE_REFRESH: yield* siteRefreshSetting,
         SITE_RELEASE: String(yield* siteRelease),
       },
     };
