@@ -24,7 +24,11 @@ const today = new Date(t0).toISOString().slice(0, 10);
 const readPages = Effect.fnUntraced(function* (store: SnapshotReader) {
   const index = yield* readSiteIndex(store);
 
-  const pages = yield* readDecoded(store, index.directory, SiteSnapshotFormat.decodeDirectory);
+  const pages = yield* readDecoded(
+    store,
+    index.objects.directory,
+    SiteSnapshotFormat.decodeDirectory,
+  );
 
   return { index, ...pages };
 });

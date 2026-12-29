@@ -1,8 +1,8 @@
 import * as Cloudflare from "alchemy/Cloudflare";
 import { retain } from "alchemy/RemovalPolicy";
 
-/** Objects that can always be computed again. */
-export const PAGE_CACHE_PREFIX = "page-cache/v1/";
+// Nothing writes `page-cache/v1/` any more. The rule stays until its last objects expire.
+const PAGE_CACHE_PREFIX = "page-cache/v1/";
 
 const PAGE_CACHE_RETENTION_SECONDS = 60 * 60 * 24 * 7;
 

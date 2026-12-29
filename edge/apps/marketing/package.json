@@ -7,6 +7,9 @@
       "types": "./server.d.ts",
       "default": "./dist/server/entry.mjs"
     },
+    "./make-catalog": "./src/content/make-catalog.ts",
+    "./model-catalog": "./src/content/model-catalog.ts",
+    "./yards-file": "./src/content/yards-file.ts",
     "./site-page": "./src/content/site-page.ts",
     "./font-preloads": "./src/fonts/preloads.ts",
     "./buyer-events": "./src/telemetry/buyer-events.ts",

@@ -2,17 +2,14 @@
 import PublicLayout from "../../layouts/PublicLayout.astro";
 import SiteHead from "../../components/SiteHead.astro";
 import YardMapSection from "../../components/map/YardMapSection.astro";
-import { readLandingCatalog } from "../../content/landing-catalog.ts";
 
-export async function getStaticPaths() {
-  const publication = await readLandingCatalog();
+export const prerender = false;
 
-  if (publication === null) return [];
+const { page: site } = Astro.locals;
 
-  return [{ params: { publication: undefined }, props: { yards: publication.yards } }];
-}
+if (site.kind !== "map") throw new Error(`The map route cannot render a ${site.kind} page.`);
 
-const { yards } = Astro.props;
+const { yards } = site;
 const title = "Salvage Yard Map";
 const description = "Every salvage yard Junkyard Index covers, on one map. Pick a yard for its live inventory, website and directions.";
 ---

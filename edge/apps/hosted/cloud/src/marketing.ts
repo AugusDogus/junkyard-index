@@ -63,7 +63,12 @@ import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effe
 import { getSessionCookie } from "better-auth/cookies";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
-import { serveSitePage } from "./infrastructure/site-page-route.ts";
+import { fetchSiteAsset } from "./infrastructure/site-asset.ts";
+import {
+  readBrowseLinks,
+  serveCarSitemap,
+  serveSitePage,
+} from "./infrastructure/site-page-route.ts";
 import { edgeReader } from "./yard-snapshots/edge-reader.ts";
 import { snapshotReader } from "./yard-snapshots/reader.ts";
 import { serveYardRedirect } from "./infrastructure/yard-redirect.ts";
@@ -93,8 +98,6 @@ import { AccountSettingsAction } from "./account/settings-contract.ts";
 import { protectedRoute, sessionCookie } from "./account/guest-route.ts";
 import { Api, type InventoryReader } from "./infrastructure/api-worker.ts";
 import { Marketing } from "./infrastructure/marketing-worker.ts";
-import { serveModelPage } from "./infrastructure/model-page-route.ts";
-import { fetchSiteAsset, serveMakePage } from "./infrastructure/make-page-route.ts";
 import { legacyInventorySlug } from "./infrastructure/legacy-inventory-route.ts";
 import { sitemapKind } from "./infrastructure/sitemap-route.ts";
 import { readPageArt, withSearchArt } from "./infrastructure/drawing-art.ts";
@@ -238,6 +241,7 @@ const serve = Effect.fnUntraced(function* (
   stage: ReturnType<typeof readStage>,
   affiliateConfig: PartsAffiliateConfig,
 ) {
+  const snapshots = edgeReader(snapshotReader(archive));
   const path = url.pathname;
   const env = yield* Cloudflare.WorkerEnvironment;
   const productionWrites = stage === "production" && env.JUNKYARD_PRODUCTION_WRITES === "true";
@@ -1223,20 +1227,6 @@ const serve = Effect.fnUntraced(function* (
       ? HttpServerResponse.empty({ status: 200, headers: { "content-type": "application/json" } })
       : yield* HttpServerResponse.json({ ok: false });
 
-  const readBrowseAsset = Effect.gen(function* () {
-    const assets = yield* decodeBinding(env.ASSETS);
-
-    const response = yield* fetchBinding(
-      assets,
-      new URL("/build-data/search-browse.json", url.origin),
-      "GET",
-    );
-
-    if (response.status !== 200) return HttpServerResponse.empty({ status: 503 });
-
-    return HttpServerResponse.setHeader(response, "content-type", "application/json");
-  });
-
   const auth = AuthPage.fromPath(path);
 
   const isAdminRoute =
@@ -1339,24 +1329,10 @@ const serve = Effect.fnUntraced(function* (
     let preloadedSearchBody: string | undefined;
     let browseJson: string | null | undefined;
 
-    const readBrowseAssetText = Effect.gen(function* () {
-      const assets = yield* decodeBinding(env.ASSETS);
-      const asset = yield* fetchSiteAsset(assets, url, "/build-data/search-browse.json", "GET");
-
-      if (asset.status !== 200) {
-        yield* Effect.tryPromise({
-          try: () => asset.body?.cancel() ?? Promise.resolve(),
-          catch: () => new AssetUnavailable(),
-        }).pipe(Effect.ignore);
-
-        return null;
-      }
-
-      return yield* Effect.tryPromise({
-        try: () => asset.text(),
-        catch: () => new AssetUnavailable(),
-      });
-    }).pipe(Effect.orElseSucceed(() => null));
+    const readBrowseText = readBrowseLinks(snapshots).pipe(
+      Effect.tapCause(reportFailure("marketing.fetch")),
+      Effect.orElseSucceed(() => null),
+    );
 
     if (
       path === "/search" &&
@@ -1370,7 +1346,7 @@ const serve = Effect.fnUntraced(function* (
 
       const [loadedBrowse, searchRes, savedRes, locationRes] = yield* Effect.all(
         [
-          readBrowseAssetText,
+          readBrowseText,
           api
             .readInventoryBuffered(
               serializeRequestInit(searchApiUrl, {
@@ -1404,7 +1380,7 @@ const serve = Effect.fnUntraced(function* (
         preloadedLocationJson = encodeURIComponent(JSON.stringify(locationRes.value));
       }
     } else if (path === "/search") {
-      browseJson = yield* readBrowseAssetText;
+      browseJson = yield* readBrowseText;
     }
 
     if (overview) headers.set("x-jyi-billing-overview", overview);
@@ -1466,7 +1442,9 @@ const serve = Effect.fnUntraced(function* (
 
     if (url.search) return HttpServerResponse.empty({ status: 404 });
 
-    return yield* readBrowseAsset;
+    return HttpServerResponse.text(yield* readBrowseLinks(snapshots), {
+      contentType: "application/json",
+    });
   }
 
   if (path === "/api/dashboard/search" || path === "/api/dashboard/search-filters") {
@@ -1495,14 +1473,7 @@ const serve = Effect.fnUntraced(function* (
   let missing = !routes.has(path) && !path.startsWith("/_astro/") && !path.startsWith("/assets/");
   const slug = legacyInventorySlug(path);
 
-  if (path === "/cars/sitemap.xml") {
-    const assets = yield* decodeBinding(env.ASSETS);
-    const xml = yield* fetchBinding(assets, new URL(path, url), request.method);
-
-    if (xml.status !== 200) return HttpServerResponse.empty({ status: 503 });
-
-    return HttpServerResponse.setHeader(xml, "content-type", "application/xml");
-  }
+  if (path === "/cars/sitemap.xml") return yield* serveCarSitemap(snapshots, request.method);
 
   if (sitemapKind(path) || slug) {
     const lookup = serializedResponseToHttp(
@@ -1623,25 +1594,11 @@ const serve = Effect.fnUntraced(function* (
     }
   }
 
-  const model = /^\/cars\/([^/]+)\/([^/]+)$/u.exec(path);
-
-  if (model?.[1] && model[2]) {
-    const page = yield* serveModelPage(assets, url, model[1], model[2], request.method);
-
-    if (page) return page;
-  }
-
-  const make = /^\/cars\/([^/]+)$/u.exec(path)?.[1];
-
-  if (make) {
-    const page = yield* serveMakePage(assets, url, make, request.method);
-
-    if (page) return page;
-  }
-
   if (!destination) {
     const page = yield* serveSitePage(
-      edgeReader(snapshotReader(archive)),
+      snapshots,
+      assets,
+      url,
       path,
       request.method,
       Schema.is(Schema.String)(env.SITE_BUILD) ? env.SITE_BUILD : "",
@@ -1652,7 +1609,6 @@ const serve = Effect.fnUntraced(function* (
   }
 
   if (destination) url.pathname = "/home/index.html";
-  else if (path === "/") url.pathname = "/index.html";
   else if (missing) url.pathname = "/404.html";
   else if (documents.has(path)) url.pathname = `${path}/index.html`;
   else if (path === "/opengraph-image") url.pathname = "/social-card.png";

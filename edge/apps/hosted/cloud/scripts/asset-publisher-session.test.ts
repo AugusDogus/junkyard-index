@@ -110,7 +110,7 @@ test("stops on a denied R2 session without issuing another grant", async () => {
   }
 });
 
-test("scopes site-catalog-cache sessions strictly to page-cache/v1/site-catalog/", async () => {
+test("limits a snapshot session to snapshots and the home page's yard list", async () => {
   let grant = "";
 
   const server = Bun.serve({
@@ -134,7 +134,7 @@ test("scopes site-catalog-cache sessions strictly to page-cache/v1/site-catalog/
 
   try {
     await Effect.runPromise(
-      assetPublisherSession(account, bucket, "site-catalog-cache").pipe(
+      assetPublisherSession(account, bucket, "snapshots").pipe(
         Effect.provide(fromApiToken({ apiToken: "fixture-token", apiBaseUrl: server.url.origin })),
         Effect.provide(FetchHttpClient.layer),
       ),
@@ -144,7 +144,7 @@ test("scopes site-catalog-cache sessions strictly to page-cache/v1/site-catalog/
       bucket,
       parentAccessKeyId: "fixture-parent",
       permission: "object-read-write",
-      prefixes: ["page-cache/v1/site-catalog/"],
+      prefixes: ["yard-snapshots/", "site-snapshots/", "v1/_astro/"],
       ttlSeconds: 900,
     });
   } finally {

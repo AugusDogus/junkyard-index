@@ -35,7 +35,6 @@ import { parseInternalYardFeedSlug, readPublicYardFeed } from "./public-yard-fee
 import { ByteSize, Config, Effect, Option, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
-import { readSearchBrowse } from "./search-browse.ts";
 import { requestDatabase } from "./infrastructure/database.ts";
 
 import { hasOracleAccess, oracleKey, oracleKeyName } from "./infrastructure/oracle-access.ts";
@@ -48,7 +47,6 @@ import { receiveNightmailWebhook } from "./infrastructure/nightmail-webhook.ts";
 import { deserializeRequest, serializeResponse } from "./infrastructure/rpc-http.ts";
 import { sitemapKind } from "./infrastructure/sitemap-route.ts";
 import { readDirectorySitemap } from "./directory-sitemap.ts";
-import { readCarSitemap } from "./car-sitemap.ts";
 import { legacyInventorySlug } from "./infrastructure/legacy-inventory-route.ts";
 import { readLegacyInventory } from "./legacy-inventory.ts";
 import { statusPath } from "./status/path.ts";
@@ -262,8 +260,6 @@ export default Api.make(
 
         const ready = req.method === "GET" && path === "/internal/ready";
 
-        const browse = req.method === "GET" && path === "/api/dashboard/search-browse";
-
         const searching =
           req.method === "POST" &&
           (path === "/internal/search" || path === "/internal/buyer-search");
@@ -318,7 +314,6 @@ export default Api.make(
         const bountyShippingYards = read && path === "/api/bounties/shipping-yards";
 
         if (
-          !browse &&
           !dashboardSearch &&
           !yard &&
           !publicYardFeedSlug &&
@@ -347,7 +342,6 @@ export default Api.make(
           caller === "marketing" &&
           !(
             dashboardSearch ||
-            browse ||
             yard ||
             publicYardFeedSlug ||
             yardBountiesSlug ||
@@ -575,19 +569,11 @@ export default Api.make(
               )
             : slug
               ? readLegacyInventory(edgeReader(yardSnapshots), slug)
-              : catalog === "cars"
-                ? readCarSitemap
-                : catalog
-                  ? readDirectorySitemap(edgeReader(yardSnapshots), catalog)
-                  : queryReady;
+              : catalog
+                ? readDirectorySitemap(edgeReader(yardSnapshots), catalog)
+                : queryReady;
 
-        const action = browse
-          ? readSearchBrowse
-          : searching
-            ? querySearch(path)
-            : matching
-              ? queryAlert
-              : directory;
+        const action = searching ? querySearch(path) : matching ? queryAlert : directory;
 
         return yield* action.pipe(
           Effect.provide(database),

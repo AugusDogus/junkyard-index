@@ -12,8 +12,8 @@ class AssetSessionUnavailable extends Schema.TaggedError<AssetSessionUnavailable
 const prefixes = {
   dashboard: ["v1/assets/", "v1/_astro/"],
   "donor-photos": ["donor-photos/"],
-  "site-catalog-cache": ["page-cache/v1/site-catalog/"],
-  snapshots: ["yard-snapshots/", "site-snapshots/"],
+  // The home page's yard list is one of the site's content-named assets.
+  snapshots: ["yard-snapshots/", "site-snapshots/", "v1/_astro/"],
 };
 
 const session = Schema.Struct({

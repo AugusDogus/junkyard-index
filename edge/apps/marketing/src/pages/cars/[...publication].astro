@@ -1,36 +1,19 @@
 ---
-import { MakeBoard } from "@junkyard-index/inventory/car-catalog";
-import { Schema } from "effect";
 import { describeCarBoard } from "../../content/directory-metadata.ts";
-import {
-  readMakeCatalog,
-  topIndexableModels,
-  type CommonModelLink,
-} from "../../content/make-catalog.ts";
 import { siteOrigin } from "../../content/site-origin.ts";
 import InventoryLayout from "../../layouts/InventoryLayout.astro";
 
-export async function getStaticPaths() {
-  const input = process.env.CARS_MAKE_BOARD;
+export const prerender = false;
 
-  if (input === undefined) return [];
-  const board = Schema.decodeUnknownSync(Schema.fromJsonString(MakeBoard))(input);
-  const makeCatalog = await readMakeCatalog();
-  const topModels = makeCatalog ? topIndexableModels(makeCatalog.pages, 18) : [];
+const { page: site } = Astro.locals;
 
-  return [{ params: { publication: undefined }, props: { board, topModels } }];
-}
+if (site.kind !== "cars") throw new Error(`The cars route cannot render a ${site.kind} page.`);
 
-interface Props {
-  board: typeof MakeBoard.Type;
-  topModels: readonly CommonModelLink[];
-}
-
-const common = Astro.props.board.filter((row) => row.common);
-const rare = Astro.props.board.filter((row) => !row.common);
-const { topModels } = Astro.props;
+const { topModels } = site;
+const common = site.board.filter((row) => row.common);
+const rare = site.board.filter((row) => !row.common);
 const columnHeads = ["flex", "hidden sm:flex", "hidden lg:flex"];
-const { title, description } = describeCarBoard(Astro.props.board);
+const { title, description } = describeCarBoard(site.board);
 
 const crumbs = [
   { name: "Home", href: "/" },

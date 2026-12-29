@@ -61,7 +61,7 @@ export const readSnapshotHealth = Effect.fnUntraced(function* (
 });
 
 /**
- * Whether the state, city and chain pages show the live release's data. The SitePages Worker
+ * Whether the home, state, chain, make and model pages show the live release's data. The SitePages Worker
  * rebuilds them within minutes of a deploy, and until it does they serve the release before.
  */
 export const readSiteHealth = Effect.fnUntraced(function* (

@@ -16,7 +16,7 @@ import { createYardSnapshots, type SnapshotReader } from "../yard-snapshots/read
 import { syncYardSnapshots } from "../yard-snapshots/sync.ts";
 import type { EdgeCache } from "./document-cache.ts";
 import { isRestorableGuestPage } from "./marketing-ingress.ts";
-import { serveSitePage } from "./site-page-route.ts";
+import { readBrowseLinks, serveCarSitemap, serveSitePage } from "./site-page-route.ts";
 
 const { run, dispose } = snapshotDatabase();
 
@@ -34,6 +34,19 @@ function memoryCache() {
   };
 }
 
+const url = new URL("https://junkyardindex.com/");
+
+/** The drawing files the site ships with. */
+const assets = {
+  fetch: async (request: Request) => {
+    const file = Bun.file(
+      new URL("../../../../marketing/dist/client" + new URL(request.url).pathname, import.meta.url),
+    );
+
+    return (await file.exists()) ? new Response(file) : new Response(null, { status: 404 });
+  },
+};
+
 const filled = Effect.gen(function* () {
   const memory = memorySnapshotStore();
   yield* publish("1", "Elkridge", [{ vin: "1FTFW1ET000000001" }]);
@@ -50,7 +63,7 @@ const get = Effect.fnUntraced(function* (
   options: { method?: string; release?: string; cache?: EdgeCache } = {},
 ) {
   const { method = "GET", release = "a", cache = null } = options;
-  const response = yield* serveSitePage(store, path, method, release, cache);
+  const response = yield* serveSitePage(store, assets, url, path, method, release, cache);
 
   return response ? yield* Effect.promise(() => HttpServerResponse.toWeb(response).text()) : null;
 });
@@ -78,7 +91,6 @@ test(
           "/junkyards/maryland/city/nope",
           "/junkyards/maryland/town/elkridge",
           "/chains/nope",
-          "/cars",
         ])
           expect(yield* get(store, path)).toBeNull();
       }),
@@ -168,3 +180,125 @@ test("the hub pages keep the header that stops Back from showing an old copy", a
   for (const path of ["/junkyards", "/chains", "/junkyards/texas", "/chains/pick-n-pull"])
     expect(isRestorableGuestPage(path, documents)).toBe(true);
 });
+
+test(
+  "home, map, make and model pages, other spellings and former URLs all come from storage",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const { store, objects } = yield* filled;
+        yield* sql`TRUNCATE inventory.vehicle, inventory.yard_page_publication, inventory.car_sitemap CASCADE`;
+
+        const answer = Effect.fnUntraced(function* (path: string, method = "GET") {
+          const response = yield* serveSitePage(store, assets, url, path, method, "a", null);
+
+          if (!response) return null;
+          const web = HttpServerResponse.toWeb(response);
+
+          return {
+            status: web.status,
+            location: web.headers.get("location"),
+            html: yield* Effect.promise(() => web.text()),
+          };
+        });
+
+        const home = (yield* answer("/"))?.html ?? "";
+        expect(home).toContain("Search every salvage yard at once");
+        // The map on the home page downloads this file by the name the page computes.
+        const [, list = ""] = /data-yards-path="([^"]+)"/u.exec(home) ?? [];
+        expect(list).toMatch(/^\/_astro\/yards\..{8}\.js$/u);
+        expect(objects.has("v1" + list)).toBe(true);
+
+        expect((yield* answer("/map"))?.html).toContain("Salvage yard map");
+        expect((yield* answer("/cars"))?.html).toContain("Junkyard inventory by make");
+        expect((yield* answer("/cars/ford"))?.html).toContain("Ford at junkyards");
+        expect((yield* answer("/cars/ford/f-150"))?.html).toContain("Ford F-150 at junkyards");
+
+        const make = yield* answer("/cars/FORD");
+        expect(make).toMatchObject({ status: 308, location: "/cars/ford" });
+        expect(make?.html).toContain("https://junkyardindex.com/cars/ford");
+        const model = yield* answer("/cars/ford/F150");
+        expect(model).toMatchObject({ status: 308, location: "/cars/ford/f-150" });
+        expect(model?.html).toContain("https://junkyardindex.com/cars/ford/f-150");
+        expect((yield* answer("/cars/FORD", "HEAD"))?.html).toBe("");
+
+        for (const path of ["/cars/not-a-make", "/cars/ford/not-a-model", "/cars/ford/f-150/extra"])
+          expect(yield* answer(path)).toBeNull();
+
+        // Only a slug may be encoded, and a file is never looked up as a page.
+        for (const path of ["/m%61p", "/guides", "/_astro/app.12345678.js"])
+          expect(yield* answer(path)).toBeNull();
+      }),
+    ),
+  60_000,
+);
+
+test(
+  "the pricing page still sells when no snapshot can be read",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const down: SnapshotReader = { read: () => Effect.fail(new Error("R2 is unavailable")) };
+        expect(yield* get(down, "/pricing")).toContain("Search by year range");
+        const { store } = yield* filled;
+        expect(yield* get(store, "/pricing")).toContain("Search by year range");
+      }),
+    ),
+  60_000,
+);
+
+test(
+  "the car sitemap and the search page's links come from storage",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const memory = memorySnapshotStore();
+        const cars = Array.from({ length: 20 }, (_, i) => ({ vin: `1FTFW1ET0000000${10 + i}` }));
+        yield* publish("1", "Elkridge", cars);
+        yield* syncYardSnapshots(memory.store);
+        yield* refreshSite(memory.store, { refresh: "release", release: 1 });
+
+        const sitemap = HttpServerResponse.toWeb(yield* serveCarSitemap(memory.store, "GET"));
+        expect(sitemap.headers.get("content-type")).toStartWith("application/xml");
+        const xml = yield* Effect.promise(() => sitemap.text());
+        expect([...xml.matchAll(/<loc>([^<]+)</gu)].map(([, href]) => href)).toEqual([
+          "https://junkyardindex.com/cars/ford",
+          "https://junkyardindex.com/cars/ford/f-150",
+        ]);
+
+        expect(JSON.parse(yield* readBrowseLinks(memory.store))).toEqual({
+          regions: [{ name: "Maryland", href: "/junkyards/maryland" }],
+          makes: [{ name: "Ford", href: "/cars/ford" }],
+        });
+      }),
+    ),
+  60_000,
+);
+
+test(
+  "home, make and state pages always show the same moment",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const { store } = yield* filled;
+
+        const cars = Effect.gen(function* () {
+          const [home, make, state] = yield* Effect.all([
+            get(store, "/"),
+            get(store, "/cars/ford"),
+            get(store, "/junkyards/maryland"),
+          ]);
+
+          return [home, make, state].map((html) => html?.includes("Laurel"));
+        });
+
+        yield* publish("3", "Laurel", [{ vin: "1FTFW1ET000000003" }]);
+        yield* syncYardSnapshots(store);
+        expect(yield* cars).toEqual([false, false, false]);
+        yield* refreshSite(store, { refresh: "release", release: 2 });
+        expect(yield* cars).toEqual([true, true, true]);
+      }),
+    ),
+  60_000,
+);

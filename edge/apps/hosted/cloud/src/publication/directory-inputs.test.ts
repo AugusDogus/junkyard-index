@@ -2,17 +2,16 @@ import { PgliteClient } from "@effect/sql-pglite";
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
-import { createCrawlerPublication } from "./migrations/crawler-publication.ts";
+import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
 import {
   addLegacyInventoryPaths,
   createDirectorySitemaps,
-} from "./migrations/directory-sitemap.ts";
-import { createInventory } from "./migrations/inventory.ts";
-import { createNativeYardDirectory } from "./migrations/native-yard-directory.ts";
-import { addPublicationClock } from "./migrations/publication-clock.ts";
-import { createYardPageContexts } from "./migrations/yard-page-context.ts";
-import { refreshDirectoryInputs } from "./publication/directory-inputs.ts";
-import { readSiteYards } from "./site-yards.ts";
+} from "../migrations/directory-sitemap.ts";
+import { createInventory } from "../migrations/inventory.ts";
+import { createNativeYardDirectory } from "../migrations/native-yard-directory.ts";
+import { addPublicationClock } from "../migrations/publication-clock.ts";
+import { createYardPageContexts } from "../migrations/yard-page-context.ts";
+import { refreshDirectoryInputs } from "./directory-inputs.ts";
 
 const setupSchema = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -130,83 +129,6 @@ test("refreshDirectoryInputs advances yard check.at on native publish without or
 
       expect(sanAntonio?.check?.at).toBe(freshAt);
       expect(sanAntonio?.publishedAt).toBe(freshAt);
-    }).pipe(Effect.provide(PgliteClient.layer({}))),
-  );
-});
-
-test("readSiteYards uses current_yard_context and fresh crawl_publication committed_at", async () => {
-  await Effect.runPromise(
-    Effect.gen(function* () {
-      yield* setupSchema;
-      const sql = yield* SqlClient.SqlClient;
-      const staleAt = 1_797_059_308_718;
-      const freshAt = 1_797_830_000_000;
-      const sha = "a".repeat(64);
-
-      const taxonomy = JSON.stringify([
-        { key: "ford", name: "Ford", slug: "ford", models: [{ name: "F-150", slug: "f-150" }] },
-      ]);
-
-      yield* sql`INSERT INTO inventory.yard_page_publication(singleton, context_sha256, facts_sha256, captured_at, pages, taxonomy)
-        VALUES(true, ${sha}, ${sha}, ${staleAt}, 1, ${taxonomy}::jsonb)`;
-      yield* sql`INSERT INTO inventory.native_yard_directory(singleton, inputs, committed_at, taxonomy, catalog)
-        VALUES(true, '[]'::jsonb, ${freshAt}, ${taxonomy}::jsonb, '{"hubs":[],"makes":[],"chains":[],"legacyPypPaths":[]}'::jsonb)`;
-
-      yield* sql`INSERT INTO inventory.yard(source, code, name, city, state, lat, lng, updated_at) VALUES
-        ('wrenchapart', 'belton', 'Wrench-A-Part - Belton', 'Belton', 'TX', 31.05, -97.46, ${freshAt}),
-        ('picknpullsa', 'san-antonio', 'PICK-n-PULL San Antonio', 'San Antonio', 'TX', 29.31, -98.58, ${freshAt}),
-        ('ddauto', 'main', 'DD Auto Parts', 'Houston', 'TX', 29.76, -95.36, ${staleAt})`;
-
-      yield* sql`INSERT INTO inventory.native_yard_context(path, source, code, context) VALUES
-        ('/junkyards/texas/wrench-a-part-belton', 'wrenchapart', 'belton',
-         ${JSON.stringify({
-           yard: {
-             source: "wrenchapart",
-             code: "belton",
-             path: { href: "/junkyards/texas/wrench-a-part-belton" },
-             check: { at: staleAt, lastArrivalAt: staleAt },
-           },
-         })}::jsonb),
-        ('/junkyards/texas/pick-n-pull-san-antonio', 'picknpullsa', 'san-antonio',
-         ${JSON.stringify({
-           yard: {
-             source: "picknpullsa",
-             code: "san-antonio",
-             path: { href: "/junkyards/texas/pick-n-pull-san-antonio" },
-             check: { at: null, lastArrivalAt: freshAt },
-           },
-         })}::jsonb),
-        ('/junkyards/texas/dd-auto-parts', 'ddauto', 'main',
-         ${JSON.stringify({
-           yard: {
-             source: "ddauto",
-             code: "main",
-             path: { href: "/junkyards/texas/dd-auto-parts" },
-             check: { at: staleAt, lastArrivalAt: staleAt },
-           },
-         })}::jsonb)`;
-
-      yield* sql`INSERT INTO inventory.crawl_publication(source, yard, day, started_at, digest, accepted, observed, committed_at) VALUES
-        ('wrenchapart', 'belton', '2026-12-21'::date, ${freshAt - 5000}, repeat('a', 64), 100, 100, ${freshAt}),
-        ('picknpullsa', 'san-antonio', '2026-12-21'::date, ${freshAt - 5000}, repeat('b', 64), 100, 100, ${freshAt})`;
-
-      yield* sql`INSERT INTO inventory.vehicle(
-          vin, source, location_code, location_name, location_city, state, state_abbr,
-          year, make, model, lat, lng, first_seen_at, last_seen_at
-        ) VALUES
-          ('1FAHP3FN6BW200001', 'wrenchapart', 'belton', 'Wrench-A-Part - Belton', 'Belton', 'Texas', 'TX',
-           2018, 'Ford', 'F-150', 31.05, -97.46, ${staleAt}, ${freshAt}),
-          ('1FAHP3FN6BW200002', 'picknpullsa', 'san-antonio', 'PICK-n-PULL San Antonio', 'San Antonio', 'Texas', 'TX',
-           2020, 'Ford', 'F-150', 29.31, -98.58, ${freshAt}, ${freshAt}),
-          ('1FAHP3FN6BW200003', 'ddauto', 'main', 'DD Auto Parts', 'Houston', 'Texas', 'TX',
-           2017, 'Ford', 'F-150', 29.76, -95.36, ${staleAt}, ${staleAt})`;
-
-      const yards = yield* readSiteYards([]);
-      const bySource = new Map(yards.map((y) => [y.source, y]));
-
-      expect(bySource.get("wrenchapart")?.check).toEqual({ at: freshAt });
-      expect(bySource.get("picknpullsa")?.check).toEqual({ at: freshAt });
-      expect(bySource.get("ddauto")?.check).toEqual({ at: staleAt });
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 });
