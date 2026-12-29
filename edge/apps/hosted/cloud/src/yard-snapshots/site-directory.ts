@@ -2,12 +2,18 @@ import { MakeHistory } from "@junkyard-index/inventory/make-pages";
 import { DirectoryEntry } from "@junkyard-index/inventory/directory-catalog";
 import { SourcePublications } from "@junkyard-index/inventory/source-visibility";
 import { IngestionSource } from "@junkyard-index/inventory/source";
+import { LandingYardInput } from "@junkyard-index/inventory/landing-page";
+import { YardDirectoryCapture } from "@junkyard-index/inventory/yard-directory";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { readSourcePublicationFacts } from "../search-visibility.ts";
-import { SiteYard } from "../site-yards.ts";
 
 const timestamp = Schema.Finite;
+
+const SiteYard = Schema.Struct({
+  ...LandingYardInput.fields,
+  check: YardDirectoryCapture.fields.yards.value.fields.check,
+});
 
 /**
  * Everything the site-wide pages need that is not a car, read in the same transaction as the

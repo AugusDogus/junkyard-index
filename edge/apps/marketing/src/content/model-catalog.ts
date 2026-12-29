@@ -1,33 +1,8 @@
-import { ModelDetail } from "@junkyard-index/inventory/model-detail";
-import { ModelRoutes } from "@junkyard-index/inventory/model-route";
+import type { ModelDetail } from "@junkyard-index/inventory/model-detail";
+import { YardListing } from "@junkyard-index/inventory/yard-listing";
 import { YardFreshness } from "@junkyard-index/inventory/yard-freshness";
-import { Schema } from "effect";
-import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { neededForList, standInFor } from "../components/stand-in/stand-in-for.ts";
 import { count, date, plural } from "./inventory-format.ts";
-
-const catalog = Schema.fromJsonString(
-  Schema.Struct({
-    capturedAt: Schema.Int,
-    pages: Schema.NonEmptyArray(ModelDetail),
-    routes: ModelRoutes,
-  }),
-);
-
-export async function readModelCatalog() {
-  if (process.env.MODEL_CATALOG_SHA256 === undefined) return null;
-
-  const hash = Schema.decodeUnknownSync(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)))(
-    process.env.MODEL_CATALOG_SHA256,
-  );
-
-  const body = await readFile(".astro/" + hash + ".json", "utf8");
-
-  if (createHash("sha256").update(body).digest("hex") !== hash)
-    throw new Error("Model catalog checksum mismatch. Rebuild the verified inventory input.");
-
-  return Schema.decodeUnknownSync(catalog)(body);
-}
 
 export type ModelPage = typeof ModelDetail.Type;
 
@@ -85,4 +60,40 @@ export function modelRegions(yards: readonly ModelYard[]) {
   }
 
   return [...groups.entries()].sort(([left], [right]) => left.localeCompare(right));
+}
+
+/** The newest cars on a model page, each with its yard and the drawing it needs. */
+export function modelArrivals(page: ModelPage) {
+  const byYard = new Map(page.yards.map((y) => [y.source + ":" + y.code, y]));
+
+  const arrivals = page.arrivals
+    .map((row) => ({
+      row,
+      vehicle: YardListing.vehicle(row),
+      yard: byYard.get(row.source + ":" + row.location_code),
+    }))
+    .sort((a, b) => YardListing.newestFirst(a.vehicle, b.vehicle));
+
+  const bodyTypes = new Map(Object.entries(page.bodyTypes ?? {}));
+
+  const standIns = new Map(
+    arrivals.flatMap(({ vehicle, row }) => {
+      const standIn = standInFor(
+        vehicle,
+        { source: row.source, code: row.location_code, state: row.state_abbr },
+        bodyTypes,
+      );
+
+      return standIn ? [[vehicle.id, standIn] as const] : [];
+    }),
+  );
+
+  return {
+    arrivals,
+    standIns,
+    drawings: neededForList(
+      arrivals.map(({ vehicle }) => vehicle),
+      standIns,
+    ),
+  };
 }

@@ -1,28 +1,14 @@
 ---
 import SiteHead from "../../../../components/SiteHead.astro";
-import {
-  readModelCatalog,
-  describeModel,
-  type ModelPage,
-} from "../../../../content/model-catalog.ts";
+import { describeModel } from "../../../../content/model-catalog.ts";
 
-export async function getStaticPaths() {
-  const catalog = await readModelCatalog();
+export const prerender = false;
 
-  return (
-    catalog?.pages.map((page) => ({
-      params: { make: page.make.slug, model: page.model.slug },
-      props: { page, now: catalog.capturedAt },
-    })) ?? []
-  );
-}
+const { page: site } = Astro.locals;
 
-interface Props {
-  page: ModelPage;
-  now: number;
-}
+if (site.kind !== "model") throw new Error(`The model redirect route cannot render a ${site.kind} page.`);
 
-const { page, now } = Astro.props;
+const { page, now } = site;
 const { title, description } = describeModel(page, now);
 ---
 

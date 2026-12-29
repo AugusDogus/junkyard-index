@@ -1,5 +1,4 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -10,7 +9,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { extname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
+import { LandingPage } from "@junkyard-index/inventory/landing-page";
+import { yardsFile } from "@junkyard-index/marketing/yards-file";
+import { Schema } from "effect";
 import { chromium, type Browser, type Page } from "playwright-core";
 
 const ORIGIN = "http://marketing-ui.test";
@@ -160,31 +162,34 @@ function findChromium(): string | undefined {
   return undefined;
 }
 
-function buildMarketingWithFixture(): () => void {
-  const payload = JSON.stringify(LANDING_FIXTURE);
-  const digest = createHash("sha256").update(payload).digest("hex");
-  const astroDir = join(MARKETING_DIR, ".astro");
-  const fixturePath = join(astroDir, `${digest}.json`);
-  mkdirSync(astroDir, { recursive: true });
-  writeFileSync(fixturePath, payload);
+/** Builds the site, and renders the fixture pages the way the Marketing Worker does. */
+async function buildMarketingWithFixture(): Promise<() => void> {
+  const result = spawnSync("bun", ["run", "build"], { cwd: MARKETING_DIR, stdio: "pipe" });
 
-  const result = spawnSync("bun", ["run", "build"], {
-    cwd: MARKETING_DIR,
-    env: {
-      ...process.env,
-      LANDING_CATALOG_SHA256: digest,
-    },
-    stdio: "pipe",
-  });
-
-  if (result.status !== 0) {
-    rmSync(fixturePath, { force: true });
+  if (result.status !== 0)
     throw new Error(
-      `Marketing fixture build failed (exit ${result.status ?? 1}):\n${result.stderr.toString()}`,
+      `Marketing build failed (exit ${result.status ?? 1}):\n${result.stderr.toString()}`,
     );
+
+  const { renderSitePage } = await import("@junkyard-index/marketing/server");
+  const inventory = Schema.decodeUnknownSync(LandingPage)(LANDING_FIXTURE);
+  const list = yardsFile(inventory.yards);
+
+  const files = [
+    ["index.html", await renderSitePage("/", { kind: "landing", inventory, topModels: [] })],
+    ["map/index.html", await renderSitePage("/map", { kind: "map", yards: inventory.yards })],
+    ["pricing/index.html", await renderSitePage("/pricing", { kind: "pricing", regions: null })],
+    [list.path.slice(1), list.body],
+  ] as const;
+
+  for (const [name, body] of files) {
+    mkdirSync(dirname(join(MARKETING_DIST, name)), { recursive: true });
+    writeFileSync(join(MARKETING_DIST, name), body);
   }
 
-  return () => rmSync(fixturePath, { force: true });
+  return () => {
+    for (const [name] of files) rmSync(join(MARKETING_DIST, name), { force: true });
+  };
 }
 
 interface MarketingStateCase {
@@ -997,7 +1002,7 @@ async function writeSpriteSheet(
 const sheetsIdx = process.argv.indexOf("--sheets");
 const sheetsDir = sheetsIdx !== -1 ? process.argv[sheetsIdx + 1] : undefined;
 
-const cleanupFixture = buildMarketingWithFixture();
+const cleanupFixture = await buildMarketingWithFixture();
 const executablePath = findChromium();
 
 const browser = await chromium.launch({

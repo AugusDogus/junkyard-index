@@ -33,10 +33,9 @@ import {
   stageSourceCensusPart,
 } from "../src/publication/source.ts";
 import { readMakeRollups } from "../src/make-rollups.ts";
-import { readSiteCarSitemap } from "../src/site-car-sitemap.ts";
-import { readSiteYards } from "../src/site-yards.ts";
 import { readYardPage } from "../src/yard-response.ts";
 import { memorySnapshotStore } from "../src/yard-snapshots/memory-store.ts";
+import { readSiteDirectory } from "../src/yard-snapshots/site-directory.ts";
 import { syncYardSnapshots } from "../src/yard-snapshots/sync.ts";
 
 const socket = Schema.decodeUnknownSync(
@@ -238,6 +237,7 @@ const verify = Effect.gen(function* () {
   yield* sql`INSERT INTO inventory.search_visibility VALUES(true,${baselineAt},'[]',${JSON.stringify([{ source: "speedys", publishedAt: baselineAt }])}::jsonb)`;
   yield* sql`INSERT INTO inventory.car_sitemap(singleton,paths,last_published_at,captured_at,projection_sequence,capture_sha256)
     VALUES(true,ARRAY['/cars/honda/civic'],${baselineAt},${baselineAt},1,repeat('a',64))`;
+  yield* sql`INSERT INTO inventory.model_publication VALUES(true,${baselineAt},1,'{"makes":[],"retired":{}}')`;
   yield* sql`INSERT INTO inventory.yard(source,code,name,city,state,updated_at)
     VALUES('speedys','main','Main Yard','Dayton','OH',${baselineAt})`;
   yield* sql`INSERT INTO inventory.yard_page_publication VALUES(true,repeat('a',64),repeat('b',64),${baselineAt},1,
@@ -409,7 +409,7 @@ const verify = Effect.gen(function* () {
   // Verify cache/projection refresh (Condition 4 & Test 7):
   // - search.vehicle, search.facet_count, search.verify_default_count(), search.default_count_receipt
   // - inventory.native_yard_directory, inventory.native_yard_context
-  // - readYardPage, readSiteYards, readSiteCarSitemap, previousSourceCensus, publishedRunForDay
+  // - readYardPage, readSiteDirectory, previousSourceCensus, publishedRunForDay
   assert.deepEqual(
     yield* sql`SELECT count(*)::int AS n FROM search.vehicle WHERE source = 'speedys'`,
     [{ n: 6 }], // 5 live + 1 missing within 72h grace
@@ -446,14 +446,12 @@ const verify = Effect.gen(function* () {
   assert.ok(yardDoc.html.includes("Camry"));
   assert.ok(yardDoc.html.includes("Corolla"));
 
-  const siteYards = yield* readSiteYards([]);
-  const speedysYard = siteYards.find((y) => y.source === "speedys" && y.code === "main");
+  const site = yield* readSiteDirectory(receipt2.committedAt);
+  const speedysYard = site.yards.find((y) => y.source === "speedys" && y.code === "main");
   assert(speedysYard);
   assert.equal(speedysYard.count, 5);
   assert.equal(speedysYard.check?.at, receipt2.committedAt);
-
-  const sitemap = yield* readSiteCarSitemap(new Set());
-  assert.equal(sitemap.published, receipt2.committedAt);
+  assert.equal(site.carsPublishedAt, receipt2.committedAt);
 
   const rollups = yield* readMakeRollups;
   assert.ok(

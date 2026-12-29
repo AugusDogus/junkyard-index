@@ -9,26 +9,14 @@ import { HomeClosingCta } from "../components/landing/HomeClosingCta.tsx";
 import { HomeFaq } from "../components/landing/HomeFaq.tsx";
 import HomePricing from "../components/landing/HomePricing.astro";
 import { homeMetadata, homeStructuredData } from "../components/landing/home-metadata.ts";
-import { readLandingCatalog } from "../content/landing-catalog.ts";
-import { readMakeCatalog, topIndexableModels } from "../content/make-catalog.ts";
 
-export async function getStaticPaths() {
-  const [inventory, makeCatalog] = await Promise.all([readLandingCatalog(), readMakeCatalog()]);
+export const prerender = false;
 
-  return inventory === null
-    ? []
-    : [
-        {
-          params: { landing: undefined },
-          props: {
-            inventory,
-            topModels: makeCatalog ? topIndexableModels(makeCatalog.pages, 12) : [],
-          },
-        },
-      ];
-}
+const { page: site } = Astro.locals;
 
-const { inventory, topModels } = Astro.props;
+if (site.kind !== "landing") throw new Error(`The home route cannot render a ${site.kind} page.`);
+
+const { inventory, topModels } = site;
 const totalVehicles = inventory.yards.reduce((sum, yard) => sum + yard.vehicleCount, 0);
 
 const topYards = inventory.yards

@@ -1,15 +1,13 @@
 ---
 import { YardFreshness } from "@junkyard-index/inventory/yard-freshness";
-import { YardListing } from "@junkyard-index/inventory/yard-listing";
 import { cn } from "cn";
 import { count, plural } from "../../../content/inventory-format.ts";
 import {
-  readModelCatalog,
   describeModel,
+  modelArrivals,
   modelRegions,
   yardLabel,
   years,
-  type ModelPage,
 } from "../../../content/model-catalog.ts";
 import InventoryLayout from "../../../layouts/InventoryLayout.astro";
 import DirectoryFreshness from "../../../components/DirectoryFreshness.astro";
@@ -18,27 +16,14 @@ import { buttonVariants } from "../../../components/ui/button-variants.ts";
 import { FullTrial } from "../../../components/pricing/plans.ts";
 import { VehicleRow } from "../../../components/yard/VehicleRow.tsx";
 import { StandInArt } from "../../../components/stand-in/StandIn.tsx";
-import { drawingFiles } from "../../../components/stand-in/drawing-files.ts";
-import { pageArt } from "../../../components/stand-in/page-art.ts";
-import { neededForList, standInFor } from "../../../components/stand-in/stand-in-for.ts";
 
-export async function getStaticPaths() {
-  const catalog = await readModelCatalog();
+export const prerender = false;
 
-  return (
-    catalog?.pages.map((page) => ({
-      params: { make: page.make.slug, model: page.model.slug },
-      props: { page, now: catalog.capturedAt },
-    })) ?? []
-  );
-}
+const { page: site } = Astro.locals;
 
-interface Props {
-  page: ModelPage;
-  now: number;
-}
+if (site.kind !== "model") throw new Error(`The model route cannot render a ${site.kind} page.`);
 
-const { page, now } = Astro.props;
+const { page, now, art } = site;
 const { model, make, yards } = page;
 const meta = describeModel(page, now);
 const makeHref = "/cars/" + make.slug;
@@ -64,37 +49,7 @@ const regionLabel = [
   .join(" and ");
 
 const halfway = Math.ceil(regions.length / 2);
-const byYard = new Map(yards.map((y) => [y.source + ":" + y.code, y]));
-
-const arrivals = page.arrivals
-  .map((row) => ({
-    row,
-    vehicle: YardListing.vehicle(row),
-    yard: byYard.get(row.source + ":" + row.location_code),
-  }))
-  .sort((a, b) => YardListing.newestFirst(a.vehicle, b.vehicle));
-
-const bodyTypes = new Map(Object.entries(page.bodyTypes ?? {}));
-
-const standIns = new Map(
-  arrivals.flatMap(({ vehicle, row }) => {
-    const standIn = standInFor(
-      vehicle,
-      { source: row.source, code: row.location_code, state: row.state_abbr },
-      bodyTypes,
-    );
-
-    return standIn ? [[vehicle.id, standIn] as const] : [];
-  }),
-);
-
-const art = pageArt(
-  neededForList(
-    arrivals.map(({ vehicle }) => vehicle),
-    standIns,
-  ),
-  new Map(Object.entries(drawingFiles)),
-);
+const { arrivals, standIns } = modelArrivals(page);
 
 const nodes = [
   {

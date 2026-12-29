@@ -1,16 +1,14 @@
 ---
 import SiteHead from "../../../components/SiteHead.astro";
-import { readMakeCatalog, describeMake, type MakePage } from "../../../content/make-catalog.ts";
+import { describeMake } from "../../../content/make-catalog.ts";
 
-export async function getStaticPaths() {
-  const catalog = await readMakeCatalog();
+export const prerender = false;
 
-  return catalog?.pages.map(page => ({ params: { slug: page.slug }, props: { page } })) ?? [];
-}
+const { page: site } = Astro.locals;
 
-interface Props { page: MakePage; }
+if (site.kind !== "make") throw new Error(`The make redirect route cannot render a ${site.kind} page.`);
 
-const { page } = Astro.props;
+const { page } = site;
 const { title, description } = describeMake(page);
 ---
 <!doctype html>

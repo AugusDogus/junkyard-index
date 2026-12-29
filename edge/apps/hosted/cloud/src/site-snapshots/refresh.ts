@@ -1,9 +1,10 @@
+import { yardsFile } from "@junkyard-index/marketing/yards-file";
 import { Clock, Effect, Option, Schema } from "effect";
 import { cleanUp, pack, unpack, versionedKey } from "../yard-snapshots/objects.ts";
 import { createYardSnapshots } from "../yard-snapshots/reader.ts";
 import type { SnapshotStore } from "../yard-snapshots/sync.ts";
 import { buildSite } from "./build.ts";
-import { SiteSnapshotFormat, type SiteIndex } from "./format.ts";
+import { SiteSnapshotFormat, type SiteIndex, type SiteObjects } from "./format.ts";
 
 /** Longer than a Worker may run, so only a run that died is ever replaced. */
 const CLAIM_MS = 16 * 60_000;
@@ -63,7 +64,7 @@ const readStored = Effect.fnUntraced(function* <A, E>(
   return { etag, value };
 });
 
-const keysOf = (index: SiteIndex) => new Set([index.directory]);
+const keysOf = (index: SiteIndex) => new Set([...Object.values(index.objects), ...index.cars]);
 
 /**
  * Rebuilds the site-wide pages when they are due. It reads only stored snapshots. A run that fails
@@ -120,12 +121,39 @@ export const refreshSite = Effect.fnUntraced(function* (
     const directory = yield* snapshots.readDirectory(store, yards.directory ?? "");
     const site = yield* buildSite(store, yards, directory, now);
 
-    const next = {
+    // The home page names this file by its content as the page reads it back, so name it the same
+    // way. Pages that are still open download it, so it is never deleted.
+    const landing = JSON.stringify(site.objects.landing);
+    const yardList = yardsFile((yield* SiteSnapshotFormat.decodeLanding(landing)).yards);
+    const yardListKey = "v1" + yardList.path;
+
+    if ((yield* store.head(yardListKey)) === null)
+      yield* store.write(yardListKey, new TextEncoder().encode(yardList.body));
+
+    const putObject = (name: keyof SiteObjects) =>
+      put(name, JSON.stringify(site.objects[name]), prior?.objects[name] ?? null);
+
+    const next: SiteIndex = {
       revision: yards.revision,
       release: options.release,
       builtAt: now,
-      directory: yield* put("directory", JSON.stringify(site.directory), prior?.directory ?? null),
-    } satisfies SiteIndex;
+      carsAt: site.carsAt,
+      objects: {
+        directory: yield* putObject("directory"),
+        landing: yield* putObject("landing"),
+        overview: yield* putObject("overview"),
+        carSitemap: yield* putObject("carSitemap"),
+        routes: yield* putObject("routes"),
+      },
+      cars: yield* Effect.forEach(
+        Array.from({ length: SiteSnapshotFormat.shards }, (_, number) => number),
+        (number) =>
+          Effect.flatMap(site.shard(number), (shard) =>
+            put("cars/" + number, JSON.stringify(shard), prior?.cars[number] ?? null),
+          ),
+        { concurrency: 4 },
+      ),
+    };
 
     const swapped = yield* store.swap(
       SiteSnapshotFormat.indexKey,

@@ -4,6 +4,8 @@ import { Effect } from "effect";
 import { YardSnapshotFormat } from "./format.ts";
 import { SnapshotUnavailable, unpack } from "./objects.ts";
 
+export { SnapshotUnavailable };
+
 export interface SnapshotReader {
   readonly read: (key: string) => Effect.Effect<Uint8Array | null, unknown>;
   /** Reads past any copy, and replaces it. Present on a reader that keeps copies. */

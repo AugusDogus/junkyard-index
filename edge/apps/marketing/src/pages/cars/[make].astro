@@ -1,6 +1,6 @@
 ---
 import { cn } from "cn";
-import { readMakeCatalog, describeMake, type MakePage } from "../../content/make-catalog.ts";
+import { describeMake } from "../../content/make-catalog.ts";
 import { count, plural } from "../../content/inventory-format.ts";
 import { siteOrigin } from "../../content/site-origin.ts";
 import InventoryLayout from "../../layouts/InventoryLayout.astro";
@@ -9,17 +9,13 @@ import { FreshnessBadge } from "../../components/FreshnessBadge.tsx";
 import MakeModelRows from "../../components/MakeModelRows.astro";
 import { buttonVariants } from "../../components/ui/button-variants.ts";
 
-export async function getStaticPaths() {
-  const catalog = await readMakeCatalog();
+export const prerender = false;
 
-  return catalog?.pages.map((page) => ({ params: { make: page.slug }, props: { page } })) ?? [];
-}
+const { page: site } = Astro.locals;
 
-interface Props {
-  page: MakePage;
-}
+if (site.kind !== "make") throw new Error(`The make route cannot render a ${site.kind} page.`);
 
-const { page } = Astro.props;
+const { page } = site;
 const { title, description } = describeMake(page);
 const href = "/cars/" + page.slug;
 

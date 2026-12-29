@@ -16,18 +16,6 @@ const hydrateNear = {
   },
 };
 
-/** The home page's yard list, beside the other content-hashed files. */
-const homeYardsFile = {
-  name: "home-yards-file",
-  hooks: {
-    "astro:config:setup": ({ injectRoute }) =>
-      injectRoute({
-        pattern: "/_astro/yards.[hash].js",
-        entrypoint: new URL("./src/content/yards-file-route.ts", import.meta.url),
-      }),
-  },
-};
-
 /**
  * Pages with `prerender = false` render inside the Marketing Worker, through `src/server.ts`.
  * Everything else is still built once.
@@ -55,5 +43,5 @@ export default defineConfig({
   output: "static",
   adapter: marketingWorker,
   vite: { plugins: [tailwind()] },
-  integrations: [react(), hydrateNear, homeYardsFile],
+  integrations: [react(), hydrateNear],
 });

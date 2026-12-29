@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
-import { fetchSiteAsset, SiteAssetUnavailable } from "./make-page-route.ts";
+import { fetchSiteAsset, SiteAssetUnavailable } from "./site-asset.ts";
 import { YardHead, yardDocument } from "./yard-page-route.ts";
 
 export const serveYardRedirect = Effect.fnUntraced(function* (

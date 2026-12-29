@@ -40,5 +40,13 @@ write(SiteSnapshotFormat.indexKey, {
   revision: "fixture",
   release: 0,
   builtAt: now,
-  directory: "fixture",
+  carsAt: now,
+  objects: {
+    directory: "fixture",
+    landing: "fixture",
+    overview: "fixture",
+    carSitemap: "fixture",
+    routes: "fixture",
+  },
+  cars: [],
 });

@@ -41,7 +41,7 @@ export type SnapshotIndex = typeof SnapshotIndex.Type;
 export const listingFields = Struct.keys(YardListingRow.fields);
 
 /** One yard's live cars, and NHTSA's body class for each VIN that has one. */
-interface YardCars {
+export interface YardCars {
   readonly rows: readonly (typeof YardListingRow.Type)[];
   readonly bodyClasses: ReadonlyMap<string, string>;
 }
@@ -92,19 +92,36 @@ const PackedCars = Schema.Struct({
 const decodePackedCars = Schema.decodeUnknownEffect(Schema.fromJsonString(PackedCars));
 const decodeTuples = Schema.decodeUnknownEffect(Schema.Array(Schema.Array(Schema.Json)));
 
+interface PackedCar {
+  readonly fields: readonly string[];
+  readonly row: string;
+}
+
 /** A yard's cars for a job that reads every yard, and so must not hold a whole one as objects. */
 const openCars = Effect.fnUntraced(function* (text: string) {
-  const { fields, rows } = yield* decodePackedCars(text);
+  const { fields, rows, bodyClasses } = yield* decodePackedCars(text);
 
   return {
-    each: Effect.fnUntraced(function* (visit: (row: YardCars["rows"][number]) => void) {
+    each: Effect.fnUntraced(function* (
+      visit: (row: YardCars["rows"][number], index: number) => void,
+    ) {
       for (let start = 0; start < rows.length; start += CHUNK) {
         const tuples = yield* decodeTuples(rows.slice(start, start + CHUNK));
 
-        for (const row of yield* decodeRows(fields, tuples)) visit(row);
+        for (const [offset, row] of (yield* decodeRows(fields, tuples)).entries())
+          visit(row, start + offset);
       }
     }),
+    /** One car as text, a fraction of its size as an object. */
+    pack: (index: number): PackedCar => ({ fields, row: JSON.stringify(rows[index]) }),
+    bodyClassOf: (vin: string) => bodyClasses[vin] ?? null,
   };
+});
+
+const decodeTuple = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Schema.Json)));
+
+const unpackCar = Effect.fnUntraced(function* ({ fields, row }: PackedCar) {
+  return yield* decodeRows(fields, [yield* decodeTuple(row)]);
 });
 
 export type OpenCars = Effect.Success<ReturnType<typeof openCars>>;
@@ -124,6 +141,7 @@ export const YardSnapshotFormat = {
   encodeCars,
   decodeCars,
   openCars,
+  unpackCar,
   decodeRows,
   decodeIndex: Schema.decodeUnknownEffect(Schema.fromJsonString(SnapshotIndex)),
   decodeContext: Schema.decodeUnknownEffect(Schema.fromJsonString(StoredYardContext)),

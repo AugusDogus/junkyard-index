@@ -22,8 +22,9 @@ export type GeoProofCatalog = typeof GeoProofCatalog.Type;
 
 const HIGH_DENSITY_MIN_YARDS = 3;
 
-export function buildGeoProofCatalogFromEnv(rawRegionPages: string | undefined): GeoProofCatalog {
-  if (rawRegionPages === undefined) {
+/** Without a directory the pricing page shows no local figures, and still sells. */
+export function buildGeoProofCatalog(directory: typeof RegionPages.Type | null): GeoProofCatalog {
+  if (directory === null) {
     return {
       totalYards: 0,
       totalVehicles: 0,
@@ -31,8 +32,6 @@ export function buildGeoProofCatalogFromEnv(rawRegionPages: string | undefined):
       regions: [],
     };
   }
-
-  const directory = Schema.decodeUnknownSync(Schema.fromJsonString(RegionPages))(rawRegionPages);
 
   const regions: {
     readonly code: string;

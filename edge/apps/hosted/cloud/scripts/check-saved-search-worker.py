@@ -51,10 +51,7 @@ def compiled_workers(marker, target_db=database, *, public_reads=False):
     with tempfile.TemporaryDirectory(prefix="jyi-saved-search-worker-") as directory:
         fixture = Path(directory)
         assets = fixture / "assets"
-        (assets / "build-data").mkdir(parents=True)
-        (assets / "build-data/search-browse.json").write_text(json.dumps({
-            "regions": [{"name": "Release Region", "href": "/junkyards/release-region"}], "makes": []
-        }))
+        assets.mkdir()
         verification = {"environment": "verification", "release": "saved-search-rehearsal"}
         sink = "http://127.0.0.1:9"
         sentry = json.dumps(json.dumps({**verification, "dsn": "http://synthetic@127.0.0.1:9/1"}))
@@ -276,12 +273,11 @@ with compiled_workers(nonce, public_reads=True) as (port, api_port):
            VALUES ('hubs','[]',0,0,repeat('0',64),'{"regions":[{"name":"Fixture Region","slug":"fixture-region"}]}');
            INSERT INTO inventory.car_sitemap(singleton,paths,captured_at,projection_sequence,capture_sha256,make_catalog)
            VALUES (true,'{}',0,0,repeat('0',64),'{"pages":[],"routes":{}}');""")
-    assert request(api_port, "/api/dashboard/search-browse")[0] == 401
     assert request(port, "/api/dashboard/search-browse")[0] == 401
-    status, _, body = request(port, "/api/dashboard/search-browse", headers=public)
-    assert status == 200 and json.loads(body)["regions"][0]["name"] == "Release Region", (status, body)
+    # These Workers have no bucket. The links are missing, and the search page still answers.
+    assert request(port, "/api/dashboard/search-browse", headers=public)[0] == 503
     status, _, body = request(port, "/search", headers=public)
-    assert status == 200 and b"Release Region" in body and b"Fixture Region" not in body, (status, body[:160])
+    assert status == 200 and b"Fixture Region" not in body, (status, body[:160])
     for name, expected in ((None, 403), ("free", 403), ("full", 200)):
         headers = {**public, **({"cookie": cookies[name]} if name else {})}
         status, _, body = request(port, "/api/dashboard/search-filters", headers=headers)

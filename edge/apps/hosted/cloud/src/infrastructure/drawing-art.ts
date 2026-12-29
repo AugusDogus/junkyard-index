@@ -1,6 +1,6 @@
 import { type Art, filesFor, pageArt } from "@junkyard-index/marketing/stand-in/page-art";
 import { Effect, Schema } from "effect";
-import { fetchSiteAsset, SiteAssetUnavailable } from "./make-page-route.ts";
+import { fetchSiteAsset, SiteAssetUnavailable } from "./site-asset.ts";
 import { type SerializedResponse, serializedResponseText } from "./rpc-http.ts";
 
 const DrawingFile = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));

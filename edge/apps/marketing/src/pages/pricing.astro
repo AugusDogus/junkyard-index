@@ -2,15 +2,21 @@
 import PublicLayout from "../layouts/PublicLayout.astro";
 import SiteHead from "../components/SiteHead.astro";
 import PricingPlans from "../components/pricing/PricingPlans.tsx";
-import { buildGeoProofCatalogFromEnv } from "../components/pricing/geo-proof.ts";
+import { buildGeoProofCatalog } from "../components/pricing/geo-proof.ts";
 import { FullTrial, plans, pricingStructuredData } from "../components/pricing/plans.ts";
 import { siteOrigin } from "../content/site-origin.ts";
 import { buttonVariants } from "../components/ui/button.tsx";
 import { cn } from "cn";
 
+export const prerender = false;
+
+const { page: site } = Astro.locals;
+
+if (site.kind !== "pricing") throw new Error(`The pricing route cannot render a ${site.kind} page.`);
+
+const proofCatalog = buildGeoProofCatalog(site.regions);
 const description = `Search salvage yard inventory free with year range, radius filters, and 1 saved search. Get ${FullTrial.planLabel} ($${plans.full.monthly}/mo or $${plans.full.annual}/yr, 7-day free trial for first-time subscribers) for every result, all filters, unlimited saved searches, and alerts.`;
 const structuredData = pricingStructuredData(siteOrigin);
-const proofCatalog = buildGeoProofCatalogFromEnv(process.env.REGION_PAGES);
 ---
 <script>
   import { startPricingTelemetry } from "../components/pricing/pricing-telemetry.ts";
