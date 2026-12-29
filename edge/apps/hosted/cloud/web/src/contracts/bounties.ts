@@ -354,8 +354,6 @@ export const BountyBoardState = Schema.Struct({
     }),
   ]),
   stripeConnectLive: Schema.Boolean,
-  /** False while Stripe platform verification is still pending. Absent from older workers. */
-  stripeConnectOnboardingReady: Schema.optionalKey(Schema.Boolean),
   counts: Schema.Struct({
     open: Schema.Int,
     inProgress: Schema.Int,

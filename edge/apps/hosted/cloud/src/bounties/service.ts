@@ -665,13 +665,7 @@ export const readBountyBoard = Effect.fnUntraced(function* (
       : null;
 
     const connect = yield* resolveConnectConfig;
-
-    const state = yield* listBountyBoard(
-      filter,
-      viewer,
-      connect !== null,
-      connect !== null && connect.onboardingReady !== false,
-    );
+    const state = yield* listBountyBoard(filter, viewer, connect !== null);
 
     return { ok: true as const, state };
   }).pipe(
@@ -837,26 +831,6 @@ export const startPullerConnectOnboarding = Effect.fnUntraced(function* (
         message: "Stripe Connect Express payouts are not enabled on this environment yet.",
       };
 
-    if (connect.onboardingReady === false) {
-      const existingProfile = yield* readPullerStripeAccount(identity.id).pipe(Effect.option);
-
-      if (Option.isSome(existingProfile) && existingProfile.value.stripeAccountId) {
-        const url = yield* createOnboardingLink(connect, {
-          accountId: existingProfile.value.stripeAccountId,
-          origin,
-        });
-
-        return { ok: true as const, url };
-      }
-
-      return yield* reportConnectPlatformUnready(
-        new BountyStripeError({
-          operation: "accounts",
-          detail: "onboardingReady is false in JUNKYARD_BOUNTY_STRIPE_CONNECT",
-        }),
-      );
-    }
-
     const claimToken = crypto.randomUUID();
     const claim = yield* claimPullerStripeOnboarding(identity.id, claimToken);
 
@@ -895,7 +869,6 @@ export const startPullerConnectOnboarding = Effect.fnUntraced(function* (
         return createExpressAccount(connect, {
           userId: identity.id,
           email: identity.email,
-          displayName: claim.displayName,
           idempotencyKey,
         }).pipe(
           Effect.catchIf(
@@ -903,7 +876,7 @@ export const startPullerConnectOnboarding = Effect.fnUntraced(function* (
               error instanceof BountyStripeError &&
               attempt < MAX_ACCOUNT_CREATE_KEYS &&
               ((error.idempotentReplayed && refusedOutright(error.status)) ||
-                error.type === "idempotency_error"),
+                (error.type === "idempotency_error" && error.status === 400)),
             () =>
               Effect.gen(function* () {
                 const discovered = yield* findExpressAccountByUserId(connect, identity.id);
