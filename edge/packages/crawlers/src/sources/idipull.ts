@@ -199,6 +199,7 @@ export const IDIPULL_SOURCE: Engine.SourceDefinition<IdipullRow> = {
     baseUrl: ORIGIN,
     platform: "html-table",
     transport: "http",
+    userAgentProfile: "browser",
     limits: {
       spacingMs: { value: 1_600, reason: "Idaho Falls 1.6s polite request spacing." },
     },

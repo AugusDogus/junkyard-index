@@ -54,8 +54,14 @@ interface BudgetRow {
   readonly date: string;
 }
 
+const NO_CACHE_HEADERS = { "cache-control": "no-cache" } as const;
+const MAKE_RETRYABLE_STATUSES = [500] as const;
+const MAKE_DEFERRABLE_STATUSES = [500, 502, 503, 504] as const;
+
 type BudgetState = {
   readonly models: Readonly<Record<string, readonly string[]>>;
+  readonly updated: string;
+  readonly censusToken: string;
 };
 
 function pageUrl(make: string): string {
@@ -64,6 +70,10 @@ function pageUrl(make: string): string {
   }
 
   return `${CATALOG_URL}?make=${encodeURIComponent(make)}&model=`;
+}
+
+function requestUrl(make: string, censusToken: string): string {
+  return `${pageUrl(make)}&ji_census=${encodeURIComponent(censusToken)}`;
 }
 
 function cleanAttr(tag: string, key: string): string | null {
@@ -212,12 +222,13 @@ function parseBudgetHtml(raw: string, expectedMake: string) {
   }
 
   const updates = [...bodyText.matchAll(/Vehicle Inventory Updated: (\d{2}\/\d{2}\/\d{2})/gu)];
+  const updated = updates[0]?.[1];
 
-  if (updates.length !== 1) {
+  if (updates.length !== 1 || updated === undefined) {
     throw new Error("Budget inventory update label is absent or ambiguous.");
   }
 
-  return { makes, models, records };
+  return { makes, models, records, updated };
 }
 
 export const BUDGET_SOURCE: Engine.SourceDefinition<BudgetRow, BudgetState | null> = {
@@ -227,22 +238,35 @@ export const BUDGET_SOURCE: Engine.SourceDefinition<BudgetRow, BudgetState | nul
     baseUrl: ORIGIN,
     platform: "html-table",
     transport: "http",
+    userAgentProfile: "mozilla-minimal",
     limits: {
       spacingMs: { value: 3_500, reason: "Budget U Pull It 3.5s polite request spacing." },
     },
   },
-  start: () => ({
-    pages: [
-      htmlPageRequest({
-        key: "budget:directory",
-        kind: "directory",
-        url: pageUrl(""),
-        yardCode: CODE,
-      }),
-    ],
-    initialState: null,
-  }),
+  start: (_priorRun, run) => {
+    const censusToken = String(run?.startedAt ?? 0);
+
+    return {
+      pages: [
+        htmlPageRequest({
+          key: "budget:directory",
+          kind: "directory",
+          url: requestUrl("", censusToken),
+          yardCode: CODE,
+          extraHeaders: NO_CACHE_HEADERS,
+        }),
+      ],
+      initialState: null,
+    };
+  },
   read(page, body, ctx) {
+    if (body.cache.proxyCacheStatus?.trim().toUpperCase() === "HIT") {
+      return guardFailure(
+        CODE,
+        `Budget received SiteGround cached response (x-proxy-cache: HIT) for ${page.url}.`,
+      );
+    }
+
     const expectedMake = page.kind === "directory" ? "" : (page.slice?.make ?? "");
     const parsed = parseBudgetHtml(body.body, expectedMake);
 
@@ -251,21 +275,38 @@ export const BUDGET_SOURCE: Engine.SourceDefinition<BudgetRow, BudgetState | nul
     }
 
     if (page.kind === "directory") {
+      const censusToken =
+        URL.parse(page.url)?.searchParams.get("ji_census") ?? String(ctx.startedAt ?? 0);
+
       return {
-        state: { models: parsed.models },
+        state: { models: parsed.models, updated: parsed.updated, censusToken },
         next: parsed.makes.map((make) =>
           htmlPageRequest({
             key: `budget:make:${make}`,
             kind: "listing",
-            url: pageUrl(make),
+            url: requestUrl(make, censusToken),
             yardCode: CODE,
             slice: { key: make, make },
+            retryableStatuses: MAKE_RETRYABLE_STATUSES,
+            deferrableStatuses: MAKE_DEFERRABLE_STATUSES,
+            extraHeaders: NO_CACHE_HEADERS,
           }),
         ),
       };
     }
 
-    const expectedModels = ctx.state?.models[expectedMake] ?? parsed.models[expectedMake] ?? [];
+    if (ctx.state === null) {
+      throw new Error("Budget missing directory state before make page.");
+    }
+
+    if (parsed.updated !== ctx.state.updated) {
+      return guardFailure(
+        CODE,
+        `Budget make page "${expectedMake}" update label ${parsed.updated} disagrees with directory update label ${ctx.state.updated}.`,
+      );
+    }
+
+    const expectedModels = ctx.state.models[expectedMake] ?? parsed.models[expectedMake] ?? [];
     const observedModels = new Set(parsed.records.map((r) => r.model));
 
     if (expectedModels.some((model) => !observedModels.has(model))) {

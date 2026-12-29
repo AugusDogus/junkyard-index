@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { gunzipSync } from "node:zlib";
 import { Effect } from "effect";
-import { ChunkRunOutcome } from "../engine/runner.ts";
-import { replayRecordedRun, type RecordedRun } from "../testing/replay.ts";
+import { VerifiedYardOutcomes } from "../engine/brand.ts";
+import { ChunkRunOutcome, runEngineChunk } from "../engine/runner.ts";
+import { createHttpTransportAdapter } from "../engine/transport.ts";
+import { createInMemoryPartStore, replayRecordedRun, type RecordedRun } from "../testing/replay.ts";
 import { HARRYS_SOURCE } from "./harrys.ts";
 
 function validVin(seq: number): string {
@@ -30,12 +33,23 @@ const contactHtml = `<!doctype html><html><body>
   <div class="awb-tab-pane-inner">Our Pennsburg Yard 2557 Geryville Pike Pennsburg, PA 215-541-9950</div>
 </body></html>`;
 
-const sucuriChallengeHtml = (() => {
-  const inner =
-    "a='0123456789abcdef' + '0123456789abcdef';document.cookie='sucuri_cloudproxy_uuid_123456789' + String.fromCharCode(61) + a + ';path=/;max-age=86400;SameSite=Lax;Secure'; location.reload();";
+function makeSucuriChallengeHtml(idHex: string, valPart1: string, valPart2: string): string {
+  const inner = `a='${valPart1}' + '${valPart2}';document.cookie='sucuri_cloudproxy_uuid_${idHex}' + String.fromCharCode(61) + a + ';path=/;max-age=86400;SameSite=Lax;Secure'; location.reload();`;
 
   return `<html><script>S='${btoa(inner)}';</script></html>`;
-})();
+}
+
+const sucuriChallengeHtml = makeSucuriChallengeHtml(
+  "123456789",
+  "0123456789abcdef",
+  "0123456789abcdef",
+);
+
+const sucuriChallengeHtml2 = makeSucuriChallengeHtml(
+  "abcdef012",
+  "fedcba9876543210",
+  "fedcba9876543210",
+);
 
 function harrysUrl(index: number) {
   return `https://wegotused.com/our-inventory/?inv[yard]=all&inv[make]=&inv[model]=&inv[manufacturer]=&inv[year]=&inv[part]=&inv[page]=${index}&inv[sort][yard_date]=0&inv[sort][yard_city]=1`;
@@ -78,32 +92,36 @@ function makeListingPage(
   </body></html>`;
 }
 
+function makeFullThreeYardRows(extraAccepted = 0) {
+  const allRows: { id: number; yard: string; year: string; vin: string }[] = [];
+  let seq = 1;
+
+  for (let i = 0; i < 180; i += 1) {
+    allRows.push({ id: seq, yard: "ALLENTOWN", year: "2016", vin: validVin(seq) });
+    seq += 1;
+  }
+
+  for (let i = 0; i < 912 + extraAccepted; i += 1) {
+    allRows.push({ id: seq, yard: "HAZLE TOWNSHIP", year: "2016", vin: validVin(seq) });
+    seq += 1;
+  }
+
+  for (let i = 0; i < 283; i += 1) {
+    allRows.push({ id: seq, yard: "PENNSBURG", year: "2016", vin: validVin(seq) });
+    seq += 1;
+  }
+
+  allRows.push(
+    { id: seq++, yard: "HAZLE TOWNSHIP", year: "1901", vin: validVin(9990) },
+    { id: seq++, yard: "HAZLE TOWNSHIP", year: "1975", vin: "N33DV1N" },
+  );
+
+  return allRows;
+}
+
 describe("HARRYS_SOURCE", () => {
-  test("solves Sucuri HTTP 307 challenge, sends cookie across all 3 PA yards, and rejects 1901 and N33DV1N placeholders", async () => {
-    // 180 Allentown + 912 Hazle Township + 283 Pennsburg + 2 rejected (1901, N33DV1N) = 1377 rows (92 pages)
-    const allRows: { id: number; yard: string; year: string; vin: string }[] = [];
-    let seq = 1;
-
-    for (let i = 0; i < 180; i += 1) {
-      allRows.push({ id: seq, yard: "ALLENTOWN", year: "2016", vin: validVin(seq) });
-      seq += 1;
-    }
-
-    for (let i = 0; i < 912; i += 1) {
-      allRows.push({ id: seq, yard: "HAZLE TOWNSHIP", year: "2016", vin: validVin(seq) });
-      seq += 1;
-    }
-
-    for (let i = 0; i < 283; i += 1) {
-      allRows.push({ id: seq, yard: "PENNSBURG", year: "2016", vin: validVin(seq) });
-      seq += 1;
-    }
-
-    allRows.push(
-      { id: seq++, yard: "HAZLE TOWNSHIP", year: "1901", vin: validVin(9990) },
-      { id: seq++, yard: "HAZLE TOWNSHIP", year: "1975", vin: "N33DV1N" },
-    );
-
+  test("solves Sucuri HTTP 307 challenge transiently, emits Mozilla/5.0 + no-cache, and never writes cookie secret to cursor", async () => {
+    const allRows = makeFullThreeYardRows();
     const total = allRows.length;
     const totalPages = Math.ceil(total / 15);
 
@@ -159,11 +177,183 @@ describe("HARRYS_SOURCE", () => {
     }
 
     const seenCookies: (string | null)[] = [];
+    const seenUa = new Set<string | null>();
+    const seenCc = new Set<string | null>();
 
     const res = await Effect.runPromise(
       replayRecordedRun({
         definition: HARRYS_SOURCE,
         recording: { source: "harrys", day: "2026-12-29", runId: "harrys-unit-1", pages },
+        wrapFetch: (base) => async (input, init) => {
+          const headers = new Headers(init?.headers);
+          seenCookies.push(headers.get("cookie"));
+          seenUa.add(headers.get("user-agent"));
+          seenCc.add(headers.get("cache-control"));
+
+          return base(input, init);
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.chunksExecuted).toBeGreaterThan(1);
+    expect(res.vehicles).toHaveLength(1375);
+    expect(res.rejectedDetails).toHaveLength(2);
+    expect(seenCookies[0]).toBeNull();
+    expect(seenCookies[1]).toBe(
+      "sucuri_cloudproxy_uuid_123456789=0123456789abcdef0123456789abcdef",
+    );
+    expect(seenCookies[2]).toBe(
+      "sucuri_cloudproxy_uuid_123456789=0123456789abcdef0123456789abcdef",
+    );
+    // Chunk 2 starts fresh without any persisted cookie from Chunk 1.
+    expect(seenCookies[50]).toBeNull();
+    expect([...seenUa]).toEqual(["Mozilla/5.0"]);
+    expect([...seenCc]).toEqual(["no-cache"]);
+
+    // Verify zero Sucuri cookie secret exists in any serialized cursor stored in partStore.
+    const cursorKeys = res.partStore.keys().filter((k) => k.includes("cursor"));
+    expect(cursorKeys.length).toBeGreaterThan(0);
+
+    for (const key of cursorKeys) {
+      const raw = await Effect.runPromise(res.partStore.getBytes(key));
+      expect(raw).not.toBeNull();
+
+      if (raw !== null) {
+        const text =
+          raw[0] === 0x1f && raw[1] === 0x8b
+            ? new TextDecoder().decode(gunzipSync(raw))
+            : new TextDecoder().decode(raw);
+
+        expect(text).not.toContain("sucuri_cloudproxy_uuid_");
+        expect(text).not.toContain("0123456789abcdef0123456789abcdef");
+      }
+    }
+  });
+
+  test("clears stale Sucuri cookie on HTTP 403 and recovers cleanly with fresh challenge", async () => {
+    const allRows = makeFullThreeYardRows();
+    const total = allRows.length;
+    const totalPages = Math.ceil(total / 15);
+
+    const pages: RecordedRun["pages"][number][] = [
+      {
+        envelope: {
+          version: 1,
+          source: "harrys",
+          day: "2026-12-29",
+          runId: "harrys-403-recover",
+          request: { method: "GET", url: "https://wegotused.com/contact/" },
+          response: {
+            status: 307,
+            finalUrl: "https://wegotused.com/contact/",
+            headers: { "content-type": "text/html" },
+          },
+        },
+        bodyText: sucuriChallengeHtml,
+      },
+      {
+        envelope: {
+          version: 1,
+          source: "harrys",
+          day: "2026-12-29",
+          runId: "harrys-403-recover",
+          request: { method: "GET", url: "https://wegotused.com/contact/" },
+          response: {
+            status: 200,
+            finalUrl: "https://wegotused.com/contact/",
+            headers: { "content-type": "text/html" },
+          },
+        },
+        bodyText: contactHtml,
+      },
+      {
+        envelope: {
+          version: 1,
+          source: "harrys",
+          day: "2026-12-29",
+          runId: "harrys-403-recover",
+          request: { method: "GET", url: harrysUrl(0) },
+          response: {
+            status: 200,
+            finalUrl: harrysUrl(0),
+            headers: { "content-type": "text/html" },
+          },
+        },
+        bodyText: makeListingPage(0, total, allRows.slice(0, 15)),
+      },
+      // Page 1 returns 403 for the stale cookie, then 307 fresh challenge without cookie, then 200 with fresh cookie.
+      {
+        envelope: {
+          version: 1,
+          source: "harrys",
+          day: "2026-12-29",
+          runId: "harrys-403-recover",
+          request: { method: "GET", url: harrysUrl(1) },
+          response: {
+            status: 403,
+            finalUrl: harrysUrl(1),
+            headers: { "content-type": "text/html" },
+          },
+        },
+        bodyText: "<html><body>Forbidden</body></html>",
+      },
+      {
+        envelope: {
+          version: 1,
+          source: "harrys",
+          day: "2026-12-29",
+          runId: "harrys-403-recover",
+          request: { method: "GET", url: harrysUrl(1) },
+          response: {
+            status: 307,
+            finalUrl: harrysUrl(1),
+            headers: { "content-type": "text/html" },
+          },
+        },
+        bodyText: sucuriChallengeHtml2,
+      },
+      {
+        envelope: {
+          version: 1,
+          source: "harrys",
+          day: "2026-12-29",
+          runId: "harrys-403-recover",
+          request: { method: "GET", url: harrysUrl(1) },
+          response: {
+            status: 200,
+            finalUrl: harrysUrl(1),
+            headers: { "content-type": "text/html" },
+          },
+        },
+        bodyText: makeListingPage(1, total, allRows.slice(15, 30)),
+      },
+    ];
+
+    for (let p = 2; p < totalPages; p += 1) {
+      pages.push({
+        envelope: {
+          version: 1,
+          source: "harrys",
+          day: "2026-12-29",
+          runId: "harrys-403-recover",
+          request: { method: "GET", url: harrysUrl(p) },
+          response: {
+            status: 200,
+            finalUrl: harrysUrl(p),
+            headers: { "content-type": "text/html" },
+          },
+        },
+        bodyText: makeListingPage(p, total, allRows.slice(p * 15, (p + 1) * 15)),
+      });
+    }
+
+    const seenCookies: (string | null)[] = [];
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: HARRYS_SOURCE,
+        recording: { source: "harrys", day: "2026-12-29", runId: "harrys-403-recover", pages },
         wrapFetch: (base) => async (input, init) => {
           seenCookies.push(new Headers(init?.headers).get("cookie"));
 
@@ -174,13 +364,113 @@ describe("HARRYS_SOURCE", () => {
 
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
     expect(res.vehicles).toHaveLength(1375);
-    expect(res.rejectedDetails).toHaveLength(2);
-    expect(seenCookies[0]).toBeNull();
-    expect(seenCookies[1]).toBe(
+    // Request 3 (page 1 first try) sent stale cookie and got 403; Request 4 cleared cookie (null) and got 307; Request 5 sent fresh cookie!
+    expect(seenCookies[3]).toBe(
       "sucuri_cloudproxy_uuid_123456789=0123456789abcdef0123456789abcdef",
     );
-    expect(seenCookies[2]).toBe(
-      "sucuri_cloudproxy_uuid_123456789=0123456789abcdef0123456789abcdef",
+    expect(seenCookies[4]).toBeNull();
+    expect(seenCookies[5]).toBe(
+      "sucuri_cloudproxy_uuid_abcdef012=fedcba9876543210fedcba9876543210",
     );
+    expect(seenCookies[6]).toBe(
+      "sucuri_cloudproxy_uuid_abcdef012=fedcba9876543210fedcba9876543210",
+    );
+  });
+
+  test("fails closed cleanly on mid-crawl total change and resets cursor so next attempt restarts from page 0 without wedging", async () => {
+    const initialRows = makeFullThreeYardRows(0);
+    const updatedRows = makeFullThreeYardRows(1);
+    const initialTotal = initialRows.length;
+    const updatedTotal = updatedRows.length;
+
+    let shifted = false;
+
+    const http = createHttpTransportAdapter(async (input) => {
+      const url = input instanceof URL ? input.href : input;
+
+      if (url === "https://wegotused.com/contact/") {
+        return new Response(contactHtml, {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        });
+      }
+
+      const pageParam = new URL(url).searchParams.get("inv[page]");
+      const pageIdx = Number(pageParam);
+
+      // On first attempt: page 0 returns initialTotal, page 1 shifts to updatedTotal.
+      if (!shifted && pageIdx === 0) {
+        return new Response(makeListingPage(0, initialTotal, initialRows.slice(0, 15)), {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        });
+      }
+
+      shifted = true;
+
+      return new Response(
+        makeListingPage(pageIdx, updatedTotal, updatedRows.slice(pageIdx * 15, (pageIdx + 1) * 15)),
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+    });
+
+    const partStore = createInMemoryPartStore();
+    const t0 = Date.parse("2026-12-29T06:00:00.000Z");
+
+    const firstAttempt = await Effect.runPromise(
+      runEngineChunk({
+        definition: HARRYS_SOURCE,
+        day: "2026-12-29",
+        runId: "harrys-total-shift",
+        cursor: null,
+        partStore,
+        transports: { adapters: new Map([["http", http]]) },
+        now: () => t0,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(firstAttempt)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Failed")(firstAttempt)) return;
+
+    expect(firstAttempt.outcomes).toHaveLength(3);
+    expect(firstAttempt.outcomes.every((o) => VerifiedYardOutcomes.$is("KeptYard")(o))).toBe(true);
+    expect(firstAttempt.cursor).not.toBeNull();
+
+    // Resuming from the returned cursor restarts cleanly from owner/page 0 with the new total.
+    let cursor = firstAttempt.cursor;
+    let finalOutcome: ChunkRunOutcome = firstAttempt;
+
+    for (let chunk = 0; chunk < 10; chunk += 1) {
+      finalOutcome = await Effect.runPromise(
+        runEngineChunk({
+          definition: HARRYS_SOURCE,
+          day: "2026-12-29",
+          runId: "harrys-total-shift",
+          cursor,
+          partStore,
+          transports: { adapters: new Map([["http", http]]) },
+          now: () => t0 + (chunk + 1) * 1_000,
+          sleep: () => Effect.void,
+        }),
+      );
+
+      if (ChunkRunOutcome.$is("Continue")(finalOutcome)) {
+        cursor = finalOutcome.cursor;
+        continue;
+      }
+
+      break;
+    }
+
+    expect(ChunkRunOutcome.$is("Complete")(finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(finalOutcome)) {
+      expect(finalOutcome.outcomes.every((o) => VerifiedYardOutcomes.$is("AcceptedYard")(o))).toBe(
+        true,
+      );
+      expect(finalOutcome.counts.accepted).toBe(1376);
+    }
   });
 });

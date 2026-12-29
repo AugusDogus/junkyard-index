@@ -65,6 +65,7 @@ export function htmlPageRequest(input: {
   readonly slice?: Engine.PageSlice | undefined;
   readonly followRedirects?: boolean | undefined;
   readonly allowedStatuses?: readonly number[] | undefined;
+  readonly retryableStatuses?: readonly number[] | undefined;
   readonly deferrableStatuses?: readonly number[] | undefined;
   readonly extraHeaders?: Readonly<Record<string, string>> | undefined;
 }): Engine.PageRequest {
@@ -77,6 +78,8 @@ export function htmlPageRequest(input: {
     yardCode: input.yardCode,
     slice: input.slice,
     allowedStatuses: input.allowedStatuses !== undefined ? [...input.allowedStatuses] : undefined,
+    retryableStatuses:
+      input.retryableStatuses !== undefined ? [...input.retryableStatuses] : undefined,
     deferrableStatuses:
       input.deferrableStatuses !== undefined ? [...input.deferrableStatuses] : undefined,
     extraHeaders: input.extraHeaders,

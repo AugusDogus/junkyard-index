@@ -106,6 +106,7 @@ const USER_AGENT_BY_PROFILE: Readonly<Record<UserAgentProfile, string>> = {
   bot: "JunkyardIndex/1.0",
   "mozilla-minimal": "Mozilla/5.0",
   "weller-bot": "Mozilla/5.0 (compatible; JunkyardIndexBot/1.0)",
+  "bot-compatible": "Mozilla/5.0 (compatible; JunkyardIndexBot/1.0)",
 };
 
 const resolveUserAgent = (site: SiteConfig, page?: PageRequest): string =>
@@ -1029,6 +1030,7 @@ function executePageLoop<TOut, TReadError>(
 
       const rawCf = getHeader(raw.headers, "cf-cache-status")?.trim() ?? "";
       const rawAge = getHeader(raw.headers, "age")?.trim() ?? "";
+      const rawProxyCache = getHeader(raw.headers, "x-proxy-cache")?.trim() ?? "";
 
       let streamedBytes = 0;
 
@@ -1053,6 +1055,7 @@ function executePageLoop<TOut, TReadError>(
           cfCacheStatus: rawCf.length > 0 ? rawCf : null,
           ageSeconds:
             /^\d+$/.test(rawAge) && Number.isSafeInteger(Number(rawAge)) ? Number(rawAge) : null,
+          proxyCacheStatus: rawProxyCache.length > 0 ? rawProxyCache : null,
         },
         contentType: getHeader(raw.headers, "content-type"),
         bytes: raw.bytes,

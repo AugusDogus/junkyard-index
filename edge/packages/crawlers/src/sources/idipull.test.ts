@@ -121,11 +121,24 @@ describe("IDIPULL_SOURCE", () => {
       ],
     };
 
+    const seenUa = new Set<string | null>();
+
     const res = await Effect.runPromise(
-      replayRecordedRun({ definition: IDIPULL_SOURCE, recording }),
+      replayRecordedRun({
+        definition: IDIPULL_SOURCE,
+        recording,
+        wrapFetch: (base) => async (input, init) => {
+          seenUa.add(new Headers(init?.headers).get("user-agent"));
+
+          return base(input, init);
+        },
+      }),
     );
 
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect([...seenUa]).toEqual([
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+    ]);
     expect(res.requestsServed).toBe(2);
     expect(res.vehicles).toHaveLength(180);
     expect(res.rejectedDetails).toHaveLength(2);

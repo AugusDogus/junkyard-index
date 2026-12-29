@@ -134,9 +134,22 @@ describe("AERO_SOURCE", () => {
       ],
     };
 
-    const res = await Effect.runPromise(replayRecordedRun({ definition: AERO_SOURCE, recording }));
+    const seenUa = new Set<string | null>();
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: AERO_SOURCE,
+        recording,
+        wrapFetch: (base) => async (input, init) => {
+          seenUa.add(new Headers(init?.headers).get("user-agent"));
+
+          return base(input, init);
+        },
+      }),
+    );
 
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect([...seenUa]).toEqual(["JunkyardIndex/1.0"]);
     expect(res.requestsServed).toBe(3);
     expect(res.vehicles).toHaveLength(45);
     expect(res.rejectedDetails).toHaveLength(3);

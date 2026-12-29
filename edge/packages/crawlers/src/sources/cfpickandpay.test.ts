@@ -69,11 +69,26 @@ describe("CFPICKANDPAY_SOURCE", () => {
       ],
     };
 
+    const seen: { readonly ua: string | null; readonly cc: string | null }[] = [];
+
     const res = await Effect.runPromise(
-      replayRecordedRun({ definition: CFPICKANDPAY_SOURCE, recording }),
+      replayRecordedRun({
+        definition: CFPICKANDPAY_SOURCE,
+        recording,
+        wrapFetch: (base) => async (input, init) => {
+          const headers = new Headers(init?.headers);
+          seen.push({
+            ua: headers.get("user-agent"),
+            cc: headers.get("cache-control"),
+          });
+
+          return base(input, init);
+        },
+      }),
     );
 
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(seen).toEqual([{ ua: "Mozilla/5.0", cc: "no-cache" }]);
     expect(res.vehicles).toHaveLength(430);
     const first = res.vehicles.find((v) => v.vehicle.vin === validVin(1));
     expect(first?.vehicle.availableDate).toBe("2026-12-24");

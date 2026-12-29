@@ -68,14 +68,26 @@ describe("PICKNPULLSA_SOURCE", () => {
       });
     }
 
+    const seenUa = new Set<string | null>();
+    const seenCc = new Set<string | null>();
+
     const res = await Effect.runPromise(
       replayRecordedRun({
         definition: PICKNPULLSA_SOURCE,
         recording: { source: "picknpullsa", day: "2026-12-29", runId: "pnp-unit-1", pages },
+        wrapFetch: (base) => async (input, init) => {
+          const headers = new Headers(init?.headers);
+          seenUa.add(headers.get("user-agent"));
+          seenCc.add(headers.get("cache-control"));
+
+          return base(input, init);
+        },
       }),
     );
 
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect([...seenUa]).toEqual(["Mozilla/5.0 (compatible; JunkyardIndexBot/1.0)"]);
+    expect([...seenCc]).toEqual(["no-cache"]);
     expect(res.requestsServed).toBe(53);
     expect(res.vehicles).toHaveLength(1260);
     expect(res.cursorExceededSoftLimit).toBe(false);
