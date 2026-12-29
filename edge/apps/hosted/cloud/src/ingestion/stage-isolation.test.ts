@@ -14,6 +14,16 @@ import {
   parseIngestionStage,
 } from "./stage-isolation.ts";
 
+const RETIRED_LEGACY_SECRETS = {
+  TURSO_DATABASE_URL: "libsql://legacy.turso.io",
+  TURSO_AUTH_TOKEN: "legacy-turso-token",
+  UPSTASH_REDIS_REST_URL: "https://legacy.upstash.io",
+  UPSTASH_REDIS_REST_TOKEN: "legacy-upstash-token",
+  BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_prod",
+} as const;
+
+const RETIRED_LEGACY_SECRET_KEYS = Object.keys(RETIRED_LEGACY_SECRETS);
+
 const PROD_WORKER_URL = "https://junkyard-index-daily-ingestion.augusdogus.workers.dev";
 
 const runWithStage = <A, E>(
@@ -68,7 +78,7 @@ describe("ingestion stage isolation", () => {
       BETTERSTACK_PROVIDERS: '{"speedys":"123"}',
       JUNKYARD_OPS_WEBHOOK_URL: "https://ops.example.invalid/hook",
       JUNKYARD_OPS_WEBHOOK_SECRET: "ops-secret",
-      BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_prod",
+      ...RETIRED_LEGACY_SECRETS,
     };
 
     const dailyProps = await runWithStage(dailyIngestionProps, "production", prodEnv);
@@ -92,7 +102,12 @@ describe("ingestion stage isolation", () => {
     expect(containerProps.env.DONOR_PHOTO_MIRROR_URL).toBe(
       "https://junkyard-index-rewrite-api-production-ogf6mfjcwijwgivh.augusdogus.workers.dev",
     );
-    expect("BLOB_READ_WRITE_TOKEN" in containerProps.env).toBe(false);
+
+    for (const key of RETIRED_LEGACY_SECRET_KEYS) {
+      expect(key in dailyProps.env).toBe(false);
+      expect(key in httpProps.env).toBe(false);
+      expect(key in containerProps.env).toBe(false);
+    }
 
     await Effect.runPromise(
       assertPreviewSafeEnv(stageConfig).pipe(
@@ -145,7 +160,7 @@ describe("ingestion stage isolation", () => {
       BETTERSTACK_API_TOKEN: "bs-token",
       JUNKYARD_OPS_WEBHOOK_URL: "https://ops.example.invalid/hook",
       JUNKYARD_OPS_WEBHOOK_SECRET: "ops-secret",
-      BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_prod",
+      ...RETIRED_LEGACY_SECRETS,
     };
 
     const dailyProps = await runWithStage(dailyIngestionProps, "pr-1282", previewEnv);
@@ -171,7 +186,12 @@ describe("ingestion stage isolation", () => {
     expect(containerProps.env.INGESTION_RECORDINGS_URL).toBe(expectedWorkerUrl);
     expect("DONOR_PHOTO_MIRROR_URL" in containerProps.env).toBe(false);
     expect("DONOR_PHOTO_MIRROR_TOKEN" in containerProps.env).toBe(false);
-    expect("BLOB_READ_WRITE_TOKEN" in containerProps.env).toBe(false);
+
+    for (const key of RETIRED_LEGACY_SECRET_KEYS) {
+      expect(key in dailyProps.env).toBe(false);
+      expect(key in httpProps.env).toBe(false);
+      expect(key in containerProps.env).toBe(false);
+    }
   });
 
   test("pr-1282 enforces PLANETSCALE_BRANCH, refuses JUNKYARD_PRODUCTION_WRITES, and rejects prod worker URLs", async () => {
