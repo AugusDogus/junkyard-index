@@ -1,6 +1,12 @@
 import { Data, Effect, Option, Result } from "effect";
 import { ENGINE_LIMITS, type ResolvedEngineLimits } from "./limits.ts";
-import type { PageBody, PageRequest, SiteConfig, TransportKind } from "./public.ts";
+import type {
+  PageBody,
+  PageRequest,
+  SiteConfig,
+  TransportKind,
+  UserAgentProfile,
+} from "./public.ts";
 
 export type FetchLike = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
@@ -32,6 +38,7 @@ export interface TransportFetchRequest {
   readonly followRedirects?: boolean | undefined;
   readonly allowCrossHostRedirect?: boolean | undefined;
   readonly streamBody?: boolean | undefined;
+  readonly binaryBody?: boolean | undefined;
 }
 
 export interface TransportRawBodyStream {
@@ -45,6 +52,7 @@ export interface TransportRawResponse {
   readonly headers: HeaderRecord;
   readonly setCookies?: readonly string[] | undefined;
   readonly body: string;
+  readonly rawBytes?: Uint8Array | undefined;
   readonly bytes: number;
   readonly truncated?: boolean | undefined;
   readonly bodyStream?: TransportRawBodyStream | undefined;
@@ -85,16 +93,22 @@ const DEFAULT_UA =
 
 const MIN_CHUNK_REQUEST_BUDGET_MS = 1_000;
 
-const BOT_UA = "JunkyardIndex/1.0";
+const USER_AGENT_BY_PROFILE: Readonly<Record<UserAgentProfile, string>> = {
+  browser: DEFAULT_UA,
+  bot: "JunkyardIndex/1.0",
+  "mozilla-minimal": "Mozilla/5.0",
+};
 
 const resolveUserAgent = (site: SiteConfig, page?: PageRequest): string =>
-  (page?.userAgentProfile ?? site.userAgentProfile) === "bot" ? BOT_UA : DEFAULT_UA;
+  USER_AGENT_BY_PROFILE[page?.userAgentProfile ?? site.userAgentProfile ?? "browser"];
 
 const SENSITIVE_HEADERS = new Set(["authorization", "proxy-authorization", "x-api-key", "cookie"]);
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 
 const ACCEPT_BY_MIME: Record<PageRequest["expectedMime"], string> = {
   "application/json": "application/json, text/plain, */*",
+  "application/pdf": "application/pdf",
+  "text/csv": "text/csv",
   "image/*": "image/*,*/*;q=0.8",
   "text/html": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
   "application/xml": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -173,7 +187,13 @@ function captureCookies(
 }
 
 async function readBodyCapped(response: Response, finalUrl: string, req: TransportFetchRequest) {
-  if (response.body === null) return { text: "", bytes: 0 };
+  if (response.body === null) {
+    return {
+      text: "",
+      rawBytes: req.binaryBody === true ? new Uint8Array(0) : undefined,
+      bytes: 0,
+    };
+  }
 
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -210,7 +230,11 @@ async function readBodyCapped(response: Response, finalUrl: string, req: Transpo
       chunks.push(step.value);
     }
 
-    return { text: Buffer.concat(chunks).toString("utf8"), bytes: total };
+    const joined = Buffer.concat(chunks);
+
+    return req.binaryBody === true
+      ? { text: "", rawBytes: new Uint8Array(joined), bytes: total }
+      : { text: joined.toString("utf8"), rawBytes: undefined, bytes: total };
   } finally {
     if (onAbort !== null) req.signal.removeEventListener("abort", onAbort);
   }
@@ -431,6 +455,7 @@ export function createHttpTransportAdapter(
             headers: headersOut,
             setCookies,
             body: read.text,
+            rawBytes: read.rawBytes,
             bytes: read.bytes,
           };
         },
@@ -468,10 +493,19 @@ function classifyResponse(
   }
 
   if (
-    (raw.status < 200 || raw.status >= 300) &&
+    (raw.status < 200 || raw.status >= 300 || raw.status === 206) &&
     page.allowedStatuses?.includes(raw.status) !== true
   ) {
     return httpErr(raw.status, url, `HTTP ${raw.status} for ${url}.`);
+  }
+
+  if (
+    raw.status >= 200 &&
+    raw.status < 300 &&
+    getHeader(raw.headers, "content-range") !== null &&
+    page.allowedStatuses?.includes(raw.status) !== true
+  ) {
+    return httpErr(raw.status, url, `Partial Content-Range response for ${url}.`);
   }
 
   const reqUrl = parseUrl(page.url)?.href ?? page.url;
@@ -744,7 +778,9 @@ function executePageLoop<TOut, TReadError>(
           }
         }
 
-        for (const [ck, cv] of jar.entries()) merged.set(ck, cv);
+        for (const [ck, cv] of jar.entries()) {
+          if (!merged.has(ck)) merged.set(ck, cv);
+        }
 
         hdrs.set("cookie", [...merged.entries()].map(([k, v]) => `${k}=${v}`).join("; "));
       }
@@ -764,6 +800,7 @@ function executePageLoop<TOut, TReadError>(
           followRedirects: page.followRedirects,
           allowCrossHostRedirect: page.allowCrossHostRedirect,
           streamBody: page.streamBody,
+          binaryBody: page.expectedMime === "application/pdf",
         }),
       );
 
@@ -816,6 +853,7 @@ function executePageLoop<TOut, TReadError>(
         contentType: getHeader(raw.headers, "content-type"),
         bytes: raw.bytes,
         body: raw.body,
+        rawBytes: raw.rawBytes,
         stream,
       };
 
