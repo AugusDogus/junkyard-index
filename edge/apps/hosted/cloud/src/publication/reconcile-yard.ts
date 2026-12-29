@@ -128,12 +128,14 @@ export function reconcileYardInventory(
         Schema.Struct({
           vehicle: StoredVehicle,
           effective_last_seen_at: Schema.Int,
+          kept_last_seen_at: Schema.NullOr(Schema.Int),
           observed_at: Schema.NullOr(Schema.Int),
         }),
       ),
     )(
       yield* sql`SELECT row_to_json(v) AS vehicle,
-        ${effectiveLastSeenAtSql(sql, "v", "y")}::float8 AS effective_last_seen_at,
+        (${effectiveLastSeenAtSql(sql, "v", "y")})::float8 AS effective_last_seen_at,
+        v.kept_last_seen_at::float8 AS kept_last_seen_at,
         o.observed_at::float8 AS observed_at FROM (
         ${candidates}
       ) candidates(vin) JOIN inventory.vehicle v USING(vin)
@@ -141,10 +143,19 @@ export function reconcileYardInventory(
       LEFT JOIN inventory.vehicle_observation o USING(vin)`,
     );
 
+    const [priorYard] = yield* Schema.decodeUnknownEffect(
+      Schema.Array(Schema.Struct({ last_seen_at: Schema.NullOr(Schema.Int) })),
+    )(
+      yield* sql`SELECT last_seen_at::float8 AS last_seen_at FROM inventory.yard
+        WHERE source=${scope.source} AND code=${scope.code}`,
+    );
+
     const activePrior = planned?.size ? prior.filter((row) => keep(row.vehicle.vin)) : prior;
+    const activePriorByVin = new Map(activePrior.map((row) => [row.vehicle.vin, row]));
     const existing = activePrior.map((row) => row.vehicle);
 
     if (
+      (priorYard?.last_seen_at ?? 0) > commitClaimMs ||
       activePrior.some(
         ({ vehicle, effective_last_seen_at, observed_at }) =>
           Math.max(effective_last_seen_at, vehicle.missing_since_at ?? 0, observed_at ?? 0) >
@@ -238,12 +249,61 @@ export function reconcileYardInventory(
       yield* sql`DELETE FROM inventory.vehicle WHERE vin IN (${removed})`;
     }
 
-    if (change.heartbeat.length)
-      yield* sql`UPDATE inventory.vehicle SET last_seen_at=${commitClaimMs}, kept_last_seen_at=NULL, missing_since_at=NULL, missing_run_count=0 WHERE vin IN (${vins(change.heartbeat)})`;
+    const heartbeatWrites: string[] = [];
+
+    for (const vin of change.heartbeat) {
+      const row = activePriorByVin.get(vin);
+
+      if (!row) {
+        heartbeatWrites.push(vin);
+        continue;
+      }
+
+      const sameYard =
+        row.vehicle.source === scope.source && row.vehicle.location_code === scope.code;
+
+      const live =
+        row.vehicle.missing_since_at === null && (row.vehicle.missing_run_count ?? 0) === 0;
+
+      const skippable =
+        live &&
+        row.kept_last_seen_at === null &&
+        row.observed_at === null &&
+        (sameYard || row.vehicle.last_seen_at === commitClaimMs);
+
+      if (!skippable) heartbeatWrites.push(vin);
+    }
+
+    if (heartbeatWrites.length)
+      yield* sql`UPDATE inventory.vehicle SET last_seen_at=${commitClaimMs}, kept_last_seen_at=NULL, missing_since_at=NULL, missing_run_count=0 WHERE vin IN (${vins(heartbeatWrites)})`;
+
+    // Freeze effective last_seen_at into kept_last_seen_at BEFORE advancing yard.last_seen_at
+    // so preserved cars retain the last census where they were actually observed live.
+    const freezeKept: string[] = [];
+
+    for (const vin of change.kept) {
+      const row = activePriorByVin.get(vin);
+
+      if (
+        row &&
+        (row.kept_last_seen_at === null || row.kept_last_seen_at < row.effective_last_seen_at)
+      )
+        freezeKept.push(vin);
+    }
+
+    if (freezeKept.length)
+      yield* sql`UPDATE inventory.vehicle AS v
+        SET kept_last_seen_at = (${effectiveLastSeenAtSql(sql, "v", "y")})
+        FROM inventory.yard AS y
+        WHERE (y.source, y.code) = (v.source, v.location_code)
+          AND v.vin IN (${vins(freezeKept)})`;
 
     if (change.withdrawals.size)
       yield* sql`DELETE FROM inventory.vehicle_departure d USING inventory.vehicle v WHERE d.vin=v.vin AND d.first_seen_at=v.first_seen_at AND v.missing_since_at IS NULL AND v.vin IN (${vins(change.withdrawals)})`;
 
+    // Freeze effective last_seen_at into v.last_seen_at BEFORE advancing yard.last_seen_at
+    // so departing cars preserve the last crawl where they were present (or their kept date),
+    // never tonight's departure crawl or an outdated arrival timestamp.
     if (change.missing.length)
       yield* sql`UPDATE inventory.vehicle AS v
         SET last_seen_at = (${effectiveLastSeenAtSql(sql, "v", "y")}),
@@ -308,7 +368,10 @@ export function reconcileYardInventory(
 
     const changedYards = [...affected.values()];
 
-    if (!page) yield* refreshYardFacets(changedYards);
+    if (!page) {
+      yield* advanceYardLastSeenAt(scope, commitClaimMs);
+      yield* refreshYardFacets(changedYards);
+    }
 
     if (projected !== change.changed.size - change.deleted.length - change.retiredMirrors.length)
       return yield* bad(
@@ -336,6 +399,9 @@ export function reconcileYardInventory(
       upserted: change.upserts.length,
       promoted: change.promoted.length,
       restored: change.restored.length,
+      heartbeatUpdated: heartbeatWrites.length,
+      heartbeatSkipped: change.heartbeat.length - heartbeatWrites.length,
+      keptFrozen: freezeKept.length,
       markedMissing: change.missing.length,
       deleted: change.deleted.length,
       retiredMirrors: change.retiredMirrors.length,
@@ -343,6 +409,17 @@ export function reconcileYardInventory(
     };
   });
 }
+
+export const advanceYardLastSeenAt = Effect.fnUntraced(function* (
+  scope: { readonly source: string; readonly code: string },
+  commitClaimMs: number,
+) {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`UPDATE inventory.yard
+    SET last_seen_at = GREATEST(COALESCE(last_seen_at, 0), ${commitClaimMs})
+    WHERE source = ${scope.source} AND code = ${scope.code}`;
+});
 
 export const refreshYardFacets = Effect.fnUntraced(function* (
   changedYards: readonly { source: string; code: string }[],

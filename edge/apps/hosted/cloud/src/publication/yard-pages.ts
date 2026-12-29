@@ -16,7 +16,12 @@ import {
 import { selectPromotions, StoredVehicle } from "./changes.ts";
 import { CensusVehicle, CensusYard, type CensusPlan } from "./contracts.ts";
 import { conflict } from "./source-policy.ts";
-import { loadVinDecodes, reconcileYardInventory, refreshYardFacets } from "./reconcile-yard.ts";
+import {
+  advanceYardLastSeenAt,
+  loadVinDecodes,
+  reconcileYardInventory,
+  refreshYardFacets,
+} from "./reconcile-yard.ts";
 
 // The pinned legacy priority list puts these six immediately after Bristol and before VinPlus.
 const higherPriorityThanVinplus = new Set([
@@ -348,6 +353,10 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (
       if (members.length < batchLimit || !last) break;
       after = last.vin;
     }
+
+    // Advance yard.last_seen_at only after every batch for this yard has frozen
+    // kept and departing vehicles against the prior yard.last_seen_at.
+    yield* advanceYardLastSeenAt({ source: plan.source, code: entry.code }, now);
 
     affected.set(JSON.stringify([plan.source, entry.code]), {
       source: plan.source,
