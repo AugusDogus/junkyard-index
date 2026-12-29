@@ -490,7 +490,7 @@ export default Api.make(
         if (donorPhotoRefRead) return yield* readDonorPhotoReference(path, donorPhotoBucket);
 
         if (status)
-          return yield* statusResponse(status).pipe(
+          return yield* statusResponse(status, yardSnapshots).pipe(
             Effect.provide(database),
             Effect.tapCause(reportFailure("api.read")),
             Effect.orElseSucceed(() => statusUnavailable),
