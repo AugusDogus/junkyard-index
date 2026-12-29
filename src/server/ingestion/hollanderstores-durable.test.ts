@@ -53,7 +53,7 @@ test("a Hollander checkpoint resumes from its saved blob and fails once the blob
   const state = await HollanderstoresDurableCursor.load(saved, load);
   expect(state.pages).toHaveLength(1);
   expect(state).toEqual(result.checkpointState);
-  await store.delete(store.pathnames(), { kind: "best-effort" });
+  await store.delete(store.pathnames());
   await expect(HollanderstoresDurableCursor.load(saved, load)).rejects.toThrow(
     "missing",
   );

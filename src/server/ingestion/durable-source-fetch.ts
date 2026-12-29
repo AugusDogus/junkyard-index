@@ -116,7 +116,6 @@ import { streamOemInventoryFromProvider } from "./oem-connector";
 import { OEM_LOCATION, OEM_YARD } from "./oem-yard-metadata";
 import { SourceValidationPolicy } from "./source-validation";
 import { CALTON_CONTRACT, CALTON_YARD } from "./calton-configuration";
-import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
 import { DonorPhotoStore } from "./donor-photo-store";
 import { env } from "~/env";
 import {
@@ -197,15 +196,9 @@ function resolveCheckpointStateLoader(
   context: FetchContext,
 ): (path: string) => Promise<unknown> {
   if (context.loadCheckpointState) return context.loadCheckpointState;
-  const blobToken = process.env.BLOB_READ_WRITE_TOKEN?.trim();
-  if (blobToken) {
-    return async (path) =>
-      (await IngestionSnapshotStore.vercelBlob(blobToken).load(path))
-        .checkpointState;
-  }
   return async (path) => {
     throw new Error(
-      `Checkpoint state ${path} cannot be loaded because no R2 checkpoint loader or BLOB_READ_WRITE_TOKEN is configured. Prior published inventory is preserved; restart the run.`,
+      `Checkpoint state ${path} cannot be loaded because this run has no R2 checkpoint loader. Prior published inventory is preserved; restart the run.`,
     );
   };
 }
@@ -218,10 +211,6 @@ function resolveDonorPhotoStore(): DonorPhotoStore {
       url: mirrorUrl,
       token: mirrorToken,
     });
-  }
-  const blobToken = process.env.BLOB_READ_WRITE_TOKEN?.trim();
-  if (blobToken) {
-    return DonorPhotoStore.vercelBlob(blobToken);
   }
   throw new Error(
     "Donor photo storage is not configured: set DONOR_PHOTO_MIRROR_URL and DONOR_PHOTO_MIRROR_TOKEN for R2 storage. Prior published inventory is preserved.",
@@ -1455,9 +1444,8 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.yardsByCode,
     ),
   citymotors: async (cursor, context) => {
-    const { streamCitymotorsInventory } = await import(
-      "./citymotors-connector"
-    );
+    const { streamCitymotorsInventory } =
+      await import("./citymotors-connector");
     return toFetchedChunk(
       await runIngestionEffect(
         streamCitymotorsInventory({
@@ -1687,9 +1675,8 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.yardsByCode,
     ),
   michigantruck: async (cursor, context) => {
-    const { streamMichigantruckInventory } = await import(
-      "./michigantruck-connector"
-    );
+    const { streamMichigantruckInventory } =
+      await import("./michigantruck-connector");
     return toFetchedChunk(
       await runIngestionEffect(
         streamMichigantruckInventory({
@@ -1959,13 +1946,11 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
     );
   },
   vanderhaags: async (cursor, context) => {
-    const [
-      { streamVanderHaagsInventory },
-      { loadVanderHaagsPublishedCursor },
-    ] = await Promise.all([
-      import("./vanderhaags-connector"),
-      import("./vanderhaags-history"),
-    ]);
+    const [{ streamVanderHaagsInventory }, { loadVanderHaagsPublishedCursor }] =
+      await Promise.all([
+        import("./vanderhaags-connector"),
+        import("./vanderhaags-history"),
+      ]);
     return toFetchedChunk(
       await runIngestionEffect(
         streamVanderHaagsInventory({
@@ -2234,9 +2219,8 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       : fetched;
   },
   autorecycler: async (cursor, context) => {
-    const { streamAutorecyclerInventory } = await import(
-      "./autorecycler-connector"
-    );
+    const { streamAutorecyclerInventory } =
+      await import("./autorecycler-connector");
     return toFetchedChunk(
       await runIngestionEffect(
         streamAutorecyclerInventory({
@@ -2322,9 +2306,8 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.yardsByCode,
     ),
   upullitdavie: async (cursor, context) => {
-    const { streamUpullitDavieInventory } = await import(
-      "./upullit-davie-connector"
-    );
+    const { streamUpullitDavieInventory } =
+      await import("./upullit-davie-connector");
     return toFetchedChunk(
       await runIngestionEffect(
         streamUpullitDavieInventory({
