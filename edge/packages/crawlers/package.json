@@ -26,6 +26,9 @@
     "./platforms/vinplus-planner": "./src/platforms/vinplus-planner.ts",
     "./platforms/vinplus-protocol": "./src/platforms/vinplus-protocol.ts",
     "./platforms/hollanderstores": "./src/platforms/hollanderstores.ts",
+    "./platforms/urg-make-model": "./src/platforms/urg-make-model.ts",
+    "./platforms/urg-make-model-html": "./src/platforms/urg-make-model-html.ts",
+    "./platforms/urg-make-model-parser": "./src/platforms/urg-make-model-parser.ts",
     "./sources/pickers": "./src/sources/pickers.ts",
     "./sources/bigd": "./src/sources/bigd.ts",
     "./sources/pipes": "./src/sources/pipes.ts",
@@ -35,7 +38,16 @@
     "./sources/vinplus": "./src/sources/vinplus.ts",
     "./sources/hollanderstores": "./src/sources/hollanderstores.ts",
     "./sources/beavers": "./src/sources/beavers.ts",
-    "./sources/thoroldauto": "./src/sources/thoroldauto.ts"
+    "./sources/thoroldauto": "./src/sources/thoroldauto.ts",
+    "./sources/central": "./src/sources/central.ts",
+    "./sources/aviation": "./src/sources/aviation.ts",
+    "./sources/scotts": "./src/sources/scotts.ts",
+    "./sources/jimsimport": "./src/sources/jimsimport.ts",
+    "./sources/chaz": "./src/sources/chaz.ts",
+    "./sources/aplus": "./src/sources/aplus.ts",
+    "./sources/denton": "./src/sources/denton.ts",
+    "./sources/oem": "./src/sources/oem.ts",
+    "./sources/pratt": "./src/sources/pratt.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
