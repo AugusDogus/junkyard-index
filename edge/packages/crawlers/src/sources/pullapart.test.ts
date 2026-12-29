@@ -114,6 +114,20 @@ function jsonEntry(input: {
   readonly body: unknown;
   readonly headers?: Readonly<Record<string, string>>;
 }): RecordedPageEntry {
+  return rawEntry({
+    ...input,
+    bodyText: JSON.stringify(input.body),
+  });
+}
+
+function rawEntry(input: {
+  readonly method?: "GET" | "POST";
+  readonly url: string;
+  readonly requestBody?: string | null;
+  readonly status?: number;
+  readonly bodyText: string;
+  readonly headers?: Readonly<Record<string, string>>;
+}): RecordedPageEntry {
   return {
     envelope: {
       version: 1,
@@ -134,7 +148,7 @@ function jsonEntry(input: {
         },
       },
     },
-    bodyText: JSON.stringify(input.body),
+    bodyText: input.bodyText,
   };
 }
 
@@ -733,20 +747,46 @@ describe("PULLAPART_SOURCE", () => {
     }
   });
 
-  test("preserves prior car on isolated enrichment failure without failing the yard or calling retrieveimage", async () => {
-    const cars = [
-      makeRawVehicle({ ticketID: 1001, lineID: 1, vin: "2HNYD18866H537719" }),
-      makeRawVehicle({ ticketID: 1002, lineID: 2, vin: "1HGCM82633A004352" }),
-      makeRawVehicle({ ticketID: 1003, lineID: 3, vin: "1G1ZB5ST0LF900001" }),
-      makeRawVehicle({ ticketID: 1004, lineID: 4, vin: "JH4KA7650NC003110" }),
-    ];
-
-    const priorFailedCar = makePriorVehicle({
+  test("publishes cars with search fields, fetched detail, and prior enrichment on detail/image 503 failure", async () => {
+    const newCarDetailFail = makeRawVehicle({
+      ticketID: 1001,
+      lineID: 1,
       vin: "2HNYD18866H537719",
-      stockNumber: "9999",
+      extendedInfo: {
+        exteriorColor: "red",
+        trim: "Sport",
+        engineDescription: "3.5L V6",
+        transmissionDescription: "Automatic",
+      },
     });
 
-    const pages: RecordedPageEntry[] = [
+    const refreshCarDetailFail = makeRawVehicle({
+      ticketID: 1002,
+      lineID: 2,
+      vin: "1HGCM82633A004352",
+    });
+
+    const refreshCarImageFail = makeRawVehicle({
+      ticketID: 1003,
+      lineID: 3,
+      vin: "1G1ZB5ST0LF900001",
+    });
+
+    const newCarImageFail = makeRawVehicle({
+      ticketID: 1004,
+      lineID: 4,
+      vin: "JH4KA7650NC003110",
+    });
+
+    // Pick an epoch day where refreshCarDetailFail and refreshCarImageFail both refresh,
+    // or use a different prior ticket only for new cars; here we find a day for each refresh VIN
+    // by testing them in the same run using refresh-day check or distinct runs:
+    // Actually, force refresh on refreshCarDetailFail by finding its refresh day and verifying
+    // both refresh cars via matching prior stockNumber when they refresh.
+    const refreshDay = findEpochDayFor(refreshCarDetailFail.vin, true);
+    const refreshDayImg = findEpochDayFor(refreshCarImageFail.vin, true);
+
+    const buildDetailFailPages = (): RecordedPageEntry[] => [
       jsonEntry({
         url: "https://externalinterchangeservice.pullapart.com/interchange/GetLocations",
         body: [makeLocation()],
@@ -763,64 +803,187 @@ describe("PULLAPART_SOURCE", () => {
         method: "POST",
         url: "https://inventoryservice.pullapart.com/Vehicle/Search",
         requestBody: searchBody(3, 6),
-        body: [{ locationID: 3, exact: cars, other: [], inventory: null }],
+        body: [
+          {
+            locationID: 3,
+            exact: [newCarDetailFail, refreshCarDetailFail, newCarImageFail],
+            other: [],
+            inventory: null,
+          },
+        ],
       }),
-      // First car's detail fails 3 times (initial + 2 retries); retrieveimage must NOT be requested.
+      // Car 1 (brand new): detail returns 503 x3; retrieveimage must NOT be called.
+      ...Array.from({ length: 3 }, () =>
+        jsonEntry({
+          url: "https://inventoryservice.pullapart.com/VehicleExtendedInfo/3/1001/1",
+          status: 503,
+          body: { error: "unavailable" },
+        }),
+      ),
+      // Car 2 (refresh day with prior): detail returns 503 x3; retrieveimage must NOT be called.
+      ...Array.from({ length: 3 }, () =>
+        jsonEntry({
+          url: "https://inventoryservice.pullapart.com/VehicleExtendedInfo/3/1002/2",
+          status: 503,
+          body: { error: "unavailable" },
+        }),
+      ),
+      // Car 4 (brand new): detail succeeds, image returns 503 x3.
       jsonEntry({
-        url: "https://inventoryservice.pullapart.com/VehicleExtendedInfo/3/1001/1",
-        status: 500,
-        body: { error: "boom" },
+        url: "https://inventoryservice.pullapart.com/VehicleExtendedInfo/3/1004/4",
+        body: {
+          trim: "LX",
+          engineBlock: "I",
+          engineCylinders: 4,
+          engineSize: 2.4,
+          transType: "A",
+          transSpeeds: 5,
+          color: "WHITE",
+        },
       }),
-      jsonEntry({
-        url: "https://inventoryservice.pullapart.com/VehicleExtendedInfo/3/1001/1",
-        status: 500,
-        body: { error: "boom" },
-      }),
-      jsonEntry({
-        url: "https://inventoryservice.pullapart.com/VehicleExtendedInfo/3/1001/1",
-        status: 500,
-        body: { error: "boom" },
-      }),
+      ...Array.from({ length: 3 }, () =>
+        jsonEntry({
+          url: "https://imageservice.pullapart.com/img/retrieveimage/?locID=3&ticketID=1004&lineID=4&programID=35&imageIndex=1",
+          status: 503,
+          body: { error: "image unavailable" },
+        }),
+      ),
     ];
 
-    for (const c of cars.slice(1)) {
-      pages.push(
-        jsonEntry({
-          url: `https://inventoryservice.pullapart.com/VehicleExtendedInfo/3/${c.ticketID}/${c.lineID}`,
-          status: 404,
-          body: {},
-        }),
-        jsonEntry({
-          url: `https://imageservice.pullapart.com/img/retrieveimage/?locID=3&ticketID=${c.ticketID}&lineID=${c.lineID}&programID=35&imageIndex=1`,
-          status: 404,
-          body: {},
-        }),
-      );
-    }
+    const priorForDetailFail = makePriorVehicle({
+      vin: refreshCarDetailFail.vin,
+      stockNumber: "1002",
+      color: "Silver",
+      imageUrl: "https://papimages.blob.core.windows.net/carinventory/3/prior-1002.png",
+      engine: "2.4L I4",
+      trim: "EX",
+      transmission: "5-Speed Manual",
+    });
 
-    const result = await Effect.runPromise(
+    const res1 = await Effect.runPromise(
       replayRecordedRun({
         definition: PULLAPART_SOURCE,
-        recording: makeRecording(pages),
+        recording: makeRecording(buildDetailFailPages()),
         priorState: {
-          priorCountsByYard: new Map([["3", 4]]),
-          priorVehiclesByYard: new Map([["3", [priorFailedCar]]]),
+          priorCountsByYard: new Map([["3", 1]]),
+          priorVehiclesByYard: new Map([["3", [priorForDetailFail]]]),
         },
+        baseTimeMs: refreshDay * 86_400_000 + 3_600_000,
       }),
     );
 
-    expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
-    expect(result.vehicles).toHaveLength(3);
+    expect(ChunkRunOutcome.$is("Complete")(res1.finalOutcome)).toBe(true);
+    expect(res1.vehicles).toHaveLength(3);
+    expect(res1.rejectedDetails).toEqual([]);
 
-    if (ChunkRunOutcome.$is("Complete")(result.finalOutcome)) {
-      const outcome = result.finalOutcome.outcomes[0];
-      expect(outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)).toBe(true);
+    const publishedNewDetail = res1.vehicles.find(
+      (v) => v.vehicle.vin === newCarDetailFail.vin,
+    )?.vehicle;
 
-      if (outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)) {
-        expect(outcome.observedCount).toBe(3);
-        expect(outcome.keptVehicles.map((k) => k.vin)).toEqual(["2HNYD18866H537719"]);
-      }
-    }
+    expect(publishedNewDetail).toMatchObject({
+      color: "Red",
+      trim: "Sport",
+      engine: "3.5L V6",
+      transmission: "Automatic",
+      imageUrl: null,
+    });
+
+    const publishedRefreshDetail = res1.vehicles.find(
+      (v) => v.vehicle.vin === refreshCarDetailFail.vin,
+    )?.vehicle;
+
+    expect(publishedRefreshDetail).toMatchObject({
+      color: "Silver",
+      imageUrl: "https://papimages.blob.core.windows.net/carinventory/3/prior-1002.png",
+      engine: "2.4L I4",
+      trim: "EX",
+      transmission: "5-Speed Manual",
+    });
+
+    const publishedNewImage = res1.vehicles.find(
+      (v) => v.vehicle.vin === newCarImageFail.vin,
+    )?.vehicle;
+
+    expect(publishedNewImage).toMatchObject({
+      color: "White",
+      trim: "LX",
+      engine: "2.4L I4",
+      transmission: "5-Speed Automatic",
+      imageUrl: null,
+    });
+
+    // Refresh car where detail succeeds with fresh fields and image fails 503 x3:
+    // publishes fresh detail + preserves prior photo.
+    const priorForImageFail = makePriorVehicle({
+      vin: refreshCarImageFail.vin,
+      stockNumber: "1003",
+      color: "Black",
+      imageUrl: "https://papimages.blob.core.windows.net/carinventory/3/prior-1003.png",
+      engine: "2.0L I4",
+      trim: "Base",
+      transmission: "Automatic",
+    });
+
+    const res2 = await Effect.runPromise(
+      replayRecordedRun({
+        definition: PULLAPART_SOURCE,
+        recording: makeRecording([
+          jsonEntry({
+            url: "https://externalinterchangeservice.pullapart.com/interchange/GetLocations",
+            body: [makeLocation()],
+          }),
+          jsonEntry({
+            url: "https://inventoryservice.pullapart.com/Make/OnYard?locations=3",
+            body: [makeMake()],
+          }),
+          jsonEntry({
+            url: "https://api.zippopotam.us/us/30288",
+            body: makeZipGeo(),
+          }),
+          jsonEntry({
+            method: "POST",
+            url: "https://inventoryservice.pullapart.com/Vehicle/Search",
+            requestBody: searchBody(3, 6),
+            body: [{ locationID: 3, exact: [refreshCarImageFail], other: [], inventory: null }],
+          }),
+          jsonEntry({
+            url: "https://inventoryservice.pullapart.com/VehicleExtendedInfo/3/1003/3",
+            body: {
+              trim: "Updated Touring",
+              engineBlock: "V",
+              engineCylinders: 6,
+              engineSize: 3.7,
+              transType: "M",
+              transSpeeds: 6,
+              color: "BLUE",
+            },
+          }),
+          ...Array.from({ length: 3 }, () =>
+            jsonEntry({
+              url: "https://imageservice.pullapart.com/img/retrieveimage/?locID=3&ticketID=1003&lineID=3&programID=35&imageIndex=1",
+              status: 503,
+              body: { error: "image down" },
+            }),
+          ),
+        ]),
+        priorState: {
+          priorCountsByYard: new Map([["3", 1]]),
+          priorVehiclesByYard: new Map([["3", [priorForImageFail]]]),
+        },
+        baseTimeMs: refreshDayImg * 86_400_000 + 3_600_000,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res2.finalOutcome)).toBe(true);
+    expect(res2.vehicles).toHaveLength(1);
+    expect(res2.vehicles[0]?.vehicle).toMatchObject({
+      vin: refreshCarImageFail.vin,
+      color: "Blue",
+      trim: "Updated Touring",
+      engine: "3.7L V6",
+      transmission: "6-Speed Manual",
+      imageUrl: "https://papimages.blob.core.windows.net/carinventory/3/prior-1003.png",
+    });
   });
 
   test("isolates yard-level search failure to that yard while accepting healthy yards", async () => {
@@ -979,13 +1142,30 @@ describe("PULLAPART_SOURCE", () => {
     }
   });
 
-  test("holds yard when >30% of vehicles fail enrichment, and rejects redirects and empty GetLocations", async () => {
-    const cars = [
-      makeRawVehicle({ ticketID: 2001, lineID: 1, vin: "2HNYD18866H537719" }),
-      makeRawVehicle({ ticketID: 2002, lineID: 2, vin: "1HGCM82633A004352" }),
+  test("trips per-host enrichment circuit breakers after 5 consecutive failures and publishes remaining cars", async () => {
+    const makeVins = [
+      "1HGCM82633A004351",
+      "1HGCM82633A004352",
+      "1HGCM82633A004353",
+      "1HGCM82633A004354",
+      "1HGCM82633A004355",
+      "1HGCM82633A004356",
+      "1HGCM82633A004357",
     ];
 
-    const overCapPages: RecordedPageEntry[] = [
+    const cars = makeVins.map((vin, idx) =>
+      makeRawVehicle({ ticketID: 2001 + idx, lineID: idx + 1, vin }),
+    );
+
+    const sixthCar = cars[5];
+
+    if (sixthCar === undefined) throw new Error("Expected sixth car");
+
+    const sixthRefreshDay = findEpochDayFor(sixthCar.vin, true);
+
+    // 1. Image host outage: 5 consecutive image 503s trip image circuit; cars 6 & 7 still get
+    // healthy detail calls and make ZERO image requests, while car 6 preserves its prior photo.
+    const imageOutagePages: RecordedPageEntry[] = [
       jsonEntry({
         url: "https://externalinterchangeservice.pullapart.com/interchange/GetLocations",
         body: [makeLocation()],
@@ -1004,57 +1184,512 @@ describe("PULLAPART_SOURCE", () => {
         requestBody: searchBody(3, 6),
         body: [{ locationID: 3, exact: cars, other: [], inventory: null }],
       }),
-      // Car 1 succeeds detail, fails image 3 times (50% failure > 30% cap).
-      jsonEntry({
-        url: "https://inventoryservice.pullapart.com/VehicleExtendedInfo/3/2001/1",
-        status: 404,
-        body: {},
-      }),
-      jsonEntry({
-        url: "https://imageservice.pullapart.com/img/retrieveimage/?locID=3&ticketID=2001&lineID=1&programID=35&imageIndex=1",
-        status: 500,
-        body: { error: "image down" },
-      }),
-      jsonEntry({
-        url: "https://imageservice.pullapart.com/img/retrieveimage/?locID=3&ticketID=2001&lineID=1&programID=35&imageIndex=1",
-        status: 500,
-        body: { error: "image down" },
-      }),
-      jsonEntry({
-        url: "https://imageservice.pullapart.com/img/retrieveimage/?locID=3&ticketID=2001&lineID=1&programID=35&imageIndex=1",
-        status: 500,
-        body: { error: "image down" },
-      }),
-      jsonEntry({
-        url: "https://inventoryservice.pullapart.com/VehicleExtendedInfo/3/2002/2",
-        status: 404,
-        body: {},
-      }),
-      jsonEntry({
-        url: "https://imageservice.pullapart.com/img/retrieveimage/?locID=3&ticketID=2002&lineID=2&programID=35&imageIndex=1",
-        status: 404,
-        body: {},
-      }),
     ];
 
-    const overCapRes = await Effect.runPromise(
-      replayRecordedRun({
-        definition: PULLAPART_SOURCE,
-        recording: makeRecording(overCapPages),
-      }),
-    );
+    for (const [idx, car] of cars.entries()) {
+      imageOutagePages.push(
+        jsonEntry({
+          url: `https://inventoryservice.pullapart.com/VehicleExtendedInfo/3/${car.ticketID}/${car.lineID}`,
+          body: { trim: `Trim-${idx + 1}`, color: "BLUE" },
+        }),
+      );
 
-    expect(ChunkRunOutcome.$is("Failed")(overCapRes.finalOutcome)).toBe(true);
-
-    if (ChunkRunOutcome.$is("Failed")(overCapRes.finalOutcome)) {
-      const outcome = overCapRes.finalOutcome.outcomes[0];
-      expect(outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)).toBe(true);
-
-      if (outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)) {
-        expect(outcome.reason).toBe("unreadable-slice-cap-exceeded");
+      if (idx < 5) {
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          imageOutagePages.push(
+            jsonEntry({
+              url: `https://imageservice.pullapart.com/img/retrieveimage/?locID=3&ticketID=${car.ticketID}&lineID=${car.lineID}&programID=35&imageIndex=1`,
+              status: 503,
+              body: { error: "image outage" },
+            }),
+          );
+        }
       }
     }
 
+    const imageOutageRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: PULLAPART_SOURCE,
+        recording: makeRecording(imageOutagePages),
+        priorState: {
+          priorCountsByYard: new Map([["3", 1]]),
+          priorVehiclesByYard: new Map([
+            [
+              "3",
+              [
+                makePriorVehicle({
+                  vin: sixthCar.vin,
+                  stockNumber: String(sixthCar.ticketID),
+                  imageUrl: "https://papimages.blob.core.windows.net/carinventory/3/prior-6.png",
+                }),
+              ],
+            ],
+          ]),
+        },
+        baseTimeMs: sixthRefreshDay * 86_400_000 + 3_600_000,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(imageOutageRes.finalOutcome)).toBe(true);
+    // 4 base + 7 detail + 5*3 failed image = 26 requests (cars 6 & 7 skipped image host).
+    expect(imageOutageRes.requestsServed).toBe(26);
+    expect(imageOutageRes.vehicles).toHaveLength(7);
+
+    const sixthPublished = imageOutageRes.vehicles.find(
+      (v) => v.vehicle.vin === sixthCar.vin,
+    )?.vehicle;
+
+    expect(sixthPublished).toMatchObject({
+      trim: "Trim-6",
+      color: "Blue",
+      imageUrl: "https://papimages.blob.core.windows.net/carinventory/3/prior-6.png",
+    });
+
+    // 2. Detail host outage + subsequent image host outage (dual outage across 2 makes):
+    // Cars 1..5 fail detail (trips detail circuit); cars 6..10 skip detail and fail image
+    // (trips image circuit); remaining cars 11..12 and make 12 car 13 publish with 0 enrichment calls.
+    const dualVins = [
+      ...makeVins,
+      "1HGCM82633A004358",
+      "1HGCM82633A004359",
+      "1HGCM82633A004360",
+      "1HGCM82633A004361",
+      "1HGCM82633A004362",
+    ];
+
+    const make6Cars = dualVins.map((vin, idx) =>
+      makeRawVehicle({ ticketID: 3001 + idx, lineID: idx + 1, vin }),
+    );
+
+    const make12Car = makeRawVehicle({
+      makeID: 12,
+      makeName: "SUBARU",
+      modelID: 99,
+      modelName: "OUTBACK",
+      ticketID: 3099,
+      lineID: 1,
+      vin: "4S4BSBNC2G3215403",
+    });
+
+    const dualOutagePages: RecordedPageEntry[] = [
+      jsonEntry({
+        url: "https://externalinterchangeservice.pullapart.com/interchange/GetLocations",
+        body: [makeLocation()],
+      }),
+      jsonEntry({
+        url: "https://inventoryservice.pullapart.com/Make/OnYard?locations=3",
+        body: [makeMake(), makeMake({ makeID: 12, makeName: "SUBARU" })],
+      }),
+      jsonEntry({
+        url: "https://api.zippopotam.us/us/30288",
+        body: makeZipGeo(),
+      }),
+      jsonEntry({
+        method: "POST",
+        url: "https://inventoryservice.pullapart.com/Vehicle/Search",
+        requestBody: searchBody(3, 6),
+        body: [{ locationID: 3, exact: make6Cars, other: [], inventory: null }],
+      }),
+    ];
+
+    for (const car of make6Cars.slice(0, 5)) {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        dualOutagePages.push(
+          jsonEntry({
+            url: `https://inventoryservice.pullapart.com/VehicleExtendedInfo/3/${car.ticketID}/${car.lineID}`,
+            status: 503,
+            body: { error: "detail outage" },
+          }),
+        );
+      }
+    }
+
+    for (const car of make6Cars.slice(5, 10)) {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        dualOutagePages.push(
+          jsonEntry({
+            url: `https://imageservice.pullapart.com/img/retrieveimage/?locID=3&ticketID=${car.ticketID}&lineID=${car.lineID}&programID=35&imageIndex=1`,
+            status: 503,
+            body: { error: "image outage" },
+          }),
+        );
+      }
+    }
+
+    dualOutagePages.push(
+      jsonEntry({
+        method: "POST",
+        url: "https://inventoryservice.pullapart.com/Vehicle/Search",
+        requestBody: searchBody(3, 12),
+        body: [{ locationID: 3, exact: [make12Car], other: [], inventory: null }],
+      }),
+    );
+
+    const dualOutageRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: PULLAPART_SOURCE,
+        recording: makeRecording(dualOutagePages),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(dualOutageRes.finalOutcome)).toBe(true);
+    // 5 base (loc, makes, zip, s:6, s:12) + 5*3 detail + 5*3 image = 35 requests total.
+    expect(dualOutageRes.requestsServed).toBe(35);
+    expect(dualOutageRes.vehicles).toHaveLength(13);
+  });
+
+  test("falls back on malformed detail/image bodies and accepts unknown extendedInfo shapes", async () => {
+    const carMalformedDetailJson = makeRawVehicle({
+      ticketID: 4001,
+      lineID: 1,
+      vin: "2HNYD18866H537719",
+      extendedInfo: {
+        color: 123,
+        exteriorColor: " Green ",
+        trim: { nested: true },
+        engine: false,
+        engineDescription: "2.0L I4",
+        transmission: ["A"],
+        transmissionDescription: "Manual",
+      },
+    });
+
+    const carBadDetailSchema = makeRawVehicle({
+      ticketID: 4002,
+      lineID: 2,
+      vin: "1HGCM82633A004352",
+      extendedInfo: "not-an-object",
+    });
+
+    const carMalformedImage = makeRawVehicle({
+      ticketID: 4003,
+      lineID: 3,
+      vin: "1G1ZB5ST0LF900001",
+      extendedInfo: ["array-extended-info"],
+    });
+
+    const recording = makeRecording([
+      jsonEntry({
+        url: "https://externalinterchangeservice.pullapart.com/interchange/GetLocations",
+        body: [makeLocation()],
+      }),
+      jsonEntry({
+        url: "https://inventoryservice.pullapart.com/Make/OnYard?locations=3",
+        body: [makeMake()],
+      }),
+      jsonEntry({
+        url: "https://api.zippopotam.us/us/30288",
+        body: makeZipGeo(),
+      }),
+      jsonEntry({
+        method: "POST",
+        url: "https://inventoryservice.pullapart.com/Vehicle/Search",
+        requestBody: searchBody(3, 6),
+        body: [
+          {
+            locationID: 3,
+            exact: [carMalformedDetailJson, carBadDetailSchema, carMalformedImage],
+            other: [],
+            inventory: null,
+          },
+        ],
+      }),
+      rawEntry({
+        url: "https://inventoryservice.pullapart.com/VehicleExtendedInfo/3/4001/1",
+        bodyText: "{not valid json",
+      }),
+      jsonEntry({
+        url: "https://inventoryservice.pullapart.com/VehicleExtendedInfo/3/4002/2",
+        body: { trim: 999 },
+      }),
+      jsonEntry({
+        url: "https://inventoryservice.pullapart.com/VehicleExtendedInfo/3/4003/3",
+        body: { color: "BLUE", trim: "SE" },
+      }),
+      jsonEntry({
+        url: "https://imageservice.pullapart.com/img/retrieveimage/?locID=3&ticketID=4003&lineID=3&programID=35&imageIndex=1",
+        body: { unexpected: true },
+      }),
+    ]);
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: PULLAPART_SOURCE,
+        recording,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles).toHaveLength(3);
+    expect(res.rejectedDetails).toEqual([]);
+
+    expect(
+      res.vehicles.find((v) => v.vehicle.vin === carMalformedDetailJson.vin)?.vehicle,
+    ).toMatchObject({
+      color: "Green",
+      trim: null,
+      engine: "2.0L I4",
+      transmission: "Manual",
+      imageUrl: null,
+    });
+
+    expect(
+      res.vehicles.find((v) => v.vehicle.vin === carBadDetailSchema.vin)?.vehicle,
+    ).toMatchObject({
+      color: null,
+      trim: null,
+      engine: null,
+      transmission: null,
+      imageUrl: null,
+    });
+
+    expect(
+      res.vehicles.find((v) => v.vehicle.vin === carMalformedImage.vin)?.vehicle,
+    ).toMatchObject({
+      color: "Blue",
+      trim: "SE",
+      imageUrl: null,
+    });
+  });
+
+  test("holds yard when search omits requested location group or returns zero rows for a listed make", async () => {
+    const yard3 = makeLocation({ locationID: 3, zipCode: "30288" });
+    const yard4 = makeLocation({ locationID: 4, locationName: "Atlanta East", zipCode: "30058" });
+
+    const runWithYard3SearchBody = async (
+      yard3SearchBody: readonly {
+        readonly locationID: number;
+        readonly exact: readonly RawVehicleFixture[];
+        readonly other: readonly RawVehicleFixture[];
+        readonly inventory: null;
+      }[],
+    ) =>
+      Effect.runPromise(
+        replayRecordedRun({
+          definition: PULLAPART_SOURCE,
+          recording: makeRecording([
+            jsonEntry({
+              url: "https://externalinterchangeservice.pullapart.com/interchange/GetLocations",
+              body: [yard3, yard4],
+            }),
+            jsonEntry({
+              url: "https://inventoryservice.pullapart.com/Make/OnYard?locations=3",
+              body: [makeMake()],
+            }),
+            jsonEntry({
+              url: "https://api.zippopotam.us/us/30288",
+              body: makeZipGeo(),
+            }),
+            jsonEntry({
+              method: "POST",
+              url: "https://inventoryservice.pullapart.com/Vehicle/Search",
+              requestBody: searchBody(3, 6),
+              body: yard3SearchBody,
+            }),
+            jsonEntry({
+              url: "https://inventoryservice.pullapart.com/Make/OnYard?locations=4",
+              body: [makeMake()],
+            }),
+            jsonEntry({
+              url: "https://api.zippopotam.us/us/30058",
+              body: makeZipGeo("33.7100", "-84.1000"),
+            }),
+            jsonEntry({
+              method: "POST",
+              url: "https://inventoryservice.pullapart.com/Vehicle/Search",
+              requestBody: searchBody(4, 6),
+              body: [
+                {
+                  locationID: 4,
+                  exact: [makeRawVehicle({ locID: 4, locName: "Atlanta East" })],
+                  other: [],
+                  inventory: null,
+                },
+              ],
+            }),
+            jsonEntry({
+              url: "https://inventoryservice.pullapart.com/VehicleExtendedInfo/4/1191613/12",
+              status: 404,
+              body: {},
+            }),
+            jsonEntry({
+              url: "https://imageservice.pullapart.com/img/retrieveimage/?locID=4&ticketID=1191613&lineID=12&programID=35&imageIndex=1",
+              status: 404,
+              body: {},
+            }),
+          ]),
+        }),
+      );
+
+    // 1. Missing requested location group throws and isolates yard 3 as unreadable-opening.
+    const missingGroupRes = await runWithYard3SearchBody([
+      { locationID: 999, exact: [], other: [], inventory: null },
+    ]);
+
+    expect(ChunkRunOutcome.$is("Complete")(missingGroupRes.finalOutcome)).toBe(true);
+    expect(missingGroupRes.vehicles.map((v) => v.vehicle.locationCode)).toEqual(["4"]);
+
+    if (ChunkRunOutcome.$is("Complete")(missingGroupRes.finalOutcome)) {
+      const y3 = missingGroupRes.finalOutcome.outcomes.find((o) =>
+        VerifiedYardOutcomes.$is("KeptYard")(o) ? o.code === "3" : false,
+      );
+
+      expect(y3 !== undefined && VerifiedYardOutcomes.$is("KeptYard")(y3)).toBe(true);
+
+      if (y3 !== undefined && VerifiedYardOutcomes.$is("KeptYard")(y3)) {
+        expect(y3.reason).toBe("unreadable-opening");
+      }
+    }
+
+    // 2. Listed make returning zero rows emits transient-empty and holds yard 3.
+    const zeroRowsRes = await runWithYard3SearchBody([
+      { locationID: 3, exact: [], other: [], inventory: null },
+    ]);
+
+    expect(ChunkRunOutcome.$is("Complete")(zeroRowsRes.finalOutcome)).toBe(true);
+    expect(zeroRowsRes.vehicles.map((v) => v.vehicle.locationCode)).toEqual(["4"]);
+
+    if (ChunkRunOutcome.$is("Complete")(zeroRowsRes.finalOutcome)) {
+      const y3 = zeroRowsRes.finalOutcome.outcomes.find((o) =>
+        VerifiedYardOutcomes.$is("KeptYard")(o) ? o.code === "3" : false,
+      );
+
+      expect(y3 !== undefined && VerifiedYardOutcomes.$is("KeptYard")(y3)).toBe(true);
+
+      if (y3 !== undefined && VerifiedYardOutcomes.$is("KeptYard")(y3)) {
+        expect(y3.reason).toBe("unreadable-opening");
+      }
+    }
+  });
+
+  test("handles 429 deferral, 403 yard hold vs detail fallback, and multi-chunk cursor resume", async () => {
+    const yard3 = makeLocation({ locationID: 3, zipCode: "30288" });
+    const yard4 = makeLocation({ locationID: 4, locationName: "Atlanta East", zipCode: "30058" });
+
+    const carA = makeRawVehicle({ locID: 4, locName: "Atlanta East", ticketID: 5001, lineID: 1 });
+
+    const carB = makeRawVehicle({
+      locID: 4,
+      locName: "Atlanta East",
+      ticketID: 5002,
+      lineID: 2,
+      vin: "1HGCM82633A004352",
+    });
+
+    const pages: RecordedPageEntry[] = [
+      jsonEntry({
+        url: "https://externalinterchangeservice.pullapart.com/interchange/GetLocations",
+        body: [yard3, yard4],
+      }),
+      // Yard 3 gets 403 on Make/OnYard -> held as transport-blocked without retries.
+      jsonEntry({
+        url: "https://inventoryservice.pullapart.com/Make/OnYard?locations=3",
+        status: 403,
+        body: { error: "forbidden" },
+      }),
+      jsonEntry({
+        url: "https://inventoryservice.pullapart.com/Make/OnYard?locations=4",
+        body: [makeMake()],
+      }),
+      jsonEntry({
+        url: "https://api.zippopotam.us/us/30058",
+        body: makeZipGeo("33.7100", "-84.1000"),
+      }),
+      // Yard 4 Vehicle/Search gets 429 (>60s Retry-After -> cross-chunk Defer), then succeeds.
+      jsonEntry({
+        method: "POST",
+        url: "https://inventoryservice.pullapart.com/Vehicle/Search",
+        requestBody: searchBody(4, 6),
+        status: 429,
+        headers: { "retry-after": "120" },
+        body: { error: "rate limited" },
+      }),
+      jsonEntry({
+        method: "POST",
+        url: "https://inventoryservice.pullapart.com/Vehicle/Search",
+        requestBody: searchBody(4, 6),
+        body: [{ locationID: 4, exact: [carA, carB], other: [], inventory: null }],
+      }),
+      // Car A detail gets 429 x3 so attempt 3 invokes onPageFailure(rateLimited=true) -> must defer,
+      // not fall back or drop detail; attempt 4 succeeds.
+      ...Array.from({ length: 3 }, () =>
+        jsonEntry({
+          url: "https://inventoryservice.pullapart.com/VehicleExtendedInfo/4/5001/1",
+          status: 429,
+          headers: { "retry-after": "120" },
+          body: { error: "rate limited" },
+        }),
+      ),
+      jsonEntry({
+        url: "https://inventoryservice.pullapart.com/VehicleExtendedInfo/4/5001/1",
+        body: { color: "BLACK", trim: "Touring" },
+      }),
+      jsonEntry({
+        url: "https://imageservice.pullapart.com/img/retrieveimage/?locID=4&ticketID=5001&lineID=1&programID=35&imageIndex=1",
+        body: {
+          webPath: "https://papimages.blob.core.windows.net/carinventory/4/5001.png",
+          filePath: "",
+        },
+      }),
+      // Car B detail gets 403 -> falls back to publishing car without holding yard 4.
+      jsonEntry({
+        url: "https://inventoryservice.pullapart.com/VehicleExtendedInfo/4/5002/2",
+        status: 403,
+        body: { error: "forbidden" },
+      }),
+    ];
+
+    // Force multi-chunk resume (2 pages per chunk) across GetLocations -> Search -> Detail -> Image.
+    const smallChunkSource = {
+      ...PULLAPART_SOURCE,
+      site: {
+        ...PULLAPART_SOURCE.site,
+        limits: {
+          ...PULLAPART_SOURCE.site.limits,
+          maxPagesPerChunk: {
+            value: 2,
+            reason: "Test multi-chunk cursor resume across Pull-A-Part enrichment boundaries.",
+          },
+        },
+      },
+    };
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: smallChunkSource,
+        recording: makeRecording(pages),
+        maxTransientAdvances: 5,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.chunksExecuted).toBeGreaterThan(3);
+    expect(res.deferCount).toBe(4);
+    expect(res.vehicles).toHaveLength(2);
+    expect(res.vehicles.find((v) => v.vehicle.vin === carA.vin)?.vehicle).toMatchObject({
+      color: "Black",
+      trim: "Touring",
+      imageUrl: "https://papimages.blob.core.windows.net/carinventory/4/5001.png",
+    });
+    expect(res.vehicles.find((v) => v.vehicle.vin === carB.vin)?.vehicle).toMatchObject({
+      vin: carB.vin,
+      imageUrl: null,
+    });
+
+    if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
+      const y3 = res.finalOutcome.outcomes.find((o) =>
+        VerifiedYardOutcomes.$is("KeptYard")(o) ? o.code === "3" : false,
+      );
+
+      expect(y3 !== undefined && VerifiedYardOutcomes.$is("KeptYard")(y3)).toBe(true);
+
+      if (y3 !== undefined && VerifiedYardOutcomes.$is("KeptYard")(y3)) {
+        expect(y3.reason).toBe("transport-blocked");
+      }
+    }
+  });
+
+  test("rejects redirects and empty GetLocations", async () => {
     // Empty GetLocations fails cleanly.
     const emptyLocRes = await Effect.runPromise(
       replayRecordedRun({
