@@ -39,12 +39,17 @@ export const APLUS_SOURCE = createUrgMakeModelSource({
         3_700,
         "Preserve A Plus conservative 3.7s per-request pacing on slow per-request URG backend.",
       ),
+      maxAttemptsPerPage: documentedOverride(
+        7,
+        "Cover transient 5-minute 5xx/network deferrals on A Plus URG origin.",
+      ),
       notReadMaxRatio: documentedOverride(
         0.1,
         "Match legacy 10% maximum rejection ratio for A Plus.",
       ),
     },
   },
+  deferrableStatuses: [500, 502, 503, 504],
   ownerPages: [
     {
       key: "home",

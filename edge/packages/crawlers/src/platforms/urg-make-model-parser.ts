@@ -2,8 +2,8 @@
  * Directory and donor-card parsers for URG IIS Make/Model tree catalogs.
  *
  * Supports both URG IIS frontend templates:
- * - "premium": `aps-la-grid` / `aps-la-card-premium` (`central`, `aviation`, `scotts`, `jimsimport`)
- * - "classic": `card-deck` / `card-price` / `car-details` (`chaz`, `aplus`, `denton`, `oem`, `pratt`, `calton`, `urgiis`)
+ * - "premium": `aps-la-grid` / `aps-la-card-premium` (`central`, `aviation`, `scotts`, `jimsimport`, `calton`)
+ * - "classic": `card-deck` / `card-price` / `car-details` (`chaz`, `aplus`, `denton`, `oem`, `pratt`, `urgiis`)
  */
 
 import {

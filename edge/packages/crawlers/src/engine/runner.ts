@@ -126,8 +126,7 @@ function toStepState<TState extends JsonValue | undefined>(
     seenYardVins: new Set(),
     seenPartVins: new Set(),
     seenSyntheticByKey: new Map(),
-    seenRealVinByKey: new Map(),
-    seenRealDestByKey: new Map(),
+    seenRealSigsByKey: new Map(),
     rejectedDetails: [],
     photoCheckFailures: new Map(),
     photoMirrorWarnings: new Map(),
@@ -296,19 +295,9 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
 
         if (merged !== null) state.seenSyntheticByKey.set(yardVinKey, merged);
       } else if (!synthetic && strictRealVin) {
-        if (!state.seenRealVinByKey.has(yardVinKey)) {
-          state.seenRealVinByKey.set(yardVinKey, realVinIdentity(entry.vehicle));
-        }
-
-        const dest = entry.vehicle.detailsUrl?.trim() ?? "";
-
-        if (dest.length > 0) {
-          const destKey = `${entry.vehicle.locationCode}::${dest}`;
-
-          if (!state.seenRealDestByKey.has(destKey)) {
-            state.seenRealDestByKey.set(destKey, yardVinKey);
-          }
-        }
+        const sigs = state.seenRealSigsByKey.get(yardVinKey) ?? new Set<string>();
+        sigs.add(realVinIdentity(entry.vehicle).sig);
+        state.seenRealSigsByKey.set(yardVinKey, sigs);
       }
     }
 
@@ -329,19 +318,9 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
 
         if (merged !== null) state.seenSyntheticByKey.set(yardVinKey, merged);
       } else if (!synthetic && strictRealVin) {
-        if (!state.seenRealVinByKey.has(yardVinKey)) {
-          state.seenRealVinByKey.set(yardVinKey, realVinIdentity(entry.vehicle));
-        }
-
-        const dest = entry.vehicle.detailsUrl?.trim() ?? "";
-
-        if (dest.length > 0) {
-          const destKey = `${entry.vehicle.locationCode}::${dest}`;
-
-          if (!state.seenRealDestByKey.has(destKey)) {
-            state.seenRealDestByKey.set(destKey, yardVinKey);
-          }
-        }
+        const sigs = state.seenRealSigsByKey.get(yardVinKey) ?? new Set<string>();
+        sigs.add(realVinIdentity(entry.vehicle).sig);
+        state.seenRealSigsByKey.set(yardVinKey, sigs);
       }
     }
 
@@ -511,6 +490,18 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
 
     yield* flushStaged();
 
+    for (let i = state.waiting.length - 1; i >= 0; i -= 1) {
+      const queued = state.waiting[i];
+
+      if (
+        queued?.yardCode !== undefined &&
+        state.heldYards.some((e) => e.yardCode === queued.yardCode)
+      ) {
+        state.doneKeySet.add(queued.key);
+        state.waiting.splice(i, 1);
+      }
+    }
+
     if (state.waiting.length > 0 || state.pendingPhotoMirrors.length > 0)
       return ChunkRunOutcome.Continue({ cursor: yield* pack(snapshot()), diagnostics: diag() });
 
@@ -531,6 +522,7 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       partStore: input.partStore,
       scope,
       notReadMaxRatio: limits.notReadMaxRatio,
+      realVinConflictPolicy: input.definition.realVinConflictPolicy,
       emitWarning,
     });
 
