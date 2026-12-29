@@ -82,6 +82,7 @@ import {
   CHECKPOINT_RESUME_ERROR,
   dueSources,
   formatStorageUnavailableCooldownError,
+  INTERNAL_RETRY_DELAY_MS,
   MAX_STORAGE_UNAVAILABLE_DEFERRALS,
   STORAGE_UNAVAILABLE_COOLDOWN_MS,
 } from "./schedule.ts";
@@ -2575,8 +2576,9 @@ test("persistent R2 writePart PUT failure holds with checkpoint intact without p
           WHERE source = 'pyp' AND day = ${day}::date`;
       }
 
-      // Next attempt hits the bounded deferral cap -> stops deferring, records real failure,
-      // charges failed_attempts, and reports retrying status (cannot loop forever).
+      // Next attempt hits the 60s deferral window -> records the real R2 error,
+      // keeps checkpoint intact, does NOT charge failed_attempts or fire external alert,
+      // and retries within minutes (INTERNAL_RETRY_DELAY_MS).
       const capHit = yield* runSourceDailyIngestion({
         source: "pyp",
         day,
@@ -2598,23 +2600,33 @@ test("persistent R2 writePart PUT failure holds with checkpoint intact without p
         status: "held",
         error: expect.stringContaining("Simulated R2 put failure"),
       });
-      expect(providerStatuses).toEqual(["retrying"]);
+      expect(providerStatuses).toEqual([]);
+      expect(terminalFailures).toEqual([]);
 
       const [rowAfterCap] = yield* listSourceDays(day);
-      expect(rowAfterCap?.failedAttempts).toBe(1);
+      expect(rowAfterCap?.failedAttempts).toBe(0);
       expect(rowAfterCap?.lastError).toContain("Simulated R2 put failure");
 
-      // Source is NOT immediately due after 60s anymore (waits 2h provider retry window).
+      // Not immediately due at 60s, becomes due after INTERNAL_RETRY_DELAY_MS (2m).
       expect(
         dueSources({
           days: yield* listSourceDays(day),
           enabledSources: ["pyp"],
           pausedSources: new Set(),
-          nowMs: Date.now() + STORAGE_UNAVAILABLE_COOLDOWN_MS + 5_000,
+          nowMs: (rowAfterCap?.lastCompletedAt ?? Date.now()) + STORAGE_UNAVAILABLE_COOLDOWN_MS,
         }),
       ).toEqual([]);
+      expect(
+        dueSources({
+          days: yield* listSourceDays(day),
+          enabledSources: ["pyp"],
+          pausedSources: new Set(),
+          nowMs: (rowAfterCap?.lastCompletedAt ?? Date.now()) + INTERNAL_RETRY_DELAY_MS,
+        }),
+      ).toEqual(["pyp"]);
 
-      // Verify manifest & part 0 stayed intact and hitting MAX_ATTEMPTS_PER_DAY exhausts cleanly.
+      // Manifest & part 0 stay intact even with 2 prior external failures, and our R2 error
+      // still does NOT increment failed_attempts or trigger the 3rd-external-failure alert.
       expect(r2.objects.has(part0Key)).toBe(true);
 
       yield* sql`UPDATE inventory.ingestion_source_day
@@ -2624,10 +2636,10 @@ test("persistent R2 writePart PUT failure holds with checkpoint intact without p
             last_completed_at = last_completed_at - ${STORAGE_UNAVAILABLE_COOLDOWN_MS + 1000}
         WHERE source = 'pyp' AND day = ${day}::date`;
 
-      const exhausted = yield* runSourceDailyIngestion({
+      const stillInternal = yield* runSourceDailyIngestion({
         source: "pyp",
         day,
-        runId: "write-cap-exhausted",
+        runId: "write-cap-still-internal",
         runner,
         progressStore: r2.progressStore,
         onTerminalFailure: (failure) =>
@@ -2637,18 +2649,18 @@ test("persistent R2 writePart PUT failure holds with checkpoint intact without p
         sleep: () => Effect.void,
       });
 
-      expect(exhausted.status).toBe("held");
-      expect(terminalFailures).toHaveLength(1);
-      expect(terminalFailures[0]?.failedAttempts).toBe(3);
-
+      expect(stillInternal.status).toBe("held");
+      expect(terminalFailures).toHaveLength(0);
+      const [rowAfterSecond] = yield* listSourceDays(day);
+      expect(rowAfterSecond?.failedAttempts).toBe(2);
       expect(
         dueSources({
-          days: yield* listSourceDays(day),
+          days: rowAfterSecond ? [rowAfterSecond] : [],
           enabledSources: ["pyp"],
           pausedSources: new Set(),
-          nowMs: Date.now() + 24 * 60 * 60 * 1000,
+          nowMs: (rowAfterSecond?.lastCompletedAt ?? Date.now()) + INTERNAL_RETRY_DELAY_MS,
         }),
-      ).toEqual([]);
+      ).toEqual(["pyp"]);
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);

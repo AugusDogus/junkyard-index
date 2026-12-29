@@ -2,7 +2,19 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { URGIIS_TENANTS } from "@junkyard-index/crawlers/urgiis-tenant";
 import { activeIngestionSources, type IngestionSource } from "@junkyard-index/inventory/source";
 import type { IngestionDay, IngestionSourceDay, KernelUsageEvent } from "./contracts.ts";
-import { sharedOriginConcurrencyLimit, sharedOriginGroup } from "./schedule.ts";
+import {
+  classifyIngestionFailure,
+  EXTERNAL_FAILURE_ALERT_THRESHOLD,
+  formatInternalRetryCapExceededError,
+  internalRetryDelayMs,
+  isExternalRefusalError,
+  MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
+  MAX_CONSECUTIVE_INTERNAL_RETRIES,
+  refusalRetryDelayMs,
+  RETRY_DELAY_MS,
+  sharedOriginConcurrencyLimit,
+  sharedOriginGroup,
+} from "./schedule.ts";
 import { METERED_KERNEL_SOURCES } from "./source-context.ts";
 
 export const WATCHDOG_INTERVAL_MS = 60_000;
@@ -11,8 +23,7 @@ export const PUBLISH_TIMEOUT_MS = 10 * 60_000;
 export const MAX_ZERO_PROGRESS_CRASH_RESTARTS = 3;
 export const MAX_TOTAL_CRASH_RESTARTS_PER_DAY = 6;
 export const MAX_LAUNCH_TIMEOUTS_PER_DAY = 3;
-export const MAX_FAILURE_ATTEMPTS = 3;
-export const FAILURE_RETRY_DELAY_MS = 2 * 60 * 60_000;
+export const FAILURE_RETRY_DELAY_MS = RETRY_DELAY_MS;
 export const MAX_COOLDOWNS_PER_DAY = 8;
 export const MAX_PUBLISH_ATTEMPTS = 4;
 export const PUBLISH_RETRY_BASE_DELAY_MS = 15_000;
@@ -71,6 +82,8 @@ interface Meta {
   readonly launchTimeouts: number;
   readonly fails: number;
   readonly cooldowns: number;
+  readonly internalRetries?: number;
+  readonly totalInternalRetries?: number;
   readonly republish?: boolean;
 }
 
@@ -169,6 +182,13 @@ export type CoordinatorEffect =
       readonly runId: string;
       readonly day: Day;
       readonly events?: readonly KernelUsageEvent[];
+    }
+  | {
+      readonly tag: "NotifyFailureThreshold";
+      readonly key: AutonomousRunnerKey;
+      readonly day: Day;
+      readonly failedAttempts: number;
+      readonly error: string;
     };
 
 export type PublishOutcome =
@@ -384,6 +404,10 @@ export function authorizeScopedR2Key(
 const isTerminal = (r: AutonomousRunnerState) =>
   r.tag === "PUBLISHED" || r.tag === "HELD_FAILED" || r.tag === "REJECTED";
 
+function utcDayEndMs(day: Day): number {
+  return Date.parse(`${day}T00:00:00.000Z`) + 86_400_000;
+}
+
 export function createCoordinator(
   day: Day,
   leaseFactory: (k: AutonomousRunnerKey, d: Day, ms: number) => ActiveRunLease = mintRunLease,
@@ -431,6 +455,12 @@ export function createCoordinator(
       else if (r.tag === "COOLDOWN" && r.kind === "refusal") {
         if (ms < r.retryAt) return false;
 
+        limit = 1;
+      } else if (
+        r.tag === "COOLDOWN" &&
+        r.lastError !== undefined &&
+        isExternalRefusalError(r.lastError)
+      ) {
         limit = 1;
       }
     }
@@ -661,6 +691,29 @@ export function createCoordinator(
     runners.set(key, { tag: "PUBLISHED", day: runDay, runId, accepted });
   };
 
+  const holdFailedWithAlert = (
+    key: AutonomousRunnerKey,
+    runDay: Day,
+    priorFails: number,
+    error: string,
+    fx: CoordinatorEffect[],
+    incrementFails = true,
+  ) => {
+    const fails = incrementFails ? priorFails + 1 : priorFails;
+
+    if (priorFails < EXTERNAL_FAILURE_ALERT_THRESHOLD) {
+      fx.push({
+        tag: "NotifyFailureThreshold",
+        key,
+        day: runDay,
+        failedAttempts: fails,
+        error,
+      });
+    }
+
+    runners.set(key, { tag: "HELD_FAILED", day: runDay, error, fails });
+  };
+
   const finishPublish = (
     cur: Extract<AutonomousRunnerState, { readonly tag: "PUBLISH_QUEUED" | "PUBLISHING" }>,
     key: AutonomousRunnerKey,
@@ -702,12 +755,13 @@ export function createCoordinator(
         ms + publishRetryDelayMs(cur.tries),
       );
     else {
-      runners.set(key, {
-        tag: "HELD_FAILED",
-        day: cur.day,
-        error: outcome.error,
-        fails: cur.fails + 1,
-      });
+      holdFailedWithAlert(
+        key,
+        cur.day,
+        Math.max(0, cur.fails - (cur.tries - 1)),
+        outcome.error,
+        fx,
+      );
       enqueueKernelUsageMerge(fx, key, cur.runId, cur.day);
     }
 
@@ -843,7 +897,15 @@ export function createCoordinator(
       const fx: CoordinatorEffect[] = [];
 
       if (cb.kind === "heartbeat") {
-        const meta = { ...r.meta, cp: cb.cp ?? r.meta.cp };
+        const nextCp = cb.cp ?? r.meta.cp;
+        const advanced = nextCp !== null && nextCp !== r.startCp;
+
+        const meta: Meta = {
+          ...r.meta,
+          cp: nextCp,
+          ...(advanced ? { internalRetries: 0 } : undefined),
+        };
+
         runners.set(creds.runnerKey, {
           ...r,
           beatAt: ms,
@@ -873,22 +935,116 @@ export function createCoordinator(
         if (!isRunnerEnabled(creds.runnerKey)) {
           runners.set(creds.runnerKey, { tag: "IDLE" });
         } else {
-          const fails = r.meta.fails + 1;
-          const meta: Meta = { ...r.meta, cp: cb.cp ?? r.meta.cp, fails };
+          const classification = classifyIngestionFailure(cb.error);
+          const dayEnd = utcDayEndMs(r.day);
+          const nextCp = cb.cp ?? r.meta.cp;
+          const madeProgress = nextCp !== null && nextCp !== r.startCp;
 
-          runners.set(
-            creds.runnerKey,
-            fails >= MAX_FAILURE_ATTEMPTS
-              ? { tag: "HELD_FAILED", day: r.day, error: cb.error, fails }
-              : {
-                  tag: "COOLDOWN",
+          if (classification.kind === "internal") {
+            const consecutiveInternal = madeProgress ? 1 : (r.meta.internalRetries ?? 0) + 1;
+            const totalInternal = (r.meta.totalInternalRetries ?? 0) + 1;
+
+            if (consecutiveInternal <= MAX_CONSECUTIVE_INTERNAL_RETRIES) {
+              const meta: Meta = {
+                ...r.meta,
+                cp: nextCp,
+                internalRetries: consecutiveInternal,
+                totalInternalRetries: totalInternal,
+              };
+
+              const retryAt = ms + internalRetryDelayMs(consecutiveInternal);
+              const hitCeiling = totalInternal >= MAX_CHECKPOINT_ATTEMPTS_PER_DAY;
+
+              if (hitCeiling) {
+                holdFailedWithAlert(creds.runnerKey, r.day, r.meta.fails, cb.error, fx, false);
+              } else {
+                runners.set(
+                  creds.runnerKey,
+                  retryAt >= dayEnd
+                    ? { tag: "HELD_FAILED", day: r.day, error: cb.error, fails: r.meta.fails }
+                    : {
+                        tag: "COOLDOWN",
+                        day: r.day,
+                        retryAt,
+                        kind: "transient",
+                        meta,
+                        lastError: cb.error,
+                      },
+                );
+              }
+            } else {
+              const escalatedError = formatInternalRetryCapExceededError(cb.error);
+              const fails = r.meta.fails + 1;
+
+              const meta: Meta = {
+                ...r.meta,
+                cp: nextCp,
+                fails,
+                internalRetries: MAX_CONSECUTIVE_INTERNAL_RETRIES,
+                totalInternalRetries: totalInternal,
+              };
+
+              if (fails === EXTERNAL_FAILURE_ALERT_THRESHOLD) {
+                fx.push({
+                  tag: "NotifyFailureThreshold",
+                  key: creds.runnerKey,
                   day: r.day,
-                  retryAt: ms + FAILURE_RETRY_DELAY_MS,
-                  kind: "transient",
-                  meta,
-                  lastError: cb.error,
-                },
-          );
+                  failedAttempts: fails,
+                  error: escalatedError,
+                });
+              }
+
+              const retryAt = ms + FAILURE_RETRY_DELAY_MS;
+
+              runners.set(
+                creds.runnerKey,
+                retryAt >= dayEnd
+                  ? { tag: "HELD_FAILED", day: r.day, error: escalatedError, fails }
+                  : {
+                      tag: "COOLDOWN",
+                      day: r.day,
+                      retryAt,
+                      kind: "transient",
+                      meta,
+                      lastError: escalatedError,
+                    },
+              );
+            }
+          } else {
+            const fails = r.meta.fails + 1;
+            const meta: Meta = { ...r.meta, cp: nextCp, fails, internalRetries: 0 };
+
+            if (fails === EXTERNAL_FAILURE_ALERT_THRESHOLD) {
+              fx.push({
+                tag: "NotifyFailureThreshold",
+                key: creds.runnerKey,
+                day: r.day,
+                failedAttempts: fails,
+                error: cb.error,
+              });
+            }
+
+            const delayMs =
+              classification.kind === "external_refusal"
+                ? refusalRetryDelayMs(fails)
+                : FAILURE_RETRY_DELAY_MS;
+
+            const retryAt = ms + delayMs;
+
+            runners.set(
+              creds.runnerKey,
+              retryAt >= dayEnd
+                ? { tag: "HELD_FAILED", day: r.day, error: cb.error, fails }
+                : {
+                    tag: "COOLDOWN",
+                    day: r.day,
+                    retryAt,
+                    kind: "transient",
+                    meta,
+                    lastError: cb.error,
+                  },
+            );
+          }
         }
       } else if (cb.kind === "cooldown") {
         enqueueKernelUsageMerge(fx, creds.runnerKey, creds.runId, r.day, cb.kernelUsageEvents);
@@ -897,29 +1053,45 @@ export function createCoordinator(
           runners.set(creds.runnerKey, { tag: "IDLE" });
         } else {
           const cooldowns = r.meta.cooldowns + 1;
-          const meta: Meta = { ...r.meta, cp: cb.cp ?? r.meta.cp, cooldowns };
+          const nextCp = cb.cp ?? r.meta.cp;
+          const advanced = nextCp !== null && nextCp !== r.startCp;
 
-          runners.set(
-            creds.runnerKey,
-            cooldowns > MAX_COOLDOWNS_PER_DAY
-              ? {
-                  tag: "HELD_FAILED",
-                  day: r.day,
-                  error: `Exceeded daily cooldown cap (${MAX_COOLDOWNS_PER_DAY}).`,
-                  fails: r.meta.fails + 1,
-                }
-              : {
-                  tag: "COOLDOWN",
-                  day: r.day,
-                  retryAt: ms + Math.max(1_000, Math.ceil(cb.retryMs)),
-                  kind: cb.mode,
-                  meta,
-                },
-          );
+          const meta: Meta = {
+            ...r.meta,
+            cp: nextCp,
+            cooldowns,
+            ...(advanced ? { internalRetries: 0 } : undefined),
+          };
+
+          if (cooldowns > MAX_COOLDOWNS_PER_DAY) {
+            holdFailedWithAlert(
+              creds.runnerKey,
+              r.day,
+              r.meta.fails,
+              `Exceeded daily cooldown cap (${MAX_COOLDOWNS_PER_DAY}).`,
+              fx,
+            );
+          } else {
+            runners.set(creds.runnerKey, {
+              tag: "COOLDOWN",
+              day: r.day,
+              retryAt: ms + Math.max(1_000, Math.ceil(cb.retryMs)),
+              kind: cb.mode,
+              meta,
+            });
+          }
         }
       } else {
         enqueueKernelUsageMerge(fx, creds.runnerKey, creds.runId, r.day, cb.kernelUsageEvents);
-        parkOrLaunch(creds.runnerKey, r.day, { ...r.meta, cp: cb.cp ?? r.meta.cp }, ms, fx);
+        const nextCp = cb.cp ?? r.meta.cp;
+        const advanced = nextCp !== null && nextCp !== r.startCp;
+        parkOrLaunch(
+          creds.runnerKey,
+          r.day,
+          { ...r.meta, cp: nextCp, ...(advanced ? { internalRetries: 0 } : undefined) },
+          ms,
+          fx,
+        );
       }
 
       pump(ms, fx);
@@ -1002,8 +1174,13 @@ export function createCoordinator(
               const launchTimeouts = r.meta.launchTimeouts + 1;
 
               if (launchTimeouts > MAX_LAUNCH_TIMEOUTS_PER_DAY) {
-                const error = `Lost start before first heartbeat (${launchTimeouts} timeouts).`;
-                runners.set(k, { tag: "HELD_FAILED", day: r.day, error, fails: r.meta.fails + 1 });
+                holdFailedWithAlert(
+                  k,
+                  r.day,
+                  r.meta.fails,
+                  `Lost start before first heartbeat (${launchTimeouts} timeouts).`,
+                  fx,
+                );
               } else {
                 parkOrLaunch(k, r.day, { ...r.meta, launchTimeouts }, ms, fx);
               }
@@ -1019,12 +1196,26 @@ export function createCoordinator(
               crashes > MAX_ZERO_PROGRESS_CRASH_RESTARTS ||
               totalCrashes > MAX_TOTAL_CRASH_RESTARTS_PER_DAY
             ) {
-              const error = `Missed heartbeat >${WATCHDOG_HEARTBEAT_TIMEOUT_MS}ms (crashes=${crashes}, total=${totalCrashes}).`;
-              runners.set(k, { tag: "HELD_FAILED", day: r.day, error, fails: r.meta.fails + 1 });
+              holdFailedWithAlert(
+                k,
+                r.day,
+                r.meta.fails,
+                `Missed heartbeat >${WATCHDOG_HEARTBEAT_TIMEOUT_MS}ms (crashes=${crashes}, total=${totalCrashes}).`,
+                fx,
+              );
             } else parkOrLaunch(k, r.day, { ...r.meta, crashes, totalCrashes }, ms, fx);
           }
         } else if (r.tag === "COOLDOWN" && !isDraining(ms) && ms >= r.retryAt) {
-          launch(k, r.day, r.meta, ms, fx);
+          if (r.lastError !== undefined && ms >= utcDayEndMs(r.day)) {
+            runners.set(k, {
+              tag: "HELD_FAILED",
+              day: r.day,
+              error: r.lastError,
+              fails: r.meta.fails,
+            });
+          } else {
+            launch(k, r.day, r.meta, ms, fx);
+          }
         }
       }
 

@@ -83,18 +83,26 @@ import {
 import {
   CHECKPOINT_RESUME_DELAY_MS,
   CHECKPOINT_RESUME_ERROR,
+  classifyIngestionFailure,
   CONTAINER_UNAVAILABLE_COOLDOWN_MS,
+  countsAsExternalFailure,
   EXPIRED_LIFETIME_RESTART_ERROR,
+  EXTERNAL_FAILURE_ALERT_THRESHOLD,
   formatCheckpointCooldownError,
   formatContainerUnavailableCooldownError,
   formatHardDeadlineResumeError,
+  formatInternalRetryCapExceededError,
+  formatInternalRetryError,
   formatStorageUnavailableCooldownError,
   isCheckpointResumeError,
-  MAX_ATTEMPTS_PER_DAY,
+  isExternalRefusalError,
+  isInternalIngestionError,
   MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
   MAX_CONSECUTIVE_HARD_DEADLINE_RESUMES,
+  MAX_CONSECUTIVE_INTERNAL_RETRIES,
   MAX_CONTAINER_UNAVAILABLE_DEFERRALS,
   MAX_STORAGE_UNAVAILABLE_DEFERRALS,
+  parseConsecutiveInternalRetries,
   parseContainerUnavailableDeferrals,
   parseStorageUnavailableDeferrals,
   STORAGE_UNAVAILABLE_COOLDOWN_MS,
@@ -487,7 +495,7 @@ const adoptEarlierProgress = Effect.fnUntraced(function* (
 
     const earlier = earlierRead.checkpoint;
 
-    if (earlier.source !== source || earlier.pendingPublish) continue;
+    if (earlier.source !== source || earlier.pendingPublish || earlier.crawlCompleted) continue;
 
     const origin = checkpointCrawlStartedAt(earlier);
 
@@ -837,8 +845,40 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             ),
           );
 
+  const maybeEmitTerminalFailure = Effect.fnUntraced(function* (outcome: {
+    readonly status: "held" | "rejected";
+    readonly error: string;
+    readonly completedAt: number | null;
+    readonly validationRejected: boolean;
+    readonly recorded: { readonly attempts: number; readonly failedAttempts: number } | null;
+  }) {
+    if (!params.onTerminalFailure || outcome.recorded === null) return;
+
+    const externalFailure = outcome.completedAt !== null && countsAsExternalFailure(outcome.error);
+
+    const hitExternalThreshold =
+      !isCheckpointResumeError(outcome.error) &&
+      externalFailure &&
+      outcome.recorded.failedAttempts === EXTERNAL_FAILURE_ALERT_THRESHOLD;
+
+    const hitDailyAttemptCeiling =
+      outcome.recorded.attempts >= MAX_CHECKPOINT_ATTEMPTS_PER_DAY &&
+      outcome.recorded.failedAttempts < EXTERNAL_FAILURE_ALERT_THRESHOLD;
+
+    if (!outcome.validationRejected && !hitExternalThreshold && !hitDailyAttemptCeiling) return;
+
+    yield* params.onTerminalFailure({
+      source,
+      day,
+      status: outcome.status,
+      failedAttempts: outcome.recorded.failedAttempts,
+      error: outcome.error.slice(0, 500),
+    });
+  });
+
   const executeAttempt = Effect.gen(function* () {
     let collector = createRunDiagnosticCollector();
+    let madeProgressThisAttempt = false;
 
     const yardsByCode = new Map<string, CensusYard>();
     const keptByYard = new Map<string, Map<string, string>>();
@@ -978,9 +1018,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       );
     });
 
-    // Transient runtime failures mark last_completed_at so the 2h retry policy
-    // retries cleanly (up to MAX_ATTEMPTS_PER_DAY). Explicit supplier cooldowns
-    // leave last_completed_at NULL so the attempt stays held until reconciled.
+    // External failures mark last_completed_at so the spaced retry policy (>=2h,
+    // longer after 403/429) retries until published or the UTC day ends. Our own
+    // internal errors resume within minutes without counting toward failed_attempts.
+    // Explicit supplier cooldowns leave last_completed_at NULL until reconciled.
     const stop = Effect.fnUntraced(function* (
       status: "held" | "rejected",
       error: string,
@@ -1036,31 +1077,96 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         error,
       });
 
-      if (params.onProviderStatus && !isCheckpointResumeError(error))
+      const externalFailure = completedAt !== null && countsAsExternalFailure(error);
+
+      if (params.onProviderStatus && (validationRejected || externalFailure))
         yield* params.onProviderStatus("retrying");
 
-      const isExhausted =
-        !isCheckpointResumeError(error) &&
-        (validationRejected ||
-          (recorded !== null &&
-            (recorded.failedAttempts >= MAX_ATTEMPTS_PER_DAY ||
-              recorded.attempts >= MAX_CHECKPOINT_ATTEMPTS_PER_DAY)));
-
-      if (params.onTerminalFailure && isExhausted) {
-        yield* params.onTerminalFailure({
-          source,
-          day,
-          status,
-          failedAttempts: recorded?.failedAttempts ?? 0,
-          error: error.slice(0, 500),
-        });
-      }
+      yield* maybeEmitTerminalFailure({
+        status,
+        error,
+        completedAt,
+        validationRejected,
+        recorded,
+      });
 
       if (completedAt !== null && recorded !== null) {
         yield* notifyAttemptFailure(status, error, completedAt);
       }
 
       return { source, day, runId, status, error } satisfies SourceRunOutcome;
+    });
+
+    const recordInternalFailureOrEscalate = Effect.fnUntraced(function* (
+      error: string,
+      options?: {
+        readonly preserveCheckpoint?: boolean;
+        readonly ignoreCrawlProgress?: boolean;
+        readonly saveCheckpoint?: () => Effect.Effect<void>;
+      },
+    ) {
+      const priorRetries =
+        madeProgressThisAttempt && options?.ignoreCrawlProgress !== true
+          ? 0
+          : parseConsecutiveInternalRetries(attempt.previousError);
+
+      const nextRetries = priorRetries + 1;
+      const classification = classifyIngestionFailure(error);
+
+      if (nextRetries <= MAX_CONSECUTIVE_INTERNAL_RETRIES) {
+        const formatted = formatInternalRetryError(error, nextRetries);
+
+        if (options?.saveCheckpoint) {
+          yield* Effect.logWarning(
+            "Preserving ingestion checkpoint after internal runner/deadline/storage/database error",
+            {
+              source,
+              day,
+              runId,
+              internalRetry: nextRetries,
+              maxInternalRetries: MAX_CONSECUTIVE_INTERNAL_RETRIES,
+              error,
+            },
+          );
+          yield* options.saveCheckpoint();
+
+          return yield* stop("held", formatted, { preserveCheckpoint: true });
+        }
+
+        return yield* stop(
+          "held",
+          formatted,
+          options?.preserveCheckpoint ? { preserveCheckpoint: true } : undefined,
+        );
+      }
+
+      const escalated = formatInternalRetryCapExceededError(error);
+
+      yield* Effect.logWarning(
+        "Consecutive zero-progress internal retry cap reached; escalating to spaced 2h retry",
+        {
+          source,
+          day,
+          runId,
+          consecutiveInternalRetries: nextRetries,
+          maxInternalRetries: MAX_CONSECUTIVE_INTERNAL_RETRIES,
+          error,
+        },
+      );
+
+      const preserveOnEscalation =
+        options?.preserveCheckpoint === true &&
+        !(classification.kind === "internal" && classification.reason === "chunk_deadline");
+
+      if (preserveOnEscalation && options?.saveCheckpoint) {
+        yield* options.saveCheckpoint();
+      }
+
+      return yield* stop(
+        "held",
+        escalated,
+        preserveOnEscalation ? { preserveCheckpoint: true } : undefined,
+      );
     });
 
     const saveTerminalCursor = (
@@ -1352,7 +1458,11 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     ) {
       const priorDeferrals = parseStorageUnavailableDeferrals(attempt.previousError);
 
+      const deferralCapAlreadyExhausted =
+        parseConsecutiveInternalRetries(attempt.previousError) > 0;
+
       if (
+        !deferralCapAlreadyExhausted &&
         priorDeferrals < MAX_STORAGE_UNAVAILABLE_DEFERRALS &&
         attempt.attempts < MAX_CHECKPOINT_ATTEMPTS_PER_DAY
       ) {
@@ -1392,16 +1502,42 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         },
       );
 
-      return yield* stop("held", detail, { preserveCheckpoint: true });
+      return yield* recordInternalFailureOrEscalate(detail, {
+        preserveCheckpoint: true,
+        ignoreCrawlProgress: true,
+      });
     });
 
-    // A database failure says nothing about the crawl, so its checkpoint stays.
-    // The first passes retry the publish quickly; after them each failure waits
-    // the ordinary retry delay and counts toward MAX_ATTEMPTS_PER_DAY.
+    // Retryable database failures say nothing about the crawl, so its checkpoint stays:
+    // the first passes retry via the 15s checkpoint resume, then progressive internal
+    // database retries before escalating to spaced 2h retries. Non-retryable SQL errors
+    // (constraint, syntax, authorization, authentication) are treated as external failures
+    // immediately so they wait 2h, increment failed_attempts, and alert on the 3rd failure.
     const holdPublish = Effect.fnUntraced(function* (
       failure: SqlError,
       checkpoint: ProgressCheckpoint,
     ) {
+      if (!failure.reason.isRetryable) {
+        const detail = `Non-retryable SQL error (${failure.reason._tag}): ${String(failure)}`;
+
+        yield* Effect.logWarning(
+          "Holding a finished crawl after a non-retryable database failure",
+          {
+            source,
+            day,
+            runId,
+            reason: failure.reason._tag,
+            error: detail,
+          },
+        );
+
+        if (!progressStore) return yield* stop("held", detail);
+
+        yield* saveCheckpointAndPruneObsolete(checkpoint);
+
+        return yield* stop("held", detail, { preserveCheckpoint: true });
+      }
+
       const failures = (checkpoint.consecutiveCooldowns ?? 0) + 1;
 
       yield* Effect.logWarning("Holding a finished crawl after a database failure", {
@@ -1413,17 +1549,23 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         error: String(failure),
       });
 
-      if (!progressStore) return yield* stop("held", String(failure));
+      if (!progressStore) {
+        return yield* recordInternalFailureOrEscalate(String(failure), {
+          preserveCheckpoint: false,
+          ignoreCrawlProgress: true,
+        });
+      }
 
       yield* saveCheckpointAndPruneObsolete({ ...checkpoint, consecutiveCooldowns: failures });
 
-      return yield* stop(
-        "held",
-        failures > MAX_CONSECUTIVE_ZERO_PROGRESS_COOLDOWNS
-          ? String(failure)
-          : CHECKPOINT_RESUME_ERROR,
-        { preserveCheckpoint: true },
-      );
+      if (failures <= MAX_CONSECUTIVE_ZERO_PROGRESS_COOLDOWNS) {
+        return yield* stop("held", CHECKPOINT_RESUME_ERROR, { preserveCheckpoint: true });
+      }
+
+      return yield* recordInternalFailureOrEscalate(String(failure), {
+        preserveCheckpoint: true,
+        ignoreCrawlProgress: true,
+      });
     });
 
     const flushActiveBatch = Effect.fnUntraced(function* () {
@@ -1854,6 +1996,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             ? null
             : resumed.pendingPublish;
         }
+      } else if (resumed.crawlCompleted) {
+        completed = true;
+        cursor = resumed.cursor ?? undefined;
       }
     }
 
@@ -2369,7 +2514,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       }
     });
 
-    const takeCheckpoint = (): ProgressCheckpoint => {
+    const takeCheckpoint = (options?: {
+      readonly crawlCompleted?: boolean;
+    }): ProgressCheckpoint => {
       const yards = [...yardsByCode.values()];
       yardsByCode.clear();
       const keptYards = serializeKeptYards();
@@ -2377,6 +2524,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       const observed = [...observedByKey.values()];
       observedByKey.clear();
       const checkpointDiagnostics = collector.toCheckpoint();
+      const crawlCompleted = options?.crawlCompleted === true;
+      const checkpointCursor = crawlCompleted ? (cursor ?? null) : cursor;
 
       if (partStore) {
         const pendingVehicles = [...activeBatch];
@@ -2391,7 +2540,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           source,
           day,
           crawlStartedAt,
-          cursor,
+          cursor: checkpointCursor,
+          ...(crawlCompleted ? { crawlCompleted: true } : undefined),
           pagesProcessed,
           raw,
           processed,
@@ -2446,7 +2596,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         source,
         day,
         crawlStartedAt,
-        cursor,
+        cursor: checkpointCursor,
+        ...(crawlCompleted ? { crawlCompleted: true } : undefined),
         pagesProcessed,
         raw,
         processed,
@@ -2677,7 +2828,11 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         ) {
           const priorDeferrals = parseContainerUnavailableDeferrals(attempt.previousError);
 
+          const deferralCapAlreadyExhausted =
+            parseConsecutiveInternalRetries(attempt.previousError) > 0;
+
           if (
+            !deferralCapAlreadyExhausted &&
             priorDeferrals < MAX_CONTAINER_UNAVAILABLE_DEFERRALS &&
             attempt.attempts < MAX_CHECKPOINT_ATTEMPTS_PER_DAY
           ) {
@@ -2718,6 +2873,21 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
               error: chunkResult.failure.message,
             },
           );
+        }
+
+        if (!chunkResult.failure.transient) {
+          return yield* stop("rejected", chunkResult.failure.message);
+        }
+
+        if (isInternalIngestionError(chunkResult.failure.message)) {
+          const canSaveCheckpoint = progressStore !== undefined && cursor !== undefined;
+
+          return yield* recordInternalFailureOrEscalate(chunkResult.failure.message, {
+            preserveCheckpoint: canSaveCheckpoint,
+            ...(canSaveCheckpoint
+              ? { saveCheckpoint: () => saveCheckpointAndPruneObsolete(takeCheckpoint()) }
+              : undefined),
+          });
         }
 
         if (
@@ -2773,10 +2943,29 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             if (consecutiveCooldowns > MAX_CONSECUTIVE_ZERO_PROGRESS_COOLDOWNS) {
               collector.recordChunk(chunk);
 
+              const baseMessage = `Source ${source} stayed in cooldown for ${consecutiveCooldowns} consecutive passes without advancing; clearing stale checkpoint.`;
+              const deferral = chunk.deferral;
+
+              const deferralStatus =
+                deferral === undefined
+                  ? null
+                  : deferral.status === "timeout"
+                    ? deferral.status
+                    : `HTTP ${deferral.status}`;
+
+              const deferralDetail =
+                deferral === undefined
+                  ? null
+                  : deferral.message && deferralStatus && !deferral.message.includes(deferralStatus)
+                    ? `${deferralStatus}: ${deferral.message}`
+                    : (deferral.message ?? deferralStatus);
+
               return yield* stop(
                 "held",
                 chunk.errors.join("; ") ||
-                  `Source ${source} stayed in cooldown for ${consecutiveCooldowns} consecutive passes without advancing; clearing stale checkpoint.`,
+                  (deferralDetail !== null && isExternalRefusalError(deferralDetail)
+                    ? `${baseMessage} Last deferral (${deferralDetail}).`
+                    : baseMessage),
               );
             }
           } else {
@@ -2833,16 +3022,31 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
       if (chunk.status === "failed") {
         const failureError = chunk.errors.join("; ") || `Source ${source} chunk failed.`;
+
+        if (chunk.failureKind === "deterministic") {
+          collector.recordChunk(chunk);
+
+          return yield* stop("rejected", failureError);
+        }
+
         const forgiven = forgiveExpiredCheckpoint(failureError);
 
         if (forgiven !== null) return yield* forgiven;
 
+        if (isInternalIngestionError(failureError)) {
+          const canSaveCheckpoint = progressStore !== undefined && cursor !== undefined;
+
+          return yield* recordInternalFailureOrEscalate(failureError, {
+            preserveCheckpoint: canSaveCheckpoint,
+            ...(canSaveCheckpoint
+              ? { saveCheckpoint: () => saveCheckpointAndPruneObsolete(takeCheckpoint()) }
+              : undefined),
+          });
+        }
+
         collector.recordChunk(chunk);
 
-        return yield* stop(
-          chunk.failureKind === "deterministic" ? "rejected" : "held",
-          failureError,
-        );
+        return yield* stop("held", failureError);
       }
 
       const absorbed = yield* absorbChunk(chunk).pipe(Effect.result);
@@ -2859,7 +3063,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         urgiisSeedContextData = undefined;
       }
 
-      if (chunk.pagesProcessed > 0) consecutiveCooldowns = 0;
+      if (chunk.pagesProcessed > 0) {
+        consecutiveCooldowns = 0;
+        madeProgressThisAttempt = true;
+      }
 
       if (chunk.batchContinuation !== undefined) {
         batchContinuation = chunk.batchContinuation;
@@ -2877,6 +3084,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       batchContinuation = undefined;
       batchSlices = 0;
       completedChunks += 1;
+      madeProgressThisAttempt = true;
 
       if (chunk.status === "complete") {
         if (!chunk.terminal)
@@ -2985,10 +3193,31 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         ).pipe(Effect.result);
 
         if (Result.isFailure(guardInputs)) {
-          return yield* stop(
-            isSqlError(guardInputs.failure) ? "held" : "rejected",
-            String(guardInputs.failure),
-          );
+          const failure = guardInputs.failure;
+
+          if (isSqlError(failure)) {
+            if (!failure.reason.isRetryable) {
+              return yield* stop(
+                "held",
+                `Non-retryable SQL error (${failure.reason._tag}): ${String(failure)}`,
+              );
+            }
+
+            const canSaveCheckpoint = progressStore !== undefined;
+
+            return yield* recordInternalFailureOrEscalate(String(failure), {
+              preserveCheckpoint: canSaveCheckpoint,
+              ignoreCrawlProgress: true,
+              ...(canSaveCheckpoint
+                ? {
+                    saveCheckpoint: () =>
+                      saveCheckpointAndPruneObsolete(takeCheckpoint({ crawlCompleted: true })),
+                  }
+                : undefined),
+            });
+          }
+
+          return yield* stop("rejected", String(failure));
         }
 
         const [priorYardRows, liveYardCounts, eligibleKept] = guardInputs.success;
@@ -3232,7 +3461,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
               if (partRead.status !== "found") {
                 return yield* holdStorageUnavailable(
                   "read",
-                  `Failed to read streamed part ${partRef.ordinal} (${partRef.key}) while filtering preserved yards for ${source}: ${partRead.status}`,
+                  `Failed to read streamed part ${partRef.ordinal} (${partRef.key}) from R2 while filtering preserved yards for ${source}: ${partRead.status}`,
                 );
               }
 
@@ -4210,6 +4439,16 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           );
 
           if (Option.isSome(hardStopped) && hardStopped.value !== null) {
+            yield* maybeEmitTerminalFailure({
+              status: "held",
+              error: abortError,
+              completedAt: abortedAt,
+              validationRejected: false,
+              recorded: hardStopped.value,
+            }).pipe(
+              Effect.timeoutOption(HARD_DEADLINE_CLEANUP_TIMEOUT),
+              Effect.catchCause(() => Effect.void),
+            );
             yield* notifyAttemptFailure("held", abortError, abortedAt);
           }
 
@@ -4240,6 +4479,13 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         });
 
         if (exitStopped !== null) {
+          yield* maybeEmitTerminalFailure({
+            status: "held",
+            error: exitError,
+            completedAt,
+            validationRejected: false,
+            recorded: exitStopped,
+          });
           yield* notifyAttemptFailure("held", exitError, completedAt);
         }
       }).pipe(Effect.timeoutOption(HARD_DEADLINE_CLEANUP_TIMEOUT), Effect.ignore);

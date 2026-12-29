@@ -4,14 +4,11 @@ import { SqlClient } from "effect/sql";
 import { IngestionDay, IngestionSourceDay } from "./contracts.ts";
 import {
   canClaimSharedOriginGroup,
-  CHECKPOINT_COOLDOWN_SQL_RE,
-  CHECKPOINT_RESUME_DELAY_MS,
-  CHECKPOINT_RESUME_ERROR,
+  countsAsExternalFailure,
   hasSavedCheckpointError,
-  isCheckpointResumeError,
-  MAX_ATTEMPTS_PER_DAY,
   MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
   RETRY_DELAY_MS,
+  retryDelayMsForDay,
   sharedOriginGroup,
   sharedOriginGroupSources,
   STALE_IN_FLIGHT_TAKEOVER_MS,
@@ -180,6 +177,28 @@ const claimAttemptRow = Effect.fnUntraced(function* (
   const allowSiblingTenant = autonomousClaim?.kind === "tenant";
   const allowAutonomousRepublish = autonomousClaim !== undefined && allowRepublish;
 
+  const existingRows = yield* sql`SELECT
+    source,
+    to_char(day, 'YYYY-MM-DD') AS day,
+    attempts,
+    failed_attempts AS "failedAttempts",
+    published,
+    validation_rejected AS "validationRejected",
+    last_started_at::float8 AS "lastStartedAt",
+    last_completed_at::float8 AS "lastCompletedAt",
+    last_run_id AS "lastRunId",
+    last_error AS "lastError"
+    FROM inventory.ingestion_source_day
+    WHERE source = ${params.source} AND day = ${params.day}::date
+    FOR UPDATE`;
+
+  const decodedExisting = yield* Schema.decodeUnknownEffect(Schema.Array(IngestionSourceDay))(
+    existingRows,
+  );
+
+  const existing = decodedExisting[0];
+  const requiredRetryDelayMs = existing ? retryDelayMsForDay(existing) : RETRY_DELAY_MS;
+
   // The pass list is a snapshot. Only the winning claim may dispatch a chunk.
   const rows = yield* sql`WITH prior AS (
       SELECT last_error FROM inventory.ingestion_source_day
@@ -220,22 +239,8 @@ const claimAttemptRow = Effect.fnUntraced(function* (
             (${allowRepublish} AND d.published)
             OR (
               NOT d.published AND NOT d.validation_rejected
-              AND (
-                (d.last_error = ${CHECKPOINT_RESUME_ERROR}
-                  AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
-                  AND greatest(d.last_started_at, d.last_completed_at) <= ${params.startedAt - CHECKPOINT_RESUME_DELAY_MS})
-                OR
-                (d.last_error ~ ${CHECKPOINT_COOLDOWN_SQL_RE}
-                  AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
-                  AND greatest(d.last_started_at, d.last_completed_at)
-                    + greatest(${CHECKPOINT_RESUME_DELAY_MS}::bigint, substring(d.last_error FROM '([0-9]+)')::bigint) <= ${params.startedAt})
-                OR
-                (coalesce(d.last_error, '') <> ${CHECKPOINT_RESUME_ERROR}
-                  AND coalesce(d.last_error, '') !~ ${CHECKPOINT_COOLDOWN_SQL_RE}
-                  AND d.failed_attempts < ${MAX_ATTEMPTS_PER_DAY}
-                  AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
-                  AND greatest(d.last_started_at, d.last_completed_at) <= ${params.startedAt - RETRY_DELAY_MS})
-              )
+              AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
+              AND greatest(d.last_started_at, d.last_completed_at) + ${requiredRetryDelayMs}::bigint <= ${params.startedAt}
             )
           )
         )
@@ -277,13 +282,15 @@ export const recordAttemptStart = Effect.fnUntraced(function* (params: {
   // Autonomous publishes read already-crawled R2 parts into Postgres without
   // hitting shared upstream origins, so bypass shared-origin crawl throttling.
   if (params.autonomousClaim !== undefined) {
-    return yield* claimAttemptRow(sql, params, allowRepublish, params.autonomousClaim);
+    return yield* sql.withTransaction(
+      claimAttemptRow(sql, params, allowRepublish, params.autonomousClaim),
+    );
   }
 
   const group = sharedOriginGroup(params.source);
 
   if (group === null) {
-    return yield* claimAttemptRow(sql, params, allowRepublish);
+    return yield* sql.withTransaction(claimAttemptRow(sql, params, allowRepublish));
   }
 
   const peers = sharedOriginGroupSources(group);
@@ -378,7 +385,10 @@ export const recordAttemptStop = Effect.fnUntraced(function* (params: {
   const sql = yield* SqlClient.SqlClient;
 
   const failedAttemptDelta =
-    params.completedAt !== null && !isCheckpointResumeError(params.error) ? 1 : 0;
+    params.completedAt !== null &&
+    (params.validationRejected || countsAsExternalFailure(params.error))
+      ? 1
+      : 0;
 
   const rows = yield* sql`UPDATE inventory.ingestion_source_day
     SET validation_rejected = CASE WHEN published THEN false ELSE ${params.validationRejected} END,

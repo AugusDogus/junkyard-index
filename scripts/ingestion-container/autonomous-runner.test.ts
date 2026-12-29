@@ -1042,6 +1042,9 @@ describe("Autonomous container runner loop, manifest/cursor offload, drain flush
       while (runner.isRunning) await new Promise((r) => setTimeout(r, 10));
       expect(cooldownAttempts).toBe(3);
       expect(failedCallbacks).toHaveLength(1);
+      expect(String(failedCallbacks[0]?.error)).toContain(
+        "Autonomous coordinator callback",
+      );
       expect(String(failedCallbacks[0]?.error)).toContain("503");
     }
 
@@ -1111,6 +1114,9 @@ describe("Autonomous container runner loop, manifest/cursor offload, drain flush
       expect(r2.get(ckKey)).toBe(goodCheckpoint);
       expect(failedCallbacks).toHaveLength(1);
       expect(failedCallbacks[0]?.cp).toBe(`${ckKey}#1`);
+      expect(String(failedCallbacks[0]?.error)).toContain(
+        "Autonomous R2 storage proxy",
+      );
 
       // Now test failed chunk: Chunk 1 succeeds, Chunk 2 returns status="failed" with corrupt cursor & cars.
       let seq = 0;

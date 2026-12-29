@@ -20,6 +20,13 @@ import {
   CHECKPOINT_RESUME_ERROR,
   formatCheckpointCooldownError,
   formatContainerUnavailableCooldownError,
+  formatInternalRetryCapExceededError,
+  formatInternalRetryError,
+  INTERNAL_RETRY_BACKOFF_MS,
+  INTERNAL_RETRY_DELAY_MS,
+  MAX_CHECKPOINT_COOLDOWN_MS,
+  REFUSAL_RETRY_BASE_DELAY_MS,
+  RETRY_DELAY_MS,
   STALE_IN_FLIGHT_TAKEOVER_MS,
 } from "./schedule.ts";
 
@@ -463,6 +470,300 @@ describe("recordAttemptStart atomic shared-origin group enforcement", () => {
         });
 
         expect(claimedOverStalePeer?.attempts).toBe(1);
+      }),
+    );
+  }, 15_000);
+});
+
+describe("day-store spaced retry claims without daily 3-try cap", () => {
+  test("allows claiming past 3 external failures after 2h, enforces escalating 403/429 backoff, and retries internal failures in minutes without incrementing failed_attempts", async () => {
+    const day = Schema.decodeUnknownSync(IngestionDay)("2026-12-27");
+    const T0 = Date.UTC(2026, 11, 27, 4, 0, 0);
+
+    await runDb(
+      Effect.gen(function* () {
+        // 1. Ordinary external failures increment failed_attempts and keep claiming past 3 (attempts 1..5).
+        let now = T0;
+
+        for (let attempt = 1; attempt <= 5; attempt += 1) {
+          const claimed = yield* recordAttemptStart({
+            source: "aero",
+            day,
+            runId: `aero-ext-${attempt}`,
+            startedAt: now,
+          });
+
+          expect(claimed?.attempts).toBe(attempt);
+          expect(claimed?.failedAttempts).toBe(attempt - 1);
+
+          const stopped = yield* recordAttemptStop({
+            source: "aero",
+            day,
+            runId: `aero-ext-${attempt}`,
+            completedAt: now + 10_000,
+            validationRejected: false,
+            error: `Container returned HTTP 500: {"error":"Upstream parse error ${attempt}"}`,
+          });
+
+          expect(stopped?.failedAttempts).toBe(attempt);
+
+          // Too early by 1ms before 2h -> rejected.
+          const tooEarly = yield* recordAttemptStart({
+            source: "aero",
+            day,
+            runId: `aero-early-${attempt}`,
+            startedAt: now + 10_000 + RETRY_DELAY_MS - 1,
+          });
+
+          expect(tooEarly).toBeNull();
+          now = now + 10_000 + RETRY_DELAY_MS;
+        }
+
+        // 2. Internal failures do NOT increment failed_attempts and claim after INTERNAL_RETRY_DELAY_MS (2m).
+        const intStart = yield* recordAttemptStart({
+          source: "army",
+          day,
+          runId: "army-int-1",
+          startedAt: T0,
+        });
+
+        expect(intStart?.attempts).toBe(1);
+
+        const intStop = yield* recordAttemptStop({
+          source: "army",
+          day,
+          runId: "army-int-1",
+          completedAt: T0 + 10_000,
+          validationRejected: false,
+          error: 'Container returned HTTP 500: {"error":"Three-minute chunk deadline exceeded"}',
+        });
+
+        expect(intStop?.failedAttempts).toBe(0);
+
+        const intTooEarly = yield* recordAttemptStart({
+          source: "army",
+          day,
+          runId: "army-int-early",
+          startedAt: T0 + 10_000 + INTERNAL_RETRY_DELAY_MS - 1,
+        });
+
+        expect(intTooEarly).toBeNull();
+
+        const intRetry = yield* recordAttemptStart({
+          source: "army",
+          day,
+          runId: "army-int-2",
+          startedAt: T0 + 10_000 + INTERNAL_RETRY_DELAY_MS,
+        });
+
+        expect(intRetry?.attempts).toBe(2);
+        expect(intRetry?.failedAttempts).toBe(0);
+
+        // 3. External 403/429 failures enforce escalating refusal backoff (4h on 1st, 8h on 2nd).
+        const ref1Start = yield* recordAttemptStart({
+          source: "budget",
+          day,
+          runId: "budget-403-1",
+          startedAt: T0,
+        });
+
+        expect(ref1Start?.attempts).toBe(1);
+
+        const ref1Stop = yield* recordAttemptStop({
+          source: "budget",
+          day,
+          runId: "budget-403-1",
+          completedAt: T0 + 10_000,
+          validationRejected: false,
+          error:
+            'HTTP worker (cf-placement=local-IAD) returned HTTP 500: {"error":"HTTP 429 Too Many Requests"}',
+        });
+
+        expect(ref1Stop?.failedAttempts).toBe(1);
+
+        // Still blocked at 2h and at 4h - 1ms; allowed at 4h.
+        expect(
+          yield* recordAttemptStart({
+            source: "budget",
+            day,
+            runId: "budget-403-2h",
+            startedAt: T0 + 10_000 + RETRY_DELAY_MS,
+          }),
+        ).toBeNull();
+
+        const ref2Start = yield* recordAttemptStart({
+          source: "budget",
+          day,
+          runId: "budget-403-2",
+          startedAt: T0 + 10_000 + REFUSAL_RETRY_BASE_DELAY_MS,
+        });
+
+        expect(ref2Start?.attempts).toBe(2);
+
+        yield* recordAttemptStop({
+          source: "budget",
+          day,
+          runId: "budget-403-2",
+          completedAt: T0 + 20_000 + REFUSAL_RETRY_BASE_DELAY_MS,
+          validationRejected: false,
+          error: 'Container returned HTTP 500: {"error":"Expected HTTP 200, received HTTP 403"}',
+        });
+
+        // 2nd refusal escalates to 8h: blocked at 4h, allowed at 8h.
+        expect(
+          yield* recordAttemptStart({
+            source: "budget",
+            day,
+            runId: "budget-403-4h-second",
+            startedAt: T0 + 20_000 + REFUSAL_RETRY_BASE_DELAY_MS + REFUSAL_RETRY_BASE_DELAY_MS,
+          }),
+        ).toBeNull();
+
+        const ref3Start = yield* recordAttemptStart({
+          source: "budget",
+          day,
+          runId: "budget-403-3",
+          startedAt: T0 + 20_000 + REFUSAL_RETRY_BASE_DELAY_MS + 8 * 60 * 60_000,
+        });
+
+        expect(ref3Start?.attempts).toBe(3);
+        expect(ref3Start?.failedAttempts).toBe(2);
+      }),
+    );
+  }, 15_000);
+
+  test("preserves explicit 6-hour supplier cooldowns in claim SQL and enforces progressive internal retry backoff", async () => {
+    await runDb(
+      Effect.gen(function* () {
+        const day = Schema.decodeUnknownSync(IngestionDay)("2026-12-22");
+        const T0 = Date.parse("2026-12-22T01:00:00Z");
+        const sixHoursMs = 6 * 60 * 60_000;
+
+        // 1. Explicit 6-hour supplier cooldown must NOT be truncated to 60m.
+        const first = yield* recordAttemptStart({
+          source: "aero",
+          day,
+          runId: "aero-6h-1",
+          startedAt: T0,
+        });
+
+        expect(first?.attempts).toBe(1);
+
+        yield* recordAttemptStop({
+          source: "aero",
+          day,
+          runId: "aero-6h-1",
+          completedAt: T0 + 10_000,
+          validationRejected: false,
+          error: formatCheckpointCooldownError(sixHoursMs),
+        });
+
+        // Blocked at +1h (MAX_CHECKPOINT_COOLDOWN_MS) and +5h59m, allowed at +6h.
+        expect(
+          yield* recordAttemptStart({
+            source: "aero",
+            day,
+            runId: "aero-6h-at-1h",
+            startedAt: T0 + 10_000 + MAX_CHECKPOINT_COOLDOWN_MS,
+          }),
+        ).toBeNull();
+        expect(
+          yield* recordAttemptStart({
+            source: "aero",
+            day,
+            runId: "aero-6h-at-5h59m",
+            startedAt: T0 + 10_000 + sixHoursMs - 60_000,
+          }),
+        ).toBeNull();
+
+        const afterSixHours = yield* recordAttemptStart({
+          source: "aero",
+          day,
+          runId: "aero-6h-2",
+          startedAt: T0 + 10_000 + sixHoursMs,
+        });
+
+        expect(afterSixHours?.attempts).toBe(2);
+        expect(afterSixHours?.failedAttempts).toBe(0);
+
+        // 2. Progressive internal retry backoff (2m -> 5m -> 15m -> 30m) then escalated 2h.
+        let cursorMs = T0;
+
+        for (let retry = 1; retry <= INTERNAL_RETRY_BACKOFF_MS.length; retry += 1) {
+          const started = yield* recordAttemptStart({
+            source: "army",
+            day,
+            runId: `army-int-${retry}`,
+            startedAt: cursorMs,
+          });
+
+          expect(started?.attempts).toBe(retry);
+          expect(started?.failedAttempts).toBe(0);
+
+          const completedAt = cursorMs + 5_000;
+
+          const stopped = yield* recordAttemptStop({
+            source: "army",
+            day,
+            runId: `army-int-${retry}`,
+            completedAt,
+            validationRejected: false,
+            error: formatInternalRetryError("Container returned HTTP 503.", retry),
+          });
+
+          expect(stopped?.failedAttempts).toBe(0);
+          const expectedDelay = INTERNAL_RETRY_BACKOFF_MS[retry - 1] ?? INTERNAL_RETRY_DELAY_MS;
+
+          expect(
+            yield* recordAttemptStart({
+              source: "army",
+              day,
+              runId: `army-int-${retry}-early`,
+              startedAt: completedAt + expectedDelay - 1_000,
+            }),
+          ).toBeNull();
+
+          cursorMs = completedAt + expectedDelay;
+        }
+
+        // 5th consecutive internal failure escalates to 2h and increments failed_attempts.
+        const fifth = yield* recordAttemptStart({
+          source: "army",
+          day,
+          runId: "army-int-5",
+          startedAt: cursorMs,
+        });
+
+        expect(fifth?.attempts).toBe(5);
+
+        const escalatedStop = yield* recordAttemptStop({
+          source: "army",
+          day,
+          runId: "army-int-5",
+          completedAt: cursorMs + 5_000,
+          validationRejected: false,
+          error: formatInternalRetryCapExceededError("Container returned HTTP 503."),
+        });
+
+        expect(escalatedStop?.failedAttempts).toBe(1);
+        expect(
+          yield* recordAttemptStart({
+            source: "army",
+            day,
+            runId: "army-int-5-at-30m",
+            startedAt: cursorMs + 5_000 + 30 * 60_000,
+          }),
+        ).toBeNull();
+
+        const sixth = yield* recordAttemptStart({
+          source: "army",
+          day,
+          runId: "army-int-6",
+          startedAt: cursorMs + 5_000 + RETRY_DELAY_MS,
+        });
+
+        expect(sixth?.attempts).toBe(6);
+        expect(sixth?.failedAttempts).toBe(1);
       }),
     );
   }, 15_000);

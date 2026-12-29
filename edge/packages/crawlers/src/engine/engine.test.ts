@@ -522,7 +522,7 @@ describe("engine core mechanics", () => {
 
     const retryStore = createInMemoryPartStore();
     let retryCursor: EngineCursorEnvelope | null = null;
-    let lastTag = "";
+    let lastOutcome: ChunkRunOutcome | null = null;
 
     for (let i = 0; i < ENGINE_LIMITS.maxRetryLaterAttempts + 2; i += 1) {
       const out: ChunkRunOutcome = await Effect.runPromise(
@@ -538,9 +538,10 @@ describe("engine core mechanics", () => {
         }),
       );
 
-      lastTag = out._tag;
+      lastOutcome = out;
 
       if (ChunkRunOutcome.$is("RetryLater")(out)) {
+        expect(out.reason).toContain("HTTP 403");
         retryCursor = out.cursor;
         continue;
       }
@@ -548,7 +549,11 @@ describe("engine core mechanics", () => {
       break;
     }
 
-    expect(lastTag).toBe("Failed");
+    expect(lastOutcome !== null && ChunkRunOutcome.$is("Failed")(lastOutcome)).toBe(true);
+
+    if (lastOutcome !== null && ChunkRunOutcome.$is("Failed")(lastOutcome)) {
+      expect(lastOutcome.reason).toContain("yard-1:transport-blocked (HTTP 403)");
+    }
   });
 
   test("stated total tolerance uses max(3, 5%) and replay rejects truncated bundles", async () => {

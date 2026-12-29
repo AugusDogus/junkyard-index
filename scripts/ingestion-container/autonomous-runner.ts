@@ -222,7 +222,10 @@ async function runAutonomousLoop(
         await sleepFn(delay);
         continue;
       }
-      throw new Error(`${method} ${url} (${res.status})`);
+      const label = url.includes("/storage/")
+        ? "Autonomous R2 storage proxy"
+        : "Autonomous coordinator callback";
+      throw new Error(`${label} ${method} ${url} (${res.status})`);
     }
   };
 

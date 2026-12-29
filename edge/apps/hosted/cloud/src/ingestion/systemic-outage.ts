@@ -21,6 +21,7 @@ const RULES: ReadonlyArray<readonly [RegExp, string]> = [
     /\s*\[HTTP worker(?::[^\]]*)?\]|\s*\((?:(?:cf-placement|cf-ray|upstream-cf-ray)=[^),]+(?:,\s*)?)+\)/giu,
     "",
   ],
+  [/\s*\[internal retry \d+\/\d+\]/giu, ""],
   [/\b(?:(?:upstream-)?cf-ray=|ray(?:\s+id)?[:=]\s*)[a-f0-9]+(?:-[a-z]{3})?\b/giu, "ray=<ray>"],
   [/\bhttps?:\/\/[^\s)\]"']+/giu, "<url>"],
   [/\b(?:cf|auto|smoke)-[a-z0-9-]+-\d{4}-\d{2}-\d{2}-[a-z0-9-]+\b/giu, "<run>"],
@@ -85,7 +86,7 @@ export const checkAndReportSystemicOutage = Effect.fnUntraced(function* (params:
 
     const rows = yield* Schema.decodeUnknownEffect(Schema.Array(FailedRow))(
       yield* sql`SELECT source, last_error AS "lastError" FROM inventory.ingestion_source_day
-        WHERE day = ${params.day}::date AND failed_attempts > 0 AND NOT published
+        WHERE day = ${params.day}::date AND NOT published
           AND last_error IS NOT NULL AND last_completed_at >= ${windowStart}
         ORDER BY last_completed_at DESC, source ASC`,
     );

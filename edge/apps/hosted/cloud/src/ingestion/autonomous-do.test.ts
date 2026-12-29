@@ -4738,7 +4738,8 @@ describe("PR #1282 Opus A/B P1 and P2 regression suite", () => {
     // Idempotent merge: ev1 updated with endedAt (NOT duplicated), ev2 added.
     expect(afterFail1).toEqual({ status: "found", entries: [ev1Ended, ev2] });
 
-    // Advance through 2 more failed attempts until HELD_FAILED!
+    // Advance through 2 more failed attempts -> stays in COOLDOWN past 3 failures (no 3-try cap)
+    // and still merges Kernel spend idempotently.
     for (const [idx, events] of [
       [2, [ev1Ended, ev2]],
       [3, [ev1Ended, ev2, ev3]],
@@ -4764,6 +4765,34 @@ describe("PR #1282 Opus A/B P1 and P2 regression suite", () => {
       clearAlarm();
       await Effect.runPromise(rt.alarm());
     }
+
+    const afterThirdUpull = (await Effect.runPromise(rt.status())).runners.find(
+      ([k]) => k === "upullrparts",
+    )?.[1];
+
+    expect(afterThirdUpull?.tag).toBe("COOLDOWN");
+
+    // 4th failure near UTC midnight settles to HELD_FAILED and keeps merged Kernel spend intact.
+    nowMs = Date.parse(`${DAY}T23:00:00Z`);
+    clearAlarm();
+    await Effect.runPromise(rt.alarm());
+
+    const run4 = (await Effect.runPromise(rt.status())).runners.find(
+      ([k]) => k === "upullrparts",
+    )?.[1];
+
+    if (run4?.tag !== "RUNNING") throw new Error("expected upullrparts RUNNING attempt 4");
+
+    await Effect.runPromise(
+      rt.callback(run4.lease, {
+        kind: "failed",
+        error: "session crash 4",
+        cp: `progress/v2/${DAY}/upullrparts/checkpoint.json#5`,
+        kernelUsageEvents: [ev1Ended, ev2, ev3],
+      }),
+    );
+    clearAlarm();
+    await Effect.runPromise(rt.alarm());
 
     const finalUpull = (await Effect.runPromise(rt.status())).runners.find(
       ([k]) => k === "upullrparts",

@@ -10,7 +10,6 @@ import {
   FAILURE_RETRY_DELAY_MS,
   filterLegacyEnabledSources,
   MAX_COOLDOWNS_PER_DAY,
-  MAX_FAILURE_ATTEMPTS,
   MAX_LAUNCH_TIMEOUTS_PER_DAY,
   MAX_PUBLISH_ATTEMPTS,
   MAX_TOTAL_CRASH_RESTARTS_PER_DAY,
@@ -30,6 +29,14 @@ import {
   type AutonomousRunnerKey,
 } from "./autonomous-coordinator.ts";
 import { IngestionDay, type IngestionSourceDay } from "./contracts.ts";
+import {
+  EXTERNAL_FAILURE_ALERT_THRESHOLD,
+  INTERNAL_RETRY_BACKOFF_MS,
+  INTERNAL_RETRY_DELAY_MS,
+  MAX_CONSECUTIVE_INTERNAL_RETRIES,
+  REFUSAL_RETRY_BASE_DELAY_MS,
+  REFUSAL_RETRY_MAX_DELAY_MS,
+} from "./schedule.ts";
 import { dueSources } from "./schedule.ts";
 
 const DAY = Schema.decodeUnknownSync(IngestionDay)("2026-12-27");
@@ -410,7 +417,7 @@ describe("Empty-env legacy equivalence and Phase 2 coordinator conditions", () =
     expect(coord2.state().activePublish).toBeNull();
   });
 
-  test("enforces failed 3-try/2h cooldown preserving cp, checkpoint-advance crash cap, cooldown cap, drain-queued trigger, and UTC midnight", () => {
+  test("retries external failures past 3 with >=2h spacing until UTC day ends, escalates 403/429 backoff, alerts once at 3rd external failure, and resumes internal failures in minutes", () => {
     let seq = 0;
 
     const coord = createCoordinator(DAY, (k, d, ms) => {
@@ -426,34 +433,54 @@ describe("Empty-env legacy equivalence and Phase 2 coordinator conditions", () =
     coord.clearDrain(T0 + 2_000);
     expect(coord.runners.get("aero")?.tag).toBe("RUNNING");
 
-    // 2. Failed callback keeps cp and retries with 2h cooldown up to MAX_FAILURE_ATTEMPTS.
+    // 2. External failures keep cp, retry with 2h cooldown past 3 failures, and emit alert ONCE at 3.
     let now = T0 + 3_000;
+    let alertCount = 0;
 
-    for (let attempt = 1; attempt <= MAX_FAILURE_ATTEMPTS; attempt += 1) {
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
       const cur = coord.runners.get("aero");
 
       if (cur?.tag !== "RUNNING") throw new Error(`expected aero RUNNING on attempt ${attempt}`);
 
-      coord.handleCallback(
+      const res = coord.handleCallback(
         cur.lease,
         { kind: "failed", error: `parse error ${attempt}`, cp: `cp-${attempt}` },
         now,
       );
 
-      if (attempt < MAX_FAILURE_ATTEMPTS) {
-        const cd = coord.runners.get("aero");
-        expect(cd?.tag).toBe("COOLDOWN");
+      if (!res.ok) throw new Error("expected callback ok");
 
-        if (cd?.tag === "COOLDOWN") {
-          expect(cd.meta.cp).toBe(`cp-${attempt}`);
-          expect(cd.retryAt).toBe(now + FAILURE_RETRY_DELAY_MS);
-        }
+      const alerts = res.effects.filter((e) => e.tag === "NotifyFailureThreshold");
+      alertCount += alerts.length;
+      expect(alerts).toHaveLength(attempt === 3 ? 1 : 0);
 
-        now += FAILURE_RETRY_DELAY_MS + 1_000;
-        coord.watchdogTick(now);
+      const cd = coord.runners.get("aero");
+      expect(cd?.tag).toBe("COOLDOWN");
+
+      if (cd?.tag === "COOLDOWN") {
+        expect(cd.meta.cp).toBe(`cp-${attempt}`);
+        expect(cd.meta.fails).toBe(attempt);
+        expect(cd.retryAt).toBe(now + FAILURE_RETRY_DELAY_MS);
       }
+
+      now += FAILURE_RETRY_DELAY_MS + 1_000;
+      coord.watchdogTick(now);
     }
 
+    expect(alertCount).toBe(1);
+    expect(coord.runners.get("aero")?.tag).toBe("RUNNING");
+
+    // Settle aero cleanly when a failure occurs too late for another 2h retry before UTC midnight.
+    const lateAero = coord.runners.get("aero");
+
+    if (lateAero?.tag !== "RUNNING") throw new Error("expected aero RUNNING");
+
+    const lateMs = Date.parse(`${DAY}T23:00:00Z`);
+    coord.handleCallback(
+      lateAero.lease,
+      { kind: "failed", error: "parse error 6", cp: "cp-6" },
+      lateMs,
+    );
     expect(coord.runners.get("aero")?.tag).toBe("HELD_FAILED");
 
     // 3. Crash counter requires a NEW checkpoint (prog > 0 alone does not reset) and caps daily total crashes.
@@ -931,5 +958,396 @@ describe("Empty-env legacy equivalence and Phase 2 coordinator conditions", () =
     coord.watchdogTick(T0 + 2_000 + PUBLISH_PAUSED_RETRY_DELAY_MS);
     expect(coord.runners.get("aero")?.tag).toBe("PUBLISHING");
     expect(activeAutonomousSources(coord.snapshot())).toEqual(["aero"]);
+  });
+
+  test("classifies internal vs external vs 403/429 failures in autonomous coordinator and fires failure threshold alert once at 3 external failures", () => {
+    let seq = 0;
+
+    const coord = createCoordinator(DAY, (k, d, ms) => {
+      seq += 1;
+
+      return mintRunLease(k, d, ms, `s${seq}`, `tok-${seq}`);
+    });
+
+    const startMs = Date.parse(`${DAY}T00:10:00Z`);
+    let now = startMs;
+    coord.trigger("aero", now);
+
+    // 1. Internal failures (chunk deadline, container 503, R2, Hyperdrive) resume in 2m, keep cp,
+    //    do NOT increment fails, and NEVER fire NotifyFailureThreshold.
+    const internalErrors = [
+      "Three-minute chunk deadline exceeded",
+      "Container returned HTTP 503: NoContainerInstanceError",
+      "Failed to write streamed census part to R2: 503",
+      "SqlError: Hyperdrive connection timed out",
+    ];
+
+    for (const [idx, error] of internalErrors.entries()) {
+      const cur = coord.runners.get("aero");
+
+      if (cur?.tag !== "RUNNING") throw new Error("expected aero RUNNING");
+
+      const res = coord.handleCallback(
+        cur.lease,
+        { kind: "failed", error, cp: `cp-int-${idx}` },
+        now,
+      );
+
+      if (!res.ok) throw new Error("expected callback ok");
+
+      expect(res.effects.filter((e) => e.tag === "NotifyFailureThreshold")).toEqual([]);
+      const cd = coord.runners.get("aero");
+      expect(cd?.tag).toBe("COOLDOWN");
+
+      if (cd?.tag === "COOLDOWN") {
+        expect(cd.meta.fails).toBe(0);
+        expect(cd.meta.cp).toBe(`cp-int-${idx}`);
+        expect(cd.retryAt).toBe(now + INTERNAL_RETRY_DELAY_MS);
+      }
+
+      now += INTERNAL_RETRY_DELAY_MS;
+      coord.watchdogTick(now);
+      expect(coord.runners.get("aero")?.tag).toBe("RUNNING");
+    }
+
+    // 2. External 403/429 failures escalate beyond 2h (4h -> 8h -> 12h), fire alert ONCE on 3rd,
+    //    and drop shared-origin urg:aws concurrency to 1 without freezing healthy peers.
+    coord.trigger("calton", now);
+    const calton1 = coord.runners.get("calton");
+
+    if (calton1?.tag !== "RUNNING") throw new Error("expected calton RUNNING");
+
+    const r1 = coord.handleCallback(
+      calton1.lease,
+      {
+        kind: "failed",
+        error: 'Container returned HTTP 500: {"error":"received HTTP 403"}',
+        cp: "cp-403-1",
+      },
+      now,
+    );
+
+    if (!r1.ok) throw new Error("expected callback ok");
+
+    expect(r1.effects.filter((e) => e.tag === "NotifyFailureThreshold")).toEqual([]);
+    const caltonCd1 = coord.runners.get("calton");
+    expect(caltonCd1?.tag).toBe("COOLDOWN");
+
+    if (caltonCd1?.tag === "COOLDOWN") {
+      expect(caltonCd1.meta.fails).toBe(1);
+      expect(caltonCd1.retryAt).toBe(now + REFUSAL_RETRY_BASE_DELAY_MS);
+    }
+
+    // Healthy urg:aws peer can still run (limit dropped 2 -> 1, not 0).
+    coord.trigger("scotts", now + 1_000);
+    expect(coord.runners.get("scotts")?.tag).toBe("RUNNING");
+    coord.trigger("central", now + 2_000);
+    expect(coord.runners.get("central")?.tag).toBe("QUEUED_GROUP");
+
+    // 2nd 429 refusal on aero waits 4h -> 8h -> 12h, alerts once at 3rd, and settles when 4th crosses UTC midnight.
+    const expectedRefusalDelays = [
+      REFUSAL_RETRY_BASE_DELAY_MS,
+      8 * 60 * 60_000,
+      REFUSAL_RETRY_MAX_DELAY_MS,
+    ];
+
+    let totalAlerts = 0;
+
+    for (const [idx, expectedDelay] of expectedRefusalDelays.entries()) {
+      const cur = coord.runners.get("aero");
+
+      if (cur?.tag !== "RUNNING") throw new Error(`expected aero RUNNING on refusal ${idx + 1}`);
+
+      const res = coord.handleCallback(
+        cur.lease,
+        {
+          kind: "failed",
+          error:
+            'HTTP worker (cf-placement=local-IAD) returned HTTP 500: {"error":"HTTP 429 Too Many Requests"}',
+          cp: `cp-429-${idx + 1}`,
+        },
+        now,
+      );
+
+      if (!res.ok) throw new Error("expected callback ok");
+
+      const alerts = res.effects.filter((e) => e.tag === "NotifyFailureThreshold");
+      totalAlerts += alerts.length;
+      expect(alerts).toHaveLength(idx === 2 ? 1 : 0);
+
+      const state = coord.runners.get("aero");
+
+      if (now + expectedDelay < Date.parse(`${DAY}T00:00:00Z`) + 86_400_000) {
+        expect(state?.tag).toBe("COOLDOWN");
+
+        if (state?.tag === "COOLDOWN") {
+          expect(state.retryAt).toBe(now + expectedDelay);
+          now = state.retryAt;
+          coord.watchdogTick(now);
+        }
+      } else {
+        expect(state?.tag).toBe("HELD_FAILED");
+      }
+    }
+
+    expect(totalAlerts).toBe(1);
+  });
+
+  test("zero-progress internal failures back off progressively then escalate to 2h, and watchdog caps alert instead of silently settling to HELD_FAILED", () => {
+    let seq = 0;
+
+    const coord = createCoordinator(DAY, (k, d, ms) => {
+      seq += 1;
+
+      return mintRunLease(k, d, ms, `s${seq}`, `tok-${seq}`);
+    });
+
+    let now = Date.parse(`${DAY}T01:00:00Z`);
+    coord.trigger("aero", now);
+
+    // 1. 4 consecutive zero-progress internal failures (cp stays null) back off 2m -> 5m -> 15m -> 30m
+    //    with 0 fails and no alert.
+    for (let retry = 1; retry <= MAX_CONSECUTIVE_INTERNAL_RETRIES; retry += 1) {
+      const cur = coord.runners.get("aero");
+
+      if (cur?.tag !== "RUNNING") throw new Error(`expected aero RUNNING on retry ${retry}`);
+
+      const res = coord.handleCallback(
+        cur.lease,
+        { kind: "failed", error: "Container returned HTTP 503.", cp: null },
+        now,
+      );
+
+      if (!res.ok) throw new Error("expected callback ok");
+
+      expect(res.effects.filter((e) => e.tag === "NotifyFailureThreshold")).toEqual([]);
+      const cd = coord.runners.get("aero");
+      expect(cd?.tag).toBe("COOLDOWN");
+      const expectedDelay = INTERNAL_RETRY_BACKOFF_MS[retry - 1] ?? INTERNAL_RETRY_DELAY_MS;
+
+      if (cd?.tag === "COOLDOWN") {
+        expect(cd.meta.fails).toBe(0);
+        expect(cd.retryAt).toBe(now + expectedDelay);
+      }
+
+      now += expectedDelay;
+      coord.watchdogTick(now);
+      expect(coord.runners.get("aero")?.tag).toBe("RUNNING");
+    }
+
+    // 2. 5th, 6th, and 7th zero-progress internal failures escalate to 2h spacing, increment fails,
+    //    and emit NotifyFailureThreshold ONCE on the 3rd escalated failure.
+    let escalatedAlerts = 0;
+
+    for (let fail = 1; fail <= EXTERNAL_FAILURE_ALERT_THRESHOLD; fail += 1) {
+      const cur = coord.runners.get("aero");
+
+      if (cur?.tag !== "RUNNING") throw new Error(`expected aero RUNNING on escalated ${fail}`);
+
+      const res = coord.handleCallback(
+        cur.lease,
+        { kind: "failed", error: "Container returned HTTP 503.", cp: null },
+        now,
+      );
+
+      if (!res.ok) throw new Error("expected callback ok");
+
+      const alerts = res.effects.filter((e) => e.tag === "NotifyFailureThreshold");
+      escalatedAlerts += alerts.length;
+      expect(alerts).toHaveLength(fail === EXTERNAL_FAILURE_ALERT_THRESHOLD ? 1 : 0);
+
+      const cd = coord.runners.get("aero");
+      expect(cd?.tag).toBe("COOLDOWN");
+
+      if (cd?.tag === "COOLDOWN") {
+        expect(cd.meta.fails).toBe(fail);
+        expect(cd.retryAt).toBe(now + FAILURE_RETRY_DELAY_MS);
+      }
+
+      now += FAILURE_RETRY_DELAY_MS;
+      coord.watchdogTick(now);
+    }
+
+    expect(escalatedAlerts).toBe(1);
+
+    // 3. Watchdog lost-start cap and missed-heartbeat cap emit NotifyFailureThreshold on HELD_FAILED.
+    coord.trigger("joliet", now);
+    let lostStartAlerts = 0;
+
+    for (let i = 0; i <= MAX_LAUNCH_TIMEOUTS_PER_DAY; i += 1) {
+      now += WATCHDOG_HEARTBEAT_TIMEOUT_MS + 1_000;
+      const tick = coord.watchdogTick(now);
+      lostStartAlerts += tick.effects.filter((e) => e.tag === "NotifyFailureThreshold").length;
+    }
+
+    expect(coord.runners.get("joliet")?.tag).toBe("HELD_FAILED");
+    expect(lostStartAlerts).toBe(1);
+
+    coord.trigger("byot", now);
+    let crashAlerts = 0;
+
+    for (let i = 0; i <= MAX_ZERO_PROGRESS_CRASH_RESTARTS; i += 1) {
+      const cur = coord.runners.get("byot");
+
+      if (cur?.tag !== "RUNNING") break;
+
+      coord.handleCallback(cur.lease, { kind: "heartbeat", prog: 0, cp: null }, now + 1_000);
+      now += WATCHDOG_HEARTBEAT_TIMEOUT_MS + 2_000;
+      const tick = coord.watchdogTick(now);
+      crashAlerts += tick.effects.filter((e) => e.tag === "NotifyFailureThreshold").length;
+    }
+
+    expect(coord.runners.get("byot")?.tag).toBe("HELD_FAILED");
+    expect(crashAlerts).toBe(1);
+  });
+
+  test("exhausted publish tries emit NotifyFailureThreshold once when entering HELD_FAILED", () => {
+    let seq = 0;
+
+    const coord = createCoordinator(DAY, (k, d, ms) => {
+      seq += 1;
+
+      return mintRunLease(k, d, ms, `s${seq}`, `tok-${seq}`);
+    });
+
+    let now = Date.parse(`${DAY}T02:00:00Z`);
+    coord.trigger("aero", now);
+    const aeroRun = coord.runners.get("aero");
+
+    if (aeroRun?.tag !== "RUNNING") throw new Error("expected aero RUNNING");
+
+    coord.handleCallback(
+      aeroRun.lease,
+      {
+        kind: "complete",
+        manifest: `progress/v2/${DAY}/aero/complete-${aeroRun.lease.runId}.json`,
+      },
+      now + 1_000,
+    );
+
+    const publishAlerts: Extract<
+      ReturnType<typeof coord.watchdogTick>["effects"][number],
+      { readonly tag: "NotifyFailureThreshold" }
+    >[] = [];
+
+    for (let attempt = 1; attempt <= MAX_PUBLISH_ATTEMPTS; attempt += 1) {
+      const permit = coord.state().activePublish;
+      expect(permit?.runnerKey).toBe("aero");
+      expect(permit?.attempt).toBe(attempt);
+
+      if (!permit) throw new Error(`expected activePublish on attempt ${attempt}`);
+
+      now += 1_000;
+
+      const res = coord.publishResult(
+        permit,
+        { kind: "held_failed", error: "SqlError: yard-guard lock timeout" },
+        now,
+      );
+
+      if (!res.ok) throw new Error(`expected publishResult ok on attempt ${attempt}`);
+
+      const alerts = res.effects.filter((e) => e.tag === "NotifyFailureThreshold");
+      publishAlerts.push(...alerts);
+
+      if (attempt < MAX_PUBLISH_ATTEMPTS) {
+        expect(alerts).toEqual([]);
+        const queued = coord.runners.get("aero");
+        expect(queued?.tag).toBe("PUBLISH_QUEUED");
+
+        if (queued?.tag !== "PUBLISH_QUEUED" || queued.retryAt === undefined) {
+          throw new Error("expected PUBLISH_QUEUED with retryAt");
+        }
+
+        now = queued.retryAt;
+        coord.watchdogTick(now);
+      }
+    }
+
+    expect(coord.runners.get("aero")).toEqual({
+      tag: "HELD_FAILED",
+      day: DAY,
+      error: "SqlError: yard-guard lock timeout",
+      fails: 1,
+    });
+    expect(publishAlerts).toHaveLength(1);
+    expect(publishAlerts[0]).toMatchObject({
+      tag: "NotifyFailureThreshold",
+      key: "aero",
+      day: DAY,
+      error: "SqlError: yard-guard lock timeout",
+    });
+
+    // If the source already hit EXTERNAL_FAILURE_ALERT_THRESHOLD before publishing, exhausting
+    // publish attempts settles into HELD_FAILED without sending a duplicate alert.
+    coord.trigger("byot", now);
+    let priorAlerts = 0;
+
+    for (let fail = 1; fail <= EXTERNAL_FAILURE_ALERT_THRESHOLD; fail += 1) {
+      const cur = coord.runners.get("byot");
+
+      if (cur?.tag !== "RUNNING") throw new Error(`expected byot RUNNING on crawl fail ${fail}`);
+
+      const res = coord.handleCallback(
+        cur.lease,
+        { kind: "failed", error: "Upstream HTTP 502", cp: `cp-${fail}` },
+        now,
+      );
+
+      if (!res.ok) throw new Error("expected crawl failed callback ok");
+
+      priorAlerts += res.effects.filter((e) => e.tag === "NotifyFailureThreshold").length;
+      const cd = coord.runners.get("byot");
+
+      if (cd?.tag !== "COOLDOWN") throw new Error("expected byot COOLDOWN");
+
+      now = cd.retryAt;
+      coord.watchdogTick(now);
+    }
+
+    expect(priorAlerts).toBe(1);
+    const byotRun = coord.runners.get("byot");
+
+    if (byotRun?.tag !== "RUNNING") throw new Error("expected byot RUNNING after cooldown");
+
+    coord.handleCallback(
+      byotRun.lease,
+      {
+        kind: "complete",
+        manifest: `progress/v2/${DAY}/byot/complete-${byotRun.lease.runId}.json`,
+      },
+      now + 1_000,
+    );
+
+    let duplicatePublishAlerts = 0;
+
+    for (let attempt = 1; attempt <= MAX_PUBLISH_ATTEMPTS; attempt += 1) {
+      const permit = coord.state().activePublish;
+
+      if (!permit) throw new Error(`expected byot activePublish on attempt ${attempt}`);
+
+      now += 1_000;
+
+      const res = coord.publishResult(
+        permit,
+        { kind: "held_failed", error: "SqlError: persistent publish timeout" },
+        now,
+      );
+
+      if (!res.ok) throw new Error("expected byot publishResult ok");
+
+      duplicatePublishAlerts += res.effects.filter(
+        (e) => e.tag === "NotifyFailureThreshold",
+      ).length;
+      const queued = coord.runners.get("byot");
+
+      if (attempt < MAX_PUBLISH_ATTEMPTS && queued?.tag === "PUBLISH_QUEUED" && queued.retryAt) {
+        now = queued.retryAt;
+        coord.watchdogTick(now);
+      }
+    }
+
+    expect(coord.runners.get("byot")?.tag).toBe("HELD_FAILED");
+    expect(duplicatePublishAlerts).toBe(0);
   });
 });
