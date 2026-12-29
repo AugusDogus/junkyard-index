@@ -169,11 +169,13 @@ function parseCatalogPage(raw: string, url: string) {
 
   const pagination = headings.filter((h) => /^Previous\b/u.test(plainHtmlText(h)));
 
-  // Legitimate single-page catalog (<= 12 donors): site omits top/bottom pagination headings.
+  // Legitimate single-page catalog: site omits top/bottom pagination headings only when
+  // all donors fit on page 1 (< 12 donors, or 12 donors reaching terminal ID=0).
   if (pagination.length === 0) {
     const hasPageLinks = allAnchors.some((a) => /[?&]SPage=/iu.test(a.url));
+    const hasIdZero = posts.some((p) => URL.parse(p.url)?.searchParams.get("ID") === "0");
 
-    if (expectedPage !== 1 || hasPageLinks) {
+    if (expectedPage !== 1 || hasPageLinks || (posts.length >= 12 && !hasIdZero)) {
       throw new Error("Rusty Hook pagination missing on paginated catalog.");
     }
 
@@ -346,6 +348,7 @@ export const RUSTYHOOK_SOURCE: Engine.SourceDefinition<RustyhookRow, RustyhookSt
         url: CATALOG_URL,
         expectedMime: "text/html",
         followRedirects: false,
+        deferrableStatuses: [403],
         yardCode: CODE,
       },
     ],

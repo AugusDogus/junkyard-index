@@ -131,15 +131,25 @@ export interface FenixRow {
   readonly fetchedAt: number;
 }
 
-type FenixState = {
-  readonly yardIdx: number;
-  readonly sortCol: FenixSortColumn;
-  readonly order: FenixOrder;
+type FenixYardState = {
   readonly expectedLastPage: number | null;
   readonly descTotal: number;
   readonly passRowTotal: number;
   readonly seenIds: readonly string[];
 };
+
+type FenixState = {
+  readonly byYard: Readonly<Record<FenixYardCode, FenixYardState>>;
+};
+
+function emptyYardState(): FenixYardState {
+  return {
+    expectedLastPage: null,
+    descTotal: 0,
+    passRowTotal: 0,
+    seenIds: [],
+  };
+}
 
 function fenixPageUrl(order: FenixOrder, page: number, sortCol: FenixSortColumn): string {
   if (sortCol === "date_placed" && order === "DESC" && page === 1) return INVENTORY_URL;
@@ -459,15 +469,14 @@ export const FENIX_SOURCE: Engine.SourceDefinition<FenixRow, FenixState> = {
     },
   },
   start: () => ({
-    pages: [fenixPageReq("elmira", "date_placed", "DESC", 1)],
+    pages: YARD_CODES.map((code) => fenixPageReq(code, "date_placed", "DESC", 1)),
     initialState: {
-      yardIdx: 0,
-      sortCol: "date_placed",
-      order: "DESC",
-      expectedLastPage: null,
-      descTotal: 0,
-      passRowTotal: 0,
-      seenIds: [],
+      byYard: {
+        elmira: emptyYardState(),
+        binghamton: emptyYardState(),
+        "east-syracuse": emptyYardState(),
+        moultrie: emptyYardState(),
+      },
     },
   }),
   read(page, body, { state }) {
@@ -483,15 +492,16 @@ export const FENIX_SOURCE: Engine.SourceDefinition<FenixRow, FenixState> = {
       throw new Error(`Invalid Fenix page key ${page.key}.`);
     }
 
+    const yardState = state.byYard[yard];
     const parsed = parseFenixPage(body.body, yard, order, pageNum, sortCol, body.fetchedAt);
 
-    if (state.expectedLastPage !== null && parsed.lastPage !== state.expectedLastPage) {
+    if (yardState.expectedLastPage !== null && parsed.lastPage !== yardState.expectedLastPage) {
       throw new Error(
-        `Fenix ${yard} terminal page changed mid-pass (${state.expectedLastPage} -> ${parsed.lastPage}).`,
+        `Fenix ${yard} terminal page changed mid-pass (${yardState.expectedLastPage} -> ${parsed.lastPage}).`,
       );
     }
 
-    const seenSet = new Set(state.seenIds);
+    const seenSet = new Set(yardState.seenIds);
     const cars: Engine.RawRowObservation<FenixRow>[] = [];
     const newIds: string[] = [];
 
@@ -502,27 +512,31 @@ export const FENIX_SOURCE: Engine.SourceDefinition<FenixRow, FenixState> = {
       cars.push({ yardCode: yard, identityKey: row.id, row });
     }
 
-    const seenIds = [...state.seenIds, ...newIds];
-    const passRowTotal = state.passRowTotal + parsed.records.length;
+    const seenIds = [...yardState.seenIds, ...newIds];
+    const passRowTotal = yardState.passRowTotal + parsed.records.length;
 
     const descTotal =
-      sortCol === "date_placed" && order === "DESC" ? passRowTotal : state.descTotal;
+      sortCol === "date_placed" && order === "DESC" ? passRowTotal : yardState.descTotal;
 
     const emptySignal: Engine.EmptyPageSignal | undefined =
       cars.length === 0 ? { kind: "confirmed-empty" } : undefined;
+
+    const withYardState = (nextYardState: FenixYardState): FenixState => ({
+      byYard: { ...state.byYard, [yard]: nextYardState },
+    });
 
     if (pageNum < parsed.lastPage) {
       return {
         cars,
         empty: emptySignal,
         next: [fenixPageReq(yard, sortCol, order, pageNum + 1)],
-        state: {
-          ...state,
+        nextPlacement: "front",
+        state: withYardState({
           expectedLastPage: parsed.lastPage,
           descTotal,
           passRowTotal,
           seenIds,
-        },
+        }),
       };
     }
 
@@ -532,15 +546,13 @@ export const FENIX_SOURCE: Engine.SourceDefinition<FenixRow, FenixState> = {
         cars,
         empty: emptySignal,
         next: [fenixPageReq(yard, "date_placed", "ASC", 1)],
-        state: {
-          ...state,
-          sortCol: "date_placed",
-          order: "ASC",
+        nextPlacement: "front",
+        state: withYardState({
           expectedLastPage: null,
           descTotal,
           passRowTotal: 0,
           seenIds,
-        },
+        }),
       };
     }
 
@@ -556,15 +568,13 @@ export const FENIX_SOURCE: Engine.SourceDefinition<FenixRow, FenixState> = {
         cars,
         empty: emptySignal,
         next: [fenixPageReq(yard, "model", "ASC", 1)],
-        state: {
-          ...state,
-          sortCol: "model",
-          order: "ASC",
+        nextPlacement: "front",
+        state: withYardState({
           expectedLastPage: null,
           descTotal,
           passRowTotal: 0,
           seenIds,
-        },
+        }),
       };
     }
 
@@ -573,15 +583,13 @@ export const FENIX_SOURCE: Engine.SourceDefinition<FenixRow, FenixState> = {
         cars,
         empty: emptySignal,
         next: [fenixPageReq(yard, "model", "DESC", 1)],
-        state: {
-          ...state,
-          sortCol: "model",
-          order: "DESC",
+        nextPlacement: "front",
+        state: withYardState({
           expectedLastPage: null,
           descTotal,
           passRowTotal: 0,
           seenIds,
-        },
+        }),
       };
     }
 
@@ -591,23 +599,13 @@ export const FENIX_SOURCE: Engine.SourceDefinition<FenixRow, FenixState> = {
       );
     }
 
-    const nextYardIdx = state.yardIdx + 1;
-    const nextYard = YARD_CODES[nextYardIdx];
-
+    // Clear seenIds for the finished yard so cursor state stays compact while
+    // remaining independently queued yards proceed in order.
     return {
       cars,
       empty: emptySignal,
       claimedTotal: { scope: "yard", count: descTotal },
-      next: nextYard !== undefined ? [fenixPageReq(nextYard, "date_placed", "DESC", 1)] : undefined,
-      state: {
-        yardIdx: nextYardIdx,
-        sortCol: "date_placed",
-        order: "DESC",
-        expectedLastPage: null,
-        descTotal: 0,
-        passRowTotal: 0,
-        seenIds: [],
-      },
+      state: withYardState(emptyYardState()),
     };
   },
   toVehicle(row, yard) {

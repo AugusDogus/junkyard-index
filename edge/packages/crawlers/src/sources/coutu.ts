@@ -43,10 +43,29 @@ export interface CoutuRow {
   readonly imageUrl: string | null;
 }
 
+type CoutuVinClaim =
+  | {
+      readonly status: "ok";
+      readonly year: string;
+      readonly make: string;
+      readonly model: string;
+      readonly destination: string;
+      readonly stock: string | null;
+      readonly imageUrl: string | null;
+    }
+  | {
+      readonly status: "conflict";
+      readonly stock: string | null;
+    };
+
 type CoutuState = {
   readonly makeLabels: readonly string[];
   readonly makeByPath: Readonly<Record<string, string>>;
+  readonly pendingMakePaths: readonly string[];
   readonly modelByPath: Readonly<Record<string, { readonly make: string; readonly model: string }>>;
+  readonly pendingModelPaths: readonly string[];
+  readonly vinClaims: Readonly<Record<string, CoutuVinClaim>>;
+  readonly destToVin: Readonly<Record<string, string>>;
 };
 
 function browsePath(raw: string, depth: 1 | 2): string | null {
@@ -315,6 +334,40 @@ function parseModelPage(
 const isUnusable = (raw: string) =>
   !/[A-Z0-9]/iu.test(raw) || /^(?:other|unknown|n\/?a|none|null|undefined|[-?]+)$/iu.test(raw);
 
+const validStockNumber = (raw: string): string | null =>
+  /^[A-Z0-9][A-Z0-9-]{0,39}$/iu.test(raw) && !isUnusable(raw) ? raw : null;
+
+const MULTI_OPT = "\u0000MULTI";
+
+function mergeOptionalValue(prev: string | null, next: string | null): string | null {
+  if (next === null) return prev;
+
+  if (prev === null) return next;
+
+  return prev === next ? prev : MULTI_OPT;
+}
+
+function resolveOptionalValue(value: string | null): string | null {
+  return value === null || value === MULTI_OPT ? null : value;
+}
+
+function isValidCoutuRow(row: CoutuRow): boolean {
+  const year = Number(row.chipYear);
+
+  return (
+    Engine.inventoryVin(row.rawVin, row.chipYear) !== null &&
+    /^\d{4}$/u.test(row.chipYear) &&
+    year >= 1886 &&
+    year <= 2100 &&
+    row.chipYear === row.headerYear &&
+    row.headerMake === row.breadcrumbMake &&
+    row.headerModel === row.breadcrumbModel &&
+    !isUnusable(row.headerMake) &&
+    !isUnusable(row.headerModel) &&
+    donorUrl(row.destination) !== null
+  );
+}
+
 export const COUTU_SOURCE: Engine.SourceDefinition<CoutuRow, CoutuState> = {
   source: "coutu",
   yards: { kind: "static", yards: [YARD] },
@@ -339,7 +392,15 @@ export const COUTU_SOURCE: Engine.SourceDefinition<CoutuRow, CoutuState> = {
         yardCode: CODE,
       },
     ],
-    initialState: { makeLabels: [], makeByPath: {}, modelByPath: {} },
+    initialState: {
+      makeLabels: [],
+      makeByPath: {},
+      pendingMakePaths: [],
+      modelByPath: {},
+      pendingModelPaths: [],
+      vinClaims: {},
+      destToVin: {},
+    },
   }),
   read(page, body, { state }) {
     if (page.key === "coutu:home") {
@@ -391,7 +452,11 @@ export const COUTU_SOURCE: Engine.SourceDefinition<CoutuRow, CoutuState> = {
         state: {
           makeLabels: makes.map((m) => m.label),
           makeByPath,
+          pendingMakePaths: makes.map((m) => m.path),
           modelByPath: {},
+          pendingModelPaths: [],
+          vinClaims: {},
+          destToVin: {},
         },
       };
     }
@@ -403,19 +468,42 @@ export const COUTU_SOURCE: Engine.SourceDefinition<CoutuRow, CoutuState> = {
       if (label === undefined) throw new Error(`Missing Coutu make label for ${path}.`);
       const models = parseDirectory(body.body, "models", { path, label });
       const modelByPath = { ...state.modelByPath };
+      const allModelPaths = [...state.pendingModelPaths];
 
-      for (const md of models) modelByPath[md.path] = { make: label, model: md.label };
+      for (const md of models) {
+        modelByPath[md.path] = { make: label, model: md.label };
+
+        if (!allModelPaths.includes(md.path)) allModelPaths.push(md.path);
+      }
+
+      const pendingMakePaths = state.pendingMakePaths.filter((p) => p !== path);
+
+      if (pendingMakePaths.length === 0) {
+        return {
+          next: allModelPaths.map((mdPath) => ({
+            key: `coutu:model:${mdPath}`,
+            kind: "listing",
+            url: `${ORIGIN}${mdPath}`,
+            expectedMime: "text/html",
+            followRedirects: false,
+            yardCode: CODE,
+          })),
+          state: {
+            ...state,
+            pendingMakePaths,
+            modelByPath,
+            pendingModelPaths: allModelPaths,
+          },
+        };
+      }
 
       return {
-        next: models.map((md) => ({
-          key: `coutu:model:${md.path}`,
-          kind: "listing",
-          url: `${ORIGIN}${md.path}`,
-          expectedMime: "text/html",
-          followRedirects: false,
-          yardCode: CODE,
-        })),
-        state: { ...state, modelByPath },
+        state: {
+          ...state,
+          pendingMakePaths,
+          modelByPath,
+          pendingModelPaths: allModelPaths,
+        },
       };
     }
 
@@ -434,54 +522,131 @@ export const COUTU_SOURCE: Engine.SourceDefinition<CoutuRow, CoutuState> = {
       state.makeLabels,
     );
 
-    if (rows.length === 0) {
-      return { empty: { kind: "confirmed-empty" } };
-    }
+    const vinClaims = { ...state.vinClaims };
+    const destToVin = { ...state.destToVin };
+    const immediateRejected: Engine.RejectedRowObservation[] = [];
 
-    // Quarantine same-page conflicting VINs (same VIN listed with conflicting
-    // year/make/model/destination on the same model page).
-    const sigByVin = new Map<string, string | null>();
+    const markConflict = (vin: string, stock: string | null) => {
+      const prev = vinClaims[vin];
+      vinClaims[vin] = { status: "conflict", stock: prev?.stock ?? stock };
+    };
 
     for (const row of rows) {
+      const stock = validStockNumber(row.stock);
+
       const vin =
         Engine.inventoryVin(row.rawVin, row.chipYear) ??
         Engine.inventoryVin(row.rawVin, row.headerYear);
 
-      if (vin === null) continue;
+      if (vin === null) {
+        immediateRejected.push({
+          yardCode: CODE,
+          vin: null,
+          reason: "Missing or invalid Coutu VIN.",
+          context: { stockNumber: stock },
+        });
+        continue;
+      }
 
-      const sig = JSON.stringify([
-        row.chipYear,
-        row.headerYear,
-        row.headerMake,
-        row.headerModel,
-        row.destination,
-      ]);
+      const destOwner = destToVin[row.destination];
 
-      const prev = sigByVin.get(vin);
-      sigByVin.set(vin, prev === undefined ? sig : prev === sig ? prev : null);
+      if (destOwner !== undefined && destOwner !== vin) {
+        if (destOwner !== "*") markConflict(destOwner, null);
+        markConflict(vin, stock);
+        destToVin[row.destination] = "*";
+        continue;
+      }
+
+      destToVin[row.destination] = vin;
+
+      if (!isValidCoutuRow(row)) {
+        markConflict(vin, stock);
+        continue;
+      }
+
+      const existing = vinClaims[vin];
+
+      if (existing === undefined) {
+        vinClaims[vin] = {
+          status: "ok",
+          year: row.chipYear,
+          make: row.headerMake,
+          model: row.headerModel,
+          destination: row.destination,
+          stock,
+          imageUrl: s3ImageUrl(row.imageUrl),
+        };
+        continue;
+      }
+
+      if (existing.status === "conflict") {
+        markConflict(vin, stock);
+        continue;
+      }
+
+      if (
+        existing.year !== row.chipYear ||
+        existing.make !== row.headerMake ||
+        existing.model !== row.headerModel ||
+        existing.destination !== row.destination
+      ) {
+        markConflict(vin, stock);
+        continue;
+      }
+
+      vinClaims[vin] = {
+        ...existing,
+        stock: mergeOptionalValue(existing.stock, stock),
+        imageUrl: mergeOptionalValue(existing.imageUrl, s3ImageUrl(row.imageUrl)),
+      };
     }
 
+    const remainingModels = state.pendingModelPaths.filter((p) => p !== modelPath);
+
+    if (remainingModels.length > 0) {
+      return {
+        rejected: immediateRejected.length > 0 ? immediateRejected : undefined,
+        empty: { kind: "confirmed-empty" },
+        state: {
+          ...state,
+          pendingModelPaths: remainingModels,
+          vinClaims,
+          destToVin,
+        },
+      };
+    }
+
+    // Final model page: emit all reconciled VINs and quarantine every cross-page or
+    // same-page conflict so no conflicting or previously-rejected VIN is ever published.
     const cars: Engine.RawRowObservation<CoutuRow>[] = [];
-    const rejected: Engine.RejectedRowObservation[] = [];
+    const rejected: Engine.RejectedRowObservation[] = [...immediateRejected];
 
-    for (const [i, row] of rows.entries()) {
-      const vin =
-        Engine.inventoryVin(row.rawVin, row.chipYear) ??
-        Engine.inventoryVin(row.rawVin, row.headerYear);
-
-      if (vin !== null && sigByVin.get(vin) === null) {
+    for (const [vin, claim] of Object.entries(vinClaims)) {
+      if (claim.status === "conflict") {
         rejected.push({
           yardCode: CODE,
           vin,
-          reason: "Conflicting duplicate VIN on model page.",
+          reason: "Conflicting or incomplete Coutu VIN claim across catalog graph.",
+          context: { stockNumber: resolveOptionalValue(claim.stock) },
         });
         continue;
       }
 
       cars.push({
         yardCode: CODE,
-        identityKey: vin ?? `${modelPath}:${i}`,
-        row,
+        identityKey: vin,
+        row: {
+          rawVin: vin,
+          chipYear: claim.year,
+          headerYear: claim.year,
+          headerMake: claim.make,
+          headerModel: claim.model,
+          breadcrumbMake: claim.make,
+          breadcrumbModel: claim.model,
+          stock: resolveOptionalValue(claim.stock) ?? "",
+          destination: claim.destination,
+          imageUrl: resolveOptionalValue(claim.imageUrl),
+        },
       });
     }
 
@@ -489,6 +654,12 @@ export const COUTU_SOURCE: Engine.SourceDefinition<CoutuRow, CoutuState> = {
       cars,
       rejected: rejected.length > 0 ? rejected : undefined,
       empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
+      state: {
+        ...state,
+        pendingModelPaths: [],
+        vinClaims: {},
+        destToVin: {},
+      },
     };
   },
   toVehicle(row, yard) {
@@ -498,6 +669,7 @@ export const COUTU_SOURCE: Engine.SourceDefinition<CoutuRow, CoutuState> = {
 
     const year = Number(row.chipYear);
     const details = donorUrl(row.destination);
+    const stockNumber = validStockNumber(row.stock);
 
     if (
       vin === null ||
@@ -515,6 +687,7 @@ export const COUTU_SOURCE: Engine.SourceDefinition<CoutuRow, CoutuState> = {
       return Engine.VehicleResult.rejected(
         "Incomplete or conflicting Coutu donor.",
         vin ?? undefined,
+        { stockNumber },
       );
     }
 
@@ -524,8 +697,7 @@ export const COUTU_SOURCE: Engine.SourceDefinition<CoutuRow, CoutuState> = {
       year,
       make: Engine.normalizeCanonicalMake(row.headerMake),
       model: row.headerModel,
-      stockNumber:
-        /^[A-Z0-9][A-Z0-9-]{0,39}$/iu.test(row.stock) && !isUnusable(row.stock) ? row.stock : null,
+      stockNumber,
       imageUrl: s3ImageUrl(row.imageUrl),
       availableDate: null,
       color: null,

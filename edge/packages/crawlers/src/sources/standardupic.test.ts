@@ -143,4 +143,77 @@ describe("standardupic unified-engine source", () => {
     expect(out.cars?.length).toBe(0);
     expect(out.rejected?.length).toBe(3);
   });
+
+  test("fails closed on mid-row CSV cut and falls back on network/timeout errors", () => {
+    const validVin = makeValidVin(7);
+
+    // 10-column CSV cut mid-row with no trailing newline fails closed.
+    const cutNoNewline = [
+      "Stock #,Year,Make,Model,Color,Row,Status,Date Created,Last Update,VIN / Part Type",
+      `S1,2015,Honda,Civic,Blue,1,Active,12/28/2026,12/28/2026,${validVin.slice(0, 10)}`,
+    ].join("\n");
+
+    expect(() =>
+      STANDARDUPIC_SOURCE.read(
+        {
+          key: "standardupic:csv",
+          kind: "listing",
+          url: SHEET_URL,
+          expectedMime: "text/csv",
+          yardCode: "toronto",
+        },
+        {
+          finalUrl: GOOGLE_USER_URL,
+          status: 200,
+          fetchedAt: Date.parse("2026-12-29T06:00:00.000Z"),
+          cache: { cfCacheStatus: null, ageSeconds: null },
+          contentType: "text/csv",
+          bytes: cutNoNewline.length,
+          body: cutNoNewline,
+        },
+        { state: undefined },
+      ),
+    ).toThrow(/terminating newline/iu);
+
+    // 12-column live Google Sheets shape cut before trailing commas also fails closed.
+    const cutTwelveCols = [
+      "Stock #,Year,Make,Model,Color,Row,Status,Date Created,Last Update,VIN / Part Type,Location,Batch Number",
+      `S1,2015,Honda,Civic,Blue,1,Active,12/28/2026,12/28/2026,${validVin}`,
+    ].join("\r\n");
+
+    expect(() =>
+      STANDARDUPIC_SOURCE.read(
+        {
+          key: "standardupic:csv",
+          kind: "listing",
+          url: SHEET_URL,
+          expectedMime: "text/csv",
+          yardCode: "toronto",
+        },
+        {
+          finalUrl: GOOGLE_USER_URL,
+          status: 200,
+          fetchedAt: Date.parse("2026-12-29T06:00:00.000Z"),
+          cache: { cfCacheStatus: null, ageSeconds: null },
+          contentType: "text/csv",
+          bytes: cutTwelveCols.length,
+          body: cutTwelveCols,
+        },
+        { state: undefined },
+      ),
+    ).toThrow(/columns/iu);
+
+    // Network/timeout failure (status === undefined) triggers verified published CSV fallback.
+    const startPage = STANDARDUPIC_SOURCE.start().pages[0];
+
+    if (startPage === undefined) throw new Error("expected start page");
+
+    const fallback = STANDARDUPIC_SOURCE.onPageFailure?.(
+      startPage,
+      { kind: "transport", detail: "Timed out after 30000 ms." },
+      { state: undefined },
+    );
+
+    expect(fallback?.next?.[0]?.url).toBe(SHEET_URL);
+  });
 });

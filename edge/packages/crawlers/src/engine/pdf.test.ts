@@ -18,6 +18,7 @@ function buildMinimalPdf(options?: {
   readonly encrypt?: boolean;
   readonly mediaBox?: readonly [number, number, number, number];
   readonly rotate?: number;
+  readonly parentRotate?: number;
   readonly rawFilter?: string;
 }): Uint8Array {
   const streamText =
@@ -27,11 +28,15 @@ function buildMinimalPdf(options?: {
   const filter = options?.rawFilter ?? "/FlateDecode";
   const box = options?.mediaBox ?? [0, 0, 792, 612];
   const rotateEntry = options?.rotate !== undefined ? ` /Rotate ${options.rotate}` : "";
+
+  const parentRotateEntry =
+    options?.parentRotate !== undefined ? ` /Rotate ${options.parentRotate}` : "";
+
   const widths = Array.from({ length: 95 }, () => 500).join(" ");
 
   const objects: string[] = [
     "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
-    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+    `2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1${parentRotateEntry} >>\nendobj\n`,
     `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [${box.join(" ")}]${rotateEntry} /Resources << /Font << /F1 4 0 R >> /ExtGState << /GS1 5 0 R >> >> /Contents 6 0 R >>\nendobj\n`,
     `4 0 obj\n<< /Type /Font /Subtype /TrueType /Encoding /WinAnsiEncoding /FirstChar 32 /Widths [${widths}] >>\nendobj\n`,
     "5 0 obj\n<< /Type /ExtGState /BM /Normal /ca 1 /CA 1 >>\nendobj\n",
@@ -102,6 +107,67 @@ describe("readBoundedPdfPages", () => {
 
     const truncated = buildMinimalPdf().subarray(0, 64);
     expect(() => readBoundedPdfPages(truncated)).toThrow(/%%EOF/iu);
+  });
+
+  test("fails closed quickly on blanked trailer, massive numeric array, cyclic ObjStm, and inherited /Rotate", () => {
+    // 1. Blanked trailer keyword must fail closed immediately without looping forever.
+    const valid = buildMinimalPdf();
+
+    const blankedTrailer = Buffer.from(
+      Buffer.from(valid).toString("latin1").replace("trailer", "       "),
+      "latin1",
+    );
+
+    const t0 = performance.now();
+    expect(() => readBoundedPdfPages(new Uint8Array(blankedTrailer))).toThrow(/xref|trailer/iu);
+    expect(performance.now() - t0).toBeLessThan(100);
+
+    // 2. Massive numeric array exceeds maxValues cap before blowing up memory.
+    const manyZeros = Array.from({ length: 500 }, () => "0").join(" ");
+    const arrayObj = `1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Junk [${manyZeros}] >>\nendobj\n`;
+    const header = "%PDF-1.7\n";
+    const off1 = header.length;
+    const xrefStart = off1 + arrayObj.length;
+
+    const arrayPdf = Buffer.from(
+      `${header}${arrayObj}xref\n0 2\n0000000000 65535 f \n${String(off1).padStart(10, "0")} 00000 n \ntrailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`,
+      "latin1",
+    );
+
+    expect(() => readBoundedPdfPages(new Uint8Array(arrayPdf), { maxValues: 100 })).toThrow(
+      /values exceed/iu,
+    );
+
+    // 3. Self-referencing object stream (object 1 compressed inside ObjStm 1) fails closed without stack overflow.
+    const xrefData = new Uint8Array([
+      0,
+      0,
+      0,
+      0, // obj 0: free
+      2,
+      0,
+      1,
+      0, // obj 1: compressed inside ObjStm 1 index 0
+      1,
+      0,
+      9,
+      0, // obj 2: XRef stream itself at offset 9
+    ]);
+
+    const xrefStreamOff = header.length;
+
+    const pre = Buffer.from(
+      `${header}2 0 obj\n<< /Type /XRef /Size 3 /W [1 2 1] /Root 1 0 R /Length ${xrefData.byteLength} >>\nstream\n`,
+      "latin1",
+    );
+
+    const suf = Buffer.from(`\nendstream\nendobj\nstartxref\n${xrefStreamOff}\n%%EOF\n`, "latin1");
+
+    const cyclicPdf = new Uint8Array(Buffer.concat([pre, xrefData, suf]));
+    expect(() => readBoundedPdfPages(cyclicPdf)).toThrow(/cyclic/iu);
+
+    // 4. Inherited /Rotate 90 on parent /Pages node fails closed even when child /Page omits /Rotate.
+    expect(() => readBoundedPdfPages(buildMinimalPdf({ parentRotate: 90 }))).toThrow(/rotation/iu);
   });
 });
 

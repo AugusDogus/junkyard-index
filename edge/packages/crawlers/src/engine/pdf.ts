@@ -8,6 +8,7 @@ export interface BoundedPdfOptions {
   readonly maxTotalDecodedBytes?: number | undefined;
   readonly maxStreams?: number | undefined;
   readonly maxDepth?: number | undefined;
+  readonly maxValues?: number | undefined;
   readonly expectedMediaBox?: readonly [number, number, number, number] | undefined;
 }
 
@@ -51,6 +52,7 @@ const DEFAULT_LIMITS = {
   maxTotalDecodedBytes: 16 * 1024 * 1024,
   maxStreams: 512,
   maxDepth: 64,
+  maxValues: 250_000,
 } as const;
 
 function fail(reason: string): never {
@@ -128,8 +130,10 @@ interface ParseBudget {
   readonly maxTotalDecodedBytes: number;
   readonly maxStreams: number;
   readonly maxDepth: number;
+  readonly maxValues: number;
   streams: number;
   decodedBytes: number;
+  values: number;
 }
 
 class SliceParser {
@@ -248,6 +252,10 @@ class SliceParser {
       } else {
         out.push(b);
       }
+
+      if (out.length > this.budget.maxStreamBytes) {
+        fail(`literal string exceeds ${this.budget.maxStreamBytes} bytes`);
+      }
     }
 
     fail("unterminated literal string");
@@ -268,6 +276,10 @@ class SliceParser {
 
       if (!/^[\da-f]$/iu.test(ch)) fail("invalid hex string byte");
       hex.push(ch);
+
+      if (hex.length > this.budget.maxStreamBytes * 2) {
+        fail(`hex string exceeds ${this.budget.maxStreamBytes} bytes`);
+      }
     }
 
     if (hex.length % 2 === 1) hex.push("0");
@@ -282,6 +294,12 @@ class SliceParser {
 
   parseValue(depth = 0): PdfVal {
     if (depth > this.budget.maxDepth) fail(`object nesting exceeds ${this.budget.maxDepth}`);
+    this.budget.values += 1;
+
+    if (this.budget.values > this.budget.maxValues) {
+      fail(`parsed PDF values exceed ${this.budget.maxValues}`);
+    }
+
     this.skipWs();
 
     if (this.pos >= this.end) fail("unexpected end of PDF input");
@@ -450,11 +468,17 @@ function parseIndirectAt(
   budget: ParseBudget,
 ): PdfVal {
   const parser = new SliceParser(bytes, offset, bytes.byteLength, budget, true);
-  const objNum = Number(parser.readToken());
-  const genNum = Number(parser.readToken());
+  const objTok = parser.readToken();
+  const genTok = parser.readToken();
   const kw = parser.readToken();
 
-  if (objNum !== expectedObj || !Number.isSafeInteger(genNum) || kw !== "obj") {
+  if (
+    !/^\d+$/u.test(objTok) ||
+    !/^\d+$/u.test(genTok) ||
+    Number(objTok) !== expectedObj ||
+    !Number.isSafeInteger(Number(genTok)) ||
+    kw !== "obj"
+  ) {
     fail(`invalid indirect object header for ${expectedObj} at offset ${offset}`);
   }
 
@@ -476,15 +500,17 @@ function loadXrefAndTrailer(bytes: Uint8Array, budget: ParseBudget) {
   const visitedOffsets = new Set<number>();
   const xref = new Map<number, XrefEntry>();
   let primaryTrailer: ReadonlyMap<string, PdfVal> | null = null;
+  let totalXrefEntries = 0;
 
   while (nextXrefOffset !== null) {
     if (
       !Number.isSafeInteger(nextXrefOffset) ||
       nextXrefOffset < 0 ||
       nextXrefOffset >= bytes.byteLength ||
-      visitedOffsets.has(nextXrefOffset)
+      visitedOffsets.has(nextXrefOffset) ||
+      visitedOffsets.size >= 64
     ) {
-      fail(`invalid or cyclic xref offset ${nextXrefOffset}`);
+      fail(`invalid, cyclic, or excessive xref offset ${nextXrefOffset}`);
     }
 
     visitedOffsets.add(nextXrefOffset);
@@ -496,30 +522,60 @@ function loadXrefAndTrailer(bytes: Uint8Array, budget: ParseBudget) {
     );
 
     if (peek === "xref") {
-      parser.readToken(); // consume "xref"
+      const xrefTok = parser.readToken();
+
+      if (xrefTok !== "xref") fail(`expected xref keyword, got "${xrefTok}"`);
+      let subsections = 0;
 
       for (;;) {
         parser.skipWs();
+
+        if (parser.pos >= bytes.byteLength) fail("unterminated xref table (missing trailer)");
+        const prevPos = parser.pos;
         const kw = parser.readToken();
 
         if (kw === "trailer") break;
+
+        if (parser.pos <= prevPos || !/^\d+$/u.test(kw)) {
+          fail(`expected xref subsection header or trailer, got "${kw}" at offset ${prevPos}`);
+        }
+
+        const countTok = parser.readToken();
+
+        if (!/^\d+$/u.test(countTok)) {
+          fail(`expected xref subsection count, got "${countTok}" at offset ${parser.pos}`);
+        }
+
         const firstObj = Number(kw);
-        const count = Number(parser.readToken());
+        const count = Number(countTok);
+        subsections += 1;
 
         if (
+          subsections > budget.maxIndirectObjects ||
           !Number.isSafeInteger(firstObj) ||
           !Number.isSafeInteger(count) ||
           firstObj < 0 ||
           count < 0 ||
-          firstObj + count > budget.maxIndirectObjects
+          firstObj + count > budget.maxIndirectObjects ||
+          totalXrefEntries + count > budget.maxIndirectObjects
         ) {
           fail("xref subsection exceeds indirect object bounds");
         }
 
+        totalXrefEntries += count;
+
         for (let i = 0; i < count; i += 1) {
-          const entryOff = Number(parser.readToken());
-          const entryGen = Number(parser.readToken());
+          const entryPos = parser.pos;
+          const offTok = parser.readToken();
+          const genTok = parser.readToken();
           const flag = parser.readToken();
+
+          if (parser.pos <= entryPos || !/^\d+$/u.test(offTok) || !/^\d+$/u.test(genTok)) {
+            fail(`invalid xref entry at offset ${entryPos}`);
+          }
+
+          const entryOff = Number(offTok);
+          const entryGen = Number(genTok);
           const objNum = firstObj + i;
 
           if (!xref.has(objNum)) {
@@ -567,11 +623,17 @@ function readXrefStreamAt(
   xref: Map<number, XrefEntry>,
 ): ReadonlyMap<string, PdfVal> {
   const parser = new SliceParser(bytes, offset, bytes.byteLength, budget, true);
-  const objNum = Number(parser.readToken());
-  const genNum = Number(parser.readToken());
+  const objTok = parser.readToken();
+  const genTok = parser.readToken();
   const kw = parser.readToken();
 
-  if (!Number.isSafeInteger(objNum) || !Number.isSafeInteger(genNum) || kw !== "obj") {
+  if (
+    !/^\d+$/u.test(objTok) ||
+    !/^\d+$/u.test(genTok) ||
+    !Number.isSafeInteger(Number(objTok)) ||
+    !Number.isSafeInteger(Number(genTok)) ||
+    kw !== "obj"
+  ) {
     fail(`invalid XRef stream header at offset ${offset}`);
   }
 
@@ -644,6 +706,8 @@ function readXrefStreamAt(
 class PdfResolver {
   private readonly cache = new Map<number, PdfVal>();
   private readonly objStmCache = new Map<number, ReadonlyMap<number, PdfVal>>();
+  private readonly activeObjects = new Set<number>();
+  private readonly activeObjStms = new Set<number>();
 
   constructor(
     private readonly bytes: Uint8Array,
@@ -655,26 +719,34 @@ class PdfResolver {
     const cached = this.cache.get(objNum);
 
     if (cached !== undefined) return cached;
+
+    if (this.activeObjects.has(objNum)) fail(`cyclic indirect object reference ${objNum}`);
     const entry = this.xref.get(objNum);
 
     if (entry === undefined || entry.kind === "free") {
       fail(`missing or free indirect object ${objNum}`);
     }
 
-    if (entry.kind === "uncompressed") {
-      const val = parseIndirectAt(this.bytes, entry.offset, objNum, this.budget);
+    this.activeObjects.add(objNum);
+
+    try {
+      if (entry.kind === "uncompressed") {
+        const val = parseIndirectAt(this.bytes, entry.offset, objNum, this.budget);
+        this.cache.set(objNum, val);
+
+        return val;
+      }
+
+      const stmMap = this.loadObjStm(entry.objStm);
+      const val = stmMap.get(objNum);
+
+      if (val === undefined) fail(`object ${objNum} not found in ObjStm ${entry.objStm}`);
       this.cache.set(objNum, val);
 
       return val;
+    } finally {
+      this.activeObjects.delete(objNum);
     }
-
-    const stmMap = this.loadObjStm(entry.objStm);
-    const val = stmMap.get(objNum);
-
-    if (val === undefined) fail(`object ${objNum} not found in ObjStm ${entry.objStm}`);
-    this.cache.set(objNum, val);
-
-    return val;
   }
 
   resolve(val: PdfVal | undefined): PdfVal | undefined {
@@ -689,63 +761,78 @@ class PdfResolver {
     const cached = this.objStmCache.get(objStmNum);
 
     if (cached !== undefined) return cached;
-    const stm = this.getObject(objStmNum);
 
-    if (stm.kind !== "stream") {
-      fail(`ObjStm ${objStmNum} is not a stream`);
-    }
+    if (this.activeObjStms.has(objStmNum)) fail(`cyclic ObjStm reference ${objStmNum}`);
+    this.activeObjStms.add(objStmNum);
 
-    if (asName(stm.dict.get("Type"), "ObjStm Type") !== "ObjStm") {
-      fail(`object ${objStmNum} is not /Type /ObjStm`);
-    }
+    try {
+      const stm = this.getObject(objStmNum);
 
-    if (stm.data.includes(37)) fail("ObjStm percent/comment syntax is unsupported");
-    const n = asInt(stm.dict.get("N"), "ObjStm N", 1000);
-    const first = asInt(stm.dict.get("First"), "ObjStm First", 64 * 1024);
-
-    if (n <= 0 || first <= 0 || first >= stm.data.byteLength) {
-      fail(`invalid ObjStm N/First on ${objStmNum}`);
-    }
-
-    const headerBytes = stm.data.subarray(0, first);
-
-    if (!headerBytes.every((b) => (b >= 48 && b <= 57) || isPdfWs(b))) {
-      fail(`ObjStm ${objStmNum} header contains non-integer bytes`);
-    }
-
-    const pairs = bytesToLatin1(headerBytes)
-      .replaceAll("\0", " ")
-      .trim()
-      .split(/[\t\n\f\r ]+/u)
-      .map(Number);
-
-    if (pairs.length !== n * 2) fail(`ObjStm ${objStmNum} header pair mismatch`);
-    const out = new Map<number, PdfVal>();
-
-    for (let i = 0; i < n; i += 1) {
-      const num = pairs[i * 2];
-      const relOff = pairs[i * 2 + 1];
-      const nextRelOff = pairs[(i + 1) * 2 + 1] ?? stm.data.byteLength - first;
-
-      if (
-        num === undefined ||
-        relOff === undefined ||
-        num <= 0 ||
-        num > this.budget.maxIndirectObjects ||
-        out.has(num) ||
-        nextRelOff <= relOff ||
-        first + nextRelOff > stm.data.byteLength
-      ) {
-        fail(`invalid ObjStm ${objStmNum} entry ${i}`);
+      if (stm.kind !== "stream") {
+        fail(`ObjStm ${objStmNum} is not a stream`);
       }
 
-      const sub = new SliceParser(stm.data, first + relOff, first + nextRelOff, this.budget, false);
-      out.set(num, sub.parseValue(0));
+      if (asName(stm.dict.get("Type"), "ObjStm Type") !== "ObjStm") {
+        fail(`object ${objStmNum} is not /Type /ObjStm`);
+      }
+
+      if (stm.data.includes(37)) fail("ObjStm percent/comment syntax is unsupported");
+      const n = asInt(stm.dict.get("N"), "ObjStm N", 1000);
+      const first = asInt(stm.dict.get("First"), "ObjStm First", 64 * 1024);
+
+      if (n <= 0 || first <= 0 || first >= stm.data.byteLength) {
+        fail(`invalid ObjStm N/First on ${objStmNum}`);
+      }
+
+      const headerBytes = stm.data.subarray(0, first);
+
+      if (!headerBytes.every((b) => (b >= 48 && b <= 57) || isPdfWs(b))) {
+        fail(`ObjStm ${objStmNum} header contains non-integer bytes`);
+      }
+
+      const pairs = bytesToLatin1(headerBytes)
+        .replaceAll("\0", " ")
+        .trim()
+        .split(/[\t\n\f\r ]+/u)
+        .map(Number);
+
+      if (pairs.length !== n * 2) fail(`ObjStm ${objStmNum} header pair mismatch`);
+      const out = new Map<number, PdfVal>();
+
+      for (let i = 0; i < n; i += 1) {
+        const num = pairs[i * 2];
+        const relOff = pairs[i * 2 + 1];
+        const nextRelOff = pairs[(i + 1) * 2 + 1] ?? stm.data.byteLength - first;
+
+        if (
+          num === undefined ||
+          relOff === undefined ||
+          num <= 0 ||
+          num > this.budget.maxIndirectObjects ||
+          out.has(num) ||
+          nextRelOff <= relOff ||
+          first + nextRelOff > stm.data.byteLength
+        ) {
+          fail(`invalid ObjStm ${objStmNum} entry ${i}`);
+        }
+
+        const sub = new SliceParser(
+          stm.data,
+          first + relOff,
+          first + nextRelOff,
+          this.budget,
+          false,
+        );
+
+        out.set(num, sub.parseValue(0));
+      }
+
+      this.objStmCache.set(objStmNum, out);
+
+      return out;
+    } finally {
+      this.activeObjStms.delete(objStmNum);
     }
-
-    this.objStmCache.set(objStmNum, out);
-
-    return out;
   }
 }
 
@@ -789,8 +876,10 @@ export function readBoundedPdfPages(
     maxTotalDecodedBytes: options?.maxTotalDecodedBytes ?? DEFAULT_LIMITS.maxTotalDecodedBytes,
     maxStreams: options?.maxStreams ?? DEFAULT_LIMITS.maxStreams,
     maxDepth: options?.maxDepth ?? DEFAULT_LIMITS.maxDepth,
+    maxValues: options?.maxValues ?? DEFAULT_LIMITS.maxValues,
     streams: 0,
     decodedBytes: 0,
+    values: 0,
   };
 
   const { xref, trailer } = loadXrefAndTrailer(bytes, budget);
@@ -809,10 +898,19 @@ export function readBoundedPdfPages(
     fail("Catalog /Pages must be an indirect reference");
   }
 
-  const pageDicts: ReadonlyMap<string, PdfVal>[] = [];
+  const pageEntries: {
+    readonly dict: ReadonlyMap<string, PdfVal>;
+    readonly rotate: PdfVal | undefined;
+  }[] = [];
+
   const visitedNodes = new Set<number>();
 
-  const visit = (nodeObjNum: number, parentObjNum: number | null, depth: number): number => {
+  const visit = (
+    nodeObjNum: number,
+    parentObjNum: number | null,
+    depth: number,
+    inheritedRotate: PdfVal | undefined,
+  ): number => {
     if (depth > budget.maxDepth || visitedNodes.has(nodeObjNum) || visitedNodes.size >= 256) {
       fail("cyclic, repeated or excessive page tree");
     }
@@ -827,12 +925,13 @@ export function readBoundedPdfPages(
       fail("page tree node /Parent disagrees with containing node");
     }
 
+    const effectiveRotate = dict.get("Rotate") ?? inheritedRotate;
     const type = asName(dict.get("Type"), `node ${nodeObjNum} Type`);
 
     if (type === "Page") {
-      pageDicts.push(dict);
+      pageEntries.push({ dict, rotate: effectiveRotate });
 
-      if (pageDicts.length > maxPages) fail(`page count exceeds ${maxPages}`);
+      if (pageEntries.length > maxPages) fail(`page count exceeds ${maxPages}`);
 
       return 1;
     }
@@ -848,7 +947,7 @@ export function readBoundedPdfPages(
         fail("page-tree Kid must be an indirect reference");
       }
 
-      count += visit(kid.obj, nodeObjNum, depth + 1);
+      count += visit(kid.obj, nodeObjNum, depth + 1, effectiveRotate);
     }
 
     const declaredCount = asNumber(resolver.resolve(dict.get("Count")), "Pages Count");
@@ -858,14 +957,15 @@ export function readBoundedPdfPages(
     return count;
   };
 
-  visit(pagesRef.obj, null, 0);
+  visit(pagesRef.obj, null, 0, undefined);
 
-  if (pageDicts.length === 0) fail("PDF contains 0 pages");
+  if (pageEntries.length === 0) fail("PDF contains 0 pages");
 
   const expectedBox = options?.expectedMediaBox;
   const pages: BoundedPdfPage[] = [];
 
-  for (const [idx, page] of pageDicts.entries()) {
+  for (const [idx, entry] of pageEntries.entries()) {
+    const page = entry.dict;
     const pageNumber = idx + 1;
     const scope = `page ${pageNumber}`;
 
@@ -877,7 +977,7 @@ export function readBoundedPdfPages(
       }
     }
 
-    const rotateVal = page.get("Rotate");
+    const rotateVal = entry.rotate;
 
     if (rotateVal !== undefined && asNumber(resolver.resolve(rotateVal), `${scope} Rotate`) !== 0) {
       fail(`${scope} has unsupported rotation`);

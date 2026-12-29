@@ -118,5 +118,36 @@ describe("rustyhook unified-engine source", () => {
     expect(() =>
       RUSTYHOOK_SOURCE.read(startPage, mkBody(straySpage), { state: start.initialState }),
     ).toThrow(/pagination/iu);
+
+    // Full 12-card page with stripped pagination bars and no ID=0 must fail closed.
+    const twelveNoZero = Array.from(
+      { length: 12 },
+      (_, i) => `<h3><a href="index.php?E=Detail&amp;ID=${25 - i}">2015 Ford Focus</a></h3>`,
+    ).join("");
+
+    expect(() =>
+      RUSTYHOOK_SOURCE.read(
+        startPage,
+        mkBody(`<html><body>${HEADER}${twelveNoZero}</body></html>`),
+        {
+          state: start.initialState,
+        },
+      ),
+    ).toThrow(/pagination/iu);
+
+    // 12-card page reaching terminal ID=0 is accepted as a complete 1-page catalog.
+    const twelveWithZero = Array.from(
+      { length: 12 },
+      (_, i) => `<h3><a href="index.php?E=Detail&amp;ID=${11 - i}">2015 Ford Focus</a></h3>`,
+    ).join("");
+
+    const out = RUSTYHOOK_SOURCE.read(
+      startPage,
+      mkBody(`<html><body>${HEADER}${twelveWithZero}</body></html>`),
+      { state: start.initialState },
+    );
+
+    if (out instanceof Promise) throw new Error("unexpected async");
+    expect(out.next?.length).toBe(12);
   });
 });

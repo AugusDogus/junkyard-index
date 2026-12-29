@@ -108,4 +108,74 @@ describe("kandr unified-engine source", () => {
 
     expect(fridge._tag).toBe("Rejected");
   });
+
+  test("fails closed when stated category match total changes mid-crawl", () => {
+    const buildListPage = (pageNum: number, total: number, startIdx: number, count: number) => {
+      const endIdx = startIdx + count - 1;
+
+      const rows = Array.from({ length: count }, (_, i) => {
+        const id = `6483483/1/${90000 + startIdx + i}`;
+        const href = `/results-page/?page_number=${pageNum}&amp;keywords=&amp;part_type=99994&amp;manufacturer=&amp;model=&amp;category=&amp;year_start=0&amp;year_end=0&amp;sortby=price&amp;sortorder=DESC&amp;zip=&amp;distance=&amp;result_size=25&amp;more=${encodeURIComponent(id)}`;
+
+        return `<tr class="header" id="${encodeURIComponent(id)}"><td><h2>2018 FREIGHTLINER CASCADIA Vehicles For Parts</h2><a href="${href}">More</a></td></tr><tr class="bodyTop"><td>840 Interchange Drive Holland, MI 49423 616-392-8377 <h2>2018 FREIGHTLINER CASCADIA Vehicles For Parts</h2><a href="${href}">Info</a><a href="${href}">View</a></td></tr><tr class="bodyBottom"><td></td></tr>`;
+      }).join("");
+
+      const nextLink =
+        pageNum === 1
+          ? `<a href="/results-page/?page_number=2&amp;keywords=&amp;part_type=99994&amp;manufacturer=&amp;model=&amp;category=&amp;year_start=0&amp;year_end=0&amp;sortby=price&amp;sortorder=DESC&amp;zip=&amp;distance=&amp;result_size=25">Next &raquo;</a>`
+          : "";
+
+      const pager = `<p class="heavysearch-results-pagination">${nextLink}</p>`;
+
+      return `<html><head><title>Search - K&amp;R Truck Parts</title></head><body><section class="heavysearch-results"><h1 class="heavysearch-results-heading">Vehicles For Parts</h1><p class="heavysearch-results-summary">Your search has ${total} matches. Now showing results ${startIdx} through ${endIdx}.</p>${pager}<table class="heavysearch-results-table">${rows}</table>${pager}</section></body></html>`;
+    };
+
+    const url1 =
+      "https://kandrtruckparts.com/results-page/?page_number=1&keywords=&part_type=99994&manufacturer=&model=&category=&year_start=0&year_end=0&sortby=price&sortorder=DESC&zip=&distance=&result_size=25";
+
+    const page1Html = buildListPage(1, 37, 1, 25);
+
+    const out1 = KANDR_SOURCE.read(
+      {
+        key: "kandr:list:0:1",
+        kind: "directory",
+        url: url1,
+        expectedMime: "text/html",
+        yardCode: "holland",
+      },
+      {
+        finalUrl: url1,
+        status: 200,
+        fetchedAt: Date.parse("2026-12-29T06:00:00.000Z"),
+        cache: { cfCacheStatus: null, ageSeconds: null },
+        contentType: "text/html",
+        bytes: page1Html.length,
+        body: page1Html,
+      },
+      { state: { cardsByUrl: {}, totalsByCategory: {} } },
+    );
+
+    if (out1 instanceof Promise || out1.state === undefined) throw new Error("expected state");
+    const state1 = out1.state;
+    const page2Req = out1.next?.find((p) => p.key === "kandr:list:99994:2");
+
+    if (page2Req === undefined) throw new Error("expected page 2 request");
+
+    const driftedPage2Html = buildListPage(2, 36, 26, 11);
+    expect(() =>
+      KANDR_SOURCE.read(
+        page2Req,
+        {
+          finalUrl: page2Req.url,
+          status: 200,
+          fetchedAt: Date.parse("2026-12-29T06:00:00.000Z"),
+          cache: { cfCacheStatus: null, ageSeconds: null },
+          contentType: "text/html",
+          bytes: driftedPage2Html.length,
+          body: driftedPage2Html,
+        },
+        { state: state1 },
+      ),
+    ).toThrow(/stated total changed mid-crawl/iu);
+  });
 });

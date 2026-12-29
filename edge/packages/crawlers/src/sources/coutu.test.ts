@@ -55,16 +55,101 @@ describe("coutu unified-engine source", () => {
         state: {
           makeLabels: ["FORD"],
           makeByPath: { "/browse/ford": "FORD" },
+          pendingMakePaths: [],
           modelByPath: { "/browse/ford/f350": { make: "FORD", model: "F350" } },
+          pendingModelPaths: ["/browse/ford/f350"],
+          vinClaims: {},
+          destToVin: {},
         },
       },
     );
 
     if (modelOut instanceof Promise) throw new Error("unexpected async");
     expect(modelOut.cars?.length).toBe(1);
-    expect(modelOut.rejected?.length).toBe(2);
+    expect(modelOut.rejected?.length).toBe(1);
+    expect(modelOut.rejected?.[0]?.vin).toBe("1FT8W3BT9GEB00002");
+    expect(modelOut.rejected?.[0]?.context?.stockNumber).toBe("S2");
     expect(modelOut.cars?.[0]?.row.imageUrl).toBe(
       "https://truckcountry.s3.amazonaws.com/vehicle/1_01.jpg",
     );
+  });
+
+  test("quarantines cross-page year/make conflicts and rejected-on-page-A VINs with stockNumber attached", () => {
+    const mkBody = (body: string, url: string) => ({
+      finalUrl: url,
+      status: 200,
+      fetchedAt: Date.parse("2026-12-29T06:00:00.000Z"),
+      cache: { cfCacheStatus: null, ageSeconds: null },
+      contentType: "text/html",
+      bytes: body.length,
+      body,
+    });
+
+    const pageAHtml = `<html><body><main>
+<nav><a href="/">Home</a><a href="/browse">Browse</a><a href="/browse/chevrolet">CHEVROLET</a><a href="/browse/chevrolet/c30">C30</a></nav>
+<h1>Browse CHEVROLET C30</h1>
+<button id="tab-vehicles">Browse by Vehicles (2)</button>
+<div id="view-vehicles"><div>
+  <div><span>Stock #STK-CONFLICT</span><span>1984</span><h3>1984 CHEVROLET C30</h3><span>VIN</span><span>1GBJR34K7KJ100699</span><a href="/browse/vehicle/235750">See Parts</a></div>
+  <div><span>Stock #STK-REJ</span><span>2013</span><h3>2013 FORD F450</h3><span>VIN</span><span>1FT8W4DT6DEB83720</span><a href="/browse/vehicle/240001">See Parts</a></div>
+</div></div>
+</main>${FOOTER}</body></html>`;
+
+    const pageBHtml = `<html><body><main>
+<nav><a href="/">Home</a><a href="/browse">Browse</a><a href="/browse/ford">FORD</a><a href="/browse/ford/f450">F450</a></nav>
+<h1>Browse FORD F450</h1>
+<button id="tab-vehicles">Browse by Vehicles (3)</button>
+<div id="view-vehicles"><div>
+  <div><span>Stock #STK-CONFLICT</span><span>1989</span><h3>1989 FORD F450</h3><span>VIN</span><span>1GBJR34K7KJ100699</span><a href="/browse/vehicle/235750">See Parts</a></div>
+  <div><span>Stock #STK-REJ</span><span>2013</span><h3>2013 FORD F450</h3><span>VIN</span><span>1FT8W4DT6DEB83720</span><a href="/browse/vehicle/240001">See Parts</a></div>
+  <div><span>Stock #STK-CLEAN</span><span>2018</span><h3>2018 FORD F450</h3><span>VIN</span><span>1FT8W3BT1JEB00001</span><a href="/browse/vehicle/240002">See Parts</a></div>
+</div></div>
+</main>${FOOTER}</body></html>`;
+
+    const initState = {
+      makeLabels: ["CHEVROLET", "FORD"],
+      makeByPath: { "/browse/chevrolet": "CHEVROLET", "/browse/ford": "FORD" },
+      pendingMakePaths: [],
+      modelByPath: {
+        "/browse/chevrolet/c30": { make: "CHEVROLET", model: "C30" },
+        "/browse/ford/f450": { make: "FORD", model: "F450" },
+      },
+      pendingModelPaths: ["/browse/chevrolet/c30", "/browse/ford/f450"],
+      vinClaims: {},
+      destToVin: {},
+    };
+
+    const outA = COUTU_SOURCE.read(
+      {
+        key: "coutu:model:/browse/chevrolet/c30",
+        kind: "listing",
+        url: "https://www.truckcountry.us/browse/chevrolet/c30",
+        expectedMime: "text/html",
+        yardCode: "willimantic",
+      },
+      mkBody(pageAHtml, "https://www.truckcountry.us/browse/chevrolet/c30"),
+      { state: initState },
+    );
+
+    if (outA instanceof Promise || outA.state === undefined) throw new Error("expected state");
+    expect(outA.cars).toBeUndefined();
+
+    const outB = COUTU_SOURCE.read(
+      {
+        key: "coutu:model:/browse/ford/f450",
+        kind: "listing",
+        url: "https://www.truckcountry.us/browse/ford/f450",
+        expectedMime: "text/html",
+        yardCode: "willimantic",
+      },
+      mkBody(pageBHtml, "https://www.truckcountry.us/browse/ford/f450"),
+      { state: outA.state },
+    );
+
+    if (outB instanceof Promise) throw new Error("unexpected async");
+    expect(outB.cars?.map((c) => c.row.rawVin)).toEqual(["1FT8W3BT1JEB00001"]);
+    const rejByVin = new Map((outB.rejected ?? []).map((r) => [r.vin, r]));
+    expect(rejByVin.get("1GBJR34K7KJ100699")?.context?.stockNumber).toBe("STK-CONFLICT");
+    expect(rejByVin.get("1FT8W4DT6DEB83720")?.context?.stockNumber).toBe("STK-REJ");
   });
 });

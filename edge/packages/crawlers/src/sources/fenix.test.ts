@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { Effect, Predicate } from "effect";
+import { ChunkRunOutcome } from "../engine/runner.ts";
+import { replayRecordedRun, type RecordedRun } from "../testing/replay.ts";
 import { FENIX_SOURCE } from "./fenix.ts";
 
 function buildYardCards(): string {
@@ -170,7 +173,115 @@ describe("fenix unified-engine source", () => {
     if (out3 instanceof Promise) throw new Error("unexpected async");
     expect(out3.cars?.length).toBe(1);
     expect(out3.claimedTotal).toEqual({ scope: "yard", count: 2 });
-    expect(out3.next?.[0]?.key).toBe("fenix:binghamton:date_placed:DESC:1");
-    expect(out3.next?.[0]?.extraHeaders?.cookie).toBe("fnx_location=2");
+    expect(out3.next).toBeUndefined();
+    expect(start.pages.map((p) => p.yardCode)).toEqual([
+      "elmira",
+      "binghamton",
+      "east-syracuse",
+      "moultrie",
+    ]);
+  });
+
+  test("isolates a truncated Elmira page while Binghamton, East Syracuse, and Moultrie still publish", async () => {
+    const mk = (url: string, bodyText: string): RecordedRun["pages"][number] => ({
+      envelope: {
+        version: 1,
+        source: "fenix",
+        day: "2026-12-29",
+        runId: "test-isolation",
+        request: { method: "GET", url },
+        response: { status: 200, finalUrl: url, headers: { "content-type": "text/html" } },
+      },
+      bodyText,
+    });
+
+    const mkValid = (
+      bodyClass: string,
+      locationLabel: string,
+      order: "DESC" | "ASC",
+      id: string,
+      vin: string,
+    ) =>
+      buildFenixHtml({
+        bodyClass,
+        locationLabel,
+        sortCol: "date_placed",
+        order,
+        page: 1,
+        lastPage: 1,
+        rows: [{ id, vin, model: "Accord" }],
+      });
+
+    const descUrl = "https://fenixupull.com/recent-inventory/";
+
+    const ascUrl =
+      "https://fenixupull.com/recent-inventory/?sort_column=date_placed&sort_direction=ASC&pg=1";
+
+    const recording: RecordedRun = {
+      source: "fenix",
+      day: "2026-12-29",
+      runId: "test-isolation",
+      pages: [
+        mk(descUrl, "<html><body>truncated without closing tags"),
+        mk(
+          descUrl,
+          mkValid("binghamton-ny", "Binghamton, NY", "DESC", "200000001", "1HGCM82633A004352"),
+        ),
+        mk(
+          ascUrl,
+          mkValid("binghamton-ny", "Binghamton, NY", "ASC", "200000001", "1HGCM82633A004352"),
+        ),
+        mk(
+          descUrl,
+          mkValid(
+            "east-syracuse-ny",
+            "East Syracuse, NY",
+            "DESC",
+            "300000001",
+            "2HGFA16588H300001",
+          ),
+        ),
+        mk(
+          ascUrl,
+          mkValid("east-syracuse-ny", "East Syracuse, NY", "ASC", "300000001", "2HGFA16588H300001"),
+        ),
+        mk(
+          descUrl,
+          mkValid("moultrie-ga", "Moultrie, GA", "DESC", "400000001", "1FAHP3FN0AW123456"),
+        ),
+        mk(ascUrl, mkValid("moultrie-ga", "Moultrie, GA", "ASC", "400000001", "1FAHP3FN0AW123456")),
+      ],
+    };
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: FENIX_SOURCE,
+        recording,
+        priorState: {
+          priorCountsByYard: new Map([
+            ["elmira", 1],
+            ["binghamton", 1],
+            ["east-syracuse", 1],
+            ["moultrie", 1],
+          ]),
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
+      const tagByYard = new Map(
+        res.finalOutcome.outcomes.map((o) => [
+          Predicate.isTagged("AcceptedYard")(o) ? o.yard.code : o.code,
+          o._tag,
+        ]),
+      );
+
+      expect(tagByYard.get("elmira")).toBe("KeptYard");
+      expect(tagByYard.get("binghamton")).toBe("AcceptedYard");
+      expect(tagByYard.get("east-syracuse")).toBe("AcceptedYard");
+      expect(tagByYard.get("moultrie")).toBe("AcceptedYard");
+    }
   });
 });
