@@ -176,16 +176,18 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
 
     let restartedFromExpiry = false;
     let cursorExceededSoftLimit = false;
+    const persistEndToStartPacing = input.definition.site.pacing === "end-to-start";
 
     const fresh = (
       restartsThisAttempt: number,
       retryLaterCount = 0,
       keepLifetime = false,
+      lastRequestFinishedAtByLane?: Readonly<Record<string, number>> | undefined,
     ): EngineProgressV1<TState> => {
       const started = input.definition.start(input.priorState);
       const startedAt = keepLifetime ? progress.startedAt : now();
 
-      return {
+      const base: EngineProgressV1<TState> = {
         version: 1,
         ...scope,
         startedAt,
@@ -208,6 +210,16 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         vehicleParts: [],
         sourceState: started.initialState,
       };
+
+      if (
+        persistEndToStartPacing &&
+        lastRequestFinishedAtByLane !== undefined &&
+        Object.keys(lastRequestFinishedAtByLane).length > 0
+      ) {
+        return { ...base, lastRequestFinishedAtByLane };
+      }
+
+      return base;
     };
 
     const pack = (target: EngineProgressV1<TState>) =>
@@ -243,7 +255,9 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       }
     }
 
-    const checkLifetime = (): "ok" | "restarted" | "expired-second" => {
+    const checkLifetime = (
+      lastByLane?: Readonly<Record<string, number>> | undefined,
+    ): "ok" | "restarted" | "expired-second" => {
       const t = now();
 
       if (t < progress.lifetimeExpiresAt && t >= progress.startedAt) return "ok";
@@ -251,7 +265,14 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       if (progress.restartsThisAttempt < limits.maxInAttemptRestarts) {
         restartedFromExpiry = true;
         emitWarning(`Census lifetime expired for ${progress.source}; restarting from page 1.`);
-        progress = fresh(progress.restartsThisAttempt + 1);
+        progress = fresh(
+          progress.restartsThisAttempt + 1,
+          0,
+          false,
+          persistEndToStartPacing
+            ? (lastByLane ?? progress.lastRequestFinishedAtByLane)
+            : undefined,
+        );
 
         return "restarted";
       }
@@ -348,6 +369,23 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         state.stagedVehicles.length = 0;
       });
 
+    const session = createChunkTransportSession(
+      now(),
+      persistEndToStartPacing ? progress.lastRequestFinishedAtByLane : undefined,
+    );
+
+    const serializedLastByLane = (): Readonly<Record<string, number>> | undefined => {
+      if (!persistEndToStartPacing || session.lastByLane.size === 0) return undefined;
+
+      const out: Record<string, number> = {};
+
+      for (const [lane, ts] of session.lastByLane) {
+        out[lane] = Math.max(0, Math.floor(ts));
+      }
+
+      return out;
+    };
+
     const snapshot = (
       vehicleParts: readonly VehiclePartRef[] = state.vehicleParts,
       retryLaterCount = progress.retryLaterCount,
@@ -357,12 +395,14 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         photoCircuitByKey: _prevCircuit,
         duplicatesByYard: _prevDuplicatesByYard,
         originChallengeDeferrals: _prevOriginChallengeDeferrals,
+        lastRequestFinishedAtByLane: _prevLastByLane,
         ...baseProgress
       } = progress;
 
       const hasCircuitState = Object.keys(state.photoCircuitByKey).length > 0;
       const hasDuplicatesByYard = Object.keys(state.duplicatesByYard).length > 0;
       const hasOriginChallengeDeferrals = Object.keys(state.originChallengeDeferrals).length > 0;
+      const lastByLane = serializedLastByLane();
 
       let next: EngineProgressV1<TState> = {
         ...baseProgress,
@@ -398,6 +438,10 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         next = { ...next, originChallengeDeferrals: state.originChallengeDeferrals };
       }
 
+      if (lastByLane !== undefined) {
+        next = { ...next, lastRequestFinishedAtByLane: lastByLane };
+      }
+
       return next;
     };
 
@@ -405,8 +449,6 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       flushStaged().pipe(
         Effect.andThen(Effect.suspend(() => pack(snapshot(state.vehicleParts, retryLaterCount)))),
       );
-
-    const session = createChunkTransportSession(now());
 
     const drainPhotos = () =>
       drainPendingPhotoMirrors({
@@ -428,7 +470,7 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
     }
 
     while (state.pagesExecutedThisChunk < limits.maxPagesPerChunk) {
-      const midExpiry = checkLifetime();
+      const midExpiry = checkLifetime(serializedLastByLane());
 
       if (midExpiry === "restarted") {
         state = toStepState(progress);
@@ -498,6 +540,52 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
             );
       }
 
+      if (d.kind === "restart-retry-later") {
+        const nextRetries = progress.retryLaterCount + 1;
+
+        if (nextRetries < limits.maxRetryLaterAttempts) {
+          emitWarning(
+            `Census drift for ${progress.source} (retry ${nextRetries}/${limits.maxRetryLaterAttempts}): ${d.reason}`,
+          );
+
+          const cursor = yield* pack(
+            fresh(progress.restartsThisAttempt, nextRetries, true, serializedLastByLane()),
+          );
+
+          return ChunkRunOutcome.RetryLater({
+            cursor,
+            retryAfterMs: d.retryAfterMs,
+            reason: d.reason,
+            outcomes: [],
+            diagnostics: diag(),
+          });
+        }
+
+        const exhaustedDetail = `Exhausted ${limits.maxRetryLaterAttempts} retry-later attempts after census drift: ${d.reason}`;
+
+        if (nextPage.yardCode !== undefined) {
+          emitWarning(`Holding yard "${nextPage.yardCode}" after census drift: ${exhaustedDetail}`);
+
+          if (!state.heldYards.some((e) => e.yardCode === nextPage.yardCode)) {
+            state.heldYards.push({
+              yardCode: nextPage.yardCode,
+              reason: "unreadable-opening",
+              detail: exhaustedDetail,
+            });
+          }
+
+          state.doneKeySet.add(nextPage.key);
+          state.pagesExecutedThisChunk += 1;
+          continue;
+        }
+
+        const freshCursor = yield* pack(
+          fresh(progress.restartsThisAttempt, nextRetries, true, serializedLastByLane()),
+        );
+
+        return fail(freshCursor, exhaustedDetail);
+      }
+
       if (state.pendingPhotoMirrors.length > 0) {
         const photoDirective = yield* drainPhotos();
 
@@ -530,7 +618,14 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
 
     if (allYards.length === 0) {
       return fail(
-        yield* pack(fresh(progress.restartsThisAttempt, progress.retryLaterCount + 1, true)),
+        yield* pack(
+          fresh(
+            progress.restartsThisAttempt,
+            progress.retryLaterCount + 1,
+            true,
+            serializedLastByLane(),
+          ),
+        ),
         `Source ${input.definition.source} discovered zero yards.`,
       );
     }
@@ -555,7 +650,10 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
 
     if (accepted.length === 0 && kept.length > 0) {
       const nextRetries = progress.retryLaterCount + 1;
-      const cursor = yield* pack(fresh(progress.restartsThisAttempt, nextRetries, true));
+
+      const cursor = yield* pack(
+        fresh(progress.restartsThisAttempt, nextRetries, true, serializedLastByLane()),
+      );
 
       return kept.every((k) => TRANSIENT_KEPT.has(k.reason)) &&
         nextRetries < limits.maxRetryLaterAttempts

@@ -2673,3 +2673,573 @@ describe("realVinConflictPolicy quarantine", () => {
     expect(identity.vins).toContain("2T1BURHE0JC000002");
   });
 });
+
+describe("opt-in end-to-start crawl pacing and retryable read outcomes", () => {
+  test("preserves default start-to-start pacing (including live joliet) without saving or seeding lastRequestFinishedAtByLane", async () => {
+    expect(JOLIET_SOURCE.site.pacing).toBeUndefined();
+
+    const makePages = (): readonly PageRequest[] => [
+      {
+        key: "p1",
+        kind: "listing",
+        url: "https://yard.example/p1",
+        expectedMime: "application/json",
+        yardCode: YARD.code,
+      },
+      {
+        key: "p2",
+        kind: "listing",
+        url: "https://yard.example/p2",
+        expectedMime: "application/json",
+        yardCode: YARD.code,
+      },
+      {
+        key: "p3",
+        kind: "listing",
+        url: "https://yard.example/p3",
+        expectedMime: "application/json",
+        yardCode: YARD.code,
+      },
+    ];
+
+    // 1. Within a single multi-page chunk: default pacing measures start-to-start
+    //    (a 3,000 ms response under 4,000 ms spacing only sleeps 1,000 ms).
+    const sameChunkStarts: number[] = [];
+    const sameChunkSleeps: number[] = [];
+    let t = 100_000;
+
+    const defaultSingleChunkSource = makeSimpleSource({
+      site: {
+        baseUrl: "https://yard.example",
+        platform: "test",
+        transport: "http",
+        limits: {
+          spacingMs: documentedOverride(4_000, "Verify default start-to-start spacing."),
+          maxPagesPerChunk: documentedOverride(5, "Run all pages inside one chunk."),
+        },
+      },
+      start: () => ({ pages: makePages(), initialState: undefined }),
+    });
+
+    const slowHttp1 = createHttpTransportAdapter(async (input) => {
+      const url = input instanceof URL ? input.href : input;
+      sameChunkStarts.push(t);
+      t += 3_000;
+
+      const vin = url.endsWith("/p1")
+        ? "1HGCM82633A100001"
+        : url.endsWith("/p2")
+          ? "1HGCM82633A100002"
+          : "1HGCM82633A100003";
+
+      return new Response(JSON.stringify({ cars: [{ vin }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const singleOut = await Effect.runPromise(
+      runEngineChunk({
+        definition: defaultSingleChunkSource,
+        day: DAY,
+        runId: "default-start-to-start-single",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: { adapters: new Map([["http", slowHttp1]]) },
+        now: () => t,
+        sleep: (ms) =>
+          Effect.sync(() => {
+            sameChunkSleeps.push(ms);
+            t += ms;
+          }),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(singleOut)).toBe(true);
+    expect(sameChunkStarts).toEqual([100_000, 104_000, 108_000]);
+    expect(sameChunkSleeps).toEqual([1_000, 1_000]);
+
+    // 2. Across chunk boundaries: default pacing does NOT persist or seed lastRequestFinishedAtByLane.
+    const crossChunkStarts: number[] = [];
+    const crossChunkSleeps: number[] = [];
+    let clockMs = 200_000;
+
+    const defaultChunkedSource = makeSimpleSource({
+      site: {
+        baseUrl: "https://yard.example",
+        platform: "test",
+        transport: "http",
+        limits: {
+          spacingMs: documentedOverride(4_000, "Verify default pacing skips cursor persistence."),
+          maxPagesPerChunk: documentedOverride(1, "Force chunk boundary after every page."),
+        },
+      },
+      start: () => ({ pages: makePages(), initialState: undefined }),
+    });
+
+    const slowHttp2 = createHttpTransportAdapter(async (input) => {
+      const url = input instanceof URL ? input.href : input;
+      crossChunkStarts.push(clockMs);
+      clockMs += 3_000;
+
+      const vin = url.endsWith("/p1")
+        ? "1HGCM82633A100001"
+        : url.endsWith("/p2")
+          ? "1HGCM82633A100002"
+          : "1HGCM82633A100003";
+
+      return new Response(JSON.stringify({ cars: [{ vin }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const store = createInMemoryPartStore();
+    let cursor: EngineCursorEnvelope | null = null;
+    let chunks = 0;
+
+    for (;;) {
+      const out: ChunkRunOutcome = await Effect.runPromise(
+        runEngineChunk({
+          definition: defaultChunkedSource,
+          day: DAY,
+          runId: "default-start-to-start-chunked",
+          cursor,
+          partStore: store,
+          transports: { adapters: new Map([["http", slowHttp2]]) },
+          now: () => clockMs,
+          sleep: (ms) =>
+            Effect.sync(() => {
+              crossChunkSleeps.push(ms);
+              clockMs += ms;
+            }),
+        }),
+      );
+
+      chunks += 1;
+
+      if (ChunkRunOutcome.$is("Continue")(out)) {
+        const unpacked = await Effect.runPromise(
+          EngineProgress.unpackCursor(out.cursor, store, {
+            source: defaultChunkedSource.source,
+            runId: "default-start-to-start-chunked",
+          }),
+        );
+
+        expect(unpacked.lastRequestFinishedAtByLane).toBeUndefined();
+        cursor = out.cursor;
+        continue;
+      }
+
+      expect(ChunkRunOutcome.$is("Complete")(out)).toBe(true);
+      break;
+    }
+
+    expect(chunks).toBe(3);
+    expect(crossChunkStarts).toEqual([200_000, 203_000, 206_000]);
+    expect(crossChunkSleeps).toEqual([]);
+  });
+
+  test("measures spacing from request completion to next request start when pacing is end-to-start and persists across chunks", async () => {
+    const startTimes: number[] = [];
+    const finishTimes: number[] = [];
+    const sleepCalls: number[] = [];
+    let clockMs = 100_000;
+
+    const pacedSource = makeSimpleSource({
+      site: {
+        baseUrl: "https://yard.example",
+        platform: "test",
+        transport: "http",
+        pacing: "end-to-start",
+        limits: {
+          spacingMs: documentedOverride(4_000, "Origin requires strict 4s end-to-start gap."),
+          maxPagesPerChunk: documentedOverride(1, "Force chunk boundary after every page."),
+        },
+      },
+      start: () => ({
+        pages: [
+          {
+            key: "p1",
+            kind: "listing",
+            url: "https://yard.example/p1",
+            expectedMime: "application/json",
+            yardCode: YARD.code,
+          },
+          {
+            key: "p2",
+            kind: "listing",
+            url: "https://yard.example/p2",
+            expectedMime: "application/json",
+            yardCode: YARD.code,
+          },
+          {
+            key: "p3",
+            kind: "listing",
+            url: "https://yard.example/p3",
+            expectedMime: "application/json",
+            yardCode: YARD.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+    });
+
+    const slowHttp = createHttpTransportAdapter(async (input) => {
+      const url = input instanceof URL ? input.href : input;
+      startTimes.push(clockMs);
+      clockMs += 3_000;
+      finishTimes.push(clockMs);
+
+      const vin = url.endsWith("/p1")
+        ? "1HGCM82633A100001"
+        : url.endsWith("/p2")
+          ? "1HGCM82633A100002"
+          : "1HGCM82633A100003";
+
+      return new Response(JSON.stringify({ cars: [{ vin }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const store = createInMemoryPartStore();
+    let cursor: EngineCursorEnvelope | null = null;
+    let chunks = 0;
+
+    for (;;) {
+      const out: ChunkRunOutcome = await Effect.runPromise(
+        runEngineChunk({
+          definition: pacedSource,
+          day: DAY,
+          runId: "spacing-chunk-boundary",
+          cursor,
+          partStore: store,
+          transports: { adapters: new Map([["http", slowHttp]]) },
+          now: () => clockMs,
+          sleep: (ms) =>
+            Effect.sync(() => {
+              sleepCalls.push(ms);
+              clockMs += ms;
+            }),
+        }),
+      );
+
+      chunks += 1;
+
+      if (ChunkRunOutcome.$is("Continue")(out)) {
+        const unpacked = await Effect.runPromise(
+          EngineProgress.unpackCursor(out.cursor, store, {
+            source: pacedSource.source,
+            runId: "spacing-chunk-boundary",
+          }),
+        );
+
+        expect(unpacked.lastRequestFinishedAtByLane).toBeDefined();
+        cursor = out.cursor;
+        continue;
+      }
+
+      expect(ChunkRunOutcome.$is("Complete")(out)).toBe(true);
+      break;
+    }
+
+    expect(chunks).toBe(3);
+    expect(startTimes).toEqual([100_000, 107_000, 114_000]);
+    expect(finishTimes).toEqual([103_000, 110_000, 117_000]);
+    expect(sleepCalls).toEqual([4_000, 4_000]);
+
+    const sameChunkStarts: number[] = [];
+    const sameChunkFinishes: number[] = [];
+    const sameChunkSleeps: number[] = [];
+    let t = 200_000;
+
+    const multiPageSource = makeSimpleSource({
+      site: {
+        baseUrl: "https://yard.example",
+        platform: "test",
+        transport: "http",
+        pacing: "end-to-start",
+        limits: {
+          spacingMs: documentedOverride(4_000, "Origin requires strict 4s end-to-start gap."),
+          maxPagesPerChunk: documentedOverride(5, "Run all pages inside one chunk."),
+        },
+      },
+      start: pacedSource.start,
+    });
+
+    const slowHttp2 = createHttpTransportAdapter(async (input) => {
+      const url = input instanceof URL ? input.href : input;
+      sameChunkStarts.push(t);
+      t += 3_000;
+      sameChunkFinishes.push(t);
+
+      const vin = url.endsWith("/p1")
+        ? "1HGCM82633A100001"
+        : url.endsWith("/p2")
+          ? "1HGCM82633A100002"
+          : "1HGCM82633A100003";
+
+      return new Response(JSON.stringify({ cars: [{ vin }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const singleChunkOut = await Effect.runPromise(
+      runEngineChunk({
+        definition: multiPageSource,
+        day: DAY,
+        runId: "spacing-same-chunk",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: { adapters: new Map([["http", slowHttp2]]) },
+        now: () => t,
+        sleep: (ms) =>
+          Effect.sync(() => {
+            sameChunkSleeps.push(ms);
+            t += ms;
+          }),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(singleChunkOut)).toBe(true);
+    expect(sameChunkStarts).toEqual([200_000, 207_000, 214_000]);
+    expect(sameChunkFinishes).toEqual([203_000, 210_000, 217_000]);
+    expect(sameChunkSleeps).toEqual([4_000, 4_000]);
+  });
+
+  test("bounds retryable soft-blocked and census-drift read outcomes without infinite loops", async () => {
+    let softCalls = 0;
+
+    const alwaysSoftBlocked = makeSimpleSource({
+      read: () => {
+        softCalls += 1;
+
+        return {
+          retryable: { kind: "soft-blocked", reason: "HTTP 200 challenge interstitial" },
+        };
+      },
+    });
+
+    const okHttp = createHttpTransportAdapter(
+      async () =>
+        new Response("{}", {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+
+    const softStore = createInMemoryPartStore();
+    let softCursor: EngineCursorEnvelope | null = null;
+    let softDefers = 0;
+    let softRetries = 0;
+    let softFinal: ChunkRunOutcome | null = null;
+
+    for (let i = 0; i < 30; i += 1) {
+      const out: ChunkRunOutcome = await Effect.runPromise(
+        runEngineChunk({
+          definition: alwaysSoftBlocked,
+          day: DAY,
+          runId: "soft-block-cap",
+          cursor: softCursor,
+          partStore: softStore,
+          transports: { adapters: new Map([["http", okHttp]]) },
+          now: () => 10_000 + i * 60_000,
+          sleep: () => Effect.void,
+        }),
+      );
+
+      if (ChunkRunOutcome.$is("Defer")(out)) {
+        softDefers += 1;
+        softCursor = out.cursor;
+        continue;
+      }
+
+      if (ChunkRunOutcome.$is("RetryLater")(out)) {
+        softRetries += 1;
+        softCursor = out.cursor;
+        continue;
+      }
+
+      softFinal = out;
+      break;
+    }
+
+    expect(softFinal !== null && ChunkRunOutcome.$is("Failed")(softFinal)).toBe(true);
+    expect(softRetries).toBe(ENGINE_LIMITS.maxRetryLaterAttempts - 1);
+    expect(softDefers).toBe(
+      ENGINE_LIMITS.maxRetryLaterAttempts * (ENGINE_LIMITS.maxAttemptsPerPage - 1),
+    );
+    expect(softCalls).toBe(ENGINE_LIMITS.maxRetryLaterAttempts * ENGINE_LIMITS.maxAttemptsPerPage);
+
+    let driftCalls = 0;
+
+    const alwaysDrifting = makeSimpleSource({
+      read: () => {
+        driftCalls += 1;
+
+        return {
+          retryable: { kind: "census-drift", reason: "Total changed mid-crawl (1615 -> 1616)" },
+        };
+      },
+    });
+
+    const driftStore = createInMemoryPartStore();
+    let driftCursor: EngineCursorEnvelope | null = null;
+    let driftRetries = 0;
+    let driftFinal: ChunkRunOutcome | null = null;
+
+    for (let i = 0; i < 10; i += 1) {
+      const out: ChunkRunOutcome = await Effect.runPromise(
+        runEngineChunk({
+          definition: alwaysDrifting,
+          day: DAY,
+          runId: "drift-cap",
+          cursor: driftCursor,
+          partStore: driftStore,
+          transports: { adapters: new Map([["http", okHttp]]) },
+          now: () => 10_000 + i * 60_000,
+          sleep: () => Effect.void,
+        }),
+      );
+
+      if (ChunkRunOutcome.$is("RetryLater")(out)) {
+        driftRetries += 1;
+        driftCursor = out.cursor;
+        continue;
+      }
+
+      driftFinal = out;
+      break;
+    }
+
+    expect(driftFinal !== null && ChunkRunOutcome.$is("Failed")(driftFinal)).toBe(true);
+    expect(driftRetries).toBe(ENGINE_LIMITS.maxRetryLaterAttempts - 1);
+    expect(driftCalls).toBe(ENGINE_LIMITS.maxRetryLaterAttempts);
+  });
+
+  test("never publishes a partial yard if a Failed census-drift cursor is resumed (yard-scoped and unscoped)", async () => {
+    for (const includeYardCode of [true, false] as const) {
+      const store = createInMemoryPartStore();
+      let page1Reads = 0;
+      let page2Reads = 0;
+
+      const makeDriftPage = (key: string, url: string): PageRequest =>
+        includeYardCode
+          ? {
+              key,
+              kind: "listing",
+              url,
+              expectedMime: "application/json",
+              yardCode: YARD.code,
+            }
+          : {
+              key,
+              kind: "listing",
+              url,
+              expectedMime: "application/json",
+            };
+
+      const driftingTwoPageSource = makeSimpleSource({
+        start: () => ({
+          pages: [
+            makeDriftPage("p1", "https://yard.example/p1"),
+            makeDriftPage("p2", "https://yard.example/p2"),
+          ],
+          initialState: undefined,
+        }),
+        read: (page) => {
+          if (page.key === "p1") {
+            page1Reads += 1;
+
+            return {
+              cars: [
+                {
+                  yardCode: YARD.code,
+                  identityKey: "id-1",
+                  row: { vin: "1HGCM82633A100001", stock: "S1" },
+                },
+                {
+                  yardCode: YARD.code,
+                  identityKey: "id-2",
+                  row: { vin: "1HGCM82633A100002", stock: "S2" },
+                },
+              ],
+            };
+          }
+
+          page2Reads += 1;
+
+          return {
+            retryable: { kind: "census-drift", reason: "Total changed mid-crawl (1615 -> 1616)" },
+          };
+        },
+      });
+
+      const okHttp = createHttpTransportAdapter(
+        async () =>
+          new Response("{}", {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+      );
+
+      let cursor: EngineCursorEnvelope | null = null;
+      let failedOut: ChunkRunOutcome | null = null;
+      let retries = 0;
+
+      for (let i = 0; i < 10; i += 1) {
+        const out: ChunkRunOutcome = await Effect.runPromise(
+          runEngineChunk({
+            definition: driftingTwoPageSource,
+            day: DAY,
+            runId: `drift-resume-${String(includeYardCode)}`,
+            cursor,
+            partStore: store,
+            transports: { adapters: new Map([["http", okHttp]]) },
+            now: () => 10_000 + i * 60_000,
+            sleep: () => Effect.void,
+          }),
+        );
+
+        if (ChunkRunOutcome.$is("RetryLater")(out)) {
+          retries += 1;
+          cursor = out.cursor;
+          continue;
+        }
+
+        failedOut = out;
+        break;
+      }
+
+      expect(retries).toBe(ENGINE_LIMITS.maxRetryLaterAttempts - 1);
+      expect(failedOut !== null && ChunkRunOutcome.$is("Failed")(failedOut)).toBe(true);
+      expect(page1Reads).toBe(ENGINE_LIMITS.maxRetryLaterAttempts);
+      expect(page2Reads).toBe(ENGINE_LIMITS.maxRetryLaterAttempts);
+
+      if (failedOut === null || !ChunkRunOutcome.$is("Failed")(failedOut)) return;
+
+      const resumed = await Effect.runPromise(
+        runEngineChunk({
+          definition: driftingTwoPageSource,
+          day: DAY,
+          runId: `drift-resume-${String(includeYardCode)}`,
+          cursor: failedOut.cursor,
+          partStore: store,
+          transports: { adapters: new Map([["http", okHttp]]) },
+          now: () => 900_000,
+          sleep: () => Effect.void,
+        }),
+      );
+
+      expect(ChunkRunOutcome.$is("Failed")(resumed)).toBe(true);
+
+      if (ChunkRunOutcome.$is("Failed")(resumed)) {
+        for (const outcome of resumed.outcomes) {
+          expect(VerifiedYardOutcomes.$is("AcceptedYard")(outcome)).toBe(false);
+        }
+      }
+    }
+  });
+});

@@ -39,6 +39,8 @@
     "./platforms/woocommerce": "./src/platforms/woocommerce.ts",
     "./platforms/wp-yardsmart": "./src/platforms/wp-yardsmart.ts",
     "./platforms/browser-incremental": "./src/platforms/browser-incremental.ts",
+    "./platforms/heavytruckparts": "./src/platforms/heavytruckparts.ts",
+    "./platforms/truckpartsinventory": "./src/platforms/truckpartsinventory.ts",
     "./sources/pickers": "./src/sources/pickers.ts",
     "./sources/bigd": "./src/sources/bigd.ts",
     "./sources/pipes": "./src/sources/pipes.ts",
@@ -103,7 +105,13 @@
     "./sources/six03": "./src/sources/six03.ts",
     "./sources/citymotors": "./src/sources/citymotors.ts",
     "./sources/vanderhaags": "./src/sources/vanderhaags.ts",
-    "./sources/weberbrothers": "./src/sources/weberbrothers.ts"
+    "./sources/weberbrothers": "./src/sources/weberbrothers.ts",
+    "./sources/heavytruckparts": "./src/sources/heavytruckparts.ts",
+    "./sources/dutchers": "./src/sources/dutchers.ts",
+    "./sources/cstruck": "./src/sources/cstruck.ts",
+    "./sources/whitebradstreet": "./src/sources/whitebradstreet.ts",
+    "./sources/rivervalley": "./src/sources/rivervalley.ts",
+    "./sources/rmmdtp": "./src/sources/rmmdtp.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
