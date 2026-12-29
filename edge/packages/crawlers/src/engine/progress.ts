@@ -161,6 +161,8 @@ const EngineProgressPayloadSchema = Schema.Struct({
   pendingPhotoMirrors: Schema.optionalKey(Schema.Array(PendingPhotoMirrorEntrySchema)),
   photoCircuitByKey: Schema.optionalKey(Schema.Record(Schema.String, PhotoCircuitStateSchema)),
   lastRequestFinishedAtByLane: Schema.optionalKey(Schema.Record(Schema.String, nat)),
+  originRequestTimes: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(nat))),
+  originConsecutiveRateLimits: Schema.optionalKey(Schema.Record(Schema.String, nat)),
   sourceState: Schema.optionalKey(Schema.Json),
 });
 

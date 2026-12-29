@@ -132,6 +132,7 @@ function toStepState<TState extends JsonValue | undefined>(
     pendingPhotoMirrors: [...(b.pendingPhotoMirrors ?? [])],
     vehicleParts: [...b.vehicleParts],
     seenYardVins: new Set(),
+    seenCountByYard: new Map(),
     seenPartVins: new Set(),
     seenSyntheticByKey: new Map(),
     seenRealSigsByKey: new Map(),
@@ -141,6 +142,10 @@ function toStepState<TState extends JsonValue | undefined>(
     photoCircuitByKey: Object.fromEntries(
       Object.entries(b.photoCircuitByKey ?? {}).map(([k, v]) => [k, { ...v }]),
     ),
+    originRequestTimes: Object.fromEntries(
+      Object.entries(b.originRequestTimes ?? {}).map(([k, v]) => [k, [...v]]),
+    ),
+    originConsecutiveRateLimits: { ...(b.originConsecutiveRateLimits ?? {}) },
     counts: { ...b.counts },
     sourceClaimedTotal: b.sourceClaimedTotal,
     // SAFETY: b.sourceState was initialized from TState.
@@ -333,7 +338,14 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       const vin = synthetic ? entry.vehicle.vin : entry.vehicle.vin.toUpperCase();
       const yardVinKey = `${entry.vehicle.locationCode}::${vin}`;
 
-      state.seenYardVins.add(yardVinKey);
+      if (!state.seenYardVins.has(yardVinKey)) {
+        state.seenYardVins.add(yardVinKey);
+        state.seenCountByYard.set(
+          entry.vehicle.locationCode,
+          (state.seenCountByYard.get(entry.vehicle.locationCode) ?? 0) + 1,
+        );
+      }
+
       state.seenPartVins.add(
         `${entry.vehicle.locationCode}::${entry.partKey.toLowerCase()}::${vin}`,
       );
@@ -356,7 +368,14 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       const vin = synthetic ? entry.vehicle.vin : entry.vehicle.vin.toUpperCase();
       const yardVinKey = `${entry.vehicle.locationCode}::${vin}`;
 
-      state.seenYardVins.add(yardVinKey);
+      if (!state.seenYardVins.has(yardVinKey)) {
+        state.seenYardVins.add(yardVinKey);
+        state.seenCountByYard.set(
+          entry.vehicle.locationCode,
+          (state.seenCountByYard.get(entry.vehicle.locationCode) ?? 0) + 1,
+        );
+      }
+
       state.seenPartVins.add(
         `${entry.vehicle.locationCode}::${entry.partKey.toLowerCase()}::${vin}`,
       );
@@ -417,6 +436,8 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         duplicatesByYard: _prevDuplicatesByYard,
         originChallengeDeferrals: _prevOriginChallengeDeferrals,
         lastRequestFinishedAtByLane: _prevLastByLane,
+        originRequestTimes: _prevOriginTimes,
+        originConsecutiveRateLimits: _prevOriginLimits,
         ...baseProgress
       } = progress;
 
@@ -424,6 +445,8 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       const hasDuplicatesByYard = Object.keys(state.duplicatesByYard).length > 0;
       const hasOriginChallengeDeferrals = Object.keys(state.originChallengeDeferrals).length > 0;
       const lastByLane = serializedLastByLane();
+      const hasOriginTimes = Object.keys(state.originRequestTimes).length > 0;
+      const hasOriginLimits = Object.keys(state.originConsecutiveRateLimits).length > 0;
 
       let next: EngineProgressV1<TState> = {
         ...baseProgress,
@@ -461,6 +484,14 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
 
       if (lastByLane !== undefined) {
         next = { ...next, lastRequestFinishedAtByLane: lastByLane };
+      }
+
+      if (hasOriginTimes) {
+        next = { ...next, originRequestTimes: state.originRequestTimes };
+      }
+
+      if (hasOriginLimits) {
+        next = { ...next, originConsecutiveRateLimits: state.originConsecutiveRateLimits };
       }
 
       return next;

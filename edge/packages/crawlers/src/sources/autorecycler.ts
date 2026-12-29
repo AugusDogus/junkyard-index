@@ -16,11 +16,15 @@ import {
   type YardGuardFailure,
 } from "../engine/public.ts";
 import {
+  ARIO_API_ORIGIN,
   ARIO_DUPLICATE_RATIO_LIMIT,
   ARIO_HOURLY_REQUEST_BUDGET,
+  ARIO_MAX_CONSECUTIVE_RATE_LIMITS,
   ARIO_PER_YARD_LIMIT,
   ARIO_PUBLISHABLE_KEY,
+  ARIO_RATE_LIMIT_FALLBACK_MS,
   ARIO_REJECTION_RATIO_LIMIT,
+  ARIO_ROLLING_WINDOW_MS,
   ARIO_SITE_HEADERS,
   AUTORECYCLER_MAX_PAGES,
   MAX_QUARANTINED_ARIO_YARDS,
@@ -38,7 +42,6 @@ import {
   extractArioBundlePath,
   extractArioPublishableKey,
   extractOrgRecordId,
-  fnv1a32,
   isVinlessBubbleCatalogRecord,
   parseArioDirectory,
   parseArioGroupedPage,
@@ -87,13 +90,12 @@ type ArioYardRuntime = {
   readonly openingTotal: number | null;
   readonly newestFreshMs: number | null;
   readonly activeCount: number;
-  readonly acceptedCount: number;
+  readonly validItemCount: number;
   readonly rejectedCount: number;
-  readonly duplicateCount: number;
   readonly hasParseableDate: boolean;
   readonly status: "pending" | "ario" | "quarantined" | "stale" | "legacy";
   readonly completed: boolean;
-  readonly seenVinHashes: readonly number[];
+  readonly quarantineDetail: string | null;
 };
 
 type PendingBaughmansPhoto = {
@@ -112,8 +114,8 @@ export type AutorecyclerState = {
   readonly bubbleWebsiteUrlByOrgId: Readonly<Record<string, string | null>>;
   readonly pendingGeoFallbackOrgIds: readonly string[];
   readonly arioPublishableKey: string | null;
-  readonly arioRequestTimes: readonly number[];
   readonly arioYards: Readonly<Record<string, ArioYardRuntime>>;
+  readonly arioGuardsEvaluated: boolean;
   readonly pendingBaughmansPhotos: Readonly<Record<string, PendingBaughmansPhoto>>;
   readonly activeBubbleOrgIds: readonly string[];
   readonly bubblePhaseStarted: boolean;
@@ -132,39 +134,14 @@ const INITIAL_STATE: AutorecyclerState = {
   bubbleWebsiteUrlByOrgId: {},
   pendingGeoFallbackOrgIds: [],
   arioPublishableKey: null,
-  arioRequestTimes: [],
   arioYards: {},
+  arioGuardsEvaluated: false,
   pendingBaughmansPhotos: {},
   activeBubbleOrgIds: [],
   bubblePhaseStarted: false,
   bubbleGlobalPages: 0,
   legacyDateEvidence: {},
 };
-
-const ARIO_ROLLING_MS = 3_601_000;
-
-function recordArioRequestTime(times: readonly number[], nowMs: number): readonly number[] {
-  const pruned = times.filter((t) => nowMs < t + ARIO_ROLLING_MS);
-
-  return [...pruned, nowMs];
-}
-
-function arioBudgetDeferral(
-  times: readonly number[],
-  nowMs: number,
-): { readonly deferMs: number; readonly reason: string } | undefined {
-  if (times.length < ARIO_HOURLY_REQUEST_BUDGET) return undefined;
-  const oldest = times[0];
-
-  if (oldest === undefined) return undefined;
-
-  const deferMs = Math.max(1_000, oldest + ARIO_ROLLING_MS - nowMs);
-
-  return {
-    deferMs,
-    reason: `Ario hourly request budget (${ARIO_HOURLY_REQUEST_BUDGET} req/rolling hour) reached; deferring until oldest window slot expires.`,
-  };
-}
 
 function buildArioHomeRequest(): PageRequest {
   return {
@@ -220,7 +197,24 @@ interface BubblePhaseStep {
   readonly state: AutorecyclerState;
 }
 
+/**
+ * Resolve all fallback org geos first, then fetch all missing custom.website docs
+ * in a single uniquely-keyed mget batch so doneKeySet can never collide and skip
+ * the Bubble global crawl.
+ */
 function startBubblePhaseOrMetadata(state: AutorecyclerState): BubblePhaseStep {
+  const nextFallbackOrgId = state.pendingGeoFallbackOrgIds[0];
+
+  if (nextFallbackOrgId !== undefined) {
+    const orgLookup = `${AUTORECYCLER_LOOKUP_PREFIX}${nextFallbackOrgId}`;
+
+    return {
+      next: [buildBubbleWebsiteGeoSearchRequest(orgLookup)],
+      discoveredYards: [],
+      state,
+    };
+  }
+
   const missingWebsiteIds: string[] = [];
 
   for (const orgId of state.activeBubbleOrgIds) {
@@ -236,20 +230,10 @@ function startBubblePhaseOrMetadata(state: AutorecyclerState): BubblePhaseStep {
   }
 
   if (missingWebsiteIds.length > 0) {
-    return {
-      next: [buildBubbleMgetRequest("bubble:website-mget", missingWebsiteIds)],
-      discoveredYards: [],
-      state,
-    };
-  }
-
-  const nextFallbackOrgId = state.pendingGeoFallbackOrgIds[0];
-
-  if (nextFallbackOrgId !== undefined) {
-    const orgLookup = `${AUTORECYCLER_LOOKUP_PREFIX}${nextFallbackOrgId}`;
+    const sortedKey = [...missingWebsiteIds].sort().join(",");
 
     return {
-      next: [buildBubbleWebsiteGeoSearchRequest(orgLookup)],
+      next: [buildBubbleMgetRequest(`bubble:website-mget:${sortedKey}`, missingWebsiteIds)],
       discoveredYards: [],
       state,
     };
@@ -441,6 +425,12 @@ function finalizeArioSelection(
     if (rt.status === "quarantined") {
       if (cfg.legacyId) excludedLegacyIds.add(cfg.legacyId);
       discoveredYards.push(rt.yard);
+      guardFailures.push({
+        yardCode: rt.yard.code,
+        reason: "owner-or-config-changed",
+        detail:
+          rt.quarantineDetail ?? `Ario ${cfg.slug} was quarantined during rank-window enumeration.`,
+      });
       continue;
     }
 
@@ -459,34 +449,14 @@ function finalizeArioSelection(
 
     if (selection === "ario") {
       if (cfg.legacyId) excludedLegacyIds.add(cfg.legacyId);
-
-      const observed = rt.acceptedCount + rt.rejectedCount + rt.duplicateCount;
-      const minInv = cfg.minimumInventory ?? 0;
-
-      const failedGuard =
-        rt.acceptedCount < minInv ||
-        rt.rejectedCount > observed * ARIO_REJECTION_RATIO_LIMIT ||
-        rt.duplicateCount > observed * ARIO_DUPLICATE_RATIO_LIMIT;
-
-      if (failedGuard) {
-        nextArioYards[cfg.slug] = { ...rt, status: "quarantined", seenVinHashes: [] };
-        discoveredYards.push(rt.yard);
-        guardFailures.push({
-          yardCode: rt.yard.code,
-          reason: "owner-or-config-changed",
-          detail: `Ario ${cfg.slug} failed yard guards (${rt.acceptedCount} accepted, min ${minInv}; ${rt.rejectedCount} rejected, ${rt.duplicateCount} duplicates of ${observed}).`,
-        });
-      } else {
-        nextArioYards[cfg.slug] = { ...rt, status: "ario", seenVinHashes: [] };
-        discoveredYards.push(rt.yard);
-      }
-
+      nextArioYards[cfg.slug] = { ...rt, status: "ario" };
+      discoveredYards.push(rt.yard);
       continue;
     }
 
     if (selection === "stale") {
       if (cfg.legacyId) excludedLegacyIds.add(cfg.legacyId);
-      nextArioYards[cfg.slug] = { ...rt, status: "stale", seenVinHashes: [] };
+      nextArioYards[cfg.slug] = { ...rt, status: "stale" };
 
       if (priorYardCount(priorRun, rt.yard.code) > 0) {
         discoveredYards.push({ ...rt.yard, initialMinimumCount: 0 });
@@ -495,7 +465,7 @@ function finalizeArioSelection(
       continue;
     }
 
-    nextArioYards[cfg.slug] = { ...rt, status: "legacy", seenVinHashes: [] };
+    nextArioYards[cfg.slug] = { ...rt, status: "legacy" };
   }
 
   const activeBubbleOrgIds = Object.keys(state.legacyNewestByOrgId).filter(
@@ -523,6 +493,73 @@ function finalizeArioSelection(
   };
 }
 
+interface PostArioGuardStep {
+  readonly guardFailures: readonly YardGuardFailure[];
+  readonly state: AutorecyclerState;
+}
+
+/**
+ * Evaluate exact per-yard Ario guards (minimumInventory, 10% rejection, 25% duplicates)
+ * using the engine's exact full-VIN `seenCountByYard` after all Ario group and backfill
+ * pages have been processed.
+ */
+function evaluatePostArioGuards(
+  state: AutorecyclerState,
+  seenCountByYard: ReadonlyMap<string, number> | undefined,
+): PostArioGuardStep {
+  if (state.arioGuardsEvaluated) {
+    return { guardFailures: [], state };
+  }
+
+  if (countQuarantinedArioYards(state.arioYards) > MAX_QUARANTINED_ARIO_YARDS) {
+    throw new Error(
+      `Ario quarantined yards exceed the 10% yard limit (${MAX_QUARANTINED_ARIO_YARDS} of ${ARIO_CUSTOMER_YARDS.length}).`,
+    );
+  }
+
+  const nextArioYards = { ...state.arioYards };
+  const guardFailures: YardGuardFailure[] = [];
+
+  for (const cfg of ARIO_CUSTOMER_YARDS) {
+    const rt = nextArioYards[cfg.slug];
+
+    if (rt === undefined || rt.status !== "ario") continue;
+
+    const pendingPhotos =
+      cfg.slug === BAUGHMANS_SLUG ? Object.keys(state.pendingBaughmansPhotos).length : 0;
+
+    const exactUniqueAccepted = (seenCountByYard?.get(rt.yard.code) ?? 0) + pendingPhotos;
+    const exactDuplicates = Math.max(0, rt.validItemCount - exactUniqueAccepted);
+    const observed = rt.validItemCount + rt.rejectedCount;
+    const minInv = cfg.minimumInventory ?? 0;
+
+    const failedGuard =
+      exactUniqueAccepted < minInv ||
+      rt.rejectedCount > observed * ARIO_REJECTION_RATIO_LIMIT ||
+      exactDuplicates > observed * ARIO_DUPLICATE_RATIO_LIMIT;
+
+    if (failedGuard) {
+      const detail = `Ario ${cfg.slug} failed yard guards (${exactUniqueAccepted} accepted, min ${minInv}; ${rt.rejectedCount} rejected, ${exactDuplicates} duplicates of ${observed}).`;
+
+      nextArioYards[cfg.slug] = {
+        ...rt,
+        status: "quarantined",
+        quarantineDetail: detail,
+      };
+      guardFailures.push({
+        yardCode: rt.yard.code,
+        reason: "owner-or-config-changed",
+        detail,
+      });
+    }
+  }
+
+  return {
+    guardFailures,
+    state: { ...state, arioYards: nextArioYards, arioGuardsEvaluated: true },
+  };
+}
+
 export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, AutorecyclerState> = {
   source: "autorecycler",
   yards: { kind: "discovered" },
@@ -544,6 +581,16 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
         "Ario grouped 34-yard rank-window JSON responses exceed 3.4 MiB.",
       ),
     },
+    originRateBudgets: [
+      {
+        key: "ario",
+        origins: [ARIO_ORIGIN, ARIO_API_ORIGIN],
+        maxRequests: ARIO_HOURLY_REQUEST_BUDGET,
+        windowMs: ARIO_ROLLING_WINDOW_MS,
+        fallbackCooldownMs: ARIO_RATE_LIMIT_FALLBACK_MS,
+        maxConsecutiveDeferrals: ARIO_MAX_CONSECUTIVE_RATE_LIMITS,
+      },
+    ],
   },
 
   start: () => ({
@@ -576,7 +623,7 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
         const src = hit.source;
 
         if (src === null) continue;
-        const date = src.added_date_date ?? null;
+        const date = src.added_date_date;
         const orgRef = src.organization_custom_organization?.trim() ?? "";
         const orgId = extractOrgRecordId(orgRef);
 
@@ -584,7 +631,7 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
 
         const parsedName = parseAutorecyclerNameText(src.name_text, src.vehicle_year_number);
         const yearStr = parsedName !== null ? String(parsedName.year) : "";
-        const vinText = src.vin_text ?? null;
+        const vinText = src.vin_text;
 
         if (
           date !== null &&
@@ -594,11 +641,7 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
         ) {
           nextNewest[orgId] = Math.max(nextNewest[orgId] ?? -Infinity, date);
 
-          if (
-            nextSeeds[orgId] === undefined &&
-            src.inventory_id_text !== undefined &&
-            src.inventory_id_text !== null
-          ) {
+          if (nextSeeds[orgId] === undefined && src.inventory_id_text !== null) {
             const invId = src.inventory_id_text.trim();
 
             if (invId.length > 0) nextSeeds[orgId] = invId;
@@ -672,38 +715,31 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
 
     // Phase 2a: Ario homepage -> discover JS bundle path
     if (page.key === "ario:home") {
-      const arioRequestTimes = recordArioRequestTime(state.arioRequestTimes, body.fetchedAt);
       const bundlePath = extractArioBundlePath(raw);
-      const nextState: AutorecyclerState = { ...state, arioRequestTimes };
 
       return {
         next: [buildArioBundleRequest(bundlePath)],
-        defer: arioBudgetDeferral(arioRequestTimes, body.fetchedAt),
-        state: nextState,
+        state,
       };
     }
 
     // Phase 2b: Ario JS bundle -> extract publishable key
     if (page.key === "ario:bundle") {
-      const arioRequestTimes = recordArioRequestTime(state.arioRequestTimes, body.fetchedAt);
       const apiKey = extractArioPublishableKey(raw);
 
       const nextState: AutorecyclerState = {
         ...state,
         arioPublishableKey: apiKey,
-        arioRequestTimes,
       };
 
       return {
         next: [buildArioDirectoryRequest(apiKey)],
-        defer: arioBudgetDeferral(arioRequestTimes, body.fetchedAt),
         state: nextState,
       };
     }
 
     // Phase 2c: Ario public directory -> validate all 34 customer yards
     if (page.key === "ario:directory") {
-      const arioRequestTimes = recordArioRequestTime(state.arioRequestTimes, body.fetchedAt);
       const apiKey = state.arioPublishableKey ?? ARIO_PUBLISHABLE_KEY;
       const yardsBySlug = parseArioDirectory(raw);
       const arioYards: Record<string, ArioYardRuntime> = {};
@@ -720,18 +756,17 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
           openingTotal: null,
           newestFreshMs: null,
           activeCount: 0,
-          acceptedCount: 0,
+          validItemCount: 0,
           rejectedCount: 0,
-          duplicateCount: 0,
           hasParseableDate: false,
           status: "pending",
           completed: false,
-          seenVinHashes: [],
+          quarantineDetail: null,
         };
       }
 
       const slugs = ARIO_CUSTOMER_YARDS.map((y) => y.slug);
-      const nextState: AutorecyclerState = { ...state, arioRequestTimes, arioYards };
+      const nextState: AutorecyclerState = { ...state, arioYards };
 
       return {
         next: [
@@ -742,7 +777,6 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
             offset: 0,
           }),
         ],
-        defer: arioBudgetDeferral(arioRequestTimes, body.fetchedAt),
         state: nextState,
       };
     }
@@ -791,7 +825,6 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
     if (arioSearch !== null) {
       const asOf = state.asOf ?? body.fetchedAt;
       const apiKey = state.arioPublishableKey ?? ARIO_PUBLISHABLE_KEY;
-      const arioRequestTimes = recordArioRequestTime(state.arioRequestTimes, body.fetchedAt);
 
       const expectedSlugs =
         arioSearch.kind === "backfill" && arioSearch.slug !== undefined
@@ -801,7 +834,6 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
       const parsed = parseArioGroupedPage(raw, expectedSlugs, arioSearch.offset);
       const nextArioYards = { ...state.arioYards };
       const nextPendingPhotos = { ...state.pendingBaughmansPhotos };
-
       const discoveredYards: YardDefinition[] = [];
       const cars: RawRowObservation<AutorecyclerRow>[] = [];
       const rejected: RejectedRowObservation[] = [];
@@ -829,12 +861,14 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
         if (rt.status === "quarantined") continue;
 
         if (rt.openingTotal !== null && rt.openingTotal !== meta.totalMatching) {
-          nextArioYards[slug] = { ...rt, status: "quarantined", seenVinHashes: [] };
+          const detail = `Ario ${slug} changed total_matching during enumeration (${rt.openingTotal} -> ${meta.totalMatching} at offset ${arioSearch.offset}).`;
+
+          nextArioYards[slug] = { ...rt, status: "quarantined", quarantineDetail: detail };
           discoveredYards.push(rt.yard);
           guardFailures.push({
             yardCode: rt.yard.code,
             reason: "owner-or-config-changed",
-            detail: `Ario ${slug} changed total_matching during enumeration (${rt.openingTotal} -> ${meta.totalMatching} at offset ${arioSearch.offset}).`,
+            detail,
           });
 
           if (countQuarantinedArioYards(nextArioYards) > MAX_QUARANTINED_ARIO_YARDS) {
@@ -849,11 +883,9 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
         const openingTotal = rt.openingTotal ?? meta.totalMatching;
         let newestFreshMs = rt.newestFreshMs;
         let activeCount = rt.activeCount;
-        let acceptedCount = rt.acceptedCount;
+        let validItemCount = rt.validItemCount;
         let rejectedCount = rt.rejectedCount;
-        let duplicateCount = rt.duplicateCount;
         let hasParseableDate = rt.hasParseableDate;
-        const hashSet = new Set<number>(rt.seenVinHashes);
         const pageAcceptedItems: ArioItemRecord[] = [];
         const pageRejected: RejectedRowObservation[] = [];
 
@@ -892,17 +924,8 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
             continue;
           }
 
-          const hash = fnv1a32(check.vin);
-          const isDup = hashSet.has(hash);
-
           if (arioSearch.kind === "group") {
-            if (isDup) {
-              duplicateCount += 1;
-            } else {
-              hashSet.add(hash);
-              acceptedCount += 1;
-            }
-
+            validItemCount += 1;
             const iso = arioDateIso(item);
 
             if (iso !== null) {
@@ -914,9 +937,8 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
             }
           }
 
-          if (!isDup || arioSearch.kind === "backfill") {
-            pageAcceptedItems.push(item);
-          }
+          // Emit every valid item; the engine deduplicates exact canonical VINs cleanly.
+          pageAcceptedItems.push(item);
         }
 
         const legacyNewest =
@@ -978,13 +1000,11 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
           openingTotal,
           newestFreshMs,
           activeCount,
-          acceptedCount,
+          validItemCount,
           rejectedCount,
-          duplicateCount,
           hasParseableDate,
           status: nextStatus,
           completed,
-          seenVinHashes: completed ? [] : [...hashSet],
         };
       }
 
@@ -992,12 +1012,12 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
         return {
           cars,
           rejected: rejected.length > 0 ? rejected : undefined,
+          discoveredYards: discoveredYards.length > 0 ? discoveredYards : undefined,
+          yardGuardFailures: guardFailures.length > 0 ? guardFailures : undefined,
           next: nextPages.length > 0 ? nextPages : undefined,
           empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
-          defer: arioBudgetDeferral(arioRequestTimes, body.fetchedAt),
           state: {
             ...state,
-            arioRequestTimes,
             arioYards: nextArioYards,
             pendingBaughmansPhotos: nextPendingPhotos,
           },
@@ -1026,10 +1046,8 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
           yardGuardFailures: guardFailures.length > 0 ? guardFailures : undefined,
           next: queuedNext,
           empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
-          defer: arioBudgetDeferral(arioRequestTimes, body.fetchedAt),
           state: {
             ...state,
-            arioRequestTimes,
             arioYards: nextArioYards,
             pendingBaughmansPhotos: nextPendingPhotos,
           },
@@ -1039,7 +1057,6 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
       const finalized = finalizeArioSelection(
         {
           ...state,
-          arioRequestTimes,
           arioYards: nextArioYards,
           pendingBaughmansPhotos: nextPendingPhotos,
         },
@@ -1048,7 +1065,6 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
 
       const allGuards = [...guardFailures, ...finalized.guardFailures];
       const allNext = [...backfillPages, ...nextPages, ...finalized.next];
-      const hasArioNext = backfillPages.length > 0;
 
       return {
         cars,
@@ -1057,13 +1073,12 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
         yardGuardFailures: allGuards.length > 0 ? allGuards : undefined,
         next: allNext.length > 0 ? allNext : undefined,
         empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
-        defer: hasArioNext ? arioBudgetDeferral(arioRequestTimes, body.fetchedAt) : undefined,
         state: finalized.state,
       };
     }
 
     // Phase 4a: Bubble custom.website mget for active Bubble yards
-    if (page.key === "bubble:website-mget") {
+    if (page.key.startsWith("bubble:website-mget:")) {
       const expectedWebIds: string[] = [];
 
       for (const orgId of state.activeBubbleOrgIds) {
@@ -1189,13 +1204,16 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
       const token = match?.[1] ?? "start";
       const beforeId = token === "start" ? null : token;
 
-      if (state.bubbleGlobalPages >= AUTORECYCLER_MAX_PAGES) {
+      const postArio = evaluatePostArioGuards(state, ctx.seenCountByYard);
+      const workingState = postArio.state;
+
+      if (workingState.bubbleGlobalPages >= AUTORECYCLER_MAX_PAGES) {
         throw new Error(`Bubble global crawl exceeded ${AUTORECYCLER_MAX_PAGES} pages.`);
       }
 
       const parsed = parseBubbleInventoryPage(raw, beforeId);
-      const activeOrgIds = new Set(state.activeBubbleOrgIds);
-      const nextDateEvidence = { ...state.legacyDateEvidence };
+      const activeOrgIds = new Set(workingState.activeBubbleOrgIds);
+      const nextDateEvidence = { ...workingState.legacyDateEvidence };
       const cars: RawRowObservation<AutorecyclerRow>[] = [];
       const rejected: RejectedRowObservation[] = [];
 
@@ -1210,9 +1228,9 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
         if (
           orgLookup.length > 0 &&
           orgId !== null &&
-          state.orgDecisionByOrgId[orgId] !== "direct-provider"
+          workingState.orgDecisionByOrgId[orgId] !== "direct-provider"
         ) {
-          const addedDate = src.added_date_date ?? null;
+          const addedDate = src.added_date_date;
 
           const hasValidDate =
             addedDate !== null &&
@@ -1226,13 +1244,13 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
 
         if (orgId === null || !activeOrgIds.has(orgId)) continue;
 
-        const geo = state.bubbleGeoByOrgId[orgId];
+        const geo = workingState.bubbleGeoByOrgId[orgId];
 
         if (geo === undefined) continue;
 
         const rawVin = src.vin_text?.trim() ?? "";
         const parsedName = parseAutorecyclerNameText(src.name_text, src.vehicle_year_number);
-        const identityYear = parsedName?.year ?? src.vehicle_year_number ?? null;
+        const identityYear = parsedName?.year ?? src.vehicle_year_number;
 
         const vin =
           rawVin.length > 0
@@ -1269,8 +1287,8 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
       }
 
       const nextState: AutorecyclerState = {
-        ...state,
-        bubbleGlobalPages: state.bubbleGlobalPages + 1,
+        ...workingState,
+        bubbleGlobalPages: workingState.bubbleGlobalPages + 1,
         legacyDateEvidence: nextDateEvidence,
       };
 
@@ -1278,6 +1296,7 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
         return {
           cars,
           rejected: rejected.length > 0 ? rejected : undefined,
+          yardGuardFailures: postArio.guardFailures.length > 0 ? postArio.guardFailures : undefined,
           empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
           next: [buildBubbleGlobalPageRequest(parsed.lastId, nextState.bubbleGlobalPages)],
           state: nextState,
@@ -1288,15 +1307,13 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
         .filter(([, ok]) => !ok)
         .map(([org]) => org);
 
-      const guardFailures: YardGuardFailure[] = [];
-
       if (undated.length > 0) {
         const maximum = Math.floor(
           Object.keys(nextDateEvidence).length * ARIO_REJECTION_RATIO_LIMIT,
         );
 
         const activeLookupSet = new Set(
-          state.activeBubbleOrgIds.map((id) => `${AUTORECYCLER_LOOKUP_PREFIX}${id}`),
+          workingState.activeBubbleOrgIds.map((id) => `${AUTORECYCLER_LOOKUP_PREFIX}${id}`),
         );
 
         if (undated.length > maximum || undated.some((org) => activeLookupSet.has(org))) {
@@ -1304,22 +1321,15 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
             `AutoRecycler legacy yards ${undated.join(", ")} have listings without parseable addition dates (exceeds 10% limit ${maximum} or includes an emitting yard).`,
           );
         }
-
-        for (const org of undated) {
-          if (priorYardCount(ctx.priorRun, org) > 0) {
-            guardFailures.push({
-              yardCode: org,
-              reason: "owner-or-config-changed",
-              detail: `AutoRecycler legacy yard ${org} had listings without parseable addition dates; quarantined within 10% limit (${maximum}).`,
-            });
-          }
-        }
       }
 
+      // Undated non-emitting Bubble yards within the 10% cap are intentionally excluded
+      // from discoveredYards (never emitting an unknown-yard guardFailure that would
+      // wildcard-hold active yards); any prior-run idle yard is preserved by finalization.
       return {
         cars,
         rejected: rejected.length > 0 ? rejected : undefined,
-        yardGuardFailures: guardFailures.length > 0 ? guardFailures : undefined,
+        yardGuardFailures: postArio.guardFailures.length > 0 ? postArio.guardFailures : undefined,
         empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
         state: nextState,
       };
@@ -1331,7 +1341,7 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
   onPageFailure: (page, error, ctx) => {
     if (
       (page.key === "ario:home" || page.key === "ario:bundle") &&
-      (error.rateLimited === true || error.status === 403 || error.status === 503)
+      (error.challenge === true || error.status === 403 || error.status === 503)
     ) {
       return {
         next: [buildArioDirectoryRequest(ARIO_PUBLISHABLE_KEY)],

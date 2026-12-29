@@ -49,6 +49,7 @@ import {
   TransportFailure,
   computeChallengeCooldownMs,
   computeDeferredCooldownMs,
+  findOriginRateBudget,
   type ChunkTransportSession,
   type TransportRegistry,
 } from "./transport.ts";
@@ -83,6 +84,7 @@ export interface ChunkStepState<TState extends JsonValue | undefined> {
   readonly pendingPhotoMirrors: PendingPhotoMirrorEntry[];
   readonly vehicleParts: VehiclePartRef[];
   readonly seenYardVins: Set<string>;
+  readonly seenCountByYard: Map<string, number>;
   readonly seenPartVins: Set<string>;
   readonly seenSyntheticByKey: Map<string, SyntheticFacts>;
   readonly seenRealSigsByKey: Map<string, Set<string>>;
@@ -91,6 +93,8 @@ export interface ChunkStepState<TState extends JsonValue | undefined> {
   readonly photoCheckFailures: Map<string, PhotoDiagnosticSummary>;
   readonly photoMirrorWarnings: Map<string, PhotoDiagnosticSummary>;
   readonly photoCircuitByKey: Record<string, PhotoCircuitState>;
+  readonly originRequestTimes: Record<string, number[]>;
+  readonly originConsecutiveRateLimits: Record<string, number>;
   readonly counts: Mutable<EngineCounts>;
   sourceClaimedTotal: number | null;
   sourceState: TState;
@@ -632,6 +636,7 @@ function processCars<TRow, TState extends JsonValue | undefined>(
         const pendingVehicle = { ...stagedVehicle, imageUrl: fallbackUrl };
 
         state.seenYardVins.add(yardVinKey);
+        state.seenCountByYard.set(yard.code, (state.seenCountByYard.get(yard.code) ?? 0) + 1);
         state.seenPartVins.add(partVinKey);
 
         if (syntheticVin !== null) {
@@ -655,6 +660,7 @@ function processCars<TRow, TState extends JsonValue | undefined>(
     }
 
     state.seenYardVins.add(yardVinKey);
+    state.seenCountByYard.set(yard.code, (state.seenCountByYard.get(yard.code) ?? 0) + 1);
     state.seenPartVins.add(partVinKey);
 
     if (syntheticVin !== null) {
@@ -703,11 +709,13 @@ function fetchAndReadOnce<TRow, TState extends JsonValue | undefined>(
     sleep: ctx.sleep,
     bypassCache,
     attemptOffset: (ctx.state.pageAttempts[ctx.page.key] ?? 0) + ctx.retryLaterCount,
+    originRequestTimes: ctx.state.originRequestTimes,
     read: (body) =>
       Promise.resolve(
         ctx.definition.read(ctx.page, body, {
           state: ctx.state.sourceState,
           priorRun: ctx.priorRun,
+          seenCountByYard: ctx.state.seenCountByYard,
         }),
       ),
     mapReadError: (cause) =>
@@ -821,6 +829,8 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
           outcome = fallback.success.outcome;
         } else {
           const isRateLimited = TransportFailure.$is("RateLimited")(err);
+          const isRateLimitChallenge = isRateLimited && err.challenge === true;
+          const originBudget = findOriginRateBudget(definition.site, page.url);
 
           const isChallenge =
             definition.site.challengePolicy === "defer" && TransportFailure.$is("Challenge")(err);
@@ -847,6 +857,37 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
               : undefined;
 
           const deferPage = (requestedWaitMs: number | null = null): PageStepDirective => {
+            if (isRateLimited && originBudget !== undefined) {
+              const consecutive = (state.originConsecutiveRateLimits[originBudget.key] ?? 0) + 1;
+              state.originConsecutiveRateLimits[originBudget.key] = consecutive;
+
+              if (consecutive >= originBudget.maxConsecutiveDeferrals) {
+                return {
+                  kind: "failed",
+                  reason: `Origin "${originBudget.key}" stopped after ${consecutive} consecutive rate-limit deferrals (${err.detail}).`,
+                };
+              }
+
+              state.waiting.unshift(page);
+
+              const rawDelay =
+                err.retryAfterMs !== null && err.retryAfterMs > 0
+                  ? err.retryAfterMs
+                  : originBudget.fallbackCooldownMs;
+
+              const maxCap = Math.max(
+                limits.retryAfterDeferCapMs,
+                originBudget.windowMs,
+                originBudget.fallbackCooldownMs,
+              );
+
+              return {
+                kind: "defer",
+                deferMs: Math.max(1_000, Math.min(rawDelay, maxCap)),
+                reason: err.detail,
+                ...(deferHttpStatus !== undefined ? { httpStatus: deferHttpStatus } : undefined),
+              };
+            }
             state.waiting.unshift(page);
 
             return {
@@ -892,7 +933,8 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
             }
 
             challengeBudgetExhausted = true;
-          } else if (isRateLimited) {
+          } else if (isRateLimited && !isRateLimitChallenge) {
+            if (originBudget !== undefined) return deferPage();
             if (definition.onPageFailure === undefined) return deferPage();
 
             const attempts = (state.pageAttempts[page.key] ?? 0) + 1;
@@ -927,8 +969,14 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
                     ? 429
                     : undefined,
               rateLimited: isRateLimited ? true : undefined,
+              challenge:
+                isRateLimitChallenge || TransportFailure.$is("Challenge")(err) ? true : undefined,
             },
-            { state: state.sourceState, priorRun: ctx.priorRun },
+            {
+              state: state.sourceState,
+              priorRun: ctx.priorRun,
+              seenCountByYard: state.seenCountByYard,
+            },
           );
 
           if (recovered === undefined || recovered === null) {
@@ -975,6 +1023,12 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
       } else {
         if (isPhotoHeadCheck) {
           recordPhotoCircuitSuccess(state.photoCircuitByKey, "head", headYard);
+        } else {
+          const originBudget = findOriginRateBudget(definition.site, page.url);
+
+          if (originBudget !== undefined && state.originConsecutiveRateLimits[originBudget.key]) {
+            state.originConsecutiveRateLimits[originBudget.key] = 0;
+          }
         }
 
         pageBody = first.success.body;
@@ -1312,14 +1366,6 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
     state.counts.totalBytes += pageBody?.bytes ?? 0;
 
     if (!shortCircuitedPhotoHead) state.pagesExecutedThisChunk += 1;
-
-    if (outcome.defer !== undefined) {
-      return {
-        kind: "defer",
-        deferMs: Math.max(1_000, Math.min(outcome.defer.deferMs, limits.retryAfterDeferCapMs)),
-        reason: outcome.defer.reason,
-      };
-    }
 
     return { kind: "next" };
   });

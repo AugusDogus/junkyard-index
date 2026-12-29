@@ -1,6 +1,7 @@
 import { Data, Effect, Option, Result } from "effect";
 import { ENGINE_LIMITS, type ResolvedEngineLimits } from "./limits.ts";
 import type {
+  OriginRateBudget,
   PageBody,
   PageRequest,
   SiteConfig,
@@ -17,6 +18,7 @@ export type TransportFailure = Data.TaggedEnum<{
   readonly RateLimited: {
     readonly url: string;
     readonly retryAfterMs: number | null;
+    readonly challenge?: boolean | undefined;
     readonly detail: string;
     readonly httpStatus?: number | undefined;
   };
@@ -176,6 +178,17 @@ function parseRetryAfterMs(raw: string | null, nowMs: number): number | null {
 }
 
 const CHALLENGE_BASE_COOLDOWN_MS = 5 * 60_000;
+
+export function findOriginRateBudget(site: SiteConfig, url: string): OriginRateBudget | undefined {
+  const budgets = site.originRateBudgets;
+
+  if (budgets === undefined || budgets.length === 0) return undefined;
+  const origin = parseUrl(url)?.origin;
+
+  if (origin === undefined) return undefined;
+
+  return budgets.find((b) => b.origins.includes(origin));
+}
 
 export function computeDeferredCooldownMs(
   retryAfterMs: number | null,
@@ -614,10 +627,14 @@ function classifyResponse(
   }
 
   if (raw.status === 429) {
+    const isChallenge =
+      getHeader(raw.headers, "x-vercel-mitigated")?.trim().toLowerCase() === "challenge";
+
     return TransportFailure.RateLimited({
       url,
       retryAfterMs: parseRetryAfterMs(getHeader(raw.headers, "retry-after"), nowMs),
-      detail: `HTTP 429 for ${url}.`,
+      challenge: isChallenge ? true : undefined,
+      detail: isChallenge ? `HTTP 429 security challenge for ${url}.` : `HTTP 429 for ${url}.`,
       httpStatus: 429,
     });
   }
@@ -696,6 +713,7 @@ interface ExecutePageParams {
   readonly sleep: (ms: number) => Effect.Effect<void>;
   readonly bypassCache?: boolean | undefined;
   readonly attemptOffset?: number | undefined;
+  readonly originRequestTimes?: Record<string, number[]> | undefined;
 }
 
 const RETRYABLE_HTTP_STATUSES = new Set([502, 503, 504]);
@@ -763,6 +781,33 @@ function executePageLoop<TOut, TReadError>(
 
         if (remainingMs < MIN_CHUNK_REQUEST_BUDGET_MS)
           return yield* Effect.fail(wallExceeded(req.url, "Chunk wall budget exceeded."));
+
+        const budget = findOriginRateBudget(site, req.url);
+
+        if (budget !== undefined && params.originRequestTimes !== undefined) {
+          const currentNow = now();
+
+          const pruned = (params.originRequestTimes[budget.key] ?? []).filter(
+            (t) => currentNow < t + budget.windowMs,
+          );
+
+          if (pruned.length >= budget.maxRequests) {
+            params.originRequestTimes[budget.key] = pruned;
+            const oldest = pruned[0] ?? currentNow;
+            const waitMs = Math.max(1_000, oldest + budget.windowMs - currentNow);
+
+            return yield* Effect.fail(
+              TransportFailure.RateLimited({
+                url: req.url,
+                retryAfterMs: waitMs,
+                detail: `Origin "${budget.key}" rolling budget (${budget.maxRequests}/${budget.windowMs}ms) reached.`,
+              }),
+            );
+          }
+
+          pruned.push(currentNow);
+          params.originRequestTimes[budget.key] = pruned;
+        }
 
         const effectiveTimeoutMs = Math.min(
           req.timeoutMs ?? limits.requestTimeoutMs,
@@ -922,6 +967,7 @@ function executePageLoop<TOut, TReadError>(
 
     let attempt = 0;
     const isPhotoHeadCheck = page.method === "HEAD" && page.expectedMime === "image/*";
+    const pageBudget = findOriginRateBudget(site, page.url);
 
     const retryOrFail = (f: TransportFailure) =>
       Effect.gen(function* () {
@@ -940,7 +986,9 @@ function executePageLoop<TOut, TReadError>(
                 isRetryableHttp
               ? backoff
               : !isPhotoHeadCheck &&
+                  pageBudget === undefined &&
                   TransportFailure.$is("RateLimited")(f) &&
+                  f.challenge !== true &&
                   (f.retryAfterMs ?? backoff) <= limits.retryAfterInPlaceCapMs
                 ? (f.retryAfterMs ?? backoff)
                 : null;
