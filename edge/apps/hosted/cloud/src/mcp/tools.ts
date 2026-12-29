@@ -477,7 +477,7 @@ const lookupYardPaths = Effect.fnUntraced(function* (
   const rows = yield* Schema.decodeUnknownEffect(Schema.Array(YardPathRow))(
     yield* sql`
       SELECT source, code, path
-      FROM inventory.current_yard_context
+      FROM inventory.native_yard_context
       WHERE source IN ${sql.in(uniqueSources)}
         AND code IN ${sql.in(uniqueCodes)}
     `,
@@ -846,7 +846,7 @@ const runFindNearbyJunkyards = Effect.fnUntraced(function* (
   const rows = yield* Schema.decodeUnknownEffect(Schema.Array(YardContextRow))(
     yield* sql`
       SELECT source, code, path, context
-      FROM inventory.current_yard_context
+      FROM inventory.native_yard_context
     `,
   );
 
@@ -1007,7 +1007,7 @@ const runGetYardInventory = Effect.fnUntraced(function* (rawArgs: Schema.Json | 
   const allYards = yield* Schema.decodeUnknownEffect(Schema.Array(YardContextRow))(
     yield* sql`
       SELECT source, code, path, context
-      FROM inventory.current_yard_context
+      FROM inventory.native_yard_context
     `,
   );
 

@@ -27,6 +27,13 @@ export const SnapshotIndex = Schema.Struct({
   taxonomy: objectKey,
   /** Absent only from an index written by a version before site-wide pages read snapshots. */
   directory: Schema.optionalKey(objectKey),
+  /** Each yard's cars by make and model, which name the makes and models of the whole site. */
+  counts: Schema.optionalKey(objectKey),
+  /**
+   * The etag of the `sitemaps.json` this version replaces, or null when it already was right. The
+   * file is written after the index, so while it still has that etag, the write never happened.
+   */
+  sitemapsReplaced: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** By yard path. */
   yards: Schema.Record(Schema.String, SnapshotEntry),
   /** Every former yard path with a live yard, and that yard's path now. */

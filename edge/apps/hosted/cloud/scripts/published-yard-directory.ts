@@ -51,11 +51,10 @@ export const seedYardDirectory = Effect.fnUntraced(function* (at: number) {
     VALUES('VIN00000','pyp',2000,'Oldsmobile','88','A','A','Dayton','Ohio','OH',40,-80,${at},${at},'yard_backfill')`;
   yield* sql`INSERT INTO inventory.yard_page_publication VALUES(true,repeat('a',64),repeat('b',64),${at},1,
     '[{"key":"OLDSMOBILE","name":"Oldsmobile","slug":"oldsmobile","models":[]}]')`;
-  yield* sql`INSERT INTO inventory.yard_page_context(path,source,code,context)
+  yield* sql`INSERT INTO inventory.native_yard_directory(singleton,inputs,committed_at,taxonomy,catalog)
+    VALUES(true,${JSON.stringify([input])}::jsonb,${at},'[]','{"hubs":[],"makes":[],"chains":[],"legacyPypPaths":{}}')`;
+  yield* sql`INSERT INTO inventory.native_yard_context(path,source,code,context)
     VALUES(${context.yard.path.href},'pyp','A',${JSON.stringify(context)}::jsonb)`;
-  yield* sql`INSERT INTO inventory.directory_sitemap(kind,entries,projection_sequence,captured_at,capture_sha256)
-    VALUES('makes','[]',1,${at},repeat('b',64))`;
-  yield* sql`INSERT INTO inventory.native_yard_directory(singleton,inputs) VALUES(true,${JSON.stringify([input])}::jsonb)`;
 });
 
 export const readDirectoryFixture = Effect.gen(function* () {

@@ -208,7 +208,7 @@ export const readYardLocalBountiesResponse = Effect.fnUntraced(function* (slug: 
       coalesce(context->'yard'->>'headline', '') AS headline,
       (context->'yard'->>'lat')::float8 AS lat,
       (context->'yard'->>'lng')::float8 AS lng
-    FROM inventory.current_yard_context
+    FROM inventory.native_yard_context
     WHERE context->'yard'->'path'->>'slug' = ${slug}
     LIMIT 1`,
   );

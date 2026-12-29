@@ -170,7 +170,7 @@ export const readPublicYardFeed = Effect.fnUntraced(function* (
 
   const contextRows = yield* sql`
     SELECT source, code, context
-    FROM inventory.current_yard_context
+    FROM inventory.native_yard_context
     WHERE context #>> '{yard,path,slug}' = ${slug}
     LIMIT 1
   `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(ContextRow))));
