@@ -187,7 +187,11 @@ export interface SiteConfig {
   readonly challengePolicy?: ChallengePolicy | undefined;
   readonly userAgentProfile?: UserAgentProfile | undefined;
   readonly sessionBootstrap?:
-    | { readonly url: string; readonly acceptStatuses: readonly number[] }
+    | {
+        readonly url: string;
+        readonly acceptStatuses: readonly number[];
+        readonly formTokenField?: string | undefined;
+      }
     | undefined;
   readonly deferDelayMsByStatus?: Readonly<Record<number, number>> | undefined;
   readonly limits?: SourceLimitOverrides | undefined;

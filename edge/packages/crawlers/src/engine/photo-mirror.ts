@@ -16,11 +16,15 @@ export interface EnginePhotoMirror {
   ) => Effect.Effect<PhotoMirrorResult, Error>;
 }
 
+const MIN_PHOTO_BYTES = 100;
 const MAX_PHOTO_BYTES = 4_000_000;
 const PHOTO_MONTH_RE = /^\d{4}-(?:0[1-9]|1[0-2])$/u;
 
 const MIRRORED_PHOTO_URL_RE =
   /^(?:https:\/\/[^/]+)?\/api\/inventory-photos\/m\/(\d{4}-(?:0[1-9]|1[0-2]))\/([a-f0-9]{64})$/u;
+
+const LEGACY_PERMANENT_PHOTO_URL_RE =
+  /^(?:https:\/\/[^/]+)?\/api\/inventory-photos\/([a-f0-9]{64})$/u;
 
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const TRANSIENT_STATUS = new Set([429, 500, 502, 503, 504]);
@@ -103,7 +107,9 @@ export type MirroredPhotoReuseDecision =
   | { readonly kind: "first-copy" };
 
 /**
- * Decides whether a vehicle's prior mirrored photo can be reused (current UTC
+ * Decides whether a vehicle's prior mirrored photo can be reused (permanent
+ * legacy `/api/inventory-photos/<sha256>` objects in `donor-photos/`, or
+ * month-bucketed `/api/inventory-photos/m/YYYY-MM/<sha256>` in the current UTC
  * month or either of the 2 preceding UTC months: delta 0, 1, or 2), needs a
  * safe re-copy under the current UTC month (delta 3, keeping the old URL on
  * failure because its worst-case age is <= 123 days < 150-day R2 expiry), or
@@ -114,23 +120,33 @@ export function classifyMirroredPhotoReuse(
   priorImageUrl: string | null | undefined,
   currentMonth: string,
 ): MirroredPhotoReuseDecision {
-  const parsed = parseMirroredPhotoUrl(priorImageUrl);
+  if (priorImageUrl === null || priorImageUrl === undefined) {
+    return { kind: "first-copy" };
+  }
 
-  if (parsed === null || priorImageUrl === null || priorImageUrl === undefined) {
+  const trimmed = priorImageUrl.trim();
+
+  if (LEGACY_PERMANENT_PHOTO_URL_RE.test(trimmed)) {
+    return { kind: "reuse", imageUrl: trimmed };
+  }
+
+  const parsed = parseMirroredPhotoUrl(trimmed);
+
+  if (parsed === null) {
     return { kind: "first-copy" };
   }
 
   const delta = utcMonthDelta(parsed.month, currentMonth);
 
   if (delta >= 0 && delta <= MIRRORED_PHOTO_REUSE_MAX_MONTH_DELTA) {
-    return { kind: "reuse", imageUrl: priorImageUrl };
+    return { kind: "reuse", imageUrl: trimmed };
   }
 
   if (
     delta > MIRRORED_PHOTO_REUSE_MAX_MONTH_DELTA &&
     delta <= MIRRORED_PHOTO_FALLBACK_MAX_MONTH_DELTA
   ) {
-    return { kind: "recopy", priorImageUrl };
+    return { kind: "recopy", priorImageUrl: trimmed };
   }
 
   return { kind: "first-copy" };
@@ -303,12 +319,7 @@ async function downloadPhotoBytes(
     return { kind: "missing" };
   }
 
-  if (
-    response.status < 200 ||
-    response.status >= 300 ||
-    response.status === 206 ||
-    response.headers.has("content-range")
-  ) {
+  if (response.status < 200 || response.status >= 300 || response.status === 206) {
     await response.body?.cancel().catch(() => {});
     throw new PhotoMirrorHttpError(
       `Photo download returned HTTP ${response.status} for ${sourceUrl}.`,
@@ -335,6 +346,12 @@ async function downloadPhotoBytes(
   const buf = read.bytes;
 
   if (buf.byteLength === 0) return { kind: "missing" };
+
+  if (buf.byteLength < MIN_PHOTO_BYTES) {
+    throw new PhotoMirrorContentError(
+      `Photo payload too small (${buf.byteLength} B < ${MIN_PHOTO_BYTES} B) for ${sourceUrl}.`,
+    );
+  }
 
   const contentType = detectImageType(buf);
 

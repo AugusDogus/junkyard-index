@@ -12,11 +12,37 @@ const DAY: IngestionDay = "2026-12-29";
 const ORIGIN = "https://utpap.com";
 
 const JPEG_OGDEN = new Uint8Array([
-  0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x11,
+  0xff,
+  0xd8,
+  0xff,
+  0xe0,
+  0x00,
+  0x10,
+  0x4a,
+  0x46,
+  0x49,
+  0x46,
+  0x11,
+  ...new Uint8Array(115),
+  0xff,
+  0xd9,
 ]);
 
 const JPEG_OREM = new Uint8Array([
-  0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x22,
+  0xff,
+  0xd8,
+  0xff,
+  0xe0,
+  0x00,
+  0x10,
+  0x4a,
+  0x46,
+  0x49,
+  0x46,
+  0x22,
+  ...new Uint8Array(115),
+  0xff,
+  0xd9,
 ]);
 
 const HASH_OGDEN = createHash("sha256").update(JPEG_OGDEN).digest("hex");
@@ -446,5 +472,97 @@ describe("UTPAP_SOURCE", () => {
     );
 
     expect(ChunkRunOutcome.$is("Failed")(result.finalOutcome)).toBe(true);
+  });
+
+  test("reuses legacy /api/inventory-photos/<sha256> URLs during photo outage and retries transient HTTP 500 on make pages", async () => {
+    const oremCar: FixtureXmlAsset = {
+      code: "1065",
+      stock: "K040001",
+      year: "2015",
+      make: "HONDA",
+      model: "CIVIC",
+      row: "3",
+      date: "2026-12-21T12:00:00.000",
+      color: "SILVER",
+      vin: "2HGFB2F59FH123456",
+      photoSrc: "/Orem-inventory-photos/K040001.jpeg",
+    };
+
+    const legacyOremUrl = `https://junkyardindex.com/api/inventory-photos/${HASH_OREM}`;
+
+    const priorOremCar: CensusVehicle = {
+      source: "utpap",
+      vin: oremCar.vin,
+      year: 2015,
+      make: "Honda",
+      model: "CIVIC",
+      color: "Silver",
+      stockNumber: oremCar.stock,
+      imageUrl: legacyOremUrl,
+      availableDate: "2026-12-21T00:00:00.000Z",
+      locationCode: "1065",
+      locationName: "Utah Pic-A-Part Orem",
+      locationCity: "Orem",
+      state: "Utah",
+      stateAbbr: "UT",
+      lat: 40.2926496,
+      lng: -111.7331302,
+      section: null,
+      row: "3",
+      space: null,
+      detailsUrl: `${ORIGIN}/search-inventory_orem.php?make=HONDA&model=`,
+      partsUrl: null,
+      pricesUrl: null,
+      engine: null,
+      trim: null,
+      transmission: null,
+    };
+
+    const pages: RecordedPageEntry[] = [
+      makePage(`${ORIGIN}/ogden-inventory/`, ownerHtml("1064", true)),
+      makePage(`${ORIGIN}/orem-inventory/`, ownerHtml("1065")),
+      makePage(`${ORIGIN}/orem-premium-inventory/`, premiumHtml("1065")),
+      makePage(`${ORIGIN}/invupdPremiumOrem.html`, scriptHtml("1065")),
+      makePage(`${ORIGIN}/1065_inventory.xml`, renderXml([oremCar]), "text/xml; charset=utf-8"),
+      makePage(`${ORIGIN}/search-inventory_orem.php`, renderMakeSelect(["HONDA"])),
+      makePage(`${ORIGIN}/search-inventory_orem.php?make=HONDA&model=`, renderMakeTable([oremCar])),
+    ];
+
+    let makePageCalls = 0;
+
+    const outageMirror = createInMemoryPhotoMirror({
+      fetchImpl: async () => new Response("Not Found", { status: 404 }),
+    });
+
+    const result = await Effect.runPromise(
+      replayRecordedRun({
+        definition: testSourceWithLowFloors(),
+        recording: { source: "utpap", day: DAY, runId: "utpap-legacy-and-500", pages },
+        photoMirror: outageMirror,
+        priorState: {
+          priorCountsByYard: new Map([["1065", 1]]),
+          priorVehiclesByYard: new Map([["1065", [priorOremCar]]]),
+        },
+        wrapFetch: (base) => async (input, init) => {
+          const url = input instanceof URL ? input.href : input;
+
+          if (url === `${ORIGIN}/search-inventory_orem.php?make=HONDA&model=`) {
+            makePageCalls += 1;
+
+            if (makePageCalls === 1) {
+              return new Response("Internal Server Error", { status: 500 });
+            }
+          }
+
+          return base(input, init);
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
+    expect(makePageCalls).toBe(2);
+    expect(outageMirror.downloadCount()).toBe(0);
+    expect(result.vehicles).toHaveLength(1);
+    expect(result.vehicles[0]?.vehicle.imageUrl).toBe(legacyOremUrl);
   });
 });

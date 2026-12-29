@@ -84,6 +84,7 @@ export interface TransportRegistry {
 
 export interface ChunkTransportSession {
   readonly cookiesByOrigin: Map<string, Map<string, string>>;
+  readonly formTokensByOrigin: Map<string, string>;
   readonly lastByLane: Map<string, number>;
   readonly chunkStartedAt: number;
   lastPhotoMirrorAt: number | null;
@@ -184,11 +185,86 @@ export function createChunkTransportSession(
 ): ChunkTransportSession {
   return {
     cookiesByOrigin: new Map(),
+    formTokensByOrigin: new Map(),
     lastByLane: new Map(Object.entries(initialLastByLane ?? {})),
     chunkStartedAt: startedAt,
     lastPhotoMirrorAt: null,
     bootstrapped: false,
   };
+}
+
+function decodeHtmlAttrValue(raw: string): string {
+  return raw.replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos);/giu, (entity, key: string) => {
+    const lower = key.toLowerCase();
+
+    if (lower === "amp") return "&";
+
+    if (lower === "lt") return "<";
+
+    if (lower === "gt") return ">";
+
+    if (lower === "quot") return '"';
+
+    if (lower === "apos") return "'";
+
+    if (lower.startsWith("#x")) {
+      const cp = Number.parseInt(lower.slice(2), 16);
+
+      return Number.isInteger(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : entity;
+    }
+
+    if (lower.startsWith("#")) {
+      const cp = Number.parseInt(lower.slice(1), 10);
+
+      return Number.isInteger(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : entity;
+    }
+
+    return entity;
+  });
+}
+
+function extractFormInputValue(html: string, fieldName: string): string | null {
+  for (const [tag] of html.matchAll(/<input\b[^>]*>/giu)) {
+    let name: string | null = null;
+    let value: string | null = null;
+
+    for (const m of tag
+      .slice(6)
+      .matchAll(/([^\s=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/gu)) {
+      const k = m[1]?.toLowerCase();
+      const v = m[2] ?? m[3] ?? m[4] ?? "";
+
+      if (k === "name") name = decodeHtmlAttrValue(v);
+      else if (k === "value") value = decodeHtmlAttrValue(v);
+    }
+
+    if (name === fieldName && value !== null && value.length > 0 && value.length <= 4096) {
+      return value;
+    }
+  }
+
+  return null;
+}
+
+function captureFormToken(
+  session: ChunkTransportSession,
+  url: string,
+  html: string,
+  fieldName: string | undefined,
+): void {
+  if (fieldName === undefined || html.length === 0) return;
+  const token = extractFormInputValue(html, fieldName);
+
+  if (token === null) return;
+  const origin = parseUrl(url)?.origin ?? url;
+  session.formTokensByOrigin.set(origin, token);
+}
+
+function injectFormToken(body: string, fieldName: string, token: string): string {
+  const params = new URLSearchParams(body);
+  params.set(fieldName, token);
+
+  return params.toString();
 }
 
 function captureCookies(
@@ -756,9 +832,16 @@ function executePageLoop<TOut, TReadError>(
         return { ...rawValue, bodyStream: wrappedStream };
       });
 
-    if (site.sessionBootstrap !== undefined && !session.bootstrapped) {
-      const boot = site.sessionBootstrap;
+    const boot = site.sessionBootstrap;
+    const tokenField = boot?.formTokenField;
+    const pageOrigin = parseUrl(page.url)?.origin ?? page.url;
 
+    const isTokenPost =
+      tokenField !== undefined &&
+      (page.method ?? "GET") === "POST" &&
+      page.contentType === "application/x-www-form-urlencoded";
+
+    if (boot !== undefined && tokenField === undefined && !session.bootstrapped) {
       const bootRaw = yield* sendBudgeted({
         url: boot.url,
         method: "GET",
@@ -774,6 +857,34 @@ function executePageLoop<TOut, TReadError>(
       }
 
       session.bootstrapped = true;
+    }
+
+    if (boot !== undefined && isTokenPost && !session.formTokensByOrigin.has(pageOrigin)) {
+      const bootRaw = yield* sendBudgeted({
+        url: boot.url,
+        method: "GET",
+        headers: { "user-agent": resolveUserAgent(site), accept: "text/html" },
+      });
+
+      captureCookies(session, bootRaw.finalUrl, bootRaw.headers, bootRaw.setCookies);
+
+      if (!boot.acceptStatuses.includes(bootRaw.status)) {
+        return yield* Effect.fail(
+          httpErr(bootRaw.status, bootRaw.finalUrl, `Bootstrap HTTP ${bootRaw.status}.`),
+        );
+      }
+
+      captureFormToken(session, bootRaw.finalUrl, bootRaw.body, tokenField);
+
+      if (!session.formTokensByOrigin.has(pageOrigin)) {
+        return yield* Effect.fail(
+          httpErr(
+            bootRaw.status,
+            bootRaw.finalUrl,
+            `Bootstrap response missing form token "${tokenField}".`,
+          ),
+        );
+      }
     }
 
     let attempt = 0;
@@ -856,12 +967,19 @@ function executePageLoop<TOut, TReadError>(
         hdrs.set("pragma", "no-cache");
       }
 
+      const liveToken = isTokenPost ? session.formTokensByOrigin.get(pageOrigin) : undefined;
+
+      const wireBody =
+        liveToken !== undefined && tokenField !== undefined && page.body !== undefined
+          ? injectFormToken(page.body, tokenField, liveToken)
+          : page.body;
+
       const res = yield* Effect.result(
         sendBudgeted({
           url: page.url,
           method: page.method ?? "GET",
           headers: Object.fromEntries(hdrs),
-          body: page.body,
+          body: wireBody,
           timeoutMs: page.timeoutMs,
           followRedirects: page.followRedirects,
           allowCrossHostRedirect: page.allowCrossHostRedirect,
@@ -881,12 +999,20 @@ function executePageLoop<TOut, TReadError>(
       const failure = classifyResponse(raw, page, site, limits, now());
 
       if (failure !== null) {
+        if (isTokenPost && (raw.status === 400 || raw.status === 403)) {
+          session.formTokensByOrigin.delete(pageOrigin);
+        }
+
         if (rawStream !== undefined) {
           yield* Effect.promise(() => rawStream.cancel());
         }
 
         yield* retryOrFail(failure);
         continue;
+      }
+
+      if (tokenField !== undefined && raw.status >= 200 && raw.status < 300) {
+        captureFormToken(session, raw.finalUrl, raw.body, tokenField);
       }
 
       const rawCf = getHeader(raw.headers, "cf-cache-status")?.trim() ?? "";
