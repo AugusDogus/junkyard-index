@@ -233,11 +233,9 @@ function makeRecording(pages: readonly RecordedPageEntry[]): RecordedRun {
 }
 
 describe("Pull-N-Save unified-engine source", () => {
-  test("shares single source of truth with pullnsave/yard.ts", () => {
+  test("keeps reviewed yard definitions in sync with pullnsave/yard.ts", () => {
     expect(pullNSaveYards).toHaveLength(8);
-    expect(pullNSaveYards.map((entry) => entry.yard.code)).toEqual(
-      PULLNSAVE_KNOWN_YARDS.map((entry) => entry.yard.code),
-    );
+    expect(pullNSaveYards).toEqual(PULLNSAVE_KNOWN_YARDS.map(({ yard }) => ({ yard })));
   });
 
   test("streams multi-yard pages, maps canonical fields, dedupes VINs, and warns on skipped store 8", async () => {
@@ -511,7 +509,7 @@ describe("Pull-N-Save unified-engine source", () => {
     expect(seenUserAgents.get(SEARCH_URL)).toContain("Mozilla/5.0");
   });
 
-  test("accepts terminal empty page after an exact 100-row page and skips all-unlisted intermediate pages", async () => {
+  test("accepts confirmed terminal empty page after an exact 100-row page and skips all-unlisted intermediate pages", async () => {
     const page1 = Array.from({ length: 100 }, (_, i) =>
       makeRawRow({ astStoreNumber: 5, stockId: `STK1${i}-5`, vin: makeValidVin(i + 1) }),
     );
@@ -528,12 +526,13 @@ describe("Pull-N-Save unified-engine source", () => {
           searchPageEntry(1, page1),
           searchPageEntry(2, page2UnlistedOnly),
           searchPageEntry(3, []),
+          searchPageEntry(4, []),
         ]),
       }),
     );
 
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
-    expect(res.requestsServed).toBe(4);
+    expect(res.requestsServed).toBe(5);
     expect(res.vehicles).toHaveLength(100);
     expect(res.warnings).toContain(
       "Pull-N-Save yard 8: skipped 100 vehicles because it is not listed in the current public inventory selector.",
@@ -542,6 +541,63 @@ describe("Pull-N-Save unified-engine source", () => {
     if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
       const outcome = res.finalOutcome.outcomes[0];
       expect(outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)).toBe(true);
+    }
+  });
+
+  test("fails closed when a yard has 140 cars and page 3 falsely returns empty after a full page", async () => {
+    const twoYardHtml = `
+      <select id="pns_yard">
+        <option value="0">All Yards</option>
+        <option value="1">Pull N Save - Salt Lake City</option>
+        <option value="5">Pull N Save - Gilbert</option>
+      </select>
+      <script>var pns_inventory_sf_ajax = {"nonce":"nonce-123"};</script>
+    `;
+
+    const page1 = [
+      ...Array.from({ length: 50 }, (_, i) =>
+        makeRawRow({ astStoreNumber: 5, stockId: `STKG1-${i}`, vin: makeValidVin(i + 1) }),
+      ),
+      ...Array.from({ length: 50 }, (_, i) =>
+        makeRawRow({ astStoreNumber: 1, stockId: `STKS1-${i}`, vin: makeValidVin(200 + i) }),
+      ),
+    ];
+
+    const page2 = [
+      ...Array.from({ length: 50 }, (_, i) =>
+        makeRawRow({ astStoreNumber: 5, stockId: `STKG2-${i}`, vin: makeValidVin(51 + i) }),
+      ),
+      ...Array.from({ length: 50 }, (_, i) =>
+        makeRawRow({ astStoreNumber: 1, stockId: `STKS2-${i}`, vin: makeValidVin(250 + i) }),
+      ),
+    ];
+
+    const page4 = Array.from({ length: 40 }, (_, i) =>
+      makeRawRow({ astStoreNumber: 5, stockId: `STKG4-${i}`, vin: makeValidVin(101 + i) }),
+    );
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: PULLNSAVE_SOURCE,
+        recording: makeRecording([
+          htmlPage(INVENTORY_URL, twoYardHtml),
+          searchPageEntry(1, page1),
+          searchPageEntry(2, page2),
+          searchPageEntry(3, []),
+          searchPageEntry(4, page4),
+        ]),
+        maxTransientAdvances: 0,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(res.finalOutcome)).toBe(true);
+    expect(res.requestsServed).toBe(5);
+    expect(res.vehicles).toHaveLength(0);
+
+    if (ChunkRunOutcome.$is("Failed")(res.finalOutcome)) {
+      expect(res.finalOutcome.reason).toContain(
+        "after empty page 3 following a full 100-record page",
+      );
     }
   });
 
@@ -866,7 +922,6 @@ describe("Pull-N-Save unified-engine source", () => {
     ["missing value", YARD_LIST_HTML.replace('value="9"', 'data-value="9"'), 200],
     ["missing bootstrap", YARD_LIST_HTML.replace(/<script>[\s\S]*?<\/script>/u, ""), 200],
     ["unclosed comment", `${YARD_LIST_HTML}<!--`, 200],
-    ["HTTP 206 partial response", YARD_LIST_HTML, 206],
   ] as const)(
     "fails closed before inventory requests on malformed directory (%s)",
     async (label, html, status) => {
@@ -883,6 +938,24 @@ describe("Pull-N-Save unified-engine source", () => {
       expect(res.vehicles, label).toHaveLength(0);
     },
   );
+
+  test("rejects HTTP 206 partial directory response at transport before any inventory request", async () => {
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: PULLNSAVE_SOURCE,
+        recording: makeRecording([htmlPage(INVENTORY_URL, YARD_LIST_HTML, 206)]),
+        maxTransientAdvances: 0,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("RetryLater")(res.finalOutcome)).toBe(true);
+    expect(res.requestsServed).toBe(1);
+    expect(res.vehicles).toHaveLength(0);
+
+    if (ChunkRunOutcome.$is("RetryLater")(res.finalOutcome)) {
+      expect(res.finalOutcome.reason).toContain("HTTP 206");
+    }
+  });
 
   test("rejects malformed vehicles, drops departed priors, and keeps valid-VIN rejected priors", async () => {
     const liveVins = Array.from({ length: 10 }, (_, i) => makeValidVin(i + 1));

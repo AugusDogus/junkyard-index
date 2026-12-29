@@ -257,10 +257,9 @@ type CentroidCoords = {
   readonly lng: number;
 };
 
-type ShortPageMark = {
-  readonly pageNumber: number;
-  readonly count: number;
-};
+type SearchTailCheck =
+  | { readonly kind: "after-short"; readonly pageNumber: number; readonly count: number }
+  | { readonly kind: "after-full-empty"; readonly pageNumber: number };
 
 type PullNSaveState = {
   readonly challengeAttempts: number;
@@ -270,7 +269,7 @@ type PullNSaveState = {
   readonly pendingGeoByKey: Readonly<Record<string, PendingYardGeo>>;
   readonly discoveredCentroidByCode: Readonly<Record<string, CentroidCoords>>;
   readonly skippedByStore: Readonly<Record<string, number>>;
-  readonly shortPageSeen: ShortPageMark | null;
+  readonly tailCheck: SearchTailCheck | null;
 };
 
 function optionalText(value: string | null | undefined): string | null {
@@ -516,7 +515,7 @@ function readDirectory(
       pendingGeoByKey: {},
       discoveredCentroidByCode: {},
       skippedByStore: {},
-      shortPageSeen: null,
+      tailCheck: null,
     },
   };
 }
@@ -719,6 +718,19 @@ function readSearchPage(
       throw new Error("Pull-N-Save returned an empty inventory catalog.");
     }
 
+    if (state.tailCheck === null) {
+      // Probe one more page after a full-page -> empty transition so a transient
+      // empty response mid-catalog cannot silently truncate trailing vehicles.
+      return {
+        empty: { kind: "confirmed-empty" },
+        next: [searchPage(pageNumber + 1)],
+        state: {
+          ...state,
+          tailCheck: { kind: "after-full-empty", pageNumber },
+        },
+      };
+    }
+
     const warnings = buildSkippedStoreWarnings(state);
 
     return warnings.length > 0
@@ -726,9 +738,15 @@ function readSearchPage(
       : { empty: { kind: "confirmed-empty" } };
   }
 
-  if (state.shortPageSeen !== null) {
+  if (state.tailCheck !== null) {
+    if (state.tailCheck.kind === "after-short") {
+      throw new Error(
+        `Pull-N-Save page ${pageNumber} returned ${records.length} records after short page ${state.tailCheck.pageNumber} (${state.tailCheck.count}/${PAGE_SIZE} records); refusing potentially truncated catalog.`,
+      );
+    }
+
     throw new Error(
-      `Pull-N-Save page ${pageNumber} returned ${records.length} records after short page ${state.shortPageSeen.pageNumber} (${state.shortPageSeen.count}/${PAGE_SIZE} records); refusing potentially truncated catalog.`,
+      `Pull-N-Save page ${pageNumber} returned ${records.length} records after empty page ${state.tailCheck.pageNumber} following a full ${PAGE_SIZE}-record page; refusing potentially truncated catalog.`,
     );
   }
 
@@ -739,7 +757,9 @@ function readSearchPage(
   // Always request one confirmation page after a short (<100) page so a mid-catalog
   // short response on the final yard cannot silently truncate inventory.
   const next = [searchPage(pageNumber + 1)];
-  const shortPageSeen = records.length < PAGE_SIZE ? { pageNumber, count: records.length } : null;
+
+  const tailCheck: SearchTailCheck | null =
+    records.length < PAGE_SIZE ? { kind: "after-short", pageNumber, count: records.length } : null;
 
   const cars: Engine.RawRowObservation<PullNSaveRow>[] = [];
   let skippedUpdated = false;
@@ -772,9 +792,7 @@ function readSearchPage(
   }
 
   const nextState =
-    skippedUpdated || shortPageSeen !== null
-      ? { ...state, skippedByStore, shortPageSeen }
-      : undefined;
+    skippedUpdated || tailCheck !== null ? { ...state, skippedByStore, tailCheck } : undefined;
 
   return cars.length === 0
     ? { empty: { kind: "confirmed-empty" }, next, state: nextState }
@@ -800,7 +818,7 @@ export const PULLNSAVE_SOURCE: Engine.SourceDefinition<PullNSaveRow, PullNSaveSt
       pendingGeoByKey: {},
       discoveredCentroidByCode: {},
       skippedByStore: {},
-      shortPageSeen: null,
+      tailCheck: null,
     },
   }),
   read(page, body, ctx) {

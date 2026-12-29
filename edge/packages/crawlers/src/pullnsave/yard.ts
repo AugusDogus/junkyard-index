@@ -1,5 +1,95 @@
-import { PULLNSAVE_KNOWN_YARDS } from "../sources/pullnsave.ts";
+const reviewed = [
+  [
+    "PNS-SLC",
+    "Salt Lake City",
+    "Salt Lake City",
+    "UT",
+    "84128",
+    "6980 W 2100 S",
+    40.72602,
+    -112.03428,
+  ],
+  [
+    "PNS-PHX-SOUTH",
+    "Phoenix South",
+    "Phoenix",
+    "AZ",
+    "85009",
+    "504 S 27th Ave",
+    33.4432201,
+    -112.1194517,
+  ],
+  [
+    "PNS-GLENDALE",
+    "Glendale",
+    "Glendale",
+    "AZ",
+    "85303",
+    "6841 W Northern Ave",
+    33.5520903,
+    -112.2064802,
+  ],
+  [
+    "PNS-PHX-NORTH",
+    "Phoenix North",
+    "Phoenix",
+    "AZ",
+    "85009",
+    "320 S 27th Ave",
+    33.4451272,
+    -112.1206582,
+  ],
+  ["PNS-GILBERT", "Gilbert", "Gilbert", "AZ", "85233", "623 N Cooper Rd", 33.3612596, -111.8052413],
+  [
+    "PNS-SPRINGVILLE",
+    "Springville",
+    "Springville",
+    "UT",
+    "84663",
+    "615 W 1600 South",
+    40.1446158,
+    -111.6448188,
+  ],
+  [
+    "PNS-TUCSON",
+    "Tucson",
+    "Tucson",
+    "AZ",
+    "85756",
+    "6671 E Littletown Rd",
+    32.1341406,
+    -110.8529162,
+  ],
+  [
+    "PNS-RIVERSIDE",
+    "Riverside",
+    "Riverside",
+    "CA",
+    "92507",
+    "1944 Spruce St",
+    33.9902029,
+    -117.3533075,
+  ],
+] as const;
 
-// Reviewed physical locations from the unified Pull-N-Save source registry. Eligibility
+// Reviewed physical locations from the legacy provider registry. Eligibility
 // still comes from each public selector response, never from an API row alone.
-export const pullNSaveYards = PULLNSAVE_KNOWN_YARDS.map(({ yard }) => ({ yard }));
+export const pullNSaveYards = reviewed.map(
+  ([code, label, city, state, postalCode, address, lat, lng]) => ({
+    yard: {
+      source: "pullnsave" as const,
+      code,
+      name: `Pull N Save - ${label}`,
+      operator: "Pull-N-Save",
+      city,
+      state,
+      postalCode,
+      address,
+      lat,
+      lng,
+      phone: null,
+      email: null,
+      websiteUrl: null,
+    },
+  }),
+);
