@@ -1066,4 +1066,325 @@ describe("Row52 unified-engine source", () => {
       }
     }
   });
+
+  test("requests the extra page when mid-crawl additions push @odata.count past a 1,000 multiple", async () => {
+    const ids = [39, 40];
+
+    const page0 = Array.from({ length: 1000 }, (_, i) =>
+      makeVehicleRecord(i + 1, ids[i % 2] ?? 39, { vin: makeVin(i + 1) }),
+    );
+
+    const page1 = Array.from({ length: 1000 }, (_, i) =>
+      makeVehicleRecord(1001 + i, ids[i % 2] ?? 39, { vin: makeVin(1001 + i) }),
+    );
+
+    const page2 = [
+      makeVehicleRecord(2001, 39, { vin: makeVin(2001) }),
+      makeVehicleRecord(2002, 40, { vin: makeVin(2002) }),
+    ];
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ROW52_SOURCE,
+        recording: makeRecording([
+          makeJsonPage(locationUrl(0), {
+            "@odata.context": "locations",
+            "@odata.count": 2,
+            value: ids.map((id) => makeLocationRecord(id)),
+          }),
+          makeJsonPage(vehicleUrl(ids, 0), {
+            "@odata.context": "vehicles",
+            "@odata.count": 2000,
+            value: page0,
+          }),
+          makeJsonPage(vehicleUrl(ids, 1000), {
+            "@odata.context": "vehicles",
+            "@odata.count": 2002,
+            value: page1,
+          }),
+          makeJsonPage(vehicleUrl(ids, 2000), {
+            "@odata.context": "vehicles",
+            "@odata.count": 2002,
+            value: page2,
+          }),
+        ]),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.requestsServed).toBe(4);
+    expect(res.vehicles).toHaveLength(2002);
+
+    if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
+      expect(
+        res.finalOutcome.outcomes.every((o) => VerifiedYardOutcomes.$is("AcceptedYard")(o)),
+      ).toBe(true);
+    }
+  });
+
+  test("completes cleanly when a group shrinks from 1,001 to 1,000 on an empty last page (with and without prior data)", async () => {
+    // 20-yard roster (Group 0: 19 yards, Group 1: 1 yard) so Group 0 hits an empty last page
+    // while Group 1 is still queued (allGroupsCompleted is still false on that page).
+    const ids = Array.from({ length: 20 }, (_, i) => i + 1);
+    const group0Ids = ids.slice(0, 19);
+    const group1Ids = ids.slice(19);
+
+    const group0Page0 = Array.from({ length: 1000 }, (_, i) =>
+      makeVehicleRecord(i + 1, group0Ids[i % 19] ?? 1, { vin: makeVin(i + 1) }),
+    );
+
+    const group1Page0 = [makeVehicleRecord(2001, 20, { vin: makeVin(2001) })];
+
+    const recording = makeRecording([
+      makeJsonPage(locationUrl(0), {
+        "@odata.context": "locations",
+        "@odata.count": 20,
+        value: ids.map((id) => makeLocationRecord(id)),
+      }),
+      makeJsonPage(vehicleUrl(group0Ids, 0), {
+        "@odata.context": "vehicles",
+        "@odata.count": 1001,
+        value: group0Page0,
+      }),
+      makeJsonPage(vehicleUrl(group0Ids, 1000), {
+        "@odata.context": "vehicles",
+        "@odata.count": 1000,
+        value: [],
+      }),
+      makeJsonPage(vehicleUrl(group1Ids, 0), {
+        "@odata.context": "vehicles",
+        "@odata.count": 1,
+        value: group1Page0,
+      }),
+    ]);
+
+    // 1. Without prior data: must complete cleanly instead of holding yards for unconfirmed empty.
+    const noPriorRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ROW52_SOURCE,
+        recording,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(noPriorRes.finalOutcome)).toBe(true);
+    expect(noPriorRes.vehicles).toHaveLength(1001);
+
+    if (ChunkRunOutcome.$is("Complete")(noPriorRes.finalOutcome)) {
+      expect(noPriorRes.finalOutcome.outcomes).toHaveLength(20);
+      expect(
+        noPriorRes.finalOutcome.outcomes.every((o) => VerifiedYardOutcomes.$is("AcceptedYard")(o)),
+      ).toBe(true);
+    }
+
+    // 2. With departed prior vehicles: 0 departed cars kept across all yards.
+    const makePrior = (vin: string, code: string): CensusVehicle => ({
+      source: "row52",
+      vin,
+      year: 2005,
+      make: "Honda",
+      model: "Civic",
+      color: "Black",
+      stockNumber: "B9999999",
+      imageUrl: null,
+      availableDate: "2026-12-27T12:00:00Z",
+      locationCode: code,
+      locationName: `PICK-n-PULL Yard ${code}`,
+      locationCity: "Sacramento",
+      state: "California",
+      stateAbbr: "CA",
+      lat: 38.71962,
+      lng: -121.32558,
+      section: null,
+      row: "14",
+      space: "A2",
+      detailsUrl: `https://row52.com/Vehicle/Index/${vin}`,
+      partsUrl: "",
+      pricesUrl: "",
+      engine: null,
+      trim: null,
+      transmission: null,
+    });
+
+    const departedYard1 = makePrior("1G1ZB5ST0LF900011", "1");
+    const departedYard20 = makePrior("1G1ZB5ST0LF900020", "20");
+
+    const withPriorRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ROW52_SOURCE,
+        recording,
+        priorState: {
+          priorCountsByYard: new Map([
+            ["1", 53],
+            ["20", 1],
+          ]),
+          priorVehiclesByYard: new Map([
+            ["1", [departedYard1]],
+            ["20", [departedYard20]],
+          ]),
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(withPriorRes.finalOutcome)).toBe(true);
+    expect(withPriorRes.vehicles).toHaveLength(1001);
+    expect(withPriorRes.vehicles.some((e) => e.vehicle.vin === departedYard1.vin)).toBe(false);
+    expect(withPriorRes.vehicles.some((e) => e.vehicle.vin === departedYard20.vin)).toBe(false);
+
+    if (ChunkRunOutcome.$is("Complete")(withPriorRes.finalOutcome)) {
+      for (const o of withPriorRes.finalOutcome.outcomes) {
+        expect(VerifiedYardOutcomes.$is("AcceptedYard")(o)).toBe(true);
+
+        if (VerifiedYardOutcomes.$is("AcceptedYard")(o)) {
+          expect(o.keptVehicles).toHaveLength(0);
+        }
+      }
+    }
+  });
+
+  test("fails closed when the location directory returns fewer rows than @odata.count", async () => {
+    const singlePageShort = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ROW52_SOURCE,
+        recording: makeRecording([
+          makeJsonPage(locationUrl(0), {
+            "@odata.context": "locations",
+            "@odata.count": 50,
+            value: [makeLocationRecord(39), makeLocationRecord(40)],
+          }),
+        ]),
+        maxTransientAdvances: 0,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(singlePageShort.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(singlePageShort.finalOutcome)) {
+      expect(singlePageShort.finalOutcome.reason).toContain("location directory ended early");
+    }
+
+    const firstHundred = Array.from({ length: 100 }, (_, i) => makeLocationRecord(i + 1));
+
+    const multiPageShort = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ROW52_SOURCE,
+        recording: makeRecording([
+          makeJsonPage(locationUrl(0), {
+            "@odata.context": "locations",
+            "@odata.count": 105,
+            value: firstHundred,
+          }),
+          makeJsonPage(locationUrl(100), {
+            "@odata.context": "locations",
+            value: [makeLocationRecord(101)],
+          }),
+        ]),
+        maxTransientAdvances: 0,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(multiPageShort.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(multiPageShort.finalOutcome)) {
+      expect(multiPageShort.finalOutcome.reason).toContain("location directory ended early");
+    }
+  });
+
+  test("recovers from transient 503 and deferred 429 across checkpoint resume, and fails closed on persistent 403", async () => {
+    const ids = [39, 40];
+
+    const page0 = Array.from({ length: 1000 }, (_, i) =>
+      makeVehicleRecord(i + 1, ids[i % 2] ?? 39, { vin: makeVin(i + 1) }),
+    );
+
+    const page1 = [makeVehicleRecord(1001, 39, { vin: makeVin(1001) })];
+
+    const page0Url = vehicleUrl(ids, 0);
+    const page1Url = vehicleUrl(ids, 1000);
+    let saw503 = false;
+    let saw429 = false;
+    let dirCalls = 0;
+
+    const recovered = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ROW52_SOURCE,
+        recording: makeRecording([
+          makeJsonPage(locationUrl(0), {
+            "@odata.context": "locations",
+            "@odata.count": 2,
+            value: ids.map((id) => makeLocationRecord(id)),
+          }),
+          makeJsonPage(page0Url, {
+            "@odata.context": "vehicles",
+            "@odata.count": 1001,
+            value: page0,
+          }),
+          makeJsonPage(page1Url, {
+            "@odata.context": "vehicles",
+            "@odata.count": 1001,
+            value: page1,
+          }),
+        ]),
+        wrapFetch: (baseFetch) => async (input, init) => {
+          const url = input instanceof URL ? input.href : input;
+
+          if (url === locationUrl(0)) dirCalls += 1;
+
+          if (url === page0Url && !saw503) {
+            saw503 = true;
+
+            return new Response("Service Unavailable", { status: 503 });
+          }
+
+          if (url === page1Url && !saw429) {
+            saw429 = true;
+
+            return new Response("Too Many Requests", {
+              status: 429,
+              headers: { "retry-after": "120" },
+            });
+          }
+
+          return baseFetch(input, init);
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(recovered.finalOutcome)).toBe(true);
+    expect(saw503).toBe(true);
+    expect(saw429).toBe(true);
+    expect(dirCalls).toBe(1);
+    expect(recovered.deferCount).toBe(1);
+    expect(recovered.chunksExecuted).toBe(2);
+    expect(recovered.vehicles).toHaveLength(1001);
+
+    // Persistent HTTP 403 fails closed without publishing partial inventory.
+    const blocked = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ROW52_SOURCE,
+        recording: makeRecording([
+          makeJsonPage(locationUrl(0), {
+            "@odata.context": "locations",
+            "@odata.count": 2,
+            value: ids.map((id) => makeLocationRecord(id)),
+          }),
+        ]),
+        maxTransientAdvances: 0,
+        wrapFetch: (baseFetch) => async (input, init) => {
+          const url = input instanceof URL ? input.href : input;
+
+          if (url === page0Url) {
+            return new Response("Forbidden", { status: 403 });
+          }
+
+          return baseFetch(input, init);
+        },
+      }),
+    );
+
+    expect(
+      ChunkRunOutcome.$is("Failed")(blocked.finalOutcome) ||
+        ChunkRunOutcome.$is("RetryLater")(blocked.finalOutcome),
+    ).toBe(true);
+    expect(blocked.vehicles).toHaveLength(0);
+  });
 });

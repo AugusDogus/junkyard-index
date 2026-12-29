@@ -159,6 +159,7 @@ type Row52GroupState = {
 
 type Row52State = {
   readonly directoryTotalCount: number | null;
+  readonly directoryRowsRead: number;
   readonly locations: Readonly<Record<string, Row52StoredLocation>>;
   readonly groups: readonly Row52GroupState[];
 };
@@ -185,6 +186,7 @@ export interface Row52VehicleRow {
 
 const INITIAL_STATE: Row52State = {
   directoryTotalCount: null,
+  directoryRowsRead: 0,
   locations: {},
   groups: [],
 };
@@ -467,6 +469,8 @@ export function createRow52Source(options?: {
         const directoryTotalCount =
           ctx.state.directoryTotalCount ?? decoded["@odata.count"] ?? null;
 
+        const directoryRowsRead = ctx.state.directoryRowsRead + decoded.value.length;
+
         const locationMap = new Map<string, Row52StoredLocation>(
           Object.entries(ctx.state.locations),
         );
@@ -511,10 +515,17 @@ export function createRow52Source(options?: {
             next: [locationPageRequest(nextSkip)],
             state: {
               directoryTotalCount,
+              directoryRowsRead,
               locations: nextLocations,
               groups: [],
             },
           };
+        }
+
+        if (directoryTotalCount !== null && directoryRowsRead < directoryTotalCount) {
+          throw new Error(
+            `Row52 location directory ended early: read ${directoryRowsRead} rows against @odata.count ${directoryTotalCount}.`,
+          );
         }
 
         const sortedLocations = [...locationMap.values()].sort((a, b) => a.id - b.id);
@@ -540,6 +551,7 @@ export function createRow52Source(options?: {
           next: nextPages,
           state: {
             directoryTotalCount,
+            directoryRowsRead,
             locations: nextLocations,
             groups,
           },
@@ -554,12 +566,15 @@ export function createRow52Source(options?: {
       }
 
       const decoded = decodeVehiclesResponse(body.body);
+      const pageCount = decoded["@odata.count"];
 
-      if (skip === 0 && decoded["@odata.count"] === undefined) {
+      if (skip === 0 && pageCount === undefined) {
         throw new Error(`Row52 vehicle group ${groupIndex} page skip=0 omitted @odata.count.`);
       }
 
-      const totalCount = group.totalCount ?? decoded["@odata.count"] ?? null;
+      const totalCount =
+        pageCount === undefined ? group.totalCount : Math.max(group.totalCount ?? 0, pageCount);
+
       const rowsRead = group.rowsRead + decoded.value.length;
       const followingSkip = skip + VEHICLE_PAGE_SIZE;
 
@@ -655,16 +670,13 @@ export function createRow52Source(options?: {
           ? { [String(singleTrailingYardId)]: totalCount }
           : undefined;
 
-      const singleYardConfirmedEmpty =
-        page.yardCode !== undefined && totalCount === 0 && decoded.value.length === 0;
+      const emptyLastPage = groupComplete && decoded.value.length === 0;
 
       const multiYardConfirmedEmpty =
         page.yardCode === undefined && allGroupsCompleted && allGroupsAccounted;
 
       const empty: Engine.EmptyPageSignal | undefined =
-        singleYardConfirmedEmpty || multiYardConfirmedEmpty
-          ? { kind: "confirmed-empty" }
-          : undefined;
+        emptyLastPage || multiYardConfirmedEmpty ? { kind: "confirmed-empty" } : undefined;
 
       const totalYards = Object.keys(ctx.state.locations).length;
 
