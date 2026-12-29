@@ -35,7 +35,16 @@ jobs:
         working-directory: edge
         run: bun install --frozen-lockfile
 
+      - name: Restore orphan reaper failure state
+        uses: actions/cache/restore@v4.3.0
+        with:
+          path: edge/apps/hosted/cloud/.orphan-reaper-state.json
+          key: orphan-reaper-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            orphan-reaper-state-
+
       - name: Reap orphaned PR previews
+        id: reap
         timeout-minutes: 25
         working-directory: edge/apps/hosted/cloud
         env:
@@ -51,12 +60,37 @@ jobs:
             bun scripts/cleanup-orphan-previews.ts
           fi
 
-      - name: Notify T3 ops webhook on orphan cleanup failure
-        if: failure()
+      - name: Save orphan reaper failure state
+        if: always() && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+        continue-on-error: true
+        uses: actions/cache/save@v4.3.0
+        with:
+          path: edge/apps/hosted/cloud/.orphan-reaper-state.json
+          key: orphan-reaper-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Notify T3 ops webhook on orphan cleanup failure or leftover previews
+        if: failure() || steps.reap.outputs.needs_attention == 'true'
         working-directory: edge/apps/hosted/cloud
         env:
           JUNKYARD_OPS_WEBHOOK_URL: ${{ secrets.JUNKYARD_OPS_WEBHOOK_URL }}
           JUNKYARD_OPS_WEBHOOK_SECRET: ${{ secrets.JUNKYARD_OPS_WEBHOOK_SECRET }}
-        run: >-
-          bun run ops:webhook preview.cleanup_failed "orphan-reaper-${GITHUB_RUN_ID}"
-          "{\"stage\":\"orphan-reaper\",\"runUrl\":\"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+          REAP_OUTCOME: ${{ steps.reap.outcome }}
+          REAP_SUMMARY: ${{ steps.reap.outputs.summary }}
+          REAP_FAILED_STAGES: ${{ steps.reap.outputs.failed_stages }}
+          REAP_STUCK_STAGES: ${{ steps.reap.outputs.stuck_stages }}
+          REAP_DEFERRED_COUNT: ${{ steps.reap.outputs.deferred_count }}
+        run: |
+          PAYLOAD=$(bun -e '
+            const splitStages = (value) => (value ? value.split(",").filter(Boolean) : []);
+            const payload = {
+              stage: "orphan-reaper",
+              runUrl: `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`,
+              outcome: process.env.REAP_OUTCOME || "unknown",
+              summary: process.env.REAP_SUMMARY || undefined,
+              failedStages: splitStages(process.env.REAP_FAILED_STAGES),
+              stuckStages: splitStages(process.env.REAP_STUCK_STAGES),
+              deferredCount: Number(process.env.REAP_DEFERRED_COUNT || "0"),
+            };
+            console.log(JSON.stringify(payload));
+          ')
+          bun run ops:webhook preview.cleanup_failed "orphan-reaper-${GITHUB_RUN_ID}" "$PAYLOAD"
