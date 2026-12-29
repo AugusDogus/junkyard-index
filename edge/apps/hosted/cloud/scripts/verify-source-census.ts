@@ -243,6 +243,14 @@ const verify = Effect.gen(function* () {
   assert(Result.isFailure(yield* Effect.result(reconcileAcceptedYardDirectory(proof))));
   yield* sql`UPDATE inventory.vehicle SET location_code=CASE location_code WHEN 'A' THEN 'B' ELSE 'A' END
     WHERE vin IN ('VIN00000','VIN00001')`;
+  // The repair counts every yard, so it notices a live yard of another source that the directory lacks.
+  yield* sql`INSERT INTO inventory.yard(source,code,name,city,state,updated_at)
+    VALUES('pullapart','other','Other','Dayton','OH',0)`;
+  yield* sql`INSERT INTO inventory.vehicle SELECT (jsonb_populate_record(v,
+    '{"vin":"OTHER","source":"pullapart","location_code":"other"}')).* FROM inventory.vehicle v WHERE vin='VIN00001'`;
+  const incomplete = yield* Effect.flip(reconcileAcceptedYardDirectory(proof));
+  assert.match(String(incomplete), /pullapart:other/u);
+  yield* sql`DELETE FROM inventory.vehicle WHERE vin='OTHER'`;
   const applied = yield* reconcileAcceptedYardDirectory(proof);
   assert.equal(applied.vehicles, 5000);
   const repaired = yield* readDirectoryFixture;
@@ -265,6 +273,12 @@ const verify = Effect.gen(function* () {
       'last_seen_at',${missingSince - dayMs}::bigint,'missing_since_at',${missingSince}::bigint,'missing_run_count',3))).*
     FROM inventory.vehicle v WHERE vin='VIN00001'`;
 
+  // Another source's yard holds a car that the next crawl of this source finds.
+  yield* sql`UPDATE inventory.vehicle SET source='pullapart',location_code='other' WHERE vin='VIN00001'`;
+  yield* sql`UPDATE inventory.native_yard_directory SET inputs=inputs || (
+    SELECT jsonb_agg(i || '{"source":"pullapart","code":"other","name":"Other","count":1,"metadata":null}')
+    FROM jsonb_array_elements(inputs) i WHERE i->>'code'='B')`;
+
   for (const [index, day] of ["2026-08-12", "2026-08-13"].entries()) {
     const startedAt = start + (index + 1) * dayMs;
     const ordinaryClock = { commitStartedAt: startedAt + 1000, publishedAt: startedAt + 2000 };
@@ -275,6 +289,16 @@ const verify = Effect.gen(function* () {
     const receipt = yield* publishSourceCensus(identity);
     assert.deepEqual(yield* publishSourceCensus(identity), receipt);
     assert(receipt.committedAt > ordinaryClock.publishedAt);
+    assert.deepEqual(
+      yield* sql`SELECT i.source,i.code,i.count,i."departedAt" IS NOT NULL AS departed
+        FROM inventory.native_yard_directory,
+          jsonb_to_recordset(inputs) i(source text,code text,count int,"departedAt" float8)
+        WHERE i.code IN ('B','other') ORDER BY i.code`,
+      [
+        { source: "pyp", code: "B", count: 2500, departed: false },
+        { source: "pullapart", code: "other", count: 0, departed: true },
+      ],
+    );
     assert.equal((yield* previousSourceCensus("pyp")).publishedAt, ordinaryClock.publishedAt);
     assert.deepEqual(
       yield* sql`SELECT missing_run_count FROM inventory.vehicle WHERE vin='ABSENT'`,

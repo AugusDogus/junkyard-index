@@ -65,8 +65,8 @@ export const readSiteDirectory = Effect.fnUntraced(function* (now: number) {
   const sql = yield* SqlClient.SqlClient;
   const facts = yield* readSourcePublicationFacts(now);
 
-  // The publish step has already counted each yard and picked the car that names it, and
-  // refuses to commit when its count differs from the live cars.
+  // The publish step has already counted each yard it touched and picked the car that names it.
+  // A daily check compares every yard's count with its live cars.
   const yards = yield* Schema.decodeUnknownEffect(
     Schema.Array(
       Schema.Struct({ ...SiteYard.fields, arrivalsSince: Schema.NullOr(Schema.Finite) }),
