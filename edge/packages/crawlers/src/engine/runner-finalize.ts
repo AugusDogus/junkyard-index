@@ -21,10 +21,16 @@ import {
   type KeptVehicleRef,
   type KeptYardReason,
   type PriorRunSnapshot,
+  type RealVinConflictPolicy,
   type YardDefinition,
   type YardOutcome,
 } from "./public.ts";
-import { syntheticFacts, validCanonicalVin, type ChunkStepState } from "./runner-step.ts";
+import {
+  realVinIdentity,
+  syntheticFacts,
+  validCanonicalVin,
+  type ChunkStepState,
+} from "./runner-step.ts";
 
 interface YardCandidate {
   readonly yard: YardDefinition;
@@ -180,6 +186,173 @@ function matchSlicePrior(
       );
 }
 
+interface ConflictGraphNode {
+  readonly vins: readonly string[];
+  readonly dest: string | null;
+  readonly sig: string | null;
+  readonly isBad: boolean;
+  readonly entryIndex: number | null;
+}
+
+function collectQuarantinedRealVins<TState extends JsonValue | undefined>(
+  yardCode: string,
+  yardEntries: readonly StagedVehicleEntry[],
+  stepState: ChunkStepState<TState>,
+): Map<string, number> {
+  const nodes: ConflictGraphNode[] = [];
+  const byVin = new Map<string, number[]>();
+  const byDest = new Map<string, number[]>();
+
+  const addNode = (node: ConflictGraphNode) => {
+    const idx = nodes.length;
+    nodes.push(node);
+
+    for (const v of node.vins) {
+      const list = byVin.get(v);
+
+      if (list === undefined) byVin.set(v, [idx]);
+      else list.push(idx);
+    }
+
+    if (node.dest !== null) {
+      const list = byDest.get(node.dest);
+
+      if (list === undefined) byDest.set(node.dest, [idx]);
+      else list.push(idx);
+    }
+  };
+
+  for (let i = 0; i < yardEntries.length; i += 1) {
+    const entry = yardEntries[i];
+
+    if (entry === undefined || VehicleKey.isSynthetic(entry.vehicle.vin)) continue;
+
+    const vin = vinKey(entry.vehicle.vin);
+    const dest = entry.vehicle.detailsUrl?.trim() || null;
+
+    addNode({
+      vins: [vin],
+      dest,
+      sig: realVinIdentity(entry.vehicle).sig,
+      isBad: false,
+      entryIndex: i,
+    });
+  }
+
+  for (const bad of stepState.badRows) {
+    if (bad.yardCode !== yardCode) continue;
+
+    const vins: string[] = [];
+
+    if (bad.vin !== null && bad.vin.trim().length > 0 && !VehicleKey.isSynthetic(bad.vin)) {
+      vins.push(vinKey(bad.vin));
+    }
+
+    for (const extra of bad.extraVins ?? []) {
+      const k = vinKey(extra);
+
+      if (!VehicleKey.isSynthetic(extra) && !vins.includes(k)) vins.push(k);
+    }
+
+    const dest = bad.detailsUrl?.trim() || null;
+
+    if (vins.length === 0 && dest === null) continue;
+
+    addNode({
+      vins,
+      dest,
+      sig: null,
+      isBad: true,
+      entryIndex: null,
+    });
+  }
+
+  const quarantined = new Set<number>();
+
+  for (let i = 0; i < nodes.length; i += 1) {
+    if (nodes[i]?.isBad === true) quarantined.add(i);
+  }
+
+  for (const indices of byVin.values()) {
+    const sigs = new Set<string>();
+
+    for (const idx of indices) {
+      const sig = nodes[idx]?.sig;
+
+      if (sig !== null && sig !== undefined) sigs.add(sig);
+    }
+
+    if (sigs.size > 1) {
+      for (const idx of indices) quarantined.add(idx);
+    }
+  }
+
+  for (const indices of byDest.values()) {
+    const vins = new Set<string>();
+
+    for (const idx of indices) {
+      for (const v of nodes[idx]?.vins ?? []) vins.add(v);
+    }
+
+    if (vins.size > 1) {
+      for (const idx of indices) quarantined.add(idx);
+    }
+  }
+
+  const queue = [...quarantined];
+  const visitedKeys = new Set<string>();
+
+  for (let qi = 0; qi < queue.length; qi += 1) {
+    const idx = queue[qi];
+    const node = idx !== undefined ? nodes[idx] : undefined;
+
+    if (node === undefined) continue;
+
+    for (const v of node.vins) {
+      const vk = `v:${v}`;
+
+      if (visitedKeys.has(vk)) continue;
+      visitedKeys.add(vk);
+
+      for (const neighbor of byVin.get(v) ?? []) {
+        if (!quarantined.has(neighbor)) {
+          quarantined.add(neighbor);
+          queue.push(neighbor);
+        }
+      }
+    }
+
+    if (node.dest !== null) {
+      const dk = `d:${node.dest}`;
+
+      if (!visitedKeys.has(dk)) {
+        visitedKeys.add(dk);
+
+        for (const neighbor of byDest.get(node.dest) ?? []) {
+          if (!quarantined.has(neighbor)) {
+            quarantined.add(neighbor);
+            queue.push(neighbor);
+          }
+        }
+      }
+    }
+  }
+
+  const quarantinedCounts = new Map<string, number>();
+
+  for (const idx of quarantined) {
+    const node = nodes[idx];
+
+    if (node === undefined || node.isBad) continue;
+
+    for (const v of node.vins) {
+      quarantinedCounts.set(v, (quarantinedCounts.get(v) ?? 0) + 1);
+    }
+  }
+
+  return quarantinedCounts;
+}
+
 function evaluateYard<TState extends JsonValue | undefined>(
   yard: YardDefinition,
   yardEntries: readonly StagedVehicleEntry[],
@@ -188,6 +361,7 @@ function evaluateYard<TState extends JsonValue | undefined>(
   priorCount: number,
   sliceIndex: ReadonlyMap<string, readonly CensusVehicle[]>,
   notReadMaxRatio: number,
+  realVinConflictPolicy: RealVinConflictPolicy | undefined,
   emitWarning?: ((warning: string) => void) | undefined,
 ): YardCandidate | YardOutcome {
   const kept = (reason: KeptYardReason, detail: string, observedCount: number | null) =>
@@ -211,6 +385,11 @@ function evaluateYard<TState extends JsonValue | undefined>(
     k.startsWith(dupPrefix) ? [[k.slice(dupPrefix.length), facts] as const] : [],
   );
 
+  const quarantinedRealVins =
+    realVinConflictPolicy === "quarantine-on-identity-mismatch"
+      ? collectQuarantinedRealVins(yard.code, yardEntries, stepState)
+      : new Map<string, number>();
+
   let heldDuplicateRows = 0;
 
   for (const [rawVin, facts] of heldDuplicates) {
@@ -218,6 +397,14 @@ function evaluateYard<TState extends JsonValue | undefined>(
     const label = VehicleKey.isSynthetic(rawVin) ? "Duplicate yard ID" : "Conflicting real VIN";
     emitWarning?.(
       `${label} "${VehicleKey.parse(rawVin)?.idNorm ?? rawVin}" in yard "${yard.code}" (${facts.length} conflicting rows); holding all matching rows out.`,
+    );
+  }
+
+  for (const [qVin, count] of quarantinedRealVins) {
+    if (stepState.duplicateYardIds[`${dupPrefix}${qVin}`] !== undefined) continue;
+    heldDuplicateRows += count;
+    emitWarning?.(
+      `Conflicting real VIN "${qVin}" in yard "${yard.code}" (${count} conflicting rows); holding all matching rows out.`,
     );
   }
 
@@ -237,8 +424,12 @@ function evaluateYard<TState extends JsonValue | undefined>(
         prev ? { ...prev, vehicle: collapseSyntheticSighting(prev.vehicle, e.vehicle) } : e,
       );
     } else {
+      const canonicalKey = vinKey(e.vehicle.vin);
+
+      if (quarantinedRealVins.has(canonicalKey) || realVinsInRun.has(canonicalKey)) continue;
+
       byKey.set(`${key}::${byKey.size}`, e);
-      realVinsInRun.add(vinKey(e.vehicle.vin));
+      realVinsInRun.add(canonicalKey);
 
       const idNorm =
         e.vehicle.stockNumber !== null ? VehicleKey.normalizeYardId(e.vehicle.stockNumber) : null;
@@ -428,6 +619,29 @@ function evaluateYard<TState extends JsonValue | undefined>(
 
     keptDupPriors += keptForDup;
     uncoveredDuplicateRows += Math.max(0, count - keptForDup);
+  }
+
+  for (const [qVin, count] of quarantinedRealVins) {
+    if (stepState.duplicateYardIds[`${dupPrefix}${qVin}`] !== undefined) continue;
+
+    let keptForConflict = 0;
+
+    for (const pv of priorVehicles) {
+      if (
+        vinKey(pv.vin) === qVin &&
+        keepPrior(
+          pv.vin,
+          pv.year,
+          `Conflicting real VIN (${count} conflicting rows); preserving prior car.`,
+          "two-list-conflict",
+        )
+      ) {
+        keptForConflict += 1;
+      }
+    }
+
+    keptDupPriors += keptForConflict;
+    uncoveredDuplicateRows += Math.max(0, count - keptForConflict);
   }
 
   const totalLostVin = keptLostVin + keptDupLostVin;
@@ -621,6 +835,7 @@ export function finalizeRunYards<TState extends JsonValue | undefined>(input: {
   readonly partStore: EnginePartStore;
   readonly scope: RunKeyScope;
   readonly notReadMaxRatio?: number | undefined;
+  readonly realVinConflictPolicy?: RealVinConflictPolicy | undefined;
   readonly emitWarning?: ((warning: string) => void) | undefined;
 }): Effect.Effect<
   {
@@ -664,6 +879,7 @@ export function finalizeRunYards<TState extends JsonValue | undefined>(input: {
         priorCountOf(yard.code),
         sliceIndex,
         notReadMaxRatio,
+        input.realVinConflictPolicy,
         input.emitWarning,
       ),
     );

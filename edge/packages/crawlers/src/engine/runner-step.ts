@@ -82,8 +82,7 @@ export interface ChunkStepState<TState extends JsonValue | undefined> {
   readonly seenYardVins: Set<string>;
   readonly seenPartVins: Set<string>;
   readonly seenSyntheticByKey: Map<string, SyntheticFacts>;
-  readonly seenRealVinByKey: Map<string, RealVinIdentity>;
-  readonly seenRealDestByKey: Map<string, string>;
+  readonly seenRealSigsByKey: Map<string, Set<string>>;
   readonly rejectedDetails: RejectedVehicleDiagnostic[];
   readonly photoCheckFailures: Map<string, PhotoDiagnosticSummary>;
   readonly photoMirrorWarnings: Map<string, PhotoDiagnosticSummary>;
@@ -261,6 +260,10 @@ function isolateFailedPage<TRow, TState extends JsonValue | undefined>(
     sp.reason ??= detail;
     getPart(state.partRecords, page.yardCode, YARD_PART_KEY).pagesCompleted += 1;
 
+    if (sp.claimedTotal === null) {
+      holdYard(state.heldYards, page.yardCode, yardReason, detail);
+    }
+
     return done();
   }
 
@@ -332,10 +335,34 @@ function recordRejection<TState extends JsonValue | undefined>(
     (context?.partialVin ? validCanonicalVin(context.partialVin, hintYear) : null);
 
   const exactStock = context?.stockNumber?.trim() ? context.stockNumber.trim() : null;
+  const detailsUrl = context?.detailsUrl?.trim() ? context.detailsUrl.trim() : null;
+
+  const extraVins: string[] = [];
+
+  for (const rawExtra of context?.extraVins ?? []) {
+    const canonical = validCanonicalVin(rawExtra, hintYear);
+
+    if (canonical !== null && canonical !== exactVin && !extraVins.includes(canonical)) {
+      extraVins.push(canonical);
+    }
+  }
 
   for (const t of targets) {
     getPart(state.partRecords, t, partKey).rejectedOrBadRows += 1;
-    state.badRows.push({ yardCode: t, partKey, vin: exactVin, stockNumber: exactStock, reason });
+
+    let badRow: BadRowRecord = {
+      yardCode: t,
+      partKey,
+      vin: exactVin,
+      stockNumber: exactStock,
+      reason,
+    };
+
+    if (detailsUrl !== null) badRow = { ...badRow, detailsUrl };
+
+    if (extraVins.length > 0) badRow = { ...badRow, extraVins };
+
+    state.badRows.push(badRow);
   }
 }
 
@@ -471,76 +498,23 @@ function processCars<TRow, TState extends JsonValue | undefined>(
       syntheticVin === null &&
       definition.realVinConflictPolicy === "quarantine-on-identity-mismatch";
 
-    const realDestKey =
-      strictRealVin &&
-      stagedVehicle.detailsUrl !== null &&
-      stagedVehicle.detailsUrl.trim().length > 0
-        ? `${yard.code}::${stagedVehicle.detailsUrl.trim()}`
-        : null;
-
-    if (strictRealVin && realDestKey !== null) {
-      const prevDestVinKey = state.seenRealDestByKey.get(realDestKey);
-
-      if (prevDestVinKey !== undefined && prevDestVinKey !== yardVinKey) {
-        const currIdentity = realVinIdentity(stagedVehicle);
-        const prevIdentity = state.seenRealVinByKey.get(prevDestVinKey);
-
-        if (state.duplicateYardIds[prevDestVinKey] === undefined) {
-          state.duplicateYardIds[prevDestVinKey] =
-            prevIdentity !== undefined
-              ? [prevIdentity.facts, currIdentity.facts]
-              : [currIdentity.facts];
-          state.counts.accepted = Math.max(0, state.counts.accepted - 1);
-          state.counts.duplicates += 2;
-        } else {
-          state.duplicateYardIds[prevDestVinKey].push(currIdentity.facts);
-          state.counts.duplicates += 1;
-        }
-
-        const existingCurr = state.duplicateYardIds[yardVinKey];
-
-        if (existingCurr === undefined) {
-          const prevSelf = state.seenRealVinByKey.get(yardVinKey);
-          state.duplicateYardIds[yardVinKey] =
-            prevSelf !== undefined
-              ? [prevSelf.facts, currIdentity.facts]
-              : prevIdentity !== undefined
-                ? [prevIdentity.facts, currIdentity.facts]
-                : [currIdentity.facts];
-
-          if (state.seenYardVins.has(yardVinKey)) {
-            state.counts.accepted = Math.max(0, state.counts.accepted - 1);
-          }
-
-          state.counts.duplicates += 1;
-        } else {
-          existingCurr.push(currIdentity.facts);
-          state.counts.duplicates += 1;
-        }
-
-        state.seenYardVins.add(yardVinKey);
-        state.seenPartVins.add(partVinKey);
-        continue;
-      }
-    }
-
     if (state.seenYardVins.has(yardVinKey)) {
       if (strictRealVin) {
-        const currIdentity = realVinIdentity(stagedVehicle);
-        const priorConflict = state.duplicateYardIds[yardVinKey];
+        const currSig = realVinIdentity(stagedVehicle).sig;
+        const seenSigs = state.seenRealSigsByKey.get(yardVinKey) ?? new Set<string>();
 
-        if (priorConflict !== undefined) {
-          priorConflict.push(currIdentity.facts);
+        if (!seenSigs.has(currSig)) {
+          seenSigs.add(currSig);
+          state.seenRealSigsByKey.set(yardVinKey, seenSigs);
+          // Stage every distinct (VIN, identity) sighting into R2 parts so
+          // finalization runs chunk-invariant transitive conflict closure.
+          state.stagedVehicles.push({
+            identityKey,
+            pageKey: page.key,
+            partKey,
+            vehicle: stagedVehicle,
+          });
           state.counts.duplicates += 1;
-          continue;
-        }
-
-        const prevIdentity = state.seenRealVinByKey.get(yardVinKey);
-
-        if (prevIdentity !== undefined && prevIdentity.sig !== currIdentity.sig) {
-          state.duplicateYardIds[yardVinKey] = [prevIdentity.facts, currIdentity.facts];
-          state.counts.accepted = Math.max(0, state.counts.accepted - 1);
-          state.counts.duplicates += 2;
           continue;
         }
       }
@@ -633,11 +607,9 @@ function processCars<TRow, TState extends JsonValue | undefined>(
           pageSyntheticSeen.add(yardVinKey);
           state.seenSyntheticByKey.set(yardVinKey, syntheticFacts(pendingVehicle));
         } else if (strictRealVin) {
-          state.seenRealVinByKey.set(yardVinKey, realVinIdentity(pendingVehicle));
-
-          if (realDestKey !== null && !state.seenRealDestByKey.has(realDestKey)) {
-            state.seenRealDestByKey.set(realDestKey, yardVinKey);
-          }
+          const sigs = state.seenRealSigsByKey.get(yardVinKey) ?? new Set<string>();
+          sigs.add(realVinIdentity(pendingVehicle).sig);
+          state.seenRealSigsByKey.set(yardVinKey, sigs);
         }
 
         state.pendingPhotoMirrors.push({
@@ -658,11 +630,9 @@ function processCars<TRow, TState extends JsonValue | undefined>(
       pageSyntheticSeen.add(yardVinKey);
       state.seenSyntheticByKey.set(yardVinKey, syntheticFacts(stagedVehicle));
     } else if (strictRealVin) {
-      state.seenRealVinByKey.set(yardVinKey, realVinIdentity(stagedVehicle));
-
-      if (realDestKey !== null && !state.seenRealDestByKey.has(realDestKey)) {
-        state.seenRealDestByKey.set(realDestKey, yardVinKey);
-      }
+      const sigs = state.seenRealSigsByKey.get(yardVinKey) ?? new Set<string>();
+      sigs.add(realVinIdentity(stagedVehicle).sig);
+      state.seenRealSigsByKey.set(yardVinKey, sigs);
     }
 
     state.stagedVehicles.push({
@@ -824,9 +794,9 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
             TransportFailure.$is("HttpError")(err) &&
             page.deferrableStatuses?.includes(err.status) === true;
 
-          const isSharedTransient =
-            limits.maxRetries === 0 &&
-            (TransportFailure.$is("NetworkError")(err) || TransportFailure.$is("Timeout")(err));
+          const isTransientTransport =
+            (TransportFailure.$is("NetworkError")(err) || TransportFailure.$is("Timeout")(err)) &&
+            (limits.maxRetries === 0 || definition.onPageFailure === undefined);
 
           const deferPage = (): PageStepDirective => {
             state.waiting.unshift(page);
@@ -845,7 +815,7 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
             state.pageAttempts[page.key] = attempts;
 
             if (attempts < limits.maxAttemptsPerPage) return deferPage();
-          } else if (isDeferrableHttp || isSharedTransient) {
+          } else if (isDeferrableHttp || isTransientTransport) {
             const attempts = (state.pageAttempts[page.key] ?? 0) + 1;
             state.pageAttempts[page.key] = attempts;
 

@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { VerifiedYardOutcomes } from "../engine/brand.ts";
-import { YardService, type CensusVehicle, type PriorRunSnapshot } from "../engine/public.ts";
+import {
+  YardService,
+  documentedOverride,
+  type CensusVehicle,
+  type PriorRunSnapshot,
+} from "../engine/public.ts";
 import { ChunkRunOutcome, runEngineChunk } from "../engine/runner.ts";
 import { createHttpTransportAdapter, type FetchLike } from "../engine/transport.ts";
 import { createInMemoryPartStore, replayRecordedRun, type RecordedRun } from "../testing/replay.ts";
@@ -810,5 +815,323 @@ describe("urg-make-model-parser and platform runner", () => {
     expect(res.vehicles).toHaveLength(20);
     expect(res.vehicles.some((v) => v.vehicle.vin === conflictVin)).toBe(false);
     expect(res.vehicles[0]?.vehicle.availableDate).toBe("2026-12-28");
+  });
+
+  test("quarantines rejected-row VIN conflicts and 4-row cross-page chains identically at 5 and 500 pages/chunk", async () => {
+    const rejVin = makeValidVin(301, "1HGCM826", "5");
+    const chainVin1 = makeValidVin(302, "1HGCM826", "6");
+    const chainVin2 = makeValidVin(303, "1HGCM826", "7");
+    const cleanVins = Array.from({ length: 40 }, (_, i) => makeValidVin(400 + i, "2HGFA165", "8"));
+    const sharedUrl = `${TEST_ORIGIN}/parts/HONDA/ACCORD/SHARED1/2006`;
+
+    const pages = {
+      [`${TEST_ORIGIN}/contact/`]: wrapDoc("<div>100 Salvage Way</div>"),
+      [`${TEST_ORIGIN}/parts/makes/`]: wrapDoc(
+        '<div id="iiscont"><div class="iisMakesMenu"><a href="/parts/ACURA">ACURA <span class="badge">2</span></a><a href="/parts/HONDA">HONDA <span class="badge">43</span></a><a href="/parts/FORD">FORD <span class="badge">1</span></a></div></div>',
+      ),
+      [`${TEST_ORIGIN}/parts/ACURA`]: wrapDoc(
+        '<div id="iiscont"><div id="menumodellist"><a href="/parts/ACURA/RSX/">RSX <span class="badge">1</span></a><a href="/parts/ACURA/TSX/">TSX <span class="badge">1</span></a></div></div>',
+      ),
+      [`${TEST_ORIGIN}/parts/HONDA`]: wrapDoc(
+        '<div id="iiscont"><div id="menumodellist"><a href="/parts/HONDA/ACCORD/">ACCORD <span class="badge">2</span></a><a href="/parts/HONDA/CIVIC/">CIVIC <span class="badge">41</span></a></div></div>',
+      ),
+      [`${TEST_ORIGIN}/parts/FORD`]: wrapDoc(
+        '<div id="iiscont"><div id="menumodellist"><a href="/parts/FORD/FOCUS/">FOCUS <span class="badge">1</span></a></div></div>',
+      ),
+      [`${TEST_ORIGIN}/latest-arrivals/`]: wrapDoc(
+        `<div class="card-deck">${classicCard({
+          vin: cleanVins[0] ?? "2HGFA16588H500123",
+          year: "2008",
+          title: "HONDA CIVIC",
+          stock: "CL0",
+          dest: `${TEST_ORIGIN}/parts/HONDA/CIVIC/CL0/2008`,
+        })}</div>`,
+        "DM01",
+        "Latest Arrivals - Demo",
+      ),
+      // Rejected card with rejVin (bad year "BAD") contaminates rejVin on /parts/HONDA/CIVIC/.
+      [`${TEST_ORIGIN}/parts/ACURA/RSX/`]: wrapDoc(
+        `<div id="iiscont"><div class="card-deck">${classicCard({
+          vin: rejVin,
+          year: "BAD",
+          title: "ACURA RSX",
+          stock: "RJ1",
+          dest: `${TEST_ORIGIN}/parts/ACURA/RSX/RJ1/2005`,
+        })}</div></div>`,
+      ),
+      // 4-row chain: Row 1 (chainVin1 + U1) -> Row 2 (chainVin1 + sharedUrl) -> Row 3 (chainVin2 + sharedUrl) -> Row 4 (chainVin2 + U3).
+      [`${TEST_ORIGIN}/parts/ACURA/TSX/`]: wrapDoc(
+        `<div id="iiscont"><div class="card-deck">${classicCard({
+          vin: chainVin1,
+          year: "2006",
+          title: "ACURA TSX",
+          stock: "CH1",
+          dest: `${TEST_ORIGIN}/parts/ACURA/TSX/CH1/2006`,
+        })}</div></div>`,
+      ),
+      [`${TEST_ORIGIN}/parts/HONDA/ACCORD/`]: wrapDoc(
+        `<div id="iiscont"><div class="card-deck">${[
+          classicCard({
+            vin: chainVin1,
+            year: "2006",
+            title: "HONDA ACCORD",
+            stock: "SHARED1",
+            dest: sharedUrl,
+          }),
+          classicCard({
+            vin: chainVin2,
+            year: "2006",
+            title: "HONDA ACCORD",
+            stock: "SHARED1",
+            dest: sharedUrl,
+          }),
+        ].join("")}</div></div>`,
+      ),
+      [`${TEST_ORIGIN}/parts/FORD/FOCUS/`]: wrapDoc(
+        `<div id="iiscont"><div class="card-deck">${classicCard({
+          vin: chainVin2,
+          year: "2007",
+          title: "FORD FOCUS",
+          stock: "CH4",
+          dest: `${TEST_ORIGIN}/parts/FORD/FOCUS/CH4/2007`,
+        })}</div></div>`,
+      ),
+      [`${TEST_ORIGIN}/parts/HONDA/CIVIC/`]: wrapDoc(
+        `<div id="iiscont"><div class="card-deck">${[
+          classicCard({
+            vin: rejVin,
+            year: "2008",
+            title: "HONDA CIVIC",
+            stock: "RJ2",
+            dest: `${TEST_ORIGIN}/parts/HONDA/CIVIC/RJ2/2008`,
+          }),
+          ...cleanVins.map((v, i) =>
+            classicCard({
+              vin: v,
+              year: "2008",
+              title: "HONDA CIVIC",
+              stock: `CL${i}`,
+              dest: `${TEST_ORIGIN}/parts/HONDA/CIVIC/CL${i}/2008`,
+            }),
+          ),
+        ].join("")}</div></div>`,
+      ),
+    };
+
+    const runWithChunkSize = async (maxPagesPerChunk: number) => {
+      const base = makeClassicSource();
+
+      const def = {
+        ...base,
+        site: {
+          ...base.site,
+          limits: {
+            maxPagesPerChunk: documentedOverride(
+              maxPagesPerChunk,
+              "Verify chunk-size invariance across conflict chains.",
+            ),
+            notReadMaxRatio: documentedOverride(
+              0.3,
+              "Allow synthetic chain rows in small test lot.",
+            ),
+          },
+        },
+      };
+
+      const recording: RecordedRun = {
+        source: "chaz",
+        day: "2026-12-29",
+        runId: `chain-chunk-${maxPagesPerChunk}`,
+        pages: Object.entries(pages).map(([url, bodyText]) => ({
+          envelope: {
+            version: 1,
+            source: "chaz",
+            day: "2026-12-29",
+            runId: `chain-chunk-${maxPagesPerChunk}`,
+            request: { method: "GET", url },
+            response: { status: 200, finalUrl: url, headers: { "content-type": "text/html" } },
+          },
+          bodyText,
+        })),
+      };
+
+      return Effect.runPromise(
+        replayRecordedRun({
+          definition: def,
+          recording,
+          priorState: { priorCountsByYard: new Map() },
+        }),
+      );
+    };
+
+    const chunked5 = await runWithChunkSize(5);
+    const chunked500 = await runWithChunkSize(500);
+
+    expect(ChunkRunOutcome.$is("Complete")(chunked5.finalOutcome)).toBe(true);
+    expect(ChunkRunOutcome.$is("Complete")(chunked500.finalOutcome)).toBe(true);
+
+    const vins5 = chunked5.vehicles.map((v) => v.vehicle.vin).sort();
+    const vins500 = chunked500.vehicles.map((v) => v.vehicle.vin).sort();
+
+    expect(vins5).toEqual(vins500);
+    expect(vins5).toHaveLength(40);
+    expect(vins5).not.toContain(rejVin);
+    expect(vins5).not.toContain(chainVin1);
+    expect(vins5).not.toContain(chainVin2);
+  });
+
+  test("holds yard immediately when model-menu badges drop 35% below make-menu badges", async () => {
+    const source = makeClassicSource();
+
+    const pages = {
+      [`${TEST_ORIGIN}/contact/`]: wrapDoc("<div>100 Salvage Way</div>"),
+      [`${TEST_ORIGIN}/parts/makes/`]: wrapDoc(
+        '<div id="iiscont"><div class="iisMakesMenu"><a href="/parts/HONDA">HONDA <span class="badge">20</span></a></div></div>',
+      ),
+      // Model menu advertises only 13 of 20 make badges (65% < 95%).
+      [`${TEST_ORIGIN}/parts/HONDA`]: wrapDoc(
+        '<div id="iiscont"><div id="menumodellist"><a href="/parts/HONDA/ACCORD/">ACCORD <span class="badge">13</span></a></div></div>',
+      ),
+    };
+
+    const recording: RecordedRun = {
+      source: "chaz",
+      day: "2026-12-29",
+      runId: "model-menu-badge-drop",
+      pages: Object.entries(pages).map(([url, bodyText]) => ({
+        envelope: {
+          version: 1,
+          source: "chaz",
+          day: "2026-12-29",
+          runId: "model-menu-badge-drop",
+          request: { method: "GET", url },
+          response: { status: 200, finalUrl: url, headers: { "content-type": "text/html" } },
+        },
+        bodyText,
+      })),
+    };
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: source,
+        recording,
+        priorState: { priorCountsByYard: new Map() },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(res.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(res.finalOutcome)) {
+      const held = res.finalOutcome.outcomes[0];
+
+      expect(held !== undefined && VerifiedYardOutcomes.$is("KeptYard")(held)).toBe(true);
+
+      if (held !== undefined && VerifiedYardOutcomes.$is("KeptYard")(held)) {
+        expect(held.reason).toBe("claimed-total-mismatch");
+      }
+    }
+  });
+
+  test("fails fast on first exhausted model page during site-wide 503 instead of deferring all queued models", async () => {
+    const source = makeClassicSource();
+
+    const modelLinks = Array.from(
+      { length: 25 },
+      (_, i) => `<a href="/parts/HONDA/MODEL_${i}/">MODEL ${i} <span class="badge">1</span></a>`,
+    ).join("");
+
+    const staticPages = new Map<string, string>([
+      [`${TEST_ORIGIN}/contact/`, wrapDoc("<div>100 Salvage Way</div>")],
+      [
+        `${TEST_ORIGIN}/parts/makes/`,
+        wrapDoc(
+          '<div id="iiscont"><div class="iisMakesMenu"><a href="/parts/HONDA">HONDA <span class="badge">25</span></a></div></div>',
+        ),
+      ],
+      [
+        `${TEST_ORIGIN}/parts/HONDA`,
+        wrapDoc(`<div id="iiscont"><div id="menumodellist">${modelLinks}</div></div>`),
+      ],
+      [
+        `${TEST_ORIGIN}/latest-arrivals/`,
+        wrapDoc(
+          `<div class="card-deck">${classicCard({
+            vin: makeValidVin(500, "1HGCM826", "3"),
+            year: "2003",
+            title: "HONDA MODEL 0",
+            stock: "M0",
+            dest: `${TEST_ORIGIN}/parts/HONDA/MODEL_0/M0/2003`,
+          })}</div>`,
+          "DM01",
+          "Latest Arrivals - Demo",
+        ),
+      ],
+    ]);
+
+    const requestedModels = new Set<string>();
+
+    const outageFetch: FetchLike = async (input) => {
+      const url = String(input);
+      const body = staticPages.get(url);
+
+      if (body !== undefined) {
+        return new Response(body, { status: 200, headers: { "content-type": "text/html" } });
+      }
+
+      if (url.includes("/parts/HONDA/MODEL_")) {
+        requestedModels.add(url);
+
+        return new Response("Service Unavailable", {
+          status: 503,
+          headers: { "content-type": "text/html" },
+        });
+      }
+
+      return new Response("Not Found", { status: 404, headers: { "content-type": "text/html" } });
+    };
+
+    const store = createInMemoryPartStore();
+
+    const transports = {
+      adapters: new Map([["http" as const, createHttpTransportAdapter(outageFetch)]]),
+    };
+
+    let cursor = null;
+    let nowMs = 1_700_000_000_000;
+    let defers = 0;
+    let finalOutcome: ChunkRunOutcome | null = null;
+
+    for (let step = 0; step < 20; step += 1) {
+      const out: ChunkRunOutcome = await Effect.runPromise(
+        runEngineChunk({
+          definition: source,
+          day: "2026-12-29",
+          runId: "sitewide-503-failfast",
+          cursor,
+          partStore: store,
+          transports,
+          now: () => nowMs,
+          sleep: () => Effect.void,
+        }),
+      );
+
+      finalOutcome = out;
+
+      if (ChunkRunOutcome.$is("Defer")(out)) {
+        defers += 1;
+        cursor = out.cursor;
+        nowMs += out.deferMs;
+      } else if (ChunkRunOutcome.$is("Continue")(out)) {
+        cursor = out.cursor;
+      } else {
+        break;
+      }
+    }
+
+    // Only the first model page exhausted (2 defers under default maxAttemptsPerPage=3),
+    // then immediately returned RetryLater without touching the other 24 queued models.
+    expect(requestedModels.size).toBe(1);
+    expect(defers).toBe(2);
+    expect(finalOutcome !== null && ChunkRunOutcome.$is("RetryLater")(finalOutcome)).toBe(true);
   });
 });

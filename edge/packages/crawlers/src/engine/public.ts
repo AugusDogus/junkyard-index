@@ -111,6 +111,8 @@ export interface RejectedVehicleContext {
   readonly year?: number | null | undefined;
   readonly make?: string | null | undefined;
   readonly model?: string | null | undefined;
+  readonly detailsUrl?: string | null | undefined;
+  readonly extraVins?: readonly string[] | undefined;
 }
 
 export type VehicleResult = Data.TaggedEnum<{

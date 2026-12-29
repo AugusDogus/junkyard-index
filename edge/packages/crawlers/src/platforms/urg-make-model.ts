@@ -772,9 +772,30 @@ function buildPageRequest(
   return request;
 }
 
-const PRIOR_MAKE_VEHICLE_COVERAGE_FLOOR = 0.75;
-const PRIOR_MAKE_COUNT_COVERAGE_FLOOR = 0.7;
-const PRIOR_INVENTORY_COVERAGE_FLOOR = 0.7;
+const MODEL_TO_MAKE_BADGE_COVERAGE_FLOOR = 0.95;
+const PRIOR_MAKE_VEHICLE_COVERAGE_FLOOR = 0.85;
+const PRIOR_MAKE_COUNT_COVERAGE_FLOOR = 0.8;
+const PRIOR_INVENTORY_COVERAGE_FLOOR = 0.8;
+
+function checkModelMenuBadgeTotal(
+  config: UrgMakeModelSourceConfig,
+  state: Pick<UrgMakeModelState, "makes" | "expectedBadgeTotal">,
+): YardGuardFailure | null {
+  const makeBadgeTotal = state.makes.reduce((sum, m) => sum + m.count, 0);
+
+  if (
+    makeBadgeTotal > 0 &&
+    state.expectedBadgeTotal < Math.ceil(makeBadgeTotal * MODEL_TO_MAKE_BADGE_COVERAGE_FLOOR)
+  ) {
+    return {
+      yardCode: config.yard.code,
+      reason: "claimed-total-mismatch",
+      detail: `${config.source} model menus advertised ${state.expectedBadgeTotal} of ${makeBadgeTotal} make-menu badge cards (${((state.expectedBadgeTotal / makeBadgeTotal) * 100).toFixed(1)}%), below the ${(MODEL_TO_MAKE_BADGE_COVERAGE_FLOOR * 100).toFixed(0)}% model-menu coverage floor.`,
+    };
+  }
+
+  return null;
+}
 
 function checkMakeDirectoryAgainstPrior(
   config: UrgMakeModelSourceConfig,
@@ -860,9 +881,16 @@ function checkMakeDirectoryAgainstPrior(
 
 function checkFinalizationCoverage(
   config: UrgMakeModelSourceConfig,
-  state: Pick<UrgMakeModelState, "expectedBadgeTotal" | "coveredBadgeTotal" | "observedCardTotal">,
+  state: Pick<
+    UrgMakeModelState,
+    "makes" | "expectedBadgeTotal" | "coveredBadgeTotal" | "observedCardTotal"
+  >,
   priorRun: PriorRunSnapshot | undefined,
 ): YardGuardFailure | null {
+  const modelMenuFailure = checkModelMenuBadgeTotal(config, state);
+
+  if (modelMenuFailure !== null) return modelMenuFailure;
+
   if (
     state.expectedBadgeTotal > 0 &&
     state.coveredBadgeTotal < Math.ceil(state.expectedBadgeTotal * config.minimumBadgeCoverage)
@@ -1148,11 +1176,19 @@ export function createUrgMakeModelSource(
           modelIndex: nextModelIndex,
         };
 
-        if (remaining === 0 && Object.keys(nextModelIndex).length === 0) {
-          const coverageFailure = checkFinalizationCoverage(config, nextState, ctx.priorRun);
+        if (remaining === 0) {
+          const modelMenuFailure = checkModelMenuBadgeTotal(config, nextState);
 
-          if (coverageFailure !== null) {
-            return { yardGuardFailure: coverageFailure, state: nextState };
+          if (modelMenuFailure !== null) {
+            return { yardGuardFailure: modelMenuFailure, state: nextState };
+          }
+
+          if (Object.keys(nextModelIndex).length === 0) {
+            const coverageFailure = checkFinalizationCoverage(config, nextState, ctx.priorRun);
+
+            if (coverageFailure !== null) {
+              return { yardGuardFailure: coverageFailure, state: nextState };
+            }
           }
         }
 
@@ -1349,6 +1385,7 @@ export function createUrgMakeModelSource(
 
         if (item.row === null || isConflicting) {
           const vinForReject = item.row?.vin ?? item.validVins[0] ?? null;
+          const extraVins = item.validVins.filter((v) => v !== vinForReject);
 
           rejected.push({
             yardCode: config.yard.code,
@@ -1360,6 +1397,8 @@ export function createUrgMakeModelSource(
               year: /^\d{4}$/u.test(item.card.year) ? Number(item.card.year) : null,
               make: modelMeta?.makeLabel ?? null,
               model: modelMeta?.modelLabel ?? null,
+              detailsUrl: item.destinationHref,
+              extraVins: extraVins.length > 0 ? extraVins : undefined,
             },
           });
           continue;
