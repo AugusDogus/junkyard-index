@@ -1,7 +1,7 @@
 import { PgliteClient } from "@effect/sql-pglite";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { describe, expect, test } from "bun:test";
-import { ConfigProvider, Effect, Schema } from "effect";
+import { ConfigProvider, Deferred, Effect, Fiber, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { createAcceptedCensusBaseline } from "../migrations/accepted-census-baseline.ts";
 import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
@@ -164,6 +164,24 @@ describe("systemic outage normalization and clustering", () => {
     expect(status503).toContain("status 503");
     expect(status500).toContain("status 500");
     expect(status503).not.toBe(status500);
+
+    for (const [err403, err500] of [
+      ["Provider returned status code 403", "Provider returned status code 500"],
+      ["Upstream received 403 from yard", "Upstream received 500 from yard"],
+      ["Chunk failed with error: 403", "Chunk failed with error: 500"],
+      ["Upstream request blocked (403)", "Upstream request blocked (500)"],
+    ] as const) {
+      const n403 = normalizeSystemicError(err403);
+      const n500 = normalizeSystemicError(err500);
+
+      expect(n403).toContain("403");
+      expect(n500).toContain("500");
+      expect(n403).not.toBe(n500);
+    }
+
+    expect(normalizeSystemicError("Provider received 150 vehicles")).toBe(
+      "provider received <num> vehicles",
+    );
 
     // Distinct errors sharing their first 240 chars must NOT collide in hashSystemicError.
     const sharedPrefix = "Container returned HTTP 503: " + "x".repeat(250);
@@ -359,6 +377,110 @@ describe("systemic outage normalization and clustering", () => {
         // Attempt 4: subsequent failure is deduplicated and does not call webhook again.
         expect(yield* runCheck("rtp", NOW_MS + 3_000)).toBe(false);
         expect(deliveryAttempts).toBe(3);
+      }),
+    );
+  });
+
+  test("concurrent lanes do not poison reportedKeys when in-flight webhook fails, and interruption mid-webhook cleans up R2 marker", async () => {
+    const memory = makeMemoryBucket();
+    const reportedKeys = new Set<string>();
+    let webhookCalls = 0;
+
+    await runDb(
+      Effect.gen(function* () {
+        for (let i = 0; i < 10; i += 1) {
+          const source = SAMPLE_SOURCES[i];
+
+          if (source === undefined) throw new Error("Missing sample source");
+
+          yield* seedFailedSource(
+            source,
+            "Container returned HTTP 503: Service not found: Stage",
+            NOW_MS - i * 1_000,
+          );
+        }
+
+        // Case 1: Lane A claims R2 marker and stalls inside failing webhook while Lane B overlaps.
+        const laneAEntered = yield* Deferred.make<void>();
+        const releaseLaneA = yield* Deferred.make<void>();
+
+        const laneAFiber = yield* checkAndReportSystemicOutage({
+          day: DAY,
+          source: "ipullupull",
+          error: "Container returned HTTP 503: Service not found: Stage",
+          nowMs: NOW_MS,
+          bucket: memory.bucket,
+          reportedKeys,
+          emitWebhook: () =>
+            Effect.gen(function* () {
+              webhookCalls += 1;
+              yield* Deferred.succeed(laneAEntered, undefined);
+              yield* Deferred.await(releaseLaneA);
+
+              return false;
+            }),
+        }).pipe(Effect.forkChild);
+
+        yield* Deferred.await(laneAEntered);
+        expect(memory.objects.size).toBe(1);
+
+        // Lane B observes written === null while Lane A is in flight; must NOT poison reportedKeys.
+        const laneBResult = yield* checkAndReportSystemicOutage({
+          day: DAY,
+          source: "upullitwa",
+          error: "Container returned HTTP 503: Service not found: Stage",
+          nowMs: NOW_MS + 100,
+          bucket: memory.bucket,
+          reportedKeys,
+          emitWebhook: () => Effect.succeed(true),
+        });
+
+        expect(laneBResult).toBe(false);
+        expect(reportedKeys.size).toBe(0);
+
+        yield* Deferred.succeed(releaseLaneA, undefined);
+        expect(yield* Fiber.join(laneAFiber)).toBe(false);
+        expect(memory.objects.size).toBe(0);
+        expect(reportedKeys.size).toBe(0);
+
+        // Case 2: Interrupt/timeout mid-webhook cleans up R2 marker via Effect.onInterrupt.
+        const interruptEntered = yield* Deferred.make<void>();
+
+        const timedOut = yield* checkAndReportSystemicOutage({
+          day: DAY,
+          source: "partsgalore",
+          error: "Container returned HTTP 503: Service not found: Stage",
+          nowMs: NOW_MS + 200,
+          bucket: memory.bucket,
+          reportedKeys,
+          emitWebhook: () =>
+            Deferred.succeed(interruptEntered, undefined).pipe(Effect.andThen(Effect.never)),
+        }).pipe(Effect.timeoutOption("50 millis"));
+
+        expect(Option.isNone(timedOut)).toBe(true);
+        expect(memory.objects.size).toBe(0);
+        expect(reportedKeys.size).toBe(0);
+
+        // Lane C retries after webhook recovers and delivers once.
+        const laneCResult = yield* checkAndReportSystemicOutage({
+          day: DAY,
+          source: "rtp",
+          error: "Container returned HTTP 503: Service not found: Stage",
+          nowMs: NOW_MS + 300,
+          bucket: memory.bucket,
+          reportedKeys,
+          emitWebhook: () =>
+            Effect.sync(() => {
+              webhookCalls += 1;
+
+              return true;
+            }),
+        });
+
+        expect(laneCResult).toBe(true);
+        expect(webhookCalls).toBe(2);
+        expect(memory.objects.size).toBe(1);
+        expect(reportedKeys.size).toBe(1);
       }),
     );
   });

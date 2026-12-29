@@ -29,7 +29,9 @@ const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?\b/giu, "<ts>"],
   [/\b(?=[0-9a-f]*\d)[0-9a-f]{8,}\b/giu, "<hex>"],
   [SOURCE_RE, "<source>"],
-  [/\b(HTTP|status)(\s*[:=]?\s*)(\d{3})\b/giu, "$1$2code_$3"],
+  [/\b(HTTP|status(?:\s+code)?)(\s*[:=]?\s*)([1-5]\d{2})\b/giu, "$1$2code_$3"],
+  [/\b(received|error)(\s*[:=]?\s*)([45]\d{2})\b/giu, "$1$2code_$3"],
+  [/(\()([45]\d{2})(\))/gu, "$1code_$2$3"],
   [/\b\d+(?:\.\d+)?(ms|s|m|h)?\b/giu, "<num>$1"],
   [/\bcode_(\d{3})\b/giu, "$1"],
 ];
@@ -119,15 +121,16 @@ export const checkAndReportSystemicOutage = Effect.fnUntraced(function* (params:
       })
       .pipe(Effect.provide(RuntimeContext.phantom));
 
-    if (written === null) {
-      params.reportedKeys?.add(dedupKey);
+    if (written === null) return false;
 
-      return false;
-    }
+    const releaseClaim = params.bucket.delete
+      ? params.bucket.delete(key).pipe(Effect.provide(RuntimeContext.phantom), Effect.ignore)
+      : Effect.void;
 
     const delivered = yield* params
       .emitWebhook({ event: "ingestion.systemic_outage", key: dedupKey, data })
       .pipe(
+        Effect.onInterrupt(() => releaseClaim),
         Effect.catchCause((c) =>
           Cause.hasInterruptsOnly(c) ? Effect.interrupt : Effect.succeed(false),
         ),
@@ -139,9 +142,7 @@ export const checkAndReportSystemicOutage = Effect.fnUntraced(function* (params:
       return true;
     }
 
-    if (params.bucket.delete) {
-      yield* params.bucket.delete(key).pipe(Effect.provide(RuntimeContext.phantom), Effect.ignore);
-    }
+    yield* releaseClaim;
 
     return false;
   }).pipe(
