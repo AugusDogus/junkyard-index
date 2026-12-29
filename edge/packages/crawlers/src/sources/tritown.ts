@@ -52,7 +52,7 @@ const YARD = buildWpYard({
   lat: 40.12761,
   lng: -76.49085,
   websiteUrl: CATALOG_URL,
-  initialMinimumCount: 1,
+  initialMinimumCount: 156,
 });
 
 const WpcmConfigSchema = Schema.Struct({
@@ -82,6 +82,8 @@ type TritownState = {
   readonly nonce: string;
   readonly makes: readonly string[];
   readonly lastPage: number | null;
+  readonly seenSlugs: readonly string[];
+  readonly seenVins: readonly string[];
 };
 
 export interface TritownRow {
@@ -313,7 +315,7 @@ export const TRITOWN_SOURCE: SourceDefinition<TritownRow, TritownState> = {
         yardCode: YARD.code,
       },
     ],
-    initialState: { nonce: "", makes: [], lastPage: null },
+    initialState: { nonce: "", makes: [], lastPage: null, seenSlugs: [], seenVins: [] },
   }),
   read(page, body, ctx) {
     if (page.kind === "owner-guard") {
@@ -321,7 +323,7 @@ export const TRITOWN_SOURCE: SourceDefinition<TritownRow, TritownState> = {
 
       return {
         next: [pageRequest(1, nonce)],
-        state: { nonce, makes, lastPage: null },
+        state: { nonce, makes, lastPage: null, seenSlugs: [], seenVins: [] },
       };
     }
 
@@ -334,6 +336,33 @@ export const TRITOWN_SOURCE: SourceDefinition<TritownRow, TritownState> = {
       );
     }
 
+    const seenSlugs = new Set<string>(ctx.state.seenSlugs);
+    const seenVins = new Set<string>(ctx.state.seenVins);
+    const vehiclePrefix = `${ORIGIN}/vehicle/`;
+
+    for (const row of parsed.rows) {
+      const slug = row.donorUrl.startsWith(vehiclePrefix)
+        ? row.donorUrl.slice(vehiclePrefix.length, -1)
+        : row.donorUrl;
+
+      if (seenSlugs.has(slug)) {
+        throw new Error(`TriTown page ${pageNum} repeated donor listing ${row.donorUrl}.`);
+      }
+
+      seenSlugs.add(slug);
+
+      const yearStr = /^(\d{4})\s+/u.exec(row.title)?.[1] ?? "";
+      const validVin = inventoryVin(row.vin, yearStr);
+
+      if (validVin !== null) {
+        if (seenVins.has(validVin)) {
+          throw new Error(`TriTown page ${pageNum} reused VIN ${validVin} across listings.`);
+        }
+
+        seenVins.add(validVin);
+      }
+    }
+
     const cars = parsed.rows.map((row) => ({
       yardCode: YARD.code,
       identityKey: row.donorUrl,
@@ -343,7 +372,12 @@ export const TRITOWN_SOURCE: SourceDefinition<TritownRow, TritownState> = {
     return {
       cars,
       next: pageNum < parsed.lastPage ? [pageRequest(pageNum + 1, ctx.state.nonce)] : undefined,
-      state: { ...ctx.state, lastPage: parsed.lastPage },
+      state: {
+        ...ctx.state,
+        lastPage: parsed.lastPage,
+        seenSlugs: [...seenSlugs],
+        seenVins: [...seenVins],
+      },
     };
   },
   toVehicle(row, yard) {

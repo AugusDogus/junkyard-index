@@ -33,8 +33,23 @@ function entry(
   };
 }
 
+const RIGHTWAY_LOW_FLOOR =
+  RIGHTWAY_SOURCE.yards.kind === "static"
+    ? {
+        ...RIGHTWAY_SOURCE,
+        yards: {
+          kind: "static" as const,
+          yards: RIGHTWAY_SOURCE.yards.yards.map((y) => ({ ...y, initialMinimumCount: 1 })),
+        },
+      }
+    : RIGHTWAY_SOURCE;
+
 describe("rightway unified-engine source", () => {
-  test("verifies home owner, cached static script, and parses wpinventory_loop table", async () => {
+  test("verifies home owner, cached static script, 181 floor, and parses wpinventory_loop table", async () => {
+    if (RIGHTWAY_SOURCE.yards.kind === "static") {
+      expect(RIGHTWAY_SOURCE.yards.yards[0]?.initialMinimumCount).toBe(181);
+    }
+
     const homeHtml = [
       "<!doctype html><html><body>",
       "<p>Rightway Auto Recycling is a you-pull-it yard. Vehicle List Inventory changes daily. We are located at 7945 TN 100 W. Decaturville, TN 38329 731-549-3179.</p>",
@@ -78,7 +93,7 @@ describe("rightway unified-engine source", () => {
     };
 
     const res = await Effect.runPromise(
-      replayRecordedRun({ definition: RIGHTWAY_SOURCE, recording }),
+      replayRecordedRun({ definition: RIGHTWAY_LOW_FLOOR, recording }),
     );
 
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);

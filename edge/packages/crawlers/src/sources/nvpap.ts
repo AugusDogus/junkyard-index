@@ -97,6 +97,7 @@ const YARD_SPECS: Readonly<
       readonly lng: number;
       readonly storeLabel: string;
       readonly stockPrefix: string;
+      readonly initialMinimumCount: number;
     }
   >
 > = {
@@ -110,6 +111,7 @@ const YARD_SPECS: Readonly<
     lng: -115.0794377,
     storeLabel: "Las Vegas",
     stockPrefix: "L",
+    initialMinimumCount: 727,
   },
   "1075": {
     name: "Nevada Pic-A-Part Henderson",
@@ -121,6 +123,7 @@ const YARD_SPECS: Readonly<
     lng: -115.0027763,
     storeLabel: "Henderson",
     stockPrefix: "H",
+    initialMinimumCount: 365,
   },
 };
 
@@ -141,7 +144,7 @@ const YARDS = (["1074", "1075"] as const).map((code) => {
     lat: spec.lat,
     lng: spec.lng,
     websiteUrl: inventoryUrl(code),
-    initialMinimumCount: 1,
+    initialMinimumCount: spec.initialMinimumCount,
   });
 });
 
@@ -423,6 +426,7 @@ export const NVPAP_SOURCE: SourceDefinition<NvpapRow, NvpapState> = {
     baseUrl: ORIGIN,
     platform: "wp-nvpap",
     transport: "http",
+    userAgentProfile: "bot",
     limits: {
       spacingMs: documentedOverride(1_600, "Nevada Pic-A-Part legacy 1.6s serial request gap."),
     },
@@ -448,7 +452,11 @@ export const NVPAP_SOURCE: SourceDefinition<NvpapRow, NvpapState> = {
       };
     }
 
-    const yardCode: NvpapYardCode = page.yardCode === "1075" ? "1075" : "1074";
+    if (page.yardCode !== "1074" && page.yardCode !== "1075") {
+      throw new Error(`Nevada page ${page.key} has unknown yard code "${String(page.yardCode)}".`);
+    }
+
+    const yardCode: NvpapYardCode = page.yardCode;
 
     if (page.kind === "directory") {
       const parsed = parseNvpapResponse(body.body, yardCode, 0);

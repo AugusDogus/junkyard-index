@@ -54,7 +54,7 @@ const YARD = buildWpYard({
   lat: 35.5290422,
   lng: -88.2404327,
   websiteUrl: INVENTORY_URL,
-  initialMinimumCount: 1,
+  initialMinimumCount: 181,
 });
 
 type RightwayState = {

@@ -405,6 +405,7 @@ export const ARMY_SOURCE: SourceDefinition<ArmyRow> = {
     baseUrl: ORIGIN,
     platform: "wp-yardsmart",
     transport: "http",
+    userAgentProfile: "bot",
     limits: {
       spacingMs: documentedOverride(1_600, "Army legacy 1.6s serial request gap."),
     },

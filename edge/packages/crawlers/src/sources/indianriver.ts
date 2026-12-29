@@ -78,8 +78,19 @@ function pageRequest(index: number): PageRequest {
   };
 }
 
+type IndianriverBufferedRow = readonly [
+  id: string,
+  year: string,
+  make: string,
+  model: string,
+  vinRaw: string,
+  arrivalRaw: string,
+];
+
 type IndianriverState = {
   readonly expectedTotal: number | null;
+  readonly seenIds: readonly string[];
+  readonly bufferedRows: readonly IndianriverBufferedRow[];
 };
 
 export interface IndianriverRow {
@@ -135,6 +146,7 @@ export const INDIANRIVER_SOURCE: SourceDefinition<IndianriverRow, IndianriverSta
     baseUrl: ORIGIN,
     platform: "wp-inventory",
     transport: "http",
+    userAgentProfile: "bot",
     limits: {
       spacingMs: documentedOverride(2_500, "Indian River legacy 2.5s serial request gap."),
     },
@@ -151,7 +163,7 @@ export const INDIANRIVER_SOURCE: SourceDefinition<IndianriverRow, IndianriverSta
         yardCode: YARD.code,
       },
     ],
-    initialState: { expectedTotal: null },
+    initialState: { expectedTotal: null, seenIds: [], bufferedRows: [] },
   }),
   read(page, body, ctx) {
     if (page.kind === "owner-guard") {
@@ -189,18 +201,52 @@ export const INDIANRIVER_SOURCE: SourceDefinition<IndianriverRow, IndianriverSta
       );
     }
 
-    // Track non-empty YMM claims and dates per VIN within this VIN-sorted page so
-    // duplicate rows with conflicting YMM reject and conflicting arrival dates null out.
+    const seenIds = new Set<string>(ctx.state.seenIds);
+    const bufferedRows: IndianriverBufferedRow[] = [...ctx.state.bufferedRows];
+
+    for (const tr of tableRows) {
+      if (seenIds.has(tr.itemId)) {
+        throw new Error(`Indian River page ${index} repeated item ID ${tr.itemId}.`);
+      }
+
+      seenIds.add(tr.itemId);
+      bufferedRows.push([
+        tr.itemId,
+        tr.cells[0] ?? "",
+        tr.cells[1] ?? "",
+        tr.cells[2] ?? "",
+        tr.cells[4] ?? "",
+        tr.cells[5] ?? "",
+      ]);
+    }
+
+    if (index + 1 < pages) {
+      return {
+        empty: { kind: "confirmed-empty" },
+        next: [pageRequest(index + 1)],
+        state: {
+          expectedTotal: total,
+          seenIds: [...seenIds],
+          bufferedRows,
+        },
+      };
+    }
+
+    if (bufferedRows.length !== total) {
+      throw new Error(
+        `Indian River collected ${bufferedRows.length} rows across ${pages} pages; expected ${total}.`,
+      );
+    }
+
+    // Track non-empty YMM claims and dates per VIN across all pages so duplicate rows
+    // with conflicting YMM reject all sightings and conflicting arrival dates null out.
     const claims = new Map<
       string,
       { readonly year: Set<string>; readonly make: Set<string>; readonly model: Set<string> }
     >();
 
-    for (const tr of tableRows) {
-      const yr = tr.cells[0] ?? "";
-      const mk = tr.cells[1] ?? "";
-      const md = tr.cells[2] ?? "";
-      const vin = inventoryVin(tr.cells[4] ?? "", yr);
+    for (const [, yr, mk, md, vinRaw] of bufferedRows) {
+      const vin = inventoryVin(vinRaw, yr);
 
       if (vin === null) continue;
       const entry = claims.get(vin) ?? { year: new Set(), make: new Set(), model: new Set() };
@@ -223,12 +269,7 @@ export const INDIANRIVER_SOURCE: SourceDefinition<IndianriverRow, IndianriverSta
     const validRowsByVin = new Map<string, IndianriverRow>();
     const rejected: RejectedRowObservation[] = [];
 
-    for (const tr of tableRows) {
-      const yearStr = tr.cells[0] ?? "";
-      const makeRaw = tr.cells[1] ?? "";
-      const modelRaw = tr.cells[2] ?? "";
-      const vinRaw = tr.cells[4] ?? "";
-      const arrivalRaw = tr.cells[5] ?? "";
+    for (const [itemId, yearStr, makeRaw, modelRaw, vinRaw, arrivalRaw] of bufferedRows) {
       const vin = inventoryVin(vinRaw, yearStr);
       const yearNum = /^\d{4}$/u.test(yearStr) ? Number(yearStr) : 0;
 
@@ -267,7 +308,7 @@ export const INDIANRIVER_SOURCE: SourceDefinition<IndianriverRow, IndianriverSta
 
       if (!validRowsByVin.has(vin)) {
         validRowsByVin.set(vin, {
-          id: tr.itemId,
+          id: itemId,
           vin,
           year: yearNum,
           make: normalizeCanonicalMake(makeRaw),
@@ -293,8 +334,8 @@ export const INDIANRIVER_SOURCE: SourceDefinition<IndianriverRow, IndianriverSta
     return {
       cars,
       rejected,
-      next: index + 1 < pages ? [pageRequest(index + 1)] : undefined,
-      state: { expectedTotal: total },
+      empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
+      state: { expectedTotal: total, seenIds: [...seenIds], bufferedRows: [] },
     };
   },
   toVehicle(row, yard) {

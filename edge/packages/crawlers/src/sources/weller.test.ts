@@ -3,8 +3,9 @@ import { VehicleResult } from "../engine/public.ts";
 import { WELLER_SOURCE } from "./weller.ts";
 
 describe("weller unified-engine source", () => {
-  test("configures 10s Crawl-delay spacing, WY/MI yard metadata, and check-digit VIN validation", () => {
+  test("configures 10s Crawl-delay spacing, weller-bot UA profile, WY/MI yard metadata, and check-digit VIN validation", () => {
     expect(WELLER_SOURCE.source).toBe("weller");
+    expect(WELLER_SOURCE.site.userAgentProfile).toBe("weller-bot");
     expect(WELLER_SOURCE.site.limits?.spacingMs?.value).toBe(10_000);
     expect(WELLER_SOURCE.yards.kind).toBe("static");
 

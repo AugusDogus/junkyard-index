@@ -115,7 +115,6 @@ type Cars4PartsListingMeta = {
 type Cars4PartsState = {
   readonly makes: readonly string[];
   readonly totalPages: number | null;
-  readonly seenPages: number;
   readonly rowsByUrl: Readonly<Record<string, Cars4PartsListingMeta>>;
 };
 
@@ -532,15 +531,27 @@ function parseDetailAndAssess(
     return { kind: "excluded" as const };
   }
 
+  const allStockClaims = [...stockClaims, ...(meta.stock !== null ? [meta.stock] : [])];
+
   if (reasons.length > 0 || vin === null || year === null || make === null || model === null) {
+    const singleStock = singleOptional(allStockClaims);
+    const candidateStock = singleStock ?? meta.stock;
+
     return {
       kind: "rejected" as const,
       reasons: [...new Set(reasons)],
       validVinClaims,
+      context: {
+        stockNumber:
+          candidateStock !== null && candidateStock.length <= 100 ? candidateStock : null,
+        partialVin: vin,
+        year,
+        make: make !== null ? normalizeCanonicalMake(make) : null,
+        model,
+      },
     };
   }
 
-  const allStockClaims = [...stockClaims, ...(meta.stock !== null ? [meta.stock] : [])];
   const allImageClaims = [...imageClaims, ...(meta.image !== null ? [meta.image] : [])];
 
   const stockRaw =
@@ -587,6 +598,7 @@ export const CARS4PARTS_SOURCE: SourceDefinition<Cars4PartsDetailRow, Cars4Parts
     baseUrl: ORIGIN,
     platform: "wp-cars4parts",
     transport: "http",
+    userAgentProfile: "bot",
     limits: {
       spacingMs: documentedOverride(1_600, "Cars4Parts legacy 1.6s serial request gap."),
     },
@@ -602,7 +614,7 @@ export const CARS4PARTS_SOURCE: SourceDefinition<Cars4PartsDetailRow, Cars4Parts
         extraHeaders: { Accept: "text/html" },
       },
     ],
-    initialState: { makes: [], totalPages: null, seenPages: 0, rowsByUrl: {} },
+    initialState: { makes: [], totalPages: null, rowsByUrl: {} },
   }),
   read(page, body, ctx) {
     if (page.kind === "config-guard") {
@@ -610,7 +622,7 @@ export const CARS4PARTS_SOURCE: SourceDefinition<Cars4PartsDetailRow, Cars4Parts
 
       return {
         next: [resultPageRequest(1)],
-        state: { makes, totalPages: null, seenPages: 0, rowsByUrl: {} },
+        state: { makes, totalPages: null, rowsByUrl: {} },
       };
     }
 
@@ -626,7 +638,6 @@ export const CARS4PARTS_SOURCE: SourceDefinition<Cars4PartsDetailRow, Cars4Parts
       }
 
       const rowsByUrl = Object.fromEntries(Object.entries(ctx.state.rowsByUrl));
-      const newDetailPages: PageRequest[] = [];
 
       for (const row of parsed.rows) {
         if (rowsByUrl[row.destination] === undefined) {
@@ -637,19 +648,9 @@ export const CARS4PARTS_SOURCE: SourceDefinition<Cars4PartsDetailRow, Cars4Parts
             stock: row.stock,
             image: row.image,
           };
-          newDetailPages.push({
-            key: `cars4parts:detail:${row.destination}`,
-            kind: "detail",
-            url: row.destination,
-            expectedMime: "text/html",
-            followRedirects: false,
-            extraHeaders: { Accept: "text/html" },
-            yardCode: row.branch,
-          });
         }
       }
 
-      const seenPages = ctx.state.seenPages + 1;
       const next: PageRequest[] = [];
 
       if (pageNum < totalPages) {
@@ -671,7 +672,7 @@ export const CARS4PARTS_SOURCE: SourceDefinition<Cars4PartsDetailRow, Cars4Parts
 
       return {
         next,
-        state: { makes: ctx.state.makes, totalPages, seenPages, rowsByUrl },
+        state: { makes: ctx.state.makes, totalPages, rowsByUrl },
       };
     }
 
@@ -697,6 +698,7 @@ export const CARS4PARTS_SOURCE: SourceDefinition<Cars4PartsDetailRow, Cars4Parts
             yardCode: meta.branch,
             vin: assessed.validVinClaims.length === 1 ? (assessed.validVinClaims[0] ?? null) : null,
             reason,
+            context: assessed.context,
           },
         ],
       };

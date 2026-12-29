@@ -2029,4 +2029,82 @@ describe("request-kind cache policy and content-refusal retry limits", () => {
       expect(publishedVehicles).toHaveLength(5);
     }
   });
+
+  test("emits configured userAgentProfile and deduplicates Accept headers case-insensitively", async () => {
+    const runProfile = async (
+      userAgentProfile: "browser" | "bot" | "weller-bot" | undefined,
+      extraHeaders?: Readonly<Record<string, string>>,
+    ) => {
+      const captured: Record<string, string>[] = [];
+
+      const decodeHeaders = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.String));
+
+      const http = createHttpTransportAdapter(async (_input, init) => {
+        captured.push(decodeHeaders(init?.headers));
+
+        return new Response(JSON.stringify({ cars: [{ vin: "1HGCM82633A100001" }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      });
+
+      const base = makeSimpleSource();
+
+      const def = {
+        ...base,
+        site: { ...base.site, userAgentProfile },
+        start: () => ({
+          pages: [
+            {
+              key: "p1",
+              kind: "listing" as const,
+              url: "https://yard.example/p1",
+              expectedMime: "application/json" as const,
+              extraHeaders,
+              yardCode: YARD.code,
+            },
+          ],
+          initialState: undefined,
+        }),
+      };
+
+      const res = await Effect.runPromise(
+        runEngineChunk({
+          definition: def,
+          day: DAY,
+          runId: `ua-${userAgentProfile ?? "default"}`,
+          cursor: null,
+          partStore: createInMemoryPartStore(),
+          transports: { adapters: new Map([["http", http]]) },
+          now: () => 10_000,
+          sleep: () => Effect.void,
+        }),
+      );
+
+      expect(ChunkRunOutcome.$is("Complete")(res)).toBe(true);
+
+      return captured[0] ?? {};
+    };
+
+    const defaultHeaders = await runProfile(undefined, { Accept: "text/html" });
+    const botHeaders = await runProfile("bot", { Accept: "text/html" });
+
+    const wellerHeaders = await runProfile("weller-bot", {
+      Accept: "application/json, text/html, */*;q=0.8",
+    });
+
+    expect(defaultHeaders["user-agent"]).toContain("Chrome/");
+    expect(botHeaders["user-agent"]).toBe("JunkyardIndex/1.0");
+    expect(wellerHeaders["user-agent"]).toBe("Mozilla/5.0 (compatible; JunkyardIndexBot/1.0)");
+
+    for (const hdrs of [defaultHeaders, botHeaders, wellerHeaders]) {
+      const acceptKeys = Object.keys(hdrs).filter((k) => k.toLowerCase() === "accept");
+
+      expect(acceptKeys).toEqual(["accept"]);
+    }
+
+    expect(defaultHeaders.accept).toBe("text/html");
+    expect(botHeaders.accept).toBe("text/html");
+    expect(wellerHeaders.accept).toBe("application/json, text/html, */*;q=0.8");
+  });
 });
