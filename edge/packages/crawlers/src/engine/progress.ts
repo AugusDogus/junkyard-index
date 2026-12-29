@@ -105,6 +105,8 @@ const BadRowRecordSchema = Schema.Struct({
   vin: nullStr,
   stockNumber: nullStr,
   reason: Schema.String,
+  detailsUrl: Schema.optionalKey(nullStr),
+  extraVins: Schema.optionalKey(Schema.Array(nonEmpty)),
 });
 
 export type BadRowRecord = typeof BadRowRecordSchema.Type;
