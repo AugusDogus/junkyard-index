@@ -14,9 +14,23 @@ const YardValues = Schema.Struct({
   states: Schema.Array(Schema.String),
 });
 
-/** With the yard's marker when it was read, or null for a yard without a page, which has none. */
+const SearchedYard = Schema.Struct({
+  source: Schema.NonEmptyString,
+  code: Schema.NonEmptyString,
+  cars: Schema.Natural,
+});
+
+/**
+ * With the yard's marker when it was read, or null for a yard without a page, which has none. The
+ * marker says nothing of missing cars, and another source's crawl can take one over, so the number
+ * of cars in search is kept too.
+ */
 const StoredValues = Schema.Array(
-  Schema.Struct({ ...YardValues.fields, marker: Schema.NullOr(Schema.String) }),
+  Schema.Struct({
+    ...YardValues.fields,
+    cars: SearchedYard.fields.cars,
+    marker: Schema.NullOr(Schema.String),
+  }),
 );
 
 /** What the paid filters offer, for the sources and yards buyers can see. */
@@ -30,14 +44,13 @@ export const FilterLists = Schema.Struct({
 
 type YardId = { readonly source: string; readonly code: string };
 
-/** Every yard with cars in search. A yard without a page can have some. */
+/** Every yard with cars in search, and how many, missing ones included. A yard without a page can have some. */
 const readSearchedYards = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
-  return yield* Schema.decodeUnknownEffect(
-    Schema.Array(Schema.Struct({ source: Schema.NonEmptyString, code: Schema.NonEmptyString })),
-  )(
-    yield* sql`SELECT DISTINCT source, location_code AS code FROM search.yard_point WHERE vehicles > 0`,
+  return yield* Schema.decodeUnknownEffect(Schema.Array(SearchedYard))(
+    yield* sql`SELECT source, location_code AS code, sum(vehicles)::int AS cars
+      FROM search.yard_point WHERE vehicles > 0 GROUP BY 1, 2`,
   );
 });
 

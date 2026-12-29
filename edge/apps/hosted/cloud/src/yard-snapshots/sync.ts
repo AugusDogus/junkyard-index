@@ -269,6 +269,15 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
 
       const sitemapsEtag = yield* store.head(YardSnapshotFormat.sitemapsKey);
 
+      const filtersReadable = yield* readDecoded(
+        store,
+        YardSnapshotFormat.filtersKey,
+        YardSnapshotFormat.decodeFilters,
+      ).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+
       const sitemapsWritten =
         prior?.sitemapsReplaced !== undefined &&
         sitemapsEtag !== null &&
@@ -277,10 +286,11 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
       if (
         scope !== "all" &&
         prior?.revision === revision &&
-        // Site-wide data that is missing is due now; what could not be stored waits its turn.
+        // Site-wide data that is missing or unreadable is due now; what could not be stored waits its turn.
         ((prior.directory !== undefined &&
           prior.counts !== undefined &&
           prior.filters !== undefined &&
+          filtersReadable &&
           sitemapsWritten) ||
           prior.stuck.length > 0) &&
         (prior.filters === undefined ||
@@ -483,13 +493,19 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
                 Effect.orElseSucceed(() => []),
               );
 
+        const searched = yield* FilterValues.readYards;
+        const cars = new Map(searched.map((yard) => [yardId(yard), yard.cars]));
+
         const unchanged = new Map(
           stored
-            .filter((yard) => yard.marker !== null && markers.get(yardId(yard)) === yard.marker)
+            .filter(
+              (yard) =>
+                yard.marker !== null &&
+                markers.get(yardId(yard)) === yard.marker &&
+                cars.get(yardId(yard)) === yard.cars,
+            )
             .map((yard) => [yardId(yard), yard]),
         );
-
-        const searched = yield* FilterValues.readYards;
 
         const fresh = yield* FilterValues.read(
           searched.filter((yard) => !unchanged.has(yardId(yard))),
@@ -497,7 +513,11 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
 
         const values = [
           ...searched.flatMap((yard) => unchanged.get(yardId(yard)) ?? []),
-          ...fresh.map((yard) => ({ ...yard, marker: markers.get(yardId(yard)) ?? null })),
+          ...fresh.map((yard) => ({
+            ...yard,
+            cars: cars.get(yardId(yard)) ?? 0,
+            marker: markers.get(yardId(yard)) ?? null,
+          })),
         ].sort((a, b) => (yardId(a) < yardId(b) ? -1 : 1));
 
         const pages = yield* Effect.forEach(rows, ({ source, code, context }) =>
@@ -506,6 +526,9 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
 
         const key = yield* put("filters", JSON.stringify(values), prior?.filters?.values ?? null);
         const lists = JSON.stringify(FilterValues.lists(values, pages, visibility.value));
+
+        // Lists nobody could read would be due again every minute.
+        yield* YardSnapshotFormat.decodeFilters(lists);
 
         const live = yield* readDecoded(store, YardSnapshotFormat.filtersKey, Effect.succeed).pipe(
           Effect.orElseSucceed(() => null),

@@ -19,6 +19,7 @@ export const yardSnapshotFill = Effect.gen(function* () {
     memo: {
       include: [
         "src/yard-snapshots/format.ts",
+        "src/yard-snapshots/filter-lists.ts",
         "src/yard-snapshots/site-directory.ts",
         "src/site-snapshots/format.ts",
       ],

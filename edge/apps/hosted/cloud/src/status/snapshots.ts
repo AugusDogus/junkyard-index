@@ -1,7 +1,8 @@
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { readSiteIndex } from "../site-snapshots/reader.ts";
-import { createYardSnapshots, type SnapshotReader } from "../yard-snapshots/reader.ts";
+import { YardSnapshotFormat } from "../yard-snapshots/format.ts";
+import { createYardSnapshots, readDecoded, type SnapshotReader } from "../yard-snapshots/reader.ts";
 import { outageAfter } from "./outage.ts";
 
 const minute = 60_000;
@@ -32,6 +33,16 @@ export const readSnapshotHealth = Effect.fnUntraced(function* (
       WHERE committed_at > ${committedAt}`,
   );
 
+  // Without them the paid filters answer 503. The sync makes them again within minutes.
+  const filterListsReadable = yield* readDecoded(
+    reader,
+    YardSnapshotFormat.filtersKey,
+    YardSnapshotFormat.decodeFilters,
+  ).pipe(
+    Effect.as(true),
+    Effect.orElseSucceed(() => false),
+  );
+
   const minutesBehind = since === null ? 0 : minutesSince(since, now);
   const syncStopped = minutesBehind >= lateAfterMinutes;
 
@@ -47,7 +58,7 @@ export const readSnapshotHealth = Effect.fnUntraced(function* (
     status:
       syncStopped || yardsStuck.length >= outageAfterStuck
         ? "stale"
-        : yardsStuck.length > 0
+        : yardsStuck.length > 0 || !filterListsReadable
           ? "degraded"
           : "healthy",
     lateAfterMinutes,
@@ -57,6 +68,7 @@ export const readSnapshotHealth = Effect.fnUntraced(function* (
     checked,
     outageAfterStuck,
     yardsStuck,
+    filterListsReadable,
   } as const;
 });
 

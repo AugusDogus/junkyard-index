@@ -7,7 +7,7 @@ import { readSiteIndex } from "../src/site-snapshots/reader.ts";
 import { refreshSite } from "../src/site-snapshots/refresh.ts";
 import { siteRelease } from "../src/site-snapshots/release.ts";
 import { YardSnapshotFormat } from "../src/yard-snapshots/format.ts";
-import { createYardSnapshots } from "../src/yard-snapshots/reader.ts";
+import { createYardSnapshots, readDecoded } from "../src/yard-snapshots/reader.ts";
 import { syncYardSnapshots, type SnapshotStore } from "../src/yard-snapshots/sync.ts";
 import { assetPublisherSession } from "./asset-publisher-session.ts";
 
@@ -124,11 +124,15 @@ const sync = Effect.gen(function* () {
         "The directory sitemaps would answer 503, because they could not be stored. The errors above say why. Nothing was released.",
     });
 
-  if ((yield* store.head(YardSnapshotFormat.filtersKey)) === null)
-    return yield* new SnapshotRequestFailed({
-      message:
-        "The paid filter lists would answer 503, because they could not be stored. The errors above say why. Nothing was released.",
-    });
+  yield* readDecoded(store, YardSnapshotFormat.filtersKey, YardSnapshotFormat.decodeFilters).pipe(
+    Effect.mapError(
+      () =>
+        new SnapshotRequestFailed({
+          message:
+            "The paid filter lists would answer 503, because they are missing or cannot be read. The errors above say why. Nothing was released.",
+        }),
+    ),
+  );
 
   // The last version stays live, and the SitePages Worker tries again every minute.
   yield* readSiteIndex(store).pipe(
