@@ -256,7 +256,6 @@ propTest(
       if (vin === undefined || ef === undefined || inf === undefined) continue;
       // Short serials in VIN_POOL are canonical only for pre-1981 vehicles.
       const existingYear = vin.length === 17 ? ef.year : 1975;
-      const incomingYear = vin.length === 17 ? inf.year : 1975;
 
       if (ef.present) {
         const missingSince =
@@ -314,7 +313,7 @@ propTest(
         vehicles.push({
           source: "calton",
           vin,
-          year: incomingYear,
+          year: inf.year,
           make: inf.make,
           model: inf.model,
           color: inf.color,

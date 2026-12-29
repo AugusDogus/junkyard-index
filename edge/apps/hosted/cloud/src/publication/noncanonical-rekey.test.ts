@@ -1,4 +1,5 @@
 import { PgliteClient } from "@effect/sql-pglite";
+import { inventoryVin } from "@junkyard-index/crawlers/engine/public";
 import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import { AlertRequest, matchAlert } from "@junkyard-index/search/alert-match";
 import { addPackedSearchCards } from "@junkyard-index/search/packed-card";
@@ -16,9 +17,10 @@ import { addVehicleSpecFilters } from "../migrations/search-vehicle-specs.ts";
 import { createSearch } from "../migrations/search.ts";
 import { createSourceCensus } from "../migrations/source-census.ts";
 import { createVehicleObservation } from "../migrations/vehicle-observation.ts";
+import { isCanonicalUppercaseVin, normalizeCaseBStock, selectPromotions } from "./changes.ts";
 import type { CensusPlan, CensusVehicle, CensusYard } from "./contracts.ts";
 import { reconcileYardInventory } from "./reconcile-yard.ts";
-import { reconcileCensusYards } from "./yard-pages.ts";
+import { nonCanonicalLiveSql, reconcileCensusYards } from "./yard-pages.ts";
 
 const DAY_MS = 86_400_000;
 const DAY_1 = Date.parse("2026-12-01T12:00:00Z");
@@ -928,6 +930,408 @@ describe("non-canonical VIN rekeying", () => {
           { vin: "", stockNumber: "P-KEPT" },
           { vin: genuineNewVin, stockNumber: "P-NEW" },
         ]);
+      }),
+    );
+  });
+
+  test("rejects placeholder stock numbers and yard-wide stock collisions in both unpaged and paged reconciliation, alerting new arrivals", async () => {
+    for (const bad of [
+      "N/A",
+      "na",
+      "NONE",
+      "NULL",
+      "UNKNOWN",
+      "OTHER",
+      "TBD",
+      "-",
+      "---",
+      "0",
+      "000",
+    ])
+      expect(normalizeCaseBStock(bad)).toBeNull();
+    expect(normalizeCaseBStock("LOT-A")).toBe("LOT-A");
+    expect(normalizeCaseBStock("0042")).toBe("0042");
+
+    await runDb(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        const sql = yield* SqlClient.SqlClient;
+
+        const stageAndReconcile = (
+          runId: string,
+          day: string,
+          claimMs: number,
+          yard: CensusYard,
+          vehicles: readonly CensusVehicle[],
+        ) =>
+          sql.withTransaction(
+            Effect.gen(function* () {
+              const plan: CensusPlan = {
+                source: yard.source,
+                day,
+                runId,
+                closureSha256: "f".repeat(64),
+                startedAt: claimMs - 1_000,
+                priorAccepted: vehicles.length,
+                yards: [{ code: yard.code, disposition: "accepted" }],
+                parts: ["f".repeat(64)],
+                expected: {
+                  raw: vehicles.length,
+                  processed: vehicles.length,
+                  rejected: 0,
+                  unique: vehicles.length,
+                },
+              };
+
+              yield* sql`INSERT INTO inventory.source_census(source,day,run_id,closure_sha256,plan)
+                VALUES(${plan.source},${plan.day}::date,${plan.runId},${"f".repeat(64)},${JSON.stringify(plan)}::jsonb)`;
+              yield* sql`INSERT INTO inventory.source_census_yard(source,day,run_id,code,ordinal,data)
+                VALUES(${plan.source},${plan.day}::date,${plan.runId},${yard.code},0,${JSON.stringify(yard)}::jsonb)`;
+
+              const rows = vehicles.map((v, idx) => ({ vin: v.vin, position: idx, data: v }));
+
+              yield* sql`INSERT INTO inventory.source_census_vehicle(source,day,run_id,vin,code,ordinal,position,data)
+                SELECT ${plan.source},${plan.day}::date,${plan.runId},r.vin,${yard.code},0,r.position,r.data
+                FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS r(vin text,position integer,data jsonb)`;
+              yield* sql`INSERT INTO inventory.source_census_observation(source,day,run_id,vin,code)
+                SELECT ${plan.source},${plan.day}::date,${plan.runId},r.vin,${yard.code}
+                FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS r(vin text,position integer,data jsonb)`;
+
+              return yield* reconcileCensusYards(plan, claimMs);
+            }),
+          );
+
+        // Unpaged (reconcileYardInventory) on yard-1:
+        // (a) stub with stock "N/A" leaves on same day a new real car with stock "N/A" arrives
+        // (b) stub + canonical active car share "LOT-A" while a new car arrives with "LOT-A"
+        // (c) stub alone on Day 1 with "LOT-B" while Day 2 has canonical car + new arrival sharing "LOT-B"
+        const naNewVin = "1HGCM82633A004352";
+        const lotACanonical = "2T1BURHE0JC000001";
+        const lotANewVin = "2T1BURHE0JC000002";
+        const lotBCanonical = "3GNAXUEV5JL000003";
+        const lotBNewVin = "3GNAXUEV5JL000004";
+
+        yield* publishYard(
+          [
+            makeVehicle({
+              vin: "STUB-NA-1",
+              stockNumber: "N/A",
+              year: 2018,
+              make: "Honda",
+              model: "Civic",
+            }),
+            makeVehicle({
+              vin: "STUB-LOTA-1",
+              stockNumber: "LOT-A",
+              year: 2018,
+              make: "Toyota",
+              model: "Corolla",
+            }),
+            makeVehicle({
+              vin: lotACanonical,
+              stockNumber: " lot-a ",
+              year: 2015,
+              make: "Ford",
+              model: "Focus",
+            }),
+            makeVehicle({
+              vin: "STUB-LOTB-1",
+              stockNumber: "LOT-B",
+              year: 2018,
+              make: "Chevrolet",
+              model: "Equinox",
+            }),
+            makeVehicle({
+              vin: lotBCanonical,
+              stockNumber: "OLD-B",
+              year: 2018,
+              make: "Chevrolet",
+              model: "Malibu",
+            }),
+          ],
+          DAY_1,
+        );
+
+        const unpagedRes = yield* publishYard(
+          [
+            makeVehicle({
+              vin: naNewVin,
+              stockNumber: "n/a",
+              year: 2018,
+              make: "Honda",
+              model: "Civic",
+              availableDate: "2026-12-02",
+            }),
+            makeVehicle({
+              vin: lotACanonical,
+              stockNumber: "LOT-A",
+              year: 2015,
+              make: "Ford",
+              model: "Focus",
+            }),
+            makeVehicle({
+              vin: lotANewVin,
+              stockNumber: "LOT-A",
+              year: 2018,
+              make: "Toyota",
+              model: "Corolla",
+              availableDate: "2026-12-02",
+            }),
+            makeVehicle({
+              vin: lotBCanonical,
+              stockNumber: "LOT-B",
+              year: 2018,
+              make: "Chevrolet",
+              model: "Malibu",
+            }),
+            makeVehicle({
+              vin: lotBNewVin,
+              stockNumber: "lot-b",
+              year: 2018,
+              make: "Chevrolet",
+              model: "Equinox",
+              availableDate: "2026-12-02",
+            }),
+          ],
+          DAY_2,
+        );
+
+        expect(unpagedRes.promoted).toBe(0);
+
+        const unpagedAlerts = yield* queryAlerts(DAY_1, DAY_2);
+        expect(unpagedAlerts.matchedCount).toBe(3);
+        expect(unpagedAlerts.vehicles.map((v) => v.vin).sort()).toEqual([
+          naNewVin,
+          lotANewVin,
+          lotBNewVin,
+        ]);
+
+        // Paged (reconcileCensusYards -> planYardPromotions) on yard-2 exercises the SQL yard-wide stock collision guard.
+        const yard2: CensusYard = { ...YARD, code: "yard-2", name: "Pull-N-Save Yard 2" };
+        yield* sql`INSERT INTO inventory.yard_arrival_baseline(source, location_code, established_at)
+          VALUES(${yard2.source}, ${yard2.code}, ${DAY_1 - DAY_MS})`;
+
+        const y2NaNewVin = "1FA6P8CF5H5200001";
+        const y2LotACanonical = "5YJ3E1EA7JF000001";
+        const y2LotANewVin = "5YJ3E1EA7JF000002";
+        const y2LotBCanonical = "WBA3B1C50DF000001";
+        const y2LotBNewVin = "WBA3B1C50DF000002";
+
+        const y2Vehicle = (overrides: Partial<CensusVehicle> & { readonly vin: string }) =>
+          makeVehicle({ locationCode: yard2.code, locationName: yard2.name, ...overrides });
+
+        yield* stageAndReconcile("run-col-1", "2026-12-01", DAY_1, yard2, [
+          y2Vehicle({
+            vin: "Y2-STUB-NA",
+            stockNumber: "N/A",
+            year: 2017,
+            make: "Ford",
+            model: "Mustang",
+          }),
+          y2Vehicle({
+            vin: "Y2-STUB-LOTA",
+            stockNumber: "LOT-A",
+            year: 2018,
+            make: "Tesla",
+            model: "Model 3",
+          }),
+          y2Vehicle({
+            vin: y2LotACanonical,
+            stockNumber: "lot-a",
+            year: 2016,
+            make: "Ford",
+            model: "Escape",
+          }),
+          y2Vehicle({
+            vin: "Y2-STUB-LOTB",
+            stockNumber: "LOT-B",
+            year: 2013,
+            make: "BMW",
+            model: "328i",
+          }),
+          y2Vehicle({
+            vin: y2LotBCanonical,
+            stockNumber: "UNIQUE-OLD",
+            year: 2013,
+            make: "BMW",
+            model: "320i",
+          }),
+        ]);
+
+        yield* stageAndReconcile("run-col-2", "2026-12-02", DAY_2, yard2, [
+          y2Vehicle({
+            vin: y2NaNewVin,
+            stockNumber: "N/A",
+            year: 2017,
+            make: "Ford",
+            model: "Mustang",
+            availableDate: "2026-12-02",
+          }),
+          y2Vehicle({
+            vin: y2LotACanonical,
+            stockNumber: "LOT-A",
+            year: 2016,
+            make: "Ford",
+            model: "Escape",
+          }),
+          y2Vehicle({
+            vin: y2LotANewVin,
+            stockNumber: "LOT-A",
+            year: 2018,
+            make: "Tesla",
+            model: "Model 3",
+            availableDate: "2026-12-02",
+          }),
+          y2Vehicle({
+            vin: y2LotBCanonical,
+            stockNumber: "LOT-B",
+            year: 2013,
+            make: "BMW",
+            model: "320i",
+          }),
+          y2Vehicle({
+            vin: y2LotBNewVin,
+            stockNumber: "LOT-B",
+            year: 2013,
+            make: "BMW",
+            model: "328i",
+            availableDate: "2026-12-02",
+          }),
+        ]);
+
+        const y2NewRows = yield* sql<{ vin: string; first_seen_at: number }>`
+          SELECT vin, first_seen_at::float8 AS first_seen_at FROM inventory.vehicle
+          WHERE vin IN (${y2NaNewVin}, ${y2LotANewVin}, ${y2LotBNewVin}) ORDER BY vin`;
+
+        expect(y2NewRows).toEqual([
+          { vin: y2NaNewVin, first_seen_at: DAY_2 },
+          { vin: y2LotANewVin, first_seen_at: DAY_2 },
+          { vin: y2LotBNewVin, first_seen_at: DAY_2 },
+        ]);
+
+        const pagedAlerts = yield* queryAlerts(DAY_1, DAY_2);
+        expect(pagedAlerts.matchedCount).toBe(6);
+        expect(pagedAlerts.vehicles.map((v) => v.vin).sort()).toEqual(
+          [naNewVin, lotANewVin, lotBNewVin, y2NaNewVin, y2LotANewVin, y2LotBNewVin].sort(),
+        );
+      }),
+    );
+  });
+
+  test("preserves existing ~nv1: promotion priority when a live ~nv1: row and a non-canonical stub share stock/year/make", () => {
+    const synthVin = syntheticKey("SHARED-1", 1);
+    const stubVin = "STUB-SHARED-1";
+    const realVin = "1HGCM82633A004352";
+
+    const storedBase = {
+      source: YARD.source,
+      year: 2018,
+      make: "Honda",
+      model: "Civic",
+      source_make: "Honda",
+      source_model: "Civic",
+      color: "Silver",
+      stock_number: "SHARED-1",
+      image_url: null,
+      available_date: "2026-12-01",
+      location_code: YARD.code,
+      location_name: YARD.name,
+      location_city: YARD.city,
+      state: "Arizona",
+      state_abbr: "AZ",
+      lat: YARD.lat ?? 33.45,
+      lng: YARD.lng ?? -112.07,
+      section: null,
+      row: "A1",
+      space: null,
+      details_url: null,
+      parts_url: null,
+      prices_url: null,
+      engine: null,
+      trim: null,
+      transmission: null,
+      drive_type: null,
+      first_seen_at: DAY_1,
+      last_seen_at: DAY_1,
+      first_sighting: "arrival" as const,
+      missing_since_at: null,
+      missing_run_count: 0,
+      observed_arrival_at: DAY_1,
+    };
+
+    const promoted = selectPromotions(
+      [
+        makeVehicle({
+          vin: realVin,
+          stockNumber: "SHARED-1",
+          year: 2018,
+          make: "Honda",
+          model: "Civic",
+        }),
+      ],
+      [
+        { ...storedBase, vin: synthVin },
+        { ...storedBase, vin: stubVin },
+      ],
+      { source: YARD.source, code: YARD.code },
+      12,
+      new Map(),
+    );
+
+    expect(promoted.size).toBe(1);
+    expect(promoted.get(realVin)?.vin).toBe(synthVin);
+  });
+
+  test("SQL nonCanonicalLiveSql matches TypeScript isCanonicalUppercaseVin and crawler inventoryVin across canonical and non-canonical VINs", async () => {
+    const cases: readonly {
+      readonly vin: string;
+      readonly year: number;
+      readonly rekeyable: boolean;
+    }[] = [
+      { vin: "1HGCM82633A004352", year: 2003, rekeyable: false },
+      { vin: "1HGCM82633A004352", year: 1975, rekeyable: false },
+      { vin: "1G1AD5f52A7149231", year: 2010, rekeyable: true },
+      { vin: "1G1ZB5STOHF123456", year: 2017, rekeyable: true },
+      { vin: "1C6RR7LTOJS00000I", year: 2018, rekeyable: true },
+      { vin: "1FA6P8CF5H520000Q", year: 2017, rekeyable: true },
+      { vin: "00000000000000000", year: 2016, rekeyable: true },
+      { vin: "11111", year: 1975, rekeyable: true },
+      { vin: "3R67F100001", year: 1975, rekeyable: false },
+      { vin: "AB123", year: 1886, rekeyable: false },
+      { vin: "AB123", year: 1885, rekeyable: true },
+      { vin: "1HGCM82633A00435", year: 1980, rekeyable: false },
+      { vin: "1HGCM82633A00435", year: 1981, rekeyable: true },
+      { vin: "ABCDE", year: 1975, rekeyable: true },
+      { vin: "3r67f100001", year: 1975, rekeyable: true },
+      { vin: " 1HGCM82633A004352 ", year: 2003, rekeyable: true },
+      { vin: "12345TRUNC", year: 2015, rekeyable: true },
+      { vin: syntheticKey("PARITY-1", 1), year: 2018, rekeyable: true },
+    ];
+
+    await runDb(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        const sql = yield* SqlClient.SqlClient;
+
+        yield* sql`INSERT INTO inventory.yard(source,code,name,operator,address,city,state,postal_code,lat,lng,website_url,phone,email,updated_at)
+          VALUES(${YARD.source},${YARD.code},${YARD.name},${YARD.operator},${YARD.address},${YARD.city},${YARD.state},${YARD.postalCode},${YARD.lat},${YARD.lng},${YARD.websiteUrl},${YARD.phone},${YARD.email},${DAY_1})`;
+
+        for (const c of cases) {
+          const tsRekeyable = !isCanonicalUppercaseVin(c.vin, c.year);
+
+          const crawlerRekeyable = !(
+            inventoryVin(c.vin, String(c.year)) === c.vin && !/^(.)\1+$/u.test(c.vin)
+          );
+
+          const [sqlRow] = yield* sql<{ rekeyable: boolean }>`
+            SELECT ${nonCanonicalLiveSql(sql)} AS rekeyable
+            FROM (VALUES (${c.vin}::text, ${c.year}::integer, NULL::bigint))
+              AS v(vin, year, missing_since_at)`;
+
+          expect({ vin: c.vin, year: c.year, rekeyable: tsRekeyable }).toEqual(c);
+          expect({ vin: c.vin, year: c.year, rekeyable: crawlerRekeyable }).toEqual(c);
+          expect({ vin: c.vin, year: c.year, rekeyable: sqlRow?.rekeyable }).toEqual(c);
+        }
       }),
     );
   });
