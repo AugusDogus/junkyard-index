@@ -22,6 +22,7 @@ import {
 import { mutateBounty } from "./store.ts";
 import {
   BountyStripeError,
+  bountyConnectWebhookSecretKey,
   bountyStripeConnectKey,
   bountyStripeConnectSettings,
   createEscrowCheckoutSession,
@@ -101,19 +102,14 @@ test("stripe Connect config blocks live keys outside production and accepts test
 
   expect(prodLive?.live).toBe(true);
 
-  // Empty/null connectWebhookSecret or non-boolean onboardingReady never breaks valid core config.
+  // Empty or invalid JUNKYARD_BOUNTY_CONNECT_WEBHOOK_SECRET omits connectWebhookSecret without breaking core config.
   const tolerant = await Effect.runPromise(
     bountyStripeConnectSettings.pipe(
       Effect.provide(
         ConfigProvider.layer(
           ConfigProvider.fromUnknown({
-            [bountyStripeConnectKey]: JSON.stringify({
-              secretKey: "sk_test_1234567890abcdef",
-              webhookSecret: "whsec_test_1234567890",
-              connectWebhookSecret: "",
-              onboardingReady: "yes",
-              enabled: true,
-            }),
+            [bountyStripeConnectKey]: testSecret,
+            [bountyConnectWebhookSecretKey]: "not-a-whsec",
             JUNKYARD_PRODUCTION_WRITES: "false",
           }),
         ),
@@ -123,7 +119,24 @@ test("stripe Connect config blocks live keys outside production and accepts test
 
   expect(tolerant).not.toBeNull();
   expect(tolerant?.connectWebhookSecret).toBeUndefined();
-  expect(tolerant?.onboardingReady).toBe(true);
+
+  // Valid JUNKYARD_BOUNTY_CONNECT_WEBHOOK_SECRET binds connectWebhookSecret independently of JUNKYARD_BOUNTY_STRIPE_CONNECT.
+  const withConnectSecret = await Effect.runPromise(
+    bountyStripeConnectSettings.pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromUnknown({
+            [bountyStripeConnectKey]: testSecret,
+            [bountyConnectWebhookSecretKey]: "whsec_connect_separate_secret",
+            JUNKYARD_PRODUCTION_WRITES: "false",
+          }),
+        ),
+      ),
+    ),
+  );
+
+  expect(withConnectSecret).not.toBeNull();
+  expect(withConnectSecret?.connectWebhookSecret).toBeDefined();
 
   expect(
     isConnectPlatformNotReadyError(
@@ -225,7 +238,6 @@ test("stripe Connect API helpers construct valid Express, Checkout, Transfer, Re
     createExpressAccount(connect, {
       userId: "puller-1",
       email: "puller@example.com",
-      displayName: "Sam P.",
     }),
   );
 
@@ -348,7 +360,6 @@ test("stripe Connect API helpers construct valid Express, Checkout, Transfer, Re
     createExpressAccount(failingConnect, {
       userId: "puller-2",
       email: "puller2@example.com",
-      displayName: "Pat P.",
     }).pipe(Effect.result),
   );
 

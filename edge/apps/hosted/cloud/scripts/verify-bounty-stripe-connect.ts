@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { createHmac } from "node:crypto";
 import { Config, ConfigProvider, Effect, Redacted, Schema } from "effect";
 import {
+  bountyConnectWebhookSecretKey,
   bountyStripeConnectKey,
   checkBountyStripeConnectReadiness,
   createEscrowCheckoutSession,
@@ -53,7 +54,6 @@ const main = Effect.gen(function* () {
     webhookSecret: Redacted.make(platformWebhookSecret),
     live: false,
     enabled: true,
-    onboardingReady: true,
     transport: (url, init) => fetch(url, init),
   };
 
@@ -97,7 +97,6 @@ const main = Effect.gen(function* () {
     const created = yield* createExpressAccount(connect, {
       userId,
       email: "sandbox-puller@junkyardindex.com",
-      displayName: "Sandbox Puller",
     });
 
     yield* Effect.logInfo("Created sandbox Express account", created);
@@ -196,10 +195,9 @@ const main = Effect.gen(function* () {
               [bountyStripeConnectKey]: JSON.stringify({
                 secretKey: key,
                 webhookSecret: platformWebhookSecret,
-                connectWebhookSecret: endpoint.secret,
                 enabled: true,
-                onboardingReady: true,
               }),
+              [bountyConnectWebhookSecretKey]: endpoint.secret,
               JUNKYARD_PRODUCTION_WRITES: "false",
             }),
           ),

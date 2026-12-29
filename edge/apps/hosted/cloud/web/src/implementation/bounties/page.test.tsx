@@ -8,7 +8,6 @@ import {
   buildPostBountyReturnTo,
   buildPullerReturnTo,
   resolveBountyInitialFields,
-  resolvePayoutsUnavailableNotice,
   resolvePullerInitialFields,
   shouldAutoSyncConnectStatus,
 } from "./page.tsx";
@@ -183,32 +182,6 @@ test("auto-syncs Stripe Connect status once on page visit when signed-in puller 
       alreadySynced: false,
     }),
   ).toBe(false);
-});
-
-test("shows plain non-503 unavailable notice when platform verification is pending or onboarding returns unavailable", () => {
-  expect(
-    resolvePayoutsUnavailableNotice({
-      stripeConnectOnboardingReady: false,
-      payoutStatus: "not_started",
-      unavailableNote: null,
-    }),
-  ).toContain("Your puller profile is saved");
-
-  expect(
-    resolvePayoutsUnavailableNotice({
-      stripeConnectOnboardingReady: true,
-      payoutStatus: "not_started",
-      unavailableNote: "Stripe bank payouts are being finalized on our side.",
-    }),
-  ).toBe("Stripe bank payouts are being finalized on our side.");
-
-  expect(
-    resolvePayoutsUnavailableNotice({
-      stripeConnectOnboardingReady: true,
-      payoutStatus: "not_started",
-      unavailableNote: null,
-    }),
-  ).toBeNull();
 });
 
 test("buildPullerReturnTo preserves yard, city, and state query parameters across auth round-trip", () => {

@@ -10,7 +10,12 @@ import {
   writeBountyBoard,
 } from "./bounties/service.ts";
 import { scheduleBountyRefunds } from "./bounties/refund-schedule.ts";
-import { bountyStripeConnectKey, bountyStripeConnectSecret } from "./bounties/stripe-connect.ts";
+import {
+  bountyConnectWebhookSecret,
+  bountyConnectWebhookSecretKey,
+  bountyStripeConnectKey,
+  bountyStripeConnectSecret,
+} from "./bounties/stripe-connect.ts";
 import { readPersonalInviteProfile } from "./account/personal-invite.ts";
 import { readMapPreference, readSearchLocationPreference } from "./account/map-preference.ts";
 import {
@@ -73,6 +78,7 @@ export default Account.make(
 
     const stripe = yield* stripeSecret.pipe(Effect.orDie);
     const bountyConnect = yield* bountyStripeConnectSecret.pipe(Effect.orDie);
+    const bountyConnectWebhook = yield* bountyConnectWebhookSecret.pipe(Effect.orDie);
     const billingConfig = yield* sandboxBilling.pipe(Effect.orDie);
 
     const prodWrites = yield* Config.option(
@@ -122,6 +128,9 @@ export default Account.make(
       ...(Option.isSome(stripe) ? { [stripeKey]: stripe.value } : undefined),
       ...(Option.isSome(bountyConnect)
         ? { [bountyStripeConnectKey]: bountyConnect.value }
+        : undefined),
+      ...(Option.isSome(bountyConnectWebhook)
+        ? { [bountyConnectWebhookSecretKey]: bountyConnectWebhook.value }
         : undefined),
       ...(Option.isSome(billingConfig) ? { [sandboxBillingKey]: billingConfig.value } : undefined),
       ...(Option.isSome(prodWrites) ? { JUNKYARD_PRODUCTION_WRITES: prodWrites.value } : undefined),

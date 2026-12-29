@@ -5,13 +5,16 @@ import { emitOpsWebhook } from "../telemetry/ops-webhook.ts";
 
 export const bountyStripeConnectKey = "JUNKYARD_BOUNTY_STRIPE_CONNECT";
 export const bountyStripeConnectSecret = Config.option(Config.Redacted(bountyStripeConnectKey));
+export const bountyConnectWebhookSecretKey = "JUNKYARD_BOUNTY_CONNECT_WEBHOOK_SECRET";
+
+export const bountyConnectWebhookSecret = Config.option(
+  Config.Redacted(bountyConnectWebhookSecretKey),
+);
 
 const ConnectSettings = Schema.Struct({
   secretKey: Schema.String.check(Schema.isPattern(/^(?:[sr]k_(?:test|live)|rkcs_test)_.+$/u)),
   webhookSecret: Schema.String.check(Schema.isPattern(/^whsec_.+$/u)),
-  connectWebhookSecret: Schema.optionalKey(Schema.Unknown),
   enabled: Schema.Boolean,
-  onboardingReady: Schema.optionalKey(Schema.Unknown),
 });
 
 const ValidWebhookSecret = Schema.String.check(Schema.isPattern(/^whsec_.+$/u));
@@ -97,7 +100,6 @@ export interface BountyStripeConnect {
   readonly connectWebhookSecret?: Redacted.Redacted<string>;
   readonly live: boolean;
   readonly enabled: boolean;
-  readonly onboardingReady?: boolean;
   readonly transport: (url: URL, init: RequestInit) => Promise<Response>;
 }
 
@@ -124,13 +126,11 @@ export const bountyStripeConnectSettings = Effect.gen(function* () {
       operation: "match Stripe Connect key mode with Worker environment",
     });
 
-  const connectWebhookSecret = Schema.decodeUnknownOption(ValidWebhookSecret)(
-    settings.connectWebhookSecret,
-  );
+  const rawConnectWebhook = yield* bountyConnectWebhookSecret;
 
-  const onboardingReady = Schema.is(Schema.Boolean)(settings.onboardingReady)
-    ? settings.onboardingReady
-    : true;
+  const connectWebhookSecret = Option.flatMap(rawConnectWebhook, (value) =>
+    Schema.decodeUnknownOption(ValidWebhookSecret)(Redacted.value(value).trim()),
+  );
 
   const config: BountyStripeConnect = {
     token: Redacted.make(settings.secretKey),
@@ -140,7 +140,6 @@ export const bountyStripeConnectSettings = Effect.gen(function* () {
       : undefined),
     live,
     enabled: settings.enabled,
-    onboardingReady,
     transport: (url: URL, init: RequestInit) => fetch(url, init),
   };
 
@@ -306,7 +305,6 @@ export const createExpressAccount = Effect.fnUntraced(function* (
   input: {
     readonly userId: string;
     readonly email: string;
-    readonly displayName: string;
     readonly idempotencyKey?: string;
   },
 ) {
@@ -318,7 +316,6 @@ export const createExpressAccount = Effect.fnUntraced(function* (
     "capabilities[transfers][requested]": "true",
     "business_profile[product_description]": "Salvage yard automotive parts pulling services",
     "metadata[jyi_user_id]": input.userId,
-    "metadata[jyi_display_name]": input.displayName.slice(0, 80),
   });
 
   const wire = yield* connectStripeRequest(
@@ -1133,12 +1130,8 @@ export const checkBountyStripeConnectReadiness = Effect.gen(function* () {
 
   const reasons: string[] = [];
 
-  if (connect.onboardingReady === false) {
-    reasons.push("onboardingReady is false in JUNKYARD_BOUNTY_STRIPE_CONNECT");
-  }
-
   if (!connect.connectWebhookSecret) {
-    reasons.push("connectWebhookSecret is missing from JUNKYARD_BOUNTY_STRIPE_CONNECT");
+    reasons.push("JUNKYARD_BOUNTY_CONNECT_WEBHOOK_SECRET is missing or invalid");
   }
 
   const accountWire = yield* connectStripeRequest(connect, "account").pipe(Effect.result);

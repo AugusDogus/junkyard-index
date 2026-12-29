@@ -22,7 +22,6 @@ import {
 } from "./escrow-store.ts";
 import {
   CONNECT_ONBOARDING_UNAVAILABLE_MESSAGE,
-  readBountyBoard,
   receiveBountyStripeWebhook,
   releaseBountyPayout,
   startBountyEscrowCheckout,
@@ -30,7 +29,11 @@ import {
   syncPullerConnectStatus,
 } from "./service.ts";
 import { mutateBounty } from "./store.ts";
-import { bountyStripeConnectKey, checkBountyStripeConnectReadiness } from "./stripe-connect.ts";
+import {
+  bountyConnectWebhookSecretKey,
+  bountyStripeConnectKey,
+  checkBountyStripeConnectReadiness,
+} from "./stripe-connect.ts";
 
 const ORIGIN = "https://junkyardindex.com";
 const AUTH_SECRET_VALUE = "test-auth-secret-0123456789abcdef0123456789abcdef";
@@ -82,21 +85,17 @@ const testLoggerLayer = Logger.layer([
   }),
 ]);
 
-function makeConfigLayer(overrides?: {
-  readonly connectWebhookSecret?: string | null;
-  readonly onboardingReady?: boolean;
-}) {
+function makeConfigLayer(overrides?: { readonly connectWebhookSecret?: string | null }) {
   const secretPayload = {
     secretKey: STRIPE_SECRET,
     webhookSecret: WEBHOOK_SECRET,
     enabled: true,
-    ...(overrides?.connectWebhookSecret === null
-      ? undefined
-      : { connectWebhookSecret: overrides?.connectWebhookSecret ?? CONNECT_WEBHOOK_SECRET }),
-    ...(overrides?.onboardingReady !== undefined
-      ? { onboardingReady: overrides.onboardingReady }
-      : undefined),
   };
+
+  const connectWebhookSecret =
+    overrides?.connectWebhookSecret === null
+      ? undefined
+      : (overrides?.connectWebhookSecret ?? CONNECT_WEBHOOK_SECRET);
 
   return ConfigProvider.layer(
     ConfigProvider.fromUnknown({
@@ -104,6 +103,9 @@ function makeConfigLayer(overrides?: {
       JUNKYARD_OPS_WEBHOOK_URL: "https://ops.example.invalid/webhook",
       JUNKYARD_OPS_WEBHOOK_SECRET: OPS_WEBHOOK_SECRET,
       [bountyStripeConnectKey]: JSON.stringify(secretPayload),
+      ...(connectWebhookSecret !== undefined
+        ? { [bountyConnectWebhookSecretKey]: connectWebhookSecret }
+        : undefined),
       JUNKYARD_PRODUCTION_WRITES: "false",
     }),
   );
@@ -586,6 +588,51 @@ test("startPullerConnectOnboarding recovers from idempotency_error after display
   expect(postKeys).toEqual([`jyi-bounty-acct:${puller.id}`, `jyi-bounty-acct:${puller.id}:v2`]);
 });
 
+test("startPullerConnectOnboarding does not advance to :v2 on HTTP 409 idempotency_error and omits jyi_display_name", async () => {
+  const puller = await signUp(PULLER_EMAIL, "Sam Puller");
+  await saveProfile(puller.id);
+
+  const postKeys: string[] = [];
+  const bodies: string[] = [];
+
+  stripeHandler = (url, init) => {
+    if (url.pathname === "/v1/accounts" && (init?.method ?? "GET") === "GET") {
+      return Response.json({ data: [], has_more: false });
+    }
+
+    if (url.pathname === "/v1/accounts" && init?.method === "POST") {
+      postKeys.push(new Headers(init.headers).get("idempotency-key") ?? "");
+      bodies.push(init.body instanceof URLSearchParams ? init.body.toString() : "");
+
+      return Response.json(
+        {
+          error: {
+            type: "idempotency_error",
+            message: "There is currently another in-progress request using this idempotent key.",
+          },
+        },
+        { status: 409 },
+      );
+    }
+
+    return new Response("unexpected", { status: 500 });
+  };
+
+  const result = await db.runPromise(
+    startPullerConnectOnboarding(puller.cookie, ORIGIN, AUTH_SECRET).pipe(
+      Effect.provide(Layer.mergeAll(configLayer, testLoggerLayer)),
+    ),
+  );
+
+  expect(result).toEqual({
+    ok: false,
+    status: 503,
+    message: "Could not start Stripe Connect Express onboarding right now.",
+  });
+  expect(postKeys).toEqual([`jyi-bounty-acct:${puller.id}`]);
+  expect(bodies[0]).not.toContain("jyi_display_name");
+});
+
 test("startPullerConnectOnboarding safety-belt re-check on idempotent-replayed error reuses discovered account without a second POST", async () => {
   const puller = await signUp(PULLER_EMAIL, "Sam Puller");
   await saveProfile(puller.id);
@@ -895,27 +942,40 @@ test("single-flight pending onboarding claim blocks concurrent requests and is n
   expect(reclaimed.kind).toBe("claimed");
 });
 
-test("startPullerConnectOnboarding returns non-503 unavailable response on platform-not-ready errors and onboardingReady=false", async () => {
+test("startPullerConnectOnboarding returns non-503 unavailable notice on platform-not-ready errors and recovers on next click once approved", async () => {
   const puller = await signUp(PULLER_EMAIL, "Sam Puller");
   await saveProfile(puller.id);
 
-  // Case 1: Stripe returns platform-not-ready 400.
+  let approved = false;
+
   stripeHandler = (url, init) => {
     if (url.pathname === "/v1/accounts" && (init?.method ?? "GET") === "GET") {
       return Response.json({ data: [], has_more: false });
     }
 
     if (url.pathname === "/v1/accounts" && init?.method === "POST") {
-      return Response.json(
-        {
-          error: {
-            type: "invalid_request_error",
-            message:
-              "Creating live connected accounts requires an approved Connect platform setup.",
+      if (!approved) {
+        return Response.json(
+          {
+            error: {
+              type: "invalid_request_error",
+              message:
+                "Creating live connected accounts requires an approved Connect platform setup.",
+            },
           },
-        },
-        { status: 400 },
-      );
+          { status: 400 },
+        );
+      }
+
+      return Response.json({
+        id: "acct_1ApprovedAfterWait",
+        details_submitted: false,
+        payouts_enabled: false,
+      });
+    }
+
+    if (url.pathname === "/v1/account_links" && init?.method === "POST") {
+      return Response.json({ url: "https://connect.stripe.com/express/onboarding/approved" });
     }
 
     return new Response("unexpected", { status: 500 });
@@ -944,71 +1004,18 @@ test("startPullerConnectOnboarding returns non-503 unavailable response on platf
   expect(opsWebhookPayloads[0]).toContain('"key":"connect_unready:onboard:');
   expect(opsWebhookPayloads[0]).toContain("approved Connect platform setup");
 
-  // Case 2: onboardingReady: false in config exposes board flag and returns non-503 without calling Stripe.
-  sentryEnvelopes = [];
-  opsWebhookPayloads = [];
-  capturedLogs = [];
+  // Once Stripe approves, the next click works immediately with no deploy or setting flip.
+  approved = true;
 
-  let stripeCalls = 0;
-
-  stripeHandler = () => {
-    stripeCalls += 1;
-
-    return new Response("unexpected", { status: 500 });
-  };
-
-  const unreadyConfig = makeConfigLayer({ onboardingReady: false });
-
-  const board = await db.runPromise(
-    readBountyBoard(puller.cookie, { status: "open" }, AUTH_SECRET).pipe(
-      Effect.provide(Layer.mergeAll(unreadyConfig, testLoggerLayer)),
-    ),
-  );
-
-  expect(board.ok).toBe(true);
-
-  if (board.ok) {
-    expect(board.state.stripeConnectLive).toBe(true);
-    expect(board.state.stripeConnectOnboardingReady).toBe(false);
-  }
-
-  const configUnready = await db.runPromise(
+  const afterApproval = await db.runPromise(
     startPullerConnectOnboarding(puller.cookie, ORIGIN, AUTH_SECRET).pipe(
-      Effect.provide(Layer.mergeAll(unreadyConfig, testLoggerLayer)),
+      Effect.provide(Layer.mergeAll(configLayer, testLoggerLayer)),
     ),
   );
 
-  expect(configUnready).toEqual({
+  expect(afterApproval).toEqual({
     ok: true,
-    unavailable: true,
-    message: CONNECT_ONBOARDING_UNAVAILABLE_MESSAGE,
-  });
-  expect(stripeCalls).toBe(0);
-  expect(opsWebhookPayloads).toHaveLength(1);
-  expect(opsWebhookPayloads[0]).toContain('"event":"bounty.connect_unready"');
-  expect(opsWebhookPayloads[0]).toContain('"key":"connect_unready:onboard:');
-  expect(sentryEnvelopes).toHaveLength(1);
-
-  // Case 3: Puller with an existing acct_... can still continue onboarding even when onboardingReady=false.
-  await db.runPromise(savePullerStripeAccount(puller.id, "acct_1ExistingPending", "pending"));
-
-  stripeHandler = (url, init) => {
-    if (url.pathname === "/v1/account_links" && init?.method === "POST") {
-      return Response.json({ url: "https://connect.stripe.com/express/onboarding/existing" });
-    }
-
-    return new Response("unexpected", { status: 500 });
-  };
-
-  const existingAllowed = await db.runPromise(
-    startPullerConnectOnboarding(puller.cookie, ORIGIN, AUTH_SECRET).pipe(
-      Effect.provide(Layer.mergeAll(unreadyConfig, testLoggerLayer)),
-    ),
-  );
-
-  expect(existingAllowed).toEqual({
-    ok: true,
-    url: "https://connect.stripe.com/express/onboarding/existing",
+    url: "https://connect.stripe.com/express/onboarding/approved",
   });
 });
 
@@ -1135,10 +1142,7 @@ test("checkBountyStripeConnectReadiness reports ready or emits daily connect_unr
   const unready = await Effect.runPromise(
     checkBountyStripeConnectReadiness.pipe(
       Effect.provide(
-        Layer.mergeAll(
-          makeConfigLayer({ connectWebhookSecret: null, onboardingReady: false }),
-          testLoggerLayer,
-        ),
+        Layer.mergeAll(makeConfigLayer({ connectWebhookSecret: null }), testLoggerLayer),
       ),
     ),
   );

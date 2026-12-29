@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { SQL } from "bun";
 import { Schema } from "effect";
+import { assertProductionBountyConnectWebhookSecret } from "./bounty-connect-deploy-guard.ts";
 import { deletePreviewBranch, ensurePreviewBranch } from "./preview-branch.ts";
 
 const DeployEnv = Schema.Record(Schema.String, Schema.String);
@@ -13,6 +14,7 @@ const PREVIEW_STRIPPED_KEYS = new Set([
   "JUNKYARD_DEPLOY_ENV_JSON",
   "JUNKYARD_STRIPE_BILLING",
   "JUNKYARD_BOUNTY_STRIPE_CONNECT",
+  "JUNKYARD_BOUNTY_CONNECT_WEBHOOK_SECRET",
   "JUNKYARD_PRODUCTION_WRITES",
   "PARALLEL_POLAR_SANDBOX_READ",
   "PARALLEL_POLAR_SANDBOX_WEBHOOK",
@@ -64,6 +66,7 @@ const OPTIONAL_ENV_OVERRIDES = [
   "BOAT_READER_TOKEN",
   "JUNKYARD_STRIPE_BILLING",
   "JUNKYARD_BOUNTY_STRIPE_CONNECT",
+  "JUNKYARD_BOUNTY_CONNECT_WEBHOOK_SECRET",
   "BETTERSTACK_PROVIDERS",
   "BETTERSTACK_API_TOKEN",
   "BETTERSTACK_STATUS_PAGE_ID",
@@ -261,11 +264,13 @@ function buildProductionEnv(base: EnvMap): NodeJS.ProcessEnv {
 
 if (command === "deploy-production" || command === "deploy-site") {
   const env = buildProductionEnv(deployEnv);
+  assertProductionBountyConnectWebhookSecret(env);
   runAlchemy(["deploy", "alchemy.run.ts", "--stage", "production", "--yes", "--no-input"], env);
 
   if (command === "deploy-production" && process.env.DEPLOY_INGESTION === "true") {
     delete env.JUNKYARD_STRIPE_BILLING;
     delete env.JUNKYARD_BOUNTY_STRIPE_CONNECT;
+    delete env.JUNKYARD_BOUNTY_CONNECT_WEBHOOK_SECRET;
     runAlchemy(
       ["deploy", "alchemy.ingestion.ts", "--stage", "production", "--yes", "--no-input"],
       env,
@@ -275,6 +280,7 @@ if (command === "deploy-production" || command === "deploy-site") {
   const env = buildProductionEnv(deployEnv);
   delete env.JUNKYARD_STRIPE_BILLING;
   delete env.JUNKYARD_BOUNTY_STRIPE_CONNECT;
+  delete env.JUNKYARD_BOUNTY_CONNECT_WEBHOOK_SECRET;
   runAlchemy(
     ["deploy", "alchemy.ingestion.ts", "--stage", "production", "--yes", "--no-input"],
     env,
