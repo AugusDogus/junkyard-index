@@ -880,6 +880,12 @@ The tests compare this census with exported configured yards, including every Ho
 | `tearapart` | `OGDEN` Tear-A-Part - Ogden (Ogden, Utah)                            | `self_service` | We are Utah’s premier self-service auto parts retailer ([yard](https://tearapart.com/)) | high       |
 | `tearapart` | `SALT LAKE CITY` Tear-A-Part - Salt Lake City (Salt Lake City, Utah) | `self_service` | We are Utah’s premier self-service auto parts retailer ([yard](https://tearapart.com/)) | high       |
 
+### thoroldauto
+
+| Source        | Yard (canonical location code)             | Type           | Evidence                                                                                                                                                                                                                                                                 | Confidence |
+| ------------- | ------------------------------------------ | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------- |
+| `thoroldauto` | `thorold` Thorold Auto Parts (Thorold, ON) | `full_service` | "An auto parts recycler that you can trust" / "Providing quality new and used auto parts since 1982." ([about](https://thoroldauto.com/about-us/)); "Call for Price" and "request a shipping quote" ([Hollander storefront](https://thoroldon.hollanderstores.com/VehiclePartDetail/2427/2521154/1/682)) | high       |
+
 ### tritown
 
 | Source    | Yard (canonical location code)                    | Type           | Evidence                                                                                  | Confidence |

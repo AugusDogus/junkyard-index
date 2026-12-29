@@ -9,8 +9,8 @@ export const dashboardFilterOptions = Effect.fnUntraced(function* (
   hiddenYards: readonly HiddenYardRef[] = [],
 ) {
   const sql = yield* SqlClient.SqlClient;
-  // Legacy dropdown inventory omits retired providers as well as temporarily hidden ones.
-  const unlisted = [...new Set([...hiddenSources, "upullitne", "brandywine"])];
+  // Omit retired, temporarily hidden, and not-yet-activated sources from paid filter options.
+  const unlisted = [...new Set([...hiddenSources, "upullitne", "brandywine", "thoroldauto"])];
 
   const yardExclusion = (codeColumn: "location_code" | "code") => {
     const clauses = [sql`source NOT IN ${sql.in(unlisted)}`];

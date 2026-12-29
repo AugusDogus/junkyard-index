@@ -114,6 +114,7 @@ const sourceDefaults: Record<IngestionSource, YardService> = {
   lomoca: fullService, // Evidence: yard-service-classification.md#lomoca
   jacksused: selfService, // Evidence: yard-service-classification.md#jacksused
   acepickapart: selfService, // Evidence: yard-service-classification.md#acepickapart
+  thoroldauto: fullService, // Evidence: yard-service-classification.md#thoroldauto
   yard_os: selfService, // First-party Yard OS self-serve intake feed
   row52: {
     kind: "unknown",

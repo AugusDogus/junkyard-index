@@ -107,6 +107,7 @@ const INGESTION_SOURCES = [
   "lomoca",
   "jacksused",
   "acepickapart",
+  "thoroldauto",
   "yard_os",
 ] as const;
 
@@ -114,8 +115,16 @@ export const IngestionSource = Schema.Literals(INGESTION_SOURCES);
 
 export type IngestionSource = typeof IngestionSource.Type;
 
+// Unified-engine-only sources (like thoroldauto) stay out of activeIngestionSources
+// until live activation: (1) add to the unified-engine live-source allowlist and
+// registry, (2) remove from this exclusion and dashboard-filter-options.ts unlisted,
+// and (3) add a source_census_baseline migration so publication can proceed.
 export const activeIngestionSources = IngestionSource.literals.filter(
-  (source) => source !== "upullitne" && source !== "brandywine" && source !== "yard_os",
+  (source) =>
+    source !== "upullitne" &&
+    source !== "brandywine" &&
+    source !== "thoroldauto" &&
+    source !== "yard_os",
 );
 
 export const sourceDisplayNames = {
@@ -225,5 +234,6 @@ export const sourceDisplayNames = {
   lomoca: "Lomoca Heavy Truck Parts",
   jacksused: "Jack's Used Auto Parts",
   acepickapart: "Ace Pick-A-Part",
+  thoroldauto: "Thorold Auto Parts",
   yard_os: "Yard OS Direct",
 } as const satisfies Record<IngestionSource, string>;
