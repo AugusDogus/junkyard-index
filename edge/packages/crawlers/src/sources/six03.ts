@@ -9,6 +9,7 @@ import {
   indexPriorDonorsByUrl,
   matchCarriedDonor,
   omitPendingEntry,
+  priorRawModel,
   requireCompleteHtml,
   stripRawText,
   type CarriedDonorRow,
@@ -43,6 +44,7 @@ interface Six03ParsedDetail {
   readonly path: string;
   readonly cardMake: string;
   readonly cardYear: string;
+  readonly sold: boolean;
   readonly fields: readonly (readonly [string, string | null])[];
   readonly headings: readonly string[];
   readonly image: string | null;
@@ -433,6 +435,7 @@ function parseCatalog(raw: string) {
       path,
       cardMake: card.make,
       cardYear: card.year,
+      sold: false,
       fields: [
         ["Stock #", optionalProjection(unit[1] ?? "")],
         ["VIN", (unit[2] ?? "").trim()],
@@ -492,6 +495,7 @@ function parseDetail(raw: string, path: string, meta: Six03CardMeta): Six03Parse
 
   const fields: (readonly [string, string | null])[] = [];
   const optionals = new Map<string, (string | null)[]>();
+  let sold = false;
 
   for (const match of unit.body.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr\s*>/giu)) {
     const cells = [...(match[1] ?? "").matchAll(/<td\b[^>]*>([\s\S]*?)<\/td\s*>/giu)];
@@ -507,6 +511,8 @@ function parseDetail(raw: string, path: string, meta: Six03CardMeta): Six03Parse
       optionals.set(label, [...(optionals.get(label) ?? []), optionalProjection(value)]);
     } else if (REQUIRED_LABELS.has(label)) {
       fields.push([label, value]);
+    } else if (label === "Status" && /\b(?:sold|unavailable|crushed|removed)\b/iu.test(value)) {
+      sold = true;
     }
   }
 
@@ -571,6 +577,7 @@ function parseDetail(raw: string, path: string, meta: Six03CardMeta): Six03Parse
     path,
     cardMake: meta.make,
     cardYear: meta.year,
+    sold,
     fields,
     headings,
     image,
@@ -666,24 +673,56 @@ function makeMatchesCard(priorMake: string, cardMake: string): boolean {
   return normPrior === normCard || normPrior.startsWith(`${cardLower} `);
 }
 
-function cardModelFromHeading(heading: string, cardMake: string): string {
+function stripLeadingMake(raw: string, makes: readonly string[]): string {
+  const unique = new Set<string>();
+
+  for (const m of makes) {
+    const trimmed = m.trim();
+
+    if (trimmed.length > 0) unique.add(trimmed);
+  }
+
+  const ordered = [...unique].sort((a, b) => b.length - a.length);
+
+  const lower = raw.toLowerCase();
+
+  for (const mk of ordered) {
+    const ml = mk.toLowerCase();
+
+    if (lower.startsWith(`${ml} `)) return raw.slice(mk.length + 1).trim();
+  }
+
+  return raw.trim();
+}
+
+function six03ModelMatches(
+  heading: string,
+  cardMake: string,
+  prior: Engine.CensusVehicle,
+): boolean {
   const withoutYear = heading.replace(/^\d{4}\s+/u, "").trim();
-  const parsed = parseMakeModel(withoutYear);
-  const lowerCard = cardMake.trim().toLowerCase();
+  const rawPriorModel = priorRawModel(prior);
 
-  if (
-    parsed.model.length > 0 &&
-    (parsed.make.toLowerCase() === lowerCard ||
-      parsed.make.toLowerCase().startsWith(`${lowerCard} `))
-  ) {
-    return parsed.model;
+  if (catalogModelMatches(withoutYear, rawPriorModel)) return true;
+
+  const makes = [
+    cardMake,
+    prior.make,
+    ...(prior.sourceMake !== null && prior.sourceMake !== undefined ? [prior.sourceMake] : []),
+  ];
+
+  const cardModel = stripLeadingMake(withoutYear, makes);
+  const priorModel = stripLeadingMake(rawPriorModel, makes);
+
+  if (catalogModelMatches(cardModel, priorModel)) return true;
+
+  const colorBase = (prior.color ?? "").replace(/\s*\([^)]*\)\s*$/u, "").trim();
+
+  if (colorBase.length > 0 && cardModel.toLowerCase().endsWith(` ${colorBase.toLowerCase()}`)) {
+    return catalogModelMatches(cardModel.slice(0, -(colorBase.length + 1)).trim(), priorModel);
   }
 
-  if (lowerCard.length > 0 && withoutYear.toLowerCase().startsWith(`${lowerCard} `)) {
-    return withoutYear.slice(lowerCard.length + 1).trim();
-  }
-
-  return parsed.model;
+  return false;
 }
 
 export const SIX03_SOURCE: Engine.SourceDefinition<Six03Row, Six03State> = {
@@ -748,7 +787,6 @@ export const SIX03_SOURCE: Engine.SourceDefinition<Six03Row, Six03State> = {
         }
 
         const detailsUrl = `${ORIGIN}${post.path}`;
-        const cardModel = cardModelFromHeading(post.heading, post.make);
 
         const carried = matchCarriedDonor({
           priorByUrl,
@@ -764,7 +802,7 @@ export const SIX03_SOURCE: Engine.SourceDefinition<Six03Row, Six03State> = {
                 prior.sourceMake !== undefined &&
                 makeMatchesCard(prior.sourceMake, post.make));
 
-            return yearOk && makeOk && catalogModelMatches(cardModel, prior.model);
+            return yearOk && makeOk && six03ModelMatches(post.heading, post.make, prior);
           },
           withCatalogFields: (prior) => ({ ...prior, imageUrl: post.imageUrl }),
         });
@@ -814,6 +852,24 @@ export const SIX03_SOURCE: Engine.SourceDefinition<Six03Row, Six03State> = {
     );
 
     const vinValues = row.fields.flatMap(([k, v]) => (k === "VIN" && v !== null ? [v] : []));
+
+    const hasBlankOrSoldVin =
+      vinValues.length > 0 &&
+      vinValues.every((raw) => {
+        const trimmed = raw.trim();
+
+        return (
+          trimmed.length === 0 || /^(?:sold|unavailable|removed|crushed|n\/?a)$/iu.test(trimmed)
+        );
+      });
+
+    if (row.sold || hasBlankOrSoldVin) {
+      return Engine.VehicleResult.rejected(
+        row.sold
+          ? "603 donor marked sold or unavailable."
+          : "603 donor removed or unavailable (blank/sold VIN).",
+      );
+    }
 
     const years = [row.cardYear, ...ymmValues.map((raw) => nativeIdentity(raw, row.cardMake).year)];
 
@@ -869,12 +925,16 @@ export const SIX03_SOURCE: Engine.SourceDefinition<Six03Row, Six03State> = {
       );
     }
 
+    const canonicalMake = Engine.normalizeCanonicalMake(identity.make);
+
     return Engine.VehicleResult.accepted({
       source: "six03",
       vin,
       year: yearNum,
-      make: Engine.normalizeCanonicalMake(identity.make),
+      make: canonicalMake,
       model: identity.model,
+      sourceMake: canonicalMake,
+      sourceModel: identity.model,
       stockNumber: optionalField(row, "Stock #"),
       imageUrl: nativeImage(row.image),
       availableDate: null,

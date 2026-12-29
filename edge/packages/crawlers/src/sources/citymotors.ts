@@ -9,6 +9,7 @@ import {
   indexPriorDonorsByUrl,
   matchCarriedDonor,
   omitPendingEntry,
+  priorRawModel,
   requireCompleteHtml,
   stripRawText,
   type CarriedDonorRow,
@@ -69,6 +70,7 @@ interface CitymotorsCard {
 interface CitymotorsParsedDetail {
   readonly kind: "detail";
   readonly post: CitymotorsCard;
+  readonly availability: "available" | "sold";
   readonly heading: string;
   readonly fields: readonly (readonly [string, string])[];
 }
@@ -145,7 +147,7 @@ function pageReq(kind: "directory" | "detail", url: string, key: string): Engine
     followRedirects: false,
     extraHeaders: { Referer: `${ORIGIN}/` },
     retryableStatuses: [500, 502, 503, 504],
-    deferrableStatuses: [500, 502, 503, 504],
+    deferrableStatuses: [403, 500, 502, 503, 504],
     yardCode: CODE,
   };
 }
@@ -312,7 +314,7 @@ function parseCatalog(html: string, url: string) {
   return { page, lastPage, nextUrl: nextLinks[0] ?? null, posts };
 }
 
-function assertPrimaryStatus(primary: string): void {
+function parsePrimaryAvailability(primary: string): "available" | "sold" {
   const paragraphs: string[] = [];
   let depth = 0;
   let start: number | null = null;
@@ -337,9 +339,20 @@ function assertPrimaryStatus(primary: string): void {
 
   if (start !== null) throw new Error("City Motors primary status paragraph is incomplete.");
 
-  if (paragraphs.some((status) => status !== "Available")) {
+  let sold = false;
+
+  for (const status of paragraphs) {
+    if (status === "Available") continue;
+
+    if (/^(?:sold|unavailable|out of stock)$/iu.test(status)) {
+      sold = true;
+      continue;
+    }
+
     throw new Error("City Motors donor active own-yard status changed.");
   }
+
+  return sold ? "sold" : "available";
 }
 
 function activeOwnYardProse(description: string): boolean {
@@ -415,14 +428,14 @@ function parseDetail(html: string, post: CitymotorsCard): CitymotorsParsedDetail
     return [text(cells[0]?.[1] ?? "").replace(/:$/u, ""), text(cells[1]?.[1] ?? "")];
   });
 
-  assertPrimaryStatus(primaryFull);
+  const availability = parsePrimaryAvailability(primaryFull);
   const description = text(descriptions[0]?.full ?? "");
 
-  if (!activeOwnYardProse(description)) {
+  if (availability === "available" && !activeOwnYardProse(description)) {
     throw new Error("City Motors donor active own-yard scope changed.");
   }
 
-  return { kind: "detail", post, heading, fields };
+  return { kind: "detail", post, availability, heading, fields };
 }
 
 function compatibleTitle(title: string, year: number, make: string, model: string): boolean {
@@ -501,7 +514,9 @@ function carriedTitleMatches(title: string, prior: Engine.CensusVehicle): boolea
     candidateMakes.push(prior.sourceMake);
   }
 
-  if (candidateMakes.some((mk) => compatibleTitle(title, prior.year, mk, prior.model))) {
+  const priorModel = priorRawModel(prior);
+
+  if (candidateMakes.some((mk) => compatibleTitle(title, prior.year, mk, priorModel))) {
     return true;
   }
 
@@ -512,7 +527,7 @@ function carriedTitleMatches(title: string, prior: Engine.CensusVehicle): boolea
   const afterYear = (yearMatch[2] ?? "").trim();
   const cardModel = stripMatchedMake(afterYear, candidateMakes);
 
-  return cardModel !== null && catalogModelMatches(cardModel, prior.model);
+  return cardModel !== null && catalogModelMatches(cardModel, priorModel);
 }
 
 function fieldValues(
@@ -661,6 +676,10 @@ export const CITYMOTORS_SOURCE: Engine.SourceDefinition<CitymotorsRow, Citymotor
       });
     }
 
+    if (row.availability === "sold") {
+      return Engine.VehicleResult.rejected("City Motors donor marked Sold.");
+    }
+
     const headingYear = /^(\d{4})\b/u.exec(row.heading)?.[1] ?? "";
 
     const vins = [
@@ -713,6 +732,8 @@ export const CITYMOTORS_SOURCE: Engine.SourceDefinition<CitymotorsRow, Citymotor
       year,
       make,
       model,
+      sourceMake: make,
+      sourceModel: model,
       color: scalarField(row.fields, "Exterior color"),
       imageUrl: row.post.imageUrl,
       stockNumber: null,

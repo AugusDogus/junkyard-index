@@ -240,14 +240,19 @@ describe("Vander Haags source module (7 yards)", () => {
     }
 
     expect(result.vehicles[0]?.vehicle.make).toBe("Western Star");
+    expect(result.vehicles[0]?.vehicle.sourceMake).toBe("Western Star");
+    expect(result.vehicles[0]?.vehicle.sourceModel).toBe("4700");
   });
 
-  test("warm incremental carry skips unchanged detail GETs across all 7 yards, refreshes catalog photos, and drops departed priors", async () => {
+  test("warm incremental carry skips unchanged detail GETs across all 7 yards, refreshes catalog photos, preserves sourceModel on vPIC-decoded priors, and drops departed priors", async () => {
     const updatedImage = "https://pix.vanderhaags.com/640/refreshed-ws.JPG";
 
     const cards: CardSpec[] = YARDS.map((y, idx) => ({
       id: String(26000001 + idx),
-      title: `2017 Western Star Trucks 4700 Parts Unit: Truck Dsl Ta`,
+      title:
+        idx === 0
+          ? "2017 International PROSTAR Parts Unit: Truck Dsl Ta"
+          : "2017 Western Star Trucks 4700 Parts Unit: Truck Dsl Ta",
       stock: `17WS00${idx + 1}`,
       yardLabel: y.label,
       image: idx === 0 ? updatedImage : undefined,
@@ -266,8 +271,11 @@ describe("Vander Haags source module (7 yards)", () => {
         source: "vanderhaags",
         vin: y.vin,
         year: 2017,
-        make: "Western Star",
-        model: "4700",
+        make: idx === 0 ? "International" : "Western Star",
+        sourceMake: idx === 0 ? "International" : "Western Star",
+        // vPIC-decoded canonical model ("LF687") differs from raw yard sourceModel ("PROSTAR")
+        model: idx === 0 ? "LF687" : "4700",
+        sourceModel: idx === 0 ? "PROSTAR" : "4700",
         color: "White",
         stockNumber: c.stock,
         imageUrl: `https://pix.vanderhaags.com/640/old-${c.id}.JPG`,
@@ -335,16 +343,20 @@ describe("Vander Haags source module (7 yards)", () => {
 
     const sf = result.vehicles.find((v) => v.vehicle.locationCode === "sioux-falls");
     expect(sf?.vehicle.imageUrl).toBe(updatedImage);
+    expect(sf?.vehicle.model).toBe("LF687");
+    expect(sf?.vehicle.sourceModel).toBe("PROSTAR");
     expect(result.vehicles.some((v) => v.vehicle.vin === "1M1AA18Y94N157200")).toBe(false);
   });
 
-  test("re-fetches a retitled truck (CASCADIA -> ZZ999) instead of carrying stale model", async () => {
+  test("re-fetches retitled trucks (CASCADIA -> ZZ999 and F550 SUPER DUTY -> F650 SUPER DUTY) instead of carrying stale models", async () => {
+    const retitledTitles = new Map<number, string>([
+      [0, "2017 Freightliner ZZ999 Parts Unit: Truck Dsl Ta"],
+      [1, "2017 Ford F650 SUPER DUTY Parts Unit: Truck Dsl Sa"],
+    ]);
+
     const cards: CardSpec[] = YARDS.map((y, idx) => ({
       id: String(26000001 + idx),
-      title:
-        idx === 0
-          ? "2017 Freightliner ZZ999 Parts Unit: Truck Dsl Ta"
-          : "2017 Freightliner CASCADIA Parts Unit: Truck Dsl Ta",
+      title: retitledTitles.get(idx) ?? "2017 Freightliner CASCADIA Parts Unit: Truck Dsl Ta",
       stock: `17FL00${idx + 1}`,
       yardLabel: y.label,
     }));
@@ -363,8 +375,10 @@ describe("Vander Haags source module (7 yards)", () => {
           source: "vanderhaags",
           vin: y.vin,
           year: 2017,
-          make: "Freightliner",
-          model: "CASCADIA",
+          make: idx === 1 ? "Ford" : "Freightliner",
+          sourceMake: idx === 1 ? "Ford" : "Freightliner",
+          model: idx === 1 ? "F-550" : "CASCADIA",
+          sourceModel: idx === 1 ? "F550 SUPER DUTY" : "CASCADIA",
           color: "White",
           stockNumber: c.stock,
           imageUrl: null,
@@ -392,6 +406,8 @@ describe("Vander Haags source module (7 yards)", () => {
 
     const sfYard = YARDS[0];
     const sfCard = cards[0];
+    const spYard = YARDS[1];
+    const spCard = cards[1];
 
     const result = await Effect.runPromise(
       replayRecordedRun({
@@ -419,19 +435,34 @@ describe("Vander Haags source module (7 yards)", () => {
                 vin: sfYard?.vin ?? "",
               }),
             ),
+            entry(
+              `${ORIGIN}/detailview.php?part=${spCard?.id ?? ""}`,
+              makeDetailHtml({
+                id: spCard?.id ?? "",
+                title: spCard?.title ?? "",
+                stock: spCard?.stock ?? "",
+                yardLabel: spYard?.label ?? "",
+                store: spYard?.store ?? "",
+                vin: spYard?.vin ?? "",
+              }),
+            ),
           ],
         },
       }),
     );
 
     expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
-    expect(result.requestsServed).toBe(3);
+    expect(result.requestsServed).toBe(4);
 
     const sf = result.vehicles.find((v) => v.vehicle.locationCode === "sioux-falls");
+    const sp = result.vehicles.find((v) => v.vehicle.locationCode === "spencer");
     expect(sf?.vehicle.model).toBe("ZZ999");
+    expect(sf?.vehicle.sourceModel).toBe("ZZ999");
+    expect(sp?.vehicle.model).toBe("F650 SUPER DUTY");
+    expect(sp?.vehicle.sourceModel).toBe("F650 SUPER DUTY");
   });
 
-  test("re-fetches carried trucks within the 30-day UTC cohort so a qty=0 sold truck cannot stay live", async () => {
+  test("re-fetches carried trucks within the 30-day UTC cohort and drops qty=0 sold trucks from both vehicles and keptVehicles across nights", async () => {
     const soldCard: CardSpec = {
       id: "26000099",
       title: "2017 Freightliner CASCADIA Parts Unit: Truck Dsl Ta",
@@ -439,8 +470,30 @@ describe("Vander Haags source module (7 yards)", () => {
       yardLabel: YARDS[0].label,
     };
 
+    const extraSfCards: readonly { readonly card: CardSpec; readonly vin: string }[] = [
+      {
+        card: {
+          id: "26000101",
+          title: "2017 Freightliner CASCADIA Parts Unit: Truck Dsl Ta",
+          stock: "17FL101",
+          yardLabel: YARDS[0].label,
+        },
+        vin: "1FD0X5HT7HEE36054",
+      },
+      {
+        card: {
+          id: "26000102",
+          title: "2017 Freightliner CASCADIA Parts Unit: Truck Dsl Ta",
+          stock: "17FL102",
+          yardLabel: YARDS[0].label,
+        },
+        vin: "1FD0X5HT9HEE36055",
+      },
+    ];
+
     const cards: CardSpec[] = [
       soldCard,
+      ...extraSfCards.map((e) => e.card),
       ...YARDS.map((y, idx) => ({
         id: String(26000001 + idx),
         title: "2017 Freightliner CASCADIA Parts Unit: Truck Dsl Ta",
@@ -449,57 +502,64 @@ describe("Vander Haags source module (7 yards)", () => {
       })),
     ];
 
-    const priorByYard = new Map<string, CensusVehicle[]>();
-    const priorCounts = new Map<string, number>();
+    const initialPriorByYard = new Map<string, CensusVehicle[]>();
 
     for (let idx = 0; idx < YARDS.length; idx += 1) {
       const y = YARDS[idx];
 
       if (y === undefined) continue;
 
-      const list: CensusVehicle[] = [
-        {
-          source: "vanderhaags",
-          vin: y.vin,
-          year: 2017,
-          make: "Freightliner",
-          model: "CASCADIA",
-          color: "White",
-          stockNumber: `17FL00${idx + 1}`,
-          imageUrl: null,
-          availableDate: null,
-          locationCode: y.code,
-          locationName: y.label,
-          locationCity: y.store,
-          state: "Iowa",
-          stateAbbr: "IA",
-          lat: 41.0,
-          lng: -95.0,
-          section: null,
-          row: null,
-          space: null,
-          detailsUrl: `${ORIGIN}/detailview.php?part=${26000001 + idx}`,
-          partsUrl: null,
-          pricesUrl: null,
-          engine: null,
-          trim: null,
-          transmission: null,
-        },
-      ];
+      const baseVehicle: CensusVehicle = {
+        source: "vanderhaags",
+        vin: y.vin,
+        year: 2017,
+        make: "Freightliner",
+        sourceMake: "Freightliner",
+        model: "CASCADIA",
+        sourceModel: "CASCADIA",
+        color: "White",
+        stockNumber: `17FL00${idx + 1}`,
+        imageUrl: null,
+        availableDate: null,
+        locationCode: y.code,
+        locationName: y.label,
+        locationCity: y.store,
+        state: "Iowa",
+        stateAbbr: "IA",
+        lat: 41.0,
+        lng: -95.0,
+        section: null,
+        row: null,
+        space: null,
+        detailsUrl: `${ORIGIN}/detailview.php?part=${26000001 + idx}`,
+        partsUrl: null,
+        pricesUrl: null,
+        engine: null,
+        trim: null,
+        transmission: null,
+      };
 
-      const firstCar = list[0];
+      const list: CensusVehicle[] = [baseVehicle];
 
-      if (idx === 0 && firstCar !== undefined) {
+      if (idx === 0) {
         list.unshift({
-          ...firstCar,
+          ...baseVehicle,
           vin: "1M1AA18Y94N157200",
           stockNumber: soldCard.stock,
           detailsUrl: `${ORIGIN}/detailview.php?part=${soldCard.id}`,
         });
+
+        for (const extra of extraSfCards) {
+          list.push({
+            ...baseVehicle,
+            vin: extra.vin,
+            stockNumber: extra.card.stock,
+            detailsUrl: `${ORIGIN}/detailview.php?part=${extra.card.id}`,
+          });
+        }
       }
 
-      priorByYard.set(y.code, list);
-      priorCounts.set(y.code, list.length);
+      initialPriorByYard.set(y.code, list);
     }
 
     const detailHtmlByUrl = new Map<string, string>();
@@ -516,6 +576,21 @@ describe("Vander Haags source module (7 yards)", () => {
         qty: 0,
       }),
     );
+
+    for (const extra of extraSfCards) {
+      detailHtmlByUrl.set(
+        `${ORIGIN}/detailview.php?part=${extra.card.id}`,
+        makeDetailHtml({
+          id: extra.card.id,
+          title: extra.card.title,
+          stock: extra.card.stock,
+          yardLabel: YARDS[0].label,
+          store: YARDS[0].store,
+          vin: extra.vin,
+          qty: 1,
+        }),
+      );
+    }
 
     for (let idx = 0; idx < YARDS.length; idx += 1) {
       const y = YARDS[idx];
@@ -538,14 +613,19 @@ describe("Vander Haags source module (7 yards)", () => {
     }
 
     const catalogHtml = makeCatalogHtml(cards);
-    let soldRejectedDays = 0;
+    let currentPriorByYard = initialPriorByYard;
+    let soldDroppedDay: number | null = null;
 
     for (let dayOffset = 0; dayOffset < 30; dayOffset += 1) {
+      const priorCounts = new Map(
+        [...currentPriorByYard.entries()].map(([code, list]) => [code, list.length] as const),
+      );
+
       const result = await Effect.runPromise(
         replayRecordedRun({
           definition: TEST_SOURCE,
           baseTimeMs: BASE_TIME_MS + dayOffset * UTC_DAY_MS,
-          priorState: { priorCountsByYard: priorCounts, priorVehiclesByYard: priorByYard },
+          priorState: { priorCountsByYard: priorCounts, priorVehiclesByYard: currentPriorByYard },
           recording: { source: "vanderhaags", day: DAY, runId: `vh-sweep-${dayOffset}`, pages: [] },
           wrapFetch: () => async (input) => {
             const url = input instanceof URL ? input.href : input;
@@ -573,12 +653,54 @@ describe("Vander Haags source module (7 yards)", () => {
 
       expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
 
-      if (!result.vehicles.some((v) => v.vehicle.vin === "1M1AA18Y94N157200")) {
-        soldRejectedDays += 1;
+      if (!ChunkRunOutcome.$is("Complete")(result.finalOutcome)) return;
+
+      const accepted = result.finalOutcome.outcomes.filter(
+        VerifiedYardOutcomes.$is("AcceptedYard"),
+      );
+
+      expect(accepted).toHaveLength(7);
+
+      const allKeptVins = new Set(accepted.flatMap((o) => o.keptVehicles.map((k) => k.vin)));
+      const soldPublished = result.vehicles.some((v) => v.vehicle.vin === "1M1AA18Y94N157200");
+      const soldKept = allKeptVins.has("1M1AA18Y94N157200");
+
+      expect(soldKept).toBe(false);
+
+      if (!soldPublished && soldDroppedDay === null) {
+        soldDroppedDay = dayOffset;
       }
+
+      if (soldDroppedDay !== null) {
+        expect(soldPublished).toBe(false);
+        expect(soldKept).toBe(false);
+        expect(result.vehicles).toHaveLength(9);
+      }
+
+      const nextPriorByYard = new Map<string, CensusVehicle[]>();
+
+      for (const outcome of accepted) {
+        const prevMap = new Map(
+          (currentPriorByYard.get(outcome.yard.code) ?? []).map((v) => [v.vin, v] as const),
+        );
+
+        const published = result.vehicles
+          .filter((e) => e.vehicle.locationCode === outcome.yard.code)
+          .map((e) => e.vehicle);
+
+        const keptResolved = outcome.keptVehicles.flatMap((k) => {
+          const hit = prevMap.get(k.vin);
+
+          return hit !== undefined ? [hit] : [];
+        });
+
+        nextPriorByYard.set(outcome.yard.code, [...published, ...keptResolved]);
+      }
+
+      currentPriorByYard = nextPriorByYard;
     }
 
-    expect(soldRejectedDays).toBe(1);
+    expect(soldDroppedDay).not.toBeNull();
   });
 
   test("bootstraps /New-Salvage.php on chunk 2+ to clear AWS WAF before detail fetches across all 7 yards", async () => {
