@@ -13,7 +13,7 @@ import {
   keepsPartsGaloreVin,
   keepsWrenchApartVin,
 } from "../bristol/owners.ts";
-import { selectPromotions, StoredVehicle } from "./changes.ts";
+import { normalizeRawStockForSql, selectPromotions, StoredVehicle } from "./changes.ts";
 import { CensusVehicle, CensusYard, type CensusPlan } from "./contracts.ts";
 import { conflict } from "./source-policy.ts";
 import {
@@ -191,10 +191,12 @@ function protectsLiveOwner(source: CensusPlan["source"], old: string, missing: n
   }
 }
 
-const nonCanonicalLiveSql = (sql: SqlClient.SqlClient) => sql`(v.missing_since_at IS NULL AND NOT (
+export const nonCanonicalLiveSql = (
+  sql: SqlClient.SqlClient,
+) => sql`(v.missing_since_at IS NULL AND NOT (
   (v.vin ~ '^[A-HJ-NPR-Z0-9]{17}$'
     OR (v.year >= 1886 AND v.year < 1981 AND v.vin ~ '^[A-Z0-9]{5,16}$' AND v.vin ~ '[0-9]'))
-  AND v.vin !~ '^(.)\\1+$'
+  AND v.vin <> repeat(left(v.vin, 1), length(v.vin))
 ))`;
 
 const planYardPromotions = Effect.fnUntraced(function* (
@@ -245,6 +247,51 @@ const planYardPromotions = Effect.fnUntraced(function* (
 
   if (!staged.length) return new Map<string, typeof StoredVehicle.Type>();
 
+  const candidateRawStocks = [
+    ...new Set(
+      priorRows.flatMap((r) => {
+        if (r.vehicle.missing_since_at !== null || VehicleKey.isSynthetic(r.vehicle.vin)) return [];
+        const rawNorm = normalizeRawStockForSql(r.vehicle.stock_number);
+
+        return rawNorm !== null ? [rawNorm] : [];
+      }),
+    ),
+  ];
+
+  const collidingStocks = new Set<string>();
+
+  if (candidateRawStocks.length > 0) {
+    const collisions = yield* sql<{ norm: string }>`
+      WITH candidate(norm) AS (
+        SELECT jsonb_array_elements_text(${JSON.stringify(candidateRawStocks)}::jsonb)
+      )
+      SELECT norm FROM (
+        SELECT translate(regexp_replace(btrim(v.stock_number), '\\s+', ' ', 'g'),
+          'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') AS norm
+        FROM inventory.vehicle v
+        WHERE v.source=${plan.source} AND v.location_code=${code}
+          AND v.missing_since_at IS NULL AND v.stock_number IS NOT NULL
+      ) live
+      JOIN candidate USING(norm)
+      GROUP BY norm HAVING count(*) > 1
+      UNION
+      SELECT norm FROM (
+        SELECT translate(regexp_replace(btrim(v.data->>'stockNumber'), '\\s+', ' ', 'g'),
+          'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') AS norm
+        FROM inventory.source_census_vehicle v
+        WHERE (v.source,v.day,v.run_id,v.code)=(${plan.source},${plan.day}::date,${plan.runId},${code})
+          AND v.data->>'stockNumber' IS NOT NULL
+      ) incoming
+      JOIN candidate USING(norm)
+      GROUP BY norm HAVING count(*) > 1`;
+
+    for (const row of collisions) {
+      const encoded = VehicleKey.normalizeYardId(row.norm);
+
+      if (encoded !== null) collidingStocks.add(encoded);
+    }
+  }
+
   const realCandidates = staged.filter((v) => VehicleKey.isRealVin(v.vin));
 
   const observedNonSynthetic = new Set(
@@ -261,6 +308,7 @@ const planYardPromotions = Effect.fnUntraced(function* (
     yield* loadVinDecodes(realCandidates),
     undefined,
     observedNonSynthetic,
+    collidingStocks,
   );
 
   const promotedVins = new Set([...approved.values()].map((v) => v.vin));

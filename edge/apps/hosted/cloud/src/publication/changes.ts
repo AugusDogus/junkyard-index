@@ -118,6 +118,7 @@ const RETURN_WINDOW_MS = 30 * 86_400_000;
 const CANONICAL_MODERN_VIN = /^[A-HJ-NPR-Z0-9]{17}$/u;
 const CANONICAL_PRE_1981_VIN = /^[A-Z0-9]{5,16}$/u;
 const REPEATED_CHAR = /^(.)\1+$/u;
+const PLACEHOLDER_STOCK_RE = /^(?:unknown|none|other|null|n\s*\/?\s*a|tbd|0+|-+)$/iu;
 
 function canonicalInventoryVin(raw: string, year: number): string | null {
   const vin = raw.trim().toUpperCase();
@@ -135,8 +136,26 @@ function canonicalInventoryVin(raw: string, year: number): string | null {
     : null;
 }
 
-const isCanonicalUppercaseVin = (vin: string, year: number) =>
+export const isCanonicalUppercaseVin = (vin: string, year: number) =>
   canonicalInventoryVin(vin, year) === vin;
+
+export function normalizeCaseBStock(raw: string | null): string | null {
+  if (raw === null) return null;
+  const collapsed = raw.trim().replace(/\s+/gu, " ");
+
+  if (!collapsed || PLACEHOLDER_STOCK_RE.test(collapsed)) return null;
+
+  return VehicleKey.normalizeYardId(collapsed);
+}
+
+export function normalizeRawStockForSql(raw: string | null): string | null {
+  if (raw === null) return null;
+  const collapsed = raw.trim().replace(/\s+/gu, " ");
+
+  if (!collapsed || PLACEHOLDER_STOCK_RE.test(collapsed)) return null;
+
+  return collapsed.replace(/[a-z]/gu, (char) => char.toUpperCase());
+}
 
 const sameIdentity = (
   year: number,
@@ -177,15 +196,25 @@ export function selectPromotions(
   decodes: ReadonlyMap<string, typeof VinDecode.Type | null>,
   claimed?: ReadonlySet<string>,
   observedVins?: ReadonlySet<string>,
+  blockedCaseBStocks?: ReadonlySet<string>,
 ): Map<string, Stored> {
   const topGen = new Map<string, { readonly gen: number; readonly row: Stored }>();
   const liveSyntheticById = new Map<string, Stored[]>();
   const liveByUpperVin = new Map<string, Stored[]>();
   const liveNonCanonicalByStock = new Map<string, Stored[]>();
+  const livePriorStockCounts = new Map<string, number>();
   const yardNonSyntheticVins = new Set<string>();
 
   for (const row of existing) {
     if (row.source !== scope.source || row.location_code !== scope.code) continue;
+
+    if (row.missing_since_at === null) {
+      const stockKey = normalizeCaseBStock(row.stock_number);
+
+      if (stockKey !== null)
+        livePriorStockCounts.set(stockKey, (livePriorStockCounts.get(stockKey) ?? 0) + 1);
+    }
+
     const p = parseScoped(row.vin, scope);
 
     if (p) {
@@ -211,8 +240,7 @@ export function selectPromotions(
     // Mixed-case valid inventory VINs may only normalize via exact case-insensitive VIN match.
     if (canonical !== null) continue;
 
-    const stockNorm =
-      row.stock_number !== null ? VehicleKey.normalizeYardId(row.stock_number) : null;
+    const stockNorm = normalizeCaseBStock(row.stock_number);
 
     if (stockNorm !== null)
       liveNonCanonicalByStock.set(stockNorm, [
@@ -223,6 +251,15 @@ export function selectPromotions(
 
   if (!liveSyntheticById.size && !liveByUpperVin.size && !liveNonCanonicalByStock.size)
     return new Map();
+
+  const incomingCaseBStockCounts = new Map<string, number>();
+
+  for (const v of vehicles) {
+    const stockKey = normalizeCaseBStock(v.stockNumber);
+
+    if (stockKey !== null)
+      incomingCaseBStockCounts.set(stockKey, (incomingCaseBStockCounts.get(stockKey) ?? 0) + 1);
+  }
 
   const blocked = new Set(claimed);
 
@@ -278,24 +315,46 @@ export function selectPromotions(
       }
     }
 
-    const stockNorm = v.stockNumber !== null ? VehicleKey.normalizeYardId(v.stockNumber) : null;
+    const yardIdNorm = v.stockNumber !== null ? VehicleKey.normalizeYardId(v.stockNumber) : null;
 
-    if (stockNorm === null) continue;
+    if (yardIdNorm === null) continue;
 
     const syntheticCandidates = VehicleKey.isRealVin(v.vin)
-      ? (liveSyntheticById.get(stockNorm) ?? [])
+      ? (liveSyntheticById.get(yardIdNorm) ?? [])
       : [];
 
-    const nonCanonicalCandidates =
-      isCanonicalTarget || isScopedSyntheticTarget
-        ? (liveNonCanonicalByStock.get(stockNorm) ?? [])
-        : [];
+    const caseBStock =
+      isCanonicalTarget || isScopedSyntheticTarget ? normalizeCaseBStock(v.stockNumber) : null;
+
+    const eligibleCaseB =
+      caseBStock !== null &&
+      !blockedCaseBStocks?.has(caseBStock) &&
+      livePriorStockCounts.get(caseBStock) === 1 &&
+      incomingCaseBStockCounts.get(caseBStock) === 1;
+
+    const nonCanonicalCandidates = eligibleCaseB
+      ? (liveNonCanonicalByStock.get(caseBStock) ?? [])
+      : [];
 
     if (!syntheticCandidates.length && !nonCanonicalCandidates.length) continue;
 
     const decodedMake = publishedListing(v, undefined, indexVersion, decodes).make;
 
-    const matches = [...syntheticCandidates, ...nonCanonicalCandidates].filter(
+    // Preserve existing ~nv1: -> real VIN promotion priority when a single live synthetic row matches.
+    if (syntheticCandidates.length > 0) {
+      const syntheticMatches = syntheticCandidates.filter(
+        (c) => !blocked.has(c.vin) && matchesVehicleIdentity(v, decodedMake, c),
+      );
+
+      if (syntheticMatches.length === 1 && syntheticMatches[0]) {
+        recordClaim(v.vin, syntheticMatches[0]);
+        continue;
+      }
+
+      if (syntheticMatches.length > 1) continue;
+    }
+
+    const matches = nonCanonicalCandidates.filter(
       (c) => !blocked.has(c.vin) && matchesVehicleIdentity(v, decodedMake, c),
     );
 
@@ -402,6 +461,19 @@ export function planYardChanges(
   const promotedFrom = new Set<string>();
   const deferredPromotedFrom = new Set<string>();
 
+  const incomingStockCounts = new Map<string, number>();
+
+  for (const v of closed.vehicles) {
+    const stockKey = normalizeCaseBStock(v.stockNumber);
+
+    if (stockKey !== null)
+      incomingStockCounts.set(stockKey, (incomingStockCounts.get(stockKey) ?? 0) + 1);
+  }
+
+  const collidingIncomingStocks = new Set(
+    [...incomingStockCounts.entries()].flatMap(([stock, count]) => (count > 1 ? [stock] : [])),
+  );
+
   const candidatePromotions =
     prior.approvedPromotions ??
     selectPromotions(
@@ -414,6 +486,7 @@ export function planYardChanges(
       prior.decodes,
       claimedSyntheticVins,
       resolvedObserved,
+      collidingIncomingStocks,
     );
 
   for (const [incomingVin, old] of candidatePromotions) {
