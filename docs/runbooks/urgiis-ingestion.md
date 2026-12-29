@@ -167,10 +167,12 @@ seeded run was blocked.
 1. Add the yard to `URGIIS_TENANTS`. Every field except `transport` must equal
    the captured tenant, in the same order: the qualification is a fingerprint of
    the tenant's JSON.
-2. Store the capture in R2 under `urgiis-census-seeds/v1/<code>/`, where the
-   crawler reads seeds, and add its entry to `URGIIS_CENSUS_SEEDS` in
-   `urgiis-census-seeds.ts`. The script that did this wrote to the retired Blob
-   store, so it is gone.
+2. Check the capture:
+   `bun scripts/store-urgiis-census-seed.ts <state.json> <code>`. The file holds
+   the capture's terminal `cursor` and its `census`. Run it again with
+   `--store <bucket>`, naming the crawler's `HandoffSnapshots` bucket, with
+   `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` set. Add the entry it
+   prints to `URGIIS_CENSUS_SEEDS` in `urgiis-census-seeds.ts`.
 3. Deploy while no `urgiis` run is active. Start the run before the capture is
    six days old. If any other tenant is read in full, the run is a recovery run
    and carries only pages under four days old.
