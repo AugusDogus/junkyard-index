@@ -135,4 +135,95 @@ describe("Lonestar Imports unified-engine source", () => {
       }
     }
   });
+
+  test("rejects unknown record properties before schema stripping, backs off HTTP 500s across 5m..60m, and sends JunkyardIndex/1.0 UA", async () => {
+    const LsPageObjSchema = Schema.Struct({
+      data: Schema.Array(Schema.Record(Schema.String, Schema.Json)),
+      pagination: Schema.Record(Schema.String, Schema.Json),
+    });
+
+    const page1 = Schema.decodeUnknownSync(Schema.fromJsonString(LsPageObjSchema))(
+      nativeFixture.openingPages[0] ?? "{}",
+    );
+
+    const firstRow = page1.data[0];
+
+    const unknownFieldPages = makeRecording().pages.map((p, idx) =>
+      idx === DOC_PATHS.length && firstRow !== undefined
+        ? makePage(
+            p.envelope.request.url,
+            JSON.stringify({
+              ...page1,
+              data: [{ ...firstRow, status: "sold" }, ...page1.data.slice(1)],
+            }),
+            "application/json; charset=utf-8",
+          )
+        : p,
+    );
+
+    const unknownFieldRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: LONESTARIMPORTS_SOURCE,
+        recording: {
+          source: "lonestarimports",
+          day: DAY,
+          runId: "ls-unknown-key",
+          pages: unknownFieldPages,
+        },
+        maxTransientAdvances: 0,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(unknownFieldRes.finalOutcome)).toBe(true);
+
+    // Verify 4 consecutive HTTP 500s defer with 5m -> 15m -> 35m -> 60m schedule and then recover
+    const basePages = makeRecording().pages;
+    const p2 = basePages[DOC_PATHS.length + 1];
+    const observedUas: string[] = [];
+    const chunkClocks: number[] = [];
+
+    const multi500Pages =
+      p2 !== undefined
+        ? [
+            ...basePages.slice(0, DOC_PATHS.length + 1),
+            makePage(p2.envelope.request.url, "err", "text/plain", 500),
+            makePage(p2.envelope.request.url, "err", "text/plain", 500),
+            makePage(p2.envelope.request.url, "err", "text/plain", 500),
+            makePage(p2.envelope.request.url, "err", "text/plain", 500),
+            ...basePages.slice(DOC_PATHS.length + 1),
+          ]
+        : basePages;
+
+    const multi500Res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: LONESTARIMPORTS_SOURCE,
+        recording: {
+          source: "lonestarimports",
+          day: DAY,
+          runId: "ls-multi-500",
+          pages: multi500Pages,
+        },
+        maxTransientAdvances: 4,
+        onBeforeChunk: (_idx, clockMs) => {
+          chunkClocks.push(clockMs);
+
+          return clockMs;
+        },
+        wrapFetch: (baseFetch) => async (input, init) => {
+          const ua = new Headers(init?.headers).get("user-agent");
+
+          if (ua !== null) observedUas.push(ua);
+
+          return baseFetch(input, init);
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(multi500Res.finalOutcome)).toBe(true);
+    expect(multi500Res.deferCount).toBe(4);
+    expect(observedUas.every((ua) => ua === "JunkyardIndex/1.0")).toBe(true);
+    // Total clock advance across 4 deferrals covers 5m + 15m + 35m + 60m = 115m
+    const elapsedMs = (chunkClocks.at(-1) ?? 0) - (chunkClocks[0] ?? 0);
+    expect(elapsedMs).toBeGreaterThanOrEqual((5 + 15 + 35 + 60) * 60_000);
+  });
 });

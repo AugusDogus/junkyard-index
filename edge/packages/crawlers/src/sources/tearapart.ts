@@ -28,6 +28,7 @@ const IMG_SRC_RE = /<img[^>]+src=["']([^"']+)["']/iu;
 const COUNT_RE = /\b([\d,]+)\b\s*-\s*result\(s\)\s*found/iu;
 
 const TapProductSchema = Schema.Struct({
+  yard_city: Schema.String,
   stocknumber: Schema.String,
   iyear: Schema.String,
   make: Schema.String,
@@ -111,6 +112,8 @@ function ajaxPostRequest(input: {
     contentType: "application/x-www-form-urlencoded",
     body: new URLSearchParams(input.formData).toString(),
     expectedMime: input.expectedMime,
+    retryableStatuses: [500],
+    deferrableStatuses: [500, 502, 503, 504],
     allowedContentTypes:
       input.allowedContentTypes !== undefined ? [...input.allowedContentTypes] : undefined,
     extraHeaders: {
@@ -183,11 +186,13 @@ function parseStatedCount(messageHtml: string): number | null {
 
 export const TEARAPART_SOURCE: SourceDefinition<typeof TapProductSchema.Type, TapState> = {
   source: "tearapart",
+  identityMode: "vin-or-yard-id",
   yards: { kind: "static", yards: TEARAPART_YARDS },
   site: {
     baseUrl: ORIGIN,
     platform: "tap-inventory",
     transport: "http",
+    userAgentProfile: "bot",
   },
   start: () => ({
     pages: [
@@ -196,6 +201,8 @@ export const TEARAPART_SOURCE: SourceDefinition<typeof TapProductSchema.Type, Ta
         kind: "directory",
         url: INVENTORY_URL,
         expectedMime: "text/html",
+        retryableStatuses: [500],
+        deferrableStatuses: [500, 502, 503, 504],
       },
     ],
     initialState: { ajaxUrl: null, nonce: null },
@@ -279,6 +286,18 @@ export const TEARAPART_SOURCE: SourceDefinition<typeof TapProductSchema.Type, Ta
       );
     }
 
+    const expectedCity = yardCode.trim().toUpperCase();
+
+    for (const product of response.products) {
+      const actualCity = product.yard_city.trim().toUpperCase();
+
+      if (actualCity !== expectedCity) {
+        throw new Error(
+          `Tear-A-Part store "${yardCode}" returned vehicle from yard_city "${product.yard_city}"; refusing cross-yard misattribution.`,
+        );
+      }
+    }
+
     const statedCount = parseStatedCount(response.message);
 
     const cars: RawRowObservation<typeof TapProductSchema.Type>[] = response.products.map(
@@ -306,7 +325,7 @@ export const TEARAPART_SOURCE: SourceDefinition<typeof TapProductSchema.Type, Ta
     const make = normalizeCanonicalMake(product.make);
     const model = product.model.trim();
 
-    const vin =
+    const canonicalVin =
       rawVin.length > 0 && Number.isFinite(year) && year > 0
         ? inventoryVin(rawVin, String(year))
         : null;
@@ -322,22 +341,26 @@ export const TEARAPART_SOURCE: SourceDefinition<typeof TapProductSchema.Type, Ta
     };
 
     if (
-      vin === null ||
+      (canonicalVin === null && stockNumber === null) ||
       !Number.isFinite(year) ||
       year <= 0 ||
       make.length === 0 ||
       model.length === 0
     ) {
       return VehicleResult.rejected(
-        vin === null ? "Invalid or missing VIN." : "Invalid YMM.",
-        vin ?? undefined,
+        canonicalVin === null && stockNumber === null
+          ? "Invalid or missing VIN and stock number."
+          : "Invalid YMM.",
+        canonicalVin ?? undefined,
         ctx,
       );
     }
 
+    const displayVin = canonicalVin ?? (rawVin.length > 0 ? rawVin : (stockNumber ?? ""));
+
     return VehicleResult.accepted({
       source: "tearapart",
-      vin,
+      vin: displayVin,
       year,
       make,
       model,

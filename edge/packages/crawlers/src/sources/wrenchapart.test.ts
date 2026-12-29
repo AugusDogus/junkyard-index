@@ -134,8 +134,12 @@ describe("Wrench-A-Part unified-engine source", () => {
 
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
     expect(res.requestsServed).toBe(3);
-    expect(res.vehicles).toHaveLength(4);
-    expect(res.rejectedDetails).toHaveLength(1);
+    expect(res.vehicles).toHaveLength(5);
+    expect(res.rejectedDetails).toHaveLength(0);
+
+    const shortVinCar = res.vehicles.find((v) => v.vehicle.stockNumber === "A102")?.vehicle;
+    expect(shortVinCar?.vin).toMatch(/^~nv1:wrenchapart:2:/u);
+    expect(shortVinCar?.detailsUrl).toBe("https://wrenchapart.com/vehicle-info/5J8TB4H59DL02378");
 
     const accord = res.vehicles.find((v) => v.vehicle.vin === "1HGCM82633A004352")?.vehicle;
     expect(accord).toEqual({
@@ -218,5 +222,35 @@ describe("Wrench-A-Part unified-engine source", () => {
     );
 
     expect(ChunkRunOutcome.$is("Failed")(partialRes.finalOutcome)).toBe(true);
+  });
+
+  test("retries a transient HTTP 500 in place and recovers the yard cleanly", async () => {
+    const recording: RecordedRun = {
+      source: "wrenchapart",
+      day: DAY,
+      runId: "wa-500-recover",
+      pages: [
+        jsonPage("https://api.wrenchapart.com/locations", SAMPLE_LOCATIONS.slice(0, 1)),
+        jsonPage("https://api.wrenchapart.com/v1/vehicles?locationId=2", { error: "oops" }, 500),
+        jsonPage("https://api.wrenchapart.com/v1/vehicles?locationId=2", [
+          {
+            yard: 2,
+            vin: "1HGCM82633A004352",
+            modelYear: 2003,
+            make: { name: "HONDA" },
+            model: { name: "ACCORD" },
+            stockNumber: "A100",
+          },
+        ]),
+      ],
+    };
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({ definition: WRENCHAPART_SOURCE, recording }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.requestsServed).toBe(3);
+    expect(res.vehicles).toHaveLength(1);
   });
 });

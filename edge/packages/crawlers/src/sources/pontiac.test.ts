@@ -214,4 +214,49 @@ describe("Pontiac U-Pull and Save unified-engine source", () => {
       expect(outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)).toBe(true);
     }
   });
+
+  test("retries transient HTTP 500 in place, backs off repeated HTTP 403s across 15m..60m, and sends JunkyardIndex/1.0 UA", async () => {
+    const base = makeBaseRecording();
+    const detailIdx = base.pages.findIndex((p) => p.envelope.request.url.endsWith("/1001"));
+    const observedUas: string[] = [];
+    const chunkClocks: number[] = [];
+
+    const pages = [
+      ...base.pages.slice(0, detailIdx),
+      // Single HTTP 500 recovers in place without deferring
+      page("/api/vehicles/1001", { error: "boom" }, { status: 500 }),
+      // 3 consecutive HTTP 403s back off 15m -> 30m -> 60m before succeeding
+      page("/api/vehicles/1001", { error: "blocked" }, { status: 403 }),
+      page("/api/vehicles/1001", { error: "blocked" }, { status: 403 }),
+      page("/api/vehicles/1001", { error: "blocked" }, { status: 403 }),
+      ...base.pages.slice(detailIdx),
+    ];
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: PONTIAC_SOURCE,
+        recording: { ...base, pages },
+        maxTransientAdvances: 4,
+        onBeforeChunk: (_idx, clockMs) => {
+          chunkClocks.push(clockMs);
+
+          return clockMs;
+        },
+        wrapFetch: (baseFetch) => async (input, init) => {
+          const ua = new Headers(init?.headers).get("user-agent");
+
+          if (ua !== null) observedUas.push(ua);
+
+          return baseFetch(input, init);
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.deferCount).toBe(3);
+    expect(res.vehicles).toHaveLength(1);
+    expect(observedUas.every((ua) => ua === "JunkyardIndex/1.0")).toBe(true);
+    const elapsedMs = (chunkClocks.at(-1) ?? 0) - (chunkClocks[0] ?? 0);
+    expect(elapsedMs).toBeGreaterThanOrEqual((15 + 30 + 60) * 60_000);
+  });
 });

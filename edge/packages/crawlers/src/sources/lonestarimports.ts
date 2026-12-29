@@ -131,6 +131,8 @@ const LONESTAR_YARD: YardDefinition = {
   initialMinimumCount: 843,
 };
 
+const LONESTAR_DEFER_SCHEDULE_MS = [300_000, 900_000, 2_100_000, 3_600_000] as const;
+
 function docRequest(index: number): PageRequest {
   const path = DOC_PATHS[index] ?? "/";
 
@@ -141,6 +143,7 @@ function docRequest(index: number): PageRequest {
     expectedMime: "text/html",
     followRedirects: false,
     deferrableStatuses: [500, 502, 503, 504],
+    deferBackoffMs: [...LONESTAR_DEFER_SCHEDULE_MS],
     yardCode: CODE,
   };
 }
@@ -153,6 +156,7 @@ function apiRequest(pageNum: number): PageRequest {
     expectedMime: "application/json",
     followRedirects: false,
     deferrableStatuses: [500, 502, 503, 504],
+    deferBackoffMs: [...LONESTAR_DEFER_SCHEDULE_MS],
     yardCode: CODE,
   };
 }
@@ -312,6 +316,7 @@ export const LONESTARIMPORTS_SOURCE: SourceDefinition<typeof RecordSchema.Type, 
     baseUrl: ORIGIN,
     platform: "lonestarimports",
     transport: "http",
+    userAgentProfile: "bot",
     limits: {
       requestTimeoutMs: documentedOverride(20_000, "Lonestar Imports legacy 20s attempt deadline."),
       maxBodyBytes: documentedOverride(
@@ -351,6 +356,14 @@ export const LONESTARIMPORTS_SOURCE: SourceDefinition<typeof RecordSchema.Type, 
       `Lonestar page ${expectedPage} pagination`,
     );
 
+    if (!Array.isArray(topObj.data)) {
+      throw new Error(`Lonestar page ${expectedPage}: expected data array.`);
+    }
+
+    for (const [index, rawRow] of topObj.data.entries()) {
+      assertAllowedKeys(rawRow, RECORD_KEYS, `Lonestar page ${expectedPage} row[${index}]`);
+    }
+
     const decoded = decodeJsonBody(body, PageSchema, `Lonestar page ${expectedPage}`);
     const pag = decoded.pagination;
 
@@ -384,8 +397,6 @@ export const LONESTARIMPORTS_SOURCE: SourceDefinition<typeof RecordSchema.Type, 
     let excludedOnPage = 0;
 
     for (const [index, row] of decoded.data.entries()) {
-      assertAllowedKeys(row, RECORD_KEYS, `Lonestar page ${expectedPage} row[${index}]`);
-
       if (row.Stock !== null && !STOCK_RE.test(row.Stock)) {
         throw new Error(`Lonestar stock "${row.Stock}" outside LS own-stock namespace.`);
       }

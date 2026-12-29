@@ -195,6 +195,7 @@ export const SANDW_SOURCE: SourceDefinition<SandwResolvedRow> = {
     baseUrl: ORIGIN,
     platform: "sandw",
     transport: "http",
+    userAgentProfile: "bot",
     limits: {
       requestTimeoutMs: documentedOverride(20_000, "S&W legacy 20s request and body deadline."),
       maxBodyBytes: documentedOverride(
@@ -234,7 +235,16 @@ export const SANDW_SOURCE: SourceDefinition<SandwResolvedRow> = {
     }
 
     const rawDecoded = decodeJsonBody(body, Schema.Json, "S&W /api/inventory/vehicles");
-    assertAllowedKeys(rawDecoded, TOP_LEVEL_KEYS, "S&W /api/inventory/vehicles");
+    const rawTop = assertAllowedKeys(rawDecoded, TOP_LEVEL_KEYS, "S&W /api/inventory/vehicles");
+
+    if (!Array.isArray(rawTop.vehicles)) {
+      throw new Error("S&W /api/inventory/vehicles: expected vehicles array.");
+    }
+
+    for (const [index, rawRecord] of rawTop.vehicles.entries()) {
+      assertAllowedKeys(rawRecord, RECORD_KEYS, `S&W vehicle[${index}]`);
+    }
+
     const report = decodeJsonBody(body, SandwInventorySchema, "S&W /api/inventory/vehicles");
 
     if (
@@ -256,12 +266,7 @@ export const SANDW_SOURCE: SourceDefinition<SandwResolvedRow> = {
 
     const rejected: RejectedRowObservation[] = [];
 
-    for (const [index, record] of report.vehicles.entries()) {
-      assertAllowedKeys(
-        Schema.decodeUnknownSync(Schema.Json)(record),
-        RECORD_KEYS,
-        `S&W vehicle[${index}]`,
-      );
+    for (const record of report.vehicles) {
       const rawYear = String(record.year ?? "");
       const year = /^\d{4}$/u.test(rawYear) ? Number(rawYear) : 0;
       const vin = inventoryVin(record.vin ?? "", rawYear);
@@ -374,7 +379,14 @@ export const SANDW_SOURCE: SourceDefinition<SandwResolvedRow> = {
       cars.push({ yardCode: CODE, identityKey: vin, row: reconciled });
     }
 
-    return { cars, rejected };
+    const warnings =
+      report.status === "stale"
+        ? [
+            `S&W serves cached inventory marked stale; native lastSyncedAt=${report.lastSyncedAt}. Confirm availability with the yard.`,
+          ]
+        : undefined;
+
+    return { cars, rejected, warnings };
   },
   toVehicle(row, yard) {
     return VehicleResult.accepted({

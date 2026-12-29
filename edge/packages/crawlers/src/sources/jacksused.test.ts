@@ -102,12 +102,25 @@ describe("Jack's Used Auto Parts unified-engine source", () => {
   test("replays paginated inventory with exact mapping and mirrors signed CloudFront photos when photoMirror is supplied", async () => {
     const recording = makeMultiPageRecording(305);
 
-    // Without photoMirror: imageUrl stays null (legacy parity)
+    // Without photoMirror: imageUrl stays null (legacy parity) and sends JunkyardIndex/1.0 UA
+    const observedUas: string[] = [];
+
     const noMirror = await Effect.runPromise(
-      replayRecordedRun({ definition: JACKSUSED_SOURCE, recording }),
+      replayRecordedRun({
+        definition: JACKSUSED_SOURCE,
+        recording,
+        wrapFetch: (baseFetch) => async (input, init) => {
+          const ua = new Headers(init?.headers).get("user-agent");
+
+          if (ua !== null) observedUas.push(ua);
+
+          return baseFetch(input, init);
+        },
+      }),
     );
 
     expect(ChunkRunOutcome.$is("Complete")(noMirror.finalOutcome)).toBe(true);
+    expect(observedUas.every((ua) => ua === "JunkyardIndex/1.0")).toBe(true);
     expect(noMirror.requestsServed).toBe(4);
     expect(noMirror.vehicles).toHaveLength(305);
 

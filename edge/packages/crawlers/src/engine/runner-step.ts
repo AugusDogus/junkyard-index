@@ -846,15 +846,15 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
               ? definition.site.deferDelayMsByStatus?.[deferHttpStatus]
               : undefined;
 
-          const deferPage = (): PageStepDirective => {
+          const deferPage = (requestedWaitMs: number | null = null): PageStepDirective => {
             state.waiting.unshift(page);
 
             return {
               kind: "defer",
               deferMs: computeDeferredCooldownMs(
                 isRateLimited
-                  ? (err.retryAfterMs ?? configuredStatusDeferMs ?? null)
-                  : (configuredStatusDeferMs ?? null),
+                  ? (err.retryAfterMs ?? configuredStatusDeferMs ?? requestedWaitMs ?? null)
+                  : (requestedWaitMs ?? configuredStatusDeferMs ?? null),
                 limits,
               ),
               reason: err.detail,
@@ -903,7 +903,15 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
             const attempts = (state.pageAttempts[page.key] ?? 0) + 1;
             state.pageAttempts[page.key] = attempts;
 
-            if (attempts < limits.maxAttemptsPerPage) return deferPage();
+            const schedule = page.deferBackoffMs;
+
+            if (schedule !== undefined && schedule.length > 0) {
+              if (attempts <= schedule.length) {
+                return deferPage(schedule[attempts - 1] ?? null);
+              }
+            } else if (attempts < limits.maxAttemptsPerPage) {
+              return deferPage();
+            }
           }
 
           const recovered = definition.onPageFailure?.(
