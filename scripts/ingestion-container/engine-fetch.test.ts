@@ -282,6 +282,47 @@ describe("scripts/ingestion-container/engine-fetch", () => {
       expect(latinRes.bodyEncoding).toBe("utf8");
     }
 
+    // Structured +json / +xml MIME types (e.g. application/ld+json, application/vnd.api+json,
+    // application/rss+xml) must decode as UTF-8 text so multi-byte characters like "Citroën"
+    // are never base64-encoded and latin1-garbled.
+    const structuredBodies: ReadonlyArray<readonly [string, string]> = [
+      ["application/ld+json", '{"@type":"Product","brand":{"name":"Citroën"}}'],
+      [
+        "application/vnd.api+json; charset=utf-8",
+        '{"data":{"attributes":{"make":"Citroën"}}}',
+      ],
+      [
+        "application/rss+xml",
+        "<rss><channel><title>Citroën</title></channel></rss>",
+      ],
+    ];
+
+    for (const [contentType, payload] of structuredBodies) {
+      const res = await executeEngineFetch(
+        {
+          transport: "http",
+          url: "https://yard.test/structured",
+          method: "GET",
+          headers: {},
+          timeoutMs: 5_000,
+          maxBodyBytes: 1024,
+        },
+        {
+          fetchImpl: async () =>
+            new Response(Buffer.from(payload, "utf8"), {
+              status: 200,
+              headers: { "content-type": contentType },
+            }),
+        },
+      );
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.bodyEncoding).toBe("utf8");
+        expect(res.body).toBe(payload);
+        expect(res.body).toContain("Citroën");
+      }
+    }
+
     // Binary image bytes travel losslessly as base64.
     const rawPng = new Uint8Array([
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff,

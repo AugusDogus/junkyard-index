@@ -54,7 +54,7 @@ export const MAX_ENGINE_FETCH_BINARY_RESPONSE_BYTES = 20 * 1024 * 1024;
 const MAX_ALLOWED_TIMEOUT_MS = 120_000;
 const CHARSET_RE = /;\s*charset\s*=\s*"?([^";\s]+)"?/iu;
 const TEXT_MIME_RE =
-  /^(?:text\/|application\/(?:json|x-json|xml|javascript|ecmascript|xhtml\+xml|x-www-form-urlencoded)|[^/]+\+(?:json|xml))/iu;
+  /^(?:text\/|application\/(?:json|x-json|xml|javascript|ecmascript|xhtml\+xml|x-www-form-urlencoded)|[^/\s]+\/[^/\s]+\+(?:json|xml)$)/iu;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
