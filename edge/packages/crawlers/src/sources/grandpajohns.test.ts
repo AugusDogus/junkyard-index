@@ -16,6 +16,7 @@ describe("GRANDPAJOHNS_SOURCE", () => {
   test("enforces check-digit VIN validation and WI25 yard metadata", () => {
     expect(GRANDPAJOHNS_SOURCE.source).toBe("grandpajohns");
     expect(GRANDPAJOHNS_SOURCE.site.limits?.requestTimeoutMs?.value).toBe(60_000);
+    expect(GRANDPAJOHNS_SOURCE.site.limits?.notReadMaxRatio?.value).toBe(0.1);
     expect(GRANDPAJOHNS_SOURCE.yards.kind).toBe("static");
 
     if (GRANDPAJOHNS_SOURCE.yards.kind !== "static") return;

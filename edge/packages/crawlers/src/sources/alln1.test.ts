@@ -41,6 +41,7 @@ describe("ALLN1_SOURCE", () => {
     expect(ALLN1_SOURCE.source).toBe("alln1");
     expect(ALLN1_SOURCE.site.limits?.requestTimeoutMs?.value).toBe(60_000);
     expect(ALLN1_SOURCE.site.limits?.spacingMs?.value).toBe(3_500);
+    expect(ALLN1_SOURCE.site.limits?.notReadMaxRatio?.value).toBe(0.1);
     expect(ALLN1_SOURCE.yards.kind).toBe("static");
 
     if (ALLN1_SOURCE.yards.kind !== "static") return;
@@ -156,10 +157,10 @@ describe("ALLN1_SOURCE", () => {
 
           const html = `<html><head><script>var iisupullurgid = 'MO42';</script></head><body><p>${URG_INVENTORY_STATEMENT}</p><form class="iis-upull-search-form" method="get" action="/inventory/ANY/ANY/"><input name="k" value="1"><input name="view" value="table"><input name="search" value=""><input name="cb" value="${cb}"></form></body></html>`;
 
-          // x-cache: HIT with NO Age header must fail closed!
+          // x-cache: TCP_HIT with NO Age header must fail closed!
           const res = new Response(html, {
             status: 200,
-            headers: { "content-type": "text/html", "x-cache": "HIT" },
+            headers: { "content-type": "text/html", "x-cache": "TCP_HIT" },
           });
 
           Object.defineProperty(res, "url", { value: url });
@@ -222,6 +223,55 @@ describe("ALLN1_SOURCE", () => {
       }),
     );
 
+    expect(ChunkRunOutcome.$is("Failed")(res.finalOutcome)).toBe(true);
+  });
+
+  test("fails closed when closing page 1 anchor drifts after terminal page", async () => {
+    const makeRow = (vin: string, stock: string) =>
+      `<tr><th></th><td>2012</td><td>HONDA</td><td>CIVIC</td><td>10</td><td>2026-12-20</td><td>${vin}</td><td>${stock}</td><td></td></tr>`;
+
+    const makeSinglePage = (cb: string, rowHtml: string) => {
+      const nav = `<nav class="iis-upull-pagination-wrapper"><ul><li class="active"><a href="${ORIGIN}/inventory/ANY/ANY/?k=1&view=table&cb=${cb}">1</a></li></ul></nav>`;
+
+      return `<html><head><script>var iisupullurgid = 'MO42';</script></head><body><p>${URG_INVENTORY_STATEMENT}</p><form class="iis-upull-search-form" method="get" action="/inventory/ANY/ANY/"><input name="k" value="1"><input name="view" value="table"><input name="search" value=""><input name="cb" value="${cb}"></form>${nav}${nav}<table class="IISUpullTable" data-toggle="table" data-pagination="true" data-side-pagination="client"><thead><tr><th>Image</th><th>Year</th><th>Make</th><th>Model</th><th>Row</th><th>Date</th><th>Vin</th><th>Stock #</th><th>Fresh Set</th></tr></thead><tbody>${rowHtml}</tbody></table></body></html>`;
+    };
+
+    let page1Reads = 0;
+
+    const recording: RecordedRun = {
+      source: "alln1",
+      day: DAY,
+      runId: "alln1-closing-drift",
+      pages: [makePage(`${ORIGIN}/`, VALID_OWNER), makePage(`${ORIGIN}/`, VALID_OWNER)],
+    };
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ALLN1_SOURCE,
+        recording,
+        wrapFetch: (base) => async (u, init) => {
+          const url = u instanceof URL ? u.href : u;
+
+          if (url === `${ORIGIN}/`) return base(u, init);
+          const cb = new URL(url).searchParams.get("cb") ?? "";
+          page1Reads += 1;
+
+          const rowHtml =
+            page1Reads === 1 ? makeRow(VIN_OK, "262596") : makeRow("5FNRL5H67CB037475", "262597");
+
+          const response = new Response(makeSinglePage(cb, rowHtml), {
+            status: 200,
+            headers: { "content-type": "text/html", age: "0", "x-cache": "MISS" },
+          });
+
+          Object.defineProperty(response, "url", { value: url });
+
+          return response;
+        },
+      }),
+    );
+
+    expect(page1Reads).toBe(2);
     expect(ChunkRunOutcome.$is("Failed")(res.finalOutcome)).toBe(true);
   });
 });

@@ -307,7 +307,7 @@ describe("createUrgPaginatedTableSource fail-closed guards & Set Date tie recove
     urgId: "MO42",
     facilityScopeMode: "strict-var-block",
     limitsPreset: "default",
-    pageSize: 3,
+    pageSize: 9,
     maxPages: 10,
     yard: {
       code: "MO42",
@@ -437,12 +437,24 @@ describe("createUrgPaginatedTableSource fail-closed guards & Set Date tie recove
       stock: "1004",
     });
 
+    const extraRows = Array.from({ length: 6 }, (_, idx) =>
+      tableRowHtml({
+        year: "2014",
+        make: "TOYOTA",
+        model: "COROLLA",
+        row: `0${idx + 1}`,
+        date: "2026-12-29",
+        vin: `2T1BURHE0EC${String(100000 + idx)}`,
+        stock: `200${idx}`,
+      }),
+    );
+
     const recording: RecordedRun = {
       source: "alln1",
       day: DAY,
       runId: "tie-recovery-test",
       pages: [
-        htmlEntry("alln1", baseUrl, makePageHtml(1, 2, [rowE, rowA, rowB])),
+        htmlEntry("alln1", baseUrl, makePageHtml(1, 2, [...extraRows, rowE, rowA, rowB])),
         htmlEntry("alln1", `${baseUrl}&pagenum=2`, makePageHtml(2, 2, [rowB, rowQuarantined])),
         htmlEntry(
           "alln1",
@@ -471,9 +483,10 @@ describe("createUrgPaginatedTableSource fail-closed guards & Set Date tie recove
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
 
     if (!ChunkRunOutcome.$is("Complete")(res.finalOutcome)) return;
-    expect(res.vehicles.map((v) => v.vehicle.vin).sort()).toEqual(
-      [VIN_E, VIN_A, VIN_B, VIN_C].sort(),
-    );
+    expect(res.vehicles.length).toBe(10);
+    expect(res.vehicles.map((v) => v.vehicle.vin)).toContain(VIN_C);
+    expect(res.vehicles.map((v) => v.vehicle.vin)).not.toContain(VIN_D);
+    expect(res.vehicles.map((v) => v.vehicle.vin)).not.toContain(VIN_DEP);
 
     const outcome = res.finalOutcome.outcomes[0];
     expect(outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)).toBe(true);
@@ -890,7 +903,7 @@ describe("createUrgMultiYardTableSource scope and chunk resume", () => {
     const src = createUrgMultiYardTableSource({
       source: "upullitwa",
       origin,
-      facilityUrgId: "JJ65",
+      requiredFacilityUrgIds: ["JJ65"],
       yards: [
         {
           code: "JJ65",
@@ -971,7 +984,7 @@ describe("createUrgMultiYardTableSource scope and chunk resume", () => {
     const baseSrc = createUrgMultiYardTableSource({
       source: "upullitwa",
       origin,
-      facilityUrgId: "JJ65,UU43",
+      requiredFacilityUrgIds: ["JJ65", "UU43"],
       yards: [
         {
           code: "JJ65",
@@ -1478,5 +1491,266 @@ describe("createUrgPaginatedCardsSource PROCESSING suffix, LAND_ROVER escalation
 
     if (!ChunkRunOutcome.$is("Complete")(resumed)) return;
     expect(resumed.outcomes.every((o) => VerifiedYardOutcomes.$is("AcceptedYard")(o))).toBe(true);
+  });
+
+  test("holds on non-adjacent card repeat when unordered, cross-page VIN/stock identity conflict, reused VIN in tie recovery, and closing re-read drift", async () => {
+    const src = makeCardsSource();
+
+    const cOlder = cardHtml({
+      stock: "PAP100010",
+      year: "2012",
+      mm: "NISSAN ALTIMA",
+      vin: "1N4AL2AP8CC100010",
+      loc: "Fredericksburg",
+      row: "105",
+      date: "2026-12-19",
+    });
+
+    const cOlder2 = cardHtml({
+      stock: "PAP100011",
+      year: "2012",
+      mm: "NISSAN SENTRA",
+      vin: "3N1AB6AP7CL100011",
+      loc: "Stafford",
+      row: "205",
+      date: "2026-12-19",
+    });
+
+    // 1. Unordered crawl repeating c1 across non-adjacent pages (page 1 date 2026-12-20 -> page 2 date 2026-12-19 -> page 3 jumps back to 2026-12-20 with c1) must hold!
+    const unorderedRepeatRec: RecordedRun = {
+      source: "pickapartva",
+      day: DAY,
+      runId: "cards-unordered-repeat",
+      pages: [
+        htmlEntry(
+          "pickapartva",
+          `${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=1`,
+          wrapCatalog(1, 3, [c1, c2]),
+        ),
+        htmlEntry(
+          "pickapartva",
+          `${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=2`,
+          wrapCatalog(2, 3, [cOlder, cOlder2]),
+        ),
+        htmlEntry(
+          "pickapartva",
+          `${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=3`,
+          wrapCatalog(3, 3, [c1]),
+        ),
+      ],
+    };
+
+    const unorderedRes = await Effect.runPromise(
+      replayRecordedRun({ definition: src, recording: unorderedRepeatRec }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(unorderedRes.finalOutcome)).toBe(true);
+
+    // 2. Cross-page VIN identity conflict (same VIN with different model/year on page 2) must hold!
+    const c1ConflictingVin = cardHtml({
+      stock: "PAP100099",
+      year: "2018",
+      mm: "NISSAN SENTRA",
+      vin: VIN_A,
+      loc: "Fredericksburg",
+      row: "109",
+      date: "2026-12-19",
+    });
+
+    const vinConflictRec: RecordedRun = {
+      source: "pickapartva",
+      day: DAY,
+      runId: "cards-cross-page-vin-conflict",
+      pages: [
+        htmlEntry(
+          "pickapartva",
+          `${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=1`,
+          wrapCatalog(1, 2, [c1, c2]),
+        ),
+        htmlEntry(
+          "pickapartva",
+          `${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=2`,
+          wrapCatalog(2, 2, [c1ConflictingVin]),
+        ),
+      ],
+    };
+
+    const vinConflictRes = await Effect.runPromise(
+      replayRecordedRun({ definition: src, recording: vinConflictRec }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(vinConflictRes.finalOutcome)).toBe(true);
+
+    // 3. Cross-page stock conflict (same stock PAP100001 with different VIN on page 2) must hold!
+    const c1ConflictingStock = cardHtml({
+      stock: "PAP100001",
+      year: "2014",
+      mm: "LAND ROVER RANGE ROVER",
+      vin: VIN_C,
+      loc: "Fredericksburg",
+      row: "101",
+      date: "2026-12-19",
+    });
+
+    const stockConflictRec: RecordedRun = {
+      source: "pickapartva",
+      day: DAY,
+      runId: "cards-cross-page-stock-conflict",
+      pages: [
+        htmlEntry(
+          "pickapartva",
+          `${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=1`,
+          wrapCatalog(1, 2, [c1, c2]),
+        ),
+        htmlEntry(
+          "pickapartva",
+          `${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=2`,
+          wrapCatalog(2, 2, [c1ConflictingStock]),
+        ),
+      ],
+    };
+
+    const stockConflictRes = await Effect.runPromise(
+      replayRecordedRun({ definition: src, recording: stockConflictRec }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(stockConflictRes.finalOutcome)).toBe(true);
+
+    // 4. Tie recovery donor reusing VIN of a donor shown for that date under another stock must hold!
+    const cReusedVin = cardHtml({
+      stock: "PAP100088",
+      year: "2014",
+      mm: "LAND ROVER RANGE ROVER",
+      vin: VIN_A,
+      loc: "Fredericksburg",
+      row: "101",
+      date: "2026-12-20",
+    });
+
+    const reusedVinTieRec: RecordedRun = {
+      source: "pickapartva",
+      day: DAY,
+      runId: "cards-reused-vin-tie",
+      pages: [
+        htmlEntry(
+          "pickapartva",
+          `${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=1`,
+          wrapCatalog(1, 2, [c1, c1b]),
+        ),
+        htmlEntry(
+          "pickapartva",
+          `${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=2`,
+          wrapCatalog(2, 2, [c1b, cProc]),
+        ),
+        htmlEntry(
+          "pickapartva",
+          `${origin}/inventory/ANY/ANY/?k=1&id=TT87&search=2026-12-20`,
+          wrapSearch([c1, cReusedVin]),
+        ),
+      ],
+    };
+
+    const reusedVinRes = await Effect.runPromise(
+      replayRecordedRun({ definition: src, recording: reusedVinTieRec }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(reusedVinRes.finalOutcome)).toBe(true);
+
+    // 5. Closing re-read on pages 1, 2, and last page holds when page 2 drifts!
+    const closingSrc = createUrgPaginatedCardsSource({
+      source: "pickapartva",
+      origin,
+      limitsPreset: "default",
+      closingAnchorReRead: true,
+      pageSize: 2,
+      maxPages: 15,
+      yards: [
+        {
+          code: "TT87",
+          locationLabel: "Fredericksburg",
+          name: "Pick-A-Part Fred",
+          operator: "Pick-A-Part",
+          address: "9001 Patriot Hwy",
+          city: "Fredericksburg",
+          state: "VA",
+          postalCode: "22407",
+          phone: "540-693-1028",
+          email: null,
+          lat: 38.27,
+          lng: -77.49,
+          websiteUrl: `${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=1`,
+          initialMinimumCount: 1,
+        },
+        {
+          code: "UU81",
+          locationLabel: "Stafford",
+          name: "Pick-A-Part Stafford",
+          operator: "Pick-A-Part",
+          address: "164 Norman Rd.",
+          city: "Stafford",
+          state: "VA",
+          postalCode: "22554",
+          phone: "540-659-6800",
+          email: null,
+          lat: 38.46,
+          lng: -77.36,
+          websiteUrl: `${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=1`,
+          initialMinimumCount: 1,
+        },
+      ],
+      catalogPageUrl: (p) => `${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=${p}`,
+      parseCatalogPageUrl: (raw) => {
+        const u = URL.parse(raw, origin);
+
+        if (u === null || u.origin !== origin) return null;
+
+        return { page: Number(u.searchParams.get("pagenum") ?? "1"), canonicalUrl: u.href };
+      },
+      makePattern: /^[A-Z0-9]+(?:[ -][A-Z0-9]+)*$/u,
+      makeGroup: (m) => [m],
+      searchUrl: (d, id, m) =>
+        `${origin}/inventory/${m.replaceAll(" ", "_")}/ANY/?k=1&id=${id}&search=${d}`,
+      verifyOwnerAndScope: (clean) => clean.includes(URG_NO_RESULTS_NOTICE),
+      parseStock: (s) => (/^(?:PAP|STK)\d{6}$/u.test(s) ? s : null),
+      parsePhoto: () => null,
+      parseRow: (r) => urgOptionalText(r),
+      isUsableText: (t) => t.trim().length > 0,
+      fallbackMergedDetailsUrl: `${origin}/inventory/ANY/ANY/?k=1&id=ANY`,
+    });
+
+    const closingDriftRec: RecordedRun = {
+      source: "pickapartva",
+      day: DAY,
+      runId: "cards-closing-drift",
+      pages: [
+        htmlEntry(
+          "pickapartva",
+          `${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=1`,
+          wrapCatalog(1, 2, [c1, c2]),
+        ),
+        htmlEntry(
+          "pickapartva",
+          `${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=2`,
+          wrapCatalog(2, 2, [cOlder, cOlder2]),
+        ),
+        // Closing re-read of page 1 matches, closing re-read of page 2 drifted!
+        htmlEntry(
+          "pickapartva",
+          `${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=1`,
+          wrapCatalog(1, 2, [c1, c2]),
+        ),
+        htmlEntry(
+          "pickapartva",
+          `${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=2`,
+          wrapCatalog(2, 2, [cOlder, cProc]),
+        ),
+      ],
+    };
+
+    const closingDriftRes = await Effect.runPromise(
+      replayRecordedRun({ definition: closingSrc, recording: closingDriftRec }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(closingDriftRes.finalOutcome)).toBe(true);
   });
 });

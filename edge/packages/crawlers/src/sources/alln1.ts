@@ -59,6 +59,7 @@ export const ALLN1_SOURCE = createUrgPaginatedTableSource({
     failureDetail: "All-N-1 physical ownership, address, phone, or self-service statement changed.",
   },
   cacheBust: true,
+  closingAnchorReRead: true,
   requireInventoryStatement: true,
   verifySearchForm: true,
   checkBootstrapTableAttrs: true,

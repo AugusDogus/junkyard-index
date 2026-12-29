@@ -158,7 +158,9 @@ export function createUrgMultiYardMakeSource(
   return {
     source: config.source,
     yards: { kind: "static", yards },
-    site: buildUrgSiteConfig(config.origin, config.limitsPreset),
+    site: buildUrgSiteConfig(config.origin, config.limitsPreset, {
+      enforceTenPercentNotReadCap: true,
+    }),
     start: () => ({
       pages: [
         buildUrgPageRequest({
@@ -264,6 +266,7 @@ export function createUrgMultiYardMakeSource(
               slice: { key: `make:${make}`, make },
             }),
           ),
+          nextPlacement: "front",
           state: {
             openingRowsByYard: { ...state.openingRowsByYard, [yardCode]: witnessRows.length },
             witnessByYardMake: { ...state.witnessByYardMake, [yardCode]: witnessRecord },

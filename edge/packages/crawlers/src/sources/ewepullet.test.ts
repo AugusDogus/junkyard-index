@@ -30,9 +30,11 @@ function makePage(url: string, bodyText: string): RecordedPageEntry {
 }
 
 describe("EWEPULLET_SOURCE", () => {
-  test("maps check-digit VIN, sourceMake, photo, search detailsUrl, and bot UA profile", () => {
+  test("maps check-digit VIN, sourceMake, sourceModel, photo, search detailsUrl, 10% cap, conflict policy, and bot UA profile", () => {
     expect(EWEPULLET_SOURCE.source).toBe("ewepullet");
     expect(EWEPULLET_SOURCE.site.userAgentProfile).toBe("bot");
+    expect(EWEPULLET_SOURCE.site.limits?.notReadMaxRatio?.value).toBe(0.1);
+    expect(EWEPULLET_SOURCE.realVinConflictPolicy).toBe("quarantine-on-identity-mismatch");
     expect(EWEPULLET_SOURCE.yards.kind).toBe("static");
 
     if (EWEPULLET_SOURCE.yards.kind !== "static") return;
@@ -64,6 +66,7 @@ describe("EWEPULLET_SOURCE", () => {
 
     if (VehicleResult.$is("Accepted")(ok)) {
       expect(ok.vehicle.sourceMake).toBe("NISSAN");
+      expect(ok.vehicle.sourceModel).toBe("PATHFINDER");
       expect(ok.vehicle.availableDate).toBe("2026-08-24");
       expect(ok.vehicle.detailsUrl).toBe(
         `${ORIGIN}/inventory/ANY/ANY/?k=1&search=5N1AR2MMXGC629045`,
@@ -165,5 +168,81 @@ describe("EWEPULLET_SOURCE", () => {
       const outcome = repeatRes.finalOutcome.outcomes[0];
       expect(outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)).toBe(true);
     }
+  });
+
+  test("quarantines cross-page real VIN identity conflicts and preserves sourceModel", async () => {
+    const validVins = [
+      "5N1AR2MMXGC629045",
+      "1HGCM82633A004352",
+      "1G1ZT51806F100001",
+      "JH4KA8260MC000001",
+      "1FA6P8CF5H5100001",
+    ] as const;
+
+    const makeValidVin = (index: number): string => {
+      const weights = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2] as const;
+      const letters = "ABCDEFGHJKLMNPRSTUVWXYZ";
+      const values = "12345678123457923456789";
+      const prefix8 = "1G1ZB5ST";
+      const suffix8 = `LF${String(100000 + index).slice(-6)}`;
+      const draft = `${prefix8}0${suffix8}`;
+      let sum = 0;
+
+      for (let i = 0; i < 17; i += 1) {
+        const ch = draft[i] ?? "0";
+        const val = /^\d$/u.test(ch) ? Number(ch) : Number(values[letters.indexOf(ch)]);
+        sum += val * (weights[i] ?? 0);
+      }
+
+      const rem = sum % 11;
+
+      return `${prefix8}${rem === 10 ? "X" : String(rem)}${suffix8}`;
+    };
+
+    const conflictVin = validVins[0];
+
+    const page1Rows = [
+      `<tr><th></th><td>2016</td><td>NISSAN</td><td>PATHFINDER</td><td>UP08D-26</td><td>2026-08-24</td><td>${conflictVin}</td><td>LJ6450</td><td></td></tr>`,
+      ...Array.from(
+        { length: 499 },
+        (_, i) =>
+          `<tr><th></th><td>2016</td><td>CHEVROLET</td><td>MALIBU</td><td>UP01</td><td>2026-08-23</td><td>${makeValidVin(i + 1)}</td><td>LJ${7000 + i}</td><td></td></tr>`,
+      ),
+    ].join("");
+
+    // Page 2 lists the SAME real VIN with a conflicting vehicle identity (2017 HONDA CIVIC).
+    const page2Rows = `<tr><th></th><td>2017</td><td>HONDA</td><td>CIVIC</td><td>UP02</td><td>2026-08-20</td><td>${conflictVin}</td><td>LJ9999</td><td></td></tr>`;
+
+    const tableOf = (rows: string) =>
+      `<table class="IISUpullTable"><thead><tr><th>Image</th><th>Year</th><th>Make</th><th>Model</th><th>Row</th><th>Date</th><th>Vin</th><th>Stock #</th><th>Fresh Set</th></tr></thead><tbody>${rows}</tbody></table>`;
+
+    const navP1 = `<nav class="iis-upull-pagination-wrapper"><ul><li class="active"><a href="${PAGE1}">1</a></li><li><a href="${PAGE2}">2</a></li><li><a href="${PAGE2}">Next &raquo;</a></li></ul></nav>`;
+    const navP2 = `<nav class="iis-upull-pagination-wrapper"><ul><li><a href="${PAGE1}">1</a></li><li class="active"><a href="${PAGE2}">2</a></li></ul></nav>`;
+
+    const conflictRec: RecordedRun = {
+      source: "ewepullet",
+      day: DAY,
+      runId: "ewe-cross-page-conflict",
+      pages: [
+        makePage(
+          PAGE1,
+          `<html><head><script>var iisupullurgid = 'PP93';</script></head><body>${navP1}${tableOf(page1Rows)}</body></html>`,
+        ),
+        makePage(
+          PAGE2,
+          `<html><head><script>var iisupullurgid = 'PP93';</script></head><body>${navP2}${tableOf(page2Rows)}</body></html>`,
+        ),
+      ],
+    };
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({ definition: EWEPULLET_SOURCE, recording: conflictRec }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles.some((e) => e.vehicle.vin === conflictVin)).toBe(false);
+    expect(res.vehicles.length).toBe(499);
+    expect(res.vehicles[0]?.vehicle.sourceModel).toBe("MALIBU");
+    expect(res.warnings.some((w) => w.includes(conflictVin))).toBe(true);
   });
 });

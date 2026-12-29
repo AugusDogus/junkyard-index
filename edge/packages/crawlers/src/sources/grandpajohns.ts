@@ -61,6 +61,7 @@ export const GRANDPAJOHNS_SOURCE = createUrgPaginatedTableSource({
     failureDetail: "Grandpa John's physical ownership, address, or self-service statement changed.",
   },
   cacheBust: true,
+  closingAnchorReRead: true,
   requireInventoryStatement: true,
   verifySearchForm: true,
   checkBootstrapTableAttrs: true,

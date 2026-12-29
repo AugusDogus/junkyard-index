@@ -14,6 +14,7 @@ describe("PICKAPARTVA_SOURCE", () => {
   test("defines TT87 and UU81 yards and maps Pick-A-Part VA card fields", () => {
     expect(PICKAPARTVA_SOURCE.source).toBe("pickapartva");
     expect(PICKAPARTVA_SOURCE.site.limits?.spacingMs?.value).toBe(3_500);
+    expect(PICKAPARTVA_SOURCE.site.limits?.notReadMaxRatio?.value).toBe(0.1);
     expect(PICKAPARTVA_SOURCE.yards.kind).toBe("static");
 
     if (PICKAPARTVA_SOURCE.yards.kind !== "static") return;

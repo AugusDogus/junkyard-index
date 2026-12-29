@@ -8,6 +8,7 @@ import {
   type PageKind,
   type PageRequest,
   type SiteConfig,
+  type UserAgentProfile,
   type YardDefinition,
 } from "../engine/public.ts";
 
@@ -163,42 +164,92 @@ export function buildUrgYardDefinition(source: IngestionSource, spec: UrgYardSpe
 export function buildUrgSiteConfig(
   baseUrl: string,
   limitsPreset: UrgLimitsPreset,
-  userAgentProfile?: "browser" | "bot",
+  options?: {
+    readonly userAgentProfile?: UserAgentProfile | undefined;
+    readonly enforceTenPercentNotReadCap?: boolean | undefined;
+  },
 ): SiteConfig {
+  const cap = options?.enforceTenPercentNotReadCap === true;
+
   if (limitsPreset === "urg-uncached-60s") {
-    return {
-      baseUrl,
-      platform: "urg-self-service",
-      transport: "http",
-      userAgentProfile,
-      limits: {
-        requestTimeoutMs: documentedOverride(
-          60_000,
-          "Uncached Cloudways URG self-service pages take 18-26s and can reach 60s.",
-        ),
-        spacingMs: documentedOverride(3_500, "URG self-service WordPress origin pacing gap."),
-      },
-    };
+    return cap
+      ? {
+          baseUrl,
+          platform: "urg-self-service",
+          transport: "http",
+          userAgentProfile: options?.userAgentProfile,
+          limits: {
+            requestTimeoutMs: documentedOverride(
+              60_000,
+              "Uncached Cloudways URG self-service pages take 18-26s and can reach 60s.",
+            ),
+            spacingMs: documentedOverride(3_500, "URG self-service WordPress origin pacing gap."),
+            notReadMaxRatio: documentedOverride(
+              0.1,
+              "Legacy URG self-service connector enforces a 10% maximum rejection ratio.",
+            ),
+          },
+        }
+      : {
+          baseUrl,
+          platform: "urg-self-service",
+          transport: "http",
+          userAgentProfile: options?.userAgentProfile,
+          limits: {
+            requestTimeoutMs: documentedOverride(
+              60_000,
+              "Uncached Cloudways URG self-service pages take 18-26s and can reach 60s.",
+            ),
+            spacingMs: documentedOverride(3_500, "URG self-service WordPress origin pacing gap."),
+          },
+        };
   }
 
   if (limitsPreset === "urg-3500ms") {
-    return {
-      baseUrl,
-      platform: "urg-self-service",
-      transport: "http",
-      userAgentProfile,
-      limits: {
-        spacingMs: documentedOverride(3_500, "URG self-service WordPress origin pacing gap."),
-      },
-    };
+    return cap
+      ? {
+          baseUrl,
+          platform: "urg-self-service",
+          transport: "http",
+          userAgentProfile: options?.userAgentProfile,
+          limits: {
+            spacingMs: documentedOverride(3_500, "URG self-service WordPress origin pacing gap."),
+            notReadMaxRatio: documentedOverride(
+              0.1,
+              "Legacy URG self-service connector enforces a 10% maximum rejection ratio.",
+            ),
+          },
+        }
+      : {
+          baseUrl,
+          platform: "urg-self-service",
+          transport: "http",
+          userAgentProfile: options?.userAgentProfile,
+          limits: {
+            spacingMs: documentedOverride(3_500, "URG self-service WordPress origin pacing gap."),
+          },
+        };
   }
 
-  return {
-    baseUrl,
-    platform: "urg-self-service",
-    transport: "http",
-    userAgentProfile,
-  };
+  return cap
+    ? {
+        baseUrl,
+        platform: "urg-self-service",
+        transport: "http",
+        userAgentProfile: options?.userAgentProfile,
+        limits: {
+          notReadMaxRatio: documentedOverride(
+            0.1,
+            "Legacy URG self-service connector enforces a 10% maximum rejection ratio.",
+          ),
+        },
+      }
+    : {
+        baseUrl,
+        platform: "urg-self-service",
+        transport: "http",
+        userAgentProfile: options?.userAgentProfile,
+      };
 }
 
 export function buildUrgPageRequest(input: {
@@ -226,6 +277,30 @@ export function buildUrgPageRequest(input: {
     yardCode: input.yardCode,
     slice: input.slice,
   };
+}
+
+const BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/** Deterministic 11-char base64url 64-bit fingerprint for compact crawl-wide sets and maps. */
+export function urgCompactHash64(value: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ ((ch + i) & 0xffff), 0x85ebca6b) >>> 0;
+  }
+
+  let bits = (BigInt(h1) << 32n) | BigInt(h2);
+  let out = "";
+
+  for (let i = 0; i < 11; i += 1) {
+    out += BASE64URL_ALPHABET[Number(bits & 63n)] ?? "A";
+    bits >>= 6n;
+  }
+
+  return out;
 }
 
 /** Deterministic 64-bit hex fingerprint (two FNV-1a 32-bit lanes) for bounded page/record keys. */
@@ -386,6 +461,59 @@ export function extractUrgBalancedDivs(
   }
 
   return found;
+}
+
+export function verifyUrgFacilityScopeRequiredIds(
+  rawHtml: string,
+  requiredIds: readonly string[],
+  yardIdPattern: RegExp,
+  label: string,
+): readonly string[] {
+  const owners = [...rawHtml.matchAll(/\bvar\s+iisupullurgid\s*=\s*['"]([^'"]*)['"]/giu)];
+
+  if (owners.length === 0) {
+    throw new Error(`${label} iisupullurgid scope is missing.`);
+  }
+
+  const requiredSet = new Set(requiredIds);
+  const extras = new Set<string>();
+  let firstSortedSig: string | null = null;
+
+  for (const match of owners) {
+    const rawValue = match[1] ?? "";
+    const tokens = rawValue.split(",").map((part) => part.trim());
+
+    if (
+      tokens.length === 0 ||
+      tokens.length > 32 ||
+      tokens.some((id) => !yardIdPattern.test(id)) ||
+      new Set(tokens).size !== tokens.length
+    ) {
+      throw new Error(`${label} iisupullurgid scope contains invalid or duplicate yard IDs.`);
+    }
+
+    for (const reqId of requiredSet) {
+      if (!tokens.includes(reqId)) {
+        throw new Error(
+          `${label} iisupullurgid scope lost required yard "${reqId}" (got "${rawValue}").`,
+        );
+      }
+    }
+
+    const sortedSig = [...tokens].sort().join(",");
+
+    if (firstSortedSig !== null && firstSortedSig !== sortedSig) {
+      throw new Error(`${label} iisupullurgid declarations disagree across page.`);
+    }
+
+    firstSortedSig = sortedSig;
+
+    for (const id of tokens) {
+      if (!requiredSet.has(id)) extras.add(id);
+    }
+  }
+
+  return [...extras].sort();
 }
 
 export function verifyUrgFacilityScope(
