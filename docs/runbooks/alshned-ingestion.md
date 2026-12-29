@@ -14,10 +14,4 @@ Chunks allow 12 serial GETs. Work stops between requests after 60 seconds, with 
 
 Evidence lives under `.scratchpad/provider-coverage/nov14-provider-goal/research/pa_md_wv/refill09/`. The independent offline replay validates all 48 original response receipts and bodies through the production client, shared gate, durable dispatcher and checked cursor codecs. See `alshned-root-verification.json` and `alshned-local-admission.json` in the goal directory. Only completed gap sleeps are virtualized; no live HTTP is used.
 
-The count-only soak discards inventory and preserves a paused checkpoint at its GET cap:
-
-```sh
-bun run soak:sources -- --sources=alshned --cycles=1
-```
-
-This command makes live requests. It is an operator diagnostic, not part of offline admission. Qualification does not enable `ingestion-source-alshned`.
+Qualification does not enable `ingestion-source-alshned`.

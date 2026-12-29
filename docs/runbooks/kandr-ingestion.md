@@ -13,9 +13,3 @@ Chunks allow eight serial GETs. One module-wide gate holds through full request,
 The Holland point, 42.740238356939, -86.071435768538, is Census exact-address street-range interpolation (868 through 700), not rooftop or parcel precision.
 
 Native evidence is in `.scratchpad/provider-coverage/nov14-provider-goal/research/oh_mi_wi/refill04/`. Root verification replays the 56 required dated responses through the production client, durable dispatcher and codecs without live HTTP. It verifies complete yard staging, the protected rejected VIN and shared source validation. See `kandr-root-verification.json` in the goal directory.
-
-The read-only soak counts and discards inventory:
-
-```sh
-bun run soak:sources -- --sources=kandr --cycles=1
-```

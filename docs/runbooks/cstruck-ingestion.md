@@ -26,12 +26,6 @@ The HTTP client and parser are shared with Dutchers without changing its source 
 
 `src/server/ingestion/cstruck-test-fixtures/native.json.gz` contains all 16 original public responses. `receipts.json` records their URLs, HTTP statuses and request timestamps. Qualification used 13 HTP requests (including robots, the ascending check and an empty-range check through the production client), two operator requests (robots and homepage), and one Census request. Requests were serial with at least 4.1 seconds after completion; the operator homepage was requested only once, respecting its 60-second crawl delay. Tests replay offline and never contact these services.
 
-The count-only soak discards vehicles and returns a paused checked cursor at its GET cap:
-
-```sh
-bun run soak:sources -- --sources=cstruck --cycles=1 --max-pages=40
-```
-
-This is a live diagnostic. Do not run it as part of offline tests. `ingestion-source-cstruck` pauses ingestion when it serves false. Qualification does not enable, deploy or merge this provider.
+`ingestion-source-cstruck` pauses ingestion when it serves false. Qualification does not enable, deploy or merge this provider.
 
 Three additional paced production-client requests verified unfiltered ascending catalog pages 1, 2 and 3 (25, 25 and 14 unique items). Their bodies are saved as `unfiltered-1` through `unfiltered-3`; offline closing replay reuses these bodies. No additional live closing census was requested.

@@ -28,4 +28,4 @@ The source codec bounds the serialized UTF-8 checkpoint at one MiB before JSON p
 
 Nonterminal chunks have zero vehicle count, zero accounting, empty observed identities and no callbacks. The terminal chunk emits one vehicle batch and the yard after all closing controls pass. Callback failure returns no advanced checkpoint. Prior inventory remains intact on failed validation. Retain the last validated checkpoint, inspect the named control and rerun after confirming the source is complete and stable. Do not bypass scope, rejection-ratio or completeness guards.
 
-`soakPipesInventory` in `scripts/soak-pipes.ts` accepts a caller-supplied chunk runner. It verifies progress and aggregates the HTTP budget without opening network connections itself. Use the shared read-only soak dispatcher for an explicitly authorized live run. Saved-response qualification alone does not enable production ingestion or authorize a live sweep.
+  Saved-response qualification alone does not enable production ingestion or authorize a live sweep.

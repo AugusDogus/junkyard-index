@@ -163,6 +163,3 @@ guards remain in force.
 ```sh
 bun test src/server/ingestion/central-*.test.ts
 ```
-
-`scripts/soak-central.ts` counts and discards output while round-tripping
-serialized checkpoints. Its caller owns transport, staging and admission.

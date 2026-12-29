@@ -146,8 +146,7 @@ after diagnosis, or restart when native membership changed.
 
 The accepted inventory floor is 324 vehicles. Raw accounting is
 `U + D + R`, without excluded donors. Maximum rejection and duplicate ratios
-remain 10% and 25%. `scripts/soak-six03.ts` only drives bounded chunks and
-aggregates count/discard results; it does not write staging or admit a source.
+remain 10% and 25%.
 Registration, reconciliation and enablement belong to the shared pipeline.
 
 ## Saved qualification and verification
@@ -172,6 +171,6 @@ chunks, compares every canonical value and verifies zero preterminal emission.
 
 ```sh
 bun test src/server/ingestion/six03-*.test.ts
-bunx oxlint src/server/ingestion/six03-*.ts scripts/soak-six03.ts
+bunx oxlint src/server/ingestion/six03-*.ts
 bun run typecheck
 ```

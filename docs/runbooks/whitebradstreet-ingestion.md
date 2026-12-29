@@ -35,13 +35,13 @@ Rejected IDs and unmodified native identity values:
 | 166119    | 2000           | `1GDKH1C9YJ500073`  |
 | 155817    | 2009           | `1S124HM244007779`  |
 
-The soak helper in `scripts/soak-whitebradstreet.ts` accepts a connector callback and aggregates bounded chunks. It has no database or Blob access. Qualification and saved replay do not enable the source or write production inventory.
+  Qualification and saved replay do not enable the source or write production inventory.
 
 ## Verification
 
 ```sh
 bun test src/server/ingestion/whitebradstreet-connector.test.ts src/server/ingestion/whitebradstreet-transform.test.ts src/server/ingestion/truck-parts-catalog.test.ts
-bunx oxlint src/server/ingestion/whitebradstreet-*.ts src/server/ingestion/truck-parts-catalog*.ts scripts/soak-whitebradstreet.ts
+bunx oxlint src/server/ingestion/whitebradstreet-*.ts src/server/ingestion/truck-parts-catalog*.ts
 bun run typecheck
 ```
 

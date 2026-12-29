@@ -53,9 +53,7 @@ parses and validates the entire roster before either callback runs. Complete
 checkpoints are inert. Checkpoints validate their wire shape; they are not an
 authentication mechanism.
 
-`soakKodakInventory` accepts an explicit caller-supplied runner, serializes each
-checkpoint, and limits the complete run to two request units. Importing or running
-the script alone performs no HTTP and makes no writes.
+ 
 
 Run focused checks:
 

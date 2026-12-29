@@ -224,14 +224,6 @@ Lint, typecheck and formatting of changed text files pass. The 341 focused
 tests across 12 files pass, including the full captured census, both daily
 sweep sizes, durable cursor round trips and the ingestion orchestrators.
 
-This command is a live diagnostic, not an offline test:
-
-```sh
-bun run soak:sources -- --sources=vanderhaags --cycles=1 --max-pages=12
-```
-
-`--max-pages` counts detail requests for this source. Every checkpoint also
-reads the national catalog. The diagnostic starts cold unless its caller
-supplies accepted history. Missing pause flags leave the provider enabled;
+Missing pause flags leave the provider enabled;
 `ingestion-source-vanderhaags=false` pauses it. No production flag, database,
 deployment or merge is changed during qualification.

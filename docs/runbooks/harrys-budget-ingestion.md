@@ -191,12 +191,7 @@ on unexpected requests. They never fall through to the network. Transport
 tests replace fetch entirely. Geocoding and challenge controls are saved too.
 
 ```sh
-bun run soak:sources -- --sources=harrys,budget --cycles=1
 bun run lint
 bun run typecheck
 bun test --timeout 15000 src
 ```
-
-The soak serializes every checkpoint and discards vehicles. It does not publish
-or modify production. `--max-pages` bounds native requests and returns paused
-for an incomplete census; it excludes Sucuri challenge overhead.

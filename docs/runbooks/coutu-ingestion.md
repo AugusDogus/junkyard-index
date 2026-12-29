@@ -55,16 +55,12 @@ cards: 1,254 accepted unique donors, 59 benign duplicates and 122 required
 rejects. There are 1,287 distinct valid VIN identities, including 33 quarantined
 groups. These are replay expectations, not hardcoded live inventory counts.
 
-`scripts/soak-coutu.ts` exports `soakCoutuInventory(runChunk, maxRequests,
-chunkRequests)`. It counts and discards caller-owned chunk results, checks
-resume progress and emits no external writes. Transport, source admission,
-staging and publication remain the caller's responsibility.
+ 
 
 Run focused checks with:
 
 ```sh
 bun test src/server/ingestion/coutu-*.test.ts
 bun run typecheck
-bunx oxlint src/server/ingestion/coutu-*.ts scripts/soak-coutu.ts
-bunx oxfmt --check src/server/ingestion/coutu-*.ts scripts/soak-coutu.ts docs/runbooks/coutu-ingestion.md
+bunx oxlint src/server/ingestion/coutu-*.ts
 ```

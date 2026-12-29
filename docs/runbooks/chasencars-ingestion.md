@@ -12,8 +12,4 @@ All inventory, rejected identities, accounting and yard staging are deferred unt
 
 GETs are serial with a 1.6-second completed gap, no retries or redirect following, and a combined 20-second request/body deadline. The run has six GETs, a 12 MiB cumulative byte bound, 2 MiB response and checkpoint limits, and a three-minute chunk deadline. Durable chunks allow six GETs. Source failures preserve prior inventory and the last validated checkpoint.
 
-Evidence is in `.scratchpad/provider-coverage/nov14-provider-goal/research/ks_ok_nm_tx/chasencars-native-proof.json` and its referenced actual responses. The read-only soak counts and discards inventory:
-
-```sh
-bun run soak:sources -- --sources=chasencars --cycles=1
-```
+Evidence is in `.scratchpad/provider-coverage/nov14-provider-goal/research/ks_ok_nm_tx/chasencars-native-proof.json` and its referenced actual responses.

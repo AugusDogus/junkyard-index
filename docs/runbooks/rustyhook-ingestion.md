@@ -36,7 +36,7 @@ Color, stock, images, inventory date and yard position are optional. Native stoc
 
 Run `bun test src/server/ingestion/rustyhook` for focused parser, transform, checkpoint, traversal, drift, duplicate, response and callback checks.
 
-The count-only `scripts/soak-rustyhook.ts` harness takes a caller-supplied chunk runner, defaults to the 448-request run bound, clamps each call to three units, validates serialized checkpoints and performs no persistence. A live soak requires a separate authorized source-read scope. This implementation does not authorize publication or production writes.
+ A live soak requires a separate authorized source-read scope. This implementation does not authorize publication or production writes.
 
 The five-array overlap screen covers 6,561 frozen rows and found no matches to all 27 observed labelled/note identities. It is bounded saved evidence, not a global or production exclusivity claim. Full source scope, notes and candidate parity were independently reviewed under `.scratchpad/coverage/parallel-ma-ct-ri/rustyhook-source-review/`.
 

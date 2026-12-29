@@ -331,10 +331,4 @@ The durable state machine gathers all 63 locations, resolves missing makes in or
 
 The module-wide semaphore allows one Hollander/vPIC request at a time and holds through cancellation, response cleanup and a three-second gap, including failures. Use current browser headers, manual redirects, a combined five-minute HTML transport/body deadline, a two-minute vPIC deadline, and a 40 MiB HTML response cap (vPIC remains 4 MiB). Temporary `/Message` redirects and transport failures retry twice, with 20 seconds between attempts. A durable chunk permits one logical operation by default and has a six-minute wall limit, leaving time to save its checkpoint. Before each send, the remaining allowance must cover the full request timeout and three-second gap. A retry must also fit its 20-second backoff. If time is short, the workflow resumes from the last validated checkpoint. A decode batch satisfied by cache still advances one logical operation. Maximum census size is 25,000 rows per yard, 100,000 rows overall and 5,000 logical operations, each allowing at most three physical attempts. Parser and quality failures do not retry within a chunk.
 
-Run the count-only live soak deliberately:
-
-```sh
-bun run soak:sources -- --sources=hollanderstores --cycles=1
-```
-
-Its budget counts logical operations, including cached decode batches. Capped runs retain a checked paused cursor. Soak results do not enable `ingestion-source-hollanderstores`. Do not enable, deploy or merge as part of qualification.
+Soak results do not enable `ingestion-source-hollanderstores`. Do not enable, deploy or merge as part of qualification.

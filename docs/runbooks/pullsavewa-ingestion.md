@@ -34,6 +34,6 @@ Run focused checks:
 bun test src/server/ingestion/pullsavewa-parser.test.ts src/server/ingestion/pullsavewa-transform.test.ts src/server/ingestion/pullsavewa-connector.test.ts
 ```
 
-`scripts/soak-pullsavewa.ts` accepts a count/discard chunk callback and a one- or two-yard budget. It has no database or Blob access. Use the shared soak CLI only for an explicitly authorized native read.
+ 
 
 The saved November 12, 2026 replay processed 2,071 native rows: Mead 1,049 accepted and three rejected, Spokane Valley 1,016 accepted and three rejected. It emitted 2,065 vehicles, including 45 historical serials and 2,065 native photo references, and retained four rejected identities for presence. Eight saved responses traversed two serialized checkpoints through the actual connector, shared durable codec and soak driver. Shared terminal source validation passed. Evidence and canonical output hashes are in `.scratchpad/coverage/parallel-ny-nj-de/pull-save-wa/connector-terminal-replay.json`. The replay used no live HTTP, database writes, Blob writes or source enablement.

@@ -44,11 +44,8 @@ drops or the public interface changes.
 ## Local verification
 
 ```sh
-bun run soak:sources -- --sources=wrenchapart --max-pages=1
-bun run soak:sources -- --sources=wrenchapart --cycles=1
 bun test src/server/ingestion/wrenchapart-client.test.ts src/server/ingestion/wrenchapart-transform.test.ts src/server/ingestion/wrenchapart-connector.test.ts
 ```
 
 The full read-only soak returned 11,460 vehicles in eight requests, about nine
-seconds, with no warnings/errors. Production uses separate yard checkpoints;
-the soak counts and discards batches without publishing inventory or alerts.
+seconds, with no warnings/errors.

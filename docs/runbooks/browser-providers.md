@@ -74,15 +74,7 @@ retired Michigan Truck; no live source is configured to use them.
    browser open fails with "KERNEL_API_KEY is not set, but <source> is
    configured to open Kernel browser sessions", no request is sent and prior
    inventory is preserved.
-3. Soak it locally with the provider's key, count only:
-   `bun run soak:sources -- --sources=<source>`. The soak refuses to start
-   without the key its sources need. Delete any browser a stopped soak leaves
-   (below). The generic Vander Haags soak starts with no previous census, so
-   it is a cold census (about 177 browsers, about 3.9 browser-hours at 79 seconds each); to match a
-   production day, pass the last accepted terminal cursor as `previousCursor`
-   to the first checkpoint, with `source: "vanderhaags"` added as
-   `loadVanderHaagsPublishedCursor` does, and start it after 00:00 UTC, since
-   a run stops at the UTC day boundary.
+3. Delete any browser a stopped local run leaves (below).
 
 ## Kernel sessions
 

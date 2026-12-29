@@ -22,13 +22,7 @@ Requests use a current browser User-Agent, normal headers, an explicit public ve
 
 Transport/body failures retry the same page twice after four- and eight-second backoffs, with normal response pacing on every attempt. The durable workflow retries a failed chunk twice from its last persisted cursor, allowing up to nine attempts at a failing page within the chunk deadlines. No donor is emitted before closing validation, and exhausted source failures preserve published inventory. For HTTP 403/429 with Retry-After, URG persists `retryAt` in its cursor and uses the existing durable workflow wait before retrying that same page. No other model is requested during the cooldown. Without Retry-After only that tenant is blocked. Ordinary exhausted model failures follow the bounded deferral rules below. A failed page that cannot defer (any page in a cold census, a non-model page, or a model without carryable evidence) is read again in the next chunk, with the failure count in the cursor; after three failed reads in separate chunks only its tenant is blocked. A page that declares no supplier (`var urgid`) is read again the same way. A model page still undeclared on the third read is handled like an exhausted HTTP failure: its prior cars are rechecked or its prior donors defer, and the tenant blocks only in a cold census or without carryable evidence. Any other page still undeclared on the third read, or any page declaring another supplier, fails the supplier check and blocks the tenant. The scheduler allows three source attempts per ingestion day, at least two hours between their start times, then tries again on a later day. The delay is measured from the prior start, so a long census can become eligible again immediately after failure. This avoids permanent source disablement, but exhausting chunk retries can require an expensive full recrawl. Chunk-budget pauses preserve progress; they are not network-error cooldowns.
 
-Run a count-only soak with:
-
-```sh
-bun run soak:sources -- --sources=urgiis --max-pages=30000
-```
-
-The soak serializes each checkpoint, reports accepted/rejected/excluded/duplicate counts, and writes no canonical inventory. A capped soak stays incomplete. On a failed guard, retain published inventory and inspect the named request, tenant, raw response and checkpoint. Restart after directory or qualification drift. Never force reconciliation from an incomplete cursor.
+  On a failed guard, retain published inventory and inspect the named request, tenant, raw response and checkpoint. Restart after directory or qualification drift. Never force reconciliation from an incomplete cursor.
 
 Qualification uses saved public responses. Tests are offline. Complete replay archives retain separately fetched opening and closing controls; opening controls are never substituted for closing evidence. Replay order follows the connector; acquisition order is recorded in the HTTP receipts. Large archives use Brotli-compressed JSONL so offline tests decode one raw response at a time. Census coordinates come from the yard's published address unless a yard-published point is available.
 
@@ -173,13 +167,14 @@ seeded run was blocked.
 1. Add the yard to `URGIIS_TENANTS`. Every field except `transport` must equal
    the captured tenant, in the same order: the qualification is a fingerprint of
    the tenant's JSON.
-2. Check the capture: `bun scripts/store-urgiis-census-seed.ts <state.json> <code>`.
-3. Run it again with `--store` and the production `BLOB_READ_WRITE_TOKEN`, and add
-   the printed entry to `URGIIS_CENSUS_SEEDS` in `urgiis-census-seeds.ts`.
-4. Deploy while no `urgiis` run is active. Start the run before the capture is
+2. Store the capture in R2 under `urgiis-census-seeds/v1/<code>/`, where the
+   crawler reads seeds, and add its entry to `URGIIS_CENSUS_SEEDS` in
+   `urgiis-census-seeds.ts`. The script that did this wrote to the retired Blob
+   store, so it is gone.
+3. Deploy while no `urgiis` run is active. Start the run before the capture is
    six days old. If any other tenant is read in full, the run is a recovery run
    and carries only pages under four days old.
-5. Once the yard has published, remove the entry and delete the Blob by hand.
+4. Once the yard has published, remove the entry and delete the object by hand.
    Snapshot cleanup does not know about it.
 
 ## Browser tenants
@@ -330,12 +325,6 @@ The saved windows contain 647 dated cards out of 726, including 254 cards with e
 The full restacked saved censuses contain 726 distinct tenant/stock arrivals, of which 628 also occur in captured model cards and 98 are arrivals-only. Bishop’s exposes no arrival cards. These fixtures establish that arrivals add useful donors, but contain no longitudinal before/after donor census. They cannot measure the fraction of genuinely new daily donors caught by arrivals or establish a recall percentage. That requires successive dated censuses. The weekly sweep remains necessary even if an arrival happens to be covered in these captures.
 
 ### Offline request and runtime estimate
-
-Reproduce the saved [per-tenant evidence](urgiis-incremental-estimates.json) without provider requests:
-
-```sh
-bun scripts/report-urgiis-incremental.ts
-```
 
 The configuration contains 11 tenants and 11 physical yards (the 9 remaining yards after the [November 23 cut](#november-23-tenant-cut), plus Tilghman's Auto Parts II and Fitz Auto Parts over direct HTTP). The combined saved-evidence evaluation publishes all 11, totaling **40,747 accepted donors** (40,771 including the 24 December 3 make-alias pairs on the earlier captures). The unchanged 1% unreachable rule now permits Ace St. Paul at 1/3,248 (0.03%), Chuck's at 4/3,378 (0.12%), Norb's at 16/10,258 (0.16%), Tilghman's at 1/3,596 (0.03%) and Fitz at 0/789 (0.00%). Eagle's Atlas route recovered two donors, allowing its cold census to publish 1,450 with 8/1,920 (0.42%) advertised donors still unreachable. This includes [Stroud's southern sweep qualification](provider-coverage-south.md), with 3,280 donors and 529 full-census requests. These are offline publication results, not production inventory writes.
 
@@ -640,11 +629,3 @@ qualification proof and are not added to the runtime allowlist. Only blank-VIN,
 photo-free cards from explicitly qualified stocks may be excluded. Parts pages
 prove generic stock semantics, never a complete donor enumeration. `lakepoint-fresh-supplier-bundle.json.br` preserves the exact new script
 and initial stopped controls. Historical retry and batch captures remain intact.
-
-## Ordinary Worker-origin qualification
-
-`URGIIS_ORDINARY_SENDERS` selects a UTC day and physical yard, for example `{"day":"YYYY-MM-DD","senders":{"stroud":"cloudflare"}}`. The scheduled connector still decides the frontier and owns the normal provider lease. Each selected request uses exactly one sender and requires matching ownership in CrawlReceipts plus both shared budgets. Choose `vercel` for a control day. A missing receipt can be recovered by its original attempt ID without taking another yard turn. An unavailable permit, owner or unconfirmed response holds the yard. The winning cursor CAS stores immutable receipt references. Its published terminal census selects the completion manifest.
-
-Before enrolling a yard, verify that ordinary transports cannot send to the enrolled hostname or its apex and `www` aliases outside the shared budget. The Node dispatcher checks direct requests and every redirect. Chromium checks requests before send. Kernel sessions load Chromium block rules for the enrolled aliases and require successful activation before handing the browser to a caller. Verify the active browser profiles with safe project-owned destinations. Hyperbrowser session creation refuses while the fence is active. Its only configured source is paused. Existing Workflow deployments can keep their original settings, so reconcile prior producers at the ordinary owner handoff.
-
-Compile the prior accepted route set locally with `bun scripts/rewrite/urgiis-policy.ts <accepted-state.json.gz> <accepted-cursor.json> <physical yard>`. Reconstruct the winning published digest on the operator host with `bun scripts/rewrite/urgiis-published-digest.ts <run UUID>` before the following publication prunes the old census. Use the native deployment's `docs/runbooks/urgiis-ordinary-origin.md` for the ownership write, closed-day evidence and budget limits. Coordinate production release with the scheduled owner. Keep Eagle and Higgins on their existing native publication holds.

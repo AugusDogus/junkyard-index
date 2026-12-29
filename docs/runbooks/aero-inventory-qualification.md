@@ -136,9 +136,6 @@ Validation for the revised contract: 63 focused Aero tests, changed-file
 TypeScript lint, formatting and `git diff --check` passed. Repository typecheck
 did not pass during concurrent provider edits; it reported no Aero errors.
 The earlier full-suite receipt passed 1,316 tests before this contract change.
-The provider-only soak command is
-`bun run soak:sources -- --sources=aero --max-pages=1`; it counts and discards
-batches without publishing inventory.
 
 On a changed table or failed quality check, retain the previous accepted
 inventory, inspect the native site and rerun from the start checkpoint. Do not

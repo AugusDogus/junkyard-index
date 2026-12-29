@@ -67,7 +67,5 @@ the native trim wording. Acquisition dates are calendar dates. Native lot number
 are stock numbers. The provider's published Copart acquisition images are preserved from the matching inventory card. They do not establish the vehicle's current condition. The destination opens manual inventory search by VIN or lot number,
 with instructions to confirm availability with Al's.
 
-The source uses the normal default-enabled ingestion flag and durable pipeline.
-For a read-only census, use `bun run soak:sources --help` and select `alsauto`.
-A capped soak preserves its incomplete checkpoint. A failed native control
+The source uses the normal default-enabled ingestion flag and durable pipeline. A failed native control
 preserves prior inventory; inspect the captured response before restarting.

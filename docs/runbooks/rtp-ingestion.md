@@ -68,6 +68,5 @@ A required-field quality decline must still reject the source rather than
 silently omit a yard.
 
 ```sh
-bun run soak:sources -- --sources=rtp --cycles=1
 bun test src/server/ingestion/rtp-connector.test.ts src/server/ingestion/rtp-transform.test.ts
 ```

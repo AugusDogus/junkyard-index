@@ -151,6 +151,4 @@ with an HTTP 202 "Robot Challenge Screen" for a while. The step's quick
 retries see the same challenge, so the chunk defers and retries the same
 checkpoint every few minutes instead. Any other 202 still fails closed.
 
-`scripts/soak-littleton.ts` is the count-and-discard driver. Its caller supplies
-the connector and callbacks; it does not write inventory. Its total query
-budget is 1 through 2,000. Production enablement remains a separate decision.
+  Production enablement remains a separate decision.

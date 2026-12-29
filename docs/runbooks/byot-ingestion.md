@@ -151,15 +151,7 @@ every native query exactly once.
 
 The source runs by default. The `ingestion-source-byot` flag pauses it when it serves false. Qualification did not change production flags or publish inventory.
 
-Count-only daily soak:
-
-```sh
-bun run soak:sources -- --sources=byot --max-pages=6695
-```
-
-The standalone soak never reads production cursor history or writes canonical
-inventory. Its helper supports an injected runner with a previous terminal
-cursor for multi-day offline replay. Tests use saved responses and HTTP stubs,
+  Tests use saved responses and HTTP stubs,
 never the network.
 
 For a directory refresh, capture the site's `/search/makes?year=YYYY` and

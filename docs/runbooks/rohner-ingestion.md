@@ -81,8 +81,7 @@ valid identities continue to protect prior metadata.
 ## Local verification
 
 Checked-in native fixtures support offline tests without ignored scratch
-files or network access. `scripts/soak-rohner.ts` is a count-only bounded
-runner and does not write inventory or admit a source.
+files or network access.
 
 ```sh
 bun test src/server/ingestion/rohner-*.test.ts

@@ -14,10 +14,4 @@ The source keeps the existing 10% rejection, 25% duplicate and 50% previous-coun
 
 Local checks passed: 393 tests covering native replay and shared cursor, terminal validation, flags, reconciliation, destinations and provider counting; repository typecheck; scoped lint and formatting. Evidence, request receipts and local admission are under `.scratchpad/provider-coverage/nov14-provider-goal/`, including `research/ga_fl_al/refill/sandw-live-verification.json`, `sandw-local-admission.json` and `sandw-application-tests.log`.
 
-Read-only verification command:
-
-```sh
-bun run soak:sources -- --sources=sandw --cycles=1 --max-pages=5
-```
-
 The source runs unless its pause flag serves false. No source enablement or production writes were performed.

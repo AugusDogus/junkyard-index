@@ -113,6 +113,5 @@ lookup returned the matching named business instead. Google labels its postcode
 A quality decline must fail the source instead of silently omitting a yard.
 
 ```sh
-bun run soak:sources -- --sources=nvpap --cycles=1
 bun test src/server/ingestion/nvpap-parser.test.ts src/server/ingestion/nvpap-connector.test.ts
 ```

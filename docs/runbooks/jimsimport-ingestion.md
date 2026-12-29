@@ -15,9 +15,3 @@ Chunks allow eight serial GETs and have a three-minute deadline. One module-wide
 The Sebring point, 27.471305405823, -81.429188442867, is independent Census exact-address street-range interpolation (3600 through 3698), without rooftop or parcel precision.
 
 Evidence is in `.scratchpad/provider-coverage/nov14-provider-goal/research/ga_fl_al/refill05/`. Root independently replayed all 738 saved response bodies through the production client, module-wide gate, shared durable dispatcher and checked codecs in 93 chunks. Only completed gap sleeps were virtualized for the offline replay; no live HTTP ran. See `jimsimport-root-verification.json` in the goal directory.
-
-The read-only soak counts and discards inventory:
-
-```sh
-bun run soak:sources -- --sources=jimsimport --cycles=1
-```

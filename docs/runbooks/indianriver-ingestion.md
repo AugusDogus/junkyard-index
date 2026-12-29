@@ -11,7 +11,3 @@ The native Row column contains VINs and supported older serials. It does not est
 Durable collection uses eight GETs per chunk and an 8 MiB serialized checkpoint limit. The client uses a 20-second request/body deadline, a serial 2.5-second completed-request gap, no retries and no automatic redirects. Published slashless pagination controls were verified to redirect only to the corresponding canonical slash URL; requests use those verified destinations. All census and owner closing controls must pass before callbacks.
 
 The source retains the 10% rejection, 25% duplicate and 50% previous-count guards, with a census-grounded 349-donor minimum. Durable validation checks prior published counts before reconciliation. Serving false from its source flag pauses ingestion. Native captures, geocoding, accounting and replay evidence are in `.scratchpad/provider-coverage/nov14-provider-goal/research/ga_fl_al/refill/`.
-
-```sh
-bun run soak:sources -- --sources=indianriver --cycles=1
-```

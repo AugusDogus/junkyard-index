@@ -67,8 +67,7 @@ preserve previous inventory. Inspect the native inventory before retrying.
 There are no fallback paths or alternate endpoints.
 
 `ArmyCursor.initial` starts the single-page crawl. A complete cursor makes no
-request and invokes no callbacks. `soakArmyInventory` counts and discards one
-complete batch through its caller. The shared integration owns registration, pause flags, durable scheduling, minimum count and product links.
+request and invokes no callbacks. The shared integration owns registration, pause flags, durable scheduling, minimum count and product links.
 
 Run focused checks with:
 

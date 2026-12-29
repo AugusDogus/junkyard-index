@@ -102,8 +102,3 @@ checkpoint.
 If any contract changes, retain the previous accepted inventory, inspect the
 native site and restart from the start cursor after requalification. Do not
 relax the rejection threshold, synthesize metadata or publish a partial table.
-
-The provider-only soak helper is `scripts/soak-rightway.ts`. It runs one full
-catalog through the caller's count-and-discard callback. The shared source
-runner uses the `rightway` source ID; it must not publish inventory during a
-local qualification.

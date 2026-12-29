@@ -74,13 +74,11 @@ The salvage table publishes no vehicle photos or persistent vehicle links.
 ## Verification
 
 ```sh
-bun run soak:sources -- --sources=ipullupull,upullitwa,partsgalore --cycles=1
 bun run check
 bun test src
 ```
 
-The soak discards inventory and makes no production persistence, search, or alert
-writes. Full read-only observations, not production deployment verification:
+ Full read-only observations, not production deployment verification:
 
 | Source               | Observed   | Yards | Unique emitted | HTTP requests | Seconds |
 | -------------------- | ---------- | ----: | -------------: | ------------: | ------: |

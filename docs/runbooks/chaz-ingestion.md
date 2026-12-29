@@ -169,5 +169,4 @@ bun test src/server/ingestion/chaz-*.test.ts
 Focused tests cover native parsing, explicit empties, display variants, strict
 all-occurrence conflicts, optional metadata, source-quality bounds, serialized
 resumption, premature callback prevention, malformed checkpoints, changed closing
-controls and transport failure. `scripts/soak-chaz.ts` counts and discards results
-while round-tripping production cursors. It owns neither transport nor admission.
+controls and transport failure.

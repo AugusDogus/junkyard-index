@@ -14,8 +14,4 @@ The shared rules (read reasons, short-page confirmation, closing reads, both cov
 
 Durable traversal still handles any other explicit slash redirect as a separate physical request, with eight GETs per chunk, a 20-second request deadline, a three-minute chunk deadline and a 16 MiB serialized checkpoint bound. It stages vehicles and the yard only after complete closing and quality checks over the union of read pages. Failed callbacks cannot return terminal proof. Durable validation checks prior published counts before reconciliation. The source runs unless its pause flag serves false.
 
-Actual response receipts, the genuine closing proof and the separately labeled offline replay are under `.scratchpad/provider-coverage/nov14-provider-goal/research/ks_ok_nm_tx/`. Shared checks are recorded in `denton-sg-application-tests.log` at the goal evidence root. A read-only census is available without publication:
-
-```sh
-bun run soak:sources -- --sources=denton --cycles=1
-```
+Actual response receipts, the genuine closing proof and the separately labeled offline replay are under `.scratchpad/provider-coverage/nov14-provider-goal/research/ks_ok_nm_tx/`. Shared checks are recorded in `denton-sg-application-tests.log` at the goal evidence root.

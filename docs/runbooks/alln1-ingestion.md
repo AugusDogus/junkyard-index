@@ -250,6 +250,4 @@ page 2 or later that departs between page reads shifts later rows up and one
 row is skipped without a duplicate or a changed first-page anchor. These
 limits remain explicit when interpreting a completed snapshot.
 
-`scripts/soak-alln1.ts` is a count-and-discard driver. The caller supplies the
-connector and callbacks; it does not write inventory. Its total page budget is
-1 through 20. Production enablement is a separate decision.
+  Production enablement is a separate decision.

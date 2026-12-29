@@ -88,10 +88,7 @@ failures. There are no automatic retries. Whole runs are capped at 1,024 GETs
 and 128 MiB, reserving a full document allowance before each request. Checkpoints
 are capped at 8 MiB and bind the qualification contract and native control prefix.
 
-Run a count-only soak with
-`bun run soak:sources -- --sources=allied --max-pages=600`. The soak serializes every
-checkpoint, preserves incomplete state at its budget, prints exclusion and badge
-warnings, and writes no canonical inventory. Tests use saved native responses
+ Tests use saved native responses
 and never contact the provider or Census.
 
 The source runs by default. `ingestion-source-allied` pauses ingestion when it serves false. On a request, parser, guard or checkpoint failure, keep prior

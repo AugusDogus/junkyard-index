@@ -10,8 +10,4 @@ Collection emits only after required roster membership, order, totals and contin
 
 The source retains the 10% rejection, 25% duplicate and 50% previous-count guards, with a census-grounded 92-donor minimum. Durable validation checks prior published counts before reconciliation. The source runs unless its pause flag serves false.
 
-Research, native responses and the complete replay are in `.scratchpad/provider-coverage/nov14-provider-goal/research/va_nc_sc/`. Shared validation is recorded in `beavers-indianriver-application-tests.log` at the goal evidence root. A read-only full-census check is available without publication:
-
-```sh
-bun run soak:sources -- --sources=beavers --cycles=1
-```
+Research, native responses and the complete replay are in `.scratchpad/provider-coverage/nov14-provider-goal/research/va_nc_sc/`. Shared validation is recorded in `beavers-indianriver-application-tests.log` at the goal evidence root.

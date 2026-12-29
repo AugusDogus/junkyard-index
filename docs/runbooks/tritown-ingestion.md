@@ -52,8 +52,7 @@ the chunk. A callback failure returns no advanced checkpoint. The terminal
 per-yard rejection limit remains 10 percent. Shared source minimum, drift,
 feature-gate and destructive-reconciliation protections remain in force.
 
-`scripts/soak-tritown.ts` aggregates caller-provided chunks while the caller
-counts and discards donor batches. It has no database or Blob access.
+ 
 
 ## Verification
 

@@ -47,8 +47,7 @@ irrelevant storefront metadata, while every parsed donor claim matches.
 
 ```sh
 bun test src/server/ingestion/carsandparts.test.ts
-bun run soak:sources -- --sources=carsandparts --max-pages=4 --cycles=1
 ```
 
-The soak writes local state only. Do not use a partial or failed census to
+ Do not use a partial or failed census to
 replace published inventory or lower the guards to accept it.

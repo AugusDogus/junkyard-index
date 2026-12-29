@@ -15,9 +15,3 @@ This collector supports the published terminal single page, up to its 25-row pag
 The Umatilla point, 45.919115087534, -119.276244647724, is independent Census exact-address street-range interpolation (82899 through 82891), not rooftop or parcel precision.
 
 Evidence is in `.scratchpad/provider-coverage/nov14-provider-goal/research/ak_hi/pacific-refill07/`. Root verification replays all nine dated responses through shared cursor codecs and source validation without live HTTP. See `hagerman-root-verification.json` in the goal directory.
-
-The read-only soak counts and discards inventory:
-
-```sh
-bun run soak:sources -- --sources=hagerman --cycles=1
-```

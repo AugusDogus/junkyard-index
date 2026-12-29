@@ -70,7 +70,4 @@ Three admitted coordinates are unique Census Public_AR_Current address-range int
 
 ```sh
 bun test src/server/ingestion/heavytruckparts-connector.test.ts src/server/ingestion/cstruck-client.test.ts
-bun run soak:sources -- --sources=heavytruckparts --cycles=1 --max-pages=242
 ```
-
-The soak is a live, count-only diagnostic. It discards vehicles, uses the same pacing and preserves an incomplete checked cursor at its physical-GET cap. Do not run it in offline tests.

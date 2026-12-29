@@ -113,9 +113,7 @@ body-length mismatches and bodies over 4 MiB fail closed. The catalog deadline
 is three minutes. On failure, retain prior accepted inventory and inspect the
 native source before restarting at `start`.
 
-`scripts/soak-ddauto.ts` runs one full catalog through a caller-supplied
-count-and-discard callback. It accepts the shared runner's optional positive
-integer page budget, capped at 32 for the connector. Local qualification must
+  Local qualification must
 not write inventory to production.
 
 Focused tests cover required identity, legacy serials, optional nulls, physical
