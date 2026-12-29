@@ -1,3 +1,4 @@
+import { effectiveLastSeenAtSql } from "@junkyard-index/inventory/effective-last-seen";
 import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import { DAY_MS, YardFreshness } from "@junkyard-index/inventory/yard-freshness";
 import { Effect, Schema } from "effect";
@@ -227,7 +228,9 @@ export const eligibleKeptVinsByYard = Effect.fnUntraced(function* (
     SELECT r.code, v.vin
     FROM jsonb_to_recordset(${JSON.stringify(requests)}::jsonb) AS r(code text, vin text, cutoff bigint)
     JOIN inventory.vehicle v ON v.vin = r.vin AND v.source = ${source}
-      AND v.location_code = r.code AND v.missing_since_at IS NULL AND v.last_seen_at > r.cutoff`;
+      AND v.location_code = r.code AND v.missing_since_at IS NULL
+    JOIN inventory.yard y ON (y.source, y.code) = (v.source, v.location_code)
+    WHERE ${effectiveLastSeenAtSql(sql, "v", "y")} > r.cutoff`;
 
   for (const { code, vin } of matched) {
     const set = byYard.get(code) ?? new Set<string>();

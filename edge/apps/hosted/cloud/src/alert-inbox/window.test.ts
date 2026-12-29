@@ -12,6 +12,7 @@ import { createReconciliations } from "../migrations/inventory-reconciliation.ts
 import { addPublicationClock } from "../migrations/publication-clock.ts";
 import { createSearch } from "../migrations/search.ts";
 import { addVehicleSpecFilters } from "../migrations/search-vehicle-specs.ts";
+import { addYardLastSeenAt } from "../migrations/yard-last-seen-at.ts";
 import { createSearchVisibility } from "../migrations/search-visibility.ts";
 import { createSourceCensus } from "../migrations/source-census.ts";
 import { indexGuestPhraseFields } from "@junkyard-index/search/phrase-index";
@@ -29,6 +30,7 @@ const createTables = Effect.gen(function* () {
   yield* createSearch;
   yield* createYardPoints;
   yield* addVehicleSpecFilters;
+  yield* addYardLastSeenAt;
   yield* createReconciliations;
   yield* createCrawlerPublication;
   yield* addPublicationClock;

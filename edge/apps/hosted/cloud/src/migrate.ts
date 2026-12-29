@@ -90,6 +90,7 @@ import { addPullerEmailAlerts } from "./migrations/puller-email-alerts.ts";
 import { retireTursoRollbackJournals } from "./migrations/retire-turso-rollback-journals.ts";
 import { allowSameDayOperatorRepublish } from "./migrations/same-day-operator-republish.ts";
 import { createYardPathRedirect } from "./migrations/yard-path-redirect.ts";
+import { addYardLastSeenAt } from "./migrations/yard-last-seen-at.ts";
 
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
@@ -167,6 +168,7 @@ const migrate = PgMigrator.run({
     "72_same_day_operator_republish": allowSameDayOperatorRepublish,
     "73_yard_path_redirect": createYardPathRedirect,
     "74_acepickapart_census_baseline": seedAcepickapartCensusBaseline,
+    "75_yard_last_seen_at": addYardLastSeenAt,
   }),
 });
 

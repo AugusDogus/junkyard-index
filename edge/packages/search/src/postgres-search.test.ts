@@ -1375,11 +1375,16 @@ test("kept vehicle in a fresh yard displays its own last_seen_at in search and a
             source text NOT NULL,
             code text NOT NULL,
             updated_at bigint NOT NULL,
+            last_seen_at bigint,
             PRIMARY KEY (source, code)
           )`;
           yield* sql`CREATE TABLE IF NOT EXISTS inventory.vehicle (
             vin text PRIMARY KEY,
-            last_seen_at bigint NOT NULL
+            source text NOT NULL,
+            location_code text NOT NULL,
+            last_seen_at bigint NOT NULL,
+            missing_since_at bigint,
+            kept_last_seen_at bigint
           )`;
 
           const keptCard = fixture(911, {
@@ -1406,7 +1411,62 @@ test("kept vehicle in a fresh yard displays its own last_seen_at in search and a
             observed_arrival_at: (checkedSecond - 1) * 1000,
           });
 
-          for (const card of [keptCard, freshCard]) {
+          const missingCard = fixture(913, {
+            source: "urgiis",
+            location_code: "norbs",
+            location_name: "Norbs Auto",
+            make: "Chevrolet",
+            model: "Equinox",
+            year: 2021,
+            lat: 44.3,
+            lng: -87.8,
+            observed_arrival_at: (checkedSecond - 2) * 1000,
+          });
+
+          const nonCensusCard = fixture(914, {
+            source: "alsauto",
+            location_code: "main",
+            location_name: "Als Auto",
+            make: "Chevrolet",
+            model: "Equinox",
+            year: 2022,
+            lat: 44.3,
+            lng: -87.8,
+            observed_arrival_at: (checkedSecond - 3) * 1000,
+          });
+
+          const returningCard = fixture(915, {
+            source: "urgiis",
+            location_code: "norbs",
+            location_name: "Norbs Auto",
+            make: "Chevrolet",
+            model: "Equinox",
+            year: 2023,
+            lat: 44.3,
+            lng: -87.8,
+            observed_arrival_at: (checkedSecond - 4) * 1000,
+          });
+
+          const staleKeptNewerLastSeenCard = fixture(916, {
+            source: "urgiis",
+            location_code: "norbs",
+            location_name: "Norbs Auto",
+            make: "Chevrolet",
+            model: "Equinox",
+            year: 2024,
+            lat: 44.3,
+            lng: -87.8,
+            observed_arrival_at: (checkedSecond - 5) * 1000,
+          });
+
+          for (const card of [
+            keptCard,
+            freshCard,
+            missingCard,
+            nonCensusCard,
+            returningCard,
+            staleKeptNewerLastSeenCard,
+          ]) {
             yield* sql`INSERT INTO search.vehicle(
               vin, search_vin, source, location_code, make, color, year, service,
               known, arrival_ts, first_seen, alert_eligible, make_aliases,
@@ -1423,14 +1483,31 @@ test("kept vehicle in a fresh yard displays its own last_seen_at in search and a
             )`;
           }
 
-          yield* sql`INSERT INTO inventory.yard(source, code, updated_at)
-            VALUES ('urgiis', 'norbs', ${freshYardAt})
-            ON CONFLICT (source, code) DO UPDATE SET updated_at = excluded.updated_at`;
+          const missingCarAt = Date.UTC(2026, 11, 21, 10, 0, 0);
+          const nonCensusCarAt = Date.UTC(2026, 11, 19, 10, 0, 0);
+          const staleOriginalAt = Date.UTC(2026, 11, 18, 10, 0, 0);
 
-          yield* sql`INSERT INTO inventory.vehicle(vin, last_seen_at) VALUES
-            (${keptCard.vin}, ${keptCarAt}),
-            (${freshCard.vin}, ${freshYardAt})
-          ON CONFLICT (vin) DO UPDATE SET last_seen_at = excluded.last_seen_at`;
+          yield* sql`INSERT INTO inventory.yard(source, code, updated_at, last_seen_at) VALUES
+            ('urgiis', 'norbs', ${freshYardAt}, ${freshYardAt}),
+            ('alsauto', 'main', ${freshYardAt}, NULL)
+            ON CONFLICT (source, code) DO UPDATE
+            SET updated_at = excluded.updated_at, last_seen_at = excluded.last_seen_at`;
+
+          yield* sql`INSERT INTO inventory.vehicle(
+            vin, source, location_code, last_seen_at, missing_since_at, kept_last_seen_at
+          ) VALUES
+            (${keptCard.vin}, 'urgiis', 'norbs', ${keptCarAt}, NULL, ${keptCarAt}),
+            (${freshCard.vin}, 'urgiis', 'norbs', ${staleOriginalAt}, NULL, NULL),
+            (${missingCard.vin}, 'urgiis', 'norbs', ${missingCarAt}, ${freshYardAt}, NULL),
+            (${nonCensusCard.vin}, 'alsauto', 'main', ${nonCensusCarAt}, NULL, NULL),
+            (${returningCard.vin}, 'urgiis', 'norbs', ${freshYardAt}, NULL, NULL),
+            (${staleKeptNewerLastSeenCard.vin}, 'urgiis', 'norbs', ${freshYardAt}, NULL, ${keptCarAt})
+          ON CONFLICT (vin) DO UPDATE SET
+            source = excluded.source,
+            location_code = excluded.location_code,
+            last_seen_at = excluded.last_seen_at,
+            missing_since_at = excluded.missing_since_at,
+            kept_last_seen_at = excluded.kept_last_seen_at`;
 
           const page = yield* searchDashboard(
             new URLSearchParams("q=equinox&yardTypes[]=all"),
@@ -1438,12 +1515,31 @@ test("kept vehicle in a fresh yard displays its own last_seen_at in search and a
             { tier: "full", hiddenSources: [] },
           );
 
-          expect(page.nbHits).toBe(2);
+          expect(page.nbHits).toBe(6);
+          // Kept car preserves its frozen kept_last_seen_at.
           expect(page.hits.find((h) => h["vin"] === keptCard.vin)?.["yardConfirmedAt"]).toBe(
             keptCarAt,
           );
+          // Fresh car with older v.last_seen_at inherits fresh y.last_seen_at (not stale).
           expect(
             page.hits.find((h) => h["vin"] === freshCard.vin)?.["yardConfirmedAt"],
+          ).toBeUndefined();
+          // Missing car preserves v.last_seen_at despite fresh y.last_seen_at.
+          expect(page.hits.find((h) => h["vin"] === missingCard.vin)?.["yardConfirmedAt"]).toBe(
+            missingCarAt,
+          );
+          // Non-census yard (y.last_seen_at IS NULL) falls back to v.last_seen_at.
+          expect(page.hits.find((h) => h["vin"] === nonCensusCard.vin)?.["yardConfirmedAt"]).toBe(
+            nonCensusCarAt,
+          );
+          // Returning car has cleared missing/kept fields and fresh last_seen_at.
+          expect(
+            page.hits.find((h) => h["vin"] === returningCard.vin)?.["yardConfirmedAt"],
+          ).toBeUndefined();
+          // Older Worker bumped v.last_seen_at without clearing stale kept_last_seen_at:
+          // GREATEST(v.last_seen_at, v.kept_last_seen_at) resolves fresh (not stale).
+          expect(
+            page.hits.find((h) => h["vin"] === staleKeptNewerLastSeenCard.vin)?.["yardConfirmedAt"],
           ).toBeUndefined();
 
           const alert = yield* matchAlertInSnapshot({
@@ -1459,10 +1555,19 @@ test("kept vehicle in a fresh yard displays its own last_seen_at in search and a
           expect(
             alert.vehicles.find((v) => v.vin === freshCard.vin)?.yardConfirmedAt,
           ).toBeUndefined();
+          expect(alert.vehicles.find((v) => v.vin === nonCensusCard.vin)?.yardConfirmedAt).toBe(
+            nonCensusCarAt,
+          );
+          expect(
+            alert.vehicles.find((v) => v.vin === returningCard.vin)?.yardConfirmedAt,
+          ).toBeUndefined();
+          expect(
+            alert.vehicles.find((v) => v.vin === staleKeptNewerLastSeenCard.vin)?.yardConfirmedAt,
+          ).toBeUndefined();
 
           yield* sql`ROLLBACK TO SAVEPOINT kept_vehicle_freshness`;
         }),
       );
     }),
   );
-});
+}, 20_000);

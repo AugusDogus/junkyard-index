@@ -1,3 +1,4 @@
+import { effectiveLastSeenAtSql } from "@junkyard-index/inventory/effective-last-seen";
 import { PublishedVehicle, VinDecode } from "@junkyard-index/inventory/published-vehicle";
 import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import { Effect, Option, Schema } from "effect";
@@ -124,12 +125,20 @@ export function reconcileYardInventory(
 
     const prior = yield* Schema.decodeUnknownEffect(
       Schema.Array(
-        Schema.Struct({ vehicle: StoredVehicle, observed_at: Schema.NullOr(Schema.Int) }),
+        Schema.Struct({
+          vehicle: StoredVehicle,
+          effective_last_seen_at: Schema.Int,
+          observed_at: Schema.NullOr(Schema.Int),
+        }),
       ),
     )(
-      yield* sql`SELECT row_to_json(v) AS vehicle,o.observed_at::float8 AS observed_at FROM (
+      yield* sql`SELECT row_to_json(v) AS vehicle,
+        ${effectiveLastSeenAtSql(sql, "v", "y")}::float8 AS effective_last_seen_at,
+        o.observed_at::float8 AS observed_at FROM (
         ${candidates}
-      ) candidates(vin) JOIN inventory.vehicle v USING(vin) LEFT JOIN inventory.vehicle_observation o USING(vin)`,
+      ) candidates(vin) JOIN inventory.vehicle v USING(vin)
+      JOIN inventory.yard y ON (y.source, y.code) = (v.source, v.location_code)
+      LEFT JOIN inventory.vehicle_observation o USING(vin)`,
     );
 
     const activePrior = planned?.size ? prior.filter((row) => keep(row.vehicle.vin)) : prior;
@@ -137,8 +146,8 @@ export function reconcileYardInventory(
 
     if (
       activePrior.some(
-        ({ vehicle, observed_at }) =>
-          Math.max(vehicle.last_seen_at, vehicle.missing_since_at ?? 0, observed_at ?? 0) >
+        ({ vehicle, effective_last_seen_at, observed_at }) =>
+          Math.max(effective_last_seen_at, vehicle.missing_since_at ?? 0, observed_at ?? 0) >
           commitClaimMs,
       )
     )
@@ -202,9 +211,12 @@ export function reconcileYardInventory(
     const first = change.upserts[0];
 
     if (first) {
-      const fields = Object.keys(first)
-        .filter((k) => k !== "vin")
-        .map((k) => sql`${sql(k)}=excluded.${sql(k)}`);
+      const fields = [
+        ...Object.keys(first)
+          .filter((k) => k !== "vin")
+          .map((k) => sql`${sql(k)}=excluded.${sql(k)}`),
+        sql`kept_last_seen_at=NULL`,
+      ];
 
       yield* sql`INSERT INTO inventory.vehicle SELECT * FROM jsonb_populate_recordset(NULL::inventory.vehicle,${JSON.stringify(change.upserts)}::jsonb)
         ON CONFLICT(vin) DO UPDATE SET ${sql.csv(fields)}`;
@@ -227,13 +239,20 @@ export function reconcileYardInventory(
     }
 
     if (change.heartbeat.length)
-      yield* sql`UPDATE inventory.vehicle SET last_seen_at=${commitClaimMs}, missing_since_at=NULL, missing_run_count=0 WHERE vin IN (${vins(change.heartbeat)})`;
+      yield* sql`UPDATE inventory.vehicle SET last_seen_at=${commitClaimMs}, kept_last_seen_at=NULL, missing_since_at=NULL, missing_run_count=0 WHERE vin IN (${vins(change.heartbeat)})`;
 
     if (change.withdrawals.size)
       yield* sql`DELETE FROM inventory.vehicle_departure d USING inventory.vehicle v WHERE d.vin=v.vin AND d.first_seen_at=v.first_seen_at AND v.missing_since_at IS NULL AND v.vin IN (${vins(change.withdrawals)})`;
 
     if (change.missing.length)
-      yield* sql`UPDATE inventory.vehicle SET missing_since_at=coalesce(missing_since_at,${commitClaimMs}), missing_run_count=coalesce(missing_run_count,0)+1 WHERE vin IN (${vins(change.missing)})`;
+      yield* sql`UPDATE inventory.vehicle AS v
+        SET last_seen_at = (${effectiveLastSeenAtSql(sql, "v", "y")}),
+            kept_last_seen_at = NULL,
+            missing_since_at = coalesce(v.missing_since_at, ${commitClaimMs}),
+            missing_run_count = coalesce(v.missing_run_count, 0) + 1
+        FROM inventory.yard AS y
+        WHERE (y.source, y.code) = (v.source, v.location_code)
+          AND v.vin IN (${vins(change.missing)})`;
 
     // Materialize the hourly departure backstop in the same publication as its first missing mark.
     if (change.missing.length || change.deleted.length)

@@ -22,6 +22,7 @@ import { addPublicationClock } from "../migrations/publication-clock.ts";
 import { allowSameDayOperatorRepublish } from "../migrations/same-day-operator-republish.ts";
 import { createSearch } from "../migrations/search.ts";
 import { addVehicleSpecFilters } from "../migrations/search-vehicle-specs.ts";
+import { addYardLastSeenAt } from "../migrations/yard-last-seen-at.ts";
 import { createSearchVisibility } from "../migrations/search-visibility.ts";
 import { createSourceCensus } from "../migrations/source-census.ts";
 import { createVehicleObservation } from "../migrations/vehicle-observation.ts";
@@ -115,6 +116,7 @@ const setupSchema = Effect.gen(function* () {
   yield* createAlertInbox;
   yield* addPublicationClock;
   yield* allowSameDayOperatorRepublish;
+  yield* addYardLastSeenAt;
   yield* sql`INSERT INTO inventory.publication_bootstrap(singleton, sha256, index_version, baselines, departures, patterns)
     VALUES(true, repeat('0', 64), 1, 0, 0, 0)`;
 });

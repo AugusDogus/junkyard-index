@@ -1,3 +1,4 @@
+import { effectiveLastSeenAtSql } from "@junkyard-index/inventory/effective-last-seen";
 import { STALE_LABEL_AFTER_MS, YardFreshness } from "@junkyard-index/inventory/yard-freshness";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
@@ -36,7 +37,7 @@ export const readPageFreshness = Effect.fnUntraced(function* (
     );
 
     queryYards = queryYards && tables.has("yard");
-    queryVehicles = queryVehicles && tables.has("vehicle");
+    queryVehicles = queryVehicles && tables.has("vehicle") && tables.has("yard");
 
     if (!queryYards && !queryVehicles) return { yards, vehicles };
   }
@@ -45,9 +46,14 @@ export const readPageFreshness = Effect.fnUntraced(function* (
     FROM jsonb_to_recordset(${JSON.stringify(pairs)}::jsonb) k(source text, code text)
     JOIN inventory.yard y ON (y.source, y.code) = (k.source, k.code)`;
 
-  const vehicleSql = sql`SELECT 'vehicle' AS kind, v.vin AS key, v.last_seen_at::float8 AS at
+  const effectiveLastSeen = effectiveLastSeenAtSql(sql, "v", "y");
+  const staleCutoff = Math.trunc(now) - STALE_LABEL_AFTER_MS;
+
+  const vehicleSql = sql`SELECT 'vehicle' AS kind, v.vin AS key, (${effectiveLastSeen})::float8 AS at
     FROM jsonb_array_elements_text(${JSON.stringify(vins)}::jsonb) k(vin)
-    JOIN inventory.vehicle v ON v.vin = k.vin AND v.last_seen_at <= ${Math.trunc(now) - STALE_LABEL_AFTER_MS}`;
+    JOIN inventory.vehicle v ON v.vin = k.vin
+    JOIN inventory.yard y ON (y.source, y.code) = (v.source, v.location_code)
+    WHERE (${effectiveLastSeen}) <= ${staleCutoff}`;
 
   const rows = yield* Schema.decodeUnknownEffect(FreshnessRows)(
     yield* queryYards && queryVehicles

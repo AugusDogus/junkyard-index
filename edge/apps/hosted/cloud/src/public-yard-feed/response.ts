@@ -1,3 +1,4 @@
+import { effectiveLastSeenAtSql } from "@junkyard-index/inventory/effective-last-seen";
 import { YardPhotoRelay } from "@junkyard-index/inventory/photo-relay";
 import { VehicleDestination } from "@junkyard-index/inventory/vehicle-destination";
 import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
@@ -232,39 +233,41 @@ export const readPublicYardFeed = Effect.fnUntraced(function* (
   const counts = countsRows[0] ?? { total: yardCtx.count, photos: 0 };
 
   const filterSql = sql.and([
-    sql`source = ${source}`,
-    sql`location_code = ${code}`,
-    sql`missing_since_at IS NULL`,
-    ...(makeRaw ? [sql`lower(make) = lower(${makeRaw})`] : []),
-    ...(year !== null ? [sql`year = ${year}`] : []),
-    ...(photosOnly ? [sql`image_url IS NOT NULL AND image_url <> ''`] : []),
+    sql`v.source = ${source}`,
+    sql`v.location_code = ${code}`,
+    sql`v.missing_since_at IS NULL`,
+    ...(makeRaw ? [sql`lower(v.make) = lower(${makeRaw})`] : []),
+    ...(year !== null ? [sql`v.year = ${year}`] : []),
+    ...(photosOnly ? [sql`v.image_url IS NOT NULL AND v.image_url <> ''`] : []),
     ...(qPattern !== null
       ? [
           sql`(
-            cast(year AS text) || ' ' || make || ' ' || model || ' ' ||
-            coalesce(trim, '') || ' ' || coalesce(color, '') || ' ' ||
-            coalesce(engine, '') || ' ' || coalesce(stock_number, '') || ' ' ||
-            CASE WHEN vin LIKE ${VehicleKey.PREFIX + "%"} THEN '' ELSE vin END
+            cast(v.year AS text) || ' ' || v.make || ' ' || v.model || ' ' ||
+            coalesce(v.trim, '') || ' ' || coalesce(v.color, '') || ' ' ||
+            coalesce(v.engine, '') || ' ' || coalesce(v.stock_number, '') || ' ' ||
+            CASE WHEN v.vin LIKE ${VehicleKey.PREFIX + "%"} THEN '' ELSE v.vin END
           ) ILIKE ${qPattern}`,
         ]
       : []),
   ]);
 
+  const effectiveLastSeen = effectiveLastSeenAtSql(sql, "v", "y");
+
   const orderSql = Match.value(sort).pipe(
     Match.when(
       "year_desc",
       () =>
-        sql`ORDER BY year DESC, CASE WHEN image_url IS NOT NULL AND image_url <> '' THEN 0 ELSE 1 END ASC, last_seen_at DESC`,
+        sql`ORDER BY v.year DESC, CASE WHEN v.image_url IS NOT NULL AND v.image_url <> '' THEN 0 ELSE 1 END ASC, ${effectiveLastSeen} DESC`,
     ),
     Match.when(
       "year_asc",
       () =>
-        sql`ORDER BY year ASC, CASE WHEN image_url IS NOT NULL AND image_url <> '' THEN 0 ELSE 1 END ASC, last_seen_at DESC`,
+        sql`ORDER BY v.year ASC, CASE WHEN v.image_url IS NOT NULL AND v.image_url <> '' THEN 0 ELSE 1 END ASC, ${effectiveLastSeen} DESC`,
     ),
     Match.when(
       "newest",
       () =>
-        sql`ORDER BY CASE WHEN image_url IS NOT NULL AND image_url <> '' THEN 0 ELSE 1 END ASC, coalesce(observed_arrival_at, first_seen_at) DESC, year DESC`,
+        sql`ORDER BY CASE WHEN v.image_url IS NOT NULL AND v.image_url <> '' THEN 0 ELSE 1 END ASC, coalesce(v.observed_arrival_at, v.first_seen_at) DESC, v.year DESC`,
     ),
     Match.exhaustive,
   );
@@ -273,27 +276,28 @@ export const readPublicYardFeed = Effect.fnUntraced(function* (
     [
       sql`
         SELECT count(*)::int AS matched
-        FROM inventory.vehicle
+        FROM inventory.vehicle v
         WHERE ${filterSql}
       `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(MatchedRow)))),
       sql`
         SELECT
-          vin,
-          year,
-          make,
-          model,
-          trim,
-          engine,
-          transmission,
-          color,
-          stock_number,
-          image_url,
-          section,
-          "row",
-          space,
-          coalesce(observed_arrival_at, first_seen_at)::double precision AS added_at,
-          details_url
-        FROM inventory.vehicle
+          v.vin,
+          v.year,
+          v.make,
+          v.model,
+          v.trim,
+          v.engine,
+          v.transmission,
+          v.color,
+          v.stock_number,
+          v.image_url,
+          v.section,
+          v."row",
+          v.space,
+          coalesce(v.observed_arrival_at, v.first_seen_at)::double precision AS added_at,
+          v.details_url
+        FROM inventory.vehicle v
+        JOIN inventory.yard y ON (y.source, y.code) = (v.source, v.location_code)
         WHERE ${filterSql}
         ${orderSql}
         LIMIT ${limit}
