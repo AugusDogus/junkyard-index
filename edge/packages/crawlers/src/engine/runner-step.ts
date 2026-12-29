@@ -887,6 +887,7 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
                 ...(deferHttpStatus !== undefined ? { httpStatus: deferHttpStatus } : undefined),
               };
             }
+
             state.waiting.unshift(page);
 
             return {
@@ -934,6 +935,7 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
             challengeBudgetExhausted = true;
           } else if (isRateLimited && !isRateLimitChallenge) {
             if (originBudget !== undefined) return deferPage();
+
             if (definition.onPageFailure === undefined) return deferPage();
 
             const attempts = (state.pageAttempts[page.key] ?? 0) + 1;
@@ -1038,9 +1040,12 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
     const isCarPage =
       page.kind === "listing" || page.kind === "enrichment" || page.kind === "detail";
 
+    const hasYardGuardFailure = (current: ReadOutcome<TRow, TState>) =>
+      current.yardGuardFailure !== undefined || (current.yardGuardFailures?.length ?? 0) > 0;
+
     const isCachedGuardFailure = (body: PageBody, current: ReadOutcome<TRow, TState>) =>
       !isPhotoHeadCheck &&
-      (current.yardGuardFailure !== undefined || current.retryable?.kind === "soft-blocked") &&
+      (hasYardGuardFailure(current) || current.retryable?.kind === "soft-blocked") &&
       PageBody.isServedFromCache(body.cache);
 
     const needsFresh = (body: PageBody, current: ReadOutcome<TRow, TState>) =>
@@ -1081,7 +1086,7 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
 
         if (
           Result.isSuccess(retry) &&
-          (retry.success.outcome.yardGuardFailure !== undefined ||
+          (hasYardGuardFailure(retry.success.outcome) ||
             retry.success.outcome.retryable !== undefined)
         ) {
           pageBody = retry.success.body;

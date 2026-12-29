@@ -1092,6 +1092,7 @@ export function buildArioDirectoryRequest(apiKey: string): PageRequest {
     method: "GET",
     extraHeaders: arioApiHeaders(apiKey),
     expectedMime: "application/json",
+    allowedStatuses: [200],
   };
 }
 
