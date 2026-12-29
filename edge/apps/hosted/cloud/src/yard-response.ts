@@ -54,7 +54,19 @@ export const readYardPage = Effect.fnUntraced(function* (
 
   if (!entry) return HttpServerResponse.empty({ status: 404 });
 
-  const taxonomy = yield* snapshots.readTaxonomy(reader, index.taxonomy);
+  const readCars =
+    entry.cars === null ? Effect.succeed(null) : snapshots.readCars(reader, entry.cars);
+
+  // An unknown make costs no car list. Every other read starts at once.
+  const [taxonomy, stored, listedCars] = yield* Effect.all(
+    [
+      snapshots.readTaxonomy(reader, index.taxonomy),
+      snapshots.readContext(reader, entry.context),
+      activeRoute.filter.kind === "yard" ? readCars : Effect.succeed(null),
+    ],
+    { concurrency: 3 },
+  );
+
   const resolved = YardDetailRoute.resolve(activeRoute, taxonomy);
 
   if (renamedTo && mode === "canonical")
@@ -63,7 +75,6 @@ export const readYardPage = Effect.fnUntraced(function* (
       : HttpServerResponse.empty({ status: 404 });
 
   const now = yield* Clock.currentTimeMillis;
-  const stored = yield* snapshots.readContext(reader, entry.context);
 
   const listed = entry.hidden ? whileHidden(stored, now) : stored;
 
@@ -76,9 +87,11 @@ export const readYardPage = Effect.fnUntraced(function* (
   if (redirecting && mode !== "redirect-metadata")
     return HttpServerResponse.empty({ status: 308, headers: { location: resolved.canonical } });
 
-  if (entry.cars === null) return HttpServerResponse.empty({ status: 503 });
+  const cars = listedCars ?? (yield* readCars);
 
-  const { rows, bodyClasses } = yield* snapshots.readCars(reader, entry.cars);
+  if (cars === null) return HttpServerResponse.empty({ status: 503 });
+
+  const { rows, bodyClasses } = cars;
 
   // Its context was written while it was hidden, and it is not any more.
   const context =
