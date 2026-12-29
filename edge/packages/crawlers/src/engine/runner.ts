@@ -209,11 +209,19 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       retryLaterCount = 0,
       keepLifetime = false,
       lastRequestFinishedAtByLane?: Readonly<Record<string, number>> | undefined,
+      carriedOriginRequestTimes?: Readonly<Record<string, readonly number[]>> | undefined,
     ): EngineProgressV1<TState> => {
       const started = input.definition.start(input.priorState);
       const startedAt = keepLifetime ? progress.startedAt : now();
 
-      const base: EngineProgressV1<TState> = {
+      const originRequestTimes =
+        carriedOriginRequestTimes !== undefined && Object.keys(carriedOriginRequestTimes).length > 0
+          ? Object.fromEntries(
+              Object.entries(carriedOriginRequestTimes).map(([k, v]) => [k, [...v]]),
+            )
+          : undefined;
+
+      let base: EngineProgressV1<TState> = {
         version: 1,
         ...scope,
         startedAt,
@@ -242,7 +250,11 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         lastRequestFinishedAtByLane !== undefined &&
         Object.keys(lastRequestFinishedAtByLane).length > 0
       ) {
-        return { ...base, lastRequestFinishedAtByLane };
+        base = { ...base, lastRequestFinishedAtByLane };
+      }
+
+      if (originRequestTimes !== undefined) {
+        base = { ...base, originRequestTimes };
       }
 
       return base;
@@ -274,7 +286,7 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         emitWarning(
           `Cursor from day ${unpacked.day} discarded on day ${input.day}; restarting fresh.`,
         );
-        progress = fresh(0);
+        progress = fresh(0, 0, false, undefined, unpacked.originRequestTimes);
       } else {
         // SAFETY: sourceState was serialized from this SourceDefinition's TState.
         progress = { ...unpacked, sourceState: unpacked.sourceState as TState };
@@ -283,6 +295,7 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
 
     const checkLifetime = (
       lastByLane?: Readonly<Record<string, number>> | undefined,
+      liveOriginRequestTimes?: Readonly<Record<string, readonly number[]>> | undefined,
     ): "ok" | "restarted" | "expired-second" => {
       const t = now();
 
@@ -298,6 +311,7 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
           persistEndToStartPacing
             ? (lastByLane ?? progress.lastRequestFinishedAtByLane)
             : undefined,
+          liveOriginRequestTimes ?? progress.originRequestTimes,
         );
 
         return "restarted";
@@ -522,7 +536,7 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
     }
 
     while (state.pagesExecutedThisChunk < limits.maxPagesPerChunk) {
-      const midExpiry = checkLifetime(serializedLastByLane());
+      const midExpiry = checkLifetime(serializedLastByLane(), state.originRequestTimes);
 
       if (midExpiry === "restarted") {
         state = toStepState(progress);
@@ -602,7 +616,13 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
           );
 
           const cursor = yield* pack(
-            fresh(progress.restartsThisAttempt, nextRetries, true, serializedLastByLane()),
+            fresh(
+              progress.restartsThisAttempt,
+              nextRetries,
+              true,
+              serializedLastByLane(),
+              state.originRequestTimes,
+            ),
           );
 
           return ChunkRunOutcome.RetryLater({
@@ -633,7 +653,13 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         }
 
         const freshCursor = yield* pack(
-          fresh(progress.restartsThisAttempt, nextRetries, true, serializedLastByLane()),
+          fresh(
+            progress.restartsThisAttempt,
+            nextRetries,
+            true,
+            serializedLastByLane(),
+            state.originRequestTimes,
+          ),
         );
 
         return fail(freshCursor, exhaustedDetail);
@@ -677,6 +703,7 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
             progress.retryLaterCount + 1,
             true,
             serializedLastByLane(),
+            state.originRequestTimes,
           ),
         ),
         `Source ${input.definition.source} discovered zero yards.`,
@@ -705,7 +732,13 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       const nextRetries = progress.retryLaterCount + 1;
 
       const cursor = yield* pack(
-        fresh(progress.restartsThisAttempt, nextRetries, true, serializedLastByLane()),
+        fresh(
+          progress.restartsThisAttempt,
+          nextRetries,
+          true,
+          serializedLastByLane(),
+          state.originRequestTimes,
+        ),
       );
 
       if (

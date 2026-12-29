@@ -45,6 +45,7 @@ import {
   isVinlessBubbleCatalogRecord,
   parseArioDirectory,
   parseArioGroupedPage,
+  parseArioSearchRequestSlugs,
   parseAutorecyclerNameText,
   parseBubbleDetailsInitData,
   parseBubbleInventoryPage,
@@ -827,9 +828,10 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
       const apiKey = state.arioPublishableKey ?? ARIO_PUBLISHABLE_KEY;
 
       const expectedSlugs =
-        arioSearch.kind === "backfill" && arioSearch.slug !== undefined
+        parseArioSearchRequestSlugs(page.body) ??
+        (arioSearch.kind === "backfill" && arioSearch.slug !== undefined
           ? [arioSearch.slug]
-          : activeArioSlugsForOffset(state.arioYards, arioSearch.offset);
+          : activeArioSlugsForOffset(state.arioYards, arioSearch.offset));
 
       const parsed = parseArioGroupedPage(raw, expectedSlugs, arioSearch.offset);
       const nextArioYards = { ...state.arioYards };
