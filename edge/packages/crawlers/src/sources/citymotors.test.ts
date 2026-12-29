@@ -275,6 +275,7 @@ describe("City Motors source module", () => {
       make: "Chevrolet",
       sourceMake: "Chevrolette",
       model: "Corvette",
+      sourceModel: "Corvette",
       color: "Green/Yellow",
       stockNumber: null,
       imageUrl: `${ORIGIN}/wp-content/uploads/2025/07/old-corvette.jpg`,
@@ -383,13 +384,46 @@ describe("City Motors source module", () => {
       "WAUFFAFL7GA009764",
     ]);
     expect(byVin.get("1G1Y82D45L5118601")?.imageUrl).toBe(updatedPhoto);
+    expect(byVin.get("1G1Y82D45L5118601")?.sourceModel).toBe("Corvette");
     expect(byVin.get("3MW49FS01P8C90866")?.model).toBe("X5");
+    expect(byVin.get("3MW49FS01P8C90866")?.sourceModel).toBe("X5");
     expect(byVin.get("WAUFFAFL7GA009764")?.make).toBe("Audi");
   });
 
-  test("re-fetches carried donors within the 6-day UTC cohort so a Sold detail cannot stay live", async () => {
+  test("re-fetches carried donors within the 6-day UTC cohort, drops Sold cars from both vehicles and keptVehicles, and never holds the yard", async () => {
     const soldUrl = `${ORIGIN}/cars/2023-bmw-m340i/`;
-    const cards = [{ url: soldUrl, title: "2023 BMW M340i", imageUrl: null }];
+
+    const activeSpecs = [
+      {
+        url: `${ORIGIN}/cars/2020-corvette/`,
+        title: "2020 CORVETTE",
+        year: 2020,
+        make: "Chevrolette",
+        model: "Corvette",
+        vin: "1G1Y82D45L5118601",
+      },
+      {
+        url: `${ORIGIN}/cars/2023-audi-s4/`,
+        title: "2023 Audi S4",
+        year: 2023,
+        make: "Audi",
+        model: "S4",
+        vin: "WAUFFAFL7GA009764",
+      },
+      {
+        url: `${ORIGIN}/cars/2020-bmw-330i/`,
+        title: "2020 BMW 330i xDrive",
+        year: 2020,
+        make: "BMW",
+        model: "330i",
+        vin: "3MW5R1J02L8B10121",
+      },
+    ] as const;
+
+    const cards = [
+      { url: soldUrl, title: "2023 BMW M340i", imageUrl: null },
+      ...activeSpecs.map((s) => ({ url: s.url, title: s.title, imageUrl: null })),
+    ];
 
     const carriedSold: CensusVehicle = {
       source: "citymotors",
@@ -398,6 +432,7 @@ describe("City Motors source module", () => {
       make: "BMW",
       sourceMake: "BMW",
       model: "M340i",
+      sourceModel: "M340i",
       color: null,
       stockNumber: null,
       imageUrl: null,
@@ -420,14 +455,26 @@ describe("City Motors source module", () => {
       transmission: null,
     };
 
-    const priorState: PriorRunSnapshot = {
-      priorCountsByYard: new Map([["river-grove", 1]]),
-      priorVehiclesByYard: new Map([["river-grove", [carriedSold]]]),
-    };
+    const carriedActives: CensusVehicle[] = activeSpecs.map((s) => ({
+      ...carriedSold,
+      vin: s.vin,
+      year: s.year,
+      make: s.make,
+      sourceMake: s.make,
+      model: s.model,
+      sourceModel: s.model,
+      detailsUrl: s.url,
+    }));
 
-    let soldDetectedDays = 0;
+    let currentPriors: CensusVehicle[] = [carriedSold, ...carriedActives];
+    let soldDroppedDay: number | null = null;
 
     for (let dayOffset = 0; dayOffset < 6; dayOffset += 1) {
+      const priorState: PriorRunSnapshot = {
+        priorCountsByYard: new Map([["river-grove", currentPriors.length]]),
+        priorVehiclesByYard: new Map([["river-grove", currentPriors]]),
+      };
+
       const result = await Effect.runPromise(
         replayRecordedRun({
           definition: TEST_SOURCE,
@@ -451,20 +498,102 @@ describe("City Motors source module", () => {
                   statusText: "Sold",
                 }),
               ),
+              ...activeSpecs.map((s) =>
+                entry(
+                  s.url,
+                  makeDetailHtml({
+                    url: s.url,
+                    heading: s.title,
+                    year: String(s.year),
+                    make: s.make,
+                    model: s.model,
+                    vin: s.vin,
+                  }),
+                ),
+              ),
             ],
           },
         }),
       );
 
-      if (ChunkRunOutcome.$is("Failed")(result.finalOutcome)) {
-        soldDetectedDays += 1;
+      expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
+
+      if (!ChunkRunOutcome.$is("Complete")(result.finalOutcome)) return;
+
+      const outcome = result.finalOutcome.outcomes[0];
+      expect(outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)).toBe(true);
+
+      if (outcome === undefined || !VerifiedYardOutcomes.$is("AcceptedYard")(outcome)) return;
+
+      const soldPublished = result.vehicles.some((v) => v.vehicle.vin === "3MW49FS01P8C90866");
+      const soldKept = outcome.keptVehicles.some((k) => k.vin === "3MW49FS01P8C90866");
+
+      expect(soldKept).toBe(false);
+
+      if (!soldPublished && soldDroppedDay === null) {
+        soldDroppedDay = dayOffset;
       }
+
+      if (soldDroppedDay !== null) {
+        expect(soldPublished).toBe(false);
+        expect(soldKept).toBe(false);
+        expect(result.vehicles).toHaveLength(3);
+      }
+
+      const prevByVin = new Map(currentPriors.map((v) => [v.vin, v] as const));
+
+      const keptResolved = outcome.keptVehicles.flatMap((k) => {
+        const hit = prevByVin.get(k.vin);
+
+        return hit !== undefined ? [hit] : [];
+      });
+
+      currentPriors = [...result.vehicles.map((e) => e.vehicle), ...keptResolved];
     }
 
-    expect(soldDetectedDays).toBe(1);
+    expect(soldDroppedDay).not.toBeNull();
   });
 
-  test("fails closed on owner change, non-32 non-final page, non-Available status, and truncated HTML", async () => {
+  test("defers cleanly on a single HTTP 403 and resumes without restarting from page 1", async () => {
+    const card = {
+      url: `${ORIGIN}/cars/2023-bmw-m340i/`,
+      title: "2023 BMW M340i",
+      imageUrl: null,
+    };
+
+    const result = await Effect.runPromise(
+      replayRecordedRun({
+        definition: TEST_SOURCE,
+        recording: {
+          source: "citymotors",
+          day: DAY,
+          runId: "cm-403-defer",
+          pages: [
+            entry(CATALOG_URL, makeCatalogHtml([card])),
+            entry(card.url, "<html><body>challenge</body></html>", 403),
+            entry(
+              card.url,
+              makeDetailHtml({
+                url: card.url,
+                heading: "2023 BMW M340i",
+                year: "2023",
+                make: "BMW",
+                model: "M340i",
+                vin: "3MW49FS01P8C90866",
+              }),
+            ),
+          ],
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
+    expect(result.deferCount).toBe(1);
+    expect(result.requestsServed).toBe(3);
+    expect(result.vehicles).toHaveLength(1);
+  });
+
+  test("fails closed on owner change, non-32 non-final page, unknown status, and truncated HTML", async () => {
     const card = {
       url: `${ORIGIN}/cars/2023-bmw-m340i/`,
       title: "2023 BMW M340i",
@@ -484,7 +613,7 @@ describe("City Motors source module", () => {
         pages: [entry(CATALOG_URL, makeCatalogHtml([card], { page: 1, lastPage: 2 }))],
       },
       {
-        name: "detail status changed from Available",
+        name: "detail status changed to unrecognized value",
         pages: [
           entry(CATALOG_URL, makeCatalogHtml([card])),
           entry(
@@ -496,7 +625,7 @@ describe("City Motors source module", () => {
               make: "BMW",
               model: "M340i",
               vin: "3MW49FS01P8C90866",
-              statusText: "Sold",
+              statusText: "Pending Inspection",
             }),
           ),
         ],

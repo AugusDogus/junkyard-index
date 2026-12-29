@@ -281,7 +281,7 @@ describe("603 Auto Salvage source module", () => {
         path: "/parts-vehicles/2007-land-rover-lr3/",
         make: "Land",
         year: "2007",
-        heading: "Land Rover LR3",
+        heading: "Land Rover LR3 SILVER",
         image: refreshedPhoto,
       },
       {
@@ -298,8 +298,10 @@ describe("603 Auto Salvage source module", () => {
       vin: "SALAA25427A436770",
       year: 2007,
       make: "Land Rover",
-      model: "LR3",
-      color: "Silver",
+      sourceMake: "Land Rover",
+      model: "Discovery 3",
+      sourceModel: "Land Rover LR3",
+      color: "Silver (Paint Code: 737)",
       stockNumber: "STK200",
       imageUrl: `${ORIGIN}/wp-content/uploads/2026/03/lr3-old.jpg`,
       availableDate: null,
@@ -380,7 +382,10 @@ describe("603 Auto Salvage source module", () => {
     const byVin = new Map(result.vehicles.map((v) => [v.vehicle.vin, v.vehicle]));
     expect([...byVin.keys()].sort()).toEqual(["19XFA1F56AE036169", "SALAA25427A436770"]);
     expect(byVin.get("SALAA25427A436770")?.imageUrl).toBe(refreshedPhoto);
+    expect(byVin.get("SALAA25427A436770")?.model).toBe("Discovery 3");
+    expect(byVin.get("SALAA25427A436770")?.sourceModel).toBe("Land Rover LR3");
     expect(byVin.get("19XFA1F56AE036169")?.model).toBe("Accord");
+    expect(byVin.get("19XFA1F56AE036169")?.sourceModel).toBe("Accord");
 
     if (ChunkRunOutcome.$is("Complete")(result.finalOutcome)) {
       const outcome = result.finalOutcome.outcomes[0];
@@ -392,7 +397,7 @@ describe("603 Auto Salvage source module", () => {
     }
   });
 
-  test("re-fetches every carried donor within its 6-day UTC cohort so a sold car cannot stay live", async () => {
+  test("re-fetches carried donors within the 6-day UTC cohort and drops sold cars from both vehicles and keptVehicles across nights", async () => {
     const soldUrl = `${ORIGIN}/parts-vehicles/2007-land-rover-lr3/`;
 
     const activeSpecs = [
@@ -445,7 +450,9 @@ describe("603 Auto Salvage source module", () => {
       vin: "SALAA25427A436770",
       year: 2007,
       make: "Land Rover",
+      sourceMake: "Land Rover",
       model: "LR3",
+      sourceModel: "LR3",
       color: "Silver",
       stockNumber: "STK200",
       imageUrl: null,
@@ -473,19 +480,22 @@ describe("603 Auto Salvage source module", () => {
       vin: s.vin,
       year: Number(s.year),
       make: s.make,
+      sourceMake: s.make,
       model: s.model,
+      sourceModel: s.model,
       stockNumber: s.stock,
       detailsUrl: `${ORIGIN}${s.path}`,
     }));
 
-    const priorState: PriorRunSnapshot = {
-      priorCountsByYard: new Map([["plaistow", 1 + carriedActives.length]]),
-      priorVehiclesByYard: new Map([["plaistow", [carriedSold, ...carriedActives]]]),
-    };
-
-    let soldRefreshDays = 0;
+    let currentPriors: CensusVehicle[] = [carriedSold, ...carriedActives];
+    let soldDroppedDay: number | null = null;
 
     for (let dayOffset = 0; dayOffset < 6; dayOffset += 1) {
+      const priorState: PriorRunSnapshot = {
+        priorCountsByYard: new Map([["plaistow", currentPriors.length]]),
+        priorVehiclesByYard: new Map([["plaistow", currentPriors]]),
+      };
+
       const result = await Effect.runPromise(
         replayRecordedRun({
           definition: TEST_SOURCE,
@@ -525,12 +535,40 @@ describe("603 Auto Salvage source module", () => {
 
       expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
 
-      if (!result.vehicles.some((v) => v.vehicle.vin === "SALAA25427A436770")) {
-        soldRefreshDays += 1;
+      if (!ChunkRunOutcome.$is("Complete")(result.finalOutcome)) return;
+
+      const outcome = result.finalOutcome.outcomes[0];
+      expect(outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)).toBe(true);
+
+      if (outcome === undefined || !VerifiedYardOutcomes.$is("AcceptedYard")(outcome)) return;
+
+      const soldPublished = result.vehicles.some((v) => v.vehicle.vin === "SALAA25427A436770");
+      const soldKept = outcome.keptVehicles.some((k) => k.vin === "SALAA25427A436770");
+
+      expect(soldKept).toBe(false);
+
+      if (!soldPublished && soldDroppedDay === null) {
+        soldDroppedDay = dayOffset;
       }
+
+      if (soldDroppedDay !== null) {
+        expect(soldPublished).toBe(false);
+        expect(soldKept).toBe(false);
+        expect(result.vehicles).toHaveLength(3);
+      }
+
+      const prevByVin = new Map(currentPriors.map((v) => [v.vin, v] as const));
+
+      const keptResolved = outcome.keptVehicles.flatMap((k) => {
+        const hit = prevByVin.get(k.vin);
+
+        return hit !== undefined ? [hit] : [];
+      });
+
+      currentPriors = [...result.vehicles.map((e) => e.vehicle), ...keptResolved];
     }
 
-    expect(soldRefreshDays).toBe(1);
+    expect(soldDroppedDay).not.toBeNull();
   });
 
   test("defers cleanly on a single HTTP 403 and resumes without restarting from page 1", async () => {

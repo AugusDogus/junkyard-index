@@ -506,9 +506,11 @@ export interface ClaimedTotal {
 
 /**
  * Prior live inventory passed into a crawl run. Production DB loaders MUST
- * select `inventory.vehicle.source_make` and populate `CensusVehicle.sourceMake`
- * on prior vehicles so real-VIN loss checks match when decoded `make` differs
- * from raw yard make (for example `RAM` vs `Dodge`).
+ * select `inventory.vehicle.source_make` and `inventory.vehicle.source_model`
+ * and populate `CensusVehicle.sourceMake` and `CensusVehicle.sourceModel` on
+ * prior vehicles so real-VIN loss checks and warm incremental carry checks
+ * match when decoded `make` or `model` differs from raw yard text (for example
+ * `RAM` vs `Dodge` or `LF687` vs `PROSTAR`).
  */
 export interface PriorRunSnapshot {
   readonly priorCountsByYard: ReadonlyMap<string, number>;

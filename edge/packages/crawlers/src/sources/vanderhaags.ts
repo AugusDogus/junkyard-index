@@ -9,6 +9,7 @@ import {
   indexPriorDonorsByUrl,
   matchCarriedDonor,
   omitPendingEntry,
+  priorRawModel,
   requireCompleteHtml,
   type CarriedDonorRow,
 } from "../platforms/browser-incremental.ts";
@@ -520,7 +521,7 @@ function catalogMatchesPrior(donor: VanderHaagsDonorCard, prior: Engine.CensusVe
 
   const makeOk = makes.some((raw) => Engine.normalizeCanonicalMake(raw).toLowerCase() === cardMake);
 
-  return makeOk && catalogModelMatches(cardModel, prior.model);
+  return makeOk && catalogModelMatches(cardModel, priorRawModel(prior));
 }
 
 export const VANDERHAAGS_SOURCE: Engine.SourceDefinition<VanderHaagsRow, VanderHaagsState> = {
@@ -701,8 +702,11 @@ export const VANDERHAAGS_SOURCE: Engine.SourceDefinition<VanderHaagsRow, VanderH
 
     const expectedPrefix = (row.donor.title.split(" Parts Unit:")[0] ?? "").toUpperCase();
 
+    if (row.availability !== "available") {
+      return Engine.VehicleResult.rejected("Vander Haags donor unavailable (quantity 0).");
+    }
+
     if (
-      row.availability !== "available" ||
       vin === null ||
       vehicleInfo.toUpperCase() !== expectedPrefix ||
       makeLabel === undefined ||
@@ -713,9 +717,7 @@ export const VANDERHAAGS_SOURCE: Engine.SourceDefinition<VanderHaagsRow, VanderH
       year > 2100
     ) {
       return Engine.VehicleResult.rejected(
-        row.availability !== "available"
-          ? "Vander Haags donor unavailable (quantity 0)."
-          : "Invalid Vander Haags donor VIN or description.",
+        "Invalid Vander Haags donor VIN or description.",
         Engine.inventoryVin(rawVin, yearText) ?? undefined,
         {
           stockNumber: row.donor.stock,
@@ -733,6 +735,8 @@ export const VANDERHAAGS_SOURCE: Engine.SourceDefinition<VanderHaagsRow, VanderH
       year,
       make,
       model,
+      sourceMake: make,
+      sourceModel: model,
       color: Engine.normalizeCanonicalColor(row.fields["Color:"] ?? ""),
       stockNumber: row.donor.stock,
       imageUrl: row.donor.image,

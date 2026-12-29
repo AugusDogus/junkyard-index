@@ -92,39 +92,31 @@ export function isCohortRefreshDue(input: {
 
 const normAlnum = (value: string): string => value.toLowerCase().replace(/[^a-z0-9]/gu, "");
 
-const alnumTokens = (value: string): readonly string[] =>
-  value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/gu, " ")
-    .trim()
-    .split(/\s+/u)
-    .filter((token) => token.length >= 2);
+/**
+ * Returns the raw yard model to compare against catalog card titles, preferring
+ * `sourceModel` when populated so vPIC-decoded canonical models (for example
+ * `LF687` for `PROSTAR`) do not trigger false re-fetches.
+ */
+export function priorRawModel(prior: Engine.CensusVehicle): string {
+  return prior.sourceModel !== null &&
+    prior.sourceModel !== undefined &&
+    prior.sourceModel.trim().length > 0
+    ? prior.sourceModel
+    : prior.model;
+}
 
 /**
- * Checks whether a live catalog card's model text still agrees with a carried
- * prior vehicle's model. Allows suffix expansion (for example `F550` vs
- * `F550 Super Duty` or `GLC 300` vs `GLC-Class`), while rejecting retitled
- * listings (for example `CASCADIA` -> `ZZ999` or `Civic` -> `Accord`).
+ * Checks whether a live catalog card's raw model text matches a carried prior
+ * vehicle's raw model using exact normalized alphanumeric equality. Rejects
+ * series swaps (for example `F550 SUPER DUTY` vs `F650 SUPER DUTY`,
+ * `DURASTAR (4300)` vs `(4400)`, and `CASCADIA 125` vs `113`) while tolerating
+ * case and punctuation differences.
  */
 export function catalogModelMatches(cardModelText: string, priorModel: string): boolean {
   const cardNorm = normAlnum(cardModelText);
   const priorNorm = normAlnum(priorModel);
 
-  if (cardNorm.length === 0 || priorNorm.length === 0) return false;
-
-  if (cardNorm === priorNorm || cardNorm.includes(priorNorm) || priorNorm.includes(cardNorm)) {
-    return true;
-  }
-
-  const cardTokens = alnumTokens(cardModelText);
-  const priorTokens = alnumTokens(priorModel);
-
-  return priorTokens.some((pt) =>
-    cardTokens.some(
-      (ct) =>
-        ct === pt || (pt.length >= 3 && ct.startsWith(pt)) || (ct.length >= 3 && pt.startsWith(ct)),
-    ),
-  );
+  return cardNorm.length > 0 && priorNorm.length > 0 && cardNorm === priorNorm;
 }
 
 /**
