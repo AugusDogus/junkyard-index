@@ -430,7 +430,20 @@ function parseDetailAndAssess(raw: string, member: HagermanMember) {
   }
 
   if (reasons.length > 0 || vin === null) {
-    return { kind: "rejected" as const, vin, reason: reasons.join("; ") };
+    const parsedYear = /^\d{4}$/u.test(donorYear) ? Number(donorYear) : null;
+
+    return {
+      kind: "rejected" as const,
+      vin,
+      reason: reasons.join("; "),
+      context: {
+        stockNumber: member.stock ?? donorStock,
+        partialVin: donorVinRaw || null,
+        year: parsedYear,
+        make: scalarOk(donorMake) ? normalizeCanonicalMake(donorMake) : null,
+        model: scalarOk(donorModel) ? donorModel : null,
+      },
+    };
   }
 
   return {
@@ -454,6 +467,7 @@ export const HAGERMAN_SOURCE: SourceDefinition<HagermanDetailRow, HagermanState>
     baseUrl: ORIGIN,
     platform: "woocommerce",
     transport: "http",
+    userAgentProfile: "bot",
     limits: {
       spacingMs: documentedOverride(2_500, "Hagerman legacy 2.5s serial request gap."),
     },
@@ -523,7 +537,14 @@ export const HAGERMAN_SOURCE: SourceDefinition<HagermanDetailRow, HagermanState>
     if (assessed.kind === "rejected") {
       return {
         empty: { kind: "confirmed-empty" },
-        rejected: [{ yardCode: YARD.code, vin: assessed.vin, reason: assessed.reason }],
+        rejected: [
+          {
+            yardCode: YARD.code,
+            vin: assessed.vin,
+            reason: assessed.reason,
+            context: assessed.context,
+          },
+        ],
       };
     }
 

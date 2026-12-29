@@ -98,8 +98,29 @@ function stockFrame(code: "1074" | "1075", year: number, bodyText: string): Reco
   };
 }
 
+const NVPAP_LOW_FLOOR =
+  NVPAP_SOURCE.yards.kind === "static"
+    ? {
+        ...NVPAP_SOURCE,
+        yards: {
+          kind: "static" as const,
+          yards: NVPAP_SOURCE.yards.yards.map((y) => ({ ...y, initialMinimumCount: 1 })),
+        },
+      }
+    : NVPAP_SOURCE;
+
 describe("nvpap unified-engine source", () => {
-  test("verifies /contact.html once, checks broad controls, and enumerates both NV yards", async () => {
+  test("verifies /contact.html once, checks broad controls, enforces per-yard minimums, and enumerates both NV yards", async () => {
+    expect(NVPAP_SOURCE.site.userAgentProfile).toBe("bot");
+
+    if (NVPAP_SOURCE.yards.kind === "static") {
+      const floors = Object.fromEntries(
+        NVPAP_SOURCE.yards.yards.map((y) => [y.code, y.initialMinimumCount]),
+      );
+
+      expect(floors).toEqual({ "1074": 727, "1075": 365 });
+    }
+
     const lvRow = {
       make: "Honda",
       model: "Accord",
@@ -154,7 +175,7 @@ describe("nvpap unified-engine source", () => {
     const recording: RecordedRun = { source: "nvpap", day: DAY, runId: "nvpap-test", pages };
 
     const res = await Effect.runPromise(
-      replayRecordedRun({ definition: NVPAP_SOURCE, recording, maxChunks: 20 }),
+      replayRecordedRun({ definition: NVPAP_LOW_FLOOR, recording, maxChunks: 20 }),
     );
 
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
@@ -172,5 +193,29 @@ describe("nvpap unified-engine source", () => {
     expect(lv?.row).toBe("Row 14");
     expect(lv?.color).toBe("Red");
     expect(lv?.imageUrl).toBe(`${ORIGIN}/photos/preview_photos/L123456_left.JPG`);
+  });
+
+  test("fails closed on unknown yardCode instead of defaulting to 1074", () => {
+    expect(() =>
+      NVPAP_SOURCE.read(
+        {
+          key: "nvpap:9999:broad",
+          kind: "directory",
+          url: `${ORIGIN}/wp-json/pt1/v1/vehicle-stock`,
+          expectedMime: "text/html",
+          yardCode: "9999",
+        },
+        {
+          finalUrl: `${ORIGIN}/wp-json/pt1/v1/vehicle-stock`,
+          status: 200,
+          fetchedAt: Date.now(),
+          cache: { cfCacheStatus: null, ageSeconds: null },
+          contentType: "text/plain",
+          bytes: 0,
+          body: "",
+        },
+        { state: { pendingByYard: {}, emittedByYard: {} } },
+      ),
+    ).toThrow(/unknown yard code/iu);
   });
 });

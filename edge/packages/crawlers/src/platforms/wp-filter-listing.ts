@@ -9,6 +9,7 @@ import {
   type PageRequest,
   type RawRowObservation,
   type SourceDefinition,
+  type UserAgentProfile,
 } from "../engine/public.ts";
 import { buildWpYard, parseUsSlashDate, wpText, type WpYardConfig } from "./wp-html.ts";
 
@@ -47,6 +48,7 @@ export interface WpFilterListingConfig {
   readonly rejectDashPlaceholders: boolean;
   readonly maxYearMode: "2100" | "current-plus-1";
   readonly acceptLanguage?: string | undefined;
+  readonly userAgentProfile?: UserAgentProfile | undefined;
 }
 
 const AjaxEnvelopeSchema = Schema.Struct({
@@ -307,6 +309,7 @@ export function createWpFilterListingSource(
       baseUrl: config.origin,
       platform: "wp-filter-listing",
       transport: "http",
+      userAgentProfile: config.userAgentProfile,
       limits: {
         spacingMs: documentedOverride(
           10_000,

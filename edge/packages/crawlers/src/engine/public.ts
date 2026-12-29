@@ -62,7 +62,7 @@ export function documentedOverride<T>(value: T, reason: string): DocumentedOverr
   return { value, reason };
 }
 
-export type UserAgentProfile = "browser" | "bot" | "mozilla-minimal";
+export type UserAgentProfile = "browser" | "bot" | "mozilla-minimal" | "weller-bot";
 
 export type ChallengePolicy = "defer";
 
@@ -222,7 +222,7 @@ export const PageRequest = Schema.Struct({
     "application/pdf",
     "image/*",
   ]),
-  userAgentProfile: opt(Schema.Literals(["browser", "bot", "mozilla-minimal"])),
+  userAgentProfile: opt(Schema.Literals(["browser", "bot", "mozilla-minimal", "weller-bot"])),
   allowedStatuses: opt(Schema.Array(Schema.Int)),
   retryableStatuses: opt(Schema.Array(Schema.Int)),
   deferrableStatuses: opt(Schema.Array(Schema.Int)),

@@ -30,7 +30,7 @@ const YARDS = [
     lat: 30.33728017477757,
     lng: -81.7722659236203,
     websiteUrl: null,
-    initialMinimumCount: 1,
+    initialMinimumCount: 228,
   }),
   buildWpYard({
     source: "gopullit",
@@ -46,7 +46,7 @@ const YARDS = [
     lat: 33.96350977319068,
     lng: -84.18264502350434,
     websiteUrl: null,
-    initialMinimumCount: 1,
+    initialMinimumCount: 98,
   }),
   buildWpYard({
     source: "gopullit",
@@ -62,7 +62,7 @@ const YARDS = [
     lat: 34.2778019,
     lng: -83.78331,
     websiteUrl: null,
-    initialMinimumCount: 1,
+    initialMinimumCount: 82,
   }),
   buildWpYard({
     source: "gopullit",
@@ -78,7 +78,7 @@ const YARDS = [
     lat: 30.3883447,
     lng: -84.2765836,
     websiteUrl: null,
-    initialMinimumCount: 1,
+    initialMinimumCount: 92,
   }),
 ] as const;
 
@@ -106,9 +106,14 @@ const decodeInventoryPage = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Array(InventoryRecordSchema)),
 );
 
+type PendingEof =
+  | { readonly kind: "after-short"; readonly page: number }
+  | { readonly kind: "after-empty"; readonly page: number };
+
 type GopullitState = {
   readonly recordsProcessed: number;
   readonly recordsSkipped: number;
+  readonly pendingEof: PendingEof | null;
 };
 
 export interface GopullitRow {
@@ -176,6 +181,7 @@ function selectGalleryPhoto(
 
 export const GOPULLIT_SOURCE: SourceDefinition<GopullitRow, GopullitState> = {
   source: "gopullit",
+  identityMode: "vin-or-yard-id",
   yards: { kind: "static", yards: YARDS },
   site: {
     baseUrl: ORIGIN,
@@ -190,7 +196,7 @@ export const GOPULLIT_SOURCE: SourceDefinition<GopullitRow, GopullitState> = {
   },
   start: () => ({
     pages: [pageRequest(1)],
-    initialState: { recordsProcessed: 0, recordsSkipped: 0 },
+    initialState: { recordsProcessed: 0, recordsSkipped: 0, pendingEof: null },
   }),
   read(page, body, ctx) {
     const pageNum = Number(page.key.split(":").at(-1) ?? "0");
@@ -202,8 +208,47 @@ export const GOPULLIT_SOURCE: SourceDefinition<GopullitRow, GopullitState> = {
       );
     }
 
+    if (ctx.state.pendingEof !== null) {
+      if (records.length > 0) {
+        const label = ctx.state.pendingEof.kind === "after-short" ? "short" : "empty";
+
+        throw new Error(
+          `GO Pull-It returned ${records.length} records on page ${pageNum} after ${label} page ${ctx.state.pendingEof.page}.`,
+        );
+      }
+
+      if (ctx.state.recordsProcessed === 0) {
+        throw new Error("GO Pull-It returned an empty inventory catalog.");
+      }
+
+      if (ctx.state.recordsSkipped / ctx.state.recordsProcessed > MAX_INCOMPLETE_RATIO) {
+        throw new Error(
+          `GO Pull-It skipped ${ctx.state.recordsSkipped} incomplete records out of ${ctx.state.recordsProcessed} (>10%).`,
+        );
+      }
+
+      return {
+        cars: [],
+        empty: { kind: "confirmed-empty" },
+        state: ctx.state,
+      };
+    }
+
     if (pageNum === 1 && records.length === 0) {
       throw new Error("GO Pull-It returned an empty inventory catalog on page 1.");
+    }
+
+    if (records.length === 0) {
+      return {
+        cars: [],
+        empty: { kind: "confirmed-empty" },
+        next: [pageRequest(pageNum + 1)],
+        state: {
+          recordsProcessed: ctx.state.recordsProcessed,
+          recordsSkipped: ctx.state.recordsSkipped,
+          pendingEof: { kind: "after-empty", page: pageNum },
+        },
+      };
     }
 
     const recordsProcessed = ctx.state.recordsProcessed + records.length;
@@ -243,14 +288,15 @@ export const GOPULLIT_SOURCE: SourceDefinition<GopullitRow, GopullitState> = {
       }
 
       const rowLabel = record.location?.trim() ?? "";
+      const titleTrimmed = record.title.trim();
 
       cars.push({
         yardCode: yard.code,
-        identityKey: vinUpper,
+        identityKey: titleTrimmed.length > 0 ? titleTrimmed : vinUpper,
         row: {
           id: record.id,
           yardCode: yard.code,
-          title: record.title.trim(),
+          title: titleTrimmed,
           make: record.make,
           model: record.model.trim(),
           vin: vinUpper,
@@ -262,55 +308,68 @@ export const GOPULLIT_SOURCE: SourceDefinition<GopullitRow, GopullitState> = {
       });
     }
 
-    const isTerminal = records.length < PAGE_SIZE;
+    if (records.length < PAGE_SIZE) {
+      return {
+        cars,
+        empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
+        next: [pageRequest(pageNum + 1)],
+        state: {
+          recordsProcessed,
+          recordsSkipped,
+          pendingEof: { kind: "after-short", page: pageNum },
+        },
+      };
+    }
 
-    if (isTerminal) {
-      if (recordsProcessed === 0) {
-        throw new Error("GO Pull-It returned an empty inventory catalog.");
-      }
-
-      if (recordsSkipped / recordsProcessed > MAX_INCOMPLETE_RATIO) {
-        throw new Error(
-          `GO Pull-It skipped ${recordsSkipped} incomplete records out of ${recordsProcessed} (>10%).`,
-        );
-      }
-    } else if (pageNum >= MAX_CATALOG_PAGES) {
+    if (pageNum >= MAX_CATALOG_PAGES) {
       throw new Error(`GO Pull-It exceeded maximum catalog size of ${MAX_CATALOG_PAGES} pages.`);
     }
 
     return {
       cars,
       empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
-      next: isTerminal ? undefined : [pageRequest(pageNum + 1)],
-      state: { recordsProcessed, recordsSkipped },
+      next: [pageRequest(pageNum + 1)],
+      state: { recordsProcessed, recordsSkipped, pendingEof: null },
     };
   },
   toVehicle(row, yard) {
     const year = Number.parseInt(row.year, 10);
-    const vin = inventoryVin(row.vin, String(year));
+    const canonicalVin = inventoryVin(row.vin, String(year));
+    const stockNumber = row.title.length > 0 ? row.title : null;
+    const make = normalizeCanonicalMake(row.make);
 
-    if (vin === null || !Number.isInteger(year) || year <= 0 || row.model.length === 0) {
+    if (
+      !Number.isInteger(year) ||
+      year <= 0 ||
+      make.length === 0 ||
+      row.model.length === 0 ||
+      (canonicalVin === null && stockNumber === null)
+    ) {
       return VehicleResult.rejected(
-        vin === null ? "Non-canonical or truncated VIN." : "Invalid required YMM.",
+        canonicalVin === null && stockNumber === null
+          ? "Non-canonical VIN without yard stock number."
+          : "Invalid required YMM.",
         undefined,
         {
-          stockNumber: row.title.length > 0 ? row.title : null,
+          stockNumber,
           partialVin: row.vin,
           year: Number.isInteger(year) ? year : null,
-          make: normalizeCanonicalMake(row.make),
+          make: make || null,
           model: row.model || null,
         },
       );
     }
 
-    const stockNumber = row.title.length > 0 ? row.title : null;
-    const detailsUrl = new URL(`/inventory/${row.title.toLowerCase()}/`, ORIGIN).toString();
+    const detailsUrl =
+      stockNumber !== null
+        ? new URL(`/inventory/${stockNumber.toLowerCase()}/`, ORIGIN).toString()
+        : null;
 
     return VehicleResult.accepted({
       source: "gopullit",
-      vin,
+      vin: canonicalVin ?? row.vin,
       year,
-      make: normalizeCanonicalMake(row.make),
+      make,
       model: row.model,
       color: null,
       stockNumber,

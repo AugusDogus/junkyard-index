@@ -137,6 +137,8 @@ describe("cars4parts unified-engine source", () => {
     expect(res.vehicles[0]?.vehicle.stockNumber).toBe("A100");
     expect(res.vehicles[0]?.vehicle.color).toBe("Silver");
 
+    expect(CARS4PARTS_SOURCE.site.userAgentProfile).toBe("bot");
+
     if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
       const armington = res.finalOutcome.outcomes.find(
         (o) => VerifiedYardOutcomes.$is("AcceptedYard")(o) && o.yard.code === "armington",
@@ -144,5 +146,56 @@ describe("cars4parts unified-engine source", () => {
 
       expect(armington).toBeDefined();
     }
+  });
+
+  test("attaches stockNumber on rejected detail observations", async () => {
+    const donorUrl = `${ORIGIN}/inventory/2014-honda-accord/`;
+
+    const badDetailHtml = makeDetailHtml({
+      url: donorUrl,
+      title: "2014 Honda Accord",
+      subHeading: "Parting out 2014 Honda Accord",
+      branch: "Armington IL, Ph: 309-392-2000",
+      vin: "BAD",
+      stock: "A100",
+      color: "Silver",
+    });
+
+    const outcome = await CARS4PARTS_SOURCE.read(
+      {
+        key: `cars4parts:detail:${donorUrl}`,
+        kind: "detail",
+        url: donorUrl,
+        expectedMime: "text/html",
+        yardCode: "armington",
+      },
+      {
+        finalUrl: donorUrl,
+        status: 200,
+        fetchedAt: Date.now(),
+        cache: { cfCacheStatus: null, ageSeconds: null },
+        contentType: "text/html",
+        bytes: badDetailHtml.length,
+        body: badDetailHtml,
+      },
+      {
+        state: {
+          makes: ["Honda"],
+          totalPages: 1,
+          rowsByUrl: {
+            [donorUrl]: {
+              ymm: "2014 Honda Accord",
+              branchLabel: "Armington IL, Ph: 309-392-2000",
+              branch: "armington",
+              stock: "A100",
+              image: null,
+            },
+          },
+        },
+      },
+    );
+
+    expect(outcome.rejected?.length).toBe(1);
+    expect(outcome.rejected?.[0]?.context?.stockNumber).toBe("A100");
   });
 });

@@ -85,13 +85,15 @@ function contextHtml(yardCode: string): string {
   ].join("");
 }
 
-function ajaxBody(yardCode: string): string {
+function ajaxBody(yardCode: string, offset = 0): string {
+  const draw = offset / 100 + 1;
+
   return new URLSearchParams({
     action: "inventory",
     api_call: "getInventoryDatatablesArray",
     _ajax_nonce: `nonce${yardCode}`,
-    draw: "1",
-    start: "0",
+    draw: String(draw),
+    start: String(offset),
     length: "100",
     "params[yard_id]": yardCode,
     "params[year]": "false",
@@ -106,15 +108,17 @@ function ajaxBody(yardCode: string): string {
   }).toString();
 }
 
+const MINIMUM_BY_YARD = new Map<string, number>([
+  ["595", 124],
+  ["1189", 267],
+  ["232", 372],
+  ["265", 89],
+  ["298", 148],
+]);
+
 describe("rtp unified-engine source", () => {
-  test("discovers all 5 yards, publishes healthy yards, and holds an empty YardSmart sync (5764046c2)", async () => {
-    const vins = [
-      "1HGCM82633A100001",
-      "1FA6P8CF5H5100003",
-      "4T1BF1FK5EU100004",
-      "1N4AL3AP8DC100005",
-      "2HSCEAPR97C400001",
-    ];
+  test("discovers all 5 yards with per-yard minimums, publishes healthy yards, and holds an empty YardSmart sync (5764046c2)", async () => {
+    expect(RTP_SOURCE.site.userAgentProfile).toBe("bot");
 
     const pages: RecordedPageEntry[] = [];
 
@@ -135,52 +139,81 @@ describe("rtp unified-engine source", () => {
         bodyText: contextHtml(loc.code),
       });
 
-      // Simulate yard 298 hitting an empty YardSmart sync window (recordsTotal=0 on offset 0).
-      const payload =
-        loc.code === "298"
-          ? { draw: "1", recordsTotal: 0, recordsFiltered: 0, data: [] }
-          : {
-              draw: "1",
-              recordsTotal: 1,
-              recordsFiltered: 1,
-              data: [
-                {
-                  id: String(1000 + idx),
-                  yard_id: loc.code,
-                  stock_number: `20260000000${idx}`,
-                  year: "2015",
-                  make: "Honda",
-                  model: "CR-V/EX",
-                  color: "DARK BLUE",
-                  vin: vins[idx],
-                  yard_row: "A12",
-                  date_set: "2026-12-28 09:15:00",
-                  active: "1",
-                  status: "set",
-                  images: [{ full: `${ORIGIN}/yardsmart/${loc.code}/${1000 + idx}/1.jpg` }],
-                },
-              ],
-            };
+      if (loc.code === "298") {
+        // Simulate yard 298 hitting an empty YardSmart sync window (recordsTotal=0 on offset 0).
+        pages.push({
+          envelope: {
+            version: 1,
+            source: "rtp",
+            day: DAY,
+            runId: "rtp-test",
+            request: {
+              method: "POST",
+              url: `${ORIGIN}/wp-admin/admin-ajax.php`,
+              requestBody: ajaxBody(loc.code, 0),
+            },
+            response: {
+              status: 200,
+              finalUrl: `${ORIGIN}/wp-admin/admin-ajax.php`,
+              headers: { "content-type": "text/html; charset=UTF-8" },
+            },
+          },
+          bodyText: JSON.stringify({ draw: "1", recordsTotal: 0, recordsFiltered: 0, data: [] }),
+        });
+        continue;
+      }
 
-      pages.push({
-        envelope: {
-          version: 1,
-          source: "rtp",
-          day: DAY,
-          runId: "rtp-test",
-          request: {
-            method: "POST",
-            url: `${ORIGIN}/wp-admin/admin-ajax.php`,
-            requestBody: ajaxBody(loc.code),
+      const count = MINIMUM_BY_YARD.get(loc.code) ?? 100;
+
+      for (let offset = 0; offset < count; offset += 100) {
+        const batchLen = Math.min(100, count - offset);
+        const draw = offset / 100 + 1;
+
+        const data = Array.from({ length: batchLen }, (_, j) => {
+          const seq = offset + j;
+
+          return {
+            id: String(10000 + idx * 1000 + seq),
+            yard_id: loc.code,
+            stock_number: `2026${String(idx).padStart(2, "0")}${String(seq).padStart(6, "0")}`,
+            year: "2015",
+            make: "Honda",
+            model: "CR-V/EX",
+            color: "DARK BLUE",
+            vin: `1HGCM8263${idx}A${String(100000 + seq).slice(-6)}`,
+            yard_row: "A12",
+            date_set: "2026-12-28 09:15:00",
+            active: "1",
+            status: "set",
+            images: [{ full: `${ORIGIN}/yardsmart/${loc.code}/${10000 + idx * 1000 + seq}/1.jpg` }],
+          };
+        });
+
+        pages.push({
+          envelope: {
+            version: 1,
+            source: "rtp",
+            day: DAY,
+            runId: "rtp-test",
+            request: {
+              method: "POST",
+              url: `${ORIGIN}/wp-admin/admin-ajax.php`,
+              requestBody: ajaxBody(loc.code, offset),
+            },
+            response: {
+              status: 200,
+              finalUrl: `${ORIGIN}/wp-admin/admin-ajax.php`,
+              headers: { "content-type": "text/html; charset=UTF-8" },
+            },
           },
-          response: {
-            status: 200,
-            finalUrl: `${ORIGIN}/wp-admin/admin-ajax.php`,
-            headers: { "content-type": "text/html; charset=UTF-8" },
-          },
-        },
-        bodyText: JSON.stringify(payload),
-      });
+          bodyText: JSON.stringify({
+            draw: String(draw),
+            recordsTotal: count,
+            recordsFiltered: count,
+            data,
+          }),
+        });
+      }
     }
 
     const recording: RecordedRun = { source: "rtp", day: DAY, runId: "rtp-test", pages };
@@ -188,8 +221,7 @@ describe("rtp unified-engine source", () => {
     const res = await Effect.runPromise(replayRecordedRun({ definition: RTP_SOURCE, recording }));
 
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
-    expect(res.requestsServed).toBe(10);
-    expect(res.vehicles.length).toBe(4);
+    expect(res.vehicles.length).toBe(124 + 267 + 372 + 89);
 
     if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
       const accepted = res.finalOutcome.outcomes.filter(VerifiedYardOutcomes.$is("AcceptedYard"));
@@ -199,6 +231,10 @@ describe("rtp unified-engine source", () => {
       expect(kept.length).toBe(1);
       expect(kept[0]?.code).toBe("298");
       expect(kept[0]?.reason).toBe("unreadable-opening");
+
+      for (const acc of accepted) {
+        expect(acc.yard.initialMinimumCount).toBe(MINIMUM_BY_YARD.get(acc.yard.code) ?? -1);
+      }
     }
 
     const lex = res.vehicles.find((v) => v.vehicle.locationCode === "595")?.vehicle;

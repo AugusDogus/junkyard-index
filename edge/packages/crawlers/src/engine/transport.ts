@@ -102,6 +102,7 @@ const USER_AGENT_BY_PROFILE: Readonly<Record<UserAgentProfile, string>> = {
   browser: DEFAULT_UA,
   bot: "JunkyardIndex/1.0",
   "mozilla-minimal": "Mozilla/5.0",
+  "weller-bot": "Mozilla/5.0 (compatible; JunkyardIndexBot/1.0)",
 };
 
 const resolveUserAgent = (site: SiteConfig, page?: PageRequest): string =>

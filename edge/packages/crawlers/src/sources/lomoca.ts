@@ -103,6 +103,7 @@ const decodeSearchEnvelope = Schema.decodeUnknownSync(Schema.fromJsonString(Sear
 type LomocaState = {
   readonly nonce: string;
   readonly expectedTotal: number | null;
+  readonly seenIds: readonly string[];
 };
 
 export interface LomocaRow {
@@ -279,6 +280,7 @@ export const LOMOCA_SOURCE: SourceDefinition<LomocaRow, LomocaState> = {
     baseUrl: ORIGIN,
     platform: "wp-hny-rest",
     transport: "http",
+    userAgentProfile: "bot",
   },
   start: () => ({
     pages: [
@@ -296,7 +298,7 @@ export const LOMOCA_SOURCE: SourceDefinition<LomocaRow, LomocaState> = {
         yardCode: YARD.code,
       },
     ],
-    initialState: { nonce: "", expectedTotal: null },
+    initialState: { nonce: "", expectedTotal: null, seenIds: [] },
   }),
   read(page, body, ctx) {
     if (page.kind === "config-guard") {
@@ -308,7 +310,7 @@ export const LOMOCA_SOURCE: SourceDefinition<LomocaRow, LomocaState> = {
 
       return {
         next: [searchPageRequest(1, nonce)],
-        state: { nonce, expectedTotal: null },
+        state: { nonce, expectedTotal: null, seenIds: [] },
       };
     }
 
@@ -346,7 +348,7 @@ export const LOMOCA_SOURCE: SourceDefinition<LomocaRow, LomocaState> = {
       );
     }
 
-    const seenIds = new Set<string>();
+    const seenIds = new Set<string>(ctx.state.seenIds);
     const cars: RawRowObservation<LomocaRow>[] = [];
 
     for (const item of envelope.items) {
@@ -399,7 +401,7 @@ export const LOMOCA_SOURCE: SourceDefinition<LomocaRow, LomocaState> = {
       cars,
       empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
       next: pageNum < totalPages ? [searchPageRequest(pageNum + 1, ctx.state.nonce)] : undefined,
-      state: { nonce: ctx.state.nonce, expectedTotal: total },
+      state: { nonce: ctx.state.nonce, expectedTotal: total, seenIds: [...seenIds] },
     };
   },
   toVehicle(row, yard) {

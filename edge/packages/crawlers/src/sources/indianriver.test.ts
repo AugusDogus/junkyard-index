@@ -86,7 +86,7 @@ describe("indianriver unified-engine source", () => {
         bytes: catalogHtml.length,
         body: catalogHtml,
       },
-      { state: { expectedTotal: null } },
+      { state: { expectedTotal: null, seenIds: [], bufferedRows: [] } },
     );
 
     const dupRow = outcome.cars?.find((c) => c.row.vin === "1HGCM82633A100001")?.row;
@@ -94,6 +94,7 @@ describe("indianriver unified-engine source", () => {
 
     expect(dupRow?.availableDate).toBeNull();
     expect(singleRow?.availableDate).toBe("2026-12-28");
+    expect(INDIANRIVER_SOURCE.site.userAgentProfile).toBe("bot");
 
     if (ChunkRunOutcome.$is("Failed")(res.finalOutcome)) {
       const held = res.finalOutcome.outcomes.find(VerifiedYardOutcomes.$is("KeptYard"));
@@ -101,5 +102,136 @@ describe("indianriver unified-engine source", () => {
       expect(held?.reason).toBe("below-minimum-floor");
       expect(held?.observedCount).toBe(2);
     }
+  });
+
+  test("fails closed on cross-page repeated item IDs and resolves cross-page duplicate VIN date and YMM conflicts", async () => {
+    const ownerHtml = [
+      "<!doctype html><html><body>",
+      "<p>Visit the auto salvage yard of Indian River U-Pull-It 4600 45th St, Vero Beach, Florida 32967 (772) 569-1563</p>",
+      `<a href="${ORIGIN}/inventory-3/">Inventory</a>`,
+      "</body></html>",
+    ].join("");
+
+    const pageHref = (pageIdx: number) =>
+      `${ORIGIN}/inventory-3?inventory_page=${pageIdx}&status=0&status_all=0&status_label=Status&sort_label=Sort+By&categories=1&button=Search&search_label=Search+For&inventory_search=&sortby=inventory_number&sortdir=&inventory_sort_by=inventory_number&inventory_category_id=&inventory_status=`;
+
+    const pageUrl = (pageIdx: number) =>
+      pageIdx === 0
+        ? `${ORIGIN}/inventory-3/`
+        : `${ORIGIN}/inventory-3/?inventory_page=${pageIdx}&status=0&status_all=0&status_label=Status&sort_label=Sort+By&categories=1&button=Search&search_label=Search+For&inventory_search=&sortby=inventory_number&sortdir=&inventory_sort_by=inventory_number&inventory_category_id=&inventory_status=`;
+
+    const makeRow = (
+      id: number,
+      year: string,
+      make: string,
+      model: string,
+      vin: string,
+      arrival: string,
+    ) =>
+      `<tr class="wpinventory_item wpinventoryitem-${id}"><td class="inventory_year">${year}<td class="inventory_make">${make}<td class="inventory_model">${model}<td class="inventory_description">REF<td class="inventory_number">${vin}<td class="inventory_date_added">${arrival}<td class="inventory_name">Title</tr>`;
+
+    const makeCatalog = (pageIdx: number, total: number, rowsHtml: readonly string[]) => {
+      const start = pageIdx * 500 + 1;
+      const end = pageIdx * 500 + rowsHtml.length;
+
+      return [
+        "<!doctype html><html><body>",
+        '<table class="wpinventory_loop_all_table">',
+        "<thead><tr><th>Year:</th><th>Make:</th><th>Model:</th><th>Reference:</th><th>Row:</th><th>Arrival Date:</th><th>Name:</th></tr></thead>",
+        `<tbody>${rowsHtml.join("")}</tbody></table>`,
+        '<div class="wpinventory_pagination">',
+        `<span class="wpinventory_showing">Showing ${start} - ${end} of ${total} items</span>`,
+        pageIdx === 0
+          ? `<a class="page page_current" href="${pageHref(0)}">1</a><a class="page" href="${pageHref(1)}">2</a><a class="page page_next" href="${pageHref(1)}">&gt;</a>`
+          : `<a class="page page_prev" href="${pageHref(0)}">&lt;</a><a class="page" href="${pageHref(0)}">1</a><a class="page page_current" href="${pageHref(1)}">2</a>`,
+        "</div></body></html>",
+      ].join("");
+    };
+
+    const page0Rows = Array.from({ length: 500 }, (_, i) => {
+      if (i === 498) {
+        // Cross-page date conflict VIN.
+        return makeRow(499, "2014", "HONDA", "ACCORD", "1HGCM82633A100001", "11/19/2025");
+      }
+
+      if (i === 499) {
+        // Cross-page YMM conflict VIN.
+        return makeRow(500, "2015", "FORD", "FOCUS", "1FA6P8CF5H5100003", "12/01/2026");
+      }
+
+      return makeRow(
+        i + 1,
+        "2016",
+        "TOYOTA",
+        "CAMRY",
+        `4T1BF1FK5EU${String(200000 + i).slice(-6)}`,
+        "12/28/2026",
+      );
+    });
+
+    // 1. Cross-page repeated item ID (item 499 overlaps into page 1) fails closed.
+    const overlapRows = [
+      makeRow(499, "2014", "HONDA", "ACCORD", "1HGCM82633A100001", "11/19/2025"),
+      makeRow(501, "2017", "NISSAN", "ALTIMA", "1N4AL3AP8DC100005", "12/28/2026"),
+    ];
+
+    const overlapRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: INDIANRIVER_SOURCE,
+        recording: {
+          source: "indianriver",
+          day: DAY,
+          runId: "indianriver-overlap",
+          pages: [
+            htmlPage(`${ORIGIN}/`, ownerHtml),
+            htmlPage(pageUrl(0), makeCatalog(0, 502, page0Rows)),
+            htmlPage(pageUrl(1), makeCatalog(1, 502, overlapRows)),
+          ],
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(overlapRes.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(overlapRes.finalOutcome)) {
+      const held = overlapRes.finalOutcome.outcomes.find(VerifiedYardOutcomes.$is("KeptYard"));
+
+      expect(held?.detail).toContain("repeated item ID 499");
+    }
+
+    // 2. Cross-page duplicate VINs: date conflict -> null availableDate; YMM conflict -> both rejected.
+    const crossPageRows = [
+      makeRow(501, "2014", "HONDA", "ACCORD", "1HGCM82633A100001", "07/02/2026"),
+      makeRow(502, "2016", "FORD", "FUSION", "1FA6P8CF5H5100003", "12/01/2026"),
+    ];
+
+    const crossRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: INDIANRIVER_SOURCE,
+        recording: {
+          source: "indianriver",
+          day: DAY,
+          runId: "indianriver-crosspage-vin",
+          pages: [
+            htmlPage(`${ORIGIN}/`, ownerHtml),
+            htmlPage(pageUrl(0), makeCatalog(0, 502, page0Rows)),
+            htmlPage(pageUrl(1), makeCatalog(1, 502, crossPageRows)),
+          ],
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(crossRes.finalOutcome)).toBe(true);
+
+    const dateConflictCar = crossRes.vehicles.find(
+      (v) => v.vehicle.vin === "1HGCM82633A100001",
+    )?.vehicle;
+
+    expect(dateConflictCar).toBeDefined();
+    expect(dateConflictCar?.availableDate).toBeNull();
+
+    // Conflicting year/model VIN must NOT be published; both rows must be rejected.
+    expect(crossRes.vehicles.find((v) => v.vehicle.vin === "1FA6P8CF5H5100003")).toBeUndefined();
+    expect(crossRes.rejectedDetails.filter((r) => r.vin === "1FA6P8CF5H5100003").length).toBe(2);
   });
 });

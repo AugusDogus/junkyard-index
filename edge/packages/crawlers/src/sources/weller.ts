@@ -15,6 +15,7 @@ export const WELLER_SOURCE = createWpFilterListingSource({
   includeSourceMake: false,
   rejectDashPlaceholders: false,
   maxYearMode: "2100",
+  userAgentProfile: "weller-bot",
   yard: {
     code: "wyoming",
     name: "Weller Self Serve",

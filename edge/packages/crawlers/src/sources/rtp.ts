@@ -26,14 +26,38 @@ const MAX_YARD_RECORDS = 10_000;
 
 type RtpYardCode = "595" | "1189" | "232" | "265" | "298";
 
-const YARD_SPECS: Readonly<Record<RtpYardCode, { readonly home: string; readonly state: string }>> =
-  {
-    "595": { home: `${ORIGIN}/lexington-ky/rtp-pick-a-part/`, state: "KY" },
-    "1189": { home: `${ORIGIN}/maiden-nc/rtp-pick-a-part/`, state: "NC" },
-    "232": { home: `${ORIGIN}/hebron-ky/rtp-pick-a-part/`, state: "KY" },
-    "265": { home: `${ORIGIN}/louisville-ky/rtp-pick-a-part/`, state: "KY" },
-    "298": { home: `${ORIGIN}/savannah-tn/raceway-pik-a-part/`, state: "TN" },
-  };
+const YARD_SPECS: Readonly<
+  Record<
+    RtpYardCode,
+    { readonly home: string; readonly state: string; readonly initialMinimumCount: number }
+  >
+> = {
+  "595": {
+    home: `${ORIGIN}/lexington-ky/rtp-pick-a-part/`,
+    state: "KY",
+    initialMinimumCount: 124,
+  },
+  "1189": {
+    home: `${ORIGIN}/maiden-nc/rtp-pick-a-part/`,
+    state: "NC",
+    initialMinimumCount: 267,
+  },
+  "232": {
+    home: `${ORIGIN}/hebron-ky/rtp-pick-a-part/`,
+    state: "KY",
+    initialMinimumCount: 372,
+  },
+  "265": {
+    home: `${ORIGIN}/louisville-ky/rtp-pick-a-part/`,
+    state: "KY",
+    initialMinimumCount: 89,
+  },
+  "298": {
+    home: `${ORIGIN}/savannah-tn/raceway-pik-a-part/`,
+    state: "TN",
+    initialMinimumCount: 148,
+  },
+};
 
 const YARD_CODES: readonly RtpYardCode[] = ["595", "1189", "232", "265", "298"];
 
@@ -231,7 +255,7 @@ function parseYardContext(raw: string, yardCode: RtpYardCode): RtpYardContext {
     websiteUrl: loc.links.home,
     phone: loc.contact.phone.trim(),
     email: loc.contact.email.trim().length > 0 ? loc.contact.email.trim() : null,
-    initialMinimumCount: 1,
+    initialMinimumCount: expected.initialMinimumCount,
   });
 
   return { yard, nonce };
@@ -286,6 +310,7 @@ export const RTP_SOURCE: SourceDefinition<RtpRow, RtpState> = {
     baseUrl: ORIGIN,
     platform: "wp-yardsmart",
     transport: "http",
+    userAgentProfile: "bot",
   },
   start: () => ({
     pages: YARD_CODES.map((code) => ({

@@ -44,7 +44,7 @@ const YARD = buildWpYard({
   lat: 45.2116768,
   lng: -95.06669989999999,
   websiteUrl: `${ORIGIN}/`,
-  initialMinimumCount: 1,
+  initialMinimumCount: 95,
 });
 
 function parseCatalogPageNumber(raw: string): number | null {
@@ -400,12 +400,24 @@ function parseDetailAndAssess(raw: string, requestUrl: string, card: WooCardSumm
   ];
 
   if (summaries.length !== 1 || structuredParseErrors > 0) {
-    return {
-      kind: "rejected" as const,
-      reason: "Native product summary or structured JSON-LD changed.",
-      validVinClaims,
-    };
+    throw new Error(
+      `Rohner detail ${requestUrl} missing WooCommerce product summary or has invalid JSON-LD (summaries=${summaries.length}, jsonLdErrors=${structuredParseErrors}).`,
+    );
   }
+
+  const titleStocks = namedClaims.flatMap((c) =>
+    [...c.value.matchAll(/\(([a-z0-9-]+)\)/giu)].map((m) => m[1] ?? ""),
+  );
+
+  const stockRaw = singleOptional([...skuValues, ...titleStocks]);
+
+  const stockNumber =
+    stockRaw !== null &&
+    stockRaw.length <= 100 &&
+    !/[/?#]/u.test(stockRaw) &&
+    ![...stockRaw].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)
+      ? stockRaw
+      : null;
 
   const conflicts: string[] = [];
   const required: Record<string, string> = {};
@@ -425,11 +437,12 @@ function parseDetailAndAssess(raw: string, requestUrl: string, card: WooCardSumm
   const makeRaw = required.Make ?? "";
   const modelRaw = required.Model ?? "";
   const vin = inventoryVin(required.VIN ?? "", yearStr);
+  const parsedYear = /^\d{4}$/u.test(yearStr) ? Number(yearStr) : null;
 
   const requiredMissing =
-    !/^\d{4}$/u.test(yearStr) ||
-    Number(yearStr) < 1886 ||
-    Number(yearStr) > 2100 ||
+    parsedYear === null ||
+    parsedYear < 1886 ||
+    parsedYear > 2100 ||
     !usable(makeRaw) ||
     !usable(modelRaw) ||
     vin === null;
@@ -455,11 +468,20 @@ function parseDetailAndAssess(raw: string, requestUrl: string, card: WooCardSumm
     }
   }
 
+  const rejectContext = {
+    stockNumber,
+    partialVin: required.VIN || null,
+    year: parsedYear,
+    make: usable(makeRaw) ? normalizeCanonicalMake(makeRaw) : null,
+    model: usable(modelRaw) ? modelRaw : null,
+  };
+
   if (conflicts.length > 0 || requiredMissing || vin === null) {
     return {
       kind: "rejected" as const,
       reason: conflicts.length > 0 ? distinct(conflicts).join(" ") : "Missing or invalid VIN/YMM.",
       validVinClaims,
+      context: rejectContext,
     };
   }
 
@@ -472,6 +494,7 @@ function parseDetailAndAssess(raw: string, requestUrl: string, card: WooCardSumm
       kind: "rejected" as const,
       reason: "Native Vehicles category membership missing.",
       validVinClaims,
+      context: rejectContext,
     };
   }
 
@@ -486,20 +509,6 @@ function parseDetailAndAssess(raw: string, requestUrl: string, card: WooCardSumm
   if (isSoldRebuilder) {
     return { kind: "excluded" as const };
   }
-
-  const titleStocks = namedClaims.flatMap((c) =>
-    [...c.value.matchAll(/\(([a-z0-9-]+)\)/giu)].map((m) => m[1] ?? ""),
-  );
-
-  const stockRaw = singleOptional([...skuValues, ...titleStocks]);
-
-  const stockNumber =
-    stockRaw !== null &&
-    stockRaw.length <= 100 &&
-    !/[/?#]/u.test(stockRaw) &&
-    ![...stockRaw].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)
-      ? stockRaw
-      : null;
 
   const photo =
     galleryImages
@@ -631,6 +640,7 @@ export const ROHNER_SOURCE: SourceDefinition<RohnerDetailRow, RohnerState> = {
             yardCode: YARD.code,
             vin: assessed.validVinClaims.length === 1 ? (assessed.validVinClaims[0] ?? null) : null,
             reason: assessed.reason,
+            context: assessed.context,
           },
         ],
       };

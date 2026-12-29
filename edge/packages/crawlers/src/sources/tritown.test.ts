@@ -38,8 +38,23 @@ const CONTEXT_HTML = [
   "</body></html>",
 ].join("");
 
+const TRITOWN_LOW_FLOOR =
+  TRITOWN_SOURCE.yards.kind === "static"
+    ? {
+        ...TRITOWN_SOURCE,
+        yards: {
+          kind: "static" as const,
+          yards: TRITOWN_SOURCE.yards.yards.map((y) => ({ ...y, initialMinimumCount: 1 })),
+        },
+      }
+    : TRITOWN_SOURCE;
+
 describe("tritown unified-engine source", () => {
-  test("reads /cars/ once, paginates wpcm-ajax, maps make aliases, and rejects trashed URLs", async () => {
+  test("reads /cars/ once, paginates wpcm-ajax, maps make aliases, enforces 156 floor, and rejects trashed URLs", async () => {
+    if (TRITOWN_SOURCE.yards.kind === "static") {
+      expect(TRITOWN_SOURCE.yards.yards[0]?.initialMinimumCount).toBe(156);
+    }
+
     const ajaxUrl = `${ORIGIN}/?wpcm-ajax=get_vehicle_results&nonce=a1b2c3d4e5&page=1&sort=power_kw-asc`;
 
     const listings = [
@@ -79,7 +94,7 @@ describe("tritown unified-engine source", () => {
     };
 
     const res = await Effect.runPromise(
-      replayRecordedRun({ definition: TRITOWN_SOURCE, recording }),
+      replayRecordedRun({ definition: TRITOWN_LOW_FLOOR, recording }),
     );
 
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
@@ -91,6 +106,64 @@ describe("tritown unified-engine source", () => {
     expect(res.vehicles[0]?.vehicle.imageUrl).toBe(
       `${ORIGIN}/wp-content/uploads/2026/12/cruze.jpg`,
     );
+  });
+
+  test("fails closed when a later page repeats a donor listing from an earlier page", async () => {
+    const ajaxUrl1 = `${ORIGIN}/?wpcm-ajax=get_vehicle_results&nonce=a1b2c3d4e5&page=1&sort=power_kw-asc`;
+    const ajaxUrl2 = `${ORIGIN}/?wpcm-ajax=get_vehicle_results&nonce=a1b2c3d4e5&page=2&sort=power_kw-asc`;
+
+    const card = (slug: string, title: string, vin: string) =>
+      `<li class="wpcm-listings-item"><a href="${ORIGIN}/vehicle/${slug}/"><h3>${title}</h3><p>Row 1 Vin# ${vin}</p></a></li>`;
+
+    const page1Listings = [
+      card("2014-chevy-cruze", "2014 Chevy Cruze", "1HGCM82633A004352"),
+      card("2015-honda-accord", "2015 Honda Accord", "4T1BF1FK0EU100004"),
+      card("2016-honda-pilot", "2016 Honda Pilot", "1N4AL3AP0DC100005"),
+      card("2017-chevy-malibu", "2017 Chevy Malibu", "1G1ZB5ST8LF900001"),
+      card("2018-honda-civic", "2018 Honda Civic", "1FA6P8CFXH5100003"),
+    ].join("");
+
+    // Page 2 repeats 2014-chevy-cruze from page 1.
+    const page2Listings = card("2014-chevy-cruze", "2014 Chevy Cruze", "1HGCM82633A004352");
+
+    const recording: RecordedRun = {
+      source: "tritown",
+      day: DAY,
+      runId: "tritown-dup-page",
+      pages: [
+        page(`${ORIGIN}/cars/`, "text/html; charset=UTF-8", CONTEXT_HTML),
+        page(
+          ajaxUrl1,
+          "application/json; charset=UTF-8",
+          JSON.stringify({
+            listings: page1Listings,
+            pagination:
+              '<span class="page-numbers current">1</span><a data-page="2">2</a><a class="next" data-page="next">Next</a>',
+          }),
+        ),
+        page(
+          ajaxUrl2,
+          "application/json; charset=UTF-8",
+          JSON.stringify({
+            listings: page2Listings,
+            pagination:
+              '<a class="prev" data-page="prev">Prev</a><a data-page="1">1</a><span class="page-numbers current">2</span>',
+          }),
+        ),
+      ],
+    };
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({ definition: TRITOWN_LOW_FLOOR, recording }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(res.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(res.finalOutcome)) {
+      const held = res.finalOutcome.outcomes.find(VerifiedYardOutcomes.$is("KeptYard"));
+
+      expect(held?.detail).toContain("repeated donor listing");
+    }
   });
 
   test("fails closed when a non-terminal page is short", async () => {

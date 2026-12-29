@@ -103,5 +103,87 @@ describe("lomoca unified-engine source", () => {
         expect(mapped.vehicle.stockNumber).toBe("L-501");
       }
     }
+
+    expect(LOMOCA_SOURCE.site.userAgentProfile).toBe("bot");
+  });
+
+  test("fails closed when a later page repeats listing IDs from an earlier page", async () => {
+    const page1Items = Array.from({ length: 72 }, (_, idx) => ({
+      id: 1000 + idx,
+      html: makeCard(1000 + idx, "2018 Western Star 4700", "1HGCM82633A004352", `L-${idx}`),
+    }));
+
+    // Page 2 repeats listing id 1000 from page 1.
+    const page2Items = [
+      { id: 1000, html: makeCard(1000, "2018 Western Star 4700", "1HGCM82633A004352", "L-0") },
+    ];
+
+    const url1 = `${ORIGIN}/wp-json/hny/v1/products/search?object_type=truck&results_per_page=72&offset=1&orderby=date-desc`;
+    const url2 = `${ORIGIN}/wp-json/hny/v1/products/search?object_type=truck&results_per_page=72&offset=2&orderby=date-desc`;
+
+    const pages: RecordedPageEntry[] = [
+      {
+        envelope: {
+          version: 1,
+          source: "lomoca",
+          day: DAY,
+          runId: "lomoca-dup",
+          request: { method: "GET", url: `${ORIGIN}/trucks/`, requestBody: null },
+          response: {
+            status: 200,
+            finalUrl: `${ORIGIN}/trucks/`,
+            headers: { "content-type": "text/html; charset=UTF-8" },
+          },
+        },
+        bodyText:
+          '<html><body><script>var cfg = {"restNonce":"abcdef1234"};</script></body></html>',
+      },
+      {
+        envelope: {
+          version: 1,
+          source: "lomoca",
+          day: DAY,
+          runId: "lomoca-dup",
+          request: { method: "GET", url: url1, requestBody: null },
+          response: {
+            status: 200,
+            finalUrl: url1,
+            headers: { "content-type": "application/json; charset=UTF-8" },
+          },
+        },
+        bodyText: JSON.stringify({ offset: 1, total: 73, perPage: 72, items: page1Items }),
+      },
+      {
+        envelope: {
+          version: 1,
+          source: "lomoca",
+          day: DAY,
+          runId: "lomoca-dup",
+          request: { method: "GET", url: url2, requestBody: null },
+          response: {
+            status: 200,
+            finalUrl: url2,
+            headers: { "content-type": "application/json; charset=UTF-8" },
+          },
+        },
+        bodyText: JSON.stringify({ offset: 2, total: 73, perPage: 72, items: page2Items }),
+      },
+    ];
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: LOMOCA_SOURCE,
+        recording: { source: "lomoca", day: DAY, runId: "lomoca-dup", pages },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(res.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(res.finalOutcome)) {
+      const held = res.finalOutcome.outcomes.find(VerifiedYardOutcomes.$is("KeptYard"));
+
+      expect(held?.reason).not.toBe("below-minimum-floor");
+      expect(held?.detail).toContain("repeated listing id 1000");
+    }
   });
 });

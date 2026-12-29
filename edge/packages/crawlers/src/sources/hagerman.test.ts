@@ -98,8 +98,64 @@ describe("hagerman unified-engine source", () => {
     expect(res.vehicles[0]?.vehicle.imageUrl).toBe(photo);
     expect(res.vehicles[0]?.vehicle.stockNumber).toBe("T8012");
 
+    expect(HAGERMAN_SOURCE.site.userAgentProfile).toBe("bot");
+
     if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
       expect(res.finalOutcome.outcomes.some(VerifiedYardOutcomes.$is("AcceptedYard"))).toBe(true);
     }
+  });
+
+  test("attaches stockNumber on rejected detail observations", async () => {
+    const detailUrl = `${ORIGIN}/item/international/9200/dismantled-vehicles/1125862/1/8012/`;
+
+    const badDetailHtml = [
+      `<!doctype html><html><head><link rel="canonical" href="${detailUrl.slice(0, -1)}" /></head><body>`,
+      '<article id="post-72"><div class="e72-e18">',
+      '<div class="e72-e21">INTERNATIONAL 9200 2007 Dismantled Vehicles</div>',
+      '<div class="e72-e20">Tag #: T8012</div>',
+      '<div class="e72-e34">82891 Bud Draper Rd UMATILLA, OR</div>',
+      '<div class="e72-e43">Vehicle Make</div><div class="e72-e45">INTERNATIONAL</div>',
+      '<div class="e72-e43">Vehicle Model</div><div class="e72-e45">9200</div>',
+      '<div class="e72-e43">Year</div><div class="e72-e45">2007</div>',
+      '<div class="e72-e43">VIN</div><div class="e72-e45">SHORT</div>',
+      "</div></article></body></html>",
+    ].join("");
+
+    const outcome = await HAGERMAN_SOURCE.read(
+      {
+        key: "hagerman:detail:8012",
+        kind: "detail",
+        url: detailUrl,
+        expectedMime: "text/html",
+        yardCode: "umatilla",
+      },
+      {
+        finalUrl: detailUrl,
+        status: 200,
+        fetchedAt: Date.now(),
+        cache: { cfCacheStatus: null, ageSeconds: null },
+        contentType: "text/html",
+        bytes: badDetailHtml.length,
+        body: badDetailHtml,
+      },
+      {
+        state: {
+          membersByUrl: {
+            [detailUrl]: {
+              id: "8012",
+              url: detailUrl,
+              stock: "T8012",
+              title: "2007 INTERNATIONAL 9200 Dismantled Vehicles",
+              year: "2007",
+              make: "INTERNATIONAL",
+              model: "9200",
+            },
+          },
+        },
+      },
+    );
+
+    expect(outcome.rejected?.length).toBe(1);
+    expect(outcome.rejected?.[0]?.context?.stockNumber).toBe("T8012");
   });
 });
