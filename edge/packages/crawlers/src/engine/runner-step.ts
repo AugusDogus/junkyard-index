@@ -1026,6 +1026,29 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
       ctx.emitWarning(`Cache HIT without Age header for ${page.url} (${page.kind}); accepted.`);
     }
 
+    for (const warning of outcome.warnings ?? []) ctx.emitWarning(warning);
+
+    if (outcome.softBlocked !== undefined) {
+      if (outcome.state !== undefined) state.sourceState = outcome.state;
+
+      if (page.yardCode !== undefined) {
+        return isolateFailedPage(
+          ctx,
+          "transport-blocked",
+          outcome.softBlocked.reason,
+          "retry-later",
+        );
+      }
+
+      state.waiting.unshift(page);
+
+      return {
+        kind: "retry-later",
+        retryAfterMs: computeDeferredCooldownMs(outcome.softBlocked.retryAfterMs ?? null, limits),
+        reason: outcome.softBlocked.reason,
+      };
+    }
+
     for (const yard of outcome.discoveredYards ?? []) {
       if (!state.discoveredYards.some((e) => e.code === yard.code))
         state.discoveredYards.push(yard);

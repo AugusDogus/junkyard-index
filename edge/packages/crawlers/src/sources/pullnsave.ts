@@ -7,143 +7,175 @@ const DIRECTORY_AJAX_URL = "https://www.pullnsave.com/wp-admin/admin-ajax.php";
 const ZIP_GEO_BASE_URL = "https://api.zippopotam.us/us/";
 const PAGE_SIZE = 100;
 const MAX_CATALOG_PAGES = 1_000;
-const CHALLENGE_ATTEMPTS = 3;
+const CHALLENGE_ATTEMPTS_PER_CHUNK = 3;
 
-interface KnownPullNSaveYard {
-  readonly yardNumber: number;
+// Reviewed physical locations; eligibility still comes from #pns_yard, never an API row alone.
+const REVIEWED_YARDS = [
+  [
+    1,
+    "PNS-SLC",
+    "Salt Lake City",
+    "Salt Lake City",
+    "UT",
+    "Utah",
+    "84128",
+    "6980 W 2100 S",
+    40.72602,
+    -112.03428,
+  ],
+  [
+    2,
+    "PNS-PHX-SOUTH",
+    "Phoenix South",
+    "Phoenix",
+    "AZ",
+    "Arizona",
+    "85009",
+    "504 S 27th Ave",
+    33.4432201,
+    -112.1194517,
+  ],
+  [
+    3,
+    "PNS-GLENDALE",
+    "Glendale",
+    "Glendale",
+    "AZ",
+    "Arizona",
+    "85303",
+    "6841 W Northern Ave",
+    33.5520903,
+    -112.2064802,
+  ],
+  [
+    4,
+    "PNS-PHX-NORTH",
+    "Phoenix North",
+    "Phoenix",
+    "AZ",
+    "Arizona",
+    "85009",
+    "320 S 27th Ave",
+    33.4451272,
+    -112.1206582,
+  ],
+  [
+    5,
+    "PNS-GILBERT",
+    "Gilbert",
+    "Gilbert",
+    "AZ",
+    "Arizona",
+    "85233",
+    "623 N Cooper Rd",
+    33.3612596,
+    -111.8052413,
+  ],
+  [
+    6,
+    "PNS-SPRINGVILLE",
+    "Springville",
+    "Springville",
+    "UT",
+    "Utah",
+    "84663",
+    "615 W 1600 South",
+    40.1446158,
+    -111.6448188,
+  ],
+  [
+    7,
+    "PNS-TUCSON",
+    "Tucson",
+    "Tucson",
+    "AZ",
+    "Arizona",
+    "85756",
+    "6671 E Littletown Rd",
+    32.1341406,
+    -110.8529162,
+  ],
+  [
+    9,
+    "PNS-RIVERSIDE",
+    "Riverside",
+    "Riverside",
+    "CA",
+    "California",
+    "92507",
+    "1944 Spruce St",
+    33.9902029,
+    -117.3533075,
+  ],
+] as const;
+
+export const PULLNSAVE_KNOWN_YARDS = REVIEWED_YARDS.map(
+  ([yardNumber, code, label, city, state, stateName, postalCode, address, lat, lng]) => ({
+    yardNumber,
+    stateName,
+    yard: {
+      source: "pullnsave" as const,
+      code,
+      name: `Pull N Save - ${label}`,
+      operator: "Pull-N-Save" as const,
+      city,
+      state,
+      postalCode,
+      address,
+      lat,
+      lng,
+      phone: null,
+      email: null,
+      websiteUrl: null,
+    },
+  }),
+);
+
+function toYardDefinition(input: {
   readonly code: string;
   readonly name: string;
+  readonly address: string;
   readonly city: string;
   readonly state: string;
   readonly stateName: string;
   readonly postalCode: string;
-  readonly address: string;
-  readonly lat: number;
-  readonly lng: number;
-}
-
-// Verified metadata cache for known locations; eligibility still comes from #pns_yard.
-const KNOWN_YARDS: readonly KnownPullNSaveYard[] = [
-  {
-    yardNumber: 1,
-    code: "PNS-SLC",
-    name: "Pull N Save - Salt Lake City",
-    city: "Salt Lake City",
-    state: "UT",
-    stateName: "Utah",
-    postalCode: "84128",
-    address: "6980 W 2100 S",
-    lat: 40.72602,
-    lng: -112.03428,
-  },
-  {
-    yardNumber: 2,
-    code: "PNS-PHX-SOUTH",
-    name: "Pull N Save - Phoenix South",
-    city: "Phoenix",
-    state: "AZ",
-    stateName: "Arizona",
-    postalCode: "85009",
-    address: "504 S 27th Ave",
-    lat: 33.4432201,
-    lng: -112.1194517,
-  },
-  {
-    yardNumber: 3,
-    code: "PNS-GLENDALE",
-    name: "Pull N Save - Glendale",
-    city: "Glendale",
-    state: "AZ",
-    stateName: "Arizona",
-    postalCode: "85303",
-    address: "6841 W Northern Ave",
-    lat: 33.5520903,
-    lng: -112.2064802,
-  },
-  {
-    yardNumber: 4,
-    code: "PNS-PHX-NORTH",
-    name: "Pull N Save - Phoenix North",
-    city: "Phoenix",
-    state: "AZ",
-    stateName: "Arizona",
-    postalCode: "85009",
-    address: "320 S 27th Ave",
-    lat: 33.4451272,
-    lng: -112.1206582,
-  },
-  {
-    yardNumber: 5,
-    code: "PNS-GILBERT",
-    name: "Pull N Save - Gilbert",
-    city: "Gilbert",
-    state: "AZ",
-    stateName: "Arizona",
-    postalCode: "85233",
-    address: "623 N Cooper Rd",
-    lat: 33.3612596,
-    lng: -111.8052413,
-  },
-  {
-    yardNumber: 6,
-    code: "PNS-SPRINGVILLE",
-    name: "Pull N Save - Springville",
-    city: "Springville",
-    state: "UT",
-    stateName: "Utah",
-    postalCode: "84663",
-    address: "615 W 1600 South",
-    lat: 40.1446158,
-    lng: -111.6448188,
-  },
-  {
-    yardNumber: 7,
-    code: "PNS-TUCSON",
-    name: "Pull N Save - Tucson",
-    city: "Tucson",
-    state: "AZ",
-    stateName: "Arizona",
-    postalCode: "85756",
-    address: "6671 E Littletown Rd",
-    lat: 32.1341406,
-    lng: -110.8529162,
-  },
-  {
-    yardNumber: 9,
-    code: "PNS-RIVERSIDE",
-    name: "Pull N Save - Riverside",
-    city: "Riverside",
-    state: "CA",
-    stateName: "California",
-    postalCode: "92507",
-    address: "1944 Spruce St",
-    lat: 33.9902029,
-    lng: -117.3533075,
-  },
-];
-
-function toYardDefinition(yard: Omit<KnownPullNSaveYard, "yardNumber">): Engine.YardDefinition {
+  readonly lat: number | null;
+  readonly lng: number | null;
+}): Engine.YardDefinition {
   return {
-    code: yard.code,
-    name: yard.name,
+    code: input.code,
+    name: input.name,
     operator: "Pull-N-Save",
-    address: yard.address,
-    city: yard.city,
-    state: yard.state,
-    stateName: yard.stateName,
-    postalCode: yard.postalCode,
-    lat: yard.lat,
-    lng: yard.lng,
+    address: input.address,
+    city: input.city,
+    state: input.state,
+    stateName: input.stateName,
+    postalCode: input.postalCode,
+    lat: input.lat,
+    lng: input.lng,
     websiteUrl: null,
     phone: null,
     email: null,
-    service: Engine.YardService.resolve("pullnsave", yard.code),
+    service: Engine.YardService.resolve("pullnsave", input.code),
     initialMinimumCount: 1,
   };
 }
 
 const KNOWN_YARDS_BY_NUMBER = new Map<number, Engine.YardDefinition>(
-  KNOWN_YARDS.map((yard) => [yard.yardNumber, toYardDefinition(yard)]),
+  PULLNSAVE_KNOWN_YARDS.map(({ yardNumber, stateName, yard }) => [
+    yardNumber,
+    toYardDefinition({
+      code: yard.code,
+      name: yard.name,
+      address: yard.address,
+      city: yard.city,
+      state: yard.state,
+      stateName,
+      postalCode: yard.postalCode,
+      lat: yard.lat,
+      lng: yard.lng,
+    }),
+  ]),
 );
 
 const optNullStr = Engine.Schema.optionalKey(Engine.Schema.NullOr(Engine.Schema.String));
@@ -164,6 +196,12 @@ const PullNSaveVehicleSchema = Engine.Schema.Struct({
 });
 
 type PullNSaveVehicle = typeof PullNSaveVehicleSchema.Type;
+
+interface PullNSaveRow {
+  readonly record: PullNSaveVehicle;
+  readonly centroidLat: number | null;
+  readonly centroidLng: number | null;
+}
 
 const decodeSearchPage = Engine.Schema.decodeUnknownSync(
   Engine.Schema.fromJsonString(Engine.Schema.Array(PullNSaveVehicleSchema)),
@@ -213,9 +251,19 @@ type PendingYardGeo = {
   readonly postalCode: string;
 };
 
+type CentroidCoords = {
+  readonly lat: number;
+  readonly lng: number;
+};
+
 type PullNSaveState = {
+  readonly challengeAttempts: number;
+  readonly directorySeq: number;
   readonly yardCodesByNumber: Readonly<Record<string, string>>;
+  readonly unresolvedYardNumbers: readonly number[];
   readonly pendingGeoByKey: Readonly<Record<string, PendingYardGeo>>;
+  readonly discoveredCentroidByCode: Readonly<Record<string, CentroidCoords>>;
+  readonly skippedByStore: Readonly<Record<string, number>>;
 };
 
 function optionalText(value: string | null | undefined): string | null {
@@ -236,6 +284,21 @@ function parseReceivedDate(value: string | null | undefined): string | null {
 
 function buildImageUrl(stockId: string, order: number): string {
   return `${API_ORIGIN}/v1/Vehicles/Images/StockId/${encodeURIComponent(stockId)}/OrderId/${order}`;
+}
+
+function resolveVin(rawVin: string, yearStr: string): string | null {
+  const direct = Engine.inventoryVin(rawVin, yearStr);
+
+  if (direct !== null && !/^(.)\1+$/u.test(direct)) return direct;
+
+  // Repair 17-char O/Q->0 and I->1 staff typos strictly when the repaired VIN passes ISO 3779.
+  if (rawVin.length === 17 && /[IOQ]/u.test(rawVin)) {
+    const repaired = rawVin.replaceAll("O", "0").replaceAll("Q", "0").replaceAll("I", "1");
+
+    return Engine.inventoryVinWithCheckDigit(repaired, yearStr);
+  }
+
+  return null;
 }
 
 function isSiteGroundChallenge(html: string): boolean {
@@ -313,11 +376,12 @@ function parseYardList(html: string) {
   return { nonce, yardNumbers: positiveIds };
 }
 
-const directoryPage = (attempt: number): Engine.PageRequest => ({
-  key: `pullnsave:directory:${attempt}`,
+const directoryPage = (seq: number): Engine.PageRequest => ({
+  key: `pullnsave:directory:${seq}`,
   kind: "directory",
   url: INVENTORY_PAGE_URL,
   expectedMime: "text/html",
+  userAgentProfile: "bot",
 });
 
 const yardMetaPage = (yardNumber: number, nonce: string): Engine.PageRequest => ({
@@ -340,6 +404,8 @@ const yardMetaPage = (yardNumber: number, nonce: string): Engine.PageRequest => 
     radius: "0",
   }).toString(),
   expectedMime: "application/json",
+  allowedContentTypes: ["text/html", "text/plain"],
+  userAgentProfile: "bot",
 });
 
 const yardGeoPage = (yardNumber: number, zip5: string): Engine.PageRequest => ({
@@ -367,22 +433,43 @@ function parseKeySuffixNumber(key: string, prefix: string): number {
   return Number(raw);
 }
 
+function addUnresolved(state: PullNSaveState, yardNumber: number): readonly number[] {
+  return state.unresolvedYardNumbers.includes(yardNumber)
+    ? state.unresolvedYardNumbers
+    : [...state.unresolvedYardNumbers, yardNumber];
+}
+
 function readDirectory(
-  attempt: number,
   body: Engine.PageBody,
-): Engine.ReadOutcome<PullNSaveVehicle, PullNSaveState> {
+  state: PullNSaveState,
+): Engine.ReadOutcome<PullNSaveRow, PullNSaveState> {
   if (body.status === 206) {
     throw new Error("Partial public yard list; eligibility cannot be verified.");
   }
 
   if (isSiteGroundChallenge(body.body)) {
-    if (attempt + 1 < CHALLENGE_ATTEMPTS) {
-      return { next: [directoryPage(attempt + 1)] };
+    const attempts = state.challengeAttempts + 1;
+
+    if (attempts < CHALLENGE_ATTEMPTS_PER_CHUNK) {
+      return {
+        next: [directoryPage(state.directorySeq)],
+        state: {
+          ...state,
+          challengeAttempts: attempts,
+          directorySeq: state.directorySeq + 1,
+        },
+      };
     }
 
-    throw new Error(
-      `Pull-N-Save public inventory page returned a SiteGround bot challenge instead of the yard selector on all ${CHALLENGE_ATTEMPTS} attempts. This is a transient block on the request, not a site or parser change; no catalog was accepted and prior inventory is unchanged.`,
-    );
+    return {
+      softBlocked: {
+        reason: `Pull-N-Save public inventory page returned a SiteGround bot challenge instead of the yard selector on all ${CHALLENGE_ATTEMPTS_PER_CHUNK} attempts; deferring chunk and preserving prior inventory.`,
+      },
+      state: {
+        ...state,
+        challengeAttempts: 0,
+      },
+    };
   }
 
   let parsed: ReturnType<typeof parseYardList>;
@@ -414,8 +501,13 @@ function readDirectory(
     discoveredYards,
     next: [...metaRequests, searchPage(1)],
     state: {
+      ...state,
+      challengeAttempts: 0,
       yardCodesByNumber,
+      unresolvedYardNumbers: [],
       pendingGeoByKey: {},
+      discoveredCentroidByCode: {},
+      skippedByStore: {},
     },
   };
 }
@@ -424,16 +516,27 @@ function readYardMeta(
   yardNumber: number,
   body: Engine.PageBody,
   state: PullNSaveState,
-): Engine.ReadOutcome<PullNSaveVehicle, PullNSaveState> {
+): Engine.ReadOutcome<PullNSaveRow, PullNSaveState> {
+  const unresolvedOutcome = (reason: string): Engine.ReadOutcome<PullNSaveRow, PullNSaveState> => ({
+    warnings: [
+      `Pull-N-Save yard ${yardNumber}: could not resolve metadata (${reason}). Known yards continue.`,
+    ],
+    state: { ...state, unresolvedYardNumbers: addUnresolved(state, yardNumber) },
+  });
+
   let response: ReturnType<typeof decodeDirectoryResponse>;
 
   try {
     response = decodeDirectoryResponse(body.body);
-  } catch {
-    return {};
+  } catch (cause) {
+    return unresolvedOutcome(
+      `invalid JSON payload: ${cause instanceof Error ? cause.message : String(cause)}`,
+    );
   }
 
-  if (!response.success) return {};
+  if (!response.success) {
+    return unresolvedOutcome("admin-ajax returned success=false");
+  }
 
   const entry = response.data.find(
     (row) =>
@@ -460,12 +563,16 @@ function readYardMeta(
     !postalCode ||
     !/^\d{5}(?:-\d{4})?$/u.test(postalCode)
   ) {
-    return {};
+    return unresolvedOutcome(
+      "public inventory did not identify name, city/state, address, and ZIP",
+    );
   }
 
   const region = Engine.Region.fromAbbr(stateAbbr);
 
-  if (region === null) return {};
+  if (region === null) {
+    return unresolvedOutcome(`unrecognized state "${stateAbbr}"`);
+  }
 
   const geoReq = yardGeoPage(yardNumber, postalCode.slice(0, 5));
 
@@ -495,30 +602,44 @@ function readYardGeo(
   pageKey: string,
   body: Engine.PageBody,
   state: PullNSaveState,
-): Engine.ReadOutcome<PullNSaveVehicle, PullNSaveState> {
+): Engine.ReadOutcome<PullNSaveRow, PullNSaveState> {
   const pending = state.pendingGeoByKey[pageKey];
 
   if (pending === undefined) return {};
+
+  const { [pageKey]: _removed, ...restPending } = state.pendingGeoByKey;
+
+  const failGeo = (reason: string): Engine.ReadOutcome<PullNSaveRow, PullNSaveState> => ({
+    warnings: [
+      `Pull-N-Save yard ${pending.yardNumber}: ZIP geocode failed (${reason}). Known yards continue.`,
+    ],
+    state: {
+      ...state,
+      unresolvedYardNumbers: addUnresolved(state, pending.yardNumber),
+      pendingGeoByKey: restPending,
+    },
+  });
 
   let parsed: ReturnType<typeof decodeZipGeo>;
 
   try {
     parsed = decodeZipGeo(body.body);
-  } catch {
-    return {};
+  } catch (cause) {
+    return failGeo(`invalid JSON: ${cause instanceof Error ? cause.message : String(cause)}`);
   }
 
   const place = parsed.places[0];
 
-  if (place === undefined) return {};
+  if (place === undefined) return failGeo("no places returned");
 
   const lat = Number.parseFloat(place.latitude);
   const lng = Number.parseFloat(place.longitude);
 
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
-    return {};
+    return failGeo("out-of-range coordinates");
   }
 
+  // ZIP centroids support vehicle distance search, not precise yard entrances.
   const yard = toYardDefinition({
     code: pending.code,
     name: pending.name,
@@ -527,11 +648,9 @@ function readYardGeo(
     state: pending.state,
     stateName: pending.stateName,
     postalCode: pending.postalCode,
-    lat,
-    lng,
+    lat: null,
+    lng: null,
   });
-
-  const { [pageKey]: _removed, ...restPending } = state.pendingGeoByKey;
 
   return {
     discoveredYards: [yard],
@@ -542,15 +661,42 @@ function readYardGeo(
         [String(pending.yardNumber)]: yard.code,
       },
       pendingGeoByKey: restPending,
+      discoveredCentroidByCode: {
+        ...state.discoveredCentroidByCode,
+        [yard.code]: { lat, lng },
+      },
     },
   };
+}
+
+function buildSkippedStoreWarnings(state: PullNSaveState): readonly string[] {
+  const unresolvedSet = new Set(state.unresolvedYardNumbers);
+  const warnings: string[] = [];
+
+  for (const [storeKey, count] of Object.entries(state.skippedByStore).sort(
+    ([a], [b]) => Number(a) - Number(b),
+  )) {
+    const storeNumber = Number(storeKey);
+
+    if (unresolvedSet.has(storeNumber)) {
+      warnings.push(
+        `Pull-N-Save yard ${storeNumber}: skipped ${count} vehicles because the yard location could not be resolved. Known yards continue.`,
+      );
+    } else {
+      warnings.push(
+        `Pull-N-Save yard ${storeNumber}: skipped ${count} vehicles because it is not listed in the current public inventory selector.`,
+      );
+    }
+  }
+
+  return warnings;
 }
 
 function readSearchPage(
   pageNumber: number,
   body: Engine.PageBody,
   state: PullNSaveState,
-): Engine.ReadOutcome<PullNSaveVehicle, PullNSaveState> {
+): Engine.ReadOutcome<PullNSaveRow, PullNSaveState> {
   const records = decodeSearchPage(body.body);
 
   if (records.length > PAGE_SIZE) {
@@ -564,7 +710,11 @@ function readSearchPage(
       throw new Error("Pull-N-Save returned an empty inventory catalog.");
     }
 
-    return { empty: { kind: "confirmed-empty" } };
+    const warnings = buildSkippedStoreWarnings(state);
+
+    return warnings.length > 0
+      ? { empty: { kind: "confirmed-empty" }, warnings }
+      : { empty: { kind: "confirmed-empty" } };
   }
 
   let next: readonly Engine.PageRequest[] | undefined;
@@ -579,30 +729,48 @@ function readSearchPage(
     next = [searchPage(pageNumber + 1)];
   }
 
-  const cars: Engine.RawRowObservation<PullNSaveVehicle>[] = [];
+  const cars: Engine.RawRowObservation<PullNSaveRow>[] = [];
+  let skippedUpdated = false;
+  const skippedByStore = { ...state.skippedByStore };
 
   for (const [index, record] of records.entries()) {
-    const yardCode = state.yardCodesByNumber[String(record.astStoreNumber)];
+    const storeKey = String(record.astStoreNumber);
+    const yardCode = state.yardCodesByNumber[storeKey];
 
-    if (yardCode === undefined) continue;
+    if (yardCode === undefined) {
+      skippedByStore[storeKey] = (skippedByStore[storeKey] ?? 0) + 1;
+      skippedUpdated = true;
+      continue;
+    }
 
+    const centroid = state.discoveredCentroidByCode[yardCode];
     const vin = record.vin?.trim().toUpperCase() ?? "";
     const stock = record.stockId.trim();
     const identityKey = vin || stock || `p${pageNumber}-r${index}`;
-    cars.push({ yardCode, identityKey, row: record });
+
+    cars.push({
+      yardCode,
+      identityKey,
+      row: {
+        record,
+        centroidLat: centroid?.lat ?? null,
+        centroidLng: centroid?.lng ?? null,
+      },
+    });
   }
 
-  if (cars.length === 0) {
-    return next !== undefined
-      ? { empty: { kind: "confirmed-empty" }, next }
-      : { empty: { kind: "confirmed-empty" } };
-  }
+  const nextState = skippedUpdated ? { ...state, skippedByStore } : undefined;
+  const rawWarnings = next === undefined ? buildSkippedStoreWarnings(nextState ?? state) : [];
+  const warnings = rawWarnings.length > 0 ? rawWarnings : undefined;
 
-  return next !== undefined ? { cars, next } : { cars };
+  return cars.length === 0
+    ? { empty: { kind: "confirmed-empty" }, next, warnings, state: nextState }
+    : { cars, next, warnings, state: nextState };
 }
 
-export const PULLNSAVE_SOURCE: Engine.SourceDefinition<PullNSaveVehicle, PullNSaveState> = {
+export const PULLNSAVE_SOURCE: Engine.SourceDefinition<PullNSaveRow, PullNSaveState> = {
   source: "pullnsave",
+  identityMode: "vin-or-yard-id",
   yards: { kind: "discovered" },
   site: {
     baseUrl: API_ORIGIN,
@@ -612,13 +780,18 @@ export const PULLNSAVE_SOURCE: Engine.SourceDefinition<PullNSaveVehicle, PullNSa
   start: () => ({
     pages: [directoryPage(0)],
     initialState: {
+      challengeAttempts: 0,
+      directorySeq: 1,
       yardCodesByNumber: {},
+      unresolvedYardNumbers: [],
       pendingGeoByKey: {},
+      discoveredCentroidByCode: {},
+      skippedByStore: {},
     },
   }),
   read(page, body, ctx) {
     if (page.key.startsWith("pullnsave:directory:")) {
-      return readDirectory(parseKeySuffixNumber(page.key, "pullnsave:directory:"), body);
+      return readDirectory(body, ctx.state);
     }
 
     if (page.key.startsWith("pullnsave:yard-meta:")) {
@@ -635,18 +808,41 @@ export const PULLNSAVE_SOURCE: Engine.SourceDefinition<PullNSaveVehicle, PullNSa
 
     throw new Error(`Unexpected Pull-N-Save page key "${page.key}".`);
   },
-  onPageFailure(page, _error, ctx) {
-    if (page.key.startsWith("pullnsave:yard-meta:")) return {};
+  onPageFailure(page, error, ctx) {
+    if (page.key.startsWith("pullnsave:yard-meta:")) {
+      const yardNumber = parseKeySuffixNumber(page.key, "pullnsave:yard-meta:");
+
+      return {
+        warnings: [
+          `Pull-N-Save yard ${yardNumber}: metadata request failed (${error.detail}). Known yards continue.`,
+        ],
+        state: {
+          ...ctx.state,
+          unresolvedYardNumbers: addUnresolved(ctx.state, yardNumber),
+        },
+      };
+    }
 
     if (page.key.startsWith("pullnsave:yard-geo:")) {
+      const yardNumber = parseKeySuffixNumber(page.key, "pullnsave:yard-geo:");
       const { [page.key]: _removed, ...restPending } = ctx.state.pendingGeoByKey;
 
-      return { state: { ...ctx.state, pendingGeoByKey: restPending } };
+      return {
+        warnings: [
+          `Pull-N-Save yard ${yardNumber}: ZIP geocode request failed (${error.detail}). Known yards continue.`,
+        ],
+        state: {
+          ...ctx.state,
+          unresolvedYardNumbers: addUnresolved(ctx.state, yardNumber),
+          pendingGeoByKey: restPending,
+        },
+      };
     }
 
     return null;
   },
-  toVehicle(record, yard) {
+  toVehicle(row, yard) {
+    const { record, centroidLat, centroidLng } = row;
     const rawVin = record.vin?.trim().toUpperCase() ?? "";
     const year = record.year;
 
@@ -654,9 +850,7 @@ export const PULLNSAVE_SOURCE: Engine.SourceDefinition<PullNSaveVehicle, PullNSa
       year !== null && year !== undefined && Number.isInteger(year) && year > 0 ? year : null;
 
     const vin =
-      rawVin.length > 0
-        ? Engine.inventoryVin(rawVin, validYear !== null ? String(validYear) : "")
-        : null;
+      rawVin.length > 0 ? resolveVin(rawVin, validYear !== null ? String(validYear) : "") : null;
 
     const make = Engine.normalizeCanonicalMake(record.make ?? "");
     const model = optionalText(record.model);
@@ -670,14 +864,6 @@ export const PULLNSAVE_SOURCE: Engine.SourceDefinition<PullNSaveVehicle, PullNSa
       model,
     };
 
-    if (vin === null) {
-      return Engine.VehicleResult.rejected(
-        rawVin.length > 0 ? `Invalid VIN "${rawVin}".` : "Missing VIN.",
-        undefined,
-        ctx,
-      );
-    }
-
     if (validYear === null || make.length === 0 || model === null) {
       return Engine.VehicleResult.rejected(
         validYear === null
@@ -685,14 +871,31 @@ export const PULLNSAVE_SOURCE: Engine.SourceDefinition<PullNSaveVehicle, PullNSa
           : model === null
             ? "Missing model."
             : "Missing make.",
-        vin,
+        vin ?? undefined,
         ctx,
       );
     }
 
+    if (vin === null && stockNumber === null) {
+      return Engine.VehicleResult.rejected(
+        rawVin.length > 0
+          ? `Invalid VIN "${rawVin}" and missing stock number.`
+          : "Missing VIN and stock number.",
+        undefined,
+        ctx,
+      );
+    }
+
+    const lat = yard.lat ?? centroidLat;
+    const lng = yard.lng ?? centroidLng;
+
+    if (lat === null || lng === null) {
+      return Engine.VehicleResult.rejected("Missing yard coordinates.", vin ?? undefined, ctx);
+    }
+
     return Engine.VehicleResult.accepted({
       source: "pullnsave",
-      vin,
+      vin: vin ?? "",
       year: validYear,
       make,
       model,
@@ -705,8 +908,8 @@ export const PULLNSAVE_SOURCE: Engine.SourceDefinition<PullNSaveVehicle, PullNSa
       locationCity: yard.city,
       state: yard.stateName,
       stateAbbr: yard.state,
-      lat: yard.lat ?? 0,
-      lng: yard.lng ?? 0,
+      lat,
+      lng,
       section: null,
       row: record.yardRow !== null && record.yardRow !== undefined ? String(record.yardRow) : null,
       space: null,

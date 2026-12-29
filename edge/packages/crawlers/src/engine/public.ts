@@ -457,6 +457,11 @@ export type EmptyPageSignal =
   | { readonly kind: "confirmed-empty" }
   | { readonly kind: "transient-empty"; readonly reason: string };
 
+export interface SoftBlockSignal {
+  readonly reason: string;
+  readonly retryAfterMs?: number | undefined;
+}
+
 export interface PhotoMirrorRequest {
   readonly sourceUrl: string;
 }
@@ -520,6 +525,8 @@ export interface ReadOutcome<TRow, TState extends JsonValue | undefined = undefi
   readonly unreadable?: UnreadableSlice | undefined;
   readonly enrichmentDiscrepancies?: readonly RosterEnrichmentDiscrepancy[] | undefined;
   readonly empty?: EmptyPageSignal | undefined;
+  readonly softBlocked?: SoftBlockSignal | undefined;
+  readonly warnings?: readonly string[] | undefined;
   readonly yardGuardFailure?: YardGuardFailure | undefined;
   readonly state?: TState | undefined;
 }

@@ -3,8 +3,9 @@ import { Effect } from "effect";
 import { VerifiedYardOutcomes } from "../engine/brand.ts";
 import type { CensusVehicle, IngestionDay } from "../engine/public.ts";
 import { ChunkRunOutcome } from "../engine/runner.ts";
+import { pullNSaveYards } from "../pullnsave/yard.ts";
 import { replayRecordedRun, type RecordedPageEntry, type RecordedRun } from "../testing/replay.ts";
-import { PULLNSAVE_SOURCE } from "./pullnsave.ts";
+import { PULLNSAVE_KNOWN_YARDS, PULLNSAVE_SOURCE } from "./pullnsave.ts";
 
 const DAY: IngestionDay = "2026-12-28";
 const INVENTORY_URL = "https://www.pullnsave.com/inventory/";
@@ -87,6 +88,37 @@ function makeRawRow(overrides: Partial<RawPullNSaveRow> = {}): RawPullNSaveRow {
   };
 }
 
+function makePriorVehicle(vin: string, overrides: Partial<CensusVehicle> = {}): CensusVehicle {
+  return {
+    source: "pullnsave",
+    vin,
+    year: 2012,
+    make: "Honda",
+    model: "CIVIC",
+    color: "Silver",
+    stockNumber: "STK-PRIOR",
+    imageUrl: "https://app.pullnsaveapp.com/v1/Vehicles/Images/StockId/STK-PRIOR/OrderId/1",
+    availableDate: "2026-08-20T12:30:00.000Z",
+    locationCode: "PNS-GILBERT",
+    locationName: "Pull N Save - Gilbert",
+    locationCity: "Gilbert",
+    state: "Arizona",
+    stateAbbr: "AZ",
+    lat: 33.3612596,
+    lng: -111.8052413,
+    section: null,
+    row: "50",
+    space: null,
+    detailsUrl: null,
+    partsUrl: null,
+    pricesUrl: null,
+    engine: null,
+    trim: null,
+    transmission: null,
+    ...overrides,
+  };
+}
+
 function htmlPage(
   url: string,
   bodyText: string,
@@ -136,6 +168,7 @@ function ajaxMetaEntry(
   yardNumber: number,
   body: AjaxDirectoryBody,
   status = 200,
+  contentType = "application/json; charset=utf-8",
   nonce = "fixture-nonce",
 ): RecordedPageEntry {
   return {
@@ -163,7 +196,7 @@ function ajaxMetaEntry(
       response: {
         status,
         finalUrl: AJAX_URL,
-        headers: { "content-type": "application/json; charset=utf-8" },
+        headers: { "content-type": contentType },
       },
     },
     bodyText: JSON.stringify(body),
@@ -200,7 +233,14 @@ function makeRecording(pages: readonly RecordedPageEntry[]): RecordedRun {
 }
 
 describe("Pull-N-Save unified-engine source", () => {
-  test("streams multi-yard pages, maps canonical fields, dedupes VINs, and excludes unlisted store 8", async () => {
+  test("shares single source of truth with pullnsave/yard.ts", () => {
+    expect(pullNSaveYards).toHaveLength(8);
+    expect(pullNSaveYards.map((entry) => entry.yard.code)).toEqual(
+      PULLNSAVE_KNOWN_YARDS.map((entry) => entry.yard.code),
+    );
+  });
+
+  test("streams multi-yard pages, maps canonical fields, dedupes VINs, and warns on skipped store 8", async () => {
     const knownStoreNumbers = [1, 2, 3, 4, 5, 6, 7, 9] as const;
 
     const page1Rows = Array.from({ length: 100 }, (_, i) => {
@@ -232,7 +272,7 @@ describe("Pull-N-Save unified-engine source", () => {
         stockId: "STK999998-1",
         vin: makeValidVin(1),
       }),
-      // Unlisted store 8 should be excluded cleanly without rejection.
+      // Unlisted store 8 should be excluded cleanly with a summary warning and no rejection.
       makeRawRow({
         astStoreNumber: 8,
         stockId: "STK004686-8",
@@ -287,6 +327,9 @@ describe("Pull-N-Save unified-engine source", () => {
     expect(res.vehicles).toHaveLength(102);
     expect(res.rejectedDetails).toHaveLength(0);
     expect(res.vehicles.some((e) => e.vehicle.vin === "1G6VS3388LU125931")).toBe(false);
+    expect(res.warnings).toContain(
+      "Pull-N-Save yard 8: skipped 1 vehicles because it is not listed in the current public inventory selector.",
+    );
 
     const first = res.vehicles.find((e) => e.vehicle.vin === makeValidVin(1))?.vehicle;
     expect(first).toEqual({
@@ -336,6 +379,135 @@ describe("Pull-N-Save unified-engine source", () => {
     });
   });
 
+  test("repairs 17-char O/Q/I VINs strictly on ISO 3779 check-digit match and preserves stub VINs via vin-or-yard-id", async () => {
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: PULLNSAVE_SOURCE,
+        recording: makeRecording([
+          htmlPage(INVENTORY_URL, SINGLE_YARD_HTML),
+          searchPageEntry(1, [
+            // O->0 passes ISO 3779 check digit -> repaired to real 17-char VIN.
+            makeRawRow({
+              astStoreNumber: 5,
+              stockId: "STK098645-5",
+              vin: "3FAHPOHA3AR104758",
+              year: 2010,
+              make: "FORD",
+              model: "FUSION",
+            }),
+            // I->1 passes ISO 3779 check digit -> repaired to real 17-char VIN.
+            makeRawRow({
+              astStoreNumber: 5,
+              stockId: "STK099818-5",
+              vin: "1G3AG55NIP6303197",
+              year: 1993,
+              make: "OLDSMOBILE",
+              model: "CUTLASS CIERA",
+            }),
+            // 17-char O/Q/I string that FAILS ISO 3779 check digit -> must NOT emit repaired VIN; falls back to ~nv1:.
+            makeRawRow({
+              astStoreNumber: 5,
+              stockId: "STK099900-5",
+              vin: "3FAHPOHA9AR104758",
+              year: 2010,
+              make: "FORD",
+              model: "FUSION",
+            }),
+            // 16-char truncated VIN with real stockId -> preserved via ~nv1: synthetic key.
+            makeRawRow({
+              astStoreNumber: 5,
+              stockId: "STK090658-5",
+              vin: "3C6UR5HL2JG24044",
+              year: 2018,
+              make: "RAM",
+              model: "2500",
+            }),
+            // Placeholder stub VIN with real stockId -> preserved via ~nv1: synthetic key.
+            makeRawRow({
+              astStoreNumber: 5,
+              stockId: "STK079537-5",
+              vin: "N0VN",
+              year: 1960,
+              make: "PLYMOUTH",
+              model: "VALIANT",
+            }),
+            // Invalid VIN with blank stockId -> rejected cleanly.
+            makeRawRow({
+              astStoreNumber: 5,
+              stockId: "   ",
+              vin: "3FAHPOHA9AR104758",
+              year: 2010,
+              make: "FORD",
+              model: "FUSION",
+            }),
+          ]),
+        ]),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles).toHaveLength(5);
+    expect(res.rejectedDetails).toHaveLength(1);
+
+    const byStock = new Map(res.vehicles.map((e) => [e.vehicle.stockNumber, e.vehicle.vin]));
+    expect(byStock.get("STK098645-5")).toBe("3FAHP0HA3AR104758");
+    expect(byStock.get("STK099818-5")).toBe("1G3AG55N1P6303197");
+    expect(byStock.get("STK099900-5")).toBe("~nv1:pullnsave:PNS-GILBERT:STK099900-5:g1");
+    expect(byStock.get("STK090658-5")).toBe("~nv1:pullnsave:PNS-GILBERT:STK090658-5:g1");
+    expect(byStock.get("STK079537-5")).toBe("~nv1:pullnsave:PNS-GILBERT:STK079537-5:g1");
+  });
+
+  test("preserves JunkyardIndex/1.0 User-Agent on /inventory/ and admin-ajax.php", async () => {
+    const htmlWithStore10 = SINGLE_YARD_HTML.replace(
+      "</select>",
+      '<option value="10">Pull N Save - Mesa</option></select>',
+    );
+
+    const seenUserAgents = new Map<string, string | null>();
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: PULLNSAVE_SOURCE,
+        recording: makeRecording([
+          htmlPage(INVENTORY_URL, htmlWithStore10),
+          ajaxMetaEntry(
+            10,
+            {
+              success: true,
+              data: [
+                {
+                  astStoreNumber: 10,
+                  yardName: "Pull N Save - Mesa",
+                  yardAddress: "100 Main St, Mesa, AZ",
+                  yardZip: "85201",
+                },
+              ],
+            },
+            200,
+            "text/html; charset=UTF-8",
+          ),
+          zipGeoEntry("85201", { places: [{ latitude: "33.43", longitude: "-111.85" }] }),
+          searchPageEntry(1, [
+            makeRawRow({ astStoreNumber: 5, stockId: "STK1-5", vin: makeValidVin(1) }),
+            makeRawRow({ astStoreNumber: 10, stockId: "STK2-10", vin: makeValidVin(2) }),
+          ]),
+        ]),
+        wrapFetch: (baseFetch) => async (input, init) => {
+          const url = input instanceof URL ? input.href : input;
+          const headers = new Headers(init?.headers);
+          seenUserAgents.set(url, headers.get("user-agent"));
+
+          return baseFetch(input, init);
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(seenUserAgents.get(INVENTORY_URL)).toBe("JunkyardIndex/1.0");
+    expect(seenUserAgents.get(AJAX_URL)).toBe("JunkyardIndex/1.0");
+    expect(seenUserAgents.get(SEARCH_URL)).toContain("Mozilla/5.0");
+  });
+
   test("accepts terminal empty page after an exact 100-row page and skips all-unlisted intermediate pages", async () => {
     const page1 = Array.from({ length: 100 }, (_, i) =>
       makeRawRow({ astStoreNumber: 5, stockId: `STK1${i}-5`, vin: makeValidVin(i + 1) }),
@@ -360,6 +532,9 @@ describe("Pull-N-Save unified-engine source", () => {
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
     expect(res.requestsServed).toBe(4);
     expect(res.vehicles).toHaveLength(100);
+    expect(res.warnings).toContain(
+      "Pull-N-Save yard 8: skipped 100 vehicles because it is not listed in the current public inventory selector.",
+    );
 
     if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
       const outcome = res.finalOutcome.outcomes[0];
@@ -393,7 +568,7 @@ describe("Pull-N-Save unified-engine source", () => {
     }
   });
 
-  test("discovers a newly listed yard via admin-ajax + zippopotam before search page 1", async () => {
+  test("discovers a newly listed yard via text/html admin-ajax + zippopotam while keeping yard entrance lat/lng null", async () => {
     const htmlWithStore10 = SINGLE_YARD_HTML.replace(
       "</select>",
       '<option value="10">Pull N Save - Mesa</option></select>',
@@ -404,24 +579,29 @@ describe("Pull-N-Save unified-engine source", () => {
         definition: PULLNSAVE_SOURCE,
         recording: makeRecording([
           htmlPage(INVENTORY_URL, htmlWithStore10),
-          ajaxMetaEntry(10, {
-            success: true,
-            data: [
-              null,
-              {
-                astStoreNumber: 99,
-                yardName: "Wrong Yard",
-                yardAddress: "999 Other St, Tempe, AZ",
-                yardZip: "85281",
-              },
-              {
-                astStoreNumber: 10,
-                yardName: "Pull N Save - Mesa",
-                yardAddress: "100 Main St, Mesa, AZ",
-                yardZip: "85201",
-              },
-            ],
-          }),
+          ajaxMetaEntry(
+            10,
+            {
+              success: true,
+              data: [
+                null,
+                {
+                  astStoreNumber: 99,
+                  yardName: "Wrong Yard",
+                  yardAddress: "999 Other St, Tempe, AZ",
+                  yardZip: "85281",
+                },
+                {
+                  astStoreNumber: 10,
+                  yardName: "Pull N Save - Mesa",
+                  yardAddress: "100 Main St, Mesa, AZ",
+                  yardZip: "85201",
+                },
+              ],
+            },
+            200,
+            "text/html; charset=UTF-8",
+          ),
           zipGeoEntry("85201", {
             places: [{ latitude: "33.43", longitude: "-111.85" }],
           }),
@@ -437,6 +617,24 @@ describe("Pull-N-Save unified-engine source", () => {
     expect(res.requestsServed).toBe(4);
     expect(res.vehicles).toHaveLength(2);
 
+    if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
+      const yard10Outcome = res.finalOutcome.outcomes.find(
+        (o) => VerifiedYardOutcomes.$is("AcceptedYard")(o) && o.yard.code === "PNS-10",
+      );
+
+      expect(
+        yard10Outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(yard10Outcome),
+      ).toBe(true);
+
+      if (yard10Outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(yard10Outcome)) {
+        // ZIP centroid must NOT overwrite yard entrance coordinates.
+        expect(yard10Outcome.yard.lat).toBeNull();
+        expect(yard10Outcome.yard.lng).toBeNull();
+        expect(yard10Outcome.yard.address).toBe("100 Main St");
+        expect(yard10Outcome.yard.postalCode).toBe("85201");
+      }
+    }
+
     const discoveredCar = res.vehicles.find((e) => e.vehicle.locationCode === "PNS-10")?.vehicle;
     expect(discoveredCar).toMatchObject({
       vin: makeValidVin(2),
@@ -450,34 +648,61 @@ describe("Pull-N-Save unified-engine source", () => {
     });
   });
 
-  test("isolates metadata outages for a newly listed yard without blocking known yards", async () => {
+  test("warns and isolates metadata outages (HTTP 403 or success=false) for a newly listed yard without blocking known yards", async () => {
     const htmlWithStore10 = SINGLE_YARD_HTML.replace(
       "</select>",
       '<option value="10">Pull N Save - Mesa</option></select>',
     );
 
-    const res = await Effect.runPromise(
-      replayRecordedRun({
-        definition: PULLNSAVE_SOURCE,
-        recording: makeRecording([
-          htmlPage(INVENTORY_URL, htmlWithStore10),
-          ajaxMetaEntry(10, { success: false, data: [] }, 403),
-          searchPageEntry(1, [
-            makeRawRow({ astStoreNumber: 5, stockId: "STK1-5", vin: makeValidVin(1) }),
-            makeRawRow({ astStoreNumber: 10, stockId: "STK2-10", vin: makeValidVin(2) }),
+    for (const [label, metaPage, expectedFragment] of [
+      ["HTTP 403", ajaxMetaEntry(10, { success: false, data: [] }, 403), "metadata request failed"],
+      [
+        "success=false",
+        ajaxMetaEntry(10, { success: false, data: [] }, 200),
+        "admin-ajax returned success=false",
+      ],
+    ] as const) {
+      const res = await Effect.runPromise(
+        replayRecordedRun({
+          definition: PULLNSAVE_SOURCE,
+          recording: makeRecording([
+            htmlPage(INVENTORY_URL, htmlWithStore10),
+            metaPage,
+            searchPageEntry(1, [
+              makeRawRow({ astStoreNumber: 5, stockId: "STK1-5", vin: makeValidVin(1) }),
+              makeRawRow({ astStoreNumber: 10, stockId: "STK2-10", vin: makeValidVin(2) }),
+            ]),
           ]),
-        ]),
-      }),
-    );
+        }),
+      );
 
-    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
-    expect(res.vehicles).toHaveLength(1);
-    expect(res.vehicles[0]?.vehicle.locationCode).toBe("PNS-GILBERT");
-    expect(res.rejectedDetails).toHaveLength(0);
+      expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome), label).toBe(true);
+      expect(res.vehicles, label).toHaveLength(1);
+      expect(res.vehicles[0]?.vehicle.locationCode, label).toBe("PNS-GILBERT");
+      expect(res.rejectedDetails, label).toHaveLength(0);
+      expect(
+        res.warnings.some((w) => w.includes(expectedFragment)),
+        label,
+      ).toBe(true);
+      expect(
+        res.warnings.some((w) => w.includes("yard 10: skipped 1 vehicles")),
+        label,
+      ).toBe(true);
+    }
   });
 
-  test("honors public #pns_yard removals even for known cached yards", async () => {
+  test("delisting a yard with prior inventory holds the vanished yard as KeptYard(no-pages-visited) while accepting remaining listed yards", async () => {
     const withoutSlc = YARD_LIST_HTML.replace(/<option value="1">[^<]*<\/option>/u, "");
+
+    const slcPrior = makePriorVehicle(makeValidVin(1), {
+      locationCode: "PNS-SLC",
+      locationName: "Pull N Save - Salt Lake City",
+      locationCity: "Salt Lake City",
+      state: "Utah",
+      stateAbbr: "UT",
+    });
+
+    const gilbertPrior = makePriorVehicle(makeValidVin(2));
 
     const res = await Effect.runPromise(
       replayRecordedRun({
@@ -489,15 +714,44 @@ describe("Pull-N-Save unified-engine source", () => {
             makeRawRow({ astStoreNumber: 5, stockId: "STK2-5", vin: makeValidVin(2) }),
           ]),
         ]),
+        priorState: {
+          priorCountsByYard: new Map([
+            ["PNS-SLC", 1],
+            ["PNS-GILBERT", 1],
+          ]),
+          priorVehiclesByYard: new Map([
+            ["PNS-SLC", [slcPrior]],
+            ["PNS-GILBERT", [gilbertPrior]],
+          ]),
+        },
       }),
     );
 
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
     expect(res.vehicles).toHaveLength(1);
     expect(res.vehicles[0]?.vehicle.locationCode).toBe("PNS-GILBERT");
+    expect(res.warnings).toContain(
+      "Pull-N-Save yard 1: skipped 1 vehicles because it is not listed in the current public inventory selector.",
+    );
+
+    if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
+      const slcOutcome = res.finalOutcome.outcomes.find(
+        (o) => VerifiedYardOutcomes.$is("KeptYard")(o) && o.code === "PNS-SLC",
+      );
+
+      expect(slcOutcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(slcOutcome)).toBe(
+        true,
+      );
+
+      if (slcOutcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(slcOutcome)) {
+        expect(slcOutcome.reason).toBe("no-pages-visited");
+        expect(slcOutcome.priorCount).toBe(1);
+      }
+    }
   });
 
-  test("retries transient SiteGround bot challenge and fails cleanly on persistent challenge", async () => {
+  test("defers with RetryLater on 3 consecutive SiteGround challenges and recovers cleanly on resume", async () => {
+    // 1. Transient challenge clears within the same chunk -> Complete with 0 RetryLater.
     const transient = await Effect.runPromise(
       replayRecordedRun({
         definition: PULLNSAVE_SOURCE,
@@ -512,10 +766,12 @@ describe("Pull-N-Save unified-engine source", () => {
     );
 
     expect(ChunkRunOutcome.$is("Complete")(transient.finalOutcome)).toBe(true);
+    expect(transient.retryLaterCount).toBe(0);
     expect(transient.requestsServed).toBe(3);
     expect(transient.vehicles).toHaveLength(1);
 
-    const persistent = await Effect.runPromise(
+    // 2. Three consecutive challenges without advancing -> RetryLater (NOT Failed), cursor preserved.
+    const deferred = await Effect.runPromise(
       replayRecordedRun({
         definition: PULLNSAVE_SOURCE,
         recording: makeRecording([
@@ -527,13 +783,35 @@ describe("Pull-N-Save unified-engine source", () => {
       }),
     );
 
-    expect(ChunkRunOutcome.$is("Failed")(persistent.finalOutcome)).toBe(true);
-    expect(persistent.requestsServed).toBe(3);
-    expect(persistent.vehicles).toHaveLength(0);
+    expect(ChunkRunOutcome.$is("RetryLater")(deferred.finalOutcome)).toBe(true);
+    expect(deferred.requestsServed).toBe(3);
+    expect(deferred.vehicles).toHaveLength(0);
 
-    if (ChunkRunOutcome.$is("Failed")(persistent.finalOutcome)) {
-      expect(persistent.finalOutcome.reason).toContain("SiteGround bot challenge");
+    if (ChunkRunOutcome.$is("RetryLater")(deferred.finalOutcome)) {
+      expect(deferred.finalOutcome.reason).toContain("SiteGround bot challenge");
     }
+
+    // 3. Four consecutive challenges (3 in chunk 1 -> RetryLater; 1 in chunk 2 -> in-chunk retry -> real HTML) -> Complete!
+    const recoveredAfterDefer = await Effect.runPromise(
+      replayRecordedRun({
+        definition: PULLNSAVE_SOURCE,
+        recording: makeRecording([
+          htmlPage(INVENTORY_URL, CHALLENGE_HTML, 202, { "sg-captcha": "challenge" }),
+          htmlPage(INVENTORY_URL, CHALLENGE_HTML, 202, { "sg-captcha": "challenge" }),
+          htmlPage(INVENTORY_URL, CHALLENGE_HTML, 200),
+          htmlPage(INVENTORY_URL, CHALLENGE_HTML, 202, { "sg-captcha": "challenge" }),
+          htmlPage(INVENTORY_URL, SINGLE_YARD_HTML, 200),
+          searchPageEntry(1, [
+            makeRawRow({ astStoreNumber: 5, stockId: "STK1-5", vin: makeValidVin(1) }),
+          ]),
+        ]),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(recoveredAfterDefer.finalOutcome)).toBe(true);
+    expect(recoveredAfterDefer.retryLaterCount).toBe(1);
+    expect(recoveredAfterDefer.requestsServed).toBe(6);
+    expect(recoveredAfterDefer.vehicles).toHaveLength(1);
   });
 
   test.each([
@@ -576,38 +854,10 @@ describe("Pull-N-Save unified-engine source", () => {
     const departedVin = makeValidVin(900);
     const rejectedValidVin = makeValidVin(901);
 
-    const makePrior = (vin: string): CensusVehicle => ({
-      source: "pullnsave",
-      vin,
-      year: 2012,
-      make: "Honda",
-      model: "CIVIC",
-      color: "Silver",
-      stockNumber: "STK-PRIOR",
-      imageUrl: "https://app.pullnsaveapp.com/v1/Vehicles/Images/StockId/STK-PRIOR/OrderId/1",
-      availableDate: "2026-08-20T12:30:00.000Z",
-      locationCode: "PNS-GILBERT",
-      locationName: "Pull N Save - Gilbert",
-      locationCity: "Gilbert",
-      state: "Arizona",
-      stateAbbr: "AZ",
-      lat: 33.3612596,
-      lng: -111.8052413,
-      section: null,
-      row: "50",
-      space: null,
-      detailsUrl: null,
-      partsUrl: null,
-      pricesUrl: null,
-      engine: null,
-      trim: null,
-      transmission: null,
-    });
-
     const priorVehicles = [
-      ...liveVins.map(makePrior),
-      makePrior(departedVin),
-      makePrior(rejectedValidVin),
+      ...liveVins.map((vin) => makePriorVehicle(vin)),
+      makePriorVehicle(departedVin),
+      makePriorVehicle(rejectedValidVin),
     ];
 
     const pageRows = [
@@ -619,15 +869,8 @@ describe("Pull-N-Save unified-engine source", () => {
         vin: rejectedValidVin,
         model: " ",
       }),
-      // Invalid 16-char typo VIN -> rejected, not emitted.
-      makeRawRow({
-        astStoreNumber: 5,
-        stockId: "STK-TYPO",
-        vin: "3C6UR5HL2JG24044",
-        year: 2018,
-      }),
-      // Missing VIN -> rejected.
-      makeRawRow({ astStoreNumber: 5, stockId: "STK-NOVIN", vin: null }),
+      // Missing VIN AND blank stock -> rejected cleanly.
+      makeRawRow({ astStoreNumber: 5, stockId: "   ", vin: null }),
     ];
 
     const res = await Effect.runPromise(
@@ -660,6 +903,6 @@ describe("Pull-N-Save unified-engine source", () => {
     expect(publishedVins.size).toBe(10);
     expect(publishedVins.has(departedVin)).toBe(false);
     expect(publishedVins.has(rejectedValidVin)).toBe(false);
-    expect(res.rejectedDetails).toHaveLength(3);
+    expect(res.rejectedDetails).toHaveLength(2);
   });
 });
