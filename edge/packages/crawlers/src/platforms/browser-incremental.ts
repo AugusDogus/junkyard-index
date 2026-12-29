@@ -57,17 +57,100 @@ export function indexPriorDonorsByUrl(
   return index;
 }
 
+const UTC_DAY_MS = 86_400_000;
+
+/**
+ * Deterministic 32-bit FNV-1a hash used to partition donor detail URLs across
+ * UTC-day refresh cohorts with zero stored cursor state.
+ */
+export function fnv1a32(input: string): number {
+  let hash = 0x811c9dc5;
+
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+
+  return hash >>> 0;
+}
+
+/**
+ * Returns true on the single UTC day out of every `refreshCycleDays` when a
+ * carried donor's detail page must be re-fetched so sold or unavailable units
+ * cannot stay live indefinitely.
+ */
+export function isCohortRefreshDue(input: {
+  readonly detailsUrl: string;
+  readonly fetchedAtMs: number;
+  readonly refreshCycleDays: number;
+}): boolean {
+  if (input.refreshCycleDays <= 1) return true;
+  const utcDay = Math.floor(input.fetchedAtMs / UTC_DAY_MS);
+
+  return (fnv1a32(input.detailsUrl) + utcDay) % input.refreshCycleDays === 0;
+}
+
+const normAlnum = (value: string): string => value.toLowerCase().replace(/[^a-z0-9]/gu, "");
+
+const alnumTokens = (value: string): readonly string[] =>
+  value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, " ")
+    .trim()
+    .split(/\s+/u)
+    .filter((token) => token.length >= 2);
+
+/**
+ * Checks whether a live catalog card's model text still agrees with a carried
+ * prior vehicle's model. Allows suffix expansion (for example `F550` vs
+ * `F550 Super Duty` or `GLC 300` vs `GLC-Class`), while rejecting retitled
+ * listings (for example `CASCADIA` -> `ZZ999` or `Civic` -> `Accord`).
+ */
+export function catalogModelMatches(cardModelText: string, priorModel: string): boolean {
+  const cardNorm = normAlnum(cardModelText);
+  const priorNorm = normAlnum(priorModel);
+
+  if (cardNorm.length === 0 || priorNorm.length === 0) return false;
+
+  if (cardNorm === priorNorm || cardNorm.includes(priorNorm) || priorNorm.includes(cardNorm)) {
+    return true;
+  }
+
+  const cardTokens = alnumTokens(cardModelText);
+  const priorTokens = alnumTokens(priorModel);
+
+  return priorTokens.some((pt) =>
+    cardTokens.some(
+      (ct) =>
+        ct === pt || (pt.length >= 3 && ct.startsWith(pt)) || (ct.length >= 3 && pt.startsWith(ct)),
+    ),
+  );
+}
+
 /**
  * Resolves an unchanged donor from `priorRun` when its live catalog card still
- * matches the carried vehicle's identity. Returns `null` whenever the donor is
- * new, ambiguous, or its catalog-visible fields changed.
+ * matches the carried vehicle's identity and it is not due for its periodic
+ * UTC-day cohort refresh. Returns `null` whenever the donor is new, ambiguous,
+ * scheduled for refresh, or its catalog-visible fields changed.
  */
 export function matchCarriedDonor(input: {
   readonly priorByUrl: ReadonlyMap<string, Engine.CensusVehicle | null>;
   readonly detailsUrl: string;
+  readonly fetchedAtMs: number;
+  readonly refreshCycleDays: number;
   readonly matchesCatalog: (prior: Engine.CensusVehicle) => boolean;
   readonly withCatalogFields?: ((prior: Engine.CensusVehicle) => Engine.CensusVehicle) | undefined;
 }): Engine.CensusVehicle | null {
+  if (
+    isCohortRefreshDue({
+      detailsUrl: input.detailsUrl,
+      fetchedAtMs: input.fetchedAtMs,
+      refreshCycleDays: input.refreshCycleDays,
+    })
+  ) {
+    return null;
+  }
+
   const prior = input.priorByUrl.get(input.detailsUrl);
 
   if (prior === undefined || prior === null) return null;

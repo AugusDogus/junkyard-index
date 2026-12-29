@@ -40,6 +40,8 @@ type UpullitDavieState = {
   readonly totalPages: number;
   readonly totalCount: number;
   readonly pageSize: number;
+  readonly seenKeys: readonly string[];
+  readonly duplicateCount: number;
 } | null;
 
 const YARD: Engine.YardDefinition = {
@@ -148,13 +150,13 @@ export const UPULLITDAVIE_SOURCE: Engine.SourceDefinition<UpullitDavieRow, Upull
       );
     }
 
-    const catalog =
-      state ??
-      ({
-        totalPages: parsed.totalPages,
-        totalCount: parsed.totalCount,
-        pageSize: parsed.pageSize,
-      } as const);
+    const catalog = state ?? {
+      totalPages: parsed.totalPages,
+      totalCount: parsed.totalCount,
+      pageSize: parsed.pageSize,
+      seenKeys: [],
+      duplicateCount: 0,
+    };
 
     if (parsed.page !== expectedPage) {
       throw new Error(
@@ -183,11 +185,37 @@ export const UPULLITDAVIE_SOURCE: Engine.SourceDefinition<UpullitDavieRow, Upull
       );
     }
 
-    const cars: Engine.RawRowObservation<UpullitDavieRow>[] = parsed.vehicles.map((row) => ({
-      yardCode: CODE,
-      identityKey: row.vin.trim().toUpperCase() || row.stockNumber?.trim() || row.id,
-      row,
-    }));
+    const seen = new Set(catalog.seenKeys);
+    const nextSeen = [...catalog.seenKeys];
+    let duplicateCount = catalog.duplicateCount;
+
+    const cars: Engine.RawRowObservation<UpullitDavieRow>[] = parsed.vehicles.map((row) => {
+      const rawVin = row.vin.trim().toUpperCase();
+
+      const canonicalVin = Number.isInteger(row.year)
+        ? Engine.inventoryVin(rawVin, String(row.year))
+        : null;
+
+      const stock = normalizeOptional(row.stockNumber);
+      const dedupeKey = canonicalVin ?? (stock !== null ? `stk:${stock.toUpperCase()}` : null);
+
+      if (dedupeKey !== null) {
+        if (seen.has(dedupeKey)) {
+          duplicateCount += 1;
+        } else {
+          seen.add(dedupeKey);
+          nextSeen.push(dedupeKey);
+        }
+      }
+
+      return {
+        yardCode: CODE,
+        identityKey: rawVin || stock || row.id,
+        row,
+      };
+    });
+
+    const isFinalPage = expectedPage === catalog.totalPages;
 
     const next =
       expectedPage === 1
@@ -199,8 +227,16 @@ export const UPULLITDAVIE_SOURCE: Engine.SourceDefinition<UpullitDavieRow, Upull
     return {
       cars,
       next,
-      claimedTotal: expectedPage === 1 ? { scope: "yard", count: catalog.totalCount } : undefined,
-      state: catalog,
+      claimedTotal: isFinalPage
+        ? { scope: "yard", count: Math.max(0, catalog.totalCount - duplicateCount) }
+        : undefined,
+      state: {
+        totalPages: catalog.totalPages,
+        totalCount: catalog.totalCount,
+        pageSize: catalog.pageSize,
+        seenKeys: isFinalPage ? [] : nextSeen,
+        duplicateCount,
+      },
     };
   },
   toVehicle(row, yard) {

@@ -9,9 +9,34 @@ import type {
 } from "../engine/public.ts";
 import { ChunkRunOutcome } from "../engine/runner.ts";
 import { replayRecordedRun, type RecordedPageEntry, type RecordedRun } from "../testing/replay.ts";
+import { isCohortRefreshDue } from "../platforms/browser-incremental.ts";
 import { CITYMOTORS_SOURCE, type CitymotorsRow } from "./citymotors.ts";
 
 const DAY: IngestionDay = "2026-12-29";
+const UTC_DAY_MS = 86_400_000;
+const BASE_TIME_MS = Date.parse("2026-12-29T06:00:00.000Z");
+
+function nonCohortTimeMs(urls: readonly string[], cycleDays: number): number {
+  for (let offset = 0; offset < cycleDays * 4; offset += 1) {
+    const candidate = BASE_TIME_MS + offset * UTC_DAY_MS;
+
+    if (
+      urls.every(
+        (url) =>
+          !isCohortRefreshDue({
+            detailsUrl: url,
+            fetchedAtMs: candidate,
+            refreshCycleDays: cycleDays,
+          }),
+      )
+    ) {
+      return candidate;
+    }
+  }
+
+  return BASE_TIME_MS;
+}
+
 const ORIGIN = "https://citymotorsparts.com";
 const CATALOG_URL = `${ORIGIN}/used-car-parts/cars/`;
 
@@ -152,12 +177,9 @@ function makeDetailHtml(input: {
 }
 
 describe("City Motors source module", () => {
-  test("configures browser transport, /cdn-cgi/trace bootstrap, 45s timeout, maxPagesPerChunk=3, and floor 57", () => {
-    expect(CITYMOTORS_SOURCE.site.transport).toBe("browser");
-    expect(CITYMOTORS_SOURCE.site.sessionBootstrap).toEqual({
-      url: `${ORIGIN}/cdn-cgi/trace`,
-      acceptStatuses: [200],
-    });
+  test("configures proxy transport, 45s timeout, maxPagesPerChunk=3, and floor 57", () => {
+    expect(CITYMOTORS_SOURCE.site.transport).toBe("proxy");
+    expect(CITYMOTORS_SOURCE.site.sessionBootstrap).toBeUndefined();
     expect(CITYMOTORS_SOURCE.site.limits?.requestTimeoutMs?.value).toBe(45_000);
     expect(CITYMOTORS_SOURCE.site.limits?.maxPagesPerChunk?.value).toBe(3);
     expect(CITYMOTORS_SOURCE.site.limits?.spacingMs?.value).toBe(1_600);
@@ -186,7 +208,6 @@ describe("City Motors source module", () => {
       day: DAY,
       runId: "citymotors-cold",
       pages: [
-        entry(`${ORIGIN}/cdn-cgi/trace`, "fl=1\n"),
         entry(CATALOG_URL, makeCatalogHtml(cards)),
         entry(
           `${ORIGIN}/cars/2020-corvette/`,
@@ -221,19 +242,29 @@ describe("City Motors source module", () => {
 
     expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
     expect(result.vehicles).toHaveLength(2);
-    expect(result.requestsServed).toBe(4);
+    expect(result.requestsServed).toBe(3);
     expect(result.cursorExceededSoftLimit).toBe(false);
   });
 
-  test("warm incremental carry skips unchanged detail GETs, refreshes catalog photo, and drops departed priors", async () => {
+  test("warm incremental carry skips unchanged detail GETs, re-fetches retitled make or model, refreshes catalog photo, and drops departed priors", async () => {
     const updatedPhoto = `${ORIGIN}/wp-content/uploads/2026/12/new-corvette.jpg`;
+    const corvetteUrl = `${ORIGIN}/cars/2020-corvette/`;
+    const retitledModelUrl = `${ORIGIN}/cars/2023-bmw-m340i/`;
+    const retitledMakeUrl = `${ORIGIN}/cars/2023-audi-s4/`;
 
     const cards = [
-      { url: `${ORIGIN}/cars/2020-corvette/`, title: "2020 CORVETTE", imageUrl: updatedPhoto },
+      { url: corvetteUrl, title: "2020 CORVETTE", imageUrl: updatedPhoto },
       {
-        url: `${ORIGIN}/cars/2023-bmw-m340i/`,
-        title: "2023 BMW M340i",
-        imageUrl: `${ORIGIN}/wp-content/uploads/2026/03/m340i.jpg`,
+        url: retitledModelUrl,
+        // Retitled model (M340i -> X5): must NOT carry stale M340i
+        title: "2023 BMW X5",
+        imageUrl: `${ORIGIN}/wp-content/uploads/2026/03/x5.jpg`,
+      },
+      {
+        url: retitledMakeUrl,
+        // Retitled make (BMW -> Audi with same model token): BOTH make and model must match
+        title: "2023 Audi S4",
+        imageUrl: `${ORIGIN}/wp-content/uploads/2026/03/s4.jpg`,
       },
     ];
 
@@ -258,12 +289,32 @@ describe("City Motors source module", () => {
       section: null,
       row: null,
       space: null,
-      detailsUrl: `${ORIGIN}/cars/2020-corvette/`,
+      detailsUrl: corvetteUrl,
       partsUrl: null,
       pricesUrl: null,
       engine: null,
       trim: null,
       transmission: null,
+    };
+
+    const staleModelPrior: CensusVehicle = {
+      ...carriedCorvette,
+      vin: "3MW49FS01P8C90866",
+      year: 2023,
+      make: "BMW",
+      sourceMake: "BMW",
+      model: "M340i",
+      detailsUrl: retitledModelUrl,
+    };
+
+    const staleMakePrior: CensusVehicle = {
+      ...carriedCorvette,
+      vin: "WAUFFAFL7GA009764",
+      year: 2023,
+      make: "BMW",
+      sourceMake: "BMW",
+      model: "S4",
+      detailsUrl: retitledMakeUrl,
     };
 
     const departedPrior: CensusVehicle = {
@@ -276,8 +327,10 @@ describe("City Motors source module", () => {
     };
 
     const priorState: PriorRunSnapshot = {
-      priorCountsByYard: new Map([["river-grove", 2]]),
-      priorVehiclesByYard: new Map([["river-grove", [carriedCorvette, departedPrior]]]),
+      priorCountsByYard: new Map([["river-grove", 4]]),
+      priorVehiclesByYard: new Map([
+        ["river-grove", [carriedCorvette, staleModelPrior, staleMakePrior, departedPrior]],
+      ]),
     };
 
     const recording: RecordedRun = {
@@ -285,32 +338,130 @@ describe("City Motors source module", () => {
       day: DAY,
       runId: "citymotors-warm",
       pages: [
-        entry(`${ORIGIN}/cdn-cgi/trace`, "fl=1\n"),
         entry(CATALOG_URL, makeCatalogHtml(cards)),
         entry(
-          `${ORIGIN}/cars/2023-bmw-m340i/`,
+          retitledModelUrl,
           makeDetailHtml({
-            url: `${ORIGIN}/cars/2023-bmw-m340i/`,
-            heading: "2023 BMW M340i",
+            url: retitledModelUrl,
+            heading: "2023 BMW X5",
             year: "2023",
             make: "BMW",
-            model: "M340i",
+            model: "X5",
             vin: "3MW49FS01P8C90866",
+          }),
+        ),
+        entry(
+          retitledMakeUrl,
+          makeDetailHtml({
+            url: retitledMakeUrl,
+            heading: "2023 Audi S4",
+            year: "2023",
+            make: "Audi",
+            model: "S4",
+            vin: "WAUFFAFL7GA009764",
           }),
         ),
       ],
     };
 
     const result = await Effect.runPromise(
-      replayRecordedRun({ definition: TEST_SOURCE, recording, priorState }),
+      replayRecordedRun({
+        definition: TEST_SOURCE,
+        recording,
+        priorState,
+        baseTimeMs: nonCohortTimeMs([corvetteUrl, retitledModelUrl, retitledMakeUrl], 6),
+      }),
     );
 
     expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
     expect(result.requestsServed).toBe(3);
 
     const byVin = new Map(result.vehicles.map((v) => [v.vehicle.vin, v.vehicle]));
-    expect([...byVin.keys()].sort()).toEqual(["1G1Y82D45L5118601", "3MW49FS01P8C90866"]);
+    expect([...byVin.keys()].sort()).toEqual([
+      "1G1Y82D45L5118601",
+      "3MW49FS01P8C90866",
+      "WAUFFAFL7GA009764",
+    ]);
     expect(byVin.get("1G1Y82D45L5118601")?.imageUrl).toBe(updatedPhoto);
+    expect(byVin.get("3MW49FS01P8C90866")?.model).toBe("X5");
+    expect(byVin.get("WAUFFAFL7GA009764")?.make).toBe("Audi");
+  });
+
+  test("re-fetches carried donors within the 6-day UTC cohort so a Sold detail cannot stay live", async () => {
+    const soldUrl = `${ORIGIN}/cars/2023-bmw-m340i/`;
+    const cards = [{ url: soldUrl, title: "2023 BMW M340i", imageUrl: null }];
+
+    const carriedSold: CensusVehicle = {
+      source: "citymotors",
+      vin: "3MW49FS01P8C90866",
+      year: 2023,
+      make: "BMW",
+      sourceMake: "BMW",
+      model: "M340i",
+      color: null,
+      stockNumber: null,
+      imageUrl: null,
+      availableDate: null,
+      locationCode: "river-grove",
+      locationName: "City Motors Chicago",
+      locationCity: "River Grove",
+      state: "Illinois",
+      stateAbbr: "IL",
+      lat: 41.9274,
+      lng: -87.8398,
+      section: null,
+      row: null,
+      space: null,
+      detailsUrl: soldUrl,
+      partsUrl: null,
+      pricesUrl: null,
+      engine: null,
+      trim: null,
+      transmission: null,
+    };
+
+    const priorState: PriorRunSnapshot = {
+      priorCountsByYard: new Map([["river-grove", 1]]),
+      priorVehiclesByYard: new Map([["river-grove", [carriedSold]]]),
+    };
+
+    let soldDetectedDays = 0;
+
+    for (let dayOffset = 0; dayOffset < 6; dayOffset += 1) {
+      const result = await Effect.runPromise(
+        replayRecordedRun({
+          definition: TEST_SOURCE,
+          baseTimeMs: BASE_TIME_MS + dayOffset * UTC_DAY_MS,
+          priorState,
+          recording: {
+            source: "citymotors",
+            day: DAY,
+            runId: `cm-sweep-${dayOffset}`,
+            pages: [
+              entry(CATALOG_URL, makeCatalogHtml(cards)),
+              entry(
+                soldUrl,
+                makeDetailHtml({
+                  url: soldUrl,
+                  heading: "2023 BMW M340i",
+                  year: "2023",
+                  make: "BMW",
+                  model: "M340i",
+                  vin: "3MW49FS01P8C90866",
+                  statusText: "Sold",
+                }),
+              ),
+            ],
+          },
+        }),
+      );
+
+      if (ChunkRunOutcome.$is("Failed")(result.finalOutcome)) {
+        soldDetectedDays += 1;
+      }
+    }
+
+    expect(soldDetectedDays).toBe(1);
   });
 
   test("fails closed on owner change, non-32 non-final page, non-Available status, and truncated HTML", async () => {
@@ -326,22 +477,15 @@ describe("City Motors source module", () => {
     }[] = [
       {
         name: "JSON-LD owner address changed",
-        pages: [
-          entry(`${ORIGIN}/cdn-cgi/trace`, "fl=1\n"),
-          entry(CATALOG_URL, makeCatalogHtml([card], { badOwner: true })),
-        ],
+        pages: [entry(CATALOG_URL, makeCatalogHtml([card], { badOwner: true }))],
       },
       {
         name: "non-final page with fewer than 32 cards",
-        pages: [
-          entry(`${ORIGIN}/cdn-cgi/trace`, "fl=1\n"),
-          entry(CATALOG_URL, makeCatalogHtml([card], { page: 1, lastPage: 2 })),
-        ],
+        pages: [entry(CATALOG_URL, makeCatalogHtml([card], { page: 1, lastPage: 2 }))],
       },
       {
         name: "detail status changed from Available",
         pages: [
-          entry(`${ORIGIN}/cdn-cgi/trace`, "fl=1\n"),
           entry(CATALOG_URL, makeCatalogHtml([card])),
           entry(
             card.url,
@@ -359,10 +503,7 @@ describe("City Motors source module", () => {
       },
       {
         name: "truncated catalog HTML",
-        pages: [
-          entry(`${ORIGIN}/cdn-cgi/trace`, "fl=1\n"),
-          entry(CATALOG_URL, makeCatalogHtml([card]).replace(/<\/html>/iu, "")),
-        ],
+        pages: [entry(CATALOG_URL, makeCatalogHtml([card]).replace(/<\/html>/iu, ""))],
       },
     ];
 

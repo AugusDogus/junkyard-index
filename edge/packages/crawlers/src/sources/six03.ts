@@ -2,6 +2,7 @@ import * as Engine from "../engine/public.ts";
 import {
   balancedElements,
   carriedDonorObservation,
+  catalogModelMatches,
   decodeHtmlText,
   hasHtmlClass,
   htmlAttribute,
@@ -17,6 +18,7 @@ const ORIGIN = "https://603autosalvage.com";
 const CATALOG_URL = `${ORIGIN}/parts-vehicles/`;
 const CONTACT_URL = `${ORIGIN}/contact-us/`;
 const CODE = "plaistow";
+const REFRESH_CYCLE_DAYS = 6;
 
 const EXPECTED_MAP_SRC =
   "https://maps.google.com/maps?q=603+Auto+Salvage+233+Main+St+Plaistow+NH+03865&t=m&z=15&output=embed&iwloc=near";
@@ -94,7 +96,7 @@ function pageReq(kind: Engine.PageKind, url: string, key: string): Engine.PageRe
     followRedirects: false,
     extraHeaders: { Referer: CATALOG_URL },
     retryableStatuses: [500, 502, 503, 504],
-    deferrableStatuses: [500, 502, 503, 504],
+    deferrableStatuses: [403, 500, 502, 503, 504],
     yardCode: CODE,
   };
 }
@@ -332,21 +334,36 @@ function parseCatalog(raw: string) {
 
     const destination = destinations[0] ?? "";
     const path = donorPath(destination);
+    const heading = decodeHtmlText(headings[0]?.[1] ?? "");
 
     if (
       headings.length !== 1 ||
       anchors.length !== 2 ||
       destinations.some((u) => u !== destination) ||
       path === null ||
-      decodeHtmlText(headings[0]?.[1] ?? "").length === 0
+      heading.length === 0
     ) {
       throw new Error("603 native card heading or destination is ambiguous.");
+    }
+
+    let cardImage: string | null = null;
+    const imgMatch = body.match(/<img\b[^>]*>/iu);
+
+    if (imgMatch !== null) {
+      try {
+        const rawSrc = decodeHtmlText(htmlAttribute(imgMatch[0], "src") ?? "");
+        cardImage = nativeImage(rawSrc.length <= 1000 ? rawSrc : null);
+      } catch {
+        cardImage = null;
+      }
     }
 
     return {
       path,
       make: decodeHtmlText(htmlAttribute(tag, "data-make") ?? ""),
       year: decodeHtmlText(htmlAttribute(tag, "data-year") ?? ""),
+      heading,
+      imageUrl: cardImage,
     };
   });
 
@@ -649,14 +666,33 @@ function makeMatchesCard(priorMake: string, cardMake: string): boolean {
   return normPrior === normCard || normPrior.startsWith(`${cardLower} `);
 }
 
+function cardModelFromHeading(heading: string, cardMake: string): string {
+  const withoutYear = heading.replace(/^\d{4}\s+/u, "").trim();
+  const parsed = parseMakeModel(withoutYear);
+  const lowerCard = cardMake.trim().toLowerCase();
+
+  if (
+    parsed.model.length > 0 &&
+    (parsed.make.toLowerCase() === lowerCard ||
+      parsed.make.toLowerCase().startsWith(`${lowerCard} `))
+  ) {
+    return parsed.model;
+  }
+
+  if (lowerCard.length > 0 && withoutYear.toLowerCase().startsWith(`${lowerCard} `)) {
+    return withoutYear.slice(lowerCard.length + 1).trim();
+  }
+
+  return parsed.model;
+}
+
 export const SIX03_SOURCE: Engine.SourceDefinition<Six03Row, Six03State> = {
   source: "six03",
   yards: { kind: "static", yards: [YARD] },
   site: {
     baseUrl: ORIGIN,
     platform: "six03",
-    transport: "browser",
-    sessionBootstrap: { url: `${ORIGIN}/cdn-cgi/trace`, acceptStatuses: [200] },
+    transport: "proxy",
     limits: {
       requestTimeoutMs: {
         value: 35_000,
@@ -712,10 +748,13 @@ export const SIX03_SOURCE: Engine.SourceDefinition<Six03Row, Six03State> = {
         }
 
         const detailsUrl = `${ORIGIN}${post.path}`;
+        const cardModel = cardModelFromHeading(post.heading, post.make);
 
         const carried = matchCarriedDonor({
           priorByUrl,
           detailsUrl,
+          fetchedAtMs: body.fetchedAt,
+          refreshCycleDays: REFRESH_CYCLE_DAYS,
           matchesCatalog: (prior) => {
             const yearOk = post.year.length === 0 || String(prior.year) === post.year;
 
@@ -725,8 +764,9 @@ export const SIX03_SOURCE: Engine.SourceDefinition<Six03Row, Six03State> = {
                 prior.sourceMake !== undefined &&
                 makeMatchesCard(prior.sourceMake, post.make));
 
-            return yearOk && makeOk;
+            return yearOk && makeOk && catalogModelMatches(cardModel, prior.model);
           },
+          withCatalogFields: (prior) => ({ ...prior, imageUrl: post.imageUrl }),
         });
 
         if (carried !== null) {

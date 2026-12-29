@@ -2,6 +2,7 @@ import * as Engine from "../engine/public.ts";
 import {
   balancedElements,
   carriedDonorObservation,
+  catalogModelMatches,
   decodeHtmlText,
   hasHtmlClass,
   htmlAttribute,
@@ -16,6 +17,7 @@ import {
 const ORIGIN = "https://citymotorsparts.com";
 const CATALOG_URL = `${ORIGIN}/used-car-parts/cars/`;
 const CODE = "river-grove";
+const REFRESH_CYCLE_DAYS = 6;
 
 const CITYMOTORS_ENTITIES = new Map<string, string>([
   ["amp", "&"],
@@ -456,6 +458,42 @@ function compatibleTitle(title: string, year: number, make: string, model: strin
   );
 }
 
+function stripMatchedMake(afterYear: string, candidateMakes: readonly string[]): string | null {
+  const prefixes = new Set<string>();
+
+  for (const mk of candidateMakes) {
+    const trimmed = mk.trim();
+
+    if (trimmed.length > 0) prefixes.add(trimmed);
+
+    const k = normKey(trimmed);
+
+    if (k === "mercedesbenz" || k === "mbenz") {
+      prefixes.add("Mercedes-Benz");
+      prefixes.add("Mercedes-AMG");
+      prefixes.add("Mercedes-Maybach");
+      prefixes.add("Mercedes");
+      prefixes.add("M-Benz");
+      prefixes.add("MB");
+    }
+
+    if (k === "ferrary") prefixes.add("Ferrari");
+  }
+
+  const ordered = [...prefixes].sort((a, b) => b.length - a.length);
+  const lower = afterYear.toLowerCase();
+
+  for (const prefix of ordered) {
+    const pLower = prefix.toLowerCase();
+
+    if (lower.startsWith(`${pLower} `)) {
+      return afterYear.slice(prefix.length + 1).trim();
+    }
+  }
+
+  return null;
+}
+
 function carriedTitleMatches(title: string, prior: Engine.CensusVehicle): boolean {
   const candidateMakes = [prior.make];
 
@@ -467,24 +505,14 @@ function carriedTitleMatches(title: string, prior: Engine.CensusVehicle): boolea
     return true;
   }
 
-  const yearPrefix = /^(\d{4})\b/u.exec(title)?.[1];
+  const yearMatch = /^(\d{4})\s+(.+)$/u.exec(title.trim());
 
-  if (yearPrefix !== String(prior.year)) return false;
+  if (yearMatch === null || yearMatch[1] !== String(prior.year)) return false;
 
-  const titleLower = title.toLowerCase();
+  const afterYear = (yearMatch[2] ?? "").trim();
+  const cardModel = stripMatchedMake(afterYear, candidateMakes);
 
-  return (
-    candidateMakes.some((mk) => {
-      const lower = mk.toLowerCase();
-
-      return (
-        titleLower.includes(lower) ||
-        (lower.includes("mercedes") &&
-          (titleLower.includes("mercedes") || /\bmb\b/u.test(titleLower)))
-      );
-    }) ||
-    (prior.model.length > 0 && titleLower.includes(prior.model.toLowerCase()))
-  );
+  return cardModel !== null && catalogModelMatches(cardModel, prior.model);
 }
 
 function fieldValues(
@@ -506,8 +534,7 @@ export const CITYMOTORS_SOURCE: Engine.SourceDefinition<CitymotorsRow, Citymotor
   site: {
     baseUrl: ORIGIN,
     platform: "citymotors",
-    transport: "browser",
-    sessionBootstrap: { url: `${ORIGIN}/cdn-cgi/trace`, acceptStatuses: [200] },
+    transport: "proxy",
     limits: {
       requestTimeoutMs: {
         value: 45_000,
@@ -577,6 +604,8 @@ export const CITYMOTORS_SOURCE: Engine.SourceDefinition<CitymotorsRow, Citymotor
         const carried = matchCarriedDonor({
           priorByUrl,
           detailsUrl: post.url,
+          fetchedAtMs: body.fetchedAt,
+          refreshCycleDays: REFRESH_CYCLE_DAYS,
           matchesCatalog: (prior) => carriedTitleMatches(post.title, prior),
           withCatalogFields: (prior) => ({ ...prior, imageUrl: post.imageUrl }),
         });

@@ -191,6 +191,99 @@ describe("U Pull It Davie source module", () => {
     expect(result.requestsServed).toBe(3);
   });
 
+  test("subtracts duplicate VINs from claimedTotal so departed priors are not kept", async () => {
+    const page1 = JSON.stringify({
+      vehicles: [
+        makeVehicle({ id: "v1", vin: "JT4TN14D8T0022608", stockNumber: "UPI32717" }),
+        makeVehicle({
+          id: "v2",
+          vin: "19UUA5643XA016706",
+          stockNumber: "UPI31261",
+          year: 1999,
+          make: "ACURA",
+          model: "TL",
+        }),
+      ],
+      totalCount: 3,
+      page: 1,
+      pageSize: 2,
+      totalPages: 2,
+    });
+
+    const page2 = JSON.stringify({
+      vehicles: [
+        // Duplicate VIN already seen on page 1
+        makeVehicle({ id: "v3", vin: "JT4TN14D8T0022608", stockNumber: "UPI32717" }),
+      ],
+      totalCount: 3,
+      page: 2,
+      pageSize: 2,
+      totalPages: 2,
+    });
+
+    const departedPrior = {
+      source: "upullitdavie" as const,
+      vin: "19UUA56622A056687",
+      year: 2002,
+      make: "Acura",
+      model: "TL",
+      color: "Silver",
+      stockNumber: "UPI99999",
+      imageUrl: null,
+      availableDate: null,
+      locationCode: "UPULLIT-DAVIE",
+      locationName: "U Pull It Davie",
+      locationCity: "Davie",
+      state: "Florida",
+      stateAbbr: "FL",
+      lat: 26.0696,
+      lng: -80.2437,
+      section: null,
+      row: null,
+      space: null,
+      detailsUrl: `${ORIGIN}/inventory?q=19UUA56622A056687`,
+      partsUrl: `${ORIGIN}/parts`,
+      pricesUrl: `${ORIGIN}/prices`,
+      engine: null,
+      trim: null,
+      transmission: null,
+    };
+
+    const result = await Effect.runPromise(
+      replayRecordedRun({
+        definition: TEST_SOURCE,
+        recording: {
+          source: "upullitdavie",
+          day: DAY,
+          runId: "upullitdavie-dup-claimed",
+          pages: [
+            makeEntry(`${ORIGIN}/inventory`, "<html><body>ok</body></html>", {
+              contentType: "text/html",
+            }),
+            makeEntry(`${ORIGIN}/api/inventory/search?page=1`, page1),
+            makeEntry(`${ORIGIN}/api/inventory/search?page=2`, page2),
+          ],
+        },
+        priorState: {
+          priorCountsByYard: new Map([["UPULLIT-DAVIE", 1]]),
+          priorVehiclesByYard: new Map([["UPULLIT-DAVIE", [departedPrior]]]),
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
+    expect(result.vehicles).toHaveLength(2);
+
+    if (ChunkRunOutcome.$is("Complete")(result.finalOutcome)) {
+      const outcome = result.finalOutcome.outcomes[0];
+      expect(outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)).toBe(true);
+
+      if (outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)) {
+        expect(outcome.keptVehicles).toHaveLength(0);
+      }
+    }
+  });
+
   test("fails closed on pagination drift, wrong page number, truncated page, or empty catalog", async () => {
     const cases: readonly {
       readonly name: string;
