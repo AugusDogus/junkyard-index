@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { PgliteClient } from "@effect/sql-pglite";
+import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { createAuth } from "../migrations/auth.ts";
@@ -265,6 +266,7 @@ describe("PGlite puller alerts & saved-search discovery integration", () => {
         const sql = yield* SqlClient.SqlClient;
         yield* createInventory;
         yield* createSearch;
+        yield* createYardPoints;
         yield* createAuth;
         yield* createBountyBoard;
         yield* addPullerEmailAlerts;

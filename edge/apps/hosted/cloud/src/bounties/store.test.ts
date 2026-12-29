@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { PgliteClient } from "@effect/sql-pglite";
 import { BountyCommand } from "@junkyard-index/hosted-cloud-web/bounties";
+import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { createAuth } from "../migrations/auth.ts";
@@ -41,6 +42,7 @@ test("full bounty lifecycle matches live donor vehicles and enforces role state 
       const sql = yield* SqlClient.SqlClient;
       yield* createInventory;
       yield* createSearch;
+      yield* createYardPoints;
       yield* createAuth;
       yield* createBountyBoard;
 
@@ -85,9 +87,6 @@ test("full bounty lifecycle matches live donor vehicles and enforces role state 
           imageUrl: null,
         })}::jsonb
       )`;
-
-      yield* sql`INSERT INTO search.facet_count(source, location_code, service, make, make_aliases, year, color, vehicles)
-        VALUES ('wrenchapart', 'austin', 'self_service', 'BMW', ARRAY['bmw'], 2018, 'Black', 1)`;
 
       yield* mutateBounty(
         "puller-1",
@@ -240,6 +239,7 @@ test("the board matches hyphenated codes, make nicknames, and trims through shar
       const sql = yield* SqlClient.SqlClient;
       yield* createInventory;
       yield* createSearch;
+      yield* createYardPoints;
       yield* createAuth;
       yield* createBountyBoard;
       yield* sql`INSERT INTO auth."user"(id, name, email) VALUES ('buyer', 'Buyer', 'buyer@example.invalid')`;
@@ -269,7 +269,7 @@ test("the board matches hyphenated codes, make nicknames, and trims through shar
             known, arrival_ts, first_seen, alert_eligible, vin_tokens, search_tokens, words, card
           ) VALUES (${vin}, ${vin}, 'wrenchapart', 'yard', 'self_service', ${make}, ARRAY[${make.toLowerCase()}], 2005,
             1, 1, 1, true, ARRAY[]::text[], ${tokens}, to_tsvector('simple', ${`${make} ${model}`}),
-            ${JSON.stringify({ objectID: vin, model, trim, isMissing: false })}::jsonb)`;
+            ${JSON.stringify({ objectID: vin, model, trim, isMissing: false, _geoloc: { lat: 30.35, lng: -97.7 } })}::jsonb)`;
       }
 
       for (const [make, model] of [
@@ -305,6 +305,7 @@ test("a bounty posted twice with one request id is created once, for its own buy
       const sql = yield* SqlClient.SqlClient;
       yield* createInventory;
       yield* createSearch;
+      yield* createYardPoints;
       yield* createAuth;
       yield* createBountyBoard;
 

@@ -821,7 +821,7 @@ export function searchDashboard(
         ? yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ name: Schema.String })))(
             // A yard's cards share its name, so one card per yard is enough.
             yield* sql`SELECT DISTINCT card->>'locationName' AS name
-              FROM (SELECT DISTINCT source, location_code FROM search.facet_count) yard
+              FROM (SELECT DISTINCT source, location_code FROM search.yard_point WHERE vehicles > 0) yard
               CROSS JOIN LATERAL (
                 SELECT card FROM search.vehicle AS v
                 WHERE (v.source, v.location_code) = (yard.source, yard.location_code) LIMIT 1

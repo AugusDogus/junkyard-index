@@ -1,6 +1,7 @@
 import { BountyShippingYard } from "@junkyard-index/hosted-cloud-web/bounties";
 import { PgliteClient } from "@effect/sql-pglite";
 import { describe, expect, test } from "bun:test";
+import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
@@ -41,6 +42,7 @@ describe("findMatchingShippingYards and shippingYardsResponse", () => {
         const sql = yield* SqlClient.SqlClient;
         yield* createInventory;
         yield* createSearch;
+        yield* createYardPoints;
         yield* createAuth;
         yield* createBountyBoard;
 
@@ -328,6 +330,7 @@ describe("findMatchingShippingYards and shippingYardsResponse", () => {
         const sql = yield* SqlClient.SqlClient;
         yield* createInventory;
         yield* createSearch;
+        yield* createYardPoints;
 
         const yards = [
           {
