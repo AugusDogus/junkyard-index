@@ -200,10 +200,12 @@ function collectQuarantinedRealVins<TState extends JsonValue | undefined>(
   yardCode: string,
   yardEntries: readonly StagedVehicleEntry[],
   stepState: ChunkStepState<TState>,
+  policy: RealVinConflictPolicy,
 ): Map<string, number> {
   const nodes: ConflictGraphNode[] = [];
   const byVin = new Map<string, number[]>();
   const byDest = new Map<string, number[]>();
+  const byStock = new Map<string, number[]>();
 
   const addNode = (node: ConflictGraphNode) => {
     const idx = nodes.length;
@@ -235,10 +237,19 @@ function collectQuarantinedRealVins<TState extends JsonValue | undefined>(
     addNode({
       vins: [vin],
       dest,
-      sig: realVinIdentity(entry.vehicle).sig,
+      sig: realVinIdentity(entry.vehicle, policy).sig,
       isBad: false,
       entryIndex: i,
     });
+
+    const stock = norm(entry.vehicle.stockNumber);
+
+    if (policy === "quarantine-on-ymm-mismatch" && stock.length > 0) {
+      const list = byStock.get(stock);
+
+      if (list === undefined) byStock.set(stock, [nodes.length - 1]);
+      else list.push(nodes.length - 1);
+    }
   }
 
   for (const bad of stepState.badRows) {
@@ -289,7 +300,7 @@ function collectQuarantinedRealVins<TState extends JsonValue | undefined>(
     }
   }
 
-  for (const indices of byDest.values()) {
+  for (const indices of [...byDest.values(), ...byStock.values()]) {
     const vins = new Set<string>();
 
     for (const idx of indices) {
@@ -388,8 +399,9 @@ function evaluateYard<TState extends JsonValue | undefined>(
   );
 
   const quarantinedRealVins =
-    realVinConflictPolicy === "quarantine-on-identity-mismatch"
-      ? collectQuarantinedRealVins(yard.code, yardEntries, stepState)
+    realVinConflictPolicy === "quarantine-on-identity-mismatch" ||
+    realVinConflictPolicy === "quarantine-on-ymm-mismatch"
+      ? collectQuarantinedRealVins(yard.code, yardEntries, stepState, realVinConflictPolicy)
       : new Map<string, number>();
 
   let heldDuplicateRows = 0;

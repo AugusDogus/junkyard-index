@@ -68,7 +68,10 @@ export type UserAgentProfile = "browser" | "bot" | "mozilla-minimal" | "weller-b
 
 export type ChallengePolicy = "defer";
 
-export type RealVinConflictPolicy = "first-wins" | "quarantine-on-identity-mismatch";
+export type RealVinConflictPolicy =
+  | "first-wins"
+  | "quarantine-on-identity-mismatch"
+  | "quarantine-on-ymm-mismatch";
 
 export interface SourceLimitOverrides {
   readonly requestTimeoutMs?: DocumentedOverride<number> | undefined;
