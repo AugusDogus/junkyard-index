@@ -4,6 +4,7 @@ import { Effect } from "effect";
 import { SqlClient, type Statement } from "effect/sql";
 import { createInventory } from "./inventory.ts";
 import { createLiveModelCount } from "./live-model-count.ts";
+import { stopLiveModelCount } from "./stop-live-model-count.ts";
 
 test("live model counts match a full recount after every kind of write", async () => {
   await Effect.runPromise(
@@ -48,6 +49,39 @@ test("live model counts match a full recount after every kind of write", async (
         yield* write;
         expect(yield* drift).toEqual([]);
       }
+
+      const triggers = sql`SELECT tgname FROM pg_trigger
+        WHERE tgrelid = 'inventory.vehicle'::regclass AND tgname LIKE 'live_models_%' ORDER BY 1`;
+
+      const before = yield* triggers;
+      expect(before).toHaveLength(4);
+      yield* stopLiveModelCount;
+      expect(yield* triggers).toEqual([]);
+      yield* cars(11, 20);
+      expect(yield* drift).not.toEqual([]);
+
+      const file = yield* Effect.promise(() =>
+        Bun.file(new URL("./stop-live-model-count.undo.sql", import.meta.url)).text(),
+      );
+
+      // This driver takes one statement at a time, and has its own transactions.
+      const undo = file
+        .split(/;\s*\n/u)
+        .filter((statement) => !/(?:^|\n)(?:BEGIN|COMMIT)\s*$/u.test(statement))
+        .filter((statement) => statement.trim() !== "");
+
+      expect(undo).toHaveLength(7);
+
+      for (const _run of [1, 2]) {
+        yield* sql.withTransaction(
+          Effect.forEach(undo, (statement) => sql.unsafe(statement), { discard: true }),
+        );
+        expect(yield* triggers).toEqual(before);
+        expect(yield* drift).toEqual([]);
+      }
+
+      yield* cars(21, 30);
+      expect(yield* drift).toEqual([]);
     }).pipe(Effect.provide(PgliteClient.layer())),
   );
 }, 30_000);
