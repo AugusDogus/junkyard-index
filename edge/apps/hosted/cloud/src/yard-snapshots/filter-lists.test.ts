@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Clock, Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { dashboardFilterOptions } from "../dashboard-filter-options.ts";
@@ -8,6 +8,8 @@ import { YardSnapshotFormat } from "./format.ts";
 import { memorySnapshotStore } from "./memory-store.ts";
 import { createYardSnapshots } from "./reader.ts";
 import { syncYardSnapshots, type SnapshotStore } from "./sync.ts";
+import { readSnapshotHealth } from "../status/snapshots.ts";
+import { pack } from "./objects.ts";
 
 const { run, dispose } = snapshotDatabase();
 
@@ -140,6 +142,72 @@ test(
         yield* TestClock.adjust("10 minutes");
         expect(yield* syncYardSnapshots(store)).toMatchObject({ status: "published", stuck: [] });
         expect((yield* lists(store)).makes).toEqual(["Honda"]);
+      }),
+    ),
+  30_000,
+);
+
+test(
+  "a missing car that another source's crawl takes over leaves its old yard's choices",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const { store } = memorySnapshotStore();
+        const sql = yield* SqlClient.SqlClient;
+        yield* publish("1", "Elkridge", [car(1, "Ford"), car(2, "Honda")], { count: 1 });
+        yield* paint(2, "Purple");
+        yield* sql`UPDATE inventory.vehicle SET missing_since_at = 1 WHERE vin = ${car(2, "").vin}`;
+        yield* publish("2", "Laurel", [car(3, "Ford")]);
+        yield* syncYardSnapshots(store);
+        expect(yield* lists(store)).toMatchObject({ makes: ["Ford", "Honda"], colors: ["Purple"] });
+
+        // The other source is hidden, so the car is at no yard a buyer can see. Yard 1 did not publish.
+        yield* sql`INSERT INTO inventory.yard(source, code, name, city, state, updated_at)
+          VALUES ('row52', '9', 'Nine', 'Dayton', 'OH', 1)`;
+        yield* sql`UPDATE inventory.vehicle SET source = 'row52', location_code = '9', missing_since_at = NULL
+          WHERE vin = ${car(2, "").vin}`;
+        yield* sql`UPDATE search.yard_point SET vehicles = 1 WHERE location_code = '1'`;
+        yield* sql`INSERT INTO search.yard_point(source, location_code, service, lat, lng, vehicles)
+          VALUES ('row52', '9', 'self_service', 1, 1, 1)`;
+        yield* hide("row52");
+        yield* TestClock.adjust("1 minute");
+        yield* publish("2", "Laurel", [car(3, "Ford")]);
+        yield* syncYardSnapshots(store);
+        expect(yield* lists(store)).toMatchObject({ makes: ["Ford"], colors: [] });
+      }),
+    ),
+  30_000,
+);
+
+test(
+  "lists that are missing or damaged show on the status page and are made again at the next sync",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const { store } = memorySnapshotStore();
+        yield* publish("1", "Elkridge", [car(1, "Ford")]);
+        yield* syncYardSnapshots(store);
+
+        const health = Effect.flatMap(Clock.currentTimeMillis, (now) =>
+          readSnapshotHealth(store, now),
+        );
+
+        expect(yield* health).toMatchObject({ status: "healthy", filterListsReadable: true });
+        const { filtersKey } = YardSnapshotFormat;
+
+        for (const damage of [
+          store.remove([filtersKey]),
+          store.write(filtersKey, new Uint8Array([1, 2, 3])),
+          store.write(filtersKey, pack('{"makes":[]}')),
+        ]) {
+          yield* damage;
+          expect(yield* health).toMatchObject({ status: "degraded", filterListsReadable: false });
+          yield* TestClock.adjust("1 minute");
+          expect(yield* syncYardSnapshots(store)).toMatchObject({ status: "published", yards: 0 });
+          expect((yield* lists(store)).makes).toEqual(["Ford"]);
+          expect(yield* health).toMatchObject({ status: "healthy", filterListsReadable: true });
+          expect(yield* syncYardSnapshots(store)).toEqual({ status: "current" });
+        }
       }),
     ),
   30_000,
