@@ -17,7 +17,8 @@ type Dep = typeof Departure.Type;
 
 /**
  * Exact pre-no-VIN (`#1314` / `origin/main`) `planYardChanges` reference.
- * Any input without synthetic `~nv1:` keys must produce a byte-for-byte identical plan.
+ * Any input whose prior rows are canonical uppercase inventory VINs (17-char or pre-1981)
+ * with zero synthetic `~nv1:` keys must produce a byte-for-byte identical plan.
  */
 function baselinePlanYardChanges(
   closed: YardSlice,
@@ -239,7 +240,7 @@ function serializePlan(plan: ReturnType<typeof baselinePlanYardChanges>) {
 }
 
 propTest(
-  "vin-only inputs with zero ~nv1: keys produce byte-for-byte identical planYardChanges output vs #1314 baseline",
+  "canonical uppercase vin-only inputs (17-char and pre-1981) with zero ~nv1: keys produce byte-for-byte identical planYardChanges output vs #1314 baseline",
   property(scenarioGen, (s) => {
     const existing: Stored[] = [];
     const vehicles: YardSlice["vehicles"][number][] = [];
@@ -253,6 +254,9 @@ propTest(
       const inf = s.incomingFlags[i];
 
       if (vin === undefined || ef === undefined || inf === undefined) continue;
+      // Short serials in VIN_POOL are canonical only for pre-1981 vehicles.
+      const existingYear = vin.length === 17 ? ef.year : 1975;
+      const incomingYear = vin.length === 17 ? inf.year : 1975;
 
       if (ef.present) {
         const missingSince =
@@ -261,7 +265,7 @@ propTest(
         existing.push({
           vin,
           source: ef.foreignOwner ? "row52" : "calton",
-          year: ef.year,
+          year: existingYear,
           make: ef.make,
           model: ef.model,
           source_make: ef.make,
@@ -310,7 +314,7 @@ propTest(
         vehicles.push({
           source: "calton",
           vin,
-          year: inf.year,
+          year: incomingYear,
           make: inf.make,
           model: inf.model,
           color: inf.color,
