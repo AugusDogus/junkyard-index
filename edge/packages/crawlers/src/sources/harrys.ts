@@ -80,6 +80,7 @@ const YARD_BY_CITY_UPPER = new Map(YARDS.map((y) => [y.city.toUpperCase(), y] as
 
 const DEFERRABLE_LISTING_STATUSES = [403, 500, 502, 503, 504] as const;
 const NO_CACHE_HEADERS = { "cache-control": "no-cache" } as const;
+const MAX_CHALLENGES_PER_PAGE = 4;
 
 interface HarrysRow {
   readonly id: string;
@@ -97,7 +98,15 @@ type HarrysState = {
   readonly total: number | null;
 };
 
-type HarrysRetryVariant = "403-retry" | "307-retry";
+type HarrysPageTarget =
+  | { readonly kind: "owner" }
+  | { readonly kind: "listing"; readonly index: number };
+
+interface ParsedHarrysKey {
+  readonly target: HarrysPageTarget;
+  readonly challenges: number;
+  readonly resets: number;
+}
 
 function pageUrl(index: number): string {
   if (!Number.isInteger(index) || index < 0 || index >= MAX_PAGES) {
@@ -107,22 +116,54 @@ function pageUrl(index: number): string {
   return `${CATALOG_URL}?inv[yard]=all&inv[make]=&inv[model]=&inv[manufacturer]=&inv[year]=&inv[part]=&inv[page]=${index}&inv[sort][yard_date]=0&inv[sort][yard_city]=1`;
 }
 
-function ownerPageRequest(variant?: HarrysRetryVariant): Engine.PageRequest {
-  return htmlPageRequest({
-    key: variant === undefined ? "harrys:owner" : `harrys:owner:${variant}`,
-    kind: "owner-guard",
-    url: OWNER_URL,
-    allowedStatuses: variant === undefined ? [307, 403] : [307],
-    extraHeaders: NO_CACHE_HEADERS,
-  });
+function parseHarrysKey(key: string): ParsedHarrysKey {
+  const ownerMatch = /^harrys:owner(?::c(\d+):r(\d+))?$/u.exec(key);
+
+  if (ownerMatch !== null) {
+    return {
+      target: { kind: "owner" },
+      challenges: Number(ownerMatch[1] ?? 0),
+      resets: Number(ownerMatch[2] ?? 0),
+    };
+  }
+
+  const listingMatch = /^harrys:page:(\d+)(?::c(\d+):r(\d+))?$/u.exec(key);
+
+  if (listingMatch !== null) {
+    return {
+      target: { kind: "listing", index: Number(listingMatch[1]) },
+      challenges: Number(listingMatch[2] ?? 0),
+      resets: Number(listingMatch[3] ?? 0),
+    };
+  }
+
+  throw new Error(`Invalid Harry's page key "${key}".`);
 }
 
-function listingPageRequest(index: number, variant?: HarrysRetryVariant): Engine.PageRequest {
+function buildHarrysRequest(
+  target: HarrysPageTarget,
+  challenges = 0,
+  resets = 0,
+  allow403 = resets === 0,
+): Engine.PageRequest {
+  const suffix = challenges === 0 && resets === 0 ? "" : `:c${challenges}:r${resets}`;
+  const allowedStatuses = allow403 ? [307, 403] : [307];
+
+  if (target.kind === "owner") {
+    return htmlPageRequest({
+      key: `harrys:owner${suffix}`,
+      kind: "owner-guard",
+      url: OWNER_URL,
+      allowedStatuses,
+      extraHeaders: NO_CACHE_HEADERS,
+    });
+  }
+
   return htmlPageRequest({
-    key: variant === undefined ? `harrys:page:${index}` : `harrys:page:${index}:${variant}`,
+    key: `harrys:page:${target.index}${suffix}`,
     kind: "listing",
-    url: pageUrl(index),
-    allowedStatuses: variant === undefined ? [307, 403] : [307],
+    url: pageUrl(target.index),
+    allowedStatuses,
     deferrableStatuses: DEFERRABLE_LISTING_STATUSES,
     extraHeaders: NO_CACHE_HEADERS,
   });
@@ -354,69 +395,49 @@ export const HARRYS_SOURCE: Engine.SourceDefinition<HarrysRow, HarrysState> = {
     },
   },
   start: () => ({
-    pages: [ownerPageRequest()],
+    pages: [buildHarrysRequest({ kind: "owner" })],
     initialState: { total: null },
   }),
   read(page, body, ctx) {
+    const parsedKey = parseHarrysKey(page.key);
+
     if (body.status === 403) {
-      if (page.kind === "owner-guard") {
-        if (page.key !== "harrys:owner") {
-          throw new Error(`Unexpected Harry's owner key "${page.key}" on HTTP 403.`);
-        }
-
-        return {
-          clearSessionCookies: true,
-          next: [ownerPageRequest("403-retry")],
-          nextPlacement: "front",
-        };
-      }
-
-      const indexMatch = /^harrys:page:(\d+)$/u.exec(page.key);
-
-      if (indexMatch === null) {
+      if (parsedKey.resets > 0) {
         throw new Error(`Unexpected Harry's page key "${page.key}" on HTTP 403.`);
       }
 
       return {
         clearSessionCookies: true,
-        empty: { kind: "confirmed-empty" },
-        next: [listingPageRequest(Number(indexMatch[1]), "403-retry")],
+        next: [
+          buildHarrysRequest(parsedKey.target, parsedKey.challenges, parsedKey.resets + 1, false),
+        ],
         nextPlacement: "front",
       };
     }
 
     if (body.status === 307) {
-      if (page.key.endsWith(":307-retry")) {
+      if (body.sentCookie === true) {
         throw new Error("Harry's Sucuri cookie retry remained challenged with HTTP 307.");
+      }
+
+      if (parsedKey.challenges >= MAX_CHALLENGES_PER_PAGE) {
+        throw new Error(
+          `Harry's exceeded ${MAX_CHALLENGES_PER_PAGE} Sucuri 307 challenges on "${page.key}".`,
+        );
       }
 
       const cookie = parseSucuriChallengeCookie(body.body);
       const eqIdx = cookie.indexOf("=");
       const sessionCookies = { [cookie.slice(0, eqIdx)]: cookie.slice(eqIdx + 1) };
 
-      if (page.kind === "owner-guard") {
-        return {
-          sessionCookies,
-          next: [ownerPageRequest("307-retry")],
-          nextPlacement: "front",
-        };
-      }
-
-      const indexMatch = /^harrys:page:(\d+)(?::403-retry)?$/u.exec(page.key);
-
-      if (indexMatch === null) {
-        throw new Error(`Unexpected Harry's page key "${page.key}" on HTTP 307.`);
-      }
-
       return {
         sessionCookies,
-        empty: { kind: "confirmed-empty" },
-        next: [listingPageRequest(Number(indexMatch[1]), "307-retry")],
+        next: [buildHarrysRequest(parsedKey.target, parsedKey.challenges + 1, parsedKey.resets)],
         nextPlacement: "front",
       };
     }
 
-    if (page.kind === "owner-guard") {
+    if (parsedKey.target.kind === "owner") {
       const failedYard = verifyOwnerPage(body.body);
 
       if (failedYard !== null) {
@@ -424,17 +445,11 @@ export const HARRYS_SOURCE: Engine.SourceDefinition<HarrysRow, HarrysState> = {
       }
 
       return {
-        next: [listingPageRequest(0)],
+        next: [buildHarrysRequest({ kind: "listing", index: 0 })],
       };
     }
 
-    const indexMatch = /^harrys:page:(\d+)(?::(?:403|307)-retry)?$/u.exec(page.key);
-
-    if (indexMatch === null) {
-      throw new Error(`Invalid Harry's listing page key "${page.key}".`);
-    }
-
-    const index = Number(indexMatch[1]);
+    const index = parsedKey.target.index;
     const parsed = parseListingPage(body.body, index);
 
     if (ctx.state.total !== null && parsed.total !== ctx.state.total) {
@@ -491,7 +506,7 @@ export const HARRYS_SOURCE: Engine.SourceDefinition<HarrysRow, HarrysState> = {
 
     const next =
       nextIndex * PAGE_SIZE < parsed.total && nextIndex < MAX_PAGES
-        ? [listingPageRequest(nextIndex)]
+        ? [buildHarrysRequest({ kind: "listing", index: nextIndex })]
         : [];
 
     return {

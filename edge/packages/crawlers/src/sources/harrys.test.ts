@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { gunzipSync } from "node:zlib";
 import { Effect } from "effect";
 import { VerifiedYardOutcomes } from "../engine/brand.ts";
+import type { EngineCursorEnvelope } from "../engine/progress.ts";
 import { ChunkRunOutcome, runEngineChunk } from "../engine/runner.ts";
 import { createHttpTransportAdapter } from "../engine/transport.ts";
 import { createInMemoryPartStore, replayRecordedRun, type RecordedRun } from "../testing/replay.ts";
@@ -471,6 +472,240 @@ describe("HARRYS_SOURCE", () => {
         true,
       );
       expect(finalOutcome.counts.accepted).toBe(1376);
+    }
+  });
+
+  test("recovers across chunk boundaries when 307 lands on the last request of chunk 1, after 3x 503 on owner/page 0 retry, and when retry hits 403 at chunk 2 start", async () => {
+    const allRows = makeFullThreeYardRows();
+    const total = allRows.length;
+
+    const runAllChunks = async (
+      runId: string,
+      fetchImpl: (input: string | URL, init?: RequestInit) => Promise<Response>,
+    ) => {
+      const partStore = createInMemoryPartStore();
+      const http = createHttpTransportAdapter(fetchImpl);
+      let clockMs = Date.parse("2026-12-29T06:00:00.000Z");
+      let cursor: EngineCursorEnvelope | null = null;
+      let chunks = 0;
+
+      for (;;) {
+        const out: ChunkRunOutcome = await Effect.runPromise(
+          runEngineChunk({
+            definition: HARRYS_SOURCE,
+            day: "2026-12-29",
+            runId,
+            cursor,
+            partStore,
+            transports: { adapters: new Map([["http", http]]) },
+            now: () => clockMs,
+            sleep: (ms) => Effect.sync(() => void (clockMs += ms)),
+          }),
+        );
+
+        chunks += 1;
+
+        if (ChunkRunOutcome.$is("Continue")(out)) {
+          cursor = out.cursor;
+          continue;
+        }
+
+        if (ChunkRunOutcome.$is("Defer")(out)) {
+          cursor = out.cursor;
+          clockMs += out.deferMs;
+          continue;
+        }
+
+        if (ChunkRunOutcome.$is("RetryLater")(out)) {
+          cursor = out.cursor;
+          clockMs += out.retryAfterMs;
+          continue;
+        }
+
+        return { out, chunks };
+      }
+    };
+
+    // (a) 307 lands on the 50th request of chunk 1 (page 48), so its retry executes at the start of chunk 2 without a cookie and gets challenged again.
+    let page48Attempts = 0;
+    const page48Cookies: (string | null)[] = [];
+
+    const caseA = await runAllChunks("harrys-chunk-boundary-307", async (input, init) => {
+      const url = input instanceof URL ? input.href : input;
+      const cookie = new Headers(init?.headers).get("cookie");
+
+      if (url === "https://wegotused.com/contact/") {
+        return new Response(contactHtml, {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        });
+      }
+
+      const pageIdx = Number(new URL(url).searchParams.get("inv[page]"));
+
+      if (pageIdx === 48) {
+        page48Attempts += 1;
+        page48Cookies.push(cookie);
+
+        // Request 50 of chunk 1 (no cookie) -> 307; Request 1 of chunk 2 (no cookie) -> 307; Request 2 of chunk 2 (fresh cookie) -> 200.
+        if (cookie === null) {
+          return new Response(sucuriChallengeHtml2, {
+            status: 307,
+            headers: { "content-type": "text/html" },
+          });
+        }
+      }
+
+      return new Response(
+        makeListingPage(pageIdx, total, allRows.slice(pageIdx * 15, (pageIdx + 1) * 15)),
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+    });
+
+    expect(ChunkRunOutcome.$is("Complete")(caseA.out)).toBe(true);
+    expect(page48Attempts).toBe(3);
+    expect(page48Cookies).toEqual([
+      null,
+      null,
+      "sucuri_cloudproxy_uuid_abcdef012=fedcba9876543210fedcba9876543210",
+    ]);
+
+    if (ChunkRunOutcome.$is("Complete")(caseA.out)) {
+      expect(caseA.out.counts.accepted).toBe(1375);
+    }
+
+    // (b) Owner page AND page 0 :c1:r0 retries hit 503 three times in chunk 1, then recover cleanly in a new chunk after solving 307 again.
+    let owner503Remaining = 3;
+    let page0503Remaining = 3;
+
+    const caseB = await runAllChunks("harrys-503-chunk-resume", async (input, init) => {
+      const url = input instanceof URL ? input.href : input;
+      const cookie = new Headers(init?.headers).get("cookie");
+
+      if (cookie === null) {
+        return new Response(sucuriChallengeHtml, {
+          status: 307,
+          headers: { "content-type": "text/html" },
+        });
+      }
+
+      if (url === "https://wegotused.com/contact/") {
+        if (owner503Remaining > 0) {
+          owner503Remaining -= 1;
+
+          return new Response("<html><body>Service Unavailable</body></html>", {
+            status: 503,
+            headers: { "content-type": "text/html" },
+          });
+        }
+
+        return new Response(contactHtml, {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        });
+      }
+
+      const pageIdx = Number(new URL(url).searchParams.get("inv[page]"));
+
+      if (pageIdx === 0 && page0503Remaining > 0) {
+        page0503Remaining -= 1;
+
+        return new Response("<html><body>Service Unavailable</body></html>", {
+          status: 503,
+          headers: { "content-type": "text/html" },
+        });
+      }
+
+      return new Response(
+        makeListingPage(pageIdx, total, allRows.slice(pageIdx * 15, (pageIdx + 1) * 15)),
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+    });
+
+    expect(ChunkRunOutcome.$is("Complete")(caseB.out)).toBe(true);
+    expect(owner503Remaining).toBe(0);
+    expect(page0503Remaining).toBe(0);
+
+    if (ChunkRunOutcome.$is("Complete")(caseB.out)) {
+      expect(caseB.out.counts.accepted).toBe(1375);
+    }
+
+    // (c) 307 retry queued at end of chunk 1 hits HTTP 403 at chunk 2 start, then recovers cleanly via fresh challenge.
+    let page48Stage = 0;
+
+    const caseC = await runAllChunks("harrys-chunk2-403-recover", async (input, init) => {
+      const url = input instanceof URL ? input.href : input;
+      const cookie = new Headers(init?.headers).get("cookie");
+
+      if (url === "https://wegotused.com/contact/") {
+        return new Response(contactHtml, {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        });
+      }
+
+      const pageIdx = Number(new URL(url).searchParams.get("inv[page]"));
+
+      if (pageIdx === 48) {
+        page48Stage += 1;
+
+        // Stage 1 (req 50 of chunk 1): 307 -> queues :c1:r0 for chunk 2.
+        if (page48Stage === 1) {
+          return new Response(sucuriChallengeHtml, {
+            status: 307,
+            headers: { "content-type": "text/html" },
+          });
+        }
+
+        // Stage 2 (req 1 of chunk 2, no cookie): 403 -> clears/retries :c1:r1.
+        if (page48Stage === 2) {
+          expect(cookie).toBeNull();
+
+          return new Response("<html><body>Forbidden</body></html>", {
+            status: 403,
+            headers: { "content-type": "text/html" },
+          });
+        }
+
+        // Stage 3 (:c1:r1, no cookie): fresh 307 challenge -> solves cookie and queues :c2:r1.
+        if (page48Stage === 3) {
+          expect(cookie).toBeNull();
+
+          return new Response(sucuriChallengeHtml2, {
+            status: 307,
+            headers: { "content-type": "text/html" },
+          });
+        }
+
+        // Stage 4 (:c2:r1, fresh cookie): 200.
+        expect(cookie).toBe("sucuri_cloudproxy_uuid_abcdef012=fedcba9876543210fedcba9876543210");
+      }
+
+      return new Response(
+        makeListingPage(pageIdx, total, allRows.slice(pageIdx * 15, (pageIdx + 1) * 15)),
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+    });
+
+    expect(ChunkRunOutcome.$is("Complete")(caseC.out)).toBe(true);
+    expect(page48Stage).toBe(4);
+
+    if (ChunkRunOutcome.$is("Complete")(caseC.out)) {
+      expect(caseC.out.counts.accepted).toBe(1375);
+    }
+
+    // (d) Sending a solved cookie in the same chunk and still getting 307 fails closed immediately.
+    const sameChunk307 = await runAllChunks("harrys-same-chunk-307-fail", async () => {
+      return new Response(sucuriChallengeHtml, {
+        status: 307,
+        headers: { "content-type": "text/html" },
+      });
+    });
+
+    expect(ChunkRunOutcome.$is("Failed")(sameChunk307.out)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(sameChunk307.out)) {
+      expect(sameChunk307.out.reason).toContain("remained challenged");
     }
   });
 });
