@@ -108,6 +108,7 @@ export type PageStepDirective =
       readonly httpStatus?: number | undefined;
     }
   | { readonly kind: "retry-later"; readonly retryAfterMs: number; readonly reason: string }
+  | { readonly kind: "restart-retry-later"; readonly retryAfterMs: number; readonly reason: string }
   | { readonly kind: "failed"; readonly reason: string };
 
 export interface PageStepContext<TRow, TState extends JsonValue | undefined> {
@@ -976,7 +977,7 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
 
     const isCachedGuardFailure = (body: PageBody, current: ReadOutcome<TRow, TState>) =>
       !isPhotoHeadCheck &&
-      current.yardGuardFailure !== undefined &&
+      (current.yardGuardFailure !== undefined || current.retryable?.kind === "soft-blocked") &&
       PageBody.isServedFromCache(body.cache);
 
     const needsFresh = (body: PageBody, current: ReadOutcome<TRow, TState>) =>
@@ -1015,7 +1016,11 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
           return pauseOnWallBudget(ctx);
         }
 
-        if (Result.isSuccess(retry) && retry.success.outcome.yardGuardFailure !== undefined) {
+        if (
+          Result.isSuccess(retry) &&
+          (retry.success.outcome.yardGuardFailure !== undefined ||
+            retry.success.outcome.retryable !== undefined)
+        ) {
           pageBody = retry.success.body;
           outcome = retry.success.outcome;
         } else if (
@@ -1070,6 +1075,38 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
         kind: "retry-later",
         retryAfterMs: computeDeferredCooldownMs(outcome.softBlocked.retryAfterMs ?? null, limits),
         reason: outcome.softBlocked.reason,
+      };
+    }
+
+    if (outcome.retryable !== undefined) {
+      if (outcome.retryable.kind === "soft-blocked") {
+        const attempts = (state.pageAttempts[page.key] ?? 0) + 1;
+        state.pageAttempts[page.key] = attempts;
+
+        if (attempts < limits.maxAttemptsPerPage) {
+          state.waiting.unshift(page);
+
+          return {
+            kind: "defer",
+            deferMs: computeDeferredCooldownMs(null, limits),
+            reason: outcome.retryable.reason,
+          };
+        }
+
+        return isolateFailedPage(
+          ctx,
+          "transport-blocked",
+          outcome.retryable.reason,
+          "retry-later",
+          true,
+          pageBody?.bytes ?? 0,
+        );
+      }
+
+      return {
+        kind: "restart-retry-later",
+        retryAfterMs: computeDeferredCooldownMs(null, limits),
+        reason: outcome.retryable.reason,
       };
     }
 

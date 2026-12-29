@@ -160,6 +160,7 @@ const EngineProgressPayloadSchema = Schema.Struct({
   vehicleParts: Schema.Array(VehiclePartRefSchema),
   pendingPhotoMirrors: Schema.optionalKey(Schema.Array(PendingPhotoMirrorEntrySchema)),
   photoCircuitByKey: Schema.optionalKey(Schema.Record(Schema.String, PhotoCircuitStateSchema)),
+  lastRequestFinishedAtByLane: Schema.optionalKey(Schema.Record(Schema.String, nat)),
   sourceState: Schema.optionalKey(Schema.Json),
 });
 

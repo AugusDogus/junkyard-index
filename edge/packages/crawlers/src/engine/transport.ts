@@ -178,10 +178,13 @@ export function computeChallengeCooldownMs(
     : Math.max(1_000, Math.min(Math.max(doubled, retryAfterMs), limits.retryAfterDeferCapMs));
 }
 
-export function createChunkTransportSession(startedAt: number): ChunkTransportSession {
+export function createChunkTransportSession(
+  startedAt: number,
+  initialLastByLane?: Readonly<Record<string, number>> | undefined,
+): ChunkTransportSession {
   return {
     cookiesByOrigin: new Map(),
-    lastByLane: new Map(),
+    lastByLane: new Map(Object.entries(initialLastByLane ?? {})),
     chunkStartedAt: startedAt,
     lastPhotoMirrorAt: null,
     bootstrapped: false,
@@ -627,12 +630,31 @@ function executePageLoop<TOut, TReadError>(
             ? `shared:${site.sharedOriginGroup?.trim()}`
             : `origin:${parseUrl(req.url)?.origin ?? site.baseUrl}`;
 
+        const endToStart = site.pacing === "end-to-start";
         const last = limits.spacingMs > 0 ? session.lastByLane.get(lane) : undefined;
 
-        if (last !== undefined && now() - last < limits.spacingMs)
-          yield* sleep(limits.spacingMs - (now() - last));
+        if (endToStart) {
+          if (last !== undefined) {
+            const elapsed = now() - last;
 
-        session.lastByLane.set(lane, now());
+            if (elapsed < limits.spacingMs) {
+              const waitMs = elapsed < 0 ? limits.spacingMs : limits.spacingMs - elapsed;
+
+              if (rem() - waitMs < MIN_CHUNK_REQUEST_BUDGET_MS)
+                return yield* Effect.fail(
+                  wallExceeded(req.url, "Chunk wall budget exceeded during pacing."),
+                );
+
+              yield* sleep(waitMs);
+            }
+          }
+        } else {
+          if (last !== undefined && now() - last < limits.spacingMs)
+            yield* sleep(limits.spacingMs - (now() - last));
+
+          session.lastByLane.set(lane, now());
+        }
+
         const remainingMs = rem();
 
         if (remainingMs < MIN_CHUNK_REQUEST_BUDGET_MS)
@@ -667,7 +689,11 @@ function executePageLoop<TOut, TReadError>(
             ),
             Effect.ensuring(
               Effect.sync(() => {
-                if (!keepTimerForStream) clearTimeout(handle);
+                if (!keepTimerForStream) {
+                  clearTimeout(handle);
+
+                  if (endToStart) session.lastByLane.set(lane, now());
+                }
               }),
             ),
             Effect.mapError((f) =>
@@ -692,10 +718,14 @@ function executePageLoop<TOut, TReadError>(
         const innerStream = rawValue.bodyStream;
         let streamCleaned = false;
 
+        if (endToStart) session.lastByLane.set(lane, now());
+
         const finishTimer = () => {
           if (streamCleaned) return;
           streamCleaned = true;
           clearTimeout(handle);
+
+          if (endToStart) session.lastByLane.set(lane, now());
         };
 
         const wrappedStream: TransportRawBodyStream = {

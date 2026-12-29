@@ -183,6 +183,7 @@ export interface SiteConfig {
   readonly platform: string;
   readonly sharedOriginGroup?: string | undefined;
   readonly transport: TransportKind;
+  readonly pacing?: "end-to-start" | undefined;
   readonly challengePolicy?: ChallengePolicy | undefined;
   readonly userAgentProfile?: UserAgentProfile | undefined;
   readonly sessionBootstrap?:
@@ -492,6 +493,10 @@ export interface RejectedRowObservation {
   readonly context?: RejectedVehicleContext | undefined;
 }
 
+export type RetryableReadSignal =
+  | { readonly kind: "soft-blocked"; readonly reason: string }
+  | { readonly kind: "census-drift"; readonly reason: string };
+
 export interface YardGuardFailure {
   readonly yardCode: string;
   readonly reason:
@@ -536,6 +541,7 @@ export interface ReadOutcome<TRow, TState extends JsonValue | undefined = undefi
   readonly softBlocked?: SoftBlockSignal | undefined;
   readonly warnings?: readonly string[] | undefined;
   readonly yardGuardFailure?: YardGuardFailure | undefined;
+  readonly retryable?: RetryableReadSignal | undefined;
   readonly state?: TState | undefined;
 }
 
