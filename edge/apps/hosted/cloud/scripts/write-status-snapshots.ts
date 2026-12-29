@@ -1,15 +1,16 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type SiteIndex, SiteSnapshotFormat } from "../src/site-snapshots/format.ts";
+import type { FilterLists } from "../src/yard-snapshots/filter-lists.ts";
 import { type SnapshotIndex, YardSnapshotFormat } from "../src/yard-snapshots/format.ts";
 import { pack } from "../src/yard-snapshots/objects.ts";
 
-/** Writes the indexes `/api/status` reads, as a run that finished now would leave them. */
+/** Writes what `/api/status` reads from storage, as a run that finished now would leave them. */
 const [folder] = process.argv.slice(2);
 
 if (!folder) throw new Error("Usage: bun run write:status-snapshots <folder>");
 
-const write = (key: string, value: SnapshotIndex | SiteIndex) => {
+const write = (key: string, value: SnapshotIndex | SiteIndex | typeof FilterLists.Type) => {
   const file = join(folder, key);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, pack(JSON.stringify(value)));
@@ -34,6 +35,14 @@ write(YardSnapshotFormat.indexKey, {
   redirects: {},
   stuck: [],
   syncedAt: now,
+});
+
+write(YardSnapshotFormat.filtersKey, {
+  makes: ["Ford"],
+  colors: [],
+  states: ["Illinois"],
+  yards: ["Fixture"],
+  sources: ["northwest"],
 });
 
 write(SiteSnapshotFormat.indexKey, {

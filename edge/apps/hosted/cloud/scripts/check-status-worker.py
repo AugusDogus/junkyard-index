@@ -119,6 +119,11 @@ with tempfile.TemporaryDirectory(prefix="jyi-cutover-status-worker-") as directo
 
             sources = status("/api/status", 200)
             assert sources["status"] == "healthy" and sources["stale"] == [], sources
+            lists = next((fixture / "snapshots").rglob("filters.json"))
+            lists.rename(lists.with_suffix(".gone"))
+            unlisted = status("/api/status", 200)
+            assert unlisted["status"] == "degraded" and not unlisted["yardPages"]["filterListsReadable"], unlisted
+            lists.with_suffix(".gone").rename(lists)
             assert status("/api/status/unknown-fixture", 404)["error"] == "Unknown ingestion source."
             assert status("/api/status/upullitne", 503)["retired"]
             assert status("/api/status/search", 200)["mode"] == "atomic"
