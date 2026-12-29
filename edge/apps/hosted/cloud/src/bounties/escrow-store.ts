@@ -3,9 +3,30 @@ import {
   type EscrowStatus,
   type PayoutStatus,
 } from "@junkyard-index/hosted-cloud-web/bounties";
-import { Effect, Schema } from "effect";
+import { Clock, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { BountyProblem } from "./store.ts";
+
+function isRealStripeAccountId(value: string | null): value is string {
+  return value !== null && /^acct_[a-zA-Z0-9]+$/u.test(value);
+}
+
+function realStripeAccountId(value: string | null): string | null {
+  return isRealStripeAccountId(value) ? value : null;
+}
+
+function parseOnboardingClaim(value: string | null): {
+  readonly token: string;
+  readonly expiresAtMs: number;
+} | null {
+  if (!value) return null;
+  const match = /^pending:([^:]+):(\d+)$/u.exec(value);
+
+  if (!match?.[1] || !match[2]) return null;
+  const expiresAtMs = Number(match[2]);
+
+  return Number.isSafeInteger(expiresAtMs) ? { token: match[1], expiresAtMs } : null;
+}
 
 const PullerAccountRow = Schema.Struct({
   display_name: Schema.String,
@@ -133,9 +154,126 @@ export const readPullerStripeAccount = Effect.fnUntraced(function* (userId: stri
 
   return {
     displayName: row.display_name,
-    stripeAccountId: row.stripe_account_id,
+    stripeAccountId: realStripeAccountId(row.stripe_account_id),
     payoutStatus: row.payout_status satisfies PayoutStatus,
   };
+});
+
+type PullerOnboardingClaim =
+  | { readonly kind: "no_profile" }
+  | {
+      readonly kind: "existing";
+      readonly accountId: string;
+      readonly displayName: string;
+      readonly payoutStatus: PayoutStatus;
+    }
+  | { readonly kind: "in_progress" }
+  | { readonly kind: "claimed"; readonly displayName: string };
+
+export const claimPullerStripeOnboarding = Effect.fnUntraced(function* (
+  userId: string,
+  claimToken: string,
+  leaseMs = 60_000,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const now = yield* Clock.currentTimeMillis;
+
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(PullerAccountRow))(
+        yield* sql`SELECT display_name, stripe_account_id, payout_status
+          FROM bounties.puller_profile
+          WHERE user_id = ${userId}
+          FOR UPDATE`,
+      ).pipe(
+        Effect.mapError(
+          () => new BountyProblem({ status: 503, message: "Could not load profile." }),
+        ),
+      );
+
+      if (!row) return { kind: "no_profile" } satisfies PullerOnboardingClaim;
+
+      if (isRealStripeAccountId(row.stripe_account_id)) {
+        return {
+          kind: "existing",
+          accountId: row.stripe_account_id,
+          displayName: row.display_name,
+          payoutStatus: row.payout_status satisfies PayoutStatus,
+        } satisfies PullerOnboardingClaim;
+      }
+
+      const activeClaim = parseOnboardingClaim(row.stripe_account_id);
+
+      if (activeClaim && activeClaim.expiresAtMs > now) {
+        return { kind: "in_progress" } satisfies PullerOnboardingClaim;
+      }
+
+      const sentinel = `pending:${claimToken}:${now + leaseMs}`;
+
+      yield* sql`UPDATE bounties.puller_profile
+        SET stripe_account_id = ${sentinel},
+            updated_at = now()
+        WHERE user_id = ${userId}`;
+
+      return { kind: "claimed", displayName: row.display_name } satisfies PullerOnboardingClaim;
+    }),
+  );
+});
+
+export const finalizePullerStripeAccount = Effect.fnUntraced(function* (
+  userId: string,
+  claimToken: string,
+  accountId: string,
+  payoutStatus: PayoutStatus,
+) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const updated = yield* sql`UPDATE bounties.puller_profile
+    SET stripe_account_id = ${accountId},
+        payout_status = ${payoutStatus},
+        updated_at = now()
+    WHERE user_id = ${userId}
+      AND (
+        stripe_account_id IS NULL
+        OR (
+          split_part(stripe_account_id, ':', 1) = 'pending'
+          AND split_part(stripe_account_id, ':', 2) = ${claimToken}
+        )
+      )
+    RETURNING stripe_account_id`;
+
+  if (updated.length > 0) return accountId;
+
+  const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(PullerAccountRow))(
+    yield* sql`SELECT display_name, stripe_account_id, payout_status
+      FROM bounties.puller_profile
+      WHERE user_id = ${userId}`,
+  ).pipe(
+    Effect.mapError(
+      () => new BountyProblem({ status: 503, message: "Could not save Stripe Connect account." }),
+    ),
+  );
+
+  if (row && isRealStripeAccountId(row.stripe_account_id)) return row.stripe_account_id;
+
+  return yield* new BountyProblem({
+    status: 503,
+    message: "Could not save Stripe Connect account.",
+  });
+});
+
+export const releasePullerStripeOnboardingClaim = Effect.fnUntraced(function* (
+  userId: string,
+  claimToken: string,
+) {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`UPDATE bounties.puller_profile
+    SET stripe_account_id = NULL,
+        updated_at = now()
+    WHERE user_id = ${userId}
+      AND split_part(stripe_account_id, ':', 1) = 'pending'
+      AND split_part(stripe_account_id, ':', 2) = ${claimToken}`;
 });
 
 export const savePullerStripeAccount = Effect.fnUntraced(function* (
@@ -160,6 +298,8 @@ export const updatePullerPayoutStatusByAccount = Effect.fnUntraced(function* (
   accountId: string,
   payoutStatus: PayoutStatus,
 ) {
+  if (!isRealStripeAccountId(accountId)) return;
+
   const sql = yield* SqlClient.SqlClient;
 
   yield* sql`UPDATE bounties.puller_profile
@@ -558,14 +698,16 @@ function classifyPayoutRow(
     };
 
   // The saved payout status may be old, so whoever sends the payout asks Stripe for it.
-  if (!row.puller_stripe_account_id) return { kind: "puller_not_onboarded" };
+  const destinationAccountId = realStripeAccountId(row.puller_stripe_account_id);
+
+  if (!destinationAccountId) return { kind: "puller_not_onboarded" };
 
   const fees = calculateBountyFees(row.bounty_cents, row.shipping_cents, row.platform_fee_bps);
 
   return {
     kind: "ready",
     bountyId: row.id,
-    destinationAccountId: row.puller_stripe_account_id,
+    destinationAccountId,
     amountCents: fees.pullerPayoutCents,
     paymentIntentId: row.stripe_payment_intent_id,
     pullerUserId: row.claimed_by_user_id,

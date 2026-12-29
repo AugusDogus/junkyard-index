@@ -111,6 +111,14 @@ export type OpsWebhookInput =
       };
     }
   | {
+      readonly event: "bounty.connect_unready";
+      readonly key: string;
+      readonly data: {
+        readonly source: "onboarding" | "readiness_check";
+        readonly reasons: readonly string[];
+      };
+    }
+  | {
       readonly event: "mail.inbound";
       readonly key: string;
       readonly data: {

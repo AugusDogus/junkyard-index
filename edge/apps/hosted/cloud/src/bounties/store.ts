@@ -314,6 +314,7 @@ export const listBountyBoard = Effect.fnUntraced(function* (
   filter: BountyListFilter,
   viewer: { readonly id: string; readonly displayName: string } | null,
   stripeConnectLive = false,
+  stripeConnectOnboardingReady = stripeConnectLive,
 ) {
   const sql = yield* SqlClient.SqlClient;
   const clauses = [];
@@ -574,6 +575,7 @@ export const listBountyBoard = Effect.fnUntraced(function* (
       ? { kind: "account", displayName: viewer.displayName, pullerProfile }
       : { kind: "guest" },
     stripeConnectLive,
+    stripeConnectOnboardingReady,
     counts: {
       open: countsRow?.open ?? 0,
       inProgress: countsRow?.in_progress ?? 0,

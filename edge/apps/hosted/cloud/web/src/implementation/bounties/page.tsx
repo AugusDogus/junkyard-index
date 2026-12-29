@@ -893,6 +893,34 @@ function PostBountyDialog({
   );
 }
 
+const CONNECT_ONBOARDING_UNAVAILABLE_NOTICE =
+  "Stripe bank payouts are being finalized on our side. Your puller profile is saved, and payouts will open as soon as Stripe finishes platform verification.";
+
+export function shouldAutoSyncConnectStatus(input: {
+  readonly signedIn: boolean;
+  readonly stripeConnectLive: boolean;
+  readonly pullerPayoutStatus: PayoutStatus | null;
+  readonly alreadySynced: boolean;
+}): boolean {
+  if (input.alreadySynced || !input.signedIn || !input.stripeConnectLive) return false;
+
+  return input.pullerPayoutStatus === "pending" || input.pullerPayoutStatus === "restricted";
+}
+
+export function resolvePayoutsUnavailableNotice(input: {
+  readonly stripeConnectOnboardingReady: boolean;
+  readonly payoutStatus: PayoutStatus | null;
+  readonly unavailableNote: string | null;
+}): string | null {
+  if (input.unavailableNote) return input.unavailableNote;
+
+  if (!input.stripeConnectOnboardingReady && input.payoutStatus === "not_started") {
+    return CONNECT_ONBOARDING_UNAVAILABLE_NOTICE;
+  }
+
+  return null;
+}
+
 function PullerProfileDialog({
   open,
   onOpenChange,
@@ -901,6 +929,7 @@ function PullerProfileDialog({
   defaultName,
   prefill,
   stripeConnectLive,
+  stripeConnectOnboardingReady,
   resumed,
   pending,
   refusal,
@@ -915,6 +944,7 @@ function PullerProfileDialog({
   readonly defaultName: string;
   readonly prefill: PullerPrefillInput;
   readonly stripeConnectLive: boolean;
+  readonly stripeConnectOnboardingReady: boolean;
   /** A form submitted before signing in. It wins over the saved profile until it is sent. */
   readonly resumed: PullerProfileDraft | null;
   readonly pending: boolean;
@@ -1022,15 +1052,23 @@ function PullerProfileDialog({
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [unavailableNote, setUnavailableNote] = useState<string | null>(null);
 
   const connectPayouts = async () => {
     setConnecting(true);
     setError(null);
+    setUnavailableNote(null);
     const res = await startConnectOnboarding();
     setConnecting(false);
 
     if (!res.ok) {
       setError(res.error);
+
+      return;
+    }
+
+    if ("unavailable" in res) {
+      setUnavailableNote(res.message);
 
       return;
     }
@@ -1062,6 +1100,12 @@ function PullerProfileDialog({
   };
 
   const shownError = error ?? refusal;
+
+  const payoutsUnavailableNotice = resolvePayoutsUnavailableNotice({
+    stripeConnectOnboardingReady,
+    payoutStatus: initial?.payoutStatus ?? null,
+    unavailableNote,
+  });
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -1175,39 +1219,44 @@ function PullerProfileDialog({
           {stripeConnectLive && initial && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted p-3 text-sm">
               <div>
-                <strong>Payouts via Stripe:</strong> {PAYOUT_SETUP[initial.payoutStatus].label}
+                <strong>Payouts via Stripe:</strong>{" "}
+                {payoutsUnavailableNotice
+                  ? "Opening soon"
+                  : PAYOUT_SETUP[initial.payoutStatus].label}
                 <p className="text-muted-foreground mt-0.5 text-xs">
-                  {PAYOUT_SETUP[initial.payoutStatus].note}
+                  {payoutsUnavailableNotice ?? PAYOUT_SETUP[initial.payoutStatus].note}
                 </p>
               </div>
-              <div className="flex flex-wrap gap-2">
-                {initial.payoutStatus !== "not_started" && (
+              {!payoutsUnavailableNotice && (
+                <div className="flex flex-wrap gap-2">
+                  {initial.payoutStatus !== "not_started" && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={connecting}
+                      onClick={() => void refreshPayoutStatus()}
+                    >
+                      Refresh status
+                    </Button>
+                  )}
                   <Button
                     type="button"
-                    variant="outline"
                     size="sm"
                     disabled={connecting}
-                    onClick={() => void refreshPayoutStatus()}
+                    onClick={() => void connectPayouts()}
                   >
-                    Refresh status
+                    {connecting && <Loader2 aria-hidden="true" className="animate-spin" />}
+                    {connecting
+                      ? "Connecting"
+                      : initial.payoutStatus === "enabled"
+                        ? "Manage payouts"
+                        : initial.payoutStatus === "not_started"
+                          ? "Set up payouts"
+                          : "Continue Stripe setup"}
                   </Button>
-                )}
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={connecting}
-                  onClick={() => void connectPayouts()}
-                >
-                  {connecting && <Loader2 aria-hidden="true" className="animate-spin" />}
-                  {connecting
-                    ? "Connecting"
-                    : initial.payoutStatus === "enabled"
-                      ? "Manage payouts"
-                      : initial.payoutStatus === "not_started"
-                        ? "Set up payouts"
-                        : "Continue Stripe setup"}
-                </Button>
-              </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -2135,6 +2184,8 @@ export function BountyBoardPage({
   } | null>(null);
 
   const stripeConnectLive = board?.stripeConnectLive ?? false;
+  const stripeConnectOnboardingReady = board?.stripeConnectOnboardingReady ?? true;
+  const autoSyncedConnectRef = useRef(false);
 
   const pullerPayoutStatus =
     board?.viewer.kind === "account" ? (board.viewer.pullerProfile?.payoutStatus ?? null) : null;
@@ -2250,6 +2301,8 @@ export function BountyBoardPage({
     const escrowParam = params.get("escrow");
 
     if (connectParam === "return" && signedIn) {
+      autoSyncedConnectRef.current = true;
+
       void (async () => {
         const res = await syncConnectStatus();
 
@@ -2279,6 +2332,30 @@ export function BountyBoardPage({
     validInitialRadius,
     validInitialZip,
   ]);
+
+  useEffect(() => {
+    if (
+      !shouldAutoSyncConnectStatus({
+        signedIn,
+        stripeConnectLive,
+        pullerPayoutStatus,
+        alreadySynced: autoSyncedConnectRef.current,
+      })
+    ) {
+      return;
+    }
+
+    autoSyncedConnectRef.current = true;
+    const previousStatus = pullerPayoutStatus;
+
+    void (async () => {
+      const res = await syncConnectStatus();
+
+      if (res.ok && res.payoutStatus !== previousStatus) {
+        await reload();
+      }
+    })();
+  }, [pullerPayoutStatus, reload, signedIn, stripeConnectLive]);
 
   useEffect(() => {
     if (!awaitingPayment || paymentSlow) return;
@@ -2557,6 +2634,7 @@ export function BountyBoardPage({
         defaultName={board?.viewer.kind === "account" ? board.viewer.displayName : ""}
         prefill={profilePrefill}
         stripeConnectLive={stripeConnectLive}
+        stripeConnectOnboardingReady={stripeConnectOnboardingReady}
         resumed={
           sending?.submission.form.kind === "profile" ? sending.submission.form.values : null
         }

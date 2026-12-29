@@ -4,7 +4,7 @@ import { Cause, Config, Effect, Option, Schema } from "effect";
 import { emitOpsWebhook } from "./ops-webhook.ts";
 import { SentrySettings } from "./sentry-settings.ts";
 
-type Operation =
+export type Operation =
   | "marketing.fetch"
   | "api.read"
   | "api.search"
@@ -38,6 +38,10 @@ const knownFailure = Schema.decodeUnknownOption(
       "ConfigError",
       "DashboardRenderFailed",
       "YardsStuck",
+      "BountyStripeError",
+      "TimeoutError",
+      "TransferUnconfirmed",
+      "BountyProblem",
     ]),
   }),
 );
@@ -65,6 +69,28 @@ const sqlFailureCode = Schema.decodeUnknownOption(
   }),
 );
 
+// Fixed Stripe failure identifiers only; error messages stay out of Sentry envelopes.
+const stripeFailureStatus = Schema.decodeUnknownOption(
+  Schema.Struct({
+    _tag: Schema.Literal("BountyStripeError"),
+    status: Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 599 })),
+  }),
+);
+
+const stripeFailureType = Schema.decodeUnknownOption(
+  Schema.Struct({
+    _tag: Schema.Literal("BountyStripeError"),
+    type: Schema.String.check(Schema.isPattern(/^[a-z0-9_]{1,64}$/u)),
+  }),
+);
+
+const stripeFailureCode = Schema.decodeUnknownOption(
+  Schema.Struct({
+    _tag: Schema.Literal("BountyStripeError"),
+    code: Schema.String.check(Schema.isPattern(/^[a-z0-9_]{1,64}$/u)),
+  }),
+);
+
 /** Yards whose snapshot could not be stored. Their paths are public. */
 export class YardsStuck extends Schema.TaggedError<YardsStuck>()("YardsStuck", {
   paths: Schema.Array(Schema.String),
@@ -74,7 +100,7 @@ const publicYardPath = /^\/junkyards\/[a-z0-9-]+\/[a-z0-9-]+$/u;
 
 class ExportFailed extends Schema.TaggedError<ExportFailed>()("SentryExportFailed", {}) {}
 
-// Only a boundary name, the failure class, SQL failure identifiers and public yard paths cross the transport. DB diagnostics,
+// Only a boundary name, the failure class, fixed SQL/Stripe failure identifiers and public yard paths cross the transport. DB diagnostics,
 // OAuth parameters, cookies, query text and URLs can all occur in a thrown value.
 export const reportFailure = (operation: Operation) => (cause: Cause.Cause<unknown>) =>
   Effect.gen(function* () {
@@ -91,6 +117,9 @@ export const reportFailure = (operation: Operation) => (cause: Cause.Cause<unkno
     const failure = knownFailure(error);
     const sqlReason = sqlFailureReason(error);
     const sqlCode = sqlFailureCode(error);
+    const stripeStatus = stripeFailureStatus(error);
+    const stripeType = stripeFailureType(error);
+    const stripeCode = stripeFailureCode(error);
 
     const yards = Schema.is(YardsStuck)(error)
       ? error.paths.filter((path) => publicYardPath.test(path))
@@ -150,6 +179,11 @@ export const reportFailure = (operation: Operation) => (cause: Cause.Cause<unkno
           operation,
           ...(Option.isSome(sqlReason) ? { sql_reason: sqlReason.value.reason._tag } : undefined),
           ...(Option.isSome(sqlCode) ? { sql_code: sqlCode.value.reason.cause.code } : undefined),
+          ...(Option.isSome(stripeStatus)
+            ? { stripe_status: String(stripeStatus.value.status) }
+            : undefined),
+          ...(Option.isSome(stripeType) ? { stripe_type: stripeType.value.type } : undefined),
+          ...(Option.isSome(stripeCode) ? { stripe_code: stripeCode.value.code } : undefined),
         },
         ...(yards.length > 0 ? { extra: { yards } } : undefined),
         exception: { values: [{ type: kind, value: operation + " failed" }] },

@@ -2,7 +2,7 @@ import * as Cloudflare from "alchemy/Cloudflare";
 import { Effect, Option } from "effect";
 import type { requestDatabase } from "../infrastructure/database.ts";
 import { retryOwedBountyRefunds, settleStaleCheckouts } from "./service.ts";
-import { bountyStripeConnectSecret } from "./stripe-connect.ts";
+import { bountyStripeConnectSecret, checkBountyStripeConnectReadiness } from "./stripe-connect.ts";
 
 const refundCron = "25 * * * *";
 
@@ -29,9 +29,18 @@ export const scheduleBountyRefunds = Effect.fnUntraced(function* (
     if (result.owed > 0) yield* Effect.logInfo("Bounty refund retry", result);
   }).pipe(Effect.tapCause(() => Effect.logError("Bounty refund retry failed")));
 
+  const checkReadiness = checkBountyStripeConnectReadiness.pipe(
+    Effect.tapCause(() => Effect.logError("Bounty Stripe Connect readiness check failed")),
+  );
+
   // Checkouts go first: a payment found on a cancelled bounty is a refund to send. A failure there
-  // must not stop the refunds.
+  // must not stop the refunds or the readiness check.
   yield* Cloudflare.Workers.cron(refundCron, () =>
-    settleCheckouts.pipe(Effect.ignore, Effect.andThen(retryRefunds)),
+    settleCheckouts.pipe(
+      Effect.ignore,
+      Effect.andThen(retryRefunds),
+      Effect.ignore,
+      Effect.andThen(checkReadiness),
+    ),
   );
 });

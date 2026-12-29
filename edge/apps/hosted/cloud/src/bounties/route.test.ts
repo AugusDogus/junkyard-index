@@ -2,7 +2,12 @@ import { WHOLE_VEHICLE_PART_ERROR } from "@junkyard-index/hosted-cloud-web/bount
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
-import { bountyApiResponse, parseBountiesPreloadFilter, type BountyAccount } from "./route.ts";
+import {
+  bountyApiResponse,
+  bountyConnectOnboardResponse,
+  parseBountiesPreloadFilter,
+  type BountyAccount,
+} from "./route.ts";
 
 describe("parseBountiesPreloadFilter", () => {
   test("ignores state prefill when opening the puller profile dialog", () => {
@@ -135,5 +140,39 @@ describe("bountyApiResponse part-name guard", () => {
     const accepted = await postPart("complete 5.3L engine", written);
     expect(accepted.status).toBe(200);
     expect(written).toHaveLength(1);
+  });
+
+  test("returns HTTP 200 unavailable JSON instead of 503 when Stripe Connect onboarding is not ready", async () => {
+    const account: BountyAccount = {
+      ...stubAccount([]),
+      startPullerConnectOnboarding: () =>
+        Effect.succeed({
+          ok: true as const,
+          unavailable: true as const,
+          message:
+            "Stripe bank payouts are being finalized on our side. Your puller profile is saved, and payouts will open as soon as Stripe finishes platform verification.",
+        }),
+    };
+
+    const request = HttpServerRequest.fromWeb(
+      new Request("https://junkyardindex.com/api/bounties/connect/onboard", {
+        method: "POST",
+        headers: { origin: "https://junkyardindex.com" },
+      }),
+    );
+
+    const response = await Effect.runPromise(
+      bountyConnectOnboardResponse(account, true).pipe(
+        Effect.provideService(HttpServerRequest.HttpServerRequest, request),
+      ),
+    );
+
+    const web = HttpServerResponse.toWeb(response);
+    expect(web.status).toBe(200);
+    expect(await web.json()).toEqual({
+      unavailable: true,
+      message:
+        "Stripe bank payouts are being finalized on our side. Your puller profile is saved, and payouts will open as soon as Stripe finishes platform verification.",
+    });
   });
 });

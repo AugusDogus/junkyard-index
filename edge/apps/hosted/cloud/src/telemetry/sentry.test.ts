@@ -3,6 +3,7 @@ import { Stage } from "alchemy/Stage";
 import { ConfigProvider, Effect, Result } from "effect";
 import { telemetryBindings } from "../../alchemy.telemetry.ts";
 import { SqlError, StatementTimeoutError, UnknownError } from "effect/sql/SqlError";
+import { BountyStripeError } from "../bounties/stripe-connect.ts";
 import { reportDashboardResponse, reportFailure, YardsStuck } from "./sentry.ts";
 
 test("parallel replays emit zero bindings even with production configuration present", async () => {
@@ -128,6 +129,29 @@ test("a Worker failure reaches the loopback Sentry envelope without request or e
 
     expect(envelopes[4]).toContain('"yards":["/junkyards/texas/a-yard"]');
     expect(envelopes[5]).not.toContain("a-yard");
+
+    await Effect.runPromise(
+      Effect.fail(
+        new BountyStripeError({
+          operation: "accounts",
+          status: 403,
+          type: "invalid_request_error",
+          code: "account_invalid",
+          detail: "HTTP 403: secret-email@example.com cookie=session-marker",
+        }),
+      ).pipe(
+        Effect.tapCause(reportFailure("account.startPullerConnectOnboarding")),
+        Effect.result,
+        Effect.provide(environment),
+      ),
+    );
+
+    expect(envelopes[6]).toContain("BountyStripeError");
+    expect(envelopes[6]).toContain('"stripe_status":"403"');
+    expect(envelopes[6]).toContain('"stripe_type":"invalid_request_error"');
+    expect(envelopes[6]).toContain('"stripe_code":"account_invalid"');
+    expect(envelopes[6]).not.toContain("secret-email");
+    expect(envelopes[6]).not.toContain("session-marker");
 
     // workerd supports manual and follow. Only manual keeps exports on the configured collector.
     expect(outbound.mock.calls.every(([, init]) => init?.redirect === "manual")).toBe(true);
