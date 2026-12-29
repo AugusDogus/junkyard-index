@@ -183,6 +183,7 @@ export interface SiteConfig {
   readonly sessionBootstrap?:
     | { readonly url: string; readonly acceptStatuses: readonly number[] }
     | undefined;
+  readonly deferDelayMsByStatus?: Readonly<Record<number, number>> | undefined;
   readonly limits?: SourceLimitOverrides | undefined;
 }
 
