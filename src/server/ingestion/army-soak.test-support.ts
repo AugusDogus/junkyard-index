@@ -1,5 +1,5 @@
-import { ArmyCursor } from "../src/server/ingestion/army-cursor";
-import type { ArmyStreamResult } from "../src/server/ingestion/army-connector";
+import { ArmyCursor } from "./army-cursor";
+import type { ArmyStreamResult } from "./army-connector";
 
 /** One unfiltered inline catalog is one checkpoint. Caller discards batches. */
 export async function soakArmyInventory(

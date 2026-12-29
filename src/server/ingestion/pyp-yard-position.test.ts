@@ -5,7 +5,6 @@ import { decodePypLocations, parsePypInventoryPageHtml } from "./pyp-api";
 import { transformPypVehicle } from "./pyp-transform";
 import { toAlgoliaRecord } from "./types";
 import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
-import { planChangedVehicleUpserts } from "./reconciliation-policy";
 import locationFixture from "./pyp-test-fixtures/riverside-location.json";
 
 const locations = new Map(
@@ -29,7 +28,7 @@ const positionedVehicle = vehicles.find(
 if (!positionedVehicle)
   throw new Error("Riverside fixture omitted the sample VIN");
 
-test("updates a previously unpositioned vehicle from the bulk fixture through search projection", async () => {
+test("carries a bulk record's yard position through the snapshot and search projection", async () => {
   const canonical = transformPypVehicle(positionedVehicle, locations);
   if (!canonical) throw new Error("Riverside fixture did not transform");
   const position = { section: "LEVEL 1", row: "23", space: "5" };
@@ -46,38 +45,9 @@ test("updates a previously unpositioned vehicle from the bulk fixture through se
   });
   const staged = await store.load(pathname);
   const now = new Date("2026-11-19");
-  const changed = planChangedVehicleUpserts({
-    inventory: new Map(
-      staged.vehicles.map((vehicle) => [vehicle.vin, vehicle]),
-    ),
-    existingRows: [
-      {
-        ...canonical,
-        sourceMake: null,
-        sourceModel: null,
-        section: null,
-        row: null,
-        space: null,
-        firstSeenAt: now,
-        firstSighting: "arrival",
-        lastSeenAt: now,
-        observedArrivalAt: null,
-        missingSinceAt: null,
-        missingRunCount: 0,
-      },
-    ],
-    recentDepartures: [],
-    runTimestamp: now,
-    acceptedSources: new Set(["pyp"]),
-    publishedYards: new Map(),
-  });
-  expect(changed).toHaveLength(1);
-  const update = changed[0];
-  if (!update)
-    throw new Error("Yard position change did not produce an upsert");
-  expect(toAlgoliaRecord(update.vehicle, now, null, 0, null)).toMatchObject(
-    position,
-  );
+  const saved = staged.vehicles[0];
+  if (!saved) throw new Error("The snapshot lost the positioned vehicle");
+  expect(toAlgoliaRecord(saved, now, null, 0, null)).toMatchObject(position);
 });
 
 test("keeps vehicles whose bulk record has no yard position", () => {

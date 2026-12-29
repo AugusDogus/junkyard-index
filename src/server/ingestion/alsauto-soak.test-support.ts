@@ -1,6 +1,6 @@
-import type { AlsautoStreamResult } from "../src/server/ingestion/alsauto-connector";
-import { AlsautoCursor } from "../src/server/ingestion/alsauto-cursor";
-import { ALSAUTO_MAX_REQUESTS } from "../src/server/ingestion/alsauto-configuration";
+import type { AlsautoStreamResult } from "./alsauto-connector";
+import { AlsautoCursor } from "./alsauto-cursor";
+import { ALSAUTO_MAX_REQUESTS } from "./alsauto-configuration";
 
 /** Count-only traversal; a capped opening retains its incomplete checkpoint. */
 export async function soakAlsautoInventory(

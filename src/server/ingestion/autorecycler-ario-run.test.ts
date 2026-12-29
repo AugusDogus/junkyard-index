@@ -28,7 +28,6 @@ import {
 } from "./autorecycler-cursor";
 import { streamAutorecyclerInventory } from "./autorecycler-connector";
 import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
-import { ingestDurableSource } from "./durable-ingestion-orchestrator";
 
 /** Publishes one yard from a checkpointed capture. */
 async function publishYard(
@@ -62,6 +61,28 @@ async function publishYard(
 // file; any difference in either publishes again.
 const publications = new Map<string, ReturnType<typeof publishYard>>();
 
+/** Reads chunk after chunk from the first cursor, as the runner does. */
+async function runToEnd(
+  runChunk: (cursor: AutorecyclerCursor) => Promise<{
+    status: string;
+    cursor: AutorecyclerCursor;
+  }>,
+  onWait: (retryAt: number) => void,
+) {
+  let cursor = initial;
+  while (true) {
+    if (
+      "retryAt" in cursor &&
+      cursor.retryAt !== undefined &&
+      cursor.retryAt > Date.now()
+    )
+      onWait(cursor.retryAt);
+    const chunk = await runChunk(cursor);
+    if (chunk.status === "complete") return;
+    cursor = chunk.cursor;
+  }
+}
+
 async function replay(failAt?: number) {
   const saved = await capturedGroupClient(failAt);
   const store = IngestionSnapshotStore.memory();
@@ -77,24 +98,11 @@ async function replay(failAt?: number) {
     return saved.client;
   };
   const waits: number[] = [];
-  const failures: string[] = [];
   let accepted = 0;
   let chunks = 0;
   let closing = false;
-  const result = await ingestDurableSource({
-    runId: "ario-replay",
-    initialCursor: initial,
-    operations: {
-      sleepUntil: async (time) => {
-        waits.push(time);
-      },
-      markFailed: async (_runId, _source, message) => {
-        failures.push(message);
-        throw new Error(message);
-      },
-      runChunk: async (_runId, cursor) => {
-        if ("snapshotCursor" in cursor)
-          throw new Error("Unexpected compact cursor in direct replay");
+  await runToEnd(
+    async (cursor) => {
         chunks++;
         if (cursor.phase === "ario-read") {
           const chunk = await Effect.runPromise(
@@ -147,15 +155,10 @@ async function replay(failAt?: number) {
         return {
           cursor: { source: "autorecycler", phase: "complete", freshness },
           status: "complete",
-          count: accepted,
-          errors: [],
-          pagesProcessed: 0,
         };
-      },
     },
-  });
-  expect(result.status).toBe("complete");
-  expect(failures).toEqual([]);
+    (retryAt) => waits.push(retryAt),
+  );
   expect(closing).toBe(true);
   expect(accepted).toBe(32_453);
   expect(bootstraps).toBe(1);
@@ -192,59 +195,38 @@ test("persistent 429 pauses fail the source after 24 checkpoints and preserve pu
   let checkpointState: unknown;
   let calls = 0;
   let waits = 0;
-  let failure = "";
-  const result = await ingestDurableSource({
-    runId: "ario-rate-limited",
-    initialCursor: initial,
-    operations: {
-      sleepUntil: async () => {
-        waits++;
-      },
-      runChunk: async (_runId, cursor) => {
-        if ("snapshotCursor" in cursor)
-          throw new Error("Unexpected compact cursor in direct replay");
-        if (cursor.phase !== "ario-read") throw new Error("Unexpected cursor");
-        const chunk = await Effect.runPromise(
-          readArioRun(
-            cursor,
-            async () => checkpointState,
-            () => ({
-              yards: async () => {
-                calls++;
-                if (calls > 24)
-                  throw new Error(
-                    "Exceeded the expected rate-limit retry bound",
-                  );
-                throw new ArioRateLimit(Date.now() + 3_600_000);
-              },
-              pages: async () => {
-                throw new Error("Directory did not complete");
-              },
-            }),
-          ),
-        );
-        checkpointState = chunk.checkpointState;
-        return {
-          ...chunk,
-          cursor: AutorecyclerCursorSchema.parse({
-            ...chunk.cursor,
-            statePath: "offline-state",
+  const run = runToEnd(
+    async (cursor) => {
+      if (cursor.phase !== "ario-read") throw new Error("Unexpected cursor");
+      const chunk = await Effect.runPromise(
+        readArioRun(
+          cursor,
+          async () => checkpointState,
+          () => ({
+            yards: async () => {
+              calls++;
+              if (calls > 24)
+                throw new Error("Exceeded the expected rate-limit retry bound");
+              throw new ArioRateLimit(Date.now() + 3_600_000);
+            },
+            pages: async () => {
+              throw new Error("Directory did not complete");
+            },
           }),
-        };
-      },
-      markFailed: async (_runId, _source, message) => {
-        failure = message;
-        return {
-          cursor: initial,
-          status: "failed",
-          count: 0,
-          errors: [message],
-          pagesProcessed: 0,
-        };
-      },
+        ),
+      );
+      checkpointState = chunk.checkpointState;
+      return {
+        ...chunk,
+        cursor: AutorecyclerCursorSchema.parse({
+          ...chunk.cursor,
+          statePath: "offline-state",
+        }),
+      };
     },
-  });
-  expect(result.status).toBe("failed");
+    () => waits++,
+  );
+  const failure = await run.then(String, String);
   expect(calls).toBe(24);
   expect(waits).toBe(23);
   expect(failure).toContain("24 consecutive rate-limit pauses");

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Effect } from "effect";
-import { soakMccauleyInventory } from "../../../scripts/soak-mccauley";
+import { soakMccauleyInventory } from "./mccauley-soak.test-support";
 import {
   streamMccauleyInventory,
   streamMccauleyInventoryWithRequestGate,

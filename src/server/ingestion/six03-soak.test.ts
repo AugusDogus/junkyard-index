@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { ModelCensus } from "./model-census";
-import { soakSix03Inventory } from "../../../scripts/soak-six03";
+import { soakSix03Inventory } from "./six03-soak.test-support";
 import type { Six03StreamResult } from "./six03-connector";
 import { Six03Cursor } from "./six03-cursor";
 import { parseSix03Contact } from "./six03-parser";

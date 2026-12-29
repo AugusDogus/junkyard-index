@@ -1,30 +1,33 @@
-import type { Six03StreamResult } from "../src/server/ingestion/six03-connector";
-import { Six03Cursor } from "../src/server/ingestion/six03-cursor";
+import type { MccauleyStreamResult } from "./mccauley-connector";
+import {
+  MccauleyCursor,
+  MccauleyCursorSchema,
+} from "./mccauley-cursor";
 
 /** Count/discard only. The caller owns transport, staging and source admission. */
-export async function soakSix03Inventory(
+export async function soakMccauleyInventory(
   runChunk: (
-    cursor: Six03Cursor,
+    cursor: MccauleyCursor,
     maxPages: number,
-  ) => Promise<Six03StreamResult>,
-  maxPages = 1210,
+  ) => Promise<MccauleyStreamResult>,
+  maxPages = 104,
   chunkPages = 8,
-): Promise<Six03StreamResult> {
+): Promise<MccauleyStreamResult> {
   if (
     !Number.isSafeInteger(maxPages) ||
     maxPages < 1 ||
-    maxPages > 1210 ||
+    maxPages > 104 ||
     !Number.isSafeInteger(chunkPages) ||
     chunkPages < 1 ||
-    chunkPages > 8
+    chunkPages > 24
   )
     throw new Error(
-      "603 soak requires 1-1210 total native GET units and 1-8 units per chunk",
+      "McCauley soak requires 1-104 total native GET units and 1-24 units per chunk",
     );
-  const summary: Six03StreamResult = {
-    source: "six03",
+  const summary: MccauleyStreamResult = {
+    source: "mccauley",
     status: "paused",
-    cursor: Six03Cursor.initial,
+    cursor: MccauleyCursor.initial,
     count: 0,
     pagesProcessed: 0,
     errors: [],
@@ -39,34 +42,19 @@ export async function soakSix03Inventory(
   };
   const observed = new Set<string>();
   while (summary.pagesProcessed < maxPages) {
-    const requestBudget = Math.min(
-      chunkPages,
-      maxPages - summary.pagesProcessed,
+    const chunk = await runChunk(
+      summary.cursor,
+      Math.min(chunkPages, maxPages - summary.pagesProcessed),
     );
-    const chunk = await runChunk(summary.cursor, requestBudget);
-    const cursor = Six03Cursor.parse(Six03Cursor.serialize(chunk.cursor));
+    const cursor = MccauleyCursorSchema.parse(
+      JSON.parse(JSON.stringify(chunk.cursor)),
+    );
     if (
-      chunk.source !== "six03" ||
       chunk.status === "failed" ||
-      !Number.isSafeInteger(chunk.pagesProcessed) ||
-      chunk.pagesProcessed < 1 ||
-      chunk.pagesProcessed > requestBudget ||
       (chunk.status === "complete") !== (cursor.phase === "complete")
     )
       throw new Error(
-        "603 soak status conflicts with its validated checkpoint; retain prior inventory",
-      );
-    if (
-      chunk.status === "paused" &&
-      (chunk.count !== 0 ||
-        chunk.observedVins.length !== 0 ||
-        Object.values(chunk.accounting).some((value) => value !== 0) ||
-        summary.cursor.phase === "complete" ||
-        cursor.phase === "complete" ||
-        cursor.requests - summary.cursor.requests !== chunk.pagesProcessed)
-    )
-      throw new Error(
-        "603 paused soak emitted preterminal data or changed native request accounting; retain the previous checkpoint",
+        "McCauley soak status conflicts with its validated checkpoint; retain prior inventory",
       );
     if (
       chunk.status === "paused" &&
@@ -74,7 +62,7 @@ export async function soakSix03Inventory(
         JSON.stringify(cursor) === JSON.stringify(summary.cursor))
     )
       throw new Error(
-        "603 soak made no native request progress; retain the previous checkpoint",
+        "McCauley soak made no native request progress; retain the previous checkpoint",
       );
     summary.count += chunk.count;
     summary.pagesProcessed += chunk.pagesProcessed;

@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { Effect } from "effect";
-import { soakKodakInventory } from "../../../scripts/soak-kodak";
+import { soakKodakInventory } from "./kodak-soak.test-support";
 import { fetchKodakPage } from "./kodak-client";
 import { streamKodakInventoryWithRequestGate } from "./kodak-connector";
 import { KodakCursor } from "./kodak-cursor";

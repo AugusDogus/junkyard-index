@@ -1,9 +1,7 @@
-import { createClient, type Client } from "@libsql/client";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createClient } from "@libsql/client";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { IngestionSnapshotStore } from "./ingestion-snapshot-store";
-import { loadSourceSnapshot } from "./run-snapshot-inventory";
 import type { CanonicalVehicle } from "./types";
 
 export function createTestClient() {
@@ -18,36 +16,31 @@ export function createTestClient() {
   };
 }
 
-/** Staged vehicles and observed VINs across a run's (or every run's) sources. */
-export async function stagedSnapshots(
-  client: Client,
-  store: IngestionSnapshotStore,
-  runId?: string,
-) {
-  const rows = await client.execute({
-    sql: `select snapshot_chunks from ingestion_source_run ${runId === undefined ? "" : "where run_id = ?"}`,
-    args: runId === undefined ? [] : [runId],
-  });
-  const vehicles: CanonicalVehicle[] = [];
-  const observedVins: string[] = [];
-  for (const row of rows.rows) {
-    const snapshot = await loadSourceSnapshot(
-      store,
-      String(row.snapshot_chunks),
-    );
-    vehicles.push(...snapshot.vehicles.values());
-    observedVins.push(...snapshot.observedVins);
-  }
-  return {
-    vehicles: vehicles.sort((a, b) => a.vin.localeCompare(b.vin)),
-    vins: vehicles.map((vehicle) => vehicle.vin).sort(),
-    observedVins: observedVins.sort(),
-  };
-}
-
 export const TEST_SCHEMA = `
-${readFileSync(new URL("../../../drizzle/0007_yard_metadata.sql", import.meta.url), "utf8")}
-${readFileSync(new URL("../../../drizzle/0008_vehicle_observations.sql", import.meta.url), "utf8")}
+CREATE TABLE "yard" (
+	"source" text NOT NULL,
+	"code" text NOT NULL,
+	"name" text NOT NULL,
+	"operator" text,
+	"address" text,
+	"city" text NOT NULL,
+	"state" text NOT NULL,
+	"postal_code" text,
+	"lat" real,
+	"lng" real,
+	"website_url" text,
+	"phone" text,
+	"email" text,
+	"updated_at" integer NOT NULL,
+	PRIMARY KEY("source", "code")
+);
+CREATE TABLE "vehicle_observation" (
+	"run_id" text NOT NULL,
+	"source" text NOT NULL,
+	"vin" text NOT NULL,
+	PRIMARY KEY("run_id", "source", "vin"),
+	FOREIGN KEY ("run_id") REFERENCES "ingestion_run"("id") ON UPDATE no action ON DELETE cascade
+);
   create table ingestion_run (
     id text primary key, source text not null, status text not null,
     schedule_key text, workflow_run_id text, stage text not null default 'sources',

@@ -1,6 +1,6 @@
-import { UwrenchCursor } from "../src/server/ingestion/uwrench-cursor";
-import { UWRENCH_MAX_QUERIES } from "../src/server/ingestion/uwrench-parser";
-import type { UwrenchStreamResult } from "../src/server/ingestion/uwrench-connector";
+import { UwrenchCursor } from "./uwrench-cursor";
+import { UWRENCH_MAX_QUERIES } from "./uwrench-parser";
+import type { UwrenchStreamResult } from "./uwrench-connector";
 
 /** Read-only driver; the caller owns transport, batch staging and admission. */
 export async function soakUwrenchInventory(

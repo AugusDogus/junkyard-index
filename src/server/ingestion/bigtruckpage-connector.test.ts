@@ -11,7 +11,7 @@ import {
   BIGTRUCKPAGE_YARD,
   bigtruckpageCatalogUrl,
 } from "./bigtruckpage-yard-metadata";
-import { soakBigtruckpageInventory } from "../../../scripts/soak-bigtruckpage";
+import { soakBigtruckpageInventory } from "./bigtruckpage-soak.test-support";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {

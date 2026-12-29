@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { Effect } from "effect";
-import { soakLomocaInventory } from "../../../scripts/soak-lomoca";
+import { soakLomocaInventory } from "./lomoca-soak.test-support";
 import { LomocaProviderError } from "./lomoca-client";
 import {
   streamLomocaInventoryWithRequestGate,

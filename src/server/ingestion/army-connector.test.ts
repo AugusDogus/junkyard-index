@@ -13,7 +13,7 @@ import {
 } from "./army-test-fixtures";
 import type { ArmyCanonicalVehicle } from "./army-transform";
 import { ARMY_INVENTORY_URL, ARMY_YARD } from "./army-yard-metadata";
-import { soakArmyInventory } from "../../../scripts/soak-army";
+import { soakArmyInventory } from "./army-soak.test-support";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {

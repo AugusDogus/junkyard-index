@@ -1,8 +1,8 @@
-import type { RustyhookStreamResult } from "../src/server/ingestion/rustyhook-connector";
+import type { RustyhookStreamResult } from "./rustyhook-connector";
 import {
   RUSTYHOOK_MAX_RUN_REQUESTS,
   RustyhookCursor,
-} from "../src/server/ingestion/rustyhook-cursor";
+} from "./rustyhook-cursor";
 
 /** Count-only caller-supplied runner, with no database or publication writes. */
 export async function soakRustyhookInventory(

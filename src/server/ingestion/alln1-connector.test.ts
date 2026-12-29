@@ -5,7 +5,7 @@ import {
 } from "./durable-cursor";
 import { afterEach, expect, test } from "bun:test";
 import { Effect, Either, Fiber, TestClock, TestContext } from "effect";
-import { soakAlln1Inventory } from "../../../scripts/soak-alln1";
+import { soakAlln1Inventory } from "./alln1-soak.test-support";
 import { streamAlln1InventoryWithRequestGate } from "./alln1-connector";
 import { Alln1Cursor, Alln1CursorSchema } from "./alln1-cursor";
 import {

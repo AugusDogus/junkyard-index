@@ -22,7 +22,7 @@ import {
 } from "./pipes-test-fixtures";
 import type { PipesCanonicalVehicle } from "./pipes-transform";
 import type { ProviderRequestGate } from "./provider-http-client";
-import { soakPipesInventory } from "../../../scripts/soak-pipes";
+import { soakPipesInventory } from "./pipes-soak.test-support";
 import { runWithQueuedHost } from "./provider-host-test-support";
 
 const originalFetch = globalThis.fetch;

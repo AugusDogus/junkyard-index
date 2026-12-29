@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { inflateSync } from "node:zlib";
 import { PDFDocument, PDFName, PDFRawStream } from "pdf-lib";
-import { soakMillerstownInventory } from "../../../scripts/soak-millerstown";
+import { soakMillerstownInventory } from "./millerstown-soak.test-support";
 import { connectorChunkMetrics } from "./connector-chunk";
 import {
   parseDurableSourceCursor,

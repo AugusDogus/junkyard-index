@@ -12,7 +12,7 @@ import {
   alsautoReader,
   alsautoUrls,
 } from "./alsauto-test-fixtures";
-import { soakAlsautoInventory } from "../../../scripts/soak-alsauto";
+import { soakAlsautoInventory } from "./alsauto-soak.test-support";
 import {
   parseDurableSourceCursor,
   serializeDurableSourceCursor,

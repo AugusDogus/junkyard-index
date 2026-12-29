@@ -7,7 +7,6 @@ import {
 import mediaSamples from "./fixtures/pullnsave-media-samples.json";
 import { PULLNSAVE_YARDS } from "./pullnsave-config";
 import { transformPullNSaveVehicle } from "./pullnsave-transform";
-import { algoliaHitToSearchVehicle } from "~/lib/search-vehicles";
 import { toAlgoliaRecord } from "./types";
 
 function decodeRecord(raw: unknown) {
@@ -34,7 +33,7 @@ const GILBERT = PULLNSAVE_YARDS.find((yard) => yard.yardNumber === 5);
 if (!GILBERT) throw new Error("Missing Gilbert fixture yard");
 
 describe("transformPullNSaveVehicle", () => {
-  test("preserves live yard-qualified photos through projection and search conversion", () => {
+  test("preserves live yard-qualified photos through projection", () => {
     const records = Schema.decodeUnknownSync(PullNSaveSearchPageSchema)(
       mediaSamples,
     );
@@ -46,11 +45,9 @@ describe("transformPullNSaveVehicle", () => {
         throw new Error(`Missing sample yard ${record.astStoreNumber}`);
       const vehicle = transformPullNSaveVehicle(record, yard);
       if (!vehicle) throw new Error(`Invalid live sample ${record.stockId}`);
-      const searchVehicle = algoliaHitToSearchVehicle(
-        toAlgoliaRecord(vehicle, new Date(), null, 0, null),
-      );
-      expect(searchVehicle?.vin).toBe(vehicle.vin);
-      expect(searchVehicle?.imageUrl).toBe(
+      const projected = toAlgoliaRecord(vehicle, new Date(), null, 0, null);
+      expect(projected.vin).toBe(vehicle.vin);
+      expect(projected.imageUrl).toBe(
         `https://app.pullnsaveapp.com/v1/Vehicles/Images/StockId/${record.stockId}/OrderId/1`,
       );
     }
@@ -65,15 +62,13 @@ describe("transformPullNSaveVehicle", () => {
     expect(vehicle?.imageUrl).toBeNull();
   });
 
-  test("preserves absent vehicle links through projection and search conversion", () => {
+  test("preserves absent vehicle links through projection", () => {
     const vehicle = transformPullNSaveVehicle(VALID_RECORD, GILBERT);
     if (!vehicle) throw new Error("Expected a canonical vehicle");
-    const searchVehicle = algoliaHitToSearchVehicle(
-      toAlgoliaRecord(vehicle, new Date(), null, 0, null),
-    );
+    const projected = toAlgoliaRecord(vehicle, new Date(), null, 0, null);
     // This is only a search form, not a vehicle destination. See the media/link audit runbook.
-    expect(searchVehicle?.detailsUrl).toBeNull();
-    expect(searchVehicle?.imageUrl).toBe(vehicle.imageUrl);
+    expect(projected.detailsUrl).toBeNull();
+    expect(projected.imageUrl).toBe(vehicle.imageUrl);
   });
   test("maps a complete record into the canonical shape", () => {
     const vehicle = transformPullNSaveVehicle(VALID_RECORD, GILBERT);

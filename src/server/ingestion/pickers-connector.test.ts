@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { Effect } from "effect";
-import { soakPickersInventory } from "../../../scripts/soak-pickers";
+import { soakPickersInventory } from "./pickers-soak.test-support";
 import { streamPickersInventoryWithRequestGate } from "./pickers-connector";
 import { PickersCoverageCursor } from "./pickers-coverage-cursor";
 import { PICKERS_MAX_CURSOR_BYTES, PickersCursor } from "./pickers-cursor";

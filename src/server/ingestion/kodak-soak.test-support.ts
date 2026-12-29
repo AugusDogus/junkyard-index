@@ -1,5 +1,5 @@
-import type { KodakStreamResult } from "../src/server/ingestion/kodak-connector";
-import { KodakCursor } from "../src/server/ingestion/kodak-cursor";
+import type { KodakStreamResult } from "./kodak-connector";
+import { KodakCursor } from "./kodak-cursor";
 
 /** Serialized, count-only caller-supplied runner. No implicit HTTP or writes. */
 export async function soakKodakInventory(

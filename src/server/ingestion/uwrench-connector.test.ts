@@ -2,7 +2,7 @@ import { expectVinplusRequestHeaders } from "./vinplus-request-headers.test-supp
 import { afterEach, expect, test } from "bun:test";
 import { Effect, Either } from "effect";
 import { z } from "zod";
-import { soakUwrenchInventory } from "../../../scripts/soak-uwrench";
+import { soakUwrenchInventory } from "./uwrench-soak.test-support";
 import { connectorChunkMetrics } from "./connector-chunk";
 import { streamUwrenchInventoryWithRequestGate } from "./uwrench-connector";
 import { UwrenchCursor, UWRENCH_MAX_CURSOR_BYTES } from "./uwrench-cursor";
