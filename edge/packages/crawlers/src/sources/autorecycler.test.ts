@@ -251,6 +251,16 @@ function jsonResponse(data: Schema.Json, status = 200): Response {
   });
 }
 
+function arioDirectoryResponse(): Response {
+  return new Response(JSON.stringify(buildArioDirectoryRows()), {
+    status: 200,
+    headers: {
+      "content-type": "application/json",
+      "content-range": "0-262/*",
+    },
+  });
+}
+
 function emptyRecording(): RecordedRun {
   return { source: "autorecycler", day: DAY, runId: "test-run", pages: [] };
 }
@@ -517,7 +527,7 @@ describe("AUTORECYCLER_SOURCE", () => {
           }
 
           if (url.startsWith(`${ARIO_API_ORIGIN}/rest/v1/yards`)) {
-            return jsonResponse(buildArioDirectoryRows());
+            return arioDirectoryResponse();
           }
 
           if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
@@ -754,7 +764,7 @@ describe("AUTORECYCLER_SOURCE", () => {
             const headers = new Headers(init?.headers);
             expect(headers.get("apikey")).toBe(ARIO_PUBLISHABLE_KEY);
 
-            return jsonResponse(buildArioDirectoryRows());
+            return arioDirectoryResponse();
           }
 
           if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
@@ -823,7 +833,7 @@ describe("AUTORECYCLER_SOURCE", () => {
           }
 
           if (url.startsWith(`${ARIO_API_ORIGIN}/rest/v1/yards`)) {
-            return jsonResponse(buildArioDirectoryRows());
+            return arioDirectoryResponse();
           }
 
           if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
@@ -894,7 +904,7 @@ describe("AUTORECYCLER_SOURCE", () => {
             }
 
             if (url.startsWith(`${ARIO_API_ORIGIN}/rest/v1/yards`)) {
-              return jsonResponse(buildArioDirectoryRows());
+              return arioDirectoryResponse();
             }
 
             if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
@@ -1076,7 +1086,7 @@ describe("AUTORECYCLER_SOURCE", () => {
           }
 
           if (url.startsWith(`${ARIO_API_ORIGIN}/rest/v1/yards`)) {
-            return jsonResponse(buildArioDirectoryRows());
+            return arioDirectoryResponse();
           }
 
           if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
@@ -1172,7 +1182,7 @@ describe("AUTORECYCLER_SOURCE", () => {
           }
 
           if (url.startsWith(`${ARIO_API_ORIGIN}/rest/v1/yards`)) {
-            return jsonResponse(buildArioDirectoryRows());
+            return arioDirectoryResponse();
           }
 
           if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
@@ -1256,7 +1266,7 @@ describe("AUTORECYCLER_SOURCE", () => {
           }
 
           if (url.startsWith(`${ARIO_API_ORIGIN}/rest/v1/yards`)) {
-            return jsonResponse(buildArioDirectoryRows());
+            return arioDirectoryResponse();
           }
 
           if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
@@ -1371,7 +1381,7 @@ describe("AUTORECYCLER_SOURCE", () => {
           }
 
           if (url.startsWith(`${ARIO_API_ORIGIN}/rest/v1/yards`)) {
-            return jsonResponse(buildArioDirectoryRows());
+            return arioDirectoryResponse();
           }
 
           if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
@@ -1493,7 +1503,7 @@ describe("AUTORECYCLER_SOURCE", () => {
           }
 
           if (url.startsWith(`${ARIO_API_ORIGIN}/rest/v1/yards`)) {
-            return jsonResponse(buildArioDirectoryRows());
+            return arioDirectoryResponse();
           }
 
           if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
@@ -1621,7 +1631,7 @@ describe("AUTORECYCLER_SOURCE", () => {
           }
 
           if (url.startsWith(`${ARIO_API_ORIGIN}/rest/v1/yards`)) {
-            return jsonResponse(buildArioDirectoryRows());
+            return arioDirectoryResponse();
           }
 
           if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
@@ -1837,7 +1847,7 @@ describe("AUTORECYCLER_SOURCE", () => {
           }
 
           if (url.startsWith(`${ARIO_API_ORIGIN}/rest/v1/yards`)) {
-            return jsonResponse(buildArioDirectoryRows());
+            return arioDirectoryResponse();
           }
 
           if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
@@ -2031,7 +2041,7 @@ describe("AUTORECYCLER_SOURCE", () => {
       }
 
       if (url.startsWith(`${ARIO_API_ORIGIN}/rest/v1/yards`)) {
-        return jsonResponse(buildArioDirectoryRows());
+        return arioDirectoryResponse();
       }
 
       if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
@@ -2167,7 +2177,7 @@ describe("AUTORECYCLER_SOURCE", () => {
       }
 
       if (url.startsWith(`${ARIO_API_ORIGIN}/rest/v1/yards`)) {
-        return jsonResponse(buildArioDirectoryRows());
+        return arioDirectoryResponse();
       }
 
       if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
@@ -2250,7 +2260,7 @@ describe("AUTORECYCLER_SOURCE", () => {
           }
 
           if (url.startsWith(`${ARIO_API_ORIGIN}/rest/v1/yards`)) {
-            return jsonResponse(buildArioDirectoryRows());
+            return arioDirectoryResponse();
           }
 
           if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
@@ -2376,7 +2386,7 @@ describe("AUTORECYCLER_SOURCE", () => {
           }
 
           if (url.startsWith(`${ARIO_API_ORIGIN}/rest/v1/yards`)) {
-            return jsonResponse(buildArioDirectoryRows());
+            return arioDirectoryResponse();
           }
 
           if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
@@ -2521,7 +2531,7 @@ describe("AUTORECYCLER_SOURCE", () => {
           }
 
           if (url.startsWith(`${ARIO_API_ORIGIN}/rest/v1/yards`)) {
-            return jsonResponse(buildArioDirectoryRows());
+            return arioDirectoryResponse();
           }
 
           if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
@@ -2666,7 +2676,7 @@ describe("AUTORECYCLER_SOURCE", () => {
       }
 
       if (url.startsWith(`${ARIO_API_ORIGIN}/rest/v1/yards`)) {
-        return jsonResponse(buildArioDirectoryRows());
+        return arioDirectoryResponse();
       }
 
       if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
@@ -2889,7 +2899,7 @@ describe("AUTORECYCLER_SOURCE", () => {
       }
 
       if (url.startsWith(`${ARIO_API_ORIGIN}/rest/v1/yards`)) {
-        return jsonResponse(buildArioDirectoryRows());
+        return arioDirectoryResponse();
       }
 
       if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
@@ -3000,5 +3010,543 @@ describe("AUTORECYCLER_SOURCE", () => {
 
     expect(arioTimestamps.length).toBeGreaterThan(ARIO_HOURLY_REQUEST_BUDGET);
     expect(maxInWindow).toBeLessThanOrEqual(ARIO_HOURLY_REQUEST_BUDGET);
+  });
+
+  test("holds a prior-car Ario yard returning total_matching 0 while still accepting genuinely stale old-date yards", async () => {
+    const emptyPriorCfg = requireCustomerYard("auto-parts-u-pull-nc");
+    const emptyPriorCode = arioLocationCode(emptyPriorCfg);
+    const staleCfg = requireCustomerYard("santa-maria-recycling-center");
+    const staleCode = arioLocationCode(staleCfg);
+    const freshCfg = requireCustomerYard("a-a-auto-recycling");
+    const freshCode = arioLocationCode(freshCfg);
+
+    const makePriorCar = (code: string, vin: string, date: string): CensusVehicle => ({
+      source: "autorecycler",
+      vin,
+      year: 2016,
+      make: "Honda",
+      model: "Civic",
+      color: null,
+      stockNumber: null,
+      imageUrl: null,
+      availableDate: date,
+      locationCode: code,
+      locationName: `Yard ${code}`,
+      locationCity: "Lincolnton",
+      state: "North Carolina",
+      stateAbbr: "NC",
+      lat: 35.47,
+      lng: -81.25,
+      section: null,
+      row: null,
+      space: null,
+      detailsUrl: null,
+      partsUrl: null,
+      pricesUrl: null,
+      engine: null,
+      trim: null,
+      transmission: null,
+    });
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: AUTORECYCLER_SOURCE,
+        recording: emptyRecording(),
+        baseTimeMs: AS_OF,
+        priorState: {
+          priorCountsByYard: new Map([
+            [emptyPriorCode, 1],
+            [staleCode, 1],
+          ]),
+          priorVehiclesByYard: new Map([
+            [
+              emptyPriorCode,
+              [makePriorCar(emptyPriorCode, VALID_VINS[7], "2026-12-20T00:00:00.000Z")],
+            ],
+            [staleCode, [makePriorCar(staleCode, VALID_VINS[8], "2026-08-01T00:00:00.000Z")]],
+          ]),
+        },
+        wrapFetch: () => async (input, init) => {
+          const url = input instanceof URL ? input.href : String(input);
+
+          if (url === ARIO_ORIGIN || url === `${ARIO_ORIGIN}/`) {
+            return new Response('<html><script src="/assets/index-Z0.js"></script></html>', {
+              status: 200,
+              headers: { "content-type": "text/html" },
+            });
+          }
+
+          if (url === `${ARIO_ORIGIN}/assets/index-Z0.js`) {
+            return new Response(`"${ARIO_PUBLISHABLE_KEY}"`, {
+              status: 200,
+              headers: { "content-type": "application/javascript" },
+            });
+          }
+
+          if (url.startsWith(`${ARIO_API_ORIGIN}/rest/v1/yards`)) {
+            return arioDirectoryResponse();
+          }
+
+          if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
+            const req = decodeArioSearchReq(String(init?.body ?? "{}"));
+
+            return jsonResponse({
+              items: [
+                makeArioItem({
+                  id: "aa-fresh",
+                  slug: freshCfg.slug,
+                  itemRank: 1,
+                  total: 1,
+                  vin: VALID_VINS[0],
+                  datePlaced: "2026-12-28",
+                }),
+                makeArioItem({
+                  id: "sm-old",
+                  slug: staleCfg.slug,
+                  itemRank: 1,
+                  total: 1,
+                  vin: VALID_VINS[8],
+                  datePlaced: "2026-08-01",
+                }),
+              ],
+              total: 2,
+              yards_meta: req.yard_list.map((slug) => ({
+                yard: slug,
+                returned: slug === freshCfg.slug || slug === staleCfg.slug ? 1 : 0,
+                total_matching: slug === freshCfg.slug || slug === staleCfg.slug ? 1 : 0,
+                truncated: false,
+                next_offset: 100,
+              })),
+            });
+          }
+
+          if (url === `${AUTORECYCLER_BUBBLE_ORIGIN}/elasticsearch/msearch`) {
+            return jsonResponse({ responses: [{ hits: { hits: [] } }] });
+          }
+
+          throw new Error(`Unexpected fetch ${url}`);
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
+      const byCode = new Map<
+        string,
+        {
+          readonly kind: "accepted" | "kept";
+          readonly count: number;
+          readonly reason?: string;
+        }
+      >();
+
+      for (const o of res.finalOutcome.outcomes) {
+        VerifiedYardOutcomes.$match(o, {
+          AcceptedYard: (a) =>
+            byCode.set(a.yard.code, { kind: "accepted", count: a.observedCount }),
+          KeptYard: (k) =>
+            byCode.set(k.code, {
+              kind: "kept",
+              count: k.observedCount ?? 0,
+              reason: k.reason,
+            }),
+        });
+      }
+
+      expect(byCode.get(freshCode)).toEqual({ kind: "accepted", count: 1 });
+      expect(byCode.get(staleCode)).toEqual({ kind: "accepted", count: 0 });
+      expect(byCode.get(emptyPriorCode)).toEqual({
+        kind: "kept",
+        count: 0,
+        reason: "below-minimum-floor",
+      });
+      expect(res.vehicles.map((v) => v.vehicle.vin)).toEqual([VALID_VINS[0]]);
+    }
+  });
+
+  test("holds an active Bubble yard with 0 seen cars instead of accepting empty on the Bubble tail page", async () => {
+    const freshCfg = requireCustomerYard("a-a-auto-recycling");
+    const freshCode = arioLocationCode(freshCfg);
+    const secondBubbleId = "1790000000009x900000000000000009";
+    const secondBubbleLookup = `${AUTORECYCLER_LOOKUP_PREFIX}${secondBubbleId}`;
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: AUTORECYCLER_SOURCE,
+        recording: emptyRecording(),
+        baseTimeMs: AS_OF,
+        wrapFetch: () => async (input, init) => {
+          const url = input instanceof URL ? input.href : String(input);
+
+          if (url === `${AUTORECYCLER_BUBBLE_ORIGIN}/elasticsearch/msearch`) {
+            const payload = decryptBubbleBody(String(init?.body ?? ""));
+            const search = payload.searches?.[0];
+            const constraints = search?.constraints ?? [];
+            const hasAdded = constraints.some((c) => c.key === "added_date_date");
+            const before = constraints.find((c) => c.key === "_id")?.value;
+
+            if (hasAdded) {
+              if (before === undefined) {
+                return jsonResponse({
+                  responses: [
+                    {
+                      hits: {
+                        hits: [
+                          {
+                            _id: "9000000000002x0002",
+                            _source: {
+                              added_date_date: AS_OF - 2 * 86_400_000,
+                              organization_custom_organization: JDM_LOOKUP,
+                              vin_text: VALID_VINS[1],
+                              name_text: "2018 Toyota Corolla",
+                              inventory_id_text: "jdm-seed",
+                            },
+                          },
+                          {
+                            _id: "9000000000001x0001",
+                            _source: {
+                              added_date_date: AS_OF - 3 * 86_400_000,
+                              organization_custom_organization: secondBubbleLookup,
+                              vin_text: VALID_VINS[2],
+                              name_text: "2019 Honda Accord",
+                              inventory_id_text: "second-seed",
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                });
+              }
+
+              return jsonResponse({ responses: [{ hits: { hits: [] } }] });
+            }
+
+            // Bubble global crawl: page 0 emits ONLY secondBubbleLookup (0 cars for JDM),
+            // page 1 is the empty tail page (hits: []).
+            if (before === undefined) {
+              return jsonResponse({
+                responses: [
+                  {
+                    hits: {
+                      hits: [
+                        {
+                          _id: "8000000000001x0001",
+                          _source: {
+                            added_date_date: AS_OF - 3 * 86_400_000,
+                            organization_custom_organization: secondBubbleLookup,
+                            vin_text: VALID_VINS[2],
+                            name_text: "2019 Honda Accord",
+                            inventory_id_text: "second-inv-1",
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              });
+            }
+
+            return jsonResponse({ responses: [{ hits: { hits: [] } }] });
+          }
+
+          if (url === `${AUTORECYCLER_BUBBLE_ORIGIN}/elasticsearch/mget`) {
+            const payload = decryptBubbleBody(String(init?.body ?? ""));
+            const ids = payload.ids ?? [];
+
+            return jsonResponse({
+              docs: ids.map((id) => ({
+                _id: id,
+                _type: "custom.organization",
+                found: true,
+                _source: {
+                  _id: id,
+                  _type: "custom.organization",
+                  name_text: id === JDM_ID ? "JDM Automotive" : "Second Bubble Yard",
+                  address1_geographic_address: {
+                    lat: id === JDM_ID ? 35.1 : 36.1,
+                    lng: id === JDM_ID ? -80.8 : -81.8,
+                    address: "100 Yard Way",
+                    components: {
+                      city: id === JDM_ID ? "Charlotte" : "Raleigh",
+                      state: "North Carolina",
+                      "state code": "NC",
+                    },
+                  },
+                },
+              })),
+            });
+          }
+
+          if (url === ARIO_ORIGIN || url === `${ARIO_ORIGIN}/`) {
+            return new Response('<html><script src="/assets/index-BT.js"></script></html>', {
+              status: 200,
+              headers: { "content-type": "text/html" },
+            });
+          }
+
+          if (url === `${ARIO_ORIGIN}/assets/index-BT.js`) {
+            return new Response(`"${ARIO_PUBLISHABLE_KEY}"`, {
+              status: 200,
+              headers: { "content-type": "application/javascript" },
+            });
+          }
+
+          if (url.startsWith(`${ARIO_API_ORIGIN}/rest/v1/yards`)) {
+            return arioDirectoryResponse();
+          }
+
+          if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
+            const req = decodeArioSearchReq(String(init?.body ?? "{}"));
+
+            return jsonResponse({
+              items: [
+                makeArioItem({
+                  id: "aa-1",
+                  slug: freshCfg.slug,
+                  itemRank: 1,
+                  total: 1,
+                  vin: VALID_VINS[0],
+                  datePlaced: "2026-12-28",
+                }),
+              ],
+              total: 1,
+              yards_meta: req.yard_list.map((slug) => ({
+                yard: slug,
+                returned: slug === freshCfg.slug ? 1 : 0,
+                total_matching: slug === freshCfg.slug ? 1 : 0,
+                truncated: false,
+                next_offset: 100,
+              })),
+            });
+          }
+
+          throw new Error(`Unexpected fetch ${url}`);
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
+      const byCode = new Map<
+        string,
+        {
+          readonly kind: "accepted" | "kept";
+          readonly count: number;
+          readonly reason?: string;
+        }
+      >();
+
+      for (const o of res.finalOutcome.outcomes) {
+        VerifiedYardOutcomes.$match(o, {
+          AcceptedYard: (a) =>
+            byCode.set(a.yard.code, { kind: "accepted", count: a.observedCount }),
+          KeptYard: (k) =>
+            byCode.set(k.code, {
+              kind: "kept",
+              count: k.observedCount ?? 0,
+              reason: k.reason,
+            }),
+        });
+      }
+
+      expect(byCode.get(freshCode)).toEqual({ kind: "accepted", count: 1 });
+      expect(byCode.get(secondBubbleLookup)).toEqual({ kind: "accepted", count: 1 });
+      expect(byCode.get(JDM_LOOKUP)).toEqual({
+        kind: "kept",
+        count: 0,
+        reason: "below-minimum-floor",
+      });
+      expect(res.vehicles.map((v) => v.vehicle.vin).sort()).toEqual(
+        [VALID_VINS[0], VALID_VINS[2]].sort(),
+      );
+    }
+  });
+
+  test("retries cached page uncached when read returns plural yardGuardFailures", async () => {
+    const freshCfg = requireCustomerYard("a-a-auto-recycling");
+    const freshCode = arioLocationCode(freshCfg);
+    let bubbleGlobalCalls = 0;
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: AUTORECYCLER_SOURCE,
+        recording: emptyRecording(),
+        baseTimeMs: AS_OF,
+        wrapFetch: () => async (input, init) => {
+          const url = input instanceof URL ? input.href : String(input);
+
+          if (url === `${AUTORECYCLER_BUBBLE_ORIGIN}/elasticsearch/msearch`) {
+            const payload = decryptBubbleBody(String(init?.body ?? ""));
+            const search = payload.searches?.[0];
+            const constraints = search?.constraints ?? [];
+            const hasAdded = constraints.some((c) => c.key === "added_date_date");
+            const before = constraints.find((c) => c.key === "_id")?.value;
+
+            if (hasAdded) {
+              if (before === undefined) {
+                return jsonResponse({
+                  responses: [
+                    {
+                      hits: {
+                        hits: [
+                          {
+                            _id: "9000000000001x0001",
+                            _source: {
+                              added_date_date: AS_OF - 2 * 86_400_000,
+                              organization_custom_organization: JDM_LOOKUP,
+                              vin_text: VALID_VINS[1],
+                              name_text: "2018 Toyota Corolla",
+                              inventory_id_text: "jdm-seed",
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                });
+              }
+
+              return jsonResponse({ responses: [{ hits: { hits: [] } }] });
+            }
+
+            // First global call simulates a stale cached empty response; uncached retry returns the car.
+            if (before === undefined) {
+              bubbleGlobalCalls += 1;
+
+              if (bubbleGlobalCalls === 1) {
+                return new Response(JSON.stringify({ responses: [{ hits: { hits: [] } }] }), {
+                  status: 200,
+                  headers: {
+                    "content-type": "application/json",
+                    "cf-cache-status": "HIT",
+                    age: "60",
+                  },
+                });
+              }
+
+              return jsonResponse({
+                responses: [
+                  {
+                    hits: {
+                      hits: [
+                        {
+                          _id: "8000000000001x0001",
+                          _source: {
+                            added_date_date: AS_OF - 2 * 86_400_000,
+                            organization_custom_organization: JDM_LOOKUP,
+                            vin_text: VALID_VINS[1],
+                            name_text: "2018 Toyota Corolla",
+                            inventory_id_text: "jdm-inv-1",
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              });
+            }
+
+            return jsonResponse({ responses: [{ hits: { hits: [] } }] });
+          }
+
+          if (url === `${AUTORECYCLER_BUBBLE_ORIGIN}/elasticsearch/mget`) {
+            const payload = decryptBubbleBody(String(init?.body ?? ""));
+            const ids = payload.ids ?? [];
+
+            return jsonResponse({
+              docs: ids.map((id) => ({
+                _id: id,
+                _type: "custom.organization",
+                found: true,
+                _source: {
+                  _id: id,
+                  _type: "custom.organization",
+                  name_text: "JDM Automotive",
+                  address1_geographic_address: {
+                    lat: 35.1,
+                    lng: -80.8,
+                    address: "100 Yard Way",
+                    components: {
+                      city: "Charlotte",
+                      state: "North Carolina",
+                      "state code": "NC",
+                    },
+                  },
+                },
+              })),
+            });
+          }
+
+          if (url === ARIO_ORIGIN || url === `${ARIO_ORIGIN}/`) {
+            return new Response('<html><script src="/assets/index-CG.js"></script></html>', {
+              status: 200,
+              headers: { "content-type": "text/html" },
+            });
+          }
+
+          if (url === `${ARIO_ORIGIN}/assets/index-CG.js`) {
+            return new Response(`"${ARIO_PUBLISHABLE_KEY}"`, {
+              status: 200,
+              headers: { "content-type": "application/javascript" },
+            });
+          }
+
+          if (url.startsWith(`${ARIO_API_ORIGIN}/rest/v1/yards`)) {
+            return arioDirectoryResponse();
+          }
+
+          if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
+            const req = decodeArioSearchReq(String(init?.body ?? "{}"));
+
+            return jsonResponse({
+              items: [
+                makeArioItem({
+                  id: "aa-1",
+                  slug: freshCfg.slug,
+                  itemRank: 1,
+                  total: 1,
+                  vin: VALID_VINS[0],
+                  datePlaced: "2026-12-28",
+                }),
+              ],
+              total: 1,
+              yards_meta: req.yard_list.map((slug) => ({
+                yard: slug,
+                returned: slug === freshCfg.slug ? 1 : 0,
+                total_matching: slug === freshCfg.slug ? 1 : 0,
+                truncated: false,
+                next_offset: 100,
+              })),
+            });
+          }
+
+          throw new Error(`Unexpected fetch ${url}`);
+        },
+      }),
+    );
+
+    expect(bubbleGlobalCalls).toBe(2);
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
+      const byCode = new Map<
+        string,
+        { readonly kind: "accepted" | "kept"; readonly count: number }
+      >();
+
+      for (const o of res.finalOutcome.outcomes) {
+        VerifiedYardOutcomes.$match(o, {
+          AcceptedYard: (a) =>
+            byCode.set(a.yard.code, { kind: "accepted", count: a.observedCount }),
+          KeptYard: (k) => byCode.set(k.code, { kind: "kept", count: k.observedCount ?? 0 }),
+        });
+      }
+
+      expect(byCode.get(freshCode)).toEqual({ kind: "accepted", count: 1 });
+      expect(byCode.get(JDM_LOOKUP)).toEqual({ kind: "accepted", count: 1 });
+    }
   });
 });

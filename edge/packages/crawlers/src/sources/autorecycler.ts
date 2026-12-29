@@ -457,10 +457,20 @@ function finalizeArioSelection(
 
     if (selection === "stale") {
       if (cfg.legacyId) excludedLegacyIds.add(cfg.legacyId);
+      const priorCount = priorYardCount(priorRun, rt.yard.code);
       nextArioYards[cfg.slug] = { ...rt, status: "stale" };
 
-      if (priorYardCount(priorRun, rt.yard.code) > 0) {
-        discoveredYards.push({ ...rt.yard, initialMinimumCount: 0 });
+      if (rt.activeCount > 0) {
+        if (priorCount > 0) {
+          discoveredYards.push({ ...rt.yard, initialMinimumCount: 0 });
+        }
+      } else if (priorCount > 0) {
+        discoveredYards.push(rt.yard);
+        guardFailures.push({
+          yardCode: rt.yard.code,
+          reason: "below-minimum-floor",
+          detail: `Ario ${cfg.slug} had ${priorCount} prior cars but returned 0 active listings (total_matching=${String(rt.openingTotal ?? 0)}); holding prior inventory.`,
+        });
       }
 
       continue;
@@ -535,7 +545,7 @@ function evaluatePostArioGuards(
     const minInv = cfg.minimumInventory ?? 0;
 
     const failedGuard =
-      exactUniqueAccepted < minInv ||
+      exactUniqueAccepted < Math.max(1, minInv) ||
       rt.rejectedCount > observed * ARIO_REJECTION_RATIO_LIMIT ||
       exactDuplicates > observed * ARIO_DUPLICATE_RATIO_LIMIT;
 
@@ -1325,13 +1335,33 @@ export const AUTORECYCLER_SOURCE: SourceDefinition<AutorecyclerRow, Autorecycler
         }
       }
 
+      const finalGuardFailures: YardGuardFailure[] = [...postArio.guardFailures];
+
+      for (const orgId of workingState.activeBubbleOrgIds) {
+        const geo = workingState.bubbleGeoByOrgId[orgId];
+
+        if (geo === undefined) continue;
+
+        const seenCount =
+          (ctx.seenCountByYard?.get(geo.orgLookup) ?? 0) +
+          cars.filter((c) => c.yardCode === geo.orgLookup).length;
+
+        if (seenCount === 0) {
+          finalGuardFailures.push({
+            yardCode: geo.orgLookup,
+            reason: "below-minimum-floor",
+            detail: `Active Bubble yard ${geo.orgLookup} had fresh listings during discovery but produced 0 vehicles during the Bubble global crawl; holding yard.`,
+          });
+        }
+      }
+
       // Undated non-emitting Bubble yards within the 10% cap are intentionally excluded
       // from discoveredYards (never emitting an unknown-yard guardFailure that would
       // wildcard-hold active yards); any prior-run idle yard is preserved by finalization.
       return {
         cars,
         rejected: rejected.length > 0 ? rejected : undefined,
-        yardGuardFailures: postArio.guardFailures.length > 0 ? postArio.guardFailures : undefined,
+        yardGuardFailures: finalGuardFailures.length > 0 ? finalGuardFailures : undefined,
         empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
         state: nextState,
       };
