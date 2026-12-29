@@ -121,3 +121,44 @@ test("readAlertHealth flags overdue native inbox intents and repeated native sen
     }).pipe(Effect.provide(PgliteClient.layer())),
   );
 });
+
+test("readAlertHealth computes native and check-owned delivery due times without alerts.legacy_ingestion_run", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* setupAlertsSchema;
+      yield* sql`ALTER TABLE alerts.search_notification_intent DROP CONSTRAINT search_notification_intent_run_id_fkey`;
+      yield* sql`DROP VIEW alerts.inbox_queue`;
+      yield* sql`DROP TABLE alerts.legacy_ingestion_run`;
+
+      yield* sql`INSERT INTO alerts.inbox_check(id, day, status, last_progress_at, checked_through, publication_sequence)
+        VALUES ('shadow:2026-12-15', '2026-12-15', 'complete', '2026-12-15T10:00:00Z', '2026-12-15T09:59:00Z', 3315)`;
+      yield* sql`INSERT INTO alerts.inbox_intent(id, alert_check_id, saved_search_id, user_id, publication_sequence, channel, search_match_version, channel_config_version, payload, created_at)
+        VALUES ('i-native', 'shadow:2026-12-15', 'search-1', 'user-1', 3315, 'email', 1, 1, '{}', '2026-12-15T10:00:00Z')`;
+
+      const nativeOverdue = yield* readAlertHealth(now, true);
+      expect(nativeOverdue.status).toBe("unhealthy");
+      expect(nativeOverdue.oldestDeliverableAt).toBe("2026-12-15T10:00:00.000Z");
+
+      // Same-day native delivery cooldown clears the native due timestamp.
+      yield* sql`INSERT INTO alerts.inbox_delivery(user_id, channel, delivered_at)
+        VALUES ('user-1', 'email', '2026-12-15T10:05:00Z')`;
+      yield* sql`INSERT INTO alerts.search_notification_intent(id, run_id, publication_sequence, saved_search_id, user_id, channel, search_match_version, channel_config_version, payload, created_at)
+        VALUES ('legacy-run-only', 'dropped-run', 3314, 'search-2', 'user-2', 'email', 1, 1, '{}', '2026-12-15T09:00:00Z')`;
+
+      const cooledDown = yield* readAlertHealth(now, true);
+      expect(cooledDown.status).toBe("healthy");
+      expect(cooledDown.oldestDeliverableAt).toBeNull();
+
+      // Check-owned legacy intents still report overdue delivery cleanly.
+      yield* sql`INSERT INTO alerts.search_alert_check(id, day, status, checked_through, started_at, last_progress_at, completed_at)
+        VALUES ('legacy-check', '2026-12-15', 'complete', '2026-12-15T10:59:00Z', '2026-12-15T10:55:00Z', '2026-12-15T11:00:00Z', '2026-12-15T11:00:00Z')`;
+      yield* sql`INSERT INTO alerts.search_notification_intent(id, alert_check_id, publication_sequence, saved_search_id, user_id, channel, search_match_version, channel_config_version, payload, created_at)
+        VALUES ('legacy-check-owned', 'legacy-check', 3315, 'search-2', 'user-2', 'email', 1, 1, '{}', '2026-12-15T11:00:00Z')`;
+
+      const legacyOverdue = yield* readAlertHealth(now, true);
+      expect(legacyOverdue.status).toBe("unhealthy");
+      expect(legacyOverdue.oldestDeliverableAt).toBe("2026-12-15T11:00:00.000Z");
+    }).pipe(Effect.provide(PgliteClient.layer())),
+  );
+});

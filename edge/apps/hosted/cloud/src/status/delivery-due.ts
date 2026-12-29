@@ -28,7 +28,6 @@ export const alertDeliveryDueAt = (now: number, today: string, start: number) =>
           i.created_at, i.next_attempt_at,
           CASE WHEN i.status='sending' THEN i.claimed_at + interval '15 minutes' END,
           owner.completed_at,
-          to_timestamp((parent.source_record->>'released_at')::double precision / 1000),
           CASE WHEN i.delivery_group_id IS NULL THEN release.due END,
           CASE WHEN i.delivery_group_id IS NULL THEN (
             SELECT max(COALESCE(sibling.cancelled_at, sibling.delivered_at))
@@ -38,15 +37,13 @@ export const alertDeliveryDueAt = (now: number, today: string, start: number) =>
           CASE WHEN i.status='pending' AND sent.delivered_at>=i.created_at THEN ${dayStart}::timestamptz END
         ))) * 1000)::float8 AS due_at
         FROM alerts.search_notification_intent i
-        LEFT JOIN alerts.search_alert_check owner ON owner.id=i.alert_check_id
-        LEFT JOIN alerts.legacy_ingestion_run parent ON parent.id=i.run_id
+        JOIN alerts.search_alert_check owner ON owner.id=i.alert_check_id
         LEFT JOIN alerts.search_notification_delivery sent ON sent.user_id=i.user_id AND sent.channel=i.channel
         CROSS JOIN release
         WHERE i.delivered_at IS NULL AND i.cancelled_at IS NULL
           AND (i.status='pending' OR (i.status='retry' AND i.next_attempt_at<=${clock})
             OR (i.status='sending' AND i.claimed_at<${leaseExpiredAt}))
-          AND (owner.status<>'running'
-            OR (parent.source_record->>'status'='success' AND parent.source_record->>'stage'='released'))
+          AND owner.status<>'running'
           AND (i.delivery_group_id IS NOT NULL OR (
             COALESCE((SELECT bool_and(status<>'running' OR last_progress_at<${new Date(now - hour)}) FROM today),${now >= grace.getTime()})
           ))
