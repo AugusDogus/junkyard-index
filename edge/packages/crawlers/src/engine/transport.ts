@@ -492,6 +492,7 @@ export function createHttpTransportAdapter(
 function classifyResponse(
   raw: TransportRawResponse,
   page: PageRequest,
+  site: SiteConfig,
   limits: ResolvedEngineLimits,
   nowMs: number,
 ): TransportFailure | null {
@@ -513,6 +514,7 @@ function classifyResponse(
   }
 
   if (
+    site.challengePolicy === "defer" &&
     raw.status === 403 &&
     getHeader(raw.headers, "cf-mitigated")?.trim().toLowerCase() === "challenge"
   ) {
@@ -843,7 +845,7 @@ function executePageLoop<TOut, TReadError>(
       const raw = res.success;
       const rawStream = raw.bodyStream;
       captureCookies(session, raw.finalUrl, raw.headers, raw.setCookies);
-      const failure = classifyResponse(raw, page, limits, now());
+      const failure = classifyResponse(raw, page, site, limits, now());
 
       if (failure !== null) {
         if (rawStream !== undefined) {

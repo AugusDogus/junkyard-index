@@ -90,6 +90,7 @@ describe("createCurlTransportAdapter", () => {
         baseUrl: origin,
         platform: "pyp",
         transport: "curl",
+        challengePolicy: "defer",
         limits: {
           spacingMs: { value: 0, reason: "Zero spacing for loopback unit test." },
           maxBodyBytes: { value: 262_144, reason: "256 KiB cap for truncation unit test." },

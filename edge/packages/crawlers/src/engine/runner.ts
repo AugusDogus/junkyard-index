@@ -116,6 +116,7 @@ function toStepState<TState extends JsonValue | undefined>(
     waiting: [...b.waiting],
     doneKeySet: new Set(b.doneKeys),
     pageAttempts: { ...b.pageAttempts },
+    originChallengeDeferrals: { ...(b.originChallengeDeferrals ?? {}) },
     partRecords: b.partRecords.map((r) => ({ ...r })),
     badRows: [...b.badRows],
     enrichmentDiscrepancies: [...b.enrichmentDiscrepancies],
@@ -353,11 +354,13 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         pendingPhotoMirrors: _prevPending,
         photoCircuitByKey: _prevCircuit,
         duplicatesByYard: _prevDuplicatesByYard,
+        originChallengeDeferrals: _prevOriginChallengeDeferrals,
         ...baseProgress
       } = progress;
 
       const hasCircuitState = Object.keys(state.photoCircuitByKey).length > 0;
       const hasDuplicatesByYard = Object.keys(state.duplicatesByYard).length > 0;
+      const hasOriginChallengeDeferrals = Object.keys(state.originChallengeDeferrals).length > 0;
 
       let next: EngineProgressV1<TState> = {
         ...baseProgress,
@@ -387,6 +390,10 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
 
       if (hasDuplicatesByYard) {
         next = { ...next, duplicatesByYard: state.duplicatesByYard };
+      }
+
+      if (hasOriginChallengeDeferrals) {
+        next = { ...next, originChallengeDeferrals: state.originChallengeDeferrals };
       }
 
       return next;

@@ -145,6 +145,7 @@ const EngineProgressPayloadSchema = Schema.Struct({
   waiting: Schema.Array(PageRequest),
   doneKeys: Schema.Array(nonEmpty),
   pageAttempts: Schema.Record(Schema.String, nat),
+  originChallengeDeferrals: Schema.optionalKey(Schema.Record(Schema.String, nat)),
   counts: EngineCountsSchema,
   sourceClaimedTotal: Schema.NullOr(nat),
   partRecords: Schema.Array(PartRecordSchema),

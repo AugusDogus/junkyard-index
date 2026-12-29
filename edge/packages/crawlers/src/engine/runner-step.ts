@@ -71,6 +71,7 @@ export interface ChunkStepState<TState extends JsonValue | undefined> {
   readonly waiting: PageRequest[];
   readonly doneKeySet: Set<string>;
   readonly pageAttempts: Record<string, number>;
+  readonly originChallengeDeferrals: Record<string, number>;
   readonly partRecords: Mutable<PartRecord>[];
   readonly badRows: BadRowRecord[];
   readonly enrichmentDiscrepancies: RosterEnrichmentDiscrepancy[];
@@ -165,6 +166,10 @@ export function validCanonicalVin(vin: string, year: number): string | null {
   const canonical = inventoryVin(vin, String(year));
 
   return canonical === null || /^(.)\1+$/u.test(canonical) ? null : canonical;
+}
+
+function resolvePageOrigin(url: string, fallbackBaseUrl: string): string {
+  return URL.parse(url)?.origin ?? URL.parse(fallbackBaseUrl)?.origin ?? fallbackBaseUrl;
 }
 
 export function resolveAllYards<TRow, TState extends JsonValue | undefined>(
@@ -806,7 +811,11 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
           outcome = fallback.success.outcome;
         } else {
           const isRateLimited = TransportFailure.$is("RateLimited")(err);
-          const isChallenge = TransportFailure.$is("Challenge")(err);
+
+          const isChallenge =
+            definition.site.challengePolicy === "defer" && TransportFailure.$is("Challenge")(err);
+
+          const pageOrigin = resolvePageOrigin(page.url, definition.site.baseUrl);
 
           const isDeferrableHttp =
             TransportFailure.$is("HttpError")(err) &&
@@ -827,11 +836,9 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
           };
 
           const deferChallenge = (attempts: number): PageStepDirective => {
-            const pageOrigin = URL.parse(page.url)?.origin ?? null;
-
-            const hasOtherOriginWaiting =
-              pageOrigin !== null &&
-              state.waiting.some((w) => (URL.parse(w.url)?.origin ?? null) !== pageOrigin);
+            const hasOtherOriginWaiting = state.waiting.some(
+              (w) => resolvePageOrigin(w.url, definition.site.baseUrl) !== pageOrigin,
+            );
 
             if (hasOtherOriginWaiting) state.waiting.push(page);
             else state.waiting.unshift(page);
@@ -847,13 +854,17 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
             };
           };
 
-          if (isChallenge) {
-            const attempts = (state.pageAttempts[page.key] ?? 0) + 1;
-            state.pageAttempts[page.key] = attempts;
+          let challengeBudgetExhausted = false;
 
-            if (attempts <= limits.maxChallengeDeferrals) {
-              return deferChallenge(attempts);
+          if (isChallenge) {
+            const originDeferrals = (state.originChallengeDeferrals[pageOrigin] ?? 0) + 1;
+            state.originChallengeDeferrals[pageOrigin] = originDeferrals;
+
+            if (originDeferrals <= limits.maxChallengeDeferrals) {
+              return deferChallenge(originDeferrals);
             }
+
+            challengeBudgetExhausted = true;
           } else if (isRateLimited) {
             if (definition.onPageFailure === undefined) return deferPage();
 
@@ -875,7 +886,7 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
               detail: err.detail,
               status: TransportFailure.$is("HttpError")(err)
                 ? err.status
-                : isChallenge
+                : TransportFailure.$is("Challenge")(err)
                   ? 403
                   : isRateLimited
                     ? 429
@@ -887,6 +898,38 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
 
           if (recovered === undefined || recovered === null) {
             if (isRateLimited) return deferPage();
+
+            if (challengeBudgetExhausted) {
+              const detail = `Origin ${pageOrigin} exhausted ${limits.maxChallengeDeferrals} challenge deferrals: ${err.detail}`;
+              const heldCodes = new Set<string>();
+
+              if (page.yardCode !== undefined) {
+                holdYard(state.heldYards, page.yardCode, "transport-blocked", detail);
+                heldCodes.add(page.yardCode);
+              }
+
+              for (let i = state.waiting.length - 1; i >= 0; i -= 1) {
+                const queued = state.waiting[i];
+
+                if (
+                  queued?.yardCode !== undefined &&
+                  resolvePageOrigin(queued.url, definition.site.baseUrl) === pageOrigin
+                ) {
+                  holdYard(state.heldYards, queued.yardCode, "transport-blocked", detail);
+                  heldCodes.add(queued.yardCode);
+                  state.doneKeySet.add(queued.key);
+                  state.waiting.splice(i, 1);
+                }
+              }
+
+              if (heldCodes.size > 0) {
+                ctx.emitWarning(
+                  `Origin ${pageOrigin} exhausted ${limits.maxChallengeDeferrals} challenge deferrals; held ${heldCodes.size} yard(s) on this origin.`,
+                );
+              }
+
+              return isolateFailedPage(ctx, "transport-blocked", detail, "retry-later");
+            }
 
             return isolateFailedPage(ctx, "transport-blocked", err.detail, "retry-later");
           }
