@@ -147,13 +147,14 @@ export function syntheticFacts(
 
 export function realVinIdentity(
   v: Pick<CensusVehicle, "year" | "make" | "model" | "row" | "availableDate" | "detailsUrl">,
+  policy?: SourceDefinition<never>["realVinConflictPolicy"],
 ): RealVinIdentity {
   return {
     sig: JSON.stringify([
       v.year,
       normalizeCanonicalMake(v.make).toUpperCase(),
       v.model.trim().toUpperCase(),
-      (v.detailsUrl ?? "").trim(),
+      policy === "quarantine-on-ymm-mismatch" ? "" : (v.detailsUrl ?? "").trim(),
     ]),
     facts: syntheticFacts(v),
   };
@@ -518,11 +519,12 @@ function processCars<TRow, TState extends JsonValue | undefined>(
 
     const strictRealVin =
       syntheticVin === null &&
-      definition.realVinConflictPolicy === "quarantine-on-identity-mismatch";
+      (definition.realVinConflictPolicy === "quarantine-on-identity-mismatch" ||
+        definition.realVinConflictPolicy === "quarantine-on-ymm-mismatch");
 
     if (state.seenYardVins.has(yardVinKey)) {
       if (strictRealVin) {
-        const currSig = realVinIdentity(stagedVehicle).sig;
+        const currSig = realVinIdentity(stagedVehicle, definition.realVinConflictPolicy).sig;
         const seenSigs = state.seenRealSigsByKey.get(yardVinKey) ?? new Set<string>();
 
         if (!seenSigs.has(currSig)) {
@@ -635,7 +637,7 @@ function processCars<TRow, TState extends JsonValue | undefined>(
           state.seenSyntheticByKey.set(yardVinKey, syntheticFacts(pendingVehicle));
         } else if (strictRealVin) {
           const sigs = state.seenRealSigsByKey.get(yardVinKey) ?? new Set<string>();
-          sigs.add(realVinIdentity(pendingVehicle).sig);
+          sigs.add(realVinIdentity(pendingVehicle, definition.realVinConflictPolicy).sig);
           state.seenRealSigsByKey.set(yardVinKey, sigs);
         }
 
@@ -658,7 +660,7 @@ function processCars<TRow, TState extends JsonValue | undefined>(
       state.seenSyntheticByKey.set(yardVinKey, syntheticFacts(stagedVehicle));
     } else if (strictRealVin) {
       const sigs = state.seenRealSigsByKey.get(yardVinKey) ?? new Set<string>();
-      sigs.add(realVinIdentity(stagedVehicle).sig);
+      sigs.add(realVinIdentity(stagedVehicle, definition.realVinConflictPolicy).sig);
       state.seenRealSigsByKey.set(yardVinKey, sigs);
     }
 

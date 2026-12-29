@@ -2336,3 +2336,340 @@ describe("ReadOutcome.softBlocked and ReadOutcome.warnings", () => {
     }
   });
 });
+
+describe("realVinConflictPolicy quarantine", () => {
+  test("quarantine-on-ymm-mismatch keeps URL-only duplicates while quarantining YMM mismatches and shared-stock different-VIN conflicts across chunks", async () => {
+    const RowSchema = Schema.Struct({
+      vin: Schema.String,
+      year: Schema.Int,
+      make: Schema.String,
+      model: Schema.String,
+      stock: Schema.String,
+      detailsUrl: Schema.String,
+    });
+
+    type Row = typeof RowSchema.Type;
+
+    const decodeRows = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(RowSchema)));
+
+    const base = makeSimpleSource();
+
+    const makePolicySource = (
+      policy: "quarantine-on-ymm-mismatch" | "quarantine-on-identity-mismatch",
+    ): SourceDefinition<Row> => ({
+      source: "bigd",
+      realVinConflictPolicy: policy,
+      yards: base.yards,
+      site: {
+        ...base.site,
+        limits: {
+          maxPagesPerChunk: { value: 1, reason: "Force chunk boundary between listing pages." },
+        },
+      },
+      start: () => ({
+        pages: [
+          {
+            key: "p1",
+            kind: "listing",
+            url: "https://yard.example/p1",
+            expectedMime: "application/json",
+            yardCode: YARD.code,
+          },
+          {
+            key: "p2",
+            kind: "listing",
+            url: "https://yard.example/p2",
+            expectedMime: "application/json",
+            yardCode: YARD.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+      read(_page, body) {
+        const rows = decodeRows(body.body);
+
+        return {
+          cars: rows.map((row) => ({
+            yardCode: YARD.code,
+            identityKey: `${row.stock}:${row.detailsUrl}`,
+            row,
+          })),
+        };
+      },
+      toVehicle(row, yard) {
+        return VehicleResult.accepted({
+          source: "bigd",
+          vin: row.vin,
+          year: row.year,
+          make: row.make,
+          model: row.model,
+          color: null,
+          stockNumber: row.stock,
+          imageUrl: null,
+          availableDate: null,
+          locationCode: yard.code,
+          locationName: yard.name,
+          locationCity: yard.city,
+          state: yard.stateName,
+          stateAbbr: yard.state,
+          lat: yard.lat ?? 0,
+          lng: yard.lng ?? 0,
+          section: null,
+          row: null,
+          space: null,
+          detailsUrl: row.detailsUrl,
+          partsUrl: null,
+          pricesUrl: null,
+          engine: null,
+          trim: null,
+          transmission: null,
+        });
+      },
+    });
+
+    const pageBodies = new Map<string, readonly Row[]>([
+      [
+        "https://yard.example/p1",
+        [
+          {
+            vin: "1GYS4CEF6BR190598",
+            year: 2015,
+            make: "Honda",
+            model: "CRV",
+            stock: "TA089",
+            detailsUrl: "https://yard.example/product/2015-honda-crv-ta089/",
+          },
+          {
+            vin: "WVGBV7AX6DW533144",
+            year: 2013,
+            make: "Volkswagen",
+            model: "TIGUAN",
+            stock: "QA303",
+            detailsUrl: "https://yard.example/product/2013-vw-tiguan-qa303/",
+          },
+          {
+            vin: "5N1AZ3BS4SC111240",
+            year: 2025,
+            make: "Nissan",
+            model: "MURANO",
+            stock: "B2B370",
+            detailsUrl: "https://yard.example/product/2025-nissan-murano-b2b370/",
+          },
+          {
+            vin: "1HGCM82633A100001",
+            year: 2020,
+            make: "Honda",
+            model: "ACCORD",
+            stock: "B2B371",
+            detailsUrl: "https://yard.example/product/2020-honda-accord-b2b371/",
+          },
+          {
+            vin: "1HGCM82633A100002",
+            year: 2021,
+            make: "Honda",
+            model: "CIVIC",
+            stock: "B2B372",
+            detailsUrl: "https://yard.example/product/2021-honda-civic-b2b372/",
+          },
+          {
+            vin: "1HGCM82633A100003",
+            year: 2022,
+            make: "Honda",
+            model: "PILOT",
+            stock: "B2B373",
+            detailsUrl: "https://yard.example/product/2022-honda-pilot-b2b373/",
+          },
+          {
+            vin: "1HGCM82633A100004",
+            year: 2022,
+            make: "Honda",
+            model: "CRV",
+            stock: "B2B374",
+            detailsUrl: "https://yard.example/product/2022-honda-crv-b2b374/",
+          },
+          {
+            vin: "1HGCM82633A100005",
+            year: 2022,
+            make: "Honda",
+            model: "HRV",
+            stock: "B2B375",
+            detailsUrl: "https://yard.example/product/2022-honda-hrv-b2b375/",
+          },
+          {
+            vin: "1HGCM82633A100006",
+            year: 2022,
+            make: "Honda",
+            model: "ODYSSEY",
+            stock: "B2B376",
+            detailsUrl: "https://yard.example/product/2022-honda-odyssey-b2b376/",
+          },
+          {
+            vin: "1HGCM82633A100007",
+            year: 2022,
+            make: "Honda",
+            model: "PASSPORT",
+            stock: "B2B377",
+            detailsUrl: "https://yard.example/product/2022-honda-passport-b2b377/",
+          },
+          {
+            vin: "1HGCM82633A100008",
+            year: 2022,
+            make: "Honda",
+            model: "RIDGELINE",
+            stock: "B2B378",
+            detailsUrl: "https://yard.example/product/2022-honda-ridgeline-b2b378/",
+          },
+          {
+            vin: "1HGCM82633A100009",
+            year: 2022,
+            make: "Honda",
+            model: "FIT",
+            stock: "B2B379",
+            detailsUrl: "https://yard.example/product/2022-honda-fit-b2b379/",
+          },
+          {
+            vin: "1HGCM82633A100010",
+            year: 2022,
+            make: "Honda",
+            model: "INSIGHT",
+            stock: "B2B380",
+            detailsUrl: "https://yard.example/product/2022-honda-insight-b2b380/",
+          },
+          {
+            vin: "2T1BURHE0JC000001",
+            year: 2018,
+            make: "Toyota",
+            model: "COROLLA",
+            stock: "DUPSTK",
+            detailsUrl: "https://yard.example/product/2018-toyota-corolla-dupstk/",
+          },
+        ],
+      ],
+      [
+        "https://yard.example/p2",
+        [
+          {
+            vin: "1GYS4CEF6BR190598",
+            year: 2011,
+            make: "Cadillac",
+            model: "ESCALADE",
+            stock: "SA035",
+            detailsUrl: "https://yard.example/product/2011-cadillac-escalade-sa035/",
+          },
+          {
+            vin: "WVGBV7AX6DW533144",
+            year: 2013,
+            make: "Volkswagen",
+            model: "TIGUAN",
+            stock: "QA303",
+            detailsUrl: "https://yard.example/product/2013-vw-tiguan-qa303-2/",
+          },
+          {
+            vin: "2T1BURHE0JC000002",
+            year: 2019,
+            make: "Toyota",
+            model: "CAMRY",
+            stock: "DUPSTK",
+            detailsUrl: "https://yard.example/product/2019-toyota-camry-dupstk/",
+          },
+        ],
+      ],
+    ]);
+
+    const runWithPolicy = async (
+      policy: "quarantine-on-ymm-mismatch" | "quarantine-on-identity-mismatch",
+    ) => {
+      const partStore = createInMemoryPartStore();
+
+      const http = createHttpTransportAdapter(async (input) => {
+        const url = input instanceof URL ? input.href : input;
+
+        return new Response(JSON.stringify(pageBodies.get(url) ?? []), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      });
+
+      const def = makePolicySource(policy);
+
+      const chunk1 = await Effect.runPromise(
+        runEngineChunk({
+          definition: def,
+          day: DAY,
+          runId: `quarantine-${policy}`,
+          cursor: null,
+          partStore,
+          transports: { adapters: new Map([["http", http]]) },
+          now: () => 10_000,
+          sleep: () => Effect.void,
+        }),
+      );
+
+      expect(ChunkRunOutcome.$is("Continue")(chunk1)).toBe(true);
+
+      if (!ChunkRunOutcome.$is("Continue")(chunk1)) throw new Error("Expected Continue");
+
+      const chunk2 = await Effect.runPromise(
+        runEngineChunk({
+          definition: def,
+          day: DAY,
+          runId: `quarantine-${policy}`,
+          cursor: chunk1.cursor,
+          partStore,
+          transports: { adapters: new Map([["http", http]]) },
+          now: () => 20_000,
+          sleep: () => Effect.void,
+        }),
+      );
+
+      expect(ChunkRunOutcome.$is("Complete")(chunk2)).toBe(true);
+
+      if (!ChunkRunOutcome.$is("Complete")(chunk2)) throw new Error("Expected Complete");
+
+      const vehicles = (
+        await Effect.runPromise(
+          Effect.forEach(chunk2.vehicleParts, (ref) =>
+            EngineProgress.readVehiclePart(partStore, ref),
+          ),
+        )
+      ).flat();
+
+      return { chunk2, vins: vehicles.map((entry) => entry.vehicle.vin).sort() };
+    };
+
+    const ymm = await runWithPolicy("quarantine-on-ymm-mismatch");
+
+    expect(ymm.vins).toEqual([
+      "1HGCM82633A100001",
+      "1HGCM82633A100002",
+      "1HGCM82633A100003",
+      "1HGCM82633A100004",
+      "1HGCM82633A100005",
+      "1HGCM82633A100006",
+      "1HGCM82633A100007",
+      "1HGCM82633A100008",
+      "1HGCM82633A100009",
+      "1HGCM82633A100010",
+      "5N1AZ3BS4SC111240",
+      "WVGBV7AX6DW533144",
+    ]);
+    // URL-only duplicate (QA303 vs QA303-2) is kept; YMM conflict and shared-stock different-VIN pair are quarantined.
+    expect(ymm.vins).not.toContain("1GYS4CEF6BR190598");
+    expect(ymm.vins).not.toContain("2T1BURHE0JC000001");
+    expect(ymm.vins).not.toContain("2T1BURHE0JC000002");
+    expect(ymm.chunk2.counts).toMatchObject({
+      raw: 17,
+      accepted: 15,
+      rejected: 0,
+      duplicates: 2,
+    });
+
+    // Contrast: quarantine-on-identity-mismatch quarantines the URL-only duplicate but ignores shared stock across distinct URLs.
+    const identity = await runWithPolicy("quarantine-on-identity-mismatch");
+
+    expect(identity.vins).not.toContain("WVGBV7AX6DW533144");
+    expect(identity.vins).not.toContain("1GYS4CEF6BR190598");
+    expect(identity.vins).toContain("2T1BURHE0JC000001");
+    expect(identity.vins).toContain("2T1BURHE0JC000002");
+  });
+});

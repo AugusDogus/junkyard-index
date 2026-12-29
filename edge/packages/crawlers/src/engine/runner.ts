@@ -283,7 +283,8 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       return fail(yield* pack(progress), `Census lifetime expired twice for ${progress.source}.`);
 
     const strictRealVin =
-      input.definition.realVinConflictPolicy === "quarantine-on-identity-mismatch";
+      input.definition.realVinConflictPolicy === "quarantine-on-identity-mismatch" ||
+      input.definition.realVinConflictPolicy === "quarantine-on-ymm-mismatch";
 
     for (const entry of yield* readAllVehicles(input.partStore, state.vehicleParts)) {
       const synthetic = VehicleKey.isSynthetic(entry.vehicle.vin);
@@ -303,7 +304,7 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         if (merged !== null) state.seenSyntheticByKey.set(yardVinKey, merged);
       } else if (!synthetic && strictRealVin) {
         const sigs = state.seenRealSigsByKey.get(yardVinKey) ?? new Set<string>();
-        sigs.add(realVinIdentity(entry.vehicle).sig);
+        sigs.add(realVinIdentity(entry.vehicle, input.definition.realVinConflictPolicy).sig);
         state.seenRealSigsByKey.set(yardVinKey, sigs);
       }
     }
@@ -326,7 +327,7 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         if (merged !== null) state.seenSyntheticByKey.set(yardVinKey, merged);
       } else if (!synthetic && strictRealVin) {
         const sigs = state.seenRealSigsByKey.get(yardVinKey) ?? new Set<string>();
-        sigs.add(realVinIdentity(entry.vehicle).sig);
+        sigs.add(realVinIdentity(entry.vehicle, input.definition.realVinConflictPolicy).sig);
         state.seenRealSigsByKey.set(yardVinKey, sigs);
       }
     }
