@@ -1,4 +1,5 @@
 import * as Engine from "../engine/public.ts";
+import { documentedOverride } from "../engine/public.ts";
 import {
   acceptYardVehicle,
   assertCompleteHtml,
@@ -448,6 +449,10 @@ export const PULLSAVEWA_SOURCE: Engine.SourceDefinition<PullsavewaRow, Pullsavew
     userAgentProfile: "bot",
     limits: {
       spacingMs: { value: 1_600, reason: "Pull & Save WA 1.6s polite request spacing." },
+      notReadMaxRatio: documentedOverride(
+        0.1,
+        "Match legacy 10% maximum rejection ratio for Pull & Save WA.",
+      ),
     },
   },
   start: () => ({

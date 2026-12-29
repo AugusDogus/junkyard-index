@@ -1,4 +1,5 @@
 import * as Engine from "../engine/public.ts";
+import { documentedOverride } from "../engine/public.ts";
 import {
   acceptYardVehicle,
   assertCompleteHtml,
@@ -384,6 +385,10 @@ export const MEEKS_SOURCE: Engine.SourceDefinition<MeeksResolvedRow, MeeksState 
         value: 10 * 1024 * 1024,
         reason: "Meeks full inventory HTML can grow above 4 MiB.",
       },
+      notReadMaxRatio: documentedOverride(
+        0.1,
+        "Match legacy 10% maximum rejection ratio for Meeks.",
+      ),
     },
   },
   start: () => ({

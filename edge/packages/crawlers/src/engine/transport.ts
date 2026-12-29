@@ -1000,7 +1000,26 @@ function executePageLoop<TOut, TReadError>(
         return `${page.url}${sep}${encodeURIComponent(site.cacheBustQueryParam)}=${encodeURIComponent(token)}`;
       })();
 
-      const sentCookie = [...hdrs.keys()].some((k) => k.toLowerCase() === "cookie");
+      const sentCookieNames: string[] = [];
+      const cookieHeader = hdrs.get("cookie");
+
+      if (cookieHeader !== undefined) {
+        const seenCookieNames = new Set<string>();
+
+        for (const pair of cookieHeader.split(";")) {
+          const trimmed = pair.trim();
+          const eq = trimmed.indexOf("=");
+
+          if (eq > 0) {
+            const name = trimmed.slice(0, eq).trim();
+
+            if (name.length > 0 && !seenCookieNames.has(name)) {
+              seenCookieNames.add(name);
+              sentCookieNames.push(name);
+            }
+          }
+        }
+      }
 
       const res = yield* Effect.result(
         sendBudgeted({
@@ -1103,7 +1122,7 @@ function executePageLoop<TOut, TReadError>(
         body: raw.body,
         rawBytes: raw.rawBytes,
         stream,
-        sentCookie,
+        sentCookieNames,
       };
 
       const consumed = yield* Effect.result(onBody(pageBody));

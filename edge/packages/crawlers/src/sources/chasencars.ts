@@ -1,4 +1,5 @@
 import * as Engine from "../engine/public.ts";
+import { documentedOverride } from "../engine/public.ts";
 import {
   STANDARD_VEHICLES_DATATABLE_INIT,
   acceptYardVehicle,
@@ -362,6 +363,10 @@ export const CHASENCARS_SOURCE: Engine.SourceDefinition<ChasencarsResolvedRow> =
         value: 2 * 1024 * 1024,
         reason: "Chase N Cars HTML pages stay within a 2 MiB bound.",
       },
+      notReadMaxRatio: documentedOverride(
+        0.1,
+        "Match legacy 10% maximum rejection ratio for Chase N Cars.",
+      ),
     },
   },
   start: () => ({

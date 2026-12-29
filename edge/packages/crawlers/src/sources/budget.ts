@@ -1,4 +1,5 @@
 import * as Engine from "../engine/public.ts";
+import { documentedOverride } from "../engine/public.ts";
 import {
   acceptYardVehicle,
   assertCompleteHtml,
@@ -12,7 +13,6 @@ import {
   yardDefinition,
   parseUsDotDate,
   readTagAttribute,
-  resolveTableRows,
 } from "../platforms/html-table.ts";
 
 const ORIGIN = "https://budgetupullit.com";
@@ -58,10 +58,48 @@ const NO_CACHE_HEADERS = { "cache-control": "no-cache" } as const;
 const RETRYABLE_STATUSES = [500] as const;
 const DEFERRABLE_STATUSES = [500, 502, 503, 504] as const;
 
+type BudgetRowTuple = readonly [
+  year: string,
+  make: string,
+  model: string,
+  stock: string,
+  row: string,
+  vin: string,
+  date: string,
+];
+
+type BudgetVinClaim =
+  | {
+      readonly status: "ok";
+      readonly claim: string;
+      readonly row: BudgetRowTuple;
+      readonly stock: string | null;
+    }
+  | {
+      readonly status: "conflict";
+      readonly stock: string | null;
+      readonly reason: string;
+    };
+
 type BudgetState = {
   readonly models: Readonly<Record<string, readonly string[]>>;
   readonly updated: string;
+  readonly pendingMakes: readonly string[];
+  readonly vinClaims: Readonly<Record<string, BudgetVinClaim>>;
+  readonly stockClaims: Readonly<Record<string, string | null>>;
 };
+
+function budgetRowFromTuple(t: BudgetRowTuple): BudgetRow {
+  return {
+    year: t[0],
+    make: t[1],
+    model: t[2],
+    stock: t[3],
+    row: t[4],
+    vin: t[5],
+    date: t[6],
+  };
+}
 
 function pageUrl(make: string): string {
   if (make.length > 100 || [...make].some((ch) => ch.charCodeAt(0) < 32)) {
@@ -238,6 +276,10 @@ export const BUDGET_SOURCE: Engine.SourceDefinition<BudgetRow, BudgetState | nul
     rejectCachedProxyResponse: true,
     limits: {
       spacingMs: { value: 3_500, reason: "Budget U Pull It 3.5s polite request spacing." },
+      notReadMaxRatio: documentedOverride(
+        0.1,
+        "Match legacy 10% maximum rejection ratio for Budget.",
+      ),
     },
   },
   start: () => ({
@@ -273,7 +315,13 @@ export const BUDGET_SOURCE: Engine.SourceDefinition<BudgetRow, BudgetState | nul
 
     if (page.kind === "directory") {
       return {
-        state: { models: parsed.models, updated: parsed.updated },
+        state: {
+          models: parsed.models,
+          updated: parsed.updated,
+          pendingMakes: parsed.makes,
+          vinClaims: {},
+          stockClaims: {},
+        },
         next: parsed.makes.map((make) =>
           htmlPageRequest({
             key: `budget:make:${make}`,
@@ -307,14 +355,133 @@ export const BUDGET_SOURCE: Engine.SourceDefinition<BudgetRow, BudgetState | nul
       throw new Error(`Budget census did not recover every published model for ${expectedMake}.`);
     }
 
-    return resolveTableRows({
-      yardCode: CODE,
-      rows: parsed.records,
-      extractVin: (r) => Engine.inventoryVinWithCheckDigit(r.vin, r.year),
-      claimKey: (r) => JSON.stringify([r.year, r.make, r.model]),
-      extractStock: (r) => (isUsableText(r.stock) ? r.stock : null),
-      stockClaimKey: (r) => JSON.stringify([r.vin.toUpperCase(), r.year, r.make, r.model]),
-    });
+    const vinClaims = { ...ctx.state.vinClaims };
+    const stockClaims = { ...ctx.state.stockClaims };
+    const immediateRejected: Engine.RejectedRowObservation[] = [];
+
+    for (const r of parsed.records) {
+      const stock = isUsableText(r.stock) ? r.stock : null;
+
+      if (stock !== null) {
+        const sKey = `${r.vin.toUpperCase()}\0${r.year}\0${r.make}\0${r.model}`;
+        const prevStock = stockClaims[stock];
+
+        if (prevStock === undefined) stockClaims[stock] = sKey;
+        else if (prevStock !== null && prevStock !== sKey) stockClaims[stock] = null;
+      }
+
+      const vin = Engine.inventoryVinWithCheckDigit(r.vin, r.year);
+      const year = /^\d{4}$/u.test(r.year) ? Number(r.year) : Number.NaN;
+
+      if (vin === null) {
+        immediateRejected.push({
+          yardCode: CODE,
+          vin: null,
+          reason: "Invalid VIN.",
+          context: {
+            stockNumber: stock,
+            partialVin: r.vin || null,
+            year: Number.isInteger(year) ? year : null,
+            make: r.make || null,
+            model: r.model || null,
+          },
+        });
+        continue;
+      }
+
+      const isValidRow =
+        !isRepeatedCharVin(vin) &&
+        Number.isInteger(year) &&
+        year >= 1886 &&
+        year <= 2100 &&
+        isUsableText(r.make) &&
+        isUsableText(r.model);
+
+      const vKey = `${r.year}\0${r.make}\0${r.model}`;
+      const existing = vinClaims[vin];
+
+      if (!isValidRow) {
+        vinClaims[vin] = {
+          status: "conflict",
+          stock: existing?.stock ?? stock,
+          reason: existing !== undefined ? "Conflicting duplicate VIN." : "Invalid YMM.",
+        };
+        continue;
+      }
+
+      if (existing === undefined) {
+        vinClaims[vin] = {
+          status: "ok",
+          claim: vKey,
+          row: [r.year, r.make, r.model, r.stock, r.row, r.vin, r.date],
+          stock,
+        };
+      } else if (existing.status === "conflict" || existing.claim !== vKey) {
+        vinClaims[vin] = {
+          status: "conflict",
+          stock: existing.stock ?? stock,
+          reason: "Conflicting duplicate VIN.",
+        };
+      }
+    }
+
+    const remainingMakes = ctx.state.pendingMakes.filter((m) => m !== expectedMake);
+
+    if (remainingMakes.length > 0) {
+      return {
+        rejected: immediateRejected.length > 0 ? immediateRejected : undefined,
+        empty: { kind: "confirmed-empty" },
+        state: {
+          ...ctx.state,
+          pendingMakes: remainingMakes,
+          vinClaims,
+          stockClaims,
+        },
+      };
+    }
+
+    const cars: Engine.RawRowObservation<BudgetRow>[] = [];
+    const rejected: Engine.RejectedRowObservation[] = [...immediateRejected];
+
+    for (const [vin, claim] of Object.entries(vinClaims)) {
+      if (claim.status === "conflict") {
+        rejected.push({
+          yardCode: CODE,
+          vin,
+          reason: claim.reason,
+          context: claim.stock !== null ? { stockNumber: claim.stock } : undefined,
+        });
+        continue;
+      }
+
+      if (claim.stock !== null && stockClaims[claim.stock] === null) {
+        rejected.push({
+          yardCode: CODE,
+          vin,
+          reason: "Conflicting duplicate stock number.",
+          context: { stockNumber: claim.stock },
+        });
+        continue;
+      }
+
+      cars.push({
+        yardCode: CODE,
+        identityKey: vin,
+        row: budgetRowFromTuple(claim.row),
+      });
+    }
+
+    return {
+      cars,
+      rejected: rejected.length > 0 ? rejected : undefined,
+      empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
+      state: {
+        ...ctx.state,
+        pendingMakes: [],
+        vinClaims: {},
+        stockClaims: {},
+      },
+    };
   },
   toVehicle(r, yard) {
     const vin = Engine.inventoryVinWithCheckDigit(r.vin, r.year);

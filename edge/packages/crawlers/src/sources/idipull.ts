@@ -1,4 +1,5 @@
 import * as Engine from "../engine/public.ts";
+import { documentedOverride } from "../engine/public.ts";
 import {
   STANDARD_VEHICLES_DATATABLE_INIT,
   UNKNOWN_TEXT_RE,
@@ -202,6 +203,10 @@ export const IDIPULL_SOURCE: Engine.SourceDefinition<IdipullRow> = {
     userAgentProfile: "browser",
     limits: {
       spacingMs: { value: 1_600, reason: "Idaho Falls 1.6s polite request spacing." },
+      notReadMaxRatio: documentedOverride(
+        0.1,
+        "Match legacy 10% maximum rejection ratio for Idaho Falls.",
+      ),
     },
   },
   start: () => ({
