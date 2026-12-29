@@ -835,7 +835,7 @@ test(
 );
 
 test(
-  "/api/status is degraded once the site pages miss a release for an hour",
+  "/api/status is degraded once the site pages miss a release for an hour, or a day's rebuild",
   () =>
     run(
       Effect.gen(function* () {
@@ -857,6 +857,14 @@ test(
         });
         yield* refreshSite(store, { refresh: "release", release: deployed });
         expect(yield* status).toMatchObject({ http: 200, body: { status: "healthy" } });
+
+        // They are rebuilt every day, so without a rebuild for longer the job has stopped.
+        yield* TestClock.adjust("24 hours");
+        expect(yield* status).toMatchObject({ body: { sitePages: { status: "healthy" } } });
+        yield* TestClock.adjust("1 hour");
+        expect(yield* status).toMatchObject({
+          body: { sitePages: { status: "degraded", minutesBehind: 60 } },
+        });
       }),
     ),
   30_000,
