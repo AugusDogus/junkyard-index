@@ -2,18 +2,13 @@ import { Stage } from "alchemy/Stage";
 import { Config, Effect, Option, Schema } from "effect";
 import { RehearsalOrigin } from "./src/infrastructure/marketing-ingress.ts";
 
-import {
-  KilleenReadGrant,
-  PricingReadGrant,
-  RolloutReadGrant,
-} from "./src/infrastructure/rollout-read-grant.ts";
+import { PricingReadGrant, RolloutReadGrant } from "./src/infrastructure/rollout-read-grant.ts";
 
 export const ingressBindings = Effect.gen(function* () {
   const stage = yield* Stage;
 
   if (stage === "parallel") {
     const rollout = yield* Config.option(Config.NonEmptyString("JUNKYARD_ROLLOUT_READ_GRANT"));
-    const killeen = yield* Config.option(Config.NonEmptyString("JUNKYARD_KILLEEN_READ_GRANT"));
     const pricing = yield* Config.option(Config.NonEmptyString("JUNKYARD_PRICING_READ_GRANT"));
     const bindings: Record<string, string> = {};
 
@@ -23,15 +18,6 @@ export const ingressBindings = Effect.gen(function* () {
       );
 
       bindings.JUNKYARD_ROLLOUT_READ_GRANT = JSON.stringify(value);
-    }
-
-    if (Option.isSome(killeen)) {
-      const value = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(KilleenReadGrant))(
-        killeen.value,
-        { onExcessProperty: "error" },
-      );
-
-      bindings.JUNKYARD_KILLEEN_READ_GRANT = JSON.stringify(value);
     }
 
     if (Option.isSome(pricing)) {

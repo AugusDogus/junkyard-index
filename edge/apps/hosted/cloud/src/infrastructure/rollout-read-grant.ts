@@ -1,7 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { Option, Schema } from "effect";
 import { SiteAssetPath } from "./dashboard-asset.ts";
-import { killeenDocumentPath } from "./killeen-document.ts";
 
 const directoryPage = Schema.String.check(
   Schema.isPattern(
@@ -37,10 +36,6 @@ const finiteReadWindow = Schema.makeFilter(
     issuedAt >= 0 && expiresAt > issuedAt && expiresAt - issuedAt <= 30 * 86400000,
 );
 
-export const KilleenReadGrant = Schema.Struct(expiringRead).check(finiteReadWindow);
-
-export const readKilleenGrant = Schema.decodeUnknownOption(Schema.fromJsonString(KilleenReadGrant));
-
 function bearerMatches(authorization: string | undefined, sha256: string) {
   return (
     authorization?.startsWith("Bearer ") === true &&
@@ -48,34 +43,6 @@ function bearerMatches(authorization: string | undefined, sha256: string) {
       createHash("sha256").update(authorization.slice(7)).digest(),
       Buffer.from(sha256, "hex"),
     )
-  );
-}
-
-export function permitsKilleenRead(
-  grant: Option.Option<typeof KilleenReadGrant.Type>,
-  url: URL,
-  method: string,
-  cookie: string | undefined,
-  authorization: string | undefined,
-  now: number,
-) {
-  if (
-    Option.isNone(grant) ||
-    cookie !== undefined ||
-    url.search ||
-    !killeenDocumentPath(url.pathname)
-  )
-    return false;
-
-  if (method !== "GET" && method !== "HEAD") return false;
-
-  const { origin, issuedAt, expiresAt, sha256 } = grant.value;
-
-  return (
-    url.origin === origin &&
-    now >= issuedAt &&
-    now < expiresAt &&
-    bearerMatches(authorization, sha256)
   );
 }
 

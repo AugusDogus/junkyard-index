@@ -1,5 +1,4 @@
 import { Schema } from "effect";
-import { KilleenDocumentProof } from "./killeen-document.ts";
 
 // The API returns React server markup from the authenticated Worker binding.
 // Astro owns the document head, navigation, assets and photo fallback script.
@@ -17,7 +16,6 @@ export const YardDocument = Schema.Struct({
   html: Schema.NonEmptyString,
   /** The drawings the page points at, as page-art.ts writes them. */
   drawings: Schema.optionalKey(Schema.String),
-  proof: Schema.optionalKey(KilleenDocumentProof),
 });
 
 const escape = (text: string) =>

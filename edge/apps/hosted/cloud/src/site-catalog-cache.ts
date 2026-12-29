@@ -14,7 +14,7 @@ import { FetchHttpClient } from "effect/http";
 import { SqlClient } from "effect/sql";
 import { assetPublisherSession } from "../scripts/asset-publisher-session.ts";
 import { CarSitemap } from "./car-sitemap.ts";
-import { PAGE_CACHE_PREFIX } from "./infrastructure/published-snapshot-cache.ts";
+import { PAGE_CACHE_PREFIX } from "./infrastructure/dashboard-assets-bucket.ts";
 import { readSiteCatalog } from "./site-catalog.ts";
 
 export interface SiteCatalogCacheStore {

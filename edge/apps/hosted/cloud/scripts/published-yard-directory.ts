@@ -7,6 +7,8 @@ import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import { readDirectorySitemap } from "../src/directory-sitemap.ts";
 import { readYardPage } from "../src/yard-response.ts";
+import { memorySnapshotStore } from "../src/yard-snapshots/memory-store.ts";
+import { syncYardSnapshots } from "../src/yard-snapshots/sync.ts";
 
 const base = "/junkyards/ohio/lkq-pick-your-part-";
 
@@ -58,11 +60,13 @@ export const seedYardDirectory = Effect.fnUntraced(function* (at: number) {
 
 export const readDirectoryFixture = Effect.gen(function* () {
   const statuses = [];
+  const { store } = memorySnapshotStore();
+  yield* syncYardSnapshots(store);
 
   for (const path of routes) {
     const route = YardDetailRoute.parse(path);
     assert(route);
-    const response = HttpServerResponse.toWeb(yield* readYardPage(path, route));
+    const response = HttpServerResponse.toWeb(yield* readYardPage(store, path, route));
 
     if (response.ok) {
       const page = yield* Schema.decodeUnknownEffect(YardDocument)(

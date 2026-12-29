@@ -8,6 +8,7 @@ type Operation =
   | "marketing.fetch"
   | "api.read"
   | "api.search"
+  | "snapshots.sync"
   | "dashboard.render"
   | "account.viewer"
   | "account.mapPreference"

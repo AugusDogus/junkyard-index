@@ -9,6 +9,13 @@ class AssetSessionUnavailable extends Schema.TaggedError<AssetSessionUnavailable
   { message: Schema.String },
 ) {}
 
+const prefixes = {
+  dashboard: ["v1/assets/", "v1/_astro/"],
+  "donor-photos": ["donor-photos/"],
+  "site-catalog-cache": ["page-cache/v1/site-catalog/"],
+  "yard-snapshots": ["yard-snapshots/"],
+};
+
 const session = Schema.Struct({
   accessKeyId: Schema.NonEmptyString,
   secretAccessKey: Schema.NonEmptyString,
@@ -18,7 +25,7 @@ const session = Schema.Struct({
 export const assetPublisherSession = Effect.fnUntraced(function* (
   accountId: string,
   bucket: string,
-  purpose: "dashboard" | "donor-photos" | "site-catalog-cache" = "dashboard",
+  purpose: keyof typeof prefixes = "dashboard",
 ) {
   if (accountId !== "2eb48085dd191ee2016d4a0d28498a68")
     return yield* new AssetSessionUnavailable({
@@ -47,11 +54,7 @@ export const assetPublisherSession = Effect.fnUntraced(function* (
     bucket,
     parentAccessKeyId: parent.id,
     permission: "object-read-write",
-    prefixes: {
-      dashboard: ["v1/assets/", "v1/_astro/"],
-      "donor-photos": ["donor-photos/"],
-      "site-catalog-cache": ["page-cache/v1/site-catalog/"],
-    }[purpose],
+    prefixes: prefixes[purpose],
     ttlSeconds: 900,
   }).pipe(
     withoutRetries,

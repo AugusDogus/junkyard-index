@@ -2,9 +2,8 @@ import { PublishedVehicle } from "@junkyard-index/inventory/published-vehicle";
 import { BodyType, type BodyFacts } from "@junkyard-index/inventory/search-card";
 import { drawingFor } from "@junkyard-index/marketing/stand-in/drawing-index";
 import { type NeededDrawing, writeNeeded } from "@junkyard-index/marketing/stand-in/page-art";
-import { Clock, Effect, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import type { BodyClassCache } from "./yard/read-cache.ts";
 
 const BodyClassRows = Schema.Array(
   Schema.Struct({ pattern: Schema.String, bodyClass: Schema.NullOr(Schema.String) }),
@@ -14,63 +13,36 @@ type Car = Omit<BodyFacts, "bodyClass"> & { readonly id?: string; readonly objec
 
 const carKey = (car: Car) => car.objectID ?? car.id ?? car.vin;
 
-/**
- * The shape of each car, by vehicle key (`objectID` when present, else `vin`). Reads one
- * primary-key row per uncached VIN pattern, so call it with the cars being shown, not with a whole yard.
- */
-export const readBodyTypes = Effect.fnUntraced(function* (
-  cars: readonly Car[],
-  options?: { readonly cache?: BodyClassCache; readonly now?: number },
-) {
-  const patterns = new Map<string, string>();
+/** NHTSA's body class for each VIN pattern that has one. Reads one primary-key row per pattern. */
+export const readBodyClasses = Effect.fnUntraced(function* (patterns: ReadonlySet<string>) {
+  if (patterns.size === 0) return new Map<string, string | null>();
 
-  for (const car of cars) {
-    const pattern = PublishedVehicle.pattern(car.vin, car.year);
+  const sql = yield* SqlClient.SqlClient;
 
-    if (pattern !== null) patterns.set(carKey(car), pattern);
-  }
-
-  const classes = new Map<string, string | null>();
-  const uniquePatterns = [...new Set(patterns.values())];
-  const cache = options?.cache;
-  const now = cache ? (options?.now ?? (yield* Clock.currentTimeMillis)) : 0;
-  const missingPatterns: string[] = [];
-
-  for (const pattern of uniquePatterns) {
-    const cached = cache?.get(pattern, now);
-
-    if (cached !== undefined) {
-      classes.set(pattern, cached);
-    } else {
-      missingPatterns.push(pattern);
-    }
-  }
-
-  if (missingPatterns.length > 0) {
-    const sql = yield* SqlClient.SqlClient;
-
-    const rows = yield* Schema.decodeUnknownEffect(BodyClassRows)(
-      yield* sql`SELECT c.pattern, c.data->>'bodyClass' AS "bodyClass"
-        FROM jsonb_array_elements_text(${JSON.stringify(missingPatterns)}::jsonb) k(pattern)
-        JOIN inventory.vin_decode_cache c ON c.pattern = k.pattern`,
-    );
-
-    for (const row of rows) classes.set(row.pattern, row.bodyClass);
-
-    if (cache) {
-      for (const pattern of missingPatterns) {
-        cache.set(pattern, classes.get(pattern) ?? null, now);
-      }
-    }
-  }
-
-  return new Map(
-    cars.map((car) => {
-      const key = carKey(car);
-
-      return [key, BodyType.resolve({ ...car, bodyClass: classes.get(patterns.get(key) ?? "") })];
-    }),
+  const rows = yield* Schema.decodeUnknownEffect(BodyClassRows)(
+    yield* sql`SELECT c.pattern, c.data->>'bodyClass' AS "bodyClass"
+      FROM jsonb_array_elements_text(${JSON.stringify([...patterns])}::jsonb) k(pattern)
+      JOIN inventory.vin_decode_cache c ON c.pattern = k.pattern`,
   );
+
+  return new Map(rows.map((row) => [row.pattern, row.bodyClass]));
+});
+
+/** The shape of each car, by vehicle key (`objectID` when present, else `vin`). */
+export const bodyTypesOf = <C extends Car>(
+  cars: readonly C[],
+  bodyClassOf: (car: C) => string | null | undefined,
+) =>
+  new Map(
+    cars.map((car) => [carKey(car), BodyType.resolve({ ...car, bodyClass: bodyClassOf(car) })]),
+  );
+
+/** `bodyTypesOf` for cars whose body classes are not at hand. Call it with the cars being shown. */
+export const readBodyTypes = Effect.fnUntraced(function* (cars: readonly Car[]) {
+  const patternOf = (car: Car) => PublishedVehicle.pattern(car.vin, car.year);
+  const classes = yield* readBodyClasses(new Set(cars.flatMap((car) => patternOf(car) ?? [])));
+
+  return bodyTypesOf(cars, (car) => classes.get(patternOf(car) ?? ""));
 });
 
 const Hit = Schema.Struct({

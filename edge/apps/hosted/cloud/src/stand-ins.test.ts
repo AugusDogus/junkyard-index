@@ -3,7 +3,6 @@ import { PgliteClient } from "@effect/sql-pglite";
 import { Effect, ManagedRuntime } from "effect";
 import { SqlClient } from "effect/sql";
 import { readBodyTypes, withStandIns } from "./stand-ins.ts";
-import { YardReadCache } from "./yard/read-cache.ts";
 
 const db = ManagedRuntime.make(PgliteClient.layer());
 
@@ -75,55 +74,4 @@ test("a page where every car has a photo needs no drawing", async () => {
   );
 
   expect(needed).toBe("");
-});
-
-test("readBodyTypes reuses per-isolate cached patterns, queries only misses, and expires null decodes", async () => {
-  const cache = YardReadCache.createBodyClassCache({
-    maxEntries: 2,
-    positiveTtlMs: 60_000,
-    missingTtlMs: 5_000,
-  });
-
-  const t0 = 1_000_000;
-
-  // Cold miss populates crewCab (positive) and undecoded (null).
-  const first = await db.runPromise(readBodyTypes([crewCab, undecoded], { cache, now: t0 }));
-
-  expect(Object.fromEntries(first)).toEqual({
-    [crewCab.vin]: "crew",
-    [undecoded.vin]: null,
-  });
-
-  // Update the DB row for undecoded and crewCab to verify cached hits skip Postgres until TTL expires.
-  await db.runPromise(
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      yield* sql`UPDATE inventory.vin_decode_cache SET data = '{"bodyClass":"Coupe"}' WHERE pattern = 'v2:1C3CCBBBDN:2013'`;
-    }),
-  );
-
-  const warm = await db.runPromise(readBodyTypes([crewCab, undecoded], { cache, now: t0 + 1_000 }));
-
-  expect(Object.fromEntries(warm)).toEqual({
-    [crewCab.vin]: "crew",
-    [undecoded.vin]: null,
-  });
-
-  // After missingTtlMs expires, undecoded refreshes from DB while positive crewCab stays cached.
-  const refreshed = await db.runPromise(
-    readBodyTypes([crewCab, undecoded], { cache, now: t0 + 6_000 }),
-  );
-
-  expect(Object.fromEntries(refreshed)).toEqual({
-    [crewCab.vin]: "crew",
-    [undecoded.vin]: "coupe",
-  });
-
-  // Restore DB row for other tests in this file.
-  await db.runPromise(
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      yield* sql`UPDATE inventory.vin_decode_cache SET data = NULL WHERE pattern = 'v2:1C3CCBBBDN:2013'`;
-    }),
-  );
 });
