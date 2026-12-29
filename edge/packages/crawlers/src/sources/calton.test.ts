@@ -5,7 +5,7 @@ import { EngineLimits } from "../engine/limits.ts";
 import { ChunkRunOutcome, runEngineChunk } from "../engine/runner.ts";
 import { createHttpTransportAdapter, type FetchLike } from "../engine/transport.ts";
 import { createInMemoryPartStore, replayRecordedRun, type RecordedRun } from "../testing/replay.ts";
-import { CALTON_SOURCE } from "./calton.ts";
+import { CALTON_SOURCE, CALTON_UNREACHABLE_MODEL_ROUTES } from "./calton.ts";
 
 const ORIGIN = "https://caltonautoparts.com";
 
@@ -304,5 +304,106 @@ describe("calton source", () => {
 
     expect(modelCalls).toBe(1);
     expect(ChunkRunOutcome.$is("Defer")(out)).toBe(true);
+  });
+
+  test("enforces 99% badge coverage, rejects unallowlisted badged-empty models, and supports bare .aps-la-grid arrivals", async () => {
+    expect(CALTON_UNREACHABLE_MODEL_ROUTES).toContain("/parts/CHEVROLET/CHEVROLET_PASS.");
+
+    const cleanVin = "2C4RC1CG6CR124992";
+
+    // Unallowlisted badged model (516 cards) returning native No Results holds Calton immediately
+    // even when other models represent 96% of advertised badges.
+    const badgedEmptyPages = {
+      [`${ORIGIN}/`]: caltonDoc(
+        "/",
+        `<div class="aps-latest-arrivals"><p class="aps-la-no-results">No vehicles found.</p></div>`,
+      ),
+      [`${ORIGIN}/parts/`]: caltonDoc(
+        "/parts/",
+        `<div class="iisMakesMenu"><a href="${ORIGIN}/parts/CHEVROLET" class="aps-make-link"><span class="aps-make-link__label">CHEVROLET</span><span class="aps-make-link__count">12900</span></a></div>`,
+      ),
+      [`${ORIGIN}/parts/CHEVROLET`]: caltonDoc(
+        "/parts/CHEVROLET",
+        `<div id="menumodellist"><a href="${ORIGIN}/parts/CHEVROLET/MALIBU" class="aps-model-link"><span class="aps-make-link__label">MALIBU</span><span class="aps-make-link__count">516</span></a><a href="${ORIGIN}/parts/CHEVROLET/IMPALA" class="aps-model-link"><span class="aps-make-link__label">IMPALA</span><span class="aps-make-link__count">12384</span></a></div>`,
+      ),
+      [`${ORIGIN}/parts/CHEVROLET/MALIBU`]: caltonDoc(
+        "/parts/CHEVROLET/MALIBU",
+        `<div id="iiscont"><div class="aps-no-results__message"><p>No Results.. Try Browsing Our Parts Or Search Again</p></div></div>`,
+      ),
+      [`${ORIGIN}/parts/CHEVROLET/IMPALA`]: caltonDoc(
+        "/parts/CHEVROLET/IMPALA",
+        `<div id="iiscont"><div class="aps-la-grid">${caltonCard({
+          stock: "C3001",
+          vin: cleanVin,
+          year: 2012,
+          title: "CHEVROLET IMPALA",
+          href: `${ORIGIN}/parts/CHEVROLET/IMPALA/C3001/2012`,
+        })}</div></div>`,
+      ),
+    };
+
+    const badgedEmptyRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: withMinCount(1),
+        recording: makeRecording(badgedEmptyPages),
+        priorState: { priorCountsByYard: new Map() },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(badgedEmptyRes.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(badgedEmptyRes.finalOutcome)) {
+      const outcome = badgedEmptyRes.finalOutcome.outcomes[0];
+
+      expect(outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)).toBe(true);
+
+      if (outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)) {
+        expect(outcome.reason).toBe("claimed-total-mismatch");
+      }
+    }
+
+    // Bare .aps-la-grid on homepage arrivals (without .aps-latest-arrivals wrapper) parses cleanly.
+    const bareGridArrivals = {
+      [`${ORIGIN}/`]: caltonDoc(
+        "/",
+        `<div class="aps-la-grid">${caltonCard({
+          stock: "C4001",
+          vin: cleanVin,
+          year: 2012,
+          title: "CHEVROLET IMPALA",
+          href: `${ORIGIN}/parts/CHEVROLET/IMPALA/C4001/2012`,
+        })}</div>`,
+      ),
+      [`${ORIGIN}/parts/`]: caltonDoc(
+        "/parts/",
+        `<div class="iisMakesMenu"><a href="${ORIGIN}/parts/CHEVROLET" class="aps-make-link"><span class="aps-make-link__label">CHEVROLET</span><span class="aps-make-link__count">1</span></a></div>`,
+      ),
+      [`${ORIGIN}/parts/CHEVROLET`]: caltonDoc(
+        "/parts/CHEVROLET",
+        `<div id="menumodellist"><a href="${ORIGIN}/parts/CHEVROLET/IMPALA" class="aps-model-link"><span class="aps-make-link__label">IMPALA</span><span class="aps-make-link__count">1</span></a></div>`,
+      ),
+      [`${ORIGIN}/parts/CHEVROLET/IMPALA`]: caltonDoc(
+        "/parts/CHEVROLET/IMPALA",
+        `<div id="iiscont"><div class="aps-la-grid">${caltonCard({
+          stock: "C4001",
+          vin: cleanVin,
+          year: 2012,
+          title: "CHEVROLET IMPALA",
+          href: `${ORIGIN}/parts/CHEVROLET/IMPALA/C4001/2012`,
+        })}</div></div>`,
+      ),
+    };
+
+    const bareGridRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: withMinCount(1),
+        recording: makeRecording(bareGridArrivals),
+        priorState: { priorCountsByYard: new Map() },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(bareGridRes.finalOutcome)).toBe(true);
+    expect(bareGridRes.vehicles).toHaveLength(1);
+    expect(bareGridRes.vehicles[0]?.vehicle.vin).toBe(cleanVin);
   });
 });

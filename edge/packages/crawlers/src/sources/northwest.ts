@@ -10,6 +10,7 @@ export const NORTHWEST_SOURCE = createUrgMakeModelSource({
   expectedUrgId: "AK01",
   makesPath: "/parts/makes/",
   minimumBadgeCoverage: 0.99,
+  minimumModelMenuBadgeCoverage: 0.99,
   yard: {
     code: "anchorage",
     name: "Northwest Auto Parts",

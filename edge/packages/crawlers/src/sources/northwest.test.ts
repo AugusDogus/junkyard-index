@@ -256,4 +256,37 @@ describe("northwest source", () => {
     expect(conflictRes.vehicles.map((v) => v.vehicle.vin).sort()).toEqual([...cleanVins].sort());
     expect(conflictRes.vehicles.some((v) => v.vehicle.vin === sharedVin)).toBe(false);
   });
+
+  test("holds yard when model menus drop 279 of 7000 make-menu badges (below 99% floor)", async () => {
+    // 6,721 / 7,000 = 96.0% (above the 95% default floor, below Northwest's 99% model-menu floor).
+    const droppedModelsPages = {
+      [`${ORIGIN}/search-inventory/`]: nwDoc(`<a href="${ORIGIN}/parts/makes/">Browse Makes</a>`),
+      [`${ORIGIN}/parts/makes/`]: nwDoc(
+        `<a href="//northwestautoparts.com/parts/FORD" class="iis-center-block">FORD <span class="badge">7000</span></a>`,
+      ),
+      [`${ORIGIN}/parts/FORD`]: nwDoc(
+        `<a href="//northwestautoparts.com/parts/FORD/F150/" class="iis-center-block">F150 <span class="badge">6721</span></a>`,
+      ),
+    };
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: withMinCount(1),
+        recording: makeRecording(droppedModelsPages),
+        priorState: { priorCountsByYard: new Map() },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(res.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(res.finalOutcome)) {
+      const outcome = res.finalOutcome.outcomes[0];
+
+      expect(outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)).toBe(true);
+
+      if (outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)) {
+        expect(outcome.reason).toBe("claimed-total-mismatch");
+      }
+    }
+  });
 });

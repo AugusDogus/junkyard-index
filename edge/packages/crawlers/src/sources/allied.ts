@@ -126,6 +126,7 @@ export const ALLIED_SOURCE = createUrgMakeModelSource({
     dateLabels: ["enter date"],
     extractInquiries: true,
     emptyMarker: "h3-no-results",
+    modelBindingMode: "breadcrumb-or-h1",
     arrivalsTitle: "Latest Vehicle Arrivals | Allied Auto Wrecking",
     continuation: {
       origin: ORIGIN,

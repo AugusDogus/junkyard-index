@@ -105,6 +105,7 @@ export interface UrgMakeModelSourceConfig {
   readonly makesPath: string;
   readonly makeTrailingSlash?: boolean | undefined;
   readonly minimumBadgeCoverage: number;
+  readonly minimumModelMenuBadgeCoverage?: number | undefined;
   readonly ownerPages?: readonly UrgOwnerPageConfig[] | undefined;
   readonly arrivalsPage?: UrgArrivalsPageConfig | undefined;
   readonly documentGuard: Omit<DocumentGuardOptions, "origin" | "requestUrl" | "expectedUrgId">;
@@ -819,15 +820,13 @@ function checkModelMenuBadgeTotal(
   state: Pick<UrgMakeModelState, "makes" | "expectedBadgeTotal">,
 ): YardGuardFailure | null {
   const makeBadgeTotal = state.makes.reduce((sum, m) => sum + m.count, 0);
+  const floor = config.minimumModelMenuBadgeCoverage ?? MODEL_TO_MAKE_BADGE_COVERAGE_FLOOR;
 
-  if (
-    makeBadgeTotal > 0 &&
-    state.expectedBadgeTotal < Math.ceil(makeBadgeTotal * MODEL_TO_MAKE_BADGE_COVERAGE_FLOOR)
-  ) {
+  if (makeBadgeTotal > 0 && state.expectedBadgeTotal < Math.ceil(makeBadgeTotal * floor)) {
     return {
       yardCode: config.yard.code,
       reason: "claimed-total-mismatch",
-      detail: `${config.source} model menus advertised ${state.expectedBadgeTotal} of ${makeBadgeTotal} make-menu badge cards (${((state.expectedBadgeTotal / makeBadgeTotal) * 100).toFixed(1)}%), below the ${(MODEL_TO_MAKE_BADGE_COVERAGE_FLOOR * 100).toFixed(0)}% model-menu coverage floor.`,
+      detail: `${config.source} model menus advertised ${state.expectedBadgeTotal} of ${makeBadgeTotal} make-menu badge cards (${((state.expectedBadgeTotal / makeBadgeTotal) * 100).toFixed(1)}%), below the ${(floor * 100).toFixed(0)}% model-menu coverage floor.`,
     };
   }
 

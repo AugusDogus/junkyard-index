@@ -140,14 +140,16 @@ describe("allied source", () => {
         "Latest Vehicle Arrivals | Allied Auto Wrecking",
       ),
       [`${ORIGIN}/parts/CHRYSLER/TOWN_&_COUNTRY/`]: alliedDoc(
-        `<div id="iiscont"><div class="card-deck">${alliedCard({
-          stock: "26G091",
-          vin: vin1,
-          year: 2012,
-          make: "CHRYSLER",
-          model: "TOWN &amp; COUNTRY",
-          href: "//alliedautowrecking.com/parts/CHRYSLER/TOWN_and__COUNTRY/26G091/2012",
-        })}${alliedCard({
+        `<h1>Used CHRYSLER TOWN &amp; COUNTRY - Allied Auto Wrecking</h1><div id="iiscont"><div class="card-deck">${alliedCard(
+          {
+            stock: "26G091",
+            vin: vin1,
+            year: 2012,
+            make: "CHRYSLER",
+            model: "TOWN &amp; COUNTRY",
+            href: "//alliedautowrecking.com/parts/CHRYSLER/TOWN_and__COUNTRY/26G091/2012",
+          },
+        )}${alliedCard({
           stock: "NONSTD",
           vin: nonStandardVin,
           year: 2003,
@@ -157,14 +159,16 @@ describe("allied source", () => {
         })}</div></div>`,
       ),
       [`${ORIGIN}/parts/GMC/SAFARI_(GMC)/`]: alliedDoc(
-        `<div id="iiscont"><div class="card-deck">${alliedCard({
-          stock: "25A010",
-          vin: vin2,
-          year: 2000,
-          make: "GMC",
-          model: "SAFARI (GMC)",
-          href: "//alliedautowrecking.com/parts/GMC/SAFARI_(GMC)/25A010/2000",
-        })}</div></div>`,
+        `<h1>Used GMC SAFARI - Allied Auto Wrecking</h1><div id="iiscont"><div class="card-deck">${alliedCard(
+          {
+            stock: "25A010",
+            vin: vin2,
+            year: 2000,
+            make: "GMC",
+            model: "SAFARI (GMC)",
+            href: "//alliedautowrecking.com/parts/GMC/SAFARI_(GMC)/25A010/2000",
+          },
+        )}</div></div>`,
       ),
     };
 
@@ -221,7 +225,7 @@ describe("allied source", () => {
         "Latest Vehicle Arrivals | Allied Auto Wrecking",
       ),
       [`${ORIGIN}/parts/CHRYSLER/PACIFICA/`]: alliedDoc(
-        `<div id="iiscont"><h3>No Results Found. Try Browsing Our Parts Or Search Again</h3></div>`,
+        `<h1>Used CHRYSLER PACIFICA - Allied Auto Wrecking</h1><div id="iiscont"><h3>No Results Found. Try Browsing Our Parts Or Search Again</h3></div>`,
       ),
     };
 
@@ -268,17 +272,19 @@ describe("allied source", () => {
         "Latest Vehicle Arrivals | Allied Auto Wrecking",
       ),
       [`${ORIGIN}/parts/CHRYSLER/NEW_YORKER_%28FWD%29/`]: alliedDoc(
-        `<div id="iiscont"><h3>No Results Found. Try Browsing Our Parts Or Search Again</h3></div>`,
+        `<h1>Used CHRYSLER NEW YORKER %28FWD%29 - Allied Auto Wrecking</h1><div id="iiscont"><h3>No Results Found. Try Browsing Our Parts Or Search Again</h3></div>`,
       ),
       [`${ORIGIN}/parts/CHRYSLER/PACIFICA/`]: alliedDoc(
-        `<div id="iiscont"><div class="card-deck">${alliedCard({
-          stock: "26G091",
-          vin,
-          year: 2012,
-          make: "CHRYSLER",
-          model: "PACIFICA",
-          href: "//alliedautowrecking.com/parts/CHRYSLER/PACIFICA/26G091/2012",
-        })}</div></div>`,
+        `<h1>Used CHRYSLER PACIFICA - Allied Auto Wrecking</h1><div id="iiscont"><div class="card-deck">${alliedCard(
+          {
+            stock: "26G091",
+            vin,
+            year: 2012,
+            make: "CHRYSLER",
+            model: "PACIFICA",
+            href: "//alliedautowrecking.com/parts/CHRYSLER/PACIFICA/26G091/2012",
+          },
+        )}</div></div>`,
       ),
     };
 
@@ -332,24 +338,28 @@ describe("allied source", () => {
         "Latest Vehicle Arrivals | Allied Auto Wrecking",
       ),
       [`${ORIGIN}/parts/HONDA/ACCORD/`]: alliedDoc(
-        `<div id="iiscont"><div class="card-deck">${accordCleanCards}${alliedCard({
-          stock: "26G092",
-          vin: sharedVin,
-          year: 2003,
-          make: "HONDA",
-          model: "ACCORD",
-          href: "//alliedautowrecking.com/parts/HONDA/ACCORD/26G092/2003",
-        })}</div></div>`,
+        `<h1>Used HONDA ACCORD - Allied Auto Wrecking</h1><div id="iiscont"><div class="card-deck">${accordCleanCards}${alliedCard(
+          {
+            stock: "26G092",
+            vin: sharedVin,
+            year: 2003,
+            make: "HONDA",
+            model: "ACCORD",
+            href: "//alliedautowrecking.com/parts/HONDA/ACCORD/26G092/2003",
+          },
+        )}</div></div>`,
       ),
       [`${ORIGIN}/parts/HONDA/CIVIC/`]: alliedDoc(
-        `<div id="iiscont"><div class="card-deck">${alliedCard({
-          stock: "26G093",
-          vin: sharedVin,
-          year: 2004,
-          make: "HONDA",
-          model: "CIVIC",
-          href: "//alliedautowrecking.com/parts/HONDA/CIVIC/26G093/2004",
-        })}</div></div>`,
+        `<h1>Used HONDA CIVIC - Allied Auto Wrecking</h1><div id="iiscont"><div class="card-deck">${alliedCard(
+          {
+            stock: "26G093",
+            vin: sharedVin,
+            year: 2004,
+            make: "HONDA",
+            model: "CIVIC",
+            href: "//alliedautowrecking.com/parts/HONDA/CIVIC/26G093/2004",
+          },
+        )}</div></div>`,
       ),
     };
 
@@ -373,5 +383,76 @@ describe("allied source", () => {
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
     expect(res.vehicles.map((v) => v.vehicle.vin).sort()).toEqual([...cleanVins].sort());
     expect(res.vehicles.some((v) => v.vehicle.vin === sharedVin)).toBe(false);
+  });
+
+  test("accepts explicit empty Latest Arrivals page and holds yard on mismatched model heading", async () => {
+    const vin = "2C4RC1CG6CR124992";
+
+    const emptyArrivalsPages = {
+      [`${ORIGIN}/`]: alliedDoc(
+        "<div>Allied Auto Wrecking 32 Dustin Tavern Rd Weare NH 03281</div>",
+      ),
+      [`${ORIGIN}/parts/`]: alliedDoc(
+        `<div class="iisMakesMenu"><a href="${ORIGIN}/parts/HONDA">HONDA <span class="badge">1</span></a></div>`,
+      ),
+      [`${ORIGIN}/parts/HONDA`]: alliedDoc(
+        `<div id="iiscont"><div id="menumodellist"><a href="${ORIGIN}/parts/HONDA/ACCORD/">ACCORD <span class="badge">1</span></a></div></div>`,
+      ),
+      [`${ORIGIN}/latest-arrivals/`]: alliedDoc(
+        `<h3>No Results Found. Try Browsing Our Parts Or Search Again</h3>`,
+        "Latest Vehicle Arrivals | Allied Auto Wrecking",
+      ),
+      [`${ORIGIN}/parts/HONDA/ACCORD/`]: alliedDoc(
+        `<h1>Used HONDA ACCORD - Allied Auto Wrecking</h1><div id="iiscont"><div class="card-deck">${alliedCard(
+          {
+            stock: "26G091",
+            vin,
+            year: 2012,
+            make: "HONDA",
+            model: "ACCORD",
+            href: "//alliedautowrecking.com/parts/HONDA/ACCORD/26G091/2012",
+          },
+        )}</div></div>`,
+      ),
+    };
+
+    const emptyArrivalsRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: withMinCount(1),
+        recording: makeRecording(emptyArrivalsPages),
+        priorState: { priorCountsByYard: new Map() },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(emptyArrivalsRes.finalOutcome)).toBe(true);
+    expect(emptyArrivalsRes.vehicles).toHaveLength(1);
+    expect(emptyArrivalsRes.vehicles[0]?.vehicle.vin).toBe(vin);
+
+    // Serving a wrong model page (CIVIC heading for ACCORD route) fails closed.
+    const wrongModelPages = {
+      ...emptyArrivalsPages,
+      [`${ORIGIN}/parts/HONDA/ACCORD/`]: alliedDoc(
+        `<h1>Used HONDA CIVIC - Allied Auto Wrecking</h1><div id="iiscont"><div class="card-deck">${alliedCard(
+          {
+            stock: "26G091",
+            vin,
+            year: 2012,
+            make: "HONDA",
+            model: "ACCORD",
+            href: "//alliedautowrecking.com/parts/HONDA/ACCORD/26G091/2012",
+          },
+        )}</div></div>`,
+      ),
+    };
+
+    const wrongModelRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: withMinCount(1),
+        recording: makeRecording(wrongModelPages),
+        priorState: { priorCountsByYard: new Map() },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(wrongModelRes.finalOutcome)).toBe(true);
   });
 });
