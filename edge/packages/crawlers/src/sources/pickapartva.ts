@@ -222,6 +222,7 @@ export const PICKAPARTVA_SOURCE = createUrgPaginatedCardsSource({
   origin: ORIGIN,
   yards: YARDS,
   limitsPreset: "urg-3500ms",
+  closingAnchorReRead: true,
   pageSize: 500,
   maxPages: MAX_PAGES,
   catalogPageUrl: (page) => `${ORIGIN}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=${page}`,

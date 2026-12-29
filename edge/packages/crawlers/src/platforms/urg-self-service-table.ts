@@ -7,8 +7,10 @@ import {
   type IngestionSource,
   type PageRequest,
   type RawRowObservation,
+  type RealVinConflictPolicy,
   type RejectedRowObservation,
   type SourceDefinition,
+  type UserAgentProfile,
 } from "../engine/public.ts";
 import {
   assertCompleteUrgHtml,
@@ -24,6 +26,7 @@ import {
   urgOptionalText,
   urgValidVin,
   verifyUrgFacilityScope,
+  verifyUrgFacilityScopeRequiredIds,
   verifyUrgInventoryStatement,
   verifyUrgSearchForm,
   type UrgDateFormat,
@@ -47,6 +50,7 @@ type PendingTableTie = {
 
 export type UrgPaginatedTableState = {
   readonly lastPage: number | null;
+  readonly openingPage1Anchor: string | null;
   readonly pageFingerprints: readonly string[];
   readonly seenRowKeys: readonly string[];
   readonly seenVins: readonly string[];
@@ -60,6 +64,7 @@ export type UrgPaginatedTableState = {
 
 const INITIAL_PAGINATED_TABLE_STATE: UrgPaginatedTableState = {
   lastPage: null,
+  openingPage1Anchor: null,
   pageFingerprints: [],
   seenRowKeys: [],
   seenVins: [],
@@ -78,8 +83,10 @@ export interface UrgPaginatedTableConfig {
   readonly urgId: string;
   readonly facilityScopeMode: UrgFacilityScopeMode;
   readonly limitsPreset: UrgLimitsPreset;
-  readonly userAgentProfile?: "browser" | "bot" | undefined;
+  readonly userAgentProfile?: UserAgentProfile | undefined;
+  readonly realVinConflictPolicy?: RealVinConflictPolicy | undefined;
   readonly noCacheHeader?: boolean | undefined;
+  readonly closingAnchorReRead?: boolean | undefined;
   readonly pageSize: number;
   readonly maxPages: number;
   readonly pageUrl: (page: number) => string;
@@ -116,6 +123,7 @@ export interface UrgPaginatedTableConfig {
   readonly detectIntraPageVinConflicts?: boolean | undefined;
   readonly sortWithinPage?: boolean | undefined;
   readonly includeSourceMake?: boolean | undefined;
+  readonly includeSourceModel?: boolean | undefined;
   readonly maxYearRule?: "2100" | "current-plus-one" | undefined;
   readonly parsePhoto: (cellHtml: string, stock: string) => string | null;
   readonly parseStock: (raw: string) => string | null;
@@ -146,7 +154,7 @@ function verifyCacheBustResponse(body: PageBody, label: string): string {
     throw new Error(`${label} cache-busted request missing cb nonce on finalUrl.`);
   }
 
-  const xCacheHit = body.cache.xCache !== null && /\bhit\b/iu.test(body.cache.xCache ?? "");
+  const xCacheHit = body.cache.xCache !== null && /hit/iu.test(body.cache.xCache ?? "");
 
   if (
     xCacheHit ||
@@ -211,6 +219,38 @@ export function createUrgPaginatedTableSource(
       cacheBustParam,
       noCacheHeader: config.noCacheHeader,
     });
+
+  const makeClosingReReadReqs = (): readonly PageRequest[] => {
+    if (config.closingAnchorReRead !== true) return [];
+    const reqs: PageRequest[] = [];
+
+    if (config.ownerGuard !== undefined) {
+      reqs.push(
+        buildUrgPageRequest({
+          key: `${config.source}:closing:owner`,
+          kind: "owner-guard",
+          url: config.ownerGuard.url,
+          yardCode: yard.code,
+          deferOn403: config.deferOn403,
+          noCacheHeader: config.noCacheHeader,
+        }),
+      );
+    }
+
+    reqs.push(
+      buildUrgPageRequest({
+        key: `${config.source}:closing:page:1`,
+        kind: "config-guard",
+        url: config.pageUrl(1),
+        yardCode: yard.code,
+        deferOn403: config.deferOn403,
+        cacheBustParam,
+        noCacheHeader: config.noCacheHeader,
+      }),
+    );
+
+    return reqs;
+  };
 
   const emitTableRows = (rows: readonly UrgTableRow[], fetchedAt: number) => {
     const maxYear =
@@ -298,8 +338,12 @@ export function createUrgPaginatedTableSource(
 
   return {
     source: config.source,
+    realVinConflictPolicy: config.realVinConflictPolicy,
     yards: { kind: "static", yards: [yard] },
-    site: buildUrgSiteConfig(config.origin, config.limitsPreset, config.userAgentProfile),
+    site: buildUrgSiteConfig(config.origin, config.limitsPreset, {
+      userAgentProfile: config.userAgentProfile,
+      enforceTenPercentNotReadCap: true,
+    }),
     start: () => ({
       pages:
         config.ownerGuard !== undefined
@@ -332,6 +376,10 @@ export function createUrgPaginatedTableSource(
           };
         }
 
+        if (page.key === `${config.source}:closing:owner`) {
+          return { state };
+        }
+
         return { next: [makePageReq(1)], state };
       }
 
@@ -341,6 +389,64 @@ export function createUrgPaginatedTableSource(
 
       if (config.requireInventoryStatement === true) {
         verifyUrgInventoryStatement(clean, label);
+      }
+
+      if (page.key === `${config.source}:closing:page:1`) {
+        if (config.verifySearchForm === true) {
+          const fields: [string, string][] = [
+            ["k", "1"],
+            ["view", "table"],
+            ["search", ""],
+          ];
+
+          if (nonce !== null) fields.push(["cb", nonce]);
+          verifyUrgSearchForm(
+            clean,
+            { action: "/inventory/ANY/ANY/", fields, strictEntities: config.strictEntities },
+            label,
+          );
+        }
+
+        const closingRows = parseUrgTable(clean, {
+          label: `${label} closing page 1`,
+          minRows: 1,
+          maxRows: config.pageSize,
+          checkBootstrapTableAttrs: config.checkBootstrapTableAttrs,
+          requireFirstCellTh: config.requireFirstCellTh,
+          strictEntities: config.strictEntities,
+        });
+
+        const closingPaging = parseUrgPaginationNavs(clean, {
+          label: `${label} closing page 1`,
+          origin: config.origin,
+          expectedPage: 1,
+          maxPages: config.maxPages,
+          requireTwoNavs: config.requireTwoPaginationNavs,
+          requirePreviousLink: config.requirePreviousLink,
+          strictEntities: config.strictEntities,
+          parsePageFromUrl: (href) => config.parsePageNumberFromUrl(href, nonce),
+        });
+
+        const closingRowFps = closingRows.map((r) =>
+          buildTableRowFingerprint(r, config.parsePhoto(r.imageCellHtml, r.stock)),
+        );
+
+        const closingAnchor = urgFingerprint(
+          JSON.stringify([closingPaging.lastPage, ...closingRowFps]),
+        );
+
+        if (
+          state.lastPage === null ||
+          closingPaging.lastPage !== state.lastPage ||
+          state.openingPage1Anchor === null ||
+          closingAnchor !== state.openingPage1Anchor
+        ) {
+          throw new Error(
+            `${label} closing page 1 anchor or pagination drifted during the crawl; completeness unproven.`,
+          );
+        }
+
+        return { state };
       }
 
       const searchPrefix = `${config.source}:search:`;
@@ -441,10 +547,12 @@ export function createUrgPaginatedTableSource(
 
         const remainingTies = state.pendingTies.filter((t) => t.date !== tieDate);
         const emitted = emitTableRows(hiddenRows, body.fetchedAt);
+        const closingNext = remainingTies.length === 0 ? makeClosingReReadReqs() : [];
 
         return {
           cars: emitted.cars,
           rejected: emitted.rejected,
+          next: closingNext.length > 0 ? closingNext : undefined,
           state: {
             ...state,
             seenRowKeys: [...seenRowKeys],
@@ -514,6 +622,11 @@ export function createUrgPaginatedTableSource(
       );
 
       const pageFp = urgFingerprint(JSON.stringify([...rowFps].sort()));
+
+      const openingPage1Anchor =
+        pageNum === 1
+          ? urgFingerprint(JSON.stringify([paging.lastPage, ...rowFps]))
+          : state.openingPage1Anchor;
 
       if (state.pageFingerprints.includes(pageFp)) {
         throw new Error(`${label} page ${pageNum} repeated an earlier page.`);
@@ -629,6 +742,7 @@ export function createUrgPaginatedTableSource(
         rowsToEmit = pageUnique;
         nextState = {
           lastPage: paging.lastPage,
+          openingPage1Anchor,
           pageFingerprints: [...state.pageFingerprints, pageFp],
           seenRowKeys: [...seenRowKeys],
           seenVins: [...seenVins],
@@ -663,6 +777,7 @@ export function createUrgPaginatedTableSource(
         nextState = {
           ...state,
           lastPage: paging.lastPage,
+          openingPage1Anchor,
           pageFingerprints: [...state.pageFingerprints, pageFp],
           seenRowKeys: [...seenRowKeys],
         };
@@ -673,10 +788,12 @@ export function createUrgPaginatedTableSource(
 
       if (paging.nextUrl !== null) {
         next.push(makePageReq(pageNum + 1));
-      } else if (config.setDateTieRecovery !== undefined) {
+      } else if (config.setDateTieRecovery !== undefined && nextState.pendingTies.length > 0) {
         for (const tie of nextState.pendingTies) {
           next.push(makeSearchReq(tie.date));
         }
+      } else {
+        next.push(...makeClosingReReadReqs());
       }
 
       return {
@@ -734,6 +851,7 @@ export function createUrgPaginatedTableSource(
         make,
         model,
         sourceMake: config.includeSourceMake === true ? r.make.trim() || null : undefined,
+        sourceModel: config.includeSourceModel === true ? model : undefined,
         color: null,
         stockNumber,
         imageUrl: r.imageUrl,
@@ -768,18 +886,20 @@ export function createUrgPaginatedTableSource(
 export type UrgMultiYardTableState = {
   readonly lastPageByYard: Readonly<Record<string, number>>;
   readonly fingerprintsByYard: Readonly<Record<string, readonly string[]>>;
+  readonly warnedUnknownUrgIds: readonly string[];
 };
 
 const INITIAL_MULTI_YARD_TABLE_STATE: UrgMultiYardTableState = {
   lastPageByYard: {},
   fingerprintsByYard: {},
+  warnedUnknownUrgIds: [],
 };
 
 export interface UrgMultiYardTableConfig {
   readonly source: IngestionSource;
   readonly origin: string;
   readonly yards: readonly UrgYardSpec[];
-  readonly facilityUrgId?: string | undefined;
+  readonly requiredFacilityUrgIds?: readonly string[] | undefined;
   readonly limitsPreset: UrgLimitsPreset;
   readonly maxRowsPerPage: number;
   readonly maxPagesPerYard: number;
@@ -860,11 +980,13 @@ export function createUrgMultiYardTableSource(
       const raw = PageBody.readText(body);
       const clean = assertCompleteUrgHtml(raw, `${config.source}:${page.key}`);
 
-      if (config.facilityUrgId !== undefined) {
-        verifyUrgFacilityScope(
+      let extraScopeIds: readonly string[] = [];
+
+      if (config.requiredFacilityUrgIds !== undefined) {
+        extraScopeIds = verifyUrgFacilityScopeRequiredIds(
           raw,
-          config.facilityUrgId,
-          "all-vars",
+          config.requiredFacilityUrgIds,
+          config.yardIdPattern,
           `${config.source}:${page.key}`,
         );
       }
@@ -893,10 +1015,23 @@ export function createUrgMultiYardTableSource(
           parsePageFromUrl: (href) => config.parsePageFromUrl(href, "ANY"),
         });
 
-        const warnings = unknownIds.map(
+        const selectorWarnings = unknownIds.map(
           (id) =>
             `${config.source}: selector listed unknown yard "${id}" without verified metadata/coordinates; skipping unknown yard while known yards continue.`,
         );
+
+        const scopeWarnings = extraScopeIds
+          .filter((id) => !unknownIds.includes(id))
+          .map(
+            (id) =>
+              `${config.source}: iisupullurgid listed unknown yard "${id}" without verified metadata/coordinates; skipping unknown yard while known yards continue.`,
+          );
+
+        const warnings = [...selectorWarnings, ...scopeWarnings];
+
+        const warnedUnknownUrgIds = [
+          ...new Set([...state.warnedUnknownUrgIds, ...unknownIds, ...extraScopeIds]),
+        ].sort();
 
         const next = discoveredIds
           .filter((id) => yardByCode.has(id))
@@ -909,7 +1044,11 @@ export function createUrgMultiYardTableSource(
             }),
           );
 
-        return { next, warnings: warnings.length > 0 ? warnings : undefined, state };
+        return {
+          next,
+          warnings: warnings.length > 0 ? warnings : undefined,
+          state: { ...state, warnedUnknownUrgIds },
+        };
       }
 
       const match = /^[^:]+:yard:([^:]+):page:(\d+)$/u.exec(page.key);
@@ -974,9 +1113,22 @@ export function createUrgMultiYardTableSource(
         },
       }));
 
+      const newExtraScopeIds = extraScopeIds.filter(
+        (id) => !state.warnedUnknownUrgIds.includes(id),
+      );
+
+      const extraScopeWarnings = newExtraScopeIds.map(
+        (id) =>
+          `${config.source}: iisupullurgid listed unknown yard "${id}" without verified metadata/coordinates; skipping unknown yard while known yards continue.`,
+      );
+
       const nextState: UrgMultiYardTableState = {
         lastPageByYard: { ...state.lastPageByYard, [yardCode]: paging.lastPage },
         fingerprintsByYard: { ...state.fingerprintsByYard, [yardCode]: [...prevFps, fp] },
+        warnedUnknownUrgIds:
+          newExtraScopeIds.length > 0
+            ? [...new Set([...state.warnedUnknownUrgIds, ...newExtraScopeIds])].sort()
+            : state.warnedUnknownUrgIds,
       };
 
       const next: PageRequest[] =
@@ -994,6 +1146,7 @@ export function createUrgMultiYardTableSource(
       return {
         cars,
         next: next.length > 0 ? next : undefined,
+        warnings: extraScopeWarnings.length > 0 ? extraScopeWarnings : undefined,
         state: nextState,
       };
     },

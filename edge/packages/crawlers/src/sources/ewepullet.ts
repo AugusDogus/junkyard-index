@@ -99,6 +99,7 @@ export const EWEPULLET_SOURCE = createUrgPaginatedTableSource({
   facilityScopeMode: "all-vars-ci",
   limitsPreset: "default",
   userAgentProfile: "bot",
+  realVinConflictPolicy: "quarantine-on-identity-mismatch",
   noCacheHeader: true,
   pageSize: 500,
   maxPages: MAX_PAGES,
@@ -107,6 +108,7 @@ export const EWEPULLET_SOURCE = createUrgPaginatedTableSource({
   detectIntraPageVinConflicts: true,
   sortWithinPage: true,
   includeSourceMake: true,
+  includeSourceModel: true,
   maxYearRule: "current-plus-one",
   yard: {
     code: "garretson",

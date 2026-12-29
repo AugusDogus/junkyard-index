@@ -22,6 +22,7 @@ import {
   readUrgDecodedAttr,
   readUrgHtmlAttribute,
   readUrgText,
+  urgCompactHash64,
   urgFingerprint,
   type UrgLimitsPreset,
   type UrgPaginationResult,
@@ -63,10 +64,15 @@ type PendingCardSearchStep = {
   readonly make: string;
 };
 
+const CARD_HASH_LEN = 11;
+const IDENTITY_HASH_LEN = 8;
+const BINDING_ENTRY_LEN = CARD_HASH_LEN + IDENTITY_HASH_LEN;
+
 type PendingCardTie = {
   readonly date: string;
   readonly slots: number;
   readonly shownKeys: readonly string[];
+  readonly shownIdentifiers: readonly string[];
   readonly hiddenKeys: readonly string[];
   readonly pending: readonly PendingCardSearchStep[];
 };
@@ -74,10 +80,15 @@ type PendingCardTie = {
 export type UrgPaginatedCardsState = {
   readonly lastPage: number | null;
   readonly pageFingerprints: readonly string[];
+  readonly seenCardFps: string;
+  readonly vinBindings: string;
+  readonly stockBindings: string;
+  readonly closingAnchors: Readonly<Record<string, string>>;
   readonly lastDate: string | null;
   readonly ordered: boolean;
   readonly currentDate: string | null;
   readonly currentDateKeys: readonly string[];
+  readonly currentDateIdentifiers: readonly string[];
   readonly currentDateRepeats: number;
   readonly pendingTies: readonly PendingCardTie[];
 };
@@ -85,10 +96,15 @@ export type UrgPaginatedCardsState = {
 const INITIAL_PAGINATED_CARDS_STATE: UrgPaginatedCardsState = {
   lastPage: null,
   pageFingerprints: [],
+  seenCardFps: "",
+  vinBindings: "",
+  stockBindings: "",
+  closingAnchors: {},
   lastDate: null,
   ordered: true,
   currentDate: null,
   currentDateKeys: [],
+  currentDateIdentifiers: [],
   currentDateRepeats: 0,
   pendingTies: [],
 };
@@ -102,6 +118,7 @@ export interface UrgPaginatedCardsConfig {
   readonly origin: string;
   readonly yards: readonly UrgPaginatedCardsYardSpec[];
   readonly limitsPreset: UrgLimitsPreset;
+  readonly closingAnchorReRead?: boolean | undefined;
   readonly pageSize: number;
   readonly maxPages: number;
   readonly catalogPageUrl: (page: number) => string;
@@ -131,6 +148,98 @@ export interface UrgPaginatedCardsConfig {
 
 function cardIdentityKey(card: UrgCardRow): string {
   return `${card.stock}\x1f${card.vin.trim().toUpperCase()}\x1f${card.setDate}`;
+}
+
+function cardIdentityBindingHash(card: UrgCardRow): string {
+  return urgCompactHash64(
+    JSON.stringify([
+      card.vin.trim().toUpperCase(),
+      card.year,
+      card.make.toUpperCase(),
+      card.model.toUpperCase(),
+      card.yardCode,
+    ]),
+  ).slice(0, IDENTITY_HASH_LEN);
+}
+
+function cardIdentifiers(card: UrgCardRow, config: UrgPaginatedCardsConfig): readonly string[] {
+  const vin = inventoryVin(card.vin, card.year);
+  const stock = config.parseStock(card.stock);
+
+  return [...(vin !== null ? [`vin:${vin}`] : []), ...(stock !== null ? [`stock:${stock}`] : [])];
+}
+
+function unpackHashSet(packed: string): Set<string> {
+  const set = new Set<string>();
+
+  for (let i = 0; i + CARD_HASH_LEN <= packed.length; i += CARD_HASH_LEN) {
+    set.add(packed.slice(i, i + CARD_HASH_LEN));
+  }
+
+  return set;
+}
+
+function packHashSet(set: ReadonlySet<string>): string {
+  return [...set].join("");
+}
+
+function unpackBindings(packed: string): Map<string, string> {
+  const map = new Map<string, string>();
+
+  for (let i = 0; i + BINDING_ENTRY_LEN <= packed.length; i += BINDING_ENTRY_LEN) {
+    map.set(
+      packed.slice(i, i + CARD_HASH_LEN),
+      packed.slice(i + CARD_HASH_LEN, i + BINDING_ENTRY_LEN),
+    );
+  }
+
+  return map;
+}
+
+function packBindings(map: ReadonlyMap<string, string>): string {
+  let out = "";
+
+  for (const [key, val] of map) out += key + val;
+
+  return out;
+}
+
+function bindCardIdentity(
+  card: UrgCardRow,
+  config: UrgPaginatedCardsConfig,
+  vinBindings: Map<string, string>,
+  stockBindings: Map<string, string>,
+  label: string,
+): void {
+  const vin = inventoryVin(card.vin, card.year);
+  const stock = config.parseStock(card.stock);
+  const identity = cardIdentityBindingHash(card);
+
+  if (stock !== null) {
+    const stockKey = urgCompactHash64(stock);
+    const existing = stockBindings.get(stockKey);
+
+    if (existing !== undefined && existing !== identity) {
+      throw new Error(
+        `${label} native stock "${stock}" has conflicting required identity or physical yard.`,
+      );
+    }
+
+    stockBindings.set(stockKey, identity);
+  }
+
+  if (vin !== null) {
+    const vinKey = urgCompactHash64(vin);
+    const existing = vinBindings.get(vinKey);
+
+    if (existing !== undefined && existing !== identity) {
+      throw new Error(
+        `${label} native VIN "${vin}" has conflicting required identity or physical yard.`,
+      );
+    }
+
+    vinBindings.set(vinKey, identity);
+  }
 }
 
 function parseCardPagination(
@@ -456,6 +565,18 @@ export function createUrgPaginatedCardsSource(
     return [];
   };
 
+  const makeClosingReReadReqs = (lastPage: number | null): readonly PageRequest[] => {
+    if (config.closingAnchorReRead !== true || lastPage === null || lastPage < 1) return [];
+
+    return [...new Set([1, Math.min(2, lastPage), lastPage])].map((p) =>
+      buildUrgPageRequest({
+        key: `${config.source}:closing:page:${p}`,
+        kind: "config-guard",
+        url: config.catalogPageUrl(p),
+      }),
+    );
+  };
+
   const toEmittedCard = (card: UrgCardRow, baseDetailsUrl: string): UrgEmittedCardRow => ({
     yardCode: card.yardCode,
     cardId: card.cardId,
@@ -487,6 +608,46 @@ export function createUrgPaginatedCardsSource(
   ): ReadOutcome<UrgEmittedCardRow, UrgPaginatedCardsState> => {
     const raw = PageBody.readText(body);
     const clean = assertCompleteUrgHtml(raw, `${config.source}:${page.key}`);
+    const closingPrefix = `${config.source}:closing:page:`;
+
+    if (page.key.startsWith(closingPrefix)) {
+      const pageNum = Number(page.key.slice(closingPrefix.length));
+      const label = `${config.source} closing page ${pageNum}`;
+
+      if (!Number.isSafeInteger(pageNum) || pageNum < 1 || pageNum > config.maxPages) {
+        return holdAndResetOnDrift(`${label} invalid closing page number.`);
+      }
+
+      config.verifyOwnerAndScope(clean, raw, "", "ANY", "ANY");
+
+      const paging = parseCardPagination(
+        clean,
+        pageNum,
+        config.maxPages,
+        config.parseCatalogPageUrl,
+        label,
+      );
+
+      const makes = parseCardMakes(clean, label);
+      const cards = parseCardDivs(clean, makes, config, label);
+
+      const anchorFp = urgFingerprint(
+        JSON.stringify([paging.lastPage, ...cards.map(cardIdentityKey)]),
+      );
+
+      if (
+        state.lastPage === null ||
+        paging.lastPage !== state.lastPage ||
+        state.closingAnchors[String(pageNum)] !== anchorFp
+      ) {
+        return holdAndResetOnDrift(
+          `${label} drifted from opening catalog snapshot; completeness unproven.`,
+        );
+      }
+
+      return { state };
+    }
+
     const searchPrefix = `${config.source}:search:`;
 
     if (page.key.startsWith(searchPrefix)) {
@@ -563,6 +724,10 @@ export function createUrgPaginatedCardsSource(
       }
 
       const known = new Set([...tie.shownKeys, ...tie.hiddenKeys]);
+      const shownIdSet = new Set(tie.shownIdentifiers);
+      const seenCards = unpackHashSet(state.seenCardFps);
+      const vinBindings = unpackBindings(state.vinBindings);
+      const stockBindings = unpackBindings(state.stockBindings);
       const onPage = new Set<string>();
       const newlyFoundCards: UrgCardRow[] = [];
       const newHiddenKeys: string[] = [];
@@ -577,6 +742,23 @@ export function createUrgPaginatedCardsSource(
         onPage.add(key);
 
         if (known.has(key)) continue;
+
+        const keyFp = urgCompactHash64(key);
+
+        if (seenCards.has(keyFp)) {
+          return holdAndResetOnDrift(
+            `${label} recovered donor "${c.stock}" was already shown on a catalog page.`,
+          );
+        }
+
+        if (cardIdentifiers(c, config).some((token) => shownIdSet.has(token))) {
+          return holdAndResetOnDrift(
+            `${label} recovered donor "${c.stock || "without stock"}" for ${date} reuses a VIN or stock already shown for ${date} under another card.`,
+          );
+        }
+
+        bindCardIdentity(c, config, vinBindings, stockBindings, label);
+        seenCards.add(keyFp);
         known.add(key);
         newlyFoundCards.push(c);
         newHiddenKeys.push(key);
@@ -655,12 +837,19 @@ export function createUrgPaginatedCardsSource(
         row: r,
       }));
 
-      const next = nextPendingSearchReq(nextTies);
+      const searchNext = nextPendingSearchReq(nextTies);
+      const next = searchNext.length > 0 ? searchNext : makeClosingReReadReqs(state.lastPage);
 
       return {
         cars,
         next: next.length > 0 ? next : undefined,
-        state: { ...state, pendingTies: nextTies },
+        state: {
+          ...state,
+          seenCardFps: nextTies.length > 0 ? packHashSet(seenCards) : "",
+          vinBindings: nextTies.length > 0 ? packBindings(vinBindings) : "",
+          stockBindings: nextTies.length > 0 ? packBindings(stockBindings) : "",
+          pendingTies: nextTies,
+        },
       };
     }
 
@@ -713,13 +902,17 @@ export function createUrgPaginatedCardsSource(
       : cards.length;
 
     const onPage = new Set<string>();
+    const seenCards = unpackHashSet(state.seenCardFps);
+    const vinBindings = unpackBindings(state.vinBindings);
+    const stockBindings = unpackBindings(state.stockBindings);
     let lastDate = state.lastDate;
     let ordered = state.ordered;
     let curDate = state.currentDate;
     let curKeys = [...state.currentDateKeys];
-    let curKeySet = new Set(curKeys);
+    let curIdentifiers = [...state.currentDateIdentifiers];
     let curRepeats = state.currentDateRepeats;
     const ties = [...state.pendingTies];
+    let hasRepeats = ties.length > 0 || curRepeats > 0;
     const baseDetailsUrl = config.catalogPageUrl(pageNum);
     const pageRows: UrgEmittedCardRow[] = [];
 
@@ -736,6 +929,7 @@ export function createUrgPaginatedCardsSource(
           date: curDate,
           slots: curRepeats,
           shownKeys: curKeys,
+          shownIdentifiers: [...new Set(curIdentifiers)],
           hiddenKeys: [],
           pending: initialSteps,
         });
@@ -748,6 +942,7 @@ export function createUrgPaginatedCardsSource(
       if (rawCard === undefined) continue;
       const isUnsetTail = isTerminal && i >= tailStart;
       const key = cardIdentityKey(rawCard);
+      const keyFp = urgCompactHash64(key);
 
       if (onPage.has(key)) {
         return holdAndResetOnDrift(
@@ -756,6 +951,7 @@ export function createUrgPaginatedCardsSource(
       }
 
       onPage.add(key);
+      bindCardIdentity(rawCard, config, vinBindings, stockBindings, label);
 
       if (!isUnsetTail) {
         if (lastDate !== null && rawCard.setDate > lastDate) {
@@ -763,22 +959,44 @@ export function createUrgPaginatedCardsSource(
         }
 
         lastDate = rawCard.setDate;
+      }
 
+      if (seenCards.has(keyFp)) {
+        hasRepeats = true;
+
+        if (isUnsetTail) {
+          ordered = false;
+        }
+
+        if (!ordered || curDate !== rawCard.setDate) {
+          return holdAndResetOnDrift(
+            `${label} repeats donors across pages but is no longer ordered by Set Date.`,
+          );
+        }
+
+        curRepeats += 1;
+        continue;
+      }
+
+      seenCards.add(keyFp);
+
+      if (!isUnsetTail) {
         if (curDate !== rawCard.setDate) {
           flushTieIfRepeated();
           curDate = rawCard.setDate;
           curKeys = [];
-          curKeySet = new Set();
+          curIdentifiers = [];
           curRepeats = 0;
         }
 
-        if (curKeySet.has(key)) {
-          curRepeats += 1;
-          continue;
-        }
-
-        curKeySet.add(key);
         curKeys.push(key);
+        curIdentifiers.push(...cardIdentifiers(rawCard, config));
+      }
+
+      if (!ordered && hasRepeats) {
+        return holdAndResetOnDrift(
+          `${label} repeats donors across pages but is no longer ordered by Set Date.`,
+        );
       }
 
       const effectiveCard = isUnsetTail ? { ...rawCard, setDate: "" } : rawCard;
@@ -788,7 +1006,7 @@ export function createUrgPaginatedCardsSource(
     if (isTerminal) {
       flushTieIfRepeated();
 
-      if (ties.length > 0 && !ordered) {
+      if ((ties.length > 0 || hasRepeats) && !ordered) {
         return holdAndResetOnDrift(
           `${label} repeats donors across pages but is no longer ordered by Set Date.`,
         );
@@ -799,6 +1017,16 @@ export function createUrgPaginatedCardsSource(
       }
     }
 
+    const closingAnchors =
+      pageNum === 1 || pageNum === 2 || isTerminal
+        ? {
+            ...state.closingAnchors,
+            [String(pageNum)]: urgFingerprint(
+              JSON.stringify([paging.lastPage, ...cards.map(cardIdentityKey)]),
+            ),
+          }
+        : state.closingAnchors;
+
     const merged = mergeSamePageCardRows(pageRows, config.fallbackMergedDetailsUrl, label);
 
     const cars: RawRowObservation<UrgEmittedCardRow>[] = merged.map((r, idx) => ({
@@ -807,13 +1035,20 @@ export function createUrgPaginatedCardsSource(
       row: r,
     }));
 
+    const retainCrawlSets = !isTerminal || ties.length > 0;
+
     const nextState: UrgPaginatedCardsState = {
       lastPage: paging.lastPage,
       pageFingerprints: [...state.pageFingerprints, pageFp],
+      seenCardFps: retainCrawlSets ? packHashSet(seenCards) : "",
+      vinBindings: retainCrawlSets ? packBindings(vinBindings) : "",
+      stockBindings: retainCrawlSets ? packBindings(stockBindings) : "",
+      closingAnchors,
       lastDate: isTerminal ? null : lastDate,
       ordered,
       currentDate: isTerminal ? null : curDate,
       currentDateKeys: isTerminal ? [] : curKeys,
+      currentDateIdentifiers: isTerminal ? [] : curIdentifiers,
       currentDateRepeats: isTerminal ? 0 : curRepeats,
       pendingTies: ties,
     };
@@ -827,7 +1062,9 @@ export function createUrgPaginatedCardsSource(
               url: paging.nextUrl,
             }),
           ]
-        : nextPendingSearchReq(ties);
+        : ties.length > 0
+          ? nextPendingSearchReq(ties)
+          : makeClosingReReadReqs(paging.lastPage);
 
     return {
       cars,
@@ -839,7 +1076,9 @@ export function createUrgPaginatedCardsSource(
   return {
     source: config.source,
     yards: { kind: "static", yards },
-    site: buildUrgSiteConfig(config.origin, config.limitsPreset),
+    site: buildUrgSiteConfig(config.origin, config.limitsPreset, {
+      enforceTenPercentNotReadCap: true,
+    }),
     start: () => ({
       pages: [
         buildUrgPageRequest({

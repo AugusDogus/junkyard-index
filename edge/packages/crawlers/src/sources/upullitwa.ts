@@ -124,7 +124,7 @@ export const UPULLITWA_SOURCE = createUrgMultiYardTableSource({
   source: "upullitwa",
   origin: ORIGIN,
   yards: YARDS,
-  facilityUrgId: "JJ65,UU44,UU43",
+  requiredFacilityUrgIds: ["JJ65", "UU44", "UU43"],
   limitsPreset: "default",
   maxRowsPerPage: 1_000,
   maxPagesPerYard: MAX_PAGES_PER_YARD,
