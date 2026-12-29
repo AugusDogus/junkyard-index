@@ -1,0 +1,52 @@
+name: Preview Cleanup
+
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    name: Destroy Cloudflare Preview
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Strictly check out the trusted default branch; never check out PR head code
+      # under pull_request_target.
+      - uses: actions/checkout@v4.4.0
+        with:
+          ref: main
+
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: "1.4.4"
+
+      - name: Install edge dependencies
+        working-directory: edge
+        run: bun install --frozen-lockfile
+
+      - name: Destroy PR preview stack
+        working-directory: edge/apps/hosted/cloud
+        env:
+          JUNKYARD_DEPLOY_ENV_JSON: ${{ secrets.JUNKYARD_DEPLOY_ENV_JSON }}
+          PLANETSCALE_PREVIEW_TOKEN: ${{ secrets.PLANETSCALE_PREVIEW_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: bun run deploy:ci destroy-preview "pr-${PR_NUMBER}"
+
+      - name: Notify T3 ops webhook on preview cleanup failure
+        if: failure()
+        working-directory: edge/apps/hosted/cloud
+        env:
+          JUNKYARD_OPS_WEBHOOK_URL: ${{ secrets.JUNKYARD_OPS_WEBHOOK_URL }}
+          JUNKYARD_OPS_WEBHOOK_SECRET: ${{ secrets.JUNKYARD_OPS_WEBHOOK_SECRET }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: >-
+          bun run ops:webhook preview.cleanup_failed "pr-${PR_NUMBER}"
+          "{\"prNumber\":${PR_NUMBER},\"stage\":\"pr-${PR_NUMBER}\",\"runUrl\":\"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
