@@ -856,6 +856,10 @@ export const CHESTERFIELD_SOURCE: SourceDefinition<ChesterfieldRow, Chesterfield
         120,
         "Chesterfield has ~2,225 fast make/model POSTs; 120 pages/chunk keeps chunk count and session refreshes low.",
       ),
+      notReadMaxRatio: documentedOverride(
+        0.1,
+        "Match legacy Chesterfield 10% maximum rejection/unsettled ratio.",
+      ),
     },
   },
 

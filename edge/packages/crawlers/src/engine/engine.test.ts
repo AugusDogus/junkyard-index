@@ -2107,6 +2107,67 @@ describe("request-kind cache policy and content-refusal retry limits", () => {
     expect(botHeaders.accept).toBe("text/html");
     expect(wellerHeaders.accept).toBe("application/json, text/html, */*;q=0.8");
   });
+
+  test("returns RateLimited with parsed Retry-After when sessionBootstrap form-token fetch hits HTTP 429", async () => {
+    const def = makeSimpleSource({
+      site: {
+        baseUrl: "https://yard.example",
+        platform: "test",
+        transport: "http",
+        sessionBootstrap: {
+          url: "https://yard.example/form",
+          acceptStatuses: [200],
+          formTokenField: "__RequestVerificationToken",
+        },
+        limits: {
+          spacingMs: documentedOverride(0, "Zero spacing for deterministic test."),
+        },
+      },
+      start: () => ({
+        pages: [
+          {
+            key: "search-1",
+            kind: "listing",
+            url: "https://yard.example/search",
+            method: "POST",
+            contentType: "application/x-www-form-urlencoded",
+            body: "SelectedMake=298",
+            expectedMime: "application/json",
+            yardCode: YARD.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+    });
+
+    const adapter = createHttpTransportAdapter(
+      async () =>
+        new Response("Too Many Requests", {
+          status: 429,
+          headers: { "retry-after": "120" },
+        }),
+    );
+
+    const outcome = await Effect.runPromise(
+      runEngineChunk({
+        definition: def,
+        day: DAY,
+        runId: "bootstrap-429-retry-after",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: { adapters: new Map([["http", adapter]]) },
+        now: () => 10_000,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Defer")(outcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Defer")(outcome)) {
+      expect(outcome.deferMs).toBe(120_000);
+      expect(outcome.reason).toContain("429");
+    }
+  });
 });
 
 describe("ReadOutcome.softBlocked and ReadOutcome.warnings", () => {
