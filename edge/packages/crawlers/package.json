@@ -38,6 +38,7 @@
     "./platforms/wp-inventory": "./src/platforms/wp-inventory.ts",
     "./platforms/woocommerce": "./src/platforms/woocommerce.ts",
     "./platforms/wp-yardsmart": "./src/platforms/wp-yardsmart.ts",
+    "./platforms/browser-incremental": "./src/platforms/browser-incremental.ts",
     "./sources/pickers": "./src/sources/pickers.ts",
     "./sources/bigd": "./src/sources/bigd.ts",
     "./sources/pipes": "./src/sources/pipes.ts",
@@ -97,7 +98,11 @@
     "./sources/tritown": "./src/sources/tritown.ts",
     "./sources/weller": "./src/sources/weller.ts",
     "./sources/pullnsave": "./src/sources/pullnsave.ts",
-    "./sources/pullapart": "./src/sources/pullapart.ts"
+    "./sources/pullapart": "./src/sources/pullapart.ts",
+    "./sources/upullitdavie": "./src/sources/upullitdavie.ts",
+    "./sources/six03": "./src/sources/six03.ts",
+    "./sources/citymotors": "./src/sources/citymotors.ts",
+    "./sources/vanderhaags": "./src/sources/vanderhaags.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
