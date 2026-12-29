@@ -18,15 +18,6 @@
     "noEmit": true,
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "jsx": "react-jsx",
-    "plugins": [
-      {
-        "name": "next"
-      },
-      {
-        "name": "workflow"
-      }
-    ],
     "incremental": true,
     /* Path Aliases */
     "baseUrl": ".",
@@ -41,14 +32,6 @@
       ]
     }
   },
-  "include": [
-    "next-env.d.ts",
-    "**/*.ts",
-    "**/*.tsx",
-    "**/*.cjs",
-    "**/*.js",
-    ".next/types/**/*.ts",
-    ".next/dev/types/**/*.ts"
-  ],
-  "exclude": ["node_modules", ".reference", "edge", "public/_astro"]
+  "include": ["**/*.ts", "**/*.cjs", "**/*.js"],
+  "exclude": ["node_modules", ".reference", "edge"]
 }

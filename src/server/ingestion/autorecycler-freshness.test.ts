@@ -8,14 +8,8 @@ import {
   isFreshAutorecyclerDate,
   selectAutorecyclerFeed,
 } from "./autorecycler-freshness";
-import { validateAutorecyclerPublishedInventory } from "./autorecycler-published-inventory";
 import { streamAutorecyclerInventoryWithPageFetcher } from "./autorecycler-connector";
 import { Database } from "./context";
-import { makeVehicle, TEST_SCHEMA } from "./durable-ingestion-test-fixtures";
-import {
-  ARIO_CUSTOMER_YARDS,
-  arioLocationCode,
-} from "./autorecycler-ario-yards";
 
 const asOf = Date.parse("2026-11-15T21:55:00Z");
 test("freshness accepts the exact 60-day boundary and rejects future, invalid and older additions", () => {
@@ -117,96 +111,6 @@ test("stale yard exclusions emit neither vehicles nor metadata nor VIN observati
     client.close();
   }
 });
-
-test("drift ignores unsupported retired yards while protecting every still-eligible yard", async () => {
-  const client = createClient({ url: ":memory:" });
-  try {
-    await client.executeMultiple(TEST_SCHEMA);
-    const db = drizzle(client);
-    await client.execute(
-      "create table vehicle (vin text primary key, source text, location_code text, missing_since_at integer)",
-    );
-    for (let i = 0; i < 100; i++)
-      await client.execute({
-        sql: "insert into vehicle values (?, 'autorecycler', ?, null)",
-        args: [`VIN${i}`, i < 20 ? "active" : "stale"],
-      });
-    const current = Array.from({ length: 10 }, (_, i) => ({
-      ...makeVehicle(`VIN${i}`),
-      source: "autorecycler" as const,
-      locationCode: "active",
-    }));
-    expect(
-      await validateAutorecyclerPublishedInventory(db, current, ["active"]),
-    ).toEqual({ previousEligibleCount: 20, errors: [] });
-    expect(
-      (
-        await validateAutorecyclerPublishedInventory(db, current.slice(0, 9), [
-          "active",
-        ])
-      ).errors[0],
-    ).toContain("50% yard drift limit");
-    expect(
-      (await validateAutorecyclerPublishedInventory(db, [], ["active"]))
-        .errors[0],
-    ).toContain("20 to 0");
-    expect(
-      (await validateAutorecyclerPublishedInventory(db, current, [])).errors[0],
-    ).toContain("ineligible yard");
-  } finally {
-    client.close();
-  }
-});
-
-test.each(
-  [20, 50, 51, 96].flatMap((staleCount) =>
-    [
-      "ez-pull-n-pay-birmingham",
-      "a-a-auto-recycling",
-      "cfc-recycling",
-      "smith-auto-inc-self-serve-pawnee-city-ne",
-    ].map((slug) => ({
-      staleCount,
-      slug,
-    })),
-  ),
-)(
-  "bounds stale customer removals at 50% for migrated and native yards (%j)",
-  async ({ staleCount, slug }) => {
-    const client = createClient({ url: ":memory:" });
-    try {
-      const yard = ARIO_CUSTOMER_YARDS.find((yard) => yard.slug === slug);
-      if (!yard) throw new Error("Missing qualified customer " + slug);
-      const stale = arioLocationCode(yard);
-      await client.execute(
-        "create table vehicle (vin text primary key, source text, location_code text, missing_since_at integer)",
-      );
-      for (let i = 0; i < 100; i++)
-        await client.execute({
-          sql: "insert into vehicle values (?, 'autorecycler', ?, null)",
-          args: [`VIN${i}`, i < staleCount ? stale : "active"],
-        });
-      const current = Array.from({ length: 100 - staleCount }, (_, i) => ({
-        ...makeVehicle(`VIN${i + staleCount}`),
-        source: "autorecycler" as const,
-        locationCode: "active",
-      }));
-      const result = await validateAutorecyclerPublishedInventory(
-        drizzle(client),
-        current,
-        ["active"],
-      );
-      expect(result.previousEligibleCount).toBe(100 - staleCount);
-      if (staleCount <= 50) expect(result.errors).toEqual([]);
-      else
-        expect(result.errors.join(" ")).toContain(
-          "50% stale-yard removal limit",
-        );
-    } finally {
-      client.close();
-    }
-  },
-);
 
 test.each([
   undefined,

@@ -1,1 +1,0 @@
-ALTER TABLE `ingestion_source_run` ADD `paused_wait` text;
