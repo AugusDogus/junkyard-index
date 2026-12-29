@@ -11,6 +11,8 @@ export { Region } from "@junkyard-index/inventory/region";
 
 export { YardService } from "@junkyard-index/inventory/yard-service";
 
+export { YardName } from "@junkyard-index/inventory/yard-name";
+
 export { normalizeCanonicalColor } from "../inventory-color.ts";
 
 export { inventoryVin } from "../inventory-vin.ts";
