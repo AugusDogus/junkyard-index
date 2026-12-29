@@ -152,7 +152,7 @@ describe("gopullit unified-engine source", () => {
       source: "gopullit",
       day: DAY,
       runId: "gopullit-test",
-      pages: [jsonPage(1, records), jsonPage(2, [])],
+      pages: [jsonPage(1, records), jsonPage(2, []), jsonPage(3, []), jsonPage(4, [])],
     };
 
     const res = await Effect.runPromise(
@@ -160,7 +160,7 @@ describe("gopullit unified-engine source", () => {
     );
 
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
-    expect(res.requestsServed).toBe(2);
+    expect(res.requestsServed).toBe(4);
     expect(res.vehicles.length).toBe(5);
     expect(res.rejectedDetails.length).toBe(0);
 
@@ -176,21 +176,22 @@ describe("gopullit unified-engine source", () => {
     expect(truncated?.detailsUrl).toBe(`${ORIGIN}/inventory/gpi0336498/`);
   });
 
-  test("holds the yard when a short page (page 300) is followed by a non-empty page 301", async () => {
+  test("holds the yard when short page 300 + empty page 301 are followed by non-empty page 302", async () => {
     const pages: RecordedPageEntry[] = [];
 
     for (let p = 1; p < 300; p += 1) {
       pages.push(jsonPage(p, makeFullPage((p - 1) * 10 + 1)));
     }
 
-    // Mid-stream short page 300 (6 rows) followed by non-empty page 301.
+    // Mid-stream short page 300 (6 rows), empty page 301, then non-empty page 302.
     pages.push(jsonPage(300, makeFullPage(3001).slice(0, 6)));
-    pages.push(jsonPage(301, makeFullPage(3011)));
+    pages.push(jsonPage(301, []));
+    pages.push(jsonPage(302, makeFullPage(3021)));
 
     const recording: RecordedRun = {
       source: "gopullit",
       day: DAY,
-      runId: "gopullit-midstream-short",
+      runId: "gopullit-midstream-short-then-empty",
       pages,
     };
 
@@ -207,21 +208,22 @@ describe("gopullit unified-engine source", () => {
     }
   });
 
-  test("holds the yard when an empty page after a full page (page 450) is transient/followed by records", async () => {
+  test("holds the yard when two consecutive empty pages (450 + 451) are followed by non-empty page 452", async () => {
     const pages: RecordedPageEntry[] = [];
 
     for (let p = 1; p < 450; p += 1) {
       pages.push(jsonPage(p, makeFullPage((p - 1) * 10 + 1)));
     }
 
-    // Transient empty page 450 followed by non-empty page 451.
+    // Two consecutive transient empty pages 450 + 451 followed by full page 452.
     pages.push(jsonPage(450, []));
-    pages.push(jsonPage(451, makeFullPage(4511)));
+    pages.push(jsonPage(451, []));
+    pages.push(jsonPage(452, makeFullPage(4521)));
 
     const recording: RecordedRun = {
       source: "gopullit",
       day: DAY,
-      runId: "gopullit-midstream-empty",
+      runId: "gopullit-midstream-double-empty",
       pages,
     };
 
@@ -232,6 +234,44 @@ describe("gopullit unified-engine source", () => {
     expect(ChunkRunOutcome.$is("Failed")(res.finalOutcome)).toBe(true);
 
     if (ChunkRunOutcome.$is("Failed")(res.finalOutcome)) {
+      expect(
+        res.finalOutcome.outcomes.every((o) => !VerifiedYardOutcomes.$is("AcceptedYard")(o)),
+      ).toBe(true);
+    }
+  });
+
+  test("holds the yard when early EOF drops >15% below priorRun total", async () => {
+    const pages: RecordedPageEntry[] = [];
+
+    for (let p = 1; p <= 20; p += 1) {
+      pages.push(jsonPage(p, makeFullPage((p - 1) * 10 + 1)));
+    }
+
+    // 3 consecutive empty pages at 21..23 (200 records vs 500 prior live -> 60% drop).
+    pages.push(jsonPage(21, []), jsonPage(22, []), jsonPage(23, []));
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: GOPULLIT_LOW_FLOOR,
+        priorState: {
+          priorCountsByYard: new Map([["GPI-JAX", 500]]),
+        },
+        recording: {
+          source: "gopullit",
+          day: DAY,
+          runId: "gopullit-prior-drop-guard",
+          pages,
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(res.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(res.finalOutcome)) {
+      const held = res.finalOutcome.outcomes.find(VerifiedYardOutcomes.$is("KeptYard"));
+      const detail = held?.detail ?? res.finalOutcome.reason;
+
+      expect(detail).toContain(">15% drop");
       expect(
         res.finalOutcome.outcomes.every((o) => !VerifiedYardOutcomes.$is("AcceptedYard")(o)),
       ).toBe(true);
@@ -264,7 +304,7 @@ describe("gopullit unified-engine source", () => {
       source: "gopullit",
       day: DAY,
       runId: "gopullit-skip-guard",
-      pages: [jsonPage(1, records), jsonPage(2, [])],
+      pages: [jsonPage(1, records), jsonPage(2, []), jsonPage(3, []), jsonPage(4, [])],
     };
 
     const res = await Effect.runPromise(

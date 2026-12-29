@@ -510,6 +510,7 @@ export interface PriorRunSnapshot {
 
 export interface ReadOutcome<TRow, TState extends JsonValue | undefined = undefined> {
   readonly cars?: readonly RawRowObservation<TRow>[] | undefined;
+  readonly bufferedCount?: number | undefined;
   readonly rejected?: readonly RejectedRowObservation[] | undefined;
   readonly discoveredYards?: readonly YardDefinition[] | undefined;
   readonly next?: readonly PageRequest[] | undefined;

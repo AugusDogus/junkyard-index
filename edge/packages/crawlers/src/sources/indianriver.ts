@@ -222,7 +222,7 @@ export const INDIANRIVER_SOURCE: SourceDefinition<IndianriverRow, IndianriverSta
 
     if (index + 1 < pages) {
       return {
-        empty: { kind: "confirmed-empty" },
+        bufferedCount: tableRows.length,
         next: [pageRequest(index + 1)],
         state: {
           expectedTotal: total,

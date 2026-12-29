@@ -269,4 +269,71 @@ describe("rohner unified-engine source", () => {
       expect(accepted?.keptVehicles.map((k) => k.vin)).toEqual(["1FA6P8CF5H5100003"]);
     }
   });
+
+  test("holds the yard when catalog page 4 repeats catalog page 3 product URLs", async () => {
+    const catalogUrl = (p: number) =>
+      p === 1
+        ? `${ORIGIN}/shop/?product-categories=vehicles`
+        : `${ORIGIN}/shop/page/${p}/?product-categories=vehicles`;
+
+    const makeCards = (startIdx: number) =>
+      Array.from({ length: 24 }, (_, offset) => {
+        const num = String(startIdx + offset).padStart(4, "0");
+
+        return `<li class="product product_cat-vehicles"><a href="${ORIGIN}/shop/aa${num}/"><h2 class="woocommerce-loop-product__title">2015 Ford Focus (AA${num})</h2></a></li>`;
+      }).join("");
+
+    const makeCatalogPage = (p: number, cardStart: number) => {
+      const first = (p - 1) * 24 + 1;
+      const last = p * 24;
+
+      const navLinks = [
+        p > 1 ? `<a class="prev page-numbers" href="${catalogUrl(p - 1)}">&larr;</a>` : "",
+        ...[1, 2, 3, 4].map((n) =>
+          n === p
+            ? `<span aria-current="page" class="page-numbers current">${n}</span>`
+            : `<a class="page-numbers" href="${catalogUrl(n)}">${n}</a>`,
+        ),
+        p < 4 ? `<a class="next page-numbers" href="${catalogUrl(p + 1)}">&rarr;</a>` : "",
+      ].join("");
+
+      return [
+        "<!doctype html><html><body>",
+        `<p class="woocommerce-result-count">Showing ${first}–${last} of 96 results</p>`,
+        `<ul class="products">${makeCards(cardStart)}</ul>`,
+        `<nav class="woocommerce-pagination">${navLinks}</nav>`,
+        "</body></html>",
+      ].join("");
+    };
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ROHNER_SOURCE,
+        recording: {
+          source: "rohner",
+          day: DAY,
+          runId: "rohner-repeat-page",
+          pages: [
+            htmlPage(catalogUrl(1), makeCatalogPage(1, 1)),
+            htmlPage(catalogUrl(2), makeCatalogPage(2, 25)),
+            htmlPage(catalogUrl(3), makeCatalogPage(3, 49)),
+            // Page 4 repeats page 3's 24 product URLs instead of 73..96.
+            htmlPage(catalogUrl(4), makeCatalogPage(4, 49)),
+          ],
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles.length).toBe(0);
+
+    if (ChunkRunOutcome.$is("Failed")(res.finalOutcome)) {
+      const held = res.finalOutcome.outcomes.find(VerifiedYardOutcomes.$is("KeptYard"));
+
+      expect(held?.detail).toContain("repeated product URL");
+      expect(
+        res.finalOutcome.outcomes.every((o) => !VerifiedYardOutcomes.$is("AcceptedYard")(o)),
+      ).toBe(true);
+    }
+  });
 });
