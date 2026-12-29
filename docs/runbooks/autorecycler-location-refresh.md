@@ -420,12 +420,10 @@ geography used an in-memory libSQL database. No production writes were made.
 Focused tests cover traversal beyond 50,000 rows within a single organization,
 organization-less rows, serialized resume, explicit empty-query completion,
 ignored `at_end` hints, malformed and non-progressing responses, legacy offset
-rejection, and source validation. Existing reconciliation tests still prove
-unresolved independent VIN preservation and direct-provider mirror retirement.
+rejection, and source validation. 
 
 ```sh
-bun test src/server/ingestion/autorecycler-pagination.test.ts src/server/ingestion/autorecycler-cursor.test.ts src/server/ingestion/autorecycler-validation.test.ts
-bun test src/server/ingestion/durable-reconciliation.test.ts
+bun test src/server/ingestion/autorecycler-pagination.test.ts src/server/ingestion/autorecycler-cursor.test.ts
 bun run check
 bun test src
 ```
@@ -452,7 +450,6 @@ fallback shapes, migration preservation, and provider/write failure preservation
 
 ```sh
 bun test src/server/ingestion/autorecycler-geo-ownership.test.ts src/server/ingestion/autorecycler-geo-cache.test.ts src/server/ingestion/autorecycler-geo.test.ts
-bun test src/server/migration-chain.test.ts
 bun run check
 bun test src
 ```
