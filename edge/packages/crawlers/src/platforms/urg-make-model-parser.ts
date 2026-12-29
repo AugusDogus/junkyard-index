@@ -90,6 +90,7 @@ export interface UrgCardParseConfig {
   readonly requireAwaitingPartoutBanner?: boolean | undefined;
   readonly modelBindingMode?: "none" | "breadcrumb-or-h1" | "strict-breadcrumb" | undefined;
   readonly arrivalsRegionClass?: string | undefined;
+  readonly arrivalsFallbackRegionClass?: string | undefined;
   readonly arrivalsTitle?: string | undefined;
   readonly arrivalsRequiredText?: string | undefined;
   readonly arrivalsAllowNoResultsParagraph?: boolean | undefined;
@@ -468,8 +469,18 @@ function checkModelBinding(
     (c) => c.length > 0,
   );
 
+  const safeDecode = (raw: string): string => {
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  };
+
   const headingOk = [...html.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1\s*>/giu)].some((m) => {
-    const normHeading = normalizeComparisonToken(decodeHtmlText(m[1] ?? ""));
+    const rawHeading = decodeHtmlText(m[1] ?? "");
+    const decodedHeading = safeDecode(rawHeading);
+    const normHeading = normalizeComparisonToken(decodedHeading);
 
     if (!normHeading.includes(normMake)) return false;
 
@@ -536,9 +547,30 @@ function parsePremiumCards(
     }
 
     const regionClass = config.arrivalsRegionClass ?? "aps-latest-arrivals";
-    regionHtml = extractSingleDiv(html, (t) => hasHtmlClass(t, regionClass), `.${regionClass}`, {
-      rejectNestedMatch: true,
-    }).body;
+
+    const primaryRegions = extractBalancedElements(
+      html,
+      "div",
+      (t) => hasHtmlClass(t, regionClass),
+      { rejectNestedMatch: true },
+    );
+
+    if (primaryRegions.length === 1 && primaryRegions[0] !== undefined) {
+      regionHtml = primaryRegions[0].body;
+    } else if (primaryRegions.length === 0 && config.arrivalsFallbackRegionClass !== undefined) {
+      const fallbackClass = config.arrivalsFallbackRegionClass;
+      regionHtml = extractSingleDiv(
+        html,
+        (t) => hasHtmlClass(t, fallbackClass),
+        `.${fallbackClass}`,
+        { rejectNestedMatch: true },
+      ).body;
+    } else {
+      throw new Error(
+        `Expected exactly one .${regionClass} region (found ${primaryRegions.length}).`,
+      );
+    }
+
     assertNoContinuation(regionHtml, config.continuation);
 
     if (config.arrivalsAllowNoResultsParagraph === true) {
@@ -955,8 +987,8 @@ function parseClassicCards(
   }
 
   if (blocks.length === 0) {
-    if (context.kind === "model" && isExplicitEmpty) {
-      if (config.emptyHeadingTag !== undefined) {
+    if (isExplicitEmpty) {
+      if (context.kind === "model" && config.emptyHeadingTag !== undefined) {
         checkEmptyModelHeading(
           html,
           context.make,

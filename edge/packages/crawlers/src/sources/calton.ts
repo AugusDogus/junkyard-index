@@ -3,11 +3,20 @@ import { createUrgMakeModelSource } from "../platforms/urg-make-model.ts";
 
 const ORIGIN = "https://caltonautoparts.com";
 
+/**
+ * Published model routes that return native empty on Calton (`badge: 1`, no cards),
+ * bounded by the shared 1% unreachable-model allowance while every other badged
+ * empty model fails closed.
+ */
+export const CALTON_UNREACHABLE_MODEL_ROUTES: readonly string[] = [
+  "/parts/CHEVROLET/CHEVROLET_PASS.",
+];
+
 export const CALTON_SOURCE = createUrgMakeModelSource({
   source: "calton",
   expectedUrgId: "MM28",
   makesPath: "/parts/",
-  minimumBadgeCoverage: 0.95,
+  minimumBadgeCoverage: 0.99,
   yard: {
     code: "elkridge",
     name: "Calton Auto Parts Recyclers",
@@ -78,6 +87,7 @@ export const CALTON_SOURCE = createUrgMakeModelSource({
     imageMode: "premium-all-imgs-src",
     emptyMarker: "aps-no-results-message",
     arrivalsRegionClass: "aps-latest-arrivals",
+    arrivalsFallbackRegionClass: "aps-la-grid",
     arrivalsAllowNoResultsParagraph: true,
     continuation: {
       origin: ORIGIN,
@@ -92,7 +102,8 @@ export const CALTON_SOURCE = createUrgMakeModelSource({
     stockRule: "nonempty-allow-missing-stock-match-tail-and-card-id",
     titleRule: "oem-model-or-arrival",
     destinationScope: "model-exact",
-    allowNativeEmptyModel: "confirmed-empty",
+    allowNativeEmptyModel: "fail-if-badged",
+    unreachableModelRoutes: CALTON_UNREACHABLE_MODEL_ROUTES,
     allowAmpersandDonorParentAlias: true,
   },
 });
