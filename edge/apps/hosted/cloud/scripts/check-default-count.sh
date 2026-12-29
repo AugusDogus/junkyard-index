@@ -21,30 +21,26 @@ DO $$ BEGIN ASSERT (SELECT valid FROM search.default_count_receipt), 'full build
 BEGIN;
 UPDATE search.vehicle SET service=CASE vin WHEN 'first' THEN 'full_service' WHEN 'second' THEN 'both' WHEN 'third' THEN 'self_service' ELSE 'unknown' END;
 DO $$ BEGIN ASSERT NOT (SELECT valid FROM search.default_count_receipt), 'search write retained stale receipt'; END $$;
-DELETE FROM search.facet_count;
-INSERT INTO search.facet_count(source,location_code,service,make,make_aliases,year,color,vehicles)
- SELECT source,location_code,service,make,make_aliases,year,color,count(*) FROM search.vehicle GROUP BY 1,2,3,4,5,6,7;
-DO $$ BEGIN ASSERT search.verify_default_count(), 'repaired source and service groups failed verification'; END $$;
+DO $$ BEGIN ASSERT search.verify_default_count(), 'changed services failed verification'; END $$;
 COMMIT;
-BEGIN;
-UPDATE search.facet_count SET service='unknown' WHERE service='full_service';
 DO $$ BEGIN
-  ASSERT NOT (SELECT valid FROM search.default_count_receipt), 'facet write retained stale receipt';
-  ASSERT NOT search.verify_default_count(), 'same global total hid a service mismatch';
+  ASSERT (SELECT valid AND groups = (SELECT jsonb_agg(jsonb_build_object('source',source,'service',service,'vehicles',vehicles)
+      ORDER BY source COLLATE "C", service COLLATE "C") FROM (
+        SELECT source,service,count(*) AS vehicles FROM search.vehicle GROUP BY 1,2) counted)
+    FROM search.default_count_receipt), 'receipt differs from the indexed cars';
 END $$;
+BEGIN;
+UPDATE search.vehicle SET service='unknown' WHERE vin='first';
+DO $$ BEGIN ASSERT NOT (SELECT valid FROM search.default_count_receipt), 'later search write retained stale receipt'; END $$;
 ROLLBACK;
 DO $$ BEGIN ASSERT (SELECT valid FROM search.default_count_receipt), 'rollback lost prior receipt'; END $$;
-BEGIN;
-UPDATE search.facet_count SET source='alshned',location_code='bristol' WHERE service='self_service';
-DO $$ BEGIN ASSERT NOT search.verify_default_count(), 'matching service totals hid a source change'; END $$;
-ROLLBACK;
 BEGIN;
 DELETE FROM inventory.vehicle WHERE vin='first';
 DO $$ BEGIN ASSERT NOT (SELECT valid FROM search.default_count_receipt), 'FK cascade left stale receipt'; END $$;
 ROLLBACK;
 BEGIN;
-TRUNCATE search.facet_count;
-DO $$ BEGIN ASSERT NOT search.verify_default_count(), 'missing facets looked complete'; END $$;
+TRUNCATE search.vehicle;
+DO $$ BEGIN ASSERT NOT search.verify_default_count(), 'missing index looked complete'; END $$;
 ROLLBACK;
 BEGIN;
 DELETE FROM search.default_count_receipt;
@@ -60,13 +56,45 @@ printf '%s\n' "BEGIN; UPDATE search.vehicle SET service='full_service' WHERE vin
 read -rt 10 marker <&"${WRITER[0]}"
 test "$marker" = partial
 bun run verify:default-guest-page 2 1
-printf '%s\n' "UPDATE search.facet_count SET service='full_service' WHERE source='row52' AND service='self_service'; SELECT search.verify_default_count();" >&"${WRITER[1]}"
+printf '%s\n' "SELECT search.verify_default_count();" >&"${WRITER[1]}"
 read -rt 10 marker <&"${WRITER[0]}"
 test "$marker" = t
 bun run verify:default-guest-page 2 1
 printf '%s\n' 'COMMIT;' '\q' >&"${WRITER[1]}"
 wait "$writer_pid"
 bun run verify:default-guest-page 1 2
-"${db[@]}" -c 'TRUNCATE search.facet_count'
+"${db[@]}" -c "UPDATE search.vehicle SET color=color"
 bun run verify:default-guest-page 1 2
+
+# Both undos restore what migrations 76 and 77 changed, and both migrations apply again while a
+# save holds the table: 76 waits for it instead of failing the run.
+"${db[@]}" -c "UPDATE search.facet_count SET vehicles=vehicles+1" -c "DELETE FROM inventory.live_model_count"
+"${db[@]}" -f src/migrations/stop-live-model-count.undo.sql -f src/migrations/verify-from-yard-points.undo.sql >/dev/null
+"${db[@]}" <<'SQL'
+SET plpgsql.check_asserts = on;
+DO $$ BEGIN
+  ASSERT (SELECT count(*) = 4 FROM pg_trigger WHERE tgname LIKE 'live_models_%'), 'undo 76 did not restore the triggers';
+  ASSERT (SELECT sum(vehicles) = 4 FROM inventory.live_model_count), 'undo 76 did not count the live cars';
+  ASSERT (SELECT sum(vehicles) = 4 FROM search.facet_count), 'undo 77 did not count the facets';
+  UPDATE search.facet_count SET vehicles=vehicles+1;
+  ASSERT NOT search.verify_default_count(), 'undo 77 did not restore the facet check';
+END $$;
+DELETE FROM effect_sql_migrations WHERE migration_id >= 76;
+SQL
+coproc SAVE { "${db[@]}"; }
+save_pid=$SAVE_PID
+printf '%s\n' "BEGIN; LOCK TABLE inventory.vehicle IN ROW EXCLUSIVE MODE; SELECT 'saving';" >&"${SAVE[1]}"
+read -rt 10 marker <&"${SAVE[0]}"
+test "$marker" = saving
+printf '%s\n' "SELECT pg_sleep(2);" 'COMMIT;' '\q' >&"${SAVE[1]}"
+migrated="$(bun src/migrate.ts)"
+grep -q "could not be dropped" <<<"$migrated"
+wait "$save_pid"
+"${db[@]}" <<'SQL'
+SET plpgsql.check_asserts = on;
+DO $$ BEGIN
+  ASSERT NOT EXISTS (SELECT FROM pg_trigger WHERE tgname LIKE 'live_models_%'), 'migration 76 left a trigger';
+  ASSERT search.verify_default_count(), 'migration 77 still reads the facets';
+END $$;
+SQL
 echo "Verified both service counts, cards, dirty projection fallback and transaction visibility."

@@ -41,6 +41,7 @@ import { createFormInbox } from "./migrations/form-inbox.ts";
 import { createAlertHandoff } from "./migrations/alert-handoff.ts";
 
 import { createBillingHandoff } from "./migrations/billing-handoff.ts";
+import { verifyFromYardPoints } from "./migrations/verify-from-yard-points.ts";
 import { stopLiveModelCount } from "./migrations/stop-live-model-count.ts";
 import { createStripeBilling } from "./migrations/stripe.ts";
 
@@ -171,6 +172,7 @@ const migrate = PgMigrator.run({
     "74_acepickapart_census_baseline": seedAcepickapartCensusBaseline,
     "75_yard_last_seen_at": addYardLastSeenAt,
     "76_stop_live_model_count": stopLiveModelCount,
+    "77_verify_from_yard_points": verifyFromYardPoints,
   }),
 });
 

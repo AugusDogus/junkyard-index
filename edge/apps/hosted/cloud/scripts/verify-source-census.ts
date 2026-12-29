@@ -158,14 +158,14 @@ const verify = Effect.gen(function* () {
   );
   yield* stageSourceCensusPart(id, firstPart);
   yield* stageSourceCensusPart(id, firstPart);
-  // Fail at facet refresh after projecting the inventory, then retry exactly the same staged pages.
-  yield* sql`ALTER TABLE search.facet_count ADD CONSTRAINT fixture_late_failure CHECK (source<>'pyp')`;
+  // Fail while counting search after projecting the inventory, then retry exactly the same staged pages.
+  yield* sql`ALTER TABLE search.yard_point ADD CONSTRAINT fixture_late_failure CHECK (source<>'pyp')`;
   assert(Result.isFailure(yield* Effect.result(publishSourceCensus(id))));
   assert.deepEqual(
     yield* sql`SELECT (SELECT count(*) FROM inventory.vehicle)::integer AS inventory,(SELECT count(*) FROM search.vehicle)::integer AS projected,(SELECT count(*) FROM inventory.crawl_publication)::integer AS published`,
     [{ inventory: 0, projected: 0, published: 0 }],
   );
-  yield* sql`ALTER TABLE search.facet_count DROP CONSTRAINT fixture_late_failure`;
+  yield* sql`ALTER TABLE search.yard_point DROP CONSTRAINT fixture_late_failure`;
   yield* seedYardDirectory(start - 86400000);
 
   const [bootstrap] = yield* Schema.decodeUnknownEffect(
@@ -180,15 +180,7 @@ const verify = Effect.gen(function* () {
   assert.deepEqual(yield* readDirectoryFixture, opening);
   assert.deepEqual(yield* sql`SELECT count(*)::int n FROM inventory.crawl_publication`, [{ n: 0 }]);
   yield* sql`ALTER TABLE inventory.native_yard_context DROP CONSTRAINT fixture_late_directory`;
-  yield* sql`INSERT INTO inventory.yard(source,code,name,city,state,updated_at)
-    VALUES('pullapart','certificate-fault','Certificate fault','Dayton','OH',0)`;
-  yield* sql`INSERT INTO search.facet_count(source,location_code,service,make,make_aliases,year,color,vehicles)
-    VALUES('pullapart','certificate-fault','self-service','Ford',ARRAY['Ford'],2000,NULL,1)`;
-  assert(Result.isFailure(yield* Effect.result(publishSourceCensus(id))));
-  assert.deepEqual(yield* sql`SELECT count(*)::int n FROM inventory.crawl_publication`, [{ n: 0 }]);
   assert.deepEqual(yield* sql`SELECT valid FROM search.default_count_receipt`, [{ valid: false }]);
-  yield* sql`DELETE FROM search.facet_count WHERE location_code='certificate-fault'`;
-  yield* sql`DELETE FROM inventory.yard WHERE code='certificate-fault'`;
   const r = yield* publishSourceCensus(id);
   assert.deepEqual(yield* sql`SELECT valid FROM search.default_count_receipt`, [{ valid: true }]);
   const closing = yield* readDirectoryFixture;
@@ -201,7 +193,7 @@ const verify = Effect.gen(function* () {
       { code: "sealed", disposition: "preserved", accepted: 0 },
     ],
   );
-  assert.deepEqual(yield* sql`SELECT sum(vehicles)::integer AS n FROM search.facet_count`, [
+  assert.deepEqual(yield* sql`SELECT sum(vehicles)::integer AS n FROM search.yard_point`, [
     { n: 5000 },
   ]);
   assert.deepEqual(
