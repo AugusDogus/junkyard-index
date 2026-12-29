@@ -1,0 +1,829 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, test } from "bun:test";
+import { Effect, Schema } from "effect";
+import { VerifiedYardOutcomes } from "../engine/brand.ts";
+import { EngineLimits } from "../engine/limits.ts";
+import type { CensusVehicle, IngestionDay, JsonValue } from "../engine/public.ts";
+import { ChunkRunOutcome } from "../engine/runner.ts";
+import { replayRecordedRun, type RecordedPageEntry, type RecordedRun } from "../testing/replay.ts";
+import { ROW52_SOURCE, createRow52Source } from "./row52.ts";
+
+const DAY: IngestionDay = "2026-12-28";
+const API_BASE = "https://api.row52.com";
+const LOCATION_PATH = "/odata/Locations/Row52.Search(postalCode='null', distance=0)";
+
+const nullVinFixture: JsonValue = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(
+  readFileSync(
+    resolve(
+      import.meta.dir,
+      "../../../../../src/server/ingestion/fixtures/row52-null-vin-vehicle.json",
+    ),
+    "utf8",
+  ),
+);
+
+type Row52ImageFixture = {
+  readonly id: number;
+  readonly fileName: string;
+  readonly resourceUrl: string;
+  readonly vehicleId: number;
+  readonly size1: string;
+  readonly size2: string;
+  readonly size3: string;
+  readonly size4: string;
+  readonly original: string;
+  readonly extension: string;
+  readonly caption: string | null;
+  readonly sortOrder: number;
+  readonly isActive: boolean;
+  readonly isVisible: boolean;
+};
+
+function makeLocationRecord(
+  locationId: number,
+  overrides?: Partial<{
+    readonly name: string;
+    readonly code: string;
+    readonly address1: string;
+    readonly address2: string | null;
+    readonly state: string;
+    readonly stateAbbreviation: string | null;
+    readonly city: string;
+    readonly zipCode: string;
+    readonly phone: string | null;
+    readonly latitude: number;
+    readonly longitude: number;
+    readonly webUrl: string | null;
+    readonly partsPricingUrl: string | null;
+    readonly isParticipating: boolean;
+    readonly isPublishable: boolean;
+  }>,
+) {
+  return {
+    locationId,
+    name: overrides?.name ?? `PICK-n-PULL Yard ${locationId}`,
+    code: overrides?.code ?? String(locationId),
+    address1: overrides?.address1 ?? "123 Main St",
+    address2: overrides?.address2 ?? null,
+    state: overrides?.state ?? "California",
+    stateAbbreviation:
+      overrides?.stateAbbreviation !== undefined ? overrides.stateAbbreviation : "CA",
+    hours: "9-5",
+    phone: overrides?.phone !== undefined ? overrides.phone : "(916) 555-0100",
+    city: overrides?.city ?? "Sacramento",
+    zipCode: overrides?.zipCode ?? "95843",
+    latitude: overrides?.latitude ?? 38.71962,
+    longitude: overrides?.longitude ?? -121.32558,
+    webUrl:
+      overrides?.webUrl !== undefined
+        ? overrides.webUrl
+        : `https://picknpull.com/locations/${locationId}/detail`,
+    logoUrl: null,
+    partsPricingUrl:
+      overrides?.partsPricingUrl !== undefined
+        ? overrides.partsPricingUrl
+        : `http://www.picknpull.com/part_pricing.aspx?LocationID=${locationId}`,
+    isParticipating: overrides?.isParticipating ?? true,
+    isPublishable: overrides?.isPublishable ?? true,
+  };
+}
+
+function makeVehicleRecord(
+  id: number,
+  locationId: number,
+  overrides?: Partial<{
+    readonly vin: string | null;
+    readonly year: number;
+    readonly make: string;
+    readonly model: string;
+    readonly omitModel: boolean;
+    readonly color: string | null;
+    readonly row: string;
+    readonly slot: string | null;
+    readonly barCodeNumber: string;
+    readonly dateAdded: string;
+    readonly engine: string | null;
+    readonly trim: string | null;
+    readonly transmission: string | null;
+    readonly images: readonly Row52ImageFixture[];
+  }>,
+) {
+  return {
+    id,
+    vin: overrides?.vin !== undefined ? overrides.vin : "2MEFM75W4XX703938",
+    modelId: overrides?.omitModel ? null : 10,
+    year: overrides?.year ?? 1999,
+    locationId,
+    row: overrides?.row ?? "14",
+    slot: overrides?.slot !== undefined ? overrides.slot : "A2",
+    barCodeNumber: overrides?.barCodeNumber ?? `B${8000000 + id}`,
+    dateAdded: overrides?.dateAdded ?? "2026-12-27T12:00:00Z",
+    creationDate: "2026-12-27T12:00:00Z",
+    lastModificationDate: "2026-12-27T12:00:00Z",
+    isActive: true,
+    isVisible: true,
+    defaultImage: 0,
+    color: overrides?.color !== undefined ? overrides.color : "blk",
+    engine: overrides?.engine !== undefined ? overrides.engine : "4.6L V8",
+    trim: overrides?.trim !== undefined ? overrides.trim : "LS",
+    transmission: overrides?.transmission !== undefined ? overrides.transmission : "Automatic",
+    model: overrides?.omitModel
+      ? null
+      : {
+          id: 10,
+          name: overrides?.model ?? "Grand Marquis",
+          makeId: 183,
+          make: {
+            id: 183,
+            name: overrides?.make ?? "Mercury",
+          },
+        },
+    location: {
+      id: locationId,
+      accountId: "stale",
+      name: "Stale Expanded Location",
+      code: "STALE",
+      address1: "Stale St",
+      address2: null,
+      city: "Stale City",
+      zipCode: "00000",
+      stateId: 28,
+      phone: null,
+      hours: "stale",
+      latitude: 0,
+      longitude: 0,
+      isActive: false,
+      isVisible: false,
+      isParticipating: false,
+      webUrl: null,
+      logoUrl: null,
+      partsPricingUrl: "https://stale.example/prices",
+      state: { id: 28, name: "Missouri", abbreviation: "MO", countryId: 234 },
+    },
+    images: overrides?.images ?? [
+      {
+        id: 1,
+        fileName: "hidden.jpg",
+        resourceUrl: "https://cdn.row52.com/images/",
+        vehicleId: id,
+        size1: "hidden-guid",
+        size2: "s2",
+        size3: "s3",
+        size4: "s4",
+        original: "orig",
+        extension: ".JPG",
+        caption: null,
+        sortOrder: 0,
+        isActive: false,
+        isVisible: true,
+      },
+      {
+        id: 2,
+        fileName: "good.jpg",
+        resourceUrl: "",
+        vehicleId: id,
+        size1: "good-guid",
+        size2: "s2",
+        size3: "s3",
+        size4: "s4",
+        original: "orig",
+        extension: "",
+        caption: null,
+        sortOrder: 1,
+        isActive: true,
+        isVisible: true,
+      },
+    ],
+  };
+}
+
+function locationUrl(skip: number): string {
+  const count = skip === 0 ? "&$count=true" : "";
+
+  return `${API_BASE}${LOCATION_PATH}?$filter=isPublishable eq true&$orderby=name asc${count}&$top=100&$skip=${skip}`;
+}
+
+function vehicleUrl(locationIds: readonly number[], skip: number): string {
+  const filter = `isActive eq true and (${locationIds.map((id) => `locationId eq ${id}`).join(" or ")})`;
+
+  const params = new URLSearchParams({
+    $filter: filter,
+    $expand: "model($expand=make),location($expand=state),images",
+    $orderby: "dateAdded desc",
+    $top: "1000",
+    $skip: String(skip),
+    $count: "true",
+  });
+
+  return `${API_BASE}/odata/Vehicles?${params.toString()}`;
+}
+
+function makeJsonPage(url: string, payload: JsonValue, status = 200): RecordedPageEntry {
+  return {
+    envelope: {
+      version: 1,
+      source: "row52",
+      day: DAY,
+      runId: "row52-unit-test",
+      request: { method: "GET", url, requestBody: null },
+      response: {
+        status,
+        finalUrl: url,
+        headers: { "content-type": "application/json; odata.metadata=minimal; charset=utf-8" },
+      },
+    },
+    bodyText: JSON.stringify(payload),
+  };
+}
+
+function makeRecording(pages: readonly RecordedPageEntry[]): RecordedRun {
+  return {
+    source: "row52",
+    day: DAY,
+    runId: "row52-unit-test",
+    pages,
+  };
+}
+
+describe("Row52 unified-engine source", () => {
+  test("declares valid site limits and discovered yard roster", async () => {
+    expect(ROW52_SOURCE.source).toBe("row52");
+    expect(ROW52_SOURCE.yards.kind).toBe("discovered");
+    expect(ROW52_SOURCE.site.transport).toBe("http");
+
+    const resolved = await Effect.runPromise(
+      EngineLimits.resolve(ROW52_SOURCE.site.limits, ROW52_SOURCE.site.sharedOriginGroup),
+    );
+
+    expect(resolved.spacingMs).toBe(200);
+    expect(resolved.maxBodyBytes).toBe(8 * 1024 * 1024);
+    expect(resolved.requestTimeoutMs).toBe(30_000);
+  });
+
+  test("excludes location 83 and non-participating yards, uses authoritative location metadata, and maps all vehicle fields", async () => {
+    const locations = [
+      makeLocationRecord(39, {
+        name: "PICK-n-PULL Antelope",
+        address1: "8640 Antelope North Road",
+        address2: "Suite B",
+        city: "Antelope",
+        state: "CA",
+        stateAbbreviation: null,
+        zipCode: "95843",
+        phone: "9167214040",
+        latitude: 38.71962,
+        longitude: -121.32558,
+        webUrl: "https://independent-yard.example/",
+        partsPricingUrl: "http://www.picknpull.com/part_pricing.aspx?LocationID=111",
+      }),
+      makeLocationRecord(83, {
+        name: "PICK-n-PULL Tallahassee",
+        state: "FL",
+        stateAbbreviation: null,
+      }),
+      makeLocationRecord(74, { name: "Non Participating", isParticipating: false }),
+      makeLocationRecord(95, {
+        name: "PICK-n-PULL Calgary",
+        city: "Calgary",
+        state: "AB",
+        stateAbbreviation: null,
+        webUrl: "https://shared-chain.example/",
+        partsPricingUrl: null,
+      }),
+      makeLocationRecord(96, {
+        name: "PICK-n-PULL Edmonton",
+        city: "Edmonton",
+        state: "AB",
+        stateAbbreviation: null,
+        webUrl: "https://shared-chain.example/",
+        latitude: 0,
+        longitude: 0,
+      }),
+      makeLocationRecord(97, {
+        name: "PICK-n-PULL Shared Root",
+        webUrl: "https://www.picknpull.com/",
+      }),
+    ];
+
+    const vehicle39 = makeVehicleRecord(101, 39);
+
+    // Add 10 additional valid cars in yard 39 so 4 rejected rows (4/15 = 26.7%) stay under the 30% guard.
+    const extraValid39 = Array.from({ length: 10 }, (_, idx) =>
+      makeVehicleRecord(200 + idx, 39, {
+        vin: `1FAFP404X1F1928${String(10 + idx)}`,
+      }),
+    );
+
+    const vehicle95 = makeVehicleRecord(102, 95, {
+      vin: "1HGCM82633A004352",
+      year: 2003,
+      make: "honda",
+      model: "Accord",
+      color: "unknown",
+      row: "",
+      slot: null,
+      barCodeNumber: "",
+      dateAdded: "",
+      engine: null,
+      trim: null,
+      transmission: null,
+      images: [],
+    });
+
+    const pre1981Vehicle = makeVehicleRecord(103, 95, {
+      vin: "W80DVEC8987",
+      year: 1979,
+      make: "Ford",
+      model: "W8000",
+    });
+
+    // Vehicle belonging to excluded location 83 should be ignored even if returned.
+    const leakedExcluded = makeVehicleRecord(104, 83, { vin: "5TBBT54178S460872" });
+
+    // Invalid VINs (RND placeholder + illegal O char) should be rejected without failing the page.
+    const rndPlaceholder = makeVehicleRecord(105, 39, {
+      vin: "RNDj8wMGTVZ47NJrizBTmrtvc",
+      year: 1979,
+    });
+
+    const illegalCharVin = makeVehicleRecord(106, 39, {
+      vin: "3FA6POHD6JR281791",
+      year: 2018,
+    });
+
+    const missingModel = makeVehicleRecord(107, 39, {
+      vin: "1FAFP404X1F192837",
+      omitModel: true,
+    });
+
+    const pages = [
+      makeJsonPage(locationUrl(0), {
+        "@odata.context": "https://api.row52.com/odata/$metadata#Locations",
+        "@odata.count": locations.length,
+        value: locations,
+      }),
+      makeJsonPage(vehicleUrl([39, 95, 96, 97], 0), {
+        "@odata.context": "https://api.row52.com/odata/$metadata#Vehicles",
+        "@odata.count": 17,
+        value: [
+          vehicle39,
+          ...extraValid39,
+          vehicle95,
+          pre1981Vehicle,
+          leakedExcluded,
+          nullVinFixture,
+          rndPlaceholder,
+          illegalCharVin,
+          missingModel,
+        ],
+      }),
+    ];
+
+    const result = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ROW52_SOURCE,
+        recording: makeRecording(pages),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Complete")(result.finalOutcome)) return;
+
+    expect(result.requestsServed).toBe(2);
+    expect(result.finalOutcome.outcomes).toHaveLength(4);
+
+    const byCode = new Map(
+      result.finalOutcome.outcomes.flatMap((o) =>
+        VerifiedYardOutcomes.$is("AcceptedYard")(o) ? [[o.yard.code, o] as const] : [],
+      ),
+    );
+
+    expect([...byCode.keys()].sort()).toEqual(["39", "95", "96", "97"]);
+    expect(byCode.get("39")?.yard).toMatchObject({
+      code: "39",
+      name: "PICK-n-PULL Antelope",
+      address: "8640 Antelope North Road, Suite B",
+      city: "Antelope",
+      state: "CA",
+      stateName: "California",
+      postalCode: "95843",
+      phone: "9167214040",
+      lat: 38.71962,
+      lng: -121.32558,
+      websiteUrl: "https://independent-yard.example/",
+      service: { kind: "self_service" },
+    });
+    // Shared website across yards 95 and 96 is omitted; (0, 0) coordinates become null on yard metadata.
+    expect(byCode.get("95")?.yard.websiteUrl).toBeNull();
+    expect(byCode.get("95")?.yard.state).toBe("AB");
+    expect(byCode.get("95")?.yard.stateName).toBe("Alberta");
+    expect(byCode.get("96")?.yard.websiteUrl).toBeNull();
+    expect(byCode.get("96")?.yard.lat).toBeNull();
+    expect(byCode.get("96")?.yard.lng).toBeNull();
+    expect(byCode.get("96")?.observedCount).toBe(0);
+    // Shared chain root link is omitted.
+    expect(byCode.get("97")?.yard.websiteUrl).toBeNull();
+    expect(byCode.get("97")?.observedCount).toBe(0);
+
+    expect(result.vehicles).toHaveLength(13);
+    // 4 rejected rows: nullVinFixture, rndPlaceholder, illegalCharVin, missingModel.
+    expect(result.rejectedDetails).toHaveLength(4);
+
+    const v39 = result.vehicles.find((e) => e.vehicle.vin === "2MEFM75W4XX703938")?.vehicle;
+    expect(v39).toEqual({
+      source: "row52",
+      vin: "2MEFM75W4XX703938",
+      year: 1999,
+      make: "Mercury",
+      model: "Grand Marquis",
+      color: "Black",
+      stockNumber: "B8000101",
+      imageUrl: "https://cdn.row52.com/images/good-guid.JPG",
+      availableDate: "2026-12-27T12:00:00Z",
+      locationCode: "39",
+      locationName: "PICK-n-PULL Antelope",
+      locationCity: "Antelope",
+      state: "California",
+      stateAbbr: "CA",
+      lat: 38.71962,
+      lng: -121.32558,
+      section: null,
+      row: "14",
+      space: "A2",
+      detailsUrl: "https://row52.com/Vehicle/Index/2MEFM75W4XX703938",
+      partsUrl: "http://www.picknpull.com/part_pricing.aspx?LocationID=111",
+      pricesUrl: "http://www.picknpull.com/part_pricing.aspx?LocationID=111",
+      engine: "4.6L V8",
+      trim: "LS",
+      transmission: "Automatic",
+    });
+
+    const v95 = result.vehicles.find((e) => e.vehicle.vin === "1HGCM82633A004352")?.vehicle;
+    expect(v95).toMatchObject({
+      make: "Honda",
+      model: "Accord",
+      color: null,
+      stockNumber: null,
+      imageUrl: null,
+      availableDate: null,
+      row: null,
+      space: null,
+      partsUrl: "",
+      pricesUrl: "",
+      state: "Alberta",
+      stateAbbr: "AB",
+    });
+
+    const vPre81 = result.vehicles.find((e) => e.vehicle.vin === "W80DVEC8987")?.vehicle;
+    expect(vPre81).toMatchObject({
+      vin: "W80DVEC8987",
+      year: 1979,
+      make: "Ford",
+      model: "W8000",
+    });
+  });
+
+  test("paginates directory pages and chunks >19 yards into 19-yard OData groups with multi-page vehicle pagination", async () => {
+    const firstHundred = Array.from({ length: 100 }, (_, i) =>
+      makeLocationRecord(i + 1, {
+        // Keep 21 participating locations total across pages 1 and 2 (skip 83 by default).
+        isParticipating: i < 20,
+      }),
+    );
+
+    const secondPage = [makeLocationRecord(101, { isParticipating: true })];
+
+    const group0Ids = Array.from({ length: 19 }, (_, i) => i + 1);
+    const group1Ids = [20, 101];
+
+    const makeVin = (n: number) => `1HGCM82633A${String(n).padStart(6, "0")}`;
+
+    const group0Page0 = Array.from({ length: 1000 }, (_, i) =>
+      makeVehicleRecord(i + 1, group0Ids[i % group0Ids.length] ?? 1, { vin: makeVin(i + 1) }),
+    );
+
+    const group0Page1 = [makeVehicleRecord(1001, 1, { vin: makeVin(1001) })];
+
+    const group1Page0 = [
+      makeVehicleRecord(2001, 20, { vin: makeVin(2001) }),
+      makeVehicleRecord(2002, 101, { vin: makeVin(2002) }),
+    ];
+
+    const pages = [
+      makeJsonPage(locationUrl(0), {
+        "@odata.context": "locations",
+        "@odata.count": 101,
+        value: firstHundred,
+      }),
+      makeJsonPage(locationUrl(100), {
+        "@odata.context": "locations",
+        value: secondPage,
+      }),
+      makeJsonPage(vehicleUrl(group0Ids, 0), {
+        "@odata.context": "vehicles",
+        "@odata.count": 1001,
+        value: group0Page0,
+      }),
+      makeJsonPage(vehicleUrl(group0Ids, 1000), {
+        "@odata.context": "vehicles",
+        "@odata.count": 1001,
+        value: group0Page1,
+      }),
+      makeJsonPage(vehicleUrl(group1Ids, 0), {
+        "@odata.context": "vehicles",
+        "@odata.count": 2,
+        value: group1Page0,
+      }),
+    ];
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ROW52_SOURCE,
+        recording: makeRecording(pages),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.requestsServed).toBe(5);
+    expect(res.vehicles).toHaveLength(1003);
+
+    if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
+      expect(res.finalOutcome.outcomes).toHaveLength(21);
+      expect(
+        res.finalOutcome.outcomes.every((o) => VerifiedYardOutcomes.$is("AcceptedYard")(o)),
+      ).toBe(true);
+    }
+  });
+
+  test("supports custom excludedLocationIds and accepts a confirmed-empty single yard", async () => {
+    const customSource = createRow52Source({ excludedLocationIds: new Set([83, 110]) });
+
+    const pages = [
+      makeJsonPage(locationUrl(0), {
+        "@odata.context": "locations",
+        "@odata.count": 3,
+        value: [makeLocationRecord(39), makeLocationRecord(83), makeLocationRecord(110)],
+      }),
+      makeJsonPage(vehicleUrl([39], 0), {
+        "@odata.context": "vehicles",
+        "@odata.count": 0,
+        value: [],
+      }),
+    ];
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: customSource,
+        recording: makeRecording(pages),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles).toHaveLength(0);
+
+    if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
+      expect(res.finalOutcome.outcomes).toHaveLength(1);
+      const only = res.finalOutcome.outcomes[0];
+      expect(only !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(only)).toBe(true);
+
+      if (only !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(only)) {
+        expect(only.yard.code).toBe("39");
+        expect(only.observedCount).toBe(0);
+      }
+    }
+  });
+
+  test("holds yards when @odata.count disagrees with observed vehicles beyond tolerance", async () => {
+    const pages = [
+      makeJsonPage(locationUrl(0), {
+        "@odata.context": "locations",
+        "@odata.count": 2,
+        value: [makeLocationRecord(39), makeLocationRecord(40)],
+      }),
+      makeJsonPage(vehicleUrl([39, 40], 0), {
+        "@odata.context": "vehicles",
+        "@odata.count": 500,
+        value: [makeVehicleRecord(1, 39), makeVehicleRecord(2, 40, { vin: "1HGCM82633A004352" })],
+      }),
+    ];
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ROW52_SOURCE,
+        recording: makeRecording(pages),
+        maxTransientAdvances: 0,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(res.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(res.finalOutcome)) {
+      expect(res.finalOutcome.outcomes).toHaveLength(2);
+
+      for (const outcome of res.finalOutcome.outcomes) {
+        expect(VerifiedYardOutcomes.$is("KeptYard")(outcome)).toBe(true);
+
+        if (VerifiedYardOutcomes.$is("KeptYard")(outcome)) {
+          expect(outcome.reason).toBe("claimed-total-mismatch");
+        }
+      }
+    }
+  });
+
+  test("fails closed on zero discovered yards and unconfirmed empty responses without @odata.count", async () => {
+    const zeroYards = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ROW52_SOURCE,
+        recording: makeRecording([
+          makeJsonPage(locationUrl(0), {
+            "@odata.context": "locations",
+            "@odata.count": 1,
+            value: [makeLocationRecord(83)],
+          }),
+        ]),
+        maxTransientAdvances: 0,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(zeroYards.finalOutcome)).toBe(true);
+
+    const missingCountEmpty = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ROW52_SOURCE,
+        recording: makeRecording([
+          makeJsonPage(locationUrl(0), {
+            "@odata.context": "locations",
+            "@odata.count": 1,
+            value: [makeLocationRecord(39)],
+          }),
+          makeJsonPage(vehicleUrl([39], 0), {
+            "@odata.context": "vehicles",
+            value: [],
+          }),
+        ]),
+        maxTransientAdvances: 0,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(missingCountEmpty.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(missingCountEmpty.finalOutcome)) {
+      const only = missingCountEmpty.finalOutcome.outcomes[0];
+      expect(only !== undefined && VerifiedYardOutcomes.$is("KeptYard")(only)).toBe(true);
+
+      if (only !== undefined && VerifiedYardOutcomes.$is("KeptYard")(only)) {
+        expect(only.reason).toBe("unreadable-opening");
+      }
+    }
+  });
+
+  test("isolates a single yard exceeding 30% rejected rows while sibling yards in the group publish", async () => {
+    const pages = [
+      makeJsonPage(locationUrl(0), {
+        "@odata.context": "locations",
+        "@odata.count": 2,
+        value: [makeLocationRecord(39), makeLocationRecord(40)],
+      }),
+      makeJsonPage(vehicleUrl([39, 40], 0), {
+        "@odata.context": "vehicles",
+        "@odata.count": 4,
+        value: [
+          makeVehicleRecord(1, 39, { vin: "2MEFM75W4XX703938" }),
+          makeVehicleRecord(2, 39, { vin: "RND1111111111111111" }),
+          makeVehicleRecord(3, 39, { vin: "RND2222222222222222" }),
+          makeVehicleRecord(4, 40, { vin: "1HGCM82633A004352" }),
+        ],
+      }),
+    ];
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ROW52_SOURCE,
+        recording: makeRecording(pages),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Complete")(res.finalOutcome)) return;
+
+    const yard39 = res.finalOutcome.outcomes.find(
+      (o) => VerifiedYardOutcomes.$is("KeptYard")(o) && o.code === "39",
+    );
+
+    const yard40 = res.finalOutcome.outcomes.find(
+      (o) => VerifiedYardOutcomes.$is("AcceptedYard")(o) && o.yard.code === "40",
+    );
+
+    expect(yard39 !== undefined && VerifiedYardOutcomes.$is("KeptYard")(yard39)).toBe(true);
+
+    if (yard39 !== undefined && VerifiedYardOutcomes.$is("KeptYard")(yard39)) {
+      expect(yard39.reason).toBe("unreadable-slice-cap-exceeded");
+    }
+
+    expect(yard40 !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(yard40)).toBe(true);
+    expect(res.vehicles.map((e) => e.vehicle.vin)).toEqual(["1HGCM82633A004352"]);
+  });
+
+  test("keeps newest first-seen row on same-yard duplicate VIN, drops departed prior cars, and resolves cross-yard duplicate VINs to prior owner", async () => {
+    const sharedVin = "JHMES16555S004774";
+    const dupVin = "2MEFM75W4XX703938";
+    const departedVin = "1G1ZB5ST0LF900001";
+
+    const pages = [
+      makeJsonPage(locationUrl(0), {
+        "@odata.context": "locations",
+        "@odata.count": 2,
+        value: [makeLocationRecord(59), makeLocationRecord(88)],
+      }),
+      makeJsonPage(vehicleUrl([59, 88], 0), {
+        "@odata.context": "vehicles",
+        "@odata.count": 4,
+        value: [
+          makeVehicleRecord(1, 59, { vin: dupVin, row: "16", dateAdded: "2026-12-27T12:00:00Z" }),
+          makeVehicleRecord(2, 59, { vin: dupVin, row: "12", dateAdded: "2026-12-20T12:00:00Z" }),
+          makeVehicleRecord(3, 59, { vin: sharedVin }),
+          makeVehicleRecord(4, 88, { vin: sharedVin }),
+        ],
+      }),
+    ];
+
+    const basePrior: CensusVehicle = {
+      source: "row52",
+      vin: sharedVin,
+      year: 2005,
+      make: "Honda",
+      model: "Civic",
+      color: "Black",
+      stockNumber: "B8000004",
+      imageUrl: null,
+      availableDate: "2026-12-27T12:00:00Z",
+      locationCode: "88",
+      locationName: "PICK-n-PULL Yard 88",
+      locationCity: "Sacramento",
+      state: "California",
+      stateAbbr: "CA",
+      lat: 38.71962,
+      lng: -121.32558,
+      section: null,
+      row: "14",
+      space: "A2",
+      detailsUrl: `https://row52.com/Vehicle/Index/${sharedVin}`,
+      partsUrl: "",
+      pricesUrl: "",
+      engine: null,
+      trim: null,
+      transmission: null,
+    };
+
+    const departedPrior: CensusVehicle = {
+      ...basePrior,
+      vin: departedVin,
+      locationCode: "59",
+      locationName: "PICK-n-PULL Yard 59",
+    };
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ROW52_SOURCE,
+        recording: makeRecording(pages),
+        priorState: {
+          priorCountsByYard: new Map([
+            ["59", 1],
+            ["88", 1],
+          ]),
+          priorVehiclesByYard: new Map([
+            ["59", [departedPrior]],
+            ["88", [basePrior]],
+          ]),
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles.some((e) => e.vehicle.vin === departedVin)).toBe(false);
+
+    // Same-yard duplicate VIN keeps the first (newest dateAdded desc) occurrence.
+    const dupPublished = res.vehicles.filter((e) => e.vehicle.vin === dupVin);
+    expect(dupPublished).toHaveLength(1);
+    expect(dupPublished[0]?.vehicle.row).toBe("16");
+
+    // Cross-yard duplicate VIN resolves to prior owner (yard 88).
+    const sharedPublished = res.vehicles.filter((e) => e.vehicle.vin === sharedVin);
+    expect(sharedPublished).toHaveLength(1);
+    expect(sharedPublished[0]?.vehicle.locationCode).toBe("88");
+    expect(res.warnings.some((w) => w.includes(sharedVin))).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
+      for (const o of res.finalOutcome.outcomes) {
+        expect(VerifiedYardOutcomes.$is("AcceptedYard")(o)).toBe(true);
+
+        if (VerifiedYardOutcomes.$is("AcceptedYard")(o)) {
+          expect(o.keptVehicles).toHaveLength(0);
+        }
+      }
+    }
+  });
+});

@@ -74,7 +74,8 @@
     "./sources/coutu": "./src/sources/coutu.ts",
     "./sources/bigtruckpage": "./src/sources/bigtruckpage.ts",
     "./sources/millerstown": "./src/sources/millerstown.ts",
-    "./sources/importapart": "./src/sources/importapart.ts"
+    "./sources/importapart": "./src/sources/importapart.ts",
+    "./sources/row52": "./src/sources/row52.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
