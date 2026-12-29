@@ -11,6 +11,7 @@ import { SqlClient } from "effect/sql";
 import { AcceptedKilleenPublication } from "./infrastructure/killeen-document.ts";
 import {
   PublishedSnapshotCache,
+  hasDefaultEdgeCache,
   type EdgeCache,
   type SnapshotBucket,
   type SnapshotStore,
@@ -20,6 +21,7 @@ import { readSearchVisibility } from "./search-visibility.ts";
 import { acceptedKilleenPublication, killeenPublicationProof } from "./yard/killeen-publication.ts";
 import { readBodyTypes } from "./stand-ins.ts";
 import { reportFailure } from "./telemetry/sentry.ts";
+import { YardReadCache } from "./yard/read-cache.ts";
 import { StoredYardContext, YardTaxon } from "./yard/stored-context.ts";
 
 // The SELECT, cache payload and single-pass decoder share this order. Each vehicle crosses Hyperdrive and R2 without repeated keys.
@@ -86,8 +88,8 @@ const decodeListingTuplesJson = (
 
 const MetaLookup = Schema.Tuple([
   Schema.Struct({
+    taxonomyVersion: Schema.NonEmptyString,
     context: Schema.NullOr(StoredYardContext),
-    taxonomy: Schema.Array(YardTaxon),
     publication: Schema.NullOr(AcceptedKilleenPublication),
     lastPublishedAt: Schema.NullOr(Schema.Finite),
     yardUpdatedAt: Schema.NullOr(Schema.Finite),
@@ -96,11 +98,20 @@ const MetaLookup = Schema.Tuple([
   }),
 ]);
 
+const TaxonomyLookup = Schema.Tuple([
+  Schema.Struct({
+    taxonomyVersion: Schema.NonEmptyString,
+    taxonomy: Schema.Array(YardTaxon),
+  }),
+]);
+
 const VehicleLookup = Schema.Tuple([Schema.Struct({ rowsJson: Schema.String })]);
 const PathRow = Schema.Array(Schema.Struct({ path: Schema.String }));
 
 const yardRowsCache =
   PublishedSnapshotCache.createStore<readonly (typeof YardListingRow.Type)[]>(2);
+
+const defaultYardReadCache = YardReadCache.create();
 
 export function yardSnapshotVersion(meta: {
   readonly lastPublishedAt: number | null;
@@ -163,6 +174,14 @@ const resolveRenamedYardPath = Effect.fnUntraced(function* (
   return live ? live.path : null;
 });
 
+// Tracks every write to the singleton taxonomy source without detoasting taxonomy JSONB.
+const taxonomyVersionSql = (sql: SqlClient.SqlClient) =>
+  sql`CASE
+    WHEN n.committed_at IS NOT NULL
+      THEN 'n:' || n.committed_at::text || ':' || p.context_sha256 || ':' || n.xmin::text || ':' || n.ctid::text
+    ELSE 'p:' || p.captured_at::text || ':' || p.context_sha256 || ':' || p.xmin::text || ':' || p.ctid::text
+  END`;
+
 const loadYardMeta = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
   route: NonNullable<ReturnType<typeof YardDetailRoute.parse>>,
@@ -178,7 +197,7 @@ const loadYardMeta = Effect.fnUntraced(function* (
       : sql`NULL::text`;
 
   const [row] = yield* Schema.decodeUnknownEffect(MetaLookup)(
-    yield* sql`SELECT p.taxonomy, c.context, ${publicationSql} AS publication,
+    yield* sql`SELECT ${taxonomyVersionSql(sql)} AS "taxonomyVersion", c.context, ${publicationSql} AS publication,
       (SELECT max(cp.committed_at)::float8 FROM inventory.crawl_publication cp
         WHERE cp.source=c.source AND cp.yard=c.code AND cp.committed_at IS NOT NULL) AS "lastPublishedAt",
       (SELECT NULLIF(y.updated_at, 0)::float8 FROM inventory.yard y
@@ -186,10 +205,77 @@ const loadYardMeta = Effect.fnUntraced(function* (
       (SELECT max(d.departed_at)::float8 FROM inventory.vehicle_departure d
         WHERE d.source=c.source AND d.location_code=c.code) AS "lastDepartedAt",
       ${rowsSql} AS "rowsJson"
-      FROM inventory.current_yard_taxonomy p LEFT JOIN inventory.current_yard_context c ON c.path=${route.yard}`,
+      FROM inventory.yard_page_publication p
+      LEFT JOIN inventory.native_yard_directory n USING (singleton)
+      LEFT JOIN inventory.current_yard_context c ON c.path=${route.yard}`,
   );
 
   return row;
+});
+
+const loadYardTaxonomy = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  expectedVersion: string,
+  readCache: YardReadCache | null,
+) {
+  const cached = readCache?.getTaxonomy(expectedVersion);
+
+  if (cached !== undefined) return cached;
+
+  const [row] = yield* Schema.decodeUnknownEffect(TaxonomyLookup)(
+    yield* sql`SELECT ${taxonomyVersionSql(sql)} AS "taxonomyVersion",
+      coalesce(n.taxonomy, p.taxonomy) AS taxonomy
+      FROM inventory.yard_page_publication p
+      LEFT JOIN inventory.native_yard_directory n USING (singleton)`,
+  );
+
+  if (readCache !== null) {
+    readCache.setTaxonomy(row.taxonomyVersion, row.taxonomy);
+  }
+
+  return row.taxonomy;
+});
+
+const loadCachedSearchVisibility = Effect.fnUntraced(function* (
+  now: number,
+  source: string,
+  code: string,
+  latestYardTouch: number,
+  readCache: YardReadCache | null,
+) {
+  const cached = readCache?.getVisibility(now);
+
+  if (
+    cached !== undefined &&
+    (!cached.value.isYardHidden(source, code) || latestYardTouch <= cached.fetchedAt)
+  ) {
+    return Option.some(cached.value);
+  }
+
+  const fresh = yield* readSearchVisibility(now).pipe(Effect.option);
+
+  if (Option.isSome(fresh) && readCache !== null) {
+    readCache.setVisibility(now, fresh.value);
+  }
+
+  return fresh;
+});
+
+const loadCachedOpenBounties = Effect.fnUntraced(function* (
+  now: number,
+  readCache: YardReadCache | null,
+) {
+  const cached = readCache?.getBounties(now);
+
+  if (cached !== undefined) return Option.some(cached);
+
+  const fresh = yield* readOpenBountyCandidatesOption;
+
+  if (Option.isSome(fresh) && readCache !== null) {
+    readCache.setBounties(now, fresh.value);
+  }
+
+  return fresh;
 });
 
 const decodeTuplesJsonOrFail = (jsonText: string) => {
@@ -258,9 +344,19 @@ export const readYardPage = Effect.fnUntraced(function* (
     readonly snapshotBucket?: SnapshotBucket | null;
     readonly edgeCache?: EdgeCache | null;
     readonly store?: SnapshotStore<readonly (typeof YardListingRow.Type)[]>;
+    readonly readCache?: YardReadCache;
   },
 ) {
   const sql = yield* SqlClient.SqlClient;
+
+  const hasEdgeCache =
+    options?.edgeCache !== undefined ? options.edgeCache !== null : hasDefaultEdgeCache();
+
+  const readCache =
+    options?.readCache ??
+    (options?.store === undefined && (options?.snapshotBucket != null || hasEdgeCache)
+      ? defaultYardReadCache
+      : null);
 
   let activeRoute = route;
   let meta = yield* loadYardMeta(sql, activeRoute, mode);
@@ -275,7 +371,8 @@ export const readYardPage = Effect.fnUntraced(function* (
     activeRoute = YardPathRedirect.rewrite(route, targetYard);
 
     if (mode !== "redirect-metadata") {
-      const redirected = YardDetailRoute.resolve(activeRoute, meta.taxonomy);
+      const taxonomy = yield* loadYardTaxonomy(sql, meta.taxonomyVersion, readCache);
+      const redirected = YardDetailRoute.resolve(activeRoute, taxonomy);
 
       if (!redirected) return HttpServerResponse.empty({ status: 404 });
 
@@ -292,21 +389,42 @@ export const readYardPage = Effect.fnUntraced(function* (
 
   const now = yield* Clock.currentTimeMillis;
 
-  const visibility =
-    mode !== "proof" ? yield* readSearchVisibility(now).pipe(Effect.option) : Option.none();
+  let visibility =
+    mode !== "proof"
+      ? yield* loadCachedSearchVisibility(
+          now,
+          meta.context.yard.source,
+          meta.context.yard.code,
+          Math.max(meta.lastPublishedAt ?? 0, meta.yardUpdatedAt ?? 0),
+          readCache,
+        )
+      : Option.none();
 
   let effectiveContext: typeof StoredYardContext.Type | null = null;
+  let effectiveTaxonomy: readonly (typeof YardTaxon.Type)[] | null = null;
   let rows: readonly (typeof YardListingRow.Type)[] = [];
   let resolved: NonNullable<ReturnType<typeof YardDetailRoute.resolve>> | null = null;
   let redirecting = false;
 
   // Retry once on count mismatch in case a publish landed between loadYardMeta and loadYardVehicles.
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    if (attempt > 0) meta = yield* loadYardMeta(sql, activeRoute, mode);
+    if (attempt > 0) {
+      meta = yield* loadYardMeta(sql, activeRoute, mode);
+
+      if (mode !== "proof" && meta.context) {
+        visibility = yield* loadCachedSearchVisibility(
+          now,
+          meta.context.yard.source,
+          meta.context.yard.code,
+          Math.max(meta.lastPublishedAt ?? 0, meta.yardUpdatedAt ?? 0),
+          readCache,
+        );
+      }
+    }
 
     if (!meta.context) return HttpServerResponse.empty({ status: 404 });
 
-    const { context, taxonomy, lastPublishedAt, yardUpdatedAt, lastDepartedAt } = meta;
+    const { context, taxonomyVersion, lastPublishedAt, yardUpdatedAt, lastDepartedAt } = meta;
 
     let candidate = withConfirmedTimestamps(context, mode, lastPublishedAt, yardUpdatedAt);
     let visibilityHidden: boolean | null = null;
@@ -332,6 +450,7 @@ export const readYardPage = Effect.fnUntraced(function* (
       }
     }
 
+    const taxonomy = yield* loadYardTaxonomy(sql, taxonomyVersion, readCache);
     const nextResolved = YardDetailRoute.resolve(activeRoute, taxonomy);
 
     if (!nextResolved) return HttpServerResponse.empty({ status: 404 });
@@ -387,6 +506,7 @@ export const readYardPage = Effect.fnUntraced(function* (
     }
 
     effectiveContext = candidate;
+    effectiveTaxonomy = taxonomy;
     resolved = nextResolved;
 
     if (mode === "proof" || candidate.yard.dormant || rows.length === candidate.yard.count) break;
@@ -394,6 +514,7 @@ export const readYardPage = Effect.fnUntraced(function* (
 
   if (
     !effectiveContext ||
+    !effectiveTaxonomy ||
     !resolved ||
     (!effectiveContext.yard.dormant && rows.length !== effectiveContext.yard.count)
   )
@@ -402,7 +523,7 @@ export const readYardPage = Effect.fnUntraced(function* (
   const model = YardPage.document(
     effectiveContext,
     activeRoute,
-    meta.taxonomy,
+    effectiveTaxonomy,
     rows,
     now,
     "https://junkyardindex.com",
@@ -437,7 +558,7 @@ export const readYardPage = Effect.fnUntraced(function* (
   let localBounties: readonly LocalYardBounty[] = [];
 
   if (mode !== "proof" && !effectiveContext.yard.dormant) {
-    const candidates = yield* readOpenBountyCandidatesOption;
+    const candidates = yield* loadCachedOpenBounties(now, readCache);
 
     if (Option.isSome(candidates)) {
       localBounties = matchOpenBountiesForYard(
@@ -449,7 +570,10 @@ export const readYardPage = Effect.fnUntraced(function* (
   }
 
   // A failed read costs the drawings, never the yard page.
-  const bodyTypes = yield* readBodyTypes(model.page.vehicles).pipe(
+  const bodyTypes = yield* readBodyTypes(
+    model.page.vehicles,
+    readCache ? { cache: readCache.bodyClasses, now } : undefined,
+  ).pipe(
     Effect.tapCause(reportFailure("api.read")),
     Effect.orElseSucceed(() => new Map()),
   );

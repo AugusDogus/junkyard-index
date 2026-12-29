@@ -31,6 +31,10 @@ function defaultEdgeCache(): EdgeCache | null {
     : null;
 }
 
+export function hasDefaultEdgeCache(): boolean {
+  return defaultEdgeCache() !== null;
+}
+
 function documentKey(path: string, origin: string): Request {
   return new Request(`${origin}${path.startsWith("/") ? path : `/${path}`}`, { method: "GET" });
 }
