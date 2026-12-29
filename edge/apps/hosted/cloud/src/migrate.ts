@@ -93,6 +93,7 @@ import { retireTursoRollbackJournals } from "./migrations/retire-turso-rollback-
 import { allowSameDayOperatorRepublish } from "./migrations/same-day-operator-republish.ts";
 import { createYardPathRedirect } from "./migrations/yard-path-redirect.ts";
 import { addYardLastSeenAt } from "./migrations/yard-last-seen-at.ts";
+import { dropGroupCUnusedTables } from "./migrations/drop-group-c-unused-tables.ts";
 
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
@@ -173,6 +174,7 @@ const migrate = PgMigrator.run({
     "75_yard_last_seen_at": addYardLastSeenAt,
     "76_stop_live_model_count": stopLiveModelCount,
     "77_verify_from_yard_points": verifyFromYardPoints,
+    "78_drop_group_c_unused_tables": dropGroupCUnusedTables,
   }),
 });
 

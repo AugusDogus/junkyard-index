@@ -18,7 +18,8 @@ test("a live Polar downgrade only stops alerts for customers still billed by Pol
       yield* createBillingHandoff;
       yield* recordPolarDeliveryOrder;
       yield* createStripeBilling;
-      yield* sql`INSERT INTO alerts.legacy_ingestion_run VALUES ('run','{"id":"run"}')`;
+      yield* sql`INSERT INTO alerts.search_alert_check(id,day,status,checked_through,started_at,last_progress_at,completed_at)
+        VALUES ('check','2026-12-15','complete',now(),now(),now(),now())`;
 
       for (const user of ["polar", "stripe"]) {
         yield* sql`INSERT INTO auth."user"(id,name,email)
@@ -26,8 +27,8 @@ test("a live Polar downgrade only stops alerts for customers still billed by Pol
         yield* sql`INSERT INTO alerts.saved_search(id,user_id,name,query,filters,email_alerts_enabled)
           VALUES(${user},${user},'Test','','{}',true)`;
         yield* sql`INSERT INTO alerts.search_notification_intent
-          (id,run_id,publication_sequence,saved_search_id,user_id,channel,search_match_version,channel_config_version,payload)
-          VALUES(${user},'run',1,${user},${user},'email',1,1,'{}')`;
+          (id,alert_check_id,publication_sequence,saved_search_id,user_id,channel,search_match_version,channel_config_version,payload)
+          VALUES(${user},'check',1,${user},${user},'email',1,1,'{}')`;
 
         if (user === "stripe")
           yield* sql`INSERT INTO billing.stripe_customer

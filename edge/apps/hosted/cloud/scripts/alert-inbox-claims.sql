@@ -23,11 +23,11 @@ INSERT INTO auth."user"(id,name,email) VALUES
 INSERT INTO alerts.saved_search(id,user_id,name,query,filters,email_alerts_enabled,discord_alerts_enabled)
 VALUES ('inbox-search','inbox-a','Fixture','','{}',true,true),
        ('inbox-other','inbox-b','Other','','{}',true,true);
-INSERT INTO alerts.legacy_ingestion_run VALUES
-  ('released','{"id":"released","status":"success","stage":"released"}'),
-  ('unreleased','{"id":"unreleased","status":"success","stage":"match_alerts"}');
+INSERT INTO alerts.search_alert_check(id,day,status,checked_through,started_at,last_progress_at,completed_at) VALUES
+  ('released','2026-11-28','complete','2026-11-28 20:00Z','2026-11-28 19:00Z','2026-11-28 20:00Z','2026-11-28 20:00Z'),
+  ('unreleased','2026-11-27','running','2026-11-27 20:00Z','2026-11-27 19:00Z','2026-11-27 20:00Z',NULL);
 INSERT INTO alerts.search_notification_intent
-  (id,run_id,publication_sequence,saved_search_id,user_id,channel,search_match_version,channel_config_version,payload,status)
+  (id,alert_check_id,publication_sequence,saved_search_id,user_id,channel,search_match_version,channel_config_version,payload,status)
 VALUES
   ('old','released',1,'inbox-search','inbox-a','email',1,1,'{}','pending'),
   ('unfinished','unreleased',3,'inbox-search','inbox-a','email',1,1,'{}','pending'),
@@ -71,7 +71,7 @@ SELECT pg_temp.verify(pg_temp.claim('busy','2026-11-30 19:15Z')='{}','fresh grou
 -- A copy arrives after the generated member was claimed. The same publication
 -- tuple retains its frozen group and lease despite the source-specific ID.
 INSERT INTO alerts.search_notification_intent
-  (id,run_id,publication_sequence,saved_search_id,user_id,channel,search_match_version,channel_config_version,payload)
+  (id,alert_check_id,publication_sequence,saved_search_id,user_id,channel,search_match_version,channel_config_version,payload)
 VALUES ('later-copy','released',2,'inbox-search','inbox-a','email',1,1,'{}'),
        ('later-match','released',6,'inbox-search','inbox-a','email',1,1,'{}');
 SELECT pg_temp.verify(pg_temp.claim('reclaimed','2026-11-30 19:15:00.001Z')=

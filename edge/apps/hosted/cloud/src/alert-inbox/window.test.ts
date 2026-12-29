@@ -71,9 +71,10 @@ test("pins a published window and advances only the channels whose observed matc
       yield* sql`UPDATE alerts.saved_search SET last_matched_publication_sequence=99 WHERE id='ahead'`;
       yield* sql`UPDATE alerts.saved_search SET alert_quarantined_at=to_timestamp(1),alert_quarantine_reason='prior filter'
       WHERE id='delivery'`;
-      yield* sql`INSERT INTO alerts.legacy_ingestion_run VALUES('run','{"id":"run","status":"success","stage":"released"}')`;
-      yield* sql`INSERT INTO alerts.search_notification_intent(id,run_id,publication_sequence,saved_search_id,user_id,channel,
-      search_match_version,channel_config_version,payload) VALUES('copied','run',41,'delivery','fixture','email',1,1,'{}')`;
+      yield* sql`INSERT INTO alerts.search_alert_check(id,day,status,checked_through,started_at,last_progress_at,completed_at)
+        VALUES('check','2025-11-29','complete',now(),now(),now(),now())`;
+      yield* sql`INSERT INTO alerts.search_notification_intent(id,alert_check_id,publication_sequence,saved_search_id,user_id,channel,
+      search_match_version,channel_config_version,payload) VALUES('copied','check',41,'delivery','fixture','email',1,1,'{}')`;
 
       expect((yield* tickInboxWindow(now - 1000)).status).toBe("waiting");
       expect(yield* tickInboxWindow(now)).toEqual({
