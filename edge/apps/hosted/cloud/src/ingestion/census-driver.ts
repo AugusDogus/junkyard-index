@@ -383,6 +383,15 @@ export interface TerminalSourceFailure {
   readonly error: string;
 }
 
+export interface AttemptFailureEvent {
+  readonly source: IngestionSource;
+  readonly day: typeof IngestionDay.Type;
+  readonly runId: string;
+  readonly status: "held" | "rejected";
+  readonly error: string;
+  readonly failedAt: number;
+}
+
 const MAX_SINGLE_DAY_RESUME_CRAWL_AGE_MS = 24 * 60 * 60 * 1000;
 const CRAWL_CLOCK_SKEW_TOLERANCE_MS = 5 * 60 * 1000;
 
@@ -564,6 +573,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   ) => Effect.Effect<boolean | void, unknown>;
   readonly onDiagnostics?: (diagnostics: RunDiagnostics) => Effect.Effect<void, unknown>;
   readonly onProviderStatus?: (state: ProviderReportState) => Effect.Effect<void>;
+  readonly onAttemptFailure?: (failure: AttemptFailureEvent) => Effect.Effect<void>;
   readonly onTerminalFailure?: (failure: TerminalSourceFailure) => Effect.Effect<void>;
   /** R2-backed per-yard drop guard state for 2nd-day confirmation across UTC days. */
   readonly yardDropGuardStore?: YardDropGuardStore;
@@ -1007,6 +1017,35 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
       if (params.onProviderStatus && !isCheckpointResumeError(error))
         yield* params.onProviderStatus("retrying");
+
+      if (
+        params.onAttemptFailure &&
+        completedAt !== null &&
+        recorded !== null &&
+        !isCheckpointResumeError(error)
+      ) {
+        yield* params
+          .onAttemptFailure({
+            source,
+            day,
+            runId,
+            status,
+            error: error.slice(0, 1000),
+            failedAt: completedAt,
+          })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.interrupt
+                : Effect.logWarning("Attempt failure hook failed (fail-open)", {
+                    source,
+                    day,
+                    runId,
+                    cause: Cause.pretty(cause).slice(0, 500),
+                  }),
+            ),
+          );
+      }
 
       const isExhausted =
         !isCheckpointResumeError(error) &&
@@ -4153,14 +4192,35 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             resumable: abortError !== HARD_DEADLINE_ABORT_ERROR,
           });
 
-          yield* recordAttemptStop({
+          const hardStopped = yield* recordAttemptStop({
             source,
             day,
             runId,
             completedAt: abortedAt,
             validationRejected: false,
             error: abortError,
-          }).pipe(Effect.timeoutOption(HARD_DEADLINE_CLEANUP_TIMEOUT), Effect.ignore);
+          }).pipe(
+            Effect.timeoutOption(HARD_DEADLINE_CLEANUP_TIMEOUT),
+            Effect.catchCause(() => Effect.succeed(Option.none())),
+          );
+
+          if (
+            params.onAttemptFailure &&
+            Option.isSome(hardStopped) &&
+            hardStopped.value !== null &&
+            !isCheckpointResumeError(abortError)
+          ) {
+            yield* params
+              .onAttemptFailure({
+                source,
+                day,
+                runId,
+                status: "held",
+                error: abortError.slice(0, 1000),
+                failedAt: abortedAt,
+              })
+              .pipe(Effect.timeoutOption(HARD_DEADLINE_CLEANUP_TIMEOUT), Effect.ignore);
+          }
 
           return {
             source,
@@ -4177,15 +4237,31 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
       return Effect.gen(function* () {
         const completedAt = yield* Clock.currentTimeMillis;
+        const exitError = Cause.pretty(exit.cause).slice(0, 500);
 
-        yield* recordAttemptStop({
+        const exitStopped = yield* recordAttemptStop({
           source,
           day,
           runId,
           completedAt,
           validationRejected: false,
-          error: Cause.pretty(exit.cause).slice(0, 500),
+          error: exitError,
         });
+
+        if (
+          params.onAttemptFailure &&
+          exitStopped !== null &&
+          !isCheckpointResumeError(exitError)
+        ) {
+          yield* params.onAttemptFailure({
+            source,
+            day,
+            runId,
+            status: "held",
+            error: exitError,
+            failedAt: completedAt,
+          });
+        }
       }).pipe(Effect.timeoutOption(HARD_DEADLINE_CLEANUP_TIMEOUT), Effect.ignore);
     }),
   );

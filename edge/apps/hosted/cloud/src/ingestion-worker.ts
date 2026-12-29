@@ -57,6 +57,7 @@ import {
   type StreamingAutonomousBucket,
 } from "./ingestion/autonomous-do.ts";
 import {
+  type AttemptFailureEvent,
   type AutorecyclerOrgGeoLedgerStore,
   type CheckpointStateStore,
   type KernelUsageLedgerStore,
@@ -67,6 +68,12 @@ import {
   type YardDropGuardStore,
   type YardDropPreservedAlert,
 } from "./ingestion/census-driver.ts";
+import {
+  handleIngestionSmokeRequest,
+  SmokeRequest,
+  SmokeRequestFromJson,
+} from "./ingestion/smoke-check.ts";
+import { checkAndReportSystemicOutage } from "./ingestion/systemic-outage.ts";
 import { emitOpsWebhook } from "./telemetry/ops-webhook.ts";
 import {
   containerChunkRunner,
@@ -828,6 +835,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
     readonly readAutonomousActiveToday?: (
       day: typeof IngestionDay.Type,
     ) => Effect.Effect<readonly AutonomousRunnerKey[]>;
+    readonly onAttemptFailure?: (failure: AttemptFailureEvent) => Effect.Effect<void>;
   },
 ) {
   const baseUrl = yield* containerUrl;
@@ -925,10 +933,11 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
 
   // Partition large container sources onto dedicated slots (`pool-large-1`,
   // `pool-large-2`), small container sources onto `pool-0..pool-1` (bounded by
-  // CONTAINER_CONCURRENCY = 2, keeping total active containers <= 4 within
-  // MAX_INSTANCES = 6), large pure-HTTP sources onto `http-large-1..2`, and
-  // small pure-HTTP sources onto `http-0..http-5`. Each container slot stops
-  // immediately when its lane finishes so idle containers never bill.
+  // CONTAINER_CONCURRENCY = 2, keeping total active crawl containers <= 4 plus
+  // the dedicated `smoke` slot within MAX_INSTANCES = 7), large pure-HTTP
+  // sources onto `http-large-1..2`, and small pure-HTTP sources onto
+  // `http-0..http-5`. Each container slot stops immediately when its lane
+  // finishes so idle containers never bill.
   const useExternalContainerUrl = Option.isSome(baseUrl);
 
   const { heldLargeSources, heldLargeOutcomes, executionLanes } = planPassExecution({
@@ -1013,6 +1022,9 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                   onDiagnostics: saveDiagnostics,
                   onProviderStatus: (state) => reportProviderStatus(source, state),
                   onYardDropPreserved: emitYardDropPreservedWebhook,
+                  ...(options?.onAttemptFailure !== undefined
+                    ? { onAttemptFailure: options.onAttemptFailure }
+                    : undefined),
                   onTerminalFailure: emitTerminalSourceFailureWebhook,
                 };
 
@@ -1531,6 +1543,18 @@ export default DailyIngestion.make(
       );
 
     const autoSlotFor = (key: AutonomousRunnerKey) => autoBasicNamespace.getByName(key);
+    const reportedSystemicOutages = new Set<string>();
+
+    const reportAttemptFailure = (failure: AttemptFailureEvent) =>
+      checkAndReportSystemicOutage({
+        day: failure.day,
+        source: failure.source,
+        error: failure.error,
+        nowMs: failure.failedAt,
+        bucket: handoffBucket,
+        emitWebhook: emitOpsWebhook,
+        reportedKeys: reportedSystemicOutages,
+      }).pipe(Effect.provide(database), Effect.asVoid, Effect.ignore);
 
     const parseAuto = (v: Option.Option<string>) =>
       parseAutonomousSources(Option.getOrUndefined(v));
@@ -1569,6 +1593,7 @@ export default DailyIngestion.make(
                 onDiagnostics: saveDiagnostics,
                 onTerminalCursor: saveTerminalCursor,
                 onYardDropPreserved: emitYardDropPreservedWebhook,
+                onAttemptFailure: reportAttemptFailure,
                 onTerminalFailure: emitTerminalSourceFailureWebhook,
               },
             },
@@ -1613,7 +1638,7 @@ export default DailyIngestion.make(
         loadUrgiisCensusSeeds,
         (source, state) => reportBetterStackStatus(source, state),
         checkDrain,
-        { readAutonomousActiveToday },
+        { readAutonomousActiveToday, onAttemptFailure: reportAttemptFailure },
       );
 
     const passRunnerLive = IngestionPassRunner.make(
@@ -1962,6 +1987,33 @@ export default DailyIngestion.make(
           });
 
           return yield* jsonRes(response.body, response.status);
+        }
+
+        if (req.method === "POST" && url.pathname === "/smoke") {
+          let smokeBody: typeof SmokeRequest.Type = {};
+          const rawText = yield* req.text;
+
+          if (rawText.trim().length > 0) {
+            const decoded = yield* Schema.decodeUnknownEffect(SmokeRequestFromJson)(rawText).pipe(
+              Effect.result,
+            );
+
+            if (Result.isFailure(decoded)) {
+              return yield* jsonRes({ ok: false, error: "Invalid smoke request payload." }, 400);
+            }
+
+            smokeBody = decoded.success;
+          }
+
+          const smokeResponse = yield* handleIngestionSmokeRequest(smokeBody, {
+            day: utcDay(nowMs),
+            containerSecret: yield* containerSecret,
+            callContainer,
+            stopContainer,
+            callHttpWorker,
+          });
+
+          return yield* jsonRes(smokeResponse.body, smokeResponse.status);
         }
 
         if (req.method === "GET" && url.pathname.startsWith("/handoff/")) {

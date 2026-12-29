@@ -72,6 +72,7 @@ export const ChunkRequest = Schema.Struct({
   source: IngestionSource,
   day: IngestionDay,
   runId: Schema.NonEmptyString,
+  smoke: Schema.optionalKey(Schema.Boolean),
   cursor: Schema.optionalKey(Schema.Unknown),
   checkpointState: Schema.optionalKey(Schema.Unknown),
   checkpointStatePath: Schema.optionalKey(Schema.NonEmptyString),

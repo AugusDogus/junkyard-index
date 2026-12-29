@@ -47,6 +47,18 @@ export type OpsWebhookInput =
       };
     }
   | {
+      readonly event: "ingestion.systemic_outage";
+      readonly key: string;
+      readonly data: {
+        readonly day: string;
+        readonly errorHash: string;
+        readonly normalizedError: string;
+        readonly count: number;
+        readonly windowMinutes: number;
+        readonly sampleSources: readonly string[];
+      };
+    }
+  | {
       readonly event: "alerts.delivery_failed";
       readonly key: string;
       readonly data: {

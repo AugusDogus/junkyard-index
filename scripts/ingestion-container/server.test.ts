@@ -2998,3 +2998,108 @@ test("unknown urgiisTenantCode is rejected with HTTP 400 on /run/start and /craw
   expect(chunkRes.status).toBe(400);
   expect(fetcherCalled).toBe(false);
 });
+
+test("POST /crawl/chunk with smoke: true validates auth, source, cursor, and disallowedSources without invoking fetcher or recording", async () => {
+  let fetcherCalled = false;
+  let recordingCalled = false;
+
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    disallowedSources: new Set(["gopullit"]),
+    fetcher: (async () => {
+      fetcherCalled = true;
+      throw new Error("fetcher must not be invoked during smoke chunk");
+    }) as never,
+    recordingSink: {
+      upload: async () => {
+        recordingCalled = true;
+      },
+    },
+  });
+
+  const unauthRes = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        source: "speedys",
+        day: "2026-12-28",
+        runId: "smoke-http-1",
+        smoke: true,
+      }),
+    }),
+  );
+  expect(unauthRes.status).toBe(401);
+
+  const disallowedRes = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "gopullit",
+        day: "2026-12-28",
+        runId: "smoke-http-disallowed",
+        smoke: true,
+      }),
+    }),
+  );
+  expect(disallowedRes.status).toBe(400);
+
+  const invalidSmokeFlagRes = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "speedys",
+        day: "2026-12-28",
+        runId: "smoke-invalid-flag",
+        smoke: "yes",
+      }),
+    }),
+  );
+  expect(invalidSmokeFlagRes.status).toBe(400);
+
+  const okRes = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "speedys",
+        day: "2026-12-28",
+        runId: "smoke-http-ok",
+        smoke: true,
+        recording: { enabled: true, chunkSeq: 1 },
+      }),
+    }),
+  );
+  expect(okRes.status).toBe(200);
+  const body = (await okRes.json()) as {
+    source: string;
+    status: string;
+    terminal: boolean;
+    pagesProcessed: number;
+    vehicles: unknown[];
+    yards: unknown[];
+    observedVins: unknown[];
+    errors: string[];
+  };
+  expect(body.source).toBe("speedys");
+  expect(body.status).toBe("paused");
+  expect(body.terminal).toBe(false);
+  expect(body.pagesProcessed).toBe(0);
+  expect(body.vehicles).toEqual([]);
+  expect(body.yards).toEqual([]);
+  expect(body.observedVins).toEqual([]);
+  expect(body.errors).toEqual([]);
+  expect(fetcherCalled).toBe(false);
+  expect(recordingCalled).toBe(false);
+});

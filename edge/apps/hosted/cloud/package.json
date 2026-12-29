@@ -20,6 +20,7 @@
     "deploy": "alchemy deploy --profile junkyard-index-rewrite",
     "deploy:ci": "bun scripts/ci-deploy.ts",
     "ingestion:drain": "bun scripts/ingestion-drain.ts",
+    "ingestion:smoke": "bun scripts/ingestion-smoke.ts",
     "ops:webhook": "bun scripts/emit-ops-webhook.ts",
     "migrate": "bun src/migrate.ts",
     "reconcile:yard-directory": "bun src/reconcile-yard-directory.ts",
