@@ -12,6 +12,15 @@ import {
   ProviderHostStores,
   type ProviderHostStore,
 } from "./provider-host-slot";
+import { AVIATION_ORIGIN, AVIATION_YARD } from "./aviation-yard-metadata";
+import { CALTON_YARD } from "./calton-configuration";
+import { CALTON_ORIGIN } from "./calton-html";
+import { CENTRAL_ORIGIN, CENTRAL_YARD } from "./central-yard-metadata";
+import { CHAZ_ORIGIN, CHAZ_YARD } from "./chaz-yard-metadata";
+import { JIMSIMPORT_ORIGIN, JIMSIMPORT_YARD } from "./jimsimport-yard-metadata";
+import { PRATT_YARD } from "./pratt-configuration";
+import { PRATT_ORIGIN } from "./pratt-html";
+import { SCOTTS_ORIGIN, SCOTTS_YARD } from "./scotts-yard-metadata";
 import { URGIIS_TENANTS } from "./urgiis-configuration";
 import { INGESTION_SOURCES } from "~/lib/ingestion-source";
 import { URG_SHARED_SERVERS } from "@junkyard-index/inventory/shared-upstream-servers";
@@ -92,21 +101,42 @@ test("URG hosts share a lane only with hosts on the same origin server, while Vi
   expect(sharedProviderHostPolicy("https://example.com/")).toBeNull();
 });
 
-test("every registered URG host resolves to its server's lane and is its yard's real address", () => {
-  for (const { server, hosts } of URG_SHARED_SERVERS)
-    for (const entry of hosts) {
-      expect(INGESTION_SOURCES.map(String)).toContain(entry.source);
-      expect(sharedProviderHostPolicy("https://" + entry.host)?.key).toBe(
-        `urg:${server}`,
-      );
-      if (!("tenant" in entry)) continue;
-      const tenant = URGIIS_TENANTS.find(({ code }) => code === entry.tenant);
-      if (!tenant) throw new Error(`Unknown URG IIS tenant ${entry.tenant}`);
-      expect(new URL(tenant.origin).hostname.replace(/^www\./, "")).toBe(
-        entry.host,
-      );
-    }
-});
+type RegisteredHost = (typeof URG_SHARED_SERVERS)[number]["hosts"][number];
+/** Where each single-yard source sends its requests, and its yard's website. */
+const URG_SOURCE_ADDRESSES: Record<
+  Exclude<RegisteredHost, { tenant: string }>["source"],
+  readonly [origin: string, website: string]
+> = {
+  aviation: [AVIATION_ORIGIN, AVIATION_YARD.websiteUrl],
+  calton: [CALTON_ORIGIN, CALTON_YARD.websiteUrl],
+  central: [CENTRAL_ORIGIN, CENTRAL_YARD.websiteUrl],
+  chaz: [CHAZ_ORIGIN, CHAZ_YARD.websiteUrl],
+  jimsimport: [JIMSIMPORT_ORIGIN, JIMSIMPORT_YARD.websiteUrl],
+  pratt: [PRATT_ORIGIN, PRATT_YARD.websiteUrl],
+  scotts: [SCOTTS_ORIGIN, SCOTTS_YARD.websiteUrl],
+};
+function registeredAddresses(entry: RegisteredHost): readonly string[] {
+  if (!("tenant" in entry)) return URG_SOURCE_ADDRESSES[entry.source];
+  const tenant = URGIIS_TENANTS.find(({ code }) => code === entry.tenant);
+  if (!tenant) throw new Error(`Unknown URG IIS tenant ${entry.tenant}`);
+  return [tenant.origin];
+}
+
+test.each(
+  URG_SHARED_SERVERS.flatMap(({ server, hosts }) =>
+    hosts.map((entry) => ({ server, entry, host: entry.host })),
+  ),
+)(
+  "registered URG host $host has its server's lane and is its yard's address",
+  ({ server, entry, host }) => {
+    expect(INGESTION_SOURCES.map(String)).toContain(entry.source);
+    for (const address of registeredAddresses(entry))
+      expect(new URL(address).hostname.replace(/^www\./, "")).toBe(host);
+    expect(sharedProviderHostPolicy("https://" + host)?.key).toBe(
+      `urg:${server}`,
+    );
+  },
+);
 
 test("deployed URG and every VinPlus API client fail closed when the lease store fails", async () => {
   const vercel = process.env.VERCEL;
