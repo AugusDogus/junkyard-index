@@ -115,12 +115,53 @@ type Prior = {
 };
 
 const RETURN_WINDOW_MS = 30 * 86_400_000;
+const CANONICAL_MODERN_VIN = /^[A-HJ-NPR-Z0-9]{17}$/u;
+const CANONICAL_PRE_1981_VIN = /^[A-Z0-9]{5,16}$/u;
+const REPEATED_CHAR = /^(.)\1+$/u;
+
+function canonicalInventoryVin(raw: string, year: number): string | null {
+  const vin = raw.trim().toUpperCase();
+
+  if (REPEATED_CHAR.test(vin)) return null;
+
+  if (CANONICAL_MODERN_VIN.test(vin)) return vin;
+
+  return Number.isInteger(year) &&
+    year >= 1886 &&
+    year < 1981 &&
+    CANONICAL_PRE_1981_VIN.test(vin) &&
+    /\d/u.test(vin)
+    ? vin
+    : null;
+}
+
+const isCanonicalUppercaseVin = (vin: string, year: number) =>
+  canonicalInventoryVin(vin, year) === vin;
 
 const sameIdentity = (
   year: number,
   make: string,
-  prev: { readonly year: number; readonly make: string },
-) => year === prev.year && normalizeCanonicalMake(make) === normalizeCanonicalMake(prev.make);
+  prev: { readonly year: number; readonly make: string; readonly source_make?: string | null },
+) => {
+  if (year !== prev.year) return false;
+  const target = normalizeCanonicalMake(make);
+
+  return (
+    target === normalizeCanonicalMake(prev.make) ||
+    (prev.source_make !== undefined &&
+      prev.source_make !== null &&
+      target === normalizeCanonicalMake(prev.source_make))
+  );
+};
+
+const matchesVehicleIdentity = (
+  v: Listing,
+  decodedMake: string,
+  prev: { readonly year: number; readonly make: string; readonly source_make?: string | null },
+) =>
+  sameIdentity(v.year, decodedMake, prev) ||
+  sameIdentity(v.year, v.make, prev) ||
+  (v.sourceMake !== undefined && v.sourceMake !== null && sameIdentity(v.year, v.sourceMake, prev));
 
 const parseScoped = (vin: string, scope: Pick<YardPublication, "source" | "code">) => {
   const p = VehicleKey.parse(vin);
@@ -135,57 +176,130 @@ export function selectPromotions(
   indexVersion: number,
   decodes: ReadonlyMap<string, typeof VinDecode.Type | null>,
   claimed?: ReadonlySet<string>,
+  observedVins?: ReadonlySet<string>,
 ): Map<string, Stored> {
   const topGen = new Map<string, { readonly gen: number; readonly row: Stored }>();
-  const liveById = new Map<string, Stored[]>();
+  const liveSyntheticById = new Map<string, Stored[]>();
+  const liveByUpperVin = new Map<string, Stored[]>();
+  const liveNonCanonicalByStock = new Map<string, Stored[]>();
+  const yardNonSyntheticVins = new Set<string>();
 
   for (const row of existing) {
-    const p =
-      row.source === scope.source && row.location_code === scope.code
-        ? parseScoped(row.vin, scope)
-        : null;
+    if (row.source !== scope.source || row.location_code !== scope.code) continue;
+    const p = parseScoped(row.vin, scope);
 
-    if (!p) continue;
+    if (p) {
+      if (p.gen > (topGen.get(p.idNorm)?.gen ?? 0)) topGen.set(p.idNorm, { gen: p.gen, row });
 
-    if (p.gen > (topGen.get(p.idNorm)?.gen ?? 0)) topGen.set(p.idNorm, { gen: p.gen, row });
+      if (row.missing_since_at === null)
+        liveSyntheticById.set(p.idNorm, [...(liveSyntheticById.get(p.idNorm) ?? []), row]);
+      continue;
+    }
 
-    if (row.missing_since_at === null)
-      liveById.set(p.idNorm, [...(liveById.get(p.idNorm) ?? []), row]);
+    if (VehicleKey.isSynthetic(row.vin)) continue;
+    yardNonSyntheticVins.add(row.vin);
+
+    if (row.missing_since_at !== null) continue;
+    const canonical = canonicalInventoryVin(row.vin, row.year);
+
+    // Never rekey an already-valid uppercase canonical 17-char or pre-1981 inventory VIN.
+    if (canonical === row.vin) continue;
+
+    const upper = row.vin.trim().toUpperCase();
+    liveByUpperVin.set(upper, [...(liveByUpperVin.get(upper) ?? []), row]);
+
+    // Mixed-case valid inventory VINs may only normalize via exact case-insensitive VIN match.
+    if (canonical !== null) continue;
+
+    const stockNorm =
+      row.stock_number !== null ? VehicleKey.normalizeYardId(row.stock_number) : null;
+
+    if (stockNorm !== null)
+      liveNonCanonicalByStock.set(stockNorm, [
+        ...(liveNonCanonicalByStock.get(stockNorm) ?? []),
+        row,
+      ]);
   }
 
-  if (!liveById.size) return new Map();
+  if (!liveSyntheticById.size && !liveByUpperVin.size && !liveNonCanonicalByStock.size)
+    return new Map();
+
   const blocked = new Set(claimed);
 
-  if (claimed === undefined)
+  if (observedVins !== undefined) for (const vin of observedVins) blocked.add(vin);
+  const ownedIncoming = new Set<string>();
+
+  if (claimed === undefined) {
     for (const v of vehicles) {
+      if (yardNonSyntheticVins.has(v.vin)) {
+        blocked.add(v.vin);
+        ownedIncoming.add(v.vin);
+        continue;
+      }
+
       const p = parseScoped(v.vin, scope);
       const top = p ? topGen.get(p.idNorm)?.row : undefined;
 
-      if (top && top.missing_since_at === null && sameIdentity(v.year, v.sourceMake ?? v.make, top))
-        blocked.add(top.vin);
+      if (
+        top &&
+        sameIdentity(v.year, v.sourceMake ?? v.make, top) &&
+        !(top.missing_since_at !== null && dateMovedForward(top.available_date, v.availableDate))
+      ) {
+        ownedIncoming.add(v.vin);
+
+        if (top.missing_since_at === null) blocked.add(top.vin);
+      }
     }
+  }
 
   const claimByOld = new Map<string, readonly [string, Stored] | null>();
 
+  const recordClaim = (incomingVin: string, candidate: Stored) => {
+    claimByOld.set(candidate.vin, claimByOld.has(candidate.vin) ? null : [incomingVin, candidate]);
+  };
+
   for (const v of vehicles) {
-    const idNorm =
-      VehicleKey.isRealVin(v.vin) && v.stockNumber !== null
-        ? VehicleKey.normalizeYardId(v.stockNumber)
-        : null;
+    if (ownedIncoming.has(v.vin)) continue;
 
-    const candidates = idNorm !== null ? liveById.get(idNorm) : undefined;
+    const isCanonicalTarget = isCanonicalUppercaseVin(v.vin, v.year);
+    const isScopedSyntheticTarget = parseScoped(v.vin, scope) !== null;
 
-    if (!candidates?.length) continue;
+    if (isCanonicalTarget) {
+      const upperCandidates = liveByUpperVin.get(v.vin);
+
+      if (upperCandidates?.length) {
+        if (
+          upperCandidates.length === 1 &&
+          upperCandidates[0] &&
+          !blocked.has(upperCandidates[0].vin)
+        )
+          recordClaim(v.vin, upperCandidates[0]);
+        continue;
+      }
+    }
+
+    const stockNorm = v.stockNumber !== null ? VehicleKey.normalizeYardId(v.stockNumber) : null;
+
+    if (stockNorm === null) continue;
+
+    const syntheticCandidates = VehicleKey.isRealVin(v.vin)
+      ? (liveSyntheticById.get(stockNorm) ?? [])
+      : [];
+
+    const nonCanonicalCandidates =
+      isCanonicalTarget || isScopedSyntheticTarget
+        ? (liveNonCanonicalByStock.get(stockNorm) ?? [])
+        : [];
+
+    if (!syntheticCandidates.length && !nonCanonicalCandidates.length) continue;
+
     const decodedMake = publishedListing(v, undefined, indexVersion, decodes).make;
 
-    const matches = candidates.filter(
-      (c) =>
-        !blocked.has(c.vin) &&
-        (sameIdentity(v.year, decodedMake, c) || sameIdentity(v.year, v.sourceMake ?? v.make, c)),
+    const matches = [...syntheticCandidates, ...nonCanonicalCandidates].filter(
+      (c) => !blocked.has(c.vin) && matchesVehicleIdentity(v, decodedMake, c),
     );
 
-    if (matches.length === 1 && matches[0])
-      claimByOld.set(matches[0].vin, claimByOld.has(matches[0].vin) ? null : [v.vin, matches[0]]);
+    if (matches.length === 1 && matches[0]) recordClaim(v.vin, matches[0]);
   }
 
   return new Map([...claimByOld.values()].flatMap((c) => (c ? [c] : [])));
@@ -283,22 +397,39 @@ export function planYardChanges(
     syntheticPlan.set(v.vin, entry);
   }
 
-  const promotionsByRealVin = new Map<string, Stored>();
+  const promotionsByIncomingVin = new Map<string, Stored>();
   const promoted: { readonly from_vin: string; readonly to_vin: string }[] = [];
   const promotedFrom = new Set<string>();
+  const deferredPromotedFrom = new Set<string>();
 
-  for (const [to_vin, old] of prior.approvedPromotions ??
+  const candidatePromotions =
+    prior.approvedPromotions ??
     selectPromotions(
-      closed.vehicles.filter((v) => !owners.has(v.vin)),
+      closed.vehicles.filter(
+        (v) => !owners.has(v.vin) && syntheticPlan.get(v.vin)?.owner === undefined,
+      ),
       prior.existing,
       scope,
       prior.indexVersion,
       prior.decodes,
       claimedSyntheticVins,
-    )) {
-    if (!listedVins.has(to_vin) || owners.has(to_vin)) continue;
-    promotionsByRealVin.set(to_vin, old);
-    promoted.push({ from_vin: old.vin, to_vin });
+      resolvedObserved,
+    );
+
+  for (const [incomingVin, old] of candidatePromotions) {
+    if (!listedVins.has(incomingVin)) {
+      if (prior.approvedPromotions !== undefined) deferredPromotedFrom.add(old.vin);
+      continue;
+    }
+
+    const resolved = syntheticPlan.get(incomingVin);
+
+    if (resolved?.owner !== undefined) continue;
+    const targetVin = resolved?.vin ?? incomingVin;
+
+    if (owners.has(targetVin)) continue;
+    promotionsByIncomingVin.set(incomingVin, old);
+    promoted.push({ from_vin: old.vin, to_vin: targetVin });
     promotedFrom.add(old.vin);
   }
 
@@ -309,7 +440,7 @@ export function planYardChanges(
   for (const vehicle of closed.vehicles) {
     const resolved = syntheticPlan.get(vehicle.vin);
     const targetVin = resolved?.vin ?? vehicle.vin;
-    const promotedOld = promotionsByRealVin.get(vehicle.vin);
+    const promotedOld = promotionsByIncomingVin.get(vehicle.vin);
     const owner = resolved !== undefined ? resolved.owner : owners.get(vehicle.vin);
 
     if (owner && scope.keepsOwner(owner.source, owner.missing_since_at)) continue;
@@ -363,7 +494,8 @@ export function planYardChanges(
     retiredMirrors: string[] = [];
 
   for (const old of prior.existing) {
-    if (changed.has(old.vin) || promotedFrom.has(old.vin)) continue;
+    if (changed.has(old.vin) || promotedFrom.has(old.vin) || deferredPromotedFrom.has(old.vin))
+      continue;
 
     if (resolvedObserved.has(old.vin)) {
       if (isRetiredMirror(old.source, old.location_code)) {
@@ -394,6 +526,7 @@ export function planYardChanges(
   return {
     upserts,
     promoted,
+    deferredPromotedFrom,
     heartbeat,
     kept,
     restored,

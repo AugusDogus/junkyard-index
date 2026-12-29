@@ -191,56 +191,81 @@ function protectsLiveOwner(source: CensusPlan["source"], old: string, missing: n
   }
 }
 
+const nonCanonicalLiveSql = (sql: SqlClient.SqlClient) => sql`(v.missing_since_at IS NULL AND NOT (
+  (v.vin ~ '^[A-HJ-NPR-Z0-9]{17}$'
+    OR (v.year >= 1886 AND v.year < 1981 AND v.vin ~ '^[A-Z0-9]{5,16}$' AND v.vin ~ '[0-9]'))
+  AND v.vin !~ '^(.)\\1+$'
+))`;
+
 const planYardPromotions = Effect.fnUntraced(function* (
   plan: CensusPlan,
   code: string,
-  nvRange: { readonly start: string; readonly end: string },
+  nvRange: { readonly start: string; readonly end: string } | null,
   indexVersion: number,
   now: number,
 ) {
   const sql = yield* SqlClient.SqlClient;
+  const nonCanonicalLive = nonCanonicalLiveSql(sql);
 
-  const yardSynth = yield* Schema.decodeUnknownEffect(
-    Schema.Array(Schema.Struct({ vehicle: StoredVehicle, newer: Schema.Boolean })),
+  const priorRows = yield* Schema.decodeUnknownEffect(
+    Schema.Array(
+      Schema.Struct({
+        vehicle: StoredVehicle,
+        newer: Schema.Boolean,
+        observed: Schema.Boolean,
+      }),
+    ),
   )(
     yield* sql`SELECT row_to_json(v) AS vehicle,
-      greatest(${effectiveLastSeenAtSql(sql, "v", "y")},coalesce(v.missing_since_at,0),coalesce(o.observed_at,0))>${now} AS newer
+      greatest(${effectiveLastSeenAtSql(sql, "v", "y")},coalesce(v.missing_since_at,0),coalesce(o.observed_at,0))>${now} AS newer,
+      EXISTS(SELECT 1 FROM inventory.source_census_observation obs
+        WHERE (obs.source,obs.day,obs.run_id,obs.vin)=(${plan.source},${plan.day}::date,${plan.runId},v.vin)) AS observed
       FROM inventory.vehicle v
       JOIN inventory.yard y ON (y.source, y.code) = (v.source, v.location_code)
       LEFT JOIN inventory.vehicle_observation o USING(vin)
       WHERE v.source=${plan.source} AND v.location_code=${code}
-        AND v.vin >= ${nvRange.start} AND v.vin < ${nvRange.end}`,
+        AND (${
+          nvRange !== null
+            ? sql`(v.vin >= ${nvRange.start} AND v.vin < ${nvRange.end}) OR ${nonCanonicalLive}`
+            : nonCanonicalLive
+        })`,
   );
 
-  if (!yardSynth.some((r) => r.vehicle.missing_since_at === null))
+  if (!priorRows.some((r) => r.vehicle.missing_since_at === null))
     return new Map<string, typeof StoredVehicle.Type>();
 
   const staged = yield* Schema.decodeUnknownEffect(Schema.Array(CensusVehicle))(
     (yield* sql<{ data: unknown }>`
       SELECT v.data FROM inventory.source_census_vehicle v
       WHERE (v.source,v.day,v.run_id,v.code)=(${plan.source},${plan.day}::date,${plan.runId},${code})
-        AND ((v.vin >= ${nvRange.start} AND v.vin < ${nvRange.end})
-          OR (v.data->>'stockNumber' IS NOT NULL AND btrim(v.data->>'stockNumber') <> ''
-            AND NOT EXISTS (SELECT 1 FROM inventory.vehicle iv WHERE iv.vin = v.vin)))`).map(
-      (r) => r.data,
-    ),
+        AND (${
+          nvRange !== null ? sql`(v.vin >= ${nvRange.start} AND v.vin < ${nvRange.end}) OR ` : sql``
+        }NOT EXISTS (SELECT 1 FROM inventory.vehicle iv WHERE iv.vin = v.vin))`).map((r) => r.data),
   );
+
+  if (!staged.length) return new Map<string, typeof StoredVehicle.Type>();
 
   const realCandidates = staged.filter((v) => VehicleKey.isRealVin(v.vin));
 
-  if (!realCandidates.length) return new Map<string, typeof StoredVehicle.Type>();
+  const observedNonSynthetic = new Set(
+    priorRows
+      .filter((r) => r.observed && !VehicleKey.isSynthetic(r.vehicle.vin))
+      .map((r) => r.vehicle.vin),
+  );
 
   const approved = selectPromotions(
     staged,
-    yardSynth.map((r) => r.vehicle),
+    priorRows.map((r) => r.vehicle),
     { source: plan.source, code },
     indexVersion,
     yield* loadVinDecodes(realCandidates),
+    undefined,
+    observedNonSynthetic,
   );
 
   const promotedVins = new Set([...approved.values()].map((v) => v.vin));
 
-  if (yardSynth.some((r) => r.newer && promotedVins.has(r.vehicle.vin)))
+  if (priorRows.some((r) => r.newer && promotedVins.has(r.vehicle.vin)))
     return yield* conflict(
       "A newer observation already owns part of this census. Reconcile the commit claim before publishing.",
     );
@@ -285,6 +310,7 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (
       baselined: boolean;
       renamed: boolean;
       has_synthetic: boolean;
+      has_rekeyable: boolean;
       index_version: number;
     }>`SELECT
       EXISTS(SELECT 1 FROM inventory.yard_arrival_baseline WHERE source=${plan.source} AND location_code=${entry.code}) AS baselined,
@@ -295,15 +321,16 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (
           ? sql`EXISTS(SELECT 1 FROM inventory.vehicle WHERE source=${plan.source} AND location_code=${entry.code} AND vin >= ${nvRange.start} AND vin < ${nvRange.end})`
           : sql`false`
       } AS has_synthetic,
+      EXISTS(SELECT 1 FROM inventory.vehicle v WHERE v.source=${plan.source} AND v.location_code=${entry.code}
+        AND ${nonCanonicalLiveSql(sql)}) AS has_rekeyable,
       (SELECT index_version FROM inventory.publication_bootstrap) AS index_version`;
 
     if (!status) return yield* conflict("Unable to read the publishing yard's prior state.");
     const plannedFamilies = new Set<string>();
 
-    const approvedPromotions =
-      status.has_synthetic && nvRange !== null
-        ? yield* planYardPromotions(plan, entry.code, nvRange, status.index_version, now)
-        : new Map<string, typeof StoredVehicle.Type>();
+    const approvedPromotions = status.has_rekeyable
+      ? yield* planYardPromotions(plan, entry.code, nvRange, status.index_version, now)
+      : new Map<string, typeof StoredVehicle.Type>();
 
     let after = "";
     const batchLimit = 2_000;
