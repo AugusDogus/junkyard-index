@@ -1182,7 +1182,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                 };
 
                 const outcome = yield* runSource(
-                  INCREMENTAL_CURSOR_SOURCES.has(source)
+                  !useUnifiedEngine && INCREMENTAL_CURSOR_SOURCES.has(source)
                     ? {
                         ...runParams,
                         loadPreviousCursorRecord: () => loadPreviousCursorRecord(source),

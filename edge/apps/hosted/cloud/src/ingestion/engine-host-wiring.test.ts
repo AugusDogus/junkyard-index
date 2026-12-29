@@ -45,7 +45,10 @@ import { reconcileYardInventory } from "../publication/reconcile-yard.ts";
 import { runSourceDailyIngestion, type ProgressCheckpointStore } from "./census-driver.ts";
 import { IngestionDay, UNPLACED_LOCATION, type SourceRunOutcome } from "./contracts.ts";
 import { listSourceDays } from "./day-store.ts";
-import { loadEnginePriorRunSnapshot } from "./engine-prior-run.ts";
+import {
+  loadEnginePriorRunSnapshot,
+  MAX_WORKER_ENGINE_PRIOR_VEHICLES,
+} from "./engine-prior-run.ts";
 import {
   createEngineTransportRegistry,
   createR2EnginePartStore,
@@ -322,6 +325,8 @@ const EngineFetchPayloadJson = Schema.fromJsonString(
     transport: Schema.String,
     sessionId: Schema.optionalKey(Schema.String),
     url: Schema.String,
+    headers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+    followRedirects: Schema.optionalKey(Schema.Boolean),
   }),
 );
 
@@ -332,14 +337,20 @@ const ChunkSourcePayloadJson = Schema.fromJsonString(
 );
 
 describe("UNIFIED_ENGINE_LIVE_SOURCES routing allowlist", () => {
-  test("enables joliet only and leaves all other sources on legacy", () => {
-    expect([...UNIFIED_ENGINE_LIVE_SOURCES]).toEqual(["joliet"]);
+  test("enables joliet and the first cutover group (alshned, rustyhook, calton) while leaving other sources on legacy", () => {
+    expect([...UNIFIED_ENGINE_LIVE_SOURCES]).toEqual(["joliet", "alshned", "rustyhook", "calton"]);
     expect(isUnifiedEngineLiveSource("joliet")).toBe(true);
     expect(getUnifiedEngineSource("joliet")?.transport).toBe("proxy");
+    expect(isUnifiedEngineLiveSource("alshned")).toBe(true);
+    expect(getUnifiedEngineSource("alshned")?.transport).toBe("http");
+    expect(isUnifiedEngineLiveSource("rustyhook")).toBe(true);
+    expect(getUnifiedEngineSource("rustyhook")?.transport).toBe("http");
+    expect(isUnifiedEngineLiveSource("calton")).toBe(true);
+    expect(getUnifiedEngineSource("calton")?.transport).toBe("proxy");
     expect(isUnifiedEngineLiveSource("row52")).toBe(false);
     expect(getUnifiedEngineSource("row52")).toBeNull();
-    expect(isUnifiedEngineLiveSource("alshned")).toBe(false);
-    expect(isUnifiedEngineLiveSource("rustyhook")).toBe(false);
+    expect(isUnifiedEngineLiveSource("aero")).toBe(false);
+    expect(getUnifiedEngineSource("aero")).toBeNull();
   });
 });
 
@@ -3569,4 +3580,926 @@ describe("Unified engine host wiring PGlite integration", () => {
     expect(result.liveRows.filter((r) => r.location_code === yardA.def.code)).toHaveLength(10);
     expect(result.liveRows.filter((r) => r.location_code === yardB.def.code)).toHaveLength(1);
   });
+});
+
+describe("First live cutover group (alshned, rustyhook, calton)", () => {
+  const ALSHNED_ORIGIN = "https://alshnedauto.com";
+
+  const ALSHNED_FOOTER =
+    "<footer>Alshned Auto Parts | 1231 Hayes Blvd suite b, Bristol, Pennsylvania 19007, United States | +1 267-818-9509</footer>";
+
+  const makeAlshnedDoc = (canonical: string, inner: string) =>
+    `<!doctype html><html><head><link rel="canonical" href="${canonical}"></head><body>${inner}${ALSHNED_FOOTER}</body></html>`;
+
+  const makeAlshnedContact = () =>
+    makeAlshnedDoc(
+      `${ALSHNED_ORIGIN}/pages/contact`,
+      "<main>1231 Hayes Blvd suite b, Bristol, Pennsylvania 19007, United States</main>",
+    );
+
+  const makeAlshnedCatalog = (
+    cards: readonly { readonly handle: string; readonly title: string; readonly vendor: string }[],
+  ) =>
+    makeAlshnedDoc(
+      `${ALSHNED_ORIGIN}/collections/new-arrivals-1`,
+      `<span id="ProductCount">${cards.length} products</span><span id="ProductCountDesktop">${cards.length} products</span><ul id="product-grid">${cards
+        .map(
+          (c) =>
+            `<li class="grid__item"><a href="/products/${c.handle}">img</a><h3>${c.title}</h3><a href="/products/${c.handle}"><h3>${c.title}</h3></a><div class="caption-with-letter-spacing">${c.vendor}</div></li>`,
+        )
+        .join("")}</ul>`,
+    );
+
+  const makeAlshnedDetail = (input: {
+    readonly handle: string;
+    readonly title: string;
+    readonly vendor: string;
+    readonly vin: string;
+    readonly jsonVin?: string;
+    readonly stock?: string;
+  }) => {
+    const url = `${ALSHNED_ORIGIN}/products/${input.handle}`;
+
+    const jsonLd = JSON.stringify({
+      "@type": "Product",
+      name: input.title,
+      url,
+      description: `VIN: ${input.jsonVin ?? input.vin}\nExterior Color: Black`,
+      brand: { name: input.vendor },
+      image: [`${ALSHNED_ORIGIN}/cdn/shop/files/${input.handle}.jpg?v=12345`],
+      offers: [
+        {
+          availability: "https://schema.org/InStock",
+          url: `${url}?variant=1`,
+          sku: input.stock ?? "SKU-1",
+        },
+      ],
+    });
+
+    return makeAlshnedDoc(
+      url,
+      `<script type="application/ld+json">${jsonLd}</script><div class="product__description"><h2>${input.title}</h2>\n<p>VIN: ${input.vin}<br>Exterior Color: Black<br>Engine: 3.6L V6<br>Transmission: Automatic</p></div>`,
+    );
+  };
+
+  test("alshned routes via HTTP worker /engine/fetch with bot UA + followRedirects:false, defers 503 cleanly, and publishes Bristol through publishSourceCensus", async () => {
+    const alshnedYard: CensusYard = {
+      source: "alshned",
+      code: "bristol",
+      name: "Alshned Auto Parts - Bristol",
+      operator: "Alshned Auto Parts",
+      address: "1231 Hayes Blvd suite b",
+      city: "Bristol",
+      state: "PA",
+      postalCode: "19007",
+      lat: 40.120438479353,
+      lng: -74.856847323102,
+      websiteUrl: ALSHNED_ORIGIN,
+      phone: "2678189509",
+      email: null,
+    };
+
+    const continuingVin = "1G4ZP5SS8HU100001";
+    const departedVin = "1HGCV1F34JA100009";
+
+    const card = {
+      handle: "donor-vehicle-2017-buick-lacrosse-black",
+      title: "Donor vehicle 2017 Buick LaCrosse Black",
+      vendor: "Buick",
+    };
+
+    const pagesByUrl = new Map<string, string>([
+      [`${ALSHNED_ORIGIN}/pages/contact`, makeAlshnedContact()],
+      [`${ALSHNED_ORIGIN}/collections/new-arrivals-1`, makeAlshnedCatalog([card])],
+      [
+        `${ALSHNED_ORIGIN}/products/${card.handle}`,
+        makeAlshnedDetail({ ...card, vin: continuingVin, stock: "AL-1001" }),
+      ],
+    ]);
+
+    const priorVehicles = [
+      makeTestVehicle("alshned", alshnedYard, continuingVin, 1, {
+        year: 2017,
+        make: "Buick",
+        model: "LaCrosse Black",
+      }),
+      makeTestVehicle("alshned", alshnedYard, departedVin, 2, {
+        year: 2018,
+        make: "Honda",
+        model: "Accord",
+      }),
+    ];
+
+    const httpFetchCalls: Array<{
+      readonly url: string;
+      readonly transport: string;
+      readonly followRedirects: boolean | undefined;
+      readonly userAgent: string | undefined;
+      readonly sessionId: string | undefined;
+    }> = [];
+
+    const containerCalls: string[] = [];
+    const legacyCalls: string[] = [];
+    const stoppedSlots: string[] = [];
+
+    const db = PgliteClient.layer({});
+    const r2 = createMemoryR2Bucket();
+
+    const configLayer = ConfigProvider.layer(
+      ConfigProvider.fromUnknown({
+        INGESTION_CONTAINER_SECRET: "test-secret",
+        INGESTION_ENABLED_SOURCES: "alshned",
+      }),
+    );
+
+    const passResult = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        yield* seedYardWithVehicles({ yard: alshnedYard, vehicles: priorVehicles });
+        yield* seedSourceCensusBaseline({
+          source: "alshned",
+          runId: "seed-alshned",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: priorVehicles.length,
+          sha256: "a".repeat(64),
+          yards: [{ code: "bristol", accepted: priorVehicles.length }],
+        });
+
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+        const pass = yield* runDuePass(
+          { day: DAY, requestedSources: ["alshned"], republish: false },
+          dbLayer,
+          () => {
+            legacyCalls.push("http");
+
+            return Effect.succeed({ status: 500, text: "unexpected legacy http" });
+          },
+          () => {
+            legacyCalls.push("container");
+
+            return Effect.succeed({ status: 500, text: "unexpected legacy container" });
+          },
+          (slotName) =>
+            Effect.sync(() => {
+              stoppedSlots.push(slotName);
+            }),
+          () => Effect.void,
+          () => Effect.void,
+          () => Effect.succeed(true),
+          () => Effect.succeed({ status: "missing" as const }),
+          (source) => createSourceProgressStore(r2.bucket, source),
+          { load: () => Effect.succeed({ status: "missing" as const }), save: () => Effect.void },
+          { load: () => Effect.succeed({ status: "missing" as const }), merge: () => Effect.void },
+          { load: () => Effect.succeed([]), merge: () => Effect.void },
+          { load: () => Effect.succeed({ status: "missing" as const }), merge: () => Effect.void },
+          { load: () => Effect.succeed({}), save: () => Effect.void },
+          () => Effect.succeed({}),
+          () => Effect.void,
+          () => Effect.succeed(false),
+          {
+            engineBucket: r2.bucket,
+            callContainerHealth: (slotName) => {
+              containerCalls.push(`health:${slotName}`);
+
+              return Effect.succeed({ status: 500, text: "alshned must not warm container" });
+            },
+            callContainerEngineFetch: (slotName) => {
+              containerCalls.push(`fetch:${slotName}`);
+
+              return Effect.succeed({ status: 500, text: "alshned must not use container" });
+            },
+            callHttpWorkerEngineFetch: (body) => {
+              const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+
+              httpFetchCalls.push({
+                url: req.url,
+                transport: req.transport,
+                followRedirects: req.followRedirects,
+                userAgent: req.headers?.["user-agent"],
+                sessionId: req.sessionId,
+              });
+
+              const html = pagesByUrl.get(req.url) ?? "";
+
+              return Effect.succeed({
+                status: 200,
+                text: JSON.stringify({
+                  ok: true,
+                  status: 200,
+                  finalUrl: req.url,
+                  headers: { "content-type": "text/html; charset=utf-8" },
+                  setCookies: [],
+                  body: html,
+                  bodyEncoding: "utf8",
+                  bytes: Buffer.byteLength(html),
+                }),
+              });
+            },
+          },
+        );
+
+        const liveRows = yield* sql<{ readonly vin: string; readonly location_code: string }>`
+          SELECT vin, location_code FROM inventory.vehicle
+          WHERE source = 'alshned' AND missing_since_at IS NULL
+          ORDER BY vin`;
+
+        const departures = yield* sql<{ readonly vin: string }>`
+          SELECT vin FROM inventory.vehicle_departure WHERE source = 'alshned'`;
+
+        return { pass, liveRows, departures, r2Keys: r2.keys() };
+      }).pipe(Effect.provide(Layer.mergeAll(db, configLayer))),
+    );
+
+    const outcome = passResult.pass.outcomes.find((o) => o.source === "alshned");
+    expect(outcome?.status).toBe("published");
+    expect(outcome?.accepted).toBe(1);
+    expect(passResult.liveRows).toEqual([{ vin: continuingVin, location_code: "bristol" }]);
+    expect(passResult.departures).toEqual([{ vin: departedVin }]);
+    expect(passResult.r2Keys.filter((k) => k.startsWith(`engine-parts/${DAY}/alshned/`))).toEqual(
+      [],
+    );
+
+    // Pure HTTP worker routing only: zero container calls, zero legacy calls, exact bot UA + followRedirects:false.
+    expect(containerCalls).toEqual([]);
+    expect(legacyCalls).toEqual([]);
+    expect(stoppedSlots).toEqual([]);
+    expect(httpFetchCalls).toHaveLength(3);
+    expect(httpFetchCalls.every((c) => c.transport === "http")).toBe(true);
+    expect(httpFetchCalls.every((c) => c.followRedirects === false)).toBe(true);
+    expect(httpFetchCalls.every((c) => c.userAgent === "JunkyardIndex/1.0")).toBe(true);
+    expect(httpFetchCalls.every((c) => c.sessionId === undefined)).toBe(true);
+
+    // Verify 503 deferral (deferrableStatuses: [503]) preserves 0 failed_attempts on alshned.
+    const registered = getUnifiedEngineSource("alshned");
+    expect(registered).not.toBeNull();
+
+    if (registered === null) throw new Error("Expected alshned registered.");
+
+    const deferR2 = createMemoryR2Bucket();
+
+    const deferAdapter = createRemoteEngineFetchAdapter("http", (body) => {
+      const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+
+      return Effect.succeed({
+        status: 200,
+        text: JSON.stringify({
+          ok: true,
+          status: 503,
+          finalUrl: req.url,
+          headers: { "content-type": "text/html" },
+          setCookies: [],
+          body: "Service Unavailable",
+          bodyEncoding: "utf8",
+          bytes: 19,
+        }),
+      });
+    });
+
+    const deferChunk = await Effect.runPromise(
+      createUnifiedEngineChunkRunner({
+        registered,
+        bucket: deferR2.bucket,
+        transports: createEngineTransportRegistry({ httpAdapter: deferAdapter }),
+        loadPriorRun: () =>
+          Effect.succeed({
+            priorCountsByYard: new Map([["bristol", 47]]),
+            priorVehiclesByYard: new Map(),
+          }),
+        sleep: () => Effect.void,
+      }).runChunk({
+        source: "alshned",
+        day: DAY,
+        runId: "run-alshned-503-defer",
+      }),
+    );
+
+    expect(deferChunk.status).toBe("paused");
+    expect(deferChunk.terminal).toBe(false);
+    expect(deferChunk.retryAfterMs).toBeGreaterThanOrEqual(60_000);
+    expect(deferChunk.deferral?.kind).toBe("transient");
+  }, 20_000);
+
+  test("rustyhook routes via HTTP worker /engine/fetch, defers 403 cleanly, and publishes a 1-page 4-car catalog over 21 prior cars through publishSourceCensus", async () => {
+    const RUSTY_ORIGIN = "http://salvage.rustyhooktowing.com";
+
+    const RUSTY_HEADER =
+      "<div>Rusty Hook Auto Salvage in Pittsburgh 3015 Mt. Troy Rd. Pittsburgh, PA 15212</div><div>Pittsburgh Yard Loose Parts</div>";
+
+    const rustyYard: CensusYard = {
+      source: "rustyhook",
+      code: "pittsburgh",
+      name: "Rusty Hook Auto Salvage Pittsburgh",
+      operator: "Rusty Hook Auto Salvage",
+      address: "3015 Mt. Troy Rd.",
+      city: "Pittsburgh",
+      state: "PA",
+      postalCode: "15212",
+      lat: 40.47834,
+      lng: -79.98681,
+      websiteUrl: `${RUSTY_ORIGIN}/`,
+      phone: "412-657-9522",
+      email: null,
+    };
+
+    const priorVehicles = Array.from({ length: 21 }, (_, idx) =>
+      makeTestVehicle("rustyhook", rustyYard, makeValidVin("1RHKP", idx + 1), idx + 1, {
+        year: 2016,
+        make: "Ford",
+        model: "Focus",
+      }),
+    );
+
+    // Part 1: Verify runDuePass routes rustyhook through HTTP worker /engine/fetch and defers HTTP 403 with 0 failed_attempts.
+    const dbDefer = PgliteClient.layer({});
+    const r2Defer = createMemoryR2Bucket();
+
+    const httpCalls: Array<{
+      readonly url: string;
+      readonly transport: string;
+      readonly followRedirects: boolean | undefined;
+    }> = [];
+
+    const containerCalls: string[] = [];
+    const legacyCalls: string[] = [];
+
+    const configLayer = ConfigProvider.layer(
+      ConfigProvider.fromUnknown({
+        INGESTION_CONTAINER_SECRET: "test-secret",
+        INGESTION_ENABLED_SOURCES: "rustyhook",
+      }),
+    );
+
+    const deferPass = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        yield* seedYardWithVehicles({ yard: rustyYard, vehicles: priorVehicles });
+        yield* seedSourceCensusBaseline({
+          source: "rustyhook",
+          runId: "seed-rustyhook-403",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: priorVehicles.length,
+          sha256: "b".repeat(64),
+          yards: [{ code: "pittsburgh", accepted: priorVehicles.length }],
+        });
+
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+        const pass = yield* runDuePass(
+          { day: DAY, requestedSources: ["rustyhook"], republish: false },
+          dbLayer,
+          () => {
+            legacyCalls.push("http");
+
+            return Effect.succeed({ status: 500, text: "unexpected legacy http" });
+          },
+          () => {
+            legacyCalls.push("container");
+
+            return Effect.succeed({ status: 500, text: "unexpected legacy container" });
+          },
+          () => Effect.void,
+          () => Effect.void,
+          () => Effect.void,
+          () => Effect.succeed(true),
+          () => Effect.succeed({ status: "missing" as const }),
+          (source) => createSourceProgressStore(r2Defer.bucket, source),
+          { load: () => Effect.succeed({ status: "missing" as const }), save: () => Effect.void },
+          { load: () => Effect.succeed({ status: "missing" as const }), merge: () => Effect.void },
+          { load: () => Effect.succeed([]), merge: () => Effect.void },
+          { load: () => Effect.succeed({ status: "missing" as const }), merge: () => Effect.void },
+          { load: () => Effect.succeed({}), save: () => Effect.void },
+          () => Effect.succeed({}),
+          () => Effect.void,
+          () => Effect.succeed(false),
+          {
+            engineBucket: r2Defer.bucket,
+            callContainerHealth: () => {
+              containerCalls.push("health");
+
+              return Effect.succeed({ status: 500, text: "rustyhook must not warm container" });
+            },
+            callContainerEngineFetch: () => {
+              containerCalls.push("fetch");
+
+              return Effect.succeed({ status: 500, text: "rustyhook must not use container" });
+            },
+            callHttpWorkerEngineFetch: (body) => {
+              const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+
+              httpCalls.push({
+                url: req.url,
+                transport: req.transport,
+                followRedirects: req.followRedirects,
+              });
+
+              return Effect.succeed({
+                status: 200,
+                text: JSON.stringify({
+                  ok: true,
+                  status: 403,
+                  finalUrl: req.url,
+                  headers: { "content-type": "text/html" },
+                  setCookies: [],
+                  body: "Forbidden",
+                  bodyEncoding: "utf8",
+                  bytes: 9,
+                }),
+              });
+            },
+          },
+        );
+
+        const [dayRow] = yield* listSourceDays(DAY);
+
+        return { pass, dayRow };
+      }).pipe(Effect.provide(Layer.mergeAll(dbDefer, configLayer))),
+    );
+
+    const deferOutcome = deferPass.pass.outcomes.find((o) => o.source === "rustyhook");
+    expect(deferOutcome?.status).toBe("held");
+    expect(isCheckpointResumeError(deferOutcome?.error ?? null)).toBe(true);
+    expect(deferPass.dayRow?.failedAttempts).toBe(0);
+    expect(containerCalls).toEqual([]);
+    expect(legacyCalls).toEqual([]);
+    expect(httpCalls).toEqual([
+      { url: `${RUSTY_ORIGIN}/`, transport: "http", followRedirects: false },
+    ]);
+
+    // Part 2: 1-page 4-car catalog (no pagination headers) publishes cleanly over 21 prior cars.
+    const fourLive = priorVehicles.slice(0, 4);
+
+    const catalogHtml = `<html><body>${RUSTY_HEADER}${fourLive
+      .map(
+        (_, idx) => `<h3><a href="index.php?E=Detail&amp;ID=${3 - idx}">2016 Ford Focus</a></h3>`,
+      )
+      .join("")}</body></html>`;
+
+    const detailByUrl = new Map<string, string>(
+      fourLive.map((v, idx) => {
+        const id = 3 - idx;
+
+        const rows = [
+          ["VIN", v.vin],
+          ["Stock Number", `RH-${id}`],
+          ["Year", "2016"],
+          ["Make", "Ford"],
+          ["Model", "Focus"],
+          ["Exterior Color", "Blue"],
+          ["Engine", "2.0L"],
+          ["Transmission", "Auto"],
+          ["Car Notes", "Parting out cleanly."],
+        ]
+          .map(([k, val]) => `<tr><td><h3>${k}</h3></td></tr><tr><td>${val}</td></tr>`)
+          .join("");
+
+        return [
+          `${RUSTY_ORIGIN}/index.php?E=Detail&ID=${id}`,
+          `<html><body>${RUSTY_HEADER}<h2>2016 Ford Focus</h2><table>${rows}</table><img src="Salvage/${v.vin}/Images/Main.jpg"></body></html>`,
+        ];
+      }),
+    );
+
+    const dbPub = PgliteClient.layer({});
+    const r2Pub = createMemoryR2Bucket();
+    const registered = getUnifiedEngineSource("rustyhook");
+    expect(registered).not.toBeNull();
+
+    if (registered === null) throw new Error("Expected rustyhook registered.");
+
+    const httpAdapter = createRemoteEngineFetchAdapter("http", (body) => {
+      const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+      expect(req.transport).toBe("http");
+      expect(req.followRedirects).toBe(false);
+
+      const html = req.url === `${RUSTY_ORIGIN}/` ? catalogHtml : (detailByUrl.get(req.url) ?? "");
+
+      return Effect.succeed({
+        status: 200,
+        text: JSON.stringify({
+          ok: true,
+          status: 200,
+          finalUrl: req.url,
+          headers: { "content-type": "text/html; charset=utf-8" },
+          setCookies: [],
+          body: html,
+          bodyEncoding: "utf8",
+          bytes: Buffer.byteLength(html),
+        }),
+      });
+    });
+
+    const pubResult = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        yield* seedYardWithVehicles({ yard: rustyYard, vehicles: priorVehicles });
+        yield* seedSourceCensusBaseline({
+          source: "rustyhook",
+          runId: "seed-rustyhook-pub",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: priorVehicles.length,
+          sha256: "c".repeat(64),
+          yards: [{ code: "pittsburgh", accepted: priorVehicles.length }],
+        });
+
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+        const outcome: SourceRunOutcome = yield* runSourceDailyIngestion({
+          source: "rustyhook",
+          day: DAY,
+          runId: "run-rustyhook-4car",
+          runner: createUnifiedEngineChunkRunner({
+            registered,
+            bucket: r2Pub.bucket,
+            transports: createEngineTransportRegistry({ httpAdapter }),
+            loadPriorRun: () =>
+              loadEnginePriorRunSnapshot("rustyhook").pipe(Effect.provide(dbLayer)),
+            sleep: () => Effect.void,
+          }),
+          progressStore: createSourceProgressStore(r2Pub.bucket, "rustyhook"),
+        });
+
+        const liveRows = yield* sql<{ readonly vin: string; readonly location_code: string }>`
+          SELECT vin, location_code FROM inventory.vehicle
+          WHERE source = 'rustyhook' AND missing_since_at IS NULL
+          ORDER BY vin`;
+
+        const departures = yield* sql<{ readonly vin: string }>`
+          SELECT vin FROM inventory.vehicle_departure WHERE source = 'rustyhook'`;
+
+        return { outcome, liveRows, departures, r2Keys: r2Pub.keys() };
+      }).pipe(Effect.provide(dbPub)),
+    );
+
+    expect(pubResult.outcome.status).toBe("published");
+    expect(pubResult.outcome.accepted).toBe(4);
+    expect(pubResult.liveRows.map((r) => r.vin)).toEqual(fourLive.map((v) => v.vin).sort());
+    expect(pubResult.liveRows.every((r) => r.location_code === "pittsburgh")).toBe(true);
+    expect(pubResult.departures).toHaveLength(17);
+    expect(pubResult.r2Keys.filter((k) => k.startsWith(`engine-parts/${DAY}/rustyhook/`))).toEqual(
+      [],
+    );
+  }, 20_000);
+
+  test("calton routes via pool-large container proxy + warmup without touching legacy terminal cursors, streams R2 parts, and publishes >=4,183 vehicles cleanly", async () => {
+    expect(MAX_WORKER_ENGINE_PRIOR_VEHICLES).toBe(15_000);
+
+    const CALTON_ORIGIN = "https://caltonautoparts.com";
+
+    const caltonDoc = (path: string, body: string) =>
+      `<!doctype html><html><head><link rel="canonical" href="${CALTON_ORIGIN}${path}" /><script>var urgid='MM28';</script></head><body><div>Calton Auto Parts Recyclers 7491 Washington Blvd Elkridge MD 21075</div>${body}</body></html>`;
+
+    const caltonCard = (stock: string, vin: string, model: string) => {
+      const href = `${CALTON_ORIGIN}/parts/CHEVROLET/${model}/${stock}/2012`;
+      const img = `https://da8h1v3w8q6n5.cloudfront.net/mm28/images/${stock}/${stock}_1.jpg`;
+
+      return `<div id="${stock}" class="aps-la-card-premium"><div class="aps-la-img-wrap-premium"><img src="${img}" class="aps-la-img-premium" /></div><a href="${href}" class="aps-la-card-link-premium"><div class="aps-la-content-premium aps-la-car-details"><h3 class="aps-la-title-premium">CHEVROLET ${model}</h3><p class="aps-la-subtitle-premium--vin">VIN: ${vin}</p><div class="aps-la-right-val-premium"><span class="aps-la-field-label">Year</span>2012</div><div class="aps-la-stat-premium aps-la-stat--stock"><div class="aps-la-stat-label">Stock</div><div class="aps-la-stat-value">${stock}</div></div></div></a><a href="${href}" class="aps-la-parts-btn">See Parts</a></div>`;
+    };
+
+    const caltonYard: CensusYard = {
+      source: "calton",
+      code: "elkridge",
+      name: "Calton Auto Parts Recyclers",
+      operator: "Calton Auto Parts Recyclers",
+      address: "7491 Washington Blvd",
+      city: "Elkridge",
+      state: "MD",
+      postalCode: "21075",
+      lat: 39.1794853,
+      lng: -76.7697906,
+      websiteUrl: `${CALTON_ORIGIN}/`,
+      phone: "410-799-1320",
+      email: null,
+    };
+
+    // Part 1: Verify runDuePass assigns calton to pool-large-1, warms container first,
+    // forwards proxy transport + sticky session + Referer/Sec-Fetch-Site headers, stops slot,
+    // and never touches legacy loadPreviousCursorRecord or saveTerminalCursor.
+    const dbPass = PgliteClient.layer({});
+    const r2Pass = createMemoryR2Bucket();
+    const events: string[] = [];
+    const seenSessionIds = new Set<string>();
+
+    const proxyHeaders: Array<{
+      readonly referer: string | undefined;
+      readonly secFetchSite: string | undefined;
+    }> = [];
+
+    let legacyTerminalLoads = 0;
+    let legacyTerminalSaves = 0;
+    const legacyCalls: string[] = [];
+    const httpEngineCalls: string[] = [];
+
+    const configLayer = ConfigProvider.layer(
+      ConfigProvider.fromUnknown({
+        INGESTION_CONTAINER_SECRET: "test-secret",
+        INGESTION_ENABLED_SOURCES: "calton",
+      }),
+    );
+
+    const passCheck = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        yield* seedYardWithVehicles({
+          yard: caltonYard,
+          vehicles: [makeTestVehicle("calton", caltonYard, makeValidVin("1CALP", 1), 1)],
+        });
+        yield* seedSourceCensusBaseline({
+          source: "calton",
+          runId: "seed-calton-pass",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: 1,
+          sha256: "d".repeat(64),
+          yards: [{ code: "elkridge", accepted: 1 }],
+        });
+
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+        const pass = yield* runDuePass(
+          { day: DAY, requestedSources: ["calton"], republish: false },
+          dbLayer,
+          () => {
+            legacyCalls.push("http");
+
+            return Effect.succeed({ status: 500, text: "unexpected legacy http" });
+          },
+          () => {
+            legacyCalls.push("container");
+
+            return Effect.succeed({ status: 500, text: "unexpected legacy container" });
+          },
+          (slotName) =>
+            Effect.sync(() => {
+              events.push(`stop:${slotName}`);
+            }),
+          () => Effect.void,
+          () => Effect.void,
+          () =>
+            Effect.sync(() => {
+              legacyTerminalSaves += 1;
+
+              return true;
+            }),
+          () =>
+            Effect.sync(() => {
+              legacyTerminalLoads += 1;
+
+              return { status: "missing" as const };
+            }),
+          (source) => createSourceProgressStore(r2Pass.bucket, source),
+          { load: () => Effect.succeed({ status: "missing" as const }), save: () => Effect.void },
+          { load: () => Effect.succeed({ status: "missing" as const }), merge: () => Effect.void },
+          { load: () => Effect.succeed([]), merge: () => Effect.void },
+          { load: () => Effect.succeed({ status: "missing" as const }), merge: () => Effect.void },
+          { load: () => Effect.succeed({}), save: () => Effect.void },
+          () => Effect.succeed({}),
+          () => Effect.void,
+          () => Effect.succeed(false),
+          {
+            engineBucket: r2Pass.bucket,
+            callHttpWorkerEngineFetch: () => {
+              httpEngineCalls.push("http");
+
+              return Effect.succeed({ status: 500, text: "calton must not use HTTP worker" });
+            },
+            callContainerHealth: (slotName) =>
+              Effect.sync(() => {
+                events.push(`health:${slotName}`);
+
+                return { status: 200, text: JSON.stringify({ ready: true }) };
+              }),
+            callContainerEngineFetch: (slotName, body) => {
+              const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+              events.push(`fetch:${slotName}:${req.transport}:${req.url}`);
+
+              if (req.sessionId !== undefined) seenSessionIds.add(req.sessionId);
+
+              proxyHeaders.push({
+                referer: req.headers?.referer,
+                secFetchSite: req.headers?.["sec-fetch-site"],
+              });
+
+              if (req.url === `${CALTON_ORIGIN}/parts/`) {
+                const html = caltonDoc(
+                  "/parts/",
+                  `<div class="iisMakesMenu"><a href="${CALTON_ORIGIN}/parts/CHEVROLET" class="aps-make-link"><span class="aps-make-link__label">CHEVROLET</span><span class="aps-make-link__count">4250</span></a></div>`,
+                );
+
+                return Effect.succeed({
+                  status: 200,
+                  text: JSON.stringify({
+                    ok: true,
+                    status: 200,
+                    finalUrl: req.url,
+                    headers: { "content-type": "text/html; charset=utf-8" },
+                    setCookies: [],
+                    body: html,
+                    bodyEncoding: "utf8",
+                    bytes: Buffer.byteLength(html),
+                  }),
+                });
+              }
+
+              // Mid-crawl 403 triggers clean Defer on page 2 after 1 spacing interval.
+              return Effect.succeed({
+                status: 200,
+                text: JSON.stringify({
+                  ok: true,
+                  status: 403,
+                  finalUrl: req.url,
+                  headers: { "content-type": "text/html" },
+                  setCookies: [],
+                  body: "Blocked",
+                  bodyEncoding: "utf8",
+                  bytes: 7,
+                }),
+              });
+            },
+          },
+        );
+
+        const [dayRow] = yield* listSourceDays(DAY);
+
+        return { pass, dayRow, r2Keys: r2Pass.keys() };
+      }).pipe(Effect.provide(Layer.mergeAll(dbPass, configLayer))),
+    );
+
+    const caltonPassOutcome = passCheck.pass.outcomes.find((o) => o.source === "calton");
+    expect(caltonPassOutcome?.status).toBe("held");
+    expect(isCheckpointResumeError(caltonPassOutcome?.error ?? null)).toBe(true);
+    expect(passCheck.dayRow?.failedAttempts).toBe(0);
+    expect(events[0]).toBe("health:pool-large-1");
+    expect(events[1]).toBe(`fetch:pool-large-1:proxy:${CALTON_ORIGIN}/parts/`);
+    expect(events[2]).toBe(`fetch:pool-large-1:proxy:${CALTON_ORIGIN}/parts/CHEVROLET`);
+    expect(events.at(-1)).toBe("stop:pool-large-1");
+    expect(seenSessionIds.size).toBe(1);
+    expect(proxyHeaders.every((h) => h.referer === `${CALTON_ORIGIN}/`)).toBe(true);
+    expect(proxyHeaders.every((h) => h.secFetchSite === "same-origin")).toBe(true);
+    expect(legacyCalls).toEqual([]);
+    expect(httpEngineCalls).toEqual([]);
+    expect(legacyTerminalLoads).toBe(0);
+    expect(legacyTerminalSaves).toBe(0);
+    expect(
+      passCheck.r2Keys.some(
+        (k) => k.startsWith(`engine-parts/${DAY}/calton/`) && k.includes("cursor-"),
+      ),
+    ).toBe(true);
+
+    // Part 2: Full end-to-end CALTON_SOURCE publication with 4,250 cars (>= initialMinimumCount 4,183)
+    // across 5 models (850 each), exercising multi-part R2 vehicle streaming and clean publishSourceCensus.
+    const models = ["IMPALA", "MALIBU", "CRUZE", "COBALT", "EQUINOX"] as const;
+    const perModel = 850;
+    const totalCars = models.length * perModel;
+
+    const modelHtmlByUrl = new Map<string, string>();
+    let carIndex = 0;
+
+    for (const model of models) {
+      const cards: string[] = [];
+
+      for (let i = 0; i < perModel; i += 1) {
+        carIndex += 1;
+        const vin = makeValidVin("1CALT", carIndex);
+        const stock = `C${String(carIndex).padStart(5, "0")}`;
+        cards.push(caltonCard(stock, vin, model));
+      }
+
+      modelHtmlByUrl.set(
+        `${CALTON_ORIGIN}/parts/CHEVROLET/${model}`,
+        caltonDoc(
+          `/parts/CHEVROLET/${model}`,
+          `<div id="iiscont"><div class="aps-la-grid">${cards.join("")}</div></div>`,
+        ),
+      );
+    }
+
+    const pagesByUrl = new Map<string, string>([
+      [
+        `${CALTON_ORIGIN}/`,
+        caltonDoc(
+          "/",
+          `<div class="aps-latest-arrivals"><p class="aps-la-no-results">No vehicles found.</p></div>`,
+        ),
+      ],
+      [
+        `${CALTON_ORIGIN}/parts/`,
+        caltonDoc(
+          "/parts/",
+          `<div class="iisMakesMenu"><a href="${CALTON_ORIGIN}/parts/CHEVROLET" class="aps-make-link"><span class="aps-make-link__label">CHEVROLET</span><span class="aps-make-link__count">${totalCars}</span></a></div>`,
+        ),
+      ],
+      [
+        `${CALTON_ORIGIN}/parts/CHEVROLET`,
+        caltonDoc(
+          "/parts/CHEVROLET",
+          `<div id="menumodellist">${models
+            .map(
+              (m) =>
+                `<a href="${CALTON_ORIGIN}/parts/CHEVROLET/${m}" class="aps-model-link"><span class="aps-make-link__label">${m}</span><span class="aps-make-link__count">${perModel}</span></a>`,
+            )
+            .join("")}</div>`,
+        ),
+      ],
+      ...modelHtmlByUrl,
+    ]);
+
+    const dbFull = PgliteClient.layer({});
+    const r2Full = createMemoryR2Bucket();
+    const observedVehicleParts = new Set<string>();
+
+    const trackedBucket: HandoffBucket = {
+      ...r2Full.bucket,
+      put: (key, value, options) => {
+        if (key.includes("/vehicles-")) observedVehicleParts.add(key);
+
+        return r2Full.bucket.put(key, value, options);
+      },
+    };
+
+    const registered = getUnifiedEngineSource("calton");
+    expect(registered).not.toBeNull();
+
+    if (registered === null) throw new Error("Expected calton registered.");
+
+    const proxyAdapter = createRemoteEngineFetchAdapter(
+      "proxy",
+      (body) => {
+        const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+        expect(req.transport).toBe("proxy");
+        expect(req.sessionId).toBe("calton-e2e");
+
+        const html = pagesByUrl.get(req.url) ?? "";
+
+        return Effect.succeed({
+          status: 200,
+          text: JSON.stringify({
+            ok: true,
+            status: 200,
+            finalUrl: req.url,
+            headers: { "content-type": "text/html; charset=utf-8" },
+            setCookies: [],
+            body: html,
+            bodyEncoding: "utf8",
+            bytes: Buffer.byteLength(html),
+          }),
+        });
+      },
+      { sessionId: "calton-e2e" },
+    );
+
+    const fullResult = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        yield* seedYardWithVehicles({
+          yard: caltonYard,
+          vehicles: [makeTestVehicle("calton", caltonYard, makeValidVin("1CALT", 1), 1)],
+        });
+        yield* seedSourceCensusBaseline({
+          source: "calton",
+          runId: "seed-calton-full",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: 1,
+          sha256: "e".repeat(64),
+          yards: [{ code: "elkridge", accepted: 1 }],
+        });
+
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+        const outcome: SourceRunOutcome = yield* runSourceDailyIngestion({
+          source: "calton",
+          day: DAY,
+          runId: "run-calton-full",
+          runner: createUnifiedEngineChunkRunner({
+            registered,
+            bucket: trackedBucket,
+            transports: createEngineTransportRegistry({ proxyAdapter }),
+            loadPriorRun: () => loadEnginePriorRunSnapshot("calton").pipe(Effect.provide(dbLayer)),
+            sleep: () => Effect.void,
+          }),
+          progressStore: createSourceProgressStore(trackedBucket, "calton"),
+        });
+
+        const [liveCount] = yield* sql<{ readonly n: number }>`
+          SELECT count(*)::int AS n FROM inventory.vehicle
+          WHERE source = 'calton' AND location_code = 'elkridge' AND missing_since_at IS NULL`;
+
+        return { outcome, liveCount: liveCount?.n ?? 0, r2Keys: r2Full.keys() };
+      }).pipe(Effect.provide(dbFull)),
+    );
+
+    expect(fullResult.outcome.status).toBe("published");
+    expect(fullResult.outcome.accepted).toBe(totalCars);
+    expect(fullResult.liveCount).toBe(totalCars);
+    // 4,250 cars chunked at 1,000 vehicles/part produces >= 5 gzipped R2 vehicle parts.
+    expect(observedVehicleParts.size).toBeGreaterThanOrEqual(5);
+    // All engine-parts/ keys cleaned up after publish.
+    expect(fullResult.r2Keys.filter((k) => k.startsWith(`engine-parts/${DAY}/calton/`))).toEqual(
+      [],
+    );
+  }, 30_000);
 });

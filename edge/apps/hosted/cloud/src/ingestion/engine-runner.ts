@@ -36,7 +36,10 @@ import {
   type TransportRawResponse,
   type TransportRegistry,
 } from "@junkyard-index/crawlers/engine/transport";
+import { ALSHNED_SOURCE } from "@junkyard-index/crawlers/sources/alshned";
+import { CALTON_SOURCE } from "@junkyard-index/crawlers/sources/calton";
 import { JOLIET_SOURCE } from "@junkyard-index/crawlers/sources/joliet";
+import { RUSTYHOOK_SOURCE } from "@junkyard-index/crawlers/sources/rustyhook";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Cause, Clock, Effect, Option, Schema } from "effect";
 import type {
@@ -71,7 +74,12 @@ function isCorruptOrMissingPartStoreError(err: PartStoreError): boolean {
  * engine (`@junkyard-index/crawlers`). Every other source remains on its
  * existing legacy ingestion path untouched.
  */
-export const UNIFIED_ENGINE_LIVE_SOURCES = ["joliet"] as const satisfies readonly IngestionSource[];
+export const UNIFIED_ENGINE_LIVE_SOURCES = [
+  "joliet",
+  "alshned",
+  "rustyhook",
+  "calton",
+] as const satisfies readonly IngestionSource[];
 
 export type UnifiedEngineLiveSource = (typeof UNIFIED_ENGINE_LIVE_SOURCES)[number];
 
@@ -103,6 +111,9 @@ const UNIFIED_ENGINE_SOURCE_REGISTRY: Readonly<
   Record<UnifiedEngineLiveSource, RegisteredEngineSource>
 > = {
   joliet: registerEngineSource(JOLIET_SOURCE),
+  alshned: registerEngineSource(ALSHNED_SOURCE),
+  rustyhook: registerEngineSource(RUSTYHOOK_SOURCE),
+  calton: registerEngineSource(CALTON_SOURCE),
 };
 
 export function isUnifiedEngineLiveSource(
