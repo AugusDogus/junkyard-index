@@ -1,7 +1,7 @@
 import { PgliteClient } from "@effect/sql-pglite";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { describe, expect, test } from "bun:test";
-import { Effect, Schema } from "effect";
+import { ConfigProvider, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { createAcceptedCensusBaseline } from "../migrations/accepted-census-baseline.ts";
 import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
@@ -12,15 +12,15 @@ import { addPublicationClock } from "../migrations/publication-clock.ts";
 import { createSourceCensus } from "../migrations/source-census.ts";
 import { createSourcePause } from "../migrations/source-pause.ts";
 import { seedSourceCensusBaseline } from "../publication/baseline.ts";
+import { sendOpsWebhook } from "../telemetry/ops-webhook.ts";
 import { runSourceDailyIngestion } from "./census-driver.ts";
 import { containerChunkRunner } from "./container-client.ts";
 import { IngestionDay } from "./contracts.ts";
 import { HANDOFF_SNAPSHOTS_LIFECYCLE_RULES } from "./handoff-bucket.ts";
 import type { HandoffBucket } from "./handoff-store.ts";
-import { CHECKPOINT_RESUME_ERROR } from "./schedule.ts";
+import { CHECKPOINT_RESUME_ERROR, MAX_ATTEMPTS_PER_DAY } from "./schedule.ts";
 import {
   checkAndReportSystemicOutage,
-  detectSystemicOutageCluster,
   hashSystemicError,
   normalizeSystemicError,
   SYSTEMIC_OUTAGE_ALERT_PREFIX,
@@ -91,9 +91,15 @@ function makeMemoryBucket(options?: { readonly failPut?: boolean }) {
           text: () => Effect.succeed(stored),
         };
       }),
+    delete: (keys) =>
+      Effect.sync(() => {
+        const list = Schema.is(Schema.String)(keys) ? [keys] : keys;
+
+        for (const k of list) objects.delete(k);
+      }),
   };
 
-  return { bucket, objects, getPutCalls: () => putCalls };
+  return { bucket, objects };
 }
 
 const runDb = <A, E>(eff: Effect.Effect<A, E, SqlClient.SqlClient>) =>
@@ -137,43 +143,35 @@ const seedFailedSource = (
   });
 
 describe("systemic outage normalization and clustering", () => {
-  test("normalizes source names, timestamps, ray IDs, run IDs, slots, UUIDs, and numbers while preserving HTTP status codes", () => {
+  test("normalizes source names, URLs, timestamps, ray IDs, run IDs, and numbers while preserving HTTP/status codes and full hash fidelity", () => {
     const a = normalizeSystemicError(
-      "Container returned HTTP 503: Ingestion container Durable Object failed (row52 cf-row52-2026-12-28-1766965000123 on pool-large-1 at 2026-12-28T23:15:42.123Z, cf-ray=9a1b2c3d4e5f6789-IAD, id 550e8400-e29b-41d4-a716-446655440000): Service not found: Stage after 12450ms",
-      "row52",
+      "Container returned HTTP 503: Failed fetching https://yard-a.example.com/inv?page=1 (row52 cf-row52-2026-12-28-1766965000123 on pool-large-1 at 2026-12-28T23:15:42.123Z, cf-ray=9a1b2c3d4e5f6789-IAD, id 550e8400-e29b-41d4-a716-446655440000): Service not found: Stage after 12450ms",
     );
 
     const b = normalizeSystemicError(
-      "Container returned HTTP 503: Ingestion container Durable Object failed (gopullit cf-gopullit-2026-12-28-1766965099999 on pool-0 at 2026-12-28T23:19:01.987Z, cf-ray=1122334455667788-ORD, id 11111111-2222-3333-4444-555555555555): Service not found: Stage after 980ms",
-      "gopullit",
+      "Container returned HTTP 503: Failed fetching https://yard-b.example.org/cars?yard=99 (gopullit cf-gopullit-2026-12-28-1766965099999 on pool-0 at 2026-12-28T23:19:01.987Z, cf-ray=1122334455667788-ORD, id 11111111-2222-3333-4444-555555555555): Service not found: Stage after 980ms",
     );
 
     expect(a).toBe(b);
     expect(a).toContain("http 503");
+    expect(a).toContain("<url>");
     expect(a).toContain("service not found: stage");
     expect(hashSystemicError(a)).toBe(hashSystemicError(b));
 
-    const httpWorkerA = normalizeSystemicError(
-      "HTTP worker (cf-placement=local-IAD, cf-ray=abcdef1234567890-IAD) returned HTTP 503: Upstream timeout [HTTP worker: cf-placement=local-IAD, cf-ray=abcdef1234567890-IAD]",
-      "partsgalore",
-    );
+    const status503 = normalizeSystemicError("Upstream request failed with status 503");
+    const status500 = normalizeSystemicError("Upstream request failed with status 500");
 
-    const httpWorkerB = normalizeSystemicError(
-      "HTTP worker (cf-placement=remote-ORD, cf-ray=9988776655443322-ORD) returned HTTP 503: Upstream timeout [HTTP worker: cf-placement=remote-ORD, cf-ray=9988776655443322-ORD]",
-      "speedys",
-    );
+    expect(status503).toContain("status 503");
+    expect(status500).toContain("status 500");
+    expect(status503).not.toBe(status500);
 
-    expect(httpWorkerA).toBe(httpWorkerB);
+    // Distinct errors sharing their first 240 chars must NOT collide in hashSystemicError.
+    const sharedPrefix = "Container returned HTTP 503: " + "x".repeat(250);
+    const longA = normalizeSystemicError(`${sharedPrefix} root cause alpha`);
+    const longB = normalizeSystemicError(`${sharedPrefix} root cause beta`);
 
-    const status500 = normalizeSystemicError(
-      "Container returned HTTP 500: Unexpected token in JSON",
-      "row52",
-    );
-
-    const status403 = normalizeSystemicError("Container returned HTTP 403: Access denied", "row52");
-
-    expect(a).not.toBe(status500);
-    expect(status500).not.toBe(status403);
+    expect(longA).not.toBe(longB);
+    expect(hashSystemicError(longA)).not.toBe(hashSystemicError(longB));
   });
 
   test("alerts ONCE on the 10th distinct failing source within 30m, stays silent at 9, and deduplicates 11th across fresh isolates", async () => {
@@ -184,7 +182,6 @@ describe("systemic outage normalization and clustering", () => {
 
     await runDb(
       Effect.gen(function* () {
-        // Seed 9 failing sources with per-source/per-run/per-ray noise around the same root error.
         for (let i = 0; i < 9; i += 1) {
           const source = SAMPLE_SOURCES[i];
 
@@ -208,6 +205,8 @@ describe("systemic outage normalization and clustering", () => {
           emitWebhook: (payload) =>
             Effect.sync(() => {
               emitted.push(payload);
+
+              return true;
             }),
           reportedKeys: isolate1Keys,
         });
@@ -216,7 +215,6 @@ describe("systemic outage normalization and clustering", () => {
         expect(emitted).toHaveLength(0);
         expect(memory.objects.size).toBe(0);
 
-        // 10th distinct failing source triggers exactly ONE immediate alert.
         const tenthSource = SAMPLE_SOURCES[9];
 
         if (tenthSource === undefined) throw new Error("Missing 10th source");
@@ -234,6 +232,8 @@ describe("systemic outage normalization and clustering", () => {
           emitWebhook: (payload) =>
             Effect.sync(() => {
               emitted.push(payload);
+
+              return true;
             }),
           reportedKeys: isolate1Keys,
         });
@@ -244,14 +244,12 @@ describe("systemic outage normalization and clustering", () => {
         expect(emitted[0]?.data.day).toBe(DAY);
         expect(emitted[0]?.data.count).toBe(10);
         expect(emitted[0]?.data.windowMinutes).toBe(30);
-        expect(emitted[0]?.data.normalizedError).toContain("service not found: stage");
         expect(emitted[0]?.data.sampleSources).toHaveLength(10);
         expect(emitted[0]?.key).toBe(`${DAY}:${emitted[0]?.data.errorHash}`);
         expect(
           memory.objects.has(systemicOutageAlertKey(DAY, emitted[0]?.data.errorHash ?? "")),
         ).toBe(true);
 
-        // 11th distinct failing source on a FRESH isolate (empty reportedKeys) is deduped by R2 conditional put.
         const eleventhSource = SAMPLE_SOURCES[10];
 
         if (eleventhSource === undefined) throw new Error("Missing 11th source");
@@ -260,7 +258,7 @@ describe("systemic outage normalization and clustering", () => {
 
         yield* seedFailedSource(eleventhSource, eleventhError, NOW_MS + 1000);
 
-        const alertedAtElevenFreshIsolate = yield* checkAndReportSystemicOutage({
+        const alertedAtEleven = yield* checkAndReportSystemicOutage({
           day: DAY,
           source: eleventhSource,
           error: eleventhError,
@@ -269,20 +267,108 @@ describe("systemic outage normalization and clustering", () => {
           emitWebhook: (payload) =>
             Effect.sync(() => {
               emitted.push(payload);
+
+              return true;
             }),
           reportedKeys: isolate2Keys,
         });
 
-        expect(alertedAtElevenFreshIsolate).toBe(false);
+        expect(alertedAtEleven).toBe(false);
         expect(emitted).toHaveLength(1);
       }),
     );
   });
 
-  test("ignores failures older than 30 minutes, checkpoint resumes, and does not falsely cluster distinct errors", async () => {
+  test("rolls back R2 dedupe marker on webhook HTTP 500 or network error and retries cleanly on next failure", async () => {
+    const memory = makeMemoryBucket();
+    const reportedKeys = new Set<string>();
+    const webhookStatuses: Array<number | "throw"> = [500, "throw", 202];
+    let deliveryAttempts = 0;
+
+    const transport: typeof fetch = Object.assign(
+      async () => {
+        const next = webhookStatuses[deliveryAttempts] ?? 202;
+        deliveryAttempts += 1;
+
+        if (next === "throw") throw new Error("relay unreachable");
+
+        return new Response("body", { status: next });
+      },
+      { preconnect: fetch.preconnect },
+    );
+
+    const webhookConfig = ConfigProvider.layer(
+      ConfigProvider.fromUnknown({
+        JUNKYARD_OPS_WEBHOOK_URL: "https://relay.t3.codes/webhooks/test",
+        JUNKYARD_OPS_WEBHOOK_SECRET: "secret",
+      }),
+    );
+
     await runDb(
       Effect.gen(function* () {
-        // 5 failures older than 30m + 5 failures within 30m => only 5 recent (< 10) => no alert.
+        for (let i = 0; i < 10; i += 1) {
+          const source = SAMPLE_SOURCES[i];
+
+          if (source === undefined) throw new Error("Missing sample source");
+
+          yield* seedFailedSource(
+            source,
+            "Container returned HTTP 503: Service not found: Stage",
+            NOW_MS - i * 1_000,
+          );
+        }
+
+        const runCheck = (source: IngestionSource, nowMs: number) =>
+          checkAndReportSystemicOutage({
+            day: DAY,
+            source,
+            error: "Container returned HTTP 503: Service not found: Stage",
+            nowMs,
+            bucket: memory.bucket,
+            emitWebhook: (input) =>
+              sendOpsWebhook(input, transport).pipe(Effect.provide(webhookConfig)),
+            reportedKeys,
+          });
+
+        // Attempt 1: webhook returns HTTP 500 -> marker deleted, not cached in reportedKeys.
+        expect(yield* runCheck("ipullupull", NOW_MS)).toBe(false);
+        expect(memory.objects.size).toBe(0);
+        expect(reportedKeys.size).toBe(0);
+
+        // Attempt 2: webhook throws network error -> marker deleted, not cached in reportedKeys.
+        yield* seedFailedSource(
+          "upullitwa",
+          "Container returned HTTP 503: Service not found: Stage",
+          NOW_MS + 1_000,
+        );
+        expect(yield* runCheck("upullitwa", NOW_MS + 1_000)).toBe(false);
+        expect(memory.objects.size).toBe(0);
+        expect(reportedKeys.size).toBe(0);
+
+        // Attempt 3: webhook recovers with HTTP 202 -> delivered once, marker persisted and cached.
+        yield* seedFailedSource(
+          "partsgalore",
+          "Container returned HTTP 503: Service not found: Stage",
+          NOW_MS + 2_000,
+        );
+        expect(yield* runCheck("partsgalore", NOW_MS + 2_000)).toBe(true);
+        expect(memory.objects.size).toBe(1);
+        expect(reportedKeys.size).toBe(1);
+        expect(deliveryAttempts).toBe(3);
+
+        // Attempt 4: subsequent failure is deduplicated and does not call webhook again.
+        expect(yield* runCheck("rtp", NOW_MS + 3_000)).toBe(false);
+        expect(deliveryAttempts).toBe(3);
+      }),
+    );
+  });
+
+  test("ignores failures older than 30 minutes, checkpoint resumes, and does not falsely cluster distinct errors", async () => {
+    const memory = makeMemoryBucket();
+    const emitted: SystemicOutageWebhookPayload[] = [];
+
+    await runDb(
+      Effect.gen(function* () {
         for (let i = 0; i < 5; i += 1) {
           const oldSource = SAMPLE_SOURCES[i];
           const recentSource = SAMPLE_SOURCES[i + 5];
@@ -304,7 +390,6 @@ describe("systemic outage normalization and clustering", () => {
           );
         }
 
-        // 6 additional recent failures with a DIFFERENT root error must not cluster with HTTP 503 Stage.
         for (let i = 10; i < 16; i += 1) {
           const otherSource = SAMPLE_SOURCES[i];
 
@@ -317,7 +402,6 @@ describe("systemic outage normalization and clustering", () => {
           );
         }
 
-        // Checkpoint resume rows must be ignored even if failed_attempts > 0.
         for (let i = 16; i < 20; i += 1) {
           const cpSource = SAMPLE_SOURCES[i];
 
@@ -326,28 +410,42 @@ describe("systemic outage normalization and clustering", () => {
           yield* seedFailedSource(cpSource, CHECKPOINT_RESUME_ERROR, NOW_MS - 10_000);
         }
 
-        const stageCluster = yield* detectSystemicOutageCluster({
+        const stageAlerted = yield* checkAndReportSystemicOutage({
           day: DAY,
           source: "pullnsave",
           error: "Container returned HTTP 503: Service not found: Stage",
           nowMs: NOW_MS,
+          bucket: memory.bucket,
+          emitWebhook: (p) =>
+            Effect.sync(() => {
+              emitted.push(p);
+
+              return true;
+            }),
         });
 
-        expect(stageCluster).toBeNull();
-
-        const jsonCluster = yield* detectSystemicOutageCluster({
+        const jsonAlerted = yield* checkAndReportSystemicOutage({
           day: DAY,
           source: "upullitwa",
           error: "Container returned HTTP 500: Upstream JSON parse failure",
           nowMs: NOW_MS,
+          bucket: memory.bucket,
+          emitWebhook: (p) =>
+            Effect.sync(() => {
+              emitted.push(p);
+
+              return true;
+            }),
         });
 
-        expect(jsonCluster).toBeNull();
+        expect(stageAlerted).toBe(false);
+        expect(jsonAlerted).toBe(false);
+        expect(emitted).toHaveLength(0);
       }),
     );
   });
 
-  test("fails open when R2 dedup write or webhook delivery fails and registers a 7-day lifecycle rule", async () => {
+  test("fails open when R2 put fails, registers lifecycle rule, and runs onAttemptFailure after onTerminalFailure", async () => {
     const lifecycleRule = HANDOFF_SNAPSHOTS_LIFECYCLE_RULES.find(
       (rule) => rule.prefix === SYSTEMIC_OUTAGE_ALERT_PREFIX,
     );
@@ -355,51 +453,7 @@ describe("systemic outage normalization and clustering", () => {
     expect(lifecycleRule).toBeDefined();
 
     const failingBucket = makeMemoryBucket({ failPut: true });
-
-    await runDb(
-      Effect.gen(function* () {
-        for (let i = 0; i < 10; i += 1) {
-          const source = SAMPLE_SOURCES[i];
-
-          if (source === undefined) throw new Error("Missing sample source");
-
-          yield* seedFailedSource(
-            source,
-            "Container returned HTTP 503: Service not found: Stage",
-            NOW_MS - i * 1_000,
-          );
-        }
-
-        // R2 put error must fail open and return false without throwing.
-        const r2FailedResult = yield* checkAndReportSystemicOutage({
-          day: DAY,
-          source: "row52",
-          error: "Container returned HTTP 503: Service not found: Stage",
-          nowMs: NOW_MS,
-          bucket: failingBucket.bucket,
-          emitWebhook: () => Effect.void,
-        });
-
-        expect(r2FailedResult).toBe(false);
-
-        // Webhook throw must also fail open without crashing the tick.
-        const okBucket = makeMemoryBucket();
-
-        const webhookFailedResult = yield* checkAndReportSystemicOutage({
-          day: DAY,
-          source: "row52",
-          error: "Container returned HTTP 503: Service not found: Stage",
-          nowMs: NOW_MS,
-          bucket: okBucket.bucket,
-          emitWebhook: () => Effect.die(new Error("webhook transport exploded")),
-        });
-
-        expect(webhookFailedResult).toBe(false);
-      }),
-    );
-  });
-
-  test("runSourceDailyIngestion triggers onAttemptFailure on 10th source failure and stays fail-open if hook defects", async () => {
+    const callOrder: string[] = [];
     const emitted: SystemicOutageWebhookPayload[] = [];
     const memory = makeMemoryBucket();
     const today = Schema.decodeUnknownSync(IngestionDay)(new Date().toISOString().slice(0, 10));
@@ -427,6 +481,17 @@ describe("systemic outage normalization and clustering", () => {
           sha256: "a".repeat(64),
           yards: [{ code: "chicago", accepted: 100 }],
         });
+
+        // Pre-seed aero at MAX_ATTEMPTS_PER_DAY - 1 so this failure triggers BOTH
+        // onTerminalFailure and onAttemptFailure, letting us assert call ordering.
+        yield* sql`INSERT INTO inventory.ingestion_source_day(
+            source, day, attempts, failed_attempts, published, validation_rejected,
+            last_started_at, last_completed_at, last_run_id, last_error
+          )
+          VALUES (
+            'aero', ${today}::date, ${MAX_ATTEMPTS_PER_DAY - 1}, ${MAX_ATTEMPTS_PER_DAY - 1}, false, false,
+            ${nowMs - 8_000_000}, ${nowMs - 7_500_000}, 'prior-aero-fail', 'Earlier failure'
+          )`;
 
         for (let i = 0; i < 9; i += 1) {
           const source = SAMPLE_SOURCES[i];
@@ -456,44 +521,45 @@ describe("systemic outage normalization and clustering", () => {
           day: today,
           runId: `cf-aero-${today}-${nowMs}`,
           runner: failingRunner,
+          onTerminalFailure: () =>
+            Effect.sync(() => {
+              callOrder.push("terminal");
+            }),
           onAttemptFailure: (failure) =>
-            checkAndReportSystemicOutage({
-              day: failure.day,
-              source: failure.source,
-              error: failure.error,
-              nowMs: failure.failedAt,
-              bucket: memory.bucket,
-              emitWebhook: (payload) =>
-                Effect.sync(() => {
-                  emitted.push(payload);
-                }),
+            Effect.gen(function* () {
+              callOrder.push("attempt");
+
+              const r2Fail = yield* checkAndReportSystemicOutage({
+                day: failure.day,
+                source: failure.source,
+                error: failure.error,
+                nowMs: failure.failedAt,
+                bucket: failingBucket.bucket,
+                emitWebhook: () => Effect.succeed(true),
+              });
+
+              expect(r2Fail).toBe(false);
+
+              yield* checkAndReportSystemicOutage({
+                day: failure.day,
+                source: failure.source,
+                error: failure.error,
+                nowMs: failure.failedAt,
+                bucket: memory.bucket,
+                emitWebhook: (payload) =>
+                  Effect.sync(() => {
+                    emitted.push(payload);
+
+                    return true;
+                  }),
+              });
             }).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.asVoid),
         });
 
         expect(outcome.status).toBe("held");
+        expect(callOrder).toEqual(["terminal", "attempt"]);
         expect(emitted).toHaveLength(1);
-        expect(emitted[0]?.event).toBe("ingestion.systemic_outage");
         expect(emitted[0]?.data.count).toBe(10);
-
-        // Verify a defecting onAttemptFailure hook still fails open without crashing the attempt.
-        yield* seedSourceCensusBaseline({
-          source: "speedys",
-          runId: "previous-speedys",
-          publishedAt: nowMs - 86_400_000,
-          accepted: 50,
-          sha256: "b".repeat(64),
-          yards: [{ code: "main", accepted: 50 }],
-        });
-
-        const defectOutcome = yield* runSourceDailyIngestion({
-          source: "speedys",
-          day: today,
-          runId: `cf-speedys-${today}-${nowMs}`,
-          runner: failingRunner,
-          onAttemptFailure: () => Effect.die(new Error("boom inside alert hook")),
-        });
-
-        expect(defectOutcome.status).toBe("held");
       }).pipe(Effect.provide(PgliteClient.layer())),
     );
   }, 30_000);

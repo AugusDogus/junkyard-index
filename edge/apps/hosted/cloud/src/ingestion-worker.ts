@@ -68,13 +68,9 @@ import {
   type YardDropGuardStore,
   type YardDropPreservedAlert,
 } from "./ingestion/census-driver.ts";
-import {
-  handleIngestionSmokeRequest,
-  SmokeRequest,
-  SmokeRequestFromJson,
-} from "./ingestion/smoke-check.ts";
+import { handleIngestionSmokeRequest } from "./ingestion/smoke-check.ts";
 import { checkAndReportSystemicOutage } from "./ingestion/systemic-outage.ts";
-import { emitOpsWebhook } from "./telemetry/ops-webhook.ts";
+import { emitOpsWebhook, sendOpsWebhook } from "./telemetry/ops-webhook.ts";
 import {
   containerChunkRunner,
   httpChunkRunner,
@@ -1552,7 +1548,7 @@ export default DailyIngestion.make(
         error: failure.error,
         nowMs: failure.failedAt,
         bucket: handoffBucket,
-        emitWebhook: emitOpsWebhook,
+        emitWebhook: sendOpsWebhook,
         reportedKeys: reportedSystemicOutages,
       }).pipe(Effect.provide(database), Effect.asVoid, Effect.ignore);
 
@@ -1990,22 +1986,7 @@ export default DailyIngestion.make(
         }
 
         if (req.method === "POST" && url.pathname === "/smoke") {
-          let smokeBody: typeof SmokeRequest.Type = {};
-          const rawText = yield* req.text;
-
-          if (rawText.trim().length > 0) {
-            const decoded = yield* Schema.decodeUnknownEffect(SmokeRequestFromJson)(rawText).pipe(
-              Effect.result,
-            );
-
-            if (Result.isFailure(decoded)) {
-              return yield* jsonRes({ ok: false, error: "Invalid smoke request payload." }, 400);
-            }
-
-            smokeBody = decoded.success;
-          }
-
-          const smokeResponse = yield* handleIngestionSmokeRequest(smokeBody, {
+          const smokeResponse = yield* handleIngestionSmokeRequest({
             day: utcDay(nowMs),
             containerSecret: yield* containerSecret,
             callContainer,

@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { Stage } from "alchemy/Stage";
 import { ConfigProvider, Effect, Schema } from "effect";
 import { telemetryBindings } from "../../alchemy.telemetry.ts";
-import { emitOpsWebhook, OPS_WEBHOOK_SIGNATURE_HEADER } from "./ops-webhook.ts";
+import { emitOpsWebhook, OPS_WEBHOOK_SIGNATURE_HEADER, sendOpsWebhook } from "./ops-webhook.ts";
 
 const WorkerErrorEnvelope = Schema.Struct({
   id: Schema.NonEmptyString,
@@ -124,6 +124,71 @@ test("emitOpsWebhook is a no-op when unconfigured and fail-open on transport err
   );
 
   expect(calls).toBe(1);
+});
+
+test("sendOpsWebhook returns true only on 2xx and false on non-2xx, transport errors, or missing config", async () => {
+  const sampleEvent = {
+    event: "ingestion.systemic_outage" as const,
+    key: "2026-12-28:abc123",
+    data: {
+      day: "2026-12-28",
+      errorHash: "abc123",
+      normalizedError: "container returned http 503: service not found: stage",
+      count: 10,
+      windowMinutes: 30,
+      sampleSources: ["row52"],
+    },
+  };
+
+  const configLayer = ConfigProvider.layer(
+    ConfigProvider.fromUnknown({
+      JUNKYARD_OPS_WEBHOOK_URL: "https://relay.t3.codes/webhooks/test",
+      JUNKYARD_OPS_WEBHOOK_SECRET: "secret",
+    }),
+  );
+
+  const okTransport: typeof fetch = Object.assign(
+    async () => new Response("accepted", { status: 202 }),
+    { preconnect: fetch.preconnect },
+  );
+
+  const err500Transport: typeof fetch = Object.assign(
+    async () => new Response("server error", { status: 500 }),
+    { preconnect: fetch.preconnect },
+  );
+
+  const throwTransport: typeof fetch = Object.assign(
+    async () => {
+      throw new Error("socket hang up");
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  expect(
+    await Effect.runPromise(
+      sendOpsWebhook(sampleEvent, okTransport).pipe(
+        Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))),
+      ),
+    ),
+  ).toBe(false);
+
+  expect(
+    await Effect.runPromise(
+      sendOpsWebhook(sampleEvent, okTransport).pipe(Effect.provide(configLayer)),
+    ),
+  ).toBe(true);
+
+  expect(
+    await Effect.runPromise(
+      sendOpsWebhook(sampleEvent, err500Transport).pipe(Effect.provide(configLayer)),
+    ),
+  ).toBe(false);
+
+  expect(
+    await Effect.runPromise(
+      sendOpsWebhook(sampleEvent, throwTransport).pipe(Effect.provide(configLayer)),
+    ),
+  ).toBe(false);
 });
 
 test("telemetryBindings only attaches ops webhook bindings in production stage", async () => {

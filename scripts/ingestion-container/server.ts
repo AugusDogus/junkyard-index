@@ -835,19 +835,9 @@ export async function handleChunkRequest(
   const runFetch = fetcher ?? (await loadDefaultFetcher());
   if (payload.smoke === true) {
     return {
-      source,
-      status: "paused" as const,
-      terminal: false,
-      cursor: packCursor(source, cursor),
-      pagesProcessed: 0,
-      raw: 0,
-      processed: 0,
-      rejected: 0,
-      duplicateVehicles: 0,
-      vehicles: [],
-      yards: [],
-      observedVins: [],
-      errors: [],
+      source, status: "paused" as const, terminal: false, cursor: packCursor(source, cursor),
+      pagesProcessed: 0, raw: 0, processed: 0, rejected: 0, duplicateVehicles: 0,
+      vehicles: [], yards: [], observedVins: [], errors: [],
     };
   }
   let chunk: FetchedDurableSourceChunk<typeof source>;
@@ -1455,14 +1445,8 @@ export function createIngestionContainerHandler(options?: {
           return Response.json({ error: "Missing runId." }, { status: 400 });
         }
 
-        if (
-          candidate.smoke !== undefined &&
-          typeof candidate.smoke !== "boolean"
-        ) {
-          return Response.json(
-            { error: "Invalid smoke flag (expected boolean)." },
-            { status: 400 },
-          );
+        if (candidate.smoke !== undefined && typeof candidate.smoke !== "boolean") {
+          return Response.json({ error: "Invalid smoke flag (expected boolean)." }, { status: 400 });
         }
         const smoke = candidate.smoke === true;
 
@@ -1561,32 +1545,36 @@ export function createIngestionContainerHandler(options?: {
             ? candidate.checkpointStatePath
             : undefined;
         try {
-          const invokeChunk = () =>
-            handleChunkRequest(
-              {
-                source,
-                ...(urgiisTenantCode !== undefined
-                  ? { urgiisTenantCode }
-                  : {}),
-                day,
-                runId,
-                ...(smoke ? { smoke: true } : {}),
-                cursor: candidate.cursor,
-                checkpointState: candidate.checkpointState,
-                checkpointStatePath,
-                previousCursor: candidate.previousCursor,
-                sourceContext: candidate.sourceContext,
-              },
-              fetcher,
-              snapshotStore,
-              requestedAt,
-            );
-          const result = smoke
-            ? await invokeChunk()
-            : await withRequestChunkRecorder(
-                { source, day, runId, rawRecording: candidate.recording, secret, overrideSink: overrideRecordingSink },
-                invokeChunk,
-              );
+          const result = await withRequestChunkRecorder(
+            {
+              source,
+              day,
+              runId,
+              rawRecording: smoke ? undefined : candidate.recording,
+              secret,
+              overrideSink: overrideRecordingSink,
+            },
+            () =>
+              handleChunkRequest(
+                {
+                  source,
+                  ...(urgiisTenantCode !== undefined
+                    ? { urgiisTenantCode }
+                    : {}),
+                  day,
+                  runId,
+                  ...(smoke ? { smoke: true } : {}),
+                  cursor: candidate.cursor,
+                  checkpointState: candidate.checkpointState,
+                  checkpointStatePath,
+                  previousCursor: candidate.previousCursor,
+                  sourceContext: candidate.sourceContext,
+                },
+                fetcher,
+                snapshotStore,
+                requestedAt,
+              ),
+          );
 
           if (result.vehicles.length <= maxVehiclesPerResponse) {
             return Response.json(result);
