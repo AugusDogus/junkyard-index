@@ -84,6 +84,7 @@ export interface ChunkStepState<TState extends JsonValue | undefined> {
   readonly seenPartVins: Set<string>;
   readonly seenSyntheticByKey: Map<string, SyntheticFacts>;
   readonly seenRealSigsByKey: Map<string, Set<string>>;
+  priorImageByYardVin?: Map<string, string | null> | undefined;
   readonly rejectedDetails: RejectedVehicleDiagnostic[];
   readonly photoCheckFailures: Map<string, PhotoDiagnosticSummary>;
   readonly photoMirrorWarnings: Map<string, PhotoDiagnosticSummary>;
@@ -377,14 +378,23 @@ function processCars<TRow, TState extends JsonValue | undefined>(
   const pageVinsByYard = new Map<string, Set<string>>();
   const pageSyntheticSeen = new Set<string>();
   const pageConflictUsedIdx = new Map<string, Set<number>>();
-  const priorImageByYardVin = new Map<string, string | null>();
 
-  for (const [code, list] of ctx.priorRun?.priorVehiclesByYard ?? []) {
-    for (const pv of list) {
-      const vin = VehicleKey.isSynthetic(pv.vin) ? pv.vin : pv.vin.toUpperCase();
-      priorImageByYardVin.set(`${code}::${vin}`, pv.imageUrl);
+  const getPriorImageUrl = (yardVinKey: string): string | null => {
+    if (state.priorImageByYardVin === undefined) {
+      const map = new Map<string, string | null>();
+
+      for (const [code, list] of ctx.priorRun?.priorVehiclesByYard ?? []) {
+        for (const pv of list) {
+          const vin = VehicleKey.isSynthetic(pv.vin) ? pv.vin : pv.vin.toUpperCase();
+          map.set(`${code}::${vin}`, pv.imageUrl);
+        }
+      }
+
+      state.priorImageByYardVin = map;
     }
-  }
+
+    return state.priorImageByYardVin.get(yardVinKey) ?? null;
+  };
 
   const currentMonth = formatUtcMonth(ctx.now());
 
@@ -589,7 +599,7 @@ function processCars<TRow, TState extends JsonValue | undefined>(
     }
 
     if (obs.photoMirror !== undefined) {
-      const priorImageUrl = priorImageByYardVin.get(yardVinKey) ?? null;
+      const priorImageUrl = getPriorImageUrl(yardVinKey);
       const decision = classifyMirroredPhotoReuse(priorImageUrl, currentMonth);
 
       if (decision.kind === "reuse") {
