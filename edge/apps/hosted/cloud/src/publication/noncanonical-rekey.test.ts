@@ -1,12 +1,13 @@
 import { PgliteClient } from "@effect/sql-pglite";
 import { inventoryVin } from "@junkyard-index/crawlers/engine/public";
+import { effectiveLastSeenAtSql } from "@junkyard-index/inventory/effective-last-seen";
 import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import { AlertRequest, matchAlert } from "@junkyard-index/search/alert-match";
 import { addPackedSearchCards } from "@junkyard-index/search/packed-card";
 import { createVehicleMatch } from "@junkyard-index/search/vehicle-match";
 import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { describe, expect, test } from "bun:test";
-import { Effect, Schema } from "effect";
+import { Effect, Result, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
 import { createInventory } from "../migrations/inventory.ts";
@@ -17,6 +18,7 @@ import { addVehicleSpecFilters } from "../migrations/search-vehicle-specs.ts";
 import { createSearch } from "../migrations/search.ts";
 import { createSourceCensus } from "../migrations/source-census.ts";
 import { createVehicleObservation } from "../migrations/vehicle-observation.ts";
+import { addYardLastSeenAt } from "../migrations/yard-last-seen-at.ts";
 import { isCanonicalUppercaseVin, normalizeCaseBStock, selectPromotions } from "./changes.ts";
 import type { CensusPlan, CensusVehicle, CensusYard } from "./contracts.ts";
 import { reconcileYardInventory } from "./reconcile-yard.ts";
@@ -91,6 +93,7 @@ const setupSchema = Effect.gen(function* () {
   yield* indexSearchFilters;
   yield* indexSearchGeoPoint;
   yield* addVehicleSpecFilters;
+  yield* addYardLastSeenAt;
   yield* addPackedSearchCards;
   yield* createVehicleMatch;
   yield* createYardPoints;
@@ -1332,6 +1335,364 @@ describe("non-canonical VIN rekeying", () => {
           expect({ vin: c.vin, year: c.year, rekeyable: crawlerRekeyable }).toEqual(c);
           expect({ vin: c.vin, year: c.year, rekeyable: sqlRow?.rekeyable }).toEqual(c);
         }
+      }),
+    );
+  });
+
+  test("rekeyed non-canonical and mixed-case VINs clear kept_last_seen_at on fresh observation and preserve heartbeat skip and kept freeze semantics", async () => {
+    const DAY_3 = DAY_1 + 2 * DAY_MS;
+    const DAY_4 = DAY_1 + 3 * DAY_MS;
+    const DAY_5 = DAY_1 + 4 * DAY_MS;
+    const DAY_6 = DAY_1 + 5 * DAY_MS;
+    const DAY_7 = DAY_1 + 6 * DAY_MS;
+
+    await runDb(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        const sql = yield* SqlClient.SqlClient;
+
+        const readState = (vin: string) =>
+          Effect.gen(function* () {
+            const [row] = yield* sql<{
+              first_seen_at: number;
+              last_seen_at: number;
+              kept_last_seen_at: number | null;
+              yard_last_seen_at: number | null;
+              effective_last_seen_at: number;
+            }>`SELECT v.first_seen_at::float8 AS first_seen_at,
+                v.last_seen_at::float8 AS last_seen_at,
+                v.kept_last_seen_at::float8 AS kept_last_seen_at,
+                y.last_seen_at::float8 AS yard_last_seen_at,
+                (${effectiveLastSeenAtSql(sql, "v", "y")})::float8 AS effective_last_seen_at
+              FROM inventory.vehicle v
+              JOIN inventory.yard y ON (y.source, y.code) = (v.source, v.location_code)
+              WHERE v.vin = ${vin}`;
+
+            return row;
+          });
+
+        const publishWithPreserved = (
+          vehicles: readonly CensusVehicle[],
+          claimMs: number,
+          preservedVins?: ReadonlySet<string>,
+        ) =>
+          sql.withTransaction(
+            reconcileYardInventory(
+              {
+                yards: [YARD],
+                vehicles,
+                observedVins: vehicles.map((v) => v.vin),
+                preservedVins,
+              },
+              claimMs,
+              { source: YARD.source, code: YARD.code, keepsOwner: () => false },
+            ),
+          );
+
+        const steadyVin = "1FA6P8CF5H5600001";
+        const stubOldVin = "STUB-KEPT-1";
+        const stubNewVin = syntheticKey("STK-KEPT-1", 1);
+        const mixedOldVin = "1hgcm82633a004352";
+        const mixedNewVin = "1HGCM82633A004352";
+
+        const steadyCar = makeVehicle({
+          vin: steadyVin,
+          stockNumber: "STK-STEADY",
+          year: 2019,
+          make: "Ford",
+          model: "Focus",
+        });
+
+        const stubOldCar = makeVehicle({
+          vin: stubOldVin,
+          stockNumber: "STK-KEPT-1",
+          year: 2017,
+          make: "Chevrolet",
+          model: "Malibu",
+        });
+
+        const mixedOldCar = makeVehicle({
+          vin: mixedOldVin,
+          stockNumber: "STK-MIX-1",
+          year: 2017,
+          make: "Honda",
+          model: "Civic",
+        });
+
+        // Day 1: seed non-canonical stub, mixed-case VIN, and steady canonical car.
+        yield* publishWithPreserved([steadyCar, stubOldCar, mixedOldCar], DAY_1);
+
+        // Day 2: unchanged re-publish skips all 3 heartbeats and advances yard.last_seen_at.
+        const day2 = yield* publishWithPreserved([steadyCar, stubOldCar, mixedOldCar], DAY_2);
+        expect(day2.heartbeatSkipped).toBe(3);
+        expect(day2.heartbeatUpdated).toBe(0);
+
+        expect(yield* readState(stubOldVin)).toEqual({
+          first_seen_at: DAY_1,
+          last_seen_at: DAY_1,
+          kept_last_seen_at: null,
+          yard_last_seen_at: DAY_2,
+          effective_last_seen_at: DAY_2,
+        });
+
+        // Day 3: preserve both non-canonical and mixed-case rows -> freeze kept_last_seen_at = DAY_2 before yard advances to DAY_3.
+        const day3 = yield* publishWithPreserved(
+          [steadyCar],
+          DAY_3,
+          new Set([stubOldVin, mixedOldVin]),
+        );
+
+        expect(day3.keptFrozen).toBe(2);
+        expect(day3.markedMissing).toBe(0);
+
+        for (const vin of [stubOldVin, mixedOldVin]) {
+          expect(yield* readState(vin)).toEqual({
+            first_seen_at: DAY_1,
+            last_seen_at: DAY_1,
+            kept_last_seen_at: DAY_2,
+            yard_last_seen_at: DAY_3,
+            effective_last_seen_at: DAY_2,
+          });
+        }
+
+        // Day 4 (cutover): fresh observation arrives under ~nv1: and canonical uppercase VINs,
+        // even with stubOldVin still present in preservedVins.
+        const stubNewCar = makeVehicle({
+          vin: stubNewVin,
+          stockNumber: "STK-KEPT-1",
+          year: 2017,
+          make: "Chevrolet",
+          model: "Malibu",
+        });
+
+        const mixedNewCar = makeVehicle({
+          vin: mixedNewVin,
+          stockNumber: "STK-MIX-1",
+          year: 2017,
+          make: "Honda",
+          model: "Civic",
+        });
+
+        const day4 = yield* publishWithPreserved(
+          [steadyCar, stubNewCar, mixedNewCar],
+          DAY_4,
+          new Set([stubOldVin]),
+        );
+
+        expect(day4.promoted).toBe(2);
+        expect(day4.upserted).toBe(2);
+        expect(day4.keptFrozen).toBe(0);
+        expect(day4.markedMissing).toBe(0);
+        expect(day4.heartbeatSkipped).toBe(1);
+        expect(day4.heartbeatUpdated).toBe(0);
+
+        // Old keys are removed and new keys carry first_seen_at = DAY_1 with kept_last_seen_at = NULL.
+        expect(yield* readState(stubOldVin)).toBeUndefined();
+        expect(yield* readState(mixedOldVin)).toBeUndefined();
+
+        for (const vin of [stubNewVin, mixedNewVin]) {
+          expect(yield* readState(vin)).toEqual({
+            first_seen_at: DAY_1,
+            last_seen_at: DAY_4,
+            kept_last_seen_at: null,
+            yard_last_seen_at: DAY_4,
+            effective_last_seen_at: DAY_4,
+          });
+        }
+
+        const departures = yield* sql`SELECT vin FROM inventory.vehicle_departure`;
+        expect(departures).toEqual([]);
+
+        // Day 5: unchanged rekeyed rows participate in heartbeat skipping cleanly.
+        const day5 = yield* publishWithPreserved([steadyCar, stubNewCar, mixedNewCar], DAY_5);
+        expect(day5.upserted).toBe(0);
+        expect(day5.heartbeatSkipped).toBe(3);
+        expect(day5.heartbeatUpdated).toBe(0);
+
+        for (const vin of [stubNewVin, mixedNewVin]) {
+          expect(yield* readState(vin)).toEqual({
+            first_seen_at: DAY_1,
+            last_seen_at: DAY_4,
+            kept_last_seen_at: null,
+            yard_last_seen_at: DAY_5,
+            effective_last_seen_at: DAY_5,
+          });
+        }
+
+        // Day 6: preserving the rekeyed rows freezes kept_last_seen_at = DAY_5 before yard advances to DAY_6.
+        const day6 = yield* publishWithPreserved(
+          [steadyCar],
+          DAY_6,
+          new Set([stubNewVin, mixedNewVin]),
+        );
+
+        expect(day6.keptFrozen).toBe(2);
+
+        for (const vin of [stubNewVin, mixedNewVin]) {
+          expect(yield* readState(vin)).toEqual({
+            first_seen_at: DAY_1,
+            last_seen_at: DAY_4,
+            kept_last_seen_at: DAY_5,
+            yard_last_seen_at: DAY_6,
+            effective_last_seen_at: DAY_5,
+          });
+        }
+
+        // Day 7: re-observing the kept rekeyed rows unchanged clears kept_last_seen_at without skipping.
+        const day7 = yield* publishWithPreserved([steadyCar, stubNewCar, mixedNewCar], DAY_7);
+        expect(day7.heartbeatUpdated).toBe(2);
+        expect(day7.heartbeatSkipped).toBe(1);
+
+        for (const vin of [stubNewVin, mixedNewVin]) {
+          expect(yield* readState(vin)).toEqual({
+            first_seen_at: DAY_1,
+            last_seen_at: DAY_7,
+            kept_last_seen_at: null,
+            yard_last_seen_at: DAY_7,
+            effective_last_seen_at: DAY_7,
+          });
+        }
+
+        // Paged reconcileCensusYards: verify kept non-canonical clock guard and kept -> rekey clearance.
+        const pagedYard: CensusYard = {
+          ...YARD,
+          code: "yard-kept-paged",
+          name: "Pull-N-Save Kept Paged",
+        };
+
+        const pagedSynthVin = VehicleKey.format({
+          source: pagedYard.source,
+          yard: pagedYard.code,
+          yardId: "PG-KEPT-1",
+          gen: 1,
+        });
+
+        if (pagedSynthVin === null) throw new Error("Expected valid paged synthetic key.");
+
+        const pagedSteadyVin = "2T1BURHE0JC900001";
+        const pagedStubVin = "PAGED-STUB-1";
+
+        const pagedVehicle = (overrides: Partial<CensusVehicle> & { readonly vin: string }) =>
+          makeVehicle({
+            locationCode: pagedYard.code,
+            locationName: pagedYard.name,
+            ...overrides,
+          });
+
+        const stageAndReconcile = (
+          runId: string,
+          day: string,
+          claimMs: number,
+          vehicles: readonly CensusVehicle[],
+          preserved?: ReadonlySet<string>,
+        ) =>
+          sql.withTransaction(
+            Effect.gen(function* () {
+              const plan: CensusPlan = {
+                source: pagedYard.source,
+                day,
+                runId,
+                closureSha256: "e".repeat(64),
+                startedAt: claimMs - 1_000,
+                priorAccepted: vehicles.length,
+                yards: [{ code: pagedYard.code, disposition: "accepted" }],
+                parts: ["e".repeat(64)],
+                expected: {
+                  raw: vehicles.length,
+                  processed: vehicles.length,
+                  rejected: 0,
+                  unique: vehicles.length,
+                },
+              };
+
+              yield* sql`INSERT INTO inventory.source_census(source,day,run_id,closure_sha256,plan)
+                VALUES(${plan.source},${plan.day}::date,${plan.runId},${plan.closureSha256},${JSON.stringify(plan)}::jsonb)`;
+              yield* sql`INSERT INTO inventory.source_census_yard(source,day,run_id,code,ordinal,data)
+                VALUES(${plan.source},${plan.day}::date,${plan.runId},${pagedYard.code},0,${JSON.stringify(pagedYard)}::jsonb)`;
+
+              const rows = vehicles.map((v, idx) => ({ vin: v.vin, position: idx, data: v }));
+
+              yield* sql`INSERT INTO inventory.source_census_vehicle(source,day,run_id,vin,code,ordinal,position,data)
+                SELECT ${plan.source},${plan.day}::date,${plan.runId},r.vin,${pagedYard.code},0,r.position,r.data
+                FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS r(vin text,position integer,data jsonb)`;
+              yield* sql`INSERT INTO inventory.source_census_observation(source,day,run_id,vin,code)
+                SELECT ${plan.source},${plan.day}::date,${plan.runId},r.vin,${pagedYard.code}
+                FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS r(vin text,position integer,data jsonb)`;
+
+              return yield* reconcileCensusYards(
+                plan,
+                claimMs,
+                preserved ? new Map([[pagedYard.code, preserved]]) : undefined,
+              );
+            }),
+          );
+
+        const pagedSteady = pagedVehicle({
+          vin: pagedSteadyVin,
+          stockNumber: "PG-STEADY",
+          year: 2019,
+          make: "Toyota",
+          model: "Corolla",
+        });
+
+        const pagedStub = pagedVehicle({
+          vin: pagedStubVin,
+          stockNumber: "PG-KEPT-1",
+          year: 2018,
+          make: "Ford",
+          model: "Escape",
+        });
+
+        const pagedRekeyed = pagedVehicle({
+          vin: pagedSynthVin,
+          stockNumber: "PG-KEPT-1",
+          year: 2018,
+          make: "Ford",
+          model: "Escape",
+        });
+
+        yield* stageAndReconcile("run-kept-1", "2026-12-01", DAY_1, [pagedSteady, pagedStub]);
+        yield* stageAndReconcile(
+          "run-kept-2",
+          "2026-12-02",
+          DAY_2,
+          [pagedSteady],
+          new Set([pagedStubVin]),
+        );
+
+        expect(yield* readState(pagedStubVin)).toEqual({
+          first_seen_at: DAY_1,
+          last_seen_at: DAY_1,
+          kept_last_seen_at: DAY_1,
+          yard_last_seen_at: DAY_2,
+          effective_last_seen_at: DAY_1,
+        });
+
+        // Stale timestamp between kept_last_seen_at (DAY_1) and yard.last_seen_at (DAY_2) must fail
+        // with SourceCensusConflict from planYardPromotions rather than slipping past the guard.
+        const staleOutcome = yield* Effect.result(
+          stageAndReconcile("run-kept-stale", "2026-12-01", DAY_1 + 1_000, [
+            pagedSteady,
+            pagedRekeyed,
+          ]),
+        );
+
+        expect(Result.isFailure(staleOutcome)).toBe(true);
+
+        if (Result.isFailure(staleOutcome))
+          expect(staleOutcome.failure._tag).toBe("SourceCensusConflict");
+
+        // Day 3: fresh paged rekey clears kept_last_seen_at and advances yard.last_seen_at to DAY_3.
+        yield* stageAndReconcile("run-kept-3", "2026-12-03", DAY_3, [pagedSteady, pagedRekeyed]);
+
+        expect(yield* readState(pagedStubVin)).toBeUndefined();
+        expect(yield* readState(pagedSynthVin)).toEqual({
+          first_seen_at: DAY_1,
+          last_seen_at: DAY_3,
+          kept_last_seen_at: null,
+          yard_last_seen_at: DAY_3,
+          effective_last_seen_at: DAY_3,
+        });
       }),
     );
   });
