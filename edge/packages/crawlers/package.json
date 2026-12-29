@@ -29,6 +29,7 @@
     "./platforms/urg-make-model": "./src/platforms/urg-make-model.ts",
     "./platforms/urg-make-model-html": "./src/platforms/urg-make-model-html.ts",
     "./platforms/urg-make-model-parser": "./src/platforms/urg-make-model-parser.ts",
+    "./platforms/shopify": "./src/platforms/shopify.ts",
     "./sources/pickers": "./src/sources/pickers.ts",
     "./sources/bigd": "./src/sources/bigd.ts",
     "./sources/pipes": "./src/sources/pipes.ts",
@@ -50,7 +51,14 @@
     "./sources/pratt": "./src/sources/pratt.ts",
     "./sources/calton": "./src/sources/calton.ts",
     "./sources/northwest": "./src/sources/northwest.ts",
-    "./sources/allied": "./src/sources/allied.ts"
+    "./sources/allied": "./src/sources/allied.ts",
+    "./sources/alshned": "./src/sources/alshned.ts",
+    "./sources/carsandparts": "./src/sources/carsandparts.ts",
+    "./sources/hawaiiparts": "./src/sources/hawaiiparts.ts",
+    "./sources/jandj": "./src/sources/jandj.ts",
+    "./sources/modernmuscle": "./src/sources/modernmuscle.ts",
+    "./sources/oemgarage": "./src/sources/oemgarage.ts",
+    "./sources/spartan": "./src/sources/spartan.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",

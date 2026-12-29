@@ -1,0 +1,159 @@
+import { describe, expect, test } from "bun:test";
+import { Effect } from "effect";
+import { VerifiedYardOutcomes } from "../engine/brand.ts";
+import type { IngestionDay } from "../engine/public.ts";
+import { ChunkRunOutcome } from "../engine/runner.ts";
+import { replayRecordedRun, type RecordedPageEntry, type RecordedRun } from "../testing/replay.ts";
+import { JANDJ_SOURCE, finalizeJandjDonors, foldJandjProductsPage } from "./jandj.ts";
+
+const DAY: IngestionDay = "2026-12-29";
+const ORIGIN = "https://jandjautowrecking.com";
+
+function makeValidVin(seq: number): string {
+  const weights = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2] as const;
+  const letters = "ABCDEFGHJKLMNPRSTUVWXYZ";
+  const values = "12345678123457923456789";
+  const prefix = "1FA6P8CF";
+  const suffix = `L5${String(100000 + seq).slice(-6)}`;
+  const draft = `${prefix}0${suffix}`;
+  let sum = 0;
+
+  for (let i = 0; i < 17; i += 1) {
+    const ch = draft[i] ?? "0";
+    const val = /^\d$/u.test(ch) ? Number(ch) : Number(values[letters.indexOf(ch)]);
+    sum += val * (weights[i] ?? 0);
+  }
+
+  const rem = sum % 11;
+
+  return `${prefix}${rem === 10 ? "X" : String(rem)}${suffix}`;
+}
+
+function makePartProduct(
+  id: number,
+  vin: string,
+  overrides?: {
+    readonly createdAt?: string;
+    readonly stock?: string;
+    readonly year?: string;
+    readonly make?: string;
+    readonly model?: string;
+    readonly litres?: string;
+  },
+) {
+  return {
+    id,
+    created_at: overrides?.createdAt ?? "2026-12-20T12:00:00-05:00",
+    tags: [
+      `donor_vehicle.vin_${vin}`,
+      `donor_vehicle.veh_production_year_${overrides?.year ?? "2020"}`,
+      `donor_vehicle.veh_make_${overrides?.make ?? "Ford"}`,
+      `donor_vehicle.veh_model_${overrides?.model ?? "Mustang"}`,
+      "donor_vehicle.veh_submodel_GT",
+      `stock_id_${overrides?.stock ?? `JJ${id}`}`,
+      "donor_vehicle.veh_exterior_color_Blue",
+      `donor_vehicle.veh_engine_size_litres_${overrides?.litres ?? "5"}`,
+      "donor_vehicle.veh_transmission_type_Manual",
+    ],
+  };
+}
+
+function pageEntry(page: number, products: readonly unknown[]): RecordedPageEntry {
+  const url = `${ORIGIN}/products.json?limit=250&page=${page}`;
+
+  return {
+    envelope: {
+      version: 1,
+      source: "jandj",
+      day: DAY,
+      runId: "jandj-test",
+      request: { method: "GET", url },
+      response: { status: 200, finalUrl: url, headers: { "content-type": "application/json" } },
+    },
+    bodyText: JSON.stringify({ products }),
+  };
+}
+
+describe("jandj unified-engine source", () => {
+  test("aggregates parts across pages by VIN, merges earliest/latest dates and smallest stock, and flags YMM conflicts", () => {
+    const vinA = makeValidVin(1);
+    const vinConflict = makeValidVin(2);
+
+    const p1 = foldJandjProductsPage(
+      {},
+      JSON.stringify({
+        products: [
+          makePartProduct(1, vinA, {
+            createdAt: "2026-12-22T00:00:00Z",
+            stock: "JJ200",
+            litres: "5",
+          }),
+          makePartProduct(2, vinConflict, { year: "2019", model: "Mustang" }),
+          { id: 3, created_at: "2026-12-20T00:00:00Z", tags: ["no-vin-here"] },
+        ],
+      }),
+      1,
+    );
+
+    const p2 = foldJandjProductsPage(
+      p1.acc,
+      JSON.stringify({
+        products: [
+          makePartProduct(4, vinA, { createdAt: "2026-12-18T00:00:00Z", stock: "JJ100" }),
+          makePartProduct(5, vinConflict, { year: "2021", model: "Mustang" }),
+        ],
+      }),
+      2,
+    );
+
+    const donors = finalizeJandjDonors(p2.acc);
+    expect(donors).toHaveLength(2);
+
+    const a = donors.find((d) => d.vin === vinA);
+    expect(a?.stockNumber).toBe("JJ100");
+    expect(a?.availableDate).toBe("2026-12-18");
+    expect(a?.engine).toBe("5.0L");
+    expect(a?.reasons).toHaveLength(0);
+
+    const c = donors.find((d) => d.vin === vinConflict);
+    expect(c?.reasons).toContain("conflicting-donor-claim");
+  });
+
+  test("replays paginated storefront JSON to empty terminal page above 300-donor floor", async () => {
+    const page1Products = Array.from({ length: 200 }, (_, i) =>
+      makePartProduct(i + 1, makeValidVin(i + 1), { stock: `ST${1000 + i}` }),
+    );
+
+    const page2Products = Array.from({ length: 110 }, (_, i) =>
+      makePartProduct(201 + i, makeValidVin(201 + i), { stock: `ST${2000 + i}` }),
+    );
+
+    const recording: RecordedRun = {
+      source: "jandj",
+      day: DAY,
+      runId: "jandj-test",
+      pages: [pageEntry(1, page1Products), pageEntry(2, page2Products), pageEntry(3, [])],
+    };
+
+    const res = await Effect.runPromise(replayRecordedRun({ definition: JANDJ_SOURCE, recording }));
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles).toHaveLength(310);
+    expect(res.requestsServed).toBe(3);
+
+    if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
+      const outcome = res.finalOutcome.outcomes[0];
+      expect(outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)).toBe(true);
+    }
+
+    expect(res.vehicles[0]?.vehicle).toMatchObject({
+      source: "jandj",
+      locationCode: "marshallville",
+      stateAbbr: "OH",
+      make: "Ford",
+      model: "Mustang",
+      trim: "GT",
+      engine: "5.0L",
+      transmission: "Manual",
+    });
+  });
+});
