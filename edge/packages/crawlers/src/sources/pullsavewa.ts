@@ -445,6 +445,7 @@ export const PULLSAVEWA_SOURCE: Engine.SourceDefinition<PullsavewaRow, Pullsavew
     baseUrl: "https://newautopart.net",
     platform: "html-table",
     transport: "http",
+    userAgentProfile: "bot",
     limits: {
       spacingMs: { value: 1_600, reason: "Pull & Save WA 1.6s polite request spacing." },
     },

@@ -122,6 +122,7 @@ export const CFPICKANDPAY_SOURCE: Engine.SourceDefinition<CfpickandpayRow> = {
     baseUrl: ORIGIN,
     platform: "html-table",
     transport: "http",
+    userAgentProfile: "mozilla-minimal",
   },
   start: () => ({
     pages: [
@@ -131,6 +132,7 @@ export const CFPICKANDPAY_SOURCE: Engine.SourceDefinition<CfpickandpayRow> = {
         url: CATALOG_URL,
         yardCode: CODE,
         deferrableStatuses: [403, 500, 502, 503, 504],
+        extraHeaders: { "cache-control": "no-cache" },
       }),
     ],
     initialState: undefined,

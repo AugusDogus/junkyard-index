@@ -187,6 +187,7 @@ export const AERO_SOURCE: Engine.SourceDefinition<AeroRow, AeroState | null> = {
     baseUrl: ORIGIN,
     platform: "html-table",
     transport: "http",
+    userAgentProfile: "bot",
     limits: {
       spacingMs: { value: 1_600, reason: "Aero 1.6s polite request spacing." },
       maxBodyBytes: { value: 2_000_000, reason: "Aero HTML pages stay within a 2 MB bound." },

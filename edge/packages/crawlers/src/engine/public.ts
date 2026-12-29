@@ -64,7 +64,12 @@ export function documentedOverride<T>(value: T, reason: string): DocumentedOverr
   return { value, reason };
 }
 
-export type UserAgentProfile = "browser" | "bot" | "mozilla-minimal" | "weller-bot";
+export type UserAgentProfile =
+  | "browser"
+  | "bot"
+  | "mozilla-minimal"
+  | "weller-bot"
+  | "bot-compatible";
 
 export type ChallengePolicy = "defer";
 
@@ -233,7 +238,9 @@ export const PageRequest = Schema.Struct({
     "application/pdf",
     "image/*",
   ]),
-  userAgentProfile: opt(Schema.Literals(["browser", "bot", "mozilla-minimal", "weller-bot"])),
+  userAgentProfile: opt(
+    Schema.Literals(["browser", "bot", "mozilla-minimal", "weller-bot", "bot-compatible"]),
+  ),
   allowedStatuses: opt(Schema.Array(Schema.Int)),
   retryableStatuses: opt(Schema.Array(Schema.Int)),
   deferrableStatuses: opt(Schema.Array(Schema.Int)),
@@ -251,6 +258,7 @@ export type PageRequest = typeof PageRequest.Type;
 export interface PageCacheMetadata {
   readonly cfCacheStatus: string | null;
   readonly ageSeconds: number | null;
+  readonly proxyCacheStatus?: string | null | undefined;
 }
 
 export interface PageBodyStream {
@@ -547,11 +555,23 @@ export interface ReadOutcome<TRow, TState extends JsonValue | undefined = undefi
   readonly yardGuardFailure?: YardGuardFailure | undefined;
   readonly retryable?: RetryableReadSignal | undefined;
   readonly state?: TState | undefined;
+  /** Transient chunk-local origin cookies injected into the transport jar (never serialized in cursor). */
+  readonly sessionCookies?: Readonly<Record<string, string>> | undefined;
+  /** Clears chunk-local origin cookies from the transport jar (never serialized in cursor). */
+  readonly clearSessionCookies?: boolean | undefined;
+}
+
+export interface StartContext {
+  readonly runId: string;
+  readonly day: IngestionDay;
+  readonly startedAt: number;
 }
 
 export interface ReadContext<TState extends JsonValue | undefined> {
   readonly state: TState;
   readonly priorRun?: PriorRunSnapshot | undefined;
+  readonly runId?: string | undefined;
+  readonly startedAt?: number | undefined;
 }
 
 export interface PageTransportErrorInfo {
@@ -567,7 +587,10 @@ export interface SourceDefinition<TRow, TState extends JsonValue | undefined = u
   readonly realVinConflictPolicy?: RealVinConflictPolicy | undefined;
   readonly yards: YardRoster;
   readonly site: SiteConfig;
-  readonly start: (priorRun?: PriorRunSnapshot) => {
+  readonly start: (
+    priorRun?: PriorRunSnapshot,
+    run?: StartContext,
+  ) => {
     readonly pages: readonly PageRequest[];
     readonly initialState: TState;
   };

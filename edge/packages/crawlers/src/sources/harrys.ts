@@ -79,6 +79,7 @@ const PLACEHOLDER_VIN_RE = /^N[E3]{2}DV[I1]N$/iu;
 const YARD_BY_CITY_UPPER = new Map(YARDS.map((y) => [y.city.toUpperCase(), y] as const));
 
 const DEFERRABLE_LISTING_STATUSES = [403, 500, 502, 503, 504] as const;
+const NO_CACHE_HEADERS = { "cache-control": "no-cache" } as const;
 
 interface HarrysRow {
   readonly id: string;
@@ -94,8 +95,9 @@ interface HarrysRow {
 
 type HarrysState = {
   readonly total: number | null;
-  readonly cookie: string | null;
 };
+
+type HarrysRetryVariant = "403-retry" | "307-retry";
 
 function pageUrl(index: number): string {
   if (!Number.isInteger(index) || index < 0 || index >= MAX_PAGES) {
@@ -105,18 +107,24 @@ function pageUrl(index: number): string {
   return `${CATALOG_URL}?inv[yard]=all&inv[make]=&inv[model]=&inv[manufacturer]=&inv[year]=&inv[part]=&inv[page]=${index}&inv[sort][yard_date]=0&inv[sort][yard_city]=1`;
 }
 
-function listingPageRequest(
-  index: number,
-  cookie: string | null,
-  retry = false,
-): Engine.PageRequest {
+function ownerPageRequest(variant?: HarrysRetryVariant): Engine.PageRequest {
   return htmlPageRequest({
-    key: retry ? `harrys:page:${index}:retry` : `harrys:page:${index}`,
+    key: variant === undefined ? "harrys:owner" : `harrys:owner:${variant}`,
+    kind: "owner-guard",
+    url: OWNER_URL,
+    allowedStatuses: variant === undefined ? [307, 403] : [307],
+    extraHeaders: NO_CACHE_HEADERS,
+  });
+}
+
+function listingPageRequest(index: number, variant?: HarrysRetryVariant): Engine.PageRequest {
+  return htmlPageRequest({
+    key: variant === undefined ? `harrys:page:${index}` : `harrys:page:${index}:${variant}`,
     kind: "listing",
     url: pageUrl(index),
-    allowedStatuses: [307],
+    allowedStatuses: variant === undefined ? [307, 403] : [307],
     deferrableStatuses: DEFERRABLE_LISTING_STATUSES,
-    extraHeaders: cookie !== null ? { cookie } : undefined,
+    extraHeaders: NO_CACHE_HEADERS,
   });
 }
 
@@ -336,6 +344,7 @@ export const HARRYS_SOURCE: Engine.SourceDefinition<HarrysRow, HarrysState> = {
     baseUrl: ORIGIN,
     platform: "html-table",
     transport: "http",
+    userAgentProfile: "mozilla-minimal",
     limits: {
       spacingMs: { value: 3_500, reason: "Harry's 3.5s polite request spacing." },
       maxBodyBytes: {
@@ -345,37 +354,19 @@ export const HARRYS_SOURCE: Engine.SourceDefinition<HarrysRow, HarrysState> = {
     },
   },
   start: () => ({
-    pages: [
-      htmlPageRequest({
-        key: "harrys:owner",
-        kind: "owner-guard",
-        url: OWNER_URL,
-        allowedStatuses: [307],
-      }),
-    ],
-    initialState: { total: null, cookie: null },
+    pages: [ownerPageRequest()],
+    initialState: { total: null },
   }),
   read(page, body, ctx) {
-    if (body.status === 307) {
-      if (page.key.endsWith(":retry")) {
-        throw new Error("Harry's Sucuri cookie retry remained challenged with HTTP 307.");
-      }
-
-      const cookie = parseSucuriChallengeCookie(body.body);
-      const nextState: HarrysState = { total: ctx.state.total, cookie };
-
+    if (body.status === 403) {
       if (page.kind === "owner-guard") {
+        if (page.key !== "harrys:owner") {
+          throw new Error(`Unexpected Harry's owner key "${page.key}" on HTTP 403.`);
+        }
+
         return {
-          state: nextState,
-          next: [
-            htmlPageRequest({
-              key: "harrys:owner:retry",
-              kind: "owner-guard",
-              url: OWNER_URL,
-              allowedStatuses: [307],
-              extraHeaders: { cookie },
-            }),
-          ],
+          clearSessionCookies: true,
+          next: [ownerPageRequest("403-retry")],
           nextPlacement: "front",
         };
       }
@@ -383,13 +374,44 @@ export const HARRYS_SOURCE: Engine.SourceDefinition<HarrysRow, HarrysState> = {
       const indexMatch = /^harrys:page:(\d+)$/u.exec(page.key);
 
       if (indexMatch === null) {
+        throw new Error(`Unexpected Harry's page key "${page.key}" on HTTP 403.`);
+      }
+
+      return {
+        clearSessionCookies: true,
+        empty: { kind: "confirmed-empty" },
+        next: [listingPageRequest(Number(indexMatch[1]), "403-retry")],
+        nextPlacement: "front",
+      };
+    }
+
+    if (body.status === 307) {
+      if (page.key.endsWith(":307-retry")) {
+        throw new Error("Harry's Sucuri cookie retry remained challenged with HTTP 307.");
+      }
+
+      const cookie = parseSucuriChallengeCookie(body.body);
+      const eqIdx = cookie.indexOf("=");
+      const sessionCookies = { [cookie.slice(0, eqIdx)]: cookie.slice(eqIdx + 1) };
+
+      if (page.kind === "owner-guard") {
+        return {
+          sessionCookies,
+          next: [ownerPageRequest("307-retry")],
+          nextPlacement: "front",
+        };
+      }
+
+      const indexMatch = /^harrys:page:(\d+)(?::403-retry)?$/u.exec(page.key);
+
+      if (indexMatch === null) {
         throw new Error(`Unexpected Harry's page key "${page.key}" on HTTP 307.`);
       }
 
       return {
-        state: nextState,
+        sessionCookies,
         empty: { kind: "confirmed-empty" },
-        next: [listingPageRequest(Number(indexMatch[1]), cookie, true)],
+        next: [listingPageRequest(Number(indexMatch[1]), "307-retry")],
         nextPlacement: "front",
       };
     }
@@ -402,11 +424,11 @@ export const HARRYS_SOURCE: Engine.SourceDefinition<HarrysRow, HarrysState> = {
       }
 
       return {
-        next: [listingPageRequest(0, ctx.state.cookie)],
+        next: [listingPageRequest(0)],
       };
     }
 
-    const indexMatch = /^harrys:page:(\d+)(?::retry)?$/u.exec(page.key);
+    const indexMatch = /^harrys:page:(\d+)(?::(?:403|307)-retry)?$/u.exec(page.key);
 
     if (indexMatch === null) {
       throw new Error(`Invalid Harry's listing page key "${page.key}".`);
@@ -416,9 +438,13 @@ export const HARRYS_SOURCE: Engine.SourceDefinition<HarrysRow, HarrysState> = {
     const parsed = parseListingPage(body.body, index);
 
     if (ctx.state.total !== null && parsed.total !== ctx.state.total) {
-      throw new Error(
-        `Harry's total records changed mid-crawl from ${ctx.state.total} to ${parsed.total} on page ${index}.`,
-      );
+      return {
+        ...guardFailure(
+          "*",
+          `Harry's total records changed mid-crawl from ${ctx.state.total} to ${parsed.total} on page ${index}.`,
+        ),
+        state: { total: null },
+      };
     }
 
     const claims = new Map<string, Set<string>>();
@@ -465,7 +491,7 @@ export const HARRYS_SOURCE: Engine.SourceDefinition<HarrysRow, HarrysState> = {
 
     const next =
       nextIndex * PAGE_SIZE < parsed.total && nextIndex < MAX_PAGES
-        ? [listingPageRequest(nextIndex, ctx.state.cookie)]
+        ? [listingPageRequest(nextIndex)]
         : [];
 
     return {
@@ -473,7 +499,7 @@ export const HARRYS_SOURCE: Engine.SourceDefinition<HarrysRow, HarrysState> = {
       rejected,
       claimedTotal: { scope: "yard", count: parsed.total },
       next,
-      state: { total: parsed.total, cookie: ctx.state.cookie },
+      state: { total: parsed.total },
     };
   },
   toVehicle(r, yard) {

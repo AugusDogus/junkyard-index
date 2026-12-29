@@ -355,6 +355,7 @@ export const CHASENCARS_SOURCE: Engine.SourceDefinition<ChasencarsResolvedRow> =
     baseUrl: ORIGIN,
     platform: "html-table",
     transport: "http",
+    userAgentProfile: "bot",
     limits: {
       spacingMs: { value: 1_600, reason: "Chase N Cars 1.6s polite request spacing." },
       maxBodyBytes: {

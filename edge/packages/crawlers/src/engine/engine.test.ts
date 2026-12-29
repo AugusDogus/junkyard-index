@@ -2258,6 +2258,221 @@ describe("request-kind cache policy and content-refusal retry limits", () => {
     expect(seenCookies).toEqual([null, "session=jar1; sucuri=abc123"]);
     expect(ChunkRunOutcome.$is("Complete")(out)).toBe(true);
   });
+
+  test("dedupes merged extraHeaders.cookie by name so explicit cookies override stale jar values", async () => {
+    const seenCookies: (string | null)[] = [];
+    let calls = 0;
+
+    const http = createHttpTransportAdapter(async (_input, init) => {
+      calls += 1;
+      seenCookies.push(new Headers(init?.headers).get("cookie"));
+
+      if (calls === 1) {
+        const headers = new Headers({ "content-type": "text/html" });
+        headers.append("set-cookie", "session=jar1; Path=/");
+        headers.append("set-cookie", "sucuri=old; Path=/");
+
+        return new Response("ok", { status: 200, headers });
+      }
+
+      return new Response("{}", {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const limits = await Effect.runPromise(
+      EngineLimits.resolve({
+        spacingMs: documentedOverride(0, "Test without pacing delay."),
+      }),
+    );
+
+    const session = createChunkTransportSession(1_000);
+
+    const site = {
+      baseUrl: "https://yard.example",
+      platform: "test",
+      transport: "http" as const,
+      sessionBootstrap: { url: "https://yard.example/boot", acceptStatuses: [200] },
+    };
+
+    await Effect.runPromise(
+      EngineTransport.executePage({
+        site,
+        page: {
+          key: "p1",
+          kind: "listing",
+          url: "https://yard.example/list",
+          expectedMime: "application/json",
+          extraHeaders: { Cookie: "sucuri=new; extra=2" },
+        },
+        limits,
+        transports: { adapters: new Map([["http", http]]) },
+        session,
+        now: () => 1_000,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(seenCookies[1]).toBe("session=jar1; sucuri=new; extra=2");
+  });
+
+  test("rejects HTTP 206 and Content-Range partial responses fail-closed", async () => {
+    const limits = await Effect.runPromise(
+      EngineLimits.resolve({
+        spacingMs: documentedOverride(0, "Test without pacing delay."),
+      }),
+    );
+
+    const site = {
+      baseUrl: "https://yard.example",
+      platform: "test",
+      transport: "http" as const,
+    };
+
+    const page: PageRequest = {
+      key: "p1",
+      kind: "listing",
+      url: "https://yard.example/list",
+      expectedMime: "text/html",
+    };
+
+    const http206 = createHttpTransportAdapter(
+      async () =>
+        new Response("<html>partial</html>", {
+          status: 206,
+          headers: { "content-type": "text/html" },
+        }),
+    );
+
+    const res206 = await Effect.runPromise(
+      Effect.result(
+        EngineTransport.executePage({
+          site,
+          page,
+          limits,
+          transports: { adapters: new Map([["http", http206]]) },
+          session: createChunkTransportSession(1_000),
+          now: () => 1_000,
+          sleep: () => Effect.void,
+        }),
+      ),
+    );
+
+    expect(Result.isFailure(res206) && TransportFailure.$is("TruncatedBody")(res206.failure)).toBe(
+      true,
+    );
+
+    const httpContentRange = createHttpTransportAdapter(
+      async () =>
+        new Response("<html>partial</html>", {
+          status: 200,
+          headers: {
+            "content-type": "text/html",
+            "content-range": "bytes 0-19/100",
+          },
+        }),
+    );
+
+    const resRange = await Effect.runPromise(
+      Effect.result(
+        EngineTransport.executePage({
+          site,
+          page,
+          limits,
+          transports: { adapters: new Map([["http", httpContentRange]]) },
+          session: createChunkTransportSession(1_000),
+          now: () => 1_000,
+          sleep: () => Effect.void,
+        }),
+      ),
+    );
+
+    expect(
+      Result.isFailure(resRange) && TransportFailure.$is("TruncatedBody")(resRange.failure),
+    ).toBe(true);
+  });
+
+  test("emits exact User-Agent for each typed userAgentProfile and preserves Cache-Control extraHeaders", async () => {
+    const limits = await Effect.runPromise(
+      EngineLimits.resolve({
+        spacingMs: documentedOverride(0, "Test without pacing delay."),
+      }),
+    );
+
+    const cases = [
+      {
+        profile: undefined,
+        expectedUa:
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+        cacheControl: undefined,
+      },
+      {
+        profile: "browser" as const,
+        expectedUa:
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+        cacheControl: undefined,
+      },
+      {
+        profile: "bot" as const,
+        expectedUa: "JunkyardIndex/1.0",
+        cacheControl: undefined,
+      },
+      {
+        profile: "mozilla-minimal" as const,
+        expectedUa: "Mozilla/5.0",
+        cacheControl: "no-cache",
+      },
+      {
+        profile: "bot-compatible" as const,
+        expectedUa: "Mozilla/5.0 (compatible; JunkyardIndexBot/1.0)",
+        cacheControl: "no-cache",
+      },
+    ] as const;
+
+    for (const tc of cases) {
+      const seen: { readonly ua: string | null; readonly cc: string | null }[] = [];
+
+      const http = createHttpTransportAdapter(async (_input, init) => {
+        const headers = new Headers(init?.headers);
+        seen.push({
+          ua: headers.get("user-agent"),
+          cc: headers.get("cache-control"),
+        });
+
+        return new Response("<html></html>", {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        });
+      });
+
+      await Effect.runPromise(
+        EngineTransport.executePage({
+          site: {
+            baseUrl: "https://yard.example",
+            platform: "test",
+            transport: "http",
+            userAgentProfile: tc.profile,
+          },
+          page: {
+            key: `ua-${tc.profile ?? "default"}`,
+            kind: "listing",
+            url: "https://yard.example/list",
+            expectedMime: "text/html",
+            extraHeaders:
+              tc.cacheControl !== undefined ? { "cache-control": tc.cacheControl } : undefined,
+          },
+          limits,
+          transports: { adapters: new Map([["http", http]]) },
+          session: createChunkTransportSession(1_000),
+          now: () => 1_000,
+          sleep: () => Effect.void,
+        }),
+      );
+
+      expect(seen).toEqual([{ ua: tc.expectedUa, cc: tc.cacheControl ?? null }]);
+    }
+  });
 });
 
 describe("ReadOutcome.softBlocked and ReadOutcome.warnings", () => {

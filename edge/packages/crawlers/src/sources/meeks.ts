@@ -377,6 +377,7 @@ export const MEEKS_SOURCE: Engine.SourceDefinition<MeeksResolvedRow, MeeksState 
     baseUrl: ORIGIN,
     platform: "html-table",
     transport: "http",
+    userAgentProfile: "bot",
     limits: {
       spacingMs: { value: 1_600, reason: "Meeks 1.6s polite request spacing." },
       maxBodyBytes: {

@@ -161,6 +161,7 @@ export const PARTSGALORE_SOURCE: Engine.SourceDefinition<PartsgaloreRow> = {
     baseUrl: ORIGIN,
     platform: "html-table",
     transport: "http",
+    userAgentProfile: "bot",
     limits: {
       spacingMs: { value: 1_100, reason: "Parts Galore 1.1s polite request spacing." },
       maxBodyBytes: {

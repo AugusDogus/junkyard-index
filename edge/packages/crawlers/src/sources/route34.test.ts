@@ -66,11 +66,26 @@ describe("ROUTE34_SOURCE", () => {
       ],
     };
 
+    const seen: { readonly ua: string | null; readonly cc: string | null }[] = [];
+
     const res = await Effect.runPromise(
-      replayRecordedRun({ definition: ROUTE34_SOURCE, recording }),
+      replayRecordedRun({
+        definition: ROUTE34_SOURCE,
+        recording,
+        wrapFetch: (base) => async (input, init) => {
+          const headers = new Headers(init?.headers);
+          seen.push({
+            ua: headers.get("user-agent"),
+            cc: headers.get("cache-control"),
+          });
+
+          return base(input, init);
+        },
+      }),
     );
 
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(seen).toEqual([{ ua: "Mozilla/5.0", cc: "no-cache" }]);
     expect(res.vehicles).toHaveLength(112);
     expect(res.rejectedDetails).toHaveLength(1);
     expect(res.vehicles[0]?.vehicle.availableDate).toBe("2026-12-28");

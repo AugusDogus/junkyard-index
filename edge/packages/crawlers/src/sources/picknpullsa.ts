@@ -69,7 +69,7 @@ function pageRequest(page: number): Engine.PageRequest {
     url: `${CATALOG_URL}?page=${page}`,
     yardCode: CODE,
     deferrableStatuses: [403, 500, 502, 503, 504],
-    extraHeaders: { referer: CATALOG_URL },
+    extraHeaders: { referer: CATALOG_URL, "cache-control": "no-cache" },
   });
 }
 
@@ -225,6 +225,7 @@ export const PICKNPULLSA_SOURCE: Engine.SourceDefinition<PicknpullsaRow, Picknpu
     baseUrl: ORIGIN,
     platform: "html-table",
     transport: "http",
+    userAgentProfile: "bot-compatible",
     limits: {
       spacingMs: {
         value: 250,
