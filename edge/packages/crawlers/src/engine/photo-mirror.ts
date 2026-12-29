@@ -274,7 +274,10 @@ async function downloadPhotoBytes(
       method: "GET",
       redirect: "manual",
       signal,
-      headers: { accept: "image/jpeg,image/png,image/*;q=0.8" },
+      headers: {
+        "user-agent": "JunkyardIndex/1.0",
+        accept: "image/jpeg,image/png,image/*;q=0.8",
+      },
     });
 
     if (!REDIRECTS.has(res.status)) {
@@ -300,7 +303,12 @@ async function downloadPhotoBytes(
     return { kind: "missing" };
   }
 
-  if (response.status < 200 || response.status >= 300) {
+  if (
+    response.status < 200 ||
+    response.status >= 300 ||
+    response.status === 206 ||
+    response.headers.has("content-range")
+  ) {
     await response.body?.cancel().catch(() => {});
     throw new PhotoMirrorHttpError(
       `Photo download returned HTTP ${response.status} for ${sourceUrl}.`,

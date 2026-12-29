@@ -111,7 +111,9 @@
     "./sources/cstruck": "./src/sources/cstruck.ts",
     "./sources/whitebradstreet": "./src/sources/whitebradstreet.ts",
     "./sources/rivervalley": "./src/sources/rivervalley.ts",
-    "./sources/rmmdtp": "./src/sources/rmmdtp.ts"
+    "./sources/rmmdtp": "./src/sources/rmmdtp.ts",
+    "./sources/chesterfield": "./src/sources/chesterfield.ts",
+    "./sources/utpap": "./src/sources/utpap.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
