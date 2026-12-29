@@ -34,6 +34,9 @@ import {
 export const ARIO_API_ORIGIN = "https://zqfzqcyteuemzbnwtmcr.supabase.co";
 export const ARIO_PUBLISHABLE_KEY = "sb_publishable_njLlN9YEWSrEvkZ4ZS2fdQ_l7vkJI-C";
 export const ARIO_HOURLY_REQUEST_BUDGET = 48;
+export const ARIO_ROLLING_WINDOW_MS = 3_601_000;
+export const ARIO_RATE_LIMIT_FALLBACK_MS = 3_600_000;
+export const ARIO_MAX_CONSECUTIVE_RATE_LIMITS = 24;
 export const ARIO_PER_YARD_LIMIT = 100;
 export const ARIO_RANK_CEILING = 100_000;
 export const ARIO_REJECTION_RATIO_LIMIT = 0.1;
@@ -78,10 +81,22 @@ export function arioApiHeaders(apiKey: string) {
 const optNullStr = Schema.optionalKey(Schema.NullOr(Schema.String));
 const optNullNum = Schema.optionalKey(Schema.NullOr(Schema.Finite));
 const optNullJson = Schema.optionalKey(Schema.NullOr(Schema.Json));
+const optAnyJson = Schema.optionalKey(Schema.Json);
 const nonNegInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const posInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 const recordIdSchema = Schema.String.check(Schema.isPattern(RECORD_ID_RE));
 const uuidSchema = Schema.String.check(Schema.isPattern(UUID_RE));
+
+const isJsonString = Schema.is(Schema.String);
+const isJsonFinite = Schema.is(Schema.Finite);
+
+function defensiveString(value: JsonValue | undefined): string | null {
+  return value !== undefined && isJsonString(value) ? value : null;
+}
+
+function defensiveFinite(value: JsonValue | undefined): number | null {
+  return value !== undefined && isJsonFinite(value) ? value : null;
+}
 
 const BubbleGeoComponentsSchema = Schema.Struct({
   city: optNullStr,
@@ -96,25 +111,58 @@ const BubbleGeographicAddressSchema = Schema.Struct({
   components: Schema.optionalKey(Schema.NullOr(BubbleGeoComponentsSchema)),
 });
 
-export const BubbleInventorySourceSchema = Schema.Struct({
-  vin_text: optNullStr,
-  inventory_id_text: optNullStr,
-  organization_custom_organization: optNullStr,
-  name_text: optNullStr,
-  vehicle_year_number: optNullNum,
-  exterior_color_text: optNullStr,
-  stock_number_text: optNullStr,
-  engine_size_text: optNullStr,
-  row_text: optNullStr,
-  preview_image_image: optNullStr,
-  added_date_date: optNullNum,
+const RawBubbleInventorySourceSchema = Schema.Struct({
+  vin_text: optAnyJson,
+  inventory_id_text: optAnyJson,
+  organization_custom_organization: optAnyJson,
+  name_text: optAnyJson,
+  vehicle_year_number: optAnyJson,
+  exterior_color_text: optAnyJson,
+  stock_number_text: optAnyJson,
+  engine_size_text: optAnyJson,
+  row_text: optAnyJson,
+  preview_image_image: optAnyJson,
+  added_date_date: optAnyJson,
 });
 
-export type BubbleInventorySource = typeof BubbleInventorySourceSchema.Type;
+export type BubbleInventorySource = {
+  readonly vin_text: string | null;
+  readonly inventory_id_text: string | null;
+  readonly organization_custom_organization: string | null;
+  readonly name_text: string | null;
+  readonly vehicle_year_number: number | null;
+  readonly exterior_color_text: string | null;
+  readonly stock_number_text: string | null;
+  readonly engine_size_text: string | null;
+  readonly row_text: string | null;
+  readonly preview_image_image: string | null;
+  readonly added_date_date: number | null;
+};
+
+const isRawBubbleSource = Schema.is(RawBubbleInventorySourceSchema);
+
+function normalizeBubbleSource(raw: JsonValue | null | undefined): BubbleInventorySource | null {
+  if (raw === undefined || raw === null || !isRawBubbleSource(raw)) return null;
+  const src = raw;
+
+  return {
+    vin_text: defensiveString(src.vin_text),
+    inventory_id_text: defensiveString(src.inventory_id_text),
+    organization_custom_organization: defensiveString(src.organization_custom_organization),
+    name_text: defensiveString(src.name_text),
+    vehicle_year_number: defensiveFinite(src.vehicle_year_number),
+    exterior_color_text: defensiveString(src.exterior_color_text),
+    stock_number_text: defensiveString(src.stock_number_text),
+    engine_size_text: defensiveString(src.engine_size_text),
+    row_text: defensiveString(src.row_text),
+    preview_image_image: defensiveString(src.preview_image_image),
+    added_date_date: defensiveFinite(src.added_date_date),
+  };
+}
 
 const BubbleInventoryHitSchema = Schema.Struct({
   _id: recordIdSchema,
-  _source: Schema.optionalKey(Schema.NullOr(BubbleInventorySourceSchema)),
+  _source: optAnyJson,
 });
 
 const BubbleInventoryResponseSchema = Schema.Struct({
@@ -552,7 +600,7 @@ export function parseBubbleInventoryPage(
     }
 
     previous = item._id;
-    hits.push({ id: item._id, source: item._source ?? null });
+    hits.push({ id: item._id, source: normalizeBubbleSource(item._source) });
   }
 
   const last = hits.at(-1);
@@ -1392,16 +1440,4 @@ export function transformArioItemToVehicle(
     trim: null,
     transmission: null,
   });
-}
-
-/** Fast 32-bit FNV-1a hash used only for bounded per-yard duplicate-rate telemetry. */
-export function fnv1a32(text: string): number {
-  let hash = 0x811c9dc5;
-
-  for (let i = 0; i < text.length; i += 1) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-
-  return hash >>> 0;
 }

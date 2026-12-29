@@ -191,6 +191,15 @@ export type YardRoster =
   | { readonly kind: "static"; readonly yards: readonly YardDefinition[] }
   | { readonly kind: "discovered" };
 
+export interface OriginRateBudget {
+  readonly key: string;
+  readonly origins: readonly string[];
+  readonly maxRequests: number;
+  readonly windowMs: number;
+  readonly fallbackCooldownMs: number;
+  readonly maxConsecutiveDeferrals: number;
+}
+
 export interface SiteConfig {
   readonly baseUrl: string;
   readonly platform: string;
@@ -210,6 +219,7 @@ export interface SiteConfig {
     | undefined;
   readonly deferDelayMsByStatus?: Readonly<Record<number, number>> | undefined;
   readonly limits?: SourceLimitOverrides | undefined;
+  readonly originRateBudgets?: readonly OriginRateBudget[] | undefined;
 }
 
 export const PageKind = Schema.Literals([
@@ -569,7 +579,6 @@ export interface ReadOutcome<TRow, TState extends JsonValue | undefined = undefi
   readonly yardGuardFailure?: YardGuardFailure | undefined;
   readonly retryable?: RetryableReadSignal | undefined;
   readonly yardGuardFailures?: readonly YardGuardFailure[] | undefined;
-  readonly defer?: { readonly deferMs: number; readonly reason: string } | undefined;
   readonly state?: TState | undefined;
   /** Transient chunk-local origin cookies injected into the transport jar (never serialized in cursor). */
   readonly sessionCookies?: Readonly<Record<string, string>> | undefined;
@@ -580,6 +589,7 @@ export interface ReadOutcome<TRow, TState extends JsonValue | undefined = undefi
 export interface ReadContext<TState extends JsonValue | undefined> {
   readonly state: TState;
   readonly priorRun?: PriorRunSnapshot | undefined;
+  readonly seenCountByYard?: ReadonlyMap<string, number> | undefined;
 }
 
 export interface PageTransportErrorInfo {
@@ -587,6 +597,7 @@ export interface PageTransportErrorInfo {
   readonly detail: string;
   readonly status?: number | undefined;
   readonly rateLimited?: boolean | undefined;
+  readonly challenge?: boolean | undefined;
 }
 
 export interface SourceDefinition<TRow, TState extends JsonValue | undefined = undefined> {
