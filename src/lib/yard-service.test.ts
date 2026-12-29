@@ -20,6 +20,10 @@ import {
   HAGERMAN_COORDINATES,
 } from "~/server/ingestion/hagerman-yard-metadata";
 
+// Unified-engine-only sources documented in the runbook stay out of the frozen
+// root INGESTION_SOURCES enum until the legacy crawler tree is retired.
+const EDGE_ONLY_RUNBOOK_SOURCES: ReadonlySet<string> = new Set(["thoroldauto"]);
+
 const evidence = await Bun.file(
   new URL(
     "../../docs/runbooks/yard-service-classification.md",
@@ -40,17 +44,23 @@ const census = evidence
       line,
     ),
   )
-  .map((line) => {
-    const [, source, yard, kind, reference, confidence] = line
+  .flatMap((line) => {
+    const [, sourceCell, yard, kind, reference, confidence] = line
       .split("|")
       .map((cell) => cell.trim());
-    return rowSchema.parse({
-      source: source?.replaceAll("`", ""),
-      code: /^`([^`]+)`/.exec(yard ?? "")?.[1],
-      kind: kind?.replaceAll("`", ""),
-      evidence: reference,
-      confidence,
-    });
+    const source = sourceCell?.replaceAll("`", "");
+    if (source !== undefined && EDGE_ONLY_RUNBOOK_SOURCES.has(source)) {
+      return [];
+    }
+    return [
+      rowSchema.parse({
+        source,
+        code: /^`([^`]+)`/.exec(yard ?? "")?.[1],
+        kind: kind?.replaceAll("`", ""),
+        evidence: reference,
+        confidence,
+      }),
+    ];
   });
 
 const configuredYardSchema = rowSchema

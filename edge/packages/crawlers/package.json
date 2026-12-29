@@ -34,7 +34,8 @@
     "./sources/uwrench": "./src/sources/uwrench.ts",
     "./sources/vinplus": "./src/sources/vinplus.ts",
     "./sources/hollanderstores": "./src/sources/hollanderstores.ts",
-    "./sources/beavers": "./src/sources/beavers.ts"
+    "./sources/beavers": "./src/sources/beavers.ts",
+    "./sources/thoroldauto": "./src/sources/thoroldauto.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
