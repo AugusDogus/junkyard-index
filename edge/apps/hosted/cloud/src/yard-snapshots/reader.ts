@@ -49,7 +49,7 @@ function kept<A, E>(limit: number, decode: (text: string) => Effect.Effect<A, E>
   });
 }
 
-/** The index is read on every call. It is what decides which version is current. */
+/** Never kept between requests. The index is what decides which version is current. */
 const readIndex = (reader: SnapshotReader) =>
   readText(reader, YardSnapshotFormat.indexKey).pipe(
     Effect.flatMap(YardSnapshotFormat.decodeIndex),

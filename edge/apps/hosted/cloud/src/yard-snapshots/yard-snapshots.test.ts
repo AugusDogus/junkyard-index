@@ -24,6 +24,7 @@ import { createYardPageContexts } from "../migrations/yard-page-context.ts";
 import { createYardPathRedirect } from "../migrations/yard-path-redirect.ts";
 import { readSnapshotHealth } from "../status/snapshots.ts";
 import { readYardPage } from "../yard-response.ts";
+import { edgeReader } from "./edge-reader.ts";
 import { SnapshotUnavailable, YardSnapshotFormat } from "./format.ts";
 import { memorySnapshotStore } from "./memory-store.ts";
 import { createYardSnapshots, type SnapshotReader } from "./reader.ts";
@@ -526,6 +527,52 @@ test(
 
         yield* syncYardSnapshots(store);
         expect(yield* health).toMatchObject({ fresh: true, minutesBehind: 0 });
+      }),
+    ),
+  30_000,
+);
+
+test(
+  "the edge copy spares the bucket, keeps objects a day and the index seconds, and fails open",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const { store, reads } = memorySnapshotStore();
+        const path = yield* publish("1", "Elkridge", [{ vin: "1FTFW1ET000000001" }]);
+        yield* syncYardSnapshots(store);
+        const copies = new Map<string, Response>();
+
+        const cache = {
+          match: async (request: Request) => copies.get(request.url)?.clone(),
+          put: async (request: Request, response: Response) => {
+            copies.set(request.url, response);
+          },
+        };
+
+        const cached = edgeReader(store, () => cache);
+        const first = yield* read(cached, path);
+        expect(reads).toHaveLength(4);
+        expect(yield* read(cached, path)).toEqual(first);
+        expect(reads).toHaveLength(4);
+
+        expect(
+          [...copies].map(([url, copy]) => [
+            url.endsWith("/index.json"),
+            copy.headers.get("cache-control"),
+          ]),
+        ).toEqual(
+          expect.arrayContaining([
+            [true, "public, max-age=10"],
+            [false, "public, max-age=86400"],
+          ]),
+        );
+
+        const broken = edgeReader(store, () => ({
+          match: () => Promise.reject(new Error("down")),
+          put: () => Promise.reject(new Error("down")),
+        }));
+
+        expect(yield* read(broken, path)).toEqual(first);
       }),
     ),
   30_000,

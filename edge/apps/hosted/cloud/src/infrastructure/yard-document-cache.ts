@@ -8,7 +8,7 @@ const LAST_GOOD = {
   ttlSeconds: 3 * 86_400,
 };
 
-interface EdgeCache {
+export interface EdgeCache {
   readonly match: (request: Request) => Promise<Response | undefined>;
   readonly put: (request: Request, response: Response) => Promise<void>;
 }
@@ -24,7 +24,7 @@ const isEdgeCache = Schema.is(
   ),
 );
 
-function defaultEdgeCache(): EdgeCache | null {
+export function defaultEdgeCache(): EdgeCache | null {
   return Predicate.hasProperty(globalThis, "caches") &&
     Predicate.hasProperty(globalThis.caches, "default") &&
     isEdgeCache(globalThis.caches.default)

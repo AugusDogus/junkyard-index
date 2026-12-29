@@ -24,6 +24,7 @@ import { Account } from "./infrastructure/account-worker.ts";
 import { resolveSearchViewer } from "./dashboard-viewer.ts";
 import { dashboardSearchResponse } from "./dashboard-search.ts";
 import { readYardPage } from "./yard-response.ts";
+import { edgeReader } from "./yard-snapshots/edge-reader.ts";
 import { snapshotReader } from "./yard-snapshots/reader.ts";
 import { nearbyBountiesResponse } from "./bounties/nearby.ts";
 import { resolveZipCoordinates } from "./dashboard-location.ts";
@@ -562,7 +563,7 @@ export default Api.make(
           ? readPublicYardFeed(publicYardFeedSlug, url.searchParams)
           : yard
             ? readYardPage(
-                yardSnapshots,
+                edgeReader(yardSnapshots),
                 path,
                 yard,
                 caller === "marketing" &&
