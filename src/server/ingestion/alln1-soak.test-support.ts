@@ -1,14 +1,14 @@
 import {
   createAlln1Cursor,
   type UpullCursor,
-} from "../src/server/ingestion/alln1-cursor";
-import type { UpullStreamResult } from "../src/server/ingestion/alln1-connector";
+} from "./alln1-cursor";
+import type { UpullStreamResult } from "./alln1-connector";
 import {
   ALLN1_TENANT,
   ALLN1_MAX_PAGES,
   type Alln1Tenant,
   type Alln1Source,
-} from "../src/server/ingestion/alln1-yard-metadata";
+} from "./alln1-yard-metadata";
 
 /** Read-only count/discard driver. Caller owns callbacks and request gate. */
 export async function soakUpullInventory<S extends Alln1Source>(

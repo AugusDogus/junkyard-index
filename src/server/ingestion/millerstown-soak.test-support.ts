@@ -1,8 +1,8 @@
 import {
   MillerstownCursor,
   MillerstownCursorSchema,
-} from "../src/server/ingestion/millerstown-cursor";
-import type { MillerstownStreamResult } from "../src/server/ingestion/millerstown-connector";
+} from "./millerstown-cursor";
+import type { MillerstownStreamResult } from "./millerstown-connector";
 
 /** Read-only count/discard driver. Caller owns callbacks and the request gate. */
 export async function soakMillerstownInventory(

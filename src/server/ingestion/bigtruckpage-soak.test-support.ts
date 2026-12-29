@@ -1,8 +1,8 @@
 import {
   BigtruckpageCursor,
   BigtruckpageCursorSchema,
-} from "../src/server/ingestion/bigtruckpage-cursor";
-import type { BigtruckpageStreamResult } from "../src/server/ingestion/bigtruckpage-connector";
+} from "./bigtruckpage-cursor";
+import type { BigtruckpageStreamResult } from "./bigtruckpage-connector";
 
 /** Count and discard callbacks in the caller; this harness has no persistence. */
 export async function soakBigtruckpageInventory(

@@ -1,5 +1,5 @@
-import type { JacksusedStreamResult } from "../src/server/ingestion/jacksused-connector";
-import { JacksusedCursor } from "../src/server/ingestion/jacksused-cursor";
+import type { JacksusedStreamResult } from "./jacksused-connector";
+import { JacksusedCursor } from "./jacksused-cursor";
 
 export async function soakJacksusedInventory(
   runChunk: (

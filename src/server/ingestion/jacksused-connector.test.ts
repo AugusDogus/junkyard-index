@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { Effect } from "effect";
-import { soakJacksusedInventory } from "../../../scripts/soak-jacksused";
+import { soakJacksusedInventory } from "./jacksused-soak.test-support";
 import { JacksusedProviderError } from "./jacksused-client";
 import {
   streamJacksusedInventoryWithRequestGate,

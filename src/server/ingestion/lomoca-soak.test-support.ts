@@ -1,5 +1,5 @@
-import type { LomocaStreamResult } from "../src/server/ingestion/lomoca-connector";
-import { LomocaCursor } from "../src/server/ingestion/lomoca-cursor";
+import type { LomocaStreamResult } from "./lomoca-connector";
+import { LomocaCursor } from "./lomoca-cursor";
 
 export async function soakLomocaInventory(
   runChunk: (

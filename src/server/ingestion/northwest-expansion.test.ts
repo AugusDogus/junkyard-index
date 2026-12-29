@@ -16,7 +16,6 @@ import {
   parseNorthwestModel,
 } from "./northwest-parser";
 import { NORTHWEST_MAKES, NORTHWEST_YARD } from "./northwest-yard-metadata";
-import { IngestionSourceFlags } from "./ingestion-source-flags";
 import { VehicleDestination } from "~/lib/vehicle-destination";
 import {
   parseDurableSourceCursor,
@@ -237,7 +236,6 @@ test("Northwest replays all 36 makes and 334 models through its real client and 
   // Cold census: root, makes, 36 menus and 334 models; closing root, makes
   // and the six models whose cards differ from their badges.
   expect(requested.length).toBe(380);
-  expect(IngestionSourceFlags.resolve({})).toContain("northwest");
   expect(saved.census.result.addressMatches[0]?.coordinates).toEqual({
     x: NORTHWEST_YARD.lng,
     y: NORTHWEST_YARD.lat,

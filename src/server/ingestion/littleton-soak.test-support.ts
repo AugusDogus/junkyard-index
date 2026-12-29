@@ -1,9 +1,9 @@
 import {
   LittletonCursor,
   LittletonCursorSchema,
-} from "../src/server/ingestion/littleton-cursor";
-import type { LittletonStreamResult } from "../src/server/ingestion/littleton-connector";
-import { LITTLETON_MAX_QUERIES } from "../src/server/ingestion/littleton-parser";
+} from "./littleton-cursor";
+import type { LittletonStreamResult } from "./littleton-connector";
+import { LITTLETON_MAX_QUERIES } from "./littleton-parser";
 
 /** Read-only driver. Caller stages/counts batches, and owns the request gate. */
 export async function soakLittletonInventory(

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { Effect, Either } from "effect";
-import { soakAviationInventory } from "../../../scripts/soak-aviation";
+import { soakAviationInventory } from "./aviation-soak.test-support";
 import {
   streamAviationInventory,
   streamAviationInventoryWithRequestGate,

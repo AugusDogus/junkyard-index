@@ -1,9 +1,9 @@
-import { PickersCursor } from "../src/server/ingestion/pickers-cursor";
-import type { PickersStreamResult } from "../src/server/ingestion/pickers-connector";
+import { PickersCursor } from "./pickers-cursor";
+import type { PickersStreamResult } from "./pickers-connector";
 import {
   PICKERS_MAX_MAKES,
   PICKERS_MAX_QUERIES,
-} from "../src/server/ingestion/pickers-parser";
+} from "./pickers-parser";
 
 /** Read-only driver. The caller owns staging and the provider request gate. */
 export async function soakPickersInventory(

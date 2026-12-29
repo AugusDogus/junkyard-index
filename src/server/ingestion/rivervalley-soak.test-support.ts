@@ -1,5 +1,5 @@
-import { RivervalleyCursor } from "../src/server/ingestion/rivervalley-cursor";
-import type { RivervalleyStreamResult } from "../src/server/ingestion/rivervalley-connector";
+import { RivervalleyCursor } from "./rivervalley-cursor";
+import type { RivervalleyStreamResult } from "./rivervalley-connector";
 
 /** Count/discard driver with no database, search-index, alert or photo writes. */
 export async function soakRivervalleyInventory(

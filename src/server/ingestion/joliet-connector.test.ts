@@ -6,7 +6,7 @@ import {
   ProviderRefusedDeferred,
 } from "./provider-chunk-clock";
 import { z } from "zod";
-import { soakJolietInventory } from "../../../scripts/soak-joliet";
+import { soakJolietInventory } from "./joliet-soak.test-support";
 import { fetchJolietContext } from "./joliet-client";
 import { streamJolietInventoryWithRequestGate } from "./joliet-connector";
 import { validationRejectionKind } from "./ingestion-validation";

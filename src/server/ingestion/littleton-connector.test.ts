@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { expectVinplusRequestHeaders } from "./vinplus-request-headers.test-support";
 import { Effect, Either } from "effect";
-import { soakLittletonInventory } from "../../../scripts/soak-littleton";
+import { soakLittletonInventory } from "./littleton-soak.test-support";
 import {
   CrawlTraffic,
   crawlTraffic,

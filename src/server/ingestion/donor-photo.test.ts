@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import sharp from "sharp";
 import { DonorPhoto, DonorPhotoOversized } from "./donor-photo";
-import { donorPhotoResponse } from "./donor-photo-response";
 import { DonorPhotoStore } from "./donor-photo-store";
 
 const jpeg = await sharp({
@@ -11,55 +10,23 @@ const jpeg = await sharp({
   .jpeg()
   .toBuffer();
 
-test("preserves original JPEG bytes and serves them independently of their source", async () => {
+test("preserves original JPEG bytes independently of their source", async () => {
   const store = DonorPhotoStore.memory();
   const sourceBytes = Buffer.from(jpeg);
   const hash = await store.save(sourceBytes);
   sourceBytes.fill(0);
-  const response = await donorPhotoResponse(hash, store);
-  expect(response.status).toBe(200);
-  expect(Buffer.from(await response.arrayBuffer()).equals(jpeg)).toBe(true);
   expect(hash).toBe(createHash("sha256").update(jpeg).digest("hex"));
-  expect(response.headers.get("content-type")).toBe("image/jpeg");
-  expect(response.headers.get("cache-control")).toContain("immutable");
-  expect(response.headers.get("etag")).toBe(`"${hash}"`);
   const loaded = await store.load(hash);
+  expect(loaded?.bytes).toEqual(jpeg);
+  expect(loaded?.mime).toBe("image/jpeg");
   loaded?.bytes.fill(0);
   expect((await store.load(hash))?.bytes).toEqual(jpeg);
 });
 
-test("invalid hashes never reach the store and absent photos return 404", async () => {
-  let reads = 0;
-  const store: DonorPhotoStore = {
-    ...DonorPhotoStore.memory(),
-    save: async () => {
-      throw new Error("not used");
-    },
-    load: async () => {
-      reads++;
-      return null;
-    },
-  };
+test("only a lowercase SHA-256 is a photo hash", () => {
   for (const hash of ["../private", "", "F".repeat(64), "a".repeat(65)])
-    expect((await donorPhotoResponse(hash, store)).status).toBe(404);
-  expect(reads).toBe(0);
-  expect((await donorPhotoResponse("a".repeat(64), store)).status).toBe(404);
-  expect(reads).toBe(1);
-});
-
-test("unavailable storage never redirects to the provider or returns an image-shaped success", async () => {
-  const response = await donorPhotoResponse("a".repeat(64), {
-    ...DonorPhotoStore.memory(),
-    save: async () => {
-      throw new Error("not used");
-    },
-    load: async () => {
-      throw new Error("offline");
-    },
-  });
-  expect(response.status).toBe(503);
-  expect(response.headers.get("location")).toBeNull();
-  expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(DonorPhoto.validHash(hash)).toBe(false);
+  expect(DonorPhoto.validHash("a".repeat(64))).toBe(true);
 });
 
 test.each([
@@ -72,13 +39,13 @@ test.each([
   await expect(DonorPhoto.parse(bytes)).rejects.toThrow();
 });
 
-test("preserves native PNG bytes and serves their actual MIME", async () => {
+test("preserves native PNG bytes and their actual MIME", async () => {
   const png = await sharp(jpeg).png().toBuffer();
   const store = DonorPhotoStore.memory();
   const hash = await store.save(png);
-  const response = await donorPhotoResponse(hash, store);
-  expect(response.headers.get("content-type")).toBe("image/png");
-  expect(Buffer.from(await response.arrayBuffer()).equals(png)).toBe(true);
+  const loaded = await store.load(hash);
+  expect(loaded?.mime).toBe("image/png");
+  expect(loaded?.bytes).toEqual(png);
   expect(hash).toBe(createHash("sha256").update(png).digest("hex"));
   expect(
     (

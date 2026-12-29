@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
-import { soakSix03Inventory } from "../../../scripts/soak-six03";
+import { soakSix03Inventory } from "./six03-soak.test-support";
 import {
   isDurableSourceCursorTerminal,
   parseDurableSourceCursor,

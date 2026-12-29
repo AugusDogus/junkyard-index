@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
-import { soakRivervalleyInventory } from "../../../scripts/soak-rivervalley";
+import { soakRivervalleyInventory } from "./rivervalley-soak.test-support";
 import { fetchRivervalleyControl } from "./rivervalley-client";
 import { streamRivervalleyInventoryWithRequestGate } from "./rivervalley-connector";
 import {

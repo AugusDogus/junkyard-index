@@ -4,7 +4,7 @@ import {
   serializeDurableSourceCursor,
 } from "./durable-source";
 import { Effect } from "effect";
-import { soakRustyhookInventory } from "../../../scripts/soak-rustyhook";
+import { soakRustyhookInventory } from "./rustyhook-soak.test-support";
 import { PausedChunkWait } from "./paused-chunk-wait";
 import {
   ProviderChunkClock,

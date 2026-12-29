@@ -8,7 +8,6 @@ import { urgiisError } from "./urgiis-client";
 import { ProviderTurnDeferred } from "./provider-chunk-clock";
 import { UrgiisCursor } from "./urgiis-cursor";
 import { URGIIS_DAY_MS as DAY } from "./urgiis-census";
-import { urgiisYardChecks } from "./urgiis-publication";
 import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
 import type { UrgiisControl, UrgiisRecord } from "./urgiis-schema";
 import type { CanonicalVehicle } from "./types";
@@ -22,6 +21,18 @@ if (!qualified) throw new Error("Missing Norb's qualification");
 const tenant = { ...qualified, minimumInventory: 1 };
 const tenants = [tenant];
 const start = Date.UTC(2026, 10, 16, 7);
+/** What the run's verdicts say about each yard: blocked published nothing, and
+ * a deferred model page reused earlier listings. */
+const yardOutcomes = (cursor: UrgiisCursor) =>
+  cursor.completed.map((verdict) => ({
+    code: verdict.code,
+    outcome:
+      "blocked" in verdict
+        ? "blocked"
+        : verdict.deferred !== undefined
+          ? "replayed"
+          : "fetched",
+  }));
 const store = IngestionSnapshotStore.memory();
 const chosen = {
   CHEVROLET: ["CRUZE", "EQUINOX"],
@@ -297,8 +308,8 @@ test("a model empty after its later retry with evidence too old to defer is rech
   expect(result.cursor.completed).toEqual([
     { code: tenant.code, accepted: baseline.vehicles.length - 1 },
   ]);
-  expect(urgiisYardChecks(result.cursor)).toEqual([
-    { locationCode: tenant.yard.code, outcome: "fetched" },
+  expect(yardOutcomes(result.cursor)).toEqual([
+    { code: tenant.code, outcome: "fetched" },
   ]);
   expect(stocks(result.vehicles)).toEqual(
     stocks(baseline.vehicles.filter((v) => v.stockNumber !== gone)),
@@ -320,8 +331,8 @@ test("a failed model with young evidence is rechecked instead of replaying its l
     gone: [gone],
     badge: { [equinoxPath()]: equinox.model.count - 1 },
   });
-  expect(urgiisYardChecks(result.cursor)).toEqual([
-    { locationCode: tenant.yard.code, outcome: "fetched" },
+  expect(yardOutcomes(result.cursor)).toEqual([
+    { code: tenant.code, outcome: "fetched" },
   ]);
   expect(result.vehicles.map((v) => v.stockNumber)).not.toContain(gone);
   expect(result.details).toHaveLength(equinox.records.length);
@@ -349,8 +360,8 @@ test("a model page that never declares its supplier is rechecked car by car, or 
   });
   expect(rechecked.reads.filter((url) => url === equinoxUrl())).toHaveLength(3);
   expect(rechecked.details).toHaveLength(equinox.records.length);
-  expect(urgiisYardChecks(rechecked.cursor)).toEqual([
-    { locationCode: tenant.yard.code, outcome: "fetched" },
+  expect(yardOutcomes(rechecked.cursor)).toEqual([
+    { code: tenant.code, outcome: "fetched" },
   ]);
   expect(stocks(rechecked.vehicles)).toEqual(
     stocks(baseline.vehicles.filter((v) => v.stockNumber !== gone)),
@@ -368,8 +379,8 @@ test("a model page that never declares its supplier is rechecked car by car, or 
     badge: { [equinoxPath()]: equinox.model.count + 1 },
   });
   expect(deferred.details).toHaveLength(3 + 3);
-  expect(urgiisYardChecks(deferred.cursor)).toEqual([
-    { locationCode: tenant.yard.code, outcome: "replayed" },
+  expect(yardOutcomes(deferred.cursor)).toEqual([
+    { code: tenant.code, outcome: "replayed" },
   ]);
   expect(stocks(deferred.vehicles)).toEqual(stocks(baseline.vehicles));
 });
@@ -384,8 +395,8 @@ test("a detail page that keeps failing falls back to deferring young evidence an
     failDetail: [stuck],
     badge: { [equinoxPath()]: equinox.model.count + 1 },
   });
-  expect(urgiisYardChecks(young.cursor)).toEqual([
-    { locationCode: tenant.yard.code, outcome: "replayed" },
+  expect(yardOutcomes(young.cursor)).toEqual([
+    { code: tenant.code, outcome: "replayed" },
   ]);
   expect(stocks(young.vehicles)).toEqual(stocks(baseline.vehicles));
   // The three cars before it, then three chunk attempts at the stuck page;
@@ -422,8 +433,8 @@ test("rechecked cars that fall short of the live badge are not published as fres
     badge: { [equinoxPath()]: equinox.model.count + 10 },
   });
   expect(result.details).toHaveLength(equinox.records.length);
-  expect(urgiisYardChecks(result.cursor)).toEqual([
-    { locationCode: tenant.yard.code, outcome: "replayed" },
+  expect(yardOutcomes(result.cursor)).toEqual([
+    { code: tenant.code, outcome: "replayed" },
   ]);
   expect(result.warnings.join(" ")).toContain(
     `live badge advertises ${equinox.model.count + 10}`,
@@ -440,8 +451,8 @@ test("models that read or carry request no detail pages", async () => {
   expect(read.reads).toContain(equinoxUrl());
   for (const day of [unchanged, read]) {
     expect(day.details).toEqual([]);
-    expect(urgiisYardChecks(day.cursor)).toEqual([
-      { locationCode: tenant.yard.code, outcome: "fetched" },
+    expect(yardOutcomes(day.cursor)).toEqual([
+      { code: tenant.code, outcome: "fetched" },
     ]);
   }
 });
@@ -466,8 +477,8 @@ test("a detail retry that cannot get a shared host turn counts as an attempt", a
     badge: { [equinoxPath()]: equinox.model.count + 1 },
   });
   expect(result.details).toHaveLength(3 + 3);
-  expect(urgiisYardChecks(result.cursor)).toEqual([
-    { locationCode: tenant.yard.code, outcome: "replayed" },
+  expect(yardOutcomes(result.cursor)).toEqual([
+    { code: tenant.code, outcome: "replayed" },
   ]);
 });
 
@@ -490,8 +501,8 @@ test("a model with evidence too old to defer gets its chunk rereads before a rec
   });
   expect(contended.reads.filter((url) => url === equinoxUrl())).toHaveLength(3);
   expect(contended.details).toHaveLength(equinox.records.length);
-  expect(urgiisYardChecks(contended.cursor)).toEqual([
-    { locationCode: tenant.yard.code, outcome: "fetched" },
+  expect(yardOutcomes(contended.cursor)).toEqual([
+    { code: tenant.code, outcome: "fetched" },
   ]);
 });
 
@@ -522,8 +533,8 @@ test("a rechecked model keeps its new arrivals after they leave the arrivals win
   });
   expect(later.details).toContain(arrival.destinations[0] ?? "");
   expect(later.vehicles.map((v) => v.stockNumber)).toContain(arrival.stock);
-  expect(urgiisYardChecks(later.cursor)).toEqual([
-    { locationCode: tenant.yard.code, outcome: "fetched" },
+  expect(yardOutcomes(later.cursor)).toEqual([
+    { code: tenant.code, outcome: "fetched" },
   ]);
 });
 
@@ -539,8 +550,8 @@ test("revalidation treats a sold car HTTP 404 detail page as gone without failin
   expect(result.cursor.completed).toEqual([
     { code: tenant.code, accepted: baseline.vehicles.length - 1 },
   ]);
-  expect(urgiisYardChecks(result.cursor)).toEqual([
-    { locationCode: tenant.yard.code, outcome: "fetched" },
+  expect(yardOutcomes(result.cursor)).toEqual([
+    { code: tenant.code, outcome: "fetched" },
   ]);
   expect(stocks(result.vehicles)).toEqual(
     stocks(baseline.vehicles.filter((v) => v.stockNumber !== sold)),
@@ -563,8 +574,8 @@ test("revalidation treats a live HTTP 200 detail page with 0 listed parts as pre
   expect(result.cursor.completed).toEqual([
     { code: tenant.code, accepted: baseline.vehicles.length },
   ]);
-  expect(urgiisYardChecks(result.cursor)).toEqual([
-    { locationCode: tenant.yard.code, outcome: "fetched" },
+  expect(yardOutcomes(result.cursor)).toEqual([
+    { code: tenant.code, outcome: "fetched" },
   ]);
   expect(stocks(result.vehicles)).toEqual(stocks(baseline.vehicles));
   expect(result.details).toHaveLength(equinox.records.length);

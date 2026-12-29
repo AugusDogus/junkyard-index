@@ -1,8 +1,8 @@
 import {
   AviationCursor,
   AVIATION_MAX_REQUESTS,
-} from "../src/server/ingestion/aviation-cursor";
-import type { AviationStreamResult } from "../src/server/ingestion/aviation-connector";
+} from "./aviation-cursor";
+import type { AviationStreamResult } from "./aviation-connector";
 
 /** Count/discard only. The caller owns transport, staging and source admission. */
 export async function soakAviationInventory(

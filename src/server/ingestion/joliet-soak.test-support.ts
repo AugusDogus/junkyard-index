@@ -2,10 +2,10 @@ import { Effect } from "effect";
 import {
   JolietCursor,
   JolietCursorSchema,
-} from "../src/server/ingestion/joliet-cursor";
-import type { JolietStreamResult } from "../src/server/ingestion/joliet-connector";
-import { JOLIET_MAX_QUERIES } from "../src/server/ingestion/joliet-parser";
-import type { JolietCanonicalVehicle } from "../src/server/ingestion/joliet-transform";
+} from "./joliet-cursor";
+import type { JolietStreamResult } from "./joliet-connector";
+import { JOLIET_MAX_QUERIES } from "./joliet-parser";
+import type { JolietCanonicalVehicle } from "./joliet-transform";
 
 /** Receives each chunk's vehicles after the chunk returns. A restarted crawl
  * supersedes every earlier chunk, so `reset` runs before that chunk's `add`. */

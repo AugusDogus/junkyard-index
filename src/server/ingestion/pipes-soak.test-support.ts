@@ -1,8 +1,8 @@
 import {
   PipesCursor,
   PIPES_MAX_RUN_REQUESTS,
-} from "../src/server/ingestion/pipes-cursor";
-import type { PipesStreamResult } from "../src/server/ingestion/pipes-connector";
+} from "./pipes-cursor";
+import type { PipesStreamResult } from "./pipes-connector";
 
 /** Read-only driver. The caller owns staging and the provider request gate. */
 export async function soakPipesInventory(
