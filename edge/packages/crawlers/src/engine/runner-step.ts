@@ -307,19 +307,14 @@ function isolateFailedPage<TRow, TState extends JsonValue | undefined>(
 function pauseOnWallBudget<TRow, TState extends JsonValue | undefined>(
   ctx: PageStepContext<TRow, TState>,
 ): PageStepDirective {
-  const pageMaxAttempts = Math.min(
-    ctx.page.maxAttempts ?? ctx.limits.maxAttemptsPerPage,
-    ctx.limits.maxAttemptsPerPage,
-  );
-
   const attempts = (ctx.state.pageAttempts[ctx.page.key] ?? 0) + 1;
   ctx.state.pageAttempts[ctx.page.key] = attempts;
 
-  if (attempts >= pageMaxAttempts) {
+  if (attempts >= ctx.limits.maxAttemptsPerPage) {
     return isolateFailedPage(
       ctx,
       "transport-blocked",
-      `Page "${ctx.page.key}" exhausted ${pageMaxAttempts} attempts.`,
+      `Page "${ctx.page.key}" exhausted ${ctx.limits.maxAttemptsPerPage} attempts.`,
       "failed",
     );
   }
@@ -945,15 +940,34 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
           outcome = retry.success.outcome;
         } else if (!cachedGuardFailure) {
           const finalCache = Result.isSuccess(retry) ? retry.success.body.cache : pageBody.cache;
+          const detail = `Stale or cached-empty page (cf=${String(finalCache.cfCacheStatus)}, age=${String(finalCache.ageSeconds)}).`;
 
-          return isolateFailedPage(
-            ctx,
-            "unreadable-opening",
-            `Stale or cached-empty page (cf=${String(finalCache.cfCacheStatus)}, age=${String(finalCache.ageSeconds)}).`,
-            "hold-all",
-            true,
-            pageBody.bytes,
-          );
+          const recovered =
+            page.maxAttempts === 1
+              ? definition.onPageFailure?.(
+                  page,
+                  {
+                    kind: "transport",
+                    detail,
+                    status: Result.isSuccess(retry) ? retry.success.body.status : pageBody.status,
+                  },
+                  { state: state.sourceState, priorRun: ctx.priorRun },
+                )
+              : undefined;
+
+          if (recovered !== undefined && recovered !== null) {
+            ctx.emitWarning(`Recovered stale/cached-empty page ${page.key}: ${detail}`);
+            outcome = recovered;
+          } else {
+            return isolateFailedPage(
+              ctx,
+              "unreadable-opening",
+              detail,
+              "hold-all",
+              true,
+              pageBody.bytes,
+            );
+          }
         }
       }
     }

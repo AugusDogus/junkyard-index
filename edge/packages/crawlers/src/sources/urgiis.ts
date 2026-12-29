@@ -113,6 +113,7 @@ type StoredPendingRecheck = {
   readonly imageUrl: string | null;
   readonly availableDate: string | null;
   readonly detailUrl: string;
+  readonly directDetailUrl: boolean;
 };
 
 type StoredUnreadableSlice = {
@@ -1367,13 +1368,18 @@ function matchPriorVehiclesForSlice(
   });
 }
 
+interface RecheckDetailTarget {
+  readonly url: string;
+  readonly directDetailUrl: boolean;
+}
+
 function buildRecheckDetailUrl(
   pv: CensusVehicle,
   tenant: UrgiisTenantConfig,
   donorPrefix: string,
   makeLabel: string,
   modelLabel: string,
-): string | null {
+): RecheckDetailTarget | null {
   if (pv.detailsUrl !== null) {
     const parsed = parseOwnedUrl(pv.detailsUrl, tenant.origin);
 
@@ -1381,7 +1387,7 @@ function buildRecheckDetailUrl(
       const segs = parsed.pathname.split("/").filter(Boolean);
 
       if (segs.length === 5 && segs[0] === tenant.pathStyle) {
-        return parsed.href;
+        return { url: parsed.href, directDetailUrl: true };
       }
     }
   }
@@ -1399,7 +1405,10 @@ function buildRecheckDetailUrl(
       targetModelKey !== null && (primaryKey === targetModelKey || sourceKey === targetModelKey);
 
     if (exactModelMatch) {
-      return `${tenant.origin}${donorPrefix}/${encodeURIComponent(pv.stockNumber.trim())}/${pv.year}`;
+      return {
+        url: `${tenant.origin}${donorPrefix}/${encodeURIComponent(pv.stockNumber.trim())}/${pv.year}`,
+        directDetailUrl: false,
+      };
     }
   }
 
@@ -2317,7 +2326,8 @@ export function createUrgiisSource(options?: {
         };
 
         if (body.status === 404 || body.status === 410) {
-          markGone();
+          if (pending.directDetailUrl) markGone();
+          else markUnresolved();
         } else {
           const docCheck = verifyCompleteHtml(body.body, {
             origin: tenant.origin,
@@ -2340,7 +2350,8 @@ export function createUrgiisSource(options?: {
             });
 
             if (presence === "gone") {
-              markGone();
+              if (pending.directDetailUrl) markGone();
+              else markUnresolved();
             } else if (presence === "listed") {
               let targetYard: string | null = pending.yardCode;
 
@@ -3556,6 +3567,7 @@ function planTenantRechecks(
     readonly imageUrl: string | null;
     readonly availableDate: string | null;
     detailUrl: string | null;
+    directDetailUrl: boolean;
     readonly sliceKeys: string[];
   }
 
@@ -3607,7 +3619,7 @@ function planTenantRechecks(
 
         const recheckId = `${yard.code}::${pv.vin}`;
 
-        const candidateUrl = buildRecheckDetailUrl(
+        const candidateTarget = buildRecheckDetailUrl(
           pv,
           tenant,
           um.donorPrefix,
@@ -3620,8 +3632,13 @@ function planTenantRechecks(
         if (existing !== undefined) {
           if (!existing.sliceKeys.includes(sliceKey)) existing.sliceKeys.push(sliceKey);
 
-          if (existing.detailUrl === null && candidateUrl !== null) {
-            existing.detailUrl = candidateUrl;
+          if (
+            candidateTarget !== null &&
+            (existing.detailUrl === null ||
+              (!existing.directDetailUrl && candidateTarget.directDetailUrl))
+          ) {
+            existing.detailUrl = candidateTarget.url;
+            existing.directDetailUrl = candidateTarget.directDetailUrl;
             existing.make = derivedMake;
             existing.model = derivedModel;
           }
@@ -3636,7 +3653,8 @@ function planTenantRechecks(
             stockNumber: pv.stockNumber,
             imageUrl: pv.imageUrl,
             availableDate: pv.availableDate,
-            detailUrl: candidateUrl,
+            detailUrl: candidateTarget?.url ?? null,
+            directDetailUrl: candidateTarget?.directDetailUrl ?? false,
             sliceKeys: [sliceKey],
           });
         }
@@ -3694,6 +3712,7 @@ function planTenantRechecks(
         imageUrl: cand.imageUrl,
         availableDate: cand.availableDate,
         detailUrl: cand.detailUrl,
+        directDetailUrl: cand.directDetailUrl,
       };
       requests.push(
         buildTenantRequest(tenant, {

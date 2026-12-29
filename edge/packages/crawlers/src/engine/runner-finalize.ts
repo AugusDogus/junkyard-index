@@ -771,12 +771,6 @@ function evaluateYard<TState extends JsonValue | undefined>(
     }
   }
 
-  for (const e of publishedEntries) {
-    const k = sliceModelKey(e.vehicle.make, e.vehicle.model);
-
-    if (k !== null) readModelKeys.add(k);
-  }
-
   for (const slice of sliceParts) {
     const sliceKey = slice.partKey.toLowerCase();
     const unique = (pubByPart.get(sliceKey) ?? 0) + slice.crossSliceObserved;

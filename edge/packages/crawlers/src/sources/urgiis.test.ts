@@ -172,6 +172,7 @@ async function runFullSource(
     readonly priorState?: PriorRunSnapshot | undefined;
     readonly baseTimeMs?: number | undefined;
     readonly maxChunks?: number | undefined;
+    readonly perRequestMs?: number | undefined;
   } = {},
 ) {
   const callsByTransport: Record<TransportKind, string[]> = {
@@ -180,10 +181,14 @@ async function runFullSource(
     browser: [],
   };
 
+  let clockMs = options.baseTimeMs ?? Date.parse(`${DAY}T06:00:00.000Z`);
+
   const makeAdapter = (kind: TransportKind): TransportAdapter => {
     const base = createHttpTransportAdapter(async (input) => {
       const url = input instanceof URL ? input.href : input;
       callsByTransport[kind].push(url);
+
+      if (options.perRequestMs !== undefined) clockMs += options.perRequestMs;
 
       return handler(url, kind);
     });
@@ -200,7 +205,6 @@ async function runFullSource(
   };
 
   const partStore = createInMemoryPartStore();
-  let clockMs = options.baseTimeMs ?? Date.parse(`${DAY}T06:00:00.000Z`);
   let cursor: EngineCursorEnvelope | null = null;
   let chunks = 0;
   let defers = 0;
@@ -2723,6 +2727,439 @@ describe("urgiis unified-engine multi-tenant source", () => {
 
           if (vin !== undefined) expect(keptSet.has(vin)).toBe(false);
         }
+      }
+    }
+  });
+
+  test("Round 3 P1 #1: 100 slow rechecks crossing the 180s chunk wall budget pause cleanly across chunks without holding the yard", async () => {
+    const norbs = makeTenant("norbs", "https://norbs-wall.test", "EE91", "proxy");
+    const def = createUrgiisSource({ tenants: [norbs] });
+
+    const focusVins = Array.from({ length: 400 }, (_, i) => makeVin(6000 + i));
+    const liveRecheckVins = Array.from({ length: 50 }, (_, i) => makeVin(6500 + i));
+    const soldRecheckVins = Array.from({ length: 50 }, (_, i) => makeVin(6600 + i));
+
+    const priorVehicles: CensusVehicle[] = [
+      ...focusVins.map((vin, i) =>
+        makePriorVehicle(
+          "norbs",
+          vin,
+          2019,
+          "Ford",
+          "Focus",
+          `WF${i}`,
+          `https://norbs-wall.test/parts/FORD/FOCUS/WF${i}/2019`,
+        ),
+      ),
+      ...liveRecheckVins.map((vin, i) =>
+        makePriorVehicle(
+          "norbs",
+          vin,
+          2018,
+          "Ford",
+          "Escape",
+          `WL${i}`,
+          `https://norbs-wall.test/parts/FORD/ESCAPE/WL${i}/2018`,
+        ),
+      ),
+      ...soldRecheckVins.map((vin, i) =>
+        makePriorVehicle(
+          "norbs",
+          vin,
+          2018,
+          "Ford",
+          "Escape",
+          `WS${i}`,
+          `https://norbs-wall.test/parts/FORD/ESCAPE/WS${i}/2018`,
+        ),
+      ),
+    ];
+
+    const htmlMap = new Map<string, string>([
+      ["https://norbs-wall.test/", ownerHtml("EE91", norbs.ownerClaims)],
+      [
+        "https://norbs-wall.test/parts/makes/",
+        makesHtml("EE91", [{ path: "/parts/FORD", label: "FORD", count: 505 }]),
+      ],
+      ["https://norbs-wall.test/latest-arrivals/", classicCardsHtml("EE91", [], "arrivals")],
+      [
+        "https://norbs-wall.test/parts/FORD",
+        menuHtml("EE91", [
+          { path: "/parts/FORD/FOCUS/", label: "FOCUS", count: 400 },
+          { path: "/parts/FORD/ESCAPE/", label: "ESCAPE", count: 105 },
+        ]),
+      ],
+      [
+        "https://norbs-wall.test/parts/FORD/FOCUS/",
+        classicCardsHtml(
+          "EE91",
+          focusVins.map((vin, i) => ({
+            vin,
+            year: 2019,
+            title: "FORD FOCUS",
+            stock: `WF${i}`,
+            dest: `https://norbs-wall.test/parts/FORD/FOCUS/WF${i}/2019`,
+          })),
+        ),
+      ],
+      ["https://norbs-wall.test/parts/FORD/ESCAPE/", classicCardsHtml("EE91", [], "model")],
+    ]);
+
+    for (let i = 0; i < liveRecheckVins.length; i += 1) {
+      const vin = liveRecheckVins[i] ?? makeVin(6999);
+      htmlMap.set(
+        `https://norbs-wall.test/parts/FORD/ESCAPE/WL${i}/2018`,
+        `<!doctype html><html><head><script>var urgid = 'EE91';</script></head><body><div id="iiscont"><input name="stockno" value="WL${i}"><input name="yearin" value="2018"><ul><li class="iispartpagevin">VIN: ${vin}</li></ul></div></body></html>`,
+      );
+    }
+
+    const res = await runFullSource(
+      def,
+      (url) => {
+        if (url.startsWith("https://norbs-wall.test/parts/FORD/ESCAPE/WS")) {
+          return new Response("Not Found", { status: 404 });
+        }
+
+        return new Response(htmlMap.get(url) ?? "", { status: 200 });
+      },
+      {
+        perRequestMs: 6_000,
+        maxChunks: 20,
+        priorState: {
+          priorCountsByYard: new Map([["norbs", priorVehicles.length]]),
+          priorVehiclesByYard: new Map([["norbs", priorVehicles]]),
+        },
+      },
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.out)).toBe(true);
+    // 100 rechecks at 6s/page = 600s > 180s wall budget -> paused across multiple chunks cleanly!
+    expect(res.chunks).toBeGreaterThanOrEqual(4);
+
+    if (ChunkRunOutcome.$is("Complete")(res.out)) {
+      const acc = res.out.outcomes[0];
+      expect(acc !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(acc)).toBe(true);
+
+      if (acc !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(acc)) {
+        const pubVins = new Set(res.vehicles.map((v) => v.vehicle.vin));
+        expect(pubVins.size).toBe(450);
+
+        for (const v of liveRecheckVins) expect(pubVins.has(v)).toBe(true);
+
+        for (const v of soldRecheckVins) expect(pubVins.has(v)).toBe(false);
+        expect(acc.keptVehicles).toHaveLength(0);
+      }
+    }
+  });
+
+  test("Round 3 P1 #2: readModelKeys excludes single arrivals/recheck cars (mixed recheck outcome + second Ram in today's arrivals)", async () => {
+    // (a) Mixed recheck outcome: 11 arrivals-URL cars across 2 unreadable Ford models where 1 returns listed and 10 return inconclusive.
+    const norbsA = makeTenant("norbs", "https://norbs-mix.test", "EE91", "proxy");
+    const defA = createUrgiisSource({ tenants: [norbsA] });
+
+    const focusVins = Array.from({ length: 45 }, (_, i) => makeVin(7000 + i));
+    const arrVins = Array.from({ length: 11 }, (_, i) => makeVin(7100 + i));
+    const listedVin = arrVins[0] ?? makeVin(7100);
+
+    const priorA: CensusVehicle[] = [
+      ...focusVins.map((vin, i) =>
+        makePriorVehicle(
+          "norbs",
+          vin,
+          2019,
+          "Ford",
+          "Focus",
+          `MF${i}`,
+          `https://norbs-mix.test/parts/FORD/FOCUS/MF${i}/2019`,
+        ),
+      ),
+      ...arrVins.map((vin, i) =>
+        makePriorVehicle(
+          "norbs",
+          vin,
+          2021,
+          "Ford",
+          "Escape",
+          `ME${i}`,
+          "https://norbs-mix.test/latest-arrivals/",
+        ),
+      ),
+    ];
+
+    const pagesA = new Map<string, string>([
+      ["https://norbs-mix.test/", ownerHtml("EE91", norbsA.ownerClaims)],
+      [
+        "https://norbs-mix.test/parts/makes/",
+        makesHtml("EE91", [{ path: "/parts/FORD", label: "FORD", count: 55 }]),
+      ],
+      ["https://norbs-mix.test/latest-arrivals/", classicCardsHtml("EE91", [], "arrivals")],
+      [
+        "https://norbs-mix.test/parts/FORD",
+        menuHtml("EE91", [
+          { path: "/parts/FORD/FOCUS/", label: "FOCUS", count: 45 },
+          { path: "/parts/FORD/ESCAPE/", label: "ESCAPE", count: 5 },
+          { path: "/parts/FORD/EXPLORER/", label: "EXPLORER", count: 5 },
+        ]),
+      ],
+      [
+        "https://norbs-mix.test/parts/FORD/FOCUS/",
+        classicCardsHtml(
+          "EE91",
+          focusVins.map((vin, i) => ({
+            vin,
+            year: 2019,
+            title: "FORD FOCUS",
+            stock: `MF${i}`,
+            dest: `https://norbs-mix.test/parts/FORD/FOCUS/MF${i}/2019`,
+          })),
+        ),
+      ],
+      ["https://norbs-mix.test/parts/FORD/ESCAPE/", classicCardsHtml("EE91", [], "model")],
+      ["https://norbs-mix.test/parts/FORD/EXPLORER/", classicCardsHtml("EE91", [], "model")],
+      [
+        "https://norbs-mix.test/parts/FORD/ESCAPE/ME0/2021",
+        `<!doctype html><html><head><script>var urgid = 'EE91';</script></head><body><div id="iiscont"><input name="stockno" value="ME0"><input name="yearin" value="2021"><ul><li class="iispartpagevin">VIN: ${listedVin}</li></ul></div></body></html>`,
+      ],
+    ]);
+
+    const resA = await runFullSource(
+      defA,
+      (url) => {
+        const html = pagesA.get(url);
+
+        if (html !== undefined) return new Response(html, { status: 200 });
+
+        // Remaining 10 rechecks return inconclusive (missing yearin) so breaker never trips and all 10 stay kept.
+        return new Response(
+          `<!doctype html><html><head><script>var urgid = 'EE91';</script></head><body><div id="iiscont"><input name="stockno" value="OTHER"></div></body></html>`,
+          { status: 200 },
+        );
+      },
+      {
+        priorState: {
+          priorCountsByYard: new Map([["norbs", priorA.length]]),
+          priorVehiclesByYard: new Map([["norbs", priorA]]),
+        },
+      },
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(resA.out)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(resA.out)) {
+      const acc = resA.out.outcomes[0];
+      expect(acc !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(acc)).toBe(true);
+
+      if (acc !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(acc)) {
+        expect(resA.vehicles.some((v) => v.vehicle.vin === listedVin)).toBe(true);
+        expect(acc.keptVehicles.map((k) => k.vin).sort()).toEqual([...arrVins.slice(1)].sort());
+      }
+    }
+
+    // (b) Second Ram in today's arrivals during unreadable /DODGE/DAKOTA/ MUST NOT drop the original prior Ram!
+    const norbsB = makeTenant("norbs", "https://norbs-ram.test", "EE91", "proxy");
+    const defB = createUrgiisSource({ tenants: [norbsB] });
+    const chargerVins = Array.from({ length: 20 }, (_, i) => makeVin(7200 + i));
+    const priorRamVin = makeVin(7250);
+    const newArrivalRamVin = makeVin(7251);
+
+    const priorB: CensusVehicle[] = [
+      ...chargerVins.map((vin, i) =>
+        makePriorVehicle(
+          "norbs",
+          vin,
+          2019,
+          "Dodge",
+          "Charger",
+          `RC${i}`,
+          `https://norbs-ram.test/parts/DODGE/CHARGER/RC${i}/2019`,
+        ),
+      ),
+      makePriorVehicle(
+        "norbs",
+        priorRamVin,
+        2014,
+        "Dodge",
+        "Ram",
+        "OLD1",
+        "https://norbs-ram.test/latest-arrivals/",
+      ),
+    ];
+
+    const pagesB = new Map<string, string>([
+      ["https://norbs-ram.test/", ownerHtml("EE91", norbsB.ownerClaims)],
+      [
+        "https://norbs-ram.test/parts/makes/",
+        makesHtml("EE91", [{ path: "/parts/DODGE", label: "DODGE", count: 25 }]),
+      ],
+      [
+        "https://norbs-ram.test/latest-arrivals/",
+        classicCardsHtml(
+          "EE91",
+          [
+            {
+              vin: newArrivalRamVin,
+              year: 2015,
+              title: "DODGE RAM",
+              stock: "NEW1",
+              dest: "https://norbs-ram.test/parts/DODGE/RAM/NEW1/2015",
+            },
+          ],
+          "arrivals",
+        ),
+      ],
+      [
+        "https://norbs-ram.test/parts/DODGE",
+        menuHtml("EE91", [
+          { path: "/parts/DODGE/CHARGER/", label: "CHARGER", count: 20 },
+          { path: "/parts/DODGE/DAKOTA/", label: "DAKOTA", count: 5 },
+        ]),
+      ],
+      [
+        "https://norbs-ram.test/parts/DODGE/CHARGER/",
+        classicCardsHtml(
+          "EE91",
+          chargerVins.map((vin, i) => ({
+            vin,
+            year: 2019,
+            title: "DODGE CHARGER",
+            stock: `RC${i}`,
+            dest: `https://norbs-ram.test/parts/DODGE/CHARGER/RC${i}/2019`,
+          })),
+        ),
+      ],
+      ["https://norbs-ram.test/parts/DODGE/DAKOTA/", classicCardsHtml("EE91", [], "model")],
+    ]);
+
+    const resB = await runFullSource(
+      defB,
+      (url) => new Response(pagesB.get(url) ?? "", { status: 200 }),
+      {
+        priorState: {
+          priorCountsByYard: new Map([["norbs", priorB.length]]),
+          priorVehiclesByYard: new Map([["norbs", priorB]]),
+        },
+      },
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(resB.out)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(resB.out)) {
+      const acc = resB.out.outcomes[0];
+      expect(acc !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(acc)).toBe(true);
+
+      if (acc !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(acc)) {
+        expect(resB.vehicles.some((v) => v.vehicle.vin === newArrivalRamVin)).toBe(true);
+        expect(acc.keptVehicles.map((k) => k.vin)).toEqual([priorRamVin]);
+      }
+    }
+  });
+
+  test("Round 3 P2 #1 + P2 #2: cached HIT 404 twice on recheck and guessed arrivals-URL 404 keep the car without holding the yard", async () => {
+    const norbs = makeTenant("norbs", "https://norbs-p2.test", "EE91", "proxy");
+    const def = createUrgiisSource({ tenants: [norbs] });
+
+    const focusVins = Array.from({ length: 20 }, (_, i) => makeVin(7400 + i));
+    const cached404Vin = makeVin(7450);
+    const guessedArrVin = makeVin(7451);
+
+    const priorVehicles: CensusVehicle[] = [
+      ...focusVins.map((vin, i) =>
+        makePriorVehicle(
+          "norbs",
+          vin,
+          2019,
+          "Ford",
+          "Focus",
+          `PF${i}`,
+          `https://norbs-p2.test/parts/FORD/FOCUS/PF${i}/2019`,
+        ),
+      ),
+      makePriorVehicle(
+        "norbs",
+        cached404Vin,
+        2018,
+        "Ford",
+        "Escape",
+        "C404",
+        "https://norbs-p2.test/parts/FORD/ESCAPE/C404/2018",
+      ),
+      makePriorVehicle(
+        "norbs",
+        guessedArrVin,
+        2018,
+        "Ford",
+        "Escape",
+        "GARR",
+        "https://norbs-p2.test/latest-arrivals/",
+      ),
+    ];
+
+    const htmlMap = new Map<string, string>([
+      ["https://norbs-p2.test/", ownerHtml("EE91", norbs.ownerClaims)],
+      [
+        "https://norbs-p2.test/parts/makes/",
+        makesHtml("EE91", [{ path: "/parts/FORD", label: "FORD", count: 25 }]),
+      ],
+      ["https://norbs-p2.test/latest-arrivals/", classicCardsHtml("EE91", [], "arrivals")],
+      [
+        "https://norbs-p2.test/parts/FORD",
+        menuHtml("EE91", [
+          { path: "/parts/FORD/FOCUS/", label: "FOCUS", count: 20 },
+          { path: "/parts/FORD/ESCAPE/", label: "ESCAPE", count: 5 },
+        ]),
+      ],
+      [
+        "https://norbs-p2.test/parts/FORD/FOCUS/",
+        classicCardsHtml(
+          "EE91",
+          focusVins.map((vin, i) => ({
+            vin,
+            year: 2019,
+            title: "FORD FOCUS",
+            stock: `PF${i}`,
+            dest: `https://norbs-p2.test/parts/FORD/FOCUS/PF${i}/2019`,
+          })),
+        ),
+      ],
+      ["https://norbs-p2.test/parts/FORD/ESCAPE/", classicCardsHtml("EE91", [], "model")],
+    ]);
+
+    const res = await runFullSource(
+      def,
+      (url) => {
+        if (url === "https://norbs-p2.test/parts/FORD/ESCAPE/C404/2018") {
+          // Cached HIT 404 on both initial request and uncached retry -> inconclusive, yard still accepted!
+          return new Response("Not Found", {
+            status: 404,
+            headers: { "cf-cache-status": "HIT", age: "60" },
+          });
+        }
+
+        if (url === "https://norbs-p2.test/parts/FORD/ESCAPE/GARR/2018") {
+          // Guessed arrivals-URL detail returning uncached 404 -> inconclusive (never dropped on a guessed URL!)
+          return new Response("Not Found", { status: 404 });
+        }
+
+        return new Response(htmlMap.get(url) ?? "", { status: 200 });
+      },
+      {
+        priorState: {
+          priorCountsByYard: new Map([["norbs", priorVehicles.length]]),
+          priorVehiclesByYard: new Map([["norbs", priorVehicles]]),
+        },
+      },
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.out)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(res.out)) {
+      const acc = res.out.outcomes[0];
+      expect(acc !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(acc)).toBe(true);
+
+      if (acc !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(acc)) {
+        expect(acc.keptVehicles.map((k) => k.vin).sort()).toEqual(
+          [cached404Vin, guessedArrVin].sort(),
+        );
       }
     }
   });
