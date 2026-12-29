@@ -40,45 +40,10 @@ jobs:
         run: bun run deploy:ci deploy-preview pr-${{ github.event.pull_request.number }}
 
       - name: Smoke check preview URL
+        working-directory: edge/apps/hosted/cloud
         env:
           PREVIEW_URL: ${{ steps.deploy.outputs.preview_url }}
-        run: |
-          bun -e '
-          const base = process.env.PREVIEW_URL;
-          // Brand-new *.workers.dev routes can take a few seconds to propagate at the edge.
-          let ready = false;
-          for (let attempt = 1; attempt <= 20; attempt += 1) {
-            const res = await fetch(base + "/", { redirect: "manual" });
-            if (res.status === 200 && res.headers.get("x-robots-tag")?.includes("noindex")) {
-              console.log(`Preview edge ready on attempt ${attempt}`);
-              ready = true;
-              break;
-            }
-            console.log(`Waiting for workers.dev propagation (attempt ${attempt}: HTTP ${res.status})`);
-            await Bun.sleep(3000);
-          }
-          if (!ready) throw new Error("Preview URL did not become ready in time.");
-          for (const path of ["/", "/search", "/pricing", "/auth/sign-in", "/api/auth/ok", "/api/dashboard/search?q=Civic"]) {
-            let status = 0;
-            let robots = "";
-            for (let attempt = 1; attempt <= 4; attempt += 1) {
-              const res = await fetch(base + path, { redirect: "manual" });
-              status = res.status;
-              robots = res.headers.get("x-robots-tag") ?? "";
-              if (status === 200) {
-                if (path === "/api/auth/ok") {
-                  const data = await res.json();
-                  if (data?.ok !== true) throw new Error(`Expected preview /api/auth/ok to return ok:true, got ${JSON.stringify(data)}`);
-                }
-                break;
-              }
-              console.log(`Retrying ${path} after HTTP ${status} (attempt ${attempt}/4)`);
-              await Bun.sleep(2000);
-            }
-            console.log(status, path, "x-robots-tag=" + robots);
-            if (status !== 200) throw new Error(`Preview check failed for ${path}: HTTP ${status}`);
-          }
-          '
+        run: bun scripts/smoke-preview.ts
 
       - name: Comment preview URL on PR
         env:

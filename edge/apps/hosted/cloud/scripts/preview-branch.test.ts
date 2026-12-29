@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import { Predicate } from "effect";
-import { deletePreviewBranch, ensurePreviewBranch } from "./preview-branch.ts";
+import {
+  deletePreviewBranch,
+  ensurePreviewBranch,
+  type PreviewBranchCredentials,
+  waitForPreviewBranchConnection,
+} from "./preview-branch.ts";
 
 test("rejects non-preview branch names before making any API call", async () => {
   let called = false;
@@ -96,6 +101,7 @@ test("creates a single-node PS-5 branch from the newest successful backup and pr
 
   const creds = await ensurePreviewBranch("id123:tok456", "pr-961", {
     fetchImpl,
+    probeConnection: async () => {},
     sleepImpl: async () => {},
     pollIntervalMs: 1,
     rolePollIntervalMs: 1,
@@ -175,6 +181,7 @@ test("reuses an existing ready branch and prefers resetting rewrite-migrations r
 
   const creds = await ensurePreviewBranch("id123:tok456", "pr-962", {
     fetchImpl,
+    probeConnection: async () => {},
     sleepImpl: async () => {},
     log: () => {},
   });
@@ -219,6 +226,7 @@ test("waits for cloned rewrite-migrations role when PlanetScale finishes role im
 
   const creds = await ensurePreviewBranch("id123:tok456", "pr-966", {
     fetchImpl,
+    probeConnection: async () => {},
     sleepImpl: async () => {},
     rolePollIntervalMs: 1,
     rolePollMaxAttempts: 5,
@@ -239,4 +247,170 @@ test("deletePreviewBranch treats 204 and 404 as success", async () => {
       }),
     ).resolves.toBeUndefined();
   }
+});
+
+const sampleCreds: PreviewBranchCredentials = {
+  branch: "pr-1355",
+  created: true,
+  host: "us-east-1.pg.psdb.cloud",
+  database: "postgres",
+  user: "pscale_api_role1.br1355",
+  password: "super-secret-password",
+  migrationUrl:
+    "postgresql://pscale_api_role1.br1355:super-secret-password@us-east-1.pg.psdb.cloud:5432/postgres?sslmode=verify-full",
+};
+
+test("waitForPreviewBranchConnection retries SASL 08P01 and requires consecutive successes", async () => {
+  let attempts = 0;
+  const sleeps: number[] = [];
+  const logs: string[] = [];
+
+  await waitForPreviewBranchConnection(sampleCreds, {
+    connectPollIntervalMs: 2_000,
+    connectPollMaxAttempts: 10,
+    connectRequiredSuccesses: 2,
+    sleepImpl: async (ms) => {
+      sleeps.push(ms);
+    },
+    log: (message) => {
+      logs.push(message);
+    },
+    probeConnection: async () => {
+      attempts += 1;
+
+      if (attempts === 1) {
+        throw Object.assign(new Error("SASL authentication failed"), { code: "08P01" });
+      }
+
+      if (attempts === 2) {
+        // First pooler node accepts, next attempt simulates split propagation on a sibling node.
+        return;
+      }
+
+      if (attempts === 3) {
+        // Matches Effect v4 SqlError where both top.cause and top.reason point to the Reason
+        // wrapper, while the Postgres SASL error + SQLSTATE live on top.reason.cause.
+        const reason = {
+          message: "PgConnection: Failed to connect",
+          cause: {
+            message: "SASL authentication failed for super-secret-password",
+            code: "08P01",
+          },
+        };
+
+        throw {
+          message: "PgConnection: Failed to connect",
+          cause: reason,
+          reason,
+        };
+      }
+    },
+  });
+
+  expect(attempts).toBe(5);
+  expect(sleeps).toEqual([2_000, 1_000, 2_000, 1_000]);
+  expect(
+    logs.some((line) =>
+      line.includes("SASL authentication failed for [REDACTED] (SQLSTATE: 08P01)"),
+    ),
+  ).toBe(true);
+  expect(logs.every((line) => !line.includes("super-secret-password"))).toBe(true);
+});
+
+test("waitForPreviewBranchConnection fails fast on non-retryable errors and redacts password", async () => {
+  let attempts = 0;
+
+  await expect(
+    waitForPreviewBranchConnection(sampleCreds, {
+      connectPollIntervalMs: 100,
+      connectPollMaxAttempts: 5,
+      sleepImpl: async () => {},
+      log: () => {},
+      probeConnection: async () => {
+        attempts += 1;
+        throw new Error("TLS certificate mismatch for super-secret-password");
+      },
+    }),
+  ).rejects.toThrow("TLS certificate mismatch for [REDACTED]");
+
+  expect(attempts).toBe(1);
+});
+
+test("waitForPreviewBranchConnection throws after exhausting SASL retry budget", async () => {
+  let attempts = 0;
+  const sleeps: number[] = [];
+
+  await expect(
+    waitForPreviewBranchConnection(sampleCreds, {
+      connectPollIntervalMs: 500,
+      connectPollMaxAttempts: 3,
+      sleepImpl: async (ms) => {
+        sleeps.push(ms);
+      },
+      log: () => {},
+      probeConnection: async () => {
+        attempts += 1;
+        throw Object.assign(new Error("SASL authentication failed"), { code: "08P01" });
+      },
+    }),
+  ).rejects.toThrow("did not accept credentials after 3 attempts");
+
+  expect(attempts).toBe(3);
+  expect(sleeps).toEqual([500, 500]);
+});
+
+test("waitForPreviewBranchConnection retries a hanging probe after connectProbeTimeoutMs", async () => {
+  let attempts = 0;
+  const logs: string[] = [];
+
+  await waitForPreviewBranchConnection(sampleCreds, {
+    connectPollIntervalMs: 1,
+    connectPollMaxAttempts: 5,
+    connectRequiredSuccesses: 2,
+    connectProbeTimeoutMs: 25,
+    sleepImpl: async () => {},
+    log: (message) => {
+      logs.push(message);
+    },
+    probeConnection: async () => {
+      attempts += 1;
+
+      if (attempts === 1) {
+        // Simulates a SELECT 1 query hanging after auth completes.
+        await new Promise<void>(() => {});
+      }
+    },
+  });
+
+  expect(attempts).toBe(3);
+  expect(logs.some((line) => line.includes("timed out after 25ms"))).toBe(true);
+});
+
+test("waitForPreviewBranchConnection retries transient 53300 and ENOTFOUND pooler errors", async () => {
+  let attempts = 0;
+
+  await waitForPreviewBranchConnection(sampleCreds, {
+    connectPollIntervalMs: 1,
+    connectPollMaxAttempts: 6,
+    connectRequiredSuccesses: 2,
+    sleepImpl: async () => {},
+    log: () => {},
+    probeConnection: async () => {
+      attempts += 1;
+
+      if (attempts === 1) {
+        throw Object.assign(new Error("remaining connection slots are reserved"), {
+          code: "53300",
+        });
+      }
+
+      if (attempts === 2) {
+        throw Object.assign(new Error("getaddrinfo ENOTFOUND us-east-1.pg.psdb.cloud"), {
+          code: "ENOTFOUND",
+        });
+      }
+    },
+  });
+
+  expect(attempts).toBe(4);
 });
