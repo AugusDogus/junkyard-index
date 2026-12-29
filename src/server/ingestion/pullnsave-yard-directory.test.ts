@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { YARD_TABLE_SQL } from "./durable-ingestion-test-fixtures";
 import { Effect } from "effect";
 import {
   createPullNSaveYardResolver,
@@ -122,11 +123,7 @@ describe("Pull-N-Save runtime yard discovery", () => {
       throw new Error("Expected discovered yard fixture");
     const client = createClient({ url: ":memory:" });
     try {
-      await client.executeMultiple(
-        await Bun.file(
-          new URL("../../../drizzle/0007_yard_metadata.sql", import.meta.url),
-        ).text(),
-      );
+      await client.executeMultiple(YARD_TABLE_SQL);
       const database = drizzle(client);
       await database
         .insert(yard)

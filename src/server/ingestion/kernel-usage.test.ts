@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { createClient, type Client } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
 import { Effect } from "effect";
@@ -18,15 +17,15 @@ import { ProviderCapacityDeferred } from "./provider-chunk-clock";
 let client: Client;
 beforeEach(async () => {
   client = createClient({ url: ":memory:" });
-  await client.executeMultiple(
-    readFileSync(
-      new URL(
-        "../../../drizzle/0031_kernel_browser_usage.sql",
-        import.meta.url,
-      ),
-      "utf8",
-    ).replaceAll("--> statement-breakpoint", ""),
-  );
+  await client.executeMultiple(`
+    create table kernel_browser_usage (
+      id text primary key not null, source text not null, mode text not null,
+      started_at integer not null, ended_at integer,
+      check (mode in ('headless', 'headful')),
+      check (ended_at is null or ended_at >= started_at)
+    );
+    create index kernel_browser_usage_source_idx on kernel_browser_usage (source, started_at);
+  `);
 });
 afterEach(() => client.close());
 

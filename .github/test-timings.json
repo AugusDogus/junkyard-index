@@ -369,7 +369,6 @@
     "src/lib/arrival-date.test.ts": 9,
     "src/server/ingestion/autorecycler-source-policy.test.ts": 9,
     "src/server/ingestion/beavers-cursor.test.ts": 9,
-    "src/server/ingestion/ingestion-v2-migration.test.ts": 9,
     "src/server/ingestion/ipullupullca-connector.test.ts": 9,
     "src/server/ingestion/millerstown-parser.test.ts": 9,
     "src/server/ingestion/provider-coverage-go-live.test.ts": 9,

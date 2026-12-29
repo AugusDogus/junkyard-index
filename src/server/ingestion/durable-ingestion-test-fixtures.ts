@@ -16,7 +16,7 @@ export function createTestClient() {
   };
 }
 
-export const TEST_SCHEMA = `
+export const YARD_TABLE_SQL = `
 CREATE TABLE "yard" (
 	"source" text NOT NULL,
 	"code" text NOT NULL,
@@ -34,6 +34,10 @@ CREATE TABLE "yard" (
 	"updated_at" integer NOT NULL,
 	PRIMARY KEY("source", "code")
 );
+`;
+
+export const TEST_SCHEMA = `
+${YARD_TABLE_SQL}
 CREATE TABLE "vehicle_observation" (
 	"run_id" text NOT NULL,
 	"source" text NOT NULL,
