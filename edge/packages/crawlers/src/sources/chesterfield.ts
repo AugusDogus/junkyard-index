@@ -19,6 +19,7 @@ const INVENTORY_PATH = "/search-our-inventory-by-location";
 const INVENTORY_URL = `${ORIGIN}${INVENTORY_PATH}`;
 const OPENING_MAKE_ID = "298";
 const ROW_CAP = 500;
+const MAX_REFRESH_PER_QUERY = 3;
 const UNSEARCHABLE_MAKES: ReadonlySet<string> = new Set(["AMC"]);
 
 const TABLE_HEADERS = [
@@ -144,8 +145,8 @@ type ChesterfieldState = {
   readonly controlsLoaded: boolean;
   readonly remainingControls: readonly string[];
   readonly queries: readonly (readonly [string, string])[];
-  readonly token: string;
-  readonly lastRefreshedIdx: number;
+  readonly refreshIdx: number;
+  readonly refreshCount: number;
 };
 
 const NAMED_ENTITIES = new Map<string, string>([
@@ -740,7 +741,6 @@ function searchPostReq(
   makeId: string,
   modelId: string,
   upper: string,
-  token: string,
   retrySuffix = "",
 ): PageRequest {
   const years = searchYears(upper);
@@ -756,7 +756,6 @@ function searchPostReq(
       "BasicSearch.ModelId": modelId,
       "BasicSearch.BeginYear": years.begin,
       "BasicSearch.EndYear": years.end,
-      __RequestVerificationToken: token,
     }).toString(),
     expectedMime: "text/html",
     followRedirects: false,
@@ -769,6 +768,14 @@ function parseSearchKeyIndex(key: string): number | null {
   const m = /^search::(\d+)::/u.exec(key);
 
   return m?.[1] !== undefined ? Number(m[1]) : null;
+}
+
+function parseRefreshKey(key: string): { readonly idx: number; readonly attempt: number } | null {
+  const m = /^refresh::(\d+)::(\d+)$/u.exec(key);
+
+  if (m?.[1] === undefined || m[2] === undefined) return null;
+
+  return { idx: Number(m[1]), attempt: Number(m[2]) };
 }
 
 function startInventoryPhase(
@@ -789,7 +796,7 @@ function startInventoryPhase(
   }
 
   return {
-    next: [searchPostReq(0, first[0], first[1], state.upper, state.token)],
+    next: [searchPostReq(0, first[0], first[1], state.upper)],
     nextPlacement: "front",
     state: {
       ...state,
@@ -815,8 +822,8 @@ const INITIAL_STATE: ChesterfieldState = {
   controlsLoaded: false,
   remainingControls: [],
   queries: [],
-  token: "",
-  lastRefreshedIdx: -1,
+  refreshIdx: -1,
+  refreshCount: 0,
 };
 
 export const CHESTERFIELD_SOURCE: SourceDefinition<ChesterfieldRow, ChesterfieldState> = {
@@ -827,6 +834,11 @@ export const CHESTERFIELD_SOURCE: SourceDefinition<ChesterfieldRow, Chesterfield
     platform: "chesterfield",
     transport: "http",
     userAgentProfile: "bot",
+    sessionBootstrap: {
+      url: `${INVENTORY_URL}?SelectedMake.Id=${OPENING_MAKE_ID}`,
+      acceptStatuses: [200],
+      formTokenField: "__RequestVerificationToken",
+    },
     limits: {
       spacingMs: documentedOverride(
         250,
@@ -891,7 +903,6 @@ export const CHESTERFIELD_SOURCE: SourceDefinition<ChesterfieldRow, Chesterfield
           makesSignature: sig,
           dirModels,
           pendingDirs: otherMakes.length,
-          token: form.token,
         },
       };
     }
@@ -961,7 +972,6 @@ export const CHESTERFIELD_SOURCE: SourceDefinition<ChesterfieldRow, Chesterfield
         ...state,
         dirModels: { ...state.dirModels, [makeId]: form.models.map(([id]) => id) },
         pendingDirs: Math.max(0, state.pendingDirs - 1),
-        token: form.token,
       };
 
       return nextState.pendingDirs === 0 && nextState.controlsLoaded
@@ -970,11 +980,11 @@ export const CHESTERFIELD_SOURCE: SourceDefinition<ChesterfieldRow, Chesterfield
     }
 
     if (page.key.startsWith("refresh::")) {
-      const idx = Number(page.key.slice("refresh::".length));
-      const query = state.queries[idx];
+      const parsed = parseRefreshKey(page.key);
+      const query = parsed !== null ? state.queries[parsed.idx] : undefined;
 
-      if (query === undefined)
-        throw new Error(`Missing Chesterfield query at refresh index ${idx}.`);
+      if (parsed === null || query === undefined)
+        throw new Error(`Missing Chesterfield query for refresh key "${page.key}".`);
 
       const form = parseForm(html);
 
@@ -987,9 +997,8 @@ export const CHESTERFIELD_SOURCE: SourceDefinition<ChesterfieldRow, Chesterfield
       }
 
       return {
-        next: [searchPostReq(idx, query[0], query[1], state.upper, form.token, "::r1")],
+        next: [searchPostReq(parsed.idx, query[0], query[1], state.upper, `::r${parsed.attempt}`)],
         nextPlacement: "front",
-        state: { ...state, token: form.token },
       };
     }
 
@@ -1075,7 +1084,8 @@ export const CHESTERFIELD_SOURCE: SourceDefinition<ChesterfieldRow, Chesterfield
           phase: "done",
           remainingControls: [],
           queries: [],
-          token: "",
+          refreshIdx: -1,
+          refreshCount: 0,
         },
       };
     }
@@ -1083,12 +1093,13 @@ export const CHESTERFIELD_SOURCE: SourceDefinition<ChesterfieldRow, Chesterfield
     return {
       cars,
       empty: cars.length === 0 && explicitEmpty ? { kind: "confirmed-empty" } : undefined,
-      next: [searchPostReq(nextIdx, nextQuery[0], nextQuery[1], state.upper, form.token)],
+      next: [searchPostReq(nextIdx, nextQuery[0], nextQuery[1], state.upper)],
       nextPlacement: "front",
       state: {
         ...state,
         remainingControls,
-        token: form.token,
+        refreshIdx: -1,
+        refreshCount: 0,
       },
     };
   },
@@ -1097,18 +1108,26 @@ export const CHESTERFIELD_SOURCE: SourceDefinition<ChesterfieldRow, Chesterfield
     if (page.kind !== "listing" || (error.status !== 400 && error.status !== 403)) return null;
     const idx = parseSearchKeyIndex(page.key);
 
-    if (idx === null || state.lastRefreshedIdx === idx) return null;
+    if (idx === null) return null;
+    const priorCount = state.refreshIdx === idx ? state.refreshCount : 0;
+
+    if (priorCount >= MAX_REFRESH_PER_QUERY) return null;
     const query = state.queries[idx];
 
     if (query === undefined) return null;
+    const nextCount = priorCount + 1;
 
     return {
       empty: { kind: "confirmed-empty" },
       next: [
-        getReq(`refresh::${idx}`, "directory", `${INVENTORY_PATH}?SelectedMake.Id=${query[0]}`),
+        getReq(
+          `refresh::${idx}::${nextCount}`,
+          "directory",
+          `${INVENTORY_PATH}?SelectedMake.Id=${query[0]}`,
+        ),
       ],
       nextPlacement: "front",
-      state: { ...state, lastRefreshedIdx: idx },
+      state: { ...state, refreshIdx: idx, refreshCount: nextCount },
     };
   },
 

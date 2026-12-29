@@ -535,6 +535,7 @@ const pageReq = (
   expectedMime,
   allowedContentTypes:
     expectedMime === "application/xml" ? ["text/xml", "application/xml"] : undefined,
+  retryableStatuses: kind === "listing" ? [500] : undefined,
   followRedirects: false,
   yardCode,
 });

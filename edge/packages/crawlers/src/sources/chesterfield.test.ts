@@ -12,8 +12,40 @@ const DAY: IngestionDay = "2026-12-29";
 const ORIGIN = "https://chesterfieldauto.com";
 const SEARCH_URL = `${ORIGIN}/search-our-inventory-by-location`;
 
-const JPEG_A = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x01]);
-const JPEG_B = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x02]);
+const JPEG_A = new Uint8Array([
+  0xff,
+  0xd8,
+  0xff,
+  0xe0,
+  0x00,
+  0x10,
+  0x4a,
+  0x46,
+  0x49,
+  0x46,
+  0x01,
+  ...new Uint8Array(115),
+  0xff,
+  0xd9,
+]);
+
+const JPEG_B = new Uint8Array([
+  0xff,
+  0xd8,
+  0xff,
+  0xe0,
+  0x00,
+  0x10,
+  0x4a,
+  0x46,
+  0x49,
+  0x46,
+  0x02,
+  ...new Uint8Array(115),
+  0xff,
+  0xd9,
+]);
+
 const HASH_A = createHash("sha256").update(JPEG_A).digest("hex");
 const HASH_B = createHash("sha256").update(JPEG_B).digest("hex");
 
@@ -589,7 +621,7 @@ describe("CHESTERFIELD_SOURCE", () => {
     ).toBe(false);
   });
 
-  test("resumes cleanly across chunk boundaries and recovers ASP.NET antiforgery 400 with a single GET refresh", async () => {
+  test("resumes cleanly across cookieless chunks including maxPagesPerChunk: 1 and 429/503 deferral on retry POST", async () => {
     const makes = [["298", "CHEVROLET"]] as const;
 
     const models = [
@@ -633,93 +665,319 @@ describe("CHESTERFIELD_SOURCE", () => {
       vin: "1G1ZB5E01CF123458",
     };
 
-    let postCalls = 0;
+    const runScenario = async (maxPagesPerChunk: number, injectBurstOnRetry: boolean) => {
+      let sessionSeq = 0;
+      const validTokenByCookie = new Map<string, string>();
+      let firstModelPostSeen = 0;
+      let retry503Injected = false;
+      let retry429Injected = false;
 
-    const recording: RecordedRun = {
-      source: "chesterfield",
-      day: DAY,
-      runId: "cf-chunk-resume",
-      pages: [],
+      const result = await Effect.runPromise(
+        replayRecordedRun({
+          definition: testSourceWithLowFloors(maxPagesPerChunk),
+          recording: {
+            source: "chesterfield",
+            day: DAY,
+            runId: `cf-chunk-${maxPagesPerChunk}-${String(injectBurstOnRetry)}`,
+            pages: [],
+          },
+          maxTransientAdvances: 10,
+          wrapFetch: () => async (input, init) => {
+            const url = input instanceof URL ? input.href : input;
+            const method = (init?.method ?? "GET").toUpperCase();
+            const headers = new Headers(init?.headers);
+            const cookie = headers.get("cookie") ?? "";
+
+            if (method === "GET" && url === `${ORIGIN}/newest-cars`) {
+              return new Response(renderNewestHtml([car1], [car2], [car3]), {
+                status: 200,
+                headers: { "content-type": "text/html; charset=utf-8" },
+              });
+            }
+
+            if (method === "GET" && url === `${SEARCH_URL}?SelectedMake.Id=298`) {
+              sessionSeq += 1;
+              const sid = `s${sessionSeq}`;
+              const tok = `tok-${sid}`;
+              validTokenByCookie.set(sid, tok);
+
+              return new Response(
+                renderSearchHtml({
+                  makes,
+                  selectedMake: "298",
+                  models,
+                  beginVal: "1962",
+                  endVal: "2026",
+                  token: tok,
+                  cars: [],
+                  emptyNotice: true,
+                }),
+                {
+                  status: 200,
+                  headers: {
+                    "content-type": "text/html; charset=utf-8",
+                    "set-cookie": `af=${sid}; Path=/`,
+                  },
+                },
+              );
+            }
+
+            if (method === "POST") {
+              const body = new URLSearchParams(String(init?.body ?? ""));
+              const modelId = body.get("BasicSearch.ModelId") ?? "";
+              const submittedTok = body.get("__RequestVerificationToken") ?? "";
+              const sid = /af=([^;\s]+)/u.exec(cookie)?.[1] ?? "";
+              const expectedTok = validTokenByCookie.get(sid);
+
+              // Strict ASP.NET antiforgery check: cookie must exist AND match submitted token.
+              if (sid.length === 0 || expectedTok !== submittedTok) {
+                return new Response("Antiforgery mismatch", { status: 400 });
+              }
+
+              if (injectBurstOnRetry && modelId === "5001") {
+                firstModelPostSeen += 1;
+
+                // Simulate mid-chunk cookie invalidation (400), then 503 + 429 burst on retry POST
+                // forcing deferral into brand-new cookieless chunks.
+                if (firstModelPostSeen === 1) {
+                  return new Response("Expired mid-chunk", { status: 400 });
+                }
+
+                if (!retry503Injected) {
+                  retry503Injected = true;
+
+                  return new Response("Service Unavailable", { status: 503 });
+                }
+
+                if (!retry429Injected) {
+                  retry429Injected = true;
+
+                  return new Response("Too Many Requests", {
+                    status: 429,
+                    headers: { "retry-after": "120" },
+                  });
+                }
+              }
+
+              const nextTok = `tok-${sid}-next-${modelId}`;
+              validTokenByCookie.set(sid, nextTok);
+              const cars = modelId === "5001" ? [car1] : [car2, car3];
+
+              return new Response(
+                renderSearchHtml({
+                  makes,
+                  selectedMake: "298",
+                  models,
+                  selectedModel: modelId,
+                  beginVal: "1886",
+                  endVal: "2027",
+                  token: nextTok,
+                  cars,
+                }),
+                { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
+              );
+            }
+
+            return new Response("Not Found", { status: 404 });
+          },
+        }),
+      );
+
+      return result;
     };
+
+    // Case 1: maxPagesPerChunk: 1 forces every single page into a brand-new cookieless chunk.
+    const onePageRes = await runScenario(1, false);
+    expect(ChunkRunOutcome.$is("Complete")(onePageRes.finalOutcome)).toBe(true);
+    expect(onePageRes.chunksExecuted).toBeGreaterThanOrEqual(4);
+    expect(onePageRes.cursorExceededSoftLimit).toBe(false);
+    expect(onePageRes.vehicles).toHaveLength(3);
+
+    // Case 2: mid-chunk 400 followed by 503 + 429 deferral into cookieless chunks recovers cleanly.
+    const burstRes = await runScenario(3, true);
+    expect(ChunkRunOutcome.$is("Complete")(burstRes.finalOutcome)).toBe(true);
+    expect(burstRes.deferCount).toBeGreaterThanOrEqual(1);
+    expect(burstRes.cursorExceededSoftLimit).toBe(false);
+    expect(burstRes.vehicles).toHaveLength(3);
+  });
+
+  test("reuses legacy /api/inventory-photos/<sha256> URLs with 0 downloads and survives 100% photo-host outage", async () => {
+    const makes = [["298", "CHEVROLET"]] as const;
+    const models = [["5001", "IMPALA"]] as const;
+
+    const car1: FixtureCar = {
+      yard: "Richmond",
+      make: "CHEVROLET",
+      model: "IMPALA",
+      year: "2010",
+      color: "Black",
+      position: "1",
+      arrivalDate: "12/10/2026",
+      stock: "000000088201",
+      vin: "2G1WB5EK5A1123456",
+      photoUrl: PHOTO_OK_A,
+    };
+
+    const car2: FixtureCar = {
+      yard: "Fort Lee",
+      make: "CHEVROLET",
+      model: "IMPALA",
+      year: "2011",
+      color: "Blue",
+      position: "2",
+      arrivalDate: "12/11/2026",
+      stock: "000000088202",
+      vin: "1G1ZB5EU2BF123457",
+      photoUrl: PHOTO_OK_B,
+    };
+
+    const car3: FixtureCar = {
+      yard: "Southside",
+      make: "CHEVROLET",
+      model: "IMPALA",
+      year: "2012",
+      color: "Red",
+      position: "3",
+      arrivalDate: "12/12/2026",
+      stock: "000000088203",
+      vin: "1G1ZB5E01CF123458",
+      photoUrl: PHOTO_OK_A,
+    };
+
+    const legacyUrlA = `https://junkyardindex.com/api/inventory-photos/${HASH_A}`;
+    const legacyUrlB = `https://junkyardindex.com/api/inventory-photos/${HASH_B}`;
+
+    const makePrior = (yardCode: string, vin: string, imageUrl: string): CensusVehicle => ({
+      source: "chesterfield",
+      vin,
+      year: 2010,
+      make: "Chevrolet",
+      model: "IMPALA",
+      color: "Black",
+      stockNumber: "000000088201",
+      imageUrl,
+      availableDate: "2026-12-10T00:00:00.000Z",
+      locationCode: yardCode,
+      locationName: `Chesterfield Auto Parts ${yardCode}`,
+      locationCity: yardCode,
+      state: "Virginia",
+      stateAbbr: "VA",
+      lat: 37.5,
+      lng: -77.4,
+      section: null,
+      row: "1",
+      space: null,
+      detailsUrl: SEARCH_URL,
+      partsUrl: null,
+      pricesUrl: null,
+      engine: null,
+      trim: null,
+      transmission: null,
+    });
+
+    const pages: RecordedPageEntry[] = [
+      {
+        envelope: {
+          version: 1,
+          source: "chesterfield",
+          day: DAY,
+          runId: "cf-legacy-reuse",
+          request: { method: "GET", url: `${SEARCH_URL}?SelectedMake.Id=298`, requestBody: null },
+          response: {
+            status: 200,
+            finalUrl: `${SEARCH_URL}?SelectedMake.Id=298`,
+            headers: { "content-type": "text/html" },
+          },
+        },
+        bodyText: renderSearchHtml({
+          makes,
+          selectedMake: "298",
+          models,
+          beginVal: "1962",
+          endVal: "2026",
+          token: "tok-1",
+          cars: [],
+          emptyNotice: true,
+        }),
+      },
+      {
+        envelope: {
+          version: 1,
+          source: "chesterfield",
+          day: DAY,
+          runId: "cf-legacy-reuse",
+          request: { method: "GET", url: `${ORIGIN}/newest-cars`, requestBody: null },
+          response: {
+            status: 200,
+            finalUrl: `${ORIGIN}/newest-cars`,
+            headers: { "content-type": "text/html" },
+          },
+        },
+        bodyText: renderNewestHtml([car1], [car2], [car3]),
+      },
+      {
+        envelope: {
+          version: 1,
+          source: "chesterfield",
+          day: DAY,
+          runId: "cf-legacy-reuse",
+          request: {
+            method: "POST",
+            url: `${SEARCH_URL}?SelectedMake.Id=298`,
+            requestBody:
+              "SelectedMake=298&BasicSearch.ModelId=5001&BasicSearch.BeginYear=1886&BasicSearch.EndYear=2027&__RequestVerificationToken=tok-1",
+          },
+          response: {
+            status: 200,
+            finalUrl: `${SEARCH_URL}?SelectedMake.Id=298`,
+            headers: { "content-type": "text/html" },
+          },
+        },
+        bodyText: renderSearchHtml({
+          makes,
+          selectedMake: "298",
+          models,
+          selectedModel: "5001",
+          beginVal: "1886",
+          endVal: "2027",
+          token: "tok-2",
+          cars: [car1, car2, car3],
+        }),
+      },
+    ];
+
+    const outageMirror = createInMemoryPhotoMirror({
+      fetchImpl: async () => new Response("Photo Host 500 Outage", { status: 500 }),
+    });
 
     const result = await Effect.runPromise(
       replayRecordedRun({
-        definition: testSourceWithLowFloors(3),
-        recording,
-        wrapFetch: () => async (input, init) => {
-          const url = input instanceof URL ? input.href : input;
-          const method = (init?.method ?? "GET").toUpperCase();
-          const headers = new Headers(init?.headers);
-          const cookie = headers.get("cookie") ?? "";
-
-          if (method === "GET" && url === `${ORIGIN}/newest-cars`) {
-            return new Response(renderNewestHtml([car1], [car2], [car3]), {
-              status: 200,
-              headers: { "content-type": "text/html; charset=utf-8" },
-            });
-          }
-
-          if (method === "GET" && url === `${SEARCH_URL}?SelectedMake.Id=298`) {
-            const freshTok = cookie.includes("af=chunk2") ? "tok-chunk2" : "tok-chunk2";
-
-            return new Response(
-              renderSearchHtml({
-                makes,
-                selectedMake: "298",
-                models,
-                beginVal: "1962",
-                endVal: "2026",
-                token: freshTok,
-                cars: [],
-                emptyNotice: true,
-              }),
-              {
-                status: 200,
-                headers: {
-                  "content-type": "text/html; charset=utf-8",
-                  "set-cookie": "af=valid; Path=/",
-                },
-              },
-            );
-          }
-
-          if (method === "POST") {
-            postCalls += 1;
-            const body = new URLSearchParams(String(init?.body ?? ""));
-            const modelId = body.get("BasicSearch.ModelId") ?? "";
-
-            // Fresh chunk has no cookie yet -> ASP.NET rejects stale token with 400.
-            if (!cookie.includes("af=valid")) {
-              return new Response("Bad Request", { status: 400 });
-            }
-
-            const cars = modelId === "5001" ? [car1] : [car2, car3];
-
-            return new Response(
-              renderSearchHtml({
-                makes,
-                selectedMake: "298",
-                models,
-                selectedModel: modelId,
-                beginVal: "1886",
-                endVal: "2027",
-                token: `tok-after-${modelId}`,
-                cars,
-              }),
-              { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
-            );
-          }
-
-          return new Response("Not Found", { status: 404 });
+        definition: testSourceWithLowFloors(),
+        recording: { source: "chesterfield", day: DAY, runId: "cf-legacy-reuse", pages },
+        photoMirror: outageMirror,
+        priorState: {
+          priorCountsByYard: new Map([
+            ["Richmond", 1],
+            ["Fort Lee", 1],
+            ["Southside", 1],
+          ]),
+          priorVehiclesByYard: new Map([
+            ["Richmond", [makePrior("Richmond", car1.vin, legacyUrlA)]],
+            ["Fort Lee", [makePrior("Fort Lee", car2.vin, legacyUrlB)]],
+            ["Southside", [makePrior("Southside", car3.vin, legacyUrlA)]],
+          ]),
         },
       }),
     );
 
     expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
-    expect(result.chunksExecuted).toBeGreaterThanOrEqual(2);
-    expect(result.cursorExceededSoftLimit).toBe(false);
-    expect(postCalls).toBe(3); // 1 rejected 400 on chunk 2 + 2 succeeded POSTs
-    expect(result.vehicles).toHaveLength(3);
+    expect(outageMirror.downloadCount()).toBe(0);
+
+    const byVin = new Map(result.vehicles.map((e) => [e.vehicle.vin, e.vehicle]));
+
+    expect(byVin.get(car1.vin)?.imageUrl).toBe(legacyUrlA);
+    expect(byVin.get(car2.vin)?.imageUrl).toBe(legacyUrlB);
+    expect(byVin.get(car3.vin)?.imageUrl).toBe(legacyUrlA);
   });
 
   test("fails closed when newest-car control is missing or pagination appears", async () => {

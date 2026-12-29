@@ -34,7 +34,23 @@ import {
 import { VINPLUS_SOURCE } from "./vinplus.ts";
 
 const DAY: IngestionDay = "2026-12-27";
-const SAMPLE_JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+
+const SAMPLE_JPEG = new Uint8Array([
+  0xff,
+  0xd8,
+  0xff,
+  0xe0,
+  0x00,
+  0x10,
+  0x4a,
+  0x46,
+  0x49,
+  0x46,
+  ...new Uint8Array(116),
+  0xff,
+  0xd9,
+]);
+
 const SAMPLE_HASH = createHash("sha256").update(SAMPLE_JPEG).digest("hex");
 
 const VALID_VIN_WEIGHTS = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2] as const;

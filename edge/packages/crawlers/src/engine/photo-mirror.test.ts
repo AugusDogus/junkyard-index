@@ -33,7 +33,22 @@ import {
   type ReplayResult,
 } from "../testing/replay.ts";
 
-const SAMPLE_JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+const SAMPLE_JPEG = new Uint8Array([
+  0xff,
+  0xd8,
+  0xff,
+  0xe0,
+  0x00,
+  0x10,
+  0x4a,
+  0x46,
+  0x49,
+  0x46,
+  ...new Uint8Array(116),
+  0xff,
+  0xd9,
+]);
+
 const SAMPLE_HASH = createHash("sha256").update(SAMPLE_JPEG).digest("hex");
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
@@ -992,5 +1007,84 @@ describe("engine photo mirror lifecycle", () => {
 
     expect(circuitWarnings).toHaveLength(1);
     expect(circuitWarnings[0]).toContain("5 consecutive timeouts/transport errors");
+  });
+
+  test("rejects corrupt sub-100B JPEG stubs without storing them or tripping the transport circuit breaker", async () => {
+    const stubJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+
+    const mirror = createInMemoryPhotoMirror({
+      appOrigin: "https://junkyardindex.com",
+      fetchImpl: async () =>
+        new Response(stubJpeg, { status: 200, headers: { "content-type": "image/jpeg" } }),
+    });
+
+    const res: ReplayResult = await Effect.runPromise(
+      replayRecordedRun({
+        definition: makeMirrorSource(),
+        recording: makeRecording("2026-12-27", "stub"),
+        baseTimeMs: Date.parse("2026-12-27T06:00:00.000Z"),
+        photoMirror: mirror,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(mirror.downloadCount()).toBe(1);
+    expect(mirror.savedKeys()).toHaveLength(0);
+    expect(res.vehicles[0]?.vehicle.imageUrl).toBeNull();
+    expect(res.warnings.some((w) => w.includes("too small"))).toBe(true);
+  });
+
+  test("reuses permanent legacy /api/inventory-photos/<sha256> URLs with 0 downloads and survives 500/404 photo-host outage", async () => {
+    const legacyUrl = `https://junkyardindex.com/api/inventory-photos/${SAMPLE_HASH}`;
+
+    const priorCar: CensusVehicle = {
+      source: "vinplus",
+      vin: "1FMCU03165DA08377",
+      year: 2005,
+      make: "Ford",
+      model: "ESCAPE",
+      color: null,
+      stockNumber: "000000000847",
+      imageUrl: legacyUrl,
+      availableDate: "2026-12-01",
+      locationCode: LUBBOCK_YARD.code,
+      locationName: LUBBOCK_YARD.name,
+      locationCity: LUBBOCK_YARD.city,
+      state: LUBBOCK_YARD.stateName,
+      stateAbbr: LUBBOCK_YARD.state,
+      lat: LUBBOCK_YARD.lat ?? 0,
+      lng: LUBBOCK_YARD.lng ?? 0,
+      section: null,
+      row: "1",
+      space: null,
+      detailsUrl: LUBBOCK_YARD.websiteUrl,
+      partsUrl: null,
+      pricesUrl: null,
+      engine: null,
+      trim: null,
+      transmission: null,
+    };
+
+    const failingMirror = createInMemoryPhotoMirror({
+      appOrigin: "https://junkyardindex.com",
+      fetchImpl: async () => new Response("Origin Down", { status: 503 }),
+    });
+
+    const res: ReplayResult = await Effect.runPromise(
+      replayRecordedRun({
+        definition: makeMirrorSource(),
+        recording: makeRecording("2026-12-29", "outage"),
+        baseTimeMs: Date.parse("2026-12-29T06:00:00.000Z"),
+        photoMirror: failingMirror,
+        priorState: {
+          priorCountsByYard: new Map([[LUBBOCK_YARD.code, 1]]),
+          priorVehiclesByYard: new Map([[LUBBOCK_YARD.code, [priorCar]]]),
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(failingMirror.downloadCount()).toBe(0);
+    expect(res.vehicles[0]?.vehicle.imageUrl).toBe(legacyUrl);
   });
 });
