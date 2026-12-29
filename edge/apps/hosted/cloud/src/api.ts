@@ -24,6 +24,7 @@ import { Account } from "./infrastructure/account-worker.ts";
 import { resolveSearchViewer } from "./dashboard-viewer.ts";
 import { dashboardSearchResponse } from "./dashboard-search.ts";
 import { readYardPage } from "./yard-response.ts";
+import { siteRelease } from "./site-snapshots/release.ts";
 import { edgeReader } from "./yard-snapshots/edge-reader.ts";
 import { snapshotReader } from "./yard-snapshots/reader.ts";
 import { nearbyBountiesResponse } from "./bounties/nearby.ts";
@@ -183,6 +184,7 @@ export default Api.make(
 
     const env = {
       ...(yield* telemetryBindings),
+      SITE_RELEASE: String(yield* siteRelease.pipe(Effect.orDie)),
       [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie),
       [inboxCronEnabledName]: String(yield* inboxCronEnabled.pipe(Effect.orDie)),
       ...(Option.isSome(inbox) ? { [inboxKeyName]: inbox.value } : undefined),
@@ -572,11 +574,11 @@ export default Api.make(
                   : "canonical",
               )
             : slug
-              ? readLegacyInventory(slug)
+              ? readLegacyInventory(edgeReader(yardSnapshots), slug)
               : catalog === "cars"
                 ? readCarSitemap
                 : catalog
-                  ? readDirectorySitemap(catalog)
+                  ? readDirectorySitemap(edgeReader(yardSnapshots), catalog)
                   : queryReady;
 
         const action = browse

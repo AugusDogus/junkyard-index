@@ -79,7 +79,6 @@ const buildSiteEnvironment = Effect.gen(function* () {
     MODEL_CATALOG_SHA256: yield* storeMakeBuildInput(catalog.modelCatalog),
     MAKE_CATALOG_SHA256: yield* storeMakeBuildInput(JSON.stringify(catalog.makes)),
     CARS_MAKE_BOARD: JSON.stringify(catalog.board),
-    CHAIN_PAGES: JSON.stringify(catalog.chains),
     REGION_PAGES: JSON.stringify(catalog.regions),
   };
 });

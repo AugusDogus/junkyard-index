@@ -5,7 +5,7 @@ import {
   readLastGoodYardDocument,
   readYardWithFallback,
   writeCachedYardDocument,
-} from "./yard-document-cache.ts";
+} from "./document-cache.ts";
 
 function memoryCache() {
   const entries = new Map<string, Response>();
@@ -42,6 +42,12 @@ describe("yardDocumentCache", () => {
 
     const hit = await Effect.runPromise(readCachedYardDocument(path, cache));
     expect(hit).toBe(payload);
+
+    // The addresses live copies are stored at. A new one would drop every last good copy.
+    expect([...cache.entries.keys()]).toEqual([
+      `https://yard-document-cache.internal/v1${path}`,
+      `https://yard-document-cache.internal/last-good/v1${path}`,
+    ]);
 
     const stored = [...cache.entries.values()][0];
     expect(stored?.headers.get("cache-control")).toBe("public, max-age=300");

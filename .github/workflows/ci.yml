@@ -47,7 +47,6 @@ jobs:
       - name: Verify the parallel stack
         working-directory: edge
         env:
-          CHAIN_PAGES: '[{"name":"Example","slug":"example","latest":null,"current":0,"stale":null,"yards":[{"name":"North","href":"/junkyards/ohio/north","city":"Dayton","state":"OH","region":{"name":"Ohio","country":"US"},"count":2,"service":null,"checkedLabel":null},{"name":"South","href":"/junkyards/ohio/south","city":"Dayton","state":"OH","region":{"name":"Ohio","country":"US"},"count":1,"service":null,"checkedLabel":"Last check unknown"}]}]'
           REGION_PAGES: '{"latest":null,"current":0,"stale":null,"regions":[{"name":"Ohio","slug":"ohio","latest":null,"current":0,"stale":null,"weekly":1,"yards":[{"name":"North","href":"/junkyards/ohio/north","city":"Dayton","state":"OH","region":{"name":"Ohio","country":"US"},"count":2,"service":null,"checkedLabel":null}]}]}'
           CARS_MAKE_BOARD: '[{"name":"Ford","href":"/cars/ford","count":20,"common":true},{"name":"AMC","href":"/cars/amc","count":2,"common":false}]'
         run: |
@@ -63,12 +62,9 @@ jobs:
           mv "$fixture" "apps/marketing/.astro/$CAR_SITEMAP_SHA256.json"
           bun run check:static
           test -s apps/hosted/cloud/.generated/site/cars/sitemap.xml
-          test -s apps/marketing/dist/chains/example/index.html
-          test -s apps/marketing/dist/junkyards/index.html
-          test -s apps/marketing/dist/junkyards/ohio/index.html
-          test -s apps/marketing/dist/cars/ford/index.html
-          test -s apps/marketing/dist/build-data/make-redirect/ford/index.html
-          test -s apps/marketing/dist/cars/index.html
+          test -s apps/marketing/dist/client/cars/ford/index.html
+          test -s apps/marketing/dist/client/build-data/make-redirect/ford/index.html
+          test -s apps/marketing/dist/client/cars/index.html
           bun run --cwd apps/hosted/cloud check:postgres
 
   edge-tests:
@@ -95,6 +91,7 @@ jobs:
         working-directory: edge
         run: |
           bun run build:dashboard
+          bun run build:marketing
           bun run test --shard=${{ matrix.shard }}/2 --parallel=4 --no-isolate --timeout=30000 --timings=test-timings.json
 
   edge-tear-models:
@@ -216,6 +213,7 @@ jobs:
         working-directory: edge
         run: |
           bun run build:dashboard
+          bun run build:marketing
           bash tools/run-parallel.sh 2 \
             "bun run --cwd apps/hosted/cloud/web judge:ui-states -- --sheets '$PWD/test-results/ui-sheets'" \
             "bun run --cwd apps/hosted/cloud/web judge:marketing-ui -- --sheets '$PWD/test-results/ui-sheets'"

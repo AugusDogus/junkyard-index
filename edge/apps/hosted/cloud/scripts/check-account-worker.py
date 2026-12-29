@@ -102,7 +102,7 @@ with tempfile.TemporaryDirectory(prefix="jyi-account-worker-") as directory:
                 assert request(port, path)[0] == 401
                 status, headers, document = request(port, path, headers=auth)
                 assert status == 200 and headers["cache-control"] == "private, no-store", path
-                expected = (edge / "apps/marketing/dist" / path.lstrip("/") / "index.html").read_bytes()
+                expected = (edge / "apps/marketing/dist/client" / path.lstrip("/") / "index.html").read_bytes()
                 assert document == expected, path
                 head, _, body = request(port, path, "HEAD", auth)
                 assert head == 200 and not body, path

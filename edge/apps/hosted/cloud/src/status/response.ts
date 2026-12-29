@@ -6,7 +6,8 @@ import { readAlertHealth } from "./alerts.ts";
 import type { StatusPath } from "./path.ts";
 import type { SnapshotReader } from "../yard-snapshots/reader.ts";
 import { readSearchHealth } from "./search.ts";
-import { readSnapshotHealth } from "./snapshots.ts";
+import { siteRelease } from "../site-snapshots/release.ts";
+import { readSiteHealth, readSnapshotHealth } from "./snapshots.ts";
 import { aggregateSourceHealth, providerHealth, readSourceHealth } from "./sources.ts";
 
 const headers = { "cache-control": "no-store" };
@@ -88,7 +89,15 @@ export const statusResponse = (path: StatusPath, snapshots: SnapshotReader) =>
       })),
     );
 
-    const statuses = [sources.status, yardPages.status];
+    const sitePages = yield* readSiteHealth(snapshots, yield* siteRelease, now).pipe(
+      Effect.tapCause(reportFailure("api.read")),
+      Effect.orElseSucceed(() => ({
+        status: "stale" as const,
+        error: "The site page index could not be read. Check the SitePages Worker's logs.",
+      })),
+    );
+
+    const statuses = [sources.status, yardPages.status, sitePages.status];
 
     const body = {
       ...sources,
@@ -98,6 +107,7 @@ export const statusResponse = (path: StatusPath, snapshots: SnapshotReader) =>
           ? "degraded"
           : "healthy",
       yardPages,
+      sitePages,
     };
 
     return yield* HttpServerResponse.json(body, {

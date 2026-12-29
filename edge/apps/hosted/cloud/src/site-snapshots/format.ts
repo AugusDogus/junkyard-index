@@ -7,6 +7,8 @@ const PREFIX = "site-snapshots/v1/";
 
 const DirectoryPages = Schema.Struct({ regions: RegionPages, chains: ChainPages });
 
+export type DirectoryPages = typeof DirectoryPages.Type;
+
 /** Names the current site-wide pages, all built in one run from one yard index. */
 export const SiteIndex = Schema.Struct({
   /** The yard publication the pages show. */

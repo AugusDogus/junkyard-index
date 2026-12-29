@@ -6,6 +6,8 @@ import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import { readDirectorySitemap } from "../src/directory-sitemap.ts";
 import { readLegacyInventory } from "../src/legacy-inventory.ts";
+import { memorySnapshotStore } from "../src/yard-snapshots/memory-store.ts";
+import { syncYardSnapshots } from "../src/yard-snapshots/sync.ts";
 
 const socket = process.env.TEST_PG_SOCKET;
 
@@ -18,8 +20,13 @@ await Effect.runPromise(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
 
+    const { store } = memorySnapshotStore();
+
     const read = Effect.fnUntraced(function* (kind: "hubs" | "makes" | "chains") {
-      const response = HttpServerResponse.toWeb(yield* readDirectorySitemap(kind));
+      yield* syncYardSnapshots(store);
+
+      const response = HttpServerResponse.toWeb(yield* readDirectorySitemap(store, kind));
+
       assert.equal(response.status, 200);
 
       return yield* Effect.promise(() => response.text());
@@ -45,7 +52,9 @@ await Effect.runPromise(
     assert.doesNotMatch(hubs, /fixture-yard/u);
     assert.match(yield* read("makes"), /native-madison\/make\/ford/u);
     assert.doesNotMatch(yield* read("chains"), /<loc>/u);
-    const moved = HttpServerResponse.toWeb(yield* readLegacyInventory("yard-17"));
+
+    const moved = HttpServerResponse.toWeb(yield* readLegacyInventory(store, "yard-17"));
+
     assert.equal(moved.status, 308);
     assert.equal(moved.headers.get("location"), path);
   }).pipe(Effect.provide(PgClient.layer({ url, maxConnections: 1, prepare: false }))),

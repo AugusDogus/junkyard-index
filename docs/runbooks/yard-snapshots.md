@@ -29,6 +29,8 @@ Change the version in `src/yard-snapshots/format.ts`. The deploy fills the new p
 - `yardsStuck`: yards that could not be stored for an hour, and the first publication each one missed. `degraded`, 200. From 20% of yards it is an outage: `stale`, 503.
 - `error`: the index could not be read, so yard pages are failing now. `stale`, 503.
 
+`sitePages` covers the state, city and chain pages. `degraded` means they have not picked up the live release an hour after its deploy began: check the `SitePages` Worker and its `site.refresh` reports in Sentry. `stale` means their index could not be read.
+
 Pages still answer from their last whole version in the first two cases. Check the `Snapshots` Worker's logs and its cron trigger. Sentry's `snapshots.sync` report names the stuck yards.
 
 ## A yard page is out of date
@@ -39,7 +41,9 @@ Pages still answer from their last whole version in the first two cases. Check t
 
 ## State, city and chain pages
 
-The `SitePages` Worker builds their data from the stored yards, under `site-snapshots/v1/`. It reads no database.
+The `SitePages` Worker builds their data from the stored yards, under `site-snapshots/v1/`. It reads no database. The Marketing Worker renders the pages from it with the Astro templates in `apps/marketing`: a page with `prerender = false` is rendered on request through `src/server.ts`, and every other page is still built once.
+
+The yard, chain and yard-make sitemaps come from the one-minute yard sync, so they keep following every publish.
 
 `SITE_REFRESH` decides when they change, and is the only place that does:
 

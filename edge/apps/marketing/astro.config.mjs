@@ -28,9 +28,32 @@ const homeYardsFile = {
   },
 };
 
+/**
+ * Pages with `prerender = false` render inside the Marketing Worker, through `src/server.ts`.
+ * Everything else is still built once.
+ */
+const marketingWorker = {
+  name: "marketing-worker",
+  hooks: {
+    "astro:config:done": ({ setAdapter }) =>
+      setAdapter({
+        name: "marketing-worker",
+        entrypointResolution: "auto",
+        serverEntrypoint: new URL("./src/server.ts", import.meta.url),
+        supportedAstroFeatures: {
+          staticOutput: "stable",
+          hybridOutput: "stable",
+          serverOutput: "stable",
+          sharpImageService: "stable",
+        },
+      }),
+  },
+};
+
 export default defineConfig({
   site: siteOrigin,
   output: "static",
+  adapter: marketingWorker,
   vite: { plugins: [tailwind()] },
   integrations: [react(), hydrateNear, homeYardsFile],
 });

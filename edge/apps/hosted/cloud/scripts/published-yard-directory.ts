@@ -79,7 +79,8 @@ export const readDirectoryFixture = Effect.gen(function* () {
     statuses.push(response.status);
   }
 
-  const sitemap = HttpServerResponse.toWeb(yield* readDirectorySitemap("makes"));
+  const sitemap = HttpServerResponse.toWeb(yield* readDirectorySitemap(store, "makes"));
+
   const xml = yield* Effect.promise(() => sitemap.text());
   assert.equal(sitemap.status, 200);
 

@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { type SiteIndex, SiteSnapshotFormat } from "../src/site-snapshots/format.ts";
 import { type SnapshotIndex, YardSnapshotFormat } from "../src/yard-snapshots/format.ts";
 import { pack } from "../src/yard-snapshots/objects.ts";
 
@@ -8,7 +9,7 @@ const [folder] = process.argv.slice(2);
 
 if (!folder) throw new Error("Usage: bun run write:status-snapshots <folder>");
 
-const write = (key: string, value: SnapshotIndex) => {
+const write = (key: string, value: SnapshotIndex | SiteIndex) => {
   const file = join(folder, key);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, pack(JSON.stringify(value)));
@@ -33,4 +34,11 @@ write(YardSnapshotFormat.indexKey, {
   redirects: {},
   stuck: [],
   syncedAt: now,
+});
+
+write(SiteSnapshotFormat.indexKey, {
+  revision: "fixture",
+  release: 0,
+  builtAt: now,
+  directory: "fixture",
 });

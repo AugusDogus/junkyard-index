@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { defaultEdgeCache, type EdgeCache } from "../infrastructure/yard-document-cache.ts";
+import { defaultEdgeCache, type EdgeCache } from "../infrastructure/document-cache.ts";
 import { isVersionedKey } from "./objects.ts";
 import type { SnapshotReader } from "./reader.ts";
 
