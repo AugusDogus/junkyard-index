@@ -167,11 +167,14 @@ const opsWebhookConfig = Effect.gen(function* () {
   return Option.some({ url: validated.value, secret });
 });
 
-export const emitOpsWebhook = (input: OpsWebhookInput, transport: typeof fetch = fetch) =>
+export const sendOpsWebhook = (
+  input: OpsWebhookInput,
+  transport: typeof fetch = fetch,
+): Effect.Effect<boolean> =>
   Effect.gen(function* () {
     const config = yield* opsWebhookConfig;
 
-    if (Option.isNone(config)) return;
+    if (Option.isNone(config)) return false;
 
     const payload = JSON.stringify({
       id: crypto.randomUUID(),
@@ -183,7 +186,7 @@ export const emitOpsWebhook = (input: OpsWebhookInput, transport: typeof fetch =
 
     const signature = signOpsWebhookBody(payload, config.value.secret);
 
-    yield* Effect.tryPromise({
+    const ok = yield* Effect.tryPromise({
       try: async () => {
         const response = await transport(config.value.url, {
           method: "POST",
@@ -197,11 +200,27 @@ export const emitOpsWebhook = (input: OpsWebhookInput, transport: typeof fetch =
         });
 
         await response.arrayBuffer();
+
+        return response.ok;
       },
       catch: (cause) => cause,
     });
+
+    if (!ok) {
+      yield* Effect.logWarning("Ops webhook returned non-2xx status", {
+        event: input.event,
+        key: input.key,
+      });
+    }
+
+    return ok;
   }).pipe(
     Effect.catchCause(() =>
-      Effect.logWarning("Ops webhook delivery failed", { event: input.event, key: input.key }),
+      Effect.logWarning("Ops webhook delivery failed", { event: input.event, key: input.key }).pipe(
+        Effect.as(false),
+      ),
     ),
   );
+
+export const emitOpsWebhook = (input: OpsWebhookInput, transport: typeof fetch = fetch) =>
+  sendOpsWebhook(input, transport).pipe(Effect.asVoid);

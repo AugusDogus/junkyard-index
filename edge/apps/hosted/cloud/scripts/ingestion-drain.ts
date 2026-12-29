@@ -206,7 +206,7 @@ async function sendDrainOpsWebhook(params: {
   }
 }
 
-function loadDrainEnv(): DrainEnv {
+export function loadDrainEnv(): DrainEnv {
   const out: Record<string, string> = {};
   const raw = process.env.JUNKYARD_DEPLOY_ENV_JSON;
 
@@ -234,6 +234,7 @@ function loadDrainEnv(): DrainEnv {
     "GITHUB_RUN_ID",
     "GITHUB_SERVER_URL",
     "GITHUB_REPOSITORY",
+    "GITHUB_STEP_SUMMARY",
   ]) {
     const override = process.env[key]?.trim();
 
