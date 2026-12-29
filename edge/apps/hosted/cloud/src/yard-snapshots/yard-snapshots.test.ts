@@ -22,6 +22,7 @@ import { createSearchVisibility } from "../migrations/search-visibility.ts";
 import { createSourceCensus } from "../migrations/source-census.ts";
 import { createYardPageContexts } from "../migrations/yard-page-context.ts";
 import { createYardPathRedirect } from "../migrations/yard-path-redirect.ts";
+import { readSnapshotHealth } from "../status/snapshots.ts";
 import { readYardPage } from "../yard-response.ts";
 import { SnapshotUnavailable, YardSnapshotFormat } from "./format.ts";
 import { memorySnapshotStore } from "./memory-store.ts";
@@ -492,6 +493,39 @@ test(
         expect(yield* syncYardSnapshots(store)).toEqual({ status: "current" });
         expect(yield* syncYardSnapshots(store, "all")).toMatchObject({ yards: 1 });
         expect((yield* read(store, path)).page.html).toContain("Teal");
+      }),
+    ),
+  30_000,
+);
+
+test(
+  "status turns stale once a publish has waited an hour, however busy the hour was",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const { store } = memorySnapshotStore();
+
+        const health = Effect.flatMap(Clock.currentTimeMillis, (at) =>
+          readSnapshotHealth(store, at),
+        );
+
+        yield* publish("1", "Elkridge", [{ vin: "1FTFW1ET000000001" }]);
+        yield* syncYardSnapshots(store);
+
+        // A quiet week is not a stopped sync.
+        yield* TestClock.adjust("7 days");
+        expect(yield* health).toMatchObject({ fresh: true, minutesBehind: 0 });
+
+        // The sync stops, and other yards keep publishing.
+        yield* publish("1", "Elkridge", [{ vin: "1FTFW1ET000000002" }]);
+        yield* TestClock.adjust("40 minutes");
+        yield* publish("2", "Laurel", [{ vin: "1FTFW1ET000000003" }]);
+        expect(yield* health).toMatchObject({ fresh: true, minutesBehind: 40 });
+        yield* TestClock.adjust("20 minutes");
+        expect(yield* health).toMatchObject({ fresh: false, minutesBehind: 60 });
+
+        yield* syncYardSnapshots(store);
+        expect(yield* health).toMatchObject({ fresh: true, minutesBehind: 0 });
       }),
     ),
   30_000,

@@ -22,6 +22,10 @@ It needs the deploy's Cloudflare and `PG_ORIGIN_*` variables, reads every live c
 
 Change the version in `src/yard-snapshots/format.ts`. The deploy fills the new prefix before it uploads the Worker that reads it. Delete the old prefix once no deployment reads it.
 
+## `/api/status` says `yardPages` is not fresh
+
+`/api/status` answers 503 when an accepted publication has waited an hour to reach the yard pages. The sync normally takes one minute, so several runs in a row have failed. Pages still answer, from the last whole version. Check the `Snapshots` Worker's logs and its cron trigger.
+
 ## A yard page is out of date
 
 1. Look for `Yard snapshot sync` in the `Snapshots` Worker's logs. `skipped` lists yards whose cars disagree with their published count. They keep their last whole version until they publish again.

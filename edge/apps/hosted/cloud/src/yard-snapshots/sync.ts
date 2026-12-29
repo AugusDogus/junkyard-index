@@ -209,10 +209,11 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
       const { etag, index: prior } = yield* readPrior(store);
 
       // The row version also changes when a repair rewrites the directory at the same commit time.
-      const [{ revision }] = yield* Schema.decodeUnknownEffect(
-        Schema.Tuple([Schema.Struct({ revision: Schema.String })]),
+      const [{ revision, committedAt }] = yield* Schema.decodeUnknownEffect(
+        Schema.Tuple([Schema.Struct({ revision: Schema.String, committedAt: Schema.Finite })]),
       )(
-        yield* sql`SELECT concat_ws(':', p.captured_at, n.committed_at, n.xmin) AS revision
+        yield* sql`SELECT concat_ws(':', p.captured_at, n.committed_at, n.xmin) AS revision,
+            coalesce(n.committed_at, p.captured_at)::float8 AS "committedAt"
           FROM inventory.yard_page_publication p LEFT JOIN inventory.native_yard_directory n USING(singleton)`,
       );
 
@@ -286,6 +287,7 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
 
       const next = {
         revision,
+        committedAt,
         taxonomy: yield* put("taxonomy", taxonomy, prior?.taxonomy ?? null),
         yards: Object.fromEntries(yards),
         redirects: yield* readRedirects(new Set(rows.map((row) => row.path))),

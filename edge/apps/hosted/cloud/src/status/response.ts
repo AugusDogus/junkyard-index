@@ -1,14 +1,17 @@
 import { Clock, Config, Effect, Option, Result } from "effect";
 import { HttpServerResponse } from "effect/http";
+import { reportFailure } from "../telemetry/sentry.ts";
 import { readPausedSources } from "../source-pause.ts";
 import { readAlertHealth } from "./alerts.ts";
 import type { StatusPath } from "./path.ts";
+import type { SnapshotReader } from "../yard-snapshots/reader.ts";
 import { readSearchHealth } from "./search.ts";
+import { readSnapshotHealth } from "./snapshots.ts";
 import { aggregateSourceHealth, providerHealth, readSourceHealth } from "./sources.ts";
 
 const headers = { "cache-control": "no-store" };
 
-export const statusResponse = (path: StatusPath) =>
+export const statusResponse = (path: StatusPath, snapshots: SnapshotReader) =>
   Effect.gen(function* () {
     if (path.kind === "search") {
       const body = yield* readSearchHealth;
@@ -74,7 +77,18 @@ export const statusResponse = (path: StatusPath) =>
         { status: 503, headers },
       );
 
-    const body = aggregateSourceHealth(yield* readSourceHealth(now), paused.success);
+    const sources = aggregateSourceHealth(yield* readSourceHealth(now), paused.success);
+
+    // Yard pages fail with the snapshots, and the sources below are still worth reporting.
+    const yardPages = yield* readSnapshotHealth(snapshots, now).pipe(
+      Effect.tapCause(reportFailure("api.read")),
+      Effect.orElseSucceed(() => ({
+        fresh: false,
+        error: "The yard snapshot index could not be read. Check the Snapshots Worker's logs.",
+      })),
+    );
+
+    const body = { ...sources, status: yardPages.fresh ? sources.status : "stale", yardPages };
 
     return yield* HttpServerResponse.json(body, {
       status: body.status === "stale" ? 503 : 200,

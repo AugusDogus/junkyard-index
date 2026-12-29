@@ -29,6 +29,8 @@ const SnapshotEntry = Schema.Struct({
 export const SnapshotIndex = Schema.Struct({
   /** Identifies the directory publication this index was read from. */
   revision: Schema.String,
+  /** When that publication committed. */
+  committedAt: Schema.Finite,
   taxonomy: objectKey,
   /** By yard path. */
   yards: Schema.Record(Schema.String, SnapshotEntry),
