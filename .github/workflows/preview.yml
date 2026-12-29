@@ -2,7 +2,7 @@ name: Preview Deployment
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, closed]
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
@@ -10,14 +10,12 @@ permissions:
 
 concurrency:
   group: preview-pr-${{ github.event.pull_request.number }}
-  cancel-in-progress: ${{ github.event.action != 'closed' }}
+  cancel-in-progress: true
 
 jobs:
   preview:
     name: Deploy Cloudflare Preview
-    if: >-
-      github.event.action != 'closed' &&
-      github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -31,21 +29,68 @@ jobs:
         working-directory: edge
         run: bun install --frozen-lockfile
 
+      - name: Check whether PR needs a preview deployment
+        id: scope
+        working-directory: edge/apps/hosted/cloud
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: bun scripts/preview-needed.ts --pr "$PR_NUMBER"
+
+      - name: Record skipped preview
+        if: steps.scope.outputs.needed != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          COMMIT_SHA: ${{ github.event.pull_request.head.sha }}
+          SKIP_REASON: ${{ steps.scope.outputs.reason }}
+        run: |
+          echo "Skipping Cloudflare preview deployment: ${SKIP_REASON}"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### Cloudflare Preview Skipped"
+              echo ""
+              echo "- **Reason:** ${SKIP_REASON}"
+              echo "- **Commit:** \`${COMMIT_SHA:0:9}\`"
+              echo "- No PlanetScale branch or Cloudflare Workers were created."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          marker="<!-- cloudflare-preview-comment -->"
+          existing=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            --jq ".[] | select(.body | contains(\"${marker}\")) | .id" | head -n 1 || true)
+          if [ -n "$existing" ]; then
+            body=$(cat <<EOF
+          ${marker}
+          ### Cloudflare Preview Skipped
+
+          - **Reason:** ${SKIP_REASON}
+          - **Commit:** \`${COMMIT_SHA:0:9}\`
+          - **Note:** No preview deployment is needed for the current changes.
+          EOF
+            )
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" -f body="$body" >/dev/null || true
+          fi
+
       - name: Deploy PR preview stack
         id: deploy
+        if: steps.scope.outputs.needed == 'true'
         working-directory: edge/apps/hosted/cloud
         env:
           JUNKYARD_DEPLOY_ENV_JSON: ${{ secrets.JUNKYARD_DEPLOY_ENV_JSON }}
           PLANETSCALE_PREVIEW_TOKEN: ${{ secrets.PLANETSCALE_PREVIEW_TOKEN }}
-        run: bun run deploy:ci deploy-preview pr-${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: bun run deploy:ci deploy-preview "pr-${PR_NUMBER}"
 
       - name: Smoke check preview URL
+        if: steps.scope.outputs.needed == 'true'
         working-directory: edge/apps/hosted/cloud
         env:
           PREVIEW_URL: ${{ steps.deploy.outputs.preview_url }}
         run: bun scripts/smoke-preview.ts
 
       - name: Comment preview URL on PR
+        if: steps.scope.outputs.needed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PREVIEW_URL: ${{ steps.deploy.outputs.preview_url }}
@@ -70,38 +115,3 @@ jobs:
           else
             gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="$body" >/dev/null
           fi
-
-  cleanup:
-    name: Destroy Cloudflare Preview
-    if: >-
-      github.event.action == 'closed' &&
-      github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4.4.0
-
-      - uses: oven-sh/setup-bun@v2.2.0
-        with:
-          bun-version: "1.4.4"
-
-      - name: Install edge dependencies
-        working-directory: edge
-        run: bun install --frozen-lockfile
-
-      - name: Destroy PR preview stack
-        working-directory: edge/apps/hosted/cloud
-        env:
-          JUNKYARD_DEPLOY_ENV_JSON: ${{ secrets.JUNKYARD_DEPLOY_ENV_JSON }}
-          PLANETSCALE_PREVIEW_TOKEN: ${{ secrets.PLANETSCALE_PREVIEW_TOKEN }}
-        run: bun run deploy:ci destroy-preview pr-${{ github.event.pull_request.number }}
-
-      - name: Notify T3 ops webhook on preview cleanup failure
-        if: failure()
-        working-directory: edge/apps/hosted/cloud
-        env:
-          JUNKYARD_OPS_WEBHOOK_URL: ${{ secrets.JUNKYARD_OPS_WEBHOOK_URL }}
-          JUNKYARD_OPS_WEBHOOK_SECRET: ${{ secrets.JUNKYARD_OPS_WEBHOOK_SECRET }}
-        run: >-
-          bun run ops:webhook preview.cleanup_failed "pr-${{ github.event.pull_request.number }}"
-          "{\"prNumber\":${{ github.event.pull_request.number }},\"stage\":\"pr-${{ github.event.pull_request.number }}\",\"runUrl\":\"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"

@@ -10,6 +10,8 @@
     },
     "apps/hosted/cloud": {
       "entry": [
+        "scripts/cleanup-orphan-previews.ts",
+        "scripts/preview-needed.ts",
         "scripts/smoke-preview.ts",
         "scripts/sync-yard-snapshots.ts",
         "alchemy.dns.ts",
