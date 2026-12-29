@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import { afterAll, expect, test } from "bun:test";
-import { Clock, Effect, Schema } from "effect";
+import { Clock, Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { HttpServerResponse } from "effect/http";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
 import { publishYardDirectory } from "../publication/directory.ts";
 import { createYardPageMemory, readYardPage } from "../yard-response.ts";
+import { CarCounts } from "./car-counts.ts";
+import { directoryNames, readDirectoryYards } from "./directory-names.ts";
 import { publish, snapshotDatabase } from "./fixtures.ts";
 import { YardSnapshotFormat } from "./format.ts";
 import { memorySnapshotStore } from "./memory-store.ts";
@@ -17,9 +19,7 @@ const { run, dispose } = snapshotDatabase();
 
 afterAll(dispose);
 
-const Saved = Schema.Tuple([Schema.Struct({ taxonomy: Schema.Json, catalog: Schema.Json })]);
-
-/** Saves a yard with the crawler's own directory step, and returns the names it stored. */
+/** Saves a yard with the crawler's own directory step, and names everything from a full recount. */
 const save = Effect.fnUntraced(function* (
   code: string,
   city: string,
@@ -39,11 +39,10 @@ const save = Effect.fnUntraced(function* (
     }),
   );
 
-  const [saved] = yield* Schema.decodeUnknownEffect(Saved)(
-    yield* sql`SELECT taxonomy, catalog FROM inventory.native_yard_directory`,
-  );
+  const yards = yield* readDirectoryYards;
+  const counts = CarCounts.of(yield* CarCounts.read(yards));
 
-  return { path, ...saved };
+  return { path, names: yield* directoryNames(yards, counts, yield* Clock.currentTimeMillis) };
 });
 
 const stored = Effect.fnUntraced(function* (store: SnapshotReader) {
@@ -52,7 +51,7 @@ const stored = Effect.fnUntraced(function* (store: SnapshotReader) {
 
   return {
     taxonomy: yield* snapshots.readTaxonomy(store, taxonomy),
-    catalog: yield* readDecoded(
+    sitemaps: yield* readDecoded(
       store,
       YardSnapshotFormat.sitemapsKey,
       YardSnapshotFormat.decodeSitemaps,
@@ -76,16 +75,16 @@ const answer = Effect.fnUntraced(function* (store: SnapshotReader, path: string)
 });
 
 test(
-  "names, slugs and directory sitemaps match what the save stores, as makes come and go",
+  "names, slugs and directory sitemaps match a full recount, as makes come and go",
   () =>
     run(
       Effect.gen(function* () {
         const { store } = memorySnapshotStore();
 
         const saveAndCompare = Effect.fnUntraced(function* (...input: Parameters<typeof save>) {
-          const { path, taxonomy, catalog } = yield* save(...input);
+          const { path, names } = yield* save(...input);
           expect(yield* syncYardSnapshots(store)).toMatchObject({ stuck: [] });
-          expect(JSON.parse(JSON.stringify(yield* stored(store)))).toEqual({ taxonomy, catalog });
+          expect(yield* stored(store)).toEqual(names);
 
           return path;
         });
@@ -159,7 +158,7 @@ test(
         const rivian = `${path}/make/rivian`;
 
         const listed = stored(store).pipe(
-          Effect.map(({ catalog }) => (catalog.makes ?? []).some((page) => page.path === rivian)),
+          Effect.map(({ sitemaps }) => (sitemaps.makes ?? []).some((page) => page.path === rivian)),
         );
 
         // The yard's first Rivians arrive, and the names cannot be uploaded.

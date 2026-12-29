@@ -1,5 +1,3 @@
-import { CarCount, yardTaxonomy } from "@junkyard-index/inventory/car-catalog";
-import { projectDirectory, YardMakeCount } from "@junkyard-index/inventory/directory-catalog";
 import { YardContext, YardContextInput } from "@junkyard-index/inventory/yard-context";
 import { YardDirectoryCapture } from "@junkyard-index/inventory/yard-directory";
 import { YardPath } from "@junkyard-index/inventory/yard-path";
@@ -8,8 +6,43 @@ import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { readSourcePublicationFacts } from "../search-visibility.ts";
 import { DirectoryPublicationFailed } from "../verified-directory-yards.ts";
-import { YardTaxon } from "../yard/stored-context.ts";
 import { refreshDirectoryInputs, type DirectoryChange } from "./directory-inputs.ts";
+
+const YardCounts = Schema.Array(
+  Schema.Struct({
+    source: Schema.NonEmptyString,
+    code: Schema.NonEmptyString,
+    count: Schema.Natural,
+  }),
+);
+
+/**
+ * How many live cars each yard has. A save knows every yard it touched, and the rest keep the
+ * count the directory already has for them.
+ */
+const readCounts = Effect.fnUntraced(function* (
+  previous: readonly (typeof YardContextInput.Type)[],
+  { affected, recount }: DirectoryChange,
+) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const counted = yield* Schema.decodeUnknownEffect(YardCounts)(
+    recount === "every-yard"
+      ? yield* sql`SELECT source, location_code AS code, count(*)::int AS count
+          FROM inventory.vehicle WHERE missing_since_at IS NULL GROUP BY 1, 2`
+      : yield* sql`SELECT k.source, k.code, (SELECT count(*)::int FROM inventory.vehicle v
+            WHERE (v.source, v.location_code) = (k.source, k.code) AND v.missing_since_at IS NULL
+          ) AS count FROM jsonb_to_recordset(${JSON.stringify(affected)}::jsonb) k(source text, code text)`,
+  );
+
+  const counts = new Map(
+    recount === "every-yard" ? [] : previous.map((yard) => [YardPath.key(yard), yard.count]),
+  );
+
+  for (const yard of counted) counts.set(YardPath.key(yard), yard.count);
+
+  return new Map([...counts].filter(([, count]) => count > 0));
+});
 
 export const publishYardDirectory = Effect.fnUntraced(function* (change: DirectoryChange) {
   const sql = yield* SqlClient.SqlClient;
@@ -22,8 +55,8 @@ export const publishYardDirectory = Effect.fnUntraced(function* (change: Directo
   const [prior] = yield* Schema.decodeUnknownEffect(
     Schema.Array(Schema.Struct({ inputs: Schema.Array(YardContextInput), at: Schema.Int })),
   )(
-    yield* sql`SELECT n.inputs,coalesce(n.committed_at,p.captured_at)::float8 AS at
-    FROM inventory.native_yard_directory n JOIN inventory.yard_page_publication p USING(singleton) FOR UPDATE OF n`,
+    yield* sql`SELECT inputs,coalesce(committed_at,0)::float8 AS at
+    FROM inventory.native_yard_directory FOR UPDATE`,
   );
 
   if (!prior) {
@@ -50,41 +83,9 @@ export const publishYardDirectory = Effect.fnUntraced(function* (change: Directo
     facts.publications,
   );
 
-  const visibility = { ...facts, publications };
-
-  // Production migrations run apart from the Worker deploy, so the counts may not exist yet.
-  const [{ counted }] = yield* Schema.decodeUnknownEffect(
-    Schema.Tuple([Schema.Struct({ counted: Schema.Boolean })]),
-  )(yield* sql`SELECT to_regclass('inventory.live_model_count') IS NOT NULL AS counted`);
-
-  const live = counted
-    ? sql`inventory.live_model_count WHERE vehicles > 0`
-    : sql`(SELECT source,location_code,make,model,1 AS vehicles FROM inventory.vehicle WHERE missing_since_at IS NULL) v`;
-
-  const makes = yield* Schema.decodeUnknownEffect(Schema.Array(YardMakeCount))(
-    yield* sql`SELECT source,location_code AS code,make,sum(vehicles)::int AS count FROM ${live} GROUP BY source,location_code,make ORDER BY source COLLATE "C",location_code COLLATE "C",make COLLATE "C"`,
-  );
-
-  const counts = new Map<string, number>();
-
-  for (const row of makes) {
-    const key = YardPath.key(row);
-    counts.set(key, (counts.get(key) ?? 0) + row.count);
-  }
-
+  const counts = yield* readCounts(prior.inputs, change);
   const inputs = yield* refreshDirectoryInputs(prior.inputs, counts, change);
-  const contexts = YardContext.contexts(inputs, visibility);
-  const catalog = projectDirectory({ ...visibility, yards: inputs, counts: makes });
-
-  const models = yield* Schema.decodeUnknownEffect(Schema.Array(CarCount))(
-    yield* sql`SELECT source,location_code AS "locationCode",make,model,sum(vehicles)::int AS count FROM ${live} GROUP BY source,location_code,make,model ORDER BY source COLLATE "C",location_code COLLATE "C",make COLLATE "C",model COLLATE "C"`,
-  );
-
-  const excluded = new Set([...facts.hidden, "upullitne", "brandywine"]);
-
-  const taxa = yield* Schema.decodeUnknownEffect(Schema.Array(YardTaxon))(
-    yardTaxonomy(models, excluded, facts.hiddenYardKeys),
-  );
+  const contexts = YardContext.contexts(inputs, { ...facts, publications });
 
   // Remove vanished and reassigned paths first, including both sides of a
   // collision. Unchanged contexts retain their physical PostgreSQL rows.
@@ -132,9 +133,12 @@ export const publishYardDirectory = Effect.fnUntraced(function* (change: Directo
     FROM jsonb_array_elements(${JSON.stringify(contexts)}::jsonb) v
     ON CONFLICT(path) DO UPDATE SET context=excluded.context WHERE c.context IS DISTINCT FROM excluded.context`;
 
-  const values = sql`${JSON.stringify(inputs)}::jsonb,${change.committedAt},
-    ${JSON.stringify(taxa)}::jsonb,${JSON.stringify(catalog)}::jsonb`;
+  // The yard sync works out names and sitemaps from the stored yards. Their columns keep what was
+  // last written here, because a committed directory may not leave them empty.
+  const values = sql`${JSON.stringify(inputs)}::jsonb,${change.committedAt}`;
 
-  yield* sql`UPDATE inventory.native_yard_directory SET (inputs,committed_at,taxonomy,catalog)=(${values})
-    WHERE singleton AND (inputs,committed_at,taxonomy,catalog) IS DISTINCT FROM (${values})`;
+  yield* sql`UPDATE inventory.native_yard_directory SET (inputs,committed_at)=(${values}),
+      taxonomy=coalesce(taxonomy,'[]'),
+      catalog=coalesce(catalog,'{"hubs":[],"makes":[],"chains":[],"legacyPypPaths":{}}')
+    WHERE singleton AND (inputs,committed_at) IS DISTINCT FROM (${values})`;
 });
