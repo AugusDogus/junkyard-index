@@ -233,15 +233,16 @@ const sqlFailureCode = Schema.decodeUnknownOption(
 function sanitizeLogDetail(raw: string): string {
   return raw
     .replace(
-      /\b(?:[sr]k_(?:test|live)|rkcs_test|whsec)_[A-Za-z0-9_*]+/gu,
+      /\b(?:[sr]k_(?:(?:test|live)|org_(?:test|live))|rkcs_test|whsec)_[A-Za-z0-9_*]+/gu,
       "[redacted-stripe-secret]",
     )
     .replace(/\b(?:Bearer|Bot)\s+[A-Za-z0-9._~+/-]+=*/giu, "[redacted-token]")
+    .replace(/\b(?:cookie|set-cookie)\s*:\s*[^\r\n]+/giu, "[redacted-cookie]")
     .replace(
-      /\b(?:cookie|set-cookie|better-auth\.[a-z0-9_.-]+)\s*[:=]\s*[^\s;,]+/giu,
+      /\b(?:cookie|set-cookie|better-auth\.[a-z0-9_.-]+)\s*=\s*[^\s;,]+/giu,
       "[redacted-cookie]",
     )
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/gu, "[redacted-email]")
+    .replace(/[A-Za-z0-9._%+-]+(?:@|%40)[A-Za-z0-9.-]+\.[A-Za-z]{2,}/giu, "[redacted-email]")
     .slice(0, 300);
 }
 
@@ -334,7 +335,7 @@ const reportConnectPlatformUnready = (error: BountyStripeError) =>
 
     yield* emitOpsWebhook({
       event: "bounty.connect_unready",
-      key: `connect_unready:${utcDay}`,
+      key: `connect_unready:onboard:${utcDay}`,
       data: {
         source: "onboarding",
         reasons: [sanitizeLogDetail(error.detail ?? error.operation)],
@@ -525,7 +526,7 @@ const settleRefund = Effect.fnUntraced(
           Option.exists(Cause.findErrorOption(cause), Predicate.isTagged("RefundReturned"))
             ? returnedRefundNotice
             : "Bounty refund is still owed; it will be retried",
-          { ...refund, cause: Cause.pretty(cause) },
+          { ...refund, cause: sanitizeLogDetail(Cause.pretty(cause)) },
         ),
       ),
     ),
@@ -628,7 +629,7 @@ export const settleStaleCheckouts = Effect.gen(function* () {
       Effect.tapCause((cause) =>
         Effect.logError("Bounty checkout could not be settled; it will be retried", {
           bountyId: pending.bountyId,
-          cause: Cause.pretty(cause),
+          cause: sanitizeLogDetail(Cause.pretty(cause)),
         }),
       ),
       Effect.orElseSucceed(() => "failed" as const),
@@ -837,6 +838,17 @@ export const startPullerConnectOnboarding = Effect.fnUntraced(function* (
       };
 
     if (connect.onboardingReady === false) {
+      const existingProfile = yield* readPullerStripeAccount(identity.id).pipe(Effect.option);
+
+      if (Option.isSome(existingProfile) && existingProfile.value.stripeAccountId) {
+        const url = yield* createOnboardingLink(connect, {
+          accountId: existingProfile.value.stripeAccountId,
+          origin,
+        });
+
+        return { ok: true as const, url };
+      }
+
       return yield* reportConnectPlatformUnready(
         new BountyStripeError({
           operation: "accounts",
@@ -867,6 +879,43 @@ export const startPullerConnectOnboarding = Effect.fnUntraced(function* (
     if (claim.kind === "existing") {
       accountId = claim.accountId;
     } else {
+      const MAX_ACCOUNT_CREATE_KEYS = 5;
+
+      const createAccountWithFallback = (
+        attempt: number,
+      ): Effect.Effect<
+        { readonly accountId: string; readonly payoutStatus: PayoutStatus },
+        BountyStripeError | Cause.TimeoutError
+      > => {
+        const idempotencyKey =
+          attempt === 1
+            ? `jyi-bounty-acct:${identity.id}`
+            : `jyi-bounty-acct:${identity.id}:v${attempt}`;
+
+        return createExpressAccount(connect, {
+          userId: identity.id,
+          email: identity.email,
+          displayName: claim.displayName,
+          idempotencyKey,
+        }).pipe(
+          Effect.catchIf(
+            (error): error is BountyStripeError =>
+              error instanceof BountyStripeError &&
+              attempt < MAX_ACCOUNT_CREATE_KEYS &&
+              ((error.idempotentReplayed && refusedOutright(error.status)) ||
+                error.type === "idempotency_error"),
+            () =>
+              Effect.gen(function* () {
+                const discovered = yield* findExpressAccountByUserId(connect, identity.id);
+
+                if (discovered) return discovered;
+
+                return yield* createAccountWithFallback(attempt + 1);
+              }),
+          ),
+        );
+      };
+
       accountId = yield* Effect.gen(function* () {
         const existing = yield* findExpressAccountByUserId(connect, identity.id);
 
@@ -879,28 +928,7 @@ export const startPullerConnectOnboarding = Effect.fnUntraced(function* (
           );
         }
 
-        const created = yield* createExpressAccount(connect, {
-          userId: identity.id,
-          email: identity.email,
-          displayName: claim.displayName,
-        }).pipe(
-          Effect.catchIf(
-            (error) => error instanceof BountyStripeError && error.idempotentReplayed,
-            () =>
-              Effect.gen(function* () {
-                const discovered = yield* findExpressAccountByUserId(connect, identity.id);
-
-                if (discovered) return discovered;
-
-                return yield* createExpressAccount(connect, {
-                  userId: identity.id,
-                  email: identity.email,
-                  displayName: claim.displayName,
-                  idempotencyKey: `jyi-bounty-acct:${identity.id}:${claimToken}`,
-                });
-              }),
-          ),
-        );
+        const created = yield* createAccountWithFallback(1);
 
         return yield* finalizePullerStripeAccount(
           identity.id,
@@ -1189,7 +1217,15 @@ export const receiveBountyStripeWebhook = Effect.fnUntraced(function* (
       connect,
       new Uint8Array(body),
       signature,
-    ).pipe(Effect.option);
+    ).pipe(
+      Effect.tapError((error) =>
+        Effect.logWarning("Bounty Stripe webhook rejected", {
+          operation: "account.bountyStripeWebhook",
+          reason: error.operation,
+        }),
+      ),
+      Effect.option,
+    );
 
     if (Option.isNone(verified)) return 400;
 
