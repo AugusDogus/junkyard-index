@@ -10,6 +10,7 @@
     },
     "apps/hosted/cloud": {
       "entry": [
+        "scripts/smoke-preview.ts",
         "scripts/sync-yard-snapshots.ts",
         "alchemy.dns.ts",
         "alchemy.ingestion.ts",
