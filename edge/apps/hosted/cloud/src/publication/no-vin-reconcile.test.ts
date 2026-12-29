@@ -1,3 +1,4 @@
+import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { PgliteClient } from "@effect/sql-pglite";
 import { effectiveLastSeenAtSql } from "@junkyard-index/inventory/effective-last-seen";
 import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
@@ -83,6 +84,7 @@ const setupSchema = Effect.gen(function* () {
   yield* sql`INSERT INTO effect_sql_migrations SELECT generate_series(1, 37)`;
   yield* createInventory;
   yield* createSearch;
+  yield* createYardPoints;
   yield* addVehicleSpecFilters;
   yield* addYardLastSeenAt;
   yield* addPackedSearchCards;
@@ -1331,7 +1333,7 @@ describe("no-VIN reconcile lifecycle", () => {
         const [counts] = yield* sql<{ inv: number; facets: number }>`
           SELECT
             (SELECT count(*)::int FROM inventory.vehicle WHERE source=${YARD.source} AND location_code=${YARD.code}) AS inv,
-            (SELECT coalesce(sum(vehicles),0)::int FROM search.facet_count WHERE source=${YARD.source} AND location_code=${YARD.code}) AS facets`;
+            (SELECT coalesce(sum(vehicles),0)::int FROM search.yard_point WHERE source=${YARD.source} AND location_code=${YARD.code}) AS facets`;
 
         expect(counts?.inv).toBe(counts?.facets);
       }),

@@ -15,6 +15,7 @@ import { executeMcpTool } from "./mcp/tools.ts";
 import { createAuth } from "./migrations/auth.ts";
 import { createBountyBoard } from "./migrations/bounty-board.ts";
 import { createCrawlerPublication } from "./migrations/crawler-publication.ts";
+import { verifyFromYardPoints } from "./migrations/verify-from-yard-points.ts";
 import { createDefaultCountReceipt } from "./migrations/default-count-receipt.ts";
 import {
   addLegacyInventoryPaths,
@@ -125,6 +126,7 @@ test("non-leakage boundary keeps ~nv1: out of index fields, stand-ins, yard HTML
       yield* addVehicleSpecFilters;
       yield* addYardLastSeenAt;
       yield* createDefaultCountReceipt;
+      yield* verifyFromYardPoints;
       yield* createYardPoints;
       yield* createSearchVisibility;
       yield* createSourceCensus;
@@ -207,9 +209,6 @@ test("non-leakage boundary keeps ~nv1: out of index fields, stand-ins, yard HTML
           ${JSON.stringify(indexed.card)}::jsonb, ${indexed.drivetrain}, ${indexed.transmission_kind},
           ${indexed.engine_specs}, ${indexed.trim_lower}
         )`;
-
-      yield* sql`INSERT INTO search.facet_count(source, location_code, service, make, make_aliases, year, color, vehicles)
-        VALUES ('upullitne', 'omaha', 'self_service', 'Ford', ARRAY['ford'], 2003, 'Blue', 1)`;
 
       // 1. Stand-ins: objectID keying without VIN decode falls back to covered.
       const standInPage = yield* withStandIns({ hits: [indexed.card] });

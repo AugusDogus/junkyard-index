@@ -5,6 +5,7 @@ import { Effect } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
+import { verifyFromYardPoints } from "../migrations/verify-from-yard-points.ts";
 import { createDefaultCountReceipt } from "../migrations/default-count-receipt.ts";
 import {
   addLegacyInventoryPaths,
@@ -43,6 +44,7 @@ const setupDatabase = Effect.gen(function* () {
   yield* addVehicleSpecFilters;
   yield* addYardLastSeenAt;
   yield* createDefaultCountReceipt;
+  yield* verifyFromYardPoints;
   yield* createYardPoints;
   yield* createSearchVisibility;
   yield* createSourceCensus;

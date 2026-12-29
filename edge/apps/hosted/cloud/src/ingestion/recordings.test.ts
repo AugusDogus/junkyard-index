@@ -10,8 +10,8 @@ import { createAlertInbox } from "../migrations/alert-inbox.ts";
 import { createAlertPreferences } from "../migrations/alert-preferences.ts";
 import { createAuth } from "../migrations/auth.ts";
 import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
+import { verifyFromYardPoints } from "../migrations/verify-from-yard-points.ts";
 import { createDefaultCountReceipt } from "../migrations/default-count-receipt.ts";
-import { verifyDefaultCountFromYardPoints } from "../migrations/default-count-yard-points.ts";
 import {
   addLegacyInventoryPaths,
   createDirectorySitemaps,
@@ -226,7 +226,7 @@ describe("INGESTION_RECORDING_SOURCES toggle, R2 lifecycle, and PUT /internal/re
       yield* createIngestionSourceDay;
       yield* addIngestionSourceDayFailedAttempts;
       yield* createYardPoints;
-      yield* verifyDefaultCountFromYardPoints;
+      yield* verifyFromYardPoints;
       yield* createLiveModelCount;
       yield* allowSameDayOperatorRepublish;
     });

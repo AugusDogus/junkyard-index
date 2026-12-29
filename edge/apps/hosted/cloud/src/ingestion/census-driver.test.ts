@@ -4,6 +4,8 @@ import { Effect, Exit } from "effect";
 import { SqlClient } from "effect/sql";
 import { createAcceptedCensusBaseline } from "../migrations/accepted-census-baseline.ts";
 import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
+import { createYardPoints } from "@junkyard-index/search/yard-point";
+import { verifyFromYardPoints } from "../migrations/verify-from-yard-points.ts";
 import { createDefaultCountReceipt } from "../migrations/default-count-receipt.ts";
 import {
   addLegacyInventoryPaths,
@@ -124,6 +126,8 @@ const setupSchema = Effect.gen(function* () {
   yield* addYardLastSeenAt;
   yield* addPackedSearchCards;
   yield* createDefaultCountReceipt;
+  yield* createYardPoints;
+  yield* verifyFromYardPoints;
   yield* createDirectorySitemaps;
   yield* addLegacyInventoryPaths;
   yield* createReconciliations;

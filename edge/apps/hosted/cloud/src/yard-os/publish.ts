@@ -14,7 +14,7 @@ import { VehicleName } from "@junkyard-index/inventory/vehicle-name";
 import { Clock, Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { photoPrefix } from "../photos/donor-photo.ts";
-import { refreshYardFacets } from "../publication/reconcile-yard.ts";
+import { checkYardSearch } from "../publication/reconcile-yard.ts";
 import { projectSearchRows, refreshDefaultCount } from "../search/publish.ts";
 
 export class YardOsPublishError extends Schema.TaggedError<YardOsPublishError>()(
@@ -383,7 +383,7 @@ const syncVehicleToSearchIndex = Effect.fnUntraced(function* (
     ? [{ source: yard.source, code: yard.location_code }, replacedYard]
     : [{ source: yard.source, code: yard.location_code }];
 
-  yield* refreshYardFacets(changedYards).pipe(
+  yield* checkYardSearch(changedYards).pipe(
     Effect.mapError(
       (err) =>
         new YardOsPublishError({
@@ -437,7 +437,7 @@ const removeVehicleFromSearchIndex = Effect.fnUntraced(function* (
 
   yield* sql`DELETE FROM inventory.vehicle WHERE vin = ${vin} AND source = ${yard.source} AND location_code = ${yard.location_code}`;
 
-  yield* refreshYardFacets([{ source: yard.source, code: yard.location_code }]).pipe(
+  yield* checkYardSearch([{ source: yard.source, code: yard.location_code }]).pipe(
     Effect.mapError(
       (err) =>
         new YardOsPublishError({

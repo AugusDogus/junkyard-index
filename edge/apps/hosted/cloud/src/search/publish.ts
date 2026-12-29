@@ -70,23 +70,19 @@ export const refreshDefaultCount = Effect.gen(function* () {
   return proof.verified;
 });
 
-export const publishFacetCounts = Effect.gen(function* () {
+export const verifySearchCounts = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  yield* sql`INSERT INTO search.facet_count (source, location_code, service, make, make_aliases, year, color, vehicles)
-      SELECT source, location_code, service, make, make_aliases, year, color, count(*)
-      FROM search.vehicle GROUP BY source, location_code, service, make, make_aliases, year, color`;
 
   const [receipt] = yield* Schema.decodeUnknownEffect(Receipt)(
     yield* sql`SELECT
       (SELECT count(*)::integer FROM inventory.vehicle) AS inventory,
       (SELECT count(*)::integer FROM search.vehicle) AS indexed,
-      (SELECT coalesce(sum(vehicles),0)::integer FROM search.facet_count) AS counted`,
+      (SELECT coalesce(sum(vehicles),0)::integer FROM search.yard_point) AS counted`,
   );
 
   if (!(yield* refreshDefaultCount))
     return yield* new InvalidProjection({
-      message:
-        "Search facets disagree with the indexed source and yard service counts. Reconcile the projections before retrying publication.",
+      message: "The search index has no cars to count. Check the inventory before building it.",
     });
 
   return receipt;

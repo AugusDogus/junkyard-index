@@ -59,10 +59,20 @@ The count and the ordered cards come from a single SELECT, so both see the same
 snapshot. A count-only request and an offset past the last page return the
 eligible total and an empty hits array.
 
-## Read default guest counts from verified facets
+## Read default guest counts from verified totals
 
 The empty guest search counts self-service and mixed-service vehicles as visible hits. It reports full-service vehicles separately. Both totals exclude hidden sources. Filtered searches and additional URL parameters keep their vehicle predicates and card ordering.
 
-Migration 26 verifies facet totals against indexed vehicles for each source and service, and stores those groups in the receipt. Guest requests sum the visible groups after applying their current source exclusions. Changes to either search table invalidate the receipt in the writer's transaction, including deletes through inventory foreign keys. Full search builds and accepted census publications verify the totals before closing. A missing or invalid receipt selects the exact vehicle count. The count and ordered cards come from one SQL statement. An unrelated facet discrepancy keeps the exact path available while a reconciled yard publishes.
+`search.yard_point` holds the number of indexed vehicles per yard and service, and triggers on `search.vehicle` keep it exact. `search.verify_default_count()` sums it by source and service and stores those groups in the receipt. Guest requests sum the visible groups after applying their current source exclusions. Changes to `search.vehicle` invalidate the receipt in the writer's transaction, including deletes through inventory foreign keys. Full search builds and accepted census publications store the totals before closing. A missing or invalid receipt selects the exact vehicle count. The count and ordered cards come from one SQL statement. A crawl save also refuses to commit unless every yard it touched has as many cars in `search.yard_point` as in the inventory. Once a day, after the crawl, the snapshot Worker compares every yard the same way and reports the ones that differ to Sentry.
 
-Inspect the singleton with `SELECT valid FROM search.default_count_receipt`. If it is absent or false, verify the inventory and the search projections before refreshing it. `SELECT search.verify_default_count()` locks both search tables, compares the source and service groups, and stores the result. Run `bun run check:default-count` in the hosted cloud workspace to exercise invalidation, recovery and concurrent reads against disposable Postgres.
+Inspect the singleton with `SELECT valid FROM search.default_count_receipt`. If it is absent or false, verify the inventory and the search projections before refreshing it. `SELECT search.verify_default_count()` blocks writes to `search.vehicle`, stores the totals, and returns false only when the inventory has cars and search has none. Run `bun run check:default-count` in the hosted cloud workspace to exercise invalidation, recovery and concurrent reads against disposable Postgres.
+
+### Roll back past the facet counts
+
+Nothing reads or writes `search.facet_count` and `inventory.live_model_count` since #1379. They keep their last contents until they are dropped. Undo 76 is `stop-live-model-count.undo.sql` and undo 77 is `verify-from-yard-points.undo.sql`, both in `edge/apps/hosted/cloud/src/migrations`. These orders were tested:
+
+- Back to #1376, #1377 or #1378: roll back the code, no undo.
+- Back to #1374: roll back the code, then run undo 77 straight away.
+- Back to before #1374: run undo 76, roll back the code, then run undo 77.
+
+Undo 77 while #1379 is live makes every crawl save refuse. On production's size of database, undo 76 takes about 5 seconds and undo 77 about 31. They block crawl saves meanwhile, not searches.

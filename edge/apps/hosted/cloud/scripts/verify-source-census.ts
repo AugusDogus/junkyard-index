@@ -180,7 +180,13 @@ const verify = Effect.gen(function* () {
   assert.deepEqual(yield* readDirectoryFixture, opening);
   assert.deepEqual(yield* sql`SELECT count(*)::int n FROM inventory.crawl_publication`, [{ n: 0 }]);
   yield* sql`ALTER TABLE inventory.native_yard_context DROP CONSTRAINT fixture_late_directory`;
+  // Search claims a car in yard A that the inventory does not have.
+  yield* sql`INSERT INTO search.yard_point(source,location_code,service,lat,lng,vehicles)
+    VALUES('pyp','A','unknown',0,0,1)`;
+  assert(Result.isFailure(yield* Effect.result(publishSourceCensus(id))));
+  assert.deepEqual(yield* sql`SELECT count(*)::int n FROM inventory.crawl_publication`, [{ n: 0 }]);
   assert.deepEqual(yield* sql`SELECT valid FROM search.default_count_receipt`, [{ valid: false }]);
+  yield* sql`DELETE FROM search.yard_point WHERE (lat,lng)=(0,0)`;
   const r = yield* publishSourceCensus(id);
   assert.deepEqual(yield* sql`SELECT valid FROM search.default_count_receipt`, [{ valid: true }]);
   const closing = yield* readDirectoryFixture;

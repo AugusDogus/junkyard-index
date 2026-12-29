@@ -699,7 +699,7 @@ describe("non-canonical VIN rekeying", () => {
     );
   });
 
-  test("paged reconcileCensusYards across 2,001+ rows handles both ASCII page-break directions with 0 false departures, 0 duplicates, exact facets, and 0 false matchAlert hits", async () => {
+  test("paged reconcileCensusYards across 2,001+ rows handles both ASCII page-break directions with 0 false departures, 0 duplicates, exact counts, and 0 false matchAlert hits", async () => {
     await runDb(
       Effect.gen(function* () {
         yield* setupSchema;
@@ -908,19 +908,19 @@ describe("non-canonical VIN rekeying", () => {
 
         expect(departures).toEqual([{ vin: synthOld }]);
 
-        // Exact 1-to-1 parity across inventory.vehicle, search.vehicle, search.vehicle_match, and search.facet_count.
+        // Exact 1-to-1 parity across inventory.vehicle, search.vehicle, search.vehicle_match, and search.yard_point.
         const [counts] = yield* sql<{
           inv: number;
           search: number;
           match: number;
-          facets: number;
+          points: number;
         }>`SELECT
           (SELECT count(*)::int FROM inventory.vehicle) AS inv,
           (SELECT count(*)::int FROM search.vehicle) AS search,
           (SELECT count(*)::int FROM search.vehicle_match) AS match,
-          (SELECT coalesce(sum(vehicles), 0)::int FROM search.facet_count) AS facets`;
+          (SELECT coalesce(sum(vehicles), 0)::int FROM search.yard_point) AS points`;
 
-        expect(counts).toEqual({ inv: 2_007, search: 2_007, match: 2_007, facets: 2_007 });
+        expect(counts).toEqual({ inv: 2_007, search: 2_007, match: 2_007, points: 2_007 });
 
         // matchAlert returns ONLY the 2 genuinely new Day 2 rows (genuineNewVin + synthetic P-KEPT) and 0 false alerts for rekeys!
         const alerts = yield* queryAlerts(DAY_1, DAY_2);

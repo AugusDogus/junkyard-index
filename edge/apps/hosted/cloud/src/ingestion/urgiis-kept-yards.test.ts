@@ -10,6 +10,8 @@ import { createAlertInbox } from "../migrations/alert-inbox.ts";
 import { createAlertPreferences } from "../migrations/alert-preferences.ts";
 import { createAuth } from "../migrations/auth.ts";
 import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
+import { createYardPoints } from "@junkyard-index/search/yard-point";
+import { verifyFromYardPoints } from "../migrations/verify-from-yard-points.ts";
 import { createDefaultCountReceipt } from "../migrations/default-count-receipt.ts";
 import {
   addLegacyInventoryPaths,
@@ -175,6 +177,8 @@ test("wrapUrgiisChunkRunner resolves preservedModels into general keptYards end-
       yield* addYardLastSeenAt;
       yield* addPackedSearchCards;
       yield* createDefaultCountReceipt;
+      yield* createYardPoints;
+      yield* verifyFromYardPoints;
       yield* createDirectorySitemaps;
       yield* addLegacyInventoryPaths;
       yield* createYardPageContexts;
@@ -369,6 +373,8 @@ test("when one URG yard crosses >30% kept vehicles, only that yard is preserved 
       yield* addYardLastSeenAt;
       yield* addPackedSearchCards;
       yield* createDefaultCountReceipt;
+      yield* createYardPoints;
+      yield* verifyFromYardPoints;
       yield* createDirectorySitemaps;
       yield* addLegacyInventoryPaths;
       yield* createYardPageContexts;

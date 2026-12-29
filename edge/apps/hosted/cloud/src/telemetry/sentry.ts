@@ -46,6 +46,7 @@ const knownFailure = Schema.decodeUnknownOption(
       "BountyProblem",
       "SitePagesHeld",
       "DirectoryCountsDiffer",
+      "SearchCountsDiffer",
     ]),
   }),
 );
@@ -112,10 +113,18 @@ export class DirectoryCountsDiffer extends Schema.TaggedError<DirectoryCountsDif
   { paths: Schema.Array(Schema.String) },
 ) {}
 
-const isAboutYards = Schema.is(Schema.Union([YardsStuck, SitePagesHeld, DirectoryCountsDiffer]));
+/** Yards whose cars in search are not their cars in the inventory. Their paths are public. */
+export class SearchCountsDiffer extends Schema.TaggedError<SearchCountsDiffer>()(
+  "SearchCountsDiffer",
+  { paths: Schema.Array(Schema.String) },
+) {}
 
-/** `directory` and `names` are the site-wide data stored beside the yards. */
-const publicYardPath = /^(?:directory|names|\/junkyards\/[a-z0-9-]+\/[a-z0-9-]+)$/u;
+const isAboutYards = Schema.is(
+  Schema.Union([YardsStuck, SitePagesHeld, DirectoryCountsDiffer, SearchCountsDiffer]),
+);
+
+/** `directory` and `names` are the site-wide data stored beside the yards. `search` is a yard without a page. */
+const publicYardPath = /^(?:directory|names|search|\/junkyards\/[a-z0-9-]+\/[a-z0-9-]+)$/u;
 
 class ExportFailed extends Schema.TaggedError<ExportFailed>()("SentryExportFailed", {}) {}
 

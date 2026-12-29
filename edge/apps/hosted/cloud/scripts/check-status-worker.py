@@ -57,8 +57,6 @@ sql("""
       arrival_ts,first_seen,alert_eligible,vin_tokens,search_tokens,words,card)
       VALUES ('fixture-vin','fixture-vin','northwest','fixture','unknown','Ford','{Ford}',2000,1,
         fixture_clock(1),fixture_clock(2),false,'{}','{}',''::tsvector,'{"objectID":"fixture-vin","_geoloc":{"lat":0,"lng":0}}');
-    INSERT INTO search.facet_count(source,location_code,service,make,make_aliases,year,vehicles)
-      VALUES ('northwest','fixture','unknown','Ford','{Ford}',2000,1);
     SELECT search.verify_default_count();
     INSERT INTO auth."user"(id,name,email) VALUES
       ('synthetic-user-one','Fixture One','private@example.invalid'),
@@ -147,10 +145,9 @@ with tempfile.TemporaryDirectory(prefix="jyi-cutover-status-worker-") as directo
             stale = status("/api/status", 503)
             assert stale["status"] == "stale" and len(stale["stale"]) == sources["outageAfterStale"], stale
 
-            sql("UPDATE search.facet_count SET vehicles=2;")
+            sql("UPDATE search.vehicle SET color=color;")
             assert status("/api/status/search", 503)["status"] == "unhealthy"
-            sql("""UPDATE search.facet_count SET vehicles=1;
-              SELECT search.verify_default_count();
+            sql("""SELECT search.verify_default_count();
               INSERT INTO alerts.search_notification_intent
               (id,alert_check_id,publication_sequence,saved_search_id,user_id,channel,search_match_version,
                channel_config_version,payload,status,delivery_group_id,created_at)

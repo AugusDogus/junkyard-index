@@ -179,12 +179,12 @@ CREATE TABLE yard_os.intake_event (
    - If the VIN exists under a different unrelated yard, return HTTP `409 Conflict` with an actionable message naming the conflict instead of overwriting scraped inventory.
 4. **Immediate search + alert visibility:**
    - Inside the same transaction, invoke `projectSearchRows` scoped to the single VIN (`SELECT * FROM inventory.vehicle WHERE vin = $1`) so `search.vehicle` receives canonical `make_aliases`, `vin_tokens`, `search_tokens`, `words`, `card`, `known = 1`, `arrival_ts = nowMs`, `first_seen = nowMs`, and `alert_eligible = true`.
-   - Refresh `search.facet_count` for `(source, location_code)` only.
+   - Check that search has exactly the yard's inventory. Triggers keep `search.yard_point` counted.
    - Because `search.vehicle.alert_eligible = true` and `first_seen = nowMs`, the existing `alerts.inbox_check` window scan automatically matches paid subscribers' saved searches and delivers same-day Email and Discord alerts with zero changes to the alert delivery engine.
 5. **One-tap Crush / Removal:**
    - Marks `yard_os.intake_vehicle.status = 'crushed'` and `crushed_at = now()`.
    - Inserts a row into `inventory.vehicle_departure` so historical arrival-to-crush turnaround metrics stay intact.
-   - Deletes the VIN from `inventory.vehicle` (which cascades to `search.vehicle`) and refreshes `search.facet_count` for `(source, location_code)`.
+   - Deletes the VIN from `inventory.vehicle` (which cascades to `search.vehicle`) and makes the same check.
 6. **Complete Demo Isolation:**
    - `/yard-os/demo` is strictly sandboxed in browser storage (`localStorage`) plus the read-only `GET /api/yard-os/vin-decode` endpoint. It never writes to `inventory.*`, `search.*`, `alerts.*`, or R2.
 

@@ -20,7 +20,7 @@ import {
   advanceYardLastSeenAt,
   loadVinDecodes,
   reconcileYardInventory,
-  refreshYardFacets,
+  checkYardSearch,
 } from "./reconcile-yard.ts";
 
 // The pinned legacy priority list puts these six immediately after Bristol and before VinPlus.
@@ -440,7 +440,7 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (
   }
 
   const changed = [...affected.values()];
-  yield* refreshYardFacets(changed);
+  yield* checkYardSearch(changed);
 
   return { source: plan.source, committedAt: now, affected: changed, arrivals, accepted };
 });
