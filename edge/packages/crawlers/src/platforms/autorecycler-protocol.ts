@@ -1095,6 +1095,18 @@ export function buildArioDirectoryRequest(apiKey: string): PageRequest {
   };
 }
 
+const ArioSearchBodySchema = Schema.Struct({
+  yard_list: Schema.Array(Schema.String),
+});
+
+const decodeArioSearchBody = Schema.decodeUnknownSync(Schema.fromJsonString(ArioSearchBodySchema));
+
+export function parseArioSearchRequestSlugs(rawBody: string | undefined): readonly string[] | null {
+  if (rawBody === undefined || rawBody.length === 0) return null;
+
+  return decodeArioSearchBody(rawBody).yard_list;
+}
+
 export function buildArioSearchPageRequest(input: {
   readonly key: string;
   readonly apiKey: string;

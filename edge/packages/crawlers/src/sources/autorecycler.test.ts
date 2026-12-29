@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createDecipheriv, pbkdf2Sync } from "node:crypto";
 import { Effect, Schema } from "effect";
 import { VerifiedYardOutcomes } from "../engine/brand.ts";
-import type { EngineCursorEnvelope } from "../engine/progress.ts";
+import { EngineProgress, type EngineCursorEnvelope } from "../engine/progress.ts";
 import {
   AUTORECYCLER_BUBBLE_APP_NAME,
   encryptBubbleObfuscatedBody,
@@ -2488,5 +2488,517 @@ describe("AUTORECYCLER_SOURCE", () => {
     expect(res.vehicles.map((v) => v.vehicle.vin).sort()).toEqual(
       [collidingVinA, collidingVinB].sort(),
     );
+  });
+
+  test("handles 1,000-car yard quarantined during backfill when still listed in the already-queued next search page", async () => {
+    const healthySlug = "a-a-auto-recycling";
+    const changedSlug = "auto-parts-u-pull-nc";
+    const healthyCode = arioLocationCode(requireCustomerYard(healthySlug));
+    const changedCode = arioLocationCode(requireCustomerYard(changedSlug));
+    let search200IncludedChanged = false;
+    let search300IncludedChanged = false;
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: AUTORECYCLER_SOURCE,
+        recording: emptyRecording(),
+        baseTimeMs: AS_OF,
+        wrapFetch: () => async (input, init) => {
+          const url = input instanceof URL ? input.href : String(input);
+
+          if (url === ARIO_ORIGIN || url === `${ARIO_ORIGIN}/`) {
+            return new Response('<html><script src="/assets/index-BF1K.js"></script></html>', {
+              status: 200,
+              headers: { "content-type": "text/html" },
+            });
+          }
+
+          if (url === `${ARIO_ORIGIN}/assets/index-BF1K.js`) {
+            return new Response(`"${ARIO_PUBLISHABLE_KEY}"`, {
+              status: 200,
+              headers: { "content-type": "application/javascript" },
+            });
+          }
+
+          if (url.startsWith(`${ARIO_API_ORIGIN}/rest/v1/yards`)) {
+            return jsonResponse(buildArioDirectoryRows());
+          }
+
+          if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
+            const req = decodeArioSearchReq(String(init?.body ?? "{}"));
+            const items: ReturnType<typeof makeArioItem>[] = [];
+            const isBackfill = req.yard_list.length === 1 && req.yard_list[0] === changedSlug;
+
+            if (
+              !isBackfill &&
+              req.item_rank_offset === 200 &&
+              req.yard_list.includes(changedSlug)
+            ) {
+              search200IncludedChanged = true;
+            }
+
+            if (
+              !isBackfill &&
+              req.item_rank_offset === 300 &&
+              req.yard_list.includes(changedSlug)
+            ) {
+              search300IncludedChanged = true;
+            }
+
+            const meta = req.yard_list.map((slug) => {
+              if (slug === healthySlug) {
+                const count = Math.min(100, Math.max(0, 305 - req.item_rank_offset));
+
+                for (let i = 0; i < count; i += 1) {
+                  items.push(
+                    makeArioItem({
+                      id: `ok1k-${req.item_rank_offset + i + 1}`,
+                      slug,
+                      itemRank: req.item_rank_offset + i + 1,
+                      total: 305,
+                      vin: makeCheckDigitVin(60_000 + req.item_rank_offset + i + 1),
+                      datePlaced: "2026-12-28",
+                    }),
+                  );
+                }
+
+                return {
+                  yard: slug,
+                  returned: count,
+                  total_matching: 305,
+                  truncated: false,
+                  next_offset: req.item_rank_offset + 100,
+                };
+              }
+
+              if (slug === changedSlug) {
+                // 1,000-car unsorted yard: offset 0 is stale, offset 100 turns fresh and queues
+                // BOTH backfill:0 and search:200 (which still includes changedSlug in yard_list).
+                // Backfill:0 reports total_matching=1005 and quarantines changedSlug BEFORE search:200 runs.
+                const total = isBackfill || req.item_rank_offset >= 200 ? 1_005 : 1_000;
+                const count = Math.min(100, Math.max(0, total - req.item_rank_offset));
+                const datePlaced = req.item_rank_offset === 0 ? "2026-08-01" : "2026-12-28";
+
+                for (let i = 0; i < count; i += 1) {
+                  items.push(
+                    makeArioItem({
+                      id: `chg1k-${req.item_rank_offset + i + 1}`,
+                      slug,
+                      itemRank: req.item_rank_offset + i + 1,
+                      total,
+                      vin: makeCheckDigitVin(70_000 + req.item_rank_offset + i + 1),
+                      datePlaced,
+                    }),
+                  );
+                }
+
+                return {
+                  yard: slug,
+                  returned: count,
+                  total_matching: total,
+                  truncated: false,
+                  next_offset: req.item_rank_offset + 100,
+                };
+              }
+
+              return {
+                yard: slug,
+                returned: 0,
+                total_matching: 0,
+                truncated: false,
+                next_offset: req.item_rank_offset + 100,
+              };
+            });
+
+            return jsonResponse({ items, total: items.length, yards_meta: meta });
+          }
+
+          if (url === `${AUTORECYCLER_BUBBLE_ORIGIN}/elasticsearch/msearch`) {
+            return jsonResponse({ responses: [{ hits: { hits: [] } }] });
+          }
+
+          throw new Error(`Unexpected fetch ${url}`);
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(search200IncludedChanged).toBe(true);
+    expect(search300IncludedChanged).toBe(false);
+
+    if (!ChunkRunOutcome.$is("Complete")(res.finalOutcome)) return;
+
+    const accepted = res.finalOutcome.outcomes.filter((o) =>
+      VerifiedYardOutcomes.$is("AcceptedYard")(o),
+    );
+
+    const kept = res.finalOutcome.outcomes.filter((o) => VerifiedYardOutcomes.$is("KeptYard")(o));
+
+    expect(accepted.map((a) => a.yard.code)).toEqual([healthyCode]);
+    expect(kept.map((k) => k.code)).toEqual([changedCode]);
+    expect(res.vehicles.every((v) => v.vehicle.locationCode === healthyCode)).toBe(true);
+    expect(res.vehicles).toHaveLength(305);
+  });
+
+  test("resuming cursor after 24-pause rate-limit stop publishes complete Ario and Bubble inventory without partial drops", async () => {
+    const arioSlug = "a-a-auto-recycling";
+    const arioCode = arioLocationCode(requireCustomerYard(arioSlug));
+    const totalItems = 350;
+    let clockMs = AS_OF;
+    let blockOffset100 = true;
+    const partStore = createInMemoryPartStore();
+
+    const http = createHttpTransportAdapter(async (input, init) => {
+      const url = input instanceof URL ? input.href : String(input);
+
+      if (url === ARIO_ORIGIN || url === `${ARIO_ORIGIN}/`) {
+        return new Response('<html><script src="/assets/index-RES.js"></script></html>', {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        });
+      }
+
+      if (url === `${ARIO_ORIGIN}/assets/index-RES.js`) {
+        return new Response(`"${ARIO_PUBLISHABLE_KEY}"`, {
+          status: 200,
+          headers: { "content-type": "application/javascript" },
+        });
+      }
+
+      if (url.startsWith(`${ARIO_API_ORIGIN}/rest/v1/yards`)) {
+        return jsonResponse(buildArioDirectoryRows());
+      }
+
+      if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
+        const req = decodeArioSearchReq(String(init?.body ?? "{}"));
+
+        if (blockOffset100 && req.item_rank_offset === 100) {
+          return new Response("too many requests", { status: 429 });
+        }
+
+        const count = Math.min(100, Math.max(0, totalItems - req.item_rank_offset));
+
+        const items = Array.from({ length: count }, (_, i) =>
+          makeArioItem({
+            id: `res-${req.item_rank_offset + i + 1}`,
+            slug: arioSlug,
+            itemRank: req.item_rank_offset + i + 1,
+            total: totalItems,
+            vin: makeCheckDigitVin(80_000 + req.item_rank_offset + i + 1),
+            datePlaced: "2026-12-28",
+          }),
+        );
+
+        return jsonResponse({
+          items,
+          total: totalItems,
+          yards_meta: req.yard_list.map((slug) => ({
+            yard: slug,
+            returned: slug === arioSlug ? items.length : 0,
+            total_matching: slug === arioSlug ? totalItems : 0,
+            truncated: false,
+            next_offset: req.item_rank_offset + 100,
+          })),
+        });
+      }
+
+      if (url === `${AUTORECYCLER_BUBBLE_ORIGIN}/elasticsearch/mget`) {
+        return jsonResponse({
+          docs: [
+            {
+              _id: JDM_ID,
+              _type: "custom.organization",
+              found: true,
+              _source: {
+                _id: JDM_ID,
+                _type: "custom.organization",
+                name_text: "JDM AUTOMOTIVE & RECYCLING",
+                address1_geographic_address: {
+                  lat: 34.8013318,
+                  lng: -77.2165843,
+                  address: "1731 Belgrade-Swansboro Rd, Maysville, NC 28555, USA",
+                  components: { city: "Maysville", state: "North Carolina", "state code": "NC" },
+                },
+              },
+            },
+          ],
+        });
+      }
+
+      if (url === `${AUTORECYCLER_BUBBLE_ORIGIN}/elasticsearch/msearch`) {
+        const payload = decryptBubbleBody(String(init?.body ?? "{}"));
+        const constraints = payload.searches?.[0]?.constraints ?? [];
+        const before = constraints.find((c) => c.key === "_id")?.value;
+
+        if (before !== undefined) {
+          return jsonResponse({ responses: [{ hits: { hits: [] } }] });
+        }
+
+        return jsonResponse({
+          responses: [
+            {
+              hits: {
+                hits: [
+                  {
+                    _id: "1798500000004x100",
+                    _source: {
+                      vin_text: VALID_VINS[3],
+                      name_text: "2016 Ford Focus",
+                      organization_custom_organization: JDM_LOOKUP,
+                      inventory_id_text: "1798500000004x100",
+                      added_date_date: AS_OF - 86_400_000,
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        });
+      }
+
+      throw new Error(`Unexpected fetch ${url}`);
+    });
+
+    const transports = {
+      adapters: new Map<TransportKind, TransportAdapter>([["http", http]]),
+    };
+
+    let cursor: EngineCursorEnvelope | null = null;
+    let stoppedOutcome: ChunkRunOutcome | null = null;
+
+    for (let step = 0; step < 30; step += 1) {
+      const outcome: ChunkRunOutcome = await Effect.runPromise(
+        runEngineChunk({
+          definition: AUTORECYCLER_SOURCE,
+          day: DAY,
+          runId: "resume-24-stop",
+          cursor: cursor === null ? null : structuredClone(cursor),
+          partStore,
+          transports,
+          now: () => clockMs,
+          sleep: (ms) => Effect.sync(() => void (clockMs += ms)),
+        }),
+      );
+
+      if (ChunkRunOutcome.$is("Continue")(outcome)) {
+        cursor = outcome.cursor;
+        continue;
+      }
+
+      if (ChunkRunOutcome.$is("Defer")(outcome)) {
+        clockMs += outcome.deferMs;
+        cursor = outcome.cursor;
+        continue;
+      }
+
+      stoppedOutcome = outcome;
+      break;
+    }
+
+    expect(stoppedOutcome !== null && ChunkRunOutcome.$is("Failed")(stoppedOutcome)).toBe(true);
+
+    if (stoppedOutcome === null || !ChunkRunOutcome.$is("Failed")(stoppedOutcome)) return;
+    expect(stoppedOutcome.cursor).not.toBeNull();
+
+    // Clear 429s and resume from the exact failed cursor within the 24h lifetime window.
+    blockOffset100 = false;
+    clockMs += 10 * 60_000;
+    cursor = stoppedOutcome.cursor;
+    let resumedOutcome: ChunkRunOutcome | null = null;
+
+    for (let step = 0; step < 20; step += 1) {
+      const outcome: ChunkRunOutcome = await Effect.runPromise(
+        runEngineChunk({
+          definition: AUTORECYCLER_SOURCE,
+          day: DAY,
+          runId: "resume-24-stop",
+          cursor: cursor === null ? null : structuredClone(cursor),
+          partStore,
+          transports,
+          now: () => clockMs,
+          sleep: (ms) => Effect.sync(() => void (clockMs += ms)),
+        }),
+      );
+
+      if (ChunkRunOutcome.$is("Continue")(outcome)) {
+        cursor = outcome.cursor;
+        continue;
+      }
+
+      if (ChunkRunOutcome.$is("Defer")(outcome)) {
+        clockMs += outcome.deferMs;
+        cursor = outcome.cursor;
+        continue;
+      }
+
+      resumedOutcome = outcome;
+      break;
+    }
+
+    expect(resumedOutcome !== null && ChunkRunOutcome.$is("Complete")(resumedOutcome)).toBe(true);
+
+    if (resumedOutcome === null || !ChunkRunOutcome.$is("Complete")(resumedOutcome)) return;
+
+    const vehicles = (
+      await Promise.all(
+        resumedOutcome.vehicleParts.map((ref) =>
+          Effect.runPromise(EngineProgress.readVehiclePart(partStore, ref)),
+        ),
+      )
+    ).flat();
+
+    const acceptedCodes = resumedOutcome.outcomes
+      .filter((o) => VerifiedYardOutcomes.$is("AcceptedYard")(o))
+      .map((a) => a.yard.code)
+      .sort();
+
+    expect(acceptedCodes).toEqual([arioCode, JDM_LOOKUP].sort());
+    expect(vehicles).toHaveLength(totalItems + 1);
+  });
+
+  test("preserves rolling originRequestTimes across a 24-hour census lifetime restart", async () => {
+    const bigSlug = "a-a-auto-recycling";
+    const totalItems = 3_550;
+    const arioTimestamps: number[] = [];
+    let clockMs = AS_OF;
+    let jumpedToNearExpiry = false;
+    let jumpedPastLifetime = false;
+    let restartedFromExpiry = false;
+    let deferCount = 0;
+    const partStore = createInMemoryPartStore();
+
+    const http = createHttpTransportAdapter(async (input, init) => {
+      const url = input instanceof URL ? input.href : String(input);
+
+      if (url.startsWith(ARIO_ORIGIN) || url.startsWith(ARIO_API_ORIGIN)) {
+        arioTimestamps.push(clockMs);
+      }
+
+      if (url === ARIO_ORIGIN || url === `${ARIO_ORIGIN}/`) {
+        return new Response('<html><script src="/assets/index-LIFE.js"></script></html>', {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        });
+      }
+
+      if (url === `${ARIO_ORIGIN}/assets/index-LIFE.js`) {
+        return new Response(`"${ARIO_PUBLISHABLE_KEY}"`, {
+          status: 200,
+          headers: { "content-type": "application/javascript" },
+        });
+      }
+
+      if (url.startsWith(`${ARIO_API_ORIGIN}/rest/v1/yards`)) {
+        return jsonResponse(buildArioDirectoryRows());
+      }
+
+      if (url === `${ARIO_API_ORIGIN}/functions/v1/search-inventory`) {
+        const req = decodeArioSearchReq(String(init?.body ?? "{}"));
+
+        // After 25 Ario search pages at 23h50m, jump 15 minutes past the 24h census
+        // lifetime while those 28 Ario requests are still inside the active 1-hour window.
+        if (!jumpedPastLifetime && req.item_rank_offset === 2_400) {
+          jumpedPastLifetime = true;
+          clockMs = AS_OF + 24 * 60 * 60_000 + 5 * 60_000;
+        }
+
+        const count = Math.min(100, Math.max(0, totalItems - req.item_rank_offset));
+
+        const items = Array.from({ length: count }, (_, i) =>
+          makeArioItem({
+            id: `life-${req.item_rank_offset + i + 1}`,
+            slug: bigSlug,
+            itemRank: req.item_rank_offset + i + 1,
+            total: totalItems,
+            vin: makeCheckDigitVin(90_000 + req.item_rank_offset + i + 1),
+          }),
+        );
+
+        return jsonResponse({
+          items,
+          total: totalItems,
+          yards_meta: req.yard_list.map((slug) => ({
+            yard: slug,
+            returned: slug === bigSlug ? items.length : 0,
+            total_matching: slug === bigSlug ? totalItems : 0,
+            truncated: false,
+            next_offset: req.item_rank_offset + 100,
+          })),
+        });
+      }
+
+      if (url === `${AUTORECYCLER_BUBBLE_ORIGIN}/elasticsearch/msearch`) {
+        // Jump to 23h50m right after initial Bubble freshness completes, BEFORE any Ario request
+        // is dispatched, so transport.ts records all Ario timestamps in the 23h50m..23h53m window.
+        if (!jumpedToNearExpiry) {
+          jumpedToNearExpiry = true;
+          clockMs = AS_OF + 23 * 60 * 60_000 + 50 * 60_000;
+        }
+
+        return jsonResponse({ responses: [{ hits: { hits: [] } }] });
+      }
+
+      throw new Error(`Unexpected fetch ${url}`);
+    });
+
+    const transports = {
+      adapters: new Map<TransportKind, TransportAdapter>([["http", http]]),
+    };
+
+    let cursor: EngineCursorEnvelope | null = null;
+    let finalOutcome: ChunkRunOutcome | null = null;
+
+    for (let step = 0; step < 20; step += 1) {
+      const outcome: ChunkRunOutcome = await Effect.runPromise(
+        runEngineChunk({
+          definition: AUTORECYCLER_SOURCE,
+          day: DAY,
+          runId: "lifetime-carry-budget",
+          cursor: cursor === null ? null : structuredClone(cursor),
+          partStore,
+          transports,
+          now: () => clockMs,
+          sleep: (ms) => Effect.sync(() => void (clockMs += ms)),
+        }),
+      );
+
+      if (outcome.diagnostics.restartedFromExpiry) restartedFromExpiry = true;
+
+      if (ChunkRunOutcome.$is("Continue")(outcome)) {
+        cursor = outcome.cursor;
+        continue;
+      }
+
+      if (ChunkRunOutcome.$is("Defer")(outcome)) {
+        deferCount += 1;
+        clockMs += outcome.deferMs;
+        cursor = outcome.cursor;
+        continue;
+      }
+
+      finalOutcome = outcome;
+      break;
+    }
+
+    expect(restartedFromExpiry).toBe(true);
+    expect(deferCount).toBeGreaterThanOrEqual(1);
+    expect(finalOutcome !== null && ChunkRunOutcome.$is("Complete")(finalOutcome)).toBe(true);
+
+    let maxInWindow = 0;
+
+    for (let i = 0; i < arioTimestamps.length; i += 1) {
+      const start = arioTimestamps[i] ?? 0;
+      let count = 0;
+
+      for (let j = i; j < arioTimestamps.length; j += 1) {
+        if ((arioTimestamps[j] ?? 0) < start + ARIO_ROLLING_WINDOW_MS) count += 1;
+        else break;
+      }
+
+      if (count > maxInWindow) maxInWindow = count;
+    }
+
+    expect(arioTimestamps.length).toBeGreaterThan(ARIO_HOURLY_REQUEST_BUDGET);
+    expect(maxInWindow).toBeLessThanOrEqual(ARIO_HOURLY_REQUEST_BUDGET);
   });
 });

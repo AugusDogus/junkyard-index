@@ -858,6 +858,7 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
 
           const deferPage = (requestedWaitMs: number | null = null): PageStepDirective => {
             if (isRateLimited && originBudget !== undefined) {
+              state.waiting.unshift(page);
               const consecutive = (state.originConsecutiveRateLimits[originBudget.key] ?? 0) + 1;
               state.originConsecutiveRateLimits[originBudget.key] = consecutive;
 
@@ -867,8 +868,6 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
                   reason: `Origin "${originBudget.key}" stopped after ${consecutive} consecutive rate-limit deferrals (${err.detail}).`,
                 };
               }
-
-              state.waiting.unshift(page);
 
               const rawDelay =
                 err.retryAfterMs !== null && err.retryAfterMs > 0
