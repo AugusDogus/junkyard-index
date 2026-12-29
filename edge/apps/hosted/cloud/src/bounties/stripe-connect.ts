@@ -9,10 +9,12 @@ export const bountyStripeConnectSecret = Config.option(Config.Redacted(bountyStr
 const ConnectSettings = Schema.Struct({
   secretKey: Schema.String.check(Schema.isPattern(/^(?:[sr]k_(?:test|live)|rkcs_test)_.+$/u)),
   webhookSecret: Schema.String.check(Schema.isPattern(/^whsec_.+$/u)),
-  connectWebhookSecret: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^whsec_.+$/u))),
+  connectWebhookSecret: Schema.optionalKey(Schema.Unknown),
   enabled: Schema.Boolean,
-  onboardingReady: Schema.optionalKey(Schema.Boolean),
+  onboardingReady: Schema.optionalKey(Schema.Unknown),
 });
+
+const ValidWebhookSecret = Schema.String.check(Schema.isPattern(/^whsec_.+$/u));
 
 export class BountyStripeError extends Schema.TaggedError<BountyStripeError>()(
   "BountyStripeError",
@@ -46,6 +48,7 @@ const PLATFORM_NOT_READY_PATTERNS = [
   /connect platform profile/iu,
   /cannot create connected accounts/iu,
   /must be enabled for connect/iu,
+  /responsibilities of managing losses|loss liability/iu,
 ];
 
 export function isConnectPlatformNotReadyError(error: BountyStripeError): boolean {
@@ -121,15 +124,23 @@ export const bountyStripeConnectSettings = Effect.gen(function* () {
       operation: "match Stripe Connect key mode with Worker environment",
     });
 
+  const connectWebhookSecret = Schema.decodeUnknownOption(ValidWebhookSecret)(
+    settings.connectWebhookSecret,
+  );
+
+  const onboardingReady = Schema.is(Schema.Boolean)(settings.onboardingReady)
+    ? settings.onboardingReady
+    : true;
+
   const config: BountyStripeConnect = {
     token: Redacted.make(settings.secretKey),
     webhookSecret: Redacted.make(settings.webhookSecret),
-    ...(settings.connectWebhookSecret
-      ? { connectWebhookSecret: Redacted.make(settings.connectWebhookSecret) }
+    ...(Option.isSome(connectWebhookSecret)
+      ? { connectWebhookSecret: Redacted.make(connectWebhookSecret.value) }
       : undefined),
     live,
     enabled: settings.enabled,
-    onboardingReady: settings.onboardingReady ?? true,
+    onboardingReady,
     transport: (url: URL, init: RequestInit) => fetch(url, init),
   };
 
@@ -846,7 +857,7 @@ export const refundEscrowPayment = Effect.fnUntraced(function* (
 const WebhookEnvelope = Schema.Struct({
   type: Schema.NonEmptyString,
   livemode: Schema.Boolean,
-  account: Schema.optionalKey(Schema.String),
+  account: Schema.optionalKey(Schema.NullOr(Schema.String)),
   data: Schema.Struct({ object: Schema.Unknown }),
 });
 
@@ -944,13 +955,12 @@ export const verifyBountyConnectWebhook = Effect.fnUntraced(function* (
   if (envelope.livemode !== connect.live)
     return yield* new BountyStripeError({ operation: "verify webhook livemode" });
 
+  const eventAccount = envelope.account ?? undefined;
+
   if (envelope.type === "account.updated") {
     const parsed = Schema.decodeUnknownOption(ExpressAccountResponse)(envelope.data.object);
 
-    if (
-      Option.isSome(parsed) &&
-      (envelope.account === undefined || envelope.account === parsed.value.id)
-    ) {
+    if (Option.isSome(parsed) && (eventAccount === undefined || eventAccount === parsed.value.id)) {
       return {
         kind: "account_updated",
         accountId: parsed.value.id,
@@ -962,7 +972,7 @@ export const verifyBountyConnectWebhook = Effect.fnUntraced(function* (
   }
 
   // Platform escrow events must never originate from a connected account.
-  if (envelope.account !== undefined) return { kind: "ignored" } satisfies BountyStripeWebhookEvent;
+  if (eventAccount !== undefined) return { kind: "ignored" } satisfies BountyStripeWebhookEvent;
 
   if (envelope.type === "checkout.session.completed") {
     const parsed = Schema.decodeUnknownOption(CheckoutCompletedObject)(envelope.data.object);
@@ -1058,6 +1068,7 @@ const PlatformAccountResponse = Schema.Struct({
 const WebhookEndpointList = Schema.Struct({
   data: Schema.Array(
     Schema.Struct({
+      url: Schema.optionalKey(Schema.String),
       status: Schema.optionalKey(Schema.String),
       connect: Schema.optionalKey(Schema.Boolean),
       application: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -1065,6 +1076,12 @@ const WebhookEndpointList = Schema.Struct({
     }),
   ),
 });
+
+function isBountyConnectWebhookUrl(url: string | undefined): boolean {
+  return (
+    url !== undefined && url.startsWith("https://") && url.endsWith("/api/webhooks/stripe-connect")
+  );
+}
 
 interface ConnectReadinessResult {
   readonly enabled: boolean;
@@ -1089,7 +1106,7 @@ export const checkBountyStripeConnectReadiness = Effect.gen(function* () {
       Effect.andThen(
         emitOpsWebhook({
           event: "bounty.connect_unready",
-          key: `connect_unready:${utcDay}`,
+          key: `connect_unready:cron:${utcDay}`,
           data: { source: "readiness_check", reasons },
         }),
       ),
@@ -1129,11 +1146,16 @@ export const checkBountyStripeConnectReadiness = Effect.gen(function* () {
   if (Result.isFailure(accountWire)) {
     const failure = accountWire.failure;
 
-    reasons.push(
-      failure instanceof BountyStripeError
-        ? `GET /v1/account failed (${failure.status ?? failure.operation})`
-        : "GET /v1/account timed out",
-    );
+    // Restricted keys may omit platform account read scope; avoid false unready alerts on 403.
+    if (failure instanceof BountyStripeError && failure.status === 403) {
+      yield* Effect.logInfo("Skipped GET /v1/account in readiness check (restricted key 403)");
+    } else {
+      reasons.push(
+        failure instanceof BountyStripeError
+          ? `GET /v1/account failed (${failure.status ?? failure.operation})`
+          : "GET /v1/account timed out",
+      );
+    }
   } else {
     const account = Schema.decodeUnknownOption(PlatformAccountResponse)(accountWire.success);
 
@@ -1177,13 +1199,14 @@ export const checkBountyStripeConnectReadiness = Effect.gen(function* () {
         (endpoint) =>
           (endpoint.connect === true || Boolean(endpoint.application)) &&
           endpoint.status === "enabled" &&
+          isBountyConnectWebhookUrl(endpoint.url) &&
           (endpoint.enabled_events.includes("account.updated") ||
             endpoint.enabled_events.includes("*")),
       );
 
       if (!hasConnectEndpoint) {
         reasons.push(
-          "No enabled Stripe Connect webhook endpoint subscribing to account.updated was found",
+          "No enabled Stripe Connect webhook endpoint for /api/webhooks/stripe-connect subscribing to account.updated was found",
         );
       }
     }

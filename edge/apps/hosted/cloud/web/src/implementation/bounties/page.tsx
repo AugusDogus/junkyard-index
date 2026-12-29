@@ -1054,6 +1054,10 @@ function PullerProfileDialog({
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [unavailableNote, setUnavailableNote] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (open) setUnavailableNote(null);
+  }, [open]);
+
   const connectPayouts = async () => {
     setConnecting(true);
     setError(null);

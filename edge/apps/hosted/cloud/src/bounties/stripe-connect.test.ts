@@ -28,6 +28,7 @@ import {
   createExpressAccount,
   createOnboardingLink,
   derivePayoutStatus,
+  isConnectPlatformNotReadyError,
   refundEscrowPayment,
   releasePullerTransfer,
   verifyBountyConnectWebhook,
@@ -99,6 +100,40 @@ test("stripe Connect config blocks live keys outside production and accepts test
   );
 
   expect(prodLive?.live).toBe(true);
+
+  // Empty/null connectWebhookSecret or non-boolean onboardingReady never breaks valid core config.
+  const tolerant = await Effect.runPromise(
+    bountyStripeConnectSettings.pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromUnknown({
+            [bountyStripeConnectKey]: JSON.stringify({
+              secretKey: "sk_test_1234567890abcdef",
+              webhookSecret: "whsec_test_1234567890",
+              connectWebhookSecret: "",
+              onboardingReady: "yes",
+              enabled: true,
+            }),
+            JUNKYARD_PRODUCTION_WRITES: "false",
+          }),
+        ),
+      ),
+    ),
+  );
+
+  expect(tolerant).not.toBeNull();
+  expect(tolerant?.connectWebhookSecret).toBeUndefined();
+  expect(tolerant?.onboardingReady).toBe(true);
+
+  expect(
+    isConnectPlatformNotReadyError(
+      new BountyStripeError({
+        operation: "accounts",
+        status: 400,
+        detail: "HTTP 400: You must acknowledge the responsibilities of managing losses first.",
+      }),
+    ),
+  ).toBe(true);
 });
 
 test("stripe Connect API helpers construct valid Express, Checkout, Transfer, Refund, and Webhook requests", async () => {
@@ -262,6 +297,7 @@ test("stripe Connect API helpers construct valid Express, Checkout, Transfer, Re
   const fundedPayload = JSON.stringify({
     type: "checkout.session.completed",
     livemode: false,
+    account: null,
     data: {
       object: {
         payment_status: "paid",
