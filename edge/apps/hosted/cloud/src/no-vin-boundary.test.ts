@@ -26,6 +26,7 @@ import { addPublicationClock } from "./migrations/publication-clock.ts";
 import { indexSearchFilters } from "./migrations/search-filters.ts";
 import { indexSearchGeoPoint } from "./migrations/search-geo-point.ts";
 import { addVehicleSpecFilters } from "./migrations/search-vehicle-specs.ts";
+import { addYardLastSeenAt } from "./migrations/yard-last-seen-at.ts";
 import { createSearchVisibility } from "./migrations/search-visibility.ts";
 import { createSearch } from "./migrations/search.ts";
 import { createSourceCensus } from "./migrations/source-census.ts";
@@ -122,6 +123,7 @@ test("non-leakage boundary keeps ~nv1: out of index fields, stand-ins, yard HTML
       yield* indexSearchFilters;
       yield* indexSearchGeoPoint;
       yield* addVehicleSpecFilters;
+      yield* addYardLastSeenAt;
       yield* createDefaultCountReceipt;
       yield* createYardPoints;
       yield* createSearchVisibility;

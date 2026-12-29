@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { PgliteClient } from "@effect/sql-pglite";
+import { effectiveLastSeenAtSql } from "@junkyard-index/inventory/effective-last-seen";
+import { DAY_MS } from "@junkyard-index/inventory/yard-freshness";
 import { Effect, ManagedRuntime, Result } from "effect";
 import { SqlClient } from "effect/sql";
 import { createAlertPreferences } from "../migrations/alert-preferences.ts";
@@ -9,6 +11,7 @@ import { createDefaultCountReceipt } from "../migrations/default-count-receipt.t
 import { createInventory } from "../migrations/inventory.ts";
 import { addVehicleSpecFilters } from "../migrations/search-vehicle-specs.ts";
 import { createSearch } from "../migrations/search.ts";
+import { addYardLastSeenAt } from "../migrations/yard-last-seen-at.ts";
 import { createYardOs } from "../migrations/yard-os.ts";
 import { readLocalBuyerDemand } from "./demand.ts";
 import {
@@ -69,6 +72,7 @@ beforeAll(
         yield* createAuth;
         yield* createAlertPreferences;
         yield* createYardOs;
+        yield* addYardLastSeenAt;
 
         const sql = yield* SqlClient.SqlClient;
 
@@ -432,6 +436,69 @@ describe("Yard OS live lifecycle (PGlite integration)", () => {
     );
 
     expect(searchAfterRestore.length).toBe(1);
+  });
+
+  test("publishing a yard-os vehicle with stale kept_last_seen_at clears kept_last_seen_at and resolves fresh date", async () => {
+    const staleAt = Date.now() - 20 * DAY_MS;
+
+    await db.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE inventory.vehicle
+          SET first_seen_at = ${staleAt}, last_seen_at = ${staleAt}, kept_last_seen_at = ${staleAt}
+          WHERE vin = '1HGCM82633A004352'`;
+      }),
+    );
+
+    const beforePublishMs = Date.now();
+
+    const republished = await db.runPromise(
+      publishYardOsVehicle(worker.userId, {
+        yardId,
+        vin: "1HGCM82633A004352",
+        year: 2003,
+        make: "HONDA",
+        model: "Accord",
+        trim: "EX-V6",
+        engine: "3.0L",
+        transmission: "5-Speed Automatic",
+        driveType: "FWD",
+        bodyClass: "Coupe",
+        color: "Silver",
+        stockNumber: "C-2001",
+        section: "Import",
+        row: "18",
+        space: null,
+        conditionNotes: "Re-verified on lot",
+        decodeSource: "vpic_live",
+        clientIdempotencyKey: "clear-kept-key-1",
+        photos: [],
+      }),
+    );
+
+    expect(republished.livePublished).toBe(true);
+    expect(republished.idempotent).toBe(false);
+
+    const [row] = await db.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+
+        return yield* sql<{
+          last_seen_at: number;
+          kept_last_seen_at: number | null;
+          effective_last_seen_at: number;
+        }>`SELECT v.last_seen_at::float8 AS last_seen_at,
+            v.kept_last_seen_at::float8 AS kept_last_seen_at,
+            (${effectiveLastSeenAtSql(sql, "v", "y")})::float8 AS effective_last_seen_at
+          FROM inventory.vehicle v
+          JOIN inventory.yard y ON (y.source, y.code) = (v.source, v.location_code)
+          WHERE v.vin = '1HGCM82633A004352'`;
+      }),
+    );
+
+    expect(row?.kept_last_seen_at).toBeNull();
+    expect(row?.last_seen_at).toBeGreaterThanOrEqual(beforePublishMs);
+    expect(row?.effective_last_seen_at).toBe(row?.last_seen_at);
   });
 
   test("computes anonymized local buyer demand without leaking PII", async () => {

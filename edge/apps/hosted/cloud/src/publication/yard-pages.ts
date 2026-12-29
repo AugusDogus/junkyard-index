@@ -1,3 +1,4 @@
+import { effectiveLastSeenAtSql } from "@junkyard-index/inventory/effective-last-seen";
 import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import { YardPath } from "@junkyard-index/inventory/yard-path";
 import { Effect, Schema } from "effect";
@@ -198,8 +199,10 @@ const planYardPromotions = Effect.fnUntraced(function* (
     Schema.Array(Schema.Struct({ vehicle: StoredVehicle, newer: Schema.Boolean })),
   )(
     yield* sql`SELECT row_to_json(v) AS vehicle,
-      greatest(v.last_seen_at,coalesce(v.missing_since_at,0),coalesce(o.observed_at,0))>${now} AS newer
-      FROM inventory.vehicle v LEFT JOIN inventory.vehicle_observation o USING(vin)
+      greatest(${effectiveLastSeenAtSql(sql, "v", "y")},coalesce(v.missing_since_at,0),coalesce(o.observed_at,0))>${now} AS newer
+      FROM inventory.vehicle v
+      JOIN inventory.yard y ON (y.source, y.code) = (v.source, v.location_code)
+      LEFT JOIN inventory.vehicle_observation o USING(vin)
       WHERE v.source=${plan.source} AND v.location_code=${code}
         AND v.vin >= ${nvRange.start} AND v.vin < ${nvRange.end}`,
   );

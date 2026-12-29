@@ -19,6 +19,7 @@ import { createSearchVisibility } from "./migrations/search-visibility.ts";
 import { createSourceCensus } from "./migrations/source-census.ts";
 import { createYardPageContexts } from "./migrations/yard-page-context.ts";
 import { createYardPathRedirect } from "./migrations/yard-path-redirect.ts";
+import { addYardLastSeenAt } from "./migrations/yard-last-seen-at.ts";
 import { publishYardDirectory } from "./publication/directory.ts";
 import { readYardPage } from "./yard-response.ts";
 import { memorySnapshotStore } from "./yard-snapshots/memory-store.ts";
@@ -41,6 +42,7 @@ const setupSchema = Effect.gen(function* () {
   yield* createYardPathRedirect;
   yield* createSearch;
   yield* createYardPoints;
+  yield* addYardLastSeenAt;
 });
 
 function parseRoute(path: string) {

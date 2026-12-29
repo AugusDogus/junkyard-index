@@ -350,6 +350,7 @@ const syncVehicleToSearchIndex = Effect.fnUntraced(function* (
       transmission = excluded.transmission,
       drive_type = excluded.drive_type,
       last_seen_at = excluded.last_seen_at,
+      kept_last_seen_at = NULL,
       missing_since_at = NULL,
       missing_run_count = 0,
       location_city = excluded.location_city,

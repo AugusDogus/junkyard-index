@@ -9,6 +9,7 @@ import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { createSearch } from "../migrations/search.ts";
 import { addVehicleSpecFilters } from "../migrations/search-vehicle-specs.ts";
+import { addYardLastSeenAt } from "../migrations/yard-last-seen-at.ts";
 import { createSourceCensus } from "../migrations/source-census.ts";
 import { createVehicleObservation } from "../migrations/vehicle-observation.ts";
 import { eligibleKeptVinsByYard } from "./baseline.ts";
@@ -82,6 +83,7 @@ const setupSchema = Effect.gen(function* () {
   yield* createInventory;
   yield* createSearch;
   yield* addVehicleSpecFilters;
+  yield* addYardLastSeenAt;
   yield* addPackedSearchCards;
   yield* createVehicleMatch;
   yield* createCrawlerPublication;

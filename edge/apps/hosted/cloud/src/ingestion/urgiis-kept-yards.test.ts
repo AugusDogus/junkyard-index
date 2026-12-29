@@ -24,6 +24,7 @@ import { addPublicationClock } from "../migrations/publication-clock.ts";
 import { allowSameDayOperatorRepublish } from "../migrations/same-day-operator-republish.ts";
 import { createSearch } from "../migrations/search.ts";
 import { addVehicleSpecFilters } from "../migrations/search-vehicle-specs.ts";
+import { addYardLastSeenAt } from "../migrations/yard-last-seen-at.ts";
 import { createSearchVisibility } from "../migrations/search-visibility.ts";
 import { createSourceCensus } from "../migrations/source-census.ts";
 import { createSourcePause } from "../migrations/source-pause.ts";
@@ -171,6 +172,7 @@ test("wrapUrgiisChunkRunner resolves preservedModels into general keptYards end-
       yield* createInventory;
       yield* createSearch;
       yield* addVehicleSpecFilters;
+      yield* addYardLastSeenAt;
       yield* addPackedSearchCards;
       yield* createDefaultCountReceipt;
       yield* createDirectorySitemaps;
@@ -364,6 +366,7 @@ test("when one URG yard crosses >30% kept vehicles, only that yard is preserved 
       yield* createInventory;
       yield* createSearch;
       yield* addVehicleSpecFilters;
+      yield* addYardLastSeenAt;
       yield* addPackedSearchCards;
       yield* createDefaultCountReceipt;
       yield* createDirectorySitemaps;
