@@ -60,6 +60,7 @@ export type ChunkRunOutcome = Data.TaggedEnum<{
     readonly cursor: EngineCursorEnvelope;
     readonly deferMs: number;
     readonly reason: string;
+    readonly httpStatus?: number | undefined;
     readonly diagnostics: EngineDiagnostics;
   };
   readonly RetryLater: {
@@ -472,6 +473,7 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
           cursor: yield* flushAndPack(),
           deferMs: d.deferMs,
           reason: d.reason,
+          ...(d.httpStatus !== undefined ? { httpStatus: d.httpStatus } : undefined),
           diagnostics: diag(),
         });
 

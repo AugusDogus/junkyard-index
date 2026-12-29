@@ -18,6 +18,7 @@ export type TransportFailure = Data.TaggedEnum<{
     readonly url: string;
     readonly retryAfterMs: number | null;
     readonly detail: string;
+    readonly httpStatus?: number | undefined;
   };
   readonly Challenge: {
     readonly url: string;
@@ -511,6 +512,7 @@ function classifyResponse(
       url,
       retryAfterMs: parseRetryAfterMs(getHeader(raw.headers, "retry-after"), nowMs),
       detail: `HTTP 429 for ${url}.`,
+      httpStatus: 429,
     });
   }
 

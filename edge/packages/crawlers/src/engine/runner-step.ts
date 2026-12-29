@@ -101,7 +101,12 @@ export interface ChunkStepState<TState extends JsonValue | undefined> {
 export type PageStepDirective =
   | { readonly kind: "next" }
   | { readonly kind: "continue-chunk" }
-  | { readonly kind: "defer"; readonly deferMs: number; readonly reason: string }
+  | {
+      readonly kind: "defer";
+      readonly deferMs: number;
+      readonly reason: string;
+      readonly httpStatus?: number | undefined;
+    }
   | { readonly kind: "retry-later"; readonly retryAfterMs: number; readonly reason: string }
   | { readonly kind: "failed"; readonly reason: string };
 
@@ -825,13 +830,30 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
             (TransportFailure.$is("NetworkError")(err) || TransportFailure.$is("Timeout")(err)) &&
             (limits.maxRetries === 0 || definition.onPageFailure === undefined);
 
+          const deferHttpStatus = isRateLimited
+            ? err.httpStatus
+            : TransportFailure.$is("HttpError")(err)
+              ? err.status
+              : undefined;
+
+          const configuredStatusDeferMs =
+            deferHttpStatus !== undefined
+              ? definition.site.deferDelayMsByStatus?.[deferHttpStatus]
+              : undefined;
+
           const deferPage = (): PageStepDirective => {
             state.waiting.unshift(page);
 
             return {
               kind: "defer",
-              deferMs: computeDeferredCooldownMs(isRateLimited ? err.retryAfterMs : null, limits),
+              deferMs: computeDeferredCooldownMs(
+                isRateLimited
+                  ? (err.retryAfterMs ?? configuredStatusDeferMs ?? null)
+                  : (configuredStatusDeferMs ?? null),
+                limits,
+              ),
               reason: err.detail,
+              ...(deferHttpStatus !== undefined ? { httpStatus: deferHttpStatus } : undefined),
             };
           };
 

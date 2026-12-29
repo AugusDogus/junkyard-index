@@ -40,6 +40,7 @@ export const CALTON_SOURCE = createUrgMakeModelSource({
     platform: "urg-make-model",
     sharedOriginGroup: "urg:aws",
     transport: "proxy",
+    deferDelayMsByStatus: { 403: 10 * 60 * 1_000 },
     limits: {
       spacingMs: documentedOverride(
         3_500,
@@ -103,7 +104,7 @@ export const CALTON_SOURCE = createUrgMakeModelSource({
     stockRule: "nonempty-allow-missing-stock-match-tail-and-card-id",
     titleRule: "oem-model-or-arrival",
     destinationScope: "model-exact",
-    allowNativeEmptyModel: "fail-if-badged",
+    allowNativeEmptyModel: "confirmed-empty",
     unreachableModelRoutes: CALTON_UNREACHABLE_MODEL_ROUTES,
     allowAmpersandDonorParentAlias: true,
   },

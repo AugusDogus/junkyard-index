@@ -872,10 +872,12 @@ export function createUnifiedEngineChunkRunner(
             cursor,
             deferMs,
             reason,
+            httpStatus,
             diagnostics,
           }): Effect.Effect<ChunkResponse, ChunkRunnerError> => {
             const boundedDeferMs = Math.max(1, Math.ceil(deferMs));
             const warnings = [...diagnostics.warnings, reason];
+            const isRefusal = httpStatus === 403 || httpStatus === 429;
 
             return Effect.succeed({
               source: request.source,
@@ -894,10 +896,10 @@ export function createUnifiedEngineChunkRunner(
               warnings,
               ...(restartFlag ? { restart: true } : undefined),
               deferral: {
-                status: 429,
+                status: httpStatus ?? 503,
                 retryAfter: String(Math.ceil(boundedDeferMs / 1_000)),
                 elapsedMs,
-                kind: "transient" as const,
+                kind: isRefusal ? ("refusal" as const) : ("transient" as const),
                 message: reason,
               },
               retryAfterMs: boundedDeferMs,

@@ -67,7 +67,14 @@ import {
   storeProgressCheckpoint,
   type HandoffBucket,
 } from "./handoff-store.ts";
-import { CHECKPOINT_RESUME_ERROR, isCheckpointResumeError } from "./schedule.ts";
+import {
+  canClaimSharedOriginGroup,
+  CHECKPOINT_RESUME_ERROR,
+  dueSources,
+  isCheckpointResumeError,
+  isRateLimitCooldownError,
+  sharedOriginConcurrencyLimit,
+} from "./schedule.ts";
 import { createSourceProgressStore, runDuePass } from "../ingestion-worker.ts";
 import { ConfigProvider } from "effect";
 
@@ -4335,6 +4342,10 @@ describe("First live cutover group (alshned, rustyhook, calton)", () => {
     const caltonPassOutcome = passCheck.pass.outcomes.find((o) => o.source === "calton");
     expect(caltonPassOutcome?.status).toBe("held");
     expect(isCheckpointResumeError(caltonPassOutcome?.error ?? null)).toBe(true);
+    expect(isRateLimitCooldownError(caltonPassOutcome?.error ?? null)).toBe(true);
+    expect(caltonPassOutcome?.error).toBe(
+      "Pass cooldown saved; checkpoint resumes after 600000 ms.",
+    );
     expect(passCheck.dayRow?.failedAttempts).toBe(0);
     expect(events[0]).toBe("health:pool-large-1");
     expect(events[1]).toBe(`fetch:pool-large-1:proxy:${CALTON_ORIGIN}/parts/`);
@@ -4352,6 +4363,110 @@ describe("First live cutover group (alshned, rustyhook, calton)", () => {
         (k) => k.startsWith(`engine-parts/${DAY}/calton/`) && k.includes("cursor-"),
       ),
     ).toBe(true);
+
+    // Feeding calton's persisted 403 refusal cooldown row into the scheduler must drop urg:aws
+    // concurrency from 2 to 1 and block peers (central, aviation) for the 10-minute cooldown.
+    const caltonDayRow = passCheck.dayRow;
+    expect(caltonDayRow).toBeDefined();
+
+    if (caltonDayRow !== undefined) {
+      const checkAtMs = (caltonDayRow.lastCompletedAt ?? NOW_MS) + 30_000;
+      expect(sharedOriginConcurrencyLimit("urg:aws", [caltonDayRow])).toBe(1);
+      expect(
+        dueSources({
+          days: [caltonDayRow],
+          enabledSources: ["calton", "central", "aviation"],
+          pausedSources: new Set(),
+          nowMs: checkAtMs,
+        }),
+      ).toEqual([]);
+      expect(
+        canClaimSharedOriginGroup({ source: "central", days: [caltonDayRow], nowMs: checkAtMs }),
+      ).toBe(false);
+      expect(
+        canClaimSharedOriginGroup({ source: "aviation", days: [caltonDayRow], nowMs: checkAtMs }),
+      ).toBe(false);
+    }
+
+    // Verify chunk-level deferral classification directly: calton 403 -> refusal (403, 600s),
+    // while calton 503 -> transient (503, 60s).
+    const directRegistered = getUnifiedEngineSource("calton");
+    expect(directRegistered).not.toBeNull();
+
+    if (directRegistered === null) throw new Error("Expected calton registered.");
+
+    const runCaltonMidStatus = async (status: 403 | 503) => {
+      const localR2 = createMemoryR2Bucket();
+
+      const localProxy = createRemoteEngineFetchAdapter("proxy", (body) => {
+        const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+
+        if (req.url === `${CALTON_ORIGIN}/parts/`) {
+          const html = caltonDoc(
+            "/parts/",
+            `<div class="iisMakesMenu"><a href="${CALTON_ORIGIN}/parts/CHEVROLET" class="aps-make-link"><span class="aps-make-link__label">CHEVROLET</span><span class="aps-make-link__count">4250</span></a></div>`,
+          );
+
+          return Effect.succeed({
+            status: 200,
+            text: JSON.stringify({
+              ok: true,
+              status: 200,
+              finalUrl: req.url,
+              headers: { "content-type": "text/html; charset=utf-8" },
+              setCookies: [],
+              body: html,
+              bodyEncoding: "utf8",
+              bytes: Buffer.byteLength(html),
+            }),
+          });
+        }
+
+        return Effect.succeed({
+          status: 200,
+          text: JSON.stringify({
+            ok: true,
+            status,
+            finalUrl: req.url,
+            headers: { "content-type": "text/html" },
+            setCookies: [],
+            body: status === 403 ? "Blocked" : "Unavailable",
+            bodyEncoding: "utf8",
+            bytes: status === 403 ? 7 : 11,
+          }),
+        });
+      });
+
+      return Effect.runPromise(
+        createUnifiedEngineChunkRunner({
+          registered: directRegistered,
+          bucket: localR2.bucket,
+          transports: createEngineTransportRegistry({ proxyAdapter: localProxy }),
+          loadPriorRun: () =>
+            Effect.succeed({
+              priorCountsByYard: new Map([["elkridge", 4250]]),
+              priorVehiclesByYard: new Map(),
+            }),
+          sleep: () => Effect.void,
+        }).runChunk({
+          source: "calton",
+          day: DAY,
+          runId: `run-calton-mid-${status}`,
+        }),
+      );
+    };
+
+    const refusal403Chunk = await runCaltonMidStatus(403);
+    expect(refusal403Chunk.status).toBe("paused");
+    expect(refusal403Chunk.retryAfterMs).toBe(600_000);
+    expect(refusal403Chunk.deferral?.status).toBe(403);
+    expect(refusal403Chunk.deferral?.kind).toBe("refusal");
+
+    const transient503Chunk = await runCaltonMidStatus(503);
+    expect(transient503Chunk.status).toBe("paused");
+    expect(transient503Chunk.retryAfterMs).toBe(60_000);
+    expect(transient503Chunk.deferral?.status).toBe(503);
+    expect(transient503Chunk.deferral?.kind).toBe("transient");
 
     // Part 2: Full end-to-end CALTON_SOURCE publication with 4,250 cars (>= initialMinimumCount 4,183)
     // across 5 models (850 each), exercising multi-part R2 vehicle streaming and clean publishSourceCensus.

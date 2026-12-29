@@ -304,6 +304,11 @@ describe("calton source", () => {
 
     expect(modelCalls).toBe(1);
     expect(ChunkRunOutcome.$is("Defer")(out)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Defer")(out)) {
+      expect(out.httpStatus).toBe(403);
+      expect(out.deferMs).toBe(10 * 60 * 1_000);
+    }
   });
 
   test("enforces 99% badge coverage, rejects unallowlisted badged-empty models, and supports bare .aps-la-grid arrivals", async () => {
@@ -441,5 +446,55 @@ describe("calton source", () => {
         expect(outcome.reason).toBe("claimed-total-mismatch");
       }
     }
+  });
+
+  test("publishes cleanly when a single 1-car model goes empty mid-crawl within the 99% badge coverage floor", async () => {
+    const impalaCards = Array.from({ length: 99 }, (_, idx) => {
+      const n = idx + 1;
+      const stock = `C9${String(n).padStart(4, "0")}`;
+      const vin = `1CALTEMPTY${String(n).padStart(7, "0")}`;
+
+      return caltonCard({
+        stock,
+        vin,
+        year: 2012,
+        title: "CHEVROLET IMPALA",
+        href: `${ORIGIN}/parts/CHEVROLET/IMPALA/${stock}/2012`,
+      });
+    }).join("");
+
+    const oneEmptyModelPages = {
+      [`${ORIGIN}/`]: caltonDoc(
+        "/",
+        `<div class="aps-latest-arrivals"><p class="aps-la-no-results">No vehicles found.</p></div>`,
+      ),
+      [`${ORIGIN}/parts/`]: caltonDoc(
+        "/parts/",
+        `<div class="iisMakesMenu"><a href="${ORIGIN}/parts/CHEVROLET" class="aps-make-link"><span class="aps-make-link__label">CHEVROLET</span><span class="aps-make-link__count">100</span></a></div>`,
+      ),
+      [`${ORIGIN}/parts/CHEVROLET`]: caltonDoc(
+        "/parts/CHEVROLET",
+        `<div id="menumodellist"><a href="${ORIGIN}/parts/CHEVROLET/IMPALA" class="aps-model-link"><span class="aps-make-link__label">IMPALA</span><span class="aps-make-link__count">99</span></a><a href="${ORIGIN}/parts/CHEVROLET/CORVETTE" class="aps-model-link"><span class="aps-make-link__label">CORVETTE</span><span class="aps-make-link__count">1</span></a></div>`,
+      ),
+      [`${ORIGIN}/parts/CHEVROLET/IMPALA`]: caltonDoc(
+        "/parts/CHEVROLET/IMPALA",
+        `<div id="iiscont"><div class="aps-la-grid">${impalaCards}</div></div>`,
+      ),
+      [`${ORIGIN}/parts/CHEVROLET/CORVETTE`]: caltonDoc(
+        "/parts/CHEVROLET/CORVETTE",
+        `<div id="iiscont"><div class="aps-no-results__message"><p>No Results.. Try Browsing Our Parts Or Search Again</p></div></div>`,
+      ),
+    };
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: withMinCount(1),
+        recording: makeRecording(oneEmptyModelPages),
+        priorState: { priorCountsByYard: new Map() },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles).toHaveLength(99);
   });
 });
