@@ -22,7 +22,7 @@ same VIN, reconciliation transfers ownership and preserves `firstSeenAt`.
 
 ### Commit lease
 
-[`commit-lease.ts`](../../src/server/ingestion/commit-lease.ts) holds the rules:
+`commit-lease.ts` holds the rules:
 
 - Every claim attempt records `last_progress_at`, and waiters retry at least
   every 5 minutes. A waiter silent for 15 minutes is skipped, so a dead head of
@@ -61,7 +61,7 @@ next hourly pass on the current deployment restarts them; it starts a workflow
 only for a run whose attached workflow is not live.
 
 Source runs never match saved searches. One daily alert check
-([`search-alert-check.ts`](../../src/server/alerts/search-alert-check.ts)) matches
+(`search-alert-check.ts`) matches
 each alert-enabled saved search once against the vehicles first seen since its
 last check. It starts when the day's pass ends (every registered source has
 published, hit a deterministic validation rejection, or exhausted its three
@@ -87,9 +87,9 @@ pass from entering the digest. The scan uses existing record metadata, so it als
 works with deployed numeric-filter settings. A failed crawl cannot prove a removal, so its prior
 inventory remains governed by existing missing/delete rules.
 
-Evidence and policy: [`reconciliation-policy.ts`](../../src/server/ingestion/reconciliation-policy.ts),
+Evidence and policy: `reconciliation-policy.ts`,
 `keptByHigherPriorityOwner`, the guarded commit claim, and
-[`search-alert-check.ts`](../../src/server/alerts/search-alert-check.ts).
+`search-alert-check.ts`.
 Tests cover a lower publication during a native fetch, ready-source precedence,
 source-filtered final ownership with preserved first-seen time, missing inventory,
 and the alert check's bound, windows, and fences.
@@ -126,7 +126,7 @@ reserve and no model carry or deferral. Incremental runs keep their one-day
 limit and unchanged carry/sweep rules.
 
 Repository freshness lasts 36 hours after the last accepted inventory publication
-([`durable-health.ts`](../../src/server/ingestion/durable-health.ts)); starting or
+(`durable-health.ts`); starting or
 progressing a crawl does not refresh inventory freshness. A source with no
 accepted publication remains stale immediately. Its `/api/status/<source>`
 monitor returns 503 until publication, with a ten-minute freshness cache and

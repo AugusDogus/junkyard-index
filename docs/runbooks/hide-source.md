@@ -7,8 +7,7 @@ site.
 
 ## Hide or show a source
 
-1. Open `/admin/sources/<source>` (signed in as an admin; see
-   [admin-dashboard.md](admin-dashboard.md)).
+1. Open `/admin/sources/<source>` (signed in as an admin).
 2. Under **Controls**, **Public site**, choose **Hide from site**, write why
    (required, up to 500 characters; only admins see it) and confirm with
    **Hide <name>**. To show it again, choose **Show on site** and confirm with
