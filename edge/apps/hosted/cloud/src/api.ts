@@ -510,6 +510,7 @@ export default Api.make(
                 url.searchParams,
                 viewer,
                 path === "/internal/dashboard-search" ? "search" : "filters",
+                edgeReader(yardSnapshots),
                 req.headers["save-data"] === "on",
               ),
             ),

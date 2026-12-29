@@ -8,6 +8,7 @@ import { readBodyClasses } from "../stand-ins.ts";
 import { StoredYardContext } from "../yard/stored-context.ts";
 import { CarCounts } from "./car-counts.ts";
 import { directoryNames, readDirectoryYards } from "./directory-names.ts";
+import { FilterValues } from "./filter-lists.ts";
 import { listingFields, YardSnapshotFormat, type SnapshotIndex } from "./format.ts";
 import { cleanUp, pack, unpack, versionedKey } from "./objects.ts";
 import { readDecoded, type SnapshotReader } from "./reader.ts";
@@ -46,6 +47,8 @@ const YardRow = Schema.Struct({
   yardUpdatedAt: clock,
 });
 
+const PageName = Schema.Struct({ yard: Schema.Struct({ name: Schema.String }) });
+const decodeName = Schema.decodeUnknownEffect(PageName);
 const decodeContext = Schema.decodeUnknownEffect(StoredYardContext);
 const CarRows = Schema.Array(Schema.Struct({ car: Schema.Array(Schema.Json) }));
 const PathRows = Schema.Array(Schema.Struct({ from: Schema.String, to: Schema.String }));
@@ -188,7 +191,7 @@ const readPrior = Effect.fnUntraced(function* (store: SnapshotStore) {
 const keysOf = (index: SnapshotIndex) =>
   new Set([
     index.taxonomy,
-    ...[index.directory, index.counts].filter((key) => key !== undefined),
+    ...[index.directory, index.counts, index.filters?.values].filter((key) => key !== undefined),
     ...Object.values(index.yards).flatMap(({ content }) =>
       content ? [content.context, content.cars] : [],
     ),
@@ -259,6 +262,11 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
           onSome: ({ isYardHidden }) => isYardHidden(yard.source, yard.code),
         });
 
+      const hiddenSources = Option.match(visibility, {
+        onNone: () => prior?.filters?.hiddenSources ?? [],
+        onSome: (known): readonly string[] => known.hiddenSources,
+      });
+
       const sitemapsEtag = yield* store.head(YardSnapshotFormat.sitemapsKey);
 
       const sitemapsWritten =
@@ -270,8 +278,13 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
         scope !== "all" &&
         prior?.revision === revision &&
         // Site-wide data that is missing is due now; what could not be stored waits its turn.
-        ((prior.directory !== undefined && prior.counts !== undefined && sitemapsWritten) ||
+        ((prior.directory !== undefined &&
+          prior.counts !== undefined &&
+          prior.filters !== undefined &&
+          sitemapsWritten) ||
           prior.stuck.length > 0) &&
+        (prior.filters === undefined ||
+          prior.filters.hiddenSources.join() === hiddenSources.join()) &&
         (prior.stuck.length === 0 ||
           (scope === "changed" && now - prior.syncedAt < RETRY_STUCK_MS)) &&
         Object.values(prior.yards).every((yard) => yard.hidden === isHidden(yard, yard.hidden))
@@ -375,7 +388,7 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
 
       // Like a yard: what cannot be stored keeps its last version and shows in the status.
       const storeSiteWide = <A, E>(
-        name: "directory" | "names",
+        name: "directory" | "names" | "filters",
         work: Effect.Effect<A, E, SqlClient.SqlClient>,
       ) =>
         sql.withTransaction(work).pipe(
@@ -452,6 +465,61 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
       });
 
       const names = Option.getOrNull(yield* storeSiteWide("names", nameYards));
+
+      // Written before the index, which says nothing about the lists: a run that fails after this
+      // leaves lists that are only newer.
+      const listFilters = Effect.gen(function* () {
+        if (Option.isNone(visibility))
+          return yield* new YardNotStored({
+            message: "Which yards are hidden is unknown, so the filter lists were not made.",
+          });
+
+        const markers = new Map(rows.map((row) => [yardId(row), row.marker]));
+
+        const stored =
+          prior?.filters === undefined || scope === "all"
+            ? []
+            : yield* readDecoded(store, prior.filters.values, FilterValues.decode).pipe(
+                Effect.orElseSucceed(() => []),
+              );
+
+        const unchanged = new Map(
+          stored
+            .filter((yard) => yard.marker !== null && markers.get(yardId(yard)) === yard.marker)
+            .map((yard) => [yardId(yard), yard]),
+        );
+
+        const searched = yield* FilterValues.readYards;
+
+        const fresh = yield* FilterValues.read(
+          searched.filter((yard) => !unchanged.has(yardId(yard))),
+        );
+
+        const values = [
+          ...searched.flatMap((yard) => unchanged.get(yardId(yard)) ?? []),
+          ...fresh.map((yard) => ({ ...yard, marker: markers.get(yardId(yard)) ?? null })),
+        ].sort((a, b) => (yardId(a) < yardId(b) ? -1 : 1));
+
+        const pages = yield* Effect.forEach(rows, ({ source, code, context }) =>
+          Effect.map(decodeName(context), ({ yard }) => ({ source, code, name: yard.name })),
+        );
+
+        const key = yield* put("filters", JSON.stringify(values), prior?.filters?.values ?? null);
+        const lists = JSON.stringify(FilterValues.lists(values, pages, visibility.value));
+
+        const live = yield* readDecoded(store, YardSnapshotFormat.filtersKey, Effect.succeed).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+
+        if (lists !== live) yield* store.write(YardSnapshotFormat.filtersKey, pack(lists));
+
+        return key;
+      });
+
+      const filterValues =
+        Option.getOrUndefined(yield* storeSiteWide("filters", listFilters)) ??
+        prior?.filters?.values;
+
       const taxonomyKey = names?.taxonomy ?? prior?.taxonomy;
 
       if (taxonomyKey === undefined)
@@ -492,6 +560,9 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
       if (directory !== undefined) index = { ...index, directory };
 
       if (counts !== undefined) index = { ...index, counts };
+
+      if (filterValues !== undefined)
+        index = { ...index, filters: { values: filterValues, hiddenSources } };
 
       if (sitemapsReplaced !== undefined) index = { ...index, sitemapsReplaced };
 
