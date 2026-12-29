@@ -301,6 +301,7 @@ export function replayRecordedRun<TRow, TState extends JsonValue | undefined>(in
     const transports: TransportRegistry = {
       adapters: new Map<TransportKind, TransportAdapter>([
         ["http", http],
+        ["curl", { ...http, kind: "curl", name: "replay-curl" }],
         ["proxy", { ...http, kind: "proxy", name: "replay-proxy" }],
         ["browser", { ...http, kind: "browser", name: "replay-browser" }],
       ]),

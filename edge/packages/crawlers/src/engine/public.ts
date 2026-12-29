@@ -49,7 +49,7 @@ export type { AcceptedYard, KeptYard, YardOutcome };
 
 export type IngestionDay = `${number}-${number}-${number}`;
 
-export type TransportKind = "http" | "proxy" | "browser";
+export type TransportKind = "http" | "curl" | "proxy" | "browser";
 
 export type JsonValue = Schema.Json;
 

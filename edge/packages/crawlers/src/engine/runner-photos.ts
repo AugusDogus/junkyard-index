@@ -147,6 +147,10 @@ export function classifyPhotoHeadFailure(err: TransportFailure) {
     return { reasonKey: "rate-limited-429", status: 429, detail: err.detail };
   }
 
+  if (TransportFailure.$is("Challenge")(err)) {
+    return { reasonKey: "challenge-403", status: 403, detail: err.detail };
+  }
+
   if (TransportFailure.$is("Timeout")(err)) {
     return { reasonKey: "timeout", status: 0, detail: err.detail };
   }
