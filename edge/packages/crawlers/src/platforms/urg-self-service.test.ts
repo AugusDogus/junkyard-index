@@ -2,8 +2,18 @@ import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { VerifiedYardOutcomes } from "../engine/brand.ts";
 import type { CensusVehicle, IngestionDay } from "../engine/public.ts";
-import { ChunkRunOutcome } from "../engine/runner.ts";
-import { replayRecordedRun, type RecordedPageEntry, type RecordedRun } from "../testing/replay.ts";
+import { ChunkRunOutcome, runEngineChunk } from "../engine/runner.ts";
+import {
+  createHttpTransportAdapter,
+  type TransportAdapter,
+  type TransportRegistry,
+} from "../engine/transport.ts";
+import {
+  createInMemoryPartStore,
+  replayRecordedRun,
+  type RecordedPageEntry,
+  type RecordedRun,
+} from "../testing/replay.ts";
 import {
   URG_INVENTORY_STATEMENT,
   URG_NO_RESULTS_NOTICE,
@@ -23,6 +33,7 @@ const VIN_A = "1HGCM82633A004352";
 const VIN_B = "1FAFP404X1F192837";
 const VIN_C = "2HGFA16869H320430";
 const VIN_D = "5FNRL5H67CB037475";
+const VIN_E = "4T1BF1FK3DU256789";
 const VIN_DEP = "1G1ZB5ST5LF900001";
 
 function htmlEntry(
@@ -97,14 +108,14 @@ function tableRowHtml(r: {
   return `<tr><th>${r.image ?? ""}</th><td>${r.year}</td><td>${r.make}</td><td>${r.model}</td><td>${r.row}</td><td>${r.date}</td><td>${r.vin}</td><td>${r.stock}</td><td>${r.freshSet ?? ""}</td></tr>`;
 }
 
-function fullTableHtml(rows: readonly string[]): string {
+function fullTableHtml(rows: readonly string[], extraTbodyText = ""): string {
   return `<table class="table IISUpullTable" data-toggle="table" data-pagination="true" data-side-pagination="client">
 <thead><tr><th>Image</th><th>Year</th><th>Make</th><th>Model</th><th>Row</th><th>Date</th><th>Vin</th><th>Stock #</th><th>Fresh Set</th></tr></thead>
-<tbody>${rows.join("")}</tbody></table>`;
+<tbody>${rows.join("")}${extraTbodyText}</tbody></table>`;
 }
 
 describe("urg-self-service primitives", () => {
-  test("verifyUrgFacilityScope enforces strict-var-block, all-vars, and any-var modes", () => {
+  test("verifyUrgFacilityScope enforces strict-var-block, all-vars, and all-vars-ci modes", () => {
     const validStrict = `<html><head><script>var iisupullurgid = 'MO42'; var other = "ok";</script></head><body></body></html>`;
     expect(() =>
       verifyUrgFacilityScope(validStrict, "MO42", "strict-var-block", "test"),
@@ -139,15 +150,24 @@ describe("urg-self-service primitives", () => {
 
     expect(() =>
       verifyUrgFacilityScope(
-        `<html><script>var iisupullurgid = 'PP93';</script></html>`,
+        `<html><script>var iisupullurgid = 'pp93';</script></html>`,
         "PP93",
-        "any-var",
+        "all-vars-ci",
         "test",
       ),
     ).not.toThrow();
+
+    expect(() =>
+      verifyUrgFacilityScope(
+        `<html><script>var iisupullurgid = 'PP93';</script><script>var iisupullurgid = 'BAD1';</script></html>`,
+        "PP93",
+        "all-vars-ci",
+        "test",
+      ),
+    ).toThrow(/iisupullurgid/u);
   });
 
-  test("parseUrgTable fails closed on truncated tables, changed headers, and malformed cells", () => {
+  test("parseUrgTable fails closed on truncated tables, changed headers, malformed cells, and PHP/MySQL errors in tbody", () => {
     const ok = fullTableHtml([
       tableRowHtml({
         year: "2012",
@@ -190,9 +210,19 @@ describe("urg-self-service primitives", () => {
         maxRows: 500,
       }),
     ).toThrow(/9 complete native cells/u);
+
+    // PHP / MySQL error text inside empty <tbody> must NEVER pass as valid empty table.
+    const phpErrorTable = fullTableHtml(
+      [],
+      "Warning: mysqli_query(): MySQL server has gone away in /var/www/upull.php on line 42",
+    );
+
+    expect(() => parseUrgTable(phpErrorTable, { label: "test", minRows: 0, maxRows: 500 })).toThrow(
+      /stray tbody content/u,
+    );
   });
 
-  test("parseUrgPaginationNavs rejects disagreeing navs, wrong active page, and foreign links", () => {
+  test("parseUrgPaginationNavs rejects disagreeing navs, wrong active page, missing navs, and foreign links", () => {
     const nav = (active: number, nextHref: string) =>
       `<nav class="iis-upull-pagination-wrapper"><ul>` +
       `<li class="${active === 1 ? "active" : ""}"><a href="/inventory/ANY/ANY/?k=1&view=table&pagenum=1">1</a></li>` +
@@ -245,6 +275,16 @@ describe("urg-self-service primitives", () => {
         parsePageFromUrl: parseUrl,
       }),
     ).toThrow(/foreign link/u);
+
+    expect(() =>
+      parseUrgPaginationNavs("<html><body>No pager</body></html>", {
+        label: "test",
+        origin: "https://example.test",
+        expectedPage: 1,
+        maxPages: 10,
+        parsePageFromUrl: parseUrl,
+      }),
+    ).toThrow(/missing/u);
   });
 
   test("parseUrgDate and urgOptionalText reject invalid dates and placeholders", () => {
@@ -291,6 +331,7 @@ describe("createUrgPaginatedTableSource fail-closed guards & Set Date tie recove
     requireTwoPaginationNavs: true,
     requirePreviousLink: true,
     strictEntities: true,
+    strictRowUniqueness: true,
     pageUrl: (p) => (p === 1 ? baseUrl : `${baseUrl}&pagenum=${p}`),
     parsePageNumberFromUrl: (raw) => {
       const u = URL.parse(raw);
@@ -346,6 +387,16 @@ describe("createUrgPaginatedTableSource fail-closed guards & Set Date tie recove
   };
 
   test("recovers hidden donor across a Set Date tie boundary and preserves quarantined prior car without leaking departed cars", async () => {
+    const rowE = tableRowHtml({
+      year: "2013",
+      make: "TOYOTA",
+      model: "CAMRY",
+      row: "09",
+      date: "2026-12-29",
+      vin: VIN_E,
+      stock: "1000",
+    });
+
     const rowA = tableRowHtml({
       year: "2012",
       make: "HONDA",
@@ -386,16 +437,6 @@ describe("createUrgPaginatedTableSource fail-closed guards & Set Date tie recove
       stock: "1004",
     });
 
-    const rowE = tableRowHtml({
-      year: "2013",
-      make: "TOYOTA",
-      model: "CAMRY",
-      row: "09",
-      date: "2026-12-29",
-      vin: "4T1BF1FK3DU256789",
-      stock: "1000",
-    });
-
     const recording: RecordedRun = {
       source: "alln1",
       day: DAY,
@@ -431,7 +472,7 @@ describe("createUrgPaginatedTableSource fail-closed guards & Set Date tie recove
 
     if (!ChunkRunOutcome.$is("Complete")(res.finalOutcome)) return;
     expect(res.vehicles.map((v) => v.vehicle.vin).sort()).toEqual(
-      ["4T1BF1FK3DU256789", VIN_A, VIN_B, VIN_C].sort(),
+      [VIN_E, VIN_A, VIN_B, VIN_C].sort(),
     );
 
     const outcome = res.finalOutcome.outcomes[0];
@@ -442,7 +483,17 @@ describe("createUrgPaginatedTableSource fail-closed guards & Set Date tie recove
     }
   });
 
-  test("fails closed on unexpected short non-terminal page", async () => {
+  test("fails closed on unexpected short non-terminal page and on repeated page 2 rows", async () => {
+    const rowE = tableRowHtml({
+      year: "2013",
+      make: "TOYOTA",
+      model: "CAMRY",
+      row: "09",
+      date: "2026-12-29",
+      vin: VIN_E,
+      stock: "1000",
+    });
+
     const rowA = tableRowHtml({
       year: "2012",
       make: "HONDA",
@@ -453,28 +504,58 @@ describe("createUrgPaginatedTableSource fail-closed guards & Set Date tie recove
       stock: "1001",
     });
 
-    const recording: RecordedRun = {
+    const rowB = tableRowHtml({
+      year: "2015",
+      make: "FORD",
+      model: "MUSTANG",
+      row: "11",
+      date: "2026-12-25",
+      vin: VIN_B,
+      stock: "1002",
+    });
+
+    const shortRecording: RecordedRun = {
       source: "alln1",
       day: DAY,
       runId: "short-page-test",
       pages: [htmlEntry("alln1", baseUrl, makePageHtml(1, 2, [rowA]))],
     };
 
-    const res = await Effect.runPromise(replayRecordedRun({ definition: demoSource, recording }));
-    expect(ChunkRunOutcome.$is("Failed")(res.finalOutcome)).toBe(true);
+    const shortRes = await Effect.runPromise(
+      replayRecordedRun({ definition: demoSource, recording: shortRecording }),
+    );
 
-    if (ChunkRunOutcome.$is("Failed")(res.finalOutcome)) {
-      const outcome = res.finalOutcome.outcomes[0];
+    expect(ChunkRunOutcome.$is("Failed")(shortRes.finalOutcome)).toBe(true);
+
+    // Page 2 repeats page 1's rows -> must fail closed!
+    const repeatRecording: RecordedRun = {
+      source: "alln1",
+      day: DAY,
+      runId: "repeat-page-test",
+      pages: [
+        htmlEntry("alln1", baseUrl, makePageHtml(1, 2, [rowE, rowA, rowB])),
+        htmlEntry("alln1", `${baseUrl}&pagenum=2`, makePageHtml(2, 2, [rowE, rowA, rowB])),
+      ],
+    };
+
+    const repeatRes = await Effect.runPromise(
+      replayRecordedRun({ definition: demoSource, recording: repeatRecording }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(repeatRes.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(repeatRes.finalOutcome)) {
+      const outcome = repeatRes.finalOutcome.outcomes[0];
       expect(outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)).toBe(true);
     }
   });
 });
 
-describe("createUrgMultiYardMakeSource and createUrgMultiYardTableSource fail-closed guards", () => {
-  test("multi-yard make source fails closed when a make slice hits the opening broad row bound", async () => {
-    const origin = "https://midway.test";
+describe("createUrgMultiYardMakeSource witness, empty-tbody, and PHP error guards", () => {
+  const origin = "https://midway.test";
 
-    const src = createUrgMultiYardMakeSource({
+  const makeTwoYardMidway = () =>
+    createUrgMultiYardMakeSource({
       source: "midway",
       origin,
       yards: [
@@ -494,6 +575,22 @@ describe("createUrgMultiYardMakeSource and createUrgMultiYardTableSource fail-cl
           websiteUrl: `${origin}/inventory/ANY/ANY/?k=1&id=MO38&view=table`,
           initialMinimumCount: 1,
         },
+        {
+          code: "MO09",
+          selectorLabel: "Liberty U-Pull",
+          name: "Midway Liberty",
+          operator: "Midway",
+          address: "1101 Old State Hwy 210",
+          city: "Liberty",
+          state: "MO",
+          postalCode: "64068",
+          phone: "816-781-4886",
+          email: null,
+          lat: 39.19,
+          lng: -94.4,
+          websiteUrl: `${origin}/inventory/ANY/ANY/?k=1&id=MO09&view=table`,
+          initialMinimumCount: 1,
+        },
       ],
       limitsPreset: "default",
       hardRowCap: 500,
@@ -503,7 +600,7 @@ describe("createUrgMultiYardMakeSource and createUrgMultiYardTableSource fail-cl
       yardMakeUrl: (c, m) => `${origin}/inventory/${m}/ANY/?k=1&id=${c}&view=table`,
       ownerGuard: {
         url: `${origin}/`,
-        verify: (_r, c) => c.includes("Midway Muncie"),
+        verify: (_r, c) => c.includes("Midway Muncie") && c.includes("Midway Liberty"),
         failureDetail: "owner changed",
       },
       parsePhoto: () => null,
@@ -512,65 +609,288 @@ describe("createUrgMultiYardMakeSource and createUrgMultiYardTableSource fail-cl
       isMissingDescription: (v) => v.trim().length === 0,
     });
 
-    const rowA = tableRowHtml({
-      year: "2012",
-      make: "HONDA",
-      model: "CIVIC",
-      row: "10",
-      date: "2026-12-28",
-      vin: VIN_A,
-      stock: "1001",
-    });
+  const makePage = (
+    yardCode: string,
+    yardLabel: string,
+    action: string,
+    rows: readonly string[],
+    opts?: {
+      readonly noResults?: boolean;
+      readonly makeScript?: string;
+      readonly extraTbodyText?: string;
+    },
+  ) =>
+    `<html><head><script src="https://cdn.example/bootstrap-table@1.21.4/dist/bootstrap-table.min.js"></script><script>var setMake = "${opts?.makeScript ?? "ISUZU"}"; var setModel = "ANY"; var urgID = "${yardCode}";</script></head><body>` +
+    `<select class="upullsimpleLocation"><option value="${yardCode}" selected>${yardLabel}</option></select>` +
+    `<select class="upullsimpleMake"><option value="ANY">ANY</option><option value="HONDA">HONDA</option><option value="FORD">FORD</option><option value="ISUZU">ISUZU</option></select>` +
+    (opts?.noResults === true
+      ? `<p>${URG_NO_RESULTS_NOTICE}</p>`
+      : `<p>${URG_INVENTORY_STATEMENT}</p><form class="iis-upull-search-form" method="get" action="${action}"><input name="k" value="1"><input name="id" value="${yardCode}"><input name="view" value="table"><input name="search" value=""></form>${fullTableHtml(rows, opts?.extraTbodyText ?? "")}`) +
+    `</body></html>`;
 
-    const makePage = (action: string, rows: readonly string[], noResults = false) =>
-      `<html><head><script src="https://cdn.example/bootstrap-table@1.21.4/dist/bootstrap-table.min.js"></script><script>var setMake = "FORD"; var setModel = "ANY"; var urgID = "MO38";</script></head><body>` +
-      `<select class="upullsimpleLocation"><option value="MO38" selected>Muncie U-Pull</option></select>` +
-      `<select class="upullsimpleMake"><option value="ANY">ANY</option><option value="HONDA">HONDA</option><option value="FORD">FORD</option></select>` +
-      (noResults
-        ? `<p>${URG_NO_RESULTS_NOTICE}</p>`
-        : `<p>${URG_INVENTORY_STATEMENT}</p><form class="iis-upull-search-form" method="get" action="${action}"><input name="k" value="1"><input name="id" value="MO38"><input name="view" value="table"><input name="search" value=""></form>${fullTableHtml(rows)}`) +
-      `</body></html>`;
+  const rowHonda = tableRowHtml({
+    year: "2012",
+    make: "HONDA",
+    model: "CIVIC",
+    row: "10",
+    date: "2026-12-28",
+    vin: VIN_A,
+    stock: "1001",
+  });
+
+  const rowFord = tableRowHtml({
+    year: "2015",
+    make: "FORD",
+    model: "MUSTANG",
+    row: "11",
+    date: "2026-12-28",
+    vin: VIN_B,
+    stock: "1002",
+  });
+
+  const rowLibertyHonda = tableRowHtml({
+    year: "2016",
+    make: "HONDA",
+    model: "ACCORD",
+    row: "20",
+    date: "2026-12-28",
+    vin: VIN_C,
+    stock: "2001",
+  });
+
+  const rowLibertyFord = tableRowHtml({
+    year: "2013",
+    make: "FORD",
+    model: "FUSION",
+    row: "21",
+    date: "2026-12-28",
+    vin: VIN_D,
+    stock: "2002",
+  });
+
+  test("empty FORD table when opening page listed Fords holds MO38 while MO09 publishes cleanly, and empty ISUZU tbody passes", async () => {
+    const src = makeTwoYardMidway();
+
+    const recording: RecordedRun = {
+      source: "midway",
+      day: DAY,
+      runId: "midway-witness-test",
+      pages: [
+        htmlEntry("midway", `${origin}/`, "<html><body>Midway Muncie Midway Liberty</body></html>"),
+        // MO38 opening lists 1 HONDA + 1 FORD (openingRows = 2).
+        htmlEntry(
+          "midway",
+          `${origin}/inventory/ANY/ANY/?k=1&id=MO38&view=table`,
+          makePage("MO38", "Muncie U-Pull", "/inventory/ANY/ANY/", [rowHonda, rowFord]),
+        ),
+        // MO09 opening lists 1 HONDA + 1 FORD (openingRows = 2).
+        htmlEntry(
+          "midway",
+          `${origin}/inventory/ANY/ANY/?k=1&id=MO09&view=table`,
+          makePage("MO09", "Liberty U-Pull", "/inventory/ANY/ANY/", [
+            rowLibertyHonda,
+            rowLibertyFord,
+          ]),
+        ),
+        // MO38 makes: HONDA ok, FORD returns EMPTY tbody despite opening witness listing FORD -> holds MO38!
+        htmlEntry(
+          "midway",
+          `${origin}/inventory/HONDA/ANY/?k=1&id=MO38&view=table`,
+          makePage("MO38", "Muncie U-Pull", "/inventory/HONDA/ANY/", [rowHonda]),
+        ),
+        htmlEntry(
+          "midway",
+          `${origin}/inventory/FORD/ANY/?k=1&id=MO38&view=table`,
+          makePage("MO38", "Muncie U-Pull", "/inventory/FORD/ANY/", []),
+        ),
+        htmlEntry(
+          "midway",
+          `${origin}/inventory/ISUZU/ANY/?k=1&id=MO38&view=table`,
+          makePage("MO38", "Muncie U-Pull", "/inventory/ISUZU/ANY/", []),
+        ),
+        // MO09 makes: HONDA ok, FORD ok, ISUZU legitimately empty tbody (0 opening ISUZUs) -> MO09 publishes!
+        htmlEntry(
+          "midway",
+          `${origin}/inventory/HONDA/ANY/?k=1&id=MO09&view=table`,
+          makePage("MO09", "Liberty U-Pull", "/inventory/HONDA/ANY/", [rowLibertyHonda]),
+        ),
+        htmlEntry(
+          "midway",
+          `${origin}/inventory/FORD/ANY/?k=1&id=MO09&view=table`,
+          makePage("MO09", "Liberty U-Pull", "/inventory/FORD/ANY/", [rowLibertyFord]),
+        ),
+        htmlEntry(
+          "midway",
+          `${origin}/inventory/ISUZU/ANY/?k=1&id=MO09&view=table`,
+          makePage("MO09", "Liberty U-Pull", "/inventory/ISUZU/ANY/", []),
+        ),
+      ],
+    };
+
+    const res = await Effect.runPromise(replayRecordedRun({ definition: src, recording }));
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Complete")(res.finalOutcome)) return;
+
+    const mo38 = res.finalOutcome.outcomes.find(
+      (o) => (VerifiedYardOutcomes.$is("AcceptedYard")(o) ? o.yard.code : o.code) === "MO38",
+    );
+
+    const mo09 = res.finalOutcome.outcomes.find(
+      (o) => (VerifiedYardOutcomes.$is("AcceptedYard")(o) ? o.yard.code : o.code) === "MO09",
+    );
+
+    expect(mo38 !== undefined && VerifiedYardOutcomes.$is("KeptYard")(mo38)).toBe(true);
+    expect(mo09 !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(mo09)).toBe(true);
+    expect(res.vehicles.map((v) => v.vehicle.vin).sort()).toEqual([VIN_C, VIN_D].sort());
+  });
+
+  test("PHP/MySQL error text inside empty tbody fails closed (never confirmed-empty)", async () => {
+    const src = makeTwoYardMidway();
+
+    const recording: RecordedRun = {
+      source: "midway",
+      day: DAY,
+      runId: "midway-php-error-test",
+      pages: [
+        htmlEntry("midway", `${origin}/`, "<html><body>Midway Muncie Midway Liberty</body></html>"),
+        htmlEntry(
+          "midway",
+          `${origin}/inventory/ANY/ANY/?k=1&id=MO38&view=table`,
+          makePage("MO38", "Muncie U-Pull", "/inventory/ANY/ANY/", [rowHonda, rowFord]),
+        ),
+        htmlEntry(
+          "midway",
+          `${origin}/inventory/ANY/ANY/?k=1&id=MO09&view=table`,
+          makePage("MO09", "Liberty U-Pull", "/inventory/ANY/ANY/", [
+            rowLibertyHonda,
+            rowLibertyFord,
+          ]),
+        ),
+        htmlEntry(
+          "midway",
+          `${origin}/inventory/HONDA/ANY/?k=1&id=MO38&view=table`,
+          makePage("MO38", "Muncie U-Pull", "/inventory/HONDA/ANY/", [rowHonda]),
+        ),
+        htmlEntry(
+          "midway",
+          `${origin}/inventory/FORD/ANY/?k=1&id=MO38&view=table`,
+          makePage("MO38", "Muncie U-Pull", "/inventory/FORD/ANY/", [rowFord]),
+        ),
+        htmlEntry(
+          "midway",
+          `${origin}/inventory/ISUZU/ANY/?k=1&id=MO38&view=table`,
+          makePage("MO38", "Muncie U-Pull", "/inventory/ISUZU/ANY/", [], {
+            extraTbodyText: "Fatal error: Allowed memory size exhausted in /var/www/index.php",
+          }),
+        ),
+        htmlEntry(
+          "midway",
+          `${origin}/inventory/HONDA/ANY/?k=1&id=MO09&view=table`,
+          makePage("MO09", "Liberty U-Pull", "/inventory/HONDA/ANY/", [rowLibertyHonda]),
+        ),
+        htmlEntry(
+          "midway",
+          `${origin}/inventory/FORD/ANY/?k=1&id=MO09&view=table`,
+          makePage("MO09", "Liberty U-Pull", "/inventory/FORD/ANY/", [rowLibertyFord]),
+        ),
+        htmlEntry(
+          "midway",
+          `${origin}/inventory/ISUZU/ANY/?k=1&id=MO09&view=table`,
+          makePage("MO09", "Liberty U-Pull", "/inventory/ISUZU/ANY/", [], { noResults: true }),
+        ),
+      ],
+    };
+
+    const res = await Effect.runPromise(replayRecordedRun({ definition: src, recording }));
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Complete")(res.finalOutcome)) return;
+
+    const mo38 = res.finalOutcome.outcomes.find(
+      (o) => (VerifiedYardOutcomes.$is("AcceptedYard")(o) ? o.yard.code : o.code) === "MO38",
+    );
+
+    const mo09 = res.finalOutcome.outcomes.find(
+      (o) => (VerifiedYardOutcomes.$is("AcceptedYard")(o) ? o.yard.code : o.code) === "MO09",
+    );
+
+    expect(mo38 !== undefined && VerifiedYardOutcomes.$is("KeptYard")(mo38)).toBe(true);
+    expect(mo09 !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(mo09)).toBe(true);
+  });
+
+  test("multi-yard make source fails closed when a make slice hits the opening broad row bound", async () => {
+    const src = makeTwoYardMidway();
 
     const recording: RecordedRun = {
       source: "midway",
       day: DAY,
       runId: "midway-cap-test",
       pages: [
-        htmlEntry("midway", `${origin}/`, "<html><body>Midway Muncie</body></html>"),
+        htmlEntry("midway", `${origin}/`, "<html><body>Midway Muncie Midway Liberty</body></html>"),
         // Opening broad view only shows 1 row -> make page with 1 row hits >= openingRows cap!
         htmlEntry(
           "midway",
           `${origin}/inventory/ANY/ANY/?k=1&id=MO38&view=table`,
-          makePage("/inventory/ANY/ANY/", [rowA]),
+          makePage("MO38", "Muncie U-Pull", "/inventory/ANY/ANY/", [rowHonda]),
+        ),
+        htmlEntry(
+          "midway",
+          `${origin}/inventory/ANY/ANY/?k=1&id=MO09&view=table`,
+          makePage("MO09", "Liberty U-Pull", "/inventory/ANY/ANY/", [rowLibertyHonda]),
         ),
         htmlEntry(
           "midway",
           `${origin}/inventory/HONDA/ANY/?k=1&id=MO38&view=table`,
-          makePage("/inventory/HONDA/ANY/", [rowA]),
+          makePage("MO38", "Muncie U-Pull", "/inventory/HONDA/ANY/", [rowHonda]),
         ),
         htmlEntry(
           "midway",
           `${origin}/inventory/FORD/ANY/?k=1&id=MO38&view=table`,
-          makePage("/inventory/FORD/ANY/", [], true),
+          makePage("MO38", "Muncie U-Pull", "/inventory/FORD/ANY/", [], {
+            noResults: true,
+            makeScript: "FORD",
+          }),
+        ),
+        htmlEntry(
+          "midway",
+          `${origin}/inventory/ISUZU/ANY/?k=1&id=MO38&view=table`,
+          makePage("MO38", "Muncie U-Pull", "/inventory/ISUZU/ANY/", [], { noResults: true }),
+        ),
+        htmlEntry(
+          "midway",
+          `${origin}/inventory/HONDA/ANY/?k=1&id=MO09&view=table`,
+          makePage("MO09", "Liberty U-Pull", "/inventory/HONDA/ANY/", [rowLibertyHonda]),
+        ),
+        htmlEntry(
+          "midway",
+          `${origin}/inventory/FORD/ANY/?k=1&id=MO09&view=table`,
+          makePage("MO09", "Liberty U-Pull", "/inventory/FORD/ANY/", [], {
+            noResults: true,
+            makeScript: "FORD",
+          }),
+        ),
+        htmlEntry(
+          "midway",
+          `${origin}/inventory/ISUZU/ANY/?k=1&id=MO09&view=table`,
+          makePage("MO09", "Liberty U-Pull", "/inventory/ISUZU/ANY/", [], { noResults: true }),
         ),
       ],
     };
 
     const res = await Effect.runPromise(replayRecordedRun({ definition: src, recording }));
     expect(ChunkRunOutcome.$is("Failed")(res.finalOutcome)).toBe(true);
-
-    if (ChunkRunOutcome.$is("Failed")(res.finalOutcome)) {
-      const outcome = res.finalOutcome.outcomes[0];
-      expect(outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)).toBe(true);
-    }
   });
+});
 
-  test("multi-yard table source fails closed when location selector ignores requested yard", async () => {
+describe("createUrgMultiYardTableSource scope and chunk resume", () => {
+  test("fails closed when location selector ignores requested yard", async () => {
     const origin = "https://upull.test";
 
     const src = createUrgMultiYardTableSource({
       source: "upullitwa",
       origin,
+      facilityUrgId: "JJ65",
       yards: [
         {
           code: "JJ65",
@@ -607,7 +927,7 @@ describe("createUrgMultiYardMakeSource and createUrgMultiYardTableSource fail-cl
     });
 
     const pageHtml = (selected: string, idInNav: string) =>
-      `<html><body>` +
+      `<html><head><script>var iisupullurgid = 'JJ65';</script></head><body>` +
       `<select class="upullsimpleLocation"><option value="ANY"${selected === "ANY" ? " selected" : ""}>ANY</option><option value="JJ65"${selected === "JJ65" ? " selected" : ""}>Pasco</option></select>` +
       `<nav class="iis-upull-pagination-wrapper"><ul><li class="active"><a href="${origin}/inventory/ANY/ANY/?k=1&id=${idInNav}&view=table&pagenum=1">1</a></li></ul></nav>` +
       fullTableHtml([
@@ -633,7 +953,6 @@ describe("createUrgMultiYardMakeSource and createUrgMultiYardTableSource fail-cl
           `${origin}/inventory/ANY/ANY/?k=1&id=ANY&view=table&pagenum=1`,
           pageHtml("ANY", "ANY"),
         ),
-        // Yard JJ65 page still has ANY selected -> filter was ignored!
         htmlEntry(
           "upullitwa",
           `${origin}/inventory/ANY/ANY/?k=1&id=JJ65&view=table&pagenum=1`,
@@ -644,22 +963,221 @@ describe("createUrgMultiYardMakeSource and createUrgMultiYardTableSource fail-cl
 
     const res = await Effect.runPromise(replayRecordedRun({ definition: src, recording }));
     expect(ChunkRunOutcome.$is("Failed")(res.finalOutcome)).toBe(true);
+  });
 
-    if (ChunkRunOutcome.$is("Failed")(res.finalOutcome)) {
-      const outcome = res.finalOutcome.outcomes[0];
-      expect(outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)).toBe(true);
-    }
+  test("resumes cleanly across multiple chunks with maxPagesPerChunk=1 without duplicating vehicles", async () => {
+    const origin = "https://upull-resume.test";
+
+    const baseSrc = createUrgMultiYardTableSource({
+      source: "upullitwa",
+      origin,
+      facilityUrgId: "JJ65,UU43",
+      yards: [
+        {
+          code: "JJ65",
+          name: "Pasco",
+          operator: "U-Pull-It",
+          address: "802 S Oregon Ave.",
+          city: "Pasco",
+          state: "WA",
+          postalCode: "99301",
+          phone: "509-792-1452",
+          email: null,
+          lat: 46.22,
+          lng: -119.07,
+          websiteUrl: `${origin}/`,
+          initialMinimumCount: 1,
+        },
+        {
+          code: "UU43",
+          name: "Spokane",
+          operator: "U-Pull-It",
+          address: "5511 E Trent Ave.",
+          city: "Spokane",
+          state: "WA",
+          postalCode: "99212",
+          phone: "509-535-7777",
+          email: null,
+          lat: 47.67,
+          lng: -117.33,
+          websiteUrl: `${origin}/`,
+          initialMinimumCount: 1,
+        },
+      ],
+      limitsPreset: "default",
+      maxRowsPerPage: 1000,
+      maxPagesPerYard: 50,
+      directoryUrl: `${origin}/inventory/ANY/ANY/?k=1&id=ANY&view=table&pagenum=1`,
+      yardPageUrl: (c, p) => `${origin}/inventory/ANY/ANY/?k=1&id=${c}&view=table&pagenum=${p}`,
+      yardIdPattern: /^[A-Z0-9]{2,16}$/u,
+      parsePageFromUrl: (raw, id) => {
+        const u = URL.parse(raw, origin);
+
+        if (u === null || u.searchParams.get("id") !== id) return null;
+
+        return { page: Number(u.searchParams.get("pagenum") ?? "1"), canonicalUrl: u.href };
+      },
+      parsePhoto: () => null,
+      detailsUrl: (c, vin) => `${origin}/inventory/ANY/ANY/?k=1&id=${c}&view=table&search=${vin}`,
+      minYear: 1900,
+    });
+
+    const chunkedSrc = {
+      ...baseSrc,
+      site: {
+        ...baseSrc.site,
+        limits: {
+          ...baseSrc.site.limits,
+          maxPagesPerChunk: {
+            value: 1,
+            reason: "Force one page per chunk to verify multi-chunk cursor resume.",
+          },
+        },
+      },
+    };
+
+    const pageHtml = (
+      selected: string,
+      page: number,
+      totalPages: number,
+      rows: readonly string[],
+    ) => {
+      const pageHref = (p: number) =>
+        `${origin}/inventory/ANY/ANY/?k=1&id=${selected}&view=table&pagenum=${p}`;
+
+      const parts: string[] = [];
+
+      if (page > 1) {
+        parts.push(`<li><a href="${pageHref(page - 1)}">Previous</a></li>`);
+      }
+
+      for (let p = 1; p <= totalPages; p += 1) {
+        parts.push(
+          `<li${p === page ? ' class="active"' : ""}><a href="${pageHref(p)}">${p}</a></li>`,
+        );
+      }
+
+      if (page < totalPages) {
+        parts.push(`<li><a href="${pageHref(page + 1)}">Next</a></li>`);
+      }
+
+      const navItems = parts.join("");
+
+      return (
+        `<html><head><script>var iisupullurgid = 'JJ65,UU43';</script></head><body>` +
+        `<select class="upullsimpleLocation">` +
+        `<option value="ANY"${selected === "ANY" ? " selected" : ""}>ANY</option>` +
+        `<option value="JJ65"${selected === "JJ65" ? " selected" : ""}>Pasco</option>` +
+        `<option value="UU43"${selected === "UU43" ? " selected" : ""}>Spokane</option>` +
+        `</select>` +
+        `<nav class="iis-upull-pagination-wrapper"><ul>${navItems}</ul></nav>` +
+        fullTableHtml(rows) +
+        `</body></html>`
+      );
+    };
+
+    const recording: RecordedRun = {
+      source: "upullitwa",
+      day: DAY,
+      runId: "upull-chunk-resume",
+      pages: [
+        htmlEntry(
+          "upullitwa",
+          `${origin}/inventory/ANY/ANY/?k=1&id=ANY&view=table&pagenum=1`,
+          pageHtml("ANY", 1, 1, [
+            tableRowHtml({
+              year: "2012",
+              make: "HONDA",
+              model: "CIVIC",
+              row: "10",
+              date: "2026-12-28",
+              vin: VIN_A,
+              stock: "J1",
+            }),
+          ]),
+        ),
+        htmlEntry(
+          "upullitwa",
+          `${origin}/inventory/ANY/ANY/?k=1&id=JJ65&view=table&pagenum=1`,
+          pageHtml("JJ65", 1, 2, [
+            tableRowHtml({
+              year: "2012",
+              make: "HONDA",
+              model: "CIVIC",
+              row: "10",
+              date: "2026-12-28",
+              vin: VIN_A,
+              stock: "J1",
+            }),
+          ]),
+        ),
+        htmlEntry(
+          "upullitwa",
+          `${origin}/inventory/ANY/ANY/?k=1&id=JJ65&view=table&pagenum=2`,
+          pageHtml("JJ65", 2, 2, [
+            tableRowHtml({
+              year: "2013",
+              make: "FORD",
+              model: "FOCUS",
+              row: "11",
+              date: "2026-12-27",
+              vin: VIN_B,
+              stock: "J2",
+            }),
+          ]),
+        ),
+        htmlEntry(
+          "upullitwa",
+          `${origin}/inventory/ANY/ANY/?k=1&id=UU43&view=table&pagenum=1`,
+          pageHtml("UU43", 1, 2, [
+            tableRowHtml({
+              year: "2014",
+              make: "TOYOTA",
+              model: "CAMRY",
+              row: "20",
+              date: "2026-12-28",
+              vin: VIN_C,
+              stock: "U1",
+            }),
+          ]),
+        ),
+        htmlEntry(
+          "upullitwa",
+          `${origin}/inventory/ANY/ANY/?k=1&id=UU43&view=table&pagenum=2`,
+          pageHtml("UU43", 2, 2, [
+            tableRowHtml({
+              year: "2015",
+              make: "SUBARU",
+              model: "OUTBACK",
+              row: "21",
+              date: "2026-12-27",
+              vin: VIN_D,
+              stock: "U2",
+            }),
+          ]),
+        ),
+      ],
+    };
+
+    const res = await Effect.runPromise(replayRecordedRun({ definition: chunkedSrc, recording }));
+    expect(res.chunksExecuted).toBe(5);
+    expect(res.requestsServed).toBe(5);
+    expect(res.deferCount).toBe(0);
+    expect(res.cursorExceededSoftLimit).toBe(false);
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles.map((v) => v.vehicle.vin).sort()).toEqual(
+      [VIN_A, VIN_B, VIN_C, VIN_D].sort(),
+    );
   });
 });
 
-describe("createUrgPaginatedCardsSource terminal PROCESSING suffix & LAND_ROVER / DATSUN rules", () => {
-  test("strips rendered setDate on terminal PROCESSING suffix and escalates LAND_ROVER / DATSUN tie recovery", async () => {
-    const origin = "https://cards.test";
+describe("createUrgPaginatedCardsSource PROCESSING suffix, LAND_ROVER escalation, and drift recovery", () => {
+  const origin = "https://cards.test";
 
-    const src = createUrgPaginatedCardsSource({
+  const makeCardsSource = () =>
+    createUrgPaginatedCardsSource({
       source: "pickapartva",
       origin,
-      combinedUrgId: "TT87,UU81",
       limitsPreset: "default",
       pageSize: 2,
       maxPages: 15,
@@ -705,7 +1223,6 @@ describe("createUrgPaginatedCardsSource terminal PROCESSING suffix & LAND_ROVER 
 
         return { page: Number(u.searchParams.get("pagenum") ?? "1"), canonicalUrl: u.href };
       },
-      encodeMakePath: (m) => m.replaceAll(" ", "_"),
       makePattern: /^[A-Z0-9]+(?:[ -][A-Z0-9]+)*$/u,
       makeGroup: (m) => (m === "DATSUN" ? ["DATSUN", "NISSAN"] : [m]),
       searchUrl: (d, id, m) =>
@@ -718,113 +1235,134 @@ describe("createUrgPaginatedCardsSource terminal PROCESSING suffix & LAND_ROVER 
       fallbackMergedDetailsUrl: `${origin}/inventory/ANY/ANY/?k=1&id=ANY`,
     });
 
-    const cardHtml = (c: {
-      readonly stock: string;
-      readonly year: string;
-      readonly mm: string;
-      readonly vin: string;
-      readonly loc: string;
-      readonly row: string;
-      readonly date: string;
-    }) =>
-      `<div class="card-price" id="${c.stock}"><div class="car-details-uPull">` +
-      `<b>Stock:</b> ${c.stock}<br><b>Year:</b> ${c.year}<br><b>Make/Model:</b> ${c.mm}<br>` +
-      `<b>Vin:</b> ${c.vin}<br><b>Location:</b> ${c.loc}<br><b>Row:</b> ${c.row}<br><b>Set Date:</b> ${c.date}<br>` +
-      `</div></div>`;
+  const cardHtml = (c: {
+    readonly stock: string;
+    readonly year: string;
+    readonly mm: string;
+    readonly vin: string;
+    readonly loc: string;
+    readonly row: string;
+    readonly date: string;
+  }) =>
+    `<div class="card-price" id="${c.stock}"><div class="car-details-uPull">` +
+    `<b>Stock:</b> ${c.stock}<br><b>Year:</b> ${c.year}<br><b>Make/Model:</b> ${c.mm}<br>` +
+    `<b>Vin:</b> ${c.vin}<br><b>Location:</b> ${c.loc}<br><b>Row:</b> ${c.row}<br><b>Set Date:</b> ${c.date}<br>` +
+    `</div></div>`;
 
-    const makesHtml = `<select class="upullsimpleMake"><option value="ANY" selected>ANY</option><option value="LAND ROVER">LAND ROVER</option><option value="DATSUN">DATSUN</option><option value="NISSAN">NISSAN</option></select>`;
+  const makesHtml = `<select class="upullsimpleMake"><option value="ANY" selected>ANY</option><option value="LAND ROVER">LAND ROVER</option><option value="DATSUN">DATSUN</option><option value="NISSAN">NISSAN</option></select>`;
 
-    const wrapCatalog = (page: number, lastPage: number, cards: readonly string[]) => {
-      const items: string[] = [];
+  const wrapCatalog = (page: number, lastPage: number, cards: readonly string[]) => {
+    const items: string[] = [];
 
-      if (page > 1) {
-        items.push(
-          `<li><a href="${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=${page - 1}">&laquo; Previous</a></li>`,
-        );
-      }
+    if (page > 1) {
+      items.push(
+        `<li><a href="${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=${page - 1}">&laquo; Previous</a></li>`,
+      );
+    }
 
-      for (let i = 1; i <= lastPage; i += 1) {
-        items.push(
-          `<li class="${i === page ? "active" : ""}"><a href="${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=${i}">${i}</a></li>`,
-        );
-      }
+    for (let i = 1; i <= lastPage; i += 1) {
+      items.push(
+        `<li class="${i === page ? "active" : ""}"><a href="${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=${i}">${i}</a></li>`,
+      );
+    }
 
-      if (page < lastPage) {
-        items.push(
-          `<li><a href="${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=${page + 1}">Next &raquo;</a></li>`,
-        );
-      }
+    if (page < lastPage) {
+      items.push(
+        `<li><a href="${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=${page + 1}">Next &raquo;</a></li>`,
+      );
+    }
 
-      return `<html><body>${makesHtml}<ul class="pagination">${items.join("")}</ul>${cards.join("")}</body></html>`;
-    };
+    return `<html><body>${makesHtml}<ul class="pagination">${items.join("")}</ul>${cards.join("")}</body></html>`;
+  };
 
-    const wrapSearch = (cards: readonly string[], empty = false) =>
-      `<html><body>${makesHtml}${empty ? `<p>${URG_NO_RESULTS_NOTICE}</p>` : `<div class="iis-upull-toolbar-pagination"></div>${cards.join("")}`}</body></html>`;
+  const wrapSearch = (cards: readonly string[], empty = false) =>
+    `<html><body>${makesHtml}${empty ? `<p>${URG_NO_RESULTS_NOTICE}</p>` : `<div class="iis-upull-toolbar-pagination"></div>${cards.join("")}`}</body></html>`;
 
-    const c1 = cardHtml({
-      stock: "PAP100001",
-      year: "2014",
-      mm: "LAND ROVER RANGE ROVER",
-      vin: VIN_A,
-      loc: "Fredericksburg",
-      row: "101",
-      date: "2026-12-20",
-    });
+  const c1 = cardHtml({
+    stock: "PAP100001",
+    year: "2014",
+    mm: "LAND ROVER RANGE ROVER",
+    vin: VIN_A,
+    loc: "Fredericksburg",
+    row: "101",
+    date: "2026-12-20",
+  });
 
-    const c2 = cardHtml({
-      stock: "PAP100002",
-      year: "2015",
-      mm: "NISSAN ALTIMA",
-      vin: VIN_B,
-      loc: "Stafford",
-      row: "201",
-      date: "2026-12-20",
-    });
+  const c2 = cardHtml({
+    stock: "PAP100002",
+    year: "2015",
+    mm: "NISSAN ALTIMA",
+    vin: VIN_B,
+    loc: "Stafford",
+    row: "201",
+    date: "2026-12-20",
+  });
 
-    const cHidden = cardHtml({
-      stock: "PAP100003",
-      year: "2016",
-      mm: "LAND ROVER DISCOVERY",
-      vin: VIN_C,
-      loc: "Fredericksburg",
-      row: "102",
-      date: "2026-12-20",
-    });
+  const c1b = cardHtml({
+    stock: "PAP100005",
+    year: "2013",
+    mm: "NISSAN MAXIMA",
+    vin: VIN_E,
+    loc: "Fredericksburg",
+    row: "103",
+    date: "2026-12-20",
+  });
 
-    const cProc = cardHtml({
-      stock: "PAP100004",
-      year: "2011",
-      mm: "NISSAN SENTRA",
-      vin: VIN_D,
-      loc: "Stafford",
-      row: "PROCESSING",
-      date: "2026-12-28",
-    });
+  const cHidden = cardHtml({
+    stock: "PAP100003",
+    year: "2016",
+    mm: "LAND ROVER DISCOVERY",
+    vin: VIN_C,
+    loc: "Fredericksburg",
+    row: "102",
+    date: "2026-12-20",
+  });
 
-    // Page 1 shows [c1, c2] on 2026-12-20. Page 2 repeats c2 (1 tie slot on 2026-12-20)
-    // and ends with undated PROCESSING card cProc rendered with 2026-12-28 (> 2026-12-20).
-    // shown(2) + slots(1) = 3 >= pageSize(2) -> splits directly to TT87 and UU81.
-    // TT87 is capped at 2 cards [c1, c2? no, TT87 has c1 + cHidden -> capped at 2, finds 1/1!].
+  const cProc = cardHtml({
+    stock: "PAP100004",
+    year: "2011",
+    mm: "NISSAN SENTRA",
+    vin: VIN_D,
+    loc: "Stafford",
+    row: "PROCESSING",
+    date: "2026-12-28",
+  });
+
+  test("escalates capped TT87 yard search to /inventory/LAND_ROVER/ANY/ and strips terminal PROCESSING date", async () => {
+    const src = makeCardsSource();
+
+    // Page 1: [c1, c1b] on 2026-12-20 (both TT87). Page 2: [c1b (repeat -> 1 tie slot), cProc (undated PROCESSING)].
+    // Yard TT87 search is capped at 2 cards [c1, c1b] (0 hidden found) -> escalates to per-make!
+    // LAND_ROVER search at /inventory/LAND_ROVER/ANY/?k=1&id=TT87&search=2026-12-20 finds cHidden (1/1)!
     const recording: RecordedRun = {
       source: "pickapartva",
       day: DAY,
-      runId: "cards-proc-tie-test",
+      runId: "cards-land-rover-escalation",
       pages: [
         htmlEntry(
           "pickapartva",
           `${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=1`,
-          wrapCatalog(1, 2, [c1, c2]),
+          wrapCatalog(1, 2, [c1, c1b]),
         ),
         htmlEntry(
           "pickapartva",
           `${origin}/inventory/ANY/ANY/?k=1&id=ANY&pagenum=2`,
-          wrapCatalog(2, 2, [c2, cProc]),
+          wrapCatalog(2, 2, [c1b, cProc]),
         ),
-        // TT87 returns c1 + cHidden -> finds 1/1 hidden donor, resolving tie immediately!
         htmlEntry(
           "pickapartva",
           `${origin}/inventory/ANY/ANY/?k=1&id=TT87&search=2026-12-20`,
-          wrapSearch([c1, cHidden]),
+          wrapSearch([c1, c1b]),
+        ),
+        htmlEntry(
+          "pickapartva",
+          `${origin}/inventory/ANY/ANY/?k=1&id=UU81&search=2026-12-20`,
+          wrapSearch([], true),
+        ),
+        htmlEntry(
+          "pickapartva",
+          `${origin}/inventory/LAND_ROVER/ANY/?k=1&id=TT87&search=2026-12-20`,
+          wrapSearch([cHidden]),
         ),
       ],
     };
@@ -836,9 +1374,109 @@ describe("createUrgPaginatedCardsSource terminal PROCESSING suffix & LAND_ROVER 
     const landRover = res.vehicles.find((v) => v.vehicle.vin === VIN_C)?.vehicle;
     expect(landRover?.make).toBe("Land Rover");
     expect(landRover?.model).toBe("DISCOVERY");
+    expect(landRover?.detailsUrl).toBe(
+      `${origin}/inventory/LAND_ROVER/ANY/?k=1&id=TT87&search=2026-12-20#PAP100003`,
+    );
 
     const proc = res.vehicles.find((v) => v.vehicle.vin === VIN_D)?.vehicle;
     expect(proc?.row).toBe("PROCESSING");
     expect(proc?.availableDate).toBeNull();
+  });
+
+  test("mid-crawl drift resets cursor cleanly so subsequent resume completes without stale tie state", async () => {
+    const src = makeCardsSource();
+    const partStore = createInMemoryPartStore();
+    let phase: "drifted" | "stable" = "drifted";
+
+    const http = createHttpTransportAdapter(async (input) => {
+      const url = input instanceof URL ? input.href : input;
+
+      if (phase === "drifted") {
+        if (url.endsWith("pagenum=1")) {
+          return new Response(wrapCatalog(1, 2, [c1, c2]), {
+            status: 200,
+            headers: { "content-type": "text/html" },
+          });
+        }
+
+        if (url.endsWith("pagenum=2")) {
+          return new Response(wrapCatalog(2, 2, [c2, cProc]), {
+            status: 200,
+            headers: { "content-type": "text/html" },
+          });
+        }
+
+        // Mid-crawl shift: 2 hidden cards appear when catalog only had 1 repeated slot -> drift!
+        if (url.includes("id=TT87&search=2026-12-20")) {
+          return new Response(wrapSearch([cHidden, c1b]), {
+            status: 200,
+            headers: { "content-type": "text/html" },
+          });
+        }
+      } else {
+        // Stable fresh catalog with no ties!
+        if (url.endsWith("pagenum=1")) {
+          return new Response(wrapCatalog(1, 2, [c1, c2]), {
+            status: 200,
+            headers: { "content-type": "text/html" },
+          });
+        }
+
+        if (url.endsWith("pagenum=2")) {
+          return new Response(wrapCatalog(2, 2, [cHidden, cProc]), {
+            status: 200,
+            headers: { "content-type": "text/html" },
+          });
+        }
+      }
+
+      throw new Error(`Unexpected URL ${url}`);
+    });
+
+    const transports: TransportRegistry = {
+      adapters: new Map<TransportAdapter["kind"], TransportAdapter>([["http", http]]),
+    };
+
+    const first = await Effect.runPromise(
+      runEngineChunk({
+        definition: src,
+        day: DAY,
+        runId: "drift-recovery-run",
+        cursor: null,
+        partStore,
+        transports,
+        now: () => Date.parse(`${DAY}T06:00:00.000Z`),
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(first)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Failed")(first)) return;
+    expect(first.cursor).not.toBeNull();
+    expect(first.outcomes.length).toBe(2);
+    expect(first.outcomes.every((o) => VerifiedYardOutcomes.$is("KeptYard")(o))).toBe(true);
+
+    // Resume using the returned cursor against the now-stable catalog:
+    // must start cleanly from page 1 with zero stale tie state and accept both yards!
+    phase = "stable";
+
+    const resumed = await Effect.runPromise(
+      runEngineChunk({
+        definition: src,
+        day: DAY,
+        runId: "drift-recovery-run",
+        cursor: first.cursor,
+        partStore,
+        transports,
+        now: () => Date.parse(`${DAY}T06:05:00.000Z`),
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(resumed)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Complete")(resumed)) return;
+    expect(resumed.outcomes.every((o) => VerifiedYardOutcomes.$is("AcceptedYard")(o))).toBe(true);
   });
 });

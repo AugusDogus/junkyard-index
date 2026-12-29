@@ -113,6 +113,23 @@ const USER_AGENT_BY_PROFILE: Readonly<Record<UserAgentProfile, string>> = {
 const resolveUserAgent = (site: SiteConfig, page?: PageRequest): string =>
   USER_AGENT_BY_PROFILE[page?.userAgentProfile ?? site.userAgentProfile ?? "browser"];
 
+function withFreshCacheBust(rawUrl: string, paramName: string): string {
+  const url = parseUrl(rawUrl);
+
+  if (url === null) return rawUrl;
+  const nonce = crypto.randomUUID().replaceAll("-", "").slice(0, 16);
+  const trailing = new Set(["pagenum", "search"]);
+  const entries = [...url.searchParams.entries()].filter(([k]) => k !== paramName);
+
+  url.search = new URLSearchParams([
+    ...entries.filter(([k]) => !trailing.has(k)),
+    [paramName, nonce],
+    ...entries.filter(([k]) => trailing.has(k)),
+  ]).toString();
+
+  return url.href;
+}
+
 const SENSITIVE_HEADERS = new Set(["authorization", "proxy-authorization", "x-api-key", "cookie"]);
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 
@@ -640,7 +657,7 @@ function classifyResponse(
     return httpErr(raw.status, url, `Unexpected redirect ${reqUrl} -> ${finalUrl}.`);
   }
 
-  const reqHost = parseUrl(page.url)?.host.toLowerCase() ?? null;
+  const reqHost = parseUrl(requestUrl)?.host.toLowerCase() ?? null;
   const finalHost = parseUrl(url)?.host.toLowerCase() ?? null;
 
   if (
@@ -991,13 +1008,18 @@ function executePageLoop<TOut, TReadError>(
           : page.body;
 
       const attemptUrl = (() => {
-        if (site.cacheBustQueryParam === undefined || parseUrl(page.url) === null) return page.url;
+        const pageUrl =
+          page.cacheBustParam !== undefined
+            ? withFreshCacheBust(page.url, page.cacheBustParam)
+            : page.url;
+
+        if (site.cacheBustQueryParam === undefined || parseUrl(pageUrl) === null) return pageUrl;
 
         session.requestSeq += 1;
         const token = `${now()}-${params.attemptOffset ?? 0}-${session.requestSeq}`;
-        const sep = page.url.includes("?") ? "&" : "?";
+        const sep = pageUrl.includes("?") ? "&" : "?";
 
-        return `${page.url}${sep}${encodeURIComponent(site.cacheBustQueryParam)}=${encodeURIComponent(token)}`;
+        return `${pageUrl}${sep}${encodeURIComponent(site.cacheBustQueryParam)}=${encodeURIComponent(token)}`;
       })();
 
       const sentCookieNames: string[] = [];
@@ -1066,6 +1088,7 @@ function executePageLoop<TOut, TReadError>(
       const rawCf = getHeader(raw.headers, "cf-cache-status")?.trim() ?? "";
       const rawAge = getHeader(raw.headers, "age")?.trim() ?? "";
       const rawProxyCache = getHeader(raw.headers, "x-proxy-cache")?.trim() ?? "";
+      const rawXCache = getHeader(raw.headers, "x-cache")?.trim() ?? "";
       const proxyCacheUpper = rawProxyCache.toUpperCase();
 
       if (
@@ -1116,6 +1139,7 @@ function executePageLoop<TOut, TReadError>(
           ageSeconds:
             /^\d+$/.test(rawAge) && Number.isSafeInteger(Number(rawAge)) ? Number(rawAge) : null,
           proxyCacheStatus: rawProxyCache.length > 0 ? rawProxyCache : null,
+          xCache: rawXCache.length > 0 ? rawXCache : null,
         },
         contentType: getHeader(raw.headers, "content-type"),
         bytes: raw.bytes,
