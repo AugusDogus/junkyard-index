@@ -13,15 +13,6 @@
         "alchemy.dns.ts",
         "alchemy.ingestion.ts",
         "alchemy.source-pause.ts",
-        "alchemy.vinplus.ts",
-        "alchemy.bristol-archive.ts",
-        "alchemy.pyp.ts",
-        "alchemy.chesterfield.ts",
-        "alchemy.calton.ts",
-        "alchemy.pratt.ts",
-        "alchemy.northwest.ts",
-        "alchemy.single-catalog.ts",
-        "alchemy.partsgalore.ts",
         "src/**/*.tear.ts"
       ]
     },
