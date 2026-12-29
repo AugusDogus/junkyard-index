@@ -1,4 +1,5 @@
 import { PgliteClient } from "@effect/sql-pglite";
+import { effectiveLastSeenAtSql } from "@junkyard-index/inventory/effective-last-seen";
 import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import { addPackedSearchCards } from "@junkyard-index/search/packed-card";
 import { createVehicleMatch } from "@junkyard-index/search/vehicle-match";
@@ -15,7 +16,7 @@ import { createVehicleObservation } from "../migrations/vehicle-observation.ts";
 import { eligibleKeptVinsByYard } from "./baseline.ts";
 import { planYardChanges } from "./changes.ts";
 import type { CensusPlan, CensusVehicle, CensusYard } from "./contracts.ts";
-import { reconcileYardInventory } from "./reconcile-yard.ts";
+import { advanceYardLastSeenAt, reconcileYardInventory } from "./reconcile-yard.ts";
 import { reconcileCensusYards } from "./yard-pages.ts";
 
 const DAY_MS = 86_400_000;
@@ -289,11 +290,24 @@ describe("no-VIN reconcile lifecycle", () => {
         const res3 = yield* publishYard([anchor, civic], day3);
         expect(res3.upserted).toBe(0);
 
-        const [stillG2] = yield* sql<{ vin: string; first_seen_at: number; last_seen_at: number }>`
-          SELECT vin, first_seen_at::float8 AS first_seen_at, last_seen_at::float8 AS last_seen_at
-          FROM inventory.vehicle WHERE vin = ${keyG2}`;
+        const [stillG2] = yield* sql<{
+          vin: string;
+          first_seen_at: number;
+          last_seen_at: number;
+          effective_last_seen_at: number;
+        }>`
+          SELECT v.vin, v.first_seen_at::float8 AS first_seen_at, v.last_seen_at::float8 AS last_seen_at,
+            (${effectiveLastSeenAtSql(sql, "v", "y")})::float8 AS effective_last_seen_at
+          FROM inventory.vehicle v
+          JOIN inventory.yard y ON (y.source, y.code) = (v.source, v.location_code)
+          WHERE v.vin = ${keyG2}`;
 
-        expect(stillG2).toEqual({ vin: keyG2, first_seen_at: day2, last_seen_at: day3 });
+        expect(stillG2).toEqual({
+          vin: keyG2,
+          first_seen_at: day2,
+          last_seen_at: day2,
+          effective_last_seen_at: day3,
+        });
 
         // 3b: Departed 30+ days, then reused -> mints g2 (never resurrects g1).
         const oldIdG1 = syntheticKey("OLD35D", 1);
@@ -624,6 +638,7 @@ describe("no-VIN reconcile lifecycle", () => {
             expect(p1.markedMissing).toBe(0);
             expect(p2.upserted).toBe(0);
             expect(p2.markedMissing).toBe(0);
+            yield* advanceYardLastSeenAt({ source: YARD.source, code: YARD.code }, day7);
           }),
         );
 
@@ -631,13 +646,23 @@ describe("no-VIN reconcile lifecycle", () => {
           vin: string;
           first_seen_at: number;
           last_seen_at: number;
+          effective_last_seen_at: number;
           missing_since_at: number | null;
-        }>`SELECT vin, first_seen_at::float8 AS first_seen_at, last_seen_at::float8 AS last_seen_at,
-          missing_since_at::float8 AS missing_since_at
-          FROM inventory.vehicle WHERE vin LIKE '%SPLIT-1%'`;
+        }>`SELECT v.vin, v.first_seen_at::float8 AS first_seen_at, v.last_seen_at::float8 AS last_seen_at,
+          (${effectiveLastSeenAtSql(sql, "v", "y")})::float8 AS effective_last_seen_at,
+          v.missing_since_at::float8 AS missing_since_at
+          FROM inventory.vehicle v
+          JOIN inventory.yard y ON (y.source, y.code) = (v.source, v.location_code)
+          WHERE v.vin LIKE '%SPLIT-1%'`;
 
         expect(afterSameCarSplit).toEqual([
-          { vin: keyG2, first_seen_at: day2, last_seen_at: day7, missing_since_at: null },
+          {
+            vin: keyG2,
+            first_seen_at: day2,
+            last_seen_at: day2,
+            effective_last_seen_at: day7,
+            missing_since_at: null,
+          },
         ]);
 
         // Case B: Explicit page boundary where incoming g1 on Page 1 is a DIFFERENT car (2019 Toyota Corolla),
@@ -1159,13 +1184,23 @@ describe("no-VIN reconcile lifecycle", () => {
           vin: string;
           first_seen_at: number;
           last_seen_at: number;
+          effective_last_seen_at: number;
           missing_since_at: number | null;
-        }>`SELECT vin, first_seen_at::float8 AS first_seen_at, last_seen_at::float8 AS last_seen_at,
-          missing_since_at::float8 AS missing_since_at
-          FROM inventory.vehicle WHERE vin IN (${lifeSynthG1}, ${lifeSynthG2}) ORDER BY vin`;
+        }>`SELECT v.vin, v.first_seen_at::float8 AS first_seen_at, v.last_seen_at::float8 AS last_seen_at,
+          (${effectiveLastSeenAtSql(sql, "v", "y")})::float8 AS effective_last_seen_at,
+          v.missing_since_at::float8 AS missing_since_at
+          FROM inventory.vehicle v
+          JOIN inventory.yard y ON (y.source, y.code) = (v.source, v.location_code)
+          WHERE v.vin IN (${lifeSynthG1}, ${lifeSynthG2}) ORDER BY v.vin`;
 
         expect(lifeRows).toEqual([
-          { vin: lifeSynthG2, first_seen_at: day2, last_seen_at: day6, missing_since_at: null },
+          {
+            vin: lifeSynthG2,
+            first_seen_at: day2,
+            last_seen_at: day2,
+            effective_last_seen_at: day6,
+            missing_since_at: null,
+          },
         ]);
 
         // Verify g2 generation bump + 3-night lifecycle literally straddling the 2,000-row page break
@@ -1273,13 +1308,23 @@ describe("no-VIN reconcile lifecycle", () => {
           vin: string;
           first_seen_at: number;
           last_seen_at: number;
+          effective_last_seen_at: number;
           missing_since_at: number | null;
-        }>`SELECT vin, first_seen_at::float8 AS first_seen_at, last_seen_at::float8 AS last_seen_at,
-          missing_since_at::float8 AS missing_since_at
-          FROM inventory.vehicle WHERE vin IN (${splitG1}, ${splitG2}) ORDER BY vin`;
+        }>`SELECT v.vin, v.first_seen_at::float8 AS first_seen_at, v.last_seen_at::float8 AS last_seen_at,
+          (${effectiveLastSeenAtSql(sql, "v", "y")})::float8 AS effective_last_seen_at,
+          v.missing_since_at::float8 AS missing_since_at
+          FROM inventory.vehicle v
+          JOIN inventory.yard y ON (y.source, y.code) = (v.source, v.location_code)
+          WHERE v.vin IN (${splitG1}, ${splitG2}) ORDER BY v.vin`;
 
         expect(splitRows).toEqual([
-          { vin: splitG2, first_seen_at: day2, last_seen_at: day6, missing_since_at: null },
+          {
+            vin: splitG2,
+            first_seen_at: day2,
+            last_seen_at: day2,
+            effective_last_seen_at: day6,
+            missing_since_at: null,
+          },
         ]);
 
         // Verify facets match inventory count!

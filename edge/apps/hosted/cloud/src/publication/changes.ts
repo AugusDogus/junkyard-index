@@ -356,6 +356,7 @@ export function planYardChanges(
   }
 
   const heartbeat: string[] = [],
+    kept: string[] = [],
     restored: string[] = [],
     missing: string[] = [],
     deleted: string[] = [],
@@ -378,7 +379,10 @@ export function planYardChanges(
         }
       }
     } else if (old.source === scope.source && old.location_code === scope.code) {
-      if (closed.preservedVins?.has(old.vin) && old.missing_since_at === null) continue;
+      if (closed.preservedVins?.has(old.vin) && old.missing_since_at === null) {
+        kept.push(old.vin);
+        continue;
+      }
 
       if (old.missing_since_at !== null && old.missing_since_at <= claim - 3 * 86400000)
         deleted.push(old.vin);
@@ -391,6 +395,7 @@ export function planYardChanges(
     upserts,
     promoted,
     heartbeat,
+    kept,
     restored,
     missing,
     deleted,

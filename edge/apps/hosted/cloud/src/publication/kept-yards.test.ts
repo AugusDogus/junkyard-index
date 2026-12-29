@@ -1,4 +1,5 @@
 import { PgliteClient } from "@effect/sql-pglite";
+import { effectiveLastSeenAtSql } from "@junkyard-index/inventory/effective-last-seen";
 import { DAY_MS } from "@junkyard-index/inventory/yard-freshness";
 import { addPackedSearchCards } from "@junkyard-index/search/packed-card";
 import { expect, test } from "bun:test";
@@ -327,15 +328,19 @@ test("kept vehicles stay live across consecutive crawls without observation or l
         vehicles: allVehicles.slice(0, 98),
       });
 
-      const [liveAfterRecovery] = yield* sql<{ n: number }>`
-        SELECT count(*)::integer AS n FROM inventory.vehicle
-        WHERE source = 'aero' AND location_code = 'chicago' AND missing_since_at IS NULL AND last_seen_at = ${day19Ms}`;
+      const [liveAfterRecovery] = yield* sql<{ n: number; rawRefreshed: number }>`
+        SELECT count(*) FILTER (WHERE (${effectiveLastSeenAtSql(sql, "v", "y")}) = ${day19Ms})::integer AS n,
+          count(*) FILTER (WHERE v.last_seen_at = ${day19Ms})::integer AS "rawRefreshed"
+        FROM inventory.vehicle v
+        JOIN inventory.yard y ON (y.source, y.code) = (v.source, v.location_code)
+        WHERE v.source = 'aero' AND v.location_code = 'chicago' AND v.missing_since_at IS NULL`;
 
       const [searchAfterRecovery] = yield* sql<{ n: number }>`
         SELECT count(*)::integer AS n FROM search.vehicle
         WHERE source = 'aero' AND location_code = 'chicago'`;
 
       expect(liveAfterRecovery?.n).toBe(98);
+      expect(liveAfterRecovery?.rawRefreshed).toBe(23);
       expect(searchAfterRecovery?.n).toBe(98);
     }).pipe(Effect.scoped, Effect.provide(PgliteClient.layer({}))),
   );

@@ -1,4 +1,5 @@
 import { PgliteClient } from "@effect/sql-pglite";
+import { effectiveLastSeenAtSql } from "@junkyard-index/inventory/effective-last-seen";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
 import { addPackedSearchCards } from "@junkyard-index/search/packed-card";
 import { expect, test } from "bun:test";
@@ -1392,17 +1393,39 @@ test("keptYards avoids false >60% drop-guard triggers without counting kept cars
 
       expect(yield* liveCountForYard("row52", "Y1")).toBe(80);
 
-      const keptDates = yield* sql<{ last_seen_at: number }>`
-        SELECT last_seen_at::float8 AS last_seen_at FROM inventory.vehicle
-        WHERE vin IN (SELECT jsonb_array_elements_text(${JSON.stringify(y1KeptSlice.map((v) => v.vin))}::jsonb))`;
+      const keptDates = yield* sql<{
+        last_seen_at: number;
+        kept_last_seen_at: number | null;
+        effective_last_seen_at: number;
+      }>`
+        SELECT v.last_seen_at::float8 AS last_seen_at,
+          v.kept_last_seen_at::float8 AS kept_last_seen_at,
+          (${effectiveLastSeenAtSql(sql, "v", "y")})::float8 AS effective_last_seen_at
+        FROM inventory.vehicle v
+        JOIN inventory.yard y ON (y.source, y.code) = (v.source, v.location_code)
+        WHERE v.vin IN (SELECT jsonb_array_elements_text(${JSON.stringify(y1KeptSlice.map((v) => v.vin))}::jsonb))`;
 
-      const [confirmedRow] = yield* sql<{ last_seen_at: number }>`
-        SELECT last_seen_at::float8 AS last_seen_at FROM inventory.vehicle
-        WHERE vin = ${y1Vehicles[0]?.vin ?? ""}`;
+      const [confirmedRow] = yield* sql<{
+        last_seen_at: number;
+        effective_last_seen_at: number;
+      }>`
+        SELECT v.last_seen_at::float8 AS last_seen_at,
+          (${effectiveLastSeenAtSql(sql, "v", "y")})::float8 AS effective_last_seen_at
+        FROM inventory.vehicle v
+        JOIN inventory.yard y ON (y.source, y.code) = (v.source, v.location_code)
+        WHERE v.vin = ${y1Vehicles[0]?.vin ?? ""}`;
 
       expect(keptDates).toHaveLength(20);
-      expect(keptDates.every((row) => row.last_seen_at === day1SeenAt)).toBe(true);
-      expect(confirmedRow?.last_seen_at ?? 0).toBeGreaterThan(day1SeenAt);
+      expect(
+        keptDates.every(
+          (row) =>
+            row.last_seen_at === day1SeenAt &&
+            row.kept_last_seen_at === day1SeenAt &&
+            row.effective_last_seen_at === day1SeenAt,
+        ),
+      ).toBe(true);
+      expect(confirmedRow?.last_seen_at).toBe(day1SeenAt);
+      expect(confirmedRow?.effective_last_seen_at ?? 0).toBeGreaterThan(day1SeenAt);
       yield* backdateCommittedAt("row52", day2, day2Ms + 1_000);
 
       // Day 3: Y1 has 40 confirmed + 20 kept = 60 effective -> 33.3% kept > 30% cap -> holds ONLY Y1 while Y2 publishes!
