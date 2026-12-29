@@ -91,6 +91,10 @@ describe("modernmuscle unified-engine source", () => {
   });
 
   test("replays end-to-end above minimum floor and skips excluded donors cleanly", async () => {
+    const firstReq = MODERNMUSCLE_SOURCE.start().pages[0];
+    expect(firstReq?.userAgentProfile).toBe("browser");
+    expect(firstReq?.extraHeaders?.["Accept-Language"]).toBe("en-US,en;q=0.9");
+
     const feed = makeFeed(116, 3);
 
     const recording: RecordedRun = {

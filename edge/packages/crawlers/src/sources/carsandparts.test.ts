@@ -91,6 +91,10 @@ describe("carsandparts unified-engine source", () => {
   });
 
   test("replays end-to-end above minimum floor and publishes exact normalized records", async () => {
+    const firstReq = CARSANDPARTS_SOURCE.start().pages[0];
+    expect(firstReq?.userAgentProfile).toBe("browser");
+    expect(firstReq?.extraHeaders?.["Accept-Language"]).toBe("en-US,en;q=0.9");
+
     const products = Array.from({ length: 26 }, (_, i) => makeProduct(i + 1, true));
 
     const recording: RecordedRun = {

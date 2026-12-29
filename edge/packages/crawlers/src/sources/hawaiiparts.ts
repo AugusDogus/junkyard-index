@@ -1,5 +1,4 @@
 import {
-  createShopifySingleCatalogSource,
   shopifyBalancedElements,
   shopifyContinuationControls,
   shopifyDonorConflictSignature,
@@ -11,7 +10,8 @@ import {
   validateShopifyDocument,
   type ShopifyDonorRow,
   type ShopifyInventoryParseResult,
-} from "../platforms/shopify.ts";
+} from "../platforms/shopify-helpers.ts";
+import { createShopifySingleCatalogSource } from "../platforms/shopify.ts";
 
 const ORIGIN = "https://aloha.parts";
 const OWNER_URL = `${ORIGIN}/`;
@@ -161,16 +161,24 @@ export function parseHawaiipartsInventory(raw: string): ShopifyInventoryParseRes
     };
   });
 
-  return { donors, claimedTotal: total };
+  // Do not pass `claimedTotal` here: `parseHawaiipartsInventory` already enforces
+  // `cards.length === total` on the single complete roster HTML, so passing a yard
+  // claimedTotal would cause a single repeated-VIN card to trigger `totalAccounted < claimedTotal`
+  // and keep every departed prior car alive.
+  return { donors };
 }
 
 export const HAWAIIPARTS_SOURCE = createShopifySingleCatalogSource({
   source: "hawaiiparts",
   baseUrl: ORIGIN,
   limitsPreset: "shopify-12s",
+  requestProfile: "browser",
   ownerUrl: OWNER_URL,
   catalogUrl: CATALOG_URL,
   catalogMime: "text/html",
+  validation: {
+    requireVinCheckDigit: true,
+  },
   yard: {
     code: "kapolei",
     name: "Hawaii Parts",

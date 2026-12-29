@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { VerifiedYardOutcomes } from "../engine/brand.ts";
-import type { IngestionDay } from "../engine/public.ts";
+import type { CensusVehicle, IngestionDay } from "../engine/public.ts";
 import { ChunkRunOutcome } from "../engine/runner.ts";
 import { replayRecordedRun, type RecordedRun } from "../testing/replay.ts";
 import {
@@ -43,13 +43,18 @@ function makeValidVin(seq: number): string {
 
 function makeYardHtml(
   count: number,
-  opts?: { readonly countAttr?: number; readonly loc?: string },
+  opts?: {
+    readonly countAttr?: number;
+    readonly loc?: string;
+    readonly duplicateFirstVinOnLastCard?: boolean;
+  },
 ) {
   const total = opts?.countAttr ?? count;
   const loc = opts?.loc ?? "📍 Kapolei, Oahu";
 
   const cards = Array.from({ length: count }, (_, idx) => {
-    const vin = makeValidVin(idx + 1);
+    const vinIndex = opts?.duplicateFirstVinOnLastCard === true && idx === count - 1 ? 1 : idx + 1;
+    const vin = makeValidVin(vinIndex);
     const encoded = btoa(vin);
 
     return [
@@ -80,7 +85,7 @@ describe("hawaiiparts unified-engine source", () => {
 
     const parsed = parseHawaiipartsInventory(html);
     expect(parsed.donors).toHaveLength(15);
-    expect(parsed.claimedTotal).toBe(15);
+    expect(parsed.claimedTotal).toBeUndefined();
     expect(parsed.donors[0]?.detailsUrl).toBe(
       `${CATALOG_URL}?car=${makeValidVin(1).toLowerCase()}`,
     );
@@ -154,6 +159,105 @@ describe("hawaiiparts unified-engine source", () => {
     if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
       const outcome = res.finalOutcome.outcomes[0];
       expect(outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)).toBe(true);
+    }
+  });
+
+  test("repeated card with duplicate VIN does not keep departed prior cars alive", async () => {
+    const firstReq = HAWAIIPARTS_SOURCE.start().pages[0];
+    expect(firstReq?.userAgentProfile).toBe("browser");
+    expect(firstReq?.extraHeaders?.["Accept-Language"]).toBe("en-US,en;q=0.9");
+
+    // 16 cards where card 16 duplicates card 1's VIN -> 15 unique active vehicles.
+    const html = makeYardHtml(16, { duplicateFirstVinOnLastCard: true });
+    const departedVin = makeValidVin(900);
+
+    const departedPrior: CensusVehicle = {
+      source: "hawaiiparts",
+      vin: departedVin,
+      year: 2019,
+      make: "Land Rover",
+      model: "Discovery Sport",
+      color: null,
+      stockNumber: null,
+      imageUrl: null,
+      availableDate: null,
+      locationCode: "kapolei",
+      locationName: "Hawaii Parts",
+      locationCity: "Kapolei",
+      state: "Hawaii",
+      stateAbbr: "HI",
+      lat: 21.299403051719,
+      lng: -158.099812773634,
+      section: null,
+      row: null,
+      space: null,
+      detailsUrl: `${CATALOG_URL}?car=${departedVin.toLowerCase()}`,
+      partsUrl: null,
+      pricesUrl: null,
+      engine: null,
+      trim: null,
+      transmission: null,
+    };
+
+    const recording: RecordedRun = {
+      source: "hawaiiparts",
+      day: DAY,
+      runId: "hawaiiparts-dup-card",
+      pages: [
+        {
+          envelope: {
+            version: 1,
+            source: "hawaiiparts",
+            day: DAY,
+            runId: "hawaiiparts-dup-card",
+            request: { method: "GET", url: OWNER_URL },
+            response: {
+              status: 200,
+              finalUrl: OWNER_URL,
+              headers: { "content-type": "text/html" },
+            },
+          },
+          bodyText: html,
+        },
+        {
+          envelope: {
+            version: 1,
+            source: "hawaiiparts",
+            day: DAY,
+            runId: "hawaiiparts-dup-card",
+            request: { method: "GET", url: CATALOG_URL },
+            response: {
+              status: 200,
+              finalUrl: CATALOG_URL,
+              headers: { "content-type": "text/html" },
+            },
+          },
+          bodyText: html,
+        },
+      ],
+    };
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: HAWAIIPARTS_SOURCE,
+        recording,
+        priorState: {
+          priorCountsByYard: new Map([["kapolei", 16]]),
+          priorVehiclesByYard: new Map([["kapolei", [departedPrior]]]),
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles).toHaveLength(15);
+
+    if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
+      const outcome = res.finalOutcome.outcomes[0];
+      expect(outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)).toBe(true);
+
+      if (outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)) {
+        expect(outcome.keptVehicles).toHaveLength(0);
+      }
     }
   });
 });

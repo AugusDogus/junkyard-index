@@ -1,15 +1,13 @@
-import { Schema, normalizeCanonicalMake } from "../engine/public.ts";
-import {
-  createShopifyProductsAggregateSource,
-  shopifyOptionalText,
-  type ShopifyDonorRow,
-} from "../platforms/shopify.ts";
+import { Schema, inventoryVin, normalizeCanonicalMake } from "../engine/public.ts";
+import { shopifyOptionalText, type ShopifyDonorRow } from "../platforms/shopify-helpers.ts";
+import { createShopifyProductsAggregateSource } from "../platforms/shopify-products-aggregate.ts";
 
 const ORIGIN = "https://jandjautowrecking.com";
 const CATALOG_URL = `${ORIGIN}/collections/all`;
 const PAGE_SIZE = 250;
 const MAX_PAGES = 300;
 const MAX_DONORS = 15_000;
+const JANDJ_PLACEHOLDER_RE = /^(?:unknown|other|n\/?a|null|none|undefined|[-?]+)$/iu;
 
 const ProductSchema = Schema.Struct({
   id: Schema.Int.check(Schema.isGreaterThan(0)),
@@ -46,6 +44,7 @@ type JandjAccumulator = Readonly<Record<string, CompactJandjDonor>>;
 
 interface JandjFoldResult {
   readonly productCount: number;
+  readonly productsWithoutVin: number;
   readonly acc: JandjAccumulator;
 }
 
@@ -175,18 +174,26 @@ export function foldJandjProductsPage(
   }
 
   const next = new Map<string, CompactJandjDonor>(Object.entries(acc));
+  let productsWithoutVin = 0;
 
   for (const product of envelope.products) {
     const tags = product.tags ?? [];
     const rawVin = tagValue(tags, "donor_vehicle.vin_");
 
-    if (rawVin === null) continue;
+    if (rawVin === null) {
+      productsWithoutVin += 1;
+      continue;
+    }
 
     const vin = rawVin.toUpperCase();
 
     const year = parseYear(
       tagValue(tags, "donor_vehicle.veh_production_year_") ?? tagValue(tags, "year_"),
     );
+
+    if (inventoryVin(rawVin, year !== null ? String(year) : "") === null) {
+      productsWithoutVin += 1;
+    }
 
     const make =
       tagValue(tags, "donor_vehicle.veh_make_", ["donor_vehicle.veh_make_model_"]) ??
@@ -228,7 +235,11 @@ export function foldJandjProductsPage(
     throw new Error(`J & J Auto Wrecking exceeded ${MAX_DONORS} unique donors.`);
   }
 
-  return { productCount: envelope.products.length, acc: Object.fromEntries(next) };
+  return {
+    productCount: envelope.products.length,
+    productsWithoutVin,
+    acc: Object.fromEntries(next),
+  };
 }
 
 export function finalizeJandjDonors(acc: JandjAccumulator): readonly ShopifyDonorRow[] {
@@ -245,9 +256,16 @@ export function finalizeJandjDonors(acc: JandjAccumulator): readonly ShopifyDono
     return vinA.localeCompare(vinB);
   });
 
+  const usable = (value: string | null | undefined) =>
+    shopifyOptionalText(value, {
+      placeholders: JANDJ_PLACEHOLDER_RE,
+      requireAlnum: true,
+      maxLength: 200,
+    });
+
   return entries.map(([vin, d]): ShopifyDonorRow => {
-    const stockNumber = shopifyOptionalText(d[4], { requireAlnum: true });
-    const model = shopifyOptionalText(d[2], { requireAlnum: true });
+    const stockNumber = usable(d[4]);
+    const model = usable(d[2]);
     const make = normalizeCanonicalMake(d[1]);
     const reasons: string[] = [];
 
@@ -271,12 +289,12 @@ export function finalizeJandjDonors(acc: JandjAccumulator): readonly ShopifyDono
       reasons,
       detailsUrl,
       imageUrl: null,
-      color: shopifyOptionalText(d[5], { requireAlnum: true }),
+      color: usable(d[5]),
       stockNumber,
       availableDate: d[8] ?? d[9],
-      engine: shopifyOptionalText(d[6], { requireAlnum: true }),
-      trim: shopifyOptionalText(d[3], { requireAlnum: true }),
-      transmission: shopifyOptionalText(d[7], { requireAlnum: true }),
+      engine: usable(d[6]),
+      trim: usable(d[3]),
+      transmission: usable(d[7]),
       conflictSignature: vin,
     };
   });
@@ -286,9 +304,12 @@ export const JANDJ_SOURCE = createShopifyProductsAggregateSource<JandjAccumulato
   source: "jandj",
   baseUrl: ORIGIN,
   limitsPreset: "shopify-12s",
+  requestProfile: "browser",
+  pageLimit: PAGE_SIZE,
   maxPages: MAX_PAGES,
   pageUrl: (page) => `${ORIGIN}/products.json?limit=${PAGE_SIZE}&page=${page}`,
   pageDeferrableStatuses: [403, 500, 502, 503, 504],
+  maxMissingVinRatio: { minProducts: 100, maxRatio: 0.05 },
   validation: {
     requireVinCheckDigit: true,
     minYear: 1900,

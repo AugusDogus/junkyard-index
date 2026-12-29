@@ -38,7 +38,7 @@ function makeCatalogHtml(ids: readonly string[]): string {
   return `<!doctype html><html><body><p>The vehicles we've parted out!</p><ul id="DonorList-1">${items}</ul>${filterScript}${FOOTER}</body></html>`;
 }
 
-function makeDetailHtml(id: string, vin: string): string {
+function makeDetailHtml(id: string, vin: string, color = "White"): string {
   const url = `${ORIGIN}/collections/donor-${id}`;
   const title = `2019 BMW 330i xDrive (G20) \u2014 Stock #${id}`;
 
@@ -52,7 +52,7 @@ function makeDetailHtml(id: string, vin: string): string {
     "  <table>",
     `    <tr><th>VIN</th><td>${vin}</td></tr>`,
     "    <tr><th>Series</th><td>G20</td></tr>",
-    "    <tr><th>Exterior color</th><td>White</td></tr>",
+    `    <tr><th>Exterior color</th><td>${color}</td></tr>`,
     "    <tr><th>Arrived</th><td>Dec 15, 2026</td></tr>",
     "    <tr><th>Engine</th><td>2.0L B46</td></tr>",
     "    <tr><th>Transmission</th><td>Automatic</td></tr>",
@@ -101,6 +101,18 @@ describe("oemgarage unified-engine source", () => {
     expect(donor.imageUrl).toBe(
       "https://cdn.shopify.com/s/files/1/0538/3910/2142/files/donor-101-car1.jpg?v=999",
     );
+
+    // Exact legacy placeholder rule preserves "Other" on oeM Garage optional fields.
+    const otherColor = parseOemgarageDetail(
+      makeDetailHtml("101", "WBA5R7C50KAE00101", "Other"),
+      firstCard,
+    );
+
+    expect(otherColor.color).toBe("Other");
+
+    const firstReq = OEMGARAGE_SOURCE.start().pages[0];
+    expect(firstReq?.userAgentProfile).toBe("bot");
+    expect(firstReq?.extraHeaders).toBeUndefined();
   });
 
   test("fails closed if catalog introduces fetch/pagination or mismatched canonical URL", () => {

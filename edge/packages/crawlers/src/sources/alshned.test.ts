@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { VerifiedYardOutcomes } from "../engine/brand.ts";
-import type { IngestionDay } from "../engine/public.ts";
+import type { CensusVehicle, IngestionDay } from "../engine/public.ts";
 import { ChunkRunOutcome } from "../engine/runner.ts";
 import { replayRecordedRun, type RecordedPageEntry, type RecordedRun } from "../testing/replay.ts";
 import {
@@ -66,10 +66,32 @@ function makeDetailHtml(input: {
   readonly vendor: string;
   readonly vin: string;
   readonly jsonVin?: string;
-  readonly stock?: string;
+  readonly stock?: string | null;
   readonly inStock?: boolean;
 }): string {
   const url = `${ORIGIN}/products/${input.handle}`;
+
+  const offer: {
+    readonly availability: string;
+    readonly url: string;
+    readonly sku?: string;
+  } =
+    input.stock === null
+      ? {
+          availability:
+            input.inStock === false
+              ? "https://schema.org/OutOfStock"
+              : "https://schema.org/InStock",
+          url: `${url}?variant=1`,
+        }
+      : {
+          availability:
+            input.inStock === false
+              ? "https://schema.org/OutOfStock"
+              : "https://schema.org/InStock",
+          url: `${url}?variant=1`,
+          sku: input.stock ?? "SKU-1",
+        };
 
   const jsonLd = JSON.stringify({
     "@type": "Product",
@@ -78,14 +100,7 @@ function makeDetailHtml(input: {
     description: `VIN: ${input.jsonVin ?? input.vin}\nExterior Color: Black`,
     brand: { name: input.vendor },
     image: [`${ORIGIN}/cdn/shop/files/${input.handle}.jpg?v=12345`],
-    offers: [
-      {
-        availability:
-          input.inStock === false ? "https://schema.org/OutOfStock" : "https://schema.org/InStock",
-        url: `${url}?variant=1`,
-        sku: input.stock ?? "SKU-1",
-      },
-    ],
+    offers: [offer],
   });
 
   return wrapDoc(
@@ -208,6 +223,134 @@ describe("alshned unified-engine source", () => {
     if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
       const outcome = res.finalOutcome.outcomes[0];
       expect(outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)).toBe(true);
+    }
+  });
+
+  test("uses bot UA profile, protects live prior car via valid JSON-LD VIN when visible VIN and SKU break, and enforces temporary 15% cap", async () => {
+    const firstReq = ALSHNED_SOURCE.start().pages[0];
+    expect(firstReq?.userAgentProfile).toBe("bot");
+    expect(firstReq?.extraHeaders).toBeUndefined();
+
+    const makeCards = (count: number) =>
+      Array.from({ length: count }, (_, idx) => ({
+        handle: `donor-vehicle-2018-honda-accord-${idx + 1}`,
+        title: `Donor vehicle 2018 Honda Accord ${idx + 1}`,
+        vendor: "Honda",
+      }));
+
+    // 10 donors: 9 valid + 1 broken visible VIN + missing SKU but valid JSON-LD VIN (10% <= 15% cap).
+    const cards10 = makeCards(10);
+    const protectedVin = "1G4ZP5SS8HU100001";
+
+    const priorLiveCar: CensusVehicle = {
+      source: "alshned",
+      vin: protectedVin,
+      year: 2018,
+      make: "Honda",
+      model: "Accord 10",
+      color: "Black",
+      stockNumber: null,
+      imageUrl: null,
+      availableDate: null,
+      locationCode: "bristol",
+      locationName: "Alshned Auto Parts - Bristol",
+      locationCity: "Bristol",
+      state: "Pennsylvania",
+      stateAbbr: "PA",
+      lat: 40.120438479353,
+      lng: -74.856847323102,
+      section: null,
+      row: null,
+      space: null,
+      detailsUrl: `${ORIGIN}/products/${cards10[9]?.handle ?? ""}`,
+      partsUrl: null,
+      pricesUrl: null,
+      engine: null,
+      trim: null,
+      transmission: null,
+    };
+
+    const protectedRun = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ALSHNED_SOURCE,
+        priorState: {
+          priorCountsByYard: new Map([["bristol", 10]]),
+          priorVehiclesByYard: new Map([["bristol", [priorLiveCar]]]),
+        },
+        recording: {
+          source: "alshned",
+          day: DAY,
+          runId: "alshned-json-vin-protect",
+          pages: [
+            rec(CONTACT_URL, makeContactHtml()),
+            rec(CATALOG_URL, makeCatalogHtml(CATALOG_URL, 1, 10, cards10, null)),
+            ...cards10.map((c, idx) =>
+              rec(
+                `${ORIGIN}/products/${c.handle}`,
+                idx === 9
+                  ? makeDetailHtml({
+                      ...c,
+                      vin: "BROKEN-VIN",
+                      jsonVin: protectedVin,
+                      stock: null,
+                    })
+                  : makeDetailHtml({
+                      ...c,
+                      vin: `1HGCV1F34JA${String(100000 + idx)}`,
+                    }),
+              ),
+            ),
+          ],
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(protectedRun.finalOutcome)).toBe(true);
+    expect(protectedRun.vehicles).toHaveLength(9);
+
+    if (ChunkRunOutcome.$is("Complete")(protectedRun.finalOutcome)) {
+      const outcome = protectedRun.finalOutcome.outcomes[0];
+      expect(outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)).toBe(true);
+
+      if (outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)) {
+        expect(outcome.keptVehicles.map((k) => k.vin)).toContain(protectedVin);
+      }
+    }
+
+    // 2 broken out of 10 (20% > 15% temporary cap) must hold the yard immediately.
+    const heldRun = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ALSHNED_SOURCE,
+        recording: {
+          source: "alshned",
+          day: DAY,
+          runId: "alshned-over-15pct",
+          pages: [
+            rec(CONTACT_URL, makeContactHtml()),
+            rec(CATALOG_URL, makeCatalogHtml(CATALOG_URL, 1, 10, cards10, null)),
+            ...cards10.map((c, idx) =>
+              rec(
+                `${ORIGIN}/products/${c.handle}`,
+                idx >= 8
+                  ? makeDetailHtml({ ...c, vin: "BROKEN-VIN", jsonVin: "BROKEN-VIN" })
+                  : makeDetailHtml({ ...c, vin: `1HGCV1F34JA${String(200000 + idx)}` }),
+              ),
+            ),
+          ],
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(heldRun.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(heldRun.finalOutcome)) {
+      const outcome = heldRun.finalOutcome.outcomes[0];
+      expect(outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)).toBe(true);
+
+      if (outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)) {
+        expect(outcome.reason).toBe("unreadable-slice-cap-exceeded");
+        expect(outcome.detail).toContain("> 15%");
+      }
     }
   });
 });
