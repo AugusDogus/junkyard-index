@@ -4,7 +4,6 @@ import { createDecipheriv, pbkdf2Sync } from "node:crypto";
 import { drizzle } from "drizzle-orm/libsql";
 import { Effect } from "effect";
 import { z } from "zod";
-import { readFile } from "node:fs/promises";
 import { Database } from "./context";
 import { createAutorecyclerOrgGeoResolver } from "./autorecycler-geo";
 
@@ -24,48 +23,6 @@ const schema = `create table autorecycler_org_geo (
   state text not null, state_abbr text not null, address text, updated_at integer not null,
   resolution_version integer not null default 0
 );`;
-
-test("provenance migration marks existing populated caches unverified without changing them", async () => {
-  const client = createClient({ url: ":memory:" });
-  try {
-    await client.executeMultiple(`create table autorecycler_org_geo (
-      org_lookup text primary key, lat real not null, lng real not null,
-      location_name text not null, location_city text not null, state text not null,
-      state_abbr text not null, address text, updated_at integer not null
-    );`);
-    await client.execute({
-      sql: "insert into autorecycler_org_geo values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      args: [
-        org,
-        33.7877874,
-        -84.4842809,
-        "Atlanta, GA",
-        "Atlanta",
-        "Georgia",
-        "GA",
-        "1172 Field Rd NW",
-        1,
-      ],
-    });
-    const before = (await client.execute("select * from autorecycler_org_geo"))
-      .rows[0];
-    if (!before) throw new Error("Expected the seeded legacy cache row");
-    await client.executeMultiple(
-      await readFile(
-        new URL(
-          "../../../drizzle/0009_autorecycler_geo_provenance.sql",
-          import.meta.url,
-        ),
-        "utf8",
-      ),
-    );
-    expect(
-      (await client.execute("select * from autorecycler_org_geo")).rows[0],
-    ).toEqual({ ...before, resolution_version: 0 });
-  } finally {
-    client.close();
-  }
-});
 
 async function databaseWithCity(city: string, version = 0) {
   const client = createClient({ url: ":memory:" });

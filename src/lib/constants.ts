@@ -1,7 +1,5 @@
 import { AlgoliaDeployment } from "~/lib/algolia-deployment";
 
-// next.config.js inlines NEXT_PUBLIC_VERCEL_ENV for the browser; the server
-// also reads VERCEL_ENV, so both name the same indices.
 const ALGOLIA_DEPLOYMENT = AlgoliaDeployment.parse(
   process.env.NEXT_PUBLIC_VERCEL_ENV || process.env.VERCEL_ENV,
 );
