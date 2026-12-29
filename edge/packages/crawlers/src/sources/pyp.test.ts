@@ -4,8 +4,14 @@ import { describe, expect, test } from "bun:test";
 import { Effect, Schema } from "effect";
 import { VerifiedYardOutcomes } from "../engine/brand.ts";
 import type { CensusVehicle, IngestionDay } from "../engine/public.ts";
-import { ChunkRunOutcome } from "../engine/runner.ts";
-import { replayRecordedRun, type RecordedPageEntry, type RecordedRun } from "../testing/replay.ts";
+import { ChunkRunOutcome, runEngineChunk } from "../engine/runner.ts";
+import { createHttpTransportAdapter, type TransportRegistry } from "../engine/transport.ts";
+import {
+  createInMemoryPartStore,
+  replayRecordedRun,
+  type RecordedPageEntry,
+  type RecordedRun,
+} from "../testing/replay.ts";
 import { PYP_SOURCE, parsePypVehicleTitle } from "./pyp.ts";
 
 const DAY: IngestionDay = "2026-12-28";
@@ -356,7 +362,7 @@ describe("PYP unified-engine source", () => {
     });
   });
 
-  test("handles exact multiple-of-10 trailing HTTP 404 cleanly across empty and departed priors", async () => {
+  test("handles exact multiple-of-10 trailing HTTP 404 (re-requested once) cleanly across empty and departed priors", async () => {
     const locations = makeLocations(20);
     const slug = "1235-s-beach-boulevard";
 
@@ -380,6 +386,9 @@ describe("PYP unified-engine source", () => {
             makePage(`https://www.pyp.com/yard-inventory/${slug}?page=3`, "Not Found", {
               status: 404,
             }),
+            makePage(`https://www.pyp.com/yard-inventory/${slug}?page=3`, "Not Found", {
+              status: 404,
+            }),
           ],
         ],
       ]),
@@ -395,6 +404,7 @@ describe("PYP unified-engine source", () => {
 
     expect(ChunkRunOutcome.$is("Complete")(emptyRes.finalOutcome)).toBe(true);
     expect(emptyRes.vehicles).toHaveLength(20);
+    expect(emptyRes.requestsServed).toBe(24);
 
     // 2. Prior containing a departed vehicle: departed car must NOT be kept or published
     const departedRes = await Effect.runPromise(
@@ -426,10 +436,47 @@ describe("PYP unified-engine source", () => {
     expect(departedRes.vehicles.some((v) => v.vehicle.vin === departedVin)).toBe(false);
   });
 
-  test("fails closed when HTTP 404 follows a partial (<10 card) page or occurs on page 1", async () => {
+  test("re-requests a stray mid-yard HTTP 404 once and continues crawling remaining pages when it recovers", async () => {
+    const locations = makeLocations(20);
+    const slug = "1235-s-beach-boulevard";
+    const page1Cards = Array.from({ length: 10 }, (_, i) => ({ vin: makeValidVin(i + 1) }));
+    const page2Cards = Array.from({ length: 3 }, (_, i) => ({ vin: makeValidVin(i + 11) }));
+
+    const recording = makeFullRecording(
+      locations,
+      new Map([
+        [
+          slug,
+          [
+            makePage(
+              `https://www.pyp.com/yard-inventory/${slug}?page=1`,
+              renderInventoryHtml(slug, 1, { cards: page1Cards, hasNextPage: true }),
+            ),
+            makePage(`https://www.pyp.com/yard-inventory/${slug}?page=2`, "Stray 404", {
+              status: 404,
+            }),
+            makePage(
+              `https://www.pyp.com/yard-inventory/${slug}?page=2`,
+              renderInventoryHtml(slug, 2, { cards: page2Cards, hasNextPage: false }),
+            ),
+          ],
+        ],
+      ]),
+    );
+
+    const res = await Effect.runPromise(replayRecordedRun({ definition: PYP_SOURCE, recording }));
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles).toHaveLength(13);
+    expect(res.requestsServed).toBe(23);
+  });
+
+  test("fails closed on cut-off HTML, full 10-card page missing next link, partial page with next link, or page-1 404", async () => {
     const locations = makeLocations(20);
     const slug0 = "1235-s-beach-boulevard";
     const slug1 = "yard-1266";
+    const slug2 = "yard-1267";
+    const slug3 = "yard-1268";
+    const fullCards = Array.from({ length: 10 }, (_, i) => ({ vin: makeValidVin(i + 1) }));
 
     const recording = makeFullRecording(
       locations,
@@ -444,9 +491,6 @@ describe("PYP unified-engine source", () => {
                 hasNextPage: true,
               }),
             ),
-            makePage(`https://www.pyp.com/yard-inventory/${slug0}?page=2`, "Not Found", {
-              status: 404,
-            }),
           ],
         ],
         [
@@ -457,32 +501,50 @@ describe("PYP unified-engine source", () => {
             }),
           ],
         ],
+        [
+          slug2,
+          [
+            makePage(
+              `https://www.pyp.com/yard-inventory/${slug2}?page=1`,
+              renderInventoryHtml(slug2, 1, { cards: fullCards, hasNextPage: false }),
+            ),
+          ],
+        ],
+        [
+          slug3,
+          [
+            makePage(
+              `https://www.pyp.com/yard-inventory/${slug3}?page=1`,
+              renderInventoryHtml(slug3, 1, { cards: [{ vin: makeValidVin(50) }] }).replace(
+                "</html>",
+                "",
+              ),
+            ),
+          ],
+        ],
       ]),
     );
 
     const res = await Effect.runPromise(replayRecordedRun({ definition: PYP_SOURCE, recording }));
-    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    const finalOutcome = res.finalOutcome;
+    expect(ChunkRunOutcome.$is("Complete")(finalOutcome)).toBe(true);
 
-    if (!ChunkRunOutcome.$is("Complete")(res.finalOutcome)) return;
+    if (!ChunkRunOutcome.$is("Complete")(finalOutcome)) return;
 
-    const kept1265 = res.finalOutcome.outcomes.find(
-      (o) => VerifiedYardOutcomes.$is("KeptYard")(o) && o.code === "1265",
-    );
+    const reasonOf = (code: string) => {
+      const found = finalOutcome.outcomes.find(
+        (o) => VerifiedYardOutcomes.$is("KeptYard")(o) && o.code === code,
+      );
 
-    const kept1266 = res.finalOutcome.outcomes.find(
-      (o) => VerifiedYardOutcomes.$is("KeptYard")(o) && o.code === "1266",
-    );
+      return found !== undefined && VerifiedYardOutcomes.$is("KeptYard")(found)
+        ? found.reason
+        : null;
+    };
 
-    expect(kept1265 !== undefined && VerifiedYardOutcomes.$is("KeptYard")(kept1265)).toBe(true);
-    expect(kept1266 !== undefined && VerifiedYardOutcomes.$is("KeptYard")(kept1266)).toBe(true);
-
-    if (kept1265 !== undefined && VerifiedYardOutcomes.$is("KeptYard")(kept1265)) {
-      expect(kept1265.reason).toBe("transport-blocked");
-    }
-
-    if (kept1266 !== undefined && VerifiedYardOutcomes.$is("KeptYard")(kept1266)) {
-      expect(kept1266.reason).toBe("transport-blocked");
-    }
+    expect(reasonOf("1265")).toBe("unreadable-opening");
+    expect(reasonOf("1266")).toBe("transport-blocked");
+    expect(reasonOf("1267")).toBe("unreadable-opening");
+    expect(reasonOf("1268")).toBe("unreadable-opening");
   });
 
   test("rejects directories with fewer than 20 valid locations or duplicate store codes", async () => {
@@ -649,7 +711,17 @@ describe("PYP unified-engine source", () => {
                   },
                   {
                     title: "2012 FORD FUSION",
-                    vin: "3FAHPOJAXCR405105", // invalid letter O
+                    vin: "3FAHPOJAXCR405105", // ISO 3779 check-digit verified O->0 repair
+                    partsHref: null,
+                  },
+                  {
+                    title: "2012 DODGE DURANGO",
+                    vin: "IC4RDHAGXCC266764", // ISO 3779 check-digit verified I->1 repair
+                    partsHref: null,
+                  },
+                  {
+                    title: "2012 FORD FUSION",
+                    vin: "3FAHPOJAXCR405106", // I/O/Q typo failing ISO 3779 check digit
                     partsHref: null,
                   },
                   {
@@ -664,7 +736,6 @@ describe("PYP unified-engine source", () => {
                   },
                   { title: "2018 HONDA ACCORD", vin: makeValidVin(201), partsHref: null },
                   { title: "2019 HONDA CR-V", vin: makeValidVin(202), partsHref: null },
-                  { title: "2020 TOYOTA COROLLA", vin: makeValidVin(203), partsHref: null },
                 ],
               }),
             ),
@@ -689,10 +760,12 @@ describe("PYP unified-engine source", () => {
       expect(yard1217.yard.websiteUrl).toBe(
         "https://www.pyp.com/locations/tn/chattanooga/400%20Workman%20Road",
       );
-      expect(yard1217.observedCount).toBe(6);
+      expect(yard1217.observedCount).toBe(7);
     }
 
     expect(res.rejectedDetails).toHaveLength(2);
+    expect(res.vehicles.some((v) => v.vehicle.vin === "3FAHP0JAXCR405105")).toBe(true);
+    expect(res.vehicles.some((v) => v.vehicle.vin === "1C4RDHAGXCC266764")).toBe(true);
 
     const bmw = res.vehicles.find((v) => v.vehicle.vin === "WBAKE5C58BE123456")?.vehicle;
     expect(bmw).toMatchObject({
@@ -729,21 +802,32 @@ describe("PYP unified-engine source", () => {
     expect(nova).toMatchObject({ year: 1974, make: "Chevrolet", model: "NOVA" });
   });
 
-  test("defers on HTTP 403 and recovers on retry; retries HTTP 500/529 in place", async () => {
+  test("defers Cloudflare 403 challenges with 5m doubling without giving up after 3 tries, and retries/defers Cloudflare 523/527/530", async () => {
     const locations = makeLocations(20);
     const slug = "1235-s-beach-boulevard";
 
-    const recording = makeFullRecording(
+    // Four consecutive 403 Cloudflare challenges followed by recovery (proves >3 tries without holding yard)
+    const challengeRecording = makeFullRecording(
       locations,
       new Map([
         [
           slug,
           [
-            makePage(`https://www.pyp.com/yard-inventory/${slug}?page=1`, "challenge", {
+            makePage(`https://www.pyp.com/yard-inventory/${slug}?page=1`, "challenge 1", {
               status: 403,
+              headers: { "cf-mitigated": "challenge" },
             }),
-            makePage(`https://www.pyp.com/yard-inventory/${slug}?page=1`, "server error", {
-              status: 529,
+            makePage(`https://www.pyp.com/yard-inventory/${slug}?page=1`, "challenge 2", {
+              status: 403,
+              headers: { "cf-mitigated": "challenge" },
+            }),
+            makePage(`https://www.pyp.com/yard-inventory/${slug}?page=1`, "challenge 3", {
+              status: 403,
+              headers: { "cf-mitigated": "challenge" },
+            }),
+            makePage(`https://www.pyp.com/yard-inventory/${slug}?page=1`, "challenge 4", {
+              status: 403,
+              headers: { "cf-mitigated": "challenge" },
             }),
             makePage(
               `https://www.pyp.com/yard-inventory/${slug}?page=1`,
@@ -754,10 +838,87 @@ describe("PYP unified-engine source", () => {
       ]),
     );
 
-    const res = await Effect.runPromise(replayRecordedRun({ definition: PYP_SOURCE, recording }));
-    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
-    expect(res.deferCount).toBe(1);
-    expect(res.vehicles).toHaveLength(1);
+    const startMs = Date.parse(`${DAY}T06:00:00.000Z`);
+    const chunkStarts: number[] = [];
+
+    const challengeRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: PYP_SOURCE,
+        recording: challengeRecording,
+        baseTimeMs: startMs,
+        maxTransientAdvances: 5,
+        onBeforeChunk: (_idx, clk) => {
+          chunkStarts.push(clk);
+
+          return clk;
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(challengeRes.finalOutcome)).toBe(true);
+    expect(challengeRes.deferCount).toBe(4);
+    expect(challengeRes.vehicles).toHaveLength(1);
+    // Verify 5m -> 10m -> 20m -> 40m doubling between deferred chunks
+    expect((chunkStarts[1] ?? 0) - (chunkStarts[0] ?? 0)).toBeGreaterThanOrEqual(5 * 60_000);
+    expect((chunkStarts[2] ?? 0) - (chunkStarts[1] ?? 0)).toBeGreaterThanOrEqual(10 * 60_000);
+    expect((chunkStarts[3] ?? 0) - (chunkStarts[2] ?? 0)).toBeGreaterThanOrEqual(20 * 60_000);
+    expect((chunkStarts[4] ?? 0) - (chunkStarts[3] ?? 0)).toBeGreaterThanOrEqual(40 * 60_000);
+
+    // Sustained 523/527/530 outage: 3 in-place attempts + 1 chunk defer + recovery
+    const cf5xxRecording = makeFullRecording(
+      locations,
+      new Map([
+        [
+          slug,
+          [
+            makePage(`https://www.pyp.com/yard-inventory/${slug}?page=1`, "523", { status: 523 }),
+            makePage(`https://www.pyp.com/yard-inventory/${slug}?page=1`, "527", { status: 527 }),
+            makePage(`https://www.pyp.com/yard-inventory/${slug}?page=1`, "530", { status: 530 }),
+            makePage(
+              `https://www.pyp.com/yard-inventory/${slug}?page=1`,
+              renderInventoryHtml(slug, 1, { cards: [{ vin: makeValidVin(78) }] }),
+            ),
+          ],
+        ],
+      ]),
+    );
+
+    const cf5xxRes = await Effect.runPromise(
+      replayRecordedRun({ definition: PYP_SOURCE, recording: cf5xxRecording }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(cf5xxRes.finalOutcome)).toBe(true);
+    expect(cf5xxRes.deferCount).toBe(1);
+    expect(cf5xxRes.vehicles).toHaveLength(1);
+  });
+
+  test("requires the curl transport adapter instead of silently using http fetch", async () => {
+    expect(PYP_SOURCE.site.transport).toBe("curl");
+
+    const httpOnly: TransportRegistry = {
+      adapters: new Map([
+        ["http", createHttpTransportAdapter(async () => new Response("{}", { status: 200 }))],
+      ]),
+    };
+
+    const outcome = await Effect.runPromise(
+      runEngineChunk({
+        definition: PYP_SOURCE,
+        day: DAY,
+        runId: "pyp-http-only-check",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: httpOnly,
+        now: () => Date.parse(`${DAY}T06:00:00.000Z`),
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("RetryLater")(outcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("RetryLater")(outcome)) {
+      expect(outcome.reason).toContain('No adapter for "curl"');
+    }
   });
 
   test("falls back to /yard-inventory websiteUrl when state is unknown, rejects reserved slugs, and rejects malformed card payloads", async () => {
@@ -797,7 +958,7 @@ describe("PYP unified-engine source", () => {
           [
             makePage(
               "https://www.pyp.com/yard-inventory/yard-1267?page=1",
-              `<div id="yard-vehicle-results"><article class="vehicle-card">No payload</article></div>`,
+              `<html><body><div id="yard-vehicle-results"><article class="vehicle-card">No payload</article></div></body></html>`,
             ),
           ],
         ],
@@ -806,7 +967,7 @@ describe("PYP unified-engine source", () => {
           [
             makePage(
               "https://www.pyp.com/yard-inventory/yard-1268?page=1",
-              `<div id="yard-vehicle-results"><article class="vehicle-card" data-vehicle="{bad json"></article></div>`,
+              `<html><body><div id="yard-vehicle-results"><article class="vehicle-card" data-vehicle="{bad json"></article></div></body></html>`,
             ),
           ],
         ],
@@ -815,7 +976,7 @@ describe("PYP unified-engine source", () => {
           [
             makePage(
               "https://www.pyp.com/yard-inventory/yard-1269?page=1",
-              `<div id="yard-vehicle-results"><a data-next-page>Next</a></div>`,
+              `<html><body><div id="yard-vehicle-results"><a data-next-page>Next</a></div></body></html>`,
             ),
           ],
         ],

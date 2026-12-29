@@ -19,6 +19,7 @@
     "./engine/photo-mirror": "./src/engine/photo-mirror.ts",
     "./engine/progress": "./src/engine/progress.ts",
     "./engine/transport": "./src/engine/transport.ts",
+    "./engine/transport-curl": "./src/engine/transport-curl.ts",
     "./engine/runner": "./src/engine/runner.ts",
     "./testing/replay": "./src/testing/replay.ts",
     "./platforms/vinplus": "./src/platforms/vinplus.ts",

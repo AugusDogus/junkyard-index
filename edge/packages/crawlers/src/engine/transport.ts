@@ -19,6 +19,11 @@ export type TransportFailure = Data.TaggedEnum<{
     readonly retryAfterMs: number | null;
     readonly detail: string;
   };
+  readonly Challenge: {
+    readonly url: string;
+    readonly retryAfterMs: number | null;
+    readonly detail: string;
+  };
   readonly Timeout: { readonly url: string; readonly detail: string };
   readonly TruncatedBody: { readonly url: string; readonly detail: string };
   readonly ChunkWallBudgetExceeded: { readonly url: string; readonly detail: string };
@@ -147,6 +152,8 @@ function parseRetryAfterMs(raw: string | null, nowMs: number): number | null {
     : Math.min(Math.max(0, ms), ENGINE_LIMITS.retryAfterHeaderCeilingMs);
 }
 
+const CHALLENGE_BASE_COOLDOWN_MS = 5 * 60_000;
+
 export function computeDeferredCooldownMs(
   retryAfterMs: number | null,
   limits: ResolvedEngineLimits,
@@ -154,6 +161,19 @@ export function computeDeferredCooldownMs(
   return retryAfterMs === null
     ? Math.min(60_000, limits.retryAfterDeferCapMs)
     : Math.max(1_000, Math.min(retryAfterMs, limits.retryAfterDeferCapMs));
+}
+
+export function computeChallengeCooldownMs(
+  retryAfterMs: number | null,
+  attempt: number,
+  limits: ResolvedEngineLimits,
+): number {
+  const exponent = Math.max(0, Math.min(6, Math.floor(attempt) - 1));
+  const doubled = Math.min(CHALLENGE_BASE_COOLDOWN_MS * 2 ** exponent, limits.retryAfterDeferCapMs);
+
+  return retryAfterMs === null
+    ? doubled
+    : Math.max(1_000, Math.min(Math.max(doubled, retryAfterMs), limits.retryAfterDeferCapMs));
 }
 
 export function createChunkTransportSession(startedAt: number): ChunkTransportSession {
@@ -489,6 +509,17 @@ function classifyResponse(
       url,
       retryAfterMs: parseRetryAfterMs(getHeader(raw.headers, "retry-after"), nowMs),
       detail: `HTTP 429 for ${url}.`,
+    });
+  }
+
+  if (
+    raw.status === 403 &&
+    getHeader(raw.headers, "cf-mitigated")?.trim().toLowerCase() === "challenge"
+  ) {
+    return TransportFailure.Challenge({
+      url,
+      retryAfterMs: parseRetryAfterMs(getHeader(raw.headers, "retry-after"), nowMs),
+      detail: `HTTP 403 (Cloudflare challenge) for ${url}.`,
     });
   }
 

@@ -47,6 +47,7 @@ import {
 import {
   EngineTransport,
   TransportFailure,
+  computeChallengeCooldownMs,
   computeDeferredCooldownMs,
   type ChunkTransportSession,
   type TransportRegistry,
@@ -805,6 +806,7 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
           outcome = fallback.success.outcome;
         } else {
           const isRateLimited = TransportFailure.$is("RateLimited")(err);
+          const isChallenge = TransportFailure.$is("Challenge")(err);
 
           const isDeferrableHttp =
             TransportFailure.$is("HttpError")(err) &&
@@ -824,7 +826,38 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
             };
           };
 
-          if (isRateLimited) {
+          const deferChallenge = (): PageStepDirective => {
+            const attempts = (state.pageAttempts[page.key] ?? 0) + 1;
+            state.pageAttempts[page.key] = attempts;
+            state.waiting.unshift(page);
+
+            return {
+              kind: "defer",
+              deferMs: computeChallengeCooldownMs(
+                isChallenge ? err.retryAfterMs : null,
+                attempts,
+                limits,
+              ),
+              reason: err.detail,
+            };
+          };
+
+          if (isChallenge) {
+            if (definition.onPageFailure === undefined) return deferChallenge();
+
+            const attempts = (state.pageAttempts[page.key] ?? 0) + 1;
+            state.pageAttempts[page.key] = attempts;
+
+            if (attempts < limits.maxAttemptsPerPage) {
+              state.waiting.unshift(page);
+
+              return {
+                kind: "defer",
+                deferMs: computeChallengeCooldownMs(err.retryAfterMs, attempts, limits),
+                reason: err.detail,
+              };
+            }
+          } else if (isRateLimited) {
             if (definition.onPageFailure === undefined) return deferPage();
 
             const attempts = (state.pageAttempts[page.key] ?? 0) + 1;
@@ -845,15 +878,19 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
               detail: err.detail,
               status: TransportFailure.$is("HttpError")(err)
                 ? err.status
-                : isRateLimited
-                  ? 429
-                  : undefined,
+                : isChallenge
+                  ? 403
+                  : isRateLimited
+                    ? 429
+                    : undefined,
               rateLimited: isRateLimited ? true : undefined,
             },
             { state: state.sourceState, priorRun: ctx.priorRun },
           );
 
           if (recovered === undefined || recovered === null) {
+            if (isChallenge) return deferChallenge();
+
             if (isRateLimited) return deferPage();
 
             return isolateFailedPage(ctx, "transport-blocked", err.detail, "retry-later");

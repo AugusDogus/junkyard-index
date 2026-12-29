@@ -5,6 +5,7 @@ import {
   YardService,
   documentedOverride,
   inventoryVin,
+  inventoryVinWithCheckDigit,
   matchCanonicalMakePrefix,
   normalizeCanonicalColor,
   normalizeCanonicalMake,
@@ -18,8 +19,10 @@ const PYP_LOCATIONS_URL = `${PYP_BASE}/api/locations`;
 const PYP_YARD_INVENTORY_PATH = "/yard-inventory";
 const PYP_MIN_LOCATIONS = 20;
 const PYP_PAGE_SIZE = 10;
-const PYP_RETRYABLE_STATUSES = [500, 520, 521, 522, 524, 525, 526, 529] as const;
-const PYP_DEFERRABLE_STATUSES = [403] as const;
+
+const PYP_TRANSIENT_5XX_STATUSES = [
+  500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527, 529, 530,
+] as const;
 
 const OptionalNullableString = Schema.optionalKey(Schema.NullOr(Schema.String));
 const OptionalNullableNumber = Schema.optionalKey(Schema.NullOr(Schema.Number));
@@ -429,8 +432,8 @@ function directoryPageRequest(): PageRequest {
       Referer: `${PYP_BASE}/locations`,
     },
     followRedirects: false,
-    retryableStatuses: [...PYP_RETRYABLE_STATUSES],
-    deferrableStatuses: [...PYP_DEFERRABLE_STATUSES],
+    retryableStatuses: [...PYP_TRANSIENT_5XX_STATUSES],
+    deferrableStatuses: [...PYP_TRANSIENT_5XX_STATUSES],
   };
 }
 
@@ -439,9 +442,12 @@ function inventoryPageRequest(
   encodedSlug: string,
   pageNumber: number,
   allowTrailingNotFound: boolean,
+  confirmEof = false,
 ): PageRequest {
   const base: PageRequest = {
-    key: `pyp:listing:${storeCode}:${pageNumber}`,
+    key: confirmEof
+      ? `pyp:listing:${storeCode}:${pageNumber}:confirm-eof`
+      : `pyp:listing:${storeCode}:${pageNumber}`,
     kind: "listing",
     url: `${PYP_BASE}${PYP_YARD_INVENTORY_PATH}/${encodedSlug}?page=${pageNumber}`,
     expectedMime: "text/html",
@@ -450,8 +456,8 @@ function inventoryPageRequest(
       Referer: `${PYP_BASE}${PYP_YARD_INVENTORY_PATH}/${encodedSlug}`,
     },
     followRedirects: false,
-    retryableStatuses: [...PYP_RETRYABLE_STATUSES],
-    deferrableStatuses: [...PYP_DEFERRABLE_STATUSES],
+    retryableStatuses: [...PYP_TRANSIENT_5XX_STATUSES],
+    deferrableStatuses: [...PYP_TRANSIENT_5XX_STATUSES],
     yardCode: storeCode,
   };
 
@@ -463,13 +469,34 @@ function inventoryPageRequest(
 }
 
 function parseListingPageKey(key: string) {
-  const match = /^pyp:listing:([^:]+):(\d+)$/u.exec(key);
+  const match = /^pyp:listing:([^:]+):(\d+)(:confirm-eof)?$/u.exec(key);
 
   if (!match?.[1] || !match[2]) {
     throw new Error(`Unexpected PYP listing page key "${key}".`);
   }
 
-  return { storeCode: match[1], pageNumber: Number(match[2]) };
+  return {
+    storeCode: match[1],
+    pageNumber: Number(match[2]),
+    confirmEof: match[3] !== undefined,
+  };
+}
+
+function resolvePypVin(rawVin: string, year: number): string | null {
+  const trimmed = rawVin.trim().toUpperCase();
+  const direct = inventoryVin(trimmed, String(year));
+
+  if (direct !== null && !/^(.)\1+$/u.test(direct)) {
+    return direct;
+  }
+
+  if (trimmed.length === 17 && /^[A-Z0-9]{17}$/u.test(trimmed) && /[IOQ]/u.test(trimmed)) {
+    const repaired = trimmed.replaceAll("I", "1").replaceAll("O", "0").replaceAll("Q", "0");
+
+    return inventoryVinWithCheckDigit(repaired, String(year));
+  }
+
+  return null;
 }
 
 function readDirectory(jsonText: string) {
@@ -579,7 +606,7 @@ export const PYP_SOURCE: SourceDefinition<PypVehicleCard, PypSourceState> = {
   site: {
     baseUrl: PYP_BASE,
     platform: "pyp",
-    transport: "http",
+    transport: "curl",
     limits: {
       requestTimeoutMs: documentedOverride(
         45_000,
@@ -604,19 +631,29 @@ export const PYP_SOURCE: SourceDefinition<PypVehicleCard, PypSourceState> = {
       return readDirectory(body.body);
     }
 
-    const { storeCode, pageNumber } = parseListingPageKey(page.key);
+    const { storeCode, pageNumber, confirmEof } = parseListingPageKey(page.key);
     const slug = ctx.state.slugsByCode[storeCode];
 
     if (slug === undefined) {
       throw new Error(`PYP store ${storeCode} is not in the loaded directory.`);
     }
 
+    const encodedSlug = encodeURIComponent(slug);
+
     // PYP's Laravel pagination emits data-next-page on full 10-card final pages
     // when a yard's total inventory is an exact multiple of 10, and the linked
-    // next page returns HTTP 404. Complete the store cleanly only when the
-    // request was explicitly flagged for a full-page trailing 404 boundary.
+    // next page returns HTTP 404. Re-request once before trusting end-of-yard
+    // so a stray mid-yard 404 cannot silently truncate the remaining pages.
     if (body.status === 404) {
       if (pageNumber > 1 && page.allowedStatuses?.includes(404) === true) {
+        if (!confirmEof) {
+          return {
+            empty: { kind: "confirmed-empty" },
+            next: [inventoryPageRequest(storeCode, encodedSlug, pageNumber, true, true)],
+            nextPlacement: "front",
+          };
+        }
+
         return { empty: { kind: "confirmed-empty" } };
       }
 
@@ -627,13 +664,18 @@ export const PYP_SOURCE: SourceDefinition<PypVehicleCard, PypSourceState> = {
 
     const html = body.body;
 
+    if (!/<\/html\s*>\s*$/iu.test(html)) {
+      throw new Error(
+        `PYP store ${storeCode} page ${pageNumber} HTML is truncated (missing closing </html> tag)`,
+      );
+    }
+
     if (!/\bid\s*=\s*["']yard-vehicle-results["']/iu.test(html)) {
       throw new Error(
         `PYP store ${storeCode} page ${pageNumber} HTML omitted #yard-vehicle-results container`,
       );
     }
 
-    const encodedSlug = encodeURIComponent(slug);
     const hasNextPage = parseNextPageLink(html, slug, pageNumber, storeCode);
     const vehicles: PypVehicleCard[] = [];
 
@@ -698,6 +740,18 @@ export const PYP_SOURCE: SourceDefinition<PypVehicleCard, PypSourceState> = {
       return { empty: { kind: "confirmed-empty" } };
     }
 
+    if (vehicles.length >= PYP_PAGE_SIZE && !hasNextPage) {
+      throw new Error(
+        `PYP store ${storeCode} page ${pageNumber} returned ${vehicles.length} cards without a data-next-page link`,
+      );
+    }
+
+    if (vehicles.length < PYP_PAGE_SIZE && hasNextPage) {
+      throw new Error(
+        `PYP store ${storeCode} page ${pageNumber} returned partial page (${vehicles.length} cards) with an unexpected data-next-page link`,
+      );
+    }
+
     const cars = vehicles.map((card, index) => ({
       yardCode: storeCode,
       identityKey: card.vin || card.stockNumber || `${storeCode}:p${pageNumber}:${index}`,
@@ -727,8 +781,7 @@ export const PYP_SOURCE: SourceDefinition<PypVehicleCard, PypSourceState> = {
     const make = normalizeCanonicalMake(card.make);
     const model = card.model.trim();
     const stockNumber = card.stockNumber.trim() || null;
-    const vin = inventoryVin(rawVin, String(year));
-    const isValidVin = vin !== null && !/^(.)\1+$/u.test(vin);
+    const vin = resolvePypVin(rawVin, year);
 
     const ctx = {
       stockNumber,
@@ -738,7 +791,7 @@ export const PYP_SOURCE: SourceDefinition<PypVehicleCard, PypSourceState> = {
       model: model || null,
     };
 
-    if (!isValidVin) {
+    if (vin === null) {
       return VehicleResult.rejected(
         rawVin.length === 0 ? "Missing VIN." : `Invalid VIN "${rawVin}".`,
         undefined,
