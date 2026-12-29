@@ -61,6 +61,11 @@ export interface RejectedVehicleDiagnostic {
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
+export interface RealVinIdentity {
+  readonly sig: string;
+  readonly facts: SyntheticFacts;
+}
+
 export interface ChunkStepState<TState extends JsonValue | undefined> {
   readonly waiting: PageRequest[];
   readonly doneKeySet: Set<string>;
@@ -77,6 +82,8 @@ export interface ChunkStepState<TState extends JsonValue | undefined> {
   readonly seenYardVins: Set<string>;
   readonly seenPartVins: Set<string>;
   readonly seenSyntheticByKey: Map<string, SyntheticFacts>;
+  readonly seenRealVinByKey: Map<string, RealVinIdentity>;
+  readonly seenRealDestByKey: Map<string, string>;
   readonly rejectedDetails: RejectedVehicleDiagnostic[];
   readonly photoCheckFailures: Map<string, PhotoDiagnosticSummary>;
   readonly photoMirrorWarnings: Map<string, PhotoDiagnosticSummary>;
@@ -127,6 +134,20 @@ export function syntheticFacts(
     ymm: `${v.year}|${make.toUpperCase()}|${model}`,
     row: v.row?.trim().toUpperCase() || null,
     availableDate: v.availableDate?.trim() || null,
+  };
+}
+
+export function realVinIdentity(
+  v: Pick<CensusVehicle, "year" | "make" | "model" | "row" | "availableDate" | "detailsUrl">,
+): RealVinIdentity {
+  return {
+    sig: JSON.stringify([
+      v.year,
+      normalizeCanonicalMake(v.make).toUpperCase(),
+      v.model.trim().toUpperCase(),
+      (v.detailsUrl ?? "").trim(),
+    ]),
+    facts: syntheticFacts(v),
   };
 }
 
@@ -446,7 +467,84 @@ function processCars<TRow, TState extends JsonValue | undefined>(
     const yardVinKey = `${yard.code}::${resolvedVin}`;
     const partVinKey = `${yard.code}::${partKey.toLowerCase()}::${resolvedVin}`;
 
+    const strictRealVin =
+      syntheticVin === null &&
+      definition.realVinConflictPolicy === "quarantine-on-identity-mismatch";
+
+    const realDestKey =
+      strictRealVin &&
+      stagedVehicle.detailsUrl !== null &&
+      stagedVehicle.detailsUrl.trim().length > 0
+        ? `${yard.code}::${stagedVehicle.detailsUrl.trim()}`
+        : null;
+
+    if (strictRealVin && realDestKey !== null) {
+      const prevDestVinKey = state.seenRealDestByKey.get(realDestKey);
+
+      if (prevDestVinKey !== undefined && prevDestVinKey !== yardVinKey) {
+        const currIdentity = realVinIdentity(stagedVehicle);
+        const prevIdentity = state.seenRealVinByKey.get(prevDestVinKey);
+
+        if (state.duplicateYardIds[prevDestVinKey] === undefined) {
+          state.duplicateYardIds[prevDestVinKey] =
+            prevIdentity !== undefined
+              ? [prevIdentity.facts, currIdentity.facts]
+              : [currIdentity.facts];
+          state.counts.accepted = Math.max(0, state.counts.accepted - 1);
+          state.counts.duplicates += 2;
+        } else {
+          state.duplicateYardIds[prevDestVinKey].push(currIdentity.facts);
+          state.counts.duplicates += 1;
+        }
+
+        const existingCurr = state.duplicateYardIds[yardVinKey];
+
+        if (existingCurr === undefined) {
+          const prevSelf = state.seenRealVinByKey.get(yardVinKey);
+          state.duplicateYardIds[yardVinKey] =
+            prevSelf !== undefined
+              ? [prevSelf.facts, currIdentity.facts]
+              : prevIdentity !== undefined
+                ? [prevIdentity.facts, currIdentity.facts]
+                : [currIdentity.facts];
+
+          if (state.seenYardVins.has(yardVinKey)) {
+            state.counts.accepted = Math.max(0, state.counts.accepted - 1);
+          }
+
+          state.counts.duplicates += 1;
+        } else {
+          existingCurr.push(currIdentity.facts);
+          state.counts.duplicates += 1;
+        }
+
+        state.seenYardVins.add(yardVinKey);
+        state.seenPartVins.add(partVinKey);
+        continue;
+      }
+    }
+
     if (state.seenYardVins.has(yardVinKey)) {
+      if (strictRealVin) {
+        const currIdentity = realVinIdentity(stagedVehicle);
+        const priorConflict = state.duplicateYardIds[yardVinKey];
+
+        if (priorConflict !== undefined) {
+          priorConflict.push(currIdentity.facts);
+          state.counts.duplicates += 1;
+          continue;
+        }
+
+        const prevIdentity = state.seenRealVinByKey.get(yardVinKey);
+
+        if (prevIdentity !== undefined && prevIdentity.sig !== currIdentity.sig) {
+          state.duplicateYardIds[yardVinKey] = [prevIdentity.facts, currIdentity.facts];
+          state.counts.accepted = Math.max(0, state.counts.accepted - 1);
+          state.counts.duplicates += 2;
+          continue;
+        }
+      }
+
       if (syntheticVin !== null) {
         const curr = syntheticFacts(stagedVehicle);
         const priorConflict = state.duplicateYardIds[yardVinKey];
@@ -534,6 +632,12 @@ function processCars<TRow, TState extends JsonValue | undefined>(
         if (syntheticVin !== null) {
           pageSyntheticSeen.add(yardVinKey);
           state.seenSyntheticByKey.set(yardVinKey, syntheticFacts(pendingVehicle));
+        } else if (strictRealVin) {
+          state.seenRealVinByKey.set(yardVinKey, realVinIdentity(pendingVehicle));
+
+          if (realDestKey !== null && !state.seenRealDestByKey.has(realDestKey)) {
+            state.seenRealDestByKey.set(realDestKey, yardVinKey);
+          }
         }
 
         state.pendingPhotoMirrors.push({
@@ -553,6 +657,12 @@ function processCars<TRow, TState extends JsonValue | undefined>(
     if (syntheticVin !== null) {
       pageSyntheticSeen.add(yardVinKey);
       state.seenSyntheticByKey.set(yardVinKey, syntheticFacts(stagedVehicle));
+    } else if (strictRealVin) {
+      state.seenRealVinByKey.set(yardVinKey, realVinIdentity(stagedVehicle));
+
+      if (realDestKey !== null && !state.seenRealDestByKey.has(realDestKey)) {
+        state.seenRealDestByKey.set(realDestKey, yardVinKey);
+      }
     }
 
     state.stagedVehicles.push({
@@ -714,6 +824,10 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
             TransportFailure.$is("HttpError")(err) &&
             page.deferrableStatuses?.includes(err.status) === true;
 
+          const isSharedTransient =
+            limits.maxRetries === 0 &&
+            (TransportFailure.$is("NetworkError")(err) || TransportFailure.$is("Timeout")(err));
+
           const deferPage = (): PageStepDirective => {
             state.waiting.unshift(page);
 
@@ -731,7 +845,7 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
             state.pageAttempts[page.key] = attempts;
 
             if (attempts < limits.maxAttemptsPerPage) return deferPage();
-          } else if (isDeferrableHttp) {
+          } else if (isDeferrableHttp || isSharedTransient) {
             const attempts = (state.pageAttempts[page.key] ?? 0) + 1;
             state.pageAttempts[page.key] = attempts;
 
@@ -857,8 +971,13 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
     const yardByCode = new Map(allYards.map((y) => [y.code, y] as const));
 
     if (outcome.yardGuardFailure !== undefined) {
+      const holdReason =
+        outcome.yardGuardFailure.reason === "yard-disabled"
+          ? "owner-or-config-changed"
+          : outcome.yardGuardFailure.reason;
+
       for (const code of targetYards(outcome.yardGuardFailure.yardCode, undefined, yardByCode)) {
-        holdYard(state.heldYards, code, "owner-or-config-changed", outcome.yardGuardFailure.detail);
+        holdYard(state.heldYards, code, holdReason, outcome.yardGuardFailure.detail);
       }
     }
 

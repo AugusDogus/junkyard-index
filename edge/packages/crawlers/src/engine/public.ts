@@ -55,12 +55,18 @@ export function documentedOverride<T>(value: T, reason: string): DocumentedOverr
   return { value, reason };
 }
 
+export type UserAgentProfile = "browser" | "bot";
+
+export type RealVinConflictPolicy = "first-wins" | "quarantine-on-identity-mismatch";
+
 export interface SourceLimitOverrides {
   readonly requestTimeoutMs?: DocumentedOverride<number> | undefined;
   readonly maxBodyBytes?: DocumentedOverride<number> | undefined;
   readonly spacingMs?: DocumentedOverride<number> | undefined;
   readonly censusLifetimeMs?: DocumentedOverride<number> | undefined;
   readonly maxPagesPerChunk?: DocumentedOverride<number> | undefined;
+  readonly maxAttemptsPerPage?: DocumentedOverride<number> | undefined;
+  readonly notReadMaxRatio?: DocumentedOverride<number> | undefined;
 }
 
 const nonEmpty = Schema.NonEmptyString;
@@ -160,6 +166,7 @@ export interface SiteConfig {
   readonly platform: string;
   readonly sharedOriginGroup?: string | undefined;
   readonly transport: TransportKind;
+  readonly userAgentProfile?: UserAgentProfile | undefined;
   readonly sessionBootstrap?:
     | { readonly url: string; readonly acceptStatuses: readonly number[] }
     | undefined;
@@ -452,7 +459,11 @@ export interface RejectedRowObservation {
 
 export interface YardGuardFailure {
   readonly yardCode: string;
-  readonly reason: "owner-or-config-changed" | "yard-disabled";
+  readonly reason:
+    | "owner-or-config-changed"
+    | "yard-disabled"
+    | "below-minimum-floor"
+    | "claimed-total-mismatch";
   readonly detail: string;
 }
 
@@ -503,6 +514,7 @@ export interface PageTransportErrorInfo {
 export interface SourceDefinition<TRow, TState extends JsonValue | undefined = undefined> {
   readonly source: IngestionSource;
   readonly identityMode?: "vin-only" | "vin-or-yard-id" | undefined;
+  readonly realVinConflictPolicy?: RealVinConflictPolicy | undefined;
   readonly yards: YardRoster;
   readonly site: SiteConfig;
   readonly start: (priorRun?: PriorRunSnapshot) => {

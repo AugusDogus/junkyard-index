@@ -13,6 +13,7 @@ export const DENTON_SOURCE = createUrgMakeModelSource({
   expectedUrgId: "KS12",
   makesPath: "/used-parts/makes/",
   makeTrailingSlash: true,
+  minimumBadgeCoverage: 0.95,
   yard: {
     code: "KS12",
     name: "Denton Auto Parts",
@@ -34,10 +35,19 @@ export const DENTON_SOURCE = createUrgMakeModelSource({
     baseUrl: ORIGIN,
     platform: "urg-make-model",
     transport: "http",
+    userAgentProfile: "bot",
     limits: {
       spacingMs: documentedOverride(
         3_500,
         "Preserve Denton 3.5s per-request pacing across URG model pages.",
+      ),
+      maxAttemptsPerPage: documentedOverride(
+        7,
+        "Cover transient 5-minute 403/5xx deferrals on Denton URG origin.",
+      ),
+      notReadMaxRatio: documentedOverride(
+        0.1,
+        "Match legacy 10% maximum rejection ratio for Denton.",
       ),
     },
   },

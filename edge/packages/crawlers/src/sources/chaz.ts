@@ -1,4 +1,4 @@
-import { YardService } from "../engine/public.ts";
+import { YardService, documentedOverride } from "../engine/public.ts";
 import { createUrgMakeModelSource } from "../platforms/urg-make-model.ts";
 import {
   decodeHtmlText,
@@ -12,6 +12,7 @@ export const CHAZ_SOURCE = createUrgMakeModelSource({
   source: "chaz",
   expectedUrgId: "MD08",
   makesPath: "/parts/makes/",
+  minimumBadgeCoverage: 0.92,
   yard: {
     code: "taneytown",
     name: "Chaz's Used Auto Parts & Towing",
@@ -33,6 +34,20 @@ export const CHAZ_SOURCE = createUrgMakeModelSource({
     baseUrl: ORIGIN,
     platform: "urg-make-model",
     transport: "proxy",
+    limits: {
+      spacingMs: documentedOverride(
+        3_500,
+        "Preserve Chaz conservative 3.5s per-request pacing on LiteSpeed origin.",
+      ),
+      maxAttemptsPerPage: documentedOverride(
+        7,
+        "Cover Chaz documented 4.6-minute LiteSpeed 503 outages with up to 6 minutes of deferrals.",
+      ),
+      notReadMaxRatio: documentedOverride(
+        0.1,
+        "Match legacy 10% maximum rejection ratio for Chaz.",
+      ),
+    },
   },
   extraHeaders: {
     Referer: `${ORIGIN}/`,

@@ -15,12 +15,14 @@ import {
   normalizeCanonicalMake,
   type IngestionSource,
   type PageRequest,
+  type PriorRunSnapshot,
   type RawRowObservation,
   type ReadOutcome,
   type RejectedRowObservation,
   type SiteConfig,
   type SourceDefinition,
   type YardDefinition,
+  type YardGuardFailure,
 } from "../engine/public.ts";
 import {
   decodeUrgRouteLabel,
@@ -81,7 +83,6 @@ export interface UrgRecordValidationConfig {
   readonly checkInquiryAssertion?: "none" | "classic" | "pratt" | undefined;
   readonly quarantinedDestinations?: readonly string[] | undefined;
   readonly maxYear?: number | undefined;
-  readonly allowEmptyModelCountZeroOnly?: boolean | undefined;
   readonly allowNativeEmptyModel: "confirmed-empty" | "fail-if-badged" | "error";
   readonly rewriteAmpersandModelRoutes?: boolean | undefined;
   readonly replaceUnderscoresInMenuLabels?: boolean | undefined;
@@ -94,6 +95,7 @@ export interface UrgMakeModelSourceConfig {
   readonly expectedUrgId: string;
   readonly makesPath: string;
   readonly makeTrailingSlash?: boolean | undefined;
+  readonly minimumBadgeCoverage: number;
   readonly ownerPages?: readonly UrgOwnerPageConfig[] | undefined;
   readonly arrivalsPage?: UrgArrivalsPageConfig | undefined;
   readonly documentGuard: Omit<DocumentGuardOptions, "origin" | "requestUrl" | "expectedUrgId">;
@@ -126,6 +128,9 @@ export type UrgMakeModelState = {
   }[];
   readonly pendingMakeMenus: number;
   readonly arrivalsEnqueued: boolean;
+  readonly expectedBadgeTotal: number;
+  readonly coveredBadgeTotal: number;
+  readonly observedCardTotal: number;
   readonly publishedModels: readonly {
     readonly makeLabel: string;
     readonly modelLabel: string;
@@ -444,10 +449,18 @@ function assessCard(
 
       titleOk = resolvedMake.length > 0 && resolvedModel.length > 0 && arrivalPathOk;
     } else if (rules.titleRule === "oem-model-or-arrival") {
-      resolvedMake = makeLabelsSorted.find((m) => title.startsWith(`${m} `)) ?? "";
+      const isNissanAlias =
+        title.startsWith("NISSAN/DATSUN ") &&
+        state.makes.some((m) => m.label === "NISSAN") &&
+        parsedUrl?.pathname.startsWith("/parts/NISSAN.DATSUN/") === true;
+
+      resolvedMake = isNissanAlias
+        ? "NISSAN"
+        : (makeLabelsSorted.find((m) => title.startsWith(`${m} `)) ?? "");
+      const nativeMake = isNissanAlias ? "NISSAN/DATSUN" : resolvedMake;
       resolvedModel =
-        resolvedMake.length > 0 && title.startsWith(`${resolvedMake} `)
-          ? title.slice(resolvedMake.length + 1).trim()
+        nativeMake.length > 0 && title.startsWith(`${nativeMake} `)
+          ? title.slice(nativeMake.length + 1).trim()
           : "";
       titleOk = resolvedMake.length > 0 && resolvedModel.length > 0;
     } else if (rules.titleRule === "pratt-model-or-arrival") {
@@ -759,6 +772,136 @@ function buildPageRequest(
   return request;
 }
 
+const PRIOR_MAKE_VEHICLE_COVERAGE_FLOOR = 0.75;
+const PRIOR_MAKE_COUNT_COVERAGE_FLOOR = 0.7;
+const PRIOR_INVENTORY_COVERAGE_FLOOR = 0.7;
+
+function checkMakeDirectoryAgainstPrior(
+  config: UrgMakeModelSourceConfig,
+  controls: readonly UrgControl[],
+  priorRun: PriorRunSnapshot | undefined,
+): YardGuardFailure | null {
+  if (priorRun === undefined) return null;
+
+  const priorVehicles = priorRun.priorVehiclesByYard?.get(config.yard.code) ?? [];
+
+  const priorCount = Math.max(
+    priorRun.priorCountsByYard.get(config.yard.code) ?? 0,
+    priorVehicles.length,
+  );
+
+  const discoveredBadgeTotal = controls.reduce((sum, c) => sum + c.count, 0);
+
+  if (
+    priorCount >= 20 &&
+    discoveredBadgeTotal > 0 &&
+    discoveredBadgeTotal < Math.ceil(priorCount * PRIOR_INVENTORY_COVERAGE_FLOOR)
+  ) {
+    return {
+      yardCode: config.yard.code,
+      reason: "below-minimum-floor",
+      detail: `${config.source} make directory advertised ${discoveredBadgeTotal} badges against ${priorCount} prior live vehicles (${((discoveredBadgeTotal / priorCount) * 100).toFixed(1)}%), below the ${(PRIOR_INVENTORY_COVERAGE_FLOOR * 100).toFixed(0)}% prior-run floor.`,
+    };
+  }
+
+  if (priorVehicles.length >= 20) {
+    const discoveredMakes = new Set(
+      controls.map((c) => normalizeCanonicalMake(c.label.replaceAll("_", " ")).toUpperCase()),
+    );
+
+    const priorMakeSet = new Set<string>();
+    const matchedPriorMakes = new Set<string>();
+    let coveredPriorVehicles = 0;
+
+    for (const pv of priorVehicles) {
+      const canonical = normalizeCanonicalMake(pv.make).toUpperCase();
+
+      const sourceCanonical =
+        pv.sourceMake !== null && pv.sourceMake !== undefined && pv.sourceMake.trim().length > 0
+          ? normalizeCanonicalMake(pv.sourceMake).toUpperCase()
+          : null;
+
+      priorMakeSet.add(canonical);
+
+      const matched =
+        discoveredMakes.has(canonical) ||
+        (sourceCanonical !== null && discoveredMakes.has(sourceCanonical));
+
+      if (matched) {
+        coveredPriorVehicles += 1;
+        matchedPriorMakes.add(canonical);
+      }
+    }
+
+    if (
+      coveredPriorVehicles < Math.ceil(priorVehicles.length * PRIOR_MAKE_VEHICLE_COVERAGE_FLOOR)
+    ) {
+      return {
+        yardCode: config.yard.code,
+        reason: "below-minimum-floor",
+        detail: `${config.source} make directory covered ${coveredPriorVehicles}/${priorVehicles.length} prior live vehicles (${((coveredPriorVehicles / priorVehicles.length) * 100).toFixed(1)}%), below the ${(PRIOR_MAKE_VEHICLE_COVERAGE_FLOOR * 100).toFixed(0)}% prior make-coverage floor.`,
+      };
+    }
+
+    if (
+      priorMakeSet.size >= 4 &&
+      matchedPriorMakes.size < Math.ceil(priorMakeSet.size * PRIOR_MAKE_COUNT_COVERAGE_FLOOR)
+    ) {
+      return {
+        yardCode: config.yard.code,
+        reason: "below-minimum-floor",
+        detail: `${config.source} make directory matched ${matchedPriorMakes.size}/${priorMakeSet.size} prior makes (${((matchedPriorMakes.size / priorMakeSet.size) * 100).toFixed(1)}%), below the ${(PRIOR_MAKE_COUNT_COVERAGE_FLOOR * 100).toFixed(0)}% prior make-count floor.`,
+      };
+    }
+  }
+
+  return null;
+}
+
+function checkFinalizationCoverage(
+  config: UrgMakeModelSourceConfig,
+  state: Pick<UrgMakeModelState, "expectedBadgeTotal" | "coveredBadgeTotal" | "observedCardTotal">,
+  priorRun: PriorRunSnapshot | undefined,
+): YardGuardFailure | null {
+  if (
+    state.expectedBadgeTotal > 0 &&
+    state.coveredBadgeTotal < Math.ceil(state.expectedBadgeTotal * config.minimumBadgeCoverage)
+  ) {
+    return {
+      yardCode: config.yard.code,
+      reason: "claimed-total-mismatch",
+      detail: `${config.source} model pages covered ${state.coveredBadgeTotal} of ${state.expectedBadgeTotal} advertised badge cards (${((state.coveredBadgeTotal / state.expectedBadgeTotal) * 100).toFixed(1)}%), below the ${(config.minimumBadgeCoverage * 100).toFixed(1)}% badge coverage floor.`,
+    };
+  }
+
+  if (priorRun !== undefined) {
+    const priorVehicles = priorRun.priorVehiclesByYard?.get(config.yard.code) ?? [];
+
+    const priorCount = Math.max(
+      priorRun.priorCountsByYard.get(config.yard.code) ?? 0,
+      priorVehicles.length,
+    );
+
+    if (
+      priorCount >= 20 &&
+      state.observedCardTotal < Math.ceil(priorCount * PRIOR_INVENTORY_COVERAGE_FLOOR)
+    ) {
+      return {
+        yardCode: config.yard.code,
+        reason: "below-minimum-floor",
+        detail: `${config.source} model pages listed ${state.observedCardTotal} cards against ${priorCount} prior live vehicles (${((state.observedCardTotal / priorCount) * 100).toFixed(1)}%), below the ${(PRIOR_INVENTORY_COVERAGE_FLOOR * 100).toFixed(0)}% prior-run floor.`,
+      };
+    }
+  }
+
+  return null;
+}
+
+interface ModelStateUpdate {
+  readonly state: UrgMakeModelState | undefined;
+  readonly isFinalModelPage: boolean;
+}
+
 export function createUrgMakeModelSource(
   config: UrgMakeModelSourceConfig,
 ): SourceDefinition<UrgMakeModelRow, UrgMakeModelState> {
@@ -783,6 +926,7 @@ export function createUrgMakeModelSource(
 
   return {
     source: config.source,
+    realVinConflictPolicy: "quarantine-on-identity-mismatch",
     yards: { kind: "static", yards: [config.yard] },
     site: config.site,
 
@@ -795,6 +939,9 @@ export function createUrgMakeModelSource(
           makes: [],
           pendingMakeMenus: 0,
           arrivalsEnqueued: false,
+          expectedBadgeTotal: 0,
+          coveredBadgeTotal: 0,
+          observedCardTotal: 0,
           publishedModels: [],
           modelIndex: {},
         },
@@ -865,6 +1012,16 @@ export function createUrgMakeModelSource(
           config.cards.continuation,
         );
 
+        const priorMakesFailure = checkMakeDirectoryAgainstPrior(
+          config,
+          parsed.controls,
+          ctx.priorRun,
+        );
+
+        if (priorMakesFailure !== null) {
+          return { yardGuardFailure: priorMakesFailure };
+        }
+
         const nextPages = parsed.controls.map((make) => {
           const reqPath =
             config.makeTrailingSlash === true && !make.path.endsWith("/")
@@ -882,6 +1039,9 @@ export function createUrgMakeModelSource(
           makes: parsed.controls.map((m) => ({ path: m.path, label: m.label, count: m.count })),
           pendingMakeMenus: parsed.controls.length,
           arrivalsEnqueued: false,
+          expectedBadgeTotal: 0,
+          coveredBadgeTotal: 0,
+          observedCardTotal: 0,
           publishedModels: [],
           modelIndex: {},
         };
@@ -913,9 +1073,13 @@ export function createUrgMakeModelSource(
         );
 
         if (parsed.nativeEmpty && makeEntry.count > 0) {
-          throw new Error(
-            `Make ${makeEntry.path} advertises ${makeEntry.count} donor(s) but its model directory is empty.`,
-          );
+          return {
+            yardGuardFailure: {
+              yardCode: config.yard.code,
+              reason: "claimed-total-mismatch",
+              detail: `Make ${makeEntry.path} advertises ${makeEntry.count} donor(s) but its model directory is empty.`,
+            },
+          };
         }
 
         const nextModelIndex = { ...ctx.state.modelIndex };
@@ -924,6 +1088,7 @@ export function createUrgMakeModelSource(
           config.arrivalsPage?.needsPublishedModels === true ? [...ctx.state.publishedModels] : [];
 
         const modelPages: PageRequest[] = [];
+        let addedBadgeTotal = 0;
 
         for (const model of parsed.controls) {
           const modelKey = `model:${model.path}`;
@@ -932,6 +1097,10 @@ export function createUrgMakeModelSource(
             config.records.rewriteAmpersandModelRoutes === true
               ? rewriteIisModelRoute(model.path).requestPath
               : model.path;
+
+          if (nextModelIndex[modelKey] === undefined) {
+            addedBadgeTotal += model.count;
+          }
 
           nextModelIndex[modelKey] = {
             makePath: makeEntry.path,
@@ -972,9 +1141,20 @@ export function createUrgMakeModelSource(
           makes: ctx.state.makes,
           pendingMakeMenus: remaining,
           arrivalsEnqueued: ctx.state.arrivalsEnqueued || enqueueArrivalsNow,
+          expectedBadgeTotal: ctx.state.expectedBadgeTotal + addedBadgeTotal,
+          coveredBadgeTotal: ctx.state.coveredBadgeTotal,
+          observedCardTotal: ctx.state.observedCardTotal,
           publishedModels: nextPublished,
           modelIndex: nextModelIndex,
         };
+
+        if (remaining === 0 && Object.keys(nextModelIndex).length === 0) {
+          const coverageFailure = checkFinalizationCoverage(config, nextState, ctx.priorRun);
+
+          if (coverageFailure !== null) {
+            return { yardGuardFailure: coverageFailure, state: nextState };
+          }
+        }
 
         if (enqueueArrivalsNow && config.arrivalsPage !== undefined) {
           const arrivalsReq = buildPageRequest(config, {
@@ -1016,12 +1196,24 @@ export function createUrgMakeModelSource(
         }
       }
 
-      const prunedState = (() => {
-        if (isArrivals || ctx.state.modelIndex === undefined) return undefined;
+      const nextModelState = (pageCardCount: number): ModelStateUpdate => {
+        if (isArrivals) return { state: undefined, isFinalModelPage: false };
+
         const { [page.key]: _removed, ...restIndex } = ctx.state.modelIndex;
 
-        return { ...ctx.state, modelIndex: restIndex } satisfies UrgMakeModelState;
-      })();
+        const nextState: UrgMakeModelState = {
+          ...ctx.state,
+          coveredBadgeTotal:
+            ctx.state.coveredBadgeTotal + Math.min(pageCardCount, modelMeta?.count ?? 0),
+          observedCardTotal: ctx.state.observedCardTotal + pageCardCount,
+          modelIndex: restIndex,
+        };
+
+        return {
+          state: nextState,
+          isFinalModelPage: ctx.state.pendingMakeMenus === 0 && Object.keys(restIndex).length === 0,
+        };
+      };
 
       const parsedPage = parseUrgDonorPage(
         html,
@@ -1048,23 +1240,47 @@ export function createUrgMakeModelSource(
           return { empty: { kind: "confirmed-empty" } };
         }
 
+        const updated = nextModelState(0);
         const allowEmpty = config.records.allowNativeEmptyModel;
 
         if (
           allowEmpty === "confirmed-empty" ||
           (allowEmpty === "fail-if-badged" && (modelMeta?.count ?? 1) === 0)
         ) {
+          if (updated.isFinalModelPage && updated.state !== undefined) {
+            const coverageFailure = checkFinalizationCoverage(config, updated.state, ctx.priorRun);
+
+            if (coverageFailure !== null) {
+              return { yardGuardFailure: coverageFailure, state: updated.state };
+            }
+          }
+
           const emptyOutcome: ReadOutcome<UrgMakeModelRow, UrgMakeModelState> = {
             empty: { kind: "confirmed-empty" },
-            state: prunedState,
+            state: updated.state,
           };
 
           return emptyOutcome;
         }
 
-        throw new Error(
-          `Badged model ${modelMeta?.modelPath ?? page.key} (count=${modelMeta?.count ?? 0}) returned empty.`,
-        );
+        return {
+          yardGuardFailure: {
+            yardCode: config.yard.code,
+            reason: "claimed-total-mismatch",
+            detail: `Badged model ${modelMeta?.modelPath ?? page.key} (count=${modelMeta?.count ?? 0}) returned empty.`,
+          },
+          state: updated.state,
+        };
+      }
+
+      const updated = nextModelState(parsedPage.cards.length);
+
+      if (updated.isFinalModelPage && updated.state !== undefined) {
+        const coverageFailure = checkFinalizationCoverage(config, updated.state, ctx.priorRun);
+
+        if (coverageFailure !== null) {
+          return { yardGuardFailure: coverageFailure, state: updated.state };
+        }
       }
 
       const assessed = parsedPage.cards.map((card) =>
@@ -1160,11 +1376,7 @@ export function createUrgMakeModelSource(
         cars,
         rejected,
         empty: cars.length === 0 && rejected.length > 0 ? { kind: "confirmed-empty" } : undefined,
-        state: prunedState,
-        claimedTotal:
-          parsedPage.claimedCount !== null
-            ? { scope: "page", count: parsedPage.claimedCount }
-            : undefined,
+        state: updated.state,
       };
 
       return outcome;

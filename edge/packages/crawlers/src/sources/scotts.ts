@@ -15,6 +15,7 @@ export const SCOTTS_SOURCE = createUrgMakeModelSource({
   source: "scotts",
   expectedUrgId: "CC68,XX00",
   makesPath: "/used-parts/makes/",
+  minimumBadgeCoverage: 0.95,
   yard: {
     code: "fort-collins",
     name: "Scott's Used Parts",
@@ -41,6 +42,14 @@ export const SCOTTS_SOURCE = createUrgMakeModelSource({
       spacingMs: documentedOverride(
         5_000,
         "Preserve Scott's conservative 5s request spacing on the shared urg:aws ALB lane.",
+      ),
+      maxAttemptsPerPage: documentedOverride(
+        7,
+        "Cover transient 5-minute 403/5xx/socket deferrals on shared urg:aws lane.",
+      ),
+      notReadMaxRatio: documentedOverride(
+        0.1,
+        "Match legacy 10% maximum rejection ratio for Scott's.",
       ),
     },
   },
@@ -104,7 +113,6 @@ export const SCOTTS_SOURCE = createUrgMakeModelSource({
     requireGrid: true,
     requireWrapperParity: true,
     requireCardLinkParity: true,
-    requireCardId: true,
     imageMode: "premium-img-lazy-or-src",
     emptyMarker: "aps-no-results-block-error",
     requireAwaitingPartoutBanner: true,
