@@ -1,0 +1,2683 @@
+import { PgliteClient } from "@effect/sql-pglite";
+import {
+  VehicleResult,
+  YardService,
+  documentedOverride,
+  type IngestionDay as EngineIngestionDay,
+  type SourceDefinition,
+  type YardDefinition,
+} from "@junkyard-index/crawlers/engine/public";
+import {
+  TransportFailure,
+  type TransportAdapter,
+  type TransportRawResponse,
+} from "@junkyard-index/crawlers/engine/transport";
+import { VINPLUS_API } from "@junkyard-index/crawlers/platforms/vinplus";
+import { JOLIET_SOURCE } from "@junkyard-index/crawlers/sources/joliet";
+import { addPackedSearchCards } from "@junkyard-index/search/packed-card";
+import { describe, expect, test } from "bun:test";
+import { Effect, Layer, Result, Schema } from "effect";
+import { SqlClient } from "effect/sql";
+import { createAcceptedCensusBaseline } from "../migrations/accepted-census-baseline.ts";
+import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
+import { createDefaultCountReceipt } from "../migrations/default-count-receipt.ts";
+import {
+  addLegacyInventoryPaths,
+  createDirectorySitemaps,
+} from "../migrations/directory-sitemap.ts";
+import { createIngestionSourceDay } from "../migrations/ingestion-source-day.ts";
+import { addIngestionSourceDayFailedAttempts } from "../migrations/ingestion-source-day-failed-attempts.ts";
+import { createInventory } from "../migrations/inventory.ts";
+import { createReconciliations } from "../migrations/inventory-reconciliation.ts";
+import { createNativeYardDirectory } from "../migrations/native-yard-directory.ts";
+import { addPublicationClock } from "../migrations/publication-clock.ts";
+import { createSearch } from "../migrations/search.ts";
+import { addVehicleSpecFilters } from "../migrations/search-vehicle-specs.ts";
+import { createSearchVisibility } from "../migrations/search-visibility.ts";
+import { createSourceCensus } from "../migrations/source-census.ts";
+import { createSourcePause } from "../migrations/source-pause.ts";
+import { createVehicleObservation } from "../migrations/vehicle-observation.ts";
+import { createYardPageContexts } from "../migrations/yard-page-context.ts";
+import { seedSourceCensusBaseline } from "../publication/baseline.ts";
+import type { CensusVehicle, CensusYard } from "../publication/contracts.ts";
+import { reconcileYardInventory } from "../publication/reconcile-yard.ts";
+import { runSourceDailyIngestion, type ProgressCheckpointStore } from "./census-driver.ts";
+import { IngestionDay, type SourceRunOutcome } from "./contracts.ts";
+import { listSourceDays } from "./day-store.ts";
+import { loadEnginePriorRunSnapshot } from "./engine-prior-run.ts";
+import {
+  createEngineTransportRegistry,
+  createR2EnginePartStore,
+  createRemoteEngineFetchAdapter,
+  createUnifiedEngineChunkRunner,
+  getUnifiedEngineSource,
+  isUnifiedEngineLiveSource,
+  registerEngineSource,
+  UNIFIED_ENGINE_LIVE_SOURCES,
+} from "./engine-runner.ts";
+import {
+  clearProgressCheckpoint,
+  readProgressCheckpoint,
+  storeProgressCheckpoint,
+  type HandoffBucket,
+} from "./handoff-store.ts";
+import { CHECKPOINT_RESUME_ERROR, isCheckpointResumeError } from "./schedule.ts";
+import { createSourceProgressStore, runDuePass } from "../ingestion-worker.ts";
+import { ConfigProvider } from "effect";
+
+const DAY = Schema.decodeUnknownSync(IngestionDay)(new Date().toISOString().slice(0, 10));
+
+// SAFETY: DAY is schema-validated against /^\d{4}-\d{2}-\d{2}$/u.
+const ENGINE_DAY = DAY as EngineIngestionDay;
+
+const NOW_MS = Date.now();
+const PRIOR_PUBLISHED_AT = NOW_MS - 36 * 60 * 60 * 1000;
+
+interface MemoryBucketHandle {
+  readonly bucket: HandoffBucket;
+  readonly store: Map<string, Uint8Array>;
+  readonly keys: () => string[];
+}
+
+function createMemoryR2Bucket(): MemoryBucketHandle {
+  const store = new Map<string, Uint8Array>();
+
+  const bucket: HandoffBucket = {
+    put: (key, value) =>
+      Effect.sync(() => {
+        const bytes = Schema.is(Schema.String)(value)
+          ? new TextEncoder().encode(value)
+          : new Uint8Array(value);
+
+        store.set(key, bytes);
+      }),
+    get: (key) =>
+      Effect.sync(() => {
+        const bytes = store.get(key);
+
+        if (bytes === undefined) return null;
+
+        const copy = new Uint8Array(bytes);
+
+        return {
+          text: () => Effect.succeed(new TextDecoder().decode(copy)),
+          arrayBuffer: () =>
+            Effect.succeed(copy.buffer.slice(copy.byteOffset, copy.byteOffset + copy.byteLength)),
+        };
+      }),
+    delete: (keys) =>
+      Effect.sync(() => {
+        const list = Schema.is(Schema.String)(keys) ? [keys] : keys;
+
+        for (const k of list) store.delete(k);
+      }),
+    list: (options) =>
+      Effect.sync(() => {
+        const prefix = options?.prefix ?? "";
+
+        const objects = [...store.keys()]
+          .filter((key) => key.startsWith(prefix))
+          .sort()
+          .map((key) => ({ key }));
+
+        return { objects, truncated: false };
+      }),
+  };
+
+  return {
+    bucket,
+    store,
+    keys: () => [...store.keys()].sort(),
+  };
+}
+
+function createProgressStore(bucket: HandoffBucket): ProgressCheckpointStore {
+  return {
+    load: (day, source) => readProgressCheckpoint(bucket, day, source),
+    save: (checkpoint) =>
+      storeProgressCheckpoint(bucket, checkpoint).pipe(
+        Effect.as(true),
+        Effect.catchCause(() => Effect.succeed(false)),
+      ),
+    clear: (day, source, options) =>
+      clearProgressCheckpoint(bucket, day, source, options).pipe(Effect.ignore),
+  };
+}
+
+const setupSchema = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`CREATE TABLE effect_sql_migrations(migration_id integer PRIMARY KEY)`;
+  yield* sql`INSERT INTO effect_sql_migrations SELECT generate_series(1, 40)`;
+  yield* createInventory;
+  yield* createSearch;
+  yield* addVehicleSpecFilters;
+  yield* addPackedSearchCards;
+  yield* createDefaultCountReceipt;
+  yield* createDirectorySitemaps;
+  yield* addLegacyInventoryPaths;
+  yield* createYardPageContexts;
+  yield* createNativeYardDirectory;
+  yield* createReconciliations;
+  yield* createCrawlerPublication;
+  yield* createVehicleObservation;
+  yield* createSourceCensus;
+  yield* createAcceptedCensusBaseline;
+  yield* createSearchVisibility;
+  yield* createSourcePause;
+  yield* createIngestionSourceDay;
+  yield* addIngestionSourceDayFailedAttempts;
+  yield* addPublicationClock;
+  yield* sql`INSERT INTO inventory.publication_bootstrap(singleton, sha256, index_version, baselines, departures, patterns)
+    VALUES(true, repeat('0', 64), 1, 0, 0, 0)`;
+  yield* sql`INSERT INTO inventory.source_pause(singleton, captured_at, owner_paused, flag_paused, authority)
+    VALUES(true, 1000, '[]'::jsonb, '[]'::jsonb, 'native')`;
+});
+
+const seedYardWithVehicles = Effect.fnUntraced(function* (params: {
+  readonly yard: CensusYard;
+  readonly vehicles: readonly CensusVehicle[];
+  readonly priorPublishedAt?: number;
+}) {
+  const sql = yield* SqlClient.SqlClient;
+  const publishedAt = params.priorPublishedAt ?? PRIOR_PUBLISHED_AT;
+
+  yield* sql.withTransaction(
+    reconcileYardInventory(
+      {
+        yards: [params.yard],
+        vehicles: [...params.vehicles],
+        observedVins: params.vehicles.map((v) => v.vin),
+      },
+      publishedAt,
+      {
+        source: params.yard.source,
+        code: params.yard.code,
+        keepsOwner: () => false,
+      },
+    ),
+  );
+});
+
+function makeValidVin(prefix: string, index: number): string {
+  // Valid 17-char alphanumeric VIN without I/O/Q.
+  const cleanPrefix = prefix.toUpperCase().replace(/[^A-HJ-NPR-Z0-9]/gu, "A");
+  const serial = String(index).padStart(17 - cleanPrefix.length, "0");
+
+  return `${cleanPrefix}${serial}`.slice(0, 17);
+}
+
+interface TestYardPair {
+  readonly def: YardDefinition;
+  readonly census: CensusYard;
+}
+
+function makeTestYard(source: CensusYard["source"], code: string, name: string): TestYardPair {
+  const def: YardDefinition = {
+    code,
+    name,
+    operator: name,
+    address: "100 Main St",
+    city: "Joliet",
+    state: "IL",
+    stateName: "Illinois",
+    postalCode: "60433",
+    lat: 41.5224678,
+    lng: -88.0560742,
+    websiteUrl: "https://example.test/inventory",
+    phone: "815-723-3011",
+    email: null,
+    service: YardService.resolve(source, code),
+    initialMinimumCount: 1,
+  };
+
+  const census: CensusYard = {
+    source,
+    code,
+    name,
+    operator: name,
+    address: def.address,
+    city: def.city,
+    state: def.state,
+    postalCode: def.postalCode,
+    lat: def.lat,
+    lng: def.lng,
+    websiteUrl: def.websiteUrl,
+    phone: def.phone,
+    email: def.email,
+  };
+
+  return { def, census };
+}
+
+function makeTestVehicle(
+  source: CensusVehicle["source"],
+  yard: CensusYard,
+  vin: string,
+  index: number,
+  overrides?: Partial<CensusVehicle>,
+): CensusVehicle {
+  return {
+    source,
+    vin,
+    year: 2016,
+    make: "Ford",
+    model: "Focus",
+    color: "Blue",
+    stockNumber: `STK${String(index).padStart(6, "0")}`,
+    imageUrl: null,
+    availableDate: DAY,
+    locationCode: yard.code,
+    locationName: yard.name,
+    locationCity: yard.city,
+    state: "Illinois",
+    stateAbbr: yard.state,
+    lat: yard.lat ?? 41.52,
+    lng: yard.lng ?? -88.05,
+    section: null,
+    row: "12",
+    space: null,
+    detailsUrl: yard.websiteUrl,
+    partsUrl: null,
+    pricesUrl: null,
+    engine: null,
+    trim: null,
+    transmission: null,
+    ...overrides,
+  };
+}
+
+const DemoRowSchema = Schema.Struct({
+  vin: Schema.String,
+  year: Schema.Int,
+  make: Schema.String,
+  model: Schema.String,
+  stock: Schema.String,
+  color: Schema.NullOr(Schema.String),
+  availableDate: Schema.NullOr(Schema.String),
+});
+
+type DemoRow = typeof DemoRowSchema.Type;
+
+const DemoRowsJson = Schema.fromJsonString(Schema.Array(DemoRowSchema));
+
+const DemoPageJson = Schema.fromJsonString(
+  Schema.Struct({
+    rows: Schema.Array(DemoRowSchema),
+    nextUrl: Schema.optionalKey(Schema.String),
+    nextKey: Schema.optionalKey(Schema.String),
+  }),
+);
+
+const DemoRejectedPageJson = Schema.fromJsonString(
+  Schema.Struct({
+    rows: Schema.Array(DemoRowSchema),
+    rejectedCount: Schema.Int,
+  }),
+);
+
+const EngineFetchPayloadJson = Schema.fromJsonString(
+  Schema.Struct({
+    transport: Schema.String,
+    sessionId: Schema.optionalKey(Schema.String),
+    url: Schema.String,
+  }),
+);
+
+const ChunkSourcePayloadJson = Schema.fromJsonString(
+  Schema.Struct({
+    source: Schema.String,
+  }),
+);
+
+describe("UNIFIED_ENGINE_LIVE_SOURCES routing allowlist", () => {
+  test("enables joliet only and leaves all other sources on legacy", () => {
+    expect([...UNIFIED_ENGINE_LIVE_SOURCES]).toEqual(["joliet"]);
+    expect(isUnifiedEngineLiveSource("joliet")).toBe(true);
+    expect(getUnifiedEngineSource("joliet")?.transport).toBe("proxy");
+    expect(isUnifiedEngineLiveSource("row52")).toBe(false);
+    expect(getUnifiedEngineSource("row52")).toBeNull();
+    expect(isUnifiedEngineLiveSource("alshned")).toBe(false);
+    expect(isUnifiedEngineLiveSource("rustyhook")).toBe(false);
+  });
+});
+
+describe("R2 EnginePartStore and transport adapters", () => {
+  test("namespaces R2 parts under engine-parts/{day}/{source}/{runId}/ and cleans up", async () => {
+    const r2 = createMemoryR2Bucket();
+
+    const store = createR2EnginePartStore(r2.bucket, {
+      source: "joliet",
+      day: ENGINE_DAY,
+      runId: "run-123",
+    });
+
+    const payload = new Uint8Array([1, 2, 3, 4]);
+
+    await Effect.runPromise(
+      store.putBytes(
+        `engine-progress/v1/${DAY}/joliet/run-123/cursor-abcdef123456.json.gz`,
+        payload,
+      ),
+    );
+
+    expect(r2.keys()).toEqual([`engine-parts/${DAY}/joliet/run-123/cursor-abcdef123456.json.gz`]);
+
+    const loaded = await Effect.runPromise(
+      store.getBytes(`engine-progress/v1/${DAY}/joliet/run-123/cursor-abcdef123456.json.gz`),
+    );
+
+    expect(loaded).toEqual(payload);
+
+    await Effect.runPromise(store.cleanup());
+    expect(r2.keys()).toEqual([]);
+  });
+
+  test("remote engine fetch adapter forwards transport payload, maps wire responses/failures, defers on 404/503, and pauses on <1000ms budget", async () => {
+    const adapter = createRemoteEngineFetchAdapter(
+      "proxy",
+      (body) => {
+        const parsed = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+        expect(parsed.transport).toBe("proxy");
+        expect(parsed.sessionId).toBe("sticky99");
+
+        if (parsed.url.endsWith("/fail")) {
+          return Effect.succeed({
+            status: 200,
+            text: JSON.stringify({
+              ok: false,
+              failureKind: "truncated",
+              url: parsed.url,
+              detail: "Body exceeded cap.",
+            }),
+          });
+        }
+
+        if (parsed.url.endsWith("/rollout-404")) {
+          return Effect.succeed({
+            status: 404,
+            text: "Not Found",
+          });
+        }
+
+        return Effect.succeed({
+          status: 200,
+          text: JSON.stringify({
+            ok: true,
+            status: 200,
+            finalUrl: parsed.url,
+            headers: { "content-type": "application/json", "cf-cache-status": "DYNAMIC" },
+            setCookies: ["tok=1; Path=/"],
+            body: '{"cars":[]}',
+            bytes: 11,
+          }),
+        });
+      },
+      { sessionId: "sticky99" },
+    );
+
+    const okRes = await Effect.runPromise(
+      adapter.send({
+        url: "https://yard.test/api",
+        method: "GET",
+        headers: {},
+        timeoutMs: 5_000,
+        maxBodyBytes: 2048,
+        signal: new AbortController().signal,
+      }),
+    );
+
+    expect(okRes.status).toBe(200);
+    expect(okRes.headers["cf-cache-status"]).toBe("DYNAMIC");
+    expect(okRes.setCookies).toEqual(["tok=1; Path=/"]);
+
+    const failRes = await Effect.runPromise(
+      adapter
+        .send({
+          url: "https://yard.test/fail",
+          method: "GET",
+          headers: {},
+          timeoutMs: 5_000,
+          maxBodyBytes: 2048,
+          signal: new AbortController().signal,
+        })
+        .pipe(Effect.result),
+    );
+
+    expect(Result.isFailure(failRes)).toBe(true);
+
+    if (Result.isFailure(failRes)) {
+      expect(TransportFailure.$is("TruncatedBody")(failRes.failure)).toBe(true);
+    }
+
+    // Rollout 404 / container unavailable maps to RateLimited deferral (65s), never immediate yard failure.
+    const rollout404 = await Effect.runPromise(
+      adapter
+        .send({
+          url: "https://yard.test/rollout-404",
+          method: "GET",
+          headers: {},
+          timeoutMs: 5_000,
+          maxBodyBytes: 2048,
+          signal: new AbortController().signal,
+        })
+        .pipe(Effect.result),
+    );
+
+    expect(Result.isFailure(rollout404)).toBe(true);
+
+    if (Result.isFailure(rollout404)) {
+      expect(TransportFailure.$is("RateLimited")(rollout404.failure)).toBe(true);
+    }
+
+    // Sub-second remaining chunk budget (<1000 ms) maps to ChunkWallBudgetExceeded -> clean Continue.
+    const subSecond = await Effect.runPromise(
+      adapter
+        .send({
+          url: "https://yard.test/api",
+          method: "GET",
+          headers: {},
+          timeoutMs: 700,
+          maxBodyBytes: 2048,
+          signal: new AbortController().signal,
+        })
+        .pipe(Effect.result),
+    );
+
+    expect(Result.isFailure(subSecond)).toBe(true);
+
+    if (Result.isFailure(subSecond)) {
+      expect(TransportFailure.$is("ChunkWallBudgetExceeded")(subSecond.failure)).toBe(true);
+    }
+  });
+});
+
+describe("Unified engine host wiring PGlite integration", () => {
+  test("multi-chunk resume (Continue -> Defer -> Complete) persists cursor and R2 parts, preserves 0 failed_attempts, and publishes identically to single-chunk", async () => {
+    const yard = makeTestYard("rustyhook", "rustyhook", "Rusty Hook Salvage");
+
+    const priorVehicles = [
+      makeTestVehicle("rustyhook", yard.census, makeValidVin("1RUSTY", 1), 1),
+      makeTestVehicle("rustyhook", yard.census, makeValidVin("1RUSTY", 2), 2),
+      makeTestVehicle("rustyhook", yard.census, makeValidVin("1RUSTY", 3), 3),
+    ];
+
+    const page1Row: DemoRow = {
+      vin: makeValidVin("1RUSTY", 1),
+      year: 2016,
+      make: "Ford",
+      model: "Focus",
+      stock: "STK000001",
+      color: "Blue",
+      availableDate: DAY,
+    };
+
+    const page2Row: DemoRow = {
+      vin: makeValidVin("1RUSTY", 2),
+      year: 2017,
+      make: "Honda",
+      model: "Civic",
+      stock: "STK000002",
+      color: "Red",
+      availableDate: DAY,
+    };
+
+    const page3Row: DemoRow = {
+      vin: makeValidVin("1RUSTY", 4),
+      year: 2019,
+      make: "Toyota",
+      model: "Camry",
+      stock: "STK000004",
+      color: "Silver",
+      availableDate: DAY,
+    };
+
+    const makeDefinition = (maxPagesPerChunk: number): SourceDefinition<DemoRow> => ({
+      source: "rustyhook",
+      yards: { kind: "static", yards: [yard.def] },
+      site: {
+        baseUrl: "https://rustyhook.test",
+        platform: "test-multi-page",
+        transport: "http",
+        limits: {
+          spacingMs: documentedOverride(0, "Test fixture needs zero spacing."),
+          maxPagesPerChunk: documentedOverride(
+            maxPagesPerChunk,
+            "Force multi-chunk boundary for resume test.",
+          ),
+        },
+      },
+      start: () => ({
+        pages: [
+          {
+            key: "page-1",
+            kind: "listing",
+            url: "https://rustyhook.test/p1",
+            expectedMime: "application/json",
+            yardCode: yard.def.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+      read: (_page, body) => {
+        const payload = Schema.decodeUnknownSync(DemoPageJson)(body.body);
+
+        return {
+          cars: payload.rows.map((row) => ({
+            yardCode: yard.def.code,
+            identityKey: row.vin,
+            row,
+          })),
+          ...(payload.nextUrl && payload.nextKey
+            ? {
+                next: [
+                  {
+                    key: payload.nextKey,
+                    kind: "listing" as const,
+                    url: payload.nextUrl,
+                    expectedMime: "application/json" as const,
+                    yardCode: yard.def.code,
+                  },
+                ],
+              }
+            : undefined),
+        };
+      },
+      toVehicle: (row, y) =>
+        VehicleResult.accepted({
+          source: "rustyhook",
+          vin: row.vin,
+          year: row.year,
+          make: row.make,
+          model: row.model,
+          color: row.color,
+          stockNumber: row.stock,
+          imageUrl: null,
+          availableDate: row.availableDate,
+          locationCode: y.code,
+          locationName: y.name,
+          locationCity: y.city,
+          state: y.stateName,
+          stateAbbr: y.state,
+          lat: y.lat ?? 41.52,
+          lng: y.lng ?? -88.05,
+          section: null,
+          row: "A1",
+          space: null,
+          detailsUrl: y.websiteUrl,
+          partsUrl: null,
+          pricesUrl: null,
+          engine: null,
+          trim: null,
+          transmission: null,
+        }),
+    });
+
+    const pagesByUrl = new Map<string, string>([
+      [
+        "https://rustyhook.test/p1",
+        JSON.stringify({
+          rows: [page1Row],
+          nextKey: "page-2",
+          nextUrl: "https://rustyhook.test/p2",
+        }),
+      ],
+      [
+        "https://rustyhook.test/p2",
+        JSON.stringify({
+          rows: [page2Row],
+          nextKey: "page-3",
+          nextUrl: "https://rustyhook.test/p3",
+        }),
+      ],
+      [
+        "https://rustyhook.test/p3",
+        JSON.stringify({
+          rows: [page3Row],
+        }),
+      ],
+    ]);
+
+    // 1. Multi-chunk run: tick 1 Continue (soft deadline) -> tick 2 Defer (429) -> tick 3 Complete.
+    const multiDb = PgliteClient.layer({});
+    const multiR2 = createMemoryR2Bucket();
+    let p2Attempts = 0;
+
+    const multiAdapter: TransportAdapter = {
+      kind: "http",
+      name: "multi-test-http",
+      send: (req) => {
+        if (req.url === "https://rustyhook.test/p2" && p2Attempts === 0) {
+          p2Attempts += 1;
+
+          return Effect.succeed({
+            status: 429,
+            finalUrl: req.url,
+            headers: { "retry-after": "120", "content-type": "text/plain" },
+            body: "Rate limited",
+            bytes: 12,
+          } satisfies TransportRawResponse);
+        }
+
+        const body = pagesByUrl.get(req.url) ?? "";
+
+        return Effect.succeed({
+          status: 200,
+          finalUrl: req.url,
+          headers: { "content-type": "application/json" },
+          body,
+          bytes: Buffer.byteLength(body),
+        } satisfies TransportRawResponse);
+      },
+    };
+
+    const multiResult = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        yield* seedYardWithVehicles({ yard: yard.census, vehicles: priorVehicles });
+        yield* seedSourceCensusBaseline({
+          source: "rustyhook",
+          runId: "seed-rustyhook",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: priorVehicles.length,
+          sha256: "a".repeat(64),
+          yards: [{ code: yard.def.code, accepted: priorVehicles.length }],
+        });
+
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+        const progressStore = createProgressStore(multiR2.bucket);
+        const registered = registerEngineSource(makeDefinition(1));
+
+        const makeRunner = () =>
+          createUnifiedEngineChunkRunner({
+            registered,
+            bucket: multiR2.bucket,
+            transports: createEngineTransportRegistry({ httpAdapter: multiAdapter }),
+            loadPriorRun: () =>
+              loadEnginePriorRunSnapshot("rustyhook").pipe(Effect.provide(dbLayer)),
+            sleep: () => Effect.void,
+          });
+
+        // Tick 1: Continue -> hits immediate soft deadline -> checkpoint saved, 0 failed_attempts.
+        const tick1: SourceRunOutcome = yield* runSourceDailyIngestion({
+          source: "rustyhook",
+          day: DAY,
+          runId: "run-tick-1",
+          runner: makeRunner(),
+          deadlineMs: NOW_MS - 1,
+          progressStore,
+          engineValidated: true,
+        });
+
+        const [dayAfterTick1] = yield* listSourceDays(DAY);
+        const r2KeysAfterTick1 = multiR2.keys();
+
+        // Advance past 15s resume delay in ingestion_source_day so tick 2 can claim immediately.
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET last_started_at = last_started_at - 60000, last_completed_at = last_completed_at - 60000
+          WHERE source = 'rustyhook' AND day = ${DAY}::date`;
+
+        // Tick 2: hits 429 on page 2 -> Defer -> checkpoint saved with cooldown, 0 failed_attempts.
+        const tick2: SourceRunOutcome = yield* runSourceDailyIngestion({
+          source: "rustyhook",
+          day: DAY,
+          runId: "run-tick-2",
+          runner: makeRunner(),
+          progressStore,
+          engineValidated: true,
+        });
+
+        const [dayAfterTick2] = yield* listSourceDays(DAY);
+
+        // Advance past 120s cooldown so tick 3 can claim immediately.
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET last_started_at = last_started_at - 300000, last_completed_at = last_completed_at - 300000
+          WHERE source = 'rustyhook' AND day = ${DAY}::date`;
+
+        // Tick 3: resumes from saved R2 cursor & parts -> Complete -> publishes cleanly!
+        const tick3: SourceRunOutcome = yield* runSourceDailyIngestion({
+          source: "rustyhook",
+          day: DAY,
+          runId: "run-tick-3",
+          runner: makeRunner(),
+          progressStore,
+          engineValidated: true,
+        });
+
+        const r2KeysAfterPublish = multiR2.keys();
+
+        const liveRows = yield* sql<{ vin: string; make: string; model: string }>`
+          SELECT vin, make, model FROM inventory.vehicle
+          WHERE source = 'rustyhook' AND missing_since_at IS NULL
+          ORDER BY vin`;
+
+        return {
+          tick1,
+          dayAfterTick1,
+          r2KeysAfterTick1,
+          tick2,
+          dayAfterTick2,
+          tick3,
+          r2KeysAfterPublish,
+          liveRows,
+        };
+      }).pipe(Effect.provide(multiDb)),
+    );
+
+    expect(multiResult.tick1.status).toBe("held");
+    expect(multiResult.tick1.error).toBe(CHECKPOINT_RESUME_ERROR);
+    expect(multiResult.dayAfterTick1?.failedAttempts).toBe(0);
+    expect(
+      multiResult.r2KeysAfterTick1.some((k) =>
+        k.startsWith(`engine-parts/${DAY}/rustyhook/run-tick-1/`),
+      ),
+    ).toBe(true);
+
+    expect(multiResult.tick2.status).toBe("held");
+    expect(isCheckpointResumeError(multiResult.tick2.error ?? null)).toBe(true);
+    expect(multiResult.dayAfterTick2?.failedAttempts).toBe(0);
+
+    expect(multiResult.tick3.status).toBe("published");
+    expect(multiResult.tick3.accepted).toBe(3);
+
+    // All engine-parts/ and progress/ keys are cleaned up after publish.
+    expect(
+      multiResult.r2KeysAfterPublish.filter((k) => k.startsWith(`engine-parts/${DAY}/rustyhook/`)),
+    ).toEqual([]);
+
+    // 2. Single-chunk run: must publish identical live DB state.
+    const singleDb = PgliteClient.layer({});
+    const singleR2 = createMemoryR2Bucket();
+
+    const singleAdapter: TransportAdapter = {
+      kind: "http",
+      name: "single-test-http",
+      send: (req) => {
+        const body = pagesByUrl.get(req.url) ?? "";
+
+        return Effect.succeed({
+          status: 200,
+          finalUrl: req.url,
+          headers: { "content-type": "application/json" },
+          body,
+          bytes: Buffer.byteLength(body),
+        } satisfies TransportRawResponse);
+      },
+    };
+
+    const singleRows = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        yield* seedYardWithVehicles({ yard: yard.census, vehicles: priorVehicles });
+        yield* seedSourceCensusBaseline({
+          source: "rustyhook",
+          runId: "seed-rustyhook",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: priorVehicles.length,
+          sha256: "a".repeat(64),
+          yards: [{ code: yard.def.code, accepted: priorVehicles.length }],
+        });
+
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+        const runner = createUnifiedEngineChunkRunner({
+          registered: registerEngineSource(makeDefinition(10)),
+          bucket: singleR2.bucket,
+          transports: createEngineTransportRegistry({ httpAdapter: singleAdapter }),
+          loadPriorRun: () => loadEnginePriorRunSnapshot("rustyhook").pipe(Effect.provide(dbLayer)),
+          sleep: () => Effect.void,
+        });
+
+        const outcome = yield* runSourceDailyIngestion({
+          source: "rustyhook",
+          day: DAY,
+          runId: "run-single-1",
+          runner,
+          progressStore: createProgressStore(singleR2.bucket),
+          engineValidated: true,
+        });
+
+        expect(outcome.status).toBe("published");
+
+        return yield* sql<{ vin: string; make: string; model: string }>`
+          SELECT vin, make, model FROM inventory.vehicle
+          WHERE source = 'rustyhook' AND missing_since_at IS NULL
+          ORDER BY vin`;
+      }).pipe(Effect.provide(singleDb)),
+    );
+
+    expect(multiResult.liveRows).toEqual(singleRows);
+  });
+
+  test("AcceptedYard publishes cleanly, KeptYard preserves prior inventory with 0 departures, and partial-yard keptVehicles preserve kept cars without false departures", async () => {
+    const yardA = makeTestYard("rustyhook", "yard-a", "Yard A");
+    const yardB = makeTestYard("rustyhook", "yard-b", "Yard B");
+
+    const priorA = [
+      makeTestVehicle("rustyhook", yardA.census, makeValidVin("1YARDA", 1), 1, {
+        make: "Ford",
+        model: "Focus",
+      }),
+      makeTestVehicle("rustyhook", yardA.census, makeValidVin("1YARDA", 2), 2, {
+        make: "Ford",
+        model: "Focus",
+      }),
+      makeTestVehicle("rustyhook", yardA.census, makeValidVin("1YARDA", 3), 3, {
+        make: "Ford",
+        model: "Focus",
+      }),
+      makeTestVehicle("rustyhook", yardA.census, makeValidVin("1YARDA", 4), 4, {
+        make: "Ford",
+        model: "Focus",
+      }),
+      makeTestVehicle("rustyhook", yardA.census, makeValidVin("1YARDA", 5), 5, {
+        make: "Honda",
+        model: "Civic",
+      }),
+    ];
+
+    const priorB = [
+      makeTestVehicle("rustyhook", yardB.census, makeValidVin("1YARDB", 1), 11),
+      makeTestVehicle("rustyhook", yardB.census, makeValidVin("1YARDB", 2), 12),
+    ];
+
+    const definition: SourceDefinition<DemoRow> = {
+      source: "rustyhook",
+      yards: { kind: "static", yards: [yardA.def, yardB.def] },
+      site: {
+        baseUrl: "https://multi-yard.test",
+        platform: "test-multi-yard",
+        transport: "http",
+        limits: {
+          spacingMs: documentedOverride(0, "Test fixture needs zero spacing."),
+        },
+      },
+      start: () => ({
+        pages: [
+          {
+            key: "a-root",
+            kind: "directory",
+            url: "https://multi-yard.test/a/root",
+            expectedMime: "application/json",
+            yardCode: yardA.def.code,
+          },
+          {
+            key: "b-root",
+            kind: "owner-guard",
+            url: "https://multi-yard.test/b/root",
+            expectedMime: "application/json",
+            yardCode: yardB.def.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+      read: (page, body) => {
+        if (page.key === "a-root") {
+          return {
+            next: [
+              {
+                key: "a-ford",
+                kind: "listing",
+                url: "https://multi-yard.test/a/ford",
+                expectedMime: "application/json",
+                yardCode: yardA.def.code,
+                slice: { key: "ford", make: "Ford", advertisedCount: 4 },
+              },
+              {
+                key: "a-honda",
+                kind: "listing",
+                url: "https://multi-yard.test/a/honda",
+                expectedMime: "application/json",
+                yardCode: yardA.def.code,
+                slice: { key: "honda", make: "Honda", advertisedCount: 1 },
+              },
+            ],
+          };
+        }
+
+        if (page.key === "b-root") {
+          return {
+            yardGuardFailure: {
+              yardCode: yardB.def.code,
+              reason: "owner-or-config-changed",
+              detail: "Yard B temporarily moved to maintenance page.",
+            },
+          };
+        }
+
+        if (page.key === "a-honda") {
+          return {
+            unreadable: {
+              yardCode: yardA.def.code,
+              sliceKey: "honda",
+              make: "Honda",
+              reason: "Honda slice returned corrupted table.",
+              advertisedCount: 1,
+            },
+          };
+        }
+
+        const rows = Schema.decodeUnknownSync(DemoRowsJson)(body.body);
+
+        return {
+          cars: rows.map((row) => ({
+            yardCode: yardA.def.code,
+            identityKey: row.vin,
+            row,
+          })),
+          claimedTotal: { scope: "slice", count: rows.length },
+        };
+      },
+      toVehicle: (row, y) =>
+        VehicleResult.accepted({
+          source: "rustyhook",
+          vin: row.vin,
+          year: row.year,
+          make: row.make,
+          model: row.model,
+          color: row.color,
+          stockNumber: row.stock,
+          imageUrl: null,
+          availableDate: row.availableDate,
+          locationCode: y.code,
+          locationName: y.name,
+          locationCity: y.city,
+          state: y.stateName,
+          stateAbbr: y.state,
+          lat: y.lat ?? 41.52,
+          lng: y.lng ?? -88.05,
+          section: null,
+          row: "A1",
+          space: null,
+          detailsUrl: y.websiteUrl,
+          partsUrl: null,
+          pricesUrl: null,
+          engine: null,
+          trim: null,
+          transmission: null,
+        }),
+    };
+
+    const fordRows: DemoRow[] = [1, 2, 3, 4].map((i) => ({
+      vin: makeValidVin("1YARDA", i),
+      year: 2016,
+      make: "Ford",
+      model: "Focus",
+      stock: `STK${String(i).padStart(6, "0")}`,
+      color: "Blue",
+      availableDate: DAY,
+    }));
+
+    const adapter: TransportAdapter = {
+      kind: "http",
+      name: "multi-yard-http",
+      send: (req) => {
+        const body =
+          req.url === "https://multi-yard.test/a/ford" ? JSON.stringify(fordRows) : '{"ok":true}';
+
+        return Effect.succeed({
+          status: 200,
+          finalUrl: req.url,
+          headers: { "content-type": "application/json" },
+          body,
+          bytes: Buffer.byteLength(body),
+        } satisfies TransportRawResponse);
+      },
+    };
+
+    const db = PgliteClient.layer({});
+    const r2 = createMemoryR2Bucket();
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        yield* seedYardWithVehicles({ yard: yardA.census, vehicles: priorA });
+        yield* seedYardWithVehicles({ yard: yardB.census, vehicles: priorB });
+        yield* seedSourceCensusBaseline({
+          source: "rustyhook",
+          runId: "seed-multi",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: priorA.length + priorB.length,
+          sha256: "b".repeat(64),
+          yards: [
+            { code: yardA.def.code, accepted: priorA.length },
+            { code: yardB.def.code, accepted: priorB.length },
+          ],
+        });
+
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+        const runner = createUnifiedEngineChunkRunner({
+          registered: registerEngineSource(definition),
+          bucket: r2.bucket,
+          transports: createEngineTransportRegistry({ httpAdapter: adapter }),
+          loadPriorRun: () => loadEnginePriorRunSnapshot("rustyhook").pipe(Effect.provide(dbLayer)),
+          sleep: () => Effect.void,
+        });
+
+        const outcome: SourceRunOutcome = yield* runSourceDailyIngestion({
+          source: "rustyhook",
+          day: DAY,
+          runId: "run-multi-yard",
+          runner,
+          progressStore: createProgressStore(r2.bucket),
+          engineValidated: true,
+        });
+
+        const liveVehicles = yield* sql<{ vin: string; location_code: string }>`
+          SELECT vin, location_code FROM inventory.vehicle
+          WHERE source = 'rustyhook' AND missing_since_at IS NULL
+          ORDER BY location_code, vin`;
+
+        const departures = yield* sql<{ vin: string; location_code: string }>`
+          SELECT vin, location_code FROM inventory.vehicle_departure
+          WHERE source = 'rustyhook'`;
+
+        const publishedYards = yield* sql<{ code: string; disposition: string }>`
+          SELECT code, disposition FROM inventory.source_census_published_yard
+          WHERE source = 'rustyhook' AND day = ${DAY}::date
+          ORDER BY code`;
+
+        return { outcome, liveVehicles, departures, publishedYards };
+      }).pipe(Effect.provide(db)),
+    );
+
+    expect(result.outcome.status).toBe("published");
+    expect(result.outcome.accepted).toBe(4);
+    expect(result.publishedYards).toEqual([
+      { code: "yard-a", disposition: "accepted" },
+      { code: "yard-b", disposition: "preserved" },
+    ]);
+
+    // Yard A's 4 read Fords + 1 kept Honda + Yard B's 2 preserved cars all stay live!
+    expect(result.liveVehicles).toHaveLength(7);
+    expect(result.liveVehicles.some((v) => v.vin === makeValidVin("1YARDA", 5))).toBe(true);
+    expect(result.liveVehicles.filter((v) => v.location_code === "yard-b")).toHaveLength(2);
+    expect(result.departures).toEqual([]);
+  });
+
+  test("engine-validated small-yard drop (21 -> 4) and elevated rejection ratio (11.3%) publish cleanly while Failed preserves prior inventory and increments failed_attempts", async () => {
+    // Case A: rustyhook genuine small-yard drop 21 -> 4 (< 50 prior, below legacy floor 8 and legacy 50% floor 10).
+    const rustyYard = makeTestYard("rustyhook", "rustyhook", "Rusty Hook");
+
+    const prior21 = Array.from({ length: 21 }, (_, idx) =>
+      makeTestVehicle("rustyhook", rustyYard.census, makeValidVin("1SMALL", idx + 1), idx + 1),
+    );
+
+    const dropDef: SourceDefinition<DemoRow> = {
+      source: "rustyhook",
+      yards: { kind: "static", yards: [rustyYard.def] },
+      site: {
+        baseUrl: "https://rusty.test",
+        platform: "test-small",
+        transport: "http",
+        limits: { spacingMs: documentedOverride(0, "Test fixture spacing.") },
+      },
+      start: () => ({
+        pages: [
+          {
+            key: "list",
+            kind: "listing",
+            url: "https://rusty.test/list",
+            expectedMime: "application/json",
+            yardCode: rustyYard.def.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+      read: (_page, body) => {
+        const rows = Schema.decodeUnknownSync(DemoRowsJson)(body.body);
+
+        return {
+          cars: rows.map((row) => ({ yardCode: rustyYard.def.code, identityKey: row.vin, row })),
+          claimedTotal: { scope: "yard", count: rows.length },
+        };
+      },
+      toVehicle: (row, y) =>
+        VehicleResult.accepted({
+          source: "rustyhook",
+          vin: row.vin,
+          year: row.year,
+          make: row.make,
+          model: row.model,
+          color: row.color,
+          stockNumber: row.stock,
+          imageUrl: null,
+          availableDate: row.availableDate,
+          locationCode: y.code,
+          locationName: y.name,
+          locationCity: y.city,
+          state: y.stateName,
+          stateAbbr: y.state,
+          lat: y.lat ?? 41.52,
+          lng: y.lng ?? -88.05,
+          section: null,
+          row: "A1",
+          space: null,
+          detailsUrl: y.websiteUrl,
+          partsUrl: null,
+          pricesUrl: null,
+          engine: null,
+          trim: null,
+          transmission: null,
+        }),
+    };
+
+    const fourRows: DemoRow[] = [1, 2, 3, 4].map((i) => ({
+      vin: makeValidVin("1SMALL", i),
+      year: 2016,
+      make: "Ford",
+      model: "Focus",
+      stock: `STK${String(i).padStart(6, "0")}`,
+      color: "Blue",
+      availableDate: DAY,
+    }));
+
+    const rustyDb = PgliteClient.layer({});
+    const rustyR2 = createMemoryR2Bucket();
+
+    const rustyOutcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        yield* seedYardWithVehicles({ yard: rustyYard.census, vehicles: prior21 });
+        yield* seedSourceCensusBaseline({
+          source: "rustyhook",
+          runId: "seed-rusty-21",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: 21,
+          sha256: "c".repeat(64),
+          yards: [{ code: rustyYard.def.code, accepted: 21 }],
+        });
+
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+        const runner = createUnifiedEngineChunkRunner({
+          registered: registerEngineSource(dropDef),
+          bucket: rustyR2.bucket,
+          transports: createEngineTransportRegistry({
+            httpAdapter: {
+              kind: "http",
+              name: "rusty-http",
+              send: (req) => {
+                const body = JSON.stringify(fourRows);
+
+                return Effect.succeed({
+                  status: 200,
+                  finalUrl: req.url,
+                  headers: { "content-type": "application/json" },
+                  body,
+                  bytes: Buffer.byteLength(body),
+                });
+              },
+            },
+          }),
+          loadPriorRun: () => loadEnginePriorRunSnapshot("rustyhook").pipe(Effect.provide(dbLayer)),
+          sleep: () => Effect.void,
+        });
+
+        const outcome: SourceRunOutcome = yield* runSourceDailyIngestion({
+          source: "rustyhook",
+          day: DAY,
+          runId: "run-rusty-4",
+          runner,
+          progressStore: createProgressStore(rustyR2.bucket),
+          engineValidated: true,
+        });
+
+        return outcome;
+      }).pipe(Effect.provide(rustyDb)),
+    );
+
+    expect(rustyOutcome.status).toBe("published");
+    expect(rustyOutcome.accepted).toBe(4);
+
+    // Case B: alshned with 11.3% rejected rows (11 rejected out of 97 -> 11.34% > legacy 10%, within engine's 30% notReadMaxRatio).
+    const alshnedYard = makeTestYard("alshned", "bristol", "Al's & Ed's Bristol");
+
+    const priorAlshned = Array.from({ length: 86 }, (_, idx) =>
+      makeTestVehicle("alshned", alshnedYard.census, makeValidVin("1ALSHN", idx + 1), idx + 1),
+    );
+
+    const alshnedDef: SourceDefinition<DemoRow> = {
+      source: "alshned",
+      yards: { kind: "static", yards: [alshnedYard.def] },
+      site: {
+        baseUrl: "https://alshned.test",
+        platform: "test-alshned",
+        transport: "http",
+        limits: { spacingMs: documentedOverride(0, "Test fixture spacing.") },
+      },
+      start: () => ({
+        pages: [
+          {
+            key: "list",
+            kind: "listing",
+            url: "https://alshned.test/list",
+            expectedMime: "application/json",
+            yardCode: alshnedYard.def.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+      read: (_page, body) => {
+        const parsed = Schema.decodeUnknownSync(DemoRejectedPageJson)(body.body);
+
+        return {
+          cars: parsed.rows.map((row) => ({
+            yardCode: alshnedYard.def.code,
+            identityKey: row.vin,
+            row,
+          })),
+          rejected: Array.from({ length: parsed.rejectedCount }, (_, i) => ({
+            yardCode: alshnedYard.def.code,
+            vin: null,
+            reason: `missing-vin-${i}`,
+          })),
+        };
+      },
+      toVehicle: (row, y) =>
+        VehicleResult.accepted({
+          source: "alshned",
+          vin: row.vin,
+          year: row.year,
+          make: row.make,
+          model: row.model,
+          color: row.color,
+          stockNumber: row.stock,
+          imageUrl: null,
+          availableDate: row.availableDate,
+          locationCode: y.code,
+          locationName: y.name,
+          locationCity: y.city,
+          state: y.stateName,
+          stateAbbr: y.state,
+          lat: y.lat ?? 41.52,
+          lng: y.lng ?? -88.05,
+          section: null,
+          row: "A1",
+          space: null,
+          detailsUrl: y.websiteUrl,
+          partsUrl: null,
+          pricesUrl: null,
+          engine: null,
+          trim: null,
+          transmission: null,
+        }),
+    };
+
+    const alshnedDb = PgliteClient.layer({});
+    const alshnedR2 = createMemoryR2Bucket();
+
+    const alshnedOutcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        yield* seedYardWithVehicles({ yard: alshnedYard.census, vehicles: priorAlshned });
+        yield* seedSourceCensusBaseline({
+          source: "alshned",
+          runId: "seed-alshned",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: 86,
+          sha256: "d".repeat(64),
+          yards: [{ code: alshnedYard.def.code, accepted: 86 }],
+        });
+
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+        const runner = createUnifiedEngineChunkRunner({
+          registered: registerEngineSource(alshnedDef),
+          bucket: alshnedR2.bucket,
+          transports: createEngineTransportRegistry({
+            httpAdapter: {
+              kind: "http",
+              name: "alshned-http",
+              send: (req) => {
+                const body = JSON.stringify({
+                  rows: priorAlshned.map((v, i) => ({
+                    vin: v.vin,
+                    year: v.year,
+                    make: v.make,
+                    model: v.model,
+                    stock: v.stockNumber ?? `STK${i}`,
+                    color: v.color,
+                    availableDate: DAY,
+                  })),
+                  rejectedCount: 11,
+                });
+
+                return Effect.succeed({
+                  status: 200,
+                  finalUrl: req.url,
+                  headers: { "content-type": "application/json" },
+                  body,
+                  bytes: Buffer.byteLength(body),
+                });
+              },
+            },
+          }),
+          loadPriorRun: () => loadEnginePriorRunSnapshot("alshned").pipe(Effect.provide(dbLayer)),
+          sleep: () => Effect.void,
+        });
+
+        const outcome: SourceRunOutcome = yield* runSourceDailyIngestion({
+          source: "alshned",
+          day: DAY,
+          runId: "run-alshned-11pct",
+          runner,
+          progressStore: createProgressStore(alshnedR2.bucket),
+          engineValidated: true,
+        });
+
+        return outcome;
+      }).pipe(Effect.provide(alshnedDb)),
+    );
+
+    expect(alshnedOutcome.status).toBe("published");
+    expect(alshnedOutcome.accepted).toBe(86);
+
+    // Case C: Failed outcome preserves prior inventory, does not advance checkpoint, increments failed_attempts, cleans up R2.
+    const failDb = PgliteClient.layer({});
+    const failR2 = createMemoryR2Bucket();
+
+    const failDef: SourceDefinition<DemoRow> = {
+      ...dropDef,
+      read: () => ({
+        yardGuardFailure: {
+          yardCode: rustyYard.def.code,
+          reason: "owner-or-config-changed",
+          detail: "Site ownership header changed unexpectedly.",
+        },
+      }),
+    };
+
+    const failCheck = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        yield* seedYardWithVehicles({ yard: rustyYard.census, vehicles: prior21 });
+        yield* seedSourceCensusBaseline({
+          source: "rustyhook",
+          runId: "seed-fail",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: 21,
+          sha256: "e".repeat(64),
+          yards: [{ code: rustyYard.def.code, accepted: 21 }],
+        });
+
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+        const runner = createUnifiedEngineChunkRunner({
+          registered: registerEngineSource(failDef),
+          bucket: failR2.bucket,
+          transports: createEngineTransportRegistry({
+            httpAdapter: {
+              kind: "http",
+              name: "fail-http",
+              send: (req) =>
+                Effect.succeed({
+                  status: 200,
+                  finalUrl: req.url,
+                  headers: { "content-type": "application/json" },
+                  body: "{}",
+                  bytes: 2,
+                }),
+            },
+          }),
+          loadPriorRun: () => loadEnginePriorRunSnapshot("rustyhook").pipe(Effect.provide(dbLayer)),
+          sleep: () => Effect.void,
+        });
+
+        const outcome = yield* runSourceDailyIngestion({
+          source: "rustyhook",
+          day: DAY,
+          runId: "run-rusty-fail",
+          runner,
+          progressStore: createProgressStore(failR2.bucket),
+          engineValidated: true,
+        });
+
+        const [dayRow] = yield* listSourceDays(DAY);
+
+        const [liveCount] = yield* sql<{ n: number }>`
+          SELECT count(*)::integer AS n FROM inventory.vehicle
+          WHERE source = 'rustyhook' AND missing_since_at IS NULL`;
+
+        return { outcome, dayRow, liveCount: liveCount?.n ?? 0, r2Keys: failR2.keys() };
+      }).pipe(Effect.provide(failDb)),
+    );
+
+    expect(failCheck.outcome.status).toBe("held");
+    expect(failCheck.dayRow?.failedAttempts).toBe(1);
+    expect(failCheck.liveCount).toBe(21);
+    expect(failCheck.r2Keys.filter((k) => k.startsWith("engine-parts/"))).toEqual([]);
+  });
+
+  test("20% publication drop guard (prior >= 50) remains active for engine-validated large-yard drops", async () => {
+    const yard = makeTestYard("rustyhook", "rustyhook", "Rusty Hook Large");
+
+    const prior60 = Array.from({ length: 60 }, (_, idx) =>
+      makeTestVehicle("rustyhook", yard.census, makeValidVin("1GUARD", idx + 1), idx + 1),
+    );
+
+    // Drop 60 -> 40 (33.3% > 20% guard threshold for 1-day-old publish).
+    const fortyRows: DemoRow[] = Array.from({ length: 40 }, (_, idx) => ({
+      vin: makeValidVin("1GUARD", idx + 1),
+      year: 2016,
+      make: "Ford",
+      model: "Focus",
+      stock: `STK${String(idx + 1).padStart(6, "0")}`,
+      color: "Blue",
+      availableDate: DAY,
+    }));
+
+    const def: SourceDefinition<DemoRow> = {
+      source: "rustyhook",
+      yards: { kind: "static", yards: [yard.def] },
+      site: {
+        baseUrl: "https://guard.test",
+        platform: "test-guard",
+        transport: "http",
+        limits: { spacingMs: documentedOverride(0, "Test fixture spacing.") },
+      },
+      start: () => ({
+        pages: [
+          {
+            key: "list",
+            kind: "listing",
+            url: "https://guard.test/list",
+            expectedMime: "application/json",
+            yardCode: yard.def.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+      read: (_page, body) => {
+        const rows = Schema.decodeUnknownSync(DemoRowsJson)(body.body);
+
+        return {
+          cars: rows.map((row) => ({ yardCode: yard.def.code, identityKey: row.vin, row })),
+          claimedTotal: { scope: "yard", count: rows.length },
+        };
+      },
+      toVehicle: (row, y) =>
+        VehicleResult.accepted({
+          source: "rustyhook",
+          vin: row.vin,
+          year: row.year,
+          make: row.make,
+          model: row.model,
+          color: row.color,
+          stockNumber: row.stock,
+          imageUrl: null,
+          availableDate: row.availableDate,
+          locationCode: y.code,
+          locationName: y.name,
+          locationCity: y.city,
+          state: y.stateName,
+          stateAbbr: y.state,
+          lat: y.lat ?? 41.52,
+          lng: y.lng ?? -88.05,
+          section: null,
+          row: "A1",
+          space: null,
+          detailsUrl: y.websiteUrl,
+          partsUrl: null,
+          pricesUrl: null,
+          engine: null,
+          trim: null,
+          transmission: null,
+        }),
+    };
+
+    const db = PgliteClient.layer({});
+    const r2 = createMemoryR2Bucket();
+    const recentPriorAt = NOW_MS - 20 * 60 * 60 * 1000;
+
+    const guarded = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        yield* seedYardWithVehicles({
+          yard: yard.census,
+          vehicles: prior60,
+          priorPublishedAt: recentPriorAt,
+        });
+        yield* seedSourceCensusBaseline({
+          source: "rustyhook",
+          runId: "seed-guard-60",
+          publishedAt: recentPriorAt - 86_400_000,
+          accepted: 60,
+          sha256: "f".repeat(64),
+          yards: [{ code: yard.def.code, accepted: 60 }],
+        });
+
+        const sql = yield* SqlClient.SqlClient;
+        // Record a recent committed publication (1 day ago) so the 20% 1-day drop guard applies.
+        const prevDay = new Date(recentPriorAt).toISOString().slice(0, 10);
+        yield* sql`INSERT INTO inventory.source_census(source, day, run_id, closure_sha256, plan, receipt)
+          VALUES('rustyhook', ${prevDay}::date, 'prev-60', ${"f".repeat(64)},
+            ${JSON.stringify({ ordinaryClock: { commitStartedAt: recentPriorAt, publishedAt: recentPriorAt } })}::jsonb,
+            ${JSON.stringify({ source: "rustyhook", day: prevDay, runId: "prev-60", closureSha256: "f".repeat(64), accepted: 60, observed: 60, yards: 1, committedAt: recentPriorAt })}::jsonb)`;
+        yield* sql`INSERT INTO inventory.source_census_published_yard(source, day, run_id, code, disposition, accepted, observed)
+          VALUES('rustyhook', ${prevDay}::date, 'prev-60', 'rustyhook', 'accepted', 60, 60)`;
+
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+        const runner = createUnifiedEngineChunkRunner({
+          registered: registerEngineSource(def),
+          bucket: r2.bucket,
+          transports: createEngineTransportRegistry({
+            httpAdapter: {
+              kind: "http",
+              name: "guard-http",
+              send: (req) => {
+                const body = JSON.stringify(fortyRows);
+
+                return Effect.succeed({
+                  status: 200,
+                  finalUrl: req.url,
+                  headers: { "content-type": "application/json" },
+                  body,
+                  bytes: Buffer.byteLength(body),
+                });
+              },
+            },
+          }),
+          loadPriorRun: () => loadEnginePriorRunSnapshot("rustyhook").pipe(Effect.provide(dbLayer)),
+          sleep: () => Effect.void,
+        });
+
+        const outcome: SourceRunOutcome = yield* runSourceDailyIngestion({
+          source: "rustyhook",
+          day: DAY,
+          runId: "run-guard-drop",
+          runner,
+          progressStore: createProgressStore(r2.bucket),
+          engineValidated: true,
+        });
+
+        const [liveCount] = yield* sql<{ n: number }>`
+          SELECT count(*)::integer AS n FROM inventory.vehicle
+          WHERE source = 'rustyhook' AND missing_since_at IS NULL`;
+
+        return { outcome, liveCount: liveCount?.n ?? 0 };
+      }).pipe(Effect.provide(db)),
+    );
+
+    expect(guarded.outcome.status).toBe("rejected");
+    expect(guarded.outcome.error).toContain("per-yard drop guard");
+    expect(guarded.liveCount).toBe(60);
+  });
+
+  test("joliet end-to-end fixture runs through the unified engine host bridge into PGlite with exact yard code, normalization, and departure tracking", async () => {
+    const jolietYard: CensusYard = {
+      source: "joliet",
+      code: "joliet",
+      name: "Joliet U-Pull-It",
+      operator: "Joliet U-Pull-It",
+      address: "1014 E. Washington Street",
+      city: "Joliet",
+      state: "IL",
+      postalCode: "60433",
+      lat: 41.5224678,
+      lng: -88.0560742,
+      websiteUrl: "https://www.jolietupullit.com/inventory",
+      phone: "815-723-3011",
+      email: "jolietupullit@gmail.com",
+    };
+
+    const departedVin = "1G1ZT53806F100009";
+    const continuingVin = "1FAHP2J89EG117594";
+    const arrivingVin = "19XFB2F59FE000001";
+
+    const priorVehicles = [
+      makeTestVehicle("joliet", jolietYard, continuingVin, 75102, {
+        year: 2014,
+        make: "Ford",
+        model: "Taurus",
+        color: "Blue",
+        row: "98",
+        availableDate: "2026-08-19",
+      }),
+      makeTestVehicle("joliet", jolietYard, departedVin, 75100, {
+        year: 2006,
+        make: "Chevrolet",
+        model: "Malibu",
+        color: "White",
+        row: "10",
+        availableDate: "2026-08-10",
+      }),
+    ];
+
+    const configJson = JSON.stringify({
+      success: true,
+      yard_info: { yard_id: "joliet_u_pull_it", status: "active" },
+    });
+
+    const html = [
+      "<!doctype html><html><body>",
+      "<footer>Joliet U-Pull-It 1014 E. Washington Street Joliet, IL 60433 (815) 723-3011</footer>",
+      '<table class="table table-parts"><thead><tr>',
+      "<th>Year</th><th>Make</th><th>Model</th><th>Stock#</th><th>Vehicle Row</th><th>Date Set in Yard</th>",
+      "</tr></thead><tbody>",
+      "<tr><td>2014</td><td>FORD</td><td>TAURUS</td><td>STK075102</td><td>99</td><td>08.19.26</td></tr>",
+      "<tr><td>2015</td><td>HONDA</td><td>CIVIC</td><td>STK075103</td><td>12</td><td>08.20.26</td></tr>",
+      "</tbody></table></body></html>",
+    ].join("");
+
+    const searchJson = JSON.stringify({
+      success: true,
+      match_count: 2,
+      matches: [
+        {
+          stock: "STK075102",
+          year: 2014,
+          yardLocation: "Joliet U-Pull-It",
+          sourceSystem: "crush",
+          vin: continuingVin,
+          make: "FORD",
+          model: "TAURUS",
+          color: "BURNT",
+          vehicleRow: "99",
+          dateAdded: `${DAY}T09:00:18.943`,
+        },
+        {
+          stock: "STK075103",
+          year: 2015,
+          yardLocation: "Joliet U-Pull-It",
+          sourceSystem: "crush",
+          vin: arrivingVin,
+          make: "HONDA",
+          model: "CIVIC",
+          color: "BLUE",
+          vehicleRow: "12",
+          dateAdded: `${DAY}T11:30:00.000`,
+        },
+      ],
+      search_criteria: {
+        yard_id: "joliet_u_pull_it",
+        year_min: 1886,
+        year_max: 2100,
+        make: null,
+        model: null,
+      },
+    });
+
+    const jolietProxyAdapter = createRemoteEngineFetchAdapter("proxy", (body) => {
+      const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+
+      const responseBody =
+        req.url === `${VINPLUS_API}/api/yard-info/joliet`
+          ? configJson
+          : req.url === "https://www.jolietupullit.com/inventory"
+            ? html
+            : searchJson;
+
+      const contentType =
+        req.url === "https://www.jolietupullit.com/inventory"
+          ? "text/html; charset=utf-8"
+          : "application/json";
+
+      return Effect.succeed({
+        status: 200,
+        text: JSON.stringify({
+          ok: true,
+          status: 200,
+          finalUrl: req.url,
+          headers: { "content-type": contentType },
+          setCookies: [],
+          body: responseBody,
+          bytes: Buffer.byteLength(responseBody),
+        }),
+      });
+    });
+
+    const db = PgliteClient.layer({});
+    const r2 = createMemoryR2Bucket();
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        yield* seedYardWithVehicles({ yard: jolietYard, vehicles: priorVehicles });
+        yield* seedSourceCensusBaseline({
+          source: "joliet",
+          runId: "seed-joliet",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: priorVehicles.length,
+          sha256: "1".repeat(64),
+          yards: [{ code: "joliet", accepted: priorVehicles.length }],
+        });
+
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+        const registered = getUnifiedEngineSource("joliet");
+        expect(registered).not.toBeNull();
+
+        if (registered === null) throw new Error("Expected joliet in UNIFIED_ENGINE_LIVE_SOURCES.");
+
+        const runner = createUnifiedEngineChunkRunner({
+          registered,
+          bucket: r2.bucket,
+          transports: createEngineTransportRegistry({ proxyAdapter: jolietProxyAdapter }),
+          loadPriorRun: () => loadEnginePriorRunSnapshot("joliet").pipe(Effect.provide(dbLayer)),
+          sleep: () => Effect.void,
+        });
+
+        const outcome: SourceRunOutcome = yield* runSourceDailyIngestion({
+          source: "joliet",
+          day: DAY,
+          runId: "run-joliet-e2e",
+          runner,
+          progressStore: createProgressStore(r2.bucket),
+          engineValidated: true,
+        });
+
+        const vehicles = yield* sql<{
+          vin: string;
+          location_code: string;
+          make: string;
+          model: string;
+          color: string | null;
+          row: string | null;
+          available_date: string | null;
+          missing_since_at: number | null;
+        }>`SELECT vin, location_code, make, model, color, "row", available_date, missing_since_at::float8 AS missing_since_at
+          FROM inventory.vehicle
+          WHERE source = 'joliet'
+          ORDER BY vin`;
+
+        const departures = yield* sql<{ vin: string; location_code: string }>`
+          SELECT vin, location_code FROM inventory.vehicle_departure
+          WHERE source = 'joliet'`;
+
+        const yards = yield* sql<{ code: string; name: string; state: string }>`
+          SELECT code, name, state FROM inventory.yard WHERE source = 'joliet'`;
+
+        return { outcome, vehicles, departures, yards, r2Keys: r2.keys() };
+      }).pipe(Effect.provide(db)),
+    );
+
+    expect(result.outcome.status).toBe("published");
+    expect(result.outcome.accepted).toBe(2);
+    expect(result.outcome.yards).toBe(1);
+
+    expect(result.yards).toEqual([{ code: "joliet", name: "Joliet U-Pull-It", state: "IL" }]);
+
+    const byVin = new Map(result.vehicles.map((v) => [v.vin, v]));
+    const taurus = byVin.get(continuingVin);
+    const civic = byVin.get(arrivingVin);
+    const malibu = byVin.get(departedVin);
+
+    // Continuing vehicle updated (row 98 -> 99, burnt color stripped -> null, still live).
+    expect(taurus?.location_code).toBe("joliet");
+    expect(taurus?.color).toBeNull();
+    expect(taurus?.row).toBe("99");
+    expect(taurus?.available_date).toBe(DAY);
+    expect(taurus?.missing_since_at).toBeNull();
+
+    // New arrival inserted cleanly.
+    expect(civic?.location_code).toBe("joliet");
+    expect(civic?.make).toBe("Honda");
+    expect(civic?.color).toBe("Blue");
+    expect(civic?.available_date).toBe(DAY);
+    expect(civic?.missing_since_at).toBeNull();
+
+    // Departed prior car marked missing and recorded in vehicle_departure.
+    expect(malibu?.missing_since_at).not.toBeNull();
+    expect(result.departures).toEqual([{ vin: departedVin, location_code: "joliet" }]);
+
+    // R2 engine parts cleaned up after publish.
+    expect(result.r2Keys.filter((k) => k.startsWith(`engine-parts/${DAY}/joliet/`))).toEqual([]);
+
+    // Confirm JOLIET_SOURCE transport contract matches routing.
+    expect(JOLIET_SOURCE.site.transport).toBe("proxy");
+  });
+
+  test("runDuePass routes joliet through unified engine container engineFetch (and stops slot) while leaving legacy sources on legacy runner", async () => {
+    const jolietYard: CensusYard = {
+      source: "joliet",
+      code: "joliet",
+      name: "Joliet U-Pull-It",
+      operator: "Joliet U-Pull-It",
+      address: "1014 E. Washington Street",
+      city: "Joliet",
+      state: "IL",
+      postalCode: "60433",
+      lat: 41.5224678,
+      lng: -88.0560742,
+      websiteUrl: "https://www.jolietupullit.com/inventory",
+      phone: "815-723-3011",
+      email: "jolietupullit@gmail.com",
+    };
+
+    const priorJoliet = [
+      makeTestVehicle("joliet", jolietYard, "1FAHP2J89EG117594", 75102, {
+        year: 2014,
+        make: "Ford",
+        model: "Taurus",
+        availableDate: "2026-08-19",
+      }),
+    ];
+
+    const configJson = JSON.stringify({
+      success: true,
+      yard_info: { yard_id: "joliet_u_pull_it", status: "active" },
+    });
+
+    const html = [
+      "<!doctype html><html><body>",
+      "<footer>Joliet U-Pull-It 1014 E. Washington Street Joliet, IL 60433 (815) 723-3011</footer>",
+      '<table class="table table-parts"><thead><tr>',
+      "<th>Year</th><th>Make</th><th>Model</th><th>Stock#</th><th>Vehicle Row</th><th>Date Set in Yard</th>",
+      "</tr></thead><tbody>",
+      "<tr><td>2014</td><td>FORD</td><td>TAURUS</td><td>STK075102</td><td>99</td><td>08.19.26</td></tr>",
+      "</tbody></table></body></html>",
+    ].join("");
+
+    const searchJson = JSON.stringify({
+      success: true,
+      match_count: 1,
+      matches: [
+        {
+          stock: "STK075102",
+          year: 2014,
+          yardLocation: "Joliet U-Pull-It",
+          sourceSystem: "crush",
+          vin: "1FAHP2J89EG117594",
+          make: "FORD",
+          model: "TAURUS",
+          color: "BLUE",
+          vehicleRow: "99",
+          dateAdded: `${DAY}T09:00:18.943`,
+        },
+      ],
+      search_criteria: {
+        yard_id: "joliet_u_pull_it",
+        year_min: 1886,
+        year_max: 2100,
+        make: null,
+        model: null,
+      },
+    });
+
+    const db = PgliteClient.layer({});
+    const r2 = createMemoryR2Bucket();
+    const legacyChunkCalls: string[] = [];
+    const engineFetchCalls: Array<{ slotName: string; url: string; transport: string }> = [];
+    const stoppedSlots: string[] = [];
+
+    const configLayer = ConfigProvider.layer(
+      ConfigProvider.fromUnknown({
+        INGESTION_CONTAINER_SECRET: "test-secret",
+        INGESTION_ENABLED_SOURCES: "joliet,aero",
+      }),
+    );
+
+    const passResult = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        yield* seedYardWithVehicles({ yard: jolietYard, vehicles: priorJoliet });
+        yield* seedSourceCensusBaseline({
+          source: "joliet",
+          runId: "seed-joliet-pass",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: 1,
+          sha256: "2".repeat(64),
+          yards: [{ code: "joliet", accepted: 1 }],
+        });
+
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+        return yield* runDuePass(
+          { day: DAY, requestedSources: ["joliet", "aero"], republish: false },
+          dbLayer,
+          (body) => {
+            const parsed = Schema.decodeUnknownSync(ChunkSourcePayloadJson)(body);
+            legacyChunkCalls.push(`http:${parsed.source}`);
+
+            return Effect.succeed({
+              status: 200,
+              text: JSON.stringify({
+                source: parsed.source,
+                status: "failed",
+                terminal: false,
+                cursor: null,
+                pagesProcessed: 0,
+                raw: 0,
+                processed: 0,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: [],
+                yards: [],
+                observedVins: [],
+                errors: ["legacy stub"],
+              }),
+            });
+          },
+          (_slotName, body) => {
+            const parsed = Schema.decodeUnknownSync(ChunkSourcePayloadJson)(body);
+            legacyChunkCalls.push(`container:${parsed.source}`);
+
+            return Effect.succeed({
+              status: 500,
+              text: "should not call legacy container for joliet",
+            });
+          },
+          (slotName) =>
+            Effect.sync(() => {
+              stoppedSlots.push(slotName);
+            }),
+          () => Effect.void,
+          () => Effect.void,
+          () => Effect.succeed(true),
+          () => Effect.succeed({ status: "missing" as const }),
+          (source) => createSourceProgressStore(r2.bucket, source),
+          {
+            load: () => Effect.succeed({ status: "missing" as const }),
+            save: () => Effect.void,
+          },
+          {
+            load: () => Effect.succeed({ status: "missing" as const }),
+            merge: () => Effect.void,
+          },
+          {
+            load: () => Effect.succeed([]),
+            merge: () => Effect.void,
+          },
+          {
+            load: () => Effect.succeed({ status: "missing" as const }),
+            merge: () => Effect.void,
+          },
+          {
+            load: () => Effect.succeed({}),
+            save: () => Effect.void,
+          },
+          () => Effect.succeed({}),
+          () => Effect.void,
+          () => Effect.succeed(false),
+          {
+            engineBucket: r2.bucket,
+            callContainerEngineFetch: (slotName, body) => {
+              const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+              engineFetchCalls.push({ slotName, url: req.url, transport: req.transport });
+
+              const responseBody =
+                req.url === `${VINPLUS_API}/api/yard-info/joliet`
+                  ? configJson
+                  : req.url === "https://www.jolietupullit.com/inventory"
+                    ? html
+                    : searchJson;
+
+              const contentType =
+                req.url === "https://www.jolietupullit.com/inventory"
+                  ? "text/html; charset=utf-8"
+                  : "application/json";
+
+              return Effect.succeed({
+                status: 200,
+                text: JSON.stringify({
+                  ok: true,
+                  status: 200,
+                  finalUrl: req.url,
+                  headers: { "content-type": contentType },
+                  setCookies: [],
+                  body: responseBody,
+                  bytes: Buffer.byteLength(responseBody),
+                }),
+              });
+            },
+          },
+        );
+      }).pipe(Effect.provide(Layer.mergeAll(db, configLayer))),
+    );
+
+    const jolietOutcome = passResult.outcomes.find((o) => o.source === "joliet");
+    const aeroOutcome = passResult.outcomes.find((o) => o.source === "aero");
+
+    expect(jolietOutcome?.status).toBe("published");
+    expect(jolietOutcome?.accepted).toBe(1);
+    expect(aeroOutcome?.status).toBe("missing_baseline");
+
+    // Joliet went exclusively through unified engine container engineFetch (never legacy container chunk).
+    expect(engineFetchCalls.length).toBeGreaterThanOrEqual(3);
+    expect(engineFetchCalls.every((c) => c.transport === "proxy")).toBe(true);
+    expect(legacyChunkCalls).toEqual([]);
+    expect(stoppedSlots.length).toBe(1);
+  });
+
+  test("RetryLater on transient joliet transport drop does not poison checkpoint diagnostics and next healthy pass publishes cleanly", async () => {
+    const jolietYard: CensusYard = {
+      source: "joliet",
+      code: "joliet",
+      name: "Joliet U-Pull-It",
+      operator: "Joliet U-Pull-It",
+      address: "1014 E. Washington Street",
+      city: "Joliet",
+      state: "IL",
+      postalCode: "60433",
+      lat: 41.5224678,
+      lng: -88.0560742,
+      websiteUrl: "https://www.jolietupullit.com/inventory",
+      phone: "815-723-3011",
+      email: "jolietupullit@gmail.com",
+    };
+
+    const priorJoliet = [
+      makeTestVehicle("joliet", jolietYard, "1FAHP2J89EG117594", 75102, {
+        year: 2014,
+        make: "Ford",
+        model: "Taurus",
+        availableDate: DAY,
+      }),
+    ];
+
+    const configJson = JSON.stringify({
+      success: true,
+      yard_info: { yard_id: "joliet_u_pull_it", status: "active" },
+    });
+
+    const html = [
+      "<!doctype html><html><body>",
+      "<footer>Joliet U-Pull-It 1014 E. Washington Street Joliet, IL 60433 (815) 723-3011</footer>",
+      '<table class="table table-parts"><thead><tr>',
+      "<th>Year</th><th>Make</th><th>Model</th><th>Stock#</th><th>Vehicle Row</th><th>Date Set in Yard</th>",
+      "</tr></thead><tbody>",
+      "<tr><td>2014</td><td>FORD</td><td>TAURUS</td><td>STK075102</td><td>99</td><td>12.28.26</td></tr>",
+      "</tbody></table></body></html>",
+    ].join("");
+
+    const searchJson = JSON.stringify({
+      success: true,
+      match_count: 1,
+      matches: [
+        {
+          stock: "STK075102",
+          year: 2014,
+          yardLocation: "Joliet U-Pull-It",
+          sourceSystem: "crush",
+          vin: "1FAHP2J89EG117594",
+          make: "FORD",
+          model: "TAURUS",
+          color: "BLUE",
+          vehicleRow: "99",
+          dateAdded: `${DAY}T09:00:18.943`,
+        },
+      ],
+      search_criteria: {
+        yard_id: "joliet_u_pull_it",
+        year_min: 1886,
+        year_max: 2100,
+        make: null,
+        model: null,
+      },
+    });
+
+    const db = PgliteClient.layer({});
+    const r2 = createMemoryR2Bucket();
+    let failInventoryOnce = true;
+
+    const proxyAdapter = createRemoteEngineFetchAdapter("proxy", (body) => {
+      const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+
+      if (req.url === "https://www.jolietupullit.com/inventory" && failInventoryOnce) {
+        failInventoryOnce = false;
+
+        return Effect.succeed({
+          status: 200,
+          text: JSON.stringify({
+            ok: false,
+            failureKind: "network",
+            url: req.url,
+            detail: "Simulated transient socket reset",
+          }),
+        });
+      }
+
+      const responseBody =
+        req.url === `${VINPLUS_API}/api/yard-info/joliet`
+          ? configJson
+          : req.url === "https://www.jolietupullit.com/inventory"
+            ? html
+            : searchJson;
+
+      const contentType =
+        req.url === "https://www.jolietupullit.com/inventory"
+          ? "text/html; charset=utf-8"
+          : "application/json";
+
+      return Effect.succeed({
+        status: 200,
+        text: JSON.stringify({
+          ok: true,
+          status: 200,
+          finalUrl: req.url,
+          headers: { "content-type": contentType },
+          setCookies: [],
+          body: responseBody,
+          bytes: Buffer.byteLength(responseBody),
+        }),
+      });
+    });
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        yield* seedYardWithVehicles({ yard: jolietYard, vehicles: priorJoliet });
+        yield* seedSourceCensusBaseline({
+          source: "joliet",
+          runId: "seed-joliet-retry",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: 1,
+          sha256: "3".repeat(64),
+          yards: [{ code: "joliet", accepted: 1 }],
+        });
+
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+        const progressStore = createProgressStore(r2.bucket);
+        const registered = getUnifiedEngineSource("joliet");
+
+        if (registered === null) throw new Error("Expected joliet registered.");
+
+        const makeRunner = () =>
+          createUnifiedEngineChunkRunner({
+            registered,
+            bucket: r2.bucket,
+            transports: createEngineTransportRegistry({ proxyAdapter }),
+            loadPriorRun: () => loadEnginePriorRunSnapshot("joliet").pipe(Effect.provide(dbLayer)),
+            sleep: () => Effect.void,
+          });
+
+        // Pass 1: inventory request drops -> RetryLater -> saved transient cooldown checkpoint.
+        const pass1: SourceRunOutcome = yield* runSourceDailyIngestion({
+          source: "joliet",
+          day: DAY,
+          runId: "run-joliet-retry-1",
+          runner: makeRunner(),
+          progressStore,
+          engineValidated: true,
+        });
+
+        const [dayAfterPass1] = yield* listSourceDays(DAY);
+
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET last_started_at = last_started_at - 120000, last_completed_at = last_completed_at - 120000
+          WHERE source = 'joliet' AND day = ${DAY}::date`;
+
+        // Pass 2: healthy crawl -> MUST publish cleanly (not stripped by stale RetryLater yardIssues!).
+        const pass2: SourceRunOutcome = yield* runSourceDailyIngestion({
+          source: "joliet",
+          day: DAY,
+          runId: "run-joliet-retry-2",
+          runner: makeRunner(),
+          progressStore,
+          engineValidated: true,
+        });
+
+        return { pass1, dayAfterPass1, pass2 };
+      }).pipe(Effect.provide(db)),
+    );
+
+    expect(result.pass1.status).toBe("held");
+    expect(isCheckpointResumeError(result.pass1.error ?? null)).toBe(true);
+    expect(result.dayAfterPass1?.failedAttempts).toBe(0);
+    expect(result.pass2.status).toBe("published");
+    expect(result.pass2.accepted).toBe(1);
+  });
+
+  test("same-day legacy checkpoint triggers restart: true so engine publishes only engine cars without mixing legacy staged cars", async () => {
+    const yard = makeTestYard("rustyhook", "rustyhook", "Rusty Hook");
+    const legacyGhostVin = makeValidVin("1GHOST", 999);
+    const engineVin = makeValidVin("1ENGIN", 1);
+
+    const priorVehicles = [makeTestVehicle("rustyhook", yard.census, engineVin, 1)];
+
+    const def: SourceDefinition<DemoRow> = {
+      source: "rustyhook",
+      yards: { kind: "static", yards: [yard.def] },
+      site: {
+        baseUrl: "https://rusty-cutover.test",
+        platform: "test-cutover",
+        transport: "http",
+        limits: { spacingMs: documentedOverride(0, "Test fixture spacing.") },
+      },
+      start: () => ({
+        pages: [
+          {
+            key: "list",
+            kind: "listing",
+            url: "https://rusty-cutover.test/list",
+            expectedMime: "application/json",
+            yardCode: yard.def.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+      read: (_page, body) => {
+        const rows = Schema.decodeUnknownSync(DemoRowsJson)(body.body);
+
+        return {
+          cars: rows.map((row) => ({ yardCode: yard.def.code, identityKey: row.vin, row })),
+          claimedTotal: { scope: "yard", count: rows.length },
+        };
+      },
+      toVehicle: (row, y) =>
+        VehicleResult.accepted({
+          source: "rustyhook",
+          vin: row.vin,
+          year: row.year,
+          make: row.make,
+          model: row.model,
+          color: row.color,
+          stockNumber: row.stock,
+          imageUrl: null,
+          availableDate: row.availableDate,
+          locationCode: y.code,
+          locationName: y.name,
+          locationCity: y.city,
+          state: y.stateName,
+          stateAbbr: y.state,
+          lat: y.lat ?? 41.52,
+          lng: y.lng ?? -88.05,
+          section: null,
+          row: "A1",
+          space: null,
+          detailsUrl: y.websiteUrl,
+          partsUrl: null,
+          pricesUrl: null,
+          engine: null,
+          trim: null,
+          transmission: null,
+        }),
+    };
+
+    const db = PgliteClient.layer({});
+    const r2 = createMemoryR2Bucket();
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        yield* seedYardWithVehicles({ yard: yard.census, vehicles: priorVehicles });
+        yield* seedSourceCensusBaseline({
+          source: "rustyhook",
+          runId: "seed-cutover",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: 1,
+          sha256: "4".repeat(64),
+          yards: [{ code: yard.def.code, accepted: 1 }],
+        });
+
+        // Pre-seed a paused same-day LEGACY checkpoint with a ghost vehicle and legacy cursor!
+        yield* storeProgressCheckpoint(r2.bucket, {
+          version: 1,
+          source: "rustyhook",
+          day: DAY,
+          crawlStartedAt: NOW_MS - 60_000,
+          cursor: { source: "rustyhook", phase: "legacy-page-2" },
+          pagesProcessed: 1,
+          raw: 1,
+          processed: 1,
+          rejected: 0,
+          reportedDuplicates: 0,
+          yards: [yard.census],
+          vehicles: [makeTestVehicle("rustyhook", yard.census, legacyGhostVin, 999)],
+          observed: [{ vin: legacyGhostVin, locationCode: yard.def.code }],
+        });
+
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+        const runner = createUnifiedEngineChunkRunner({
+          registered: registerEngineSource(def),
+          bucket: r2.bucket,
+          transports: createEngineTransportRegistry({
+            httpAdapter: {
+              kind: "http",
+              name: "cutover-http",
+              send: (req) => {
+                const body = JSON.stringify([
+                  {
+                    vin: engineVin,
+                    year: 2016,
+                    make: "Ford",
+                    model: "Focus",
+                    stock: "STK000001",
+                    color: "Blue",
+                    availableDate: DAY,
+                  },
+                ]);
+
+                return Effect.succeed({
+                  status: 200,
+                  finalUrl: req.url,
+                  headers: { "content-type": "application/json" },
+                  body,
+                  bytes: Buffer.byteLength(body),
+                });
+              },
+            },
+          }),
+          loadPriorRun: () => loadEnginePriorRunSnapshot("rustyhook").pipe(Effect.provide(dbLayer)),
+          sleep: () => Effect.void,
+        });
+
+        const outcome: SourceRunOutcome = yield* runSourceDailyIngestion({
+          source: "rustyhook",
+          day: DAY,
+          runId: "run-cutover-engine",
+          runner,
+          progressStore: createProgressStore(r2.bucket),
+          engineValidated: true,
+        });
+
+        const liveVins = (yield* sql<{ vin: string }>`SELECT vin FROM inventory.vehicle
+            WHERE source = 'rustyhook' AND missing_since_at IS NULL ORDER BY vin`).map(
+          (r) => r.vin,
+        );
+
+        return { outcome, liveVins };
+      }).pipe(Effect.provide(db)),
+    );
+
+    expect(result.outcome.status).toBe("published");
+    expect(result.outcome.accepted).toBe(1);
+    expect(result.liveVins).toEqual([engineVin]);
+    expect(result.liveVins).not.toContain(legacyGhostVin);
+  });
+
+  test("JOLIET_SOURCE with 700 ms remaining chunk wall budget pauses cleanly with Continue instead of holding the yard", async () => {
+    const r2 = createMemoryR2Bucket();
+    const registered = getUnifiedEngineSource("joliet");
+
+    if (registered === null) throw new Error("Expected joliet registered.");
+
+    const startTime = 1_700_000_000_000;
+    let currentNow = startTime;
+    let fetchCount = 0;
+
+    const configJson = JSON.stringify({
+      success: true,
+      yard_info: { yard_id: "joliet_u_pull_it", status: "active" },
+    });
+
+    const proxyAdapter = createRemoteEngineFetchAdapter("proxy", (body) => {
+      const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+      fetchCount += 1;
+
+      if (req.url === `${VINPLUS_API}/api/yard-info/joliet`) {
+        // After page 1 completes, advance the clock so only 700 ms of the 180,000 ms chunk wall budget remain.
+        currentNow = startTime + 179_300;
+
+        return Effect.succeed({
+          status: 200,
+          text: JSON.stringify({
+            ok: true,
+            status: 200,
+            finalUrl: req.url,
+            headers: { "content-type": "application/json" },
+            setCookies: [],
+            body: configJson,
+            bytes: Buffer.byteLength(configJson),
+          }),
+        });
+      }
+
+      return Effect.succeed({ status: 500, text: "should never fetch page 2 with <1000ms budget" });
+    });
+
+    const runner = createUnifiedEngineChunkRunner({
+      registered,
+      bucket: r2.bucket,
+      transports: createEngineTransportRegistry({ proxyAdapter }),
+      loadPriorRun: () =>
+        Effect.succeed({
+          priorCountsByYard: new Map([["joliet", 1]]),
+          priorVehiclesByYard: new Map(),
+        }),
+      now: () => currentNow,
+      sleep: () => Effect.void,
+    });
+
+    const chunk = await Effect.runPromise(
+      runner.runChunk({
+        source: "joliet",
+        day: DAY,
+        runId: "run-joliet-700ms",
+      }),
+    );
+
+    expect(chunk.status).toBe("paused");
+    expect(chunk.terminal).toBe(false);
+    expect(chunk.pagesProcessed).toBe(1);
+    expect(chunk.retryAfterMs).toBeUndefined();
+    expect(chunk.yardIssues).toBeUndefined();
+    expect(fetchCount).toBe(1);
+  });
+
+  test("transient DB error on engine resume surfaces HTTP 503 so census-driver preserves checkpoint and engine-parts without burning failed_attempts", async () => {
+    const yard = makeTestYard("rustyhook", "rustyhook", "Rusty Hook");
+    const vin1 = makeValidVin("1TRNS", 1);
+    const vin2 = makeValidVin("1TRNS", 2);
+    const priorVehicles = [makeTestVehicle("rustyhook", yard.census, vin1, 1)];
+
+    const def: SourceDefinition<DemoRow> = {
+      source: "rustyhook",
+      yards: { kind: "static", yards: [yard.def] },
+      site: {
+        baseUrl: "https://transient-resume.test",
+        platform: "test-transient",
+        transport: "http",
+        limits: {
+          spacingMs: documentedOverride(0, "Test fixture spacing."),
+          maxPagesPerChunk: documentedOverride(1, "One page per chunk for resume test."),
+        },
+      },
+      start: () => ({
+        pages: [
+          {
+            key: "p1",
+            kind: "listing",
+            url: "https://transient-resume.test/p1",
+            expectedMime: "application/json",
+            yardCode: yard.def.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+      read: (_page, body) => {
+        const payload = Schema.decodeUnknownSync(DemoPageJson)(body.body);
+
+        return {
+          cars: payload.rows.map((row) => ({ yardCode: yard.def.code, identityKey: row.vin, row })),
+          ...(payload.nextUrl && payload.nextKey
+            ? {
+                next: [
+                  {
+                    key: payload.nextKey,
+                    kind: "listing" as const,
+                    url: payload.nextUrl,
+                    expectedMime: "application/json" as const,
+                    yardCode: yard.def.code,
+                  },
+                ],
+              }
+            : undefined),
+        };
+      },
+      toVehicle: (row, y) =>
+        VehicleResult.accepted({
+          source: "rustyhook",
+          vin: row.vin,
+          year: row.year,
+          make: row.make,
+          model: row.model,
+          color: row.color,
+          stockNumber: row.stock,
+          imageUrl: null,
+          availableDate: row.availableDate,
+          locationCode: y.code,
+          locationName: y.name,
+          locationCity: y.city,
+          state: y.stateName,
+          stateAbbr: y.state,
+          lat: y.lat ?? 41.52,
+          lng: y.lng ?? -88.05,
+          section: null,
+          row: "A1",
+          space: null,
+          detailsUrl: y.websiteUrl,
+          partsUrl: null,
+          pricesUrl: null,
+          engine: null,
+          trim: null,
+          transmission: null,
+        }),
+    };
+
+    const db = PgliteClient.layer({});
+    const r2 = createMemoryR2Bucket();
+
+    const httpAdapter: TransportAdapter = {
+      kind: "http",
+      name: "transient-http",
+      send: (req) => {
+        const body = req.url.endsWith("/p1")
+          ? JSON.stringify({
+              rows: [
+                {
+                  vin: vin1,
+                  year: 2016,
+                  make: "Ford",
+                  model: "Focus",
+                  stock: "STK1",
+                  color: "Blue",
+                  availableDate: DAY,
+                },
+              ],
+              nextKey: "p2",
+              nextUrl: "https://transient-resume.test/p2",
+            })
+          : JSON.stringify({
+              rows: [
+                {
+                  vin: vin2,
+                  year: 2017,
+                  make: "Honda",
+                  model: "Civic",
+                  stock: "STK2",
+                  color: "Red",
+                  availableDate: DAY,
+                },
+              ],
+            });
+
+        return Effect.succeed({
+          status: 200,
+          finalUrl: req.url,
+          headers: { "content-type": "application/json" },
+          body,
+          bytes: Buffer.byteLength(body),
+        });
+      },
+    };
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        yield* seedYardWithVehicles({ yard: yard.census, vehicles: priorVehicles });
+        yield* seedSourceCensusBaseline({
+          source: "rustyhook",
+          runId: "seed-transient",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: 1,
+          sha256: "5".repeat(64),
+          yards: [{ code: yard.def.code, accepted: 1 }],
+        });
+
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+        const progressStore = createProgressStore(r2.bucket);
+        const registered = registerEngineSource(def);
+
+        // Tick 1: completes page 1 -> saves checkpoint + engine-parts/.
+        const tick1: SourceRunOutcome = yield* runSourceDailyIngestion({
+          source: "rustyhook",
+          day: DAY,
+          runId: "run-tr-1",
+          runner: createUnifiedEngineChunkRunner({
+            registered,
+            bucket: r2.bucket,
+            transports: createEngineTransportRegistry({ httpAdapter }),
+            loadPriorRun: () =>
+              loadEnginePriorRunSnapshot("rustyhook").pipe(Effect.provide(dbLayer)),
+            sleep: () => Effect.void,
+          }),
+          deadlineMs: NOW_MS - 1,
+          progressStore,
+          engineValidated: true,
+        });
+
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET last_started_at = last_started_at - 60000, last_completed_at = last_completed_at - 60000
+          WHERE source = 'rustyhook' AND day = ${DAY}::date`;
+
+        // Tick 2: transient DB error loading prior run -> must preserve checkpoint & 0 failed_attempts!
+        const tick2: SourceRunOutcome = yield* runSourceDailyIngestion({
+          source: "rustyhook",
+          day: DAY,
+          runId: "run-tr-2",
+          runner: createUnifiedEngineChunkRunner({
+            registered,
+            bucket: r2.bucket,
+            transports: createEngineTransportRegistry({ httpAdapter }),
+            loadPriorRun: () =>
+              Effect.fail({ message: "Simulated transient Hyperdrive timeout", transient: true }),
+            sleep: () => Effect.void,
+          }),
+          progressStore,
+          engineValidated: true,
+        });
+
+        const [dayAfterTick2] = yield* listSourceDays(DAY);
+
+        const partsAfterTick2 = r2
+          .keys()
+          .filter((k) => k.startsWith(`engine-parts/${DAY}/rustyhook/`));
+
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET last_started_at = last_started_at - 60000, last_completed_at = last_completed_at - 60000
+          WHERE source = 'rustyhook' AND day = ${DAY}::date`;
+
+        // Tick 3: DB recovers -> resumes cleanly from preserved checkpoint & publishes both cars!
+        const tick3: SourceRunOutcome = yield* runSourceDailyIngestion({
+          source: "rustyhook",
+          day: DAY,
+          runId: "run-tr-3",
+          runner: createUnifiedEngineChunkRunner({
+            registered,
+            bucket: r2.bucket,
+            transports: createEngineTransportRegistry({ httpAdapter }),
+            loadPriorRun: () =>
+              loadEnginePriorRunSnapshot("rustyhook").pipe(Effect.provide(dbLayer)),
+            sleep: () => Effect.void,
+          }),
+          progressStore,
+          engineValidated: true,
+        });
+
+        return { tick1, tick2, dayAfterTick2, partsAfterTick2, tick3 };
+      }).pipe(Effect.provide(db)),
+    );
+
+    expect(result.tick1.status).toBe("held");
+    expect(result.tick2.status).toBe("held");
+    expect(result.tick2.error).toBe(CHECKPOINT_RESUME_ERROR);
+    expect(result.dayAfterTick2?.failedAttempts).toBe(0);
+    expect(result.partsAfterTick2.length).toBeGreaterThan(0);
+    expect(result.tick3.status).toBe("published");
+    expect(result.tick3.accepted).toBe(2);
+  });
+});

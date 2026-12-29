@@ -84,8 +84,20 @@ import {
 } from "./ingestion/container-do.ts";
 import {
   buildHttpRunnerChunkRequest,
+  buildHttpRunnerEngineFetchRequest,
   IngestionHttpRunner,
 } from "./ingestion/http-runner-worker.ts";
+import {
+  loadEnginePriorRunSnapshot,
+  PriorRunSnapshotLoadError,
+} from "./ingestion/engine-prior-run.ts";
+import {
+  createEngineTransportRegistry,
+  createRemoteEngineFetchAdapter,
+  createUnifiedEngineChunkRunner,
+  getUnifiedEngineSource,
+  type RemoteEngineFetchSendResult,
+} from "./ingestion/engine-runner.ts";
 import { HANDOFF_SNAPSHOTS_LIFECYCLE_RULES, handoffSnapshots } from "./ingestion/handoff-bucket.ts";
 import {
   isPreviewIngestionStage,
@@ -832,6 +844,16 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
       day: typeof IngestionDay.Type,
     ) => Effect.Effect<readonly AutonomousRunnerKey[]>;
     readonly onAttemptFailure?: (failure: AttemptFailureEvent) => Effect.Effect<void>;
+    readonly engineBucket?: HandoffBucket;
+    readonly callContainerEngineFetch?: (
+      slotName: string,
+      body: string,
+      authorization: string,
+    ) => Effect.Effect<RemoteEngineFetchSendResult>;
+    readonly callHttpWorkerEngineFetch?: (
+      body: string,
+      authorization: string,
+    ) => Effect.Effect<RemoteEngineFetchSendResult>;
   },
 ) {
   const baseUrl = yield* containerUrl;
@@ -974,24 +996,116 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                   ? `cf-${source}-${params.day}-${currentMs}-${slotName}`
                   : `cf-${source}-${params.day}-${currentMs}`;
 
-                const baseRunner = Option.isSome(baseUrl)
-                  ? httpChunkRunner(baseUrl.value, secret.value)
-                  : isWorkerHttpSource(source)
-                    ? containerChunkRunner((body) =>
-                        callHttpWorker(body, containerSecretHeader(secret.value)),
-                      )
-                    : containerChunkRunner((body) => {
-                        usedContainer = true;
+                const engineSource = getUnifiedEngineSource(source);
+                const engineBucket = options?.engineBucket;
+                const callHttpEngineFetch = options?.callHttpWorkerEngineFetch;
+                const callContainerFetch = options?.callContainerEngineFetch;
+                const useUnifiedEngine = engineSource !== null && engineBucket !== undefined;
 
-                        return callContainer(slotName, body, containerSecretHeader(secret.value));
+                const sendExternalEngineFetch = (
+                  externalBaseUrl: string,
+                  body: string,
+                ): Effect.Effect<RemoteEngineFetchSendResult> =>
+                  Effect.tryPromise({
+                    try: async () => {
+                      const res = await fetch(
+                        `${externalBaseUrl.replace(/\/+$/u, "")}/engine/fetch`,
+                        {
+                          method: "POST",
+                          headers: {
+                            "content-type": "application/json",
+                            authorization: containerSecretHeader(secret.value),
+                          },
+                          body,
+                        },
+                      );
+
+                      return { status: res.status, text: await res.text() };
+                    },
+                    catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+                  }).pipe(
+                    Effect.catch((message) =>
+                      Effect.succeed({
+                        status: 503,
+                        text: `External engine fetch request failed: ${message}`,
+                      }),
+                    ),
+                  );
+
+                const runner = useUnifiedEngine
+                  ? (() => {
+                      const httpAdapter = Option.isSome(baseUrl)
+                        ? createRemoteEngineFetchAdapter("http", (body) =>
+                            sendExternalEngineFetch(baseUrl.value, body),
+                          )
+                        : callHttpEngineFetch !== undefined
+                          ? createRemoteEngineFetchAdapter("http", (body) =>
+                              callHttpEngineFetch(body, containerSecretHeader(secret.value)),
+                            )
+                          : undefined;
+
+                      const proxyAdapter = Option.isSome(baseUrl)
+                        ? createRemoteEngineFetchAdapter("proxy", (body) =>
+                            sendExternalEngineFetch(baseUrl.value, body),
+                          )
+                        : callContainerFetch !== undefined
+                          ? createRemoteEngineFetchAdapter("proxy", (body) => {
+                              usedContainer = true;
+
+                              return callContainerFetch(
+                                slotName,
+                                body,
+                                containerSecretHeader(secret.value),
+                              );
+                            })
+                          : undefined;
+
+                      const transports = createEngineTransportRegistry({
+                        ...(httpAdapter !== undefined ? { httpAdapter } : undefined),
+                        ...(proxyAdapter !== undefined ? { proxyAdapter } : undefined),
                       });
 
-                const runner =
-                  source === "urgiis"
-                    ? wrapUrgiisChunkRunner(baseRunner, (specs) =>
-                        resolveUrgiisKeptYards(specs).pipe(Effect.provide(database)),
-                      )
-                    : baseRunner;
+                      return createUnifiedEngineChunkRunner({
+                        registered: engineSource,
+                        bucket: engineBucket,
+                        transports,
+                        loadPriorRun: () =>
+                          loadEnginePriorRunSnapshot(source).pipe(
+                            Effect.provide(database),
+                            Effect.mapError((err) =>
+                              err instanceof PriorRunSnapshotLoadError
+                                ? { message: err.message, transient: err.transient }
+                                : {
+                                    message: `Failed to connect to Postgres for ${source} prior snapshot: ${String(err)}`,
+                                    transient: true,
+                                  },
+                            ),
+                          ),
+                      });
+                    })()
+                  : (() => {
+                      const baseRunner = Option.isSome(baseUrl)
+                        ? httpChunkRunner(baseUrl.value, secret.value)
+                        : isWorkerHttpSource(source)
+                          ? containerChunkRunner((body) =>
+                              callHttpWorker(body, containerSecretHeader(secret.value)),
+                            )
+                          : containerChunkRunner((body) => {
+                              usedContainer = true;
+
+                              return callContainer(
+                                slotName,
+                                body,
+                                containerSecretHeader(secret.value),
+                              );
+                            });
+
+                      return source === "urgiis"
+                        ? wrapUrgiisChunkRunner(baseRunner, (specs) =>
+                            resolveUrgiisKeptYards(specs).pipe(Effect.provide(database)),
+                          )
+                        : baseRunner;
+                    })();
 
                 const runParams: Parameters<typeof runSourceDailyIngestion>[0] = {
                   source,
@@ -1008,8 +1122,12 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                   weberbrothersDetailCacheStore,
                   yardDropGuardStore,
                   loadUrgiisCensusSeeds,
-                  loadSourceContext: () =>
-                    loadSourceCrawlContextData(source).pipe(Effect.provide(database)),
+                  ...(useUnifiedEngine
+                    ? { engineValidated: true }
+                    : {
+                        loadSourceContext: () =>
+                          loadSourceCrawlContextData(source).pipe(Effect.provide(database)),
+                      }),
                   resumeDays: RESUME_DAYS[source] ?? 0,
                   withPublishLock,
                   shouldDrain,
@@ -1101,7 +1219,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
 // `fetch()` invocations, never to Service Binding RPC methods or `scheduled()`.
 // Bind `IngestionHttpRunner` via HTTP Service Binding `fetch()` so cron passes
 // running on non-US colos execute pure-HTTP crawls in the US-placed HTTP runner.
-export const bindDailyIngestionHttpRunner = <R>(
+const bindDailyIngestionHttpRunnerEndpoints = <R>(
   httpRunner: Effect.Effect<Cloudflare.Worker, never, R>,
 ) =>
   Effect.gen(function* () {
@@ -1111,7 +1229,7 @@ export const bindDailyIngestionHttpRunner = <R>(
       Effect.provide(Cloudflare.Workers.FetchBinding),
     );
 
-    return (body: string, authorization: string) =>
+    const callHttpWorker = (body: string, authorization: string) =>
       Effect.gen(function* () {
         const response = yield* fetchHttpRunner(
           buildHttpRunnerChunkRequest(body, authorization),
@@ -1140,7 +1258,39 @@ export const bindDailyIngestionHttpRunner = <R>(
           } satisfies ChunkRunnerSendResult),
         ),
       );
+
+    const callHttpWorkerEngineFetch = (
+      body: string,
+      authorization: string,
+    ): Effect.Effect<RemoteEngineFetchSendResult> =>
+      Effect.gen(function* () {
+        const response = yield* fetchHttpRunner(
+          buildHttpRunnerEngineFetchRequest(body, authorization),
+        ).pipe(Effect.provide(RuntimeContext.phantom));
+
+        return {
+          status: response.status,
+          text: yield* response.text,
+        };
+      }).pipe(
+        Effect.timeout(CONTAINER_CHUNK_TIMEOUT),
+        Effect.catchCause((cause) =>
+          Effect.succeed({
+            status: 503,
+            text: `Ingestion HTTP runner engine fetch failed: ${String(cause)}`,
+          }),
+        ),
+      );
+
+    return { callHttpWorker, callHttpWorkerEngineFetch };
   });
+
+export const bindDailyIngestionHttpRunner = <R>(
+  httpRunner: Effect.Effect<Cloudflare.Worker, never, R>,
+) =>
+  bindDailyIngestionHttpRunnerEndpoints(httpRunner).pipe(
+    Effect.map(({ callHttpWorker }) => callHttpWorker),
+  );
 
 export const dailyIngestionProps = Effect.gen(function* () {
   const stageConfig = yield* resolveIngestionStage;
@@ -1360,7 +1510,10 @@ export default DailyIngestion.make(
   }),
   Effect.gen(function* () {
     const database = yield* requestDatabase;
-    const callHttpWorker = yield* bindDailyIngestionHttpRunner(IngestionHttpRunner);
+
+    const { callHttpWorker, callHttpWorkerEngineFetch } =
+      yield* bindDailyIngestionHttpRunnerEndpoints(IngestionHttpRunner);
+
     const containerNamespace = yield* IngestionContainerRunner;
     const autoBasicNamespace = yield* AutonomousContainerBasic;
 
@@ -1518,6 +1671,21 @@ export default DailyIngestion.make(
         ),
       );
 
+    const callContainerEngineFetch = (
+      slotName: string,
+      body: string,
+      authorization: string,
+    ): Effect.Effect<RemoteEngineFetchSendResult> =>
+      onPh(containerNamespace.getByName(slotName).engineFetch(body, authorization)).pipe(
+        Effect.timeout(CONTAINER_CHUNK_TIMEOUT),
+        Effect.catchCause((cause) =>
+          Effect.succeed({
+            status: 503,
+            text: `Ingestion container engine fetch failed: ${String(cause)}`,
+          }),
+        ),
+      );
+
     const stopContainer = (slotName: string) =>
       onPh(containerNamespace.getByName(slotName).stop()).pipe(
         Effect.timeout(CONTAINER_STOP_TIMEOUT),
@@ -1634,7 +1802,13 @@ export default DailyIngestion.make(
         loadUrgiisCensusSeeds,
         (source, state) => reportBetterStackStatus(source, state),
         checkDrain,
-        { readAutonomousActiveToday, onAttemptFailure: reportAttemptFailure },
+        {
+          readAutonomousActiveToday,
+          onAttemptFailure: reportAttemptFailure,
+          engineBucket: handoffBucket,
+          callContainerEngineFetch,
+          callHttpWorkerEngineFetch,
+        },
       );
 
     const passRunnerLive = IngestionPassRunner.make(

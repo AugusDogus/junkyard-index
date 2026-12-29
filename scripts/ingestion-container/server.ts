@@ -40,6 +40,7 @@ import {
   createAutonomousRunner,
   parseAutonomousRunStartPayload,
 } from "./autonomous-runner";
+import { executeEngineFetch, parseEngineFetchRequest } from "./engine-fetch";
 import { UrgiisTenant } from "../../src/server/ingestion/urgiis-tenant";
 import { createWeberbrothersMemoryDetailCache } from "../../src/server/ingestion/weberbrothers-detail-cache";
 import {
@@ -1385,6 +1386,48 @@ export function createIngestionContainerHandler(options?: {
         }
         const started = autonomous.start(body);
         return Response.json(started, { status: started.status });
+      }
+
+      if (request.method === "POST" && url.pathname === "/engine/fetch") {
+        inFlightLegacy += 1;
+        try {
+          if (!isAuthorized(request.headers.get("authorization"), secret)) {
+            return new Response(null, { status: 401 });
+          }
+
+          let raw: unknown;
+          try {
+            raw = await request.json();
+          } catch {
+            return Response.json(
+              { error: "Invalid JSON body." },
+              { status: 400 },
+            );
+          }
+
+          const parsed = parseEngineFetchRequest(raw);
+          if (!parsed) {
+            return Response.json(
+              { error: "Invalid engine fetch request payload." },
+              { status: 400 },
+            );
+          }
+
+          if (parsed.transport === "proxy" && disallowedSources !== undefined) {
+            return Response.json(
+              { error: "Proxy transport requires IngestionContainer." },
+              { status: 400 },
+            );
+          }
+
+          const result = await executeEngineFetch(parsed);
+          return Response.json(result);
+        } finally {
+          inFlightLegacy -= 1;
+          if (inFlightLegacy === 0) {
+            notifyLegacyDrainWaiters();
+          }
+        }
       }
 
       if (request.method === "POST" && url.pathname === "/crawl/chunk") {

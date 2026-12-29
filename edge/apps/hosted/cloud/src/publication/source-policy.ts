@@ -193,6 +193,30 @@ export function sourceQuality(plan: CensusPlan, latest: number | null, keptTotal
     plan.yards.filter((y) => y.disposition === "accepted").map((y) => y.code),
   );
 
+  if (plan.engineValidated === true) {
+    if (!accepted.size)
+      return "The source closure lacks a complete qualified publishing-yard roster.";
+
+    const effectiveUnique = unique + keptTotal;
+
+    if (effectiveUnique === 0 && (plan.confirmedDropYards?.length ?? 0) === 0)
+      return "Source census is below its absolute or previous accepted count floor.";
+
+    if (
+      processed < unique ||
+      (total <= 0 && (plan.confirmedDropYards?.length ?? 0) === 0) ||
+      (total > 0 && duplicates / total > 0.25)
+    )
+      return "Source census duplicate, rejection or processing totals violate the acceptance policy.";
+
+    const maxAgeDays = ageLimitDays[plan.source] ?? 30;
+
+    if (latest !== null && plan.startedAt - latest > maxAgeDays * 86_400_000)
+      return `The newest qualifying arrival in this source census is older than ${maxAgeDays} days.`;
+
+    return null;
+  }
+
   const floors = yardFloors[plan.source];
 
   const floor = floors

@@ -81,6 +81,7 @@ export const CensusVehicle = Schema.Struct({
   make: nonEmpty,
   model: nonEmpty,
   sourceMake: opt(nullStr),
+  sourceModel: opt(nullStr),
   color: nullStr,
   stockNumber: nullStr,
   imageUrl: nullStr,

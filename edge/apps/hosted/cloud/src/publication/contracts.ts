@@ -87,6 +87,7 @@ export const CensusPlan = Schema.Struct({
   ),
   confirmedDropYards: Schema.optionalKey(Schema.Array(key)),
   keptYards: Schema.optionalKey(Schema.Array(CensusKeptYard)),
+  engineValidated: Schema.optionalKey(Schema.Literal(true)),
   priorAccepted: natural,
   parts: Schema.NonEmptyArray(sha),
   yards: Schema.NonEmptyArray(

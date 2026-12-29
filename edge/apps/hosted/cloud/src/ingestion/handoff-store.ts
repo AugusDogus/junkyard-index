@@ -642,21 +642,27 @@ export function clearProgressCheckpoint(
       }
 
       if (bucket.list) {
-        const prefix = progressCheckpointPartsPrefix(day, source);
-        let listCursor: string | undefined = undefined;
+        const prefixes = [
+          progressCheckpointPartsPrefix(day, source),
+          `engine-parts/${day}/${source}/`,
+        ];
 
-        while (true) {
-          const listing: HandoffBucketListResult | null = yield* bucket
-            .list(listCursor !== undefined ? { prefix, cursor: listCursor } : { prefix })
-            .pipe(Effect.catchCause(() => Effect.succeed(null)));
+        for (const prefix of prefixes) {
+          let listCursor: string | undefined = undefined;
 
-          if (!listing) break;
+          while (true) {
+            const listing: HandoffBucketListResult | null = yield* bucket
+              .list(listCursor !== undefined ? { prefix, cursor: listCursor } : { prefix })
+              .pipe(Effect.catchCause(() => Effect.succeed(null)));
 
-          for (const obj of listing.objects) keysToDelete.push(obj.key);
+            if (!listing) break;
 
-          if (!listing.truncated || listing.cursor === undefined) break;
+            for (const obj of listing.objects) keysToDelete.push(obj.key);
 
-          listCursor = listing.cursor;
+            if (!listing.truncated || listing.cursor === undefined) break;
+
+            listCursor = listing.cursor;
+          }
         }
       }
     }

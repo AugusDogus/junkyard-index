@@ -281,7 +281,7 @@ export const publishSourceCensus = Effect.fnUntraced(function* (
           `Accepted yard ${unconfirmedEmpty.code} has 0 staged vehicles and 0 staged observations despite prior inventory (last accepted: ${unconfirmedEmpty.prior_accepted}, live: ${unconfirmedEmpty.live_vehicles}). Mark it preserved or confirm the drop on subsequent UTC days before publishing.`,
         );
 
-      if (source === "urgiis") {
+      if (source === "urgiis" && plan.engineValidated !== true) {
         const yards = yield* sql<{ code: string; accepted: number; prior: number }>`SELECT y.code,
         (SELECT count(*)::integer FROM inventory.source_census_vehicle s
           WHERE (s.source,s.day,s.run_id)=(${source},${day}::date,${runId}) AND s.code=y.code) AS accepted,

@@ -164,6 +164,8 @@ export class IngestionContainerRunner extends Cloudflare.DurableObject<Ingestion
     return Effect.succeed({
       runChunk: (body: string, authorization: string) =>
         lifecycle.trackChunk(postContainer(container, "/crawl/chunk", body, authorization)),
+      engineFetch: (body: string, authorization: string) =>
+        lifecycle.trackChunk(postContainer(container, "/engine/fetch", body, authorization)),
       stop: () => lifecycle.stop(),
     });
   }).pipe(
