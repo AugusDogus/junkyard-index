@@ -24,7 +24,6 @@ import {
   isTransientCooldownError,
   LARGE_IN_FLIGHT_WINDOW_MS,
   MARATHON_CHECKPOINT_ATTEMPTS,
-  MAX_ATTEMPTS_PER_DAY,
   MAX_CONCURRENT_LARGE_SOURCES,
   partitionPassLanes,
   RETRY_DELAY_MS,
@@ -540,7 +539,7 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
       assert(!snap.due.includes(source), "published-never-due", `${source} appeared in dueSources`);
     }
 
-    // Bounded failure retries are never starved behind fresh/chronic 429 cooldown loops in dueSources.
+    // Spaced failure retries are never starved behind fresh/chronic 429 cooldown loops in dueSources.
     const dueFreshRetryIndex = snap.due.findIndex((source) => {
       const day = bySource.get(source);
 
@@ -548,8 +547,7 @@ export default test<Act, State, { scheduler: typeof schedulerHost }>({
         !isStaleAt(source, snap.nowMs) &&
         day !== undefined &&
         !isCheckpointResumeError(day.lastError) &&
-        (day.failedAttempts ?? 0) > 0 &&
-        (day.failedAttempts ?? 0) < MAX_ATTEMPTS_PER_DAY
+        (day.failedAttempts ?? 0) > 0
       );
     });
 

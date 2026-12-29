@@ -24,7 +24,11 @@ import {
   type ScopedStorageGrant,
 } from "./autonomous-coordinator.ts";
 import type { ProviderReportState } from "./better-stack-providers.ts";
-import { runSourceDailyIngestion, type ProgressCheckpointStore } from "./census-driver.ts";
+import {
+  runSourceDailyIngestion,
+  type ProgressCheckpointStore,
+  type TerminalSourceFailure,
+} from "./census-driver.ts";
 import { ChunkRunnerError, type ChunkRunner } from "./container-client.ts";
 import {
   ChunkResponse,
@@ -234,7 +238,11 @@ type Coord = ReturnType<typeof createCoordinator>;
 const effectKey = (e: CoordinatorEffect) => {
   if (e.tag === "StartContainer") return `SC:${e.lease.runId}`;
 
-  return e.tag === "StartPublish" ? `SP:${e.permit.runId}` : `${e.tag}:${e.runId}`;
+  if (e.tag === "StartPublish") return `SP:${e.permit.runId}`;
+
+  if (e.tag === "NotifyFailureThreshold") return `NFT:${e.key}:${e.day}`;
+
+  return `${e.tag}:${e.runId}`;
 };
 
 const dedupEffects = (list: readonly CoordinatorEffect[]) => [
@@ -346,6 +354,7 @@ export function createAutonomousDoRuntime(deps: {
     source: IngestionSource,
     state: ProviderReportState,
   ) => Effect.Effect<void>;
+  readonly onFailureThreshold?: (failure: TerminalSourceFailure) => Effect.Effect<void, unknown>;
   readonly launchRetryWindowMs?: number;
   readonly launchRetryDelaysMs?: readonly number[];
   readonly sleep?: (ms: number) => Effect.Effect<void>;
@@ -699,6 +708,29 @@ export function createAutonomousDoRuntime(deps: {
     if (eff.tag === "StartContainer") return dispatchStart(eff);
 
     if (eff.tag === "MergeKernelUsage") return dispatchMergeKernelUsage(eff);
+
+    if (eff.tag === "NotifyFailureThreshold") {
+      return deps.onFailureThreshold
+        ? deps
+            .onFailureThreshold({
+              source: sourceOfRunnerKey(eff.key),
+              day: eff.day,
+              status: "held",
+              failedAttempts: eff.failedAttempts,
+              error: eff.error.slice(0, 500),
+            })
+            .pipe(
+              Effect.tapCause((c) =>
+                Effect.logWarning("Autonomous failure threshold webhook failed", {
+                  runnerKey: eff.key,
+                  day: eff.day,
+                  cause: Cause.pretty(c).slice(0, 300),
+                }),
+              ),
+              Effect.ignore,
+            )
+        : Effect.void;
+    }
 
     return deps.dispatchEffect(eff).pipe(
       Effect.tapCause((c) =>

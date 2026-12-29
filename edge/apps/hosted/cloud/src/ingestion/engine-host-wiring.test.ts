@@ -70,9 +70,12 @@ import {
 import {
   canClaimSharedOriginGroup,
   CHECKPOINT_RESUME_ERROR,
+  classifyIngestionFailure,
   dueSources,
   isCheckpointResumeError,
   isRateLimitCooldownError,
+  refusalRetryDelayMs,
+  retryDelayMsForDay,
   sharedOriginConcurrencyLimit,
 } from "./schedule.ts";
 import { createSourceProgressStore, runDuePass } from "../ingestion-worker.ts";
@@ -4619,6 +4622,215 @@ describe("First live cutover group (alshned, rustyhook, calton)", () => {
     // All engine-parts/ keys cleaned up after publish.
     expect(fullResult.r2Keys.filter((k) => k.startsWith(`engine-parts/${DAY}/calton/`))).toEqual(
       [],
+    );
+  }, 30_000);
+
+  test("calton stalled 403 deferrals past the 5th pass and all-pages-403 transport-blocked failures both retain HTTP 403 and classify as external_refusal (4h -> 8h -> 12h)", async () => {
+    const CALTON_ORIGIN = "https://caltonautoparts.com";
+    const registered = getUnifiedEngineSource("calton");
+    expect(registered).not.toBeNull();
+
+    if (registered === null) throw new Error("Expected calton registered.");
+
+    const caltonDoc = (canonicalPath: string, bodyHtml: string) =>
+      `<!doctype html><html><head><link rel="canonical" href="${CALTON_ORIGIN}${canonicalPath}" /><script>var urgid='MM28';</script></head><body><div>Calton Auto Parts Recyclers 7491 Washington Blvd Elkridge MD 21075</div>${bodyHtml}</body></html>`;
+
+    // Route 1: Calton opening page succeeds, then mid-crawl /parts/CHEVROLET returns 403 across
+    // 5 consecutive zero-progress deferral passes -> 5th stalled pass clears checkpoint, retains
+    // HTTP 403 in last_error, and classifies as external_refusal (4h -> 8h -> 12h backoff).
+    const r2Stall = createMemoryR2Bucket();
+
+    const midCrawl403Adapter = createRemoteEngineFetchAdapter("proxy", (body) => {
+      const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+
+      if (req.url === `${CALTON_ORIGIN}/parts/`) {
+        const html = caltonDoc(
+          "/parts/",
+          `<div class="iisMakesMenu"><a href="${CALTON_ORIGIN}/parts/CHEVROLET" class="aps-make-link"><span class="aps-make-link__label">CHEVROLET</span><span class="aps-make-link__count">4250</span></a></div>`,
+        );
+
+        return Effect.succeed({
+          status: 200,
+          text: JSON.stringify({
+            ok: true,
+            status: 200,
+            finalUrl: req.url,
+            headers: { "content-type": "text/html; charset=utf-8" },
+            setCookies: [],
+            body: html,
+            bodyEncoding: "utf8",
+            bytes: Buffer.byteLength(html),
+          }),
+        });
+      }
+
+      return Effect.succeed({
+        status: 200,
+        text: JSON.stringify({
+          ok: true,
+          status: 403,
+          finalUrl: req.url,
+          headers: { "content-type": "text/html" },
+          setCookies: [],
+          body: "Forbidden",
+          bodyEncoding: "utf8",
+          bytes: 9,
+        }),
+      });
+    });
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        const sql = yield* SqlClient.SqlClient;
+
+        yield* seedSourceCensusBaseline({
+          source: "calton",
+          runId: "seed-calton-stalled-403",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: 4250,
+          sha256: "a".repeat(64),
+          yards: [{ code: "elkridge", accepted: 4250 }],
+        });
+
+        const runner = createUnifiedEngineChunkRunner({
+          registered,
+          bucket: r2Stall.bucket,
+          transports: createEngineTransportRegistry({ proxyAdapter: midCrawl403Adapter }),
+          loadPriorRun: () =>
+            Effect.succeed({
+              priorCountsByYard: new Map([["elkridge", 4250]]),
+              priorVehiclesByYard: new Map(),
+            }),
+          sleep: () => Effect.void,
+        });
+
+        const progressStore = createSourceProgressStore(r2Stall.bucket, "calton");
+
+        // Pass 1 advances /parts/ then defers on /parts/CHEVROLET 403 (consecutiveCooldowns=0);
+        // Passes 2..5 stall with 0 pages processed (consecutiveCooldowns=1..4);
+        // Pass 6 hits consecutiveCooldowns=5 > 4 and clears checkpoint while preserving HTTP 403.
+        for (let pass = 1; pass <= 6; pass += 1) {
+          const outcome = yield* runSourceDailyIngestion({
+            source: "calton",
+            day: DAY,
+            runId: `calton-stalled-403-${pass}`,
+            runner,
+            progressStore,
+          });
+
+          expect(outcome.status).toBe("held");
+          const [row] = yield* listSourceDays(DAY);
+          expect(row).toBeDefined();
+
+          if (!row) throw new Error("Expected calton day row");
+
+          if (pass <= 5) {
+            expect(row.failedAttempts).toBe(0);
+            expect(isRateLimitCooldownError(row.lastError)).toBe(true);
+            const delayMs = retryDelayMsForDay(row);
+
+            yield* sql`UPDATE inventory.ingestion_source_day
+              SET last_started_at = last_started_at - ${delayMs + 1_000},
+                  last_completed_at = last_completed_at - ${delayMs + 1_000}
+              WHERE source = 'calton' AND day = ${DAY}::date`;
+          } else {
+            expect(row.failedAttempts).toBe(1);
+            expect(row.lastError).toContain("stayed in cooldown for 5 consecutive passes");
+            expect(row.lastError).toContain("HTTP 403");
+            expect(classifyIngestionFailure(row.lastError)).toEqual({ kind: "external_refusal" });
+            expect(retryDelayMsForDay(row)).toBe(refusalRetryDelayMs(1));
+            expect(retryDelayMsForDay({ ...row, failedAttempts: 2 })).toBe(refusalRetryDelayMs(2));
+            expect(retryDelayMsForDay({ ...row, failedAttempts: 3 })).toBe(refusalRetryDelayMs(3));
+          }
+        }
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
+    );
+
+    // Route 2: Every Calton page (including opening /parts/) returns HTTP 403 across all
+    // maxRetryLaterAttempts -> engine fails with `Zero accepted yards (elkridge:transport-blocked (HTTP 403)).`,
+    // which classifies as external_refusal (4h -> 8h -> 12h backoff).
+    const always403Adapter = createRemoteEngineFetchAdapter("proxy", (body) => {
+      const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+
+      return Effect.succeed({
+        status: 200,
+        text: JSON.stringify({
+          ok: true,
+          status: 403,
+          finalUrl: req.url,
+          headers: { "content-type": "text/html" },
+          setCookies: [],
+          body: "Forbidden",
+          bodyEncoding: "utf8",
+          bytes: 9,
+        }),
+      });
+    });
+
+    const r2Blocked = createMemoryR2Bucket();
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        const sql = yield* SqlClient.SqlClient;
+
+        yield* seedSourceCensusBaseline({
+          source: "calton",
+          runId: "seed-calton-blocked-403",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: 4250,
+          sha256: "b".repeat(64),
+          yards: [{ code: "elkridge", accepted: 4250 }],
+        });
+
+        const runner = createUnifiedEngineChunkRunner({
+          registered,
+          bucket: r2Blocked.bucket,
+          transports: createEngineTransportRegistry({ proxyAdapter: always403Adapter }),
+          loadPriorRun: () =>
+            Effect.succeed({
+              priorCountsByYard: new Map([["elkridge", 4250]]),
+              priorVehiclesByYard: new Map(),
+            }),
+          sleep: () => Effect.void,
+        });
+
+        const progressStore = createSourceProgressStore(r2Blocked.bucket, "calton");
+
+        for (let pass = 1; pass <= 4; pass += 1) {
+          const outcome = yield* runSourceDailyIngestion({
+            source: "calton",
+            day: DAY,
+            runId: `calton-all-403-transport-blocked-${pass}`,
+            runner,
+            progressStore,
+          });
+
+          expect(outcome.status).toBe("held");
+          const [row] = yield* listSourceDays(DAY);
+          expect(row).toBeDefined();
+
+          if (!row) throw new Error("Expected calton day row");
+
+          if (pass < 4) {
+            expect(row.failedAttempts).toBe(0);
+            const delayMs = retryDelayMsForDay(row);
+
+            yield* sql`UPDATE inventory.ingestion_source_day
+              SET last_started_at = last_started_at - ${delayMs + 1_000},
+                  last_completed_at = last_completed_at - ${delayMs + 1_000}
+              WHERE source = 'calton' AND day = ${DAY}::date`;
+          } else {
+            expect(row.failedAttempts).toBe(1);
+            expect(row.lastError).toContain("elkridge:transport-blocked (HTTP 403)");
+            expect(classifyIngestionFailure(row.lastError)).toEqual({ kind: "external_refusal" });
+            expect(retryDelayMsForDay(row)).toBe(refusalRetryDelayMs(1));
+            expect(retryDelayMsForDay({ ...row, failedAttempts: 2 })).toBe(refusalRetryDelayMs(2));
+            expect(retryDelayMsForDay({ ...row, failedAttempts: 3 })).toBe(refusalRetryDelayMs(3));
+          }
+        }
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
     );
   }, 30_000);
 });

@@ -7,7 +7,6 @@ import {
   filterLegacyEnabledSources,
   MAX_AUTONOMOUS_DRAIN_TTL_MS,
   MAX_COOLDOWNS_PER_DAY,
-  MAX_FAILURE_ATTEMPTS,
   MAX_LAUNCH_TIMEOUTS_PER_DAY,
   MAX_PUBLISH_ATTEMPTS,
   MAX_TOTAL_CRASH_RESTARTS_PER_DAY,
@@ -1548,11 +1547,6 @@ export default test<
           runner.meta.cooldowns <= MAX_COOLDOWNS_PER_DAY,
           "everything-ends",
           `cooldowns ${runner.meta.cooldowns} exceeded cap`,
-        );
-        assert(
-          runner.meta.fails < MAX_FAILURE_ATTEMPTS,
-          "everything-ends",
-          `fails ${runner.meta.fails} reached cap without moving to HELD_FAILED`,
         );
       }
 

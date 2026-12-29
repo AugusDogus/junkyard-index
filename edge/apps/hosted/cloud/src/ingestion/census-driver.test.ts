@@ -47,12 +47,23 @@ import {
   CHECKPOINT_RESUME_ERROR,
   CONTAINER_UNAVAILABLE_COOLDOWN_MS,
   dueSources,
+  EXTERNAL_FAILURE_ALERT_THRESHOLD,
   formatCheckpointCooldownError,
   formatContainerUnavailableCooldownError,
+  formatStorageUnavailableCooldownError,
+  INTERNAL_RETRY_BACKOFF_MS,
+  INTERNAL_RETRY_DELAY_MS,
+  internalRetryDelayMs,
   isCheckpointResumeError,
-  MAX_ATTEMPTS_PER_DAY,
   MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
+  MAX_CONSECUTIVE_INTERNAL_RETRIES,
   MAX_CONTAINER_UNAVAILABLE_DEFERRALS,
+  MAX_STORAGE_UNAVAILABLE_DEFERRALS,
+  REFUSAL_RETRY_BASE_DELAY_MS,
+  refusalRetryDelayMs,
+  RETRY_DELAY_MS,
+  retryDelayMsForDay,
+  STORAGE_UNAVAILABLE_COOLDOWN_MS,
 } from "./schedule.ts";
 
 const readMapCheckpoint = (
@@ -1464,7 +1475,9 @@ test("multi-pass checkpoint stops do not consume failed_attempts and allow bound
       expect(afterFail2?.attempts).toBe(6);
       expect(afterFail2?.failedAttempts).toBe(2);
 
-      // Fail a 3rd time -> attempts = 7, failedAttempts = 3, then further retries are blocked.
+      // Fail a 3rd time -> attempts = 7, failedAttempts = 3, alert fires ONCE, and retries continue after 2h.
+      const terminalFailures: TerminalSourceFailure[] = [];
+
       yield* sql`UPDATE inventory.ingestion_source_day
         SET last_started_at = last_started_at - 7200001,
           last_completed_at = last_completed_at - 7200001
@@ -1475,6 +1488,10 @@ test("multi-pass checkpoint stops do not consume failed_attempts and allow bound
         day,
         runId: "fail-pass-7",
         progressStore,
+        onTerminalFailure: (failure) =>
+          Effect.sync(() => {
+            terminalFailures.push(failure);
+          }),
         runner: containerChunkRunner(() =>
           Effect.succeed({ status: 500, text: JSON.stringify({ error: "transient error 3" }) }),
         ),
@@ -1484,23 +1501,78 @@ test("multi-pass checkpoint stops do not consume failed_attempts and allow bound
       const afterFail3 = (yield* listSourceDays(day)).find((r) => r.source === "aero");
       expect(afterFail3?.attempts).toBe(7);
       expect(afterFail3?.failedAttempts).toBe(3);
+      expect(terminalFailures).toHaveLength(1);
+      expect(terminalFailures[0]?.failedAttempts).toBe(3);
 
+      // Fail a 4th time after 2h -> still claims cleanly, failedAttempts = 4, NO duplicate alert.
       yield* sql`UPDATE inventory.ingestion_source_day
         SET last_started_at = last_started_at - 7200001,
           last_completed_at = last_completed_at - 7200001
         WHERE source = 'aero' AND day = ${day}::date`;
 
-      const blocked = yield* runSourceDailyIngestion({
+      const retry4 = yield* runSourceDailyIngestion({
         source: "aero",
         day,
-        runId: "blocked-pass-8",
+        runId: "fail-pass-8",
         progressStore,
+        onTerminalFailure: (failure) =>
+          Effect.sync(() => {
+            terminalFailures.push(failure);
+          }),
         runner: containerChunkRunner(() =>
-          Effect.succeed({ status: 500, text: JSON.stringify({ error: "should not run" }) }),
+          Effect.succeed({ status: 500, text: JSON.stringify({ error: "transient error 4" }) }),
         ),
       });
 
-      expect(blocked.status).toBe("not_due");
+      expect(retry4.status).toBe("held");
+      const afterFail4 = (yield* listSourceDays(day)).find((r) => r.source === "aero");
+      expect(afterFail4?.attempts).toBe(8);
+      expect(afterFail4?.failedAttempts).toBe(4);
+      expect(terminalFailures).toHaveLength(1);
+
+      // 5th try after 2h succeeds and publishes.
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 7200001,
+          last_completed_at = last_completed_at - 7200001
+        WHERE source = 'aero' AND day = ${day}::date`;
+
+      const recoveryIso = new Date().toISOString();
+
+      const recoveryVehicles = Array.from({ length: 1000 }, (_, i) =>
+        makeVehicle("aero", yard.code, i + 100, recoveryIso),
+      );
+
+      const recovered = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "recover-pass-9",
+        progressStore,
+        runner: containerChunkRunner(() =>
+          Effect.succeed({
+            status: 200,
+            text: JSON.stringify({
+              source: "aero",
+              status: "complete",
+              terminal: true,
+              cursor: { page: 1 },
+              pagesProcessed: 1,
+              raw: recoveryVehicles.length,
+              processed: recoveryVehicles.length,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: recoveryVehicles,
+              yards: [yard],
+              observedVins: recoveryVehicles.map((v) => ({
+                vin: v.vin,
+                locationCode: yard.code,
+              })),
+              errors: [],
+            }),
+          }),
+        ),
+      });
+
+      expect(recovered.status).toBe("published");
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
@@ -1615,10 +1687,25 @@ test("mid-crawl HTTP 403 preserves the validated R2 checkpoint while still bound
       expect(after403?.failedAttempts).toBe(1);
       expect(after403?.lastError).toContain("received 403");
 
-      // After the 2h retry delay elapses, the retry resumes from the saved cursor and publishes.
+      // 403 refusal waits longer than 2h: still not_due at 2h, resumes cleanly after 4h refusal delay.
       yield* sql`UPDATE inventory.ingestion_source_day
-        SET last_started_at = last_started_at - 7200001,
-            last_completed_at = last_completed_at - 7200001
+        SET last_started_at = last_started_at - ${RETRY_DELAY_MS + 1},
+            last_completed_at = last_completed_at - ${RETRY_DELAY_MS + 1}
+        WHERE source = 'aero' AND day = ${day}::date`;
+
+      const tooEarly = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "c403-too-early",
+        runner,
+        progressStore,
+      });
+
+      expect(tooEarly.status).toBe("not_due");
+
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - ${REFUSAL_RETRY_BASE_DELAY_MS - RETRY_DELAY_MS},
+            last_completed_at = last_completed_at - ${REFUSAL_RETRY_BASE_DELAY_MS - RETRY_DELAY_MS}
         WHERE source = 'aero' AND day = ${day}::date`;
 
       const second = yield* runSourceDailyIngestion({
@@ -2085,7 +2172,7 @@ test("chunk-1 stale-container Unknown ingestion source 400 defers during rollout
   );
 }, 30_000);
 
-test("repeated chunk-1 NoContainerInstanceError 503s stop deferring at the cap and emit exhaustion when failed_attempts or daily attempts exhaust", async () => {
+test("repeated chunk-1 NoContainerInstanceError 503s never burn failed_attempts or fire external failure alerts and still respect daily attempt ceiling", async () => {
   await Effect.runPromise(
     Effect.gen(function* () {
       yield* setupSchema;
@@ -2102,7 +2189,7 @@ test("repeated chunk-1 NoContainerInstanceError 503s stop deferring at the cap a
         }),
       );
 
-      // Seed 2 prior real failures so the first post-cap failure immediately reaches MAX_ATTEMPTS_PER_DAY.
+      // Seed 2 prior external failures: our own container 503 MUST NOT bump failed_attempts to 3 or alert.
       yield* sql`INSERT INTO inventory.ingestion_source_day(
           source, day, attempts, failed_attempts, published, validation_rejected,
           last_started_at, last_completed_at, last_run_id, last_error
@@ -2141,11 +2228,13 @@ test("repeated chunk-1 NoContainerInstanceError 503s stop deferring at the cap a
           WHERE source = 'aero' AND day = ${day}::date`;
       }
 
-      // Next attempt exceeds MAX_CONTAINER_UNAVAILABLE_DEFERRALS -> records real failure and alerts.
-      const exhausted = yield* runSourceDailyIngestion({
+      // Past the 60s deferral window, NoContainerInstanceError records the real error
+      // but STILL classifies as our internal runner error: failedAttempts stays 2,
+      // no external alert fires, and it retries within minutes (INTERNAL_RETRY_DELAY_MS).
+      const postDeferral = yield* runSourceDailyIngestion({
         source: "aero",
         day,
-        runId: "cap-exhausted",
+        runId: "cap-post-deferral",
         runner: brokenRunner,
         onProviderStatus: (state) =>
           Effect.sync(() => {
@@ -2157,16 +2246,23 @@ test("repeated chunk-1 NoContainerInstanceError 503s stop deferring at the cap a
           }),
       });
 
-      expect(exhausted.status).toBe("held");
+      expect(postDeferral.status).toBe("held");
       const [row] = yield* listSourceDays(day);
-      expect(row?.failedAttempts).toBe(3);
+      expect(row?.failedAttempts).toBe(2);
       expect(row?.lastError).toContain("NoContainerInstanceError");
-      expect(statuses).toEqual(["retrying"]);
-      expect(terminalFailures).toHaveLength(1);
-      expect(terminalFailures[0]?.failedAttempts).toBe(3);
-      expect(terminalFailures[0]?.error).toContain("NoContainerInstanceError");
+      expect(statuses).toEqual([]);
+      expect(terminalFailures).toEqual([]);
+      expect(
+        dueSources({
+          days: row ? [row] : [],
+          enabledSources: ["aero"],
+          pausedSources: new Set(),
+          nowMs: (row?.lastCompletedAt ?? nowMs) + INTERNAL_RETRY_DELAY_MS,
+        }),
+      ).toEqual(["aero"]);
 
-      // Also verify hitting MAX_CHECKPOINT_ATTEMPTS_PER_DAY refuses to defer and alerts cleanly.
+      // Also verify hitting MAX_CHECKPOINT_ATTEMPTS_PER_DAY still caps total daily attempts
+      // AND fires the ceiling alert once so no source ever stops silently for the day.
       yield* seedSourceCensusBaseline({
         source: "budget",
         runId: "previous-budget",
@@ -2201,10 +2297,18 @@ test("repeated chunk-1 NoContainerInstanceError 503s stop deferring at the cap a
       expect(dailyCapOutcome.status).toBe("held");
       const budgetRow = (yield* listSourceDays(day)).find((r) => r.source === "budget");
       expect(budgetRow?.attempts).toBe(MAX_CHECKPOINT_ATTEMPTS_PER_DAY);
-      expect(budgetRow?.failedAttempts).toBe(1);
+      expect(budgetRow?.failedAttempts).toBe(0);
       expect(budgetRow?.lastError).toContain("NoContainerInstanceError");
       expect(capFailures).toHaveLength(1);
       expect(capFailures[0]?.source).toBe("budget");
+      expect(
+        dueSources({
+          days: budgetRow ? [budgetRow] : [],
+          enabledSources: ["budget"],
+          pausedSources: new Set(),
+          nowMs: Date.now() + 24 * 60 * 60_000,
+        }),
+      ).toEqual([]);
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
@@ -2493,9 +2597,10 @@ test("denton mid-crawl HTTP 403 cooldown deferral preserves checkpoint without b
 
       for (let attempt = 1; attempt <= 3; attempt += 1) {
         if (attempt > 1) {
+          const requiredDelay = refusalRetryDelayMs(attempt - 1);
           yield* sql`UPDATE inventory.ingestion_source_day
-            SET last_started_at = last_started_at - 7200001,
-                last_completed_at = last_completed_at - 7200001
+            SET last_started_at = last_started_at - ${requiredDelay + 1},
+                last_completed_at = last_completed_at - ${requiredDelay + 1}
             WHERE source = 'denton' AND day = ${day}::date`;
         }
 
@@ -2566,7 +2671,7 @@ test("an unexpected defect after recordAttemptStart closes last_completed_at ins
 
       const scottsRow = (yield* listSourceDays(day)).find((r) => r.source === "scotts");
       expect(scottsRow?.attempts).toBe(1);
-      expect(scottsRow?.failedAttempts).toBe(1);
+      expect(scottsRow?.failedAttempts).toBe(0);
       expect(scottsRow?.lastCompletedAt).not.toBeNull();
       expect(scottsRow?.lastError).toContain("Simulated R2 checkpoint load defect");
     }).pipe(Effect.provide(PgliteClient.layer({}))),
@@ -3232,6 +3337,7 @@ test("persists accumulated yard issues and chunk errors before clearing progress
 /** The statements a finished crawl's publish can lose its connection on. The lost
  * reply commits the publication and then drops the answer to COMMIT. */
 const databaseFailures = {
+  "yard guard": /FROM inventory\.source_census_published_yard y/u,
   "known yards": /SELECT code FROM \(\s+SELECT code FROM inventory\.yard/u,
   open: /INSERT INTO inventory\.source_census AS c/u,
   stage: /INSERT INTO inventory\.source_census_part/u,
@@ -3568,33 +3674,165 @@ for (const [count, status] of [
   }, 30_000);
 }
 
-test("a publish that keeps failing slows to the daily attempt limit and then stops", async () => {
+test("a publish that keeps failing with retryable SqlError preserves checkpoint, backs off progressively, and escalates past the internal retry cap", async () => {
   await Effect.runPromise(
     Effect.gen(function* () {
       const aero = yield* setupPublishFailures();
       aero.failAt("publish", Number.POSITIVE_INFINITY);
-      const quick: boolean[] = [];
 
-      for (let pass = 0; pass < 20; pass += 1) {
-        const outcome = yield* aero.run(`pass-${pass}`);
+      // 1. First 4 passes retry via the 15s checkpoint resume with 0 failedAttempts.
+      for (let pass = 0; pass < 4; pass += 1) {
+        const outcome = yield* aero.run(`pass-cp-${pass}`);
         expect(outcome.status).toBe("held");
-        quick.push(yield* aero.dueAfter(60_000));
-
-        if (!quick.at(-1) && !(yield* aero.dueAfter(7_200_000))) break;
+        expect(yield* aero.dueAfter(60_000)).toBe(true);
       }
 
-      // Four quick retries, then one failure every two hours up to the daily limit.
-      expect(quick).toEqual([true, true, true, true, false, false, false]);
+      // 2. Next 4 passes back off progressively (2m -> 5m -> 15m -> 30m) with 0 failedAttempts.
+      for (let retry = 1; retry <= MAX_CONSECUTIVE_INTERNAL_RETRIES; retry += 1) {
+        const outcome = yield* aero.run(`pass-int-${retry}`);
+        expect(outcome.status).toBe("held");
+        const expectedDelay = INTERNAL_RETRY_BACKOFF_MS[retry - 1] ?? INTERNAL_RETRY_DELAY_MS;
+        expect(yield* aero.dueAfter(expectedDelay - 60_000)).toBe(false);
+        expect(yield* aero.dueAfter(60_000)).toBe(true);
+      }
+
       expect(yield* aero.row).toMatchObject({
         validationRejected: false,
-        failedAttempts: MAX_ATTEMPTS_PER_DAY,
+        failedAttempts: 0,
       });
-      expect(aero.terminalFailures).toMatchObject([{ status: "held" }]);
+      expect(aero.terminalFailures).toEqual([]);
+
+      // 3. 5th zero-progress internal DB failure escalates to 2h spacing and increments failedAttempts.
+      const escalated = yield* aero.run("pass-escalated");
+      expect(escalated.status).toBe("held");
+      expect(yield* aero.dueAfter(30 * 60_000)).toBe(false);
+      expect(yield* aero.dueAfter(RETRY_DELAY_MS - 30 * 60_000)).toBe(true);
+      expect(yield* aero.row).toMatchObject({
+        validationRejected: false,
+        failedAttempts: 1,
+      });
       expect(aero.crawls()).toBe(1);
       expect(yield* aero.checkpoint).not.toBeNull();
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 60_000);
+
+test("a non-retryable SqlError during publish immediately counts as external (2h wait, no rapid loop, alerts at 3)", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const { pglite } = yield* PgliteClient.PgliteClient;
+      const day = new Date().toISOString().slice(0, 10);
+      const nowMs = Date.now();
+      const yard = makeYard("aero", "chicago", "Aero");
+      const listedAt = new Date(nowMs - 60_000).toISOString();
+
+      const vehicles = Array.from({ length: 1000 }, (_, i) =>
+        makeVehicle("aero", "chicago", i, listedAt),
+      );
+
+      const checkpoints = new Map<string, ProgressCheckpoint>();
+
+      const progressStore = {
+        load: (d: string, s: string) => readMapCheckpoint(checkpoints, d, s),
+        save: (cp: ProgressCheckpoint) =>
+          Effect.sync(() => {
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
+          }),
+        clear: (d: string, s: string) =>
+          Effect.sync(() => {
+            checkpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      const originalQuery = pglite.query.bind(pglite);
+
+      pglite.query = async <T>(...args: Parameters<typeof originalQuery>) => {
+        const [statement] = args;
+
+        if (/LOCK TABLE inventory\.publication_bootstrap/u.test(statement)) {
+          throw Object.assign(new Error("duplicate key value violates unique constraint"), {
+            code: "23505",
+            constraint: "source_census_pkey",
+          });
+        }
+
+        return originalQuery<T>(...args);
+      };
+
+      const alerts: TerminalSourceFailure[] = [];
+
+      const runner: ChunkRunner = {
+        runChunk: () =>
+          Effect.succeed({
+            source: "aero",
+            status: "complete",
+            terminal: true,
+            cursor: { page: 1 },
+            pagesProcessed: 1,
+            raw: vehicles.length,
+            processed: vehicles.length,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles,
+            yards: [yard],
+            observedVins: vehicles.map((v) => ({ vin: v.vin, locationCode: "chicago" })),
+            errors: [],
+          }),
+      };
+
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        const outcome = yield* runSourceDailyIngestion({
+          source: "aero",
+          day,
+          runId: `non-retryable-sql-${attempt}`,
+          runner,
+          progressStore,
+          onTerminalFailure: (f) =>
+            Effect.sync(() => {
+              alerts.push(f);
+            }),
+        });
+
+        expect(outcome).toMatchObject({
+          status: "held",
+          error: expect.stringContaining("Non-retryable SQL error (UniqueViolation)"),
+        });
+        const [row] = yield* listSourceDays(day);
+        expect(row?.failedAttempts).toBe(attempt);
+
+        // Must NOT be due at 60s or 2m; requires full 2h external wait.
+        expect(
+          dueSources({
+            days: row ? [row] : [],
+            enabledSources: ["aero"],
+            pausedSources: new Set(),
+            nowMs: (row?.lastCompletedAt ?? nowMs) + INTERNAL_RETRY_DELAY_MS,
+          }),
+        ).toEqual([]);
+        expect(
+          dueSources({
+            days: row ? [row] : [],
+            enabledSources: ["aero"],
+            pausedSources: new Set(),
+            nowMs: (row?.lastCompletedAt ?? nowMs) + RETRY_DELAY_MS,
+          }),
+        ).toEqual(["aero"]);
+
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET last_started_at = last_started_at - ${RETRY_DELAY_MS + 1_000},
+              last_completed_at = last_completed_at - ${RETRY_DELAY_MS + 1_000}
+          WHERE source = 'aero' AND day = ${day}::date`;
+      }
+
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]?.failedAttempts).toBe(EXTERNAL_FAILURE_ALERT_THRESHOLD);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
 
 test("a census conflict found while retrying a failed publish is still rejected", async () => {
   await Effect.runPromise(
@@ -6100,6 +6338,1002 @@ test("does not forgive non-lifetime errors or expired-lifetime errors when no ch
       } finally {
         clock.mockRestore();
       }
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("internal failures (chunk deadline, container 502/503, HTTP worker transport, R2, DB) preserve checkpoints, resume in minutes, never increment failed_attempts, and never fire alerts", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const day = new Date().toISOString().slice(0, 10);
+      const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
+      const terminalFailures: TerminalSourceFailure[] = [];
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
+        save: (cp) =>
+          Effect.sync(() => {
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            checkpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      const yard = makeYard("aero", "chicago", "Chicago Yard");
+      const nowIso = new Date().toISOString();
+
+      // Pre-seed 2 prior external failures so any misclassified internal error would fire the 3rd-failure alert.
+      const nowMs = Date.now();
+      yield* sql`INSERT INTO inventory.ingestion_source_day(
+          source, day, attempts, failed_attempts, published, validation_rejected,
+          last_started_at, last_completed_at, last_run_id, last_error
+        )
+        VALUES(
+          'aero', ${day}::date, 2, 2, false, false,
+          ${nowMs - RETRY_DELAY_MS - 60_000}, ${nowMs - RETRY_DELAY_MS - 1_000},
+          'prior-ext-2', 'Upstream HTML parse error'
+        )`;
+
+      // Pass 1: chunk 1 advances cursor, chunk 2 hits wrapped connector chunk deadline -> preserves checkpoint, failedAttempts stays 2, 2m retry.
+      let calls = 0;
+
+      const chunkDeadlineOutcome = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "int-chunk-deadline",
+        progressStore,
+        onTerminalFailure: (f) =>
+          Effect.sync(() => {
+            terminalFailures.push(f);
+          }),
+        runner: containerChunkRunner(() => {
+          calls += 1;
+
+          if (calls === 1) {
+            return Effect.succeed({
+              status: 200,
+              text: JSON.stringify({
+                source: "aero",
+                status: "paused",
+                terminal: false,
+                cursor: { page: 2 },
+                pagesProcessed: 1,
+                raw: 1,
+                processed: 1,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: [makeVehicle("aero", yard.code, 1, nowIso)],
+                yards: [yard],
+                observedVins: [],
+                errors: [],
+              }),
+            });
+          }
+
+          return Effect.succeed({
+            status: 500,
+            text: JSON.stringify({
+              error: "Three-minute chunk deadline exceeded; retain the prior checkpoint",
+            }),
+          });
+        }),
+      });
+
+      expect(chunkDeadlineOutcome.status).toBe("held");
+      expect(checkpoints.get(`${day}:aero`)?.vehicles).toHaveLength(1);
+      expect(terminalFailures).toEqual([]);
+
+      const [afterDeadline] = yield* listSourceDays(day);
+      expect(afterDeadline?.failedAttempts).toBe(2);
+      expect(
+        dueSources({
+          days: afterDeadline ? [afterDeadline] : [],
+          enabledSources: ["aero"],
+          pausedSources: new Set(),
+          nowMs: (afterDeadline?.lastCompletedAt ?? nowMs) + INTERNAL_RETRY_DELAY_MS,
+        }),
+      ).toEqual(["aero"]);
+
+      // Pass 2 (after 2m): hits HTTP worker 502 -> still preserves checkpoint, failedAttempts stays 2, no alert.
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - ${INTERNAL_RETRY_DELAY_MS + 1_000},
+            last_completed_at = last_completed_at - ${INTERNAL_RETRY_DELAY_MS + 1_000}
+        WHERE source = 'aero' AND day = ${day}::date`;
+
+      const worker502Outcome = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "int-http-502",
+        progressStore,
+        onTerminalFailure: (f) =>
+          Effect.sync(() => {
+            terminalFailures.push(f);
+          }),
+        runner: containerChunkRunner(() =>
+          Effect.succeed({
+            status: 502,
+            runnerLabel: "HTTP worker" as const,
+            text: "Bad Gateway",
+          }),
+        ),
+      });
+
+      expect(worker502Outcome.status).toBe("held");
+      expect(checkpoints.get(`${day}:aero`)?.vehicles).toHaveLength(1);
+      expect(terminalFailures).toEqual([]);
+
+      const [after502] = yield* listSourceDays(day);
+      expect(after502?.failedAttempts).toBe(2);
+
+      // Pass 3 (after 5m progressive backoff for 2nd consecutive internal retry): hits upstream 429
+      // wrapped inside HTTP worker HTTP 500 JSON -> classified as EXTERNAL refusal: increments
+      // failedAttempts to 3, fires alert ONCE, waits >= 4h (longer than 2h), and STILL allows a 4th attempt!
+      expect(
+        dueSources({
+          days: after502 ? [after502] : [],
+          enabledSources: ["aero"],
+          pausedSources: new Set(),
+          nowMs: (after502?.lastCompletedAt ?? nowMs) + INTERNAL_RETRY_DELAY_MS,
+        }),
+      ).toEqual([]);
+      expect(
+        dueSources({
+          days: after502 ? [after502] : [],
+          enabledSources: ["aero"],
+          pausedSources: new Set(),
+          nowMs: (after502?.lastCompletedAt ?? nowMs) + INTERNAL_RETRY_BACKOFF_MS[1],
+        }),
+      ).toEqual(["aero"]);
+
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - ${INTERNAL_RETRY_BACKOFF_MS[1] + 1_000},
+            last_completed_at = last_completed_at - ${INTERNAL_RETRY_BACKOFF_MS[1] + 1_000}
+        WHERE source = 'aero' AND day = ${day}::date`;
+
+      const external429 = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "ext-wrapped-429",
+        progressStore,
+        onTerminalFailure: (f) =>
+          Effect.sync(() => {
+            terminalFailures.push(f);
+          }),
+        runner: containerChunkRunner(() =>
+          Effect.succeed({
+            status: 500,
+            runnerLabel: "HTTP worker" as const,
+            placement: "remote-IAD",
+            text: JSON.stringify({ error: "HTTP 429 Too Many Requests from upstream yard" }),
+          }),
+        ),
+      });
+
+      expect(external429.status).toBe("held");
+      expect(terminalFailures).toHaveLength(1);
+      expect(terminalFailures[0]?.failedAttempts).toBe(EXTERNAL_FAILURE_ALERT_THRESHOLD);
+
+      const [after429] = yield* listSourceDays(day);
+      expect(after429?.failedAttempts).toBe(3);
+
+      // Still blocked at 2h (external refusal at 3rd failure waits 12h).
+      expect(
+        dueSources({
+          days: after429 ? [after429] : [],
+          enabledSources: ["aero"],
+          pausedSources: new Set(),
+          nowMs: (after429?.lastCompletedAt ?? nowMs) + RETRY_DELAY_MS,
+        }),
+      ).toEqual([]);
+      expect(
+        dueSources({
+          days: after429 ? [after429] : [],
+          enabledSources: ["aero"],
+          pausedSources: new Set(),
+          nowMs: (after429?.lastCompletedAt ?? nowMs) + 12 * 60 * 60_000,
+        }),
+      ).toEqual(["aero"]);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("deterministic chunk rejections and non-transient runner errors never loop even if error text matches internal keywords, and hard deadline abort alerts at 3rd failure", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const day = new Date().toISOString().slice(0, 10);
+      const nowMs = Date.now();
+
+      for (const source of ["army", "budget"] as const) {
+        yield* seedSourceCensusBaseline({
+          source,
+          runId: `baseline-${source}`,
+          publishedAt: nowMs - 86_400_000,
+          accepted: 10,
+          sha256: "b".repeat(64),
+          yards: [{ code: `${source.toUpperCase()}1`, accepted: 10 }],
+        });
+      }
+
+      // 1. Deterministic chunk failure whose error text mentions "chunk deadline" still rejects cleanly.
+      const detAlerts: TerminalSourceFailure[] = [];
+
+      const detOutcome = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "det-internal-words",
+        onTerminalFailure: (f) =>
+          Effect.sync(() => {
+            detAlerts.push(f);
+          }),
+        runner: {
+          runChunk: () =>
+            Effect.succeed({
+              source: "aero",
+              status: "failed",
+              failureKind: "deterministic",
+              terminal: false,
+              cursor: null,
+              pagesProcessed: 0,
+              raw: 0,
+              processed: 0,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: [],
+              yards: [],
+              observedVins: [],
+              errors: ["Deterministic contract violation mentioning chunk deadline and SqlError"],
+            }),
+        },
+      });
+
+      expect(detOutcome.status).toBe("rejected");
+      expect(detAlerts).toHaveLength(1);
+      expect(detAlerts[0]?.status).toBe("rejected");
+      const aeroRow = (yield* listSourceDays(day)).find((r) => r.source === "aero");
+      expect(aeroRow?.validationRejected).toBe(true);
+      expect(
+        dueSources({
+          days: aeroRow ? [aeroRow] : [],
+          enabledSources: ["aero"],
+          pausedSources: new Set(),
+          nowMs: Date.now() + 24 * 60 * 60_000,
+        }),
+      ).toEqual([]);
+
+      // 2. Non-transient HTTP 400 runner failure mentioning "chunk deadline" rejects immediately.
+      const nonTransientAlerts: TerminalSourceFailure[] = [];
+
+      const nonTransientOutcome = yield* runSourceDailyIngestion({
+        source: "army",
+        day,
+        runId: "non-transient-400",
+        onTerminalFailure: (f) =>
+          Effect.sync(() => {
+            nonTransientAlerts.push(f);
+          }),
+        runner: containerChunkRunner(() =>
+          Effect.succeed({
+            status: 400,
+            text: JSON.stringify({ error: "Invalid request mentioning chunk deadline" }),
+          }),
+        ),
+      });
+
+      expect(nonTransientOutcome.status).toBe("rejected");
+      expect(nonTransientAlerts).toHaveLength(1);
+      const armyRow = (yield* listSourceDays(day)).find((r) => r.source === "army");
+      expect(armyRow?.validationRejected).toBe(true);
+
+      // 3. Hard deadline abort (without intact checkpoint) on the 3rd external failure
+      //    counts as external (2h wait) and fires onTerminalFailure via the shared alert helper!
+      yield* sql`INSERT INTO inventory.ingestion_source_day(
+          source, day, attempts, failed_attempts, published, validation_rejected,
+          last_started_at, last_completed_at, last_run_id, last_error
+        )
+        VALUES(
+          'budget', ${day}::date, 2, 2, false, false,
+          ${nowMs - RETRY_DELAY_MS - 10_000}, ${nowMs - RETRY_DELAY_MS - 5_000},
+          'budget-prior-2', 'Upstream HTTP 502'
+        )`;
+
+      const hardAlerts: TerminalSourceFailure[] = [];
+
+      const hardOutcome = yield* runSourceDailyIngestion({
+        source: "budget",
+        day,
+        runId: "budget-hard-abort-3",
+        deadlineMs: Date.now() + 40,
+        hardDeadlineMs: Date.now() + 50,
+        onTerminalFailure: (f) =>
+          Effect.sync(() => {
+            hardAlerts.push(f);
+          }),
+        runner: {
+          runChunk: () => Effect.never,
+        },
+      });
+
+      expect(hardOutcome).toMatchObject({
+        status: "held",
+        error: expect.stringContaining("Pass hard deadline reached"),
+      });
+      expect(hardAlerts).toHaveLength(1);
+      expect(hardAlerts[0]?.failedAttempts).toBe(EXTERNAL_FAILURE_ALERT_THRESHOLD);
+      const budgetRow = (yield* listSourceDays(day)).find((r) => r.source === "budget");
+      expect(budgetRow?.failedAttempts).toBe(3);
+      expect(
+        dueSources({
+          days: budgetRow ? [budgetRow] : [],
+          enabledSources: ["budget"],
+          pausedSources: new Set(),
+          nowMs: (budgetRow?.lastCompletedAt ?? Date.now()) + INTERNAL_RETRY_DELAY_MS,
+        }),
+      ).toEqual([]);
+      expect(
+        dueSources({
+          days: budgetRow ? [budgetRow] : [],
+          enabledSources: ["budget"],
+          pausedSources: new Set(),
+          nowMs: (budgetRow?.lastCompletedAt ?? Date.now()) + RETRY_DELAY_MS,
+        }),
+      ).toEqual(["budget"]);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("repeated zero-progress internal chunk deadline failures back off 2m -> 5m -> 15m -> 30m, then escalate to 2h and alert at 3rd escalated failure", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const day = new Date().toISOString().slice(0, 10);
+      const nowMs = Date.now();
+      const alerts: TerminalSourceFailure[] = [];
+
+      const hungDeadlineRunner = containerChunkRunner(() =>
+        Effect.succeed({
+          status: 500,
+          text: JSON.stringify({
+            error: "Three-minute chunk deadline exceeded; no advanced checkpoint returned",
+          }),
+        }),
+      );
+
+      // First 4 zero-progress attempts back off progressively (2m -> 5m -> 15m -> 30m) with 0 failedAttempts.
+      for (let retry = 1; retry <= MAX_CONSECUTIVE_INTERNAL_RETRIES; retry += 1) {
+        const outcome = yield* runSourceDailyIngestion({
+          source: "aero",
+          day,
+          runId: `hung-int-${retry}`,
+          runner: hungDeadlineRunner,
+          onTerminalFailure: (f) =>
+            Effect.sync(() => {
+              alerts.push(f);
+            }),
+        });
+
+        expect(outcome.status).toBe("held");
+        const [row] = yield* listSourceDays(day);
+        expect(row?.failedAttempts).toBe(0);
+        expect(alerts).toEqual([]);
+
+        const expectedDelay = INTERNAL_RETRY_BACKOFF_MS[retry - 1] ?? INTERNAL_RETRY_DELAY_MS;
+        expect(
+          dueSources({
+            days: row ? [row] : [],
+            enabledSources: ["aero"],
+            pausedSources: new Set(),
+            nowMs: (row?.lastCompletedAt ?? nowMs) + expectedDelay - 1_000,
+          }),
+        ).toEqual([]);
+        expect(
+          dueSources({
+            days: row ? [row] : [],
+            enabledSources: ["aero"],
+            pausedSources: new Set(),
+            nowMs: (row?.lastCompletedAt ?? nowMs) + expectedDelay,
+          }),
+        ).toEqual(["aero"]);
+
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET last_started_at = last_started_at - ${expectedDelay + 1_000},
+              last_completed_at = last_completed_at - ${expectedDelay + 1_000}
+          WHERE source = 'aero' AND day = ${day}::date`;
+      }
+
+      // Next 3 zero-progress attempts escalate to 2h spacing, increment failedAttempts 1..3, and alert ONCE at 3.
+      for (let escalated = 1; escalated <= EXTERNAL_FAILURE_ALERT_THRESHOLD; escalated += 1) {
+        const outcome = yield* runSourceDailyIngestion({
+          source: "aero",
+          day,
+          runId: `hung-esc-${escalated}`,
+          runner: hungDeadlineRunner,
+          onTerminalFailure: (f) =>
+            Effect.sync(() => {
+              alerts.push(f);
+            }),
+        });
+
+        expect(outcome).toMatchObject({
+          status: "held",
+          error: expect.stringContaining("Internal retry cap"),
+        });
+        const [row] = yield* listSourceDays(day);
+        expect(row?.failedAttempts).toBe(escalated);
+        expect(alerts).toHaveLength(escalated === EXTERNAL_FAILURE_ALERT_THRESHOLD ? 1 : 0);
+
+        expect(
+          dueSources({
+            days: row ? [row] : [],
+            enabledSources: ["aero"],
+            pausedSources: new Set(),
+            nowMs: (row?.lastCompletedAt ?? nowMs) + 30 * 60_000,
+          }),
+        ).toEqual([]);
+        expect(
+          dueSources({
+            days: row ? [row] : [],
+            enabledSources: ["aero"],
+            pausedSources: new Set(),
+            nowMs: (row?.lastCompletedAt ?? nowMs) + RETRY_DELAY_MS,
+          }),
+        ).toEqual(["aero"]);
+
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET last_started_at = last_started_at - ${RETRY_DELAY_MS + 1_000},
+              last_completed_at = last_completed_at - ${RETRY_DELAY_MS + 1_000}
+          WHERE source = 'aero' AND day = ${day}::date`;
+      }
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("persistent chunk-1 container-unavailable never oscillates back to 1/6 across 25 attempts and escalates to 2h with one alert", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const day = new Date().toISOString().slice(0, 10);
+      const alerts: TerminalSourceFailure[] = [];
+
+      const unavailableRunner = containerChunkRunner(() =>
+        Effect.succeed({
+          status: 503,
+          text: "NoContainerInstanceError: No container instance available",
+        }),
+      );
+
+      for (let attempt = 1; attempt <= 25; attempt += 1) {
+        const outcome = yield* runSourceDailyIngestion({
+          source: "aero",
+          day,
+          runId: `container-unavail-${attempt}`,
+          runner: unavailableRunner,
+          onTerminalFailure: (f) =>
+            Effect.sync(() => {
+              alerts.push(f);
+            }),
+        });
+
+        expect(outcome.status).toBe("held");
+        const [row] = yield* listSourceDays(day);
+        expect(row).toBeDefined();
+
+        if (!row) throw new Error("Expected aero day row");
+
+        const delayMs = retryDelayMsForDay(row);
+
+        if (attempt <= MAX_CONTAINER_UNAVAILABLE_DEFERRALS) {
+          expect(row.lastError).toBe(formatContainerUnavailableCooldownError(attempt));
+          expect(delayMs).toBe(CONTAINER_UNAVAILABLE_COOLDOWN_MS);
+          expect(row.failedAttempts).toBe(0);
+          expect(alerts).toHaveLength(0);
+        } else if (
+          attempt <=
+          MAX_CONTAINER_UNAVAILABLE_DEFERRALS + MAX_CONSECUTIVE_INTERNAL_RETRIES
+        ) {
+          const retryNum = attempt - MAX_CONTAINER_UNAVAILABLE_DEFERRALS;
+          expect(row.lastError).toContain(
+            `[internal retry ${retryNum}/${MAX_CONSECUTIVE_INTERNAL_RETRIES}]`,
+          );
+          expect(row.lastError).not.toContain("container unavailable 1/");
+          expect(delayMs).toBe(internalRetryDelayMs(retryNum));
+          expect(row.failedAttempts).toBe(0);
+          expect(alerts).toHaveLength(0);
+        } else {
+          const escalatedCount =
+            attempt - MAX_CONTAINER_UNAVAILABLE_DEFERRALS - MAX_CONSECUTIVE_INTERNAL_RETRIES;
+
+          expect(row.lastError).toContain("Internal retry cap");
+          expect(row.lastError).not.toContain("container unavailable 1/");
+          expect(delayMs).toBe(RETRY_DELAY_MS);
+          expect(row.failedAttempts).toBe(escalatedCount);
+          expect(alerts).toHaveLength(escalatedCount >= EXTERNAL_FAILURE_ALERT_THRESHOLD ? 1 : 0);
+        }
+
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET last_started_at = last_started_at - ${delayMs + 1_000},
+              last_completed_at = last_completed_at - ${delayMs + 1_000}
+          WHERE source = 'aero' AND day = ${day}::date`;
+      }
+
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]?.failedAttempts).toBe(EXTERNAL_FAILURE_ALERT_THRESHOLD);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("persistent R2 part write failure escalates cleanly across 25 attempts without oscillating to 1/6 and demotes stuck stale large source behind untouched stale large source", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const day = new Date().toISOString().slice(0, 10);
+      const nowMs = Date.now();
+      const alerts: TerminalSourceFailure[] = [];
+      const yard = makeYard("pyp", "PYP1", "Pick Your Part");
+      const listedAt = new Date(nowMs).toISOString();
+
+      yield* seedSourceCensusBaseline({
+        source: "pyp",
+        runId: "baseline-pyp",
+        publishedAt: nowMs - 86_400_000,
+        accepted: 10,
+        sha256: "f".repeat(64),
+        yards: [{ code: yard.code, accepted: 10 }],
+      });
+
+      const cars = Array.from({ length: 10 }, (_, i) =>
+        makeVehicle("pyp", yard.code, i + 1, listedAt),
+      );
+
+      const checkpoints = new Map<string, ProgressCheckpoint>();
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
+        save: (cp) =>
+          Effect.sync(() => {
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            checkpoints.delete(`${d}:${s}`);
+          }),
+        writePart: () => Effect.fail(new Error("R2 write outage")),
+        readPart: () => Effect.succeed({ status: "missing" as const }),
+        deleteParts: () => Effect.void,
+      };
+
+      const lastPublishedAt = new Map<
+        import("@junkyard-index/inventory/source").IngestionSource,
+        number
+      >([
+        ["pyp", nowMs - 96 * 60 * 60_000],
+        ["calton", nowMs - 72 * 60 * 60_000],
+      ]);
+
+      const largeSources = new Set<import("@junkyard-index/inventory/source").IngestionSource>([
+        "pyp",
+        "calton",
+      ]);
+
+      for (let attempt = 1; attempt <= 25; attempt += 1) {
+        const outcome = yield* runSourceDailyIngestion({
+          source: "pyp",
+          day,
+          runId: `r2-write-fail-${attempt}`,
+          progressStore,
+          partIoBackoffMs: [0],
+          sleep: () => Effect.void,
+          onTerminalFailure: (f) =>
+            Effect.sync(() => {
+              alerts.push(f);
+            }),
+          runner: {
+            runChunk: () =>
+              Effect.succeed({
+                source: "pyp",
+                status: "complete",
+                terminal: true,
+                cursor: { page: 1 },
+                pagesProcessed: 1,
+                raw: cars.length,
+                processed: cars.length,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: cars,
+                yards: [yard],
+                observedVins: cars.map((v) => ({ vin: v.vin, locationCode: yard.code })),
+                errors: [],
+              }),
+          },
+        });
+
+        expect(outcome.status).toBe("held");
+        const [row] = yield* listSourceDays(day);
+        expect(row).toBeDefined();
+
+        if (!row) throw new Error("Expected pyp day row");
+
+        const delayMs = retryDelayMsForDay(row);
+
+        if (attempt <= MAX_STORAGE_UNAVAILABLE_DEFERRALS) {
+          expect(row.lastError).toBe(formatStorageUnavailableCooldownError(attempt));
+          expect(delayMs).toBe(STORAGE_UNAVAILABLE_COOLDOWN_MS);
+          expect(row.failedAttempts).toBe(0);
+
+          if (attempt >= 2) {
+            expect(
+              dueSources({
+                days: [row],
+                enabledSources: ["pyp", "calton"],
+                pausedSources: new Set(),
+                nowMs: (row.lastCompletedAt ?? nowMs) + STORAGE_UNAVAILABLE_COOLDOWN_MS,
+                lastPublishedAt,
+                largeSources,
+              }),
+            ).toEqual(["calton", "pyp"]);
+          }
+        } else if (
+          attempt <=
+          MAX_STORAGE_UNAVAILABLE_DEFERRALS + MAX_CONSECUTIVE_INTERNAL_RETRIES
+        ) {
+          const retryNum = attempt - MAX_STORAGE_UNAVAILABLE_DEFERRALS;
+          expect(row.lastError).toContain(
+            `[internal retry ${retryNum}/${MAX_CONSECUTIVE_INTERNAL_RETRIES}]`,
+          );
+          expect(row.lastError).not.toContain("storage unavailable 1/");
+          expect(delayMs).toBe(internalRetryDelayMs(retryNum));
+          expect(row.failedAttempts).toBe(0);
+        } else {
+          const escalatedCount =
+            attempt - MAX_STORAGE_UNAVAILABLE_DEFERRALS - MAX_CONSECUTIVE_INTERNAL_RETRIES;
+
+          expect(row.lastError).toContain("Internal retry cap");
+          expect(row.lastError).not.toContain("storage unavailable 1/");
+          expect(delayMs).toBe(RETRY_DELAY_MS);
+          expect(row.failedAttempts).toBe(escalatedCount);
+          expect(alerts).toHaveLength(escalatedCount >= EXTERNAL_FAILURE_ALERT_THRESHOLD ? 1 : 0);
+        }
+
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET last_started_at = last_started_at - ${delayMs + 1_000},
+              last_completed_at = last_completed_at - ${delayMs + 1_000}
+          WHERE source = 'pyp' AND day = ${day}::date`;
+      }
+
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]?.failedAttempts).toBe(EXTERNAL_FAILURE_ALERT_THRESHOLD);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("persistent retryable yard-guard SQL failure preserves finished crawl checkpoint, escalates 2m -> 5m -> 15m -> 30m -> 2h without recrawling supplier, alerts once, and publishes on recovery", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const aero = yield* setupPublishFailures(1000);
+      aero.failAt(
+        "yard guard",
+        MAX_CONSECUTIVE_INTERNAL_RETRIES + EXTERNAL_FAILURE_ALERT_THRESHOLD,
+      );
+
+      // Attempts 1..4: progressive internal retries (2m -> 5m -> 15m -> 30m), 0 failed_attempts, 1 total crawl.
+      for (let retry = 1; retry <= MAX_CONSECUTIVE_INTERNAL_RETRIES; retry += 1) {
+        const outcome = yield* aero.run(`guard-timeout-${retry}`);
+        expect(outcome.status).toBe("held");
+        expect(aero.crawls()).toBe(1);
+        expect(yield* aero.checkpoint).toMatchObject({ crawlCompleted: true });
+
+        const row = yield* aero.row;
+        expect(row).toBeDefined();
+
+        if (!row) throw new Error("Expected aero row");
+
+        const expectedDelay = INTERNAL_RETRY_BACKOFF_MS[retry - 1] ?? INTERNAL_RETRY_DELAY_MS;
+        expect(row.failedAttempts).toBe(0);
+        expect(row.lastError).toContain(
+          `[internal retry ${retry}/${MAX_CONSECUTIVE_INTERNAL_RETRIES}]`,
+        );
+        expect(retryDelayMsForDay(row)).toBe(expectedDelay);
+        expect(aero.terminalFailures).toHaveLength(0);
+        expect(yield* aero.dueAfter(expectedDelay + 1_000)).toBe(true);
+      }
+
+      // Attempts 5..7: escalated to 2h spacing, failedAttempts 1..3, alerts ONCE at 3, still 1 total crawl.
+      for (let escalated = 1; escalated <= EXTERNAL_FAILURE_ALERT_THRESHOLD; escalated += 1) {
+        const outcome = yield* aero.run(`guard-escalated-${escalated}`);
+        expect(outcome).toMatchObject({
+          status: "held",
+          error: expect.stringContaining("Internal retry cap"),
+        });
+        expect(aero.crawls()).toBe(1);
+        expect(yield* aero.checkpoint).toMatchObject({ crawlCompleted: true });
+
+        const row = yield* aero.row;
+        expect(row).toBeDefined();
+
+        if (!row) throw new Error("Expected aero row");
+
+        expect(row.failedAttempts).toBe(escalated);
+        expect(retryDelayMsForDay(row)).toBe(RETRY_DELAY_MS);
+        expect(aero.terminalFailures).toHaveLength(
+          escalated === EXTERNAL_FAILURE_ALERT_THRESHOLD ? 1 : 0,
+        );
+        expect(yield* aero.dueAfter(RETRY_DELAY_MS + 1_000)).toBe(true);
+      }
+
+      // Attempt 8: DB recovers -> publishes directly from saved checkpoint with zero extra supplier crawls.
+      const recovered = yield* aero.run("guard-recovered");
+      expect(recovered).toMatchObject({ status: "published", accepted: 1000, yards: 1 });
+      expect(aero.crawls()).toBe(1);
+      expect(yield* aero.checkpoint).toBeNull();
+      expect(yield* aero.published).toEqual({ receipts: 1, publications: 1, vehicles: 1000 });
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("stalled container 503 deferrals apply 2h backoff and alert on 3rd failure while 403/429 stalled deferrals keep refusal backoff", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      yield* seedSourceCensusBaseline({
+        source: "calton",
+        runId: "previous-calton",
+        publishedAt: Date.now() - 86_400_000,
+        accepted: 1_000,
+        sha256: "c".repeat(64),
+        yards: [{ code: "calton-main", accepted: 1_000 }],
+      });
+
+      const sql = yield* SqlClient.SqlClient;
+      const day = new Date().toISOString().slice(0, 10);
+      const checkpoints = new Map<string, ProgressCheckpoint>();
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
+        save: (cp) =>
+          Effect.sync(() => {
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            checkpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      const driveStalledCycles = (
+        source: "aero" | "calton",
+        deferralForCycle: (
+          cycle: number,
+        ) => NonNullable<import("./contracts.ts").ChunkResponse["deferral"]>,
+      ) =>
+        Effect.gen(function* () {
+          const alerts: TerminalSourceFailure[] = [];
+
+          for (let cycle = 1; cycle <= EXTERNAL_FAILURE_ALERT_THRESHOLD; cycle += 1) {
+            // Seed a checkpoint with 4 prior zero-progress cooldowns so the next zero-progress
+            // paused chunk trips MAX_CONSECUTIVE_ZERO_PROGRESS_COOLDOWNS (5th pass).
+            checkpoints.set(`${day}:${source}`, {
+              version: 1,
+              source,
+              day,
+              cursor: { page: 1 },
+              pagesProcessed: 1,
+              raw: 0,
+              processed: 0,
+              rejected: 0,
+              reportedDuplicates: 0,
+              yards: [],
+              vehicles: [],
+              observed: [],
+              consecutiveCooldowns: 4,
+            });
+
+            const deferral = deferralForCycle(cycle);
+
+            const outcome = yield* runSourceDailyIngestion({
+              source,
+              day,
+              runId: `${source}-stall-${cycle}`,
+              progressStore,
+              onTerminalFailure: (f) =>
+                Effect.sync(() => {
+                  alerts.push(f);
+                }),
+              runner: {
+                runChunk: () =>
+                  Effect.succeed({
+                    source,
+                    status: "paused",
+                    terminal: false,
+                    cursor: { page: 1 },
+                    retryAfterMs: 600_000,
+                    deferral,
+                    pagesProcessed: 0,
+                    raw: 0,
+                    processed: 0,
+                    rejected: 0,
+                    duplicateVehicles: 0,
+                    vehicles: [],
+                    yards: [],
+                    observedVins: [],
+                    errors: [],
+                  }),
+              },
+            });
+
+            expect(outcome.status).toBe("held");
+            expect(checkpoints.has(`${day}:${source}`)).toBe(false);
+
+            const row = (yield* listSourceDays(day)).find((r) => r.source === source);
+            expect(row).toBeDefined();
+
+            if (!row) throw new Error(`Expected ${source} day row`);
+
+            expect(row.failedAttempts).toBe(cycle);
+            expect(row.lastError).toContain("stayed in cooldown for 5 consecutive passes");
+            expect(alerts).toHaveLength(cycle === EXTERNAL_FAILURE_ALERT_THRESHOLD ? 1 : 0);
+
+            if (source === "aero") {
+              expect(row.lastError).not.toContain("Last deferral");
+              expect(row.lastError).not.toContain("503");
+              expect(row.lastError).not.toContain("Ingestion container warmup");
+              expect(retryDelayMsForDay(row)).toBe(RETRY_DELAY_MS);
+            } else {
+              expect(row.lastError).toContain("Last deferral (");
+              expect(retryDelayMsForDay(row)).toBe(refusalRetryDelayMs(cycle));
+            }
+
+            const delayMs = retryDelayMsForDay(row);
+
+            yield* sql`UPDATE inventory.ingestion_source_day
+              SET last_started_at = last_started_at - ${delayMs + 1_000},
+                  last_completed_at = last_completed_at - ${delayMs + 1_000}
+              WHERE source = ${source} AND day = ${day}::date`;
+          }
+
+          return alerts;
+        });
+
+      const aeroAlerts = yield* driveStalledCycles("aero", (cycle) => ({
+        kind: "transient",
+        status: 503,
+        retryAfter: null,
+        elapsedMs: 1_500,
+        message:
+          cycle === 2
+            ? "Ingestion container engine fetch returned HTTP 503"
+            : "Ingestion container warmup (/health) returned HTTP 503",
+      }));
+
+      expect(aeroAlerts).toHaveLength(1);
+      expect(aeroAlerts[0]?.failedAttempts).toBe(EXTERNAL_FAILURE_ALERT_THRESHOLD);
+
+      const caltonAlerts = yield* driveStalledCycles("calton", (cycle) => ({
+        kind: "refusal",
+        status: cycle === 2 ? 429 : 403,
+        retryAfter: "600",
+        elapsedMs: 900,
+        message: cycle === 2 ? "HTTP 429 Too Many Requests" : "Cloudflare challenge HTTP 403",
+      }));
+
+      expect(caltonAlerts).toHaveLength(1);
+      expect(caltonAlerts[0]?.failedAttempts).toBe(EXTERNAL_FAILURE_ALERT_THRESHOLD);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("adoptEarlierProgress skips yesterday's crawlCompleted checkpoint across UTC midnight instead of publishing it as today's census", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const nowMs = Date.now();
+      const today = utcDay(nowMs);
+      const yesterday = utcDay(nowMs - 86_400_000);
+      const yard = makeYard("aero", "chicago", "Aero Auto Parts");
+      const yesterdayIso = new Date(nowMs - 3_600_000).toISOString();
+      const todayIso = new Date(nowMs).toISOString();
+
+      const yesterdayVehicles = Array.from({ length: 1_000 }, (_, i) =>
+        makeVehicle("aero", yard.code, i, yesterdayIso),
+      );
+
+      const todayVehicles = Array.from({ length: 1_000 }, (_, i) =>
+        makeVehicle("aero", yard.code, 2_000 + i, todayIso),
+      );
+
+      const checkpoints = new Map<string, ProgressCheckpoint>();
+
+      checkpoints.set(`${yesterday}:aero`, {
+        version: 1,
+        source: "aero",
+        day: yesterday,
+        crawlStartedAt: nowMs - 2 * 3_600_000,
+        cursor: null,
+        crawlCompleted: true,
+        pagesProcessed: 1,
+        raw: yesterdayVehicles.length,
+        processed: yesterdayVehicles.length,
+        rejected: 0,
+        reportedDuplicates: 0,
+        yards: [yard],
+        vehicles: yesterdayVehicles,
+        observed: yesterdayVehicles.map((v) => ({ vin: v.vin, locationCode: yard.code })),
+      });
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
+        save: (cp) =>
+          Effect.sync(() => {
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            checkpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      const receivedCursors: unknown[] = [];
+
+      const outcome = yield* runSourceDailyIngestion({
+        source: "aero",
+        day: today,
+        runId: "fresh-today-after-crawl-completed",
+        progressStore,
+        resumeDays: 2,
+        runner: {
+          runChunk: (req) => {
+            receivedCursors.push(req.cursor);
+
+            return Effect.succeed({
+              source: "aero",
+              status: "complete",
+              terminal: true,
+              cursor: { done: true },
+              pagesProcessed: 1,
+              raw: todayVehicles.length,
+              processed: todayVehicles.length,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: todayVehicles,
+              yards: [yard],
+              observedVins: todayVehicles.map((v) => ({ vin: v.vin, locationCode: yard.code })),
+              errors: [],
+            });
+          },
+        },
+      });
+
+      expect(outcome).toMatchObject({ status: "published", accepted: 1_000, yards: 1 });
+      expect(receivedCursors).toEqual([undefined]);
+
+      const sql = yield* SqlClient.SqlClient;
+
+      const rows = yield* sql<{ vin: string }>`SELECT vin FROM inventory.vehicle
+        WHERE source = 'aero' AND missing_since_at IS NULL`;
+
+      const liveVins = new Set(rows.map((r) => r.vin));
+      const sampleToday = todayVehicles[0];
+      const sampleYesterday = yesterdayVehicles[0];
+
+      if (!sampleToday || !sampleYesterday) throw new Error("Expected sample vehicles");
+
+      expect(liveVins.has(sampleToday.vin)).toBe(true);
+      expect(liveVins.has(sampleYesterday.vin)).toBe(false);
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);

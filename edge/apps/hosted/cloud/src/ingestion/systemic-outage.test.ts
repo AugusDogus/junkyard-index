@@ -18,7 +18,7 @@ import { containerChunkRunner } from "./container-client.ts";
 import { IngestionDay } from "./contracts.ts";
 import { HANDOFF_SNAPSHOTS_LIFECYCLE_RULES } from "./handoff-bucket.ts";
 import type { HandoffBucket } from "./handoff-store.ts";
-import { CHECKPOINT_RESUME_ERROR, MAX_ATTEMPTS_PER_DAY } from "./schedule.ts";
+import { CHECKPOINT_RESUME_ERROR, EXTERNAL_FAILURE_ALERT_THRESHOLD } from "./schedule.ts";
 import {
   checkAndReportSystemicOutage,
   hashSystemicError,
@@ -604,14 +604,14 @@ describe("systemic outage normalization and clustering", () => {
           yards: [{ code: "chicago", accepted: 100 }],
         });
 
-        // Pre-seed aero at MAX_ATTEMPTS_PER_DAY - 1 so this failure triggers BOTH
-        // onTerminalFailure and onAttemptFailure, letting us assert call ordering.
+        // Pre-seed aero at EXTERNAL_FAILURE_ALERT_THRESHOLD - 1 so an external 3rd
+        // failure triggers BOTH onTerminalFailure and onAttemptFailure in order.
         yield* sql`INSERT INTO inventory.ingestion_source_day(
             source, day, attempts, failed_attempts, published, validation_rejected,
             last_started_at, last_completed_at, last_run_id, last_error
           )
           VALUES (
-            'aero', ${today}::date, ${MAX_ATTEMPTS_PER_DAY - 1}, ${MAX_ATTEMPTS_PER_DAY - 1}, false, false,
+            'aero', ${today}::date, ${EXTERNAL_FAILURE_ALERT_THRESHOLD - 1}, ${EXTERNAL_FAILURE_ALERT_THRESHOLD - 1}, false, false,
             ${nowMs - 8_000_000}, ${nowMs - 7_500_000}, 'prior-aero-fail', 'Earlier failure'
           )`;
 
@@ -627,14 +627,14 @@ describe("systemic outage normalization and clustering", () => {
             VALUES (
               ${source}, ${today}::date, 1, 1, false, false,
               ${nowMs - 65_000}, ${nowMs - 60_000}, ${`cf-${source}-${today}-${nowMs - 60_000}`},
-              'Container returned HTTP 503: Ingestion container Durable Object failed: Error: Service not found: Stage'
+              'Container returned HTTP 500: {"error":"Upstream site outage 503"}'
             )`;
         }
 
         const failingRunner = containerChunkRunner(() =>
           Effect.succeed({
-            status: 503,
-            text: "Ingestion container Durable Object failed: Error: Service not found: Stage",
+            status: 500,
+            text: JSON.stringify({ error: "Upstream site outage 503" }),
           }),
         );
 
@@ -685,4 +685,44 @@ describe("systemic outage normalization and clustering", () => {
       }).pipe(Effect.provide(PgliteClient.layer())),
     );
   }, 30_000);
+
+  test("still detects systemic infra outages across 10 sources when internal errors leave failed_attempts at 0", async () => {
+    const memory = makeMemoryBucket();
+    const emitted: SystemicOutageWebhookPayload[] = [];
+
+    const internalError =
+      "Container returned HTTP 503: Ingestion container Durable Object failed: Error: Service not found: Stage";
+
+    await runDb(
+      Effect.gen(function* () {
+        for (let i = 0; i < 10; i += 1) {
+          const source = SAMPLE_SOURCES[i];
+
+          if (source === undefined) throw new Error("Missing sample source");
+
+          yield* seedFailedSource(source, internalError, NOW_MS - i * 1_000, {
+            failedAttempts: 0,
+          });
+        }
+
+        const fired = yield* checkAndReportSystemicOutage({
+          day: DAY,
+          source: SAMPLE_SOURCES[9] ?? "aero",
+          error: internalError,
+          nowMs: NOW_MS,
+          bucket: memory.bucket,
+          emitWebhook: (payload) =>
+            Effect.sync(() => {
+              emitted.push(payload);
+
+              return true;
+            }),
+        });
+
+        expect(fired).toBe(true);
+        expect(emitted).toHaveLength(1);
+        expect(emitted[0]?.data.count).toBe(10);
+      }),
+    );
+  });
 });

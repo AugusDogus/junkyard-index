@@ -3,9 +3,10 @@ import {
   deriveSharedOriginGroupBySource,
 } from "@junkyard-index/inventory/shared-upstream-servers";
 import { activeIngestionSources, IngestionSource } from "@junkyard-index/inventory/source";
+import { Option, Schema } from "effect";
 import type { IngestionSourceDay } from "./contracts.ts";
 
-export const MAX_ATTEMPTS_PER_DAY = 3;
+export const EXTERNAL_FAILURE_ALERT_THRESHOLD = 3;
 export const MAX_CHECKPOINT_ATTEMPTS_PER_DAY = 96;
 export const MAX_CONCURRENT_LARGE_SOURCES = 2;
 export const STALE_AFTER_MS = 36 * 60 * 60 * 1000;
@@ -19,6 +20,19 @@ export const STALE_AFTER_MS = 36 * 60 * 60 * 1000;
  */
 export const MARATHON_CHECKPOINT_ATTEMPTS = 10;
 export const RETRY_DELAY_MS = 2 * 60 * 60 * 1000;
+export const REFUSAL_RETRY_BASE_DELAY_MS = 4 * 60 * 60 * 1000;
+export const REFUSAL_RETRY_MAX_DELAY_MS = 12 * 60 * 60 * 1000;
+
+export const INTERNAL_RETRY_BACKOFF_MS: readonly [number, number, number, number] = [
+  2 * 60 * 1000,
+  5 * 60 * 1000,
+  15 * 60 * 1000,
+  30 * 60 * 1000,
+];
+
+export const INTERNAL_RETRY_DELAY_MS = INTERNAL_RETRY_BACKOFF_MS[0];
+export const MAX_CONSECUTIVE_INTERNAL_RETRIES = INTERNAL_RETRY_BACKOFF_MS.length;
+const INTERNAL_RETRY_DEMOTION_THRESHOLD = 2;
 export const CHECKPOINT_RESUME_DELAY_MS = 15 * 1000;
 export const CONTAINER_UNAVAILABLE_COOLDOWN_MS = 60 * 1000;
 export const MAX_CONTAINER_UNAVAILABLE_DEFERRALS = 6;
@@ -26,6 +40,7 @@ export const STORAGE_UNAVAILABLE_COOLDOWN_MS = 60 * 1000;
 export const MAX_STORAGE_UNAVAILABLE_DEFERRALS = 6;
 export const MAX_CONSECUTIVE_HARD_DEADLINE_RESUMES = 2;
 export const MAX_CHECKPOINT_COOLDOWN_MS = 60 * 60 * 1000;
+const MAX_EXPLICIT_SUPPLIER_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 export const IN_FLIGHT_CONFLICT_WINDOW_MS = 20 * 60 * 1000;
 
 /**
@@ -96,8 +111,206 @@ export function sharedOriginGroupSources(group: string): readonly IngestionSourc
   return SHARED_ORIGIN_SOURCES_BY_GROUP.get(group) ?? [];
 }
 
+const NEGATED_REFUSAL_RE = /\bwithout\s+(?:an?\s+)?(?:HTTP\s*[:=]?\s*)?(?:403|429)\b/giu;
+
 const REFUSAL_HTTP_403_OR_429_RE =
-  /\b(?:HTTP\s*(?:403|429)|received\s+(?:HTTP\s*)?(?:403|429))\b/iu;
+  /\b(?:HTTP\s*[:=]?\s*(?:403|429)|received\s+(?:HTTP\s*)?(?:403|429)|status(?:\s+code)?\s*[:=]?\s*(?:403|429)|403\s+Forbidden|429\s+Too\s+Many\s+Requests)\b/iu;
+
+const RUNNER_HTTP_ENVELOPE_RE =
+  /^(?:Container|HTTP worker)(?:\s*\([^)]*\))?\s+returned HTTP (\d{3})(?:\.|:\s*([\s\S]*))?$/iu;
+
+const JSON_ERROR_PREFIX_RE = /^\{\s*"error"\s*:\s*"/u;
+const INTERNAL_RETRY_SUFFIX_RE = /\s*\[internal retry (\d+)\/(\d+)\]$/u;
+const INTERNAL_RETRY_CAP_EXCEEDED_RE = /^Internal retry cap \(\d+\) exceeded:/u;
+
+const NON_RETRYABLE_SQL_RE =
+  /(?:\bNon-retryable SQL error\b|\b(?:AuthenticationError|AuthorizationError|ConstraintError|SqlSyntaxError|UniqueViolation)\b)/iu;
+
+const CHUNK_DEADLINE_RE =
+  /\b(?:chunk\s+deadline|soft\s+deadline|ChunkWallBudgetExceeded|(?:chunk|crawl)\s+(?:deadline|budget|wall\s+budget)\s+(?:exceeded|reached|fell\s+below)|chunk\s+limit\s+(?:exceeded|(?:was\s+)?reached)|(?:two|three)-minute\s+(?:chunk\s+|native\s+GET\s+)?(?:limit|deadline|budget)\s+exceeded|exceeded\s+(?:its\s+)?(?:(?:two|three)-minute\s+)?chunk\s+(?:deadline|budget|limit))\b/iu;
+
+const INTERNAL_RUNNER_RE =
+  /(?:\bContainer chunk request failed:|\bIngestion container (?:request|Durable Object|health check|warmup|engine fetch)|\bIngestion HTTP runner (?:Worker|engine fetch)|\bAutonomous container (?:startRun|checkpointAndStop)|\bAutonomous coordinator callback\b|\bExternal engine (?:fetch request|health check) failed|\bRemote (?:http|proxy) engine fetch (?:stalled|temporarily unavailable)|\bContainer batch continuation expired|\bNoContainerInstanceError\b|No container instance available|\bDurable Object (?:reset|overloaded|is overloaded|was reset|failed)|\bThe Durable Object's code has been updated|\bWorker exceeded (?:CPU|memory|resource) limits?|\bexceeded (?:CPU time|memory) limit|\bLost start before first heartbeat\b|\bMissed heartbeat >)/iu;
+
+const INTERNAL_STORAGE_RE =
+  /(?:\bAutonomous R2 storage proxy\b|\b(?:GET|PUT|DELETE)\s+\S*\/storage\/\S*\s+\((?:500|502|503|504)\)|\bFailed to (?:read|write|flush|load|save|store|delete|open|list)\b[^\n]*\b(?:from|to|in)\s+R2\b|\bR2\s+(?:part|storage|checkpoint|put|get|read|write|error|unavailable|timeout|conditional\s+PUT)\b|\b(?:R2Error|PartStoreError|StreamedPartStorageError)\b|\bMissing R2 part\b|\bstorage unavailable\b)/iu;
+
+const INTERNAL_DATABASE_RE =
+  /(?:\b(?:SqlError|Hyperdrive|PostgresError|LockTimeoutError|StatementTimeoutError|DeadlockError|SerializationError)\b|\bFailed to connect to Postgres\b|\bSQLSTATE\s+(?:08\w{3}|53\w{3}|55P03|57014|40001|40P01)\b|\bECONNREFUSED\b[^\n]*:5432\b|\b(?:too many clients already|remaining connection slots are reserved|terminating connection due to administrator command|the database system is starting up|pg_advisory|Connection terminated unexpectedly)\b|\bPublish timed out after max attempts\.)/iu;
+
+type InternalFailureReason = "chunk_deadline" | "runner" | "storage" | "database";
+
+export type IngestionFailureClass =
+  | { readonly kind: "checkpoint" }
+  | { readonly kind: "internal"; readonly reason: InternalFailureReason }
+  | { readonly kind: "external_refusal" }
+  | { readonly kind: "external" };
+
+const decodeJsonErrorField = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ error: Schema.String })),
+);
+
+function unwrapJsonErrorEnvelope(raw: string) {
+  const trimmed = raw.trim();
+
+  if (!trimmed.startsWith("{")) return { isJsonError: false, text: trimmed };
+
+  const decoded = decodeJsonErrorField(trimmed);
+
+  if (Option.isSome(decoded)) return { isJsonError: true, text: decoded.value.error };
+
+  // container-client truncates response bodies at 750 chars, which can clip the
+  // closing quote/brace of a long `{"error":"..."}` JSON payload from our server.
+  if (JSON_ERROR_PREFIX_RE.test(trimmed)) {
+    return { isJsonError: true, text: trimmed.replace(JSON_ERROR_PREFIX_RE, "") };
+  }
+
+  return { isJsonError: false, text: trimmed };
+}
+
+function stripInternalRetrySuffix(error: string): string {
+  return error.trim().replace(INTERNAL_RETRY_SUFFIX_RE, "").trim();
+}
+
+export function parseConsecutiveInternalRetries(error: string | null): number {
+  if (error === null) return 0;
+
+  const trimmed = error.trim();
+
+  if (INTERNAL_RETRY_CAP_EXCEEDED_RE.test(trimmed)) return MAX_CONSECUTIVE_INTERNAL_RETRIES;
+
+  const match = INTERNAL_RETRY_SUFFIX_RE.exec(trimmed);
+
+  if (!match?.[1]) return 0;
+
+  const parsed = Number(match[1]);
+
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
+}
+
+export function formatInternalRetryError(error: string, retryCount: number): string {
+  const clean = stripInternalRetrySuffix(error);
+  const clamped = Math.max(1, Math.min(MAX_CONSECUTIVE_INTERNAL_RETRIES, Math.floor(retryCount)));
+  const suffix = ` [internal retry ${clamped}/${MAX_CONSECUTIVE_INTERNAL_RETRIES}]`;
+  const maxBaseLength = Math.max(0, 1000 - suffix.length);
+
+  return `${clean.slice(0, maxBaseLength)}${suffix}`;
+}
+
+export function formatInternalRetryCapExceededError(error: string): string {
+  const clean = stripInternalRetrySuffix(error).replace(INTERNAL_RETRY_CAP_EXCEEDED_RE, "").trim();
+
+  return `Internal retry cap (${MAX_CONSECUTIVE_INTERNAL_RETRIES}) exceeded: ${clean}`.slice(
+    0,
+    1000,
+  );
+}
+
+export function internalRetryDelayMs(retryCount: number): number {
+  const idx = Math.max(
+    0,
+    Math.min(INTERNAL_RETRY_BACKOFF_MS.length - 1, Math.floor(retryCount) - 1),
+  );
+
+  return INTERNAL_RETRY_BACKOFF_MS[idx] ?? INTERNAL_RETRY_DELAY_MS;
+}
+
+function classifyErrorText(
+  text: string,
+): Exclude<IngestionFailureClass, { readonly kind: "checkpoint" }> {
+  if (INTERNAL_RETRY_CAP_EXCEEDED_RE.test(text)) return { kind: "external" };
+
+  if (NON_RETRYABLE_SQL_RE.test(text)) return { kind: "external" };
+
+  const textWithoutNegatedRefusal = text.replace(NEGATED_REFUSAL_RE, "");
+
+  if (REFUSAL_HTTP_403_OR_429_RE.test(textWithoutNegatedRefusal)) {
+    return { kind: "external_refusal" };
+  }
+
+  if (CHUNK_DEADLINE_RE.test(text)) return { kind: "internal", reason: "chunk_deadline" };
+
+  if (INTERNAL_RUNNER_RE.test(text)) return { kind: "internal", reason: "runner" };
+
+  if (INTERNAL_STORAGE_RE.test(text)) return { kind: "internal", reason: "storage" };
+
+  if (INTERNAL_DATABASE_RE.test(text)) return { kind: "internal", reason: "database" };
+
+  return { kind: "external" };
+}
+
+/**
+ * Classifies an ingestion stop error into:
+ * - `checkpoint`: normal checkpoint resume or explicit supplier cooldown pause
+ * - `internal`: our own infra/runtime failure (chunk deadline, container/HTTP
+ *   Worker error, R2 storage error, retryable Postgres/SQL/Hyperdrive DB error),
+ *   which resumes within minutes (with progressive backoff up to
+ *   `MAX_CONSECUTIVE_INTERNAL_RETRIES`) and does not count toward external
+ *   failure alerts
+ * - `external_refusal`: upstream HTTP 403/429 refusal, which spaces retries
+ *   longer than the 2-hour external backoff
+ * - `external`: all other non-our failures (upstream 5xx, parse/validation
+ *   mismatch, non-retryable SQL errors, exceeded internal retry cap, etc.),
+ *   spaced at least 2 hours apart
+ */
+export function classifyIngestionFailure(error: string | null): IngestionFailureClass {
+  if (error === null) return { kind: "external" };
+
+  const trimmed = error.trim();
+
+  if (trimmed.length === 0) return { kind: "external" };
+
+  if (INTERNAL_RETRY_CAP_EXCEEDED_RE.test(trimmed)) return { kind: "external" };
+
+  const stripped = stripInternalRetrySuffix(trimmed);
+
+  if (isCheckpointResumeError(stripped)) return { kind: "checkpoint" };
+
+  const envelope = RUNNER_HTTP_ENVELOPE_RE.exec(stripped);
+
+  if (envelope) {
+    const status = Number(envelope[1]);
+    const body = (envelope[2] ?? "").trim();
+
+    if (status === 502 || status === 503 || status === 504) {
+      return { kind: "internal", reason: "runner" };
+    }
+
+    if (status === 403 || status === 429) {
+      return { kind: "external_refusal" };
+    }
+
+    const unwrapped = unwrapJsonErrorEnvelope(body);
+
+    if (status === 500 && !unwrapped.isJsonError) {
+      return { kind: "internal", reason: "runner" };
+    }
+
+    return classifyErrorText(unwrapped.text);
+  }
+
+  return classifyErrorText(stripped);
+}
+
+export function isInternalIngestionError(error: string | null): boolean {
+  return classifyIngestionFailure(error).kind === "internal";
+}
+
+export function isExternalRefusalError(error: string | null): boolean {
+  return classifyIngestionFailure(error).kind === "external_refusal";
+}
+
+export function countsAsExternalFailure(error: string | null): boolean {
+  const kind = classifyIngestionFailure(error).kind;
+
+  return kind === "external" || kind === "external_refusal";
+}
+
+export function refusalRetryDelayMs(failedAttempts: number): number {
+  const exponent = Math.max(0, Math.min(2, Math.floor(failedAttempts) - 1));
+
+  return Math.min(REFUSAL_RETRY_MAX_DELAY_MS, REFUSAL_RETRY_BASE_DELAY_MS * 2 ** exponent);
+}
 
 function hasUnresolvedGroupRefusal(
   group: string,
@@ -111,7 +324,7 @@ function hasUnresolvedGroupRefusal(
       !day.validationRejected &&
       sharedOriginGroup(day.source) === group &&
       day.lastError !== null &&
-      (isRateLimitCooldownError(day.lastError) || REFUSAL_HTTP_403_OR_429_RE.test(day.lastError)),
+      (isRateLimitCooldownError(day.lastError) || isExternalRefusalError(day.lastError)),
   );
 }
 
@@ -127,9 +340,6 @@ export function sharedOriginConcurrencyLimit(
 }
 
 export type CheckpointCooldownKind = "refusal" | "transient";
-
-export const CHECKPOINT_COOLDOWN_SQL_RE =
-  "^Pass cooldown saved; checkpoint resumes after [0-9]+ ms( \\((transient|(container|storage) unavailable [0-9]+/[0-9]+|hard deadline [0-9]+/[0-9]+|expired lifetime restart)\\))?\\.$";
 
 const CHECKPOINT_COOLDOWN_RE =
   /^Pass cooldown saved; checkpoint resumes after (\d+) ms(?: \((?:(transient)|container unavailable (\d+)\/(\d+)|storage unavailable (\d+)\/(\d+)|hard deadline (\d+)\/(\d+)|(expired lifetime restart))\))?\.$/;
@@ -295,15 +505,11 @@ function isCheckpointResume(day: IngestionSourceDay): boolean {
 function failedAttemptsOf(day: IngestionSourceDay): number {
   if (day.failedAttempts !== undefined) return day.failedAttempts;
 
-  return isCheckpointResume(day) ? 0 : day.attempts;
+  return isCheckpointResume(day) || isInternalIngestionError(day.lastError) ? 0 : day.attempts;
 }
 
 function isExhausted(day: IngestionSourceDay): boolean {
-  if (day.attempts >= MAX_CHECKPOINT_ATTEMPTS_PER_DAY) return true;
-
-  if (isCheckpointResume(day)) return false;
-
-  return failedAttemptsOf(day) >= MAX_ATTEMPTS_PER_DAY;
+  return day.attempts >= MAX_CHECKPOINT_ATTEMPTS_PER_DAY;
 }
 
 function sharedGroupCooldownCounts(
@@ -327,23 +533,42 @@ function sharedGroupCooldownCounts(
   return counts;
 }
 
-function retryAt(day: IngestionSourceDay, groupCooldownCount = 1): number {
+export function retryDelayMsForDay(day: IngestionSourceDay, groupCooldownCount = 1): number {
   const cooldownMs = parseCheckpointCooldownMs(day.lastError);
 
-  const effectiveGroupCount = isRateLimitCooldownError(day.lastError) ? groupCooldownCount : 1;
+  if (cooldownMs !== null) {
+    const explicitMs = Math.min(
+      MAX_EXPLICIT_SUPPLIER_COOLDOWN_MS,
+      Math.max(CHECKPOINT_RESUME_DELAY_MS, cooldownMs),
+    );
 
-  const delay =
-    cooldownMs !== null
-      ? Math.min(
-          MAX_CHECKPOINT_COOLDOWN_MS,
-          Math.max(CHECKPOINT_RESUME_DELAY_MS, cooldownMs) *
-            (effectiveGroupCount > 1 ? 2 ** Math.min(3, effectiveGroupCount - 1) : 1),
-        )
-      : day.lastError === CHECKPOINT_RESUME_ERROR
-        ? CHECKPOINT_RESUME_DELAY_MS
-        : RETRY_DELAY_MS;
+    const effectiveGroupCount = isRateLimitCooldownError(day.lastError) ? groupCooldownCount : 1;
+    const multiplier = effectiveGroupCount > 1 ? 2 ** Math.min(3, effectiveGroupCount - 1) : 1;
 
-  return Math.max(day.lastStartedAt ?? 0, day.lastCompletedAt ?? 0) + delay;
+    return Math.max(explicitMs, Math.min(MAX_CHECKPOINT_COOLDOWN_MS, explicitMs * multiplier));
+  }
+
+  if (day.lastError === CHECKPOINT_RESUME_ERROR) return CHECKPOINT_RESUME_DELAY_MS;
+
+  const classification = classifyIngestionFailure(day.lastError);
+
+  switch (classification.kind) {
+    case "checkpoint":
+      return CHECKPOINT_RESUME_DELAY_MS;
+    case "internal":
+      return internalRetryDelayMs(parseConsecutiveInternalRetries(day.lastError));
+    case "external_refusal":
+      return refusalRetryDelayMs(failedAttemptsOf(day));
+    case "external":
+      return RETRY_DELAY_MS;
+  }
+}
+
+function retryAt(day: IngestionSourceDay, groupCooldownCount = 1): number {
+  return (
+    Math.max(day.lastStartedAt ?? 0, day.lastCompletedAt ?? 0) +
+    retryDelayMsForDay(day, groupCooldownCount)
+  );
 }
 
 function isSharedOriginGroupInCooldown(
@@ -550,23 +775,43 @@ export function dueSources(params: {
     return groupCount <= 1;
   };
 
+  const isRepeatedInternalOrDeferralRetry = (day: IngestionSourceDay | undefined): boolean =>
+    day !== undefined &&
+    ((isInternalIngestionError(day.lastError) &&
+      (parseConsecutiveInternalRetries(day.lastError) >= INTERNAL_RETRY_DEMOTION_THRESHOLD ||
+        day.attempts >= MARATHON_CHECKPOINT_ATTEMPTS)) ||
+      parseStorageUnavailableDeferrals(day.lastError) >= INTERNAL_RETRY_DEMOTION_THRESHOLD ||
+      parseContainerUnavailableDeferrals(day.lastError) >= INTERNAL_RETRY_DEMOTION_THRESHOLD ||
+      ((isStorageUnavailableCooldownError(day.lastError) ||
+        isContainerUnavailableCooldownError(day.lastError)) &&
+        day.attempts >= MARATHON_CHECKPOINT_ATTEMPTS));
+
   // Freshness-first priority tiers:
   // 0: Stale (>36h / never published) with active saved progress (soft-deadline,
-  //    resumable carryover, or transient timeout/5xx cooldown once its own wait elapses)
-  // 1: Stale cold untouched (or chunk-1 container-unavailable deferral)
-  // 2: Stale bounded failure retry (after RETRY_DELAY_MS backoff, < MAX_ATTEMPTS_PER_DAY)
+  //    resumable carryover, transient timeout/5xx cooldown, or first internal/storage retry)
+  // 1: Stale cold untouched (or first chunk-1 container-unavailable deferral)
+  // 2: Stale spaced external failure retry (after >=2h backoff, or longer for 403/429)
   // 3: Stale early refusal cooldown (< MARATHON_CHECKPOINT_ATTEMPTS) once full refusal backoff elapses
   // 4: Fresh (<=36h) active saved progress (< MARATHON_CHECKPOINT_ATTEMPTS), including
-  //    elapsed transient cooldowns and early single-peer large source cooldowns
-  // 5: Fresh cold untouched (or chunk-1 container-unavailable deferral)
-  // 6: Fresh bounded failure retry
+  //    elapsed transient cooldowns, first internal/storage retry, and early single-peer large cooldowns
+  // 5: Fresh cold untouched (or first chunk-1 container-unavailable deferral)
+  // 6: Fresh spaced external failure retry
   // 7: Fresh starved early non-storm cooldown (single-peer, waited >= RETRY_DELAY_MS past retryAt)
-  // 8: Fresh marathon soft-deadline / transient checkpoint (>= MARATHON_CHECKPOINT_ATTEMPTS)
+  // 8: Marathon soft-deadline / transient checkpoints (>= MARATHON_CHECKPOINT_ATTEMPTS)
+  //    and repeated zero-progress internal retries or storage/container deferrals
+  //    (>= INTERNAL_RETRY_DEMOTION_THRESHOLD), demoted below untouched and healthy
+  //    sources so hanging large sources never starve slots
   // 9: Rate-limited refusal cooldown loops (including stale chronic refusal loops, multi-peer
   //    refusal storms, and non-large fresh refusal cooldowns)
   const priorityOf = (source: IngestionSource, day: IngestionSourceDay | undefined): number => {
+    if (isRepeatedInternalOrDeferralRetry(day)) return 8;
+
     if (isStale(source)) {
-      if (hasSavedProgress(source, day) || (day && isTransientCooldownError(day.lastError)))
+      if (
+        hasSavedProgress(source, day) ||
+        (day &&
+          (isTransientCooldownError(day.lastError) || isInternalIngestionError(day.lastError)))
+      )
         return 0;
 
       if (day && isRateLimitCooldownError(day.lastError)) {
@@ -578,7 +823,10 @@ export function dueSources(params: {
       return 2;
     }
 
-    if (day && isTransientCooldownError(day.lastError)) {
+    if (
+      day &&
+      (isTransientCooldownError(day.lastError) || isInternalIngestionError(day.lastError))
+    ) {
       return day.attempts >= MARATHON_CHECKPOINT_ATTEMPTS ? 8 : 4;
     }
 

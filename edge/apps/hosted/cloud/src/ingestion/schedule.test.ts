@@ -7,28 +7,43 @@ import {
   activeLargeSources,
   CHECKPOINT_RESUME_DELAY_MS,
   CHECKPOINT_RESUME_ERROR,
+  classifyIngestionFailure,
   CONTAINER_UNAVAILABLE_COOLDOWN_MS,
+  countsAsExternalFailure,
   dueSources,
+  EXTERNAL_FAILURE_ALERT_THRESHOLD,
   formatCheckpointCooldownError,
   formatContainerUnavailableCooldownError,
+  formatInternalRetryCapExceededError,
+  formatInternalRetryError,
   formatStorageUnavailableCooldownError,
   hasSavedCheckpointError,
   IN_FLIGHT_CONFLICT_WINDOW_MS,
+  INTERNAL_RETRY_BACKOFF_MS,
+  INTERNAL_RETRY_DELAY_MS,
+  internalRetryDelayMs,
   isCheckpointResumeError,
+  isExternalRefusalError,
+  isInternalIngestionError,
   LARGE_IN_FLIGHT_WINDOW_MS,
   MARATHON_CHECKPOINT_ATTEMPTS,
-  MAX_ATTEMPTS_PER_DAY,
   MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
   MAX_CONCURRENT_LARGE_SOURCES,
   MAX_CHECKPOINT_COOLDOWN_MS,
+  MAX_CONSECUTIVE_INTERNAL_RETRIES,
   nextRetryAt,
+  parseConsecutiveInternalRetries,
   parseContainerUnavailableDeferrals,
   parseEnabledSources,
   parseStorageUnavailableDeferrals,
   partitionPassExecutions,
   partitionPassLanes,
   passComplete,
+  REFUSAL_RETRY_BASE_DELAY_MS,
+  REFUSAL_RETRY_MAX_DELAY_MS,
+  refusalRetryDelayMs,
   RETRY_DELAY_MS,
+  retryDelayMsForDay,
   selectPassBatch,
   selectPassSources,
   sharedOriginConcurrencyLimit,
@@ -62,14 +77,14 @@ test("parseEnabledSources supports wildcards, deduplicated wave lists, and safe 
   expect(parseEnabledSources("aero, aviation, aero, unknown_source")).toEqual(["aero", "aviation"]);
 });
 
-test("dueSources respects pause flags, published state, validation rejections, attempt cap, and retry delay", () => {
+test("dueSources respects pause flags, published state, validation rejections, daily safety ceiling, and retry delay", () => {
   const enabled = ["aero", "army", "aviation", "calton", "central", "chaz"] as const;
   const paused = new Set(["chaz"]);
 
   const days: IngestionSourceDay[] = [
     dayRow({ source: "aero", published: true }),
     dayRow({ source: "army", validationRejected: true }),
-    dayRow({ source: "aviation", attempts: MAX_ATTEMPTS_PER_DAY }),
+    dayRow({ source: "aviation", attempts: MAX_CHECKPOINT_ATTEMPTS_PER_DAY }),
     dayRow({ source: "calton", attempts: 1, lastStartedAt: T0, lastCompletedAt: T0 + 5_000 }),
   ];
 
@@ -94,14 +109,14 @@ test("dueSources respects pause flags, published state, validation rejections, a
   ).toEqual(["central", "calton"]);
 });
 
-test("passComplete turns true once every non-paused enabled source is published, rejected, or exhausted", () => {
+test("passComplete turns true once every non-paused enabled source is published, rejected, or hits the daily safety ceiling", () => {
   const enabled = ["aero", "army", "aviation", "chaz"] as const;
   const paused = new Set(["chaz"]);
 
   const days: IngestionSourceDay[] = [
     dayRow({ source: "aero", published: true }),
     dayRow({ source: "army", validationRejected: true }),
-    dayRow({ source: "aviation", attempts: MAX_ATTEMPTS_PER_DAY }),
+    dayRow({ source: "aviation", attempts: MAX_CHECKPOINT_ATTEMPTS_PER_DAY }),
   ];
 
   expect(passComplete({ days, enabledSources: enabled, pausedSources: paused })).toBe(true);
@@ -171,7 +186,7 @@ test("checkpoint-saved soft-deadline stops resume on the next pass up to the con
 
   const resumable = dayRow({
     source: "calton",
-    attempts: MAX_ATTEMPTS_PER_DAY,
+    attempts: EXTERNAL_FAILURE_ALERT_THRESHOLD,
     lastStartedAt: T0,
     lastCompletedAt: T0 + 13 * 60_000,
     lastError: CHECKPOINT_RESUME_ERROR,
@@ -720,30 +735,38 @@ test("multi-pass sources retain bounded failure retries after checkpoint passes 
     }),
   ).toEqual(["northwest", "aplus"]);
 
-  // Once failedAttempts reaches MAX_ATTEMPTS_PER_DAY (3), it is exhausted.
-  const exhaustedByFailures = {
+  // Reaching 3+ external failures does NOT stop retries; source remains due after 2h spacing.
+  const pastThreeFailures = {
     ...firstFailureAfterCheckpoints,
     attempts: 15,
-    failedAttempts: MAX_ATTEMPTS_PER_DAY,
+    failedAttempts: EXTERNAL_FAILURE_ALERT_THRESHOLD,
   };
 
   expect(
     dueSources({
-      days: [exhaustedByFailures],
+      days: [pastThreeFailures],
       enabledSources: ["northwest"],
       pausedSources: paused,
-      nowMs: T0 + 24 * 60 * 60_000,
+      nowMs: T0 + 5 * 60_000 + RETRY_DELAY_MS - 1,
     }),
   ).toEqual([]);
   expect(
+    dueSources({
+      days: [pastThreeFailures],
+      enabledSources: ["northwest"],
+      pausedSources: paused,
+      nowMs: T0 + 5 * 60_000 + RETRY_DELAY_MS,
+    }),
+  ).toEqual(["northwest"]);
+  expect(
     passComplete({
-      days: [exhaustedByFailures],
+      days: [pastThreeFailures],
       enabledSources: ["northwest"],
       pausedSources: paused,
     }),
-  ).toBe(true);
+  ).toBe(false);
 
-  // Reaching MAX_CHECKPOINT_ATTEMPTS_PER_DAY still caps retries even with failedAttempts < 3.
+  // Reaching MAX_CHECKPOINT_ATTEMPTS_PER_DAY still caps retries as the daily safety ceiling.
   const exhaustedByTotalCap = {
     ...firstFailureAfterCheckpoints,
     attempts: MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
@@ -1102,44 +1125,84 @@ test("container-unavailable chunk-1 deferrals retry after 60s without blocking s
   ).toBe(T0 + 10_000 + 300_000);
 });
 
-test("storage-unavailable deferrals preserve saved-checkpoint resumability, retry after 60s, and do not trip rate-limit group backoff", () => {
+test("storage-unavailable deferrals preserve saved-checkpoint resumability, retry after 60s, demote repeated deferrals behind untouched sources, and do not trip rate-limit group backoff", () => {
   const paused = new Set<string>();
-  const deferredError = formatStorageUnavailableCooldownError(2);
+  const firstDeferralError = formatStorageUnavailableCooldownError(1);
+  const repeatedDeferralError = formatStorageUnavailableCooldownError(2);
 
-  expect(isCheckpointResumeError(deferredError)).toBe(true);
-  expect(hasSavedCheckpointError(deferredError)).toBe(true);
-  expect(parseStorageUnavailableDeferrals(deferredError)).toBe(2);
+  expect(isCheckpointResumeError(repeatedDeferralError)).toBe(true);
+  expect(hasSavedCheckpointError(repeatedDeferralError)).toBe(true);
+  expect(parseStorageUnavailableDeferrals(repeatedDeferralError)).toBe(2);
   expect(parseStorageUnavailableDeferrals(formatContainerUnavailableCooldownError(2))).toBe(0);
-  expect(parseContainerUnavailableDeferrals(deferredError)).toBe(0);
+  expect(parseContainerUnavailableDeferrals(repeatedDeferralError)).toBe(0);
 
-  const caltonDeferred = dayRow({
+  const caltonFirstDeferred = dayRow({
     source: "calton",
-    attempts: 4,
+    attempts: 1,
     failedAttempts: 0,
     lastStartedAt: T0,
     lastCompletedAt: T0 + 5_000,
-    lastError: deferredError,
+    lastError: firstDeferralError,
   });
 
   // Waits out its 60s cooldown without blocking shared-origin peers (urg:aws).
   expect(
     dueSources({
-      days: [caltonDeferred],
+      days: [caltonFirstDeferred],
       enabledSources: ["calton", "central", "aero"],
       pausedSources: paused,
       nowMs: T0 + 5_000 + STORAGE_UNAVAILABLE_COOLDOWN_MS - 1,
     }),
   ).toEqual(["central", "aero"]);
 
-  // Becomes due right at STORAGE_UNAVAILABLE_COOLDOWN_MS with saved-progress priority.
+  // First storage deferral keeps saved-progress priority ahead of untouched fresh sources.
   expect(
     dueSources({
-      days: [caltonDeferred],
+      days: [caltonFirstDeferred],
       enabledSources: ["calton", "aero"],
       pausedSources: paused,
       nowMs: T0 + 5_000 + STORAGE_UNAVAILABLE_COOLDOWN_MS,
     }),
   ).toEqual(["calton", "aero"]);
+
+  // Repeated storage or container deferrals (>= 2 or >= MARATHON_CHECKPOINT_ATTEMPTS)
+  // demote to priority tier 8 behind untouched stale and fresh large sources.
+  const large = new Set<IngestionSource>(["pyp", "calton", "pullnsave"]);
+
+  const lastPublishedAt = new Map<IngestionSource, number>([
+    ["pyp", T0 - 96 * 60 * 60_000],
+    ["calton", T0 - 72 * 60 * 60_000],
+    ["pullnsave", T0 - 12 * 60 * 60_000],
+  ]);
+
+  const stuckStorageLarge = dayRow({
+    source: "pyp",
+    attempts: 60,
+    failedAttempts: 0,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 5_000,
+    lastError: repeatedDeferralError,
+  });
+
+  const stuckContainerLarge = dayRow({
+    source: "pullnsave",
+    attempts: 2,
+    failedAttempts: 0,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 5_000,
+    lastError: formatContainerUnavailableCooldownError(2),
+  });
+
+  expect(
+    dueSources({
+      days: [stuckStorageLarge, stuckContainerLarge],
+      enabledSources: ["pyp", "calton", "pullnsave"],
+      pausedSources: paused,
+      nowMs: T0 + 5_000 + STORAGE_UNAVAILABLE_COOLDOWN_MS,
+      lastPublishedAt,
+      largeSources: large,
+    }),
+  ).toEqual(["calton", "pyp", "pullnsave"]);
 });
 
 test("pratt and urgiis share the urg:66.42.115.19 origin group so Cloudways 66.42.115.19 is never crawled concurrently", () => {
@@ -1571,7 +1634,7 @@ test("among >36h stale sources, active checkpoints and resumeDays carryover prog
   expect(afterFailure).toEqual(["hollanderstores", "calton", "byot", "urgiis", "row52"]);
 });
 
-test("failing stale sources keep RETRY_DELAY_MS backoff and MAX_ATTEMPTS_PER_DAY cap and cannot hog the lane behind rate-limited cooldowns", () => {
+test("failing stale sources keep RETRY_DELAY_MS backoff, retry past 3 failures, and respect the daily safety ceiling", () => {
   const paused = new Set<string>();
   const nowMs = Date.parse("2026-12-23T10:00:00Z");
   const hoursAgo = (hours: number) => nowMs - hours * 3_600_000;
@@ -1580,7 +1643,7 @@ test("failing stale sources keep RETRY_DELAY_MS backoff and MAX_ATTEMPTS_PER_DAY
     ["aero", hoursAgo(20)], // fresh cold
     ["byot", hoursAgo(90)], // stale cold
     ["ddauto", hoursAgo(200)], // very stale failing source
-    ["pratt", hoursAgo(180)], // very stale failing source (exhausted)
+    ["pratt", hoursAgo(180)], // very stale failing source (past 3 failures)
     ["chaz", hoursAgo(160)], // very stale 429 cooldown loop
   ]);
 
@@ -1593,10 +1656,10 @@ test("failing stale sources keep RETRY_DELAY_MS backoff and MAX_ATTEMPTS_PER_DAY
     lastError: "HTTP 500",
   });
 
-  const prattExhausted = dayRow({
+  const prattAtSafetyCap = dayRow({
     source: "pratt",
-    attempts: MAX_ATTEMPTS_PER_DAY,
-    failedAttempts: MAX_ATTEMPTS_PER_DAY,
+    attempts: MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
+    failedAttempts: EXTERNAL_FAILURE_ALERT_THRESHOLD,
     lastStartedAt: nowMs - RETRY_DELAY_MS - 60_000,
     lastCompletedAt: nowMs - RETRY_DELAY_MS,
     lastError: "HTTP 500",
@@ -1610,11 +1673,11 @@ test("failing stale sources keep RETRY_DELAY_MS backoff and MAX_ATTEMPTS_PER_DAY
     lastError: formatCheckpointCooldownError(300_000),
   });
 
-  // While ddauto is still inside its 2h backoff, it is excluded; pratt is exhausted;
+  // While ddauto is still inside its 2h backoff, it is excluded; pratt hit the daily ceiling;
   // chaz (429 cooldown loop) stays behind fresh untouched aero.
   expect(
     dueSources({
-      days: [ddautoInBackoff, prattExhausted, chazCooldown],
+      days: [ddautoInBackoff, prattAtSafetyCap, chazCooldown],
       enabledSources: ["ddauto", "pratt", "chaz", "aero", "byot"],
       pausedSources: paused,
       nowMs,
@@ -1632,7 +1695,7 @@ test("failing stale sources keep RETRY_DELAY_MS backoff and MAX_ATTEMPTS_PER_DAY
 
   expect(
     dueSources({
-      days: [ddautoRetryReady, prattExhausted, chazCooldown],
+      days: [ddautoRetryReady, prattAtSafetyCap, chazCooldown],
       enabledSources: ["ddauto", "pratt", "chaz", "aero", "byot"],
       pausedSources: paused,
       nowMs,
@@ -2936,4 +2999,319 @@ test("fresh large source with elapsed transient or early non-storm cooldown resu
       largeSources,
     }),
   ).toEqual(["pyp", "pullnsave", "urgiis"]);
+});
+
+test("classifyIngestionFailure distinguishes our internal infra failures from wrapped upstream 403/429/500/parse errors", () => {
+  // 1. Checkpoint resumes
+  expect(classifyIngestionFailure(CHECKPOINT_RESUME_ERROR)).toEqual({ kind: "checkpoint" });
+  expect(classifyIngestionFailure(formatCheckpointCooldownError(300_000, "refusal"))).toEqual({
+    kind: "checkpoint",
+  });
+  expect(classifyIngestionFailure(formatContainerUnavailableCooldownError(1))).toEqual({
+    kind: "checkpoint",
+  });
+
+  // 2. Our internal failures: chunk deadline, container/HTTP worker, storage (R2/S3), database (SQL/Postgres/Hyperdrive)
+  const internalCases: ReadonlyArray<
+    readonly [string, "chunk_deadline" | "runner" | "storage" | "database"]
+  > = [
+    ["Three-minute chunk deadline exceeded", "chunk_deadline"],
+    ["90-second chunk deadline exceeded; retain the prior checkpoint", "chunk_deadline"],
+    ["Pass soft deadline reached before terminal chunk.", "chunk_deadline"],
+    [
+      "Crawl deadline exceeded without an HTTP 429; retain the last validated checkpoint",
+      "chunk_deadline",
+    ],
+    [
+      'Container returned HTTP 500: {"error":"Three-minute chunk limit exceeded; no advanced checkpoint returned"}',
+      "chunk_deadline",
+    ],
+    [
+      'HTTP worker (cf-placement=local-IAD) returned HTTP 500: {"error":"Three-minute chunk budget exceeded; retain the previous checkpoint"}',
+      "chunk_deadline",
+    ],
+    ["Container returned HTTP 502: Bad Gateway", "runner"],
+    ["Container returned HTTP 503.", "runner"],
+    ["Container returned HTTP 500.", "runner"],
+    [
+      "HTTP worker (cf-placement=local-IAD) returned HTTP 500: <!DOCTYPE html><title>500 Internal Server Error</title>",
+      "runner",
+    ],
+    ["Container returned HTTP 500: Error 1101 Worker threw exception", "runner"],
+    [
+      "Container returned HTTP 503: Ingestion container request failed: NoContainerInstanceError: No container instance available",
+      "runner",
+    ],
+    ["Container returned HTTP 504: Gateway Timeout", "runner"],
+    [
+      "HTTP worker (cf-placement=local-IAD, cf-ray=abc) returned HTTP 503: Ingestion HTTP runner Worker failed: TimeoutError",
+      "runner",
+    ],
+    ["Container chunk request failed: fetch failed", "runner"],
+    ["Durable Object reset because its code was updated.", "runner"],
+    ["Worker exceeded CPU time limit", "runner"],
+    [formatInternalRetryError("Container returned HTTP 503.", 2), "runner"],
+    ["Failed to read progress checkpoint for pyp (2026-12-22) from R2: timeout", "storage"],
+    ["Failed to write streamed census part to R2: Simulated R2 put failure", "storage"],
+    ["Failed to store engine part engine-parts/2026-12-22/joliet/run-1/p0 in R2: 503", "storage"],
+    ["PUT https://worker.example/internal/run/auto-1/storage/parts/p0.json (503)", "storage"],
+    [
+      "Autonomous R2 storage proxy PUT https://worker.example/internal/run/auto-1/storage/parts/p0.json (503)",
+      "storage",
+    ],
+    ["SqlError: connection terminated unexpectedly", "database"],
+    ["Simulated transient Hyperdrive timeout", "database"],
+    ["Failed to connect to Postgres for joliet prior snapshot: ECONNREFUSED", "database"],
+    ["LockTimeoutError: canceling statement due to lock timeout (SQLSTATE 55P03)", "database"],
+    ["PostgresError: SQLSTATE 08006 connection failure", "database"],
+  ];
+
+  for (const [message, expectedReason] of internalCases) {
+    expect(classifyIngestionFailure(message)).toEqual({
+      kind: "internal",
+      reason: expectedReason,
+    });
+    expect(isInternalIngestionError(message)).toBe(true);
+    expect(countsAsExternalFailure(message)).toBe(false);
+  }
+
+  // 3. Upstream 403 / 429 refusals (checked BEFORE internal patterns, including
+  //    mixed strings, S3 bucket listing 403s, and truncated JSON 500 envelopes)
+  const refusalCases: readonly string[] = [
+    'Container returned HTTP 500: {"error":"Expected owned complete HTTP 200 HTML; received HTTP 403"}',
+    'HTTP worker (cf-placement=local-IAD) returned HTTP 500: {"error":"HTTP 429 Too Many Requests"}',
+    'Container returned HTTP 500: {"error":"HTTP 403 mid-crawl rate limit (server=nginx, x-urg-storage=LOCAL-GP3, x-amzn-errortype=AccessDeniedException, snippet=\\"403 Forbidden\\")"}',
+    `Container returned HTTP 500: {"error":"Expected HTTP 200, received HTTP 403 ${"x".repeat(720)}`,
+    "yard A: HTTP 403; yard B: chunk deadline",
+    "HTTP 403 from S3 bucket listing",
+    "Scotts https://hondapartsused.com/used-parts: Expected complete HTTP200 text/html, received 403.",
+    "Upstream yard returned status=429",
+  ];
+
+  for (const message of refusalCases) {
+    expect(classifyIngestionFailure(message)).toEqual({ kind: "external_refusal" });
+    expect(isExternalRefusalError(message)).toBe(true);
+    expect(isInternalIngestionError(message)).toBe(false);
+    expect(countsAsExternalFailure(message)).toBe(true);
+  }
+
+  // 4. Other external / non-our failures (including adversarial strings that must NOT
+  //    false-positive as internal chunk deadlines, storage, or database errors)
+  const externalCases: readonly string[] = [
+    'Container returned HTTP 500: {"error":"Upstream site returned HTTP 503 Service Unavailable"}',
+    'HTTP worker (cf-placement=local-IAD) returned HTTP 500: {"error":"Validation mismatch: expected 200 rows"}',
+    'Container returned HTTP 500: {"error":"HTML parse error on inventory table"}',
+    'Container returned HTTP 500: {"error":"closing make graph drift"}',
+    'Container returned HTTP 500: {"error":"boom"}',
+    `Container returned HTTP 500: {"error":"Upstream validation failure ${"y".repeat(720)}`,
+    "Invalid Wrench-A-Part cursor or chunk limit; use a nonnegative safe afterLocationId and a positive safe maxPages",
+    "Invalid Washington U-Pull-It cursor or chunk limit; use a chunk limit from 1 to 3200",
+    "Expected 53300 vehicles, observed 1200",
+    "Stock 57014 parse failed on vehicle table",
+    "Yard ZIP 08006 returned empty page",
+    "Yard page returned: database connection failed",
+    "Pass hard deadline reached; attempt aborted to prevent overlap.",
+    "Non-retryable SQL error (UniqueViolation): SqlError: duplicate key value violates unique constraint",
+    "SqlError: SqlSyntaxError near FROM",
+    formatInternalRetryCapExceededError("Container returned HTTP 503: NoContainerInstanceError"),
+    "Expected HTTP 200 at https://s3.amazonaws.com/yard-feed/cars.json, received HTTP 500",
+    "403 vehicles found (below minimum 500)",
+  ];
+
+  for (const message of externalCases) {
+    expect(classifyIngestionFailure(message)).toEqual({ kind: "external" });
+    expect(isInternalIngestionError(message)).toBe(false);
+    expect(isExternalRefusalError(message)).toBe(false);
+    expect(countsAsExternalFailure(message)).toBe(true);
+  }
+});
+
+test("retryDelayMsForDay and dueSources space external failures >=2h, escalate 403/429 beyond 2h, and resume internal failures within minutes", () => {
+  const paused = new Set<string>();
+
+  // 1. Escalating bounded backoff for 403/429 refusals: 4h -> 8h -> 12h (capped).
+  expect(refusalRetryDelayMs(1)).toBe(REFUSAL_RETRY_BASE_DELAY_MS);
+  expect(refusalRetryDelayMs(2)).toBe(8 * 60 * 60 * 1000);
+  expect(refusalRetryDelayMs(3)).toBe(REFUSAL_RETRY_MAX_DELAY_MS);
+  expect(refusalRetryDelayMs(5)).toBe(REFUSAL_RETRY_MAX_DELAY_MS);
+
+  const refusal1 = dayRow({
+    source: "aero",
+    attempts: 1,
+    failedAttempts: 1,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 10_000,
+    lastError: 'Container returned HTTP 500: {"error":"received HTTP 403"}',
+  });
+
+  expect(retryDelayMsForDay(refusal1)).toBe(REFUSAL_RETRY_BASE_DELAY_MS);
+  expect(
+    dueSources({
+      days: [refusal1],
+      enabledSources: ["aero"],
+      pausedSources: paused,
+      nowMs: T0 + 10_000 + RETRY_DELAY_MS,
+    }),
+  ).toEqual([]);
+  expect(
+    dueSources({
+      days: [refusal1],
+      enabledSources: ["aero"],
+      pausedSources: paused,
+      nowMs: T0 + 10_000 + REFUSAL_RETRY_BASE_DELAY_MS,
+    }),
+  ).toEqual(["aero"]);
+
+  // 2. 4th external refusal still retries after capped 12h delay (no daily 3-try cap).
+  const refusal4 = { ...refusal1, attempts: 4, failedAttempts: 4 };
+  expect(retryDelayMsForDay(refusal4)).toBe(REFUSAL_RETRY_MAX_DELAY_MS);
+  expect(
+    dueSources({
+      days: [refusal4],
+      enabledSources: ["aero"],
+      pausedSources: paused,
+      nowMs: T0 + 10_000 + REFUSAL_RETRY_MAX_DELAY_MS,
+    }),
+  ).toEqual(["aero"]);
+
+  // 3. Internal failures resume within INTERNAL_RETRY_DELAY_MS (2m), NOT 2h.
+  const internalFail = dayRow({
+    source: "army",
+    attempts: 5,
+    failedAttempts: 0,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 10_000,
+    lastError: "Container returned HTTP 503: Ingestion container Durable Object failed",
+  });
+
+  expect(retryDelayMsForDay(internalFail)).toBe(INTERNAL_RETRY_DELAY_MS);
+  expect(
+    dueSources({
+      days: [internalFail],
+      enabledSources: ["army"],
+      pausedSources: paused,
+      nowMs: T0 + 10_000 + INTERNAL_RETRY_DELAY_MS - 1,
+    }),
+  ).toEqual([]);
+  expect(
+    dueSources({
+      days: [internalFail],
+      enabledSources: ["army"],
+      pausedSources: paused,
+      nowMs: T0 + 10_000 + INTERNAL_RETRY_DELAY_MS,
+    }),
+  ).toEqual(["army"]);
+  expect(
+    nextRetryAt({
+      days: [internalFail],
+      enabledSources: ["army"],
+      pausedSources: paused,
+    }),
+  ).toBe(T0 + 10_000 + INTERNAL_RETRY_DELAY_MS);
+});
+
+test("repeated internal retries back off progressively, demote hung large sources out of priority 0, and preserve explicit supplier cooldowns > 1h", () => {
+  const paused = new Set<string>();
+  const baseErr = "Container returned HTTP 503: NoContainerInstanceError";
+
+  // 1. Progressive backoff: 2m -> 5m -> 15m -> 30m, then 2h after cap exceeded.
+  for (const [idx, expectedDelay] of INTERNAL_RETRY_BACKOFF_MS.entries()) {
+    const retry = idx + 1;
+    const formatted = formatInternalRetryError(baseErr, retry);
+    expect(parseConsecutiveInternalRetries(formatted)).toBe(retry);
+    expect(internalRetryDelayMs(retry)).toBe(expectedDelay);
+
+    const row = dayRow({
+      source: "army",
+      attempts: retry,
+      failedAttempts: 0,
+      lastStartedAt: T0,
+      lastCompletedAt: T0 + 10_000,
+      lastError: formatted,
+    });
+
+    expect(retryDelayMsForDay(row)).toBe(expectedDelay);
+  }
+
+  const escalated = formatInternalRetryCapExceededError(baseErr);
+  expect(parseConsecutiveInternalRetries(escalated)).toBe(MAX_CONSECUTIVE_INTERNAL_RETRIES);
+  expect(
+    retryDelayMsForDay(
+      dayRow({
+        source: "army",
+        attempts: 5,
+        failedAttempts: 1,
+        lastStartedAt: T0,
+        lastCompletedAt: T0 + 10_000,
+        lastError: escalated,
+      }),
+    ),
+  ).toBe(RETRY_DELAY_MS);
+
+  // 2. Large-slot fairness: a stale large source on its 2nd consecutive internal retry
+  //    demotes OUT of priority 0 below both stale untouched and fresh untouched large sources.
+  const large = new Set<IngestionSource>(["urgiis", "pullnsave", "calton"]);
+
+  const lastPublishedAt = new Map<IngestionSource, number>([
+    ["urgiis", T0 - 96 * 60 * 60_000],
+    ["calton", T0 - 72 * 60 * 60_000],
+    ["pullnsave", T0 - 12 * 60 * 60_000],
+  ]);
+
+  const hungLarge = dayRow({
+    source: "urgiis",
+    attempts: 2,
+    failedAttempts: 0,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 10_000,
+    lastError: formatInternalRetryError("Three-minute chunk deadline exceeded", 2),
+  });
+
+  const due = dueSources({
+    days: [hungLarge],
+    enabledSources: ["urgiis", "calton", "pullnsave"],
+    pausedSources: paused,
+    nowMs: T0 + 10_000 + INTERNAL_RETRY_BACKOFF_MS[1],
+    lastPublishedAt,
+    largeSources: large,
+  });
+
+  // Untouched stale (calton) and untouched fresh (pullnsave) both run BEFORE hung urgiis,
+  // taking both large slots so the hung source never starves healthy large sources.
+  expect(due).toEqual(["calton", "pullnsave", "urgiis"]);
+  expect(selectPassBatch({ due, maxSources: 6, largeSources: large })).toEqual([
+    "calton",
+    "pullnsave",
+  ]);
+
+  // 3. Explicit supplier cooldowns > 1h (e.g. 6h) are preserved verbatim (never truncated to 60m).
+  const sixHoursMs = 6 * 60 * 60 * 1000;
+
+  const sixHourRow = dayRow({
+    source: "aero",
+    attempts: 1,
+    failedAttempts: 0,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 10_000,
+    lastError: formatCheckpointCooldownError(sixHoursMs),
+  });
+
+  expect(retryDelayMsForDay(sixHourRow)).toBe(sixHoursMs);
+  expect(retryDelayMsForDay(sixHourRow, 4)).toBe(sixHoursMs);
+  expect(
+    dueSources({
+      days: [sixHourRow],
+      enabledSources: ["aero"],
+      pausedSources: paused,
+      nowMs: T0 + 10_000 + MAX_CHECKPOINT_COOLDOWN_MS,
+    }),
+  ).toEqual([]);
+  expect(
+    dueSources({
+      days: [sixHourRow],
+      enabledSources: ["aero"],
+      pausedSources: paused,
+      nowMs: T0 + 10_000 + sixHoursMs,
+    }),
+  ).toEqual(["aero"]);
 });

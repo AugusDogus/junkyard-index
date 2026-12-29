@@ -16,6 +16,7 @@ import {
 import type {
   IngestionDay,
   JsonValue,
+  KeptYard,
   KeptYardReason,
   PriorRunSnapshot,
   SourceDefinition,
@@ -147,6 +148,26 @@ function toStepState<TState extends JsonValue | undefined>(
     pagesExecutedThisChunk: 0,
     photoMirrorsExecutedThisChunk: 0,
   };
+}
+
+const REFUSAL_HTTP_STATUS_RE =
+  /\b(?:HTTP\s*[:=]?\s*(403|429)|status(?:\s+code)?\s*[:=]?\s*(403|429)|(403)\s+Forbidden|(429)\s+Too\s+Many\s+Requests)\b/iu;
+
+function extractRefusalHttpStatus(detail: string): "403" | "429" | null {
+  const match = REFUSAL_HTTP_STATUS_RE.exec(detail);
+  const status = match?.[1] ?? match?.[2] ?? match?.[3] ?? match?.[4];
+
+  return status === "403" || status === "429" ? status : null;
+}
+
+function keptYardFailureLabel(yard: KeptYard): string {
+  if (yard.reason === "transport-blocked") {
+    const status = extractRefusalHttpStatus(yard.detail);
+
+    if (status !== null) return `${yard.code}:${yard.reason} (HTTP ${status})`;
+  }
+
+  return `${yard.code}:${yard.reason}`;
 }
 
 export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
@@ -656,20 +677,36 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         fresh(progress.restartsThisAttempt, nextRetries, true, serializedLastByLane()),
       );
 
-      return kept.every((k) => TRANSIENT_KEPT.has(k.reason)) &&
+      if (
+        kept.every((k) => TRANSIENT_KEPT.has(k.reason)) &&
         nextRetries < limits.maxRetryLaterAttempts
-        ? ChunkRunOutcome.RetryLater({
-            cursor,
-            retryAfterMs: computeDeferredCooldownMs(null, limits),
-            reason: `All ${kept.length} yard(s) kept due to transient transport block; retrying later today.`,
-            outcomes: finalized.outcomes,
-            diagnostics: diag(),
-          })
-        : fail(
-            cursor,
-            `Zero accepted yards (${kept.map((y) => `${y.code}:${y.reason}`).join(", ")}).`,
-            finalized.outcomes,
-          );
+      ) {
+        const refusalStatuses = [
+          ...new Set(
+            kept.flatMap((y) => {
+              const status = extractRefusalHttpStatus(y.detail);
+
+              return status !== null ? [`HTTP ${status}`] : [];
+            }),
+          ),
+        ];
+
+        const statusSuffix = refusalStatuses.length > 0 ? ` (${refusalStatuses.join(", ")})` : "";
+
+        return ChunkRunOutcome.RetryLater({
+          cursor,
+          retryAfterMs: computeDeferredCooldownMs(null, limits),
+          reason: `All ${kept.length} yard(s) kept due to transient transport block${statusSuffix}; retrying later today.`,
+          outcomes: finalized.outcomes,
+          diagnostics: diag(),
+        });
+      }
+
+      return fail(
+        cursor,
+        `Zero accepted yards (${kept.map(keptYardFailureLabel).join(", ")}).`,
+        finalized.outcomes,
+      );
     }
 
     return ChunkRunOutcome.Complete({

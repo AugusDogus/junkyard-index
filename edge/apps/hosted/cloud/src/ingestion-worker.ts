@@ -1523,6 +1523,9 @@ export const createAutonomousCoordinatorDo = (
         }),
       reportProvider: (source, status) =>
         reportBetterStackStatus(source, status, deps.betterStackFetch),
+      ...(deps.publishHooks.onTerminalFailure
+        ? { onFailureThreshold: deps.publishHooks.onTerminalFailure }
+        : undefined),
     });
 
     doRuntime = runtime;
