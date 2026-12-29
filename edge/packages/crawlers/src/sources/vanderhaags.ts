@@ -2,6 +2,7 @@ import * as Engine from "../engine/public.ts";
 import {
   balancedElements,
   carriedDonorObservation,
+  catalogModelMatches,
   decodeHtmlText,
   hasHtmlClass,
   htmlAttribute,
@@ -16,6 +17,7 @@ const ORIGIN = "https://www.vanderhaags.com";
 const CATALOG_PATH = "/New-Salvage.php?inventorytype=parts-unit&order=new-salvage&items=500";
 const PAGE_SIZE = 500;
 const MAX_PAGES = 20;
+const REFRESH_CYCLE_DAYS = 30;
 
 const VANDERHAAGS_ENTITIES = new Map<string, string>([
   ["amp", "&"],
@@ -497,29 +499,41 @@ function catalogMatchesPrior(donor: VanderHaagsDonorCard, prior: Engine.CensusVe
 
   if (prior.year !== year) return false;
 
-  const desc = (donor.title.split(" Parts Unit:")[0] ?? "").slice(5).toLowerCase();
+  const desc = (donor.title.split(" Parts Unit:")[0] ?? "").slice(5).trim();
+
+  const makeLabel = PUBLISHED_MAKES.find((m) =>
+    desc.toLowerCase().startsWith(`${m.toLowerCase()} `),
+  );
+
+  if (makeLabel === undefined) return false;
+
+  const cardMake = Engine.normalizeCanonicalMake(
+    makeLabel === "Western Star Trucks" ? "Western Star" : makeLabel,
+  ).toLowerCase();
+
+  const cardModel = desc.slice(makeLabel.length + 1).trim();
   const makes = [prior.make];
 
   if (prior.sourceMake !== null && prior.sourceMake !== undefined && prior.sourceMake.length > 0) {
     makes.push(prior.sourceMake);
   }
 
-  return makes.some((raw) => {
-    const m = Engine.normalizeCanonicalMake(raw).toLowerCase();
+  const makeOk = makes.some((raw) => Engine.normalizeCanonicalMake(raw).toLowerCase() === cardMake);
 
-    return (
-      desc.startsWith(`${m} `) || (m === "western star" && desc.startsWith("western star trucks "))
-    );
-  });
+  return makeOk && catalogModelMatches(cardModel, prior.model);
 }
 
 export const VANDERHAAGS_SOURCE: Engine.SourceDefinition<VanderHaagsRow, VanderHaagsState> = {
   source: "vanderhaags",
   yards: { kind: "static", yards: YARD_SPECS.map((s) => s.yard) },
+  // AWS WAF answers HTTP 403 to Linux Chrome UAs; the browser adapter must use
+  // a non-Linux Windows/Mac Chrome UA (matching engine DEFAULT_UA) and open
+  // /New-Salvage.php via sessionBootstrap before chunk 2+ detail fetches.
   site: {
     baseUrl: ORIGIN,
     platform: "vanderhaags",
     transport: "browser",
+    sessionBootstrap: { url: `${ORIGIN}${CATALOG_PATH}`, acceptStatuses: [200, 202] },
     limits: {
       requestTimeoutMs: {
         value: 45_000,
@@ -602,6 +616,8 @@ export const VANDERHAAGS_SOURCE: Engine.SourceDefinition<VanderHaagsRow, VanderH
             ? matchCarriedDonor({
                 priorByUrl: priorMap,
                 detailsUrl,
+                fetchedAtMs: body.fetchedAt,
+                refreshCycleDays: REFRESH_CYCLE_DAYS,
                 matchesCatalog: (prior) => catalogMatchesPrior(donor, prior),
                 withCatalogFields: (prior) => ({ ...prior, imageUrl: donor.image }),
               })

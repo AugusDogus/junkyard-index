@@ -9,9 +9,34 @@ import type {
 } from "../engine/public.ts";
 import { ChunkRunOutcome } from "../engine/runner.ts";
 import { replayRecordedRun, type RecordedPageEntry, type RecordedRun } from "../testing/replay.ts";
+import { isCohortRefreshDue } from "../platforms/browser-incremental.ts";
 import { SIX03_SOURCE, type Six03Row } from "./six03.ts";
 
 const DAY: IngestionDay = "2026-12-29";
+const UTC_DAY_MS = 86_400_000;
+const BASE_TIME_MS = Date.parse("2026-12-29T06:00:00.000Z");
+
+function nonCohortTimeMs(urls: readonly string[], cycleDays: number): number {
+  for (let offset = 0; offset < cycleDays * 4; offset += 1) {
+    const candidate = BASE_TIME_MS + offset * UTC_DAY_MS;
+
+    if (
+      urls.every(
+        (url) =>
+          !isCohortRefreshDue({
+            detailsUrl: url,
+            fetchedAtMs: candidate,
+            refreshCycleDays: cycleDays,
+          }),
+      )
+    ) {
+      return candidate;
+    }
+  }
+
+  return BASE_TIME_MS;
+}
+
 const ORIGIN = "https://603autosalvage.com";
 const CATALOG_URL = `${ORIGIN}/parts-vehicles/`;
 const CONTACT_URL = `${ORIGIN}/contact-us/`;
@@ -66,6 +91,7 @@ function makeCatalogHtml(
     readonly make: string;
     readonly year: string;
     readonly heading: string;
+    readonly image?: string | undefined;
   }[],
   embedded: readonly {
     readonly path: string;
@@ -82,7 +108,7 @@ function makeCatalogHtml(
   const cardHtml = cards
     .map(
       (c) =>
-        `<div class="pv-card" data-make="${c.make}" data-year="${c.year}" data-title="${c.year} ${c.heading.toLowerCase()}"><a href="${ORIGIN}${c.path}">img</a><h3><a href="${ORIGIN}${c.path}">${c.heading}</a></h3></div>`,
+        `<div class="pv-card" data-make="${c.make}" data-year="${c.year}" data-title="${c.year} ${c.heading.toLowerCase()}">${c.image !== undefined ? `<div class="pv-card-img"><img src="${c.image}"></div>` : ""}<a href="${ORIGIN}${c.path}">img</a><h3><a href="${ORIGIN}${c.path}">${c.heading}</a></h3></div>`,
     )
     .join("");
 
@@ -149,15 +175,13 @@ function makeDetailHtml(input: {
 }
 
 describe("603 Auto Salvage source module", () => {
-  test("configures browser transport, /cdn-cgi/trace bootstrap, 35s timeout, 1.6s spacing, and floor 324", () => {
-    expect(SIX03_SOURCE.site.transport).toBe("browser");
-    expect(SIX03_SOURCE.site.sessionBootstrap).toEqual({
-      url: `${ORIGIN}/cdn-cgi/trace`,
-      acceptStatuses: [200],
-    });
+  test("configures proxy transport, 403 deferral, 35s timeout, 1.6s spacing, and floor 324", () => {
+    expect(SIX03_SOURCE.site.transport).toBe("proxy");
+    expect(SIX03_SOURCE.site.sessionBootstrap).toBeUndefined();
     expect(SIX03_SOURCE.site.limits?.requestTimeoutMs?.value).toBe(35_000);
     expect(SIX03_SOURCE.site.limits?.spacingMs?.value).toBe(1_600);
     expect(SIX03_SOURCE.site.limits?.maxPagesPerChunk?.value).toBe(8);
+    expect(SIX03_SOURCE.start().pages[0]?.deferrableStatuses).toContain(403);
 
     if (SIX03_SOURCE.yards.kind === "static") {
       expect(SIX03_SOURCE.yards.yards[0]?.initialMinimumCount).toBe(324);
@@ -191,7 +215,6 @@ describe("603 Auto Salvage source module", () => {
       day: DAY,
       runId: "six03-cold",
       pages: [
-        entry(`${ORIGIN}/cdn-cgi/trace`, "fl=1\n"),
         entry(CONTACT_URL, makeContactHtml()),
         entry(
           CATALOG_URL,
@@ -238,7 +261,7 @@ describe("603 Auto Salvage source module", () => {
 
     expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
     expect(result.vehicles).toHaveLength(3);
-    expect(result.requestsServed).toBe(5);
+    expect(result.requestsServed).toBe(4);
     expect(result.cursorExceededSoftLimit).toBe(false);
 
     const byVin = new Map(result.vehicles.map((e) => [e.vehicle.vin, e.vehicle]));
@@ -248,19 +271,25 @@ describe("603 Auto Salvage source module", () => {
     );
   });
 
-  test("warm incremental carry skips unchanged donor GETs (including Land -> Land Rover prefix) and never leaks departed priors", async () => {
+  test("warm incremental carry skips unchanged donor GETs, refreshes card photo, re-fetches retitled cards, and never leaks departed priors", async () => {
+    const refreshedPhoto = `${ORIGIN}/wp-content/uploads/2026/12/lr3-new.jpg`;
+    const lr3Url = `${ORIGIN}/parts-vehicles/2007-land-rover-lr3/`;
+    const retitledUrl = `${ORIGIN}/parts-vehicles/2010-honda-civic/`;
+
     const cards = [
       {
         path: "/parts-vehicles/2007-land-rover-lr3/",
         make: "Land",
         year: "2007",
         heading: "Land Rover LR3",
+        image: refreshedPhoto,
       },
       {
         path: "/parts-vehicles/2010-honda-civic/",
         make: "Honda",
         year: "2010",
-        heading: "Honda Civic",
+        // Retitled from Civic to Accord: must re-fetch detail instead of carrying stale Civic
+        heading: "Honda Accord",
       },
     ];
 
@@ -272,7 +301,7 @@ describe("603 Auto Salvage source module", () => {
       model: "LR3",
       color: "Silver",
       stockNumber: "STK200",
-      imageUrl: `${ORIGIN}/wp-content/uploads/2026/03/lr3.jpg`,
+      imageUrl: `${ORIGIN}/wp-content/uploads/2026/03/lr3-old.jpg`,
       availableDate: null,
       locationCode: "plaistow",
       locationName: "603 Auto Salvage",
@@ -284,12 +313,21 @@ describe("603 Auto Salvage source module", () => {
       section: null,
       row: null,
       space: null,
-      detailsUrl: `${ORIGIN}/parts-vehicles/2007-land-rover-lr3/`,
+      detailsUrl: lr3Url,
       partsUrl: null,
       pricesUrl: null,
       engine: "4.4L V8",
       trim: "HSE",
       transmission: "Automatic",
+    };
+
+    const priorRetitled: CensusVehicle = {
+      ...carriedLr3,
+      vin: "19XFA1F56AE036169",
+      year: 2010,
+      make: "Honda",
+      model: "Civic",
+      detailsUrl: retitledUrl,
     };
 
     const departedPrior: CensusVehicle = {
@@ -302,8 +340,8 @@ describe("603 Auto Salvage source module", () => {
     };
 
     const priorState: PriorRunSnapshot = {
-      priorCountsByYard: new Map([["plaistow", 2]]),
-      priorVehiclesByYard: new Map([["plaistow", [carriedLr3, departedPrior]]]),
+      priorCountsByYard: new Map([["plaistow", 3]]),
+      priorVehiclesByYard: new Map([["plaistow", [carriedLr3, priorRetitled, departedPrior]]]),
     };
 
     // Note: NO recorded detail page for 2007-land-rover-lr3/: strict replay proves 0 GETs for it.
@@ -312,14 +350,13 @@ describe("603 Auto Salvage source module", () => {
       day: DAY,
       runId: "six03-warm",
       pages: [
-        entry(`${ORIGIN}/cdn-cgi/trace`, "fl=1\n"),
         entry(CONTACT_URL, makeContactHtml()),
         entry(CATALOG_URL, makeCatalogHtml(cards)),
         entry(
-          `${ORIGIN}/parts-vehicles/2010-honda-civic/`,
+          retitledUrl,
           makeDetailHtml({
             path: "/parts-vehicles/2010-honda-civic/",
-            ymm: "2010 Honda Civic",
+            ymm: "2010 Honda Accord",
             vin: "19XFA1F56AE036169",
             stock: "STK300",
             color: "Black",
@@ -329,15 +366,21 @@ describe("603 Auto Salvage source module", () => {
     };
 
     const result = await Effect.runPromise(
-      replayRecordedRun({ definition: TEST_SOURCE, recording, priorState }),
+      replayRecordedRun({
+        definition: TEST_SOURCE,
+        recording,
+        priorState,
+        baseTimeMs: nonCohortTimeMs([lr3Url, retitledUrl], 6),
+      }),
     );
 
     expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
-    expect(result.requestsServed).toBe(4);
-    expect(result.vehicles.map((v) => v.vehicle.vin).sort()).toEqual([
-      "19XFA1F56AE036169",
-      "SALAA25427A436770",
-    ]);
+    expect(result.requestsServed).toBe(3);
+
+    const byVin = new Map(result.vehicles.map((v) => [v.vehicle.vin, v.vehicle]));
+    expect([...byVin.keys()].sort()).toEqual(["19XFA1F56AE036169", "SALAA25427A436770"]);
+    expect(byVin.get("SALAA25427A436770")?.imageUrl).toBe(refreshedPhoto);
+    expect(byVin.get("19XFA1F56AE036169")?.model).toBe("Accord");
 
     if (ChunkRunOutcome.$is("Complete")(result.finalOutcome)) {
       const outcome = result.finalOutcome.outcomes[0];
@@ -347,6 +390,190 @@ describe("603 Auto Salvage source module", () => {
         expect(outcome.keptVehicles).toHaveLength(0);
       }
     }
+  });
+
+  test("re-fetches every carried donor within its 6-day UTC cohort so a sold car cannot stay live", async () => {
+    const soldUrl = `${ORIGIN}/parts-vehicles/2007-land-rover-lr3/`;
+
+    const activeSpecs = [
+      {
+        path: "/parts-vehicles/2010-honda-civic/",
+        make: "Honda",
+        year: "2010",
+        heading: "Honda Civic",
+        model: "Civic",
+        vin: "19XFA1F56AE036169",
+        stock: "STK300",
+      },
+      {
+        path: "/parts-vehicles/2007-toyota-prius/",
+        make: "Toyota",
+        year: "2007",
+        heading: "Toyota Prius",
+        model: "Prius",
+        vin: "JTDKB20UX77599833",
+        stock: "STK301",
+      },
+      {
+        path: "/parts-vehicles/2008-ford-escape/",
+        make: "Ford",
+        year: "2008",
+        heading: "Ford Escape",
+        model: "Escape",
+        vin: "1FMCU93198KA26666",
+        stock: "STK302",
+      },
+    ] as const;
+
+    const cards = [
+      {
+        path: "/parts-vehicles/2007-land-rover-lr3/",
+        make: "Land",
+        year: "2007",
+        heading: "Land Rover LR3",
+      },
+      ...activeSpecs.map((s) => ({
+        path: s.path,
+        make: s.make,
+        year: s.year,
+        heading: s.heading,
+      })),
+    ];
+
+    const carriedSold: CensusVehicle = {
+      source: "six03",
+      vin: "SALAA25427A436770",
+      year: 2007,
+      make: "Land Rover",
+      model: "LR3",
+      color: "Silver",
+      stockNumber: "STK200",
+      imageUrl: null,
+      availableDate: null,
+      locationCode: "plaistow",
+      locationName: "603 Auto Salvage",
+      locationCity: "Plaistow",
+      state: "New Hampshire",
+      stateAbbr: "NH",
+      lat: 42.8545693,
+      lng: -71.1094333,
+      section: null,
+      row: null,
+      space: null,
+      detailsUrl: soldUrl,
+      partsUrl: null,
+      pricesUrl: null,
+      engine: null,
+      trim: null,
+      transmission: null,
+    };
+
+    const carriedActives: CensusVehicle[] = activeSpecs.map((s) => ({
+      ...carriedSold,
+      vin: s.vin,
+      year: Number(s.year),
+      make: s.make,
+      model: s.model,
+      stockNumber: s.stock,
+      detailsUrl: `${ORIGIN}${s.path}`,
+    }));
+
+    const priorState: PriorRunSnapshot = {
+      priorCountsByYard: new Map([["plaistow", 1 + carriedActives.length]]),
+      priorVehiclesByYard: new Map([["plaistow", [carriedSold, ...carriedActives]]]),
+    };
+
+    let soldRefreshDays = 0;
+
+    for (let dayOffset = 0; dayOffset < 6; dayOffset += 1) {
+      const result = await Effect.runPromise(
+        replayRecordedRun({
+          definition: TEST_SOURCE,
+          baseTimeMs: BASE_TIME_MS + dayOffset * UTC_DAY_MS,
+          priorState,
+          recording: {
+            source: "six03",
+            day: DAY,
+            runId: `six03-sweep-${dayOffset}`,
+            pages: [
+              entry(CONTACT_URL, makeContactHtml()),
+              entry(CATALOG_URL, makeCatalogHtml(cards)),
+              entry(
+                soldUrl,
+                makeDetailHtml({
+                  path: "/parts-vehicles/2007-land-rover-lr3/",
+                  ymm: "2007 Land Rover LR3",
+                  vin: "",
+                  stock: "STK200",
+                }),
+              ),
+              ...activeSpecs.map((s) =>
+                entry(
+                  `${ORIGIN}${s.path}`,
+                  makeDetailHtml({
+                    path: s.path,
+                    ymm: `${s.year} ${s.heading}`,
+                    vin: s.vin,
+                    stock: s.stock,
+                  }),
+                ),
+              ),
+            ],
+          },
+        }),
+      );
+
+      expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
+
+      if (!result.vehicles.some((v) => v.vehicle.vin === "SALAA25427A436770")) {
+        soldRefreshDays += 1;
+      }
+    }
+
+    expect(soldRefreshDays).toBe(1);
+  });
+
+  test("defers cleanly on a single HTTP 403 and resumes without restarting from page 1", async () => {
+    const cards = [
+      {
+        path: "/parts-vehicles/2010-honda-civic/",
+        make: "Honda",
+        year: "2010",
+        heading: "Honda Civic",
+      },
+    ];
+
+    const detailUrl = `${ORIGIN}/parts-vehicles/2010-honda-civic/`;
+
+    const result = await Effect.runPromise(
+      replayRecordedRun({
+        definition: TEST_SOURCE,
+        recording: {
+          source: "six03",
+          day: DAY,
+          runId: "six03-403-defer",
+          pages: [
+            entry(CONTACT_URL, makeContactHtml()),
+            entry(CATALOG_URL, makeCatalogHtml(cards)),
+            entry(detailUrl, "<html><body>challenge</body></html>", 403),
+            entry(
+              detailUrl,
+              makeDetailHtml({
+                path: "/parts-vehicles/2010-honda-civic/",
+                ymm: "2010 Honda Civic",
+                vin: "19XFA1F56AE036169",
+                stock: "STK300",
+              }),
+            ),
+          ],
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
+    expect(result.deferCount).toBe(1);
+    expect(result.requestsServed).toBe(4);
+    expect(result.vehicles).toHaveLength(1);
   });
 
   test("fails closed on owner-guard change, truncated HTML, bad reveal script, and extra pagination", async () => {
@@ -365,15 +592,11 @@ describe("603 Auto Salvage source module", () => {
     }[] = [
       {
         name: "owner-guard address changed",
-        pages: [
-          entry(`${ORIGIN}/cdn-cgi/trace`, "fl=1\n"),
-          entry(CONTACT_URL, makeContactHtml("999 Wrong St, Plaistow, NH 03865")),
-        ],
+        pages: [entry(CONTACT_URL, makeContactHtml("999 Wrong St, Plaistow, NH 03865"))],
       },
       {
         name: "truncated catalog HTML",
         pages: [
-          entry(`${ORIGIN}/cdn-cgi/trace`, "fl=1\n"),
           entry(CONTACT_URL, makeContactHtml()),
           entry(CATALOG_URL, makeCatalogHtml(cards).replace(/<\/html>/iu, "")),
         ],
@@ -381,7 +604,6 @@ describe("603 Auto Salvage source module", () => {
       {
         name: "catalog reveal runtime changed to AJAX",
         pages: [
-          entry(`${ORIGIN}/cdn-cgi/trace`, "fl=1\n"),
           entry(CONTACT_URL, makeContactHtml()),
           entry(CATALOG_URL, makeCatalogHtml(cards, [], { badRuntime: true })),
         ],
@@ -389,7 +611,6 @@ describe("603 Auto Salvage source module", () => {
       {
         name: "unclassified pagination link in archive",
         pages: [
-          entry(`${ORIGIN}/cdn-cgi/trace`, "fl=1\n"),
           entry(CONTACT_URL, makeContactHtml()),
           entry(CATALOG_URL, makeCatalogHtml(cards, [], { extraPagination: true })),
         ],

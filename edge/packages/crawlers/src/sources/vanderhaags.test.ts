@@ -9,9 +9,34 @@ import type {
 } from "../engine/public.ts";
 import { ChunkRunOutcome } from "../engine/runner.ts";
 import { replayRecordedRun, type RecordedPageEntry, type RecordedRun } from "../testing/replay.ts";
+import { isCohortRefreshDue } from "../platforms/browser-incremental.ts";
 import { VANDERHAAGS_SOURCE, type VanderHaagsRow } from "./vanderhaags.ts";
 
 const DAY: IngestionDay = "2026-12-29";
+const UTC_DAY_MS = 86_400_000;
+const BASE_TIME_MS = Date.parse("2026-12-29T06:00:00.000Z");
+
+function nonCohortTimeMs(urls: readonly string[], cycleDays: number): number {
+  for (let offset = 0; offset < cycleDays * 4; offset += 1) {
+    const candidate = BASE_TIME_MS + offset * UTC_DAY_MS;
+
+    if (
+      urls.every(
+        (url) =>
+          !isCohortRefreshDue({
+            detailsUrl: url,
+            fetchedAtMs: candidate,
+            refreshCycleDays: cycleDays,
+          }),
+      )
+    ) {
+      return candidate;
+    }
+  }
+
+  return BASE_TIME_MS;
+}
+
 const ORIGIN = "https://www.vanderhaags.com";
 const CATALOG_URL = `${ORIGIN}/New-Salvage.php?inventorytype=parts-unit&order=new-salvage&items=500`;
 
@@ -131,8 +156,12 @@ function makeDetailHtml(input: {
 }
 
 describe("Vander Haags source module (7 yards)", () => {
-  test("configures browser transport, 7 static yards with production minimums, and 5 MB budget", () => {
+  test("configures browser transport, /New-Salvage.php WAF bootstrap, 7 static yards with production minimums, and 5 MB budget", () => {
     expect(VANDERHAAGS_SOURCE.site.transport).toBe("browser");
+    expect(VANDERHAAGS_SOURCE.site.sessionBootstrap).toEqual({
+      url: CATALOG_URL,
+      acceptStatuses: [200, 202],
+    });
     expect(VANDERHAAGS_SOURCE.site.limits?.maxBodyBytes?.value).toBe(5_000_000);
     expect(VANDERHAAGS_SOURCE.site.limits?.maxPagesPerChunk?.value).toBe(12);
     expect(VANDERHAAGS_SOURCE.yards.kind).toBe("static");
@@ -165,6 +194,8 @@ describe("Vander Haags source module (7 yards)", () => {
     }));
 
     const pages: RecordedPageEntry[] = [
+      // sessionBootstrap loads /New-Salvage.php first with HTTP 202, then catalog page 1 reads it
+      entry(CATALOG_URL, makeCatalogHtml(cards), 202),
       entry(CATALOG_URL, makeCatalogHtml(cards), 202),
       // Transient 503 on first detail retries and succeeds
       entry(`${ORIGIN}/detailview.php?part=26000001`, "temporarily unavailable", 503),
@@ -198,7 +229,7 @@ describe("Vander Haags source module (7 yards)", () => {
 
     expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
     expect(result.vehicles).toHaveLength(7);
-    expect(result.requestsServed).toBe(9);
+    expect(result.requestsServed).toBe(10);
 
     if (ChunkRunOutcome.$is("Complete")(result.finalOutcome)) {
       const accepted = result.finalOutcome.outcomes.filter(
@@ -275,25 +306,373 @@ describe("Vander Haags source module (7 yards)", () => {
       priorVehiclesByYard: priorByYard,
     };
 
-    // ONLY the catalog page is recorded: 0 detail GETs proves warm carry across all 7 yards.
+    // ONLY the catalog bootstrap + page 1 are recorded: 0 detail GETs proves warm carry across all 7 yards.
     const recording: RecordedRun = {
       source: "vanderhaags",
       day: DAY,
       runId: "vh-warm",
-      pages: [entry(CATALOG_URL, makeCatalogHtml(cards), 202)],
+      pages: [
+        entry(CATALOG_URL, makeCatalogHtml(cards), 202),
+        entry(CATALOG_URL, makeCatalogHtml(cards), 202),
+      ],
     };
 
     const result = await Effect.runPromise(
-      replayRecordedRun({ definition: TEST_SOURCE, recording, priorState }),
+      replayRecordedRun({
+        definition: TEST_SOURCE,
+        recording,
+        priorState,
+        baseTimeMs: nonCohortTimeMs(
+          cards.map((c) => `${ORIGIN}/detailview.php?part=${c.id}`),
+          30,
+        ),
+      }),
     );
 
     expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
-    expect(result.requestsServed).toBe(1);
+    expect(result.requestsServed).toBe(2);
     expect(result.vehicles).toHaveLength(7);
 
     const sf = result.vehicles.find((v) => v.vehicle.locationCode === "sioux-falls");
     expect(sf?.vehicle.imageUrl).toBe(updatedImage);
     expect(result.vehicles.some((v) => v.vehicle.vin === "1M1AA18Y94N157200")).toBe(false);
+  });
+
+  test("re-fetches a retitled truck (CASCADIA -> ZZ999) instead of carrying stale model", async () => {
+    const cards: CardSpec[] = YARDS.map((y, idx) => ({
+      id: String(26000001 + idx),
+      title:
+        idx === 0
+          ? "2017 Freightliner ZZ999 Parts Unit: Truck Dsl Ta"
+          : "2017 Freightliner CASCADIA Parts Unit: Truck Dsl Ta",
+      stock: `17FL00${idx + 1}`,
+      yardLabel: y.label,
+    }));
+
+    const priorByYard = new Map<string, CensusVehicle[]>();
+    const priorCounts = new Map<string, number>();
+
+    for (let idx = 0; idx < YARDS.length; idx += 1) {
+      const y = YARDS[idx];
+      const c = cards[idx];
+
+      if (y === undefined || c === undefined) continue;
+
+      priorByYard.set(y.code, [
+        {
+          source: "vanderhaags",
+          vin: y.vin,
+          year: 2017,
+          make: "Freightliner",
+          model: "CASCADIA",
+          color: "White",
+          stockNumber: c.stock,
+          imageUrl: null,
+          availableDate: null,
+          locationCode: y.code,
+          locationName: y.label,
+          locationCity: y.store,
+          state: "Iowa",
+          stateAbbr: "IA",
+          lat: 41.0,
+          lng: -95.0,
+          section: null,
+          row: null,
+          space: null,
+          detailsUrl: `${ORIGIN}/detailview.php?part=${c.id}`,
+          partsUrl: null,
+          pricesUrl: null,
+          engine: null,
+          trim: null,
+          transmission: null,
+        },
+      ]);
+      priorCounts.set(y.code, 1);
+    }
+
+    const sfYard = YARDS[0];
+    const sfCard = cards[0];
+
+    const result = await Effect.runPromise(
+      replayRecordedRun({
+        definition: TEST_SOURCE,
+        baseTimeMs: nonCohortTimeMs(
+          cards.map((c) => `${ORIGIN}/detailview.php?part=${c.id}`),
+          30,
+        ),
+        priorState: { priorCountsByYard: priorCounts, priorVehiclesByYard: priorByYard },
+        recording: {
+          source: "vanderhaags",
+          day: DAY,
+          runId: "vh-retitle",
+          pages: [
+            entry(CATALOG_URL, makeCatalogHtml(cards), 202),
+            entry(CATALOG_URL, makeCatalogHtml(cards), 202),
+            entry(
+              `${ORIGIN}/detailview.php?part=${sfCard?.id ?? ""}`,
+              makeDetailHtml({
+                id: sfCard?.id ?? "",
+                title: sfCard?.title ?? "",
+                stock: sfCard?.stock ?? "",
+                yardLabel: sfYard?.label ?? "",
+                store: sfYard?.store ?? "",
+                vin: sfYard?.vin ?? "",
+              }),
+            ),
+          ],
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
+    expect(result.requestsServed).toBe(3);
+
+    const sf = result.vehicles.find((v) => v.vehicle.locationCode === "sioux-falls");
+    expect(sf?.vehicle.model).toBe("ZZ999");
+  });
+
+  test("re-fetches carried trucks within the 30-day UTC cohort so a qty=0 sold truck cannot stay live", async () => {
+    const soldCard: CardSpec = {
+      id: "26000099",
+      title: "2017 Freightliner CASCADIA Parts Unit: Truck Dsl Ta",
+      stock: "17FL099",
+      yardLabel: YARDS[0].label,
+    };
+
+    const cards: CardSpec[] = [
+      soldCard,
+      ...YARDS.map((y, idx) => ({
+        id: String(26000001 + idx),
+        title: "2017 Freightliner CASCADIA Parts Unit: Truck Dsl Ta",
+        stock: `17FL00${idx + 1}`,
+        yardLabel: y.label,
+      })),
+    ];
+
+    const priorByYard = new Map<string, CensusVehicle[]>();
+    const priorCounts = new Map<string, number>();
+
+    for (let idx = 0; idx < YARDS.length; idx += 1) {
+      const y = YARDS[idx];
+
+      if (y === undefined) continue;
+
+      const list: CensusVehicle[] = [
+        {
+          source: "vanderhaags",
+          vin: y.vin,
+          year: 2017,
+          make: "Freightliner",
+          model: "CASCADIA",
+          color: "White",
+          stockNumber: `17FL00${idx + 1}`,
+          imageUrl: null,
+          availableDate: null,
+          locationCode: y.code,
+          locationName: y.label,
+          locationCity: y.store,
+          state: "Iowa",
+          stateAbbr: "IA",
+          lat: 41.0,
+          lng: -95.0,
+          section: null,
+          row: null,
+          space: null,
+          detailsUrl: `${ORIGIN}/detailview.php?part=${26000001 + idx}`,
+          partsUrl: null,
+          pricesUrl: null,
+          engine: null,
+          trim: null,
+          transmission: null,
+        },
+      ];
+
+      const firstCar = list[0];
+
+      if (idx === 0 && firstCar !== undefined) {
+        list.unshift({
+          ...firstCar,
+          vin: "1M1AA18Y94N157200",
+          stockNumber: soldCard.stock,
+          detailsUrl: `${ORIGIN}/detailview.php?part=${soldCard.id}`,
+        });
+      }
+
+      priorByYard.set(y.code, list);
+      priorCounts.set(y.code, list.length);
+    }
+
+    const detailHtmlByUrl = new Map<string, string>();
+
+    detailHtmlByUrl.set(
+      `${ORIGIN}/detailview.php?part=${soldCard.id}`,
+      makeDetailHtml({
+        id: soldCard.id,
+        title: soldCard.title,
+        stock: soldCard.stock,
+        yardLabel: YARDS[0].label,
+        store: YARDS[0].store,
+        vin: "1M1AA18Y94N157200",
+        qty: 0,
+      }),
+    );
+
+    for (let idx = 0; idx < YARDS.length; idx += 1) {
+      const y = YARDS[idx];
+
+      if (y === undefined) continue;
+      const id = String(26000001 + idx);
+
+      detailHtmlByUrl.set(
+        `${ORIGIN}/detailview.php?part=${id}`,
+        makeDetailHtml({
+          id,
+          title: "2017 Freightliner CASCADIA Parts Unit: Truck Dsl Ta",
+          stock: `17FL00${idx + 1}`,
+          yardLabel: y.label,
+          store: y.store,
+          vin: y.vin,
+          qty: 1,
+        }),
+      );
+    }
+
+    const catalogHtml = makeCatalogHtml(cards);
+    let soldRejectedDays = 0;
+
+    for (let dayOffset = 0; dayOffset < 30; dayOffset += 1) {
+      const result = await Effect.runPromise(
+        replayRecordedRun({
+          definition: TEST_SOURCE,
+          baseTimeMs: BASE_TIME_MS + dayOffset * UTC_DAY_MS,
+          priorState: { priorCountsByYard: priorCounts, priorVehiclesByYard: priorByYard },
+          recording: { source: "vanderhaags", day: DAY, runId: `vh-sweep-${dayOffset}`, pages: [] },
+          wrapFetch: () => async (input) => {
+            const url = input instanceof URL ? input.href : input;
+
+            if (url === CATALOG_URL) {
+              return new Response(catalogHtml, {
+                status: 202,
+                headers: { "content-type": "text/html" },
+              });
+            }
+
+            const html = detailHtmlByUrl.get(url);
+
+            if (html !== undefined) {
+              return new Response(html, {
+                status: 200,
+                headers: { "content-type": "text/html" },
+              });
+            }
+
+            return new Response("not found", { status: 404 });
+          },
+        }),
+      );
+
+      expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
+
+      if (!result.vehicles.some((v) => v.vehicle.vin === "1M1AA18Y94N157200")) {
+        soldRejectedDays += 1;
+      }
+    }
+
+    expect(soldRejectedDays).toBe(1);
+  });
+
+  test("bootstraps /New-Salvage.php on chunk 2+ to clear AWS WAF before detail fetches across all 7 yards", async () => {
+    const cards: CardSpec[] = YARDS.map((y, idx) => ({
+      id: String(26000001 + idx),
+      title: "2017 Ford F550 Parts Unit: Truck Dsl Sa",
+      stock: `17FD00${idx + 1}`,
+      yardLabel: y.label,
+    }));
+
+    const chunkedSource: SourceDefinition<
+      VanderHaagsRow,
+      ReturnType<typeof VANDERHAAGS_SOURCE.start>["initialState"]
+    > = {
+      ...TEST_SOURCE,
+      site: {
+        ...TEST_SOURCE.site,
+        limits: {
+          ...TEST_SOURCE.site.limits,
+          maxPagesPerChunk: {
+            value: 2,
+            reason: "Force multi-chunk WAF bootstrap test across 7 yards.",
+          },
+        },
+      },
+    };
+
+    const detailByUrl = new Map<string, string>(
+      YARDS.flatMap((y, idx) => {
+        const c = cards[idx];
+
+        if (c === undefined) return [];
+
+        return [
+          [
+            `${ORIGIN}/detailview.php?part=${c.id}`,
+            makeDetailHtml({
+              id: c.id,
+              title: c.title,
+              stock: c.stock,
+              yardLabel: y.label,
+              store: y.store,
+              vin: y.vin,
+            }),
+          ] as const,
+        ];
+      }),
+    );
+
+    const catalogHtml = makeCatalogHtml(cards);
+    let bootstrapCount = 0;
+
+    const result = await Effect.runPromise(
+      replayRecordedRun({
+        definition: chunkedSource,
+        recording: { source: "vanderhaags", day: DAY, runId: "vh-waf-chunks", pages: [] },
+        wrapFetch: () => async (input, init) => {
+          const url = input instanceof URL ? input.href : input;
+          const headers = new Headers(init?.headers);
+          const cookie = headers.get("cookie") ?? "";
+
+          if (url === CATALOG_URL) {
+            if (!cookie.includes("aws-waf-token=ok")) bootstrapCount += 1;
+
+            return new Response(catalogHtml, {
+              status: 202,
+              headers: {
+                "content-type": "text/html",
+                "set-cookie": "aws-waf-token=ok; Path=/",
+              },
+            });
+          }
+
+          if (!cookie.includes("aws-waf-token=ok")) {
+            return new Response("AWS WAF challenge required", {
+              status: 403,
+              headers: { "content-type": "text/html" },
+            });
+          }
+
+          const html = detailByUrl.get(url);
+
+          return new Response(html ?? "missing", {
+            status: html !== undefined ? 200 : 404,
+            headers: { "content-type": "text/html" },
+          });
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(result.finalOutcome)).toBe(true);
+    expect(result.chunksExecuted).toBeGreaterThanOrEqual(4);
+    expect(bootstrapCount).toBe(result.chunksExecuted);
+    expect(result.vehicles).toHaveLength(7);
   });
 
   test("isolates a single yard detail failure so the other 6 yards still publish", async () => {
@@ -305,6 +684,7 @@ describe("Vander Haags source module (7 yards)", () => {
     }));
 
     const pages: RecordedPageEntry[] = [
+      entry(CATALOG_URL, makeCatalogHtml(cards), 200),
       entry(CATALOG_URL, makeCatalogHtml(cards), 200),
       ...YARDS.flatMap((y, idx) => {
         const c = cards[idx];
@@ -394,7 +774,7 @@ describe("Vander Haags source module (7 yards)", () => {
             source: "vanderhaags",
             day: DAY,
             runId: c.name,
-            pages: [entry(CATALOG_URL, c.html)],
+            pages: [entry(CATALOG_URL, c.html), entry(CATALOG_URL, c.html)],
           },
         }),
       );
