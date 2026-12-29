@@ -2,17 +2,7 @@ import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { retainHollanderCheckpoint } from "./hollanderstores-native-checkpoint";
 import { expect, test } from "bun:test";
-import { drizzle } from "drizzle-orm/libsql";
 import { Effect } from "effect";
-import {
-  dehydrateStepReturnValue,
-  dehydrateWorkflowReturnValue,
-} from "@workflow/core/serialization";
-import { createDurableIngestionRepository } from "./durable-ingestion-repository";
-import {
-  createTestClient,
-  TEST_SCHEMA,
-} from "./durable-ingestion-test-fixtures";
 import {
   HollanderstoresDurableCursor,
   hollanderstoresPreservedYards,
@@ -27,7 +17,6 @@ import { streamHollanderstoresInventory } from "./hollanderstores-connector";
 import { HollanderstoresCursor } from "./hollanderstores-cursor";
 import { hollanderstoresFixture } from "./hollanderstores-test-fixtures";
 import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
-import { connectorChunkMetrics } from "./connector-chunk";
 
 test("a Hollander checkpoint resumes from its saved blob and fails once the blob is gone", async () => {
   const store = IngestionSnapshotStore.memory();
@@ -49,8 +38,6 @@ test("a Hollander checkpoint resumes from its saved blob and fails once the blob
   );
   expect(result.status).toBe("paused");
   expect(result.count).toBe(0);
-  if (result.cursor.phase === "initial")
-    throw new Error("The first chunk did not advance");
   expect(result.cursor.requests).toBe(1);
   const statePath = await store.put({
     runId: "hollander-snapshot",

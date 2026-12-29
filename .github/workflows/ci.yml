@@ -154,13 +154,9 @@ jobs:
           if-no-files-found: error
 
   browser:
-    name: Browser shard ${{ matrix.shard }}/4
+    name: Crawler browser tests
     # Playwright Core 1.58 does not support Ubuntu 26.04 (ubuntu-latest).
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
     env:
       BROWSER_TEST_ARTIFACTS: test-results/browser
     steps:
@@ -180,15 +176,14 @@ jobs:
       # The hosted image includes Chrome and its runtime libraries. Avoid an
       # unrelated apt repository update on every run. Playwright validates libs.
       - run: bun node_modules/playwright-core/cli.js install --only-shell chromium
-      - name: Run browser fixtures
-        # Fixture pages mostly wait on timers, so three workers fit the runner.
-        run: bun test tests/browser --shard=${{ matrix.shard }}/4 --parallel=3 --no-isolate --reporter=junit --reporter-outfile=test-results/browser/junit.xml
+      - name: Run browser tests
+        run: bun test tests/browser --reporter=junit --reporter-outfile=test-results/browser/junit.xml
       - uses: actions/upload-artifact@v4.6.2
         if: failure()
         continue-on-error: true
         timeout-minutes: 3
         with:
-          name: browser-shard-${{ matrix.shard }}
+          name: browser-tests
           path: test-results/browser/
           if-no-files-found: warn
           retention-days: 7

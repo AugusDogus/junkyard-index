@@ -3,14 +3,9 @@
   "scripts": [
     {
       "name": "Setup Worktree",
-      "command": "set -eu; bun install --frozen-lockfile; for entry in .env .env.local .vercel; do source=\"$T3CODE_PROJECT_ROOT/$entry\"; if [ -e \"$source\" ] && [ ! -e \"$entry\" ] && [ ! -L \"$entry\" ]; then ln -s \"$source\" \"$entry\"; fi; done",
+      "command": "set -eu; bun install --frozen-lockfile; (cd edge && bun install --frozen-lockfile); for entry in .env .env.local; do source=\"$T3CODE_PROJECT_ROOT/$entry\"; if [ -e \"$source\" ] && [ ! -e \"$entry\" ] && [ ! -L \"$entry\" ]; then ln -s \"$source\" \"$entry\"; fi; done",
       "icon": "configure",
       "runOnWorktreeCreate": true
-    },
-    {
-      "name": "Dev Server",
-      "command": "portless",
-      "icon": "play"
     }
   ]
 }

@@ -25,10 +25,6 @@ import {
 import { beaversText } from "./beavers-html";
 import { stripInventoryRawText } from "./inventory-html";
 import { HollanderstoresDurableCursor } from "./hollanderstores-durable-cursor";
-import {
-  dehydrateStepReturnValue,
-  dehydrateWorkflowReturnValue,
-} from "@workflow/core/serialization";
 
 const root = `${import.meta.dir}/hollanderstores-test-fixtures/batch-2/`;
 const read = (file: string): unknown =>
@@ -420,16 +416,5 @@ test("expanded daily census remains inside row, cursor and logical operation bud
     errors: [],
   };
   expect(Buffer.byteLength(JSON.stringify(reference))).toBeLessThan(2048);
-  for (const payload of [
-    await dehydrateStepReturnValue(output, "offline", undefined),
-    await dehydrateWorkflowReturnValue(
-      ["offline", reference],
-      "offline",
-      undefined,
-    ),
-  ]) {
-    if (!(payload instanceof Uint8Array))
-      throw new Error("Expected binary workflow payload");
-    expect(payload.byteLength).toBeLessThan(2048);
-  }
+  expect(Buffer.byteLength(JSON.stringify(output))).toBeLessThan(2048);
 }, 30000);

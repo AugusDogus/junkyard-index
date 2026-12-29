@@ -69,7 +69,7 @@ async function runToEnd(
   }>,
   onWait: (retryAt: number) => void,
 ) {
-  let cursor = initial;
+  let cursor: AutorecyclerCursor = initial;
   while (true) {
     if (
       "retryAt" in cursor &&
@@ -103,59 +103,59 @@ async function replay(failAt?: number) {
   let closing = false;
   await runToEnd(
     async (cursor) => {
-        chunks++;
-        if (cursor.phase === "ario-read") {
-          const chunk = await Effect.runPromise(
-            readArioRun(cursor, load, makeClient),
-          );
-          const path = await store.put({
-            runId: "ario-replay",
-            source: "autorecycler",
-            chunk: {
-              vehicles: [],
-              observedVins: [],
-              checkpointState: chunk.checkpointState,
-            },
-          });
-          return {
-            ...chunk,
-            cursor: AutorecyclerCursorSchema.parse({
-              ...chunk.cursor,
-              statePath: path,
-            }),
-          };
-        }
-        if (cursor.phase === "ario") {
-          closing = true;
-          const path = cursor.statePath;
-          if (!path) throw new Error("Missing Ario checkpoint path");
-          if (capture?.path !== path) {
-            const state = await load(path);
-            const digest = createHash("sha256")
-              .update(JSON.stringify(state))
-              .digest("hex");
-            capture = { path, state, digest };
-          }
-          const key = JSON.stringify([
-            capture.digest,
-            { ...cursor, statePath: null },
-          ]);
-          let publication = publications.get(key);
-          if (!publication) {
-            publication = publishYard(cursor, capture.state);
-            publications.set(key, publication);
-          }
-          const published = structuredClone(await publication);
-          accepted += published.accepted;
-          const { chunk } = published;
-          return chunk.cursor.phase === "ario"
-            ? { ...chunk, cursor: { ...chunk.cursor, statePath: path } }
-            : chunk;
-        }
+      chunks++;
+      if (cursor.phase === "ario-read") {
+        const chunk = await Effect.runPromise(
+          readArioRun(cursor, load, makeClient),
+        );
+        const path = await store.put({
+          runId: "ario-replay",
+          source: "autorecycler",
+          chunk: {
+            vehicles: [],
+            observedVins: [],
+            checkpointState: chunk.checkpointState,
+          },
+        });
         return {
-          cursor: { source: "autorecycler", phase: "complete", freshness },
-          status: "complete",
+          ...chunk,
+          cursor: AutorecyclerCursorSchema.parse({
+            ...chunk.cursor,
+            statePath: path,
+          }),
         };
+      }
+      if (cursor.phase === "ario") {
+        closing = true;
+        const path = cursor.statePath;
+        if (!path) throw new Error("Missing Ario checkpoint path");
+        if (capture?.path !== path) {
+          const state = await load(path);
+          const digest = createHash("sha256")
+            .update(JSON.stringify(state))
+            .digest("hex");
+          capture = { path, state, digest };
+        }
+        const key = JSON.stringify([
+          capture.digest,
+          { ...cursor, statePath: null },
+        ]);
+        let publication = publications.get(key);
+        if (!publication) {
+          publication = publishYard(cursor, capture.state);
+          publications.set(key, publication);
+        }
+        const published = structuredClone(await publication);
+        accepted += published.accepted;
+        const { chunk } = published;
+        return chunk.cursor.phase === "ario"
+          ? { ...chunk, cursor: { ...chunk.cursor, statePath: path } }
+          : chunk;
+      }
+      return {
+        cursor: { source: "autorecycler", phase: "complete", freshness },
+        status: "complete",
+      };
     },
     (retryAt) => waits.push(retryAt),
   );

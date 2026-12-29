@@ -91,11 +91,6 @@ Re-copy after Playwright moves to a new WebKit revision.
 
 `fixture/vehicles.json` holds about 500 live vehicles, shaped as Algolia
 stores them, with no personal data (vehicles and public yard details only).
-Rebuild it with SELECT-only reads of the production database:
-
-```sh
-FIXTURE_TURSO_DATABASE_URL=... FIXTURE_TURSO_AUTH_TOKEN=... SKIP_ENV_VALIDATION=1 \
-  bun --conditions=react-server scripts/walkthrough/build-fixture.ts
-```
+Its builder read the retired database and is gone, so the file is fixed.
 
 `bun test scripts/walkthrough` covers the mock search.

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-/** Canned vehicles, built by build-fixture.ts from live rows as Algolia stores them. */
+/** Canned vehicles, saved from live rows as Algolia stored them. */
 export const FIXTURE_PATH = join(import.meta.dir, "fixture", "vehicles.json");
 
 /** One vehicle record: the fields the mock search reads, plus the whole record. */
@@ -80,7 +80,7 @@ export const FixtureVehicle = {
       .filter((vehicle): vehicle is FixtureVehicle => vehicle !== null);
     if (vehicles.length === 0)
       throw new Error(
-        `${path} holds no usable vehicles, so the mock search would answer every query with nothing. Rebuild it with scripts/walkthrough/build-fixture.ts (see the README).`,
+        `${path} holds no usable vehicles, so the mock search would answer every query with nothing. Restore the file from Git.`,
       );
     return vehicles;
   },
