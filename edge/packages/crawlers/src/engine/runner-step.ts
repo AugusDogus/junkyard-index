@@ -1144,14 +1144,17 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
     const allYards = resolveAllYards(definition, state.discoveredYards);
     const yardByCode = new Map(allYards.map((y) => [y.code, y] as const));
 
-    if (outcome.yardGuardFailure !== undefined) {
-      const holdReason =
-        outcome.yardGuardFailure.reason === "yard-disabled"
-          ? "owner-or-config-changed"
-          : outcome.yardGuardFailure.reason;
+    const guardFailures = [
+      ...(outcome.yardGuardFailure !== undefined ? [outcome.yardGuardFailure] : []),
+      ...(outcome.yardGuardFailures ?? []),
+    ];
 
-      for (const code of targetYards(outcome.yardGuardFailure.yardCode, undefined, yardByCode)) {
-        holdYard(state.heldYards, code, holdReason, outcome.yardGuardFailure.detail);
+    for (const failure of guardFailures) {
+      const holdReason =
+        failure.reason === "yard-disabled" ? "owner-or-config-changed" : failure.reason;
+
+      for (const code of targetYards(failure.yardCode, undefined, yardByCode)) {
+        holdYard(state.heldYards, code, holdReason, failure.detail);
       }
     }
 
@@ -1309,6 +1312,14 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
     state.counts.totalBytes += pageBody?.bytes ?? 0;
 
     if (!shortCircuitedPhotoHead) state.pagesExecutedThisChunk += 1;
+
+    if (outcome.defer !== undefined) {
+      return {
+        kind: "defer",
+        deferMs: Math.max(1_000, Math.min(outcome.defer.deferMs, limits.retryAfterDeferCapMs)),
+        reason: outcome.defer.reason,
+      };
+    }
 
     return { kind: "next" };
   });

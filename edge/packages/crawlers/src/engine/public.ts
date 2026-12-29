@@ -9,9 +9,17 @@ export {
 
 export { Region } from "@junkyard-index/inventory/region";
 
+export { VehicleEngine } from "@junkyard-index/inventory/vehicle-engine";
+
 export { YardService } from "@junkyard-index/inventory/yard-service";
 
 export { YardName } from "@junkyard-index/inventory/yard-name";
+
+export {
+  AUTORECYCLER_BUBBLE_APP_NAME,
+  encryptBubbleObfuscatedBody,
+  type BubbleObfuscatedBody,
+} from "./bubble-obfuscate.ts";
 
 export { normalizeCanonicalColor } from "../inventory-color.ts";
 
@@ -560,6 +568,8 @@ export interface ReadOutcome<TRow, TState extends JsonValue | undefined = undefi
   readonly warnings?: readonly string[] | undefined;
   readonly yardGuardFailure?: YardGuardFailure | undefined;
   readonly retryable?: RetryableReadSignal | undefined;
+  readonly yardGuardFailures?: readonly YardGuardFailure[] | undefined;
+  readonly defer?: { readonly deferMs: number; readonly reason: string } | undefined;
   readonly state?: TState | undefined;
   /** Transient chunk-local origin cookies injected into the transport jar (never serialized in cursor). */
   readonly sessionCookies?: Readonly<Record<string, string>> | undefined;
