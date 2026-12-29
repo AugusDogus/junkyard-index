@@ -88,6 +88,7 @@ export interface ChunkTransportSession {
   readonly formTokensByOrigin: Map<string, string>;
   readonly lastByLane: Map<string, number>;
   readonly chunkStartedAt: number;
+  requestSeq: number;
   lastPhotoMirrorAt: number | null;
   bootstrapped: boolean;
 }
@@ -190,6 +191,7 @@ export function createChunkTransportSession(
     formTokensByOrigin: new Map(),
     lastByLane: new Map(Object.entries(initialLastByLane ?? {})),
     chunkStartedAt: startedAt,
+    requestSeq: 0,
     lastPhotoMirrorAt: null,
     bootstrapped: false,
   };
@@ -581,6 +583,7 @@ function classifyResponse(
   raw: TransportRawResponse,
   page: PageRequest,
   site: SiteConfig,
+  requestUrl: string,
   limits: ResolvedEngineLimits,
   nowMs: number,
 ): TransportFailure | null {
@@ -630,7 +633,7 @@ function classifyResponse(
     return httpErr(raw.status, url, `Partial Content-Range response for ${url}.`);
   }
 
-  const reqUrl = parseUrl(page.url)?.href ?? page.url;
+  const reqUrl = parseUrl(requestUrl)?.href ?? requestUrl;
   const finalUrl = parseUrl(url)?.href ?? url;
 
   if (page.followRedirects === false && finalUrl !== reqUrl) {
@@ -675,6 +678,7 @@ interface ExecutePageParams {
   readonly now: () => number;
   readonly sleep: (ms: number) => Effect.Effect<void>;
   readonly bypassCache?: boolean | undefined;
+  readonly attemptOffset?: number | undefined;
 }
 
 const RETRYABLE_HTTP_STATUSES = new Set([502, 503, 504]);
@@ -986,9 +990,21 @@ function executePageLoop<TOut, TReadError>(
           ? injectFormToken(page.body, tokenField, liveToken)
           : page.body;
 
+      const attemptUrl = (() => {
+        if (site.cacheBustQueryParam === undefined || parseUrl(page.url) === null) return page.url;
+
+        session.requestSeq += 1;
+        const token = `${now()}-${params.attemptOffset ?? 0}-${session.requestSeq}`;
+        const sep = page.url.includes("?") ? "&" : "?";
+
+        return `${page.url}${sep}${encodeURIComponent(site.cacheBustQueryParam)}=${encodeURIComponent(token)}`;
+      })();
+
+      const sentCookie = [...hdrs.keys()].some((k) => k.toLowerCase() === "cookie");
+
       const res = yield* Effect.result(
         sendBudgeted({
-          url: page.url,
+          url: attemptUrl,
           method: page.method ?? "GET",
           headers: Object.fromEntries(hdrs),
           body: wireBody,
@@ -1009,7 +1025,7 @@ function executePageLoop<TOut, TReadError>(
       const raw = res.success;
       const rawStream = raw.bodyStream;
       captureCookies(session, raw.finalUrl, raw.headers, raw.setCookies);
-      const failure = classifyResponse(raw, page, site, limits, now());
+      const failure = classifyResponse(raw, page, site, attemptUrl, limits, now());
 
       if (failure !== null) {
         if (isTokenPost && (raw.status === 400 || raw.status === 403)) {
@@ -1031,6 +1047,31 @@ function executePageLoop<TOut, TReadError>(
       const rawCf = getHeader(raw.headers, "cf-cache-status")?.trim() ?? "";
       const rawAge = getHeader(raw.headers, "age")?.trim() ?? "";
       const rawProxyCache = getHeader(raw.headers, "x-proxy-cache")?.trim() ?? "";
+      const proxyCacheUpper = rawProxyCache.toUpperCase();
+
+      if (
+        site.rejectCachedProxyResponse === true &&
+        proxyCacheUpper.length > 0 &&
+        proxyCacheUpper !== "MISS" &&
+        proxyCacheUpper !== "BYPASS" &&
+        attempt < limits.maxRetries
+      ) {
+        if (rawStream !== undefined) {
+          yield* Effect.promise(() => rawStream.cancel());
+        }
+
+        const backoff = limits.retryBaseBackoffMs * 2 ** attempt;
+
+        if (backoff >= rem()) {
+          return yield* Effect.fail(
+            wallExceeded(attemptUrl, "Wall budget exceeded during proxy-cache retry."),
+          );
+        }
+
+        yield* sleep(backoff);
+        attempt += 1;
+        continue;
+      }
 
       let streamedBytes = 0;
 
@@ -1062,6 +1103,7 @@ function executePageLoop<TOut, TReadError>(
         body: raw.body,
         rawBytes: raw.rawBytes,
         stream,
+        sentCookie,
       };
 
       const consumed = yield* Effect.result(onBody(pageBody));

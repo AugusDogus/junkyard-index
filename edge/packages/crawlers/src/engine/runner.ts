@@ -508,6 +508,7 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         session,
         runId: progress.runId,
         startedAt: progress.startedAt,
+        retryLaterCount: progress.retryLaterCount,
         priorRun: input.priorState,
         photoMirror: input.photoMirror,
         now,

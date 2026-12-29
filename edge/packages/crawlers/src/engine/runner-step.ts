@@ -120,6 +120,7 @@ export interface PageStepContext<TRow, TState extends JsonValue | undefined> {
   readonly session: ChunkTransportSession;
   readonly runId: string;
   readonly startedAt: number;
+  readonly retryLaterCount: number;
   readonly priorRun?: PriorRunSnapshot | undefined;
   readonly photoMirror?: EnginePhotoMirror | undefined;
   readonly now: () => number;
@@ -703,6 +704,7 @@ function fetchAndReadOnce<TRow, TState extends JsonValue | undefined>(
     now: ctx.now,
     sleep: ctx.sleep,
     bypassCache,
+    attemptOffset: (ctx.state.pageAttempts[ctx.page.key] ?? 0) + ctx.retryLaterCount,
     read: (body) =>
       Promise.resolve(
         ctx.definition.read(ctx.page, body, {
@@ -1231,11 +1233,22 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
       }
     }
 
+    const isNon2xxChallenge =
+      pageBody !== null &&
+      (pageBody.status < 200 || pageBody.status >= 300) &&
+      emittedCars.length === 0 &&
+      (outcome.rejected?.length ?? 0) === 0 &&
+      outcome.empty === undefined &&
+      outcome.unreadable === undefined &&
+      (outcome.next?.length ?? 0) > 0;
+
     const touched = new Set<string>(obs.pageVinsByYard.keys());
 
-    if (page.yardCode !== undefined && yardByCode.has(page.yardCode)) touched.add(page.yardCode);
-    else if (page.yardCode === undefined && isCarPage)
-      for (const y of allYards) touched.add(y.code);
+    if (!isNon2xxChallenge) {
+      if (page.yardCode !== undefined && yardByCode.has(page.yardCode)) touched.add(page.yardCode);
+      else if (page.yardCode === undefined && isCarPage)
+        for (const y of allYards) touched.add(y.code);
+    }
 
     for (const yardCode of touched) {
       const observed =

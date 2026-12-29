@@ -191,6 +191,8 @@ export interface SiteConfig {
   readonly pacing?: "end-to-start" | undefined;
   readonly challengePolicy?: ChallengePolicy | undefined;
   readonly userAgentProfile?: UserAgentProfile | undefined;
+  readonly cacheBustQueryParam?: string | undefined;
+  readonly rejectCachedProxyResponse?: boolean | undefined;
   readonly sessionBootstrap?:
     | {
         readonly url: string;
@@ -277,6 +279,7 @@ export interface PageBody {
   readonly body: string;
   readonly rawBytes?: Uint8Array | undefined;
   readonly stream?: PageBodyStream | undefined;
+  readonly sentCookie?: boolean | undefined;
 }
 
 const CACHED_STATUS = new Set(["HIT", "STALE", "UPDATING", "REVALIDATED"]);

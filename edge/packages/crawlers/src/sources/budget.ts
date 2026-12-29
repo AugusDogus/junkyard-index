@@ -55,13 +55,12 @@ interface BudgetRow {
 }
 
 const NO_CACHE_HEADERS = { "cache-control": "no-cache" } as const;
-const MAKE_RETRYABLE_STATUSES = [500] as const;
-const MAKE_DEFERRABLE_STATUSES = [500, 502, 503, 504] as const;
+const RETRYABLE_STATUSES = [500] as const;
+const DEFERRABLE_STATUSES = [500, 502, 503, 504] as const;
 
 type BudgetState = {
   readonly models: Readonly<Record<string, readonly string[]>>;
   readonly updated: string;
-  readonly censusToken: string;
 };
 
 function pageUrl(make: string): string {
@@ -70,10 +69,6 @@ function pageUrl(make: string): string {
   }
 
   return `${CATALOG_URL}?make=${encodeURIComponent(make)}&model=`;
-}
-
-function requestUrl(make: string, censusToken: string): string {
-  return `${pageUrl(make)}&ji_census=${encodeURIComponent(censusToken)}`;
 }
 
 function cleanAttr(tag: string, key: string): string | null {
@@ -239,31 +234,33 @@ export const BUDGET_SOURCE: Engine.SourceDefinition<BudgetRow, BudgetState | nul
     platform: "html-table",
     transport: "http",
     userAgentProfile: "mozilla-minimal",
+    cacheBustQueryParam: "ji_census",
+    rejectCachedProxyResponse: true,
     limits: {
       spacingMs: { value: 3_500, reason: "Budget U Pull It 3.5s polite request spacing." },
     },
   },
-  start: (_priorRun, run) => {
-    const censusToken = String(run?.startedAt ?? 0);
-
-    return {
-      pages: [
-        htmlPageRequest({
-          key: "budget:directory",
-          kind: "directory",
-          url: requestUrl("", censusToken),
-          yardCode: CODE,
-          extraHeaders: NO_CACHE_HEADERS,
-        }),
-      ],
-      initialState: null,
-    };
-  },
+  start: () => ({
+    pages: [
+      htmlPageRequest({
+        key: "budget:directory",
+        kind: "directory",
+        url: pageUrl(""),
+        yardCode: CODE,
+        retryableStatuses: RETRYABLE_STATUSES,
+        deferrableStatuses: DEFERRABLE_STATUSES,
+        extraHeaders: NO_CACHE_HEADERS,
+      }),
+    ],
+    initialState: null,
+  }),
   read(page, body, ctx) {
-    if (body.cache.proxyCacheStatus?.trim().toUpperCase() === "HIT") {
+    const proxyCache = body.cache.proxyCacheStatus?.trim().toUpperCase() ?? null;
+
+    if (proxyCache !== null && proxyCache !== "MISS" && proxyCache !== "BYPASS") {
       return guardFailure(
         CODE,
-        `Budget received SiteGround cached response (x-proxy-cache: HIT) for ${page.url}.`,
+        `Budget received SiteGround cached response (x-proxy-cache: ${proxyCache}) for ${page.url}.`,
       );
     }
 
@@ -275,20 +272,17 @@ export const BUDGET_SOURCE: Engine.SourceDefinition<BudgetRow, BudgetState | nul
     }
 
     if (page.kind === "directory") {
-      const censusToken =
-        URL.parse(page.url)?.searchParams.get("ji_census") ?? String(ctx.startedAt ?? 0);
-
       return {
-        state: { models: parsed.models, updated: parsed.updated, censusToken },
+        state: { models: parsed.models, updated: parsed.updated },
         next: parsed.makes.map((make) =>
           htmlPageRequest({
             key: `budget:make:${make}`,
             kind: "listing",
-            url: requestUrl(make, censusToken),
+            url: pageUrl(make),
             yardCode: CODE,
             slice: { key: make, make },
-            retryableStatuses: MAKE_RETRYABLE_STATUSES,
-            deferrableStatuses: MAKE_DEFERRABLE_STATUSES,
+            retryableStatuses: RETRYABLE_STATUSES,
+            deferrableStatuses: DEFERRABLE_STATUSES,
             extraHeaders: NO_CACHE_HEADERS,
           }),
         ),
