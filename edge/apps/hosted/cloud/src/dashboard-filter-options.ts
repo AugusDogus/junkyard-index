@@ -26,14 +26,28 @@ export const dashboardFilterOptions = Effect.fnUntraced(function* (
   const visibleByCode = yardExclusion("code");
   const labels = Schema.Array(Schema.NonEmptyString);
 
+  // Jumps from one value to the next along the column's index, instead of reading every car. Then
+  // each value needs one car at a yard the buyer can see.
+  const valuesOf = (name: "make" | "color") => {
+    const column = sql(name);
+
+    return sql`ARRAY(
+      WITH RECURSIVE found AS (
+        SELECT min(${column}) AS value FROM search.vehicle
+        UNION ALL SELECT (SELECT min(${column}) FROM search.vehicle WHERE ${column} > found.value)
+          FROM found WHERE found.value IS NOT NULL
+      )
+      SELECT value COLLATE "C" FROM found WHERE value <> '' AND EXISTS (
+        SELECT FROM search.vehicle WHERE ${column} = found.value AND ${visibleByLocation}
+      ) ORDER BY 1)`;
+  };
+
   const [options] = yield* Schema.decodeUnknownEffect(
     Schema.Tuple([Schema.Struct({ makes: labels, colors: labels, states: labels, yards: labels })]),
   )(
-    yield* sql`WITH facets AS MATERIALIZED (
-      SELECT DISTINCT make,color FROM search.facet_count WHERE ${visibleByLocation}
-    ) SELECT
-      ARRAY(SELECT DISTINCT make COLLATE "C" FROM facets WHERE make <> '' ORDER BY 1) AS makes,
-      ARRAY(SELECT DISTINCT color COLLATE "C" FROM facets WHERE color <> '' ORDER BY 1) AS colors,
+    yield* sql`SELECT
+      ${valuesOf("make")} AS makes,
+      ${valuesOf("color")} AS colors,
       ARRAY(SELECT DISTINCT state COLLATE "C" FROM inventory.vehicle WHERE missing_since_at IS NULL AND ${visibleByLocation} AND state <> '' ORDER BY 1) AS states,
       ARRAY(SELECT DISTINCT (context #>> '{yard,name}') COLLATE "C" FROM inventory.native_yard_context WHERE ${visibleByCode} AND context #>> '{yard,name}' <> '' ORDER BY 1) AS yards`,
   );

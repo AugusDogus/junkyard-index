@@ -360,7 +360,7 @@ export const listBountyBoard = Effect.fnUntraced(function* (
         (SELECT count(*)::int FROM bounties.bounty WHERE status = 'open') AS open,
         (SELECT count(*)::int FROM bounties.bounty WHERE status IN ('claimed', 'pulled', 'shipped')) AS in_progress,
         (SELECT count(*)::int FROM bounties.bounty WHERE status = 'completed') AS completed,
-        coalesce((SELECT sum(vehicles)::int FROM search.facet_count), 0) AS total_vehicles`,
+        coalesce((SELECT sum(vehicles)::int FROM search.yard_point), 0) AS total_vehicles`,
   );
 
   const rawRows = yield* Schema.decodeUnknownEffect(Schema.Array(BountyRow))(

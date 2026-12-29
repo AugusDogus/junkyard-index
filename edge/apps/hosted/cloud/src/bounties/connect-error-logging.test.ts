@@ -1,3 +1,4 @@
+import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { PgliteClient } from "@effect/sql-pglite";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
@@ -196,6 +197,7 @@ beforeAll(async () => {
     Effect.gen(function* () {
       yield* createInventory;
       yield* createSearch;
+      yield* createYardPoints;
       yield* createAuth;
       yield* createBountyBoard;
     }),

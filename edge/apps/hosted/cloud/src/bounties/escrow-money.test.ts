@@ -1,3 +1,4 @@
+import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { PgliteClient } from "@effect/sql-pglite";
 import { createHmac } from "node:crypto";
@@ -496,6 +497,7 @@ const run = <E>(scenario: Scenario<E>) =>
     Effect.gen(function* () {
       yield* createInventory;
       yield* createSearch;
+      yield* createYardPoints;
       yield* createAuth;
       yield* createBountyBoard;
       const sql = yield* SqlClient.SqlClient;

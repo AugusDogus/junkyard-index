@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { PgliteClient } from "@effect/sql-pglite";
+import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { createAuth } from "../migrations/auth.ts";
@@ -17,6 +18,7 @@ const seed = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* createInventory;
   yield* createSearch;
+  yield* createYardPoints;
   yield* createAuth;
   yield* createBountyBoard;
 

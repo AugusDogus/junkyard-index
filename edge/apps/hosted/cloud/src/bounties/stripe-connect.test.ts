@@ -1,3 +1,4 @@
+import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { expect, test } from "bun:test";
 import { PgliteClient } from "@effect/sql-pglite";
 import { createHmac } from "node:crypto";
@@ -386,6 +387,7 @@ test("escrow store enforces full Stripe Connect lifecycle and funded cancellatio
     Effect.gen(function* () {
       yield* createInventory;
       yield* createSearch;
+      yield* createYardPoints;
       yield* createAuth;
       yield* createBountyBoard;
 
