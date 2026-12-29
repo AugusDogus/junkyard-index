@@ -405,5 +405,41 @@ describe("calton source", () => {
     expect(ChunkRunOutcome.$is("Complete")(bareGridRes.finalOutcome)).toBe(true);
     expect(bareGridRes.vehicles).toHaveLength(1);
     expect(bareGridRes.vehicles[0]?.vehicle.vin).toBe(cleanVin);
+
+    // Model menu dropping 2% of make-menu badges (12,640 / 12,901 = 98.0% < 99% floor) holds Calton.
+    const droppedModelMenuPages = {
+      [`${ORIGIN}/`]: caltonDoc(
+        "/",
+        `<div class="aps-latest-arrivals"><p class="aps-la-no-results">No vehicles found.</p></div>`,
+      ),
+      [`${ORIGIN}/parts/`]: caltonDoc(
+        "/parts/",
+        `<div class="iisMakesMenu"><a href="${ORIGIN}/parts/CHEVROLET" class="aps-make-link"><span class="aps-make-link__label">CHEVROLET</span><span class="aps-make-link__count">12901</span></a></div>`,
+      ),
+      [`${ORIGIN}/parts/CHEVROLET`]: caltonDoc(
+        "/parts/CHEVROLET",
+        `<div id="menumodellist"><a href="${ORIGIN}/parts/CHEVROLET/IMPALA" class="aps-model-link"><span class="aps-make-link__label">IMPALA</span><span class="aps-make-link__count">12640</span></a></div>`,
+      ),
+    };
+
+    const droppedModelMenuRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: withMinCount(1),
+        recording: makeRecording(droppedModelMenuPages),
+        priorState: { priorCountsByYard: new Map() },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(droppedModelMenuRes.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(droppedModelMenuRes.finalOutcome)) {
+      const outcome = droppedModelMenuRes.finalOutcome.outcomes[0];
+
+      expect(outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)).toBe(true);
+
+      if (outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)) {
+        expect(outcome.reason).toBe("claimed-total-mismatch");
+      }
+    }
   });
 });

@@ -17,6 +17,7 @@ export const CALTON_SOURCE = createUrgMakeModelSource({
   expectedUrgId: "MM28",
   makesPath: "/parts/",
   minimumBadgeCoverage: 0.99,
+  minimumModelMenuBadgeCoverage: 0.99,
   yard: {
     code: "elkridge",
     name: "Calton Auto Parts Recyclers",
