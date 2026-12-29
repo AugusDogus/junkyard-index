@@ -43,6 +43,7 @@
     "./platforms/truckpartsinventory": "./src/platforms/truckpartsinventory.ts",
     "./platforms/html-table": "./src/platforms/html-table.ts",
     "./platforms/urg-self-service": "./src/platforms/urg-self-service.ts",
+    "./platforms/json-rest": "./src/platforms/json-rest.ts",
     "./sources/pickers": "./src/sources/pickers.ts",
     "./sources/bigd": "./src/sources/bigd.ts",
     "./sources/pipes": "./src/sources/pipes.ts",
@@ -132,7 +133,14 @@
     "./sources/midway": "./src/sources/midway.ts",
     "./sources/pickapartva": "./src/sources/pickapartva.ts",
     "./sources/upullitwa": "./src/sources/upullitwa.ts",
-    "./sources/ewepullet": "./src/sources/ewepullet.ts"
+    "./sources/ewepullet": "./src/sources/ewepullet.ts",
+    "./sources/wrenchapart": "./src/sources/wrenchapart.ts",
+    "./sources/byot": "./src/sources/byot.ts",
+    "./sources/pontiac": "./src/sources/pontiac.ts",
+    "./sources/sandw": "./src/sources/sandw.ts",
+    "./sources/lonestarimports": "./src/sources/lonestarimports.ts",
+    "./sources/jacksused": "./src/sources/jacksused.ts",
+    "./sources/tearapart": "./src/sources/tearapart.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
