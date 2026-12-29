@@ -8,6 +8,7 @@ export const JIMSIMPORT_SOURCE = createUrgMakeModelSource({
   source: "jimsimport",
   expectedUrgId: "NN38",
   makesPath: "/used-parts/makes",
+  minimumBadgeCoverage: 0.95,
   yard: {
     code: "sebring-import",
     name: "Jim's Import Auto Salvage",
@@ -34,6 +35,14 @@ export const JIMSIMPORT_SOURCE = createUrgMakeModelSource({
       spacingMs: documentedOverride(
         3_500,
         "Match URG 3.5s per-request pacing on the shared urg:aws ALB lane.",
+      ),
+      maxAttemptsPerPage: documentedOverride(
+        7,
+        "Cover transient 5-minute 403/5xx/socket deferrals on shared urg:aws lane.",
+      ),
+      notReadMaxRatio: documentedOverride(
+        0.1,
+        "Match legacy 10% maximum rejection ratio for Jim's Import.",
       ),
     },
   },

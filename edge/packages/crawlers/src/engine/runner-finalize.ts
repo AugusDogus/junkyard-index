@@ -187,6 +187,7 @@ function evaluateYard<TState extends JsonValue | undefined>(
   priorVehicles: readonly CensusVehicle[],
   priorCount: number,
   sliceIndex: ReadonlyMap<string, readonly CensusVehicle[]>,
+  notReadMaxRatio: number,
   emitWarning?: ((warning: string) => void) | undefined,
 ): YardCandidate | YardOutcome {
   const kept = (reason: KeptYardReason, detail: string, observedCount: number | null) =>
@@ -214,8 +215,9 @@ function evaluateYard<TState extends JsonValue | undefined>(
 
   for (const [rawVin, facts] of heldDuplicates) {
     heldDuplicateRows += facts.length;
+    const label = VehicleKey.isSynthetic(rawVin) ? "Duplicate yard ID" : "Conflicting real VIN";
     emitWarning?.(
-      `Duplicate yard ID "${VehicleKey.parse(rawVin)?.idNorm ?? rawVin}" in yard "${yard.code}" (${facts.length} conflicting rows); holding all matching rows out.`,
+      `${label} "${VehicleKey.parse(rawVin)?.idNorm ?? rawVin}" in yard "${yard.code}" (${facts.length} conflicting rows); holding all matching rows out.`,
     );
   }
 
@@ -569,16 +571,18 @@ function evaluateYard<TState extends JsonValue | undefined>(
     !yardPart.emptyUnconfirmed &&
     !yardPart.failedOrIncomplete;
 
-  if (unsettledShareRatio > ENGINE_LIMITS.notReadMaxRatio)
+  const maxRatioPct = `${Math.round(notReadMaxRatio * 100)}%`;
+
+  if (unsettledShareRatio > notReadMaxRatio)
     return hold(
       activeDisc.length > 0 ? "unsettled-share-cap-exceeded" : "unreadable-slice-cap-exceeded",
-      `Not-read share ${(unsettledShareRatio * 100).toFixed(1)}% > 30%.`,
+      `Not-read share ${(unsettledShareRatio * 100).toFixed(1)}% > ${maxRatioPct}.`,
     );
 
-  if (priorRealCount >= 5 && totalLostVin / priorRealCount > ENGINE_LIMITS.notReadMaxRatio)
+  if (priorRealCount >= 5 && totalLostVin / priorRealCount > notReadMaxRatio)
     return hold(
       "unreadable-slice-cap-exceeded",
-      `Real-VIN loss share ${((totalLostVin / priorRealCount) * 100).toFixed(1)}% (${totalLostVin}/${priorRealCount}) > 30%.`,
+      `Real-VIN loss share ${((totalLostVin / priorRealCount) * 100).toFixed(1)}% (${totalLostVin}/${priorRealCount}) > ${maxRatioPct}.`,
     );
 
   if (coverage === 0 && !confirmedEmpty)
@@ -616,6 +620,7 @@ export function finalizeRunYards<TState extends JsonValue | undefined>(input: {
   readonly priorState?: PriorRunSnapshot | undefined;
   readonly partStore: EnginePartStore;
   readonly scope: RunKeyScope;
+  readonly notReadMaxRatio?: number | undefined;
   readonly emitWarning?: ((warning: string) => void) | undefined;
 }): Effect.Effect<
   {
@@ -648,6 +653,8 @@ export function finalizeRunYards<TState extends JsonValue | undefined>(input: {
         priorByYard?.get(code)?.length ?? 0,
       );
 
+    const notReadMaxRatio = input.notReadMaxRatio ?? ENGINE_LIMITS.notReadMaxRatio;
+
     const evaluated = input.yards.map((yard) =>
       evaluateYard(
         yard,
@@ -656,6 +663,7 @@ export function finalizeRunYards<TState extends JsonValue | undefined>(input: {
         priorByYard?.get(yard.code) ?? [],
         priorCountOf(yard.code),
         sliceIndex,
+        notReadMaxRatio,
         input.emitWarning,
       ),
     );

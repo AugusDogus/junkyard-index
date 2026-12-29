@@ -26,6 +26,7 @@ import { drainPendingPhotoMirrors, flushPhotoDiagnosticWarnings } from "./runner
 import {
   executeSinglePageStep,
   mergeSyntheticFacts,
+  realVinIdentity,
   resolveAllYards,
   syntheticFacts,
   type ChunkStepState,
@@ -125,6 +126,8 @@ function toStepState<TState extends JsonValue | undefined>(
     seenYardVins: new Set(),
     seenPartVins: new Set(),
     seenSyntheticByKey: new Map(),
+    seenRealVinByKey: new Map(),
+    seenRealDestByKey: new Map(),
     rejectedDetails: [],
     photoCheckFailures: new Map(),
     photoMirrorWarnings: new Map(),
@@ -273,6 +276,9 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
     if (initialExpiry === "expired-second")
       return fail(yield* pack(progress), `Census lifetime expired twice for ${progress.source}.`);
 
+    const strictRealVin =
+      input.definition.realVinConflictPolicy === "quarantine-on-identity-mismatch";
+
     for (const entry of yield* readAllVehicles(input.partStore, state.vehicleParts)) {
       const synthetic = VehicleKey.isSynthetic(entry.vehicle.vin);
       const vin = synthetic ? entry.vehicle.vin : entry.vehicle.vin.toUpperCase();
@@ -289,6 +295,20 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         const merged = prev === undefined ? next : mergeSyntheticFacts(prev, next);
 
         if (merged !== null) state.seenSyntheticByKey.set(yardVinKey, merged);
+      } else if (!synthetic && strictRealVin) {
+        if (!state.seenRealVinByKey.has(yardVinKey)) {
+          state.seenRealVinByKey.set(yardVinKey, realVinIdentity(entry.vehicle));
+        }
+
+        const dest = entry.vehicle.detailsUrl?.trim() ?? "";
+
+        if (dest.length > 0) {
+          const destKey = `${entry.vehicle.locationCode}::${dest}`;
+
+          if (!state.seenRealDestByKey.has(destKey)) {
+            state.seenRealDestByKey.set(destKey, yardVinKey);
+          }
+        }
       }
     }
 
@@ -308,6 +328,20 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         const merged = prev === undefined ? next : mergeSyntheticFacts(prev, next);
 
         if (merged !== null) state.seenSyntheticByKey.set(yardVinKey, merged);
+      } else if (!synthetic && strictRealVin) {
+        if (!state.seenRealVinByKey.has(yardVinKey)) {
+          state.seenRealVinByKey.set(yardVinKey, realVinIdentity(entry.vehicle));
+        }
+
+        const dest = entry.vehicle.detailsUrl?.trim() ?? "";
+
+        if (dest.length > 0) {
+          const destKey = `${entry.vehicle.locationCode}::${dest}`;
+
+          if (!state.seenRealDestByKey.has(destKey)) {
+            state.seenRealDestByKey.set(destKey, yardVinKey);
+          }
+        }
       }
     }
 
@@ -496,6 +530,7 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       priorState: input.priorState,
       partStore: input.partStore,
       scope,
+      notReadMaxRatio: limits.notReadMaxRatio,
       emitWarning,
     });
 

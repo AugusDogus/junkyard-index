@@ -7,6 +7,7 @@ export const OEM_SOURCE = createUrgMakeModelSource({
   source: "oem",
   expectedUrgId: "OH40",
   makesPath: "/parts/makes/",
+  minimumBadgeCoverage: 0.82,
   yard: {
     code: "bluffton",
     name: "OEM Auto Recyclers",
@@ -28,12 +29,18 @@ export const OEM_SOURCE = createUrgMakeModelSource({
     baseUrl: ORIGIN,
     platform: "urg-make-model",
     transport: "http",
+    userAgentProfile: "bot",
     limits: {
       requestTimeoutMs: documentedOverride(
         40_000,
         "OEM URG backend pages take up to 30s+; preserve 40s legacy timeout.",
       ),
       spacingMs: documentedOverride(1_600, "Preserve OEM 1.6s per-request pacing across chunks."),
+      maxAttemptsPerPage: documentedOverride(
+        7,
+        "Cover transient 5-minute 5xx deferrals on OEM URG origin.",
+      ),
+      notReadMaxRatio: documentedOverride(0.1, "Match legacy 10% maximum rejection ratio for OEM."),
     },
   },
   extraHeaders: {

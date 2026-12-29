@@ -111,7 +111,13 @@ export type BadRowRecord = typeof BadRowRecordSchema.Type;
 
 const HeldYardSchema = Schema.Struct({
   yardCode: nonEmpty,
-  reason: Schema.Literals(["owner-or-config-changed", "transport-blocked", "unreadable-opening"]),
+  reason: Schema.Literals([
+    "owner-or-config-changed",
+    "transport-blocked",
+    "unreadable-opening",
+    "below-minimum-floor",
+    "claimed-total-mismatch",
+  ]),
   detail: Schema.String,
 });
 

@@ -83,6 +83,11 @@ class AdapterError {
 const DEFAULT_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 
+const BOT_UA = "JunkyardIndex/1.0";
+
+const resolveUserAgent = (site: SiteConfig): string =>
+  site.userAgentProfile === "bot" ? BOT_UA : DEFAULT_UA;
+
 const SENSITIVE_HEADERS = new Set(["authorization", "proxy-authorization", "x-api-key", "cookie"]);
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 
@@ -655,7 +660,7 @@ function executePageLoop<TOut, TReadError>(
       const bootRaw = yield* sendBudgeted({
         url: boot.url,
         method: "GET",
-        headers: { "user-agent": DEFAULT_UA, accept: "text/html,*/*;q=0.8" },
+        headers: { "user-agent": resolveUserAgent(site), accept: "text/html,*/*;q=0.8" },
       });
 
       captureCookies(session, bootRaw.finalUrl, bootRaw.headers, bootRaw.setCookies);
@@ -710,19 +715,37 @@ function executePageLoop<TOut, TReadError>(
 
     for (;;) {
       const hdrs = new Map<string, string>([
-        ["user-agent", DEFAULT_UA],
+        ["user-agent", resolveUserAgent(site)],
         ["accept", ACCEPT_BY_MIME[page.expectedMime]],
       ]);
 
       if (page.contentType !== undefined) hdrs.set("content-type", page.contentType);
 
-      for (const [k, v] of Object.entries(page.extraHeaders ?? {}))
-        if (k.toLowerCase() !== "user-agent") hdrs.set(k, v);
+      for (const [k, v] of Object.entries(page.extraHeaders ?? {})) {
+        const lower = k.toLowerCase();
+
+        if (lower !== "user-agent") hdrs.set(lower, v);
+      }
 
       const jar = session.cookiesByOrigin.get(parseUrl(page.url)?.origin ?? page.url);
 
-      if (jar && jar.size > 0)
-        hdrs.set("cookie", [...jar.entries()].map(([k, v]) => `${k}=${v}`).join("; "));
+      if (jar && jar.size > 0) {
+        const merged = new Map<string, string>();
+        const existingCookie = hdrs.get("cookie");
+
+        if (existingCookie !== undefined) {
+          for (const pair of existingCookie.split(";")) {
+            const trimmed = pair.trim();
+            const eq = trimmed.indexOf("=");
+
+            if (eq > 0) merged.set(trimmed.slice(0, eq).trim(), trimmed.slice(eq + 1).trim());
+          }
+        }
+
+        for (const [ck, cv] of jar.entries()) merged.set(ck, cv);
+
+        hdrs.set("cookie", [...merged.entries()].map(([k, v]) => `${k}=${v}`).join("; "));
+      }
 
       if (params.bypassCache === true) {
         hdrs.set("cache-control", "no-cache");

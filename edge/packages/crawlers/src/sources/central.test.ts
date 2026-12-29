@@ -121,4 +121,103 @@ describe("central source", () => {
 
     expect(ChunkRunOutcome.$is("Defer")(outcome)).toBe(true);
   });
+
+  test("defers a single shared-origin socket drop and completes on resume", async () => {
+    const vin = "19UDE2F36GA004352";
+
+    const pages = new Map<string, string>([
+      [
+        `${ORIGIN}/`,
+        centralDoc(
+          `<div>245 Davis Road Franklin NJ 07416 On-Site</div><a href="${ORIGIN}/used-parts/">Browse</a>`,
+        ),
+      ],
+      [
+        `${ORIGIN}/used-parts/`,
+        centralDoc(
+          `<a class="aps-make-link" href="${ORIGIN}/used-parts/ACURA"><span class="aps-make-link__label">ACURA</span><span class="aps-make-link__count">1</span></a>`,
+        ),
+      ],
+      [
+        `${ORIGIN}/used-parts/ACURA`,
+        centralDoc(
+          `<a class="aps-model-link" href="${ORIGIN}/used-parts/ACURA/ILX"><span class="aps-make-link__label">ILX</span><span class="aps-make-link__count">1</span></a>`,
+        ),
+      ],
+      [
+        `${ORIGIN}/used-parts/ACURA/ILX`,
+        centralDoc(
+          `<h1>Used ACURA ILX</h1><div class="aps-la-grid"><div class="aps-la-card-wrapper"><div class="aps-la-card-premium"><img class="aps-la-img-premium" data-src="https://da8h1v3w8q6n5.cloudfront.net/dd15/images/S1/S1_1.jpg" /><a class="aps-la-card-link-premium" href="${ORIGIN}/used-parts/ACURA/ILX/S1/2016"><h3 class="aps-la-title-premium">ACURA ILX</h3><p class="aps-la-subtitle-premium--vin">VIN: ${vin}</p><div class="aps-la-right-val-premium"><span>Year</span>2016</div><div class="aps-la-stat--stock"><div class="aps-la-stat-value">S1</div></div></a></div></div></div>`,
+        ),
+      ],
+    ]);
+
+    let droppedOnce = false;
+
+    const flakyFetch: FetchLike = async (input) => {
+      const url = String(input);
+
+      if (url === `${ORIGIN}/used-parts/ACURA/ILX` && !droppedOnce) {
+        droppedOnce = true;
+        throw new TypeError("socket hang up");
+      }
+
+      const body = pages.get(url);
+
+      return body !== undefined
+        ? new Response(body, { status: 200, headers: { "content-type": "text/html" } })
+        : new Response("Not Found", { status: 404, headers: { "content-type": "text/html" } });
+    };
+
+    const testDef = {
+      ...CENTRAL_SOURCE,
+      yards:
+        CENTRAL_SOURCE.yards.kind === "static"
+          ? {
+              kind: "static" as const,
+              yards: CENTRAL_SOURCE.yards.yards.map((y) => ({ ...y, initialMinimumCount: 1 })),
+            }
+          : CENTRAL_SOURCE.yards,
+    };
+
+    const store = createInMemoryPartStore();
+
+    const transports = {
+      adapters: new Map([["proxy" as const, createHttpTransportAdapter(flakyFetch)]]),
+    };
+
+    const t0 = 1_700_000_000_000;
+
+    const first = await Effect.runPromise(
+      runEngineChunk({
+        definition: testDef,
+        day: "2026-12-29",
+        runId: "central-socket-drop",
+        cursor: null,
+        partStore: store,
+        transports,
+        now: () => t0,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Defer")(first)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Defer")(first)) return;
+
+    const second = await Effect.runPromise(
+      runEngineChunk({
+        definition: testDef,
+        day: "2026-12-29",
+        runId: "central-socket-drop",
+        cursor: first.cursor,
+        partStore: store,
+        transports,
+        now: () => t0 + first.deferMs,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(second)).toBe(true);
+  });
 });
