@@ -153,6 +153,23 @@ export const readOpenBountyCandidatesOption = Effect.gen(function* () {
   );
 }).pipe(Effect.orElseSucceed((): Option.Option<readonly OpenBountyCandidate[]> => Option.none()));
 
+/**
+ * The open requests, read again after 30 seconds. It keeps only a finished answer, so requests
+ * never wait on each other, and a failed read is not kept.
+ */
+export const createRecentOpenBounties = () => {
+  let last: { readonly at: number; readonly value: readonly OpenBountyCandidate[] } | null = null;
+
+  return Effect.fnUntraced(function* (now: number) {
+    if (last && now - last.at < 30_000) return Option.some(last.value);
+    const read = yield* readOpenBountyCandidatesOption;
+
+    if (Option.isSome(read)) last = { at: now, value: read.value };
+
+    return read;
+  });
+};
+
 export const readOpenBountyCandidates = readOpenBountyCandidatesOption.pipe(
   Effect.map(Option.getOrElse((): readonly OpenBountyCandidate[] => [])),
 );

@@ -37,6 +37,7 @@ const knownFailure = Schema.decodeUnknownOption(
       "SchemaError",
       "ConfigError",
       "DashboardRenderFailed",
+      "YardsStuck",
     ]),
   }),
 );

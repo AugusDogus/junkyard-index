@@ -30,6 +30,9 @@ export function memorySnapshotStore() {
       }),
     remove: (keys) =>
       Effect.sync(() => {
+        // R2 refuses the whole call.
+        if (keys.length > 1_000) throw new Error("DeleteObjects takes at most 1000 keys.");
+
         for (const key of keys) objects.delete(key);
       }),
   };

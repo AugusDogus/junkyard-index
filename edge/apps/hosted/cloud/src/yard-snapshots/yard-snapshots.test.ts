@@ -23,10 +23,11 @@ import { createSourceCensus } from "../migrations/source-census.ts";
 import { createYardPageContexts } from "../migrations/yard-page-context.ts";
 import { createYardPathRedirect } from "../migrations/yard-path-redirect.ts";
 import { readSnapshotHealth } from "../status/snapshots.ts";
-import { readYardPage } from "../yard-response.ts";
+import { createYardPageMemory, readYardPage } from "../yard-response.ts";
 import { edgeReader } from "./edge-reader.ts";
-import { SnapshotUnavailable, YardSnapshotFormat } from "./format.ts";
+import { YardSnapshotFormat } from "./format.ts";
 import { memorySnapshotStore } from "./memory-store.ts";
+import { pack, SnapshotUnavailable } from "./objects.ts";
 import { createYardSnapshots, type SnapshotReader } from "./reader.ts";
 import { syncYardSnapshots } from "./sync.ts";
 
@@ -153,14 +154,14 @@ const Page = Schema.Struct({ title: Schema.String, html: Schema.String });
 const read = Effect.fnUntraced(function* (
   reader: SnapshotReader,
   path: string,
-  snapshots = createYardSnapshots(),
+  memory = createYardPageMemory(),
 ) {
   const route = YardDetailRoute.parse(path);
 
   if (!route) throw new Error(`Expected a yard route for ${path}`);
 
   const response = HttpServerResponse.toWeb(
-    yield* readYardPage(reader, path, route, "redirect-metadata", snapshots),
+    yield* readYardPage(reader, path, route, "redirect-metadata", memory),
   );
 
   const text = yield* Effect.promise(() => response.text());
@@ -398,7 +399,7 @@ test(
         const other = yield* publish("2", "Laurel", [{ vin: "1FTFW1ET000000003" }], { count: 5 });
         expect(yield* syncYardSnapshots(store)).toMatchObject({
           status: "published",
-          skipped: [path, other],
+          stuck: [path, other],
         });
         expect((yield* read(store, path)).page.title).toContain("1 Vehicle");
         expect((yield* read(store, other)).status).toBe(503);
@@ -451,7 +452,12 @@ test(
 
         yield* syncYardSnapshots(store);
         const index = yield* createYardSnapshots().readIndex(store);
-        const cars = yield* createYardSnapshots().readCars(store, index.yards[path]?.cars ?? "");
+
+        const cars = yield* createYardSnapshots().readCars(
+          store,
+          index.yards[path]?.content?.cars ?? "",
+        );
+
         expect([...cars.bodyClasses]).toEqual([[real, "Pickup"]]);
         const { html } = (yield* read(store, path)).page;
         expect(html).toContain(`data-car="${VehicleKey.publicId(synthetic)}"`);
@@ -470,7 +476,7 @@ test(
         const { store, reads } = memorySnapshotStore();
         const path = yield* publish("1", "Elkridge", [{ vin: "1FTFW1ET000000001" }]);
         yield* syncYardSnapshots(store);
-        const isolate = createYardSnapshots();
+        const isolate = createYardPageMemory();
         reads.length = 0;
         yield* read(store, path, isolate);
         expect(reads).toHaveLength(4);
@@ -540,6 +546,7 @@ test(
         const { store, reads } = memorySnapshotStore();
         const path = yield* publish("1", "Elkridge", [{ vin: "1FTFW1ET000000001" }]);
         yield* syncYardSnapshots(store);
+        reads.length = 0;
         const copies = new Map<string, Response>();
 
         const cache = {
@@ -573,6 +580,197 @@ test(
         }));
 
         expect(yield* read(broken, path)).toEqual(first);
+      }),
+    ),
+  30_000,
+);
+
+const openIndex = (store: SnapshotReader) => createYardSnapshots().readIndex(store);
+
+test(
+  "a day of 2,500 retired objects is deleted in calls the bucket accepts",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const { store, objects } = memorySnapshotStore();
+        const path = yield* publish("1", "Elkridge", [{ vin: "1FTFW1ET000000001" }]);
+        yield* syncYardSnapshots(store);
+
+        const old = Array.from({ length: 2_500 }, (_, i) => `yard-snapshots/v1/context/old-${i}`);
+
+        for (const key of old) yield* store.write(key, pack("{}"));
+        yield* store.write(
+          YardSnapshotFormat.retiredKey,
+          pack(JSON.stringify(old.map((key) => ({ key, at: t0 })))),
+        );
+
+        yield* TestClock.adjust("2 days");
+        yield* publish("1", "Elkridge", [{ vin: "1FTFW1ET000000002" }]);
+        expect(yield* syncYardSnapshots(store)).toMatchObject({ status: "published" });
+        expect([...objects.keys()].filter((key) => key.includes("/old-"))).toEqual([]);
+        expect((yield* read(store, path)).status).toBe(200);
+      }),
+    ),
+  30_000,
+);
+
+test(
+  "a delete that fails never holds up a publish, and is tried again",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const { store, objects } = memorySnapshotStore();
+        const path = yield* publish("1", "Elkridge", [{ vin: "1FTFW1ET000000001" }]);
+        yield* syncYardSnapshots(store);
+        const [first = ""] = carsKeys(objects.keys());
+        yield* TestClock.adjust("1 hour");
+        yield* publish("1", "Elkridge", [{ vin: "1FTFW1ET000000002" }]);
+        yield* syncYardSnapshots(store);
+
+        const stubborn = { ...store, remove: () => Effect.fail(new Error("R2 is unavailable")) };
+        yield* TestClock.adjust("2 days");
+        yield* publish("1", "Elkridge", [
+          { vin: "1FTFW1ET000000003" },
+          { vin: "1FTFW1ET000000004" },
+        ]);
+        expect(yield* syncYardSnapshots(stubborn)).toMatchObject({ status: "published" });
+        expect((yield* read(store, path)).page.title).toContain("2 Vehicles");
+        expect(objects.has(first)).toBe(true);
+
+        yield* TestClock.adjust("1 hour");
+        yield* publish("1", "Elkridge", [{ vin: "1FTFW1ET000000005" }]);
+        yield* syncYardSnapshots(store);
+        expect(objects.has(first)).toBe(false);
+      }),
+    ),
+  30_000,
+);
+
+test(
+  "a yard that cannot be read keeps its version while the others publish, and shows in the status",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const { store } = memorySnapshotStore();
+        const broken = yield* publish("1", "Elkridge", [{ vin: "1FTFW1ET000000001" }]);
+        const healthy = yield* publish("2", "Laurel", [{ vin: "1FTFW1ET000000002" }]);
+        yield* syncYardSnapshots(store);
+
+        yield* TestClock.adjust("1 hour");
+        yield* publish("1", "Elkridge", [
+          { vin: "1FTFW1ET000000003" },
+          { vin: "1FTFW1ET000000004" },
+        ]);
+        yield* publish("2", "Laurel", [{ vin: "1FTFW1ET000000005" }, { vin: "1FTFW1ET000000006" }]);
+        const fresh = yield* publish("3", "Bowie", [{ vin: "1FTFW1ET000000007" }]);
+
+        // What a rollback meets: a value this release cannot read.
+        yield* sql`UPDATE inventory.native_yard_context
+  SET context = jsonb_set(context, '{yard,service}', '["new"]') WHERE code IN ('1', '3')`;
+
+        expect(yield* syncYardSnapshots(store)).toEqual({
+          status: "published",
+          yards: 1,
+          stuck: [fresh, broken].sort(),
+        });
+        expect((yield* read(store, broken)).page.title).toContain("1 Vehicle");
+        expect((yield* read(store, healthy)).page.title).toContain("2 Vehicles");
+        expect((yield* read(store, fresh)).status).toBe(503);
+
+        // Other yards keep publishing, and the age still counts from the first miss.
+        yield* TestClock.adjust("61 minutes");
+        yield* publish("2", "Laurel", [{ vin: "1FTFW1ET000000008" }]);
+        yield* syncYardSnapshots(store);
+        const at = yield* Clock.currentTimeMillis;
+        expect(yield* readSnapshotHealth(store, at)).toMatchObject({
+          fresh: false,
+          minutesBehind: 61,
+          stuckYards: 2,
+        });
+
+        // Repaired without a publish: tried again within ten minutes, not every minute.
+        yield* sql`UPDATE inventory.native_yard_context
+        SET context = jsonb_set(context, '{yard,service}', 'null')`;
+        expect(yield* syncYardSnapshots(store)).toEqual({ status: "current" });
+        yield* TestClock.adjust("10 minutes");
+        expect(yield* syncYardSnapshots(store)).toMatchObject({ yards: 2, stuck: [] });
+        expect((yield* read(store, broken)).page.title).toContain("2 Vehicles");
+        expect((yield* openIndex(store)).stuck).toEqual([]);
+      }),
+    ),
+  30_000,
+);
+
+test(
+  "a query or an upload that fails for one yard leaves the rest of the run working",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const { store } = memorySnapshotStore();
+        const first = yield* publish("1", "Elkridge", [{ vin: "1FTFW1ET000000001" }]);
+        const second = yield* publish("2", "Laurel", [{ vin: "1FTFW1ET000000002" }]);
+        const third = yield* publish("3", "Bowie", [{ vin: "1FTFW1ET000000003" }]);
+
+        // A VIN decode row this query cannot read fails inside Postgres, not in our code.
+        yield* sql`ALTER TABLE inventory.vin_decode_cache RENAME TO vin_decode_cache_real`;
+        yield* sql`CREATE VIEW inventory.vin_decode_cache AS
+        SELECT pattern, CASE WHEN 1 / (CASE WHEN pattern LIKE 'v2:%' THEN 0 ELSE 1 END) = 1 THEN data END AS data
+        FROM inventory.vin_decode_cache_real`;
+        yield* sql`INSERT INTO inventory.vin_decode_cache_real(pattern, data, updated_at)
+        VALUES ('v2:1FTFW1EVAK:2010', '{"bodyClass":"Pickup"}', ${t0})`;
+        yield* sql`UPDATE inventory.vehicle SET vin = '1FTFW1EV0AKA23366' WHERE location_code = '1'`;
+
+        const flaky = {
+          ...store,
+          write: (key: string, bytes: Uint8Array) =>
+            key.includes("/cars/pyp/2/")
+              ? Effect.fail(new Error("reset"))
+              : store.write(key, bytes),
+        };
+
+        const result = yield* syncYardSnapshots(flaky);
+        yield* sql`DROP VIEW inventory.vin_decode_cache`;
+        yield* sql`ALTER TABLE inventory.vin_decode_cache_real RENAME TO vin_decode_cache`;
+
+        expect(result).toEqual({ status: "published", yards: 1, stuck: [first, second].sort() });
+        expect((yield* read(store, third)).status).toBe(200);
+        yield* TestClock.adjust("10 minutes");
+        expect(yield* syncYardSnapshots(store)).toMatchObject({ yards: 2, stuck: [] });
+      }),
+    ),
+  30_000,
+);
+
+test(
+  "a car seen today is not called stale when only its yard's date was updated",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const { store } = memorySnapshotStore();
+        const cars = [{ vin: "1FTFW1ET000000001" }, { vin: "1FTFW1ET000000002" }];
+        const path = yield* publish("1", "Elkridge", cars);
+        yield* TestClock.adjust("5 days");
+        yield* publish("1", "Elkridge", cars);
+        // The crawl saw both cars today and wrote neither row.
+        yield* sql`UPDATE inventory.vehicle SET first_seen_at = ${t0}, last_seen_at = ${t0}`;
+        yield* syncYardSnapshots(store);
+        expect((yield* read(store, path)).page.html).toContain("Last checked");
+
+        yield* sql`ALTER TABLE inventory.yard ADD COLUMN last_seen_at bigint`;
+        yield* sql`ALTER TABLE inventory.vehicle ADD COLUMN kept_last_seen_at bigint`;
+        yield* sql`UPDATE inventory.yard SET last_seen_at = ${t0 + 5 * DAY}`;
+        yield* syncYardSnapshots(store, "all");
+        expect((yield* read(store, path)).page.html).not.toContain("Last checked");
+
+        // A kept car was not seen today and must still say so.
+        yield* sql`UPDATE inventory.vehicle SET kept_last_seen_at = ${t0} WHERE vin = ${cars[0]?.vin ?? ""}`;
+        yield* syncYardSnapshots(store, "all");
+        expect((yield* read(store, path)).page.html.match(/Last checked/gu)).toHaveLength(1);
+        yield* sql`ALTER TABLE inventory.yard DROP COLUMN last_seen_at`;
+        yield* sql`ALTER TABLE inventory.vehicle DROP COLUMN kept_last_seen_at`;
       }),
     ),
   30_000,

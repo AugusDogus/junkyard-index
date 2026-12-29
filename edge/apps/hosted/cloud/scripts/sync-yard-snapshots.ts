@@ -3,6 +3,7 @@ import { CredentialsFromEnv } from "@distilled.cloud/cloudflare/Credentials";
 import { PgClient } from "@effect/sql-pg";
 import { Config, Duration, Effect, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { createYardSnapshots } from "../src/yard-snapshots/reader.ts";
 import { syncYardSnapshots, type SnapshotStore } from "../src/yard-snapshots/sync.ts";
 import { assetPublisherSession } from "./asset-publisher-session.ts";
 
@@ -85,8 +86,10 @@ const sync = Effect.gen(function* () {
     connectRetries: 3,
   });
 
+  const store = objectStore(client);
+
   const result = yield* syncYardSnapshots(
-    objectStore(client),
+    store,
     process.argv.includes("--all") ? "all" : "changed",
   ).pipe(Effect.provide(database));
 
@@ -94,6 +97,14 @@ const sync = Effect.gen(function* () {
   if (result.status === "busy" || result.status === "superseded")
     return yield* new SnapshotRequestFailed({
       message: `Another snapshot sync is running (${result.status}). The live snapshots are intact; retry in a few minutes.`,
+    });
+
+  const { yards } = yield* createYardSnapshots().readIndex(store);
+  const blank = Object.keys(yards).filter((path) => yards[path]?.content === null);
+
+  if (blank.length > 0)
+    return yield* new SnapshotRequestFailed({
+      message: `${blank.length} yard pages would answer 503, because no version of them could be stored: ${blank.slice(0, 10).join(", ")}. The errors above say why. Nothing was released.`,
     });
 
   yield* Effect.logInfo("Yard snapshots are current", result);

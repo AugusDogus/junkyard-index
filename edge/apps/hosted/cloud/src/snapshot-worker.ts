@@ -1,7 +1,7 @@
 import { RuntimeContext } from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
 import type { R2 } from "alchemy/Cloudflare";
-import { Config, Effect } from "effect";
+import { Cause, Config, Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { telemetryBindings } from "../alchemy.telemetry.ts";
 import { dashboardAssets } from "./infrastructure/dashboard-assets-bucket.ts";
@@ -32,6 +32,10 @@ const snapshotStore = (bucket: R2.ReadWriteBucketClient): SnapshotStore => ({
       ),
   remove: (keys) => bucket.delete([...keys]).pipe(Effect.provide(RuntimeContext.phantom)),
 });
+
+class YardsStuck extends Schema.TaggedError<YardsStuck>()("YardsStuck", {
+  paths: Schema.Array(Schema.String),
+}) {}
 
 /**
  * Writes what the public pages read. It has its own Worker because one large source is minutes
@@ -65,6 +69,13 @@ export default Snapshots.make(
     yield* Cloudflare.Workers.cron("* * * * *", () =>
       syncYardSnapshots(store).pipe(
         Effect.provide(database),
+        Effect.tap((result) =>
+          result.status === "published" && result.stuck.length > 0
+            ? reportFailure("snapshots.sync")(
+                Cause.fail(new YardsStuck({ paths: result.stuck.slice(0, 20) })),
+              )
+            : Effect.void,
+        ),
         Effect.tap((result) =>
           result.status === "current" ? Effect.void : Effect.logInfo("Yard snapshot sync", result),
         ),
