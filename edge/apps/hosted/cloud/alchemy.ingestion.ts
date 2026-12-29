@@ -8,7 +8,11 @@ import {
   IngestionHttpRunner,
   IngestionHttpRunnerLive,
 } from "./src/ingestion/http-runner-worker.ts";
-import { assertPreviewSafeEnv, resolveIngestionStage } from "./src/ingestion/stage-isolation.ts";
+import {
+  assertPhotoStoreConfigured,
+  assertPreviewSafeEnv,
+  resolveIngestionStage,
+} from "./src/ingestion/stage-isolation.ts";
 
 export default Alchemy.Stack(
   "junkyard-index-ingestion",
@@ -16,6 +20,7 @@ export default Alchemy.Stack(
   Effect.gen(function* () {
     const stageConfig = yield* resolveIngestionStage.pipe(Effect.orDie);
     yield* assertPreviewSafeEnv(stageConfig).pipe(Effect.orDie);
+    yield* assertPhotoStoreConfigured(stageConfig).pipe(Effect.orDie);
 
     yield* databaseConnection;
     yield* IngestionHttpRunner;

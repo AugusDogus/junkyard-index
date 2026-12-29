@@ -47,11 +47,6 @@ export const ingestionContainerProps = Effect.gen(function* () {
   const recordingsUrl = yield* Config.option(Config.NonEmptyString("INGESTION_RECORDINGS_URL"));
   const appUrl = yield* Config.option(Config.NonEmptyString("NEXT_PUBLIC_APP_URL"));
   const hollanderYards = yield* Config.option(Config.NonEmptyString("HOLLANDER_NATIVE_YARDS"));
-  // Temporary one-run read-only cutover fallback so existing Vercel Blob
-  // checkpoint states (urgiis terminal cursor and any in-progress checkpoints
-  // when Stage 2b deploys) load cleanly and migrate onto R2 without a cold crawl.
-  const legacyBlobToken = yield* Config.option(Config.Redacted("BLOB_READ_WRITE_TOKEN"));
-
   const repoRoot = resolve(import.meta.dirname, "../../../../../..");
 
   return {
@@ -98,9 +93,6 @@ export const ingestionContainerProps = Effect.gen(function* () {
         : undefined),
       ...(Option.isSome(hollanderYards)
         ? { HOLLANDER_NATIVE_YARDS: hollanderYards.value }
-        : undefined),
-      ...(stageConfig.kind !== "preview" && Option.isSome(legacyBlobToken)
-        ? { BLOB_READ_WRITE_TOKEN: legacyBlobToken.value }
         : undefined),
     },
   };

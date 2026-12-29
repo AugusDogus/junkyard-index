@@ -38,6 +38,7 @@ import {
   createIngestionContainerHandler,
   DEFAULT_IDLE_SHUTDOWN_MS,
   extractChunkYardIssues,
+  handleChunkRequest,
   packCheckpointState,
   packCursor,
   parseIdleShutdownMs,
@@ -1753,128 +1754,54 @@ test("autorecycler closing ario-read transition omits statePath on returned curs
   }
 });
 
-test("legacy Vercel Blob checkpointState fallback is read-only, migrates to R2 immediately, and promotes terminal state outside the 7-day expiry prefix", async () => {
+test("a finished run's checkpointState moves out of the 7-day expiry prefix", async () => {
   const { UrgiisRunCursor } = await import(
     "../../src/server/ingestion/urgiis-run-cursor"
-  );
-  const { UrgiisCursor } = await import(
-    "../../src/server/ingestion/urgiis-cursor"
   );
   const { URGIIS_TENANTS } = await import(
     "../../src/server/ingestion/urgiis-configuration"
   );
-  const legacyPath =
-    "ingestion-runs/cf-urgiis-2026-12-26-1798310455248/urgiis/checkpoint-state/state.json-wDkfpXJELS3Zr2HHfrFL6CM44sdUzN.gz";
-  const legacyCensus = { version: 1, tenants: [{ code: "eagle", acceptedAt: 1 }] };
-  const legacyReads: string[] = [];
-
-  const previousCursor = UrgiisCursor.checkpoint(
-    {
-      source: "urgiis",
-      version: 2,
-      scope: UrgiisRunCursor.initial(URGIIS_TENANTS).scope,
-      startedAt: 1000,
-      runKind: "incremental",
-      asOf: 2000,
-      statePath: legacyPath,
-      stateHash: "abc12345",
-      requests: 1,
-      bytes: 100,
-      completed: URGIIS_TENANTS.map((t) => ({
-        code: t.code,
-        accepted: t.minimumInventory,
-      })),
-      phase: "complete",
-    },
-    URGIIS_TENANTS,
-  );
-
-  let step = 0;
+  const census = { version: 1, tenants: [{ code: "eagle", acceptedAt: 1 }] };
+  const runId = "cf-urgiis-2026-12-27-finish";
+  const statePath = `checkpoint-state/v1/urgiis/${runId}/state.json.gz`;
+  const run = {
+    startedAt: 3000,
+    runKind: "incremental" as const,
+    asOf: 3000,
+    statePath,
+    stateHash: "abc12345",
+    requests: 1,
+    bytes: 100,
+    active: [],
+  };
   const handler = createIngestionContainerHandler({
     secret: "test-secret",
-    loadLegacyBlobCheckpointState: async (path: string) => {
-      legacyReads.push(path);
-      if (path !== legacyPath) {
-        throw new Error(`Unexpected legacy blob read: ${path}`);
-      }
-      return legacyCensus;
-    },
+    // The last chunk changes no state, so its cursor keeps the expiring path.
     fetcher: (async (
-      cursor: Record<string, unknown>,
+      cursor: { statePath?: string },
       _r?: unknown,
       _d?: unknown,
       _u?: unknown,
-      prev?: unknown,
+      _p?: unknown,
       _t?: unknown,
       runtimeOptions?: {
         loadCheckpointState?: (path: string) => Promise<unknown>;
       },
     ) => {
-      step += 1;
-      if (step === 1) {
-        // Chunk 1: loads legacy Vercel Blob terminal census read-only, returns paused
-        // cursor still carrying legacyPath with NO new checkpointState (changed === false).
-        // Container MUST migrate legacyPath -> R2 ephemeral checkpoint-state/v1/ immediately!
-        const prevStatePath = (prev as { statePath?: string } | null)?.statePath;
-        expect(prevStatePath).toBe(legacyPath);
-        const loaded = await runtimeOptions?.loadCheckpointState?.(legacyPath);
-        expect(loaded).toEqual(legacyCensus);
-        return {
-          source: "urgiis",
-          status: "paused",
-          cursor: UrgiisRunCursor.checkpoint(
-            {
-              startedAt: 3000,
-              runKind: "incremental",
-              asOf: 3000,
-              statePath: legacyPath,
-              stateHash: "abc12345",
-              requests: 1,
-              bytes: 100,
-              completed: [],
-              emitted: 0,
-              active: [],
-            },
-            URGIIS_TENANTS,
-          ),
-          pagesProcessed: 1,
-          vehiclesProcessed: 0,
-          uniqueVehicles: 0,
-          duplicateVehicles: 0,
-          rejectedVehicles: 0,
-          errors: [],
-          vehicles: [],
-          yards: [],
-          observedVins: [],
-        };
-      }
-      // Chunk 2: finishes terminal handover with NO new checkpointState while cursor.statePath
-      // still points to ephemeral checkpoint-state/v1/. Container MUST promote it to
-      // terminal-checkpoint-state/v1/ (outside the 7-day expiry rule) and NEVER hit Vercel Blob!
-      expect(typeof cursor.statePath).toBe("string");
-      expect((cursor.statePath as string).startsWith("checkpoint-state/v1/")).toBe(true);
-      const loaded = await runtimeOptions?.loadCheckpointState?.(
-        cursor.statePath as string,
-      );
-      expect(loaded).toEqual(legacyCensus);
+      expect(
+        await runtimeOptions?.loadCheckpointState?.(cursor.statePath ?? ""),
+      ).toEqual(census);
       return {
         source: "urgiis",
         status: "complete",
         cursor: UrgiisRunCursor.checkpoint(
           {
-            startedAt: 3000,
-            runKind: "incremental",
-            asOf: 4000,
-            statePath: cursor.statePath as string,
-            stateHash: "abc12345",
-            requests: 2,
-            bytes: 200,
+            ...run,
             completed: URGIIS_TENANTS.map((t) => ({
               code: t.code,
               accepted: t.minimumInventory,
             })),
             emitted: URGIIS_TENANTS.length,
-            active: [],
           },
           URGIIS_TENANTS,
         ),
@@ -1891,7 +1818,8 @@ test("legacy Vercel Blob checkpointState fallback is read-only, migrates to R2 i
     }) as never,
   });
 
-  const res1 = await handler(
+  const checkpointState = packCheckpointState(census);
+  const response = await handler(
     new Request("http://container/crawl/chunk", {
       method: "POST",
       headers: {
@@ -1901,57 +1829,57 @@ test("legacy Vercel Blob checkpointState fallback is read-only, migrates to R2 i
       body: JSON.stringify({
         source: "urgiis",
         day: "2026-12-27",
-        runId: "cf-urgiis-2026-12-27-cutover",
-        previousCursor,
+        runId,
+        cursor: UrgiisRunCursor.checkpoint(
+          { ...run, completed: [], emitted: 0 },
+          URGIIS_TENANTS,
+        ),
+        checkpointStatePath: statePath,
+        checkpointState,
       }),
     }),
   );
-  expect(res1.status).toBe(200);
-  const body1 = (await res1.json()) as {
-    cursor: { statePath: string };
-    checkpointStatePath?: string;
-    checkpointState?: unknown;
-  };
-  expect(legacyReads).toEqual([legacyPath]);
-  expect(body1.checkpointStatePath).toMatch(
-    /^checkpoint-state\/v1\/urgiis\/cf-urgiis-2026-12-27-cutover\/[a-f0-9-]+\.json\.gz$/,
-  );
-  expect(body1.checkpointStatePath).toBe(body1.cursor.statePath);
-  expect(typeof body1.checkpointState).toBe("string");
-
-  const res2 = await handler(
-    new Request("http://container/crawl/chunk", {
-      method: "POST",
-      headers: {
-        authorization: "Bearer test-secret",
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        source: "urgiis",
-        day: "2026-12-27",
-        runId: "cf-urgiis-2026-12-27-cutover",
-        cursor: body1.cursor,
-        checkpointStatePath: body1.checkpointStatePath,
-        checkpointState: body1.checkpointState,
-      }),
-    }),
-  );
-  expect(res2.status).toBe(200);
-  const body2 = (await res2.json()) as {
+  expect(response.status).toBe(200);
+  const body = (await response.json()) as {
     terminal: boolean;
     cursor: { statePath: string };
     checkpointStatePath?: string;
     checkpointState?: unknown;
   };
-  expect(body2.terminal).toBe(true);
-  // Vercel Blob was NEVER called again after chunk 1.
-  expect(legacyReads).toEqual([legacyPath]);
-  // Terminal state was promoted to non-expiring terminal-checkpoint-state/v1/.
-  expect(body2.checkpointStatePath).toMatch(
-    /^terminal-checkpoint-state\/v1\/urgiis\/cf-urgiis-2026-12-27-cutover\/[a-f0-9-]+\.json\.gz$/,
+  expect(body.terminal).toBe(true);
+  expect(body.checkpointStatePath).toMatch(
+    /^terminal-checkpoint-state\/v1\/urgiis\/cf-urgiis-2026-12-27-finish\/[a-f0-9-]+\.json\.gz$/,
   );
-  expect(body2.checkpointStatePath).toBe(body2.cursor.statePath);
-  expect(typeof body2.checkpointState).toBe("string");
+  expect(body.cursor.statePath).toBe(body.checkpointStatePath ?? "");
+  expect(body.checkpointState).toBe(checkpointState);
+});
+
+test("a checkpointState the Worker did not send is refused, never read from Blob storage", async () => {
+  const previousToken = process.env.BLOB_READ_WRITE_TOKEN;
+  process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_test";
+  const refusals: string[] = [];
+  try {
+    await handleChunkRequest(
+      { source: "urgiis", day: "2026-12-27", runId: "cf-urgiis-no-state" },
+      async (_cursor, _r, _d, _u, _p, _t, options) => {
+        for (const path of [
+          "ingestion-runs/old/urgiis/checkpoint-state/state.json.gz",
+          "checkpoint-state/v1/urgiis/lost/state.json.gz",
+        ])
+          await options?.loadCheckpointState?.(path).catch((error: unknown) => {
+            refusals.push(String(error));
+          });
+        throw new Error("stop after loading");
+      },
+    ).catch(() => {});
+  } finally {
+    if (previousToken === undefined) delete process.env.BLOB_READ_WRITE_TOKEN;
+    else process.env.BLOB_READ_WRITE_TOKEN = previousToken;
+  }
+  expect(refusals).toEqual([
+    expect.stringContaining("was not sent with this chunk"),
+    expect.stringContaining("was not sent with this chunk"),
+  ]);
 });
 
 test("container always sends explicit checkpointStatePath alongside packed gzip cursors even when checkpointState is unchanged", async () => {

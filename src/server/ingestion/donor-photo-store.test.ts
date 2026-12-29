@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import type { get, put } from "@vercel/blob";
 import sharp from "sharp";
 import { DonorPhotoStore } from "./donor-photo-store";
 
@@ -9,227 +8,113 @@ const jpeg = await sharp({
   .jpeg()
   .toBuffer();
 
-function client(mode: "normal" | "discard" | "corrupt" = "normal") {
-  const saved = new Map<string, Buffer>();
-  const mimes = new Map<string, string>();
-  const calls: { operation: string; path: string }[] = [];
-  const sdk: { get: typeof get; put: typeof put } = {
-    async put(path, body, options) {
-      calls.push({ operation: "put", path });
-      expect(options.access).toBe("private");
-      expect(options.addRandomSuffix).toBe(false);
-      if (
-        options.contentType !== "image/jpeg" &&
-        options.contentType !== "image/png" &&
-        options.contentType !== "text/plain"
-      )
-        throw new Error("Expected a verified image MIME");
-      mimes.set(path, options.contentType);
-      if (!Buffer.isBuffer(body))
-        throw new Error("Expected original JPEG bytes");
-      if (mode !== "discard")
-        saved.set(
-          path,
-          mode === "corrupt" ? Buffer.from("broken") : Buffer.from(body),
-        );
-      return {
-        pathname: path,
-        url: "https://private.example/" + path,
-        downloadUrl: "https://private.example/" + path,
-        contentType: options.contentType,
-        contentDisposition: "inline",
-        etag: "test-etag",
-      };
-    },
-    async get(path, options) {
-      calls.push({ operation: "get", path });
-      expect(options.access).toBe("private");
-      expect(options.useCache).toBe(false);
-      const bytes = saved.get(path);
-      const mime = mimes.get(path);
-      if (!bytes) return null;
-      if (!mime) throw new Error("Stored test image lacks MIME");
-      return {
-        statusCode: 200,
-        stream: new ReadableStream<Uint8Array>({
-          start(controller) {
-            controller.enqueue(new Uint8Array(bytes));
-            controller.close();
-          },
-        }),
-        headers: new Headers({ "content-type": mime }),
-        blob: {
-          pathname: path,
-          url: "https://private.example/" + path,
-          downloadUrl: "https://private.example/" + path,
-          contentDisposition: "inline",
-          cacheControl: "",
-          uploadedAt: new Date(),
-          etag: "test-etag",
-          contentType: mime,
-          size: bytes.length,
-        },
-      };
-    },
+/** The internal photo API over a map. `failures` answer the first requests. */
+function photoApi(
+  options: { onPut?: "discard" | "corrupt"; failures?: number[] } = {},
+) {
+  const failures = [...(options.failures ?? [])];
+  const objects = new Map<string, { body: Uint8Array; type: string }>();
+  const calls: string[] = [];
+  const delays: number[] = [];
+  const answer = async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const { pathname } = new URL(String(input));
+    calls.push(`${init.method} ${pathname}`);
+    const headers = new Headers(init.headers);
+    expect(headers.get("authorization")).toBe("Bearer test-token");
+    const failure = failures.shift();
+    if (failure !== undefined) return new Response(null, { status: failure });
+    if (init.method === "PUT") {
+      const body = new Uint8Array(await new Response(init.body).arrayBuffer());
+      if (options.onPut !== "discard")
+        objects.set(pathname, {
+          body: options.onPut === "corrupt" ? Buffer.from("broken") : body,
+          type: headers.get("content-type") ?? "",
+        });
+      return new Response(null, { status: 204 });
+    }
+    const stored = objects.get(pathname);
+    if (!stored) return new Response(null, { status: 404 });
+    return new Response(new Uint8Array(stored.body), {
+      headers: { "content-type": stored.type },
+    });
   };
-  return { sdk, calls, saved };
+  const store = DonorPhotoStore.remoteR2({
+    url: "https://photos.example/",
+    token: "test-token",
+    fetchFn: Object.assign(answer, { preconnect: fetch.preconnect }),
+    delayFn: async (ms) => {
+      delays.push(ms);
+    },
+  });
+  return { store, objects, calls, delays };
 }
+const photoPath = (hash: string) => `/internal/donor-photos/${hash}`;
 
-test("private Blob adapter verifies independent uncached readback before returning an image identity", async () => {
-  const mock = client();
-  const store = DonorPhotoStore.vercelBlob("local-test-token", mock.sdk);
+test("a saved photo is read back before its hash is returned", async () => {
+  const { store, calls } = photoApi();
   const hash = await store.save(jpeg);
-  expect(mock.calls).toEqual([
-    { operation: "put", path: `donor-photos/${hash}` },
-    { operation: "get", path: `donor-photos/${hash}` },
-  ]);
+  expect(calls).toEqual([`PUT ${photoPath(hash)}`, `GET ${photoPath(hash)}`]);
   expect((await store.load(hash))?.bytes).toEqual(jpeg);
-  const calls = mock.calls.length;
-  expect(await store.load("../ingestion-runs/private")).toBeNull();
-  expect(mock.calls).toHaveLength(calls);
+  const count = calls.length;
+  expect(await store.load("../handoff/private")).toBeNull();
+  expect(calls).toHaveLength(count);
 });
 
-test("private Blob adapter preserves PNG MIME and original bytes without conversion", async () => {
-  const mock = client();
-  const store = DonorPhotoStore.vercelBlob("local-test-token", mock.sdk);
+test("a PNG keeps its MIME and original bytes", async () => {
+  const { store } = photoApi();
   const png = await sharp(jpeg).png().toBuffer();
-  const hash = await store.save(png);
-  const stored = await store.load(hash);
+  const stored = await store.load(await store.save(png));
   expect(stored?.mime).toBe("image/png");
   expect(stored?.bytes).toEqual(png);
 });
 
 test.each(["discard", "corrupt"] as const)(
-  "does not publish a hash after %s storage write",
-  async (mode) => {
-    const mock = client(mode);
-    const store = DonorPhotoStore.vercelBlob("local-test-token", mock.sdk);
+  "no hash is returned after a write the store would %s",
+  async (onPut) => {
+    const { store, calls } = photoApi({ onPut });
     await expect(store.save(jpeg)).rejects.toThrow();
-    expect(mock.calls.map((call) => call.operation)).toEqual(["put", "get"]);
+    expect(calls).toHaveLength(2);
   },
 );
 
 test("rejects a decodable replacement image under an existing content hash", async () => {
-  const mock = client();
-  const store = DonorPhotoStore.vercelBlob("local-test-token", mock.sdk);
+  const { store, objects } = photoApi();
   const hash = await store.save(jpeg);
-  const replacement = await sharp(jpeg).negate().jpeg().toBuffer();
-  const corruptedSdk: typeof mock.sdk = {
-    ...mock.sdk,
-    async get(path, options) {
-      const result = await mock.sdk.get(path, options);
-      if (!result || result.statusCode !== 200)
-        throw new Error("Expected stored test photo");
-      return {
-        ...result,
-        stream: new ReadableStream<Uint8Array>({
-          start(controller) {
-            controller.enqueue(new Uint8Array(replacement));
-            controller.close();
-          },
-        }),
-        blob: { ...result.blob, size: replacement.length },
-      };
-    },
-  };
-  const corrupted = DonorPhotoStore.vercelBlob(
-    "local-test-token",
-    corruptedSdk,
-  );
-  await expect(corrupted.load(hash)).rejects.toThrow("content hash");
+  objects.set(photoPath(hash), {
+    body: await sharp(jpeg).negate().jpeg().toBuffer(),
+    type: "image/jpeg",
+  });
+  await expect(store.load(hash)).rejects.toThrow("content hash");
 });
 
-test("photo URL references survive a fresh adapter and never use a missing or corrupt image", async () => {
-  const mock = client();
+test("a photo URL reference never returns a missing or corrupt image", async () => {
+  const { store, objects } = photoApi();
   const url = "https://yard.example/donor.jpg";
-  const first = DonorPhotoStore.vercelBlob("local-test-token", mock.sdk);
-  expect(await first.findByUrl(url)).toBeNull();
-  const hash = await first.save(jpeg);
-  await first.rememberUrl(url, hash);
-  const next = DonorPhotoStore.vercelBlob("local-test-token", mock.sdk);
-  expect(await next.findByUrl(url)).toBe(hash);
-  expect(await next.findByUrl(url + "?v=2")).toBeNull();
-  mock.saved.delete(`donor-photos/${hash}`);
-  expect(await next.findByUrl(url)).toBeNull();
-  mock.saved.set(`donor-photos/${hash}`, Buffer.from("broken"));
-  await expect(next.findByUrl(url)).rejects.toThrow();
-});
-
-test("withMirror replicates saved donor photos to the R2 mirror endpoint", async () => {
-  const calls: {
-    url: string;
-    auth: string | null;
-    contentType: string | null;
-    size: number;
-  }[] = [];
-  const store = DonorPhotoStore.withMirror(DonorPhotoStore.memory(), {
-    url: "https://api.example/",
-    token: "secret-token",
-    fetchFn: (async (input: string | URL | Request, init?: RequestInit) => {
-      const headers = new Headers(init?.headers);
-      const body = init?.body as Uint8Array;
-      calls.push({
-        url: String(input),
-        auth: headers.get("authorization"),
-        contentType: headers.get("content-type"),
-        size: body.byteLength,
-      });
-      return new Response(null, { status: 204 });
-    }) as unknown as typeof fetch,
-  });
-
+  expect(await store.findByUrl(url)).toBeNull();
   const hash = await store.save(jpeg);
-  expect(calls).toEqual([
-    {
-      url: `https://api.example/internal/donor-photos/${hash}`,
-      auth: "Bearer secret-token",
-      contentType: "image/jpeg",
-      size: jpeg.byteLength,
-    },
-  ]);
+  await store.rememberUrl(url, hash);
+  expect(await store.findByUrl(url)).toBe(hash);
+  expect(await store.findByUrl(url + "?v=2")).toBeNull();
+  objects.delete(photoPath(hash));
+  expect(await store.findByUrl(url)).toBeNull();
+  objects.set(photoPath(hash), {
+    body: Buffer.from("broken"),
+    type: "image/jpeg",
+  });
+  await expect(store.findByUrl(url)).rejects.toThrow();
 });
 
-test("withMirror retries transient 503 responses and succeeds on retry", async () => {
-  const statuses = [503, 502, 204];
-  const delays: number[] = [];
-  let attempts = 0;
+test("a transient failure is retried and a refusal is not", async () => {
+  const flaky = photoApi({ failures: [503, 429] });
+  await flaky.store.save(jpeg);
+  expect(flaky.calls).toHaveLength(4);
+  expect(flaky.delays).toEqual([250, 750]);
 
-  const store = DonorPhotoStore.withMirror(DonorPhotoStore.memory(), {
-    url: "https://api.example",
-    token: "secret-token",
-    delayFn: async (ms) => {
-      delays.push(ms);
-    },
-    fetchFn: (async () => {
-      const status = statuses[attempts] ?? 204;
-      attempts += 1;
-      return new Response(null, { status });
-    }) as unknown as typeof fetch,
-  });
+  const down = photoApi({ failures: [503, 503, 503] });
+  await expect(down.store.save(jpeg)).rejects.toThrow("HTTP 503");
+  expect(down.calls).toHaveLength(3);
 
-  const hash = await store.save(jpeg);
-  expect(hash).toHaveLength(64);
-  expect(attempts).toBe(3);
-  expect(delays).toEqual([250, 750]);
-});
-
-test("withMirror fails immediately on non-transient 404 without retrying", async () => {
-  let attempts = 0;
-  const delays: number[] = [];
-
-  const store = DonorPhotoStore.withMirror(DonorPhotoStore.memory(), {
-    url: "https://api.example",
-    token: "secret-token",
-    delayFn: async (ms) => {
-      delays.push(ms);
-    },
-    fetchFn: (async () => {
-      attempts += 1;
-      return new Response(null, { status: 404 });
-    }) as unknown as typeof fetch,
-  });
-
-  await expect(store.save(jpeg)).rejects.toThrow("HTTP 404");
-  expect(attempts).toBe(1);
-  expect(delays).toEqual([]);
+  const refused = photoApi({ failures: [401] });
+  await expect(refused.store.save(jpeg)).rejects.toThrow("HTTP 401");
+  expect(refused.calls).toHaveLength(1);
 });

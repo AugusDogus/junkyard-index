@@ -17,7 +17,7 @@ import type {
 } from "../../src/server/ingestion/durable-source-fetch";
 import type { FetchedDurableSourceChunk } from "../../src/server/ingestion/durable-ingestion-types";
 import { AutorecyclerOrgGeoStoreContext } from "../../src/server/ingestion/autorecycler-geo";
-import { IngestionSnapshotStore } from "../../src/server/ingestion/ingestion-snapshot-store";
+import type { IngestionSnapshotStore } from "../../src/server/ingestion/ingestion-snapshot-store";
 import {
   KernelUsageStoreContext,
   METERED_KERNEL_SOURCES,
@@ -602,7 +602,7 @@ const PRESERVED_SNAPSHOT_FALLBACK_REASON =
   "Yard preserved by connector (detailed reason stored in checkpoint snapshot).";
 
 /** Extracts per-yard blocked/preserved reasons before cursor gzip-packing or
- * Vercel Blob checkpointState offloading hides them from the Worker. */
+ * checkpointState offloading hides them from the Worker. */
 export function extractChunkYardIssues(
   cursor: unknown,
   checkpointState: unknown,
@@ -714,7 +714,6 @@ export async function handleChunkRequest(
   fetcher?: typeof fetchDurableSourceChunk,
   snapshotStore?: IngestionSnapshotStore,
   requestedAt = Date.now(),
-  loadLegacyBlobCheckpointState?: (path: string) => Promise<unknown>,
 ) {
   const { source } = payload;
   const definition = DURABLE_SOURCE_DEFINITIONS[source];
@@ -813,27 +812,8 @@ export async function handleChunkRequest(
     if (snapshotStore) {
       return (await snapshotStore.load(path)).checkpointState;
     }
-    if (!isR2CheckpointStatePath(path)) {
-      // One-run read-only cutover fallback for existing Vercel Blob checkpoint
-      // states (urgiis terminal cursor and any in-progress checkpoints at deploy
-      // time). Never writes or deletes in Vercel Blob; the returned chunk
-      // migrates the state onto R2 immediately.
-      if (loadLegacyBlobCheckpointState) {
-        const legacyState = await loadLegacyBlobCheckpointState(path);
-        rememberCheckpointState(path, legacyState);
-        return legacyState;
-      }
-      const blobToken = process.env.BLOB_READ_WRITE_TOKEN?.trim();
-      if (blobToken) {
-        const legacyState = (
-          await IngestionSnapshotStore.vercelBlob(blobToken).load(path)
-        ).checkpointState;
-        rememberCheckpointState(path, legacyState);
-        return legacyState;
-      }
-    }
     throw new Error(
-      `Checkpoint state ${path} is unavailable in R2 handoff and BLOB_READ_WRITE_TOKEN is unset. Prior published inventory is preserved; restart the run to rebuild checkpoint state in R2.`,
+      `Checkpoint state ${path} was not sent with this chunk. Prior published inventory is preserved; restart the run to rebuild checkpoint state in R2.`,
     );
   };
 
@@ -1227,7 +1207,6 @@ export function createIngestionContainerHandler(options?: {
   secret?: string;
   fetcher?: typeof fetchDurableSourceChunk;
   snapshotStore?: IngestionSnapshotStore;
-  loadLegacyBlobCheckpointState?: (path: string) => Promise<unknown>;
   maxVehiclesPerResponse?: number;
   idleTracker?: Pick<IdleShutdownTracker, "onRequestStart" | "onRequestEnd">;
   disallowedSources?: ReadonlySet<string>;
@@ -1242,7 +1221,6 @@ export function createIngestionContainerHandler(options?: {
   const secret = options?.secret ?? process.env.INGESTION_CONTAINER_SECRET;
   const fetcher = options?.fetcher;
   const snapshotStore = options?.snapshotStore;
-  const loadLegacyBlobCheckpointState = options?.loadLegacyBlobCheckpointState;
   const idleTracker = options?.idleTracker;
   const disallowedSources = options?.disallowedSources;
   const overrideRecordingSink = options?.recordingSink;
@@ -1323,7 +1301,7 @@ export function createIngestionContainerHandler(options?: {
       }
     },
     runChunk: (p) =>
-      handleChunkRequest(p, fetcher, snapshotStore, Date.now(), loadLegacyBlobCheckpointState),
+      handleChunkRequest(p, fetcher, snapshotStore, Date.now()),
   });
 
   const handleSigterm = async (
@@ -1574,7 +1552,6 @@ export function createIngestionContainerHandler(options?: {
                 fetcher,
                 snapshotStore,
                 requestedAt,
-                loadLegacyBlobCheckpointState,
               ),
           );
 

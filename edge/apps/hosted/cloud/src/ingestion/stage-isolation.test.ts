@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Stage } from "alchemy/Stage";
-import { ConfigProvider, Effect, Predicate, Redacted } from "effect";
+import { ConfigProvider, Effect, Predicate } from "effect";
 import { dailyIngestionProps } from "../ingestion-worker.ts";
 import { ingestionContainerProps } from "./container-do.ts";
 import {
@@ -8,7 +8,11 @@ import {
   handoffSnapshotsBucketProps,
 } from "./handoff-bucket.ts";
 import { ingestionHttpRunnerProps } from "./http-runner-worker.ts";
-import { assertPreviewSafeEnv, parseIngestionStage } from "./stage-isolation.ts";
+import {
+  assertPhotoStoreConfigured,
+  assertPreviewSafeEnv,
+  parseIngestionStage,
+} from "./stage-isolation.ts";
 
 const PROD_WORKER_URL = "https://junkyard-index-daily-ingestion.augusdogus.workers.dev";
 
@@ -88,17 +92,27 @@ describe("ingestion stage isolation", () => {
     expect(containerProps.env.DONOR_PHOTO_MIRROR_URL).toBe(
       "https://junkyard-index-rewrite-api-production-ogf6mfjcwijwgivh.augusdogus.workers.dev",
     );
-    expect(
-      containerProps.env.BLOB_READ_WRITE_TOKEN !== undefined
-        ? Redacted.value(containerProps.env.BLOB_READ_WRITE_TOKEN)
-        : undefined,
-    ).toBe("vercel_blob_rw_prod");
+    expect("BLOB_READ_WRITE_TOKEN" in containerProps.env).toBe(false);
 
     await Effect.runPromise(
       assertPreviewSafeEnv(stageConfig).pipe(
         Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))),
       ),
     );
+  });
+
+  test("only a preview may deploy without the photo store key", async () => {
+    const check = async (stage: string, env: Record<string, string>) =>
+      Effect.runPromise(
+        Effect.flatMap(parseIngestionStage(stage), assertPhotoStoreConfigured).pipe(
+          Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(env))),
+        ),
+      );
+
+    await check("production", { PARALLEL_ORACLE_KEY: "key" });
+    await check("pr-1282", {});
+    await expect(check("production", {})).rejects.toThrow("without PARALLEL_ORACLE_KEY");
+    await expect(check("production", { PARALLEL_ORACLE_KEY: "" })).rejects.toThrow();
   });
 
   test("pr-1282 stage isolates names, bucket, URLs, disables crons, and strips prod webhooks/photo mirror", async () => {

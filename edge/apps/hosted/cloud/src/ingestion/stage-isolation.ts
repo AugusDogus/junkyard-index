@@ -110,3 +110,19 @@ export const assertPreviewSafeEnv = (stageConfig: IngestionStageConfig) =>
 
     yield* stageWorkerUrl(stageConfig);
   });
+
+/** Utah Pic-A-Part and Chesterfield save photos through the API, which checks
+ * this key. Only the deploy script may call this: the running Workers do not
+ * have the key under this name. */
+export const assertPhotoStoreConfigured = (stageConfig: IngestionStageConfig) =>
+  Effect.gen(function* () {
+    if (stageConfig.kind === "preview") return;
+
+    if (Option.isNone(yield* Config.option(Config.NonEmptyString("PARALLEL_ORACLE_KEY")))) {
+      return yield* failIsolation(
+        stageConfig.stage,
+        "photo_store_unconfigured",
+        `Refusing to deploy "${stageConfig.stage}" without PARALLEL_ORACLE_KEY: the crawlers could not save donor photos. Nothing was deployed. Add the key to JUNKYARD_DEPLOY_ENV_JSON and deploy again.`,
+      );
+    }
+  });
