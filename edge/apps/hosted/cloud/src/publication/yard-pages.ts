@@ -219,7 +219,7 @@ const planYardPromotions = Effect.fnUntraced(function* (
     ),
   )(
     yield* sql`SELECT row_to_json(v) AS vehicle,
-      greatest(${effectiveLastSeenAtSql(sql, "v", "y")},coalesce(v.missing_since_at,0),coalesce(o.observed_at,0))>${now} AS newer,
+      greatest(${effectiveLastSeenAtSql(sql, "v", "y")},coalesce(y.last_seen_at,0),coalesce(v.missing_since_at,0),coalesce(o.observed_at,0))>${now} AS newer,
       EXISTS(SELECT 1 FROM inventory.source_census_observation obs
         WHERE (obs.source,obs.day,obs.run_id,obs.vin)=(${plan.source},${plan.day}::date,${plan.runId},v.vin)) AS observed
       FROM inventory.vehicle v
