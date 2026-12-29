@@ -1,7 +1,5 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { describe, expect, test } from "bun:test";
-import { Effect, Schema } from "effect";
+import { Effect } from "effect";
 import { VerifiedYardOutcomes } from "../engine/brand.ts";
 import { EngineLimits } from "../engine/limits.ts";
 import type { CensusVehicle, IngestionDay, JsonValue } from "../engine/public.ts";
@@ -13,15 +11,46 @@ const DAY: IngestionDay = "2026-12-28";
 const API_BASE = "https://api.row52.com";
 const LOCATION_PATH = "/odata/Locations/Row52.Search(postalCode='null', distance=0)";
 
-const nullVinFixture: JsonValue = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(
-  readFileSync(
-    resolve(
-      import.meta.dir,
-      "../../../../../src/server/ingestion/fixtures/row52-null-vin-vehicle.json",
-    ),
-    "utf8",
-  ),
-);
+// Captured from /odata/Vehicles on 2026-12-09 (yard 39, id 7902037).
+const NULL_VIN_FIXTURE: JsonValue = {
+  id: 7902037,
+  vin: null,
+  modelId: null,
+  year: 0,
+  locationId: 39,
+  row: "0",
+  slot: null,
+  barCodeNumber: "B8275705",
+  dateAdded: "2026-06-26T20:00:27.9870702Z",
+  creationDate: "2026-06-26T20:00:27.9870702Z",
+  lastModificationDate: "2026-06-26T20:00:27.9870702Z",
+  isActive: true,
+  isVisible: true,
+  defaultImage: 0,
+  color: null,
+  engine: null,
+  trim: null,
+  transmission: null,
+  model: null,
+  images: [
+    {
+      id: 6299089,
+      fileName: "Picture of Vehicle_00PUq00000X4DOhMAN.JPG",
+      resourceUrl: "https://cdn.row52.com/images/",
+      vehicleId: 7902037,
+      size1: "2987ddce-6c12-4b2a-bdc1-7b4517bf90b7",
+      size2: "66e4a7be-d199-46f7-b8d6-dfa960d41dbe",
+      size3: "4138d430-1dac-4258-b594-62b246c89465",
+      size4: "eea713b7-8b40-4989-8734-f2fc793bc9cb",
+      original: "45e57ff7-e4a8-47ba-91af-01e5fc993ec5",
+      extension: ".JPG",
+      caption: null,
+      sortOrder: 0,
+      isActive: true,
+      isVisible: true,
+    },
+  ],
+};
 
 type Row52ImageFixture = {
   readonly id: number;
@@ -198,6 +227,10 @@ function makeVehicleRecord(
   };
 }
 
+function makeVin(n: number): string {
+  return `1HGCM82633A${String(n).padStart(6, "0")}`;
+}
+
 function locationUrl(skip: number): string {
   const count = skip === 0 ? "&$count=true" : "";
 
@@ -261,7 +294,7 @@ describe("Row52 unified-engine source", () => {
     expect(resolved.requestTimeoutMs).toBe(30_000);
   });
 
-  test("excludes location 83 and non-participating yards, uses authoritative location metadata, and maps all vehicle fields", async () => {
+  test("excludes location 83 and non-participating yards, recovers check-digit-verified I/O/Q VINs, and maps all vehicle fields", async () => {
     const locations = [
       makeLocationRecord(39, {
         name: "PICK-n-PULL Antelope",
@@ -308,7 +341,7 @@ describe("Row52 unified-engine source", () => {
 
     const vehicle39 = makeVehicleRecord(101, 39);
 
-    // Add 10 additional valid cars in yard 39 so 4 rejected rows (4/15 = 26.7%) stay under the 30% guard.
+    // Add 10 additional valid cars in yard 39 so 4 rejected rows stay under the 30% guard.
     const extraValid39 = Array.from({ length: 10 }, (_, idx) =>
       makeVehicleRecord(200 + idx, 39, {
         vin: `1FAFP404X1F1928${String(10 + idx)}`,
@@ -341,21 +374,44 @@ describe("Row52 unified-engine source", () => {
     // Vehicle belonging to excluded location 83 should be ignored even if returned.
     const leakedExcluded = makeVehicleRecord(104, 83, { vin: "5TBBT54178S460872" });
 
-    // Invalid VINs (RND placeholder + illegal O char) should be rejected without failing the page.
-    const rndPlaceholder = makeVehicleRecord(105, 39, {
+    // Recoverable I/O/Q typo (O->0 passes ISO 3779 check digit); detailsUrl keeps raw Row52 VIN.
+    const recoverableTypo = makeVehicleRecord(105, 39, {
+      vin: "3FA6POHD6JR281791",
+      year: 2018,
+      make: "Ford",
+      model: "Fusion",
+    });
+
+    // Unrecoverable I/O/Q typo (Q->0 still fails ISO 3779 check digit) and RND placeholder reject cleanly.
+    const unrecoverableTypo = makeVehicleRecord(106, 39, {
+      vin: "1FTDX18WWVKD3Q193",
+      year: 1997,
+      make: "Ford",
+      model: "F150",
+    });
+
+    const rndPlaceholder = makeVehicleRecord(107, 39, {
       vin: "RNDj8wMGTVZ47NJrizBTmrtvc",
       year: 1979,
     });
 
-    const illegalCharVin = makeVehicleRecord(106, 39, {
-      vin: "3FA6POHD6JR281791",
-      year: 2018,
-    });
-
-    const missingModel = makeVehicleRecord(107, 39, {
+    const missingModel = makeVehicleRecord(108, 39, {
       vin: "1FAFP404X1F192837",
       omitModel: true,
     });
+
+    const value = [
+      vehicle39,
+      ...extraValid39,
+      vehicle95,
+      pre1981Vehicle,
+      leakedExcluded,
+      NULL_VIN_FIXTURE,
+      recoverableTypo,
+      unrecoverableTypo,
+      rndPlaceholder,
+      missingModel,
+    ];
 
     const pages = [
       makeJsonPage(locationUrl(0), {
@@ -365,18 +421,8 @@ describe("Row52 unified-engine source", () => {
       }),
       makeJsonPage(vehicleUrl([39, 95, 96, 97], 0), {
         "@odata.context": "https://api.row52.com/odata/$metadata#Vehicles",
-        "@odata.count": 17,
-        value: [
-          vehicle39,
-          ...extraValid39,
-          vehicle95,
-          pre1981Vehicle,
-          leakedExcluded,
-          nullVinFixture,
-          rndPlaceholder,
-          illegalCharVin,
-          missingModel,
-        ],
+        "@odata.count": value.length,
+        value,
       }),
     ];
 
@@ -415,7 +461,6 @@ describe("Row52 unified-engine source", () => {
       websiteUrl: "https://independent-yard.example/",
       service: { kind: "self_service" },
     });
-    // Shared website across yards 95 and 96 is omitted; (0, 0) coordinates become null on yard metadata.
     expect(byCode.get("95")?.yard.websiteUrl).toBeNull();
     expect(byCode.get("95")?.yard.state).toBe("AB");
     expect(byCode.get("95")?.yard.stateName).toBe("Alberta");
@@ -423,13 +468,21 @@ describe("Row52 unified-engine source", () => {
     expect(byCode.get("96")?.yard.lat).toBeNull();
     expect(byCode.get("96")?.yard.lng).toBeNull();
     expect(byCode.get("96")?.observedCount).toBe(0);
-    // Shared chain root link is omitted.
     expect(byCode.get("97")?.yard.websiteUrl).toBeNull();
     expect(byCode.get("97")?.observedCount).toBe(0);
 
-    expect(result.vehicles).toHaveLength(13);
-    // 4 rejected rows: nullVinFixture, rndPlaceholder, illegalCharVin, missingModel.
+    expect(result.vehicles).toHaveLength(14);
+    // 4 rejected rows: NULL_VIN_FIXTURE, unrecoverableTypo, rndPlaceholder, missingModel.
     expect(result.rejectedDetails).toHaveLength(4);
+
+    const repaired = result.vehicles.find((e) => e.vehicle.vin === "3FA6P0HD6JR281791")?.vehicle;
+    expect(repaired).toMatchObject({
+      vin: "3FA6P0HD6JR281791",
+      year: 2018,
+      make: "Ford",
+      model: "Fusion",
+      detailsUrl: "https://row52.com/Vehicle/Index/3FA6POHD6JR281791",
+    });
 
     const v39 = result.vehicles.find((e) => e.vehicle.vin === "2MEFM75W4XX703938")?.vehicle;
     expect(v39).toEqual({
@@ -488,7 +541,6 @@ describe("Row52 unified-engine source", () => {
   test("paginates directory pages and chunks >19 yards into 19-yard OData groups with multi-page vehicle pagination", async () => {
     const firstHundred = Array.from({ length: 100 }, (_, i) =>
       makeLocationRecord(i + 1, {
-        // Keep 21 participating locations total across pages 1 and 2 (skip 83 by default).
         isParticipating: i < 20,
       }),
     );
@@ -497,8 +549,6 @@ describe("Row52 unified-engine source", () => {
 
     const group0Ids = Array.from({ length: 19 }, (_, i) => i + 1);
     const group1Ids = [20, 101];
-
-    const makeVin = (n: number) => `1HGCM82633A${String(n).padStart(6, "0")}`;
 
     const group0Page0 = Array.from({ length: 1000 }, (_, i) =>
       makeVehicleRecord(i + 1, group0Ids[i % group0Ids.length] ?? 1, { vin: makeVin(i + 1) }),
@@ -557,97 +607,235 @@ describe("Row52 unified-engine source", () => {
     }
   });
 
-  test("supports custom excludedLocationIds and accepts a confirmed-empty single yard", async () => {
-    const customSource = createRow52Source({ excludedLocationIds: new Set([83, 110]) });
+  test("handles trailing 1-yard groups cleanly on both 20-yard and 39-yard rosters (including dormant yards)", async () => {
+    // 20-yard roster (19 + 1): trailing 1-yard group contributes to sourceClaimedTotal.
+    const ids20 = Array.from({ length: 20 }, (_, i) => i + 1);
+    const group0Ids20 = ids20.slice(0, 19);
+    const group1Ids20 = ids20.slice(19);
 
-    const pages = [
-      makeJsonPage(locationUrl(0), {
-        "@odata.context": "locations",
-        "@odata.count": 3,
-        value: [makeLocationRecord(39), makeLocationRecord(83), makeLocationRecord(110)],
-      }),
-      makeJsonPage(vehicleUrl([39], 0), {
-        "@odata.context": "vehicles",
-        "@odata.count": 0,
-        value: [],
-      }),
-    ];
-
-    const res = await Effect.runPromise(
-      replayRecordedRun({
-        definition: customSource,
-        recording: makeRecording(pages),
-      }),
+    const group0Cars20 = Array.from({ length: 38 }, (_, i) =>
+      makeVehicleRecord(i + 1, group0Ids20[i % 19] ?? 1, { vin: makeVin(i + 1) }),
     );
 
-    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
-    expect(res.vehicles).toHaveLength(0);
-
-    if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
-      expect(res.finalOutcome.outcomes).toHaveLength(1);
-      const only = res.finalOutcome.outcomes[0];
-      expect(only !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(only)).toBe(true);
-
-      if (only !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(only)) {
-        expect(only.yard.code).toBe("39");
-        expect(only.observedCount).toBe(0);
-      }
-    }
-  });
-
-  test("holds yards when @odata.count disagrees with observed vehicles beyond tolerance", async () => {
-    const pages = [
-      makeJsonPage(locationUrl(0), {
-        "@odata.context": "locations",
-        "@odata.count": 2,
-        value: [makeLocationRecord(39), makeLocationRecord(40)],
-      }),
-      makeJsonPage(vehicleUrl([39, 40], 0), {
-        "@odata.context": "vehicles",
-        "@odata.count": 500,
-        value: [makeVehicleRecord(1, 39), makeVehicleRecord(2, 40, { vin: "1HGCM82633A004352" })],
-      }),
-    ];
-
-    const res = await Effect.runPromise(
-      replayRecordedRun({
-        definition: ROW52_SOURCE,
-        recording: makeRecording(pages),
-        maxTransientAdvances: 0,
-      }),
+    const group1Cars20 = Array.from({ length: 50 }, (_, i) =>
+      makeVehicleRecord(100 + i, 20, { vin: makeVin(100 + i) }),
     );
 
-    expect(ChunkRunOutcome.$is("Failed")(res.finalOutcome)).toBe(true);
-
-    if (ChunkRunOutcome.$is("Failed")(res.finalOutcome)) {
-      expect(res.finalOutcome.outcomes).toHaveLength(2);
-
-      for (const outcome of res.finalOutcome.outcomes) {
-        expect(VerifiedYardOutcomes.$is("KeptYard")(outcome)).toBe(true);
-
-        if (VerifiedYardOutcomes.$is("KeptYard")(outcome)) {
-          expect(outcome.reason).toBe("claimed-total-mismatch");
-        }
-      }
-    }
-  });
-
-  test("fails closed on zero discovered yards and unconfirmed empty responses without @odata.count", async () => {
-    const zeroYards = await Effect.runPromise(
+    const res20 = await Effect.runPromise(
       replayRecordedRun({
         definition: ROW52_SOURCE,
         recording: makeRecording([
           makeJsonPage(locationUrl(0), {
             "@odata.context": "locations",
-            "@odata.count": 1,
-            value: [makeLocationRecord(83)],
+            "@odata.count": 20,
+            value: ids20.map((id) => makeLocationRecord(id)),
+          }),
+          makeJsonPage(vehicleUrl(group0Ids20, 0), {
+            "@odata.context": "vehicles",
+            "@odata.count": group0Cars20.length,
+            value: group0Cars20,
+          }),
+          makeJsonPage(vehicleUrl(group1Ids20, 0), {
+            "@odata.context": "vehicles",
+            "@odata.count": group1Cars20.length,
+            value: group1Cars20,
+          }),
+        ]),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res20.finalOutcome)).toBe(true);
+    expect(res20.vehicles).toHaveLength(88);
+
+    if (ChunkRunOutcome.$is("Complete")(res20.finalOutcome)) {
+      expect(res20.finalOutcome.outcomes).toHaveLength(20);
+      expect(
+        res20.finalOutcome.outcomes.every((o) => VerifiedYardOutcomes.$is("AcceptedYard")(o)),
+      ).toBe(true);
+    }
+
+    // 39-yard roster (19 + 19 + 1) with dormant 0-car yard 19 in Group 0:
+    // trailing 1-yard Group 2 finishing last must still confirm dormant yards as AcceptedYard(0).
+    const ids39 = Array.from({ length: 39 }, (_, i) => i + 1);
+    const g0 = ids39.slice(0, 19);
+    const g1 = ids39.slice(19, 38);
+    const g2 = ids39.slice(38);
+
+    // Omit yard 19 so it is dormant with 0 vehicles.
+    const g0Cars = g0
+      .filter((id) => id !== 19)
+      .map((id, idx) => makeVehicleRecord(idx + 1, id, { vin: makeVin(idx + 1) }));
+
+    const g1Cars = g1.map((id, idx) =>
+      makeVehicleRecord(100 + idx, id, { vin: makeVin(100 + idx) }),
+    );
+
+    const g2Cars = [makeVehicleRecord(200, 39, { vin: makeVin(200) })];
+
+    const res39 = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ROW52_SOURCE,
+        recording: makeRecording([
+          makeJsonPage(locationUrl(0), {
+            "@odata.context": "locations",
+            "@odata.count": 39,
+            value: ids39.map((id) => makeLocationRecord(id)),
+          }),
+          makeJsonPage(vehicleUrl(g0, 0), {
+            "@odata.context": "vehicles",
+            "@odata.count": g0Cars.length,
+            value: g0Cars,
+          }),
+          makeJsonPage(vehicleUrl(g1, 0), {
+            "@odata.context": "vehicles",
+            "@odata.count": g1Cars.length,
+            value: g1Cars,
+          }),
+          makeJsonPage(vehicleUrl(g2, 0), {
+            "@odata.context": "vehicles",
+            "@odata.count": g2Cars.length,
+            value: g2Cars,
+          }),
+        ]),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res39.finalOutcome)).toBe(true);
+    expect(res39.vehicles).toHaveLength(38);
+
+    if (ChunkRunOutcome.$is("Complete")(res39.finalOutcome)) {
+      expect(res39.finalOutcome.outcomes).toHaveLength(39);
+      expect(
+        res39.finalOutcome.outcomes.every((o) => VerifiedYardOutcomes.$is("AcceptedYard")(o)),
+      ).toBe(true);
+
+      const dormant = res39.finalOutcome.outcomes.find(
+        (o) => VerifiedYardOutcomes.$is("AcceptedYard")(o) && o.yard.code === "19",
+      );
+
+      expect(dormant !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(dormant)).toBe(true);
+
+      if (dormant !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(dormant)) {
+        expect(dormant.observedCount).toBe(0);
+      }
+    }
+  });
+
+  test("fails closed on a short page even when another yard is held so stocked yards are never accepted as 0 cars", async () => {
+    const ids = Array.from({ length: 19 }, (_, i) => i + 1);
+
+    // Yard 1 has >30% bad rows (would be held if finalized), yard 2 has 90 valid rows,
+    // yards 3..19 got truncated off a short 93-row page against @odata.count=19944.
+    const shortPageRows = [
+      makeVehicleRecord(1, 1, { vin: makeVin(1) }),
+      makeVehicleRecord(2, 1, { vin: "RND1111111111111111" }),
+      makeVehicleRecord(3, 1, { vin: "RND2222222222222222" }),
+      ...Array.from({ length: 90 }, (_, i) =>
+        makeVehicleRecord(10 + i, 2, { vin: makeVin(10 + i) }),
+      ),
+    ];
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ROW52_SOURCE,
+        recording: makeRecording([
+          makeJsonPage(locationUrl(0), {
+            "@odata.context": "locations",
+            "@odata.count": 19,
+            value: ids.map((id) => makeLocationRecord(id)),
+          }),
+          makeJsonPage(vehicleUrl(ids, 0), {
+            "@odata.context": "vehicles",
+            "@odata.count": 19_944,
+            value: shortPageRows,
           }),
         ]),
         maxTransientAdvances: 0,
       }),
     );
 
-    expect(ChunkRunOutcome.$is("Failed")(zeroYards.finalOutcome)).toBe(true);
+    expect(ChunkRunOutcome.$is("Failed")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles).toHaveLength(0);
+
+    if (ChunkRunOutcome.$is("Failed")(res.finalOutcome)) {
+      expect(res.finalOutcome.reason).toContain("ended early");
+      expect(
+        res.finalOutcome.outcomes.some((o) => VerifiedYardOutcomes.$is("AcceptedYard")(o)),
+      ).toBe(false);
+    }
+  });
+
+  test("fails closed on a truncated group losing <5% of total inventory", async () => {
+    // 2 groups: Group 0 has 1,000 cars (complete); Group 1 claims 500 cars but returns only 460
+    // (40 lost = 2.7% < 5% engine source-total tolerance, but > 3-row per-group drift limit).
+    const ids = Array.from({ length: 21 }, (_, i) => i + 1);
+    const group0Ids = ids.slice(0, 19);
+    const group1Ids = ids.slice(19);
+
+    const group0Cars = Array.from({ length: 1000 }, (_, i) =>
+      makeVehicleRecord(i + 1, group0Ids[i % 19] ?? 1, { vin: makeVin(i + 1) }),
+    );
+
+    const group1Truncated = Array.from({ length: 460 }, (_, i) =>
+      makeVehicleRecord(2000 + i, group1Ids[i % 2] ?? 20, { vin: makeVin(2000 + i) }),
+    );
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ROW52_SOURCE,
+        recording: makeRecording([
+          makeJsonPage(locationUrl(0), {
+            "@odata.context": "locations",
+            "@odata.count": 21,
+            value: ids.map((id) => makeLocationRecord(id)),
+          }),
+          makeJsonPage(vehicleUrl(group0Ids, 0), {
+            "@odata.context": "vehicles",
+            "@odata.count": 1000,
+            value: group0Cars,
+          }),
+          makeJsonPage(vehicleUrl(group1Ids, 0), {
+            "@odata.context": "vehicles",
+            "@odata.count": 500,
+            value: group1Truncated,
+          }),
+        ]),
+        maxTransientAdvances: 0,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles).toHaveLength(0);
+
+    if (ChunkRunOutcome.$is("Failed")(res.finalOutcome)) {
+      expect(res.finalOutcome.reason).toContain("ended early");
+    }
+  });
+
+  test("fails closed when @odata.count is missing on non-empty or empty vehicle pages", async () => {
+    const missingCountNonEmpty = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ROW52_SOURCE,
+        recording: makeRecording([
+          makeJsonPage(locationUrl(0), {
+            "@odata.context": "locations",
+            "@odata.count": 2,
+            value: [makeLocationRecord(39), makeLocationRecord(40)],
+          }),
+          makeJsonPage(vehicleUrl([39, 40], 0), {
+            "@odata.context": "vehicles",
+            value: [makeVehicleRecord(1, 39)],
+          }),
+        ]),
+        maxTransientAdvances: 0,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(missingCountNonEmpty.finalOutcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Failed")(missingCountNonEmpty.finalOutcome)) {
+      expect(missingCountNonEmpty.finalOutcome.reason).toContain("omitted @odata.count");
+    }
 
     const missingCountEmpty = await Effect.runPromise(
       replayRecordedRun({
@@ -677,6 +865,58 @@ describe("Row52 unified-engine source", () => {
         expect(only.reason).toBe("unreadable-opening");
       }
     }
+  });
+
+  test("supports custom excludedLocationIds, accepts confirmed-empty single yard, and fails on zero discovered yards", async () => {
+    const customSource = createRow52Source({ excludedLocationIds: new Set([83, 110]) });
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: customSource,
+        recording: makeRecording([
+          makeJsonPage(locationUrl(0), {
+            "@odata.context": "locations",
+            "@odata.count": 3,
+            value: [makeLocationRecord(39), makeLocationRecord(83), makeLocationRecord(110)],
+          }),
+          makeJsonPage(vehicleUrl([39], 0), {
+            "@odata.context": "vehicles",
+            "@odata.count": 0,
+            value: [],
+          }),
+        ]),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles).toHaveLength(0);
+
+    if (ChunkRunOutcome.$is("Complete")(res.finalOutcome)) {
+      expect(res.finalOutcome.outcomes).toHaveLength(1);
+      const only = res.finalOutcome.outcomes[0];
+      expect(only !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(only)).toBe(true);
+
+      if (only !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(only)) {
+        expect(only.yard.code).toBe("39");
+        expect(only.observedCount).toBe(0);
+      }
+    }
+
+    const zeroYards = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ROW52_SOURCE,
+        recording: makeRecording([
+          makeJsonPage(locationUrl(0), {
+            "@odata.context": "locations",
+            "@odata.count": 1,
+            value: [makeLocationRecord(83)],
+          }),
+        ]),
+        maxTransientAdvances: 0,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(zeroYards.finalOutcome)).toBe(true);
   });
 
   test("isolates a single yard exceeding 30% rejected rows while sibling yards in the group publish", async () => {

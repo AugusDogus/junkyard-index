@@ -13,6 +13,10 @@ const VEHICLE_PAGE_SIZE = 1_000;
 // 19 locationId OR clauses succeed, 20 fails with node-count-limit=100.
 const LOCATION_FILTER_CHUNK_SIZE = 19;
 
+// Tight per-group live-drift allowance when active cars depart mid-scan.
+// Any shortfall larger than this fails closed so short pages cannot end a group early.
+const GROUP_LIVE_DRIFT_TOLERANCE = 3;
+
 /** Static Row52 location exclusions seeded in migration 0006
  * (83: Former PICK-n-PULL Tallahassee yard acquired by GO Pull-It). */
 const DEFAULT_EXCLUDED_LOCATION_IDS: ReadonlySet<number> = new Set([83]);
@@ -185,6 +189,20 @@ const INITIAL_STATE: Row52State = {
   groups: [],
 };
 
+function resolveRow52Vin(rawVin: string, year: number): string | null {
+  const direct = Engine.inventoryVin(rawVin, String(year));
+
+  if (direct !== null) return direct;
+
+  const trimmed = rawVin.trim().toUpperCase();
+
+  if (trimmed.length !== 17 || !/[IOQ]/u.test(trimmed)) return null;
+
+  const repaired = trimmed.replaceAll("O", "0").replaceAll("Q", "0").replaceAll("I", "1");
+
+  return Engine.inventoryVinWithCheckDigit(repaired, String(year));
+}
+
 function normalizeRow52Region(rawState: string, rawStateAbbr: string | null): NormalizedRegion {
   const stateInput = rawState.trim();
   const abbrInput = (rawStateAbbr ?? rawState).trim();
@@ -340,6 +358,7 @@ function vehiclePageRequest(
   groupIndex: number,
   skip: number,
   locationIds: readonly number[],
+  totalYards: number,
 ): Engine.PageRequest {
   const base: Engine.PageRequest = {
     key: `row52:group:${groupIndex}:skip:${skip}`,
@@ -348,9 +367,12 @@ function vehiclePageRequest(
     expectedMime: "application/json",
   };
 
-  const singleYardId = locationIds.length === 1 ? locationIds[0] : undefined;
+  // Scope page.yardCode only when the entire Row52 roster has 1 yard;
+  // in multi-yard runs a 1-yard trailing group (20, 39, 58 yards) must still
+  // update sourceClaimedTotal and source-wide empty confirmation.
+  const onlyYardId = totalYards === 1 && locationIds.length === 1 ? locationIds[0] : undefined;
 
-  return singleYardId !== undefined ? { ...base, yardCode: String(singleYardId) } : base;
+  return onlyYardId !== undefined ? { ...base, yardCode: String(onlyYardId) } : base;
 }
 
 function parseDirectorySkip(key: string): number {
@@ -400,6 +422,14 @@ function chunkLocationIds(ids: readonly number[]): readonly (readonly number[])[
   }
 
   return chunks;
+}
+
+function isGroupCountSatisfied(group: Row52GroupState): boolean {
+  if (group.totalCount === null) return false;
+
+  if (group.totalCount === 0) return group.rowsRead === 0;
+
+  return group.rowsRead > 0 && group.totalCount - group.rowsRead <= GROUP_LIVE_DRIFT_TOLERANCE;
 }
 
 export function createRow52Source(options?: {
@@ -499,8 +529,10 @@ export function createRow52Source(options?: {
           completed: false,
         }));
 
+        const totalYards = sortedLocations.length;
+
         const nextPages = groups.map((group) =>
-          vehiclePageRequest(group.index, 0, group.locationIds),
+          vehiclePageRequest(group.index, 0, group.locationIds, totalYards),
         );
 
         return {
@@ -522,6 +554,11 @@ export function createRow52Source(options?: {
       }
 
       const decoded = decodeVehiclesResponse(body.body);
+
+      if (skip === 0 && decoded["@odata.count"] === undefined) {
+        throw new Error(`Row52 vehicle group ${groupIndex} page skip=0 omitted @odata.count.`);
+      }
+
       const totalCount = group.totalCount ?? decoded["@odata.count"] ?? null;
       const rowsRead = group.rowsRead + decoded.value.length;
       const followingSkip = skip + VEHICLE_PAGE_SIZE;
@@ -529,6 +566,31 @@ export function createRow52Source(options?: {
       const groupComplete =
         decoded.value.length < VEHICLE_PAGE_SIZE ||
         (totalCount !== null && followingSkip >= totalCount);
+
+      const updatedGroup: Row52GroupState = {
+        ...group,
+        totalCount,
+        rowsRead,
+        completed: groupComplete,
+      };
+
+      if (groupComplete) {
+        if (totalCount === null) {
+          throw new Error(`Row52 vehicle group ${groupIndex} completed without @odata.count.`);
+        }
+
+        if (totalCount > 0 && rowsRead === 0) {
+          throw new Error(
+            `Row52 vehicle group ${groupIndex} returned 0 rows against @odata.count ${totalCount}.`,
+          );
+        }
+
+        if (totalCount - rowsRead > GROUP_LIVE_DRIFT_TOLERANCE) {
+          throw new Error(
+            `Row52 vehicle group ${groupIndex} ended early: read ${rowsRead} rows against @odata.count ${totalCount}.`,
+          );
+        }
+      }
 
       const cars: Engine.RawRowObservation<Row52VehicleRow>[] = [];
 
@@ -538,7 +600,7 @@ export function createRow52Source(options?: {
         if (location === undefined) continue;
 
         const canonicalVin =
-          vehicle.vin !== null ? Engine.inventoryVin(vehicle.vin, String(vehicle.year)) : null;
+          vehicle.vin !== null ? resolveRow52Vin(vehicle.vin, vehicle.year) : null;
 
         cars.push({
           yardCode: String(location.id),
@@ -566,17 +628,11 @@ export function createRow52Source(options?: {
       }
 
       const nextGroups = ctx.state.groups.map((existing) =>
-        existing.index === groupIndex
-          ? { ...existing, totalCount, rowsRead, completed: groupComplete }
-          : existing,
+        existing.index === groupIndex ? updatedGroup : existing,
       );
 
       const allGroupsCompleted = nextGroups.every((g) => g.completed);
-
-      const allGroupsAccounted = nextGroups.every(
-        (g) => g.totalCount !== null && (g.totalCount === 0 || g.rowsRead > 0),
-      );
-
+      const allGroupsAccounted = nextGroups.every(isGroupCountSatisfied);
       const knownSourceTotal = nextGroups.reduce((sum, g) => sum + (g.totalCount ?? 0), 0);
       const hasAnyKnownTotal = nextGroups.some((g) => g.totalCount !== null);
 
@@ -589,6 +645,16 @@ export function createRow52Source(options?: {
             ? { scope: "yard", count: knownSourceTotal }
             : undefined;
 
+      const singleTrailingYardId =
+        page.yardCode === undefined && group.locationIds.length === 1
+          ? group.locationIds[0]
+          : undefined;
+
+      const yardClaimedTotals =
+        singleTrailingYardId !== undefined && totalCount !== null
+          ? { [String(singleTrailingYardId)]: totalCount }
+          : undefined;
+
       const singleYardConfirmedEmpty =
         page.yardCode !== undefined && totalCount === 0 && decoded.value.length === 0;
 
@@ -600,15 +666,18 @@ export function createRow52Source(options?: {
           ? { kind: "confirmed-empty" }
           : undefined;
 
+      const totalYards = Object.keys(ctx.state.locations).length;
+
       const next = groupComplete
         ? undefined
-        : [vehiclePageRequest(groupIndex, followingSkip, group.locationIds)];
+        : [vehiclePageRequest(groupIndex, followingSkip, group.locationIds, totalYards)];
 
       return {
         cars,
         next,
         nextPlacement: next !== undefined ? "front" : undefined,
         claimedTotal,
+        yardClaimedTotals,
         empty,
         state: {
           ...ctx.state,
@@ -636,13 +705,14 @@ export function createRow52Source(options?: {
         );
       }
 
+      const rawVin = row.vin.trim();
       const make = Engine.normalizeCanonicalMake(rawMake);
-      const vin = Engine.inventoryVin(row.vin, String(row.year));
+      const vin = resolveRow52Vin(rawVin, row.year);
 
       if (vin === null) {
         return Engine.VehicleResult.rejected("Invalid VIN.", undefined, {
           stockNumber: row.barCodeNumber || null,
-          partialVin: row.vin,
+          partialVin: rawVin,
           year: row.year,
           make,
           model,
@@ -669,7 +739,7 @@ export function createRow52Source(options?: {
         section: null,
         row: row.row || null,
         space: row.slot || null,
-        detailsUrl: `${ROW52_WEB}/Vehicle/Index/${vin}`,
+        detailsUrl: `${ROW52_WEB}/Vehicle/Index/${rawVin}`,
         partsUrl: row.partsPricingUrl,
         pricesUrl: row.partsPricingUrl,
         engine: row.engine ?? null,
