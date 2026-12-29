@@ -1,12 +1,16 @@
-import { readSiteCatalog } from "./src/site-catalog.ts";
+import { readCachedSiteCatalog, r2SiteCatalogStore } from "./src/site-catalog-cache.ts";
 import { join } from "node:path";
 import { buyerTelemetry } from "./alchemy.telemetry.ts";
+import * as Cloudflare from "alchemy/Cloudflare";
 import * as Command from "alchemy/Command";
-import { fromEffect } from "alchemy/Output";
+import * as Output from "alchemy/Output";
 import { Stage } from "alchemy/Stage";
 import { PgClient } from "@effect/sql-pg";
+import { dashboardAssets } from "./src/infrastructure/dashboard-assets-bucket.ts";
 import { storeMakeBuildInput } from "./src/make-build-input.ts";
-import { Config, Deferred, Duration, Effect, Exit, Option } from "effect";
+import { Config, Context, Deferred, Duration, Effect, Exit, Option } from "effect";
+
+class SiteCatalogBucket extends Context.Service<SiteCatalogBucket, string>()("SiteCatalogBucket") {}
 
 export const memoizeSiteEnvironment = <A, E, R>(
   build: Effect.Effect<A, E, R>,
@@ -59,7 +63,9 @@ const buildSiteEnvironment = Effect.gen(function* () {
     connectRetries: 3,
   });
 
-  const catalog = yield* readSiteCatalog.pipe(Effect.provide(origin));
+  const { accountId } = yield* yield* Cloudflare.CloudflareEnvironment;
+  const store = r2SiteCatalogStore(accountId, yield* SiteCatalogBucket);
+  const catalog = yield* readCachedSiteCatalog(yield* Stage, store).pipe(Effect.provide(origin));
 
   const telemetry = yield* buyerTelemetry;
 
@@ -96,6 +102,8 @@ export const marketingSite = Effect.gen(function* () {
     cwd: "../../..",
     command: "bun run build:site",
     outdir: "apps/hosted/cloud/.generated/site",
-    env: fromEffect(siteEnvironment),
+    env: (yield* dashboardAssets).bucketName.pipe(
+      Output.mapEffect((b) => siteEnvironment.pipe(Effect.provideService(SiteCatalogBucket, b))),
+    ),
   });
 }).pipe(Effect.orDie);
