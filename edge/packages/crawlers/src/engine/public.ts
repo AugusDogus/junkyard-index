@@ -38,6 +38,13 @@ export {
   type SelectOptionsResult,
 } from "./html-table.ts";
 
+export {
+  readBoundedPdfPages,
+  type BoundedPdfOptions,
+  type BoundedPdfPage,
+  type PdfFontWidths,
+} from "./pdf.ts";
+
 export type { AcceptedYard, KeptYard, YardOutcome };
 
 export type IngestionDay = `${number}-${number}-${number}`;
@@ -55,7 +62,7 @@ export function documentedOverride<T>(value: T, reason: string): DocumentedOverr
   return { value, reason };
 }
 
-export type UserAgentProfile = "browser" | "bot";
+export type UserAgentProfile = "browser" | "bot" | "mozilla-minimal";
 
 export type RealVinConflictPolicy = "first-wins" | "quarantine-on-identity-mismatch";
 
@@ -204,8 +211,15 @@ export const PageRequest = Schema.Struct({
   contentType: opt(Schema.Literals(["application/json", "application/x-www-form-urlencoded"])),
   body: opt(Schema.String),
   extraHeaders: opt(Schema.Record(Schema.String, Schema.String)),
-  expectedMime: Schema.Literals(["text/html", "application/json", "application/xml", "image/*"]),
-  userAgentProfile: opt(Schema.Literals(["browser", "bot"])),
+  expectedMime: Schema.Literals([
+    "text/html",
+    "text/csv",
+    "application/json",
+    "application/xml",
+    "application/pdf",
+    "image/*",
+  ]),
+  userAgentProfile: opt(Schema.Literals(["browser", "bot", "mozilla-minimal"])),
   allowedStatuses: opt(Schema.Array(Schema.Int)),
   retryableStatuses: opt(Schema.Array(Schema.Int)),
   deferrableStatuses: opt(Schema.Array(Schema.Int)),
@@ -239,6 +253,7 @@ export interface PageBody {
   readonly contentType: string | null;
   readonly bytes: number;
   readonly body: string;
+  readonly rawBytes?: Uint8Array | undefined;
   readonly stream?: PageBodyStream | undefined;
 }
 
@@ -270,6 +285,8 @@ export const PageBody = {
   },
 
   readText: (page: PageBody): string => page.body,
+
+  readBytes: (page: PageBody): Uint8Array => page.rawBytes ?? new TextEncoder().encode(page.body),
 } as const;
 
 export interface UnreadableSlice {

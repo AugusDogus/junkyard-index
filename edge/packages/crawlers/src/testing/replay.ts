@@ -77,6 +77,7 @@ export interface RecordedPageEnvelope {
 export interface RecordedPageEntry {
   readonly envelope: RecordedPageEnvelope;
   readonly bodyText: string;
+  readonly bodyBytes?: Uint8Array | undefined;
 }
 
 export interface RecordedRun {
@@ -196,6 +197,13 @@ export function recordedRunFromBundles(bundles: readonly Uint8Array[]): Recorded
 
       if (h.ageSeconds !== null && !("age" in headers)) headers.age = String(h.ageSeconds);
 
+      const ctLower = (h.contentType ?? headers["content-type"] ?? "").toLowerCase();
+
+      const isBinary =
+        ctLower.startsWith("application/pdf") ||
+        ctLower.startsWith("application/octet-stream") ||
+        ctLower.startsWith("image/");
+
       return {
         envelope: {
           version: 1,
@@ -206,7 +214,8 @@ export function recordedRunFromBundles(bundles: readonly Uint8Array[]): Recorded
           request: { method: h.method, url: h.url, requestBody: h.requestBody },
           response: { status: h.status, finalUrl: h.finalUrl, headers, truncated: false },
         },
-        bodyText: dec.decode(body),
+        bodyText: isBinary ? "" : dec.decode(body),
+        bodyBytes: isBinary ? body : undefined,
       };
     }),
   };
@@ -247,10 +256,13 @@ function createStrictRecordedFetch(recording: RecordedRun, onServe: () => void):
       throw new Error(`Strict replay miss: no remaining recorded response for ${method} ${url}.`);
     }
 
-    const res = new Response(next.bodyText, {
-      status: next.envelope.response.status,
-      headers: new Headers(next.envelope.response.headers),
-    });
+    const res = new Response(
+      next.bodyBytes !== undefined ? new Uint8Array(next.bodyBytes) : next.bodyText,
+      {
+        status: next.envelope.response.status,
+        headers: new Headers(next.envelope.response.headers),
+      },
+    );
 
     if (next.envelope.response.finalUrl !== url) {
       Object.defineProperty(res, "url", { value: next.envelope.response.finalUrl });
