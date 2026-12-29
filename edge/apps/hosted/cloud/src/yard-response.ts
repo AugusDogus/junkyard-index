@@ -5,16 +5,18 @@ import { YardPathRedirect } from "@junkyard-index/inventory/yard-path-redirect";
 import { renderYardView, type LocalYardBounty } from "@junkyard-index/marketing/yard-view";
 import { Clock, Effect, Option } from "effect";
 import { HttpServerResponse } from "effect/http";
-import { matchOpenBountiesForYard, readOpenBountyCandidatesOption } from "./bounties/yard-match.ts";
+import { createRecentOpenBounties, matchOpenBountiesForYard } from "./bounties/yard-match.ts";
 import { bodyTypesOf } from "./stand-ins.ts";
 import type { StoredYardContext } from "./yard/stored-context.ts";
-import {
-  createYardSnapshots,
-  type SnapshotReader,
-  type YardSnapshots,
-} from "./yard-snapshots/reader.ts";
+import { createYardSnapshots, type SnapshotReader } from "./yard-snapshots/reader.ts";
 
-const isolateSnapshots = createYardSnapshots();
+/** What an isolate keeps between requests: finished values, never a read in progress. */
+export const createYardPageMemory = () => ({
+  snapshots: createYardSnapshots(),
+  recentOpenBounties: createRecentOpenBounties(),
+});
+
+const isolateMemory = createYardPageMemory();
 
 /** A hidden yard's page keeps its address and loses its cars. Null once it is too old to show. */
 function whileHidden(
@@ -45,7 +47,7 @@ export const readYardPage = Effect.fnUntraced(function* (
   path: string,
   route: NonNullable<ReturnType<typeof YardDetailRoute.parse>>,
   mode: "canonical" | "redirect-metadata" = "canonical",
-  snapshots: YardSnapshots = isolateSnapshots,
+  { snapshots, recentOpenBounties }: ReturnType<typeof createYardPageMemory> = isolateMemory,
 ) {
   const index = yield* snapshots.readIndex(reader);
   const renamedTo = index.yards[route.yard] ? undefined : index.redirects[route.yard];
@@ -54,14 +56,14 @@ export const readYardPage = Effect.fnUntraced(function* (
 
   if (!entry) return HttpServerResponse.empty({ status: 404 });
 
-  const readCars =
-    entry.cars === null ? Effect.succeed(null) : snapshots.readCars(reader, entry.cars);
+  if (!entry.content) return HttpServerResponse.empty({ status: 503 });
+  const readCars = snapshots.readCars(reader, entry.content.cars);
 
   // An unknown make costs no car list. Every other read starts at once.
   const [taxonomy, stored, listedCars] = yield* Effect.all(
     [
       snapshots.readTaxonomy(reader, index.taxonomy),
-      snapshots.readContext(reader, entry.context),
+      snapshots.readContext(reader, entry.content.context),
       activeRoute.filter.kind === "yard" ? readCars : Effect.succeed(null),
     ],
     { concurrency: 3 },
@@ -87,11 +89,7 @@ export const readYardPage = Effect.fnUntraced(function* (
   if (redirecting && mode !== "redirect-metadata")
     return HttpServerResponse.empty({ status: 308, headers: { location: resolved.canonical } });
 
-  const cars = listedCars ?? (yield* readCars);
-
-  if (cars === null) return HttpServerResponse.empty({ status: 503 });
-
-  const { rows, bodyClasses } = cars;
+  const { rows, bodyClasses } = listedCars ?? (yield* readCars);
 
   // Its context was written while it was hidden, and it is not any more.
   const context =
@@ -131,7 +129,7 @@ export const readYardPage = Effect.fnUntraced(function* (
   let localBounties: readonly LocalYardBounty[] = [];
 
   if (!context.yard.dormant) {
-    const candidates = yield* readOpenBountyCandidatesOption;
+    const candidates = yield* recentOpenBounties(now);
 
     if (Option.isSome(candidates)) {
       localBounties = matchOpenBountiesForYard(

@@ -22,19 +22,22 @@ export const readSnapshotHealth = Effect.fnUntraced(function* (
   now: number,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const { committedAt } = yield* readIndex(reader);
+  const { committedAt, stuck } = yield* readIndex(reader);
 
   const [{ since }] = yield* Schema.decodeUnknownEffect(Waiting)(
     yield* sql`SELECT min(committed_at)::float8 AS since FROM inventory.crawl_publication
       WHERE committed_at > ${committedAt}`,
   );
 
-  const minutesBehind = since === null ? 0 : Math.max(0, Math.floor((now - since) / minute));
+  // A yard that could not be stored counts from the first publication it missed.
+  const oldest = Math.min(since ?? now, now, ...stuck.map((yard) => yard.since));
+  const minutesBehind = Math.floor((now - oldest) / minute);
 
   return {
     fresh: minutesBehind < snapshotsStaleAfterMinutes,
     staleAfterMinutes: snapshotsStaleAfterMinutes,
     minutesBehind,
+    stuckYards: stuck.length,
     currentAsOf: new Date(committedAt).toISOString(),
   };
 });

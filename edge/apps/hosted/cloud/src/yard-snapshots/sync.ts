@@ -1,16 +1,17 @@
+import { effectiveLastSeenAtSql } from "@junkyard-index/inventory/effective-last-seen";
 import { PublishedVehicle } from "@junkyard-index/inventory/published-vehicle";
 import { YardPathRedirect } from "@junkyard-index/inventory/yard-path-redirect";
-import { DAY_MS } from "@junkyard-index/inventory/yard-freshness";
-import { Clock, Effect, Option, Schema } from "effect";
+import { Cause, Clock, Effect, Option, Schema, Semaphore } from "effect";
 import { SqlClient } from "effect/sql";
 import { readSearchVisibility } from "../search-visibility.ts";
 import { readBodyClasses } from "../stand-ins.ts";
 import { StoredYardContext } from "../yard/stored-context.ts";
 import { listingFields, YardSnapshotFormat, type SnapshotIndex } from "./format.ts";
+import { cleanUp, pack, unpack, versionedKey } from "./objects.ts";
 import type { SnapshotReader } from "./reader.ts";
 
-/** Longer than any page render that could still be holding the index that named an object. */
-const RETIRED_FOR_MS = DAY_MS;
+/** How often a yard that could not be stored is tried again while nothing else changes. */
+const RETRY_STUCK_MS = 10 * 60_000;
 
 export interface SnapshotStore extends SnapshotReader {
   readonly head: (key: string) => Effect.Effect<string | null, unknown>;
@@ -21,30 +22,37 @@ export interface SnapshotStore extends SnapshotReader {
     bytes: Uint8Array,
     etag: string | null,
   ) => Effect.Effect<boolean, unknown>;
+  /** Takes at most 1,000 keys. */
   readonly remove: (keys: readonly string[]) => Effect.Effect<void, unknown>;
 }
 
+class YardNotStored extends Schema.TaggedError<YardNotStored>()("YardNotStored", {
+  message: Schema.String,
+}) {}
+
 const clock = Schema.NullOr(Schema.Finite);
 
-const YardRows = Schema.Array(
-  Schema.Struct({
-    path: Schema.String,
-    source: Schema.NonEmptyString,
-    code: Schema.NonEmptyString,
-    context: StoredYardContext,
-    lastPublishedAt: clock,
-    yardUpdatedAt: clock,
-    lastDepartedAt: clock,
-  }),
-);
+const YardRow = Schema.Struct({
+  path: Schema.String,
+  source: Schema.NonEmptyString,
+  code: Schema.NonEmptyString,
+  // Decoded with the yard's cars, so one yard this release cannot read stops only itself.
+  context: Schema.Unknown,
+  marker: Schema.String,
+  lastPublishedAt: clock,
+  yardUpdatedAt: clock,
+});
 
+const decodeContext = Schema.decodeUnknownEffect(StoredYardContext);
 const CarRows = Schema.Array(Schema.Struct({ car: Schema.Array(Schema.Json) }));
 const PathRows = Schema.Array(Schema.Struct({ from: Schema.String, to: Schema.String }));
 
 /** A yard confirmed after its context was written shows the later time. */
-function confirmed(row: (typeof YardRows.Type)[number]): typeof StoredYardContext.Type {
-  const { context } = row;
-  const latest = Math.max(row.lastPublishedAt ?? 0, row.yardUpdatedAt ?? 0);
+function confirmed(
+  context: typeof StoredYardContext.Type,
+  { lastPublishedAt, yardUpdatedAt }: typeof YardRow.Type,
+): typeof StoredYardContext.Type {
+  const latest = Math.max(lastPublishedAt ?? 0, yardUpdatedAt ?? 0);
 
   if (
     latest <= 0 ||
@@ -66,43 +74,45 @@ function confirmed(row: (typeof YardRows.Type)[number]): typeof StoredYardContex
   };
 }
 
-const markerOf = ({
-  context,
-  lastPublishedAt,
-  yardUpdatedAt,
-  lastDepartedAt,
-}: (typeof YardRows.Type)[number]) =>
-  JSON.stringify([
-    lastPublishedAt,
-    yardUpdatedAt,
-    lastDepartedAt,
-    context.yard.publishedAt,
-    context.checkedAt,
-    context.yard.count,
-  ]);
-
 const readYards = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
-  return yield* Schema.decodeUnknownEffect(YardRows)(
-    yield* sql`SELECT c.path, c.source, c.code, c.context,
-      (SELECT max(p.committed_at)::float8 FROM inventory.crawl_publication p
-        WHERE p.source=c.source AND p.yard=c.code) AS "lastPublishedAt",
-      (SELECT NULLIF(y.updated_at, 0)::float8 FROM inventory.yard y
-        WHERE y.source=c.source AND y.code=c.code) AS "yardUpdatedAt",
-      (SELECT max(d.departed_at)::float8 FROM inventory.vehicle_departure d
-        WHERE d.source=c.source AND d.location_code=c.code) AS "lastDepartedAt"
-      FROM inventory.current_yard_context c ORDER BY c.path COLLATE "C"`,
+  return yield* Schema.decodeUnknownEffect(Schema.Array(YardRow))(
+    yield* sql`SELECT path, source, code, context, "lastPublishedAt", "yardUpdatedAt",
+      jsonb_build_array("lastPublishedAt", "yardUpdatedAt", "lastDepartedAt",
+        context #> '{yard,publishedAt}', context->'checkedAt', context #> '{yard,count}')::text AS marker
+      FROM (
+        SELECT c.path, c.source, c.code, c.context,
+          (SELECT max(p.committed_at)::float8 FROM inventory.crawl_publication p
+            WHERE p.source=c.source AND p.yard=c.code) AS "lastPublishedAt",
+          (SELECT NULLIF(y.updated_at, 0)::float8 FROM inventory.yard y
+            WHERE y.source=c.source AND y.code=c.code) AS "yardUpdatedAt",
+          (SELECT max(d.departed_at)::float8 FROM inventory.vehicle_departure d
+            WHERE d.source=c.source AND d.location_code=c.code) AS "lastDepartedAt"
+        FROM inventory.current_yard_context c
+      ) yards ORDER BY path COLLATE "C"`,
   );
 });
 
-const readCars = Effect.fnUntraced(function* (source: string, code: string) {
+const readCars = Effect.fnUntraced(function* (
+  { source, code }: typeof YardRow.Type,
+  lastSeenPerYard: boolean,
+) {
   const sql = yield* SqlClient.SqlClient;
-  const columns = sql.csv(listingFields.map((field) => sql`${sql(field)}`));
+
+  const columns = sql.csv(
+    listingFields.map((field) =>
+      field === "last_seen_at" && lastSeenPerYard
+        ? effectiveLastSeenAtSql(sql, "v", "y")
+        : sql`v.${sql(field)}`,
+    ),
+  );
 
   const found = yield* Schema.decodeUnknownEffect(CarRows)(
-    yield* sql`SELECT json_build_array(${columns}) AS car FROM inventory.vehicle
-      WHERE source=${source} AND location_code=${code} AND missing_since_at IS NULL ORDER BY vin`,
+    yield* sql`SELECT json_build_array(${columns}) AS car FROM inventory.vehicle v
+      LEFT JOIN inventory.yard y ON (y.source, y.code) = (v.source, v.location_code)
+      WHERE v.source=${source} AND v.location_code=${code} AND v.missing_since_at IS NULL
+      ORDER BY v.vin`,
   );
 
   const rows = yield* YardSnapshotFormat.decodeRows(
@@ -159,7 +169,7 @@ const readPrior = Effect.fnUntraced(function* (store: SnapshotStore) {
 
   // An index this code cannot read is rebuilt from the database, like a missing one.
   const index = bytes
-    ? yield* YardSnapshotFormat.unpack(bytes).pipe(
+    ? yield* unpack(bytes).pipe(
         Effect.flatMap(YardSnapshotFormat.decodeIndex),
         Effect.option,
         Effect.map(Option.getOrNull),
@@ -172,18 +182,27 @@ const readPrior = Effect.fnUntraced(function* (store: SnapshotStore) {
 const keysOf = (index: SnapshotIndex) =>
   new Set([
     index.taxonomy,
-    ...Object.values(index.yards).flatMap(({ context, cars }) =>
-      cars === null ? [context] : [context, cars],
+    ...Object.values(index.yards).flatMap(({ content }) =>
+      content ? [content.context, content.cars] : [],
     ),
   ]);
 
+const Head = Schema.Tuple([
+  Schema.Struct({
+    revision: Schema.String,
+    committedAt: Schema.Finite,
+    lastSeenPerYard: Schema.Boolean,
+  }),
+]);
+
 type SnapshotSync =
   | { readonly status: "busy" | "current" | "superseded" }
-  | { readonly status: "published"; readonly yards: number; readonly skipped: readonly string[] };
+  | { readonly status: "published"; readonly yards: number; readonly stuck: readonly string[] };
 
 /**
  * Makes the stored snapshots match the last committed publication. It compares rather than
- * listens, so a run that failed or never happened is repaired by the next one.
+ * listens, so a run that failed or never happened is repaired by the next one. A yard that
+ * cannot be stored keeps its last version and does not hold up the others.
  */
 export const syncYardSnapshots = Effect.fnUntraced(function* (
   store: SnapshotStore,
@@ -209,29 +228,39 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
       const { etag, index: prior } = yield* readPrior(store);
 
       // The row version also changes when a repair rewrites the directory at the same commit time.
-      const [{ revision, committedAt }] = yield* Schema.decodeUnknownEffect(
-        Schema.Tuple([Schema.Struct({ revision: Schema.String, committedAt: Schema.Finite })]),
-      )(
+      const [{ revision, committedAt, lastSeenPerYard }] = yield* Schema.decodeUnknownEffect(Head)(
         yield* sql`SELECT concat_ws(':', p.captured_at, n.committed_at, n.xmin) AS revision,
-            coalesce(n.committed_at, p.captured_at)::float8 AS "committedAt"
+            coalesce(n.committed_at, p.captured_at)::float8 AS "committedAt",
+            (SELECT count(*) = 2 FROM pg_attribute WHERE NOT attisdropped AND (attrelid, attname) IN (
+              ('inventory.yard'::regclass, 'last_seen_at'),
+              ('inventory.vehicle'::regclass, 'kept_last_seen_at'))) AS "lastSeenPerYard"
           FROM inventory.yard_page_publication p LEFT JOIN inventory.native_yard_directory n USING(singleton)`,
       );
 
-      const { isYardHidden } = yield* readSearchVisibility(now);
+      // Without an answer every yard keeps the one it had, as the page itself used to do.
+      const visibility = yield* sql.withTransaction(readSearchVisibility(now)).pipe(
+        Effect.tapCause((cause) => Effect.logError("Could not read which yards are hidden", cause)),
+        Effect.option,
+      );
+
+      const isHidden = (yard: { source: string; code: string }, before: boolean) =>
+        Option.match(visibility, {
+          onNone: () => before,
+          onSome: ({ isYardHidden }) => isYardHidden(yard.source, yard.code),
+        });
 
       if (
         scope === "changed" &&
         prior?.revision === revision &&
-        Object.values(prior.yards).every(
-          (yard) => yard.hidden === isYardHidden(yard.source, yard.code),
-        )
+        (prior.stuck.length === 0 || now - prior.syncedAt < RETRY_STUCK_MS) &&
+        Object.values(prior.yards).every((yard) => yard.hidden === isHidden(yard, yard.hidden))
       )
         return { status: "current" } satisfies SnapshotSync;
 
       const put = Effect.fnUntraced(function* (folder: string, text: string, known: string | null) {
-        const key = YardSnapshotFormat.versionedKey(folder, text, known, now);
+        const key = versionedKey(YardSnapshotFormat.folder(folder), text, known, now);
 
-        if (key !== known) yield* store.write(key, YardSnapshotFormat.pack(text));
+        if (key !== known) yield* store.write(key, pack(text));
 
         return key;
       });
@@ -241,83 +270,119 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
       )(yield* sql`SELECT taxonomy::text AS taxonomy FROM inventory.current_yard_taxonomy`);
 
       const rows = yield* readYards;
-      const skipped: string[] = [];
+      const since = new Map(prior?.stuck.map((yard) => [yard.path, yard.since]));
+      const stuck: SnapshotIndex["stuck"][number][] = [];
+      const oneRead = yield* Semaphore.make(1);
       let changed = 0;
+
+      // A savepoint per yard: a query that fails would otherwise end the whole transaction.
+      const readOne = (row: typeof YardRow.Type) =>
+        oneRead.withPermit(sql.withTransaction(readCars(row, lastSeenPerYard)));
+
+      const storeYard = Effect.fnUntraced(function* (
+        row: typeof YardRow.Type,
+        known: SnapshotIndex["yards"][string] | null,
+      ) {
+        const context = yield* decodeContext(row.context);
+        let cars = known?.content?.cars ?? null;
+
+        if (scope === "all" || cars === null || known?.marker !== row.marker) {
+          const read = yield* readOne(row);
+
+          // Only a write outside the publish step can do this.
+          if (context.yard.dormant === null && read.rows.length !== context.yard.count)
+            return yield* new YardNotStored({
+              message: `The yard lists ${read.rows.length} cars and its publication counted ${context.yard.count}.`,
+            });
+
+          cars = yield* put(
+            YardSnapshotFormat.carsFolder(row.source, row.code),
+            YardSnapshotFormat.encodeCars(read),
+            cars,
+          );
+          changed += 1;
+        }
+
+        return {
+          cars,
+          context: yield* put(
+            "context",
+            JSON.stringify(confirmed(context, row)),
+            known?.content?.context ?? null,
+          ),
+        };
+      });
 
       // One SQL connection reads the yards in turn while finished ones upload. Two at a time,
       // because a large yard is tens of megabytes before it is packed.
       const yards = yield* Effect.forEach(
         rows,
         Effect.fnUntraced(function* (row) {
-          const { path, source, code } = row;
-          const known = prior?.yards[path];
-          const same = known?.source === source && known.code === code ? known : null;
-          const hidden = isYardHidden(source, code);
-          const marker = markerOf(row);
-          let cars = same?.cars ?? null;
+          const { path, source, code, marker } = row;
+          const before = prior?.yards[path];
+          const known = before?.source === source && before.code === code ? before : null;
+          const hidden = isHidden(row, known?.hidden ?? false);
 
-          if (scope === "all" || cars === null || same?.marker !== marker) {
-            const read = yield* readCars(source, code);
+          const content = yield* storeYard(row, known).pipe(
+            Effect.catchCause((cause) => {
+              if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+              stuck.push({ path, since: since.get(path) ?? committedAt });
 
-            // Only a write outside the publish step can do this. Keep the last whole version.
-            if (row.context.yard.dormant === null && read.rows.length !== row.context.yard.count) {
-              skipped.push(path);
-
-              if (same) return [path, { ...same, hidden }] as const;
-            } else {
-              cars = yield* put(
-                YardSnapshotFormat.carsFolder(source, code),
-                YardSnapshotFormat.encodeCars(read),
-                cars,
-              );
-              changed += 1;
-            }
-          }
-
-          const context = yield* put(
-            "context",
-            JSON.stringify(confirmed(row)),
-            same?.context ?? null,
+              return Effect.logError("A yard could not be stored and keeps its last version", {
+                source,
+                code,
+                cause: Cause.pretty(cause).slice(0, 1_000),
+              }).pipe(Effect.as(null));
+            }),
           );
 
-          return [path, { source, code, marker, hidden, context, cars }] as const;
+          return [
+            path,
+            content
+              ? { source, code, marker, hidden, content }
+              : {
+                  source,
+                  code,
+                  marker: known?.marker ?? "",
+                  hidden,
+                  content: known?.content ?? null,
+                },
+          ] as const;
         }),
         { concurrency: 2 },
       );
 
-      const next = {
+      const index: SnapshotIndex = {
         revision,
         committedAt,
         taxonomy: yield* put("taxonomy", taxonomy, prior?.taxonomy ?? null),
         yards: Object.fromEntries(yards),
         redirects: yield* readRedirects(new Set(rows.map((row) => row.path))),
-        retired: [],
-      } satisfies SnapshotIndex;
-
-      const named = keysOf(next);
-      const unnamed = prior ? [...keysOf(prior)].filter((key) => !named.has(key)) : [];
-      const expired = prior?.retired.filter(({ at }) => now - at > RETIRED_FOR_MS) ?? [];
-
-      const index: SnapshotIndex = {
-        ...next,
-        retired: [
-          ...(prior?.retired.filter(({ at }) => now - at <= RETIRED_FOR_MS) ?? []),
-          ...unnamed.map((key) => ({ key, at: now })),
-        ],
+        stuck,
+        syncedAt: now,
       };
-
-      // Nothing has named these for a day, whichever run wins the swap.
-      if (expired.length > 0) yield* store.remove(expired.map(({ key }) => key));
 
       const swapped = yield* store.swap(
         YardSnapshotFormat.indexKey,
-        YardSnapshotFormat.pack(JSON.stringify(index)),
+        pack(JSON.stringify(index)),
         etag,
       );
 
-      return swapped
-        ? ({ status: "published", yards: changed, skipped } satisfies SnapshotSync)
-        : ({ status: "superseded" } satisfies SnapshotSync);
+      if (!swapped) return { status: "superseded" } satisfies SnapshotSync;
+
+      yield* cleanUp(
+        store,
+        YardSnapshotFormat.retiredKey,
+        prior ? keysOf(prior) : new Set(),
+        keysOf(index),
+        now,
+      );
+
+      return {
+        status: "published",
+        yards: changed,
+        stuck: stuck.map(({ path }) => path),
+      } satisfies SnapshotSync;
     }),
   );
 });

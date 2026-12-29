@@ -1,16 +1,9 @@
-import { createHash } from "node:crypto";
-import { gunzipSync, gzipSync } from "node:zlib";
 import { YardListingRow } from "@junkyard-index/inventory/yard-listing";
 import { Effect, Schema, Struct } from "effect";
 import { StoredYardContext, YardTaxon } from "../yard/stored-context.ts";
 
 /** Change the version with any change to what an object holds. The deploy fills the new prefix. */
 const PREFIX = "yard-snapshots/v1/";
-
-export class SnapshotUnavailable extends Schema.TaggedError<SnapshotUnavailable>()(
-  "SnapshotUnavailable",
-  { message: Schema.String },
-) {}
 
 const objectKey = Schema.NonEmptyString;
 
@@ -20,9 +13,8 @@ const SnapshotEntry = Schema.Struct({
   /** The publication clocks and count the cars were read at. */
   marker: Schema.String,
   hidden: Schema.Boolean,
-  context: objectKey,
-  /** Null when the yard's cars never matched its count, so the page has nothing safe to show. */
-  cars: Schema.NullOr(objectKey),
+  /** Null while no whole version of this yard has been stored, so its page answers 503. */
+  content: Schema.NullOr(Schema.Struct({ context: objectKey, cars: objectKey })),
 });
 
 /** The only object that is ever replaced. Everything it names is immutable. */
@@ -36,8 +28,9 @@ export const SnapshotIndex = Schema.Struct({
   yards: Schema.Record(Schema.String, SnapshotEntry),
   /** Every former yard path with a live yard, and that yard's path now. */
   redirects: Schema.Record(Schema.String, Schema.String),
-  /** Objects no index names any more, and when that happened. */
-  retired: Schema.Array(Schema.Struct({ key: objectKey, at: Schema.Finite })),
+  /** Yards still showing an older version, and the commit time of the first one they missed. */
+  stuck: Schema.Array(Schema.Struct({ path: Schema.String, since: Schema.Finite })),
+  syncedAt: Schema.Finite,
 });
 
 export type SnapshotIndex = typeof SnapshotIndex.Type;
@@ -84,20 +77,11 @@ const decodeCars = Effect.fnUntraced(function* (text: string) {
   return cars;
 });
 
-const digest = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 24);
-
-/** Content that has not changed keeps its key. A retired key never comes back, so it is safe to delete. */
-function versionedKey(folder: string, text: string, prior: string | null, now: number) {
-  const hash = digest(text);
-
-  return prior?.startsWith(PREFIX + folder + "/") && prior.endsWith(`-${hash}`)
-    ? prior
-    : `${PREFIX}${folder}/${now}-${hash}`;
-}
-
 export const YardSnapshotFormat = {
   indexKey: PREFIX + "index.json",
-  versionedKey,
+  /** Objects waiting to be deleted. No page reads it. */
+  retiredKey: PREFIX + "retired.json",
+  folder: (name: string) => PREFIX + name,
   carsFolder: (source: string, code: string) =>
     `cars/${encodeURIComponent(source)}/${encodeURIComponent(code)}`,
   encodeCars,
@@ -106,11 +90,4 @@ export const YardSnapshotFormat = {
   decodeIndex: Schema.decodeUnknownEffect(Schema.fromJsonString(SnapshotIndex)),
   decodeContext: Schema.decodeUnknownEffect(Schema.fromJsonString(StoredYardContext)),
   decodeTaxonomy: Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(YardTaxon))),
-  pack: (text: string) => Uint8Array.from(gzipSync(text)),
-  unpack: (bytes: Uint8Array) =>
-    Effect.try({
-      try: () => gunzipSync(bytes).toString("utf8"),
-      catch: () =>
-        new SnapshotUnavailable({ message: "A yard snapshot object is not valid gzip." }),
-    }),
 } as const;

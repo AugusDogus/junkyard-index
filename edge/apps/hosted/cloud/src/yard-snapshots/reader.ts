@@ -1,7 +1,8 @@
 import { RuntimeContext } from "alchemy";
 import type { R2 } from "alchemy/Cloudflare";
 import { Effect } from "effect";
-import { SnapshotUnavailable, YardSnapshotFormat } from "./format.ts";
+import { YardSnapshotFormat } from "./format.ts";
+import { SnapshotUnavailable, unpack } from "./objects.ts";
 
 export interface SnapshotReader {
   readonly read: (key: string) => Effect.Effect<Uint8Array | null, unknown>;
@@ -23,7 +24,7 @@ const readText = Effect.fnUntraced(function* (reader: SnapshotReader, key: strin
       message: `Yard snapshot object ${key} is missing. The next sync rebuilds a missing index; check the snapshot Worker if this persists.`,
     });
 
-  return yield* YardSnapshotFormat.unpack(bytes);
+  return yield* unpack(bytes);
 });
 
 /**
@@ -62,5 +63,3 @@ export const createYardSnapshots = () => ({
   // Up to 12,000 cars each, in an isolate with 128 MB.
   readCars: kept(2, YardSnapshotFormat.decodeCars),
 });
-
-export type YardSnapshots = ReturnType<typeof createYardSnapshots>;
