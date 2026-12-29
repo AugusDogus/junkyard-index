@@ -1,57 +1,50 @@
 # Junkyard Index
 
-Salvage yard vehicle search aggregator built with Next.js 16, TypeScript, Turso (libSQL), Algolia, tRPC, and Drizzle ORM.
+Salvage yard vehicle search. The live site is `edge/`: Cloudflare Workers, PlanetScale Postgres and R2, deployed with Alchemy. The repository root holds the older crawler code that `edge/` still runs.
 
-## Development environment instructions
+## Layout
 
-### Required secrets
+- `edge/apps/marketing`: the public pages, built with Astro.
+- `edge/apps/hosted/cloud`: the Workers, database migrations and deploy scripts. `web/` holds search, settings and sign-in.
+- `edge/packages`: shared inventory, search and crawler code. New crawler sources go in `edge/packages/crawlers`.
+- `src/server/ingestion`, with a few files in `src/lib` and `schema.ts`: the older per-source crawlers. They are being moved to `edge/packages/crawlers`, source by source.
+- `scripts/ingestion-container`: the crawler container's server, bundle and Dockerfile.
+- `scripts/ingestion-http-worker`: the same crawlers bundled as a Worker, for sources that need only HTTP.
+- `scripts/boat-reader`: the browser machine that reads some protected yards (`docs/runbooks/boat-reader.md`).
 
-All required environment variables are injected as secrets (see `src/env.js` for the full schema). The app uses `@t3-oss/env-nextjs` with Zod validation — if any required var is missing the dev server will crash on startup. Set `SKIP_ENV_VALIDATION=1` to bypass validation, but the app will error at runtime for any page that touches the DB or external services.
+`edge/` and the root each have their own `package.json` and `bun.lock`. Install both.
 
-### T3 Code worktree setup
+## Checks
 
-- Import `Setup Worktree` from `t3.json` once in T3 Code's project Actions and enable automatic worktree setup. It installs dependencies and links the primary checkout's ignored environment files into new worktrees.
-
-### Running the dev server
-
-```sh
-portless # preferred: branch-scoped HTTPS URL such as https://my-branch.junkyard-index.localhost
-```
-
-- Always use Portless for local browser QA and authentication unless the user explicitly asks for a raw port. It sets `PORTLESS_URL`, avoids collisions, and gives Better Auth and OAuth a stable origin.
-- `t3.json` exposes the same command as the `Dev Server` action.
-- Use the exact URL printed by Portless for browser navigation. Do not substitute `localhost:<port>`.
-- `bun run dev` is only the raw fallback and runs `next dev --turbo` directly.
-- The homepage queries the Turso database for live stats; it will 500 if the DB is unreachable or the schema is not pushed.
-
-### Lint / Format / Typecheck / Test
+In `edge/`:
 
 ```
-bun run lint         # oxlint .
-bun run format:check # oxfmt --check .
-bun run typecheck    # tsc --noEmit
-bun test src         # bun test runner — all unit/integration tests
+bun install --frozen-lockfile
+bun run check:static # types, lint, format, boundaries, unused code and the site build
+bun run test
 ```
 
-- `bun run check` combines lint + typecheck in one command.
-- Tests do not require env vars or a running database.
-- `format:check` currently reports 39 files with formatting issues; these are pre-existing.
+At the root, for the crawler:
 
-### Database
+```
+bun install --frozen-lockfile
+bun run check        # oxlint and tsc
+bun test src
+bun test scripts/ingestion-container scripts/ingestion-http-worker
+bun test tests/browser # needs Chromium, see tests/browser/README.md
+```
 
-- Uses Turso (remote libSQL) via `drizzle-orm/libsql/web`. The client in `src/lib/db.ts` uses the **HTTP** transport (`@libsql/client/web`).
-- Schema is defined in `schema.ts` at the repo root.
-- Schema changes ship only as generated migrations (`bun run db:generate`). Production and preview builds apply them with `db:migrate` before `next build` (`scripts/vercel-build.ts`). There is no `db:push`: it changes the database outside the journal, so later migrations no longer match it.
-- **Expand, then contract.** Old and new deployments share the database during a rollout, and workflow runs stay pinned to the deployment that started them. A migration may only add: tables, nullable or defaulted columns, and indexes. Drop or rename a column or table in a later PR, once no live deployment reads or writes it and no workflow run from an older deployment is still running. To change what a column means, add a new column instead of rewriting the old one.
-- **Journal order.** `src/server/migration-journal.test.ts` requires each entry's `idx` to match its position, `when` to strictly increase, a `.sql` file per entry, and an unbroken snapshot `prevId` chain. The libSQL migrator silently skips an entry whose `when` is not after the newest applied migration. When two branches each add a migration, regenerate the one that merges second on top of the other, so it gets the next `idx`, a later `when` and the right `prevId`.
-- Make and model pages (`/cars`, its makes and models, and their sitemap) read the `inventory_snapshot` table, never aggregate `vehicle` themselves; yard lists read `yard_inventory`, and state pages count new arrivals from `state_recent_arrival`, which ingestion rebuilds with `yard_inventory`. Deploys store the snapshot after migrating and each ingestion pass refreshes it. Against a fresh database, or one whose vehicles were loaded after migrating, run `bun run inventory:project` once (`--force` if the snapshot is already stored); it reads every vehicle, about a minute, and also rebuilds `state_recent_arrival`.
+Tests block outside network access and need no environment variables. `bun run format:check` at the root reports files that were already unformatted, so check only the files you changed.
 
-### Key gotchas
+## Releases
+
+- A push to `main` deploys the site. The crawler deploys too when its bundle or build inputs changed (`edge/apps/hosted/cloud/scripts/ingestion-changed.ts`). Each pull request gets a preview.
+- Deploys do not run database migrations. Migrations live in `edge/apps/hosted/cloud/src/migrations` and are applied with `bun run migrate` in `edge/apps/hosted/cloud`.
+- Old and new code share the database during a release, so a migration only adds. Drop or rename in a later pull request, once nothing live uses the old column or table.
+
+## Gotchas
 
 - **Cloudflare Workers concurrency (PR #1310):** NEVER wait on another request's in-flight `Promise` or Effect `Deferred` (such as the removed `createSingleflight`) inside a Cloudflare Worker. In `workerd`, I/O belongs to the request context that started it; cross-request waits interact with Alchemy `AsyncLocalStorage` and client aborts to trigger 20s hangs and 503s. Share only finished immutable values in a small per-isolate LRU `Map` (each request owns 100% of its I/O), and verify concurrency bursts in real `workerd` or on a Cloudflare preview rather than Bun/Node tests alone.
-- The `next.config.js` imports `./src/env.js` at the top level, so env validation runs on every `next build`/`next dev` unless `SKIP_ENV_VALIDATION=1` is set.
-- Port 3000 can get stuck if a previous dev server wasn't cleanly shut down; delete `.next/dev/lock` and kill stale node processes if you see "is another instance of next dev running?".
-- The Algolia search on `/search` requires valid `NEXT_PUBLIC_ALGOLIA_APP_ID` and `ALGOLIA_SEARCH_API_KEY` values to return results. `ALGOLIA_SEARCH_API_KEY` is server-only and search-only. Browsers get secured keys from `/api/search-key`. Those keys are minted from `ALGOLIA_SEARCH_PARENT_API_KEY`, a search-only key with per-visitor limits (`docs/runbooks/algolia-search-keys.md`). Until that key is set, browsers receive `ALGOLIA_SEARCH_API_KEY` unrestricted. Dummy values will render an empty search.
 
 ## Repository friction is product work
 
