@@ -231,6 +231,7 @@ describe("cleanup-preview-buckets safety guards", () => {
         ...BASE_OPTIONS,
         maxDeleteAttempts: 3,
         retryDelayMs: 50,
+        randomImpl: () => 1,
         sleepImpl: async (ms) => {
           sleepCalls.push(ms);
         },
@@ -257,6 +258,7 @@ describe("cleanup-preview-buckets safety guards", () => {
       ...BASE_OPTIONS,
       maxDeleteAttempts: 3,
       retryDelayMs: 25,
+      randomImpl: () => 1,
       sleepImpl: async (ms) => {
         sleepCalls.push(ms);
       },
@@ -299,7 +301,7 @@ describe("cleanup-preview-buckets safety guards", () => {
       status: "deleted",
     });
     expect(transientDeleteAttempts).toBe(3);
-    expect(sleepCalls).toEqual([25, 50]);
+    expect(sleepCalls).toEqual([25, 25]);
 
     const deletedBuckets: string[] = [];
     const logs: string[] = [];
@@ -344,5 +346,211 @@ describe("cleanup-preview-buckets safety guards", () => {
 
     expect(deletedBuckets).toEqual([photosBucket]);
     expect(logs.some((line) => line.includes(`deleted ${photosBucket}`))).toBe(true);
+  });
+
+  test("retries transient HTTP 500 code 10001 on batch object deletion with jittered backoff and splits batch down to single-key deletes when batch 500 persists", async () => {
+    const bucket = "junkyard-index-rewrite-dashboardassets-pr-1112-a1b2c3d4e5f6g7h8";
+    const remainingKeys = new Set(["assets/a.js", "assets/b.js", "assets/c.js", "assets/d.js"]);
+    const deleteBatchSizes: number[] = [];
+    const sleepCalls: number[] = [];
+    let sawTimeoutSignal = false;
+
+    const result = await emptyAndDeletePreviewBucket(bucket, "pr-1112", {
+      ...BASE_OPTIONS,
+      maxDeleteAttempts: 4,
+      retryDelayMs: 100,
+      randomImpl: () => 0,
+      sleepImpl: async (ms) => {
+        sleepCalls.push(ms);
+      },
+      fetchImpl: async (input, init) => {
+        const url = new URL(input);
+        const method = init?.method ?? "GET";
+
+        if (init?.signal !== undefined) sawTimeoutSignal = true;
+
+        if (method === "GET" && url.pathname.endsWith("/objects")) {
+          return Response.json({
+            result: [...remainingKeys].map((key) => ({ key })),
+            result_info: { cursor: null },
+          });
+        }
+
+        if (method === "DELETE" && url.pathname.endsWith("/objects")) {
+          const keys = Schema.decodeUnknownSync(Schema.Array(Schema.String))(
+            JSON.parse(String(init?.body ?? "[]")),
+          );
+
+          deleteBatchSizes.push(keys.length);
+
+          // Simulate Cloudflare R2 returning HTTP 500 code 10001 for any multi-key batch
+          // (and partially deleting assets/d.js before returning 500 on the first 4-key batch).
+          if (keys.length > 1) {
+            if (keys.length === 4) remainingKeys.delete("assets/d.js");
+
+            return new Response(
+              JSON.stringify({
+                success: false,
+                errors: [{ code: 10001, message: "internal error" }],
+              }),
+              { status: 500 },
+            );
+          }
+
+          for (const key of keys) remainingKeys.delete(key);
+
+          return Response.json({ result: {} });
+        }
+
+        if (method === "DELETE" && url.pathname.endsWith(`/${bucket}`)) {
+          return Response.json({ result: {} });
+        }
+
+        return new Response(`unhandled ${method} ${input}`, { status: 500 });
+      },
+    });
+
+    expect(result).toEqual({ bucketName: bucket, deletedObjects: 3, status: "deleted" });
+    expect(remainingKeys.size).toBe(0);
+    expect(sawTimeoutSignal).toBe(true);
+    // 4-key batch failed twice -> re-listed 3 remaining keys -> split into [1] (ok) + [2] (failed twice -> split into [1] + [1]).
+    expect(deleteBatchSizes).toEqual([4, 4, 1, 2, 2, 1, 1]);
+    // With randomImpl = 0, jitter halves base 100ms delay to 50ms.
+    expect(sleepCalls).toEqual([50, 50]);
+  });
+
+  test("retries transient 429 with numeric Retry-After, 502/504, and network errors across bucket list, object list, and bucket delete", async () => {
+    const bucket = "junkyard-index-rewrite-donorphotos-pr-1400-a1b2c3d4e5f6g7h8";
+    const sleepCalls: number[] = [];
+    let listBucketsCalls = 0;
+    let listObjectsCalls = 0;
+    let deleteBucketCalls = 0;
+
+    const results = await cleanupPreviewSiteBuckets("pr-1400", {
+      ...BASE_OPTIONS,
+      maxDeleteAttempts: 4,
+      retryDelayMs: 50,
+      randomImpl: () => 1,
+      sleepImpl: async (ms) => {
+        sleepCalls.push(ms);
+      },
+      log: () => {},
+      fetchImpl: async (input, init) => {
+        const url = new URL(input);
+        const method = init?.method ?? "GET";
+
+        if (method === "GET" && url.pathname === "/client/v4/accounts/acct-test-123/r2/buckets") {
+          listBucketsCalls += 1;
+
+          if (listBucketsCalls === 1) {
+            return new Response("rate limited", {
+              status: 429,
+              headers: { "retry-after": "2" },
+            });
+          }
+
+          if (listBucketsCalls === 2) {
+            throw new TypeError("fetch failed: ECONNRESET");
+          }
+
+          return Response.json({ result: { buckets: [{ name: bucket }] } });
+        }
+
+        if (method === "GET" && url.pathname.endsWith("/objects")) {
+          listObjectsCalls += 1;
+
+          if (listObjectsCalls === 1) {
+            return new Response("bad gateway", { status: 502 });
+          }
+
+          return Response.json({ result: [], result_info: { cursor: null } });
+        }
+
+        if (method === "DELETE" && url.pathname.endsWith(`/${bucket}`)) {
+          deleteBucketCalls += 1;
+
+          if (deleteBucketCalls === 1) {
+            throw new TypeError("socket hang up");
+          }
+
+          if (deleteBucketCalls === 2) {
+            return new Response("gateway timeout", {
+              status: 504,
+              headers: { "retry-after": "999" },
+            });
+          }
+
+          return Response.json({ result: {} });
+        }
+
+        return new Response(`unhandled ${method} ${input}`, { status: 500 });
+      },
+    });
+
+    expect(results).toEqual([{ bucketName: bucket, deletedObjects: 0, status: "deleted" }]);
+    expect(listBucketsCalls).toBe(3);
+    expect(listObjectsCalls).toBe(2);
+    expect(deleteBucketCalls).toBe(3);
+    // 2000ms from Retry-After: 2, 100ms exponential on network error (attempt 2),
+    // 50ms on 502 object list, 50ms on delete network error, 30000ms clamped from Retry-After: 999.
+    expect(sleepCalls).toEqual([2000, 100, 50, 50, 30_000]);
+  });
+
+  test("fails fast without retries on permanent 4xx errors", async () => {
+    const bucket = "junkyard-index-rewrite-dashboardassets-pr-1401-a1b2c3d4e5f6g7h8";
+
+    for (const status of [400, 401, 403]) {
+      const sleepCalls: number[] = [];
+      let fetchCalls = 0;
+
+      await expect(
+        cleanupPreviewSiteBuckets("pr-1401", {
+          ...BASE_OPTIONS,
+          maxDeleteAttempts: 4,
+          retryDelayMs: 50,
+          sleepImpl: async (ms) => {
+            sleepCalls.push(ms);
+          },
+          log: () => {},
+          fetchImpl: async () => {
+            fetchCalls += 1;
+
+            return new Response("client error", { status });
+          },
+        }),
+      ).rejects.toThrow(`HTTP ${status} client error`);
+
+      expect(fetchCalls).toBe(1);
+      expect(sleepCalls).toEqual([]);
+    }
+
+    const deleteSleepCalls: number[] = [];
+    let deleteObjCalls = 0;
+
+    await expect(
+      emptyAndDeletePreviewBucket(bucket, "pr-1401", {
+        ...BASE_OPTIONS,
+        maxDeleteAttempts: 4,
+        retryDelayMs: 50,
+        sleepImpl: async (ms) => {
+          deleteSleepCalls.push(ms);
+        },
+        fetchImpl: async (_input, init) => {
+          if ((init?.method ?? "GET") === "GET") {
+            return Response.json({
+              result: [{ key: "v1/a.js" }],
+              result_info: { cursor: null },
+            });
+          }
+
+          deleteObjCalls += 1;
+
+          return new Response("Forbidden", { status: 403 });
+        },
+      }),
+    ).rejects.toThrow("HTTP 403 Forbidden");
+
+    expect(deleteObjCalls).toBe(1);
+    expect(deleteSleepCalls).toEqual([]);
   });
 });
