@@ -16,8 +16,11 @@ const car = (n: number) => ({ vin: `1FTFW1ET0000000${10 + n}` });
 
 const save = Effect.fnUntraced(function* (
   crawled: readonly string[],
-  recount?: DirectoryChange["recount"],
-  alsoTouched: DirectoryChange["affected"] = [],
+  options: {
+    readonly recount?: DirectoryChange["recount"];
+    readonly alsoTouched?: DirectoryChange["affected"];
+    readonly committedAt?: number;
+  } = {},
 ) {
   const sql = yield* SqlClient.SqlClient;
   const yards = crawled.map((code) => ({ source: "pyp" as const, code }));
@@ -25,13 +28,15 @@ const save = Effect.fnUntraced(function* (
 
   const change = {
     source: "pyp" as const,
-    affected: [...yards, ...alsoTouched],
+    affected: [...yards, ...(options.alsoTouched ?? [])],
     accepted: new Set(yards.map(YardPath.key)),
     arrivals: new Map<string, number>(),
-    committedAt: yield* Clock.currentTimeMillis,
+    committedAt: options.committedAt ?? (yield* Clock.currentTimeMillis),
   };
 
-  yield* sql.withTransaction(publishYardDirectory(recount ? { ...change, recount } : change));
+  yield* sql.withTransaction(
+    publishYardDirectory(options.recount ? { ...change, recount: options.recount } : change),
+  );
 });
 
 const counts = Effect.gen(function* () {
@@ -109,9 +114,9 @@ test(
         yield* publish("1", "Elkridge", [car(1)]);
         yield* publish("2", "Laurel", [car(2), car(3)]);
         yield* sql`DELETE FROM inventory.vehicle WHERE vin = ${car(3).vin}`;
-        const repair = yield* save(["1"], "every-yard").pipe(Effect.flip);
+        const repair = yield* save(["1"], { recount: "every-yard" }).pipe(Effect.flip);
         expect(String(repair)).toContain("pyp:2");
-        yield* save(["1", "2"], "every-yard");
+        yield* save(["1", "2"], { recount: "every-yard" });
         expect(yield* counts).toEqual([
           { code: "1", count: 1 },
           { code: "2", count: 1 },
@@ -146,7 +151,7 @@ test(
         yield* takeOver(car(3).vin);
         yield* sql`UPDATE inventory.vehicle SET (source, location_code) = ('pyp', '1')
           WHERE vin = ${car(2).vin}`;
-        yield* save(["1"], undefined, [ownerYard]);
+        yield* save(["1"], { alsoTouched: [ownerYard] });
         expect(yield* counts).toEqual([{ code: "1", count: 2 }]);
         expect(yield* sql`SELECT source, code FROM inventory.native_yard_context`).toEqual([
           { source: "pyp", code: "1" },
@@ -163,7 +168,7 @@ test(
       Effect.gen(function* () {
         yield* publish("1", "Elkridge", [car(1), car(2)]);
         yield* takeOver(car(2).vin);
-        yield* save(["1"], "every-yard");
+        yield* save(["1"], { recount: "every-yard" });
         expect(yield* counts).toEqual([{ code: "1", count: 1 }]);
       }),
     ),
@@ -202,6 +207,55 @@ test(
           SELECT jsonb_agg(i) FROM jsonb_array_elements(inputs) i WHERE i->>'code' <> '1')`;
         yield* sql`DELETE FROM inventory.native_yard_context WHERE code = '1'`;
         expect(yield* readDirectoryDifferences).toEqual(["directory"]);
+      }),
+    ),
+  30_000,
+);
+
+test(
+  "a car the crawl stopped finding is not counted, and a yard with no other car has departed",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+
+        const departed = sql`SELECT i.code FROM inventory.native_yard_directory,
+          jsonb_to_recordset(inputs) i(code text, "departedAt" float8) WHERE "departedAt" IS NOT NULL`;
+
+        for (const options of [{}, { recount: "every-yard" as const }]) {
+          yield* publish("1", "Elkridge", [car(1), car(2)]);
+          yield* publish("2", "Laurel", [car(3)]);
+          yield* sql`UPDATE inventory.vehicle SET missing_since_at = 1
+            WHERE vin IN (${car(2).vin}, ${car(3).vin})`;
+          yield* save(["1", "2"], options);
+          expect(yield* counts).toEqual([
+            { code: "1", count: 1 },
+            { code: "2", count: 0 },
+          ]);
+          expect(yield* departed).toEqual([{ code: "2" }]);
+        }
+      }),
+    ),
+  30_000,
+);
+
+test(
+  "each save moves the directory's commit time on, and an older one is refused",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* publish("1", "Elkridge", [car(1)]);
+        const directory = sql`SELECT committed_at::float8 AS at, inputs FROM inventory.native_yard_directory`;
+        yield* save(["1"]);
+        const saved = yield* directory;
+        const now = yield* Clock.currentTimeMillis;
+        expect(saved).toMatchObject([{ at: now }]);
+
+        yield* sql`DELETE FROM inventory.vehicle WHERE vin = ${car(1).vin}`;
+        const older = yield* save(["1"], { committedAt: now - 1 }).pipe(Effect.flip);
+        expect(String(older)).toContain("newer than the census commit");
+        expect(yield* directory).toEqual(saved);
       }),
     ),
   30_000,
