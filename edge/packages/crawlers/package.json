@@ -47,7 +47,10 @@
     "./sources/aplus": "./src/sources/aplus.ts",
     "./sources/denton": "./src/sources/denton.ts",
     "./sources/oem": "./src/sources/oem.ts",
-    "./sources/pratt": "./src/sources/pratt.ts"
+    "./sources/pratt": "./src/sources/pratt.ts",
+    "./sources/calton": "./src/sources/calton.ts",
+    "./sources/northwest": "./src/sources/northwest.ts",
+    "./sources/allied": "./src/sources/allied.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",

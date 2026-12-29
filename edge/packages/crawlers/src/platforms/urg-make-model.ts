@@ -12,6 +12,7 @@
 import {
   VehicleResult,
   inventoryVin,
+  inventoryVinWithCheckDigit,
   normalizeCanonicalMake,
   type IngestionSource,
   type PageRequest,
@@ -62,6 +63,8 @@ export interface UrgRecordValidationConfig {
     | "prefix-stock-dir"
     | "prefix-any-image";
   readonly imageExtensions: "jpg-jpeg-png-webp" | "jpg-jpeg-png" | "jpg-jpeg";
+  readonly imageRequiresStockSubdir?: boolean | undefined;
+  readonly rejectPlaceholderImages?: boolean | undefined;
   readonly checkForeignCloudfrontSpill?: boolean | undefined;
   readonly stockRule:
     | "printable-match-tail-optional"
@@ -71,6 +74,8 @@ export interface UrgRecordValidationConfig {
     | "optional-match-tail-if-present"
     | "nonempty-allow-missing-stock-match-tail-and-card-id"
     | "nullable-unvalidated";
+  readonly stockFilter?: RegExp | undefined;
+  readonly vinCheckDigit?: boolean | undefined;
   readonly titleRule:
     | "strict-make-or-model"
     | "prefix-or-same"
@@ -84,7 +89,11 @@ export interface UrgRecordValidationConfig {
   readonly quarantinedDestinations?: readonly string[] | undefined;
   readonly maxYear?: number | undefined;
   readonly allowNativeEmptyModel: "confirmed-empty" | "fail-if-badged" | "error";
+  readonly unreachableModelRoutes?: readonly string[] | undefined;
   readonly rewriteAmpersandModelRoutes?: boolean | undefined;
+  readonly allowAmpersandDonorParentAlias?: boolean | undefined;
+  readonly encodeParenthesesInModelRoutes?: boolean | undefined;
+  readonly literalParenthesisModelRoutes?: readonly string[] | undefined;
   readonly replaceUnderscoresInMenuLabels?: boolean | undefined;
 }
 
@@ -130,6 +139,7 @@ export type UrgMakeModelState = {
   readonly arrivalsEnqueued: boolean;
   readonly expectedBadgeTotal: number;
   readonly coveredBadgeTotal: number;
+  readonly unreachableBadgeTotal: number;
   readonly observedCardTotal: number;
   readonly publishedModels: readonly {
     readonly makeLabel: string;
@@ -236,8 +246,21 @@ function validateImageUrl(
       continue;
     }
 
+    if (
+      config.rejectPlaceholderImages === true &&
+      /(?:placeholder|no[-_ ]?(?:image|photo)|coming[-_ ]?soon|logo)/iu.test(parsed.pathname)
+    ) {
+      continue;
+    }
+
     if (config.imageMode === "prefix-any-image") {
       if (parsed.href.startsWith(config.imagePrefix)) {
+        if (config.imageRequiresStockSubdir === true) {
+          const rest = parsed.href.slice(config.imagePrefix.length);
+
+          if (!/^[^/]+\/[^/]+$/u.test(rest)) continue;
+        }
+
         return { imageUrl: parsed.href, foreignSpill };
       }
 
@@ -281,7 +304,8 @@ interface AssessedCard {
   readonly foreignSpill: boolean;
 }
 
-function extractValidVins(card: UrgParsedCard): readonly string[] {
+function extractValidVins(card: UrgParsedCard, checkDigit: boolean): readonly string[] {
+  const validateVin = checkDigit ? inventoryVinWithCheckDigit : inventoryVin;
   const candidates = [...card.vins];
 
   for (const inq of card.inquiries) {
@@ -298,7 +322,7 @@ function extractValidVins(card: UrgParsedCard): readonly string[] {
 
     for (const token of [raw, ...embedded]) {
       for (const y of years) {
-        const canonical = inventoryVin(token, y);
+        const canonical = validateVin(token, y);
 
         if (canonical !== null) out.add(canonical);
       }
@@ -325,7 +349,9 @@ function assessCard(
   const rules = config.records;
   const origin = config.site.baseUrl.replace(/\/$/u, "");
   const routePrefix = config.directory.routePrefix;
-  const validVins = extractValidVins(card);
+  const checkDigit = rules.vinCheckDigit === true;
+  const validateVin = checkDigit ? inventoryVinWithCheckDigit : inventoryVin;
+  const validVins = extractValidVins(card, checkDigit);
 
   const distinctDests = [...new Set(card.destinations)];
 
@@ -337,7 +363,7 @@ function assessCard(
   const yearNum = /^\d{4}$/u.test(rawYear) ? Number(rawYear) : null;
   const maxYear = rules.maxYear ?? 2100;
   const validYear = yearNum !== null && yearNum >= 1886 && yearNum <= maxYear ? yearNum : null;
-  const vin = card.vin !== null ? inventoryVin(card.vin, rawYear) : null;
+  const vin = card.vin !== null ? validateVin(card.vin, rawYear) : null;
 
   const makeLabelsSorted = [...state.makes].map((m) => m.label).sort((a, b) => b.length - a.length);
 
@@ -586,7 +612,15 @@ function assessCard(
     } else if (rules.destinationScope === "model-exact") {
       const destModelPrefix = parsedUrl.pathname.split("/").slice(0, 4).join("/");
 
-      if (destModelPrefix !== expectedModelPath) {
+      const allowedPrefixes =
+        rules.allowAmpersandDonorParentAlias === true
+          ? [
+              context.modelPath.replace(/\/$/u, ""),
+              rewriteIisModelRoute(context.modelPath).donorPath.replace(/\/$/u, ""),
+            ]
+          : [expectedModelPath];
+
+      if (!allowedPrefixes.includes(destModelPrefix)) {
         reasons.push("destination-outside-model");
       }
     }
@@ -693,7 +727,10 @@ function assessCard(
     stockNumber = usableStocks.length === 1 ? (usableStocks[0] ?? null) : null;
     imageKey = tailStock;
   } else {
-    stockNumber = card.stock.length > 0 && card.stock.length <= 100 ? card.stock : null;
+    stockNumber =
+      card.stock.length > 0 && card.stock.length <= 100 && isUsableToken(card.stock)
+        ? card.stock
+        : null;
     imageKey = stockNumber;
   }
 
@@ -883,13 +920,28 @@ function checkFinalizationCoverage(
   config: UrgMakeModelSourceConfig,
   state: Pick<
     UrgMakeModelState,
-    "makes" | "expectedBadgeTotal" | "coveredBadgeTotal" | "observedCardTotal"
+    | "makes"
+    | "expectedBadgeTotal"
+    | "coveredBadgeTotal"
+    | "unreachableBadgeTotal"
+    | "observedCardTotal"
   >,
   priorRun: PriorRunSnapshot | undefined,
 ): YardGuardFailure | null {
   const modelMenuFailure = checkModelMenuBadgeTotal(config, state);
 
   if (modelMenuFailure !== null) return modelMenuFailure;
+
+  if (
+    state.unreachableBadgeTotal > 0 &&
+    state.unreachableBadgeTotal * 100 > state.expectedBadgeTotal
+  ) {
+    return {
+      yardCode: config.yard.code,
+      reason: "claimed-total-mismatch",
+      detail: `${config.source} allowlisted unreachable model routes account for ${state.unreachableBadgeTotal}/${state.expectedBadgeTotal} advertised badge cards (> 1% allowance).`,
+    };
+  }
 
   if (
     state.expectedBadgeTotal > 0 &&
@@ -969,6 +1021,7 @@ export function createUrgMakeModelSource(
           arrivalsEnqueued: false,
           expectedBadgeTotal: 0,
           coveredBadgeTotal: 0,
+          unreachableBadgeTotal: 0,
           observedCardTotal: 0,
           publishedModels: [],
           modelIndex: {},
@@ -1069,6 +1122,7 @@ export function createUrgMakeModelSource(
           arrivalsEnqueued: false,
           expectedBadgeTotal: 0,
           coveredBadgeTotal: 0,
+          unreachableBadgeTotal: 0,
           observedCardTotal: 0,
           publishedModels: [],
           modelIndex: {},
@@ -1121,10 +1175,17 @@ export function createUrgMakeModelSource(
         for (const model of parsed.controls) {
           const modelKey = `model:${model.path}`;
 
-          const reqPath =
+          let reqPath =
             config.records.rewriteAmpersandModelRoutes === true
               ? rewriteIisModelRoute(model.path).requestPath
               : model.path;
+
+          if (
+            config.records.encodeParenthesesInModelRoutes === true &&
+            config.records.literalParenthesisModelRoutes?.includes(model.path) !== true
+          ) {
+            reqPath = reqPath.replaceAll("(", "%28").replaceAll(")", "%29");
+          }
 
           if (nextModelIndex[modelKey] === undefined) {
             addedBadgeTotal += model.count;
@@ -1171,6 +1232,7 @@ export function createUrgMakeModelSource(
           arrivalsEnqueued: ctx.state.arrivalsEnqueued || enqueueArrivalsNow,
           expectedBadgeTotal: ctx.state.expectedBadgeTotal + addedBadgeTotal,
           coveredBadgeTotal: ctx.state.coveredBadgeTotal,
+          unreachableBadgeTotal: ctx.state.unreachableBadgeTotal,
           observedCardTotal: ctx.state.observedCardTotal,
           publishedModels: nextPublished,
           modelIndex: nextModelIndex,
@@ -1232,7 +1294,7 @@ export function createUrgMakeModelSource(
         }
       }
 
-      const nextModelState = (pageCardCount: number): ModelStateUpdate => {
+      const nextModelState = (pageCardCount: number, unreachableCount = 0): ModelStateUpdate => {
         if (isArrivals) return { state: undefined, isFinalModelPage: false };
 
         const { [page.key]: _removed, ...restIndex } = ctx.state.modelIndex;
@@ -1241,6 +1303,7 @@ export function createUrgMakeModelSource(
           ...ctx.state,
           coveredBadgeTotal:
             ctx.state.coveredBadgeTotal + Math.min(pageCardCount, modelMeta?.count ?? 0),
+          unreachableBadgeTotal: ctx.state.unreachableBadgeTotal + unreachableCount,
           observedCardTotal: ctx.state.observedCardTotal + pageCardCount,
           modelIndex: restIndex,
         };
@@ -1276,12 +1339,18 @@ export function createUrgMakeModelSource(
           return { empty: { kind: "confirmed-empty" } };
         }
 
-        const updated = nextModelState(0);
         const allowEmpty = config.records.allowNativeEmptyModel;
+
+        const isAllowlistedUnreachable =
+          (modelMeta?.count ?? 0) > 0 &&
+          config.records.unreachableModelRoutes?.includes(modelMeta?.modelPath ?? "") === true;
+
+        const updated = nextModelState(0, isAllowlistedUnreachable ? (modelMeta?.count ?? 0) : 0);
 
         if (
           allowEmpty === "confirmed-empty" ||
-          (allowEmpty === "fail-if-badged" && (modelMeta?.count ?? 1) === 0)
+          (allowEmpty === "fail-if-badged" &&
+            ((modelMeta?.count ?? 1) === 0 || isAllowlistedUnreachable))
         ) {
           if (updated.isFinalModelPage && updated.state !== undefined) {
             const coverageFailure = checkFinalizationCoverage(config, updated.state, ctx.priorRun);
@@ -1319,7 +1388,31 @@ export function createUrgMakeModelSource(
         }
       }
 
-      const assessed = parsedPage.cards.map((card) =>
+      const stockFilter = config.records.stockFilter;
+      let cardsToAssess = parsedPage.cards;
+
+      if (stockFilter !== undefined) {
+        for (const card of parsedPage.cards) {
+          const nonEmptyStocks = [...new Set(card.stocks.map((s) => s.trim()).filter(Boolean))];
+
+          if (nonEmptyStocks.length > 1) {
+            throw new Error(
+              `Conflicting stock codes (${nonEmptyStocks.join(", ")}) on donor card; donor eligibility cannot be established.`,
+            );
+          }
+        }
+
+        cardsToAssess = parsedPage.cards.filter((card) => stockFilter.test(card.stock));
+
+        if (cardsToAssess.length === 0) {
+          return {
+            empty: { kind: "confirmed-empty" },
+            state: updated.state,
+          };
+        }
+      }
+
+      const assessed = cardsToAssess.map((card) =>
         assessCard(
           card,
           isArrivals
