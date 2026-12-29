@@ -1171,4 +1171,60 @@ describe("urg-make-model-parser and platform runner", () => {
       assertNoContinuation(slidesHtml, { origin: TEST_ORIGIN, exemptElementorSlides: true }),
     ).not.toThrow();
   });
+
+  test("fails closed on empty classic Latest Arrivals unless allowEmptyArrivals is opted in", async () => {
+    const emptyArrivalsHtml = wrapDoc(
+      "<h3>No Results Found. Try Browsing Our Parts Or Search Again</h3>",
+      "DM01",
+      "Latest Arrivals - Demo",
+    );
+
+    const basePages = {
+      [`${TEST_ORIGIN}/contact/`]: wrapDoc("<div>100 Salvage Way</div>"),
+      [`${TEST_ORIGIN}/parts/makes/`]: wrapDoc(
+        '<div id="iiscont"><div class="iisMakesMenu"><a href="/parts/HONDA">HONDA <span class="badge">1</span></a></div></div>',
+      ),
+      [`${TEST_ORIGIN}/parts/HONDA`]: wrapDoc(
+        '<div id="iiscont"><div id="menumodellist"><a href="/parts/HONDA/ACCORD/">ACCORD <span class="badge">1</span></a></div></div>',
+      ),
+      [`${TEST_ORIGIN}/latest-arrivals/`]: emptyArrivalsHtml,
+      [`${TEST_ORIGIN}/parts/HONDA/ACCORD/`]: wrapDoc(
+        `<div id="iiscont"><div class="card-deck">${classicCard({
+          vin: makeValidVin(601, "1HGCM826", "3"),
+          year: "2003",
+          title: "HONDA ACCORD",
+          stock: "A601",
+          dest: `${TEST_ORIGIN}/parts/HONDA/ACCORD/A601/2003`,
+        })}</div></div>`,
+      ),
+    };
+
+    const recording: RecordedRun = {
+      source: "chaz",
+      day: "2026-12-29",
+      runId: "empty-arrivals-gate",
+      pages: Object.entries(basePages).map(([url, bodyText]) => ({
+        envelope: {
+          version: 1,
+          source: "chaz",
+          day: "2026-12-29",
+          runId: "empty-arrivals-gate",
+          request: { method: "GET", url },
+          response: { status: 200, finalUrl: url, headers: { "content-type": "text/html" } },
+        },
+        bodyText,
+      })),
+    };
+
+    // Default (allowEmptyArrivals unset/false, matching chaz/denton/aplus): fails closed.
+    const strictRes = await Effect.runPromise(
+      replayRecordedRun({
+        definition: makeClassicSource(),
+        recording,
+        priorState: { priorCountsByYard: new Map() },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Failed")(strictRes.finalOutcome)).toBe(true);
+  });
 });

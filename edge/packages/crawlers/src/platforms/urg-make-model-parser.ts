@@ -94,6 +94,7 @@ export interface UrgCardParseConfig {
   readonly arrivalsTitle?: string | undefined;
   readonly arrivalsRequiredText?: string | undefined;
   readonly arrivalsAllowNoResultsParagraph?: boolean | undefined;
+  readonly allowEmptyArrivals?: boolean | undefined;
   readonly arrivalsCountSpanId?: string | undefined;
   readonly arrivalsRequireCardDeckContainer?: boolean | undefined;
   readonly continuation: ContinuationGuardOptions;
@@ -987,7 +988,7 @@ function parseClassicCards(
   }
 
   if (blocks.length === 0) {
-    if (isExplicitEmpty) {
+    if (isExplicitEmpty && (context.kind === "model" || config.allowEmptyArrivals === true)) {
       if (context.kind === "model" && config.emptyHeadingTag !== undefined) {
         checkEmptyModelHeading(
           html,
