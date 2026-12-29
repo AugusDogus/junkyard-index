@@ -41,6 +41,7 @@
     "./platforms/browser-incremental": "./src/platforms/browser-incremental.ts",
     "./platforms/heavytruckparts": "./src/platforms/heavytruckparts.ts",
     "./platforms/truckpartsinventory": "./src/platforms/truckpartsinventory.ts",
+    "./platforms/html-table": "./src/platforms/html-table.ts",
     "./sources/pickers": "./src/sources/pickers.ts",
     "./sources/bigd": "./src/sources/bigd.ts",
     "./sources/pipes": "./src/sources/pipes.ts",
@@ -113,7 +114,18 @@
     "./sources/rivervalley": "./src/sources/rivervalley.ts",
     "./sources/rmmdtp": "./src/sources/rmmdtp.ts",
     "./sources/chesterfield": "./src/sources/chesterfield.ts",
-    "./sources/utpap": "./src/sources/utpap.ts"
+    "./sources/utpap": "./src/sources/utpap.ts",
+    "./sources/aero": "./src/sources/aero.ts",
+    "./sources/idipull": "./src/sources/idipull.ts",
+    "./sources/meeks": "./src/sources/meeks.ts",
+    "./sources/chasencars": "./src/sources/chasencars.ts",
+    "./sources/cfpickandpay": "./src/sources/cfpickandpay.ts",
+    "./sources/route34": "./src/sources/route34.ts",
+    "./sources/budget": "./src/sources/budget.ts",
+    "./sources/harrys": "./src/sources/harrys.ts",
+    "./sources/picknpullsa": "./src/sources/picknpullsa.ts",
+    "./sources/pullsavewa": "./src/sources/pullsavewa.ts",
+    "./sources/partsgalore": "./src/sources/partsgalore.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
