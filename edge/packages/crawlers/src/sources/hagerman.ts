@@ -470,6 +470,7 @@ export const HAGERMAN_SOURCE: SourceDefinition<HagermanDetailRow, HagermanState>
     userAgentProfile: "bot",
     limits: {
       spacingMs: documentedOverride(2_500, "Hagerman legacy 2.5s serial request gap."),
+      notReadMaxRatio: documentedOverride(0.1, "Preserve legacy 10% maximum rejection ratio."),
     },
   },
   start: () => ({

@@ -7,6 +7,7 @@ describe("weller unified-engine source", () => {
     expect(WELLER_SOURCE.source).toBe("weller");
     expect(WELLER_SOURCE.site.userAgentProfile).toBe("weller-bot");
     expect(WELLER_SOURCE.site.limits?.spacingMs?.value).toBe(10_000);
+    expect(WELLER_SOURCE.site.limits?.notReadMaxRatio?.value).toBe(0.1);
     expect(WELLER_SOURCE.yards.kind).toBe("static");
 
     if (WELLER_SOURCE.yards.kind !== "static") return;
@@ -38,6 +39,8 @@ describe("weller unified-engine source", () => {
 
     if (VehicleResult.$is("Accepted")(ok)) {
       expect(ok.vehicle.color).toBe("DARK BLUE");
+      expect(ok.vehicle.sourceMake).toBeUndefined();
+      expect(ok.vehicle.sourceModel).toBeUndefined();
       expect(ok.vehicle.availableDate).toBe("2026-12-28");
       expect(ok.vehicle.detailsUrl).toBe(
         "https://www.wellerselfserve.com/listings/2014-honda-accord/",

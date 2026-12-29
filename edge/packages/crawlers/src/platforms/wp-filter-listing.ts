@@ -8,6 +8,7 @@ import {
   type IngestionSource,
   type PageRequest,
   type RawRowObservation,
+  type RejectedRowObservation,
   type SourceDefinition,
   type UserAgentProfile,
 } from "../engine/public.ts";
@@ -27,8 +28,23 @@ export interface WpFilterListingRow {
   readonly transmission: string | null;
 }
 
+type WpFilterListingBufferedRow = readonly [
+  id: string,
+  url: string,
+  imageUrl: string | null,
+  dateAdded: string | null,
+  year: string | null,
+  make: string | null,
+  model: string | null,
+  vin: string | null,
+  color: string | null,
+  engine: string | null,
+  transmission: string | null,
+];
+
 export type WpFilterListingState = {
   readonly expectedTotal: number | null;
+  readonly bufferedRows: readonly WpFilterListingBufferedRow[];
 };
 
 export interface WpFilterListingConfig {
@@ -315,11 +331,12 @@ export function createWpFilterListingSource(
           10_000,
           "Honor robots.txt Crawl-delay: 10 on WordPress filter_listing origin.",
         ),
+        notReadMaxRatio: documentedOverride(0.1, "Preserve legacy 10% maximum rejection ratio."),
       },
     },
     start: () => ({
       pages: [pageRequest(1)],
-      initialState: { expectedTotal: null },
+      initialState: { expectedTotal: null, bufferedRows: [] },
     }),
     read(page, body, ctx) {
       const pageNumText = page.key.split(":").at(-1) ?? "";
@@ -334,16 +351,125 @@ export function createWpFilterListingSource(
 
       const expectedTotal = ctx.state.expectedTotal ?? parsed.total;
 
-      const cars: RawRowObservation<WpFilterListingRow>[] = parsed.rows.map((row) => ({
-        yardCode: yard.code,
-        identityKey: row.vin ?? `listing-${row.id}`,
-        row,
-      }));
+      const bufferedRows: WpFilterListingBufferedRow[] = [
+        ...ctx.state.bufferedRows,
+        ...parsed.rows.map((row): WpFilterListingBufferedRow => [
+          row.id,
+          row.url,
+          row.imageUrl,
+          row.dateAdded,
+          row.year,
+          row.make,
+          row.model,
+          row.vin,
+          row.color,
+          row.engine,
+          row.transmission,
+        ]),
+      ];
+
+      if (pageNumber < parsed.lastPage) {
+        return {
+          bufferedCount: parsed.rows.length,
+          next: [pageRequest(pageNumber + 1)],
+          state: { expectedTotal, bufferedRows },
+        };
+      }
+
+      if (bufferedRows.length !== expectedTotal) {
+        throw new Error(
+          `${config.label} collected ${bufferedRows.length} rows across ${parsed.lastPage} pages; expected ${expectedTotal}.`,
+        );
+      }
+
+      const allRows: WpFilterListingRow[] = bufferedRows.map(
+        ([id, url, imageUrl, dateAdded, year, make, model, vin, color, engine, transmission]) => ({
+          id,
+          url,
+          imageUrl,
+          dateAdded,
+          year,
+          make,
+          model,
+          vin,
+          color,
+          engine,
+          transmission,
+        }),
+      );
+
+      const claims = new Map<string, Set<string>>();
+
+      for (const row of allRows) {
+        const rawYear = row.year?.trim() ?? "";
+
+        const vin =
+          row.vin !== null && rawYear.length > 0
+            ? inventoryVinWithCheckDigit(row.vin, rawYear)
+            : null;
+
+        if (vin !== null) {
+          const claimSet = claims.get(vin) ?? new Set<string>();
+          claimSet.add(
+            JSON.stringify([
+              rawYear,
+              normalizeCanonicalMake(row.make ?? ""),
+              (row.model ?? "").trim().toUpperCase(),
+            ]),
+          );
+          claims.set(vin, claimSet);
+        }
+      }
+
+      // Deterministic ordering across identical VINs: newest date added first, then highest listing id.
+      const ordered = [...allRows].sort((a, b) => {
+        const dateA = parseUsSlashDate(a.dateAdded, "iso-date") ?? "";
+        const dateB = parseUsSlashDate(b.dateAdded, "iso-date") ?? "";
+
+        return dateB.localeCompare(dateA) || Number(b.id) - Number(a.id);
+      });
+
+      const cars: RawRowObservation<WpFilterListingRow>[] = [];
+      const rejected: RejectedRowObservation[] = [];
+
+      for (const row of ordered) {
+        const rawYear = row.year?.trim() ?? "";
+
+        const vin =
+          row.vin !== null && rawYear.length > 0
+            ? inventoryVinWithCheckDigit(row.vin, rawYear)
+            : null;
+
+        if (vin !== null && (claims.get(vin)?.size ?? 0) > 1) {
+          const rawMake = cleanUsable(row.make, config.rejectDashPlaceholders);
+
+          rejected.push({
+            yardCode: yard.code,
+            vin,
+            reason: "Conflicting year/make/model claims for identical VIN.",
+            context: {
+              partialVin: row.vin,
+              year: /^\d{4}$/u.test(rawYear) ? Number(rawYear) : null,
+              make: rawMake !== null ? normalizeCanonicalMake(rawMake) : null,
+              model: cleanUsable(row.model, config.rejectDashPlaceholders),
+              detailsUrl: row.url,
+            },
+          });
+          continue;
+        }
+
+        cars.push({
+          yardCode: yard.code,
+          identityKey: row.vin ?? `listing-${row.id}`,
+          row,
+        });
+      }
 
       return {
         cars,
-        next: pageNumber < parsed.lastPage ? [pageRequest(pageNumber + 1)] : undefined,
-        state: { expectedTotal },
+        rejected,
+        empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
+        state: { expectedTotal, bufferedRows: [] },
       };
     },
     toVehicle(row, yardDef) {
@@ -380,6 +506,7 @@ export function createWpFilterListingSource(
             year,
             make: make.length > 0 ? make : null,
             model,
+            detailsUrl: row.url,
           },
         );
       }
@@ -394,6 +521,7 @@ export function createWpFilterListingSource(
         make,
         model,
         sourceMake: config.includeSourceMake ? rawMake : undefined,
+        sourceModel: config.includeSourceMake ? model : undefined,
         color,
         stockNumber: null,
         imageUrl: row.imageUrl,

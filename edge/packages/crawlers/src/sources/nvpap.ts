@@ -429,6 +429,7 @@ export const NVPAP_SOURCE: SourceDefinition<NvpapRow, NvpapState> = {
     userAgentProfile: "bot",
     limits: {
       spacingMs: documentedOverride(1_600, "Nevada Pic-A-Part legacy 1.6s serial request gap."),
+      notReadMaxRatio: documentedOverride(0.1, "Preserve legacy 10% maximum rejection ratio."),
     },
   },
   start: () => ({

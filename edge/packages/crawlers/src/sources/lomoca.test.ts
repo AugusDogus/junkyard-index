@@ -20,6 +20,37 @@ function makeCard(id: number, title: string, vin: string, stock: string): string
   ].join("");
 }
 
+const LOMOCA_LOW_FLOOR =
+  LOMOCA_SOURCE.yards.kind === "static"
+    ? {
+        ...LOMOCA_SOURCE,
+        yards: {
+          kind: "static" as const,
+          yards: LOMOCA_SOURCE.yards.yards.map((y) => ({ ...y, initialMinimumCount: 1 })),
+        },
+      }
+    : LOMOCA_SOURCE;
+
+function validVin(index: number): string {
+  const weights = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2] as const;
+  const letters = "ABCDEFGHJKLMNPRSTUVWXYZ";
+  const values = "12345678123457923456789";
+  const prefix8 = "1G1ZB5ST";
+  const suffix8 = `LF90${String(index).padStart(4, "0")}`;
+  const draft = `${prefix8}0${suffix8}`;
+  let sum = 0;
+
+  for (let i = 0; i < 17; i += 1) {
+    const ch = draft[i] ?? "0";
+    const val = /^\d$/u.test(ch) ? Number(ch) : Number(values[letters.indexOf(ch)]);
+    sum += val * (weights[i] ?? 0);
+  }
+
+  const rem = sum % 11;
+
+  return `${prefix8}${rem === 10 ? "X" : String(rem)}${suffix8}`;
+}
+
 describe("lomoca unified-engine source", () => {
   test("extracts restNonce, paginates hny/v1 search, skips LQIP thumbs, and excludes core engines", async () => {
     const searchUrl = `${ORIGIN}/wp-json/hny/v1/products/search?object_type=truck&results_per_page=72&offset=1&orderby=date-desc`;
@@ -100,11 +131,102 @@ describe("lomoca unified-engine source", () => {
       if (VehicleResult.$is("Accepted")(mapped)) {
         expect(mapped.vehicle.make).toBe("Western Star");
         expect(mapped.vehicle.model).toBe("4700");
+        expect(mapped.vehicle.sourceMake).toBe("Western Star");
+        expect(mapped.vehicle.sourceModel).toBe("4700");
         expect(mapped.vehicle.stockNumber).toBe("L-501");
       }
     }
 
     expect(LOMOCA_SOURCE.site.userAgentProfile).toBe("bot");
+    expect(LOMOCA_SOURCE.site.limits?.notReadMaxRatio?.value).toBe(0.1);
+  });
+
+  test("rejects conflicting VIN across pages and keeps highest listing ID for relisted trucks", async () => {
+    const url1 = `${ORIGIN}/wp-json/hny/v1/products/search?object_type=truck&results_per_page=72&offset=1&orderby=date-desc`;
+    const url2 = `${ORIGIN}/wp-json/hny/v1/products/search?object_type=truck&results_per_page=72&offset=2&orderby=date-desc`;
+
+    const conflictVin = "1HGCM82633A004352";
+    const relistVin = "1FA6P8CFXH5100003";
+
+    const page1Items = [
+      { id: 100, html: makeCard(100, "2014 Honda Accord", conflictVin, "CONFLICT-1") },
+      { id: 200, html: makeCard(200, "2018 Western Star 4700", relistVin, "OLD-200") },
+      ...Array.from({ length: 70 }, (_, idx) => ({
+        id: 1000 + idx,
+        html: makeCard(1000 + idx, "2018 Western Star 4700", validVin(idx + 1), `L-${idx}`),
+      })),
+    ];
+
+    const page2Items = [
+      { id: 101, html: makeCard(101, "2015 Ford Focus", conflictVin, "CONFLICT-2") },
+      { id: 905, html: makeCard(905, "2018 Western Star 4700", relistVin, "NEW-905") },
+    ];
+
+    const pages: RecordedPageEntry[] = [
+      {
+        envelope: {
+          version: 1,
+          source: "lomoca",
+          day: DAY,
+          runId: "lomoca-conflict-relist",
+          request: { method: "GET", url: `${ORIGIN}/trucks/`, requestBody: null },
+          response: {
+            status: 200,
+            finalUrl: `${ORIGIN}/trucks/`,
+            headers: { "content-type": "text/html; charset=UTF-8" },
+          },
+        },
+        bodyText:
+          '<html><body><script>var cfg = {"restNonce":"abcdef1234"};</script></body></html>',
+      },
+      {
+        envelope: {
+          version: 1,
+          source: "lomoca",
+          day: DAY,
+          runId: "lomoca-conflict-relist",
+          request: { method: "GET", url: url1, requestBody: null },
+          response: {
+            status: 200,
+            finalUrl: url1,
+            headers: { "content-type": "application/json; charset=UTF-8" },
+          },
+        },
+        bodyText: JSON.stringify({ offset: 1, total: 74, perPage: 72, items: page1Items }),
+      },
+      {
+        envelope: {
+          version: 1,
+          source: "lomoca",
+          day: DAY,
+          runId: "lomoca-conflict-relist",
+          request: { method: "GET", url: url2, requestBody: null },
+          response: {
+            status: 200,
+            finalUrl: url2,
+            headers: { "content-type": "application/json; charset=UTF-8" },
+          },
+        },
+        bodyText: JSON.stringify({ offset: 2, total: 74, perPage: 72, items: page2Items }),
+      },
+    ];
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: LOMOCA_LOW_FLOOR,
+        recording: { source: "lomoca", day: DAY, runId: "lomoca-conflict-relist", pages },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles.length).toBe(71);
+    expect(res.vehicles.some((v) => v.vehicle.vin === conflictVin)).toBe(false);
+    expect(res.rejectedDetails.filter((r) => r.vin === conflictVin).length).toBe(2);
+
+    const relisted = res.vehicles.find((v) => v.vehicle.vin === relistVin)?.vehicle;
+
+    expect(relisted?.stockNumber).toBe("NEW-905");
+    expect(relisted?.detailsUrl).toBe(`${ORIGIN}/trucks/905/`);
   });
 
   test("fails closed when a later page repeats listing IDs from an earlier page", async () => {

@@ -6,6 +6,7 @@ describe("luckyselfserve unified-engine source", () => {
   test("configures 10s Crawl-delay spacing, normalizes colors, and preserves sourceMake", () => {
     expect(LUCKYSELFSERVE_SOURCE.source).toBe("luckyselfserve");
     expect(LUCKYSELFSERVE_SOURCE.site.limits?.spacingMs?.value).toBe(10_000);
+    expect(LUCKYSELFSERVE_SOURCE.site.limits?.notReadMaxRatio?.value).toBe(0.1);
     expect(LUCKYSELFSERVE_SOURCE.yards.kind).toBe("static");
 
     if (LUCKYSELFSERVE_SOURCE.yards.kind !== "static") return;
@@ -38,6 +39,7 @@ describe("luckyselfserve unified-engine source", () => {
     if (VehicleResult.$is("Accepted")(ok)) {
       expect(ok.vehicle.make).toBe("Chevrolet");
       expect(ok.vehicle.sourceMake).toBe("CHEVY");
+      expect(ok.vehicle.sourceModel).toBe("MALIBU");
       expect(ok.vehicle.color).toBe("Dark Blue");
       expect(ok.vehicle.transmission).toBeNull();
     }

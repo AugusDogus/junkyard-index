@@ -1,6 +1,7 @@
 import {
   Schema,
   VehicleResult,
+  documentedOverride,
   inventoryVin,
   normalizeCanonicalMake,
   type PageRequest,
@@ -311,6 +312,9 @@ export const RTP_SOURCE: SourceDefinition<RtpRow, RtpState> = {
     platform: "wp-yardsmart",
     transport: "http",
     userAgentProfile: "bot",
+    limits: {
+      notReadMaxRatio: documentedOverride(0.1, "Preserve legacy 10% maximum rejection ratio."),
+    },
   },
   start: () => ({
     pages: YARD_CODES.map((code) => ({
