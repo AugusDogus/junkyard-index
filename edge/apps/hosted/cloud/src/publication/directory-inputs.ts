@@ -29,6 +29,8 @@ export type DirectoryChange = {
   readonly arrivals: ReadonlyMap<string, number>;
   readonly committedAt: number;
   readonly ordinaryCheckedAt?: number;
+  /** For a repair, which cannot know the yards that changed while the directory was not written. */
+  readonly recount?: "every-yard";
 };
 
 export const refreshDirectoryInputs = Effect.fnUntraced(function* (

@@ -250,6 +250,7 @@ export const reconcileAcceptedYardDirectory = Effect.fnUntraced(function* (
         affected,
         arrivals,
         accepted: new Set(affected.map(YardPath.key)),
+        recount: "every-yard",
       });
 
       return {
