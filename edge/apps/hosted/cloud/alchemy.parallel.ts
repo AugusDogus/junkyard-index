@@ -6,7 +6,6 @@ import ApiLive from "./src/api.ts";
 import { Api } from "./src/infrastructure/api-worker.ts";
 import { donorPhotos } from "./src/photos/bucket.ts";
 import { databaseConnection } from "./alchemy.database.ts";
-import { crawlReceipts, crawlReports } from "./src/infrastructure/retired-buckets.ts";
 
 import SnapshotsLive, { Snapshots } from "./src/snapshot-worker.ts";
 import SitePagesLive, { SitePages } from "./src/site-worker.ts";
@@ -34,8 +33,6 @@ export const parallelSite = Effect.gen(function* () {
   return yield* Effect.gen(function* () {
     yield* databaseConnection;
     yield* donorPhotos;
-    yield* crawlReceipts;
-    yield* crawlReports;
     yield* Snapshots;
     yield* SitePages;
 

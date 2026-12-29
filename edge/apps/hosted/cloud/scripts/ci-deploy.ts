@@ -11,7 +11,15 @@ const StackUrlRow = Schema.Array(Schema.Struct({ url: Schema.NullOr(Schema.Strin
 
 type EnvMap = typeof DeployEnv.Type;
 
-const PREVIEW_STRIPPED_KEYS = new Set([
+export const RETIRED_LEGACY_ENV_KEYS = [
+  "TURSO_DATABASE_URL",
+  "TURSO_AUTH_TOKEN",
+  "UPSTASH_REDIS_REST_URL",
+  "UPSTASH_REDIS_REST_TOKEN",
+  "BLOB_READ_WRITE_TOKEN",
+] as const;
+
+const PREVIEW_STRIPPED_KEYS = new Set<string>([
   "JUNKYARD_DEPLOY_ENV_JSON",
   "JUNKYARD_STRIPE_BILLING",
   "JUNKYARD_BOUNTY_STRIPE_CONNECT",
@@ -44,10 +52,6 @@ const PREVIEW_STRIPPED_KEYS = new Set([
   "BETTERSTACK_STATUS_PAGE_ID",
   "JUNKYARD_OPS_WEBHOOK_URL",
   "JUNKYARD_OPS_WEBHOOK_SECRET",
-  "TURSO_DATABASE_URL",
-  "TURSO_AUTH_TOKEN",
-  "UPSTASH_REDIS_REST_URL",
-  "UPSTASH_REDIS_REST_TOKEN",
   "BROWSERBASE_API_KEY",
   "HYPERBROWSER_API_KEY",
   "KERNEL_API_KEY",
@@ -55,7 +59,7 @@ const PREVIEW_STRIPPED_KEYS = new Set([
   "BOAT_API_KEY",
   "BOAT_READER_SANDBOX_ID",
   "BOAT_READER_TOKEN",
-  "BLOB_READ_WRITE_TOKEN",
+  ...RETIRED_LEGACY_ENV_KEYS,
 ]);
 
 const OPTIONAL_ENV_OVERRIDES = [
@@ -132,8 +136,11 @@ function runAlchemy(args: readonly string[], env: NodeJS.ProcessEnv, maxAttempts
   }
 }
 
-function previewEnv(base: EnvMap): NodeJS.ProcessEnv {
-  const out: NodeJS.ProcessEnv = { ...process.env, ...base };
+export function previewEnv(
+  base: EnvMap,
+  processEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...processEnv, ...base };
 
   for (const key of PREVIEW_STRIPPED_KEYS) delete out[key];
 
@@ -169,19 +176,21 @@ async function readStackMarketingUrl(databaseUrl: string, stage: string): Promis
   }
 }
 
-const [command, stageArg] = process.argv.slice(2);
-
-/** Read by `src/site-snapshots/release.ts`. */
-const SITE_RELEASE = String(Date.now());
-const deployEnv = loadDeployEnv();
-
-function buildProductionEnv(base: EnvMap): NodeJS.ProcessEnv {
-  const releaseSha = process.env.GITHUB_SHA?.slice(0, 9);
+export function buildProductionEnv(
+  base: EnvMap,
+  options?: {
+    readonly processEnv?: NodeJS.ProcessEnv | undefined;
+    readonly siteRelease?: string | undefined;
+  },
+): NodeJS.ProcessEnv {
+  const processEnv = options?.processEnv ?? process.env;
+  const siteRelease = options?.siteRelease ?? String(Date.now());
+  const releaseSha = processEnv.GITHUB_SHA?.slice(0, 9);
 
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...processEnv,
     ...base,
-    SITE_RELEASE,
+    SITE_RELEASE: siteRelease,
     ...(releaseSha ? { JUNKYARD_TELEMETRY_RELEASE: releaseSha } : undefined),
   };
 
@@ -189,17 +198,36 @@ function buildProductionEnv(base: EnvMap): NodeJS.ProcessEnv {
     if (!env[key]?.trim()) delete env[key];
   }
 
+  for (const key of RETIRED_LEGACY_ENV_KEYS) delete env[key];
+
   delete env.JUNKYARD_DEPLOY_ENV_JSON;
 
   return env;
 }
 
-if (command === "deploy-production" || command === "deploy-site") {
-  const env = buildProductionEnv(deployEnv);
-  assertProductionBountyConnectWebhookSecret(env);
-  runAlchemy(["deploy", "alchemy.run.ts", "--stage", "production", "--yes", "--no-input"], env);
+if (import.meta.main) {
+  const [command, stageArg] = process.argv.slice(2);
 
-  if (command === "deploy-production" && process.env.DEPLOY_INGESTION === "true") {
+  /** Read by `src/site-snapshots/release.ts`. */
+  const SITE_RELEASE = String(Date.now());
+  const deployEnv = loadDeployEnv();
+
+  if (command === "deploy-production" || command === "deploy-site") {
+    const env = buildProductionEnv(deployEnv, { siteRelease: SITE_RELEASE });
+    assertProductionBountyConnectWebhookSecret(env);
+    runAlchemy(["deploy", "alchemy.run.ts", "--stage", "production", "--yes", "--no-input"], env);
+
+    if (command === "deploy-production" && process.env.DEPLOY_INGESTION === "true") {
+      delete env.JUNKYARD_STRIPE_BILLING;
+      delete env.JUNKYARD_BOUNTY_STRIPE_CONNECT;
+      delete env.JUNKYARD_BOUNTY_CONNECT_WEBHOOK_SECRET;
+      runAlchemy(
+        ["deploy", "alchemy.ingestion.ts", "--stage", "production", "--yes", "--no-input"],
+        env,
+      );
+    }
+  } else if (command === "deploy-ingestion") {
+    const env = buildProductionEnv(deployEnv, { siteRelease: SITE_RELEASE });
     delete env.JUNKYARD_STRIPE_BILLING;
     delete env.JUNKYARD_BOUNTY_STRIPE_CONNECT;
     delete env.JUNKYARD_BOUNTY_CONNECT_WEBHOOK_SECRET;
@@ -207,111 +235,102 @@ if (command === "deploy-production" || command === "deploy-site") {
       ["deploy", "alchemy.ingestion.ts", "--stage", "production", "--yes", "--no-input"],
       env,
     );
-  }
-} else if (command === "deploy-ingestion") {
-  const env = buildProductionEnv(deployEnv);
-  delete env.JUNKYARD_STRIPE_BILLING;
-  delete env.JUNKYARD_BOUNTY_STRIPE_CONNECT;
-  delete env.JUNKYARD_BOUNTY_CONNECT_WEBHOOK_SECRET;
-  runAlchemy(
-    ["deploy", "alchemy.ingestion.ts", "--stage", "production", "--yes", "--no-input"],
-    env,
-  );
-} else if (command === "deploy-preview") {
-  if (!stageArg || !/^pr-\d+$/u.test(stageArg)) {
-    throw new Error(`Expected preview stage like pr-123, got: ${String(stageArg)}`);
-  }
-
-  const psToken = process.env.PLANETSCALE_PREVIEW_TOKEN?.trim();
-
-  if (!psToken) {
-    throw new Error(
-      "PLANETSCALE_PREVIEW_TOKEN is required to provision an isolated preview database branch.",
-    );
-  }
-
-  const branchCreds = await ensurePreviewBranch(psToken, stageArg);
-
-  if (process.env.GITHUB_ACTIONS === "true") {
-    process.stdout.write(`::add-mask::${branchCreds.password}\n`);
-    process.stdout.write(`::add-mask::${branchCreds.migrationUrl}\n`);
-  }
-
-  if (branchCreds.user === deployEnv.PG_ORIGIN_USER) {
-    throw new Error("Refusing preview deploy: branch role matched production PG_ORIGIN_USER.");
-  }
-
-  const migrateResult = spawnSync("bun", ["run", "migrate"], {
-    cwd: process.cwd(),
-    env: {
-      ...process.env,
-      PG_MIGRATION_URL: branchCreds.migrationUrl,
-    },
-    stdio: "inherit",
-  });
-
-  if (migrateResult.status !== 0) {
-    throw new Error(`Preview branch migration exited with status ${migrateResult.status ?? 1}.`);
-  }
-
-  const env: NodeJS.ProcessEnv = {
-    ...previewEnv(deployEnv),
-    SITE_RELEASE,
-    PG_ORIGIN_HOST: branchCreds.host,
-    PG_ORIGIN_DATABASE: branchCreds.database,
-    PG_ORIGIN_USER: branchCreds.user,
-    PG_ORIGIN_PASSWORD: branchCreds.password,
-    JUNKYARD_PREVIEW_WRITES: "true",
-  };
-
-  runAlchemy(["deploy", "alchemy.run.ts", "--stage", stageArg, "--yes", "--no-input"], env);
-
-  const dbUrl = env.ALCHEMY_STATE_DATABASE_URL;
-  const marketingUrl = dbUrl ? await readStackMarketingUrl(dbUrl, stageArg) : null;
-
-  if (!marketingUrl) {
-    throw new Error(`Could not read marketingUrl output for preview stage ${stageArg}.`);
-  }
-
-  writeGithubOutput("preview_url", marketingUrl);
-  process.stdout.write(`Preview URL (${stageArg}): ${marketingUrl}\n`);
-} else if (command === "destroy-preview") {
-  if (!stageArg || !/^pr-\d+$/u.test(stageArg)) {
-    throw new Error(`Expected preview stage like pr-123, got: ${String(stageArg)}`);
-  }
-
-  const env = previewEnv(deployEnv);
-  const psToken = process.env.PLANETSCALE_PREVIEW_TOKEN?.trim();
-  let destroyError: unknown;
-
-  try {
-    runAlchemy(["destroy", "alchemy.run.ts", "--stage", stageArg, "--yes", "--no-input"], env);
-  } catch (error) {
-    destroyError = error;
-  }
-
-  try {
-    const accountId = env.CLOUDFLARE_ACCOUNT_ID?.trim();
-    const apiToken = env.CLOUDFLARE_API_TOKEN?.trim();
-
-    if (accountId && apiToken) {
-      await cleanupPreviewSiteBuckets(stageArg, { accountId, apiToken });
+  } else if (command === "deploy-preview") {
+    if (!stageArg || !/^pr-\d+$/u.test(stageArg)) {
+      throw new Error(`Expected preview stage like pr-123, got: ${String(stageArg)}`);
     }
-  } catch (error) {
-    if (!destroyError) destroyError = error;
-  }
 
-  if (psToken) {
+    const psToken = process.env.PLANETSCALE_PREVIEW_TOKEN?.trim();
+
+    if (!psToken) {
+      throw new Error(
+        "PLANETSCALE_PREVIEW_TOKEN is required to provision an isolated preview database branch.",
+      );
+    }
+
+    const branchCreds = await ensurePreviewBranch(psToken, stageArg);
+
+    if (process.env.GITHUB_ACTIONS === "true") {
+      process.stdout.write(`::add-mask::${branchCreds.password}\n`);
+      process.stdout.write(`::add-mask::${branchCreds.migrationUrl}\n`);
+    }
+
+    if (branchCreds.user === deployEnv.PG_ORIGIN_USER) {
+      throw new Error("Refusing preview deploy: branch role matched production PG_ORIGIN_USER.");
+    }
+
+    const migrateResult = spawnSync("bun", ["run", "migrate"], {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        PG_MIGRATION_URL: branchCreds.migrationUrl,
+      },
+      stdio: "inherit",
+    });
+
+    if (migrateResult.status !== 0) {
+      throw new Error(`Preview branch migration exited with status ${migrateResult.status ?? 1}.`);
+    }
+
+    const env: NodeJS.ProcessEnv = {
+      ...previewEnv(deployEnv),
+      SITE_RELEASE,
+      PG_ORIGIN_HOST: branchCreds.host,
+      PG_ORIGIN_DATABASE: branchCreds.database,
+      PG_ORIGIN_USER: branchCreds.user,
+      PG_ORIGIN_PASSWORD: branchCreds.password,
+      JUNKYARD_PREVIEW_WRITES: "true",
+    };
+
+    runAlchemy(["deploy", "alchemy.run.ts", "--stage", stageArg, "--yes", "--no-input"], env);
+
+    const dbUrl = env.ALCHEMY_STATE_DATABASE_URL;
+    const marketingUrl = dbUrl ? await readStackMarketingUrl(dbUrl, stageArg) : null;
+
+    if (!marketingUrl) {
+      throw new Error(`Could not read marketingUrl output for preview stage ${stageArg}.`);
+    }
+
+    writeGithubOutput("preview_url", marketingUrl);
+    process.stdout.write(`Preview URL (${stageArg}): ${marketingUrl}\n`);
+  } else if (command === "destroy-preview") {
+    if (!stageArg || !/^pr-\d+$/u.test(stageArg)) {
+      throw new Error(`Expected preview stage like pr-123, got: ${String(stageArg)}`);
+    }
+
+    const env = previewEnv(deployEnv);
+    const psToken = process.env.PLANETSCALE_PREVIEW_TOKEN?.trim();
+    let destroyError: unknown;
+
     try {
-      await deletePreviewBranch(psToken, stageArg);
+      runAlchemy(["destroy", "alchemy.run.ts", "--stage", stageArg, "--yes", "--no-input"], env);
+    } catch (error) {
+      destroyError = error;
+    }
+
+    try {
+      const accountId = env.CLOUDFLARE_ACCOUNT_ID?.trim();
+      const apiToken = env.CLOUDFLARE_API_TOKEN?.trim();
+
+      if (accountId && apiToken) {
+        await cleanupPreviewSiteBuckets(stageArg, { accountId, apiToken });
+      }
     } catch (error) {
       if (!destroyError) destroyError = error;
     }
-  }
 
-  if (destroyError) throw destroyError;
-} else {
-  throw new Error(
-    "Usage: bun scripts/ci-deploy.ts <deploy-production|deploy-site|deploy-ingestion|deploy-preview|destroy-preview> [pr-N]",
-  );
+    if (psToken) {
+      try {
+        await deletePreviewBranch(psToken, stageArg);
+      } catch (error) {
+        if (!destroyError) destroyError = error;
+      }
+    }
+
+    if (destroyError) throw destroyError;
+  } else {
+    throw new Error(
+      "Usage: bun scripts/ci-deploy.ts <deploy-production|deploy-site|deploy-ingestion|deploy-preview|destroy-preview> [pr-N]",
+    );
+  }
 }

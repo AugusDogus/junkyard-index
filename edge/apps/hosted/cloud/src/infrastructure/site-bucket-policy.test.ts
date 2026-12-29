@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
 import * as Cloudflare from "alchemy/Cloudflare";
 import type { Stack } from "alchemy/Stack";
 import { StackContext } from "alchemy/StackContext";
 import { Effect } from "effect";
+import { parallelSite } from "../../alchemy.parallel.ts";
 import { DASHBOARD_ASSETS_LIFECYCLE_RULES, dashboardAssets } from "./dashboard-assets-bucket.ts";
-import { crawlReceipts, crawlReports } from "./retired-buckets.ts";
 import { isPreviewStage, siteBucketProps, siteBucketRemovalRetain } from "./site-bucket-policy.ts";
 import { DONOR_PHOTOS_LIFECYCLE_RULES, donorPhotos } from "../photos/bucket.ts";
 
@@ -106,13 +107,17 @@ describe("site R2 bucket preview retention policy", () => {
     }
   });
 
-  test("retired crawl buckets remain retained even if evaluated under a preview stage", async () => {
-    const receipts = await evaluateBucket(crawlReceipts, "pr-1335");
-    const reports = await evaluateBucket(crawlReports, "pr-1335");
+  test("retired crawl buckets are removed and alchemy.parallel loads cleanly without declaring them", () => {
+    expect(existsSync(new URL("./retired-buckets.ts", import.meta.url))).toBe(false);
+    expect(Effect.isEffect(parallelSite)).toBe(true);
 
-    expect(receipts.removalPolicy).toBe("retain");
-    expect(receipts.props).toEqual({});
-    expect(reports.removalPolicy).toBe("retain");
-    expect(reports.props).toEqual({});
+    const parallelSource = readFileSync(
+      new URL("../../alchemy.parallel.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(parallelSource).not.toContain("retired-buckets");
+    expect(parallelSource).not.toContain("crawlReceipts");
+    expect(parallelSource).not.toContain("crawlReports");
   });
 });
