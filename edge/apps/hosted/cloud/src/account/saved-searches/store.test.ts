@@ -84,7 +84,8 @@ beforeAll(
         yield* createAlertPreferences;
         const sql = yield* SqlClient.SqlClient;
         yield* sql`INSERT INTO auth."user"(id,name,email) VALUES ('a','First','a@example.invalid'),('b','Other','b@example.invalid')`;
-        yield* sql`INSERT INTO alerts.legacy_ingestion_run(id,source_record) VALUES ('run','{"id":"run"}'::jsonb)`;
+        yield* sql`INSERT INTO alerts.search_alert_check(id,day,status,checked_through,started_at,last_progress_at,completed_at)
+          VALUES ('check','2026-11-30','complete',now(),now(),now(),now())`;
       }),
     ),
   30000,
@@ -215,10 +216,10 @@ const seedIntents = (id: string) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* sql`INSERT INTO alerts.search_notification_intent
-    (id,run_id,publication_sequence,saved_search_id,user_id,channel,search_match_version,channel_config_version,payload,status,claim_token,delivered_at)
-    VALUES ('claimed','run',71,${id},'a','email',1,1,'{}','claimed','test-token',NULL),
-    ('delivered','run',72,${id},'a','email',1,1,'{}','delivered',NULL,now()),
-    ('discord','run',71,${id},'a','discord',1,1,'{}','pending',NULL,NULL)`;
+    (id,alert_check_id,publication_sequence,saved_search_id,user_id,channel,search_match_version,channel_config_version,payload,status,claim_token,delivered_at)
+    VALUES ('claimed','check',71,${id},'a','email',1,1,'{}','claimed','test-token',NULL),
+    ('delivered','check',72,${id},'a','email',1,1,'{}','delivered',NULL,now()),
+    ('discord','check',71,${id},'a','discord',1,1,'{}','pending',NULL,NULL)`;
       yield* sql`UPDATE alerts.saved_search SET alert_quarantined_at=now(),alert_quarantine_reason='old' WHERE id=${id}`;
     }),
   );
