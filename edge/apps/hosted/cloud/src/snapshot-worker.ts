@@ -6,9 +6,13 @@ import { dashboardAssets } from "./infrastructure/dashboard-assets-bucket.ts";
 import { requestDatabase } from "./infrastructure/database.ts";
 import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { workerBuild } from "./infrastructure/worker-build.ts";
-import { reportFailure, YardsStuck } from "./telemetry/sentry.ts";
+import { readDirectoryDifferences } from "./publication/directory-check.ts";
+import { DirectoryCountsDiffer, reportFailure, YardsStuck } from "./telemetry/sentry.ts";
 import { snapshotStore } from "./yard-snapshots/r2-store.ts";
 import { syncYardSnapshots } from "./yard-snapshots/sync.ts";
+
+/** The day's crawl starts at 04:00 UTC, and nearly every source has saved by 14:00. */
+const directoryCheckCron = "30 14 * * *";
 
 /**
  * Writes what the public pages read. It has its own Worker because one large source is minutes
@@ -54,6 +58,19 @@ export default Snapshots.make(
         ),
         Effect.tapCause(reportFailure("snapshots.sync")),
         Effect.tapCause((cause) => Effect.logError("Yard snapshot sync failed", cause)),
+      ),
+    );
+
+    yield* Cloudflare.Workers.cron(directoryCheckCron, () =>
+      readDirectoryDifferences.pipe(
+        Effect.provide(database),
+        Effect.flatMap((paths) =>
+          paths.length > 0
+            ? Effect.fail(new DirectoryCountsDiffer({ paths: paths.slice(0, 20) }))
+            : Effect.logInfo("Every yard's directory count matches its live cars"),
+        ),
+        Effect.tapCause(reportFailure("snapshots.directoryCheck")),
+        Effect.tapCause((cause) => Effect.logError("Directory count check failed", cause)),
       ),
     );
 

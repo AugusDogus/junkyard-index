@@ -9,6 +9,7 @@ export type Operation =
   | "api.read"
   | "api.search"
   | "snapshots.sync"
+  | "snapshots.directoryCheck"
   | "site.refresh"
   | "dashboard.render"
   | "account.viewer"
@@ -44,6 +45,7 @@ const knownFailure = Schema.decodeUnknownOption(
       "TransferUnconfirmed",
       "BountyProblem",
       "SitePagesHeld",
+      "DirectoryCountsDiffer",
     ]),
   }),
 );
@@ -104,7 +106,13 @@ export class SitePagesHeld extends Schema.TaggedError<SitePagesHeld>()("SitePage
   paths: Schema.Array(Schema.String),
 }) {}
 
-const isAboutYards = Schema.is(Schema.Union([YardsStuck, SitePagesHeld]));
+/** Yards whose directory count is not their number of live cars. Their paths are public. */
+export class DirectoryCountsDiffer extends Schema.TaggedError<DirectoryCountsDiffer>()(
+  "DirectoryCountsDiffer",
+  { paths: Schema.Array(Schema.String) },
+) {}
+
+const isAboutYards = Schema.is(Schema.Union([YardsStuck, SitePagesHeld, DirectoryCountsDiffer]));
 
 /** `directory` and `names` are the site-wide data stored beside the yards. */
 const publicYardPath = /^(?:directory|names|\/junkyards\/[a-z0-9-]+\/[a-z0-9-]+)$/u;
