@@ -13,25 +13,16 @@ const OBJECT_SECONDS = 86_400;
 export const edgeReader = (
   reader: SnapshotReader,
   cacheOf: () => EdgeCache | null = defaultEdgeCache,
-): SnapshotReader => ({
-  read: Effect.fnUntraced(function* (key) {
+): SnapshotReader => {
+  const readAgain = Effect.fnUntraced(function* (key: string) {
     const cache = cacheOf();
-    const request = new Request(ORIGIN + key);
-
-    const hit = yield* Effect.tryPromise(async () => {
-      const found = await cache?.match(request);
-
-      return found ? new Uint8Array(await found.arrayBuffer()) : null;
-    }).pipe(Effect.orElseSucceed(() => null));
-
-    if (hit) return hit;
     const bytes = yield* reader.read(key);
     const seconds = key === YardSnapshotFormat.indexKey ? INDEX_SECONDS : OBJECT_SECONDS;
 
     if (bytes && cache)
       yield* Effect.tryPromise(() =>
         cache.put(
-          request,
+          new Request(ORIGIN + key),
           new Response(Uint8Array.from(bytes), {
             headers: { "cache-control": `public, max-age=${seconds}` },
           }),
@@ -39,5 +30,18 @@ export const edgeReader = (
       ).pipe(Effect.ignore);
 
     return bytes;
-  }),
-});
+  });
+
+  return {
+    readAgain,
+    read: (key) =>
+      Effect.tryPromise(async () => {
+        const found = await cacheOf()?.match(new Request(ORIGIN + key));
+
+        return found ? new Uint8Array(await found.arrayBuffer()) : null;
+      }).pipe(
+        Effect.orElseSucceed(() => null),
+        Effect.flatMap((hit) => (hit ? Effect.succeed(hit) : readAgain(key))),
+      ),
+  };
+};

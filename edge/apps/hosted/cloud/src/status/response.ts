@@ -83,12 +83,22 @@ export const statusResponse = (path: StatusPath, snapshots: SnapshotReader) =>
     const yardPages = yield* readSnapshotHealth(snapshots, now).pipe(
       Effect.tapCause(reportFailure("api.read")),
       Effect.orElseSucceed(() => ({
-        fresh: false,
+        status: "stale" as const,
         error: "The yard snapshot index could not be read. Check the Snapshots Worker's logs.",
       })),
     );
 
-    const body = { ...sources, status: yardPages.fresh ? sources.status : "stale", yardPages };
+    const statuses = [sources.status, yardPages.status];
+
+    const body = {
+      ...sources,
+      status: statuses.includes("stale")
+        ? "stale"
+        : statuses.includes("degraded")
+          ? "degraded"
+          : "healthy",
+      yardPages,
+    };
 
     return yield* HttpServerResponse.json(body, {
       status: body.status === "stale" ? 503 : 200,

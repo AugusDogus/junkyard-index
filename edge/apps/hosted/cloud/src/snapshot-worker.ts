@@ -1,14 +1,14 @@
 import { RuntimeContext } from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
 import type { R2 } from "alchemy/Cloudflare";
-import { Cause, Config, Effect, Schema } from "effect";
+import { Cause, Config, Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { telemetryBindings } from "../alchemy.telemetry.ts";
 import { dashboardAssets } from "./infrastructure/dashboard-assets-bucket.ts";
 import { requestDatabase } from "./infrastructure/database.ts";
 import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { workerBuild } from "./infrastructure/worker-build.ts";
-import { reportFailure } from "./telemetry/sentry.ts";
+import { reportFailure, YardsStuck } from "./telemetry/sentry.ts";
 import { snapshotReader } from "./yard-snapshots/reader.ts";
 import { syncYardSnapshots, type SnapshotStore } from "./yard-snapshots/sync.ts";
 
@@ -32,10 +32,6 @@ const snapshotStore = (bucket: R2.ReadWriteBucketClient): SnapshotStore => ({
       ),
   remove: (keys) => bucket.delete([...keys]).pipe(Effect.provide(RuntimeContext.phantom)),
 });
-
-class YardsStuck extends Schema.TaggedError<YardsStuck>()("YardsStuck", {
-  paths: Schema.Array(Schema.String),
-}) {}
 
 /**
  * Writes what the public pages read. It has its own Worker because one large source is minutes

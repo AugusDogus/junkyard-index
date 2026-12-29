@@ -65,9 +65,16 @@ const sqlFailureCode = Schema.decodeUnknownOption(
   }),
 );
 
+/** Yards whose snapshot could not be stored. Their paths are public. */
+export class YardsStuck extends Schema.TaggedError<YardsStuck>()("YardsStuck", {
+  paths: Schema.Array(Schema.String),
+}) {}
+
+const publicYardPath = /^\/junkyards\/[a-z0-9-]+\/[a-z0-9-]+$/u;
+
 class ExportFailed extends Schema.TaggedError<ExportFailed>()("SentryExportFailed", {}) {}
 
-// Only a boundary name, the failure class and SQL failure identifiers cross the transport. DB diagnostics,
+// Only a boundary name, the failure class, SQL failure identifiers and public yard paths cross the transport. DB diagnostics,
 // OAuth parameters, cookies, query text and URLs can all occur in a thrown value.
 export const reportFailure = (operation: Operation) => (cause: Cause.Cause<unknown>) =>
   Effect.gen(function* () {
@@ -84,6 +91,10 @@ export const reportFailure = (operation: Operation) => (cause: Cause.Cause<unkno
     const failure = knownFailure(error);
     const sqlReason = sqlFailureReason(error);
     const sqlCode = sqlFailureCode(error);
+
+    const yards = Schema.is(YardsStuck)(error)
+      ? error.paths.filter((path) => publicYardPath.test(path))
+      : [];
 
     const kind = Option.isSome(failure)
       ? failure.value._tag
@@ -140,6 +151,7 @@ export const reportFailure = (operation: Operation) => (cause: Cause.Cause<unkno
           ...(Option.isSome(sqlReason) ? { sql_reason: sqlReason.value.reason._tag } : undefined),
           ...(Option.isSome(sqlCode) ? { sql_code: sqlCode.value.reason.cause.code } : undefined),
         },
+        ...(yards.length > 0 ? { extra: { yards } } : undefined),
         exception: { values: [{ type: kind, value: operation + " failed" }] },
       },
       undefined,

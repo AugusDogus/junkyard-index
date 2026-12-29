@@ -206,8 +206,11 @@ type SnapshotSync =
  */
 export const syncYardSnapshots = Effect.fnUntraced(function* (
   store: SnapshotStore,
-  /** `all` reads every yard again, for a change to stored cars that no publication recorded. */
-  scope: "changed" | "all" = "changed",
+  /**
+   * `stuck` also tries again, at once, the yards that could not be stored. `all` reads every yard
+   * again, for a change to stored cars that no publication recorded.
+   */
+  scope: "changed" | "stuck" | "all" = "changed",
 ) {
   const sql = yield* SqlClient.SqlClient;
 
@@ -250,9 +253,10 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
         });
 
       if (
-        scope === "changed" &&
+        scope !== "all" &&
         prior?.revision === revision &&
-        (prior.stuck.length === 0 || now - prior.syncedAt < RETRY_STUCK_MS) &&
+        (prior.stuck.length === 0 ||
+          (scope === "changed" && now - prior.syncedAt < RETRY_STUCK_MS)) &&
         Object.values(prior.yards).every((yard) => yard.hidden === isHidden(yard, yard.hidden))
       )
         return { status: "current" } satisfies SnapshotSync;

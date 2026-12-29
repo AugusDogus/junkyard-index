@@ -22,9 +22,13 @@ It needs the deploy's Cloudflare and `PG_ORIGIN_*` variables, reads every live c
 
 Change the version in `src/yard-snapshots/format.ts`. The deploy fills the new prefix before it uploads the Worker that reads it. Delete the old prefix once no deployment reads it.
 
-## `/api/status` says `yardPages` is not fresh
+## `/api/status` reports `yardPages`
 
-`/api/status` answers 503 when an accepted publication has waited an hour to reach the yard pages. The sync normally takes one minute, so either several runs in a row have failed, or one yard cannot be stored (`stuckYards`). Pages still answer, from the last whole version. Check the `Snapshots` Worker's logs and its cron trigger.
+- `syncStopped`: an accepted publication has waited an hour to reach the pages. The sync normally takes a minute, so several runs in a row have failed. `stale`, 503.
+- `yardsStuck`: yards that could not be stored for an hour, and the first publication each one missed. `degraded`, 200. From 20% of yards it is an outage: `stale`, 503.
+- `error`: the index could not be read, so yard pages are failing now. `stale`, 503.
+
+Pages still answer from their last whole version in the first two cases. Check the `Snapshots` Worker's logs and its cron trigger. Sentry's `snapshots.sync` report names the stuck yards.
 
 ## A yard page is out of date
 

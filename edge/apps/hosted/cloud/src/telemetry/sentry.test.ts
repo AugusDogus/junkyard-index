@@ -3,7 +3,7 @@ import { Stage } from "alchemy/Stage";
 import { ConfigProvider, Effect, Result } from "effect";
 import { telemetryBindings } from "../../alchemy.telemetry.ts";
 import { SqlError, StatementTimeoutError, UnknownError } from "effect/sql/SqlError";
-import { reportDashboardResponse, reportFailure } from "./sentry.ts";
+import { reportDashboardResponse, reportFailure, YardsStuck } from "./sentry.ts";
 
 test("parallel replays emit zero bindings even with production configuration present", async () => {
   const bindings = await Effect.runPromise(
@@ -116,6 +116,18 @@ test("a Worker failure reaches the loopback Sentry envelope without request or e
       expect(envelope).not.toContain("raw-query");
       expect(envelope).not.toContain("session-marker");
     }
+
+    for (const paths of [["/junkyards/texas/a-yard"], ["/junkyards/texas/a-yard?session-marker"]])
+      await Effect.runPromise(
+        Effect.fail(new YardsStuck({ paths })).pipe(
+          Effect.tapCause(reportFailure("snapshots.sync")),
+          Effect.result,
+          Effect.provide(environment),
+        ),
+      );
+
+    expect(envelopes[4]).toContain('"yards":["/junkyards/texas/a-yard"]');
+    expect(envelopes[5]).not.toContain("a-yard");
 
     // workerd supports manual and follow. Only manual keeps exports on the configured collector.
     expect(outbound.mock.calls.every(([, init]) => init?.redirect === "manual")).toBe(true);
