@@ -98,10 +98,10 @@ export const publishSourceCensus = Effect.fnUntraced(function* (
       }
 
       const { source, day, runId } = identity;
-      // Match the existing publisher's lock order before resolving owners or search facets.
+      // Match the existing publisher's lock order before resolving owners.
       yield* sql`LOCK TABLE inventory.publication_bootstrap,inventory.crawl_publication,inventory.accepted_census_baseline,
       inventory.vehicle_departure,inventory.yard_arrival_baseline,inventory.vin_decode_cache,inventory.yard,
-      inventory.vehicle,search.vehicle,search.facet_count IN SHARE ROW EXCLUSIVE MODE`;
+      inventory.vehicle,search.vehicle IN SHARE ROW EXCLUSIVE MODE`;
 
       // Restore lock_timeout immediately after acquiring the publish locks so the
       // transaction body itself is never bounded by the lock-wait timeout.
@@ -363,7 +363,7 @@ export const publishSourceCensus = Effect.fnUntraced(function* (
 
       if (!count?.verified)
         return yield* conflict(
-          "The source census search projection disagrees with its default-count facets.",
+          "The search counts could not be verified, so nothing was saved. Apply migration 77_verify_from_yard_points if it is missing. Otherwise the search index is empty: rebuild it.",
         );
       const directoryCommit = { ...directory, committedAt: time.ms };
       yield* publishYardDirectory(

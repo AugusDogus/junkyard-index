@@ -407,7 +407,7 @@ const verify = Effect.gen(function* () {
   );
 
   // Verify cache/projection refresh (Condition 4 & Test 7):
-  // - search.vehicle, search.facet_count, search.verify_default_count(), search.default_count_receipt
+  // - search.vehicle, search.yard_point, search.verify_default_count(), search.default_count_receipt
   // - inventory.native_yard_directory, inventory.native_yard_context
   // - readYardPage, readSiteDirectory, previousSourceCensus, publishedRunForDay
   assert.deepEqual(
@@ -415,7 +415,7 @@ const verify = Effect.gen(function* () {
     [{ n: 6 }], // 5 live + 1 missing within 72h grace
   );
   assert.deepEqual(
-    yield* sql`SELECT sum(vehicles)::int AS n FROM search.facet_count WHERE source = 'speedys'`,
+    yield* sql`SELECT sum(vehicles)::int AS n FROM search.yard_point WHERE source = 'speedys'`,
     [{ n: 6 }],
   );
   assert.deepEqual(yield* sql`SELECT search.verify_default_count() AS ok`, [{ ok: true }]);

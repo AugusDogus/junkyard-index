@@ -375,7 +375,7 @@ export function reconcileYardInventory(
 
     if (!page) {
       yield* advanceYardLastSeenAt(scope, commitClaimMs);
-      yield* refreshYardFacets(changedYards);
+      yield* checkYardSearch(changedYards);
     }
 
     if (projected !== change.changed.size - change.deleted.length - change.retiredMirrors.length)
@@ -426,22 +426,19 @@ export const advanceYardLastSeenAt = Effect.fnUntraced(function* (
     WHERE source = ${scope.source} AND code = ${scope.code}`;
 });
 
-export const refreshYardFacets = Effect.fnUntraced(function* (
+/** Fails unless search has exactly the cars each of these yards has in the inventory. */
+export const checkYardSearch = Effect.fnUntraced(function* (
   changedYards: readonly { source: string; code: string }[],
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const yards = sql`jsonb_to_recordset(${JSON.stringify(changedYards)}::jsonb) AS y(source text,code text)`;
-  yield* sql`DELETE FROM search.facet_count f USING ${yards} WHERE (f.source,f.location_code)=(y.source,y.code)`;
-  yield* sql`INSERT INTO search.facet_count(source,location_code,service,make,make_aliases,year,color,vehicles)
-      SELECT s.source,s.location_code,service,make,make_aliases,year,color,count(*) FROM search.vehicle s JOIN ${yards} ON (s.source,s.location_code)=(y.source,y.code)
-      GROUP BY s.source,s.location_code,service,make,make_aliases,year,color`;
 
-  const mismatch = yield* sql`SELECT FROM ${yards}
+  const mismatch =
+    yield* sql`SELECT FROM jsonb_to_recordset(${JSON.stringify(changedYards)}::jsonb) AS y(source text,code text)
       WHERE (SELECT count(*) FROM inventory.vehicle v WHERE (v.source,v.location_code)=(y.source,y.code)) <>
-            (SELECT coalesce(sum(f.vehicles),0) FROM search.facet_count f WHERE (f.source,f.location_code)=(y.source,y.code)) LIMIT 1`;
+            (SELECT coalesce(sum(p.vehicles),0) FROM search.yard_point p WHERE (p.source,p.location_code)=(y.source,y.code)) LIMIT 1`;
 
   if (mismatch.length)
     return yield* bad(
-      "An affected yard's inventory and search facet totals disagree. The transaction will roll back.",
+      "An affected yard's inventory and search totals disagree. The transaction will roll back.",
     );
 });

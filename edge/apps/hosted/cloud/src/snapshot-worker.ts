@@ -1,13 +1,19 @@
 import * as Cloudflare from "alchemy/Cloudflare";
 import { Cause, Config, Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
+import type { SqlClient } from "effect/sql";
 import { telemetryBindings } from "../alchemy.telemetry.ts";
 import { dashboardAssets } from "./infrastructure/dashboard-assets-bucket.ts";
 import { requestDatabase } from "./infrastructure/database.ts";
 import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { workerBuild } from "./infrastructure/worker-build.ts";
-import { readDirectoryDifferences } from "./publication/directory-check.ts";
-import { DirectoryCountsDiffer, reportFailure, YardsStuck } from "./telemetry/sentry.ts";
+import { readDirectoryDifferences, readSearchDifferences } from "./publication/directory-check.ts";
+import {
+  DirectoryCountsDiffer,
+  reportFailure,
+  SearchCountsDiffer,
+  YardsStuck,
+} from "./telemetry/sentry.ts";
 import { snapshotStore } from "./yard-snapshots/r2-store.ts";
 import { syncYardSnapshots } from "./yard-snapshots/sync.ts";
 
@@ -61,16 +67,32 @@ export default Snapshots.make(
       ),
     );
 
-    yield* Cloudflare.Workers.cron(directoryCheckCron, () =>
-      readDirectoryDifferences.pipe(
+    // Each check reports for itself, so one that fails does not stop the other.
+    const reported = <E>(check: Effect.Effect<void, E, SqlClient.SqlClient>) =>
+      check.pipe(
         Effect.provide(database),
-        Effect.flatMap((paths) =>
+        Effect.tapCause(reportFailure("snapshots.directoryCheck")),
+        Effect.tapCause((cause) => Effect.logError("Daily yard count check failed", cause)),
+        Effect.exit,
+      );
+
+    yield* Cloudflare.Workers.cron(directoryCheckCron, () =>
+      reported(
+        Effect.flatMap(readDirectoryDifferences, (paths) =>
           paths.length > 0
             ? Effect.fail(new DirectoryCountsDiffer({ paths: paths.slice(0, 20) }))
             : Effect.logInfo("Every yard's directory count matches its live cars"),
         ),
-        Effect.tapCause(reportFailure("snapshots.directoryCheck")),
-        Effect.tapCause((cause) => Effect.logError("Directory count check failed", cause)),
+      ).pipe(
+        Effect.andThen(
+          reported(
+            Effect.flatMap(readSearchDifferences, (paths) =>
+              paths.length > 0
+                ? Effect.fail(new SearchCountsDiffer({ paths: paths.slice(0, 20) }))
+                : Effect.logInfo("Search has exactly the inventory's cars in every yard"),
+            ),
+          ),
+        ),
       ),
     );
 

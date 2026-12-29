@@ -656,16 +656,15 @@ test("dashboard count receipts preserve source exclusions, yard scopes and the e
 
       yield* sql.withTransaction(
         Effect.gen(function* () {
-          yield* sql`SAVEPOINT stale_facets`;
+          yield* sql`SAVEPOINT stale_receipt`;
           const verified = yield* Effect.forEach(queries, ([query]) => read(query));
-          yield* sql`DELETE FROM search.facet_count WHERE source='ipullupull'`;
           yield* sql`UPDATE search.default_count_receipt SET valid=false,groups=NULL`;
           const exact = yield* Effect.forEach(queries, ([query]) => read(query));
           expect(exact).toEqual(verified);
           expect(
             exact.map(({ nbHits, extraFullServiceCount }) => [nbHits, extraFullServiceCount]),
           ).toEqual(queries.map(([, count, extraCount]) => [count, extraCount]));
-          yield* sql`ROLLBACK TO SAVEPOINT stale_facets`;
+          yield* sql`ROLLBACK TO SAVEPOINT stale_receipt`;
         }),
       );
     }),
@@ -1073,8 +1072,6 @@ test("an older link with a comma inside a yard name still finds that yard", asyn
           yield* sql`SAVEPOINT comma_yard`;
           yield* sql`UPDATE search.vehicle SET location_code='comma',
             card=jsonb_set(card,'{locationName}','"Ace, Boone"') WHERE right(vin,1)='4'`;
-          yield* sql`INSERT INTO search.facet_count(source,location_code) SELECT DISTINCT source,location_code
-            FROM search.vehicle WHERE location_code='comma'`;
 
           const count = (yards: string) =>
             Effect.map(

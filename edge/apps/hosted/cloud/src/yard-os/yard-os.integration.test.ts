@@ -7,6 +7,8 @@ import { SqlClient } from "effect/sql";
 import { createAlertPreferences } from "../migrations/alert-preferences.ts";
 import { createAuth } from "../migrations/auth.ts";
 import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
+import { createYardPoints } from "@junkyard-index/search/yard-point";
+import { verifyFromYardPoints } from "../migrations/verify-from-yard-points.ts";
 import { createDefaultCountReceipt } from "../migrations/default-count-receipt.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { addVehicleSpecFilters } from "../migrations/search-vehicle-specs.ts";
@@ -69,6 +71,8 @@ beforeAll(
         yield* addVehicleSpecFilters;
         yield* createCrawlerPublication;
         yield* createDefaultCountReceipt;
+        yield* createYardPoints;
+        yield* verifyFromYardPoints;
         yield* createAuth;
         yield* createAlertPreferences;
         yield* createYardOs;

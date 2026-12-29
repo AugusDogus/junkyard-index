@@ -108,10 +108,9 @@ export const seedInventory = Effect.gen(function* () {
   yield* indexGuestPhraseFields;
   yield* createYardPoints;
   yield* createVehicleMatch;
-  yield* sql`CREATE TABLE search.facet_count AS SELECT source,location_code,service,make,count(*)::int AS vehicles FROM search.vehicle GROUP BY source,location_code,service,make`;
   yield* sql`CREATE TABLE search.default_count_receipt (singleton boolean PRIMARY KEY, valid boolean NOT NULL, groups jsonb)`;
   yield* sql`INSERT INTO search.default_count_receipt
     SELECT true,true,jsonb_agg(to_jsonb(f)) FROM (
-      SELECT source,service,sum(vehicles) AS vehicles FROM search.facet_count GROUP BY source,service
+      SELECT source,service,sum(vehicles) AS vehicles FROM search.yard_point GROUP BY source,service
     ) f`;
 });

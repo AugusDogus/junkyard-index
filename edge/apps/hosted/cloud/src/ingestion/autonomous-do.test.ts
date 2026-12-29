@@ -25,6 +25,8 @@ import { createAlertInbox } from "../migrations/alert-inbox.ts";
 import { createAlertPreferences } from "../migrations/alert-preferences.ts";
 import { createAuth } from "../migrations/auth.ts";
 import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
+import { createYardPoints } from "@junkyard-index/search/yard-point";
+import { verifyFromYardPoints } from "../migrations/verify-from-yard-points.ts";
 import { createDefaultCountReceipt } from "../migrations/default-count-receipt.ts";
 import {
   addLegacyInventoryPaths,
@@ -114,6 +116,8 @@ const setupSchema = Effect.gen(function* () {
   yield* addYardLastSeenAt;
   yield* addPackedSearchCards;
   yield* createDefaultCountReceipt;
+  yield* createYardPoints;
+  yield* verifyFromYardPoints;
   yield* createDirectorySitemaps;
   yield* addLegacyInventoryPaths;
   yield* createReconciliations;
@@ -4034,8 +4038,8 @@ describe("PR #1282 Opus A/B P1 and P2 regression suite", () => {
 
         // --- 2. R3-A P2 #2: Same-run retry reopens plan when live car count changes between attempts ---
         // Attempt 1 opens the census plan with priorAccepted = 500, stages parts, and fails transiently
-        // before commit via a temporary constraint on search.facet_count.
-        yield* sql`ALTER TABLE search.facet_count ADD CONSTRAINT r3_fail_commit CHECK (source <> 'urgiis') NOT VALID`;
+        // before commit via a temporary constraint on search.yard_point.
+        yield* sql`ALTER TABLE search.yard_point ADD CONSTRAINT r3_fail_commit CHECK (source <> 'urgiis') NOT VALID`;
 
         const failBeforeCommit = yield* publishAutonomousManifest({
           permit: makeTestPermit({
@@ -4050,7 +4054,7 @@ describe("PR #1282 Opus A/B P1 and P2 regression suite", () => {
           checkpointStateStore,
         });
 
-        yield* sql`ALTER TABLE search.facet_count DROP CONSTRAINT r3_fail_commit`;
+        yield* sql`ALTER TABLE search.yard_point DROP CONSTRAINT r3_fail_commit`;
 
         expect(failBeforeCommit.kind).toBe("held_failed");
 
@@ -4236,7 +4240,6 @@ describe("PR #1282 Opus A/B P1 and P2 regression suite", () => {
           Effect.gen(function* () {
             yield* sql`DELETE FROM inventory.vehicle WHERE source = ${src}`;
             yield* sql`DELETE FROM search.vehicle WHERE source = ${src}`;
-            yield* sql`DELETE FROM search.facet_count WHERE source = ${src}`;
             yield* sql`DELETE FROM inventory.source_census_vehicle WHERE source = ${src}`;
             yield* sql`DELETE FROM inventory.source_census_observation WHERE source = ${src}`;
             yield* sql`DELETE FROM inventory.source_census_yard WHERE source = ${src}`;

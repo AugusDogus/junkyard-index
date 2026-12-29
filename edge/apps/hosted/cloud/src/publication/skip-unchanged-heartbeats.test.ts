@@ -18,6 +18,7 @@ import { handleMcpHttpRequest } from "../mcp/server.ts";
 import { createAcceptedCensusBaseline } from "../migrations/accepted-census-baseline.ts";
 import { addMakeBoard, addMakeCatalog, createCarCatalog } from "../migrations/car-catalog.ts";
 import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
+import { verifyFromYardPoints } from "../migrations/verify-from-yard-points.ts";
 import { createDefaultCountReceipt } from "../migrations/default-count-receipt.ts";
 import {
   addLegacyInventoryPaths,
@@ -144,6 +145,7 @@ const setupSchema = Effect.gen(function* () {
   yield* addYardLastSeenAt;
   yield* addPackedSearchCards;
   yield* createDefaultCountReceipt;
+  yield* verifyFromYardPoints;
   yield* createYardPoints;
   yield* createVehicleMatch;
   yield* createDirectorySitemaps;

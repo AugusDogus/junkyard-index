@@ -5,8 +5,9 @@ import { TestClock } from "effect/testing";
 import { SqlClient } from "effect/sql";
 import { publish, snapshotDatabase } from "../yard-snapshots/fixtures.ts";
 import type { DirectoryChange } from "./directory-inputs.ts";
-import { readDirectoryDifferences } from "./directory-check.ts";
+import { readDirectoryDifferences, readSearchDifferences } from "./directory-check.ts";
 import { publishYardDirectory } from "./directory.ts";
+import { checkYardSearch } from "./reconcile-yard.ts";
 
 const { run, dispose } = snapshotDatabase();
 
@@ -256,6 +257,54 @@ test(
         const older = yield* save(["1"], { committedAt: now - 1 }).pipe(Effect.flip);
         expect(String(older)).toContain("newer than the census commit");
         expect(yield* directory).toEqual(saved);
+      }),
+    ),
+  30_000,
+);
+
+test(
+  "a save is refused when search has a different number of cars than a yard it touched",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* publish("1", "Elkridge", [car(1), car(2)]);
+        yield* publish("2", "Laurel", [car(3)]);
+        const yards = ["1", "2"].map((code) => ({ source: "pyp", code }));
+        yield* checkYardSearch(yards);
+        yield* sql`UPDATE search.yard_point SET vehicles = vehicles - 1 WHERE location_code = '1'`;
+        expect(String(yield* checkYardSearch(yards).pipe(Effect.flip))).toContain("disagree");
+        yield* checkYardSearch(yards.slice(1));
+        yield* sql`DELETE FROM search.yard_point WHERE location_code = '2'`;
+        expect(String(yield* checkYardSearch(yards.slice(1)).pipe(Effect.flip))).toContain(
+          "disagree",
+        );
+      }),
+    ),
+  30_000,
+);
+
+test(
+  "the daily check names the yards whose cars in search are not the inventory's",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const elkridge = yield* publish("1", "Elkridge", [car(1), car(2)]);
+        const laurel = yield* publish("2", "Laurel", [car(3), car(4)]);
+        yield* sql`UPDATE inventory.vehicle SET missing_since_at = 1 WHERE vin = ${car(4).vin}`;
+        expect(yield* readSearchDifferences).toEqual([]);
+
+        yield* sql`UPDATE search.yard_point SET vehicles = 1 WHERE location_code = '1'`;
+        expect(yield* readSearchDifferences).toEqual([elkridge]);
+
+        yield* sql`UPDATE search.yard_point SET vehicles = 2 WHERE location_code = '1'`;
+        yield* sql`DELETE FROM search.yard_point WHERE location_code = '2'`;
+        expect(yield* readSearchDifferences).toEqual([laurel]);
+
+        // A yard without a page has no path.
+        yield* sql`DELETE FROM inventory.native_yard_context WHERE code = '2'`;
+        expect(yield* readSearchDifferences).toEqual(["search"]);
       }),
     ),
   30_000,
