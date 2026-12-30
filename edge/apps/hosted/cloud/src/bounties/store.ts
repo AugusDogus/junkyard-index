@@ -8,6 +8,7 @@ import {
   DeliveryPreference,
   EscrowStatus,
   isUnpaid,
+  sameOffer,
   type BountyBoardState,
   type BountyCommand,
   type BountyDonorMatch,
@@ -897,9 +898,30 @@ export const mutateBounty = Effect.fnUntraced(function* (
               message: "Puller offer is no longer available.",
             });
 
+          if (!command.seenOffer)
+            return yield* new BountyProblem({
+              status: 409,
+              message:
+                "Nothing was accepted, because this page is out of date. Refresh it, check the offer, then accept it.",
+            });
+
+          const terms = {
+            offerCents: offer.offer_cents,
+            shippingCents: shippingOf(offer, bounty.delivery_preference),
+            deliveryMethod: deliveryMethodFor(bounty.delivery_preference, offer.delivery_method),
+            etaDays: offer.eta_days,
+          };
+
+          if (!sameOffer(command.seenOffer, terms))
+            return yield* new BountyProblem({
+              status: 409,
+              message:
+                "The puller just changed this offer, so nothing was accepted. Check the new terms, then accept it.",
+            });
+
           const fees = calculateBountyFees(
-            offer.offer_cents,
-            shippingOf(offer, bounty.delivery_preference),
+            terms.offerCents,
+            terms.shippingCents,
             bounty.platform_fee_bps,
           );
 

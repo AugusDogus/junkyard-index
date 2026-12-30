@@ -12,6 +12,7 @@ import {
   type BountyShippingYard,
   type BountySummary,
   type DeliveryPreference,
+  type OfferTerms,
   type PayoutStatus,
 } from "@junkyard-index/hosted-cloud-web/bounties";
 import {
@@ -1759,6 +1760,12 @@ function BountyCard({
   } | null>(null);
 
   const [confirmCancel, setConfirmCancel] = useState(false);
+
+  const [triedOffer, setTriedOffer] = useState<{
+    readonly offerId: string;
+    readonly terms: OfferTerms;
+  } | null>(null);
+
   const total = formatUsd(bounty.bountyCents + bounty.shippingCents);
   const pullerName = bounty.claimedByName ?? "The puller";
   const offerCount = bounty.offerCount ?? bounty.offers.length;
@@ -1813,6 +1820,9 @@ function BountyCard({
 
     if (!res.ok) {
       setFeedback({ kind: "error", text: res.error });
+
+      // The puller may have changed or withdrawn the offer, and the list shows how.
+      if (action.action === "accept_offer") await onRefresh();
 
       return;
     }
@@ -2258,13 +2268,21 @@ function BountyCard({
             ) : (
               <OfferList
                 offers={bounty.offers}
+                preference={bounty.deliveryPreference}
+                tried={triedOffer}
                 busy={busy}
-                onAccept={(offer) =>
+                onAccept={(offer, terms) => {
+                  setTriedOffer({ offerId: offer.id, terms });
                   void run(
-                    { action: "accept_offer", bountyId: bounty.id, offerId: offer.id },
+                    {
+                      action: "accept_offer",
+                      bountyId: bounty.id,
+                      offerId: offer.id,
+                      seenOffer: terms,
+                    },
                     `Accepted ${offer.pullerDisplayName}'s offer. They pull the part once you have paid.`,
-                  )
-                }
+                  );
+                }}
               />
             )}
             {bounty.offers.length > 0 && stripeConnectLive && <BuyerTerms puller={null} />}

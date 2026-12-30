@@ -1063,6 +1063,7 @@
 
 .offer-puller,
 .offer-note,
+.offer-changed,
 .offer-accept {
   grid-column: 1 / -1;
 }

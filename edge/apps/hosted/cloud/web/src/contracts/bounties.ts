@@ -205,6 +205,22 @@ export function isWholeVehiclePartName(raw: string): boolean {
   return WHOLE_PREFIX_VEHICLE.test(normalized);
 }
 
+/** What a buyer agrees to by accepting an offer. */
+const OfferTerms = Schema.Struct({
+  offerCents: Schema.Int,
+  shippingCents: Schema.Int,
+  deliveryMethod: DeliveryMethod,
+  etaDays: Schema.Int,
+});
+
+export type OfferTerms = typeof OfferTerms.Type;
+
+export const sameOffer = (a: OfferTerms, b: OfferTerms) =>
+  a.offerCents === b.offerCents &&
+  a.shippingCents === b.shippingCents &&
+  a.deliveryMethod === b.deliveryMethod &&
+  a.etaDays === b.etaDays;
+
 export const BountyCommand = Schema.Union([
   Schema.Struct({
     action: Schema.Literal("create_bounty"),
@@ -266,6 +282,11 @@ export const BountyCommand = Schema.Union([
     action: Schema.Literal("accept_offer"),
     bountyId: uuid,
     offerId: uuid,
+    /**
+     * What the buyer saw. A puller can edit an offer, which keeps its id. Pages opened before this was
+     * asked for do not send it, and are told to refresh.
+     */
+    seenOffer: Schema.optional(OfferTerms),
   }),
   Schema.Struct({
     action: Schema.Literal("withdraw_offer"),
