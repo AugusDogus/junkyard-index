@@ -138,11 +138,25 @@ describe("Jack's Used Auto Parts unified-engine source", () => {
     });
 
     // With photoMirror: signed CloudFront photos are copied into R2-backed mirrored URLs
-    const tinyJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const sampleJpeg = new Uint8Array([
+      0xff,
+      0xd8,
+      0xff,
+      0xe0,
+      0x00,
+      0x10,
+      0x4a,
+      0x46,
+      0x49,
+      0x46,
+      ...new Uint8Array(116),
+      0xff,
+      0xd9,
+    ]);
 
     const mirror = createInMemoryPhotoMirror({
       fetchImpl: async () =>
-        new Response(tinyJpeg, { status: 200, headers: { "content-type": "image/jpeg" } }),
+        new Response(sampleJpeg, { status: 200, headers: { "content-type": "image/jpeg" } }),
     });
 
     const withMirror = await Effect.runPromise(
