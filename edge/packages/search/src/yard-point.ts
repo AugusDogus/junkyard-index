@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import type { BuyerAccess, HiddenYard } from "./buyer-access.ts";
 import { distanceMeters } from "./search-distance.ts";
@@ -91,3 +91,56 @@ export const atNearbyYard = (sql: SqlClient.SqlClient) =>
   sql`source = near_source AND location_code = near_code AND service = near_service
     AND (one_point OR ((card #>> '{_geoloc,lat}')::float8 = near_lat
       AND (card #>> '{_geoloc,lng}')::float8 = near_lng))`;
+
+const NearbyYardPair = Schema.Struct({
+  source: Schema.String,
+  location_code: Schema.String,
+});
+
+/**
+ * Distinct visible (source, location_code) pairs with a yard point inside the
+ * radius. Read in one small scan of search.yard_point so the main search query
+ * can pin the matching yards as a literal predicate for a BitmapOr on
+ * newest_yard, instead of trusting the geo GiST index to narrow the wide table.
+ */
+export function nearbyYardPairs(
+  origin: { readonly lat: number; readonly lng: number },
+  meters: number,
+  hiddenSources: BuyerAccess["hiddenSources"],
+  hiddenYards: readonly HiddenYard[] = [],
+) {
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const filters = [sql`vehicles > 0`];
+
+    if (hiddenSources.length) filters.push(sql`source NOT IN ${sql.in(hiddenSources)}`);
+
+    for (const yard of hiddenYards)
+      filters.push(sql`NOT (source = ${yard.source} AND location_code = ${yard.code})`);
+
+    const point = { lat: sql`lat`, lng: sql`lng` };
+    filters.push(sql`${distanceMeters(sql, origin, point)} <= ${meters}`);
+
+    const rows = yield* sql`SELECT source, location_code
+      FROM search.yard_point
+      WHERE ${sql.and(filters)}
+      GROUP BY source, location_code`;
+
+    return yield* Schema.decodeUnknownEffect(Schema.Array(NearbyYardPair))(rows);
+  });
+}
+
+/**
+ * Composite IN predicate for the pairs returned by nearbyYardPairs. Pin them as
+ * literals so Postgres can combine a BitmapOr on newest_yard with a BitmapAnd on
+ * the keyword GIN index, rather than scanning the wide geo GiST index.
+ */
+export function yardPairClause(
+  sql: SqlClient.SqlClient,
+  pairs: readonly { readonly source: string; readonly location_code: string }[],
+) {
+  return sql`(source, location_code) IN (${sql.join(
+    ",",
+    false,
+  )(pairs.map((pair) => sql`(${pair.source}, ${pair.location_code})`))})`;
+}

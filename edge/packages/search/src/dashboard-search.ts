@@ -1,4 +1,3 @@
-import { radiusBoundingBox } from "./search-distance.ts";
 import { Effect, Schema } from "effect";
 import { SqlClient, type Statement } from "effect/sql";
 import type { BuyerAccess, HiddenYard } from "./buyer-access.ts";
@@ -13,7 +12,15 @@ import type { FilterRecovery, FilterRecoveryKind } from "./filter-recovery.ts";
 import { isVinTerm, vehicleSelection } from "./search.ts";
 import { atMatchPoint, vehicleMatchReady } from "./vehicle-match.ts";
 import { readPageFreshness, staleConfirmedAt } from "./yard-confirmation.ts";
-import { atNearbyYard, nearbyYards } from "./yard-point.ts";
+import { atNearbyYard, nearbyYardPairs, nearbyYards, yardPairClause } from "./yard-point.ts";
+
+/**
+ * Keep the composite (source, location_code) IN predicate small enough that
+ * Postgres plans a BitmapOr over newest_yard cheaply. Above this many yards
+ * the radius filter barely narrows the inventory, and the IN list stops
+ * paying for itself, so we fall back to the near-CTE join alone.
+ */
+const MAX_YARD_PAIRS_IN_FILTER = 300;
 
 export { InvalidDashboardSearch } from "./guest-text.ts";
 
@@ -138,6 +145,27 @@ function executeDashboardSearch(
     // Distance belongs to the yard, so resolve it per yard instead of per vehicle.
     const meters = radius === null ? null : Math.round(radius * 1609.344);
 
+    // Resolve the matching yards from search.yard_point (~500 rows, 184 kB)
+    // before building the main query. When the radius matches no visible yards
+    // we return an empty page without touching search.vehicle; when it matches
+    // a bounded set we pin them as literal (source, location_code) pairs so the
+    // planner picks a BitmapOr on newest_yard instead of the wide geo GiST.
+    const yardPairsInRadius =
+      origin && meters !== null
+        ? yield* nearbyYardPairs(origin, meters, access.hiddenSources, hiddenYards)
+        : null;
+
+    if (yardPairsInRadius !== null && yardPairsInRadius.length === 0) {
+      return {
+        page: {
+          nbHits: 0,
+          extraFullServiceCount: 0,
+          hits: [],
+        },
+        hasTypoFallback: base.hasTypoFallback,
+      };
+    }
+
     const near =
       origin && (meters !== null || sort === "distance")
         ? nearbyYards(sql, origin, meters, access.hiddenSources, hiddenYards)
@@ -179,9 +207,19 @@ function executeDashboardSearch(
         sql`${narrow ? sql`state` : sql`lower(card->>'state')`} IN ${sql.in(query.states)}`,
       );
 
-    // The point index combines with the other filters before the yard join.
-    if (origin && meters !== null && !narrow)
-      clauses.push(radiusBoundingBox(sql, { ...origin, meters }));
+    // Pin the matching yards as literal (source, location_code) pairs so the
+    // planner picks a BitmapOr on newest_yard that it can BitmapAnd with the
+    // keyword GIN index, instead of the wide geo GiST whose selectivity
+    // estimate is wildly off (rows=2, cost=621 for a 500 mi radius that covers
+    // 90 yards). The near-CTE join still enforces exact meters and split-yard
+    // lat/lng, so this predicate is a sound superset filter.
+    if (
+      yardPairsInRadius !== null &&
+      yardPairsInRadius.length > 0 &&
+      yardPairsInRadius.length <= MAX_YARD_PAIRS_IN_FILTER &&
+      !narrow
+    )
+      clauses.push(yardPairClause(sql, yardPairsInRadius));
 
     const combinedServices = sql`service IN ('self_service','full_service','both')`;
 
@@ -238,7 +276,20 @@ function executeDashboardSearch(
         : sql`${vehicles} ${shown}`,
     );
 
-    const exactCounts = sql`SELECT ${counts} FROM ${vehicles} ${where}`;
+    // When the narrow projection carries every column the predicate reads, count
+    // from it even in the wide path. The receipt fallback runs whenever a year
+    // bound overlaps the inventory, and reading the 300 MB narrow projection
+    // instead of the 2.27 GB card table turns a 10-15 s scan into a few hundred
+    // milliseconds. The hits still load cards from search.vehicle.
+    // The state clause lives in `clauses` with the wide `lower(card->>'state')`
+    // form when !narrow, so counting from the narrow projection is only sound
+    // when no state filter is active.
+    const canNarrowCounts =
+      !narrow && canNarrow && !query.states.length && (yield* vehicleMatchReady);
+
+    const countsTable = canNarrowCounts ? sql`search.vehicle_match` : vehicles;
+
+    const exactCounts = sql`SELECT ${counts} FROM ${countsTable} ${where}`;
     let result = sql`SELECT ${counts}, ${hits} AS hits FROM ${vehicles} ${where}`;
 
     const serviceScope = query.includeBothServices
@@ -467,6 +518,28 @@ function findFilterRecovery(
     const narrow = canNarrow && (yield* vehicleMatchReady);
     const recoveryTable = narrow ? sql`search.vehicle_match` : sql`search.vehicle`;
     const joinNear = narrow ? atMatchPoint(sql) : atNearbyYard(sql);
+
+    // Same yard pre-fetch as the main search. Pin the matching yards as a
+    // composite IN instead of the geo GiST so Postgres can use newest_yard with
+    // a BitmapAnd on the keyword index, both for the "drop radius" recovery
+    // and for the single-filter counts that keep the radius predicate.
+    const yardPairsInRadius =
+      hasRadius && origin && meters !== null
+        ? yield* nearbyYardPairs(origin, meters, access.hiddenSources, hiddenYards)
+        : null;
+
+    const yardPairsFitInFilter =
+      yardPairsInRadius !== null && yardPairsInRadius.length <= MAX_YARD_PAIRS_IN_FILTER;
+
+    const radiusYardPredicate = (): Statement.Fragment | null => {
+      if (yardPairsInRadius === null) return null;
+
+      if (yardPairsInRadius.length === 0) return sql`FALSE`;
+
+      if (!yardPairsFitInFilter) return null;
+
+      return yardPairClause(sql, yardPairsInRadius);
+    };
 
     type RelaxableFilter = {
       readonly kind: Exclude<FilterRecoveryKind, "all">;
@@ -759,8 +832,10 @@ function findFilterRecovery(
         ...remaining.flatMap((item) => (item.kind === "radius" ? [] : [item.predicate])),
       ];
 
-      if (keepsRadius && origin && meters !== null && !narrow) {
-        parts.push(radiusBoundingBox(sql, { ...origin, meters }));
+      if (keepsRadius && !narrow) {
+        const yardPredicate = radiusYardPredicate();
+
+        if (yardPredicate !== null) parts.push(yardPredicate);
       }
 
       const where = textBase.filtered
