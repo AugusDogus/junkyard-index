@@ -9,6 +9,7 @@ import {
 } from "@junkyard-index/hosted-cloud-web/bounties";
 import { Loader2 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
+import { ContactNote, useContactGuard } from "./contact-guard.tsx";
 import { formatPullerPayout } from "./puller-payout.ts";
 import { parseDollarsToCents } from "./submission.ts";
 
@@ -94,6 +95,12 @@ export function OfferForm({
   const [etaDays, setEtaDays] = useState(String(myOffer?.etaDays ?? 3));
   const [message, setMessage] = useState(myOffer?.message ?? "");
 
+  const [attempted, setAttempted] = useState(false);
+  const yardRef = useRef<HTMLInputElement>(null);
+  const messageRef = useRef<HTMLInputElement>(null);
+  const yardGuard = useContactGuard(`${id}-yard`, yardName, setYardName, { attempted });
+  const messageGuard = useContactGuard(`${id}-note`, message, setMessage, { attempted });
+
   useEffect(() => firstRef.current?.focus(), []);
 
   const offerFees = calculateBountyFees(
@@ -107,6 +114,14 @@ export function OfferForm({
       className="flex flex-col gap-3 rounded-lg border border-border bg-muted p-4"
       onSubmit={(event) => {
         event.preventDefault();
+
+        if (yardGuard.found || messageGuard.found) {
+          setAttempted(true);
+          (yardGuard.found ? yardRef : messageRef).current?.focus();
+
+          return;
+        }
+
         onSubmit({
           offerCents: parseDollarsToCents(offerDollars),
           shippingCents: parseDollarsToCents(effectiveShipping),
@@ -184,9 +199,11 @@ export function OfferForm({
           />
         </div>
       </div>
-      <div className="bounty-field">
+      <div className="bounty-field" onBlur={yardGuard.onBlur}>
         <label htmlFor={`${id}-yard`}>Yard you will pull from</label>
         <input
+          ref={yardRef}
+          {...yardGuard.field}
           id={`${id}-yard`}
           required
           minLength={2}
@@ -196,10 +213,13 @@ export function OfferForm({
           value={yardName}
           onChange={(e) => setYardName(e.target.value)}
         />
+        <ContactNote guard={yardGuard} audience="offer" />
       </div>
-      <div className="bounty-field">
+      <div className="bounty-field" onBlur={messageGuard.onBlur}>
         <label htmlFor={`${id}-note`}>Note to buyer (optional)</label>
         <input
+          ref={messageRef}
+          {...messageGuard.field}
           id={`${id}-note`}
           maxLength={1000}
           className="bounties-input"
@@ -207,6 +227,7 @@ export function OfferForm({
           value={message}
           onChange={(e) => setMessage(e.target.value)}
         />
+        <ContactNote guard={messageGuard} audience="offer" />
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-muted-foreground text-xs tabular-nums">

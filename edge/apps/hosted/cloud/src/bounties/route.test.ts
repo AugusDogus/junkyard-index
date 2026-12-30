@@ -222,3 +222,90 @@ describe("bountyHandoffResponse", () => {
     expect(await ask(`?bounty=${id}`, "POST")).toMatchObject({ asked: [], status: 405 });
   });
 });
+
+describe("bountyApiResponse contact details", () => {
+  const post = async (command: Record<string, string | number>) => {
+    let written = 0;
+
+    const account = {
+      readBountyBoard: () => Effect.die("unused"),
+      writeBountyBoard: () => {
+        written += 1;
+
+        return Effect.succeed({ ok: true, id: "b", status: "open", refund: "none" } as const);
+      },
+    };
+
+    const response = HttpServerResponse.toWeb(
+      await Effect.runPromise(
+        bountyApiResponse(account, true).pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(
+              new Request("https://junkyardindex.com/api/bounties", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify(command),
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    return { written, status: response.status, body: JSON.stringify(await response.json()) };
+  };
+
+  const REQUEST = {
+    action: "create_bounty",
+    partName: "Headlight",
+    yearMin: 2006,
+    yearMax: 2006,
+    make: "Ford",
+    model: "F-150",
+    destinationZip: "78701",
+    deliveryPreference: "either",
+    bountyCents: 15_000,
+    shippingCents: 0,
+  };
+
+  const OFFER = {
+    action: "submit_offer",
+    bountyId: "550e8400-e29b-41d4-a716-446655440000",
+    offerCents: 15_000,
+    shippingCents: 0,
+    yardName: "Wrench-A-Part Austin",
+    etaDays: 2,
+  };
+
+  test("every public field refuses them, names the field, and does not repeat them", async () => {
+    const fields = [
+      [REQUEST, "partName", "part name"],
+      [REQUEST, "partNumber", "part number"],
+      [REQUEST, "make", "make"],
+      [REQUEST, "model", "model"],
+      [REQUEST, "trim", "trim"],
+      [REQUEST, "color", "color"],
+      [REQUEST, "preferredYard", "preferred yard"],
+      [REQUEST, "notes", "notes"],
+      [OFFER, "yardName", "yard name"],
+      [OFFER, "message", "note to the buyer"],
+    ] as const;
+
+    for (const [command, field, label] of fields) {
+      const refused = await post({ ...command, [field]: "rob@example.com" });
+      expect(refused).toMatchObject({ written: 0, status: 400 });
+      expect(refused.body).toContain(`out of the ${label}.`);
+      expect(refused.body).not.toContain("rob@example.com");
+    }
+  });
+
+  test("lets the same requests through with ordinary numbers", async () => {
+    const notes = "2 @ $40, fits 325 330 2006, OEM 63117419633";
+    expect(await post({ ...REQUEST, notes, partNumber: "512-555-0134" })).toMatchObject({
+      written: 1,
+      status: 200,
+    });
+    expect(await post({ ...OFFER, message: notes })).toMatchObject({ written: 1, status: 200 });
+  });
+});

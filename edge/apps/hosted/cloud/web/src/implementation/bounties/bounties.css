@@ -918,3 +918,31 @@
   flex-shrink: 0;
   accent-color: var(--primary);
 }
+
+.contact-note {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--background);
+  padding: 0.75rem;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  text-wrap: pretty;
+  opacity: 1;
+  transition: opacity 180ms ease-out;
+
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+.contact-note strong {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.contact-note .bounties-btn {
+  align-self: flex-start;
+}
