@@ -7,14 +7,17 @@ URL and a proxy with each request; neither the proxy nor a page is stored.
   POST /read {url, landing, proxy, timeoutMs, pacingMs}
        -> {status, url, redirected, headers, body}
 
-A yard is opened once by navigating to `landing`, which runs Cloudflare's
-check. Its pages are then same-origin fetches from inside that page. Up to
-MAX_YARDS yards stay open, one browser page each, and are read side by side;
-requests to one yard run one at a time. A page that is challenged again reopens
-its yard, then retries from a new proxy address, which restarts the browser once
-the other yards' current reads end; they reopen on their next read. The answer
-is returned as received, so a challenge that persists reaches the caller as its
-HTTP 403.
+A yard is opened once by navigating to `landing` (up to OPEN_GOTO_TIMEOUT_MS),
+then polling up to OPEN_WAIT_SECONDS after navigation returns for Cloudflare's
+clearance cookie. Its pages are then same-origin fetches from inside that page.
+Up to MAX_YARDS yards stay open, one browser page each, and are read side by
+side; requests to one yard run one at a time. A challenged yard tries a
+same-browser reopen first, then relaunches the browser on a new proxy session
+only if enough time remains before OPEN_DEADLINE_SECONDS (and without blocking
+beyond that deadline for other yards' in-flight fetches). A challenge that
+persists reaches the caller as HTTP 403 well inside the 120s client timeout.
+Non-200 /read failures return HTTP 502 with X-Boat-Error-Kind and JSON `reason`
+(`timeout`, `browser`, or `challenge`).
 
 The caller gives up after `timeoutMs`. A read ends just after that, whatever it
 is waiting for, so a page that never answers cannot keep the browser from the
@@ -42,12 +45,15 @@ from camoucat.async_api import AsyncCamoucat  # noqa: E402
 
 TOKEN = os.environ["READER_TOKEN"]
 MAX_BODY_CHARS = 4 * 1024 * 1024
-OPEN_TRIES = 4
+ATTEMPTS = 3
 RELOADS = 3
 # How a read ends when its page reloads.
 RELOADED = ("context was destroyed", "NetworkError")
 RELOAD_REST_SECONDS = 2
-OPEN_TRY_SECONDS = 18
+OPEN_GOTO_TIMEOUT_MS = 30_000
+OPEN_WAIT_SECONDS = 20
+OPEN_DEADLINE_SECONDS = 95
+MIN_RELAUNCH_REMAINING_SECONDS = 25
 # One open yard used about 1.5 GB of the machine's 4 GB, browser included. Keep
 # in step with URGIIS_ACTIVE_TENANTS in src/server/ingestion/urgiis-tenant.ts.
 MAX_YARDS = 3
@@ -68,6 +74,20 @@ FETCH = """async ([url, timeoutMs, maxChars]) => {
 
 class Blocked(Exception):
     """The yard's challenge did not clear."""
+
+
+class LaunchSkipped(Exception):
+    """Not enough deadline remained to wait for and relaunch the browser."""
+
+
+def error_kind(error: BaseException) -> str:
+    if isinstance(error, Blocked):
+        return "challenge"
+    if isinstance(error, (asyncio.TimeoutError, TimeoutError)):
+        return "timeout"
+    if "timeout" in type(error).__name__.lower() or "timeout" in str(error).lower():
+        return "timeout"
+    return "browser"
 
 
 class Reader:
@@ -105,15 +125,50 @@ class Reader:
             except Exception as error:
                 print("browser close failed:", type(error).__name__, flush=True)
 
-    async def launch(self, proxy, stale):
-        """Replaces the browser, unless another yard already replaced `stale`."""
+    async def launch(self, proxy, stale, deadline=None, required=True):
+        """Replaces the browser, unless another yard already replaced `stale`.
+        When `required` is False, skips relaunch if waiting for other yards
+        would leave less than MIN_RELAUNCH_REMAINING_SECONDS before `deadline`."""
+        reserve = 0.0 if required else MIN_RELAUNCH_REMAINING_SECONDS
         async with self.browser_use:
-            await self.browser_use.wait_for(lambda: not self.launching)
+            if deadline is not None:
+                wait_budget = deadline - time.monotonic() - reserve
+                if wait_budget <= 0:
+                    if not required:
+                        raise LaunchSkipped()
+                    raise asyncio.TimeoutError("browser launch deadline exceeded")
+                try:
+                    await asyncio.wait_for(
+                        self.browser_use.wait_for(lambda: not self.launching),
+                        wait_budget,
+                    )
+                except asyncio.TimeoutError:
+                    if not required:
+                        raise LaunchSkipped()
+                    raise
+            else:
+                await self.browser_use.wait_for(lambda: not self.launching)
             if self.browser is not None and self.browser is not stale and self.proxy == proxy:
                 return
             self.launching = True
             try:
-                await self.browser_use.wait_for(lambda: self.users == 0)
+                if deadline is not None:
+                    wait_budget = deadline - time.monotonic() - reserve
+                    if wait_budget <= 0:
+                        if not required:
+                            raise LaunchSkipped()
+                        raise asyncio.TimeoutError("browser relaunch deadline exceeded")
+                    try:
+                        await asyncio.wait_for(
+                            self.browser_use.wait_for(lambda: self.users == 0),
+                            wait_budget,
+                        )
+                    except asyncio.TimeoutError:
+                        if not required:
+                            raise LaunchSkipped()
+                        raise
+                else:
+                    await self.browser_use.wait_for(lambda: self.users == 0)
             except BaseException:
                 self.launching = False
                 self.browser_use.notify_all()
@@ -131,7 +186,13 @@ class Reader:
                 },
             )
             self.launcher = launcher  # Before it starts, so close() ends a cut-off start.
-            self.browser = await launcher.__aenter__()
+            if deadline is not None:
+                start_budget = deadline - time.monotonic()
+                if start_budget <= 0:
+                    raise asyncio.TimeoutError("browser start deadline exceeded")
+                self.browser = await asyncio.wait_for(launcher.__aenter__(), start_budget)
+            else:
+                self.browser = await launcher.__aenter__()
             self.proxy = proxy
         finally:
             async with self.browser_use:
@@ -146,8 +207,10 @@ class Reader:
             except Exception as error:
                 print(f"page close failed on {origin}: {type(error).__name__}", flush=True)
 
-    async def open(self, browser, origin, landing):
+    async def open(self, browser, origin, landing, deadline):
         started = time.monotonic()
+        if deadline - started < 1.0:
+            raise Blocked(origin)
         await self.drop(origin)
         # At most MAX_YARDS - 1 other yards are busy, so an idle one can close.
         while len(self.pages) >= MAX_YARDS:
@@ -155,31 +218,59 @@ class Reader:
         self.pages[origin] = None  # Holds the place while the page opens.
         page = await browser.new_page()
         self.pages[origin] = page
-        for _ in range(OPEN_TRIES):
-            tried = time.monotonic()
-            response = await page.goto(landing, wait_until="domcontentloaded", timeout=30_000)
-            if response and "cf-mitigated" not in response.headers:
-                print(f"opened {origin} in {time.monotonic() - started:.1f}s", flush=True)
-                return
-            # Cloudflare grants its cookie well before the challenge page moves on,
-            # and that late move would end a read. So load the page again once the
-            # cookie arrives, and read only from a page that was not challenged.
-            while time.monotonic() - tried < OPEN_TRY_SECONDS:
-                cookies = await page.context.cookies(landing)
-                granted = next((c["value"] for c in cookies if c["name"] == "cf_clearance"), None)
-                if granted and granted != self.granted.get(origin):
-                    self.granted[origin] = granted
-                    break
-                await asyncio.sleep(0.5)
+        goto_budget_ms = min(
+            OPEN_GOTO_TIMEOUT_MS,
+            int((deadline - time.monotonic()) * 1000),
+        )
+        if goto_budget_ms < 1_000:
+            raise Blocked(origin)
+        response = await page.goto(
+            landing, wait_until="domcontentloaded", timeout=goto_budget_ms
+        )
+        if response and "cf-mitigated" not in response.headers:
+            print(f"opened {origin} in {time.monotonic() - started:.1f}s", flush=True)
+            return
+        # Cloudflare grants its cookie well before the challenge page moves on,
+        # and that late move would end a read. Start the clearance wait timer
+        # after goto returns so a slow initial load never eats into the solve
+        # window, then reload once the cookie arrives.
+        wait_until = min(time.monotonic() + OPEN_WAIT_SECONDS, deadline)
+        granted = None
+        while time.monotonic() < wait_until:
+            cookies = await page.context.cookies(landing)
+            candidate = next(
+                (c["value"] for c in cookies if c["name"] == "cf_clearance"), None
+            )
+            if candidate and candidate != self.granted.get(origin):
+                self.granted[origin] = candidate
+                granted = candidate
+                break
+            sleep_for = min(0.5, wait_until - time.monotonic())
+            if sleep_for <= 0:
+                break
+            await asyncio.sleep(sleep_for)
+        if granted is not None:
+            reload_budget_ms = min(
+                OPEN_GOTO_TIMEOUT_MS,
+                int((deadline - time.monotonic()) * 1000),
+            )
+            if reload_budget_ms >= 1_000:
+                response = await page.goto(
+                    landing, wait_until="domcontentloaded", timeout=reload_budget_ms
+                )
+                if response and "cf-mitigated" not in response.headers:
+                    print(f"opened {origin} in {time.monotonic() - started:.1f}s", flush=True)
+                    return
         raise Blocked(origin)
 
     async def read(self, url, landing, proxy, timeout_ms, pacing_ms):
+        started = time.monotonic()
         return await asyncio.wait_for(
-            self.paced(url, landing, proxy, timeout_ms, pacing_ms),
+            self.paced(url, landing, proxy, timeout_ms, pacing_ms, started),
             timeout_ms / 1000 + READ_GRACE_SECONDS,
         )
 
-    async def paced(self, url, landing, proxy, timeout_ms, pacing_ms):
+    async def paced(self, url, landing, proxy, timeout_ms, pacing_ms, started):
         origin = "{0.scheme}://{0.netloc}".format(urlsplit(url))
         async with self.locks.setdefault(origin, asyncio.Lock()), self.slots:
             self.busy.add(origin)
@@ -187,7 +278,7 @@ class Reader:
                 rest = self.ended.get(origin, 0) + pacing_ms / 1000 - time.monotonic()
                 if rest > 0:
                     await asyncio.sleep(rest)
-                return await self.attempt(origin, url, landing, proxy, timeout_ms)
+                return await self.attempt(origin, url, landing, proxy, timeout_ms, started)
             except BaseException:
                 await self.drop(origin)
                 raise
@@ -207,19 +298,39 @@ class Reader:
                 await page.wait_for_load_state("domcontentloaded", timeout=30_000)
                 await asyncio.sleep(RELOAD_REST_SECONDS)
 
-    async def attempt(self, origin, url, landing, proxy, timeout_ms):
+    async def attempt(self, origin, url, landing, proxy, timeout_ms, started=None):
         result = used = None
-        for attempt in range(3):
+        base_start = time.monotonic() if started is None else started
+        open_deadline = base_start + min(OPEN_DEADLINE_SECONDS, max(1.0, timeout_ms / 1000))
+        for attempt in range(ATTEMPTS):
             try:
-                if self.browser is None or self.proxy != proxy or attempt == 2:
-                    await self.launch(proxy, used)
+                needs_browser = self.browser is None or self.proxy != proxy
+                is_relaunch = attempt == ATTEMPTS - 1
+                if needs_browser or is_relaunch:
+                    await self.launch(
+                        proxy,
+                        used,
+                        deadline=open_deadline,
+                        required=needs_browser,
+                    )
+                if (self.pages.get(origin) is None or attempt > 0) and open_deadline - time.monotonic() < 1.0:
+                    if result is not None:
+                        return result
+                    raise asyncio.TimeoutError("open deadline exceeded")
                 async with self.using_browser() as used:
+                    if used is None:
+                        raise RuntimeError("browser unavailable")
                     if self.pages.get(origin) is None or attempt > 0:
-                        await self.open(used, origin, landing)
+                        await self.open(used, origin, landing, open_deadline)
                     self.pages[origin] = page = self.pages.pop(origin)
                     result = await self.fetch(page, url, timeout_ms)
                 if result["headers"].get("cf-mitigated") is None:
                     return result
+            except LaunchSkipped:
+                await self.drop(origin)
+                if result is not None:
+                    return result
+                raise asyncio.TimeoutError("relaunch skipped at deadline")
             except Blocked:
                 await self.drop(origin)
                 result = {"status": 403, "url": url, "redirected": False,
@@ -227,7 +338,12 @@ class Reader:
             except Exception as error:
                 # Playwright messages can name the proxy, so only the type is kept.
                 print(f"read failed on {origin}: {type(error).__name__}", flush=True)
-                if attempt == 2:
+                await self.drop(origin)
+                if result is not None and time.monotonic() >= open_deadline:
+                    return result
+                if attempt == ATTEMPTS - 1:
+                    if result is not None:
+                        return result
                     raise
         return result
 
@@ -256,9 +372,19 @@ async def read(request):
             url, landing, proxy,
             int(body.get("timeoutMs", 40_000)), int(body.get("pacingMs", 3_500)))
     except Exception as error:
-        return web.json_response({"error": type(error).__name__}, status=502)
+        reason = error_kind(error)
+        return web.json_response(
+            {"error": type(error).__name__, "reason": reason},
+            status=502,
+            headers={"X-Boat-Error-Kind": reason},
+        )
     result["headers"] = {k: v for k, v in result["headers"].items() if k in KEPT_HEADERS}
-    return web.json_response(result)
+    response_headers = (
+        {"X-Boat-Error-Kind": "challenge"}
+        if result.get("status") == 403 and "cf-mitigated" in result["headers"]
+        else None
+    )
+    return web.json_response(result, headers=response_headers)
 
 
 app = web.Application(middlewares=[authorize])

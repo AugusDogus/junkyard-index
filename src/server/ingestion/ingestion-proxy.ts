@@ -21,11 +21,14 @@ const TRANSIENT_PROXY_ERROR_CODES = new Set([
   "ECONNRESET",
   "ECONNABORTED",
   "EPIPE",
+  "EPROTO",
+  "ERR_SSL_WRONG_VERSION_NUMBER",
 ]);
 const TRANSIENT_PROXY_MESSAGE_RE =
-  /ECONNRESET|socket connection was closed|Proxy refused to open a tunnel/i;
+  /ECONNRESET|EPROTO|ERR_SSL_WRONG_VERSION_NUMBER|wrong[_\s]version[_\s]number|TLS handshake|socket connection was closed|Proxy refused to open a tunnel/i;
 
-function isTransientTunnelError(cause: unknown): boolean {
+function checkTransientTunnelError(cause: unknown, depth: number): boolean {
+  if (depth > 4) return false;
   if (
     cause instanceof DOMException &&
     (cause.name === "AbortError" || cause.name === "TimeoutError")
@@ -37,8 +40,15 @@ function isTransientTunnelError(cause: unknown): boolean {
       if (TRANSIENT_PROXY_ERROR_CODES.has(cause.code)) return true;
     }
     if (TRANSIENT_PROXY_MESSAGE_RE.test(cause.message)) return true;
+    if (cause.cause !== undefined) {
+      return checkTransientTunnelError(cause.cause, depth + 1);
+    }
   }
   return false;
+}
+
+function isTransientTunnelError(cause: unknown): boolean {
+  return checkTransientTunnelError(cause, 0);
 }
 
 function fromEnv(
@@ -96,6 +106,20 @@ function stickyFromEnv(
   sessionId: string | undefined = BrowserProfiles.currentSessionId(),
 ): string | undefined {
   return withStickySession(fromEnv(source), sessionId);
+}
+
+/** Replaces an Evomi proxy URL's sticky session with a fresh session ID so a
+ * single retry after a transient tunnel or TLS handshake error lands on a new
+ * residential exit peer. Non-Evomi proxies are returned unchanged. */
+function rotateStickySession(
+  proxyUrl: string | undefined,
+  sessionId: string = BrowserProfiles.createSession().sessionId,
+): string | undefined {
+  const trimmed = proxyUrl?.trim();
+  if (!trimmed) return undefined;
+  return isEvomiProxy(trimmed)
+    ? withStickySession(trimmed, sessionId)
+    : trimmed;
 }
 
 function escapeRegexLiteral(value: string): string {
@@ -189,6 +213,7 @@ export const IngestionProxy = {
   fromEnv,
   isEvomiProxy,
   withStickySession,
+  rotateStickySession,
   stickyFromEnv,
   isTransientTunnelError,
   redact,

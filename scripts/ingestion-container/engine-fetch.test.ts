@@ -218,6 +218,121 @@ describe("scripts/ingestion-container/engine-fetch", () => {
     }
   });
 
+  test("rotates Evomi sticky session once on EPROTO transient tunnel retry and redacts rotated credentials if retry also fails", async () => {
+    const proxiesSeen: Array<string | undefined> = [];
+    const recovered = await executeEngineFetch(
+      {
+        transport: "proxy",
+        url: "https://yard.test/inventory",
+        method: "GET",
+        headers: {},
+        timeoutMs: 5_000,
+        maxBodyBytes: 2048,
+        sessionId: "orig1234",
+      },
+      {
+        proxyUrl:
+          "http://proxyuser:secretPass99@core-residential.evomi.com:1000",
+        fetchImpl: async (_input, init) => {
+          proxiesSeen.push(proxyOfInit(init));
+          if (proxiesSeen.length === 1) {
+            throw Object.assign(
+              new Error(
+                "write EPROTO 140234:error:1408F10B:SSL routines:ssl3_get_record:wrong version number",
+              ),
+              { code: "EPROTO" },
+            );
+          }
+          return new Response("<html>recovered</html>", {
+            status: 200,
+            headers: { "content-type": "text/html" },
+          });
+        },
+      },
+    );
+    expect(recovered.ok).toBe(true);
+    expect(proxiesSeen).toHaveLength(2);
+    expect(proxiesSeen[0]).toBe(
+      "http://proxyuser:secretPass99_session-orig1234@core-residential.evomi.com:1000/",
+    );
+    expect(proxiesSeen[1]).toMatch(
+      /^http:\/\/proxyuser:secretPass99_session-[a-z0-9]{8}@core-residential\.evomi\.com:1000\/$/,
+    );
+    expect(proxiesSeen[1]).not.toBe(proxiesSeen[0]);
+
+    const failedProxies: Array<string | undefined> = [];
+    const doubleFailed = await executeEngineFetch(
+      {
+        transport: "proxy",
+        url: "https://yard.test/inventory",
+        method: "GET",
+        headers: {},
+        timeoutMs: 5_000,
+        maxBodyBytes: 2048,
+        sessionId: "orig1234",
+      },
+      {
+        proxyUrl:
+          "http://proxyuser:secretPass99@core-residential.evomi.com:1000",
+        fetchImpl: async (_input, init) => {
+          const proxy = proxyOfInit(init);
+          failedProxies.push(proxy);
+          throw Object.assign(new Error(`EPROTO via ${proxy ?? "none"}`), {
+            code: "EPROTO",
+          });
+        },
+      },
+    );
+    expect(doubleFailed.ok).toBe(false);
+    expect(failedProxies).toHaveLength(2);
+    if (!doubleFailed.ok) {
+      expect(doubleFailed.failureKind).toBe("network");
+      expect(doubleFailed.detail).not.toContain("secretPass99");
+      expect(doubleFailed.detail).not.toContain("orig1234");
+      expect(doubleFailed.detail).not.toContain("_session-");
+      const rotatedSession =
+        failedProxies[1]?.match(/_session-([a-z0-9]+)/)?.[1] ?? "";
+      expect(rotatedSession.length).toBeGreaterThan(0);
+      expect(doubleFailed.detail).not.toContain(rotatedSession);
+    }
+
+    // When the initial proxy URL has no _session- suffix, redacting the rotated URL first
+    // ensures the rotated _session-<id> suffix cannot survive password-prefix redaction.
+    const noInitialSessionProxies: Array<string | undefined> = [];
+    const noInitialSessionFailed = await executeEngineFetch(
+      {
+        transport: "proxy",
+        url: "https://yard.test/inventory",
+        method: "GET",
+        headers: {},
+        timeoutMs: 5_000,
+        maxBodyBytes: 2048,
+      },
+      {
+        proxyUrl:
+          "http://proxyuser:secretPass99@core-residential.evomi.com:1000",
+        fetchImpl: async (_input, init) => {
+          const proxy = proxyOfInit(init);
+          noInitialSessionProxies.push(proxy);
+          throw Object.assign(new Error(`EPROTO via ${proxy ?? "none"}`), {
+            code: "EPROTO",
+          });
+        },
+      },
+    );
+    expect(noInitialSessionFailed.ok).toBe(false);
+    expect(noInitialSessionProxies).toHaveLength(2);
+    if (!noInitialSessionFailed.ok) {
+      expect(noInitialSessionFailed.failureKind).toBe("network");
+      expect(noInitialSessionFailed.detail).not.toContain("secretPass99");
+      expect(noInitialSessionFailed.detail).not.toContain("_session-");
+      const rotatedSession =
+        noInitialSessionProxies[1]?.match(/_session-([a-z0-9]+)/)?.[1] ?? "";
+      expect(rotatedSession.length).toBeGreaterThan(0);
+      expect(noInitialSessionFailed.detail).not.toContain(rotatedSession);
+    }
+  });
+
   test("decodes text/HTML/x-json with non-fatal UTF-8 on single bad byte, keeps base64 for binary, and enforces 20 MiB binary / 24 MiB text RPC caps", async () => {
     expect(MAX_ENGINE_FETCH_RESPONSE_BYTES).toBe(24 * 1024 * 1024);
     expect(MAX_ENGINE_FETCH_BINARY_RESPONSE_BYTES).toBe(20 * 1024 * 1024);

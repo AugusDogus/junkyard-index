@@ -106,6 +106,39 @@ describe("IngestionProxy", () => {
     const timeout = new DOMException("signal timed out", "TimeoutError");
     expect(IngestionProxy.redactError(timeout, TEST_PROXY)).toBe(timeout);
   });
+
+  test("classifies EPROTO and SSL record handshake errors as transient proxy tunnel errors", () => {
+    const eproto = Object.assign(
+      new Error(
+        "write EPROTO 140234:error:1408F10B:SSL routines:ssl3_get_record:wrong version number",
+      ),
+      { code: "EPROTO" },
+    );
+    const sslWrongVersion = Object.assign(new Error("TLS handshake failed"), {
+      code: "ERR_SSL_WRONG_VERSION_NUMBER",
+    });
+    const wrapped = new TypeError("fetch failed", { cause: eproto });
+    const messageOnly = new Error(
+      "SSL routines:OPENSSL_internal:WRONG_VERSION_NUMBER",
+    );
+    const timeout = new DOMException("signal timed out", "TimeoutError");
+    const certVerifyFailed = new Error(
+      "SSL routines:tls_process_server_certificate:certificate verify failed",
+    );
+    const badRecordMac = new Error(
+      "SSL routines:ssl3_get_record:decryption failed or bad record mac",
+    );
+    const unrelated = new Error("HTTP 404 Not Found");
+
+    expect(IngestionProxy.isTransientTunnelError(eproto)).toBe(true);
+    expect(IngestionProxy.isTransientTunnelError(sslWrongVersion)).toBe(true);
+    expect(IngestionProxy.isTransientTunnelError(wrapped)).toBe(true);
+    expect(IngestionProxy.isTransientTunnelError(messageOnly)).toBe(true);
+    expect(IngestionProxy.isTransientTunnelError(timeout)).toBe(false);
+    expect(IngestionProxy.isTransientTunnelError(certVerifyFailed)).toBe(false);
+    expect(IngestionProxy.isTransientTunnelError(badRecordMac)).toBe(false);
+    expect(IngestionProxy.isTransientTunnelError(unrelated)).toBe(false);
+  });
 });
 
 describe("fetchCrawlDocument and DocumentTransport.proxiedLazy", () => {
@@ -188,6 +221,42 @@ describe("fetchCrawlDocument and DocumentTransport.proxiedLazy", () => {
     }
     expect(directCaught).toBeInstanceOf(Error);
     expect(attempts).toBe(1);
+  });
+
+  test("rotates the Evomi sticky session once and retries on EPROTO TLS handshake errors", async () => {
+    const stickyProxy = IngestionProxy.withStickySession(
+      TEST_PROXY,
+      "orig1234",
+    );
+    const proxiesSeen: (string | undefined)[] = [];
+    mockFetch(async (_input, init) => {
+      proxiesSeen.push(proxyOf(init));
+      if (proxiesSeen.length === 1) {
+        throw Object.assign(
+          new Error(
+            "EPROTO: error:1408F10B:SSL routines:ssl3_get_record:wrong version number",
+          ),
+          { code: "EPROTO" },
+        );
+      }
+      return new Response(VALID_HTML, {
+        headers: { "content-type": "text/html" },
+      });
+    });
+
+    const res = await fetchCrawlDocument(
+      "https://alliedautowrecking.com/parts/makes/",
+      { method: "GET" },
+      undefined,
+      stickyProxy,
+    );
+    expect(res.status).toBe(200);
+    expect(proxiesSeen).toHaveLength(2);
+    expect(proxiesSeen[0]).toBe(stickyProxy);
+    expect(proxiesSeen[1]).toMatch(
+      /^http:\/\/user_proxy:secretPass99_session-[a-z0-9]{8}@core-residential\.evomi\.com:1000\/$/,
+    );
+    expect(proxiesSeen[1]).not.toBe(stickyProxy);
   });
 
   test("DocumentTransport.proxiedLazy forwards proxy per request without browser leases", async () => {

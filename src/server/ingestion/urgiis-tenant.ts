@@ -55,15 +55,48 @@ export interface UrgiisTenant extends UrgiisSite {
 /** Tenants one run crawls at once, each on its own origin and pacing. The Boat
  * reader keeps this many yards open (`MAX_YARDS` in its server). */
 export const URGIIS_ACTIVE_TENANTS = 3;
+const UTC_DAY_MS = 86_400_000;
+
+/** Rotates only `transport === "boat"` tenants deterministically by UTC day
+ * (`startedAt`), leaving every non-Boat tenant in its exact slot. When
+ * `startedAt` is null or omitted (or fewer than 2 Boat tenants exist), returns
+ * the input order unchanged. */
+function scheduleOrder<
+  Tenant extends { readonly code: string; readonly transport?: string },
+>(tenants: readonly Tenant[], startedAt?: number | null): readonly Tenant[] {
+  if (startedAt === undefined || startedAt === null) return tenants;
+  const boatIndices: number[] = [];
+  for (let i = 0; i < tenants.length; i++) {
+    if (tenants[i]?.transport === "boat") boatIndices.push(i);
+  }
+  const boatCount = boatIndices.length;
+  if (boatCount <= 1) return tenants;
+  const utcDay = Math.floor(startedAt / UTC_DAY_MS);
+  const offset = ((utcDay % boatCount) + boatCount) % boatCount;
+  if (offset === 0) return tenants;
+  const rotated = [...tenants];
+  for (let i = 0; i < boatCount; i++) {
+    const targetIdx = boatIndices[i];
+    const sourceIdx = boatIndices[(i + offset) % boatCount];
+    if (targetIdx !== undefined && sourceIdx !== undefined) {
+      const source = tenants[sourceIdx];
+      if (source !== undefined) rotated[targetIdx] = source;
+    }
+  }
+  return rotated;
+}
+
 export const UrgiisTenant = {
-  /** The tenants a run reads next: the first unfinished ones in list order.
-   * One that finishes is replaced by the next, so a started tenant stays
-   * active until it finishes. */
-  active<Tenant extends { readonly code: string }>(
+  scheduleOrder,
+  /** The tenants a run reads next: the first unfinished ones in scheduled
+   * order. When `startedAt` is provided, Boat tenants rotate daily so two
+   * challenged Boat yards do not permanently occupy slots 1 and 2. */
+  active<Tenant extends { readonly code: string; readonly transport?: string }>(
     tenants: readonly Tenant[],
     done: readonly string[],
+    startedAt?: number | null,
   ): Tenant[] {
-    return tenants
+    return scheduleOrder(tenants, startedAt)
       .filter((tenant) => !done.includes(tenant.code))
       .slice(0, URGIIS_ACTIVE_TENANTS);
   },

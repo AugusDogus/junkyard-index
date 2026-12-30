@@ -22,9 +22,12 @@ import { IngestionProxy } from "./ingestion-proxy";
 import { URGIIS_TENANTS } from "./urgiis-configuration";
 import { tenantScope } from "./urgiis-cursor";
 import { UrgiisTenant } from "./urgiis-tenant";
+import { BoatReaderError, type BoatReader } from "./boat-reader";
 import {
+  isBoatInitialPageFailure,
   readUrgiisPage,
   URGIIS_MAX_BODY_BYTES,
+  urgiisInitialOpeningRead,
   urgiisPageReader,
 } from "./urgiis-client";
 
@@ -909,4 +912,236 @@ test("fitz uses proxy transport without changing qualification or cursor scope a
   } finally {
     fetch.mockRestore();
   }
+});
+
+const boatTenant: UrgiisTenant = {
+  ...tenant,
+  code: "boat-fixture",
+  origin: "https://boat.example.com",
+  transport: "boat",
+  pacingMs: 0,
+  requestTimeoutMs: 120_000,
+  yard: {
+    ...tenant.yard,
+    code: "boat-fixture",
+    websiteUrl: "https://boat.example.com/",
+  },
+};
+
+test("Boat tenant distinguishes opening-page 403 blocked, /read timeout (boat-timeout), and generic 502 browser crash (boat-browser) in 1 request", async () => {
+  const cases = [
+    {
+      name: "HTTP 403 challenge",
+      expectedKind: "blocked" as const,
+      expectedBreakerEligible: true,
+      read: async () =>
+        new Response("<title>Just a moment...</title>", {
+          status: 403,
+          headers: {
+            "content-type": "text/html",
+            "cf-mitigated": "challenge",
+          },
+        }),
+    },
+    {
+      name: "Boat /read HTTP 502 timeout",
+      expectedKind: "boat-timeout" as const,
+      expectedBreakerEligible: true,
+      read: async () => {
+        throw new BoatReaderError(
+          "read",
+          "the service answered HTTP 502",
+          502,
+          "timeout",
+        );
+      },
+    },
+    {
+      name: "Boat /read HTTP 502 browser crash",
+      expectedKind: "boat-browser" as const,
+      expectedBreakerEligible: false,
+      read: async () => {
+        throw new BoatReaderError(
+          "read",
+          "the service answered HTTP 502",
+          502,
+          "browser",
+        );
+      },
+    },
+    {
+      name: "Boat /read HTTP 504",
+      expectedKind: "boat-timeout" as const,
+      expectedBreakerEligible: true,
+      read: async () => {
+        throw new BoatReaderError(
+          "read",
+          "the service answered HTTP 504",
+          504,
+          "timeout",
+        );
+      },
+    },
+    {
+      name: "request TimeoutError",
+      expectedKind: "boat-timeout" as const,
+      expectedBreakerEligible: true,
+      read: async () => {
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      },
+    },
+  ];
+
+  for (const scenario of cases) {
+    let calls = 0;
+    const reader: BoatReader = {
+      ready: async () => {},
+      read: async () => {
+        calls += 1;
+        return scenario.read();
+      },
+    };
+    const result = await Effect.runPromise(
+      readUrgiisPage(boatTenant.origin + boatTenant.ownerPath, boatTenant, {
+        kind: "boat",
+        reader,
+      }).pipe(Effect.either),
+    );
+    expect(result._tag).toBe("Left");
+    if (result._tag !== "Left" || ProviderChunkClock.isDeferral(result.left)) {
+      throw new Error(`Expected UrgiisError for ${scenario.name}`);
+    }
+    expect(result.left.kind).toBe(scenario.expectedKind);
+    expect(isBoatInitialPageFailure(result.left)).toBe(
+      scenario.expectedBreakerEligible,
+    );
+    expect(calls).toBe(1);
+  }
+});
+
+test("Boat service.ready() wake errors always return plain retryable failure and never boat-timeout or breaker-eligible", async () => {
+  const wakeErrors = [
+    new BoatReaderError("GET /", "Boat answered HTTP 502: bad gateway", 502),
+    new BoatReaderError(
+      "POST /resume",
+      "Boat answered HTTP 504: gateway timeout",
+      504,
+    ),
+    new DOMException("The operation timed out.", "TimeoutError"),
+  ];
+  for (const wakeError of wakeErrors) {
+    const reader: BoatReader = {
+      ready: async () => {
+        throw wakeError;
+      },
+      read: async () => {
+        throw new Error("read must not run when ready fails");
+      },
+    };
+    const result = await Effect.runPromise(
+      readUrgiisPage(boatTenant.origin + boatTenant.ownerPath, boatTenant, {
+        kind: "boat",
+        reader,
+      }).pipe(Effect.either),
+    );
+    expect(result._tag).toBe("Left");
+    if (result._tag !== "Left" || ProviderChunkClock.isDeferral(result.left)) {
+      throw new Error("Expected UrgiisError");
+    }
+    expect(result.left.kind).toBe("failure");
+    expect(isBoatInitialPageFailure(result.left)).toBe(false);
+  }
+});
+
+test("Boat closing owner read retries normally and never classifies as boat-timeout or boat-browser", async () => {
+  let calls = 0;
+  const reader: BoatReader = {
+    ready: async () => {},
+    read: async () => {
+      calls += 1;
+      throw new BoatReaderError(
+        "read",
+        "the service answered HTTP 502",
+        502,
+        "browser",
+      );
+    },
+  };
+  const result = await Effect.runPromise(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.fork(
+        readUrgiisPage(boatTenant.origin + boatTenant.ownerPath, boatTenant, {
+          kind: "boat",
+          reader,
+        }).pipe(Effect.locally(urgiisInitialOpeningRead, false), Effect.either),
+      );
+      yield* TestClock.adjust("1 minute");
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(TestContext.TestContext)),
+  );
+  expect(result._tag).toBe("Left");
+  if (result._tag !== "Left" || ProviderChunkClock.isDeferral(result.left)) {
+    throw new Error("Expected UrgiisError");
+  }
+  expect(result.left.kind).toBe("failure");
+  expect(isBoatInitialPageFailure(result.left)).toBe(false);
+  expect(calls).toBe(3);
+});
+
+test("Boat tenant still retries transient 502 on non-initial pages, and non-Boat tenants still retry initial-page 502", async () => {
+  let boatCalls = 0;
+  const boatReaderStub: BoatReader = {
+    ready: async () => {},
+    read: async () => {
+      boatCalls += 1;
+      throw new BoatReaderError("read", "the service answered HTTP 502", 502);
+    },
+  };
+  const boatModelResult = await Effect.runPromise(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.fork(
+        readUrgiisPage(boatTenant.origin + "/parts/ACURA", boatTenant, {
+          kind: "boat",
+          reader: boatReaderStub,
+        }).pipe(Effect.either),
+      );
+      yield* TestClock.adjust("1 minute");
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(TestContext.TestContext)),
+  );
+  expect(boatModelResult._tag).toBe("Left");
+  if (
+    boatModelResult._tag !== "Left" ||
+    ProviderChunkClock.isDeferral(boatModelResult.left)
+  ) {
+    throw new Error("Expected failed read");
+  }
+  expect(boatModelResult.left.kind).toBe("failure");
+  expect(boatCalls).toBe(3);
+
+  let nativeCalls = 0;
+  const nativeResult = await Effect.runPromise(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.fork(
+        readUrgiisPage(tenant.origin + tenant.ownerPath, tenant, {
+          kind: "native",
+          document: async () => {
+            nativeCalls += 1;
+            return new Response("bad gateway", { status: 502 });
+          },
+        }).pipe(Effect.either),
+      );
+      yield* TestClock.adjust("1 minute");
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(TestContext.TestContext)),
+  );
+  expect(nativeResult._tag).toBe("Left");
+  if (
+    nativeResult._tag !== "Left" ||
+    ProviderChunkClock.isDeferral(nativeResult.left)
+  ) {
+    throw new Error("Expected failed read");
+  }
+  expect(nativeResult.left.kind).toBe("failure");
+  expect(nativeCalls).toBe(3);
 });

@@ -4,7 +4,7 @@ import {
   type ProviderChunkDeferral,
 } from "./provider-chunk-clock";
 import { sharedProviderHostRequest } from "./shared-provider-host";
-import { Effect, Schedule } from "effect";
+import { Effect, FiberRef, Schedule } from "effect";
 import { parseRetryAfterMs } from "./provider-http-client";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { randomBytes } from "node:crypto";
@@ -23,7 +23,7 @@ import {
   type DocumentResponse,
   type LazyDocumentTransport,
 } from "./document-transport";
-import { boatReader, type BoatReader } from "./boat-reader";
+import { boatReader, BoatReaderError, type BoatReader } from "./boat-reader";
 import { Config, Database } from "./context";
 import {
   BrowserProfiles,
@@ -56,8 +56,84 @@ export type UrgiisError = {
   | { kind: "cached" }
   /** The site answered HTTP 404 or 410: it has no such page. */
   | { kind: "missing" }
+  /** A Boat-transport tenant's opening initial page hit a `/read` timeout
+   * (HTTP 504, `X-Boat-Error-Kind: timeout`, or request timeout). Fails fast
+   * without client or multi-chunk retries so stalled challenges do not burn
+   * proxy traffic. */
+  | { kind: "boat-timeout" }
+  /** A Boat-transport tenant's opening initial page hit a generic `/read` HTTP
+   * 502 browser/proxy error (`X-Boat-Error-Kind: browser`). Skips in-chunk
+   * client retries so it stays bounded, while the connector allows one next-chunk
+   * retry instead of letting a single shared browser crash trip the breaker. */
+  | { kind: "boat-browser" }
   | { kind: "blocked"; status: 403 | 429; retryAfterMs: number }
 );
+
+/** Scoped by `crawlUrgiisTenants` around each `readPage` call so `readUrgiisPage`
+ * and `streamUrgiisRun` know whether an owner-path read is the opening initial
+ * page (`true`) or a closing owner reread (`false`), even through 2-argument
+ * `readPage` wrappers. When unset (direct unit calls), falls back to path. */
+export const urgiisInitialOpeningRead = FiberRef.unsafeMake<
+  boolean | undefined
+>(undefined);
+
+export interface UrgiisBoatReadBudget {
+  /** Lifecycle of the current Boat read:
+   * - `"unmanaged"`: non-Boat read or custom stub `readPage`
+   * - `"before-read"`: inside `service.ready()` or waiting before `/read` starts
+   * - `"reading"`: `service.read()` has started
+   */
+  phase: "unmanaged" | "before-read" | "reading";
+  /** Checked after `service.ready()` resolves and before `/read` starts on an
+   * opening Boat read. Returns `false` when too little chunk budget remains so
+   * the read defers cleanly to the next chunk instead of being cut off at the
+   * chunk limit. */
+  readonly canStartOpeningRead?: (
+    tenant: UrgiisTenant,
+  ) => Effect.Effect<boolean>;
+}
+
+export const urgiisBoatReadBudget =
+  FiberRef.unsafeMake<UrgiisBoatReadBudget | null>(null);
+
+function classifyBoatInitialReadCause(
+  cause: unknown,
+  timedOut: boolean,
+): "boat-timeout" | "boat-browser" | "blocked" | null {
+  if (timedOut) return "boat-timeout";
+  if (
+    cause instanceof DOMException &&
+    (cause.name === "TimeoutError" || cause.name === "AbortError")
+  ) {
+    return "boat-timeout";
+  }
+  if (cause instanceof BoatReaderError) {
+    // Only `/read` failures classify here; machine wake (`ready()`) errors
+    // stay plain retryable failures and never trip the Boat circuit breaker.
+    if (cause.operation !== "read") return null;
+    if (cause.reason === "challenge") return "blocked";
+    if (cause.reason === "timeout" || cause.status === 504) {
+      return "boat-timeout";
+    }
+    if (cause.reason === "browser" || cause.status === 502) {
+      return "boat-browser";
+    }
+    if (/timed?\s*out/i.test(cause.message)) return "boat-timeout";
+    return null;
+  }
+  if (cause instanceof Error && /timed?\s*out/i.test(cause.message)) {
+    return "boat-timeout";
+  }
+  return null;
+}
+
+/** True when a Boat tenant's opening initial page failed due to a Cloudflare
+ * block (without Retry-After) or a `/read` timeout. Never matches plain
+ * `kind: "failure"` errors such as Boat machine wake errors. */
+export function isBoatInitialPageFailure(error: UrgiisError): boolean {
+  if (error.kind === "blocked") return error.retryAfterMs <= 0;
+  return error.kind === "boat-timeout";
+}
 export const urgiisError = (
   operation: string,
   cause: unknown,
@@ -195,307 +271,374 @@ export function readUrgiisPage(
   // Some WordPress filters reject literal parentheses in native model slugs.
   // Encode them for HTTP while retaining the published graph and checkpoints.
   const requestUrl = urgiisWireUrl(owned.pathname, tenant);
-  // Resolved inside each request's shared host turn, so a browser session
-  // opens only inside one. Session failures other than a deferral are this
-  // tenant's failed read.
-  const yard =
-    tenant.attribution.kind === "seller" ? undefined : tenant.yard.code;
-  const boat = (source: {
-    readonly reader: BoatReader | null;
-  }): Effect.Effect<BoatReader, UrgiisError> =>
-    source.reader === null
-      ? Effect.fail(
-          urgiisError(
-            "boat reader " + url,
-            "BOAT_API_KEY, BOAT_READER_SANDBOX_ID, BOAT_READER_TOKEN and INGESTION_PROXY_URL must all be set to read this yard",
-          ),
-        )
-      : Effect.succeed(source.reader);
-  const open: Effect.Effect<UrgiisSend, UrgiisError | ProviderChunkDeferral> =
-    reader.kind === "native"
-      ? Effect.succeed((target, init) =>
-          reader.document(target, { ...init, redirect: "manual" }, yard),
-        )
-      : reader.kind === "boat"
-        ? boat(reader).pipe(
-            Effect.map(
-              (service): UrgiisSend =>
-                (target, { signal }) =>
-                  service.read(target, tenant.origin + tenant.makesPath, {
-                    signal,
-                    timeoutMs: tenant.requestTimeoutMs,
-                    pacingMs: tenant.pacingMs,
-                  }),
+  return Effect.gen(function* () {
+    const openingOverride = yield* FiberRef.get(urgiisInitialOpeningRead);
+    const boatBudget = yield* FiberRef.get(urgiisBoatReadBudget);
+    const isBoatInitialPage =
+      reader.kind === "boat" &&
+      (openingOverride ?? owned.pathname === tenant.ownerPath);
+    // Resolved inside each request's shared host turn, so a browser session
+    // opens only inside one. Session failures other than a deferral are this
+    // tenant's failed read.
+    const yard =
+      tenant.attribution.kind === "seller" ? undefined : tenant.yard.code;
+    const boat = (source: {
+      readonly reader: BoatReader | null;
+    }): Effect.Effect<BoatReader, UrgiisError> =>
+      source.reader === null
+        ? Effect.fail(
+            urgiisError(
+              "boat reader " + url,
+              "BOAT_API_KEY, BOAT_READER_SANDBOX_ID, BOAT_READER_TOKEN and INGESTION_PROXY_URL must all be set to read this yard",
             ),
           )
-        : reader.transport.open.pipe(
-            Effect.map(
-              (transport): UrgiisSend =>
-                (target, init) =>
-                  transport(target, init),
-            ),
-            ProviderChunkClock.wrapFailure((cause) =>
-              urgiisError("browser session " + url, cause),
-            ),
-          );
-  /** One read of `target`. A cache-busted read must reach the origin. */
-  const read = (target: string, busted: boolean) => {
-    const request = Effect.flatMap(open, (send) =>
-      Effect.tryPromise({
-        try: async (signal) => {
-          const timeout = AbortSignal.timeout(tenant.requestTimeoutMs);
-          const combined = AbortSignal.any([signal, timeout]);
-          const headers =
-            tenant.transport === "proxy"
-              ? BrowserProfiles.documentHeaders(
-                  (reader.kind === "native" ? reader.profile : undefined) ??
-                    BrowserProfiles.current(),
-                  {
-                    referer: tenant.origin + "/",
-                    fetchSite: "same-origin",
-                    cookie: tenant.cookie ?? undefined,
+        : Effect.succeed(source.reader);
+    const open: Effect.Effect<UrgiisSend, UrgiisError | ProviderChunkDeferral> =
+      reader.kind === "native"
+        ? Effect.succeed((target, init) =>
+            reader.document(target, { ...init, redirect: "manual" }, yard),
+          )
+        : reader.kind === "boat"
+          ? boat(reader).pipe(
+              Effect.map(
+                (service): UrgiisSend =>
+                  (target, { signal }) => {
+                    if (boatBudget !== null) boatBudget.phase = "reading";
+                    return service.read(
+                      target,
+                      tenant.origin + tenant.makesPath,
+                      {
+                        signal,
+                        timeoutMs: tenant.requestTimeoutMs,
+                        pacingMs: tenant.pacingMs,
+                      },
+                    );
                   },
-                )
-              : {
-                  "User-Agent":
-                    tenant.userAgent === "firefox"
-                      ? "Mozilla/5.0 (X11; Linux x86_64; rv:157.0) Gecko/20100101 Firefox/157.0"
-                      : "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
-                  Accept:
-                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-                  Referer: tenant.origin + "/",
-                  "Sec-Fetch-Dest": "document",
-                  "Sec-Fetch-Mode": "navigate",
-                  "Sec-Fetch-Site": "same-origin",
-                  "Accept-Language": "en-US,en;q=0.9",
-                  ...(tenant.cookie ? { Cookie: tenant.cookie } : {}),
-                };
-          const response = await send(target, {
-            signal: combined,
-            headers,
-          });
-          return { response, signal: combined };
-        },
-        catch: (cause): UrgiisError =>
-          cause instanceof UrgiisReceiptUnavailable
-            ? {
+              ),
+            )
+          : reader.transport.open.pipe(
+              Effect.map(
+                (transport): UrgiisSend =>
+                  (target, init) =>
+                    transport(target, init),
+              ),
+              ProviderChunkClock.wrapFailure((cause) =>
+                urgiisError("browser session " + url, cause),
+              ),
+            );
+    /** One read of `target`. A cache-busted read must reach the origin. */
+    const read = (target: string, busted: boolean) => {
+      const request = Effect.flatMap(open, (send) => {
+        let requestTimeout: AbortSignal | undefined;
+        return Effect.tryPromise({
+          try: async (signal) => {
+            const timeout = AbortSignal.timeout(tenant.requestTimeoutMs);
+            requestTimeout = timeout;
+            const combined = AbortSignal.any([signal, timeout]);
+            const headers =
+              tenant.transport === "proxy"
+                ? BrowserProfiles.documentHeaders(
+                    (reader.kind === "native" ? reader.profile : undefined) ??
+                      BrowserProfiles.current(),
+                    {
+                      referer: tenant.origin + "/",
+                      fetchSite: "same-origin",
+                      cookie: tenant.cookie ?? undefined,
+                    },
+                  )
+                : {
+                    "User-Agent":
+                      tenant.userAgent === "firefox"
+                        ? "Mozilla/5.0 (X11; Linux x86_64; rv:157.0) Gecko/20100101 Firefox/157.0"
+                        : "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
+                    Accept:
+                      "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+                    Referer: tenant.origin + "/",
+                    "Sec-Fetch-Dest": "document",
+                    "Sec-Fetch-Mode": "navigate",
+                    "Sec-Fetch-Site": "same-origin",
+                    "Accept-Language": "en-US,en;q=0.9",
+                    ...(tenant.cookie ? { Cookie: tenant.cookie } : {}),
+                  };
+            const response = await send(target, {
+              signal: combined,
+              headers,
+            });
+            return { response, signal: combined };
+          },
+          catch: (cause): UrgiisError => {
+            if (cause instanceof UrgiisReceiptUnavailable) {
+              return {
                 ...urgiisError("ordinary receipt " + url, cause),
                 kind: "receipt",
-              }
-            : urgiisError("request/body " + url, cause),
-      }).pipe(
-        Effect.flatMap(({ response, signal }) =>
-          Effect.gen(function* () {
-            const contentType =
-              response.headers
-                .get("content-type")
-                ?.split(";")[0]
-                ?.trim()
-                .toLowerCase() ?? null;
-            const copy = cloudflareCopy(response);
-            // Cloudflare also stores an origin's empty 200 with no content type
-            // (Eagle's owner page on December 9 and 10, 2026). Its body is never
-            // read: like a truncated copy, it is reread past the cache below.
-            const untypedCopy =
-              contentType === null &&
-              copy !== null &&
-              !busted &&
-              tenant.cookie !== null;
-            const invalid =
-              response.status !== 200 ||
-              response.redirected ||
-              (response.url && response.url !== target) ||
-              response.headers.has("content-range") ||
-              (contentType !== "text/html" && !untypedCopy);
-            if (
-              invalid &&
-              (response.status === 403 || response.status === 429)
-            ) {
-              const evidence = yield* Effect.promise(() =>
-                blockedResponseEvidence(response),
-              );
-              const retryAfterMs = parseRetryAfterMs(
-                response.headers.get("Retry-After"),
-                Date.now(),
-              );
-              const error: UrgiisError = {
-                tag: "UrgiisError",
+              };
+            }
+            const base = urgiisError("request/body " + url, cause);
+            if (!isBoatInitialPage) return base;
+            const classified = classifyBoatInitialReadCause(
+              cause,
+              requestTimeout?.aborted === true,
+            );
+            if (classified === "blocked") {
+              return {
+                ...base,
                 kind: "blocked",
-                operation: "request/body " + url,
-                status: response.status,
-                retryAfterMs,
-                message: `URG IIS ${tenant.code} returned HTTP${response.status} at ${url}; stopping this tenant without further requests. Retry-After: ${response.headers.get("Retry-After") ?? "not provided"}. Response: ${evidence}. A supplied Retry-After pauses this frontier; without one only this tenant stops. Prior inventory is preserved.`,
+                status: 403,
+                retryAfterMs: 0,
               };
-              return yield* Effect.fail(error);
             }
-            if (invalid) {
-              yield* Effect.tryPromise({
-                try: async () => {
-                  await response.body?.cancel();
-                },
-                catch: (cause) => urgiisError("cancel response " + url, cause),
+            return classified !== null ? { ...base, kind: classified } : base;
+          },
+        }).pipe(
+          Effect.flatMap(({ response, signal }) =>
+            Effect.gen(function* () {
+              const contentType =
+                response.headers
+                  .get("content-type")
+                  ?.split(";")[0]
+                  ?.trim()
+                  .toLowerCase() ?? null;
+              const copy = cloudflareCopy(response);
+              // Cloudflare also stores an origin's empty 200 with no content type
+              // (Eagle's owner page on December 9 and 10, 2026). Its body is never
+              // read: like a truncated copy, it is reread past the cache below.
+              const untypedCopy =
+                contentType === null &&
+                copy !== null &&
+                !busted &&
+                tenant.cookie !== null;
+              const invalid =
+                response.status !== 200 ||
+                response.redirected ||
+                (response.url && response.url !== target) ||
+                response.headers.has("content-range") ||
+                (contentType !== "text/html" && !untypedCopy);
+              if (
+                invalid &&
+                (response.status === 403 || response.status === 429)
+              ) {
+                const evidence = yield* Effect.promise(() =>
+                  blockedResponseEvidence(response),
+                );
+                const retryAfterMs = parseRetryAfterMs(
+                  response.headers.get("Retry-After"),
+                  Date.now(),
+                );
+                const error: UrgiisError = {
+                  tag: "UrgiisError",
+                  kind: "blocked",
+                  operation: "request/body " + url,
+                  status: response.status,
+                  retryAfterMs,
+                  message: `URG IIS ${tenant.code} returned HTTP${response.status} at ${url}; stopping this tenant without further requests. Retry-After: ${response.headers.get("Retry-After") ?? "not provided"}. Response: ${evidence}. A supplied Retry-After pauses this frontier; without one only this tenant stops. Prior inventory is preserved.`,
+                };
+                return yield* Effect.fail(error);
+              }
+              if (invalid) {
+                yield* Effect.tryPromise({
+                  try: async () => {
+                    await response.body?.cancel();
+                  },
+                  catch: (cause) =>
+                    urgiisError("cancel response " + url, cause),
+                });
+                const failure = urgiisError(
+                  "request/body " + url,
+                  `Expected complete HTTP200 text/html; received HTTP${response.status} with content-type ${contentType ?? "absent"} (cf-cache-status ${response.headers.get("cf-cache-status") ?? "absent"})`,
+                );
+                const boatErrorKind = response.headers
+                  .get("x-boat-error-kind")
+                  ?.trim()
+                  .toLowerCase();
+                return yield* Effect.fail<UrgiisError>(
+                  response.status === 404 || response.status === 410
+                    ? { ...failure, kind: "missing" }
+                    : isBoatInitialPage && response.status === 504
+                      ? { ...failure, kind: "boat-timeout" }
+                      : isBoatInitialPage && response.status === 502
+                        ? boatErrorKind === "timeout"
+                          ? { ...failure, kind: "boat-timeout" }
+                          : boatErrorKind === "challenge"
+                            ? {
+                                ...failure,
+                                kind: "blocked",
+                                status: 403,
+                                retryAfterMs: 0,
+                              }
+                            : { ...failure, kind: "boat-browser" }
+                        : failure,
+                );
+              }
+              if (untypedCopy) {
+                yield* Effect.promise(() =>
+                  (response.body?.cancel() ?? Promise.resolve()).catch(
+                    () => undefined,
+                  ),
+                );
+                return { text: "", copy };
+              }
+              if (busted && copy !== null) {
+                yield* Effect.promise(() =>
+                  (response.body?.cancel() ?? Promise.resolve()).catch(
+                    () => undefined,
+                  ),
+                );
+                const error: UrgiisError = {
+                  ...urgiisError(
+                    "cache-busted reread " + target,
+                    `Cloudflare served the page truncated from its cache, and the reread with a unique cache-busting query string was served from its cache too (cf-cache-status ${copy}), so the complete page could not be read. Re-verify that a query string with the urg_hv cookie still misses the tenant's cache rule`,
+                  ),
+                  kind: "cached",
+                };
+                return yield* Effect.fail(error);
+              }
+              // The document grammar is checked after the cache-bust decision
+              // below, so a truncated cached copy can still be reread.
+              const text = yield* Effect.tryPromise({
+                try: (bodySignal) =>
+                  readIPullUPullResponseText(
+                    response,
+                    "URG IIS " + url,
+                    AbortSignal.any([signal, bodySignal]),
+                    URGIIS_MAX_BODY_BYTES,
+                    BodyCheck.enforce("text"),
+                  ),
+                catch: (cause) => urgiisError("request/body " + url, cause),
               });
-              const failure = urgiisError(
-                "request/body " + url,
-                `Expected complete HTTP200 text/html; received HTTP${response.status} with content-type ${contentType ?? "absent"} (cf-cache-status ${response.headers.get("cf-cache-status") ?? "absent"})`,
-              );
-              return yield* Effect.fail<UrgiisError>(
-                response.status === 404 || response.status === 410
-                  ? { ...failure, kind: "missing" }
-                  : failure,
-              );
-            }
-            if (untypedCopy) {
-              yield* Effect.promise(() =>
-                (response.body?.cancel() ?? Promise.resolve()).catch(
-                  () => undefined,
-                ),
-              );
-              return { text: "", copy };
-            }
-            if (busted && copy !== null) {
-              yield* Effect.promise(() =>
-                (response.body?.cancel() ?? Promise.resolve()).catch(
-                  () => undefined,
-                ),
-              );
-              const error: UrgiisError = {
-                ...urgiisError(
-                  "cache-busted reread " + target,
-                  `Cloudflare served the page truncated from its cache, and the reread with a unique cache-busting query string was served from its cache too (cf-cache-status ${copy}), so the complete page could not be read. Re-verify that a query string with the urg_hv cookie still misses the tenant's cache rule`,
-                ),
-                kind: "cached",
-              };
-              return yield* Effect.fail(error);
-            }
-            // The document grammar is checked after the cache-bust decision
-            // below, so a truncated cached copy can still be reread.
-            const text = yield* Effect.tryPromise({
-              try: (bodySignal) =>
-                readIPullUPullResponseText(
-                  response,
-                  "URG IIS " + url,
-                  AbortSignal.any([signal, bodySignal]),
-                  URGIIS_MAX_BODY_BYTES,
-                  BodyCheck.enforce("text"),
-                ),
-              catch: (cause) => urgiisError("request/body " + url, cause),
-            });
-            return { text, copy };
-          }),
-        ),
-      ),
-    );
-    // Each attempt takes its own shared host turn, so client pacing and retry
-    // backoff run after the lease is released. A deferred turn or browser
-    // session sent no request: it is neither a provider failure nor retried.
-    return serialGate(tenant, reader).withPermits(1)(
-      request.pipe(
-        sharedProviderHostRequest(url),
-        Effect.mapError((cause) =>
-          ProviderChunkClock.isDeferral(cause)
-            ? cause
-            : cause instanceof Error
-              ? urgiisError("shared host " + url, cause)
-              : cause,
-        ),
-        Effect.ensuring(Effect.sleep(tenant.pacingMs)),
-      ),
-    );
-  };
-  // An incomplete document is a failed read, handled as the connector
-  // handles any failed read, never a parse rejection. An origin render is
-  // retried below; a cached copy (`copy` non-null) would be served again.
-  const complete = (text: string, target: string, copy: string | null) => {
-    const checked = BodyCheck.verify(
-      BodyCheck.enforce("document"),
-      text,
-      "URG IIS " + target,
-      target,
-    );
-    if (typeof checked === "string") return Effect.succeed(checked);
-    const error = urgiisError("request/body " + target, checked);
-    return Effect.fail<UrgiisError>(
-      copy === null ? error : { ...error, kind: "cached" },
-    );
-  };
-  // A truncated page from Cloudflare's cache is reread once past it. Only
-  // tenants with the verification cookie can miss the cache rule; without it
-  // a query string gets the cookie interstitial. A reread the origin
-  // truncated too fails like any incomplete page.
-  const attempt = Effect.suspend(() =>
-    read(requestUrl, false).pipe(
-      Effect.flatMap(({ text, copy }) => {
-        if (
-          copy === null ||
-          tenant.cookie === null ||
-          BodyCheck.documentComplete(text)
-        )
-          return complete(text, requestUrl, copy);
-        const busted = cacheBustUrl(requestUrl);
-        return read(busted, true).pipe(
-          Effect.flatMap((reread) =>
-            complete(reread.text, busted, reread.copy),
+              return { text, copy };
+            }),
           ),
         );
-      }),
-    ),
-  );
-  // A browser session's lease is taken before the first shared host turn, so
-  // no turn holder waits for it; later reads find it held.
-  const lease =
-    reader.kind === "native"
-      ? Effect.void
-      : reader.kind === "boat"
-        ? // Waking the machine takes longer than a page, so it happens before
-          // the first shared host turn and outside the page's deadline.
-          boat(reader).pipe(
-            Effect.flatMap((service) =>
-              Effect.tryPromise({
-                try: () => service.ready(),
-                catch: (cause) => urgiisError("boat reader " + url, cause),
-              }),
-            ),
+      });
+      // Each attempt takes its own shared host turn, so client pacing and retry
+      // backoff run after the lease is released. A deferred turn or browser
+      // session sent no request: it is neither a provider failure nor retried.
+      return serialGate(tenant, reader).withPermits(1)(
+        request.pipe(
+          sharedProviderHostRequest(url),
+          Effect.mapError((cause) =>
+            ProviderChunkClock.isDeferral(cause)
+              ? cause
+              : cause instanceof Error
+                ? urgiisError("shared host " + url, cause)
+                : cause,
+          ),
+          Effect.ensuring(Effect.sleep(tenant.pacingMs)),
+        ),
+      );
+    };
+    // An incomplete document is a failed read, handled as the connector
+    // handles any failed read, never a parse rejection. An origin render is
+    // retried below; a cached copy (`copy` non-null) would be served again.
+    const complete = (text: string, target: string, copy: string | null) => {
+      const checked = BodyCheck.verify(
+        BodyCheck.enforce("document"),
+        text,
+        "URG IIS " + target,
+        target,
+      );
+      if (typeof checked === "string") return Effect.succeed(checked);
+      const error = urgiisError("request/body " + target, checked);
+      return Effect.fail<UrgiisError>(
+        copy === null ? error : { ...error, kind: "cached" },
+      );
+    };
+    // A truncated page from Cloudflare's cache is reread once past it. Only
+    // tenants with the verification cookie can miss the cache rule; without it
+    // a query string gets the cookie interstitial. A reread the origin
+    // truncated too fails like any incomplete page.
+    const attempt = Effect.suspend(() =>
+      read(requestUrl, false).pipe(
+        Effect.flatMap(({ text, copy }) => {
+          if (
+            copy === null ||
+            tenant.cookie === null ||
+            BodyCheck.documentComplete(text)
           )
-        : reader.transport.lease.pipe(
-            ProviderChunkClock.wrapFailure((cause) =>
-              urgiisError("browser session lease " + url, cause),
+            return complete(text, requestUrl, copy);
+          const busted = cacheBustUrl(requestUrl);
+          return read(busted, true).pipe(
+            Effect.flatMap((reread) =>
+              complete(reread.text, busted, reread.copy),
             ),
           );
-  // A retry that cannot get its turn in this chunk ends the read with the
-  // failure it is retrying, marked with that deferral, so the connector can
-  // still apply its failed-model handling instead of deferring onto the same
-  // failing page every chunk.
-  const retried = Effect.suspend(() => {
-    let failure: UrgiisError | null = null;
-    return attempt.pipe(
-      Effect.tapError((error) =>
-        Effect.sync(() => {
-          if (!ProviderChunkClock.isDeferral(error)) failure = error;
         }),
       ),
-      Effect.retry({
-        schedule: Schedule.exponential("4 seconds").pipe(
-          Schedule.intersect(Schedule.recurs(2)),
-        ),
-        // A rejection (an enforced oversize body) would be read again whole.
-        while: (error) =>
-          !ProviderChunkClock.isDeferral(error) &&
-          error.kind !== "blocked" &&
-          error.kind !== "receipt" &&
-          error.kind !== "cached" &&
-          validationRejectionKind(error) === null,
-      }),
-      Effect.catchAll((error) =>
-        Effect.fail(
-          ProviderChunkClock.isDeferral(error) && failure !== null
-            ? { ...failure, retryDeferred: error }
-            : error,
-        ),
-      ),
     );
+    // A browser session's lease is taken before the first shared host turn, so
+    // no turn holder waits for it; later reads find it held.
+    const lease =
+      reader.kind === "native"
+        ? Effect.void
+        : reader.kind === "boat"
+          ? // Waking the machine takes longer than a page, so it happens before
+            // the first shared host turn and outside the page's deadline. Wake
+            // failures are always plain retryable errors, never `boat-timeout`.
+            boat(reader).pipe(
+              Effect.flatMap((service) =>
+                Effect.gen(function* () {
+                  if (boatBudget !== null) boatBudget.phase = "before-read";
+                  yield* Effect.tryPromise({
+                    try: () => service.ready(),
+                    catch: (cause): UrgiisError =>
+                      urgiisError("boat reader " + url, cause),
+                  });
+                  if (
+                    isBoatInitialPage &&
+                    boatBudget?.canStartOpeningRead !== undefined
+                  ) {
+                    const fits = yield* boatBudget.canStartOpeningRead(tenant);
+                    if (!fits) {
+                      return yield* Effect.flip(
+                        ProviderChunkClock.deferred(tenant.origin, "allowance"),
+                      );
+                    }
+                  }
+                }),
+              ),
+            )
+          : reader.transport.lease.pipe(
+              ProviderChunkClock.wrapFailure((cause) =>
+                urgiisError("browser session lease " + url, cause),
+              ),
+            );
+    // A retry that cannot get its turn in this chunk ends the read with the
+    // failure it is retrying, marked with that deferral, so the connector can
+    // still apply its failed-model handling instead of deferring onto the same
+    // failing page every chunk.
+    const retried = Effect.suspend(() => {
+      let failure: UrgiisError | null = null;
+      return attempt.pipe(
+        Effect.tapError((error) =>
+          Effect.sync(() => {
+            if (!ProviderChunkClock.isDeferral(error)) failure = error;
+          }),
+        ),
+        Effect.retry({
+          schedule: Schedule.exponential("4 seconds").pipe(
+            Schedule.intersect(Schedule.recurs(2)),
+          ),
+          // A rejection (an enforced oversize body) would be read again whole.
+          while: (error) =>
+            !ProviderChunkClock.isDeferral(error) &&
+            error.kind !== "blocked" &&
+            error.kind !== "boat-timeout" &&
+            error.kind !== "boat-browser" &&
+            error.kind !== "receipt" &&
+            error.kind !== "cached" &&
+            validationRejectionKind(error) === null,
+        }),
+        Effect.catchAll((error) =>
+          Effect.fail(
+            ProviderChunkClock.isDeferral(error) && failure !== null
+              ? { ...failure, retryDeferred: error }
+              : error,
+          ),
+        ),
+      );
+    });
+    return yield* Effect.zipRight(lease, retried);
   });
-  return Effect.zipRight(lease, retried);
 }
 
 /** Past every tenant's own request deadline, so each tenant's client keeps

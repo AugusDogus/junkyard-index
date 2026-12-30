@@ -500,6 +500,16 @@ export async function executeEngineFetch(
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), req.timeoutMs);
+  let activeProxyUrl = resolvedProxyUrl;
+  let rotatedProxyUrl: string | undefined;
+
+  const redactProxyText = (text: string): string => {
+    const firstPass =
+      rotatedProxyUrl !== undefined && rotatedProxyUrl !== resolvedProxyUrl
+        ? IngestionProxy.redact(text, rotatedProxyUrl)
+        : text;
+    return IngestionProxy.redact(firstPass, resolvedProxyUrl);
+  };
 
   try {
     let url = req.url;
@@ -518,8 +528,8 @@ export async function executeEngineFetch(
         ...(body !== undefined ? { body } : {}),
       };
       const init =
-        resolvedProxyUrl !== undefined
-          ? IngestionProxy.requestInit(baseInit, resolvedProxyUrl)
+        activeProxyUrl !== undefined
+          ? IngestionProxy.requestInit(baseInit, activeProxyUrl)
           : baseInit;
 
       let res: Response;
@@ -527,11 +537,19 @@ export async function executeEngineFetch(
         res = await fetchImpl(url, init);
       } catch (firstCause) {
         if (
-          resolvedProxyUrl !== undefined &&
+          activeProxyUrl !== undefined &&
           !controller.signal.aborted &&
           IngestionProxy.isTransientTunnelError(firstCause)
         ) {
-          res = await fetchImpl(url, init);
+          const nextProxy =
+            IngestionProxy.rotateStickySession(activeProxyUrl) ??
+            activeProxyUrl;
+          activeProxyUrl = nextProxy;
+          rotatedProxyUrl = nextProxy;
+          res = await fetchImpl(
+            url,
+            IngestionProxy.requestInit(baseInit, nextProxy),
+          );
         } else {
           throw firstCause;
         }
@@ -654,7 +672,7 @@ export async function executeEngineFetch(
         failureKind: cause.failureKind,
         ...(cause.status !== undefined ? { status: cause.status } : {}),
         url: cause.url,
-        detail: IngestionProxy.redact(cause.detail, resolvedProxyUrl),
+        detail: redactProxyText(cause.detail),
       };
     }
 
@@ -672,7 +690,7 @@ export async function executeEngineFetch(
       ok: false,
       failureKind: "network",
       url: req.url,
-      detail: IngestionProxy.redact(rawDetail, resolvedProxyUrl),
+      detail: redactProxyText(rawDetail),
     };
   } finally {
     clearTimeout(timer);

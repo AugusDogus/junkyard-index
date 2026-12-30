@@ -83,9 +83,16 @@ function crawling(
     tenants.slice(0, parsed.emitted).some((t) => !done.includes(t.code))
   )
     throw new Error("IIS checkpoint handed over an unfinished tenant");
-  const eligible = UrgiisTenant.active(tenants, done);
+  const eligible = UrgiisTenant.active(tenants, done, parsed.startedAt);
+  const unrotatedEligible = UrgiisTenant.active(tenants, done);
   const active = parsed.active.map(({ code, cursor }) => {
-    const tenant = eligible.find((t) => t.code === code);
+    const tenant =
+      eligible.find((t) => t.code === code) ??
+      (parsed.startedAt !== null
+        ? unrotatedEligible.find(
+            (t) => t.code === code && t.transport === "boat",
+          )
+        : undefined);
     if (!tenant)
       throw new Error(`IIS checkpoint crawls ${code} out of tenant order`);
     const own = UrgiisCursor.parse(cursor, [tenant]);
