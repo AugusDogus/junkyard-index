@@ -2085,6 +2085,7 @@ describe("Unified engine host wiring PGlite integration", () => {
           {
             load: () => Effect.succeed({ status: "missing" as const }),
             merge: () => Effect.void,
+            reserve: () => Effect.void,
           },
           {
             load: () => Effect.succeed([]),
@@ -3848,7 +3849,11 @@ describe("First live cutover group (alshned, rustyhook, calton)", () => {
           () => Effect.succeed({ status: "missing" as const }),
           (source) => createSourceProgressStore(r2.bucket, source),
           { load: () => Effect.succeed({ status: "missing" as const }), save: () => Effect.void },
-          { load: () => Effect.succeed({ status: "missing" as const }), merge: () => Effect.void },
+          {
+            load: () => Effect.succeed({ status: "missing" as const }),
+            merge: () => Effect.void,
+            reserve: () => Effect.void,
+          },
           { load: () => Effect.succeed([]), merge: () => Effect.void },
           { load: () => Effect.succeed({ status: "missing" as const }), merge: () => Effect.void },
           { load: () => Effect.succeed({}), save: () => Effect.void },
@@ -4065,7 +4070,11 @@ describe("First live cutover group (alshned, rustyhook, calton)", () => {
           () => Effect.succeed({ status: "missing" as const }),
           (source) => createSourceProgressStore(r2Defer.bucket, source),
           { load: () => Effect.succeed({ status: "missing" as const }), save: () => Effect.void },
-          { load: () => Effect.succeed({ status: "missing" as const }), merge: () => Effect.void },
+          {
+            load: () => Effect.succeed({ status: "missing" as const }),
+            merge: () => Effect.void,
+            reserve: () => Effect.void,
+          },
           { load: () => Effect.succeed([]), merge: () => Effect.void },
           { load: () => Effect.succeed({ status: "missing" as const }), merge: () => Effect.void },
           { load: () => Effect.succeed({}), save: () => Effect.void },
@@ -4351,7 +4360,11 @@ describe("First live cutover group (alshned, rustyhook, calton)", () => {
             }),
           (source) => createSourceProgressStore(r2Pass.bucket, source),
           { load: () => Effect.succeed({ status: "missing" as const }), save: () => Effect.void },
-          { load: () => Effect.succeed({ status: "missing" as const }), merge: () => Effect.void },
+          {
+            load: () => Effect.succeed({ status: "missing" as const }),
+            merge: () => Effect.void,
+            reserve: () => Effect.void,
+          },
           { load: () => Effect.succeed([]), merge: () => Effect.void },
           { load: () => Effect.succeed({ status: "missing" as const }), merge: () => Effect.void },
           { load: () => Effect.succeed({}), save: () => Effect.void },
@@ -4990,7 +5003,11 @@ describe("First live cutover group (alshned, rustyhook, calton)", () => {
         () => Effect.succeed({ status: "missing" as const }),
         (source) => createSourceProgressStore(r2.bucket, source),
         { load: () => Effect.succeed({ status: "missing" as const }), save: () => Effect.void },
-        { load: () => Effect.succeed({ status: "missing" as const }), merge: () => Effect.void },
+        {
+          load: () => Effect.succeed({ status: "missing" as const }),
+          merge: () => Effect.void,
+          reserve: () => Effect.void,
+        },
         { load: () => Effect.succeed([]), merge: () => Effect.void },
         { load: () => Effect.succeed({ status: "missing" as const }), merge: () => Effect.void },
         { load: () => Effect.succeed({}), save: () => Effect.void },
@@ -5239,7 +5256,11 @@ describe("First live cutover group (alshned, rustyhook, calton)", () => {
           () => Effect.succeed({ status: "missing" as const }),
           (source) => createSourceProgressStore(r2.bucket, source),
           { load: () => Effect.succeed({ status: "missing" as const }), save: () => Effect.void },
-          { load: () => Effect.succeed({ status: "missing" as const }), merge: () => Effect.void },
+          {
+            load: () => Effect.succeed({ status: "missing" as const }),
+            merge: () => Effect.void,
+            reserve: () => Effect.void,
+          },
           { load: () => Effect.succeed([]), merge: () => Effect.void },
           { load: () => Effect.succeed({ status: "missing" as const }), merge: () => Effect.void },
           { load: () => Effect.succeed({}), save: () => Effect.void },
@@ -5545,6 +5566,7 @@ describe("EnginePhotoMirror R2 host wiring", () => {
             {
               load: () => Effect.succeed({ status: "missing" as const }),
               merge: () => Effect.void,
+              reserve: () => Effect.void,
             },
             { load: () => Effect.succeed([]), merge: () => Effect.void },
             {

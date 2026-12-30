@@ -2,6 +2,8 @@ import { Effect } from "effect";
 
 export const CONTAINER_INACTIVITY_TIMEOUT_MS = 45_000;
 
+const CONTAINER_RELEASE_TIMEOUT = "8 seconds" as const;
+
 export type ContainerStopResult =
   | { readonly stopped: true; readonly reason: "destroyed" }
   | { readonly stopped: false; readonly reason: "busy" | "already_stopped" | "error" };
@@ -9,6 +11,9 @@ export type ContainerStopResult =
 export interface ManagedContainerHandle<R = never> {
   readonly running: Effect.Effect<boolean, never, R>;
   readonly destroy: () => Effect.Effect<void, never, R>;
+  /** Ends what the container still pays for elsewhere, such as a hosted
+   * browser. Failing or taking too long never holds back the destroy. */
+  readonly release?: (authorization: string) => Effect.Effect<unknown, never, R>;
   readonly setInactivityTimeout: (durationMs: number) => Effect.Effect<void, never, R>;
 }
 
@@ -41,13 +46,22 @@ export function createContainerSlotLifecycle<R = never>(
           }).pipe(Effect.andThen(armInactivityTimeout)),
       ),
 
-    stop: (): Effect.Effect<ContainerStopResult, never, R> =>
+    stop: (authorization = ""): Effect.Effect<ContainerStopResult, never, R> =>
       Effect.gen(function* () {
         if (activeChunks > 0) return { stopped: false, reason: "busy" } as const;
 
         const running = yield* container.running;
 
         if (!running) return { stopped: false, reason: "already_stopped" } as const;
+
+        if (container.release) {
+          yield* container
+            .release(authorization)
+            .pipe(Effect.timeout(CONTAINER_RELEASE_TIMEOUT), Effect.ignore);
+
+          // A chunk may have started meanwhile.
+          if (activeChunks > 0) return { stopped: false, reason: "busy" } as const;
+        }
 
         yield* container.destroy();
 

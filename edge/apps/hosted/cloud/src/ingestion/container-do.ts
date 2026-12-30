@@ -171,6 +171,8 @@ export class IngestionContainerRunner extends Cloudflare.DurableObject<Ingestion
       {
         running: container.running,
         destroy: () => container.destroy(),
+        release: (authorization) =>
+          postContainer(container, "/browsers/release", "{}", authorization),
         setInactivityTimeout: (durationMs) => container.setInactivityTimeout(durationMs),
       },
       CONTAINER_INACTIVITY_TIMEOUT_MS,
@@ -182,7 +184,7 @@ export class IngestionContainerRunner extends Cloudflare.DurableObject<Ingestion
       engineFetch: (body: string, authorization: string) =>
         lifecycle.trackChunk(postContainer(container, "/engine/fetch", body, authorization)),
       health: () => lifecycle.trackChunk(getContainerHealth(container)),
-      stop: () => lifecycle.stop(),
+      stop: (authorization?: string) => lifecycle.stop(authorization),
     });
   }).pipe(
     Effect.provide(Cloudflare.Containers.layer(IngestionContainer, { enableInternet: true })),

@@ -955,6 +955,28 @@ test("a yard its reader stopped for the day is blocked in one read, on any page"
   }
 });
 
+test("a yard waits, unblocked and without retries, when its reader has no room for a browser", async () => {
+  let calls = 0;
+  const deferral = new ProviderCapacityDeferred({
+    provider: "Kernel",
+    detail: "HTTP 429",
+  });
+  const result = await Effect.runPromise(
+    readUrgiisPage(boatTenant.origin + boatTenant.ownerPath, boatTenant, {
+      kind: "boat",
+      reader: {
+        ready: async () => {},
+        read: async () => {
+          calls += 1;
+          throw deferral;
+        },
+      },
+    }).pipe(Effect.either),
+  );
+  expect(result).toEqual(Either.left(deferral));
+  expect(calls).toBe(1);
+});
+
 test("only the chosen challenge reader is built, and none without its settings", async () => {
   const boat = {
     apiKey: "boat-key",
