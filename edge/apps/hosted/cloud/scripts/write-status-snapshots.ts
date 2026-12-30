@@ -10,7 +10,10 @@ const [folder] = process.argv.slice(2);
 
 if (!folder) throw new Error("Usage: bun run write:status-snapshots <folder>");
 
-const write = (key: string, value: SnapshotIndex | SiteIndex | typeof FilterLists.Type) => {
+const write = (
+  key: string,
+  value: SnapshotIndex | SiteIndex | typeof FilterLists.Type | readonly [],
+) => {
   const file = join(folder, key);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, pack(JSON.stringify(value)));
@@ -44,6 +47,8 @@ write(YardSnapshotFormat.filtersKey, {
   yards: ["Fixture"],
   sources: ["northwest"],
 });
+
+write(YardSnapshotFormat.matchesKey, []);
 
 write(SiteSnapshotFormat.indexKey, {
   revision: "fixture",

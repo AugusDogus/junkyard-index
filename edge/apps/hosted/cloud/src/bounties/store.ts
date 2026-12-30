@@ -504,8 +504,8 @@ export const listBountyBoard = Effect.fnUntraced(function* (
 
         const shippingYards =
           row.status === "open" && isBuyer && offers.length === 0 && count > 0
-            ? yield* matches.places(target).pipe(
-                Effect.map(({ shipping }) => nearestShippingYards(shipping, refPoint)),
+            ? yield* matches.shipping(target).pipe(
+                Effect.map((shipping) => nearestShippingYards(shipping, refPoint)),
                 Effect.orElseSucceed(() => []),
               )
             : [];

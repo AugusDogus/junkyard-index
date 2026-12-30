@@ -304,13 +304,13 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
         prior?.matches !== undefined &&
         (prior.matches.revision === revision || now - prior.matches.readAt < MATCHES_EVERY_MS);
 
+      const lastMatch = (target: string) =>
+        storedMatches.filter(
+          (match) => match.target === target && match.places === prior?.matches?.places[target],
+        );
+
       /** The stored cars of a request, unless they are missing or due to be read again. */
-      const keptMatch = (target: string) =>
-        matchesFresh
-          ? storedMatches.find(
-              (match) => match.target === target && match.places === prior.matches?.places[target],
-            )
-          : undefined;
+      const keptMatch = (target: string) => (matchesFresh ? lastMatch(target)[0] : undefined);
 
       const matchesDue = Option.match(targets, {
         onNone: () => false,
@@ -588,25 +588,44 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
         if (Option.isNone(targets))
           return yield* new YardNotStored({ message: "The part requests could not be read." });
 
-        const matched = yield* Effect.forEach(targets.value, (target) =>
-          Effect.gen(function* () {
-            const key = targetKey(target);
-            const kept = keptMatch(key);
+        let complete = true;
 
-            if (kept !== undefined) return kept;
+        const matchOne = Effect.fnUntraced(function* (target: (typeof targets.value)[number]) {
+          const key = targetKey(target);
+          const { places, ...newest } = yield* readCarMatches(target);
+          const shipping = yield* readShippingYards(target);
+          const known = prior?.matches?.places[key] ?? null;
 
-            const { places, ...newest } = yield* readCarMatches(target);
-            const shipping = target.active ? yield* readShippingYards(target) : [];
+          const stored = yield* put(
+            "matches",
+            JSON.stringify({ places, shipping }),
+            // A file that was lost is written again.
+            known !== null && (yield* store.head(known)) !== null ? known : null,
+          );
 
-            const stored = yield* put(
-              "matches",
-              JSON.stringify({ places, shipping }),
-              prior?.matches?.places[key] ?? null,
-            );
+          return { target: key, ...newest, places: stored };
+        });
 
-            return { target: key, ...newest, places: stored };
-          }),
-        );
+        // A request that cannot be matched keeps its last version and does not hold up the others.
+        const matched = (yield* Effect.forEach(targets.value, (target) => {
+          const key = targetKey(target);
+          const kept = keptMatch(key);
+
+          if (kept !== undefined) return Effect.succeed([kept]);
+
+          return sql.withTransaction(matchOne(target)).pipe(
+            Effect.map((match) => [match]),
+            Effect.catchCause((cause) => {
+              if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+              complete = false;
+
+              return Effect.logError("A part request could not be matched to cars", {
+                target: key,
+                cause: Cause.pretty(cause).slice(0, 1_000),
+              }).pipe(Effect.as(lastMatch(key)));
+            }),
+          );
+        })).flat();
 
         const list = JSON.stringify(matched);
         yield* YardSnapshotFormat.decodeMatches(list);
@@ -617,10 +636,15 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
 
         if (list !== live) yield* store.write(YardSnapshotFormat.matchesKey, pack(list));
 
+        if (!complete) stuck.push({ path: "matches", since: since.get("matches") ?? committedAt });
+
         return {
           ...(matchesFresh
             ? { revision: prior.matches.revision, readAt: prior.matches.readAt }
-            : { revision, readAt: now }),
+            : // Read at no revision, so the next try matches all of them again.
+              complete
+              ? { revision, readAt: now }
+              : { revision: "", readAt: 0 }),
           places: Object.fromEntries(matched.map(({ target, places }) => [target, places])),
         };
       });

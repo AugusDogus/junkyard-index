@@ -1,5 +1,6 @@
-import { Effect, Schema } from "effect";
+import { type Cause, Clock, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
+import { reportFailure } from "../telemetry/sentry.ts";
 import { readDecoded, type SnapshotReader } from "../yard-snapshots/stored-object.ts";
 import { bountyVehicleSelection, type BountyVehicleTarget } from "./bounty-search.ts";
 import {
@@ -28,8 +29,11 @@ const RankedRows = Schema.Array(
 export const targetKey = ({ yearMin, yearMax, make, model }: BountyVehicleTarget) =>
   JSON.stringify([yearMin, yearMax, make, model]);
 
-/** Finished requests whose cars are still kept ready. Older ones ask the database when opened. */
-const FINISHED_KEPT = 40;
+/**
+ * How many open and how many finished requests are kept ready, newest first. A page shows 40, and
+ * an older request asks the database when it is opened.
+ */
+const KEPT = 50;
 
 /** The cars people are looking for, one entry for each distinct request. */
 export const readRequestTargets = Effect.gen(function* () {
@@ -42,20 +46,16 @@ export const readRequestTargets = Effect.gen(function* () {
         yearMax: Schema.Int,
         make: Schema.String,
         model: Schema.String,
-        /** Whether anyone still wants the part. The yards that ship are only shown then. */
-        active: Schema.Boolean,
       }),
     ),
   )(
-    yield* sql`SELECT year_min AS "yearMin", year_max AS "yearMax", make, model, active FROM (
-        SELECT year_min, year_max, make, model,
-          bool_or(status IN ('open', 'claimed', 'pulled', 'shipped')) AS active,
-          row_number() OVER (
+    yield* sql`SELECT year_min AS "yearMin", year_max AS "yearMax", make, model FROM (
+        SELECT year_min, year_max, make, model, row_number() OVER (
             PARTITION BY bool_or(status IN ('open', 'claimed', 'pulled', 'shipped'))
             ORDER BY max(created_at) DESC, make, model, year_min, year_max
           ) AS nth
         FROM bounties.bounty GROUP BY year_min, year_max, make, model
-      ) targets WHERE active OR nth <= ${FINISHED_KEPT}
+      ) targets WHERE nth <= ${KEPT}
       ORDER BY make, model, year_min, year_max`,
   );
 });
@@ -120,7 +120,7 @@ export const readCarMatches = Effect.fnUntraced(function* (target: BountyVehicle
  * car a little further north can come before one further east.
  */
 export function nearestCars(
-  { places }: Pick<MatchedPlaces, "places">,
+  places: MatchedPlaces["places"],
   from: { readonly lat: number; readonly lng: number },
 ): readonly MatchedCar[] {
   const away = ({ lat, lng }: MatchedCar) =>
@@ -141,35 +141,59 @@ export function nearestCars(
     .map(({ car }) => car);
 }
 
+type Read<A> = (target: BountyVehicleTarget) => Effect.Effect<A, unknown, SqlClient.SqlClient>;
+
 /** Where a page gets the cars that fit a request. */
 export interface RequestMatches {
-  readonly newest: (
-    target: BountyVehicleTarget,
-  ) => Effect.Effect<NewestCars, unknown, SqlClient.SqlClient>;
-  readonly places: (
-    target: BountyVehicleTarget,
-  ) => Effect.Effect<MatchedPlaces, unknown, SqlClient.SqlClient>;
+  readonly newest: Read<NewestCars>;
+  readonly places: Read<MatchedPlaces["places"]>;
+  readonly shipping: Read<MatchedPlaces["shipping"]>;
 }
 
-/** Asks the database. For a request the yard sync has not seen yet, and when storage fails. */
+/** Asks the database. */
 export const liveMatches: RequestMatches = {
-  newest: (target) =>
-    readCarMatches(target).pipe(Effect.map(({ count, newest }) => ({ count, newest }))),
-  places: (target) =>
-    Effect.all({
-      places: readCarMatches(target).pipe(Effect.map(({ places }) => places)),
-      shipping: readShippingYards(target),
-    }),
+  newest: readCarMatches,
+  places: (target) => Effect.map(readCarMatches(target), ({ places }) => places),
+  shipping: readShippingYards,
 };
 
+/** Reads each request's cars once, however often one page asks for them. */
+const once = <A>(read: Read<A>): Read<A> => {
+  const known = new Map<string, Effect.Effect<A, unknown, SqlClient.SqlClient>>();
+
+  return Effect.fnUntraced(function* (target) {
+    const key = targetKey(target);
+    const answer = known.get(key) ?? (yield* Effect.cached(read(target)));
+    known.set(key, answer);
+
+    return yield* answer;
+  });
+};
+
+const REPORT_EVERY_MS = 10 * 60_000;
+let reportedAt = 0;
+
+/** The page still answers, from the database, so without a report nobody would know. */
+const unreadable = Effect.fnUntraced(function* (cause: Cause.Cause<unknown>) {
+  yield* Effect.logWarning("Stored request matches are unreadable; asking the database", cause);
+  const now = yield* Clock.currentTimeMillis;
+
+  if (now - reportedAt < REPORT_EVERY_MS) return;
+  reportedAt = now;
+  yield* reportFailure("bounties.storedMatches")(cause);
+});
+
 /**
- * What the yard sync stored when a yard last published. Make one for each request: it keeps the
- * list it read, and requests must not share a read.
+ * What the yard sync stored when a yard last published. A request it has not seen yet, and one
+ * whose file cannot be read, asks the database. Make one for each page view: it keeps what it
+ * read, and views must not share a read.
  */
 export const storedMatches = Effect.fnUntraced(function* (reader: SnapshotReader) {
+  const cars = once(readCarMatches);
+
   const list = yield* Effect.cached(
     readDecoded(reader, RequestMatchFormat.key, RequestMatchFormat.decode).pipe(
-      Effect.tapCause((cause) => Effect.logWarning("Stored request matches are unreadable", cause)),
+      Effect.tapCause(unreadable),
       Effect.orElseSucceed(() => []),
     ),
   );
@@ -177,28 +201,28 @@ export const storedMatches = Effect.fnUntraced(function* (reader: SnapshotReader
   const find = (target: BountyVehicleTarget) =>
     Effect.map(list, (stored) => stored.find((match) => match.target === targetKey(target)));
 
-  const readPlaces = Effect.fnUntraced(function* (target: BountyVehicleTarget) {
-    const stored = yield* find(target);
+  const file = once(
+    Effect.fnUntraced(function* (target) {
+      const stored = yield* find(target);
 
-    if (stored === undefined) return yield* liveMatches.places(target);
+      if (stored === undefined) return null;
 
-    return yield* readDecoded(reader, stored.places, RequestMatchFormat.decodePlaces).pipe(
-      Effect.catch(() => liveMatches.places(target)),
-    );
-  });
-
-  const read = new Map<string, ReturnType<typeof readPlaces>>();
+      return yield* readDecoded(reader, stored.places, RequestMatchFormat.decodePlaces).pipe(
+        Effect.tapCause(unreadable),
+        Effect.orElseSucceed(() => null),
+      );
+    }),
+  );
 
   const matches: RequestMatches = {
     newest: Effect.fnUntraced(function* (target) {
-      return (yield* find(target)) ?? (yield* liveMatches.newest(target));
+      return (yield* find(target)) ?? (yield* cars(target));
     }),
     places: Effect.fnUntraced(function* (target) {
-      const key = targetKey(target);
-      const places = read.get(key) ?? (yield* Effect.cached(readPlaces(target)));
-      read.set(key, places);
-
-      return yield* places;
+      return ((yield* file(target)) ?? (yield* cars(target))).places;
+    }),
+    shipping: Effect.fnUntraced(function* (target) {
+      return (yield* file(target))?.shipping ?? (yield* readShippingYards(target));
     }),
   };
 

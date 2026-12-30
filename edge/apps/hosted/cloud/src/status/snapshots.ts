@@ -43,6 +43,16 @@ export const readSnapshotHealth = Effect.fnUntraced(function* (
     Effect.orElseSucceed(() => false),
   );
 
+  // Without them the bounty pages and alert emails ask the database, which is slower and dearer.
+  const requestMatchesReadable = yield* readDecoded(
+    reader,
+    YardSnapshotFormat.matchesKey,
+    YardSnapshotFormat.decodeMatches,
+  ).pipe(
+    Effect.as(true),
+    Effect.orElseSucceed(() => false),
+  );
+
   const minutesBehind = since === null ? 0 : minutesSince(since, now);
   const syncStopped = minutesBehind >= lateAfterMinutes;
 
@@ -58,7 +68,7 @@ export const readSnapshotHealth = Effect.fnUntraced(function* (
     status:
       syncStopped || yardsStuck.length >= outageAfterStuck
         ? "stale"
-        : yardsStuck.length > 0 || !filterListsReadable
+        : yardsStuck.length > 0 || !filterListsReadable || !requestMatchesReadable
           ? "degraded"
           : "healthy",
     lateAfterMinutes,
@@ -69,6 +79,7 @@ export const readSnapshotHealth = Effect.fnUntraced(function* (
     outageAfterStuck,
     yardsStuck,
     filterListsReadable,
+    requestMatchesReadable,
   } as const;
 });
 
