@@ -131,11 +131,24 @@ function PhotoLightbox({
   readonly onClose: () => void;
 }) {
   const highResProxy = hasProxy ? fullPhotoUrl(source) : null;
-  const [loaded, setLoaded] = useState(false);
 
   const [stage, setStage] = useState<PhotoStage>(
     initialStage === "proxy" && highResProxy ? "proxy" : "direct",
   );
+
+  const src = stage === "proxy" && highResProxy ? highResProxy : source;
+  const [loaded, setLoaded] = useState(() => Boolean(preview && preview === src));
+  const imgRef = useRef<HTMLImageElement>(null);
+
+  useEffect(() => {
+    const resolved = resolveCompletedPhotoState(imgRef.current, stage, Boolean(highResProxy));
+
+    if (!resolved) return;
+
+    setLoaded(resolved.loaded);
+
+    if (resolved.stage !== stage) setStage(resolved.stage);
+  }, [stage, src, highResProxy]);
 
   const destination = VehicleDestination.resolve(card);
   const destinationText = VehicleCardDetails.destinationLabel(destination);
@@ -154,7 +167,6 @@ function PhotoLightbox({
     .filter(Boolean)
     .join(" · ");
 
-  const src = stage === "proxy" && highResProxy ? highResProxy : source;
   const vin = card.vin.trim();
 
   return (
@@ -205,8 +217,10 @@ function PhotoLightbox({
                   <span aria-hidden="true" className="guest-photo-shimmer" />
                 ))}
               <img
+                ref={imgRef}
                 src={src}
                 alt={title}
+                fetchPriority="high"
                 className={
                   "absolute inset-0 size-full object-contain transition-opacity duration-150 motion-reduce:transition-none" +
                   (loaded ? "" : " opacity-0")
@@ -403,7 +417,11 @@ function Photo({ card, title, priority }: { card: SearchCard; title: string; pri
           onPointerDown={prefetchFullPhoto}
           onFocus={prefetchFullPhoto}
           onClick={() =>
-            setLightbox({ preview: loaded ? (imgRef.current?.currentSrc ?? null) : null })
+            setLightbox({
+              preview: loaded
+                ? imgRef.current?.currentSrc || (fromProxy && proxy ? proxy : source)
+                : null,
+            })
           }
         >
           {!loaded && <span aria-hidden="true" className="guest-photo-shimmer" />}

@@ -341,6 +341,191 @@ function searchHrefFor(bounty: BountySummary): string {
   return "/search?" + params.toString();
 }
 
+type BountyFieldKey =
+  | "partName"
+  | "make"
+  | "model"
+  | "yearMin"
+  | "yearMax"
+  | "destinationZip"
+  | "bountyDollars"
+  | "shippingDollars"
+  | "referenceVin";
+
+export interface BountyFieldError {
+  readonly field: BountyFieldKey;
+  readonly message: string;
+}
+
+const BOUNTY_FIELD_ORDER: readonly BountyFieldKey[] = [
+  "partName",
+  "make",
+  "model",
+  "yearMin",
+  "yearMax",
+  "destinationZip",
+  "bountyDollars",
+  "shippingDollars",
+  "referenceVin",
+];
+
+const REFERENCE_VIN_PATTERN = /^[A-HJ-NPR-Z0-9]{11,17}$/iu;
+
+function parseYearField(raw: string): number | null {
+  const trimmed = raw.trim();
+
+  if (!/^\d{4}$/u.test(trimmed)) return null;
+
+  const year = Number(trimmed);
+
+  return Number.isInteger(year) && year >= 1950 && year <= 2030 ? year : null;
+}
+
+function parseDollarField(raw: string): number | null {
+  const trimmed = raw.trim();
+
+  if (!trimmed) return null;
+
+  const value = Number(trimmed);
+
+  return Number.isFinite(value) ? value : null;
+}
+
+export function validateBountyDraft(draft: BountyDraft): readonly BountyFieldError[] {
+  const errors: BountyFieldError[] = [];
+  const partName = draft.partName.trim();
+
+  if (!partName) {
+    errors.push({
+      field: "partName",
+      message: "Enter the part you need, like a driver headlight or alternator.",
+    });
+  } else if (partName.length < 3) {
+    errors.push({
+      field: "partName",
+      message: "Part name must be at least 3 characters.",
+    });
+  } else if (partName.length > 200) {
+    errors.push({
+      field: "partName",
+      message: "Part name must be 200 characters or fewer.",
+    });
+  } else if (isWholeVehiclePartName(partName)) {
+    errors.push({
+      field: "partName",
+      message: WHOLE_VEHICLE_PART_ERROR,
+    });
+  }
+
+  const make = draft.make.trim();
+
+  if (!make) {
+    errors.push({
+      field: "make",
+      message: "Enter the vehicle make, like Ford or Honda.",
+    });
+  } else if (make.length > 80) {
+    errors.push({
+      field: "make",
+      message: "Make must be 80 characters or fewer.",
+    });
+  }
+
+  const model = draft.model.trim();
+
+  if (!model) {
+    errors.push({
+      field: "model",
+      message: "Enter the vehicle model, like F-150 or Civic.",
+    });
+  } else if (model.length > 120) {
+    errors.push({
+      field: "model",
+      message: "Model must be 120 characters or fewer.",
+    });
+  }
+
+  const minYear = parseYearField(draft.yearMin);
+
+  if (minYear === null) {
+    errors.push({
+      field: "yearMin",
+      message: "Enter a start year between 1950 and 2030.",
+    });
+  }
+
+  const maxYear = parseYearField(draft.yearMax);
+
+  if (maxYear === null) {
+    errors.push({
+      field: "yearMax",
+      message: "Enter an end year between 1950 and 2030.",
+    });
+  } else if (minYear !== null && maxYear < minYear) {
+    errors.push({
+      field: "yearMax",
+      message: "End year must be on or after start year.",
+    });
+  }
+
+  if (!/^\d{5}$/u.test(draft.destinationZip.trim())) {
+    errors.push({
+      field: "destinationZip",
+      message: "Enter a 5-digit US ZIP code.",
+    });
+  }
+
+  const offer = parseDollarField(draft.bountyDollars);
+
+  if (offer === null) {
+    errors.push({
+      field: "bountyDollars",
+      message: "Enter your offer for the part and pull (at least $25).",
+    });
+  } else if (parseDollarsToCents(draft.bountyDollars) < 2500) {
+    errors.push({
+      field: "bountyDollars",
+      message: "Offer must be at least $25.",
+    });
+  } else if (parseDollarsToCents(draft.bountyDollars) > 500_000) {
+    errors.push({
+      field: "bountyDollars",
+      message: "Offer must be $5,000 or less.",
+    });
+  }
+
+  const rawShipping = draft.deliveryPreference === "local_pickup" ? "0" : draft.shippingDollars;
+  const shipping = parseDollarField(rawShipping);
+
+  if (shipping === null) {
+    errors.push({
+      field: "shippingDollars",
+      message: "Enter a shipping budget (or 0 if picking up locally).",
+    });
+  } else if (shipping < 0) {
+    errors.push({
+      field: "shippingDollars",
+      message: "Shipping must be $0 or more.",
+    });
+  } else if (parseDollarsToCents(rawShipping) > 200_000) {
+    errors.push({
+      field: "shippingDollars",
+      message: "Shipping must be $2,000 or less.",
+    });
+  }
+
+  const vin = draft.referenceVin.trim();
+
+  if (vin.length > 0 && !REFERENCE_VIN_PATTERN.test(vin)) {
+    errors.push({
+      field: "referenceVin",
+      message: "Reference VIN must be 11 to 17 letters and numbers (no I, O, or Q).",
+    });
+  }
+
+  return errors;
+}
+
 function PostBountyDialog({
   open,
   onOpenChange,
@@ -378,15 +563,33 @@ function PostBountyDialog({
   const [bountyDollars, setBountyDollars] = useState(initialFields.bountyDollars);
   const [shippingDollars, setShippingDollars] = useState(initialFields.shippingDollars);
   const [notes, setNotes] = useState(initialFields.notes);
-  const [partError, setPartError] = useState<string | null>(null);
-  const [yearError, setYearError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Partial<Record<BountyFieldKey, string>>>({});
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [shippingYards, setShippingYards] = useState<readonly BountyShippingYard[]>([]);
   const [shippingLoading, setShippingLoading] = useState(false);
   const [shippingReadyKey, setShippingReadyKey] = useState<string | null>(null);
   const partInputRef = useRef<HTMLInputElement>(null);
+  const makeInputRef = useRef<HTMLInputElement>(null);
+  const modelInputRef = useRef<HTMLInputElement>(null);
+  const yearMinRef = useRef<HTMLInputElement>(null);
   const yearMaxRef = useRef<HTMLInputElement>(null);
+  const zipInputRef = useRef<HTMLInputElement>(null);
+  const offerInputRef = useRef<HTMLInputElement>(null);
+  const shippingInputRef = useRef<HTMLInputElement>(null);
+  const vinInputRef = useRef<HTMLInputElement>(null);
+  const submitAlertRef = useRef<HTMLDivElement>(null);
   const hydratedRef = useRef(false);
+
+  const clearFieldError = (field: BountyFieldKey) => {
+    setFieldErrors((current) => {
+      if (!(field in current)) return current;
+
+      const next = { ...current };
+      delete next[field];
+
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!open) {
@@ -410,8 +613,7 @@ function PostBountyDialog({
     setBountyDollars(restored.bountyDollars);
     setShippingDollars(restored.shippingDollars);
     setNotes(restored.notes);
-    setPartError(null);
-    setYearError(null);
+    setFieldErrors({});
     setDetailsOpen(
       Boolean(
         restored.partNumber.trim() ||
@@ -423,6 +625,12 @@ function PostBountyDialog({
     );
     hydratedRef.current = true;
   }, [open, prefill]);
+
+  useEffect(() => {
+    if (!error) return;
+
+    submitAlertRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [error]);
 
   const effectiveShipping = deliveryPreference === "local_pickup" ? "0" : shippingDollars;
 
@@ -543,28 +751,83 @@ function PostBountyDialog({
     };
   }, [cleanZip, lookupKey, parsedMax, parsedMin, trimmedMake, trimmedModel, vehicleReady]);
 
+  const fieldRefFor = (field: BountyFieldKey) => {
+    switch (field) {
+      case "partName":
+        return partInputRef;
+      case "make":
+        return makeInputRef;
+      case "model":
+        return modelInputRef;
+      case "yearMin":
+        return yearMinRef;
+      case "yearMax":
+        return yearMaxRef;
+      case "destinationZip":
+        return zipInputRef;
+      case "bountyDollars":
+        return offerInputRef;
+      case "shippingDollars":
+        return shippingInputRef;
+      case "referenceVin":
+        return vinInputRef;
+    }
+  };
+
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
-    if (isWholeVehiclePartName(partName)) {
-      setPartError(WHOLE_VEHICLE_PART_ERROR);
-      partInputRef.current?.focus();
+    const errors = validateBountyDraft(currentDraft);
+
+    if (errors.length > 0) {
+      const nextErrors: Partial<Record<BountyFieldKey, string>> = {};
+
+      for (const item of errors) nextErrors[item.field] = item.message;
+
+      setFieldErrors(nextErrors);
+
+      const first = errors[0];
+
+      if (first) {
+        const focusTarget = () => {
+          const input = fieldRefFor(first.field).current;
+          input?.scrollIntoView({ behavior: "smooth", block: "center" });
+          input?.focus();
+        };
+
+        if (first.field === "referenceVin" && !detailsOpen) {
+          setDetailsOpen(true);
+          window.requestAnimationFrame(focusTarget);
+        } else {
+          focusTarget();
+        }
+      }
 
       return;
     }
 
-    if (Number(yearMax) < Number(yearMin)) {
-      setYearError("End year must be on or after start year.");
-      yearMaxRef.current?.focus();
-
-      return;
-    }
-
-    setPartError(null);
-    setYearError(null);
+    setFieldErrors({});
     IntentDrafts.saveBounty(currentDraft);
     onSubmit(currentDraft);
   };
+
+  const activeFieldErrors: BountyFieldError[] = [];
+
+  for (const field of BOUNTY_FIELD_ORDER) {
+    const message = fieldErrors[field];
+
+    if (message) activeFieldErrors.push({ field, message });
+  }
+
+  const firstFieldError = activeFieldErrors[0];
+
+  const submitAlert =
+    error ??
+    (firstFieldError
+      ? activeFieldErrors.length === 1
+        ? firstFieldError.message
+        : `${firstFieldError.message} (${activeFieldErrors.length - 1} more ${activeFieldErrors.length - 1 === 1 ? "field" : "fields"} to fix.)`
+      : null);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -578,13 +841,7 @@ function PostBountyDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={submit} className="flex flex-col gap-3">
-          {error && (
-            <div role="alert" className="bounty-alert bounty-alert-error text-center">
-              {error}
-            </div>
-          )}
-
+        <form onSubmit={submit} noValidate className="flex flex-col gap-3">
           <div className="bounty-field">
             <label htmlFor="b-part">Which part?</label>
             <input
@@ -595,18 +852,17 @@ function PostBountyDialog({
               minLength={3}
               maxLength={200}
               placeholder="Driver headlight, tailgate, alternator"
-              aria-describedby={partError ? "b-part-error b-part-help" : "b-part-help"}
-              aria-invalid={partError !== null || undefined}
+              aria-describedby={fieldErrors.partName ? "b-part-error b-part-help" : "b-part-help"}
+              aria-invalid={fieldErrors.partName !== undefined || undefined}
               value={partName}
               onChange={(e) => {
                 setPartName(e.target.value);
-
-                if (partError) setPartError(null);
+                clearFieldError("partName");
               }}
             />
-            {partError && (
-              <p id="b-part-error" role="alert" className="text-destructive text-xs font-medium">
-                {partError}
+            {fieldErrors.partName && (
+              <p id="b-part-error" className="text-destructive text-xs font-medium">
+                {fieldErrors.partName}
               </p>
             )}
             <p id="b-part-help" className="text-muted-foreground text-xs">
@@ -617,31 +873,54 @@ function PostBountyDialog({
           <div className="bounty-field">
             <label htmlFor="b-make">Make</label>
             <input
+              ref={makeInputRef}
               id="b-make"
               className="bounties-input"
               required
               placeholder="Ford, Honda, Toyota"
+              aria-describedby={fieldErrors.make ? "b-make-error" : undefined}
+              aria-invalid={fieldErrors.make !== undefined || undefined}
               value={make}
-              onChange={(e) => setMake(e.target.value)}
+              onChange={(e) => {
+                setMake(e.target.value);
+                clearFieldError("make");
+              }}
             />
+            {fieldErrors.make && (
+              <p id="b-make-error" className="text-destructive text-xs font-medium">
+                {fieldErrors.make}
+              </p>
+            )}
           </div>
 
           <div className="bounty-field">
             <label htmlFor="b-model">Model</label>
             <input
+              ref={modelInputRef}
               id="b-model"
               className="bounties-input"
               required
               placeholder="F-150, Civic, Tacoma"
+              aria-describedby={fieldErrors.model ? "b-model-error" : undefined}
+              aria-invalid={fieldErrors.model !== undefined || undefined}
               value={model}
-              onChange={(e) => setModel(e.target.value)}
+              onChange={(e) => {
+                setModel(e.target.value);
+                clearFieldError("model");
+              }}
             />
+            {fieldErrors.model && (
+              <p id="b-model-error" className="text-destructive text-xs font-medium">
+                {fieldErrors.model}
+              </p>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-2.5">
             <div className="bounty-field">
               <label htmlFor="b-ymin">Start year</label>
               <input
+                ref={yearMinRef}
                 id="b-ymin"
                 type="number"
                 inputMode="numeric"
@@ -649,14 +928,21 @@ function PostBountyDialog({
                 max={2030}
                 required
                 placeholder="2015"
+                aria-describedby={fieldErrors.yearMin ? "b-ymin-error" : undefined}
+                aria-invalid={fieldErrors.yearMin !== undefined || undefined}
                 className="bounties-input"
                 value={yearMin}
                 onChange={(e) => {
                   setYearMin(e.target.value);
-
-                  if (yearError) setYearError(null);
+                  clearFieldError("yearMin");
+                  clearFieldError("yearMax");
                 }}
               />
+              {fieldErrors.yearMin && (
+                <p id="b-ymin-error" className="text-destructive text-xs font-medium">
+                  {fieldErrors.yearMin}
+                </p>
+              )}
             </div>
             <div className="bounty-field">
               <label htmlFor="b-ymax">End year</label>
@@ -669,22 +955,22 @@ function PostBountyDialog({
                 max={2030}
                 required
                 placeholder="2018"
-                aria-invalid={yearError !== null || undefined}
+                aria-describedby={fieldErrors.yearMax ? "b-ymax-error" : undefined}
+                aria-invalid={fieldErrors.yearMax !== undefined || undefined}
                 className="bounties-input"
                 value={yearMax}
                 onChange={(e) => {
                   setYearMax(e.target.value);
-
-                  if (yearError) setYearError(null);
+                  clearFieldError("yearMax");
                 }}
               />
+              {fieldErrors.yearMax && (
+                <p id="b-ymax-error" className="text-destructive text-xs font-medium">
+                  {fieldErrors.yearMax}
+                </p>
+              )}
             </div>
           </div>
-          {yearError && (
-            <p role="alert" className="text-destructive -mt-1.5 text-xs font-medium">
-              {yearError}
-            </p>
-          )}
 
           {lookupKey && (
             <ShippingYardsPanel
@@ -699,6 +985,7 @@ function PostBountyDialog({
           <div className="bounty-field">
             <label htmlFor="b-zip">Your ZIP</label>
             <input
+              ref={zipInputRef}
               id="b-zip"
               className="bounties-input"
               inputMode="numeric"
@@ -706,9 +993,19 @@ function PostBountyDialog({
               pattern="[0-9]{5}"
               maxLength={5}
               placeholder="78701"
+              aria-describedby={fieldErrors.destinationZip ? "b-zip-error" : undefined}
+              aria-invalid={fieldErrors.destinationZip !== undefined || undefined}
               value={destinationZip}
-              onChange={(e) => setDestinationZip(e.target.value)}
+              onChange={(e) => {
+                setDestinationZip(e.target.value);
+                clearFieldError("destinationZip");
+              }}
             />
+            {fieldErrors.destinationZip && (
+              <p id="b-zip-error" className="text-destructive text-xs font-medium">
+                {fieldErrors.destinationZip}
+              </p>
+            )}
           </div>
 
           <div className="bounty-field">
@@ -722,6 +1019,7 @@ function PostBountyDialog({
 
                   if (value === "local_pickup") {
                     setShippingDollars("0");
+                    clearFieldError("shippingDollars");
                   } else if (shippingDollars === "0") {
                     setShippingDollars("");
                   }
@@ -746,6 +1044,7 @@ function PostBountyDialog({
           <div className="bounty-field">
             <label htmlFor="b-offer">Offer for part and pull ($)</label>
             <input
+              ref={offerInputRef}
               id="b-offer"
               type="number"
               inputMode="numeric"
@@ -754,15 +1053,31 @@ function PostBountyDialog({
               step={1}
               required
               placeholder="150"
+              aria-describedby={
+                fieldErrors.bountyDollars ? "b-offer-error b-offer-help" : "b-offer-help"
+              }
+              aria-invalid={fieldErrors.bountyDollars !== undefined || undefined}
               className="bounties-input"
               value={bountyDollars}
-              onChange={(e) => setBountyDollars(e.target.value)}
+              onChange={(e) => {
+                setBountyDollars(e.target.value);
+                clearFieldError("bountyDollars");
+              }}
             />
+            {fieldErrors.bountyDollars && (
+              <p id="b-offer-error" className="text-destructive text-xs font-medium">
+                {fieldErrors.bountyDollars}
+              </p>
+            )}
+            <p id="b-offer-help" className="text-muted-foreground text-xs">
+              Minimum $25.
+            </p>
           </div>
 
           <div className="bounty-field">
             <label htmlFor="b-ship">Shipping ($)</label>
             <input
+              ref={shippingInputRef}
               id="b-ship"
               type="number"
               inputMode="numeric"
@@ -772,14 +1087,25 @@ function PostBountyDialog({
               required
               placeholder={deliveryPreference === "local_pickup" ? "0" : "35"}
               readOnly={deliveryPreference === "local_pickup"}
-              aria-describedby="b-ship-help"
+              aria-describedby={
+                fieldErrors.shippingDollars ? "b-ship-error b-ship-help" : "b-ship-help"
+              }
+              aria-invalid={fieldErrors.shippingDollars !== undefined || undefined}
               className={
                 "bounties-input" +
                 (deliveryPreference === "local_pickup" ? " bg-muted text-muted-foreground" : "")
               }
               value={effectiveShipping}
-              onChange={(e) => setShippingDollars(e.target.value)}
+              onChange={(e) => {
+                setShippingDollars(e.target.value);
+                clearFieldError("shippingDollars");
+              }}
             />
+            {fieldErrors.shippingDollars && (
+              <p id="b-ship-error" className="text-destructive text-xs font-medium">
+                {fieldErrors.shippingDollars}
+              </p>
+            )}
             <p id="b-ship-help" className="text-muted-foreground text-xs">
               Usually $15 to $75. Engines and transmissions cost more.
             </p>
@@ -830,13 +1156,24 @@ function PostBountyDialog({
               <div className="bounty-field">
                 <label htmlFor="b-vin">Reference VIN</label>
                 <input
+                  ref={vinInputRef}
                   id="b-vin"
                   className="bounties-input font-mono uppercase"
                   maxLength={17}
                   placeholder="17-character VIN if spotted in search"
+                  aria-describedby={fieldErrors.referenceVin ? "b-vin-error" : undefined}
+                  aria-invalid={fieldErrors.referenceVin !== undefined || undefined}
                   value={referenceVin}
-                  onChange={(e) => setReferenceVin(e.target.value)}
+                  onChange={(e) => {
+                    setReferenceVin(e.target.value);
+                    clearFieldError("referenceVin");
+                  }}
                 />
+                {fieldErrors.referenceVin && (
+                  <p id="b-vin-error" className="text-destructive text-xs font-medium">
+                    {fieldErrors.referenceVin}
+                  </p>
+                )}
               </div>
 
               <div className="bounty-field">
@@ -873,6 +1210,16 @@ function PostBountyDialog({
               · {formatPullerPayout(fees.bountyCents, fees.platformFeeCents, fees.shippingCents)}{" "}
               (15% fee).
             </p>
+          )}
+
+          {submitAlert && (
+            <div
+              ref={submitAlertRef}
+              role="alert"
+              className="bounty-alert bounty-alert-error text-center"
+            >
+              {submitAlert}
+            </div>
           )}
 
           <Button

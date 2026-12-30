@@ -38,7 +38,22 @@ test("decodes a catch-all pathname once and rejects malformed or unsupported pat
     expect(YardPhotoRelay.upstreamUrl(path)).toBeNull();
 });
 
-test("skips wsrv for photo CDNs that block wsrv requests", () => {
+test("skips wsrv for photo CDNs that block wsrv or already serve right-sized thumbnails", () => {
+  expect(
+    YardPhotoRelay.wsrvSource(
+      "https://cdn.row52.com/images/e6349138-ba05-49c5-a699-2f2dd899375f.JPG",
+      site,
+    ),
+  ).toBeNull();
+  expect(
+    YardPhotoRelay.wsrvSource(
+      "https://cdn.pypapps.com/carbuy/CAR-FRONT-LEFT_27096093_front_left_corner.jpg?w=500&h=500",
+      site,
+    ),
+  ).toBeNull();
+  expect(
+    YardPhotoRelay.wsrvSource("https://cdn.pypapps.com/carbuy/CAR-FRONT-LEFT_26965068.jpg", site),
+  ).toBe("https://cdn.pypapps.com/carbuy/CAR-FRONT-LEFT_26965068.jpg");
   expect(
     YardPhotoRelay.wsrvSource(
       "https://pix.vanderhaags.com/640/truck-fld120sd-freightliner-84b621cb7b.JPG",

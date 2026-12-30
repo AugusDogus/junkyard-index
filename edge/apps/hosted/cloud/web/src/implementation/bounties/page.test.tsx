@@ -10,6 +10,7 @@ import {
   resolveBountyInitialFields,
   resolvePullerInitialFields,
   shouldAutoSyncConnectStatus,
+  validateBountyDraft,
 } from "./page.tsx";
 
 const EMPTY_PREFILL = {
@@ -659,4 +660,83 @@ test("buyer's open request card replaces false puller promise with honest copy a
   expect(html).toContain("42 mi");
   expect(html).toContain("Parts page");
   expect(html).toContain("tel:+16315864500");
+});
+
+test("validateBountyDraft surfaces every missing or invalid field in top-to-bottom order", () => {
+  const validDraft = {
+    partName: "Driver headlight",
+    partNumber: "",
+    yearMin: "2015",
+    yearMax: "2018",
+    make: "Ford",
+    model: "F-150",
+    trim: "",
+    referenceVin: "",
+    preferredYard: "",
+    destinationZip: "78701",
+    deliveryPreference: "ship_to_me" as const,
+    bountyDollars: "150",
+    shippingDollars: "35",
+    notes: "",
+  };
+
+  expect(validateBountyDraft(validDraft)).toEqual([]);
+
+  const emptyErrors = validateBountyDraft({
+    ...validDraft,
+    partName: "",
+    make: "",
+    model: "",
+    yearMin: "",
+    yearMax: "",
+    destinationZip: "",
+    bountyDollars: "",
+    shippingDollars: "",
+  });
+
+  expect(emptyErrors.map((e) => e.field)).toEqual([
+    "partName",
+    "make",
+    "model",
+    "yearMin",
+    "yearMax",
+    "destinationZip",
+    "bountyDollars",
+    "shippingDollars",
+  ]);
+
+  expect(
+    validateBountyDraft({
+      ...validDraft,
+      partName: "truck donor",
+      yearMin: "2018",
+      yearMax: "2015",
+      destinationZip: "7870",
+      bountyDollars: "20",
+      shippingDollars: "-5",
+      referenceVin: "SHORT",
+    }),
+  ).toEqual([
+    {
+      field: "partName",
+      message:
+        "Name one specific part instead of a whole vehicle, like a driver headlight, tailgate, or alternator.",
+    },
+    { field: "yearMax", message: "End year must be on or after start year." },
+    { field: "destinationZip", message: "Enter a 5-digit US ZIP code." },
+    { field: "bountyDollars", message: "Offer must be at least $25." },
+    { field: "shippingDollars", message: "Shipping must be $0 or more." },
+    {
+      field: "referenceVin",
+      message: "Reference VIN must be 11 to 17 letters and numbers (no I, O, or Q).",
+    },
+  ]);
+
+  expect(
+    validateBountyDraft({
+      ...validDraft,
+      deliveryPreference: "local_pickup",
+      shippingDollars: "",
+    }),
+  ).toEqual([]);
 });
