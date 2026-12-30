@@ -77,6 +77,7 @@ import "./bounties.css";
 import { ContactNote, useContactGuard } from "./contact-guard.tsx";
 import { ConfirmDelivery } from "./confirm-delivery.tsx";
 import { BuyerTerms, PaymentQuestioned } from "./deal-terms.tsx";
+import { ShippingHelp, useFreightSize } from "./freight-note.tsx";
 import { HandoffCard } from "./handoff-card.tsx";
 import { OfferList } from "./offer-list.tsx";
 import { ProblemReport } from "./problem-report.tsx";
@@ -681,6 +682,7 @@ function PostBountyDialog({
     submitAlertRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [error]);
 
+  const freightSize = useFreightSize(partName);
   const effectiveShipping = deliveryPreference === "local_pickup" ? "0" : shippingDollars;
 
   const currentDraft: BountyDraft = {
@@ -1157,7 +1159,9 @@ function PostBountyDialog({
               max={2000}
               step={1}
               required
-              placeholder={deliveryPreference === "local_pickup" ? "0" : "35"}
+              placeholder={
+                deliveryPreference === "local_pickup" ? "0" : freightSize ? undefined : "35"
+              }
               readOnly={deliveryPreference === "local_pickup"}
               aria-describedby={
                 fieldErrors.shippingDollars ? "b-ship-error b-ship-help" : "b-ship-help"
@@ -1178,9 +1182,12 @@ function PostBountyDialog({
                 {fieldErrors.shippingDollars}
               </p>
             )}
-            <p id="b-ship-help" className="text-muted-foreground text-xs">
-              Usually $15 to $75. Engines and transmissions cost more.
-            </p>
+            <ShippingHelp
+              id="b-ship-help"
+              large={freightSize}
+              preference={deliveryPreference}
+              onChange={setDeliveryPreference}
+            />
           </div>
 
           <details
