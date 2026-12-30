@@ -52,16 +52,18 @@ export function packContextData(payload: PackedSourceContextPayload): string {
   return PACKED_PREFIX + gzipSync(JSON.stringify(payload)).toString("base64");
 }
 
-interface StreamingGzipPacker {
+export interface StreamingGzipPacker {
   readonly write: (chunk: string) => void;
   readonly finish: () => Effect.Effect<string, Error>;
+  readonly finishBytes: () => Effect.Effect<Uint8Array, Error>;
 }
 
-/** Incrementally gzips JSON fragments into a `gzip:<base64>` wire string so
- * large Postgres crawl contexts (`hollanderstores` ~84k rows, `pullapart`
- * ~43k rows) never materialize full row arrays, decoded clones, and multi-MiB
- * JSON strings concurrently inside the 128 MiB Cloudflare Worker isolate. */
-function createStreamingGzipPacker(): StreamingGzipPacker {
+/** Incrementally gzips JSON fragments into either raw gzip bytes (`finishBytes`)
+ * or a `gzip:<base64>` wire string (`finish`) so large Postgres crawl contexts
+ * and prior-run snapshots (`hollanderstores` ~84k rows, `pullapart` ~43k rows)
+ * never materialize full row arrays, decoded clones, and multi-MiB JSON strings
+ * concurrently inside the 128 MiB Cloudflare Worker isolate. */
+export function createStreamingGzipPacker(): StreamingGzipPacker {
   const gzip = createGzip();
   const compressedChunks: Buffer[] = [];
   let streamError: Error | null = null;
@@ -82,6 +84,34 @@ function createStreamingGzipPacker(): StreamingGzipPacker {
     pending = "";
   };
 
+  const finishBuffer = () =>
+    Effect.callback<Buffer, Error>((resume) => {
+      if (streamError !== null) {
+        resume(Effect.fail(streamError));
+
+        return;
+      }
+
+      const onEnd = () => {
+        if (streamError !== null) {
+          resume(Effect.fail(streamError));
+
+          return;
+        }
+
+        resume(Effect.succeed(Buffer.concat(compressedChunks)));
+      };
+
+      const onError = (cause: unknown) => {
+        resume(Effect.fail(cause instanceof Error ? cause : new Error(String(cause))));
+      };
+
+      gzip.once("end", onEnd);
+      gzip.once("error", onError);
+      flushPending();
+      gzip.end();
+    });
+
   return {
     write(chunk: string) {
       pending += chunk;
@@ -91,34 +121,12 @@ function createStreamingGzipPacker(): StreamingGzipPacker {
       }
     },
     finish() {
-      return Effect.callback<string, Error>((resume) => {
-        if (streamError !== null) {
-          resume(Effect.fail(streamError));
-
-          return;
-        }
-
-        const onEnd = () => {
-          if (streamError !== null) {
-            resume(Effect.fail(streamError));
-
-            return;
-          }
-
-          resume(
-            Effect.succeed(PACKED_PREFIX + Buffer.concat(compressedChunks).toString("base64")),
-          );
-        };
-
-        const onError = (cause: unknown) => {
-          resume(Effect.fail(cause instanceof Error ? cause : new Error(String(cause))));
-        };
-
-        gzip.once("end", onEnd);
-        gzip.once("error", onError);
-        flushPending();
-        gzip.end();
-      });
+      return finishBuffer().pipe(Effect.map((buf) => PACKED_PREFIX + buf.toString("base64")));
+    },
+    finishBytes() {
+      return finishBuffer().pipe(
+        Effect.map((buf) => new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)),
+      );
     },
   };
 }

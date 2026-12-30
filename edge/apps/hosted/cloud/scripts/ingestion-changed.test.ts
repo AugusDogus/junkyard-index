@@ -13,6 +13,9 @@ describe("files the crawler deploy bundles", () => {
       "src/lib/db.ts",
       "schema.ts",
       "edge/packages/inventory/src/source.ts",
+      "edge/packages/crawlers/src/sources/row52.ts",
+      "edge/packages/crawlers/src/sources/pyp.ts",
+      "edge/apps/hosted/cloud/src/ingestion/container-engine-runner.ts",
       "edge/apps/hosted/cloud/src/ingestion/census-driver.ts",
       "edge/apps/hosted/cloud/src/infrastructure/database.ts",
     ])

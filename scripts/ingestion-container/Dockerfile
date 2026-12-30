@@ -4,16 +4,32 @@ WORKDIR /build
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --production
 
+COPY edge/package.json edge/bun.lock ./edge/
+COPY edge/patches ./edge/patches
+COPY edge/apps/marketing/package.json ./edge/apps/marketing/package.json
+COPY edge/apps/hosted/cloud/package.json ./edge/apps/hosted/cloud/package.json
+COPY edge/apps/hosted/cloud/web/package.json ./edge/apps/hosted/cloud/web/package.json
+COPY edge/packages/crawlers/package.json ./edge/packages/crawlers/package.json
+COPY edge/packages/inventory/package.json ./edge/packages/inventory/package.json
+COPY edge/packages/oracles/package.json ./edge/packages/oracles/package.json
+COPY edge/packages/search/package.json ./edge/packages/search/package.json
+RUN cd edge && bun install --frozen-lockfile --ignore-scripts --production
+
 COPY tsconfig.json schema.ts ./
 COPY src ./src
-COPY edge/packages/inventory/src/shared-upstream-servers.ts ./edge/packages/inventory/src/shared-upstream-servers.ts
-COPY edge/packages/inventory/src/vehicle-key.ts ./edge/packages/inventory/src/vehicle-key.ts
 COPY scripts/ingestion-container ./scripts/ingestion-container
+COPY edge/packages/inventory ./edge/packages/inventory
+COPY edge/packages/crawlers ./edge/packages/crawlers
+COPY edge/apps/hosted/cloud/src/ingestion ./edge/apps/hosted/cloud/src/ingestion
+COPY edge/apps/hosted/cloud/src/publication ./edge/apps/hosted/cloud/src/publication
+COPY edge/apps/hosted/cloud/scripts/build-engine-container-runner.ts ./edge/apps/hosted/cloud/scripts/build-engine-container-runner.ts
 
-# Bundle server + lazy connector chunks (~14 MB) and install only the 4 native
-# / runtime externals (~40 MB) so the unpacked image fits comfortably inside
+# Bundle server + lazy connector chunks (~14 MB) plus the self-contained
+# Effect-v4 container engine runner (~1 MB), and install only the 4 native /
+# runtime externals (~40 MB) so the unpacked image fits comfortably inside
 # Cloudflare Containers' basic tier (4 GB disk limit).
 RUN bun run scripts/ingestion-container/build.ts /out \
+  && bun run edge/apps/hosted/cloud/scripts/build-engine-container-runner.ts /out/dist/engine-container-runner.js \
   && cd /out \
   && bun install --production
 

@@ -96,15 +96,22 @@ import type { SaveSourceCensus } from "./publication/source.ts";
 import {
   loadEnginePriorRunSnapshot,
   PriorRunSnapshotLoadError,
+  streamEnginePriorRunSnapshotToR2,
 } from "./ingestion/engine-prior-run.ts";
+import {
+  extractRawPathname,
+  handleEnginePartsProxyRequest,
+} from "./ingestion/engine-parts-proxy.ts";
 import {
   CONTAINER_WARMUP_TIMEOUT_MS,
   DEFAULT_PHOTO_APP_ORIGIN,
+  createContainerUnifiedEngineChunkRunner,
   createEngineTransportRegistry,
   createHostEnginePhotoMirror,
   createRemoteEngineFetchAdapter,
   createUnifiedEngineChunkRunner,
   getUnifiedEngineSource,
+  isUnifiedEngineContainerLiveSource,
   validateHostEnginePhotoMirrorConfig,
   type RemoteEngineFetchSendResult,
   type ValidatedHostEnginePhotoMirrorConfig,
@@ -866,6 +873,12 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
       body: string,
       authorization: string,
     ) => Effect.Effect<RemoteEngineFetchSendResult>;
+    readonly callContainerEngineChunk?: (
+      slotName: string,
+      body: string,
+      authorization: string,
+    ) => Effect.Effect<ChunkRunnerSendResult>;
+    readonly isContainerUnifiedEngineSource?: (source: IngestionSource) => boolean;
     readonly callContainerHealth?: (slotName: string) => Effect.Effect<RemoteEngineFetchSendResult>;
     readonly callHttpWorkerEngineFetch?: (
       body: string,
@@ -878,6 +891,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
   },
 ) {
   const baseUrl = yield* containerUrl;
+  const resolvedWorkerUrl = yield* workerUrlEnv;
   const secret = yield* containerSecret;
   const configuredAppUrl = yield* appUrlEnv;
   const configuredDonorMirrorUrl = yield* donorMirrorUrlEnv;
@@ -982,6 +996,9 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
   // finishes so idle containers never bill.
   const useExternalContainerUrl = Option.isSome(baseUrl);
 
+  const isContainerUnifiedSource =
+    options?.isContainerUnifiedEngineSource ?? isUnifiedEngineContainerLiveSource;
+
   const { heldLargeSources, heldLargeOutcomes, executionLanes } = planPassExecution({
     day: params.day,
     due,
@@ -989,7 +1006,8 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
     nowMs,
     explicitRequest: params.requestedSources !== undefined,
     maxSources: params.maxSources,
-    isHttpSource: (source) => !useExternalContainerUrl && isWorkerHttpSource(source),
+    isHttpSource: (source) =>
+      !useExternalContainerUrl && !isContainerUnifiedSource(source) && isWorkerHttpSource(source),
   });
 
   const withPublishLock = createPassPublishLock();
@@ -1047,8 +1065,46 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                 const engineBucket = options?.engineBucket;
                 const callHttpEngineFetch = options?.callHttpWorkerEngineFetch;
                 const callContainerFetch = options?.callContainerEngineFetch;
+                const callContainerEngineChunk = options?.callContainerEngineChunk;
                 const callContainerWarmHealth = options?.callContainerHealth;
                 const useUnifiedEngine = engineSource !== null && engineBucket !== undefined;
+
+                const useContainerUnifiedEngine =
+                  !useUnifiedEngine &&
+                  engineBucket !== undefined &&
+                  isContainerUnifiedSource(source);
+
+                const usesAnyUnifiedEngine = useUnifiedEngine || useContainerUnifiedEngine;
+
+                const sendExternalEngineChunk = (
+                  externalBaseUrl: string,
+                  body: string,
+                ): Effect.Effect<ChunkRunnerSendResult> =>
+                  Effect.tryPromise({
+                    try: async () => {
+                      const res = await fetch(
+                        `${externalBaseUrl.replace(/\/+$/u, "")}/engine/chunk`,
+                        {
+                          method: "POST",
+                          headers: {
+                            "content-type": "application/json",
+                            authorization: containerSecretHeader(secret.value),
+                          },
+                          body,
+                        },
+                      );
+
+                      return { status: res.status, text: await res.text() };
+                    },
+                    catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+                  }).pipe(
+                    Effect.catch((message) =>
+                      Effect.succeed({
+                        status: 503,
+                        text: `External container engine chunk request failed: ${message}`,
+                      }),
+                    ),
+                  );
 
                 const sendExternalHealth = (
                   externalBaseUrl: string,
@@ -1182,29 +1238,59 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                           ),
                       });
                     })()
-                  : (() => {
-                      const baseRunner = Option.isSome(baseUrl)
-                        ? httpChunkRunner(baseUrl.value, secret.value)
-                        : isWorkerHttpSource(source)
-                          ? containerChunkRunner((body) =>
-                              callHttpWorker(body, containerSecretHeader(secret.value)),
+                  : useContainerUnifiedEngine
+                    ? createContainerUnifiedEngineChunkRunner({
+                        source,
+                        ...(Option.isSome(resolvedWorkerUrl)
+                          ? { workerUrl: resolvedWorkerUrl.value }
+                          : undefined),
+                        exportPriorSnapshot: (key) =>
+                          streamEnginePriorRunSnapshotToR2(source, engineBucket, key).pipe(
+                            Effect.provide(database),
+                            Effect.mapError((err) =>
+                              err instanceof PriorRunSnapshotLoadError
+                                ? { message: err.message, transient: err.transient }
+                                : {
+                                    message: `Failed to stream Postgres prior snapshot for ${source}: ${String(err)}`,
+                                    transient: true,
+                                  },
+                            ),
+                          ),
+                        sendEngineChunk: (body) =>
+                          Option.isSome(baseUrl)
+                            ? sendExternalEngineChunk(baseUrl.value, body)
+                            : (() => {
+                                usedContainer = true;
+                                const auth = containerSecretHeader(secret.value);
+
+                                return callContainerEngineChunk !== undefined
+                                  ? callContainerEngineChunk(slotName, body, auth)
+                                  : callContainer(slotName, body, auth);
+                              })(),
+                      })
+                    : (() => {
+                        const baseRunner = Option.isSome(baseUrl)
+                          ? httpChunkRunner(baseUrl.value, secret.value)
+                          : isWorkerHttpSource(source)
+                            ? containerChunkRunner((body) =>
+                                callHttpWorker(body, containerSecretHeader(secret.value)),
+                              )
+                            : containerChunkRunner((body) => {
+                                usedContainer = true;
+
+                                return callContainer(
+                                  slotName,
+                                  body,
+                                  containerSecretHeader(secret.value),
+                                );
+                              });
+
+                        return source === "urgiis"
+                          ? wrapUrgiisChunkRunner(baseRunner, (specs) =>
+                              resolveUrgiisKeptYards(specs).pipe(Effect.provide(database)),
                             )
-                          : containerChunkRunner((body) => {
-                              usedContainer = true;
-
-                              return callContainer(
-                                slotName,
-                                body,
-                                containerSecretHeader(secret.value),
-                              );
-                            });
-
-                      return source === "urgiis"
-                        ? wrapUrgiisChunkRunner(baseRunner, (specs) =>
-                            resolveUrgiisKeptYards(specs).pipe(Effect.provide(database)),
-                          )
-                        : baseRunner;
-                    })();
+                          : baseRunner;
+                      })();
 
                 const runParams: Parameters<typeof runSourceDailyIngestion>[0] = {
                   source,
@@ -1221,7 +1307,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                   weberbrothersDetailCacheStore,
                   yardDropGuardStore,
                   loadUrgiisCensusSeeds,
-                  ...(useUnifiedEngine
+                  ...(usesAnyUnifiedEngine
                     ? undefined
                     : {
                         loadSourceContext: () =>
@@ -1243,7 +1329,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                 };
 
                 const outcome = yield* runSource(
-                  !useUnifiedEngine && INCREMENTAL_CURSOR_SOURCES.has(source)
+                  !usesAnyUnifiedEngine && INCREMENTAL_CURSOR_SOURCES.has(source)
                     ? {
                         ...runParams,
                         loadPreviousCursorRecord: () => loadPreviousCursorRecord(source),
@@ -2121,6 +2207,7 @@ export default DailyIngestion.make(
       fetch: Effect.gen(function* () {
         const req = yield* HttpServerRequest.HttpServerRequest;
         const url = new URL(req.originalUrl);
+        const rawPathname = extractRawPathname(req.originalUrl);
         const cbKind = req.method === "POST" ? parseAutonomousCallbackPath(url.pathname) : null;
         const isRec = req.method === "PUT" && url.pathname.startsWith("/internal/recordings/");
 
@@ -2129,13 +2216,40 @@ export default DailyIngestion.make(
             ? req.method
             : null;
 
+        const isEngineParts =
+          storageOp !== null && rawPathname.startsWith("/internal/engine-parts/");
+
         const storageMatch =
           storageOp && /^\/internal\/run\/([^/]+)\/storage\/(.+)$/u.exec(url.pathname);
 
-        if (cbKind !== null || Boolean(storageMatch) || isRec) {
+        if (cbKind !== null || Boolean(storageMatch) || isEngineParts || isRec) {
           const secretOk = authorized(req.headers.authorization, yield* containerSecret);
           const rk = parseAutonomousSources(req.headers["x-runner-key"])[0];
           const leaseToken = req.headers["x-lease-token"] ?? "";
+
+          if (storageOp !== null && isEngineParts) {
+            const proxyResult = yield* handleEnginePartsProxyRequest({
+              authorized: secretOk,
+              method: storageOp,
+              rawPathname,
+              contentLengthHeader: req.headers["content-length"],
+              contentTypeHeader: req.headers["content-type"],
+              stream: req.stream,
+              bucket: handoffBucket,
+            });
+
+            if (proxyResult.status === 200) {
+              return HttpServerResponse.stream(proxyResult.body, {
+                status: 200,
+                contentType: proxyResult.contentType,
+                headers: noStore,
+              });
+            }
+
+            return "body" in proxyResult
+              ? yield* jsonRes(proxyResult.body, proxyResult.status)
+              : emptyRes(proxyResult.status);
+          }
 
           const authRun = (op: "GET" | "PUT" | "DELETE", runId: string, key: string) =>
             rk
