@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { PgliteClient } from "@effect/sql-pglite";
 import { publishSourceCensus } from "../publication/source.ts";
 import {
@@ -10,6 +11,7 @@ import {
   type SourceDefinition,
   type YardDefinition,
 } from "@junkyard-index/crawlers/engine/public";
+import { formatUtcMonth } from "@junkyard-index/crawlers/engine/photo-mirror";
 import {
   EngineTransport,
   TransportFailure,
@@ -19,11 +21,19 @@ import {
 } from "@junkyard-index/crawlers/engine/transport";
 import { ENGINE_LIMITS, EngineLimits } from "@junkyard-index/crawlers/engine/limits";
 import { VINPLUS_API } from "@junkyard-index/crawlers/platforms/vinplus";
+import { JACKSUSED_SOURCE } from "@junkyard-index/crawlers/sources/jacksused";
 import { JOLIET_SOURCE } from "@junkyard-index/crawlers/sources/joliet";
 import { addPackedSearchCards } from "@junkyard-index/search/packed-card";
 import { describe, expect, test } from "bun:test";
 import { Effect, Layer, Result, Schema } from "effect";
+import { HttpServerRequest } from "effect/http";
 import { SqlClient } from "effect/sql";
+import {
+  storeMirroredPhoto,
+  storeMirroredPhotoPath,
+  type DonorPhotoWriter,
+} from "../photos/donor-photo-write.ts";
+import { preservedPhotoResponse, type DonorPhotoReader } from "../photos/photo-response.ts";
 import { createAcceptedCensusBaseline } from "../migrations/accepted-census-baseline.ts";
 import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
 import { createYardPoints } from "@junkyard-index/search/yard-point";
@@ -60,12 +70,15 @@ import {
 } from "./engine-prior-run.ts";
 import {
   createEngineTransportRegistry,
+  createHostEnginePhotoMirror,
   createR2EnginePartStore,
   createRemoteEngineFetchAdapter,
   createUnifiedEngineChunkRunner,
   getUnifiedEngineSource,
   isUnifiedEngineLiveSource,
   registerEngineSource,
+  resolveHostEnginePhotoMirror,
+  validateHostEnginePhotoMirrorConfig,
   UNIFIED_ENGINE_LIVE_SOURCES,
 } from "./engine-runner.ts";
 import {
@@ -348,7 +361,9 @@ const EngineFetchPayloadJson = Schema.fromJsonString(
     sessionId: Schema.optionalKey(Schema.String),
     url: Schema.String,
     headers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+    maxBodyBytes: Schema.optionalKey(Schema.Int),
     followRedirects: Schema.optionalKey(Schema.Boolean),
+    allowCrossHostRedirect: Schema.optionalKey(Schema.Boolean),
     allowedStatuses: Schema.optionalKey(Schema.Array(Schema.Int)),
     binaryBody: Schema.optionalKey(Schema.Boolean),
   }),
@@ -5286,5 +5301,1165 @@ describe("First live cutover group (alshned, rustyhook, calton)", () => {
     expect(
       proxyEngineUrls.some((u) => u.includes("littleton") || u.includes("inventory-search-api")),
     ).toBe(true);
+  });
+});
+
+function makeMockDonorPhotoBucket() {
+  const objects = new Map<string, { readonly bytes: Uint8Array; readonly contentType?: string }>();
+  let putCount = 0;
+
+  const writer: DonorPhotoWriter = {
+    put: (key, value, options) =>
+      Effect.sync(() => {
+        putCount += 1;
+        objects.set(key, {
+          bytes: new Uint8Array(value),
+          ...(options?.httpMetadata?.contentType !== undefined
+            ? { contentType: options.httpMetadata.contentType }
+            : undefined),
+        });
+      }),
+    get: (key) =>
+      Effect.sync(() => {
+        const entry = objects.get(key);
+
+        if (entry === undefined) return null;
+
+        const copy = new Uint8Array(entry.bytes);
+
+        return {
+          size: copy.byteLength,
+          ...(entry.contentType !== undefined
+            ? { httpMetadata: { contentType: entry.contentType } }
+            : undefined),
+          bytes: () => Effect.succeed(copy),
+          text: () => Effect.succeed(new TextDecoder().decode(copy)),
+        };
+      }),
+  };
+
+  const reader: DonorPhotoReader = {
+    get: (key) => writer.get?.(key) ?? Effect.succeed(null),
+  };
+
+  return {
+    objects,
+    writer,
+    reader,
+    keys: () => [...objects.keys()].sort(),
+    putCount: () => putCount,
+  };
+}
+
+function makeSampleJpeg(tagByte: number): Uint8Array {
+  const payload = new Uint8Array(128);
+  payload.set([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+  payload[16] = tagByte;
+  payload[126] = 0xff;
+  payload[127] = 0xd9;
+
+  return payload;
+}
+
+function makeSamplePng(tagByte: number): Uint8Array {
+  const payload = new Uint8Array(128);
+  payload.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  payload[16] = tagByte;
+
+  return payload;
+}
+
+describe("EnginePhotoMirror R2 host wiring", () => {
+  test("resolveHostEnginePhotoMirror and validateHostEnginePhotoMirrorConfig enforce bare https origins without throwing during validation", () => {
+    expect(resolveHostEnginePhotoMirror({})).toBeUndefined();
+    expect(validateHostEnginePhotoMirrorConfig({})).toEqual({ status: "unconfigured" });
+    expect(
+      resolveHostEnginePhotoMirror({
+        mirrorUrl: "https://junkyardindex.com",
+        mirrorToken: "   ",
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveHostEnginePhotoMirror({
+        mirrorUrl: "   ",
+        mirrorToken: "secret-token",
+      }),
+    ).toBeUndefined();
+
+    expect(
+      validateHostEnginePhotoMirrorConfig({
+        mirrorUrl: "https://junkyardindex.com/",
+        mirrorToken: "secret-token",
+        appOrigin: "https://junkyardindex.com/",
+      }),
+    ).toEqual({
+      status: "configured",
+      config: {
+        mirrorUrl: "https://junkyardindex.com",
+        mirrorToken: "secret-token",
+        appOrigin: "https://junkyardindex.com",
+      },
+    });
+
+    for (const badMirrorUrl of [
+      "ftp://invalid.example",
+      "http://localhost:3000",
+      "http://junkyardindex.com",
+      "https://junkyardindex.com/subpath",
+      "https://junkyardindex.com/?q=1",
+      "https://junkyardindex.com/#frag",
+      "https://user:pass@junkyardindex.com",
+    ]) {
+      expect(() =>
+        createHostEnginePhotoMirror({
+          mirrorUrl: badMirrorUrl,
+          mirrorToken: "secret-token",
+        }),
+      ).toThrow("Invalid DONOR_PHOTO_MIRROR_URL");
+
+      const validation = validateHostEnginePhotoMirrorConfig({
+        mirrorUrl: badMirrorUrl,
+        mirrorToken: "secret-token",
+      });
+
+      expect(validation.status).toBe("invalid");
+
+      if (validation.status === "invalid") {
+        expect(validation.message).toContain("DONOR_PHOTO_MIRROR_URL");
+        expect(validation.message).not.toContain(badMirrorUrl);
+        expect(validation.message).not.toContain("user:pass");
+      }
+    }
+
+    for (const badAppOrigin of [
+      "http://localhost:3000",
+      "http://insecure.example",
+      "https://junkyardindex.com/subpath",
+      "https://junkyardindex.com/?q=1",
+    ]) {
+      expect(() =>
+        createHostEnginePhotoMirror({
+          mirrorUrl: "https://junkyardindex.com",
+          mirrorToken: "secret-token",
+          appOrigin: badAppOrigin,
+        }),
+      ).toThrow("Invalid photo appOrigin");
+
+      const validation = validateHostEnginePhotoMirrorConfig({
+        mirrorUrl: "https://junkyardindex.com",
+        mirrorToken: "secret-token",
+        appOrigin: badAppOrigin,
+      });
+
+      expect(validation.status).toBe("invalid");
+
+      if (validation.status === "invalid") {
+        expect(validation.message).toContain("NEXT_PUBLIC_APP_URL");
+        expect(validation.message).not.toContain(badAppOrigin);
+      }
+    }
+
+    const appOriginCredsValidation = validateHostEnginePhotoMirrorConfig({
+      mirrorUrl: "https://junkyardindex.com",
+      mirrorToken: "secret-token",
+      appOrigin: "https://user:pass@junkyardindex.com",
+    });
+
+    expect(appOriginCredsValidation.status).toBe("invalid");
+
+    if (appOriginCredsValidation.status === "invalid") {
+      expect(appOriginCredsValidation.message).toContain("NEXT_PUBLIC_APP_URL");
+      expect(appOriginCredsValidation.message).not.toContain("user:pass");
+    }
+
+    expect(() =>
+      createHostEnginePhotoMirror({
+        mirrorUrl: "https://junkyardindex.com",
+        mirrorToken: "   ",
+      }),
+    ).toThrow("DONOR_PHOTO_MIRROR_TOKEN");
+  });
+
+  test("runDuePass continues and publishes normally when NEXT_PUBLIC_APP_URL or DONOR_PHOTO_MIRROR_URL is malformed", async () => {
+    const syntheticCheckDigitVin = (prefix8: string, suffix8: string): string => {
+      for (const check of "0123456789X") {
+        const candidate = `${prefix8}${check}${suffix8}`;
+
+        if (inventoryVinWithCheckDigit(candidate, "") === candidate) return candidate;
+      }
+
+      throw new Error(`No valid ISO 3779 check digit for ${prefix8}_${suffix8}.`);
+    };
+
+    const cards: string[] = [];
+
+    for (let i = 0; i < 620; i += 1) {
+      const vin = syntheticCheckDigitVin("5TDZA22C", `6S${String(580000 + i)}`);
+      cards.push(
+        `<div class="individualPartHolder"><div class="partImageHolder"><div><span> &#39;06 TOYOTA SIENNA </span></div><div class="imageHolder"><img src="https://d1vnbry5hm94g5.cloudfront.net/7B/N6/C2/Q2/P-T.jpg" /></div><ul><li>VIN ${vin}</li></ul><ul><li>Stock# M${String(6000 + i)}</li></ul><div class="linkHolder"><a href="/VehicleDealerShowParts/8568/${73000000 + i}">View Parts</a></div></div></div>`,
+      );
+    }
+
+    const cardHtml = `<!doctype html><html><body><a href="/" class="hpdcLogo">Paul&#39;s Auto Yard TH</a><p>Showing ${cards.length} Vehicles in Inventory</p>${cards.join("\n")}</body></html>`;
+
+    for (const badEnv of [
+      {
+        INGESTION_CONTAINER_SECRET: "test-secret",
+        INGESTION_ENABLED_SOURCES: "paulthin",
+        NEXT_PUBLIC_APP_URL: "http://localhost:3000",
+        DONOR_PHOTO_MIRROR_URL: "https://junkyardindex.com",
+        DONOR_PHOTO_MIRROR_TOKEN: "test-mirror-token",
+      },
+      {
+        INGESTION_CONTAINER_SECRET: "test-secret",
+        INGESTION_ENABLED_SOURCES: "paulthin",
+        NEXT_PUBLIC_APP_URL: "https://junkyardindex.com",
+        DONOR_PHOTO_MIRROR_URL: "https://junkyardindex.com/bad-path",
+        DONOR_PHOTO_MIRROR_TOKEN: "test-mirror-token",
+      },
+    ]) {
+      const db = PgliteClient.layer({});
+      const r2 = createMemoryR2Bucket();
+      const configLayer = ConfigProvider.layer(ConfigProvider.fromUnknown(badEnv));
+
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          yield* setupSchema;
+          yield* seedPaulthinCensusBaseline;
+
+          const sql = yield* SqlClient.SqlClient;
+          const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+          const pass = yield* runDuePass(
+            { day: DAY, requestedSources: ["paulthin"], republish: false },
+            dbLayer,
+            () => Effect.succeed({ status: 500, text: "unexpected legacy http" }),
+            () => Effect.succeed({ status: 500, text: "unexpected legacy container" }),
+            () => Effect.void,
+            () => Effect.void,
+            () => Effect.void,
+            () => Effect.succeed(true),
+            () => Effect.succeed({ status: "missing" as const }),
+            (source) => createSourceProgressStore(r2.bucket, source),
+            { load: () => Effect.succeed({ status: "missing" as const }), save: () => Effect.void },
+            {
+              load: () => Effect.succeed({ status: "missing" as const }),
+              merge: () => Effect.void,
+            },
+            { load: () => Effect.succeed([]), merge: () => Effect.void },
+            {
+              load: () => Effect.succeed({ status: "missing" as const }),
+              merge: () => Effect.void,
+            },
+            { load: () => Effect.succeed({}), save: () => Effect.void },
+            () => Effect.succeed({}),
+            () => Effect.void,
+            () => Effect.succeed(false),
+            {
+              saveCensus: publishSourceCensus,
+              engineBucket: r2.bucket,
+              callHttpWorkerEngineFetch: (body) => {
+                const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+
+                return Effect.succeed({
+                  status: 200,
+                  text: JSON.stringify({
+                    ok: true,
+                    status: 200,
+                    finalUrl: req.url,
+                    headers: { "content-type": "text/html; charset=utf-8" },
+                    setCookies: [],
+                    body: cardHtml,
+                    bodyEncoding: "utf8",
+                    bytes: Buffer.byteLength(cardHtml),
+                  }),
+                });
+              },
+            },
+          );
+
+          const [countRow] = yield* sql<{ readonly total: number }>`
+            SELECT count(*)::int AS total FROM inventory.vehicle
+            WHERE source = 'paulthin' AND missing_since_at IS NULL`;
+
+          return { pass, total: countRow?.total ?? 0 };
+        }).pipe(Effect.provide(Layer.mergeAll(db, configLayer))),
+      );
+
+      expect(result.pass.status).toBe("ok");
+      expect(result.pass.outcomes.find((o) => o.source === "paulthin")?.status).toBe("published");
+      expect(result.total).toBe(620);
+    }
+  }, 30_000);
+
+  test("routes photo downloads through bound HTTP runner and proxy container transports with binaryBody:true while keeping R2 PUT uploads direct", async () => {
+    const MIRROR_ORIGIN = "https://junkyardindex.com";
+    const MIRROR_TOKEN = "transport-mirror-token";
+    const month = "2026-12";
+    const sampleJpeg = makeSampleJpeg(0x77);
+    const sampleHash = createHash("sha256").update(sampleJpeg).digest("hex");
+    const sampleBase64 = Buffer.from(sampleJpeg).toString("base64");
+
+    for (const kind of ["http", "proxy"] as const) {
+      const donorR2 = makeMockDonorPhotoBucket();
+      const wirePayloads: Array<typeof EngineFetchPayloadJson.Type> = [];
+      const directFetchUrls: string[] = [];
+
+      const remoteTransport = createRemoteEngineFetchAdapter(kind, (body) => {
+        const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+        wirePayloads.push(req);
+
+        if (req.url === "https://yard.example/photos/ok.jpg") {
+          return Effect.succeed({
+            status: 200,
+            text: JSON.stringify({
+              ok: true,
+              status: 200,
+              finalUrl: "https://cdn.example/photos/ok.jpg",
+              headers: {
+                "content-type": "image/jpeg",
+                "content-length": String(sampleJpeg.byteLength),
+              },
+              setCookies: [],
+              body: sampleBase64,
+              bodyEncoding: "base64",
+              bytes: sampleJpeg.byteLength,
+            }),
+          });
+        }
+
+        if (req.url === "https://yard.example/photos/too-big.jpg") {
+          return Effect.succeed({
+            status: 200,
+            text: JSON.stringify({
+              ok: false,
+              failureKind: "truncated",
+              url: req.url,
+              detail: "Body exceeded 4000000 B (4000001 B).",
+            }),
+          });
+        }
+
+        if (req.url === "https://yard.example/photos/missing.jpg") {
+          return Effect.succeed({
+            status: 200,
+            text: JSON.stringify({
+              ok: true,
+              status: 404,
+              finalUrl: req.url,
+              headers: { "content-type": "text/plain" },
+              setCookies: [],
+              body: "",
+              bytes: 0,
+            }),
+          });
+        }
+
+        return Effect.succeed({
+          status: 200,
+          text: JSON.stringify({
+            ok: false,
+            failureKind: "network",
+            url: req.url,
+            detail: "Upstream reset",
+          }),
+        });
+      });
+
+      const mirror = createHostEnginePhotoMirror({
+        mirrorUrl: MIRROR_ORIGIN,
+        mirrorToken: MIRROR_TOKEN,
+        appOrigin: MIRROR_ORIGIN,
+        downloadTransport: remoteTransport,
+        delayFn: async () => {},
+        fetchImpl: async (input, init) => {
+          const url = input instanceof URL ? input.href : input;
+          directFetchUrls.push(`${(init?.method ?? "GET").toUpperCase()} ${url}`);
+          const parsed = new URL(url);
+
+          const rawBody =
+            init?.body instanceof Uint8Array ? new Uint8Array(init.body) : new Uint8Array(0);
+
+          const webReq = new Request(url, {
+            method: init?.method ?? "PUT",
+            headers: new Headers(init?.headers),
+            body: rawBody,
+          });
+
+          const res = await Effect.runPromise(
+            storeMirroredPhoto(parsed.pathname, donorR2.writer).pipe(
+              Effect.provideService(
+                HttpServerRequest.HttpServerRequest,
+                HttpServerRequest.fromWeb(webReq),
+              ),
+            ),
+          );
+
+          return new Response(null, { status: res.status });
+        },
+      });
+
+      const okRes = await Effect.runPromise(
+        mirror.preserve({ sourceUrl: "https://yard.example/photos/ok.jpg" }, month),
+      );
+
+      expect(okRes).toEqual({
+        kind: "preserved",
+        imageUrl: `${MIRROR_ORIGIN}/api/inventory-photos/m/${month}/${sampleHash}`,
+      });
+
+      const oversizedRes = await Effect.runPromise(
+        mirror.preserve({ sourceUrl: "https://yard.example/photos/too-big.jpg" }, month),
+      );
+
+      expect(oversizedRes.kind).toBe("oversized");
+
+      const missingRes = await Effect.runPromise(
+        mirror.preserve({ sourceUrl: "https://yard.example/photos/missing.jpg" }, month),
+      );
+
+      expect(missingRes).toEqual({ kind: "missing" });
+
+      const netErr = await Effect.runPromise(
+        Effect.result(
+          mirror.preserve({ sourceUrl: "https://yard.example/photos/reset.jpg" }, month),
+        ),
+      );
+
+      expect(Result.isFailure(netErr)).toBe(true);
+
+      // Every photo download went over the bound remote transport with binaryBody: true and 4 MB cap.
+      expect(wirePayloads).toHaveLength(4);
+      expect(wirePayloads.every((p) => p.transport === kind)).toBe(true);
+      expect(wirePayloads.every((p) => p.binaryBody === true)).toBe(true);
+      expect(wirePayloads.every((p) => p.maxBodyBytes === 4_000_000)).toBe(true);
+      expect(wirePayloads.every((p) => p.followRedirects === true)).toBe(true);
+      expect(wirePayloads.every((p) => p.allowCrossHostRedirect === true)).toBe(true);
+
+      // Direct fetchImpl ONLY handled the R2 PUT upload, never any yard image GETs.
+      expect(directFetchUrls).toEqual([
+        `PUT ${MIRROR_ORIGIN}/internal/mirrored-photos/${month}/${sampleHash}`,
+      ]);
+      expect(donorR2.keys()).toEqual([`mirrored-photos/${month}/${sampleHash}`]);
+    }
+  });
+
+  test("mirrors JPEG/PNG photos to DonorPhotos R2 via engine-runner, deduplicates in-pass and across runs, serves identical public URLs, and handles errors non-fatally", async () => {
+    const MIRROR_ORIGIN = "https://junkyardindex.com";
+    const MIRROR_TOKEN = "test-mirror-token";
+    const fixedNowMs = Date.parse(`${DAY}T12:00:00.000Z`);
+    const day2NowMs = fixedNowMs + 86_400_000;
+    const day3NowMs = fixedNowMs + 2 * 86_400_000;
+
+    const day2 = Schema.decodeUnknownSync(IngestionDay)(
+      new Date(day2NowMs).toISOString().slice(0, 10),
+    );
+
+    const day3 = Schema.decodeUnknownSync(IngestionDay)(
+      new Date(day3NowMs).toISOString().slice(0, 10),
+    );
+
+    const month = formatUtcMonth(fixedNowMs);
+
+    const jpegA = makeSampleJpeg(0x11);
+    const pngB = makeSamplePng(0x22);
+    const jpegAHash = createHash("sha256").update(jpegA).digest("hex");
+    const pngBHash = createHash("sha256").update(pngB).digest("hex");
+
+    const donorR2 = makeMockDonorPhotoBucket();
+    const downloadCounts = new Map<string, number>();
+    let uploadAttempts = 0;
+    let failFirstJpegUpload = true;
+
+    const mirrorFetch = async (input: string | URL, init?: RequestInit): Promise<Response> => {
+      const url = input instanceof URL ? input.href : input;
+      const parsed = new URL(url);
+
+      if (parsed.origin === MIRROR_ORIGIN && parsed.pathname.startsWith(storeMirroredPhotoPath)) {
+        const headers = new Headers(init?.headers);
+
+        if (headers.get("authorization") !== `Bearer ${MIRROR_TOKEN}`) {
+          return new Response(null, { status: 404 });
+        }
+
+        uploadAttempts += 1;
+
+        if (failFirstJpegUpload && parsed.pathname.endsWith(jpegAHash)) {
+          failFirstJpegUpload = false;
+
+          return new Response(null, { status: 503 });
+        }
+
+        const rawBody =
+          init?.body instanceof Uint8Array ? new Uint8Array(init.body) : new Uint8Array(0);
+
+        const webReq = new Request(url, {
+          method: init?.method ?? "PUT",
+          headers,
+          body: rawBody,
+        });
+
+        const serverRes = await Effect.runPromise(
+          storeMirroredPhoto(parsed.pathname, donorR2.writer).pipe(
+            Effect.provideService(
+              HttpServerRequest.HttpServerRequest,
+              HttpServerRequest.fromWeb(webReq),
+            ),
+          ),
+        );
+
+        return new Response(null, { status: serverRes.status });
+      }
+
+      downloadCounts.set(url, (downloadCounts.get(url) ?? 0) + 1);
+
+      if (url === "https://api.yardsmartapp.com/redirect/car-1.jpg") {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://storage.googleapis.com/bucket/car-1.jpg?sig=short" },
+        });
+      }
+
+      if (
+        url === "https://storage.googleapis.com/bucket/car-1.jpg?sig=short" ||
+        url === "https://storage.googleapis.com/bucket/car-same-bytes.jpg"
+      ) {
+        return new Response(new Uint8Array(jpegA), {
+          status: 200,
+          headers: { "content-type": "image/jpeg" },
+        });
+      }
+
+      if (url === "https://utpap.example/photos/car-png.png") {
+        return new Response(new Uint8Array(pngB), {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        });
+      }
+
+      if (url === "https://utpap.example/photos/missing.jpg") {
+        return new Response("Not Found", { status: 404 });
+      }
+
+      if (url === "https://utpap.example/photos/oversized.jpg") {
+        return new Response(new Uint8Array(16), {
+          status: 200,
+          headers: {
+            "content-type": "image/jpeg",
+            "content-length": "5000000",
+          },
+        });
+      }
+
+      if (url === "https://utpap.example/photos/bad-html.jpg") {
+        return new Response("<html><body>".padEnd(200, "x") + "</body></html>", {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        });
+      }
+
+      if (url === "https://utpap.example/photos/server-error.jpg") {
+        return new Response("Upstream Error", { status: 500 });
+      }
+
+      return new Response("Unexpected URL", { status: 404 });
+    };
+
+    const testYard = makeTestYard("utpap", "ogden-test", "Utah Test Yard");
+
+    interface PhotoTestRow {
+      readonly vin: string;
+      readonly stock: string;
+      readonly photoUrl: string;
+    }
+
+    const legacyHash = "a".repeat(64);
+    const legacyPermanentUrl = `${MIRROR_ORIGIN}/api/inventory-photos/${legacyHash}`;
+
+    const rows: readonly PhotoTestRow[] = [
+      {
+        vin: makeValidVin("1FAHP3FN", 1),
+        stock: "STK-001",
+        photoUrl: "https://api.yardsmartapp.com/redirect/car-1.jpg",
+      },
+      // Exact duplicate sourceUrl in the same pass: 0 extra downloads, 0 extra R2 PUTs.
+      {
+        vin: makeValidVin("1FAHP3FN", 2),
+        stock: "STK-002",
+        photoUrl: "https://api.yardsmartapp.com/redirect/car-1.jpg",
+      },
+      // Different sourceUrl with identical JPEG bytes (same sha256): downloads once, 0 extra R2 PUTs.
+      {
+        vin: makeValidVin("1FAHP3FN", 3),
+        stock: "STK-003",
+        photoUrl: "https://storage.googleapis.com/bucket/car-same-bytes.jpg",
+      },
+      // Distinct PNG photo: stored under mirrored-photos/YYYY-MM/<pngHash> with content-type image/png.
+      {
+        vin: makeValidVin("1FAHP3FN", 4),
+        stock: "STK-004",
+        photoUrl: "https://utpap.example/photos/car-png.png",
+      },
+      // Existing legacy permanent photo in prior run: reused with 0 downloads and 0 uploads.
+      {
+        vin: makeValidVin("1FAHP3FN", 5),
+        stock: "STK-005",
+        photoUrl: "https://utpap.example/photos/should-never-download.jpg",
+      },
+      // Non-fatal failure cases: 404, oversized, invalid magic bytes, and HTTP 500.
+      {
+        vin: makeValidVin("1FAHP3FN", 6),
+        stock: "STK-006",
+        photoUrl: "https://utpap.example/photos/missing.jpg",
+      },
+      {
+        vin: makeValidVin("1FAHP3FN", 7),
+        stock: "STK-007",
+        photoUrl: "https://utpap.example/photos/oversized.jpg",
+      },
+      {
+        vin: makeValidVin("1FAHP3FN", 8),
+        stock: "STK-008",
+        photoUrl: "https://utpap.example/photos/bad-html.jpg",
+      },
+      {
+        vin: makeValidVin("1FAHP3FN", 9),
+        stock: "STK-009",
+        photoUrl: "https://utpap.example/photos/server-error.jpg",
+      },
+    ];
+
+    const photoMirrorSource: SourceDefinition<PhotoTestRow, undefined> = {
+      source: "utpap",
+      yards: { kind: "static", yards: [testYard.def] },
+      site: {
+        baseUrl: "https://utpap.example",
+        platform: "utpap",
+        transport: "http",
+      },
+      start: () => ({
+        pages: [
+          {
+            key: "listing::ogden-test",
+            kind: "listing",
+            url: "https://utpap.example/inventory.json",
+            expectedMime: "application/json",
+            yardCode: testYard.def.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+      read: () => ({
+        cars: rows.map((row) => ({
+          yardCode: testYard.def.code,
+          identityKey: row.stock,
+          row,
+          photoMirror: { sourceUrl: row.photoUrl },
+        })),
+      }),
+      toVehicle: (row, yard) =>
+        VehicleResult.accepted({
+          source: "utpap",
+          vin: row.vin,
+          year: 2016,
+          make: "Ford",
+          model: "Focus",
+          color: "Blue",
+          stockNumber: row.stock,
+          // Intentionally leak upstream URL here to prove engine fails closed on errors.
+          imageUrl: row.photoUrl,
+          availableDate: DAY,
+          locationCode: yard.code,
+          locationName: yard.name,
+          locationCity: yard.city,
+          state: yard.stateName,
+          stateAbbr: yard.state,
+          lat: yard.lat ?? 0,
+          lng: yard.lng ?? 0,
+          section: null,
+          row: "1",
+          space: null,
+          detailsUrl: yard.websiteUrl,
+          partsUrl: null,
+          pricesUrl: null,
+          engine: null,
+          trim: null,
+          transmission: null,
+        }),
+    };
+
+    const httpAdapter: TransportAdapter = {
+      kind: "http",
+      name: "mock-http",
+      send: (req) =>
+        Effect.succeed({
+          status: 200,
+          finalUrl: req.url,
+          headers: { "content-type": "application/json" },
+          body: "{}",
+          bytes: 2,
+        } satisfies TransportRawResponse),
+    };
+
+    const registered = registerEngineSource(photoMirrorSource);
+    const engineR2 = createMemoryR2Bucket();
+
+    const hostPhotoMirror = resolveHostEnginePhotoMirror({
+      mirrorUrl: `${MIRROR_ORIGIN}/`,
+      mirrorToken: MIRROR_TOKEN,
+      appOrigin: MIRROR_ORIGIN,
+      fetchImpl: mirrorFetch,
+      delayFn: async () => {},
+    });
+
+    expect(hostPhotoMirror).toBeDefined();
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+        yield* seedSourceCensusBaseline({
+          source: "utpap",
+          runId: "seed-utpap-photo-mirror",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: 1,
+          sha256: "e".repeat(64),
+          yards: [{ code: testYard.census.code, accepted: 1 }],
+        });
+
+        // Seed car 5 with a permanent legacy /api/inventory-photos/<hash> URL.
+        const legacyCar = rows[4];
+
+        if (legacyCar === undefined) throw new Error("Expected legacy test row.");
+
+        yield* seedYardWithVehicles({
+          yard: testYard.census,
+          vehicles: [
+            {
+              source: "utpap",
+              vin: legacyCar.vin,
+              year: 2016,
+              make: "Ford",
+              model: "Focus",
+              color: "Blue",
+              stockNumber: legacyCar.stock,
+              imageUrl: legacyPermanentUrl,
+              availableDate: DAY,
+              locationCode: testYard.census.code,
+              locationName: testYard.census.name,
+              locationCity: testYard.census.city,
+              state: testYard.def.stateName,
+              stateAbbr: testYard.census.state,
+              lat: testYard.census.lat ?? 0,
+              lng: testYard.census.lng ?? 0,
+              section: null,
+              row: "1",
+              space: null,
+              detailsUrl: testYard.census.websiteUrl,
+              partsUrl: null,
+              pricesUrl: null,
+              engine: null,
+              trim: null,
+              transmission: null,
+            },
+          ],
+        });
+
+        const runner = createUnifiedEngineChunkRunner({
+          registered,
+          bucket: engineR2.bucket,
+          transports: createEngineTransportRegistry({ httpAdapter }),
+          photoMirror: hostPhotoMirror,
+          loadPriorRun: () =>
+            loadEnginePriorRunSnapshot("utpap").pipe(
+              Effect.provide(dbLayer),
+              Effect.mapError((err) => ({ message: err.message, transient: err.transient })),
+            ),
+          now: () => fixedNowMs,
+          sleep: () => Effect.void,
+        });
+
+        const day1Outcome = yield* runSourceDailyIngestion({
+          source: "utpap",
+          day: DAY,
+          runId: "photo-mirror-day1",
+          runner,
+          saveCensus: publishSourceCensus,
+          progressStore: createProgressStore(engineR2.bucket),
+        });
+
+        expect(day1Outcome.status).toBe("published");
+
+        // Exact R2 key layout and content types in mock DonorPhotos bucket; donor-photos/ untouched.
+        const expectedJpegKey = `mirrored-photos/${month}/${jpegAHash}`;
+        const expectedPngKey = `mirrored-photos/${month}/${pngBHash}`;
+
+        expect(donorR2.keys()).toEqual([expectedJpegKey, expectedPngKey].sort());
+        expect(donorR2.objects.get(expectedJpegKey)?.contentType).toBe("image/jpeg");
+        expect(donorR2.objects.get(expectedPngKey)?.contentType).toBe("image/png");
+        expect(donorR2.putCount()).toBe(2);
+        // 1 initial 503 + 1 retry for jpegA + 1 PUT for pngB = 3 upload attempts; duplicate hash skipped PUT.
+        expect(uploadAttempts).toBe(3);
+
+        // In-pass dedup: car-1 and car-2 shared sourceUrl (1 download); car-5 reused legacy URL (0 downloads).
+        expect(downloadCounts.get("https://api.yardsmartapp.com/redirect/car-1.jpg")).toBe(1);
+        expect(
+          downloadCounts.get("https://storage.googleapis.com/bucket/car-1.jpg?sig=short"),
+        ).toBe(1);
+        expect(downloadCounts.get("https://storage.googleapis.com/bucket/car-same-bytes.jpg")).toBe(
+          1,
+        );
+        expect(downloadCounts.get("https://utpap.example/photos/car-png.png")).toBe(1);
+        expect(downloadCounts.get("https://utpap.example/photos/should-never-download.jpg")).toBe(
+          undefined,
+        );
+
+        const expectedJpegUrl = `${MIRROR_ORIGIN}/api/inventory-photos/m/${month}/${jpegAHash}`;
+        const expectedPngUrl = `${MIRROR_ORIGIN}/api/inventory-photos/m/${month}/${pngBHash}`;
+
+        const publishedRows = yield* sql<{
+          readonly stock_number: string;
+          readonly image_url: string | null;
+        }>`SELECT stock_number, image_url FROM inventory.vehicle WHERE source = 'utpap' AND missing_since_at IS NULL ORDER BY stock_number`;
+
+        const byStock = new Map(publishedRows.map((r) => [r.stock_number, r.image_url]));
+
+        expect(byStock.get("STK-001")).toBe(expectedJpegUrl);
+        expect(byStock.get("STK-002")).toBe(expectedJpegUrl);
+        expect(byStock.get("STK-003")).toBe(expectedJpegUrl);
+        expect(byStock.get("STK-004")).toBe(expectedPngUrl);
+        expect(byStock.get("STK-005")).toBe(legacyPermanentUrl);
+        // Non-fatal failures fail closed to null and NEVER leak expiring upstream URLs.
+        expect(byStock.get("STK-006")).toBeNull();
+        expect(byStock.get("STK-007")).toBeNull();
+        expect(byStock.get("STK-008")).toBeNull();
+        expect(byStock.get("STK-009")).toBeNull();
+
+        // Public photo handler serves the exact mirrored URLs back from DonorPhotos R2.
+        const publicJpegRes = yield* preservedPhotoResponse(
+          `/api/inventory-photos/m/${month}/${jpegAHash}`,
+          donorR2.reader,
+        ).pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(new Request(expectedJpegUrl)),
+          ),
+        );
+
+        expect(publicJpegRes.status).toBe(200);
+        expect(publicJpegRes.headers["content-type"]).toBe("image/jpeg");
+        expect(publicJpegRes.headers.etag).toBe(`"${jpegAHash}"`);
+
+        const publicPngRes = yield* preservedPhotoResponse(
+          `/api/inventory-photos/m/${month}/${pngBHash}`,
+          donorR2.reader,
+        ).pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(new Request(expectedPngUrl)),
+          ),
+        );
+
+        expect(publicPngRes.status).toBe(200);
+        expect(publicPngRes.headers["content-type"]).toBe("image/png");
+        expect(publicPngRes.headers.etag).toBe(`"${pngBHash}"`);
+
+        // Second day run with fresh mirror instance: priorRun reuses all 5 mirrored/legacy photos with 0 downloads/PUTs.
+        const day2Downloads: string[] = [];
+        const day2PutsBefore = donorR2.putCount();
+
+        const day2Mirror = createHostEnginePhotoMirror({
+          mirrorUrl: MIRROR_ORIGIN,
+          mirrorToken: MIRROR_TOKEN,
+          appOrigin: MIRROR_ORIGIN,
+          delayFn: async () => {},
+          fetchImpl: async (input, init) => {
+            const url = input instanceof URL ? input.href : input;
+
+            if ((init?.method ?? "GET").toUpperCase() === "GET") {
+              day2Downloads.push(url);
+            }
+
+            return mirrorFetch(input, init);
+          },
+        });
+
+        const day2Runner = createUnifiedEngineChunkRunner({
+          registered,
+          bucket: engineR2.bucket,
+          transports: createEngineTransportRegistry({ httpAdapter }),
+          photoMirror: day2Mirror,
+          loadPriorRun: () =>
+            loadEnginePriorRunSnapshot("utpap").pipe(
+              Effect.provide(dbLayer),
+              Effect.mapError((err) => ({ message: err.message, transient: err.transient })),
+            ),
+          now: () => day2NowMs,
+          sleep: () => Effect.void,
+        });
+
+        const day2Chunk = yield* day2Runner.runChunk({
+          source: "utpap",
+          day: day2,
+          runId: "photo-mirror-day2",
+        });
+
+        expect(day2Chunk.status).toBe("complete");
+        expect(donorR2.putCount()).toBe(day2PutsBefore);
+        expect(day2Downloads.some((u) => u.includes("car-1.jpg"))).toBe(false);
+        expect(day2Downloads.some((u) => u.includes("car-same-bytes.jpg"))).toBe(false);
+        expect(day2Downloads.some((u) => u.includes("car-png.png"))).toBe(false);
+        expect(day2Downloads.some((u) => u.includes("should-never-download.jpg"))).toBe(false);
+
+        const day2ByStock = new Map(
+          day2Chunk.vehicles.map((v) => [v.stockNumber ?? "", v.imageUrl]),
+        );
+
+        expect(day2ByStock.get("STK-001")).toBe(expectedJpegUrl);
+        expect(day2ByStock.get("STK-002")).toBe(expectedJpegUrl);
+        expect(day2ByStock.get("STK-003")).toBe(expectedJpegUrl);
+        expect(day2ByStock.get("STK-004")).toBe(expectedPngUrl);
+        expect(day2ByStock.get("STK-005")).toBe(legacyPermanentUrl);
+        expect(day2ByStock.get("STK-006")).toBeNull();
+
+        // Unconfigured photoMirror (preview mode): reuses existing mirrored URLs and never leaks expiring URLs.
+        const previewRunner = createUnifiedEngineChunkRunner({
+          registered,
+          bucket: engineR2.bucket,
+          transports: createEngineTransportRegistry({ httpAdapter }),
+          photoMirror: undefined,
+          loadPriorRun: () =>
+            loadEnginePriorRunSnapshot("utpap").pipe(
+              Effect.provide(dbLayer),
+              Effect.mapError((err) => ({ message: err.message, transient: err.transient })),
+            ),
+          now: () => day3NowMs,
+          sleep: () => Effect.void,
+        });
+
+        const previewChunk = yield* previewRunner.runChunk({
+          source: "utpap",
+          day: day3,
+          runId: "photo-mirror-preview",
+        });
+
+        expect(previewChunk.status).toBe("complete");
+        expect(donorR2.putCount()).toBe(day2PutsBefore);
+
+        const previewByStock = new Map(
+          previewChunk.vehicles.map((v) => [v.stockNumber ?? "", v.imageUrl]),
+        );
+
+        expect(previewByStock.get("STK-001")).toBe(expectedJpegUrl);
+        expect(previewByStock.get("STK-004")).toBe(expectedPngUrl);
+        expect(previewByStock.get("STK-005")).toBe(legacyPermanentUrl);
+        expect(previewByStock.get("STK-006")).toBeNull();
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
+    );
+  });
+
+  test("dormant photo-mirroring source (jacksused) mirrors signed CloudFront thumbnails through engine-runner while staying outside UNIFIED_ENGINE_LIVE_SOURCES", async () => {
+    expect(isUnifiedEngineLiveSource("jacksused")).toBe(false);
+    expect(isUnifiedEngineLiveSource("chesterfield")).toBe(false);
+    expect(isUnifiedEngineLiveSource("utpap")).toBe(false);
+    expect(isUnifiedEngineLiveSource("vinplus")).toBe(false);
+    expect(UNIFIED_ENGINE_LIVE_SOURCES.length).toBe(75);
+
+    const MIRROR_ORIGIN = "https://junkyardindex.com";
+    const MIRROR_TOKEN = "jacksused-test-token";
+    const fixedNowMs = Date.parse(`${DAY}T12:00:00.000Z`);
+    const month = formatUtcMonth(fixedNowMs);
+    const sampleJpeg = makeSampleJpeg(0x55);
+    const sampleHash = createHash("sha256").update(sampleJpeg).digest("hex");
+    const donorR2 = makeMockDonorPhotoBucket();
+
+    const signedThumbUrl =
+      "https://d2rrvalurn5cgi.cloudfront.net/vehicles/cincinnati/car-000.jpg?Expires=1798632000&Signature=abc&Key-Pair-Id=K123";
+
+    const syntheticCheckDigitVin = (prefix8: string, suffix8: string): string => {
+      for (const check of "0123456789X") {
+        const candidate = `${prefix8}${check}${suffix8}`;
+
+        if (inventoryVinWithCheckDigit(candidate, "") === candidate) return candidate;
+      }
+
+      throw new Error(`No valid ISO 3779 check digit for ${prefix8}_${suffix8}.`);
+    };
+
+    const totalVehicles = 300;
+
+    const pages: readonly string[] = [1, 2, 3].map((pageNum) => {
+      const start = (pageNum - 1) * 100;
+
+      const results = Array.from({ length: 100 }, (_, offset) => {
+        const idx = start + offset;
+        const vin = syntheticCheckDigitVin("5TDZA22C", `6S${String(600000 + idx)}`);
+        const uuid = `00000000-0000-4000-8000-${String(idx + 1).padStart(12, "0")}`;
+
+        return {
+          id: uuid,
+          stock_number: `J${String(10000 + idx)}`,
+          vin,
+          year: 2012,
+          make: "TOYOTA",
+          model: "SIENNA",
+          color: "Silver",
+          engine_size: "3.5L V6",
+          transmission: "Automatic",
+          location_display: "Row 4",
+          current_yard: { id: 1, name: "Cincinnati" },
+          date_received: `${DAY}T00:00:00Z`,
+          listing_thumbnail: idx < 2 ? { image_url: signedThumbUrl } : null,
+          images: [],
+        };
+      });
+
+      return JSON.stringify({
+        count: totalVehicles,
+        next:
+          pageNum < 3
+            ? `https://www.jacksusedautoparts.com/api/v1/vehicles/public-vehicles/?page=${pageNum + 1}&page_size=100`
+            : null,
+        previous:
+          pageNum > 1
+            ? `https://www.jacksusedautoparts.com/api/v1/vehicles/public-vehicles/?page=${pageNum - 1}&page_size=100`
+            : null,
+        results,
+      });
+    });
+
+    const httpAdapter: TransportAdapter = {
+      kind: "http",
+      name: "mock-jacksused-http",
+      send: (req) => {
+        const parsed = new URL(req.url);
+        const pageParam = Number(parsed.searchParams.get("page") ?? "1");
+        const body = pages[pageParam - 1] ?? "{}";
+
+        return Effect.succeed({
+          status: 200,
+          finalUrl: req.url,
+          headers: { "content-type": "application/json" },
+          body,
+          bytes: Buffer.byteLength(body, "utf8"),
+        } satisfies TransportRawResponse);
+      },
+    };
+
+    let thumbDownloads = 0;
+
+    const photoMirror = createHostEnginePhotoMirror({
+      mirrorUrl: MIRROR_ORIGIN,
+      mirrorToken: MIRROR_TOKEN,
+      appOrigin: MIRROR_ORIGIN,
+      delayFn: async () => {},
+      fetchImpl: async (input, init) => {
+        const url = input instanceof URL ? input.href : input;
+        const parsed = new URL(url);
+
+        if (parsed.origin === MIRROR_ORIGIN && parsed.pathname.startsWith(storeMirroredPhotoPath)) {
+          const headers = new Headers(init?.headers);
+
+          if (headers.get("authorization") !== `Bearer ${MIRROR_TOKEN}`) {
+            return new Response(null, { status: 404 });
+          }
+
+          const rawBody =
+            init?.body instanceof Uint8Array ? new Uint8Array(init.body) : new Uint8Array(0);
+
+          const webReq = new Request(url, {
+            method: init?.method ?? "PUT",
+            headers,
+            body: rawBody,
+          });
+
+          const res = await Effect.runPromise(
+            storeMirroredPhoto(parsed.pathname, donorR2.writer).pipe(
+              Effect.provideService(
+                HttpServerRequest.HttpServerRequest,
+                HttpServerRequest.fromWeb(webReq),
+              ),
+            ),
+          );
+
+          return new Response(null, { status: res.status });
+        }
+
+        if (url === signedThumbUrl) {
+          thumbDownloads += 1;
+
+          return new Response(new Uint8Array(sampleJpeg), {
+            status: 200,
+            headers: { "content-type": "image/jpeg" },
+          });
+        }
+
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+
+    const engineR2 = createMemoryR2Bucket();
+    const registered = registerEngineSource(JACKSUSED_SOURCE);
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+        yield* seedSourceCensusBaseline({
+          source: "jacksused",
+          runId: "seed-jacksused-photo-mirror",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: 300,
+          sha256: "f".repeat(64),
+          yards: [{ code: "cincinnati", accepted: 300 }],
+        });
+
+        const runner = createUnifiedEngineChunkRunner({
+          registered,
+          bucket: engineR2.bucket,
+          transports: createEngineTransportRegistry({ httpAdapter }),
+          photoMirror,
+          loadPriorRun: () =>
+            loadEnginePriorRunSnapshot("jacksused").pipe(
+              Effect.provide(dbLayer),
+              Effect.mapError((err) => ({ message: err.message, transient: err.transient })),
+            ),
+          now: () => fixedNowMs,
+          sleep: () => Effect.void,
+        });
+
+        const outcome = yield* runSourceDailyIngestion({
+          source: "jacksused",
+          day: DAY,
+          runId: "jacksused-photo-mirror-test",
+          runner,
+          saveCensus: publishSourceCensus,
+          progressStore: createProgressStore(engineR2.bucket),
+        });
+
+        expect(outcome.status).toBe("published");
+        // 2 cars shared signedThumbUrl: 1 download and 1 R2 PUT via in-pass dedup.
+        expect(thumbDownloads).toBe(1);
+        expect(donorR2.putCount()).toBe(1);
+        expect(donorR2.keys()).toEqual([`mirrored-photos/${month}/${sampleHash}`]);
+
+        const expectedPublicUrl = `${MIRROR_ORIGIN}/api/inventory-photos/m/${month}/${sampleHash}`;
+
+        const mirroredRows = yield* sql<{
+          readonly stock_number: string;
+          readonly image_url: string | null;
+        }>`SELECT stock_number, image_url FROM inventory.vehicle WHERE source = 'jacksused' AND stock_number IN ('J10000', 'J10001', 'J10002') ORDER BY stock_number`;
+
+        expect(mirroredRows).toEqual([
+          { stock_number: "J10000", image_url: expectedPublicUrl },
+          { stock_number: "J10001", image_url: expectedPublicUrl },
+          { stock_number: "J10002", image_url: null },
+        ]);
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
+    );
   });
 });

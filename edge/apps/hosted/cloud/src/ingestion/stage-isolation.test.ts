@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Stage } from "alchemy/Stage";
-import { ConfigProvider, Effect, Predicate } from "effect";
+import { ConfigProvider, Effect, Predicate, Redacted } from "effect";
 import { dailyIngestionProps } from "../ingestion-worker.ts";
 import { ingestionContainerProps } from "./container-do.ts";
 import {
@@ -86,7 +86,16 @@ describe("ingestion stage isolation", () => {
 
     expect(dailyProps.name).toBe("junkyard-index-daily-ingestion");
     expect("crons" in dailyProps).toBe(false);
+    expect(dailyProps.compatibility.flags).toContain("global_fetch_strictly_public");
     expect(dailyProps.env.INGESTION_WORKER_URL).toBe(PROD_WORKER_URL);
+    expect(dailyProps.env.NEXT_PUBLIC_APP_URL).toBe("https://junkyardindex.com");
+    expect(dailyProps.env.DONOR_PHOTO_MIRROR_URL).toBe("https://junkyardindex.com");
+    expect(Redacted.isRedacted(dailyProps.env.DONOR_PHOTO_MIRROR_TOKEN)).toBe(true);
+
+    if (Redacted.isRedacted(dailyProps.env.DONOR_PHOTO_MIRROR_TOKEN)) {
+      expect(Redacted.value(dailyProps.env.DONOR_PHOTO_MIRROR_TOKEN)).toBe("prod-oracle-key");
+    }
+
     expect(dailyProps.env.BETTERSTACK_PROVIDERS).toBe('{"speedys":"123"}');
     expect(dailyProps.env.JUNKYARD_OPS_WEBHOOK_URL).toBe("https://ops.example.invalid/hook");
 
@@ -94,6 +103,7 @@ describe("ingestion stage isolation", () => {
 
     expect(httpProps.name).toBe("junkyard-index-ingestion-http-runner");
     expect(httpProps.env.DONOR_PHOTO_MIRROR_URL).toBe("https://junkyardindex.com");
+    expect(Redacted.isRedacted(httpProps.env.DONOR_PHOTO_MIRROR_TOKEN)).toBe(true);
 
     const containerProps = await runWithStage(ingestionContainerProps, "production", prodEnv);
 
@@ -170,6 +180,8 @@ describe("ingestion stage isolation", () => {
     expect(dailyProps.name).toBe("junkyard-index-daily-ingestion-pr-1282");
     expect(dailyProps.crons).toEqual([]);
     expect(dailyProps.env.INGESTION_WORKER_URL).toBe(expectedWorkerUrl);
+    expect("DONOR_PHOTO_MIRROR_URL" in dailyProps.env).toBe(false);
+    expect("DONOR_PHOTO_MIRROR_TOKEN" in dailyProps.env).toBe(false);
     expect("BETTERSTACK_PROVIDERS" in dailyProps.env).toBe(false);
     expect("BETTERSTACK_API_TOKEN" in dailyProps.env).toBe(false);
     expect("JUNKYARD_OPS_WEBHOOK_URL" in dailyProps.env).toBe(false);
