@@ -7,6 +7,7 @@ import {
 } from "../platforms/urg-make-model-html.ts";
 
 const ORIGIN = "https://www.chazsauto.com";
+const CHAZ_DEFER_SCHEDULE_MS = [300_000, 600_000, 1_200_000, 600_000] as const;
 
 export const CHAZ_SOURCE = createUrgMakeModelSource({
   source: "chaz",
@@ -41,7 +42,7 @@ export const CHAZ_SOURCE = createUrgMakeModelSource({
       ),
       maxAttemptsPerPage: documentedOverride(
         7,
-        "Cover Chaz documented 4.6-minute LiteSpeed 503 outages with up to 6 minutes of deferrals.",
+        "Preserve chunk wall-budget retry headroom alongside Chaz progressive 5m/10m/20m/10m (45m total) deferrals.",
       ),
       notReadMaxRatio: documentedOverride(
         0.1,
@@ -53,7 +54,8 @@ export const CHAZ_SOURCE = createUrgMakeModelSource({
     Referer: `${ORIGIN}/`,
     "Sec-Fetch-Site": "same-origin",
   },
-  deferrableStatuses: [502, 503, 504],
+  deferrableStatuses: [403, 500, 502, 503, 504],
+  deferBackoffMs: CHAZ_DEFER_SCHEDULE_MS,
   deferOpeningPage: true,
   ownerPages: [
     {

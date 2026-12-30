@@ -370,6 +370,22 @@ describe("weberbrothers parser and transform rules", () => {
     expect(assessWeberbrothersDetail(wholeSoldRec)).toMatchObject({
       kind: "rejected",
       reason: "inactive_donor",
+      vin: null,
+      stockNumber: null,
+      partialVin: null,
+    });
+
+    const soldBlankVinRec = parseWeberbrothersDetailPage(
+      buildDetailHtml(post, { vin: "", comments: "Whole vehicle sold" }),
+      post,
+    );
+
+    expect(assessWeberbrothersDetail(soldBlankVinRec)).toEqual({
+      kind: "rejected",
+      reason: "inactive_donor",
+      vin: null,
+      stockNumber: null,
+      partialVin: null,
     });
 
     const noStockPost = makePost(2, { stock: "" });
@@ -1015,22 +1031,32 @@ describe("weberbrothers unified-engine execution", () => {
     expect(nextDayResult.vehicles[0]?.vehicle.color).toBe("Old Gray");
   });
 
-  test("confirmed-sold detail rejection drops prior car cleanly while broken-VIN rejection preserves prior car in keptVehicles", async () => {
+  test("confirmed-sold detail rejection (including blank VIN) drops prior car cleanly while broken-VIN rejection preserves prior car in keptVehicles", async () => {
     const livePosts = Array.from({ length: 8 }, (_, idx) => makePost(idx + 50));
     const soldPost = makePost(60, { stock: "SOLD60" });
+    const soldBlankVinPost = makePost(62, { stock: "SOLD62" });
     const brokenPost = makePost(61, { stock: "BRKN61" });
     const soldVin = makeValidVin(600);
+    const soldBlankVin = makeValidVin(602);
     const brokenVin = makeValidVin(601);
 
     const priorVehicles = [
       ...livePosts.map((p, idx) => makePriorVehicle(p, makeValidVin(610 + idx))),
       makePriorVehicle(soldPost, soldVin),
+      makePriorVehicle(soldBlankVinPost, soldBlankVin),
       makePriorVehicle(brokenPost, brokenVin),
     ];
 
     const pages = new Map<string, string>([
-      [WEBERBROTHERS_CATALOG_URL, buildListingHtml([...livePosts, soldPost, brokenPost])],
+      [
+        WEBERBROTHERS_CATALOG_URL,
+        buildListingHtml([...livePosts, soldPost, soldBlankVinPost, brokenPost]),
+      ],
       [soldPost.url, buildDetailHtml(soldPost, { vin: soldVin, comments: "Whole vehicle sold" })],
+      [
+        soldBlankVinPost.url,
+        buildDetailHtml(soldBlankVinPost, { vin: "", comments: "Vehicle is sold" }),
+      ],
       [brokenPost.url, buildDetailHtml(brokenPost, { vin: "SHORTVIN" })],
     ]);
 
@@ -1040,19 +1066,26 @@ describe("weberbrothers unified-engine execution", () => {
       if (p !== undefined) pages.set(p.url, buildDetailHtml(p, { vin: makeValidVin(610 + i) }));
     }
 
-    // Force detail fetches for soldPost and brokenPost by using empty prior for livePosts? No, omit them from reuse via photo change!
-    const listingWithChangedPhotos = buildListingHtml([...livePosts, soldPost, brokenPost], {
-      photoUrlByPostId: new Map([
-        [
-          soldPost.nativePostId,
-          `https://weberbrothersauto.s3.amazonaws.com/2026/12/${soldPost.stock}-9.jpg`,
-        ],
-        [
-          brokenPost.nativePostId,
-          `https://weberbrothersauto.s3.amazonaws.com/2026/12/${brokenPost.stock}-9.jpg`,
-        ],
-      ]),
-    });
+    // Force detail fetches for soldPost, soldBlankVinPost, and brokenPost via changed card photos.
+    const listingWithChangedPhotos = buildListingHtml(
+      [...livePosts, soldPost, soldBlankVinPost, brokenPost],
+      {
+        photoUrlByPostId: new Map([
+          [
+            soldPost.nativePostId,
+            `https://weberbrothersauto.s3.amazonaws.com/2026/12/${soldPost.stock}-9.jpg`,
+          ],
+          [
+            soldBlankVinPost.nativePostId,
+            `https://weberbrothersauto.s3.amazonaws.com/2026/12/${soldBlankVinPost.stock}-9.jpg`,
+          ],
+          [
+            brokenPost.nativePostId,
+            `https://weberbrothersauto.s3.amazonaws.com/2026/12/${brokenPost.stock}-9.jpg`,
+          ],
+        ]),
+      },
+    );
 
     pages.set(WEBERBROTHERS_CATALOG_URL, listingWithChangedPhotos);
 
@@ -1077,11 +1110,367 @@ describe("weberbrothers unified-engine execution", () => {
 
       if (yardOutcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(yardOutcome)) {
         const keptVins = yardOutcome.keptVehicles.map((k) => k.vin);
-        // Confirmed-sold donor is NOT kept; broken-VIN prior donor IS preserved in keptVehicles.
+        // Confirmed-sold donors (with or without VIN) are NOT kept; broken-VIN prior donor IS preserved in keptVehicles.
         expect(keptVins).not.toContain(soldVin);
+        expect(keptVins).not.toContain(soldBlankVin);
         expect(keptVins).toContain(brokenVin);
       }
+
+      const reasons = result.finalOutcome.diagnostics.rejectedDetails.map((d) => d.reason).sort();
+      expect(reasons).toEqual(["inactive_donor", "inactive_donor", "invalid_required_identity"]);
     }
+  });
+
+  test("tolerates a single transient 404, 301, or 410 detail page without holding the yard, while failing closed past the cap or on directory 404/301/410", async () => {
+    const runWithDetailStatus = async (status: 404 | 301 | 410, failingCount: number) => {
+      const posts = Array.from({ length: 10 }, (_, idx) => makePost(idx + 80));
+      const failingUrls = new Set(posts.slice(0, failingCount).map((p) => p.url));
+
+      const detailByUrl = new Map(
+        posts.map((p, idx) => [p.url, buildDetailHtml(p, { vin: makeValidVin(800 + idx) })]),
+      );
+
+      const http = createHttpTransportAdapter(async (input) => {
+        const url = input instanceof URL ? input.href : input;
+
+        if (url === WEBERBROTHERS_CATALOG_URL) {
+          return new Response(buildListingHtml(posts), {
+            status: 200,
+            headers: { "content-type": "text/html; charset=UTF-8" },
+          });
+        }
+
+        if (failingUrls.has(url)) {
+          if (status === 301) {
+            return new Response("", {
+              status: 301,
+              headers: { location: WEBERBROTHERS_CATALOG_URL },
+            });
+          }
+
+          return new Response(status === 410 ? "Gone" : "Not Found", {
+            status,
+            headers: { "content-type": "text/html" },
+          });
+        }
+
+        return new Response(detailByUrl.get(url) ?? "", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=UTF-8" },
+        });
+      });
+
+      const partStore = createInMemoryPartStore();
+      let clock = 20_000;
+
+      const outcome = await Effect.runPromise(
+        runEngineChunk({
+          definition: testSourceWithFloor(1),
+          day: DAY,
+          runId: `detail-${status}-${failingCount}`,
+          cursor: null,
+          partStore,
+          transports: { adapters: new Map([["http", http]]) },
+          now: () => clock,
+          sleep: (ms) => Effect.sync(() => void (clock += ms)),
+        }),
+      );
+
+      return { outcome, partStore };
+    };
+
+    // Single 404 detail page: yard completes as AcceptedYard with 9 vehicles published and 1 rejected.
+    const res404 = await runWithDetailStatus(404, 1);
+    expect(ChunkRunOutcome.$is("Complete")(res404.outcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(res404.outcome)) {
+      const yardOutcome = res404.outcome.outcomes[0];
+      expect(
+        yardOutcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(yardOutcome),
+      ).toBe(true);
+
+      if (yardOutcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(yardOutcome)) {
+        expect(yardOutcome.observedCount).toBe(9);
+        expect(yardOutcome.rejectedCount).toBe(1);
+      }
+
+      expect(res404.outcome.diagnostics.warnings.some((w) => w.includes("returned HTTP 404"))).toBe(
+        true,
+      );
+
+      const progress = await Effect.runPromise(
+        EngineProgress.unpackCursor(res404.outcome.cursor, res404.partStore),
+      );
+
+      const decodeState = Schema.decodeUnknownSync(
+        Schema.Struct({
+          pendingDetails: Schema.Record(
+            Schema.String,
+            Schema.Struct({ nativePostId: Schema.String }),
+          ),
+          missingDetailCount: Schema.Int,
+        }),
+      );
+
+      const state = decodeState(progress.sourceState);
+      expect(Object.keys(state.pendingDetails)).toEqual([]);
+      expect(state.missingDetailCount).toBe(1);
+    }
+
+    // Single 301 detail page: yard completes as AcceptedYard with 9 vehicles published and 1 rejected.
+    const res301 = await runWithDetailStatus(301, 1);
+    expect(ChunkRunOutcome.$is("Complete")(res301.outcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(res301.outcome)) {
+      const yardOutcome = res301.outcome.outcomes[0];
+      expect(
+        yardOutcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(yardOutcome),
+      ).toBe(true);
+
+      if (yardOutcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(yardOutcome)) {
+        expect(yardOutcome.observedCount).toBe(9);
+        expect(yardOutcome.rejectedCount).toBe(1);
+      }
+
+      expect(res301.outcome.diagnostics.warnings.some((w) => w.includes("returned HTTP 301"))).toBe(
+        true,
+      );
+    }
+
+    // Single 410 detail page: yard completes as AcceptedYard with 9 vehicles published and 1 rejected.
+    const res410 = await runWithDetailStatus(410, 1);
+    expect(ChunkRunOutcome.$is("Complete")(res410.outcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(res410.outcome)) {
+      const yardOutcome = res410.outcome.outcomes[0];
+      expect(
+        yardOutcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(yardOutcome),
+      ).toBe(true);
+
+      if (yardOutcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(yardOutcome)) {
+        expect(yardOutcome.observedCount).toBe(9);
+        expect(yardOutcome.rejectedCount).toBe(1);
+      }
+
+      expect(res410.outcome.diagnostics.warnings.some((w) => w.includes("returned HTTP 410"))).toBe(
+        true,
+      );
+    }
+
+    // Exceeding the missing-detail cap (6 > 5) fails closed and holds the yard.
+    const resOverCap = await runWithDetailStatus(404, 6);
+    expect(ChunkRunOutcome.$is("RetryLater")(resOverCap.outcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("RetryLater")(resOverCap.outcome)) {
+      const yardOutcome = resOverCap.outcome.outcomes[0];
+      expect(yardOutcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(yardOutcome)).toBe(
+        true,
+      );
+
+      if (yardOutcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(yardOutcome)) {
+        expect(yardOutcome.reason).toBe("transport-blocked");
+      }
+    }
+
+    // Directory/listing page 404/301/410 still fails closed immediately and holds the yard.
+    for (const dirStatus of [404, 301, 410] as const) {
+      const dirFailHttp = createHttpTransportAdapter(async () =>
+        dirStatus === 301
+          ? new Response("", {
+              status: 301,
+              headers: { location: WEBERBROTHERS_ORIGIN },
+            })
+          : new Response(dirStatus === 410 ? "Gone" : "Not Found", {
+              status: dirStatus,
+              headers: { "content-type": "text/html" },
+            }),
+      );
+
+      const dirFailOutcome = await Effect.runPromise(
+        runEngineChunk({
+          definition: testSourceWithFloor(1),
+          day: DAY,
+          runId: `dir-${dirStatus}`,
+          cursor: null,
+          partStore: createInMemoryPartStore(),
+          transports: { adapters: new Map([["http", dirFailHttp]]) },
+          now: () => 20_000,
+          sleep: () => Effect.void,
+        }),
+      );
+
+      expect(ChunkRunOutcome.$is("RetryLater")(dirFailOutcome)).toBe(true);
+
+      if (ChunkRunOutcome.$is("RetryLater")(dirFailOutcome)) {
+        const yardOutcome = dirFailOutcome.outcomes[0];
+        expect(yardOutcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(yardOutcome)).toBe(
+          true,
+        );
+
+        if (yardOutcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(yardOutcome)) {
+          expect(yardOutcome.reason).toBe("transport-blocked");
+        }
+      }
+    }
+  });
+
+  test("preserves a prior car in keptVehicles when its detail page returns 404", async () => {
+    const livePosts = Array.from({ length: 9 }, (_, idx) => makePost(idx + 90));
+    const missingDetailPost = makePost(100, { stock: "MISS100" });
+    const missingVin = makeValidVin(910);
+
+    const priorVehicles = [
+      ...livePosts.map((p, idx) => makePriorVehicle(p, makeValidVin(900 + idx))),
+      makePriorVehicle(missingDetailPost, missingVin),
+    ];
+
+    const detailByUrl = new Map(
+      livePosts.map((p, idx) => [p.url, buildDetailHtml(p, { vin: makeValidVin(900 + idx) })]),
+    );
+
+    const listingHtml = buildListingHtml([...livePosts, missingDetailPost], {
+      photoUrlByPostId: new Map([
+        [
+          missingDetailPost.nativePostId,
+          `https://weberbrothersauto.s3.amazonaws.com/2026/12/${missingDetailPost.stock}-9.jpg`,
+        ],
+      ]),
+    });
+
+    const http = createHttpTransportAdapter(async (input) => {
+      const url = input instanceof URL ? input.href : input;
+
+      if (url === WEBERBROTHERS_CATALOG_URL) {
+        return new Response(listingHtml, {
+          status: 200,
+          headers: { "content-type": "text/html; charset=UTF-8" },
+        });
+      }
+
+      if (url === missingDetailPost.url) {
+        return new Response("Not Found", {
+          status: 404,
+          headers: { "content-type": "text/html" },
+        });
+      }
+
+      return new Response(detailByUrl.get(url) ?? "", {
+        status: 200,
+        headers: { "content-type": "text/html; charset=UTF-8" },
+      });
+    });
+
+    let clock = 25_000;
+
+    const outcome = await Effect.runPromise(
+      runEngineChunk({
+        definition: testSourceWithFloor(1),
+        day: DAY,
+        runId: "prior-detail-404-kept",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: { adapters: new Map([["http", http]]) },
+        priorState: {
+          priorCountsByYard: new Map([[WEBERBROTHERS_YARD.code, priorVehicles.length]]),
+          priorVehiclesByYard: new Map([[WEBERBROTHERS_YARD.code, priorVehicles]]),
+        },
+        now: () => clock,
+        sleep: (ms) => Effect.sync(() => void (clock += ms)),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(outcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(outcome)) {
+      expect(outcome.counts).toMatchObject({
+        raw: 10,
+        accepted: 9,
+        rejected: 1,
+        duplicates: 0,
+      });
+
+      const yardOutcome = outcome.outcomes[0];
+      expect(
+        yardOutcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(yardOutcome),
+      ).toBe(true);
+
+      if (yardOutcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(yardOutcome)) {
+        expect(yardOutcome.observedCount).toBe(9);
+        expect(yardOutcome.rejectedCount).toBe(1);
+        expect(yardOutcome.keptVehicles.map((k) => k.vin)).toEqual([missingVin]);
+      }
+
+      expect(outcome.diagnostics.rejectedDetails.map((d) => d.reason)).toEqual([
+        "missing_detail_page",
+      ]);
+    }
+  });
+
+  test("preserves cross-chunk deferral for transient network failures after adding onPageFailure", async () => {
+    const post = makePost(1);
+    const vin = makeValidVin(1);
+    let detailAttempts = 0;
+
+    const http = createHttpTransportAdapter(async (input) => {
+      const url = input instanceof URL ? input.href : input;
+
+      if (url === WEBERBROTHERS_CATALOG_URL) {
+        return new Response(buildListingHtml([post]), {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        });
+      }
+
+      detailAttempts += 1;
+
+      if (detailAttempts <= 3) {
+        throw new Error("ECONNRESET");
+      }
+
+      return new Response(buildDetailHtml(post, { vin }), {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      });
+    });
+
+    const partStore = createInMemoryPartStore();
+    let clock = 30_000;
+
+    const firstChunk = await Effect.runPromise(
+      runEngineChunk({
+        definition: testSourceWithFloor(1),
+        day: DAY,
+        runId: "transient-net-defer",
+        cursor: null,
+        partStore,
+        transports: { adapters: new Map([["http", http]]) },
+        now: () => clock,
+        sleep: (ms) => Effect.sync(() => void (clock += ms)),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Defer")(firstChunk)).toBe(true);
+    expect(detailAttempts).toBe(3);
+
+    if (!ChunkRunOutcome.$is("Defer")(firstChunk)) return;
+
+    clock += firstChunk.deferMs;
+
+    const secondChunk = await Effect.runPromise(
+      runEngineChunk({
+        definition: testSourceWithFloor(1),
+        day: DAY,
+        runId: "transient-net-defer",
+        cursor: firstChunk.cursor,
+        partStore,
+        transports: { adapters: new Map([["http", http]]) },
+        now: () => clock,
+        sleep: (ms) => Effect.sync(() => void (clock += ms)),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(secondChunk)).toBe(true);
+    expect(detailAttempts).toBe(4);
   });
 
   test("fails closed early when priorRun has >100 live cars but warm reuse collapses (<5%), while still allowing genuine cold runs", async () => {
