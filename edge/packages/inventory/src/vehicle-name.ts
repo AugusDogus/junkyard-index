@@ -47,6 +47,8 @@ const PICKUP_MODELS = new Map(
       F350SUPERDUTY: "F-350 Super Duty",
       F450SD: "F-450 Super Duty",
       F450SUPERDUTY: "F-450 Super Duty",
+      F550SD: "F-550 Super Duty",
+      F550SUPERDUTY: "F-550 Super Duty",
     },
     CHEVROLET: {
       SILVERADO1500: "Silverado 1500",
@@ -123,7 +125,7 @@ function softenCaps(name: string): string {
   if (name !== name.toUpperCase()) return name;
 
   return name
-    .replace(/\b[A-Z]{4,}\b/g, titleCase)
+    .replace(/\b[A-Z]{4,}\b/g, (word) => (word === "VIII" ? word : titleCase(word)))
     .replace(
       /(^|\s)([A-Z]{2,3})(?=\s|$)/g,
       (match: string, space: string, word: string, offset: number, whole: string) => {

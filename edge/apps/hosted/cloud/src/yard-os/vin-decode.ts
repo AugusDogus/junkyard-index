@@ -173,6 +173,7 @@ export function parseVpicResponseText(bodyText: string): VpicDecodedFields | nul
   const model = ConsumerModel.resolve({
     make: brand.make,
     model: brand.model,
+    year,
     trim,
     series,
     series2,
@@ -319,6 +320,7 @@ export const decodeYardOsVin = Effect.fnUntraced(function* (
     const model = ConsumerModel.resolve({
       make: brand.make,
       model: brand.model,
+      year: hit.year,
       trim: hit.trim,
       series: hit.series ?? null,
       series2: hit.series2 ?? null,
