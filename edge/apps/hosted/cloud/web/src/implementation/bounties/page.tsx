@@ -2433,7 +2433,7 @@ function BountyCard({
                 it is off: after that, the buyer cannot cancel.
               </div>
             )}
-            {bounty.status === "claimed" && proofForm}
+            {bounty.status === "claimed" && !disputed && proofForm}
             {bounty.status === "shipped" && !disputed && (
               <div key="waiting" className="deal-step">
                 <strong>You are paid when {bounty.buyerDisplayName} confirms</strong>
@@ -2454,7 +2454,7 @@ function BountyCard({
                 shipped={bounty.status === "shipped"}
               />
             )}
-            {bounty.status === "pulled" && delivery === "ship" && (
+            {bounty.status === "pulled" && delivery === "ship" && !disputed && (
               <div key="tracking" className="flex flex-col gap-3">
                 <div className="bounty-form-grid bounty-form-grid-2">
                   <div className="bounty-field">
@@ -2512,7 +2512,7 @@ function BountyCard({
                   : "Finish setting up payouts in your puller profile, so we can send your payout then."}
               </p>
             )}
-            {bounty.status === "pulled" && (
+            {bounty.status === "pulled" && !disputed && (
               <details key="replace" className="text-sm">
                 <summary className="puller-replace">Replace the photo</summary>
                 <div className="pt-2">{proofForm}</div>

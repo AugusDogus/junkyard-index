@@ -1049,7 +1049,11 @@ test("checkBountyStripeConnectReadiness reports ready or emits daily connect_unr
             url: "https://junkyardindex.com/api/webhooks/stripe-connect",
             status: "enabled",
             application: null,
-            enabled_events: ["checkout.session.completed", "charge.dispute.created"],
+            enabled_events: [
+              "checkout.session.completed",
+              "charge.dispute.created",
+              "charge.dispute.funds_withdrawn",
+            ],
           },
         ],
       });
@@ -1181,7 +1185,7 @@ test("the readiness check says when disputes would go unnoticed, and never fails
     url: "https://junkyardindex.com/api/webhooks/stripe-connect",
     status: "enabled",
     application: "ca_connect_app",
-    enabled_events: ["account.updated", "charge.dispute.created"],
+    enabled_events: ["account.updated", "charge.dispute.created", "charge.dispute.funds_withdrawn"],
   };
 
   const platformEndpoint = {
@@ -1216,13 +1220,25 @@ test("the readiness check says when disputes would go unnoticed, and never fails
   // The Connect endpoint having the event is not enough: disputes happen on the platform account.
   const missing = await check(() => Response.json({ data: [connectEndpoint, platformEndpoint] }));
   expect(missing.ready).toBe(false);
-  expect(missing.reasons).toEqual([expect.stringContaining("charge.dispute.created")]);
+  expect(missing.reasons).toEqual([
+    expect.stringContaining("charge.dispute.created"),
+    expect.stringContaining("charge.dispute.funds_withdrawn"),
+  ]);
   expect(opsWebhookPayloads).toHaveLength(1);
 
   const unreadable = await check(() => new Response("down", { status: 500 }));
   expect(unreadable.reasons).toEqual(["GET /v1/webhook_endpoints failed (500)"]);
 
-  for (const events of [["charge.dispute.created"], ["*"]])
+  // How the live endpoint was set up before a bank's question could become a dispute here.
+  const half = await check(() =>
+    Response.json({
+      data: [connectEndpoint, { ...platformEndpoint, enabled_events: ["charge.dispute.created"] }],
+    }),
+  );
+
+  expect(half.reasons).toEqual([expect.stringContaining("charge.dispute.funds_withdrawn")]);
+
+  for (const events of [["charge.dispute.created", "charge.dispute.funds_withdrawn"], ["*"]])
     expect(
       await check(() =>
         Response.json({

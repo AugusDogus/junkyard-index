@@ -856,6 +856,8 @@ test("while the bank questions the payment, nothing promises the money to anyone
         expect(html).toContain("questioned this payment");
         expect(html).not.toMatch(promise);
         expect(html).not.toContain("Delivery details");
+        // "Do not pull" and "do not ship" stand above no form that does it.
+        expect(html).not.toMatch(/type="file"|Submit photo|Replace the photo|Mark as shipped/u);
       }
 
   // After the payout, the money is with the puller whatever the bank decides.

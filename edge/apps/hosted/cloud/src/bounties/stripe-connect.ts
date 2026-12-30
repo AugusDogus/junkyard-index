@@ -1005,6 +1005,9 @@ const DisputeObject = Schema.Struct({
   id: Schema.String.check(Schema.isPattern(/^(?:dp|du)_[a-zA-Z0-9_]+$/u)),
   payment_intent: Schema.optionalKey(Schema.NullOr(Schema.String)),
   status: Schema.optionalKey(Schema.String),
+  evidence_details: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ due_by: Schema.optionalKey(Schema.NullOr(Schema.Int)) })),
+  ),
 });
 
 type BountyStripeWebhookEvent =
@@ -1027,11 +1030,13 @@ type BountyStripeWebhookEvent =
       readonly paymentIntentId: string;
     }
   | {
-      readonly kind: "dispute_created";
+      readonly kind: "dispute";
       readonly disputeId: string;
       readonly paymentIntentId: string;
       /** The bank only asks. No money has been taken. */
       readonly inquiry: boolean;
+      /** When Stripe stops taking our answer, in Unix seconds. */
+      readonly answerBy: number | null;
     }
   | {
       readonly kind: "refund_failed";
@@ -1159,7 +1164,11 @@ export const verifyBountyConnectWebhook = Effect.fnUntraced(function* (
     return { kind: "ignored" } satisfies BountyStripeWebhookEvent;
   }
 
-  if (envelope.type === "charge.dispute.created") {
+  // A question from the bank that turns into a dispute sends no second "created".
+  if (
+    envelope.type === "charge.dispute.created" ||
+    envelope.type === "charge.dispute.funds_withdrawn"
+  ) {
     const parsed = Schema.decodeUnknownOption(DisputeObject)(envelope.data.object);
 
     if (
@@ -1168,10 +1177,14 @@ export const verifyBountyConnectWebhook = Effect.fnUntraced(function* (
       /^pi_[a-zA-Z0-9_]+$/u.test(parsed.value.payment_intent)
     )
       return {
-        kind: "dispute_created",
+        kind: "dispute",
         disputeId: parsed.value.id,
         paymentIntentId: parsed.value.payment_intent,
-        inquiry: parsed.value.status?.startsWith("warning_") ?? false,
+        inquiry:
+          envelope.type === "charge.dispute.created" &&
+          (parsed.value.status?.startsWith("warning_") ?? false),
+        // Stripe sends 0 when the bank takes no answer.
+        answerBy: parsed.value.evidence_details?.due_by || null,
       } satisfies BountyStripeWebhookEvent;
 
     return { kind: "ignored" } satisfies BountyStripeWebhookEvent;
@@ -1353,21 +1366,21 @@ export const checkBountyStripeConnectReadiness = Effect.gen(function* () {
         );
       }
 
-      const hearsDisputes = endpoints.value.data.some(
-        (endpoint) =>
-          endpoint.connect !== true &&
-          !endpoint.application &&
-          endpoint.status === "enabled" &&
-          isBountyConnectWebhookUrl(endpoint.url) &&
-          (endpoint.enabled_events.includes("charge.dispute.created") ||
-            endpoint.enabled_events.includes("*")),
-      );
+      const platformEvents = endpoints.value.data
+        .filter(
+          (endpoint) =>
+            endpoint.connect !== true &&
+            !endpoint.application &&
+            endpoint.status === "enabled" &&
+            isBountyConnectWebhookUrl(endpoint.url),
+        )
+        .flatMap((endpoint) => endpoint.enabled_events);
 
-      if (!hearsDisputes) {
-        reasons.push(
-          "No enabled platform webhook endpoint for /api/webhooks/stripe-connect subscribing to charge.dispute.created was found, so disputes would go unnoticed",
-        );
-      }
+      for (const event of ["charge.dispute.created", "charge.dispute.funds_withdrawn"])
+        if (!platformEvents.includes(event) && !platformEvents.includes("*"))
+          reasons.push(
+            `No enabled platform webhook endpoint for /api/webhooks/stripe-connect subscribing to ${event} was found, so disputes could go unnoticed`,
+          );
     }
   }
 
