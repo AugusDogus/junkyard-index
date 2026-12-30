@@ -87,6 +87,7 @@ export function matchAlertInSnapshot(
       },
       request.hiddenSources,
       request.hiddenYards ?? [],
+      { termBreaks: keywords.wordBreaks },
     );
 
     const clauses = [

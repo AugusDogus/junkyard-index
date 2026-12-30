@@ -18,6 +18,7 @@ import {
 } from "@junkyard-index/hosted-cloud-web/bounties";
 import { milesBetween } from "@junkyard-index/inventory/distance";
 import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
+import { compileQueryWords } from "@junkyard-index/search/saved-search";
 import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { publicName } from "./public-name.ts";
@@ -338,9 +339,50 @@ export const listBountyBoard = Effect.fnUntraced(function* (
 
   if (q) {
     const like = `%${q}%`;
-    clauses.push(
-      sql`(lower(part_name) LIKE ${like} OR lower(make) LIKE ${like} OR lower(model) LIKE ${like} OR lower(coalesce(part_number, '')) LIKE ${like})`,
-    );
+    const qTerms = (q.match(/[a-z0-9]+/gu) ?? []).slice(0, 20);
+    const compiled = qTerms.length > 0 ? compileQueryWords(qTerms) : null;
+
+    const likeClause = sql`(lower(part_name) LIKE ${like} OR lower(make) LIKE ${like} OR lower(model) LIKE ${like} OR lower(coalesce(part_number, '')) LIKE ${like})`;
+
+    if (compiled && compiled.exactWords.length > 0) {
+      const bountySearchDoc = sql`concat_ws(' ', part_name, make, model, coalesce(part_number, ''))`;
+
+      if (compiled.dlUnits.length > 0) {
+        const dlIndices = new Set(compiled.dlUnits.map((unit) => unit.index));
+        const otherExact = compiled.exactWords.filter((_, idx) => !dlIndices.has(idx));
+
+        const dlChecks = compiled.dlUnits.map((unit) => {
+          const digitsOnly = `(${unit.digits} | -${unit.digits})`;
+          const forward = `(${digitsOnly} <-> ${unit.suffix})`;
+          const reverse = `(${unit.suffix} <-> ${digitsOnly})`;
+
+          return sql`(
+            to_tsvector('simple', ${bountySearchDoc}) @@ to_tsquery('simple', ${unit.joinedExact})
+            OR (
+              to_tsvector('simple', model) @@ to_tsquery('simple', ${forward})
+              AND NOT (to_tsvector('simple', model) @@ to_tsquery('simple', ${reverse}))
+            )
+          )`;
+        });
+
+        const tsParts = [
+          ...(otherExact.length > 0
+            ? [
+                sql`to_tsvector('simple', ${bountySearchDoc}) @@ to_tsquery('simple', ${otherExact.join(" & ")})`,
+              ]
+            : []),
+          ...dlChecks,
+        ];
+
+        clauses.push(sql`(${likeClause} OR (${sql.and(tsParts)}))`);
+      } else {
+        clauses.push(
+          sql`(${likeClause} OR to_tsvector('simple', ${bountySearchDoc}) @@ to_tsquery('simple', ${compiled.exactWords.join(" & ")}))`,
+        );
+      }
+    } else {
+      clauses.push(likeClause);
+    }
   }
 
   if (filter.mine && viewer) {

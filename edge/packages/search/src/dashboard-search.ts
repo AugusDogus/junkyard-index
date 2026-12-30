@@ -101,7 +101,7 @@ function executeDashboardSearch(
       selfService ? { ...spec, service: null } : spec,
       access.hiddenSources,
       hiddenYards,
-      { allowTypo },
+      { allowTypo, termBreaks: query.keywords.wordBreaks },
     );
 
     const clauses = keywordClauses(sql, query.keywords);
@@ -436,7 +436,7 @@ function findFilterRecovery(
           },
           access.hiddenSources,
           hiddenYards,
-          { allowTypo },
+          { allowTypo, termBreaks: query.keywords.wordBreaks },
         )
       : yield* vehicleSelection(
           {

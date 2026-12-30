@@ -146,17 +146,71 @@ const setupDatabase = Effect.gen(function* () {
 
   yield* sql`INSERT INTO inventory.vehicle(
       vin, source, location_code, location_name, location_city, state, state_abbr,
-      year, make, model, trim, engine, transmission, color, section, "row", space,
+      year, make, model, source_model, trim, engine, transmission, color, section, "row", space,
       image_url, lat, lng, available_date, observed_arrival_at, first_seen_at, last_seen_at
     ) VALUES
       ('1HGCM82633A004352', 'row52', '101', 'Pick-n-Pull Stockton', 'Stockton', 'California', 'CA',
-       2014, 'Honda', 'Civic', 'EX-L', '1.8L I4', 'Manual', 'Blue', 'Import', '14', '2',
+       2014, 'Honda', 'Civic', 'CIVIC', 'EX-L', '1.8L I4', 'Manual', 'Blue', 'Import', '14', '2',
        '/api/yard-photos/pnp/civic.jpg', 37.9577, -121.2908, '2026-12-18', ${now - 86400000}, ${now - 86400000}, ${now}),
       ('2HGFA16588H512345', 'row52', '101', 'Pick-n-Pull Stockton', 'Stockton', 'California', 'CA',
-       2013, 'Honda', 'Civic', 'LX', '1.8L I4', 'Automatic', 'Silver', 'Import', '9', '5',
+       2013, 'Honda', 'Civic', 'CIVIC', 'Sport', '1.8L I4', 'Automatic', 'Silver', 'Import', '9', '5',
        NULL, 37.9577, -121.2908, '2026-12-17', ${now - 172800000}, ${now - 172800000}, ${now}),
       ('1FTFW1ET4DFC12345', 'wrenchapart', 'belton', 'Wrench-A-Part Belton', 'Belton', 'Texas', 'TX',
-       2013, 'Ford', 'F-150', 'XLT', '3.5L V6 Turbo', 'Automatic', 'White', 'Trucks', '22', '1',
+       2013, 'Ford', 'F-150', 'F-150', 'XLT', '3.5L V6 Turbo', 'Automatic', 'White', 'Trucks', '22', '1',
+       NULL, 31.056, -97.4645, '2026-12-19', ${now - 43200000}, ${now - 43200000}, ${now}),
+      ('1FAFP42X04F123456', 'wrenchapart', 'belton', 'Wrench-A-Part Belton', 'Belton', 'Texas', 'TX',
+       2004, 'Ford', 'Mustang', 'MUSTANG', 'GT', '4.6L V8', 'Manual', 'Red', 'Domestic', '5', '3',
+       NULL, 31.056, -97.4645, '2026-12-19', ${now - 43200000}, ${now - 43200000}, ${now}),
+      ('WDDGF54X09R300001', 'wrenchapart', 'belton', 'Wrench-A-Part Belton', 'Belton', 'Texas', 'TX',
+       2014, 'Mercedes-Benz', 'C 300', 'C 300', NULL, '3.5L V6', 'Automatic', 'Silver', 'Import', '6', '1',
+       NULL, 31.056, -97.4645, '2026-12-19', ${now - 43200000}, ${now - 43200000}, ${now}),
+      ('WDDGF54X09R300002', 'wrenchapart', 'belton', 'Wrench-A-Part Belton', 'Belton', 'Texas', 'TX',
+       2014, 'Mercedes-Benz', 'C 300', 'C CLASS', 'C 300', '3.5L V6', 'Automatic', 'Black', 'Import', '6', '2',
+       NULL, 31.056, -97.4645, '2026-12-19', ${now - 43200000}, ${now - 43200000}, ${now}),
+      ('WDDZF4JB0HA300003', 'wrenchapart', 'belton', 'Wrench-A-Part Belton', 'Belton', 'Texas', 'TX',
+       2017, 'Mercedes-Benz', 'E 300', 'E 300', NULL, '2.0L I4', 'Automatic', 'Gray', 'Import', '6', '3',
+       NULL, 31.056, -97.4645, '2026-12-19', ${now - 43200000}, ${now - 43200000}, ${now}),
+      ('WDBNG75J05A300004', 'wrenchapart', 'belton', 'Wrench-A-Part Belton', 'Belton', 'Texas', 'TX',
+       2005, 'Mercedes-Benz', 'S 500', 'S 500', NULL, '5.0L V8', 'Automatic', 'Black', 'Import', '6', '4',
+       NULL, 31.056, -97.4645, '2026-12-19', ${now - 43200000}, ${now - 43200000}, ${now}),
+      ('WDDNG71X09A300005', 'wrenchapart', 'belton', 'Wrench-A-Part Belton', 'Belton', 'Texas', 'TX',
+       2011, 'Mercedes-Benz', 'S 550', 'S 550', NULL, '5.5L V8', 'Automatic', 'White', 'Import', '6', '5',
+       NULL, 31.056, -97.4645, '2026-12-19', ${now - 43200000}, ${now - 43200000}, ${now}),
+      ('2C3LA63H47H300006', 'wrenchapart', 'belton', 'Wrench-A-Part Belton', 'Belton', 'Texas', 'TX',
+       2007, 'Chrysler', '300C', '300C', NULL, '5.7L V8', 'Automatic', 'Silver', 'Domestic', '7', '1',
+       NULL, 31.056, -97.4645, '2026-12-19', ${now - 43200000}, ${now - 43200000}, ${now}),
+      ('2C3LA63H48H300007', 'wrenchapart', 'belton', 'Wrench-A-Part Belton', 'Belton', 'Texas', 'TX',
+       2008, 'Chrysler', '300 C', '300 C', NULL, '5.7L V8', 'Automatic', 'Black', 'Domestic', '7', '2',
+       NULL, 31.056, -97.4645, '2026-12-19', ${now - 43200000}, ${now - 43200000}, ${now}),
+      ('1GCEC14H0SZ300008', 'wrenchapart', 'belton', 'Wrench-A-Part Belton', 'Belton', 'Texas', 'TX',
+       1995, 'Chevrolet', 'C/K 1500', 'C/K 1500', 'Base', '4.3L V6', 'Automatic', 'Red', 'Trucks', '22', '2',
+       NULL, 31.056, -97.4645, '2026-12-19', ${now - 43200000}, ${now - 43200000}, ${now}),
+      ('SALME15499A300009', 'wrenchapart', 'belton', 'Wrench-A-Part Belton', 'Belton', 'Texas', 'TX',
+       2009, 'Land Rover', 'Range Rover', 'RANGE ROVER', 'HSE', '4.4L V8', 'Automatic', 'Black', 'Import', '8', '1',
+       NULL, 31.056, -97.4645, '2026-12-19', ${now - 43200000}, ${now - 43200000}, ${now}),
+      ('1B3LC56K58N300010', 'wrenchapart', 'belton', 'Wrench-A-Part Belton', 'Belton', 'Texas', 'TX',
+       2008, 'Dodge', 'Avenger', 'AVENGER', 'SXT', '2.4L I4', 'Automatic', 'Silver', 'Domestic', '8', '2',
+       NULL, 31.056, -97.4645, '2026-12-19', ${now - 43200000}, ${now - 43200000}, ${now}),
+      ('4T1CE38P64U300011', 'wrenchapart', 'belton', 'Wrench-A-Part Belton', 'Belton', 'Texas', 'TX',
+       2004, 'Toyota', 'Solara', 'SOLARA', 'SLE', '3.3L V6', 'Automatic', 'White', 'Import', '8', '3',
+       NULL, 31.056, -97.4645, '2026-12-19', ${now - 43200000}, ${now - 43200000}, ${now}),
+      ('1FTSS34L08D300012', 'wrenchapart', 'belton', 'Wrench-A-Part Belton', 'Belton', 'Texas', 'TX',
+       2008, 'Ford', 'E-350', 'E-350', 'Super Duty', '5.4L V8', 'Automatic', 'White', 'Trucks', '22', '3',
+       NULL, 31.056, -97.4645, '2026-12-19', ${now - 43200000}, ${now - 43200000}, ${now}),
+      ('WDDNG56X07A300013', 'wrenchapart', 'belton', 'Wrench-A-Part Belton', 'Belton', 'Texas', 'TX',
+       2007, 'Mercedes-Benz', 'S 350', 'S 350', NULL, '3.5L V6', 'Automatic', 'Silver', 'Import', '8', '4',
+       NULL, 31.056, -97.4645, '2026-12-19', ${now - 43200000}, ${now - 43200000}, ${now}),
+      ('1GCDC14K0RZ300014', 'wrenchapart', 'belton', 'Wrench-A-Part Belton', 'Belton', 'Texas', 'TX',
+       1994, 'Chevrolet', 'C-1500', 'C-1500', 'Cheyenne', '5.7L V8', 'Automatic', 'Blue', 'Trucks', '22', '4',
+       NULL, 31.056, -97.4645, '2026-12-19', ${now - 43200000}, ${now - 43200000}, ${now}),
+      ('1GCHG35R021300015', 'wrenchapart', 'belton', 'Wrench-A-Part Belton', 'Belton', 'Texas', 'TX',
+       2002, 'Chevrolet', 'G-3500', 'G-3500', NULL, '5.7L V8', 'Automatic', 'White', 'Trucks', '22', '5',
+       NULL, 31.056, -97.4645, '2026-12-19', ${now - 43200000}, ${now - 43200000}, ${now}),
+      ('1GCGC34K0TZ300016', 'wrenchapart', 'belton', 'Wrench-A-Part Belton', 'Belton', 'Texas', 'TX',
+       1996, 'Chevrolet', 'C-3500', 'C-3500', 'Cheyenne', '5.7L V8', 'Automatic', 'Blue', 'Trucks', '22', '6',
+       NULL, 31.056, -97.4645, '2026-12-19', ${now - 43200000}, ${now - 43200000}, ${now}),
+      ('1GCGC24K0SZ300017', 'wrenchapart', 'belton', 'Wrench-A-Part Belton', 'Belton', 'Texas', 'TX',
+       1995, 'Chevrolet', 'C-2500', 'C-2500', 'Silverado', '5.7L V8', 'Automatic', 'Red', 'Trucks', '22', '7',
        NULL, 31.056, -97.4645, '2026-12-19', ${now - 43200000}, ${now - 43200000}, ${now})`;
 
   const civic1Card = {
@@ -460,7 +514,7 @@ test("MCP tools/call executes all 4 database-backed tools with UTMs, zero-hit eB
   await Effect.runPromise(
     Effect.gen(function* () {
       yield* setupDatabase;
-      const limiter = createMcpRateLimiter();
+      const limiter = createMcpRateLimiter({ maxToolCalls: 100 });
 
       const options: McpServerOptions = {
         rateLimiter: limiter,
@@ -614,6 +668,190 @@ test("MCP tools/call executes all 4 database-backed tools with UTMs, zero-hit eB
       expect(yardInvJson.result.structuredContent.yard.name).toBe("Pick-n-Pull Stockton");
       expect(yardInvJson.result.structuredContent.topMakes[0]).toEqual({ make: "Honda", count: 2 });
 
+      // 5b. get_yard_inventory matches spaced and joined alphanumeric model filters symmetrically
+      for (const model of ["f150", "f 150"]) {
+        const res = yield* callMcp(
+          postJsonRpc(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 150,
+              method: "tools/call",
+              params: {
+                name: "get_yard_inventory",
+                arguments: { yard: "wrench-a-part-belton", model },
+              },
+            }),
+          ),
+          options,
+        );
+
+        const body = yield* Effect.promise(() => res.json());
+        expect(body.result.structuredContent.matchedCount).toBe(1);
+      }
+
+      // 5c. get_yard_inventory model filter checks model/source_model only, never trim
+      for (const [yard, model] of [
+        ["wrench-a-part-belton", "GT"],
+        ["pick-n-pull-stockton", "sport"],
+      ] as const) {
+        const res = yield* callMcp(
+          postJsonRpc(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 151,
+              method: "tools/call",
+              params: {
+                name: "get_yard_inventory",
+                arguments: { yard, model },
+              },
+            }),
+          ),
+          options,
+        );
+
+        const body = yield* Effect.promise(() => res.json());
+        expect(body.result.structuredContent.matchedCount).toBe(0);
+      }
+
+      // 5d. get_yard_inventory evaluates dl codes per field: 300c / 300 c match Chrysler 300C
+      // and 300 C | 300 C (never Mercedes C 300 | C 300), while 300e / 500s / 550s exclude
+      // Mercedes E 300 / S 500 / S 550.
+      for (const model of ["300c", "300 c"]) {
+        const res = yield* callMcp(
+          postJsonRpc(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 152,
+              method: "tools/call",
+              params: {
+                name: "get_yard_inventory",
+                arguments: { yard: "wrench-a-part-belton", model },
+              },
+            }),
+          ),
+          options,
+        );
+
+        const body = yield* Effect.promise(() => res.json());
+        expect(body.result.structuredContent.matchedCount).toBe(2);
+        expect(
+          body.result.structuredContent.vehicles.map((v: { vin: string }) => v.vin).sort(),
+        ).toEqual(["2C3LA63H47H300006", "2C3LA63H48H300007"]);
+      }
+
+      for (const model of ["300e", "300 e", "500s", "500 s", "550s", "550 s"]) {
+        const res = yield* callMcp(
+          postJsonRpc(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 153,
+              method: "tools/call",
+              params: {
+                name: "get_yard_inventory",
+                arguments: { yard: "wrench-a-part-belton", model },
+              },
+            }),
+          ),
+          options,
+        );
+
+        const body = yield* Effect.promise(() => res.json());
+        expect([model, body.result.structuredContent.matchedCount]).toEqual([model, 0]);
+      }
+
+      // 5e. get_yard_inventory restores slash-punctuation models (C/K 1500) via model/source_model
+      // ILIKE and partial hyphenated models (F-1, F-15) via zero-exact-hit per-field fallback.
+      const ckRes = yield* callMcp(
+        postJsonRpc(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 154,
+            method: "tools/call",
+            params: {
+              name: "get_yard_inventory",
+              arguments: { yard: "wrench-a-part-belton", model: "C/K 1500" },
+            },
+          }),
+        ),
+        options,
+      );
+
+      const ckBody = yield* Effect.promise(() => ckRes.json());
+      expect(ckBody.result.structuredContent.matchedCount).toBe(1);
+      expect(ckBody.result.structuredContent.vehicles.map((v: { vin: string }) => v.vin)).toEqual([
+        "1GCEC14H0SZ300008",
+      ]);
+
+      for (const [partialModel, expectedVin] of [
+        ["F-1", "1FTFW1ET4DFC12345"],
+        ["F-15", "1FTFW1ET4DFC12345"],
+      ] as const) {
+        const partialRes = yield* callMcp(
+          postJsonRpc(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 155,
+              method: "tools/call",
+              params: {
+                name: "get_yard_inventory",
+                arguments: { yard: "wrench-a-part-belton", model: partialModel },
+              },
+            }),
+          ),
+          options,
+        );
+
+        const partialBody = yield* Effect.promise(() => partialRes.json());
+        expect([partialModel, partialBody.result.structuredContent.matchedCount]).toEqual([
+          partialModel,
+          1,
+        ]);
+        expect(
+          partialBody.result.structuredContent.vehicles.map((v: { vin: string }) => v.vin),
+        ).toEqual([expectedVin]);
+      }
+
+      // 5f. Zero-hit fallback in get_yard_inventory never falls back to single-character typo
+      // deletions (Ranger != Range Rover, Aveo != Avenger, Soul != Solara, ES350 != E-350/S 350)
+      // and keeps g 35 / g35 and 3-digit codes (g 350, c 350, c 250) excluding 4-digit Chevrolet
+      // G-3500, C-3500, and C-2500 rows symmetrically with joined forms.
+      for (const zeroHitModel of [
+        "Ranger",
+        "Aveo",
+        "Soul",
+        "ES350",
+        "ES 350",
+        "g 35",
+        "g35",
+        "g 350",
+        "g350",
+        "c 350",
+        "c350",
+        "c 250",
+        "c250",
+      ]) {
+        const res = yield* callMcp(
+          postJsonRpc(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 156,
+              method: "tools/call",
+              params: {
+                name: "get_yard_inventory",
+                arguments: { yard: "wrench-a-part-belton", model: zeroHitModel },
+              },
+            }),
+          ),
+          options,
+        );
+
+        const body = yield* Effect.promise(() => res.json());
+        expect([zeroHitModel, body.result.structuredContent.matchedCount]).toEqual([
+          zeroHitModel,
+          0,
+        ]);
+      }
+
       // 6. decode_salvage_vin with matching donor count
       const vinRes = yield* callMcp(
         postJsonRpc(
@@ -639,7 +877,7 @@ test("MCP tools/call executes all 4 database-backed tools with UTMs, zero-hit eB
       );
     }).pipe(Effect.provide(PgliteClient.layer({})), Effect.scoped),
   );
-});
+}, 30_000);
 
 test("MCP server enforces per-IP rate limits and handles malformed JSON-RPC cleanly", async () => {
   await Effect.runPromise(
