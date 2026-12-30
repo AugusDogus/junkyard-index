@@ -8,9 +8,9 @@ interface Query {
 }
 
 const sqlStatement =
-  /^\W*(?:WITH\b[\s\S]*?\b(SELECT|INSERT|UPDATE|DELETE)\b|(\w+))(?:[\s\S]*?\b(?:FROM|INTO|UPDATE|TABLE)\s+([a-z_]+\.[a-z_]+))?/iu;
+  /^\W*(?:WITH\b[\s\S]*?\b(SELECT|INSERT|UPDATE|DELETE)\b|(?=(\w+)))(?:[\s\S]*?\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+([a-z_]+\.[a-z_]+))?/iu;
 
-function statementOf(text: string) {
+export function statementOf(text: string) {
   if (/pg_advisory_xact_lock/iu.test(text) || /^\s*LOCK\b/iu.test(text)) return "LOCK";
   const [, afterWith, first, table] = sqlStatement.exec(text) ?? [];
 
@@ -68,7 +68,7 @@ const readColo = Effect.tryPromise(async (signal) => {
 
   return /^colo=([A-Z]{3})$/mu.exec(await response.text())?.[1] ?? null;
 }).pipe(
-  Effect.timeout(Duration.seconds(2)),
+  Effect.timeout(Duration.millis(500)),
   Effect.orElseSucceed(() => null),
 );
 
