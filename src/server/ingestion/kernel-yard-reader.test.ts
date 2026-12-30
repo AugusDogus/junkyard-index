@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { KernelUsageStoreContext } from "./kernel-usage-store";
+import { ProviderCapacityDeferred } from "./provider-chunk-clock";
 import {
   kernelYardReader,
   KernelYardReaderError,
@@ -129,7 +130,7 @@ test("a yard is opened once, and its pages are read at its pace across chunks", 
     challenge_handling: { enabled: true },
     proxy: { mode: "auto" },
     headless: false,
-    timeout_seconds: 300,
+    timeout_seconds: 120,
   });
 });
 
@@ -271,25 +272,176 @@ test("a chunk records the browser's time once and logs each yard without secrets
   expect(lines.join()).not.toContain("secret-key");
 });
 
-test("a refused create costs nothing, keeps Kernel's text out, and stops on Kernel's own cap", async () => {
+test("a refused create costs nothing, keeps Kernel's text out, and only Kernel's own cap stops the yard", async () => {
   for (const [status, kind] of [
     [500, KernelYardReaderError],
-    [429, KernelYardReaderError],
+    [429, ProviderCapacityDeferred],
+    [529, ProviderCapacityDeferred],
     [403, YardReaderStopped],
   ] as const) {
     const ledger = KernelUsageStoreContext.inMemory();
+    let creates = 0;
     const reader = kernelYardReader(
       { apiKey: "secret-key", ledger, spent: async () => null },
       {
         state: KernelYardState.create(),
-        fetch: async () => new Response("wss://10.0.0.1/?jwt=abc", { status }),
+        fetch: async () => {
+          creates++;
+          return new Response("wss://10.0.0.1/?jwt=abc", { status });
+        },
       },
     );
     const failure = await read(reader).catch((cause: unknown) => cause);
     expect(failure).toBeInstanceOf(kind);
     expect(String(failure)).not.toContain("jwt");
-    expect(
-      ledger.recordedEntries().map((row) => (row.endedAt ?? 0) - row.startedAt),
-    ).toEqual([0]);
+    expect(creates).toBe(1);
+    // Nothing billed, and the yard is neither replaced nor stopped.
+    const rows = ledger.recordedEntries();
+    expect(rows.filter((row) => row.endedAt !== row.startedAt)).toEqual([]);
+    expect(rows.filter(({ id }) => /replaced|stopped/.test(id))).toEqual([]);
   }
+});
+
+test("yards wait ten minutes for room at Kernel, asking once a minute, then give up for the day", async () => {
+  const server = kernel([]);
+  let creates = 0;
+  const full = {
+    ...server,
+    fetch: async () => {
+      creates++;
+      return new Response(null, { status: 429 });
+    },
+  };
+  const { chunk, clock } = container(full);
+  const attempt = () => read(chunk()).catch((cause: unknown) => cause);
+  for (let second = 0; second < 600; second += 20) {
+    clock.now = DAY + second * 1_000;
+    expect(await attempt()).toBeInstanceOf(ProviderCapacityDeferred);
+  }
+  expect(creates).toBe(10);
+  clock.now = DAY + 600_000;
+  expect(await attempt()).toBeInstanceOf(YardReaderStopped);
+  expect(creates).toBe(11);
+});
+
+test("room at Kernel after a wait lets the yards go on, and a later wait starts afresh", async () => {
+  const answers = [429, 200, 429];
+  const server = kernel([OPEN, PAGE]);
+  const { chunk, clock } = container({
+    ...server,
+    fetch: async (url, init) =>
+      new URL(url).pathname === "/browsers" && answers.shift() === 429
+        ? new Response(null, { status: 429 })
+        : server.fetch(url, init),
+  });
+  const attempt = async () => {
+    const reader = chunk();
+    const result = await read(reader).catch((cause: unknown) => cause);
+    await reader.settle();
+    return result;
+  };
+  expect(await attempt()).toBeInstanceOf(ProviderCapacityDeferred);
+  clock.now = DAY + 5 * 60_000;
+  expect(await attempt()).toMatchObject({ status: 200 });
+  clock.now = DAY + 60 * 60_000;
+  expect(await attempt()).toBeInstanceOf(ProviderCapacityDeferred);
+});
+
+test("failed pages reopen a yard without using it up, but refusals by the check and failed opens do", async () => {
+  // Kernel reports a failed page as an unsuccessful run.
+  const FAILED = { failed: true };
+  const failing = (server: ReturnType<typeof kernel>) => ({
+    ...server,
+    fetch: async (url: string, init: RequestInit) => {
+      const response = await server.fetch(url, init);
+      if (response.status !== 200) return response;
+      const body: unknown = await response.json();
+      return JSON.stringify(body).includes('"failed":true')
+        ? Response.json({ success: false })
+        : Response.json(body);
+    },
+  });
+  const tries = async (answers: unknown[], count: number) => {
+    const server = kernel(answers);
+    const reader = container(failing(server)).chunk();
+    const results: unknown[] = [];
+    for (let i = 0; i < count; i++)
+      results.push(await read(reader).catch((cause: unknown) => cause));
+    return { created: server.created(), results };
+  };
+  const pages = Array.from({ length: 9 }, () => [OPEN, FAILED]).flat();
+  const slow = await tries([...pages, OPEN, PAGE], 10);
+  expect(slow.created).toBe(1);
+  expect(slow.results.at(-1)).toMatchObject({ status: 200 });
+
+  const expiring = Array.from({ length: 3 }, () => [
+    CHALLENGED,
+    OPEN,
+    PAGE,
+  ]).flat();
+  const checked = await tries([OPEN, ...expiring, CHALLENGED, OPEN, PAGE], 4);
+  expect(checked.created).toBe(2);
+
+  const closed = Array.from({ length: 4 }, () => FAILED);
+  const down = await tries([...closed, OPEN, PAGE], 5);
+  expect(down.created).toBe(2);
+  expect(down.results.at(-1)).toMatchObject({ status: 200 });
+});
+
+test("a missing makes page never says that the page being read is gone", async () => {
+  for (const status of [404, 410]) {
+    const server = kernel([{ status, challenged: false }]);
+    expect((await read(container(server).chunk())).status).toBe(502);
+  }
+});
+
+test("a pass's browser is deleted when the Worker releases it, once", async () => {
+  const server = kernel([OPEN, PAGE]);
+  const state = KernelYardState.create();
+  const reader = container(server, { state }).chunk();
+  expect(await KernelYardState.release(state)).toBe(false);
+  await read(reader);
+  await reader.settle();
+  expect(await KernelYardState.release(state)).toBe(true);
+  expect(await KernelYardState.release(state)).toBe(false);
+  expect(server.names().filter((name) => name === "delete b1")).toHaveLength(1);
+});
+
+test("a browser is deleted for a new one after twenty minutes of use", async () => {
+  const pages = Array.from({ length: 30 }, () => PAGE);
+  const server = kernel([OPEN, ...pages.slice(0, 20), OPEN, ...pages]);
+  const { chunk, clock, ledger } = container(server);
+  for (let minute = 0; minute < 25; minute++) {
+    const reader = chunk();
+    await read(reader);
+    await reader.settle();
+    clock.now += 60_000;
+  }
+  expect(server.created()).toBe(2);
+  expect(server.names().filter((name) => name === "delete b1")).toHaveLength(1);
+  expect(
+    ledger.recordedEntries().filter(({ id }) => id.includes("replaced")),
+  ).toEqual([]);
+});
+
+test("three lost chunk replies in a day stop the yards, unvisited", async () => {
+  const lost = (n: number, endedAt = DAY + 1_000) => ({
+    id: `kernel-yards:chunk:run-${n}`,
+    source: "urgiis",
+    mode: "headful" as const,
+    startedAt: DAY,
+    endedAt,
+  });
+  const settled = [lost(8, DAY), lost(9, DAY)];
+  const working = kernel([OPEN, PAGE]);
+  const two = KernelUsageStoreContext.inMemory([lost(1), lost(2), ...settled]);
+  expect((await read(container(working, { ledger: two }).chunk())).status).toBe(
+    200,
+  );
+  const untouched = kernel([]);
+  const three = KernelUsageStoreContext.inMemory([lost(1), lost(2), lost(3)]);
+  await expect(
+    read(container(untouched, { ledger: three }).chunk()),
+  ).rejects.toBeInstanceOf(YardReaderStopped);
+  expect(untouched.calls).toEqual([]);
 });

@@ -143,6 +143,22 @@ test("chunk endpoint enforces bearer auth and dispatches cleanly with terminal v
   expect(body.terminal).toBe(true);
 });
 
+test("releasing the browser needs the secret, and reports when none is held", async () => {
+  const handler = createIngestionContainerHandler({ secret: "test-secret" });
+  const release = (headers: Record<string, string>) =>
+    handler(
+      new Request("http://container/browsers/release", {
+        method: "POST",
+        headers,
+        body: "{}",
+      }),
+    );
+  expect((await release({})).status).toBe(401);
+  const released = await release({ authorization: "Bearer test-secret" });
+  expect(released.status).toBe(200);
+  expect(await released.json()).toEqual({ released: false });
+});
+
 test("non-JSON pair/scalar cursors like pullapart round-trip cleanly across chunks", async () => {
   const seen: unknown[] = [];
   const handler = createIngestionContainerHandler({

@@ -269,6 +269,7 @@ function makePassDeps(database: Layer.Layer<SqlClient.SqlClient, SqlError>) {
     kernelUsageStore: {
       load: () => Effect.succeed({ status: "missing" } as const),
       merge: () => Effect.void,
+      reserve: () => Effect.void,
     },
     autorecyclerOrgGeoStore: {
       load: () => Effect.succeed([]),

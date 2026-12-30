@@ -12,12 +12,19 @@ Reads the eight URG yards that sit behind a Cloudflare check (tenants with
   replacing it worked until December 2026 and is what fails now. Kernel's Linux
   identity is refused outright, and without the proxy two yards side by side
   never cleared.
-- The crawler container keeps one browser across chunks. Each yard has its own
-  tab, so up to three yards (`URGIIS_ACTIVE_TENANTS`) share one billed browser.
+- The crawler container keeps one browser across the chunks of a pass (about
+  seven minutes), so a night opens several. Each yard has its own tab, so up to three yards (`URGIIS_ACTIVE_TENANTS`) share one billed browser.
   Each yard is read one page at a time, with its `pacingMs` between pages.
 - A yard is opened by loading its makes page, which runs the check, usually in
   five to ten seconds. Its pages are then fetched from inside that page.
-- Kernel deletes the browser after five idle minutes. Idle time is not billed.
+- At the end of a pass the Worker asks the container to delete its browser
+  (`POST /browsers/release`) before it destroys the container. If that fails,
+  Kernel deletes the browser after two idle minutes, which are not billed. Kernel
+  has no maximum age, so the reader itself replaces a browser after 20 minutes.
+- Kernel allows eight named tabs in one browser, and there are eight yards. A
+  ninth yard needs a second browser first: Kernel refuses the tab (HTTP 409).
+- Do not move these yards to the autonomous containers yet. Each yard would get
+  its own browser there, and the containers would not see each other's spending.
 
 ## When a yard does not open
 
@@ -27,6 +34,19 @@ Reads the eight URG yards that sit behind a Cloudflare check (tenants with
   without visiting the yard.
 - If two yards in a row do not open and none has, the run leaves the rest alone
   (`URGIIS_BOAT_CIRCUIT_BREAKER_THRESHOLD`).
+- When Kernel has no room for a browser (HTTP 429 or 529), these yards wait with
+  their progress kept, asking at most once a minute, and the other URG yards go
+  on. After ten minutes without room they give up for the day: URG publishes as
+  one run, and the Worker drops a run's progress after five passes in a row that
+  got nothing done.
+- A failed page is read again like any other. A yard gets a new browser when its
+  makes page fails four times in a row, or its pages meet the check more than
+  three times in one browser.
+- A chunk reports its spending and its stops only in its reply. So the Worker
+  first saves a row for the whole chunk (`kernel-yards:chunk:<run>`), and empties
+  it when the reply arrives. A row left with a length is a lost reply: it counts
+  as spend, and three in a UTC day stop all eight yards until the next. Any lost
+  URG chunk counts, also one that read other yards.
 - Replacements and stops are zero-length rows in the Kernel ledger
   (`kernel-usage/v1/urgiis/<month>.json` in R2, ids `kernel-yards:replaced:` and
   `kernel-yards:stopped:`), so a restarted container cannot start over. To let a
@@ -38,8 +58,9 @@ Reads the eight URG yards that sit behind a Cloudflare check (tenants with
   or when the ledger cannot be read, no browser is used and the yards keep their
   cars. A chunk that already started can pass a cap by a few cents.
 - The Kernel account has a card on file. After its $5 monthly credit it keeps
-  charging, up to the cap set in its dashboard ($10, seen December 30, 2026). At
-  that cap every Kernel source stops, so URG's cap leaves the others $3 of the $15.
+  charging, up to the cap set in its dashboard ($15 since December 30, 2026). At
+  that cap every Kernel source stops, so a test keeps all our caps together within
+  the $20.
 - The account's own figure: `GET https://api.onkernel.com/org/usage`.
 
 ## Logs

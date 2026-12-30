@@ -284,8 +284,11 @@ describe("603 Kernel caps", () => {
       allied: 2.3,
       urgiis: 12,
     });
-    // Leaves the other sources $3 of the $5 credit plus Kernel's own $10 cap.
-    expect(KERNEL_MONTHLY_BUDGET_USD.urgiis).toBeLessThanOrEqual(5 + 10 - 3);
+    // With the unmetered sources' $0.94, every cap together fits the $5 credit
+    // plus the $15 cap in Kernel's own dashboard. At that cap all sources stop.
+    expect(
+      Object.values(KERNEL_MONTHLY_BUDGET_USD).reduce((a, b) => a + b, 0.94),
+    ).toBeLessThanOrEqual(20);
     expect(KERNEL_DAILY_BUDGET_USD).toEqual({
       upullrparts: 0.25,
       six03: 0.15,

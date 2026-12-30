@@ -108,9 +108,9 @@ export const KERNEL_USD_PER_SECOND: Readonly<
  * does not stop the daily crawl. URG's is paid usage too, for its eight yards
  * behind a Cloudflare check (`kernel-yard-reader.ts`): about 1,180 pages a day
  * in one headful browser that up to three yards share, estimated at $0.30 to
- * $0.40 a day. The organization may spend $15 a month, the $5 credit plus the
- * $10 cap in its Kernel dashboard. URG's $12 cap leaves $3 of that, so URG stops
- * first and the other sources keep running.
+ * $0.40 a day. The organization may spend $20 a month, the $5 credit plus the
+ * $15 cap in its Kernel dashboard, and every cap here plus the unmetered sources
+ * fits it, so no source can stop the others.
  */
 export const KERNEL_MONTHLY_BUDGET_USD = {
   upullrparts: 1.8,

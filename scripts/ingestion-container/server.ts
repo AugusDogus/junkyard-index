@@ -35,6 +35,7 @@ import {
   type DurableSourceCrawlContext,
 } from "../../src/server/ingestion/source-crawl-context";
 import { URGIIS_MAX_CURSOR_BYTES } from "../../src/server/ingestion/urgiis-cursor";
+import { KernelYardState } from "../../src/server/ingestion/kernel-yard-reader";
 import { URGIIS_TENANTS } from "../../src/server/ingestion/urgiis-configuration";
 import { UrgiisRunCursor } from "../../src/server/ingestion/urgiis-run-cursor";
 import {
@@ -1669,6 +1670,14 @@ export function createIngestionContainerHandler(options?: {
         }
         const started = autonomous.start(body);
         return Response.json(started, { status: started.status });
+      }
+
+      // The Worker destroys this container next, so a browser it still holds is
+      // deleted now instead of being left to Kernel's idle limit.
+      if (request.method === "POST" && url.pathname === "/browsers/release") {
+        if (!isAuthorized(request.headers.get("authorization"), secret))
+          return new Response(null, { status: 401 });
+        return Response.json({ released: await KernelYardState.release() });
       }
 
       if (request.method === "POST" && url.pathname === "/engine/fetch") {

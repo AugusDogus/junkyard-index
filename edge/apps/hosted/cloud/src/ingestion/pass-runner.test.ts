@@ -1052,6 +1052,7 @@ describe("scheduled worker vs IngestionPassRunner DO config binding parity", () 
                 {
                   load: () => Effect.succeed({ status: "found", entries: [] }),
                   merge: () => Effect.void,
+                  reserve: () => Effect.void,
                 },
                 {
                   load: () => Effect.succeed([]),

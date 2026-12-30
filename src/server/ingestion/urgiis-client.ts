@@ -372,7 +372,9 @@ export function readUrgiisPage(
             });
             return { response, signal: combined };
           },
-          catch: (cause): UrgiisError => {
+          catch: (cause): UrgiisError | ProviderChunkDeferral => {
+            // Kernel has no room for a browser now: nothing was requested.
+            if (ProviderChunkClock.isDeferral(cause)) return cause;
             if (cause instanceof UrgiisReceiptUnavailable) {
               return {
                 ...urgiisError("ordinary receipt " + url, cause),

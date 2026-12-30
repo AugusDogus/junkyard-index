@@ -68,6 +68,7 @@ import {
   type YardDropFlagEntry,
   type YardDropGuardState,
 } from "./handoff-store.ts";
+import { KernelPendingChunk } from "./kernel-pending-chunk.ts";
 import { METERED_KERNEL_SOURCES, packContextData } from "./source-context.ts";
 import { createRunDiagnosticCollector, type RunDiagnostics } from "./run-diagnostics.ts";
 import { activePauseSources, readPausedSources } from "../source-pause.ts";
@@ -146,6 +147,13 @@ export interface KernelUsageLedgerStore {
     month: string,
     events: readonly KernelUsageEvent[],
   ) => Effect.Effect<void>;
+  /** Saves `row` before the spending it stands for. Unlike `merge`, a write
+   * that fails is reported, and nothing may be spent then. */
+  readonly reserve: (
+    source: IngestionSource,
+    month: string,
+    row: KernelUsageEvent,
+  ) => Effect.Effect<void, unknown>;
 }
 
 export interface AutorecyclerOrgGeoLedgerStore {
@@ -2786,9 +2794,48 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         };
       }
 
+      let pendingChunk: KernelUsageEvent | undefined;
+
+      if (
+        batchContinuation === undefined &&
+        params.kernelUsageStore &&
+        KernelPendingChunk.tracks(source)
+      ) {
+        pendingChunk = KernelPendingChunk.begin(source, runId, chunkNowMs);
+
+        const reserved = yield* params.kernelUsageStore
+          .reserve(source, kernelUsageMonth(chunkNowMs), pendingChunk)
+          .pipe(Effect.result);
+
+        if (Result.isFailure(reserved)) {
+          if (completedChunks > 0 && progressStore && cursor !== undefined) {
+            yield* saveCheckpointAndPruneObsolete(takeCheckpoint());
+          }
+
+          return yield* holdStorageUnavailable(
+            "write",
+            `Failed to save the Kernel usage ledger before a chunk: ${String(reserved.failure).slice(0, 300)}. The chunk was not started.`,
+          );
+        }
+      }
+
       const chunkResult = yield* runner.runChunk(chunkRequest).pipe(Effect.result);
 
       if (Result.isFailure(chunkResult)) {
+        if (pendingChunk !== undefined && params.kernelUsageStore) {
+          const { status, message } = chunkResult.failure;
+
+          const neverRan =
+            (status === 503 && message.includes("NoContainerInstanceError")) ||
+            (status === 400 && message.includes("Unknown ingestion source."));
+
+          yield* params.kernelUsageStore.merge(source, kernelUsageMonth(pendingChunk.startedAt), [
+            neverRan
+              ? KernelPendingChunk.settled(pendingChunk)
+              : KernelPendingChunk.lost(pendingChunk, yield* Clock.currentTimeMillis),
+          ]);
+        }
+
         if (
           chunkResult.failure.transient &&
           chunkResult.failure.status === 503 &&
@@ -2930,7 +2977,19 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           `Source ${source} returned complete status with pending batch continuation.`,
         );
 
-      yield* recordChunkR2StateUpdates(chunk, yield* Clock.currentTimeMillis);
+      // One write, so the pending row is only emptied together with the chunk's own rows.
+      yield* recordChunkR2StateUpdates(
+        pendingChunk === undefined
+          ? chunk
+          : {
+              ...chunk,
+              kernelUsageEvents: [
+                ...(chunk.kernelUsageEvents ?? []),
+                KernelPendingChunk.settled(pendingChunk),
+              ],
+            },
+        yield* Clock.currentTimeMillis,
+      );
 
       if (chunk.retryAfterMs !== undefined && chunk.retryAfterMs > 0) {
         if (progressStore && chunk.status === "paused" && chunk.cursor !== undefined) {

@@ -1,5 +1,6 @@
 import { PgliteClient } from "@effect/sql-pglite";
 import { expect, spyOn, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { Effect, Exit } from "effect";
 import { SqlClient } from "effect/sql";
 import { createAcceptedCensusBaseline } from "../migrations/accepted-census-baseline.ts";
@@ -30,9 +31,10 @@ import type { CensusVehicle, CensusYard } from "../publication/contracts.ts";
 import { reconcileYardInventory } from "../publication/reconcile-yard.ts";
 import { seedSourceCensusBaseline } from "../publication/baseline.ts";
 import { runSourceDailyIngestion, type TerminalSourceFailure } from "./census-driver.ts";
-import { containerChunkRunner, type ChunkRunner } from "./container-client.ts";
-import { UNPLACED_LOCATION } from "./contracts.ts";
+import { ChunkRunnerError, containerChunkRunner, type ChunkRunner } from "./container-client.ts";
+import { type ChunkResponse, type KernelUsageEvent, UNPLACED_LOCATION } from "./contracts.ts";
 import { listSourceDays } from "./day-store.ts";
+import { KernelPendingChunk } from "./kernel-pending-chunk.ts";
 import {
   clearProgressCheckpoint,
   type HandoffBucket,
@@ -5514,6 +5516,7 @@ test("Kernel ledger load retries transient errors and fails closed without runni
             sleeps.push(ms);
           }),
         kernelUsageStore: {
+          reserve: () => Effect.void,
           load: () => {
             loadCalls += 1;
 
@@ -5565,6 +5568,7 @@ test("Kernel ledger load retries transient errors and fails closed without runni
         partIoBackoffMs: [10, 20],
         sleep: () => Effect.void,
         kernelUsageStore: {
+          reserve: () => Effect.void,
           load: () =>
             Effect.succeed({
               status: "corrupt" as const,
@@ -5622,6 +5626,7 @@ test("Kernel ledger load retries transient errors and fails closed without runni
         partIoBackoffMs: [5, 10],
         sleep: () => Effect.void,
         kernelUsageStore: {
+          reserve: () => Effect.void,
           load: () => {
             transientAttempts += 1;
 
@@ -5671,6 +5676,120 @@ test("Kernel ledger load retries transient errors and fails closed without runni
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
+
+test("a URG chunk is reserved in the Kernel ledger first, and a lost reply leaves it there as spend", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const today = new Date().toISOString().slice(0, 10);
+
+      yield* seedSourceCensusBaseline({
+        source: "urgiis",
+        runId: "previous-urgiis",
+        publishedAt: Date.now() - 86_400_000,
+        accepted: 500,
+        sha256: "a".repeat(64),
+        yards: [{ code: "dings", accepted: 500 }],
+      });
+
+      const run = (
+        runId: string,
+        reply: { readonly status: number; readonly message: string } | "paused",
+        reserve: Effect.Effect<void, string> = Effect.void,
+      ) =>
+        Effect.gen(function* () {
+          const events: string[] = [];
+          const ledger = new Map<string, KernelUsageEvent>();
+          const save = (row: KernelUsageEvent) => ledger.set(row.id, { ...row });
+
+          const outcome = yield* runSourceDailyIngestion({
+            source: "urgiis",
+            day: today,
+            runId,
+            maxChunks: 1,
+            kernelUsageStore: {
+              load: () => Effect.succeed({ status: "missing" as const }),
+              reserve: (_source, _month, row) =>
+                reserve.pipe(
+                  Effect.andThen(
+                    Effect.sync(() => {
+                      events.push("reserve");
+                      save(row);
+                    }),
+                  ),
+                ),
+              merge: (_source, _month, rows) =>
+                Effect.sync(() => {
+                  events.push("merge");
+                  rows.forEach(save);
+                }),
+            },
+            runner: {
+              runChunk: (request) => {
+                events.push("chunk");
+                // The chunk must not mistake its own row for a lost one.
+                expect(request).toMatchObject({ sourceContext: { kernelUsage: [] } });
+
+                return reply === "paused"
+                  ? Effect.succeed({
+                      source: "urgiis",
+                      status: "paused",
+                      terminal: false,
+                      cursor: "next",
+                      pagesProcessed: 1,
+                      raw: 0,
+                      processed: 0,
+                      rejected: 0,
+                      duplicateVehicles: 0,
+                      vehicles: [],
+                      yards: [],
+                      observedVins: [],
+                      errors: [],
+                    } satisfies ChunkResponse)
+                  : Effect.fail(new ChunkRunnerError({ ...reply, transient: true }));
+              },
+            },
+          });
+
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`DELETE FROM inventory.ingestion_source_day WHERE source = 'urgiis'`;
+          const row = ledger.get(`kernel-yards:chunk:${runId}`);
+
+          return { outcome, events, billedMs: row ? (row.endedAt ?? 0) - row.startedAt : null };
+        });
+
+      const arrived = yield* run("arrived", "paused");
+      expect(arrived.events).toEqual(["reserve", "chunk", "merge"]);
+      expect(arrived.billedMs).toBe(0);
+
+      const lost = yield* run("lost", { status: 503, message: "request failed" });
+      expect(lost.events).toEqual(["reserve", "chunk", "merge"]);
+      expect(lost.billedMs).toBeGreaterThan(0);
+
+      const neverRan = yield* run("never-ran", {
+        status: 503,
+        message: "NoContainerInstanceError",
+      });
+
+      expect(neverRan.billedMs).toBe(0);
+
+      const unsaved = yield* run("unsaved", "paused", Effect.fail("R2 PUT 503"));
+      expect(unsaved.events).toEqual([]);
+      expect(unsaved.outcome.status).toBe("held");
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("the crawler recognises the Worker's row for a lost chunk", () => {
+  const { id } = KernelPendingChunk.begin("urgiis", "run", 1);
+
+  const crawler = readFileSync(
+    new URL("../../../../../../src/server/ingestion/kernel-usage-store.ts", import.meta.url),
+    "utf8",
+  );
+
+  expect(crawler).toContain(`"${id.slice(0, -"run".length)}"`);
+});
 
 test("pullapart, hollanderstores, and weberbrothers retry transient context load failures and hold without cold-refetching on persistent failure", async () => {
   await Effect.runPromise(
