@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { RuntimeContext } from "alchemy";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Cause, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import type { OpsWebhookInput } from "../telemetry/ops-webhook.ts";
+import { alertOnce } from "./alert-once.ts";
 import type { IngestionDay } from "./contracts.ts";
 import type { HandoffBucket } from "./handoff-store.ts";
 import { isCheckpointResumeError } from "./schedule.ts";
@@ -115,37 +115,16 @@ export const checkAndReportSystemicOutage = Effect.fnUntraced(function* (params:
 
     const key = systemicOutageAlertKey(params.day, errorHash);
 
-    const written = yield* params.bucket
-      .put(key, JSON.stringify({ ...data, alertedAt: params.nowMs }), {
-        httpMetadata: { contentType: "application/json" },
-        onlyIf: { etagDoesNotMatch: "*" },
-      })
-      .pipe(Effect.provide(RuntimeContext.phantom));
+    const delivered = yield* alertOnce(
+      params.bucket,
+      key,
+      JSON.stringify({ ...data, alertedAt: params.nowMs }),
+      params.emitWebhook({ event: "ingestion.systemic_outage", key: dedupKey, data }),
+    );
 
-    if (written === null) return false;
+    if (delivered) params.reportedKeys?.add(dedupKey);
 
-    const releaseClaim = params.bucket.delete
-      ? params.bucket.delete(key).pipe(Effect.provide(RuntimeContext.phantom), Effect.ignore)
-      : Effect.void;
-
-    const delivered = yield* params
-      .emitWebhook({ event: "ingestion.systemic_outage", key: dedupKey, data })
-      .pipe(
-        Effect.onInterrupt(() => releaseClaim),
-        Effect.catchCause((c) =>
-          Cause.hasInterruptsOnly(c) ? Effect.interrupt : Effect.succeed(false),
-        ),
-      );
-
-    if (delivered) {
-      params.reportedKeys?.add(dedupKey);
-
-      return true;
-    }
-
-    yield* releaseClaim;
-
-    return false;
+    return delivered;
   }).pipe(
     Effect.catchCause((cause) =>
       Cause.hasInterruptsOnly(cause)

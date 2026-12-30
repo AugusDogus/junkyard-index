@@ -397,7 +397,10 @@ export class SourceCensusRefused extends Schema.TaggedError<SourceCensusRefused>
 
 export type SaveSourceCensus = (
   identity: CensusIdentity,
-  options?: PublishSourceCensusOptions,
+  options?: PublishSourceCensusOptions & {
+    /** When the crawler gives up. A save elsewhere must have rolled back by then. */
+    readonly deadlineMs?: number;
+  },
 ) => Effect.Effect<
   typeof CensusReceipt.Type,
   Effect.Error<ReturnType<typeof publishSourceCensus>> | SourceCensusRefused,

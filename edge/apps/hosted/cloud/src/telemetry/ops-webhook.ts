@@ -59,6 +59,15 @@ export type OpsWebhookInput =
       };
     }
   | {
+      readonly event: "ingestion.save_misplaced";
+      readonly key: string;
+      readonly data: {
+        readonly day: string;
+        readonly source: string;
+        readonly problem: string;
+      };
+    }
+  | {
       readonly event: "alerts.delivery_failed";
       readonly key: string;
       readonly data: {

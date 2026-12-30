@@ -3,6 +3,7 @@ import { Clock, Duration, Effect, Option, Redacted, Ref, Result } from "effect";
 import { containerChunkRunner, type ChunkRunnerSendResult } from "./container-client.ts";
 import { containerSecretHeader } from "./container-do.ts";
 import type { IngestionDay } from "./contracts.ts";
+import { type AskSaveWorker, checkSaveWorker } from "./remote-save.ts";
 
 export const SMOKE_CONTAINER_SLOT = "smoke";
 export const SMOKE_CONTAINER_SOURCE: IngestionSource = "gopullit";
@@ -18,6 +19,7 @@ export interface IngestionSmokeDispatch {
   ) => Effect.Effect<{ readonly status: number; readonly text: string }>;
   readonly stopContainer: (slot: string) => Effect.Effect<void>;
   readonly callHttpWorker: (body: string, auth: string) => Effect.Effect<ChunkRunnerSendResult>;
+  readonly askSaveWorker: AskSaveWorker;
 }
 
 export function handleIngestionSmokeRequest(d: IngestionSmokeDispatch) {
@@ -95,7 +97,7 @@ export function handleIngestionSmokeRequest(d: IngestionSmokeDispatch) {
         return { ok: true as const, ...meta, status, chunkStatus: c.status };
       });
 
-    const [container, httpWorker] = yield* Effect.all(
+    const [container, httpWorker, saveWorker] = yield* Effect.all(
       [
         runOne(
           "Container DO",
@@ -106,15 +108,16 @@ export function handleIngestionSmokeRequest(d: IngestionSmokeDispatch) {
           d.stopContainer(SMOKE_CONTAINER_SLOT),
         ),
         runOne("HTTP Worker", SMOKE_HTTP_SOURCE, 30_000, (b) => d.callHttpWorker(b, auth)),
+        checkSaveWorker(d.askSaveWorker, d.day),
       ],
-      { concurrency: 2 },
+      { concurrency: 3 },
     );
 
-    const ok = container.ok && httpWorker.ok;
+    const ok = container.ok && httpWorker.ok && saveWorker.ok;
 
     return {
       status: ok ? (200 as const) : (503 as const),
-      body: { ok, day: d.day, container, httpWorker },
+      body: { ok, day: d.day, container, httpWorker, saveWorker },
     };
   });
 }

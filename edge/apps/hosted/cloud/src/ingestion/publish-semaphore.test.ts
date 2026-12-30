@@ -40,7 +40,7 @@ import { createVehicleObservation } from "../migrations/vehicle-observation.ts";
 import { createYardPageContexts } from "../migrations/yard-page-context.ts";
 import { runDuePass } from "../ingestion-worker.ts";
 import type { CensusVehicle, CensusYard } from "../publication/contracts.ts";
-import { seedSourceCensusBaseline } from "../publication/source.ts";
+import { publishSourceCensus, seedSourceCensusBaseline } from "../publication/source.ts";
 import {
   runSourceDailyIngestion,
   type ProgressCheckpointStore,
@@ -631,7 +631,7 @@ describe("runDuePass per-pass publishSemaphore isolation and in-pass serializati
           deps.loadUrgiisCensusSeeds,
           deps.reportProviderStatus,
           deps.checkDrain,
-          { runSource: stubRunSourceOverlap },
+          { saveCensus: publishSourceCensus, runSource: stubRunSourceOverlap },
         ).pipe(Effect.forkChild);
 
         yield* Deferred.await(passAInLock);
@@ -657,7 +657,7 @@ describe("runDuePass per-pass publishSemaphore isolation and in-pass serializati
           deps.loadUrgiisCensusSeeds,
           deps.reportProviderStatus,
           deps.checkDrain,
-          { runSource: stubRunSourceOverlap },
+          { saveCensus: publishSourceCensus, runSource: stubRunSourceOverlap },
         );
 
         expect(passBResult.status).toBe("ok");
@@ -749,7 +749,7 @@ describe("runDuePass per-pass publishSemaphore isolation and in-pass serializati
           deps.loadUrgiisCensusSeeds,
           deps.reportProviderStatus,
           deps.checkDrain,
-          { runSource: stubRunSourceInPass },
+          { saveCensus: publishSourceCensus, runSource: stubRunSourceInPass },
         ).pipe(Effect.forkChild);
 
         yield* Deferred.await(secondLaneQueued);

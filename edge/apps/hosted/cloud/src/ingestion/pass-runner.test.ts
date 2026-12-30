@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { publishSourceCensus } from "../publication/source.ts";
 import { PgliteClient } from "@effect/sql-pglite";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { reifyBoundConfigProvider } from "alchemy/Runtime";
@@ -1068,6 +1069,7 @@ describe("scheduled worker vs IngestionPassRunner DO config binding parity", () 
                 (source, state) => reportBetterStackStatus(source, state, bsFetch),
                 () => Effect.succeed(false),
                 {
+                  saveCensus: publishSourceCensus,
                   runSource: (runParams) =>
                     Effect.gen(function* () {
                       recordedSources.push({

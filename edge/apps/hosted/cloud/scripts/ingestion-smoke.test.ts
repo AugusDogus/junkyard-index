@@ -16,6 +16,13 @@ const PASSING_SMOKE_PAYLOAD = {
     status: 200,
     elapsedMs: 1420,
   },
+  saveWorker: {
+    ok: true,
+    source: "gopullit",
+    status: 200,
+    elapsedMs: 40,
+    placement: "IAD",
+  },
   httpWorker: {
     ok: true,
     source: "speedys",
@@ -35,6 +42,13 @@ const FAILING_STAGE_503 = {
     status: 503,
     elapsedMs: 85,
     error: "Container returned HTTP 503: Service not found: Stage",
+  },
+  saveWorker: {
+    ok: true,
+    source: "gopullit",
+    status: 200,
+    elapsedMs: 40,
+    placement: "IAD",
   },
   httpWorker: {
     ok: true,

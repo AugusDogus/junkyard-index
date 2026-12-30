@@ -105,7 +105,7 @@ jobs:
           JUNKYARD_OPS_WEBHOOK_SECRET: ${{ secrets.JUNKYARD_OPS_WEBHOOK_SECRET }}
         run: bun run deploy:ci deploy-ingestion
 
-      - name: Smoke check ingestion Container DO and HTTP Worker
+      - name: Smoke check ingestion Container DO, HTTP Worker and save Worker
         if: steps.changes.outputs.ingestion == 'true'
         working-directory: edge/apps/hosted/cloud
         env:

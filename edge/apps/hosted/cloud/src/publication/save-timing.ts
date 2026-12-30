@@ -62,7 +62,7 @@ export function summarize(queries: readonly Query[], totalMs: number) {
 }
 
 /** The Cloudflare location this runs in. A scheduled run can start in any of them. */
-const readColo = Effect.tryPromise(async (signal) => {
+export const readColo = Effect.tryPromise(async (signal) => {
   if (globalThis.navigator?.userAgent !== "Cloudflare-Workers") return null;
   const response = await fetch("https://www.cloudflare.com/cdn-cgi/trace", { signal });
 

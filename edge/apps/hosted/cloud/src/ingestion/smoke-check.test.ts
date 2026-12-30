@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { Effect, Option, Redacted, Schema } from "effect";
 import { ChunkRequest, IngestionDay } from "./contracts.ts";
+import { HttpClientResponse } from "effect/http";
+import type { AskSaveWorker } from "./remote-save.ts";
 import {
   handleIngestionSmokeRequest,
   SMOKE_CONTAINER_SLOT,
@@ -35,6 +37,15 @@ function makeSmokeChunkResponseJson(
   });
 }
 
+/** The save Worker refusing a run no crawl made, from beside the database. */
+const askSaveWorker: AskSaveWorker = (request) =>
+  Effect.succeed(
+    HttpClientResponse.fromWeb(
+      request,
+      Response.json({ outcome: "refused", message: "Unknown run.", colo: "IAD" }),
+    ),
+  );
+
 describe("ingestion post-deploy smoke check", () => {
   test("exercises real Container DO on dedicated smoke slot and HTTP Worker with smoke: true and always stops container", async () => {
     const containerCalls: Array<{
@@ -57,6 +68,7 @@ describe("ingestion post-deploy smoke check", () => {
     const response = await Effect.runPromise(
       handleIngestionSmokeRequest({
         day,
+        askSaveWorker,
         containerSecret: Option.some(Redacted.make("smoke-container-secret")),
         callContainer: (slotName, body, authorization) =>
           Effect.sync(() => {
@@ -101,6 +113,8 @@ describe("ingestion post-deploy smoke check", () => {
     expect(response.body.httpWorker?.placement).toBe("remote-IAD");
     expect(response.body.httpWorker?.cfRay).toBe("9a1b2c3d4e5f6789-IAD");
 
+    expect(response.body.saveWorker).toMatchObject({ ok: true, status: 200, placement: "IAD" });
+
     expect(containerCalls).toHaveLength(1);
     expect(containerCalls[0]?.slotName).toBe("smoke");
     expect(containerCalls[0]?.authorization).toBe("Bearer smoke-container-secret");
@@ -124,6 +138,7 @@ describe("ingestion post-deploy smoke check", () => {
     const response = await Effect.runPromise(
       handleIngestionSmokeRequest({
         day,
+        askSaveWorker,
         containerSecret: Option.some(Redacted.make("smoke-container-secret")),
         callContainer: () =>
           Effect.succeed({
@@ -168,6 +183,7 @@ describe("ingestion post-deploy smoke check", () => {
     const failedStatusResponse = await Effect.runPromise(
       handleIngestionSmokeRequest({
         day,
+        askSaveWorker,
         containerSecret: Option.some(Redacted.make("smoke-container-secret")),
         callContainer: (_slot, body) =>
           Effect.sync(() => {
@@ -204,6 +220,37 @@ describe("ingestion post-deploy smoke check", () => {
     expect(stoppedSlots).toEqual(["smoke"]);
   });
 
+  test("returns HTTP 503 when only the save Worker gives no clear answer", async () => {
+    const day = Schema.decodeUnknownSync(IngestionDay)("2026-12-28");
+
+    const healthy = (body: string) =>
+      Effect.sync(() => ({
+        status: 200,
+        text: makeSmokeChunkResponseJson(decodeChunkRequest(body).source),
+      }));
+
+    const response = await Effect.runPromise(
+      handleIngestionSmokeRequest({
+        day,
+        askSaveWorker: (request) =>
+          Effect.succeed(HttpClientResponse.fromWeb(request, new Response(null, { status: 500 }))),
+        containerSecret: Option.some(Redacted.make("smoke-container-secret")),
+        callContainer: (_slot, body) => healthy(body),
+        stopContainer: () => Effect.void,
+        callHttpWorker: (body) =>
+          Effect.map(healthy(body), (answer) => ({
+            ...answer,
+            runnerLabel: "HTTP worker" as const,
+          })),
+      }),
+    );
+
+    expect(response.status).toBe(503);
+    expect(response.body.container?.ok).toBe(true);
+    expect(response.body.httpWorker?.ok).toBe(true);
+    expect(response.body.saveWorker).toMatchObject({ ok: false, status: 503 });
+  });
+
   test("fails closed with HTTP 503 when INGESTION_CONTAINER_SECRET is unset", async () => {
     const day = Schema.decodeUnknownSync(IngestionDay)("2026-12-28");
     let containerInvoked = false;
@@ -212,6 +259,7 @@ describe("ingestion post-deploy smoke check", () => {
     const noSecret = await Effect.runPromise(
       handleIngestionSmokeRequest({
         day,
+        askSaveWorker,
         containerSecret: Option.none(),
         callContainer: () =>
           Effect.sync(() => {

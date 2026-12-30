@@ -87,7 +87,8 @@ import {
   buildHttpRunnerEngineFetchRequest,
   IngestionHttpRunner,
 } from "./ingestion/http-runner-worker.ts";
-import { saveBesideDatabase } from "./ingestion/remote-save.ts";
+import { type AskSaveWorker, saveBesideDatabase } from "./ingestion/remote-save.ts";
+import { reportMisplacedSave } from "./ingestion/misplaced-save.ts";
 import { CrawlSaves } from "./ingestion/save-worker.ts";
 import type { SaveSourceCensus } from "./publication/source.ts";
 import {
@@ -860,8 +861,8 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
       body: string,
       authorization: string,
     ) => Effect.Effect<RemoteEngineFetchSendResult>;
-    /** Where a save runs. Without it, in this Worker. */
-    readonly saveCensus?: SaveSourceCensus;
+    /** Where a save runs. */
+    readonly saveCensus: SaveSourceCensus;
   },
 ) {
   const baseUrl = yield* containerUrl;
@@ -1414,8 +1415,8 @@ export const createAutonomousCoordinatorDo = (
     };
     readonly publishHooks: Omit<
       Parameters<typeof publishAutonomousManifest>[0],
-      "permit" | "bucket"
-    >;
+      "permit" | "bucket" | "saveCensus"
+    > & { readonly saveCensus: SaveSourceCensus };
     readonly now?: () => Effect.Effect<number>;
     readonly leaseFactory?: Parameters<typeof createAutonomousDoRuntime>[0]["leaseFactory"];
     readonly betterStackFetch?: BetterStackFetch;
@@ -1562,13 +1563,12 @@ export default DailyIngestion.make(
     const { callHttpWorker, callHttpWorkerEngineFetch } =
       yield* bindDailyIngestionHttpRunnerEndpoints(IngestionHttpRunner);
 
-    const askSaveWorker = yield* Cloudflare.Workers.Fetch(yield* CrawlSaves).pipe(
+    const saveWorker = yield* Cloudflare.Workers.Fetch(yield* CrawlSaves).pipe(
       Effect.provide(Cloudflare.Workers.FetchBinding),
     );
 
-    const saveCensus = saveBesideDatabase((request) =>
-      askSaveWorker(request).pipe(Effect.provide(RuntimeContext.phantom)),
-    );
+    const askSaveWorker: AskSaveWorker = (request) =>
+      saveWorker(request).pipe(Effect.provide(RuntimeContext.phantom));
 
     const containerNamespace = yield* IngestionContainerRunner;
     const autoBasicNamespace = yield* AutonomousContainerBasic;
@@ -1576,6 +1576,8 @@ export default DailyIngestion.make(
     const handoffBucket = yield* Cloudflare.R2.ReadWriteBucket(handoffSnapshots).pipe(
       Effect.provide(Cloudflare.R2.ReadWriteBucketBinding),
     );
+
+    const saveCensus = saveBesideDatabase(askSaveWorker, reportMisplacedSave(handoffBucket));
 
     const saveHandoff = (snapshot: HandoffSnapshot) =>
       storeHandoffSnapshot(handoffBucket, snapshot).pipe(
@@ -2236,6 +2238,7 @@ export default DailyIngestion.make(
             callContainer,
             stopContainer,
             callHttpWorker,
+            askSaveWorker,
           });
 
           return yield* jsonRes(smokeResponse.body, smokeResponse.status);
