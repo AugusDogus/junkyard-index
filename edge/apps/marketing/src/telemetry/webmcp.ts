@@ -208,7 +208,7 @@ export function buildWebMcpTools(options: {
       name: "search_salvage_vehicles",
       title: "Search Salvage Yard Vehicles",
       description:
-        "Search live donor vehicles across 450+ u-pull-it and full-service salvage yards by year, make, model, ZIP code, radius, drivetrain, transmission, engine, or trim." +
+        "Search live donor vehicles across 400+ u-pull-it and full-service salvage yards by year, make, model, ZIP code, radius, drivetrain, transmission, engine, or trim." +
         modelHint,
       readOnlyHint: true,
       annotations: readOnly,

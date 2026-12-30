@@ -32,6 +32,9 @@ test("llms.txt advertises /mcp, WebMCP, and guide pages without naming competito
   expect(txt).toContain("https://junkyardindex.com/bounties");
   expect(txt).toContain("https://junkyardindex.com/guides/salvage-yard-arrival-alerts");
   expect(txt).toContain("https://junkyardindex.com/guides/how-to-search-junkyard-inventory");
+  expect(txt).toContain("500,000+ donor vehicles across 400+ yards");
+  expect(txt).not.toContain("497,000+");
+  expect(txt).not.toContain("450+ yards");
   expect(txt).not.toContain("/compare/");
   expect(txt).not.toMatch(/\b(?:row52|car-part(?:\.com)?)\b/iu);
 });

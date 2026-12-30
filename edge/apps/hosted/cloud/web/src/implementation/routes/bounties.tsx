@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { Option, Schema } from "effect";
 import { loadBountyBoard } from "../bounties/client.ts";
+import { bountiesHead } from "../bounties/metadata.ts";
 import { BountyBoardPage } from "../bounties/page.tsx";
 
 const BountySearch = Schema.Struct({
@@ -34,16 +35,7 @@ export const Route = createFileRoute("/bounties")({
     loadBountyBoard(
       "?" + new URLSearchParams({ status: "open", ...(deps.bounty && { bounty: deps.bounty }) }),
     ),
-  head: () => ({
-    meta: [
-      { title: "Parts-Puller Bounty Board | Junkyard Index" },
-      {
-        name: "description",
-        content:
-          "Post a salvage part bounty or earn pull bounties at local self-service yards. Every bounty automatically matches live vehicles across 459 yards.",
-      },
-    ],
-  }),
+  head: ({ match }) => bountiesHead(Object.keys(match.search).length > 0),
   component: BountiesRoute,
 });
 
