@@ -104,7 +104,7 @@ export type BountyAccount = Pick<
 >;
 
 export const bountyApiResponse = Effect.fnUntraced(function* (
-  account: BountyAccount,
+  account: Pick<BountyAccount, "readBountyBoard" | "writeBountyBoard">,
   interactiveWrites: boolean,
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;

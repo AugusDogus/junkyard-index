@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { hasContactDetails } from "./contact-details.ts";
 
 export const DEFAULT_PLATFORM_FEE_BPS = 1500;
 
@@ -70,6 +71,18 @@ export const ProofPhotoUrl = Schema.String.check(
 );
 
 const optionalShort = (max: number) => Schema.optional(Schema.Trim.check(Schema.isMaxLength(max)));
+
+/** Refuses contact details in text that others read before the payment is held. */
+const withoutContact = (field: string, reading?: Parameters<typeof hasContactDetails>[1]) =>
+  Schema.makeFilter((value: string) => !hasContactDetails(value, reading), {
+    message: `Take the contact details out of the ${field}. You see each other's details once the payment is held.`,
+  });
+
+const optionalPublic = (
+  max: number,
+  field: string,
+  reading?: Parameters<typeof hasContactDetails>[1],
+) => Schema.optional(Schema.Trim.check(Schema.isMaxLength(max), withoutContact(field, reading)));
 
 const WHOLE_VEHICLE_CORE = new Set([
   "car",
@@ -171,14 +184,19 @@ export const BountyCommand = Schema.Union([
       Schema.makeFilter((value) => !isWholeVehiclePartName(value), {
         message: WHOLE_VEHICLE_PART_ERROR,
       }),
+      withoutContact("part name"),
     ),
-    partNumber: optionalShort(80),
+    partNumber: optionalPublic(80, "part number", { partNumber: true }),
     yearMin: Schema.Int.check(Schema.isBetween({ minimum: 1950, maximum: 2030 })),
     yearMax: Schema.Int.check(Schema.isBetween({ minimum: 1950, maximum: 2030 })),
-    make: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
-    model: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
-    trim: optionalShort(80),
-    color: optionalShort(60),
+    make: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(80), withoutContact("make")),
+    model: Schema.Trim.check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(120),
+      withoutContact("model"),
+    ),
+    trim: optionalPublic(80, "trim"),
+    color: optionalPublic(60, "color"),
     referenceVin: Schema.optional(
       Schema.Trim.check(
         Schema.isPattern(/^[A-HJ-NPR-Z0-9]{11,17}$/iu, {
@@ -186,8 +204,8 @@ export const BountyCommand = Schema.Union([
         }),
       ),
     ),
-    preferredYard: optionalShort(160),
-    notes: optionalShort(1500),
+    preferredYard: optionalPublic(160, "preferred yard"),
+    notes: optionalPublic(1500, "notes"),
     destinationZip: zip,
     deliveryPreference: DeliveryPreference,
     bountyCents: Schema.Int.check(Schema.isBetween({ minimum: 2500, maximum: 500_000 })),
@@ -202,9 +220,13 @@ export const BountyCommand = Schema.Union([
     bountyId: uuid,
     offerCents: Schema.Int.check(Schema.isBetween({ minimum: 2500, maximum: 500_000 })),
     shippingCents: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 200_000 })),
-    yardName: Schema.Trim.check(Schema.isMinLength(2), Schema.isMaxLength(160)),
+    yardName: Schema.Trim.check(
+      Schema.isMinLength(2),
+      Schema.isMaxLength(160),
+      withoutContact("yard name"),
+    ),
     etaDays: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 30 })),
-    message: optionalShort(1000),
+    message: optionalPublic(1000, "note to the buyer"),
     /** Counts only when the buyer takes either. */
     deliveryMethod: Schema.optional(DeliveryMethod),
   }),

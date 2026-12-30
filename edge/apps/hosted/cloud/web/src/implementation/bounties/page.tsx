@@ -76,6 +76,7 @@ import {
 } from "./client.ts";
 import { AuthDialog } from "../auth/auth-dialog.tsx";
 import "./bounties.css";
+import { ContactNote, useContactGuard } from "./contact-guard.tsx";
 import { HandoffCard } from "./handoff-card.tsx";
 import { OfferForm } from "./offer-form.tsx";
 import { formatPullerPayout } from "./puller-payout.ts";
@@ -537,6 +538,9 @@ export function validateBountyDraft(draft: BountyDraft): readonly BountyFieldErr
   return errors;
 }
 
+const describedBy = (...ids: readonly (string | undefined)[]) =>
+  ids.filter(Boolean).join(" ") || undefined;
+
 function PostBountyDialog({
   open,
   onOpenChange,
@@ -591,6 +595,33 @@ function PostBountyDialog({
   const submitAlertRef = useRef<HTMLDivElement>(null);
   const hydratedRef = useRef(false);
 
+  const [contactAttempted, setContactAttempted] = useState(false);
+  const watch = { attempted: contactAttempted };
+
+  const partNameGuard = useContactGuard("b-part", partName, setPartName, watch);
+  const makeGuard = useContactGuard("b-make", make, setMake, watch);
+  const modelGuard = useContactGuard("b-model", model, setModel, watch);
+
+  const partNumberGuard = useContactGuard("b-partnum", partNumber, setPartNumber, {
+    ...watch,
+    partNumber: true,
+  });
+
+  const trimGuard = useContactGuard("b-trim", trim, setTrim, watch);
+  const preferredYardGuard = useContactGuard("b-yard", preferredYard, setPreferredYard, watch);
+  const notesGuard = useContactGuard("b-notes", notes, setNotes, watch);
+
+  /** In the order they appear. The last four sit under More details. */
+  const contactFields = [
+    { id: "b-part", guard: partNameGuard, more: false },
+    { id: "b-make", guard: makeGuard, more: false },
+    { id: "b-model", guard: modelGuard, more: false },
+    { id: "b-partnum", guard: partNumberGuard, more: true },
+    { id: "b-trim", guard: trimGuard, more: true },
+    { id: "b-yard", guard: preferredYardGuard, more: true },
+    { id: "b-notes", guard: notesGuard, more: true },
+  ] as const;
+
   const clearFieldError = (field: BountyFieldKey) => {
     setFieldErrors((current) => {
       if (!(field in current)) return current;
@@ -625,6 +656,7 @@ function PostBountyDialog({
     setShippingDollars(restored.shippingDollars);
     setNotes(restored.notes);
     setFieldErrors({});
+    setContactAttempted(false);
     setDetailsOpen(
       Boolean(
         restored.partNumber.trim() ||
@@ -789,6 +821,8 @@ function PostBountyDialog({
     event.preventDefault();
 
     const errors = validateBountyDraft(currentDraft);
+    const contact = contactFields.find(({ guard }) => guard.found);
+    setContactAttempted(contact !== undefined);
 
     if (errors.length > 0) {
       const nextErrors: Partial<Record<BountyFieldKey, string>> = {};
@@ -818,6 +852,19 @@ function PostBountyDialog({
     }
 
     setFieldErrors({});
+
+    if (contact) {
+      if (contact.more) setDetailsOpen(true);
+
+      window.requestAnimationFrame(() => {
+        const input = document.getElementById(contact.id);
+        input?.scrollIntoView({ block: "center" });
+        input?.focus();
+      });
+
+      return;
+    }
+
     IntentDrafts.saveBounty(currentDraft);
     onSubmit(currentDraft);
   };
@@ -853,7 +900,7 @@ function PostBountyDialog({
         </DialogHeader>
 
         <form onSubmit={submit} noValidate className="flex flex-col gap-3">
-          <div className="bounty-field">
+          <div className="bounty-field" onBlur={partNameGuard.onBlur}>
             <label htmlFor="b-part">Which part?</label>
             <input
               ref={partInputRef}
@@ -863,14 +910,20 @@ function PostBountyDialog({
               minLength={3}
               maxLength={200}
               placeholder="Driver headlight, tailgate, alternator"
-              aria-describedby={fieldErrors.partName ? "b-part-error b-part-help" : "b-part-help"}
-              aria-invalid={fieldErrors.partName !== undefined || undefined}
+              aria-describedby={describedBy(
+                partNameGuard.field["aria-describedby"],
+                fieldErrors.partName ? "b-part-error b-part-help" : "b-part-help",
+              )}
+              aria-invalid={
+                fieldErrors.partName !== undefined || partNameGuard.field["aria-invalid"]
+              }
               value={partName}
               onChange={(e) => {
                 setPartName(e.target.value);
                 clearFieldError("partName");
               }}
             />
+            <ContactNote guard={partNameGuard} audience="request" />
             {fieldErrors.partName && (
               <p id="b-part-error" className="text-destructive text-xs font-medium">
                 {fieldErrors.partName}
@@ -881,7 +934,7 @@ function PostBountyDialog({
             </p>
           </div>
 
-          <div className="bounty-field">
+          <div className="bounty-field" onBlur={makeGuard.onBlur}>
             <label htmlFor="b-make">Make</label>
             <input
               ref={makeInputRef}
@@ -889,14 +942,18 @@ function PostBountyDialog({
               className="bounties-input"
               required
               placeholder="Ford, Honda, Toyota"
-              aria-describedby={fieldErrors.make ? "b-make-error" : undefined}
-              aria-invalid={fieldErrors.make !== undefined || undefined}
+              aria-describedby={describedBy(
+                makeGuard.field["aria-describedby"],
+                fieldErrors.make ? "b-make-error" : undefined,
+              )}
+              aria-invalid={fieldErrors.make !== undefined || makeGuard.field["aria-invalid"]}
               value={make}
               onChange={(e) => {
                 setMake(e.target.value);
                 clearFieldError("make");
               }}
             />
+            <ContactNote guard={makeGuard} audience="request" />
             {fieldErrors.make && (
               <p id="b-make-error" className="text-destructive text-xs font-medium">
                 {fieldErrors.make}
@@ -904,7 +961,7 @@ function PostBountyDialog({
             )}
           </div>
 
-          <div className="bounty-field">
+          <div className="bounty-field" onBlur={modelGuard.onBlur}>
             <label htmlFor="b-model">Model</label>
             <input
               ref={modelInputRef}
@@ -912,14 +969,18 @@ function PostBountyDialog({
               className="bounties-input"
               required
               placeholder="F-150, Civic, Tacoma"
-              aria-describedby={fieldErrors.model ? "b-model-error" : undefined}
-              aria-invalid={fieldErrors.model !== undefined || undefined}
+              aria-describedby={describedBy(
+                modelGuard.field["aria-describedby"],
+                fieldErrors.model ? "b-model-error" : undefined,
+              )}
+              aria-invalid={fieldErrors.model !== undefined || modelGuard.field["aria-invalid"]}
               value={model}
               onChange={(e) => {
                 setModel(e.target.value);
                 clearFieldError("model");
               }}
             />
+            <ContactNote guard={modelGuard} audience="request" />
             {fieldErrors.model && (
               <p id="b-model-error" className="text-destructive text-xs font-medium">
                 {fieldErrors.model}
@@ -1141,7 +1202,7 @@ function PostBountyDialog({
             </summary>
 
             <div className="mt-2.5 flex flex-col gap-3">
-              <div className="bounty-field">
+              <div className="bounty-field" onBlur={partNumberGuard.onBlur}>
                 <label htmlFor="b-partnum">OEM part number</label>
                 <input
                   id="b-partnum"
@@ -1150,10 +1211,12 @@ function PostBountyDialog({
                   placeholder="63117419633"
                   value={partNumber}
                   onChange={(e) => setPartNumber(e.target.value)}
+                  {...partNumberGuard.field}
                 />
+                <ContactNote guard={partNumberGuard} audience="request" />
               </div>
 
-              <div className="bounty-field">
+              <div className="bounty-field" onBlur={trimGuard.onBlur}>
                 <label htmlFor="b-trim">Trim</label>
                 <input
                   id="b-trim"
@@ -1161,7 +1224,9 @@ function PostBountyDialog({
                   placeholder="M Sport, King Ranch"
                   value={trim}
                   onChange={(e) => setTrim(e.target.value)}
+                  {...trimGuard.field}
                 />
+                <ContactNote guard={trimGuard} audience="request" />
               </div>
 
               <div className="bounty-field">
@@ -1187,7 +1252,7 @@ function PostBountyDialog({
                 )}
               </div>
 
-              <div className="bounty-field">
+              <div className="bounty-field" onBlur={preferredYardGuard.onBlur}>
                 <label htmlFor="b-yard">Preferred yard</label>
                 <input
                   id="b-yard"
@@ -1196,10 +1261,12 @@ function PostBountyDialog({
                   placeholder="Pick-n-Pull Austin"
                   value={preferredYard}
                   onChange={(e) => setPreferredYard(e.target.value)}
+                  {...preferredYardGuard.field}
                 />
+                <ContactNote guard={preferredYardGuard} audience="request" />
               </div>
 
-              <div className="bounty-field">
+              <div className="bounty-field" onBlur={notesGuard.onBlur}>
                 <label htmlFor="b-notes">Condition, connector, or color notes</label>
                 <textarea
                   id="b-notes"
@@ -1209,7 +1276,9 @@ function PostBountyDialog({
                   placeholder="No broken tabs, include pigtail if intact"
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
+                  {...notesGuard.field}
                 />
+                <ContactNote guard={notesGuard} audience="request" />
               </div>
             </div>
           </details>
