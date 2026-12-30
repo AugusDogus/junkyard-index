@@ -4,6 +4,7 @@ import {
   VehicleResult,
   YardService,
   documentedOverride,
+  inventoryVinWithCheckDigit,
   type IngestionDay as EngineIngestionDay,
   type SourceDefinition,
   type YardDefinition,
@@ -41,6 +42,7 @@ import { createSearchVisibility } from "../migrations/search-visibility.ts";
 import { createSourceCensus } from "../migrations/source-census.ts";
 import { createSourcePause } from "../migrations/source-pause.ts";
 import { createVehicleObservation } from "../migrations/vehicle-observation.ts";
+import { seedPaulthinCensusBaseline } from "../migrations/paulthin-census-baseline.ts";
 import { createYardPageContexts } from "../migrations/yard-page-context.ts";
 import { seedSourceCensusBaseline } from "../publication/baseline.ts";
 import type { CensusVehicle, CensusYard } from "../publication/contracts.ts";
@@ -4845,5 +4847,173 @@ describe("First live cutover group (alshned, rustyhook, calton)", () => {
         }
       }).pipe(Effect.provide(PgliteClient.layer({}))),
     );
+  }, 30_000);
+
+  test("paulthin seeds via migration 81, runs pure-HTTP /engine/fetch + vPIC through runDuePass into PGlite, leaves no R2 parts, and is a no-op on a second pass", async () => {
+    const PAULTHIN_SEARCH_URL = "https://paulthin.hollanderstores.com/VehicleDealerSearch";
+    const VPIC_URL = "https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVINValuesBatch/";
+    const nativeVin = "5TDZA22C26S539670";
+    const blankMakeVin = "1C6RR7FG6DS613588";
+
+    const syntheticCheckDigitVin = (prefix8: string, suffix8: string): string => {
+      for (const check of "0123456789X") {
+        const candidate = `${prefix8}${check}${suffix8}`;
+
+        if (inventoryVinWithCheckDigit(candidate, "") === candidate) return candidate;
+      }
+
+      throw new Error(`No valid ISO 3779 check digit for ${prefix8}_${suffix8}.`);
+    };
+
+    // 620 valid VINs clear both the 332 floor and the 60% first-publish guard against the 998 baseline.
+    const cards: string[] = [
+      `<div class="individualPartHolder"><div class="partImageHolder"><div><span> &#39;06 TOYOTA SIENNA </span></div><div class="imageHolder"><img src="https://d1vnbry5hm94g5.cloudfront.net/7B/N6/C2/Q2/P-T.jpg" /></div><ul><li>VIN ${nativeVin}</li></ul><ul><li>Stock# R5210</li></ul><div class="linkHolder"><a href="/VehicleDealerShowParts/8568/73139385">View Parts</a></div></div></div>`,
+      `<div class="individualPartHolder"><div class="partImageHolder"><div><span> &#39;13  RAM1500 </span></div><div class="imageHolder"><img src="/Images/ImageNotAvailable_lessOld.png" /></div><ul><li>VIN ${blankMakeVin}</li></ul><ul><li>Stock# R5200</li></ul><div class="linkHolder"><a href="/VehicleDealerShowParts/8568/73135059">View Parts</a></div></div></div>`,
+    ];
+
+    for (let i = cards.length; i < 620; i += 1) {
+      const vin = syntheticCheckDigitVin("5TDZA22C", `6S${String(540000 + i)}`);
+      cards.push(
+        `<div class="individualPartHolder"><div class="partImageHolder"><div><span> &#39;06 TOYOTA SIENNA </span></div><div class="imageHolder"><img src="https://d1vnbry5hm94g5.cloudfront.net/7B/N6/C2/Q2/P-T.jpg" /></div><ul><li>VIN ${vin}</li></ul><ul><li>Stock# R${String(6000 + i)}</li></ul><div class="linkHolder"><a href="/VehicleDealerShowParts/8568/${73000000 + i}">View Parts</a></div></div></div>`,
+      );
+    }
+
+    const cardHtml = `<!doctype html><html><body><a href="/" class="hpdcLogo">Paul&#39;s Auto Yard TH</a><p>Showing ${cards.length} Vehicles in Inventory</p>${cards.join("\n")}</body></html>`;
+
+    const vpicJson = JSON.stringify({
+      Count: 1,
+      Results: [{ VIN: blankMakeVin, Make: "RAM", ErrorCode: "0" }],
+    });
+
+    const httpFetchUrls: string[] = [];
+    const containerCalls: string[] = [];
+    const legacyCalls: string[] = [];
+    const r2 = createMemoryR2Bucket();
+    const db = PgliteClient.layer({});
+
+    const configLayer = ConfigProvider.layer(
+      ConfigProvider.fromUnknown({
+        INGESTION_CONTAINER_SECRET: "test-secret",
+        INGESTION_ENABLED_SOURCES: "paulthin",
+      }),
+    );
+
+    const runPass = (dbLayer: Layer.Layer<SqlClient.SqlClient>, day: typeof IngestionDay.Type) =>
+      runDuePass(
+        { day, requestedSources: ["paulthin"], republish: false },
+        dbLayer,
+        () => {
+          legacyCalls.push("http");
+
+          return Effect.succeed({ status: 500, text: "paulthin must not use legacy http" });
+        },
+        () => {
+          legacyCalls.push("container");
+
+          return Effect.succeed({ status: 500, text: "paulthin must not use legacy container" });
+        },
+        () => Effect.void,
+        () => Effect.void,
+        () => Effect.void,
+        () => Effect.succeed(true),
+        () => Effect.succeed({ status: "missing" as const }),
+        (source) => createSourceProgressStore(r2.bucket, source),
+        { load: () => Effect.succeed({ status: "missing" as const }), save: () => Effect.void },
+        { load: () => Effect.succeed({ status: "missing" as const }), merge: () => Effect.void },
+        { load: () => Effect.succeed([]), merge: () => Effect.void },
+        { load: () => Effect.succeed({ status: "missing" as const }), merge: () => Effect.void },
+        { load: () => Effect.succeed({}), save: () => Effect.void },
+        () => Effect.succeed({}),
+        () => Effect.void,
+        () => Effect.succeed(false),
+        {
+          saveCensus: publishSourceCensus,
+          engineBucket: r2.bucket,
+          callContainerHealth: (slotName) => {
+            containerCalls.push(`health:${slotName}`);
+
+            return Effect.succeed({ status: 500, text: "paulthin must not warm container" });
+          },
+          callContainerEngineFetch: (slotName) => {
+            containerCalls.push(`fetch:${slotName}`);
+
+            return Effect.succeed({ status: 500, text: "paulthin must not use container" });
+          },
+          callHttpWorkerEngineFetch: (body) => {
+            const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+            httpFetchUrls.push(req.url);
+            const isVpic = req.url === VPIC_URL;
+            const respBody = isVpic ? vpicJson : cardHtml;
+
+            const contentType = isVpic
+              ? "application/json; charset=utf-8"
+              : "text/html; charset=utf-8";
+
+            return Effect.succeed({
+              status: 200,
+              text: JSON.stringify({
+                ok: true,
+                status: 200,
+                finalUrl: req.url,
+                headers: { "content-type": contentType },
+                setCookies: [],
+                body: respBody,
+                bodyEncoding: "utf8",
+                bytes: Buffer.byteLength(respBody),
+              }),
+            });
+          },
+        },
+      );
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        yield* seedPaulthinCensusBaseline;
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+        const firstPass = yield* runPass(dbLayer, "2026-12-30");
+        const secondPass = yield* runPass(dbLayer, "2026-12-30");
+
+        const [countRow] = yield* sql<{ readonly total: number }>`
+          SELECT count(*)::int AS total FROM inventory.vehicle
+          WHERE source = 'paulthin' AND missing_since_at IS NULL`;
+
+        const [decodedRow] = yield* sql<{
+          readonly make: string;
+          readonly model: string;
+          readonly location_code: string;
+        }>`
+          SELECT make, model, location_code FROM inventory.vehicle
+          WHERE source = 'paulthin' AND vin = ${blankMakeVin}`;
+
+        return {
+          firstPass,
+          secondPass,
+          total: countRow?.total ?? 0,
+          decodedRow,
+          r2Keys: r2.keys(),
+        };
+      }).pipe(Effect.provide(Layer.mergeAll(db, configLayer))),
+    );
+
+    const firstOutcome = result.firstPass.outcomes.find((o) => o.source === "paulthin");
+    expect(firstOutcome?.status).toBe("published");
+    expect(firstOutcome?.accepted).toBe(620);
+    expect(result.secondPass.dueCount).toBe(0);
+    expect(result.secondPass.outcomes).toEqual([]);
+    expect(result.total).toBe(620);
+    expect(result.decodedRow).toEqual({
+      make: "Ram",
+      model: "RAM1500",
+      location_code: "terrehaute",
+    });
+    expect(result.r2Keys.filter((k) => k.startsWith("engine-parts/2026-12-30/paulthin/"))).toEqual(
+      [],
+    );
+    expect(legacyCalls).toEqual([]);
+    expect(containerCalls).toEqual([]);
+    expect(httpFetchUrls).toEqual([PAULTHIN_SEARCH_URL, VPIC_URL]);
   }, 30_000);
 });
