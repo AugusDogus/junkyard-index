@@ -191,7 +191,7 @@ The 200 new vPIC POSTs covered 9,975 unique check-digit-valid VINs with missing 
 
 ## Paul's Auto Yard: nine Indiana locations
 
-Paul's is one business with nine separately registered physical locations. Its own [inventory page](https://www.paulsautosalvage.com/used-auto-parts-inventory) links each of these tenants. The legacy AutoRecycler inventory stopped updating in October 2025. No old AutoRecycler arrival dates are copied: Hollander publishes no arrival date, and `availableDate` stays null.
+Paul's is one business with nine separately registered physical locations in the legacy `hollanderstores` batch. A tenth linked Hollander storefront, Paul's Auto Yard - Terre Haute (`paulthin` / tenant `8568`, `2701 N 25th St, Terre Haute, IN 47804`), runs directly on the unified crawler engine (`edge/packages/crawlers/src/sources/paulthin.ts`). Its own [inventory page](https://www.paulsautosalvage.com/used-auto-parts-inventory) links each of these tenants. The legacy AutoRecycler inventory stopped updating in October 2025. No old AutoRecycler arrival dates are copied: Hollander publishes no arrival date, and `availableDate` stays null.
 
 These nine rosters publish 10,010 records: 9,673 accepted and 337 rejected. Each location independently satisfies the existing VIN, complete-enumeration, 10% rejection, accepted-floor, duplicate, and opening/closing drift guards. The complete source now accepts 40,870 vehicles across 35 locations. Every Paul's location has the shared operator `Paul's Auto Yard`, a distinct location name, its own tenant-bound vehicle links, street address and coordinates.
 
