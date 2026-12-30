@@ -87,6 +87,9 @@ import {
   buildHttpRunnerEngineFetchRequest,
   IngestionHttpRunner,
 } from "./ingestion/http-runner-worker.ts";
+import { saveBesideDatabase } from "./ingestion/remote-save.ts";
+import { CrawlSaves } from "./ingestion/save-worker.ts";
+import type { SaveSourceCensus } from "./publication/source.ts";
 import {
   loadEnginePriorRunSnapshot,
   PriorRunSnapshotLoadError,
@@ -857,6 +860,8 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
       body: string,
       authorization: string,
     ) => Effect.Effect<RemoteEngineFetchSendResult>;
+    /** Where a save runs. Without it, in this Worker. */
+    readonly saveCensus?: SaveSourceCensus;
   },
 ) {
   const baseUrl = yield* containerUrl;
@@ -1168,6 +1173,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                           loadSourceCrawlContextData(source).pipe(Effect.provide(database)),
                       }),
                   resumeDays: RESUME_DAYS[source] ?? 0,
+                  ...(options?.saveCensus ? { saveCensus: options.saveCensus } : undefined),
                   withPublishLock,
                   shouldDrain,
                   ...(recordingSources.has(source) ? { recordingEnabled: true } : undefined),
@@ -1556,6 +1562,14 @@ export default DailyIngestion.make(
     const { callHttpWorker, callHttpWorkerEngineFetch } =
       yield* bindDailyIngestionHttpRunnerEndpoints(IngestionHttpRunner);
 
+    const askSaveWorker = yield* Cloudflare.Workers.Fetch(yield* CrawlSaves).pipe(
+      Effect.provide(Cloudflare.Workers.FetchBinding),
+    );
+
+    const saveCensus = saveBesideDatabase((request) =>
+      askSaveWorker(request).pipe(Effect.provide(RuntimeContext.phantom)),
+    );
+
     const containerNamespace = yield* IngestionContainerRunner;
     const autoBasicNamespace = yield* AutonomousContainerBasic;
 
@@ -1801,6 +1815,7 @@ export default DailyIngestion.make(
               database,
               autoSlotFor,
               publishHooks: {
+                saveCensus,
                 checkpointStateStore,
                 kernelUsageStore,
                 autorecyclerOrgGeoStore,
@@ -1862,6 +1877,7 @@ export default DailyIngestion.make(
           callContainerEngineFetch,
           callContainerHealth,
           callHttpWorkerEngineFetch,
+          saveCensus,
         },
       );
 

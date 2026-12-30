@@ -36,7 +36,7 @@ export {
 
 const natural = Schema.Natural.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER));
 
-const receipt = Schema.Struct({
+export const CensusReceipt = Schema.Struct({
   ...CensusIdentity.fields,
   accepted: natural,
   observed: natural,
@@ -95,7 +95,7 @@ const saveSourceCensus = Effect.fnUntraced(function* (
           yield* sql`SELECT set_config('lock_timeout', ${previousLockTimeout ?? "0"}, true)`;
         }
 
-        return yield* Schema.decodeUnknownEffect(receipt)(existing);
+        return yield* Schema.decodeUnknownEffect(CensusReceipt)(existing);
       }
 
       const { source, day, runId } = identity;
@@ -384,3 +384,22 @@ export const publishSourceCensus = (
   identity: CensusIdentity,
   options?: PublishSourceCensusOptions,
 ) => withSaveTiming(identity.source, saveSourceCensus(identity, options));
+
+/** A save that ran elsewhere and was refused. Its message is the refusal as text. */
+export class SourceCensusRefused extends Schema.TaggedError<SourceCensusRefused>()(
+  "SourceCensusRefused",
+  { message: Schema.String },
+) {
+  override toString() {
+    return this.message;
+  }
+}
+
+export type SaveSourceCensus = (
+  identity: CensusIdentity,
+  options?: PublishSourceCensusOptions,
+) => Effect.Effect<
+  typeof CensusReceipt.Type,
+  Effect.Error<ReturnType<typeof publishSourceCensus>> | SourceCensusRefused,
+  SqlClient.SqlClient
+>;

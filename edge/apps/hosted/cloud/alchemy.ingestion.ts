@@ -8,6 +8,7 @@ import {
   IngestionHttpRunner,
   IngestionHttpRunnerLive,
 } from "./src/ingestion/http-runner-worker.ts";
+import CrawlSavesLive, { CrawlSaves } from "./src/ingestion/save-worker.ts";
 import {
   assertPhotoStoreConfigured,
   assertPreviewSafeEnv,
@@ -24,8 +25,11 @@ export default Alchemy.Stack(
 
     yield* databaseConnection;
     yield* IngestionHttpRunner;
+    yield* CrawlSaves;
     const dailyIngestion = yield* DailyIngestion;
 
     return { workerUrl: dailyIngestion.url };
-  }).pipe(Effect.provide(Layer.mergeAll(DailyIngestionLive, IngestionHttpRunnerLive))),
+  }).pipe(
+    Effect.provide(Layer.mergeAll(DailyIngestionLive, IngestionHttpRunnerLive, CrawlSavesLive)),
+  ),
 );

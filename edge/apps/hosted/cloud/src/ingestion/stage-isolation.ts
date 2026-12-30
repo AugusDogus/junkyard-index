@@ -3,6 +3,7 @@ import { Config, Effect, Option, Schema } from "effect";
 
 const DAILY_WORKER = "junkyard-index-daily-ingestion";
 const HTTP_RUNNER = "junkyard-index-ingestion-http-runner";
+const SAVE_WORKER = "junkyard-index-ingestion-save";
 const CONTAINER_REPO = "junkyard-index-ingestion";
 
 export interface IngestionStageConfig {
@@ -10,6 +11,7 @@ export interface IngestionStageConfig {
   readonly stage: string;
   readonly dailyIngestionWorkerName: string;
   readonly httpRunnerWorkerName: string;
+  readonly saveWorkerName: string;
   readonly containerRepository: string;
   readonly handoffBucketName: string | undefined;
   readonly cronEnabled: boolean;
@@ -44,6 +46,7 @@ export function parseIngestionStage(
     stage,
     dailyIngestionWorkerName: `${DAILY_WORKER}${suffix}`,
     httpRunnerWorkerName: `${HTTP_RUNNER}${suffix}`,
+    saveWorkerName: `${SAVE_WORKER}${suffix}`,
     containerRepository: `${CONTAINER_REPO}${suffix}`,
     handoffBucketName:
       kind === "production" ? undefined : `junkyard-index-ingestion-handoff-${stage}`,
