@@ -70,7 +70,14 @@ export type KernelEgress = "direct" | "stealthProxy";
 export interface KernelBrowserProfile {
   readonly mode: KernelBrowserMode;
   readonly egress: KernelEgress;
+  /** Shows sites Kernel's own macOS Chrome instead of its Linux one. Needs
+   * `headful`, and pages must keep the browser's user agent. */
+  readonly identity?: "macos";
+  /** Idle seconds before Kernel deletes it, when not the chunk default. */
+  readonly idleSeconds?: number;
 }
+
+type KernelRequest = (url: string, init: RequestInit) => Promise<Response>;
 
 /** Every source not in `KERNEL_BROWSER_PROFILES`. The stealth proxy returned
  * 502s and in-page network errors on Northwest (November 23, 2026). */
@@ -128,7 +135,7 @@ const ERROR_BODY_PREFIX_CHARS = 500;
 
 /** A Kernel API request that did not succeed. */
 export class KernelApiError extends Data.TaggedError("KernelApiError")<{
-  operation: "create" | "delete" | "install crawl fence";
+  operation: "create" | "delete" | "install crawl fence" | "execute";
   status: number;
   /** Kernel's error `code`, such as `org_limit_exceeded`, when it sent one. */
   code: string | null;
@@ -179,6 +186,11 @@ async function apiError(
 const CreatedSchema = z.object({
   session_id: z.string().min(1),
   cdp_ws_url: z.string().url(),
+});
+
+const ExecutedSchema = z.object({
+  success: z.boolean(),
+  result: z.unknown(),
 });
 
 /** What callers use of a created browser. */
@@ -252,7 +264,7 @@ export const KernelSessions = {
   create: async (
     apiKey: string,
     profile: KernelBrowserProfile,
-    request: typeof fetch = fetch,
+    request: KernelRequest = fetch,
   ): Promise<SessionHandle> => {
     const blocked = protectedCrawlHosts();
     const response = await request(KERNEL_API + "/browsers", {
@@ -262,10 +274,20 @@ export const KernelSessions = {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        stealth: true,
+        ...(profile.identity
+          ? {
+              fingerprint: { os: profile.identity },
+              challenge_handling: { enabled: true },
+              proxy: { mode: profile.egress === "direct" ? "direct" : "auto" },
+            }
+          : {
+              stealth: true,
+              ...(profile.egress === "direct"
+                ? { proxy: { mode: "direct" } }
+                : {}),
+            }),
         headless: profile.mode === "headless",
-        timeout_seconds: KERNEL_SESSION_TIMEOUT_SECONDS,
-        ...(profile.egress === "direct" ? { proxy: { mode: "direct" } } : {}),
+        timeout_seconds: profile.idleSeconds ?? KERNEL_SESSION_TIMEOUT_SECONDS,
       }),
       signal: AbortSignal.timeout(KERNEL_REQUEST_TIMEOUT_MS),
     });
@@ -303,12 +325,50 @@ export const KernelSessions = {
     return { id: created.session_id, wsEndpoint: created.cdp_ws_url };
   },
 
+  /** Runs Playwright `code` beside the browser, in the tab named `tab`, and
+   * returns its result. Calls for one tab run in order, other tabs meanwhile.
+   * Null when the code itself failed. */
+  execute: async (
+    apiKey: string,
+    id: string,
+    run: {
+      readonly code: string;
+      readonly tab: string;
+      readonly seconds: number;
+      readonly signal: AbortSignal;
+    },
+    request: KernelRequest = fetch,
+  ): Promise<{ readonly result: unknown } | null> => {
+    const response = await request(
+      `${KERNEL_API}/browsers/${encodeURIComponent(id)}/playwright/execute`,
+      {
+        method: "POST",
+        headers: {
+          ...authorization(apiKey),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          code: run.code,
+          executor: run.tab,
+          timeout_sec: run.seconds,
+        }),
+        signal: AbortSignal.any([
+          run.signal,
+          AbortSignal.timeout((run.seconds + 10) * 1_000),
+        ]),
+      },
+    );
+    if (!response.ok) throw await apiError("execute", response);
+    const executed = ExecutedSchema.parse(await response.json());
+    return executed.success ? { result: executed.result } : null;
+  },
+
   /** Deletes a browser, ending its billing. A browser Kernel no longer has
    * (HTTP 404) is already deleted. */
   stop: async (
     apiKey: string,
     id: string,
-    request: typeof fetch = fetch,
+    request: KernelRequest = fetch,
   ): Promise<void> => {
     const response = await request(
       `${KERNEL_API}/browsers/${encodeURIComponent(id)}`,
