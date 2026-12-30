@@ -471,7 +471,17 @@ test("escrow store enforces full Stripe Connect lifecycle and funded cancellatio
       yield* mutateBounty(
         "buyer-1",
         "Rob M.",
-        { action: "accept_offer", bountyId: created.id, offerId: offer.id },
+        {
+          action: "accept_offer",
+          bountyId: created.id,
+          offerId: offer.id,
+          seenOffer: {
+            offerCents: 20_000,
+            shippingCents: 5000,
+            deliveryMethod: "ship",
+            etaDays: 2,
+          },
+        },
         geo,
       );
 
@@ -582,7 +592,17 @@ test("escrow store enforces full Stripe Connect lifecycle and funded cancellatio
       yield* mutateBounty(
         "buyer-1",
         "Rob M.",
-        { action: "accept_offer", bountyId: b2.id, offerId: o2.id },
+        {
+          action: "accept_offer",
+          bountyId: b2.id,
+          offerId: o2.id,
+          seenOffer: {
+            offerCents: 10_000,
+            shippingCents: 2000,
+            deliveryMethod: "ship",
+            etaDays: 2,
+          },
+        },
         geo,
       );
       yield* prepareEscrowCheckout("buyer-1", b2.id);

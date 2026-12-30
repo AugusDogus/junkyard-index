@@ -370,7 +370,17 @@ function runActionEffect(
 
       const res = yield* executeBountyCommand(
         BUYER,
-        { action: "accept_offer", bountyId, offerId },
+        {
+          action: "accept_offer",
+          bountyId,
+          offerId,
+          seenOffer: {
+            offerCents: action.puller === "puller-1" ? 19_000 : 18_000,
+            shippingCents: 3_500,
+            deliveryMethod: "ship",
+            etaDays: 2,
+          },
+        },
         stubZip,
       );
 

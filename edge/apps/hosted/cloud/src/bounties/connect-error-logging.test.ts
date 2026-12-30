@@ -889,7 +889,17 @@ test("single-flight pending onboarding claim blocks concurrent requests and is n
       yield* mutateBounty(
         buyer.id,
         "Rob B.",
-        { action: "accept_offer", bountyId: created.id, offerId: offer.id },
+        {
+          action: "accept_offer",
+          bountyId: created.id,
+          offerId: offer.id,
+          seenOffer: {
+            offerCents: 15_000,
+            shippingCents: 2500,
+            deliveryMethod: "ship",
+            etaDays: 2,
+          },
+        },
         stubGeo,
       );
       yield* prepareEscrowCheckout(buyer.id, created.id);
@@ -1379,7 +1389,17 @@ test("startBountyEscrowCheckout logs safe Stripe diagnostics and reports to Sent
       yield* mutateBounty(
         buyer.id,
         "Rob B.",
-        { action: "accept_offer", bountyId: created.id, offerId: offer.id },
+        {
+          action: "accept_offer",
+          bountyId: created.id,
+          offerId: offer.id,
+          seenOffer: {
+            offerCents: 20_000,
+            shippingCents: 3500,
+            deliveryMethod: "ship",
+            etaDays: 2,
+          },
+        },
         stubGeo,
       );
 
@@ -1507,7 +1527,17 @@ test("releaseBountyPayout logs safe Stripe diagnostics and reports to Sentry whi
       yield* mutateBounty(
         buyer.id,
         "Rob B.",
-        { action: "accept_offer", bountyId: created.id, offerId: offer.id },
+        {
+          action: "accept_offer",
+          bountyId: created.id,
+          offerId: offer.id,
+          seenOffer: {
+            offerCents: 20_000,
+            shippingCents: 3500,
+            deliveryMethod: "ship",
+            etaDays: 2,
+          },
+        },
         stubGeo,
       );
       yield* prepareEscrowCheckout(buyer.id, created.id);
@@ -1753,7 +1783,17 @@ test("receiveBountyStripeWebhook verifies dual secrets, handles Connect account.
       yield* mutateBounty(
         buyer.id,
         "Rob B.",
-        { action: "accept_offer", bountyId: created.id, offerId: offer.id },
+        {
+          action: "accept_offer",
+          bountyId: created.id,
+          offerId: offer.id,
+          seenOffer: {
+            offerCents: 10_000,
+            shippingCents: 2000,
+            deliveryMethod: "ship",
+            etaDays: 2,
+          },
+        },
         stubGeo,
       );
       yield* prepareEscrowCheckout(buyer.id, created.id);

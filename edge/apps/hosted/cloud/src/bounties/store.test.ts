@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { PgliteClient } from "@effect/sql-pglite";
-import { BountyCommand } from "@junkyard-index/hosted-cloud-web/bounties";
+import { BountyCommand, type OfferTerms } from "@junkyard-index/hosted-cloud-web/bounties";
 import { PublishedVehicle, type VinDecode } from "@junkyard-index/inventory/published-vehicle";
 import { vehicleSelection } from "@junkyard-index/search";
 import { createYardPoints } from "@junkyard-index/search/yard-point";
@@ -188,6 +188,7 @@ test("full bounty lifecycle matches live donor vehicles and enforces role state 
         action: "accept_offer",
         bountyId: created.id,
         offerId,
+        seenOffer: { offerCents: 24_000, shippingCents: 3_500, deliveryMethod: "ship", etaDays: 2 },
       });
 
       expect(accepted.status).toBe("claimed");
@@ -239,6 +240,108 @@ test("full bounty lifecycle matches live donor vehicles and enforces role state 
     }).pipe(Effect.provide(PgliteClient.layer())),
   );
 }, 30_000);
+
+test("an offer the puller edited is accepted only on the terms the buyer saw", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* createInventory;
+      yield* createSearch;
+      yield* createYardPoints;
+      yield* createAuth;
+      yield* createBountyBoard;
+      yield* addOfferDeliveryMethod;
+      yield* createBountyProblems;
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* sql`INSERT INTO auth."user" (id, name, email, email_verified, created_at, updated_at)
+        VALUES ('buyer-1', 'Rob Buyer', 'rob@example.invalid', true, now(), now()),
+          ('puller-1', 'Sam Puller', 'sam@example.invalid', true, now(), now())`;
+
+      const { id: bountyId } = yield* mutateBounty(
+        "buyer-1",
+        "Rob B.",
+        {
+          action: "create_bounty",
+          partName: "Headlight",
+          yearMin: 2016,
+          yearMax: 2018,
+          make: "BMW",
+          model: "330i",
+          destinationZip: "78701",
+          deliveryPreference: "either",
+          bountyCents: 12_000,
+          shippingCents: 2500,
+        },
+        () => Effect.succeed(null),
+      );
+
+      const seen = {
+        offerCents: 12_000,
+        shippingCents: 2500,
+        deliveryMethod: "ship",
+        etaDays: 2,
+      } as const;
+
+      const offer = Effect.fnUntraced(function* (terms: OfferTerms) {
+        yield* mutateBounty("puller-1", "Sam P.", {
+          action: "submit_offer",
+          bountyId,
+          yardName: "Test Yard",
+          ...terms,
+        });
+
+        const [row] = yield* sql<{ id: string }>`SELECT id::text AS id FROM bounties.offer`;
+
+        return row?.id ?? "";
+      });
+
+      const accept = (offerId: string, seenOffer?: OfferTerms) =>
+        mutateBounty("buyer-1", "Rob B.", {
+          action: "accept_offer",
+          bountyId,
+          offerId,
+          seenOffer,
+        });
+
+      const offerId = yield* offer(seen);
+
+      for (const edited of [
+        { ...seen, offerCents: 40_000 },
+        { ...seen, shippingCents: 9000 },
+        { ...seen, etaDays: 20 },
+        { ...seen, deliveryMethod: "pickup", shippingCents: 0 },
+      ] as const) {
+        expect(yield* offer(edited)).toBe(offerId);
+
+        expect(yield* accept(offerId, seen).pipe(Effect.flip)).toMatchObject({
+          status: 409,
+          message: expect.stringContaining("The puller just changed this offer"),
+        });
+      }
+
+      // A page from before the release says nothing about what it showed.
+      expect(yield* accept(offerId).pipe(Effect.flip)).toMatchObject({
+        status: 409,
+        message: expect.stringContaining("Refresh it"),
+      });
+
+      expect(yield* sql`SELECT status, bounty_cents FROM bounties.bounty`).toEqual([
+        { status: "open", bounty_cents: 12_000 },
+      ]);
+
+      const latest = { ...seen, offerCents: 15_000 };
+      yield* offer(latest);
+      yield* accept(offerId, latest);
+
+      expect(
+        yield* sql`SELECT status, bounty_cents, shipping_cents, platform_fee_cents
+          FROM bounties.bounty`,
+      ).toEqual([
+        { status: "claimed", bounty_cents: 15_000, shipping_cents: 2500, platform_fee_cents: 2250 },
+      ]);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+});
 
 test("the board matches hyphenated codes, make nicknames, and trims through shared search", async () => {
   const counts = await Effect.runPromise(

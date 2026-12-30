@@ -1,8 +1,9 @@
 import { PgliteClient } from "@effect/sql-pglite";
-import type {
-  BountyStatus,
-  DeliveryPreference,
-  EscrowStatus,
+import {
+  deliveryMethodFor,
+  type BountyStatus,
+  type DeliveryPreference,
+  type EscrowStatus,
 } from "@junkyard-index/hosted-cloud-web/bounties";
 import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { expect, test } from "bun:test";
@@ -97,7 +98,17 @@ const acceptedBounty = Effect.fnUntraced(function* (
   const [offer] = yield* sql<{ id: string }>`SELECT id::text AS id FROM bounties.offer
     WHERE bounty_id = ${bountyId}::uuid`;
 
-  yield* act(BUYER, { action: "accept_offer", bountyId, offerId: offer?.id ?? "" });
+  yield* act(BUYER, {
+    action: "accept_offer",
+    bountyId,
+    offerId: offer?.id ?? "",
+    seenOffer: {
+      offerCents: 19_000,
+      shippingCents: 0,
+      deliveryMethod: deliveryMethodFor(deliveryPreference, deliveryMethod),
+      etaDays: 2,
+    },
+  });
 
   return bountyId;
 });
@@ -474,7 +485,17 @@ test("an old pickup offer that asks for shipping is listed and accepted without 
           shipping,
         );
 
-        yield* act(BUYER, { action: "accept_offer", bountyId, offerId: offer?.id ?? "" });
+        yield* act(BUYER, {
+          action: "accept_offer",
+          bountyId,
+          offerId: offer?.id ?? "",
+          seenOffer: {
+            offerCents: 19_000,
+            shippingCents: shipping,
+            deliveryMethod: deliveryMethodFor(preference, method),
+            etaDays: 2,
+          },
+        });
 
         expect(
           yield* sql`SELECT bounty_cents, shipping_cents FROM bounties.bounty
