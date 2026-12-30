@@ -10,6 +10,7 @@ import { ProviderCapacityDeferred } from "./provider-chunk-clock";
 import {
   KernelPendingChunk,
   type KernelUsageStore,
+  type KernelYardRead,
 } from "./kernel-usage-store";
 
 /**
@@ -592,20 +593,20 @@ export function kernelYardReader(
       }
       const usd = (billedMs / 1_000) * KERNEL_USD_PER_SECOND.headful;
       const total = [...report.values()].reduce((sum, { ms }) => sum + ms, 0);
-      for (const [host, { opened, opens, pages, ms }] of report)
-        log(
-          JSON.stringify({
-            event: "kernel_yard_chunk",
-            host,
-            // Null: it was already open from an earlier chunk.
-            opened: opens === 0 ? null : opened,
-            opens,
-            pages,
-            seconds: Math.round(ms / 1_000),
-            // Yards share the browser, so each carries its part of the cost.
-            usd: total === 0 ? 0 : Number(((usd * ms) / total).toFixed(5)),
-          }),
-        );
+      for (const [host, { opened, opens, pages, ms }] of report) {
+        const read: KernelYardRead = {
+          host,
+          // Null: it was already open from an earlier chunk.
+          opened: opens === 0 ? null : opened,
+          opens,
+          pages,
+          seconds: Math.round(ms / 1_000),
+          // Yards share the browser, so each carries its part of the cost.
+          usd: total === 0 ? 0 : Number(((usd * ms) / total).toFixed(5)),
+        };
+        ledger.recordYardRead?.(read);
+        log(JSON.stringify({ event: "kernel_yard_chunk", ...read }));
+      }
       used.clear();
       report.clear();
       allowed = null;

@@ -36,6 +36,18 @@ export const KernelPendingChunk = {
     (endedAt === null || endedAt > startedAt),
 } as const;
 
+/** One yard's reads in one chunk. The Worker adds them up in the run's
+ * diagnostics (`YardRead` in edge's contracts). */
+export interface KernelYardRead {
+  readonly host: string;
+  /** Null: it was already open from an earlier chunk. */
+  readonly opened: boolean | null;
+  readonly opens: number;
+  readonly pages: number;
+  readonly seconds: number;
+  readonly usd: number;
+}
+
 export interface KernelUsageStore {
   listSince(
     source: string,
@@ -43,6 +55,8 @@ export interface KernelUsageStore {
   ): Promise<readonly KernelUsageEntry[]>;
   recordStart(entry: Omit<KernelUsageEntry, "endedAt">): Promise<void>;
   recordEnd(id: string, endedAt: number): Promise<void>;
+  /** Kept for the chunk's reply, where the store supports it. */
+  recordYardRead?(read: KernelYardRead): void;
 }
 
 /** The Kernel spend ledger could not be read or validated, so Kernel browser
@@ -59,6 +73,12 @@ export class KernelLedgerUnreadable extends Data.TaggedError(
   }
 }
 
+/** A store for one chunk, whose records travel in the chunk's reply. */
+export interface RecordingKernelUsageStore extends KernelUsageStore {
+  recordedEntries(): KernelUsageEntry[];
+  recordedYardReads(): readonly KernelYardRead[];
+}
+
 const activeUsageStore = new AsyncLocalStorage<KernelUsageStore>();
 
 export const KernelUsageStoreContext = {
@@ -68,9 +88,7 @@ export const KernelUsageStoreContext = {
   withStore<A>(store: KernelUsageStore, run: () => Promise<A>): Promise<A> {
     return activeUsageStore.run(store, run);
   },
-  unreadable(
-    reason: string,
-  ): KernelUsageStore & { recordedEntries(): KernelUsageEntry[] } {
+  unreadable(reason: string): RecordingKernelUsageStore {
     return {
       async listSince(source) {
         throw new KernelLedgerUnreadable({ source, reason });
@@ -84,16 +102,26 @@ export const KernelUsageStoreContext = {
       recordedEntries() {
         return [];
       },
+      recordedYardReads() {
+        return [];
+      },
     };
   },
   inMemory(
     initialEntries: readonly KernelUsageEntry[] = [],
-  ): KernelUsageStore & { recordedEntries(): KernelUsageEntry[] } {
+  ): RecordingKernelUsageStore {
     const byId = new Map<string, KernelUsageEntry>(
       initialEntries.map((entry) => [entry.id, entry]),
     );
     const recordedIds = new Set<string>();
+    const yardReads: KernelYardRead[] = [];
     return {
+      recordYardRead(read) {
+        yardReads.push(read);
+      },
+      recordedYardReads() {
+        return yardReads;
+      },
       async listSince(source, fromMs) {
         const result: KernelUsageEntry[] = [];
         for (const entry of byId.values()) {

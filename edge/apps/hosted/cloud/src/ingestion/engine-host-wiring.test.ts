@@ -2008,6 +2008,7 @@ describe("Unified engine host wiring PGlite integration", () => {
     const db = PgliteClient.layer({});
     const r2 = createMemoryR2Bucket();
     const legacyChunkCalls: string[] = [];
+    const quietYardReports: { source: string; day: string; runId: string }[] = [];
     const engineFetchCalls: Array<{ slotName: string; url: string; transport: string }> = [];
     const stoppedSlots: string[] = [];
 
@@ -2105,6 +2106,8 @@ describe("Unified engine host wiring PGlite integration", () => {
           {
             saveCensus: publishSourceCensus,
             engineBucket: r2.bucket,
+            reportQuietYards: (source, reportedDay, runId) =>
+              Effect.sync(() => void quietYardReports.push({ source, day: reportedDay, runId })),
             callContainerEngineFetch: (slotName, body) => {
               const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
               engineFetchCalls.push({ slotName, url: req.url, transport: req.transport });
@@ -2145,6 +2148,10 @@ describe("Unified engine host wiring PGlite integration", () => {
     expect(jolietOutcome?.status).toBe("published");
     expect(jolietOutcome?.accepted).toBe(1);
     expect(legacyPeerOutcome?.status).toBe("missing_baseline");
+    // Yards left unread are looked for after a source published, and only then.
+    expect(quietYardReports).toEqual([
+      { source: "joliet", day: passResult.day, runId: jolietOutcome?.runId ?? "" },
+    ]);
 
     // Joliet went exclusively through unified engine container engineFetch (never legacy container chunk).
     expect(engineFetchCalls.length).toBeGreaterThanOrEqual(3);

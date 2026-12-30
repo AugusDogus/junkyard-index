@@ -169,7 +169,8 @@ import {
 import { loadSourceCrawlContextData } from "./ingestion/source-context.ts";
 import { createPassPublishLock } from "./ingestion/publish-lock.ts";
 import { runCronStagingCleanup } from "./ingestion/staging-cleanup.ts";
-import type { RunDiagnostics } from "./ingestion/run-diagnostics.ts";
+import { parseYardIssues, type RunDiagnostics } from "./ingestion/run-diagnostics.ts";
+import { reportUnreadYards } from "./ingestion/unread-yards.ts";
 import {
   createOperatorPassCoordinator,
   summarizePassResult,
@@ -867,6 +868,12 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
       day: typeof IngestionDay.Type,
     ) => Effect.Effect<readonly AutonomousRunnerKey[]>;
     readonly onAttemptFailure?: (failure: AttemptFailureEvent) => Effect.Effect<void>;
+    /** After a source published: tells Back Office about yards it did not read. */
+    readonly reportQuietYards?: (
+      source: IngestionSource,
+      day: typeof IngestionDay.Type,
+      runId: string,
+    ) => Effect.Effect<void>;
     readonly engineBucket?: HandoffBucket;
     readonly callContainerEngineFetch?: (
       slotName: string,
@@ -1362,6 +1369,9 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                 );
 
                 laneOutcomes.push(outcome);
+
+                if (outcome.status === "published" && options?.reportQuietYards)
+                  yield* options.reportQuietYards(source, params.day, outcome.runId);
               }
 
               return laneOutcomes;
@@ -1776,6 +1786,22 @@ export default DailyIngestion.make(
         ),
       );
 
+    const reportQuietYards = (
+      source: IngestionSource,
+      day: typeof IngestionDay.Type,
+      runId: string,
+    ) =>
+      readRunDiagnostics(handoffBucket, day, source, runId).pipe(
+        Effect.map((body) => (body === null ? [] : parseYardIssues(body))),
+        Effect.catchCause(() => Effect.succeed([])),
+        Effect.flatMap((issues) =>
+          reportUnreadYards({ source, day, issues, bucket: handoffBucket, send: sendOpsWebhook }),
+        ),
+        Effect.provide(database),
+        // Also when the database itself cannot be reached.
+        Effect.ignore,
+      );
+
     const saveDiagnostics = (diagnostics: RunDiagnostics) =>
       storeRunDiagnostics(handoffBucket, diagnostics).pipe(
         Effect.asVoid,
@@ -2044,6 +2070,7 @@ export default DailyIngestion.make(
         {
           readAutonomousActiveToday,
           onAttemptFailure: reportAttemptFailure,
+          reportQuietYards,
           engineBucket: handoffBucket,
           callContainerEngineFetch,
           callContainerHealth,

@@ -143,6 +143,50 @@ test("chunk endpoint enforces bearer auth and dispatches cleanly with terminal v
   expect(body.terminal).toBe(true);
 });
 
+test("a chunk's reply carries what each yard's reads took", async () => {
+  const read = {
+    host: "yard.test",
+    opened: true,
+    opens: 1,
+    pages: 3,
+    seconds: 14,
+    usd: 0.002,
+  };
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: (async (cursor: Record<string, unknown>, ...rest: unknown[]) => {
+      const options = rest.at(-1) as {
+        kernelUsageStore: { recordYardRead: (value: typeof read) => void };
+      };
+      options.kernelUsageStore.recordYardRead(read);
+      return {
+        cursor: { ...cursor, done: true },
+        status: "complete",
+        pagesProcessed: 1,
+        vehiclesProcessed: 0,
+        uniqueVehicles: 0,
+        duplicateVehicles: 0,
+        rejectedVehicles: 0,
+        errors: [],
+        vehicles: [],
+        yards: [],
+        observedVins: [],
+      };
+    }) as never,
+  });
+  const response = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ source: "row52", day: "2026-12-31", runId: "r1" }),
+    }),
+  );
+  expect(await response.json()).toMatchObject({ yardReads: [read] });
+});
+
 test("releasing the browser needs the secret, and reports when none is held", async () => {
   const handler = createIngestionContainerHandler({ secret: "test-secret" });
   const release = (headers: Record<string, string>) =>

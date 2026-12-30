@@ -992,6 +992,7 @@ export async function handleChunkRequest(
       ),
     );
     const kernelUsageEvents = kernelUsageStore.recordedEntries();
+    const yardReads = kernelUsageStore.recordedYardReads();
     const autorecyclerOrgGeoUpdates =
       autorecyclerOrgGeoStore?.recordedUpdates() ?? [];
     const weberbrothersDetailUpdates =
@@ -1020,6 +1021,7 @@ export async function handleChunkRequest(
           ? { checkpointState: payload.checkpointState }
           : {}),
       ...(kernelUsageEvents.length > 0 ? { kernelUsageEvents } : {}),
+      ...(yardReads.length > 0 ? { yardReads } : {}),
       ...(autorecyclerOrgGeoUpdates.length > 0
         ? { autorecyclerOrgGeoUpdates }
         : {}),
@@ -1190,6 +1192,7 @@ export async function handleChunkRequest(
   );
   const preservedModels = extractChunkPreservedModels(source, nextCursor);
   const kernelUsageEvents = kernelUsageStore.recordedEntries();
+  const yardReads = kernelUsageStore.recordedYardReads();
   const autorecyclerOrgGeoUpdates =
     autorecyclerOrgGeoStore?.recordedUpdates() ?? [];
   const weberbrothersDetailUpdates =
@@ -1231,6 +1234,7 @@ export async function handleChunkRequest(
         ? { checkpointState: chunk.checkpointState }
         : {}),
     ...(kernelUsageEvents.length > 0 ? { kernelUsageEvents } : {}),
+    ...(yardReads.length > 0 ? { yardReads } : {}),
     ...(autorecyclerOrgGeoUpdates.length > 0
       ? { autorecyclerOrgGeoUpdates }
       : {}),

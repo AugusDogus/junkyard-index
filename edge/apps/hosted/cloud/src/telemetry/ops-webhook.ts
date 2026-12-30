@@ -39,6 +39,25 @@ export type OpsWebhookInput =
       };
     }
   | {
+      readonly event: "ingestion.yards_unread";
+      readonly key: string;
+      readonly data: {
+        readonly source: string;
+        readonly day: string;
+        /** The whole message in one or two sentences. */
+        readonly summary: string;
+        readonly total: number;
+        readonly unread: ReadonlyArray<{
+          readonly yard: string;
+          readonly cause: string;
+          readonly reason: string;
+          readonly lastRead: string;
+          readonly nights: number;
+        }>;
+        readonly back: readonly string[];
+      };
+    }
+  | {
       readonly event: "ingestion.cron_failed";
       readonly key: string;
       readonly data: {
