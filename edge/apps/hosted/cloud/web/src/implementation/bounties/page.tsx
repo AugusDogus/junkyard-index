@@ -48,7 +48,6 @@ import {
   Plus,
   Search,
   SlidersHorizontal,
-  Truck,
   Wrench,
   X,
 } from "lucide-react";
@@ -61,6 +60,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import {
   fetchMatchingShippingYards,
   loadBountyBoard,
@@ -78,9 +78,11 @@ import { ContactNote, useContactGuard } from "./contact-guard.tsx";
 import { ConfirmDelivery } from "./confirm-delivery.tsx";
 import { BuyerTerms } from "./deal-terms.tsx";
 import { HandoffCard } from "./handoff-card.tsx";
+import { OfferList } from "./offer-list.tsx";
 import { OfferForm } from "./offer-form.tsx";
 import { formatPullerPayout } from "./puller-payout.ts";
 import { ShippingYardsPanel } from "./shipping-yards-panel.tsx";
+import { Tracking } from "./tracking.tsx";
 import { parseDollarsToCents, BountySubmission } from "./submission.ts";
 
 interface Prefill {
@@ -314,10 +316,11 @@ function formatDeliveryPreference(preference: DeliveryPreference): string {
   return "Ship or pickup";
 }
 
-function formatBountyStatus(status: BountySummary["status"]): string {
+/** The two people in a deal read where it stands. Everyone else only needs to know it is taken. */
+function formatBountyStatus(status: BountySummary["status"], isParty: boolean): string {
   if (status === "open") return "Open";
 
-  if (status === "claimed") return "Claimed";
+  if (status === "claimed") return isParty ? "Offer accepted" : "Claimed";
 
   if (status === "pulled") return "Pulled";
 
@@ -819,6 +822,14 @@ function PostBountyDialog({
     }
   };
 
+  /** A field inside closed details cannot take the focus, so they open before this goes on. */
+  const showField = (field: HTMLElement | null, inDetails: boolean) => {
+    if (inDetails) flushSync(() => setDetailsOpen(true));
+
+    field?.scrollIntoView({ block: "center" });
+    field?.focus({ preventScroll: true });
+  };
+
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
@@ -836,18 +847,7 @@ function PostBountyDialog({
       const first = errors[0];
 
       if (first) {
-        const focusTarget = () => {
-          const input = fieldRefFor(first.field).current;
-          input?.scrollIntoView({ behavior: "smooth", block: "center" });
-          input?.focus();
-        };
-
-        if (first.field === "referenceVin" && !detailsOpen) {
-          setDetailsOpen(true);
-          window.requestAnimationFrame(focusTarget);
-        } else {
-          focusTarget();
-        }
+        showField(fieldRefFor(first.field).current, first.field === "referenceVin");
       }
 
       return;
@@ -856,13 +856,7 @@ function PostBountyDialog({
     setFieldErrors({});
 
     if (contact) {
-      if (contact.more) setDetailsOpen(true);
-
-      window.requestAnimationFrame(() => {
-        const input = document.getElementById(contact.id);
-        input?.scrollIntoView({ block: "center" });
-        input?.focus();
-      });
+      showField(document.getElementById(contact.id), contact.more);
 
       return;
     }
@@ -1100,7 +1094,10 @@ function PostBountyDialog({
                 }
               }}
             >
-              <SelectTrigger id="b-deliv" className="bg-background h-9 w-full">
+              <SelectTrigger
+                id="b-deliv"
+                className="bg-background w-full data-[size=default]:h-11 sm:data-[size=default]:h-9"
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent align="start">
@@ -1314,7 +1311,7 @@ function PostBountyDialog({
           <Button
             type="submit"
             size="lg"
-            className="w-full transition-transform duration-150 ease-out active:scale-[0.98]"
+            className="min-h-11 w-full transition-transform duration-150 ease-out active:scale-[0.98] sm:min-h-9"
             disabled={pending}
             aria-busy={pending}
           >
@@ -1831,7 +1828,7 @@ function BountyCard({
     setUploadedProofUrl(res.url);
     setFeedback({
       kind: "ok",
-      text: "Proof photo uploaded. Click Submit Proof of Pull to notify the buyer.",
+      text: "Photo uploaded. Choose Submit photo to send it to the buyer.",
     });
   };
 
@@ -1930,15 +1927,40 @@ function BountyCard({
       : closestDonor.locationName
     : null;
 
+  // The cars help to choose and pull a part. After that they only push the next step down.
+  const showCars =
+    bounty.status === "open" ||
+    (bounty.isClaimedPuller ? bounty.status === "claimed" : !bounty.isBuyer);
+
+  // The photo is the news once the part is pulled, and old news once it has shipped.
+  const photoLast = bounty.status === "shipped" || bounty.status === "completed";
+
+  const photo = bounty.proofPhotoUrl && (
+    <div className="rounded-lg border border-border bg-muted p-3">
+      <p className="mb-2 flex items-center gap-1.5 text-sm font-medium">
+        <Camera aria-hidden="true" className="size-4" />
+        Photo from {pullerName}
+      </p>
+      <img
+        src={bounty.proofPhotoUrl}
+        alt={`The pulled part: ${bounty.partName}`}
+        className="bounty-proof-img"
+      />
+      {bounty.proofNotes && (
+        <p className="text-muted-foreground mt-2 text-sm">{bounty.proofNotes}</p>
+      )}
+    </div>
+  );
+
   const proofForm = (
     <div key="proof" className="flex flex-col gap-3">
       <strong className="flex items-center gap-1.5 text-sm">
         <Camera aria-hidden="true" className="size-4" />
-        Proof of pull
+        Photo of the pulled part
       </strong>
       <div className="bounty-form-grid bounty-form-grid-2">
         <div className="bounty-field">
-          <label htmlFor={`${fieldId}-photo`}>Photo of the pulled part (JPEG or PNG)</label>
+          <label htmlFor={`${fieldId}-photo`}>JPEG or PNG</label>
           <input
             id={`${fieldId}-photo`}
             type="file"
@@ -1977,12 +1999,12 @@ function BountyCard({
               proofPhotoUrl: uploadedProofUrl,
               proofNotes: proofNotes.trim() || undefined,
             },
-            "Proof of pull saved and buyer notified.",
+            "Photo sent to the buyer.",
           )
         }
       >
         {uploadingPhoto && <Loader2 aria-hidden="true" className="size-4 animate-spin" />}
-        {uploadingPhoto ? "Uploading photo" : "Submit Proof of Pull"}
+        {uploadingPhoto ? "Uploading photo" : "Submit photo"}
       </button>
     </div>
   );
@@ -2002,7 +2024,7 @@ function BountyCard({
               aria-hidden="true"
               className={`bounty-status-dot bounty-status-dot-${bounty.status}`}
             />
-            {formatBountyStatus(bounty.status)}
+            {formatBountyStatus(bounty.status, bounty.isBuyer || bounty.isClaimedPuller)}
           </span>
           {metaParts.map((part, index) => (
             <span key={`${index}-${part}`} className="bounty-meta-item">
@@ -2052,65 +2074,67 @@ function BountyCard({
         )}
       </div>
 
-      <div className="bounty-donors">
-        <div className="bounty-donors-summary">
-          <span className="bounty-donors-text">
-            <MapPin aria-hidden="true" className="text-muted-foreground size-3.5 shrink-0" />
-            <span>
-              {bounty.matchingDonorCount > 0 ? (
-                <>
-                  <span className="text-foreground font-medium tabular-nums">
-                    {donorCountLabel}
-                  </span>
-                  {closestSummary ? ` · ${closestSummary}` : ""}
-                </>
-              ) : (
-                "No exact matching cars in yards right now"
-              )}
-            </span>
-          </span>
-          <a href={searchHrefFor(bounty)} className="bounty-donors-link">
-            View cars
-            <ArrowUpRight aria-hidden="true" className="size-3.5" />
-          </a>
-        </div>
-
-        {bounty.matchingDonors.length > 0 && (
-          <details className="bounty-donors-disclosure">
-            <summary className="bounty-donors-toggle">
-              <ChevronDown aria-hidden="true" className="bounty-donors-chevron size-3.5" />
+      {showCars && (
+        <div className="bounty-donors">
+          <div className="bounty-donors-summary">
+            <span className="bounty-donors-text">
+              <MapPin aria-hidden="true" className="text-muted-foreground size-3.5 shrink-0" />
               <span>
-                Show {bounty.matchingDonors.length}{" "}
-                {closestDonor === null || closestDonor.distanceMiles === null
-                  ? "matching"
-                  : "closest"}{" "}
-                yard
-                {bounty.matchingDonors.length === 1 ? "" : "s"}
+                {bounty.matchingDonorCount > 0 ? (
+                  <>
+                    <span className="text-foreground font-medium tabular-nums">
+                      {donorCountLabel}
+                    </span>
+                    {closestSummary ? ` · ${closestSummary}` : ""}
+                  </>
+                ) : (
+                  "No exact matching cars in yards right now"
+                )}
               </span>
-            </summary>
-            <ul className="bounty-donor-rows">
-              {bounty.matchingDonors.map((donor, index) => (
-                <li key={donor.id ?? donor.vin ?? `donor-${index}`} className="bounty-donor-row">
-                  <div className="min-w-0">
-                    <div className="text-foreground truncate text-sm font-medium">
-                      {donor.year} {donor.make} {donor.model}
-                      {donor.trim ? ` ${donor.trim}` : ""}
+            </span>
+            <a href={searchHrefFor(bounty)} className="bounty-donors-link">
+              View cars
+              <ArrowUpRight aria-hidden="true" className="size-3.5" />
+            </a>
+          </div>
+
+          {bounty.matchingDonors.length > 0 && (
+            <details className="bounty-donors-disclosure">
+              <summary className="bounty-donors-toggle">
+                <ChevronDown aria-hidden="true" className="bounty-donors-chevron size-3.5" />
+                <span>
+                  Show {bounty.matchingDonors.length}{" "}
+                  {closestDonor === null || closestDonor.distanceMiles === null
+                    ? "matching"
+                    : "closest"}{" "}
+                  yard
+                  {bounty.matchingDonors.length === 1 ? "" : "s"}
+                </span>
+              </summary>
+              <ul className="bounty-donor-rows">
+                {bounty.matchingDonors.map((donor, index) => (
+                  <li key={donor.id ?? donor.vin ?? `donor-${index}`} className="bounty-donor-row">
+                    <div className="min-w-0">
+                      <div className="text-foreground truncate text-sm font-medium">
+                        {donor.year} {donor.make} {donor.model}
+                        {donor.trim ? ` ${donor.trim}` : ""}
+                      </div>
+                      <div className="text-muted-foreground truncate text-xs">
+                        {donor.locationName} · {donor.locationCity}, {donor.stateAbbr}
+                      </div>
                     </div>
-                    <div className="text-muted-foreground truncate text-xs">
-                      {donor.locationName} · {donor.locationCity}, {donor.stateAbbr}
+                    <div className="text-muted-foreground flex shrink-0 items-center gap-2 font-mono text-xs tabular-nums">
+                      {donor.distanceMiles !== null && <span>{donor.distanceMiles} mi</span>}
+                      {donor.row && <span>Row {donor.row}</span>}
+                      {donor.section && <span>Sec {donor.section}</span>}
                     </div>
-                  </div>
-                  <div className="text-muted-foreground flex shrink-0 items-center gap-2 font-mono text-xs tabular-nums">
-                    {donor.distanceMiles !== null && <span>{donor.distanceMiles} mi</span>}
-                    {donor.row && <span>Row {donor.row}</span>}
-                    {donor.section && <span>Sec {donor.section}</span>}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
-      </div>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </div>
+      )}
 
       {shownFeedback && (
         <div
@@ -2124,31 +2148,13 @@ function BountyCard({
         </div>
       )}
 
-      {bounty.proofPhotoUrl && (
-        <div className="rounded-lg border border-border bg-muted p-3">
-          <p className="mb-2 flex items-center gap-1.5 text-sm font-medium">
-            <Camera aria-hidden="true" className="size-4" />
-            Proof of Pull uploaded by {bounty.claimedByName ?? "puller"}
-          </p>
-          <img
-            src={bounty.proofPhotoUrl}
-            alt={`Proof of pull for ${bounty.partName}`}
-            className="bounty-proof-img"
-          />
-          {bounty.proofNotes && (
-            <p className="text-muted-foreground mt-2 text-sm">{bounty.proofNotes}</p>
-          )}
-        </div>
-      )}
+      {!photoLast && photo}
 
       {bounty.trackingNumber && (
-        <div className="flex items-start gap-2 rounded-lg border border-border bg-muted p-3 text-sm">
-          <Truck aria-hidden="true" className="size-4 shrink-0" />
-          <span className="min-w-0 flex-1">
-            Shipped with <strong>{bounty.shippingCarrier}</strong>. Tracking number
-            <code className="block font-mono break-all">{bounty.trackingNumber}</code>
-          </span>
-        </div>
+        <Tracking
+          carrier={bounty.shippingCarrier ?? "Carrier"}
+          trackingNumber={bounty.trackingNumber}
+        />
       )}
 
       <div className="bounty-offers">
@@ -2170,7 +2176,7 @@ function BountyCard({
                       run({ action: "withdraw_offer", bountyId: bounty.id }, "Offer withdrawn.")
                     }
                   >
-                    Withdraw Offer
+                    Withdraw offer
                   </button>
                 )}
                 <button
@@ -2179,7 +2185,7 @@ function BountyCard({
                   onClick={() => (signedIn ? setShowOfferForm((open) => !open) : onClaimAsGuest())}
                 >
                   <Wrench aria-hidden="true" className="size-4" />
-                  {myOffer ? "Update Offer" : "Claim"}
+                  {myOffer ? "Update offer" : "Claim"}
                 </button>
               </div>
             </div>
@@ -2208,19 +2214,9 @@ function BountyCard({
 
         {bounty.status === "open" && bounty.isBuyer && (
           <div className="flex flex-col gap-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <strong className="text-sm">Incoming Puller Offers ({bounty.offers.length})</strong>
-              <button
-                type="button"
-                disabled={busy}
-                className="bounties-btn"
-                onClick={() =>
-                  run({ action: "cancel_bounty", bountyId: bounty.id }, "Bounty cancelled.")
-                }
-              >
-                Cancel Bounty
-              </button>
-            </div>
+            {bounty.offers.length > 0 && (
+              <h4 className="text-sm font-semibold">Offers ({bounty.offers.length})</h4>
+            )}
             {bounty.offers.length === 0 ? (
               <ShippingYardsPanel
                 surface="open_bounty"
@@ -2231,39 +2227,28 @@ function BountyCard({
                 prefix="No offers yet."
               />
             ) : (
-              bounty.offers.map((offer) => (
-                <div key={offer.id} className="bounty-offer-row">
-                  <div>
-                    <strong>{offer.pullerDisplayName}</strong> ·{" "}
-                    <span className="font-mono font-semibold tabular-nums">
-                      {formatUsd(offer.offerCents)}
-                    </span>
-                    {offer.shippingCents > 0 ? ` + ${formatUsd(offer.shippingCents)} shipping` : ""}
-                    {" · "}
-                    {offer.yardName} ({offer.etaDays}d ETA)
-                    {bounty.deliveryPreference === "either" &&
-                      (offer.deliveryMethod === "pickup" ? " · You pick it up" : " · Ships to you")}
-                    {offer.message && (
-                      <p className="text-muted-foreground mt-0.5 text-xs">{offer.message}</p>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    className="bounties-btn bounties-btn-primary bounties-btn-touch"
-                    onClick={() =>
-                      run(
-                        { action: "accept_offer", bountyId: bounty.id, offerId: offer.id },
-                        `Accepted ${offer.pullerDisplayName}'s offer. They pull the part once you have paid.`,
-                      )
-                    }
-                  >
-                    Accept Offer
-                  </button>
-                </div>
-              ))
+              <OfferList
+                offers={bounty.offers}
+                busy={busy}
+                onAccept={(offer) =>
+                  void run(
+                    { action: "accept_offer", bountyId: bounty.id, offerId: offer.id },
+                    `Accepted ${offer.pullerDisplayName}'s offer. They pull the part once you have paid.`,
+                  )
+                }
+              />
             )}
             {bounty.offers.length > 0 && stripeConnectLive && <BuyerTerms puller={null} />}
+            <button
+              type="button"
+              disabled={busy}
+              className="quiet-action"
+              onClick={() =>
+                run({ action: "cancel_bounty", bountyId: bounty.id }, "Bounty cancelled.")
+              }
+            >
+              Cancel this bounty
+            </button>
           </div>
         )}
 
@@ -2453,6 +2438,7 @@ function BountyCard({
                     <label htmlFor={`${fieldId}-tracking`}>Tracking number</label>
                     <input
                       id={`${fieldId}-tracking`}
+                      aria-describedby={`${fieldId}-tracking-help`}
                       className="bounties-input bounties-input-touch font-mono"
                       autoCapitalize="characters"
                       autoCorrect="off"
@@ -2461,6 +2447,9 @@ function BountyCard({
                       value={tracking}
                       onChange={(e) => setTracking(e.target.value)}
                     />
+                    <p id={`${fieldId}-tracking-help`} className="text-muted-foreground text-xs">
+                      Needed before you can mark it as shipped.
+                    </p>
                   </div>
                 </div>
                 <button
@@ -2479,7 +2468,7 @@ function BountyCard({
                     )
                   }
                 >
-                  Mark Shipped
+                  Mark as shipped
                 </button>
               </div>
             )}
@@ -2493,7 +2482,7 @@ function BountyCard({
             )}
             {bounty.status === "pulled" && (
               <details key="replace" className="text-sm">
-                <summary className="puller-replace">Replace the proof photo</summary>
+                <summary className="puller-replace">Replace the photo</summary>
                 <div className="pt-2">{proofForm}</div>
               </details>
             )}
@@ -2581,7 +2570,7 @@ function BountyCard({
                   onClick={() => void handleReleasePayout()}
                 >
                   {busy && <Loader2 aria-hidden="true" className="size-4 animate-spin" />}
-                  {busy ? "Releasing" : `Release Payout (${formatUsd(bounty.pullerPayoutCents)})`}
+                  {busy ? "Releasing" : `Release payout (${formatUsd(bounty.pullerPayoutCents)})`}
                 </button>
               ) : (
                 <button
@@ -2595,6 +2584,8 @@ function BountyCard({
             </div>
           )}
       </div>
+
+      {photoLast && photo}
     </article>
   );
 }
@@ -3222,7 +3213,7 @@ export function BountyBoardPage({
           {(
             [
               ["open", "Open"],
-              ["in_progress", "In Progress"],
+              ["in_progress", "In progress"],
               ["completed", "Completed"],
               ["all", "All"],
             ] as const

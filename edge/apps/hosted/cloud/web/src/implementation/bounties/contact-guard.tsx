@@ -118,7 +118,7 @@ function Found({ matches }: { readonly matches: readonly ContactMatch[] }) {
   );
 }
 
-/** Says what was found and why it cannot stay. One button takes it out and then puts it back. */
+/** Says what was found and why it cannot stay. One button removes it and then puts it back. */
 export function ContactNote({
   guard,
   audience,
@@ -141,14 +141,14 @@ export function ContactNote({
           {tip}
         </p>
       ))}
-      {!shown && removed && <p>Taken out. The rest of your text is unchanged.</p>}
+      {!shown && removed && <p>Removed. The rest of your text is unchanged.</p>}
       {(shown || removed) && (
         <button
           type="button"
           className="bounties-btn bounties-btn-touch"
           onClick={shown ? guard.remove : guard.undo}
         >
-          {shown ? (matches.length === 1 ? "Take it out" : "Take them out") : "Undo"}
+          {shown ? (matches.length === 1 ? "Remove it" : "Remove them") : "Undo"}
         </button>
       )}
     </div>

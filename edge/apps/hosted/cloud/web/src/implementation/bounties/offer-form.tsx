@@ -229,7 +229,11 @@ export function OfferForm({
           id={`${id}-note`}
           maxLength={1000}
           className="bounties-input"
-          placeholder="Going to this yard tomorrow morning, can test before shipping"
+          placeholder={
+            delivery === "pickup"
+              ? "Going tomorrow morning, can meet after 5"
+              : "Going tomorrow morning, can test it before shipping"
+          }
           value={message}
           onChange={(e) => setMessage(e.target.value)}
         />
@@ -243,7 +247,7 @@ export function OfferForm({
             offerFees.platformFeeCents,
             offerFees.shippingCents,
           )}{" "}
-          (after 15% JYI fee).
+          (after our 15% fee).
         </p>
         <div className="flex justify-end gap-2">
           <button type="button" className="bounties-btn bounties-btn-touch" onClick={onCancel}>
@@ -255,7 +259,7 @@ export function OfferForm({
             className="bounties-btn bounties-btn-primary bounties-btn-touch"
           >
             {busy && <Loader2 aria-hidden="true" className="size-4 animate-spin" />}
-            {busy ? "Sending" : "Submit Offer"}
+            {busy ? "Sending" : "Submit offer"}
           </button>
         </div>
       </div>

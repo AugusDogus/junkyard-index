@@ -545,19 +545,6 @@
   gap: 0.75rem;
 }
 
-.bounty-offer-row {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 0.75rem;
-  align-items: center;
-  border: 1px solid var(--border);
-  border-radius: 0.65rem;
-  padding: 0.7rem 0.85rem;
-  background: var(--background);
-  font-size: 0.86rem;
-}
-
 .bounty-form-grid {
   display: grid;
   gap: 0.85rem;
@@ -830,7 +817,7 @@
     justify-content: space-between;
   }
 
-  .handoff-copy {
+  .copy-button {
     min-width: 8.75rem;
   }
 
@@ -962,7 +949,7 @@
   text-wrap: pretty;
 }
 
-.bounty-offer-row + .deal-terms {
+.offer-list + .deal-terms {
   margin-top: 0.35rem;
 }
 
@@ -1003,5 +990,169 @@
   .deal-actions {
     flex-direction: row-reverse;
     justify-content: flex-end;
+  }
+}
+
+.offer-list {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.offer {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: var(--background);
+  padding: 0.9rem 1rem 1rem;
+}
+
+/* Cards share their columns, so a long price in one moves the delivery in all of them. */
+@supports (grid-template-columns: subgrid) {
+  .offer-list {
+    grid-template-columns: 1fr auto;
+  }
+
+  .offer {
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+  }
+}
+
+.offer-price,
+.offer-delivery,
+.offer-puller {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.offer-total {
+  font-family: var(--font-mono);
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.5rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.offer-method,
+.offer-name {
+  font-size: 0.9rem;
+  font-weight: 600;
+  line-height: 1.5rem;
+}
+
+.offer-method {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.offer-detail {
+  font-size: 0.8rem;
+  line-height: 1.4;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.offer-puller,
+.offer-note,
+.offer-accept {
+  grid-column: 1 / -1;
+}
+
+.offer-puller {
+  border-top: 1px solid var(--border);
+  padding-top: 0.7rem;
+}
+
+.offer-note {
+  font-size: 0.86rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+/* The same columns in every row, so prices, delivery and yards line up. */
+@media (min-width: 768px) {
+  .offer-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .offer {
+    grid-template-columns: 9.5rem 11rem minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 0.6rem 1.25rem;
+    padding: 1rem;
+  }
+
+  .offer-puller {
+    grid-column: 3;
+    border-top: 0;
+    padding-top: 0;
+  }
+
+  .offer-accept {
+    grid-column: 4;
+    grid-row: 1;
+    align-self: center;
+  }
+
+  .offer-note {
+    grid-column: 3 / -1;
+  }
+}
+
+.quiet-action {
+  align-self: flex-start;
+  min-height: 2.75rem;
+  border-radius: 0.4rem;
+  color: var(--muted-foreground);
+  font-size: 0.82rem;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+
+.quiet-action:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .quiet-action:hover {
+    color: var(--foreground);
+  }
+}
+
+.tracking {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: var(--muted);
+  padding: 1rem;
+}
+
+.tracking-number {
+  display: block;
+  margin-top: 0.15rem;
+  font-family: var(--font-mono);
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 640px) {
+  .tracking {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
   }
 }
