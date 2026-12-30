@@ -41,14 +41,12 @@ import {
 import {
   ArrowUpRight,
   Camera,
-  CheckCircle2,
   ChevronDown,
   Loader2,
   MapPin,
   Package,
   Plus,
   Search,
-  ShieldCheck,
   SlidersHorizontal,
   Truck,
   Wrench,
@@ -77,6 +75,8 @@ import {
 import { AuthDialog } from "../auth/auth-dialog.tsx";
 import "./bounties.css";
 import { ContactNote, useContactGuard } from "./contact-guard.tsx";
+import { ConfirmDelivery } from "./confirm-delivery.tsx";
+import { BuyerTerms } from "./deal-terms.tsx";
 import { HandoffCard } from "./handoff-card.tsx";
 import { OfferForm } from "./offer-form.tsx";
 import { formatPullerPayout } from "./puller-payout.ts";
@@ -545,6 +545,7 @@ function PostBountyDialog({
   open,
   onOpenChange,
   prefill,
+  stripeConnectLive,
   pending,
   error,
   signIn,
@@ -553,6 +554,7 @@ function PostBountyDialog({
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly prefill: Prefill;
+  readonly stripeConnectLive: boolean;
   readonly pending: boolean;
   readonly error: string | null;
   /** The sign-in pop-up, while this form waits for it. */
@@ -1292,6 +1294,13 @@ function PostBountyDialog({
             </p>
           )}
 
+          {stripeConnectLive && (
+            <p className="text-muted-foreground text-center text-xs leading-relaxed text-pretty">
+              You pay nothing now. You pay after you accept an offer, and we hold the money until
+              you confirm you have the part.
+            </p>
+          )}
+
           {submitAlert && (
             <div
               ref={submitAlertRef}
@@ -1761,6 +1770,16 @@ function BountyCard({
   const delivery = deliveryMethodFor(bounty.deliveryPreference, accepted?.deliveryMethod);
   const handoffOpen = isHandoffOpen(bounty.status, bounty.escrowStatus);
 
+  // A shipped part can only be confirmed once it is on its way. A pickup is handed over in person.
+  const canConfirm =
+    handoffOpen &&
+    (bounty.status === "shipped" || (bounty.status === "pulled" && delivery === "pickup"));
+
+  const checkoutAsks =
+    delivery === "ship"
+      ? `The payment page asks for your address, which we show to ${pullerName} and nobody else.`
+      : `The payment page asks for your phone number, so ${pullerName} can set up the pickup.`;
+
   const run = async (action: Parameters<typeof sendBountyCommand>[0], okText: string) => {
     setBusy(true);
     setFeedback(null);
@@ -2123,11 +2142,11 @@ function BountyCard({
       )}
 
       {bounty.trackingNumber && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted p-3 text-sm">
-          <span className="flex items-center gap-1.5">
-            <Truck aria-hidden="true" className="size-4" />
-            Shipped via <strong>{bounty.shippingCarrier}</strong> · Tracking{" "}
-            <code className="font-mono">{bounty.trackingNumber}</code>
+        <div className="flex items-start gap-2 rounded-lg border border-border bg-muted p-3 text-sm">
+          <Truck aria-hidden="true" className="size-4 shrink-0" />
+          <span className="min-w-0 flex-1">
+            Shipped with <strong>{bounty.shippingCarrier}</strong>. Tracking number
+            <code className="block font-mono break-all">{bounty.trackingNumber}</code>
           </span>
         </div>
       )}
@@ -2146,7 +2165,7 @@ function BountyCard({
                   <button
                     type="button"
                     disabled={busy}
-                    className="bounties-btn"
+                    className="bounties-btn bounties-btn-touch"
                     onClick={() =>
                       run({ action: "withdraw_offer", bountyId: bounty.id }, "Offer withdrawn.")
                     }
@@ -2156,7 +2175,7 @@ function BountyCard({
                 )}
                 <button
                   type="button"
-                  className="bounties-btn bounties-btn-primary"
+                  className="bounties-btn bounties-btn-primary bounties-btn-touch"
                   onClick={() => (signedIn ? setShowOfferForm((open) => !open) : onClaimAsGuest())}
                 >
                   <Wrench aria-hidden="true" className="size-4" />
@@ -2171,6 +2190,8 @@ function BountyCard({
                 myOffer={myOffer ?? null}
                 frequentYards={frequentYards}
                 canShip={canShip}
+                payoutsReady={pullerPayoutStatus === "enabled"}
+                showTerms={stripeConnectLive}
                 busy={busy}
                 error={feedback?.kind === "error" ? feedback.text : null}
                 onCancel={() => setShowOfferForm(false)}
@@ -2229,7 +2250,7 @@ function BountyCard({
                   <button
                     type="button"
                     disabled={busy}
-                    className="bounties-btn bounties-btn-primary"
+                    className="bounties-btn bounties-btn-primary bounties-btn-touch"
                     onClick={() =>
                       run(
                         { action: "accept_offer", bountyId: bounty.id, offerId: offer.id },
@@ -2242,6 +2263,7 @@ function BountyCard({
                 </div>
               ))
             )}
+            {bounty.offers.length > 0 && stripeConnectLive && <BuyerTerms puller={null} />}
           </div>
         )}
 
@@ -2252,29 +2274,36 @@ function BountyCard({
           stripeConnectLive &&
           unpaid &&
           confirming === null && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted p-3">
-              <div className="text-sm">
-                <strong>
-                  {bounty.status === "claimed"
-                    ? "Pay now to lock in your puller"
-                    : "Your part is pulled. Pay for it now"}
-                </strong>
-                <p className="text-muted-foreground mt-0.5 text-xs">
-                  Total: <span className="font-mono font-semibold tabular-nums">{total}</span>. We
-                  hold the payment. {pullerName} is paid only after you confirm delivery.
+            <div className="deal-step">
+              <strong>
+                {bounty.status === "claimed"
+                  ? `Pay ${total} so ${pullerName} can pull your part`
+                  : "Your part is pulled. Pay for it now"}
+              </strong>
+              {bounty.status === "claimed" ? (
+                <BuyerTerms puller={pullerName}>{checkoutAsks}</BuyerTerms>
+              ) : (
+                <p className="text-muted-foreground">
+                  We hold your {total}. {pullerName} is paid only after you confirm you have the
+                  part. {checkoutAsks}
                 </p>
-                <p className="text-muted-foreground mt-1 text-xs">
-                  {delivery === "ship"
-                    ? `You enter your address on the payment page. Only ${pullerName} sees it.`
-                    : `You enter your phone number on the payment page, so ${pullerName} can set up the pickup.`}
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-2">
+              )}
+              <div className="deal-actions">
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-busy={busy}
+                  className="bounties-btn bounties-btn-primary bounties-btn-touch"
+                  onClick={() => void handleFundEscrow()}
+                >
+                  {busy && <Loader2 aria-hidden="true" className="size-4 animate-spin" />}
+                  Pay {total}
+                </button>
                 {canCancelBounty(bounty.status, bounty.escrowStatus) && (
                   <button
                     type="button"
                     disabled={busy}
-                    className="bounties-btn"
+                    className="bounties-btn bounties-btn-touch"
                     onClick={() =>
                       run({ action: "cancel_bounty", bountyId: bounty.id }, "Bounty cancelled.")
                     }
@@ -2282,19 +2311,6 @@ function BountyCard({
                     Cancel
                   </button>
                 )}
-                <button
-                  type="button"
-                  disabled={busy}
-                  className="bounties-btn bounties-btn-primary"
-                  onClick={() => void handleFundEscrow()}
-                >
-                  {busy ? (
-                    <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-                  ) : (
-                    <ShieldCheck aria-hidden="true" className="size-4" />
-                  )}
-                  {busy ? "Opening checkout" : `Pay ${total}`}
-                </button>
               </div>
             </div>
           )}
@@ -2324,13 +2340,14 @@ function BountyCard({
             <div className="text-sm">
               <strong>{pullerName} can pull your part now</strong>
               <p className="text-muted-foreground mt-0.5 text-xs">
-                We hold your {total} until you confirm delivery. The proof photo will show up here.
+                We hold your {total}. The photo of the pulled part shows up here. Until then you can
+                still cancel.
               </p>
             </div>
             <button
               type="button"
               disabled={busy}
-              className="bounties-btn"
+              className="bounties-btn bounties-btn-touch"
               onClick={() => setConfirmCancel(true)}
             >
               Cancel and refund
@@ -2381,9 +2398,13 @@ function BountyCard({
         {(bounty.status === "claimed" || bounty.status === "pulled") &&
           bounty.isClaimedPuller &&
           unpaid && (
-            <div className="bounty-alert">
-              Wait until the buyer has paid before you pull this part. You can upload proof here
-              once the payment is held, and we will tell you when it is.
+            <div className="deal-step">
+              <strong>Wait until the buyer has paid</strong>
+              <p className="text-muted-foreground">
+                Do not pull the part until we tell you the money is held. Then you see{" "}
+                {delivery === "ship" ? "where to send the part" : "how to reach the buyer"} and can
+                upload your photo here.
+              </p>
             </div>
           )}
 
@@ -2391,10 +2412,24 @@ function BountyCard({
           <div className="puller-steps">
             {bounty.status === "claimed" && (
               <div key="held" className="bounty-alert bounty-alert-ok">
-                Payment held ({payoutSummary}). Safe to pull this part and upload proof.
+                <strong>The payment is held. You can pull the part.</strong> You get{" "}
+                {formatUsd(bounty.pullerPayoutCents)}
+                {bounty.shippingCents > 0 ? ", shipping included" : ""}. Post the photo as soon as
+                it is off: after that, the buyer cannot cancel.
               </div>
             )}
             {bounty.status === "claimed" && proofForm}
+            {bounty.status === "shipped" && (
+              <div key="waiting" className="deal-step">
+                <strong>You are paid when {bounty.buyerDisplayName} confirms</strong>
+                <p className="text-muted-foreground">
+                  They confirm here once they have the part.{" "}
+                  {pullerPayoutStatus === "enabled"
+                    ? `Then we send you ${formatUsd(bounty.pullerPayoutCents)}.`
+                    : `Finish setting up payouts in your puller profile, so we can send you ${formatUsd(bounty.pullerPayoutCents)} then.`}
+                </p>
+              </div>
+            )}
             <HandoffCard
               key="handoff"
               bountyId={bounty.id}
@@ -2465,6 +2500,47 @@ function BountyCard({
           </div>
         )}
 
+        {bounty.isBuyer && handoffOpen && bounty.status !== "claimed" && (
+          <div className="deal-step">
+            <strong>
+              {canConfirm
+                ? "Do you have the part, and is it right?"
+                : `${pullerName} has your part and still has to ship it`}
+            </strong>
+            <p className="text-muted-foreground">
+              {canConfirm
+                ? `Until you say so, we hold the money and ${pullerName} is not paid. If something is wrong, do not confirm. `
+                : "You can confirm here once it is marked as shipped. If something is wrong, "}
+              <a href="/contact" className="text-foreground underline underline-offset-4">
+                {canConfirm ? "Contact us" : "contact us"}
+              </a>
+              .
+            </p>
+            {canConfirm && (
+              <ConfirmDelivery
+                puller={pullerName}
+                total={total}
+                payout={formatUsd(bounty.pullerPayoutCents)}
+                pickup={delivery === "pickup"}
+                busy={busy}
+                error={feedback?.kind === "error" ? feedback.text : null}
+                onConfirm={() =>
+                  void run(
+                    { action: "confirm_delivery", bountyId: bounty.id },
+                    `Confirmed. ${pullerName} gets ${formatUsd(bounty.pullerPayoutCents)}.`,
+                  )
+                }
+              />
+            )}
+          </div>
+        )}
+
+        {bounty.escrowStatus === "refunded" && bounty.isBuyer && bounty.status !== "cancelled" && (
+          <p className="text-muted-foreground text-sm">
+            Your {total} was refunded. There is nothing left to do here.
+          </p>
+        )}
+
         {bounty.isBuyer && handoffOpen && (
           <HandoffCard
             bountyId={bounty.id}
@@ -2473,27 +2549,6 @@ function BountyCard({
             shipped={bounty.status === "shipped"}
           />
         )}
-
-        {(bounty.status === "pulled" || bounty.status === "shipped") &&
-          bounty.isBuyer &&
-          !unpaid && (
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <span className="text-muted-foreground text-sm">
-                Received your part in expected condition? Confirm delivery to complete the bounty.
-              </span>
-              <button
-                type="button"
-                disabled={busy}
-                className="bounties-btn bounties-btn-primary"
-                onClick={() =>
-                  run({ action: "confirm_delivery", bountyId: bounty.id }, "Delivery confirmed.")
-                }
-              >
-                <CheckCircle2 aria-hidden="true" className="size-4" />
-                Confirm Delivery &amp; Complete
-              </button>
-            </div>
-          )}
 
         {bounty.status === "completed" &&
           bounty.isBuyer &&
@@ -3084,6 +3139,7 @@ export function BountyBoardPage({
         open={showPost}
         onOpenChange={closeForm(setShowPost)}
         prefill={prefill}
+        stripeConnectLive={stripeConnectLive}
         {...postState}
         onSubmit={(values) => submitForm({ kind: "post", values })}
       />
@@ -3392,7 +3448,7 @@ export function BountyBoardPage({
           </li>
           <li>
             15% fee on the part bounty (shipping passes through 100%).
-            {stripeConnectLive ? " We hold the payment until your part is delivered." : ""}
+            {stripeConnectLive ? " We hold the payment until you confirm you have the part." : ""}
           </li>
         </ul>
       </details>

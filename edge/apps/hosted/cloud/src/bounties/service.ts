@@ -587,7 +587,7 @@ const recordEscrowPayment = Effect.fnUntraced(function* (
       yield* sendCounterpartyNotification(
         funded.claimedByUserId,
         `Payment held (${formatUsd(funded.pullerPayoutCents)} net): ${funded.partName}`,
-        `The buyer paid for ${funded.make} ${funded.model} (${funded.partName}), and we hold the payment until the part is delivered. You are cleared to pull the part. Upload your proof photo and see how to get the part to the buyer at https://junkyardindex.com/bounties?bounty=${bountyId}`,
+        `The buyer paid for ${funded.make} ${funded.model} (${funded.partName}), and we hold the payment until they confirm delivery. You are cleared to pull the part. Upload your proof photo and see how to get the part to the buyer at https://junkyardindex.com/bounties?bounty=${bountyId}`,
       );
     }
   }

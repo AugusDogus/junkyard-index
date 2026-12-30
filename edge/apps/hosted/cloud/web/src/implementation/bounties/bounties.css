@@ -726,6 +726,8 @@
 }
 
 .puller-replace {
+  display: list-item;
+  min-height: 2.75rem;
   cursor: pointer;
   padding-block: 0.6rem;
   color: var(--muted-foreground);
@@ -945,4 +947,61 @@
 
 .contact-note .bounties-btn {
   align-self: flex-start;
+}
+
+.deal-terms {
+  display: grid;
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+  text-wrap: pretty;
+}
+
+.bounty-offer-row + .deal-terms {
+  margin-top: 0.35rem;
+}
+
+.deal-terms > li {
+  position: relative;
+  padding-left: 1.35rem;
+  counter-increment: step;
+}
+
+.deal-terms > li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  color: var(--foreground);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The one next step in a deal, with its button below on a phone and beside it on a desktop. */
+.deal-step {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: var(--muted);
+  padding: 1rem;
+  font-size: 0.86rem;
+}
+
+.deal-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+@media (min-width: 640px) {
+  .deal-actions {
+    flex-direction: row-reverse;
+    justify-content: flex-end;
+  }
 }

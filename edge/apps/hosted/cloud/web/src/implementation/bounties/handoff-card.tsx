@@ -218,7 +218,13 @@ function PullerDetails({
   );
 }
 
-function BuyerDetails({ handoff }: { readonly handoff: BountyHandoff }): ReactNode {
+function BuyerDetails({
+  handoff,
+  shipped,
+}: {
+  readonly handoff: BountyHandoff;
+  readonly shipped: boolean;
+}): ReactNode {
   const { puller, contact } = handoff;
 
   const yours = (
@@ -230,10 +236,13 @@ function BuyerDetails({ handoff }: { readonly handoff: BountyHandoff }): ReactNo
   if (handoff.kind === "ship")
     return (
       <>
-        <h4 className="handoff-title">{puller.name} ships it to</h4>
+        <h4 className="handoff-title">
+          {puller.name} {shipped ? "shipped" : "ships"} it to
+        </h4>
         <Address shipTo={handoff.shipTo} copyable={false} />
         <p className="handoff-lead">
-          They also see {yours}. Something wrong here? Tell them before they ship.
+          They also see {yours}.{" "}
+          {shipped ? "Questions? Email them." : "Something wrong here? Tell them before they ship."}
         </p>
         <ReachPuller {...puller} />
         <p className="handoff-note">
@@ -283,7 +292,7 @@ export function HandoffDetails({
   return viewer === "puller" ? (
     <PullerDetails handoff={handoff} shipped={shipped} />
   ) : (
-    <BuyerDetails handoff={handoff} />
+    <BuyerDetails handoff={handoff} shipped={shipped} />
   );
 }
 
