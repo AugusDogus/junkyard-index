@@ -123,7 +123,8 @@ export const withSaveTiming = <A, E, R>(source: string, save: Effect.Effect<A, E
           yield* Effect.logInfo("Crawl save timing", {
             source,
             outcome: Exit.isSuccess(exit) ? "saved" : "not saved",
-            colo: Exit.isSuccess(exit) ? yield* readColo : null,
+            // A save that was told to stop does not wait for this.
+            colo: Exit.hasInterrupts(exit) ? null : yield* readColo,
             ...summarize(queries, totalMs),
           });
         }).pipe(

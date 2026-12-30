@@ -1,14 +1,29 @@
 import { PgliteClient } from "@effect/sql-pglite";
-import { expect, test } from "bun:test";
-import { Effect, Exit, Logger } from "effect";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { Effect, Exit, Logger, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { summarize, withSaveTiming } from "./save-timing.ts";
+
+const { userAgent } = globalThis.navigator;
+
+const setUserAgent = (value: string) =>
+  Object.defineProperty(globalThis.navigator, "userAgent", { configurable: true, value });
+
+afterEach(() => {
+  setUserAgent(userAgent);
+  mock.restore();
+});
 
 const query = (statement: string, startedAt: number, endedAt: number) => ({
   statement,
   startedAt,
   endedAt,
 });
+
+const LoggedTimes = Schema.Tuple([
+  Schema.String,
+  Schema.Struct({ totalMs: Schema.Number, queryMs: Schema.Number, betweenMs: Schema.Number }),
+]);
 
 test("adds up queries, the gaps between them and the wait for the lock", () => {
   expect(
@@ -37,6 +52,13 @@ test("adds up queries, the gaps between them and the wait for the lock", () => {
 
 test("a save returns, commits and fails as it would without the log, which names no value", async () => {
   const logged: unknown[] = [];
+  setUserAgent("Cloudflare-Workers");
+
+  const trace = Object.assign(async () => new Response("fl=1\ncolo=SIN\nwarp=off\n"), {
+    preconnect: () => undefined,
+  });
+
+  spyOn(globalThis, "fetch").mockImplementation(trace);
 
   const watch = Logger.make(({ message }) => {
     logged.push(message);
@@ -69,9 +91,14 @@ test("a save returns, commits and fails as it would without the log, which names
   const [saved, refused] = logged;
   expect(saved).toMatchObject([
     "Crawl save timing",
-    { source: "pyp", outcome: "saved", colo: null, queries: 6 },
+    { source: "pyp", outcome: "saved", colo: "SIN", queries: 6 },
   ]);
-  expect(refused).toMatchObject(["Crawl save timing", { outcome: "not saved" }]);
+  expect(refused).toMatchObject(["Crawl save timing", { outcome: "not saved", colo: "SIN" }]);
+  const [, times] = Schema.decodeUnknownSync(LoggedTimes)(saved);
+  expect(times.queryMs).toBeGreaterThan(0);
+  expect(times.queryMs).toBeLessThan(times.totalMs + 5);
+  // The two clocks round differently.
+  expect(times.betweenMs).toBeGreaterThan(-5);
   expect(JSON.stringify(logged)).toContain("INSERT inventory.vehicle x1");
   expect(JSON.stringify(logged)).toContain("LOCK x2");
   expect(JSON.stringify(logged)).not.toContain("SECRET");
