@@ -54,7 +54,13 @@ import {
   validateUrgiisSnapshot,
   type UrgiisModelPage,
 } from "./urgiis-snapshot";
-import { readUrgiisPage, urgiisError, type UrgiisError } from "./urgiis-client";
+import {
+  isBoatInitialPageFailure,
+  readUrgiisPage,
+  urgiisError,
+  urgiisInitialOpeningRead,
+  type UrgiisError,
+} from "./urgiis-client";
 import { urgiisClosingEvidence } from "./urgiis-closing";
 import {
   ProviderChunkClock,
@@ -113,6 +119,124 @@ export const UrgiisStreamResult = {
     },
   }),
 } as const;
+export const URGIIS_BOAT_CIRCUIT_BREAKER_THRESHOLD = 2;
+export const URGIIS_BOAT_BROWSER_ATTEMPTS = 2;
+export const URGIIS_BOAT_INITIAL_PAGE_BLOCK_PREFIX =
+  "Boat initial page blocked/timed out:";
+export const URGIIS_BOAT_CIRCUIT_BREAKER_PREFIX =
+  "Boat circuit breaker tripped:";
+
+export function isBoatInitialPageBlockedEntry(
+  entry: UrgiisCursor["completed"][number],
+): boolean {
+  return (
+    "blocked" in entry &&
+    entry.blocked.startsWith(URGIIS_BOAT_INITIAL_PAGE_BLOCK_PREFIX)
+  );
+}
+
+export function isBoatCircuitBreakerEntry(
+  entry: UrgiisCursor["completed"][number],
+): boolean {
+  return (
+    "blocked" in entry &&
+    entry.blocked.startsWith(URGIIS_BOAT_CIRCUIT_BREAKER_PREFIX)
+  );
+}
+
+/** True when at least one Boat tenant in this run has already passed its
+ * opening read (accepted, or active past its opening read with
+ * `phase !== "opening"` or `entries.length > 0`). Once Boat/Camoucat is proven
+ * working for the run, individual blocked Boat yards are isolated and must not
+ * trip the circuit breaker. A Boat yard blocked without accepting (for example
+ * after 3 wake failures) does not prove Boat opened. */
+export function hasAnyBoatYardOpened(
+  completed: readonly UrgiisCursor["completed"][number][],
+  active: readonly {
+    readonly code: string;
+    readonly cursor: UrgiisCursor;
+  }[],
+  tenants: readonly UrgiisTenant[],
+): boolean {
+  const boatCodes = new Set(
+    tenants.filter((t) => t.transport === "boat").map((t) => t.code),
+  );
+  if (boatCodes.size === 0) return false;
+  for (const done of completed) {
+    if (!boatCodes.has(done.code)) continue;
+    if ("accepted" in done) {
+      return true;
+    }
+  }
+  for (const item of active) {
+    if (!boatCodes.has(item.code)) continue;
+    if (
+      item.cursor.phase !== "complete" &&
+      (item.cursor.phase !== "opening" || item.cursor.entries.length > 0)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Trailing consecutive Boat tenants in `tenants` order that failed on their
+ * opening initial page with a block or `/read` timeout. A Boat tenant that
+ * passed its opening initial page resets the streak; non-Boat tenants and
+ * blocked-without-opening Boat entries leave it unchanged. */
+export function consecutiveBoatInitialFailures(
+  completed: readonly UrgiisCursor["completed"][number][],
+  active: readonly {
+    readonly code: string;
+    readonly cursor: UrgiisCursor;
+  }[],
+  tenants: readonly UrgiisTenant[],
+): string[] {
+  const completedByCode = new Map(completed.map((c) => [c.code, c]));
+  const activeByCode = new Map(active.map((a) => [a.code, a.cursor]));
+  let streak: string[] = [];
+  for (const tenant of tenants) {
+    if (tenant.transport !== "boat") continue;
+    const done = completedByCode.get(tenant.code);
+    if (done) {
+      if (isBoatInitialPageBlockedEntry(done)) {
+        streak = [...streak, tenant.code];
+      } else if ("accepted" in done) {
+        streak = [];
+      }
+      continue;
+    }
+    const own = activeByCode.get(tenant.code);
+    if (
+      own &&
+      own.phase !== "complete" &&
+      (own.phase !== "opening" || own.entries.length > 0)
+    ) {
+      streak = [];
+    }
+  }
+  return streak;
+}
+
+export function boatCircuitBreakerTrip(
+  completed: readonly UrgiisCursor["completed"][number][],
+  active: readonly {
+    readonly code: string;
+    readonly cursor: UrgiisCursor;
+  }[],
+  tenants: readonly UrgiisTenant[],
+): string[] | null {
+  if (hasAnyBoatYardOpened(completed, active, tenants)) return null;
+  const streak = consecutiveBoatInitialFailures(completed, active, tenants);
+  return streak.length >= URGIIS_BOAT_CIRCUIT_BREAKER_THRESHOLD ? streak : null;
+}
+
+export function boatCircuitBreakerReason(
+  failedCodes: readonly string[],
+): string {
+  return `${URGIIS_BOAT_CIRCUIT_BREAKER_PREFIX} ${failedCodes.length} consecutive Boat tenants (${failedCodes.join(", ")}) failed on their initial page (blocked or timed out); preserving prior inventory without further Boat requests.`;
+}
+
 export const urgiisChunkTimeout = () =>
   urgiisError("chunk deadline", "Eight-minute request/body limit exceeded");
 function parseEntry(
@@ -317,14 +441,14 @@ export function crawlUrgiisTenants<E, R>(
         extra?: BlockedRetryModel,
       ): BlockedRetryModel[] => {
         const byUrl = new Map<string, BlockedRetryModel>();
-        const currentEntries = cursor.phase === "complete" ? [] : cursor.entries;
+        const currentEntries =
+          cursor.phase === "complete" ? [] : cursor.entries;
         const currentTasks = urgiisTasks(currentEntries, tenant);
         currentEntries.forEach((entry, i) => {
           if (entry.kind !== "model" || entry.freshness.kind !== "retry")
             return;
           const matching = currentTasks[i];
-          const badge =
-            matching?.kind === "model" ? matching.model.count : 0;
+          const badge = matching?.kind === "model" ? matching.model.count : 0;
           byUrl.set(entry.url, {
             url: entry.url,
             readAt: new Date(entry.freshness.readAt).toISOString(),
@@ -371,6 +495,13 @@ export function crawlUrgiisTenants<E, R>(
           if (bytes !== null) result.pagesProcessed++;
           result.warnings.push(`${tenant.code}: ${fullReason}`);
         });
+      if (tenant.transport === "boat" && cursor.entries.length === 0) {
+        const trippedBy = boatCircuitBreakerTrip(cursor.completed, [], tenants);
+        if (trippedBy !== null) {
+          yield* blockTenant(boatCircuitBreakerReason(trippedBy), null);
+          continue;
+        }
+      }
       // Read the same page again in the next chunk, before giving up on it.
       // Nothing from the failed read is kept.
       const readAgain = (
@@ -378,6 +509,7 @@ export function crawlUrgiisTenants<E, R>(
         attempt: number,
         failure: string,
         bytes: number,
+        maxAttempts = URGIIS_PAGE_ATTEMPTS,
       ) =>
         boundary("failed read checkpoint", () =>
           UrgiisCursor.checkpoint(
@@ -395,7 +527,7 @@ export function crawlUrgiisTenants<E, R>(
             unsealed = false;
             result.pagesProcessed++;
             result.warnings.push(
-              `${tenant.code}: ${failure} Reading ${url} again in the next chunk (attempt ${attempt + 1} of ${URGIIS_PAGE_ATTEMPTS}).`,
+              `${tenant.code}: ${failure} Reading ${url} again in the next chunk (attempt ${attempt + 1} of ${maxAttempts}).`,
             );
           }),
         );
@@ -665,6 +797,7 @@ export function crawlUrgiisTenants<E, R>(
             ? cursor.failedReads.attempts
             : 0) + 1;
         const read = yield* options.readPage(car.url, tenant).pipe(
+          Effect.locally(urgiisInitialOpeningRead, false),
           Effect.map(Either.right),
           // A failed read whose retry was deferred counts as an attempt, so
           // contention cannot hold the recheck on one car: rereads and the
@@ -891,7 +1024,13 @@ export function crawlUrgiisTenants<E, R>(
             previousTenant,
             tenant,
           ) !== undefined);
+      const isBoatOpeningInitialPage =
+        tenant.transport === "boat" &&
+        cursor.phase === "opening" &&
+        cursor.entries.length === 0 &&
+        task.kind === "owner";
       const read = yield* options.readPage(task.url, tenant).pipe(
+        Effect.locally(urgiisInitialOpeningRead, isBoatOpeningInitialPage),
         Effect.map(Either.right),
         Effect.catchAll((error) =>
           ProviderChunkClock.isDeferral(error)
@@ -908,7 +1047,72 @@ export function crawlUrgiisTenants<E, R>(
       const failRead = (error: UrgiisError, bytes: number) =>
         Effect.gen(function* () {
           const failedAt = now;
-          if (error.kind === "blocked" || error.kind === "receipt")
+          const recordBoatInitialBlock = () =>
+            Effect.gen(function* () {
+              yield* blockTenant(
+                `${URGIIS_BOAT_INITIAL_PAGE_BLOCK_PREFIX} ${error.message}`,
+                bytes,
+              );
+              const trippedBy = boatCircuitBreakerTrip(
+                cursor.completed,
+                [],
+                tenants,
+              );
+              if (trippedBy !== null) {
+                while (cursor.phase !== "complete") {
+                  const upcoming = tenants[cursor.completed.length];
+                  if (
+                    !upcoming ||
+                    upcoming.transport !== "boat" ||
+                    cursor.entries.length > 0
+                  )
+                    break;
+                  const reason = boatCircuitBreakerReason(trippedBy);
+                  cursor = yield* boundary(
+                    "boat circuit breaker checkpoint",
+                    () =>
+                      UrgiisCursor.nextTenant(
+                        cursor,
+                        { code: upcoming.code, blocked: reason },
+                        tenants,
+                        urgiisFingerprint(census),
+                      ),
+                  );
+                  unsealed = false;
+                  result.checkpointState = census;
+                  result.warnings.push(`${upcoming.code}: ${reason}`);
+                }
+              }
+            });
+          if (isBoatOpeningInitialPage && error.kind === "boat-browser") {
+            if (attempt < URGIIS_BOAT_BROWSER_ATTEMPTS) {
+              return yield* readAgain(
+                task.url,
+                attempt,
+                error.message,
+                bytes,
+                URGIIS_BOAT_BROWSER_ATTEMPTS,
+              );
+            }
+            yield* recordBoatInitialBlock();
+            return;
+          }
+          const boatInitialFailure =
+            isBoatOpeningInitialPage && isBoatInitialPageFailure(error);
+          if (boatInitialFailure) {
+            yield* recordBoatInitialBlock();
+            return;
+          }
+          const retryBoatClosing403 =
+            tenant.transport === "boat" &&
+            cursor.phase === "closing" &&
+            error.kind === "blocked" &&
+            error.status === 403 &&
+            error.retryAfterMs <= 0;
+          if (
+            (error.kind === "blocked" && !retryBoatClosing403) ||
+            error.kind === "receipt"
+          )
             return yield* blockTenant(error.message, bytes);
           if (endsStreak)
             return yield* blockTenant(

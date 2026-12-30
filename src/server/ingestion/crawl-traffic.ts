@@ -125,8 +125,14 @@ export function fetchCrawlDocument(
         !init.signal?.aborted &&
         IngestionProxy.isTransientTunnelError(firstCause)
       ) {
-        return fetch(url, effectiveInit).catch((retryCause: unknown) => {
-          throw IngestionProxy.redactError(retryCause, trimmedProxy);
+        const retryProxy =
+          IngestionProxy.rotateStickySession(trimmedProxy) ?? trimmedProxy;
+        const retryInit = IngestionProxy.requestInit(init, retryProxy);
+        return fetch(url, retryInit).catch((retryCause: unknown) => {
+          throw IngestionProxy.redactError(
+            IngestionProxy.redactError(retryCause, retryProxy),
+            trimmedProxy,
+          );
         });
       }
       throw IngestionProxy.redactError(firstCause, trimmedProxy);

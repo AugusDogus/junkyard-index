@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { Effect, Fiber, TestClock, TestContext } from "effect";
+import { boatReader, BoatReaderError, type BoatReader } from "./boat-reader";
 import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
 import { ProviderTurnDeferred } from "./provider-chunk-clock";
 import { readUrgiisPage, type UrgiisError } from "./urgiis-client";
 import { UrgiisCursor, URGIIS_MAX_REQUESTS } from "./urgiis-cursor";
 import { streamUrgiisRun } from "./urgiis-run";
 import { UrgiisRunCursor } from "./urgiis-run-cursor";
-import type { UrgiisTenant } from "./urgiis-tenant";
+import { UrgiisTenant } from "./urgiis-tenant";
 import {
   crawlFixtures,
   fixturePage,
@@ -639,5 +640,932 @@ describe("UrgiisRunCursor", () => {
       tenants,
     );
     expect(UrgiisRunCursor.finished(cursor, replayed)).toEqual([]);
+  });
+});
+
+describe("Boat circuit breaker and fail-fast in parallel runs", () => {
+  // 2026-12-29 UTC is day 20816 (20816 % 8 === 0 and 20816 % 4 === 0), so Boat
+  // daily rotation has offset 0 when tests assert slot-1/slot-2 ordering.
+  const boatZeroOffsetNow = Date.UTC(2026, 11, 29);
+  const boatTimeout = (url: string): UrgiisError => ({
+    tag: "UrgiisError",
+    kind: "boat-timeout",
+    operation: "request/body " + url,
+    message: `URG IIS request/body ${url}: Boat reader read failed: the service answered HTTP 502`,
+  });
+  const boat403 = (url: string): UrgiisError => ({
+    tag: "UrgiisError",
+    kind: "blocked",
+    operation: "request/body " + url,
+    status: 403,
+    retryAfterMs: 0,
+    message: `URG IIS returned HTTP403 at ${url}; cf-mitigated=challenge`,
+  });
+  const makeBoatTenant = (code: string): UrgiisTenant => ({
+    ...fixtureTenant(code),
+    transport: "boat",
+    pacingMs: 0,
+    requestTimeoutMs: 120_000,
+  });
+  const htmlResponse = (body: string) =>
+    new Response(body, { headers: { "content-type": "text/html" } });
+  const challengeResponse = () =>
+    new Response("<title>Just a moment...</title>", {
+      status: 403,
+      headers: {
+        "content-type": "text/html",
+        "cf-mitigated": "challenge",
+      },
+    });
+
+  /** Runs `streamUrgiisRun` with real `readUrgiisPage` + wire-serialized cursors. */
+  async function runBoatChunks(
+    list: readonly UrgiisTenant[],
+    makeReader: (chunkIndex: number) => BoatReader,
+    runNow = boatZeroOffsetNow,
+  ) {
+    let cursor = UrgiisRunCursor.initial(list);
+    let state: unknown;
+    const cars = new Map<string, number>();
+    let chunks = 0;
+    while (cursor.phase !== "complete" && chunks < 100) {
+      chunks++;
+      const reader = makeReader(chunks);
+      const result = await Effect.runPromise(
+        streamUrgiisRun({
+          tenants: list,
+          startCursor: cursor,
+          now: runNow,
+          maxPages: 3,
+          loadCensus: async () => state,
+          readPage: (url, tenant) =>
+            readUrgiisPage(
+              url,
+              tenant,
+              tenant.transport === "boat"
+                ? { kind: "boat", reader }
+                : {
+                    kind: "native",
+                    document: async (target) =>
+                      htmlResponse(fixturePage(target, tenant)),
+                  },
+            ),
+          onBatch: (batch) =>
+            Effect.sync(() => {
+              for (const v of batch) {
+                cars.set(v.locationCode, (cars.get(v.locationCode) ?? 0) + 1);
+              }
+            }),
+        }),
+      );
+      if (result.status === "failed") {
+        throw new Error(result.errors.join("; "));
+      }
+      if (result.checkpointState) state = result.checkpointState;
+      const persisted = UrgiisRunCursor.parse(
+        {
+          ...result.cursor,
+          statePath: result.cursor.stateHash ? "mem-state" : null,
+        },
+        list,
+      );
+      cursor = UrgiisRunCursor.fromWire(
+        UrgiisRunCursor.serialize(persisted, list),
+        list,
+      );
+    }
+    if (cursor.phase !== "complete") {
+      throw new Error(`Run did not complete after ${chunks} chunks`);
+    }
+    return { chunks, cars, cursor };
+  }
+
+  test("2 consecutive Boat initial-page failures preserve Boat yards 3-8 without probing them while non-Boat yards finish normally", async () => {
+    const directYard = fixtureTenant("direct-yard");
+    const proxyYard: UrgiisTenant = {
+      ...fixtureTenant("proxy-yard"),
+      transport: "proxy",
+    };
+    const boatYards = Array.from({ length: 8 }, (_, i) =>
+      makeBoatTenant(`boat-${i + 1}`),
+    );
+    const trailingProxy: UrgiisTenant = {
+      ...fixtureTenant("trailing-proxy"),
+      transport: "proxy",
+    };
+    const list = [directYard, proxyYard, ...boatYards, trailingProxy];
+
+    const callsByCode = new Map<string, number>();
+    const result = await crawl({
+      tenants: list,
+      now: boatZeroOffsetNow,
+      readPage: (url, tenant) => {
+        callsByCode.set(tenant.code, (callsByCode.get(tenant.code) ?? 0) + 1);
+        if (tenant.code === "boat-1") return Effect.fail(boat403(url));
+        if (tenant.code === "boat-2") return Effect.fail(boatTimeout(url));
+        if (tenant.transport === "boat") {
+          return Effect.die(
+            `Boat circuit breaker failed to skip ${tenant.code}`,
+          );
+        }
+        return page(url, tenant);
+      },
+    });
+
+    expect(callsByCode.get("boat-1")).toBe(1);
+    expect(callsByCode.get("boat-2")).toBe(1);
+    for (let i = 3; i <= 8; i++) {
+      expect(callsByCode.get(`boat-${i}`)).toBeUndefined();
+    }
+    expect(new Set(result.vehicles.map((v) => v.locationCode))).toEqual(
+      new Set(["direct-yard", "proxy-yard", "trailing-proxy"]),
+    );
+    expect(result.cursor.completed).toEqual([
+      { code: "direct-yard", accepted: 4 },
+      { code: "proxy-yard", accepted: 4 },
+      {
+        code: "boat-1",
+        blocked: expect.stringContaining(
+          "Boat initial page blocked/timed out:",
+        ),
+      },
+      {
+        code: "boat-2",
+        blocked: expect.stringContaining(
+          "Boat initial page blocked/timed out:",
+        ),
+      },
+      ...Array.from({ length: 6 }, (_, i) => ({
+        code: `boat-${i + 3}`,
+        blocked: expect.stringContaining(
+          "Boat circuit breaker tripped: 2 consecutive Boat tenants (boat-1, boat-2)",
+        ),
+      })),
+      { code: "trailing-proxy", accepted: 4 },
+    ]);
+  });
+
+  test("a Boat yard that clears its initial page resets the streak so later Boat yards still crawl", async () => {
+    const boatYards = Array.from({ length: 4 }, (_, i) =>
+      makeBoatTenant(`boat-${i + 1}`),
+    );
+    const callsByCode = new Map<string, number>();
+    const result = await crawl({
+      tenants: boatYards,
+      now: boatZeroOffsetNow,
+      readPage: (url, tenant) => {
+        callsByCode.set(tenant.code, (callsByCode.get(tenant.code) ?? 0) + 1);
+        if (tenant.code === "boat-1" || tenant.code === "boat-3") {
+          return Effect.fail(boat403(url));
+        }
+        return page(url, tenant);
+      },
+    });
+    expect(callsByCode.get("boat-1")).toBe(1);
+    expect(callsByCode.get("boat-3")).toBe(1);
+    expect(result.cursor.completed).toEqual([
+      {
+        code: "boat-1",
+        blocked: expect.stringContaining(
+          "Boat initial page blocked/timed out:",
+        ),
+      },
+      { code: "boat-2", accepted: 4 },
+      {
+        code: "boat-3",
+        blocked: expect.stringContaining(
+          "Boat initial page blocked/timed out:",
+        ),
+      },
+      { code: "boat-4", accepted: 4 },
+    ]);
+    expect(new Set(result.vehicles.map((v) => v.locationCode))).toEqual(
+      new Set(["boat-2", "boat-4"]),
+    );
+  });
+
+  test("a hung Boat initial page hits the chunk page deadline once and trips the circuit breaker without multi-chunk retries", async () => {
+    const boatYards = Array.from({ length: 4 }, (_, i) =>
+      makeBoatTenant(`boat-${i + 1}`),
+    );
+    const callsByCode = new Map<string, number>();
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const chunk = yield* Effect.fork(
+          streamUrgiisRun({
+            tenants: boatYards,
+            now: boatZeroOffsetNow,
+            readPage: (_url, tenant) => {
+              callsByCode.set(
+                tenant.code,
+                (callsByCode.get(tenant.code) ?? 0) + 1,
+              );
+              return Effect.never;
+            },
+            onBatch: () => Effect.void,
+          }),
+        );
+        yield* TestClock.adjust("181 seconds");
+        return yield* Fiber.join(chunk);
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    );
+    expect(result.status).toBe("complete");
+    expect(callsByCode.get("boat-1")).toBe(1);
+    expect(callsByCode.get("boat-2")).toBe(1);
+    expect(callsByCode.get("boat-3")).toBeUndefined();
+    expect(callsByCode.get("boat-4")).toBeUndefined();
+    expect(result.cursor.completed).toEqual([
+      {
+        code: "boat-1",
+        blocked: expect.stringContaining(
+          "Boat initial page blocked/timed out:",
+        ),
+      },
+      {
+        code: "boat-2",
+        blocked: expect.stringContaining(
+          "Boat initial page blocked/timed out:",
+        ),
+      },
+      {
+        code: "boat-3",
+        blocked: expect.stringContaining("Boat circuit breaker tripped:"),
+      },
+      {
+        code: "boat-4",
+        blocked: expect.stringContaining("Boat circuit breaker tripped:"),
+      },
+    ]);
+  });
+
+  test("Repro A: closing owner 502 retries cleanly and accepts cars without blocking or incrementing the breaker", async () => {
+    const list = [makeBoatTenant("a-only")];
+    let ownerReads = 0;
+    const out = await runBoatChunks(list, () => ({
+      ready: async () => {},
+      read: async (url) => {
+        const found = list.find((t) => url.startsWith(t.origin + "/"));
+        if (!found) throw new Error(`Unknown tenant for ${url}`);
+        if (new URL(url).pathname === "/" && ++ownerReads === 2) {
+          throw new BoatReaderError(
+            "read",
+            "the service answered HTTP 502",
+            502,
+            "browser",
+          );
+        }
+        return htmlResponse(fixturePage(url, found));
+      },
+    }));
+    expect(out.cursor.completed).toEqual([{ code: "a-only", accepted: 4 }]);
+    expect(out.cars.get("a-only")).toBe(4);
+    expect(ownerReads).toBe(3);
+  });
+
+  test("Repro B: Boat API 502 while waking the machine stays retryable so all 8 healthy Boat yards recover with 0 blocked", async () => {
+    const list = Array.from({ length: 8 }, (_, i) =>
+      makeBoatTenant(`b-${i + 1}`),
+    );
+    let wakeFailures = 0;
+    const out = await runBoatChunks(list, () =>
+      boatReader(
+        {
+          apiKey: "k",
+          sandboxId: "s",
+          token: "t",
+          proxyUrl: "http://u:p@h:1",
+        },
+        {
+          sleep: async () => {},
+          fetch: async (input, init) => {
+            const u = new URL(input);
+            if (u.origin === "https://boat.dev") {
+              if (wakeFailures === 0) {
+                wakeFailures++;
+                return new Response("bad gateway", { status: 502 });
+              }
+              if (u.pathname.endsWith("/host")) {
+                return Response.json({ url: "https://reader.example/?t=1" });
+              }
+              return Response.json({ sandbox: { state: "ready" } });
+            }
+            if (u.pathname === "/read") {
+              const payload: unknown = JSON.parse(String(init.body));
+              const targetUrl =
+                typeof payload === "object" &&
+                payload !== null &&
+                "url" in payload &&
+                typeof payload.url === "string"
+                  ? payload.url
+                  : "";
+              const found = list.find((t) =>
+                targetUrl.startsWith(t.origin + "/"),
+              );
+              if (!found) throw new Error(`Unknown tenant for ${targetUrl}`);
+              return Response.json({
+                status: 200,
+                url: targetUrl,
+                redirected: false,
+                headers: { "content-type": "text/html" },
+                body: fixturePage(targetUrl, found),
+              });
+            }
+            return new Response("ok", { headers: { "set-cookie": "a=b" } });
+          },
+        },
+      ),
+    );
+    expect(wakeFailures).toBe(1);
+    expect(out.cursor.completed).toEqual(
+      list.map((t) => ({ code: t.code, accepted: 4 })),
+    );
+    expect(out.cars.size).toBe(8);
+  });
+
+  test("Repro C: once yard 1 opens, adjacent challenged yards 2 and 3 do not trip the breaker and yards 4-8 all crawl and accept", async () => {
+    const list = Array.from({ length: 8 }, (_, i) =>
+      makeBoatTenant(`c-${i + 1}`),
+    );
+    const out = await runBoatChunks(list, () => ({
+      ready: async () => {},
+      read: async (url) => {
+        const found = list.find((t) => url.startsWith(t.origin + "/"));
+        if (!found) throw new Error(`Unknown tenant for ${url}`);
+        if (found.code === "c-2" || found.code === "c-3") {
+          return challengeResponse();
+        }
+        return htmlResponse(fixturePage(url, found));
+      },
+    }));
+    expect(out.cursor.completed).toEqual([
+      { code: "c-1", accepted: 4 },
+      {
+        code: "c-2",
+        blocked: expect.stringContaining(
+          "Boat initial page blocked/timed out:",
+        ),
+      },
+      {
+        code: "c-3",
+        blocked: expect.stringContaining(
+          "Boat initial page blocked/timed out:",
+        ),
+      },
+      { code: "c-4", accepted: 4 },
+      { code: "c-5", accepted: 4 },
+      { code: "c-6", accepted: 4 },
+      { code: "c-7", accepted: 4 },
+      { code: "c-8", accepted: 4 },
+    ]);
+    expect(out.cars.size).toBe(6);
+  });
+
+  test("Repro D: Boat tenant crawl order rotates daily without changing non-Boat order so two permanently challenged yards do not occupy slots 1 and 2 every night", async () => {
+    const nonBoatFirst = fixtureTenant("direct-first");
+    const nonBoatLast: UrgiisTenant = {
+      ...fixtureTenant("proxy-last"),
+      transport: "proxy",
+    };
+    const boats = Array.from({ length: 4 }, (_, i) =>
+      makeBoatTenant(`rot-${i + 1}`),
+    );
+    const list = [nonBoatFirst, ...boats, nonBoatLast];
+    const day0 = boatZeroOffsetNow; // 20816 % 4 === 0
+    const day1 = day0 + 86_400_000; // 20817 % 4 === 1
+    const day2 = day0 + 2 * 86_400_000; // 20818 % 4 === 2
+
+    expect(UrgiisTenant.scheduleOrder(list, day0).map((t) => t.code)).toEqual([
+      "direct-first",
+      "rot-1",
+      "rot-2",
+      "rot-3",
+      "rot-4",
+      "proxy-last",
+    ]);
+    expect(UrgiisTenant.scheduleOrder(list, day1).map((t) => t.code)).toEqual([
+      "direct-first",
+      "rot-2",
+      "rot-3",
+      "rot-4",
+      "rot-1",
+      "proxy-last",
+    ]);
+    expect(UrgiisTenant.scheduleOrder(list, day2).map((t) => t.code)).toEqual([
+      "direct-first",
+      "rot-3",
+      "rot-4",
+      "rot-1",
+      "rot-2",
+      "proxy-last",
+    ]);
+
+    // When rot-1 and rot-2 are permanently challenged:
+    // On day 0 they occupy slots 1 & 2, tripping the breaker.
+    // On day 1 rot-3 is in slot 2 and opens, so rot-3 and rot-4 crawl and accept!
+    const day1Out = await runBoatChunks(
+      boats,
+      () => ({
+        ready: async () => {},
+        read: async (url) => {
+          const found = boats.find((t) => url.startsWith(t.origin + "/"));
+          if (!found) throw new Error(`Unknown tenant for ${url}`);
+          if (found.code === "rot-1" || found.code === "rot-2") {
+            return challengeResponse();
+          }
+          return htmlResponse(fixturePage(url, found));
+        },
+      }),
+      day1,
+    );
+    expect(day1Out.cursor.completed).toEqual([
+      {
+        code: "rot-1",
+        blocked: expect.stringContaining(
+          "Boat initial page blocked/timed out:",
+        ),
+      },
+      {
+        code: "rot-2",
+        blocked: expect.stringContaining(
+          "Boat initial page blocked/timed out:",
+        ),
+      },
+      { code: "rot-3", accepted: 4 },
+      { code: "rot-4", accepted: 4 },
+    ]);
+    expect(day1Out.cars.get("rot-3")).toBe(4);
+    expect(day1Out.cars.get("rot-4")).toBe(4);
+  });
+
+  test("Repro E: second-wave Boat yard defers to the next chunk when remaining chunk budget is below requestTimeoutMs + 5s", async () => {
+    const boats = Array.from({ length: 4 }, (_, i) =>
+      makeBoatTenant(`wave-${i + 1}`),
+    );
+    const chunk1Calls: string[] = [];
+    const chunk1 = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.fork(
+          streamUrgiisRun({
+            tenants: boats,
+            now: boatZeroOffsetNow,
+            maxPages: 1,
+            readPage: (url, tenant) =>
+              Effect.gen(function* () {
+                chunk1Calls.push(tenant.code);
+                // Wave 1 takes 65s, leaving 115s < 120s + 5s for wave 2.
+                yield* Effect.sleep("65 seconds");
+                return fixturePage(url, tenant);
+              }),
+            onBatch: () => Effect.void,
+          }),
+        );
+        yield* TestClock.adjust("70 seconds");
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    );
+    expect(chunk1.status).toBe("paused");
+    expect(chunk1Calls.sort()).toEqual(["wave-1", "wave-2"]);
+    expect(chunk1.cursor.completed).toEqual([]);
+
+    // Next fresh chunk has full 180s budget so wave-3 starts cleanly without timing out.
+    const chunk2Calls: string[] = [];
+    const chunk2 = await Effect.runPromise(
+      streamUrgiisRun({
+        tenants: boats,
+        startCursor: chunk1.cursor,
+        now: boatZeroOffsetNow,
+        maxPages: 1,
+        readPage: (url, tenant) => {
+          chunk2Calls.push(tenant.code);
+          return page(url, tenant);
+        },
+        onBatch: () => Effect.void,
+      }),
+    );
+    expect(chunk2Calls).toContain("wave-3");
+    expect(chunk2.cursor.completed).toEqual([]);
+  });
+
+  test("Repro F: generic 502 browser crash gets 1 bounded chunk retry without tripping both breaker votes on one crash", async () => {
+    const boats = Array.from({ length: 4 }, (_, i) =>
+      makeBoatTenant(`crash-${i + 1}`),
+    );
+    // Case 1: Single shared browser crash in chunk 1 recovers in chunk 2 -> all 4 yards accept!
+    let chunk1Crashed = new Set<string>();
+    const recoveredCalls = new Map<string, number>();
+    const recovered = await runBoatChunks(boats, (chunkIndex) => ({
+      ready: async () => {},
+      read: async (url) => {
+        const found = boats.find((t) => url.startsWith(t.origin + "/"));
+        if (!found) throw new Error(`Unknown tenant for ${url}`);
+        recoveredCalls.set(
+          found.code,
+          (recoveredCalls.get(found.code) ?? 0) + 1,
+        );
+        if (chunkIndex === 1 && !chunk1Crashed.has(found.code)) {
+          chunk1Crashed.add(found.code);
+          throw new BoatReaderError(
+            "read",
+            "the service answered HTTP 502",
+            502,
+            "browser",
+          );
+        }
+        return htmlResponse(fixturePage(url, found));
+      },
+    }));
+    expect(recovered.cursor.completed).toEqual(
+      boats.map((t) => ({ code: t.code, accepted: 4 })),
+    );
+    expect(recovered.cars.size).toBe(4);
+    // In chunk 1, each of the 2 wave-1 yards made 1 failed request (no in-chunk retries), then recovered.
+    expect(chunk1Crashed.size).toBe(2);
+
+    // Case 2: Persistent browser crash across 2 chunks trips breaker after 2 attempts per probed yard (4 total, never 12/24).
+    const persistentCalls = new Map<string, number>();
+    const persistent = await runBoatChunks(boats, () => ({
+      ready: async () => {},
+      read: async (url) => {
+        const found = boats.find((t) => url.startsWith(t.origin + "/"));
+        if (!found) throw new Error(`Unknown tenant for ${url}`);
+        persistentCalls.set(
+          found.code,
+          (persistentCalls.get(found.code) ?? 0) + 1,
+        );
+        throw new BoatReaderError(
+          "read",
+          "the service answered HTTP 502",
+          502,
+          "browser",
+        );
+      },
+    }));
+    expect(persistentCalls.get("crash-1")).toBe(2);
+    expect(persistentCalls.get("crash-2")).toBe(2);
+    expect(persistentCalls.get("crash-3")).toBeUndefined();
+    expect(persistentCalls.get("crash-4")).toBeUndefined();
+    expect(persistent.cursor.completed).toEqual([
+      {
+        code: "crash-1",
+        blocked: expect.stringContaining(
+          "Boat initial page blocked/timed out:",
+        ),
+      },
+      {
+        code: "crash-2",
+        blocked: expect.stringContaining(
+          "Boat initial page blocked/timed out:",
+        ),
+      },
+      {
+        code: "crash-3",
+        blocked: expect.stringContaining("Boat circuit breaker tripped:"),
+      },
+      {
+        code: "crash-4",
+        blocked: expect.stringContaining("Boat circuit breaker tripped:"),
+      },
+    ]);
+  });
+
+  test("hanging Boat ready() hitting the 180s chunk limit makes 0 /read calls, blocks 0 yards, and all 8 recover in subsequent chunks", async () => {
+    const list = Array.from({ length: 8 }, (_, i) =>
+      makeBoatTenant(`wake-hang-${i + 1}`),
+    );
+    let readyCalls = 0;
+    let chunk1ReadCalls = 0;
+    let resolveBothReadyStarted: (() => void) | undefined;
+    const bothReadyStarted = new Promise<void>((resolve) => {
+      resolveBothReadyStarted = resolve;
+    });
+    const hangingReader: BoatReader = {
+      ready: () => {
+        readyCalls += 1;
+        if (readyCalls === 2) resolveBothReadyStarted?.();
+        return new Promise<void>(() => {});
+      },
+      read: async () => {
+        chunk1ReadCalls += 1;
+        throw new Error("/read must not run when ready() hangs");
+      },
+    };
+
+    const chunk1 = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.fork(
+          streamUrgiisRun({
+            tenants: list,
+            now: boatZeroOffsetNow,
+            maxPages: 3,
+            readPage: (url, tenant) =>
+              readUrgiisPage(url, tenant, {
+                kind: "boat",
+                reader: hangingReader,
+              }),
+            onBatch: () => Effect.void,
+          }),
+        );
+        yield* Effect.promise(() => bothReadyStarted);
+        yield* TestClock.adjust("181 seconds");
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    );
+
+    expect(chunk1.status).toBe("paused");
+    expect(chunk1ReadCalls).toBe(0);
+    expect(chunk1.cursor.completed).toEqual([]);
+    if (chunk1.cursor.phase === "complete") {
+      throw new Error("Expected paused cursor after wake timeout");
+    }
+    expect(chunk1.cursor.active.map((a) => a.code)).toEqual([
+      "wake-hang-1",
+      "wake-hang-2",
+    ]);
+
+    // Subsequent chunks with a healthy Boat reader recover all 8 yards.
+    let cursor = UrgiisRunCursor.fromWire(
+      UrgiisRunCursor.serialize(
+        UrgiisRunCursor.parse(
+          {
+            ...chunk1.cursor,
+            statePath: chunk1.cursor.stateHash ? "mem-state" : null,
+          },
+          list,
+        ),
+        list,
+      ),
+      list,
+    );
+    let state: unknown = chunk1.checkpointState;
+    const cars = new Map<string, number>();
+    let chunks = 1;
+    while (cursor.phase !== "complete" && chunks < 100) {
+      chunks++;
+      const healthyReader: BoatReader = {
+        ready: async () => {},
+        read: async (url) => {
+          const found = list.find((t) => url.startsWith(t.origin + "/"));
+          if (!found) throw new Error(`Unknown tenant for ${url}`);
+          return htmlResponse(fixturePage(url, found));
+        },
+      };
+      const result = await Effect.runPromise(
+        streamUrgiisRun({
+          tenants: list,
+          startCursor: cursor,
+          now: boatZeroOffsetNow,
+          maxPages: 3,
+          loadCensus: async () => state,
+          readPage: (url, tenant) =>
+            readUrgiisPage(url, tenant, {
+              kind: "boat",
+              reader: healthyReader,
+            }),
+          onBatch: (batch) =>
+            Effect.sync(() => {
+              for (const v of batch) {
+                cars.set(v.locationCode, (cars.get(v.locationCode) ?? 0) + 1);
+              }
+            }),
+        }),
+      );
+      if (result.status === "failed") {
+        throw new Error(result.errors.join("; "));
+      }
+      if (result.checkpointState) state = result.checkpointState;
+      cursor = UrgiisRunCursor.fromWire(
+        UrgiisRunCursor.serialize(
+          UrgiisRunCursor.parse(
+            {
+              ...result.cursor,
+              statePath: result.cursor.stateHash ? "mem-state" : null,
+            },
+            list,
+          ),
+          list,
+        ),
+        list,
+      );
+    }
+    expect(cursor.phase).toBe("complete");
+    expect(cursor.completed).toEqual(
+      list.map((t) => ({ code: t.code, accepted: 4 })),
+    );
+    expect(cars.size).toBe(8);
+  });
+
+  test("slow 90s ready() defers opening /read to the next chunk so a healthy 95s open succeeds instead of aborting at 180s", async () => {
+    const list = Array.from({ length: 8 }, (_, i) =>
+      makeBoatTenant(`slow-wake-${i + 1}`),
+    );
+    let readyCalls = 0;
+    let chunk1ReadCalls = 0;
+    let resolveBothReadyStarted: (() => void) | undefined;
+    const bothReadyStarted = new Promise<void>((resolve) => {
+      resolveBothReadyStarted = resolve;
+    });
+    let releaseReady: (() => void) | undefined;
+    const readyGate = new Promise<void>((resolve) => {
+      releaseReady = resolve;
+    });
+    const slowWakeReader: BoatReader = {
+      ready: () => {
+        readyCalls += 1;
+        if (readyCalls === 2) resolveBothReadyStarted?.();
+        return readyGate;
+      },
+      read: async () => {
+        chunk1ReadCalls += 1;
+        throw new Error("/read must defer after 90s ready() consumes budget");
+      },
+    };
+
+    const chunk1Either = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.fork(
+          streamUrgiisRun({
+            tenants: list,
+            now: boatZeroOffsetNow,
+            maxPages: 3,
+            readPage: (url, tenant) =>
+              readUrgiisPage(url, tenant, {
+                kind: "boat",
+                reader: slowWakeReader,
+              }),
+            onBatch: () => Effect.void,
+          }).pipe(Effect.either),
+        );
+        yield* Effect.promise(() => bothReadyStarted);
+        yield* TestClock.adjust("90 seconds");
+        releaseReady?.();
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    );
+
+    expect(chunk1ReadCalls).toBe(0);
+    expect(chunk1Either._tag).toBe("Left");
+    if (chunk1Either._tag !== "Left") {
+      throw new Error("Expected chunk 1 to defer cleanly after 90s wake");
+    }
+    expect(chunk1Either.left).toBeInstanceOf(ProviderTurnDeferred);
+    if (chunk1Either.left instanceof ProviderTurnDeferred) {
+      expect(chunk1Either.left.stage).toBe("allowance");
+    }
+
+    // Chunk 2 runs on the now-warm machine: ready() is instant, and each 95s opening /read succeeds cleanly!
+    let chunk2ReadStarted = 0;
+    let resolveBothChunk2Reads: (() => void) | undefined;
+    const bothChunk2ReadsStarted = new Promise<void>((resolve) => {
+      resolveBothChunk2Reads = resolve;
+    });
+    let releaseChunk2Reads: (() => void) | undefined;
+    const chunk2ReadGate = new Promise<void>((resolve) => {
+      releaseChunk2Reads = resolve;
+    });
+    const warmSlowOpenReader: BoatReader = {
+      ready: async () => {},
+      read: async (url) => {
+        const found = list.find((t) => url.startsWith(t.origin + "/"));
+        if (!found) throw new Error(`Unknown tenant for ${url}`);
+        chunk2ReadStarted += 1;
+        if (chunk2ReadStarted === 2) resolveBothChunk2Reads?.();
+        await chunk2ReadGate;
+        return htmlResponse(fixturePage(url, found));
+      },
+    };
+    const chunk2 = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.fork(
+          streamUrgiisRun({
+            tenants: list,
+            now: boatZeroOffsetNow,
+            maxPages: 3,
+            readPage: (url, tenant) =>
+              readUrgiisPage(url, tenant, {
+                kind: "boat",
+                reader: warmSlowOpenReader,
+              }),
+            onBatch: () => Effect.void,
+          }),
+        );
+        yield* Effect.promise(() => bothChunk2ReadsStarted);
+        yield* TestClock.adjust("95 seconds");
+        releaseChunk2Reads?.();
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    );
+
+    expect(chunk2.status).toBe("paused");
+    expect(chunk2.cursor.completed).toEqual([]);
+    if (chunk2.cursor.phase === "complete") {
+      throw new Error("Expected paused cursor after chunk 2 opening reads");
+    }
+    expect(
+      chunk2.cursor.active.map((a) => ({
+        code: a.code,
+        entries: a.cursor.phase === "complete" ? 0 : a.cursor.entries.length,
+      })),
+    ).toEqual([
+      { code: "slow-wake-1", entries: 1 },
+      { code: "slow-wake-2", entries: 1 },
+    ]);
+
+    // Finish remaining chunks: all 8 yards complete and accept!
+    let cursor = UrgiisRunCursor.fromWire(
+      UrgiisRunCursor.serialize(
+        UrgiisRunCursor.parse(
+          {
+            ...chunk2.cursor,
+            statePath: chunk2.cursor.stateHash ? "mem-state" : null,
+          },
+          list,
+        ),
+        list,
+      ),
+      list,
+    );
+    let state: unknown = chunk2.checkpointState;
+    const cars = new Map<string, number>();
+    let chunks = 2;
+    while (cursor.phase !== "complete" && chunks < 100) {
+      chunks++;
+      const fastReader: BoatReader = {
+        ready: async () => {},
+        read: async (url) => {
+          const found = list.find((t) => url.startsWith(t.origin + "/"));
+          if (!found) throw new Error(`Unknown tenant for ${url}`);
+          return htmlResponse(fixturePage(url, found));
+        },
+      };
+      const result = await Effect.runPromise(
+        streamUrgiisRun({
+          tenants: list,
+          startCursor: cursor,
+          now: boatZeroOffsetNow,
+          maxPages: 3,
+          loadCensus: async () => state,
+          readPage: (url, tenant) =>
+            readUrgiisPage(url, tenant, { kind: "boat", reader: fastReader }),
+          onBatch: (batch) =>
+            Effect.sync(() => {
+              for (const v of batch) {
+                cars.set(v.locationCode, (cars.get(v.locationCode) ?? 0) + 1);
+              }
+            }),
+        }),
+      );
+      if (result.status === "failed") {
+        throw new Error(result.errors.join("; "));
+      }
+      if (result.checkpointState) state = result.checkpointState;
+      cursor = UrgiisRunCursor.fromWire(
+        UrgiisRunCursor.serialize(
+          UrgiisRunCursor.parse(
+            {
+              ...result.cursor,
+              statePath: result.cursor.stateHash ? "mem-state" : null,
+            },
+            list,
+          ),
+          list,
+        ),
+        list,
+      );
+    }
+    expect(cursor.phase).toBe("complete");
+    expect(cursor.completed).toEqual(
+      list.map((t) => ({ code: t.code, accepted: 4 })),
+    );
+    expect(cars.size).toBe(8);
+  });
+
+  test("fresh chunk at elapsed === 0 starts Boat tenant even when requestTimeoutMs >= 175_000", async () => {
+    const highTimeoutBoat: UrgiisTenant = {
+      ...makeBoatTenant("high-timeout"),
+      requestTimeoutMs: 180_000,
+    };
+    let readCalls = 0;
+    const result = await Effect.runPromise(
+      streamUrgiisRun({
+        tenants: [highTimeoutBoat],
+        now: boatZeroOffsetNow,
+        maxPages: 1,
+        readPage: (url, tenant) =>
+          readUrgiisPage(url, tenant, {
+            kind: "boat",
+            reader: {
+              ready: async () => {},
+              read: async (target) => {
+                readCalls += 1;
+                return htmlResponse(fixturePage(target, tenant));
+              },
+            },
+          }),
+        onBatch: () => Effect.void,
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    );
+    expect(readCalls).toBe(1);
+    expect(result.status).toBe("paused");
+    expect(result.pagesProcessed).toBe(1);
   });
 });

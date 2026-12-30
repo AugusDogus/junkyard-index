@@ -3,6 +3,7 @@ import { Effect, Either } from "effect";
 import { UrgiisEntrySchema, urgiisFingerprint } from "./urgiis-traversal";
 import { UrgiisCursor, URGIIS_MAX_CURSOR_BYTES } from "./urgiis-cursor";
 import {
+  hasAnyBoatYardOpened,
   streamUrgiisInventory,
   streamUrgiisInventoryFromProvider,
   type UrgiisStreamResult,
@@ -1555,4 +1556,281 @@ test("a browser tenant's spent Kernel capacity defers the chunk instead of faili
   expect(ProviderChunkClock.deferralOf(deferral)).toBeInstanceOf(
     ProviderCapacityDeferred,
   );
+});
+
+test("Boat initial-page blocked or timeout fails fast in 1 chunk and 2 consecutive Boat failures trip the circuit breaker", async () => {
+  const makeSite = (
+    code: string,
+    transport?: "boat" | "proxy",
+  ): UrgiisTenant => ({
+    ...tenant,
+    code,
+    transport,
+    origin: `https://${code}.example.com`,
+    yard: {
+      ...tenant.yard,
+      code,
+      name: code,
+      websiteUrl: `https://${code}.example.com/`,
+    },
+  });
+  const directFirst = makeSite("direct-first");
+  const boat1 = makeSite("boat-1", "boat");
+  const boat2 = makeSite("boat-2", "boat");
+  const boat3 = makeSite("boat-3", "boat");
+  const boat4 = makeSite("boat-4", "boat");
+  const proxyLast = makeSite("proxy-last", "proxy");
+  const list = [directFirst, boat1, boat2, boat3, boat4, proxyLast];
+
+  const { cursor, reads, published } = await crawl(list, (index, current) => {
+    if (current.code === "boat-1" && index === 0) {
+      return Effect.fail({
+        ...urgiisError("request/body", "HTTP 403 cf-mitigated=challenge"),
+        kind: "blocked" as const,
+        status: 403 as const,
+        retryAfterMs: 0,
+      });
+    }
+    if (current.code === "boat-2" && index === 0) {
+      return Effect.fail({
+        ...urgiisError(
+          "request/body",
+          "Boat reader read failed: the service answered HTTP 502",
+        ),
+        kind: "boat-timeout" as const,
+      });
+    }
+    if (current.code === "boat-3" || current.code === "boat-4") {
+      throw new Error(`Circuit breaker should have skipped ${current.code}`);
+    }
+    return null;
+  });
+
+  expect(reads.get("boat-1")).toBe(1);
+  expect(reads.get("boat-2")).toBe(1);
+  expect(reads.get("boat-3")).toBeUndefined();
+  expect(reads.get("boat-4")).toBeUndefined();
+  expect(published).toEqual(["direct-first", "proxy-last"]);
+  expect(cursor.completed).toEqual([
+    { code: "direct-first", accepted: 1 },
+    {
+      code: "boat-1",
+      blocked: expect.stringContaining("Boat initial page blocked/timed out:"),
+    },
+    {
+      code: "boat-2",
+      blocked: expect.stringContaining("Boat initial page blocked/timed out:"),
+    },
+    {
+      code: "boat-3",
+      blocked: expect.stringContaining("Boat circuit breaker tripped:"),
+    },
+    {
+      code: "boat-4",
+      blocked: expect.stringContaining("Boat circuit breaker tripped:"),
+    },
+    { code: "proxy-last", accepted: 1 },
+  ]);
+});
+
+test("Boat closing owner failure retries normally and once any Boat yard opens, later challenged Boat yards do not trip the breaker", async () => {
+  const makeSite = (code: string): UrgiisTenant => ({
+    ...tenant,
+    code,
+    transport: "boat",
+    origin: `https://${code}.example.com`,
+    yard: {
+      ...tenant.yard,
+      code,
+      name: code,
+      websiteUrl: `https://${code}.example.com/`,
+    },
+  });
+  const boat1 = makeSite("boat-open");
+  const boat2 = makeSite("boat-bad-1");
+  const boat3 = makeSite("boat-bad-2");
+  const boat4 = makeSite("boat-healthy");
+  let boat1ClosingFailed = false;
+  const { cursor, published } = await crawl(
+    [boat1, boat2, boat3, boat4],
+    (index, current) => {
+      // Closing owner read on boat-open fails once with boat-timeout: must retry via readAgain and accept!
+      if (current.code === "boat-open") {
+        if (index === 5 && !boat1ClosingFailed) {
+          boat1ClosingFailed = true;
+          return Effect.fail({
+            ...urgiisError("request/body", "closing owner transient 502"),
+            kind: "boat-timeout" as const,
+          });
+        }
+        if (index > 5) return Effect.succeed(responses[index - 1] ?? "");
+      }
+      if (
+        (current.code === "boat-bad-1" || current.code === "boat-bad-2") &&
+        index === 0
+      ) {
+        return Effect.fail({
+          ...urgiisError("request/body", "HTTP 403 cf-mitigated=challenge"),
+          kind: "blocked" as const,
+          status: 403 as const,
+          retryAfterMs: 0,
+        });
+      }
+      return null;
+    },
+  );
+  expect(boat1ClosingFailed).toBe(true);
+  expect(published).toEqual(["boat-open", "boat-healthy"]);
+  expect(cursor.completed).toEqual([
+    { code: "boat-open", accepted: 1 },
+    {
+      code: "boat-bad-1",
+      blocked: expect.stringContaining("Boat initial page blocked/timed out:"),
+    },
+    {
+      code: "boat-bad-2",
+      blocked: expect.stringContaining("Boat initial page blocked/timed out:"),
+    },
+    { code: "boat-healthy", accepted: 1 },
+  ]);
+});
+
+test("Boat closing 403 without Retry-After retries via readAgain and accepts cars without discarding crawl or incrementing breaker", async () => {
+  const makeSite = (code: string): UrgiisTenant => ({
+    ...tenant,
+    code,
+    transport: "boat",
+    origin: `https://${code}.example.com`,
+    yard: {
+      ...tenant.yard,
+      code,
+      name: code,
+      websiteUrl: `https://${code}.example.com/`,
+    },
+  });
+  const boat1 = makeSite("boat-closing-403");
+  const boat2 = makeSite("boat-opening-403");
+  let closing403Injected = false;
+  const { cursor, reads, published } = await crawl(
+    [boat1, boat2],
+    (index, current) => {
+      if (current.code === "boat-closing-403") {
+        // Closing owner reread (index 5) returns HTTP 403 without Retry-After once; next chunk retries and accepts.
+        if (index === 5 && !closing403Injected) {
+          closing403Injected = true;
+          return Effect.fail({
+            ...urgiisError("request/body", "HTTP 403 closing challenge"),
+            kind: "blocked" as const,
+            status: 403 as const,
+            retryAfterMs: 0,
+          });
+        }
+        if (index > 5) return Effect.succeed(responses[index - 1] ?? "");
+      }
+      if (current.code === "boat-opening-403" && index === 0) {
+        return Effect.fail({
+          ...urgiisError("request/body", "HTTP 403 opening challenge"),
+          kind: "blocked" as const,
+          status: 403 as const,
+          retryAfterMs: 0,
+        });
+      }
+      return null;
+    },
+  );
+  expect(closing403Injected).toBe(true);
+  expect(reads.get("boat-closing-403")).toBe(responses.length + 1);
+  // Opening-phase 403 still fails fast immediately in 1 read.
+  expect(reads.get("boat-opening-403")).toBe(1);
+  expect(published).toEqual(["boat-closing-403"]);
+  expect(cursor.completed).toEqual([
+    { code: "boat-closing-403", accepted: 1 },
+    {
+      code: "boat-opening-403",
+      blocked: expect.stringContaining("Boat initial page blocked/timed out:"),
+    },
+  ]);
+});
+
+test("3 failed wake chunks on one Boat yard do not mark Boat opened or disarm the breaker for subsequent challenged yards", async () => {
+  const makeSite = (code: string): UrgiisTenant => ({
+    ...tenant,
+    code,
+    transport: "boat",
+    origin: `https://${code}.example.com`,
+    yard: {
+      ...tenant.yard,
+      code,
+      name: code,
+      websiteUrl: `https://${code}.example.com/`,
+    },
+  });
+  const boat1 = makeSite("wake-blocked");
+  const boat2 = makeSite("challenged-1");
+  const boat3 = makeSite("challenged-2");
+  const boat4 = makeSite("skipped-by-breaker");
+  const list = [boat1, boat2, boat3, boat4];
+
+  expect(
+    hasAnyBoatYardOpened(
+      [
+        {
+          code: "wake-blocked",
+          blocked:
+            "https://wake-blocked.example.com/ failed in 3 separate chunks. URG IIS boat reader: Boat answered HTTP 502",
+        },
+      ],
+      [],
+      list,
+    ),
+  ).toBe(false);
+
+  const { cursor, reads, published } = await crawl(list, (index, current) => {
+    if (current.code === "wake-blocked") {
+      return Effect.fail(
+        urgiisError("boat reader", "Boat answered HTTP 502 during wake"),
+      );
+    }
+    if (
+      (current.code === "challenged-1" || current.code === "challenged-2") &&
+      index === 0
+    ) {
+      return Effect.fail({
+        ...urgiisError("request/body", "HTTP 403 cf-mitigated=challenge"),
+        kind: "blocked" as const,
+        status: 403 as const,
+        retryAfterMs: 0,
+      });
+    }
+    if (current.code === "skipped-by-breaker") {
+      throw new Error("Breaker should have skipped skipped-by-breaker");
+    }
+    return null;
+  });
+
+  expect(reads.get("wake-blocked")).toBe(3);
+  expect(reads.get("challenged-1")).toBe(1);
+  expect(reads.get("challenged-2")).toBe(1);
+  expect(reads.get("skipped-by-breaker")).toBeUndefined();
+  expect(published).toEqual([]);
+  expect(cursor.completed).toEqual([
+    {
+      code: "wake-blocked",
+      blocked: expect.stringContaining("failed in 3 separate chunks"),
+    },
+    {
+      code: "challenged-1",
+      blocked: expect.stringContaining("Boat initial page blocked/timed out:"),
+    },
+    {
+      code: "challenged-2",
+      blocked: expect.stringContaining("Boat initial page blocked/timed out:"),
+    },
+    {
+      code: "skipped-by-breaker",
+      blocked: expect.stringContaining(
+        "Boat circuit breaker tripped: 2 consecutive Boat tenants (challenged-1, challenged-2)",
+      ),
+    },
+  ]);
 });

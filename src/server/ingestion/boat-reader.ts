@@ -24,8 +24,14 @@ const API_TIMEOUT_MS = 30_000;
 const START_COMMAND =
   "cd /home/user/reader && exec ./venv/bin/python -W ignore server.py";
 
+export type BoatReaderErrorReason = "challenge" | "timeout" | "browser";
+
 const SandboxSchema = z.object({ sandbox: z.object({ state: z.string() }) });
 const HostSchema = z.object({ url: z.string().url() });
+const ErrorBodySchema = z.object({
+  error: z.string().optional(),
+  reason: z.enum(["challenge", "timeout", "browser"]).optional(),
+});
 const PageSchema = z.object({
   status: z.number().int().min(200).max(599),
   url: z.string(),
@@ -38,13 +44,58 @@ const RUNNING = new Set(["ready", "idle", "running"]);
 const STOPPED = new Set(["archived", "archiving"]);
 const NULL_BODY_STATUS = new Set([204, 205, 304]);
 
+function parseReadErrorReason(
+  status: number,
+  headerReason: string | null,
+  bodyText: string,
+): BoatReaderErrorReason | undefined {
+  const normalizedHeader = headerReason?.trim().toLowerCase();
+  if (
+    normalizedHeader === "challenge" ||
+    normalizedHeader === "timeout" ||
+    normalizedHeader === "browser"
+  ) {
+    return normalizedHeader;
+  }
+  if (bodyText.length > 0) {
+    try {
+      const parsed = ErrorBodySchema.safeParse(JSON.parse(bodyText));
+      if (parsed.success) {
+        if (parsed.data.reason !== undefined) return parsed.data.reason;
+        if (
+          parsed.data.error !== undefined &&
+          /timeout|cancelled/i.test(parsed.data.error)
+        ) {
+          return "timeout";
+        }
+      }
+    } catch {
+      // Upstream gateways can answer non-JSON 502/504 error pages.
+    }
+  }
+  if (status === 504) return "timeout";
+  if (status === 502) return "browser";
+  return undefined;
+}
+
 /** The reader could not be used. No page was read, so prior inventory stays. */
 export class BoatReaderError extends Error {
   override readonly name = "BoatReaderError";
-  constructor(operation: string, detail: string) {
+  readonly operation: string;
+  readonly status?: number;
+  readonly reason?: BoatReaderErrorReason;
+  constructor(
+    operation: string,
+    detail: string,
+    status?: number,
+    reason?: BoatReaderErrorReason,
+  ) {
     super(
       `Boat reader ${operation} failed: ${detail}. No page was read; check the machine with \`boat info\` and docs/runbooks/boat-reader.md.`,
     );
+    this.operation = operation;
+    this.status = status;
+    this.reason = reason;
   }
 }
 
@@ -118,6 +169,7 @@ export function boatReader(
       throw new BoatReaderError(
         `${method} ${path || "/"}`,
         `Boat answered HTTP ${response.status}: ${text.slice(0, 200)}`,
+        response.status,
       );
     const json: unknown = JSON.parse(text);
     return json;
@@ -220,10 +272,17 @@ export function boatReader(
         signal,
       });
       if (!response.ok) {
-        await response.body?.cancel();
+        const text = await response.text().catch(() => "");
+        const reason = parseReadErrorReason(
+          response.status,
+          response.headers.get("x-boat-error-kind"),
+          text.slice(0, 1024),
+        );
         throw new BoatReaderError(
           "read",
           `the service answered HTTP ${response.status}`,
+          response.status,
+          reason,
         );
       }
       const page = PageSchema.parse(await response.json());

@@ -20,10 +20,16 @@ uses it with `transport: "boat"`; no tenant does yet.
 - A read ends five seconds after its client gives up, whatever it waits for, so
   a hung page holds the shared browser for that long at most. The yard's next
   read then still waits its `pacingMs`.
-- A yard is opened by loading its makes page until it arrives unchallenged, up
-  to four loads of 18 seconds each (see the December 24 notes). A page
-  challenged again reopens the yard, then tries a new browser and proxy
-  address. A challenge that persists is returned as HTTP 403.
+- A yard is opened by navigating to its makes page (up to `OPEN_GOTO_TIMEOUT_MS`,
+  30 seconds), then polling up to `OPEN_WAIT_SECONDS` (20 seconds) after
+  navigation returns for `cf_clearance` and reloading once the cookie arrives.
+  A challenged yard tries a same-browser reopen first, then relaunches the
+  browser with a new proxy session only if enough time remains before the single
+  `OPEN_DEADLINE_SECONDS` (95 seconds) wall-clock deadline (and skips relaunch
+  instead of blocking behind other yards' in-flight fetches). A challenge that
+  persists returns HTTP 403 (`cf-mitigated: challenge`) well inside the 120s
+  client timeout; non-200 `/read` failures return HTTP 502 with
+  `X-Boat-Error-Kind` and JSON `reason` (`timeout`, `browser`, or `challenge`).
 - The service token is passed as the start command's `env`, which Boat does not
   save, and the proxy is sent with each request. Neither is written to disk.
 

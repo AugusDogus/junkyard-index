@@ -1,23 +1,34 @@
-import { Clock, Effect, Option } from "effect";
+import { Clock, Effect, FiberRef, Option } from "effect";
 import { UrgiisCensus } from "./urgiis-census";
 import { resumeUrgiisCensus } from "./urgiis-census-session";
-import { readUrgiisPage, urgiisError } from "./urgiis-client";
+import {
+  readUrgiisPage,
+  urgiisBoatReadBudget,
+  urgiisError,
+  urgiisInitialOpeningRead,
+  type UrgiisBoatReadBudget,
+} from "./urgiis-client";
 import { URGIIS_TENANTS } from "./urgiis-configuration";
 import {
+  URGIIS_BOAT_CIRCUIT_BREAKER_THRESHOLD,
   UrgiisStreamResult,
+  boatCircuitBreakerReason,
+  boatCircuitBreakerTrip,
   boundary,
+  consecutiveBoatInitialFailures,
   crawlUrgiisTenants,
+  hasAnyBoatYardOpened,
   urgiisTenantSnapshot,
   urgiisChunkTimeout,
   type UrgiisOptions,
 } from "./urgiis-connector";
-import { URGIIS_MAX_REQUESTS } from "./urgiis-cursor";
+import { URGIIS_MAX_REQUESTS, type UrgiisCursor } from "./urgiis-cursor";
 import {
   ProviderChunkClock,
   type ProviderChunkDeferral,
 } from "./provider-chunk-clock";
 import { UrgiisRunCursor } from "./urgiis-run-cursor";
-import { UrgiisTenant } from "./urgiis-tenant";
+import { URGIIS_ACTIVE_TENANTS, UrgiisTenant } from "./urgiis-tenant";
 import { urgiisFingerprint } from "./urgiis-traversal";
 
 export type UrgiisRunResult = UrgiisStreamResult<UrgiisRunCursor>;
@@ -30,6 +41,11 @@ export type UrgiisRunResult = UrgiisStreamResult<UrgiisRunCursor>;
  * container's start (docs/runbooks/urgiis-ingestion.md, "Yards in parallel"). */
 export const URGIIS_LAST_PAGE_START_MS = 90_000;
 export const URGIIS_LAST_PAGE_END_MS = 180_000;
+/** Extra chunk-budget headroom beyond a Boat tenant's `requestTimeoutMs`
+ * required before starting an unstarted Boat yard in the current chunk, so it
+ * is never cut off mid-challenge by `URGIIS_LAST_PAGE_END_MS` and misclassified
+ * as a Boat timeout. */
+export const URGIIS_BOAT_OPEN_BUFFER_MS = 5_000;
 
 /**
  * One chunk of a run over every tenant. Its active tenants each crawl one
@@ -70,10 +86,21 @@ export function streamUrgiisRun<E, R>(
     );
     const { begun } = resumed;
     const run = begun ? { ...cursor, ...begun } : cursor;
-    const reading = UrgiisTenant.active(
-      tenants,
-      run.completed.map((c) => c.code),
-    );
+    const scheduledTenants = UrgiisTenant.scheduleOrder(tenants, run.startedAt);
+    const doneCodes = run.completed.map((c) => c.code);
+    const doneSet = new Set(doneCodes);
+    const startedActive = run.active.flatMap(({ code }) => {
+      if (doneSet.has(code)) return [];
+      const found = tenants.find((t) => t.code === code);
+      return found ? [found] : [];
+    });
+    const startedCodes = new Set(startedActive.map((t) => t.code));
+    const reading = [
+      ...startedActive,
+      ...UrgiisTenant.active(tenants, doneCodes, run.startedAt).filter(
+        (t) => !startedCodes.has(t.code),
+      ),
+    ].slice(0, URGIIS_ACTIVE_TENANTS);
     if (
       reading.length &&
       (run.requests >= URGIIS_MAX_REQUESTS ||
@@ -85,11 +112,15 @@ export function streamUrgiisRun<E, R>(
           "Native graph incomplete at request/body limit",
         ),
       );
+    const canStartBoat = (tenant: UrgiisTenant, elapsedMs: number) =>
+      elapsedMs <= 0 ||
+      URGIIS_LAST_PAGE_END_MS - elapsedMs >=
+        tenant.requestTimeoutMs + URGIIS_BOAT_OPEN_BUFFER_MS;
     /** `options.readPage` for one tenant, within the chunk's page limits. A
      * page that would start or end too late moves to the next chunk, where it
      * goes first. A first page that ends too late is a failed read, which the
      * crawl counts and gives up on as usual. */
-    const pageReader = (): typeof options.readPage => {
+    const pageReader = (start: UrgiisCursor): typeof options.readPage => {
       let pages = 0;
       return (url, tenant) =>
         Effect.gen(function* () {
@@ -100,20 +131,39 @@ export function streamUrgiisRun<E, R>(
           );
           if (!first && elapsed > URGIIS_LAST_PAGE_START_MS)
             return yield* nextChunk;
+          const openingOverride = yield* FiberRef.get(urgiisInitialOpeningRead);
+          const isOpeningInitial =
+            openingOverride ??
+            (start.phase === "opening" &&
+              start.entries.length === 0 &&
+              url === tenant.origin + tenant.ownerPath);
+          const boatBudget: UrgiisBoatReadBudget = {
+            phase: "unmanaged",
+            canStartOpeningRead: (t) =>
+              Effect.map(Clock.currentTimeMillis, (nowMs) =>
+                canStartBoat(t, nowMs - requestedAt),
+              ),
+          };
           const read = yield* options
             .readPage(url, tenant)
             .pipe(
+              Effect.locally(urgiisBoatReadBudget, boatBudget),
               Effect.timeoutOption(
                 Math.max(0, URGIIS_LAST_PAGE_END_MS - elapsed),
               ),
             );
           if (Option.isSome(read)) return read.value;
           if (!first) return yield* nextChunk;
+          const base = urgiisError(
+            "request/body " + url,
+            "The page and its retries did not finish within this chunk",
+          );
           return yield* Effect.fail(
-            urgiisError(
-              "request/body " + url,
-              "The page and its retries did not finish within this chunk",
-            ),
+            tenant.transport === "boat" &&
+              isOpeningInitial &&
+              boatBudget.phase !== "before-read"
+              ? { ...base, kind: "boat-timeout" as const }
+              : base,
           );
         });
     };
@@ -121,54 +171,168 @@ export function streamUrgiisRun<E, R>(
       version: 1,
       tenants: resumed.census.tenants.filter((t) => t.code === tenant.code),
     });
-    const crawled = yield* Effect.forEach(
-      reading,
-      (tenant) =>
-        Effect.gen(function* () {
-          const start =
-            run.active.find((a) => a.code === tenant.code)?.cursor ??
-            (yield* boundary("begin " + tenant.code, () =>
-              UrgiisRunCursor.begin(run, tenant),
-            ));
-          const waiting = { code: tenant.code, start, cursor: start };
-          if (start.retryAt !== undefined && wallNow < start.retryAt)
-            return { ...waiting, result: null, deferral: null };
-          return yield* crawlUrgiisTenants(
-            {
-              ...options,
-              tenants: [tenant],
-              // Handed over below, in tenant order.
-              onBatch: () => Effect.void,
-              onYards: undefined,
-              readPage: pageReader(),
-              boundedPages: true,
-            },
-            start,
-            evidence(tenant),
-          ).pipe(
-            Effect.map((result) => ({
-              ...waiting,
-              cursor: result.cursor,
-              result,
-              deferral: null,
-            })),
-            // This tenant keeps its checkpoint while the others go on.
-            Effect.catchIf(
-              (error): error is Extract<typeof error, ProviderChunkDeferral> =>
-                ProviderChunkClock.isDeferral(error),
-              (deferral) =>
-                Effect.succeed({ ...waiting, result: null, deferral }),
-            ),
-          );
-        }),
-      { concurrency: "unbounded" },
+    const prepared = yield* Effect.forEach(reading, (tenant) =>
+      Effect.gen(function* () {
+        const start =
+          run.active.find((a) => a.code === tenant.code)?.cursor ??
+          (yield* boundary("begin " + tenant.code, () =>
+            UrgiisRunCursor.begin(run, tenant),
+          ));
+        const coolingDown =
+          start.retryAt !== undefined && wallNow < start.retryAt;
+        const unstartedBoat =
+          tenant.transport === "boat" &&
+          start.phase !== "complete" &&
+          start.entries.length === 0 &&
+          !coolingDown;
+        return { tenant, start, coolingDown, unstartedBoat };
+      }),
     );
-    const results = crawled.flatMap(({ result }) => result ?? []);
-    const [deferral] = crawled.flatMap((c) => c.deferral ?? []);
+    const crawlPrepared = (item: (typeof prepared)[number]) =>
+      Effect.gen(function* () {
+        const { tenant, start, coolingDown } = item;
+        const waiting = { code: tenant.code, start, cursor: start };
+        if (coolingDown) return { ...waiting, result: null, deferral: null };
+        return yield* crawlUrgiisTenants(
+          {
+            ...options,
+            tenants: [tenant],
+            // Handed over below, in tenant order.
+            onBatch: () => Effect.void,
+            onYards: undefined,
+            readPage: pageReader(start),
+            boundedPages: true,
+          },
+          start,
+          evidence(tenant),
+        ).pipe(
+          Effect.map((result) => ({
+            ...waiting,
+            cursor: result.cursor,
+            result,
+            deferral: null,
+          })),
+          // This tenant keeps its checkpoint while the others go on.
+          Effect.catchIf(
+            (error): error is Extract<typeof error, ProviderChunkDeferral> =>
+              ProviderChunkClock.isDeferral(error),
+            (deferral) =>
+              Effect.succeed({ ...waiting, result: null, deferral }),
+          ),
+        );
+      });
+    const boatOpenedBeforeFirst = hasAnyBoatYardOpened(
+      run.completed,
+      run.active,
+      scheduledTenants,
+    );
+    const priorBoatStreak = consecutiveBoatInitialFailures(
+      run.completed,
+      run.active,
+      scheduledTenants,
+    );
+    const allowedInitialBoatProbes = boatOpenedBeforeFirst
+      ? prepared.length
+      : Math.max(
+          0,
+          URGIIS_BOAT_CIRCUIT_BREAKER_THRESHOLD - priorBoatStreak.length,
+        );
+    const elapsedBeforeFirst = (yield* Clock.currentTimeMillis) - requestedAt;
+    const firstWave: (typeof prepared)[number][] = [];
+    const heldBoatTenants: (typeof prepared)[number][] = [];
+    let scheduledInitialBoatProbes = 0;
+    for (const item of prepared) {
+      if (item.unstartedBoat) {
+        if (
+          scheduledInitialBoatProbes < allowedInitialBoatProbes &&
+          canStartBoat(item.tenant, elapsedBeforeFirst)
+        ) {
+          scheduledInitialBoatProbes++;
+          firstWave.push(item);
+        } else {
+          heldBoatTenants.push(item);
+        }
+      } else {
+        firstWave.push(item);
+      }
+    }
     const finishedNext = (
       done: UrgiisRunCursor["completed"],
       emitted: number,
     ) => done.find((c) => c.code === tenants[emitted]?.code);
+    if (
+      firstWave.length === 0 &&
+      heldBoatTenants.length > 0 &&
+      !finishedNext(run.completed, run.emitted)
+    ) {
+      const firstHeld = heldBoatTenants[0];
+      if (firstHeld) {
+        return yield* Effect.flip(
+          ProviderChunkClock.deferred(firstHeld.tenant.origin, "allowance"),
+        );
+      }
+    }
+    const firstCrawled = yield* Effect.forEach(firstWave, crawlPrepared, {
+      concurrency: "unbounded",
+    });
+    const activeAfterFirst = [
+      ...run.active.filter(
+        (existing) => !firstCrawled.some((c) => c.code === existing.code),
+      ),
+      ...firstCrawled.flatMap(({ code, cursor: own }) =>
+        own.phase === "complete" ? [] : [{ code, cursor: own }],
+      ),
+    ];
+    const completedAfterFirst = [
+      ...run.completed,
+      ...firstCrawled.flatMap(({ cursor: own }) => own.completed),
+    ];
+    const boatOpenedAfterFirst = hasAnyBoatYardOpened(
+      completedAfterFirst,
+      activeAfterFirst,
+      scheduledTenants,
+    );
+    const postFirstStreak = consecutiveBoatInitialFailures(
+      completedAfterFirst,
+      activeAfterFirst,
+      scheduledTenants,
+    );
+    const unstartedActiveBoatCount = activeAfterFirst.filter(
+      ({ code, cursor: own }) => {
+        const tenant = tenants.find((t) => t.code === code);
+        return (
+          tenant?.transport === "boat" &&
+          own.phase === "opening" &&
+          own.entries.length === 0
+        );
+      },
+    ).length;
+    const secondWaveAllowed = boatOpenedAfterFirst
+      ? heldBoatTenants.length
+      : Math.max(
+          0,
+          URGIIS_BOAT_CIRCUIT_BREAKER_THRESHOLD -
+            postFirstStreak.length -
+            unstartedActiveBoatCount,
+        );
+    const elapsedAfterFirst = (yield* Clock.currentTimeMillis) - requestedAt;
+    const secondWave =
+      heldBoatTenants.length > 0 &&
+      secondWaveAllowed > 0 &&
+      firstCrawled.some((c) => c.result !== null) &&
+      elapsedAfterFirst <= URGIIS_LAST_PAGE_START_MS
+        ? heldBoatTenants
+            .filter((item) => canStartBoat(item.tenant, elapsedAfterFirst))
+            .slice(0, secondWaveAllowed)
+        : [];
+    const secondCrawled = secondWave.length
+      ? yield* Effect.forEach(secondWave, crawlPrepared, {
+          concurrency: "unbounded",
+        })
+      : [];
+    const crawled = [...firstCrawled, ...secondCrawled];
+    const results = crawled.flatMap(({ result }) => result ?? []);
+    const [deferral] = crawled.flatMap((c) => c.deferral ?? []);
     // Nothing can advance, so the whole chunk waits and retries this cursor.
     if (
       !results.length &&
@@ -206,13 +370,51 @@ export function streamUrgiisRun<E, R>(
       };
       stateChanged = true;
     }
-    const active = crawled.flatMap(({ code, cursor: own }) =>
-      own.phase === "complete" ? [] : [{ code, cursor: own }],
-    );
+    const crawledCodes = new Set(crawled.map((c) => c.code));
+    let active = [
+      ...run.active.filter((existing) => !crawledCodes.has(existing.code)),
+      ...crawled.flatMap(({ code, cursor: own }) =>
+        own.phase === "complete" ? [] : [{ code, cursor: own }],
+      ),
+    ];
     const completed = [
       ...run.completed,
       ...crawled.flatMap(({ cursor: own }) => own.completed),
     ];
+    const trippedBoatBreaker = boatCircuitBreakerTrip(
+      completed,
+      active,
+      scheduledTenants,
+    );
+    if (trippedBoatBreaker !== null) {
+      const reason = boatCircuitBreakerReason(trippedBoatBreaker);
+      const completedCodes = new Set(completed.map((c) => c.code));
+      const advancedBoatCodes = new Set(
+        active
+          .filter(
+            ({ cursor: own }) =>
+              own.phase !== "complete" &&
+              (own.phase !== "opening" || own.entries.length > 0),
+          )
+          .map(({ code }) => code),
+      );
+      const preservedBoatCodes = new Set<string>();
+      for (const tenant of scheduledTenants) {
+        if (
+          tenant.transport !== "boat" ||
+          completedCodes.has(tenant.code) ||
+          advancedBoatCodes.has(tenant.code)
+        )
+          continue;
+        completed.push({ code: tenant.code, blocked: reason });
+        completedCodes.add(tenant.code);
+        preservedBoatCodes.add(tenant.code);
+        total.warnings.push(`${tenant.code}: ${reason}`);
+      }
+      if (preservedBoatCodes.size > 0) {
+        active = active.filter(({ code }) => !preservedBoatCodes.has(code));
+      }
+    }
     const failed = results.some((result) => result.status === "failed");
     let emitted = run.emitted;
     let handedOver = false;
@@ -257,6 +459,7 @@ export function streamUrgiisRun<E, R>(
         UrgiisTenant.active(
           tenants,
           completed.map((c) => c.code),
+          run.startedAt,
         ).length;
     const spent = (key: "requests" | "bytes") =>
       crawled.reduce((n, c) => n + c.cursor[key] - c.start[key], run[key]);
