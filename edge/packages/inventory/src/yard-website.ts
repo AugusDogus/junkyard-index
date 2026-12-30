@@ -195,6 +195,7 @@ const providerWebsites = new Map<string, string>([
   ["jacksused", "https://www.jacksusedautoparts.com/"],
   ["acepickapart", "https://acepickapart.com/"],
   ["thoroldauto", "https://thoroldauto.com/"],
+  ["paulthin", "https://www.paulsautosalvage.com/terre-haute-location"],
   ["indianriver", "https://indianriverautosalvage.com/"],
   ["scotts", "https://hondapartsused.com/"],
   ["oem", "https://oemautorecyclers.com/"],

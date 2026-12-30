@@ -56,6 +56,7 @@
     "./sources/hollanderstores": "./src/sources/hollanderstores.ts",
     "./sources/beavers": "./src/sources/beavers.ts",
     "./sources/thoroldauto": "./src/sources/thoroldauto.ts",
+    "./sources/paulthin": "./src/sources/paulthin.ts",
     "./sources/central": "./src/sources/central.ts",
     "./sources/aviation": "./src/sources/aviation.ts",
     "./sources/scotts": "./src/sources/scotts.ts",

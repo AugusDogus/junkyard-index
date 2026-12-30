@@ -22,7 +22,10 @@ import {
 
 // Unified-engine-only sources documented in the runbook stay out of the frozen
 // root INGESTION_SOURCES enum until the legacy crawler tree is retired.
-const EDGE_ONLY_RUNBOOK_SOURCES: ReadonlySet<string> = new Set(["thoroldauto"]);
+const EDGE_ONLY_RUNBOOK_SOURCES: ReadonlySet<string> = new Set([
+  "thoroldauto",
+  "paulthin",
+]);
 
 const evidence = await Bun.file(
   new URL(

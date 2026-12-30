@@ -96,6 +96,7 @@ import { addYardLastSeenAt } from "./migrations/yard-last-seen-at.ts";
 import { addOfferDeliveryMethod } from "./migrations/bounty-offer-delivery-method.ts";
 import { createBountyProblems } from "./migrations/bounty-problem.ts";
 import { dropGroupCUnusedTables } from "./migrations/drop-group-c-unused-tables.ts";
+import { seedPaulthinCensusBaseline } from "./migrations/paulthin-census-baseline.ts";
 
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
@@ -179,6 +180,7 @@ const migrate = PgMigrator.run({
     "78_drop_group_c_unused_tables": dropGroupCUnusedTables,
     "79_offer_delivery_method": addOfferDeliveryMethod,
     "80_bounty_problem": createBountyProblems,
+    "81_paulthin_census_baseline": seedPaulthinCensusBaseline,
   }),
 });
 

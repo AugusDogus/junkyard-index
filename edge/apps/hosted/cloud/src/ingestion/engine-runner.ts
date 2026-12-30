@@ -39,6 +39,7 @@ import {
 import { ALSHNED_SOURCE } from "@junkyard-index/crawlers/sources/alshned";
 import { CALTON_SOURCE } from "@junkyard-index/crawlers/sources/calton";
 import { JOLIET_SOURCE } from "@junkyard-index/crawlers/sources/joliet";
+import { PAULTHIN_SOURCE } from "@junkyard-index/crawlers/sources/paulthin";
 import { RUSTYHOOK_SOURCE } from "@junkyard-index/crawlers/sources/rustyhook";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Cause, Clock, Effect, Option, Schema } from "effect";
@@ -79,6 +80,7 @@ export const UNIFIED_ENGINE_LIVE_SOURCES = [
   "alshned",
   "rustyhook",
   "calton",
+  "paulthin",
 ] as const satisfies readonly IngestionSource[];
 
 export type UnifiedEngineLiveSource = (typeof UNIFIED_ENGINE_LIVE_SOURCES)[number];
@@ -114,6 +116,7 @@ const UNIFIED_ENGINE_SOURCE_REGISTRY: Readonly<
   alshned: registerEngineSource(ALSHNED_SOURCE),
   rustyhook: registerEngineSource(RUSTYHOOK_SOURCE),
   calton: registerEngineSource(CALTON_SOURCE),
+  paulthin: registerEngineSource(PAULTHIN_SOURCE),
 };
 
 export function isUnifiedEngineLiveSource(
