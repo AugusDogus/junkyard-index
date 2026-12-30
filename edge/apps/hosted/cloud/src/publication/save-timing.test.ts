@@ -2,7 +2,7 @@ import { PgliteClient } from "@effect/sql-pglite";
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { Effect, Exit, Logger, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { summarize, withSaveTiming } from "./save-timing.ts";
+import { statementOf, summarize, withSaveTiming } from "./save-timing.ts";
 
 const { userAgent } = globalThis.navigator;
 
@@ -101,5 +101,12 @@ test("a save returns, commits and fails as it would without the log, which names
   expect(times.betweenMs).toBeGreaterThan(-5);
   expect(JSON.stringify(logged)).toContain("INSERT inventory.vehicle x1");
   expect(JSON.stringify(logged)).toContain("LOCK x2");
+  expect(statementOf("UPDATE inventory.vehicle AS v SET a = 1 FROM inventory.yard y")).toBe(
+    "UPDATE inventory.vehicle",
+  );
+  expect(statementOf("UPDATE inventory.yard SET a = 1")).toBe("UPDATE inventory.yard");
+  expect(statementOf("SELECT 1 FROM unnest($1) c JOIN search.vehicle v USING (vin)")).toBe(
+    "SELECT search.vehicle",
+  );
   expect(JSON.stringify(logged)).not.toContain("SECRET");
 }, 30_000);
