@@ -5,6 +5,8 @@ const repoRoot = resolve(import.meta.dirname, "../../../../..");
 
 const entrypoints = [
   "edge/apps/hosted/cloud/alchemy.ingestion.ts",
+  "edge/apps/hosted/cloud/scripts/build-engine-container-runner.ts",
+  "edge/apps/hosted/cloud/src/ingestion/container-engine-runner.ts",
   "scripts/ingestion-container/build.ts",
   "scripts/ingestion-container/server.ts",
   "scripts/ingestion-http-worker/build.ts",

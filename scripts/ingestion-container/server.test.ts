@@ -3103,3 +3103,301 @@ test("POST /crawl/chunk with smoke: true validates auth, source, cursor, and dis
   expect(fetcherCalled).toBe(false);
   expect(recordingCalled).toBe(false);
 });
+
+test("POST /engine/chunk enforces bearer auth and slices a 10,000-vehicle Complete response across batchContinuation with every RPC response under 3 MiB", async () => {
+  const totalVehicles = 10_000;
+  const maxRpcBytes = 3 * 1024 * 1024;
+  let executorCalls = 0;
+
+  const syntheticVehicles = Array.from({ length: totalVehicles }, (_, i) => ({
+    source: "row52",
+    vin: `1FAHP2J89${String(i + 1).padStart(8, "0")}`,
+    year: 2010 + (i % 12),
+    make: "Ford",
+    model: "Focus",
+    color: "Blue",
+    stockNumber: `STK-${i + 1}`,
+    imageUrl: `https://cdn.row52.test/v/${i + 1}.jpg`,
+    availableDate: "2026-12-29",
+    locationCode: "row52-alpha",
+    locationName: "Row52 Alpha",
+    locationCity: "Oakland",
+    state: "California",
+    stateAbbr: "CA",
+    lat: 37.8,
+    lng: -122.2,
+    section: null,
+    row: String((i % 40) + 1),
+    space: null,
+    detailsUrl: `https://row52.test/vehicle/${i + 1}`,
+    partsUrl: null,
+    pricesUrl: null,
+    engine: null,
+    trim: null,
+    transmission: null,
+  }));
+
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    executeEngineChunk: async () => {
+      executorCalls += 1;
+      return {
+        ok: true,
+        response: {
+          source: "row52",
+          status: "complete",
+          terminal: true,
+          cursor: {
+            __unifiedEngine: 1,
+            envelope: {
+              version: 1,
+              cursorKey: "engine-progress/v1/2026-12-30/row52/r-10k/cursor.json.gz",
+              sha256: "a".repeat(64),
+              compressedBytes: 512,
+              source: "row52",
+              day: "2026-12-30",
+              runId: "r-10k",
+              counts: {
+                raw: totalVehicles,
+                accepted: totalVehicles,
+                rejected: 0,
+                duplicates: 0,
+                pagesDone: 10,
+                totalBytes: 1_000_000,
+              },
+            },
+          },
+          pagesProcessed: 10,
+          raw: totalVehicles,
+          processed: totalVehicles,
+          rejected: 0,
+          duplicateVehicles: 0,
+          vehicles: syntheticVehicles,
+          yards: [
+            {
+              source: "row52",
+              code: "row52-alpha",
+              name: "Row52 Alpha",
+              operator: "Row52",
+              address: "100 Main St",
+              city: "Oakland",
+              state: "CA",
+              postalCode: "94601",
+              lat: 37.8,
+              lng: -122.2,
+              websiteUrl: "https://row52.test/alpha",
+              phone: null,
+              email: null,
+            },
+          ],
+          observedVins: syntheticVehicles.map((v) => ({
+            vin: v.vin,
+            locationCode: v.locationCode,
+          })),
+          errors: [],
+        },
+      };
+    },
+  });
+
+  // Unauthenticated request rejected with 401.
+  const unauth = await handler(
+    new Request("http://container/engine/chunk", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        source: "row52",
+        day: "2026-12-30",
+        runId: "r-10k",
+      }),
+    }),
+  );
+  expect(unauth.status).toBe(401);
+
+  // Drain all slices via batchContinuation (4,000 + 4,000 + 2,000 = 10,000).
+  const collectedVins: string[] = [];
+  const sliceSizes: number[] = [];
+  const responseByteSizes: number[] = [];
+  let continuation: { id: string; offset: number } | undefined;
+  let finalBody: Record<string, unknown> | null = null;
+
+  for (let step = 0; step < 10; step += 1) {
+    const res = await handler(
+      new Request("http://container/engine/chunk", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer test-secret",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          source: "row52",
+          day: "2026-12-30",
+          runId: "r-10k",
+          priorSnapshotKey:
+            "engine-parts/2026-12-30/row52/r-10k/prior-snapshot.json.gz",
+          ...(continuation !== undefined ? { batchContinuation: continuation } : {}),
+        }),
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    const rawText = await res.text();
+    const byteSize = Buffer.byteLength(rawText, "utf8");
+    responseByteSizes.push(byteSize);
+    expect(byteSize).toBeLessThan(maxRpcBytes);
+
+    const parsed = JSON.parse(rawText) as {
+      status: string;
+      terminal: boolean;
+      cursor: unknown;
+      vehicles: Array<{ vin: string }>;
+      yards: unknown[];
+      observedVins: unknown[];
+      batchContinuation?: { id: string; offset: number };
+    };
+
+    sliceSizes.push(parsed.vehicles.length);
+    for (const v of parsed.vehicles) collectedVins.push(v.vin);
+
+    if (parsed.batchContinuation !== undefined) {
+      expect(parsed.status).toBe("paused");
+      expect(parsed.terminal).toBe(false);
+      expect(parsed.cursor).toBeNull();
+      expect(parsed.yards).toEqual([]);
+      expect(parsed.observedVins).toEqual([]);
+      continuation = parsed.batchContinuation;
+    } else {
+      finalBody = parsed;
+      break;
+    }
+  }
+
+  expect(executorCalls).toBe(1);
+  expect(sliceSizes).toEqual([4_000, 4_000, 2_000]);
+  expect(collectedVins).toHaveLength(totalVehicles);
+  expect(new Set(collectedVins).size).toBe(totalVehicles);
+  expect(responseByteSizes.every((b) => b < maxRpcBytes)).toBe(true);
+  expect(finalBody).not.toBeNull();
+  if (finalBody === null) throw new Error("Expected final chunk response.");
+  expect(finalBody.status).toBe("complete");
+  expect(finalBody.terminal).toBe(true);
+  expect(
+    Array.isArray(finalBody.observedVins) ? finalBody.observedVins.length : -1,
+  ).toBe(totalVehicles);
+
+  // Re-submitting an already-consumed continuation fails closed with 503.
+  const stale = await handler(
+    new Request("http://container/engine/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "row52",
+        day: "2026-12-30",
+        runId: "r-10k",
+        batchContinuation: continuation,
+      }),
+    }),
+  );
+  expect(stale.status).toBe(503);
+});
+
+test("POST /crawl/chunk with engineMode='unified' dispatches through the container engine handler and batchContinuation", async () => {
+  let calledWith: unknown = null;
+  let legacyFetcherCalled = false;
+
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    maxVehiclesPerResponse: 2,
+    fetcher: (async () => {
+      legacyFetcherCalled = true;
+      throw new Error("Legacy fetcher must not run for engineMode='unified'.");
+    }) as never,
+    executeEngineChunk: async (payload) => {
+      calledWith = payload;
+      return {
+        ok: true,
+        response: {
+          source: "pyp",
+          status: "complete",
+          terminal: true,
+          cursor: null,
+          pagesProcessed: 1,
+          raw: 3,
+          processed: 3,
+          rejected: 0,
+          duplicateVehicles: 0,
+          vehicles: [
+            { vin: "1FAHP2J8900000001", locationCode: "pyp-1" },
+            { vin: "1FAHP2J8900000002", locationCode: "pyp-1" },
+            { vin: "1FAHP2J8900000003", locationCode: "pyp-1" },
+          ],
+          yards: [{ code: "pyp-1" }],
+          observedVins: [
+            { vin: "1FAHP2J8900000001", locationCode: "pyp-1" },
+            { vin: "1FAHP2J8900000002", locationCode: "pyp-1" },
+            { vin: "1FAHP2J8900000003", locationCode: "pyp-1" },
+          ],
+          errors: [],
+        },
+      };
+    },
+  });
+
+  const first = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        engineMode: "unified",
+        source: "pyp",
+        day: "2026-12-30",
+        runId: "r-pyp-1",
+        priorSnapshotKey:
+          "engine-parts/2026-12-30/pyp/r-pyp-1/prior-snapshot.json.gz",
+      }),
+    }),
+  );
+  expect(first.status).toBe(200);
+  const firstBody = (await first.json()) as {
+    status: string;
+    vehicles: unknown[];
+    batchContinuation?: { id: string; offset: number };
+  };
+  expect(firstBody.status).toBe("paused");
+  expect(firstBody.vehicles).toHaveLength(2);
+  expect(firstBody.batchContinuation?.offset).toBe(2);
+  expect(legacyFetcherCalled).toBe(false);
+  expect(calledWith).not.toBeNull();
+
+  const second = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        engineMode: "unified",
+        source: "pyp",
+        day: "2026-12-30",
+        runId: "r-pyp-1",
+        batchContinuation: firstBody.batchContinuation,
+      }),
+    }),
+  );
+  expect(second.status).toBe(200);
+  const secondBody = (await second.json()) as {
+    status: string;
+    terminal: boolean;
+    vehicles: unknown[];
+  };
+  expect(secondBody.status).toBe("complete");
+  expect(secondBody.terminal).toBe(true);
+  expect(secondBody.vehicles).toHaveLength(1);
+});

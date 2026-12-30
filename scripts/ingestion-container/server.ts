@@ -1,4 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { Cause, Runtime } from "effect";
 import {
@@ -143,6 +144,66 @@ export function createIdleShutdownTracker(options: {
 export interface BatchContinuation {
   readonly id: string;
   readonly offset: number;
+}
+
+export interface ContainerEngineChunkResponsePayload {
+  readonly source: IngestionSource;
+  readonly status: "paused" | "complete" | "failed";
+  readonly terminal: boolean;
+  readonly cursor: unknown;
+  readonly pagesProcessed: number;
+  readonly raw: number;
+  readonly processed: number;
+  readonly rejected: number;
+  readonly duplicateVehicles: number;
+  readonly vehicles: readonly unknown[];
+  readonly yards: readonly unknown[];
+  readonly observedVins: readonly unknown[];
+  readonly errors: readonly string[];
+  readonly restart?: boolean;
+  readonly [key: string]: unknown;
+}
+
+export type ContainerEngineChunkExecutionResult =
+  | { readonly ok: true; readonly response: ContainerEngineChunkResponsePayload }
+  | { readonly ok: false; readonly status: 400 | 500 | 503; readonly error: string };
+
+export type ContainerEngineChunkExecutor = (
+  payload: unknown,
+) => Promise<ContainerEngineChunkExecutionResult>;
+
+const ENGINE_RUNNER_FILENAME = "engine-container-runner.js";
+let cachedEngineChunkExecutor: Promise<ContainerEngineChunkExecutor> | null = null;
+
+async function loadDefaultEngineChunkExecutor(): Promise<ContainerEngineChunkExecutor> {
+  if (cachedEngineChunkExecutor !== null) return cachedEngineChunkExecutor;
+
+  const overridePath = process.env.ENGINE_CONTAINER_RUNNER_PATH?.trim();
+  const modulePath = overridePath
+    ? path.resolve(overridePath)
+    : path.join(import.meta.dir, ENGINE_RUNNER_FILENAME);
+
+  const pending = import(modulePath).then((mod: unknown) => {
+    if (
+      typeof mod !== "object" ||
+      mod === null ||
+      !("executeContainerEngineChunk" in mod) ||
+      typeof mod.executeContainerEngineChunk !== "function"
+    ) {
+      throw new Error(
+        `Container engine runner at ${modulePath} does not export executeContainerEngineChunk().`,
+      );
+    }
+
+    return mod.executeContainerEngineChunk as ContainerEngineChunkExecutor;
+  });
+
+  cachedEngineChunkExecutor = pending.catch((err: unknown) => {
+    cachedEngineChunkExecutor = null;
+    throw err;
+  });
+
+  return cachedEngineChunkExecutor;
 }
 
 async function loadDefaultFetcher(): Promise<typeof fetchDurableSourceChunk> {
@@ -1191,7 +1252,7 @@ interface PendingVehicleBatch {
   readonly preFetchCheckpointState: unknown;
   readonly preFetchCheckpointStatePath?: string;
   readonly vehicles: readonly unknown[];
-  readonly finalResponse: Omit<ChunkResponsePayload, "vehicles" | "restart">;
+  readonly finalResponse: Readonly<Record<string, unknown>>;
 }
 
 function parseBatchContinuation(
@@ -1215,6 +1276,7 @@ function parseBatchContinuation(
 export function createIngestionContainerHandler(options?: {
   secret?: string;
   fetcher?: typeof fetchDurableSourceChunk;
+  executeEngineChunk?: ContainerEngineChunkExecutor;
   snapshotStore?: IngestionSnapshotStore;
   maxVehiclesPerResponse?: number;
   idleTracker?: Pick<IdleShutdownTracker, "onRequestStart" | "onRequestEnd">;
@@ -1229,6 +1291,7 @@ export function createIngestionContainerHandler(options?: {
 }) {
   const secret = options?.secret ?? process.env.INGESTION_CONTAINER_SECRET;
   const fetcher = options?.fetcher;
+  const overrideEngineChunkExecutor = options?.executeEngineChunk;
   const snapshotStore = options?.snapshotStore;
   const idleTracker = options?.idleTracker;
   const disallowedSources = options?.disallowedSources;
@@ -1286,6 +1349,226 @@ export function createIngestionContainerHandler(options?: {
       const oldest = pendingBatches.keys().next().value;
       if (oldest === undefined) break;
       pendingBatches.delete(oldest);
+    }
+  }
+
+  function serveBatchContinuation(
+    source: IngestionSource,
+    day: string,
+    runId: string,
+    batchContinuation: BatchContinuation,
+    now: number,
+  ): Response {
+    prunePendingBatches(now);
+    const batch = pendingBatches.get(batchContinuation.id);
+    if (
+      !batch ||
+      batch.source !== source ||
+      batch.day !== day ||
+      batch.runId !== runId ||
+      batchContinuation.offset >= batch.vehicles.length
+    ) {
+      return Response.json(
+        {
+          error:
+            "Container batch continuation expired; retry chunk from checkpoint.",
+        },
+        { status: 503 },
+      );
+    }
+
+    const nextOffset = batchContinuation.offset + maxVehiclesPerResponse;
+    const slice = batch.vehicles.slice(batchContinuation.offset, nextOffset);
+
+    if (nextOffset < batch.vehicles.length) {
+      return Response.json({
+        source,
+        status: "paused" as const,
+        terminal: false,
+        cursor: batch.preFetchCursor,
+        pagesProcessed: 0,
+        raw: 0,
+        processed: 0,
+        rejected: 0,
+        duplicateVehicles: 0,
+        vehicles: slice,
+        yards: [],
+        observedVins: [],
+        errors: [],
+        ...(batch.preFetchCheckpointStatePath !== undefined
+          ? { checkpointStatePath: batch.preFetchCheckpointStatePath }
+          : batch.preFetchCheckpointState !== undefined
+            ? { checkpointState: batch.preFetchCheckpointState }
+            : {}),
+        batchContinuation: {
+          id: batchContinuation.id,
+          offset: nextOffset,
+        },
+      });
+    }
+
+    pendingBatches.delete(batchContinuation.id);
+    notifyLegacyDrainWaiters();
+    return Response.json({
+      ...batch.finalResponse,
+      vehicles: slice,
+    });
+  }
+
+  function sliceOrReturnChunkResponse(params: {
+    readonly source: IngestionSource;
+    readonly day: string;
+    readonly runId: string;
+    readonly now: number;
+    readonly preFetchCursor: unknown;
+    readonly preFetchCheckpointState?: unknown;
+    readonly preFetchCheckpointStatePath?: string;
+    readonly result: ChunkResponsePayload | ContainerEngineChunkResponsePayload;
+  }): Response {
+    const {
+      source,
+      day,
+      runId,
+      now,
+      preFetchCursor,
+      preFetchCheckpointState,
+      preFetchCheckpointStatePath,
+      result,
+    } = params;
+
+    if (result.vehicles.length <= maxVehiclesPerResponse) {
+      return Response.json(result);
+    }
+
+    prunePendingBatches(now);
+    const id = randomUUID();
+    const restart = "restart" in result ? result.restart : undefined;
+    const { vehicles, ...restResponse } = result;
+    const finalResponse: Record<string, unknown> = { ...restResponse };
+    if ("restart" in finalResponse) {
+      delete finalResponse.restart;
+    }
+
+    pendingBatches.set(id, {
+      source,
+      day,
+      runId,
+      createdAt: now,
+      preFetchCursor,
+      preFetchCheckpointState,
+      preFetchCheckpointStatePath,
+      vehicles,
+      finalResponse,
+    });
+
+    return Response.json({
+      source,
+      status: "paused" as const,
+      terminal: false,
+      cursor: preFetchCursor,
+      pagesProcessed: 0,
+      raw: 0,
+      processed: 0,
+      rejected: 0,
+      duplicateVehicles: 0,
+      vehicles: vehicles.slice(0, maxVehiclesPerResponse),
+      yards: [],
+      observedVins: [],
+      errors: [],
+      ...(preFetchCheckpointStatePath !== undefined
+        ? { checkpointStatePath: preFetchCheckpointStatePath }
+        : preFetchCheckpointState !== undefined
+          ? { checkpointState: preFetchCheckpointState }
+          : {}),
+      ...(restart ? { restart: true } : {}),
+      batchContinuation: { id, offset: maxVehiclesPerResponse },
+    });
+  }
+
+  async function handleEngineChunkPayload(
+    candidate: Record<string, unknown>,
+    now: number,
+  ): Promise<Response> {
+    if (disallowedSources !== undefined) {
+      return Response.json(
+        { error: "Container engine chunk execution requires IngestionContainer." },
+        { status: 400 },
+      );
+    }
+
+    if (
+      typeof candidate.source !== "string" ||
+      !SOURCE_SET.has(candidate.source)
+    ) {
+      return Response.json(
+        { error: "Unknown ingestion source." },
+        { status: 400 },
+      );
+    }
+
+    if (
+      typeof candidate.day !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}$/u.test(candidate.day)
+    ) {
+      return Response.json(
+        { error: "Invalid day format (expected YYYY-MM-DD)." },
+        { status: 400 },
+      );
+    }
+
+    if (typeof candidate.runId !== "string" || candidate.runId.length === 0) {
+      return Response.json({ error: "Missing runId." }, { status: 400 });
+    }
+
+    if (candidate.smoke !== undefined && typeof candidate.smoke !== "boolean") {
+      return Response.json(
+        { error: "Invalid smoke flag (expected boolean)." },
+        { status: 400 },
+      );
+    }
+
+    const batchContinuation = parseBatchContinuation(
+      candidate.batchContinuation,
+    );
+    if (batchContinuation === "invalid") {
+      return Response.json(
+        { error: "Invalid batchContinuation." },
+        { status: 400 },
+      );
+    }
+
+    const source = candidate.source as IngestionSource;
+    const day = candidate.day;
+    const runId = candidate.runId;
+
+    if (batchContinuation !== null) {
+      return serveBatchContinuation(source, day, runId, batchContinuation, now);
+    }
+
+    try {
+      const executor =
+        overrideEngineChunkExecutor ?? (await loadDefaultEngineChunkExecutor());
+      const execResult = await executor(candidate);
+      if (!execResult.ok) {
+        return Response.json(
+          { error: execResult.error },
+          { status: execResult.status },
+        );
+      }
+
+      return sliceOrReturnChunkResponse({
+        source,
+        day,
+        runId,
+        now,
+        preFetchCursor: candidate.cursor ?? null,
+        result: execResult.response,
+      });
+    } catch (cause) {
+      return Response.json(
+        { error: cause instanceof Error ? cause.message : String(cause) },
+        { status: 500 },
+      );
     }
   }
 
@@ -1430,6 +1713,42 @@ export function createIngestionContainerHandler(options?: {
         }
       }
 
+      if (request.method === "POST" && url.pathname === "/engine/chunk") {
+        inFlightLegacy += 1;
+        try {
+          if (!isAuthorized(request.headers.get("authorization"), secret)) {
+            return new Response(null, { status: 401 });
+          }
+
+          let raw: unknown;
+          try {
+            raw = await request.json();
+          } catch {
+            return Response.json(
+              { error: "Invalid JSON body." },
+              { status: 400 },
+            );
+          }
+
+          if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+            return Response.json(
+              { error: "Body must be a JSON object." },
+              { status: 400 },
+            );
+          }
+
+          return await handleEngineChunkPayload(
+            raw as Record<string, unknown>,
+            Date.now(),
+          );
+        } finally {
+          inFlightLegacy -= 1;
+          if (inFlightLegacy === 0) {
+            notifyLegacyDrainWaiters();
+          }
+        }
+      }
+
       if (request.method === "POST" && url.pathname === "/crawl/chunk") {
         inFlightLegacy += 1;
         try {
@@ -1447,7 +1766,7 @@ export function createIngestionContainerHandler(options?: {
           );
         }
 
-        if (typeof raw !== "object" || raw === null) {
+        if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
           return Response.json(
             { error: "Body must be a JSON object." },
             { status: 400 },
@@ -1455,6 +1774,9 @@ export function createIngestionContainerHandler(options?: {
         }
 
         const candidate = raw as Record<string, unknown>;
+        if (candidate.engineMode === "unified") {
+          return await handleEngineChunkPayload(candidate, Date.now());
+        }
         if (
           typeof candidate.source !== "string" ||
           !SOURCE_SET.has(candidate.source)
@@ -1523,63 +1845,13 @@ export function createIngestionContainerHandler(options?: {
         const now = Date.now();
 
         if (batchContinuation !== null) {
-          prunePendingBatches(now);
-          const batch = pendingBatches.get(batchContinuation.id);
-          if (
-            !batch ||
-            batch.source !== source ||
-            batch.day !== candidate.day ||
-            batch.runId !== candidate.runId ||
-            batchContinuation.offset >= batch.vehicles.length
-          ) {
-            return Response.json(
-              {
-                error:
-                  "Container batch continuation expired; retry chunk from checkpoint.",
-              },
-              { status: 503 },
-            );
-          }
-
-          const nextOffset = batchContinuation.offset + maxVehiclesPerResponse;
-          const slice = batch.vehicles.slice(
-            batchContinuation.offset,
-            nextOffset,
+          return serveBatchContinuation(
+            source,
+            day,
+            runId,
+            batchContinuation,
+            now,
           );
-
-          if (nextOffset < batch.vehicles.length) {
-            return Response.json({
-              source,
-              status: "paused" as const,
-              terminal: false,
-              cursor: batch.preFetchCursor,
-              pagesProcessed: 0,
-              raw: 0,
-              processed: 0,
-              rejected: 0,
-              duplicateVehicles: 0,
-              vehicles: slice,
-              yards: [],
-              observedVins: [],
-              errors: [],
-              ...(batch.preFetchCheckpointStatePath !== undefined
-                ? { checkpointStatePath: batch.preFetchCheckpointStatePath }
-                : batch.preFetchCheckpointState !== undefined
-                  ? { checkpointState: batch.preFetchCheckpointState }
-                  : {}),
-              batchContinuation: {
-                id: batchContinuation.id,
-                offset: nextOffset,
-              },
-            });
-          }
-
-          pendingBatches.delete(batchContinuation.id);
-          notifyLegacyDrainWaiters();
-          return Response.json({
-            ...batch.finalResponse,
-            vehicles: slice,
-          });
         }
 
         const checkpointStatePath =
@@ -1619,55 +1891,20 @@ export function createIngestionContainerHandler(options?: {
               ),
           );
 
-          if (result.vehicles.length <= maxVehiclesPerResponse) {
-            return Response.json(result);
-          }
-
-          prunePendingBatches(now);
-          const id = randomUUID();
           const preFetchCursor =
             candidate.cursor === undefined
               ? DURABLE_SOURCE_DEFINITIONS[source].initialCursor
               : candidate.cursor;
-          const restart = "restart" in result ? result.restart : undefined;
-          const { vehicles, ...restResponse } = result;
-          const finalResponse = { ...restResponse };
-          if ("restart" in finalResponse) {
-            delete (finalResponse as { restart?: unknown }).restart;
-          }
-          pendingBatches.set(id, {
+
+          return sliceOrReturnChunkResponse({
             source,
-            day: candidate.day,
-            runId: candidate.runId,
-            createdAt: now,
+            day,
+            runId,
+            now,
             preFetchCursor,
             preFetchCheckpointState: candidate.checkpointState,
             preFetchCheckpointStatePath: checkpointStatePath,
-            vehicles,
-            finalResponse,
-          });
-
-          return Response.json({
-            source,
-            status: "paused" as const,
-            terminal: false,
-            cursor: preFetchCursor,
-            pagesProcessed: 0,
-            raw: 0,
-            processed: 0,
-            rejected: 0,
-            duplicateVehicles: 0,
-            vehicles: vehicles.slice(0, maxVehiclesPerResponse),
-            yards: [],
-            observedVins: [],
-            errors: [],
-            ...(checkpointStatePath !== undefined
-              ? { checkpointStatePath }
-              : candidate.checkpointState !== undefined
-                ? { checkpointState: candidate.checkpointState }
-                : {}),
-            ...(restart ? { restart: true } : {}),
-            batchContinuation: { id, offset: maxVehiclesPerResponse },
+            result,
           });
         } catch (cause) {
           return Response.json(

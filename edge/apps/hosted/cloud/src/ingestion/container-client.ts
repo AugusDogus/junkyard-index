@@ -116,7 +116,7 @@ function annotateChunkErrors(
   return { ...chunk, errors: annotatedErrors };
 }
 
-function decodeChunkResponse(
+export function decodeChunkResponse(
   result: ChunkRunnerSendResult,
 ): Effect.Effect<ChunkResponse, ChunkRunnerError> {
   const { status, text } = result;

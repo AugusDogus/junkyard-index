@@ -1,41 +1,22 @@
 import { randomBytes } from "node:crypto";
 import { RuntimeContext } from "alchemy";
-import { ENGINE_LIMITS, type LimitOverrideError } from "@junkyard-index/crawlers/engine/limits";
+import type { LimitOverrideError } from "@junkyard-index/crawlers/engine/limits";
+import type { EnginePhotoMirror } from "@junkyard-index/crawlers/engine/photo-mirror";
 import {
-  createRemoteR2PhotoMirror,
-  type EnginePhotoMirror,
-} from "@junkyard-index/crawlers/engine/photo-mirror";
-import {
-  ENGINE_PROGRESS_R2_PREFIX,
-  EngineProgress,
   PartStoreError,
   type EngineCursorEnvelope,
   type EnginePartStore,
   type RunKeyScope,
-  type VehiclePartRef,
 } from "@junkyard-index/crawlers/engine/progress";
 import type {
-  AcceptedYard,
   IngestionDay as EngineIngestionDay,
-  JsonValue,
-  KeptYard,
   PriorRunSnapshot,
-  SourceDefinition,
   TransportKind,
-  YardDefinition,
 } from "@junkyard-index/crawlers/engine/public";
-import {
-  ChunkRunOutcome,
-  isAcceptedYard,
-  isKeptYard,
-  runEngineChunk,
-  type RunEngineChunkInput,
-} from "@junkyard-index/crawlers/engine/runner";
 import {
   TransportFailure,
   createHttpTransportAdapter,
   type FetchLike,
-  type HeaderRecord,
   type TransportAdapter,
   type TransportRawBodyStream,
   type TransportRawResponse,
@@ -116,44 +97,58 @@ import { UPULLITWA_SOURCE } from "@junkyard-index/crawlers/sources/upullitwa";
 import { UWRENCH_SOURCE } from "@junkyard-index/crawlers/sources/uwrench";
 import { WELLER_SOURCE } from "@junkyard-index/crawlers/sources/weller";
 import { WHITEBRADSTREET_SOURCE } from "@junkyard-index/crawlers/sources/whitebradstreet";
-import { IngestionSource } from "@junkyard-index/inventory/source";
-import { Cause, Clock, Effect, Exit, Option, Predicate, Result, Schema } from "effect";
-import type {
-  CensusKeptVehicle,
-  CensusKeptYard,
-  CensusVehicle,
-  CensusYard,
-} from "../publication/contracts.ts";
-import { ChunkRunnerError, type ChunkRunner } from "./container-client.ts";
-import type { ChunkResponse, ChunkYardIssue } from "./contracts.ts";
+import type { IngestionSource } from "@junkyard-index/inventory/source";
+import { Cause, Clock, Effect, Exit, Option, Schema } from "effect";
+import {
+  ChunkRunnerError,
+  decodeChunkResponse,
+  type ChunkRunner,
+  type ChunkRunnerSendResult,
+} from "./container-client.ts";
+import type { ChunkResponse } from "./contracts.ts";
 import { deleteBucketKeys, type HandoffBucket } from "./handoff-store.ts";
+import {
+  decodeEngineHostCursor,
+  enginePartsPrefixForRun,
+  isCorruptOrMissingPartStoreError,
+  isUnifiedEngineHostCursor,
+  registerEngineSource,
+  toEngineCursorEnvelope,
+  toEnginePartR2Key,
+  translateEngineChunkOutcome,
+  type RegisteredEngineSource,
+} from "./engine-host-helpers.ts";
+import {
+  DEFAULT_PHOTO_APP_ORIGIN,
+  createHostEnginePhotoMirror,
+  resolveHostEnginePhotoMirror,
+  validateHostEnginePhotoMirrorConfig,
+  type ValidatedHostEnginePhotoMirrorConfig,
+} from "./engine-photo-mirror.ts";
+import { enginePriorSnapshotR2Key } from "./engine-prior-run.ts";
 import {
   createEngineChunkRecorder,
   wrapTransportsWithRecorder,
   type EngineChunkRecordingOptions,
 } from "./engine-recordings.ts";
 
-const ENGINE_PARTS_R2_PREFIX = "engine-parts";
-const MIRRORED_PHOTO_INTERNAL_PREFIX = "/internal/mirrored-photos/";
-const MAX_IN_PASS_PHOTO_CACHE = 2_000;
-const PHOTO_MIRROR_MAX_BYTES = 4_000_000;
-const NULL_BODY_HTTP_STATUSES = new Set([101, 204, 205, 304]);
-export const DEFAULT_PHOTO_APP_ORIGIN = "https://junkyardindex.com";
+export {
+  DEFAULT_PHOTO_APP_ORIGIN,
+  createHostEnginePhotoMirror,
+  isUnifiedEngineHostCursor,
+  registerEngineSource,
+  resolveHostEnginePhotoMirror,
+  validateHostEnginePhotoMirrorConfig,
+  type RegisteredEngineSource,
+  type ValidatedHostEnginePhotoMirrorConfig,
+};
+
 const MIN_REMOTE_TIMEOUT_MS = 1_000;
 const CONTAINER_COLD_START_SLACK_MS = 2_000;
 const CONTAINER_RPC_STALL_MARGIN_MS = 500;
 const CONTAINER_UNAVAILABLE_DEFER_MS = 65_000;
 export const CONTAINER_WARMUP_TIMEOUT_MS = 35_000;
 const CONTAINER_DEFER_HTTP_STATUSES = new Set([404, 502, 503, 504]);
-
-function isCorruptOrMissingPartStoreError(err: PartStoreError): boolean {
-  return (
-    err.operation === "missing" ||
-    err.operation === "integrity" ||
-    err.operation === "decode" ||
-    err.operation === "ownership"
-  );
-}
 
 /**
  * Explicit, auditable allowlist of sources routed through the unified crawler
@@ -263,26 +258,26 @@ export type UnifiedEngineLiveSource = (typeof UNIFIED_ENGINE_LIVE_SOURCES)[numbe
 
 const UNIFIED_ENGINE_LIVE_SOURCE_SET: ReadonlySet<string> = new Set(UNIFIED_ENGINE_LIVE_SOURCES);
 
-export interface RegisteredEngineSource {
-  readonly source: IngestionSource;
-  readonly transport: TransportKind;
-  readonly runChunk: (
-    input: Omit<RunEngineChunkInput<never, undefined>, "definition">,
-  ) => Effect.Effect<ChunkRunOutcome, LimitOverrideError | PartStoreError>;
-}
+/**
+ * Explicit, auditable allowlist of large container-tier sources routed through
+ * the container-hosted unified crawler engine (`POST /engine/chunk`).
+ * Kept intentionally empty in the infrastructure rollout PR; sources are
+ * activated in dedicated cutover PRs after parity verification.
+ */
+export const UNIFIED_ENGINE_CONTAINER_LIVE_SOURCES =
+  [] as const satisfies readonly IngestionSource[];
 
-export function registerEngineSource<TRow, TState extends JsonValue | undefined>(
-  definition: SourceDefinition<TRow, TState>,
-): RegisteredEngineSource {
-  return {
-    source: definition.source,
-    transport: definition.site.transport,
-    runChunk: (input) =>
-      runEngineChunk({
-        ...input,
-        definition,
-      }),
-  };
+export type UnifiedEngineContainerLiveSource =
+  (typeof UNIFIED_ENGINE_CONTAINER_LIVE_SOURCES)[number];
+
+const UNIFIED_ENGINE_CONTAINER_LIVE_SOURCE_SET: ReadonlySet<string> = new Set(
+  UNIFIED_ENGINE_CONTAINER_LIVE_SOURCES,
+);
+
+export function isUnifiedEngineContainerLiveSource(
+  source: IngestionSource,
+): source is UnifiedEngineContainerLiveSource {
+  return UNIFIED_ENGINE_CONTAINER_LIVE_SOURCE_SET.has(source);
 }
 
 const UNIFIED_ENGINE_SOURCE_REGISTRY: Readonly<
@@ -375,24 +370,6 @@ export function getUnifiedEngineSource(source: IngestionSource): RegisteredEngin
   if (!isUnifiedEngineLiveSource(source)) return null;
 
   return UNIFIED_ENGINE_SOURCE_REGISTRY[source];
-}
-
-function enginePartsPrefixForRun(scope: RunKeyScope): string {
-  return `${ENGINE_PARTS_R2_PREFIX}/${scope.day}/${scope.source}/${scope.runId}/`;
-}
-
-function toEnginePartR2Key(scope: RunKeyScope, logicalKey: string): string {
-  const progressPrefix = `${ENGINE_PROGRESS_R2_PREFIX}/`;
-
-  if (logicalKey.startsWith(progressPrefix)) {
-    return `${ENGINE_PARTS_R2_PREFIX}/${logicalKey.slice(progressPrefix.length)}`;
-  }
-
-  if (logicalKey.startsWith(`${ENGINE_PARTS_R2_PREFIX}/`)) {
-    return logicalKey;
-  }
-
-  return `${enginePartsPrefixForRun(scope)}${logicalKey.replace(/^\/+/u, "")}`;
 }
 
 export interface R2EnginePartStore extends EnginePartStore {
@@ -798,498 +775,94 @@ export function createEngineTransportRegistry(options?: {
   return { adapters };
 }
 
-const nat = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
-const sha256 = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
+export interface ContainerUnifiedEngineChunkRunnerOptions {
+  readonly source: IngestionSource;
+  readonly exportPriorSnapshot: (
+    key: string,
+  ) => Effect.Effect<
+    unknown,
+    { readonly message: string; readonly transient?: boolean | undefined }
+  >;
+  readonly sendEngineChunk: (body: string) => Effect.Effect<ChunkRunnerSendResult>;
+  readonly workerUrl?: string | undefined;
+}
 
-const EngineCursorEnvelopeSchema = Schema.Struct({
-  version: Schema.Literal(1),
-  cursorKey: Schema.NonEmptyString,
-  sha256,
-  compressedBytes: nat,
-  source: IngestionSource,
-  day: Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/u)),
-  runId: Schema.NonEmptyString,
-  counts: Schema.Struct({
-    raw: nat,
-    accepted: nat,
-    rejected: nat,
-    duplicates: nat,
-    pagesDone: nat,
-    totalBytes: nat,
-  }),
-});
+/**
+ * Adapts a container-hosted unified engine source (`POST /engine/chunk`) into
+ * `DailyIngestion`'s `ChunkRunner` interface. Streams the full prior-run
+ * snapshot (`prior-snapshot.json.gz`) to R2 once per run (with no 15k Worker
+ * vehicle cap) and dispatches chunks and `batchContinuation` slices to
+ * `IngestionContainerRunner`.
+ */
+export function createContainerUnifiedEngineChunkRunner(
+  options: ContainerUnifiedEngineChunkRunnerOptions,
+): ChunkRunner {
+  let exportedPriorSnapshotKey: string | null = null;
 
-const EngineHostCursorSchema = Schema.Struct({
-  __unifiedEngine: Schema.Literal(1),
-  envelope: EngineCursorEnvelopeSchema,
-});
-
-type EngineHostCursor = typeof EngineHostCursorSchema.Type;
-
-const decodeEngineHostCursor = Schema.decodeUnknownOption(EngineHostCursorSchema);
-
-export const isUnifiedEngineHostCursor = Schema.is(EngineHostCursorSchema);
-
-function encodeEngineHostCursor(envelope: EngineCursorEnvelope): EngineHostCursor {
   return {
-    __unifiedEngine: 1,
-    envelope,
-  };
-}
-
-function toEngineCursorEnvelope(raw: typeof EngineCursorEnvelopeSchema.Type): EngineCursorEnvelope {
-  return {
-    ...raw,
-    // SAFETY: EngineCursorEnvelopeSchema validated exact YYYY-MM-DD day format.
-    day: raw.day as EngineIngestionDay,
-  };
-}
-
-function toCensusYard(source: IngestionSource, yard: YardDefinition): CensusYard {
-  return {
-    source,
-    code: yard.code,
-    name: yard.name,
-    operator: yard.operator,
-    address: yard.address,
-    city: yard.city,
-    state: yard.state,
-    postalCode: yard.postalCode,
-    lat: yard.lat,
-    lng: yard.lng,
-    websiteUrl: yard.websiteUrl,
-    phone: yard.phone,
-    email: yard.email,
-  };
-}
-
-function toKeptYardIssues(keptYards: readonly KeptYard[]): ChunkYardIssue[] {
-  return keptYards.map((kept) => ({
-    code: kept.code,
-    disposition: "preserved" as const,
-    reason: `${kept.reason}: ${kept.detail}`,
-  }));
-}
-
-function toCensusKeptYards(acceptedYards: readonly AcceptedYard[]): CensusKeptYard[] {
-  const result: CensusKeptYard[] = [];
-
-  for (const outcome of acceptedYards) {
-    const vehicles: CensusKeptVehicle[] = outcome.keptVehicles.map((entry) => ({
-      vin: entry.vin,
-      reason: entry.reason,
-    }));
-
-    const [first, ...rest] = vehicles;
-
-    if (first !== undefined) {
-      result.push({
-        code: outcome.yard.code,
-        vehicles: [first, ...rest],
-      });
-    }
-  }
-
-  return result;
-}
-
-function readAcceptedVehicles(
-  partStore: EnginePartStore,
-  vehicleParts: readonly VehiclePartRef[],
-  acceptedYardCodes: ReadonlySet<string>,
-): Effect.Effect<readonly CensusVehicle[], PartStoreError> {
-  return Effect.forEach(vehicleParts, (ref) => EngineProgress.readVehiclePart(partStore, ref)).pipe(
-    Effect.map((lists) => {
-      const seenVins = new Set<string>();
-      const vehicles: CensusVehicle[] = [];
-
-      for (const list of lists) {
-        for (const entry of list) {
-          if (!acceptedYardCodes.has(entry.vehicle.locationCode)) continue;
-
-          if (seenVins.has(entry.vehicle.vin)) continue;
-
-          seenVins.add(entry.vehicle.vin);
-          const { sourceMake, sourceModel, ...baseVehicle } = entry.vehicle;
-          vehicles.push({
-            ...baseVehicle,
-            ...(sourceMake !== undefined ? { sourceMake } : undefined),
-            ...(sourceModel !== undefined ? { sourceModel } : undefined),
-          });
+    runChunk: (request) =>
+      Effect.gen(function* () {
+        if (request.source !== options.source) {
+          return yield* Effect.fail(
+            new ChunkRunnerError({
+              message: `Container unified engine runner for ${options.source} received request for ${request.source}.`,
+              transient: false,
+            }),
+          );
         }
-      }
 
-      return vehicles;
-    }),
-  );
-}
+        let priorSnapshotKey: string | undefined;
 
-export interface HostEnginePhotoMirrorConfig {
-  readonly mirrorUrl: string;
-  readonly mirrorToken: string;
-  readonly appOrigin?: string | undefined;
-  /** Optional source transport adapter (HTTP runner or proxy container) used for image downloads. */
-  readonly downloadTransport?: TransportAdapter | undefined;
-  readonly fetchImpl?: FetchLike | undefined;
-  readonly delayFn?: ((ms: number) => Promise<void>) | undefined;
-  readonly timeoutMs?: number | undefined;
-}
+        if (request.smoke !== true) {
+          if (request.batchContinuation !== undefined && exportedPriorSnapshotKey !== null) {
+            priorSnapshotKey = exportedPriorSnapshotKey;
+          } else {
+            const decodedCursor = decodeEngineHostCursor(request.cursor);
 
-export interface ValidatedHostEnginePhotoMirrorConfig {
-  readonly mirrorUrl: string;
-  readonly mirrorToken: string;
-  readonly appOrigin: string;
-}
+            const engineRunId =
+              Option.isSome(decodedCursor) &&
+              decodedCursor.value.envelope.source === request.source &&
+              decodedCursor.value.envelope.day === request.day
+                ? decodedCursor.value.envelope.runId
+                : request.runId;
 
-export type HostEnginePhotoMirrorValidation =
-  | { readonly status: "unconfigured" }
-  | { readonly status: "configured"; readonly config: ValidatedHostEnginePhotoMirrorConfig }
-  | { readonly status: "invalid"; readonly message: string };
+            const targetKey = enginePriorSnapshotR2Key({
+              day: request.day,
+              source: request.source,
+              runId: engineRunId,
+            });
 
-function parseBareHttpsOrigin(raw: string): string | null {
-  const trimmed = raw.trim();
-  const parsed = URL.parse(trimmed);
+            if (exportedPriorSnapshotKey !== targetKey) {
+              yield* options.exportPriorSnapshot(targetKey).pipe(
+                Effect.mapError((err) => {
+                  const transient = err.transient ?? true;
 
-  if (
-    parsed === null ||
-    parsed.protocol !== "https:" ||
-    parsed.username.length > 0 ||
-    parsed.password.length > 0 ||
-    parsed.pathname !== "/" ||
-    parsed.search.length > 0 ||
-    parsed.hash.length > 0
-  ) {
-    return null;
-  }
-
-  return parsed.origin;
-}
-
-function normalizeMirrorApiOrigin(raw: string): string {
-  const origin = parseBareHttpsOrigin(raw);
-
-  if (origin === null) {
-    throw new Error(
-      "Invalid DONOR_PHOTO_MIRROR_URL: must be a bare https:// origin without path, credentials, query, or hash.",
-    );
-  }
-
-  return origin;
-}
-
-/**
- * Validates photo mirror configuration without throwing so a malformed
- * `DONOR_PHOTO_MIRROR_URL` or `NEXT_PUBLIC_APP_URL` degrades cleanly instead
- * of aborting an ingestion pass.
- */
-export function validateHostEnginePhotoMirrorConfig(input: {
-  readonly mirrorUrl?: string | undefined;
-  readonly mirrorToken?: string | undefined;
-  readonly appOrigin?: string | undefined;
-}): HostEnginePhotoMirrorValidation {
-  const rawMirrorUrl = input.mirrorUrl?.trim();
-  const mirrorToken = input.mirrorToken?.trim();
-
-  if (
-    rawMirrorUrl === undefined ||
-    rawMirrorUrl.length === 0 ||
-    mirrorToken === undefined ||
-    mirrorToken.length === 0
-  ) {
-    return { status: "unconfigured" };
-  }
-
-  const mirrorUrl = parseBareHttpsOrigin(rawMirrorUrl);
-
-  if (mirrorUrl === null) {
-    return {
-      status: "invalid",
-      message:
-        "Invalid DONOR_PHOTO_MIRROR_URL: must be a bare https:// origin without path, credentials, query, or hash.",
-    };
-  }
-
-  const rawAppOrigin = input.appOrigin?.trim();
-
-  const appOrigin =
-    rawAppOrigin !== undefined && rawAppOrigin.length > 0
-      ? parseBareHttpsOrigin(rawAppOrigin)
-      : DEFAULT_PHOTO_APP_ORIGIN;
-
-  if (appOrigin === null) {
-    return {
-      status: "invalid",
-      message:
-        "Invalid NEXT_PUBLIC_APP_URL: must be a bare https:// origin without path, credentials, query, or hash.",
-    };
-  }
-
-  return {
-    status: "configured",
-    config: {
-      mirrorUrl,
-      mirrorToken,
-      appOrigin,
-    },
-  };
-}
-
-function toHeaderRecord(headersInit: HeadersInit | undefined): HeaderRecord {
-  if (headersInit === undefined) return {};
-  const headers = new Headers(headersInit);
-
-  return Object.fromEntries(headers.entries());
-}
-
-function buildDownloadResponseHeaders(rawHeaders: Readonly<Record<string, string>>): Headers {
-  const headers = new Headers();
-
-  for (const [key, value] of Object.entries(rawHeaders)) {
-    const lower = key.toLowerCase();
-
-    // Remote/local transports already return decoded payload bytes.
-    if (lower === "content-encoding" || lower === "transfer-encoding") continue;
-
-    headers.set(key, value);
-  }
-
-  return headers;
-}
-
-function createTransportPhotoDownloadFetch(
-  transport: TransportAdapter,
-  timeoutMs: number,
-): FetchLike {
-  const clampedTimeoutMs = Math.max(MIN_REMOTE_TIMEOUT_MS, timeoutMs);
-
-  return async (input, init) => {
-    const url = input instanceof URL ? input.href : input;
-    const signal = init?.signal ?? new AbortController().signal;
-
-    const result = await Effect.runPromise(
-      Effect.result(
-        transport.send({
-          url,
-          method: "GET",
-          headers: toHeaderRecord(init?.headers),
-          timeoutMs: clampedTimeoutMs,
-          maxBodyBytes: PHOTO_MIRROR_MAX_BYTES,
-          signal,
-          followRedirects: true,
-          allowCrossHostRedirect: true,
-          binaryBody: true,
-        }),
-      ),
-      { signal },
-    );
-
-    if (Result.isFailure(result)) {
-      const failure = result.failure;
-
-      if (Predicate.isTagged("TruncatedBody")(failure)) {
-        // Surface > 4 MB payloads as oversized without tripping the per-yard
-        // transport circuit breaker inside runner-photos.ts.
-        return new Response(null, {
-          status: 200,
-          headers: { "content-length": String(PHOTO_MIRROR_MAX_BYTES + 1) },
-        });
-      }
-
-      throw new Error(failure.detail);
-    }
-
-    const raw = result.success;
-    const headers = buildDownloadResponseHeaders(raw.headers);
-
-    const bodyBytes =
-      raw.rawBytes !== undefined
-        ? new Uint8Array(raw.rawBytes)
-        : raw.body.length > 0
-          ? new TextEncoder().encode(raw.body)
-          : null;
-
-    if (NULL_BODY_HTTP_STATUSES.has(raw.status) || bodyBytes === null) {
-      return new Response(null, { status: raw.status, headers });
-    }
-
-    return new Response(bodyBytes, { status: raw.status, headers });
-  };
-}
-
-function rememberBoundedSetEntry(set: Set<string>, key: string, maxEntries: number): void {
-  if (set.has(key)) return;
-
-  if (set.size >= maxEntries) {
-    const oldest = set.values().next();
-
-    if (!oldest.done) set.delete(oldest.value);
-  }
-
-  set.add(key);
-}
-
-function rememberBoundedMapEntry(
-  map: Map<string, string>,
-  key: string,
-  value: string,
-  maxEntries: number,
-): void {
-  if (map.has(key)) return;
-
-  if (map.size >= maxEntries) {
-    const oldest = map.keys().next();
-
-    if (!oldest.done) map.delete(oldest.value);
-  }
-
-  map.set(key, value);
-}
-
-/**
- * Builds the production `EnginePhotoMirror` host adapter for `DailyIngestion`.
- *
- * Delegates download validation (100 B..4 MB bounded streaming, JPEG/PNG magic
- * bytes, redirect limits), SHA-256 content addressing, and authenticated
- * `/internal/mirrored-photos/:YYYY-MM/:hash` uploads (R2 `DonorPhotos` key
- * `mirrored-photos/YYYY-MM/<hash>`, 150-day lifecycle expiry, public URL
- * `<appOrigin>/api/inventory-photos/m/YYYY-MM/<hash>`) to
- * `createRemoteR2PhotoMirror`, adding bounded in-pass deduplication by
- * `(month, sourceUrl)` and `(month, sha256)` so repeated URLs or identical
- * image bytes within a crawl never waste Worker subrequests or R2 writes.
- *
- * When `downloadTransport` is supplied, upstream image GETs execute through
- * that source's bound transport (US-East HTTP runner for `http` sources,
- * Evomi-proxied container for `proxy` sources) with `binaryBody: true`, while
- * R2 PUT uploads always go directly via `fetchImpl` to `mirrorUrl`.
- */
-export function createHostEnginePhotoMirror(
-  config: HostEnginePhotoMirrorConfig,
-): EnginePhotoMirror {
-  const apiOrigin = normalizeMirrorApiOrigin(config.mirrorUrl);
-  const internalToken = config.mirrorToken.trim();
-
-  if (internalToken.length === 0) {
-    throw new Error("DONOR_PHOTO_MIRROR_TOKEN must be a non-empty string.");
-  }
-
-  const trimmedAppOrigin = config.appOrigin?.trim();
-
-  const appOrigin =
-    trimmedAppOrigin !== undefined && trimmedAppOrigin.length > 0
-      ? trimmedAppOrigin
-      : DEFAULT_PHOTO_APP_ORIGIN;
-
-  const uploadFetch: FetchLike = config.fetchImpl ?? globalThis.fetch;
-
-  const downloadFetch: FetchLike =
-    config.downloadTransport !== undefined
-      ? createTransportPhotoDownloadFetch(
-          config.downloadTransport,
-          config.timeoutMs ?? ENGINE_LIMITS.photoMirrorTimeoutMs,
-        )
-      : uploadFetch;
-
-  const uploadPrefix = `${apiOrigin}${MIRRORED_PHOTO_INTERNAL_PREFIX}`;
-  const uploadedTargetKeys = new Set<string>();
-  const preservedBySourceKey = new Map<string, string>();
-
-  const dedupingFetch: FetchLike = async (input, init) => {
-    const url = input instanceof URL ? input.href : input;
-    const method = (init?.method ?? "GET").toUpperCase();
-
-    if (method === "PUT" && url.startsWith(uploadPrefix)) {
-      const targetKey = url.slice(uploadPrefix.length);
-
-      if (uploadedTargetKeys.has(targetKey)) {
-        return new Response(null, { status: 204 });
-      }
-
-      const response = await uploadFetch(input, init);
-
-      if (response.ok) {
-        rememberBoundedSetEntry(uploadedTargetKeys, targetKey, MAX_IN_PASS_PHOTO_CACHE);
-      }
-
-      return response;
-    }
-
-    return downloadFetch(input, init);
-  };
-
-  const remoteMirror = createRemoteR2PhotoMirror({
-    apiOrigin,
-    internalToken,
-    appOrigin,
-    fetchImpl: dedupingFetch,
-    ...(config.delayFn !== undefined ? { delayFn: config.delayFn } : undefined),
-    ...(config.timeoutMs !== undefined ? { timeoutMs: config.timeoutMs } : undefined),
-  });
-
-  return {
-    preserve: (request, month, options) => {
-      const sourceKey = `${month}\0${request.sourceUrl}`;
-      const cachedUrl = preservedBySourceKey.get(sourceKey);
-
-      if (cachedUrl !== undefined) {
-        return Effect.succeed({
-          kind: "preserved" as const,
-          imageUrl: cachedUrl,
-        });
-      }
-
-      return remoteMirror.preserve(request, month, options).pipe(
-        Effect.tap((result) =>
-          Effect.sync(() => {
-            if (result.kind === "preserved") {
-              rememberBoundedMapEntry(
-                preservedBySourceKey,
-                sourceKey,
-                result.imageUrl,
-                MAX_IN_PASS_PHOTO_CACHE,
+                  return new ChunkRunnerError({
+                    message: err.message,
+                    transient,
+                    ...(transient ? { status: 503 } : undefined),
+                  });
+                }),
               );
+              exportedPriorSnapshotKey = targetKey;
             }
-          }),
-        ),
-      );
-    },
+
+            priorSnapshotKey = targetKey;
+          }
+        }
+
+        const wirePayload = JSON.stringify({
+          ...request,
+          engineMode: "unified" as const,
+          ...(priorSnapshotKey !== undefined ? { priorSnapshotKey } : undefined),
+          ...(options.workerUrl !== undefined ? { workerUrl: options.workerUrl } : undefined),
+        });
+
+        const sendResult = yield* options.sendEngineChunk(wirePayload);
+
+        return yield* decodeChunkResponse(sendResult);
+      }),
   };
-}
-
-/**
- * Resolves a host `EnginePhotoMirror` from Worker config, returning `undefined`
- * when photo mirroring is intentionally unconfigured (for example on `pr-*`
- * preview stages where stage isolation strips production R2 credentials).
- */
-export function resolveHostEnginePhotoMirror(input: {
-  readonly mirrorUrl?: string | undefined;
-  readonly mirrorToken?: string | undefined;
-  readonly appOrigin?: string | undefined;
-  readonly downloadTransport?: TransportAdapter | undefined;
-  readonly fetchImpl?: FetchLike | undefined;
-  readonly delayFn?: ((ms: number) => Promise<void>) | undefined;
-  readonly timeoutMs?: number | undefined;
-}): EnginePhotoMirror | undefined {
-  const mirrorUrl = input.mirrorUrl?.trim();
-  const mirrorToken = input.mirrorToken?.trim();
-
-  if (
-    mirrorUrl === undefined ||
-    mirrorUrl.length === 0 ||
-    mirrorToken === undefined ||
-    mirrorToken.length === 0
-  ) {
-    return undefined;
-  }
-
-  return createHostEnginePhotoMirror({
-    mirrorUrl,
-    mirrorToken,
-    appOrigin: input.appOrigin,
-    downloadTransport: input.downloadTransport,
-    fetchImpl: input.fetchImpl,
-    delayFn: input.delayFn,
-    timeoutMs: input.timeoutMs,
-  });
 }
 
 export interface UnifiedEngineChunkRunnerOptions {
@@ -1539,276 +1112,13 @@ export function createUnifiedEngineChunkRunner(
         const finishedAtMs = yield* Clock.currentTimeMillis;
         const elapsedMs = Math.max(0, finishedAtMs - startedAtMs);
 
-        return yield* ChunkRunOutcome.$match(outcome, {
-          Continue: ({ cursor, diagnostics }): Effect.Effect<ChunkResponse, ChunkRunnerError> =>
-            Effect.succeed({
-              source: request.source,
-              status: "paused" as const,
-              terminal: false,
-              cursor: encodeEngineHostCursor(cursor),
-              pagesProcessed: Math.max(0, cursor.counts.pagesDone - prevPagesDone),
-              raw: 0,
-              processed: 0,
-              rejected: 0,
-              duplicateVehicles: 0,
-              vehicles: [],
-              yards: [],
-              observedVins: [],
-              errors: [],
-              ...(restartFlag ? { restart: true } : undefined),
-              ...(diagnostics.warnings.length > 0
-                ? { warnings: [...diagnostics.warnings] }
-                : undefined),
-            }),
-
-          Defer: ({
-            cursor,
-            deferMs,
-            reason,
-            httpStatus,
-            diagnostics,
-          }): Effect.Effect<ChunkResponse, ChunkRunnerError> => {
-            const boundedDeferMs = Math.max(1, Math.ceil(deferMs));
-            const warnings = [...diagnostics.warnings, reason];
-            const isRefusal = httpStatus === 403 || httpStatus === 429;
-
-            return Effect.succeed({
-              source: request.source,
-              status: "paused" as const,
-              terminal: false,
-              cursor: encodeEngineHostCursor(cursor),
-              pagesProcessed: Math.max(0, cursor.counts.pagesDone - prevPagesDone),
-              raw: 0,
-              processed: 0,
-              rejected: 0,
-              duplicateVehicles: 0,
-              vehicles: [],
-              yards: [],
-              observedVins: [],
-              errors: [],
-              warnings,
-              ...(restartFlag ? { restart: true } : undefined),
-              deferral: {
-                status: httpStatus ?? 503,
-                retryAfter: String(Math.ceil(boundedDeferMs / 1_000)),
-                elapsedMs,
-                kind: isRefusal ? ("refusal" as const) : ("transient" as const),
-                message: reason,
-              },
-              retryAfterMs: boundedDeferMs,
-            });
-          },
-
-          RetryLater: ({
-            cursor,
-            retryAfterMs,
-            reason,
-            diagnostics,
-          }): Effect.Effect<ChunkResponse, ChunkRunnerError> => {
-            const boundedRetryMs = Math.max(1, Math.ceil(retryAfterMs));
-            const warnings = [...diagnostics.warnings, reason];
-
-            // Intentionally omit `yardIssues` on RetryLater: census-driver.ts
-            // carries recorded `disposition: "preserved"` yard issues forward
-            // in checkpoint diagnostics and would strip the yard on the next
-            // healthy retry pass.
-            return Effect.succeed({
-              source: request.source,
-              status: "paused" as const,
-              terminal: false,
-              cursor: encodeEngineHostCursor(cursor),
-              pagesProcessed: Math.max(0, cursor.counts.pagesDone - prevPagesDone),
-              raw: 0,
-              processed: 0,
-              rejected: 0,
-              duplicateVehicles: 0,
-              vehicles: [],
-              yards: [],
-              observedVins: [],
-              errors: [],
-              warnings,
-              ...(restartFlag ? { restart: true } : undefined),
-              deferral: {
-                status: 503,
-                retryAfter: String(Math.ceil(boundedRetryMs / 1_000)),
-                elapsedMs,
-                kind: "transient" as const,
-                message: reason,
-              },
-              retryAfterMs: boundedRetryMs,
-            });
-          },
-
-          Failed: ({
-            reason,
-            outcomes: yardOutcomes,
-            diagnostics,
-          }): Effect.Effect<ChunkResponse, ChunkRunnerError> => {
-            const keptOutcomes = yardOutcomes.filter(isKeptYard);
-            const yardIssues = toKeptYardIssues(keptOutcomes);
-
-            return partStore.cleanup().pipe(
-              Effect.as({
-                source: request.source,
-                status: "failed" as const,
-                terminal: false,
-                cursor: null,
-                pagesProcessed: 0,
-                raw: 0,
-                processed: 0,
-                rejected: 0,
-                duplicateVehicles: 0,
-                vehicles: [],
-                yards: [],
-                observedVins: [],
-                errors: [reason],
-                ...(diagnostics.warnings.length > 0
-                  ? { warnings: [...diagnostics.warnings] }
-                  : undefined),
-                ...(yardIssues.length > 0 ? { yardIssues } : undefined),
-                failureKind: "transient" as const,
-              }),
-            );
-          },
-
-          Complete: ({
-            cursor,
-            outcomes: yardOutcomes,
-            vehicleParts,
-            counts,
-            diagnostics,
-          }): Effect.Effect<ChunkResponse, ChunkRunnerError> =>
-            Effect.gen(function* () {
-              const acceptedOutcomes = yardOutcomes.filter(isAcceptedYard);
-              const keptOutcomes = yardOutcomes.filter(isKeptYard);
-              const yardIssues = toKeptYardIssues(keptOutcomes);
-
-              if (acceptedOutcomes.length === 0) {
-                yield* partStore.cleanup();
-
-                return {
-                  source: request.source,
-                  status: "failed" as const,
-                  terminal: false,
-                  cursor: null,
-                  pagesProcessed: Math.max(0, counts.pagesDone - prevPagesDone),
-                  raw: counts.raw,
-                  processed: counts.accepted + counts.rejected + counts.duplicates,
-                  rejected: counts.rejected,
-                  duplicateVehicles: counts.duplicates,
-                  vehicles: [],
-                  yards: [],
-                  observedVins: [],
-                  errors: [
-                    `Unified engine completed with zero accepted yards for ${request.source}.`,
-                  ],
-                  ...(diagnostics.warnings.length > 0
-                    ? { warnings: [...diagnostics.warnings] }
-                    : undefined),
-                  ...(yardIssues.length > 0 ? { yardIssues } : undefined),
-                  failureKind: "transient" as const,
-                } satisfies ChunkResponse;
-              }
-
-              const acceptedYardCodes = new Set(acceptedOutcomes.map((o) => o.yard.code));
-
-              const readResult = yield* readAcceptedVehicles(
-                partStore,
-                vehicleParts,
-                acceptedYardCodes,
-              ).pipe(
-                Effect.map((vehicles) => ({ kind: "ok" as const, vehicles })),
-                Effect.catchIf(isCorruptOrMissingPartStoreError, (err) =>
-                  partStore.cleanup().pipe(
-                    Effect.as({
-                      kind: "restart" as const,
-                      reason: `Finalized engine vehicle part was missing or corrupt for ${request.source} (${err.message}); restarting cleanly.`,
-                    }),
-                  ),
-                ),
-                Effect.mapError((err) => {
-                  const isTransientRead = err.operation === "get";
-
-                  return new ChunkRunnerError({
-                    message: `Failed to read finalized unified engine vehicle parts for ${request.source}: ${err.message}`,
-                    transient: isTransientRead,
-                    ...(isTransientRead ? { status: 503 } : undefined),
-                  });
-                }),
-              );
-
-              if (readResult.kind === "restart") {
-                return {
-                  source: request.source,
-                  status: "paused" as const,
-                  terminal: false,
-                  cursor: null,
-                  restart: true,
-                  pagesProcessed: 0,
-                  raw: 0,
-                  processed: 0,
-                  rejected: 0,
-                  duplicateVehicles: 0,
-                  vehicles: [],
-                  yards: [],
-                  observedVins: [],
-                  errors: [],
-                  warnings: [readResult.reason],
-                  deferral: {
-                    status: 503,
-                    retryAfter: "1",
-                    elapsedMs,
-                    kind: "transient" as const,
-                    message: readResult.reason,
-                  },
-                  retryAfterMs: 1_000,
-                } satisfies ChunkResponse;
-              }
-
-              const vehicles = readResult.vehicles;
-              const yards = acceptedOutcomes.map((o) => toCensusYard(request.source, o.yard));
-              const keptYards = toCensusKeptYards(acceptedOutcomes);
-
-              const observedVins = vehicles.map((v) => ({
-                vin: v.vin,
-                locationCode: v.locationCode,
-              }));
-
-              // Scope duplicate and rejection counters to AcceptedYard outcomes
-              // only so a held (KeptYard) yard's duplicates or rows never trip
-              // the source-wide 25% duplicate cap for healthy yards.
-              const rejected = acceptedOutcomes.reduce((sum, o) => sum + o.rejectedCount, 0);
-
-              const duplicateVehicles = acceptedOutcomes.reduce(
-                (sum, o) => sum + o.duplicateCount,
-                0,
-              );
-
-              const processed = vehicles.length + rejected + duplicateVehicles;
-              const raw = keptOutcomes.length === 0 ? Math.max(counts.raw, processed) : processed;
-
-              return {
-                source: request.source,
-                status: "complete" as const,
-                terminal: true,
-                cursor: encodeEngineHostCursor(cursor),
-                pagesProcessed: Math.max(0, counts.pagesDone - prevPagesDone),
-                raw,
-                processed,
-                rejected,
-                duplicateVehicles,
-                vehicles: [...vehicles],
-                yards,
-                observedVins,
-                errors: [],
-                ...(restartFlag ? { restart: true } : undefined),
-                ...(diagnostics.warnings.length > 0
-                  ? { warnings: [...diagnostics.warnings] }
-                  : undefined),
-                ...(yardIssues.length > 0 ? { yardIssues } : undefined),
-                ...(keptYards.length > 0 ? { keptYards } : undefined),
-              } satisfies ChunkResponse;
-            }),
+        return yield* translateEngineChunkOutcome({
+          source: request.source,
+          outcome,
+          partStore,
+          prevPagesDone,
+          restartFlag,
+          elapsedMs,
         });
       }),
   };

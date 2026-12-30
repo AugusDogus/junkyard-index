@@ -10,6 +10,7 @@
     },
     "apps/hosted/cloud": {
       "entry": [
+        "scripts/build-engine-container-runner.ts",
         "scripts/cleanup-orphan-previews.ts",
         "scripts/preview-needed.ts",
         "scripts/smoke-preview.ts",
