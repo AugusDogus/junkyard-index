@@ -94,6 +94,7 @@ import { allowSameDayOperatorRepublish } from "./migrations/same-day-operator-re
 import { createYardPathRedirect } from "./migrations/yard-path-redirect.ts";
 import { addYardLastSeenAt } from "./migrations/yard-last-seen-at.ts";
 import { addOfferDeliveryMethod } from "./migrations/bounty-offer-delivery-method.ts";
+import { createBountyProblems } from "./migrations/bounty-problem.ts";
 import { dropGroupCUnusedTables } from "./migrations/drop-group-c-unused-tables.ts";
 
 const migrate = PgMigrator.run({
@@ -177,6 +178,7 @@ const migrate = PgMigrator.run({
     "77_verify_from_yard_points": verifyFromYardPoints,
     "78_drop_group_c_unused_tables": dropGroupCUnusedTables,
     "79_offer_delivery_method": addOfferDeliveryMethod,
+    "80_bounty_problem": createBountyProblems,
   }),
 });
 

@@ -16,6 +16,7 @@ export function ConfirmDelivery({
   total,
   payout,
   pickup,
+  reported,
   busy,
   error,
   onConfirm,
@@ -24,6 +25,8 @@ export function ConfirmDelivery({
   readonly total: string;
   readonly payout: string;
   readonly pickup: boolean;
+  /** They told us something is wrong, and we have not settled it. */
+  readonly reported: boolean;
   readonly busy: boolean;
   readonly error: string | null;
   readonly onConfirm: () => void;
@@ -48,8 +51,11 @@ export function ConfirmDelivery({
               Pay {puller} {payout}?
             </DialogTitle>
             <DialogDescription className="wrap-anywhere">
-              Only do this once you have the part and it is right. We release the {total} you paid:{" "}
-              {payout} goes to {puller} and the rest is our fee. This cannot be undone.
+              {reported
+                ? "You told us something is wrong, and we are still looking into it. If you pay now, the money is gone. "
+                : "Only do this once you have the part and it is right. "}
+              We release the {total} you paid: {payout} goes to {puller} and the rest is our fee.
+              This cannot be undone.
             </DialogDescription>
           </DialogHeader>
           {error !== null && (
@@ -76,6 +82,7 @@ export function ConfirmDelivery({
             >
               {busy && <Loader2 aria-hidden="true" className="animate-spin" />}
               Pay {payout}
+              {reported ? " anyway" : ""}
             </Button>
           </DialogFooter>
         </DialogContent>

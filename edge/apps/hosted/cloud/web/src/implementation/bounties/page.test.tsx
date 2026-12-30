@@ -2,6 +2,7 @@ import type { BountyBoardState } from "@junkyard-index/hosted-cloud-web/bounties
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { suggestOfferYard } from "./offer-form.tsx";
+import { nextReport } from "./problem-report.tsx";
 import { ShippingYardsPanel } from "./shipping-yards-panel.tsx";
 import {
   BountyBoardPage,
@@ -796,6 +797,88 @@ test("a shipped part shows tracking and confirming before the photo", () => {
 
   expect(order).not.toContain(-1);
   expect(order).toEqual(order.toSorted((a, b) => a - b));
+});
+
+test("each side can tell us something is wrong only while we hold the payment", () => {
+  const offers = (bounty: Parameters<typeof renderAs>[0]) =>
+    renderAs(bounty).includes("Something is wrong");
+
+  for (const side of [{ isBuyer: true }, { isClaimedPuller: true }]) {
+    for (const status of ["claimed", "pulled", "shipped"] as const) {
+      expect(offers({ ...side, status, escrowStatus: "funded_held" })).toBe(true);
+      expect(offers({ ...side, status, escrowStatus: "refunded" })).toBe(false);
+    }
+
+    expect(offers({ ...side, status: "claimed", escrowStatus: "unfunded" })).toBe(false);
+    expect(offers({ ...side, status: "completed", escrowStatus: "payout_released" })).toBe(false);
+  }
+
+  expect(offers({ status: "shipped", escrowStatus: "funded_held" })).toBe(false);
+});
+
+test("someone who told us sees that we have it, and what happens to the money", () => {
+  const html = renderAs({
+    isBuyer: true,
+    status: "shipped",
+    escrowStatus: "funded_held",
+    problemReportedAt: "2026-12-28T00:00:00.000Z",
+  });
+
+  expect(html).toContain("You told us something is wrong");
+  expect(html).toContain("as long as you do not confirm");
+  expect(html).toContain("Tell us more");
+  expect(html).toContain("Confirm delivery");
+});
+
+test("while the bank questions the payment, nothing promises the money to anyone", () => {
+  const promise =
+    /Payment held|payment is held|We hold|we hold|keep holding|stays held|send you|send your payout|Payout ready|is ready for|Release payout|Confirm delivery|I have the part|Cancel and refund/u;
+
+  const card = (bounty: Parameters<typeof renderAs>[0]) =>
+    /<article.*<\/article>/su.exec(renderAs(bounty))?.[0] ?? "";
+
+  for (const [status, escrowStatus] of [
+    ["claimed", "funded_held"],
+    ["pulled", "funded_held"],
+    ["shipped", "funded_held"],
+    ["completed", "ready_for_payout"],
+  ] as const)
+    for (const deliveryPreference of ["ship_to_me", "local_pickup"] as const)
+      for (const side of [{ isBuyer: true }, { isClaimedPuller: true }]) {
+        const deal = { ...side, status, escrowStatus, deliveryPreference };
+        const problemReportedAt = "2026-12-28T00:00:00.000Z";
+
+        // The same deal makes a promise when nothing is wrong, so the check below means something.
+        expect(card(deal)).toMatch(promise);
+
+        const html = card({ ...deal, paymentDisputed: true, problemReportedAt });
+        expect(html).toContain("Payment questioned");
+        expect(html).toContain("questioned this payment");
+        expect(html).not.toMatch(promise);
+        expect(html).not.toContain("Delivery details");
+      }
+
+  // After the payout, the money is with the puller whatever the bank decides.
+  expect(
+    renderAs({
+      isClaimedPuller: true,
+      status: "completed",
+      escrowStatus: "payout_released",
+      paymentDisputed: true,
+    }),
+  ).toContain("Payout released");
+});
+
+test("sending the same report again counts once, and an edited one is new", () => {
+  const first = nextReport(null, "never_arrived", "No box");
+  expect(nextReport(first, "never_arrived", "No box")).toBe(first);
+
+  for (const edited of [
+    nextReport(first, "never_arrived", "No box, and no answer"),
+    nextReport(first, "never_arrived", undefined),
+    nextReport(first, "no_answer", "No box"),
+  ])
+    expect(edited.requestId).not.toBe(first.requestId);
 });
 
 test("offers explain paying here only where paying is switched on", () => {

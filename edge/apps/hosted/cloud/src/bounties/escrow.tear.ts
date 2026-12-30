@@ -8,6 +8,7 @@ import { SqlClient } from "effect/sql";
 import { createAuth } from "../migrations/auth.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
 import { addOfferDeliveryMethod } from "../migrations/bounty-offer-delivery-method.ts";
+import { createBountyProblems } from "../migrations/bounty-problem.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { createSearch } from "../migrations/search.ts";
 import { savePullerStripeAccount } from "./escrow-store.ts";
@@ -287,6 +288,7 @@ async function getSql(): Promise<SqlClient.SqlClient> {
         yield* createAuth;
         yield* createBountyBoard;
         yield* addOfferDeliveryMethod;
+        yield* createBountyProblems;
       }),
     );
     schemaReady = true;

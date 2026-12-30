@@ -72,6 +72,38 @@ export const ProofPhotoUrl = Schema.String.check(
 
 const optionalShort = (max: number) => Schema.optional(Schema.Trim.check(Schema.isMaxLength(max)));
 
+export const ProblemReason = Schema.Literals([
+  "never_arrived",
+  "wrong_or_damaged",
+  "no_answer",
+  "cannot_pull",
+  "not_confirmed",
+  "other",
+]);
+
+export type ProblemReason = typeof ProblemReason.Type;
+
+/** What can go wrong for this person at this point. The most likely comes first. */
+export function problemReasons(
+  viewer: "buyer" | "puller",
+  status: BountyStatus,
+  delivery: DeliveryMethod,
+): readonly ProblemReason[] {
+  if (viewer === "buyer") {
+    if (status === "shipped") return ["never_arrived", "wrong_or_damaged", "no_answer", "other"];
+
+    return status === "pulled"
+      ? ["no_answer", "wrong_or_damaged", "other"]
+      : ["no_answer", "other"];
+  }
+
+  if (status === "claimed") return ["cannot_pull", "no_answer", "other"];
+
+  return status === "shipped" || delivery === "pickup"
+    ? ["not_confirmed", "no_answer", "other"]
+    : ["no_answer", "other"];
+}
+
 /** Refuses contact details in text that others read before the payment is held. */
 const withoutContact = (field: string, reading?: Parameters<typeof hasContactDetails>[1]) =>
   Schema.makeFilter((value: string) => !hasContactDetails(value, reading), {
@@ -256,6 +288,14 @@ export const BountyCommand = Schema.Union([
     bountyId: uuid,
   }),
   Schema.Struct({
+    action: Schema.Literal("report_problem"),
+    bountyId: uuid,
+    /** Becomes the report's id, so sending the same form again cannot report it twice. */
+    requestId: uuid,
+    reason: ProblemReason,
+    details: optionalShort(1000),
+  }),
+  Schema.Struct({
     action: Schema.Literal("cancel_bounty"),
     bountyId: uuid,
   }),
@@ -370,6 +410,10 @@ export const BountySummary = Schema.Struct({
   shippingYards: Schema.optionalKey(Schema.Array(BountyShippingYard)),
   /** Every live offer. Absent from Account Workers released before it. */
   offerCount: Schema.optionalKey(Schema.Int),
+  /** When the viewer last told us about a problem we have not settled. Nobody sees the other's report. */
+  problemReportedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** The buyer's bank questioned the payment and that is not settled. Only the buyer and puller see it. */
+  paymentDisputed: Schema.optionalKey(Schema.Boolean),
   /** All offers for the buyer, and only the viewer's own for anyone else. */
   offers: Schema.Array(BountyOfferSummary),
 });

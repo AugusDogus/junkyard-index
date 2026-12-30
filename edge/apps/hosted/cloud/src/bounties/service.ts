@@ -55,6 +55,7 @@ import {
   type BountyStripeConnect,
 } from "./stripe-connect.ts";
 import { notifyMatchingPullersForNewBounty } from "./puller-alerts.ts";
+import { recordDispute, reportProblem } from "./problems.ts";
 import { publicName } from "./public-name.ts";
 import {
   type BountyListFilter,
@@ -685,6 +686,13 @@ export const executeBountyCommand = Effect.fnUntraced(function* (
   resolveZip?: Parameters<typeof mutateBounty>[3],
 ) {
   return yield* Effect.gen(function* () {
+    if (command.action === "report_problem")
+      return {
+        ok: true as const,
+        ...(yield* reportProblem(identity.id, command)),
+        refund: "none" as const,
+      };
+
     const name = publicName(
       yield* readAccountName(identity.id),
       command.action === "create_bounty" ? "Buyer" : "Puller",
@@ -1217,6 +1225,8 @@ export const receiveBountyStripeWebhook = Effect.fnUntraced(function* (
       yield* Effect.logWarning("Partial refund in Stripe; bounty escrow left unchanged", {
         paymentIntentId: event.paymentIntentId,
       });
+    } else if (event.kind === "dispute_created") {
+      yield* recordDispute(event);
     } else if (event.kind === "refund_failed") {
       yield* reportReturnedRefund(connect, event.paymentIntentId, event.bountyId);
     } else if (event.kind === "charge_refunded") {
