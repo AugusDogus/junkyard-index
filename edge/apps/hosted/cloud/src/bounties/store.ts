@@ -194,6 +194,12 @@ const DonorRow = Schema.Struct({
   image_url: Schema.NullOr(Schema.String),
 });
 
+const OpenProblemRow = Schema.Struct({
+  bounty_id: Schema.String,
+  reported_at: Schema.NullOr(Schema.String),
+  disputed: Schema.Boolean,
+});
+
 const CountRow = Schema.Struct({
   open: Schema.Int,
   in_progress: Schema.Int,
@@ -487,6 +493,28 @@ export const listBountyBoard = Effect.fnUntraced(function* (
     : [];
 
   const preferences = new Map(rawRows.map((row) => [row.id, row.delivery_preference]));
+
+  // The board stays up when this fails. The buyer and puller then only miss the notes about a problem.
+  const openProblems =
+    viewer && ids.length
+      ? yield* sql`SELECT bounty_id::text AS bounty_id,
+            (max(created_at) FILTER (WHERE reporter_user_id = ${viewer.id}))::text AS reported_at,
+            bool_or(source = 'dispute') AS disputed
+          FROM bounties.problem
+          WHERE (reporter_user_id = ${viewer.id} OR source = 'dispute') AND resolved_at IS NULL
+            AND bounty_id::text IN ${sql.in(ids)}
+          GROUP BY bounty_id`.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(OpenProblemRow))),
+          Effect.catch((error) =>
+            Effect.logWarning("Bounty problem reports could not be read", { tag: error._tag }).pipe(
+              Effect.as([]),
+            ),
+          ),
+        )
+      : [];
+
+  const problemOf = new Map(openProblems.map((row) => [row.bounty_id, row]));
+
   const offersByBounty = new Map<string, BountyOfferSummary[]>();
 
   for (const offer of offerRows) {
@@ -612,6 +640,8 @@ export const listBountyBoard = Effect.fnUntraced(function* (
           matchingDonors: match.donors,
           shippingYards,
           offerCount: offers.length,
+          problemReportedAt: problemOf.get(row.id)?.reported_at ?? null,
+          paymentDisputed: isParty && (problemOf.get(row.id)?.disputed ?? false),
           offers: isBuyer ? offers : offers.filter((offer) => offer.isMine),
         };
 
@@ -669,10 +699,13 @@ export const canUploadProofPhoto = Effect.fnUntraced(function* (userId: string, 
   return row?.allowed === true;
 });
 
+/** Everything but a report, which changes nothing about the deal. */
+export type DealCommand = Exclude<BountyCommand, { readonly action: "report_problem" }>;
+
 export const mutateBounty = Effect.fnUntraced(function* (
   userId: string,
   displayName: string,
-  command: BountyCommand,
+  command: DealCommand,
   resolveZip: ZipGeoLookup = lookupZipGeo,
 ) {
   const sql = yield* SqlClient.SqlClient;

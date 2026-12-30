@@ -129,7 +129,8 @@ function PullerDetails({
         <p className="handoff-note">
           {shipped ? "" : "Use this only to send the part. "}
           It closes when the buyer confirms delivery, or 30 days after you{" "}
-          {shipped ? "shipped it" : "pull or ship the part"}.
+          {shipped ? "shipped it" : "pull or ship the part"} unless we are settling a problem they
+          told us about.
         </p>
       </>
     );
@@ -148,7 +149,7 @@ function PullerDetails({
         <ReachBuyer name={name} contact={contact} />
         <p className="handoff-note">
           Use this only to set up the pickup. It closes when they confirm they have the part, or 30
-          days after you pull it.
+          days after you pull it unless we are settling a problem they told us about.
         </p>
       </>
     );
@@ -193,7 +194,8 @@ function BuyerDetails({
         <ReachPuller {...puller} />
         <p className="handoff-note">
           We show this to {puller.name} and nobody else. It closes when you confirm delivery or get
-          a refund, or 30 days after they pull or ship the part.
+          a refund, or 30 days after they pull or ship the part unless we are settling a problem you
+          told us about.
         </p>
       </>
     );
@@ -210,7 +212,8 @@ function BuyerDetails({
         <ReachPuller {...puller} />
         <p className="handoff-note">
           We show your details to {puller.name} and nobody else. They close when you confirm you
-          have the part or get a refund, or 30 days after they pull it.
+          have the part or get a refund, or 30 days after they pull it unless we are settling a
+          problem you told us about.
         </p>
       </>
     );

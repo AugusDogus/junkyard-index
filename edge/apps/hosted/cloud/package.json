@@ -7,7 +7,7 @@
   "scripts": {
     "publish:donor-photos": "bun scripts/publish-donor-photos.ts",
     "publish:dashboard-assets": "bun scripts/publish-dashboard-assets.ts",
-    "check:postgres": "bash ../../../tools/run-parallel.sh 4 'bun run check:yard-context' 'bun run check:source-census' 'bun run check:default-count' 'bun run check:alert-handoff' 'bun run check:alert-inbox-worker' 'bun run check:alert-schedule-worker' 'bun run check:retire-transfer-journals' 'bun run check:auth-schema' 'bun run check:account-worker' 'bun run check:status-worker' 'bun run check:saved-search-worker'",
+    "check:postgres": "bash ../../../tools/run-parallel.sh 4 'bun run check:yard-context' 'bun run check:source-census' 'bun run check:default-count' 'bun run check:alert-handoff' 'bun run check:bounty-reports' 'bun run check:alert-inbox-worker' 'bun run check:alert-schedule-worker' 'bun run check:retire-transfer-journals' 'bun run check:auth-schema' 'bun run check:account-worker' 'bun run check:status-worker' 'bun run check:saved-search-worker'",
     "verify:search-visibility": "bun scripts/verify-search-visibility.ts",
     "verify:default-guest-page": "bun scripts/check-default-guest-page.ts",
     "check:source-census": "bash scripts/with-test-postgres.sh bash scripts/check-source-census.sh",
@@ -41,6 +41,8 @@
     "check:alert-inbox-worker": "bash scripts/with-test-postgres.sh bash scripts/check-alert-inbox.sh worker",
     "check:alert-schedule-worker": "bash scripts/with-test-postgres.sh bash scripts/check-alert-inbox.sh schedule",
     "check:alert-inbox": "bash scripts/with-test-postgres.sh bash scripts/check-alert-inbox.sh",
+    "check:bounty-reports": "bash scripts/with-test-postgres.sh bun run verify:bounty-reports",
+    "verify:bounty-reports": "bun scripts/check-bounty-reports.ts",
     "check:alert-handoff": "bash scripts/with-test-postgres.sh bash scripts/check-alert-handoff.sh",
     "check:auth-schema": "bash scripts/with-test-postgres.sh bash scripts/check-auth-schema.sh",
     "check:account-session": "bash scripts/with-test-postgres.sh bash scripts/check-account-session.sh",

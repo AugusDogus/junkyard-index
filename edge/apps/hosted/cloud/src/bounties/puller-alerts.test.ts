@@ -6,6 +6,7 @@ import { SqlClient } from "effect/sql";
 import { createAuth } from "../migrations/auth.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
 import { addOfferDeliveryMethod } from "../migrations/bounty-offer-delivery-method.ts";
+import { createBountyProblems } from "../migrations/bounty-problem.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { addPullerEmailAlerts } from "../migrations/puller-email-alerts.ts";
 import { createSearch } from "../migrations/search.ts";
@@ -271,6 +272,7 @@ describe("PGlite puller alerts & saved-search discovery integration", () => {
         yield* createAuth;
         yield* createBountyBoard;
         yield* addOfferDeliveryMethod;
+        yield* createBountyProblems;
         yield* addPullerEmailAlerts;
 
         yield* sql`INSERT INTO auth."user"(id, name, email, email_verified, location_zip_code, location_lat, location_lng, created_at, updated_at)

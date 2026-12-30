@@ -11,6 +11,7 @@ import { handleLiveAuthRequest, type LiveAuthConfig } from "../account/auth-hand
 import { createAuth } from "../migrations/auth.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
 import { addOfferDeliveryMethod } from "../migrations/bounty-offer-delivery-method.ts";
+import { createBountyProblems } from "../migrations/bounty-problem.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { createSearch } from "../migrations/search.ts";
 import {
@@ -202,6 +203,7 @@ beforeAll(async () => {
       yield* createAuth;
       yield* createBountyBoard;
       yield* addOfferDeliveryMethod;
+      yield* createBountyProblems;
     }),
   );
 
@@ -1043,9 +1045,17 @@ test("checkBountyStripeConnectReadiness reports ready or emits daily connect_unr
             application: "ca_connect_app",
             enabled_events: ["account.updated"],
           },
+          {
+            url: "https://junkyardindex.com/api/webhooks/stripe-connect",
+            status: "enabled",
+            application: null,
+            enabled_events: ["checkout.session.completed", "charge.dispute.created"],
+          },
         ],
       });
     }
+
+    if (url.pathname === "/v1/disputes") return Response.json({ data: [] });
 
     return new Response("unexpected", { status: 500 });
   };
@@ -1067,6 +1077,8 @@ test("checkBountyStripeConnectReadiness reports ready or emits daily connect_unr
         { status: 403 },
       );
     }
+
+    if (url.pathname === "/v1/disputes") return Response.json({ data: [] });
 
     return new Response("unexpected", { status: 500 });
   };
@@ -1102,6 +1114,8 @@ test("checkBountyStripeConnectReadiness reports ready or emits daily connect_unr
         ],
       });
     }
+
+    if (url.pathname === "/v1/disputes") return Response.json({ data: [] });
 
     return new Response("unexpected", { status: 500 });
   };
@@ -1140,6 +1154,8 @@ test("checkBountyStripeConnectReadiness reports ready or emits daily connect_unr
       });
     }
 
+    if (url.pathname === "/v1/disputes") return Response.json({ data: [] });
+
     return new Response("unexpected", { status: 500 });
   };
 
@@ -1158,6 +1174,76 @@ test("checkBountyStripeConnectReadiness reports ready or emits daily connect_unr
   expect(opsWebhookPayloads[0]).toContain('"event":"bounty.connect_unready"');
   expect(opsWebhookPayloads[0]).toContain('"key":"connect_unready:cron:');
   expect(opsWebhookPayloads[0]).toContain('"source":"readiness_check"');
+});
+
+test("the readiness check says when disputes would go unnoticed, and never fails", async () => {
+  const connectEndpoint = {
+    url: "https://junkyardindex.com/api/webhooks/stripe-connect",
+    status: "enabled",
+    application: "ca_connect_app",
+    enabled_events: ["account.updated", "charge.dispute.created"],
+  };
+
+  const platformEndpoint = {
+    ...connectEndpoint,
+    application: null,
+    enabled_events: ["checkout.session.completed"],
+  };
+
+  const check = (
+    endpoints: () => Response,
+    disputes: () => Response = () => Response.json({ data: [] }),
+  ) => {
+    stripeHandler = (url) => {
+      if (url.pathname === "/v1/disputes") return disputes();
+
+      return url.pathname === "/v1/account"
+        ? Response.json({
+            id: "acct_platform",
+            payouts_enabled: true,
+            capabilities: { transfers: "active" },
+          })
+        : endpoints();
+    };
+
+    return Effect.runPromise(
+      checkBountyStripeConnectReadiness.pipe(
+        Effect.provide(Layer.mergeAll(configLayer, testLoggerLayer)),
+      ),
+    );
+  };
+
+  // The Connect endpoint having the event is not enough: disputes happen on the platform account.
+  const missing = await check(() => Response.json({ data: [connectEndpoint, platformEndpoint] }));
+  expect(missing.ready).toBe(false);
+  expect(missing.reasons).toEqual([expect.stringContaining("charge.dispute.created")]);
+  expect(opsWebhookPayloads).toHaveLength(1);
+
+  const unreadable = await check(() => new Response("down", { status: 500 }));
+  expect(unreadable.reasons).toEqual(["GET /v1/webhook_endpoints failed (500)"]);
+
+  for (const events of [["charge.dispute.created"], ["*"]])
+    expect(
+      await check(() =>
+        Response.json({
+          data: [connectEndpoint, { ...platformEndpoint, enabled_events: events }],
+        }),
+      ),
+    ).toEqual({ enabled: true, ready: true, reasons: [] });
+
+  // A key that may not read disputes would only show on the first one we win.
+  const subscribed = () =>
+    Response.json({ data: [connectEndpoint, { ...platformEndpoint, enabled_events: ["*"] }] });
+
+  for (const [status, reply] of [
+    [403, Response.json({ error: { type: "invalid_request_error" } }, { status: 403 })],
+    [500, new Response("down", { status: 500 })],
+  ] as const)
+    expect(await check(subscribed, () => reply)).toEqual({
+      enabled: true,
+      ready: false,
+      reasons: [expect.stringContaining(`GET /v1/disputes failed (${status})`)],
+    });
 });
 
 test("syncPullerConnectStatus logs safe Stripe diagnostics and reports to Sentry while keeping 503 response", async () => {

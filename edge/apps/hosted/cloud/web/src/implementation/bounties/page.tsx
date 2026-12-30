@@ -76,9 +76,10 @@ import { AuthDialog } from "../auth/auth-dialog.tsx";
 import "./bounties.css";
 import { ContactNote, useContactGuard } from "./contact-guard.tsx";
 import { ConfirmDelivery } from "./confirm-delivery.tsx";
-import { BuyerTerms } from "./deal-terms.tsx";
+import { BuyerTerms, PaymentQuestioned } from "./deal-terms.tsx";
 import { HandoffCard } from "./handoff-card.tsx";
 import { OfferList } from "./offer-list.tsx";
+import { ProblemReport } from "./problem-report.tsx";
 import { OfferForm } from "./offer-form.tsx";
 import { formatPullerPayout } from "./puller-payout.ts";
 import { ShippingYardsPanel } from "./shipping-yards-panel.tsx";
@@ -1767,9 +1768,29 @@ function BountyCard({
   const delivery = deliveryMethodFor(bounty.deliveryPreference, accepted?.deliveryMethod);
   const handoffOpen = isHandoffOpen(bounty.status, bounty.escrowStatus);
 
+  const reported = Boolean(bounty.problemReportedAt);
+
+  // The bank can take the money back, so nothing on the page may promise it to anyone.
+  const disputed =
+    Boolean(bounty.paymentDisputed) && (handoffOpen || bounty.escrowStatus === "ready_for_payout");
+
+  const problem = handoffOpen && (bounty.isBuyer || bounty.isClaimedPuller) && (
+    <ProblemReport
+      bountyId={bounty.id}
+      viewer={bounty.isBuyer ? "buyer" : "puller"}
+      other={bounty.isBuyer ? pullerName : bounty.buyerDisplayName}
+      status={bounty.status}
+      delivery={delivery}
+      reported={reported}
+      disputed={disputed}
+      onSent={onRefresh}
+    />
+  );
+
   // A shipped part can only be confirmed once it is on its way. A pickup is handed over in person.
   const canConfirm =
     handoffOpen &&
+    !disputed &&
     (bounty.status === "shipped" || (bounty.status === "pulled" && delivery === "pickup"));
 
   const checkoutAsks =
@@ -1911,7 +1932,8 @@ function BountyCard({
     );
   }
 
-  if (bounty.escrowStatus !== "unfunded") {
+  if (disputed) metaParts.push("Payment questioned");
+  else if (bounty.escrowStatus !== "unfunded") {
     metaParts.push(
       bounty.status === "cancelled" && bounty.escrowStatus === "funded_held"
         ? "Refund pending"
@@ -2320,7 +2342,15 @@ function BountyCard({
           </div>
         )}
 
-        {bounty.status === "claimed" && bounty.isBuyer && bounty.escrowStatus === "funded_held" && (
+        {disputed && (bounty.isBuyer || bounty.isClaimedPuller) && (
+          <PaymentQuestioned
+            viewer={bounty.isBuyer ? "buyer" : "puller"}
+            puller={pullerName}
+            status={bounty.status}
+          />
+        )}
+
+        {bounty.status === "claimed" && bounty.isBuyer && handoffOpen && !disputed && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted p-3">
             <div className="text-sm">
               <strong>{pullerName} can pull your part now</strong>
@@ -2395,7 +2425,7 @@ function BountyCard({
 
         {bounty.isClaimedPuller && handoffOpen && (
           <div className="puller-steps">
-            {bounty.status === "claimed" && (
+            {bounty.status === "claimed" && !disputed && (
               <div key="held" className="bounty-alert bounty-alert-ok">
                 <strong>The payment is held. You can pull the part.</strong> You get{" "}
                 {formatUsd(bounty.pullerPayoutCents)}
@@ -2404,7 +2434,7 @@ function BountyCard({
               </div>
             )}
             {bounty.status === "claimed" && proofForm}
-            {bounty.status === "shipped" && (
+            {bounty.status === "shipped" && !disputed && (
               <div key="waiting" className="deal-step">
                 <strong>You are paid when {bounty.buyerDisplayName} confirms</strong>
                 <p className="text-muted-foreground">
@@ -2415,13 +2445,15 @@ function BountyCard({
                 </p>
               </div>
             )}
-            <HandoffCard
-              key="handoff"
-              bountyId={bounty.id}
-              viewer="puller"
-              delivery={delivery}
-              shipped={bounty.status === "shipped"}
-            />
+            {!disputed && (
+              <HandoffCard
+                key="handoff"
+                bountyId={bounty.id}
+                viewer="puller"
+                delivery={delivery}
+                shipped={bounty.status === "shipped"}
+              />
+            )}
             {bounty.status === "pulled" && delivery === "ship" && (
               <div key="tracking" className="flex flex-col gap-3">
                 <div className="bounty-form-grid bounty-form-grid-2">
@@ -2472,7 +2504,7 @@ function BountyCard({
                 </button>
               </div>
             )}
-            {bounty.status === "pulled" && delivery === "pickup" && (
+            {bounty.status === "pulled" && delivery === "pickup" && !disputed && (
               <p key="meet" className="text-muted-foreground text-sm">
                 Once {bounty.buyerDisplayName} has the part, they confirm it here.{" "}
                 {pullerPayoutStatus === "enabled"
@@ -2486,10 +2518,11 @@ function BountyCard({
                 <div className="pt-2">{proofForm}</div>
               </details>
             )}
+            <div key="problem">{problem}</div>
           </div>
         )}
 
-        {bounty.isBuyer && handoffOpen && bounty.status !== "claimed" && (
+        {bounty.isBuyer && handoffOpen && bounty.status !== "claimed" && !disputed && (
           <div className="deal-step">
             <strong>
               {canConfirm
@@ -2498,12 +2531,8 @@ function BountyCard({
             </strong>
             <p className="text-muted-foreground">
               {canConfirm
-                ? `Until you say so, we hold the money and ${pullerName} is not paid. If something is wrong, do not confirm. `
-                : "You can confirm here once it is marked as shipped. If something is wrong, "}
-              <a href="/contact" className="text-foreground underline underline-offset-4">
-                {canConfirm ? "Contact us" : "contact us"}
-              </a>
-              .
+                ? `Until you say so, we hold the money and ${pullerName} is not paid.${reported ? "" : " If something is wrong, do not confirm. Tell us instead."}`
+                : "You can confirm here once it is marked as shipped."}
             </p>
             {canConfirm && (
               <ConfirmDelivery
@@ -2511,6 +2540,7 @@ function BountyCard({
                 total={total}
                 payout={formatUsd(bounty.pullerPayoutCents)}
                 pickup={delivery === "pickup"}
+                reported={reported}
                 busy={busy}
                 error={feedback?.kind === "error" ? feedback.text : null}
                 onConfirm={() =>
@@ -2521,6 +2551,7 @@ function BountyCard({
                 }
               />
             )}
+            {problem}
           </div>
         )}
 
@@ -2530,7 +2561,7 @@ function BountyCard({
           </p>
         )}
 
-        {bounty.isBuyer && handoffOpen && (
+        {bounty.isBuyer && handoffOpen && !disputed && (
           <HandoffCard
             bountyId={bounty.id}
             viewer="buyer"
@@ -2539,8 +2570,11 @@ function BountyCard({
           />
         )}
 
+        {bounty.isBuyer && (bounty.status === "claimed" || disputed) && problem}
+
         {bounty.status === "completed" &&
           bounty.isBuyer &&
+          !disputed &&
           (bounty.escrowStatus === "payout_released" ||
             bounty.escrowStatus === "ready_for_payout") && (
             <p className="text-muted-foreground text-sm">
@@ -2552,6 +2586,7 @@ function BountyCard({
 
         {bounty.escrowStatus === "ready_for_payout" &&
           bounty.isClaimedPuller &&
+          !disputed &&
           stripeConnectLive && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted p-3 text-sm">
               <div>

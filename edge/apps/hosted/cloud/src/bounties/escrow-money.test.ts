@@ -8,6 +8,7 @@ import { TestClock } from "effect/testing";
 import { createAuth } from "../migrations/auth.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
 import { addOfferDeliveryMethod } from "../migrations/bounty-offer-delivery-method.ts";
+import { createBountyProblems } from "../migrations/bounty-problem.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { createSearch } from "../migrations/search.ts";
 import {
@@ -96,6 +97,7 @@ class FakeStripe {
     capabilities: { transfers: "active" },
     requirements: { disabled_reason: null },
   };
+  readonly disputes: { readonly status: string }[] = [];
   readonly alerts: unknown[] = [];
   readonly refunds: Refund[] = [];
   readonly transfers: {
@@ -189,6 +191,8 @@ class FakeStripe {
         },
       };
     }
+
+    if (path === "disputes") return { status: 200, body: { data: this.disputes } };
 
     if (path === "transfers" && fields) {
       const transfer = {
@@ -502,6 +506,7 @@ const run = <E>(scenario: Scenario<E>) =>
       yield* createAuth;
       yield* createBountyBoard;
       yield* addOfferDeliveryMethod;
+      yield* createBountyProblems;
       const sql = yield* SqlClient.SqlClient;
 
       yield* sql`INSERT INTO auth."user" (id, name, email, email_verified, created_at, updated_at)
@@ -960,6 +965,7 @@ test("a disputed payment is not paid out, and support is told", () =>
     Effect.gen(function* () {
       yield* seedBounty("completed", "ready_for_payout", PAYMENT);
       stripe.charge.disputed = true;
+      stripe.disputes.push({ status: "needs_response" });
 
       expect(yield* release).toMatchObject({
         ok: false,
@@ -979,6 +985,57 @@ test("a disputed payment is not paid out, and support is told", () =>
       ]);
     }),
   ));
+
+test("a payment whose disputes all ended in our favour is paid out", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("completed", "ready_for_payout", PAYMENT);
+      stripe.charge.disputed = true;
+      stripe.disputes.push({ status: "warning_closed" }, { status: "won" });
+
+      expect(yield* release).toMatchObject({ ok: true });
+      expect(stripe.transfers).toHaveLength(1);
+    }),
+  ));
+
+for (const [name, statuses] of [
+  ["lost", ["lost"]],
+  ["under review", ["under_review"]],
+  ["only a question from the bank", ["warning_needs_response"]],
+  ["one won and one open", ["won", "needs_response"]],
+  ["one with a status we do not know", ["won", "something_new"]],
+  ["nothing listed", []],
+] as const) {
+  test(`a disputed payment stays blocked: ${name}`, () =>
+    run(() =>
+      Effect.gen(function* () {
+        yield* seedBounty("completed", "ready_for_payout", PAYMENT);
+        stripe.charge.disputed = true;
+        stripe.disputes.push(...statuses.map((status) => ({ status })));
+
+        expect(yield* release).toMatchObject({ ok: false, status: 409 });
+        expect(stripe.transfers).toEqual([]);
+      }),
+    ));
+}
+
+for (const fault of ["server_error", "forbidden", "lost_reply"] as const) {
+  test(`a dispute we cannot read (${fault}) blocks the payout, and a later try can pay`, () =>
+    run(() =>
+      Effect.gen(function* () {
+        yield* seedBounty("completed", "ready_for_payout", PAYMENT);
+        stripe.charge.disputed = true;
+        stripe.disputes.push({ status: "won" });
+        stripe.failNext("GET disputes", fault);
+
+        const refused = yield* Effect.result(release);
+        expect(Result.isSuccess(refused) && refused.success.ok).toBe(false);
+        expect(stripe.transfers).toEqual([]);
+
+        expect(yield* release).toMatchObject({ ok: true });
+      }),
+    ));
+}
 
 for (const path of ["GET transfers", "GET payment_intents", "POST transfers"]) {
   test(`a payout Stripe refuses our key for (${path}) alerts a person`, () =>

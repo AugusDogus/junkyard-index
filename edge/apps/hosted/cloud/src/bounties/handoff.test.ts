@@ -1,6 +1,5 @@
 import { PgliteClient } from "@effect/sql-pglite";
 import type {
-  BountyCommand,
   BountyStatus,
   DeliveryPreference,
   EscrowStatus,
@@ -12,11 +11,12 @@ import { SqlClient } from "effect/sql";
 import { createAuth } from "../migrations/auth.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
 import { addOfferDeliveryMethod } from "../migrations/bounty-offer-delivery-method.ts";
+import { createBountyProblems } from "../migrations/bounty-problem.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { createSearch } from "../migrations/search.ts";
 import { prepareEscrowCheckout, reopenReturnedRefund } from "./escrow-store.ts";
 import { readBountyHandoff, readHandoff } from "./handoff.ts";
-import { listBountyBoard, mutateBounty } from "./store.ts";
+import { listBountyBoard, mutateBounty, type DealCommand } from "./store.ts";
 import { readCheckoutContact, type BountyStripeConnect } from "./stripe-connect.ts";
 
 const BUYER = "buyer-1";
@@ -62,8 +62,7 @@ const paidStripe = () => stripeWith(JSON.stringify({ data: [session(true, "+1512
 
 const noZip = () => Effect.succeed(null);
 
-const act = (userId: string, command: BountyCommand) =>
-  mutateBounty(userId, "Test", command, noZip);
+const act = (userId: string, command: DealCommand) => mutateBounty(userId, "Test", command, noZip);
 
 /** Posts a bounty and gets one offer accepted. Returns its id. */
 const acceptedBounty = Effect.fnUntraced(function* (
@@ -124,6 +123,7 @@ const run = <E>(scenario: Effect.Effect<void, E, SqlClient.SqlClient>) =>
       yield* createAuth;
       yield* createBountyBoard;
       yield* addOfferDeliveryMethod;
+      yield* createBountyProblems;
       const sql = yield* SqlClient.SqlClient;
 
       yield* sql`INSERT INTO auth."user" (id, name, email, email_verified, created_at, updated_at)

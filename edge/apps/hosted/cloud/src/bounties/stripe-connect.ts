@@ -426,12 +426,12 @@ export const createEscrowCheckoutSession = Effect.fnUntraced(function* (
     fields.set("shipping_address_collection[allowed_countries][0]", "US");
     fields.set(
       "custom_text[shipping_address][message]",
-      "Your puller sends the part here. We show your address and phone number only to them, while we hold your payment and for at most 30 days after they ship it.",
+      "Your puller sends the part here. We show your address and phone number only to them, while we hold your payment. We close them 30 days after they ship it, or later if we are settling a problem.",
     );
   } else {
     fields.set(
       "custom_text[submit][message]",
-      "Your puller uses your phone number to set up the pickup. We show it only to them, while we hold your payment and for at most 30 days after they pull the part.",
+      "Your puller uses your phone number to set up the pickup. We show it only to them, while we hold your payment. We close it 30 days after they pull the part, or later if we are settling a problem.",
     );
   }
 
@@ -668,6 +668,30 @@ const PaymentIntentCharge = Schema.Struct({
   }),
 });
 
+const DisputeList = Schema.Struct({ data: Schema.Array(Schema.Struct({ status: Schema.String })) });
+
+/**
+ * Whether every dispute about a payment ended in our favour. Stripe keeps `disputed` true on the charge
+ * after we win, and after a bank's question closes. An answer we cannot read fails, so nothing is paid.
+ */
+const wonEveryDispute = Effect.fnUntraced(function* (
+  connect: BountyStripeConnect,
+  paymentIntentId: string,
+) {
+  const wire = yield* connectStripeRequest(
+    connect,
+    `disputes?payment_intent=${encodeURIComponent(paymentIntentId)}&limit=100`,
+  );
+
+  const { data } = yield* Schema.decodeUnknownEffect(DisputeList)(wire).pipe(
+    Effect.mapError(() => new BountyStripeError({ operation: "decode dispute list" })),
+  );
+
+  return (
+    data.length > 0 && data.every(({ status }) => status === "won" || status === "warning_closed")
+  );
+});
+
 // 409 means another request with the same key is still running, so what it asks for may yet be made.
 export const refusedOutright = (status: number | undefined) =>
   status !== undefined && status >= 400 && status < 500 && status !== 409;
@@ -757,7 +781,8 @@ export const releasePullerTransfer = Effect.fnUntraced(function* (
     return yield* new PayoutBlocked({ reason: "refunded", chargeId: charge.id });
 
   // Stripe takes a disputed payment back from the platform, so the payout would come out of its own money.
-  if (charge.disputed) return yield* new PayoutBlocked({ reason: "disputed", chargeId: charge.id });
+  if (charge.disputed && !(yield* wonEveryDispute(connect, input.paymentIntentId)))
+    return yield* new PayoutBlocked({ reason: "disputed", chargeId: charge.id });
 
   const fields = new URLSearchParams({
     amount: String(input.amountCents),
@@ -976,6 +1001,12 @@ const RefundUpdatedObject = Schema.Struct({
   ),
 });
 
+const DisputeObject = Schema.Struct({
+  id: Schema.String.check(Schema.isPattern(/^(?:dp|du)_[a-zA-Z0-9_]+$/u)),
+  payment_intent: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  status: Schema.optionalKey(Schema.String),
+});
+
 type BountyStripeWebhookEvent =
   | {
       readonly kind: "checkout_funded";
@@ -994,6 +1025,13 @@ type BountyStripeWebhookEvent =
   | {
       readonly kind: "charge_refunded" | "charge_partly_refunded";
       readonly paymentIntentId: string;
+    }
+  | {
+      readonly kind: "dispute_created";
+      readonly disputeId: string;
+      readonly paymentIntentId: string;
+      /** The bank only asks. No money has been taken. */
+      readonly inquiry: boolean;
     }
   | {
       readonly kind: "refund_failed";
@@ -1121,6 +1159,24 @@ export const verifyBountyConnectWebhook = Effect.fnUntraced(function* (
     return { kind: "ignored" } satisfies BountyStripeWebhookEvent;
   }
 
+  if (envelope.type === "charge.dispute.created") {
+    const parsed = Schema.decodeUnknownOption(DisputeObject)(envelope.data.object);
+
+    if (
+      Option.isSome(parsed) &&
+      parsed.value.payment_intent &&
+      /^pi_[a-zA-Z0-9_]+$/u.test(parsed.value.payment_intent)
+    )
+      return {
+        kind: "dispute_created",
+        disputeId: parsed.value.id,
+        paymentIntentId: parsed.value.payment_intent,
+        inquiry: parsed.value.status?.startsWith("warning_") ?? false,
+      } satisfies BountyStripeWebhookEvent;
+
+    return { kind: "ignored" } satisfies BountyStripeWebhookEvent;
+  }
+
   if (envelope.type === "refund.failed" || envelope.type === "refund.updated") {
     const parsed = Schema.decodeUnknownOption(RefundUpdatedObject)(envelope.data.object);
 
@@ -1180,7 +1236,8 @@ interface ConnectReadinessResult {
 }
 
 /**
- * Verifies that Stripe Connect is configured and ready for puller onboarding when enabled.
+ * Verifies that Stripe Connect is configured and ready for puller onboarding when enabled. It runs on a
+ * schedule and only alerts: no deploy waits for it.
  * Emits a UTC-day deduplicated `bounty.connect_unready` ops webhook whenever a check fails.
  */
 export const checkBountyStripeConnectReadiness = Effect.gen(function* () {
@@ -1295,7 +1352,36 @@ export const checkBountyStripeConnectReadiness = Effect.gen(function* () {
           "No enabled Stripe Connect webhook endpoint for /api/webhooks/stripe-connect subscribing to account.updated was found",
         );
       }
+
+      const hearsDisputes = endpoints.value.data.some(
+        (endpoint) =>
+          endpoint.connect !== true &&
+          !endpoint.application &&
+          endpoint.status === "enabled" &&
+          isBountyConnectWebhookUrl(endpoint.url) &&
+          (endpoint.enabled_events.includes("charge.dispute.created") ||
+            endpoint.enabled_events.includes("*")),
+      );
+
+      if (!hearsDisputes) {
+        reasons.push(
+          "No enabled platform webhook endpoint for /api/webhooks/stripe-connect subscribing to charge.dispute.created was found, so disputes would go unnoticed",
+        );
+      }
     }
+  }
+
+  // Nothing else reads disputes until the first one is won, and by then a payout waits for it.
+  const disputesWire = yield* connectStripeRequest(connect, "disputes?limit=1").pipe(Effect.result);
+
+  if (Result.isFailure(disputesWire)) {
+    const failure = disputesWire.failure;
+
+    reasons.push(
+      failure instanceof BountyStripeError
+        ? `GET /v1/disputes failed (${failure.status ?? failure.operation}), so a payout after a won dispute would stay blocked`
+        : "GET /v1/disputes timed out",
+    );
   }
 
   if (reasons.length > 0) return yield* reportUnready(reasons);

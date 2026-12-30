@@ -1,4 +1,5 @@
-import type { DeliveryMethod } from "@junkyard-index/hosted-cloud-web/bounties";
+import type { BountyStatus, DeliveryMethod } from "@junkyard-index/hosted-cloud-web/bounties";
+import { Mail } from "lucide-react";
 import type { ReactNode } from "react";
 
 // Each line is a promise about money, so it must match the server: `canCancelBounty` ends the buyer's
@@ -60,5 +61,39 @@ export function PullerTerms({
         {!payoutsReady && " Set up payouts in your puller profile before then."}
       </li>
     </Steps>
+  );
+}
+
+/** Replaces every promise about the money while the buyer's bank questions the payment. */
+export function PaymentQuestioned({
+  viewer,
+  puller,
+  status,
+}: {
+  readonly viewer: "buyer" | "puller";
+  readonly puller: string;
+  readonly status: BountyStatus;
+}) {
+  return (
+    <div className="deal-step">
+      <strong>
+        {viewer === "buyer" ? "Your bank questioned" : "The buyer’s bank questioned"} this payment
+      </strong>
+      <p className="text-muted-foreground">
+        {viewer === "buyer"
+          ? `${puller} is not paid until that is settled.`
+          : "We cannot pay you until that is settled."}
+        {viewer === "puller" && status === "claimed" && " Do not pull the part yet."}
+        {viewer === "puller" && status === "pulled" && " Do not hand over or ship the part yet."}
+        {status !== "completed" && " The delivery details are closed."}
+      </p>
+      <a
+        href="mailto:support@junkyardindex.com"
+        className="bounties-btn bounties-btn-touch self-start"
+      >
+        <Mail aria-hidden="true" className="size-4" />
+        Email support
+      </a>
+    </div>
   );
 }

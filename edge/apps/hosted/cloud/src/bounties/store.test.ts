@@ -9,6 +9,7 @@ import { SqlClient } from "effect/sql";
 import { createAuth } from "../migrations/auth.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
 import { addOfferDeliveryMethod } from "../migrations/bounty-offer-delivery-method.ts";
+import { createBountyProblems } from "../migrations/bounty-problem.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { createSearch } from "../migrations/search.ts";
 import { markEscrowFunded } from "./escrow-store.ts";
@@ -50,6 +51,7 @@ test("full bounty lifecycle matches live donor vehicles and enforces role state 
       yield* createAuth;
       yield* createBountyBoard;
       yield* addOfferDeliveryMethod;
+      yield* createBountyProblems;
 
       yield* sql`INSERT INTO auth."user"(id, name, email, email_verified, created_at, updated_at)
         VALUES
@@ -248,6 +250,7 @@ test("the board matches hyphenated codes, make nicknames, and trims through shar
       yield* createAuth;
       yield* createBountyBoard;
       yield* addOfferDeliveryMethod;
+      yield* createBountyProblems;
       yield* sql`INSERT INTO auth."user"(id, name, email) VALUES ('buyer', 'Buyer', 'buyer@example.invalid')`;
       yield* sql`INSERT INTO inventory.yard(source, code, name, city, state, lat, lng, updated_at)
         VALUES ('wrenchapart', 'yard', 'Yard', 'Austin', 'Texas', 30, -97, 1)`;
@@ -315,6 +318,7 @@ test("a bounty posted twice with one request id is created once, for its own buy
       yield* createAuth;
       yield* createBountyBoard;
       yield* addOfferDeliveryMethod;
+      yield* createBountyProblems;
 
       for (const id of ["buyer", "other"])
         yield* sql`INSERT INTO auth."user"(id, name, email) VALUES (${id}, ${id}, ${id + "@example.invalid"})`;
@@ -359,6 +363,7 @@ test("VIN-settled shortened/family models match both normal search and bounty do
       yield* createAuth;
       yield* createBountyBoard;
       yield* addOfferDeliveryMethod;
+      yield* createBountyProblems;
 
       yield* sql`INSERT INTO auth."user"(id, name, email) VALUES ('buyer', 'Buyer', 'buyer@example.invalid')`;
       yield* sql`INSERT INTO inventory.yard(source, code, name, city, state, lat, lng, updated_at)

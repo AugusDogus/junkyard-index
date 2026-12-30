@@ -68,3 +68,28 @@ bun ~/.cache/junkyard-index/day-one/payout-smoke.ts clean
 ```
 
 Confirm step 1 returns HTTP 200 from `/api/bounties/connect/onboard`, redirects to `connect.stripe.com`, and records an `acct_...` `stripe_account_id` with `payout_status = pending`, and confirm step 3 prints `removed profiles 1 left 0`.
+
+## Problems, disputes and stalled deals
+
+While a payment is held, the buyer and the puller can each tell us that something is wrong. Each report is saved in `bounties.problem`, emailed to `CONTACT_EMAIL` with the reporter as the reply address, and sent as a `bounty.event`. The email never includes the buyer's address or phone number. The other person is not told.
+
+| `action` in `bounty.event` | Meaning |
+|---|---|
+| `problem_<reason>` | The buyer or puller reported a problem. |
+| `problem_payment_disputed` | The buyer's bank disputed the payment and took the money back until it decides. The delivery details are closed for both. Answer it in Stripe. |
+| `problem_payment_inquiry` | The buyer's bank only asks about the payment. No money has been taken. The delivery details are closed for both. Answer it in Stripe. |
+| `stalled_paid` | Paid for 7 days without a photo of the part. |
+| `stalled_pulled` | Pulled for 10 days without tracking, or without the buyer confirming a pickup. |
+| `stalled_shipped` | Shipped for 10 days without the buyer confirming. |
+
+The hourly job in the `Account` Worker sends an email again until it gets through (`notified_at` is null). Back Office is alerted only the first time. Stalled deals alert once for each step (`bounties.stall_alert`). Nothing pays out, refunds or writes to the buyer or puller by itself.
+
+Only the buyer's open report keeps the delivery details visible past the usual 30 days. Once a report is settled, close it:
+
+```sql
+UPDATE bounties.problem SET resolved_at = now() WHERE bounty_id = '<bounty id>' AND source <> 'dispute' AND resolved_at IS NULL;
+```
+
+Close a dispute the same way with `source = 'dispute'`, but only once Stripe shows it as won, or the bank's question as closed. That lets the puller release the payout. The delivery details stay closed after any dispute, also a won one. The payout checks Stripe itself: it goes out only when every dispute is `won` or `warning_closed`. Leave a lost dispute open.
+
+Disputes need `charge.dispute.created` on the platform webhook endpoint (not the Connect one). The readiness check looks for it twice a day and sends `bounty.connect_unready` when it is missing. No deploy waits for that check.

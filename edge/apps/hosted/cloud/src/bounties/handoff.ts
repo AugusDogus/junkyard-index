@@ -39,6 +39,8 @@ const HandoffRow = Schema.Struct({
   puller_email: Schema.String,
   shipped_long_ago: Schema.Boolean,
   pulled_long_ago: Schema.Boolean,
+  disputed: Schema.Boolean,
+  buyer_problem_open: Schema.Boolean,
 });
 
 /** Nobody has to confirm, so an address would otherwise stay open for good. */
@@ -70,7 +72,11 @@ export const readHandoff = Effect.fnUntraced(function* (
         puller.name AS puller_name,
         puller.email AS puller_email,
         coalesce(b.shipped_at < now() - make_interval(days => ${OPEN_DAYS}), false) AS shipped_long_ago,
-        coalesce(b.pulled_at < now() - make_interval(days => ${OPEN_DAYS}), false) AS pulled_long_ago
+        coalesce(b.pulled_at < now() - make_interval(days => ${OPEN_DAYS}), false) AS pulled_long_ago,
+        EXISTS (SELECT 1 FROM bounties.problem p
+          WHERE p.bounty_id = b.id AND p.source = 'dispute') AS disputed,
+        EXISTS (SELECT 1 FROM bounties.problem p
+          WHERE p.bounty_id = b.id AND p.source = 'buyer' AND p.resolved_at IS NULL) AS buyer_problem_open
       FROM bounties.bounty b
       JOIN auth."user" buyer ON buyer.id = b.buyer_user_id
       JOIN auth."user" puller ON puller.id = b.claimed_by_user_id
@@ -85,12 +91,20 @@ export const readHandoff = Effect.fnUntraced(function* (
   if (!isHandoffOpen(row.status, row.escrow_status) || row.stripe_payment_intent_id === null)
     return refuse(409, "These details are shown only while the payment is held.");
 
+  // For good, also after we win: the privacy page says a dispute ends this.
+  if (row.disputed)
+    return refuse(
+      409,
+      "These details are closed because the buyer’s bank questioned the payment. Email support@junkyardindex.com with any question.",
+    );
+
   const method = deliveryMethodFor(row.delivery_preference, row.offered_delivery);
 
   // A part that was pulled and never sent on would otherwise leave the address open for good.
   const last = method === "ship" && row.status === "shipped" ? "shipped" : "pulled";
 
-  if (last === "shipped" ? row.shipped_long_ago : row.pulled_long_ago)
+  // While we look into the buyer's problem, the two may still need each other.
+  if (!row.buyer_problem_open && (last === "shipped" ? row.shipped_long_ago : row.pulled_long_ago))
     return refuse(
       409,
       `We close these details ${OPEN_DAYS} days after the part is ${last}. The payment is still held. Email support@junkyardindex.com if you still need them.`,
