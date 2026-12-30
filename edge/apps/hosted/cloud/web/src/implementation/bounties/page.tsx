@@ -682,7 +682,7 @@ function PostBountyDialog({
     submitAlertRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [error]);
 
-  const freightSize = useFreightSize(partName);
+  const freightSize = useFreightSize(partName, `${make} ${model}`);
   const effectiveShipping = deliveryPreference === "local_pickup" ? "0" : shippingDollars;
 
   const currentDraft: BountyDraft = {

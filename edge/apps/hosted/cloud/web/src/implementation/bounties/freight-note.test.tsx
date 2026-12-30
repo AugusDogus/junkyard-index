@@ -18,6 +18,13 @@ test("only a big part that ships gets the word about freight, in place of the pa
   expect(help(true, "local_pickup")).not.toContain("freight");
 });
 
+test("only the freight sentence is read out, and its place is there before it", () => {
+  const status = (html: string) => /<div role="status">(.*?)<\/div>/su.exec(html)?.[1];
+  expect(status(help(true, "ship_to_me"))).toMatch(/^<p>A part this size/u);
+  expect(status(help(true, "ship_to_me"))).not.toContain("button");
+  expect(status(help(false, "ship_to_me"))).toBe("");
+});
+
 test("pickup is offered only to someone who asked for shipping alone", () => {
   expect(help(true, "ship_to_me")).toContain("Allow pickup too");
 

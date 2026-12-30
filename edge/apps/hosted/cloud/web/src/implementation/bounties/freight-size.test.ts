@@ -44,6 +44,19 @@ test.each([
   "Frame section, rear",
   "Subframe",
   "Quarter panel, LH",
+  "Front fender, right",
+  "Front clip",
+  "Transfer case",
+  "Cofre",
+  "Puerta delantera izquierda",
+  "puertas traseras",
+  "Motor completo",
+  "Motor y transmisión",
+  "Transmisión automática 2010",
+  "Caja de velocidades",
+  "trasmission",
+  "Defensa trasera",
+  "Hood for my old truck",
 ])("%s is often too big for a parcel", (name) => {
   expect(isFreightSizePart(name)).toBe(true);
 });
@@ -108,8 +121,48 @@ test.each([
   "Alternator",
   "Radio bezel",
   "Embedded screen",
+  "Door inside handle",
+  "Engine under cover",
+  "Motor for window",
+  "Motor for antenna",
+  "Liftgate motor",
+  "Headlight door",
+  "Charge port door",
+  "Bumper front clip",
+  "Hood bumpers",
+  "Spark plugs engine",
+  "Speakers front door",
+  "Fender liner",
+  "Fender flare",
+  "Transfer case motor",
+  "Manija de puerta",
+  "Manija puerta delantera",
+  "Soporte de motor",
+  "Motor de arranque",
+  "Motor de ventana",
+  "Motor del abanico",
+  "Puerta de guantera",
+  "Cofre bisagra",
 ])("%s fits in a parcel, or may", (name) => {
   expect(isFreightSizePart(name)).toBe(false);
+});
+
+test("the vehicle from the form is no part of the name", () => {
+  for (const [name, vehicle] of [
+    ["front doors 2010 Tacoma", "Toyota Tacoma"],
+    ["motor 2.4 Honda Accord", "Honda Accord"],
+    ["Hood F-150 Lariat", "Ford F-150 Lariat"],
+    ["cofre de Tacoma", "Toyota Tacoma"],
+    ["Motor para Accord", "Honda Accord"],
+  ] as const) {
+    expect(isFreightSizePart(name, vehicle)).toBe(true);
+    expect(isFreightSizePart(name.replace(/doors|motor|Hood|cofre/iu, "$& latch"), vehicle)).toBe(
+      false,
+    );
+  }
+
+  // Another word after the part still counts as small.
+  expect(isFreightSizePart("door 2010 Tacoma molding", "Toyota Tacoma")).toBe(false);
 });
 
 test("the longest name is checked at once, whatever it repeats", () => {
