@@ -2,6 +2,7 @@ import { effectiveLastSeenAtSql } from "@junkyard-index/inventory/effective-last
 import { YardPhotoRelay } from "@junkyard-index/inventory/photo-relay";
 import { VehicleDestination } from "@junkyard-index/inventory/vehicle-destination";
 import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
+import { compileQueryWords } from "@junkyard-index/search/saved-search";
 import { Clock, Effect, Match, Option, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
@@ -232,24 +233,138 @@ export const readPublicYardFeed = Effect.fnUntraced(function* (
 
   const counts = countsRows[0] ?? { total: yardCtx.count, photos: 0 };
 
-  const filterSql = sql.and([
+  const qTerms = qRaw
+    ? (qRaw.toLocaleLowerCase("en-US").match(/[a-z0-9]+/gu) ?? []).slice(0, 20)
+    : [];
+
+  const compiledQ = qTerms.length > 0 ? compileQueryWords(qTerms) : null;
+  const qHasLexemePunctuation = /[./]/u.test(qRaw);
+
+  const qSearchTextNonVin = sql`(
+            cast(v.year AS text) || ' ' || v.make || ' ' || v.model || ' ' ||
+            coalesce(v.trim, '') || ' ' || coalesce(v.color, '') || ' ' ||
+            coalesce(v.engine, '') || ' ' || coalesce(v.stock_number, '')
+          )`;
+
+  const qSearchText = sql`(
+            ${qSearchTextNonVin} || ' ' ||
+            CASE WHEN v.vin LIKE ${VehicleKey.PREFIX + "%"} THEN '' ELSE v.vin END
+          )`;
+
+  const buildQueryClause = (useFallback: boolean) => {
+    if (qPattern === null) return null;
+
+    if (!compiledQ || compiledQ.exactWords.length === 0) {
+      return sql`${qSearchText} ILIKE ${qPattern}`;
+    }
+
+    if (useFallback) {
+      const dlFallbackGuards = compiledQ.dlUnits
+        .filter((unit) => unit.spaced)
+        .map((unit) => {
+          const extraLetters = Math.max(0, 3 - unit.suffix.length);
+          const suffixCode = `${unit.suffix}${extraLetters > 0 ? `[a-z]{0,${extraLetters}}` : ""}`;
+          const reverseModelPattern = `(^|[^a-z0-9])${suffixCode}(?:[ -]+class)?[ -]+${unit.digits}([^0-9]|$)`;
+          const shortCodePattern = `(^|[^a-z0-9])${suffixCode}([^a-z0-9]|$)`;
+          const digitsOnly = `(${unit.digits} | -${unit.digits})`;
+
+          return sql`NOT (
+            coalesce(v.model, '') ~* ${reverseModelPattern}
+            OR coalesce(v.source_model, '') ~* ${reverseModelPattern}
+            OR (
+              NOT (
+                to_tsvector('simple', coalesce(v.model, '')) @@ to_tsquery('simple', ${digitsOnly})
+                OR to_tsvector('simple', coalesce(v.source_model, '')) @@ to_tsquery('simple', ${digitsOnly})
+              )
+              AND (
+                coalesce(v.model, '') ~* ${shortCodePattern}
+                OR coalesce(v.source_model, '') ~* ${shortCodePattern}
+              )
+            )
+          )`;
+        });
+
+      const wordsCheck = sql`to_tsvector('simple', ${qSearchText}) @@ to_tsquery('simple', ${compiledQ.partialWords.join(" & ")})`;
+
+      return dlFallbackGuards.length > 0
+        ? sql`(${wordsCheck} AND ${sql.and(dlFallbackGuards)})`
+        : wordsCheck;
+    }
+
+    let exactClause;
+
+    if (compiledQ.dlUnits.length > 0) {
+      const dlIndices = new Set(compiledQ.dlUnits.map((unit) => unit.index));
+      const otherExact = compiledQ.exactWords.filter((_, idx) => !dlIndices.has(idx));
+
+      const dlChecks = compiledQ.dlUnits.map((unit) => {
+        const digitsOnly = `(${unit.digits} | -${unit.digits})`;
+        const forward = `(${digitsOnly} <-> ${unit.suffix})`;
+        const reverse = `(${unit.suffix} <-> ${digitsOnly})`;
+
+        return sql`(
+          to_tsvector('simple', ${qSearchText}) @@ to_tsquery('simple', ${unit.joinedExact})
+          OR to_tsvector('simple', coalesce(v.source_model, '')) @@ to_tsquery('simple', ${unit.joinedExact})
+          OR (
+            NOT (to_tsvector('simple', coalesce(v.model, '')) @@ to_tsquery('simple', ${reverse}))
+            AND NOT (to_tsvector('simple', coalesce(v.source_model, '')) @@ to_tsquery('simple', ${reverse}))
+            AND (
+              to_tsvector('simple', coalesce(v.model, '')) @@ to_tsquery('simple', ${forward})
+              OR to_tsvector('simple', coalesce(v.source_model, '')) @@ to_tsquery('simple', ${forward})
+              OR (
+                to_tsvector('simple', coalesce(v.trim, '')) @@ to_tsquery('simple', ${forward})
+                AND NOT (to_tsvector('simple', coalesce(v.trim, '')) @@ to_tsquery('simple', ${reverse}))
+              )
+              OR (
+                (to_tsvector('simple', coalesce(v.model, '')) @@ to_tsquery('simple', ${digitsOnly})
+                  OR to_tsvector('simple', coalesce(v.source_model, '')) @@ to_tsquery('simple', ${digitsOnly}))
+                AND to_tsvector('simple', coalesce(v.trim, '')) @@ to_tsquery('simple', ${unit.suffix})
+              )
+            )
+          )
+        )`;
+      });
+
+      const parts = [
+        ...(otherExact.length > 0
+          ? [
+              sql`to_tsvector('simple', ${qSearchText}) @@ to_tsquery('simple', ${otherExact.join(" & ")})`,
+            ]
+          : []),
+        ...dlChecks,
+      ];
+
+      exactClause = sql.and(parts);
+    } else {
+      exactClause = sql`to_tsvector('simple', ${qSearchText}) @@ to_tsquery('simple', ${compiledQ.exactWords.join(" & ")})`;
+    }
+
+    if (!compiledQ.hasCodeUnit) {
+      return sql`(${qSearchText} ILIKE ${qPattern} OR ${exactClause})`;
+    }
+
+    if (qHasLexemePunctuation) {
+      return sql`(${qSearchTextNonVin} ILIKE ${qPattern} OR (${exactClause}))`;
+    }
+
+    return exactClause;
+  };
+
+  const baseFilters = [
     sql`v.source = ${source}`,
     sql`v.location_code = ${code}`,
     sql`v.missing_since_at IS NULL`,
     ...(makeRaw ? [sql`lower(v.make) = lower(${makeRaw})`] : []),
     ...(year !== null ? [sql`v.year = ${year}`] : []),
     ...(photosOnly ? [sql`v.image_url IS NOT NULL AND v.image_url <> ''`] : []),
-    ...(qPattern !== null
-      ? [
-          sql`(
-            cast(v.year AS text) || ' ' || v.make || ' ' || v.model || ' ' ||
-            coalesce(v.trim, '') || ' ' || coalesce(v.color, '') || ' ' ||
-            coalesce(v.engine, '') || ' ' || coalesce(v.stock_number, '') || ' ' ||
-            CASE WHEN v.vin LIKE ${VehicleKey.PREFIX + "%"} THEN '' ELSE v.vin END
-          ) ILIKE ${qPattern}`,
-        ]
-      : []),
-  ]);
+  ];
+
+  const exactQueryClause = buildQueryClause(false);
+  const filterSql = sql.and([...baseFilters, ...(exactQueryClause ? [exactQueryClause] : [])]);
+
+  const hasFallback =
+    compiledQ !== null &&
+    compiledQ.partialWords.some((word, index) => word !== compiledQ.exactWords[index]);
 
   const effectiveLastSeen = effectiveLastSeenAtSql(sql, "v", "y");
 
@@ -272,39 +387,52 @@ export const readPublicYardFeed = Effect.fnUntraced(function* (
     Match.exhaustive,
   );
 
-  const [matchedRows, vehicleDbRows] = yield* Effect.all(
-    [
-      sql`
-        SELECT count(*)::int AS matched
-        FROM inventory.vehicle v
-        WHERE ${filterSql}
-      `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(MatchedRow)))),
-      sql`
-        SELECT
-          v.vin,
-          v.year,
-          v.make,
-          v.model,
-          v.trim,
-          v.engine,
-          v.transmission,
-          v.color,
-          v.stock_number,
-          v.image_url,
-          v.section,
-          v."row",
-          v.space,
-          coalesce(v.observed_arrival_at, v.first_seen_at)::double precision AS added_at,
-          v.details_url
-        FROM inventory.vehicle v
-        JOIN inventory.yard y ON (y.source, y.code) = (v.source, v.location_code)
-        WHERE ${filterSql}
-        ${orderSql}
-        LIMIT ${limit}
-      `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(VehicleDbRow)))),
-    ],
-    { concurrency: "unbounded" },
-  );
+  const runFilteredQuery = (whereSql: ReturnType<typeof sql.and>) =>
+    Effect.all(
+      [
+        sql`
+          SELECT count(*)::int AS matched
+          FROM inventory.vehicle v
+          WHERE ${whereSql}
+        `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(MatchedRow)))),
+        sql`
+          SELECT
+            v.vin,
+            v.year,
+            v.make,
+            v.model,
+            v.trim,
+            v.engine,
+            v.transmission,
+            v.color,
+            v.stock_number,
+            v.image_url,
+            v.section,
+            v."row",
+            v.space,
+            coalesce(v.observed_arrival_at, v.first_seen_at)::double precision AS added_at,
+            v.details_url
+          FROM inventory.vehicle v
+          JOIN inventory.yard y ON (y.source, y.code) = (v.source, v.location_code)
+          WHERE ${whereSql}
+          ${orderSql}
+          LIMIT ${limit}
+        `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(VehicleDbRow)))),
+      ],
+      { concurrency: "unbounded" },
+    );
+
+  let [matchedRows, vehicleDbRows] = yield* runFilteredQuery(filterSql);
+
+  if ((matchedRows[0]?.matched ?? 0) === 0 && hasFallback) {
+    const fallbackQueryClause = buildQueryClause(true);
+
+    if (fallbackQueryClause) {
+      [matchedRows, vehicleDbRows] = yield* runFilteredQuery(
+        sql.and([...baseFilters, fallbackQueryClause]),
+      );
+    }
+  }
 
   const vehicles: PublicYardVehicle[] = vehicleDbRows.map((v) => {
     const photos = resolvePublicPhotoUrls(v.image_url);

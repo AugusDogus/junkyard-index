@@ -42,7 +42,7 @@ export function vehicleSelection(
   spec: SearchSpec,
   hiddenSources: BuyerAccess["hiddenSources"] = [],
   hiddenYards: readonly HiddenYard[] = [],
-  options?: { readonly allowTypo?: boolean },
+  options?: { readonly allowTypo?: boolean; readonly termBreaks?: ReadonlySet<number> },
 ) {
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -93,6 +93,7 @@ export function vehicleSelection(
 
     const yearClauses = clauses.length - beforeYears;
     const nonVinTerms: string[] = [];
+    const nonVinBreaks = new Set<number>();
 
     // The projection indexes the canonical make as the first word. If every
     // allowed make already matches a single ASCII word exactly, its text
@@ -111,7 +112,11 @@ export function vehicleSelection(
     const searchTerms =
       makeMatchesTerm && (hiddenSources.length > 0 || hiddenYards.length > 0) ? [] : spec.terms;
 
-    for (const term of searchTerms) {
+    let pendingBreak = false;
+
+    for (const [index, term] of searchTerms.entries()) {
+      if (options?.termBreaks?.has(index)) pendingBreak = true;
+
       if (isVinTerm(term)) {
         const normalized = term.toUpperCase();
         clauses.push(
@@ -119,13 +124,28 @@ export function vehicleSelection(
             ? sql`search_vin = ${normalized}`
             : sql`search_vin >= ${normalized} AND search_vin < ${normalized + "\u{10ffff}"}`,
         );
+        pendingBreak = true;
       } else {
+        if (pendingBreak && nonVinTerms.length > 0) nonVinBreaks.add(nonVinTerms.length);
         nonVinTerms.push(term);
+        pendingBreak = false;
       }
     }
 
-    const compiled = compileQueryWords(nonVinTerms);
-    const { words, exactWords, strictWords, phraseWords, tokenGroups } = compiled;
+    const compiled = compileQueryWords(
+      nonVinTerms,
+      nonVinBreaks.size > 0 ? { breaks: nonVinBreaks } : undefined,
+    );
+
+    const {
+      words,
+      exactWords,
+      strictWords,
+      phraseWords,
+      tokenGroups,
+      guardedTokenGroups,
+      dlUnits,
+    } = compiled;
 
     const hasTypoFallback =
       !makeMatchesTerm && words.some((word, index) => word !== exactWords[index]);
@@ -141,22 +161,78 @@ export function vehicleSelection(
           WHEN words @@ to_tsquery('simple', ${interior}) THEN 1 ELSE 2 END`,
           );
 
-    const tokenClause =
-      tokenGroups.length > 0
-        ? sql.or(
-            tokenGroups.map(
-              (group) =>
-                sql`search_tokens @> ARRAY[${sql.join(",", false)(group.map((t) => sql`${t}`))}]::text[]`,
-            ),
-          )
-        : null;
+    const tokenClauses = [
+      ...tokenGroups.map(
+        (group) =>
+          sql`search_tokens @> ARRAY[${sql.join(",", false)(group.map((t) => sql`${t}`))}]::text[]`,
+      ),
+      ...guardedTokenGroups.map((group) => {
+        const pairGuards = group.orderedPairs.map(({ digits, suffix }) => {
+          const digitsOnly = `(${digits} | -${digits})`;
+          const forward = `(${digitsOnly} <-> ${suffix})`;
+          const reverse = `(${suffix} <-> ${digitsOnly})`;
 
-    if (activeWords.length && tokenClause) {
-      clauses.push(
-        sql`(words @@ to_tsquery('simple', ${activeWords.join(" & ")}) OR (${tokenClause}))`,
-      );
-    } else if (activeWords.length) {
-      clauses.push(sql`words @@ to_tsquery('simple', ${activeWords.join(" & ")})`);
+          return sql`(NOT (to_tsvector('simple', coalesce(card->>'model', '')) @@ to_tsquery('simple', ${reverse}))
+            AND NOT (to_tsvector('simple', coalesce(card->>'sourceModel', '')) @@ to_tsquery('simple', ${reverse}))
+            AND (
+              to_tsvector('simple', coalesce(card->>'model', '')) @@ to_tsquery('simple', ${forward})
+              OR to_tsvector('simple', coalesce(card->>'sourceModel', '')) @@ to_tsquery('simple', ${forward})
+              OR (
+                to_tsvector('simple', coalesce(card->>'trim', '')) @@ to_tsquery('simple', ${forward})
+                AND NOT (to_tsvector('simple', coalesce(card->>'trim', '')) @@ to_tsquery('simple', ${reverse}))
+              )
+              OR (
+                (to_tsvector('simple', coalesce(card->>'model', '')) @@ to_tsquery('simple', ${digitsOnly})
+                  OR to_tsvector('simple', coalesce(card->>'sourceModel', '')) @@ to_tsquery('simple', ${digitsOnly}))
+                AND to_tsvector('simple', coalesce(card->>'trim', '')) @@ to_tsquery('simple', ${suffix})
+              )
+            ))`;
+        });
+
+        return sql`(search_tokens @> ARRAY[${sql.join(",", false)(group.tokens.map((t) => sql`${t}`))}]::text[] AND ${sql.and(pairGuards)})`;
+      }),
+    ];
+
+    const tokenClause = tokenClauses.length > 0 ? sql.or(tokenClauses) : null;
+
+    const dlFallbackGuards = allowTypo
+      ? dlUnits
+          .filter((unit) => unit.spaced)
+          .map((unit) => {
+            const extraLetters = Math.max(0, 3 - unit.suffix.length);
+            const suffixCode = `${unit.suffix}${extraLetters > 0 ? `[a-z]{0,${extraLetters}}` : ""}`;
+            const reverseModelPattern = `(^|[^a-z0-9])${suffixCode}(?:[ -]+class)?[ -]+${unit.digits}([^0-9]|$)`;
+            const shortCodePattern = `(^|[^a-z0-9])${suffixCode}([^a-z0-9]|$)`;
+            const digitsOnly = `(${unit.digits} | -${unit.digits})`;
+
+            return sql`NOT (
+              coalesce(card->>'model', '') ~* ${reverseModelPattern}
+              OR coalesce(card->>'sourceModel', '') ~* ${reverseModelPattern}
+              OR (
+                NOT (
+                  to_tsvector('simple', coalesce(card->>'model', '')) @@ to_tsquery('simple', ${digitsOnly})
+                  OR to_tsvector('simple', coalesce(card->>'sourceModel', '')) @@ to_tsquery('simple', ${digitsOnly})
+                )
+                AND (
+                  coalesce(card->>'model', '') ~* ${shortCodePattern}
+                  OR coalesce(card->>'sourceModel', '') ~* ${shortCodePattern}
+                )
+              )
+            )`;
+          })
+      : [];
+
+    const wordsClause =
+      activeWords.length === 0
+        ? null
+        : dlFallbackGuards.length > 0
+          ? sql`(words @@ to_tsquery('simple', ${activeWords.join(" & ")}) AND ${sql.and(dlFallbackGuards)})`
+          : sql`words @@ to_tsquery('simple', ${activeWords.join(" & ")})`;
+
+    if (wordsClause && tokenClause) {
+      clauses.push(sql`(${wordsClause} OR (${tokenClause}))`);
+    } else if (wordsClause) {
+      clauses.push(wordsClause);
     }
 
     const where = clauses.length ? sql`WHERE ${sql.and(clauses)}` : sql``;
@@ -181,7 +257,7 @@ export function vehicleSelection(
     // Keep attribute boundaries. Flattening make and model would score them
     // as adjacent even when the phrase never appears in a single field.
     const phraseOrder =
-      phraseWords.length > 1 && phraseWords.length === searchTerms.length
+      phraseWords.length > 1 && nonVinTerms.length === searchTerms.length
         ? sql`EXISTS (SELECT FROM unnest(
             ARRAY[make, card->>'model', card->>'sourceModel', color, year::text] || make_aliases
           ) field WHERE to_tsvector('simple', field) @@ to_tsquery('simple', ${phraseWords.join(" <-> ")})) DESC,`

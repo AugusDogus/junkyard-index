@@ -262,9 +262,13 @@ const hasDonorInWatchedYardsOrStates = Effect.fnUntraced(function* (
   if (yardsLower.length === 0 && statesUpper.length === 0) return false;
 
   const sql = yield* SqlClient.SqlClient;
-  const makeLower = bounty.make.trim().toLocaleLowerCase("en-US");
-  const modelToken = bounty.model.trim().toLocaleLowerCase("en-US").split(/\s+/u)[0] ?? "";
-  const modelPattern = modelToken ? `%${modelToken}%` : "%";
+
+  const base = yield* bountyVehicleSelection({
+    yearMin: bounty.yearMin,
+    yearMax: bounty.yearMax,
+    make: bounty.make,
+    model: bounty.model,
+  });
 
   const scopeClauses = [];
 
@@ -276,13 +280,12 @@ const hasDonorInWatchedYardsOrStates = Effect.fnUntraced(function* (
     scopeClauses.push(sql`upper(coalesce(card->>'stateAbbr', '')) IN ${sql.in(statesUpper)}`);
   }
 
+  const extra = sql`(card->>'isMissing')::boolean IS NOT TRUE AND (${sql.or(scopeClauses)})`;
+  const where = base.filtered ? sql`${base.where} AND ${extra}` : sql`WHERE ${extra}`;
+
   const rows = yield* sql`SELECT 1 AS hit
     FROM search.vehicle
-    WHERE year BETWEEN ${bounty.yearMin} AND ${bounty.yearMax}
-      AND make_aliases @> ARRAY[${makeLower}]::text[]
-      AND lower(card->>'model') LIKE ${modelPattern}
-      AND (card->>'isMissing')::boolean IS NOT TRUE
-      AND (${sql.or(scopeClauses)})
+    ${where}
     LIMIT 1`.pipe(Effect.orElseSucceed(() => []));
 
   return rows.length > 0;

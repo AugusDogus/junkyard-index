@@ -69,7 +69,7 @@ export function bountyVehicleSelection(target: BountyVehicleTarget) {
       return { where: sql`WHERE FALSE`, filtered: true };
     }
 
-    const compiled = compileQueryWords(combined);
+    const compiled = compileQueryWords(combined, { adjacentSplits: false });
     const clauses = [sql`year >= ${target.yearMin}`, sql`year <= ${target.yearMax}`];
 
     const tokenClause =
@@ -90,16 +90,49 @@ export function bountyVehicleSelection(target: BountyVehicleTarget) {
       clauses.push(sql`words @@ to_tsquery('simple', ${compiled.strictWords.join(" & ")})`);
     }
 
+    const modelCompiled = compileQueryWords(modelTerms, { adjacentSplits: false });
+
     // Bare numeric model terms ("2", "200", "2002") must match the model/sourceModel/trim
     // fields themselves so they never match a vehicle's model year in `words` or `search_tokens`.
-    if (modelTerms.some((term) => /^\d+$/u.test(term))) {
-      const modelCompiled = compileQueryWords(modelTerms);
+    // Disable split adjacency here because `sourceModel` sits between `model` and `trim`
+    // (e.g. "Silverado 2500" / "SILVERADO 2500 PICKUP" / "HD").
+    if (modelTerms.some((term) => /^\d+$/u.test(term)) && modelCompiled.strictWords.length > 0) {
+      clauses.push(
+        sql`to_tsvector('simple', concat_ws(' ', card->>'model', card->>'sourceModel', card->>'trim')) @@ to_tsquery('simple', ${modelCompiled.strictWords.join(" & ")})`,
+      );
+    }
 
-      if (modelCompiled.strictWords.length > 0) {
-        clauses.push(
-          sql`to_tsvector('simple', concat_ws(' ', card->>'model', card->>'sourceModel', card->>'trim')) @@ to_tsquery('simple', ${modelCompiled.strictWords.join(" & ")})`,
-        );
-      }
+    // For digit+letter model codes (e.g. Mercedes-Benz "300E"), reject reversed models such as
+    // "E 300" (`e <-> 300` on model/sourceModel) or "E-Class" with trim "300" (model carries the
+    // letter prefix while neither model nor sourceModel carries the digits/joined code and trim
+    // does not carry the joined code or ordered `digits <-> suffix`).
+    for (const unit of modelCompiled.dlUnits) {
+      const digitsOnly = `(${unit.digits} | -${unit.digits})`;
+      const forward = `(${digitsOnly} <-> ${unit.suffix})`;
+      const reverse = `(${unit.suffix} <-> ${digitsOnly})`;
+      const joinedOrDigits = `(${unit.joined} | ${digitsOnly})`;
+
+      clauses.push(
+        sql`NOT (
+          to_tsvector('simple', coalesce(card->>'model', '')) @@ to_tsquery('simple', ${reverse})
+          OR to_tsvector('simple', coalesce(card->>'sourceModel', '')) @@ to_tsquery('simple', ${reverse})
+          OR (
+            NOT (
+              to_tsvector('simple', coalesce(card->>'model', '')) @@ to_tsquery('simple', ${joinedOrDigits})
+              OR to_tsvector('simple', coalesce(card->>'sourceModel', '')) @@ to_tsquery('simple', ${joinedOrDigits})
+              OR to_tsvector('simple', coalesce(card->>'trim', '')) @@ to_tsquery('simple', ${unit.joined})
+              OR (
+                to_tsvector('simple', coalesce(card->>'trim', '')) @@ to_tsquery('simple', ${forward})
+                AND NOT (to_tsvector('simple', coalesce(card->>'trim', '')) @@ to_tsquery('simple', ${reverse}))
+              )
+            )
+            AND (
+              to_tsvector('simple', coalesce(card->>'model', '')) @@ to_tsquery('simple', ${unit.suffix})
+              OR to_tsvector('simple', coalesce(card->>'sourceModel', '')) @@ to_tsquery('simple', ${unit.suffix})
+            )
+          )
+        )`,
+      );
     }
 
     // Reject cars whose yard-provided sourceModel explicitly names a conflicting series
@@ -148,6 +181,14 @@ function vehicleTokens(vehicle: {
   return tokens;
 }
 
+function hasAdjacentWordPair(words: readonly string[], first: string, second: string): boolean {
+  for (let i = 0; i + 1 < words.length; i++) {
+    if (words[i] === first && words[i + 1] === second) return true;
+  }
+
+  return false;
+}
+
 /**
  * In-memory equivalent of `search_tokens` matching for yard pages that already hold
  * the lot's vehicle rows. Shares `buildSearchTokenGroups` with `@junkyard-index/search`.
@@ -168,11 +209,49 @@ export function bountyMatchesVehicle(
 
   if (makeTerms.length === 0 || modelTerms.length === 0) return false;
 
-  const groups = buildSearchTokenGroups(combined);
+  const groups = buildSearchTokenGroups(combined, { adjacentSplits: false });
 
   if (groups.length === 0) return false;
 
   const tokens = vehicleTokens(vehicle);
 
-  return groups.some((group) => group.every((token) => tokens.has(token)));
+  if (!groups.some((group) => group.every((token) => tokens.has(token)))) return false;
+
+  const modelCompiled = compileQueryWords(modelTerms, { adjacentSplits: false });
+
+  if (modelCompiled.dlUnits.length > 0) {
+    const modelWords = tokenizeField(vehicle.model);
+    const sourceModelWords = vehicle.source_model ? tokenizeField(vehicle.source_model) : [];
+    const trimWords = vehicle.trim ? tokenizeField(vehicle.trim) : [];
+    const modelWordSet = new Set(modelWords);
+    const sourceModelWordSet = new Set(sourceModelWords);
+    const trimWordSet = new Set(trimWords);
+
+    for (const unit of modelCompiled.dlUnits) {
+      if (
+        hasAdjacentWordPair(modelWords, unit.suffix, unit.digits) ||
+        hasAdjacentWordPair(sourceModelWords, unit.suffix, unit.digits)
+      ) {
+        return false;
+      }
+
+      const trimHasOrderedCode =
+        trimWordSet.has(unit.joined) ||
+        (hasAdjacentWordPair(trimWords, unit.digits, unit.suffix) &&
+          !hasAdjacentWordPair(trimWords, unit.suffix, unit.digits));
+
+      const hasJoinedOrDigits =
+        modelWordSet.has(unit.joined) ||
+        modelWordSet.has(unit.digits) ||
+        sourceModelWordSet.has(unit.joined) ||
+        sourceModelWordSet.has(unit.digits) ||
+        trimHasOrderedCode;
+
+      const hasSuffix = modelWordSet.has(unit.suffix) || sourceModelWordSet.has(unit.suffix);
+
+      if (!hasJoinedOrDigits && hasSuffix) return false;
+    }
+  }
+
+  return true;
 }

@@ -10,7 +10,7 @@ export class InvalidDashboardSearch extends Schema.TaggedError<InvalidDashboardS
   },
 ) {}
 
-type Term = { value: string; excluded: boolean; quoted: boolean };
+type Term = { value: string; excluded: boolean; quoted: boolean; breakBefore?: boolean };
 
 type Clause = readonly Term[];
 
@@ -34,11 +34,14 @@ function expressionTerms(input: string, paid: boolean) {
   const required: Term[] = [];
   const alternatives: Clause[] = [];
 
+  let separated = false;
+
   for (const clause of clauses) {
     if (clause.some((c) => c.field !== "text")) {
       if (clause.some((c) => c.field === "year") && clause.some((c) => c.field !== "year"))
         return Effect.fail(fail("Year conditions cannot be combined with other fields using OR."));
       fields.push(clause);
+      separated = true;
       continue;
     }
 
@@ -48,8 +51,13 @@ function expressionTerms(input: string, paid: boolean) {
       quoted: !/^\w+$/u.test(c.value),
     }));
 
-    if (terms.length === 1) required.push(...terms);
-    else if (terms.length) alternatives.push(terms);
+    if (terms.length === 1 && terms[0]) {
+      required.push(separated ? { ...terms[0], breakBefore: true } : terms[0]);
+      separated = false;
+    } else if (terms.length) {
+      alternatives.push(terms);
+      separated = true;
+    }
   }
 
   return Effect.succeed({ required, alternatives, fields });
@@ -79,9 +87,30 @@ export function guestText(input: string, expression: boolean, paid = false) {
       (term) => term.quoted || term.excluded || /[^\p{ASCII}]/u.test(term.value),
     );
 
-    const words = parsed.required
-      .filter((term) => !exact.includes(term))
-      .flatMap((term) => term.value.toLowerCase().match(/[a-z0-9]+/gu) ?? []);
+    const exactSet = new Set(exact);
+    const words: string[] = [];
+    const wordBreaks = new Set<number>();
+    let pendingBreak = false;
+
+    for (const term of parsed.required) {
+      if (term.breakBefore) pendingBreak = true;
+
+      if (exactSet.has(term)) {
+        pendingBreak = true;
+        continue;
+      }
+
+      const pieces = term.value.toLowerCase().match(/[a-z0-9]+/gu) ?? [];
+
+      if (pieces.length === 0) {
+        pendingBreak = true;
+        continue;
+      }
+
+      if (pendingBreak && words.length > 0) wordBreaks.add(words.length);
+      words.push(...pieces);
+      pendingBreak = false;
+    }
 
     if (
       input &&
@@ -92,6 +121,6 @@ export function guestText(input: string, expression: boolean, paid = false) {
     )
       return yield* fail("Enter at least one search term.");
 
-    return { words, exact, alternatives: parsed.alternatives, fields: parsed.fields };
+    return { words, wordBreaks, exact, alternatives: parsed.alternatives, fields: parsed.fields };
   });
 }

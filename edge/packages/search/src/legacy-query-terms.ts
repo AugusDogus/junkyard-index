@@ -3,6 +3,7 @@ interface SearchTerm {
   value: string;
   quoted: boolean;
   excluded: boolean;
+  breakBefore?: boolean;
 }
 
 type SearchToken =
@@ -192,9 +193,17 @@ export function legacyTerms(query: string) {
     membership.set(right, group);
   }
 
-  const required = tokens.filter(
-    (token, index): token is SearchTerm => token.kind === "term" && !membership.has(index),
-  );
+  const required: SearchTerm[] = [];
+  let separated = false;
+
+  for (const [index, token] of tokens.entries()) {
+    if (token.kind === "term" && !membership.has(index)) {
+      required.push(separated ? { ...token, breakBefore: true } : token);
+      separated = false;
+    } else {
+      separated = true;
+    }
+  }
 
   const alternatives = [...new Set(membership.values())].map((group) =>
     [...group].flatMap((i) => {

@@ -300,7 +300,7 @@ test("the board matches hyphenated codes, make nicknames, and trims through shar
     "Malibu LT": 1,
     Mustang: 0,
   });
-});
+}, 30_000);
 
 test("a bounty posted twice with one request id is created once, for its own buyer", async () => {
   await Effect.runPromise(
@@ -538,6 +538,407 @@ test("VIN-settled shortened/family models match both normal search and bounty do
 
       const board = yield* listBountyBoard({ status: "open" }, null);
       expect(board.bounties[0]?.matchingDonorCount).toBe(2);
+
+      // Spaced letter+number and number+letter bounty targets match joined donor vehicles,
+      // and board text search finds bounties regardless of spaced vs joined spelling.
+      for (const donor of [
+        { vin: "JT8BD68S010123456", year: 2001, make: "Lexus", model: "IS300", trim: "300" },
+        { vin: "WBAPH5C59BA123456", year: 2011, make: "BMW", model: "328i", trim: null },
+      ] as const) {
+        const rec = indexRecord(
+          {
+            vin: donor.vin,
+            source: "autorecycler",
+            year: donor.year,
+            make: donor.make,
+            model: donor.model,
+            source_make: donor.make,
+            source_model: donor.model,
+            color: "Silver",
+            stock_number: null,
+            image_url: null,
+            available_date: null,
+            location_code: "stockbridge",
+            location_name: "Ez Pull N Pay Stockbridge",
+            location_city: "Stockbridge",
+            state: "Georgia",
+            state_abbr: "GA",
+            lat: 33.54,
+            lng: -84.23,
+            section: null,
+            row: null,
+            space: null,
+            details_url: null,
+            parts_url: null,
+            prices_url: null,
+            engine: null,
+            trim: donor.trim,
+            transmission: null,
+            drive_type: null,
+            first_seen_at: 1790000000000,
+            first_sighting: "arrival",
+            missing_since_at: null,
+            missing_run_count: 0,
+            observed_arrival_at: null,
+          },
+          {
+            source: "autorecycler",
+            code: "stockbridge",
+            name: "Ez Pull N Pay Stockbridge",
+            city: "Stockbridge",
+            operator: null,
+          },
+        );
+
+        yield* sql`INSERT INTO inventory.vehicle(
+          vin, source, year, make, model, source_make, source_model, trim, color,
+          location_code, location_name, location_city, state, state_abbr,
+          lat, lng, first_seen_at, last_seen_at
+        ) VALUES (
+          ${donor.vin}, 'autorecycler', ${donor.year}, ${donor.make}, ${donor.model},
+          ${donor.make}, ${donor.model}, ${donor.trim}, 'Silver',
+          'stockbridge', 'Ez Pull N Pay Stockbridge', 'Stockbridge', 'Georgia', 'GA',
+          33.54, -84.23, 1790000000000, 1790000000000
+        )`;
+
+        yield* sql`INSERT INTO search.vehicle(
+          vin, search_vin, source, location_code, service, make, make_aliases, year, color,
+          known, arrival_ts, first_seen, alert_eligible, vin_tokens, search_tokens, words, card
+        ) VALUES (
+          ${rec.vin}, ${rec.search_vin}, ${rec.source}, ${rec.location_code}, ${rec.service},
+          ${rec.make}, ${rec.make_aliases}, ${rec.year}, ${rec.color}, ${rec.known},
+          ${rec.arrival_ts}, ${rec.first_seen}, ${rec.alert_eligible}, ${rec.vin_tokens},
+          ${rec.search_tokens}, to_tsvector('simple', ${rec.words}), ${JSON.stringify(rec.card)}::jsonb
+        )`;
+      }
+
+      yield* sql`INSERT INTO bounties.bounty(
+        buyer_user_id, buyer_display_name, part_name, year_min, year_max, make, model,
+        destination_zip, bounty_cents, platform_fee_cents
+      ) VALUES
+        ('buyer', 'Buyer', 'Tail light', 2001, 2005, 'Lexus', 'IS 300', '78701', 10000, 1500),
+        ('buyer', 'Buyer', 'Headlight', 2009, 2012, 'BMW', '328 i', '78701', 12000, 1800)`;
+
+      const is300Board = yield* listBountyBoard({ status: "open", q: "is300" }, null);
+      expect(is300Board.bounties).toHaveLength(1);
+      expect(is300Board.bounties[0]?.model).toBe("IS 300");
+      expect(is300Board.bounties[0]?.matchingDonorCount).toBe(1);
+
+      const bmwBoard = yield* listBountyBoard({ status: "open", q: "328i" }, null);
+      expect(bmwBoard.bounties).toHaveLength(1);
+      expect(bmwBoard.bounties[0]?.model).toBe("328 i");
+      expect(bmwBoard.bounties[0]?.matchingDonorCount).toBe(1);
+
+      // Review B P1 regression: number+trim and spaced-code bounties must still match
+      // when `sourceModel` sits between `model` and `trim` in the concatenated field text.
+      const nonAdjacentDonors = [
+        {
+          vin: "1GCHK23D06F100001",
+          year: 2006,
+          make: "Chevrolet",
+          model: "Silverado 2500",
+          sourceModel: "SILVERADO 2500 PICKUP",
+          trim: "HD",
+        },
+        {
+          vin: "1GCEK19V05E100002",
+          year: 2005,
+          make: "Chevrolet",
+          model: "Silverado 1500",
+          sourceModel: "SILVERADO 1500 PICKUP",
+          trim: "LS",
+        },
+        {
+          vin: "1GCEK19Z07E100003",
+          year: 2007,
+          make: "Chevrolet",
+          model: "Silverado 1500",
+          sourceModel: "SILVERADO 1500 CREW CAB",
+          trim: "LT",
+        },
+        {
+          vin: "1C6RD6GP0CS100004",
+          year: 2012,
+          make: "Ram",
+          model: "1500",
+          sourceModel: "RAM 1500 QUAD CAB",
+          trim: "ST",
+        },
+        {
+          vin: "1FTSS34L08DA00005",
+          year: 2008,
+          make: "Ford",
+          model: "E-Series",
+          sourceModel: "ECONOLINE VAN",
+          trim: "350",
+        },
+        {
+          vin: "2C3CCABG0CH100006",
+          year: 2012,
+          make: "Chrysler",
+          model: "300",
+          sourceModel: "300 SEDAN",
+          trim: "S",
+        },
+        {
+          vin: "WDDGF54X09R100007",
+          year: 2009,
+          make: "Mercedes-Benz",
+          model: "C-Class",
+          sourceModel: "C-CLASS SEDAN",
+          trim: "300",
+        },
+        // Decoy vehicles that must NOT inflate counts
+        {
+          vin: "1GCHK33D06F100008",
+          year: 2006,
+          make: "Chevrolet",
+          model: "Silverado 3500",
+          sourceModel: "SILVERADO 3500 PICKUP",
+          trim: "HD",
+        },
+        {
+          vin: "2C3CCABG0CH100009",
+          year: 2012,
+          make: "Chrysler",
+          model: "300",
+          sourceModel: "300 SEDAN",
+          trim: "Limited",
+        },
+        // Round 3 Review B P2-2 + Round 4 Review B P2: Mercedes-Benz 300E bounty must match
+        // 300E and E-Class trim 300E while rejecting reversed E 300 and E-Class trim 300 decoys;
+        // 500SL bounty must match SL-Class trim 500SL while rejecting SL 500 and SL-Class trim 500.
+        {
+          vin: "WDBEA30D0NB100010",
+          year: 1992,
+          make: "Mercedes-Benz",
+          model: "300E",
+          sourceModel: "300E",
+          trim: null,
+        },
+        {
+          vin: "WDBEA30D0SB100011",
+          year: 1995,
+          make: "Mercedes-Benz",
+          model: "E 300",
+          sourceModel: "E 300",
+          trim: null,
+        },
+        {
+          vin: "WDBEA30D0SB100012",
+          year: 1995,
+          make: "Mercedes-Benz",
+          model: "E-Class",
+          sourceModel: "E-CLASS",
+          trim: "300",
+        },
+        {
+          vin: "WDBEA30D0NB100013",
+          year: 1993,
+          make: "Mercedes-Benz",
+          model: "E-Class",
+          sourceModel: "E-CLASS",
+          trim: "300E",
+        },
+        {
+          vin: "WDBFA66E0MF100014",
+          year: 1991,
+          make: "Mercedes-Benz",
+          model: "SL-Class",
+          sourceModel: "SL-CLASS",
+          trim: "500SL",
+        },
+        {
+          vin: "WDBFA67E0RF100015",
+          year: 1994,
+          make: "Mercedes-Benz",
+          model: "SL 500",
+          sourceModel: "SL 500",
+          trim: null,
+        },
+        {
+          vin: "WDBFA67E0RF100016",
+          year: 1994,
+          make: "Mercedes-Benz",
+          model: "SL-Class",
+          sourceModel: "SL-CLASS",
+          trim: "500",
+        },
+      ] as const;
+
+      for (const donor of nonAdjacentDonors) {
+        const rec = indexRecord(
+          {
+            vin: donor.vin,
+            source: "autorecycler",
+            year: donor.year,
+            make: donor.make,
+            model: donor.model,
+            source_make: donor.make,
+            source_model: donor.sourceModel,
+            color: "Silver",
+            stock_number: null,
+            image_url: null,
+            available_date: null,
+            location_code: "stockbridge",
+            location_name: "Ez Pull N Pay Stockbridge",
+            location_city: "Stockbridge",
+            state: "Georgia",
+            state_abbr: "GA",
+            lat: 33.54,
+            lng: -84.23,
+            section: null,
+            row: null,
+            space: null,
+            details_url: null,
+            parts_url: null,
+            prices_url: null,
+            engine: null,
+            trim: donor.trim,
+            transmission: null,
+            drive_type: null,
+            first_seen_at: 1790000000000,
+            first_sighting: "arrival",
+            missing_since_at: null,
+            missing_run_count: 0,
+            observed_arrival_at: null,
+          },
+          {
+            source: "autorecycler",
+            code: "stockbridge",
+            name: "Ez Pull N Pay Stockbridge",
+            city: "Stockbridge",
+            operator: null,
+          },
+        );
+
+        yield* sql`INSERT INTO inventory.vehicle(
+          vin, source, year, make, model, source_make, source_model, trim, color,
+          location_code, location_name, location_city, state, state_abbr,
+          lat, lng, first_seen_at, last_seen_at
+        ) VALUES (
+          ${donor.vin}, 'autorecycler', ${donor.year}, ${donor.make}, ${donor.model},
+          ${donor.make}, ${donor.sourceModel}, ${donor.trim}, 'Silver',
+          'stockbridge', 'Ez Pull N Pay Stockbridge', 'Stockbridge', 'Georgia', 'GA',
+          33.54, -84.23, 1790000000000, 1790000000000
+        )`;
+
+        yield* sql`INSERT INTO search.vehicle(
+          vin, search_vin, source, location_code, service, make, make_aliases, year, color,
+          known, arrival_ts, first_seen, alert_eligible, vin_tokens, search_tokens, words, card
+        ) VALUES (
+          ${rec.vin}, ${rec.search_vin}, ${rec.source}, ${rec.location_code}, ${rec.service},
+          ${rec.make}, ${rec.make_aliases}, ${rec.year}, ${rec.color}, ${rec.known},
+          ${rec.arrival_ts}, ${rec.first_seen}, ${rec.alert_eligible}, ${rec.vin_tokens},
+          ${rec.search_tokens}, to_tsvector('simple', ${rec.words}), ${JSON.stringify(rec.card)}::jsonb
+        )`;
+      }
+
+      const sevenCases = [
+        {
+          tag: "case-2500hd",
+          yearMin: 2005,
+          yearMax: 2007,
+          make: "Chevrolet",
+          model: "Silverado 2500 HD",
+          expectedDonors: 1,
+        },
+        {
+          tag: "case-1500ls",
+          yearMin: 2004,
+          yearMax: 2006,
+          make: "Chevrolet",
+          model: "Silverado 1500 LS",
+          expectedDonors: 1,
+        },
+        {
+          tag: "case-1500lt",
+          yearMin: 2006,
+          yearMax: 2008,
+          make: "Chevrolet",
+          model: "Silverado 1500 LT",
+          expectedDonors: 1,
+        },
+        {
+          tag: "case-ram1500st",
+          yearMin: 2011,
+          yearMax: 2013,
+          make: "Ram",
+          model: "1500 ST",
+          expectedDonors: 1,
+        },
+        {
+          tag: "case-e350",
+          yearMin: 2007,
+          yearMax: 2009,
+          make: "Ford",
+          model: "E 350",
+          expectedDonors: 1,
+        },
+        {
+          tag: "case-300s",
+          yearMin: 2011,
+          yearMax: 2013,
+          make: "Chrysler",
+          model: "300 S",
+          expectedDonors: 1,
+        },
+        {
+          tag: "case-c300",
+          yearMin: 2008,
+          yearMax: 2010,
+          make: "Mercedes-Benz",
+          model: "C 300",
+          expectedDonors: 1,
+        },
+        {
+          tag: "case-300e",
+          yearMin: 1990,
+          yearMax: 1996,
+          make: "Mercedes-Benz",
+          model: "300E",
+          expectedDonors: 2,
+        },
+        {
+          tag: "case-500sl",
+          yearMin: 1990,
+          yearMax: 1996,
+          make: "Mercedes-Benz",
+          model: "500SL",
+          expectedDonors: 1,
+        },
+        {
+          tag: "case-300c-board",
+          yearMin: 2005,
+          yearMax: 2010,
+          make: "Chrysler",
+          model: "300C",
+          expectedDonors: 0,
+        },
+      ] as const;
+
+      for (const c of sevenCases) {
+        yield* sql`INSERT INTO bounties.bounty(
+          buyer_user_id, buyer_display_name, part_name, year_min, year_max, make, model,
+          destination_zip, bounty_cents, platform_fee_cents
+        ) VALUES (
+          'buyer', 'Buyer', ${c.tag}, ${c.yearMin}, ${c.yearMax}, ${c.make}, ${c.model},
+          '78701', 10000, 1500
+        )`;
+      }
+
+      const allBoard = yield* listBountyBoard({ status: "open" }, null);
+
+      for (const c of sevenCases) {
+        const found = allBoard.bounties.find((b) => b.partName === c.tag);
+        expect([c.tag, found?.matchingDonorCount]).toEqual([c.tag, c.expectedDonors]);
+      }
+
+      // Bounty board q="300c" / "300 c" matches Chrysler 300C and excludes Mercedes-Benz C 300.
+      for (const q of ["300c", "300 c"]) {
+        const boardRes = yield* listBountyBoard({ status: "open", q }, null);
+        expect([q, boardRes.bounties.map((b) => b.partName)]).toEqual([q, ["case-300c-board"]]);
+      }
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
