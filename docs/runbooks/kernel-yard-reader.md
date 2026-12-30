@@ -91,11 +91,19 @@ Worker, with the operator key.
 
 After any source publishes, `unread-yards.ts` looks for yards that still show
 cars but were not published that day, and sends one `ingestion.yards_unread`
-event to Back Office with the yards, why, and how old their cars are. Yards the
-run gave up on are reported the first night, other yards after two. It repeats
-once a day while it lasts and says when they are back. This does not depend on
-the reader, so it also covers Boat, and yards that were never tried. A source
-that does not publish at all has its own alert (`ingestion.source_exhausted`).
+event to Back Office with the yards, why, and how old their cars are.
+
+- URG yards the run gave up on are reported the first time. Every other yard is
+  reported once it missed two of its source's publications. That includes the
+  sources on the unified engine, which mark a yard they could not read
+  `preserved`, not `blocked`.
+- It repeats once a day, weekly after seven missed publications, and says when a
+  yard is back.
+- It does not depend on the reader, so it also covers Boat, and yards that were
+  never tried.
+- Yards held by the drop guard are left out: they were read, and
+  `ingestion.yard_drop_preserved` has already said so. A source that does not
+  publish at all has its own alert too (`ingestion.source_exhausted`).
 
 ## Falling back to Boat
 

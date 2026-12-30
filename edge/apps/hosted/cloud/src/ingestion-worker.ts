@@ -169,7 +169,7 @@ import {
 import { loadSourceCrawlContextData } from "./ingestion/source-context.ts";
 import { createPassPublishLock } from "./ingestion/publish-lock.ts";
 import { runCronStagingCleanup } from "./ingestion/staging-cleanup.ts";
-import { parseYardIssues, type RunDiagnostics } from "./ingestion/run-diagnostics.ts";
+import type { RunDiagnostics } from "./ingestion/run-diagnostics.ts";
 import { reportUnreadYards } from "./ingestion/unread-yards.ts";
 import {
   createOperatorPassCoordinator,
@@ -1791,16 +1791,14 @@ export default DailyIngestion.make(
       day: typeof IngestionDay.Type,
       runId: string,
     ) =>
-      readRunDiagnostics(handoffBucket, day, source, runId).pipe(
-        Effect.map((body) => (body === null ? [] : parseYardIssues(body))),
-        Effect.catchCause(() => Effect.succeed([])),
-        Effect.flatMap((issues) =>
-          reportUnreadYards({ source, day, issues, bucket: handoffBucket, send: sendOpsWebhook }),
-        ),
-        Effect.provide(database),
-        // Also when the database itself cannot be reached.
-        Effect.ignore,
-      );
+      reportUnreadYards({
+        source,
+        day,
+        runId,
+        bucket: handoffBucket,
+        database,
+        send: sendOpsWebhook,
+      }).pipe(Effect.asVoid);
 
     const saveDiagnostics = (diagnostics: RunDiagnostics) =>
       storeRunDiagnostics(handoffBucket, diagnostics).pipe(
