@@ -27,12 +27,14 @@ const WEBHOOK_SECRET = "whsec_problem_test";
 
 const realFetch = globalThis.fetch;
 let emails: string[] = [];
+let emailKeys: (string | null)[] = [];
 let alerts: { readonly key: string; readonly data: Record<string, string> }[] = [];
 let mailDown = false;
 let alertsDown = false;
 
 beforeEach(() => {
   emails = [];
+  emailKeys = [];
   alerts = [];
   mailDown = false;
   alertsDown = false;
@@ -44,6 +46,7 @@ beforeEach(() => {
       if (host === "mail.example.invalid") {
         if (mailDown) return new Response("down", { status: 503 });
         emails.push(body);
+        emailKeys.push(new Headers(init?.headers).get("idempotency-key"));
       } else if (host === "ops.example.invalid") {
         if (alertsDown) return new Response("down", { status: 503 });
         alerts.push(JSON.parse(body));
@@ -286,14 +289,26 @@ test("only the buyer's report keeps the details open past 30 days, until we sett
     }),
   ));
 
-const dispute = (payment: string, status = "needs_response") =>
+const dispute = (
+  payment: string,
+  status = "needs_response",
+  event: "created" | "funds_withdrawn" = "created",
+  dueBy: number | null = null,
+) =>
   Effect.suspend(() => {
     const seconds = Math.floor(Date.now() / 1000);
 
     const payload = JSON.stringify({
-      type: "charge.dispute.created",
+      type: `charge.dispute.${event}`,
       livemode: false,
-      data: { object: { id: "dp_problem_1", payment_intent: payment, status } },
+      data: {
+        object: {
+          id: "dp_problem_1",
+          payment_intent: payment,
+          status,
+          evidence_details: { due_by: dueBy },
+        },
+      },
     });
 
     const digest = createHmac("sha256", WEBHOOK_SECRET)
@@ -317,8 +332,9 @@ test("a dispute closes the details for both, even with a report open, and alerts
       expect(yield* readHandoff(stripe, PULLER.id, BOUNTY)).toMatchObject({ ok: true });
       expect(emails).toHaveLength(0);
 
-      expect(yield* dispute(PAYMENT)).toBe(200);
-      expect(yield* dispute(PAYMENT)).toBe(200);
+      // Stripe sends both events for an ordinary dispute, and may send each again.
+      for (const event of ["created", "funds_withdrawn", "funds_withdrawn", "created"] as const)
+        expect(yield* dispute(PAYMENT, "needs_response", event)).toBe(200);
 
       for (const { id } of [BUYER, PULLER])
         expect(yield* readHandoff(stripe, id, BOUNTY)).toMatchObject({ status: 409 });
@@ -326,6 +342,46 @@ test("a dispute closes the details for both, even with a report open, and alerts
       expect(emails).toHaveLength(1);
       expect(JSON.parse(emails[0] ?? "").replyTo).toBeUndefined();
       expect(alerts.map(({ data }) => data.action)).toEqual(["problem_payment_disputed"]);
+    }),
+  ));
+
+test("a bank's question that becomes a dispute is told again, with the deadline", () =>
+  run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const question = [PAYMENT, "warning_needs_response", "created", 0] as const;
+      const taken = [PAYMENT, "needs_response", "funds_withdrawn", 1_798_761_599] as const;
+
+      expect(yield* dispute(...question)).toBe(200);
+      expect(emails[0]).toContain("No money has been taken");
+      expect(emails[0]).not.toContain("Stripe takes our answer");
+
+      // Settled too early, and email is down when the dispute comes.
+      yield* sql`UPDATE bounties.problem SET resolved_at = now(), created_at = now() - interval '9 days'`;
+      mailDown = true;
+      expect(yield* dispute(...taken)).toBe(200);
+      expect(yield* sql`SELECT 1 FROM bounties.problem WHERE resolved_at IS NULL`).toHaveLength(1);
+      mailDown = false;
+      expect(yield* resendProblems).toEqual({ unsent: 1, sent: 1 });
+
+      expect(yield* dispute(...taken)).toBe(200);
+      expect(yield* dispute(...question)).toBe(200);
+      expect(yield* resendProblems).toEqual({ unsent: 0, sent: 0 });
+
+      expect(emails).toHaveLength(2);
+      const second = JSON.parse(emails[1] ?? "");
+      expect(second.text).toContain("took this payment back");
+      expect(second.text).not.toContain("No money has been taken");
+      expect(second.text).toContain("Stripe takes our answer until 2026-12-31 23:59 UTC.");
+      expect(second.subject).toContain("payment disputed");
+      // The mail service drops a second email with the same key.
+      expect(new Set(emailKeys).size).toBe(2);
+
+      expect(alerts.map(({ data }) => data.action)).toEqual([
+        "problem_payment_inquiry",
+        "problem_payment_disputed",
+      ]);
+      expect(new Set(alerts.map(({ key }) => key)).size).toBe(2);
     }),
   ));
 

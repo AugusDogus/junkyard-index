@@ -72,10 +72,13 @@ const notifyProblem = Effect.fnUntraced(function* (
   const sql = yield* SqlClient.SqlClient;
   const mail = yield* liveFormMailConfig;
 
+  // One dispute can be told twice: as the bank's question, and again when the bank takes the money.
+  const once = problem.source === "dispute" ? `${problem.id}:${problem.reason}` : problem.id;
+
   if (attempt === "first")
     yield* sendOpsWebhook({
       event: "bounty.event",
-      key: `problem:${problem.id}`,
+      key: `problem:${once}`,
       data: {
         action: `problem_${problem.reason}`,
         bountyId: problem.bounty_id,
@@ -109,11 +112,12 @@ const notifyProblem = Effect.fnUntraced(function* (
     subject: `Bounty problem: ${problem.reason.replaceAll("_", " ")} (${problem.part_name.replace(/\s+/gu, " ").slice(0, 80)})`,
     text,
     html: `<p style="white-space: pre-wrap;">${escapeHtml(text)}</p>`,
-    idempotencyKey: `bounty-problem:${problem.id}`,
+    idempotencyKey: `bounty-problem:${once}`,
   }).pipe(
     Effect.timeout("5 seconds"),
     Effect.andThen(
-      sql`UPDATE bounties.problem SET notified_at = now() WHERE id = ${problem.id}::uuid`,
+      sql`UPDATE bounties.problem SET notified_at = now()
+        WHERE id = ${problem.id}::uuid AND reason = ${problem.reason}`,
     ),
     Effect.as(true),
     Effect.catch((error) =>
@@ -253,22 +257,32 @@ export const reportProblem = Effect.fnUntraced(function* (userId: string, comman
 
 /**
  * Records that a buyer's bank disputes a payment, or only asks about it. Stripe may send the same one
- * more than once.
+ * more than once, and in any order. We are told again only when a question became a dispute.
  */
 export const recordDispute = Effect.fnUntraced(function* (dispute: {
   readonly disputeId: string;
   readonly paymentIntentId: string;
   readonly inquiry: boolean;
+  readonly answerBy: number | null;
 }) {
   const sql = yield* SqlClient.SqlClient;
+
+  const deadline =
+    dispute.answerBy === null
+      ? null
+      : `Stripe takes our answer until ${new Date(dispute.answerBy * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC.`;
 
   const [stored] = yield* Schema.decodeUnknownEffect(
     Schema.Array(Schema.Struct({ id: Schema.String })),
   )(
-    yield* sql`INSERT INTO bounties.problem (bounty_id, source, reason, stripe_dispute_id)
-      SELECT id, 'dispute', ${dispute.inquiry ? INQUIRY : "payment_disputed"}, ${dispute.disputeId}
+    yield* sql`INSERT INTO bounties.problem AS known
+        (bounty_id, source, reason, stripe_dispute_id, details)
+      SELECT id, 'dispute', ${dispute.inquiry ? INQUIRY : "payment_disputed"}, ${dispute.disputeId},
+        ${deadline}
       FROM bounties.bounty WHERE stripe_payment_intent_id = ${dispute.paymentIntentId}
-      ON CONFLICT (stripe_dispute_id) DO NOTHING
+      ON CONFLICT (stripe_dispute_id) DO UPDATE
+        SET reason = excluded.reason, details = excluded.details, notified_at = NULL, resolved_at = NULL
+        WHERE known.reason = ${INQUIRY} AND excluded.reason <> ${INQUIRY}
       RETURNING id::text AS id`,
   );
 

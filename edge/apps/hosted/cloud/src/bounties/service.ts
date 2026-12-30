@@ -1225,7 +1225,7 @@ export const receiveBountyStripeWebhook = Effect.fnUntraced(function* (
       yield* Effect.logWarning("Partial refund in Stripe; bounty escrow left unchanged", {
         paymentIntentId: event.paymentIntentId,
       });
-    } else if (event.kind === "dispute_created") {
+    } else if (event.kind === "dispute") {
       yield* recordDispute(event);
     } else if (event.kind === "refund_failed") {
       yield* reportReturnedRefund(connect, event.paymentIntentId, event.bountyId);

@@ -77,7 +77,7 @@ While a payment is held, the buyer and the puller can each tell us that somethin
 |---|---|
 | `problem_<reason>` | The buyer or puller reported a problem. |
 | `problem_payment_disputed` | The buyer's bank disputed the payment and took the money back until it decides. The delivery details are closed for both. Answer it in Stripe. |
-| `problem_payment_inquiry` | The buyer's bank only asks about the payment. No money has been taken. The delivery details are closed for both. Answer it in Stripe. |
+| `problem_payment_inquiry` | The buyer's bank only asks about the payment. No money has been taken. The delivery details are closed for both. Answer it in Stripe. If it becomes a dispute, `problem_payment_disputed` follows. |
 | `stalled_paid` | Paid for 7 days without a photo of the part. |
 | `stalled_pulled` | Pulled for 10 days without tracking, or without the buyer confirming a pickup. |
 | `stalled_shipped` | Shipped for 10 days without the buyer confirming. |
@@ -90,6 +90,6 @@ Only the buyer's open report keeps the delivery details visible past the usual 3
 UPDATE bounties.problem SET resolved_at = now() WHERE bounty_id = '<bounty id>' AND source <> 'dispute' AND resolved_at IS NULL;
 ```
 
-Close a dispute the same way with `source = 'dispute'`, but only once Stripe shows it as won, or the bank's question as closed. That lets the puller release the payout. The delivery details stay closed after any dispute, also a won one. The payout checks Stripe itself: it goes out only when every dispute is `won` or `warning_closed`. Leave a lost dispute open.
+Close a dispute the same way with `source = 'dispute'`, but only once Stripe shows it as won, or the bank's question as closed. That lets the puller release the payout. The delivery details stay closed after any dispute, also a won one. If the part was not shipped yet, support passes the address on: open the payment in Stripe, copy the shipping address, and email it to the accepted puller. The payout checks Stripe itself: it goes out only when every dispute is `won` or `warning_closed`. Leave a lost dispute open.
 
-Disputes need `charge.dispute.created` on the platform webhook endpoint (not the Connect one). The readiness check looks for it twice a day and sends `bounty.connect_unready` when it is missing. No deploy waits for that check.
+Disputes need `charge.dispute.created` and `charge.dispute.funds_withdrawn` on the platform webhook endpoint (not the Connect one). A bank's question that becomes a dispute sends only the second. The readiness check looks for both twice a day and sends `bounty.connect_unready` when one is missing. No deploy waits for that check.
