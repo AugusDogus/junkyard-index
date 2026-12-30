@@ -114,6 +114,7 @@ export interface UrgMakeModelSourceConfig {
   readonly records: UrgRecordValidationConfig;
   readonly extraHeaders?: Readonly<Record<string, string>> | undefined;
   readonly deferrableStatuses?: readonly number[] | undefined;
+  readonly deferBackoffMs?: readonly number[] | undefined;
   readonly deferOpeningPage?: boolean | undefined;
 }
 
@@ -794,6 +795,11 @@ function buildPageRequest(
       ? undefined
       : config.deferrableStatuses;
 
+  const deferBackoff =
+    params.isOpening === true && config.deferOpeningPage !== true
+      ? undefined
+      : config.deferBackoffMs;
+
   const request: PageRequest = {
     key: params.key,
     kind: params.kind,
@@ -804,6 +810,8 @@ function buildPageRequest(
     extraHeaders: config.extraHeaders,
     deferrableStatuses:
       deferStatuses !== undefined && deferStatuses.length > 0 ? [...deferStatuses] : undefined,
+    deferBackoffMs:
+      deferBackoff !== undefined && deferBackoff.length > 0 ? [...deferBackoff] : undefined,
     slice: params.slice,
   };
 

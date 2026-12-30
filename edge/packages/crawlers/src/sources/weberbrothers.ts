@@ -130,6 +130,7 @@ const DETAIL_REFRESH_COHORT_DAYS = 90;
 const MS_PER_UTC_DAY = 86_400_000;
 const PRIOR_REUSE_GUARD_MIN_PRIOR = 100;
 const PRIOR_REUSE_MIN_RATIO = 0.05;
+const MAX_TOLERATED_MISSING_DETAILS = 5;
 
 export type WeberbrothersListingPost = {
   readonly url: string;
@@ -175,7 +176,11 @@ export type WeberbrothersRow =
     }
   | {
       readonly kind: "rejected";
-      readonly reason: "invalid_required_identity" | "conflicting_native_vin" | "inactive_donor";
+      readonly reason:
+        | "invalid_required_identity"
+        | "conflicting_native_vin"
+        | "inactive_donor"
+        | "missing_detail_page";
       readonly vin: string | null;
       readonly stockNumber: string | null;
       readonly partialVin: string | null;
@@ -187,6 +192,7 @@ export type WeberbrothersState = {
   readonly seenPostIds: readonly number[];
   readonly pageAliases: Readonly<Record<string, string>>;
   readonly pendingDetails: Readonly<Record<string, WeberbrothersListingPost>>;
+  readonly missingDetailCount: number;
   readonly eligibleReuseChecked: number;
   readonly warmReusedCount: number;
 };
@@ -706,6 +712,18 @@ export function assessWeberbrothersDetail(record: WeberbrothersDetailRecord): We
     };
   }
 
+  if (INACTIVE_DONOR_RE.test(record.fields.Comments ?? "")) {
+    // Confirmed-sold donors omit vin/stock so the engine does not keep them forever in keptVehicles.
+    // Check before blank-VIN rejection so sold vehicles with blank VINs are not miscounted as bad VINs.
+    return {
+      kind: "rejected",
+      reason: "inactive_donor",
+      vin: null,
+      stockNumber: null,
+      partialVin: null,
+    };
+  }
+
   if (identity === null || vin === null) {
     return {
       kind: "rejected",
@@ -713,17 +731,6 @@ export function assessWeberbrothersDetail(record: WeberbrothersDetailRecord): We
       vin: observedVins.length === 1 ? (observedVins[0] ?? null) : null,
       stockNumber,
       partialVin: record.fields.VIN?.trim() || null,
-    };
-  }
-
-  if (INACTIVE_DONOR_RE.test(record.fields.Comments ?? "")) {
-    // Confirmed-sold donors omit vin/stock so the engine does not keep them forever in keptVehicles.
-    return {
-      kind: "rejected",
-      reason: "inactive_donor",
-      vin: null,
-      stockNumber: null,
-      partialVin: null,
     };
   }
 
@@ -974,6 +981,7 @@ export const WEBERBROTHERS_SOURCE: SourceDefinition<WeberbrothersRow, Weberbroth
       seenPostIds: [],
       pageAliases: {},
       pendingDetails: {},
+      missingDetailCount: 0,
       eligibleReuseChecked: 0,
       warmReusedCount: 0,
     },
@@ -1123,6 +1131,7 @@ export const WEBERBROTHERS_SOURCE: SourceDefinition<WeberbrothersRow, Weberbroth
           seenPostIds: nextSeenPostIds,
           pageAliases: Object.fromEntries(nextPageAliases),
           pendingDetails: Object.fromEntries(nextPendingDetails),
+          missingDetailCount: ctx.state.missingDetailCount,
           eligibleReuseChecked,
           warmReusedCount,
         },
@@ -1159,6 +1168,65 @@ export const WEBERBROTHERS_SOURCE: SourceDefinition<WeberbrothersRow, Weberbroth
       state: {
         ...ctx.state,
         pendingDetails: Object.fromEntries(nextPendingDetails),
+      },
+    };
+  },
+  onPageFailure(page, error, ctx) {
+    // Preserve cross-chunk deferral for transient network/timeout failures on this solo origin.
+    if (error.status === undefined && error.rateLimited !== true && error.challenge !== true) {
+      return { retryable: { kind: "soft-blocked", reason: error.detail } };
+    }
+
+    if (
+      page.kind !== "detail" ||
+      (error.status !== 404 && error.status !== 301 && error.status !== 410)
+    ) {
+      return null;
+    }
+
+    const postId = page.key.startsWith("weberbrothers:detail:")
+      ? page.key.slice("weberbrothers:detail:".length)
+      : "";
+
+    const post = ctx.state.pendingDetails[postId];
+
+    if (post === undefined) {
+      return null;
+    }
+
+    const missingDetailCount = ctx.state.missingDetailCount ?? 0;
+
+    if (missingDetailCount >= MAX_TOLERATED_MISSING_DETAILS) {
+      return null;
+    }
+
+    const nextPendingDetails = new Map<string, WeberbrothersListingPost>(
+      Object.entries(ctx.state.pendingDetails),
+    );
+
+    nextPendingDetails.delete(postId);
+
+    return {
+      cars: [
+        {
+          yardCode: WEBERBROTHERS_YARD.code,
+          identityKey: post.nativePostId,
+          row: {
+            kind: "rejected",
+            reason: "missing_detail_page",
+            vin: null,
+            stockNumber: optionalField(post.stock),
+            partialVin: null,
+          },
+        },
+      ],
+      warnings: [
+        `Weber Brothers detail page ${page.url} returned HTTP ${error.status}; skipping removed or redirected donor ${post.nativePostId} (${missingDetailCount + 1}/${MAX_TOLERATED_MISSING_DETAILS}).`,
+      ],
+      state: {
+        ...ctx.state,
+        pendingDetails: Object.fromEntries(nextPendingDetails),
+        missingDetailCount: missingDetailCount + 1,
       },
     };
   },
