@@ -1,14 +1,15 @@
 import {
+  bountyFees,
   calculateBountyFees,
   canCancelBounty,
   canTransitionBounty,
-  DEFAULT_PLATFORM_FEE_BPS,
   DeliveryMethod,
   deliveryMethodFor,
   DeliveryPreference,
   EscrowStatus,
   isUnpaid,
   sameOffer,
+  sameTerms,
   type BountyBoardState,
   type BountyCommand,
   type BountyDonorMatch,
@@ -625,6 +626,8 @@ const LockedBounty = Schema.Struct({
   make: Schema.String,
   model: Schema.String,
   delivery_preference: DeliveryPreference,
+  bounty_cents: Schema.Int,
+  shipping_cents: Schema.Int,
   platform_fee_bps: Schema.Int,
 });
 
@@ -643,8 +646,11 @@ export const canUploadProofPhoto = Effect.fnUntraced(function* (userId: string, 
   return row?.allowed === true;
 });
 
-/** Everything but a report, which changes nothing about the deal. */
-export type DealCommand = Exclude<BountyCommand, { readonly action: "report_problem" }>;
+/** Everything but a report, which changes nothing about the deal, and new terms, see `changeTerms`. */
+export type DealCommand = Exclude<
+  BountyCommand,
+  { readonly action: "report_problem" | "change_terms" }
+>;
 
 export const mutateBounty = Effect.fnUntraced(function* (
   userId: string,
@@ -717,11 +723,7 @@ export const mutateBounty = Effect.fnUntraced(function* (
     const requestId = command.requestId ?? crypto.randomUUID();
     const geo = yield* resolveZip(command.destinationZip);
 
-    const fees = calculateBountyFees(
-      command.bountyCents,
-      command.shippingCents,
-      DEFAULT_PLATFORM_FEE_BPS,
-    );
+    const fees = bountyFees(command);
 
     const [created] = yield* Schema.decodeUnknownEffect(
       Schema.Array(Schema.Struct({ id: Schema.String })),
@@ -784,7 +786,8 @@ export const mutateBounty = Effect.fnUntraced(function* (
       Effect.gen(function* () {
         const [bounty] = yield* Schema.decodeUnknownEffect(Schema.Array(LockedBounty))(
           yield* sql`SELECT id::text AS id, buyer_user_id, claimed_by_user_id, status, escrow_status,
-            part_name, make, model, delivery_preference, platform_fee_bps
+            part_name, make, model, delivery_preference, bounty_cents, shipping_cents,
+            platform_fee_bps
           FROM bounties.bounty
           WHERE id = ${command.bountyId}::uuid
           FOR UPDATE`,
@@ -807,6 +810,19 @@ export const mutateBounty = Effect.fnUntraced(function* (
             return yield* new BountyProblem({
               status: 403,
               message: "You cannot submit a puller offer on your own bounty.",
+            });
+
+          const terms = {
+            deliveryPreference: bounty.delivery_preference,
+            bountyCents: bounty.bounty_cents,
+            shippingCents: bounty.shipping_cents,
+          };
+
+          if (command.seenTerms && !sameTerms(command.seenTerms, terms))
+            return yield* new BountyProblem({
+              status: 409,
+              message:
+                "The buyer just changed this request, so your offer was not sent. Check the new terms, then send it.",
             });
 
           const deliveryMethod = deliveryMethodFor(

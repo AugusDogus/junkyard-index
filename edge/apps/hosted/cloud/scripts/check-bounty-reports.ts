@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import { PgClient } from "@effect/sql-pg";
-import { Config, Effect, Redacted } from "effect";
+import { Config, Effect, Redacted, Result } from "effect";
 import { SqlClient } from "effect/sql";
 import { userInfo } from "node:os";
 import { reportProblem } from "../src/bounties/problems.ts";
+import { mutateBounty } from "../src/bounties/store.ts";
+import { changeTerms } from "../src/bounties/terms.ts";
 import { createAuth } from "../src/migrations/auth.ts";
 import { createBountyBoard } from "../src/migrations/bounty-board.ts";
+import { addOfferDeliveryMethod } from "../src/migrations/bounty-offer-delivery-method.ts";
 import { createBountyProblems } from "../src/migrations/bounty-problem.ts";
 
-// The tests' in-memory Postgres runs one query at a time, so only a real one can show that reports sent
-// at the same moment count each other.
+// The tests' in-memory Postgres runs one query at a time, so only a real one can show what happens to
+// requests that arrive at the same moment.
 const BUYER = "bounty-report-buyer";
 const BOUNTY = "11111111-1111-4111-8111-111111111111";
 
@@ -26,6 +29,7 @@ const check = Effect.gen(function* () {
   yield* createAuth;
   yield* createBountyBoard;
   yield* createBountyProblems;
+  yield* addOfferDeliveryMethod;
 
   yield* sql`INSERT INTO auth."user" (id, name, email, email_verified, created_at, updated_at)
     VALUES (${BUYER}, 'Test Buyer', 'bounty-report@example.invalid', true, now(), now())`;
@@ -54,6 +58,48 @@ const check = Effect.gen(function* () {
   const id = crypto.randomUUID();
   assert.equal(yield* send(Array.from({ length: 10 }, () => id)), 10);
   assert.equal(yield* stored, 1);
+
+  // An offer and a change of the terms it was written on: exactly one of them is saved, whichever is first.
+  const old = { deliveryPreference: "ship_to_me", bountyCents: 20_000, shippingCents: 0 } as const;
+  const won = { offer: 0, change: 0 };
+
+  yield* sql`INSERT INTO auth."user" (id, name, email, email_verified, created_at, updated_at)
+    VALUES ('bounty-puller', 'Test Puller', 'bounty-puller@example.invalid', true, now(), now())`;
+
+  for (let round = 0; round < 40; round += 1) {
+    yield* sql`DELETE FROM bounties.offer`;
+    yield* sql`UPDATE bounties.bounty SET status = 'open', escrow_status = 'unfunded',
+      bounty_cents = 20000, shipping_cents = 0, delivery_preference = 'ship_to_me'`;
+
+    const offer = mutateBounty("bounty-puller", "Test P.", {
+      action: "submit_offer",
+      bountyId: BOUNTY,
+      offerCents: 20_000,
+      shippingCents: 0,
+      yardName: "Test Yard",
+      etaDays: 2,
+      seenTerms: old,
+    });
+
+    const change = changeTerms(BUYER, {
+      action: "change_terms",
+      bountyId: BOUNTY,
+      ...old,
+      bountyCents: 25_000,
+      seenTerms: old,
+    });
+
+    const [offered, changed] = yield* Effect.all([Effect.result(offer), Effect.result(change)], {
+      concurrency: "unbounded",
+    });
+
+    const offerSaved = Result.isSuccess(offered);
+
+    assert.notEqual(offerSaved, Result.isSuccess(changed));
+    won[offerSaved ? "offer" : "change"] += 1;
+  }
+
+  console.log("An offer and a change at once: first was", won);
 });
 
 await Effect.runPromise(
@@ -69,5 +115,5 @@ await Effect.runPromise(
 );
 
 console.log(
-  "Verified that problem reports sent at once count each other and that a repeat is saved once.",
+  "Verified that problem reports sent at once count each other, that a repeat is saved once, and that an offer and a change of terms never both go through.",
 );

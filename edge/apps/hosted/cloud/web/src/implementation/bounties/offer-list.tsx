@@ -78,7 +78,7 @@ export function OfferList({
   readonly onAccept: (offer: BountyOfferSummary, terms: OfferTerms) => void;
 }) {
   return (
-    <ul className="offer-list">
+    <ul className="offer-list" tabIndex={-1} aria-label="Offers">
       {offers.map((offer) => {
         const total = formatUsd(offer.offerCents + offer.shippingCents);
         const terms = offerTerms(offer, preference);
