@@ -200,6 +200,36 @@ const moveToShippingYard = Effect.fnUntraced(function* (model: string) {
     WHERE card->>'model' = ${model}`;
 });
 
+/** Runs `work` and counts the searches for cars and for yards that ship. */
+const countReads = Effect.fnUntraced(function* <A, E, R>(work: Effect.Effect<A, E, R>) {
+  const statements: string[] = [];
+  const outer = yield* Effect.tracer;
+
+  yield* work.pipe(
+    Effect.withTracer(
+      Tracer.make({
+        ...(outer.context ? { context: outer.context } : undefined),
+        span: (options) => {
+          const span = outer.span(options);
+          const end = span.end.bind(span);
+
+          return Object.assign(span, {
+            end: (...[at, exit]: Parameters<typeof end>) => {
+              statements.push(String(span.attributes.get("db.query.text")));
+              end(at, exit);
+            },
+          });
+        },
+      }),
+    ),
+  );
+
+  return {
+    cars: statements.filter((text) => text.includes("place_rank")).length,
+    shipping: statements.filter((text) => text.includes("v_source")).length,
+  };
+});
+
 const listOf = (store: SnapshotReader) =>
   readDecoded(store, YardSnapshotFormat.matchesKey, YardSnapshotFormat.decodeMatches);
 
@@ -308,53 +338,72 @@ test(
       Effect.gen(function* () {
         const { store } = memorySnapshotStore();
         yield* fill;
-        const statements: string[] = [];
-
-        const watched = <A, E, R>(view: Effect.Effect<A, E, R>) =>
-          Effect.gen(function* () {
-            statements.length = 0;
-            const outer = yield* Effect.tracer;
-            yield* view.pipe(
-              Effect.withTracer(
-                Tracer.make({
-                  ...(outer.context ? { context: outer.context } : undefined),
-                  span: (options) => {
-                    const span = outer.span(options);
-                    const end = span.end.bind(span);
-
-                    return Object.assign(span, {
-                      end: (...[at, exit]: Parameters<typeof end>) => {
-                        statements.push(String(span.attributes.get("db.query.text")));
-                        end(at, exit);
-                      },
-                    });
-                  },
-                }),
-              ),
-            );
-
-            return {
-              cars: statements.filter((text) => text.includes("place_rank")).length,
-              shipping: statements.filter((text) => text.includes("v_source")).length,
-            };
-          });
 
         const board = (
           filter: Parameters<typeof listBountyBoard>[0],
           viewer: typeof buyer | null,
         ) =>
           Effect.flatMap(storedMatches(store), (matches) =>
-            watched(listBountyBoard(filter, viewer, false, matches)),
+            countReads(listBountyBoard(filter, viewer, false, matches)),
           );
 
         expect(yield* board(elkridge, null)).toEqual({ cars: 3, shipping: 0 });
         expect(yield* board({ mine: true }, buyer)).toEqual({ cars: 3, shipping: 2 });
         const matches = yield* storedMatches(store);
-        expect(yield* watched(readNearbyOpenBounties(dayton, null, 50, matches))).toEqual({
+        expect(yield* countReads(readNearbyOpenBounties(dayton, null, 50, matches))).toEqual({
           cars: 3,
           shipping: 0,
         });
       }),
     ),
   30_000,
+);
+
+test(
+  "while yards publish every minute, a request that keeps failing is tried again every 10 minutes",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const { store } = memorySnapshotStore();
+        const sql = yield* SqlClient.SqlClient;
+        yield* fill;
+        yield* syncYardSnapshots(store);
+        yield* sql`ALTER TABLE search.vehicle DISABLE TRIGGER USER`;
+        yield* sql`UPDATE search.vehicle SET card = jsonb_set(card::jsonb, '{_geoloc,lat}', '"nowhere"')
+          WHERE card->>'model' = 'Civic'`;
+        yield* TestClock.adjust("15 minutes");
+
+        const matchedAt: number[] = [];
+        const since = new Set<number | undefined>();
+
+        const minute = Effect.fnUntraced(function* (n: number) {
+          yield* publish("3", `Lima ${n}`, []);
+          const { cars } = yield* countReads(syncYardSnapshots(store));
+
+          if (cars > 0) matchedAt.push(n);
+
+          const index = yield* readDecoded(
+            store,
+            YardSnapshotFormat.indexKey,
+            YardSnapshotFormat.decodeIndex,
+          );
+
+          since.add(index.stuck.find(({ path }) => path === "matches")?.since);
+          yield* TestClock.adjust("1 minute");
+        });
+
+        for (let n = 0; n < 22; n += 1) yield* minute(n);
+        expect(matchedAt).toEqual([0, 10, 20]);
+        expect(since.size).toBe(1);
+        expect(since.has(undefined)).toBe(false);
+
+        yield* sql`UPDATE search.vehicle SET card = jsonb_set(card::jsonb, '{_geoloc,lat}', '39.2')
+          WHERE card->>'model' = 'Civic'`;
+
+        for (let n = 22; n < 32; n += 1) yield* minute(n);
+        expect(matchedAt).toEqual([0, 10, 20, 30]);
+        expect(since.has(undefined)).toBe(true);
+      }),
+    ),
+  60_000,
 );

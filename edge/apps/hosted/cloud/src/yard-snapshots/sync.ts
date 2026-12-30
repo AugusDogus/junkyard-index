@@ -636,15 +636,19 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
 
         if (list !== live) yield* store.write(YardSnapshotFormat.matchesKey, pack(list));
 
-        if (!complete) stuck.push({ path: "matches", since: since.get("matches") ?? committedAt });
+        // Between two tries the failed one still shows as stuck, since the first failure.
+        const retrying = matchesFresh && prior.matches.revision === "";
+
+        if (!complete || retrying)
+          stuck.push({ path: "matches", since: since.get("matches") ?? committedAt });
 
         return {
           ...(matchesFresh
             ? { revision: prior.matches.revision, readAt: prior.matches.readAt }
-            : // Read at no revision, so the next try matches all of them again.
-              complete
+            : complete
               ? { revision, readAt: now }
-              : { revision: "", readAt: 0 }),
+              : // Read at no revision, so the next try, in 10 minutes, matches all of them again.
+                { revision: "", readAt: now - (MATCHES_EVERY_MS - RETRY_STUCK_MS) }),
           places: Object.fromEntries(matched.map(({ target, places }) => [target, places])),
         };
       });
