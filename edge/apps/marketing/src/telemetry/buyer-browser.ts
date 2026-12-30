@@ -211,6 +211,79 @@ function attachDomFunnelObservers(send: (event: BuyerEvent) => void) {
   });
 }
 
+export type PostHogPersistence = "sessionStorage" | "memory";
+
+export interface PostHogSessionInitOptions {
+  readonly api_host: string;
+  readonly defaults: "2026-01-30";
+  readonly person_profiles: "identified_only";
+  readonly persistence: PostHogPersistence;
+  readonly bootstrap: { readonly distinctID: string };
+  readonly autocapture: true;
+  readonly capture_pageview: true;
+  readonly capture_pageleave: true;
+  readonly capture_dead_clicks: true;
+  readonly enable_heatmaps: true;
+  readonly disable_session_recording: false;
+  readonly session_recording: {
+    readonly maskAllInputs: true;
+    readonly maskTextSelector: "[data-ph-mask]";
+  };
+  readonly disable_surveys: true;
+  readonly advanced_disable_feature_flags: true;
+  readonly respect_dnt: true;
+}
+
+const POSTHOG_STORAGE_PROBE_KEY = "junkyard-index:ph-session-probe";
+
+/**
+ * Use tab-scoped sessionStorage so one visit stays one PostHog recording across page loads
+ * without setting cookies or localStorage. Fall back to memory if sessionStorage is blocked
+ * so PostHog never falls back to localStorage+cookie.
+ */
+export function resolvePostHogPersistence(
+  storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null | undefined,
+): PostHogPersistence {
+  if (!storage) return "memory";
+
+  try {
+    storage.setItem(POSTHOG_STORAGE_PROBE_KEY, "1");
+    const ok = storage.getItem(POSTHOG_STORAGE_PROBE_KEY) === "1";
+    storage.removeItem(POSTHOG_STORAGE_PROBE_KEY);
+
+    return ok ? "sessionStorage" : "memory";
+  } catch {
+    return "memory";
+  }
+}
+
+export function buildPostHogInitOptions(
+  host: string,
+  sessionId: string,
+  persistence: PostHogPersistence,
+): PostHogSessionInitOptions {
+  return {
+    api_host: host,
+    defaults: "2026-01-30",
+    person_profiles: "identified_only",
+    persistence,
+    bootstrap: { distinctID: sessionId },
+    autocapture: true,
+    capture_pageview: true,
+    capture_pageleave: true,
+    capture_dead_clicks: true,
+    enable_heatmaps: true,
+    disable_session_recording: false,
+    session_recording: {
+      maskAllInputs: true,
+      maskTextSelector: "[data-ph-mask]",
+    },
+    disable_surveys: true,
+    advanced_disable_feature_flags: true,
+    respect_dnt: true,
+  };
+}
+
 function startDeferredPostHogSession(token: string, host: string | undefined, sessionId: string) {
   if (!host || !POSTHOG_HOSTS.has(host) || isSensitiveRoute(window.location.pathname)) return;
 
@@ -225,26 +298,11 @@ function startDeferredPostHogSession(token: string, host: string | undefined, se
       .then(({ default: posthog }) => {
         if (!permitsAnalytics(token)) return;
 
-        posthog.init(token, {
-          api_host: host,
-          defaults: "2026-01-30",
-          person_profiles: "identified_only",
-          persistence: "memory",
-          bootstrap: { distinctID: sessionId },
-          autocapture: true,
-          capture_pageview: true,
-          capture_pageleave: true,
-          capture_dead_clicks: true,
-          enable_heatmaps: true,
-          disable_session_recording: false,
-          session_recording: {
-            maskAllInputs: true,
-            maskTextSelector: "[data-ph-mask]",
-          },
-          disable_surveys: true,
-          advanced_disable_feature_flags: true,
-          respect_dnt: true,
-        });
+        const persistence = resolvePostHogPersistence(
+          "sessionStorage" in globalThis ? sessionStorage : null,
+        );
+
+        posthog.init(token, buildPostHogInitOptions(host, sessionId, persistence));
       })
       .catch(() => undefined);
   };

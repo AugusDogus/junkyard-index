@@ -671,6 +671,9 @@ export function GuestSearch({
       case "radius":
         delete next.radius;
         delete next.area;
+
+        if (place || device) next.sort = "distance";
+
         break;
       case "arrivalWindow":
         delete next.arrivalWindow;
@@ -1230,6 +1233,7 @@ export function GuestSearch({
           }
           includeAll={() => change({ ...search, yardTypes: [] })}
           onRemoveFilter={removeRecoveryFilter}
+          preferNearestOnRadiusClear={Boolean(place || device)}
           clear={() => {
             const hadPendingTyping = timer.current !== null;
             stopTyping();

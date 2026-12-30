@@ -70,7 +70,16 @@ function alertLocationSuffix(zipCode: string | null, hasLocation: boolean): stri
   return "";
 }
 
-function describeFilterRecovery(recovery: FilterRecovery) {
+export interface FilterRecoveryCopy {
+  readonly heading: string;
+  readonly body: string;
+  readonly buttonLabel: string;
+}
+
+export function describeFilterRecovery(
+  recovery: FilterRecovery,
+  preferNearestOnRadiusClear: boolean,
+): FilterRecoveryCopy {
   const n = recovery.count.toLocaleString("en-US");
   const verb = recovery.count === 1 ? "vehicle matches" : "vehicles match";
 
@@ -78,8 +87,10 @@ function describeFilterRecovery(recovery: FilterRecovery) {
     case "radius":
       return {
         heading: `${n} ${verb} nationwide`,
-        body: "None matched inside your distance filter.",
-        buttonLabel: "Search nationwide",
+        body: preferNearestOnRadiusClear
+          ? "None matched inside your distance filter. We'll show the closest matches first."
+          : "None matched inside your distance filter.",
+        buttonLabel: preferNearestOnRadiusClear ? "Show nearest nationwide" : "Search nationwide",
       };
     case "arrivalWindow":
       return {
@@ -347,6 +358,7 @@ export function GuestResults({
   includeFullService,
   clear,
   onRemoveFilter,
+  preferNearestOnRadiusClear = false,
   save,
   onSave,
   onUpgrade,
@@ -364,6 +376,7 @@ export function GuestResults({
   includeFullService(): void;
   clear(): void;
   onRemoveFilter?: (recovery: FilterRecovery) => void;
+  preferNearestOnRadiusClear?: boolean;
   save: string;
   /** Saves in place for a guest. Without it the link opens the save window. */
   onSave?: SaveClick | undefined;
@@ -596,7 +609,10 @@ export function GuestResults({
     const locationSuffix = alertLocationSuffix(zipCode, hasLocation);
     const trialHref = FullTrial.signupHref(signedIn);
     const recovery = page.filterRecovery;
-    const recoveryCopy = recovery ? describeFilterRecovery(recovery) : null;
+
+    const recoveryCopy = recovery
+      ? describeFilterRecovery(recovery, preferNearestOnRadiusClear)
+      : null;
 
     return (
       <>
@@ -745,7 +761,7 @@ export function GuestResults({
           {page.art && <StandInArt art={page.art} />}
           <div className="guest-cards">
             {page.hits.map((card, index) => (
-              <VehicleCard key={card.objectID} card={card} priority={index < 3} origin={origin} />
+              <VehicleCard key={card.objectID} card={card} priority={index < 6} origin={origin} />
             ))}
           </div>
           {!suppressThinAlert && page.nbHits > 0 && page.nbHits <= THIN_RESULT_MAX && (

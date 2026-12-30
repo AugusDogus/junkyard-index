@@ -270,6 +270,20 @@ test("vehicle photos render an accessible lightbox trigger button and build high
       85,
     ),
   ).toBeNull();
+  expect(
+    photoPreviewUrl(
+      "https://cdn.pypapps.com/carbuy/CAR-FRONT-LEFT_27096093_front_left_corner.jpg?w=500&h=500",
+      1400,
+      85,
+    ),
+  ).toBeNull();
+  expect(
+    photoPreviewUrl(
+      "https://cdn.row52.com/images/e6349138-ba05-49c5-a699-2f2dd899375f.JPG",
+      1400,
+      85,
+    ),
+  ).toBeNull();
 });
 
 test("renders one date line: Available, plain amber Last checked, or Missing since", () => {

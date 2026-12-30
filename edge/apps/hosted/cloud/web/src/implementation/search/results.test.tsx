@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { InlineAlertBanner } from "./results.tsx";
+import { describeFilterRecovery, InlineAlertBanner } from "./results.tsx";
 
 test("InlineAlertBanner links Save this search directly to save even when onUpgrade is present", () => {
   const html = renderToStaticMarkup(
@@ -78,4 +78,18 @@ test("InlineAlertBanner omits nearby when there is no ZIP or distance location",
   expect(thinWithAreaHtml).toContain(
     "Only 3 matches right now. Notify me when another arrives nearby</h3>",
   );
+});
+
+test("describeFilterRecovery offers nearest-first nationwide recovery when location is known", () => {
+  expect(describeFilterRecovery({ kind: "radius", count: 42 }, true)).toEqual({
+    heading: "42 vehicles match nationwide",
+    body: "None matched inside your distance filter. We'll show the closest matches first.",
+    buttonLabel: "Show nearest nationwide",
+  });
+
+  expect(describeFilterRecovery({ kind: "radius", count: 1 }, false)).toEqual({
+    heading: "1 vehicle matches nationwide",
+    body: "None matched inside your distance filter.",
+    buttonLabel: "Search nationwide",
+  });
 });
