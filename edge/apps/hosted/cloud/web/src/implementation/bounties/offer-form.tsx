@@ -10,6 +10,7 @@ import {
 import { Loader2 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { ContactNote, useContactGuard } from "./contact-guard.tsx";
+import { TermsNotice, useCurrentTerms } from "./current-terms.tsx";
 import { PullerTerms } from "./deal-terms.tsx";
 import { formatPullerPayout } from "./puller-payout.ts";
 import { parseDollarsToCents } from "./submission.ts";
@@ -85,6 +86,16 @@ export function OfferForm({
     dollars(myOffer?.shippingCents ?? bounty.shippingCents),
   );
 
+  const terms = useCurrentTerms(bounty, (before, now) => {
+    // Amounts the puller did not touch follow the buyer's.
+    setOfferDollars((typed) =>
+      typed === dollars(before.bountyCents) ? dollars(now.bountyCents) : typed,
+    );
+    setShipDollars((typed) =>
+      typed === dollars(before.shippingCents) ? dollars(now.shippingCents) : typed,
+    );
+  });
+
   const buyerTakesEither = bounty.deliveryPreference === "either";
 
   const [offeredDelivery, setOfferedDelivery] = useState<DeliveryMethod>(
@@ -121,6 +132,8 @@ export function OfferForm({
       onSubmit={(event) => {
         event.preventDefault();
 
+        if (terms.mustLook()) return;
+
         if (yardGuard.found || messageGuard.found) {
           setAttempted(true);
           (yardGuard.found ? yardRef : messageRef).current?.focus();
@@ -135,6 +148,7 @@ export function OfferForm({
           etaDays: Number(etaDays),
           message: message.trim() || undefined,
           deliveryMethod: delivery,
+          seenTerms: terms.now,
         });
       }}
     >
@@ -143,6 +157,10 @@ export function OfferForm({
           {error}
         </div>
       )}
+      <TermsNotice
+        terms={terms}
+        title={error ? "What changed" : "The buyer changed this request"}
+      />
       {buyerTakesEither && (
         <fieldset className="bounty-choice">
           <legend>How will the buyer get it? Either is fine with them.</legend>

@@ -221,6 +221,33 @@ export const sameOffer = (a: OfferTerms, b: OfferTerms) =>
   a.deliveryMethod === b.deliveryMethod &&
   a.etaDays === b.etaDays;
 
+/** What a buyer offers. The same limits hold when posting a request and when changing it. */
+export const BOUNTY_LIMITS = {
+  minBountyCents: 2500,
+  maxBountyCents: 500_000,
+  maxShippingCents: 200_000,
+} as const;
+
+const BountyTerms = Schema.Struct({
+  deliveryPreference: DeliveryPreference,
+  bountyCents: Schema.Int.check(
+    Schema.isBetween({
+      minimum: BOUNTY_LIMITS.minBountyCents,
+      maximum: BOUNTY_LIMITS.maxBountyCents,
+    }),
+  ),
+  shippingCents: Schema.Int.check(
+    Schema.isBetween({ minimum: 0, maximum: BOUNTY_LIMITS.maxShippingCents }),
+  ),
+});
+
+export type BountyTerms = typeof BountyTerms.Type;
+
+export const sameTerms = (a: BountyTerms, b: BountyTerms) =>
+  a.deliveryPreference === b.deliveryPreference &&
+  a.bountyCents === b.bountyCents &&
+  a.shippingCents === b.shippingCents;
+
 export const BountyCommand = Schema.Union([
   Schema.Struct({
     action: Schema.Literal("create_bounty"),
@@ -255,14 +282,19 @@ export const BountyCommand = Schema.Union([
     preferredYard: optionalPublic(160, "preferred yard"),
     notes: optionalPublic(1500, "notes"),
     destinationZip: zip,
-    deliveryPreference: DeliveryPreference,
-    bountyCents: Schema.Int.check(Schema.isBetween({ minimum: 2500, maximum: 500_000 })),
-    shippingCents: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 200_000 })),
+    ...BountyTerms.fields,
   }).check(
     Schema.makeFilter((input) => input.yearMax >= input.yearMin, {
       message: "End year must be on or after start year",
     }),
   ),
+  Schema.Struct({
+    action: Schema.Literal("change_terms"),
+    bountyId: uuid,
+    ...BountyTerms.fields,
+    /** What the buyer started from, so an old tab cannot undo a later change. */
+    seenTerms: BountyTerms,
+  }),
   Schema.Struct({
     action: Schema.Literal("submit_offer"),
     bountyId: uuid,
@@ -277,6 +309,8 @@ export const BountyCommand = Schema.Union([
     message: optionalPublic(1000, "note to the buyer"),
     /** Counts only when the buyer takes either. */
     deliveryMethod: Schema.optional(DeliveryMethod),
+    /** What the puller saw. An offer on terms the buyer has changed since is refused. */
+    seenTerms: Schema.optional(BountyTerms),
   }),
   Schema.Struct({
     action: Schema.Literal("accept_offer"),
@@ -557,6 +591,14 @@ export function calculateBountyFees(
     pullerPayoutCents,
   };
 }
+
+/** The fees of what a buyer offers. Nothing is shipped for a pickup. */
+export const bountyFees = (terms: BountyTerms, platformFeeBps = DEFAULT_PLATFORM_FEE_BPS) =>
+  calculateBountyFees(
+    terms.bountyCents,
+    terms.deliveryPreference === "local_pickup" ? 0 : terms.shippingCents,
+    platformFeeBps,
+  );
 
 const allowedTransitions: Readonly<Record<BountyStatus, readonly BountyStatus[]>> = {
   open: ["claimed", "cancelled"],

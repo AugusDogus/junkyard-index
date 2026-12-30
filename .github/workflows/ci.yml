@@ -199,7 +199,8 @@ jobs:
         run: |
           bun run build:dashboard
           bun run build:marketing
-          bash tools/run-parallel.sh 2 \
+          bash tools/run-parallel.sh 3 \
+            "bun run --cwd apps/hosted/cloud/web judge:bounty-changes" \
             "bun run --cwd apps/hosted/cloud/web judge:ui-states -- --sheets '$PWD/test-results/ui-sheets'" \
             "bun run --cwd apps/hosted/cloud/web judge:marketing-ui -- --sheets '$PWD/test-results/ui-sheets'"
       - uses: actions/upload-artifact@v4.6.2

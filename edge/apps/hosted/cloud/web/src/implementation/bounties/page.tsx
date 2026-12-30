@@ -1,8 +1,6 @@
 import {
-  calculateBountyFees,
   canCancelBounty,
   deliveryMethodFor,
-  DEFAULT_PLATFORM_FEE_BPS,
   formatUsd,
   isHandoffOpen,
   isUnpaid,
@@ -78,13 +76,20 @@ import "./bounties.css";
 import { ContactNote, useContactGuard } from "./contact-guard.tsx";
 import { ConfirmDelivery } from "./confirm-delivery.tsx";
 import { BuyerTerms, PaymentQuestioned } from "./deal-terms.tsx";
-import { ShippingHelp, useFreightSize } from "./freight-note.tsx";
+import { ChangeTerms } from "./change-terms.tsx";
+import { useFreightSize } from "./freight-note.tsx";
 import { HandoffCard } from "./handoff-card.tsx";
 import { OfferList } from "./offer-list.tsx";
 import { ProblemReport } from "./problem-report.tsx";
 import { OfferForm } from "./offer-form.tsx";
 import { formatPullerPayout } from "./puller-payout.ts";
 import { ShippingYardsPanel } from "./shipping-yards-panel.tsx";
+import {
+  formatDeliveryPreference,
+  TermsFields,
+  TermsTotal,
+  validateTerms,
+} from "./terms-fields.tsx";
 import { Tracking } from "./tracking.tsx";
 import { parseDollarsToCents, BountySubmission } from "./submission.ts";
 
@@ -305,20 +310,6 @@ const RADIUS_ITEMS = [
   { value: "250", label: "250 mi" },
 ] as const;
 
-const DELIVERY_ITEMS = [
-  { value: "ship_to_me", label: "Ship to me" },
-  { value: "local_pickup", label: "Local pickup" },
-  { value: "either", label: "Shipping or local pickup" },
-] as const;
-
-function formatDeliveryPreference(preference: DeliveryPreference): string {
-  if (preference === "ship_to_me") return "Ship to buyer";
-
-  if (preference === "local_pickup") return "Local pickup";
-
-  return "Ship or pickup";
-}
-
 /** The two people in a deal read where it stands. Everyone else only needs to know it is taken. */
 function formatBountyStatus(status: BountySummary["status"], isParty: boolean): string {
   if (status === "open") return "Open";
@@ -397,16 +388,6 @@ function parseYearField(raw: string): number | null {
   const year = Number(trimmed);
 
   return Number.isInteger(year) && year >= 1950 && year <= 2030 ? year : null;
-}
-
-function parseDollarField(raw: string): number | null {
-  const trimmed = raw.trim();
-
-  if (!trimmed) return null;
-
-  const value = Number(trimmed);
-
-  return Number.isFinite(value) ? value : null;
 }
 
 export function validateBountyDraft(draft: BountyDraft): readonly BountyFieldError[] {
@@ -493,44 +474,7 @@ export function validateBountyDraft(draft: BountyDraft): readonly BountyFieldErr
     });
   }
 
-  const offer = parseDollarField(draft.bountyDollars);
-
-  if (offer === null) {
-    errors.push({
-      field: "bountyDollars",
-      message: "Enter your offer for the part and pull (at least $25).",
-    });
-  } else if (parseDollarsToCents(draft.bountyDollars) < 2500) {
-    errors.push({
-      field: "bountyDollars",
-      message: "Offer must be at least $25.",
-    });
-  } else if (parseDollarsToCents(draft.bountyDollars) > 500_000) {
-    errors.push({
-      field: "bountyDollars",
-      message: "Offer must be $5,000 or less.",
-    });
-  }
-
-  const rawShipping = draft.deliveryPreference === "local_pickup" ? "0" : draft.shippingDollars;
-  const shipping = parseDollarField(rawShipping);
-
-  if (shipping === null) {
-    errors.push({
-      field: "shippingDollars",
-      message: "Enter a shipping budget (or 0 if picking up locally).",
-    });
-  } else if (shipping < 0) {
-    errors.push({
-      field: "shippingDollars",
-      message: "Shipping must be $0 or more.",
-    });
-  } else if (parseDollarsToCents(rawShipping) > 200_000) {
-    errors.push({
-      field: "shippingDollars",
-      message: "Shipping must be $2,000 or less.",
-    });
-  }
+  errors.push(...validateTerms(draft));
 
   const vin = draft.referenceVin.trim();
 
@@ -740,10 +684,6 @@ function PostBountyDialog({
     yearMax,
     yearMin,
   ]);
-
-  const bountyCents = parseDollarsToCents(bountyDollars);
-  const shippingCents = parseDollarsToCents(effectiveShipping);
-  const fees = calculateBountyFees(bountyCents, shippingCents, DEFAULT_PLATFORM_FEE_BPS);
 
   const trimmedMake = make.trim();
   const trimmedModel = model.trim();
@@ -1080,116 +1020,20 @@ function PostBountyDialog({
             )}
           </div>
 
-          <div className="bounty-field">
-            <label htmlFor="b-deliv">Delivery</label>
-            <Select
-              items={DELIVERY_ITEMS}
-              value={deliveryPreference}
-              onValueChange={(value) => {
-                if (value === "ship_to_me" || value === "local_pickup" || value === "either") {
-                  setDeliveryPreference(value);
-
-                  if (value === "local_pickup") {
-                    setShippingDollars("0");
-                    clearFieldError("shippingDollars");
-                  } else if (shippingDollars === "0") {
-                    setShippingDollars("");
-                  }
-                }
-              }}
-            >
-              <SelectTrigger
-                id="b-deliv"
-                className="bg-background w-full data-[size=default]:h-11 sm:data-[size=default]:h-9"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent align="start">
-                <SelectGroup>
-                  {DELIVERY_ITEMS.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {item.label}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="bounty-field">
-            <label htmlFor="b-offer">Offer for part and pull ($)</label>
-            <input
-              ref={offerInputRef}
-              id="b-offer"
-              type="number"
-              inputMode="numeric"
-              min={25}
-              max={5000}
-              step={1}
-              required
-              placeholder="150"
-              aria-describedby={
-                fieldErrors.bountyDollars ? "b-offer-error b-offer-help" : "b-offer-help"
-              }
-              aria-invalid={fieldErrors.bountyDollars !== undefined || undefined}
-              className="bounties-input"
-              value={bountyDollars}
-              onChange={(e) => {
-                setBountyDollars(e.target.value);
-                clearFieldError("bountyDollars");
-              }}
-            />
-            {fieldErrors.bountyDollars && (
-              <p id="b-offer-error" className="text-destructive text-xs font-medium">
-                {fieldErrors.bountyDollars}
-              </p>
-            )}
-            <p id="b-offer-help" className="text-muted-foreground text-xs">
-              Minimum $25.
-            </p>
-          </div>
-
-          <div className="bounty-field">
-            <label htmlFor="b-ship">Shipping ($)</label>
-            <input
-              ref={shippingInputRef}
-              id="b-ship"
-              type="number"
-              inputMode="numeric"
-              min={0}
-              max={2000}
-              step={1}
-              required
-              placeholder={
-                deliveryPreference === "local_pickup" ? "0" : freightSize ? undefined : "35"
-              }
-              readOnly={deliveryPreference === "local_pickup"}
-              aria-describedby={
-                fieldErrors.shippingDollars ? "b-ship-error b-ship-help" : "b-ship-help"
-              }
-              aria-invalid={fieldErrors.shippingDollars !== undefined || undefined}
-              className={
-                "bounties-input" +
-                (deliveryPreference === "local_pickup" ? " bg-muted text-muted-foreground" : "")
-              }
-              value={effectiveShipping}
-              onChange={(e) => {
-                setShippingDollars(e.target.value);
-                clearFieldError("shippingDollars");
-              }}
-            />
-            {fieldErrors.shippingDollars && (
-              <p id="b-ship-error" className="text-destructive text-xs font-medium">
-                {fieldErrors.shippingDollars}
-              </p>
-            )}
-            <ShippingHelp
-              id="b-ship-help"
-              large={freightSize}
-              preference={deliveryPreference}
-              onChange={setDeliveryPreference}
-            />
-          </div>
+          <TermsFields
+            idPrefix="b"
+            draft={{ deliveryPreference, bountyDollars, shippingDollars }}
+            large={freightSize}
+            errors={fieldErrors}
+            offerRef={offerInputRef}
+            shippingRef={shippingInputRef}
+            onChange={(next) => {
+              setDeliveryPreference(next.deliveryPreference);
+              setBountyDollars(next.bountyDollars);
+              setShippingDollars(next.shippingDollars);
+            }}
+            onFixed={clearFieldError}
+          />
 
           <details
             open={detailsOpen}
@@ -1291,14 +1135,7 @@ function PostBountyDialog({
             </div>
           </details>
 
-          {bountyCents >= 2500 && (
-            <p className="text-muted-foreground text-center text-xs leading-relaxed tabular-nums">
-              Total{" "}
-              <span className="text-foreground font-medium">{formatUsd(fees.buyerTotalCents)}</span>{" "}
-              · {formatPullerPayout(fees.bountyCents, fees.platformFeeCents, fees.shippingCents)}{" "}
-              (15% fee).
-            </p>
-          )}
+          <TermsTotal draft={currentDraft} />
 
           {stripeConnectLive && (
             <p className="text-muted-foreground text-center text-xs leading-relaxed text-pretty">
@@ -1766,6 +1603,19 @@ function BountyCard({
     readonly terms: OfferTerms;
   } | null>(null);
 
+  const cardRef = useRef<HTMLElement>(null);
+  const shownStatus = useRef(bounty.status);
+
+  // A request that moved on takes its buttons away, and with them the focus. Read on from the card.
+  useEffect(() => {
+    if (shownStatus.current === bounty.status) return;
+
+    shownStatus.current = bounty.status;
+
+    if (document.activeElement === document.body || document.activeElement === null)
+      cardRef.current?.focus({ preventScroll: true });
+  }, [bounty.status]);
+
   const total = formatUsd(bounty.bountyCents + bounty.shippingCents);
   const pullerName = bounty.claimedByName ?? "The puller";
   const offerCount = bounty.offerCount ?? bounty.offers.length;
@@ -1821,8 +1671,8 @@ function BountyCard({
     if (!res.ok) {
       setFeedback({ kind: "error", text: res.error });
 
-      // The puller may have changed or withdrawn the offer, and the list shows how.
-      if (action.action === "accept_offer") await onRefresh();
+      // The request or the offer may have changed or closed meanwhile, and the card shows how.
+      if (action.action === "submit_offer" || action.action === "accept_offer") await onRefresh();
 
       return;
     }
@@ -2050,6 +1900,7 @@ function BountyCard({
 
   return (
     <article
+      ref={cardRef}
       id={`bounty-${bounty.id}`}
       tabIndex={-1}
       className={
@@ -2286,6 +2137,16 @@ function BountyCard({
               />
             )}
             {bounty.offers.length > 0 && stripeConnectLive && <BuyerTerms puller={null} />}
+            <ChangeTerms
+              bounty={bounty}
+              busy={busy}
+              onSaved={() => {
+                setFeedback({ kind: "ok", text: "Saved. Pullers now see your new terms." });
+                void onRefresh();
+              }}
+              onFailed={(text) => setFeedback(text === null ? null : { kind: "error", text })}
+              onRefresh={onRefresh}
+            />
             <button
               type="button"
               disabled={busy}

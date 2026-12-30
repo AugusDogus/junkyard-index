@@ -72,6 +72,9 @@ export interface PullerAlertEmail {
   readonly html: string;
 }
 
+/** A buyer posted the request, or changed it so that it fits more pullers. */
+type AlertCause = "posted" | "changed";
+
 export type PullerEmailSender = (params: {
   readonly to: string;
   readonly subject: string;
@@ -263,6 +266,7 @@ export function formatNewBountyPullerAlertEmail(
   bounty: NewBountyAlertTarget,
   match: PullerBountyAlertMatch,
   totalMatchingDonors: number,
+  cause: AlertCause = "posted",
 ): PullerAlertEmail {
   const yearLabel =
     bounty.yearMin === bounty.yearMax
@@ -278,7 +282,7 @@ export function formatNewBountyPullerAlertEmail(
       ? `You earn ${netPayoutLabel} + ${formatUsd(bounty.shippingCents)} shipping (after 15% Junkyard Index fee).`
       : `You earn ${netPayoutLabel} (after 15% Junkyard Index fee; local pickup or shipping TBD).`;
 
-  const subject = `New part request: ${netPayoutLabel} net for ${vehicleLabel} ${bounty.partName}`;
+  const subject = `${cause === "posted" ? "New part request" : "Part request"}: ${netPayoutLabel} net for ${vehicleLabel} ${bounty.partName}`;
   const bountyUrl = `https://junkyardindex.com/bounties?bounty=${bounty.id}`;
   const manageUrl = "https://junkyardindex.com/bounties?action=become-puller";
 
@@ -299,7 +303,9 @@ export function formatNewBountyPullerAlertEmail(
   const lines = [
     `Hi ${match.puller.displayName},`,
     "",
-    `A new part request matches your area on Junkyard Index:`,
+    cause === "posted"
+      ? "A new part request matches your area on Junkyard Index:"
+      : "A buyer changed how their part can be delivered, and the request now matches you on Junkyard Index:",
     `Part: ${bounty.partName}`,
     `Vehicle: ${vehicleLabel}`,
     payoutLine,
@@ -360,7 +366,7 @@ const PullerCandidateRow = Schema.Struct({
   email_alerts_enabled: Schema.Boolean,
 });
 
-const findMatchingPullersForBounty = Effect.fnUntraced(function* (bountyId: string) {
+const findPullersForBounty = Effect.fnUntraced(function* (bountyId: string) {
   const sql = yield* SqlClient.SqlClient;
 
   const [bountyRow] = yield* Schema.decodeUnknownEffect(Schema.Array(CreatedBountyRow))(
@@ -481,38 +487,210 @@ const findMatchingPullersForBounty = Effect.fnUntraced(function* (bountyId: stri
   }));
 
   const totalMatchingDonors = donorYards.reduce((sum, yard) => sum + yard.vehicleCount, 0);
-  const matches = matchPullersForBounty(bounty, donorYards, pullers);
 
-  return { bounty, totalMatchingDonors, matches };
+  return { bounty, donorYards, pullers, totalMatchingDonors };
 });
+
+type PullersFound = NonNullable<Effect.Success<ReturnType<typeof findPullersForBounty>>>;
+
+const ToldRow = Schema.Struct({ puller_user_id: Schema.String });
+
+const toldAbout = Effect.fnUntraced(function* (bountyId: string) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const rows = yield* Schema.decodeUnknownEffect(Schema.Array(ToldRow))(
+    yield* sql`SELECT puller_user_id FROM bounties.puller_alert
+      WHERE bounty_id = ${bountyId}::uuid`,
+  );
+
+  return new Set(rows.map((row) => row.puller_user_id));
+});
+
+const changedToday = (bountyId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    const recent = yield* sql`SELECT 1 FROM bounties.puller_alert
+      WHERE bounty_id = ${bountyId}::uuid AND cause = 'changed'
+        AND created_at > now() - interval '24 hours' LIMIT 1`;
+
+    return recent.length > 0;
+  });
+
+/** Remembers who is told. Returns only those it did not know yet. */
+const remember = Effect.fnUntraced(function* (
+  bountyId: string,
+  pullerIds: readonly string[],
+  cause: AlertCause,
+) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const added = yield* Schema.decodeUnknownEffect(Schema.Array(ToldRow))(
+    yield* sql`INSERT INTO bounties.puller_alert (bounty_id, puller_user_id, cause)
+      SELECT ${bountyId}::uuid, id, ${cause}
+      FROM jsonb_array_elements_text(${JSON.stringify(pullerIds)}::jsonb) AS id
+      ON CONFLICT DO NOTHING
+      RETURNING puller_user_id`,
+  );
+
+  return new Set(added.map((row) => row.puller_user_id));
+});
+
+const forget = Effect.fnUntraced(function* (bountyId: string, pullerId: string) {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`DELETE FROM bounties.puller_alert
+    WHERE bounty_id = ${bountyId}::uuid AND puller_user_id = ${pullerId}`;
+});
+
+const idsOf = (matches: readonly PullerBountyAlertMatch[]) =>
+  matches.map(({ puller }) => puller.userId);
+
+const productionSender = Effect.map(
+  liveFormMailConfig,
+  Option.map(
+    (mail): PullerEmailSender =>
+      ({ to, ...email }) =>
+        sendNightmailEmail({
+          apiKey: mail.nightmailApiKey,
+          baseUrl: mail.baseUrl,
+          from: `Junkyard Index Bounties <${mail.fromEmail}>`,
+          to: [to],
+          ...email,
+        }),
+  ),
+);
+
+/**
+ * A new request remembers each puller once their email went out, so a post that was interrupted and sent
+ * again tells the rest. A change was remembered before, because that is what limits it to one round a day.
+ */
+const sendAlerts = Effect.fnUntraced(function* (
+  { bounty, totalMatchingDonors }: PullersFound,
+  matches: readonly PullerBountyAlertMatch[],
+  cause: AlertCause,
+  sender: PullerEmailSender,
+) {
+  const sent = yield* Effect.forEach(
+    matches,
+    ({ puller, ...match }) =>
+      sender({
+        to: puller.email,
+        ...formatNewBountyPullerAlertEmail(
+          bounty,
+          { puller, ...match },
+          totalMatchingDonors,
+          cause,
+        ),
+        // The mail service drops a second email with the same key.
+        idempotencyKey: `puller-bounty-alert:${bounty.id}:${puller.userId}`,
+      }).pipe(
+        Effect.as(true),
+        Effect.catch((error) =>
+          Effect.logError("Failed to send puller alert email", {
+            bountyId: bounty.id,
+            pullerUserId: puller.userId,
+            cause,
+            error: String(error),
+          }).pipe(Effect.as(false)),
+        ),
+        Effect.tap((arrived) => {
+          if (cause === "posted")
+            return arrived
+              ? remember(bounty.id, [puller.userId], cause).pipe(Effect.ignore)
+              : Effect.void;
+
+          return arrived ? Effect.void : forget(bounty.id, puller.userId).pipe(Effect.ignore);
+        }),
+      ),
+    { concurrency: 5 },
+  );
+
+  const arrived = sent.filter(Boolean).length;
+
+  return { attempted: matches.length, sent: arrived, failed: matches.length - arrived };
+});
+
+const NOBODY = { attempted: 0, sent: 0, failed: 0 } as const;
+
+/**
+ * Tells the pullers a changed delivery opens the request to, and nobody who was told before. At most one
+ * round goes out for a request in 24 hours, so changing it back and forth cannot be used to send email.
+ * When we cannot tell who was told, nobody is.
+ */
+export const notifyPullersOfChange = Effect.fnUntraced(
+  function* (bountyId: string, before: DeliveryPreference, customSender?: PullerEmailSender) {
+    const sql = yield* SqlClient.SqlClient;
+    const sender = customSender ?? Option.getOrNull(yield* productionSender);
+
+    // Checked first, so a change that can tell nobody does not search for matching cars.
+    if (!sender || (yield* changedToday(bountyId))) return NOBODY;
+
+    const found = yield* findPullersForBounty(bountyId);
+
+    if (!found || found.bounty.deliveryPreference === before) return NOBODY;
+
+    const { bounty, donorYards, pullers } = found;
+    const everyone = { maxRecipients: pullers.length };
+
+    // Requests from before we kept a list told everyone they matched when they were posted.
+    const matchedBefore = new Set(
+      idsOf(
+        matchPullersForBounty(
+          { ...bounty, deliveryPreference: before },
+          donorYards,
+          pullers,
+          everyone,
+        ),
+      ),
+    );
+
+    const told = yield* toldAbout(bountyId);
+
+    const opened = matchPullersForBounty(bounty, donorYards, pullers, everyone)
+      .filter(({ puller }) => !matchedBefore.has(puller.userId) && !told.has(puller.userId))
+      .slice(0, MAX_PULLER_ALERT_RECIPIENTS);
+
+    if (opened.length === 0) return NOBODY;
+
+    const claimed = yield* sql.withTransaction(
+      Effect.gen(function* () {
+        // Two changes at once take turns here, so the second sees the round of the first.
+        yield* sql`SELECT 1 FROM bounties.bounty WHERE id = ${bountyId}::uuid FOR UPDATE`;
+
+        if (yield* changedToday(bountyId)) return new Set<string>();
+
+        return yield* remember(bountyId, idsOf(opened), "changed");
+      }),
+    );
+
+    return yield* sendAlerts(
+      found,
+      opened.filter(({ puller }) => claimed.has(puller.userId)),
+      "changed",
+      sender,
+    );
+  },
+  (effect, bountyId) =>
+    effect.pipe(
+      Effect.catch((error) =>
+        Effect.logError("Pullers were not told about a changed bounty", {
+          bountyId,
+          error: String(error),
+        }).pipe(Effect.as(NOBODY)),
+      ),
+    ),
+);
 
 export const notifyMatchingPullersForNewBounty = Effect.fnUntraced(function* (
   bountyId: string,
   customSender?: PullerEmailSender,
 ) {
-  let sender: PullerEmailSender | null = customSender ?? null;
+  const sender = customSender ?? Option.getOrNull(yield* productionSender);
 
-  if (!sender) {
-    const mail = yield* liveFormMailConfig;
+  if (!sender) return NOBODY;
 
-    if (Option.isNone(mail)) return { attempted: 0, sent: 0, failed: 0 };
-
-    const mailCfg = mail.value;
-
-    sender = ({ to, subject, text, html, idempotencyKey }) =>
-      sendNightmailEmail({
-        apiKey: mailCfg.nightmailApiKey,
-        baseUrl: mailCfg.baseUrl,
-        from: `Junkyard Index Bounties <${mailCfg.fromEmail}>`,
-        to: [to],
-        subject,
-        text,
-        html,
-        idempotencyKey,
-      });
-  }
-
-  const found = yield* findMatchingPullersForBounty(bountyId).pipe(
+  const found = yield* findPullersForBounty(bountyId).pipe(
     Effect.catch((error) =>
       Effect.logError("Failed to find matching pullers for new bounty", {
         bountyId,
@@ -521,47 +699,24 @@ export const notifyMatchingPullersForNewBounty = Effect.fnUntraced(function* (
     ),
   );
 
-  if (!found || found.matches.length === 0) {
-    return { attempted: 0, sent: 0, failed: 0 };
-  }
+  if (!found) return NOBODY;
 
-  let sent = 0;
-  let failed = 0;
+  const matches = matchPullersForBounty(found.bounty, found.donorYards, found.pullers);
 
-  yield* Effect.forEach(
-    found.matches,
-    (match) => {
-      const email = formatNewBountyPullerAlertEmail(found.bounty, match, found.totalMatchingDonors);
-
-      return sender({
-        to: match.puller.email,
-        subject: email.subject,
-        text: email.text,
-        html: email.html,
-        idempotencyKey: `puller-bounty-alert:${found.bounty.id}:${match.puller.userId}`,
-      }).pipe(
-        Effect.tap(() =>
-          Effect.sync(() => {
-            sent += 1;
-          }),
-        ),
-        Effect.catch((error) =>
-          Effect.logError("Failed to send puller alert email for new bounty", {
-            bountyId: found.bounty.id,
-            pullerUserId: match.puller.userId,
-            error: String(error),
-          }).pipe(
-            Effect.tap(() =>
-              Effect.sync(() => {
-                failed += 1;
-              }),
-            ),
-          ),
-        ),
-      );
-    },
-    { concurrency: 5 },
+  // A new request must reach pullers even when the list of who was told cannot be read.
+  const told = yield* toldAbout(bountyId).pipe(
+    Effect.catch((error) =>
+      Effect.logError("Could not read which pullers were told about a new bounty", {
+        bountyId,
+        error: String(error),
+      }).pipe(Effect.as(new Set<string>())),
+    ),
   );
 
-  return { attempted: found.matches.length, sent, failed };
+  return yield* sendAlerts(
+    found,
+    matches.filter(({ puller }) => !told.has(puller.userId)),
+    "posted",
+    sender,
+  );
 });

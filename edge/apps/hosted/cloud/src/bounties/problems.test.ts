@@ -412,33 +412,33 @@ test("a settled dispute stops the note on the page, and the details stay closed"
     }),
   ));
 
-test("the email about a dispute says where the money really is", async () => {
-  for (const { deal, status, says, never } of [
-    {
-      deal: ["shipped", "funded_held"],
-      status: "needs_response",
-      says: ["paid by the buyer, not paid out", "took this payment back", "Nothing is paid out"],
-      never: /held|No money has been taken/u,
-    },
-    {
-      deal: ["shipped", "funded_held"],
-      status: "warning_needs_response",
-      says: ["Reason: payment inquiry", "No money has been taken"],
-      never: /held|took|disputed/u,
-    },
-    {
-      deal: ["completed", "payout_released"],
-      status: "needs_response",
-      says: ["paid out to the puller", "money the bank keeps comes from us"],
-      never: /held|blocked|Nothing is paid out/u,
-    },
-    {
-      deal: ["cancelled", "refunded"],
-      status: "needs_response",
-      says: ["refunded to the buyer", "already refunded, so say that"],
-      never: /held|Nothing is paid out/u,
-    },
-  ] as const) {
+for (const { deal, status, says, never } of [
+  {
+    deal: ["shipped", "funded_held"],
+    status: "needs_response",
+    says: ["paid by the buyer, not paid out", "took this payment back", "Nothing is paid out"],
+    never: /held|No money has been taken/u,
+  },
+  {
+    deal: ["shipped", "funded_held"],
+    status: "warning_needs_response",
+    says: ["Reason: payment inquiry", "No money has been taken"],
+    never: /held|took|disputed/u,
+  },
+  {
+    deal: ["completed", "payout_released"],
+    status: "needs_response",
+    says: ["paid out to the puller", "money the bank keeps comes from us"],
+    never: /held|blocked|Nothing is paid out/u,
+  },
+  {
+    deal: ["cancelled", "refunded"],
+    status: "needs_response",
+    says: ["refunded to the buyer", "already refunded, so say that"],
+    never: /held|Nothing is paid out/u,
+  },
+] as const)
+  test(`the email about a dispute says where the money really is: ${status}, ${deal[1]}`, async () => {
     emails = [];
 
     await run(
@@ -453,8 +453,7 @@ test("the email about a dispute says where the money really is", async () => {
     for (const line of says) expect(text).toContain(line);
 
     expect(text).not.toMatch(never);
-  }
-});
+  });
 
 test("each stalled step alerts us once, late enough, and only when it arrived", () =>
   run(

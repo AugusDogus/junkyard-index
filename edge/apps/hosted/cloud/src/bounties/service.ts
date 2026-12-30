@@ -56,7 +56,7 @@ import {
   verifyBountyConnectWebhook,
   type BountyStripeConnect,
 } from "./stripe-connect.ts";
-import { notifyMatchingPullersForNewBounty } from "./puller-alerts.ts";
+import { notifyMatchingPullersForNewBounty, notifyPullersOfChange } from "./puller-alerts.ts";
 import { recordDispute, reportProblem } from "./problems.ts";
 import { publicName } from "./public-name.ts";
 import {
@@ -66,6 +66,7 @@ import {
   listBountyBoard,
   mutateBounty,
 } from "./store.ts";
+import { changeTerms } from "./terms.ts";
 
 export type BountyReadResult =
   | { readonly ok: true; readonly state: BountyBoardState }
@@ -701,6 +702,21 @@ export const executeBountyCommand = Effect.fnUntraced(function* (
         ...(yield* reportProblem(identity.id, command)),
         refund: "none" as const,
       };
+
+    if (command.action === "change_terms") {
+      const before = yield* changeTerms(identity.id, command);
+
+      // Only another delivery can open the request to more pullers.
+      if (before !== command.deliveryPreference)
+        yield* notifyPullersOfChange(command.bountyId, before);
+
+      return {
+        ok: true as const,
+        id: command.bountyId,
+        status: "open" as const,
+        refund: "none" as const,
+      };
+    }
 
     const name = publicName(
       yield* readAccountName(identity.id),

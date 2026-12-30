@@ -23,6 +23,7 @@
     "judge:paid-controls": "bun scripts/judge-paid-controls.ts",
     "judge:ui-states": "bun scripts/judge-ui-states.ts",
     "judge:ui-sheets": "bun scripts/judge-ui-states.ts --sheets .ui-sheets",
+    "judge:bounty-changes": "bun scripts/judge-bounty-changes.ts",
     "judge:marketing-ui": "bun scripts/judge-marketing-ui.ts"
   },
   "dependencies": {

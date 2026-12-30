@@ -883,6 +883,35 @@ test("sending the same report again counts once, and an edited one is new", () =
     expect(edited.requestId).not.toBe(first.requestId);
 });
 
+test("only the buyer of an open request can change it, and offers say why they cannot", () => {
+  const button = "Change price or delivery";
+  expect(renderAs({ isBuyer: true })).toContain(button);
+  expect(renderAs({})).not.toContain(button);
+  expect(renderAs({ isBuyer: true, status: "claimed" })).not.toContain(button);
+
+  const offered = renderAs({
+    isBuyer: true,
+    offers: [
+      {
+        id: "o-1",
+        pullerDisplayName: "Sam P.",
+        isMine: false,
+        offerCents: 10_000,
+        shippingCents: 0,
+        yardName: "Test Yard",
+        etaDays: 2,
+        message: null,
+        status: "pending",
+        createdAt: "2026-12-21T00:00:00.000Z",
+      },
+    ],
+  });
+
+  expect(offered).not.toContain(button);
+  expect(offered).toContain("Offers are made on your current price and delivery");
+  expect(offered).toContain("Cancel this bounty");
+});
+
 test("offers explain paying here only where paying is switched on", () => {
   const offer = {
     id: "o-1",

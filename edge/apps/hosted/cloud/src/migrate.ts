@@ -95,6 +95,7 @@ import { createYardPathRedirect } from "./migrations/yard-path-redirect.ts";
 import { addYardLastSeenAt } from "./migrations/yard-last-seen-at.ts";
 import { addOfferDeliveryMethod } from "./migrations/bounty-offer-delivery-method.ts";
 import { createBountyProblems } from "./migrations/bounty-problem.ts";
+import { createPullerAlerts } from "./migrations/bounty-puller-alert.ts";
 import { dropGroupCUnusedTables } from "./migrations/drop-group-c-unused-tables.ts";
 import { seedPaulthinCensusBaseline } from "./migrations/paulthin-census-baseline.ts";
 
@@ -181,6 +182,7 @@ const migrate = PgMigrator.run({
     "79_offer_delivery_method": addOfferDeliveryMethod,
     "80_bounty_problem": createBountyProblems,
     "81_paulthin_census_baseline": seedPaulthinCensusBaseline,
+    "82_puller_alert": createPullerAlerts,
   }),
 });
 
