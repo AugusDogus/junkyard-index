@@ -11,6 +11,7 @@ import { bountyVehicleSelection } from "../bounties/bounty-search.ts";
 import { listBountyBoard } from "../bounties/store.ts";
 import { createAuth } from "../migrations/auth.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
+import { addOfferDeliveryMethod } from "../migrations/bounty-offer-delivery-method.ts";
 import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { createSearch } from "../migrations/search.ts";
@@ -101,6 +102,7 @@ const createTables = Effect.gen(function* () {
   yield* createVehicleObservation;
   yield* createAuth;
   yield* createBountyBoard;
+  yield* addOfferDeliveryMethod;
 });
 
 test("reconcileYardInventory settles shortened models end-to-end with zero false alerts on rename night and preserves Mazda B-Series searchability", async () => {

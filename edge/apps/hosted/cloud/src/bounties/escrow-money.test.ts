@@ -7,6 +7,7 @@ import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { createAuth } from "../migrations/auth.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
+import { addOfferDeliveryMethod } from "../migrations/bounty-offer-delivery-method.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { createSearch } from "../migrations/search.ts";
 import {
@@ -500,6 +501,7 @@ const run = <E>(scenario: Scenario<E>) =>
       yield* createYardPoints;
       yield* createAuth;
       yield* createBountyBoard;
+      yield* addOfferDeliveryMethod;
       const sql = yield* SqlClient.SqlClient;
 
       yield* sql`INSERT INTO auth."user" (id, name, email, email_verified, created_at, updated_at)

@@ -128,6 +128,7 @@ const main = Effect.gen(function* () {
         shippingCents: 3500,
         platformFeeCents: 3000,
         pullerPayoutCents: 20_500,
+        deliveryMethod: "ship",
         origin,
       });
 

@@ -1,9 +1,11 @@
 import {
   calculateBountyFees,
   DEFAULT_PLATFORM_FEE_BPS,
+  deliveryMethodFor,
   type BountyCommand,
   type BountyOfferSummary,
   type BountySummary,
+  type DeliveryMethod,
 } from "@junkyard-index/hosted-cloud-web/bounties";
 import { Loader2 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
@@ -37,6 +39,11 @@ export function suggestOfferYard(
   );
 }
 
+const DELIVERY_CHOICES = [
+  { value: "ship", label: "I ship it" },
+  { value: "pickup", label: "Local pickup" },
+] as const;
+
 const dollars = (cents: number) => String(cents / 100);
 
 /** Opens with the focus on its first field, filled from the puller's own offer, profile or the bounty. */
@@ -44,6 +51,7 @@ export function OfferForm({
   bounty,
   myOffer,
   frequentYards,
+  canShip,
   busy,
   error,
   onCancel,
@@ -52,6 +60,8 @@ export function OfferForm({
   readonly bounty: BountySummary;
   readonly myOffer: BountyOfferSummary | null;
   readonly frequentYards: string;
+  /** What the puller's profile says, or true without one. */
+  readonly canShip: boolean;
   readonly busy: boolean;
   readonly error: string | null;
   readonly onCancel: () => void;
@@ -68,6 +78,15 @@ export function OfferForm({
     dollars(myOffer?.shippingCents ?? bounty.shippingCents),
   );
 
+  const buyerTakesEither = bounty.deliveryPreference === "either";
+
+  const [offeredDelivery, setOfferedDelivery] = useState<DeliveryMethod>(
+    myOffer?.deliveryMethod ?? (canShip ? "ship" : "pickup"),
+  );
+
+  const delivery = deliveryMethodFor(bounty.deliveryPreference, offeredDelivery);
+  const effectiveShipping = delivery === "pickup" ? "0" : shipDollars;
+
   const [yardName, setYardName] = useState(
     myOffer?.yardName ?? suggestOfferYard(bounty, frequentYards),
   );
@@ -79,7 +98,7 @@ export function OfferForm({
 
   const offerFees = calculateBountyFees(
     parseDollarsToCents(offerDollars),
-    parseDollarsToCents(shipDollars),
+    parseDollarsToCents(effectiveShipping),
     DEFAULT_PLATFORM_FEE_BPS,
   );
 
@@ -90,10 +109,11 @@ export function OfferForm({
         event.preventDefault();
         onSubmit({
           offerCents: parseDollarsToCents(offerDollars),
-          shippingCents: parseDollarsToCents(shipDollars),
+          shippingCents: parseDollarsToCents(effectiveShipping),
           yardName,
           etaDays: Number(etaDays),
           message: message.trim() || undefined,
+          deliveryMethod: delivery,
         });
       }}
     >
@@ -101,6 +121,25 @@ export function OfferForm({
         <div role="alert" className="bounty-alert bounty-alert-error">
           {error}
         </div>
+      )}
+      {buyerTakesEither && (
+        <fieldset className="bounty-choice">
+          <legend>How will the buyer get it? Either is fine with them.</legend>
+          <div className="bounty-choice-options">
+            {DELIVERY_CHOICES.map(({ value, label }) => (
+              <label key={value} className="bounty-choice-option">
+                <input
+                  type="radio"
+                  name={`${id}-delivery`}
+                  value={value}
+                  checked={offeredDelivery === value}
+                  onChange={() => setOfferedDelivery(value)}
+                />
+                {label}
+              </label>
+            ))}
+          </div>
+        </fieldset>
       )}
       <div className="bounty-form-grid bounty-form-grid-3">
         <div className="bounty-field">
@@ -125,8 +164,9 @@ export function OfferForm({
             min={0}
             max={2000}
             required
+            readOnly={delivery === "pickup"}
             className="bounties-input"
-            value={shipDollars}
+            value={effectiveShipping}
             onChange={(e) => setShipDollars(e.target.value)}
           />
         </div>

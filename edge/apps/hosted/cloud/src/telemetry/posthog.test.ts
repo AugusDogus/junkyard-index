@@ -166,3 +166,71 @@ test("buyer telemetry accepts only reviewed, same-origin fields and honors brows
     await sink.stop(true);
   }
 });
+
+test("failed delivery details reach Sentry once in ten minutes, with nothing but the failure name", async () => {
+  const sent: { readonly host: string; readonly body: string }[] = [];
+
+  const outbound = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        sent.push({ host: url.host, body: await new Response(init?.body ?? null).text() });
+
+        return Response.json({});
+      },
+      { preconnect: () => undefined },
+    ),
+  );
+
+  const config = ConfigProvider.layer(
+    ConfigProvider.fromUnknown({
+      JUNKYARD_BUYER_POSTHOG: JSON.stringify({
+        environment: "verification",
+        host: "http://127.0.0.1:9",
+        token: "phc_testlocal",
+        release: "fixture",
+      }),
+      JUNKYARD_WORKER_SENTRY: JSON.stringify({
+        dsn: "http://synthetic@127.0.0.1:8/1",
+        environment: "verification",
+        release: "fixture",
+      }),
+    }),
+  );
+
+  try {
+    for (let i = 0; i < 2; i += 1) {
+      const response = await Effect.runPromise(
+        buyerTelemetryResponse.pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(
+              new Request("https://fixture.localhost/api/buyer-telemetry", {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  origin: "https://fixture.localhost",
+                },
+                body: JSON.stringify({
+                  documentId: "550e8400-e29b-41d4-a716-446655440000",
+                  event: "bounty_details_failed",
+                  properties: { status: 404 },
+                }),
+              }),
+            ),
+          ),
+          Effect.provide(config),
+        ),
+      );
+
+      expect(response.status).toBe(204);
+    }
+  } finally {
+    outbound.mockRestore();
+  }
+
+  const reports = sent.filter(({ host }) => host.endsWith(":8"));
+  expect(reports).toHaveLength(1);
+  expect(reports[0]?.body).toContain("BountyDetailsFailed");
+  expect(reports[0]?.body).not.toContain("550e8400");
+});

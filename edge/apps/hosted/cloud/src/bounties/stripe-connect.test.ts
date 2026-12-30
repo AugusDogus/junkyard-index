@@ -6,6 +6,7 @@ import { ConfigProvider, Effect, Redacted, Result, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { createAuth } from "../migrations/auth.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
+import { addOfferDeliveryMethod } from "../migrations/bounty-offer-delivery-method.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { createSearch } from "../migrations/search.ts";
 import {
@@ -266,6 +267,7 @@ test("stripe Connect API helpers construct valid Express, Checkout, Transfer, Re
       shippingCents: 3500,
       platformFeeCents: 3000,
       pullerPayoutCents: 20_500,
+      deliveryMethod: "ship",
       origin: "https://junkyardindex.com",
     }),
   );
@@ -390,6 +392,7 @@ test("escrow store enforces full Stripe Connect lifecycle and funded cancellatio
       yield* createYardPoints;
       yield* createAuth;
       yield* createBountyBoard;
+      yield* addOfferDeliveryMethod;
 
       const sql = yield* SqlClient.SqlClient;
 

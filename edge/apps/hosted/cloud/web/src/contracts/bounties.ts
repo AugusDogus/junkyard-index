@@ -28,6 +28,26 @@ export const DeliveryPreference = Schema.Literals(["ship_to_me", "local_pickup",
 
 export type DeliveryPreference = typeof DeliveryPreference.Type;
 
+/** How one part gets to its buyer. */
+export const DeliveryMethod = Schema.Literals(["ship", "pickup"]);
+
+export type DeliveryMethod = typeof DeliveryMethod.Type;
+
+/**
+ * A buyer who takes either lets each offer say which it is, so accepting an offer settles it. An offer
+ * that does not say is shipped: the address then also tells the two where to meet.
+ */
+export function deliveryMethodFor(
+  preference: DeliveryPreference,
+  offered: DeliveryMethod | null | undefined,
+): DeliveryMethod {
+  if (preference === "ship_to_me") return "ship";
+
+  if (preference === "local_pickup") return "pickup";
+
+  return offered ?? "ship";
+}
+
 export const OfferStatus = Schema.Literals(["pending", "accepted", "declined", "withdrawn"]);
 
 export type OfferStatus = typeof OfferStatus.Type;
@@ -185,6 +205,8 @@ export const BountyCommand = Schema.Union([
     yardName: Schema.Trim.check(Schema.isMinLength(2), Schema.isMaxLength(160)),
     etaDays: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 30 })),
     message: optionalShort(1000),
+    /** Counts only when the buyer takes either. */
+    deliveryMethod: Schema.optional(DeliveryMethod),
   }),
   Schema.Struct({
     action: Schema.Literal("accept_offer"),
@@ -270,6 +292,8 @@ export const BountyOfferSummary = Schema.Struct({
   yardName: Schema.String,
   etaDays: Schema.Int,
   message: Schema.NullOr(Schema.String),
+  /** Absent from Account Workers released before it. */
+  deliveryMethod: Schema.optionalKey(DeliveryMethod),
   status: OfferStatus,
   createdAt: Schema.String,
 });
@@ -364,6 +388,57 @@ export const BountyBoardState = Schema.Struct({
 });
 
 export type BountyBoardState = typeof BountyBoardState.Type;
+
+const HandoffPuller = Schema.Struct({ name: Schema.String, email: Schema.String });
+
+/** The phone number from the payment page, or the account's email when there is none. */
+const BuyerContact = Schema.Union([
+  Schema.Struct({ by: Schema.Literal("phone"), phone: Schema.String }),
+  Schema.Struct({ by: Schema.Literal("email"), email: Schema.String }),
+]);
+
+export type BuyerContact = typeof BuyerContact.Type;
+
+const ShipToAddress = Schema.Struct({
+  name: Schema.String,
+  line1: Schema.String,
+  line2: Schema.NullOr(Schema.String),
+  city: Schema.String,
+  state: Schema.String,
+  postalCode: Schema.String,
+});
+
+export type ShipToAddress = typeof ShipToAddress.Type;
+
+/** What the buyer and the accepted puller see of each other while the payment is held. Both see the same. */
+export const BountyHandoff = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("ship"),
+    shipTo: ShipToAddress,
+    contact: BuyerContact,
+    puller: HandoffPuller,
+  }),
+  /** Paid without an address, so the puller asks for it. */
+  Schema.Struct({
+    kind: Schema.Literal("address_missing"),
+    buyerName: Schema.String,
+    contact: BuyerContact,
+    puller: HandoffPuller,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("pickup"),
+    buyerName: Schema.String,
+    contact: BuyerContact,
+    puller: HandoffPuller,
+    yardName: Schema.NullOr(Schema.String),
+  }),
+]);
+
+export type BountyHandoff = typeof BountyHandoff.Type;
+
+/** Open from the held payment until the buyer confirms delivery, cancels or is refunded. */
+export const isHandoffOpen = (status: BountyStatus, escrow: EscrowStatus) =>
+  escrow === "funded_held" && (status === "claimed" || status === "pulled" || status === "shipped");
 
 export interface BountyFeeBreakdown {
   readonly bountyCents: number;

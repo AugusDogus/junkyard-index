@@ -1,8 +1,9 @@
 import { BuyerEvent } from "@junkyard-index/marketing/buyer-events";
-import { ByteSize, Config, Effect, Option, Schema } from "effect";
+import { ByteSize, Cause, Clock, Config, Effect, Option, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { decodeEdgeGeoEnvelope, extractEdgeGeo } from "./edge-geo.ts";
 import { PostHogSettings } from "./posthog-settings.ts";
+import { reportFailure } from "./sentry.ts";
 
 const DocumentId = Schema.Struct({ documentId: Schema.String.check(Schema.isUUID(4)) });
 
@@ -11,6 +12,25 @@ const receipt = Schema.Union(
 );
 
 class CaptureFailed extends Schema.TaggedError<CaptureFailed>()("PostHogCaptureFailed", {}) {}
+
+class BountyDetailsFailed extends Schema.TaggedError<BountyDetailsFailed>()(
+  "BountyDetailsFailed",
+  {},
+) {}
+
+const REPORT_EVERY_MS = 10 * 60_000;
+let lastReportMs = Number.NEGATIVE_INFINITY;
+
+/** Anyone can send this event, so one isolate reports it at most every ten minutes. */
+const reportDetailsFailed = Effect.gen(function* () {
+  const now = yield* Clock.currentTimeMillis;
+
+  if (now - lastReportMs < REPORT_EVERY_MS) return;
+
+  lastReportMs = now;
+
+  yield* reportFailure("marketing.fetch")(Cause.fail(new BountyDetailsFailed()));
+});
 
 export const buyerTelemetryResponse = Effect.gen(function* () {
   const raw = yield* Config.String("JUNKYARD_BUYER_POSTHOG").pipe(Config.option);
@@ -57,6 +77,9 @@ export const buyerTelemetryResponse = Effect.gen(function* () {
 
   if (Option.isNone(parsed)) return HttpServerResponse.empty({ status: 400 });
   const { documentId, event, properties } = parsed.value;
+
+  if (event === "bounty_details_failed") yield* reportDetailsFailed;
+
   const geo = extractEdgeGeo(decodeEdgeGeoEnvelope(req.source));
 
   const sent = yield* Effect.tryPromise({

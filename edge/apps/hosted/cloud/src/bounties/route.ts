@@ -95,6 +95,7 @@ export type BountyAccount = Pick<
   | "readBountyBoard"
   | "writeBountyBoard"
   | "canUploadBountyProof"
+  | "readBountyHandoff"
   | "startPullerConnectOnboarding"
   | "syncPullerConnectStatus"
   | "startBountyEscrowCheckout"
@@ -336,6 +337,31 @@ export const bountyEscrowCheckoutResponse = Effect.fnUntraced(function* (
 
   return result.ok
     ? yield* HttpServerResponse.json({ url: result.url }, { headers })
+    : yield* HttpServerResponse.json({ error: result.message }, { status: result.status, headers });
+});
+
+/** Never cached: who may see the details changes with the payment. */
+export const bountyHandoffResponse = Effect.fnUntraced(function* (
+  account: Pick<BountyAccount, "readBountyHandoff">,
+) {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+
+  if (request.method !== "GET")
+    return HttpServerResponse.empty({ status: 405, headers: { ...headers, allow: "GET" } });
+
+  const bountyId = new URL(request.originalUrl).searchParams.get("bounty");
+
+  if (!Schema.is(Uuid)(bountyId))
+    return yield* HttpServerResponse.json(
+      { error: "Valid bounty query parameter is required." },
+      { status: 400, headers },
+    );
+
+  const cookie = sessionCookie(request.headers.cookie) ?? "";
+  const result = yield* account.readBountyHandoff(cookie, bountyId);
+
+  return result.ok
+    ? yield* HttpServerResponse.json(result.handoff, { headers })
     : yield* HttpServerResponse.json({ error: result.message }, { status: result.status, headers });
 });
 

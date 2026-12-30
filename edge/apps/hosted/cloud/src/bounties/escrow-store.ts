@@ -1,5 +1,8 @@
 import {
   calculateBountyFees,
+  DeliveryMethod,
+  deliveryMethodFor,
+  DeliveryPreference,
   type EscrowStatus,
   type PayoutStatus,
 } from "@junkyard-index/hosted-cloud-web/bounties";
@@ -55,6 +58,8 @@ const CheckoutBountyRow = Schema.Struct({
   shipping_cents: Schema.Int,
   platform_fee_bps: Schema.Int,
   platform_fee_cents: Schema.Int,
+  delivery_preference: DeliveryPreference,
+  offered_delivery: Schema.NullOr(DeliveryMethod),
 });
 
 const FundedRow = Schema.Struct({
@@ -320,7 +325,10 @@ export const prepareEscrowCheckout = Effect.fnUntraced(function* (
         const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(CheckoutBountyRow))(
           yield* sql`SELECT id::text AS id, buyer_user_id, status, escrow_status,
               part_name, year_min, year_max, make, model,
-              bounty_cents, shipping_cents, platform_fee_bps, platform_fee_cents
+              bounty_cents, shipping_cents, platform_fee_bps, platform_fee_cents,
+              delivery_preference,
+              (SELECT to_jsonb(o)->>'delivery_method' FROM bounties.offer o
+                WHERE o.id = accepted_offer_id) AS offered_delivery
             FROM bounties.bounty
             WHERE id = ${bountyId}::uuid
             FOR UPDATE`,
@@ -380,6 +388,7 @@ export const prepareEscrowCheckout = Effect.fnUntraced(function* (
           since: pending.since,
           partName: row.part_name,
           vehicleLabel: `${years} ${row.make} ${row.model}`,
+          deliveryMethod: deliveryMethodFor(row.delivery_preference, row.offered_delivery),
           bountyCents: fees.bountyCents,
           shippingCents: fees.shippingCents,
           platformFeeCents: fees.platformFeeCents,

@@ -14,6 +14,7 @@ import { listBountyBoard, mutateBounty, type ZipGeoLookup } from "./bounties/sto
 import { executeMcpTool } from "./mcp/tools.ts";
 import { createAuth } from "./migrations/auth.ts";
 import { createBountyBoard } from "./migrations/bounty-board.ts";
+import { addOfferDeliveryMethod } from "./migrations/bounty-offer-delivery-method.ts";
 import { createCrawlerPublication } from "./migrations/crawler-publication.ts";
 import { verifyFromYardPoints } from "./migrations/verify-from-yard-points.ts";
 import { createDefaultCountReceipt } from "./migrations/default-count-receipt.ts";
@@ -132,6 +133,7 @@ test("non-leakage boundary keeps ~nv1: out of index fields, stand-ins, yard HTML
       yield* createSourceCensus;
       yield* createAuth;
       yield* createBountyBoard;
+      yield* addOfferDeliveryMethod;
 
       const sha = "a".repeat(64);
 

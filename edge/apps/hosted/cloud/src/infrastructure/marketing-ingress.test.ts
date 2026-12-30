@@ -68,6 +68,7 @@ test("owner and service routes stay private", () => {
     "/api/yard-os/vin-decode",
     "/bounties",
     "/api/bounties",
+    "/api/bounties/handoff",
     "/api/dashboard/search",
     "/api/dashboard/search-browse",
     "/api/yard-photos/ca22/images/26919/car.jpg",

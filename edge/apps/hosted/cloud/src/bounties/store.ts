@@ -3,6 +3,9 @@ import {
   canCancelBounty,
   canTransitionBounty,
   DEFAULT_PLATFORM_FEE_BPS,
+  DeliveryMethod,
+  deliveryMethodFor,
+  DeliveryPreference,
   EscrowStatus,
   isUnpaid,
   type BountyBoardState,
@@ -11,7 +14,6 @@ import {
   type BountyOfferSummary,
   type BountyStatus,
   type BountySummary,
-  type DeliveryPreference,
   type OfferStatus,
   type PayoutStatus,
   type PullerProfileSummary,
@@ -152,9 +154,14 @@ const OfferRow = Schema.Struct({
   yard_name: Schema.String,
   eta_days: Schema.Int,
   message: Schema.NullOr(Schema.String),
+  delivery_method: Schema.NullOr(DeliveryMethod),
   status: Schema.Literals(["pending", "accepted", "declined", "withdrawn"]),
   created_at: Schema.String,
 });
+
+/** Nothing is sent for a pickup. Offers from before that was a rule can still ask for shipping. */
+const shippingOf = (offer: typeof OfferRow.Type, preference: DeliveryPreference) =>
+  deliveryMethodFor(preference, offer.delivery_method) === "pickup" ? 0 : offer.shipping_cents;
 
 const PullerProfileRow = Schema.Struct({
   display_name: Schema.String,
@@ -469,6 +476,7 @@ export const listBountyBoard = Effect.fnUntraced(function* (
             yard_name,
             eta_days,
             message,
+            to_jsonb(offer)->>'delivery_method' AS delivery_method,
             status,
             created_at::text AS created_at
           FROM bounties.offer
@@ -478,6 +486,7 @@ export const listBountyBoard = Effect.fnUntraced(function* (
       )
     : [];
 
+  const preferences = new Map(rawRows.map((row) => [row.id, row.delivery_preference]));
   const offersByBounty = new Map<string, BountyOfferSummary[]>();
 
   for (const offer of offerRows) {
@@ -487,10 +496,14 @@ export const listBountyBoard = Effect.fnUntraced(function* (
       pullerDisplayName: publicName(offer.puller_name, "Puller"),
       isMine: viewer?.id === offer.puller_user_id,
       offerCents: offer.offer_cents,
-      shippingCents: offer.shipping_cents,
+      shippingCents: shippingOf(offer, preferences.get(offer.bounty_id) ?? "either"),
       yardName: offer.yard_name,
       etaDays: offer.eta_days,
       message: offer.message,
+      deliveryMethod: deliveryMethodFor(
+        preferences.get(offer.bounty_id) ?? "either",
+        offer.delivery_method,
+      ),
       status: offer.status satisfies OfferStatus,
       createdAt: offer.created_at,
     });
@@ -637,6 +650,7 @@ const LockedBounty = Schema.Struct({
   part_name: Schema.String,
   make: Schema.String,
   model: Schema.String,
+  delivery_preference: DeliveryPreference,
   platform_fee_bps: Schema.Int,
 });
 
@@ -793,7 +807,7 @@ export const mutateBounty = Effect.fnUntraced(function* (
       Effect.gen(function* () {
         const [bounty] = yield* Schema.decodeUnknownEffect(Schema.Array(LockedBounty))(
           yield* sql`SELECT id::text AS id, buyer_user_id, claimed_by_user_id, status, escrow_status,
-            part_name, make, model, platform_fee_bps
+            part_name, make, model, delivery_preference, platform_fee_bps
           FROM bounties.bounty
           WHERE id = ${command.bountyId}::uuid
           FOR UPDATE`,
@@ -818,13 +832,24 @@ export const mutateBounty = Effect.fnUntraced(function* (
               message: "You cannot submit a puller offer on your own bounty.",
             });
 
+          const deliveryMethod = deliveryMethodFor(
+            bounty.delivery_preference,
+            command.deliveryMethod,
+          );
+
+          if (deliveryMethod === "pickup" && command.shippingCents > 0)
+            return yield* new BountyProblem({
+              status: 400,
+              message: "The buyer picks this part up, so set shipping to $0.",
+            });
+
           yield* sql`INSERT INTO bounties.offer (
             bounty_id, puller_user_id, puller_display_name,
-            offer_cents, shipping_cents, yard_name, eta_days, message, status
+            offer_cents, shipping_cents, yard_name, eta_days, message, delivery_method, status
           ) VALUES (
             ${bounty.id}::uuid, ${userId}, ${displayName},
             ${command.offerCents}, ${command.shippingCents}, ${command.yardName},
-            ${command.etaDays}, ${optionalText(command.message)}, 'pending'
+            ${command.etaDays}, ${optionalText(command.message)}, ${deliveryMethod}, 'pending'
           )
           ON CONFLICT (bounty_id, puller_user_id) DO UPDATE SET
             puller_display_name = excluded.puller_display_name,
@@ -833,6 +858,7 @@ export const mutateBounty = Effect.fnUntraced(function* (
             yard_name = excluded.yard_name,
             eta_days = excluded.eta_days,
             message = excluded.message,
+            delivery_method = excluded.delivery_method,
             status = 'pending',
             created_at = now()`;
 
@@ -878,7 +904,8 @@ export const mutateBounty = Effect.fnUntraced(function* (
             yield* sql`SELECT id::text AS id, bounty_id::text AS bounty_id, puller_user_id,
               (SELECT name FROM auth."user" WHERE id = puller_user_id) AS puller_name,
               offer_cents, shipping_cents, yard_name, eta_days,
-              message, status, created_at::text AS created_at
+              message, to_jsonb(offer)->>'delivery_method' AS delivery_method, status,
+              created_at::text AS created_at
             FROM bounties.offer
             WHERE id = ${command.offerId}::uuid AND bounty_id = ${bounty.id}::uuid AND status = 'pending'
             FOR UPDATE`,
@@ -896,7 +923,7 @@ export const mutateBounty = Effect.fnUntraced(function* (
 
           const fees = calculateBountyFees(
             offer.offer_cents,
-            offer.shipping_cents,
+            shippingOf(offer, bounty.delivery_preference),
             bounty.platform_fee_bps,
           );
 

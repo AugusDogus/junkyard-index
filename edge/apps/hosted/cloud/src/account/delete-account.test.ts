@@ -9,6 +9,7 @@ import { createAlertPreferences } from "../migrations/alert-preferences.ts";
 import { createAuth } from "../migrations/auth.ts";
 import { createBillingHandoff } from "../migrations/billing-handoff.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
+import { addOfferDeliveryMethod } from "../migrations/bounty-offer-delivery-method.ts";
 import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
 import { createDemandIntake } from "../migrations/demand-intake.ts";
 import { createFormInbox } from "../migrations/form-inbox.ts";
@@ -126,6 +127,7 @@ beforeAll(
         yield* createStripeBilling;
         yield* createDemandIntake;
         yield* createBountyBoard;
+        yield* addOfferDeliveryMethod;
         yield* createYardOs;
       }),
     ),
