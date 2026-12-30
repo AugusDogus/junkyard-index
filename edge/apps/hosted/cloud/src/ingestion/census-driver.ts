@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
 import { Cause, Clock, Duration, Effect, Exit, Option, Result, Schema } from "effect";
-import { isSqlError, LockTimeoutError, type SqlError } from "effect/sql/SqlError";
+import { isSqlError, type SqlError } from "effect/sql/SqlError";
+import { isLockTimeoutError } from "../publication/lock-timeout.ts";
 import { eligibleKeptVinsByYard, liveSourceYardCounts } from "../publication/baseline.ts";
 import { KEPT_VEHICLE_LIMIT_PERCENT } from "../publication/source-policy.ts";
 import {
@@ -16,6 +17,7 @@ import {
   censusPartDigest,
   openSourceCensus,
   publishSourceCensus,
+  type SaveSourceCensus,
   refreshOpenSourceCensusPriorAccepted,
   previousSourceCensus,
   previousSourceYardCounts,
@@ -268,16 +270,6 @@ const HARD_DEADLINE_CLEANUP_TIMEOUT = Duration.seconds(15);
 const HARD_DEADLINE_ABORT_ERROR = "Pass hard deadline reached; attempt aborted to prevent overlap.";
 const DEFAULT_PUBLISH_LOCK_TIMEOUT_MS = 90_000;
 const PUBLISH_HARD_DEADLINE_BUFFER_MS = 60_000;
-
-const PgLockNotAvailableCause = Schema.Struct({
-  code: Schema.Literal("55P03"),
-});
-
-const isPgLockNotAvailableCause = Schema.is(PgLockNotAvailableCause);
-
-function isLockTimeoutError(error: SqlError): boolean {
-  return error.reason instanceof LockTimeoutError || isPgLockNotAvailableCause(error.reason.cause);
-}
 
 class StreamedPartIntegrityError extends Error {
   constructor(message: string) {
@@ -591,6 +583,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   /** Optional retry backoff schedule (ms) and sleep override for R2 part and checkpoint I/O. */
   readonly partIoBackoffMs?: readonly number[];
   readonly sleep?: (delayMs: number) => Effect.Effect<void>;
+  /** Where a save runs. Without it, in this Worker. */
+  readonly saveCensus?: SaveSourceCensus;
   /** Optional serializer (e.g. a 1-permit Semaphore) so concurrent lanes never
    * contend inside `publishSourceCensus` at the same time while crawling continues. */
   readonly withPublishLock?: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
@@ -617,6 +611,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly autonomousClaim?: AutonomousPublishClaim;
 }) {
   const { source, day, runId, runner, deadlineMs, hardDeadlineMs, progressStore } = params;
+  const saveCensus = params.saveCensus ?? publishSourceCensus;
   const republish = params.republish ?? false;
   const deferLargePublish = params.deferLargePublish ?? true;
   const maxChunks = params.maxChunks ?? MAX_CHUNKS_PER_RUN;
@@ -1785,7 +1780,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             if (currentPrior !== opened.priorAccepted) return { kind: "reopen" as const };
           }
 
-          const receipt = yield* publishSourceCensus(
+          const receipt = yield* saveCensus(
             pendingPublish,
             lockTimeoutMs !== null ? { lockTimeoutMs } : undefined,
           );
@@ -3664,7 +3659,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
               return { kind: "deferred_deadline" as const };
             }
 
-            const receipt = yield* publishSourceCensus(
+            const receipt = yield* saveCensus(
               committedIdentity,
               lockTimeoutMs !== null ? { lockTimeoutMs } : undefined,
             );
@@ -4194,7 +4189,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
           const scopeLaterDay = params.autonomousClaim?.kind === "tenant";
 
-          const receipt = yield* publishSourceCensus(
+          const receipt = yield* saveCensus(
             identity,
             lockTimeoutMs !== null || scopeLaterDay
               ? {
