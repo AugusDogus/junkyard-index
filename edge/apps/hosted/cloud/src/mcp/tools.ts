@@ -40,7 +40,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "search_salvage_vehicles",
     title: "Search Salvage Yard Vehicles",
     description:
-      "Search live salvage yard car inventory across 450+ u-pull-it, Pick-n-Pull, Pull-A-Part, LKQ, and full-service junkyards in the US and Canada. Find a donor vehicle by year, make, model, ZIP code, radius, drivetrain, transmission, engine, or trim with yard location, row number, arrival date, and photos.",
+      "Search live salvage yard car inventory across 400+ u-pull-it, Pick-n-Pull, Pull-A-Part, LKQ, and full-service junkyards in the US and Canada. Find a donor vehicle by year, make, model, ZIP code, radius, drivetrain, transmission, engine, or trim with yard location, row number, arrival date, and photos.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

@@ -859,6 +859,71 @@ test("free-tier /settings/searches empty state lets users create 1 free saved se
   expect(checkoutHtml).not.toContain("Open parts requests near your yards");
 });
 
+test("bounties SSR emits complete canonical SEO, social cards, structured data, and noindex on parameterized URLs", async () => {
+  const emptyBoard = {
+    viewer: { kind: "guest" as const },
+    stripeConnectLive: true,
+    counts: { open: 0, inProgress: 0, completed: 0, totalVehiclesIndexed: 537_663 },
+    bounties: [],
+  };
+
+  const apiFetch: DocumentContext["apiFetch"] = async (url) => {
+    if (String(url).startsWith("/api/bounties")) return Response.json(emptyBoard);
+
+    return new Response(null, { status: 404 });
+  };
+
+  const clean = await render("/bounties", apiFetch);
+  const cleanHtml = await clean.text();
+
+  expect(clean.status).toBe(200);
+  expect(cleanHtml).toContain('rel="canonical" href="https://junkyardindex.com/bounties"');
+  expect(cleanHtml).toContain('name="robots" content="index, follow"');
+  expect(cleanHtml).toContain('name="googlebot"');
+  expect(cleanHtml).toContain(
+    'property="og:title" content="Parts-Puller Bounty Board | Junkyard Index"',
+  );
+  expect(cleanHtml).toContain('property="og:url" content="https://junkyardindex.com/bounties"');
+  expect(cleanHtml).toContain(
+    'property="og:image" content="https://junkyardindex.com/opengraph-image"',
+  );
+  expect(cleanHtml).toContain('name="twitter:card" content="summary_large_image"');
+  expect(cleanHtml).toContain('type="application/ld+json"');
+
+  const ldMatch = cleanHtml.match(
+    /<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/iu,
+  );
+
+  expect(ldMatch).not.toBeNull();
+  expect(JSON.parse(ldMatch?.[1] ?? "{}")).toMatchObject({
+    "@context": "https://schema.org",
+    "@graph": [
+      { "@type": "BreadcrumbList" },
+      { "@type": "WebPage", url: "https://junkyardindex.com/bounties" },
+    ],
+  });
+  expect(cleanHtml).not.toContain("459 yards");
+
+  const bareQuery = await render("/bounties?", apiFetch);
+  expect(await bareQuery.text()).toContain('name="robots" content="index, follow"');
+
+  for (const path of [
+    "/bounties?action=become-puller&yard=PICK-n-PULL&state=TX",
+    "/bounties?utm_source=reddit",
+  ]) {
+    const paramRes = await render(path, apiFetch);
+    const paramHtml = await paramRes.text();
+
+    expect(paramRes.status).toBe(200);
+    expect(paramHtml).toContain('rel="canonical" href="https://junkyardindex.com/bounties"');
+    expect(paramHtml).toContain('name="robots" content="noindex, follow"');
+    expect(paramHtml).not.toContain('name="googlebot"');
+    expect(paramHtml).toContain('property="og:url" content="https://junkyardindex.com/bounties"');
+    expect(paramHtml).toContain('name="twitter:card" content="summary_large_image"');
+    expect(paramHtml).not.toContain('type="application/ld+json"');
+  }
+});
+
 test("a page preloads its own code, not every route's", async () => {
   const response = await render("/auth/sign-in", async () => new Response(null, { status: 404 }));
 

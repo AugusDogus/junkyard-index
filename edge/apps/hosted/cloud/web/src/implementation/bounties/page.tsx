@@ -3410,7 +3410,7 @@ export function BountyBoardPage({
           </div>
           <h2 className="text-base font-semibold">No matching bounties yet</h2>
           <p className="text-muted-foreground mx-auto mt-1 max-w-md text-sm">
-            Post the part you need and we link live cars across 459 yards.
+            Post the part you need and we link live cars across hundreds of salvage yards.
           </p>
           <div className="mt-4 flex flex-wrap justify-center gap-2.5">
             <a href="/search" className="bounties-btn">

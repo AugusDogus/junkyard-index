@@ -6,7 +6,7 @@ export function buildLlmsTxt(): string {
   return [
     "# Junkyard Index",
     "",
-    "> Live salvage yard and u-pull-it vehicle search engine covering 497,000+ donor vehicles across 450+ yards in the United States and Canada (Pick-n-Pull, Pull-A-Part, LKQ Pick Your Part, Wrench-A-Part, iPull-uPull, and regional full-service yards).",
+    "> Live salvage yard and u-pull-it vehicle search engine covering 500,000+ donor vehicles across 400+ yards in the United States and Canada (Pick-n-Pull, Pull-A-Part, LKQ Pick Your Part, Wrench-A-Part, iPull-uPull, and regional full-service yards).",
     "",
     "## Live AI & Agent Access",
     `- Remote MCP Server (Streamable HTTP, anonymous read-only): ${siteOrigin}/mcp`,
