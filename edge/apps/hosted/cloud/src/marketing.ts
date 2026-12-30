@@ -14,7 +14,11 @@ import { planAction, type PricingViewer } from "@junkyard-index/marketing/pricin
 import { decodeEdgeGeoEnvelope, extractEdgeGeo } from "./telemetry/edge-geo.ts";
 import { donorPhotos } from "./photos/bucket.ts";
 import { photoPrefix } from "./photos/donor-photo.ts";
-import { storeDonorPhotoPath, storeDonorPhotoReferencePath } from "./photos/donor-photo-write.ts";
+import {
+  storeDonorPhotoPath,
+  storeDonorPhotoReferencePath,
+  storeMirroredPhotoPath,
+} from "./photos/donor-photo-write.ts";
 import { preservedPhotoResponse } from "./photos/photo-response.ts";
 import {
   permitsPricingRead,
@@ -230,6 +234,50 @@ function decodeHtmlAttribute(raw: string): string {
     },
   );
 }
+
+export const forwardInternalPhotoRequest = Effect.fnUntraced(function* (
+  api: Pick<InventoryReader, "readInventoryBuffered">,
+  request: HttpServerRequest.HttpServerRequest,
+  url: URL,
+) {
+  const path = url.pathname;
+
+  if (
+    (request.method !== "PUT" && request.method !== "GET") ||
+    (!path.startsWith(storeDonorPhotoPath) &&
+      !path.startsWith(storeMirroredPhotoPath) &&
+      !path.startsWith(storeDonorPhotoReferencePath))
+  ) {
+    return null;
+  }
+
+  if (!(yield* hasOracleAccess(request.headers.authorization)))
+    return HttpServerResponse.empty({ status: 404 });
+
+  if (request.method === "GET") {
+    const loaded = yield* api.readInventoryBuffered(
+      serializeRequestInit(new URL(path, url.origin), { method: "GET" }),
+    );
+
+    return serializedResponseToHttp(loaded);
+  }
+
+  const body = yield* request.arrayBuffer.pipe(
+    Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(4_000_000)),
+    Effect.option,
+  );
+
+  if (Option.isNone(body)) return HttpServerResponse.empty({ status: 400 });
+
+  const stored = yield* api.readInventoryBuffered(
+    serializeRequestInit(new URL(path, url.origin), {
+      method: "PUT",
+      body: new Uint8Array(body.value),
+    }),
+  );
+
+  return serializedResponseToHttp(stored);
+});
 
 const serve = Effect.fnUntraced(function* (
   dashboard: DashboardRenderer,
@@ -510,37 +558,9 @@ const serve = Effect.fnUntraced(function* (
       : yield* HttpServerResponse.json({ error: result.error }, { status: result.status });
   }
 
-  if (
-    (request.method === "PUT" || request.method === "GET") &&
-    (path.startsWith(storeDonorPhotoPath) || path.startsWith(storeDonorPhotoReferencePath))
-  ) {
-    if (!(yield* hasOracleAccess(request.headers.authorization)))
-      return HttpServerResponse.empty({ status: 404 });
+  const internalPhotoResponse = yield* forwardInternalPhotoRequest(api, request, url);
 
-    if (request.method === "GET") {
-      const loaded = yield* api.readInventoryBuffered(
-        serializeRequestInit(new URL(path, url.origin), { method: "GET" }),
-      );
-
-      return serializedResponseToHttp(loaded);
-    }
-
-    const body = yield* request.arrayBuffer.pipe(
-      Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(4_000_000)),
-      Effect.option,
-    );
-
-    if (Option.isNone(body)) return HttpServerResponse.empty({ status: 400 });
-
-    const stored = yield* api.readInventoryBuffered(
-      serializeRequestInit(new URL(path, url.origin), {
-        method: "PUT",
-        body: new Uint8Array(body.value),
-      }),
-    );
-
-    return serializedResponseToHttp(stored);
-  }
+  if (internalPhotoResponse !== null) return internalPhotoResponse;
 
   if (stage === "private") {
     if (

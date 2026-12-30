@@ -2,6 +2,8 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { RuntimeContext, Stack } from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { reifyBoundConfigProvider } from "alchemy/Runtime";
+import type { EnginePhotoMirror } from "@junkyard-index/crawlers/engine/photo-mirror";
+import type { FetchLike } from "@junkyard-index/crawlers/engine/transport";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import {
   Cause,
@@ -97,11 +99,15 @@ import {
 } from "./ingestion/engine-prior-run.ts";
 import {
   CONTAINER_WARMUP_TIMEOUT_MS,
+  DEFAULT_PHOTO_APP_ORIGIN,
   createEngineTransportRegistry,
+  createHostEnginePhotoMirror,
   createRemoteEngineFetchAdapter,
   createUnifiedEngineChunkRunner,
   getUnifiedEngineSource,
+  validateHostEnginePhotoMirrorConfig,
   type RemoteEngineFetchSendResult,
+  type ValidatedHostEnginePhotoMirrorConfig,
 } from "./ingestion/engine-runner.ts";
 import { HANDOFF_SNAPSHOTS_LIFECYCLE_RULES, handoffSnapshots } from "./ingestion/handoff-bucket.ts";
 import {
@@ -301,6 +307,10 @@ const betterStackApiTokenEnv = Config.option(Config.Redacted("BETTERSTACK_API_TO
 const betterStackStatusPageIdEnv = Config.option(Config.String("BETTERSTACK_STATUS_PAGE_ID"));
 const opsWebhookUrlEnv = Config.option(Config.Redacted("JUNKYARD_OPS_WEBHOOK_URL"));
 const opsWebhookSecretEnv = Config.option(Config.Redacted("JUNKYARD_OPS_WEBHOOK_SECRET"));
+const appUrlEnv = Config.option(Config.NonEmptyString("NEXT_PUBLIC_APP_URL"));
+const donorMirrorUrlEnv = Config.option(Config.NonEmptyString("DONOR_PHOTO_MIRROR_URL"));
+const donorMirrorTokenEnv = Config.option(Config.Redacted("DONOR_PHOTO_MIRROR_TOKEN"));
+const parallelOracleKeyEnv = Config.option(Config.Redacted("PARALLEL_ORACLE_KEY"));
 
 function optionalNonEmptyRedacted(
   value: Option.Option<Redacted.Redacted<string>>,
@@ -861,12 +871,17 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
       body: string,
       authorization: string,
     ) => Effect.Effect<RemoteEngineFetchSendResult>;
+    readonly photoMirror?: EnginePhotoMirror;
+    readonly photoMirrorFetch?: FetchLike;
     /** Where a save runs. */
     readonly saveCensus: SaveSourceCensus;
   },
 ) {
   const baseUrl = yield* containerUrl;
   const secret = yield* containerSecret;
+  const configuredAppUrl = yield* appUrlEnv;
+  const configuredDonorMirrorUrl = yield* donorMirrorUrlEnv;
+  const configuredDonorMirrorToken = optionalNonEmptyRedacted(yield* donorMirrorTokenEnv);
 
   if (Option.isNone(secret))
     return {
@@ -979,6 +994,29 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
 
   const withPublishLock = createPassPublishLock();
   const runSource = options?.runSource ?? runSourceDailyIngestion;
+
+  let validatedPhotoMirrorConfig: ValidatedHostEnginePhotoMirrorConfig | undefined;
+
+  if (options?.photoMirror === undefined) {
+    const photoMirrorValidation = validateHostEnginePhotoMirrorConfig({
+      mirrorUrl: Option.getOrUndefined(configuredDonorMirrorUrl),
+      mirrorToken: configuredDonorMirrorToken,
+      appOrigin: Option.getOrUndefined(configuredAppUrl),
+    });
+
+    if (photoMirrorValidation.status === "configured") {
+      validatedPhotoMirrorConfig = photoMirrorValidation.config;
+    } else if (photoMirrorValidation.status === "invalid") {
+      yield* Effect.logWarning(
+        `Photo mirror configuration is invalid; continuing crawl pass without photo mirroring: ${photoMirrorValidation.message}`,
+        {
+          day: params.day,
+          hasMirrorUrl: Option.isSome(configuredDonorMirrorUrl),
+          hasAppUrl: Option.isSome(configuredAppUrl),
+        },
+      );
+    }
+  }
 
   const emptyLaneResults: readonly (readonly SourceRunOutcome[])[] = [];
 
@@ -1109,10 +1147,26 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                               : undefined
                           : undefined;
 
+                      const downloadTransport =
+                        engineSource.transport === "proxy" ? proxyAdapter : httpAdapter;
+
+                      const photoMirror =
+                        options?.photoMirror ??
+                        (validatedPhotoMirrorConfig !== undefined
+                          ? createHostEnginePhotoMirror({
+                              ...validatedPhotoMirrorConfig,
+                              ...(downloadTransport !== undefined
+                                ? { downloadTransport }
+                                : undefined),
+                              fetchImpl: options?.photoMirrorFetch,
+                            })
+                          : undefined);
+
                       return createUnifiedEngineChunkRunner({
                         registered: engineSource,
                         bucket: engineBucket,
                         transports,
+                        ...(photoMirror !== undefined ? { photoMirror } : undefined),
                         ...(warmContainer !== undefined ? { warmContainer } : undefined),
                         loadPriorRun: () =>
                           loadEnginePriorRunSnapshot(source).pipe(
@@ -1341,15 +1395,19 @@ export const bindDailyIngestionHttpRunner = <R>(
 export const dailyIngestionProps = Effect.gen(function* () {
   const stageConfig = yield* resolveIngestionStage;
   const workerUrl = yield* stageWorkerUrl(stageConfig);
-  const env: Record<string, string> = {};
+  const env: Record<string, string | Redacted.Redacted<string>> = {};
   const op = yield* operatorKey;
   const url = yield* containerUrl;
   const sec = yield* containerSecret;
   const enabled = yield* enabledSourcesEnv;
   const autonomous = yield* autonomousSourcesEnv;
   const recordingSources = yield* recordingSourcesEnv;
+  const appUrl = yield* appUrlEnv;
+  const donorMirrorUrl = yield* donorMirrorUrlEnv;
+  const donorMirrorToken = yield* parallelOracleKeyEnv;
 
   env.INGESTION_WORKER_URL = workerUrl;
+  env.NEXT_PUBLIC_APP_URL = Option.getOrElse(appUrl, () => DEFAULT_PHOTO_APP_ORIGIN);
 
   if (Option.isSome(op)) env.INGESTION_OPERATOR_KEY = Redacted.value(op.value);
 
@@ -1381,6 +1439,19 @@ export const dailyIngestionProps = Effect.gen(function* () {
       env.JUNKYARD_OPS_WEBHOOK_URL = opsUrl;
       env.JUNKYARD_OPS_WEBHOOK_SECRET = opsSecret;
     }
+
+    if (
+      Option.isSome(donorMirrorToken) &&
+      optionalNonEmptyRedacted(donorMirrorToken) !== undefined
+    ) {
+      env.DONOR_PHOTO_MIRROR_TOKEN = donorMirrorToken.value;
+      // Workers cannot fetch same-account *.workers.dev URLs (Error 1042);
+      // route through the public Worker route (100:: AAAA placeholder in
+      // alchemy.dns.ts) with global_fetch_strictly_public.
+      env.DONOR_PHOTO_MIRROR_URL = Option.getOrElse(donorMirrorUrl, () =>
+        Option.getOrElse(appUrl, () => DEFAULT_PHOTO_APP_ORIGIN),
+      );
+    }
   }
 
   return {
@@ -1388,7 +1459,10 @@ export const dailyIngestionProps = Effect.gen(function* () {
     main: import.meta.url,
     build: workerBuild,
     workersDev: true,
-    compatibility: { date: "2026-09-08", flags: ["nodejs_compat" as const] },
+    compatibility: {
+      date: "2026-09-08",
+      flags: ["nodejs_compat" as const, "global_fetch_strictly_public" as const],
+    },
     limits: { cpuMs: 300_000 },
     ...(stageConfig.cronEnabled ? undefined : { crons: [] }),
     env,
