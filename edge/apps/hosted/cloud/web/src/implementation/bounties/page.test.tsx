@@ -770,6 +770,34 @@ test("only a held payment can be confirmed, once the part can have arrived", () 
   expect(renderAs({ isBuyer: true, ...refunded })).toContain("Your $135 was refunded");
 });
 
+test("the buyer stops seeing cars once an offer is accepted, and the puller once the part is pulled", () => {
+  const shows = (bounty: Parameters<typeof renderAs>[0]) => renderAs(bounty).includes("View cars");
+
+  expect(shows({ status: "open", isBuyer: true })).toBe(true);
+  expect(shows({ status: "claimed", isBuyer: true })).toBe(false);
+  expect(shows({ status: "claimed", isClaimedPuller: true })).toBe(true);
+  expect(shows({ status: "pulled", isClaimedPuller: true })).toBe(false);
+});
+
+test("a shipped part shows tracking and confirming before the photo", () => {
+  const html = renderAs({
+    status: "shipped",
+    isBuyer: true,
+    escrowStatus: "funded_held",
+    claimedByName: "Sam P.",
+    proofPhotoUrl: "/api/inventory-photos/x",
+    shippingCarrier: "UPS",
+    trackingNumber: "1Z999AA10123456784",
+  });
+
+  const order = ["UPS tracking number", "Confirm delivery", "Photo from Sam P."].map((text) =>
+    html.indexOf(text),
+  );
+
+  expect(order).not.toContain(-1);
+  expect(order).toEqual(order.toSorted((a, b) => a - b));
+});
+
 test("offers explain paying here only where paying is switched on", () => {
   const offer = {
     id: "o-1",
@@ -803,5 +831,7 @@ test("offers explain paying here only where paying is switched on", () => {
 
   expect(page(true)).toContain("we hold the money");
   expect(page(true)).toContain("Only then is your puller paid");
+  expect(page(true)).toContain("Shipping included");
+  expect(page(true)).toContain("Ready in about 2 days");
   expect(page(false)).not.toContain("we hold the money");
 });

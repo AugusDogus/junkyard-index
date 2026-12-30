@@ -4,9 +4,10 @@ import type {
   DeliveryMethod,
   ShipToAddress,
 } from "@junkyard-index/hosted-cloud-web/bounties";
-import { Check, Copy, Loader2, Mail, MessageSquare, Phone } from "lucide-react";
+import { Loader2, Mail, MessageSquare, Phone } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { loadBountyHandoff } from "./client.ts";
+import { CopyButton } from "./copy-button.tsx";
 
 /** Session recordings blank out marked text, and click tracking skips it. */
 const MASKED = { "data-ph-mask": "" } as const;
@@ -24,63 +25,6 @@ export function addressLines(shipTo: ShipToAddress): readonly string[] {
     ...(shipTo.line2 === null ? [] : [shipTo.line2]),
     `${shipTo.city}, ${shipTo.state} ${shipTo.postalCode}`,
   ];
-}
-
-const COPY_STATUS = {
-  idle: "",
-  copied: "Address copied",
-  failed: "Your browser blocked copying. The address is selected, so you can copy it yourself.",
-} as const;
-
-function CopyAddress({
-  text,
-  selectAddress,
-}: {
-  readonly text: string;
-  readonly selectAddress: () => void;
-}) {
-  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(
-    () => () => {
-      if (timer.current !== null) clearTimeout(timer.current);
-    },
-    [],
-  );
-
-  const copy = async () => {
-    if (timer.current !== null) clearTimeout(timer.current);
-
-    try {
-      await navigator.clipboard.writeText(text);
-      setState("copied");
-      timer.current = setTimeout(() => setState("idle"), 2000);
-    } catch {
-      selectAddress();
-      setState("failed");
-    }
-  };
-
-  return (
-    <>
-      <button
-        type="button"
-        className="bounties-btn bounties-btn-touch handoff-copy"
-        onClick={() => void copy()}
-      >
-        {state === "copied" ? (
-          <Check aria-hidden="true" className="size-4" />
-        ) : (
-          <Copy aria-hidden="true" className="size-4" />
-        )}
-        {state === "copied" ? "Copied" : "Copy address"}
-      </button>
-      <span role="status" className={state === "failed" ? "handoff-note" : "sr-only"}>
-        {COPY_STATUS[state]}
-      </span>
-    </>
-  );
 }
 
 function EmailLink({ name, email }: { readonly name: string; readonly email: string }) {
@@ -154,9 +98,11 @@ function Address({
         ))}
       </address>
       {copyable && (
-        <CopyAddress
+        <CopyButton
           text={lines.join("\n")}
-          selectAddress={() => {
+          label="Copy address"
+          what="address"
+          selectText={() => {
             if (ref.current) window.getSelection()?.selectAllChildren(ref.current);
           }}
         />
