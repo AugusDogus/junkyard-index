@@ -36,11 +36,81 @@ import {
   type TransportRawResponse,
   type TransportRegistry,
 } from "@junkyard-index/crawlers/engine/transport";
+import { AERO_SOURCE } from "@junkyard-index/crawlers/sources/aero";
+import { ALLN1_SOURCE } from "@junkyard-index/crawlers/sources/alln1";
 import { ALSHNED_SOURCE } from "@junkyard-index/crawlers/sources/alshned";
+import { APLUS_SOURCE } from "@junkyard-index/crawlers/sources/aplus";
+import { ARMY_SOURCE } from "@junkyard-index/crawlers/sources/army";
+import { AVIATION_SOURCE } from "@junkyard-index/crawlers/sources/aviation";
+import { AWAP_SOURCE } from "@junkyard-index/crawlers/sources/awap";
+import { BIGTRUCKPAGE_SOURCE } from "@junkyard-index/crawlers/sources/bigtruckpage";
+import { BUDGET_SOURCE } from "@junkyard-index/crawlers/sources/budget";
+import { BYOT_SOURCE } from "@junkyard-index/crawlers/sources/byot";
 import { CALTON_SOURCE } from "@junkyard-index/crawlers/sources/calton";
+import { CARS4PARTS_SOURCE } from "@junkyard-index/crawlers/sources/cars4parts";
+import { CARSANDPARTS_SOURCE } from "@junkyard-index/crawlers/sources/carsandparts";
+import { CENTRAL_SOURCE } from "@junkyard-index/crawlers/sources/central";
+import { CFPICKANDPAY_SOURCE } from "@junkyard-index/crawlers/sources/cfpickandpay";
+import { CHASENCARS_SOURCE } from "@junkyard-index/crawlers/sources/chasencars";
+import { COUTU_SOURCE } from "@junkyard-index/crawlers/sources/coutu";
+import { CSTRUCK_SOURCE } from "@junkyard-index/crawlers/sources/cstruck";
+import { DENTON_SOURCE } from "@junkyard-index/crawlers/sources/denton";
+import { DUTCHERS_SOURCE } from "@junkyard-index/crawlers/sources/dutchers";
+import { EWEPULLET_SOURCE } from "@junkyard-index/crawlers/sources/ewepullet";
+import { FENIX_SOURCE } from "@junkyard-index/crawlers/sources/fenix";
+import { GRANDPAJOHNS_SOURCE } from "@junkyard-index/crawlers/sources/grandpajohns";
+import { HAGERMAN_SOURCE } from "@junkyard-index/crawlers/sources/hagerman";
+import { HARRYS_SOURCE } from "@junkyard-index/crawlers/sources/harrys";
+import { HAWAIIPARTS_SOURCE } from "@junkyard-index/crawlers/sources/hawaiiparts";
+import { HEAVYTRUCKPARTS_SOURCE } from "@junkyard-index/crawlers/sources/heavytruckparts";
+import { IDIPULL_SOURCE } from "@junkyard-index/crawlers/sources/idipull";
+import { IMPORTAPART_SOURCE } from "@junkyard-index/crawlers/sources/importapart";
+import { INDIANRIVER_SOURCE } from "@junkyard-index/crawlers/sources/indianriver";
+import { IPULLUPULL_SOURCE } from "@junkyard-index/crawlers/sources/ipullupull";
+import { IPULLUPULLCA_SOURCE } from "@junkyard-index/crawlers/sources/ipullupullca";
+import { JANDJ_SOURCE } from "@junkyard-index/crawlers/sources/jandj";
+import { JIMSIMPORT_SOURCE } from "@junkyard-index/crawlers/sources/jimsimport";
 import { JOLIET_SOURCE } from "@junkyard-index/crawlers/sources/joliet";
+import { KANDR_SOURCE } from "@junkyard-index/crawlers/sources/kandr";
+import { KODAK_SOURCE } from "@junkyard-index/crawlers/sources/kodak";
+import { LITTLETON_SOURCE } from "@junkyard-index/crawlers/sources/littleton";
+import { LOMOCA_SOURCE } from "@junkyard-index/crawlers/sources/lomoca";
+import { LONESTARIMPORTS_SOURCE } from "@junkyard-index/crawlers/sources/lonestarimports";
+import { LUCKYSELFSERVE_SOURCE } from "@junkyard-index/crawlers/sources/luckyselfserve";
+import { MCCAULEY_SOURCE } from "@junkyard-index/crawlers/sources/mccauley";
+import { MEEKS_SOURCE } from "@junkyard-index/crawlers/sources/meeks";
+import { MIDWAY_SOURCE } from "@junkyard-index/crawlers/sources/midway";
+import { MILLERSTOWN_SOURCE } from "@junkyard-index/crawlers/sources/millerstown";
+import { MODERNMUSCLE_SOURCE } from "@junkyard-index/crawlers/sources/modernmuscle";
+import { NVPAP_SOURCE } from "@junkyard-index/crawlers/sources/nvpap";
+import { OEM_SOURCE } from "@junkyard-index/crawlers/sources/oem";
+import { OEMGARAGE_SOURCE } from "@junkyard-index/crawlers/sources/oemgarage";
+import { PARTSGALORE_SOURCE } from "@junkyard-index/crawlers/sources/partsgalore";
 import { PAULTHIN_SOURCE } from "@junkyard-index/crawlers/sources/paulthin";
+import { PICKAPARTVA_SOURCE } from "@junkyard-index/crawlers/sources/pickapartva";
+import { PICKERS_SOURCE } from "@junkyard-index/crawlers/sources/pickers";
+import { PICKNPULLSA_SOURCE } from "@junkyard-index/crawlers/sources/picknpullsa";
+import { PIPES_SOURCE } from "@junkyard-index/crawlers/sources/pipes";
+import { PONTIAC_SOURCE } from "@junkyard-index/crawlers/sources/pontiac";
+import { PRATT_SOURCE } from "@junkyard-index/crawlers/sources/pratt";
+import { PULLSAVEWA_SOURCE } from "@junkyard-index/crawlers/sources/pullsavewa";
+import { RIGHTWAY_SOURCE } from "@junkyard-index/crawlers/sources/rightway";
+import { RIVERVALLEY_SOURCE } from "@junkyard-index/crawlers/sources/rivervalley";
+import { RMMDTP_SOURCE } from "@junkyard-index/crawlers/sources/rmmdtp";
+import { ROHNER_SOURCE } from "@junkyard-index/crawlers/sources/rohner";
+import { ROUTE34_SOURCE } from "@junkyard-index/crawlers/sources/route34";
+import { RTP_SOURCE } from "@junkyard-index/crawlers/sources/rtp";
 import { RUSTYHOOK_SOURCE } from "@junkyard-index/crawlers/sources/rustyhook";
+import { SANDW_SOURCE } from "@junkyard-index/crawlers/sources/sandw";
+import { SCOTTS_SOURCE } from "@junkyard-index/crawlers/sources/scotts";
+import { SPARTAN_SOURCE } from "@junkyard-index/crawlers/sources/spartan";
+import { SPEEDYS_SOURCE } from "@junkyard-index/crawlers/sources/speedys";
+import { STANDARDUPIC_SOURCE } from "@junkyard-index/crawlers/sources/standardupic";
+import { TRITOWN_SOURCE } from "@junkyard-index/crawlers/sources/tritown";
+import { UPULLITWA_SOURCE } from "@junkyard-index/crawlers/sources/upullitwa";
+import { UWRENCH_SOURCE } from "@junkyard-index/crawlers/sources/uwrench";
+import { WELLER_SOURCE } from "@junkyard-index/crawlers/sources/weller";
+import { WHITEBRADSTREET_SOURCE } from "@junkyard-index/crawlers/sources/whitebradstreet";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Cause, Clock, Effect, Option, Schema } from "effect";
 import type {
@@ -76,11 +146,102 @@ function isCorruptOrMissingPartStoreError(err: PartStoreError): boolean {
  * existing legacy ingestion path untouched.
  */
 export const UNIFIED_ENGINE_LIVE_SOURCES = [
+  // Existing live baseline (5)
   "joliet",
   "alshned",
   "rustyhook",
   "calton",
   "paulthin",
+
+  // HTTP Worker batch: Shopify (6)
+  "carsandparts",
+  "hawaiiparts",
+  "jandj",
+  "modernmuscle",
+  "oemgarage",
+  "spartan",
+
+  // HTTP Worker batch: HeavyTruckParts & TruckPartsInventory (6)
+  "heavytruckparts",
+  "dutchers",
+  "cstruck",
+  "whitebradstreet",
+  "rivervalley",
+  "rmmdtp",
+
+  // HTTP Worker batch: HTML Table (11)
+  "aero",
+  "idipull",
+  "meeks",
+  "chasencars",
+  "cfpickandpay",
+  "route34",
+  "budget",
+  "harrys",
+  "picknpullsa",
+  "pullsavewa",
+  "partsgalore",
+
+  // HTTP Worker batch: URG Self-Service (6)
+  "alln1",
+  "grandpajohns",
+  "midway",
+  "pickapartva",
+  "upullitwa",
+  "ewepullet",
+
+  // HTTP Worker batch: WordPress (12)
+  "weller",
+  "luckyselfserve",
+  "cars4parts",
+  "tritown",
+  "nvpap",
+  "lomoca",
+  "rightway",
+  "indianriver",
+  "rohner",
+  "hagerman",
+  "army",
+  "rtp",
+
+  // HTTP Worker batch: CSV, Custom HTML, Detail-Page, and PDF (13)
+  "ipullupull",
+  "ipullupullca",
+  "standardupic",
+  "fenix",
+  "mccauley",
+  "awap",
+  "kodak",
+  "speedys",
+  "kandr",
+  "coutu",
+  "bigtruckpage",
+  "millerstown",
+  "importapart",
+
+  // HTTP Worker batch: JSON / REST (4)
+  "byot",
+  "pontiac",
+  "sandw",
+  "lonestarimports",
+
+  // HTTP Worker batch: URG Make/Model HTTP (4)
+  "aplus",
+  "denton",
+  "oem",
+  "pratt",
+
+  // Proxy Container batch: VinPlus Proxy (4)
+  "pickers",
+  "littleton",
+  "pipes",
+  "uwrench",
+
+  // Proxy Container batch: URG Make/Model Proxy (4)
+  "aviation",
+  "central",
+  "jimsimport",
+  "scotts",
 ] as const satisfies readonly IngestionSource[];
 
 export type UnifiedEngineLiveSource = (typeof UNIFIED_ENGINE_LIVE_SOURCES)[number];
@@ -117,6 +278,76 @@ const UNIFIED_ENGINE_SOURCE_REGISTRY: Readonly<
   rustyhook: registerEngineSource(RUSTYHOOK_SOURCE),
   calton: registerEngineSource(CALTON_SOURCE),
   paulthin: registerEngineSource(PAULTHIN_SOURCE),
+  carsandparts: registerEngineSource(CARSANDPARTS_SOURCE),
+  hawaiiparts: registerEngineSource(HAWAIIPARTS_SOURCE),
+  jandj: registerEngineSource(JANDJ_SOURCE),
+  modernmuscle: registerEngineSource(MODERNMUSCLE_SOURCE),
+  oemgarage: registerEngineSource(OEMGARAGE_SOURCE),
+  spartan: registerEngineSource(SPARTAN_SOURCE),
+  heavytruckparts: registerEngineSource(HEAVYTRUCKPARTS_SOURCE),
+  dutchers: registerEngineSource(DUTCHERS_SOURCE),
+  cstruck: registerEngineSource(CSTRUCK_SOURCE),
+  whitebradstreet: registerEngineSource(WHITEBRADSTREET_SOURCE),
+  rivervalley: registerEngineSource(RIVERVALLEY_SOURCE),
+  rmmdtp: registerEngineSource(RMMDTP_SOURCE),
+  aero: registerEngineSource(AERO_SOURCE),
+  idipull: registerEngineSource(IDIPULL_SOURCE),
+  meeks: registerEngineSource(MEEKS_SOURCE),
+  chasencars: registerEngineSource(CHASENCARS_SOURCE),
+  cfpickandpay: registerEngineSource(CFPICKANDPAY_SOURCE),
+  route34: registerEngineSource(ROUTE34_SOURCE),
+  budget: registerEngineSource(BUDGET_SOURCE),
+  harrys: registerEngineSource(HARRYS_SOURCE),
+  picknpullsa: registerEngineSource(PICKNPULLSA_SOURCE),
+  pullsavewa: registerEngineSource(PULLSAVEWA_SOURCE),
+  partsgalore: registerEngineSource(PARTSGALORE_SOURCE),
+  alln1: registerEngineSource(ALLN1_SOURCE),
+  grandpajohns: registerEngineSource(GRANDPAJOHNS_SOURCE),
+  midway: registerEngineSource(MIDWAY_SOURCE),
+  pickapartva: registerEngineSource(PICKAPARTVA_SOURCE),
+  upullitwa: registerEngineSource(UPULLITWA_SOURCE),
+  ewepullet: registerEngineSource(EWEPULLET_SOURCE),
+  weller: registerEngineSource(WELLER_SOURCE),
+  luckyselfserve: registerEngineSource(LUCKYSELFSERVE_SOURCE),
+  cars4parts: registerEngineSource(CARS4PARTS_SOURCE),
+  tritown: registerEngineSource(TRITOWN_SOURCE),
+  nvpap: registerEngineSource(NVPAP_SOURCE),
+  lomoca: registerEngineSource(LOMOCA_SOURCE),
+  rightway: registerEngineSource(RIGHTWAY_SOURCE),
+  indianriver: registerEngineSource(INDIANRIVER_SOURCE),
+  rohner: registerEngineSource(ROHNER_SOURCE),
+  hagerman: registerEngineSource(HAGERMAN_SOURCE),
+  army: registerEngineSource(ARMY_SOURCE),
+  rtp: registerEngineSource(RTP_SOURCE),
+  ipullupull: registerEngineSource(IPULLUPULL_SOURCE),
+  ipullupullca: registerEngineSource(IPULLUPULLCA_SOURCE),
+  standardupic: registerEngineSource(STANDARDUPIC_SOURCE),
+  fenix: registerEngineSource(FENIX_SOURCE),
+  mccauley: registerEngineSource(MCCAULEY_SOURCE),
+  awap: registerEngineSource(AWAP_SOURCE),
+  kodak: registerEngineSource(KODAK_SOURCE),
+  speedys: registerEngineSource(SPEEDYS_SOURCE),
+  kandr: registerEngineSource(KANDR_SOURCE),
+  coutu: registerEngineSource(COUTU_SOURCE),
+  bigtruckpage: registerEngineSource(BIGTRUCKPAGE_SOURCE),
+  millerstown: registerEngineSource(MILLERSTOWN_SOURCE),
+  importapart: registerEngineSource(IMPORTAPART_SOURCE),
+  byot: registerEngineSource(BYOT_SOURCE),
+  pontiac: registerEngineSource(PONTIAC_SOURCE),
+  sandw: registerEngineSource(SANDW_SOURCE),
+  lonestarimports: registerEngineSource(LONESTARIMPORTS_SOURCE),
+  aplus: registerEngineSource(APLUS_SOURCE),
+  denton: registerEngineSource(DENTON_SOURCE),
+  oem: registerEngineSource(OEM_SOURCE),
+  pratt: registerEngineSource(PRATT_SOURCE),
+  pickers: registerEngineSource(PICKERS_SOURCE),
+  littleton: registerEngineSource(LITTLETON_SOURCE),
+  pipes: registerEngineSource(PIPES_SOURCE),
+  uwrench: registerEngineSource(UWRENCH_SOURCE),
+  aviation: registerEngineSource(AVIATION_SOURCE),
+  central: registerEngineSource(CENTRAL_SOURCE),
+  jimsimport: registerEngineSource(JIMSIMPORT_SOURCE),
+  scotts: registerEngineSource(SCOTTS_SOURCE),
 };
 
 export function isUnifiedEngineLiveSource(
@@ -337,10 +568,25 @@ const decodeEngineFetchWireResponse = Schema.decodeUnknownOption(
   Schema.fromJsonString(EngineFetchWireResponseSchema),
 );
 
-function decodeWireBody(body: string, encoding: "utf8" | "base64" | undefined): string {
-  if (encoding !== "base64") return body;
+interface DecodedWireBody {
+  readonly text: string;
+  readonly rawBytes?: Uint8Array | undefined;
+}
 
-  return Buffer.from(body, "base64").toString("latin1");
+function decodeWireBody(
+  body: string,
+  encoding: "utf8" | "base64" | undefined,
+  binaryBody: boolean | undefined,
+): DecodedWireBody {
+  if (encoding !== "base64") return { text: body };
+
+  const buf = Buffer.from(body, "base64");
+  const rawBytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+
+  return {
+    text: binaryBody === true ? "" : buf.toString("latin1"),
+    rawBytes,
+  };
 }
 
 /**
@@ -398,6 +644,10 @@ export function createRemoteEngineFetchAdapter(
           ...(req.allowCrossHostRedirect !== undefined
             ? { allowCrossHostRedirect: req.allowCrossHostRedirect }
             : undefined),
+          ...(req.allowedStatuses !== undefined
+            ? { allowedStatuses: [...req.allowedStatuses] }
+            : undefined),
+          ...(req.binaryBody === true ? { binaryBody: true } : undefined),
           ...(sessionId !== undefined ? { sessionId } : undefined),
         });
 
@@ -488,7 +738,7 @@ export function createRemoteEngineFetchAdapter(
           }
         }
 
-        const decodedBody = decodeWireBody(payload.body, payload.bodyEncoding);
+        const decodedBody = decodeWireBody(payload.body, payload.bodyEncoding, req.binaryBody);
 
         if (req.streamBody === true) {
           return {
@@ -499,7 +749,7 @@ export function createRemoteEngineFetchAdapter(
             body: "",
             bytes: 0,
             ...(payload.truncated !== undefined ? { truncated: payload.truncated } : undefined),
-            bodyStream: createTextBodyStream(decodedBody, payload.bytes),
+            bodyStream: createTextBodyStream(decodedBody.text, payload.bytes),
           } satisfies TransportRawResponse;
         }
 
@@ -508,7 +758,8 @@ export function createRemoteEngineFetchAdapter(
           finalUrl: payload.finalUrl,
           headers: payload.headers,
           ...(payload.setCookies !== undefined ? { setCookies: payload.setCookies } : undefined),
-          body: decodedBody,
+          body: decodedBody.text,
+          ...(decodedBody.rawBytes !== undefined ? { rawBytes: decodedBody.rawBytes } : undefined),
           bytes: payload.bytes,
           ...(payload.truncated !== undefined ? { truncated: payload.truncated } : undefined),
         } satisfies TransportRawResponse;
