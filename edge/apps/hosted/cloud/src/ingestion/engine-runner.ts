@@ -112,7 +112,7 @@ import { UWRENCH_SOURCE } from "@junkyard-index/crawlers/sources/uwrench";
 import { WELLER_SOURCE } from "@junkyard-index/crawlers/sources/weller";
 import { WHITEBRADSTREET_SOURCE } from "@junkyard-index/crawlers/sources/whitebradstreet";
 import { IngestionSource } from "@junkyard-index/inventory/source";
-import { Cause, Clock, Effect, Option, Schema } from "effect";
+import { Cause, Clock, Effect, Exit, Option, Schema } from "effect";
 import type {
   CensusKeptVehicle,
   CensusKeptYard,
@@ -122,6 +122,11 @@ import type {
 import { ChunkRunnerError, type ChunkRunner } from "./container-client.ts";
 import type { ChunkResponse, ChunkYardIssue } from "./contracts.ts";
 import { deleteBucketKeys, type HandoffBucket } from "./handoff-store.ts";
+import {
+  createEngineChunkRecorder,
+  wrapTransportsWithRecorder,
+  type EngineChunkRecordingOptions,
+} from "./engine-recordings.ts";
 
 const ENGINE_PARTS_R2_PREFIX = "engine-parts";
 const MIN_REMOTE_TIMEOUT_MS = 1_000;
@@ -921,6 +926,7 @@ export interface UnifiedEngineChunkRunnerOptions {
   readonly containerWarmupTimeoutMs?: number | undefined;
   readonly now?: (() => number) | undefined;
   readonly sleep?: ((ms: number) => Effect.Effect<void>) | undefined;
+  readonly recording?: EngineChunkRecordingOptions | undefined;
 }
 
 /**
@@ -1041,6 +1047,26 @@ export function createUnifiedEngineChunkRunner(
 
         let partStore = createR2EnginePartStore(options.bucket, scope);
 
+        const chunkRecorder =
+          request.recording?.enabled === true && request.smoke !== true
+            ? createEngineChunkRecorder({
+                source: request.source,
+                day: request.day,
+                runId: request.runId,
+                chunkSeq: request.recording.chunkSeq,
+                ...(options.recording !== undefined ? options.recording : undefined),
+              })
+            : null;
+
+        const effectiveTransports =
+          chunkRecorder !== null
+            ? wrapTransportsWithRecorder(
+                options.transports,
+                chunkRecorder,
+                options.now ?? (() => Date.now()),
+              )
+            : options.transports;
+
         const mapEngineError = (err: LimitOverrideError | PartStoreError) => {
           const isTransientPartStore =
             err instanceof PartStoreError && (err.operation === "get" || err.operation === "put");
@@ -1062,13 +1088,13 @@ export function createUnifiedEngineChunkRunner(
             runId: runIdToUse,
             cursor: cursorToResume,
             partStore: storeToUse,
-            transports: options.transports,
+            transports: effectiveTransports,
             priorState: priorRun,
             now: options.now,
             sleep: options.sleep,
           });
 
-        const outcome = yield* runAttempt(priorEnvelope, engineRunId, partStore).pipe(
+        const rawAttempt = runAttempt(priorEnvelope, engineRunId, partStore).pipe(
           Effect.catchIf(
             (err): err is PartStoreError =>
               priorEnvelope !== null &&
@@ -1096,6 +1122,37 @@ export function createUnifiedEngineChunkRunner(
           ),
           Effect.mapError(mapEngineError),
         );
+
+        const outcome = yield* chunkRecorder !== null
+          ? rawAttempt.pipe(
+              Effect.onExit((exit) =>
+                Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
+                  ? Effect.sync(() => {
+                      chunkRecorder.release();
+                    })
+                  : chunkRecorder.flush(options.bucket).pipe(
+                      Effect.catchCause((cause) =>
+                        Effect.logWarning(
+                          "Unexpected unified engine page recording flush failure",
+                          {
+                            source: request.source,
+                            day: request.day,
+                            runId: request.runId,
+                            chunkSeq: request.recording?.chunkSeq ?? 1,
+                            cause: Cause.pretty(cause).slice(0, 300),
+                          },
+                        ),
+                      ),
+                      Effect.ensuring(
+                        Effect.sync(() => {
+                          chunkRecorder.release();
+                        }),
+                      ),
+                      Effect.asVoid,
+                    ),
+              ),
+            )
+          : rawAttempt;
 
         const finishedAtMs = yield* Clock.currentTimeMillis;
         const elapsedMs = Math.max(0, finishedAtMs - startedAtMs);

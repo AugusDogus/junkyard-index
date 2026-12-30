@@ -7,6 +7,19 @@ export const MAX_RECORDING_UPLOAD_BYTES = 16 * 1024 * 1024;
 const RECORDING_CHUNK_KEY_RE =
   /^recordings\/v1\/\d{4}-\d{2}-\d{2}\/[a-z0-9-]+\/[A-Za-z0-9._-]+\/chunk-\d+\.rec$/u;
 
+export function buildRecordingChunkKey(meta: {
+  readonly day: string;
+  readonly source: IngestionSource;
+  readonly runId: string;
+  readonly chunkSeq: number;
+}): string {
+  const safeRun = meta.runId.replace(/[^A-Za-z0-9._-]/gu, "_").slice(0, 128) || "run";
+  const normalizedSeq = Number.isFinite(meta.chunkSeq) ? Math.max(1, Math.floor(meta.chunkSeq)) : 1;
+  const seq = String(normalizedSeq).padStart(4, "0");
+
+  return `recordings/v1/${meta.day}/${meta.source}/${safeRun}/chunk-${seq}.rec`;
+}
+
 export function parseRecordingSources(raw: string | undefined): ReadonlySet<IngestionSource> {
   const trimmed = raw?.trim();
 
