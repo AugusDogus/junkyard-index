@@ -47,6 +47,11 @@ Reads the eight URG yards that sit behind a Cloudflare check (tenants with
   it when the reply arrives. A row left with a length is a lost reply: it counts
   as spend, and three in a UTC day stop all eight yards until the next. Any lost
   URG chunk counts, also one that read other yards.
+- That row is written before and after each URG chunk, and R2 takes about one
+  write a second to one object. A refused write waits 1.1 seconds and is tried up
+  to three more times, about seven minutes over a night. If the ledger still
+  cannot be read or saved, the chunk runs without Kernel: these yards fail that
+  read, and the other URG yards go on.
 - Replacements and stops are zero-length rows in the Kernel ledger
   (`kernel-usage/v1/urgiis/<month>.json` in R2, ids `kernel-yards:replaced:` and
   `kernel-yards:stopped:`), so a restarted container cannot start over. To let a

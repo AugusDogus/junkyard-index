@@ -73,6 +73,8 @@ async function night(options: {
   readonly tenants: readonly UrgiisTenant[];
   readonly site?: Site;
   readonly spent?: (chunk: number) => string | null;
+  /** The Worker could not read or save the ledger. */
+  readonly ledgerDown?: boolean;
   /** Chunks read through a stand-in for the Boat reader instead. */
   readonly boat?: (chunk: number) => boolean;
   readonly store?: IngestionSnapshotStore;
@@ -153,7 +155,9 @@ async function night(options: {
         ? Effect.yieldNow()
         : real.sleep(duration),
   };
-  const ledger = KernelUsageStoreContext.inMemory();
+  const ledger = options.ledgerDown
+    ? KernelUsageStoreContext.unreadable("R2 is down")
+    : KernelUsageStoreContext.inMemory();
   const state = KernelYardState.create();
   const vehicles: CanonicalVehicle[] = [];
   let cursor = UrgiisRunCursor.initial(tenants);
@@ -333,6 +337,17 @@ test("a cap reached midway stops the Kernel yards whole, and the healthy yards f
   expect(Object.keys(out.blocked).sort()).toEqual(BLOCKED);
   // Nothing of a half-read yard is handed over.
   expect(BLOCKED.flatMap(out.cars)).toEqual([]);
+});
+
+test("a ledger that is down all night stops only the Kernel yards", async () => {
+  const out = await night({
+    tenants: yards(...BLOCKED, ...HEALTHY),
+    ledgerDown: true,
+  });
+  expect(out.accepted).toEqual(all(HEALTHY));
+  expect(Object.keys(out.blocked).sort()).toEqual(BLOCKED);
+  expect(out.browsers).toBe(0);
+  expect(out.longestWait).toBe(0);
 });
 
 test("a yard whose check comes back midway is blocked whole after one new browser", async () => {

@@ -39,6 +39,7 @@ import {
   clearProgressCheckpoint,
   type HandoffBucket,
   type HandoffSnapshot,
+  type KernelUsageLedgerReadResult,
   type ProgressCheckpoint,
   type ProgressCheckpointReadResult,
   readProgressCheckpoint,
@@ -5695,10 +5696,14 @@ test("a URG chunk is reserved in the Kernel ledger first, and a lost reply leave
       const run = (
         runId: string,
         reply: { readonly status: number; readonly message: string } | "paused",
-        reserve: Effect.Effect<void, string> = Effect.void,
+        ledgerStore: {
+          readonly load?: Effect.Effect<KernelUsageLedgerReadResult>;
+          readonly reserve?: Effect.Effect<void, string>;
+        } = {},
       ) =>
         Effect.gen(function* () {
           const events: string[] = [];
+          const contexts: unknown[] = [];
           const ledger = new Map<string, KernelUsageEvent>();
           const save = (row: KernelUsageEvent) => ledger.set(row.id, { ...row });
 
@@ -5708,9 +5713,9 @@ test("a URG chunk is reserved in the Kernel ledger first, and a lost reply leave
             runId,
             maxChunks: 1,
             kernelUsageStore: {
-              load: () => Effect.succeed({ status: "missing" as const }),
+              load: () => ledgerStore.load ?? Effect.succeed({ status: "missing" as const }),
               reserve: (_source, _month, row) =>
-                reserve.pipe(
+                (ledgerStore.reserve ?? Effect.void).pipe(
                   Effect.andThen(
                     Effect.sync(() => {
                       events.push("reserve");
@@ -5727,8 +5732,7 @@ test("a URG chunk is reserved in the Kernel ledger first, and a lost reply leave
             runner: {
               runChunk: (request) => {
                 events.push("chunk");
-                // The chunk must not mistake its own row for a lost one.
-                expect(request).toMatchObject({ sourceContext: { kernelUsage: [] } });
+                contexts.push(request.sourceContext);
 
                 return reply === "paused"
                   ? Effect.succeed({
@@ -5755,12 +5759,19 @@ test("a URG chunk is reserved in the Kernel ledger first, and a lost reply leave
           yield* sql`DELETE FROM inventory.ingestion_source_day WHERE source = 'urgiis'`;
           const row = ledger.get(`kernel-yards:chunk:${runId}`);
 
-          return { outcome, events, billedMs: row ? (row.endedAt ?? 0) - row.startedAt : null };
+          return {
+            outcome,
+            events,
+            contexts,
+            billedMs: row ? (row.endedAt ?? 0) - row.startedAt : null,
+          };
         });
 
       const arrived = yield* run("arrived", "paused");
       expect(arrived.events).toEqual(["reserve", "chunk", "merge"]);
       expect(arrived.billedMs).toBe(0);
+      // The chunk must not mistake its own row for a lost one.
+      expect(arrived.contexts).toEqual([{ kernelUsage: [] }]);
 
       const lost = yield* run("lost", { status: 503, message: "request failed" });
       expect(lost.events).toEqual(["reserve", "chunk", "merge"]);
@@ -5773,9 +5784,22 @@ test("a URG chunk is reserved in the Kernel ledger first, and a lost reply leave
 
       expect(neverRan.billedMs).toBe(0);
 
-      const unsaved = yield* run("unsaved", "paused", Effect.fail("R2 PUT 503"));
-      expect(unsaved.events).toEqual([]);
-      expect(unsaved.outcome.status).toBe("held");
+      // A ledger that cannot be used stops Kernel for the chunk, never the chunk:
+      // most URG yards need no browser.
+      const unsaved = yield* run("unsaved", "paused", { reserve: Effect.fail("R2 PUT 429") });
+      expect(unsaved.events).toEqual(["chunk"]);
+      expect(unsaved.contexts).toEqual([
+        { kernelUsageError: expect.stringContaining("R2 PUT 429") },
+      ]);
+      expect(unsaved.outcome).toMatchObject({ ...arrived.outcome, runId: "unsaved" });
+
+      const unread = yield* run("unread", "paused", {
+        load: Effect.succeed({ status: "corrupt" as const, reason: "not JSON" }),
+      });
+
+      expect(unread.events).toEqual(["chunk"]);
+      expect(unread.contexts).toEqual([{ kernelUsageError: expect.stringContaining("not JSON") }]);
+      expect(unread.outcome).toMatchObject({ ...arrived.outcome, runId: "unread" });
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
