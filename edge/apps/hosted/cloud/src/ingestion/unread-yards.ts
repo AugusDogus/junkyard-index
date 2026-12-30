@@ -1,21 +1,25 @@
 import type { IngestionSource } from "@junkyard-index/inventory/source";
 import { RuntimeContext } from "alchemy";
-import { Cause, Effect, Option, Schema } from "effect";
+import { Cause, Effect, type Layer, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import type { OpsWebhookInput } from "../telemetry/ops-webhook.ts";
 import { URGIIS_TENANT_CODES, tenantYardCodes } from "./autonomous-coordinator.ts";
 import { type ChunkYardIssue, IngestionDay } from "./contracts.ts";
-import type { HandoffBucket } from "./handoff-store.ts";
+import { type HandoffBucket, readRunDiagnostics } from "./handoff-store.ts";
+import { parseYardIssues } from "./run-diagnostics.ts";
 
 /**
  * Tells Back Office when a yard goes quiet inside a source that still publishes.
  *
  * After a source publishes, a yard that still shows cars but has no publication
- * today was not read. A yard the run says it gave up on is reported the first
- * night; any other yard after two, because a small gap can be the supplier's.
- * One message a source and day lists them all, and one says when they are back.
+ * today was not updated. A yard the run says it gave up on (`blocked`, as URG
+ * does) is reported the first time; any other after it missed two of the source's
+ * publications, because a small gap can be the supplier's. It repeats daily, and
+ * weekly once a yard has missed seven, which is likely one that closed.
  */
-const QUIET_NIGHTS = 2;
+const QUIET_PUBLICATIONS = 2;
+const DAILY_PUBLICATIONS = 7;
+const WEEK_DAYS = 7;
 const MAX_YARDS = 40;
 
 export type UnreadYardsWebhook = Extract<
@@ -34,11 +38,13 @@ const decodeState = Schema.decodeUnknownOption(Schema.fromJsonString(State));
 const QuietYard = Schema.Struct({
   yard: Schema.NonEmptyString,
   lastRead: IngestionDay,
-  nights: Schema.Int,
+  /** The source's publications since, today's included. */
+  missed: Schema.Int,
 });
 
 /** Why the run left a yard, in the words of its own reason. The first match wins. */
 const CAUSES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/kept vehicles \(/iu, "read, but held: too many of its cars could not be confirmed"],
   [/circuit breaker tripped/iu, "not tried, because the first yards did not open"],
   [/replies of \d+ chunks were lost/iu, "lost replies"],
   [/no room for a browser/iu, "Kernel busy"],
@@ -53,6 +59,14 @@ const CAUSES: ReadonlyArray<readonly [RegExp, string]> = [
 
 export const unreadCause = (reason: string): string =>
   CAUSES.find(([pattern]) => pattern.test(reason))?.[1] ?? "read failed";
+
+/** Read, but its cars fell so far that the drop guard holds it for a day or two.
+ * `ingestion.yard_drop_preserved` has already said so. */
+const heldByDropGuard = (issue: ChunkYardIssue | undefined) =>
+  issue !== undefined && /\bdropped from \d+ to \d+ vehicles\b/iu.test(issue.reason);
+
+const daysBetween = (from: string, to: string) =>
+  Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
 
 /** A run names a URG yard by its tenant, which can hold more than one yard. */
 const yardsOfIssue = (source: IngestionSource, code: string): readonly string[] => {
@@ -75,116 +89,135 @@ const summarize = (source: string, data: Omit<UnreadYardsWebhook["data"], "summa
   return [
     ...(data.unread.length > 0
       ? [
-          `${data.unread.length} ${source} yards not read on ${data.day}: ${[...byCause]
+          `${data.total} ${source} ${data.total === 1 ? "yard" : "yards"} not updated on ${data.day}${
+            data.total > data.unread.length ? `, the first ${data.unread.length} being` : ""
+          }: ${[...byCause]
             .map(([cause, yards]) => `${list(yards)} (${cause})`)
-            .join("; ")}. They keep their cars.`,
+            .join("; ")}. The site still shows those cars.`,
         ]
       : []),
-    ...(data.back.length > 0 ? [`Read again: ${list(data.back)}.`] : []),
+    ...(data.back.length > 0 ? [`Updated again: ${list(data.back)}.`] : []),
   ].join(" ");
 };
 
-export const reportUnreadYards = Effect.fnUntraced(function* (params: {
+interface ReportParams {
   readonly source: IngestionSource;
   readonly day: typeof IngestionDay.Type;
-  readonly issues: readonly ChunkYardIssue[];
+  readonly runId: string;
   readonly bucket: HandoffBucket;
   readonly send: (input: UnreadYardsWebhook) => Effect.Effect<boolean>;
-}) {
-  const { source, day, bucket } = params;
+}
+
+const report = Effect.fnUntraced(function* ({ source, day, runId, bucket, send }: ReportParams) {
   const key = `unread-yards/v1/${source}.json`;
+  const sql = yield* SqlClient.SqlClient;
 
-  return yield* Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
+  // The source's publication index twice, then one index probe for each yard
+  // that was not published today.
+  const quiet = yield* Schema.decodeUnknownEffect(Schema.Array(QuietYard))(
+    yield* sql`WITH days AS (SELECT DISTINCT day FROM inventory.crawl_publication
+        WHERE source = ${source} AND day <= ${day}::date)
+      SELECT last.yard, last.day::text AS "lastRead",
+        (SELECT count(*) FROM days WHERE days.day > last.day)::int AS missed
+      FROM (SELECT yard, max(day) AS day FROM inventory.crawl_publication
+        WHERE source = ${source} GROUP BY yard) last
+      WHERE last.day < ${day}::date AND EXISTS (SELECT 1 FROM inventory.vehicle v
+        WHERE v.source = ${source} AND v.location_code = last.yard AND v.missing_since_at IS NULL)
+      ORDER BY last.yard`,
+  );
 
-    // One index range for the source, then one index probe for each yard that
-    // was not published today.
-    const quiet = yield* Schema.decodeUnknownEffect(Schema.Array(QuietYard))(
-      yield* sql`SELECT last.yard, last.day::text AS "lastRead", (${day}::date - last.day)::int AS nights
-        FROM (SELECT yard, max(day) AS day FROM inventory.crawl_publication
-          WHERE source = ${source} GROUP BY yard) last
-        WHERE last.day < ${day}::date AND EXISTS (SELECT 1 FROM inventory.vehicle v
-          WHERE v.source = ${source} AND v.location_code = last.yard AND v.missing_since_at IS NULL)
-        ORDER BY last.yard`,
-    );
+  const diagnostics = yield* readRunDiagnostics(bucket, day, source, runId);
 
-    const reasons = new Map(
-      params.issues.flatMap((issue) =>
-        yardsOfIssue(source, issue.code).map((yard) => [yard, issue] as const),
-      ),
-    );
+  const issues = new Map(
+    (diagnostics === null ? [] : parseYardIssues(diagnostics)).flatMap((issue) =>
+      yardsOfIssue(source, issue.code).map((yard) => [yard, issue] as const),
+    ),
+  );
 
-    const unread = quiet.flatMap(({ yard, lastRead, nights }) => {
-      const issue = reasons.get(yard);
+  const stored = yield* bucket.get(key);
+  const before = stored === null ? Option.none() : decodeState(yield* stored.text());
+  const reported = Option.isSome(before) ? before.value.reported : {};
 
-      if (issue?.disposition !== "blocked" && nights < QUIET_NIGHTS) return [];
+  const due = quiet.flatMap(({ yard, lastRead, missed }) => {
+    const issue = issues.get(yard);
+    const reportedOn = reported[yard];
 
-      return [
-        {
-          yard,
-          lastRead,
-          nights,
-          cause: issue === undefined ? "no reason recorded" : unreadCause(issue.reason),
-          reason: issue?.reason.slice(0, 240) ?? "",
-        },
-      ];
-    });
+    if (heldByDropGuard(issue)) return [];
 
-    const stored = yield* bucket.get(key);
-    const before = stored === null ? Option.none() : decodeState(yield* stored.text());
-    const reported = Option.isSome(before) ? before.value.reported : {};
-    const stillQuiet = new Set(quiet.map(({ yard }) => yard));
-    const settled = Object.keys(reported).filter((yard) => !stillQuiet.has(yard));
-
-    // The rest of `settled` shows no cars any more, so there is nothing to say.
-    const back =
-      settled.length === 0
-        ? []
-        : (yield* Schema.decodeUnknownEffect(
-            Schema.Array(Schema.Struct({ yard: Schema.NonEmptyString })),
-          )(
-            yield* sql`SELECT yard FROM inventory.crawl_publication
-              WHERE source = ${source} AND day = ${day}::date ORDER BY yard`,
-          )).flatMap(({ yard }) => (settled.includes(yard) ? [yard] : []));
+    if (issue?.disposition !== "blocked" && missed < QUIET_PUBLICATIONS) return [];
 
     // A second publication on the same day repeats nothing.
-    if (back.length === 0 && unread.every(({ yard }) => reported[yard] === day)) return false;
+    if (
+      reportedOn !== undefined &&
+      daysBetween(reportedOn, day) < (missed > DAILY_PUBLICATIONS ? WEEK_DAYS : 1)
+    )
+      return [];
 
-    const next: typeof State.Type = {
-      version: 1,
-      reported: {
-        ...Object.fromEntries(Object.entries(reported).filter(([yard]) => stillQuiet.has(yard))),
-        ...Object.fromEntries(unread.map(({ yard }) => [yard, day])),
-      },
-    };
+    const cause = issue === undefined ? "no reason recorded" : unreadCause(issue.reason);
 
-    const data = { source, day, total: unread.length, unread: unread.slice(0, MAX_YARDS), back };
+    return [{ yard, lastRead, missed, cause }];
+  });
 
-    const delivered = yield* params.send({
-      event: "ingestion.yards_unread",
-      key: `${source}:${day}`,
-      data: { ...data, summary: summarize(source, data) },
+  const stillQuiet = new Set(quiet.map(({ yard }) => yard));
+  const settled = Object.keys(reported).filter((yard) => !stillQuiet.has(yard));
+
+  // The rest of `settled` shows no cars any more, so there is nothing to say.
+  const back =
+    settled.length === 0
+      ? []
+      : (yield* Schema.decodeUnknownEffect(
+          Schema.Array(Schema.Struct({ yard: Schema.NonEmptyString })),
+        )(
+          yield* sql`SELECT yard FROM inventory.crawl_publication
+            WHERE source = ${source} AND day = ${day}::date ORDER BY yard`,
+        )).flatMap(({ yard }) => (settled.includes(yard) ? [yard] : []));
+
+  if (due.length === 0 && back.length === 0) return false;
+
+  const next: typeof State.Type = {
+    version: 1,
+    reported: {
+      ...Object.fromEntries(Object.entries(reported).filter(([yard]) => stillQuiet.has(yard))),
+      ...Object.fromEntries(due.map(({ yard }) => [yard, day])),
+    },
+  };
+
+  const data = { source, day, total: due.length, unread: due.slice(0, MAX_YARDS), back };
+
+  const delivered = yield* send({
+    event: "ingestion.yards_unread",
+    key: `${source}:${day}`,
+    data: { ...data, summary: summarize(source, data) },
+  });
+
+  // Saved only once it arrived, so a message that failed is sent again.
+  if (delivered)
+    yield* bucket.put(key, JSON.stringify(next), {
+      httpMetadata: { contentType: "application/json" },
     });
 
-    // Saved only once it arrived, so a message that failed is sent again.
-    if (delivered)
-      yield* bucket.put(key, JSON.stringify(next), {
-        httpMetadata: { contentType: "application/json" },
-      });
+  return delivered;
+});
 
-    return delivered;
-  }).pipe(
+/**
+ * Runs after a source published, in the lane that goes on to the next source. So
+ * whatever goes wrong here, a crash or a database that cannot be reached
+ * included, is logged and ends only this.
+ */
+export const reportUnreadYards = <E>(
+  params: ReportParams & { readonly database: Layer.Layer<SqlClient.SqlClient, E> },
+): Effect.Effect<boolean> =>
+  report(params).pipe(
+    Effect.provide(params.database),
     Effect.provide(RuntimeContext.phantom),
     Effect.timeout("10 seconds"),
-    // The source has published: an alert must never undo or delay that.
     Effect.catchCause((cause) =>
       Cause.hasInterruptsOnly(cause)
         ? Effect.interrupt
         : Effect.logWarning("Could not report unread yards", {
-            source,
-            day,
+            source: params.source,
+            day: params.day,
             cause: Cause.pretty(cause).slice(0, 500),
           }).pipe(Effect.as(false)),
     ),
   );
-});

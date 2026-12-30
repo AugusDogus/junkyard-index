@@ -50,9 +50,8 @@ export type OpsWebhookInput =
         readonly unread: ReadonlyArray<{
           readonly yard: string;
           readonly cause: string;
-          readonly reason: string;
           readonly lastRead: string;
-          readonly nights: number;
+          readonly missed: number;
         }>;
         readonly back: readonly string[];
       };
