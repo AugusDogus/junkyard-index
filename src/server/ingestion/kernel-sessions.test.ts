@@ -337,15 +337,22 @@ test("Kernel's concurrent browser, rate, capacity, plan and credit refusals defe
   ).toBeNull();
 });
 
-test("every ingestion module that creates a Kernel browser takes the Kernel lease", () => {
+test("every ingestion module that creates a Kernel browser takes the Kernel lease, except the yard reader, whose browser outlives a chunk", () => {
   const sources = readdirSync(import.meta.dir)
     .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
     .map((file) => [file, readFileSync(join(import.meta.dir, file), "utf8")]);
   const creators = sources.filter(([, source]) =>
     source?.includes("KernelSessions.create("),
   );
-  expect(creators.map(([file]) => file)).toEqual(["document-transport.ts"]);
-  for (const [file, source] of creators)
+  // A lease ends with its chunk, so it cannot hold a place for a browser kept
+  // across chunks. That is one browser, and a create beyond the plan's five is
+  // refused with HTTP 429, which the yard reader's caller retries.
+  const outlivesChunk = "kernel-yard-reader.ts";
+  expect(creators.map(([file]) => file).sort()).toEqual([
+    "document-transport.ts",
+    outlivesChunk,
+  ]);
+  for (const [file, source] of creators.filter(([f]) => f !== outlivesChunk))
     expect([file, source?.includes("KernelSessions.lease(")]).toEqual([
       file,
       true,

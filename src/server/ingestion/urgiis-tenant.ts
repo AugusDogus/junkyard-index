@@ -26,9 +26,9 @@ export interface UrgiisTenant extends UrgiisSite {
    * challenge.
    * "browser": pages are read through the source's metered browser sessions
    * (`urgiisPageReader`), for a tenant whose Cloudflare requires a full browser.
-   * "boat": pages are read through the camoucat service on a Boat machine
-   * (`boatReader`), for a tenant whose Cloudflare challenge only a stealth
-   * browser passes.
+   * "boat": pages are read through the reader in `URGIIS_CHALLENGE_READER`
+   * (`urgiisChallengeReader`), for a tenant whose Cloudflare check only a
+   * stealth browser passes. The Boat machine was the first such reader.
    * It decides how pages are sent, not what is read, so it is not part of the
    * tenant's qualification.
    */

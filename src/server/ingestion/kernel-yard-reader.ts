@@ -1,0 +1,517 @@
+import { z } from "zod";
+import type { BoatReader } from "./boat-reader";
+import {
+  KernelApiError,
+  KernelSessions,
+  type KernelBrowserProfile,
+} from "./kernel-sessions";
+import { KERNEL_USD_PER_SECOND } from "./kernel-usage";
+import type { KernelUsageStore } from "./kernel-usage-store";
+
+/**
+ * Reads yards behind a Cloudflare check through one Kernel browser, with the
+ * same interface as `boatReader` (docs/runbooks/kernel-yard-reader.md).
+ *
+ * The browser keeps Kernel's own macOS identity, its challenge handling and its
+ * managed proxy; replacing its user agent is what stopped working in December
+ * 2026. Each yard has its own tab (a Kernel "executor"), so yards are read side
+ * by side in one billed browser. A yard is opened by loading `landing`, which
+ * runs the check, and its pages are then same-origin fetches from inside it.
+ *
+ * A yard that stays on the check, or whose browser Kernel closed, gets one new
+ * browser. If it needs another that UTC day it stops, and every later read is
+ * refused without visiting the yard. Both facts are rows in the spending
+ * ledger, so a restarted container cannot begin again.
+ */
+export interface KernelYardReader extends BoatReader {
+  /** Ends this chunk: saves the browser's spend and logs each yard. The
+   * browser stays for the next chunk; Kernel deletes it once it is idle. */
+  readonly settle: () => Promise<void>;
+}
+
+/** The yard is not read again today: its check did not clear in a second
+ * browser, or the spending cap is reached. */
+export class YardReaderStopped extends Error {
+  override readonly name = "YardReaderStopped";
+  constructor(host: string, reason: string) {
+    super(
+      `${host} is not read again today: ${reason}. Its prior inventory is preserved.`,
+    );
+  }
+}
+
+/** One read failed. Nothing was kept from it, so prior inventory stays. */
+export class KernelYardReaderError extends Error {
+  override readonly name = "KernelYardReaderError";
+  constructor(
+    readonly operation: string,
+    detail: string,
+    /** Kernel's HTTP status, when it refused the call. */
+    readonly status: number | null = null,
+  ) {
+    super(
+      `Kernel yard reader ${operation} failed: ${detail}. Nothing was kept from this read; see docs/runbooks/kernel-yard-reader.md.`,
+    );
+  }
+}
+
+/** Kernel deletes the browser after this long idle. Idle time is not billed. */
+const IDLE_DELETE_SECONDS = 300;
+const PROFILE: KernelBrowserProfile = {
+  mode: "headful",
+  identity: "macos",
+  egress: "stealthProxy",
+  idleSeconds: IDLE_DELETE_SECONDS,
+};
+/** Past this the browser may already be deleted, so a new one is opened. */
+const REUSE_WITHIN_MS = (IDLE_DELETE_SECONDS - 60) * 1_000;
+/** Kernel bills on for about this long after the last use. */
+const BILLED_TAIL_MS = 15_000;
+const OPEN_SECONDS = 25;
+/** Opens of one yard in one browser. One is usual, two when its pass expires. */
+const MAX_OPENS = 4;
+const RELOADS = 3;
+const MAX_BODY_CHARS = 4 * 1024 * 1024;
+const NULL_BODY_STATUS = new Set([204, 205, 304]);
+const OpenedSchema = z.object({ status: z.number(), challenged: z.boolean() });
+const PageSchema = z.object({
+  status: z.number().int().min(200).max(599),
+  url: z.string(),
+  redirected: z.boolean(),
+  headers: z.record(z.string(), z.string()),
+  body: z.string(),
+});
+type Page = z.infer<typeof PageSchema>;
+
+/** Loads the landing page until it arrives without the check, and returns the
+ * last answer's status and whether that was still the check. */
+const openCode = (landing: string) => `
+  const end = Date.now() + ${OPEN_SECONDS * 1_000};
+  let last = { status: 0, challenged: true };
+  const seen = (r) => {
+    if (r.frame() === page.mainFrame() && r.request().isNavigationRequest() && (r.status() < 300 || r.status() >= 400))
+      last = { status: r.status(), challenged: r.headers()["cf-mitigated"] !== undefined || (r.status() === 403 && r.headers()["server"] === "cloudflare") };
+  };
+  page.on("response", seen);
+  try {
+    await page.goto(${JSON.stringify(landing)}, { waitUntil: "domcontentloaded", timeout: ${(OPEN_SECONDS - 5) * 1_000} });
+    while (last.challenged && Date.now() < end) await page.waitForTimeout(250);
+    if (!last.challenged) await page.waitForLoadState("domcontentloaded");
+  } finally {
+    page.off("response", seen);
+  }
+  return last;`;
+
+/** Some sites reload themselves just after opening (Ace Iowa), which ends a
+ * read. Those reads are repeated on the same page. */
+const readCode = (url: string, timeoutMs: number) => `
+  for (let reload = 0; ; reload++) {
+    try {
+      return await page.evaluate(async ([url, timeoutMs, max]) => {
+        const r = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+        const body = await r.text();
+        return { status: r.status, url: r.url, redirected: r.redirected,
+          headers: Object.fromEntries(r.headers), body: body.slice(0, max + 1) };
+      }, ${JSON.stringify([url, timeoutMs, MAX_BODY_CHARS])});
+    } catch (error) {
+      if (reload === ${RELOADS} || !/context was destroyed|Failed to fetch/.test(String(error))) throw error;
+      await page.waitForLoadState("domcontentloaded", { timeout: 30000 });
+      await page.waitForTimeout(2000);
+    }
+  }`;
+
+interface Tab {
+  opened: boolean;
+  opens: number;
+}
+
+interface Browser {
+  readonly id: string;
+  readonly rowId: string;
+  readonly startedAt: number;
+  readonly tabs: Map<string, Tab>;
+  lastUsedAt: number;
+  /** Until when earlier chunks logged its cost. */
+  loggedUntil: number;
+  users: number;
+  /** Replaced: deleted once no yard is using it. */
+  retired: boolean;
+}
+
+/** The browser and each yard's turn, kept by the process across chunks. */
+export interface KernelYardState {
+  browser: Promise<Browser> | null;
+  readonly yards: Map<string, { turn: Promise<unknown>; endedAt: number }>;
+}
+
+export const KernelYardState = {
+  create: (): KernelYardState => ({ browser: null, yards: new Map() }),
+} as const;
+
+const PROCESS_STATE = KernelYardState.create();
+
+/** Ledger rows with no duration that record what happened to a yard. */
+const marker = (kind: "replaced" | "stopped", host: string) =>
+  `kernel-yards:${kind}:${host}:`;
+
+type Fetch = (url: string, init: RequestInit) => Promise<Response>;
+
+export function kernelYardReader(
+  config: {
+    readonly apiKey: string;
+    readonly ledger: KernelUsageStore;
+    /** Why no browser may be used now, or null. Checked once a chunk and
+     * before every new browser. */
+    readonly spent: (now: Date) => Promise<string | null>;
+  },
+  options: {
+    readonly state?: KernelYardState;
+    readonly fetch?: Fetch;
+    readonly sleep?: (ms: number) => Promise<void>;
+    readonly now?: () => number;
+    readonly log?: (line: string) => void;
+  } = {},
+): KernelYardReader {
+  const state = options.state ?? PROCESS_STATE;
+  const send: Fetch = options.fetch ?? ((url, init) => fetch(url, init));
+  const now = options.now ?? Date.now;
+  const log = options.log ?? ((line: string) => console.log(line));
+  const sleep =
+    options.sleep ??
+    ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const { ledger } = config;
+  /** Browsers this chunk used, whose rows `settle` closes. */
+  const used = new Set<Browser>();
+  const report = new Map<
+    string,
+    { opened: boolean; opens: number; pages: number; ms: number }
+  >();
+  let allowed: Promise<string | null> | null = null;
+
+  /** Kernel's own words stay out: they can name a session's address. */
+  const refusal = (cause: unknown): unknown =>
+    cause instanceof KernelApiError
+      ? new KernelYardReaderError(
+          cause.operation,
+          `Kernel answered HTTP ${cause.status}`,
+          cause.status,
+        )
+      : cause;
+
+  const today = () => {
+    const at = new Date(now());
+    return Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate());
+  };
+  const marked = async (kind: "replaced" | "stopped", host: string) =>
+    (await ledger.listSince("urgiis", today())).some(({ id }) =>
+      id.startsWith(marker(kind, host)),
+    );
+  const mark = async (kind: "replaced" | "stopped", host: string) => {
+    const id = marker(kind, host) + crypto.randomUUID();
+    const startedAt = now();
+    await ledger.recordStart({
+      id,
+      source: "urgiis",
+      mode: "headful",
+      startedAt,
+    });
+    await ledger.recordEnd(id, startedAt);
+  };
+
+  const remove = async (browser: Browser) => {
+    try {
+      await KernelSessions.stop(config.apiKey, browser.id, send);
+    } catch {
+      // Kernel deletes an idle browser by itself, unbilled.
+    }
+  };
+
+  const create = async (host: string): Promise<Browser> => {
+    const refused = await config.spent(new Date(now()));
+    if (refused !== null) throw new YardReaderStopped(host, refused);
+    const startedAt = now();
+    const rowId = `kernel-yards:browser:${crypto.randomUUID()}`;
+    // Written first, so a browser this process loses still counts.
+    await ledger.recordStart({
+      id: rowId,
+      source: "urgiis",
+      mode: "headful",
+      startedAt,
+    });
+    try {
+      const { id } = await KernelSessions.create(config.apiKey, PROFILE, send);
+      return {
+        id,
+        rowId,
+        startedAt,
+        tabs: new Map(),
+        lastUsedAt: now(),
+        loggedUntil: startedAt,
+        users: 0,
+        retired: false,
+      };
+    } catch (cause) {
+      await ledger.recordEnd(rowId, startedAt);
+      if (cause instanceof KernelApiError && cause.status === 403)
+        throw new YardReaderStopped(
+          host,
+          "Kernel refuses new browsers, because its own spending cap or plan limit is reached",
+        );
+      throw refusal(cause);
+    }
+  };
+
+  const current = async (host: string): Promise<Browser> => {
+    if (state.browser !== null) {
+      const pending = state.browser;
+      const browser = await pending;
+      if (browser.users > 0 || now() - browser.lastUsedAt < REUSE_WITHIN_MS)
+        return browser;
+      if (state.browser === pending) state.browser = null;
+    }
+    const opening = (state.browser ??= create(host));
+    try {
+      return await opening;
+    } catch (cause) {
+      if (state.browser === opening) state.browser = null;
+      throw cause;
+    }
+  };
+
+  /** No yard starts another read in this browser. */
+  const retire = (browser: Browser) => {
+    if (browser.retired) return; // Another yard already did.
+    browser.retired = true;
+    state.browser = null;
+  };
+
+  /** Gives `host` its one new browser of the day, or stops it. */
+  const replace = async (stuck: Browser, host: string, reason: string) => {
+    if (await marked("replaced", host)) {
+      await mark("stopped", host);
+      throw new YardReaderStopped(
+        host,
+        `${reason}, after it already had one new browser today`,
+      );
+    }
+    await mark("replaced", host);
+    log(
+      JSON.stringify({ event: "kernel_yard_browser_replaced", host, reason }),
+    );
+    retire(stuck);
+  };
+
+  const run = async (
+    operation: string,
+    browser: Browser,
+    host: string,
+    code: string,
+    seconds: number,
+    signal: AbortSignal,
+  ): Promise<unknown> => {
+    const executed = await KernelSessions.execute(
+      config.apiKey,
+      browser.id,
+      { code, tab: host.replaceAll(".", "-").slice(0, 64), seconds, signal },
+      send,
+    ).catch((cause: unknown) => {
+      throw refusal(cause);
+    });
+    if (executed === null)
+      throw new KernelYardReaderError(
+        operation,
+        "the browser could not load the page",
+      );
+    return executed.result;
+  };
+
+  /** The page, or why this browser cannot read the yard. */
+  const attempt = async (
+    browser: Browser,
+    url: string,
+    landing: string,
+    timeoutMs: number,
+    signal: AbortSignal,
+  ): Promise<Page | { readonly stuck: string }> => {
+    const { host } = new URL(url);
+    const tab = browser.tabs.get(host) ?? { opened: false, opens: 0 };
+    browser.tabs.set(host, tab);
+    const yard = report.get(host);
+    // A yard's pass expires after a while: its page then meets the check
+    // again, and one reload clears it.
+    for (let expired = false; ; expired = true) {
+      if (!tab.opened) {
+        if (tab.opens >= MAX_OPENS)
+          return { stuck: `it needed more than ${MAX_OPENS} opens` };
+        tab.opens++;
+        if (yard) yard.opens++;
+        const opened = OpenedSchema.parse(
+          await run(
+            "open",
+            browser,
+            host,
+            openCode(landing),
+            OPEN_SECONDS + 10,
+            signal,
+          ),
+        );
+        if (opened.challenged)
+          return { stuck: "the Cloudflare check did not clear" };
+        if (opened.status !== 200)
+          return {
+            status: Math.max(200, opened.status),
+            url: landing,
+            redirected: false,
+            headers: {},
+            body: "",
+          };
+        tab.opened = true;
+        if (yard) yard.opened = true;
+      }
+      const page = PageSchema.parse(
+        await run(
+          "read",
+          browser,
+          host,
+          readCode(url, timeoutMs),
+          Math.ceil(timeoutMs / 1_000) + 5,
+          signal,
+        ),
+      );
+      if (page.headers["cf-mitigated"] === undefined) return page;
+      tab.opened = false;
+      if (expired)
+        return { stuck: "its pages met the Cloudflare check right after it" };
+    }
+  };
+
+  const readPage = async (
+    url: string,
+    landing: string,
+    timeoutMs: number,
+    signal: AbortSignal,
+  ): Promise<Page> => {
+    const { host } = new URL(url);
+    if (await marked("stopped", host))
+      throw new YardReaderStopped(host, "it already stopped earlier today");
+    const refused = await (allowed ??= config.spent(new Date(now())));
+    if (refused !== null) throw new YardReaderStopped(host, refused);
+    for (;;) {
+      const browser = await current(host);
+      browser.users++;
+      used.add(browser);
+      let stuck: string;
+      try {
+        const page = await attempt(browser, url, landing, timeoutMs, signal);
+        if (!("stuck" in page)) return page;
+        stuck = page.stuck;
+      } catch (cause) {
+        // The tab may be left anywhere, so its next read opens it again.
+        const tab = browser.tabs.get(host);
+        if (tab) tab.opened = false;
+        // Kernel answers 404 or 410 for a browser it no longer has.
+        const gone =
+          cause instanceof KernelYardReaderError &&
+          (cause.status === 404 || cause.status === 410);
+        if (!gone) throw cause;
+        stuck = "Kernel closed its browser";
+        retire(browser);
+      } finally {
+        browser.users--;
+        browser.lastUsedAt = now();
+        if (browser.retired && browser.users === 0) await remove(browser);
+      }
+      await replace(browser, host, stuck);
+      if (browser.retired && browser.users === 0) await remove(browser);
+      signal.throwIfAborted();
+    }
+  };
+
+  return {
+    // The browser opens with the first read, in under a second.
+    ready: async () => {},
+    read: async (url, landing, { signal, timeoutMs, pacingMs }) => {
+      const { origin, host } = new URL(url);
+      if (new URL(landing).origin !== origin)
+        throw new KernelYardReaderError(
+          "read",
+          "the page and its landing page are on different sites",
+        );
+      const yard = state.yards.get(host) ?? {
+        turn: Promise.resolve(),
+        endedAt: 0,
+      };
+      state.yards.set(host, yard);
+      const own = report.get(host) ?? {
+        opened: false,
+        opens: 0,
+        pages: 0,
+        ms: 0,
+      };
+      report.set(host, own);
+      const reading = yard.turn.then(async () => {
+        signal.throwIfAborted();
+        const rest = yard.endedAt + pacingMs - now();
+        if (rest > 0) await sleep(rest);
+        const startedAt = now();
+        try {
+          const page = await readPage(url, landing, timeoutMs, signal);
+          own.pages++;
+          return page;
+        } finally {
+          yard.endedAt = now();
+          own.ms += yard.endedAt - startedAt;
+        }
+      });
+      yard.turn = reading.catch(() => undefined);
+      const page = await reading;
+      return {
+        status: page.status,
+        url: page.url,
+        redirected: page.redirected,
+        headers: new Headers(page.headers),
+        body: NULL_BODY_STATUS.has(page.status)
+          ? null
+          : new Response(page.body).body,
+      };
+    },
+    settle: async () => {
+      const at = now();
+      let billedMs = 0;
+      for (const browser of used) {
+        const { rowId, startedAt } = browser;
+        const until = browser.users > 0 ? at : browser.lastUsedAt;
+        // Pauses between pages are billed too, so this is the whole time.
+        billedMs += Math.max(0, until - browser.loggedUntil);
+        browser.loggedUntil = until;
+        // Written whole each chunk, so a ledger that lost the row has it again.
+        await ledger.recordStart({
+          id: rowId,
+          source: "urgiis",
+          mode: "headful",
+          startedAt,
+        });
+        await ledger.recordEnd(rowId, until + BILLED_TAIL_MS);
+      }
+      const usd = (billedMs / 1_000) * KERNEL_USD_PER_SECOND.headful;
+      const total = [...report.values()].reduce((sum, { ms }) => sum + ms, 0);
+      for (const [host, { opened, opens, pages, ms }] of report)
+        log(
+          JSON.stringify({
+            event: "kernel_yard_chunk",
+            host,
+            // Null: it was already open from an earlier chunk.
+            opened: opens === 0 ? null : opened,
+            opens,
+            pages,
+            seconds: Math.round(ms / 1_000),
+            // Yards share the browser, so each carries its part of the cost.
+            usd: total === 0 ? 0 : Number(((usd * ms) / total).toFixed(5)),
+          }),
+        );
+      used.clear();
+      report.clear();
+      allowed = null;
+    },
+  };
+}

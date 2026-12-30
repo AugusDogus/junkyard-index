@@ -1,5 +1,14 @@
 // Data-only provider choices. Never import provider implementations here.
 
+/** Opens the URG tenants whose `transport` is "boat", all of them behind a
+ * Cloudflare check: the Kernel yard reader, or the Boat machine it replaced on
+ * December 30, 2026. */
+export type UrgiisChallengeReader = "kernel" | "boat";
+
+/** The one reader in use; the other is never built. To fall back, change this
+ * line and deploy (docs/runbooks/kernel-yard-reader.md). */
+export const URGIIS_CHALLENGE_READER: UrgiisChallengeReader = "kernel";
+
 /** The remote browser service that opens a source's sessions. Each has its
  * own account, session lease group and concurrency limit. */
 export type BrowserProvider = "hyperbrowser" | "kernel";
