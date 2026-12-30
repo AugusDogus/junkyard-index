@@ -148,13 +148,13 @@ async function night(options: {
   };
   // Real time, without the crawl's own pauses between retries.
   const real = Clock.make();
-  const impatient: Clock.Clock = {
-    ...real,
-    sleep: (duration) =>
+  // A copy would lose the clock's own methods, and logging a warning needs them.
+  const impatient: Clock.Clock = Object.assign(Object.create(real), {
+    sleep: (duration: Duration.Duration) =>
       Duration.toMillis(duration) <= 20_000
         ? Effect.yieldNow()
         : real.sleep(duration),
-  };
+  });
   const ledger = options.ledgerDown
     ? KernelUsageStoreContext.unreadable("R2 is down")
     : KernelUsageStoreContext.inMemory();
@@ -379,4 +379,35 @@ test("switching between the two readers midway changes no car and no order", asy
   });
   expect(switched.accepted).toEqual(all(["k1", "k2", "h1"]));
   expect(switched.vehicles).toEqual(kernelOnly.vehicles);
+});
+
+test("room that runs out after a yard met the check again keeps every accepted car", async () => {
+  const tenants = yards("k1", "k2", "k3", "h1", "h2");
+  const serve = servedBy(tenants);
+  const store = IngestionSnapshotStore.memory();
+  const before = await night({ tenants, store, at: NIGHT - 3 * DAY });
+  // k1 meets the check on a page or while closing, and Kernel has no second
+  // browser to give.
+  for (const refusedAt of ["/recent-arrivals/", "/"]) {
+    let creates = 0;
+    const out = await night({
+      tenants,
+      store,
+      previous: before.cursor,
+      site: {
+        create: () => (creates++ === 0 ? 200 : 429),
+        open: (landing, n) =>
+          landing.startsWith("https://k1.") && n > 1 ? "check" : 200,
+        page: (url, n) =>
+          url === `https://k1.example.com${refusedAt}` &&
+          (refusedAt !== "/" || n === 2)
+            ? "check"
+            : { status: 200, body: serve(url) },
+      },
+    });
+    expect(out.accepted).toMatchObject(all(["h1", "h2"]));
+    expect(Object.keys(out.blocked)).toContain("k1");
+    for (const code of Object.keys(out.blocked))
+      expect(out.cars(code)).toEqual([]);
+  }
 });

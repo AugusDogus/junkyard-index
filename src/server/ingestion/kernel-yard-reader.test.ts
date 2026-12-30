@@ -269,6 +269,12 @@ test("a chunk records the browser's time once and logs each yard without secrets
     .reduce((sum, usd) => sum + usd, 0);
   const billed = (browsers[0]?.endedAt ?? 0) - DAY - 15_000;
   expect(logged).toBeCloseTo(((billed / 1_000) * 0.48) / 3_600, 4);
+  // The same figures travel in the chunk's reply.
+  expect(
+    ledger
+      .recordedYardReads()
+      .map((read) => ({ event: "kernel_yard_chunk", ...read })),
+  ).toEqual(lines.map((line) => JSON.parse(line)));
   expect(lines.join()).not.toContain("secret-key");
 });
 

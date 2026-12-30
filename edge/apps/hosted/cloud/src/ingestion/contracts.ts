@@ -121,6 +121,19 @@ export const ChunkDeferralDiagnostic = Schema.Struct({
 
 export type ChunkDeferralDiagnostic = typeof ChunkDeferralDiagnostic.Type;
 
+/** One yard's reads through the Kernel yard reader, for one chunk or added up. */
+export const YardRead = Schema.Struct({
+  host: Schema.NonEmptyString,
+  /** Whether the yard opened; null while it stayed open from an earlier chunk. */
+  opened: Schema.NullOr(Schema.Boolean),
+  opens: natural,
+  pages: natural,
+  seconds: natural,
+  usd: Schema.Finite,
+});
+
+export type YardRead = typeof YardRead.Type;
+
 export const ChunkResponse = Schema.Struct({
   source: IngestionSource,
   status: Schema.Literals(["paused", "complete", "failed"]),
@@ -142,6 +155,7 @@ export const ChunkResponse = Schema.Struct({
   errors: Schema.Array(Schema.String),
   warnings: Schema.optionalKey(Schema.Array(Schema.String)),
   yardIssues: Schema.optionalKey(Schema.Array(ChunkYardIssue)),
+  yardReads: Schema.optionalKey(Schema.Array(YardRead)),
   keptYards: Schema.optionalKey(Schema.Array(CensusKeptYard)),
   preservedModels: Schema.optionalKey(Schema.Array(UrgiisPreservedModels)),
   deferral: Schema.optionalKey(ChunkDeferralDiagnostic),

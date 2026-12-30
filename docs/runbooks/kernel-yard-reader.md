@@ -83,6 +83,20 @@ site held 2,823 from December 29, and 2,821 were the same. A page takes about 4.
 seconds with its pause. At about 1,180 pages a day for all eight yards (Stroud's
 pause is longer), three at a time, that is an estimated $0.30 to $0.40 a day.
 
+The same figures, added up per yard for the whole run, are in the run's
+diagnostics as `yardReads`: `GET /diagnostics/<day>/urgiis` on the ingestion
+Worker, with the operator key.
+
+## When yards are not read
+
+After any source publishes, `unread-yards.ts` looks for yards that still show
+cars but were not published that day, and sends one `ingestion.yards_unread`
+event to Back Office with the yards, why, and how old their cars are. Yards the
+run gave up on are reported the first night, other yards after two. It repeats
+once a day while it lasts and says when they are back. This does not depend on
+the reader, so it also covers Boat, and yards that were never tried. A source
+that does not publish at all has its own alert (`ingestion.source_exhausted`).
+
 ## Falling back to Boat
 
 Set `URGIIS_CHALLENGE_READER` in `browser-providers.ts` to `"boat"` and deploy.

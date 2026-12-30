@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import type { YardRead } from "./contracts.ts";
 import {
   createRunDiagnosticCollector,
   MAX_DIAGNOSTIC_ERRORS,
@@ -119,6 +120,48 @@ describe("run-diagnostics", () => {
 
     const bounded = serializeRunDiagnostics(record, 2048);
     expect(new TextEncoder().encode(bounded).byteLength).toBeLessThanOrEqual(2048);
+  });
+
+  it("adds up each yard's reads over a run's chunks and passes, and keeps them in the record", () => {
+    const chunk = (yardReads: readonly YardRead[]) => ({
+      cursor: null,
+      errors: [],
+      yardReads,
+    });
+
+    const read = (host: string, opened: boolean | null, opens: number, usd: number): YardRead => ({
+      host,
+      opened,
+      opens,
+      pages: 3,
+      seconds: 14,
+      usd,
+    });
+
+    const firstPass = createRunDiagnosticCollector();
+    firstPass.recordChunk(chunk([read("b.test", true, 1, 0.002), read("a.test", false, 2, 0.004)]));
+    firstPass.recordChunk(chunk([read("b.test", null, 0, 0.001)]));
+    expect(firstPass.hasNotableFindings()).toBe(true);
+
+    // The next pass resumes from the checkpoint.
+    const secondPass = createRunDiagnosticCollector(firstPass.toCheckpoint());
+    secondPass.recordChunk(chunk([read("b.test", true, 1, 0.002)]));
+
+    const record = secondPass.finalize({
+      source: "urgiis",
+      day: "2026-12-31",
+      runId: "run",
+      recordedAt: 1,
+      outcome: "published",
+    });
+
+    expect(record.yardReads).toEqual([
+      { host: "a.test", opened: false, opens: 2, pages: 3, seconds: 14, usd: 0.004 },
+      { host: "b.test", opened: true, opens: 2, pages: 9, seconds: 42, usd: 0.005 },
+    ]);
+    expect(JSON.parse(serializeRunDiagnostics(record))).toMatchObject({
+      yardReads: record.yardReads,
+    });
   });
 
   it("collects, sanitizes, and round-trips deferral diagnostics through checkpoint and finalize", () => {

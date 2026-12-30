@@ -6,6 +6,7 @@ import {
   type ChunkResponse,
   ChunkYardIssue,
   IngestionDay,
+  YardRead,
 } from "./contracts.ts";
 
 const natural = Schema.Natural.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER));
@@ -24,6 +25,7 @@ export const CheckpointDiagnostics = Schema.Struct({
   warnings: Schema.Array(Schema.String),
   errors: Schema.Array(Schema.String),
   deferrals: Schema.optionalKey(Schema.Array(ChunkDeferralDiagnostic)),
+  yardReads: Schema.optionalKey(Schema.Array(YardRead)),
 });
 
 export type CheckpointDiagnostics = typeof CheckpointDiagnostics.Type;
@@ -44,6 +46,7 @@ export const RunDiagnostics = Schema.Struct({
   warnings: Schema.Array(Schema.String),
   errors: Schema.Array(Schema.String),
   deferrals: Schema.optionalKey(Schema.Array(ChunkDeferralDiagnostic)),
+  yardReads: Schema.optionalKey(Schema.Array(YardRead)),
 });
 
 export type RunDiagnostics = typeof RunDiagnostics.Type;
@@ -156,7 +159,7 @@ export interface RunDiagnosticCollector {
   readonly recordChunk: (
     chunk: Pick<
       ChunkResponse,
-      "cursor" | "checkpointState" | "errors" | "warnings" | "yardIssues" | "deferral"
+      "cursor" | "checkpointState" | "errors" | "warnings" | "yardIssues" | "yardReads" | "deferral"
     >,
   ) => void;
   readonly recordYardIssue: (issue: ChunkYardIssue) => void;
@@ -184,6 +187,30 @@ export function createRunDiagnosticCollector(
   const warnings = new Set<string>();
   const errors = new Set<string>();
   const deferrals: ChunkDeferralDiagnostic[] = [];
+  const yardReads = new Map<string, YardRead>();
+
+  const addYardRead = (read: YardRead) => {
+    const prior = yardReads.get(read.host);
+
+    if (prior === undefined) {
+      if (yardReads.size < MAX_DIAGNOSTIC_YARD_ISSUES) yardReads.set(read.host, read);
+
+      return;
+    }
+
+    yardReads.set(read.host, {
+      host: read.host,
+      // It opened tonight if it opened in any chunk.
+      opened: prior.opened === true || read.opened === true ? true : (read.opened ?? prior.opened),
+      opens: prior.opens + read.opens,
+      pages: prior.pages + read.pages,
+      seconds: prior.seconds + read.seconds,
+      usd: Number((prior.usd + read.usd).toFixed(5)),
+    });
+  };
+
+  const sortedYardReads = () =>
+    [...yardReads.values()].sort((a, b) => a.host.localeCompare(b.host));
 
   const addDeferral = (deferral: ChunkDeferralDiagnostic) => {
     if (deferrals.length >= MAX_DIAGNOSTIC_DEFERRALS) return;
@@ -253,6 +280,8 @@ export function createRunDiagnosticCollector(
     for (const error of initial.errors) addError(error);
 
     for (const deferral of initial.deferrals ?? []) addDeferral(deferral);
+
+    for (const read of initial.yardReads ?? []) addYardRead(read);
   }
 
   return {
@@ -263,6 +292,7 @@ export function createRunDiagnosticCollector(
       warnings.clear();
       errors.clear();
       deferrals.length = 0;
+      yardReads.clear();
     },
 
     recordChunk(chunk) {
@@ -291,6 +321,8 @@ export function createRunDiagnosticCollector(
       for (const error of chunk.errors) addError(error);
 
       if (chunk.deferral) addDeferral(chunk.deferral);
+
+      for (const read of chunk.yardReads ?? []) addYardRead(read);
     },
 
     recordYardIssue(issue) {
@@ -330,7 +362,8 @@ export function createRunDiagnosticCollector(
         preservedYards.size > 0 ||
         warnings.size > 0 ||
         errors.size > 0 ||
-        deferrals.length > 0
+        deferrals.length > 0 ||
+        yardReads.size > 0
       );
     },
 
@@ -341,7 +374,8 @@ export function createRunDiagnosticCollector(
         preservedYards.size === 0 &&
         warnings.size === 0 &&
         errors.size === 0 &&
-        deferrals.length === 0
+        deferrals.length === 0 &&
+        yardReads.size === 0
       )
         return undefined;
 
@@ -363,6 +397,8 @@ export function createRunDiagnosticCollector(
       if (sortedPreserved.length > 0) result = { ...result, preservedYards: sortedPreserved };
 
       if (deferrals.length > 0) result = { ...result, deferrals: [...deferrals] };
+
+      if (yardReads.size > 0) result = { ...result, yardReads: sortedYardReads() };
 
       return result;
     },
@@ -398,6 +434,8 @@ export function createRunDiagnosticCollector(
       if (sortedPreserved.length > 0) result = { ...result, preservedYards: sortedPreserved };
 
       if (deferrals.length > 0) result = { ...result, deferrals: [...deferrals] };
+
+      if (yardReads.size > 0) result = { ...result, yardReads: sortedYardReads() };
 
       return result;
     },
@@ -448,3 +486,12 @@ export function serializeRunDiagnostics(
 
   return body;
 }
+
+const decodeRunDiagnostics = Schema.decodeUnknownOption(Schema.fromJsonString(RunDiagnostics));
+
+/** The yard issues of a stored record, or none when it cannot be read. */
+export const parseYardIssues = (body: string): readonly ChunkYardIssue[] => {
+  const record = decodeRunDiagnostics(body);
+
+  return Option.isSome(record) ? record.value.yardIssues : [];
+};
