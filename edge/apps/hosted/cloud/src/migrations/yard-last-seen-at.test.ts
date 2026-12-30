@@ -38,6 +38,8 @@ import { createSearch } from "./search.ts";
 import { createSourceCensus } from "./source-census.ts";
 import { createSourcePause } from "./source-pause.ts";
 import { createVehicleObservation } from "./vehicle-observation.ts";
+import { createAuth } from "./auth.ts";
+import { createBountyBoard } from "./bounty-board.ts";
 import { addYardLastSeenAt } from "./yard-last-seen-at.ts";
 import { createYardPageContexts } from "./yard-page-context.ts";
 import { createYardPathRedirect } from "./yard-path-redirect.ts";
@@ -79,6 +81,8 @@ const setupBaseBeforeMigration75 = Effect.gen(function* () {
   yield* createYardPageContexts;
   yield* createNativeYardDirectory;
   yield* createYardPathRedirect;
+  yield* createAuth;
+  yield* createBountyBoard;
   yield* sql`INSERT INTO inventory.publication_bootstrap(singleton, sha256, index_version, baselines, departures, patterns)
     VALUES (true, repeat('0', 64), 12, 0, 0, 0)`;
 });
