@@ -11,6 +11,7 @@ export type Operation =
   | "snapshots.sync"
   | "snapshots.directoryCheck"
   | "site.refresh"
+  | "bounties.storedMatches"
   | "dashboard.render"
   | "account.viewer"
   | "account.mapPreference"
@@ -41,6 +42,7 @@ const knownFailure = Schema.decodeUnknownOption(
       "ConfigError",
       "DashboardRenderFailed",
       "YardsStuck",
+      "SnapshotUnavailable",
       "BountyStripeError",
       "TimeoutError",
       "TransferUnconfirmed",

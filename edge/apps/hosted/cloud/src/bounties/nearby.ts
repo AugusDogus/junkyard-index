@@ -33,10 +33,7 @@ export interface NearbyBountiesSummary {
 }
 
 const placesOf = (bounty: OpenBountyCandidate, matches: RequestMatches) =>
-  matches.places(bounty).pipe(
-    Effect.map(({ places }) => places),
-    Effect.orElseSucceed((): MatchedPlaces["places"] => []),
-  );
+  matches.places(bounty).pipe(Effect.orElseSucceed((): MatchedPlaces["places"] => []));
 
 /** Miles to the closest fitting car, or null when none is within the radius. */
 const closestCarWithin = Effect.fnUntraced(function* (

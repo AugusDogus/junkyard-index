@@ -1,8 +1,9 @@
 import { afterAll, expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Clock, Effect, Tracer } from "effect";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { projectSearchRows } from "../search/publish.ts";
+import { readSnapshotHealth } from "../status/snapshots.ts";
 import { publish, snapshotDatabase } from "../yard-snapshots/fixtures.ts";
 import { YardSnapshotFormat } from "../yard-snapshots/format.ts";
 import { memorySnapshotStore } from "../yard-snapshots/memory-store.ts";
@@ -185,6 +186,174 @@ test(
         expect(yield* views(store)).toEqual(yield* views(null));
         yield* TestClock.adjust("20 minutes");
         expect(yield* syncYardSnapshots(store)).toEqual({ status: "current" });
+      }),
+    ),
+  30_000,
+);
+
+/** Moves the cars of a model to a yard that ships parts. */
+const moveToShippingYard = Effect.fnUntraced(function* (model: string) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`INSERT INTO inventory.yard(source, code, name, city, state, lat, lng, website_url, updated_at)
+    VALUES ('jandj', 'marshallville', 'J and J', 'Marshallville', 'OH', 40.9, -81.7, 'https://yard.example', 0)`;
+  yield* sql`UPDATE search.vehicle SET source = 'jandj', location_code = 'marshallville'
+    WHERE card->>'model' = ${model}`;
+});
+
+const listOf = (store: SnapshotReader) =>
+  readDecoded(store, YardSnapshotFormat.matchesKey, YardSnapshotFormat.decodeMatches);
+
+test(
+  "a request posted again after it was cancelled still shows the yards that ship",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const { store } = memorySnapshotStore();
+        yield* fill;
+        yield* moveToShippingYard("Civic");
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE bounties.bounty SET status = 'cancelled' WHERE model = 'Civic'`;
+        yield* syncYardSnapshots(store);
+        yield* ask("Honda", "Civic");
+        yield* TestClock.adjust("1 minute");
+        yield* syncYardSnapshots(store);
+
+        const { buyer } = yield* views(store);
+        expect(
+          buyer.find((b) => b.make === "Honda" && b.status === "open")?.shippingYards,
+        ).toMatchObject([{ yardName: "J and J" }]);
+        expect(buyer).toEqual((yield* views(null)).buyer);
+      }),
+    ),
+  30_000,
+);
+
+test(
+  "a lost file is written again at the next match, and the status page shows a lost list",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const { store, objects } = memorySnapshotStore();
+        yield* fill;
+        yield* syncYardSnapshots(store);
+        const files = (yield* listOf(store)).map(({ places }) => places);
+        yield* store.remove(files);
+
+        yield* TestClock.adjust("15 minutes");
+        yield* publish("3", "Lima", []);
+        expect(yield* syncYardSnapshots(store)).toMatchObject({ status: "published", stuck: [] });
+        const again = (yield* listOf(store)).map(({ places }) => places);
+        expect(again).toHaveLength(files.length);
+        expect(again.every((key) => objects.has(key))).toBe(true);
+
+        const health = Effect.flatMap(Clock.currentTimeMillis, (now) =>
+          readSnapshotHealth(store, now),
+        );
+
+        expect(yield* health).toMatchObject({ status: "healthy", requestMatchesReadable: true });
+        yield* store.remove([YardSnapshotFormat.matchesKey]);
+        expect(yield* health).toMatchObject({ status: "degraded", requestMatchesReadable: false });
+        yield* syncYardSnapshots(store);
+        expect(yield* health).toMatchObject({ status: "healthy", requestMatchesReadable: true });
+      }),
+    ),
+  30_000,
+);
+
+test(
+  "a request that cannot be matched keeps its cars and does not hold up the others",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const { store } = memorySnapshotStore();
+        const sql = yield* SqlClient.SqlClient;
+        yield* fill;
+        yield* syncYardSnapshots(store);
+        const before = yield* listOf(store);
+
+        yield* TestClock.adjust("15 minutes");
+        yield* stock("2", "Dayton", dayton, [{ n: 4, make: "Ford", model: "Mustang" }]);
+        yield* sql`ALTER TABLE search.vehicle DISABLE TRIGGER USER`;
+        yield* sql`UPDATE search.vehicle SET card = jsonb_set(card::jsonb, '{_geoloc,lat}', '"nowhere"')
+          WHERE card->>'model' = 'Civic'`;
+        yield* ask("Ford", "Fusion");
+        expect(yield* syncYardSnapshots(store)).toMatchObject({ stuck: ["matches"] });
+
+        const counts = (list: typeof before) =>
+          Object.fromEntries(list.map(({ target, count }) => [target, count]));
+
+        const after = yield* listOf(store);
+        expect(after).toHaveLength(4);
+        expect(after.filter((m) => m.target.includes("Civic"))).toEqual(
+          before.filter((m) => m.target.includes("Civic")),
+        );
+        expect(Object.values(counts(after)).sort()).toEqual([0, 0, 1, 3]);
+
+        // Tried again after 10 minutes, though no yard published.
+        yield* sql`UPDATE search.vehicle SET card = jsonb_set(card::jsonb, '{_geoloc,lat}', '39.2')
+          WHERE card->>'model' = 'Civic'`;
+        expect(yield* syncYardSnapshots(store)).toEqual({ status: "current" });
+        yield* TestClock.adjust("10 minutes");
+        expect(yield* syncYardSnapshots(store)).toMatchObject({ status: "published", stuck: [] });
+        expect(yield* syncYardSnapshots(store)).toEqual({ status: "current" });
+      }),
+    ),
+  30_000,
+);
+
+test(
+  "without stored matches a view reads each request's cars once, and the yards that ship only for the buyer",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const { store } = memorySnapshotStore();
+        yield* fill;
+        const statements: string[] = [];
+
+        const watched = <A, E, R>(view: Effect.Effect<A, E, R>) =>
+          Effect.gen(function* () {
+            statements.length = 0;
+            const outer = yield* Effect.tracer;
+            yield* view.pipe(
+              Effect.withTracer(
+                Tracer.make({
+                  ...(outer.context ? { context: outer.context } : undefined),
+                  span: (options) => {
+                    const span = outer.span(options);
+                    const end = span.end.bind(span);
+
+                    return Object.assign(span, {
+                      end: (...[at, exit]: Parameters<typeof end>) => {
+                        statements.push(String(span.attributes.get("db.query.text")));
+                        end(at, exit);
+                      },
+                    });
+                  },
+                }),
+              ),
+            );
+
+            return {
+              cars: statements.filter((text) => text.includes("place_rank")).length,
+              shipping: statements.filter((text) => text.includes("v_source")).length,
+            };
+          });
+
+        const board = (
+          filter: Parameters<typeof listBountyBoard>[0],
+          viewer: typeof buyer | null,
+        ) =>
+          Effect.flatMap(storedMatches(store), (matches) =>
+            watched(listBountyBoard(filter, viewer, false, matches)),
+          );
+
+        expect(yield* board(elkridge, null)).toEqual({ cars: 3, shipping: 0 });
+        expect(yield* board({ mine: true }, buyer)).toEqual({ cars: 3, shipping: 2 });
+        const matches = yield* storedMatches(store);
+        expect(yield* watched(readNearbyOpenBounties(dayton, null, 50, matches))).toEqual({
+          cars: 3,
+          shipping: 0,
+        });
       }),
     ),
   30_000,
