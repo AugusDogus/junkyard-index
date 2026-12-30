@@ -1,19 +1,10 @@
-import { kyselyAdapter } from "@better-auth/kysely-adapter";
 import { betterAuth } from "better-auth/minimal";
 import { oAuthProxy } from "better-auth/plugins/oauth-proxy";
 import { Config, Effect, Option, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import {
-  type CompiledQuery,
-  type DatabaseConnection,
-  DummyDriver,
-  Kysely,
-  PostgresAdapter,
-  PostgresIntrospector,
-  PostgresQueryCompiler,
-} from "kysely";
 import { PreviewOrigin } from "../infrastructure/marketing-ingress.ts";
 import { nightmailBaseUrlConfig, sendNightmailEmail } from "../infrastructure/nightmail.ts";
+import { authAdapter, type RunAuthQuery } from "./auth-adapter.ts";
 import { credentialOptions } from "./credential-options.ts";
 
 class AuthHandlerError extends Schema.TaggedError<AuthHandlerError>()("AuthHandlerError", {
@@ -88,23 +79,6 @@ export function resolveAuthOrigins(requestUrl: string, previewMode: boolean) {
   } as const;
 }
 
-function writableAuthDatabase(connection: DatabaseConnection) {
-  class WritableDriver extends DummyDriver {
-    override async acquireConnection() {
-      return connection;
-    }
-  }
-
-  return new Kysely<unknown>({
-    dialect: {
-      createDriver: () => new WritableDriver(),
-      createAdapter: () => new PostgresAdapter(),
-      createIntrospector: (db) => new PostgresIntrospector(db),
-      createQueryCompiler: () => new PostgresQueryCompiler(),
-    },
-  }).withSchema("auth");
-}
-
 export async function sendPasswordResetEmail(
   apiKey: Redacted.Redacted<string>,
   fromEmail: string,
@@ -148,21 +122,8 @@ export const handleLiveAuthRequest = Effect.fnUntraced(function* (
 
   return yield* Effect.tryPromise({
     try: async (signal) => {
-      const executeQuery = async <R>(query: CompiledQuery) => {
-        const rows = await Effect.runPromiseWith(context)(
-          sql.unsafe<R & object>(query.sql, query.parameters),
-          { signal },
-        );
-
-        return { rows: [...rows] };
-      };
-
-      const db = writableAuthDatabase({
-        executeQuery,
-        async *streamQuery<R>(query: CompiledQuery) {
-          yield await executeQuery<R>(query);
-        },
-      });
+      const run: RunAuthQuery = <T>(text: string, values: readonly unknown[]) =>
+        Effect.runPromiseWith(context)(sql.unsafe<T & object>(text, values), { signal });
 
       const options = credentialOptions({
         sendReset: (email, url) =>
@@ -206,14 +167,10 @@ export const handleLiveAuthRequest = Effect.fnUntraced(function* (
           useSecureCookies: true,
           database: { validateSchema: false },
         },
-        database: kyselyAdapter(db, { type: "postgres" }),
+        database: authAdapter(run),
       });
 
-      try {
-        return await auth.handler(request);
-      } finally {
-        await db.destroy();
-      }
+      return await auth.handler(request);
     },
     catch: (cause) =>
       new AuthHandlerError({
