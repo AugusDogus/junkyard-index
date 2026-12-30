@@ -1,5 +1,6 @@
 import { Effect, Option, Result, Schema } from "effect";
 import { SqlClient } from "effect/sql";
+import { liveMatches, type RequestMatches } from "../bounties/request-matches.ts";
 import { readNearbyOpenBounties, readRecipientAlertLocation } from "../bounties/nearby.ts";
 import { readSearchVisibility } from "../search-visibility.ts";
 import { emitOpsWebhook } from "../telemetry/ops-webhook.ts";
@@ -84,6 +85,7 @@ const claimAndPrepare = Effect.fnUntraced(function* (
   channel: "email" | "discord",
   nowMs: number,
   live: Option.Option<LiveDeliveryConfig>,
+  matches: RequestMatches,
 ) {
   const sql = yield* SqlClient.SqlClient;
   const token = crypto.randomUUID();
@@ -153,7 +155,7 @@ const claimAndPrepare = Effect.fnUntraced(function* (
           );
 
           if (!loc) return null;
-          const summary = yield* readNearbyOpenBounties(loc, loc.zip, 60);
+          const summary = yield* readNearbyOpenBounties(loc, loc.zip, 60, matches);
 
           return summary.count > 0 ? summary : null;
         }).pipe(Effect.orElseSucceed(() => null))
@@ -226,6 +228,7 @@ const claimAndPrepare = Effect.fnUntraced(function* (
 export const captureInboxGroup = Effect.fnUntraced(function* (
   channel: "email" | "discord",
   nowMs: number,
+  matches: RequestMatches = liveMatches,
 ) {
   const sql = yield* SqlClient.SqlClient;
   const live = yield* liveDeliveryConfig;
@@ -234,7 +237,7 @@ export const captureInboxGroup = Effect.fnUntraced(function* (
     Effect.gen(function* () {
       yield* sql`SET TRANSACTION ISOLATION LEVEL SERIALIZABLE`;
 
-      return yield* claimAndPrepare(channel, nowMs, live);
+      return yield* claimAndPrepare(channel, nowMs, live, matches);
     }),
   );
 
@@ -303,14 +306,18 @@ export const captureInboxGroup = Effect.fnUntraced(function* (
 
 const MAX_GROUPS_PER_CHANNEL_PER_TICK = 10;
 
-const drainChannel = Effect.fnUntraced(function* (channel: "email" | "discord", nowMs: number) {
+const drainChannel = Effect.fnUntraced(function* (
+  channel: "email" | "discord",
+  nowMs: number,
+  matches: RequestMatches,
+) {
   let claimed = 0;
   let captured = 0;
   let cancelled = 0;
   let retried = 0;
 
   for (let i = 0; i < MAX_GROUPS_PER_CHANNEL_PER_TICK; i += 1) {
-    const step = yield* captureInboxGroup(channel, nowMs);
+    const step = yield* captureInboxGroup(channel, nowMs, matches);
     claimed += step.claimed;
     captured += step.captured;
     cancelled += step.cancelled;
@@ -322,9 +329,12 @@ const drainChannel = Effect.fnUntraced(function* (channel: "email" | "discord", 
   return { claimed, captured, cancelled, retried };
 });
 
-export const captureInboxGroups = Effect.fnUntraced(function* (nowMs: number) {
-  const email = yield* drainChannel("email", nowMs);
-  const discord = yield* drainChannel("discord", nowMs);
+export const captureInboxGroups = Effect.fnUntraced(function* (
+  nowMs: number,
+  matches: RequestMatches = liveMatches,
+) {
+  const email = yield* drainChannel("email", nowMs, matches);
+  const discord = yield* drainChannel("discord", nowMs, matches);
 
   return { email, discord };
 });

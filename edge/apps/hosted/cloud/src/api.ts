@@ -245,7 +245,7 @@ export default Api.make(
       Effect.map(snapshotReader),
     );
 
-    yield* scheduleInbox(database);
+    yield* scheduleInbox(database, edgeReader(yardSnapshots));
 
     const handle = (caller: "http" | "marketing") =>
       Effect.gen(function* () {
@@ -365,7 +365,7 @@ export default Api.make(
           return HttpServerResponse.empty({ status: 401 });
 
         if (nearbyBounties)
-          return yield* nearbyBountiesResponse(url).pipe(
+          return yield* nearbyBountiesResponse(url, edgeReader(yardSnapshots)).pipe(
             Effect.provide(database),
             Effect.tapCause(reportFailure("api.read")),
             Effect.catch(() =>

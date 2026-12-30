@@ -1,3 +1,5 @@
+import { storedMatches } from "./request-matches.ts";
+import type { SnapshotReader } from "../yard-snapshots/stored-object.ts";
 import {
   formatUsd,
   type BountyBoardState,
@@ -653,6 +655,7 @@ export const readBountyBoard = Effect.fnUntraced(function* (
   cookie: string,
   filter: BountyListFilter,
   secret: Redacted.Redacted<string>,
+  snapshots: SnapshotReader,
 ) {
   return yield* Effect.gen(function* () {
     const identity = cookie ? yield* sessionIdentity(cookie, secret) : null;
@@ -666,7 +669,13 @@ export const readBountyBoard = Effect.fnUntraced(function* (
       : null;
 
     const connect = yield* resolveConnectConfig;
-    const state = yield* listBountyBoard(filter, viewer, connect !== null);
+
+    const state = yield* listBountyBoard(
+      filter,
+      viewer,
+      connect !== null,
+      yield* storedMatches(snapshots),
+    );
 
     return { ok: true as const, state };
   }).pipe(

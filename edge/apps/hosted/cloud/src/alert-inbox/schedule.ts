@@ -1,6 +1,8 @@
 import * as Cloudflare from "alchemy/Cloudflare";
 import { Config, Effect, Option, Schema } from "effect";
 import type { requestDatabase } from "../infrastructure/database.ts";
+import { storedMatches } from "../bounties/request-matches.ts";
+import type { SnapshotReader } from "../yard-snapshots/reader.ts";
 import { captureInboxGroups } from "./capture.ts";
 import { inboxCronEnabled, inboxKey, validInboxKey } from "./settings.ts";
 import { tickInboxWindow } from "./window.ts";
@@ -25,6 +27,7 @@ const armedInbox = Effect.gen(function* () {
 
 export const scheduleInbox = Effect.fnUntraced(function* (
   database: Effect.Success<typeof requestDatabase>,
+  snapshots: SnapshotReader,
 ) {
   if (!globalThis.__ALCHEMY_RUNTIME__) {
     if (!(yield* inboxCronEnabled.pipe(Effect.orDie))) return;
@@ -54,9 +57,10 @@ export const scheduleInbox = Effect.fnUntraced(function* (
       if (!(yield* inboxCronEnabled) || !(yield* armedInbox) || !(yield* customerAlertsEnabled))
         return;
 
-      const captured = yield* captureInboxGroups(Number(scheduledTime)).pipe(
-        Effect.provide(database),
-      );
+      const captured = yield* captureInboxGroups(
+        Number(scheduledTime),
+        yield* storedMatches(snapshots),
+      ).pipe(Effect.provide(database));
 
       yield* Effect.logInfo("Alert inbox delivery tick", captured);
     }).pipe(Effect.tapCause(() => Effect.logError("Alert inbox delivery tick failed"))),

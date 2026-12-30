@@ -51,7 +51,10 @@ import { RpcCallError } from "alchemy/Rpc";
 import { Config, Effect, Option, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { accountSession, sessionIdentity } from "./account/session.ts";
+import { dashboardAssets } from "./infrastructure/dashboard-assets-bucket.ts";
 import { requestDatabase } from "./infrastructure/database.ts";
+import { edgeReader } from "./yard-snapshots/edge-reader.ts";
+import { snapshotReader } from "./yard-snapshots/stored-object.ts";
 import { Account } from "./infrastructure/account-worker.ts";
 import { deserializeRequest, serializeResponse } from "./infrastructure/rpc-http.ts";
 import { workerArtifact } from "./infrastructure/worker-artifact.ts";
@@ -172,6 +175,11 @@ export default Account.make(
   Effect.gen(function* () {
     const database = yield* requestDatabase;
 
+    const snapshots = yield* Cloudflare.R2.ReadBucket(dashboardAssets).pipe(
+      Effect.provide(Cloudflare.R2.ReadBucketBinding),
+      Effect.map((bucket) => edgeReader(snapshotReader(bucket))),
+    );
+
     yield* scheduleBountyRefunds(database);
 
     const unavailable = (method: string) =>
@@ -186,7 +194,7 @@ export default Account.make(
         ),
       readNearbyBounties: (cookie) =>
         signer.pipe(
-          Effect.flatMap((secret) => readNearbyBounties(cookie, secret)),
+          Effect.flatMap((secret) => readNearbyBounties(cookie, secret, snapshots)),
           Effect.provide(database),
           Effect.mapError(() => unavailable("readNearbyBounties")),
         ),
@@ -448,7 +456,7 @@ export default Account.make(
         ),
       readBountyBoard: (cookie, filter) =>
         signer.pipe(
-          Effect.flatMap((secret) => readBountyBoard(cookie, filter, secret)),
+          Effect.flatMap((secret) => readBountyBoard(cookie, filter, secret, snapshots)),
           Effect.provide(database),
           Effect.tapCause(reportFailure("account.readBountyBoard")),
           Effect.mapError(() => unavailable("readBountyBoard")),

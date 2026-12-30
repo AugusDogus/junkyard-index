@@ -4,6 +4,9 @@ import { DAY_MS } from "@junkyard-index/inventory/yard-freshness";
 import { Effect, Option, Schema } from "effect";
 import type { SnapshotStore } from "./sync.ts";
 
+/** Change the version with any change to what an object holds. The deploy fills the new prefix. */
+export const SNAPSHOTS = "yard-snapshots/v1/";
+
 export class SnapshotUnavailable extends Schema.TaggedError<SnapshotUnavailable>()(
   "SnapshotUnavailable",
   { message: Schema.String },

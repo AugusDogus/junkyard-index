@@ -25,8 +25,9 @@ import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { publicName } from "./public-name.ts";
 import { ROUGH_ERROR_MILES, roughDegrees, roughZip } from "./destination.ts";
-import { bountyVehicleSelection } from "./bounty-search.ts";
-import { findMatchingShippingYards } from "./shipping-yards.ts";
+import type { MatchedCar } from "./match-format.ts";
+import { liveMatches, nearestCars, type RequestMatches } from "./request-matches.ts";
+import { nearestShippingYards } from "./shipping-yards.ts";
 
 export class BountyProblem extends Schema.TaggedError<BountyProblem>()("BountyProblem", {
   status: Schema.Literals([400, 401, 403, 404, 409, 503]),
@@ -175,25 +176,6 @@ const PullerProfileRow = Schema.Struct({
   payout_status: Schema.Literals(["not_started", "pending", "enabled", "restricted"]),
 });
 
-const DonorRow = Schema.Struct({
-  matches: Schema.Int,
-  id: Schema.String,
-  vin: Schema.NullOr(Schema.String),
-  year: Schema.Int,
-  make: Schema.String,
-  model: Schema.String,
-  trim: Schema.NullOr(Schema.String),
-  location_name: Schema.String,
-  location_city: Schema.String,
-  state_abbr: Schema.String,
-  row: Schema.NullOr(Schema.String),
-  section: Schema.NullOr(Schema.String),
-  lat: Schema.NullOr(Schema.Number),
-  lng: Schema.NullOr(Schema.Number),
-  arrival_date: Schema.NullOr(Schema.String),
-  image_url: Schema.NullOr(Schema.String),
-});
-
 const OpenProblemRow = Schema.Struct({
   bounty_id: Schema.String,
   reported_at: Schema.NullOr(Schema.String),
@@ -219,74 +201,34 @@ const normalizeVin = (value: string | undefined): string | null => {
   return trimmed ? trimmed : null;
 };
 
-const findMatchingDonors = Effect.fnUntraced(function* (
-  bounty: typeof BountyRow.Type,
+const targetOf = (row: typeof BountyRow.Type) => ({
+  yearMin: row.year_min,
+  yearMax: row.year_max,
+  make: row.make,
+  model: row.model,
+});
+
+const donorMatch = (
+  car: MatchedCar,
   ref: { readonly lat: number; readonly lng: number } | null,
-) {
-  const sql = yield* SqlClient.SqlClient;
-
-  const base = yield* bountyVehicleSelection({
-    yearMin: bounty.year_min,
-    yearMax: bounty.year_max,
-    make: bounty.make,
-    model: bounty.model,
-  });
-
-  const where = base.filtered
-    ? sql`${base.where} AND (card->>'isMissing')::boolean IS NOT TRUE`
-    : sql`WHERE (card->>'isMissing')::boolean IS NOT TRUE`;
-
-  const order = ref
-    ? sql`((card #>> '{_geoloc,lat}')::float8 - ${ref.lat}) * ((card #>> '{_geoloc,lat}')::float8 - ${ref.lat})
-        + ((card #>> '{_geoloc,lng}')::float8 - ${ref.lng}) * ((card #>> '{_geoloc,lng}')::float8 - ${ref.lng}) ASC,
-        arrival_ts DESC`
-    : sql`known DESC, arrival_ts DESC, vin`;
-
-  const rows = yield* sql`SELECT
-      count(*) OVER ()::int AS matches,
-      coalesce(card->>'objectID', vin) AS id,
-      nullif(card->>'vin', '') AS vin,
-      year,
-      make,
-      coalesce(card->>'model', '') AS model,
-      card->>'trim' AS trim,
-      coalesce(card->>'locationName', '') AS location_name,
-      coalesce(card->>'locationCity', '') AS location_city,
-      coalesce(card->>'stateAbbr', '') AS state_abbr,
-      card->>'row' AS row,
-      card->>'section' AS section,
-      (card #>> '{_geoloc,lat}')::float8 AS lat,
-      (card #>> '{_geoloc,lng}')::float8 AS lng,
-      card #>> '{arrivalDate,date}' AS arrival_date,
-      card->>'imageUrl' AS image_url
-    FROM search.vehicle
-    ${where}
-    ORDER BY ${order}
-    LIMIT 3`.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(DonorRow))));
-
-  const count = rows[0]?.matches ?? 0;
-
-  const donors: BountyDonorMatch[] = rows.map((row) => ({
-    id: VehicleKey.publicId(row.id),
-    vin: row.vin === null ? null : VehicleKey.displayVin(row.vin),
-    year: row.year,
-    make: row.make,
-    model: row.model,
-    trim: row.trim,
-    locationName: row.location_name,
-    locationCity: row.location_city,
-    stateAbbr: row.state_abbr,
-    row: row.row,
-    section: row.section,
-    distanceMiles:
-      ref && row.lat !== null && row.lng !== null
-        ? Math.round(milesBetween(ref, { lat: row.lat, lng: row.lng }))
-        : null,
-    arrivalDate: row.arrival_date,
-    imageUrl: row.image_url,
-  }));
-
-  return { count, donors };
+): BountyDonorMatch => ({
+  id: VehicleKey.publicId(car.id),
+  vin: car.vin === null ? null : VehicleKey.displayVin(car.vin),
+  year: car.year,
+  make: car.make,
+  model: car.model,
+  trim: car.trim,
+  locationName: car.location_name,
+  locationCity: car.location_city,
+  stateAbbr: car.state_abbr,
+  row: car.row,
+  section: car.section,
+  distanceMiles:
+    ref && car.lat !== null && car.lng !== null
+      ? Math.round(milesBetween(ref, { lat: car.lat, lng: car.lng }))
+      : null,
+  arrivalDate: car.arrival_date,
+  imageUrl: car.image_url,
 });
 
 const readPullerProfile = Effect.fnUntraced(function* (userId: string) {
@@ -328,6 +270,7 @@ export const listBountyBoard = Effect.fnUntraced(function* (
   filter: BountyListFilter,
   viewer: { readonly id: string; readonly displayName: string } | null,
   stripeConnectLive = false,
+  matches: RequestMatches = liveMatches,
 ) {
   const sql = yield* SqlClient.SqlClient;
   const clauses = [];
@@ -551,20 +494,20 @@ export const listBountyBoard = Effect.fnUntraced(function* (
         const destination = lat !== null && lng !== null ? { lat, lng } : null;
         // Sorting cars by distance to the destination would give it away.
         const refPoint = origin ?? (isParty ? destination : null);
-        const match = yield* findMatchingDonors(row, refPoint);
+        const target = targetOf(row);
+        const { count, newest } = yield* matches.newest(target);
+
+        const cars =
+          refPoint && count > 0 ? nearestCars(yield* matches.places(target), refPoint) : newest;
+
+        const donors = cars.map((car) => donorMatch(car, refPoint));
 
         const shippingYards =
-          row.status === "open" && isBuyer && offers.length === 0 && match.count > 0
-            ? yield* findMatchingShippingYards(
-                {
-                  yearMin: row.year_min,
-                  yearMax: row.year_max,
-                  make: row.make,
-                  model: row.model,
-                },
-                refPoint,
-                3,
-              ).pipe(Effect.orElseSucceed(() => []))
+          row.status === "open" && isBuyer && offers.length === 0 && count > 0
+            ? yield* matches.places(target).pipe(
+                Effect.map(({ shipping }) => nearestShippingYards(shipping, refPoint)),
+                Effect.orElseSucceed(() => []),
+              )
             : [];
 
         const fees = calculateBountyFees(
@@ -576,7 +519,7 @@ export const listBountyBoard = Effect.fnUntraced(function* (
         const destMiles =
           origin && destination ? Math.round(milesBetween(origin, destination)) : null;
 
-        const closestDonorMiles = match.donors[0]?.distanceMiles ?? null;
+        const closestDonorMiles = donors[0]?.distanceMiles ?? null;
 
         if (origin && filter.radiusMiles !== undefined && row.id !== linked) {
           const reach = filter.radiusMiles + (isParty ? 0 : ROUGH_ERROR_MILES);
@@ -636,8 +579,8 @@ export const listBountyBoard = Effect.fnUntraced(function* (
           pulledAt: row.pulled_at,
           shippedAt: row.shipped_at,
           completedAt: row.completed_at,
-          matchingDonorCount: match.count,
-          matchingDonors: match.donors,
+          matchingDonorCount: count,
+          matchingDonors: donors,
           shippingYards,
           offerCount: offers.length,
           problemReportedAt: problemOf.get(row.id)?.reported_at ?? null,
