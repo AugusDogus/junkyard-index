@@ -10,6 +10,7 @@ import {
 import { Loader2 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { ContactNote, useContactGuard } from "./contact-guard.tsx";
+import { PullerTerms } from "./deal-terms.tsx";
 import { formatPullerPayout } from "./puller-payout.ts";
 import { parseDollarsToCents } from "./submission.ts";
 
@@ -42,7 +43,7 @@ export function suggestOfferYard(
 
 const DELIVERY_CHOICES = [
   { value: "ship", label: "I ship it" },
-  { value: "pickup", label: "Local pickup" },
+  { value: "pickup", label: "Pickup" },
 ] as const;
 
 const dollars = (cents: number) => String(cents / 100);
@@ -53,6 +54,8 @@ export function OfferForm({
   myOffer,
   frequentYards,
   canShip,
+  payoutsReady,
+  showTerms,
   busy,
   error,
   onCancel,
@@ -63,6 +66,9 @@ export function OfferForm({
   readonly frequentYards: string;
   /** What the puller's profile says, or true without one. */
   readonly canShip: boolean;
+  readonly payoutsReady: boolean;
+  /** Off where payments are not switched on. */
+  readonly showTerms: boolean;
   readonly busy: boolean;
   readonly error: string | null;
   readonly onCancel: () => void;
@@ -229,6 +235,7 @@ export function OfferForm({
         />
         <ContactNote guard={messageGuard} audience="offer" />
       </div>
+      {showTerms && <PullerTerms delivery={delivery} payoutsReady={payoutsReady} />}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-muted-foreground text-xs tabular-nums">
           {formatPullerPayout(
@@ -239,10 +246,14 @@ export function OfferForm({
           (after 15% JYI fee).
         </p>
         <div className="flex justify-end gap-2">
-          <button type="button" className="bounties-btn" onClick={onCancel}>
+          <button type="button" className="bounties-btn bounties-btn-touch" onClick={onCancel}>
             Cancel
           </button>
-          <button type="submit" disabled={busy} className="bounties-btn bounties-btn-primary">
+          <button
+            type="submit"
+            disabled={busy}
+            className="bounties-btn bounties-btn-primary bounties-btn-touch"
+          >
             {busy && <Loader2 aria-hidden="true" className="size-4 animate-spin" />}
             {busy ? "Sending" : "Submit Offer"}
           </button>

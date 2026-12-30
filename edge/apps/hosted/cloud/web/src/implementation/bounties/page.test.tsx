@@ -387,11 +387,11 @@ test("a buyer can pay for or cancel a pulled part they have not paid for", () =>
   const unpaid = renderAs({ status: "pulled", isBuyer: true });
   expect(unpaid).toContain("Pay $135");
   expect(unpaid).toContain(">Cancel<");
-  expect(unpaid).not.toContain("Confirm Delivery");
+  expect(unpaid).not.toContain("still has to ship it");
 
   const paid = renderAs({ status: "pulled", isBuyer: true, escrowStatus: "funded_held" });
   expect(paid).not.toContain("Pay $135");
-  expect(paid).toContain("Confirm Delivery");
+  expect(paid).toContain("still has to ship it");
 });
 
 test("others see how many offers there are without seeing them", () => {
@@ -739,4 +739,69 @@ test("validateBountyDraft surfaces every missing or invalid field in top-to-bott
       shippingDollars: "",
     }),
   ).toEqual([]);
+});
+
+test("the pay step promises a refund only while the buyer can still cancel", () => {
+  const promise = "you can cancel for a full refund";
+  const claimed = renderAs({ status: "claimed", isBuyer: true });
+  expect(claimed).toContain(promise);
+  expect(claimed).toContain("The payment page asks for your address");
+
+  // Paying for a part that is already pulled leaves nothing to cancel.
+  expect(renderAs({ status: "pulled", isBuyer: true })).not.toContain(promise);
+  expect(
+    renderAs({ status: "claimed", isBuyer: true, deliveryPreference: "local_pickup" }),
+  ).toContain("The payment page asks for your phone number");
+});
+
+test("only a held payment can be confirmed, once the part can have arrived", () => {
+  const confirms = (bounty: Parameters<typeof renderAs>[0]) =>
+    /Confirm delivery|I have the part/u.exec(renderAs({ isBuyer: true, ...bounty }))?.[0];
+
+  const held = { escrowStatus: "funded_held" } as const;
+  expect(confirms({ status: "shipped", ...held })).toBe("Confirm delivery");
+  expect(confirms({ status: "pulled", ...held })).toBeUndefined();
+  expect(confirms({ status: "pulled", deliveryPreference: "local_pickup", ...held })).toBe(
+    "I have the part",
+  );
+
+  const refunded = { status: "shipped", escrowStatus: "refunded" } as const;
+  expect(confirms(refunded)).toBeUndefined();
+  expect(renderAs({ isBuyer: true, ...refunded })).toContain("Your $135 was refunded");
+});
+
+test("offers explain paying here only where paying is switched on", () => {
+  const offer = {
+    id: "o-1",
+    pullerDisplayName: "Sam P.",
+    isMine: false,
+    offerCents: 10_000,
+    shippingCents: 0,
+    yardName: "Test Yard",
+    etaDays: 2,
+    message: null,
+    status: "pending",
+    createdAt: "2026-12-21T00:00:00.000Z",
+  } as const;
+
+  const page = (stripeConnectLive: boolean) =>
+    renderToStaticMarkup(
+      <BountyBoardPage
+        initialState={{
+          ...SAMPLE_STATE,
+          stripeConnectLive,
+          viewer: { kind: "account", displayName: "Rob B.", pullerProfile: null },
+          bounties: SAMPLE_STATE.bounties.map((sample) => ({
+            ...sample,
+            isBuyer: true,
+            offers: [offer],
+          })),
+        }}
+        prefill={EMPTY_PREFILL}
+      />,
+    );
+
+  expect(page(true)).toContain("we hold the money");
+  expect(page(true)).toContain("Only then is your puller paid");
+  expect(page(false)).not.toContain("we hold the money");
 });

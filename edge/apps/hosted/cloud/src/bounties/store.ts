@@ -1047,9 +1047,16 @@ export const mutateBounty = Effect.fnUntraced(function* (
               message: "Pay for this bounty before you confirm delivery.",
             });
 
+          // The money is no longer held, so there is nothing to pay the puller with.
+          if (bounty.escrow_status !== "funded_held")
+            return yield* new BountyProblem({
+              status: 409,
+              message: "This payment was refunded, so there is nothing to confirm.",
+            });
+
           yield* sql`UPDATE bounties.bounty
           SET status = 'completed',
-              escrow_status = CASE WHEN escrow_status = 'funded_held' THEN 'ready_for_payout' ELSE escrow_status END,
+              escrow_status = 'ready_for_payout',
               completed_at = now(),
               updated_at = now()
           WHERE id = ${bounty.id}::uuid`;

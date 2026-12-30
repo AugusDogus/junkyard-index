@@ -1232,6 +1232,22 @@ test("cancelling while the checkout is being opened leaves nothing to pay", () =
     }),
   ));
 
+test("a refunded part cannot be confirmed, so its puller is never marked as owed", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("shipped", "funded_held", PAYMENT);
+      stripe.refund(AMOUNT);
+      stripe.charge.refunded = AMOUNT;
+      expect(yield* chargeRefunded).toBe(200);
+
+      expect(
+        yield* executeBountyCommand(BUYER, { action: "confirm_delivery", bountyId: BOUNTY }),
+      ).toMatchObject({ ok: false, status: 409 });
+      expect(yield* readEscrow).toMatchObject({ status: "shipped", escrow_status: "refunded" });
+      expect(stripe.transfers).toEqual([]);
+    }),
+  ));
+
 test("the hourly check moves an old pending checkout on only as far as Stripe confirms", () =>
   run(() =>
     Effect.gen(function* () {
