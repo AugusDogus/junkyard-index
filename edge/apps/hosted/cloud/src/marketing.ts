@@ -48,6 +48,7 @@ import {
   bountyConnectOnboardResponse,
   bountyConnectSyncResponse,
   bountyEscrowCheckoutResponse,
+  bountyHandoffResponse,
   bountyEscrowReleaseResponse,
   bountyProofUploadResponse,
   bountyStripeWebhookResponse,
@@ -831,6 +832,8 @@ const serve = Effect.fnUntraced(function* (
 
   if (path === "/api/bounties/proof-photo")
     return yield* bountyProofUploadResponse(account, api, interactiveWrites);
+
+  if (path === "/api/bounties/handoff") return yield* bountyHandoffResponse(account);
 
   if (path === "/api/bounties/connect/onboard")
     return yield* bountyConnectOnboardResponse(account, interactiveWrites);

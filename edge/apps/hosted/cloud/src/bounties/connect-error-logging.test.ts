@@ -10,6 +10,7 @@ import { telemetryBindings } from "../../alchemy.telemetry.ts";
 import { handleLiveAuthRequest, type LiveAuthConfig } from "../account/auth-handler.ts";
 import { createAuth } from "../migrations/auth.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
+import { addOfferDeliveryMethod } from "../migrations/bounty-offer-delivery-method.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { createSearch } from "../migrations/search.ts";
 import {
@@ -200,6 +201,7 @@ beforeAll(async () => {
       yield* createYardPoints;
       yield* createAuth;
       yield* createBountyBoard;
+      yield* addOfferDeliveryMethod;
     }),
   );
 

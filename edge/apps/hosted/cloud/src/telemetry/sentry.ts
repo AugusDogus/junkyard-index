@@ -24,6 +24,7 @@ export type Operation =
   | "account.readBountyBoard"
   | "account.writeBountyBoard"
   | "account.canUploadBountyProof"
+  | "account.readBountyHandoff"
   | "account.startPullerConnectOnboarding"
   | "account.syncPullerConnectStatus"
   | "account.startBountyEscrowCheckout"
@@ -44,6 +45,7 @@ const knownFailure = Schema.decodeUnknownOption(
       "TimeoutError",
       "TransferUnconfirmed",
       "BountyProblem",
+      "BountyDetailsFailed",
       "SitePagesHeld",
       "DirectoryCountsDiffer",
       "SearchCountsDiffer",

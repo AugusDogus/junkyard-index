@@ -7,6 +7,7 @@ import { createAlertPreferences } from "../migrations/alert-preferences.ts";
 import { createAuth } from "../migrations/auth.ts";
 import { createBillingHandoff } from "../migrations/billing-handoff.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
+import { addOfferDeliveryMethod } from "../migrations/bounty-offer-delivery-method.ts";
 import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
 import { createIngestionSourceDay } from "../migrations/ingestion-source-day.ts";
 import { createInventory } from "../migrations/inventory.ts";
@@ -109,6 +110,7 @@ describe("admin analytics projection", () => {
         yield* createBillingHandoff;
         yield* createStripeBilling;
         yield* createBountyBoard;
+        yield* addOfferDeliveryMethod;
 
         yield* sql`
           INSERT INTO auth."user"(id, name, email, email_verified, created_at, updated_at)
@@ -268,6 +270,7 @@ describe("admin analytics projection", () => {
         yield* createBillingHandoff;
         yield* createStripeBilling;
         yield* createBountyBoard;
+        yield* addOfferDeliveryMethod;
 
         yield* sql`
           INSERT INTO auth."user"(id, name, email, email_verified, created_at, updated_at)

@@ -89,6 +89,7 @@ const publicApis = new Set([
   "/api/yard-os/vin-decode",
   "/yard-os/manifest.webmanifest",
   "/api/bounties",
+  "/api/bounties/handoff",
   "/api/bounties/nearby",
   "/api/bounties/shipping-yards",
 ]);

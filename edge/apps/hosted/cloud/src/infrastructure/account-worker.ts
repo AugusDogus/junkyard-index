@@ -31,6 +31,7 @@ import type {
   BountyReadResult,
   BountyUrlResult,
 } from "../bounties/service.ts";
+import type { BountyHandoffResult } from "../bounties/handoff.ts";
 import type { BountyListFilter } from "../bounties/store.ts";
 import type { Contact, YardRequest } from "../forms/input.ts";
 import type { PartPullRequest, ProWaitlist, PullerApplication } from "../forms/demand-input.ts";
@@ -144,6 +145,10 @@ export type ViewerService = {
   readonly syncPullerConnectStatus: (
     cookie: string,
   ) => Effect.Effect<BountyConnectStatusResult, RpcCallError>;
+  readonly readBountyHandoff: (
+    cookie: string,
+    bountyId: string,
+  ) => Effect.Effect<BountyHandoffResult, RpcCallError>;
   readonly startBountyEscrowCheckout: (
     cookie: string,
     bountyId: string,

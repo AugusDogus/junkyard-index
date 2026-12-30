@@ -1,4 +1,4 @@
-import type { PayoutStatus } from "@junkyard-index/hosted-cloud-web/bounties";
+import type { DeliveryMethod, PayoutStatus } from "@junkyard-index/hosted-cloud-web/bounties";
 import { Clock, Config, Effect, Option, Predicate, Redacted, Result, Schema } from "effect";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { emitOpsWebhook } from "../telemetry/ops-webhook.ts";
@@ -392,6 +392,7 @@ export const createEscrowCheckoutSession = Effect.fnUntraced(function* (
     readonly shippingCents: number;
     readonly platformFeeCents: number;
     readonly pullerPayoutCents: number;
+    readonly deliveryMethod: DeliveryMethod;
     readonly origin: string;
   },
 ) {
@@ -417,7 +418,22 @@ export const createEscrowCheckoutSession = Effect.fnUntraced(function* (
     "payment_intent_data[metadata][jyi_puller_payout_cents]": String(input.pullerPayoutCents),
     "metadata[jyi_bounty_id]": input.bountyId,
     "metadata[jyi_flow]": "bounty_escrow",
+    // Stripe keeps the phone number and address. `readCheckoutContact` reads them when they are needed.
+    "phone_number_collection[enabled]": "true",
   });
+
+  if (input.deliveryMethod === "ship") {
+    fields.set("shipping_address_collection[allowed_countries][0]", "US");
+    fields.set(
+      "custom_text[shipping_address][message]",
+      "Your puller sends the part here. We show your address and phone number only to them, while we hold your payment and for at most 30 days after they ship it.",
+    );
+  } else {
+    fields.set(
+      "custom_text[submit][message]",
+      "Your puller uses your phone number to set up the pickup. We show it only to them, while we hold your payment and for at most 30 days after they pull the part.",
+    );
+  }
 
   if (input.shippingCents > 0) {
     fields.set("line_items[1][quantity]", "1");
@@ -458,6 +474,83 @@ const CheckoutSessionPage = Schema.Struct({
     }),
   ),
   has_more: Schema.Boolean,
+});
+
+const CheckoutContactPage = Schema.Struct({
+  data: Schema.Array(
+    Schema.Struct({
+      customer_details: Schema.optionalKey(
+        Schema.NullOr(Schema.Struct({ phone: Schema.optionalKey(Schema.NullOr(Schema.String)) })),
+      ),
+      collected_information: Schema.optionalKey(
+        Schema.NullOr(
+          Schema.Struct({
+            shipping_details: Schema.optionalKey(
+              Schema.NullOr(
+                Schema.Struct({
+                  name: Schema.NullOr(Schema.String),
+                  address: Schema.Struct({
+                    line1: Schema.NullOr(Schema.String),
+                    line2: Schema.NullOr(Schema.String),
+                    city: Schema.NullOr(Schema.String),
+                    state: Schema.NullOr(Schema.String),
+                    postal_code: Schema.NullOr(Schema.String),
+                  }),
+                }),
+              ),
+            ),
+          }),
+        ),
+      ),
+    }),
+  ),
+});
+
+/**
+ * What the buyer typed on the payment page. It is private: it goes to the caller only, and never into an
+ * error, because decoding errors quote what they could not read.
+ */
+export const readCheckoutContact = Effect.fnUntraced(function* (
+  connect: BountyStripeConnect,
+  paymentIntentId: string,
+) {
+  const query = new URLSearchParams({ payment_intent: paymentIntentId, limit: "1" });
+
+  const wire = yield* connectStripeRequest(connect, `checkout/sessions?${query}`).pipe(
+    Effect.catchTag("BountyStripeError", ({ detail: _quoted, ...error }) =>
+      Effect.fail(
+        new BountyStripeError({
+          operation: "read checkout contact",
+          ...(error.status === undefined ? undefined : { status: error.status }),
+          ...(error.type === undefined ? undefined : { type: error.type }),
+          ...(error.code === undefined ? undefined : { code: error.code }),
+        }),
+      ),
+    ),
+  );
+
+  const { data } = yield* Schema.decodeUnknownEffect(CheckoutContactPage)(wire).pipe(
+    Effect.mapError(() => new BountyStripeError({ operation: "decode checkout contact" })),
+  );
+
+  const session = data[0];
+  const shipping = session?.collected_information?.shipping_details;
+  const address = shipping?.address;
+
+  return {
+    phone: session?.customer_details?.phone || null,
+    shipTo:
+      shipping?.name && address?.line1 && address.city && address.state && address.postal_code
+        ? {
+            name: shipping.name,
+            line1: address.line1,
+            line2: address.line2 || null,
+            city: address.city,
+            state: address.state,
+            postalCode: address.postal_code,
+          }
+        : null,
+  };
 });
 
 const MAX_SESSION_PAGES = 20;

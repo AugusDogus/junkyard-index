@@ -7,6 +7,7 @@ import { Clock, ConfigProvider, Effect, ManagedRuntime, Redacted, Result, Schema
 import { SqlClient } from "effect/sql";
 import { createAuth } from "../migrations/auth.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
+import { addOfferDeliveryMethod } from "../migrations/bounty-offer-delivery-method.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { createSearch } from "../migrations/search.ts";
 import { savePullerStripeAccount } from "./escrow-store.ts";
@@ -285,6 +286,7 @@ async function getSql(): Promise<SqlClient.SqlClient> {
         yield* createSearch;
         yield* createAuth;
         yield* createBountyBoard;
+        yield* addOfferDeliveryMethod;
       }),
     );
     schemaReady = true;

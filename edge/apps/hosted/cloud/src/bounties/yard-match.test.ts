@@ -4,6 +4,7 @@ import { Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import { createAuth } from "../migrations/auth.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
+import { addOfferDeliveryMethod } from "../migrations/bounty-offer-delivery-method.ts";
 import {
   matchOpenBountiesForYard,
   parseYardBountiesSlug,
@@ -310,6 +311,7 @@ describe("matchOpenBountiesForYard", () => {
         const sql = yield* SqlClient.SqlClient;
         yield* createAuth;
         yield* createBountyBoard;
+        yield* addOfferDeliveryMethod;
 
         yield* sql`INSERT INTO auth."user"(id, name, email, email_verified, created_at, updated_at)
           VALUES ('buyer-1', 'Rob Buyer', 'rob@example.invalid', true, now(), now())`;
@@ -341,6 +343,7 @@ describe("matchOpenBountiesForYard", () => {
       Effect.gen(function* () {
         yield* createAuth;
         yield* createBountyBoard;
+        yield* addOfferDeliveryMethod;
 
         return yield* readOpenBountyCandidatesOption;
       }).pipe(Effect.provide(PgliteClient.layer({}))),

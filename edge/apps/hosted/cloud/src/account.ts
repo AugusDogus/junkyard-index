@@ -1,4 +1,5 @@
 import { mutateAdminDashboard, readAdminDashboard } from "./account/admin-service.ts";
+import { readBountyHandoff } from "./bounties/handoff.ts";
 import {
   authorizeBountyProofUpload,
   readBountyBoard,
@@ -520,6 +521,13 @@ export default Account.make(
           Effect.provide(database),
           Effect.tapCause(reportFailure("account.syncPullerConnectStatus")),
           Effect.mapError(() => unavailable("syncPullerConnectStatus")),
+        ),
+      readBountyHandoff: (cookie, bountyId) =>
+        signer.pipe(
+          Effect.flatMap((secret) => readBountyHandoff(cookie, bountyId, secret)),
+          Effect.provide(database),
+          Effect.tapCause(reportFailure("account.readBountyHandoff")),
+          Effect.mapError(() => unavailable("readBountyHandoff")),
         ),
       startBountyEscrowCheckout: (cookie, bountyId, origin) =>
         signer.pipe(

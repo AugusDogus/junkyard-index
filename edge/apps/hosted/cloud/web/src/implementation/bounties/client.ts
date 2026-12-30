@@ -1,9 +1,11 @@
 import {
   BountyBoardState,
+  BountyHandoff,
   BountyShippingYard,
   PayoutStatus,
   type BountyCommand,
 } from "@junkyard-index/hosted-cloud-web/bounties";
+import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
 import { createIsomorphicFn, getGlobalStartContext } from "@tanstack/react-start";
 import { Option, Result, Schema } from "effect";
 import { shrinkPhoto } from "../yard-os/photo-compress.ts";
@@ -323,6 +325,53 @@ export async function startEscrowCheckout(
     };
   } catch {
     return { ok: false, error: "Network error starting the payment." };
+  }
+}
+
+export async function loadBountyHandoff(
+  bountyId: string,
+): Promise<
+  | { readonly state: "ready"; readonly handoff: BountyHandoff }
+  | { readonly state: "closed"; readonly message: string }
+  | { readonly state: "signed_out" }
+  | { readonly state: "failed"; readonly message: string }
+> {
+  try {
+    const response = await fetch(`/api/bounties/handoff?bounty=${encodeURIComponent(bountyId)}`, {
+      credentials: "same-origin",
+      cache: "no-store",
+    });
+
+    if (response.ok) {
+      const handoff = Schema.decodeUnknownOption(BountyHandoff)(await response.json());
+
+      if (Option.isSome(handoff)) return { state: "ready", handoff: handoff.value };
+    }
+
+    if (response.status === 401) return { state: "signed_out" };
+
+    if (response.status === 409) {
+      const closed = Schema.decodeUnknownOption(ApiError)(await response.json());
+
+      if (Option.isSome(closed)) return { state: "closed", message: closed.value.error };
+    }
+
+    // The server reports its own 503. Anything else should not happen, and only this page sees it.
+    if (response.status !== 503)
+      recordBuyerEvent({
+        event: "bounty_details_failed",
+        properties: { status: response.status },
+      });
+
+    return {
+      state: "failed",
+      message: "Something went wrong on our side. The payment is still held.",
+    };
+  } catch {
+    return {
+      state: "failed",
+      message: "Check your signal. We try again on our own when you are back online.",
+    };
   }
 }
 

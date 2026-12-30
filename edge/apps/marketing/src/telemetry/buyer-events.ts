@@ -205,6 +205,13 @@ export const BuyerEvent = Schema.Union([
       is_new_profile: Schema.Boolean,
     }),
   }),
+  /** A buyer or puller could not see the delivery details of a paid part. Also reported to Sentry. */
+  Schema.Struct({
+    event: Schema.Literal("bounty_details_failed"),
+    properties: Schema.Struct({
+      status: Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 599 })),
+    }),
+  }),
   Schema.Struct({
     event: Schema.Literal("bounty_posted"),
     properties: Schema.Struct({

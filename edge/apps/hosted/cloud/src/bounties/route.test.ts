@@ -5,6 +5,7 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
   bountyApiResponse,
   bountyConnectOnboardResponse,
+  bountyHandoffResponse,
   parseBountiesPreloadFilter,
   type BountyAccount,
 } from "./route.ts";
@@ -89,6 +90,7 @@ describe("bountyApiResponse part-name guard", () => {
       return Effect.succeed({ ok: true, id: "b-new", status: "open", refund: "none" });
     },
     canUploadBountyProof: () => Effect.die("unused"),
+    readBountyHandoff: () => Effect.die("unused"),
     startPullerConnectOnboarding: () => Effect.die("unused"),
     syncPullerConnectStatus: () => Effect.die("unused"),
     startBountyEscrowCheckout: () => Effect.die("unused"),
@@ -174,5 +176,49 @@ describe("bountyApiResponse part-name guard", () => {
       message:
         "Stripe bank payouts are being finalized on our side. Your puller profile is saved, and payouts will open as soon as Stripe finishes platform verification.",
     });
+  });
+});
+
+describe("bountyHandoffResponse", () => {
+  const id = "550e8400-e29b-41d4-a716-446655440000";
+
+  const ask = async (query: string, method = "GET") => {
+    const asked: string[] = [];
+
+    const account = {
+      readBountyHandoff: (_cookie: string, bountyId: string) => {
+        asked.push(bountyId);
+
+        return Effect.succeed({ ok: false, status: 404, message: "Bounty not found." } as const);
+      },
+    };
+
+    const response = HttpServerResponse.toWeb(
+      await Effect.runPromise(
+        bountyHandoffResponse(account).pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(
+              new Request(`https://junkyardindex.com/api/bounties/handoff${query}`, { method }),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    return { asked, status: response.status, cache: response.headers.get("cache-control") };
+  };
+
+  test("passes a refusal on and is never cached", async () => {
+    expect(await ask(`?bounty=${id}`)).toEqual({
+      asked: [id],
+      status: 404,
+      cache: "private, no-store",
+    });
+  });
+
+  test("refuses a malformed id and any method but GET before asking for details", async () => {
+    expect(await ask("?bounty=nope")).toMatchObject({ asked: [], status: 400 });
+    expect(await ask(`?bounty=${id}`, "POST")).toMatchObject({ asked: [], status: 405 });
   });
 });
