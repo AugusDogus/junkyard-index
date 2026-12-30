@@ -14,6 +14,7 @@ import {
   urgiisYardQuality,
 } from "./source-policy.ts";
 import { lockSourceCensus } from "./stage.ts";
+import { withSaveTiming } from "./save-timing.ts";
 import { publishYardDirectory } from "./directory.ts";
 import { reconcileCensusYards } from "./yard-pages.ts";
 
@@ -59,7 +60,7 @@ export interface PublishSourceCensusOptions {
   readonly scopeLaterDayToAcceptedYards?: boolean | undefined;
 }
 
-export const publishSourceCensus = Effect.fnUntraced(function* (
+const saveSourceCensus = Effect.fnUntraced(function* (
   identity: CensusIdentity,
   options?: PublishSourceCensusOptions,
 ) {
@@ -378,3 +379,8 @@ export const publishSourceCensus = Effect.fnUntraced(function* (
     }),
   );
 });
+
+export const publishSourceCensus = (
+  identity: CensusIdentity,
+  options?: PublishSourceCensusOptions,
+) => withSaveTiming(identity.source, saveSourceCensus(identity, options));
