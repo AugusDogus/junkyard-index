@@ -132,4 +132,43 @@ describe("vPIC parsing and formatting", () => {
       expect(outcome.result.source).toBe("cache_only");
     }
   });
+
+  test("resolves Lincoln Mark VIII from vPIC series and from 1993-1998 model year when series is absent", async () => {
+    const vpic = parseVpicResponseText(
+      JSON.stringify({
+        Results: [
+          {
+            ErrorCode: "0",
+            Make: "LINCOLN",
+            Model: "Mark",
+            ModelYear: "1998",
+            Series: "VIII",
+            Trim: "Base",
+          },
+        ],
+      }),
+    );
+
+    expect(vpic?.model).toBe("Mark VIII");
+
+    const cached = await Effect.runPromise(
+      decodeYardOsVin("1LNLM91V6PY778312", {
+        lookupCache: () =>
+          Effect.succeed(
+            Option.some({
+              make: "Lincoln",
+              model: "Mark",
+              year: 1993,
+              series: null,
+              trim: "Base",
+            }),
+          ),
+        fetchVpic: () => Effect.succeed(Option.none()),
+      }),
+    );
+
+    expect(cached.ok).toBe(true);
+
+    if (cached.ok) expect(cached.result.model).toBe("Mark VIII");
+  });
 });

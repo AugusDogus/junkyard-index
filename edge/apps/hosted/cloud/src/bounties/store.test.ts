@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { PgliteClient } from "@effect/sql-pglite";
 import { BountyCommand } from "@junkyard-index/hosted-cloud-web/bounties";
+import { PublishedVehicle, type VinDecode } from "@junkyard-index/inventory/published-vehicle";
+import { vehicleSelection } from "@junkyard-index/search";
 import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
@@ -10,6 +12,7 @@ import { createInventory } from "../migrations/inventory.ts";
 import { createSearch } from "../migrations/search.ts";
 import { markEscrowFunded } from "./escrow-store.ts";
 import { photoPrefix } from "../photos/donor-photo.ts";
+import { indexRecord } from "../search/index-record.ts";
 import { canUploadProofPhoto, listBountyBoard, mutateBounty, type ZipGeoLookup } from "./store.ts";
 
 const stubZip: ZipGeoLookup = (zip) =>
@@ -339,5 +342,202 @@ test("a bounty posted twice with one request id is created once, for its own buy
       yield* post("buyer");
       expect(yield* sql`SELECT count(*)::int AS n FROM bounties.bounty`).toEqual([{ n: 2 }]);
     }).pipe(Effect.provide(PgliteClient.layer())),
+  );
+}, 30_000);
+
+test("VIN-settled shortened/family models match both normal search and bounty donor selection while preserving sourceModel", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* createInventory;
+      yield* createSearch;
+      yield* createYardPoints;
+      yield* createAuth;
+      yield* createBountyBoard;
+
+      yield* sql`INSERT INTO auth."user"(id, name, email) VALUES ('buyer', 'Buyer', 'buyer@example.invalid')`;
+      yield* sql`INSERT INTO inventory.yard(source, code, name, city, state, lat, lng, updated_at)
+        VALUES
+          ('autorecycler', 'stockbridge', 'Ez Pull N Pay Stockbridge', 'Stockbridge', 'Georgia', 33.54, -84.23, 1),
+          ('pratt', 'hoxie', 'Pratts Auto', 'Hoxie', 'Arkansas', 36.05, -90.97, 1)`;
+
+      const markDecode: typeof VinDecode.Type = {
+        make: "Lincoln",
+        model: "Mark",
+        year: 1998,
+        series: "VIII",
+        trim: "Base",
+      };
+
+      const vehicles = [
+        {
+          vin: "1LNFM91V7WY634229",
+          source: "autorecycler" as const,
+          code: "stockbridge",
+          name: "Ez Pull N Pay Stockbridge",
+          city: "Stockbridge",
+          state: "Georgia",
+          stateAbbr: "GA",
+          lat: 33.54,
+          lng: -84.23,
+          yardModel: "Mark",
+        },
+        {
+          vin: "1LNFM91V6WY677279",
+          source: "pratt" as const,
+          code: "hoxie",
+          name: "Pratts Auto",
+          city: "Hoxie",
+          state: "Arkansas",
+          stateAbbr: "AR",
+          lat: 36.05,
+          lng: -90.97,
+          yardModel: "MARK SERIES",
+        },
+      ] as const;
+
+      for (const item of vehicles) {
+        const pattern = PublishedVehicle.pattern(item.vin, 1998);
+        expect(pattern).not.toBeNull();
+        const decodes = new Map([[pattern ?? "", markDecode]]);
+
+        const identity = PublishedVehicle.resolve(
+          {
+            vin: item.vin,
+            year: 1998,
+            make: "Lincoln",
+            model: item.yardModel,
+            source: item.source,
+            locationName: item.name,
+            locationCity: item.city,
+            detailsUrl: null,
+            trim: null,
+            engine: null,
+          },
+          { indexVersion: 12, storedSourceMake: null, decodes },
+        );
+
+        expect(identity.model).toBe("Mark VIII");
+        expect(identity.sourceModel).toBe(item.yardModel);
+
+        const rec = indexRecord(
+          {
+            vin: item.vin,
+            source: item.source,
+            year: 1998,
+            make: identity.make,
+            model: identity.model,
+            source_make: identity.sourceMake,
+            source_model: identity.sourceModel,
+            color: "White",
+            stock_number: null,
+            image_url: null,
+            available_date: "2026-12-20T00:00:00.000Z",
+            location_code: item.code,
+            location_name: identity.locationName,
+            location_city: item.city,
+            state: item.state,
+            state_abbr: item.stateAbbr,
+            lat: item.lat,
+            lng: item.lng,
+            section: null,
+            row: null,
+            space: null,
+            details_url: null,
+            parts_url: null,
+            prices_url: null,
+            engine: identity.engine,
+            trim: identity.trim,
+            transmission: identity.transmission,
+            drive_type: identity.driveType,
+            first_seen_at: 1790000000000,
+            first_sighting: "arrival",
+            missing_since_at: null,
+            missing_run_count: 0,
+            observed_arrival_at: null,
+          },
+          {
+            source: item.source,
+            code: item.code,
+            name: item.name,
+            city: item.city,
+            operator: null,
+          },
+        );
+
+        expect(rec.search_tokens).toContain("viii");
+        expect(rec.card.sourceModel).toBe(item.yardModel);
+
+        yield* sql`INSERT INTO inventory.vehicle(
+            vin, source, year, make, model, source_make, source_model, trim, color,
+            location_code, location_name, location_city, state, state_abbr,
+            lat, lng, first_seen_at, last_seen_at
+          ) VALUES (
+            ${item.vin}, ${item.source}, 1998, ${identity.make}, ${identity.model},
+            ${identity.sourceMake}, ${identity.sourceModel}, ${identity.trim}, 'White',
+            ${item.code}, ${identity.locationName}, ${item.city}, ${item.state}, ${item.stateAbbr},
+            ${item.lat}, ${item.lng}, 1790000000000, 1790000000000
+          )`;
+
+        yield* sql`INSERT INTO search.vehicle(
+            vin, search_vin, source, location_code, service, make, make_aliases, year, color,
+            known, arrival_ts, first_seen, alert_eligible, vin_tokens, search_tokens, words, card
+          ) VALUES (
+            ${rec.vin}, ${rec.search_vin}, ${rec.source}, ${rec.location_code}, ${rec.service},
+            ${rec.make}, ${rec.make_aliases}, ${rec.year}, ${rec.color}, ${rec.known},
+            ${rec.arrival_ts}, ${rec.first_seen}, ${rec.alert_eligible}, ${rec.vin_tokens},
+            ${rec.search_tokens}, to_tsvector('simple', ${rec.words}), ${JSON.stringify(rec.card)}::jsonb
+          )`;
+      }
+
+      // Normal search for 'lincoln & mark & viii' matches both settled vehicles
+      const viiiSearch = yield* vehicleSelection({
+        terms: ["lincoln", "mark", "viii"],
+        makes: [],
+        models: [],
+        yardNames: [],
+        service: null,
+        earliestArrival: null,
+        minimumYear: 1993,
+        maximumYear: 1998,
+        page: 0,
+        hitsPerPage: 20,
+      });
+
+      const viiiHits = yield* sql<{
+        vin: string;
+      }>`SELECT vin FROM search.vehicle ${viiiSearch.where} ORDER BY vin`;
+
+      expect(viiiHits.map((r) => r.vin)).toEqual(["1LNFM91V6WY677279", "1LNFM91V7WY634229"]);
+
+      // Searching by the yard's own wording ('mark & series') still matches Pratt's via sourceModel
+      const seriesSearch = yield* vehicleSelection({
+        terms: ["lincoln", "mark", "series"],
+        makes: [],
+        models: [],
+        yardNames: [],
+        service: null,
+        earliestArrival: null,
+        minimumYear: 1993,
+        maximumYear: 1998,
+        page: 0,
+        hitsPerPage: 20,
+      });
+
+      const seriesHits = yield* sql<{
+        vin: string;
+      }>`SELECT vin FROM search.vehicle ${seriesSearch.where}`;
+
+      expect(seriesHits.map((r) => r.vin)).toEqual(["1LNFM91V6WY677279"]);
+
+      // Bounty donor matching for 1993-1998 Lincoln Mark VIII matches both vehicles
+      yield* sql`INSERT INTO bounties.bounty(
+          buyer_user_id, buyer_display_name, part_name, year_min, year_max, make, model,
+          destination_zip, bounty_cents, platform_fee_cents
+        ) VALUES ('buyer', 'Buyer', 'HID Headlight', 1993, 1998, 'Lincoln', 'Mark VIII', '78701', 20000, 3000)`;
+
+      const board = yield* listBountyBoard({ status: "open" }, null);
+      expect(board.bounties[0]?.matchingDonorCount).toBe(2);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
