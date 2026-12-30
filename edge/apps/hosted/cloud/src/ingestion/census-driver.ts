@@ -2704,11 +2704,17 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       }
 
       const chunkNowMs = yield* Clock.currentTimeMillis;
+      const tracksPendingChunk = KernelPendingChunk.tracks(source);
+      // Why this chunk may not use Kernel. It still runs: most URG yards need no
+      // browser, and a ledger that cannot be used must not hold them back.
+      let kernelUsageError: string | undefined;
 
       if (batchContinuation === undefined && isMeteredKernel) {
         const ledgerLoad = yield* loadKernelUsageForPass(chunkNowMs);
 
-        if (!ledgerLoad.ok) {
+        if (!ledgerLoad.ok && tracksPendingChunk) {
+          kernelUsageError = ledgerLoad.detail;
+        } else if (!ledgerLoad.ok) {
           if (completedChunks > 0 && progressStore && cursor !== undefined) {
             yield* saveCheckpointAndPruneObsolete(takeCheckpoint());
           }
@@ -2761,6 +2767,34 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
       if (checkpointState !== undefined) chunkRequest = { ...chunkRequest, checkpointState };
 
+      let pendingChunk: KernelUsageEvent | undefined;
+
+      if (
+        batchContinuation === undefined &&
+        kernelUsageError === undefined &&
+        params.kernelUsageStore &&
+        tracksPendingChunk
+      ) {
+        const row = KernelPendingChunk.begin(source, runId, chunkNowMs);
+
+        const reserved = yield* params.kernelUsageStore
+          .reserve(source, kernelUsageMonth(chunkNowMs), row)
+          .pipe(Effect.result);
+
+        if (Result.isSuccess(reserved)) pendingChunk = row;
+        else
+          kernelUsageError = `The Kernel usage ledger could not be saved before the chunk: ${String(reserved.failure).slice(0, 300)}`;
+      }
+
+      if (kernelUsageError !== undefined) {
+        yield* Effect.logWarning("Running a chunk without Kernel; its ledger is unavailable", {
+          source,
+          day,
+          runId,
+          error: kernelUsageError,
+        });
+      }
+
       if (batchContinuation === undefined) {
         const activeContextData =
           cursor === undefined && urgiisSeedContextData !== undefined
@@ -2776,9 +2810,11 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             ...chunkRequest,
             sourceContext: {
               ...(activeContextData !== undefined ? { data: activeContextData } : undefined),
-              ...(isMeteredKernel && params.kernelUsageStore
-                ? { kernelUsage: kernelUsageEntries }
-                : undefined),
+              ...(kernelUsageError !== undefined
+                ? { kernelUsageError }
+                : isMeteredKernel && params.kernelUsageStore
+                  ? { kernelUsage: kernelUsageEntries }
+                  : undefined),
             },
           };
         }
@@ -2792,31 +2828,6 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           ...chunkRequest,
           recording: { enabled: true, chunkSeq: recordingChunkSeq },
         };
-      }
-
-      let pendingChunk: KernelUsageEvent | undefined;
-
-      if (
-        batchContinuation === undefined &&
-        params.kernelUsageStore &&
-        KernelPendingChunk.tracks(source)
-      ) {
-        pendingChunk = KernelPendingChunk.begin(source, runId, chunkNowMs);
-
-        const reserved = yield* params.kernelUsageStore
-          .reserve(source, kernelUsageMonth(chunkNowMs), pendingChunk)
-          .pipe(Effect.result);
-
-        if (Result.isFailure(reserved)) {
-          if (completedChunks > 0 && progressStore && cursor !== undefined) {
-            yield* saveCheckpointAndPruneObsolete(takeCheckpoint());
-          }
-
-          return yield* holdStorageUnavailable(
-            "write",
-            `Failed to save the Kernel usage ledger before a chunk: ${String(reserved.failure).slice(0, 300)}. The chunk was not started.`,
-          );
-        }
       }
 
       const chunkResult = yield* runner.runChunk(chunkRequest).pipe(Effect.result);

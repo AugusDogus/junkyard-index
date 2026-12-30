@@ -1076,6 +1076,7 @@ describe("DailyIngestion runDuePass container unified engine routing", () => {
           {
             load: () => Effect.succeed({ status: "missing" as const }),
             merge: () => Effect.void,
+            reserve: () => Effect.void,
           },
           {
             load: () => Effect.succeed([]),

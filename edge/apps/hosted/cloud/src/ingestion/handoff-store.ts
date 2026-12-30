@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { RuntimeContext } from "alchemy";
 import { IngestionSource } from "@junkyard-index/inventory/source";
-import { Cause, Effect, Option, Schema } from "effect";
+import { Cause, Effect, Option, Result, Schema } from "effect";
 import {
   CensusIdentity,
   CensusKeptVehicle,
@@ -1066,6 +1066,12 @@ export function kernelUsageMonth(timestampMs: number): string {
 
 const EMPTY_KERNEL_USAGE: readonly KernelUsageEvent[] = [];
 
+/** R2 takes about one write a second to one object and refuses the rest with
+ * HTTP 429. URG's ledger is written before and after each chunk, so one chunk's
+ * last write and the next one's first can be milliseconds apart. */
+const REFUSED_PUT_WAIT = "1100 millis" as const;
+const MAX_REFUSED_PUTS = 3;
+
 export function kernelUsageKey(source: IngestionSource, month: string): string {
   return `kernel-usage/v1/${source}/${month}.json`;
 }
@@ -1155,7 +1161,9 @@ export function mergeKernelUsageEntries(
   return Effect.gen(function* () {
     if (incoming.length === 0) return EMPTY_KERNEL_USAGE;
 
-    for (let attempt = 1; attempt <= MAX_CONDITIONAL_PUT_ATTEMPTS; attempt += 1) {
+    let refusedPuts = 0;
+
+    for (let attempt = 1; attempt <= MAX_CONDITIONAL_PUT_ATTEMPTS + refusedPuts; attempt += 1) {
       const existingObj = yield* bucket.get(key);
 
       let existing: readonly KernelUsageEvent[] = EMPTY_KERNEL_USAGE;
@@ -1194,19 +1202,30 @@ export function mergeKernelUsageEntries(
       const merged = [...byId.values()].sort((a, b) => a.startedAt - b.startedAt);
       const putOptions = conditionalPutOptions(existingObj, "application/json");
 
-      const written = yield* bucket.put(
-        key,
-        JSON.stringify({
-          version: 1,
-          source,
-          month,
-          entries: merged,
-        }),
-        putOptions,
-      );
+      const put = yield* bucket
+        .put(
+          key,
+          JSON.stringify({
+            version: 1,
+            source,
+            month,
+            entries: merged,
+          }),
+          putOptions,
+        )
+        .pipe(Effect.result);
+
+      if (Result.isFailure(put)) {
+        if (refusedPuts >= MAX_REFUSED_PUTS) return yield* Effect.fail(put.failure);
+
+        // Read again after the wait: the refused write may still have landed.
+        refusedPuts += 1;
+        yield* Effect.sleep(REFUSED_PUT_WAIT);
+        continue;
+      }
 
       // Cloudflare R2 returns `null` when an `onlyIf` precondition fails.
-      if (putOptions.onlyIf === undefined || written !== null) return merged;
+      if (putOptions.onlyIf === undefined || put.success !== null) return merged;
     }
 
     return yield* Effect.fail(
