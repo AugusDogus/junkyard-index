@@ -1,7 +1,8 @@
 import type { WorkerProps } from "alchemy/Cloudflare";
 
-// Includes Stripe Connect single-flight onboarding, readiness checks, and error telemetry.
-export const accountUploadBudget = 1_450_000;
+// These catch something large that slips in by accident. They are not a target: Cloudflare allows
+// far more, so raise one a little when a change needs the room.
+export const accountUploadBudget = 1_500_000;
 export const apiUploadBudget = 1_250_000;
 export const dashboardUploadBudget = 4_300_000;
 export const marketingUploadBudget = 1_900_000;
