@@ -646,6 +646,49 @@ export const canUploadProofPhoto = Effect.fnUntraced(function* (userId: string, 
   return row?.allowed === true;
 });
 
+/** Every request can email up to 50 pullers. Far above what buyers do, and too low to flood anyone. */
+const POSTING_LIMITS = { open: 5, perDay: 10 } as const;
+
+const PostedRow = Schema.Struct({
+  repeated: Schema.Boolean,
+  open: Schema.Int,
+  today: Schema.Int,
+});
+
+/**
+ * Refuses a request over the limits. Cancelled ones count for the day, or cancelling would get around it.
+ * Runs in the transaction that saves the request: the lock makes posts at the same moment take turns.
+ */
+const checkPostingLimits = Effect.fnUntraced(function* (userId: string, requestId: string) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`SELECT pg_advisory_xact_lock(hashtextextended(${`bounty-post:${userId}`}, 0))`;
+
+  const [posted] = yield* Schema.decodeUnknownEffect(Schema.Tuple([PostedRow]))(
+    yield* sql`SELECT
+        coalesce(bool_or(id = ${requestId}::uuid), false) AS repeated,
+        count(*) FILTER (WHERE status = 'open')::int AS open,
+        count(*) FILTER (WHERE created_at > now() - interval '24 hours')::int AS today
+      FROM bounties.bounty
+      WHERE buyer_user_id = ${userId}`,
+  );
+
+  // The same form sent again is not another request.
+  if (posted.repeated) return;
+
+  // First, because cancelling a request would not help someone who is at both limits.
+  if (posted.today >= POSTING_LIMITS.perDay)
+    return yield* new BountyProblem({
+      status: 409,
+      message: `This was not posted. You can post ${POSTING_LIMITS.perDay} requests in 24 hours. Your text is kept on this device, so try again later.`,
+    });
+
+  if (posted.open >= POSTING_LIMITS.open)
+    return yield* new BountyProblem({
+      status: 409,
+      message: `This was not posted. You can have ${POSTING_LIMITS.open} open requests at once. Cancel one you no longer need, then post this one.`,
+    });
+});
+
 /** Everything but a report, which changes nothing about the deal, and new terms, see `changeTerms`. */
 export type DealCommand = Exclude<
   BountyCommand,
@@ -725,10 +768,15 @@ export const mutateBounty = Effect.fnUntraced(function* (
 
     const fees = bountyFees(command);
 
-    const [created] = yield* Schema.decodeUnknownEffect(
-      Schema.Array(Schema.Struct({ id: Schema.String })),
-    )(
-      yield* sql`INSERT INTO bounties.bounty (
+    const [created] = yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* checkPostingLimits(userId, requestId);
+
+          return yield* Schema.decodeUnknownEffect(
+            Schema.Array(Schema.Struct({ id: Schema.String })),
+          )(
+            yield* sql`INSERT INTO bounties.bounty (
         id, buyer_user_id, buyer_display_name, part_name, part_number,
         year_min, year_max, make, model, trim, color, reference_vin, preferred_yard, notes,
         destination_zip, destination_city, destination_state, destination_lat, destination_lng,
@@ -744,16 +792,17 @@ export const mutateBounty = Effect.fnUntraced(function* (
         ${command.deliveryPreference}, ${fees.bountyCents}, ${fees.shippingCents},
         ${fees.platformFeeBps}, ${fees.platformFeeCents}
       ) ON CONFLICT (id) DO NOTHING
-      RETURNING id::text AS id`.pipe(
-        Effect.mapError(
-          () => new BountyProblem({ status: 503, message: "Could not save bounty right now." }),
+      RETURNING id::text AS id`,
+          );
+        }),
+      )
+      .pipe(
+        Effect.catchTag(["SqlError", "SchemaError"], () =>
+          Effect.fail(
+            new BountyProblem({ status: 503, message: "Could not save bounty right now." }),
+          ),
         ),
-      ),
-    ).pipe(
-      Effect.mapError(
-        () => new BountyProblem({ status: 503, message: "Could not save bounty right now." }),
-      ),
-    );
+      );
 
     if (!created) {
       // The same form arrived before. Only its own buyer is told it worked.

@@ -100,6 +100,33 @@ const check = Effect.gen(function* () {
   }
 
   console.log("An offer and a change at once: first was", won);
+
+  // Twenty different requests from one account at once: the limit holds.
+  const posts = yield* Effect.forEach(
+    Array.from({ length: 20 }, () => crypto.randomUUID()),
+    (requestId) =>
+      Effect.result(
+        mutateBounty(
+          "bounty-puller",
+          "Test P.",
+          {
+            action: "create_bounty",
+            requestId,
+            partName: "Headlight",
+            yearMin: 2016,
+            yearMax: 2018,
+            make: "BMW",
+            model: "330i",
+            destinationZip: "78701",
+            ...old,
+          },
+          () => Effect.succeed(null),
+        ),
+      ),
+    { concurrency: "unbounded" },
+  );
+
+  assert.equal(posts.filter(Result.isSuccess).length, 5);
 });
 
 await Effect.runPromise(
@@ -115,5 +142,5 @@ await Effect.runPromise(
 );
 
 console.log(
-  "Verified that problem reports sent at once count each other, that a repeat is saved once, and that an offer and a change of terms never both go through.",
+  "Verified that problem reports sent at once count each other, that a repeat is saved once, that an offer and a change of terms never both go through, and that the posting limit holds.",
 );

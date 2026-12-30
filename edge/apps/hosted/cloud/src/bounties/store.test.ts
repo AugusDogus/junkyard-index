@@ -456,6 +456,72 @@ test("a bounty posted twice with one request id is created once, for its own buy
   );
 }, 30_000);
 
+test("one account posts at most five open requests and ten a day, and the same form counts once", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* createInventory;
+      yield* createSearch;
+      yield* createYardPoints;
+      yield* createAuth;
+      yield* createBountyBoard;
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* sql`INSERT INTO auth."user" (id, name, email, email_verified, created_at, updated_at)
+        VALUES ('buyer-1', 'Rob Buyer', 'rob@example.invalid', true, now(), now()),
+          ('buyer-2', 'Pat Buyer', 'pat@example.invalid', true, now(), now())`;
+
+      const post = (requestId: string = crypto.randomUUID(), userId = "buyer-1") =>
+        mutateBounty(
+          userId,
+          "Rob B.",
+          {
+            action: "create_bounty",
+            requestId,
+            partName: "Headlight",
+            yearMin: 2016,
+            yearMax: 2018,
+            make: "BMW",
+            model: "330i",
+            destinationZip: "78701",
+            deliveryPreference: "ship_to_me",
+            bountyCents: 12_000,
+            shippingCents: 0,
+          },
+          () => Effect.succeed(null),
+        );
+
+      const refused = (text: string) => ({
+        status: 409,
+        message: expect.stringContaining(text),
+      });
+
+      const ids = yield* Effect.forEach([1, 2, 3, 4, 5], () => post());
+      expect(yield* post().pipe(Effect.flip)).toMatchObject(refused("5 open requests at once"));
+
+      // A form sent again after a lost answer is not another request, and nobody else is affected.
+      expect(yield* post(ids[0]?.id)).toMatchObject({ status: "open" });
+      expect(yield* post(crypto.randomUUID(), "buyer-2")).toMatchObject({ status: "open" });
+
+      // Cancelling makes room, but not for more than ten a day.
+      for (let posted = 5; posted < 10; posted += 1) {
+        yield* sql`UPDATE bounties.bounty SET status = 'cancelled'
+          WHERE buyer_user_id = 'buyer-1' AND status = 'open'`;
+        yield* post();
+      }
+
+      expect(yield* post().pipe(Effect.flip)).toMatchObject(refused("10 requests in 24 hours"));
+
+      // At both limits, cancelling would not help, so nobody is told to.
+      yield* sql`UPDATE bounties.bounty SET status = 'open' WHERE buyer_user_id = 'buyer-1'`;
+      expect(yield* post().pipe(Effect.flip)).toMatchObject(refused("10 requests in 24 hours"));
+
+      yield* sql`UPDATE bounties.bounty SET status = 'cancelled',
+        created_at = created_at - interval '25 hours'`;
+      expect(yield* post()).toMatchObject({ status: "open" });
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+});
+
 test("VIN-settled shortened/family models match both normal search and bounty donor selection while preserving sourceModel", async () => {
   await Effect.runPromise(
     Effect.gen(function* () {
