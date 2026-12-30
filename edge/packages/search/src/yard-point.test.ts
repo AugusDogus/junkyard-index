@@ -6,6 +6,7 @@ import { checkedSecond, seedInventory } from "../test/search-inventory.ts";
 import type { BuyerAccess } from "./buyer-access.ts";
 import { searchDashboard } from "./dashboard-search.ts";
 import { distanceMeters } from "./search-distance.ts";
+import { nearbyYardPairs, yardPairClause } from "./yard-point.ts";
 
 const db = ManagedRuntime.make(PgliteClient.layer());
 
@@ -237,3 +238,152 @@ test("nearby pages match a per-vehicle distance scan across split yards, ties an
     ),
   );
 }, 60_000);
+
+test("nearbyYardPairs lists visible (source, location_code) pairs inside the radius", async () => {
+  await db.runPromise(
+    inRollback(
+      "nearby_yard_pairs",
+      Effect.gen(function* () {
+        const origin = { lat: 41.2, lng: -93 };
+
+        const pairs = yield* nearbyYardPairs(origin, Math.round(500 * 1609.344), []);
+
+        // The seed inventory has two yards near Iowa: ipullupull/example and
+        // allied, plus pullnsave. All share lat/lng at (41, -93) or (41.3, -93).
+        expect(pairs.length).toBeGreaterThan(0);
+
+        expect(
+          [...new Set(pairs.map((pair) => `${pair.source}/${pair.location_code}`))].length,
+        ).toBe(pairs.length);
+
+        // Hidden sources drop out of the result.
+        const withoutAllied = yield* nearbyYardPairs(origin, Math.round(500 * 1609.344), [
+          "allied",
+        ]);
+
+        expect(withoutAllied.every((pair) => pair.source !== "allied")).toBe(true);
+
+        // Hidden yards drop out too.
+        const withoutYard = yield* nearbyYardPairs(
+          origin,
+          Math.round(500 * 1609.344),
+          [],
+          [{ source: "pullnsave", code: "example" }],
+        );
+
+        expect(
+          withoutYard.every(
+            (pair) => !(pair.source === "pullnsave" && pair.location_code === "example"),
+          ),
+        ).toBe(true);
+
+        // An ocean origin returns zero pairs.
+        const empty = yield* nearbyYardPairs({ lat: 0, lng: -40 }, Math.round(25 * 1609.344), []);
+
+        expect(empty).toEqual([]);
+      }),
+    ),
+  );
+}, 30_000);
+
+test("searchDashboard short-circuits to empty hits when the radius matches no yards", async () => {
+  await db.runPromise(
+    inRollback(
+      "empty_radius_short_circuit",
+      Effect.gen(function* () {
+        // Ocean coordinates: no yards within 25 mi.
+        const params = new URLSearchParams([
+          ["lat", "0"],
+          ["lng", "-40"],
+          ["radius", "25"],
+          ["sort", "distance"],
+        ]);
+
+        const page = yield* searchDashboard(params, checkedSecond * 1000, {
+          tier: "full",
+          hiddenSources: [],
+        });
+
+        expect(page.nbHits).toBe(0);
+        expect(page.extraFullServiceCount).toBe(0);
+        expect(page.hits).toEqual([]);
+
+        // Same short-circuit with a keyword query attached.
+        const withText = new URLSearchParams([
+          ["lat", "0"],
+          ["lng", "-40"],
+          ["radius", "25"],
+          ["q", "audi sq5"],
+        ]);
+
+        const textPage = yield* searchDashboard(withText, checkedSecond * 1000, {
+          tier: "full",
+          hiddenSources: [],
+        });
+
+        expect(textPage.nbHits).toBe(0);
+        expect(textPage.hits).toEqual([]);
+      }),
+    ),
+  );
+}, 30_000);
+
+test("yardPairClause pins source/location_code pairs as a composite predicate", async () => {
+  await db.runPromise(
+    inRollback(
+      "composite_yard_predicate",
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const origin = { lat: 41.2, lng: -93 };
+        const meters = Math.round(500 * 1609.344);
+
+        const pairs = yield* nearbyYardPairs(origin, meters, []);
+        expect(pairs.length).toBeGreaterThan(0);
+
+        // Count via the composite IN predicate matches a radius-filtered scan.
+        const viaComposite = yield* sql<{ count: string }>`
+          SELECT count(*)::text AS count FROM search.vehicle WHERE ${yardPairClause(sql, pairs)}
+        `;
+
+        const viaRadius = yield* sql<{ count: string }>`
+          SELECT count(*)::text AS count FROM (
+            SELECT ${distanceMeters(sql, origin)} AS meters, source, location_code FROM search.vehicle
+          ) m WHERE meters <= ${meters}
+        `;
+
+        expect(viaComposite[0]?.count).toBe(viaRadius[0]?.count);
+      }),
+    ),
+  );
+}, 30_000);
+
+test("default browse with a year bound counts from the narrow projection on the receipt fallback", async () => {
+  await db.runPromise(
+    inRollback(
+      "year_filter_receipt_fallback",
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+
+        // Invalidate the receipt so the fallback count runs against the exact table.
+        yield* sql`UPDATE search.default_count_receipt SET valid = false WHERE singleton`;
+
+        const params = new URLSearchParams([
+          ["minYear", "2016"],
+          ["maxYear", "2018"],
+        ]);
+
+        const page = yield* searchDashboard(params, checkedSecond * 1000, {
+          tier: "full",
+          hiddenSources: [],
+        });
+
+        const [truth] = yield* sql<{ count: string }>`
+          SELECT count(*)::text AS count FROM search.vehicle
+          WHERE year BETWEEN 2016 AND 2018 AND service IN ('self_service', 'both')
+        `;
+
+        expect(String(page.nbHits)).toBe(truth?.count ?? "0");
+      }),
+    ),
+  );
+}, 30_000);
