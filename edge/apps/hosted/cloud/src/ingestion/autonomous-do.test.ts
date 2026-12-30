@@ -1,4 +1,5 @@
 import { PgliteClient } from "@effect/sql-pglite";
+import { publishSourceCensus, type SaveSourceCensus } from "../publication/source.ts";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { reifyBoundConfigProvider } from "alchemy/Runtime";
 import { packEnvValue, sanitizeKey, unpackEnvValue } from "alchemy/RuntimeContext";
@@ -1864,6 +1865,7 @@ function createCombinedMemoryBucket() {
 }
 
 const emptyAutonomousStores = {
+  saveCensus: publishSourceCensus,
   checkpointStateStore: {
     load: () => Effect.succeed({ status: "missing" as const }),
     save: () => Effect.void,
@@ -2170,6 +2172,7 @@ describe("AutonomousCoordinatorDO workerEnvConfigLayer parity and fake Better St
       );
 
       const startCalls: Array<{ readonly auth: string; readonly body: string }> = [];
+      const savedBy: string[] = [];
       const diagnostics: RunDiagnostics[] = [];
 
       await Effect.runPromise(
@@ -2209,6 +2212,11 @@ describe("AutonomousCoordinatorDO workerEnvConfigLayer parity and fake Better St
               }),
               publishHooks: {
                 ...emptyAutonomousStores,
+                saveCensus: (identity, options) => {
+                  savedBy.push(identity.source);
+
+                  return publishSourceCensus(identity, options);
+                },
                 onDiagnostics: (d) =>
                   Effect.sync(() => {
                     diagnostics.push(d);
@@ -2287,6 +2295,7 @@ describe("AutonomousCoordinatorDO workerEnvConfigLayer parity and fake Better St
 
           const snapDone = yield* rt.status();
           const published = snapDone.runners.find(([k]) => k === "speedys")?.[1];
+          expect(savedBy).toEqual(["speedys"]);
           expect({ published, warnings, diagnostics }).toEqual({
             published: expect.objectContaining({ tag: "PUBLISHED", accepted: 5 }),
             warnings: [],
@@ -3088,6 +3097,7 @@ describe("PR #1282 Opus A/B P1 and P2 regression suite", () => {
         const sql = yield* SqlClient.SqlClient;
         const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
         const legacySourcesStarted: IngestionSource[] = [];
+        const saves: (SaveSourceCensus | undefined)[] = [];
 
         const passRes = yield* runDuePass(
           { day: DAY, maxSources: 5 },
@@ -3118,8 +3128,10 @@ describe("PR #1282 Opus A/B P1 and P2 regression suite", () => {
           () => Effect.succeed(false),
           {
             readAutonomousActiveToday: () => Effect.succeed(["aero"]),
+            saveCensus: publishSourceCensus,
             runSource: (p) => {
               legacySourcesStarted.push(p.source);
+              saves.push(p.saveCensus);
 
               return Effect.succeed({
                 source: p.source,
@@ -3143,6 +3155,7 @@ describe("PR #1282 Opus A/B P1 and P2 regression suite", () => {
 
         expect(passRes.status).toBe("ok");
         expect(legacySourcesStarted).toEqual(["byot"]);
+        expect(saves).toEqual([publishSourceCensus]);
 
         // 4. P2 #4 + P2 #5: createAutonomousCoordinatorDo fails closed when INGESTION_WORKER_URL is missing
         //    (never falls back to production URL!) and blocks trigger when legacy already owns the source on day.

@@ -20,6 +20,7 @@ const SmokeResponse = Schema.Struct({
   day: Schema.NonEmptyString,
   container: Runner,
   httpWorker: Runner,
+  saveWorker: Runner,
 });
 
 const RETRYABLE = new Set([404, 502, 503, 504]);
@@ -52,7 +53,7 @@ export async function runIngestionSmoke(options?: {
 
   const report = (res: typeof SmokeResponse.Type) => {
     const sha = env.GITHUB_SHA ? ` (\`${env.GITHUB_SHA.slice(0, 9)}\`)` : "";
-    const md = `### Ingestion Post-Deploy Smoke Check${sha}\n\n${line("Container DO", res.container)}\n${line("HTTP Worker", res.httpWorker)}\n`;
+    const md = `### Ingestion Post-Deploy Smoke Check${sha}\n\n${line("Container DO", res.container)}\n${line("HTTP Worker", res.httpWorker)}\n${line("Save Worker", res.saveWorker)}\n`;
     log(md);
 
     if (options?.writeSummary) options.writeSummary(md);
@@ -99,7 +100,7 @@ export async function runIngestionSmoke(options?: {
     const decoded = Schema.decodeUnknownSync(SmokeResponse)(JSON.parse(raw));
     report(decoded);
 
-    if (!decoded.ok || !decoded.container.ok || !decoded.httpWorker.ok) {
+    if (!decoded.ok || !decoded.container.ok || !decoded.httpWorker.ok || !decoded.saveWorker.ok) {
       throw new Error(`Ingestion smoke reported unhealthy runner(s): ${raw.slice(0, 500)}`);
     }
 

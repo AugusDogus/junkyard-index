@@ -3,14 +3,9 @@ import { addPackedSearchCards } from "@junkyard-index/search/packed-card";
 import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { expect, test } from "bun:test";
 import { Effect, Exit, Fiber } from "effect";
-import {
-  HttpClientRequest,
-  HttpClientResponse,
-  HttpServerRequest,
-  HttpServerResponse,
-} from "effect/http";
+import { HttpClientResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
-import { isSqlError, SqlError, UnknownError } from "effect/sql/SqlError";
+import { isSqlError } from "effect/sql/SqlError";
 import { createAcceptedCensusBaseline } from "../migrations/accepted-census-baseline.ts";
 import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
 import { createDefaultCountReceipt } from "../migrations/default-count-receipt.ts";
@@ -36,10 +31,14 @@ import {
   censusPartDigest,
   openSourceCensus,
   publishSourceCensus,
+  type SaveSourceCensus,
   seedSourceCensusBaseline,
   stageSourceCensusPart,
 } from "../publication/source.ts";
-import { saveBesideDatabase, saveResponse } from "./remote-save.ts";
+import type { HandoffBucket } from "./handoff-store.ts";
+import { reportMisplacedSave } from "./misplaced-save.ts";
+import { inProcessSaveWorker } from "./remote-save.fixtures.ts";
+import { checkSaveWorker, saveBesideDatabase } from "./remote-save.ts";
 
 const setupSchema = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -169,17 +168,6 @@ const stage = Effect.fnUntraced(function* (day: string, found: readonly string[]
   return identity;
 });
 
-/** The save Worker, reached as over a service binding: only text crosses. */
-const worker = Effect.fnUntraced(function* (request: HttpClientRequest.HttpClientRequest) {
-  const web = yield* HttpClientRequest.toWeb(request);
-
-  const response = yield* saveResponse.pipe(
-    Effect.provideService(HttpServerRequest.HttpServerRequest, HttpServerRequest.fromWeb(web)),
-  );
-
-  return HttpClientResponse.fromWeb(request, HttpServerResponse.toWeb(response));
-});
-
 const run = (body: Effect.Effect<void, unknown, SqlClient.SqlClient>) =>
   Effect.runPromise(setupSchema.pipe(Effect.andThen(body), Effect.provide(PgliteClient.layer())));
 
@@ -193,23 +181,29 @@ const liveCars = Effect.gen(function* () {
   return row?.n;
 });
 
-/** Provides the test's database to a sender, which has no requirements of its own. */
-const withDatabase = Effect.fnUntraced(function* (
-  send: (
-    request: HttpClientRequest.HttpClientRequest,
-  ) => Effect.Effect<HttpClientResponse.HttpClientResponse, unknown, SqlClient.SqlClient>,
-) {
-  const sql = yield* SqlClient.SqlClient;
+const silent = () => Effect.void;
 
-  return saveBesideDatabase((request) =>
-    send(request).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
+/** Runs `body` in place of a real answer. */
+const answering = (answer: string, status = 200) =>
+  saveBesideDatabase(
+    (request) =>
+      Effect.succeed(HttpClientResponse.fromWeb(request, new Response(answer, { status }))),
+    silent,
   );
+
+/** Makes the next receipt fail with a database error code. */
+const failReceipt = Effect.fnUntraced(function* (code: string) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql.unsafe(`CREATE OR REPLACE FUNCTION public.refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'no receipt' USING ERRCODE = '${code}'; END $$`);
+  yield* sql`CREATE OR REPLACE TRIGGER refuse BEFORE UPDATE ON inventory.source_census
+    FOR EACH ROW WHEN (NEW.receipt IS NOT NULL) EXECUTE FUNCTION public.refuse()`;
 });
 
 test("the save Worker saves, repeats a receipt, and passes a refusal on word for word", async () => {
   await run(
     Effect.gen(function* () {
-      const save = yield* withDatabase(worker);
+      const save = saveBesideDatabase(yield* inProcessSaveWorker, silent);
       const first = yield* stage("2026-12-24", ["a", "b"]);
       const receipt = yield* save(first, { lockTimeoutMs: 1_000 });
       expect(receipt).toMatchObject({ ...first, accepted: 200, yards: 2 });
@@ -227,64 +221,130 @@ test("the save Worker saves, repeats a receipt, and passes a refusal on word for
   );
 }, 30_000);
 
+test("a database error arrives as the same error, with the same text", async () => {
+  await run(
+    Effect.gen(function* () {
+      const identity = yield* stage("2026-12-24", ["a", "b"]);
+      const save = saveBesideDatabase(yield* inProcessSaveWorker, silent);
+
+      const seen = (error: Effect.Error<ReturnType<SaveSourceCensus>>) => {
+        if (!isSqlError(error)) throw new Error("Expected a database error");
+
+        return {
+          reason: error.reason._tag,
+          again: error.isRetryable,
+          lock: isLockTimeoutError(error),
+          text: String(error),
+        };
+      };
+
+      for (const [code, reason, again] of [
+        ["40P01", "DeadlockError", true],
+        ["40001", "SerializationError", true],
+        ["57014", "StatementTimeoutError", true],
+        ["55P03", "LockTimeoutError", true],
+        ["23514", "ConstraintError", false],
+        ["42601", "SqlSyntaxError", false],
+        ["22012", "UnknownError", false],
+      ] as const) {
+        yield* failReceipt(code);
+        const here = seen(yield* publishSourceCensus(identity).pipe(Effect.flip));
+        expect(here).toMatchObject({ reason, again });
+        expect(seen(yield* save(identity).pipe(Effect.flip))).toEqual(here);
+      }
+
+      expect(yield* liveCars).toBe(0);
+    }),
+  );
+}, 30_000);
+
 test("a lost answer is saved once, whether or not the other save had finished", async () => {
   await run(
     Effect.gen(function* () {
       const identity = yield* stage("2026-12-24", ["a", "b"]);
       const sql = yield* SqlClient.SqlClient;
+      const worker = yield* inProcessSaveWorker;
+      const reports: string[] = [];
 
-      const lost = yield* withDatabase((request) =>
-        worker(request).pipe(Effect.andThen(Effect.fail("connection lost"))),
+      const lost = saveBesideDatabase(
+        (request) => worker(request).pipe(Effect.andThen(Effect.fail("connection lost"))),
+        (source, problem) => Effect.sync(() => void reports.push(`${source}: ${problem}`)),
       );
 
       const receipt = yield* lost(identity);
       expect(receipt).toMatchObject({ accepted: 200 });
+      expect(reports).toEqual(["autorecycler: The save Worker gave no answer."]);
       expect(
         yield* sql`SELECT count(*)::int AS n FROM inventory.source_census WHERE receipt IS NOT NULL`,
       ).toEqual([{ n: 1 }]);
 
       const next = yield* stage("2026-12-25", ["a", "b"]);
 
-      for (const answer of ["", "<html>", '{"outcome":"saved"}', '{"outcome":"other"}']) {
-        const odd = yield* withDatabase((request) =>
-          Effect.succeed(HttpClientResponse.fromWeb(request, new Response(answer))),
-        );
-
-        expect(yield* odd(next)).toMatchObject({ runId: next.runId, accepted: 200 });
-      }
+      for (const answer of ["", "<html>", '{"outcome":"saved"}', '{"outcome":"other"}'])
+        expect(yield* answering(answer)(next)).toMatchObject({ runId: next.runId, accepted: 200 });
     }),
   );
 }, 30_000);
 
-test("a lock that stays taken and database trouble come back as what the crawler retries", async () => {
+test("a save Worker that cannot reach the database leaves the save to the crawler", async () => {
   await run(
     Effect.gen(function* () {
       const identity = yield* stage("2026-12-24", ["a", "b"]);
-      const answers = { lock_timeout: true, database_error: false } as const;
+      const sql = yield* SqlClient.SqlClient;
+      const worker = yield* inProcessSaveWorker;
+      yield* failReceipt("08006");
 
-      for (const [outcome, isLock] of Object.entries(answers)) {
-        const save = yield* withDatabase((request) =>
-          Effect.succeed(
-            HttpClientResponse.fromWeb(
-              request,
-              Response.json({ outcome, message: "SqlError: from there" }),
-            ),
+      const save = saveBesideDatabase(
+        (request) =>
+          worker(request).pipe(
+            Effect.tap(({ status }) => Effect.sync(() => expect(status).toBe(500))),
+            Effect.tap(sql`DROP TRIGGER refuse ON inventory.source_census`),
           ),
-        );
+        silent,
+      );
 
-        const error = yield* save(identity).pipe(Effect.flip);
+      expect(yield* save(identity)).toMatchObject({ accepted: 200 });
+    }),
+  );
+}, 30_000);
 
-        if (!isSqlError(error)) throw new Error("Expected a database error");
-        expect(isLockTimeoutError(error)).toBe(isLock);
-        expect(String(error)).toContain("from there");
-      }
+test("a save far from the database is reported, and one beside it is not", async () => {
+  await run(
+    Effect.gen(function* () {
+      const identity = yield* stage("2026-12-24", ["a", "b"]);
+      const receipt = yield* publishSourceCensus(identity);
+      const reports: string[] = [];
 
-      expect(yield* liveCars).toBe(0);
-      expect(
-        isLockTimeoutError(
-          new SqlError({ reason: new UnknownError({ cause: { code: "55P03" } }) }),
-        ),
-      ).toBe(true);
+      for (const colo of ["IAD", null, "SIN"])
+        yield* saveBesideDatabase(
+          (request) =>
+            Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json({ outcome: "saved", receipt, colo }),
+              ),
+            ),
+          (_source, problem) => Effect.sync(() => void reports.push(problem)),
+        )(identity);
+
+      expect(reports).toEqual(["The save Worker ran in SIN, far from the database."]);
+    }),
+  );
+}, 30_000);
+
+test("the deploy check asks for a save no crawl made, and it writes nothing", async () => {
+  await run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const worker = yield* inProcessSaveWorker;
+      expect(yield* checkSaveWorker(worker, "2026-12-24")).toMatchObject({ ok: true, status: 200 });
+      expect(yield* sql`SELECT count(*)::int AS n FROM inventory.source_census`).toEqual([
+        { n: 0 },
+      ]);
+      expect(yield* checkSaveWorker(() => Effect.fail("unreachable"), "2026-12-24")).toMatchObject({
+        ok: false,
+        status: 503,
+      });
     }),
   );
 }, 30_000);
@@ -293,7 +353,7 @@ test("a crawler that is told to stop does not start a save of its own", async ()
   await run(
     Effect.gen(function* () {
       const identity = yield* stage("2026-12-24", ["a", "b"]);
-      const save = yield* withDatabase(() => Effect.never);
+      const save = saveBesideDatabase(() => Effect.never, silent);
       const running = yield* Effect.forkChild(save(identity));
       yield* Effect.yieldNow;
       yield* Fiber.interrupt(running);
@@ -302,3 +362,36 @@ test("a crawler that is told to stop does not start a save of its own", async ()
     }),
   );
 }, 30_000);
+
+test("an alert about misplaced saves goes out once a day, and again when it did not arrive", async () => {
+  const objects = new Map<string, string>();
+
+  const bucket: HandoffBucket = {
+    get: () => Effect.succeed(null),
+    put: (key, value) =>
+      Effect.sync(() => {
+        if (objects.has(key)) return null;
+        objects.set(key, String(value));
+
+        return {};
+      }),
+    delete: (key) => Effect.sync(() => void objects.delete(String(key))),
+  };
+
+  let arrives = false;
+  const sent: string[] = [];
+
+  const report = reportMisplacedSave(bucket, ({ key }) =>
+    Effect.sync(() => {
+      sent.push(key);
+
+      return arrives;
+    }),
+  );
+
+  await Effect.runPromise(report("pyp", "far"));
+  arrives = true;
+  await Effect.runPromise(report("pyp", "far"));
+  await Effect.runPromise(report("row52", "far"));
+  expect(sent).toHaveLength(2);
+});

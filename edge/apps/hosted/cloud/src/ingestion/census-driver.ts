@@ -640,6 +640,11 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     return Math.min(configuredPublishLockTimeoutMs, availableMs);
   };
 
+  const saveOptions = (lockTimeoutMs: number | null) => ({
+    ...(lockTimeoutMs !== null ? { lockTimeoutMs } : undefined),
+    ...(hardDeadlineMs !== undefined ? { deadlineMs: hardDeadlineMs } : undefined),
+  });
+
   const sleep =
     params.sleep ?? ((delayMs: number) => (delayMs > 0 ? Effect.sleep(delayMs) : Effect.void));
 
@@ -1780,10 +1785,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             if (currentPrior !== opened.priorAccepted) return { kind: "reopen" as const };
           }
 
-          const receipt = yield* saveCensus(
-            pendingPublish,
-            lockTimeoutMs !== null ? { lockTimeoutMs } : undefined,
-          );
+          const receipt = yield* saveCensus(pendingPublish, saveOptions(lockTimeoutMs));
 
           const completedAt = yield* Clock.currentTimeMillis;
 
@@ -3659,10 +3661,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
               return { kind: "deferred_deadline" as const };
             }
 
-            const receipt = yield* saveCensus(
-              committedIdentity,
-              lockTimeoutMs !== null ? { lockTimeoutMs } : undefined,
-            );
+            const receipt = yield* saveCensus(committedIdentity, saveOptions(lockTimeoutMs));
 
             return { kind: "receipt" as const, receipt };
           }),
@@ -4189,15 +4188,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
           const scopeLaterDay = params.autonomousClaim?.kind === "tenant";
 
-          const receipt = yield* saveCensus(
-            identity,
-            lockTimeoutMs !== null || scopeLaterDay
-              ? {
-                  ...(lockTimeoutMs !== null ? { lockTimeoutMs } : undefined),
-                  ...(scopeLaterDay ? { scopeLaterDayToAcceptedYards: true } : undefined),
-                }
-              : undefined,
-          );
+          const receipt = yield* saveCensus(identity, {
+            ...saveOptions(lockTimeoutMs),
+            ...(scopeLaterDay ? { scopeLaterDayToAcceptedYards: true } : undefined),
+          });
 
           const completedAt = yield* Clock.currentTimeMillis;
 

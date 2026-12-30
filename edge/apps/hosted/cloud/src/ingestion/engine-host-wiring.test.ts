@@ -1,4 +1,5 @@
 import { PgliteClient } from "@effect/sql-pglite";
+import { publishSourceCensus } from "../publication/source.ts";
 import {
   VehicleResult,
   YardService,
@@ -2020,6 +2021,7 @@ describe("Unified engine host wiring PGlite integration", () => {
           () => Effect.void,
           () => Effect.succeed(false),
           {
+            saveCensus: publishSourceCensus,
             engineBucket: r2.bucket,
             callContainerEngineFetch: (slotName, body) => {
               const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
@@ -3773,6 +3775,7 @@ describe("First live cutover group (alshned, rustyhook, calton)", () => {
           () => Effect.void,
           () => Effect.succeed(false),
           {
+            saveCensus: publishSourceCensus,
             engineBucket: r2.bucket,
             callContainerHealth: (slotName) => {
               containerCalls.push(`health:${slotName}`);
@@ -3989,6 +3992,7 @@ describe("First live cutover group (alshned, rustyhook, calton)", () => {
           () => Effect.void,
           () => Effect.succeed(false),
           {
+            saveCensus: publishSourceCensus,
             engineBucket: r2Defer.bucket,
             callContainerHealth: () => {
               containerCalls.push("health");
@@ -4274,6 +4278,7 @@ describe("First live cutover group (alshned, rustyhook, calton)", () => {
           () => Effect.void,
           () => Effect.succeed(false),
           {
+            saveCensus: publishSourceCensus,
             engineBucket: r2Pass.bucket,
             callHttpWorkerEngineFetch: () => {
               httpEngineCalls.push("http");

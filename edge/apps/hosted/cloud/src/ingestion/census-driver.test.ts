@@ -65,6 +65,8 @@ import {
   retryDelayMsForDay,
   STORAGE_UNAVAILABLE_COOLDOWN_MS,
 } from "./schedule.ts";
+import { inProcessSaveWorker } from "./remote-save.fixtures.ts";
+import { saveBesideDatabase } from "./remote-save.ts";
 
 const readMapCheckpoint = (
   checkpoints: ReadonlyMap<string, ProgressCheckpoint>,
@@ -3420,7 +3422,8 @@ const setupPublishFailures = Effect.fnUntraced(function* (
   const cursors: TerminalCursorRecord[] = [];
   const handoffs: HandoffSnapshot[] = [];
   const terminalFailures: TerminalSourceFailure[] = [];
-  let failure: { readonly at: DatabaseFailure; left: number } | null = null;
+  let failure: { readonly at: DatabaseFailure; left: number; readonly code: string } | null = null;
+  let slow: { readonly at: DatabaseFailure; readonly ms: number } | null = null;
   let sealed = false;
   let crawls = 0;
 
@@ -3430,6 +3433,8 @@ const setupPublishFailures = Effect.fnUntraced(function* (
     const [statement] = args;
     const matches = failure !== null && databaseFailures[failure.at].test(statement);
     const lost = failure?.at === "lost reply";
+
+    if (slow !== null && databaseFailures[slow.at].test(statement)) await Bun.sleep(slow.ms);
 
     if (failure === null || failure.left === 0 || !matches || (lost && !sealed)) {
       if (/UPDATE inventory\.source_census SET receipt/u.test(statement)) sealed = true;
@@ -3441,7 +3446,7 @@ const setupPublishFailures = Effect.fnUntraced(function* (
 
     if (lost) await query<T>(...args);
 
-    throw Object.assign(new Error("Connection terminated unexpectedly"), { code: "08006" });
+    throw Object.assign(new Error("Connection terminated unexpectedly"), { code: failure.code });
   };
 
   return {
@@ -3462,10 +3467,20 @@ const setupPublishFailures = Effect.fnUntraced(function* (
     failLoad: (nth: number) => {
       failedLoad = loads + nth;
     },
-    failAt: (at: DatabaseFailure, times = 1) => {
-      failure = { at, left: times };
+    failAt: (at: DatabaseFailure, times = 1, code = "08006") => {
+      failure = { at, left: times, code };
     },
-    run: (runId: string, deadlineMs?: number) => {
+    slowAt: (at: DatabaseFailure | null, ms = 0) => {
+      slow = at === null ? null : { at, ms };
+    },
+    run: (
+      runId: string,
+      deadlineMs?: number,
+      extra?: Pick<
+        Parameters<typeof runSourceDailyIngestion>[0],
+        "saveCensus" | "hardDeadlineMs" | "publishHardDeadlineBufferMs"
+      >,
+    ) => {
       const params: Parameters<typeof runSourceDailyIngestion>[0] = {
         source,
         day,
@@ -3520,6 +3535,7 @@ const setupPublishFailures = Effect.fnUntraced(function* (
         onTerminalCursor: (record) => Effect.sync(() => void cursors.push(record)),
         onPublished: (snapshot) => Effect.sync(() => void handoffs.push(snapshot)),
         onTerminalFailure: (failed) => Effect.sync(() => void terminalFailures.push(failed)),
+        ...extra,
       };
 
       return runSourceDailyIngestion(deadlineMs === undefined ? params : { ...params, deadlineMs });
@@ -3582,6 +3598,92 @@ for (const at of ["open", "stage", "publish", "lost reply"] as const) {
     );
   }, 30_000);
 }
+
+for (const code of ["40P01", "40001", "57014"]) {
+  test(`a crawl saved beside the database tries again within a minute after a ${code}`, async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const aero = yield* setupPublishFailures();
+        const reports: string[] = [];
+
+        const saveCensus = saveBesideDatabase(yield* inProcessSaveWorker, (_source, problem) =>
+          Effect.sync(() => void reports.push(problem)),
+        );
+
+        aero.failAt("publish", 3, code);
+
+        for (const pass of ["first", "second", "third"]) {
+          expect(yield* aero.run(pass, undefined, { saveCensus })).toMatchObject({
+            status: "held",
+            error: CHECKPOINT_RESUME_ERROR,
+          });
+          expect(yield* aero.dueAfter(60_000)).toBe(true);
+        }
+
+        expect(yield* aero.row).toMatchObject({ validationRejected: false, failedAttempts: 0 });
+        expect(yield* aero.run("last", undefined, { saveCensus })).toMatchObject({
+          status: "published",
+          accepted: 1000,
+        });
+        expect(aero.crawls()).toBe(1);
+        expect(aero.terminalFailures).toEqual([]);
+        expect(reports).toEqual([]);
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
+    );
+  }, 30_000);
+}
+
+test("a crawl is saved at once when only the save Worker cannot reach the database", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const aero = yield* setupPublishFailures();
+      const reports: string[] = [];
+
+      const saveCensus = saveBesideDatabase(yield* inProcessSaveWorker, (_source, problem) =>
+        Effect.sync(() => void reports.push(problem)),
+      );
+
+      aero.failAt("publish");
+      expect(yield* aero.run("only", undefined, { saveCensus })).toMatchObject({
+        status: "published",
+        accepted: 1000,
+      });
+      expect(yield* aero.published).toEqual({ receipts: 1, publications: 1, vehicles: 1000 });
+      expect(reports).toEqual(["The save Worker gave no answer."]);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("a save beside the database rolls back before the crawler's deadline, and never appears later", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const aero = yield* setupPublishFailures();
+      const saveCensus = saveBesideDatabase(yield* inProcessSaveWorker, () => Effect.void);
+      aero.slowAt("publish", 6_000);
+
+      const first = yield* aero.run("first", undefined, {
+        saveCensus,
+        hardDeadlineMs: Date.now() + 9_000,
+        publishHardDeadlineBufferMs: 10,
+      });
+
+      expect(first).toMatchObject({ status: "held", error: CHECKPOINT_RESUME_ERROR });
+      const none = { receipts: 0, publications: 0, vehicles: 0 };
+      expect(yield* aero.published).toEqual(none);
+      yield* Effect.sleep("7 seconds");
+      expect(yield* aero.published).toEqual(none);
+
+      aero.slowAt(null);
+      expect(yield* aero.dueAfter(60_000)).toBe(true);
+      expect(yield* aero.run("second", undefined, { saveCensus })).toMatchObject({
+        status: "published",
+        accepted: 1000,
+      });
+      expect(aero.crawls()).toBe(1);
+      expect(aero.cursors).toMatchObject([{ runId: "first" }]);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 60_000);
 
 for (const failures of [1, 2, 3]) {
   test(`a listed car with no known yard stays listed when the yard lookup fails ${failures} times`, async () => {
