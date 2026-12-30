@@ -125,8 +125,9 @@ const isAboutYards = Schema.is(
   Schema.Union([YardsStuck, SitePagesHeld, DirectoryCountsDiffer, SearchCountsDiffer]),
 );
 
-/** `directory`, `names` and `filters` are the site-wide data stored beside the yards. `search` is a yard without a page. */
-const publicYardPath = /^(?:directory|names|filters|search|\/junkyards\/[a-z0-9-]+\/[a-z0-9-]+)$/u;
+/** `directory`, `names`, `filters` and `matches` are the site-wide data stored beside the yards. `search` is a yard without a page. */
+const publicYardPath =
+  /^(?:directory|names|filters|matches|search|\/junkyards\/[a-z0-9-]+\/[a-z0-9-]+)$/u;
 
 class ExportFailed extends Schema.TaggedError<ExportFailed>()("SentryExportFailed", {}) {}
 

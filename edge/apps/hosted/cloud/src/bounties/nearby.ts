@@ -3,8 +3,10 @@ import type { NearbySavedSearchBounty, SavedSearchRow } from "@junkyard-index/se
 import { Effect, Option, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
-import { bountyVehicleSelection } from "./bounty-search.ts";
 import { ROUGH_ERROR_MILES } from "./destination.ts";
+import type { SnapshotReader } from "../yard-snapshots/stored-object.ts";
+import type { MatchedPlaces } from "./match-format.ts";
+import { liveMatches, storedMatches, type RequestMatches } from "./request-matches.ts";
 import { readOpenBountyCandidates, type OpenBountyCandidate } from "./yard-match.ts";
 
 export interface NearbyBountyMatch {
@@ -30,58 +32,25 @@ export interface NearbyBountiesSummary {
   readonly radiusMiles: number;
 }
 
-const CoordRow = Schema.Struct({
-  lat: Schema.Number,
-  lng: Schema.Number,
-});
+const placesOf = (bounty: OpenBountyCandidate, matches: RequestMatches) =>
+  matches.places(bounty).pipe(
+    Effect.map(({ places }) => places),
+    Effect.orElseSucceed((): MatchedPlaces["places"] => []),
+  );
 
-function boundingBox(origin: { readonly lat: number; readonly lng: number }, radiusMiles: number) {
-  const latDelta = radiusMiles / 69;
-  const cosLat = Math.max(0.2, Math.cos((origin.lat * Math.PI) / 180));
-  const lngDelta = radiusMiles / (69 * cosLat);
-
-  return {
-    minLat: origin.lat - latDelta,
-    maxLat: origin.lat + latDelta,
-    minLng: origin.lng - lngDelta,
-    maxLng: origin.lng + lngDelta,
-  };
-}
-
-const closestDonorWithinRadius = Effect.fnUntraced(function* (
+/** Miles to the closest fitting car, or null when none is within the radius. */
+const closestCarWithin = Effect.fnUntraced(function* (
   bounty: OpenBountyCandidate,
   origin: { readonly lat: number; readonly lng: number },
   radiusMiles: number,
+  matches: RequestMatches,
 ) {
-  const sql = yield* SqlClient.SqlClient;
-  const box = boundingBox(origin, radiusMiles);
-
-  const base = yield* bountyVehicleSelection({
-    yearMin: bounty.yearMin,
-    yearMax: bounty.yearMax,
-    make: bounty.make,
-    model: bounty.model,
-  });
-
-  const extra = sql`(card->>'isMissing')::boolean IS NOT TRUE
-    AND (card #>> '{_geoloc,lat}')::float8 BETWEEN ${box.minLat} AND ${box.maxLat}
-    AND (card #>> '{_geoloc,lng}')::float8 BETWEEN ${box.minLng} AND ${box.maxLng}`;
-
-  const where = base.filtered ? sql`${base.where} AND ${extra}` : sql`WHERE ${extra}`;
-
-  const rows = yield* Schema.decodeUnknownEffect(Schema.Array(CoordRow))(
-    yield* sql`SELECT
-        (card #>> '{_geoloc,lat}')::float8 AS lat,
-        (card #>> '{_geoloc,lng}')::float8 AS lng
-      FROM search.vehicle
-      ${where}
-      LIMIT 25`,
-  ).pipe(Effect.orElseSucceed(() => []));
-
+  const places = yield* placesOf(bounty, matches);
   let best: number | null = null;
 
-  for (const row of rows) {
-    const miles = Math.round(milesBetween(origin, { lat: row.lat, lng: row.lng }));
+  for (const [car] of places) {
+    if (!car || car.lat === null || car.lng === null) continue;
+    const miles = Math.round(milesBetween(origin, { lat: car.lat, lng: car.lng }));
 
     if (miles <= radiusMiles && (best === null || miles < best)) best = miles;
   }
@@ -94,6 +63,7 @@ const matchDistance = Effect.fnUntraced(function* (
   bounty: OpenBountyCandidate,
   origin: { readonly lat: number; readonly lng: number },
   radiusMiles: number,
+  matches: RequestMatches,
 ) {
   const destMiles =
     bounty.destinationLat !== null && bounty.destinationLng !== null
@@ -102,7 +72,7 @@ const matchDistance = Effect.fnUntraced(function* (
 
   if (destMiles !== null && destMiles <= radiusMiles) return destMiles;
 
-  const donorMiles = yield* closestDonorWithinRadius(bounty, origin, radiusMiles);
+  const donorMiles = yield* closestCarWithin(bounty, origin, radiusMiles, matches);
 
   if (donorMiles !== null) return donorMiles;
 
@@ -149,18 +119,19 @@ export const readNearbyOpenBounties = Effect.fnUntraced(function* (
   origin: { readonly lat: number; readonly lng: number },
   zip: string | null,
   radiusMiles: number,
+  matches: RequestMatches = liveMatches,
 ) {
   const openBounties = yield* readOpenBountyCandidates;
 
   if (openBounties.length === 0) return summarizeNearbyBounties([], zip, radiusMiles);
 
-  const matches: NearbyBountyMatch[] = [];
+  const nearby: NearbyBountyMatch[] = [];
 
   for (const bounty of openBounties) {
-    const matchedDistance = yield* matchDistance(bounty, origin, radiusMiles);
+    const matchedDistance = yield* matchDistance(bounty, origin, radiusMiles, matches);
 
     if (matchedDistance !== null) {
-      matches.push({
+      nearby.push({
         id: bounty.id,
         partName: bounty.partName,
         yearMin: bounty.yearMin,
@@ -176,7 +147,7 @@ export const readNearbyOpenBounties = Effect.fnUntraced(function* (
     }
   }
 
-  return summarizeNearbyBounties(matches, zip, radiusMiles);
+  return summarizeNearbyBounties(nearby, zip, radiusMiles);
 });
 
 const UserLocationRow = Schema.Struct({
@@ -256,45 +227,26 @@ export const readRecipientAlertLocation = Effect.fnUntraced(function* (
 
 const hasDonorInWatchedYardsOrStates = Effect.fnUntraced(function* (
   bounty: OpenBountyCandidate,
-  yardsLower: readonly string[],
-  statesUpper: readonly string[],
+  yardsLower: ReadonlySet<string>,
+  statesUpper: ReadonlySet<string>,
+  matches: RequestMatches,
 ) {
-  if (yardsLower.length === 0 && statesUpper.length === 0) return false;
+  const places = yield* placesOf(bounty, matches);
 
-  const sql = yield* SqlClient.SqlClient;
-
-  const base = yield* bountyVehicleSelection({
-    yearMin: bounty.yearMin,
-    yearMax: bounty.yearMax,
-    make: bounty.make,
-    model: bounty.model,
-  });
-
-  const scopeClauses = [];
-
-  if (yardsLower.length > 0) {
-    scopeClauses.push(sql`lower(coalesce(card->>'locationName', '')) IN ${sql.in(yardsLower)}`);
-  }
-
-  if (statesUpper.length > 0) {
-    scopeClauses.push(sql`upper(coalesce(card->>'stateAbbr', '')) IN ${sql.in(statesUpper)}`);
-  }
-
-  const extra = sql`(card->>'isMissing')::boolean IS NOT TRUE AND (${sql.or(scopeClauses)})`;
-  const where = base.filtered ? sql`${base.where} AND ${extra}` : sql`WHERE ${extra}`;
-
-  const rows = yield* sql`SELECT 1 AS hit
-    FROM search.vehicle
-    ${where}
-    LIMIT 1`.pipe(Effect.orElseSucceed(() => []));
-
-  return rows.length > 0;
+  return places
+    .flat()
+    .some(
+      (car) =>
+        yardsLower.has(car.location_name.toLocaleLowerCase("en-US")) ||
+        statesUpper.has(car.state_abbr.toUpperCase()),
+    );
 });
 
 export const findNearbyBountiesForSavedSearches = Effect.fnUntraced(function* (
   userId: string,
   searches: readonly SavedSearchRow[],
   limit = 3,
+  matches: RequestMatches = liveMatches,
 ) {
   const empty: readonly NearbySavedSearchBounty[] = [];
 
@@ -354,21 +306,18 @@ export const findNearbyBountiesForSavedSearches = Effect.fnUntraced(function* (
     origins.push({ lat: userRow.lat, lng: userRow.lng, radiusMiles: 60 });
   }
 
-  const yardsLower = [...yardSet];
-  const statesUpper = [...stateSet];
-
-  if (origins.length === 0 && yardsLower.length === 0 && statesUpper.length === 0) {
+  if (origins.length === 0 && yardSet.size === 0 && stateSet.size === 0) {
     return empty;
   }
 
-  const matches: NearbySavedSearchBounty[] = [];
+  const nearby: NearbySavedSearchBounty[] = [];
 
   for (const bounty of openBounties) {
     let bestDistance: number | null = null;
     let matched = false;
 
     for (const origin of origins) {
-      const candidateDist = yield* matchDistance(bounty, origin, origin.radiusMiles);
+      const candidateDist = yield* matchDistance(bounty, origin, origin.radiusMiles, matches);
 
       if (candidateDist !== null) {
         matched = true;
@@ -379,12 +328,12 @@ export const findNearbyBountiesForSavedSearches = Effect.fnUntraced(function* (
       }
     }
 
-    if (!matched && (yardsLower.length > 0 || statesUpper.length > 0)) {
-      matched = yield* hasDonorInWatchedYardsOrStates(bounty, yardsLower, statesUpper);
+    if (!matched && (yardSet.size > 0 || stateSet.size > 0)) {
+      matched = yield* hasDonorInWatchedYardsOrStates(bounty, yardSet, stateSet, matches);
     }
 
     if (matched) {
-      matches.push({
+      nearby.push({
         id: bounty.id,
         partName: bounty.partName,
         yearMin: bounty.yearMin,
@@ -398,7 +347,7 @@ export const findNearbyBountiesForSavedSearches = Effect.fnUntraced(function* (
     }
   }
 
-  matches.sort((a, b) => {
+  nearby.sort((a, b) => {
     if (b.pullerPayoutCents !== a.pullerPayoutCents) {
       return b.pullerPayoutCents - a.pullerPayoutCents;
     }
@@ -406,10 +355,13 @@ export const findNearbyBountiesForSavedSearches = Effect.fnUntraced(function* (
     return (a.distanceMiles ?? 9999) - (b.distanceMiles ?? 9999);
   });
 
-  return matches.slice(0, limit);
+  return nearby.slice(0, limit);
 });
 
-export const nearbyBountiesResponse = Effect.fnUntraced(function* (url: URL) {
+export const nearbyBountiesResponse = Effect.fnUntraced(function* (
+  url: URL,
+  snapshots: SnapshotReader,
+) {
   const lat = Number(url.searchParams.get("lat"));
   const lng = Number(url.searchParams.get("lng"));
   const rawRadius = Number(url.searchParams.get("radius") ?? "50");
@@ -435,9 +387,12 @@ export const nearbyBountiesResponse = Effect.fnUntraced(function* (url: URL) {
   const radiusMiles =
     Number.isFinite(rawRadius) && rawRadius >= 1 && rawRadius <= 100 ? Math.round(rawRadius) : 50;
 
-  const summary = yield* readNearbyOpenBounties({ lat, lng }, zip, radiusMiles).pipe(
-    Effect.orElseSucceed(() => summarizeNearbyBounties([], zip, radiusMiles)),
-  );
+  const summary = yield* readNearbyOpenBounties(
+    { lat, lng },
+    zip,
+    radiusMiles,
+    yield* storedMatches(snapshots),
+  ).pipe(Effect.orElseSucceed(() => summarizeNearbyBounties([], zip, radiusMiles)));
 
   return yield* HttpServerResponse.json(summary, {
     headers: { "cache-control": "public, max-age=60, s-maxage=60" },

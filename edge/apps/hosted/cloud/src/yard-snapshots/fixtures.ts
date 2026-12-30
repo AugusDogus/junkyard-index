@@ -17,7 +17,10 @@ import { createInventory } from "../migrations/inventory.ts";
 import { createNativeYardDirectory } from "../migrations/native-yard-directory.ts";
 import { addPublicationClock } from "../migrations/publication-clock.ts";
 import { createSearch } from "../migrations/search.ts";
+import { addVehicleSpecFilters } from "../migrations/search-vehicle-specs.ts";
 import { createSearchVisibility } from "../migrations/search-visibility.ts";
+import { createAuth } from "../migrations/auth.ts";
+import { createBountyBoard } from "../migrations/bounty-board.ts";
 import { createSourceCensus } from "../migrations/source-census.ts";
 import { createSourcePause } from "../migrations/source-pause.ts";
 import { createYardPageContexts } from "../migrations/yard-page-context.ts";
@@ -51,9 +54,12 @@ const createSchema = Effect.gen(function* () {
   yield* createNativeYardDirectory;
   yield* createYardPathRedirect;
   yield* createSearch;
+  yield* addVehicleSpecFilters;
   yield* createYardPoints;
   yield* createAcceptedCensusBaseline;
   yield* createSourcePause;
+  yield* createAuth;
+  yield* createBountyBoard;
 });
 
 /** An empty, bootstrapped directory at `t0`. */
@@ -63,7 +69,7 @@ const reset = Effect.gen(function* () {
   yield* sql`TRUNCATE inventory.vehicle, inventory.yard, inventory.crawl_publication,
     inventory.vin_decode_cache, inventory.search_visibility, inventory.yard_page_publication,
     inventory.yard_arrival_baseline, inventory.car_sitemap,
-    search.vehicle, search.yard_point CASCADE`;
+    search.vehicle, search.yard_point, bounties.bounty, auth."user" CASCADE`;
   const sha = "a".repeat(64);
   yield* sql`INSERT INTO inventory.search_visibility VALUES (true, ${t0}, '[]', '[{"source":"pyp","publishedAt":null}]')`;
   yield* sql`INSERT INTO inventory.yard_page_publication

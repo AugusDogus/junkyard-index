@@ -6,6 +6,8 @@ import { SqlClient } from "effect/sql";
 import { readSearchVisibility } from "../search-visibility.ts";
 import { readBodyClasses } from "../stand-ins.ts";
 import { StoredYardContext } from "../yard/stored-context.ts";
+import { readCarMatches, readRequestTargets, targetKey } from "../bounties/request-matches.ts";
+import { readShippingYards } from "../bounties/shipping-yards.ts";
 import { CarCounts } from "./car-counts.ts";
 import { directoryNames, readDirectoryYards } from "./directory-names.ts";
 import { FilterValues } from "./filter-lists.ts";
@@ -16,6 +18,12 @@ import { readSiteDirectory } from "./site-directory.ts";
 
 /** How often a yard that could not be stored is tried again while nothing else changes. */
 const RETRY_STUCK_MS = 10 * 60_000;
+
+/**
+ * How often the cars of every part request are read again while yards publish. During a crawl a
+ * yard publishes most minutes, and each request is a search of all cars.
+ */
+const MATCHES_EVERY_MS = 15 * 60_000;
 
 export interface SnapshotStore extends SnapshotReader {
   readonly head: (key: string) => Effect.Effect<string | null, unknown>;
@@ -192,6 +200,7 @@ const keysOf = (index: SnapshotIndex) =>
   new Set([
     index.taxonomy,
     ...[index.directory, index.counts, index.filters?.values].filter((key) => key !== undefined),
+    ...Object.values(index.matches?.places ?? {}),
     ...Object.values(index.yards).flatMap(({ content }) =>
       content ? [content.context, content.cars] : [],
     ),
@@ -278,6 +287,37 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
         Effect.orElseSucceed(() => false),
       );
 
+      // Without an answer the stored matches stay. A request that has none asks the database.
+      const targets = yield* sql.withTransaction(readRequestTargets).pipe(
+        Effect.tapCause((cause) => Effect.logError("Could not read the part requests", cause)),
+        Effect.option,
+      );
+
+      const storedMatches = yield* readDecoded(
+        store,
+        YardSnapshotFormat.matchesKey,
+        YardSnapshotFormat.decodeMatches,
+      ).pipe(Effect.orElseSucceed(() => []));
+
+      const matchesFresh =
+        scope !== "all" &&
+        prior?.matches !== undefined &&
+        (prior.matches.revision === revision || now - prior.matches.readAt < MATCHES_EVERY_MS);
+
+      /** The stored cars of a request, unless they are missing or due to be read again. */
+      const keptMatch = (target: string) =>
+        matchesFresh
+          ? storedMatches.find(
+              (match) => match.target === target && match.places === prior.matches?.places[target],
+            )
+          : undefined;
+
+      const matchesDue = Option.match(targets, {
+        onNone: () => false,
+        onSome: (known) =>
+          !matchesFresh || known.some((target) => keptMatch(targetKey(target)) === undefined),
+      });
+
       const sitemapsWritten =
         prior?.sitemapsReplaced !== undefined &&
         sitemapsEtag !== null &&
@@ -293,6 +333,7 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
           filtersReadable &&
           sitemapsWritten) ||
           prior.stuck.length > 0) &&
+        (!matchesDue || prior.stuck.some(({ path }) => path === "matches")) &&
         (prior.filters === undefined ||
           prior.filters.hiddenSources.join() === hiddenSources.join()) &&
         (prior.stuck.length === 0 ||
@@ -398,7 +439,7 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
 
       // Like a yard: what cannot be stored keeps its last version and shows in the status.
       const storeSiteWide = <A, E>(
-        name: "directory" | "names" | "filters",
+        name: "directory" | "names" | "filters" | "matches",
         work: Effect.Effect<A, E, SqlClient.SqlClient>,
       ) =>
         sql.withTransaction(work).pipe(
@@ -543,6 +584,50 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
         Option.getOrUndefined(yield* storeSiteWide("filters", listFilters)) ??
         prior?.filters?.values;
 
+      const matchRequests = Effect.gen(function* () {
+        if (Option.isNone(targets))
+          return yield* new YardNotStored({ message: "The part requests could not be read." });
+
+        const matched = yield* Effect.forEach(targets.value, (target) =>
+          Effect.gen(function* () {
+            const key = targetKey(target);
+            const kept = keptMatch(key);
+
+            if (kept !== undefined) return kept;
+
+            const { places, ...newest } = yield* readCarMatches(target);
+            const shipping = target.active ? yield* readShippingYards(target) : [];
+
+            const stored = yield* put(
+              "matches",
+              JSON.stringify({ places, shipping }),
+              prior?.matches?.places[key] ?? null,
+            );
+
+            return { target: key, ...newest, places: stored };
+          }),
+        );
+
+        const list = JSON.stringify(matched);
+        yield* YardSnapshotFormat.decodeMatches(list);
+
+        const live = yield* readDecoded(store, YardSnapshotFormat.matchesKey, Effect.succeed).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+
+        if (list !== live) yield* store.write(YardSnapshotFormat.matchesKey, pack(list));
+
+        return {
+          ...(matchesFresh
+            ? { revision: prior.matches.revision, readAt: prior.matches.readAt }
+            : { revision, readAt: now }),
+          places: Object.fromEntries(matched.map(({ target, places }) => [target, places])),
+        };
+      });
+
+      const matches =
+        Option.getOrUndefined(yield* storeSiteWide("matches", matchRequests)) ?? prior?.matches;
+
       const taxonomyKey = names?.taxonomy ?? prior?.taxonomy;
 
       if (taxonomyKey === undefined)
@@ -586,6 +671,8 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
 
       if (filterValues !== undefined)
         index = { ...index, filters: { values: filterValues, hiddenSources } };
+
+      if (matches !== undefined) index = { ...index, matches };
 
       if (sitemapsReplaced !== undefined) index = { ...index, sitemapsReplaced };
 

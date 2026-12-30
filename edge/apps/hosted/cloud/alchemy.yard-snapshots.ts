@@ -18,8 +18,10 @@ export const yardSnapshotFill = Effect.gen(function* () {
     env: { YARD_SNAPSHOT_ACCOUNT: accountId, YARD_SNAPSHOT_BUCKET: bucket.bucketName },
     memo: {
       include: [
+        "src/yard-snapshots/objects.ts",
         "src/yard-snapshots/format.ts",
         "src/yard-snapshots/filter-lists.ts",
+        "src/bounties/match-format.ts",
         "src/yard-snapshots/site-directory.ts",
         "src/site-snapshots/format.ts",
       ],

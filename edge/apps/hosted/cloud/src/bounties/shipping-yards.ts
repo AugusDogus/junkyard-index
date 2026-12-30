@@ -5,6 +5,7 @@ import { Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import type { ZipCoordinatesResult } from "../dashboard-location.ts";
+import type { ShippingYard } from "./match-format.ts";
 import {
   bountyVehicleSelection,
   hasSearchableTerms,
@@ -129,11 +130,8 @@ const ShippingYardAggRow = Schema.Struct({
   phone: Schema.NullOr(Schema.String),
 });
 
-export const findMatchingShippingYards = Effect.fnUntraced(function* (
-  target: BountyVehicleTarget,
-  origin: { readonly lat: number; readonly lng: number } | null,
-  limit = 3,
-) {
+/** Every verified yard that ships and has a fitting car. */
+export const readShippingYards = Effect.fnUntraced(function* (target: BountyVehicleTarget) {
   const sql = yield* SqlClient.SqlClient;
   const base = yield* bountyVehicleSelection(target);
 
@@ -191,34 +189,43 @@ export const findMatchingShippingYards = Effect.fnUntraced(function* (
     Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(ShippingYardAggRow))),
   );
 
-  const yards: BountyShippingYard[] = [];
-
-  for (const row of rows) {
-    if (!isVerifiedShippingYard(row.source, row.location_code)) continue;
+  return rows.flatMap((row): (typeof ShippingYard.Type)[] => {
+    if (!isVerifiedShippingYard(row.source, row.location_code)) return [];
 
     const partsHref = resolvePartsHref(row.parts_url, row.details_url, row.website_url);
     const phone = cleanPhone(row.phone);
 
-    if (partsHref === null && phone === null) continue;
+    if (partsHref === null && phone === null) return [];
 
-    const distanceMiles =
-      origin && row.lat !== null && row.lng !== null
-        ? Math.round(milesBetween(origin, { lat: row.lat, lng: row.lng }))
-        : null;
+    return [
+      {
+        yardName: row.location_name,
+        city: row.location_city,
+        stateAbbr: row.state_abbr,
+        source: row.source,
+        vehicleCount: row.vehicle_count,
+        lat: row.lat,
+        lng: row.lng,
+        partsHref,
+        phone,
+      },
+    ];
+  });
+});
 
-    yards.push({
-      yardName: row.location_name,
-      city: row.location_city,
-      stateAbbr: row.state_abbr,
-      source: row.source,
-      vehicleCount: row.vehicle_count,
-      distanceMiles,
-      partsHref,
-      phone,
-    });
-  }
-
+export function nearestShippingYards(
+  yards: readonly (typeof ShippingYard.Type)[],
+  origin: { readonly lat: number; readonly lng: number } | null,
+  limit = 3,
+): readonly BountyShippingYard[] {
   return yards
+    .map(({ lat, lng, ...yard }) => ({
+      ...yard,
+      distanceMiles:
+        origin && lat !== null && lng !== null
+          ? Math.round(milesBetween(origin, { lat, lng }))
+          : null,
+    }))
     .sort((a, b) => {
       if (a.distanceMiles !== null && b.distanceMiles !== null) {
         if (a.distanceMiles !== b.distanceMiles) return a.distanceMiles - b.distanceMiles;
@@ -233,6 +240,14 @@ export const findMatchingShippingYards = Effect.fnUntraced(function* (
       return a.yardName.localeCompare(b.yardName);
     })
     .slice(0, limit);
+}
+
+export const findMatchingShippingYards = Effect.fnUntraced(function* (
+  target: BountyVehicleTarget,
+  origin: { readonly lat: number; readonly lng: number } | null,
+  limit = 3,
+) {
+  return nearestShippingYards(yield* readShippingYards(target), origin, limit);
 });
 
 export type ShippingZipResolver = (zip: string) => Effect.Effect<ZipCoordinatesResult>;

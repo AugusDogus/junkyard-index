@@ -2,10 +2,9 @@ import { YardListingRow } from "@junkyard-index/inventory/yard-listing";
 import { Effect, Schema, Struct } from "effect";
 import { StoredYardContext, YardTaxon } from "../yard/stored-context.ts";
 import { FilterLists } from "./filter-lists.ts";
+import { RequestMatchFormat } from "../bounties/match-format.ts";
+import { SNAPSHOTS } from "./objects.ts";
 import { DirectorySitemaps, SiteDirectory } from "./site-directory.ts";
-
-/** Change the version with any change to what an object holds. The deploy fills the new prefix. */
-const PREFIX = "yard-snapshots/v1/";
 
 const objectKey = Schema.NonEmptyString;
 
@@ -33,6 +32,14 @@ export const SnapshotIndex = Schema.Struct({
   /** The makes, colors and states of each yard, and the sources hidden when the lists were made. */
   filters: Schema.optionalKey(
     Schema.Struct({ values: objectKey, hiddenSources: Schema.Array(Schema.String) }),
+  ),
+  /** Each part request's cars at every yard, by what it asks for, and what they were read from. */
+  matches: Schema.optionalKey(
+    Schema.Struct({
+      revision: Schema.String,
+      readAt: Schema.Finite,
+      places: Schema.Record(Schema.String, objectKey),
+    }),
   ),
   /**
    * The etag of the `sitemaps.json` this version replaces, or null when it already was right. The
@@ -139,17 +146,19 @@ const unpackCar = Effect.fnUntraced(function* ({ fields, row }: PackedCar) {
 export type OpenCars = Effect.Success<ReturnType<typeof openCars>>;
 
 export const YardSnapshotFormat = {
-  indexKey: PREFIX + "index.json",
+  indexKey: SNAPSHOTS + "index.json",
   /** Objects waiting to be deleted. No page reads it. */
-  retiredKey: PREFIX + "retired.json",
+  retiredKey: SNAPSHOTS + "retired.json",
   /**
    * The directory sitemaps, replaced in place. They are not in the index, because a version that
    * does not know them rewrites the index while a deploy is replacing it.
    */
-  sitemapsKey: PREFIX + "sitemaps.json",
+  sitemapsKey: SNAPSHOTS + "sitemaps.json",
   /** What the paid filters offer, replaced in place for the same reason. */
-  filtersKey: PREFIX + "filters.json",
-  folder: (name: string) => PREFIX + name,
+  filtersKey: SNAPSHOTS + "filters.json",
+  /** The count and newest cars of each part request, replaced in place for the same reason. */
+  matchesKey: RequestMatchFormat.key,
+  folder: (name: string) => SNAPSHOTS + name,
   carsFolder: (source: string, code: string) =>
     `cars/${encodeURIComponent(source)}/${encodeURIComponent(code)}`,
   encodeCars,
@@ -161,6 +170,7 @@ export const YardSnapshotFormat = {
   decodeContext: Schema.decodeUnknownEffect(Schema.fromJsonString(StoredYardContext)),
   decodeTaxonomy: Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(YardTaxon))),
   decodeDirectory: Schema.decodeUnknownEffect(Schema.fromJsonString(SiteDirectory)),
+  decodeMatches: RequestMatchFormat.decode,
   decodeFilters: Schema.decodeUnknownEffect(Schema.fromJsonString(FilterLists)),
   decodeSitemaps: Schema.decodeUnknownEffect(Schema.fromJsonString(DirectorySitemaps)),
 } as const;

@@ -3,10 +3,11 @@
 Yard pages (`/junkyards/<state>/<yard>` and its make, model and page URLs) render from the `DashboardAssets` bucket, under `yard-snapshots/v1/`. They read no inventory from Postgres.
 
 - `index.json` names the current objects for every yard, which yards are hidden, and where former yard URLs lead.
-- `sitemaps.json` holds the directory sitemaps and where old inventory links lead. `filters.json` holds the makes, colors, states, yards and sources that the paid search filters offer. They and `index.json` are the only objects that are replaced in place.
+- `sitemaps.json` holds the directory sitemaps and where old inventory links lead. `filters.json` holds the makes, colors, states, yards and sources that the paid search filters offer. They, `matches.json` and `index.json` are the only objects that are replaced in place.
 - `taxonomy/` holds the make and model names and URL slugs of the whole site. `counts/` holds how many cars of each make and model every yard has, which is what names them and fills the sitemaps. The sync counts only yards that changed. If `counts/` cannot be read, it counts every yard in the database again.
 - `filters/` holds the makes, colors and states of each yard's cars, from which the sync makes `filters.json`, without the hidden sources and yards. It follows a publish or a change of what is hidden within a minute, and reads only yards that changed. If `filters.json` is missing or cannot be read, the next sync makes it again.
-- `cars/`, `context/`, `taxonomy/`, `counts/` and `filters/` objects never change. `retired.json` lists the ones the index stopped naming, and they are deleted a day later.
+- `matches.json` holds the number of cars that fit each part request and the newest three. `matches/` holds the newest cars at every yard for each request, which gives the ones nearest to a visitor. The bounty board, nearby bounties and alert emails read them. The sync matches a new request within a minute, and all of them again at most every 15 minutes while yards publish. A request that is not stored yet, or a file that cannot be read, asks the database instead.
+- `cars/`, `context/`, `taxonomy/`, `counts/`, `filters/` and `matches/` objects never change. `retired.json` lists the ones the index stopped naming, and they are deleted a day later.
 
 The `Snapshots` Worker compares the index with the last committed publication every minute, and writes the yards that differ. It repairs a missed run, a deleted object's index, or an index it cannot read. Previews have no cron: their deploy fills the snapshots once.
 
@@ -23,12 +24,12 @@ It needs the deploy's Cloudflare and `PG_ORIGIN_*` variables, reads every live c
 
 ## Change what a snapshot holds
 
-Change the version in `src/yard-snapshots/format.ts`. The deploy fills the new prefix before it uploads the Worker that reads it. Delete the old prefix once no deployment reads it.
+Change the version in `src/yard-snapshots/objects.ts`. The deploy fills the new prefix before it uploads the Worker that reads it. Delete the old prefix once no deployment reads it.
 
 ## `/api/status` reports `yardPages`
 
 - `syncStopped`: an accepted publication has waited an hour to reach the pages. The sync normally takes a minute, so several runs in a row have failed. `stale`, 503.
-- `yardsStuck`: yards that could not be stored for an hour (`directory`, `names` and `filters` stand for the site-wide data stored beside them), and the first publication each one missed. `degraded`, 200. From 20% of yards it is an outage: `stale`, 503.
+- `yardsStuck`: yards that could not be stored for an hour (`directory`, `names`, `filters` and `matches` stand for the site-wide data stored beside them), and the first publication each one missed. `degraded`, 200. From 20% of yards it is an outage: `stale`, 503.
 - `filterListsReadable`: whether `filters.json` can be read. While it is `false` the paid filters answer 503. The next sync makes the file again, or within 10 minutes when a yard is stuck. `degraded`, 200.
 - `error`: the index could not be read, so yard pages are failing now. `stale`, 503.
 

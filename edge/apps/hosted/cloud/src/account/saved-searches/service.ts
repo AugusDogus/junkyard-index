@@ -1,3 +1,5 @@
+import { storedMatches } from "../../bounties/request-matches.ts";
+import type { SnapshotReader } from "../../yard-snapshots/stored-object.ts";
 import {
   type NearbySavedSearchBounty,
   type SavedSearchCommand,
@@ -121,17 +123,22 @@ export const readSavedSearches = Effect.fnUntraced(
   Effect.catchTag("SavedSearchProblem", (error) => Effect.succeed(domainFailure(error))),
 );
 
-// This scans donor cars for every open bounty, so only the page that shows it asks.
 export const readNearbyBounties = Effect.fnUntraced(function* (
   cookie: string,
   secret: Redacted.Redacted<string>,
+  snapshots: SnapshotReader,
 ) {
   const none: readonly NearbySavedSearchBounty[] = [];
   const userId = cookie ? yield* accountSession(cookie, secret) : null;
 
   if (!userId) return none;
 
-  return yield* findNearbyBountiesForSavedSearches(userId, yield* listSavedSearches(userId), 3);
+  return yield* findNearbyBountiesForSavedSearches(
+    userId,
+    yield* listSavedSearches(userId),
+    3,
+    yield* storedMatches(snapshots),
+  );
 });
 
 export const writeSavedSearch = Effect.fnUntraced(
