@@ -10,6 +10,8 @@ export interface EngineFetchRequestPayload {
   readonly maxBodyBytes: number;
   readonly followRedirects?: boolean;
   readonly allowCrossHostRedirect?: boolean;
+  readonly allowedStatuses?: readonly number[];
+  readonly binaryBody?: boolean;
   readonly sessionId?: string;
 }
 
@@ -313,6 +315,21 @@ export function parseEngineFetchRequest(
   ) {
     return null;
   }
+  let allowedStatuses: readonly number[] | undefined;
+  if (raw.allowedStatuses !== undefined) {
+    if (!Array.isArray(raw.allowedStatuses)) return null;
+    const parsedStatuses: number[] = [];
+    for (const s of raw.allowedStatuses) {
+      if (typeof s !== "number" || !Number.isInteger(s) || s < 100 || s > 599) {
+        return null;
+      }
+      parsedStatuses.push(s);
+    }
+    allowedStatuses = parsedStatuses;
+  }
+  if (raw.binaryBody !== undefined && typeof raw.binaryBody !== "boolean") {
+    return null;
+  }
   if (raw.sessionId !== undefined && typeof raw.sessionId !== "string") {
     return null;
   }
@@ -331,6 +348,8 @@ export function parseEngineFetchRequest(
     ...(raw.allowCrossHostRedirect !== undefined
       ? { allowCrossHostRedirect: raw.allowCrossHostRedirect }
       : {}),
+    ...(allowedStatuses !== undefined ? { allowedStatuses } : {}),
+    ...(raw.binaryBody !== undefined ? { binaryBody: raw.binaryBody } : {}),
     ...(raw.sessionId !== undefined ? { sessionId: raw.sessionId } : {}),
   };
 }
@@ -410,8 +429,15 @@ function isBinaryContentType(contentType: string | null): boolean {
 function encodeResponseBody(
   buffer: Buffer,
   contentType: string | null,
+  forceBinary = false,
 ): { readonly body: string; readonly bodyEncoding?: "utf8" | "base64" } {
   if (buffer.byteLength === 0) return { body: "" };
+
+  // Callers requesting raw binary bytes (for example application/pdf) always
+  // receive lossless base64 regardless of whether the origin sent Content-Type.
+  if (forceBinary || isBinaryContentType(contentType)) {
+    return { body: buffer.toString("base64"), bodyEncoding: "base64" };
+  }
 
   const ct = contentType?.trim() ?? "";
   const charset = CHARSET_RE.exec(ct)?.[1]?.trim().toLowerCase();
@@ -422,14 +448,8 @@ function encodeResponseBody(
       const decoded = new TextDecoder(charset, { fatal: false }).decode(buffer);
       return { body: decoded, bodyEncoding: "utf8" };
     } catch {
-      // Fall through to binary or non-fatal UTF-8 decoding below.
+      // Fall through to non-fatal UTF-8 decoding below.
     }
-  }
-
-  // True binary content types (e.g. image/*, application/pdf, application/octet-stream):
-  // transport losslessly in base64.
-  if (isBinaryContentType(contentType)) {
-    return { body: buffer.toString("base64"), bodyEncoding: "base64" };
   }
 
   // Text/HTML/JSON/XML (or missing content-type): decode with non-fatal UTF-8
@@ -524,6 +544,11 @@ export async function executeEngineFetch(
 
       const loc = res.headers.get("location");
 
+      if (loc === null && req.allowedStatuses?.includes(res.status) === true) {
+        response = res;
+        break;
+      }
+
       if (req.followRedirects === false) {
         await res.body?.cancel().catch(() => undefined);
         const target = loc !== null ? (URL.parse(loc, url)?.href ?? loc) : url;
@@ -596,9 +621,11 @@ export async function executeEngineFetch(
       [...response.headers.entries()].map(([k, v]) => [k.toLowerCase(), v]),
     );
     const contentType = response.headers.get("content-type");
-    const maxRpcBytes = isBinaryContentType(contentType)
-      ? MAX_ENGINE_FETCH_BINARY_RESPONSE_BYTES
-      : MAX_ENGINE_FETCH_RESPONSE_BYTES;
+    const forceBinary = req.binaryBody === true;
+    const maxRpcBytes =
+      forceBinary || isBinaryContentType(contentType)
+        ? MAX_ENGINE_FETCH_BINARY_RESPONSE_BYTES
+        : MAX_ENGINE_FETCH_RESPONSE_BYTES;
     const effectiveMaxBodyBytes = Math.min(req.maxBodyBytes, maxRpcBytes);
     const read = await readBodyBytesCapped(
       response,
@@ -606,7 +633,7 @@ export async function executeEngineFetch(
       effectiveMaxBodyBytes,
       controller.signal,
     );
-    const encoded = encodeResponseBody(read.buffer, contentType);
+    const encoded = encodeResponseBody(read.buffer, contentType, forceBinary);
 
     return {
       ok: true,

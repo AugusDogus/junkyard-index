@@ -1,6 +1,7 @@
 import { PgliteClient } from "@effect/sql-pglite";
 import { publishSourceCensus } from "../publication/source.ts";
 import {
+  PageBody,
   VehicleResult,
   YardService,
   documentedOverride,
@@ -10,10 +11,13 @@ import {
   type YardDefinition,
 } from "@junkyard-index/crawlers/engine/public";
 import {
+  EngineTransport,
   TransportFailure,
+  createChunkTransportSession,
   type TransportAdapter,
   type TransportRawResponse,
 } from "@junkyard-index/crawlers/engine/transport";
+import { ENGINE_LIMITS, EngineLimits } from "@junkyard-index/crawlers/engine/limits";
 import { VINPLUS_API } from "@junkyard-index/crawlers/platforms/vinplus";
 import { JOLIET_SOURCE } from "@junkyard-index/crawlers/sources/joliet";
 import { addPackedSearchCards } from "@junkyard-index/search/packed-card";
@@ -82,6 +86,7 @@ import {
   sharedOriginConcurrencyLimit,
 } from "./schedule.ts";
 import { createSourceProgressStore, runDuePass } from "../ingestion-worker.ts";
+import { isWorkerHttpSource } from "./worker-http-sources.ts";
 import { ConfigProvider } from "effect";
 
 const NOW_MS = Date.now();
@@ -344,6 +349,8 @@ const EngineFetchPayloadJson = Schema.fromJsonString(
     url: Schema.String,
     headers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
     followRedirects: Schema.optionalKey(Schema.Boolean),
+    allowedStatuses: Schema.optionalKey(Schema.Array(Schema.Int)),
+    binaryBody: Schema.optionalKey(Schema.Boolean),
   }),
 );
 
@@ -354,28 +361,77 @@ const ChunkSourcePayloadJson = Schema.fromJsonString(
 );
 
 describe("UNIFIED_ENGINE_LIVE_SOURCES routing allowlist", () => {
-  test("enables joliet, the first cutover group (alshned, rustyhook, calton), and paulthin while leaving other sources on legacy", () => {
-    expect([...UNIFIED_ENGINE_LIVE_SOURCES]).toEqual([
-      "joliet",
-      "alshned",
-      "rustyhook",
-      "calton",
-      "paulthin",
-    ]);
-    expect(isUnifiedEngineLiveSource("joliet")).toBe(true);
-    expect(getUnifiedEngineSource("joliet")?.transport).toBe("proxy");
-    expect(isUnifiedEngineLiveSource("alshned")).toBe(true);
-    expect(getUnifiedEngineSource("alshned")?.transport).toBe("http");
-    expect(isUnifiedEngineLiveSource("rustyhook")).toBe(true);
-    expect(getUnifiedEngineSource("rustyhook")?.transport).toBe("http");
-    expect(isUnifiedEngineLiveSource("calton")).toBe(true);
-    expect(getUnifiedEngineSource("calton")?.transport).toBe("proxy");
+  test("enables all 75 verified HTTP and proxy cutover sources (including paulthin) while keeping held-back proxy and Category B sources on legacy", () => {
+    expect(UNIFIED_ENGINE_LIVE_SOURCES.length).toBe(75);
+    expect(new Set(UNIFIED_ENGINE_LIVE_SOURCES).size).toBe(75);
+
+    const httpCount = UNIFIED_ENGINE_LIVE_SOURCES.filter(
+      (s) => getUnifiedEngineSource(s)?.transport === "http",
+    ).length;
+
+    const proxyCount = UNIFIED_ENGINE_LIVE_SOURCES.filter(
+      (s) => getUnifiedEngineSource(s)?.transport === "proxy",
+    ).length;
+
+    expect(httpCount).toBe(65);
+    expect(proxyCount).toBe(10);
     expect(isUnifiedEngineLiveSource("paulthin")).toBe(true);
     expect(getUnifiedEngineSource("paulthin")?.transport).toBe("http");
-    expect(isUnifiedEngineLiveSource("row52")).toBe(false);
-    expect(getUnifiedEngineSource("row52")).toBeNull();
-    expect(isUnifiedEngineLiveSource("aero")).toBe(false);
-    expect(getUnifiedEngineSource("aero")).toBeNull();
+
+    for (const source of UNIFIED_ENGINE_LIVE_SOURCES) {
+      expect(isUnifiedEngineLiveSource(source)).toBe(true);
+      const registered = getUnifiedEngineSource(source);
+      expect(registered).not.toBeNull();
+
+      if (registered === null) throw new Error(`Expected ${source} in registry.`);
+
+      expect(registered.source).toBe(source);
+
+      // Every live HTTP source must be Worker-HTTP eligible, and every live proxy
+      // source must be Container-routed so lane allocation matches transport wiring.
+      if (registered.transport === "http") {
+        expect(isWorkerHttpSource(source)).toBe(true);
+      } else {
+        expect(registered.transport).toBe("proxy");
+        expect(isWorkerHttpSource(source)).toBe(false);
+      }
+    }
+
+    const heldBackProxySources = ["chaz", "allied", "northwest"] as const;
+
+    for (const source of heldBackProxySources) {
+      expect(isUnifiedEngineLiveSource(source)).toBe(false);
+      expect(getUnifiedEngineSource(source)).toBeNull();
+    }
+
+    const categoryBDeferred = [
+      "thoroldauto",
+      "bigd",
+      "pyp",
+      "upullitdavie",
+      "vanderhaags",
+      "autorecycler",
+      "hollanderstores",
+      "pullapart",
+      "row52",
+      "chesterfield",
+      "utpap",
+      "jacksused",
+      "vinplus",
+      "gopullit",
+      "pullnsave",
+      "tearapart",
+      "wrenchapart",
+      "beavers",
+      "six03",
+      "citymotors",
+      "weberbrothers",
+    ] as const;
+
+    for (const source of categoryBDeferred) {
+      expect(isUnifiedEngineLiveSource(source)).toBe(false);
+      expect(getUnifiedEngineSource(source)).toBeNull();
+    }
   });
 });
 
@@ -1943,7 +1999,7 @@ describe("Unified engine host wiring PGlite integration", () => {
     const configLayer = ConfigProvider.layer(
       ConfigProvider.fromUnknown({
         INGESTION_CONTAINER_SECRET: "test-secret",
-        INGESTION_ENABLED_SOURCES: "joliet,aero",
+        INGESTION_ENABLED_SOURCES: "joliet,chesterfield",
       }),
     );
 
@@ -1964,7 +2020,7 @@ describe("Unified engine host wiring PGlite integration", () => {
         const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
 
         return yield* runDuePass(
-          { day: DAY, requestedSources: ["joliet", "aero"], republish: false },
+          { day: DAY, requestedSources: ["joliet", "chesterfield"], republish: false },
           dbLayer,
           (body) => {
             const parsed = Schema.decodeUnknownSync(ChunkSourcePayloadJson)(body);
@@ -2068,11 +2124,11 @@ describe("Unified engine host wiring PGlite integration", () => {
     );
 
     const jolietOutcome = passResult.outcomes.find((o) => o.source === "joliet");
-    const aeroOutcome = passResult.outcomes.find((o) => o.source === "aero");
+    const legacyPeerOutcome = passResult.outcomes.find((o) => o.source === "chesterfield");
 
     expect(jolietOutcome?.status).toBe("published");
     expect(jolietOutcome?.accepted).toBe(1);
-    expect(aeroOutcome?.status).toBe("missing_baseline");
+    expect(legacyPeerOutcome?.status).toBe("missing_baseline");
 
     // Joliet went exclusively through unified engine container engineFetch (never legacy container chunk).
     expect(engineFetchCalls.length).toBeGreaterThanOrEqual(3);
@@ -5016,4 +5072,219 @@ describe("First live cutover group (alshned, rustyhook, calton)", () => {
     expect(containerCalls).toEqual([]);
     expect(httpFetchUrls).toEqual([PAULTHIN_SEARCH_URL, VPIC_URL]);
   }, 30_000);
+
+  test("remote engine fetch adapter preserves lossless rawBytes for application/pdf and forwards allowedStatuses for Sucuri 307 challenges", async () => {
+    const rawPdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x80, 0xfe, 0xff, 0x0a]);
+    const wirePayloads: Array<typeof EngineFetchPayloadJson.Type> = [];
+
+    const httpAdapter = createRemoteEngineFetchAdapter("http", (body) => {
+      const parsed = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+      wirePayloads.push(parsed);
+
+      if (parsed.url.endsWith("/inventory.pdf")) {
+        return Effect.succeed({
+          status: 200,
+          text: JSON.stringify({
+            ok: true,
+            status: 200,
+            finalUrl: parsed.url,
+            headers: { "content-type": "application/pdf" },
+            setCookies: [],
+            body: Buffer.from(rawPdfBytes).toString("base64"),
+            bodyEncoding: "base64",
+            bytes: rawPdfBytes.byteLength,
+          }),
+        });
+      }
+
+      return Effect.succeed({
+        status: 200,
+        text: JSON.stringify({
+          ok: true,
+          status: 307,
+          finalUrl: parsed.url,
+          headers: { "content-type": "text/html" },
+          setCookies: [],
+          body: "<html><script>S='sucuri';</script></html>",
+          bodyEncoding: "utf8",
+          bytes: 41,
+        }),
+      });
+    });
+
+    const limits = await Effect.runPromise(EngineLimits.resolve());
+    const transports = createEngineTransportRegistry({ httpAdapter });
+
+    const pdfBody = await Effect.runPromise(
+      EngineTransport.executePage({
+        site: { baseUrl: "http://picapartyard.com", platform: "millerstown", transport: "http" },
+        page: {
+          key: "millerstown:pdf",
+          kind: "listing",
+          url: "http://picapartyard.com/inventory.pdf",
+          expectedMime: "application/pdf",
+          followRedirects: false,
+          yardCode: "tarentum",
+        },
+        limits,
+        transports,
+        session: createChunkTransportSession(Date.now()),
+        now: () => Date.now(),
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(wirePayloads[0]?.binaryBody).toBe(true);
+    expect(pdfBody.rawBytes).toEqual(rawPdfBytes);
+    expect(PageBody.readBytes(pdfBody)).toEqual(rawPdfBytes);
+
+    const challengeBody = await Effect.runPromise(
+      EngineTransport.executePage({
+        site: { baseUrl: "https://wegotused.com", platform: "html-table", transport: "http" },
+        page: {
+          key: "harrys:listing:0",
+          kind: "listing",
+          url: "https://wegotused.com/inventory",
+          expectedMime: "text/html",
+          followRedirects: false,
+          allowedStatuses: [307, 403],
+          yardCode: "allentown",
+        },
+        limits,
+        transports,
+        session: createChunkTransportSession(Date.now()),
+        now: () => Date.now(),
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(wirePayloads[1]?.allowedStatuses).toEqual([307, 403]);
+    expect(challengeBody.status).toBe(307);
+    expect(challengeBody.body).toContain("sucuri");
+    expect(ENGINE_LIMITS.maxBodyBytes).toBeGreaterThan(0);
+  });
+
+  test("runDuePass routes newly cutover HTTP source (aero) via HTTP Worker /engine/fetch and proxy source (littleton) via Container /engine/fetch with warmup", async () => {
+    const db = PgliteClient.layer({});
+    const r2 = createMemoryR2Bucket();
+    const legacyCalls: string[] = [];
+    const httpEngineUrls: string[] = [];
+    const proxyEngineUrls: string[] = [];
+    const warmedSlots: string[] = [];
+
+    const configLayer = ConfigProvider.layer(
+      ConfigProvider.fromUnknown({
+        INGESTION_CONTAINER_SECRET: "test-secret",
+        INGESTION_ENABLED_SOURCES: "aero,littleton",
+      }),
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+
+        yield* seedSourceCensusBaseline({
+          source: "aero",
+          runId: "seed-aero-cutover",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: 116,
+          sha256: "a".repeat(64),
+          yards: [{ code: "shreveport", accepted: 116 }],
+        });
+
+        yield* seedSourceCensusBaseline({
+          source: "littleton",
+          runId: "seed-littleton-cutover",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: 1081,
+          sha256: "b".repeat(64),
+          yards: [{ code: "littleton", accepted: 1081 }],
+        });
+
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+        yield* runDuePass(
+          { day: DAY, requestedSources: ["aero", "littleton"], republish: false },
+          dbLayer,
+          (body) => {
+            legacyCalls.push(`http:${body.slice(0, 60)}`);
+
+            return Effect.succeed({ status: 500, text: "unexpected legacy http call" });
+          },
+          (_slotName, body) => {
+            legacyCalls.push(`container:${body.slice(0, 60)}`);
+
+            return Effect.succeed({ status: 500, text: "unexpected legacy container call" });
+          },
+          () => Effect.void,
+          () => Effect.void,
+          () => Effect.void,
+          () => Effect.succeed(true),
+          () => Effect.succeed({ status: "missing" as const }),
+          (source) => createSourceProgressStore(r2.bucket, source),
+          { load: () => Effect.succeed({ status: "missing" as const }), save: () => Effect.void },
+          { load: () => Effect.succeed({ status: "missing" as const }), merge: () => Effect.void },
+          { load: () => Effect.succeed([]), merge: () => Effect.void },
+          { load: () => Effect.succeed({ status: "missing" as const }), merge: () => Effect.void },
+          { load: () => Effect.succeed({}), save: () => Effect.void },
+          () => Effect.succeed({}),
+          () => Effect.void,
+          () => Effect.succeed(false),
+          {
+            saveCensus: publishSourceCensus,
+            engineBucket: r2.bucket,
+            callHttpWorkerEngineFetch: (body) => {
+              const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+              httpEngineUrls.push(req.url);
+
+              return Effect.succeed({
+                status: 200,
+                text: JSON.stringify({
+                  ok: true,
+                  status: 503,
+                  finalUrl: req.url,
+                  headers: { "content-type": "text/plain" },
+                  setCookies: [],
+                  body: "Service Unavailable",
+                  bytes: 19,
+                }),
+              });
+            },
+            callContainerHealth: (slotName) => {
+              warmedSlots.push(slotName);
+
+              return Effect.succeed({ status: 200, text: '{"ok":true}' });
+            },
+            callContainerEngineFetch: (_slotName, body) => {
+              const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+              proxyEngineUrls.push(req.url);
+
+              return Effect.succeed({
+                status: 200,
+                text: JSON.stringify({
+                  ok: true,
+                  status: 503,
+                  finalUrl: req.url,
+                  headers: { "content-type": "text/plain" },
+                  setCookies: [],
+                  body: "Service Unavailable",
+                  bytes: 19,
+                }),
+              });
+            },
+          },
+        );
+      }).pipe(Effect.provide(Layer.mergeAll(db, configLayer))),
+    );
+
+    expect(legacyCalls).toEqual([]);
+    expect(httpEngineUrls.length).toBeGreaterThanOrEqual(1);
+    expect(httpEngineUrls.every((u) => u.includes("aero"))).toBe(true);
+    expect(warmedSlots.length).toBe(1);
+    expect(proxyEngineUrls.length).toBeGreaterThanOrEqual(1);
+    expect(
+      proxyEngineUrls.some((u) => u.includes("littleton") || u.includes("inventory-search-api")),
+    ).toBe(true);
+  });
 });

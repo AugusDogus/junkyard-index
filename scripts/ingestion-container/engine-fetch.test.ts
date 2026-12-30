@@ -413,4 +413,77 @@ describe("scripts/ingestion-container/engine-fetch", () => {
     expect(blockedProxy.status).toBe(400);
     expect(await blockedProxy.text()).toContain("IngestionContainer");
   });
+
+  test("returns bodyless-Location 307 challenge responses when allowedStatuses permits 307 and preserves binaryBody without Content-Type", async () => {
+    const parsed = parseEngineFetchRequest({
+      transport: "http",
+      url: "https://wegotused.com/inventory",
+      method: "GET",
+      headers: {},
+      timeoutMs: 5_000,
+      maxBodyBytes: 65_536,
+      followRedirects: false,
+      allowedStatuses: [307, 403],
+    });
+    expect(parsed).not.toBeNull();
+    if (parsed === null) throw new Error("Expected parsed 307 request");
+    expect(parsed.allowedStatuses).toEqual([307, 403]);
+
+    // Invalid allowedStatuses entries are rejected.
+    expect(
+      parseEngineFetchRequest({
+        transport: "http",
+        url: "https://wegotused.com/inventory",
+        method: "GET",
+        headers: {},
+        timeoutMs: 5_000,
+        maxBodyBytes: 65_536,
+        allowedStatuses: [999],
+      }),
+    ).toBeNull();
+
+    const challengeHtml = "<html><script>S='sucuri';</script></html>";
+    const challengeRes = await executeEngineFetch(parsed, {
+      fetchImpl: async () =>
+        new Response(challengeHtml, {
+          status: 307,
+          headers: { "content-type": "text/html" },
+        }),
+    });
+    expect(challengeRes.ok).toBe(true);
+    if (challengeRes.ok) {
+      expect(challengeRes.status).toBe(307);
+      expect(challengeRes.body).toBe(challengeHtml);
+      expect(challengeRes.bodyEncoding).toBe("utf8");
+    }
+
+    // binaryBody: true returns lossless base64 even when the origin omits Content-Type.
+    const rawPdf = new Uint8Array([
+      0x25, 0x50, 0x44, 0x46, 0x2d, 0x80, 0xff, 0x0a,
+    ]);
+    const binParsed = parseEngineFetchRequest({
+      transport: "http",
+      url: "http://picapartyard.com/inventory.pdf",
+      method: "GET",
+      headers: {},
+      timeoutMs: 5_000,
+      maxBodyBytes: 65_536,
+      binaryBody: true,
+    });
+    expect(binParsed).not.toBeNull();
+    if (binParsed === null) throw new Error("Expected parsed binary request");
+    expect(binParsed.binaryBody).toBe(true);
+
+    const binRes = await executeEngineFetch(binParsed, {
+      fetchImpl: async () => new Response(rawPdf, { status: 200 }),
+    });
+    expect(binRes.ok).toBe(true);
+    if (binRes.ok) {
+      expect(binRes.bodyEncoding).toBe("base64");
+      expect(binRes.bytes).toBe(rawPdf.byteLength);
+      expect(new Uint8Array(Buffer.from(binRes.body, "base64"))).toEqual(
+        rawPdf,
+      );
+    }
+  });
 });
