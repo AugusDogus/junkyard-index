@@ -108,6 +108,7 @@ const INGESTION_SOURCES = [
   "jacksused",
   "acepickapart",
   "thoroldauto",
+  "paulthin",
   "yard_os",
 ] as const;
 
@@ -235,5 +236,6 @@ export const sourceDisplayNames = {
   jacksused: "Jack's Used Auto Parts",
   acepickapart: "Ace Pick-A-Part",
   thoroldauto: "Thorold Auto Parts",
+  paulthin: "Paul's Auto Yard - Terre Haute",
   yard_os: "Yard OS Direct",
 } as const satisfies Record<IngestionSource, string>;

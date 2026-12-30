@@ -352,8 +352,14 @@ const ChunkSourcePayloadJson = Schema.fromJsonString(
 );
 
 describe("UNIFIED_ENGINE_LIVE_SOURCES routing allowlist", () => {
-  test("enables joliet and the first cutover group (alshned, rustyhook, calton) while leaving other sources on legacy", () => {
-    expect([...UNIFIED_ENGINE_LIVE_SOURCES]).toEqual(["joliet", "alshned", "rustyhook", "calton"]);
+  test("enables joliet, the first cutover group (alshned, rustyhook, calton), and paulthin while leaving other sources on legacy", () => {
+    expect([...UNIFIED_ENGINE_LIVE_SOURCES]).toEqual([
+      "joliet",
+      "alshned",
+      "rustyhook",
+      "calton",
+      "paulthin",
+    ]);
     expect(isUnifiedEngineLiveSource("joliet")).toBe(true);
     expect(getUnifiedEngineSource("joliet")?.transport).toBe("proxy");
     expect(isUnifiedEngineLiveSource("alshned")).toBe(true);
@@ -362,6 +368,8 @@ describe("UNIFIED_ENGINE_LIVE_SOURCES routing allowlist", () => {
     expect(getUnifiedEngineSource("rustyhook")?.transport).toBe("http");
     expect(isUnifiedEngineLiveSource("calton")).toBe(true);
     expect(getUnifiedEngineSource("calton")?.transport).toBe("proxy");
+    expect(isUnifiedEngineLiveSource("paulthin")).toBe(true);
+    expect(getUnifiedEngineSource("paulthin")?.transport).toBe("http");
     expect(isUnifiedEngineLiveSource("row52")).toBe(false);
     expect(getUnifiedEngineSource("row52")).toBeNull();
     expect(isUnifiedEngineLiveSource("aero")).toBe(false);
