@@ -82,6 +82,7 @@ import {
 import {
   CHECKPOINT_RESUME_DELAY_MS,
   CHECKPOINT_RESUME_ERROR,
+  STALE_IN_FLIGHT_TAKEOVER_MS,
   canClaimSharedOriginGroup,
   dueSources,
   formatInternalRetryError,
@@ -2411,6 +2412,8 @@ describe("operator POST /run single-yard urgiisTenantCode", () => {
     // C. Eviction mid-pass records interrupted and requeues within retry cap without firing exhaustion alerts.
     {
       let clockMs = DAY_START + 12 * 3600_000;
+      const startedAt = clockMs - 30_000;
+      const expectedNotBefore = startedAt + STALE_IN_FLIGHT_TAKEOVER_MS;
       const { storage, getAlarm } = memoryPassStorage();
       const exhausted: ExhaustedRecord[] = [];
       let ranAfterEviction = 0;
@@ -2425,7 +2428,7 @@ describe("operator POST /run single-yard urgiisTenantCode", () => {
             republish: true,
             urgiisTenantCode: "tilghmans",
             enqueuedAt: clockMs - 60_000,
-            startedAt: clockMs - 30_000,
+            startedAt,
           },
           queued: [],
           recent: [],
@@ -2477,10 +2480,11 @@ describe("operator POST /run single-yard urgiisTenantCode", () => {
         urgiisTenantCode: "tilghmans",
         scopedRetryAttempt: 1,
         resumedFromPassId: "op-evicted-1",
+        notBefore: expectedNotBefore,
       });
-      expect(getAlarm()).toBe(clockMs + OPERATOR_URGIIS_SCOPED_RETRY_DELAY_MS);
+      expect(getAlarm()).toBe(expectedNotBefore);
 
-      clockMs += OPERATOR_URGIIS_SCOPED_RETRY_DELAY_MS;
+      clockMs = expectedNotBefore;
       await Effect.runPromise(coordinator.alarm());
       expect(ranAfterEviction).toBe(1);
       expect(exhausted).toHaveLength(0);
@@ -2974,6 +2978,197 @@ describe("operator POST /run single-yard urgiisTenantCode", () => {
         status: "completed",
         urgiisTenantCode: "tilghmans",
       });
+    }
+  });
+
+  test("eviction recovery waits until stale in-flight takeover before retrying against real dueSources and publishes cleanly", async () => {
+    for (const evictedAfterMs of [60_000, 5 * 60_000]) {
+      const startedAt = DAY_START + 17 * 3600_000;
+      let clockMs = startedAt + evictedAfterMs;
+      const expectedNotBefore = startedAt + STALE_IN_FLIGHT_TAKEOVER_MS;
+      const { storage, getAlarm } = memoryPassStorage();
+      let publishAttempts = 0;
+
+      const inFlightPublishedRow: IngestionSourceDay = {
+        source: "urgiis",
+        day: DAY,
+        attempts: 2,
+        failedAttempts: 0,
+        published: true,
+        validationRejected: false,
+        lastRunId: "cf-urgiis-op-evicted",
+        lastStartedAt: startedAt,
+        lastCompletedAt: null,
+        lastError: null,
+      };
+
+      let days: readonly IngestionSourceDay[] = [inFlightPublishedRow];
+
+      // Confirm that a naive 2-minute retry would hit the still-fresh in-flight row and return no due sources.
+      expect(
+        dueSources({
+          days,
+          enabledSources: ["urgiis"],
+          pausedSources: new Set(),
+          nowMs: clockMs + OPERATOR_URGIIS_SCOPED_RETRY_DELAY_MS,
+          republish: true,
+          requirePublished: true,
+        }),
+      ).toEqual([]);
+
+      await Effect.runPromise(
+        storage.put(OPERATOR_PASS_STATE_KEY, {
+          active: {
+            passId: `op-evicted-at-${evictedAfterMs}`,
+            status: "running",
+            day: DAY,
+            sources: ["urgiis"],
+            republish: true,
+            urgiisTenantCode: "tilghmans",
+            enqueuedAt: startedAt - 5_000,
+            startedAt,
+          },
+          queued: [],
+          recent: [],
+          drainUntil: null,
+        }),
+      );
+
+      const coordinator = await Effect.runPromise(
+        createOperatorPassCoordinator({
+          storage,
+          now: () => Effect.succeed(clockMs),
+          runPass: (pass) =>
+            Effect.sync(() => {
+              const due = dueSources({
+                days,
+                enabledSources: ["urgiis"],
+                pausedSources: new Set(),
+                nowMs: clockMs,
+                republish: pass.republish,
+                requirePublished: pass.urgiisTenantCode !== undefined,
+              });
+
+              if (due.length === 0) {
+                return {
+                  status: "ok" as const,
+                  dueCount: 0,
+                  processedCount: 0,
+                  outcomes: [],
+                };
+              }
+
+              publishAttempts += 1;
+              days = [
+                {
+                  ...inFlightPublishedRow,
+                  attempts: inFlightPublishedRow.attempts + 1,
+                  lastRunId: "cf-urgiis-op-recovered",
+                  lastStartedAt: clockMs,
+                  lastCompletedAt: clockMs,
+                },
+              ];
+
+              return {
+                status: "ok" as const,
+                dueCount: due.length,
+                processedCount: due.length,
+                outcomes: [
+                  {
+                    source: "urgiis" as const,
+                    runId: "cf-urgiis-op-recovered",
+                    status: "published" as const,
+                    accepted: 3422,
+                    yards: 1,
+                  },
+                ],
+              };
+            }),
+        }),
+      );
+
+      // Alarm after eviction records interruption and delays retry until stale lease takeover.
+      await Effect.runPromise(coordinator.alarm());
+      expect(publishAttempts).toBe(0);
+
+      const afterEviction = await Effect.runPromise(coordinator.getStatus());
+      expect(afterEviction.recent[0]).toMatchObject({
+        passId: `op-evicted-at-${evictedAfterMs}`,
+        status: "interrupted",
+        urgiisTenantCode: "tilghmans",
+      });
+      expect(afterEviction.queued).toHaveLength(1);
+      expect(afterEviction.queued[0]).toMatchObject({
+        urgiisTenantCode: "tilghmans",
+        scopedRetryAttempt: 1,
+        notBefore: expectedNotBefore,
+      });
+      expect(getAlarm()).toBe(expectedNotBefore);
+
+      // At startedAt + STALE_IN_FLIGHT_TAKEOVER_MS, dueSources reclaims the stale lease and the retry publishes on attempt 1.
+      clockMs = expectedNotBefore;
+      await Effect.runPromise(coordinator.alarm());
+      expect(publishAttempts).toBe(1);
+
+      const finalStatus = await Effect.runPromise(coordinator.getStatus());
+      expect(finalStatus.queued).toHaveLength(0);
+      expect(finalStatus.recent[0]).toMatchObject({
+        status: "completed",
+        urgiisTenantCode: "tilghmans",
+        result: {
+          status: "ok",
+          dueCount: 1,
+          processedCount: 1,
+          outcomes: [
+            {
+              source: "urgiis",
+              runId: "cf-urgiis-op-recovered",
+              status: "published",
+              accepted: 3422,
+              yards: 1,
+            },
+          ],
+        },
+      });
+    }
+
+    // When evicted after the stale takeover window already elapsed, keep the minimum 2-minute retry backoff.
+    {
+      const startedAt = DAY_START + 18 * 3600_000;
+      const clockMs = startedAt + STALE_IN_FLIGHT_TAKEOVER_MS + 60_000;
+      const expectedNotBefore = clockMs + OPERATOR_URGIIS_SCOPED_RETRY_DELAY_MS;
+      const { storage, getAlarm } = memoryPassStorage();
+
+      await Effect.runPromise(
+        storage.put(OPERATOR_PASS_STATE_KEY, {
+          active: {
+            passId: "op-evicted-after-stale",
+            status: "running",
+            day: DAY,
+            sources: ["urgiis"],
+            republish: true,
+            urgiisTenantCode: "tilghmans",
+            enqueuedAt: startedAt - 5_000,
+            startedAt,
+          },
+          queued: [],
+          recent: [],
+          drainUntil: null,
+        }),
+      );
+
+      const coordinator = await Effect.runPromise(
+        createOperatorPassCoordinator({
+          storage,
+          now: () => Effect.succeed(clockMs),
+          runPass: () => Effect.succeed({ status: "ok" as const, outcomes: [] }),
+        }),
+      );
+
+      await Effect.runPromise(coordinator.alarm());
+      const afterEviction = await Effect.runPromise(coordinator.getStatus());
+      expect(afterEviction.queued[0]?.notBefore).toBe(expectedNotBefore);
+      expect(getAlarm()).toBe(expectedNotBefore);
     }
   });
 });

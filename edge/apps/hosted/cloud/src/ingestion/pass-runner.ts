@@ -5,6 +5,7 @@ import { URGIIS_TENANT_CODES, type UrgiisTenantCode } from "./autonomous-coordin
 import { IngestionDay, SourceRunOutcome } from "./contracts.ts";
 import {
   CHECKPOINT_RESUME_DELAY_MS,
+  STALE_IN_FLIGHT_TAKEOVER_MS,
   internalRetryDelayMs,
   isCheckpointResumeError,
   isInternalIngestionError,
@@ -796,13 +797,18 @@ export const createOperatorPassCoordinator = (params: {
                 const currentRetries = state.active.scopedRetryAttempt ?? 0;
 
                 if (sameUtcDay && currentRetries < MAX_OPERATOR_URGIIS_SCOPED_RETRIES) {
+                  const retryNotBefore = Math.max(
+                    nowMs + OPERATOR_URGIIS_SCOPED_RETRY_DELAY_MS,
+                    state.active.startedAt + STALE_IN_FLIGHT_TAKEOVER_MS,
+                  );
+
                   queued = [
                     ...queued,
                     makeUrgiisScopedQueuedPass(
                       state.active.day,
                       state.active.urgiisTenantCode,
                       nowMs,
-                      OPERATOR_URGIIS_SCOPED_RETRY_DELAY_MS,
+                      retryNotBefore - nowMs,
                       state.active.passId,
                       currentRetries + 1,
                     ),
