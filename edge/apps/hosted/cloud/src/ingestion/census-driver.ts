@@ -623,6 +623,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   const { source, day, runId, runner, deadlineMs, hardDeadlineMs, progressStore } = params;
   const saveCensus = params.saveCensus ?? publishSourceCensus;
   const republish = params.republish ?? false;
+
+  const requirePublishedDay =
+    params.scopedYardCodes !== undefined && params.autonomousClaim === undefined;
+
   const deferLargePublish = params.deferLargePublish ?? true;
   const maxChunks = params.maxChunks ?? MAX_CHUNKS_PER_RUN;
   const resumeDays = params.resumeDays ?? 0;
@@ -724,6 +728,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   if (dayLagDays < 0 || dayLagDays > maxDayLagDays)
     return { source, day, runId, status: "not_due" } satisfies SourceRunOutcome;
 
+  if (requirePublishedDay && !republish)
+    return { source, day, runId, status: "not_due" } satisfies SourceRunOutcome;
+
   // Publication requires `plan.startedAt` to fall on `day`. When an autonomous crawl
   // started before UTC midnight and publishes within the grace window, anchor the plan
   // start timestamp to the end of `day` (or the stable per-run timestamp) while keeping
@@ -822,6 +829,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     runId,
     startedAt,
     allowRepublish: republish,
+    ...(requirePublishedDay ? { requirePublished: true } : undefined),
     ...(params.autonomousClaim !== undefined
       ? { autonomousClaim: params.autonomousClaim }
       : undefined),
@@ -1098,6 +1106,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         completedAt,
         validationRejected,
         error,
+        ...(requirePublishedDay ? { requirePublished: true } : undefined),
       });
 
       const externalFailure = completedAt !== null && countsAsExternalFailure(error);
@@ -1864,9 +1873,13 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         resumed = null;
         const { receipt, completedAt, acceptedYardCodes } = deferredStep.success;
 
-        const recorded = yield* recordAttemptPublished({ source, day, runId, completedAt }).pipe(
-          Effect.result,
-        );
+        const recorded = yield* recordAttemptPublished({
+          source,
+          day,
+          runId,
+          completedAt,
+          ...(requirePublishedDay ? { requirePublished: true } : undefined),
+        }).pipe(Effect.result);
 
         if (Result.isFailure(recorded))
           return isSqlError(recorded.failure)
@@ -3795,7 +3808,14 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         }
 
         const completedAt = yield* Clock.currentTimeMillis;
-        yield* recordAttemptPublished({ source, day, runId, completedAt });
+
+        yield* recordAttemptPublished({
+          source,
+          day,
+          runId,
+          completedAt,
+          ...(requirePublishedDay ? { requirePublished: true } : undefined),
+        });
 
         return { deferred: false as const, receipt: receiptStep.receipt, completedAt };
       }).pipe(Effect.result);
@@ -4361,7 +4381,14 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       }
 
       const { receipt, completedAt } = publishStep.success;
-      yield* recordAttemptPublished({ source, day, runId, completedAt });
+
+      yield* recordAttemptPublished({
+        source,
+        day,
+        runId,
+        completedAt,
+        ...(requirePublishedDay ? { requirePublished: true } : undefined),
+      });
 
       return { deferred: false as const, receipt, completedAt };
     });
@@ -4545,6 +4572,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             completedAt: abortedAt,
             validationRejected: false,
             error: abortError,
+            ...(requirePublishedDay ? { requirePublished: true } : undefined),
           }).pipe(
             Effect.timeoutOption(HARD_DEADLINE_CLEANUP_TIMEOUT),
             Effect.catchCause(() => Effect.succeed(Option.none())),
@@ -4588,6 +4616,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           completedAt,
           validationRejected: false,
           error: exitError,
+          ...(requirePublishedDay ? { requirePublished: true } : undefined),
         });
 
         if (exitStopped !== null) {

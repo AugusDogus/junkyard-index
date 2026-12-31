@@ -680,6 +680,7 @@ export function dueSources(params: {
   readonly resumableSources?: ReadonlySet<IngestionSource> | undefined;
   readonly largeSources?: ReadonlySet<IngestionSource> | undefined;
   readonly republish?: boolean | undefined;
+  readonly requirePublished?: boolean | undefined;
 }): readonly IngestionSource[] {
   const bySource = new Map(params.days.map((day) => [day.source, day]));
   const cooldownCounts = sharedGroupCooldownCounts(params.days);
@@ -865,6 +866,12 @@ export function dueSources(params: {
       }
 
       const day = bySource.get(source);
+
+      if (params.requirePublished) {
+        if (!day || !day.published || isExhausted(day)) return false;
+
+        return day.lastCompletedAt !== null || isStaleInFlight(day, params.nowMs);
+      }
 
       if (!day) return true;
 
