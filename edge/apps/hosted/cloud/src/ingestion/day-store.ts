@@ -210,7 +210,8 @@ const claimAttemptRow = Effect.fnUntraced(function* (
       ON CONFLICT(source, day) DO UPDATE SET
         attempts = d.attempts + 1,
         validation_rejected = CASE
-          WHEN ${allowSiblingTenant} AND d.last_run_id LIKE 'auto-%' AND d.last_run_id <> ${params.runId}
+          WHEN ${allowRepublish}
+            OR (${allowSiblingTenant} AND d.last_run_id LIKE 'auto-%' AND d.last_run_id <> ${params.runId})
             THEN false
           ELSE d.validation_rejected
         END,
@@ -235,11 +236,11 @@ const claimAttemptRow = Effect.fnUntraced(function* (
         )
         OR (
           d.last_completed_at IS NOT NULL
+          AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
           AND (
-            (${allowRepublish} AND d.published)
+            ${allowRepublish}
             OR (
               NOT d.published AND NOT d.validation_rejected
-              AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
               AND greatest(d.last_started_at, d.last_completed_at) + ${requiredRetryDelayMs}::bigint <= ${params.startedAt}
             )
           )
@@ -251,7 +252,7 @@ const claimAttemptRow = Effect.fnUntraced(function* (
           AND d.last_started_at <= ${params.startedAt - STALE_IN_FLIGHT_TAKEOVER_MS}
           AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
           AND (
-            (${allowRepublish} AND d.published)
+            ${allowRepublish}
             OR (NOT d.published AND NOT d.validation_rejected)
           )
         )

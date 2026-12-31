@@ -767,4 +767,182 @@ describe("day-store spaced retry claims without daily 3-try cap", () => {
       }),
     );
   }, 15_000);
+
+  test("allowRepublish claims unpublished backoff and validation_rejected rows immediately (clearing validation_rejected) while preserving in-flight, holdOpen, attempt-cap, and cron guards", async () => {
+    const day = Schema.decodeUnknownSync(IngestionDay)("2026-12-31");
+    const T0 = Date.UTC(2026, 11, 31, 4, 0, 0);
+
+    await runDb(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+
+        // 1. Unpublished external failure (inside 2h backoff): cron blocked, allowRepublish claims immediately.
+        yield* recordAttemptStart({
+          source: "fenix",
+          day,
+          runId: "fenix-1",
+          startedAt: T0,
+        });
+
+        yield* recordAttemptStop({
+          source: "fenix",
+          day,
+          runId: "fenix-1",
+          completedAt: T0 + 10_000,
+          validationRejected: false,
+          error: 'Container returned HTTP 500: {"error":"footer provenance mismatch"}',
+        });
+
+        expect(
+          yield* recordAttemptStart({
+            source: "fenix",
+            day,
+            runId: "fenix-cron-early",
+            startedAt: T0 + 60_000,
+            allowRepublish: false,
+          }),
+        ).toBeNull();
+
+        const fenixRepublish = yield* recordAttemptStart({
+          source: "fenix",
+          day,
+          runId: "fenix-op-republish",
+          startedAt: T0 + 60_000,
+          allowRepublish: true,
+        });
+
+        expect(fenixRepublish?.attempts).toBe(2);
+        expect(fenixRepublish?.failedAttempts).toBe(1);
+
+        // Concurrent allowRepublish while fenix is actively in-flight is blocked!
+        expect(
+          yield* recordAttemptStart({
+            source: "fenix",
+            day,
+            runId: "fenix-op-overlap",
+            startedAt: T0 + 70_000,
+            allowRepublish: true,
+          }),
+        ).toBeNull();
+
+        // 2. Unpublished 403 refusal failure (inside 4h backoff): cron blocked, allowRepublish claims immediately.
+        yield* recordAttemptStart({
+          source: "rightway",
+          day,
+          runId: "rightway-1",
+          startedAt: T0,
+        });
+
+        yield* recordAttemptStop({
+          source: "rightway",
+          day,
+          runId: "rightway-1",
+          completedAt: T0 + 10_000,
+          validationRejected: false,
+          error: 'Container returned HTTP 500: {"error":"Expected HTTP 200, received HTTP 403"}',
+        });
+
+        expect(
+          yield* recordAttemptStart({
+            source: "rightway",
+            day,
+            runId: "rightway-cron-early",
+            startedAt: T0 + RETRY_DELAY_MS,
+            allowRepublish: false,
+          }),
+        ).toBeNull();
+
+        const rightwayRepublish = yield* recordAttemptStart({
+          source: "rightway",
+          day,
+          runId: "rightway-op-republish",
+          startedAt: T0 + 60_000,
+          allowRepublish: true,
+        });
+
+        expect(rightwayRepublish?.attempts).toBe(2);
+        expect(rightwayRepublish?.failedAttempts).toBe(1);
+
+        // 3. Previously validation_rejected unpublished row: cron blocked, allowRepublish claims and clears validation_rejected.
+        yield* recordAttemptStart({
+          source: "hollanderstores",
+          day,
+          runId: "hollander-1",
+          startedAt: T0,
+        });
+
+        yield* recordAttemptStop({
+          source: "hollanderstores",
+          day,
+          runId: "hollander-1",
+          completedAt: T0 + 10_000,
+          validationRejected: true,
+          error: "Source census is below its absolute or previous accepted count floor.",
+        });
+
+        expect(
+          yield* recordAttemptStart({
+            source: "hollanderstores",
+            day,
+            runId: "hollander-cron-blocked",
+            startedAt: T0 + RETRY_DELAY_MS * 4,
+            allowRepublish: false,
+          }),
+        ).toBeNull();
+
+        const hollanderRepublish = yield* recordAttemptStart({
+          source: "hollanderstores",
+          day,
+          runId: "hollander-op-republish",
+          startedAt: T0 + 60_000,
+          allowRepublish: true,
+        });
+
+        expect(hollanderRepublish?.attempts).toBe(2);
+
+        const hollanderRows = yield* sql<{
+          published: boolean;
+          validation_rejected: boolean;
+          last_completed_at: number | null;
+          last_run_id: string | null;
+        }>`SELECT published, validation_rejected, last_completed_at, last_run_id
+          FROM inventory.ingestion_source_day
+          WHERE source = 'hollanderstores' AND day = ${day}::date`;
+
+        expect(hollanderRows[0]).toEqual({
+          published: false,
+          validation_rejected: false,
+          last_completed_at: null,
+          last_run_id: "hollander-op-republish",
+        });
+
+        // 4. Exhausted attempts (>= 96) and explicit holdOpen rows stay blocked even on allowRepublish: true.
+        yield* sql`INSERT INTO inventory.ingestion_source_day
+          (source, day, attempts, failed_attempts, published, validation_rejected, last_started_at, last_completed_at, last_run_id, last_error)
+          VALUES
+            ('budget', ${day}::date, 96, 5, false, false, ${T0}, ${T0 + 10_000}, 'budget-cap', 'HTTP 500'),
+            ('army', ${day}::date, 1, 0, false, false, ${T0}, NULL, 'army-hold', 'Supplier requested a cooldown of 60000 ms.')`;
+
+        expect(
+          yield* recordAttemptStart({
+            source: "budget",
+            day,
+            runId: "budget-op-over-cap",
+            startedAt: T0 + 60_000,
+            allowRepublish: true,
+          }),
+        ).toBeNull();
+
+        expect(
+          yield* recordAttemptStart({
+            source: "army",
+            day,
+            runId: "army-op-hold-open",
+            startedAt: T0 + STALE_IN_FLIGHT_TAKEOVER_MS * 3,
+            allowRepublish: true,
+          }),
+        ).toBeNull();
+      }),
+    );
+  }, 15_000);
 });
