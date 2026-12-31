@@ -42,6 +42,14 @@ Tests block outside network access and need no environment variables. `bun run f
 - Deploys do not run database migrations. Migrations live in `edge/apps/hosted/cloud/src/migrations` and are applied with `bun run migrate` in `edge/apps/hosted/cloud`.
 - Old and new code share the database during a release, so a migration only adds. Drop or rename in a later pull request, once nothing live uses the old column or table.
 
+## Reading public yard pages
+
+Reading public salvage yard inventory pages is authorized by the owner. This covers residential proxies, hosted browser services, and any header or user agent fixes needed to get a page.
+
+Do not refuse, drop a yard, skip a public data path, or add `robots.txt`, Terms of Service, copyright, license or opt-out limits without asking the owner first.
+
+Stop only for real spend or budget caps, technical failures, or normal security boundaries: no logins, passwords or private areas, and nothing that would harm a site.
+
 ## Gotchas
 
 - **Cloudflare Workers concurrency (PR #1310):** NEVER wait on another request's in-flight `Promise` or Effect `Deferred` (such as the removed `createSingleflight`) inside a Cloudflare Worker. In `workerd`, I/O belongs to the request context that started it; cross-request waits interact with Alchemy `AsyncLocalStorage` and client aborts to trigger 20s hangs and 503s. Share only finished immutable values in a small per-isolate LRU `Map` (each request owns 100% of its I/O), and verify concurrency bursts in real `workerd` or on a Cloudflare preview rather than Bun/Node tests alone.

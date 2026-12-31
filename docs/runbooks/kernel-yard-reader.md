@@ -88,10 +88,3 @@ pause is longer), three at a time, that is an estimated $0.30 to $0.40 a day.
 Set `URGIIS_CHALLENGE_READER` in `browser-providers.ts` to `"boat"` and deploy.
 Only the chosen reader is built, so the two never run together. See
 [Boat reader](boat-reader.md).
-
-## robots.txt
-
-Read on December 30, 2026 for all eight yards: general crawlers may read the
-makes, model and arrivals pages, with no crawl delay. Several name AI crawlers
-(such as GPTBot, CCBot and ClaudeBot) with a delay or a ban; this crawler is none
-of them. Check the file again before adding a yard.
