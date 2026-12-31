@@ -140,6 +140,9 @@ export interface BoatReader {
       readonly pacingMs: number;
     },
   ) => Promise<DocumentResponse>;
+  /** Deletes any held remote browser once no more browser-backed yards remain
+   * in the run, so idle browsers do not keep billing during hand-over or publish. */
+  readonly release?: () => Promise<void>;
 }
 
 export function boatReader(

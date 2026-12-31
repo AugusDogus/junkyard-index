@@ -32,6 +32,9 @@ export interface KernelYardReader extends BoatReader {
   /** Ends this chunk: saves the browser's spend and logs each yard. The
    * browser stays for the pass's next chunk. */
   readonly settle: () => Promise<void>;
+  /** Deletes the browser this process still holds once no browser-backed yards
+   * remain in the run. */
+  readonly release: () => Promise<void>;
 }
 
 /** The yard is not read again today: its check did not clear in a second
@@ -77,7 +80,8 @@ const PROFILE: KernelBrowserProfile = {
 const REUSE_WITHIN_MS = (IDLE_DELETE_SECONDS - 30) * 1_000;
 /** Kernel bills on for about this long after the last use. */
 const BILLED_TAIL_MS = 15_000;
-const OPEN_SECONDS = 25;
+const OPEN_SECONDS = 35;
+const OPEN_GOTO_SECONDS = 25;
 /** Times one browser may meet the check again on a yard's pages. Its pass
  * lasts longer than a browser is used, so even one is unusual. */
 const MAX_EXPIRED = 3;
@@ -113,7 +117,7 @@ const openCode = (landing: string) => `
   };
   page.on("response", seen);
   try {
-    await page.goto(${JSON.stringify(landing)}, { waitUntil: "domcontentloaded", timeout: ${(OPEN_SECONDS - 5) * 1_000} });
+    await page.goto(${JSON.stringify(landing)}, { waitUntil: "domcontentloaded", timeout: ${OPEN_GOTO_SECONDS * 1_000} });
     while (last.challenged && Date.now() < end) await page.waitForTimeout(250);
     if (!last.challenged) await page.waitForLoadState("domcontentloaded");
   } finally {
@@ -154,6 +158,10 @@ interface Browser {
   readonly rowId: string;
   readonly startedAt: number;
   readonly tabs: Map<string, Tab>;
+  /** Serializes landing-page Cloudflare checks across tabs in one browser so
+   * concurrent yards do not contend on its single display/solver, and so a bad
+   * browser retired by one yard never burns another yard's daily replacement. */
+  openTurn: Promise<unknown>;
   lastUsedAt: number;
   /** Until when earlier chunks logged its cost. */
   loggedUntil: number;
@@ -312,6 +320,7 @@ export function kernelYardReader(
         rowId,
         startedAt,
         tabs: new Map(),
+        openTurn: Promise.resolve(),
         lastUsedAt: now(),
         loggedUntil: startedAt,
         users: 0,
@@ -404,14 +413,51 @@ export function kernelYardReader(
     return executed.result;
   };
 
-  /** The page, or why this browser cannot read the yard. */
+  /** Runs `fn` inside `browser.openTurn`, releasing the queue even if `signal`
+   * aborts while waiting. */
+  const withOpenTurn = async <T>(
+    browser: Browser,
+    signal: AbortSignal,
+    fn: () => Promise<T>,
+  ): Promise<T> => {
+    const wait = browser.openTurn;
+    let release: () => void = () => undefined;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    browser.openTurn = wait.then(() => next);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        if (signal.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        const onAbort = () => reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+        void wait.then(() => {
+          signal.removeEventListener("abort", onAbort);
+          resolve();
+        });
+      });
+      signal.throwIfAborted();
+      return await fn();
+    } finally {
+      release();
+    }
+  };
+
+  /** The page, or why this browser cannot read the yard. `retired` means
+   * another yard already retired this browser, so this yard retries on the
+   * replacement without spending its own daily replacement. */
   const attempt = async (
     browser: Browser,
     url: string,
     landing: string,
     timeoutMs: number,
     signal: AbortSignal,
-  ): Promise<Page | { readonly stuck: string }> => {
+  ): Promise<
+    Page | { readonly stuck: string } | { readonly retired: true }
+  > => {
     const { host } = new URL(url);
     const tab = browser.tabs.get(host) ?? {
       opened: false,
@@ -424,39 +470,60 @@ export function kernelYardReader(
     // again, and one reload clears it.
     for (let reopened = false; ; reopened = true) {
       if (!tab.opened) {
-        if (tab.failedOpens >= MAX_FAILED_OPENS)
-          return {
-            stuck: `its makes page failed ${MAX_FAILED_OPENS} times in a row`,
-          };
-        tab.failedOpens++;
-        if (yard) yard.opens++;
-        const opened = OpenedSchema.parse(
-          await run(
-            "open",
-            browser,
-            host,
-            openCode(landing),
-            OPEN_SECONDS + 10,
-            signal,
-          ),
-        );
-        if (opened.challenged)
-          return { stuck: "the Cloudflare check did not clear" };
-        if (opened.status !== 200)
-          return {
-            // A 404 or 410 here would say that the page being read is gone.
-            status:
-              opened.status === 404 || opened.status === 410
-                ? 502
-                : Math.max(200, opened.status),
-            url: landing,
-            redirected: false,
-            headers: {},
-            body: "",
-          };
-        tab.opened = true;
-        tab.failedOpens = 0;
-        if (yard) yard.opened = true;
+        const openedResult = await withOpenTurn(browser, signal, async () => {
+          if (browser.retired) return { retired: true as const };
+          if (tab.failedOpens >= MAX_FAILED_OPENS) {
+            await replace(
+              browser,
+              host,
+              `its makes page failed ${MAX_FAILED_OPENS} times in a row`,
+            );
+            return { retired: true as const };
+          }
+          tab.failedOpens++;
+          if (yard) yard.opens++;
+          const opened = OpenedSchema.parse(
+            await run(
+              "open",
+              browser,
+              host,
+              openCode(landing),
+              OPEN_SECONDS + 10,
+              signal,
+            ),
+          );
+          if (opened.challenged) {
+            if (!browser.retired) {
+              await replace(
+                browser,
+                host,
+                "the Cloudflare check did not clear",
+              );
+            }
+            return { retired: true as const };
+          }
+          if (opened.status !== 200) {
+            return {
+              page: {
+                // A 404 or 410 here would say that the page being read is gone.
+                status:
+                  opened.status === 404 || opened.status === 410
+                    ? 502
+                    : Math.max(200, opened.status),
+                url: landing,
+                redirected: false,
+                headers: {},
+                body: "",
+              } satisfies Page,
+            };
+          }
+          tab.opened = true;
+          tab.failedOpens = 0;
+          if (yard) yard.opened = true;
+          return { page: null };
+        });
+        if ("retired" in openedResult) return { retired: true };
+        if (openedResult.page !== null) return openedResult.page;
       }
       const page = PageSchema.parse(
         await run(
@@ -498,11 +565,17 @@ export function kernelYardReader(
       const browser = await current(host);
       browser.users++;
       used.add(browser);
-      let stuck: string;
+      let stuck: string | null = null;
+      let retryRetired = false;
       try {
         const page = await attempt(browser, url, landing, timeoutMs, signal);
-        if (!("stuck" in page)) return page;
-        stuck = page.stuck;
+        if ("retired" in page) {
+          retryRetired = true;
+        } else if (!("stuck" in page)) {
+          return page;
+        } else {
+          stuck = page.stuck;
+        }
       } catch (cause) {
         // The tab may be left anywhere, so its next read opens it again.
         const tab = browser.tabs.get(host);
@@ -512,15 +585,23 @@ export function kernelYardReader(
           cause instanceof KernelYardReaderError &&
           (cause.status === 404 || cause.status === 410);
         if (!gone) throw cause;
-        stuck = "Kernel closed its browser";
-        retire(browser);
+        if (browser.retired) {
+          retryRetired = true;
+        } else {
+          stuck = "Kernel closed its browser";
+          retire(browser);
+        }
       } finally {
         browser.users--;
         browser.lastUsedAt = now();
         if (browser.retired && browser.users === 0) await browser.remove();
       }
-      await replace(browser, host, stuck);
-      if (browser.retired && browser.users === 0) await browser.remove();
+      if (!retryRetired && stuck !== null) {
+        if (!browser.retired || stuck === "Kernel closed its browser") {
+          await replace(browser, host, stuck);
+          if (browser.retired && browser.users === 0) await browser.remove();
+        }
+      }
       signal.throwIfAborted();
     }
   };
@@ -610,6 +691,9 @@ export function kernelYardReader(
       used.clear();
       report.clear();
       allowed = null;
+    },
+    release: async () => {
+      await KernelYardState.release(state);
     },
   };
 }

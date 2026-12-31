@@ -27,8 +27,12 @@ import {
   ProviderChunkClock,
   type ProviderChunkDeferral,
 } from "./provider-chunk-clock";
-import { UrgiisRunCursor } from "./urgiis-run-cursor";
-import { URGIIS_ACTIVE_TENANTS, UrgiisTenant } from "./urgiis-tenant";
+import { URGIIS_MAX_CHUNK_PAGES, UrgiisRunCursor } from "./urgiis-run-cursor";
+import {
+  URGIIS_ACTIVE_BOAT_TENANTS,
+  URGIIS_ACTIVE_TENANTS,
+  UrgiisTenant,
+} from "./urgiis-tenant";
 import { urgiisFingerprint } from "./urgiis-traversal";
 
 export type UrgiisRunResult = UrgiisStreamResult<UrgiisRunCursor>;
@@ -65,9 +69,16 @@ export function streamUrgiisRun<E, R>(
     const requestedAt = options.requestedAt ?? (yield* Clock.currentTimeMillis);
     const tenants = options.tenants ?? URGIIS_TENANTS;
     const budget = options.maxPages ?? 3;
-    if (!Number.isSafeInteger(budget) || budget < 1 || budget > 3)
+    if (
+      !Number.isSafeInteger(budget) ||
+      budget < 1 ||
+      budget > URGIIS_MAX_CHUNK_PAGES
+    )
       return yield* Effect.fail(
-        urgiisError("chunk budget", "Use 1 to 3 native pages per tenant"),
+        urgiisError(
+          "chunk budget",
+          `Use 1 to ${URGIIS_MAX_CHUNK_PAGES} native pages per tenant`,
+        ),
       );
     const cursor = yield* boundary("checkpoint", () =>
       UrgiisRunCursor.parse(
@@ -95,12 +106,15 @@ export function streamUrgiisRun<E, R>(
       return found ? [found] : [];
     });
     const startedCodes = new Set(startedActive.map((t) => t.code));
+    const nextActive = UrgiisTenant.active(tenants, doneCodes, run.startedAt);
+    const activeLimit =
+      (startedActive[0] ?? nextActive[0])?.transport === "boat"
+        ? URGIIS_ACTIVE_BOAT_TENANTS
+        : URGIIS_ACTIVE_TENANTS;
     const reading = [
       ...startedActive,
-      ...UrgiisTenant.active(tenants, doneCodes, run.startedAt).filter(
-        (t) => !startedCodes.has(t.code),
-      ),
-    ].slice(0, URGIIS_ACTIVE_TENANTS);
+      ...nextActive.filter((t) => !startedCodes.has(t.code)),
+    ].slice(0, activeLimit);
     if (
       reading.length &&
       (run.requests >= URGIIS_MAX_REQUESTS ||
@@ -188,7 +202,10 @@ export function streamUrgiisRun<E, R>(
         return { tenant, start, coolingDown, unstartedBoat };
       }),
     );
-    const crawlPrepared = (item: (typeof prepared)[number]) =>
+    const crawlPrepared = (
+      item: (typeof prepared)[number],
+      maxPagesOverride?: number,
+    ) =>
       Effect.gen(function* () {
         const { tenant, start, coolingDown } = item;
         const waiting = { code: tenant.code, start, cursor: start };
@@ -196,6 +213,9 @@ export function streamUrgiisRun<E, R>(
         return yield* crawlUrgiisTenants(
           {
             ...options,
+            ...(maxPagesOverride !== undefined
+              ? { maxPages: maxPagesOverride }
+              : {}),
             tenants: [tenant],
             // Handed over below, in tenant order.
             onBatch: () => Effect.void,
@@ -272,9 +292,16 @@ export function streamUrgiisRun<E, R>(
         );
       }
     }
-    const firstCrawled = yield* Effect.forEach(firstWave, crawlPrepared, {
-      concurrency: "unbounded",
-    });
+    // When other Boat yards are waiting on the initial circuit-breaker probe,
+    // read just the opening page in wave 1 so wave 2 unlocks the rest of the
+    // browser's tabs in the same chunk instead of idling behind 10 probe pages.
+    const probeOnly = !boatOpenedBeforeFirst && heldBoatTenants.length > 0;
+    const firstCrawled = yield* Effect.forEach(
+      firstWave,
+      (item) =>
+        crawlPrepared(item, probeOnly && item.unstartedBoat ? 1 : undefined),
+      { concurrency: "unbounded" },
+    );
     const activeAfterFirst = [
       ...run.active.filter(
         (existing) => !firstCrawled.some((c) => c.code === existing.code),
@@ -326,7 +353,7 @@ export function streamUrgiisRun<E, R>(
             .slice(0, secondWaveAllowed)
         : [];
     const secondCrawled = secondWave.length
-      ? yield* Effect.forEach(secondWave, crawlPrepared, {
+      ? yield* Effect.forEach(secondWave, (item) => crawlPrepared(item), {
           concurrency: "unbounded",
         })
       : [];

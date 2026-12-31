@@ -1568,4 +1568,67 @@ describe("Boat circuit breaker and fail-fast in parallel runs", () => {
     expect(result.status).toBe("paused");
     expect(result.pagesProcessed).toBe(1);
   });
+
+  test("UrgiisTenant.active keeps non-Boat yards separate from Boat yards and schedules up to eight Kernel yards together", () => {
+    const nonBoats = Array.from({ length: 4 }, (_, i) =>
+      fixtureTenant(`http-${i + 1}`),
+    );
+    const boats = Array.from({ length: 8 }, (_, i) =>
+      makeBoatTenant(`boat-${i + 1}`),
+    );
+    const allTenants = [...nonBoats, ...boats];
+
+    expect(
+      UrgiisTenant.active(allTenants, [], boatZeroOffsetNow).map((t) => t.code),
+    ).toEqual(["http-1", "http-2", "http-3"]);
+    // When only one non-Boat yard remains, do not open a billed browser early.
+    expect(
+      UrgiisTenant.active(
+        allTenants,
+        ["http-1", "http-2", "http-3"],
+        boatZeroOffsetNow,
+      ).map((t) => t.code),
+    ).toEqual(["http-4"]);
+    // Once non-Boat yards finish, all 8 Kernel Boat yards run side by side.
+    expect(
+      UrgiisTenant.active(
+        allTenants,
+        ["http-1", "http-2", "http-3", "http-4"],
+        boatZeroOffsetNow,
+      ).map((t) => t.code),
+    ).toEqual([
+      "boat-1",
+      "boat-2",
+      "boat-3",
+      "boat-4",
+      "boat-5",
+      "boat-6",
+      "boat-7",
+      "boat-8",
+    ]);
+  });
+
+  test("Boat reader skips duplicate trailing client pacing sleep after each page", async () => {
+    const boatTenant: UrgiisTenant = {
+      ...makeBoatTenant("paced-boat"),
+      pacingMs: 8_000,
+    };
+    const seenPacing: number[] = [];
+    const startedAt = Date.now();
+    const html = await Effect.runPromise(
+      readUrgiisPage(boatTenant.origin + "/", boatTenant, {
+        kind: "boat",
+        reader: {
+          ready: async () => {},
+          read: async (url, _landing, init) => {
+            seenPacing.push(init.pacingMs);
+            return htmlResponse(fixturePage(url, boatTenant));
+          },
+        },
+      }),
+    );
+    expect(html).toContain(boatTenant.urgid);
+    expect(seenPacing).toEqual([8_000]);
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+  });
 });

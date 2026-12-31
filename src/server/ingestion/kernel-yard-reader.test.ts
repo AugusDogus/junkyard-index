@@ -135,7 +135,7 @@ test("a yard is opened once, and its pages are read at its pace across chunks", 
 });
 
 test("yards share one browser, each in its own tab, one page at a time", async () => {
-  const server = kernel([OPEN, OPEN, PAGE, PAGE, PAGE]);
+  const server = kernel([OPEN, PAGE, OPEN, PAGE, PAGE]);
   const reader = container(server).chunk();
   await Promise.all([
     read(reader),
@@ -146,6 +146,159 @@ test("yards share one browser, each in its own tab, one page at a time", async (
   const tabs = server.calls.flatMap(({ body }) => body.executor ?? []);
   expect(tabs.filter((tab) => tab === "yard-test")).toHaveLength(3);
   expect(tabs.filter((tab) => tab === "www-other-test")).toHaveLength(2);
+});
+
+test("concurrent opens serialize per browser and a retired bad browser does not spend other yards' daily replacement", async () => {
+  let activeOpens = 0;
+  let maxActiveOpens = 0;
+  let browsers = 0;
+  const openCallsByBrowser = new Map<string, string[]>();
+  const badBrowsers = new Set(["b1", "b3"]);
+  const fetch = async (input: string, init: RequestInit) => {
+    const path = new URL(input).pathname;
+    if (init.method === "DELETE") return new Response(null, { status: 204 });
+    if (path === "/browsers") {
+      return Response.json({
+        session_id: `b${++browsers}`,
+        cdp_ws_url: "wss://kernel.test/",
+      });
+    }
+    const browserId = path.split("/")[2] ?? "";
+    const body: unknown = JSON.parse(String(init.body));
+    const code = String(Object(body).code);
+    const tab = String(Object(body).executor);
+    if (code.includes("page.goto(")) {
+      activeOpens++;
+      maxActiveOpens = Math.max(maxActiveOpens, activeOpens);
+      const list = openCallsByBrowser.get(browserId) ?? [];
+      list.push(tab);
+      openCallsByBrowser.set(browserId, list);
+      await Promise.resolve();
+      activeOpens--;
+      return Response.json({
+        success: true,
+        result: badBrowsers.has(browserId) ? STUCK : OPEN,
+      });
+    }
+    return Response.json({ success: true, result: PAGE });
+  };
+  const ledger = KernelUsageStoreContext.inMemory();
+  const state1 = KernelYardState.create();
+  const reader1 = kernelYardReader(
+    { apiKey: "secret-key", ledger, spent: async () => null },
+    {
+      state: state1,
+      fetch,
+      now: () => DAY,
+      sleep: async () => {},
+      log: () => {},
+    },
+  );
+  // Pass 1: b1 fails open; only the first yard retires b1, while the other two
+  // move cleanly to b2 without spending their daily replacement.
+  const pass1 = await Promise.all([
+    read(reader1, "www.rstroud.com"),
+    read(reader1, "www.juniorsinnautoparts.com"),
+    read(reader1, "unitedautorecyclers.com"),
+  ]);
+  expect(pass1.every((p) => p.status === 200)).toBe(true);
+  expect(maxActiveOpens).toBe(1);
+  expect(openCallsByBrowser.get("b1")).toEqual(["www-rstroud-com"]);
+  expect(browsers).toBe(2);
+  await reader1.settle();
+  await reader1.release();
+  const replacedAfterPass1 = ledger
+    .recordedEntries()
+    .filter(({ id }) => id.startsWith("kernel-yards:replaced:"))
+    .map(({ id }) => id.split(":")[2]);
+  expect(replacedAfterPass1).toEqual(["www.rstroud.com"]);
+
+  // Pass 2: a fresh container opens b3 which is also bad; junior-sinn still has
+  // its daily replacement so it retires b3 and all three yards succeed on b4.
+  const state2 = KernelYardState.create();
+  const reader2 = kernelYardReader(
+    { apiKey: "secret-key", ledger, spent: async () => null },
+    {
+      state: state2,
+      fetch,
+      now: () => DAY + 10 * 60_000,
+      sleep: async () => {},
+      log: () => {},
+    },
+  );
+  const pass2 = await Promise.all([
+    read(reader2, "www.juniorsinnautoparts.com"),
+    read(reader2, "www.rstroud.com"),
+    read(reader2, "unitedautorecyclers.com"),
+  ]);
+  expect(pass2.every((p) => p.status === 200)).toBe(true);
+  expect(browsers).toBe(4);
+  expect(
+    ledger
+      .recordedEntries()
+      .filter(({ id }) => id.startsWith("kernel-yards:stopped:")),
+  ).toEqual([]);
+  await reader2.settle();
+  await reader2.release();
+});
+
+test("an aborted yard waiting in the open queue does not block the next yard", async () => {
+  let releaseFirstOpen: () => void = () => undefined;
+  let browsers = 0;
+  let resolveStarted: () => void = () => undefined;
+  const started = new Promise<void>((resolve) => {
+    resolveStarted = resolve;
+  });
+  const fetch = async (input: string, init: RequestInit) => {
+    const path = new URL(input).pathname;
+    if (init.method === "DELETE") return new Response(null, { status: 204 });
+    if (path === "/browsers") {
+      return Response.json({
+        session_id: `b${++browsers}`,
+        cdp_ws_url: "wss://kernel.test/",
+      });
+    }
+    const body: unknown = JSON.parse(String(init.body));
+    const code = String(Object(body).code);
+    const tab = String(Object(body).executor);
+    if (code.includes("page.goto(")) {
+      if (tab === "first-test") {
+        resolveStarted();
+        await new Promise<void>((resolve) => {
+          releaseFirstOpen = resolve;
+        });
+      }
+      return Response.json({ success: true, result: OPEN });
+    }
+    return Response.json({ success: true, result: PAGE });
+  };
+  const ledger = KernelUsageStoreContext.inMemory();
+  const reader = kernelYardReader(
+    { apiKey: "secret-key", ledger, spent: async () => null },
+    {
+      state: KernelYardState.create(),
+      fetch,
+      now: () => DAY,
+      sleep: async () => {},
+      log: () => {},
+    },
+  );
+  const first = read(reader, "first.test");
+  await started;
+  const controller = new AbortController();
+  const second = reader.read(
+    "https://second.test/parts/FORD",
+    "https://second.test/parts/makes/",
+    { signal: controller.signal, timeoutMs: 40_000, pacingMs: 0 },
+  );
+  const third = read(reader, "third.test");
+  controller.abort(new DOMException("aborted", "AbortError"));
+  await expect(second).rejects.toThrow("aborted");
+  releaseFirstOpen();
+  const [r1, r3] = await Promise.all([first, third]);
+  expect(r1.status).toBe(200);
+  expect(r3.status).toBe(200);
+  await reader.release();
 });
 
 test("an expired pass reopens the yard in the same browser", async () => {

@@ -34,6 +34,7 @@ import {
   URGIIS_MAX_REQUESTS,
   URGIIS_PAGE_ATTEMPTS,
 } from "./urgiis-cursor";
+import { URGIIS_MAX_CHUNK_PAGES } from "./urgiis-run-cursor";
 import { URGIIS_TENANTS } from "./urgiis-configuration";
 import {
   urgiisTasks,
@@ -342,9 +343,16 @@ export function streamUrgiisInventory<E, R>(options: UrgiisOptions<E, R>) {
   return Effect.gen(function* () {
     const tenants = options.tenants ?? URGIIS_TENANTS;
     const budget = options.maxPages ?? 3;
-    if (!Number.isSafeInteger(budget) || budget < 1 || budget > 3)
+    if (
+      !Number.isSafeInteger(budget) ||
+      budget < 1 ||
+      budget > URGIIS_MAX_CHUNK_PAGES
+    )
       return yield* Effect.fail(
-        urgiisError("chunk budget", "Use 1 to 3 native pages per chunk"),
+        urgiisError(
+          "chunk budget",
+          `Use 1 to ${URGIIS_MAX_CHUNK_PAGES} native pages per chunk`,
+        ),
       );
     let cursor = yield* boundary("checkpoint", () =>
       UrgiisCursor.parse(
@@ -1108,7 +1116,8 @@ export function crawlUrgiisTenants<E, R>(
             cursor.phase === "closing" &&
             error.kind === "blocked" &&
             error.status === 403 &&
-            error.retryAfterMs <= 0;
+            error.retryAfterMs <= 0 &&
+            !error.readerStopped;
           if (
             (error.kind === "blocked" && !retryBoatClosing403) ||
             error.kind === "receipt"
