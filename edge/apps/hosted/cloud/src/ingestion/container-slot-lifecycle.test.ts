@@ -51,26 +51,6 @@ describe("createContainerSlotLifecycle", () => {
     expect(destroyCalls).toBe(1);
   });
 
-  it("releases the container's browser before destroying it, however the release ends", async () => {
-    for (const release of [Effect.void, Effect.never]) {
-      const events: string[] = [];
-
-      const lifecycle = createContainerSlotLifecycle({
-        running: Effect.succeed(true),
-        release: (authorization) =>
-          Effect.sync(() => events.push(`release ${authorization}`)).pipe(Effect.andThen(release)),
-        destroy: () => Effect.sync(() => void events.push("destroy")),
-        setInactivityTimeout: () => Effect.void,
-      });
-
-      expect(await Effect.runPromise(lifecycle.stop("Bearer x"))).toEqual({
-        stopped: true,
-        reason: "destroyed",
-      });
-      expect(events).toEqual(["release Bearer x", "destroy"]);
-    }
-  }, 12_000);
-
   it("releases active chunk count and re-arms inactivity timeout even when a chunk fails", async () => {
     let running = true;
     let destroyCalls = 0;

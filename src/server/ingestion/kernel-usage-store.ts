@@ -23,19 +23,6 @@ export interface KernelUsageEntry {
   readonly endedAt: number | null;
 }
 
-/**
- * The Worker's row for a chunk over URG's yards behind a Cloudflare check
- * (`kernel-pending-chunk.ts` in edge), written before the chunk and emptied when
- * its reply arrives. A chunk's own rows travel in that reply, so when it is lost
- * this row is what remains: it counts as spend, and enough of them stop the
- * yards for the day.
- */
-export const KernelPendingChunk = {
-  isLost: ({ id, startedAt, endedAt }: KernelUsageEntry) =>
-    id.startsWith("kernel-yards:chunk:") &&
-    (endedAt === null || endedAt > startedAt),
-} as const;
-
 export interface KernelUsageStore {
   listSince(
     source: string,

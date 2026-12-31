@@ -24,12 +24,6 @@ import {
   type LazyDocumentTransport,
 } from "./document-transport";
 import { boatReader, BoatReaderError, type BoatReader } from "./boat-reader";
-import {
-  URGIIS_CHALLENGE_READER,
-  type UrgiisChallengeReader,
-} from "./browser-providers";
-import { KernelUsage } from "./kernel-usage";
-import { kernelYardReader, YardReaderStopped } from "./kernel-yard-reader";
 import { Config, Database } from "./context";
 import {
   BrowserProfiles,
@@ -295,7 +289,7 @@ export function readUrgiisPage(
         ? Effect.fail(
             urgiisError(
               "boat reader " + url,
-              "The reader chosen in URGIIS_CHALLENGE_READER is not configured: Kernel needs KERNEL_API_KEY; Boat needs BOAT_API_KEY, BOAT_READER_SANDBOX_ID, BOAT_READER_TOKEN and INGESTION_PROXY_URL",
+              "BOAT_API_KEY, BOAT_READER_SANDBOX_ID, BOAT_READER_TOKEN and INGESTION_PROXY_URL must all be set to read this yard",
             ),
           )
         : Effect.succeed(source.reader);
@@ -372,9 +366,7 @@ export function readUrgiisPage(
             });
             return { response, signal: combined };
           },
-          catch: (cause): UrgiisError | ProviderChunkDeferral => {
-            // Kernel has no room for a browser now: nothing was requested.
-            if (ProviderChunkClock.isDeferral(cause)) return cause;
+          catch: (cause): UrgiisError => {
             if (cause instanceof UrgiisReceiptUnavailable) {
               return {
                 ...urgiisError("ordinary receipt " + url, cause),
@@ -382,9 +374,6 @@ export function readUrgiisPage(
               };
             }
             const base = urgiisError("request/body " + url, cause);
-            if (cause instanceof YardReaderStopped) {
-              return { ...base, kind: "blocked", status: 403, retryAfterMs: 0 };
-            }
             if (!isBoatInitialPage) return base;
             const classified = classifyBoatInitialReadCause(
               cause,
@@ -741,8 +730,7 @@ function rotatingProxyReader(
  *   its lease is taken before such a read's shared host turn and the session
  *   opens inside it, so a chunk that reads no such tenant holds neither, and
  *   the scope stops the session, then releases the lease.
- * - Tenants whose `transport` is "boat" are read through `boat`, the reader
- *   chosen in `URGIIS_CHALLENGE_READER`.
+ * - Tenants whose `transport` is "boat" are read through `boat`.
  * - Every other tenant is read directly through `document` with no proxy.
  */
 export function urgiisPageReader(
@@ -792,39 +780,7 @@ export const urgiisSessions = Effect.gen(function* () {
   );
 });
 
-/**
- * One chunk's reader for the yards behind a Cloudflare check, or null when the
- * chosen one is not configured. The Kernel reader spends from URG's Kernel caps
- * and settles its spend when the scope ends.
- */
-export const urgiisChallengeReader = (
-  choice: UrgiisChallengeReader = URGIIS_CHALLENGE_READER,
-) =>
-  Effect.gen(function* () {
-    const config = yield* Config;
-    if (choice === "boat")
-      return config.boatReader ? boatReader(config.boatReader) : null;
-    const apiKey = config.kernelApiKey;
-    if (!apiKey) return null;
-    const ledger = KernelUsage.store(yield* Database);
-    return yield* Effect.acquireRelease(
-      Effect.sync(() =>
-        kernelYardReader({
-          apiKey,
-          ledger,
-          spent: async (now) => {
-            const cap = await KernelUsage.capReached(ledger, "urgiis", now);
-            return cap === null
-              ? null
-              : `URG's ${cap.cap} Kernel cap of $${cap.budgetUsd.toFixed(2)} is spent`;
-          },
-        }),
-      ),
-      (reader) =>
-        Effect.promise(() => reader.settle()).pipe(
-          Effect.catchAllCause((cause) =>
-            Effect.logError("The Kernel yard reader could not settle", cause),
-          ),
-        ),
-    );
-  });
+/** The Boat page reader from `Config`, or null when it is not configured. */
+export const urgiisBoatReader = Effect.map(Config, ({ boatReader: config }) =>
+  config ? boatReader(config) : null,
+);

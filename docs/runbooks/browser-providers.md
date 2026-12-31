@@ -174,9 +174,10 @@ than Allied's and URG's add up to $3.90, leaving about $1.10 of the $5 credit
 for the unmetered sources (about $0.94 a month). Allied's is paid usage beyond
 the credit, about $1.80 a month approved on December 9, 2026: about 145
 four-page chunks a day, each one browser billed 20 to 30 seconds (measured).
-URG's is paid usage too, for its eight yards behind a Cloudflare check, read
-by the [Kernel yard reader](kernel-yard-reader.md) since December 30, 2026 in one
-headful browser kept across chunks. Michigan Truck is retired (paused and hidden
+URG's is paid usage too, for tenants with `transport: "browser"` (only Ace,
+from December 10, 2026): about 138 pages a day in about 46 three-page chunks,
+each one browser billed 17 to 21 seconds (12 live pages from a workstation),
+about $0.50 a month. Michigan Truck is retired (paused and hidden
 in `source_control`), stays on Hyperbrowser and has no Kernel cap.
 
 | Source         | Mode     | Daily cap | Monthly cap | Normal day                         |
@@ -185,7 +186,7 @@ in `source_control`), stays on Hyperbrowser and has no Kernel cap.
 | 603            | headless |     $0.15 |       $0.60 | about $0.01 warm, about $0.05 cold |
 | City Motors    | headless |     $0.15 |       $1.50 | about $0.01 warm, about $0.04 cold |
 | Allied         | headless |     $0.15 |       $2.30 | about $0.05 to $0.07               |
-| URG            | headful  |     $0.90 |      $12.00 | about $0.30 to $0.40               |
+| URG (Ace)      | headless |     $0.10 |       $1.00 | about $0.015, $0.05 full census    |
 
 A count-only soak of 603 on Kernel from a workstation on November 24, 2026,
 with direct egress, as recorded by the soak's local `kernel_browser_usage`:

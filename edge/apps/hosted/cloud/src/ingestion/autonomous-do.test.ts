@@ -1873,7 +1873,6 @@ const emptyAutonomousStores = {
   kernelUsageStore: {
     load: () => Effect.succeed({ status: "found" as const, entries: [] }),
     merge: () => Effect.void,
-    reserve: () => Effect.void,
   },
   autorecyclerOrgGeoStore: {
     load: () => Effect.succeed([]),
@@ -3120,11 +3119,7 @@ describe("PR #1282 Opus A/B P1 and P2 regression suite", () => {
             save: () => Effect.void,
             delete: () => Effect.void,
           },
-          {
-            load: () => Effect.succeed({ status: "missing" as const }),
-            merge: () => Effect.void,
-            reserve: () => Effect.void,
-          },
+          { load: () => Effect.succeed({ status: "missing" as const }), merge: () => Effect.void },
           { load: () => Effect.succeed([]), merge: () => Effect.void },
           { load: () => Effect.succeed({ status: "missing" as const }), merge: () => Effect.void },
           { load: () => Effect.succeed({}), save: () => Effect.void },

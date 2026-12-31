@@ -1263,57 +1263,6 @@ describe("handoff-store", () => {
     });
   });
 
-  it("saves a Kernel usage row again when R2 refuses a second write within a second", async () => {
-    const month = "2026-12";
-    const r2 = makeEtagBucket();
-    let acceptedAt = 0;
-    let refused = 0;
-    let down = false;
-
-    const limited: HandoffBucket = {
-      ...r2.bucket,
-      put: (key, value, options) =>
-        Effect.suspend(() => {
-          if (down || Date.now() - acceptedAt < 1_000) {
-            refused += 1;
-
-            return Effect.fail(new Error("put: Reduce your concurrent request rate (10058)"));
-          }
-
-          acceptedAt = Date.now();
-
-          return r2.bucket.put(key, value, options);
-        }),
-    };
-
-    const row = (id: string, endedAt: number) => ({
-      id,
-      source: "urgiis",
-      mode: "headful" as const,
-      startedAt: 1_000,
-      endedAt,
-    });
-
-    const save = (id: string, endedAt: number) =>
-      Effect.runPromise(mergeKernelUsageEntries(limited, "urgiis", month, [row(id, endedAt)]));
-
-    await save("chunk", 9_000);
-    await save("chunk", 1_000);
-    await save("next", 9_000);
-    expect(refused).toBe(2);
-    expect(await Effect.runPromise(readKernelUsageEntries(limited, "urgiis", month))).toEqual({
-      status: "found",
-      entries: [row("chunk", 1_000), row("next", 9_000)],
-    });
-
-    // Refused for good: it gives up after three more tries, and says so.
-    down = true;
-    refused = 0;
-    expect(save("lost", 9_000)).rejects.toThrow("10058");
-    await Bun.sleep(3_600);
-    expect(refused).toBe(4);
-  }, 20_000);
-
   it("readKernelUsageEntries fails closed on read errors or corrupt payloads and mergeKernelUsageEntries never overwrites unreadable ledgers", async () => {
     const month = "2026-12";
     const key = kernelUsageKey("six03", month);

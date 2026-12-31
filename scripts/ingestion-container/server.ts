@@ -1671,17 +1671,6 @@ export function createIngestionContainerHandler(options?: {
         return Response.json(started, { status: started.status });
       }
 
-      // The Worker destroys this container next, so a browser it still holds is
-      // deleted now instead of being left to Kernel's idle limit.
-      if (request.method === "POST" && url.pathname === "/browsers/release") {
-        if (!isAuthorized(request.headers.get("authorization"), secret))
-          return new Response(null, { status: 401 });
-        // Loaded here because the HTTP Worker shares this file without browser code.
-        const { KernelYardState } =
-          await import("../../src/server/ingestion/kernel-yard-reader");
-        return Response.json({ released: await KernelYardState.release() });
-      }
-
       if (request.method === "POST" && url.pathname === "/engine/fetch") {
         inFlightLegacy += 1;
         try {
