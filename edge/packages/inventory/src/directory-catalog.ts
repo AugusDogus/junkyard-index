@@ -142,6 +142,13 @@ function routedYards(
   return { active, dormant: DormantYard.pages(listed, dormant, capture.capturedAt) };
 }
 
+/**
+ * Minimum live vehicles of one make at a yard before that yard-make page is
+ * promoted in `/junkyards/sitemap-makes.xml`. Smaller yard-make pages remain
+ * live for visitors without diluting crawl budget across thin permutations.
+ */
+const YARD_MAKE_SITEMAP_MIN_VEHICLES = 30;
+
 function yardMakeEntries(
   rows: DirectoryInput["counts"],
   isYardHidden: (source: string, code: string) => boolean,
@@ -167,7 +174,7 @@ function yardMakeEntries(
     groups.set(key, group);
   }
 
-  const entries: DirectoryEntry[] = [];
+  const ranked: { path: string; modified: number | null; count: number }[] = [];
 
   for (const { spellings, yards: counts } of groups.values()) {
     const slug = Slug.from(VehicleName.makeName(VehicleName.preferredSpelling(spellings)));
@@ -177,12 +184,18 @@ function yardMakeEntries(
     for (const [key, count] of counts) {
       const yard = yards.get(key);
 
-      if (yard && count >= 5)
-        entries.push({ path: YardPath.makeHref(yard.path, slug), modified: yard.publishedAt });
+      if (yard && count >= YARD_MAKE_SITEMAP_MIN_VEHICLES)
+        ranked.push({
+          path: YardPath.makeHref(yard.path, slug),
+          modified: yard.publishedAt,
+          count,
+        });
     }
   }
 
-  return entries;
+  return ranked
+    .toSorted((a, b) => b.count - a.count || a.path.localeCompare(b.path))
+    .map(({ path, modified }): DirectoryEntry => ({ path, modified }));
 }
 
 export function projectDirectory(capture: DirectoryInput) {

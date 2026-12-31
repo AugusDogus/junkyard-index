@@ -30,9 +30,9 @@ const capture: DirectoryCapture = {
     yard("expired", "Gone", 39 * day),
   ],
   counts: [
-    { source: "pyp", code: "a", make: "VW", count: 2 },
-    { source: "pyp", code: "a", make: "Volkswagen", count: 3 },
-    { source: "pyp", code: "b", make: "VW", count: 4 },
+    { source: "pyp", code: "a", make: "VW", count: 12 },
+    { source: "pyp", code: "a", make: "Volkswagen", count: 18 },
+    { source: "pyp", code: "b", make: "VW", count: 29 },
   ],
 };
 
@@ -91,5 +91,26 @@ test("orders active yard hubs by largest live inventory before dormant pages", (
     "/junkyards/georgia/lkq-pick-your-part-zeta-atlanta",
     "/junkyards/georgia/lkq-pick-your-part-alpha-atlanta",
     "/junkyards/georgia/lkq-pick-your-part-dormant-atlanta",
+  ]);
+});
+
+test("omits yard-make pages under 30 vehicles from sitemap-makes and orders largest counts first", () => {
+  const fixture: DirectoryCapture = {
+    ...capture,
+    yards: [yard("alpha", "Alpha"), yard("zeta", "Zeta")],
+    counts: [
+      { source: "pyp", code: "alpha", make: "Acura", count: 30 },
+      { source: "pyp", code: "alpha", make: "BMW", count: 29 },
+      { source: "pyp", code: "zeta", make: "Ford", count: 180 },
+      { source: "pyp", code: "alpha", make: "Honda", count: 95 },
+    ],
+  };
+
+  const { makes } = projectDirectory(fixture);
+
+  expect(makes.map((entry) => entry.path)).toEqual([
+    "/junkyards/georgia/lkq-pick-your-part-zeta-atlanta/make/ford",
+    "/junkyards/georgia/lkq-pick-your-part-alpha-atlanta/make/honda",
+    "/junkyards/georgia/lkq-pick-your-part-alpha-atlanta/make/acura",
   ]);
 });
