@@ -20,6 +20,9 @@ edge/*
 edge/packages/*
 !edge/packages/inventory
 !edge/packages/crawlers
+!edge/packages/email
+edge/packages/email/*
+!edge/packages/email/package.json
 !edge/packages/oracles
 edge/packages/oracles/*
 !edge/packages/oracles/package.json
