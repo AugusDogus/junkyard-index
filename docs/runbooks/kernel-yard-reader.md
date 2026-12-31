@@ -13,11 +13,21 @@ Reads the eight URG yards that sit behind a Cloudflare check (tenants with
   identity is refused outright, and without the proxy two yards side by side
   never cleared.
 - The crawler container keeps one browser across the chunks of a pass (about
-  seven minutes), so a night opens several. Each yard has its own tab, so up to three yards (`URGIIS_ACTIVE_TENANTS`) share one billed browser.
-  Each yard is read one page at a time, with its `pacingMs` between pages.
+  seven minutes), so a night opens several. Non-browser HTTP/proxy yards finish
+  before the Kernel browser opens, so it is never billed at partial utilization.
+  Each yard has its own tab, so all eight challenged yards
+  (`URGIIS_ACTIVE_BOAT_TENANTS`) share one billed browser. Each yard is read one
+  page at a time, with its `pacingMs` between pages enforced inside the reader
+  (up to `URGIIS_CHUNK_PAGES` = 10 pages per chunk within the 90-second start
+  window).
 - A yard is opened by loading its makes page, which runs the check, usually in
-  five to ten seconds. Its pages are then fetched from inside that page.
-- At the end of a pass the Worker asks the container to delete its browser
+  five to ten seconds (up to 35 seconds). Opening checks serialize per browser
+  so tabs do not fight over the single display/solver and a bad browser retired
+  by one yard does not spend another yard's daily replacement. Its pages are
+  then fetched concurrently from inside each opened tab.
+- Once no unfinished challenged yards remain, the container deletes the browser
+  immediately so it does not sit idle during hand-over or staging. At the end of
+  a pass the Worker also asks the container to delete its browser
   (`POST /browsers/release`) before it destroys the container. If that fails,
   Kernel deletes the browser after two idle minutes, which are not billed. Kernel
   has no maximum age, so the reader itself replaces a browser after 20 minutes.
@@ -28,10 +38,12 @@ Reads the eight URG yards that sit behind a Cloudflare check (tenants with
 
 ## When a yard does not open
 
-- A yard that stays on the check for 25 seconds, or whose browser Kernel closed,
+- A yard that stays on the check for 35 seconds, or whose browser Kernel closed,
   gets one new browser. If it needs another on the same UTC day, it stops: the
-  run blocks that tenant, keeps its cars, and later reads that day are refused
-  without visiting the yard.
+  run blocks that tenant immediately (including during closing), keeps its cars,
+  and later reads that day are refused without visiting the yard. Yards that
+  were waiting on an already-retired browser move to the replacement without
+  spending their own daily replacement.
 - If two yards in a row do not open and none has, the run leaves the rest alone
   (`URGIIS_BOAT_CIRCUIT_BREAKER_THRESHOLD`).
 - When Kernel has no room for a browser (HTTP 429 or 529), these yards wait with

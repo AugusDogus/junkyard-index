@@ -1,4 +1,5 @@
 import type { Yard } from "~/lib/yard";
+import { URGIIS_CHALLENGE_READER } from "./browser-providers";
 import type { UrgiisSite } from "./urgiis-schema";
 export type UrgiisYard = Omit<
   Yard,
@@ -52,9 +53,18 @@ export interface UrgiisTenant extends UrgiisSite {
         minimumByYard: Readonly<Record<string, number>>;
       };
 }
-/** Tenants one run crawls at once, each on its own origin and pacing. The Boat
- * reader keeps this many yards open (`MAX_YARDS` in its server). */
+/** Non-challenged tenants one run crawls at once, each on its own origin and
+ * pacing. The Boat reader keeps this many yards open (`MAX_YARDS` in its server). */
 export const URGIIS_ACTIVE_TENANTS = 3;
+/** Challenged tenants read side by side in one browser. Kernel supports eight
+ * named tabs in one billed browser, so running all eight together lets faster
+ * yards finish inside Stroud's slower pacing window without extra billed time. */
+export const URGIIS_ACTIVE_BOAT_TENANTS =
+  URGIIS_CHALLENGE_READER === "kernel" ? 8 : URGIIS_ACTIVE_TENANTS;
+export const URGIIS_MAX_ACTIVE_TENANTS = Math.max(
+  URGIIS_ACTIVE_TENANTS,
+  URGIIS_ACTIVE_BOAT_TENANTS,
+);
 const UTC_DAY_MS = 86_400_000;
 
 /** Rotates only `transport === "boat"` tenants deterministically by UTC day
@@ -90,15 +100,28 @@ export const UrgiisTenant = {
   scheduleOrder,
   /** The tenants a run reads next: the first unfinished ones in scheduled
    * order. When `startedAt` is provided, Boat tenants rotate daily so two
-   * challenged Boat yards do not permanently occupy slots 1 and 2. */
+   * challenged Boat yards do not permanently occupy slots 1 and 2. Non-Boat
+   * and Boat tenants are never mixed in the same active batch, so a billed
+   * browser is never opened at partial utilization beside slower HTTP yards. */
   active<Tenant extends { readonly code: string; readonly transport?: string }>(
     tenants: readonly Tenant[],
     done: readonly string[],
     startedAt?: number | null,
   ): Tenant[] {
-    return scheduleOrder(tenants, startedAt)
-      .filter((tenant) => !done.includes(tenant.code))
-      .slice(0, URGIIS_ACTIVE_TENANTS);
+    const unfinished = scheduleOrder(tenants, startedAt).filter(
+      (tenant) => !done.includes(tenant.code),
+    );
+    const first = unfinished[0];
+    if (!first) return [];
+    const wantBoat = first.transport === "boat";
+    const limit = wantBoat ? URGIIS_ACTIVE_BOAT_TENANTS : URGIIS_ACTIVE_TENANTS;
+    const batch: Tenant[] = [];
+    for (const tenant of unfinished) {
+      if ((tenant.transport === "boat") !== wantBoat) break;
+      batch.push(tenant);
+      if (batch.length >= limit) break;
+    }
+    return batch;
   },
   /** The tenant's qualification, which checkpoints and the accepted census
    * are bound to: everything but `transport`, so moving a tenant to browser

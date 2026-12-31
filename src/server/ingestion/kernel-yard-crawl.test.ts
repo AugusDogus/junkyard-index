@@ -411,3 +411,32 @@ test("room that runs out after a yard met the check again keeps every accepted c
       expect(out.cars(code)).toEqual([]);
   }
 });
+
+test("a yard stopped by Kernel during closing blocks in one chunk without retrying three chunks", async () => {
+  const tenants = yards("k1", "h1");
+  const serve = servedBy(tenants);
+  const out = await night({
+    tenants,
+    site: {
+      open: (landing, n) =>
+        landing.startsWith("https://k1.") && n > 1 ? "check" : 200,
+      page: (url, n) =>
+        // Fail with a check on the closing make menu reread (n === 2 for /parts/ACURA).
+        url === "https://k1.example.com/parts/ACURA" && n === 2
+          ? "check"
+          : { status: 200, body: serve(url) },
+    },
+  });
+  expect(out.accepted).toEqual(all(["h1"]));
+  expect(out.blocked.k1).toContain("is not read again today");
+  expect(out.blocked.k1).not.toContain("failed in 3 separate chunks");
+});
+
+test("non-Boat yards finish before Kernel opens a browser, and all eight Boat yards share one browser", async () => {
+  const eightBoats = Array.from({ length: 8 }, (_, i) => `k${i + 1}`);
+  const tenants = yards(...HEALTHY, ...eightBoats);
+  const out = await night({ tenants });
+  expect(out.accepted).toEqual(all([...HEALTHY, ...eightBoats]));
+  expect(out.blocked).toEqual({});
+  expect(out.browsers).toBe(1);
+});

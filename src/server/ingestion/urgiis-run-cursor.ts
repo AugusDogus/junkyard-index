@@ -7,11 +7,14 @@ import {
   urgiisCursorBase,
   verifyChecksum,
 } from "./urgiis-cursor";
-import { URGIIS_ACTIVE_TENANTS, UrgiisTenant } from "./urgiis-tenant";
+import { URGIIS_MAX_ACTIVE_TENANTS, UrgiisTenant } from "./urgiis-tenant";
 import { urgiisFingerprint } from "./urgiis-traversal";
 
-/** Native pages one chunk reads for each active tenant. */
-export const URGIIS_CHUNK_PAGES = 3;
+/** Native pages one chunk reads for each active tenant, bounded further by
+ * `URGIIS_LAST_PAGE_START_MS` (90 s) inside the chunk. */
+export const URGIIS_CHUNK_PAGES = 10;
+/** Hard upper bound accepted by `maxPages` on a URG chunk. */
+export const URGIIS_MAX_CHUNK_PAGES = 12;
 /**
  * The checkpoint of a run that crawls several tenants at once. Each active
  * tenant has its own `UrgiisCursor` over that tenant alone, so one tenant's
@@ -31,7 +34,7 @@ const crawlingSchema = z
     emitted: z.number().int().min(0),
     active: z
       .array(z.object({ code: z.string(), cursor: z.unknown() }).strict())
-      .max(URGIIS_ACTIVE_TENANTS),
+      .max(URGIIS_MAX_ACTIVE_TENANTS),
   })
   .strict();
 type CrawlingState = Omit<z.infer<typeof crawlingSchema>, "active"> & {
@@ -217,7 +220,7 @@ export const UrgiisRunCursor = {
    * tenants were finished, and reported, by earlier chunks. */
   finished(before: UrgiisRunCursor, after: UrgiisRunCursor) {
     return after.requests - before.requests >
-      URGIIS_ACTIVE_TENANTS * URGIIS_CHUNK_PAGES
+      URGIIS_MAX_ACTIVE_TENANTS * URGIIS_CHUNK_PAGES
       ? []
       : after.completed.filter(
           (done) => !before.completed.some((c) => c.code === done.code),

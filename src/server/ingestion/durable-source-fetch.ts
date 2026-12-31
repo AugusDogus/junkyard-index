@@ -1163,6 +1163,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       Effect.scoped(
         Effect.gen(function* () {
           const config = yield* Config;
+          const challengeReader = yield* urgiisChallengeReader();
           const readPage = yield* urgiisPageReader(
             yield* urgiisSessions,
             capture?.document,
@@ -1170,9 +1171,12 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
               config.ingestionProxyUrl,
               BrowserProfiles.currentSessionId(),
             ),
-            yield* urgiisChallengeReader(),
+            challengeReader,
           );
-          return yield* streamUrgiisRun({
+          const chunkTenants = filteredTenants?.length
+            ? filteredTenants
+            : URGIIS_TENANTS;
+          const chunkResult = yield* streamUrgiisRun({
             requestedAt: context.requestedAt,
             readPage,
             ...(filteredTenants?.length ? { tenants: filteredTenants } : {}),
@@ -1197,6 +1201,18 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
               }),
             ),
           );
+          const completedCodes = new Set(
+            chunkResult.cursor.completed.map((c) => c.code),
+          );
+          const boatRemaining = chunkTenants.some(
+            (tenant) =>
+              tenant.transport === "boat" && !completedCodes.has(tenant.code),
+          );
+          const release = challengeReader?.release;
+          if (!boatRemaining && release) {
+            yield* Effect.promise(() => release().catch(() => undefined));
+          }
+          return chunkResult;
         }),
       ),
     );

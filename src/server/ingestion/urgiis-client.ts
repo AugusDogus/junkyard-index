@@ -72,7 +72,15 @@ export type UrgiisError = {
    * client retries so it stays bounded, while the connector allows one next-chunk
    * retry instead of letting a single shared browser crash trip the breaker. */
   | { kind: "boat-browser" }
-  | { kind: "blocked"; status: 403 | 429; retryAfterMs: number }
+  | {
+      kind: "blocked";
+      status: 403 | 429;
+      retryAfterMs: number;
+      /** True when the challenge reader already stopped this host for the UTC
+       * day (for example, Kernel's daily replacement cap or spending cap), so
+       * retrying across chunks cannot recover it. */
+      readerStopped?: true;
+    }
 );
 
 /** Scoped by `crawlUrgiisTenants` around each `readPage` call so `readUrgiisPage`
@@ -383,7 +391,13 @@ export function readUrgiisPage(
             }
             const base = urgiisError("request/body " + url, cause);
             if (cause instanceof YardReaderStopped) {
-              return { ...base, kind: "blocked", status: 403, retryAfterMs: 0 };
+              return {
+                ...base,
+                kind: "blocked",
+                status: 403,
+                retryAfterMs: 0,
+                readerStopped: true,
+              };
             }
             if (!isBoatInitialPage) return base;
             const classified = classifyBoatInitialReadCause(
@@ -524,6 +538,9 @@ export function readUrgiisPage(
       // Each attempt takes its own shared host turn, so client pacing and retry
       // backoff run after the lease is released. A deferred turn or browser
       // session sent no request: it is neither a provider failure nor retried.
+      // Boat and Kernel readers already enforce per-origin `pacingMs` before
+      // every request, so skipping the trailing sleep here avoids idling a
+      // billed browser after the last page of each chunk.
       return serialGate(tenant, reader).withPermits(1)(
         request.pipe(
           sharedProviderHostRequest(url),
@@ -534,7 +551,11 @@ export function readUrgiisPage(
                 ? urgiisError("shared host " + url, cause)
                 : cause,
           ),
-          Effect.ensuring(Effect.sleep(tenant.pacingMs)),
+          Effect.ensuring(
+            reader.kind === "boat"
+              ? Effect.void
+              : Effect.sleep(tenant.pacingMs),
+          ),
         ),
       );
     };
