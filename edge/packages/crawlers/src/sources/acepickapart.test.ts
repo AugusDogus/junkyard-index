@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import { VerifiedYardOutcomes } from "../engine/brand.ts";
 import type {
@@ -8,8 +8,14 @@ import type {
   PriorRunSnapshot,
   SourceDefinition,
 } from "../engine/public.ts";
-import { ChunkRunOutcome } from "../engine/runner.ts";
-import { replayRecordedRun, type RecordedPageEntry, type RecordedRun } from "../testing/replay.ts";
+import { ChunkRunOutcome, runEngineChunk } from "../engine/runner.ts";
+import { createHttpTransportAdapter } from "../engine/transport.ts";
+import {
+  createInMemoryPartStore,
+  replayRecordedRun,
+  type RecordedPageEntry,
+  type RecordedRun,
+} from "../testing/replay.ts";
 import {
   ACEPICKAPART_INVENTORY_URL,
   ACEPICKAPART_SOURCE,
@@ -144,6 +150,9 @@ describe("Ace Pick-A-Part unified source metadata", () => {
   test("declares exact yard metadata, static roster, and vin-or-yard-id identity", () => {
     expect(ACEPICKAPART_SOURCE.source).toBe("acepickapart");
     expect(ACEPICKAPART_SOURCE.identityMode).toBe("vin-or-yard-id");
+    expect(ACEPICKAPART_SOURCE.site.userAgentProfile).toBe("bot");
+    expect(ACEPICKAPART_SOURCE.site.pacing).toBe("end-to-start");
+    expect(ACEPICKAPART_SOURCE.site.limits?.spacingMs?.value).toBe(350);
     expect(ACEPICKAPART_SOURCE.yards.kind).toBe("static");
 
     if (ACEPICKAPART_SOURCE.yards.kind === "static") {
@@ -408,6 +417,94 @@ describe("Ace Pick-A-Part engine run replay", () => {
           expect(yardOutcome.observedCount).toBe(6 + FILLER_MAKES.length);
         }
       }
+    }
+  });
+
+  test("sends exact legacy bot User-Agent, omits referer on make POSTs, and paces 350ms end-to-start", async () => {
+    const makes = ["FORD", ...FILLER_MAKES];
+
+    const tables = buildTablesWithFillers({
+      FORD: makeTableHtml([
+        { stockNumber: "F100", year: 2015, make: "FORD", model: "FUSION", color: "WHITE" },
+      ]),
+    });
+
+    const decodeHeaders = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.String));
+
+    const captured: {
+      readonly method: string;
+      readonly url: string;
+      readonly headers: Readonly<Record<string, string>>;
+    }[] = [];
+
+    const sleeps: number[] = [];
+    let clock = 1_000_000;
+
+    const http = createHttpTransportAdapter(async (input, init) => {
+      const url = input instanceof URL ? input.href : input;
+      const headers = decodeHeaders(init?.headers);
+      captured.push({ method: init?.method ?? "GET", url, headers });
+      clock += 120;
+
+      if (url === ACEPICKAPART_INVENTORY_URL) {
+        return new Response(makeMakesHtml(makes), {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
+
+      const makeParam = new URL(url).searchParams.get("make") ?? "";
+      const body = tables.get(makeParam);
+
+      if (body === undefined) {
+        throw new Error(`Unexpected make request URL: ${url}`);
+      }
+
+      return new Response(body, {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    });
+
+    const outcome = await Effect.runPromise(
+      runEngineChunk({
+        definition: TEST_SOURCE,
+        day: DAY,
+        runId: "headers-and-pacing-check",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: { adapters: new Map([["http", http]]) },
+        now: () => clock,
+        sleep: (ms) =>
+          Effect.sync(() => {
+            sleeps.push(ms);
+            clock += ms;
+          }),
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(outcome)).toBe(true);
+    expect(captured).toHaveLength(1 + makes.length);
+    // Each fetch advances the clock by 120ms; end-to-start pacing still sleeps the full 350ms gap.
+    expect(sleeps).toHaveLength(makes.length);
+    expect(sleeps.every((ms) => ms === 350)).toBe(true);
+
+    const [makesReq, ...makeReqs] = captured;
+    expect(makesReq?.method).toBe("GET");
+    expect(makesReq?.url).toBe(ACEPICKAPART_INVENTORY_URL);
+    expect(makesReq?.headers["user-agent"]).toBe("JunkyardIndex/1.0");
+    expect(makesReq?.headers.referer).toBeUndefined();
+
+    expect(makeReqs).toHaveLength(makes.length);
+
+    for (const req of makeReqs) {
+      expect(req.method).toBe("POST");
+      expect(req.headers["user-agent"]).toBe("JunkyardIndex/1.0");
+      expect(req.headers.accept).toBe("text/html,application/xhtml+xml;q=0.9,*/*;q=0.8");
+      expect(req.headers["accept-language"]).toBe("en-US,en;q=0.9");
+      expect(req.headers["cache-control"]).toBe("no-cache");
+      expect(req.headers.referer).toBeUndefined();
+      expect(Object.keys(req.headers).some((k) => k.toLowerCase() === "referer")).toBe(false);
     }
   });
 
