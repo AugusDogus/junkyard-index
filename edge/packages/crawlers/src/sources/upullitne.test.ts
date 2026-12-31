@@ -226,6 +226,7 @@ function makeEntry(
 function buildFourYardRecording(options?: {
   readonly shiftVehicleIds?: boolean;
   readonly addConflictingDuplicateInLincoln?: boolean;
+  readonly giveLincolnCruzePhoto?: boolean;
 }): RecordedRun {
   const idOffset = options?.shiftVehicleIds === true ? 5000 : 0;
 
@@ -248,7 +249,8 @@ function buildFourYardRecording(options?: {
       make: "Chevrolet",
       model: "Cruze",
       color: "WHITE",
-      photoUrl: null,
+      photoUrl:
+        options?.giveLincolnCruzePhoto === true ? signedYardSmartPhoto("lincoln-2-new") : null,
     },
     {
       vehicleId: String(3 + idOffset),
@@ -622,5 +624,58 @@ describe("U Pull-It Nebraska engine replay", () => {
 
       expect(lincolnOutcome !== undefined).toBe(true);
     }
+  });
+
+  test("no-photo to photo transition retains the exact same ~nv1 key and mirrors the new photo", async () => {
+    const newCruzeUrl = signedYardSmartPhoto("lincoln-2-new");
+
+    const mirror: EnginePhotoMirror = {
+      preserve(req, month) {
+        const idx = req.sourceUrl === newCruzeUrl ? "2" : "1";
+
+        return Effect.succeed({
+          kind: "preserved",
+          imageUrl: `/api/inventory-photos/m/${month}/${idx.repeat(64)}`,
+        });
+      },
+    };
+
+    const day1 = await Effect.runPromise(
+      replayRecordedRun({
+        definition: TEST_SOURCE,
+        recording: buildFourYardRecording({ giveLincolnCruzePhoto: false }),
+        photoMirror: mirror,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(day1.finalOutcome)).toBe(true);
+    const day1Cruze = day1.vehicles.find((e) => e.vehicle.stockNumber === "000000027002")?.vehicle;
+    expect(day1Cruze?.vin).toBe("~nv1:upullitne:LINCOLN:000000027002:g1");
+    expect(day1Cruze?.imageUrl).toBeNull();
+
+    const byYard = new Map<string, CensusVehicle[]>();
+
+    for (const entry of day1.vehicles) {
+      const list = byYard.get(entry.vehicle.locationCode) ?? [];
+      list.push(entry.vehicle);
+      byYard.set(entry.vehicle.locationCode, list);
+    }
+
+    const day2 = await Effect.runPromise(
+      replayRecordedRun({
+        definition: TEST_SOURCE,
+        recording: buildFourYardRecording({ giveLincolnCruzePhoto: true }),
+        photoMirror: mirror,
+        priorState: {
+          priorCountsByYard: new Map([...byYard.entries()].map(([c, list]) => [c, list.length])),
+          priorVehiclesByYard: byYard,
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(day2.finalOutcome)).toBe(true);
+    const day2Cruze = day2.vehicles.find((e) => e.vehicle.stockNumber === "000000027002")?.vehicle;
+    expect(day2Cruze?.vin).toBe("~nv1:upullitne:LINCOLN:000000027002:g1");
+    expect(day2Cruze?.imageUrl).toBe(`/api/inventory-photos/m/2026-12/${"2".repeat(64)}`);
   });
 });
