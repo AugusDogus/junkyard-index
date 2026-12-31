@@ -47,7 +47,12 @@ import {
   workerEnvConfigLayer,
   type OperatorRunDispatch,
 } from "../ingestion-worker.ts";
-import { dueSources } from "./schedule.ts";
+import {
+  CHECKPOINT_RESUME_DELAY_MS,
+  CHECKPOINT_RESUME_ERROR,
+  dueSources,
+  formatCheckpointCooldownError,
+} from "./schedule.ts";
 import { isWorkerHttpSource } from "./worker-http-sources.ts";
 
 const DAY = Schema.decodeUnknownSync(IngestionDay)("2026-12-26");
@@ -358,6 +363,167 @@ describe("IngestionPassRunner operator pass coordinator (DO alarm detached execu
     expect(status.queued).toEqual([]);
     expect(status.recent).toHaveLength(1);
     expect(status.recent[0]?.status).toBe("completed");
+  });
+
+  test("drained republish pass does not requeue held non-checkpoint or rate-limit-cooldown failures, while still requeuing unstarted, held-large-slot, and checkpoint-resumable sources", async () => {
+    let nowMs = T0;
+    const mem = createMemoryDoStorage();
+    const executedSources: Array<readonly string[] | undefined> = [];
+
+    const coordinator = Effect.runSync(
+      createOperatorPassCoordinator({
+        storage: mem.storage,
+        now: () => Effect.sync(() => nowMs),
+        runPass: (pass) =>
+          Effect.sync(() => {
+            executedSources.push(pass.sources);
+
+            if (executedSources.length === 1) {
+              return {
+                status: "ok",
+                dueCount: 6,
+                processedCount: 4,
+                heldLargeSources: ["urgiis"],
+                drained: true,
+                outcomes: [
+                  {
+                    source: "rightway",
+                    runId: "run-rightway-1",
+                    status: "held",
+                    error:
+                      'Container returned HTTP 500: {"error":"Expected HTTP 200, received HTTP 403"}',
+                  },
+                  {
+                    source: "fenix",
+                    runId: "run-fenix-1",
+                    status: "held",
+                    error: 'Container returned HTTP 500: {"error":"unreadable opening page"}',
+                  },
+                  {
+                    source: "whitebradstreet",
+                    runId: "run-whitebradstreet-1",
+                    status: "held",
+                    error: formatCheckpointCooldownError(300_000, "refusal"),
+                  },
+                  {
+                    source: "autorecycler",
+                    runId: "run-autorecycler-1",
+                    status: "held",
+                    error: CHECKPOINT_RESUME_ERROR,
+                  },
+                  {
+                    source: "urgiis",
+                    runId: "run-urgiis-held-busy-large-slot",
+                    status: "held",
+                    error:
+                      "Held: all 2 large container slots are busy (pullapart, byot); will run once a large slot frees.",
+                  },
+                ],
+              } satisfies OperatorPassResultSummary;
+            }
+
+            if (executedSources.length === 2) {
+              return {
+                status: "ok",
+                dueCount: 3,
+                processedCount: 3,
+                drained: false,
+                outcomes: [
+                  {
+                    source: "autorecycler",
+                    runId: "run-autorecycler-2",
+                    status: "published",
+                    accepted: 100,
+                    observed: 100,
+                    yards: 1,
+                  },
+                  {
+                    source: "speedys",
+                    runId: "run-speedys-2",
+                    status: "published",
+                    accepted: 50,
+                    observed: 50,
+                    yards: 1,
+                  },
+                  {
+                    source: "urgiis",
+                    runId: "run-urgiis-2",
+                    status: "published",
+                    accepted: 200,
+                    observed: 200,
+                    yards: 2,
+                  },
+                ],
+              } satisfies OperatorPassResultSummary;
+            }
+
+            // Pass 3: every requested source fails with a 403 refusal before drain finishes.
+            return {
+              status: "ok",
+              dueCount: 1,
+              processedCount: 1,
+              drained: true,
+              outcomes: [
+                {
+                  source: "rightway",
+                  runId: "run-rightway-3",
+                  status: "held",
+                  error:
+                    'Container returned HTTP 500: {"error":"Expected HTTP 200, received HTTP 403"}',
+                },
+              ],
+            } satisfies OperatorPassResultSummary;
+          }),
+      }),
+    );
+
+    await Effect.runPromise(
+      coordinator.enqueue({
+        day: DAY,
+        sources: ["rightway", "fenix", "whitebradstreet", "autorecycler", "speedys", "urgiis"],
+        republish: true,
+      }),
+    );
+
+    mem.clearAlarmForFire();
+    await Effect.runPromise(coordinator.alarm());
+
+    const afterDrain = await Effect.runPromise(coordinator.getStatus());
+    expect(afterDrain.active).toBeNull();
+    expect(afterDrain.queued).toHaveLength(1);
+    expect(afterDrain.queued[0]?.sources).toEqual(["autorecycler", "speedys", "urgiis"]);
+    expect(afterDrain.queued[0]?.republish).toBe(true);
+    expect(afterDrain.queued[0]?.notBefore).toBe(T0 + CHECKPOINT_RESUME_DELAY_MS);
+    expect(mem.getAlarmAt()).toBe(T0 + CHECKPOINT_RESUME_DELAY_MS);
+
+    // 15s later, only autorecycler (checkpoint resume), speedys (unstarted), and urgiis (busy large slot) run.
+    nowMs = T0 + CHECKPOINT_RESUME_DELAY_MS;
+    mem.clearAlarmForFire();
+    await Effect.runPromise(coordinator.alarm());
+
+    expect(executedSources).toEqual([
+      ["rightway", "fenix", "whitebradstreet", "autorecycler", "speedys", "urgiis"],
+      ["autorecycler", "speedys", "urgiis"],
+    ]);
+    expect((await Effect.runPromise(coordinator.getStatus())).queued).toEqual([]);
+    expect(mem.getAlarmAt()).toBeNull();
+
+    // When all requested sources failed with non-checkpoint errors before drain, nothing is re-queued.
+    nowMs = T0 + 60_000;
+    await Effect.runPromise(
+      coordinator.enqueue({
+        day: DAY,
+        sources: ["rightway"],
+        republish: true,
+      }),
+    );
+
+    mem.clearAlarmForFire();
+    await Effect.runPromise(coordinator.alarm());
+
+    const afterAllFailedDrain = await Effect.runPromise(coordinator.getStatus());
+    expect(afterAllFailedDrain.queued).toEqual([]);
+    expect(mem.getAlarmAt()).toBeNull();
   });
 });
 
