@@ -373,7 +373,6 @@ function makeTableRequest(make: string): PageRequest {
       accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
       "accept-language": "en-US,en;q=0.9",
       "cache-control": "no-cache",
-      referer: INVENTORY_URL,
     },
   };
 }
@@ -415,7 +414,8 @@ export const ACEPICKAPART_SOURCE: SourceDefinition<AcepickapartRow, Acepickapart
     baseUrl: ORIGIN,
     platform: "jupiter-wp-ajax",
     transport: "http",
-    userAgentProfile: "bot-compatible",
+    pacing: "end-to-start",
+    userAgentProfile: "bot",
     limits: {
       spacingMs: documentedOverride(
         350,
