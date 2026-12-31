@@ -56,11 +56,11 @@ Reads the eight URG yards that sit behind a Cloudflare check (tenants with
 - A freshly booted browser that fails before opening any yard spends a bounded
   daily bad-boot allowance (`kernel-yards:bad-boot:<day>:`, up to three per UTC
   day) rather than spending the first yard's per-host replacement marker, unless
-  the same read immediately fails on the replacement browser too. Once a browser
-  has opened at least one yard, a yard that stays on the check for 35 seconds,
-  or whose browser Kernel closed, gets one per-host new browser
-  (`kernel-yards:replaced:<host>:`). If it needs another on the same UTC day (or
-  exceeds the daily bad-boot cap), it stops: the run blocks that tenant
+  the same read immediately fails on the replacement browser too. Once that
+  daily bad-boot allowance is spent, or once a browser has opened at least one
+  yard, a yard that stays on the check for 35 seconds, or whose browser Kernel
+  closed, gets one per-host new browser (`kernel-yards:replaced:<host>:`). If it
+  needs another on the same UTC day, it stops: the run blocks that tenant
   immediately (including during closing), keeps its cars, and later reads that
   day are refused without visiting the yard. Yards that were waiting on an
   already-retired browser move to the replacement without spending their own
