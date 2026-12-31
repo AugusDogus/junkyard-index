@@ -23,13 +23,10 @@ import { URGIIS_TENANTS } from "./urgiis-configuration";
 import { tenantScope } from "./urgiis-cursor";
 import { UrgiisTenant } from "./urgiis-tenant";
 import { BoatReaderError, type BoatReader } from "./boat-reader";
-import { Config, Database } from "./context";
-import { YardReaderStopped } from "./kernel-yard-reader";
 import {
   isBoatInitialPageFailure,
   readUrgiisPage,
   URGIIS_MAX_BODY_BYTES,
-  urgiisChallengeReader,
   urgiisInitialOpeningRead,
   urgiisPageReader,
 } from "./urgiis-client";
@@ -930,85 +927,6 @@ const boatTenant: UrgiisTenant = {
     websiteUrl: "https://boat.example.com/",
   },
 };
-
-test("a yard its reader stopped for the day is blocked in one read, on any page", async () => {
-  for (const path of [boatTenant.ownerPath, "/parts/ACURA"]) {
-    let calls = 0;
-    const reader: BoatReader = {
-      ready: async () => {},
-      read: async () => {
-        calls += 1;
-        throw new YardReaderStopped("boat.example.com", "the cap is spent");
-      },
-    };
-    const result = await Effect.runPromise(
-      readUrgiisPage(boatTenant.origin + path, boatTenant, {
-        kind: "boat",
-        reader,
-      }).pipe(Effect.either),
-    );
-    expect(result).toMatchObject({
-      _tag: "Left",
-      left: { kind: "blocked", status: 403, retryAfterMs: 0 },
-    });
-    expect(calls).toBe(1);
-  }
-});
-
-test("a yard waits, unblocked and without retries, when its reader has no room for a browser", async () => {
-  let calls = 0;
-  const deferral = new ProviderCapacityDeferred({
-    provider: "Kernel",
-    detail: "HTTP 429",
-  });
-  const result = await Effect.runPromise(
-    readUrgiisPage(boatTenant.origin + boatTenant.ownerPath, boatTenant, {
-      kind: "boat",
-      reader: {
-        ready: async () => {},
-        read: async () => {
-          calls += 1;
-          throw deferral;
-        },
-      },
-    }).pipe(Effect.either),
-  );
-  expect(result).toEqual(Either.left(deferral));
-  expect(calls).toBe(1);
-});
-
-test("only the chosen challenge reader is built, and none without its settings", async () => {
-  const boat = {
-    apiKey: "boat-key",
-    sandboxId: "bx_test",
-    token: "token",
-    proxyUrl: "http://proxy.test:1",
-  };
-  const build = (
-    choice: "kernel" | "boat" | undefined,
-    config: { kernelApiKey?: string; boatReader?: typeof boat },
-  ) =>
-    Effect.runPromise(
-      Effect.scoped(urgiisChallengeReader(choice)).pipe(
-        Effect.provideService(Config, {
-          betterStackHeartbeatUrl: undefined,
-          hyperbrowserApiKey: "",
-          kernelApiKey: config.kernelApiKey,
-          boatReader: config.boatReader ?? null,
-        }),
-        Effect.provideService(Database, null),
-      ),
-    );
-  // Kernel is the default, and never falls back to a configured Boat machine.
-  expect(await build(undefined, { boatReader: boat })).toBeNull();
-  expect(await build("kernel", { kernelApiKey: "key" })).toHaveProperty(
-    "settle",
-  );
-  expect(await build("boat", { kernelApiKey: "key" })).toBeNull();
-  expect(
-    await build("boat", { kernelApiKey: "key", boatReader: boat }),
-  ).not.toHaveProperty("settle");
-});
 
 test("Boat tenant distinguishes opening-page 403 blocked, /read timeout (boat-timeout), and generic 502 browser crash (boat-browser) in 1 request", async () => {
   const cases = [

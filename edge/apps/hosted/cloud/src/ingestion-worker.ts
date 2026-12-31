@@ -1816,8 +1816,6 @@ export default DailyIngestion.make(
           ),
           Effect.ignore,
         ),
-      reserve: (source, month, row) =>
-        mergeKernelUsageEntries(handoffBucket, source, month, [row]).pipe(Effect.asVoid),
     };
 
     const autorecyclerOrgGeoStore: AutorecyclerOrgGeoLedgerStore = {
@@ -1918,14 +1916,7 @@ export default DailyIngestion.make(
       );
 
     const stopContainer = (slotName: string) =>
-      containerSecret.pipe(
-        Effect.flatMap((secret) =>
-          onPh(
-            containerNamespace
-              .getByName(slotName)
-              .stop(Option.isSome(secret) ? containerSecretHeader(secret.value) : undefined),
-          ),
-        ),
+      onPh(containerNamespace.getByName(slotName).stop()).pipe(
         Effect.timeout(CONTAINER_STOP_TIMEOUT),
         Effect.tap((result) =>
           Effect.logInfo("Stopped ingestion container slot", {

@@ -3,12 +3,8 @@
 Reads yard pages behind a Cloudflare challenge that plain requests cannot
 pass. `src/server/ingestion/boat-reader.ts` calls `scripts/boat-reader/server.py`,
 which holds one [camoucat](https://github.com/daijro/camoucat) browser on a Boat
-machine and reaches the yard through the residential proxy.
-
-It is the fallback since December 30, 2026, when all eight tenants with
-`transport: "boat"` stayed on the check here. The
-[Kernel yard reader](kernel-yard-reader.md) reads them now. The two never run
-together: `URGIIS_CHALLENGE_READER` chooses one.
+machine and reaches the yard through the residential proxy. A URG IIS tenant
+uses it with `transport: "boat"`; no tenant does yet.
 
 ## How it runs
 
