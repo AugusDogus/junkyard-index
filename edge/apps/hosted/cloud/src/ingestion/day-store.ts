@@ -172,6 +172,7 @@ const claimAttemptRow = Effect.fnUntraced(function* (
   },
   allowRepublish: boolean,
   autonomousClaim?: AutonomousPublishClaim,
+  requirePublished = false,
 ) {
   const allowSameRunRetry = autonomousClaim?.isRetry === true;
   const allowSiblingTenant = autonomousClaim?.kind === "tenant";
@@ -197,6 +198,51 @@ const claimAttemptRow = Effect.fnUntraced(function* (
   );
 
   const existing = decodedExisting[0];
+
+  if (requirePublished) {
+    if (!existing || !existing.published) return null;
+
+    // Scoped single-yard republishes must never create a row on an untouched day
+    // or claim an unpublished row (which would cancel the full daily crawl).
+    const rows = yield* sql`WITH prior AS (
+        SELECT last_error FROM inventory.ingestion_source_day
+        WHERE source = ${params.source} AND day = ${params.day}::date
+      ),
+      claimed AS (
+        UPDATE inventory.ingestion_source_day AS d
+        SET
+          attempts = d.attempts + 1,
+          validation_rejected = false,
+          last_completed_at = NULL,
+          last_error = NULL,
+          last_started_at = ${params.startedAt},
+          last_run_id = ${params.runId}
+        WHERE d.source = ${params.source}
+          AND d.day = ${params.day}::date
+          AND d.published = true
+          AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
+          AND (
+            d.last_completed_at IS NOT NULL
+            OR (
+              d.last_completed_at IS NULL
+              AND d.last_error IS NULL
+              AND d.last_started_at IS NOT NULL
+              AND d.last_started_at <= ${params.startedAt - STALE_IN_FLIGHT_TAKEOVER_MS}
+            )
+          )
+        RETURNING attempts, failed_attempts AS "failedAttempts"
+      )
+      SELECT
+        claimed.attempts,
+        claimed."failedAttempts",
+        (SELECT last_error FROM prior) AS "previousError"
+      FROM claimed`;
+
+    const decoded = yield* Schema.decodeUnknownEffect(ClaimAttemptRowSchema)(rows);
+
+    return decoded[0] ?? null;
+  }
+
   const requiredRetryDelayMs = existing ? retryDelayMsForDay(existing) : RETRY_DELAY_MS;
 
   // The pass list is a snapshot. Only the winning claim may dispatch a chunk.
@@ -275,23 +321,27 @@ export const recordAttemptStart = Effect.fnUntraced(function* (params: {
   readonly runId: string;
   readonly startedAt: number;
   readonly allowRepublish?: boolean;
+  readonly requirePublished?: boolean;
   readonly autonomousClaim?: AutonomousPublishClaim;
 }) {
   const sql = yield* SqlClient.SqlClient;
   const allowRepublish = params.allowRepublish ?? false;
+  const requirePublished = params.requirePublished ?? false;
 
   // Autonomous publishes read already-crawled R2 parts into Postgres without
   // hitting shared upstream origins, so bypass shared-origin crawl throttling.
   if (params.autonomousClaim !== undefined) {
     return yield* sql.withTransaction(
-      claimAttemptRow(sql, params, allowRepublish, params.autonomousClaim),
+      claimAttemptRow(sql, params, allowRepublish, params.autonomousClaim, requirePublished),
     );
   }
 
   const group = sharedOriginGroup(params.source);
 
   if (group === null) {
-    return yield* sql.withTransaction(claimAttemptRow(sql, params, allowRepublish));
+    return yield* sql.withTransaction(
+      claimAttemptRow(sql, params, allowRepublish, undefined, requirePublished),
+    );
   }
 
   const peers = sharedOriginGroupSources(group);
@@ -334,7 +384,7 @@ export const recordAttemptStart = Effect.fnUntraced(function* (params: {
         return null;
       }
 
-      return yield* claimAttemptRow(sql, params, allowRepublish);
+      return yield* claimAttemptRow(sql, params, allowRepublish, undefined, requirePublished);
     }),
   );
 });
@@ -349,8 +399,21 @@ export const recordAttemptPublished = Effect.fnUntraced(function* (params: {
   readonly day: typeof IngestionDay.Type;
   readonly runId: string;
   readonly completedAt: number;
+  readonly requirePublished?: boolean;
 }) {
   const sql = yield* SqlClient.SqlClient;
+
+  if (params.requirePublished) {
+    yield* sql`UPDATE inventory.ingestion_source_day
+      SET validation_rejected = false, last_completed_at = ${params.completedAt}, last_error = NULL
+      WHERE source = ${params.source}
+        AND day = ${params.day}::date
+        AND last_run_id = ${params.runId}
+        AND last_completed_at IS NULL
+        AND published = true`.pipe(Effect.retry(attemptEndRetry));
+
+    return;
+  }
 
   yield* sql`UPDATE inventory.ingestion_source_day
     SET published = true, validation_rejected = false, last_completed_at = ${params.completedAt}, last_error = NULL
@@ -382,6 +445,7 @@ export const recordAttemptStop = Effect.fnUntraced(function* (params: {
   readonly completedAt: number | null;
   readonly validationRejected: boolean;
   readonly error: string;
+  readonly requirePublished?: boolean;
 }) {
   const sql = yield* SqlClient.SqlClient;
 
@@ -391,13 +455,27 @@ export const recordAttemptStop = Effect.fnUntraced(function* (params: {
       ? 1
       : 0;
 
-  const rows = yield* sql`UPDATE inventory.ingestion_source_day
-    SET validation_rejected = CASE WHEN published THEN false ELSE ${params.validationRejected} END,
-      failed_attempts = failed_attempts + ${failedAttemptDelta},
-      last_completed_at = ${params.completedAt},
-      last_error = ${params.error.slice(0, 1000)}
-    WHERE source = ${params.source} AND day = ${params.day}::date AND last_run_id = ${params.runId} AND last_completed_at IS NULL
-    RETURNING failed_attempts AS "failedAttempts", attempts`.pipe(Effect.retry(attemptEndRetry));
+  const rows = params.requirePublished
+    ? yield* sql`UPDATE inventory.ingestion_source_day
+        SET validation_rejected = false,
+          failed_attempts = failed_attempts + ${failedAttemptDelta},
+          last_completed_at = ${params.completedAt},
+          last_error = ${params.error.slice(0, 1000)}
+        WHERE source = ${params.source}
+          AND day = ${params.day}::date
+          AND last_run_id = ${params.runId}
+          AND last_completed_at IS NULL
+          AND published = true
+        RETURNING failed_attempts AS "failedAttempts", attempts`.pipe(Effect.retry(attemptEndRetry))
+    : yield* sql`UPDATE inventory.ingestion_source_day
+        SET validation_rejected = CASE WHEN published THEN false ELSE ${params.validationRejected} END,
+          failed_attempts = failed_attempts + ${failedAttemptDelta},
+          last_completed_at = ${params.completedAt},
+          last_error = ${params.error.slice(0, 1000)}
+        WHERE source = ${params.source} AND day = ${params.day}::date AND last_run_id = ${params.runId} AND last_completed_at IS NULL
+        RETURNING failed_attempts AS "failedAttempts", attempts`.pipe(
+        Effect.retry(attemptEndRetry),
+      );
 
   const decoded = yield* Schema.decodeUnknownEffect(
     Schema.Array(Schema.Struct({ failedAttempts: Schema.Number, attempts: Schema.Number })),

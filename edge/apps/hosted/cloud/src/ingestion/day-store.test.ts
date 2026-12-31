@@ -10,6 +10,7 @@ import { addPublicationClock } from "../migrations/publication-clock.ts";
 import { IngestionDay } from "./contracts.ts";
 import {
   listResumableSources,
+  listSourceDays,
   listSourceLastPublishedAt,
   recordAttemptPublished,
   recordAttemptStart,
@@ -18,6 +19,7 @@ import {
 import { RESUME_DAYS } from "../ingestion-worker.ts";
 import {
   CHECKPOINT_RESUME_ERROR,
+  dueSources,
   formatCheckpointCooldownError,
   formatContainerUnavailableCooldownError,
   formatInternalRetryCapExceededError,
@@ -945,4 +947,189 @@ describe("day-store spaced retry claims without daily 3-try cap", () => {
       }),
     );
   }, 15_000);
+});
+
+describe("recordAttemptStart requirePublished guard for scoped single-yard republishes", () => {
+  test("refuses untouched and checkpoint-held unpublished days without creating or corrupting rows, while allowing and preserving published days", async () => {
+    const day = Schema.decodeUnknownSync(IngestionDay)("2026-12-30");
+    const T0 = Date.UTC(2026, 11, 30, 8, 0, 0);
+
+    await runDb(
+      Effect.gen(function* () {
+        // 1. Untouched day: requirePublished must NOT insert a row or claim, so dueSources still schedules urgiis.
+        const untouchedClaim = yield* recordAttemptStart({
+          source: "urgiis",
+          day,
+          runId: "cf-urgiis-scoped-untouched",
+          startedAt: T0,
+          allowRepublish: true,
+          requirePublished: true,
+        });
+
+        expect(untouchedClaim).toBeNull();
+        const afterUntouched = yield* listSourceDays(day);
+        expect(afterUntouched).toEqual([]);
+        expect(
+          dueSources({
+            days: afterUntouched,
+            enabledSources: ["urgiis"],
+            pausedSources: new Set(),
+            nowMs: T0 + 1_000,
+          }),
+        ).toEqual(["urgiis"]);
+        expect(
+          dueSources({
+            days: afterUntouched,
+            enabledSources: ["urgiis"],
+            pausedSources: new Set(),
+            nowMs: T0 + 1_000,
+            republish: true,
+            requirePublished: true,
+          }),
+        ).toEqual([]);
+
+        // 2. Checkpoint-held unpublished day: requirePublished refuses claim and leaves row intact.
+        const mainChunk1 = yield* recordAttemptStart({
+          source: "urgiis",
+          day,
+          runId: "cf-urgiis-main-chunk-1",
+          startedAt: T0 + 10_000,
+        });
+
+        expect(mainChunk1?.attempts).toBe(1);
+
+        yield* recordAttemptStop({
+          source: "urgiis",
+          day,
+          runId: "cf-urgiis-main-chunk-1",
+          completedAt: T0 + 20_000,
+          validationRejected: false,
+          error: CHECKPOINT_RESUME_ERROR,
+        });
+
+        const heldClaim = yield* recordAttemptStart({
+          source: "urgiis",
+          day,
+          runId: "cf-urgiis-scoped-while-held",
+          startedAt: T0 + 60_000,
+          allowRepublish: true,
+          requirePublished: true,
+        });
+
+        expect(heldClaim).toBeNull();
+
+        const afterHeld = yield* listSourceDays(day);
+        expect(afterHeld).toHaveLength(1);
+        expect(afterHeld[0]).toMatchObject({
+          source: "urgiis",
+          attempts: 1,
+          published: false,
+          validationRejected: false,
+          lastRunId: "cf-urgiis-main-chunk-1",
+          lastError: CHECKPOINT_RESUME_ERROR,
+        });
+
+        expect(
+          dueSources({
+            days: afterHeld,
+            enabledSources: ["urgiis"],
+            pausedSources: new Set(),
+            nowMs: T0 + 60_000,
+          }),
+        ).toEqual(["urgiis"]);
+
+        // 3. Full pass finishes and publishes today.
+        const mainChunk2 = yield* recordAttemptStart({
+          source: "urgiis",
+          day,
+          runId: "cf-urgiis-main-chunk-2",
+          startedAt: T0 + 65_000,
+        });
+
+        expect(mainChunk2?.attempts).toBe(2);
+
+        yield* recordAttemptPublished({
+          source: "urgiis",
+          day,
+          runId: "cf-urgiis-main-chunk-2",
+          completedAt: T0 + 90_000,
+        });
+
+        // 4. Scoped republish now claims cleanly, rejects without flipping published or setting validation_rejected.
+        const scopedRejectedClaim = yield* recordAttemptStart({
+          source: "urgiis",
+          day,
+          runId: "cf-urgiis-scoped-reject",
+          startedAt: T0 + 120_000,
+          allowRepublish: true,
+          requirePublished: true,
+        });
+
+        expect(scopedRejectedClaim?.attempts).toBe(3);
+
+        // Concurrent scoped claim while in-flight is blocked.
+        const concurrentScoped = yield* recordAttemptStart({
+          source: "urgiis",
+          day,
+          runId: "cf-urgiis-scoped-overlap",
+          startedAt: T0 + 125_000,
+          allowRepublish: true,
+          requirePublished: true,
+        });
+
+        expect(concurrentScoped).toBeNull();
+
+        yield* recordAttemptStop({
+          source: "urgiis",
+          day,
+          runId: "cf-urgiis-scoped-reject",
+          completedAt: T0 + 130_000,
+          validationRejected: true,
+          error: "Yard tilghmans rejected.",
+          requirePublished: true,
+        });
+
+        const afterScopedReject = yield* listSourceDays(day);
+        expect(afterScopedReject[0]).toMatchObject({
+          source: "urgiis",
+          attempts: 3,
+          published: true,
+          validationRejected: false,
+          lastCompletedAt: T0 + 130_000,
+          lastRunId: "cf-urgiis-scoped-reject",
+        });
+
+        // 5. Subsequent scoped republish succeeds and preserves published = true.
+        const scopedOkClaim = yield* recordAttemptStart({
+          source: "urgiis",
+          day,
+          runId: "cf-urgiis-scoped-ok",
+          startedAt: T0 + 150_000,
+          allowRepublish: true,
+          requirePublished: true,
+        });
+
+        expect(scopedOkClaim?.attempts).toBe(4);
+
+        yield* recordAttemptPublished({
+          source: "urgiis",
+          day,
+          runId: "cf-urgiis-scoped-ok",
+          completedAt: T0 + 170_000,
+          requirePublished: true,
+        });
+
+        const afterScopedOk = yield* listSourceDays(day);
+        expect(afterScopedOk[0]).toMatchObject({
+          source: "urgiis",
+          attempts: 4,
+          published: true,
+          validationRejected: false,
+          lastCompletedAt: T0 + 170_000,
+          lastRunId: "cf-urgiis-scoped-ok",
+          lastError: null,
+        });
+      }),
+    );
+  });
 });

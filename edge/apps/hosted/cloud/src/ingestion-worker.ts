@@ -13,10 +13,13 @@ import {
   Duration,
   Effect,
   Layer,
+  Match,
   Option,
+  Predicate,
   Redacted,
   Result,
   Schema,
+  flow,
 } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { SqlClient } from "effect/sql";
@@ -396,20 +399,23 @@ export const reportBetterStackStatus = (
     Effect.ignore,
   );
 
-function isValidUrgiisTenantScope(body: {
+function validateUrgiisTenantScope(body: {
   readonly sources?: readonly IngestionSource[] | undefined;
   readonly runners?: readonly string[] | undefined;
   readonly republish?: boolean | undefined;
   readonly urgiisTenantCode?: UrgiisTenantCode | undefined;
-}): boolean {
-  if (body.urgiisTenantCode === undefined) return true;
+}): string | null {
+  if (body.urgiisTenantCode === undefined) return null;
 
-  return (
-    body.republish === true &&
-    body.runners === undefined &&
-    body.sources?.length === 1 &&
-    body.sources[0] === "urgiis"
-  );
+  if (body.republish !== true) return "urgiisTenantCode requires republish: true.";
+
+  if (body.runners !== undefined) return "urgiisTenantCode cannot be combined with runners.";
+
+  if (body.sources?.length !== 1 || body.sources[0] !== "urgiis") {
+    return 'urgiisTenantCode requires sources: ["urgiis"].';
+  }
+
+  return null;
 }
 
 export const RunRequest = Schema.Struct({
@@ -419,7 +425,54 @@ export const RunRequest = Schema.Struct({
   maxSources: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 94 }))),
   republish: Schema.optionalKey(Schema.Boolean),
   urgiisTenantCode: Schema.optionalKey(UrgiisTenantCodeSchema),
-}).check(Schema.makeFilter(isValidUrgiisTenantScope));
+}).check(Schema.makeFilter((body) => validateUrgiisTenantScope(body) ?? true));
+
+const decodeRunRequestStrict = Schema.decodeUnknownResult(RunRequest, {
+  onExcessProperty: "error",
+});
+
+const isStringValue = Schema.is(Schema.String);
+const isUnexpectedKeyIssue = Predicate.isTagged("UnexpectedKey");
+const isInvalidValueIssue = Predicate.isTagged("InvalidValue");
+
+function formatRunRequestIssue(issue: Schema.SchemaError["issue"]): string | null {
+  return Match.value(issue).pipe(
+    Match.tag("Composite", (composite) => {
+      for (const child of composite.issues) {
+        const formatted = formatRunRequestIssue(child);
+
+        if (formatted !== null) return formatted;
+      }
+
+      return null;
+    }),
+    Match.tag("Pointer", (pointer) => {
+      const firstKey = pointer.path[0];
+      const keyLabel = firstKey !== undefined ? String(firstKey) : "";
+
+      if (isUnexpectedKeyIssue(pointer.issue)) {
+        return `Unknown property "${keyLabel}" in run request payload.`;
+      }
+
+      if (firstKey === "urgiisTenantCode") {
+        return "Invalid urgiisTenantCode: expected a known URG tenant code.";
+      }
+
+      return `Invalid property "${keyLabel}" in run request payload.`;
+    }),
+    Match.tag("Filter", (filter) =>
+      isInvalidValueIssue(filter.issue) && isStringValue(filter.issue.annotations?.message)
+        ? filter.issue.annotations.message
+        : null,
+    ),
+    Match.orElse(() => null),
+  );
+}
+
+export const decodeRunRequest = flow(
+  decodeRunRequestStrict,
+  Result.mapError((err) => formatRunRequestIssue(err.issue) ?? "Invalid run request payload."),
+);
 
 const DrainRequest = Schema.Struct({
   active: Schema.optionalKey(Schema.Boolean),
@@ -497,8 +550,10 @@ export function planRunRequest(body: typeof RunRequest.Type, currentDay: typeof 
       return yield* Effect.fail("Requested day does not match the current UTC day.");
     }
 
-    if (!isValidUrgiisTenantScope(body)) {
-      return yield* Effect.fail("Invalid run request payload.");
+    const scopeError = validateUrgiisTenantScope(body);
+
+    if (scopeError !== null) {
+      return yield* Effect.fail(scopeError);
     }
 
     const republish = body.republish ?? false;
@@ -520,22 +575,26 @@ export function planRunRequest(body: typeof RunRequest.Type, currentDay: typeof 
   });
 }
 
-export interface OperatorRunDispatch {
+export interface OperatorRunDispatch<E = never> {
   readonly isConfigured: boolean;
   readonly enabledSources: readonly IngestionSource[];
   readonly enqueue: (request: OperatorPassRequest) => Effect.Effect<EnqueueOperatorPassResult>;
+  readonly isSourcePublishedToday?: (
+    source: IngestionSource,
+    day: typeof IngestionDay.Type,
+  ) => Effect.Effect<boolean, E>;
 }
 
 export interface OperatorRunHttpResponse {
-  readonly status: 200 | 202 | 400 | 403 | 429;
+  readonly status: 200 | 202 | 400 | 403 | 409 | 429;
   readonly body: unknown;
 }
 
-export function handleOperatorRunRequest(
+export function handleOperatorRunRequest<E = never>(
   body: typeof RunRequest.Type,
   currentDay: typeof IngestionDay.Type,
-  dispatch: OperatorRunDispatch,
-): Effect.Effect<OperatorRunHttpResponse> {
+  dispatch: OperatorRunDispatch<E>,
+): Effect.Effect<OperatorRunHttpResponse, E> {
   return Effect.gen(function* () {
     const parsed = yield* planRunRequest(body, currentDay).pipe(Effect.result);
 
@@ -568,6 +627,22 @@ export function handleOperatorRunRequest(
         status: 200 as const,
         body: { day: currentDay, status: "disabled" as const, outcomes: [] },
       };
+    }
+
+    if (planned.urgiisTenantCode !== undefined) {
+      const publishedToday =
+        dispatch.isSourcePublishedToday !== undefined
+          ? yield* dispatch.isSourcePublishedToday("urgiis", planned.day)
+          : false;
+
+      if (!publishedToday) {
+        return {
+          status: 409 as const,
+          body: {
+            error: `Single-yard URG republish for "${planned.urgiisTenantCode}" requires today's (${planned.day}) full urgiis crawl to have published first.`,
+          },
+        };
+      }
     }
 
     const request: OperatorPassRequest = {
@@ -850,6 +925,25 @@ interface PassInput {
   readonly urgiisTenantCode?: UrgiisTenantCode;
 }
 
+export function buildOperatorPassInput(pass: {
+  readonly day: typeof IngestionDay.Type;
+  readonly republish: boolean;
+  readonly sources?: readonly IngestionSource[];
+  readonly maxSources?: number;
+  readonly urgiisTenantCode?: UrgiisTenantCode;
+  readonly urgiisRetry?: { readonly tenantCode: UrgiisTenantCode };
+}): PassInput {
+  const urgiisTenantCode = pass.urgiisTenantCode ?? pass.urgiisRetry?.tenantCode;
+
+  return {
+    day: pass.day,
+    republish: pass.republish,
+    ...(pass.sources !== undefined ? { requestedSources: pass.sources } : undefined),
+    ...(pass.maxSources !== undefined ? { maxSources: pass.maxSources } : undefined),
+    ...(urgiisTenantCode !== undefined ? { urgiisTenantCode } : undefined),
+  };
+}
+
 const emitYardDropPreservedWebhook = (alert: YardDropPreservedAlert) =>
   emitOpsWebhook({
     event: "ingestion.yard_drop_preserved",
@@ -1057,6 +1151,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
     resumableSources,
     largeSources: LARGE_SOURCES,
     republish,
+    requirePublished: params.urgiisTenantCode !== undefined,
   });
 
   // Partition large container sources onto dedicated slots (`pool-large-1`,
@@ -1509,10 +1604,13 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
   const executedOutcomes = laneResults.flat();
   const outcomes = [...executedOutcomes, ...heldLargeOutcomes];
 
+  const urgDay = days.find((d) => d.source === "urgiis");
+
   const sharedGroupDeferred =
     params.urgiisTenantCode !== undefined &&
     due.length === 0 &&
     !paused.has("urgiis") &&
+    urgDay?.published === true &&
     !canClaimSharedOriginGroup({ source: "urgiis", days, nowMs });
 
   return {
@@ -2254,24 +2352,17 @@ export default DailyIngestion.make(
             storage,
             now: () => Clock.currentTimeMillis,
             runPass: (pass, shouldDrain) => {
-              const urgiisTenantCode = pass.urgiisTenantCode ?? pass.urgiisRetry?.tenantCode;
+              const passInput = buildOperatorPassInput(pass);
 
-              return executeDuePass(
-                {
-                  day: pass.day,
-                  republish: pass.republish,
-                  ...(pass.sources !== undefined ? { requestedSources: pass.sources } : undefined),
-                  ...(pass.maxSources !== undefined ? { maxSources: pass.maxSources } : undefined),
-                  ...(urgiisTenantCode !== undefined ? { urgiisTenantCode } : undefined),
-                },
-                shouldDrain,
-              ).pipe(
+              return executeDuePass(passInput, shouldDrain).pipe(
                 Effect.provide(runtimeConfigLayer),
                 Effect.tap((result) =>
                   Effect.logInfo("Daily ingestion operator pass completed", {
                     passId: pass.passId,
                     republish: pass.republish,
-                    ...(urgiisTenantCode !== undefined ? { urgiisTenantCode } : undefined),
+                    ...(passInput.urgiisTenantCode !== undefined
+                      ? { urgiisTenantCode: passInput.urgiisTenantCode }
+                      : undefined),
                     ...result,
                   }),
                 ),
@@ -2690,12 +2781,9 @@ export default DailyIngestion.make(
         }
 
         if (req.method === "POST" && url.pathname === "/run") {
-          const decoded = yield* Schema.decodeUnknownEffect(RunRequest)(yield* req.json).pipe(
-            Effect.result,
-          );
+          const decoded = decodeRunRequest(yield* req.json);
 
-          if (Result.isFailure(decoded))
-            return yield* jsonRes({ error: "Invalid run request payload." }, 400);
+          if (Result.isFailure(decoded)) return yield* jsonRes({ error: decoded.failure }, 400);
 
           const secret = yield* containerSecret;
           const today = utcDay(nowMs);
@@ -2719,6 +2807,11 @@ export default DailyIngestion.make(
               isConfigured: Option.isSome(secret),
               enabledSources: enabled,
               enqueue: (r) => onPh(passStub().enqueue(r)),
+              isSourcePublishedToday: (source, day) =>
+                listSourceDays(day).pipe(
+                  Effect.provide(database),
+                  Effect.map((rows) => rows.some((row) => row.source === source && row.published)),
+                ),
             });
 
           if (autoKeys.length === 0)

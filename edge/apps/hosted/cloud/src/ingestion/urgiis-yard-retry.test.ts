@@ -3,13 +3,16 @@ import { URGIIS_TENANTS } from "@junkyard-index/crawlers/urgiis-tenant";
 import { addPackedSearchCards } from "@junkyard-index/search/packed-card";
 import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { describe, expect, test } from "bun:test";
-import { Clock, Effect, Layer, Result, Schema } from "effect";
+import { ConfigProvider, Clock, Effect, Layer, Result, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { SqlClient } from "effect/sql";
 import {
   RunRequest,
+  buildOperatorPassInput,
   createSourceProgressStore,
+  decodeRunRequest,
   handleOperatorRunRequest,
+  runDuePass,
   type OperatorRunDispatch,
 } from "../ingestion-worker.ts";
 import { createAcceptedCensusBaseline } from "../migrations/accepted-census-baseline.ts";
@@ -41,7 +44,7 @@ import { verifyFromYardPoints } from "../migrations/verify-from-yard-points.ts";
 import { addYardLastSeenAt } from "../migrations/yard-last-seen-at.ts";
 import { createYardPageContexts } from "../migrations/yard-page-context.ts";
 import type { CensusVehicle, CensusYard } from "../publication/contracts.ts";
-import { seedSourceCensusBaseline } from "../publication/source.ts";
+import { publishSourceCensus, seedSourceCensusBaseline } from "../publication/source.ts";
 import { tenantYardCodes } from "./autonomous-coordinator.ts";
 import { runSourceDailyIngestion } from "./census-driver.ts";
 import {
@@ -49,7 +52,14 @@ import {
   type ChunkRequest,
   type ChunkResponse,
   type IngestionSourceDay,
+  type SourceRunOutcome,
 } from "./contracts.ts";
+import {
+  listSourceDays,
+  recordAttemptPublished,
+  recordAttemptStart,
+  recordAttemptStop,
+} from "./day-store.ts";
 import {
   diagnosticsLatestKey,
   diagnosticsRunKey,
@@ -59,13 +69,24 @@ import {
   type HandoffBucket,
 } from "./handoff-store.ts";
 import {
+  HELD_LARGE_SLOT_RETRY_DELAY_MS,
   MAX_HELD_LARGE_SLOT_WAIT_MS,
+  MAX_OPERATOR_URGIIS_SCOPED_RETRIES,
   OPERATOR_PASS_STATE_KEY,
+  OPERATOR_URGIIS_SCOPED_RETRY_DELAY_MS,
   createOperatorPassCoordinator,
+  summarizePassResult,
   type OperatorPassStatusSnapshot,
   type OperatorPassStorage,
 } from "./pass-runner.ts";
-import { CHECKPOINT_RESUME_ERROR, canClaimSharedOriginGroup, dueSources } from "./schedule.ts";
+import {
+  CHECKPOINT_RESUME_DELAY_MS,
+  CHECKPOINT_RESUME_ERROR,
+  canClaimSharedOriginGroup,
+  dueSources,
+  formatInternalRetryError,
+  internalRetryDelayMs,
+} from "./schedule.ts";
 import { reportUnreadYards, unreadCause, type UnreadYardsWebhook } from "./unread-yards.ts";
 import {
   packCensusState,
@@ -950,97 +971,97 @@ describe("mergeUrgiisSingleTenantTerminalCursor", () => {
   });
 });
 
+const setupFullDb = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`CREATE TABLE effect_sql_migrations(migration_id integer PRIMARY KEY)`;
+  yield* sql`INSERT INTO effect_sql_migrations SELECT generate_series(1, 37)`;
+  yield* createInventory;
+  yield* createSearch;
+  yield* addPackedSearchCards;
+  yield* addVehicleSpecFilters;
+  yield* addYardLastSeenAt;
+  yield* createDirectorySitemaps;
+  yield* addLegacyInventoryPaths;
+  yield* createReconciliations;
+  yield* createCrawlerPublication;
+  yield* createAcceptedCensusBaseline;
+  yield* addPublicationClock;
+  yield* createYardPageContexts;
+  yield* createSearchVisibility;
+  yield* createAuth;
+  yield* createAlertPreferences;
+  yield* createDefaultCountReceipt;
+  yield* createAlertHandoff;
+  yield* createAlertInbox;
+  yield* createSourceCensus;
+  yield* createNativeYardDirectory;
+  yield* createSourcePause;
+  yield* createVehicleObservation;
+  yield* createIngestionSourceDay;
+  yield* addIngestionSourceDayFailedAttempts;
+  yield* createYardPoints;
+  yield* verifyFromYardPoints;
+  yield* createLiveModelCount;
+  yield* allowSameDayOperatorRepublish;
+});
+
+const makeUrgiisYard = (tenantCode: "eagle" | "fitz"): CensusYard => {
+  const y = URGIIS_TENANTS[tenantCode].yard;
+
+  return {
+    source: "urgiis",
+    code: y.code,
+    name: y.name,
+    operator: y.operator,
+    address: y.address,
+    city: y.city,
+    state: y.state,
+    postalCode: y.postalCode,
+    lat: y.lat,
+    lng: y.lng,
+    websiteUrl: y.websiteUrl,
+    phone: y.phone,
+    email: y.email,
+  };
+};
+
+const makeUrgiisVehicles = (
+  tenantCode: "eagle" | "fitz",
+  count: number,
+  vinPrefix: string,
+): CensusVehicle[] => {
+  const y = URGIIS_TENANTS[tenantCode].yard;
+
+  return Array.from({ length: count }, (_, idx) => ({
+    source: "urgiis" as const,
+    year: 2020,
+    make: "Ford",
+    model: "Focus",
+    vin: `${vinPrefix}${String(idx + 1).padStart(17 - vinPrefix.length, "0")}`,
+    locationCode: y.code,
+    locationName: y.name,
+    locationCity: y.city,
+    state: y.state,
+    stateAbbr: y.state,
+    lat: y.lat,
+    lng: y.lng,
+    color: "Blue",
+    stockNumber: `ST${idx + 1}`,
+    imageUrl: null,
+    detailsUrl: null,
+    partsUrl: null,
+    pricesUrl: null,
+    section: null,
+    row: null,
+    space: null,
+    engine: null,
+    trim: null,
+    transmission: null,
+    availableDate: "2026-12-30",
+  }));
+};
+
 describe("P2-5 & P2-6: real wiring tests (scheduleUrgiisYardRetries, unread-yards fallback, scoped checkpoint, scoped Postgres publish)", () => {
-  const setupFullDb = Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    yield* sql`CREATE TABLE effect_sql_migrations(migration_id integer PRIMARY KEY)`;
-    yield* sql`INSERT INTO effect_sql_migrations SELECT generate_series(1, 37)`;
-    yield* createInventory;
-    yield* createSearch;
-    yield* addPackedSearchCards;
-    yield* addVehicleSpecFilters;
-    yield* addYardLastSeenAt;
-    yield* createDirectorySitemaps;
-    yield* addLegacyInventoryPaths;
-    yield* createReconciliations;
-    yield* createCrawlerPublication;
-    yield* createAcceptedCensusBaseline;
-    yield* addPublicationClock;
-    yield* createYardPageContexts;
-    yield* createSearchVisibility;
-    yield* createAuth;
-    yield* createAlertPreferences;
-    yield* createDefaultCountReceipt;
-    yield* createAlertHandoff;
-    yield* createAlertInbox;
-    yield* createSourceCensus;
-    yield* createNativeYardDirectory;
-    yield* createSourcePause;
-    yield* createVehicleObservation;
-    yield* createIngestionSourceDay;
-    yield* addIngestionSourceDayFailedAttempts;
-    yield* createYardPoints;
-    yield* verifyFromYardPoints;
-    yield* createLiveModelCount;
-    yield* allowSameDayOperatorRepublish;
-  });
-
-  const makeUrgiisYard = (tenantCode: "eagle" | "fitz"): CensusYard => {
-    const y = URGIIS_TENANTS[tenantCode].yard;
-
-    return {
-      source: "urgiis",
-      code: y.code,
-      name: y.name,
-      operator: y.operator,
-      address: y.address,
-      city: y.city,
-      state: y.state,
-      postalCode: y.postalCode,
-      lat: y.lat,
-      lng: y.lng,
-      websiteUrl: y.websiteUrl,
-      phone: y.phone,
-      email: y.email,
-    };
-  };
-
-  const makeUrgiisVehicles = (
-    tenantCode: "eagle" | "fitz",
-    count: number,
-    vinPrefix: string,
-  ): CensusVehicle[] => {
-    const y = URGIIS_TENANTS[tenantCode].yard;
-
-    return Array.from({ length: count }, (_, idx) => ({
-      source: "urgiis" as const,
-      year: 2020,
-      make: "Ford",
-      model: "Focus",
-      vin: `${vinPrefix}${String(idx + 1).padStart(17 - vinPrefix.length, "0")}`,
-      locationCode: y.code,
-      locationName: y.name,
-      locationCity: y.city,
-      state: y.state,
-      stateAbbr: y.state,
-      lat: y.lat,
-      lng: y.lng,
-      color: "Blue",
-      stockNumber: `ST${idx + 1}`,
-      imageUrl: null,
-      detailsUrl: null,
-      partsUrl: null,
-      pricesUrl: null,
-      section: null,
-      row: null,
-      space: null,
-      engine: null,
-      trim: null,
-      transmission: null,
-      availableDate: "2026-12-30",
-    }));
-  };
-
   test("scheduleUrgiisYardRetries defers unread-yards alert for closing-drift yard and falls back to main diagnostics when retry fails without writing diagnostics", async () => {
     await Effect.runPromise(
       Effect.gen(function* () {
@@ -1749,6 +1770,7 @@ describe("operator POST /run single-yard urgiisTenantCode", () => {
       isConfigured: true,
       enabledSources: ["urgiis", "pyp"],
       enqueue: (request) => coordinator.enqueue(request),
+      isSourcePublishedToday: () => Effect.succeed(true),
     };
 
     const response = await Effect.runPromise(handleOperatorRunRequest(decoded, DAY, dispatch));
@@ -1798,7 +1820,73 @@ describe("operator POST /run single-yard urgiisTenantCode", () => {
     expect(afterReject[0]?.urgiisRetry).toEqual({ tenantCode: "tilghmans", attempt: 1 });
   });
 
-  test("rejects invalid urgiisTenantCode combinations with HTTP 400", async () => {
+  test("refuses operator single-yard URG republish with HTTP 409 when today's full URG crawl has not published yet", async () => {
+    const enqueued: unknown[] = [];
+
+    const payload = Schema.decodeUnknownSync(RunRequest)({
+      sources: ["urgiis"],
+      republish: true,
+      urgiisTenantCode: "tilghmans",
+    });
+
+    const unpublishedResponse = await Effect.runPromise(
+      handleOperatorRunRequest(payload, DAY, {
+        isConfigured: true,
+        enabledSources: ["urgiis", "pyp"],
+        enqueue: (request) =>
+          Effect.sync(() => {
+            enqueued.push(request);
+
+            return {
+              accepted: true as const,
+              queuePosition: 0,
+              pass: {
+                passId: "unexpected",
+                status: "queued" as const,
+                day: request.day,
+                republish: request.republish,
+                enqueuedAt: DAY_START,
+              },
+            };
+          }),
+        isSourcePublishedToday: () => Effect.succeed(false),
+      }),
+    );
+
+    expect(unpublishedResponse.status).toBe(409);
+    expect(unpublishedResponse.body).toEqual({
+      error: `Single-yard URG republish for "tilghmans" requires today's (${DAY}) full urgiis crawl to have published first.`,
+    });
+
+    // Missing predicate also fails closed with HTTP 409.
+    const omittedCheckResponse = await Effect.runPromise(
+      handleOperatorRunRequest(payload, DAY, {
+        isConfigured: true,
+        enabledSources: ["urgiis", "pyp"],
+        enqueue: (request) =>
+          Effect.sync(() => {
+            enqueued.push(request);
+
+            return {
+              accepted: true as const,
+              queuePosition: 0,
+              pass: {
+                passId: "unexpected",
+                status: "queued" as const,
+                day: request.day,
+                republish: request.republish,
+                enqueuedAt: DAY_START,
+              },
+            };
+          }),
+      }),
+    );
+
+    expect(omittedCheckResponse.status).toBe(409);
+    expect(enqueued).toHaveLength(0);
+  });
+
+  test("rejects unknown/misspelled keys and invalid urgiisTenantCode combinations with specific HTTP 400 errors", async () => {
     const enqueued: unknown[] = [];
 
     const dispatch: OperatorRunDispatch = {
@@ -1820,38 +1908,1072 @@ describe("operator POST /run single-yard urgiisTenantCode", () => {
             },
           };
         }),
+      isSourcePublishedToday: () => Effect.succeed(true),
     };
 
-    const invalidCases: readonly (typeof RunRequest.Type)[] = [
-      { sources: ["pyp"], republish: true, urgiisTenantCode: "tilghmans" },
-      { sources: ["urgiis", "pyp"], republish: true, urgiisTenantCode: "tilghmans" },
-      { sources: ["urgiis"], republish: false, urgiisTenantCode: "tilghmans" },
-      { sources: ["urgiis"], urgiisTenantCode: "tilghmans" },
-      { republish: true, urgiisTenantCode: "tilghmans" },
-      { sources: ["urgiis"], runners: ["aero"], republish: true, urgiisTenantCode: "tilghmans" },
+    // P2-1 & P3: Misspelled / unknown keys must fail strict decoding instead of starting a full 19-yard republish.
+    const misspelledCases: ReadonlyArray<{
+      readonly raw: unknown;
+      readonly expectedError: string;
+    }> = [
+      {
+        raw: { sources: ["urgiis"], republish: true, urgiisTenantcode: "tilghmans" },
+        expectedError: 'Unknown property "urgiisTenantcode" in run request payload.',
+      },
+      {
+        raw: { tenantCode: "tilghmans" },
+        expectedError: 'Unknown property "tenantCode" in run request payload.',
+      },
+      {
+        raw: { sources: ["urgiis"], republish: true, urgiisTenantCode: "not-a-real-urg-yard" },
+        expectedError: "Invalid urgiisTenantCode: expected a known URG tenant code.",
+      },
     ];
 
-    for (const payload of invalidCases) {
-      const schemaResult = await Effect.runPromise(
-        Schema.decodeUnknownEffect(RunRequest)(payload).pipe(Effect.result),
-      );
+    for (const { raw, expectedError } of misspelledCases) {
+      const decoded = decodeRunRequest(raw);
+      expect(Result.isFailure(decoded)).toBe(true);
 
-      expect(Result.isFailure(schemaResult)).toBe(true);
+      if (Result.isFailure(decoded)) {
+        expect(decoded.failure).toBe(expectedError);
+      }
+    }
+
+    const invalidCases: ReadonlyArray<{
+      readonly payload: typeof RunRequest.Type;
+      readonly expectedError: string;
+    }> = [
+      {
+        payload: { sources: ["pyp"], republish: true, urgiisTenantCode: "tilghmans" },
+        expectedError: 'urgiisTenantCode requires sources: ["urgiis"].',
+      },
+      {
+        payload: { sources: ["urgiis", "pyp"], republish: true, urgiisTenantCode: "tilghmans" },
+        expectedError: 'urgiisTenantCode requires sources: ["urgiis"].',
+      },
+      {
+        payload: { sources: ["urgiis"], republish: false, urgiisTenantCode: "tilghmans" },
+        expectedError: "urgiisTenantCode requires republish: true.",
+      },
+      {
+        payload: { sources: ["urgiis"], urgiisTenantCode: "tilghmans" },
+        expectedError: "urgiisTenantCode requires republish: true.",
+      },
+      {
+        payload: { republish: true, urgiisTenantCode: "tilghmans" },
+        expectedError: 'urgiisTenantCode requires sources: ["urgiis"].',
+      },
+      {
+        payload: {
+          sources: ["urgiis"],
+          runners: ["aero"],
+          republish: true,
+          urgiisTenantCode: "tilghmans",
+        },
+        expectedError: "urgiisTenantCode cannot be combined with runners.",
+      },
+    ];
+
+    for (const { payload, expectedError } of invalidCases) {
+      const decoded = decodeRunRequest(payload);
+      expect(Result.isFailure(decoded)).toBe(true);
+
+      if (Result.isFailure(decoded)) {
+        expect(decoded.failure).toBe(expectedError);
+      }
 
       const response = await Effect.runPromise(handleOperatorRunRequest(payload, DAY, dispatch));
       expect(response.status).toBe(400);
-      expect(response.body).toEqual({ error: "Invalid run request payload." });
+      expect(response.body).toEqual({ error: expectedError });
     }
 
-    const unknownTenant = await Effect.runPromise(
-      Schema.decodeUnknownEffect(RunRequest)({
+    expect(enqueued).toHaveLength(0);
+  });
+
+  test("P1 DB guard: scoped run on untouched or checkpoint-held day refuses without touching day row (both publishable and rejected inputs), and rejected scoped run on published day preserves published state", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupFullDb;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO inventory.publication_bootstrap VALUES(true, repeat('a', 64), 12, 0, 0, 0)`;
+        yield* sql`INSERT INTO alerts.transfer_generation VALUES(true, 'gen-1', 'auth-1', 'dep-1', 10, 10, 0, 0)`;
+        yield* sql`INSERT INTO inventory.source_pause(singleton, captured_at, owner_paused, flag_paused, authority)
+          VALUES(true, 1000, '[]'::jsonb, '[]'::jsonb, 'native')`;
+
+        const clock = yield* TestClock.make();
+        const nowMs = DAY_START + 8 * 3600_000;
+        const today = DAY;
+        yield* TestClock.setTime(nowMs).pipe(Effect.provideService(Clock.Clock, clock));
+
+        const eagleYard = makeUrgiisYard("eagle");
+        const fitzYard = makeUrgiisYard("fitz");
+        const eagleVehicles = makeUrgiisVehicles("eagle", 490, "1P1EAG");
+        const fitzVehicles = makeUrgiisVehicles("fitz", 190, "1P1FTZ");
+
+        yield* seedSourceCensusBaseline({
+          source: "urgiis",
+          runId: "seed-p1-baseline",
+          publishedAt: nowMs - 24 * 3600_000,
+          accepted: eagleVehicles.length + fitzVehicles.length,
+          sha256: "c".repeat(64),
+          yards: [
+            { code: eagleYard.code, accepted: eagleVehicles.length },
+            { code: fitzYard.code, accepted: fitzVehicles.length },
+          ],
+        });
+
+        const makeChunkResponse = (
+          yards: readonly CensusYard[],
+          vehicles: readonly CensusVehicle[],
+        ): ChunkResponse => ({
+          source: "urgiis",
+          status: "complete",
+          terminal: true,
+          cursor: { phase: "complete" },
+          pagesProcessed: 1,
+          yards: [...yards],
+          vehicles: [...vehicles],
+          observedVins: vehicles.map((v) => ({
+            vin: v.vin,
+            locationCode: v.locationCode,
+          })),
+          raw: vehicles.length,
+          processed: vehicles.length,
+          rejected: 0,
+          duplicateVehicles: 0,
+          warnings: [],
+          errors: [],
+        });
+
+        let chunkCalls = 0;
+
+        // 1. Untouched day: both publishable and rejected scoped runs return not_due, run 0 chunks, write 0 rows.
+        const untouchedPublishAttempt = yield* runSourceDailyIngestion({
+          source: "urgiis",
+          day: today,
+          runId: "cf-urgiis-scoped-untouched-pub",
+          deadlineMs: nowMs + 600_000,
+          republish: true,
+          urgiisTenantCode: "fitz",
+          scopedYardCodes: tenantYardCodes("fitz"),
+          runner: {
+            runChunk: () => {
+              chunkCalls += 1;
+
+              return Effect.succeed(makeChunkResponse([fitzYard], fitzVehicles));
+            },
+          },
+        }).pipe(Effect.provideService(Clock.Clock, clock));
+
+        const untouchedRejectAttempt = yield* runSourceDailyIngestion({
+          source: "urgiis",
+          day: today,
+          runId: "cf-urgiis-scoped-untouched-rej",
+          deadlineMs: nowMs + 600_000,
+          republish: true,
+          urgiisTenantCode: "fitz",
+          scopedYardCodes: tenantYardCodes("fitz"),
+          runner: {
+            runChunk: () => {
+              chunkCalls += 1;
+
+              return Effect.succeed(makeChunkResponse([eagleYard], eagleVehicles.slice(0, 2)));
+            },
+          },
+        }).pipe(Effect.provideService(Clock.Clock, clock));
+
+        expect(untouchedPublishAttempt.status).toBe("not_due");
+        expect(untouchedRejectAttempt.status).toBe("not_due");
+        expect(chunkCalls).toBe(0);
+
+        const rowsAfterUntouched = yield* listSourceDays(today);
+        expect(rowsAfterUntouched).toEqual([]);
+        expect(
+          dueSources({
+            days: rowsAfterUntouched,
+            enabledSources: ["urgiis"],
+            pausedSources: new Set(),
+            nowMs: nowMs + 1_000,
+          }),
+        ).toEqual(["urgiis"]);
+
+        // 2. Checkpoint-held day (published = false): both publishable and rejected scoped runs refuse cleanly.
+        const mainHeldClaim = yield* recordAttemptStart({
+          source: "urgiis",
+          day: today,
+          runId: "cf-urgiis-main-chunk-1",
+          startedAt: nowMs + 5_000,
+        });
+
+        expect(mainHeldClaim?.attempts).toBe(1);
+
+        yield* recordAttemptStop({
+          source: "urgiis",
+          day: today,
+          runId: "cf-urgiis-main-chunk-1",
+          completedAt: nowMs + 10_000,
+          validationRejected: false,
+          error: CHECKPOINT_RESUME_ERROR,
+        });
+
+        const heldMs = nowMs + 60_000;
+        yield* TestClock.setTime(heldMs).pipe(Effect.provideService(Clock.Clock, clock));
+
+        const heldPublishAttempt = yield* runSourceDailyIngestion({
+          source: "urgiis",
+          day: today,
+          runId: "cf-urgiis-scoped-held-pub",
+          deadlineMs: heldMs + 600_000,
+          republish: true,
+          urgiisTenantCode: "fitz",
+          scopedYardCodes: tenantYardCodes("fitz"),
+          runner: {
+            runChunk: () => {
+              chunkCalls += 1;
+
+              return Effect.succeed(makeChunkResponse([fitzYard], fitzVehicles));
+            },
+          },
+        }).pipe(Effect.provideService(Clock.Clock, clock));
+
+        const heldRejectAttempt = yield* runSourceDailyIngestion({
+          source: "urgiis",
+          day: today,
+          runId: "cf-urgiis-scoped-held-rej",
+          deadlineMs: heldMs + 600_000,
+          republish: true,
+          urgiisTenantCode: "fitz",
+          scopedYardCodes: tenantYardCodes("fitz"),
+          runner: {
+            runChunk: () => {
+              chunkCalls += 1;
+
+              return Effect.succeed(makeChunkResponse([eagleYard], eagleVehicles.slice(0, 2)));
+            },
+          },
+        }).pipe(Effect.provideService(Clock.Clock, clock));
+
+        expect(heldPublishAttempt.status).toBe("not_due");
+        expect(heldRejectAttempt.status).toBe("not_due");
+        expect(chunkCalls).toBe(0);
+
+        const rowsAfterHeld = yield* listSourceDays(today);
+        expect(rowsAfterHeld).toHaveLength(1);
+        expect(rowsAfterHeld[0]).toMatchObject({
+          source: "urgiis",
+          attempts: 1,
+          published: false,
+          validationRejected: false,
+          lastRunId: "cf-urgiis-main-chunk-1",
+          lastError: CHECKPOINT_RESUME_ERROR,
+        });
+
+        expect(
+          dueSources({
+            days: rowsAfterHeld,
+            enabledSources: ["urgiis"],
+            pausedSources: new Set(),
+            nowMs: heldMs + 1_000,
+          }),
+        ).toEqual(["urgiis"]);
+
+        // 3. Full URG pass now completes and publishes eagle; a subsequent rejected scoped run
+        //    for fitz MUST NOT flip published to false, set validation_rejected, or alter published receipt/publications.
+        const mainPublishMs = heldMs + 30_000;
+        yield* TestClock.setTime(mainPublishMs).pipe(Effect.provideService(Clock.Clock, clock));
+
+        const mainOutcome = yield* runSourceDailyIngestion({
+          source: "urgiis",
+          day: today,
+          runId: "cf-urgiis-main-chunk-2",
+          deadlineMs: mainPublishMs + 600_000,
+          runner: {
+            runChunk: () => Effect.succeed(makeChunkResponse([eagleYard], eagleVehicles)),
+          },
+        }).pipe(Effect.provideService(Clock.Clock, clock));
+
+        expect(mainOutcome.status).toBe("published");
+
+        const committedAtBefore = mainPublishMs + 1_000;
+        yield* sql`UPDATE inventory.source_census
+          SET receipt = jsonb_set(receipt, '{committedAt}', to_jsonb(${committedAtBefore}::bigint))
+          WHERE source = 'urgiis' AND day = ${today}::date`;
+
+        const scopedRejectMs = mainPublishMs + 120_000;
+        yield* TestClock.setTime(scopedRejectMs).pipe(Effect.provideService(Clock.Clock, clock));
+
+        const scopedRejectOutcome = yield* runSourceDailyIngestion({
+          source: "urgiis",
+          day: today,
+          runId: "cf-urgiis-scoped-reject-after-pub",
+          deadlineMs: scopedRejectMs + 600_000,
+          republish: true,
+          urgiisTenantCode: "fitz",
+          scopedYardCodes: tenantYardCodes("fitz"),
+          runner: {
+            runChunk: () =>
+              Effect.succeed(makeChunkResponse([eagleYard], eagleVehicles.slice(0, 2))),
+          },
+        }).pipe(Effect.provideService(Clock.Clock, clock));
+
+        expect(scopedRejectOutcome.status).toBe("rejected");
+
+        const rowsAfterPublishedReject = yield* listSourceDays(today);
+        expect(rowsAfterPublishedReject[0]).toMatchObject({
+          source: "urgiis",
+          published: true,
+          validationRejected: false,
+          lastRunId: "cf-urgiis-scoped-reject-after-pub",
+        });
+
+        // Day-level published receipt and committedAt are intact.
+        const receiptRows = yield* sql<{ readonly committedAt: string }>`
+          SELECT receipt->>'committedAt' AS "committedAt"
+          FROM inventory.source_census
+          WHERE source = 'urgiis' AND day = ${today}::date AND receipt IS NOT NULL
+        `;
+
+        expect(receiptRows).toEqual([{ committedAt: String(committedAtBefore) }]);
+
+        // Regular cron dueSources still treats urgiis as published for today.
+        expect(
+          dueSources({
+            days: rowsAfterPublishedReject,
+            enabledSources: ["urgiis"],
+            pausedSources: new Set(),
+            nowMs: scopedRejectMs + 10_000,
+          }),
+        ).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(PgliteClient.layer({}))),
+    );
+  });
+
+  test("P2-2: incomplete operator scoped runs (in-flight busy/not_due, eviction, thrown error, held HTTP 503 internal retry) requeue with bounded retries and record clear failure on exhaustion without colliding with automated retries", async () => {
+    // A. In-flight busy / processedCount: 0 requeues up to MAX_OPERATOR_URGIIS_SCOPED_RETRIES then records status: "failed" (never completed with processedCount: 0).
+    {
+      let clockMs = DAY_START + 10 * 3600_000;
+      const { storage, getAlarm } = memoryPassStorage();
+      const exhausted: ExhaustedRecord[] = [];
+      let calls = 0;
+
+      const coordinator = await Effect.runPromise(
+        createOperatorPassCoordinator({
+          storage,
+          now: () => Effect.succeed(clockMs),
+          runPass: (pass) =>
+            Effect.sync(() => {
+              calls += 1;
+              expect(pass.urgiisTenantCode).toBe("tilghmans");
+              expect(pass.urgiisRetry).toBeUndefined();
+
+              return {
+                status: "ok" as const,
+                dueCount: 0,
+                processedCount: 0,
+                outcomes: [],
+              };
+            }),
+          onUrgiisRetryExhausted: (info) =>
+            Effect.sync(() => {
+              exhausted.push(info);
+            }),
+        }),
+      );
+
+      // Automated hourly retry in queue for same tenant must stay untouched.
+      await Effect.runPromise(
+        coordinator.enqueue({
+          day: DAY,
+          sources: ["urgiis"],
+          republish: true,
+          urgiisRetry: { tenantCode: "tilghmans", attempt: 1 },
+          notBefore: clockMs + URGIIS_YARD_RETRY_DELAY_MS,
+        }),
+      );
+
+      await Effect.runPromise(
+        coordinator.enqueue({
+          day: DAY,
+          sources: ["urgiis"],
+          republish: true,
+          urgiisTenantCode: "tilghmans",
+        }),
+      );
+
+      for (let retry = 1; retry <= MAX_OPERATOR_URGIIS_SCOPED_RETRIES; retry += 1) {
+        await Effect.runPromise(coordinator.alarm());
+        const status = await Effect.runPromise(coordinator.getStatus());
+        expect(status.recent).toHaveLength(0);
+        const opQueued = status.queued.find((q) => q.urgiisTenantCode === "tilghmans");
+        expect(opQueued?.scopedRetryAttempt).toBe(retry);
+        expect(opQueued?.notBefore).toBe(clockMs + OPERATOR_URGIIS_SCOPED_RETRY_DELAY_MS);
+        expect(getAlarm()).toBe(clockMs + OPERATOR_URGIIS_SCOPED_RETRY_DELAY_MS);
+        clockMs += OPERATOR_URGIIS_SCOPED_RETRY_DELAY_MS;
+      }
+
+      // Final attempt exhausts retries -> recorded as status: "failed", never silently completed.
+      await Effect.runPromise(coordinator.alarm());
+      expect(calls).toBe(MAX_OPERATOR_URGIIS_SCOPED_RETRIES + 1);
+      const finalStatus = await Effect.runPromise(coordinator.getStatus());
+      expect(finalStatus.recent[0]).toMatchObject({
+        status: "failed",
+        urgiisTenantCode: "tilghmans",
+      });
+
+      if (finalStatus.recent[0]?.status === "failed") {
+        expect(finalStatus.recent[0].error).toContain("did not execute");
+      }
+
+      expect(finalStatus.queued).toHaveLength(1);
+      expect(finalStatus.queued[0]?.urgiisRetry).toEqual({ tenantCode: "tilghmans", attempt: 1 });
+      expect(exhausted).toHaveLength(0);
+    }
+
+    // B. Held HTTP 503 internal retry requeues with internal retry backoff and succeeds on recovery, or fails on exhaustion.
+    {
+      let clockMs = DAY_START + 11 * 3600_000;
+      const { storage, getAlarm } = memoryPassStorage();
+      let calls = 0;
+
+      const coordinator = await Effect.runPromise(
+        createOperatorPassCoordinator({
+          storage,
+          now: () => Effect.succeed(clockMs),
+          runPass: (pass) =>
+            Effect.sync(() => {
+              calls += 1;
+              expect(pass.urgiisTenantCode).toBe("fitz");
+
+              if (calls <= 2) {
+                return {
+                  status: "ok" as const,
+                  dueCount: 1,
+                  processedCount: 1,
+                  outcomes: [
+                    {
+                      source: "urgiis" as const,
+                      runId: `op-fitz-503-${calls}`,
+                      status: "held" as const,
+                      error: formatInternalRetryError(
+                        "Container returned HTTP 503: Service Unavailable",
+                        calls,
+                      ),
+                    },
+                  ],
+                };
+              }
+
+              return {
+                status: "ok" as const,
+                dueCount: 1,
+                processedCount: 1,
+                outcomes: [
+                  {
+                    source: "urgiis" as const,
+                    runId: "op-fitz-ok",
+                    status: "published" as const,
+                    accepted: 192,
+                    yards: 1,
+                  },
+                ],
+              };
+            }),
+        }),
+      );
+
+      await Effect.runPromise(
+        coordinator.enqueue({
+          day: DAY,
+          sources: ["urgiis"],
+          republish: true,
+          urgiisTenantCode: "fitz",
+        }),
+      );
+
+      await Effect.runPromise(coordinator.alarm());
+      expect(getAlarm()).toBe(clockMs + internalRetryDelayMs(1));
+      clockMs += internalRetryDelayMs(1);
+
+      await Effect.runPromise(coordinator.alarm());
+      expect(getAlarm()).toBe(clockMs + internalRetryDelayMs(2));
+      clockMs += internalRetryDelayMs(2);
+
+      await Effect.runPromise(coordinator.alarm());
+      expect(calls).toBe(3);
+      const status = await Effect.runPromise(coordinator.getStatus());
+      expect(status.queued).toHaveLength(0);
+      expect(status.recent[0]).toMatchObject({
+        status: "completed",
+        urgiisTenantCode: "fitz",
+      });
+    }
+
+    // C. Eviction mid-pass records interrupted and requeues within retry cap without firing exhaustion alerts.
+    {
+      let clockMs = DAY_START + 12 * 3600_000;
+      const { storage, getAlarm } = memoryPassStorage();
+      const exhausted: ExhaustedRecord[] = [];
+      let ranAfterEviction = 0;
+
+      await Effect.runPromise(
+        storage.put(OPERATOR_PASS_STATE_KEY, {
+          active: {
+            passId: "op-evicted-1",
+            status: "running",
+            day: DAY,
+            sources: ["urgiis"],
+            republish: true,
+            urgiisTenantCode: "tilghmans",
+            enqueuedAt: clockMs - 60_000,
+            startedAt: clockMs - 30_000,
+          },
+          queued: [],
+          recent: [],
+          drainUntil: null,
+        }),
+      );
+
+      const coordinator = await Effect.runPromise(
+        createOperatorPassCoordinator({
+          storage,
+          now: () => Effect.succeed(clockMs),
+          runPass: (pass) =>
+            Effect.sync(() => {
+              ranAfterEviction += 1;
+              expect(pass.urgiisTenantCode).toBe("tilghmans");
+              expect(pass.scopedRetryAttempt).toBe(1);
+
+              return {
+                status: "ok" as const,
+                dueCount: 1,
+                processedCount: 1,
+                outcomes: [
+                  {
+                    source: "urgiis" as const,
+                    runId: "op-recovered-1",
+                    status: "published" as const,
+                    accepted: 100,
+                    yards: 1,
+                  },
+                ],
+              };
+            }),
+          onUrgiisRetryExhausted: (info) =>
+            Effect.sync(() => {
+              exhausted.push(info);
+            }),
+        }),
+      );
+
+      await Effect.runPromise(coordinator.alarm());
+      const afterInterrupt = await Effect.runPromise(coordinator.getStatus());
+      expect(afterInterrupt.recent[0]).toMatchObject({
+        passId: "op-evicted-1",
+        status: "interrupted",
+        urgiisTenantCode: "tilghmans",
+      });
+      expect(afterInterrupt.queued).toHaveLength(1);
+      expect(afterInterrupt.queued[0]).toMatchObject({
+        urgiisTenantCode: "tilghmans",
+        scopedRetryAttempt: 1,
+        resumedFromPassId: "op-evicted-1",
+      });
+      expect(getAlarm()).toBe(clockMs + OPERATOR_URGIIS_SCOPED_RETRY_DELAY_MS);
+
+      clockMs += OPERATOR_URGIIS_SCOPED_RETRY_DELAY_MS;
+      await Effect.runPromise(coordinator.alarm());
+      expect(ranAfterEviction).toBe(1);
+      expect(exhausted).toHaveLength(0);
+    }
+
+    // D. Thrown error requeues with bounded retry limit and stops cleanly once exhausted.
+    {
+      let clockMs = DAY_START + 13 * 3600_000;
+      const { storage } = memoryPassStorage();
+      let calls = 0;
+
+      const coordinator = await Effect.runPromise(
+        createOperatorPassCoordinator({
+          storage,
+          now: () => Effect.succeed(clockMs),
+          runPass: (pass) =>
+            Effect.suspend(() => {
+              calls += 1;
+              expect(pass.urgiisTenantCode).toBe("tilghmans");
+
+              return Effect.fail(new Error(`Simulated boom ${calls}`));
+            }),
+        }),
+      );
+
+      await Effect.runPromise(
+        coordinator.enqueue({
+          day: DAY,
+          sources: ["urgiis"],
+          republish: true,
+          urgiisTenantCode: "tilghmans",
+        }),
+      );
+
+      for (let i = 0; i <= MAX_OPERATOR_URGIIS_SCOPED_RETRIES; i += 1) {
+        await Effect.runPromise(coordinator.alarm());
+        clockMs += OPERATOR_URGIIS_SCOPED_RETRY_DELAY_MS;
+      }
+
+      expect(calls).toBe(MAX_OPERATOR_URGIIS_SCOPED_RETRIES + 1);
+      const status = await Effect.runPromise(coordinator.getStatus());
+      expect(status.queued).toHaveLength(0);
+      expect(status.recent[0]).toMatchObject({
+        status: "failed",
+        urgiisTenantCode: "tilghmans",
+      });
+    }
+  });
+
+  test("P2-3: passes urgiisTenantCode from operator queue through buildOperatorPassInput and runDuePass into the crawl call, and blocks when unpublished", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupFullDb;
+        const sql = yield* SqlClient.SqlClient;
+        const sharedDb = Layer.succeed(SqlClient.SqlClient, sql);
+        yield* sql`INSERT INTO inventory.source_pause(singleton, captured_at, owner_paused, flag_paused, authority)
+          VALUES(true, 1000, '[]'::jsonb, '[]'::jsonb, 'native')`;
+
+        const clock = yield* TestClock.make();
+        let clockMs = DAY_START + 9 * 3600_000;
+        yield* TestClock.setTime(clockMs).pipe(Effect.provideService(Clock.Clock, clock));
+
+        const capturedCalls: Array<{
+          readonly source: string;
+          readonly runId: string;
+          readonly urgiisTenantCode: string | undefined;
+          readonly scopedYardCodes: readonly string[] | undefined;
+          readonly hasOnPublished: boolean;
+          readonly hasOnProviderStatus: boolean;
+          readonly hasOnTerminalFailure: boolean;
+        }> = [];
+
+        const progressScopes: string[] = [];
+
+        const envLayer = ConfigProvider.layer(
+          ConfigProvider.fromUnknown({
+            INGESTION_CONTAINER_SECRET: "test-secret",
+            INGESTION_ENABLED_SOURCES: "urgiis,pyp",
+          }),
+        );
+
+        const executeQueuedPass = (pass: Parameters<typeof buildOperatorPassInput>[0]) => {
+          const passInput = buildOperatorPassInput(pass);
+
+          return runDuePass(
+            passInput,
+            sharedDb,
+            () => Effect.succeed({ status: 200, text: "{}" }),
+            () => Effect.succeed({ status: 200, text: "{}" }),
+            () => Effect.void,
+            () => Effect.void,
+            () => Effect.void,
+            () => Effect.succeed(true),
+            () => Effect.succeed({ status: "missing" }),
+            () => ({
+              load: () => Effect.succeed({ status: "missing" }),
+              save: () => Effect.succeed(true),
+              clear: () => Effect.void,
+            }),
+            {
+              load: () => Effect.succeed({ status: "missing" }),
+              save: () => Effect.void,
+            },
+            {
+              load: () => Effect.succeed({ status: "found", entries: [] }),
+              merge: () => Effect.void,
+              reserve: () => Effect.void,
+            },
+            {
+              load: () => Effect.succeed([]),
+              merge: () => Effect.void,
+            },
+            {
+              load: () => Effect.succeed({ status: "found", entries: {} }),
+              merge: () => Effect.void,
+            },
+            {
+              load: () => Effect.succeed({}),
+              save: () => Effect.void,
+            },
+            () => Effect.succeed({}),
+            () => Effect.void,
+            () => Effect.succeed(false),
+            {
+              saveCensus: publishSourceCensus,
+              progressStoreForScope: (_source, scope) => {
+                progressScopes.push(scope);
+
+                return {
+                  load: () => Effect.succeed({ status: "missing" }),
+                  save: () => Effect.succeed(true),
+                  clear: () => Effect.void,
+                };
+              },
+              runSource: (runParams) =>
+                Effect.sync(() => {
+                  capturedCalls.push({
+                    source: runParams.source,
+                    runId: runParams.runId,
+                    urgiisTenantCode: runParams.urgiisTenantCode,
+                    scopedYardCodes: runParams.scopedYardCodes,
+                    hasOnPublished: runParams.onPublished !== undefined,
+                    hasOnProviderStatus: runParams.onProviderStatus !== undefined,
+                    hasOnTerminalFailure: runParams.onTerminalFailure !== undefined,
+                  });
+
+                  return {
+                    source: runParams.source,
+                    day: runParams.day,
+                    runId: runParams.runId,
+                    status: "published",
+                    accepted: 120,
+                    observed: 120,
+                    yards: 1,
+                  } satisfies SourceRunOutcome;
+                }),
+            },
+          ).pipe(
+            Effect.provide(envLayer),
+            Effect.provideService(Clock.Clock, clock),
+            Effect.map(summarizePassResult),
+          );
+        };
+
+        // 1. Before today's full URG crawl publishes, runDuePass refuses to run scoped pass.
+        const unpublishedPassResult = yield* executeQueuedPass({
+          day: DAY,
+          republish: true,
+          sources: ["urgiis"],
+          urgiisTenantCode: "tilghmans",
+        });
+
+        expect(unpublishedPassResult.dueCount).toBe(0);
+        expect(unpublishedPassResult.processedCount).toBe(0);
+        expect(capturedCalls).toHaveLength(0);
+
+        // 2. Once today's full URG crawl is published, enqueue via POST /run handler and execute via coordinator alarm.
+        yield* recordAttemptStart({
+          source: "urgiis",
+          day: DAY,
+          runId: "cf-urgiis-main-published",
+          startedAt: clockMs - 60_000,
+        });
+        yield* recordAttemptPublished({
+          source: "urgiis",
+          day: DAY,
+          runId: "cf-urgiis-main-published",
+          completedAt: clockMs - 30_000,
+        });
+
+        const { storage } = memoryPassStorage();
+
+        const coordinator = yield* createOperatorPassCoordinator({
+          storage,
+          now: () => Effect.succeed(clockMs),
+          runPass: (pass) => executeQueuedPass(pass),
+        });
+
+        const decoded = decodeRunRequest({
+          sources: ["urgiis"],
+          republish: true,
+          urgiisTenantCode: "tilghmans",
+        });
+
+        expect(Result.isSuccess(decoded)).toBe(true);
+
+        if (Result.isFailure(decoded)) return;
+
+        const httpRes = yield* handleOperatorRunRequest(decoded.success, DAY, {
+          isConfigured: true,
+          enabledSources: ["urgiis", "pyp"],
+          enqueue: (request) => coordinator.enqueue(request),
+          isSourcePublishedToday: (source, day) =>
+            listSourceDays(day).pipe(
+              Effect.provide(sharedDb),
+              Effect.map((rows) => rows.some((row) => row.source === source && row.published)),
+            ),
+        });
+
+        expect(httpRes.status).toBe(202);
+
+        yield* coordinator.alarm();
+
+        expect(capturedCalls).toHaveLength(1);
+        expect(capturedCalls[0]).toEqual({
+          source: "urgiis",
+          runId: expect.stringContaining("-retry-tilghmans"),
+          urgiisTenantCode: "tilghmans",
+          scopedYardCodes: tenantYardCodes("tilghmans"),
+          hasOnPublished: false,
+          hasOnProviderStatus: false,
+          hasOnTerminalFailure: false,
+        });
+        expect(progressScopes).toEqual(["urgiis:tilghmans"]);
+      }).pipe(Effect.scoped, Effect.provide(PgliteClient.layer({}))),
+    );
+  });
+
+  test("P2-3: preserves urgiisTenantCode across drain requeue, large-slot follow-up, and shared-group deferral", async () => {
+    // 1. Drain requeue preserves urgiisTenantCode.
+    {
+      let clockMs = DAY_START + 14 * 3600_000;
+      const { storage, getAlarm } = memoryPassStorage();
+      const seenTenants: Array<string | undefined> = [];
+      let calls = 0;
+
+      const coordinator = await Effect.runPromise(
+        createOperatorPassCoordinator({
+          storage,
+          now: () => Effect.succeed(clockMs),
+          runPass: (pass) =>
+            Effect.sync(() => {
+              calls += 1;
+              seenTenants.push(pass.urgiisTenantCode);
+
+              if (calls === 1) {
+                return {
+                  status: "ok" as const,
+                  dueCount: 1,
+                  processedCount: 1,
+                  drained: true,
+                  outcomes: [
+                    {
+                      source: "urgiis" as const,
+                      runId: "op-tilghmans-drained",
+                      status: "held" as const,
+                      error: CHECKPOINT_RESUME_ERROR,
+                    },
+                  ],
+                };
+              }
+
+              return {
+                status: "ok" as const,
+                dueCount: 1,
+                processedCount: 1,
+                outcomes: [
+                  {
+                    source: "urgiis" as const,
+                    runId: "op-tilghmans-after-drain",
+                    status: "published" as const,
+                    accepted: 200,
+                    yards: 1,
+                  },
+                ],
+              };
+            }),
+        }),
+      );
+
+      await Effect.runPromise(
+        coordinator.enqueue({
+          day: DAY,
+          sources: ["urgiis"],
+          republish: true,
+          urgiisTenantCode: "tilghmans",
+        }),
+      );
+
+      await Effect.runPromise(coordinator.alarm());
+      const afterDrain = await Effect.runPromise(coordinator.getStatus());
+      expect(afterDrain.queued).toHaveLength(1);
+      expect(afterDrain.queued[0]).toMatchObject({
         sources: ["urgiis"],
         republish: true,
-        urgiisTenantCode: "not-a-real-urg-yard",
-      }).pipe(Effect.result),
-    );
+        urgiisTenantCode: "tilghmans",
+      });
+      expect(getAlarm()).toBe(clockMs + CHECKPOINT_RESUME_DELAY_MS);
 
-    expect(Result.isFailure(unknownTenant)).toBe(true);
-    expect(enqueued).toHaveLength(0);
+      clockMs += CHECKPOINT_RESUME_DELAY_MS;
+      await Effect.runPromise(coordinator.alarm());
+      expect(seenTenants).toEqual(["tilghmans", "tilghmans"]);
+      expect((await Effect.runPromise(coordinator.getStatus())).queued).toHaveLength(0);
+    }
+
+    // 2. Large-slot follow-up preserves urgiisTenantCode (both waiting_large_slot with processedCount: 0 and follow-up with processedCount > 0).
+    {
+      let clockMs = DAY_START + 15 * 3600_000;
+      const { storage, getAlarm } = memoryPassStorage();
+      const seenTenants: Array<string | undefined> = [];
+      let calls = 0;
+
+      const coordinator = await Effect.runPromise(
+        createOperatorPassCoordinator({
+          storage,
+          now: () => Effect.succeed(clockMs),
+          runPass: (pass) =>
+            Effect.sync(() => {
+              calls += 1;
+              seenTenants.push(pass.urgiisTenantCode);
+
+              if (calls === 1) {
+                return {
+                  status: "ok" as const,
+                  dueCount: 1,
+                  processedCount: 0,
+                  heldLargeSources: ["urgiis" as const],
+                  outcomes: [
+                    {
+                      source: "urgiis" as const,
+                      runId: "op-fitz-held-slot-1",
+                      status: "held" as const,
+                      error: "Held: all 2 large container slots are busy.",
+                    },
+                  ],
+                };
+              }
+
+              if (calls === 2) {
+                return {
+                  status: "ok" as const,
+                  dueCount: 2,
+                  processedCount: 1,
+                  heldLargeSources: ["urgiis" as const],
+                  outcomes: [
+                    {
+                      source: "urgiis" as const,
+                      runId: "op-fitz-held-slot-2",
+                      status: "held" as const,
+                      error: "Held: all 2 large container slots are busy.",
+                    },
+                  ],
+                };
+              }
+
+              return {
+                status: "ok" as const,
+                dueCount: 1,
+                processedCount: 1,
+                outcomes: [
+                  {
+                    source: "urgiis" as const,
+                    runId: "op-fitz-slot-free",
+                    status: "published" as const,
+                    accepted: 192,
+                    yards: 1,
+                  },
+                ],
+              };
+            }),
+        }),
+      );
+
+      await Effect.runPromise(
+        coordinator.enqueue({
+          day: DAY,
+          sources: ["urgiis"],
+          republish: true,
+          urgiisTenantCode: "fitz",
+        }),
+      );
+
+      // First run: processedCount === 0 -> waiting_large_slot keeps urgiisTenantCode.
+      await Effect.runPromise(coordinator.alarm());
+      const afterWait = await Effect.runPromise(coordinator.getStatus());
+      expect(afterWait.queued[0]).toMatchObject({
+        status: "waiting_large_slot",
+        sources: ["urgiis"],
+        urgiisTenantCode: "fitz",
+      });
+      expect(getAlarm()).toBe(clockMs + HELD_LARGE_SLOT_RETRY_DELAY_MS);
+
+      // Second run: processedCount > 0 -> follow-up waiting_large_slot keeps urgiisTenantCode.
+      clockMs += HELD_LARGE_SLOT_RETRY_DELAY_MS;
+      await Effect.runPromise(coordinator.alarm());
+      const afterFollowUp = await Effect.runPromise(coordinator.getStatus());
+      expect(afterFollowUp.queued[0]).toMatchObject({
+        status: "waiting_large_slot",
+        sources: ["urgiis"],
+        urgiisTenantCode: "fitz",
+      });
+
+      // Third run: slot frees -> publishes with urgiisTenantCode intact.
+      clockMs += HELD_LARGE_SLOT_RETRY_DELAY_MS;
+      await Effect.runPromise(coordinator.alarm());
+      expect(seenTenants).toEqual(["fitz", "fitz", "fitz"]);
+      expect((await Effect.runPromise(coordinator.getStatus())).queued).toHaveLength(0);
+    }
+
+    // 3. Shared-group deferral requeues urgiisTenantCode after 5m without false completed entry, then publishes.
+    {
+      let clockMs = DAY_START + 16 * 3600_000;
+      const { storage, getAlarm } = memoryPassStorage();
+      const seenTenants: Array<string | undefined> = [];
+      let calls = 0;
+
+      const coordinator = await Effect.runPromise(
+        createOperatorPassCoordinator({
+          storage,
+          now: () => Effect.succeed(clockMs),
+          runPass: (pass) =>
+            Effect.sync(() => {
+              calls += 1;
+              seenTenants.push(pass.urgiisTenantCode);
+
+              if (calls === 1) {
+                return {
+                  status: "ok" as const,
+                  dueCount: 0,
+                  processedCount: 0,
+                  sharedGroupDeferred: true,
+                  outcomes: [],
+                };
+              }
+
+              return {
+                status: "ok" as const,
+                dueCount: 1,
+                processedCount: 1,
+                outcomes: [
+                  {
+                    source: "urgiis" as const,
+                    runId: "op-tilghmans-after-defer",
+                    status: "published" as const,
+                    accepted: 3422,
+                    yards: 1,
+                  },
+                ],
+              };
+            }),
+        }),
+      );
+
+      await Effect.runPromise(
+        coordinator.enqueue({
+          day: DAY,
+          sources: ["urgiis"],
+          republish: true,
+          urgiisTenantCode: "tilghmans",
+        }),
+      );
+
+      await Effect.runPromise(coordinator.alarm());
+      const afterDefer = await Effect.runPromise(coordinator.getStatus());
+      expect(afterDefer.recent).toHaveLength(0);
+      expect(afterDefer.queued).toHaveLength(1);
+      expect(afterDefer.queued[0]).toMatchObject({
+        sources: ["urgiis"],
+        republish: true,
+        urgiisTenantCode: "tilghmans",
+        notBefore: clockMs + URGIIS_SHARED_GROUP_DEFER_DELAY_MS,
+      });
+      expect(getAlarm()).toBe(clockMs + URGIIS_SHARED_GROUP_DEFER_DELAY_MS);
+
+      clockMs += URGIIS_SHARED_GROUP_DEFER_DELAY_MS;
+      await Effect.runPromise(coordinator.alarm());
+      expect(seenTenants).toEqual(["tilghmans", "tilghmans"]);
+      const finalStatus = await Effect.runPromise(coordinator.getStatus());
+      expect(finalStatus.queued).toHaveLength(0);
+      expect(finalStatus.recent[0]).toMatchObject({
+        status: "completed",
+        urgiisTenantCode: "tilghmans",
+      });
+    }
   });
 });
