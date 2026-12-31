@@ -19,7 +19,8 @@ import { parseWpInventoryTable } from "../platforms/wp-inventory.ts";
 
 const ORIGIN = "https://rightwayautorecycling.com";
 const INVENTORY_URL = `${ORIGIN}/vehicle-search/`;
-const SCRIPT_PATH = "/wp-content/plugins/wp-inventory-manager/js/wpinventory.js?ver=2.5.12";
+const SCRIPT_PATHNAME = "/wp-content/plugins/wp-inventory-manager/js/wpinventory.js";
+const SCRIPT_VER_RE = /^[a-z0-9._-]{1,64}$/iu;
 
 const RIGHTWAY_ENTITIES = new Map<string, string>([
   ["amp", "&"],
@@ -111,7 +112,61 @@ function verifyPaginationScript(raw: string): void {
   }
 }
 
-function parseCatalog(raw: string, pricesUrl: string | null): readonly RightwayRow[] {
+interface ParsedCatalog {
+  readonly rows: readonly RightwayRow[];
+  readonly scriptUrl: string;
+}
+
+function extractPaginationScriptUrl(raw: string): string {
+  const scripts = [
+    ...raw.replace(/<!--[\s\S]*?-->/gu, "").matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/giu),
+  ];
+
+  const invScripts = scripts.filter(
+    (s) => wpHtmlAttribute(s[1] ?? "", "id") === "wpinventory-common-js",
+  );
+
+  const hasInlinePaginationScript = scripts.some(
+    (s) =>
+      wpHtmlAttribute(s[1] ?? "", "src") === null &&
+      /\b(?:DataTable|dataTable|serverSide)\b|wpinventory_loop/u.test(s[2] ?? ""),
+  );
+
+  const invScript = invScripts[0];
+  const rawSrc = invScript !== undefined ? wpHtmlAttribute(invScript[1] ?? "", "src") : null;
+  const inlineBody = invScript?.[2]?.trim() ?? "";
+
+  const scriptUrl =
+    rawSrc !== null && rawSrc.trim().length > 0
+      ? URL.parse(decodeWpEntities(rawSrc.trim(), strictOpts))
+      : null;
+
+  const ver = scriptUrl?.searchParams.get("ver") ?? null;
+
+  const validQuery =
+    scriptUrl !== null &&
+    (scriptUrl.searchParams.size === 0 ||
+      (scriptUrl.searchParams.size === 1 && ver !== null && SCRIPT_VER_RE.test(ver)));
+
+  if (
+    invScripts.length !== 1 ||
+    inlineBody.length > 0 ||
+    hasInlinePaginationScript ||
+    scriptUrl === null ||
+    scriptUrl.origin !== ORIGIN ||
+    scriptUrl.username.length > 0 ||
+    scriptUrl.password.length > 0 ||
+    scriptUrl.hash.length > 0 ||
+    scriptUrl.pathname !== SCRIPT_PATHNAME ||
+    !validQuery
+  ) {
+    throw new Error("Rightway inline pagination contract changed.");
+  }
+
+  return scriptUrl.href;
+}
+
+function parseCatalog(raw: string, pricesUrl: string | null): ParsedCatalog {
   const html = assertCompleteWpHtml(raw, "Rightway catalog");
   const plain = wpText(html, strictOpts);
 
@@ -146,25 +201,7 @@ function parseCatalog(raw: string, pricesUrl: string | null): readonly RightwayR
     }
   }
 
-  const scripts = [
-    ...raw.replace(/<!--[\s\S]*?-->/gu, "").matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/giu),
-  ];
-
-  const invScripts = scripts.filter(
-    (s) => wpHtmlAttribute(s[1] ?? "", "id") === "wpinventory-common-js",
-  );
-
-  if (
-    invScripts.length !== 1 ||
-    wpHtmlAttribute(invScripts[0]?.[1] ?? "", "src") !== `${ORIGIN}${SCRIPT_PATH}` ||
-    scripts.some(
-      (s) =>
-        wpHtmlAttribute(s[1] ?? "", "src") === null &&
-        /\b(?:DataTable|dataTable|serverSide)\b|wpinventory_loop/u.test(s[2] ?? ""),
-    )
-  ) {
-    throw new Error("Rightway inline pagination contract changed.");
-  }
+  const scriptUrl = extractPaginationScriptUrl(raw);
 
   const tableRows = parseWpInventoryTable(html, {
     label: "Rightway",
@@ -181,7 +218,7 @@ function parseCatalog(raw: string, pricesUrl: string | null): readonly RightwayR
   const seenStocks = new Set<string>();
   const seenUrls = new Set<string>();
 
-  return tableRows.map((tr): RightwayRow => {
+  const rows = tableRows.map((tr): RightwayRow => {
     const year = tr.cells[1] ?? "";
     const stock = tr.cells[4] ?? "";
     const vinRaw = tr.cells[6] ?? "";
@@ -214,12 +251,14 @@ function parseCatalog(raw: string, pricesUrl: string | null): readonly RightwayR
       pricesUrl,
     };
   });
+
+  return { rows, scriptUrl };
 }
 
-const scriptRequest = (): PageRequest => ({
+const scriptRequest = (url: string): PageRequest => ({
   key: "rightway:script",
   kind: "config-guard",
-  url: `${ORIGIN}${SCRIPT_PATH}`,
+  url,
   expectedMime: "text/html",
   allowedContentTypes: ["application/javascript", "text/javascript"],
   followRedirects: false,
@@ -265,7 +304,7 @@ export const RIGHTWAY_SOURCE: SourceDefinition<RightwayRow, RightwayState> = {
       const { pricesUrl } = verifyOwnerPage(body.body);
 
       return {
-        next: [scriptRequest()],
+        next: [catalogRequest()],
         state: { pricesUrl },
       };
     }
@@ -273,12 +312,13 @@ export const RIGHTWAY_SOURCE: SourceDefinition<RightwayRow, RightwayState> = {
     if (page.kind === "config-guard") {
       verifyPaginationScript(body.body);
 
-      return { next: [catalogRequest()] };
+      return {};
     }
 
-    const rows = parseCatalog(body.body, ctx.state.pricesUrl);
+    const { rows, scriptUrl } = parseCatalog(body.body, ctx.state.pricesUrl);
 
     return {
+      next: [scriptRequest(scriptUrl)],
       cars: rows.map((row) => ({
         yardCode: YARD.code,
         identityKey: row.nativeUrl,
