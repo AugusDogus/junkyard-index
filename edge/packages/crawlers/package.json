@@ -144,7 +144,8 @@
     "./sources/lonestarimports": "./src/sources/lonestarimports.ts",
     "./sources/jacksused": "./src/sources/jacksused.ts",
     "./sources/tearapart": "./src/sources/tearapart.ts",
-    "./sources/autorecycler": "./src/sources/autorecycler.ts"
+    "./sources/autorecycler": "./src/sources/autorecycler.ts",
+    "./sources/acepickapart": "./src/sources/acepickapart.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
