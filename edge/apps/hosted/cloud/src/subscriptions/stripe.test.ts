@@ -255,6 +255,8 @@ test("verifyStripeEvent extracts non-PII billing.stripe_alert payloads and prese
         eventType: "invoice.payment_failed",
         objectId: "in_1",
         customerId: "cus_1",
+        chargeId: null,
+        paymentIntentId: null,
         amountCents: 700,
         currency: "usd",
         status: "open",
@@ -263,12 +265,14 @@ test("verifyStripeEvent extracts non-PII billing.stripe_alert payloads and prese
     },
   });
 
-  // Dispute with no customer field and PII in evidence decodes safely with zero PII.
+  // Dispute with charge/payment_intent and PII in evidence decodes safely with zero PII.
   const dispute = await verifyObject({
     id: "evt_dp_1",
     type: "charge.dispute.created",
     object: {
       id: "dp_1",
+      charge: "ch_dp_1",
+      payment_intent: "pi_dp_1",
       amount: 6000,
       currency: "usd",
       status: "needs_response",
@@ -287,11 +291,14 @@ test("verifyStripeEvent extracts non-PII billing.stripe_alert payloads and prese
       event: "billing.stripe_alert",
       key: "evt_dp_1",
       data: {
-        summary: "Stripe dispute created: $60.00 (dp_1, status needs_response, reason fraudulent)",
+        summary:
+          "Stripe dispute created: $60.00 (dp_1, charge ch_dp_1, payment_intent pi_dp_1, status needs_response, reason fraudulent)",
         eventId: "evt_dp_1",
         eventType: "charge.dispute.created",
         objectId: "dp_1",
         customerId: null,
+        chargeId: "ch_dp_1",
+        paymentIntentId: "pi_dp_1",
         amountCents: 6000,
         currency: "usd",
         status: "needs_response",
@@ -318,6 +325,8 @@ test("verifyStripeEvent extracts non-PII billing.stripe_alert payloads and prese
         eventType: "charge.dispute.updated",
         objectId: "dp_1",
         customerId: null,
+        chargeId: null,
+        paymentIntentId: null,
         amountCents: null,
         currency: null,
         status: null,
@@ -326,12 +335,14 @@ test("verifyStripeEvent extracts non-PII billing.stripe_alert payloads and prese
     },
   });
 
-  // Refund updated and bounty escrow tagging.
+  // Refund updated includes charge/payment_intent and bounty escrow tagging without "total refunded".
   const bountyRefund = await verifyObject({
     id: "evt_ref_bounty",
     type: "charge.refund.updated",
     object: {
       id: "re_bounty_1",
+      charge: "ch_bounty_1",
+      payment_intent: "pi_bounty_1",
       amount: 8500,
       currency: "usd",
       status: "failed",
@@ -348,11 +359,13 @@ test("verifyStripeEvent extracts non-PII billing.stripe_alert payloads and prese
       key: "evt_ref_bounty",
       data: {
         summary:
-          "Stripe refund updated [bounty]: $85.00 (re_bounty_1, status failed, reason expired_or_canceled_card)",
+          "Stripe refund updated [bounty]: $85.00 (re_bounty_1, charge ch_bounty_1, payment_intent pi_bounty_1, status failed, reason expired_or_canceled_card)",
         eventId: "evt_ref_bounty",
         eventType: "charge.refund.updated",
         objectId: "re_bounty_1",
         customerId: null,
+        chargeId: "ch_bounty_1",
+        paymentIntentId: "pi_bounty_1",
         amountCents: 8500,
         currency: "usd",
         status: "failed",
@@ -361,11 +374,12 @@ test("verifyStripeEvent extracts non-PII billing.stripe_alert payloads and prese
     },
   });
 
-  // Partial charge refund tagged via bounty transfer_group and fallback key when event.id is absent.
+  // Partial charge refund labels cumulative total refunded, tags bounty transfer_group, and uses fallback key.
   const partialBountyChargeRefund = await verifyObject({
     type: "charge.refunded",
     object: {
       id: "ch_bounty_1",
+      payment_intent: "pi_bounty_2",
       amount: 8500,
       amount_refunded: 2500,
       currency: "usd",
@@ -382,11 +396,13 @@ test("verifyStripeEvent extracts non-PII billing.stripe_alert payloads and prese
       key: "charge.refunded:ch_bounty_1",
       data: {
         summary:
-          "Stripe charge refunded [bounty]: $25.00 (ch_bounty_1, status succeeded, reason partial_refund)",
+          "Stripe charge refunded [bounty]: $25.00 total refunded (ch_bounty_1, payment_intent pi_bounty_2, status succeeded, reason partial_refund)",
         eventId: "unknown",
         eventType: "charge.refunded",
         objectId: "ch_bounty_1",
         customerId: null,
+        chargeId: null,
+        paymentIntentId: "pi_bounty_2",
         amountCents: 2500,
         currency: "usd",
         status: "succeeded",
@@ -394,6 +410,109 @@ test("verifyStripeEvent extracts non-PII billing.stripe_alert payloads and prese
       },
     },
   });
+
+  // Expanded charge/payment_intent/customer objects extract only validated IDs and drop embedded PII.
+  const expandedFraudWarning = await verifyObject({
+    id: "evt_efw_exp",
+    type: "radar.early_fraud_warning.created",
+    object: {
+      id: "issfr_exp_1",
+      charge: { id: "ch_exp_1", receipt_email: "alice@example.invalid" },
+      payment_intent: { id: "pi_exp_1", description: "Alice Example" },
+      fraud_type: "made_with_stolen_card",
+      actionable: true,
+    },
+  });
+
+  expect(expandedFraudWarning).toEqual({
+    syncCustomerId: null,
+    alert: {
+      event: "billing.stripe_alert",
+      key: "evt_efw_exp",
+      data: {
+        summary:
+          "Stripe early fraud warning (issfr_exp_1, charge ch_exp_1, payment_intent pi_exp_1, status actionable, reason made_with_stolen_card)",
+        eventId: "evt_efw_exp",
+        eventType: "radar.early_fraud_warning.created",
+        objectId: "issfr_exp_1",
+        customerId: null,
+        chargeId: "ch_exp_1",
+        paymentIntentId: "pi_exp_1",
+        amountCents: null,
+        currency: null,
+        status: "actionable",
+        reason: "made_with_stolen_card",
+      },
+    },
+  });
+
+  // charge.failed extracts failure_code as reason and ignores dead jyi_flow metadata without jyi_bounty_id.
+  const failedCharge = await verifyObject({
+    id: "evt_ch_fail_1",
+    type: "charge.failed",
+    object: {
+      id: "ch_fail_1",
+      customer: { id: "cus_exp_1", email: "alice@example.invalid" },
+      amount: 700,
+      currency: "usd",
+      status: "failed",
+      failure_code: "card_declined",
+      metadata: { jyi_flow: "bounty_escrow" },
+    },
+  });
+
+  expect(failedCharge).toEqual({
+    syncCustomerId: null,
+    alert: {
+      event: "billing.stripe_alert",
+      key: "evt_ch_fail_1",
+      data: {
+        summary:
+          "Stripe charge failed: $7.00 (ch_fail_1, customer cus_exp_1, status failed, reason card_declined)",
+        eventId: "evt_ch_fail_1",
+        eventType: "charge.failed",
+        objectId: "ch_fail_1",
+        customerId: "cus_exp_1",
+        chargeId: null,
+        paymentIntentId: null,
+        amountCents: 700,
+        currency: "usd",
+        status: "failed",
+        reason: "card_declined",
+      },
+    },
+  });
+
+  // SafeToken filtering rejects free text and email addresses in failure_code, reason, and status.
+  const unsafeDispute = await verifyObject({
+    id: "evt_dp_unsafe",
+    type: "charge.dispute.created",
+    object: {
+      id: "dp_unsafe",
+      status: "needs response alice@example.invalid",
+      reason: "customer wrote alice@example.invalid",
+    },
+  });
+
+  expect(unsafeDispute.alert?.data.status).toBeNull();
+  expect(unsafeDispute.alert?.data.reason).toBeNull();
+  expect(JSON.stringify(unsafeDispute)).not.toContain("alice@example.invalid");
+
+  const unsafeChargeFail = await verifyObject({
+    id: "evt_ch_unsafe",
+    type: "charge.failed",
+    object: {
+      id: "ch_unsafe",
+      status: "failed for alice@example.invalid",
+      failure_code: "declined alice@example.invalid",
+      reason: "card declined by bank",
+    },
+  });
+
+  expect(unsafeChargeFail.alert?.data.reason).toBeNull();
+  expect(unsafeChargeFail.alert?.data.status).toBe("failed");
+  expect(JSON.stringify(unsafeChargeFail)).not.toContain("alice@example.invalid");
+  expect(JSON.stringify(unsafeChargeFail)).not.toContain("declined");
 
   // Existing sync-only events do not emit alerts.
   for (const type of [

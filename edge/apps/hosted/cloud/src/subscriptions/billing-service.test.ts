@@ -144,6 +144,8 @@ const OpsAlertEnvelope = Schema.Struct({
     eventType: Schema.NonEmptyString,
     objectId: Schema.NonEmptyString,
     customerId: Schema.NullOr(Schema.String),
+    chargeId: Schema.NullOr(Schema.String),
+    paymentIntentId: Schema.NullOr(Schema.String),
     amountCents: Schema.NullOr(Schema.Int),
     currency: Schema.NullOr(Schema.String),
     status: Schema.NullOr(Schema.String),
@@ -182,10 +184,14 @@ const signedStripeRequest = (
 test("receiveStripeWebhook preserves sync and rejections while emitting non-PII billing.stripe_alert fail-open", async () => {
   const stripeCalls: string[] = [];
   const rawOpsBodies: string[] = [];
+  const callOrder: string[] = [];
   let subscriptionStatus = "active";
-  let failOpsWebhook = false;
+  let opsWebhookMode: "ok" | "throw" | "http500" = "ok";
+  let readCustomerOverview: (() => Promise<string | null>) | null = null;
+  let overviewWhenOpsWebhookRan: string | null = null;
 
   const stripeTransport: StripeBilling["transport"] = async (url) => {
+    callOrder.push("stripe:sync");
     stripeCalls.push(url.pathname + url.search);
 
     return Response.json({
@@ -207,7 +213,15 @@ test("receiveStripeWebhook preserves sync and rejections while emitting non-PII 
 
   const opsWebhookTransport: typeof fetch = Object.assign(
     async (_input: RequestInfo | URL, init?: RequestInit) => {
-      if (failOpsWebhook) throw new Error("ops relay unavailable");
+      callOrder.push("ops:webhook");
+
+      if (readCustomerOverview && overviewWhenOpsWebhookRan === null) {
+        overviewWhenOpsWebhookRan = await readCustomerOverview();
+      }
+
+      if (opsWebhookMode === "throw") throw new Error("ops relay unavailable");
+
+      if (opsWebhookMode === "http500") return new Response("relay error", { status: 500 });
 
       rawOpsBodies.push(Schema.is(Schema.String)(init?.body) ? init.body : "");
 
@@ -228,6 +242,16 @@ test("receiveStripeWebhook preserves sync and rejections while emitting non-PII 
           VALUES ('u-1', 'Fixture User', 'fixture@example.invalid')`;
         yield* sql`INSERT INTO billing.stripe_customer(user_id, customer_id, live)
           VALUES ('u-1', 'cus_1', true)`;
+
+        readCustomerOverview = async () => {
+          const rows = await Effect.runPromise(
+            sql<{
+              overview: string;
+            }>`SELECT overview FROM billing.stripe_customer WHERE customer_id = 'cus_1'`,
+          );
+
+          return rows[0]?.overview ?? null;
+        };
 
         const deliver = (
           payload: string,
@@ -315,8 +339,9 @@ test("receiveStripeWebhook preserves sync and rejections while emitting non-PII 
         expect(stripeCalls).toHaveLength(3);
         expect(rawOpsBodies).toEqual([]);
 
-        // invoice.payment_failed runs BOTH syncStripeCustomer AND emits billing.stripe_alert.
+        // invoice.payment_failed completes syncStripeCustomer BEFORE invoking emitOpsWebhook.
         subscriptionStatus = "past_due";
+        callOrder.length = 0;
 
         expect(
           yield* deliver(
@@ -342,17 +367,38 @@ test("receiveStripeWebhook preserves sync and rejections while emitting non-PII 
           ),
         ).toBe(204);
 
+        expect(callOrder).toEqual(["stripe:sync", "ops:webhook"]);
+        expect(overviewWhenOpsWebhookRan).toBe("needs_attention");
         expect(stripeCalls).toHaveLength(4);
-        expect(
-          yield* sql<{
-            overview: string;
-          }>`SELECT overview FROM billing.stripe_customer WHERE customer_id = 'cus_1'`,
-        ).toEqual([{ overview: "needs_attention" }]);
         expect(rawOpsBodies).toHaveLength(1);
 
-        // invoice.payment_failed still returns 204 and syncs even if ops webhook transport fails.
+        // invoice.payment_failed with customer: null skips sync and still emits alert with customerId: null.
+        expect(
+          yield* deliver(
+            JSON.stringify({
+              id: "evt_inv_failed_null_customer",
+              livemode: true,
+              type: "invoice.payment_failed",
+              data: {
+                object: {
+                  id: "in_fail_null",
+                  customer: null,
+                  amount_due: 700,
+                  currency: "usd",
+                  status: "open",
+                  billing_reason: "manual",
+                },
+              },
+            }),
+          ),
+        ).toBe(204);
+
+        expect(stripeCalls).toHaveLength(4);
+        expect(rawOpsBodies).toHaveLength(2);
+
+        // invoice.payment_failed still returns 204 and syncs on ops webhook transport throw and HTTP 500.
         subscriptionStatus = "active";
-        failOpsWebhook = true;
+        opsWebhookMode = "throw";
 
         expect(
           yield* deliver(
@@ -380,7 +426,37 @@ test("receiveStripeWebhook preserves sync and rejections while emitting non-PII 
             overview: string;
           }>`SELECT overview FROM billing.stripe_customer WHERE customer_id = 'cus_1'`,
         ).toEqual([{ overview: "active-full" }]);
-        failOpsWebhook = false;
+
+        subscriptionStatus = "past_due";
+        opsWebhookMode = "http500";
+
+        expect(
+          yield* deliver(
+            JSON.stringify({
+              id: "evt_inv_failed_http500",
+              livemode: true,
+              type: "invoice.payment_failed",
+              data: {
+                object: {
+                  id: "in_fail_500",
+                  customer: "cus_1",
+                  amount_due: 700,
+                  currency: "usd",
+                  status: "open",
+                  billing_reason: "subscription_cycle",
+                },
+              },
+            }),
+          ),
+        ).toBe(204);
+
+        expect(stripeCalls).toHaveLength(6);
+        expect(
+          yield* sql<{
+            overview: string;
+          }>`SELECT overview FROM billing.stripe_customer WHERE customer_id = 'cus_1'`,
+        ).toEqual([{ overview: "needs_attention" }]);
+        opsWebhookMode = "ok";
 
         // Alert-only events emit billing.stripe_alert with zero PII and never call syncStripeCustomer.
         const alertOnlyEvents = [
@@ -389,6 +465,8 @@ test("receiveStripeWebhook preserves sync and rejections while emitting non-PII 
             type: "charge.dispute.created",
             object: {
               id: "dp_1",
+              charge: "ch_dp_1",
+              payment_intent: "pi_dp_1",
               amount: 700,
               currency: "usd",
               status: "needs_response",
@@ -405,6 +483,8 @@ test("receiveStripeWebhook preserves sync and rejections while emitting non-PII 
             type: "charge.dispute.funds_withdrawn",
             object: {
               id: "dp_1",
+              charge: "ch_dp_1",
+              payment_intent: "pi_dp_1",
               amount: 700,
               currency: "usd",
               status: "under_review",
@@ -416,6 +496,8 @@ test("receiveStripeWebhook preserves sync and rejections while emitting non-PII 
             type: "charge.dispute.closed",
             object: {
               id: "dp_1",
+              charge: "ch_dp_1",
+              payment_intent: "pi_dp_1",
               amount: 700,
               currency: "usd",
               status: "won",
@@ -428,6 +510,7 @@ test("receiveStripeWebhook preserves sync and rejections while emitting non-PII 
             object: {
               id: "ch_ref_1",
               customer: "cus_1",
+              payment_intent: "pi_ref_1",
               amount: 700,
               amount_refunded: 700,
               currency: "usd",
@@ -448,6 +531,8 @@ test("receiveStripeWebhook preserves sync and rejections while emitting non-PII 
             type: "refund.failed",
             object: {
               id: "re_fail_1",
+              charge: "ch_ref_1",
+              payment_intent: "pi_ref_1",
               amount: 700,
               currency: "usd",
               status: "failed",
@@ -460,7 +545,7 @@ test("receiveStripeWebhook preserves sync and rejections while emitting non-PII 
             type: "charge.failed",
             object: {
               id: "ch_fail_1",
-              customer: "cus_1",
+              customer: { id: "cus_1", email: "secret-buyer@example.invalid" },
               amount: 700,
               currency: "usd",
               status: "failed",
@@ -480,7 +565,8 @@ test("receiveStripeWebhook preserves sync and rejections while emitting non-PII 
             type: "radar.early_fraud_warning.created",
             object: {
               id: "issfr_1",
-              charge: "ch_1",
+              charge: { id: "ch_1", receipt_email: "secret-buyer@example.invalid" },
+              payment_intent: { id: "pi_efw_1" },
               fraud_type: "made_with_stolen_card",
               actionable: true,
             },
@@ -500,9 +586,9 @@ test("receiveStripeWebhook preserves sync and rejections while emitting non-PII 
           expect(status).toBe(204);
         }
 
-        // Still 5 Stripe API calls: alert-only events never triggered syncStripeCustomer.
-        expect(stripeCalls).toHaveLength(5);
-        expect(rawOpsBodies).toHaveLength(1 + alertOnlyEvents.length);
+        // Still 6 Stripe API calls: alert-only events never triggered syncStripeCustomer.
+        expect(stripeCalls).toHaveLength(6);
+        expect(rawOpsBodies).toHaveLength(2 + alertOnlyEvents.length);
 
         const parsedAlerts = rawOpsBodies.map((raw) => {
           for (const forbidden of [
@@ -523,6 +609,7 @@ test("receiveStripeWebhook preserves sync and rejections while emitting non-PII 
 
         expect(parsedAlerts.map((a) => a.data.eventType)).toEqual([
           "invoice.payment_failed",
+          "invoice.payment_failed",
           "charge.dispute.created",
           "charge.dispute.funds_withdrawn",
           "charge.dispute.closed",
@@ -532,16 +619,45 @@ test("receiveStripeWebhook preserves sync and rejections while emitting non-PII 
           "radar.early_fraud_warning.created",
         ]);
 
-        expect(parsedAlerts[1]?.data.customerId).toBeNull();
+        expect(parsedAlerts[1]?.data).toMatchObject({
+          eventType: "invoice.payment_failed",
+          objectId: "in_fail_null",
+          customerId: null,
+          reason: "manual",
+        });
+
+        expect(parsedAlerts[2]?.data).toMatchObject({
+          eventType: "charge.dispute.created",
+          customerId: null,
+          chargeId: "ch_dp_1",
+          paymentIntentId: "pi_dp_1",
+        });
+        expect(parsedAlerts[2]?.data.summary).toContain("charge ch_dp_1");
+        expect(parsedAlerts[2]?.data.summary).toContain("payment_intent pi_dp_1");
+
+        expect(parsedAlerts[5]?.data.summary).toContain("$7.00 total refunded");
+
         expect(parsedAlerts[7]?.data).toMatchObject({
+          eventType: "charge.failed",
+          objectId: "ch_fail_1",
+          customerId: "cus_1",
+          status: "failed",
+          reason: "card_declined",
+        });
+
+        expect(parsedAlerts[8]?.data).toMatchObject({
           eventType: "radar.early_fraud_warning.created",
           objectId: "issfr_1",
           customerId: null,
+          chargeId: "ch_1",
+          paymentIntentId: "pi_efw_1",
           amountCents: null,
           currency: null,
           status: "actionable",
           reason: "made_with_stolen_card",
         });
+        expect(parsedAlerts[8]?.data.summary).toContain("charge ch_1");
+        expect(parsedAlerts[8]?.data.summary).toContain("payment_intent pi_efw_1");
       }).pipe(
         Effect.provide(PgliteClient.layer({})),
         Effect.provide(
@@ -551,6 +667,97 @@ test("receiveStripeWebhook preserves sync and rejections while emitting non-PII 
               JUNKYARD_STRIPE_BILLING: webhookStripeConfig,
               JUNKYARD_OPS_WEBHOOK_URL: "https://relay.t3.codes/webhooks/test-stripe",
               JUNKYARD_OPS_WEBHOOK_SECRET: "test-ops-secret",
+            }),
+          ),
+        ),
+      ),
+    ),
+  );
+}, 15000);
+
+test("receiveStripeWebhook succeeds without calling ops transport when ops webhook is unconfigured", async () => {
+  let stripeCalls = 0;
+  let opsCalls = 0;
+
+  const stripeTransport: StripeBilling["transport"] = async () => {
+    stripeCalls += 1;
+
+    return Response.json({
+      has_more: false,
+      data: [
+        {
+          id: "sub_1",
+          customer: "cus_1",
+          status: "past_due",
+          cancel_at_period_end: false,
+          items: {
+            has_more: false,
+            data: [{ price: { id: "price_fm" }, current_period_end: 2100000000 }],
+          },
+        },
+      ],
+    });
+  };
+
+  const opsWebhookTransport: typeof fetch = Object.assign(
+    async () => {
+      opsCalls += 1;
+
+      return new Response("unexpected", { status: 500 });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* createAuth;
+        yield* createAlertPreferences;
+        yield* sql`CREATE SCHEMA billing`;
+        yield* createStripeBilling;
+        yield* sql`INSERT INTO auth."user"(id, name, email)
+          VALUES ('u-1', 'Fixture User', 'fixture@example.invalid')`;
+        yield* sql`INSERT INTO billing.stripe_customer(user_id, customer_id, live)
+          VALUES ('u-1', 'cus_1', true)`;
+
+        const deliver = (payload: string) => {
+          const { body, signature } = signedStripeRequest(payload);
+
+          return receiveStripeWebhook(body, signature, { stripeTransport, opsWebhookTransport });
+        };
+
+        expect(
+          yield* deliver(
+            JSON.stringify({
+              id: "evt_unconf_inv",
+              livemode: true,
+              type: "invoice.payment_failed",
+              data: { object: { id: "in_1", customer: "cus_1", amount_due: 700, currency: "usd" } },
+            }),
+          ),
+        ).toBe(204);
+
+        expect(
+          yield* deliver(
+            JSON.stringify({
+              id: "evt_unconf_dp",
+              livemode: true,
+              type: "charge.dispute.created",
+              data: { object: { id: "dp_1", charge: "ch_1", amount: 700, currency: "usd" } },
+            }),
+          ),
+        ).toBe(204);
+
+        expect(stripeCalls).toBe(1);
+        expect(opsCalls).toBe(0);
+      }).pipe(
+        Effect.provide(PgliteClient.layer({})),
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromUnknown({
+              JUNKYARD_PRODUCTION_WRITES: "true",
+              JUNKYARD_STRIPE_BILLING: webhookStripeConfig,
             }),
           ),
         ),
