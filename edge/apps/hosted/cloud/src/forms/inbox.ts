@@ -77,7 +77,7 @@ export const receiveContact = Effect.fnUntraced(function* (
               { label: "Name", value: input.name },
               { label: "Email", value: input.email },
             ]),
-            neutralCalloutBlock(input.message, { label: "Message", preWrap: true }),
+            neutralCalloutBlock(input.message, { label: "Message" }),
           ],
           footer: [
             {

@@ -14,9 +14,6 @@ import {
   mutedCenterTemplate,
   mutedLeftTemplate,
   neutralCalloutTemplate,
-  neutralLabeledPreCalloutTemplate,
-  neutralPreCalloutTemplate,
-  paragraphLastTemplate,
   paragraphTemplate,
   searchHeaderTemplate,
   shellTemplate,
@@ -66,7 +63,7 @@ export interface VehicleCardData {
   readonly stockLine?: string | undefined;
   readonly lastCheckedLine?: string | undefined;
   readonly explanation?: string | undefined;
-  readonly identifier?: { readonly label: string; readonly value: string } | undefined;
+  readonly identifier?: { readonly label?: string | undefined; readonly value: string } | undefined;
   readonly actionLink?: { readonly label: string; readonly href: string } | undefined;
 }
 
@@ -125,11 +122,8 @@ function renderInline(segments: readonly InlineSegment[]): string {
   return out;
 }
 
-export function paragraphBlock(
-  segments: readonly InlineSegment[],
-  options?: { readonly last?: boolean | undefined },
-): EmailFragment {
-  const [before, after] = options?.last ? paragraphLastTemplate : paragraphTemplate;
+export function paragraphBlock(segments: readonly InlineSegment[]): EmailFragment {
+  const [before, after] = paragraphTemplate;
 
   return fragment(before + renderInline(segments) + after);
 }
@@ -180,19 +174,13 @@ export function warningCalloutBlock(text: string): EmailFragment {
 
 export function neutralCalloutBlock(
   text: string,
-  options?: { readonly label?: string | undefined; readonly preWrap?: boolean | undefined },
+  options: { readonly label: string },
 ): EmailFragment {
-  if (options?.label) {
-    const [beforeLabel, beforeContent, after] = neutralLabeledPreCalloutTemplate;
+  const [beforeLabel, beforeContent, after] = neutralCalloutTemplate;
 
-    return fragment(
-      beforeLabel + escapeHtml(options.label) + beforeContent + escapeHtml(text) + after,
-    );
-  }
-
-  const [before, after] = options?.preWrap ? neutralPreCalloutTemplate : neutralCalloutTemplate;
-
-  return fragment(before + escapeHtml(text) + after);
+  return fragment(
+    beforeLabel + escapeHtml(options.label) + beforeContent + escapeHtml(text) + after,
+  );
 }
 
 export function primaryButtonBlock(
@@ -260,10 +248,11 @@ export function vehicleCardBlock(vehicle: VehicleCardData): EmailFragment {
 
   if (vehicle.identifier) {
     const [codeBeforeLabel, codeBeforeValue, codeAfter] = vehicleCodeLineTemplate;
+    const labelHtml = vehicle.identifier.label ? `${escapeHtml(vehicle.identifier.label)} ` : "";
 
     detailsHtml +=
       codeBeforeLabel +
-      escapeHtml(vehicle.identifier.label) +
+      labelHtml +
       codeBeforeValue +
       escapeHtml(vehicle.identifier.value) +
       codeAfter;

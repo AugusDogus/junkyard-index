@@ -139,35 +139,63 @@ const RecipientRow = Schema.Struct({
 
 const DmChannel = Schema.Struct({ id: Schema.NonEmptyString });
 
-const BOUNTY_URL_PATTERN = /https:\/\/junkyardindex\.com\/bounties(?:\?[^\s.]+)?/u;
+const isBountyUrlBoundaryBefore = (char: string | undefined) =>
+  char === undefined || /\s/u.test(char);
 
-function bountyParagraphSegments(text: string): readonly InlineSegment[] {
-  const match = BOUNTY_URL_PATTERN.exec(text);
+const isBountyUrlBoundaryAfter = (char: string | undefined) =>
+  char === undefined || /[\s.,)]/u.test(char);
 
-  if (!match) return [textSegment(text)];
+function findExactBountyUrlIndex(text: string, bountyUrl: string): number {
+  let from = text.length;
 
-  const before = text.slice(0, match.index);
-  const after = text.slice(match.index + match[0].length);
+  while (from >= 0) {
+    const index = text.lastIndexOf(bountyUrl, from);
+
+    if (index === -1) return -1;
+
+    const beforeChar = index > 0 ? text[index - 1] : undefined;
+    const afterChar = text[index + bountyUrl.length];
+
+    if (isBountyUrlBoundaryBefore(beforeChar) && isBountyUrlBoundaryAfter(afterChar)) {
+      return index;
+    }
+
+    from = index - 1;
+  }
+
+  return -1;
+}
+
+function bountyParagraphSegments(text: string, bountyUrl: string): readonly InlineSegment[] {
+  const index = findExactBountyUrlIndex(text, bountyUrl);
+
+  if (index === -1) return [textSegment(text)];
+
+  const before = text.slice(0, index);
+  const after = text.slice(index + bountyUrl.length);
   const segments: InlineSegment[] = [];
 
   if (before) segments.push(textSegment(before));
 
-  segments.push(linkSegment("Junkyard Index Bounties", match[0]));
+  segments.push(linkSegment("Junkyard Index Bounties", bountyUrl));
 
   if (after) segments.push(textSegment(after));
 
   return segments;
 }
 
-function renderBountyNotificationHtml(subject: string, text: string, bountyId: string): string {
-  const match = BOUNTY_URL_PATTERN.exec(text);
-  const bountyUrl = match?.[0] ?? `https://junkyardindex.com/bounties?bounty=${bountyId}`;
+export function renderBountyNotificationHtml(
+  subject: string,
+  text: string,
+  bountyId: string,
+): string {
+  const bountyUrl = `https://junkyardindex.com/bounties?bounty=${encodeURIComponent(bountyId)}`;
 
   return renderEmailLayout({
     preview: text,
     heading: subject,
     blocks: [
-      paragraphBlock(bountyParagraphSegments(text)),
+      paragraphBlock(bountyParagraphSegments(text, bountyUrl)),
       primaryButtonBlock("View bounty", bountyUrl, "left"),
     ],
     footer: [

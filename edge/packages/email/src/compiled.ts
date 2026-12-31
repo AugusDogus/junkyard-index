@@ -14,11 +14,6 @@ export const paragraphTemplate = [
   "</p>",
 ] as const;
 
-export const paragraphLastTemplate = [
-  '<p class="ji-text" style="font-size:16px;line-height:26px;color:#262626;margin:0;word-break:break-word;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0">',
-  "</p>",
-] as const;
-
 export const mutedLeftTemplate = [
   '<p class="ji-muted" style="font-size:13px;line-height:20px;color:#666666;margin:0 0 14px;text-align:left;font-style:normal;word-break:break-word;margin-top:0;margin-right:0;margin-bottom:14px;margin-left:0">',
   "</p>",
@@ -72,16 +67,6 @@ export const warnCalloutTemplate = [
 ] as const;
 
 export const neutralCalloutTemplate = [
-  '<table align="center" width="100%" border="0" cellPadding="0" cellSpacing="0" role="presentation" class="ji-surface" style="background-color:#fafafa;border:1px solid #ebebeb;border-radius:8px;padding:14px 16px;margin:0 0 20px"><tbody><tr><td><p class="ji-text" style="font-size:15px;line-height:23px;color:#262626;margin:0;white-space:normal;word-break:break-word;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0">',
-  "</p></td></tr></tbody></table>",
-] as const;
-
-export const neutralPreCalloutTemplate = [
-  '<table align="center" width="100%" border="0" cellPadding="0" cellSpacing="0" role="presentation" class="ji-surface" style="background-color:#fafafa;border:1px solid #ebebeb;border-radius:8px;padding:14px 16px;margin:0 0 20px"><tbody><tr><td><p class="ji-text" style="font-size:15px;line-height:23px;color:#262626;margin:0;white-space:pre-wrap;word-break:break-word;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0">',
-  "</p></td></tr></tbody></table>",
-] as const;
-
-export const neutralLabeledPreCalloutTemplate = [
   '<table align="center" width="100%" border="0" cellPadding="0" cellSpacing="0" role="presentation" class="ji-surface" style="background-color:#fafafa;border:1px solid #ebebeb;border-radius:8px;padding:14px 16px;margin:0 0 20px"><tbody><tr><td><p class="ji-muted" style="font-size:12px;line-height:16px;font-weight:600;color:#666666;margin:0 0 6px;text-transform:uppercase;letter-spacing:0.04em;margin-top:0;margin-right:0;margin-bottom:6px;margin-left:0">',
   '</p><p class="ji-text" style="font-size:15px;line-height:23px;color:#262626;margin:0;white-space:pre-wrap;word-break:break-word;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0">',
   "</p></td></tr></tbody></table>",
@@ -118,7 +103,7 @@ export const vehiclePhotoTemplate = [
 ] as const;
 
 export const vehiclePhotoFallbackTemplate =
-  '<table align="center" width="100%" border="0" cellPadding="0" cellSpacing="0" role="presentation" class="ji-placeholder" style="width:84px;height:63px;border-radius:6px;background-color:#f5f5f5;border:1px solid #ebebeb;text-align:center"><tbody><tr><td><p class="ji-muted" style="font-size:11px;line-height:61px;color:#737373;margin:0;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0">No image</p></td></tr></tbody></table>';
+  '<table align="left" width="84" border="0" cellPadding="0" cellSpacing="0" role="presentation" class="ji-placeholder" style="width:84px;height:63px;border-radius:6px;background-color:#f5f5f5;border:1px solid #ebebeb;text-align:center;margin:0"><tbody><tr><td><p class="ji-muted" style="font-size:11px;line-height:61px;color:#737373;margin:0;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0">No image</p></td></tr></tbody></table>';
 
 export const vehicleTitleTemplate = [
   '<p class="ji-heading" style="font-size:15px;line-height:20px;font-weight:600;color:#0a0a0a;margin:0 0 3px;word-break:break-word;margin-top:0;margin-right:0;margin-bottom:3px;margin-left:0">',
@@ -142,7 +127,7 @@ export const vehicleMetaSpacedTemplate = [
 
 export const vehicleCodeLineTemplate = [
   '<p class="ji-text" style="font-size:12px;line-height:18px;color:#262626;margin:4px 0 0;word-break:break-all;margin-top:4px;margin-right:0;margin-bottom:0;margin-left:0">',
-  ' <code class="ji-code" style="font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;font-size:11px;background-color:#f5f5f5;color:#0a0a0a;padding:1px 5px;border-radius:4px">',
+  '<code class="ji-code" style="font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;font-size:11px;background-color:#f5f5f5;color:#0a0a0a;padding:1px 5px;border-radius:4px">',
   "</code></p>",
 ] as const;
 
